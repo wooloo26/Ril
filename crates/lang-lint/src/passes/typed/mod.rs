@@ -325,7 +325,7 @@ pub(super) fn walk_stmt(
                 exprs::walk_expr(ctx, env, *fb, clean_flags);
             }
         }
-        StmtKind::Defer(e) => {
+        StmtKind::Defer { body: e, .. } => {
             exprs::walk_expr(ctx, env, *e, clean_flags);
         }
         StmtKind::With(handlers) => {

@@ -5028,16 +5028,29 @@ fn maybe_init(fail: bool) -> new !<(), str> {
 
 fn open_and_init(id: int, fail: bool) @Trace -> new !<Handle, str> {
     let h = Handle::(id)
-    defer close_handle(h)
+    defer(h) close_handle(h)
     maybe_init(fail)?
     Ok(h)
 }
 
 fn run_with_finish(id: int, fail: bool) @Trace -> new !<int, str> {
     let h = Handle::(id)
-    defer close_handle(h)
+    defer(h) close_handle(h)
     maybe_init(fail)?
     Ok(finish_handle(h))
+}
+
+fn run_with_match_and_multi_stmt(id: int, fail: bool) @Trace -> new !<int, str> {
+    let h = Handle::(id)
+    defer(h) {
+        Trace::emit(99)
+        close_handle(h)
+    }
+    maybe_init(fail)?
+    let v = match h {
+        Handle::(raw) -> raw
+    }
+    Ok(v)
 }
 
 fn main() -> () {
@@ -5069,6 +5082,17 @@ fn main() -> () {
         Err(_) -> ()
     }
     assert(log == [7, 9, 30, 4])
+    -- Multi-stmt defer(h) disarms on by-value match destructuring and runs on ?:
+    match run_with_match_and_multi_stmt(5, false) {
+        Ok(v) -> assert(v == 5)
+        Err(_) -> assert(false)
+    }
+    assert(log == [7, 9, 30, 4])
+    match run_with_match_and_multi_stmt(6, true) {
+        Ok(_) -> assert(false)
+        Err(_) -> ()
+    }
+    assert(log == [7, 9, 30, 4, 99, 6])
 }
 
 -- @case single_linear_defer_mixed_branch_disarm_e0625 compile-fail E0625
@@ -5076,7 +5100,7 @@ linear type Handle(sub int)
 fn close_handle(h: Handle) -> () { let Handle::(_) = h }
 fn bad(cond: bool) -> () {
     let h = Handle::(1)
-    defer close_handle(h)
+    defer(h) close_handle(h)
     if cond {
         close_handle(h)
     }

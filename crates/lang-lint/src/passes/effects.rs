@@ -204,7 +204,7 @@ fn walk_expr_for_nested_decls(
                     StmtKind::Function(_) | StmtKind::Effect { .. } | StmtKind::Sub { .. } => {
                         walk_stmt(ctx, env, s, false, inherited_tag, ctl_handlers);
                     }
-                    StmtKind::Expr(e) | StmtKind::Defer(e) => {
+                    StmtKind::Expr(e) | StmtKind::Defer { body: e, .. } => {
                         walk_expr_for_nested_decls(ctx, env, *e, inherited_tag, ctl_handlers);
                     }
                     StmtKind::Binding(binding) => {
@@ -790,7 +790,7 @@ fn count_computation_nodes(ast: &Ast, expr_id: ExprId, has_recur: &mut bool, bra
         Expr::Block { statements, .. } => {
             for &s in statements {
                 match &ast.stmt(s).value.kind {
-                    StmtKind::Expr(e) | StmtKind::Defer(e) => {
+                    StmtKind::Expr(e) | StmtKind::Defer { body: e, .. } => {
                         count_computation_nodes(ast, *e, has_recur, branches);
                     }
                     StmtKind::Binding(binding) => {
@@ -863,7 +863,9 @@ fn collect_ctl_handlers_stmt(
                 collect_ctl_handlers_expr(typed, ast, f, out);
             }
         }
-        StmtKind::Defer(e) | StmtKind::Expr(e) => collect_ctl_handlers_expr(typed, ast, *e, out),
+        StmtKind::Defer { body: e, .. } | StmtKind::Expr(e) => {
+            collect_ctl_handlers_expr(typed, ast, *e, out);
+        }
         _ => {}
     }
 }
@@ -1088,7 +1090,7 @@ fn expr_is_strictly_tail_resumptive(
                 let stmt = ast.stmt(stmt_id);
                 if matches!(
                     stmt.value.kind,
-                    StmtKind::Defer(_) | StmtKind::With(_) | StmtKind::WithExpr { .. }
+                    StmtKind::Defer { .. } | StmtKind::With(_) | StmtKind::WithExpr { .. }
                 ) || matches!(&stmt.value.kind, StmtKind::Binding(b) if b.fallback.is_some())
                 {
                     return false;

@@ -620,9 +620,13 @@ impl AstHasher {
                 self.hash_opt_expr(ast, b.fallback);
                 self.mix_bool(b.is_meta);
             }
-            StmtKind::Defer(e) => {
+            StmtKind::Defer { guard, body } => {
                 self.mix(8);
-                self.hash_expr(ast, *e);
+                self.mix_bool(guard.is_some());
+                if let Some(g) = guard {
+                    self.mix_name(g);
+                }
+                self.hash_expr(ast, *body);
             }
             StmtKind::With(hds) => {
                 self.mix(9);

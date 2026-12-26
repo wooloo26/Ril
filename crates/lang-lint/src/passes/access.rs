@@ -534,7 +534,7 @@ fn walk_stmt(
                 walk_expr(ctx, env, *fb, in_loop, in_new_fn);
             }
         }
-        StmtKind::Defer(e) => {
+        StmtKind::Defer { body: e, .. } => {
             walk_expr(ctx, env, *e, in_loop, in_new_fn);
         }
         StmtKind::With(handlers) => {

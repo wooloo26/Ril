@@ -72,7 +72,7 @@ impl TypedProgram {
                         self.scan_expr_for_stack_arrays(file, fb, out);
                     }
                 }
-                StmtKind::Defer(body) | StmtKind::Expr(body) => {
+                StmtKind::Defer { body, .. } | StmtKind::Expr(body) => {
                     self.scan_expr_for_stack_arrays(file, *body, out);
                 }
                 StmtKind::With(handlers) => {
@@ -361,7 +361,7 @@ impl TypedProgram {
                         return false;
                     }
                 }
-                StmtKind::Defer(body) => {
+                StmtKind::Defer { body, .. } => {
                     if !self.expr_stays_local(ast, *body, aliases, false) {
                         return false;
                     }

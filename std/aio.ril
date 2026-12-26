@@ -23,7 +23,7 @@ pub type IoErr {
 }
 
 -- Must-consume linear handle owning an in-flight asynchronous DMA/I/O buffer operation.
--- Borrow via `ref op` across `Aio::wait(ref op)` while `defer Aio::cancel_and_reclaim(op)`
+-- Borrow via `ref op` across `Aio::wait(ref op)` while `defer(op) Aio::cancel_and_reclaim(op)`
 -- remains armed; synchronously consume via `Aio::finish(op)` to disarm `defer` and recover
 -- the linear `Sys::Buffer<U8>`.
 pub linear type IoOp(sub U64)
@@ -82,12 +82,12 @@ pub fn submit_write(ref fd: Sys::Io::Fd, buf: Sys::Buffer<U8>) @Aio -> IoOp {
     Aio::submit_write(ref fd, buf)
 }
 
--- Cooperatively waits for `op` to complete while keeping `defer Aio::cancel_and_reclaim(op)` armed.
+-- Cooperatively waits for `op` to complete while keeping `defer(op) Aio::cancel_and_reclaim(op)` armed.
 pub fn wait(ref op: IoOp) @Aio -> () {
     Aio::wait(ref op)
 }
 
--- Synchronously completes `op`, statically disarming `defer Aio::cancel_and_reclaim(op)` and
+-- Synchronously completes `op`, statically disarming `defer(op) Aio::cancel_and_reclaim(op)` and
 -- returning `buf` together with either the byte count or an `IoErr`.
 pub fn finish(op: IoOp) @Aio -> new !<Completion, FailedOp> {
     Aio::finish(op)
@@ -127,7 +127,7 @@ pub fn with_host<T, @E>(via action: fn() @Aio @E & -> infer T) @io @E -> infer T
 
 -- Runs `action` against a deterministic virtual I/O ring simulator (scripted `payload` bytes
 -- + configurable `@Time::Sleep` `latency_ms`) with zero `@io`. Works cleanly with `Time::timeout`
--- and `Conc::race` to test zero-leak cancellation and `defer Aio::cancel_and_reclaim(op)`.
+-- and `Conc::race` to test zero-leak cancellation and `defer(op) Aio::cancel_and_reclaim(op)`.
 pub fn with_sim<T, @E>(
     latency_ms |> U62 = 0,
     payload: bytes = bytes"",
@@ -161,7 +161,7 @@ pub fn with_sim<T, @E>(
             IoOp::(id)
         }
         @ctl Aio::wait = \ref _op, k -> {
-            defer Ctl::unwind(k)
+            defer(k) Ctl::unwind(k)
             if latency_ms > 0 {
                 Time::sleep_ms(latency_ms)
             }

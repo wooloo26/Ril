@@ -97,7 +97,7 @@ impl<'a> Collector<'a> {
                         self.walk_expr(ctx, *fb, all_fns);
                     }
                 }
-                StmtKind::Defer(body) => {
+                StmtKind::Defer { body, .. } => {
                     let defer_owner = Owner::Defer(stmt_span);
                     let post_owner = Owner::PostDefer(stmt_span);
 
@@ -591,7 +591,7 @@ fn stmt_contains_transfer(ast: &Ast, stmt_id: StmtId) -> bool {
                     .fallback
                     .is_some_and(|e| expr_contains_transfer(ast, e))
         }
-        StmtKind::Defer(body) | StmtKind::Expr(body) => expr_contains_transfer(ast, *body),
+        StmtKind::Defer { body, .. } | StmtKind::Expr(body) => expr_contains_transfer(ast, *body),
         StmtKind::With(handlers) => handlers
             .iter()
             .any(|h| expr_contains_transfer(ast, h.value)),

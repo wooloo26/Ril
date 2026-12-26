@@ -57,7 +57,7 @@ fn modes_demo() -> new (int, int) {
 - Records attach `.{ ... }`; payload nominals wrap with tight `T::(...)` and unwrap with postfix `._`; sum variants qualify as `Sum::Case(...)` (prelude `Some`, `None`, `Ok`, `Err`).
 - `sub` seals a nominal payload, root record field, or sum outside its defining file/`sub`; `pkg` seals outside the defining package (`E0308`).
 - `let type` declares deeply immutable `SharedObject` nominals born `let` (no `-> new` or mode annotations).
-- `linear type` enforces explicit consumption on every path (`E0625`), while still allowing call-scoped `ref`/`mut` access and `defer` cleanup.
+- `linear type` enforces explicit consumption on every path (`E0625`), while still allowing call-scoped `ref`/`mut` access, unconditional `defer` cleanup, and guarded `defer(x) body` (which disarms statically at zero cost if `x` is consumed or returned early).
 
 ```ril
 let type Tag(.{ label: str })

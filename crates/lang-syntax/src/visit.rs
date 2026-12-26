@@ -215,7 +215,7 @@ pub fn walk_stmt<'ast, V: AstVisitor<'ast> + ?Sized>(v: &mut V, ast: &'ast Ast, 
         }
         StmtKind::Import(_) | StmtKind::Resource(_) | StmtKind::Error => {}
         StmtKind::Binding(binding) => v.visit_binding(ast, binding),
-        StmtKind::Defer(expr) => v.visit_expr(ast, *expr),
+        StmtKind::Defer { guard: _, body } => v.visit_expr(ast, *body),
         StmtKind::With(handlers) => {
             for handler in handlers {
                 v.visit_handler(ast, handler);

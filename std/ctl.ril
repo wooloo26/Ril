@@ -16,7 +16,7 @@ pub linear type Ctl<F |> Sig>(sub F)
 
 -- Resumes a one-shot delimited continuation `k` with the operation's return value
 -- (`Ctl::resume(k)` when resuming a `()` operation, or `Ctl::resume(k, value)` otherwise),
--- consuming `k` and statically disarming any armed `defer Ctl::unwind(k)`.
+-- consuming `k` and statically disarming any armed `defer(k) Ctl::unwind(k)`.
 --
 -- ```ril
 -- eff Ask { fn ask() @ctl -> int }

@@ -662,7 +662,7 @@ fn walk_stmt(
                 outer_live,
             );
         }
-        StmtKind::Defer(e) => {
+        StmtKind::Defer { body: e, .. } => {
             walk_expr(ctx, env, *e, referenced_defs, outer_live);
         }
         StmtKind::With(handlers) => {

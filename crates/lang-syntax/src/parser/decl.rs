@@ -336,12 +336,36 @@ impl Parser<'_> {
             "let" | "var" => self.binding(meta, top)?,
             "defer" if !top => {
                 self.bump();
+                let guard = if self.tight("(") {
+                    let lparen = self.open("(", ")", Layout::List)?;
+                    self.skip_lines();
+                    if self.is(")") {
+                        return Err(self.error(
+                            Code::E0120,
+                            lparen,
+                            "'defer(...)' requires a linear binding name",
+                        ));
+                    }
+                    let name = self.name(Some(Word::Value), false)?;
+                    self.skip_lines();
+                    if self.is(",") {
+                        return Err(self.error(
+                            Code::E0120,
+                            self.current().span,
+                            "'defer(...)' guards a single linear binding; write separate 'defer(a)' and 'defer(b)' statements",
+                        ));
+                    }
+                    self.close(")")?;
+                    Some(name)
+                } else {
+                    None
+                };
                 let body = if self.is("{") {
                     self.block()?
                 } else {
                     self.expr()?
                 };
-                StmtKind::Defer(body)
+                StmtKind::Defer { guard, body }
             }
             "with" if !top => {
                 self.bump();
@@ -427,7 +451,7 @@ impl Parser<'_> {
                     | StmtKind::Import(_)
                     | StmtKind::ModuleForbids(_)
                     | StmtKind::Resource(_)
-                    | StmtKind::Defer(_)
+                    | StmtKind::Defer { .. }
                     | StmtKind::EffectAlias { .. }
             ) || matches!(&kind, StmtKind::Type(decl) if decl.kind == TypeKind::Alias && !matches!(decl.definition, TypeDefinition::Sum(_))))
         {

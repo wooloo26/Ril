@@ -360,6 +360,23 @@ fn bad() -> int {
     }
 }
 
+-- @case defer_empty_guard_rejected_e0120 compile-fail E0120 stage=parse
+fn bad() -> () {
+    defer() ()
+    --   ^ E0120
+}
+
+-- @case defer_multi_guard_rejected_e0120 compile-fail E0120 stage=parse
+fn bad() -> () {
+    defer(a, b) ()
+    --     ^ E0120
+}
+
+-- @case defer_spaced_paren_is_grouped_expr compile-pass stage=parse
+fn ok() -> () {
+    defer (())
+}
+
 -- @case effect_op_old_ctl_prefix_rejected_e0120 compile-fail E0120 stage=parse
 eff E {
     ctl op() -> ()

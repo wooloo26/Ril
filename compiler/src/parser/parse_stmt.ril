@@ -379,15 +379,7 @@ fn parse_statement(context: DeclContext) @Parser -> new !<StmtId, Diagnostic> {
             }
         }
         cur_t == "let" || cur_t == "var" -> parse_binding(is_meta, top)?
-        cur_t == "defer" && !top -> {
-            let _ = State::bump_span()
-            let body = if State::is_text("{{") {
-                Control::parse_block()?
-            } else {
-                ParseExpr::parse_expr()?
-            }
-            StmtKind::Defer(body)
-        }
+        cur_t == "defer" && !top -> parse_defer_stmt()?
         cur_t == "with" && !top -> {
             let _ = State::bump_span()
             let after = State::skip_newlines_from(Parser::pos())
@@ -413,7 +405,7 @@ fn parse_statement(context: DeclContext) @Parser -> new !<StmtId, Diagnostic> {
         | StmtKind::Import(_)
         | StmtKind::ModuleForbids(_)
         | StmtKind::Resource(_)
-        | StmtKind::Defer(_)
+        | StmtKind::Defer(..)
         | StmtKind::EffectAlias(..) -> true
         StmtKind::TypeDeclStmt(td) ->
             td.kind == TypeKind::Alias &&
@@ -633,6 +625,40 @@ fn parse_binding(is_meta: bool, top: bool) @Parser -> new !<StmtKind, Diagnostic
         ..Nodes::plain_storage()._,
     })
     Ok(StmtKind::Binding(Binding.{ storage, pattern: pat, ty, guards, value, fallback, is_meta }))
+}
+
+fn parse_defer_stmt() @Parser -> new !<StmtKind, Diagnostic> {
+    let _ = State::bump_span()
+    let guard = if State::tight_text("(") {
+        let lparen = State::open_delim("(", ")", Layout::List)?
+        State::skip_lines()
+        if State::is_text(")") {
+            return Err(Diag::error(
+                Code::E0120,
+                lparen,
+                "'defer(...)' requires a linear binding name",
+            ))
+        }
+        let name = State::parse_name(Some(Word::Value), false)?
+        State::skip_lines()
+        if State::is_text(",") {
+            return Err(Diag::error(
+                Code::E0120,
+                State::cur_span(),
+                "'defer(...)' guards a single linear binding; write separate 'defer(a)' and 'defer(b)' statements",
+            ))
+        }
+        State::close_delim(")")?
+        Some(name)
+    } else {
+        None
+    }
+    let body = if State::is_text("{{") {
+        Control::parse_block()?
+    } else {
+        ParseExpr::parse_expr()?
+    }
+    Ok(StmtKind::Defer(guard, body))
 }
 
 fn parse_with_group() @Parser -> new !<[]Handler, Diagnostic> {

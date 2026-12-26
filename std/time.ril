@@ -109,7 +109,7 @@ pub fn timeout<T, @E>(
 ) @Sleep @E @gc -> new Timeout<T> {
     let mut budget = Budget.{ remaining: ms }
     with @ctl Sleep::sleep_ms = \wait_ms, k -> {
-        defer Ctl::unwind(k)
+        defer(k) Ctl::unwind(k)
         if wait_ms > budget.remaining {
             if budget.remaining > 0 {
                 let rem = budget.remaining

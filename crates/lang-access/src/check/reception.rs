@@ -329,7 +329,11 @@ impl Analyzer<'_> {
         for action in ctx.defers.get(prior_defers..).unwrap_or_default() {
             let defer_span = self.ast(action.file).expr(action.expr).span;
             for (_, def_id) in self.program.hir.references_within(defer_span) {
-                refs.insert(self.program.hir.definition(def_id).name.span);
+                let decl = self.program.hir.definition(def_id).name.span;
+                if action.guard_decl == Some(decl) {
+                    continue;
+                }
+                refs.insert(decl);
             }
         }
         refs
@@ -1451,9 +1455,11 @@ impl Analyzer<'_> {
             .collect();
         let pre_defer_consumed = ledger.linear_consumed.clone();
         for action in actions {
-            let disarmed = action.auto_disarm.as_ref().is_some_and(|occ| {
-                pre_defer_consumed.contains(occ) || escaping_linear.contains(occ)
-            });
+            let disarmed = !action.auto_disarm.is_empty()
+                && action
+                    .auto_disarm
+                    .iter()
+                    .all(|occ| pre_defer_consumed.contains(occ) || escaping_linear.contains(occ));
             if disarmed {
                 if !self.checked_defers.contains(&action.span)
                     && let Some(mut unwind_ledger) = action.arm_ledger.clone()

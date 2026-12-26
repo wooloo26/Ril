@@ -782,7 +782,9 @@ pub(in crate::passes::typed) fn contains_nested_control_flow(ast: &Ast, expr_id:
         }
         Expr::Block { statements, .. } => {
             statements.iter().any(|&s| match &ast.stmt(s).value.kind {
-                StmtKind::Expr(e) | StmtKind::Defer(e) => contains_nested_control_flow(ast, *e),
+                StmtKind::Expr(e) | StmtKind::Defer { body: e, .. } => {
+                    contains_nested_control_flow(ast, *e)
+                }
                 StmtKind::Binding(binding) => {
                     binding
                         .value

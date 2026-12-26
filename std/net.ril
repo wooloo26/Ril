@@ -664,7 +664,7 @@ pub fn with_sim<T, @E>(
 
     with {
         @ctl Dns::resolve = \host, k -> {
-            defer Ctl::unwind(k)
+            defer(k) Ctl::unwind(k)
             if config.latency_ms > 0 {
                 Time::sleep_ms(config.latency_ms)
             }
@@ -705,7 +705,7 @@ pub fn with_sim<T, @E>(
             }
         }
         @ctl Tcp::connect = ^mut \addr, k -> {
-            defer Ctl::unwind(k)
+            defer(k) Ctl::unwind(k)
             if config.latency_ms > 0 {
                 Time::sleep_ms(config.latency_ms)
             }
@@ -736,7 +736,7 @@ pub fn with_sim<T, @E>(
             Ctl::resume(k, res)
         }
         @ctl Tcp::accept = ^mut \ref listener, k -> {
-            defer Ctl::unwind(k)
+            defer(k) Ctl::unwind(k)
             let lid = listener._
             if config.latency_ms > 0 {
                 Time::sleep_ms(config.latency_ms)
@@ -758,7 +758,7 @@ pub fn with_sim<T, @E>(
             Ctl::resume(k, res)
         }
         @ctl Tcp::write = ^mut \ref stream, data, k -> {
-            defer Ctl::unwind(k)
+            defer(k) Ctl::unwind(k)
             let sid = stream._
             if config.latency_ms > 0 {
                 Time::sleep_ms(config.latency_ms)
@@ -778,7 +778,7 @@ pub fn with_sim<T, @E>(
             Ctl::resume(k, res)
         }
         @ctl Tcp::read = ^mut \ref stream, max_bytes, k -> {
-            defer Ctl::unwind(k)
+            defer(k) Ctl::unwind(k)
             let sid = stream._
             if config.latency_ms > 0 {
                 Time::sleep_ms(config.latency_ms)
@@ -836,7 +836,7 @@ pub fn with_sim<T, @E>(
             }
         }
         @ctl Udp::send_to = ^mut \ref sock, data, addr, k -> {
-            defer Ctl::unwind(k)
+            defer(k) Ctl::unwind(k)
             let sid = sock._
             if config.latency_ms > 0 {
                 Time::sleep_ms(config.latency_ms)
@@ -871,7 +871,7 @@ pub fn with_sim<T, @E>(
             Ctl::resume(k, res)
         }
         @ctl Udp::recv_from = ^mut \ref sock, max_bytes, k -> {
-            defer Ctl::unwind(k)
+            defer(k) Ctl::unwind(k)
             let sid = sock._
             if config.latency_ms > 0 {
                 Time::sleep_ms(config.latency_ms)
@@ -918,7 +918,7 @@ pub fn with_sim<T, @E>(
             }
         }
         @ctl Unix::connect = ^mut \path, k -> {
-            defer Ctl::unwind(k)
+            defer(k) Ctl::unwind(k)
             if config.latency_ms > 0 {
                 Time::sleep_ms(config.latency_ms)
             }
@@ -946,7 +946,7 @@ pub fn with_sim<T, @E>(
             Ctl::resume(k, res)
         }
         @ctl Unix::accept = ^mut \ref listener, k -> {
-            defer Ctl::unwind(k)
+            defer(k) Ctl::unwind(k)
             let lid = listener._
             if config.latency_ms > 0 {
                 Time::sleep_ms(config.latency_ms)
@@ -966,7 +966,7 @@ pub fn with_sim<T, @E>(
             Ctl::resume(k, res)
         }
         @ctl Unix::write = ^mut \ref stream, data, k -> {
-            defer Ctl::unwind(k)
+            defer(k) Ctl::unwind(k)
             let sid = stream._
             if config.latency_ms > 0 {
                 Time::sleep_ms(config.latency_ms)
@@ -986,7 +986,7 @@ pub fn with_sim<T, @E>(
             Ctl::resume(k, res)
         }
         @ctl Unix::read = ^mut \ref stream, max_bytes, k -> {
-            defer Ctl::unwind(k)
+            defer(k) Ctl::unwind(k)
             let sid = stream._
             if config.latency_ms > 0 {
                 Time::sleep_ms(config.latency_ms)

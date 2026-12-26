@@ -2598,7 +2598,7 @@ fn maybe_init(fail: bool) -> new !<(), U8> {
 
 fn open_buf(fill |> U8, fail: bool) @io -> new !<Sys::Buffer<U8>, U8> {
     let mut b = Sys::Buf::alloc_or_exit<U8>(4, fill)
-    defer Sys::Buf::free(b)
+    defer(b) Sys::Buf::free(b)
     maybe_init(fail)?
     b[0] = fill
     Ok(b)
@@ -3382,7 +3382,7 @@ fn run_ring() @io -> I32 {{
                 wbuf[3] = 71
                 wbuf[4] = 33
                 let op = Aio::submit_write(ref fd, wbuf)
-                defer Aio::cancel_and_reclaim(op)
+                defer(op) Aio::cancel_and_reclaim(op)
                 Aio::wait(ref op)
                 match Aio::finish(op) {{
                     Ok(.{{ n, buf }}) -> {{
@@ -3409,7 +3409,7 @@ fn run_ring() @io -> I32 {{
                 defer Sys::Io::close(fd)
                 let rbuf = Sys::Buf::alloc_or_exit<U8>(5, 0)
                 let op = Aio::submit_read(ref fd, rbuf)
-                defer Aio::cancel_and_reclaim(op)
+                defer(op) Aio::cancel_and_reclaim(op)
                 Aio::wait(ref op)
                 match Aio::finish(op) {{
                     Ok(.{{ n, buf }}) -> {{

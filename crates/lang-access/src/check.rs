@@ -109,7 +109,8 @@ struct DeferredAction {
     handlers: BTreeMap<Operation, Datum>,
     holds_len: usize,
     ctl_boundary: Option<Span>,
-    auto_disarm: Option<LinearOccurrence>,
+    guard_decl: Option<Span>,
+    auto_disarm: Vec<LinearOccurrence>,
     arm_ledger: Option<Ledger>,
 }
 

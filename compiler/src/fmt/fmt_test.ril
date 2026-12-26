@@ -616,4 +616,14 @@ fn formats_at_ctl_ops_and_handlers_canonically() -> () {
         "}}",
     ])
     Testing::eq(fmt_idempotent(raw), expected)
+
+    let defer_src = lines([
+        "fn cleanup(x: int) -> () {{",
+        "    defer(x) drop(x)",
+        "    defer {{",
+        "        drop(x)",
+        "    }}",
+        "}}",
+    ])
+    Testing::eq(fmt_idempotent(defer_src), defer_src)
 }

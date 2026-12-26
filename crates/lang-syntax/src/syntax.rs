@@ -604,7 +604,10 @@ pub enum StmtKind {
     Import(Import),
     Resource(ResourceDecl),
     Binding(Box<Binding>),
-    Defer(ExprId),
+    Defer {
+        guard: Option<Name>,
+        body: ExprId,
+    },
     With(Vec<Handler>),
     WithExpr {
         expr: ExprId,

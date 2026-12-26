@@ -182,7 +182,11 @@ pub struct TirHandler {
 #[derive(Clone, Debug)]
 pub enum TirCondItem {
     Expr(TirExprId),
-    Let { pattern: TirPatId, value: TirExprId },
+    Let {
+        mode: lang_syntax::syntax::Mode,
+        pattern: TirPatId,
+        value: TirExprId,
+    },
 }
 
 #[derive(Clone, Debug)]

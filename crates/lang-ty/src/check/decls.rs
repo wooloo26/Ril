@@ -1503,7 +1503,7 @@ impl Checker<'_> {
                     self.check_decl_fn_item(env, &target_name, decl_item);
                 }
             }
-            StmtKind::Defer(expr) => self.check_defer_stmt(env, *expr),
+            StmtKind::Defer { body, .. } => self.check_defer_stmt(env, *body),
             StmtKind::With(handlers) => {
                 let answer = env.fn_ctx.expected_return.clone();
                 for handler in handlers {

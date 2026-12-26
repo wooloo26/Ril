@@ -1482,7 +1482,7 @@ impl Checker<'_> {
                         .fallback
                         .is_none_or(|e| self.var_only_nonneg_literal_adds(env, e, target))
             }
-            StmtKind::Expr(value) | StmtKind::Defer(value) => {
+            StmtKind::Expr(value) | StmtKind::Defer { body: value, .. } => {
                 self.var_only_nonneg_literal_adds(env, *value, target)
             }
             StmtKind::WithExpr { desugared, .. } => {

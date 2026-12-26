@@ -308,7 +308,13 @@ impl<'a> TirLowerer<'a> {
             .iter()
             .map(|item| match item {
                 ConditionItem::Expr(expr) => TirCondItem::Expr(self.lower_expr(file, *expr)),
-                ConditionItem::Let { pattern, value, .. } => TirCondItem::Let {
+                ConditionItem::Let {
+                    mode,
+                    pattern,
+                    value,
+                    ..
+                } => TirCondItem::Let {
+                    mode: *mode,
                     pattern: self.lower_pat(file, *pattern),
                     value: self.lower_expr(file, *value),
                 },
@@ -366,12 +372,12 @@ impl<'a> TirLowerer<'a> {
                     }
                 }
             }
-            StmtKind::Defer(expr) => {
-                let disarm_target = self
-                    .current_block_span
-                    .and_then(|bs| self.typed.single_linear_defer_target(file, *expr, bs));
+            StmtKind::Defer { guard, body } => {
+                let disarm_target = guard
+                    .as_ref()
+                    .and_then(|g| self.typed.hir.resolve(g.span).and_then(|r| r.definition()));
                 TirStmt::Defer {
-                    expr: self.lower_expr(file, *expr),
+                    expr: self.lower_expr(file, *body),
                     disarm_target,
                 }
             }

@@ -63,7 +63,7 @@ pub(super) fn collect_where_helper_groups(
                 }
                 collect_pattern_def_ids(index, ast, *pattern, &mut cur_locals);
             }
-            StmtKind::Expr(e) | StmtKind::Defer(e) => {
+            StmtKind::Expr(e) | StmtKind::Defer { body: e, .. } => {
                 collect_where_helper_groups_expr(index, ast, *e, &cur_locals, out);
             }
             StmtKind::With(handlers) => {

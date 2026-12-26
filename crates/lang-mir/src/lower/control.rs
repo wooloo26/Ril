@@ -45,7 +45,7 @@ impl Builder<'_, '_> {
                 return if value {
                     let prior = self.locals.clone();
                     for item in cond {
-                        if let TirCondItem::Let { pattern, value } = item {
+                        if let TirCondItem::Let { pattern, value, .. } = item {
                             let evaluated = self.expr(*value)?;
                             self.bind(*pattern, evaluated)?;
                         }
@@ -181,7 +181,11 @@ impl Builder<'_, '_> {
                     self.locals = after_locals;
                     self.current = Some(next_block);
                 }
-                TirCondItem::Let { value, pattern } => {
+                TirCondItem::Let {
+                    mode,
+                    value,
+                    pattern,
+                } => {
                     let val_reg = self.expr(*value)?;
                     if self.current.is_none() {
                         return Ok(());
@@ -197,6 +201,9 @@ impl Builder<'_, '_> {
                     self.locals = after_locals;
                     self.current = Some(next_block);
                     self.bind(*pattern, val_reg)?;
+                    if *mode == lang_syntax::syntax::Mode::Plain {
+                        self.disarm_consumed_expr(*value);
+                    }
                 }
             }
         }
@@ -240,7 +247,7 @@ impl Builder<'_, '_> {
                     self.bind(arm.pattern, evaluated)?;
                     if let Some(guard) = &arm.guard {
                         for item in guard {
-                            if let TirCondItem::Let { pattern, value } = item {
+                            if let TirCondItem::Let { pattern, value, .. } = item {
                                 let val = self.expr(*value)?;
                                 self.bind(*pattern, val)?;
                             }
@@ -330,7 +337,7 @@ impl Builder<'_, '_> {
                 TirGuardArm::Wildcard(body) => self.expr(*body)?,
                 TirGuardArm::Cond { cond, body, .. } => {
                     for item in cond {
-                        if let TirCondItem::Let { pattern, value } = item {
+                        if let TirCondItem::Let { pattern, value, .. } = item {
                             let val = self.expr(*value)?;
                             self.bind(*pattern, val)?;
                         }

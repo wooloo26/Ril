@@ -88,7 +88,7 @@ pub(super) fn collect_direct_recur_jumps(ast: &Ast, expr_id: ExprId, out: &mut V
 
         fn visit_stmt(&mut self, ast: &'ast Ast, id: StmtId) {
             match &ast.stmt(id).value.kind {
-                StmtKind::Function(_) | StmtKind::Defer(_) => {}
+                StmtKind::Function(_) | StmtKind::Defer { .. } => {}
                 _ => walk_stmt(self, ast, id),
             }
         }

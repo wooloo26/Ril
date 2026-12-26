@@ -283,7 +283,7 @@ pub type StmtKind {
     Import(Import)
     Resource(ResourceDecl)
     Binding(Binding)
-    Defer(ExprId)
+    Defer(?Name, ExprId)
     With([]Handler)
     WithExpr(ExprId, []Parameter, ExprId)
     ExprStmt(ExprId)

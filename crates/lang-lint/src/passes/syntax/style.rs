@@ -273,7 +273,7 @@ pub(super) fn walk_stmt(
                 walk_expr(ctx, env, *fb, nesting + 1);
             }
         }
-        StmtKind::Defer(e) => {
+        StmtKind::Defer { body: e, .. } => {
             let expr = &ast.expr(*e).value;
             let is_empty = match expr {
                 Expr::Unit => true,

@@ -270,7 +270,7 @@ pub fn with_signal_host<T, @E>(via action: fn() @Signal @E & -> infer T)
     let tok = signal_host_enter_raw()
     defer signal_host_exit_raw(tok)
     with @ctl Signal::wait = \sig, k -> {
-        defer Ctl::unwind(k)
+        defer(k) Ctl::unwind(k)
         signal_host_wait_raw(sig_code(sig))
         Ctl::resume(k)
     }
@@ -329,7 +329,7 @@ pub fn with_signal_sim<T, @E>(
             }
         })
         with @ctl Signal::wait = \sig, k -> {
-            defer Ctl::unwind(k)
+            defer(k) Ctl::unwind(k)
             let (cur_counts, start_ver) = Conc::Watch::latest(rx)
             if get_count(ref cur_counts, sig) > get_count(ref consumed, sig) {
                 bump_count(mut consumed, sig)

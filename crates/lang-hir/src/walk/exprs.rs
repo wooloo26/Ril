@@ -509,7 +509,7 @@ impl Walk<'_> {
                             self.visit_non_tail(ast, *desugared);
                             break;
                         }
-                        StmtKind::Defer(_) => {
+                        StmtKind::Defer { .. } => {
                             // `defer` is already a barrier (`recurs == 0` emitted E0707), don't double-report.
                         }
                         StmtKind::Binding(binding) => {

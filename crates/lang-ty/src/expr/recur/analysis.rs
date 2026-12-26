@@ -172,7 +172,7 @@ impl Checker<'_> {
 
             fn visit_stmt(&mut self, ast: &'ast syntax::Ast, id: syntax::StmtId) {
                 match &ast.stmt(id).value.kind {
-                    StmtKind::Function(_) | StmtKind::Defer(_) => {}
+                    StmtKind::Function(_) | StmtKind::Defer { .. } => {}
                     _ => lang_syntax::visit::walk_stmt(self, ast, id),
                 }
             }

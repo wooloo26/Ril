@@ -288,7 +288,9 @@ impl UsageScan {
 
     fn visit_stmt(&mut self, typed: &TypedProgram, ast: &Ast, stmt_id: StmtId) {
         match &ast.stmt(stmt_id).value.kind {
-            StmtKind::Expr(e) | StmtKind::Defer(e) => self.visit_expr(typed, ast, *e, false),
+            StmtKind::Expr(e) | StmtKind::Defer { body: e, .. } => {
+                self.visit_expr(typed, ast, *e, false);
+            }
             StmtKind::Binding(b) => {
                 let non_plain_pat = pattern_binds_non_plain(ast, b.pattern);
                 if let Some(v) = b.value {

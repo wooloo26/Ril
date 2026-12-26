@@ -436,14 +436,85 @@ fn work() -> () {
     -- ^ E0520
 }
 
--- @case defer_single_linear_ctl_auto_disarm_compile_pass compile-pass
+-- @case defer_guarded_linear_ctl_disarm_compile_pass compile-pass
+eff Yield { fn step() @ctl -> () }
+fn work() -> () {
+    with @ctl Yield::step = \k -> {
+        defer(k) Ctl::unwind(k)
+        Ctl::unwind(k)
+    }
+    Yield::step()
+}
+
+-- @case defer_unguarded_linear_ctl_does_not_auto_disarm compile-fail E0549
 eff Yield { fn step() @ctl -> () }
 fn work() -> () {
     with @ctl Yield::step = \k -> {
         defer Ctl::unwind(k)
+        -- ^ E0549
         Ctl::unwind(k)
     }
     Yield::step()
+}
+
+-- @case defer_guarded_multi_stmt_body_disarms_compile_pass compile-pass
+eff Yield { fn step() @ctl -> () }
+fn work(mut log: []int) -> () {
+    with @ctl Yield::step = \k -> {
+        defer(k) {
+            Array::push(mut log, 1)
+            Ctl::unwind(k)
+        }
+        Ctl::unwind(k)
+    }
+    Yield::step()
+}
+
+-- @case defer_guard_rejects_non_linear_binding compile-fail E0625
+fn bad() -> () {
+    let x = 1
+    defer(x) { let _ = x }
+    --    ^ E0625
+}
+
+-- @case defer_guard_rejects_var_binding compile-fail E0625
+linear type Tok(int)
+fn close(t: Tok) -> () { let Tok::(_) = t }
+fn bad() -> () {
+    var t = Tok::(1)
+    defer(t) close(t)
+    --    ^ E0625
+}
+
+-- @case defer_guard_requires_body_to_consume_target compile-fail E0625
+linear type Tok(int)
+fn close(t: Tok) -> () { let Tok::(_) = t }
+fn bad() -> () {
+    let t = Tok::(1)
+    defer(t) ()
+    -- ^ E0625
+    close(t)
+}
+
+-- @case defer_guard_forbids_consuming_other_linear_binding compile-fail E0625
+linear type Tok(int)
+fn close(t: Tok) -> () { let Tok::(_) = t }
+fn bad() -> () {
+    let a = Tok::(1)
+    let b = Tok::(2)
+    defer(a) { close(a); close(b) }
+    -- ^ E0625
+    close(a)
+}
+
+-- @case defer_guard_rejects_duplicate_guard_on_same_binding compile-fail E0625
+linear type Tok(int)
+fn close(t: Tok) -> () { let Tok::(_) = t }
+fn bad() -> () {
+    let a = Tok::(1)
+    defer(a) close(a)
+    defer(a) close(a)
+    --    ^ E0625
 }
 
 -- @case defer_cannot_consume_linear_ctl_before_cleanup compile-fail E0549

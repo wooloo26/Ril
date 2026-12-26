@@ -520,7 +520,7 @@ impl Analyzer<'_> {
         }
         fn stmt_has_transfer_or_recur(ast: &Ast, id: StmtId) -> bool {
             match &ast.stmt(id).value.kind {
-                StmtKind::Defer(_) => true,
+                StmtKind::Defer { .. } => true,
                 StmtKind::Expr(e) => expr_has_transfer_or_recur(ast, *e),
                 StmtKind::With(handlers) => handlers
                     .iter()

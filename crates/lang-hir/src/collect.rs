@@ -490,7 +490,7 @@ impl Program {
                     self.register(scope, decl.name.clone(), DefinitionKind::Constant, id, vis)
                 }
                 StmtKind::ModuleForbids(_)
-                | StmtKind::Defer(_)
+                | StmtKind::Defer { .. }
                 | StmtKind::With(_)
                 | StmtKind::WithExpr { .. }
                 | StmtKind::Expr(_)

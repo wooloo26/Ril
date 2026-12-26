@@ -124,7 +124,7 @@ pub(super) fn check_deep_nesting_expr(
                             check_deep_nesting_expr(ctx, ast, fb, depth + 1, stack);
                         }
                     }
-                    StmtKind::Expr(e) | StmtKind::Defer(e) => {
+                    StmtKind::Expr(e) | StmtKind::Defer { body: e, .. } => {
                         check_deep_nesting_expr(ctx, ast, *e, depth, stack);
                     }
                     StmtKind::With(handlers) => {
@@ -261,7 +261,9 @@ fn peak_nesting_depth(ast: &Ast, expr_id: ExprId, current: usize) -> usize {
                         .map_or(current, |e| peak_nesting_depth(ast, e, current + 1));
                     v.max(f)
                 }
-                StmtKind::Expr(e) | StmtKind::Defer(e) => peak_nesting_depth(ast, *e, current),
+                StmtKind::Expr(e) | StmtKind::Defer { body: e, .. } => {
+                    peak_nesting_depth(ast, *e, current)
+                }
                 StmtKind::WithExpr { expr, .. } => peak_nesting_depth(ast, *expr, current),
                 _ => current,
             })
@@ -474,7 +476,7 @@ fn collect_cognitive(
                             collect_cognitive(ast, src, fb, nesting + 1, total, hotspots);
                         }
                     }
-                    StmtKind::Expr(e) | StmtKind::Defer(e) => {
+                    StmtKind::Expr(e) | StmtKind::Defer { body: e, .. } => {
                         collect_cognitive(ast, src, *e, nesting, total, hotspots);
                     }
                     StmtKind::WithExpr { expr, .. } => {

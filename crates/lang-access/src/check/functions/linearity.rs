@@ -251,7 +251,7 @@ impl GenericLinearityWalker<'_> {
                                 self.mark_drop(self.analyzer.ty(self.ast.expr(*expr).span));
                             }
                         }
-                        StmtKind::Defer(expr) => {
+                        StmtKind::Defer { body: expr, .. } => {
                             merge_read_sum(&mut reads, self.walk_expr(*expr));
                         }
                         StmtKind::WithExpr { desugared, .. } => {
