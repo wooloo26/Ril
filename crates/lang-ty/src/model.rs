@@ -181,9 +181,6 @@ pub enum Ty {
     Infer(u32),
     Unknown,
     Param(DefinitionId),
-    /// Implicit per-parameter domain variable synthesized for an erased `type` function
-    /// value parameter annotated directly with a closed type set (e.g. `\x: Float -> ...`).
-    ImplicitParam(DefinitionId),
     Projection(Box<Ty>, DefinitionId),
     Adt(Arc<Adt>),
     Tuple(Vec<Member>),
@@ -191,10 +188,7 @@ pub enum Ty {
     Array(Box<Member>),
     Map(Box<Ty>, Box<Member>),
     Callable(Arc<Callable>),
-    TypeFn {
-        params: Vec<Ty>,
-        result: Box<Ty>,
-    },
+    TypeFn { params: Vec<Ty>, result: Box<Ty> },
     TypeValue(Option<Box<Ty>>),
     Domain(Vec<Ty>),
     Literal(Value),

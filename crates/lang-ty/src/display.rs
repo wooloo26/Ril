@@ -31,9 +31,7 @@ impl fmt::Display for Display<'_> {
             Ty::Bytes => f.write_str("bytes"),
             Ty::Never => f.write_str("never"),
             Ty::Infer(_) | Ty::Unknown => f.write_str("_"),
-            Ty::Param(id) | Ty::ImplicitParam(id) => {
-                f.write_str(&self.hir.definition(*id).name.value)
-            }
+            Ty::Param(id) => f.write_str(&self.hir.definition(*id).name.value),
             Ty::Projection(base, key) => write!(
                 f,
                 "{}.({})",

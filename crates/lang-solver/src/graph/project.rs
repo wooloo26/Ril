@@ -92,7 +92,11 @@ impl<R: RootId> Dbm<R> {
         let mut exact_subst: HashMap<usize, (usize, i128)> = HashMap::new();
         let mut exact_eq_atom: HashMap<Atom<R>, Atom<R>> = HashMap::new();
         if !remove_indices.is_empty()
-            && (!self.lin_le.is_empty() || !self.mul_le.is_empty() || !self.prod_eq.is_empty())
+            && (!self.lin_le.is_empty()
+                || !self.mul_le.is_empty()
+                || !self.prod_eq.is_empty()
+                || !self.sum_le.is_empty()
+                || !self.diff_eq.is_empty())
         {
             for &ridx in &remove_indices {
                 let in_lin = self
@@ -108,7 +112,15 @@ impl<R: RootId> Dbm<R> {
                         .iter()
                         .any(|(k, (a, b))| k == at || a == at || b == at)
                 });
-                if in_lin || in_mul || in_prod {
+                let in_sum = self
+                    .sum_le
+                    .iter()
+                    .any(|&(a, b, c, _)| a == ridx || b == ridx || c == ridx);
+                let in_diff = self
+                    .diff_eq
+                    .iter()
+                    .any(|&(t, hi, lo, _)| t == ridx || hi == ridx || lo == ridx);
+                if in_lin || in_mul || in_prod || in_sum || in_diff {
                     let mut best_any: Option<(usize, i128)> = None;
                     let mut best_zero: Option<usize> = None;
                     for &kidx in &keep {
@@ -206,21 +218,30 @@ impl<R: RootId> Dbm<R> {
                 new_ne.insert(c);
             }
         }
+        let remap_exact = |ov: usize| -> Option<usize> {
+            if let Some(Some(nv)) = remap.get(ov).copied() {
+                Some(nv)
+            } else if let Some(&(kold, 0)) = exact_subst.get(&ov) {
+                remap.get(kold).copied().flatten()
+            } else {
+                None
+            }
+        };
         let mut new_sum_le = HashSet::new();
         for &(oa, ob, oc, k) in &self.sum_le {
-            if let (Some(Some(na)), Some(Some(nb)), Some(Some(nc))) =
-                (remap.get(oa), remap.get(ob), remap.get(oc))
+            if let (Some(na), Some(nb), Some(nc)) =
+                (remap_exact(oa), remap_exact(ob), remap_exact(oc))
             {
-                let (x, y) = if na <= nb { (*na, *nb) } else { (*nb, *na) };
-                new_sum_le.insert((x, y, *nc, k));
+                let (x, y) = if na <= nb { (na, nb) } else { (nb, na) };
+                new_sum_le.insert((x, y, nc, k));
             }
         }
         let mut new_diff_eq = HashSet::new();
         for &(ot, ohi, olo, bonus) in &self.diff_eq {
-            if let (Some(Some(nt)), Some(Some(nhi)), Some(Some(nlo))) =
-                (remap.get(ot), remap.get(ohi), remap.get(olo))
+            if let (Some(nt), Some(nhi), Some(nlo)) =
+                (remap_exact(ot), remap_exact(ohi), remap_exact(olo))
             {
-                new_diff_eq.insert((*nt, *nhi, *nlo, bonus));
+                new_diff_eq.insert((nt, nhi, nlo, bonus));
             }
         }
         let mut new_lin_le = Vec::new();
@@ -255,15 +276,6 @@ impl<R: RootId> Dbm<R> {
             }
         }
         let mut new_mul_le = HashSet::new();
-        let remap_exact = |ov: usize| -> Option<usize> {
-            if let Some(Some(nv)) = remap.get(ov).copied() {
-                Some(nv)
-            } else if let Some(&(kold, 0)) = exact_subst.get(&ov) {
-                remap.get(kold).copied().flatten()
-            } else {
-                None
-            }
-        };
         for (of, or) in &self.mul_le {
             if let Some(nr) = remap_exact(*or) {
                 let mut nf = Vec::with_capacity(of.len());

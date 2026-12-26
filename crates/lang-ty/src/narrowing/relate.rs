@@ -364,25 +364,19 @@ impl Checker<'_> {
             {
                 self.relate_proofs_in_dbm(dctx, dbm, *left, truth);
                 // Soundness: if `right` mutates any variable/collection, drop invalidated `left` facts before `right`.
-                let mut mutated_vars = HashSet::new();
-                let mut resized_colls = HashSet::new();
-                let mut open_mut = super::invalidate::OpenMutation::None;
-                self.collect_loop_mutations_detailed_in(
-                    dctx.file,
-                    *right,
-                    &mut mutated_vars,
-                    &mut resized_colls,
-                    &mut open_mut,
-                );
-                for var in mutated_vars {
-                    dbm.forget_matching(|a| matches!(a, Atom::Val(p) if p.root == var));
+                let mut muts = super::invalidate::LoopMutations::default();
+                self.collect_loop_mutations_detailed_in(dctx.file, *right, &mut muts);
+                if !muts.mutated_places.is_empty()
+                    || !muts.indexed_places.is_empty()
+                    || !muts.resized_places.is_empty()
+                {
+                    dbm.forget_matching(|a| muts.atom_invalidated(a));
                 }
-                for coll in resized_colls {
-                    dbm.forget_matching(
-                        |a| matches!(a, Atom::Len(p) | Atom::Val(p) if p.root == coll),
-                    );
+                for ip in &muts.indexed_places {
+                    dbm.on_array_store_foralls(ip, None, None);
+                    dbm.bump_arr_version(ip);
                 }
-                match open_mut {
+                match muts.open_mut {
                     super::invalidate::OpenMutation::None => {}
                     super::invalidate::OpenMutation::EffectOnly => {
                         let empty = HashSet::new();

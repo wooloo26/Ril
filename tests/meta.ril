@@ -554,6 +554,31 @@ type RecordHasId = \R -> match <R> {
     _ -> <()>
 }
 
+type PlainParamOf = \F -> match <F> {
+    <fn(let A) @& -> _> -> <A>
+    _ -> <()>
+}
+
+type AnyModeParamOf = \F -> match <F> {
+    <fn(via let A) @& -> _> -> <A>
+    _ -> <()>
+}
+
+type MutParamOf = \F -> match <F> {
+    <fn(mut let A) @& -> _> -> <A>
+    _ -> <()>
+}
+
+meta let _ = Meta::assert(<PlainParamOf<fn(int) -> ()>> == <int>)
+meta let _ = Meta::assert(<PlainParamOf<fn(mut []int) -> ()>> == <()>)
+meta let _ = Meta::assert(<PlainParamOf<fn(ref []int) -> ()>> == <()>)
+meta let _ = Meta::assert(<AnyModeParamOf<fn(int) -> ()>> == <int>)
+meta let _ = Meta::assert(<AnyModeParamOf<fn(mut []int) -> ()>> == <[]int>)
+meta let _ = Meta::assert(<AnyModeParamOf<fn(ref []int) -> ()>> == <[]int>)
+meta let _ = Meta::assert(<MutParamOf<fn(mut []int) -> ()>> == <[]int>)
+meta let _ = Meta::assert(<MutParamOf<fn(ref []int) -> ()>> == <()>)
+meta let _ = Meta::assert(<MutParamOf<fn([]int) -> ()>> == <()>)
+
 meta let _ = Meta::assert(<ReturnOf<fn(int, str) @Clock -> f64>> == <f64>)
 meta let _ = Meta::assert(<ReturnOf<fn() @Clock &up -> int>> == <int>)
 meta let _ = Meta::assert(<ClockReturnOf<fn() @Clock -> str>> == <str>)

@@ -4435,6 +4435,47 @@ fn exclusive_ref_param(ref xs: []int) @Log -> int {
     }
 }
 
+-- Non-widened `recur @diverge` loop mutating `s.n` must preserve `Len(s.xs)` across iterations!
+fn fallback_loop_field_mutation_preserves_sibling_len(mut s: State, k: int) @Log -> int
+where
+    (Len<s.xs> > 0)
+{
+    recur @diverge 0 as step {
+        if step >= k {
+            s.n + s.xs[0]
+        } else {
+            Log::emit("tick")
+            s.n += s.xs[0]
+            if s.n > 100 {
+                recur(step + 2)
+            } else {
+                recur(step + 1)
+            }
+        }
+    }
+}
+
+-- `avail = total - off` survives temp projection and proves `off + i < len(dst)` through `min` chains!
+fn slice_copy_bounds_via_diff_sum_monotonicity(
+    mut dst: []int,
+    src: []int,
+    off |> U62,
+    count |> U62,
+) -> int {
+    let total = len(ref dst)
+    if off > total {
+        return 0
+    }
+    let avail = total - off
+    let want = if count < avail { count } else { avail }
+    let slen = len(src)
+    let copy_n = if slen < want { slen } else { want }
+    recur in(let i, 0..copy_n) {
+        dst[off + i] = src[i]
+    }
+    copy_n
+}
+
 -- @case effect_call_invalidates_shared_escaped_local_e0362 compile-fail E0362
 eff Mut { fn bump() -> () }
 fn bad() -> int {

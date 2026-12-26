@@ -1193,7 +1193,7 @@ impl Checker<'_> {
                             | Ty::Str
                             | Ty::Bytes
                             | Ty::TypeFn { .. }
-                            | Ty::ImplicitParam(_)
+                            | Ty::Param(_)
                             | Ty::Never
                     );
                 }

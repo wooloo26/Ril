@@ -210,7 +210,7 @@ impl Checker<'_> {
                         .iter()
                         .all(|t| matches!(self.normalize(t).erased_base(), Ty::F32 | Ty::F64))
             }
-            Ty::Param(id) | Ty::ImplicitParam(id) => generics.domains.get(&id).is_some_and(|dom| {
+            Ty::Param(id) => generics.domains.get(&id).is_some_and(|dom| {
                 !dom.is_empty()
                     && dom
                         .iter()
@@ -232,7 +232,7 @@ impl Checker<'_> {
                         .iter()
                         .any(|t| self.normalize(t).erased_base() == Ty::F32)
             }
-            Ty::Param(id) | Ty::ImplicitParam(id) => generics.domains.get(&id).is_some_and(|dom| {
+            Ty::Param(id) => generics.domains.get(&id).is_some_and(|dom| {
                 !dom.is_empty()
                     && dom
                         .iter()
@@ -261,7 +261,7 @@ impl Checker<'_> {
             Ty::Domain(dom) => dom
                 .iter()
                 .any(|t| self.ty_contains_f64_rec(generics, t, seen)),
-            Ty::Param(id) | Ty::ImplicitParam(id) => generics.domains.get(&id).is_none_or(|dom| {
+            Ty::Param(id) => generics.domains.get(&id).is_none_or(|dom| {
                 dom.iter()
                     .any(|t| self.ty_contains_f64_rec(generics, t, seen))
             }),

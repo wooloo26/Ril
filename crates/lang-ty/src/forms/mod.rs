@@ -325,7 +325,7 @@ impl Checker<'_> {
                 if let Some(id) = self.resolve(param.name.span) {
                     if allow_dom && let Ty::Domain(members) = self.normalize(&ty) {
                         env.generics_mut().domains.insert(id, members);
-                        self.bindings.insert(id, Ty::ImplicitParam(id));
+                        self.bindings.insert(id, Ty::Param(id));
                     } else {
                         self.bindings.insert(id, ty);
                     }

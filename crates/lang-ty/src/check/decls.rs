@@ -714,11 +714,18 @@ impl Checker<'_> {
             fn visit_handler(&mut self, ast: &'ast syntax::Ast, handler: &'ast syntax::Handler) {
                 let span = ast.expr(handler.value).span;
                 for (_, id) in self.hir.references_within(span) {
-                    self.captured.insert(id);
-                    if handler.mode == Mode::Shared {
-                        self.shared_escaped.insert(id);
+                    let def_span = self.hir.definition(id).name.span;
+                    if !(def_span.file == span.file
+                        && def_span.start >= span.start
+                        && def_span.end <= span.end)
+                    {
+                        self.captured.insert(id);
+                        if handler.mode == Mode::Shared {
+                            self.shared_escaped.insert(id);
+                        }
                     }
                 }
+                self.visit_expr(ast, handler.value);
             }
 
             fn visit_stmt(&mut self, ast: &'ast syntax::Ast, id: StmtId) {
@@ -766,7 +773,13 @@ impl Checker<'_> {
                     syntax::Expr::Unary { op, value } if op.value == "^mut" => {
                         let span = ast.expr(*value).span;
                         for (_, ref_id) in self.hir.references_within(span) {
-                            self.shared_escaped.insert(ref_id);
+                            let def_span = self.hir.definition(ref_id).name.span;
+                            if !(def_span.file == span.file
+                                && def_span.start >= span.start
+                                && def_span.end <= span.end)
+                            {
+                                self.shared_escaped.insert(ref_id);
+                            }
                         }
                     }
                     syntax::Expr::Call { args, .. } => {

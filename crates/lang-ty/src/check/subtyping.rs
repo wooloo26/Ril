@@ -70,15 +70,6 @@ impl Checker<'_> {
                     })
                 }
             }
-            (Ty::ImplicitParam(id), Ty::Domain(b)) => {
-                env.generics.domains.get(id).is_some_and(|dom| {
-                    !dom.is_empty()
-                        && dom.iter().all(|x| {
-                            b.iter()
-                                .any(|y| self.fits_with_coercion(env, x, y, allow_via_coercion))
-                        })
-                })
-            }
             (Ty::Param(id), _) => env
                 .generics
                 .values

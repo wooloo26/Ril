@@ -207,7 +207,7 @@ impl Checker<'_> {
                     for ((pat_mode, pat_ty), target_param) in
                         params.iter().zip(&target_call.parameters)
                     {
-                        if *pat_mode != Mode::Plain && *pat_mode != target_param.mode {
+                        if *pat_mode != Mode::Via && *pat_mode != target_param.mode {
                             return Ok(false);
                         }
                         if !self.match_type_pattern_inner(

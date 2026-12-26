@@ -651,17 +651,29 @@ impl<R: RootId> Dbm<R> {
         let (Some(ua), Some(ub)) = (self.atom_idx(a), self.atom_idx(b)) else {
             return Vec::new();
         };
-        let (x, y) = if ua <= ub { (ua, ub) } else { (ub, ua) };
-        self.sum_le
-            .iter()
-            .filter_map(|&(sx, sy, sc, sk)| {
-                if sx == x && sy == y {
-                    self.atoms.get(sc).cloned().map(|atom| (atom, sk))
-                } else {
-                    None
+        let mut out = Vec::new();
+        for &(sx, sy, sc, sk) in &self.sum_le {
+            let Some(atom_c) = self.atoms.get(sc) else {
+                continue;
+            };
+            // `sx + sy <= sc + sk`; if `ua - sx <= d1` and `ub - sy <= d2` (or swapped),
+            // then `ua + ub <= sc + (sk + d1 + d2)`.
+            let mut best: Option<i128> = None;
+            for (d1, d2) in [
+                (self.get(ua, sx), self.get(ub, sy)),
+                (self.get(ua, sy), self.get(ub, sx)),
+            ] {
+                if let (Some(d1), Some(d2)) = (d1, d2)
+                    && let Some(bound) = sk.checked_add(d1).and_then(|v| v.checked_add(d2))
+                {
+                    best = Some(best.map_or(bound, |prev| prev.min(bound)));
                 }
-            })
-            .collect()
+            }
+            if let Some(bound) = best {
+                out.push((atom_c.clone(), bound));
+            }
+        }
+        out
     }
 
     /// Sparse Fourier-Motzkin elimination of vertex `idx`: materializes transitive

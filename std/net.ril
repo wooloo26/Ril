@@ -327,9 +327,7 @@ pub fn unix_read_into<B: MutByteSeq>(
     let clen = Prim::len(chunk)
     let copy_n = if clen < want { clen } else { want }
     recur in(let i, 0..copy_n) {
-        if i < clen && off + i < total {
-            dst[off + i] = chunk[i]
-        }
+        dst[off + i] = chunk[i]
     }
     Ok(copy_n)
 }
@@ -373,9 +371,7 @@ pub fn tcp_read_into<B: MutByteSeq>(
     let clen = Prim::len(chunk)
     let copy_n = if clen < want { clen } else { want }
     recur in(let i, 0..copy_n) {
-        if i < clen && off + i < total {
-            dst[off + i] = chunk[i]
-        }
+        dst[off + i] = chunk[i]
     }
     Ok(copy_n)
 }

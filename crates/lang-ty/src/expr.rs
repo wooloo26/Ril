@@ -1108,8 +1108,7 @@ impl Checker<'_> {
                     _ => Ty::Unknown,
                 };
             }
-            if matches!(exp_base, Ty::Param(_) | Ty::ImplicitParam(_))
-                && self.is_float_scalar_in(&env.generics, &exp_base)
+            if matches!(exp_base, Ty::Param(_)) && self.is_float_scalar_in(&env.generics, &exp_base)
             {
                 let check = if self.float_scalar_includes_f32_in(&env.generics, &exp_base) {
                     crate::value::literal_f32(syntax).map(|_| ())

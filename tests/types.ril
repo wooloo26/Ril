@@ -862,14 +862,17 @@ type BadCross = \a: Orderable, b: Orderable -> a < b
 type MyFloatPred = \x: Float -> x == x
 meta let BAD = MyFloatPred<42>
 
--- @case ctl_fn_predicate_compile_pass compile-pass
-meta let CTL_OK0 = Meta::assert(Ctl::CtlFn<fn() -> int>)
-meta let CTL_OK1 = Meta::assert(Ctl::CtlFn<fn(int) -> ()>)
-meta let CTL_OK_EFF = Meta::assert(Ctl::CtlFn<fn(str) @& -> int>)
-meta let CTL_BAD_INT = Meta::assert(!Ctl::CtlFn<int>)
-meta let CTL_BAD_ARITY = Meta::assert(!Ctl::CtlFn<fn(int, int) -> ()>)
-meta let CTL_BAD_MUT = Meta::assert(!Ctl::CtlFn<fn(mut []int) -> ()>)
-meta let CTL_BAD_REF = Meta::assert(!Ctl::CtlFn<fn(ref []int) -> ()>)
+-- @case ctl_sig_predicate_compile_pass compile-pass
+meta let CTL_OK0 = Meta::assert(Ctl::Sig<fn() -> int>)
+meta let CTL_OK1 = Meta::assert(Ctl::Sig<fn(int) -> ()>)
+meta let CTL_OK_NEW = Meta::assert(Ctl::Sig<fn() -> new []int>)
+meta let CTL_OK_EFF = Meta::assert(Ctl::Sig<fn(str) @& -> int>)
+meta let CTL_BAD_INT = Meta::assert(!Ctl::Sig<int>)
+meta let CTL_BAD_ARITY = Meta::assert(!Ctl::Sig<fn(int, int) -> ()>)
+meta let CTL_BAD_MUT = Meta::assert(!Ctl::Sig<fn(mut []int) -> ()>)
+meta let CTL_BAD_REF = Meta::assert(!Ctl::Sig<fn(ref []int) -> ()>)
+meta let CTL_BAD_SHARED = Meta::assert(!Ctl::Sig<fn(^mut []int) -> ()>)
+meta let CTL_BAD_NEW = Meta::assert(!Ctl::Sig<fn(new []int) -> ()>)
 
 -- @case ctl_non_callable_arg_rejected_e0301 compile-fail E0301
 type BadCtl = Ctl<int>

@@ -1253,9 +1253,7 @@ pub fn with_seeded_entropy<T, @E>(
             let rem = n - pos
             let take = if rem < 8 { rem } else { 8 }
             recur in(let j, 0..take) {
-                if pos + j < len(ref out) {
-                    out[pos + j] = blk[j]
-                }
+                out[pos + j] = blk[j]
             }
             recur(pos + take)
         }

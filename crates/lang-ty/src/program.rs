@@ -732,7 +732,7 @@ impl TypedProgram {
             | Ty::Bytes
             | Ty::Never
             | Ty::Literal(_) => true,
-            Ty::Param(_) | Ty::ImplicitParam(_) => allow_params,
+            Ty::Param(_) => allow_params,
             Ty::Infer(_)
             | Ty::Projection(..)
             | Ty::Unknown
@@ -850,12 +850,7 @@ impl TypedProgram {
                 | Ty::Callable(_)
                 | Ty::TypeFn { .. }
                 | Ty::TypeValue(_) => return Some(false),
-                Ty::Param(_)
-                | Ty::ImplicitParam(_)
-                | Ty::Infer(_)
-                | Ty::Projection(..)
-                | Ty::Unknown
-                | Ty::Domain(_) => {
+                Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown | Ty::Domain(_) => {
                     return None;
                 }
                 Ty::Record(..) | Ty::Array(_) | Ty::Map(..) => return Some(true),
@@ -955,11 +950,7 @@ impl TypedProgram {
 
     fn is_thread_local_inner(&self, ty: &Ty, active: &mut Vec<DefinitionId>) -> Option<bool> {
         match ty {
-            Ty::Param(_)
-            | Ty::ImplicitParam(_)
-            | Ty::Infer(_)
-            | Ty::Projection(..)
-            | Ty::Unknown => None,
+            Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => None,
             Ty::Unit | Ty::Never | Ty::Bool | Ty::Int | Ty::F32 | Ty::F64 | Ty::Str | Ty::Bytes => {
                 Some(false)
             }

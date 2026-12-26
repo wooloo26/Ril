@@ -492,7 +492,7 @@ fn simulated_race_demo() -> int {
 
 ## 5. Standard library map (37 modules)
 
-- **Layer 0 (zero imports)**: `prim` (erased `Len`/`Pre`/`IsTag`/`All`/`In`, `Option`, `Result`, `Ordering`, `U8`–`U64`/`I8`–`I64`, `Range`, `@Sync`), `ctl` (`CtlFn`, `Ctl<F |> CtlFn>`, `Ctl::resume`, `Ctl::unwind`), `eff` (`Eff::{Suspend, Managed, Unbounded}`), `panic` (`Panic::recover`), `platform` (`TARGET`, `OS`, `ARCH`, `IS_*`, `HAS_*`).
+- **Layer 0 (zero imports)**: `prim` (erased `Len`/`Pre`/`IsTag`/`All`/`In`, `Option`, `Result`, `Ordering`, `U8`–`U64`/`I8`–`I64`, `Range`, `@Sync`), `ctl` (`Ctl::Sig`, `Ctl<F |> Sig>`, `Ctl::resume`, `Ctl::unwind`), `eff` (`Eff::{Suspend, Managed, Unbounded}`), `panic` (`Panic::recover`), `platform` (`TARGET`, `OS`, `ARCH`, `IS_*`, `HAS_*`).
 - **Prelude-reexported (12 modules → `prelude`)**: `prim`, `ctl`, `meta`, `array`, `bytes`, `map`, `math`, `numeric`, `options`, `results`, `set`, `string` (plus `clone`).
 - **Systems, FFI & concurrency**: `ffi` (`Error`, `Fault`, `Handle`, `OwnedHandle`, `Cfn`, `Symbol`, `@Ffi::Async`), `sys` (`Buffer`, `Arena`, `Atomic`, `Mmio`, `Static`, `Interrupt`, `Random`, `Layout`, `Bits`, `Endian`, `Fmt`, `Io`), `par` (`join`, `available_parallelism`), `sync` (`Mutex`, `Channel`, `SharedCell`), `conc` (M:N fibers + `Conc::sim`), `aio` (zero-copy `IoOp` + `Aio::with_sim`).
 - **Host/capability modules** (bridged to `@io` via `with_host` or deterministic simulators): `io`, `time` (`with_sim`, `timeout`), `env`, `path`, `fs` (`with_memory`), `net` (`with_sim`), `process`, `os`.

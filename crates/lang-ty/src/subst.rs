@@ -46,10 +46,9 @@ pub(super) fn substitute_eval(
             if let Some(GenericValue::Type(ty)) = generics.get(id) {
                 Some(ty.clone())
             } else {
-                None
+                value_param_tys.get(id).cloned()
             }
         }
-        Ty::ImplicitParam(id) => value_param_tys.get(id).cloned(),
         Ty::Callable(call) if !call.effect_vars.is_empty() => {
             let row = substitute_effect_row(
                 &EffectRow {

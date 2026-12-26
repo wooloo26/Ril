@@ -32,6 +32,57 @@ impl OpenMutation {
     }
 }
 
+/// Places mutated or resized inside a scanned expression or loop body.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct LoopMutations {
+    /// Whole slots or fields assigned directly (`x = ...`, `s.n += 1`).
+    pub(crate) mutated_places: HashSet<Place>,
+    /// Container/buffer places whose indexed elements were written (`xs[i] = ...`, `f(mut xs[i])`).
+    /// Preserves container `Len(p)` and nominal inner handle `p._` while wiping `p[...]` elements.
+    pub(crate) indexed_places: HashSet<Place>,
+    /// Places potentially resized or wholly overwritten (`Array::push(mut s.xs, v)`, `s.xs = []`).
+    pub(crate) resized_places: HashSet<Place>,
+    /// Coarsest open-state / effect mutation encountered.
+    pub(crate) open_mut: OpenMutation,
+}
+
+impl LoopMutations {
+    pub(crate) fn atom_invalidated(&self, atom: &Atom) -> bool {
+        match atom {
+            Atom::Val(p) => {
+                self.mutated_places
+                    .iter()
+                    .any(|mp| p.extends(mp) || mp.extends(p))
+                    || self
+                        .resized_places
+                        .iter()
+                        .any(|rp| p.extends(rp) || rp.extends(p))
+                    || self.indexed_places.iter().any(|ip| {
+                        p.extends(ip)
+                            && matches!(
+                                p.path.get(ip.path.len()),
+                                Some(PathStep::Index(_) | PathStep::Key(_))
+                            )
+                    })
+            }
+            Atom::Len(p) => {
+                self.mutated_places
+                    .iter()
+                    .any(|mp| p.extends(mp) && p.path.len() > mp.path.len())
+                    || self.resized_places.iter().any(|rp| p.extends(rp))
+                    || self.indexed_places.iter().any(|ip| {
+                        p.extends(ip)
+                            && matches!(
+                                p.path.get(ip.path.len()),
+                                Some(PathStep::Index(_) | PathStep::Key(_))
+                            )
+                    })
+            }
+            _ => false,
+        }
+    }
+}
+
 impl Checker<'_> {
     // -------------------------------------------------------------------------
     // Write, Call & Live Invalidation + Branch Merge
@@ -47,9 +98,7 @@ impl Checker<'_> {
         file: lang_source::span::FileId,
         callee: ExprId,
         args: impl Iterator<Item = (Mode, ExprId)>,
-        mutated_vars: &mut HashSet<DefinitionId>,
-        resized_colls: &mut HashSet<DefinitionId>,
-        open_mut: &mut OpenMutation,
+        out: &mut LoopMutations,
     ) {
         let ast = self.ast(file);
         let args: Vec<(Mode, ExprId)> = args.collect();
@@ -76,28 +125,32 @@ impl Checker<'_> {
                 if (matches!(mode, Mode::Mut | Mode::Shared) || plain_has_live)
                     && !param_preserves_len
                 {
-                    if let Some(id) = self.resolve_local_in(file, value) {
-                        resized_colls.insert(id);
-                        if self.locals.shared_live.contains(&id) {
-                            open_mut.merge(OpenMutation::AnyLive);
+                    if let Some(p) = self.place_in(file, value) {
+                        if self.locals.shared_live.contains(&p.root)
+                            || (!p.path.is_empty() && !self.place_spine_is_exclusive(&p))
+                        {
+                            out.open_mut.merge(OpenMutation::AnyLive);
                         }
+                        out.resized_places.insert(p);
                     } else if self.is_indexed_subplace_in(file, value) {
                         if let Some(root) = self.indexed_root_place_in(file, value) {
-                            mutated_vars.insert(root.root);
-                            if self.locals.shared_live.contains(&root.root) {
-                                open_mut.merge(OpenMutation::AnyLive);
+                            if self.locals.shared_live.contains(&root.root)
+                                || (!root.path.is_empty() && !self.place_spine_is_exclusive(&root))
+                            {
+                                out.open_mut.merge(OpenMutation::AnyLive);
                             }
+                            out.indexed_places.insert(root);
                         } else {
-                            open_mut.merge(OpenMutation::AnyLive);
+                            out.open_mut.merge(OpenMutation::AnyLive);
                         }
                     } else {
                         for (_, ref_id) in self.hir.references_within(arg_span) {
-                            resized_colls.insert(ref_id);
+                            out.resized_places.insert(Place::local(ref_id));
                         }
                     }
                     if mode == Mode::Shared {
                         any_shared_arg = true;
-                        open_mut.merge(OpenMutation::AnyLive);
+                        out.open_mut.merge(OpenMutation::AnyLive);
                     }
                 }
             }
@@ -146,23 +199,11 @@ impl Checker<'_> {
             _ => OpenMutation::AnyLive,
         };
         if !length_preserving || call_open_kind != OpenMutation::None {
-            open_mut.merge(call_open_kind);
+            out.open_mut.merge(call_open_kind);
         }
-        self.collect_loop_mutations_detailed_in(
-            file,
-            callee,
-            mutated_vars,
-            resized_colls,
-            open_mut,
-        );
+        self.collect_loop_mutations_detailed_in(file, callee, out);
         for &(_, value) in &args {
-            self.collect_loop_mutations_detailed_in(
-                file,
-                value,
-                mutated_vars,
-                resized_colls,
-                open_mut,
-            );
+            self.collect_loop_mutations_detailed_in(file, value, out);
         }
     }
 
@@ -185,19 +226,19 @@ impl Checker<'_> {
         resized_colls: &mut HashSet<DefinitionId>,
         has_open: &mut bool,
     ) {
-        let mut open_mut = if *has_open {
-            OpenMutation::AnyLive
-        } else {
-            OpenMutation::None
+        let mut out = LoopMutations {
+            open_mut: if *has_open {
+                OpenMutation::AnyLive
+            } else {
+                OpenMutation::None
+            },
+            ..Default::default()
         };
-        self.collect_loop_mutations_detailed_in(
-            file,
-            expr,
-            mutated_vars,
-            resized_colls,
-            &mut open_mut,
-        );
-        if open_mut != OpenMutation::None {
+        self.collect_loop_mutations_detailed_in(file, expr, &mut out);
+        mutated_vars.extend(out.mutated_places.into_iter().map(|p| p.root));
+        mutated_vars.extend(out.indexed_places.into_iter().map(|p| p.root));
+        resized_colls.extend(out.resized_places.into_iter().map(|p| p.root));
+        if out.open_mut != OpenMutation::None {
             *has_open = true;
         }
     }
@@ -206,18 +247,14 @@ impl Checker<'_> {
         &self,
         file: lang_source::span::FileId,
         expr: ExprId,
-        mutated_vars: &mut HashSet<DefinitionId>,
-        resized_colls: &mut HashSet<DefinitionId>,
-        open_mut: &mut OpenMutation,
+        out: &mut LoopMutations,
     ) {
         use lang_syntax::visit::{AstVisitor, WithExprMode, walk_expr, walk_stmt};
 
         struct LoopMutationCollector<'a> {
             checker: &'a Checker<'a>,
             file: lang_source::span::FileId,
-            mutated_vars: &'a mut HashSet<DefinitionId>,
-            resized_colls: &'a mut HashSet<DefinitionId>,
-            open_mut: &'a mut OpenMutation,
+            out: &'a mut LoopMutations,
         }
 
         impl<'ast> AstVisitor<'ast> for LoopMutationCollector<'_> {
@@ -267,18 +304,44 @@ impl Checker<'_> {
                                     self.checker.is_map_indexed_write_in(self.file, *left)
                             {
                                 if let Some(p) = self.checker.resolve_place_in(self.file, base) {
-                                    self.mutated_vars.insert(p.root);
-                                    self.resized_colls.insert(p.root);
+                                    if self.checker.locals.shared_live.contains(&p.root)
+                                        || (!p.path.is_empty()
+                                            && !self.checker.place_spine_is_exclusive(&p))
+                                    {
+                                        self.out.open_mut.merge(OpenMutation::AnyLive);
+                                    }
+                                    self.out.mutated_places.insert(p.clone());
+                                    self.out.resized_places.insert(p);
                                 } else {
-                                    self.open_mut.merge(OpenMutation::AnyLive);
+                                    self.out.open_mut.merge(OpenMutation::AnyLive);
                                 }
                             } else if let Some(p) = self.checker.place_in(self.file, *left) {
-                                self.mutated_vars.insert(p.root);
-                                if !self.checker.is_indexed_subplace_in(self.file, *left) {
-                                    self.resized_colls.insert(p.root);
+                                if self.checker.locals.shared_live.contains(&p.root)
+                                    || (!p.path.is_empty()
+                                        && !self.checker.place_spine_is_exclusive(&p))
+                                {
+                                    self.out.open_mut.merge(OpenMutation::AnyLive);
                                 }
-                            } else if !self.checker.is_indexed_subplace_in(self.file, *left) {
-                                self.open_mut.merge(OpenMutation::AnyLive);
+                                if !self.checker.is_indexed_subplace_in(self.file, *left) {
+                                    self.out.resized_places.insert(p.clone());
+                                }
+                                self.out.mutated_places.insert(p);
+                            } else if self.checker.is_indexed_subplace_in(self.file, *left) {
+                                if let Some(root) =
+                                    self.checker.indexed_root_place_in(self.file, *left)
+                                {
+                                    if self.checker.locals.shared_live.contains(&root.root)
+                                        || (!root.path.is_empty()
+                                            && !self.checker.place_spine_is_exclusive(&root))
+                                    {
+                                        self.out.open_mut.merge(OpenMutation::AnyLive);
+                                    }
+                                    self.out.indexed_places.insert(root);
+                                } else {
+                                    self.out.open_mut.merge(OpenMutation::AnyLive);
+                                }
+                            } else {
+                                self.out.open_mut.merge(OpenMutation::AnyLive);
                             }
                         }
                         self.visit_expr(ast, *left);
@@ -289,9 +352,7 @@ impl Checker<'_> {
                             self.file,
                             *callee,
                             args.iter().map(|a| (a.mode, a.value)),
-                            self.mutated_vars,
-                            self.resized_colls,
-                            self.open_mut,
+                            self.out,
                         );
                     }
                     Expr::Pipeline {
@@ -304,12 +365,7 @@ impl Checker<'_> {
                             let extra = std::iter::once((*mode, *value))
                                 .chain(args.iter().map(|a| (a.mode, a.value)));
                             self.checker.collect_call_mutations_detailed_in(
-                                self.file,
-                                *callee,
-                                extra,
-                                self.mutated_vars,
-                                self.resized_colls,
-                                self.open_mut,
+                                self.file, *callee, extra, self.out,
                             );
                         }
                         _ => {
@@ -317,9 +373,7 @@ impl Checker<'_> {
                                 self.file,
                                 *target,
                                 std::iter::once((*mode, *value)),
-                                self.mutated_vars,
-                                self.resized_colls,
-                                self.open_mut,
+                                self.out,
                             );
                         }
                     },
@@ -332,9 +386,7 @@ impl Checker<'_> {
         let mut collector = LoopMutationCollector {
             checker: self,
             file,
-            mutated_vars,
-            resized_colls,
-            open_mut,
+            out,
         };
         collector.visit_expr(self.ast(file), expr);
     }

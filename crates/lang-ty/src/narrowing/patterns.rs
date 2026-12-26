@@ -1148,22 +1148,15 @@ impl Checker<'_> {
         base: &Dbm,
         body: ExprId,
     ) -> (Dbm, HashSet<DefinitionId>) {
-        let mut mutated_vars = HashSet::new();
-        let mut resized_colls = HashSet::new();
-        let mut open_mut = super::invalidate::OpenMutation::None;
-        self.collect_loop_mutations_detailed_in(
-            env.ctx.file,
-            body,
-            &mut mutated_vars,
-            &mut resized_colls,
-            &mut open_mut,
-        );
-        let has_open = open_mut != super::invalidate::OpenMutation::None;
+        let mut muts = super::invalidate::LoopMutations::default();
+        self.collect_loop_mutations_detailed_in(env.ctx.file, body, &mut muts);
+        let has_open = muts.open_mut != super::invalidate::OpenMutation::None;
         let empty_excluded = HashSet::new();
         let mut varying_outer = HashSet::new();
-        varying_outer.extend(mutated_vars.iter().copied());
-        varying_outer.extend(resized_colls.iter().copied());
-        match open_mut {
+        varying_outer.extend(muts.mutated_places.iter().map(|p| p.root));
+        varying_outer.extend(muts.indexed_places.iter().map(|p| p.root));
+        varying_outer.extend(muts.resized_places.iter().map(|p| p.root));
+        match muts.open_mut {
             super::invalidate::OpenMutation::None => {}
             super::invalidate::OpenMutation::EffectOnly => {
                 for &id in &self.locals.live {
@@ -1187,31 +1180,39 @@ impl Checker<'_> {
             }
         }
         let mut nonneg_var_adds = Vec::new();
-        for &var in &mutated_vars {
-            if self.locals.confined_locals.contains(&var)
-                && base.is_nonneg(&Atom::Val(Place::local(var)))
-                && self.var_only_nonneg_literal_adds(env, body, var)
+        for mp in &muts.mutated_places {
+            if mp.path.is_empty()
+                && self.locals.confined_locals.contains(&mp.root)
+                && base.is_nonneg(&Atom::Val(Place::local(mp.root)))
+                && self.var_only_nonneg_literal_adds(env, body, mp.root)
             {
-                nonneg_var_adds.push(var);
+                nonneg_var_adds.push(mp.root);
             }
         }
         let mut out = base.clone();
         let mut preserved_by_root: std::collections::HashMap<DefinitionId, HashSet<String>> =
             std::collections::HashMap::new();
-        for &coll in &resized_colls {
-            if !mutated_vars.contains(&coll)
-                && let Some(ty) = self.bindings.get(&coll).cloned()
+        let mutated_roots: HashSet<DefinitionId> = muts
+            .mutated_places
+            .iter()
+            .filter(|p| p.path.is_empty())
+            .map(|p| p.root)
+            .collect();
+        for rp in &muts.resized_places {
+            if rp.path.is_empty()
+                && !mutated_roots.contains(&rp.root)
+                && let Some(ty) = self.bindings.get(&rp.root).cloned()
             {
                 let fields = self.immutable_value_record_fields(env, &ty);
                 if !fields.is_empty() {
-                    preserved_by_root.insert(coll, fields);
+                    preserved_by_root.insert(rp.root, fields);
                 }
             }
         }
         if has_open {
             let live_ids: Vec<DefinitionId> = self.locals.live.iter().copied().collect();
             for id in live_ids {
-                if !mutated_vars.contains(&id)
+                if !mutated_roots.contains(&id)
                     && !preserved_by_root.contains_key(&id)
                     && let Some(ty) = self.bindings.get(&id).cloned()
                 {
@@ -1232,15 +1233,20 @@ impl Checker<'_> {
                             .is_some_and(|fs| fs.contains(name.as_str()))
                 )
         };
-        for var in mutated_vars {
-            out.forget_matching(|a| matches!(a, Atom::Val(p) if p.root == var));
-        }
-        for coll in resized_colls {
-            out.forget_matching(|a| {
-                matches!(a, Atom::Len(p) | Atom::Val(p) if p.root == coll && !is_preserved_field(p))
+        if !muts.mutated_places.is_empty()
+            || !muts.indexed_places.is_empty()
+            || !muts.resized_places.is_empty()
+        {
+            out.forget_matching(|a| match a {
+                Atom::Val(p) | Atom::Len(p) => !is_preserved_field(p) && muts.atom_invalidated(a),
+                _ => false,
             });
         }
-        match open_mut {
+        for ip in &muts.indexed_places {
+            out.on_array_store_foralls(ip, None, None);
+            out.bump_arr_version(ip);
+        }
+        match muts.open_mut {
             super::invalidate::OpenMutation::None => {}
             super::invalidate::OpenMutation::EffectOnly => {
                 out.forget_matching(|a| match a {
