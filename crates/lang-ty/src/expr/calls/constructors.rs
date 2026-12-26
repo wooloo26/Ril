@@ -813,31 +813,51 @@ impl Checker<'_> {
                 Ty::Array(Box::new(Member::plain(elem)))
             }
             Intrinsic::ReflectEffOps => {
-                if !target_res
-                    .and_then(lang_hir::Resolution::definition)
-                    .is_some_and(|id| {
-                        matches!(self.hir.definition(id).kind, DefinitionKind::Effect(_))
-                    })
+                let target_path = match &self.ast(env.ctx.file).expr(target_arg.value).value {
+                    Expr::Path(path) => Some(path.clone()),
+                    _ => None,
+                };
+                if let Some(path) = target_path
+                    && target_res
+                        .and_then(lang_hir::Resolution::definition)
+                        .is_some_and(|id| {
+                            matches!(
+                                self.hir.definition(id).kind,
+                                DefinitionKind::Effect(_) | DefinitionKind::EffectAlias
+                            )
+                        })
                 {
+                    let _ = self.expand_effect_target_leaves(env, &path, target_span, false);
+                } else {
                     self.error(
                         Code::E0301,
                         target_span,
-                        "Meta::eff_ops requires a declared effect target",
+                        "Meta::eff_ops requires a declared effect or effect alias target",
                     );
                 }
                 Ty::Array(Box::new(Member::plain(Ty::Str)))
             }
             Intrinsic::ReflectEffOpAttrs => {
-                if !target_res
-                    .and_then(lang_hir::Resolution::definition)
-                    .is_some_and(|id| {
-                        matches!(self.hir.definition(id).kind, DefinitionKind::Effect(_))
-                    })
+                let target_path = match &self.ast(env.ctx.file).expr(target_arg.value).value {
+                    Expr::Path(path) => Some(path.clone()),
+                    _ => None,
+                };
+                if let Some(path) = target_path
+                    && target_res
+                        .and_then(lang_hir::Resolution::definition)
+                        .is_some_and(|id| {
+                            matches!(
+                                self.hir.definition(id).kind,
+                                DefinitionKind::Effect(_) | DefinitionKind::EffectAlias
+                            )
+                        })
                 {
+                    let _ = self.expand_effect_target_leaves(env, &path, target_span, false);
+                } else {
                     self.error(
                         Code::E0301,
                         target_span,
-                        "Meta::eff_op_attrs requires a declared effect target",
+                        "Meta::eff_op_attrs requires a declared effect or effect alias target",
                     );
                 }
                 let (Some(op_arg), Some(attr_arg)) = (args.get(1), args.get(2)) else {

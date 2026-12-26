@@ -1327,11 +1327,9 @@ impl<'a> Collector<'a> {
                     if !c.open_effects && c.effect_vars.is_empty() && c.effect_infers.is_empty() {
                         let mut heads = Vec::new();
                         for eff in &c.effects {
-                            for leaf in self.program.expand_pure_spread_effect(eff) {
-                                let base = leaf.split('<').next().unwrap_or(leaf.as_str());
-                                let head = base.rsplit("::").next().unwrap_or(base);
-                                heads.push(head.to_owned());
-                            }
+                            let base = eff.split('<').next().unwrap_or(eff.as_str());
+                            let head = base.rsplit("::").next().unwrap_or(base);
+                            heads.push(head.to_owned());
                         }
                         Some(heads)
                     } else {
@@ -1370,29 +1368,30 @@ impl<'a> Collector<'a> {
             return false;
         }
         callable.effects.iter().all(|eff| {
-            self.program
-                .expand_pure_spread_effect(eff)
-                .into_iter()
-                .all(|leaf| {
-                    if !self.program.effect_has_ctl(&leaf) {
-                        return true;
-                    }
-                    let Some(eff_def) = self.program.effect_definition(&leaf) else {
-                        return false;
-                    };
-                    self.program.hir.effect_operations(eff_def).all(|op_id| {
-                        if !self.program.hir.is_ctl_operation(op_id) {
-                            return true;
-                        }
-                        let op_eff = self.program.hir.operation_effect(op_id).unwrap_or(eff_def);
-                        let key = format!(
-                            "{}::{}",
-                            self.program.hir.definition(op_eff).name.value,
-                            self.program.hir.definition(op_id).name.value
-                        );
-                        ctx.handlers.iter().any(|(k, _, _)| k.op == key)
-                    })
-                })
+            if !self.program.effect_has_ctl(eff) {
+                return true;
+            }
+            let Some(eff_def) = self.program.effect_definition(eff) else {
+                return false;
+            };
+            let ctl_ops: Vec<_> = self
+                .program
+                .hir
+                .effect_operations(eff_def)
+                .filter(|&op_id| self.program.hir.is_ctl_operation(op_id))
+                .collect();
+            if ctl_ops.is_empty() {
+                return false;
+            }
+            ctl_ops.into_iter().all(|op_id| {
+                let op_eff = self.program.hir.operation_effect(op_id).unwrap_or(eff_def);
+                let key = format!(
+                    "{}::{}",
+                    self.program.hir.definition(op_eff).name.value,
+                    self.program.hir.definition(op_id).name.value
+                );
+                ctx.handlers.iter().any(|(k, _, _)| k.op == key)
+            })
         })
     }
 

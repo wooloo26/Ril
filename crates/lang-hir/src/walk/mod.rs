@@ -354,7 +354,7 @@ impl Walk<'_> {
         &mut self,
         path: &Path,
         qual_err: Code,
-        allow_defer: bool,
+        _allow_defer: bool,
         last_arg_offset: usize,
         mut walk_arg: impl FnMut(&mut Self, Option<Target>, usize, &GenericArg),
     ) {
@@ -395,17 +395,6 @@ impl Walk<'_> {
                             Some(target)
                         }
                         Err(err) => {
-                            if allow_defer
-                                && self.program.defer_operation(
-                                    current,
-                                    self.scope,
-                                    &segment.name,
-                                    path,
-                                    &err,
-                                )
-                            {
-                                return None;
-                            }
                             self.errors.push(err);
                             None
                         }

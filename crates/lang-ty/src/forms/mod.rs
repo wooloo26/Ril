@@ -652,7 +652,7 @@ impl Checker<'_> {
         }
         env.flags.mode_scope = enclosing;
         let allow_explicit_behaviors = named && env.ctx.phase == Phase::Runtime;
-        let (effect_row, explicit_behavior_spans, _) = self.expand_effect_paths(
+        let (effect_row, explicit_behavior_spans, _) = self.expand_effect_paths_recording(
             env,
             &signature.obligations.effects,
             false,

@@ -245,11 +245,7 @@ pub eff Unix {
 }
 
 -- Composite IP networking capability effect combining DNS, TCP, and UDP.
-pub eff Network {
-    ..Dns
-    ..Tcp
-    ..Udp
-}
+pub eff Network = Dns + Tcp + Udp
 
 -- Resolves `host` into a list of IP address strings using the active `Dns` handler.
 pub fn resolve(host: str) @Dns -> new !<[]str, Error> {

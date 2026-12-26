@@ -109,10 +109,7 @@ pub eff Write {
 }
 
 -- Composite read/write filesystem capability effect.
-pub eff FileSystem {
-    ..Read
-    ..Write
-}
+pub eff FileSystem = Read + Write
 
 -- Reads the entire contents of `path` as raw `bytes` (`@Fs::Read`).
 pub fn read_bytes(path: str) @Read -> new !<bytes, str> {

@@ -394,7 +394,7 @@ pub fn consume_token(t: Token) -> () {
     let Token::(.{ k }) = t
     Ctl::unwind(k)
 }
-pub fn with_defer(cb: fn() @fn -> ()) -> () {
+pub fn with_defer(cb: fn() @ @no(ctl) -> ()) -> () {
     defer cb()
 }
 "#;
@@ -406,8 +406,8 @@ pub fn with_defer(cb: fn() @fn -> ()) -> () {
     assert!(
         decoded.functions["pkg/kiface.ril::with_defer"]
             .signature
-            .contains("@fn"),
-        "expected @fn in published interface signature: {:?}",
+            .contains("@ @no(ctl)"),
+        "expected @ @no(ctl) in published interface signature: {:?}",
         decoded.functions["pkg/kiface.ril::with_defer"].signature
     );
     for (mount, bytes) in [

@@ -580,9 +580,10 @@ pub enum StmtKind {
     Type(Box<TypeDecl>),
     Effect {
         name: Name,
+        rep_vis: RepVisibility,
+        is_ctl: bool,
         generics: Vec<GenericParam>,
         operations: Vec<StmtId>,
-        spreads: Vec<TypeId>,
     },
     EffectAlias {
         name: Name,

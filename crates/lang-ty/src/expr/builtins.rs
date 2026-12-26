@@ -412,14 +412,21 @@ impl Checker<'_> {
             }
             Some(Intrinsic::RecoverPanic) => match self.normalize(&first) {
                 Ty::Callable(call) if call.parameters.is_empty() => {
+                    let has_disallowed_effect = call.open_effects
+                        || !call.effect_vars.is_empty()
+                        || call.effects.iter().any(|eff| {
+                            eff == "io"
+                                || self.effect_label_has_ctl(eff)
+                                || self.effect_definition(eff).is_none_or(|id| {
+                                    self.hir.effect_operations(id).next().is_some()
+                                })
+                        });
                     if args.first().is_some_and(|arg| {
                         !matches!(
                             self.ast(env.ctx.file).expr(arg.value).value,
                             Expr::Closure { .. }
                         )
-                    }) && (call.open_effects
-                        || !call.effects.is_empty()
-                        || !call.effect_vars.is_empty())
+                    }) && has_disallowed_effect
                     {
                         self.error(
                             Code::E0608,

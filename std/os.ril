@@ -8,13 +8,7 @@ use std/process
 use std/time
 
 -- Composite capability effect bundling all standard host-OS effects.
-pub eff System {
-    ..Io::Console
-    ..Fs::FileSystem
-    ..Env::Environment
-    ..Time::Timer
-    ..Process::Runner
-}
+pub eff System = Io::Console + Fs::FileSystem + Env::Environment + Time::Timer + Process::Runner
 
 -- Executes `action` with all standard host-OS capabilities bridged to the host (`@io`).
 pub fn with_host<T, @E>(via action: fn() @System @E & -> infer T) @io @E @gc -> infer T {

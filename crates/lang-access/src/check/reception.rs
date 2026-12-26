@@ -1469,6 +1469,7 @@ impl Analyzer<'_> {
                     defer_ctx.file = action.file;
                     defer_ctx.scope = action.span;
                     defer_ctx.handlers = action.handlers;
+                    defer_ctx.handled_effects = action.handled_effects;
                     defer_ctx.no_ctl = Some(action.span);
                     defer_ctx.ctl_boundary = action.ctl_boundary;
                     defer_ctx.defers.clear();
@@ -1484,6 +1485,7 @@ impl Analyzer<'_> {
             defer_ctx.file = action.file;
             defer_ctx.scope = action.span;
             defer_ctx.handlers = action.handlers;
+            defer_ctx.handled_effects = action.handled_effects;
             defer_ctx.no_ctl = Some(action.span);
             defer_ctx.ctl_boundary = action.ctl_boundary;
             defer_ctx.defers.clear();

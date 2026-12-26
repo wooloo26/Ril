@@ -555,12 +555,13 @@ fn hash_stmt(via ast: Ast, mut h: Hasher, id: StmtId) -> () {
             }
             hash_paths(ast, mut h, td.guards)
         }
-        StmtKind::Effect(name, generics, ops, spreads) -> {
+        StmtKind::Effect(name, rep_vis, is_ctl, generics, ops) -> {
             mix(mut h, 3)
             mix_name(mut h, name)
+            mix_rep_vis(mut h, rep_vis)
+            mix_bool(mut h, is_ctl)
             hash_generic_params(ast, mut h, generics)
             hash_stmts(ast, mut h, ops)
-            hash_tys(ast, mut h, spreads)
         }
         StmtKind::EffectAlias(name, generics, items) -> {
             mix(mut h, 14)

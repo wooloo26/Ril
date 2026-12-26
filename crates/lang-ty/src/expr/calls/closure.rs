@@ -507,13 +507,9 @@ impl Checker<'_> {
         let actual = self.normalize(actual_ty);
         match (&formal, &actual) {
             (Ty::Callable(f), Ty::Callable(a)) if f.open_effects => {
-                for eff in a
-                    .effects
-                    .iter()
-                    .flat_map(|eff| self.expand_pure_spread_effect(eff))
-                {
-                    if !f.effects.iter().any(|cov| self.effect_covers(cov, &eff)) {
-                        env.flow.effects.effects_seen.insert(eff);
+                for eff in &a.effects {
+                    if !f.effects.iter().any(|cov| self.effect_covers(cov, eff)) {
+                        env.flow.effects.effects_seen.insert(eff.clone());
                     }
                 }
                 for &var in &a.effect_vars {

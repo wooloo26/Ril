@@ -12,8 +12,8 @@ pub use std/sync::SharedCell
 use std/sys
 use std/time
 
--- Cooperative concurrency capability effect.
-pub eff Conc {
+-- Cooperative concurrency capability effect (sealed to `std/conc`).
+pub eff Conc(sub) {
     fn yield_now() @ctl -> ()
 }
 
@@ -267,7 +267,7 @@ pub fn sim<T, @E>(
     start_ms |> U62 = 0,
     via action: fn() @Conc @Time::Timer @Sync @E & -> infer T,
 ) @E @gc -> infer T {
-    with Sync::fence = \-> ()
+    with Sync = .{}
     let prev = sim_enter_raw(seed, start_ms)
     defer sim_exit_raw(prev)
     with {

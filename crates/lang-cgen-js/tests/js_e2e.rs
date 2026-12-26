@@ -781,7 +781,6 @@ fn main() @io -> () {
 
             let sibling_ran = Sys::Atomic::with_cell<U64>(0, \a -> {
                 let res = Panic::recover(\-> {
-                    with Sync::fence = \-> ()
                     let _ = Par::join<int, int>(
                         \-> { panic("left_boom"); 0 },
                         \-> { let _ = Sys::Atomic::fetch_add(a, 7); 1 },
@@ -972,59 +971,57 @@ fn main() @io -> () {
     Sync::with_host(\-> {
         let _ = Sync::SharedCell::update(cell, \snap -> (derive(snap, d) { d.count += 5 }, ()))
     })
-    let rb = Panic::recover(\-> {
-        with Sync::fence = \-> ()
-        Sync::SharedCell::update(cell, \snap -> {
-            let _ = derive(snap, d) { d.count += 99 }
-            if snap.count >= 0 { panic("js_rcu_abort") }
-            (snap, 0)
+    let rb = Sync::with_host(\-> {
+        Panic::recover(\-> {
+            Sync::SharedCell::update(cell, \snap -> {
+                let _ = derive(snap, d) { d.count += 99 }
+                if snap.count >= 0 { panic("js_rcu_abort") }
+                (snap, 0)
+            })
         })
     })
     let rb_ok = match rb { Err(_) -> 1; Ok(_) -> 0 }
     let c_val = Sync::with_host(\-> Sync::SharedCell::load(cell).count)
 
     -- 2. Deterministic `Conc::sim` + `Net::with_sim` + `Conc::race` + `defer` LIFO unwind.
-    let sim_res = {
-        with Sync::fence = \-> ()
+    let sim_res = Conc::sim(2026, 0, \-> {
         let log = Sync::SharedCell::create(State.{ count: 0, trace: [] })
-        Conc::sim(2026, 0, \-> {
-            let cfg = Net::SimConfig::(.{ latency_ms: 500 })
-            Net::with_sim(cfg, \-> {
-                let l = match Net::tcp_listen(Net::SocketAddr::(.{ host: "127.0.0.1", port: 0 })) {
-                    Ok(x) -> x
-                    Err(e) -> panic(Net::err_message(e))
-                }
-                defer Net::Tcp::close_listener(l)
-                let addr = match Net::Tcp::local_addr(ref l) {
-                    Ok(a) -> a
-                    Err(e) -> panic(Net::err_message(e))
-                }
-                let w = Conc::race(
-                    \-> {
-                        defer log_ev(log, 1)
-                        defer log_ev(log, 2)
-                        match Net::tcp_connect(addr) {
-                            Ok(s) -> {
-                                defer Net::Tcp::close_stream(s)
-                                "ok"
-                            }
-                            Err(_) -> "err"
+        let cfg = Net::SimConfig::(.{ latency_ms: 500 })
+        Net::with_sim(cfg, \-> {
+            let l = match Net::tcp_listen(Net::SocketAddr::(.{ host: "127.0.0.1", port: 0 })) {
+                Ok(x) -> x
+                Err(e) -> panic(Net::err_message(e))
+            }
+            defer Net::Tcp::close_listener(l)
+            let addr = match Net::Tcp::local_addr(ref l) {
+                Ok(a) -> a
+                Err(e) -> panic(Net::err_message(e))
+            }
+            let w = Conc::race(
+                \-> {
+                    defer log_ev(log, 1)
+                    defer log_ev(log, 2)
+                    match Net::tcp_connect(addr) {
+                        Ok(s) -> {
+                            defer Net::Tcp::close_stream(s)
+                            "ok"
                         }
-                    },
-                    \-> {
-                        Time::sleep_ms(100)
-                        77
-                    },
-                )
-                let wv = match w { Conc::Winner::Second(n) -> n; Conc::Winner::First(_) -> 0 }
-                let evs = Sync::SharedCell::load(log).trace
-                let e0 = evs?[0] ?? 0
-                let e1 = evs?[1] ?? 0
-                let t = Time::now_ms()
-                "{wv}:{t}:{e0},{e1}"
-            })
+                        Err(_) -> "err"
+                    }
+                },
+                \-> {
+                    Time::sleep_ms(100)
+                    77
+                },
+            )
+            let wv = match w { Conc::Winner::Second(n) -> n; Conc::Winner::First(_) -> 0 }
+            let evs = Sync::SharedCell::load(log).trace
+            let e0 = evs?[0] ?? 0
+            let e1 = evs?[1] ?? 0
+            let t = Time::now_ms()
+            "{wv}:{t}:{e0},{e1}"
         })
-    }
+    })
 
     -- 3. `Conc::with_host` + `Conc::scope` + `spawn`/`join`/`race`/`blocking`.
     let host_res = Conc::with_host(\-> {
@@ -1048,10 +1045,9 @@ fn main() @io -> () {
     -- 4. Multi-hop `Conc::sim` exact runnable accounting: sibling yields + nested joins must
     --    all finish at `now_ms == 0` BEFORE the 50ms timer wakes, deterministically across runs.
     let run_det = \-> {
-        with Sync::fence = \-> ()
+        with Conc::sim(77, 0)
         let log = Sync::SharedCell::create(State.{ count: 0, trace: [] })
-        Conc::sim(77, 0, \-> {
-            Conc::scope(\mut s -> {
+        Conc::scope(\mut s -> {
                 let sleeper = Conc::spawn(mut s, \-> {
                     Time::sleep_ms(50)
                     log_ev(log, 999)
@@ -1079,7 +1075,6 @@ fn main() @io -> () {
                 let last = tr?[len(tr) - 1] ?? 0
                 "{wake_t}:{len(tr)}:{last}:{tr?[0] ?? 0}:{tr?[1] ?? 0}:{tr?[2] ?? 0}"
             })
-        })
     }
     let d1 = run_det()
     let d2 = run_det()

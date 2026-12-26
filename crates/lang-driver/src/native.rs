@@ -1363,7 +1363,7 @@ fn package_safe_in_process(package: &VirtualPackage) -> bool {
             || text.contains("std/env")
             || text.contains("std/platform")
             || text.contains("Io::read")
-            || text.contains("Console::read_stdin")
+            || text.contains("Input::read_stdin")
             || text.contains("Fs::")
             || text.contains("Net::")
             || text.contains("Os::")
@@ -1829,7 +1829,7 @@ mod tests {
             "use std/os\nfn main() -> () { () }"
         )));
         assert!(!package_safe_in_process(&pkg_with(
-            "fn main() @Io::Console -> () { let _ = Console::read_stdin_bytes() }"
+            "fn main() @Io::Console -> () { let _ = Input::read_stdin_bytes() }"
         )));
     }
 

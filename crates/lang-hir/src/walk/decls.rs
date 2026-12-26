@@ -121,19 +121,16 @@ impl Walk<'_> {
                 name,
                 generics,
                 operations,
-                spreads,
+                ..
             } => {
                 let previous = self.scope;
                 if let Some(id) = self.definition_at(name.span)
                     && let DefinitionKind::Effect(_) = self.program.definition(id).kind
                 {
-                    // Effect generics, spreads, and operation signatures all resolve in the
+                    // Effect generics and operation signatures resolve in the
                     // declaring scope plus the effect's generic frame.
                     self.frames.push(Frame::default());
                     self.generics(generics);
-                    for &spread in spreads {
-                        self.ty(spread);
-                    }
                     for &op in operations {
                         let op_stmt = self.ast.stmt(op);
                         for &attr in &op_stmt.value.attrs {

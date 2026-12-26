@@ -25,10 +25,7 @@ pub eff Sleep {
 }
 
 -- Composite monotonic clock and suspendable sleep capability effect.
-pub eff Timer {
-    ..Clock
-    ..Sleep
-}
+pub eff Timer = Clock + Sleep
 
 -- Result of executing an action under a `Time::timeout` deadline.
 pub type Timeout<T> {

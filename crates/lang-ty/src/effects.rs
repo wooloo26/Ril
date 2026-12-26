@@ -1,8 +1,8 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use lang_hir::{DefinitionId, DefinitionKind, Program};
 use lang_source::{diag::Code, span::Span};
-use lang_syntax::syntax::{GenericArg, Path, StmtKind, Type};
+use lang_syntax::syntax::{ForbiddenBehavior, GenericArg, Path, RepVisibility, StmtKind};
 
 use super::{
     GenericValue, Ty, Value,
@@ -13,7 +13,6 @@ use super::{
 #[derive(Clone)]
 pub struct Instance {
     pub definition: DefinitionId,
-    pub includes: BTreeSet<String>,
     pub(crate) arguments: Vec<GenericValue>,
     pub(crate) bindings: HashMap<DefinitionId, GenericValue>,
 }
@@ -72,21 +71,6 @@ fn label(hir: &Program, definition: DefinitionId, arguments: &[GenericValue]) ->
     format!("{identity}<{}>", args.join(", "))
 }
 
-pub(crate) fn is_pure_spread_effect(hir: &Program, def_id: DefinitionId) -> bool {
-    let def = hir.definition(def_id);
-    let Some(stmt) = def.stmt else {
-        return false;
-    };
-    matches!(
-        &hir.file(def.name.span.file).ast.stmt(stmt).value.kind,
-        StmtKind::Effect {
-            operations,
-            spreads,
-            ..
-        } if operations.is_empty() && !spreads.is_empty()
-    )
-}
-
 impl Checker<'_> {
     pub(super) fn effect_definition(&self, label: &str) -> Option<DefinitionId> {
         self.effects
@@ -96,34 +80,166 @@ impl Checker<'_> {
             .or_else(|| self.hir.effect_by_label(label))
     }
 
-    pub(super) fn expand_pure_spread_effect(&self, label: &str) -> Vec<String> {
-        let Some(def_id) = self.effect_definition(label) else {
-            return vec![label.to_owned()];
-        };
-        if !is_pure_spread_effect(self.hir, def_id) {
-            return vec![label.to_owned()];
+    pub(crate) fn check_effect_rep_accessible(
+        &mut self,
+        env: &Env,
+        eff_def: DefinitionId,
+        span: Span,
+    ) -> bool {
+        if self
+            .hir
+            .is_effect_rep_accessible(eff_def, env.effective_scope())
+        {
+            return true;
         }
-        let leaves: Vec<String> = if let Some(instance) = self.effects.effect_instances.get(label) {
-            instance
-                .includes
-                .iter()
-                .filter(|inc| {
-                    self.effect_definition(inc)
-                        .is_none_or(|id| !is_pure_spread_effect(self.hir, id))
-                })
-                .cloned()
-                .collect()
-        } else {
-            self.hir
-                .included_effects(def_id)
-                .filter(|&id| id != def_id && !is_pure_spread_effect(self.hir, id))
-                .map(|id| self.hir.effect_label(id))
-                .collect()
+        let name = &self.hir.definition(eff_def).name.value;
+        let vis = match self.hir.effect_rep_vis(eff_def) {
+            RepVisibility::Sub => "sub",
+            RepVisibility::Package => "package",
+            RepVisibility::Transparent => "scope",
         };
-        if leaves.is_empty() {
-            vec![label.to_owned()]
-        } else {
-            leaves
+        self.error(
+            Code::E0308,
+            span,
+            format!("effect '{name}' is sealed and cannot be handled or reflected outside its defining {vis}"),
+        );
+        false
+    }
+
+    /// Expands a `with Target = rec` or `Meta::eff_ops(Target)` path (`Effect` or `EffectAlias`)
+    /// into deduplicated leaf concrete effect instances, checking `E0308` visibility on every leaf
+    /// and rejecting non-user-effect atoms (`io`, implicit behaviors, effect row params).
+    pub(crate) fn expand_effect_target_leaves(
+        &mut self,
+        env: &mut Env,
+        path: &Path,
+        use_span: Span,
+        for_handler: bool,
+    ) -> Vec<(DefinitionId, String, Instance)> {
+        let mut out = Vec::new();
+        let mut seen_labels = HashSet::new();
+        let mut active_aliases = HashSet::new();
+        self.expand_effect_target_leaves_inner(
+            env,
+            path,
+            use_span,
+            for_handler,
+            &mut active_aliases,
+            &mut seen_labels,
+            &mut out,
+        );
+        out
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn expand_effect_target_leaves_inner(
+        &mut self,
+        env: &mut Env,
+        path: &Path,
+        use_span: Span,
+        for_handler: bool,
+        active_aliases: &mut HashSet<DefinitionId>,
+        seen_labels: &mut HashSet<String>,
+        out: &mut Vec<(DefinitionId, String, Instance)>,
+    ) {
+        if let [seg] = path.segments.as_slice()
+            && seg.arguments.is_empty()
+            && (seg.name.value == "io"
+                || seg.name.value == "all"
+                || ForbiddenBehavior::from_name(&seg.name.value).is_some())
+        {
+            let code = if for_handler {
+                Code::E0621
+            } else {
+                Code::E0301
+            };
+            self.error(
+                code,
+                use_span,
+                if for_handler {
+                    format!(
+                        "effect alias includes '{}' which cannot be handled by 'with'",
+                        seg.name.value
+                    )
+                } else {
+                    format!(
+                        "Meta::eff_ops target includes non-user-effect '{}'",
+                        seg.name.value
+                    )
+                },
+            );
+            return;
+        }
+        let Some(id) = self.resolve(path.span) else {
+            return;
+        };
+        match self.hir.definition(id).kind {
+            DefinitionKind::Effect(_) => {
+                let _ = self.check_effect_rep_accessible(env, id, use_span);
+                let eff_label = self.effect_label(env, path);
+                if seen_labels.insert(eff_label.clone()) {
+                    let inst = self
+                        .effects
+                        .effect_instances
+                        .get(&eff_label)
+                        .cloned()
+                        .unwrap_or_else(|| Instance {
+                            definition: id,
+                            arguments: Vec::new(),
+                            bindings: HashMap::new(),
+                        });
+                    out.push((id, eff_label, inst));
+                }
+            }
+            DefinitionKind::EffectAlias => {
+                if !active_aliases.insert(id) {
+                    return;
+                }
+                let def = self.hir.definition(id);
+                if let Some(stmt) = def.stmt
+                    && let StmtKind::EffectAlias {
+                        generics, items, ..
+                    } = &self.ast(def.name.span.file).stmt(stmt).value.kind
+                {
+                    let generics = generics.clone();
+                    let items = items.clone();
+                    let args = path
+                        .segments
+                        .last()
+                        .map_or(&[][..], |seg| seg.arguments.as_slice());
+                    let (_, mut local) = self.type_arguments(env, id, &generics, args, use_span);
+                    // Preserve caller visibility scope when checking sealed leaves.
+                    local.ctx.caller_scope = Some(env.effective_scope());
+                    for item in &items {
+                        self.expand_effect_target_leaves_inner(
+                            &mut local,
+                            item,
+                            use_span,
+                            for_handler,
+                            active_aliases,
+                            seen_labels,
+                            out,
+                        );
+                    }
+                }
+                active_aliases.remove(&id);
+            }
+            _ => {
+                let code = if for_handler {
+                    Code::E0621
+                } else {
+                    Code::E0301
+                };
+                self.error(
+                    code,
+                    use_span,
+                    if for_handler {
+                        "handler target must be a concrete user effect or alias of user effects"
+                    } else {
+                        "Meta::eff_ops target must be a declared user effect or alias of user effects"
+                    },
+                );
+            }
         }
     }
 
@@ -143,10 +259,6 @@ impl Checker<'_> {
 
     pub(super) fn effect_covers(&self, covering: &str, actual: &str) -> bool {
         covering == actual
-            || self.effects.effect_instances.get(covering).map_or_else(
-                || self.hir.effect_covers(covering, actual),
-                |instance| instance.includes.contains(actual),
-            )
     }
 
     pub(super) fn operation_instance(
@@ -165,25 +277,8 @@ impl Checker<'_> {
         });
         let (qualified, args) = qualified.unwrap_or((owner, &[]));
         let selected = self.effect_arguments(env, qualified, args, path.span);
-        let mut instance = self.effects.effect_instances.get(&selected).cloned();
-        let mut operation_effect = selected;
-        if owner != qualified
-            && let Some(outer) = &instance
-        {
-            let label = outer.includes.iter().find(|candidate| {
-                self.effects
-                    .effect_instances
-                    .get(*candidate)
-                    .is_some_and(|sub| sub.definition == owner)
-            });
-            if let Some(label) = label {
-                operation_effect = label.clone();
-                instance = self.effects.effect_instances.get(label).cloned();
-            }
-        }
-        self.effects
-            .operation_effects
-            .insert(path.span, operation_effect);
+        let instance = self.effects.effect_instances.get(&selected).cloned();
+        self.effects.operation_effects.insert(path.span, selected);
         let Some(instance) = instance else {
             return HashMap::new();
         };
@@ -203,13 +298,11 @@ impl Checker<'_> {
         let Some(stmt) = def.stmt else {
             return self.hir.effect_label(effect);
         };
-        let StmtKind::Effect {
-            generics, spreads, ..
-        } = &self.ast(def.name.span.file).stmt(stmt).value.kind
+        let StmtKind::Effect { generics, .. } = &self.ast(def.name.span.file).stmt(stmt).value.kind
         else {
             return self.hir.effect_label(effect);
         };
-        let (arguments, mut local) = self.type_arguments(env, effect, generics, arguments, span);
+        let (arguments, local) = self.type_arguments(env, effect, generics, arguments, span);
         let arguments: Vec<_> = arguments
             .into_iter()
             .map(|argument| match argument {
@@ -218,51 +311,111 @@ impl Checker<'_> {
             })
             .collect();
         let label = label(self.hir, effect, &arguments);
-        // Generic instances with the same printed parameter name can bind different
-        // lexical parameters. Compute the bindings for every occurrence.
-        let mut includes = BTreeSet::new();
-        for &spread in spreads {
-            let node = self.ast(local.ctx.file).ty(spread);
-            if let Type::Named(path) = &node.value {
-                let included = self.effect_label(&mut local, path);
-                if let Some(instance) = self.effects.effect_instances.get(&included) {
-                    includes.extend(instance.includes.iter().cloned());
-                }
-                includes.insert(included);
-            }
-        }
-        let mut operations = BTreeMap::new();
-        for instance in &includes {
-            if let Some(definition) = self
-                .effects
-                .effect_instances
-                .get(instance)
-                .map(|sub| sub.definition)
-            {
-                for op in self.hir.effect_operations(definition) {
-                    if self.hir.operation_effect(op) == Some(definition)
-                        && let Some(previous) = operations.insert(op, instance)
-                        && previous != instance
-                    {
-                        self.error(
-                            Code::E0622,
-                            span,
-                            "spread exposes multiple instances of an effect operation",
-                        );
-                    }
-                }
-            }
-        }
         self.effects.effect_instances.insert(
             label.clone(),
             Instance {
                 definition: effect,
                 arguments,
-                includes,
                 bindings: local.generics.values.clone(),
             },
         );
         label
+    }
+
+    /// Resolves `Meta::eff_ops(Target)` / `Meta::eff_op_attrs(Target, ...)` target paths
+    /// (`Effect` or `EffectAlias`) to deduplicated leaf `Effect` definitions, enforcing
+    /// `E0308` on sealed leaves and `E0301` on non-user-effect atoms (`io`/behaviors).
+    pub(crate) fn eval_effect_target_leaves(
+        &self,
+        env: &Env,
+        path: &Path,
+        span: Span,
+    ) -> Result<Vec<DefinitionId>, crate::eval::Signal> {
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        let mut active = HashSet::new();
+        self.eval_effect_target_leaves_inner(
+            env.effective_scope(),
+            path,
+            span,
+            &mut active,
+            &mut seen,
+            &mut out,
+        )?;
+        Ok(out)
+    }
+
+    fn eval_effect_target_leaves_inner(
+        &self,
+        caller_scope: lang_hir::ScopeId,
+        path: &Path,
+        span: Span,
+        active: &mut HashSet<DefinitionId>,
+        seen: &mut HashSet<DefinitionId>,
+        out: &mut Vec<DefinitionId>,
+    ) -> Result<(), crate::eval::Signal> {
+        if let [seg] = path.segments.as_slice()
+            && seg.arguments.is_empty()
+            && (seg.name.value == "io"
+                || seg.name.value == "all"
+                || ForbiddenBehavior::from_name(&seg.name.value).is_some())
+        {
+            return Err(crate::eval::Signal::Error(
+                Code::E0301,
+                span,
+                "Meta::eff_ops target includes a non-user effect or behavior",
+            ));
+        }
+        let Some(id) = self.resolve(path.span) else {
+            return Err(crate::eval::Signal::Error(
+                Code::E0301,
+                span,
+                "Meta::eff_ops requires a declared effect or effect alias target",
+            ));
+        };
+        match self.hir.definition(id).kind {
+            DefinitionKind::Effect(_) => {
+                if !self.hir.is_effect_rep_accessible(id, caller_scope) {
+                    return Err(crate::eval::Signal::Error(
+                        Code::E0308,
+                        span,
+                        "effect is sealed and cannot be reflected outside its defining visibility",
+                    ));
+                }
+                if seen.insert(id) {
+                    out.push(id);
+                }
+                Ok(())
+            }
+            DefinitionKind::EffectAlias => {
+                if !active.insert(id) {
+                    return Ok(());
+                }
+                let def = self.hir.definition(id);
+                if let Some(stmt) = def.stmt
+                    && let StmtKind::EffectAlias { items, .. } =
+                        &self.ast(def.name.span.file).stmt(stmt).value.kind
+                {
+                    for item in items {
+                        self.eval_effect_target_leaves_inner(
+                            caller_scope,
+                            item,
+                            span,
+                            active,
+                            seen,
+                            out,
+                        )?;
+                    }
+                }
+                active.remove(&id);
+                Ok(())
+            }
+            _ => Err(crate::eval::Signal::Error(
+                Code::E0301,
+                span,
+                "Meta::eff_ops requires a declared effect or effect alias target",
+            )),
+        }
     }
 
     pub(crate) fn expand_effect_paths(
@@ -276,22 +429,75 @@ impl Checker<'_> {
         Vec<(lang_syntax::syntax::ForbiddenBehavior, Span)>,
         Option<Span>,
     ) {
+        self.expand_effect_paths_inner(env, paths, allow_all, allow_behaviors, false)
+    }
+
+    pub(crate) fn expand_effect_paths_recording(
+        &mut self,
+        env: &mut Env,
+        paths: &[Path],
+        allow_all: bool,
+        allow_behaviors: bool,
+    ) -> (
+        super::EffectRow,
+        Vec<(lang_syntax::syntax::ForbiddenBehavior, Span)>,
+        Option<Span>,
+    ) {
+        self.expand_effect_paths_inner(env, paths, allow_all, allow_behaviors, true)
+    }
+
+    fn expand_effect_paths_inner(
+        &mut self,
+        env: &mut Env,
+        paths: &[Path],
+        allow_all: bool,
+        allow_behaviors: bool,
+        record_clauses: bool,
+    ) -> (
+        super::EffectRow,
+        Vec<(lang_syntax::syntax::ForbiddenBehavior, Span)>,
+        Option<Span>,
+    ) {
         let mut row = super::EffectRow::default();
         let mut behaviors = Vec::new();
         let mut all_span = None;
         let mut active_aliases = BTreeSet::new();
         for path in paths {
-            self.expand_single_effect_path(
-                env,
-                path,
-                path.span,
-                allow_all,
-                allow_behaviors,
-                &mut active_aliases,
-                &mut row,
-                &mut behaviors,
-                &mut all_span,
-            );
+            if record_clauses && !allow_all {
+                let mut clause_row = super::EffectRow::default();
+                self.expand_single_effect_path(
+                    env,
+                    path,
+                    path.span,
+                    allow_all,
+                    allow_behaviors,
+                    &mut active_aliases,
+                    &mut clause_row,
+                    &mut behaviors,
+                    &mut all_span,
+                );
+                clause_row.concrete.sort();
+                clause_row.concrete.dedup();
+                clause_row.vars.sort();
+                clause_row.vars.dedup();
+                self.effects
+                    .effect_clause_expansions
+                    .entry(path.span)
+                    .or_insert_with(|| (clause_row.concrete.clone(), clause_row.vars.clone()));
+                row.merge(&clause_row);
+            } else {
+                self.expand_single_effect_path(
+                    env,
+                    path,
+                    path.span,
+                    allow_all,
+                    allow_behaviors,
+                    &mut active_aliases,
+                    &mut row,
+                    &mut behaviors,
+                    &mut all_span,
+                );
+            }
         }
         row.concrete.sort();
         row.concrete.dedup();

@@ -682,8 +682,11 @@ pub fn identity(via cell: Cell) -> infer Cell { cell }
 pub fn never_returns() -> () { panic("ended") }
 pub eff Meter { fn read() -> int; fn reset() -> () }
 pub fn read_meter() @Meter -> int { Meter::read() }
-pub eff Extended { ..Meter; fn record() -> () }
-pub fn read_extended() @Extended -> int { Meter::read() }
+pub eff Extra { fn record() -> () }
+pub eff Extended = Meter + Extra
+pub fn read_extended() @Extended -> int { Extra::record(); Meter::read() }
+pub eff SealedTok(sub)
+pub fn use_sealed(via cb: fn() @SealedTok -> int) @SealedTok -> int { cb() }
 pub type Handle(sub .{ id: int })
 pub fn open() -> new Handle { Handle::(.{ id: 1 }) }
 pub fn close(_handle: Handle) @Meter -> () { let _ = Meter::read() }
@@ -779,6 +782,7 @@ fn unreachable_write(mut cell: Store::Cell) -> () {
             r#"
 fn read() -> int {
     with Store::Meter::read = \-> 42
+    with Store::Extra::record = \-> ()
     let call = Store::read_meter
     call() + Store::read_extended()
 }
@@ -789,6 +793,15 @@ fn clean() -> () {
 }
 "#,
             None,
+        ),
+        (
+            r#"
+fn sealed_handle() -> int {
+    with Store::SealedTok = .{}
+    1
+}
+"#,
+            Some(Code::E0308),
         ),
         (
             r#"

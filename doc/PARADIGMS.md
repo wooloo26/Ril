@@ -461,9 +461,8 @@ use std/time
 type Stats = .{ var hits: int }
 
 fn simulated_race_demo() -> int {
-    with Sync::fence = \-> ()
-    let stats = Sync::SharedCell::create(Stats.{ hits: 0 })
     with Conc::sim(2026, 0)
+    let stats = Sync::SharedCell::create(Stats.{ hits: 0 })
     let winner = Conc::race(
         \-> {
             defer {

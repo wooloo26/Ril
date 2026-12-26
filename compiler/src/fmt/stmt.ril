@@ -287,10 +287,10 @@ pkg fn print_stmt(id: StmtId) @Fmt -> DocId {
     let body = match stmt.kind {
         StmtKind::Function(fun) -> Decl::print_function(vis, fun, stmt_span)
         StmtKind::TypeDeclStmt(td) -> Decl::print_type_decl(vis, td, stmt_span)
-        StmtKind::Effect(name, generics, operations, spreads) ->
+        StmtKind::Effect(name, rep_vis, is_ctl, generics, operations) ->
             Decl::print_effect(
                 vis,
-                Decl::EffectSpec::(.{ name, generics, operations, spreads, stmt_span }),
+                Decl::EffectSpec::(.{ name, rep_vis, is_ctl, generics, operations, stmt_span }),
             )
         StmtKind::EffectAlias(name, generics, items) ->
             Decl::print_effect_alias(vis, name, generics, items, stmt_span)

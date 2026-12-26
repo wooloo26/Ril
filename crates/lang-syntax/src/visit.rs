@@ -173,15 +173,13 @@ pub fn walk_stmt<'ast, V: AstVisitor<'ast> + ?Sized>(v: &mut V, ast: &'ast Ast, 
         StmtKind::Type(decl) => v.visit_type_decl(ast, decl),
         StmtKind::Effect {
             name: _,
+            rep_vis: _,
+            is_ctl: _,
             generics,
             operations,
-            spreads,
         } => {
             for param in generics {
                 v.visit_generic_param(ast, param);
-            }
-            for &spread in spreads {
-                v.visit_ty(ast, spread);
             }
             v.visit_stmt_list(ast, operations);
         }

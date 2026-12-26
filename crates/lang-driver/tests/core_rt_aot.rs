@@ -3125,7 +3125,6 @@ fn main() @io -> () {
         Sync::with_host(\-> {
             let panic_sibling_count = Sys::Atomic::with_cell<U64>(0, \a -> {
                 let res = Panic::recover(\-> {
-                    with Sync::fence = \-> ()
                     let _ = Par::join<int, int>(
                         \-> { panic("left_boom"); 0 },
                         \-> spin_inc(a, 5000),

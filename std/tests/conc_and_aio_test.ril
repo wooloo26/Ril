@@ -93,7 +93,6 @@ fn test_shared_cell_rcu_derive_par_cas_and_panic_rollback() @io -> () {
 
     -- Panic inside `SharedCell::update` leaves the cell completely unchanged (rollback).
     let recovered = Panic::recover(\-> {
-        with Sync::fence = \-> ()
         Sync::SharedCell::update(cell, \snap -> {
             let _ = derive(snap, d) {
                 d.count += 999
@@ -127,11 +126,10 @@ fn push_event(cell: Sync::SharedCell::Cell<CounterSnap>, code: int) @Sync -> () 
 meta(Testing::Test)
 fn test_conc_sim_race_net_sim_timeout_scope_cancel_and_determinism() -> () {
     -- Zero `@io`: deterministic `Conc::sim` + `Net::with_sim` + `Conc::race` + `Conc::scope`.
-    with Sync::fence = \-> ()
+    with Conc::sim(2026, 0)
     let trace_cell = Sync::SharedCell::create(CounterSnap.{ count: 0, events: [] })
 
     {
-        with Conc::sim(2026, 0)
         let cfg = Net::SimConfig::(.{ latency_ms: 500 })
         with Net::with_sim(cfg)
         let listener = match Net::tcp_listen(Net::SocketAddr::(.{
@@ -502,7 +500,7 @@ fn stacked_mutex_helper() @Sync -> new !<int, Sys::AllocErr> {
 
 meta(Testing::Test)
 fn test_with_as_parameterized_and_fallible_sugar() -> () {
-    with Sync::fence = \-> ()
+    with Conc::sim(1, 0)
     let mut xs: [4]int = [1, 2, 3, 4]
     {
         with Array::with_split_mut(mut xs, 2) as mut left, mut right
@@ -591,7 +589,7 @@ type MsgBox = .{ var id: int, label: str }
 
 meta(Testing::Test)
 fn test_conc_channel_watch_race_any_timeout_and_signal_sim() -> () {
-    -- Zero `@io`, zero manual `with Sync::fence`: `Conc::sim` bridges `@Sync` automatically!
+    -- Zero `@io`: `Conc::sim` bridges `@Sync` automatically!
     with Conc::sim(2026, 0)
 
     -- 1. Bounded `Conc::Channel` backpressure, `defer close_rx`, and `send` -> `recv_new` isolation.

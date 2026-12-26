@@ -1556,10 +1556,61 @@ impl Parser<'_> {
         self.require("eff")?;
         let name = self.name(Some(Word::Pascal), false)?;
         let generics = self.generics()?;
+        let rep_vis = if self.tight("(") {
+            self.open("(", ")", Layout::List)?;
+            self.skip_lines();
+            let vis = if self.eat("sub") {
+                crate::syntax::RepVisibility::Sub
+            } else if self.eat("pkg") {
+                crate::syntax::RepVisibility::Package
+            } else {
+                return Err(self.error(
+                    Code::E0120,
+                    self.current().span,
+                    "expected 'sub' or 'pkg' inside sealed effect declaration",
+                ));
+            };
+            self.skip_lines();
+            self.close(")")?;
+            vis
+        } else {
+            crate::syntax::RepVisibility::Transparent
+        };
+        let is_ctl = if self.is("@")
+            && self
+                .tokens
+                .get(self.pos + 1)
+                .is_some_and(|t| t.tight_left && t.text(self.file) == "ctl")
+        {
+            self.bump();
+            self.bump();
+            true
+        } else {
+            false
+        };
         if self.eat("=") {
+            if rep_vis.is_sealed() {
+                return Err(self.error(
+                    Code::E0120,
+                    self.last,
+                    "effect aliases cannot be sealed with '(sub)' or '(pkg)'",
+                ));
+            }
+            if is_ctl {
+                return Err(self.error(
+                    Code::E0120,
+                    self.last,
+                    "effect aliases cannot declare '@ctl'",
+                ));
+            }
             self.skip_lines();
-            let _ = self.eat("|");
-            self.skip_lines();
+            if self.is("|") {
+                return Err(self.error(
+                    Code::E0120,
+                    self.current().span,
+                    "effect aliases combine members with '+', not '|'",
+                ));
+            }
             let mut items = Vec::new();
             loop {
                 if self.is("@") {
@@ -1592,8 +1643,18 @@ impl Parser<'_> {
                     ));
                 }
                 items.push(path);
-                self.continue_lines(|rest| rest.first().is_some_and(|t| t.text(self.file) == "|"));
-                if !self.eat("|") {
+                self.continue_lines(|rest| {
+                    rest.first()
+                        .is_some_and(|t| matches!(t.text(self.file), "+" | "|"))
+                });
+                if self.is("|") {
+                    return Err(self.error(
+                        Code::E0120,
+                        self.current().span,
+                        "effect aliases combine members with '+', not '|'",
+                    ));
+                }
+                if !self.eat("+") {
                     break;
                 }
                 self.skip_lines();
@@ -1604,26 +1665,37 @@ impl Parser<'_> {
                 items,
             });
         }
+        if rep_vis.is_sealed() && !self.is("{") {
+            return Ok(StmtKind::Effect {
+                name,
+                rep_vis,
+                is_ctl,
+                generics,
+                operations: Vec::new(),
+            });
+        }
         self.open("{", "}", Layout::Block)?;
         let mut operations = Vec::new();
-        let mut spreads = Vec::new();
         self.separators();
         while !self.is("}") {
-            if self.eat("..") {
-                spreads.push(self.ty()?);
-            } else {
-                let start = self.current().span;
-                let attrs = self.attributes()?;
-                let function = self.function(false, true)?;
-                operations.push(self.ast.add_stmt(
-                    start.join(self.last),
-                    Stmt {
-                        visibility: Visibility::Public,
-                        attrs,
-                        kind: StmtKind::Function(Box::new(function)),
-                    },
+            if self.is("..") {
+                return Err(self.error(
+                    Code::E0120,
+                    self.current().span,
+                    "effect spreads are not supported; compose effects with an effect alias 'eff Name = A + B'",
                 ));
             }
+            let start = self.current().span;
+            let attrs = self.attributes()?;
+            let function = self.function(false, true)?;
+            operations.push(self.ast.add_stmt(
+                start.join(self.last),
+                Stmt {
+                    visibility: Visibility::Public,
+                    attrs,
+                    kind: StmtKind::Function(Box::new(function)),
+                },
+            ));
             if !self.separators() {
                 break;
             }
@@ -1631,9 +1703,10 @@ impl Parser<'_> {
         self.close("}")?;
         Ok(StmtKind::Effect {
             name,
+            rep_vis,
+            is_ctl,
             generics,
             operations,
-            spreads,
         })
     }
 

@@ -185,8 +185,6 @@ impl Checker<'_> {
         let mut residual: Vec<String> = body_effects
             .into_iter()
             .filter(|e| !handled.contains(e))
-            .flat_map(|e| self.expand_pure_spread_effect(&e))
-            .filter(|e| !handled.contains(e))
             .collect();
         residual.sort();
         residual.dedup();
@@ -217,25 +215,38 @@ impl Checker<'_> {
             } else if let Some(eff_def) = self.resolve(handler.operation.span)
                 && matches!(
                     self.hir.definition(eff_def).kind,
-                    lang_hir::DefinitionKind::Effect(_)
+                    lang_hir::DefinitionKind::Effect(_) | lang_hir::DefinitionKind::EffectAlias
                 )
-                && let Some(ops) = self
+            {
+                if let Some(labels) = self
+                    .effects
+                    .effect_handler_labels
+                    .get(&handler.operation.span)
+                {
+                    handled.extend(labels.iter().cloned());
+                } else if matches!(
+                    self.hir.definition(eff_def).kind,
+                    lang_hir::DefinitionKind::Effect(_)
+                ) {
+                    let eff_label = self
+                        .effects
+                        .operation_effects
+                        .get(&handler.operation.span)
+                        .cloned()
+                        .unwrap_or_else(|| self.hir.effect_label(eff_def));
+                    handled.insert(eff_label);
+                }
+                if let Some(ops) = self
                     .effects
                     .effect_handler_ops
                     .get(&handler.operation.span)
                     .cloned()
-            {
-                let eff_label = self
-                    .effects
-                    .operation_effects
-                    .get(&handler.operation.span)
-                    .cloned()
-                    .unwrap_or_else(|| self.hir.effect_label(eff_def));
-                handled.insert(eff_label);
-                for op in ops {
-                    handled_ops.insert((op.operation, op.effect_label.clone()));
-                    if let Some(owner) = self.hir.operation_effect(op.operation) {
-                        candidates.push((owner, op.effect_label));
+                {
+                    for op in ops {
+                        handled_ops.insert((op.operation, op.effect_label.clone()));
+                        if let Some(owner) = self.hir.operation_effect(op.operation) {
+                            candidates.push((owner, op.effect_label));
+                        }
                     }
                 }
             }

@@ -69,10 +69,8 @@ fn lower_impl(
         effect_by_label_map: HashMap::new(),
         local_effects: BTreeSet::new(),
         effect_params: BTreeMap::new(),
-        effect_spreads: BTreeMap::new(),
         package_edges: BTreeMap::new(),
         module_edges: BTreeMap::new(),
-        pending_operations: Vec::new(),
         std_types: BTreeMap::new(),
         std_type_ids: HashMap::new(),
         stdlib_files: BTreeSet::new(),
@@ -159,7 +157,7 @@ fn lower_impl(
     if errors.is_empty() || partial {
         walk::check(&mut program, &mut errors);
         program.check_package_cycles(&mut errors);
-        program.resolve_effect_spreads(&mut errors);
+        program.check_effect_alias_cycles(&mut errors);
         program.finalize_indices();
     }
     for root in executable_roots {

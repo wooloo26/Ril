@@ -476,31 +476,32 @@ impl Interface {
                         }
                         (
                             StmtKind::Effect {
+                                rep_vis,
+                                is_ctl,
                                 generics,
-                                spreads,
                                 operations,
                                 ..
                             },
                             DefinitionKind::Effect(_),
                         ) => {
-                            let mut members: Vec<_> = spreads
+                            let mut members: Vec<_> = operations
                                 .iter()
-                                .map(|&spread| match &ast.ty(spread).value {
-                                    Type::Named(path) => path_shape(program, path),
-                                    _ => type_shape(program, ast, spread),
-                                })
-                                .chain(operations.iter().filter_map(|&stmt_id| {
+                                .filter_map(|&stmt_id| {
                                     if let StmtKind::Function(op) = &ast.stmt(stmt_id).value.kind {
                                         let kind = if op.signature.is_ctl { "ctl" } else { "fn" };
                                         Some(format!("{kind} {}", op.name.value))
                                     } else {
                                         None
                                     }
-                                }))
+                                })
                                 .collect();
                             members.sort();
+                            let seal = rep_vis
+                                .as_str()
+                                .map_or_else(String::new, |s| format!("({s})"));
+                            let ctl = if *is_ctl { " @ctl" } else { "" };
                             (
-                                format!("eff {{ {} }}", members.join("; ")),
+                                format!("eff{seal}{ctl} {{ {} }}", members.join("; ")),
                                 generics.as_slice(),
                                 false,
                                 Vec::new(),
@@ -519,7 +520,7 @@ impl Interface {
                             members.sort();
                             members.dedup();
                             (
-                                format!("eff = {}", members.join(" | ")),
+                                format!("eff = {}", members.join(" + ")),
                                 generics.as_slice(),
                                 false,
                                 Vec::new(),

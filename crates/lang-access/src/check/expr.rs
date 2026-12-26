@@ -213,6 +213,7 @@ impl Analyzer<'_> {
                     span: node.span,
                     file: ctx.file,
                     handlers: ctx.handlers.clone(),
+                    handled_effects: ctx.handled_effects.clone(),
                     holds_len: ledger.holds.len(),
                     ctl_boundary: ctx.ctl_boundary,
                     guard_decl,

@@ -164,7 +164,7 @@
         },
         {
           "name": "entity.other.attribute-name.effect.ril",
-          "match": "@(?:io|fn|ctl|no)\\b|@[A-Z][A-Za-z0-9_]*(?:::[A-Z][A-Za-z0-9_]*)*"
+          "match": "@(?:io|ctl|no)\\b|@[A-Z][A-Za-z0-9_]*(?:::[A-Z][A-Za-z0-9_]*)*"
         }
       ]
     },

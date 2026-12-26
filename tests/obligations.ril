@@ -170,33 +170,41 @@ fn total(ok: bool) -> new !<int, str> {
     Ok(acc)
 }
 
--- @case spread_effect_operation_identity_is_shared compile-fail E0622
+-- @case effect_alias_handler_group_rejects_duplicate_op compile-fail E0622
 eff Base { fn operation() -> int }
-eff Larger { ..Base; fn extra() -> bool }
+eff Extra { fn extra() -> bool }
+eff Larger = Base + Extra
 fn invalid() -> int {
     with {
-        Base::operation = \-> 1
-        Larger::operation = \-> 2
+        Larger = .{ operation: \-> 1, extra: \-> true }
+        Base::operation = \-> 2
         -- ^ E0622
     }
-    Larger::operation()
+    Base::operation()
 }
 
--- @case effect_spreads_cannot_cycle compile-fail E0313 stage=hir
-eff Left { ..Right }
-eff Right { ..Left }
+-- @case effect_alias_cannot_cycle compile-fail E0313 stage=hir
+eff Left = Right
+eff Right = Left
 
--- @case spread_requires_an_effect compile-fail E0620 stage=hir
+-- @case effect_alias_requires_an_effect compile-fail E0620 stage=hir
 type Alias = int
-eff Invalid { ..Alias }
+eff Invalid = Alias
 
--- @case spread_with_conflicting_operation compile-fail E0622 stage=hir
+-- @case effect_alias_record_handler_rejects_conflicting_op_name compile-fail E0622
 eff Base { fn operation() -> int }
-eff Larger { ..Base; fn operation() -> bool }
+eff Other { fn operation() -> bool }
+eff Larger = Base + Other
+fn bad() -> int {
+    with Larger = .{ operation: \-> 1 }
+    --   ^ E0622
+    Base::operation()
+}
 
--- @case spread_effect_subsumes_source_callable compile-pass
+-- @case effect_alias_subsumes_source_callable compile-pass
 eff Base { fn operation() -> int }
-eff Larger { ..Base; fn other() -> bool }
+eff Extra { fn other() -> bool }
+eff Larger = Base + Extra
 fn accept(handler: fn() @Larger -> int) @Larger -> int { handler() }
 fn callback() @Base -> int { Base::operation() }
 fn call() @Larger -> int { accept(callback) }
@@ -223,10 +231,14 @@ fn run() -> int {
     read()
 }
 
--- @case incompatible_instances_cannot_share_a_spliced_operation compile-fail E0622
+-- @case incompatible_instances_in_alias_record_handler_rejected compile-fail E0622
 eff State<T> { fn read() -> T }
-eff Both { ..State<int>; ..State<str> }
-fn invalid() @Both -> int { Both::read() }
+eff Both = State<int> + State<str>
+fn invalid() -> int {
+    with Both = .{ read: \-> 1 }
+    --   ^ E0622
+    State<int>::read()
+}
 
 -- @case installed_handler_does_not_cover_its_own_arm compile-fail E0612
 eff Clock { fn now() -> int }
@@ -4068,7 +4080,7 @@ fn bad(w: ClockWrap) -> int {
 -- @case whole_effect_record_rejects_duplicate_op_with_single_arm compile-fail E0622
 eff Alpha { fn a() -> int }
 eff Beta { fn b() -> int }
-eff Both { ..Alpha; ..Beta }
+eff Both = Alpha + Beta
 fn bad() -> int {
     with {
         Both = .{ a: \-> 1, b: \-> 2 }
@@ -4171,8 +4183,8 @@ eff Log {
 eff Metrics {
     fn inc() -> ()
 }
-eff Obs = Log | Metrics
-eff Risky = io | panic
+eff Obs = Log + Metrics
+eff Risky = io + panic
 
 fn run_obs(x |> U32) @Obs -> () {
     Log::emit(x)
@@ -4207,7 +4219,7 @@ eff B = A
 fn main() -> () { () }
 
 -- @case eff_alias_implicit_behavior_in_callable_type_rejected_e0620 compile-fail E0620
-eff Trap = panic | abort | diverge
+eff Trap = panic + abort + diverge
 fn bad(f: fn() @Trap -> ()) -> () { f() }
 
 -- @case explicit_implicit_behavior_passes_when_exercised compile-pass
@@ -4221,7 +4233,7 @@ fn main() -> () { caller() }
 fn quiet() @panic -> int { 1 }
 
 -- @case explicit_implicit_behavior_conflicts_with_no_e0628 compile-fail E0628
-eff Trap = panic | abort | diverge
+eff Trap = panic + abort + diverge
 fn bad() @panic @no(Trap) -> never { panic("boom") }
 
 -- @case sub_no_all_rejects_gc_inside_e0628 compile-fail E0628
@@ -4309,8 +4321,8 @@ eff Log {
 eff Metrics {
     fn count(n: int) -> ()
 }
-eff Telemetry = Log | Metrics
-eff Strict = gc | panic | abort | diverge | io
+eff Telemetry = Log + Metrics
+eff Strict = gc + panic + abort + diverge + io
 
 fn emit(x |> U32) @Telemetry -> () {
     Log::info(x)
@@ -4334,8 +4346,8 @@ eff State<T> {
 eff Log {
     fn msg(s: str) -> ()
 }
-eff Boxed<T> = State<T> | Log
-eff WithIo<@E> = E | io
+eff Boxed<T> = State<T> + Log
+eff WithIo<@E> = E + io
 
 fn read_state() @Boxed<int> -> int {
     Log::msg("read")
@@ -4651,4 +4663,113 @@ fn bad() -> int {
     } else {
         0
     }
+}
+
+-- @case sealed_sub_effect_single_op_rejected_e0308 compile-fail E0308
+sub SecretMod {
+    pub eff Secret(sub) { fn ping() -> () }
+}
+fn bad() -> () {
+    with SecretMod::Secret::ping = \-> ()
+    --   ^ E0308
+    SecretMod::Secret::ping()
+}
+
+-- @case sealed_sub_effect_record_handler_rejected_e0308 compile-fail E0308
+sub SecretMod {
+    pub eff Secret(sub) { fn ping() -> () }
+}
+fn bad() -> () {
+    with SecretMod::Secret = .{ ping: \-> () }
+    --   ^ E0308
+    SecretMod::Secret::ping()
+}
+
+-- @case sealed_sub_effect_via_alias_rejected_e0308 compile-fail E0308
+sub SecretMod {
+    pub eff Secret(sub) { fn ping() -> () }
+}
+eff Open { fn pong() -> () }
+eff Mixed = SecretMod::Secret + Open
+fn bad() -> () {
+    with Mixed = .{ ping: \-> (), pong: \-> () }
+    --   ^ E0308
+    SecretMod::Secret::ping()
+    Open::pong()
+}
+
+-- @case sealed_pkg_sync_rejected_outside_std_e0308 compile-fail E0308
+use std/sync
+fn bad() -> () {
+    with Sync::Sync = .{}
+    --   ^ E0308
+    ()
+}
+
+-- @case sealed_sub_ffi_async_rejected_outside_std_e0308 compile-fail E0308
+use std/ffi
+fn bad() -> () {
+    with Ffi::Async = .{}
+    --   ^ E0308
+    ()
+}
+
+-- @case sealed_sub_conc_yield_rejected_outside_std_e0308 compile-fail E0308
+use std/conc
+fn bad() -> () {
+    with @ctl Conc::Conc::yield_now = \k -> Ctl::resume(k)
+    --        ^ E0308
+    Conc::yield_now()
+}
+
+-- @case zero_op_sealed_ctl_effect_forbids_defer_e0616 compile-fail E0616
+sub Host {
+    pub eff Suspend(sub) @ctl
+}
+fn bad(cb: fn() @Host::Suspend -> ()) @Host::Suspend -> () {
+    defer cb()
+    --    ^ E0616
+}
+
+-- @case zero_op_sealed_ctl_effect_forbids_record_handler_e0623 compile-fail E0623
+eff Suspend(sub) @ctl
+fn bad() -> () {
+    with Suspend = .{}
+    --   ^ E0623
+    ()
+}
+
+-- @case effect_alias_with_behavior_rejected_in_record_handler_e0621 compile-fail E0621
+eff Log { fn emit(x: int) -> () }
+eff LogGc = Log + gc
+fn bad() -> () {
+    with LogGc = .{ emit: \_ -> () }
+    --   ^ E0621
+    Log::emit(1)
+}
+
+-- @case effect_alias_diamond_and_generic_record_handler compile-pass
+eff A { fn a() -> int }
+eff X { fn x() -> int }
+eff Y { fn y() -> int }
+eff B = A + X
+eff C = A + Y
+eff Diamond = B + C
+eff Box<T> { fn get() -> T }
+eff Tag { fn tag() -> str }
+eff TaggedBox<T> = Box<T> + Tag
+
+fn use_diamond() @Diamond -> int { A::a() + X::x() + Y::y() }
+fn use_tagged() @TaggedBox<int> -> new (int, str) { (Box<int>::get(), Tag::tag()) }
+
+fn main() -> () {
+    let d = {
+        with Diamond = .{ a: \-> 10, x: \-> 20, y: \-> 12 }
+        use_diamond()
+    }
+    let (v, t) = {
+        with TaggedBox<int> = .{ get: \-> 7, tag: \-> "ok" }
+        use_tagged()
+    }
+    let _ = (d, v, t)
 }

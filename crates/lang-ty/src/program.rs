@@ -195,6 +195,8 @@ pub struct EffectTables {
     pub operation_effects: HashMap<Span, String>,
     pub operation_instances: HashMap<Span, effects::Instance>,
     pub effect_handler_ops: HashMap<Span, Vec<EffectHandlerOp>>,
+    pub effect_handler_labels: HashMap<Span, Vec<String>>,
+    pub effect_clause_expansions: HashMap<Span, (Vec<String>, Vec<DefinitionId>)>,
     pub effect_applications: HashMap<Span, Vec<String>>,
     pub effect_var_applications: HashMap<Span, Vec<DefinitionId>>,
 }
@@ -1357,41 +1359,6 @@ impl TypedProgram {
 
     pub fn effect_covers(&self, covering: &str, actual: &str) -> bool {
         covering == actual
-            || self.effects.effect_instances.get(covering).map_or_else(
-                || self.hir.effect_covers(covering, actual),
-                |instance| instance.includes.contains(actual),
-            )
-    }
-
-    pub fn expand_pure_spread_effect(&self, label: &str) -> Vec<String> {
-        let Some(def_id) = self.effect_definition(label) else {
-            return vec![label.to_owned()];
-        };
-        if !effects::is_pure_spread_effect(&self.hir, def_id) {
-            return vec![label.to_owned()];
-        }
-        let leaves: Vec<String> = if let Some(instance) = self.effects.effect_instances.get(label) {
-            instance
-                .includes
-                .iter()
-                .filter(|inc| {
-                    self.effect_definition(inc)
-                        .is_none_or(|id| !effects::is_pure_spread_effect(&self.hir, id))
-                })
-                .cloned()
-                .collect()
-        } else {
-            self.hir
-                .included_effects(def_id)
-                .filter(|&id| id != def_id && !effects::is_pure_spread_effect(&self.hir, id))
-                .map(|id| self.hir.effect_label(id))
-                .collect()
-        };
-        if leaves.is_empty() {
-            vec![label.to_owned()]
-        } else {
-            leaves
-        }
     }
 
     pub(crate) fn precompute_adt_predicates(&mut self) {

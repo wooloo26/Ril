@@ -131,11 +131,8 @@ impl Checker<'_> {
             }
         } else {
             for eff in &call_val.effects {
-                let eff_leaves = self.expand_pure_spread_effect(eff);
                 let conflicts = call_val.forbid_effects.iter().any(|forbid| {
-                    eff_leaves.iter().any(|leaf| {
-                        self.effect_covers(forbid, leaf) || self.effect_covers(leaf, forbid)
-                    })
+                    self.effect_covers(forbid, eff) || self.effect_covers(eff, forbid)
                 });
                 if conflicts {
                     self.error(
@@ -2123,8 +2120,9 @@ impl Checker<'_> {
         residual_open: (bool, bool),
     ) -> Option<Ty> {
         if let Some(operation) = self.resolve(handler.operation.span)
-            && self.hir.operation_effect(operation).is_some()
+            && let Some(eff_def) = self.hir.operation_effect(operation)
         {
+            let _ = self.check_effect_rep_accessible(env, eff_def, handler.operation.span);
             let op_is_ctl = self.hir.is_ctl_operation(operation);
             if handler.is_ctl != op_is_ctl {
                 self.error(
@@ -2261,7 +2259,10 @@ impl Checker<'_> {
                 None
             }
         } else if let Some(eff_def) = self.resolve(handler.operation.span)
-            && matches!(self.hir.definition(eff_def).kind, DefinitionKind::Effect(_))
+            && matches!(
+                self.hir.definition(eff_def).kind,
+                DefinitionKind::Effect(_) | DefinitionKind::EffectAlias
+            )
         {
             self.check_whole_effect_handler_arm(env, handler, eff_def);
             None
@@ -2275,13 +2276,18 @@ impl Checker<'_> {
         &mut self,
         env: &mut Env,
         handler: &syntax::Handler,
-        eff_def: DefinitionId,
+        target_def: DefinitionId,
     ) {
-        let eff_label = self.effect_label(env, &handler.operation);
+        let target_name = self.hir.definition(target_def).name.value.clone();
+        let leaves =
+            self.expand_effect_target_leaves(env, &handler.operation, handler.operation.span, true);
+        let eff_label = match leaves.as_slice() {
+            [(_, lbl, _)] => lbl.clone(),
+            _ => target_name.clone(),
+        };
         self.effects
             .operation_effects
             .insert(handler.operation.span, eff_label.clone());
-        let outer_instance = self.effects.effect_instances.get(&eff_label).cloned();
         if handler.is_ctl {
             self.error(
                 Code::E0623,
@@ -2289,84 +2295,79 @@ impl Checker<'_> {
                 "whole-effect record handler cannot use '@ctl'; handle ctl operations individually with 'with @ctl Eff::op = ...'",
             );
         }
-        if let Some(ctl_op) = self
-            .hir
-            .effect_operations(eff_def)
-            .find(|&op_id| self.hir.is_ctl_operation(op_id))
-        {
-            let eff_name = &self.hir.definition(eff_def).name.value;
-            let op_name = &self.hir.definition(ctl_op).name.value;
-            self.error(
-                Code::E0623,
-                handler.operation.span,
-                format!(
-                    "effect '{eff_name}' contains ctl operation '{op_name}' and cannot be handled with a record; handle ctl operations individually with 'with @ctl {eff_name}::{op_name} = ...'"
-                ),
-            );
+        for (leaf_def, _, _) in &leaves {
+            if let Some(ctl_op) = self
+                .hir
+                .effect_operations(*leaf_def)
+                .find(|&op_id| self.hir.is_ctl_operation(op_id))
+            {
+                let leaf_name = &self.hir.definition(*leaf_def).name.value;
+                let op_name = &self.hir.definition(ctl_op).name.value;
+                self.error(
+                    Code::E0623,
+                    handler.operation.span,
+                    format!(
+                        "effect '{leaf_name}' contains ctl operation '{op_name}' and cannot be handled with a record; handle ctl operations individually with 'with @ctl {leaf_name}::{op_name} = ...'"
+                    ),
+                );
+            } else if self.hir.effect_is_ctl_header(*leaf_def) {
+                let leaf_name = &self.hir.definition(*leaf_def).name.value;
+                self.error(
+                    Code::E0623,
+                    handler.operation.span,
+                    format!(
+                        "effect '{leaf_name}' is declared '@ctl' and cannot be handled with a record"
+                    ),
+                );
+            }
         }
 
-        let op_ids: Vec<DefinitionId> = self.hir.effect_operations(eff_def).collect();
-        let mut expected_ops: Vec<(DefinitionId, String, Callable)> =
-            Vec::with_capacity(op_ids.len());
-        let mut recorded_ops = Vec::with_capacity(op_ids.len());
-        for op_id in op_ids {
-            let op_name = self.hir.definition(op_id).name.value.clone();
-            let owner = self.hir.operation_effect(op_id).unwrap_or(eff_def);
-            let (sub_label, sub_instance) = if owner == eff_def {
-                let inst = outer_instance
-                    .clone()
-                    .unwrap_or_else(|| crate::effects::Instance {
-                        definition: eff_def,
-                        arguments: Vec::new(),
-                        bindings: HashMap::new(),
-                        includes: std::collections::BTreeSet::new(),
-                    });
-                (eff_label.clone(), inst)
-            } else if let Some(found) = outer_instance.as_ref().and_then(|outer| {
-                outer.includes.iter().find_map(|cand| {
-                    self.effects
-                        .effect_instances
-                        .get(cand)
-                        .filter(|sub| sub.definition == owner)
-                        .map(|sub| (cand.clone(), sub.clone()))
-                })
-            }) {
-                found
-            } else {
-                (
-                    self.hir.effect_label(owner),
-                    crate::effects::Instance {
-                        definition: owner,
-                        arguments: Vec::new(),
-                        bindings: HashMap::new(),
-                        includes: std::collections::BTreeSet::new(),
-                    },
-                )
-            };
+        let mut expected_ops: Vec<(DefinitionId, String, Callable)> = Vec::new();
+        let mut recorded_ops = Vec::new();
+        let mut seen_op_names: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut leaf_labels = Vec::with_capacity(leaves.len());
+        for (leaf_def, leaf_label, leaf_inst) in leaves {
+            leaf_labels.push(leaf_label.clone());
+            let op_ids: Vec<DefinitionId> = self.hir.effect_operations(leaf_def).collect();
+            for op_id in op_ids {
+                let op_name = self.hir.definition(op_id).name.value.clone();
+                if !seen_op_names.insert(op_name.clone()) {
+                    self.error(
+                        Code::E0622,
+                        handler.operation.span,
+                        format!(
+                            "effect target '{target_name}' contains conflicting operation name '{op_name}'"
+                        ),
+                    );
+                    continue;
+                }
+                let mut expected = (*self.declare_function(op_id)).clone();
+                for parameter in &mut expected.parameters {
+                    parameter.label = None;
+                    parameter.ty = substitute(&parameter.ty, &leaf_inst.bindings);
+                }
+                expected.result = substitute(&expected.result, &leaf_inst.bindings);
+                expected.open_effects = true;
+                expected.open_state = false;
+                if !expected.state.contains(&crate::StateClause::Up) {
+                    expected.state.push(crate::StateClause::Up);
+                }
 
-            let mut expected = (*self.declare_function(op_id)).clone();
-            for parameter in &mut expected.parameters {
-                parameter.label = None;
-                parameter.ty = substitute(&parameter.ty, &sub_instance.bindings);
+                recorded_ops.push(crate::program::EffectHandlerOp {
+                    operation: op_id,
+                    field: op_name.clone(),
+                    effect_label: leaf_label.clone(),
+                    instance: leaf_inst.clone(),
+                });
+                expected_ops.push((op_id, op_name, expected));
             }
-            expected.result = substitute(&expected.result, &sub_instance.bindings);
-            expected.open_effects = true;
-            expected.open_state = false;
-            if !expected.state.contains(&crate::StateClause::Up) {
-                expected.state.push(crate::StateClause::Up);
-            }
-
-            recorded_ops.push(crate::program::EffectHandlerOp {
-                operation: op_id,
-                field: op_name.clone(),
-                effect_label: sub_label,
-                instance: sub_instance,
-            });
-            expected_ops.push((op_id, op_name, expected));
         }
         self.effects
             .effect_handler_ops
             .insert(handler.operation.span, recorded_ops);
+        self.effects
+            .effect_handler_labels
+            .insert(handler.operation.span, leaf_labels);
 
         let rhs_span = self.ast(env.ctx.file).expr(handler.value).span;
         let is_inline_record = matches!(

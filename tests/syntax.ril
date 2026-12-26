@@ -404,3 +404,31 @@ fn decl() -> int { 1 }
 -- @case at_fn_sigil_rejected_e0120 compile-fail E0120 stage=parse
 type BadCb = fn() @fn -> ()
 --                ^ E0120
+
+-- @case effect_spread_rejected_e0120 compile-fail E0120 stage=parse
+eff Base { fn get() -> int }
+eff Bad { ..Base }
+--        ^ E0120
+
+-- @case effect_alias_pipe_rejected_e0120 compile-fail E0120 stage=parse
+eff A { fn a() -> () }
+eff B { fn b() -> () }
+eff Bad = A | B
+--          ^ E0120
+
+-- @case effect_alias_sealed_rejected_e0120 compile-fail E0120 stage=parse
+eff A { fn a() -> () }
+eff Bad(sub) = A
+--           ^ E0120
+
+-- @case unsealed_bodyless_effect_rejected_e0120 compile-fail E0120 stage=parse
+eff Bad
+-- ^ E0120
+
+-- @case sealed_bodyless_effect_and_ctl_parse compile-pass stage=parse
+pub eff Token(pkg)
+pub eff AsyncHost(sub) @ctl
+pub eff Yielder(sub) {
+    fn yield_now() @ctl -> ()
+}
+pub eff Combined = Token + Yielder

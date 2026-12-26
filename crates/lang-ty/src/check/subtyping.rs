@@ -865,18 +865,17 @@ impl Checker<'_> {
         }
         let effects_ok = if !expected.effect_infers.is_empty() {
             // Union any effects of `actual` not already covered by `expected`'s explicit effects/vars
-            // into each effect inference variable on `expected`. Pure-spread composite effects
-            // expand into their constituent leaf effects so partial handlers discharge subsets.
+            // into each effect inference variable on `expected`.
             let mut extra_concrete: Vec<String> = actual
                 .effects
                 .iter()
-                .flat_map(|eff| self.expand_pure_spread_effect(eff))
                 .filter(|eff| {
                     !expected
                         .effects
                         .iter()
                         .any(|cover| self.effect_covers(cover, eff))
                 })
+                .cloned()
                 .collect();
             extra_concrete.sort();
             extra_concrete.dedup();
@@ -907,16 +906,12 @@ impl Checker<'_> {
             true
         } else {
             !actual.open_effects
-                && actual
-                    .effects
-                    .iter()
-                    .flat_map(|effect| self.expand_pure_spread_effect(effect))
-                    .all(|effect| {
-                        expected
-                            .effects
-                            .iter()
-                            .any(|cover| self.effect_covers(cover, &effect))
-                    })
+                && actual.effects.iter().all(|effect| {
+                    expected
+                        .effects
+                        .iter()
+                        .any(|cover| self.effect_covers(cover, effect))
+                })
                 && actual
                     .effect_vars
                     .iter()
@@ -925,17 +920,13 @@ impl Checker<'_> {
         let forbid_ctl_ok = !expected.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Ctl)
             || actual.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Ctl)
             || (!actual.open_effects
-                && actual
-                    .effects
-                    .iter()
-                    .flat_map(|eff| self.expand_pure_spread_effect(eff))
-                    .all(|eff| {
-                        expected
-                            .effects
-                            .iter()
-                            .any(|cover| self.effect_covers(cover, &eff))
-                            || !self.effect_label_has_ctl(&eff)
-                    })
+                && actual.effects.iter().all(|eff| {
+                    expected
+                        .effects
+                        .iter()
+                        .any(|cover| self.effect_covers(cover, eff))
+                        || !self.effect_label_has_ctl(eff)
+                })
                 && actual
                     .effect_vars
                     .iter()
@@ -949,14 +940,9 @@ impl Checker<'_> {
                         self.effect_covers(af, forbid_eff) || self.effect_covers(forbid_eff, af)
                     });
                 let open_ok = !actual.open_effects || actual_forbids_it;
-                let concrete_ok = actual
-                    .effects
-                    .iter()
-                    .flat_map(|eff| self.expand_pure_spread_effect(eff))
-                    .all(|eff| {
-                        !self.effect_covers(forbid_eff, &eff)
-                            && !self.effect_covers(&eff, forbid_eff)
-                    });
+                let concrete_ok = actual.effects.iter().all(|eff| {
+                    !self.effect_covers(forbid_eff, eff) && !self.effect_covers(eff, forbid_eff)
+                });
                 let vars_ok = actual.effect_vars.is_empty() || actual_forbids_it;
                 open_ok && concrete_ok && vars_ok
             })
@@ -1286,7 +1272,6 @@ impl Checker<'_> {
             let ctl_effs: Vec<String> = actual
                 .effects
                 .iter()
-                .flat_map(|eff| self.expand_pure_spread_effect(eff))
                 .filter(|eff| {
                     !expected
                         .effects
@@ -1294,6 +1279,7 @@ impl Checker<'_> {
                         .any(|cover| self.effect_covers(cover, eff))
                         && self.effect_label_has_ctl(eff)
                 })
+                .cloned()
                 .collect();
             let ctl_vars: Vec<String> = actual
                 .effect_vars
@@ -1327,7 +1313,6 @@ impl Checker<'_> {
             let mut missing: Vec<String> = actual
                 .effects
                 .iter()
-                .flat_map(|e| self.expand_pure_spread_effect(e))
                 .filter(|e| !expected.effects.iter().any(|c| self.effect_covers(c, e)))
                 .map(|e| format!("@{e}"))
                 .collect();
@@ -1476,14 +1461,9 @@ impl Checker<'_> {
                         self.effect_covers(af, forbid_eff) || self.effect_covers(forbid_eff, af)
                     });
                 let open_ok = !actual.open_effects || actual_forbids_it;
-                let concrete_ok = actual
-                    .effects
-                    .iter()
-                    .flat_map(|eff| self.expand_pure_spread_effect(eff))
-                    .all(|eff| {
-                        !self.effect_covers(forbid_eff, &eff)
-                            && !self.effect_covers(&eff, forbid_eff)
-                    });
+                let concrete_ok = actual.effects.iter().all(|eff| {
+                    !self.effect_covers(forbid_eff, eff) && !self.effect_covers(eff, forbid_eff)
+                });
                 let vars_ok = actual.effect_vars.is_empty() || actual_forbids_it;
                 open_ok && concrete_ok && vars_ok
             })

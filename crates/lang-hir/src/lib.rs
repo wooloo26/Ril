@@ -625,10 +625,8 @@ pub struct Program {
     effect_by_label_map: HashMap<String, DefinitionId>,
     local_effects: BTreeSet<DefinitionId>,
     effect_params: BTreeMap<DefinitionId, bool>,
-    effect_spreads: BTreeMap<DefinitionId, BTreeSet<DefinitionId>>,
     package_edges: BTreeMap<String, Vec<(String, Span)>>,
     module_edges: BTreeMap<FileId, Vec<(FileId, Span)>>,
-    pending_operations: Vec<effects::PendingOperation>,
     std_types: BTreeMap<StdType, DefinitionId>,
     std_type_ids: HashMap<DefinitionId, StdType>,
     stdlib_files: BTreeSet<FileId>,
@@ -996,9 +994,46 @@ impl Program {
         })
     }
 
+    pub fn effect_rep_vis(&self, effect: DefinitionId) -> lang_syntax::syntax::RepVisibility {
+        let def = self.definition(effect);
+        let Some(stmt) = def.stmt else {
+            return lang_syntax::syntax::RepVisibility::Transparent;
+        };
+        match &self.file(def.name.span.file).ast.stmt(stmt).value.kind {
+            StmtKind::Effect { rep_vis, .. } => *rep_vis,
+            _ => lang_syntax::syntax::RepVisibility::Transparent,
+        }
+    }
+
+    pub fn is_effect_rep_accessible(&self, effect: DefinitionId, caller_scope: ScopeId) -> bool {
+        let def = self.definition(effect);
+        match self.effect_rep_vis(effect) {
+            lang_syntax::syntax::RepVisibility::Transparent => true,
+            lang_syntax::syntax::RepVisibility::Package => {
+                self.same_package(def.scope, caller_scope)
+            }
+            lang_syntax::syntax::RepVisibility::Sub => {
+                self.is_same_or_ancestor(def.scope, caller_scope)
+            }
+        }
+    }
+
+    pub fn effect_is_ctl_header(&self, effect: DefinitionId) -> bool {
+        let def = self.definition(effect);
+        let Some(stmt) = def.stmt else {
+            return false;
+        };
+        matches!(
+            &self.file(def.name.span.file).ast.stmt(stmt).value.kind,
+            StmtKind::Effect { is_ctl: true, .. }
+        )
+    }
+
     pub fn effect_has_ctl(&self, effect: DefinitionId) -> bool {
-        self.effect_operations(effect)
-            .any(|op| self.is_ctl_operation(op))
+        self.effect_is_ctl_header(effect)
+            || self
+                .effect_operations(effect)
+                .any(|op| self.is_ctl_operation(op))
     }
 
     pub fn effect_has_fn(&self, effect: DefinitionId) -> bool {
@@ -1039,10 +1074,6 @@ impl Program {
 
     pub fn effect_includes(&self, covering: DefinitionId, actual: DefinitionId) -> bool {
         covering == actual
-            || self
-                .effect_spreads
-                .get(&covering)
-                .is_some_and(|set| set.contains(&actual))
     }
 
     pub fn effect_by_label(&self, label: &str) -> Option<DefinitionId> {
@@ -1057,20 +1088,10 @@ impl Program {
 
     pub fn effect_covers(&self, covering: &str, actual: &str) -> bool {
         covering == actual
-            || self
-                .effect_by_label(covering)
-                .zip(self.effect_by_label(actual))
-                .is_some_and(|(covering, actual)| self.effect_includes(covering, actual))
     }
 
     pub fn included_effects(&self, effect: DefinitionId) -> impl Iterator<Item = DefinitionId> {
-        std::iter::once(effect).chain(
-            self.effect_spreads
-                .get(&effect)
-                .into_iter()
-                .flatten()
-                .copied(),
-        )
+        std::iter::once(effect)
     }
 
     pub fn same_package(&self, a: ScopeId, b: ScopeId) -> bool {

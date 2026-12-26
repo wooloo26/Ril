@@ -28,10 +28,7 @@ pub eff Input {
 }
 
 -- Composite console I/O capability effect for stdout, stderr, and stdin.
-pub eff Console {
-    ..Output
-    ..Input
-}
+pub eff Console = Output + Input
 
 -- Writes `text` to standard output without a trailing newline (`@Io::Output`).
 -- Best-effort output: broken stdout pipes do not panic.

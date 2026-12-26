@@ -274,7 +274,7 @@ pub type Binding = .{
 pub type StmtKind {
     Function(Function)
     TypeDeclStmt(TypeDecl)
-    Effect(Name, []GenericParam, []StmtId, []TypeId)
+    Effect(Name, RepVisibility, bool, []GenericParam, []StmtId)
     EffectAlias(Name, []GenericParam, []Path)
     Sub(Name, []StmtId)
     Decl(Name, []Name, Span, []StmtId)

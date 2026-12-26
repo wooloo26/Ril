@@ -1338,3 +1338,26 @@ use std/json
 fn bad() -> new Json::Value {
     Json::object([1, 2, 3])
 }
+
+-- @case meta_eff_ops_expands_effect_aliases compile-pass
+use std/io
+meta let CONSOLE_OPS = Meta::eff_ops(Io::Console)
+meta let _ = Meta::assert(
+    CONSOLE_OPS == ["eprint", "print", "read_stdin_bytes", "read_stdin_exact", "read_stdin_line"],
+)
+
+-- @case meta_eff_ops_rejects_sealed_effect_e0308 compile-fail E0308
+sub SecretMod {
+    pub eff Secret(sub) { fn ping() -> () }
+}
+meta let OPS = Meta::eff_ops(SecretMod::Secret)
+--                           ^ E0308
+
+-- @case meta_eff_ops_rejects_sealed_leaf_in_alias_e0308 compile-fail E0308
+sub SecretMod {
+    pub eff Secret(sub) { fn ping() -> () }
+}
+eff Open { fn pong() -> () }
+eff Mixed = SecretMod::Secret + Open
+meta let OPS = Meta::eff_ops(Mixed)
+--                           ^ E0308

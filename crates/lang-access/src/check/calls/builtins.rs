@@ -864,9 +864,34 @@ impl Analyzer<'_> {
                                 )
                         })
                 });
+                let is_zero_op_direct_effect = |analyzer: &Self, eff: &str| {
+                    eff != "io"
+                        && analyzer.effect_operations(eff).is_empty()
+                        && !analyzer.program.effect_has_ctl(eff)
+                };
+                let mut propagated: BTreeSet<String> = BTreeSet::new();
+                if let Some(value) = first {
+                    for eff in &value.latent_effects {
+                        if is_zero_op_direct_effect(self, eff) {
+                            propagated.insert(eff.clone());
+                        }
+                    }
+                }
+                if let Some(arg) = syntax.first()
+                    && let Ty::Callable(sig) = self.ty(self.ast(ctx.file).expr(arg.value).span)
+                {
+                    for eff in &sig.effects {
+                        if is_zero_op_direct_effect(self, eff) {
+                            propagated.insert(eff.clone());
+                        }
+                    }
+                }
                 if has_forbidden_outer_handle
                     || first.is_some_and(|value| {
-                        !value.latent_effects.is_empty()
+                        value
+                            .latent_effects
+                            .iter()
+                            .any(|eff| !is_zero_op_direct_effect(self, eff))
                             || !value.latent_operations.is_empty()
                             || !value.latent_effect_vars.is_empty()
                             || !value.latent_direct_effect_vars.is_empty()
@@ -890,6 +915,9 @@ impl Analyzer<'_> {
                         span,
                         "panic containment cannot capture live state, outer ctl/must-consume handles, invoke ctl handlers, or emit an outward effect",
                     );
+                }
+                for eff in propagated {
+                    self.use_effect(ctx, ledger, Obligation::Effect(eff), span, None);
                 }
                 let mut result = Datum::source(span, Access::Mut, true);
                 let known_fresh = first.is_some_and(|value| value.result_fresh);

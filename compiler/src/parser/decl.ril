@@ -54,6 +54,7 @@ use pkg/parser/state::(Angle, DeclContext, Layout, Parser)
 use pkg/parser/ty
 use pkg/spans::(Span)
 use pkg/spans
+use pkg/token
 use pkg/token::(IdentKind, Kind, Kw, Word)
 
 pkg fn parse_function(
@@ -857,84 +858,154 @@ pkg fn parse_no_clause(at_span: Span, mut forbids: []Path) @Parser -> new !<(), 
     Ok()
 }
 
+fn parse_effect_seal() @Parser -> new !<RepVisibility, Diagnostic> {
+    if !State::tight_text("(") {
+        return Ok(RepVisibility::Transparent)
+    }
+    let _ = State::open_delim("(", ")", Layout::List)?
+    State::skip_lines()
+    let vis = match {
+        State::eat_text("sub") -> RepVisibility::Sub
+        State::eat_text("pkg") -> RepVisibility::Package
+        _ -> return Err(Diag::error(
+            Code::E0120,
+            State::cur_span(),
+            "expected 'sub' or 'pkg' inside sealed effect declaration",
+        ))
+    }
+    State::skip_lines()
+    State::close_delim(")")?
+    Ok(vis)
+}
+
+fn parse_effect_alias_items() @Parser -> new !<[]Path, Diagnostic> {
+    if State::is_text("|") {
+        return Err(Diag::error(
+            Code::E0120,
+            State::cur_span(),
+            "effect aliases combine members with '+', not '|'",
+        ))
+    }
+    let mut items: []Path = []
+    recur @diverge {
+        if State::is_text("@") {
+            return Err(Diag::error(
+                Code::E0120,
+                State::cur_span(),
+                "effect alias members do not take '@' or '@no(...)'; list effect or behavior names directly",
+            ))
+        }
+        let tok = State::current()
+        let is_ident = match tok.kind {
+            | Kind::Ident(IdentKind::Value)
+            | Kind::Ident(IdentKind::Pascal)
+            | Kind::Ident(IdentKind::Constant) -> true
+            _ -> false
+        }
+        if !is_ident {
+            return Err(Diag::error(
+                Code::E0120,
+                tok.span,
+                "expected effect or behavior name in effect alias",
+            ))
+        }
+        let path = ParsePath::parse_path(Angle::TypeAngle, true)?
+        if len(path.segments) == 1 && len(path.segments[0].arguments) == 0 &&
+            path.segments[0].name.value == "all" {
+            return Err(Diag::error(
+                Code::E0120,
+                path.span,
+                "'all' is only valid inside '@no(all)', not in an effect alias",
+            ))
+        }
+        Array::push(mut items, path)
+        State::continue_lines(\idx -> {
+            State::is_token_kind_at(idx, Kind::Plus) || State::is_token_kind_at(idx, Kind::Pipe)
+        })
+        if State::is_text("|") {
+            return Err(Diag::error(
+                Code::E0120,
+                State::cur_span(),
+                "effect aliases combine members with '+', not '|'",
+            ))
+        }
+        if State::eat_text("+") {
+            State::skip_lines()
+            recur()
+        }
+    }
+    Ok(items)
+}
+
 pkg fn parse_effect() @Parser -> new !<StmtKind, Diagnostic> {
     State::require_text("eff")?
     let name = State::parse_name(Some(Word::Pascal), false)?
     let generics = ParsePath::parse_generics()?
+    let rep_vis = parse_effect_seal()?
+    let next_tight_ctl = match State::peek_token(1) {
+        Some(t) -> t.tight_left && Token::token_text(Parser::source(), t) == "ctl"
+        None -> false
+    }
+    let is_ctl = if State::is_text("@") && next_tight_ctl {
+        let _ = State::bump_span()
+        let _ = State::bump_span()
+        true
+    } else {
+        false
+    }
     if State::eat_text("=") {
-        State::skip_lines()
-        let _ = State::eat_text("|")
-        State::skip_lines()
-        let mut items: []Path = []
-        recur @diverge {
-            if State::is_text("@") {
-                return Err(Diag::error(
-                    Code::E0120,
-                    State::cur_span(),
-                    "effect alias members do not take '@' or '@no(...)'; list effect or behavior names directly",
-                ))
-            }
-            let tok = State::current()
-            let is_ident = match tok.kind {
-                | Kind::Ident(IdentKind::Value)
-                | Kind::Ident(IdentKind::Pascal)
-                | Kind::Ident(IdentKind::Constant) -> true
-                _ -> false
-            }
-            if !is_ident {
-                return Err(Diag::error(
-                    Code::E0120,
-                    tok.span,
-                    "expected effect or behavior name in effect alias",
-                ))
-            }
-            let path = ParsePath::parse_path(Angle::TypeAngle, true)?
-            if len(path.segments) == 1 && len(path.segments[0].arguments) == 0 &&
-                path.segments[0].name.value == "all" {
-                return Err(Diag::error(
-                    Code::E0120,
-                    path.span,
-                    "'all' is only valid inside '@no(all)', not in an effect alias",
-                ))
-            }
-            Array::push(mut items, path)
-            State::continue_lines(\idx -> State::is_token_kind_at(idx, Kind::Pipe))
-            if State::eat_text("|") {
-                State::skip_lines()
-                recur()
-            }
+        if rep_vis != RepVisibility::Transparent {
+            return Err(Diag::error(
+                Code::E0120,
+                State::last_span(),
+                "effect aliases cannot be sealed with '(sub)' or '(pkg)'",
+            ))
         }
+        if is_ctl {
+            return Err(Diag::error(
+                Code::E0120,
+                State::last_span(),
+                "effect aliases cannot declare '@ctl'",
+            ))
+        }
+        State::skip_lines()
+        let items = parse_effect_alias_items()?
         return Ok(StmtKind::EffectAlias(name, generics, items))
+    }
+    if rep_vis != RepVisibility::Transparent && !State::is_text("{{") {
+        return Ok(StmtKind::Effect(name, rep_vis, is_ctl, generics, []))
     }
     let _ = State::open_delim("{{", "}}", Layout::Block)?
     let mut operations: []StmtId = []
-    let mut spreads: []TypeId = []
     let _ = State::separators()
     recur @diverge {
         if !State::is_text("}}") {
-            if State::eat_text("..") {
-                Array::push(mut spreads, Ty::parse_ty()?)
-            } else {
-                let start = State::cur_span()
-                let attrs = ParseStmt::parse_attributes()?
-                let func = parse_function(false, true)?
-                let stmt = Parser::add_stmt(
-                    State::join_last(start),
-                    Stmt.{
-                        visibility: Visibility::Public,
-                        attrs,
-                        kind: StmtKind::Function(func),
-                    },
-                )
-                Array::push(mut operations, stmt)
+            if State::is_text("..") {
+                return Err(Diag::error(
+                    Code::E0120,
+                    State::cur_span(),
+                    "effect spreads are not supported; compose effects with an effect alias 'eff Name = A + B'",
+                ))
             }
+            let start = State::cur_span()
+            let attrs = ParseStmt::parse_attributes()?
+            let func = parse_function(false, true)?
+            let stmt = Parser::add_stmt(
+                State::join_last(start),
+                Stmt.{
+                    visibility: Visibility::Public,
+                    attrs,
+                    kind: StmtKind::Function(func),
+                },
+            )
+            Array::push(mut operations, stmt)
             if State::separators() {
                 recur()
             }
         }
     }
     State::close_delim("}}")?
-    Ok(StmtKind::Effect(name, generics, operations, spreads))
+    Ok(StmtKind::Effect(name, rep_vis, is_ctl, generics, operations))
 }
 
 fn parse_decl_target_segment() @Parser -> new !<Name, Diagnostic> {

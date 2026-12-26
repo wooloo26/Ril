@@ -928,34 +928,44 @@ impl Checker<'_> {
                 Ok(Value::Array(eval_attrs_for(self, def_id, &attr_ty)))
             }
             Intrinsic::ReflectEffOps => {
-                let Some(def_id) = target_res.and_then(lang_hir::Resolution::definition) else {
-                    return Err(nonstatic(span));
+                let target_path = match &self.ast(env.ctx.file).expr(target_arg.value).value {
+                    Expr::Path(path) => path.clone(),
+                    _ => return Err(nonstatic(span)),
                 };
-                let mut names: Vec<String> = self
-                    .hir
-                    .effect_operations(def_id)
-                    .map(|op_id| self.hir.definition(op_id).name.value.clone())
+                let leaves = self.eval_effect_target_leaves(env, &target_path, span)?;
+                let mut names: Vec<String> = leaves
+                    .into_iter()
+                    .flat_map(|eff_id| {
+                        self.hir
+                            .effect_operations(eff_id)
+                            .map(|op_id| self.hir.definition(op_id).name.value.clone())
+                            .collect::<Vec<_>>()
+                    })
                     .collect();
                 names.sort();
+                names.dedup();
                 Ok(Value::Array(names.into_iter().map(Value::Str).collect()))
             }
             Intrinsic::ReflectEffOpAttrs => {
                 let [_, op_arg, attr_arg] = args else {
                     return Err(nonstatic(span));
                 };
-                let Some(eff_id) = target_res.and_then(lang_hir::Resolution::definition) else {
-                    return Err(nonstatic(span));
+                let target_path = match &self.ast(env.ctx.file).expr(target_arg.value).value {
+                    Expr::Path(path) => path.clone(),
+                    _ => return Err(nonstatic(span)),
                 };
+                let leaves = self.eval_effect_target_leaves(env, &target_path, span)?;
                 let Value::Str(op_name) = self.evaluate(env, slots, op_arg.value, fuel)? else {
                     return Err(nonstatic(span));
                 };
                 let Value::Type(attr_ty) = self.evaluate(env, slots, attr_arg.value, fuel)? else {
                     return Err(nonstatic(span));
                 };
-                let op_id = self
-                    .hir
-                    .effect_operations(eff_id)
-                    .find(|&id| self.hir.definition(id).name.value == op_name);
+                let op_id = leaves.into_iter().find_map(|eff_id| {
+                    self.hir
+                        .effect_operations(eff_id)
+                        .find(|&id| self.hir.definition(id).name.value == op_name)
+                });
                 match op_id {
                     Some(id) => Ok(Value::Array(eval_attrs_for(self, id, &attr_ty))),
                     None => Err(Signal::Error(Code::E0336, span, "unknown effect operation")),

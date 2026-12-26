@@ -298,13 +298,15 @@ fn main() @io -> () {
     }
 }
 
--- @case spread_effect_dispatches_to_original_operation run-pass backend=both
-fn invoke() @Combined -> int { Combined::read() }
+-- @case effect_alias_dispatches_to_original_operation run-pass backend=both
+fn invoke() @Combined -> int { Root::read() }
 eff Root { fn read() -> int }
-eff Middle { ..Root }
-eff Combined { ..Middle; fn extra() -> () }
+eff Extra { fn extra() -> () }
+eff Middle = Root
+eff Combined = Middle + Extra
 fn main() -> () {
     with Root::read = \-> 42
+    with Extra::extra = \-> ()
     assert(invoke() == 42)
 }
 
@@ -351,15 +353,20 @@ fn main() -> () {
     assert(read<str>() == "ok")
 }
 
--- @case generic_effect_spread_substitutes_arguments_transitively run-pass backend=both
+-- @case generic_effect_alias_substitutes_arguments_transitively run-pass backend=both
 eff State<T> { fn read() -> T }
-eff Mid<T> { ..State<T> }
-eff Large<T> { ..Mid<T>; fn extra() -> () }
-fn read<T>() @Large<T> -> T { Large<T>::read() }
+eff Extra { fn extra() -> () }
+eff Mid<T> = State<T>
+eff Large<T> = Mid<T> + Extra
+fn read<T>() @Large<T> -> T {
+    Extra::extra()
+    State<T>::read()
+}
 fn main() -> () {
     with {
-        Mid<int>::read = \-> 42
+        State<int>::read = \-> 42
         State<str>::read = \-> "value"
+        Extra::extra = \-> ()
     }
     assert(read<int>() == 42)
     assert(read<str>() == "value")
@@ -771,10 +778,7 @@ eff Counter {
     fn get() -> int
 }
 
-eff Combined {
-    ..BoxOps
-    ..Counter
-}
+eff Combined = BoxOps + Counter
 
 fn run_combined(work: fn() @Combined -> (int, int)) -> (int, int) {
     let mut state = .{ var count: 0 }
@@ -809,10 +813,7 @@ eff Beta {
     fn get_b() -> int
 }
 
-eff Combined {
-    ..Alpha
-    ..Beta
-}
+eff Combined = Alpha + Beta
 
 fn with_alpha<T, @E>(via action: fn() @Alpha @E & -> infer T) @E -> infer T {
     with Alpha::get_a = \-> 10
@@ -1019,7 +1020,7 @@ eff LedgerRead {
 
 eff Alpha { fn get_a() -> int }
 eff Beta { fn get_b() -> int }
-eff Full { ..Alpha; ..Beta }
+eff Full = Alpha + Beta
 
 eff Boxed<T> {
     fn get() -> T

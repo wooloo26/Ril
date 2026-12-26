@@ -235,33 +235,72 @@ impl Analyzer<'_> {
                 }
             }
         }
-        for effect in &sig.effects {
-            if !summary
-                .effects
-                .iter()
-                .any(|actual| self.program.effect_covers(effect, actual))
-            {
-                self.error(
-                    Code::E0626,
-                    name,
-                    format!("declared @{effect} is never exercised"),
-                );
+        if let Some(syntax) = self.function_syntax(fun.id) {
+            for eff_path in &syntax.signature.obligations.effects {
+                let Some((concrete, vars)) = self
+                    .program
+                    .effects
+                    .effect_clause_expansions
+                    .get(&eff_path.span)
+                else {
+                    continue;
+                };
+                if concrete.is_empty() && vars.is_empty() {
+                    continue;
+                }
+                let exercised = concrete.iter().any(|effect| {
+                    summary
+                        .effects
+                        .iter()
+                        .any(|actual| self.program.effect_covers(effect, actual))
+                }) || vars.iter().any(|var| used_effect_vars.contains(var));
+                if !exercised {
+                    let label = match (concrete.as_slice(), vars.as_slice()) {
+                        ([only], []) => only.clone(),
+                        ([], [only]) => self.program.hir.definition(*only).name.value.clone(),
+                        _ => eff_path
+                            .segments
+                            .iter()
+                            .map(|seg| seg.name.value.as_str())
+                            .collect::<Vec<_>>()
+                            .join("::"),
+                    };
+                    self.error(
+                        Code::E0626,
+                        name,
+                        format!("declared @{label} is never exercised"),
+                    );
+                }
+            }
+        } else {
+            for effect in &sig.effects {
+                if !summary
+                    .effects
+                    .iter()
+                    .any(|actual| self.program.effect_covers(effect, actual))
+                {
+                    self.error(
+                        Code::E0626,
+                        name,
+                        format!("declared @{effect} is never exercised"),
+                    );
+                }
+            }
+            for &var in &sig.effect_vars {
+                if !used_effect_vars.contains(&var) {
+                    let var_name = &self.program.hir.definition(var).name.value;
+                    self.error(
+                        Code::E0626,
+                        name,
+                        format!("declared @{var_name} is never exercised"),
+                    );
+                }
             }
         }
         for &var in &used_effect_vars {
             if !sig.effect_vars.contains(&var) {
                 let var_name = &self.program.hir.definition(var).name.value;
                 self.error(Code::E0612, name, format!("unhandled @{var_name}"));
-            }
-        }
-        for &var in &sig.effect_vars {
-            if !used_effect_vars.contains(&var) {
-                let var_name = &self.program.hir.definition(var).name.value;
-                self.error(
-                    Code::E0626,
-                    name,
-                    format!("declared @{var_name} is never exercised"),
-                );
             }
         }
         let has_unrestricted_open_param = sig.has_unrestricted_open_effect_param();

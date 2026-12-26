@@ -84,7 +84,7 @@ pub unsafe fn array_split_view(arr: u64, offset: u64, len: u64, dst_buf: u64) ->
 /// Commits a split view back to its source array (no-op on native/C11 in-place views).
 pub fn array_split_commit(_arr: u64, _view: u64, _offset: u64) {}
 
-/// Hardware memory barrier backing `@Sync::fence`.
+/// Hardware memory barrier backing `@Sync` host synchronization.
 pub fn sync_fence() -> u64 {
     fence(Ordering::SeqCst);
     TAG_UNIT

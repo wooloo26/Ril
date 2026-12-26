@@ -51,10 +51,8 @@ pub type Error {
 }
 
 -- System one-shot control effect marking asynchronous host `decl` calls (for example, JS Promises).
--- Handled by the host target runtime; cannot be intercepted by user `with` handlers.
-pub eff Async {
-    fn suspend() @ctl -> ()
-}
+-- Sealed to `std/ffi` and serviced by the host target runtime.
+pub eff Async(sub) @ctl
 
 -- Overrides the external symbol name bound by a `decl` function declaration.
 meta(Meta::AttrSpec::(.{ targets: [Meta::AttrTarget::Fn], unique: true }))

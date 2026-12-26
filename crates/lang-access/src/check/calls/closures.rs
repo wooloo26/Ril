@@ -9,24 +9,18 @@ impl Analyzer<'_> {
         handlers: &[Handler],
     ) {
         let mut operations = BTreeSet::new();
+        let mut zero_op_effects = BTreeSet::new();
         let mut installed = std::collections::BTreeMap::new();
+        let mut installed_effects = BTreeSet::new();
         let mut new_holds: Vec<(usize, Mode, Datum, Span)> = Vec::new();
         for (arm_idx, handler) in handlers.iter().enumerate() {
             let span = handler.operation.span;
             if let Some(eff_def) = self.definition(span)
                 && matches!(
                     self.program.hir.definition(eff_def).kind,
-                    DefinitionKind::Effect(_)
+                    DefinitionKind::Effect(_) | DefinitionKind::EffectAlias
                 )
             {
-                if self.program.hir.is_ffi_async_effect(eff_def) {
-                    self.error(
-                        Code::E0621,
-                        span,
-                        "Ffi::Async is a host-serviced effect and cannot be intercepted by 'with'",
-                    );
-                    continue;
-                }
                 self.whole_effect_handler_arm(
                     ctx,
                     ledger,
@@ -34,7 +28,9 @@ impl Analyzer<'_> {
                     arm_idx,
                     eff_def,
                     &mut operations,
+                    &mut zero_op_effects,
                     &mut installed,
+                    &mut installed_effects,
                     &mut new_holds,
                 );
                 continue;
@@ -42,20 +38,6 @@ impl Analyzer<'_> {
             let operation = self
                 .definition(span)
                 .and_then(|id| self.operation(id, span));
-            if let Some(op_def) = self.definition(span)
-                && self
-                    .program
-                    .hir
-                    .operation_effect(op_def)
-                    .is_some_and(|eff| self.program.hir.is_ffi_async_effect(eff))
-            {
-                self.error(
-                    Code::E0621,
-                    span,
-                    "Ffi::Async is a host-serviced effect and cannot be intercepted by 'with'",
-                );
-                continue;
-            }
             if let Some(operation) = &operation {
                 if !operations.insert(operation.clone()) {
                     self.error(Code::E0622, span, "duplicate operation in handler group");
@@ -160,6 +142,7 @@ impl Analyzer<'_> {
             ctx.outer_ctl_handlers.remove(op);
         }
         ctx.handlers.extend(installed);
+        ctx.handled_effects.extend(installed_effects);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -213,7 +196,9 @@ impl Analyzer<'_> {
         arm_idx: usize,
         eff_def: DefinitionId,
         operations: &mut BTreeSet<crate::check::Operation>,
+        zero_op_effects: &mut BTreeSet<String>,
         installed: &mut std::collections::BTreeMap<crate::check::Operation, Datum>,
+        installed_effects: &mut BTreeSet<String>,
         new_holds: &mut Vec<(usize, Mode, Datum, Span)>,
     ) {
         let span = handler.operation.span;
@@ -275,20 +260,58 @@ impl Analyzer<'_> {
             projected_base.requires_new = false;
         }
 
-        let eff_label = self
+        let target_labels: Vec<String> = self
             .program
             .effects
-            .operation_effects
+            .effect_handler_labels
             .get(&span)
             .cloned()
-            .unwrap_or_else(|| self.program.hir.effect_label(eff_def));
+            .unwrap_or_else(|| {
+                if matches!(
+                    self.program.hir.definition(eff_def).kind,
+                    DefinitionKind::Effect(_)
+                ) {
+                    vec![
+                        self.program
+                            .effects
+                            .operation_effects
+                            .get(&span)
+                            .cloned()
+                            .unwrap_or_else(|| self.program.hir.effect_label(eff_def)),
+                    ]
+                } else {
+                    Vec::new()
+                }
+            });
+        for lbl in &target_labels {
+            if self.effect_operations(lbl).is_empty() && !zero_op_effects.insert(lbl.clone()) {
+                self.error(Code::E0622, span, "duplicate effect in handler group");
+            }
+            installed_effects.insert(lbl.clone());
+        }
+
+        let target_ops: Vec<crate::check::Operation> =
+            if let Some(recorded) = self.program.effects.effect_handler_ops.get(&span) {
+                recorded
+                    .iter()
+                    .map(|op| crate::check::Operation {
+                        id: op.operation,
+                        effect: op.effect_label.clone(),
+                    })
+                    .collect()
+            } else {
+                target_labels
+                    .iter()
+                    .flat_map(|lbl| self.effect_operations(lbl))
+                    .collect()
+            };
 
         let mut any_matched_ref = false;
         let mut any_matched_live = false;
         let mut matched_mut_fields = Vec::new();
         let mut fresh_matched_holds = Vec::new();
 
-        for op in self.effect_operations(&eff_label) {
+        for op in target_ops {
             if !operations.insert(op.clone()) {
                 self.error(Code::E0622, span, "duplicate operation in handler group");
             }

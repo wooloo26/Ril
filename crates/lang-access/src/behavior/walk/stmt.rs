@@ -238,7 +238,7 @@ impl<'a> Collector<'a> {
         if let Some(eff_def) = self.resolve_def(handler.operation.span)
             && matches!(
                 self.program.hir.definition(eff_def).kind,
-                DefinitionKind::Effect(_)
+                DefinitionKind::Effect(_) | DefinitionKind::EffectAlias
             )
         {
             let fields = self.inline_record_field_owners(ctx, handler.value);
@@ -253,7 +253,22 @@ impl<'a> Collector<'a> {
                     handler_span,
                 });
             }
-            for op_id in self.program.hir.effect_operations(eff_def) {
+            let op_ids: Vec<DefinitionId> = if let Some(recorded) = self
+                .program
+                .effects
+                .effect_handler_ops
+                .get(&handler.operation.span)
+            {
+                recorded.iter().map(|op| op.operation).collect()
+            } else if matches!(
+                self.program.hir.definition(eff_def).kind,
+                DefinitionKind::Effect(_)
+            ) {
+                self.program.hir.effect_operations(eff_def).collect()
+            } else {
+                Vec::new()
+            };
+            for op_id in op_ids {
                 let op_short = &self.program.hir.definition(op_id).name.value;
                 let orig_eff_id = self.program.hir.operation_effect(op_id).unwrap_or(eff_def);
                 let orig_eff_name = &self.program.hir.definition(orig_eff_id).name.value;

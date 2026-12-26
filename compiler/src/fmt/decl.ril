@@ -5,7 +5,7 @@
 
 use pkg/ast/arena
 use pkg/ast/ids
-use pkg/ast/ids::(ExprId, Mode, Name, StmtId, TypeId, TypeKind)
+use pkg/ast/ids::(ExprId, Mode, Name, RepVisibility, StmtId, TypeId, TypeKind)
 use pkg/ast/nodes::(
     Expr,
     Function,
@@ -33,16 +33,12 @@ use pkg/fmt/ty
 use pkg/spans
 use pkg/spans::(Span)
 
-type EffMember {
-    OpMember(StmtId, Span)
-    SpreadMember(TypeId, Span)
-}
-
 pkg let type EffectSpec(.{
     name: Name,
+    rep_vis: RepVisibility,
+    is_ctl: bool,
     generics: []GenericParam,
     operations: []StmtId,
-    spreads: []TypeId,
     stmt_span: Span,
 })
 
@@ -663,33 +659,6 @@ fn print_sum_variants_block(
     Context::finish_braced_block(mut inner, close_byte, nv > 0)
 }
 
-fn eff_member_span(m: EffMember) -> Span {
-    match m {
-        EffMember::OpMember(_, sp) | EffMember::SpreadMember(_, sp) -> sp
-    }
-}
-
-fn sort_eff_members(mut members: []EffMember) -> () {
-    let n = len(ref members)
-    recur in(let i, 1..n) {
-        let key = members[i]
-        let key_start = eff_member_span(key).start
-        let pos = recur 0..i as step {
-            let j = i - 1 - step
-            if in(j, 0..len(ref members)) && eff_member_span(members[j]).start > key_start {
-                members[j + 1] = members[j]
-                recur(step + 1)
-            }
-            j + 1
-        } else {
-            0
-        }
-        if in(pos, 0..len(ref members)) {
-            members[pos] = key
-        }
-    }
-}
-
 pkg fn print_effect(vis: DocId, spec: EffectSpec) @Fmt -> DocId {
     let mut parts: []DocId = [
         vis,
@@ -712,27 +681,34 @@ pkg fn print_effect(vis: DocId, spec: EffectSpec) @Fmt -> DocId {
             ),
         )
     }
-    let mut members: []EffMember = []
-    recur in(let op, spec.operations) {
-        let sp = Arena::stmt(Fmt::ast(), op).span
-        Array::push(mut members, EffMember::OpMember(op, sp))
+    match spec.rep_vis {
+        RepVisibility::Sub -> Array::push(mut parts, Context::text("(sub)"))
+        RepVisibility::Package -> Array::push(mut parts, Context::text("(pkg)"))
+        RepVisibility::Transparent -> ()
     }
-    recur in(let sp_id, spec.spreads) {
-        let sp = Arena::ty(Fmt::ast(), sp_id).span
-        Array::push(mut members, EffMember::SpreadMember(sp_id, sp))
+    if spec.is_ctl {
+        Array::push(mut parts, Context::text(" @ctl"))
     }
-    sort_eff_members(mut members)
-
-    let close_byte = match Tokens::find_bracket_span(
+    let brace = Tokens::find_bracket_span(
         Fmt::tokens(),
         spec.name.span.end,
         spec.stmt_span.end,
         "{{",
-    ) {
+    )
+    let nm = len(spec.operations)
+    if nm == 0 && spec.rep_vis != RepVisibility::Transparent {
+        match brace {
+            None -> return Context::concat(ref parts)
+            Some(_, c) ->
+                if !Fmt::has_comment_in(spec.name.span.end, c) {
+                    return Context::concat(ref parts)
+                }
+        }
+    }
+    let close_byte = match brace {
         Some(_, c) -> c
         None -> spec.stmt_span.end
     }
-    let nm = len(ref members)
     if nm == 0 && !Fmt::has_comment_in(spec.name.span.end, close_byte) {
         Array::push(mut parts, Context::text(" {{}}"))
         return Context::concat(ref parts)
@@ -740,23 +716,15 @@ pkg fn print_effect(vis: DocId, spec: EffectSpec) @Fmt -> DocId {
     let mut inner: []DocId = []
     var prev_end: ?int = None
     recur in(let idx, 0..nm) {
-        let m = members[idx]
-        let msp = eff_member_span(m)
+        let stmt_id = spec.operations[idx]
+        let msp = Arena::stmt(Fmt::ast(), stmt_id).span
         let next_lim = if idx + 1 < nm {
-            eff_member_span(members[idx + 1]).start
+            Arena::stmt(Fmt::ast(), spec.operations[idx + 1]).span.start
         } else {
             close_byte
         }
         Context::push_braced_entry_prefix(mut inner, msp.start, prev_end)
-        let mdoc = match m {
-            EffMember::OpMember(stmt_id, _) -> print_eff_op_stmt(stmt_id)
-            EffMember::SpreadMember(ty_id, _) -> {
-                let dots = Context::text("..")
-                let td = Ty::print_type(ty_id)
-                Context::concat([dots, td])
-            }
-        }
-        Array::push(mut inner, mdoc)
+        Array::push(mut inner, print_eff_op_stmt(stmt_id))
         let end_line = Context::end_line_of(msp)
         if let Some(trailing) = Fmt::emit_trailing_on_line(
             end_line,
@@ -810,18 +778,15 @@ pkg fn print_effect_alias(
     }
     match {
         len(items) >= 2 -> {
-            let mut union_parts: []DocId = [
-                Context::line(),
-                Context::if_break(Context::text("| "), Docs::EMPTY),
-            ]
+            let mut sum_parts: []DocId = [Context::line()]
             recur in(let i, 0..len(items)) {
                 if i > 0 {
-                    Array::push(mut union_parts, Context::line())
-                    Array::push(mut union_parts, Context::text("| "))
+                    Array::push(mut sum_parts, Context::line())
+                    Array::push(mut sum_parts, Context::text("+ "))
                 }
-                Array::push(mut union_parts, Ty::print_path(items[i]))
+                Array::push(mut sum_parts, Ty::print_path(items[i]))
             }
-            let rhs = Context::indent_concat(ref union_parts)
+            let rhs = Context::indent_concat(ref sum_parts)
             Array::push(mut parts, Context::text(" ="))
             Array::push(mut parts, Context::group(rhs))
         }

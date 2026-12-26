@@ -538,15 +538,17 @@ impl AstHasher {
             }
             StmtKind::Effect {
                 name,
+                rep_vis,
+                is_ctl,
                 generics,
                 operations,
-                spreads,
             } => {
                 self.mix(3);
                 self.mix_name(name);
+                self.mix_rep_vis(*rep_vis);
+                self.mix_bool(*is_ctl);
                 self.hash_generic_params(ast, generics);
                 self.hash_stmts(ast, operations);
-                self.hash_tys(ast, spreads);
             }
             StmtKind::EffectAlias {
                 name,

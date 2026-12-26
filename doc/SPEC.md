@@ -173,7 +173,7 @@ fn connect_port(raw: str) -> new !<int, str> {
    - `@panic`: reachable runtime panics.
    - `@abort`: developer-controllable unrecoverable aborts — runtime recursive call cycles (`recur` compiles to constant-space jumps and never overflows the stack; left shifts are statically bounded to `0..=65536` via `E0361`; `E0627` statically eliminates user `defer` panics).
    - `@diverge`: potential non-termination via `recur` loops or recursion not proved terminating by `where recur(...)` or automatic size-change termination (SCT), unknown indirect calls, or blocking host operations.
-   - **Transparent effect aliases (`eff Alias<...> = E1 | E2`)**: Effect aliases compose arbitrary user effects, `@io`, and implicit behaviors (`gc`, `alloc`, `ctl`, `block`, `panic`, `abort`, `diverge`) and expand transparently in both positive (`@Alias`) and negative (`@no(Alias)`) slots; cyclic aliases fail `E0313`. `std/eff` exports `Eff::Suspend = ctl | block`, `Eff::Managed = gc | ctl | panic`, and `Eff::Unbounded = alloc | ctl | block | panic | abort | diverge`.
+   - **Transparent effect aliases (`eff Alias<...> = E1 + E2`)**: Effect aliases compose arbitrary user effects, `@io`, and implicit behaviors (`gc`, `alloc`, `ctl`, `block`, `panic`, `abort`, `diverge`) with `+` and expand transparently in positive (`@Alias`), negative (`@no(Alias)`), record-handler (`with Alias = rec`), and reflection (`Meta::eff_ops(Alias)`) positions; cyclic aliases fail `E0313`. `std/eff` exports `Eff::Suspend = ctl + block`, `Eff::Managed = gc + ctl + panic`, and `Eff::Unbounded = alloc + ctl + block + panic + abort + diverge`.
    - **Opt-in negative contracts (`@no(...)`) and explicit behavior emphasis**: Any function, `decl` function, `eff` op, callable type, closure, or file/`sub` header (`use @no(...)`, order-independent among top-level `use` statements, appearing before any non-`use` declaration; visibility/meta modifiers or misplaced headers fail `E0120`) may declare `@no(...)` over implicit behaviors, `io`, user effects, effect aliases, or `all` (forbidding all implicit behaviors and effects; invalid labels fail `E0620`; file and `sub` contracts are monotonically inherited by nested `sub`s and runtime members). Open callable effect bounds admit exclusions (`@ @no(io, gc)`). Named runtime functions may also explicitly annotate `@gc`/`@alloc`/`@ctl`/`@block`/`@panic`/`@abort`/`@diverge` for emphasis (subject to `E0626` minimality and `E0628` contradiction checks). Packages may also enforce built-in lowercase `no` constraints (`gc`, `alloc`, `ctl`, `block`, `io`, `panic`, `abort`, `diverge`, or `all`; see [Packages, Targets, and Toolchain](#packages-targets-and-toolchain)) on entrypoints/exports. Violating any declared or package-level `@no(...)` contract fails `E0628` with the shortest behavioral witness path and root-cause witness label. Higher-order functions and `eff` handlers are checked at concrete call/`with` sites without function coloring.
 
 ### Runtime Failure Conditions
@@ -2014,7 +2014,7 @@ fn run_step(mut f: Step) -> int { f() }   -- OK: '&up' invoked through 'mut' pat
 
 Under `MatchCallable`, a callable of actual signature $C_{\text{act}}$ matches expected `CallableType` $C_{\text{exp}}$ (`E0534` on signature/return-mode mismatch, `E0407` on parameter mode mismatch, `E0616` on `ctl` effect into `@no(ctl)`) iff:
 1. **Types & modes**: Parameter count matches (`E0314`), parameter types are contravariant, return type is covariant, concrete parameter modes match (`E0407`; `mut`/`^mut` definitions still satisfy `E0527`), and return modes/sources satisfy $C_{\text{exp}}$ (`E0534`; a caller's plain `-> T` target may receive a freezable `-> new T` result).
-2. **Effects**: Every effect in $C_{\text{act}}$ appears in $C_{\text{exp}}$ (or is covered by an `@SupEff` spread in $C_{\text{exp}}$, unified into an effect row parameter `<@E>`, or permitted by open `@` / `@&`, subject to `@no(...)` exclusions). Pure-spread composite effects (declaring only `..SubEff` spreads and no direct operations) expand into their constituent leaf effects so chained partial handlers discharge subsets cleanly.
+2. **Effects**: Every effect in $C_{\text{act}}$ appears in $C_{\text{exp}}$ (after transparent expansion of `eff Alias = A + B` aliases, unification into an effect row parameter `<@E>`, or open `@` / `@&`, subject to `@no(...)` exclusions).
 3. **State & captures**: Every non-pure state/capture obligation in $C_{\text{act}}$ is permitted by $C_{\text{exp}}$ (`&` / `@&` opens state obligations):
    - `&up(ref)` admits pure or read-only observer closures callable via `ref`.
    - `&up` admits mutable closure environments; invoking an `&up` callable requires a `mut` or `^mut` path and exercises the callable's writable authority (`E0527`).
@@ -2723,19 +2723,20 @@ fn run_fifo(entry: fn() @Scheduler -> ()) -> () {
 ```
 
 ```ril
--- Parent-stack arm dispatch (no self-reentrancy), effect spreading '..SubEff', and generic separation:
+-- Parent-stack arm dispatch (no self-reentrancy), effect aliases 'eff A = B + C', and generic separation:
 eff Base     { fn get() -> int }
-eff Extended { ..Base; fn label() -> str }
+eff Label    { fn label() -> str }
+eff Extended = Base + Label
 eff Emit<T>  { fn send(v: T) -> () }
 
-fn read_extended() @Extended -> str { "{Extended::label()}={Base::get()}" }
+fn read_extended() @Extended -> str { "{Label::label()}={Base::get()}" }
 
 let shadowed = {
     with Base::get = \-> 10
     {
         with {
             Base::get = \-> Base::get() + 5        -- Runs against outer 'with' stack: calls 10, returns 15
-            Extended::label = \-> "sum"
+            Label::label = \-> "sum"
         }
         read_extended()
     }
@@ -2777,7 +2778,7 @@ let _: bool = ints == [1] && tags == ["a"]
   - A nested-block `@ctl`-bearing `with` (`with @ctl ...` or `with { ... }`) or nested-block `with handler_expr` forbids outer `return`/`recur(...)`/`?` (`E0707`); in a function's top-level block, `return e`/`?` completes that handler boundary with `e`.
   - Inside an arm, `k` participates in overlap checks (`E0523`/`E0524`); if `k` escapes the `with` boundary, outer captures must satisfy escaping-capture rules.
   - Deep handler arms run 0..N times and reject `Ctl<...>` (`E0301`/`E0549`). A `fn` arm checks against `fn(OpParams) @ &up [Op.StateAnnot] -> Op.ReturnType`, forbidding unhandled outer `ctl` (`E0616`) while keeping parameter/return modes and `&^mut`/`&return(...)` exact (`E0407`/`E0534`). Installing a handler charges its outward `@Eff`, `&^mut`, and `E0527` obligations.
-- **Spreading & effect labels (`E0313`, `E0612`, `E0618`, `E0620`–`E0622`, `E0626`)**: `..SubEff` splices an accessible `eff` into `SupEff` (`E0620` non-effect, `E0313` cycle, `E0622` conflict); `@SupEff` covers `@SubEff`, spliced ops share identity (`E0622` if handled twice), and pure-spread composites discharge via chained leaf handlers. Generic instantiations (`Emit<int>` vs. `Emit<str>`) are distinct labels. Arms target declared `eff` ops (`E0621` on `fn` or `@io`) without duplicates (`E0622`); uncovered effects fail `E0612` (`E0618` for block-local `eff`), and unused declared effects fail `E0626`.
+- **Sealed effects, aliases, & effect labels (`E0308`, `E0313`, `E0612`, `E0618`, `E0620`–`E0622`, `E0626`)**: An effect declaration may seal handling and reflection to its defining scope (`eff Name(sub)`) or package (`eff Name(pkg)`), reusing the `sub`/`pkg` visibility rule of nominal types (`E0308` when targeted by `with` or `Meta::eff_ops` outside visibility). Sealed effects may omit their `{ ... }` body to declare zero-op capability effects (and add `@ctl` when the host runtime suspends on them, as in `pub eff Async(sub) @ctl` or `pub eff Sync(pkg)`). Effect aliases (`eff Name<...> = A + B`) expand transparently across `@Name`, `@no(Name)`, `with Name = rec`, and `Meta::eff_ops(Name)` (`E0313` on cycles, `E0622` on duplicate/conflicting op names in a record handler). Generic instantiations (`Emit<int>` vs. `Emit<str>`) are distinct labels. Arms target declared `eff` ops (`E0621` on `fn`, `@io`, or behavior aliases) without duplicates (`E0622`); uncovered effects fail `E0612` (`E0618` for block-local `eff`), and unused declared effects fail `E0626`.
 
 Leading `mut`/`ref`/`^mut` on an arm RHS parses as `ArgumentMode`, holding block-scoped read/write locks against freezing (`E0535`) and overlapping mutation (`E0523`/`E0524`/`E0537`):
 
@@ -2790,13 +2791,12 @@ Leading `mut`/`ref`/`^mut` on an arm RHS parses as `ArgumentMode`, holding block
 
 ```ebnf
 EffectDecl         ::= { MetaAttr } [ Visibility ] "eff" PascalCase [ GenericParams ]
-                       "{" [ EffectMemberList ] "}"
+                       [ "(" ( "sub" | "pkg" ) ")" ] [ "@" "ctl" ]
+                       [ "{" [ EffectMemberList ] "}" ]
 EffectAliasDecl    ::= { MetaAttr } [ Visibility ] "eff" PascalCase [ GenericParams ]
-                       "=" EffectAtom { "|" EffectAtom }
+                       "=" EffectAtom { "+" EffectAtom }
 EffectAtom         ::= SystemEffect | BehaviorName | EffectIdentifier
-EffectMemberList   ::= EffectMember { Separator EffectMember } [ Separator ]
-EffectMember       ::= EffectSpread | EffectOpDecl
-EffectSpread       ::= ".." TypeReference
+EffectMemberList   ::= EffectOpDecl { Separator EffectOpDecl } [ Separator ]
 EffectOpDecl       ::= { MetaAttr } "fn" ValueName "(" [ ParameterTypeList ] ")" [ EffectOpAnnot ] [ StateAnnot ] "->" ReturnType [ SignatureWhereClause ]
 EffectOpAnnot      ::= EffectOpClause { EffectOpClause }
 EffectOpClause     ::= "@" "ctl" | "@" ForbidClause
@@ -2816,7 +2816,7 @@ HandlerArm         ::= [ "@" "ctl" ] EffectOperationRef "=" [ ArgumentMode ] Exp
                      | EffectIdentifier "=" [ ArgumentMode ] Expression
 ```
 
-A record handler arm (`EffectIdentifier "=" [ ArgumentMode ] Expression`) binds all operations of a direct (`fn`-only) effect—including generic instantiations and transitively spread sub-effects—from a single record expression (anonymous record or transparent record alias; nominal wrappers unwrap explicitly via `._`). Extra record fields are ignored; missing operation fields fail `E0307`, non-record targets fail `E0301`, and targeting an effect containing any `@ctl` operation (or prefixing `@ctl`) fails `E0623`. All bound operations are installed together in one lexical handler frame.
+A record handler arm (`EffectIdentifier "=" [ ArgumentMode ] Expression`) binds all operations of a direct (`fn`-only) effect or user-effect alias (`eff Both = A + B`)—including generic instantiations and zero-op sealed effects (`with Sync = .{}`)—from a single record expression (anonymous record or transparent record alias; nominal wrappers unwrap explicitly via `._`). Extra record fields are ignored; missing operation fields fail `E0307`, non-record targets fail `E0301`, sealed effects outside visibility fail `E0308`, behavior/`@io` alias members fail `E0621`, conflicting op names fail `E0622`, and targeting an effect declared `@ctl` or containing any `@ctl` operation (or prefixing `@ctl`) fails `E0623`. All bound operations are installed together in one lexical handler frame.
 
 ### Built-in System Effect
 
@@ -2830,7 +2830,7 @@ The prelude predeclares `@io` as the sole lowercase built-in system effect label
 
 Multi-core data parallelism (`std/par`), memory-ordered atomics (`std/sys::Atomic`), portable synchronization primitives (`std/sync::{Mutex, Channel, SharedCell}`), structured M:N fiber concurrency (`std/conc`), and zero-copy asynchronous I/O (`std/aio`) build directly on Ril's static access modes, `alloc_region` provenance, one-shot `ctl` effects, linear `defer` auto-disarm, and behavioral `@no(...)` lattice without introducing new keywords or lifetime annotations:
 
-- **Portability & `@Sync` capability**: `Meta::is_thread_local(<T>)` and the refinement predicate `Meta::Portable` (re-exported as `Sync::Portable` and `Conc::Portable`) statically reject thread-local handles (`Sys::Region`, `Sys::RegionToken`, `Ffi::Handle`), `Ctl<...>` continuations, capturing closures, and types containing live `ref`/`^mut` members (`E0301`). Hardware synchronization operations (`Sys::Atomic::{load, store, swap, fetch_add, fetch_sub, compare_exchange, fence}`, `Sys::Static::{with_critical, get_critical, set_critical, ring_push, ring_pop, ring_len}`, and `Sync::{Mutex, Channel, SharedCell}` operations) require `@Sync` (declared in `std/prim`), bridged to `@io` via `Sync::with_host` or locally handled via `with Sync::fence = ...`.
+- **Portability & `@Sync` capability**: `Meta::is_thread_local(<T>)` and the refinement predicate `Meta::Portable` (re-exported as `Sync::Portable` and `Conc::Portable`) statically reject thread-local handles (`Sys::Region`, `Sys::RegionToken`, `Ffi::Handle`), `Ctl<...>` continuations, capturing closures, and types containing live `ref`/`^mut` members (`E0301`). Hardware synchronization operations (`Sys::Atomic::{load, store, swap, fetch_add, fetch_sub, compare_exchange, fence}`, `Sys::Static::{with_critical, get_critical, set_critical, ring_push, ring_pop, ring_len}`, and `Sync::{Mutex, Channel, SharedCell}` operations) require `@Sync` (declared `pub eff Sync(pkg)` in `std/prim`), bridged to `@io` via `Sync::with_host` or deterministically via `Conc::sim`.
 - **Disjoint array splitting (`Array::with_split_mut`)**: `Array::with_split_mut(mut xs, mid, \mut left, mut right -> ...)` splits a `mut [n]T` (or dynamic `mut []T` coerced to `[n]T`) at `mid |> 0..=n` into two disjoint fixed-length views `mut [mid]T` and `mut [n - mid]T` (forbidding structural resizing at the type level and rejecting outer `xs` aliasing via `E0523`).
 - **Fork-join data parallelism (`Par::join`)**: `Par::join(left, right)` executes two portable `@no(Eff::Suspend)` (`@no(ctl, block)`) branches in parallel across OS threads on native (both `@no(gc)` and GC via per-core 64 KiB Immix TLABs merged on join) and hosted C11 (and sequentially with identical semantics on freestanding C11, JS, and Python). Branches must have disjoint `mut`/`ref` captures (`E0523`), capture only portable non-`^mut` values (`E0301`), execute outside any enclosing thread-local `Sys::Arena` (`E0628` on uncontained allocation under `@no(gc)`), and cannot capture stateful outer handlers. If one branch panics, `Par::join` always waits for the sibling branch to finish before propagating the unwind.
 - **Atomics, `Mutex`, `Channel`, and `SharedCell`**:
@@ -3039,7 +3039,7 @@ fn test_recover_panic() -> () {
 test_recover_panic()
 ```
 
-- **Panic boundary (`E0608`)**: `action` must not observe or mutate outer `var`/`mut`/`^mut`/`ref` state, capture outer `Ctl<...>` continuations, emit unhandled effects, invoke any outer `ctl` handler or stateful outer `fn` handler, or leak mutable captures. Confined local state, local `with` handlers, and stateless outer `fn` handlers are allowed.
+- **Panic boundary (`E0608`)**: `action` must not observe or mutate outer `var`/`mut`/`^mut`/`ref` state, capture outer `Ctl<...>` continuations, emit unhandled operation-bearing or `@ctl` effects (including `@io`), invoke any outer `ctl` handler or stateful outer `fn` handler, or leak mutable captures. Confined local state, local `with` handlers, stateless outer `fn` handlers, and zero-op non-`@ctl` capability effects (such as `@Sync`) are allowed and propagate to the enclosing scope.
 - **Sealed `Panic::Report` (`E0301`, `E0308`, `E0810`)**: Direct construction fails `E0301`, representation access fails `E0308`, and `Panic::message(info)` is runtime-only (`E0810` in static evaluation).
 - **Double panic**: Statically eliminated for user `defer` bodies by `E0627: DeferPanicProhibitedError` (panicking operations or callees are prohibited inside `defer`).
 

@@ -13,7 +13,8 @@ fn sync_fence_raw() @io @no(Eff::Suspend) -> ()
 
 -- Bridges the `@Sync` synchronization capability effect to ambient host `@io`.
 pub fn with_host<T, @E>(via action: fn() @Sync @E & -> infer T) @io @E -> infer T {
-    with Sync::fence = sync_fence_raw
+    sync_fence_raw()
+    with Sync = .{}
     action()
 }
 
