@@ -1,8 +1,22 @@
--- Target platform metadata constants.
+-- Target platform metadata constants and declarative target-gating attribute.
+
+use std/prim::(AttrSpec, AttrTarget)
 
 pkg meta fn target_os() -> str
 pkg meta fn target_arch() -> str
 pkg meta fn target_name() -> str
+
+-- Restricts a function or submodule to compilation targets matching at least one target path
+-- prefix in `targets` (for example `["native", "c"]` or `["native", "js/node", "py"]`).
+-- Live references on an incompatible target fail `E0911` after `meta if` branch pruning.
+meta(AttrSpec::(.{ targets: [AttrTarget::Fn, AttrTarget::Sub], unique: true }))
+pub type Targets([]str)
+
+-- Canonical target list for OS host capabilities (`native`, `js/node`, `py`).
+pub meta let OS_HOST_TARGETS: []str = ["native", "js/node", "py"]
+
+-- Canonical target list for native system capabilities (`native`, `c`).
+pub meta let NATIVE_SYS_TARGETS: []str = ["native", "c"]
 
 -- Canonical compilation target path (for example, "native", "c", "js/node", or "js/browser").
 pub meta let TARGET: str = target_name()

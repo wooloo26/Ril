@@ -42,8 +42,35 @@ pub type MutByteSeq = []U8 | Buffer<U8>
 -- Supports `len` and insertion-order traversal via `Set::to_array`; operations live in `std/set`.
 pub type Set<T>(pkg [T: ()])
 
+-- Declaration targets that may carry passive `meta(...)` attributes.
+pub type AttrTarget {
+    TypeDecl
+    Field
+    SumCase
+    Fn
+    Effect
+    EffectOp
+    Sub
+}
+
+-- Passive attribute specification declaring allowed attachment targets and uniqueness.
+pub type AttrSpec(.{
+    targets: []AttrTarget,
+    unique: bool = false,
+})
+
+-- Marks a nominal or sum type as thread-local (cannot safely cross OS thread boundaries).
+meta(AttrSpec::(.{ targets: [AttrTarget::TypeDecl], unique: true }))
+pub type ThreadLocal
+
+-- Marks a generic nominal or sum type as logically owning values of type parameter `T`
+-- (propagating `Meta::is_thread_local` from `T` even through an opaque handle representation).
+meta(AttrSpec::(.{ targets: [AttrTarget::TypeDecl], unique: false }))
+pub type Owns<T>
+
 -- Must-consume linear handle to a manually managed, non-GC heap buffer of `T`.
 -- Re-exported by `std/sys` as `Sys::Buffer<T>`; supports `len` / `Len`, with operations in `Sys::Buf`.
+meta(Owns<T>)
 pub linear type Buffer<T>(pkg I64)
 
 pkg meta fn compile_error_code(code: str, message: str) -> never

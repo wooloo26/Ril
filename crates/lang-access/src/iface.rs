@@ -14,7 +14,7 @@ use lang_syntax::{
     },
 };
 use lang_ty::{
-    ImportedTypeMeta, SharedObjectKind, Ty, TypedProgram,
+    FlatLayoutMeta, ImportedTypeMeta, SharedObjectKind, Ty, TypedProgram,
     proofs::{ExportProof, export_proofs_entail},
 };
 use serde::{Deserialize, Serialize};
@@ -353,6 +353,18 @@ impl Interface {
                             } else {
                                 None
                             };
+                            let flat_layout = match program.flat_layout_info(&self_ty) {
+                                Some(Some((size, align))) => Some(FlatLayoutMeta::Fixed {
+                                    size,
+                                    align,
+                                    immediate_scalar: program.is_immediate_nogc_scalar(&self_ty),
+                                    sret_bytes: program.flat_sret_bytes(&self_ty),
+                                }),
+                                Some(None) => Some(FlatLayoutMeta::NotFlat),
+                                None => None,
+                            };
+                            let (thread_local, owns_params) =
+                                program.thread_local_summary(&self_ty, &param_ids);
                             let meta = is_sealed_any.then(|| ImportedTypeMeta {
                                 shared_object: shared_kind,
                                 has_sealed_fields,
@@ -364,6 +376,9 @@ impl Interface {
                                 is_let_type,
                                 let_type_param,
                                 pure_data_let_type: program.is_pure_data_for_export(&self_ty),
+                                flat_layout,
+                                thread_local,
+                                owns_params,
                             });
                             let body = if is_sealed_payload {
                                 let base = match (&decl.definition, shared_kind) {

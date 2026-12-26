@@ -4,7 +4,7 @@
 
 use std/array
 use std/prim::(Nat, Positive, compile_error_code, len)
-pub use std/prim::KeyType
+pub use std/prim::(AttrSpec, AttrTarget, KeyType, Owns, ThreadLocal)
 
 -- Aborts compilation at static evaluation time with diagnostic `E0832` and `message`.
 pub meta fn compile_error(message: str) -> never {
@@ -59,23 +59,6 @@ pub type SumCase = .{
     tag: str,
     arity: int,
 }
-
--- Declaration targets that may carry passive `meta(...)` attributes.
-pub type AttrTarget {
-    TypeDecl
-    Field
-    SumCase
-    Fn
-    Effect
-    EffectOp
-    Sub
-}
-
--- Passive attribute specification declaring allowed attachment targets and uniqueness.
-pub type AttrSpec(.{
-    targets: []AttrTarget,
-    unique: bool = false,
-})
 
 -- Scope-invariant structural classification of any Ril type, returned by `Meta::type_kind`.
 -- Transparent aliases normalize first; sealed nominal and sum types preserve their kind.
@@ -146,7 +129,7 @@ pub type FlatRecord = \T ->
     }
 
 -- Returns the target-dependent byte offset of field `key` within flat zero-GC record `target`.
--- Respects `Sys::Layout::{C, Align, Packed}` attributes on nominal record declarations.
+-- Respects `Sys::Layout` attributes on nominal record declarations.
 pub meta fn offset_of<T |> FlatRecord>(
     target: Type<T>,
     meta key: str |> KeyOf<T>,

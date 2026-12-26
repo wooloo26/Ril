@@ -1,6 +1,7 @@
 -- Standard Io module: capability-based console I/O (`Io::Console`) plus host and capture handlers.
 
 use std/bytes
+use std/platform
 use std/prim::(Err, None, Ok, Some)
 use std/string
 
@@ -149,6 +150,7 @@ pub fn with_output_host<T, @E>(via action: fn() @Output @E & -> infer T) @io @E 
 }
 
 -- Executes `action` with `Io::Console` bridged to host stdout, stderr, and stdin (`@io`).
+meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
 pub fn with_host<T, @E>(via action: fn() @Console @E & -> infer T) @io @E -> infer T {
     with Output::print = print_raw
     with Output::eprint = eprint_raw

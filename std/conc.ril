@@ -5,6 +5,8 @@
 -- + `AwaitSignal.cancel`), and Python (`asyncio` + `to_thread` + `CancelledError` unwind).
 
 use std/ctl
+use std/meta
+use std/platform
 pub use std/meta::Portable
 use std/prim::(Err, I32, I64, InBounds, NonEmpty, Ok, Positive, Sync, U32, U62, U64)
 use std/sync as SyncMod
@@ -18,10 +20,12 @@ pub eff Conc(sub) {
 }
 
 -- Lexical structured-concurrency scope handle (passed as `mut s: Scope` to `Conc::scope`).
+meta(Meta::ThreadLocal)
 pub type Scope(sub .{ var id |> U64 })
 
 -- Scope-managed handle for a spawned task (non-linear: unfinished sibling tasks are
 -- automatically cancelled and unwound LIFO when the enclosing `Conc::scope` exits).
+meta(Meta::Owns<T>)
 pub type Task<T>(pkg I64)
 
 -- Outcome of racing two concurrent tasks (`Conc::race`).
@@ -111,6 +115,7 @@ pub fn timeout<T |> Portable, @E>(
 -- (`Sys::Io::POLLIN` / `Sys::Io::POLLOUT`), returning the ready `revents` bitmask.
 -- Cancellable via `Conc::timeout`, `Conc::race`, `Conc::race_any`, and `Conc::scope`.
 -- lint: allow(mixed_ambient_io_and_capability) -- bridges OS fd polling onto the `@Conc` reactor
+meta(Platform::Targets::(Platform::NATIVE_SYS_TARGETS))
 pub fn wait_fd(ref fd: Sys::Io::Fd, events |> I32) @Conc @io @gc -> new !<U32, Sys::IoErr> {
     let raw = wait_fd_raw(Sys::Io::fd_raw(ref fd), events)
     if raw >= 0 { Ok(raw) } else { Err(Sys::Io::decode_io_err(raw)) }
@@ -125,12 +130,15 @@ pub fn blocking<T |> Portable, @E>(via work: fn() @E @no(ctl) & -> infer T) @Con
 -- Suspending `send`/`recv` park the calling fiber cooperatively (`@Conc`) rather than blocking
 -- OS threads, while `try_send`/`try_recv`/`close_tx`/`close_rx` are non-suspending (`defer`-safe).
 pub sub Channel {
+    use std/meta
     use std/prim::(I64, Positive, Sync)
 
     -- Deeply immutable portable sender handle, freely shared across fibers via plain `let`.
+    meta(Meta::Owns<T>)
     pub type Tx<T>(pkg I64)
 
     -- Must-consume portable receiver handle (`defer Conc::Channel::close_rx(rx)`).
+    meta(Meta::Owns<T>)
     pub linear type Rx<T>(pkg I64)
 
     -- Error returned when sending into a closed channel, returning the unsent payload `T`.
@@ -191,12 +199,15 @@ pub sub Channel {
 -- zero-copy snapshots via `latest` and wait for newer versions via `changed_since` without
 -- lagging or hidden cursor mutation.
 pub sub Watch {
+    use std/meta
     use std/prim::(I64, Sync, U62)
 
     -- Deeply immutable portable publisher handle.
+    meta(Meta::Owns<T>)
     pub type Tx<T>(pkg I64)
 
     -- Deeply immutable stateless observer handle (freely shared via plain `let`).
+    meta(Meta::Owns<T>)
     pub type Rx<T>(pkg I64)
 
     -- Monotonically increasing snapshot version token returned by `latest` and `changed_since`.

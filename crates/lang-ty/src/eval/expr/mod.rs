@@ -995,6 +995,9 @@ impl Checker<'_> {
             return self.eval_value_type_fn(env, slots, id, path, fuel);
         }
         let base = self.eval_def(env, slots, id, path.span, fuel)?;
+        if self.hir.definition(id).kind == DefinitionKind::Type && self.hir.unit_constructor(id) {
+            return Ok(base);
+        }
         if env.ctx.phase != crate::check::Phase::Runtime
             && has_args
             && let Some(seg) = path.segments.last()

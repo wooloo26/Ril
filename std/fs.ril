@@ -4,6 +4,7 @@
 use std/array
 use std/map
 use std/path
+use std/platform
 use std/prelude::clone
 use std/prim
 use std/prim::(Err, None, Ok, Some, U32)
@@ -317,6 +318,7 @@ pub fn walk(root: str, via should_skip_dir: fn(str) @& -> bool) @Read @gc -> new
 pub linear type TempDir(sub str)
 
 -- Allocates a new unique temporary directory prefixed with `prefix` (`@io`).
+meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
 pub fn temp_dir(prefix: str = "tmp-") @io @gc -> new !<TempDir, str> {
     let dir = make_temp_dir(prefix)?
     Ok(TempDir::(dir))
@@ -334,18 +336,21 @@ pub fn keep_temp_dir(d: TempDir) -> str {
 }
 
 -- Consumes `d` and removes its directory tree, returning any I/O error (`@io`).
+meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
 pub fn remove_temp_dir(d: TempDir) @io @gc -> new !<(), str> {
     let TempDir::(path) = d
     remove_dir_all_raw(path)
 }
 
 -- Best-effort non-panicking `defer`-safe cleanup that consumes `d` and deletes its directory (`@io`).
+meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
 pub fn cleanup_temp_dir(d: TempDir) @io @gc -> () {
     let TempDir::(path) = d
     Results::ignore(remove_dir_all_raw(path))
 }
 
 -- Executes `action` with `Fs::Read` bridged to the host filesystem (`@io`).
+meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
 pub fn with_read_host<T, @E>(via action: fn() @Read @E & -> infer T) @io @E @gc -> infer T {
     with Read = .{
         read_bytes: read_bytes_raw,
@@ -358,6 +363,7 @@ pub fn with_read_host<T, @E>(via action: fn() @Read @E & -> infer T) @io @E @gc 
 }
 
 -- Executes `action` with `Fs::FileSystem` (`Fs::Read` + `Fs::Write`) bridged to the host filesystem (`@io`).
+meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
 pub fn with_host<T, @E>(via action: fn() @FileSystem @E & -> infer T) @io @E @gc -> infer T {
     with FileSystem = .{
         read_bytes: read_bytes_raw,

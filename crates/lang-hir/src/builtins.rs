@@ -4,7 +4,6 @@ use lang_abi::ops::RuntimeOp;
 use lang_source::{
     diag::{Code, Diagnostic},
     span::{FileId, SourceFile, Span},
-    target::TargetCapability,
 };
 
 use lang_syntax::{
@@ -142,7 +141,10 @@ pub const PRIMITIVE_TYPES: &[PrimitiveTypeSpec] = {
         ptype("Meta", "Access", Access, None),
         ptype("Meta", "Slot", Slot, None),
         ptype("Meta", "Field", Field, None),
-        ptype("Meta", "AttrSpec", AttrSpec, None),
+        ptype("Prim", "AttrSpec", AttrSpec, None),
+        ptype("Prim", "ThreadLocal", MetaThreadLocal, None),
+        ptype("Prim", "Owns", MetaOwns, None),
+        ptype("Platform", "Targets", PlatformTargets, None),
         ptype("Prim", "Set", Set, None),
         ptype("Ctl", "Ctl", Ctl, None),
         ptype("Prim", "Buffer", SysBuffer, None),
@@ -157,9 +159,7 @@ pub const PRIMITIVE_TYPES: &[PrimitiveTypeSpec] = {
         ptype("Ffi", "Error", FfiError, None),
         ptype("Ffi", "Fault", FfiFault, None),
         ptype("Ffi", "Async", FfiAsync, None),
-        ptype("Sys::Layout", "C", SysLayoutC, None),
-        ptype("Sys::Layout", "Align", SysLayoutAlign, None),
-        ptype("Sys::Layout", "Packed", SysLayoutPacked, None),
+        ptype("Sys", "Layout", SysLayout, None),
         ptype("Sys", "Interrupt", SysInterrupt, None),
         ptype("Sys", "RegionToken", SysRegionToken, None),
         ptype("Sys::Atomic", "Cell", SysAtomicCell, None),
@@ -2202,39 +2202,6 @@ pub fn primitive_spec_by_intrinsic(intrinsic: Intrinsic) -> Option<&'static Prim
         .find(|spec| spec.intrinsic == Some(intrinsic))
 }
 
-/// Returns the target host capability required by a public standard library item
-/// (e.g. `Fs::with_host` requires `OsHost`, `Io::with_host` requires `Stdin`,
-/// `Time::with_host` requires `SyncSleep`).
-pub fn public_std_target_capability(module_name: &str, name: &str) -> TargetCapability {
-    match (module_name, name) {
-        (
-            "Fs",
-            "with_host" | "with_read_host" | "temp_dir" | "remove_temp_dir" | "cleanup_temp_dir",
-        )
-        | ("Env", "with_host")
-        | (
-            "Process",
-            "with_host" | "with_signal_host" | "exit" | "spawn" | "wait" | "try_wait" | "kill"
-            | "cleanup" | "exec",
-        )
-        | ("Os", "with_host")
-        | (
-            "Net",
-            "with_host" | "with_tcp_host" | "with_udp_host" | "with_dns_host" | "with_unix_host",
-        ) => TargetCapability::OsHost,
-        ("Io", "with_host") => TargetCapability::Stdin,
-        ("Time", "with_host" | "with_sleep_host") => TargetCapability::SyncSleep,
-        ("Sys::Io", _)
-        | ("Sys::Mmio", _)
-        | ("Sys::Static", _)
-        | ("Sys", "exit")
-        | ("Conc", "wait_fd")
-        | ("Process", "spawn_piped")
-        | ("Net", "tcp_into_fd" | "unix_into_fd") => TargetCapability::NativeSys,
-        _ => TargetCapability::All,
-    }
-}
-
 pub(super) enum TypeRegistration {
     Primitive(PrimitivePhase),
     Regular,
@@ -2435,7 +2402,6 @@ pub(super) fn sub_module(parent: &'static str, sub: &str) -> Option<&'static str
         ("Sys", "Endian") => Some("Sys::Endian"),
         ("Sys", "Fmt") => Some("Sys::Fmt"),
         ("Sys", "Io") => Some("Sys::Io"),
-        ("Sys", "Layout") => Some("Sys::Layout"),
         ("Sys", "Mmio") => Some("Sys::Mmio"),
         ("Sys", "Random") => Some("Sys::Random"),
         ("Sys", "Static") => Some("Sys::Static"),

@@ -603,6 +603,17 @@ pub enum SharedObjectKind {
     Param(usize),
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum FlatLayoutMeta {
+    NotFlat,
+    Fixed {
+        size: u64,
+        align: u64,
+        immediate_scalar: bool,
+        sret_bytes: Option<u64>,
+    },
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ImportedTypeMeta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -625,6 +636,12 @@ pub struct ImportedTypeMeta {
     pub let_type_param: Option<usize>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pure_data_let_type: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flat_layout: Option<FlatLayoutMeta>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub thread_local: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub owns_params: Vec<usize>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]

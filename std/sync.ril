@@ -28,6 +28,7 @@ pub sub Mutex {
 
     -- Deeply immutable portable handle to a mutex-guarded value of type `T`.
     -- Shared across threads via plain `let` without reference-count cloning.
+    meta(Meta::Owns<T>)
     pub type Lock<T>(pkg I64)
 
     -- Allocates a new mutex initialized with `init`. Requires `T` to satisfy `Portable`
@@ -70,13 +71,16 @@ pub sub Mutex {
 -- When `T` is must-consume (`linear`), `Channel::Rx<T>` automatically becomes must-consume.
 pub sub Channel {
     use std/eff
+    use std/meta
     use std/prim::(I64, Positive, Sync)
     use std/sys
 
     -- Deeply immutable portable sender handle, freely shared across threads via plain `let`.
+    meta(Meta::Owns<T>)
     pub type Tx<T>(pkg I64)
 
     -- Must-consume portable receiver handle (`defer Channel::close_rx(rx)`).
+    meta(Meta::Owns<T>)
     pub linear type Rx<T>(pkg I64)
 
     -- Error returned when sending into a closed channel, returning the unsent payload `T`.
@@ -146,6 +150,7 @@ pub sub SharedCell {
     use std/meta
 
     -- Deeply immutable portable handle to an RCU-guarded snapshot of type `T`.
+    meta(Meta::Owns<T>)
     pub type Cell<T>(pkg I64)
 
     -- Allocates a new `SharedCell` initialized with immutable snapshot `init` (`@gc` required).

@@ -2192,11 +2192,11 @@ int main(void) {
 #[test]
 fn c_target_layout_attrs_offset_of_write_bytes_u64_slices_and_c11_abi_parity() -> Result<(), String>
 {
-    // 1. Non-power-of-two `Sys::Layout::Align(3)` must be rejected with E0708.
+    // 1. Non-power-of-two `Sys::Layout::(.{ align: 3 })` must be rejected by `Pow2Align` with E0323.
     let bad_align_src = r#"
 use std/sys
 
-meta(Sys::Layout::Align::(3))
+meta(Sys::Layout::(.{ align: 3 }))
 pub type BadAlign(.{ x |> U32 })
 
 pub fn ok(v: BadAlign) -> U32 { v._.x }
@@ -2211,26 +2211,26 @@ pub fn ok(v: BadAlign) -> U32 { v._.x }
             .result
             .diagnostics
             .iter()
-            .any(|d| d.code == Some(lang_source::diag::Code::E0708)),
-        "expected E0708 for non-power-of-two Layout::Align(3), got: {:#?}",
+            .any(|d| d.code == Some(lang_source::diag::Code::E0323)),
+        "expected E0323 for non-power-of-two Layout::(.{{ align: 3 }}), got: {:#?}",
         bad_res.result.diagnostics
     );
 
-    // 2. Full C11 ABI parity for Layout::C, Layout::Align(64), Layout::Packed,
-    //    Meta::offset_of/size_of/align_of, Sys::Layout::write_bytes zero-padding,
+    // 2. Full C11 ABI parity for Sys::Layout (c, align: 64, packed),
+    //    Meta::offset_of/size_of/align_of, Sys::write_bytes zero-padding,
     //    and Sys::Buffer<U64>/Sys::Buffer<I64> zero-copy C slices.
     let source = r#"
 use @no(gc, panic)
 use std/meta
 use std/sys
 
-meta(Sys::Layout::C)
+meta(Sys::Layout::(.{ c: true }))
 pub type CPacket(.{ z_tag |> U8, a_val |> U32, m_crc |> U16 })
 
-meta(Sys::Layout::C, Sys::Layout::Align::(64))
+meta(Sys::Layout::(.{ c: true, align: 64 }))
 pub type CacheLine(.{ tag |> U32, count |> U32 })
 
-meta(Sys::Layout::C, Sys::Layout::Packed)
+meta(Sys::Layout::(.{ c: true, packed: true }))
 pub type WireHdr(.{ magic |> U8, length |> U32, crc |> U16 })
 
 pub fn layout_metrics() -> U32 {
@@ -2270,7 +2270,7 @@ pub fn echo_wirehdr(w: WireHdr) -> WireHdr {
 pub fn verify_write_bytes_zero_padding() -> U32 {
     let mut dst: [16]U8 = [in(let _, 0..16) -> 0xAA]
     let pkt = CPacket::(.{ z_tag: 0x5A, a_val: 0x11223344, m_crc: 0xBEEF })
-    match Sys::Layout::write_bytes(pkt, mut dst, 0) {
+    match Sys::write_bytes(pkt, mut dst, 0) {
         Ok(n) -> {
             let hdr_ok = n == 12 && dst[0] == 0x5A
             let pad_ok = dst[1] == 0 && dst[2] == 0 && dst[3] == 0 && dst[10] == 0 && dst[11] == 0
@@ -2422,7 +2422,7 @@ fn c_target_f32_vertex_layout_buffer_math_and_c11_abi_parity() -> Result<(), Str
     let source = r#"
 use std/sys
 
-meta(Sys::Layout::C, Sys::Layout::Align::(16))
+meta(Sys::Layout::(.{ c: true, align: 16 }))
 pub let type Vertex(.{ pos: [3]f32, pad: f32, uv: [2]f32 })
 
 meta let VERTEX_SIZE: int = Meta::size_of(<Vertex>)
@@ -2462,7 +2462,7 @@ pub fn f32_math_and_bits(x: f32) @no(gc, panic, abort, diverge) -> int |> U32 {
 
 pub fn vertex_bytes_check(v: Vertex) @no(gc, panic) -> int |> U32 {
     let mut dst: [32]U8 = [in(let _, 0..32) -> 0xFF]
-    match Sys::Layout::write_bytes(v, mut dst, 0) {
+    match Sys::write_bytes(v, mut dst, 0) {
         Ok(n) -> {
             let x0 = Sys::Endian::read_f32_le(ref dst, 0)
             let u0 = Sys::Endian::read_f32_le(ref dst, 16)

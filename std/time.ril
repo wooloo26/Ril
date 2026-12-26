@@ -4,6 +4,7 @@
 -- `Time::Clock` remains `@no(gc)` and works on Native, Hosted C11, JS, and Python.
 
 use std/ctl
+use std/platform
 use std/prim::U62
 
 fn now_ms_raw() @io -> U62
@@ -134,6 +135,7 @@ pub fn with_clock_host<T, @E>(via action: fn() @Clock @E & -> infer T) @io @E ->
 }
 
 -- Executes `action` with `Time::Sleep` bridged to host timer suspension (`@io`).
+meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
 pub fn with_sleep_host<T, @E>(via action: fn() @Sleep @E & -> infer T) @io @E -> infer T {
     with @ctl Sleep::sleep_ms = \ms, k -> {
         sleep_ms_raw(ms)
@@ -143,6 +145,7 @@ pub fn with_sleep_host<T, @E>(via action: fn() @Sleep @E & -> infer T) @io @E ->
 }
 
 -- Executes `action` with `Time::Timer` (`Time::Clock` + `Time::Sleep`) bridged to the host (`@io`).
+meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
 pub fn with_host<T, @E>(via action: fn() @Timer @E & -> infer T) @io @E -> infer T {
     with Clock::now_ms = \-> now_ms_raw()
     with Clock::now_ns = \-> now_ns_raw()

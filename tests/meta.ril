@@ -1361,3 +1361,61 @@ eff Open { fn pong() -> () }
 eff Mixed = SecretMod::Secret + Open
 meta let OPS = Meta::eff_ops(Mixed)
 --                           ^ E0308
+
+-- @case meta_thread_local_and_owns_declarative_portability compile-pass
+use std/ffi
+
+meta(Meta::ThreadLocal)
+type MyLocal(sub I64)
+
+meta(Meta::Owns<T>)
+type MyHandle<T>(sub I64)
+
+sub Secret {
+    use std/ffi
+    pub type Leak(sub Ffi::Handle)
+}
+
+meta let _ = Meta::assert(Meta::is_thread_local(<MyLocal>))
+meta let _ = Meta::assert(!Meta::is_thread_local(<MyHandle<int>>))
+meta let _ = Meta::assert(Meta::is_thread_local(<MyHandle<MyLocal>>))
+meta let _ = Meta::assert(Meta::is_thread_local(<Secret::Leak>))
+meta let _ = Meta::assert(Meta::is_flat(<MyHandle<int>>))
+meta let _ = Meta::assert(Meta::size_of(<MyHandle<int>>) == 8)
+
+-- @case meta_owns_rejects_concrete_type_arg_e0708 compile-fail E0708
+meta(Meta::Owns<int>)
+--   ^ E0708
+type BadOwns(sub I64)
+
+-- @case platform_targets_gates_user_fn_and_prunes_dead_branch compile-pass
+use std/platform
+
+meta(Platform::Targets::(["js/browser"]))
+fn browser_only() -> int { 1 }
+
+fn dispatch() -> int {
+    meta if Platform::TARGET == "js/browser" {
+        browser_only()
+    } else {
+        42
+    }
+}
+
+-- @case platform_targets_rejects_incompatible_live_call_e0911 compile-fail E0911
+use std/platform
+
+meta(Platform::Targets::(["js/browser"]))
+fn browser_only() -> int { 1 }
+
+fn bad() -> int {
+    browser_only()
+    -- ^ E0911
+}
+
+-- @case platform_targets_rejects_unknown_target_name_e0911 compile-fail E0911
+use std/platform
+
+meta(Platform::Targets::(["wasm"]))
+--   ^ E0911
+fn bad_target() -> int { 1 }

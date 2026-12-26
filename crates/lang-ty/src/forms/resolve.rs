@@ -709,6 +709,9 @@ impl Checker<'_> {
                     | StdType::Slot
                     | StdType::Field
                     | StdType::AttrSpec
+                    | StdType::MetaThreadLocal
+                    | StdType::MetaOwns
+                    | StdType::PlatformTargets
                     | StdType::PanicReport
                     | StdType::PanicError
                     | StdType::FfiHandle
@@ -718,9 +721,7 @@ impl Checker<'_> {
                     | StdType::FfiFault
                     | StdType::SysBuffer
                     | StdType::SysRegionToken
-                    | StdType::SysLayoutC
-                    | StdType::SysLayoutAlign
-                    | StdType::SysLayoutPacked
+                    | StdType::SysLayout
                     | StdType::SysInterrupt
                     | StdType::SysAtomicCell
                     | StdType::SysStaticCriticalCell

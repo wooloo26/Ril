@@ -29,22 +29,53 @@ impl Checker<'_> {
                 Code::E0911,
                 span,
                 format!(
-                    "decl target '{target_path}' is incompatible with active target '{active}'"
+                    "foreign target '{target_path}' is incompatible with active target '{active}'"
                 ),
             );
             return;
         }
-        if let Some(mod_name) = self.hir.primitive_module_of(id) {
-            let def = self.hir.definition(id);
-            let cap = lang_hir::public_std_target_capability(mod_name, &def.name.value);
-            if !self.hir.target.supports(cap) {
-                let name = def.name.value.clone();
+        let def = self.hir.definition(id);
+        let def_file = def.name.span.file;
+        let def_scope = def.scope;
+        let def_stmt = def.stmt;
+        let def_name = def.name.value.clone();
+        if let Some(stmt_id) = def_stmt
+            && let Some(allowed) = self.stmt_target_allowlist(def_file, def_scope, stmt_id)
+            && !allowed
+                .iter()
+                .any(|pat| self.hir.target.matches_target_pattern(pat))
+        {
+            let active = self.hir.target;
+            let qualified = self.hir.primitive_module_of(id).map_or_else(
+                || def_name.clone(),
+                |mod_name| format!("{mod_name}::{def_name}"),
+            );
+            self.error(
+                Code::E0911,
+                span,
+                format!("'{qualified}' is unavailable on target '{active}'"),
+            );
+            return;
+        }
+        let enclosing_subs = self.hir.enclosing_sub_stmts(def_scope);
+        for (sub_scope, sub_file, sub_stmt) in enclosing_subs {
+            let parent_scope = self.hir.parent_scope(sub_scope).unwrap_or(sub_scope);
+            if let Some(allowed) = self.stmt_target_allowlist(sub_file, parent_scope, sub_stmt)
+                && !allowed
+                    .iter()
+                    .any(|pat| self.hir.target.matches_target_pattern(pat))
+            {
                 let active = self.hir.target;
+                let qualified = self.hir.primitive_module_of(id).map_or_else(
+                    || def_name.clone(),
+                    |mod_name| format!("{mod_name}::{def_name}"),
+                );
                 self.error(
                     Code::E0911,
                     span,
-                    format!("'{mod_name}::{name}' is unavailable on target '{active}'"),
+                    format!("'{qualified}' is unavailable on target '{active}'"),
                 );
+                return;
             }
         }
     }
@@ -102,6 +133,26 @@ impl Checker<'_> {
                     );
                 }
                 return Ty::Unknown;
+            }
+            if !called
+                && def.kind == DefinitionKind::Type
+                && self.hir.unit_constructor(id)
+                && let Some(stmt) = def.stmt
+                && let StmtKind::Type(decl) = &self.ast(def.name.span.file).stmt(stmt).value.kind
+                && !decl.generics.is_empty()
+            {
+                let angle_args = path
+                    .segments
+                    .last()
+                    .map(|s| s.arguments.as_slice())
+                    .unwrap_or(&[]);
+                let generics = decl.generics.clone();
+                let (args, _) = self.type_arguments(env, id, &generics, angle_args, path.span);
+                let StmtKind::Type(decl_ref) = &self.ast(def.name.span.file).stmt(stmt).value.kind
+                else {
+                    return Ty::Unknown;
+                };
+                return self.adt(id, decl_ref, args);
             }
             let mut ty = self.def_type(env, id, path.span, called);
             if !called && let Some(eff_id) = self.hir.operation_effect(id) {

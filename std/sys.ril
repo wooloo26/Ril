@@ -2,12 +2,35 @@
 -- bump arenas, fixed-width bit manipulation, endian codecs, zero-alloc formatting, and raw fd I/O.
 
 use std/meta
+use std/platform
 use std/prim::(
+    Err,
+    I8,
+    I16,
     I32,
     I64,
+    MutByteSeq,
+    Ok,
+    U8,
+    U16,
+    U32,
+    U64,
+    len,
 )
 
 pkg use std/prim::U62
+
+-- Static predicate accepting power-of-two byte alignments between `1` and `4096`.
+pub type Pow2Align = \n: int -> in(n, 1..=4096) && (n & (n - 1)) == 0
+
+-- Memory layout attribute configuring C-ABI field declaration order (`c`), packing (`packed`),
+-- and minimum power-of-two byte alignment (`align`, `1..=4096`) on flat nominal or sum types.
+meta(Meta::AttrSpec::(.{ targets: [Meta::AttrTarget::TypeDecl], unique: true }))
+pub type Layout(.{
+    c: bool = false,
+    packed: bool = false,
+    align |> Pow2Align = 1,
+})
 
 -- Marks a zero-argument, non-generic, `@no(Eff::Unbounded)` module-level function as an
 -- exported bare-metal interrupt handler symbol (`void SYMBOL(void)` in C11).
@@ -69,13 +92,16 @@ pub meta let STDERR_FD: int = 2
 
 -- Must-consume linear handle to a manually managed, non-GC bump arena.
 -- Release with `Sys::Arena::free` (typically via `defer Sys::Arena::free(arena)`).
+meta(Meta::ThreadLocal)
 pub linear type Region(pkg I64)
 
 -- Non-escaping lexical region token captured by `Sys::Arena::current` for
 -- dual-arena allocation switching via `Sys::Arena::in_region`.
+meta(Meta::ThreadLocal)
 pub type RegionToken(pkg I64)
 
 -- Terminates the process immediately with exit status `code` without touching the GC runtime.
+meta(Platform::Targets::(Platform::NATIVE_SYS_TARGETS))
 pub fn exit(code |> I32) @io -> never
 
 -- Manual non-GC heap buffer operations.
@@ -301,186 +327,153 @@ pub sub Buf {
     }
 }
 
--- Memory layout attributes (`Layout::C`, `Layout::Align`, `Layout::Packed`) and
--- deterministic zero-padding byte serialization for flat zero-GC types.
-pub sub Layout {
-    use std/prim::(
-        Err,
-        I8,
-        I16,
-        I32,
-        I64,
-        MutByteSeq,
-        Ok,
-        Positive,
-        U8,
-        U16,
-        U32,
-        U64,
-        len,
-    )
-    use std/meta
-
-    -- Marks a nominal record or sum type as using C-ABI field declaration order and padding.
-    meta(Meta::AttrSpec::(.{ targets: [Meta::AttrTarget::TypeDecl], unique: true }))
-    pub type C
-
-    -- Sets the minimum byte alignment (power of two, `1..=4096`) of a flat nominal or sum type.
-    meta(Meta::AttrSpec::(.{ targets: [Meta::AttrTarget::TypeDecl], unique: true }))
-    pub type Align(Positive)
-
-    -- Removes inter-field padding on a flat nominal record or sum type (`field align = 1`).
-    meta(Meta::AttrSpec::(.{ targets: [Meta::AttrTarget::TypeDecl], unique: true }))
-    pub type Packed
-
-    fn write_inner<T |> Meta::FlatTarget, B: MutByteSeq>(
-        val: T,
-        mut dst: B,
-        off |> Super::U62,
-    ) -> () {
-        let total = len(ref dst)
-        meta match <T> {
-            <()> -> ()
-            <bool> ->
-                if off < total {
-                    dst[off] = if val { 1 } else { 0 }
-                }
-            <U8> ->
-                if off < total {
-                    dst[off] = val
-                }
-            <I8> ->
-                if off < total {
-                    dst[off] = if val < 0 { val + 256 } else { val }
-                }
-            <U16> ->
-                if total >= 2 && off <= total - 2 {
-                    Super::Endian::write_u16_le(mut dst, off, val)
-                }
-            <I16> ->
-                if total >= 2 && off <= total - 2 {
-                    let u16 = if val < 0 { val + 65536 } else { val }
-                    Super::Endian::write_u16_le(mut dst, off, u16)
-                }
-            <U32> ->
-                if total >= 4 && off <= total - 4 {
-                    Super::Endian::write_u32_le(mut dst, off, val)
-                }
-            <I32> ->
-                if total >= 4 && off <= total - 4 {
-                    let u32 = if val < 0 { val + 0x100000000 } else { val }
-                    Super::Endian::write_u32_le(mut dst, off, u32)
-                }
-            <U64> ->
-                if total >= 8 && off <= total - 8 {
-                    Super::Endian::write_u64_le(mut dst, off, val)
-                }
-            <I64> ->
-                if total >= 8 && off <= total - 8 {
-                    let u |> U64 = if val < 0 {
-                        let mag |> U64 = if val == -9223372036854775808 {
-                            9223372036854775808
-                        } else {
-                            -val
-                        }
-                        Super::Bits::wrapping_sub_u64(0, mag)
+fn write_inner<T |> Meta::FlatTarget, B: MutByteSeq>(
+    val: T,
+    mut dst: B,
+    off |> U62,
+) -> () {
+    let total = len(ref dst)
+    meta match <T> {
+        <()> -> ()
+        <bool> ->
+            if off < total {
+                dst[off] = if val { 1 } else { 0 }
+            }
+        <U8> ->
+            if off < total {
+                dst[off] = val
+            }
+        <I8> ->
+            if off < total {
+                dst[off] = if val < 0 { val + 256 } else { val }
+            }
+        <U16> ->
+            if total >= 2 && off <= total - 2 {
+                Endian::write_u16_le(mut dst, off, val)
+            }
+        <I16> ->
+            if total >= 2 && off <= total - 2 {
+                let u16 = if val < 0 { val + 65536 } else { val }
+                Endian::write_u16_le(mut dst, off, u16)
+            }
+        <U32> ->
+            if total >= 4 && off <= total - 4 {
+                Endian::write_u32_le(mut dst, off, val)
+            }
+        <I32> ->
+            if total >= 4 && off <= total - 4 {
+                let u32 = if val < 0 { val + 0x100000000 } else { val }
+                Endian::write_u32_le(mut dst, off, u32)
+            }
+        <U64> ->
+            if total >= 8 && off <= total - 8 {
+                Endian::write_u64_le(mut dst, off, val)
+            }
+        <I64> ->
+            if total >= 8 && off <= total - 8 {
+                let u |> U64 = if val < 0 {
+                    let mag |> U64 = if val == -9223372036854775808 {
+                        9223372036854775808
                     } else {
-                        val
+                        -val
                     }
-                    Super::Endian::write_u64_le(mut dst, off, u)
+                    Bits::wrapping_sub_u64(0, mag)
+                } else {
+                    val
                 }
-            <f32> ->
-                if 4 <= total && off <= total - 4 {
-                    Super::Endian::write_f32_le(mut dst, off, val)
+                Endian::write_u64_le(mut dst, off, u)
+            }
+        <f32> ->
+            if 4 <= total && off <= total - 4 {
+                Endian::write_f32_le(mut dst, off, val)
+            }
+        <f64> ->
+            if 8 <= total && off <= total - 8 {
+                Endian::write_f64_le(mut dst, off, val)
+            }
+        <_::(.{ .. })> -> {
+            let _ = .{ in(let f, Meta::fields(<T>)) -> (f.key): {
+                let foff = meta Meta::offset_of(<T>, f.key)
+                if in(foff, 0..=total) && off <= total - foff {
+                    -- lint: allow(may_abort) -- bounded by finite compile-time type nesting depth
+                    -- lint: allow(may_diverge) -- bounded by finite compile-time type nesting depth
+                    write_inner<T._.(f.key), B>(val._.(f.key), mut dst, off + foff)
                 }
-            <f64> ->
-                if 8 <= total && off <= total - 8 {
-                    Super::Endian::write_f64_le(mut dst, off, val)
-                }
-            <_::(.{ .. })> -> {
-                let _ = .{ in(let f, Meta::fields(<T>)) -> (f.key): {
-                    let foff = meta Meta::offset_of(<T>, f.key)
-                    if in(foff, 0..=total) && off <= total - foff {
-                        -- lint: allow(may_abort) -- bounded by finite compile-time type nesting depth
-                        -- lint: allow(may_diverge) -- bounded by finite compile-time type nesting depth
-                        write_inner<T._.(f.key), B>(val._.(f.key), mut dst, off + foff)
-                    }
-                    ()
-                } }
                 ()
-            }
-            <.{ .. }> -> {
-                let _ = .{ in(let f, Meta::fields(<T>)) -> (f.key): {
-                    let foff = meta Meta::offset_of(<T>, f.key)
-                    if in(foff, 0..=total) && off <= total - foff {
-                        -- lint: allow(may_abort) -- bounded by finite compile-time type nesting depth
-                        -- lint: allow(may_diverge) -- bounded by finite compile-time type nesting depth
-                        write_inner<T.(f.key), B>(val.(f.key), mut dst, off + foff)
-                    }
-                    ()
-                } }
+            } }
+            ()
+        }
+        <.{ .. }> -> {
+            let _ = .{ in(let f, Meta::fields(<T>)) -> (f.key): {
+                let foff = meta Meta::offset_of(<T>, f.key)
+                if in(foff, 0..=total) && off <= total - foff {
+                    -- lint: allow(may_abort) -- bounded by finite compile-time type nesting depth
+                    -- lint: allow(may_diverge) -- bounded by finite compile-time type nesting depth
+                    write_inner<T.(f.key), B>(val.(f.key), mut dst, off + foff)
+                }
                 ()
-            }
-            <_::(let Payload)> -> {
-                -- lint: allow(may_abort) -- bounded by finite compile-time type nesting depth
-                -- lint: allow(may_diverge) -- bounded by finite compile-time type nesting depth
-                write_inner<Payload, B>(val._, mut dst, off)
-            }
-            <[]let Elem> -> {
-                let stride = meta (((Meta::size_of(<Elem>) + Meta::align_of(<Elem>) - 1) /
-                    Meta::align_of(<Elem>)) *
-                    Meta::align_of(<Elem>))
-                let n = len(val)
-                if stride > 0 && off <= total {
-                    recur 0..n as i, off as cur
-                    where 0 <= cur && cur <= total {
-                        -- lint: allow(may_abort) -- bounded by finite compile-time type nesting depth
-                        -- lint: allow(may_diverge) -- bounded by finite compile-time type nesting depth
-                        write_inner<Elem, B>(val[i], mut dst, cur)
-                        if stride <= total - cur {
-                            recur(i + 1, cur + stride)
-                        }
-                    } else {
-                        ()
+            } }
+            ()
+        }
+        <_::(let Payload)> -> {
+            -- lint: allow(may_abort) -- bounded by finite compile-time type nesting depth
+            -- lint: allow(may_diverge) -- bounded by finite compile-time type nesting depth
+            write_inner<Payload, B>(val._, mut dst, off)
+        }
+        <[]let Elem> -> {
+            let stride = meta (((Meta::size_of(<Elem>) + Meta::align_of(<Elem>) - 1) /
+                Meta::align_of(<Elem>)) *
+                Meta::align_of(<Elem>))
+            let n = len(val)
+            if stride > 0 && off <= total {
+                recur 0..n as i, off as cur
+                where 0 <= cur && cur <= total {
+                    -- lint: allow(may_abort) -- bounded by finite compile-time type nesting depth
+                    -- lint: allow(may_diverge) -- bounded by finite compile-time type nesting depth
+                    write_inner<Elem, B>(val[i], mut dst, cur)
+                    if stride <= total - cur {
+                        recur(i + 1, cur + stride)
                     }
+                } else {
+                    ()
                 }
             }
-            _ -> ()
+        }
+        _ -> ()
+    }
+}
+
+-- Serializes flat value `val` into `dst[off..off + Meta::size_of(<T>)]` in little-endian
+-- layout order (respecting `Sys::Layout`), deterministically zero-initializing every padding
+-- byte before writing fields.
+-- Returns `Ok(size)` on success, or `Err(FmtErr::BufferTooSmall)` if `dst` is too small.
+pub fn write_bytes<T |> Meta::FlatTarget, B: MutByteSeq>(
+    val: T,
+    mut dst: B,
+    off |> U62,
+) -> new !<U62, FmtErr> {
+    let total = len(ref dst)
+    let sz = meta Meta::size_of(<T>)
+    if sz < 0 || off > total {
+        return Err(FmtErr::BufferTooSmall)
+    }
+    if sz > total - off {
+        return Err(FmtErr::BufferTooSmall)
+    }
+    recur sz as rem, off as pos
+    where
+        0 <= rem && 0 <= pos && pos <= total && rem <= total - pos
+        recur(rem)
+    {
+        if rem == 0 {
+            ()
+        } else {
+            dst[pos] = 0
+            recur(rem - 1, pos + 1)
         }
     }
-
-    -- Serializes flat value `val` into `dst[off..off + Meta::size_of(<T>)]` in little-endian
-    -- layout order (respecting `Layout::C`, `Layout::Align`, and `Layout::Packed`),
-    -- deterministically zero-initializing every padding byte before writing fields.
-    -- Returns `Ok(size)` on success, or `Err(FmtErr::BufferTooSmall)` if `dst` is too small.
-    pub fn write_bytes<T |> Meta::FlatTarget, B: MutByteSeq>(
-        val: T,
-        mut dst: B,
-        off |> Super::U62,
-    ) -> new !<Super::U62, Super::FmtErr> {
-        let total = len(ref dst)
-        let sz = meta Meta::size_of(<T>)
-        if sz < 0 || off > total {
-            return Err(Super::FmtErr::BufferTooSmall)
-        }
-        if sz > total - off {
-            return Err(Super::FmtErr::BufferTooSmall)
-        }
-        recur sz as rem, off as pos
-        where
-            0 <= rem && 0 <= pos && pos <= total && rem <= total - pos
-            recur(rem)
-        {
-            if rem == 0 {
-                ()
-            } else {
-                dst[pos] = 0
-                recur(rem - 1, pos + 1)
-            }
-        }
-        write_inner<T, B>(val, mut dst, off)
-        Ok(sz)
-    }
+    write_inner<T, B>(val, mut dst, off)
+    Ok(sz)
 }
 
 -- Manual non-GC bump arena boundaries and dual-region switching.
@@ -1090,6 +1083,7 @@ pub sub Fmt {
 
 -- Zero-GC file-descriptor I/O primitives.
 -- Works uniformly over `bytes`, `[]U8`, `[N]U8`, and `Sys::Buffer<U8>`.
+meta(Platform::Targets::(Platform::NATIVE_SYS_TARGETS))
 pub sub Io {
     use std/prim::(ByteSeq, Err, I32, I64, MutByteSeq, Ok, Positive, U32, U64)
 
@@ -1575,6 +1569,7 @@ pub sub Atomic {
 
 -- Volatile memory-mapped I/O register access (`--target c --freestanding` and native).
 -- 16-bit and 32-bit operations statically require `Aligned2` / `Aligned4` addresses.
+meta(Platform::Targets::(Platform::NATIVE_SYS_TARGETS))
 pub sub Mmio {
     use std/eff
     use std/prim::(U8, U16, U32, U64)
@@ -1606,12 +1601,14 @@ pub sub Mmio {
 
 -- Controlled `.bss` static storage slots for bare-metal MCU firmware and host synchronization.
 -- Constructors (`atomic`, `critical_cell`, `ring_u8`) may only initialize module-level `let` bindings.
+meta(Platform::Targets::(Platform::NATIVE_SYS_TARGETS))
 pub sub Static {
     use std/eff
     use std/meta
     use std/prim::(I64, None, Positive, Some, Sync, U8)
 
     -- Handle to a statically allocated `.bss` critical-section cell holding a flat value `T`.
+    meta(Meta::Owns<T>)
     pub type CriticalCell<T>(pkg I64)
 
     -- Handle to a statically allocated `.bss` IRQ-safe byte ring buffer.

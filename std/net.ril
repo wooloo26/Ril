@@ -7,6 +7,7 @@ use std/array
 use std/bytes
 use std/ctl
 use std/map
+use std/platform
 use std/prelude::clone
 use std/prim
 use std/prim::(Err, I32, MutByteSeq, Nat, None, Ok, Some, U16, U32, U62, U64)
@@ -277,6 +278,7 @@ pub fn tcp_set_options(ref stream: TcpStream, opts: TcpOptions) @Tcp -> new !<()
 
 -- Transfers ownership of a host `TcpStream` into a raw linear `Sys::Io::Fd` for low-level
 -- reactor / `Aio` integration. Rejects simulated streams with `Err(Error::Unsupported)`.
+meta(Platform::Targets::(Platform::NATIVE_SYS_TARGETS))
 pub fn tcp_into_fd(
     stream: TcpStream,
     nonblocking: bool = false,
@@ -330,6 +332,7 @@ pub fn unix_read_into<B: MutByteSeq>(
 
 -- Transfers ownership of a host `UnixStream` into a raw linear `Sys::Io::Fd`.
 -- Rejects simulated streams with `Err(Error::Unsupported)`.
+meta(Platform::Targets::(Platform::NATIVE_SYS_TARGETS))
 pub fn unix_into_fd(
     stream: UnixStream,
     nonblocking: bool = false,
@@ -378,6 +381,7 @@ pub fn udp_bind(addr: SocketAddr) @Udp -> new !<UdpSocket, Error> {
 }
 
 -- Runs `action` with the OS host DNS resolver (`@io`).
+meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
 pub fn with_dns_host<T, @E>(via action: fn() @Dns @E & -> infer T) @io @E -> infer T {
     with @ctl Dns::resolve = \host, k -> {
         let res = match dns_resolve_raw(host) {
@@ -390,6 +394,7 @@ pub fn with_dns_host<T, @E>(via action: fn() @Dns @E & -> infer T) @io @E -> inf
 }
 
 -- Runs `action` with the OS host TCP stack (`@io`).
+meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
 pub fn with_tcp_host<T, @E>(via action: fn() @Tcp @E & -> infer T) @io @E -> infer T {
     with {
         @ctl Tcp::connect = \addr, k -> {
@@ -474,6 +479,7 @@ pub fn with_tcp_host<T, @E>(via action: fn() @Tcp @E & -> infer T) @io @E -> inf
 }
 
 -- Runs `action` with the OS host UDP stack (`@io`).
+meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
 pub fn with_udp_host<T, @E>(via action: fn() @Udp @E & -> infer T) @io @E -> infer T {
     with {
         Udp::bind = \addr -> {
@@ -517,6 +523,7 @@ pub fn with_udp_host<T, @E>(via action: fn() @Udp @E & -> infer T) @io @E -> inf
 }
 
 -- Runs `action` with the OS host Unix domain socket stack (`@io`).
+meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
 pub fn with_unix_host<T, @E>(via action: fn() @Unix @E & -> infer T) @io @E -> infer T {
     with {
         @ctl Unix::connect = \path, k -> {
@@ -575,6 +582,7 @@ pub fn with_unix_host<T, @E>(via action: fn() @Unix @E & -> infer T) @io @E -> i
 }
 
 -- Runs `action` with the OS host DNS, TCP, UDP, and Unix domain networking stack (`@io`).
+meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
 pub fn with_host<T, @E>(via action: fn() @Network @Unix @E & -> infer T) @io @E @gc -> infer T {
     with_dns_host(\-> with_tcp_host(\-> with_udp_host(\-> with_unix_host(action))))
 }

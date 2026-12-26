@@ -205,12 +205,19 @@ pub(crate) type SumVariantMap = BTreeMap<String, Vec<Ty>>;
 pub(crate) type InstantiatedNominalLayouts = Vec<(Vec<GenericValue>, Ty)>;
 pub(crate) type InstantiatedSumVariants = Vec<(Vec<GenericValue>, SumVariantMap)>;
 
-/// Parsed `Sys::Layout::{C, Align, Packed}` attributes on a nominal/sum declaration.
+/// Parsed `Sys::Layout` attribute on a nominal/sum declaration.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct LayoutAttrs {
     pub is_c: bool,
     pub is_packed: bool,
     pub min_align: Option<u64>,
+}
+
+/// Parsed `Meta::ThreadLocal` and `Meta::Owns<T>` attributes on a nominal/sum declaration.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct PortabilityAttrs {
+    pub thread_local: bool,
+    pub owns_params: Vec<usize>,
 }
 
 /// Nominal/sum/record ADT layout tables.
@@ -225,6 +232,7 @@ pub struct AdtTables {
     pub(crate) record_adts: HashSet<DefinitionId>,
     pub field_visibilities: HashMap<DefinitionId, BTreeMap<String, RepVisibility>>,
     pub layout_attrs: HashMap<DefinitionId, LayoutAttrs>,
+    pub portability_attrs: HashMap<DefinitionId, PortabilityAttrs>,
     pub mutable_invariant_adts: HashSet<DefinitionId>,
     pub non_generic_known: HashSet<DefinitionId>,
     pub non_generic_must_consume: HashSet<DefinitionId>,
@@ -898,36 +906,43 @@ impl TypedProgram {
                 if unknown { None } else { Some(false) }
             }
             Ty::Adt(adt) => {
-                if self.hir.is_ctl_type(adt.definition)
-                    || self.hir.is_ffi_handle(adt.definition)
-                    || self.hir.is_sys_region_token(adt.definition)
-                    || (self
-                        .hir
-                        .is_stdlib_file(self.hir.definition(adt.definition).name.span.file)
-                        && self.hir.definition(adt.definition).name.value == "Region")
-                {
-                    return Some(true);
-                }
-                if self.hir.is_ffi_owned_handle(adt.definition)
-                    || self.hir.is_ffi_cfn(adt.definition)
-                    || self.hir.is_sys_atomic(adt.definition)
-                {
-                    return Some(false);
-                }
-                if self.hir.is_sys_buffer(adt.definition)
-                    || self.hir.is_sync_mutex_lock(adt.definition)
-                    || self.hir.is_sync_chan_tx(adt.definition)
-                    || self.hir.is_sync_chan_rx(adt.definition)
-                {
-                    return match adt.arguments.first() {
-                        Some(crate::GenericValue::Type(inner)) => {
-                            self.is_thread_local_inner(inner, active)
+                if let Some(meta) = self.imported.type_meta.get(&adt.definition) {
+                    if meta.thread_local {
+                        return Some(true);
+                    }
+                    if !meta.owns_params.is_empty() {
+                        let mut unknown = false;
+                        for &idx in &meta.owns_params {
+                            if let Some(GenericValue::Type(inner)) = adt.arguments.get(idx) {
+                                match self.is_thread_local_inner(inner, active) {
+                                    Some(true) => return Some(true),
+                                    None => unknown = true,
+                                    Some(false) => {}
+                                }
+                            }
                         }
-                        _ => Some(false),
-                    };
+                        if unknown {
+                            return None;
+                        }
+                    }
+                }
+                let mut owns_unknown = false;
+                if let Some(port) = self.adts.portability_attrs.get(&adt.definition) {
+                    if port.thread_local {
+                        return Some(true);
+                    }
+                    for &idx in &port.owns_params {
+                        if let Some(GenericValue::Type(inner)) = adt.arguments.get(idx) {
+                            match self.is_thread_local_inner(inner, active) {
+                                Some(true) => return Some(true),
+                                None => owns_unknown = true,
+                                Some(false) => {}
+                            }
+                        }
+                    }
                 }
                 if active.contains(&adt.definition) {
-                    return Some(false);
+                    return if owns_unknown { None } else { Some(false) };
                 }
                 active.push(adt.definition);
                 let res = match adt.kind {
@@ -968,9 +983,60 @@ impl TypedProgram {
                     }
                 };
                 active.pop();
-                res
+                match res {
+                    Some(true) => Some(true),
+                    None => None,
+                    Some(false) => {
+                        if owns_unknown {
+                            None
+                        } else {
+                            Some(false)
+                        }
+                    }
+                }
             }
         }
+    }
+
+    /// Summarizes thread-locality of a declared type for `.rili` export:
+    /// returns `(always_thread_local, owning_param_indices)`.
+    pub fn thread_local_summary(
+        &self,
+        self_ty: &Ty,
+        param_ids: &[Option<DefinitionId>],
+    ) -> (bool, Vec<usize>) {
+        let mut all_portable: BTreeMap<DefinitionId, Ty> = BTreeMap::new();
+        for pid in param_ids.iter().flatten() {
+            all_portable.insert(*pid, Ty::Int);
+        }
+        let base_ty = if all_portable.is_empty() {
+            self_ty.clone()
+        } else {
+            self_ty.specialize(&all_portable)
+        };
+        if self.is_thread_local(&base_ty) == Some(true) {
+            return (true, Vec::new());
+        }
+        let tl_sentinel = Ty::Array(Box::new(crate::Member {
+            ty: Ty::Int,
+            mode: MemberMode {
+                mode: Mode::Shared,
+                variable: false,
+            },
+        }));
+        let mut owns_params = Vec::new();
+        for (idx, param_opt) in param_ids.iter().enumerate() {
+            let Some(pid) = param_opt else {
+                continue;
+            };
+            let mut map = all_portable.clone();
+            map.insert(*pid, tl_sentinel.clone());
+            let inst = self_ty.specialize(&map);
+            if self.is_thread_local(&inst) == Some(true) {
+                owns_params.push(idx);
+            }
+        }
+        (false, owns_params)
     }
 
     /// Returns declaration-order field names for a nominal record ADT, if defined in this crate.

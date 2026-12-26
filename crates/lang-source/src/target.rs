@@ -349,7 +349,26 @@ impl CompileTarget {
         Ok(())
     }
 
-    /// Returns `true` when a `decl <path> { ... }` block applies to this target.
+    /// Returns `true` when `pattern` is a recognized target or prefix for `Platform::Targets`.
+    pub fn is_known_target_pattern(pattern: &str) -> bool {
+        matches!(
+            pattern,
+            "native" | "c" | "js" | "js/node" | "js/browser" | "py"
+        )
+    }
+
+    /// Returns `true` when this target matches a `Platform::Targets` pattern.
+    /// Exact target names match themselves, and parent prefixes (such as `"js"`) match
+    /// all nested child targets (`"js/node"`, `"js/browser"`).
+    pub fn matches_target_pattern(self, pattern: &str) -> bool {
+        let active = self.as_str();
+        active == pattern
+            || active
+                .strip_prefix(pattern)
+                .is_some_and(|rest| rest.starts_with('/'))
+    }
+
+    /// Returns `true` when a `use <target> as Name { ... }` block applies to this target.
     ///
     /// Parent prefixes match their child targets (`"js"` matches both `"js/node"` and `"js/browser"`),
     /// and `"c"` applies to both `--target c` and Cranelift `--target native`.

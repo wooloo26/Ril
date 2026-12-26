@@ -6,7 +6,8 @@ use std::collections::BTreeMap;
 use lang_hir::DefinitionId;
 
 use crate::{
-    AdtKind, BoundExpr, LayoutAttrs, Ty, TypeRefinement, TypedProgram, Value, ValueUnionMember,
+    AdtKind, BoundExpr, FlatLayoutMeta, LayoutAttrs, Ty, TypeRefinement, TypedProgram, Value,
+    ValueUnionMember,
 };
 
 /// Maximum byte budget for zero-GC stack/`sret` flat composite return and local values.
@@ -269,20 +270,51 @@ impl TypedProgram {
                 if active.contains(&adt.definition) {
                     return TypeLayout::GcOnly;
                 }
-                if self.is_raw_handle_nominal(adt.definition)
-                    || self.hir.unit_constructor(adt.definition)
+                if self.hir.is_ffi_cfn(adt.definition) || self.hir.unit_constructor(adt.definition)
                 {
                     return TypeLayout::ImmediateScalar;
                 }
-                if self.hir.is_ffi_handle(adt.definition) {
-                    return TypeLayout::FlatStack {
-                        sret_bytes: 40,
-                        byte_size: 8,
-                        byte_align: 8,
-                    };
-                }
                 let Some(rep) = self.nominal_layout(adt) else {
-                    return TypeLayout::GcOnly;
+                    return match self
+                        .imported
+                        .type_meta
+                        .get(&adt.definition)
+                        .and_then(|m| m.flat_layout)
+                    {
+                        Some(FlatLayoutMeta::Fixed {
+                            immediate_scalar: true,
+                            ..
+                        }) => TypeLayout::ImmediateScalar,
+                        Some(FlatLayoutMeta::Fixed {
+                            size,
+                            align,
+                            sret_bytes: Some(0),
+                            ..
+                        }) => TypeLayout::UnboxedScalar {
+                            byte_size: size,
+                            byte_align: align,
+                        },
+                        Some(FlatLayoutMeta::Fixed {
+                            size,
+                            align,
+                            sret_bytes: Some(sret_bytes),
+                            ..
+                        }) => TypeLayout::FlatStack {
+                            sret_bytes,
+                            byte_size: size,
+                            byte_align: align,
+                        },
+                        Some(FlatLayoutMeta::Fixed {
+                            size,
+                            align,
+                            sret_bytes: None,
+                            ..
+                        }) => TypeLayout::FlatArena {
+                            byte_size: size,
+                            byte_align: align,
+                        },
+                        Some(FlatLayoutMeta::NotFlat) | None => TypeLayout::GcOnly,
+                    };
                 };
                 active.push(adt.definition);
                 let inner = self.classify_layout_inner(&rep, active);
@@ -308,21 +340,6 @@ impl TypedProgram {
                 },
             },
         }
-    }
-
-    pub(crate) fn is_raw_handle_nominal(&self, def_id: DefinitionId) -> bool {
-        self.hir.is_sys_buffer(def_id)
-            || self.hir.is_sys_region_token(def_id)
-            || self.hir.is_ffi_owned_handle(def_id)
-            || self.hir.is_ffi_cfn(def_id)
-            || self.hir.is_sys_atomic(def_id)
-            || self.hir.is_sync_mutex_lock(def_id)
-            || self.hir.is_sync_chan_tx(def_id)
-            || self.hir.is_sync_chan_rx(def_id)
-            || (self
-                .hir
-                .is_stdlib_file(self.hir.definition(def_id).name.span.file)
-                && self.hir.definition(def_id).name.value == "Region")
     }
 
     /// Returns `true` iff `ty` is represented inline as a single 64-bit word
@@ -357,7 +374,7 @@ impl TypedProgram {
                 match adt.kind {
                     AdtKind::Nominal => {
                         if self.hir.unit_constructor(adt.definition)
-                            || self.is_raw_handle_nominal(adt.definition)
+                            || self.hir.is_ffi_cfn(adt.definition)
                         {
                             return true;
                         }
@@ -370,7 +387,16 @@ impl TypedProgram {
                             active.pop();
                             ok
                         } else {
-                            false
+                            matches!(
+                                self.imported
+                                    .type_meta
+                                    .get(&adt.definition)
+                                    .and_then(|m| m.flat_layout),
+                                Some(FlatLayoutMeta::Fixed {
+                                    immediate_scalar: true,
+                                    ..
+                                })
+                            )
                         }
                     }
                     AdtKind::Sum => self.is_pure_tag_sum(adt.definition),
@@ -492,14 +518,21 @@ impl TypedProgram {
                 match adt.kind {
                     AdtKind::Nominal => {
                         if self.hir.unit_constructor(adt.definition)
-                            || self.is_raw_handle_nominal(adt.definition)
+                            || self.hir.is_ffi_cfn(adt.definition)
                         {
                             return Some(0);
                         }
-                        if self.hir.is_ffi_handle(adt.definition) {
-                            return Some(40);
-                        }
-                        let rep = self.nominal_layout(adt)?;
+                        let Some(rep) = self.nominal_layout(adt) else {
+                            return match self
+                                .imported
+                                .type_meta
+                                .get(&adt.definition)
+                                .and_then(|m| m.flat_layout)
+                            {
+                                Some(FlatLayoutMeta::Fixed { sret_bytes, .. }) => sret_bytes,
+                                Some(FlatLayoutMeta::NotFlat) | None => None,
+                            };
+                        };
                         active.push(adt.definition);
                         let res = self.flat_sret_bytes_inner(&rep, allow_unboxed_f64, active);
                         active.pop();
@@ -509,7 +542,17 @@ impl TypedProgram {
                         if self.is_pure_tag_sum(adt.definition) {
                             return Some(0);
                         }
-                        let variants = self.sum_variants_instantiated(adt)?;
+                        let Some(variants) = self.sum_variants_instantiated(adt) else {
+                            return match self
+                                .imported
+                                .type_meta
+                                .get(&adt.definition)
+                                .and_then(|m| m.flat_layout)
+                            {
+                                Some(FlatLayoutMeta::Fixed { sret_bytes, .. }) => sret_bytes,
+                                Some(FlatLayoutMeta::NotFlat) | None => None,
+                            };
+                        };
                         active.push(adt.definition);
                         let mut max_bytes = 0u64;
                         for payload_tys in variants.values() {
@@ -781,9 +824,7 @@ impl TypedProgram {
                 let attrs = self.layout_attrs(adt.definition);
                 match adt.kind {
                     AdtKind::Nominal => {
-                        if self.hir.is_ffi_handle(adt.definition)
-                            || self.is_raw_handle_nominal(adt.definition)
-                        {
+                        if self.hir.is_ffi_cfn(adt.definition) {
                             return Some(Self::apply_layout_attrs(8, 8, attrs));
                         }
                         if self.hir.unit_constructor(adt.definition) {
@@ -800,7 +841,17 @@ impl TypedProgram {
                             active.pop();
                             res
                         } else {
-                            Some(None)
+                            match self
+                                .imported
+                                .type_meta
+                                .get(&adt.definition)
+                                .and_then(|m| m.flat_layout)
+                            {
+                                Some(FlatLayoutMeta::Fixed { size, align, .. }) => {
+                                    Some(Some((size, align)))
+                                }
+                                Some(FlatLayoutMeta::NotFlat) | None => Some(None),
+                            }
                         }
                     }
                     AdtKind::Sum => {
@@ -814,7 +865,17 @@ impl TypedProgram {
                             return Some(Self::apply_layout_attrs(base.0, base.1, attrs));
                         }
                         let Some(variants) = self.sum_variants_instantiated(adt) else {
-                            return Some(None);
+                            return match self
+                                .imported
+                                .type_meta
+                                .get(&adt.definition)
+                                .and_then(|m| m.flat_layout)
+                            {
+                                Some(FlatLayoutMeta::Fixed { size, align, .. }) => {
+                                    Some(Some((size, align)))
+                                }
+                                Some(FlatLayoutMeta::NotFlat) | None => Some(None),
+                            };
                         };
                         active.push(adt.definition);
                         let tag_sz = if variants.len() <= 256 { 1u64 } else { 2u64 };

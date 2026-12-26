@@ -35,14 +35,15 @@ pub(crate) use display::mode_name;
 pub use layout::{MAX_FLAT_SRET_BYTES, TypeLayout};
 pub use lowering_plan::{LoweringPlan, MemPolicyHint};
 pub use model::{
-    Adt, AdtKind, BoolSingletonPred, BoundExpr, Callable, EffectRow, FloatBound, GenericValue,
-    ImportedTypeMeta, Member, MemberMode, Parameter, ProofAstArg, RefinementAtom, SharedObjectKind,
-    StateBinding, StateClause, Ty, TypeRefinement, ValueUnionMember, nested_type_argument,
+    Adt, AdtKind, BoolSingletonPred, BoundExpr, Callable, EffectRow, FlatLayoutMeta, FloatBound,
+    GenericValue, ImportedTypeMeta, Member, MemberMode, Parameter, ProofAstArg, RefinementAtom,
+    SharedObjectKind, StateBinding, StateClause, Ty, TypeRefinement, ValueUnionMember,
+    nested_type_argument,
 };
 pub use pattern::text_slice_fragment;
 pub use program::{
-    AdtTables, EffectTables, ImportedTables, LayoutAttrs, NarrowDrop, NarrowDropCause, ProofTables,
-    StagingTables, TypedProgram,
+    AdtTables, EffectTables, ImportedTables, LayoutAttrs, NarrowDrop, NarrowDropCause,
+    PortabilityAttrs, ProofTables, StagingTables, TypedProgram,
 };
 pub use stack_arrays::{MAX_STACK_ARRAY_LEN, StackArrays};
 pub use staging::MappedIterationOverlay;

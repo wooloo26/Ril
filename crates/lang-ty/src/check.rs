@@ -487,6 +487,8 @@ pub(super) struct CheckerAdtTables<'a> {
     pub(super) field_visibilities:
         CowMap<'a, DefinitionId, BTreeMap<String, syntax::RepVisibility>>,
     pub(super) layout_attrs: CowMap<'a, DefinitionId, crate::LayoutAttrs>,
+    pub(super) portability_attrs: CowMap<'a, DefinitionId, crate::PortabilityAttrs>,
+    pub(super) target_allowlists: HashMap<Span, Option<Vec<String>>>,
     pub(super) mutable_invariant_adts: HashSet<DefinitionId>,
 }
 
@@ -501,6 +503,7 @@ impl<'a> CheckerAdtTables<'a> {
             record_adts: CowSet::borrowed(&src.record_adts),
             field_visibilities: CowMap::borrowed(&src.field_visibilities),
             layout_attrs: CowMap::borrowed(&src.layout_attrs),
+            portability_attrs: CowMap::borrowed(&src.portability_attrs),
             ..Self::default()
         }
     }
@@ -516,6 +519,7 @@ impl<'a> CheckerAdtTables<'a> {
             record_adts: self.record_adts.into_owned(),
             field_visibilities: self.field_visibilities.into_owned(),
             layout_attrs: self.layout_attrs.into_owned(),
+            portability_attrs: self.portability_attrs.into_owned(),
             mutable_invariant_adts: self.mutable_invariant_adts,
             non_generic_known: HashSet::new(),
             non_generic_must_consume: HashSet::new(),
@@ -1167,15 +1171,21 @@ impl<'a> Checker<'a> {
             return cached;
         }
         let mut attrs = crate::LayoutAttrs::default();
+        self.adts.layout_attrs.insert(def_id, attrs);
         let def = self.hir.definition(def_id);
         if let Some(stmt_id) = def.stmt
             && def.name.span.file != lang_source::span::FileId::BUILTIN
         {
             let file = def.name.span.file;
             let scope = def.scope;
-            let exprs: Vec<syntax::ExprId> = self.ast(file).stmt(stmt_id).value.attrs.clone();
+            let stmt_node = self.ast(file).stmt(stmt_id);
+            let exprs: Vec<syntax::ExprId> = stmt_node.value.attrs.clone();
             if !exprs.is_empty() {
-                let attr_env = Env::new(file, scope);
+                let mut attr_env = Env::new(file, scope);
+                if let StmtKind::Type(decl) = &stmt_node.value.kind {
+                    let generics = decl.generics.clone();
+                    self.generic_env(&mut attr_env, &generics);
+                }
                 for expr in exprs {
                     let Some((ty, val)) = self.metadata(&attr_env, expr) else {
                         continue;
@@ -1183,16 +1193,74 @@ impl<'a> Checker<'a> {
                     let Ty::Adt(adt) = self.normalize(&ty) else {
                         continue;
                     };
+                    if self.hir.std_type(adt.definition) == Some(lang_hir::StdType::SysLayout)
+                        && let Value::Record(fields) = val
+                    {
+                        if let Some(Value::Bool(c)) = fields.get("c") {
+                            attrs.is_c = *c;
+                        }
+                        if let Some(Value::Bool(p)) = fields.get("packed") {
+                            attrs.is_packed = *p;
+                        }
+                        if let Some(Value::Int(n)) = fields.get("align")
+                            && let Some(a) = num_traits::ToPrimitive::to_u64(n)
+                            && a > 1
+                            && a.is_power_of_two()
+                            && a <= 4096
+                        {
+                            attrs.min_align = Some(a);
+                        }
+                    }
+                }
+            }
+        }
+        self.adts.layout_attrs.insert(def_id, attrs);
+        attrs
+    }
+
+    pub(super) fn adt_portability_attrs(
+        &mut self,
+        def_id: DefinitionId,
+    ) -> crate::PortabilityAttrs {
+        if let Some(cached) = self.adts.portability_attrs.get(&def_id) {
+            return cached.clone();
+        }
+        let mut attrs = crate::PortabilityAttrs::default();
+        self.adts.portability_attrs.insert(def_id, attrs.clone());
+        let def = self.hir.definition(def_id);
+        if let Some(stmt_id) = def.stmt
+            && def.name.span.file != lang_source::span::FileId::BUILTIN
+        {
+            let file = def.name.span.file;
+            let scope = def.scope;
+            let stmt_node = self.ast(file).stmt(stmt_id);
+            let exprs: Vec<syntax::ExprId> = stmt_node.value.attrs.clone();
+            if !exprs.is_empty()
+                && let StmtKind::Type(decl) = &stmt_node.value.kind
+            {
+                let generics = decl.generics.clone();
+                let param_ids: Vec<Option<DefinitionId>> =
+                    generics.iter().map(|p| self.resolve(p.name.span)).collect();
+                let mut attr_env = Env::new(file, scope);
+                self.generic_env(&mut attr_env, &generics);
+                for expr in exprs {
+                    let Some((ty, _val)) = self.metadata(&attr_env, expr) else {
+                        continue;
+                    };
+                    let Ty::Adt(adt) = self.normalize(&ty) else {
+                        continue;
+                    };
                     match self.hir.std_type(adt.definition) {
-                        Some(lang_hir::StdType::SysLayoutC) => attrs.is_c = true,
-                        Some(lang_hir::StdType::SysLayoutPacked) => attrs.is_packed = true,
-                        Some(lang_hir::StdType::SysLayoutAlign) => {
-                            if let Value::Int(n) = val
-                                && let Some(a) = num_traits::ToPrimitive::to_u64(&n)
-                                && a.is_power_of_two()
-                                && a <= 4096
+                        Some(lang_hir::StdType::MetaThreadLocal) => {
+                            attrs.thread_local = true;
+                        }
+                        Some(lang_hir::StdType::MetaOwns) => {
+                            if let Some(crate::GenericValue::Type(arg_ty)) = adt.arguments.first()
+                                && let Ty::Param(pid) = self.normalize(arg_ty)
+                                && let Some(idx) = param_ids.iter().position(|p| *p == Some(pid))
+                                && !attrs.owns_params.contains(&idx)
                             {
-                                attrs.min_align = Some(a);
+                                attrs.owns_params.push(idx);
                             }
                         }
                         _ => {}
@@ -1200,8 +1268,54 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        self.adts.layout_attrs.insert(def_id, attrs);
+        self.adts.portability_attrs.insert(def_id, attrs.clone());
         attrs
+    }
+
+    pub(super) fn stmt_target_allowlist(
+        &mut self,
+        file: FileId,
+        scope: ScopeId,
+        stmt_id: syntax::StmtId,
+    ) -> Option<Vec<String>> {
+        if file == lang_source::span::FileId::BUILTIN {
+            return None;
+        }
+        let stmt_node = self.ast(file).stmt(stmt_id);
+        let key = stmt_node.span;
+        if let Some(cached) = self.adts.target_allowlists.get(&key) {
+            return cached.clone();
+        }
+        let exprs: Vec<syntax::ExprId> = stmt_node.value.attrs.clone();
+        self.adts.target_allowlists.insert(key, None);
+        if exprs.is_empty() {
+            return None;
+        }
+        let attr_env = Env::new(file, scope);
+        let mut found: Option<Vec<String>> = None;
+        for expr in exprs {
+            let Some((ty, val)) = self.metadata(&attr_env, expr) else {
+                continue;
+            };
+            let Ty::Adt(adt) = self.normalize(&ty) else {
+                continue;
+            };
+            if self.hir.std_type(adt.definition) == Some(lang_hir::StdType::PlatformTargets)
+                && let Value::Array(items) = val
+            {
+                let targets: Vec<String> = items
+                    .into_iter()
+                    .filter_map(|v| match v {
+                        Value::Str(s) => Some(s),
+                        _ => None,
+                    })
+                    .collect();
+                found = Some(targets);
+                break;
+            }
+        }
+        self.adts.target_allowlists.insert(key, found.clone());
+        found
     }
 
     pub(super) fn flat_layout_info_ty(&mut self, env: &Env, ty: &Ty) -> Option<Option<(u64, u64)>> {
@@ -1303,36 +1417,42 @@ impl<'a> Checker<'a> {
                 if unknown { None } else { Some(false) }
             }
             Ty::Adt(adt) => {
-                if self.hir.is_ctl_type(adt.definition)
-                    || self.hir.is_ffi_handle(adt.definition)
-                    || self.hir.is_sys_region_token(adt.definition)
-                    || (self
-                        .hir
-                        .is_stdlib_file(self.hir.definition(adt.definition).name.span.file)
-                        && self.hir.definition(adt.definition).name.value == "Region")
-                {
+                if let Some(meta) = self.imported.type_meta.get(&adt.definition).cloned() {
+                    if meta.thread_local {
+                        return Some(true);
+                    }
+                    if !meta.owns_params.is_empty() {
+                        let mut unknown = false;
+                        for idx in meta.owns_params {
+                            if let Some(crate::GenericValue::Type(inner)) = adt.arguments.get(idx) {
+                                match self.is_thread_local_ty(env, inner, active) {
+                                    Some(true) => return Some(true),
+                                    None => unknown = true,
+                                    Some(false) => {}
+                                }
+                            }
+                        }
+                        if unknown {
+                            return None;
+                        }
+                    }
+                }
+                let port = self.adt_portability_attrs(adt.definition);
+                if port.thread_local {
                     return Some(true);
                 }
-                if self.hir.is_ffi_owned_handle(adt.definition)
-                    || self.hir.is_ffi_cfn(adt.definition)
-                    || self.hir.is_sys_atomic(adt.definition)
-                {
-                    return Some(false);
-                }
-                if self.hir.is_sys_buffer(adt.definition)
-                    || self.hir.is_sync_mutex_lock(adt.definition)
-                    || self.hir.is_sync_chan_tx(adt.definition)
-                    || self.hir.is_sync_chan_rx(adt.definition)
-                {
-                    return match adt.arguments.first() {
-                        Some(crate::GenericValue::Type(inner)) => {
-                            self.is_thread_local_ty(env, inner, active)
+                let mut owns_unknown = false;
+                for idx in port.owns_params {
+                    if let Some(crate::GenericValue::Type(inner)) = adt.arguments.get(idx) {
+                        match self.is_thread_local_ty(env, inner, active) {
+                            Some(true) => return Some(true),
+                            None => owns_unknown = true,
+                            Some(false) => {}
                         }
-                        _ => Some(false),
-                    };
+                    }
                 }
                 if active.contains(&adt.definition) {
-                    return Some(false);
+                    return if owns_unknown { None } else { Some(false) };
                 }
                 active.push(adt.definition);
                 let res = match adt.kind {
@@ -1372,7 +1492,17 @@ impl<'a> Checker<'a> {
                     }
                 };
                 active.pop();
-                res
+                match res {
+                    Some(true) => Some(true),
+                    None => None,
+                    Some(false) => {
+                        if owns_unknown {
+                            None
+                        } else {
+                            Some(false)
+                        }
+                    }
+                }
             }
         }
     }
@@ -1673,27 +1803,24 @@ impl<'a> Checker<'a> {
                 let attrs = self.adt_layout_attrs(adt.definition);
                 match adt.kind {
                     super::AdtKind::Nominal => {
-                        if self.hir.is_ffi_handle(adt.definition)
-                            || self.hir.is_ffi_owned_handle(adt.definition)
-                            || self.hir.is_ffi_cfn(adt.definition)
-                            || self.hir.is_sys_buffer(adt.definition)
-                            || self.hir.is_sys_region_token(adt.definition)
-                            || self.hir.is_sys_atomic(adt.definition)
-                            || self.hir.is_sync_mutex_lock(adt.definition)
-                            || self.hir.is_sync_chan_tx(adt.definition)
-                            || self.hir.is_sync_chan_rx(adt.definition)
-                            || (self
-                                .hir
-                                .is_stdlib_file(self.hir.definition(adt.definition).name.span.file)
-                                && self.hir.definition(adt.definition).name.value == "Region")
-                        {
+                        if self.hir.is_ffi_cfn(adt.definition) {
                             return Some(crate::TypedProgram::apply_layout_attrs(8, 8, attrs));
                         }
                         if self.hir.unit_constructor(adt.definition) {
                             return Some(crate::TypedProgram::apply_layout_attrs(0, 1, attrs));
                         }
                         let Some(rep) = self.representation(env, adt) else {
-                            return Some(None);
+                            return match self
+                                .imported
+                                .type_meta
+                                .get(&adt.definition)
+                                .and_then(|m| m.flat_layout)
+                            {
+                                Some(crate::FlatLayoutMeta::Fixed { size, align, .. }) => {
+                                    Some(Some((size, align)))
+                                }
+                                Some(crate::FlatLayoutMeta::NotFlat) | None => Some(None),
+                            };
                         };
                         active.push(adt.definition);
                         let rep_norm = self.normalize(&rep);
@@ -1769,7 +1896,17 @@ impl<'a> Checker<'a> {
                         }
                         let variants = self.sum_variants(adt);
                         if variants.is_empty() {
-                            return Some(None);
+                            return match self
+                                .imported
+                                .type_meta
+                                .get(&adt.definition)
+                                .and_then(|m| m.flat_layout)
+                            {
+                                Some(crate::FlatLayoutMeta::Fixed { size, align, .. }) => {
+                                    Some(Some((size, align)))
+                                }
+                                Some(crate::FlatLayoutMeta::NotFlat) | None => Some(None),
+                            };
                         }
                         active.push(adt.definition);
                         let tag_sz = if variants.len() <= 256 { 1u64 } else { 2u64 };

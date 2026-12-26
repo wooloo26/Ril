@@ -837,7 +837,23 @@ impl Checker<'_> {
                 }
                 _ => None,
             };
-            self.check_attr_specs(env, &node.value.attrs, target_tag);
+            if let StmtKind::Type(decl) = &node.value.kind {
+                let mut attr_env = env.clone();
+                self.generic_env(&mut attr_env, &decl.generics);
+                let decl_param_ids: Vec<DefinitionId> = decl
+                    .generics
+                    .iter()
+                    .filter_map(|p| self.resolve(p.name.span))
+                    .collect();
+                self.check_attr_specs_with_params(
+                    &attr_env,
+                    &node.value.attrs,
+                    target_tag,
+                    Some(&decl_param_ids),
+                );
+            } else {
+                self.check_attr_specs(env, &node.value.attrs, target_tag);
+            }
             if let StmtKind::Function(fun) = &node.value.kind
                 && !env.flags.shadow
             {
@@ -1122,6 +1138,7 @@ impl Checker<'_> {
             StmtKind::Type(decl) => {
                 if let Some(id) = self.resolve(decl.name.span) {
                     let _ = self.adt_layout_attrs(id);
+                    let _ = self.adt_portability_attrs(id);
                 }
                 let mut local = env.clone();
                 self.validate_defaults(&local, &decl.generics);
@@ -2628,6 +2645,17 @@ impl Checker<'_> {
         attrs: &[syntax::ExprId],
         target_tag: Option<&str>,
     ) {
+        self.check_attr_specs_with_params(env, attrs, target_tag, None);
+    }
+
+    #[inline(never)]
+    fn check_attr_specs_with_params(
+        &mut self,
+        env: &Env,
+        attrs: &[syntax::ExprId],
+        target_tag: Option<&str>,
+        decl_type_params: Option<&[DefinitionId]>,
+    ) {
         let mut seen_unique: HashSet<DefinitionId> = HashSet::new();
         for &attribute in attrs {
             let Some((ty, val)) = self.metadata(env, attribute) else {
@@ -2637,20 +2665,43 @@ impl Checker<'_> {
             let Ty::Adt(attr_adt) = self.normalize(&ty) else {
                 continue;
             };
-            if self.hir.std_type(attr_adt.definition) == Some(lang_hir::StdType::SysLayoutAlign) {
-                let valid = matches!(
-                    &val,
-                    Value::Int(n)
-                        if num_traits::ToPrimitive::to_u64(n)
-                            .is_some_and(|a| a.is_power_of_two() && a <= 4096)
-                );
-                if !valid {
-                    self.error(
-                        Code::E0708,
-                        attr_span,
-                        "Sys::Layout::Align requires a power-of-two alignment between 1 and 4096",
-                    );
+            match self.hir.std_type(attr_adt.definition) {
+                Some(lang_hir::StdType::MetaOwns) => {
+                    let valid = attr_adt.arguments.first().is_some_and(|arg| match arg {
+                        GenericValue::Type(arg_ty) => match self.normalize(arg_ty) {
+                            Ty::Param(pid) => {
+                                decl_type_params.is_some_and(|params| params.contains(&pid))
+                            }
+                            _ => false,
+                        },
+                        _ => false,
+                    });
+                    if !valid {
+                        self.error(
+                            Code::E0708,
+                            attr_span,
+                            "Meta::Owns<T> requires a generic type parameter of this type declaration",
+                        );
+                    }
                 }
+                Some(lang_hir::StdType::PlatformTargets) => {
+                    if let Value::Array(items) = &val {
+                        for item in items {
+                            if let Value::Str(pattern) = item
+                                && !lang_source::target::CompileTarget::is_known_target_pattern(
+                                    pattern,
+                                )
+                            {
+                                self.error(
+                                    Code::E0911,
+                                    attr_span,
+                                    format!("unknown target '{pattern}' in Platform::Targets"),
+                                );
+                            }
+                        }
+                    }
+                }
+                _ => {}
             }
             let attr_def = self.hir.definition(attr_adt.definition);
             let Some(attr_stmt_id) = attr_def.stmt else {

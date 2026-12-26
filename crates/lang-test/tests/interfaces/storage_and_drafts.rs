@@ -772,3 +772,75 @@ fn observe() -> int {{
         }
     }
 }
+
+#[test]
+fn sealed_portability_and_flat_layout_survive_separate_compilation() {
+    use lang_source::diag::Code;
+
+    let source = br#"
+use std/ffi
+use std/meta
+
+pub type Leak(sub Ffi::Handle)
+
+meta(Meta::Owns<T>)
+pub type Handle<T>(sub I64)
+
+pub type OpaqueFlat(sub .{ x |> U32, y |> U32 })
+
+pub fn check_portable<T |> Meta::Portable>(_x: T) -> () {}
+"#;
+    let mut provider = VirtualPackage::new(Unit::Lib);
+    provider.entry = "pkg/sealed_meta.ril".into();
+    provider.insert(provider.entry.clone(), source.to_vec());
+    let encoded = Driver.interface(&provider).unwrap().encode().unwrap();
+    for (mount, bytes) in [
+        ("library/sealed_meta.ril", source.as_slice()),
+        ("library/sealed_meta.rili", encoded.as_slice()),
+    ] {
+        // 1. Scope-invariant `is_flat`, `size_of`, `align_of`, and `is_thread_local` hold across `.rili`.
+        let mut client_ok = VirtualPackage::new(Unit::Lib);
+        client_ok.insert(mount.into(), bytes.to_vec());
+        client_ok.insert(
+            client_ok.entry.clone(),
+            br#"
+use library/sealed_meta
+use std/meta
+
+meta let _ = Meta::assert(Meta::is_thread_local(<SealedMeta::Leak>))
+meta let _ = Meta::assert(!Meta::is_thread_local(<SealedMeta::Handle<int>>))
+meta let _ = Meta::assert(Meta::is_thread_local(<SealedMeta::Handle<SealedMeta::Leak>>))
+meta let _ = Meta::assert(Meta::is_flat(<SealedMeta::OpaqueFlat>))
+meta let _ = Meta::assert(Meta::size_of(<SealedMeta::OpaqueFlat>) == 8)
+meta let _ = Meta::assert(Meta::align_of(<SealedMeta::OpaqueFlat>) == 4)
+"#
+            .to_vec(),
+        );
+        assert!(
+            Driver.analyze(&client_ok).is_ok(),
+            "{mount}: expected scope-invariant portability/flat layout checks to pass: {:?}",
+            Driver.analyze(&client_ok).err()
+        );
+
+        // 2. Sealed thread-local `Leak` cannot bypass `Meta::Portable`.
+        let mut client_bad = VirtualPackage::new(Unit::Lib);
+        client_bad.insert(mount.into(), bytes.to_vec());
+        client_bad.insert(
+            client_bad.entry.clone(),
+            br#"
+use library/sealed_meta
+use std/meta
+
+fn bad(x: SealedMeta::Leak) -> () {
+    SealedMeta::check_portable(x)
+}
+"#
+            .to_vec(),
+        );
+        let diags = Driver.analyze(&client_bad).err().unwrap_or_default();
+        assert!(
+            diags.iter().any(|d| d.code == Some(Code::E0301)),
+            "{mount}: expected E0301 for sealed Leak in Portable, got {diags:?}"
+        );
+    }
+}

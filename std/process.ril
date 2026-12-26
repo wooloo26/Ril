@@ -5,6 +5,7 @@
 use std/array
 use std/conc
 use std/ctl
+use std/platform
 use std/prim
 use std/prim::(Err, I32, None, Ok, Some, Sync, U62)
 use std/results
@@ -43,6 +44,7 @@ fn run_raw(
 ) @io -> new !<(int, ?int, bool, bytes, bytes), str>
 
 -- Unwinds active `defer` cleanups LIFO and exits the process with status `code` (`@io`).
+meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
 pub fn exit(code: int) @io @gc -> never
 
 fn spawn_raw(
@@ -137,6 +139,7 @@ pub fn stderr_text(out: Output) @gc -> str {
 pub linear type Child(sub int)
 
 -- Spawns `cmd` asynchronously and returns a linear `Child` handle (`@io`).
+meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
 pub fn spawn(cmd: Command) @io @gc -> new !<Child, str> {
     let id = spawn_raw(
         cmd.program,
@@ -150,6 +153,7 @@ pub fn spawn(cmd: Command) @io @gc -> new !<Child, str> {
 }
 
 -- Consumes `child` and waits for it to finish (with optional `timeout_ms`) (`@io`).
+meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
 pub fn wait(child: Child, timeout_ms: ?int = None) @io @gc -> new !<Output, str> {
     let Child::(id) = child
     let raw = wait_raw(id, timeout_ms)?
@@ -158,6 +162,7 @@ pub fn wait(child: Child, timeout_ms: ?int = None) @io @gc -> new !<Output, str>
 
 -- Non-blocking poll on `child`: returns `Some(Output)` if exited, or `None` if still running.
 -- Borrows `ref child`; the linear handle remains open and must still be consumed via `wait`, `kill`, or `cleanup`.
+meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
 pub fn try_wait(ref child: Child) @io @gc -> new !<?Output, str> {
     match try_wait_raw(child._)? {
         Some(raw) -> Ok(Some(decode_output(raw)))
@@ -166,12 +171,14 @@ pub fn try_wait(ref child: Child) @io @gc -> new !<?Output, str> {
 }
 
 -- Consumes `child`, forcibly killing and reaping it if still running (`@io`).
+meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
 pub fn kill(child: Child) @io @gc -> new !<(), str> {
     let Child::(id) = child
     kill_raw(id)
 }
 
 -- Best-effort `defer`-safe cleanup that consumes `child` and terminates/reaps it (`@io`).
+meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
 pub fn cleanup(child: Child) @io @gc -> () {
     let Child::(id) = child
     Results::ignore(kill_raw(id))
@@ -188,6 +195,7 @@ pub type PipedChild = .{
 
 -- Spawns `cmd` with selectable streaming `stdin`/`stdout`/`stderr` OS pipe file descriptors
 -- (`Sys::Io::Fd`), directly usable with `Sys::Io::{read_fd, write_fd}`, `Aio`, and `Conc::wait_fd`.
+meta(Platform::Targets::(Platform::NATIVE_SYS_TARGETS))
 pub fn spawn_piped(
     cmd: Command,
     pipe_stdin: bool = false,
@@ -228,6 +236,7 @@ pub fn spawn_piped(
 -- Replaces the current process image with `cmd` (Unix `execvp`/`execve`). Never returns on success;
 -- returns `Err(msg)` if spawning fails or on platforms without `exec`. Call at an outer boundary
 -- after critical `defer` cleanups and flushes have completed.
+meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
 pub fn exec(cmd: Command) @io @gc -> new !<never, str> {
     exec_raw(cmd.program, cmd.args, cmd.cwd, cmd.env, cmd.clear_env)
 }
@@ -264,6 +273,7 @@ pub fn wait_signal(sig: Sig) @Signal -> () {
 -- Executes `action` with `Process::Signal` bridged to OS signals via a signal-safe self-pipe
 -- integrated into the `@Conc` reactor (works on Native, Node, and Python). Pair with `Conc::race`
 -- to cancel running tasks and unwind all `defer` cleanups LIFO on `SIGTERM`/`SIGINT`.
+meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
 pub fn with_signal_host<T, @E>(via action: fn() @Signal @E & -> infer T)
     @Conc @io @E @gc
     -> infer T {
@@ -382,6 +392,7 @@ where
 }
 
 -- Executes `action` with `Process::Runner` bridged to host subprocess execution (`@io`).
+meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
 pub fn with_host<T, @E>(via action: fn() @Runner @E & -> infer T) @io @E -> infer T {
     with Runner::run = run_host
     action()

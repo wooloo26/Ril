@@ -17,14 +17,19 @@ impl Walk<'_> {
             .value
             .visibility
             .min(self.program.scope(self.scope).cap);
-        for &attr in &stmt.value.attrs {
-            self.expr(attr);
+        if !matches!(stmt.value.kind, StmtKind::Type(_)) {
+            for &attr in &stmt.value.attrs {
+                self.expr(attr);
+            }
         }
         match &stmt.value.kind {
             StmtKind::Function(fun) => self.function(fun),
             StmtKind::Type(decl) => {
                 self.frames.push(Frame::default());
                 self.generics(&decl.generics);
+                for &attr in &stmt.value.attrs {
+                    self.expr(attr);
+                }
                 match &decl.definition {
                     TypeDefinition::Data(ty) => {
                         match decl.rep_vis {

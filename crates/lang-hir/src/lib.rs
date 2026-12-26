@@ -10,7 +10,7 @@ mod walk;
 
 pub use builtins::{
     BehaviorFlags, MirIntrinsicFlags, PRIMITIVE_FNS, PRIMITIVE_TYPES, PrimitiveSpec,
-    PrimitiveTypeSpec, primitive_spec_by_intrinsic, public_std_target_capability,
+    PrimitiveTypeSpec, primitive_spec_by_intrinsic,
 };
 pub use builtins::{stdlib_module_specs, stdlib_source};
 pub use collect::{lower, lower_for_target, lower_partial, lower_partial_for_target, module_key};
@@ -419,6 +419,9 @@ pub enum StdType {
     Slot,
     Field,
     AttrSpec,
+    MetaThreadLocal,
+    MetaOwns,
+    PlatformTargets,
     PanicReport,
     PanicError,
     Len,
@@ -434,9 +437,7 @@ pub enum StdType {
     FfiAsync,
     SysBuffer,
     SysRegionToken,
-    SysLayoutC,
-    SysLayoutAlign,
-    SysLayoutPacked,
+    SysLayout,
     SysInterrupt,
     SysAtomicCell,
     SysStaticCriticalCell,
@@ -1232,6 +1233,10 @@ impl Program {
 
     /// Returns `(sub_inner_scope, file, sub_stmt)` for every enclosing `sub` of `scope`,
     /// ordered from outermost to innermost.
+    pub fn parent_scope(&self, id: ScopeId) -> Option<ScopeId> {
+        self.scope(id).parent
+    }
+
     pub fn enclosing_sub_stmts(&self, scope: ScopeId) -> Vec<(ScopeId, FileId, StmtId)> {
         let mut chain = Vec::new();
         let mut cur = Some(scope);

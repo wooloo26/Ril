@@ -726,7 +726,7 @@ impl Checker<'_> {
             ),
             Some("Sys::Endian") => def.name.value.starts_with("write_"),
             Some("Sys::Fmt") => def.name.value.starts_with("write_"),
-            Some("Sys::Layout") => def.name.value.starts_with("write_"),
+            Some("Sys") => def.name.value == "write_bytes",
             Some("Sys::Io") => def.name.value.starts_with("read_"),
             _ => false,
         }
