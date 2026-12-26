@@ -2998,7 +2998,7 @@ fn scoped_linear_demo() -> new !<str, str> {
 pub type Report(sub str)
 pub type Error { Panicked(Report) }
 
-pub fn recover<T>(via action: fn() @& -> infer T) -> infer !<T, Error>
+pub fn recover<T>(via action: fn() @& -> infer T) @gc -> infer !<T, Error>
 pub fn message(report: Report) -> str { report._ }
 ```
 

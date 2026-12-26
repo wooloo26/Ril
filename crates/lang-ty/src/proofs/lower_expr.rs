@@ -339,12 +339,32 @@ impl Checker<'_> {
                             });
                         }
                     }
-                    // Isolated IEEE-754 `f64` comparison (`x != 0.0`, `x >= lo`, `x > lo`, `x <= hi`, `x < hi`).
-                    if let Some(p) = self.lower_tf_place(file, *left, locals)
+                    // Isolated IEEE-754 float comparison (`x != 0.0`, `x >= lo`, `lo <= x`, etc.).
+                    let float_cmp = if let Some(p) = self.lower_tf_place(file, *left, locals)
                         && let Some(rhs_atom) = self.lower_tf_key_atom(file, *right, locals)
                     {
-                        let atom = ProofAtom::Val(p);
-                        if op.value == "!="
+                        Some((ProofAtom::Val(p), op.value.as_str(), rhs_atom))
+                    } else if let Some(p) = self.lower_tf_place(file, *right, locals)
+                        && let Some(lhs_atom) = self.lower_tf_key_atom(file, *left, locals)
+                    {
+                        let flipped = match op.value.as_str() {
+                            ">=" => "<=",
+                            ">" => "<",
+                            "<=" => ">=",
+                            "<" => ">",
+                            "!=" => "!=",
+                            _ => "",
+                        };
+                        if flipped.is_empty() {
+                            None
+                        } else {
+                            Some((ProofAtom::Val(p), flipped, lhs_atom))
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some((atom, norm_op, rhs_atom)) = float_cmp {
+                        if norm_op == "!="
                             && (matches!(
                                 rhs_atom,
                                 ProofAtom::Const(KeyConst::F64(bits)) if f64::from_bits(bits) == 0.0
@@ -360,7 +380,7 @@ impl Checker<'_> {
                                 negated: false,
                             });
                         }
-                        let kind = match op.value.as_str() {
+                        let kind = match norm_op {
                             ">=" => Some(FloatConstraint::Ge),
                             ">" => Some(FloatConstraint::Gt),
                             "<=" => Some(FloatConstraint::Le),

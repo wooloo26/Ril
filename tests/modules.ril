@@ -179,11 +179,8 @@ pub fn with_host<T, @E>(via action: fn() @Console @E & -> infer T) @io @E -> inf
 -- @file pkg/main.ril
 use std/core
 -- @file std/core.ril
-sub NoGc {
-    use @no(gc)
-    pub fn panic(message: int) -> never
-    -- ^ E0909
-}
+pub fn panic(message: int) -> never
+-- ^ E0909
 
 -- @case module_cannot_import_itself compile-fail E0208 unit=lib
 -- @file pkg/foo.ril
@@ -248,7 +245,7 @@ pub fn value() -> int { 42 }
 -- @file pkg/main.ril
 use std/array
 -- @file std/array.ril
-pub fn push<T>(mut xs: [via]T, via item: T) -> ()
+pub fn push<T>(mut xs: [via]T, via item: T) @gc -> ()
 pub fn bad() -> new []int {
     let mut out: []int = []
     Array::push(mut out, 1)
