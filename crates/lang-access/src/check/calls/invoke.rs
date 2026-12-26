@@ -653,34 +653,6 @@ impl<'p> Analyzer<'p> {
             self.check_detach_call_arguments(ctx, ledger, sig, &values, &value_spans, span);
         }
 
-        if module == Some("Array")
-            && matches!(
-                name,
-                "push"
-                    | "pop"
-                    | "pop_front"
-                    | "insert"
-                    | "remove"
-                    | "clear"
-                    | "retain"
-                    | "extend"
-                    | "truncate"
-                    | "append"
-            )
-            && values
-                .iter()
-                .find(|(idx, _, _)| *idx == 0)
-                .is_some_and(|(_, _, target)| {
-                    target.origins().any(|origin| origin.fixed_slice_view)
-                })
-        {
-            self.error(
-                Code::E0520,
-                span,
-                "cannot resize a fixed split slice view from Array::with_split_mut",
-            );
-        }
-
         if !choices.is_empty() {
             if all_aliases_known {
                 self.mode_uses
@@ -982,35 +954,83 @@ impl<'p> Analyzer<'p> {
                 let allow_scoped_linear = !meta.is_constructor
                     && !matches!(
                         intrinsic,
-                        Some(
-                            lang_hir::Intrinsic::ConcSpawn
-                                | lang_hir::Intrinsic::RecoverPanic
-                                | lang_hir::Intrinsic::ResumeCtl
-                        )
+                        Some(lang_hir::Intrinsic::RecoverPanic | lang_hir::Intrinsic::ResumeCtl)
                     )
-                    && parameter.is_some_and(|p| matches!(p.ty.base_ty(), Ty::Callable(_)))
+                    && parameter.is_some_and(|p| {
+                        matches!(
+                            p.ty.base_ty(),
+                            Ty::Callable(cb)
+                                if !cb.state.contains(&lang_ty::StateClause::Capture)
+                                    && !cb.state.contains(&lang_ty::StateClause::Share)
+                        )
+                    })
                     && meta.def.is_some_and(|d| {
                         matches!(
                             d.kind,
                             DefinitionKind::Function | DefinitionKind::Primitive(_)
-                        ) && ((self.program.hir.is_stdlib_file(d.name.span.file)
-                            && meta.name != "panics")
-                            || meta.sig.is_some_and(|sig| {
-                                !sig.open_state
-                                    && sig.state.is_empty()
-                                    && !sig.parameters.iter().enumerate().any(|(i, p)| {
-                                        i != index
-                                            && (matches!(p.mode, Mode::Mut | Mode::Shared)
-                                                || crate::check::higher_order::carries_callable(
-                                                    self.program,
-                                                    &p.ty,
-                                                ))
-                                    })
-                                    && !crate::check::higher_order::carries_callable(
+                        )
+                    })
+                    && meta.sig.is_some_and(|sig| {
+                        let param_is_detach = parameter.is_some_and(|p| {
+                            matches!(
+                                Self::param_detach_kind(&p.ty),
+                                Some(DetachParamKind::Detach)
+                            )
+                        });
+                        let sig_has_escaping_state = sig.open_state
+                            || sig
+                                .state
+                                .iter()
+                                .any(|s| !matches!(s, lang_ty::StateClause::DetachBindings(_)));
+                        let sibling_may_escape = sig.parameters.iter().enumerate().any(|(i, p)| {
+                            if i == index {
+                                return false;
+                            }
+                            let concrete_arg_ty = args
+                                .iter()
+                                .enumerate()
+                                .find(|(pos, a)| {
+                                    a.name
+                                        .as_ref()
+                                        .and_then(|n| {
+                                            sig.parameters.iter().position(|sp| {
+                                                sp.label.as_deref() == Some(&n.value)
+                                            })
+                                        })
+                                        .unwrap_or(*pos)
+                                        == i
+                                })
+                                .map(|(_, a)| self.ty(ast.expr(a.value).span))
+                                .unwrap_or(&p.ty);
+                            if matches!(p.mode, Mode::Mut | Mode::Shared) {
+                                return param_is_detach
+                                    || crate::check::higher_order::carries_callable(
                                         self.program,
-                                        &sig.result,
-                                    )
-                            }))
+                                        concrete_arg_ty,
+                                    );
+                            }
+                            match p.ty.base_ty() {
+                                Ty::Callable(other_cb) => {
+                                    other_cb.parameters.iter().any(|op| {
+                                        crate::check::higher_order::carries_callable(
+                                            self.program,
+                                            &op.ty,
+                                        )
+                                    }) || other_cb.state.contains(&lang_ty::StateClause::Capture)
+                                        || other_cb.state.contains(&lang_ty::StateClause::Share)
+                                }
+                                _ => crate::check::higher_order::carries_callable(
+                                    self.program,
+                                    concrete_arg_ty,
+                                ),
+                            }
+                        });
+                        !sig_has_escaping_state
+                            && !sibling_may_escape
+                            && !crate::check::higher_order::carries_callable(
+                                self.program,
+                                self.ty(call_span),
+                            )
                     });
                 let mut arg_ctx = ctx.clone();
                 arg_ctx.allow_scoped_linear_capture = allow_scoped_linear;
@@ -1047,7 +1067,7 @@ impl<'p> Analyzer<'p> {
                         .find(|(pos, _, _)| *pos == 0)
                         .and_then(|(_, _, xs)| xs.roots.first().map(|r| r.alloc_region))
                         .unwrap_or(ctx.active_region);
-                    arg_ctx.fixed_slice_param_region = Some(xs_region);
+                    arg_ctx.split_slice_region = Some(xs_region);
                 } else if index == 1
                     && matches!(
                         intrinsic,

@@ -22,13 +22,13 @@ fn min_int(a: int, b: int) -> int |> AtMost<a> |> AtMost<b> {
 }
 
 -- Swaps the elements at `i` and `j` in `xs` in place.
-pub fn swap<T>(mut xs: [via]T, i |> InBounds<xs>, j |> InBounds<xs>) -> ()
+pub fn swap<T>(mut xs: [via; n]T, i |> InBounds<xs>, j |> InBounds<xs>) -> ()
 
 -- Reverses the elements of `xs` in place. Supports `[via]T` including linear elements.
-pub fn reverse<T>(mut xs: [via]T) -> ()
+pub fn reverse<T>(mut xs: [via; n]T) -> ()
 
 -- Sorts `xs` in ascending order in place (stable O(n log n) sort; `f64` `NaN` sorts last).
-pub fn sort<T: Orderable>(mut xs: []T) -> ()
+pub fn sort<T: Orderable>(mut xs: [n]T) -> ()
 
 -- Reports whether `xs` contains an element equal to `target`.
 pub fn contains<T>(via xs: [via]T, via target: T) -> bool {

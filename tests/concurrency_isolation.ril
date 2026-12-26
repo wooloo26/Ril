@@ -409,3 +409,65 @@ fn bad() @io -> new !<(), Sys::AllocErr> {
     --        ^ E0607
     ()
 }
+
+-- @case fixed_split_slice_allows_swap_reverse_sort compile-pass
+fn ok() -> new []int {
+    let mut xs = [4, 2, 3, 1]
+    {
+        with Array::with_split_mut(mut xs, 2) as mut left, mut right
+        if len(ref left) >= 2 {
+            Array::swap(mut left, 0, 1)
+        }
+        Array::reverse(mut right)
+        Array::sort(mut left)
+        Array::sort(mut right)
+    }
+    xs
+}
+
+-- @case user_non_escaping_hof_allows_scoped_linear_ref compile-pass
+linear type Handle(sub int)
+fn close_h(h: Handle) -> () { let Handle::(_) = h }
+fn read_h(ref h: Handle) -> int { h._ }
+fn with_counter<T>(mut c: .{ var n: int }, via body: fn() -> T) -> T {
+    c.n += 1
+    body()
+}
+fn ok() -> int {
+    let h = Handle::(42)
+    defer close_h(h)
+    let mut c = .{ var n: 0 }
+    with_counter(mut c, \-> read_h(ref h))
+}
+
+-- @case user_escaping_mut_callback_store_rejects_linear_e0625 compile-fail E0625
+linear type Handle(sub int)
+fn close_h(h: Handle) -> () { let Handle::(_) = h }
+fn read_h(ref h: Handle) -> int { h._ }
+fn register(mut cbs: []fn() -> int, cb: fn() -> int) -> () {
+    Array::push(mut cbs, cb)
+}
+fn bad() -> () {
+    let h = Handle::(42)
+    defer close_h(h)
+    let mut cbs: []fn() -> int = []
+    register(mut cbs, \-> read_h(ref h))
+    --                ^ E0625
+}
+
+-- @case user_detach_with_mut_scope_rejects_linear_e0625 compile-fail E0625
+linear type Handle(sub int)
+fn close_h(h: Handle) -> () { let Handle::(_) = h }
+fn read_h(ref h: Handle) -> int { h._ }
+type MyScope(sub .{ var id: int })
+fn user_spawn(mut s: MyScope, task: fn() &detach -> int) -> () {
+    s._.id += 1
+    let _ = task()
+}
+fn bad() -> () {
+    let h = Handle::(42)
+    defer close_h(h)
+    let mut s = MyScope::(.{ id: 0 })
+    user_spawn(mut s, \-> read_h(ref h))
+    --                ^ E0625
+}

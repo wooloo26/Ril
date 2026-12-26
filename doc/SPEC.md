@@ -3020,7 +3020,7 @@ fn scoped_linear_demo() -> new !<str, str> {
 pub type Report(sub str)
 pub type Error { Panicked(Report) }
 
-pub fn recover<T>(via action: fn() @& -> infer T) @gc -> infer !<T, Error>
+pub fn recover<T>(via action: fn() @no(ctl) -> infer T) @gc -> infer !<T, Error>
 pub fn message(report: Report) -> str { report._ }
 ```
 
@@ -3624,7 +3624,7 @@ The implicit prelude (`std/prelude.ril`) encloses every compilation unit and inl
 | `clone` | `pub fn clone<T \|> Meta::SharedObject>(via value: T) -> new T` | Dual-phase: deep copy of a clonable `SharedObject` graph into isolated `new T` (`E0301` on value-type or callable roots and graphs containing `Ctl<...>`, `E0530` on live callable environments) |
 | `Len` / `Pre` / `KeyIn` / `IsTag` / `All` (`std/prim`) | `pub type Len<xs: T, T \|> LenTarget> -> int`<br>`pub type Pre<x: T, T> -> T`<br>`pkg type KeyIn<key: C \|> KeyType, c: C, C> -> bool`<br>`pub type IsTag<x: T, tag: str, T> -> bool`<br>`pub type All<xs: []T, p: type(T) -> bool, T> -> bool` | Static erased verification primitives (`E0810` at runtime; see `In` & `in(...)` rules below) |
 | `Ctl::resume` / `Ctl::unwind` (`std/ctl`) | `pub fn resume<F, V, R>(k: Ctl<F>, value: V) -> R`<br>`pub fn unwind<F>(k: Ctl<F>) -> ()` | Runtime (exported via `std/ctl` and prelude `Ctl`): `Ctl::resume(k)` (for unit ops) or `Ctl::resume(k, v)` consumes linear `k: Ctl<F>` and resumes the delimited continuation (`E0338` on direct `k(...)`, `E0549` on reuse, `E0534` if used as first-class value); `Ctl::unwind(k)` (`E0301` on non-`Ctl<...>`, `no_ctl`, legal inside `defer`) synchronously unwinds `k`'s armed `defer` frames LIFO and returns `()` while charging `k`'s residual `&S`, `@io`, and `fn`-op `@Eff` labels (`E0810` in static eval) |
-| `Panic::recover` (`std/panic`) | `pub fn recover<T>(via action: fn() @& -> infer T) -> infer !<T, Panic::Error>` | Runtime: panic-isolated containment (`E0608`) |
+| `Panic::recover` (`std/panic`) | `pub fn recover<T>(via action: fn() @no(ctl) -> infer T) @gc -> infer !<T, Panic::Error>` | Runtime: panic-isolated containment (`E0608`) |
 | `Panic::message` (`std/panic`) | `pub fn message(report: Panic::Report) -> str` | Runtime: extracts human-readable message from `Panic::Report` (`E0810` in static eval) |
 | `Meta::type_name` | `pub meta fn type_name<T>(target: Type<T>) -> str` | Static only: diagnostic display string of `T` |
 | `Meta::type_kind` | `pub meta fn type_kind<T>(target: Type<T>) -> Meta::TypeKind` | Static only: universal scope-invariant 11-variant `Meta::TypeKind` classification of `T` |

@@ -618,9 +618,8 @@ impl Analyzer<'_> {
                         origin.region_token_scope = Some(scope);
                     }
                     if param_index < 2
-                        && let Some(region) = ctx.fixed_slice_param_region
+                        && let Some(region) = ctx.split_slice_region
                     {
-                        origin.fixed_slice_view = true;
                         origin.alloc_region = region;
                     }
                 });

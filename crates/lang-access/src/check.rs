@@ -184,7 +184,7 @@ struct ContextInner {
     arena_stack: Vec<ArenaFrame>,
     active_region: AllocRegion,
     scoped_param_token: Option<Span>,
-    fixed_slice_param_region: Option<AllocRegion>,
+    split_slice_region: Option<AllocRegion>,
     allow_scoped_linear_capture: bool,
 }
 
@@ -228,7 +228,7 @@ impl ContextInner {
             arena_stack: Vec::new(),
             active_region: AllocRegion::CallerAlloc,
             scoped_param_token: None,
-            fixed_slice_param_region: None,
+            split_slice_region: None,
             allow_scoped_linear_capture: false,
         })
     }
