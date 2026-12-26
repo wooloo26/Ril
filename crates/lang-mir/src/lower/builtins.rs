@@ -43,6 +43,38 @@ impl Builder<'_, '_> {
             self.disarm_consumed_args(args);
             return Ok(self.runtime(RuntimeOp::ResumeCtl, vec![k, val]));
         }
+        if intrinsic == Some(Intrinsic::SysFdIoctl)
+            && let [fd_arg, req_arg, arg_arg] = args
+        {
+            let fd = self.expr(fd_arg.value)?;
+            let req = self.expr(req_arg.value)?;
+            let req_raw = self.instruction(Instruction::UnboxU64(req));
+            let arg = self.expr(arg_arg.value)?;
+            let arg_raw = self.instruction(Instruction::UnboxI64(arg));
+            self.disarm_consumed_args(args);
+            return Ok(self.runtime(RuntimeOp::SysFdIoctl, vec![fd, req_raw, arg_raw]));
+        }
+        if intrinsic == Some(Intrinsic::SysFdIoctlBytes)
+            && let [fd_arg, req_arg, buf_arg] = args
+        {
+            let fd = self.expr(fd_arg.value)?;
+            let req = self.expr(req_arg.value)?;
+            let req_raw = self.instruction(Instruction::UnboxU64(req));
+            let buf = self.expr(buf_arg.value)?;
+            self.disarm_consumed_args(args);
+            return Ok(self.runtime(RuntimeOp::SysFdIoctlBytes, vec![fd, req_raw, buf]));
+        }
+        if intrinsic == Some(Intrinsic::SysMmapFd)
+            && let [fd_arg, off_arg, len_arg, writable_arg] = args
+        {
+            let fd = self.expr(fd_arg.value)?;
+            let off = self.expr(off_arg.value)?;
+            let off_raw = self.instruction(Instruction::UnboxU64(off));
+            let len = self.expr(len_arg.value)?;
+            let writable = self.expr(writable_arg.value)?;
+            self.disarm_consumed_args(args);
+            return Ok(self.runtime(RuntimeOp::SysMmapFd, vec![fd, off_raw, len, writable]));
+        }
         if intrinsic == Some(Intrinsic::RecoverPanic)
             && let [action] = args
         {

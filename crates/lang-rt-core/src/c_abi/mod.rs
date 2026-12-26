@@ -20,9 +20,11 @@ use crate::{
     sys_buf_copy_within, sys_buf_equal, sys_buf_fill, sys_buf_fill_f64, sys_buf_free, sys_buf_get,
     sys_buf_get_f64, sys_buf_get_word, sys_buf_get_word_f64, sys_buf_len, sys_buf_resize,
     sys_buf_resize_f64, sys_buf_set, sys_buf_set_f64, sys_buf_set_word, sys_clz_u32, sys_ctz_u32,
-    sys_exit, sys_fd_close, sys_fd_ioctl, sys_fd_open, sys_fd_poll, sys_fd_poll_many,
-    sys_fd_set_nonblocking, sys_ffi_same_handle, sys_handle_alloc, sys_handle_get, sys_handle_take,
-    sys_popcount_u32, sys_read_buf, sys_write_buf, tag_small_int, untag_small_int,
+    sys_exit, sys_fd_close, sys_fd_datasync, sys_fd_ioctl, sys_fd_ioctl_bytes, sys_fd_open,
+    sys_fd_poll, sys_fd_poll_many, sys_fd_set_nonblocking, sys_fd_sync, sys_ffi_same_handle,
+    sys_handle_alloc, sys_handle_get, sys_handle_take, sys_mmap_fd, sys_mmap_len,
+    sys_mmap_read_into, sys_mmap_write_from, sys_munmap, sys_popcount_u32, sys_random_fill,
+    sys_read_buf, sys_write_buf, tag_small_int, untag_small_int,
 };
 
 #[unsafe(no_mangle)]
@@ -326,6 +328,74 @@ pub extern "C" fn lrt_sys_fd_poll_many(_rt: *mut CoreRuntime, fds: u64, timeout_
 #[unsafe(no_mangle)]
 pub extern "C" fn lrt_sys_fd_ioctl(_rt: *mut CoreRuntime, fd: u64, request: u64, arg: u64) -> u64 {
     sys_fd_ioctl(fd, request, arg)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn lrt_sys_fd_sync(_rt: *mut CoreRuntime, fd: u64) -> u64 {
+    sys_fd_sync(fd)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn lrt_sys_fd_datasync(_rt: *mut CoreRuntime, fd: u64) -> u64 {
+    sys_fd_datasync(fd)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn lrt_sys_fd_ioctl_bytes(
+    _rt: *mut CoreRuntime,
+    fd: u64,
+    request: u64,
+    buf: u64,
+) -> u64 {
+    sys_fd_ioctl_bytes(fd, request, buf)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn lrt_sys_mmap_fd(
+    _rt: *mut CoreRuntime,
+    fd: u64,
+    offset: u64,
+    len: u64,
+    writable: u64,
+) -> u64 {
+    sys_mmap_fd(fd, offset, len, writable)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn lrt_sys_munmap(_rt: *mut CoreRuntime, id: u64) -> u64 {
+    sys_munmap(id)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn lrt_sys_mmap_len(_rt: *mut CoreRuntime, id: u64) -> u64 {
+    sys_mmap_len(id)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn lrt_sys_mmap_read_into(
+    _rt: *mut CoreRuntime,
+    id: u64,
+    off: u64,
+    dst: u64,
+    count: u64,
+) -> u64 {
+    sys_mmap_read_into(id, off, dst, count)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn lrt_sys_mmap_write_from(
+    _rt: *mut CoreRuntime,
+    id: u64,
+    off: u64,
+    src: u64,
+    count: u64,
+) -> u64 {
+    sys_mmap_write_from(id, off, src, count)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn lrt_sys_random_fill(_rt: *mut CoreRuntime, dst: u64) -> u64 {
+    sys_random_fill(dst)
 }
 
 #[unsafe(no_mangle)]

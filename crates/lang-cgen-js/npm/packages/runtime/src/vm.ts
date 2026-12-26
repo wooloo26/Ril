@@ -254,6 +254,10 @@ export interface RilHostAdapter {
   fsRemoveDirAll?(rt: RilRuntime, p: RilValue): RilValue;
   fsRename?(rt: RilRuntime, from: RilValue, to: RilValue): RilValue;
   fsMakeTempDir?(rt: RilRuntime, prefix: RilValue): RilValue;
+  fsReadLink?(rt: RilRuntime, p: RilValue): RilValue;
+  fsSymlink?(rt: RilRuntime, target: RilValue, link: RilValue): RilValue;
+  fsSync?(rt: RilRuntime, p: RilValue): RilValue;
+  fsSetMode?(rt: RilRuntime, p: RilValue, mode: RilValue): RilValue;
   procRun?(
     rt: RilRuntime,
     program: RilValue,
@@ -291,6 +295,19 @@ export interface RilHostAdapter {
   netDnsResolve?(rt: RilRuntime, host: RilValue): RilValue | AwaitSignal;
   netTcpConnect?(rt: RilRuntime, host: RilValue, port: RilValue): RilValue | AwaitSignal;
   netTcpListen?(rt: RilRuntime, host: RilValue, port: RilValue): RilValue | AwaitSignal;
+  netTcpListenOpts?(
+    rt: RilRuntime,
+    host: RilValue,
+    port: RilValue,
+    reuseAddr: RilValue,
+  ): RilValue | AwaitSignal;
+  netTcpSetOptions?(
+    rt: RilRuntime,
+    streamId: RilValue,
+    nodelay: RilValue,
+    sendBuf: RilValue,
+    recvBuf: RilValue,
+  ): RilValue;
   netTcpAccept?(rt: RilRuntime, listenerId: RilValue): RilValue | AwaitSignal;
   netTcpRead?(rt: RilRuntime, streamId: RilValue, maxBytes: RilValue): RilValue | AwaitSignal;
   netTcpWrite?(rt: RilRuntime, streamId: RilValue, data: RilValue): RilValue | AwaitSignal;
@@ -308,6 +325,13 @@ export interface RilHostAdapter {
   netUdpRecvFrom?(rt: RilRuntime, sockId: RilValue, maxBytes: RilValue): RilValue | AwaitSignal;
   netUdpClose?(rt: RilRuntime, sockId: RilValue): RilValue;
   netUdpLocalAddr?(rt: RilRuntime, sockId: RilValue): RilValue;
+  netUnixConnect?(rt: RilRuntime, p: RilValue): RilValue | AwaitSignal;
+  netUnixListen?(rt: RilRuntime, p: RilValue): RilValue | AwaitSignal;
+  netUnixAccept?(rt: RilRuntime, listenerId: RilValue): RilValue | AwaitSignal;
+  netUnixRead?(rt: RilRuntime, streamId: RilValue, maxBytes: RilValue): RilValue | AwaitSignal;
+  netUnixWrite?(rt: RilRuntime, streamId: RilValue, data: RilValue): RilValue | AwaitSignal;
+  netUnixClose?(rt: RilRuntime, streamId: RilValue): RilValue;
+  netUnixListenerClose?(rt: RilRuntime, listenerId: RilValue): RilValue;
   testIndex?(rt: RilRuntime): bigint;
 }
 
@@ -1522,6 +1546,7 @@ export interface RilRuntimeOps {
     outSlot: RilValue[],
   ): RilValue | AwaitSignal;
   concWatchClose(rt: RilRuntime, handle: RilValue): RilValue;
+  sysRandomFill(rt: RilRuntime, dst: RilValue): RilValue;
   finish(rt: RilRuntime, value: RilValue): number;
 }
 
@@ -3235,6 +3260,32 @@ export const $ops: RilRuntimeOps = {
       wakeAllConcWaiters(w.waiters);
     }
     return $UNIT;
+  },
+  // @ril-end-section
+  // @ril-section: OS_HOST
+  sysRandomFill(_rt: RilRuntime, dst: RilValue): RilValue {
+    const cryptoObj = (
+      globalThis as unknown as { crypto?: { getRandomValues?: (a: Uint8Array) => Uint8Array } }
+    ).crypto;
+    if (!cryptoObj || typeof cryptoObj.getRandomValues !== "function") {
+      return -9n;
+    }
+    const target = $unwrapDraft(dst);
+    if (!$isRilObj(target) || target.k !== K_ARR) {
+      return -8n;
+    }
+    const n = target.e.length;
+    let off = 0;
+    while (off < n) {
+      const chunkLen = Math.min(65536, n - off);
+      const chunk = new Uint8Array(chunkLen);
+      cryptoObj.getRandomValues(chunk);
+      for (let i = 0; i < chunkLen; i++) {
+        target.e[off + i] = BigInt(chunk[i]!);
+      }
+      off += chunkLen;
+    }
+    return 0n;
   },
   // @ril-end-section
   finish(rt: RilRuntime, value: RilValue): number {

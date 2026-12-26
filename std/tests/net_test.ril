@@ -2,7 +2,11 @@
 -- with `@Time::Sleep` latency, `Time::timeout` cancellation, zero-copy `Net::tcp_read_into`,
 -- periodic UDP drops, flat `Net::Error`, plus real OS loopback `Net::with_host`).
 
+use std/conc
+use std/fs
 use std/net
+use std/path
+use std/sys
 use std/testing
 use std/time
 
@@ -229,4 +233,204 @@ fn test_net_host_loopback_tcp_and_udp() @io -> () {
         Err(e) -> panic(Net::err_message(e))
     }
     Testing::eq(String::decode_utf8(pkt.data), Some("udp_ok"))
+}
+
+meta(Testing::Test)
+fn test_net_sim_unix_tcp_options_and_into_fd_rejects_sim() -> () {
+    with Time::with_sim(100)
+    with Net::with_sim(Net::SimConfig::(.{ latency_ms: 5 }))
+
+    -- 1. Simulated `Tcp::listen_with_options` and `Tcp::set_options`.
+    let l = match Net::tcp_listen_with_options(
+        Net::SocketAddr::(.{ host: "127.0.0.1", port: 9100 }),
+        Net::TcpListenOptions::(.{ reuse_addr: true }),
+    ) {
+        Ok(x) -> x
+        Err(e) -> panic(Net::err_message(e))
+    }
+    defer Net::Tcp::close_listener(l)
+    let c = match Net::tcp_connect(Net::SocketAddr::(.{ host: "127.0.0.1", port: 9100 })) {
+        Ok(x) -> x
+        Err(e) -> panic(Net::err_message(e))
+    }
+    defer Net::Tcp::close_stream(c)
+    match Net::tcp_set_options(ref c, Net::TcpOptions::(.{ nodelay: true })) {
+        Ok() -> ()
+        Err(e) -> panic(Net::err_message(e))
+    }
+    let (srv, _) = match Net::Tcp::accept(ref l) {
+        Ok(p) -> p
+        Err(e) -> panic(Net::err_message(e))
+    }
+    defer Net::Tcp::close_stream(srv)
+
+    -- 2. Simulated `Net::Unix` (`AF_UNIX`) stream round-trip.
+    let ul = match Net::unix_listen("/run/wei/sim.sock") {
+        Ok(x) -> x
+        Err(e) -> panic(Net::err_message(e))
+    }
+    defer Net::Unix::close_listener(ul)
+    let uc = match Net::unix_connect("/run/wei/sim.sock") {
+        Ok(x) -> x
+        Err(e) -> panic(Net::err_message(e))
+    }
+    defer Net::Unix::close_stream(uc)
+    let us = match Net::Unix::accept(ref ul) {
+        Ok(x) -> x
+        Err(e) -> panic(Net::err_message(e))
+    }
+    defer Net::Unix::close_stream(us)
+    let nw = match Net::Unix::write(ref uc, bytes"ipc_ping") {
+        Ok(n) -> n
+        Err(e) -> panic(Net::err_message(e))
+    }
+    Testing::eq(nw, 8)
+    let mut dst: [8]U8 = [0, 0, 0, 0, 0, 0, 0, 0]
+    let nr = match Net::unix_read_into(ref us, mut dst, 0, 8) {
+        Ok(n) -> n
+        Err(e) -> panic(Net::err_message(e))
+    }
+    Testing::eq(nr, 8)
+    Testing::eq(dst?[0], Some(105)) -- 'i'
+    Testing::eq(dst?[7], Some(103)) -- 'g'
+}
+
+meta(Testing::Test, Testing::tag("io"))
+fn test_net_host_unix_tcp_options_and_into_fd() @io -> () {
+    -- Verify simulated handles are rejected by `tcp_into_fd` / `unix_into_fd` via host bit-60 tag!
+    {
+        with Time::with_sim(0)
+        with Net::with_sim(Net::SimConfig::(.{ latency_ms: 0 }))
+        let ul = match Net::unix_listen("/sim/reject.sock") {
+            Ok(x) -> x
+            Err(e) -> panic(Net::err_message(e))
+        }
+        defer Net::Unix::close_listener(ul)
+        let uc = match Net::unix_connect("/sim/reject.sock") {
+            Ok(x) -> x
+            Err(e) -> panic(Net::err_message(e))
+        }
+        match Net::unix_into_fd(uc) {
+            Err(Net::Error::Unsupported) -> ()
+            Ok(fd) -> {
+                Sys::Io::close(fd)
+                panic("expected Unsupported for simulated UnixStream")
+            }
+            Err(_) -> panic("expected Unsupported for simulated UnixStream")
+        }
+    }
+
+    let td = match Fs::temp_dir("ril_net_b2_") {
+        Ok(d) -> d
+        Err(e) -> panic(e)
+    }
+    defer Fs::cleanup_temp_dir(td)
+    let sock_path = Path::join(Fs::temp_dir_path(ref td), "wei.sock")
+
+    with Conc::with_host()
+    with Net::with_host()
+
+    -- 1. Host `Tcp::listen_with_options` + `Tcp::set_options` + `Net::tcp_into_fd`.
+    let tl = match Net::tcp_listen_with_options(
+        Net::SocketAddr::(.{ host: "127.0.0.1", port: 0 }),
+        Net::TcpListenOptions::(.{ reuse_addr: true }),
+    ) {
+        Ok(l) -> l
+        Err(e) -> panic(Net::err_message(e))
+    }
+    defer Net::Tcp::close_listener(tl)
+    let bound = match Net::Tcp::local_addr(ref tl) {
+        Ok(a) -> a
+        Err(e) -> panic(Net::err_message(e))
+    }
+    let tc = match Net::tcp_connect(bound) {
+        Ok(s) -> s
+        Err(e) -> panic(Net::err_message(e))
+    }
+    defer Net::Tcp::close_stream(tc)
+    match Net::tcp_set_options(
+        ref tc,
+        Net::TcpOptions::(.{
+            nodelay: true,
+            send_buf_bytes: Some(65536),
+            recv_buf_bytes: Some(65536),
+        }),
+    ) {
+        Ok() -> ()
+        Err(e) -> panic(Net::err_message(e))
+    }
+    let (ts, _) = match Net::Tcp::accept(ref tl) {
+        Ok(p) -> p
+        Err(e) -> panic(Net::err_message(e))
+    }
+    let ts_fd = match Net::tcp_into_fd(ts, nonblocking: true) {
+        Ok(f) -> f
+        Err(e) -> panic(Net::err_message(e))
+    }
+    defer Sys::Io::close(ts_fd)
+    let _ = match Net::Tcp::write(ref tc, bytes"fd_ok") {
+        Ok(n) -> n
+        Err(e) -> panic(Net::err_message(e))
+    }
+    let _ = match Conc::timeout(1000, \-> Conc::wait_fd(ref ts_fd, Sys::Io::POLLIN)) {
+        Time::Timeout::Completed(Ok(r)) -> r
+        _ -> panic("expected ts_fd POLLIN")
+    }
+    let mut tbuf = Sys::Buf::alloc_or_exit<U8>(8, 0)
+    defer Sys::Buf::free(tbuf)
+    let tn = match Sys::Io::read_fd(ref ts_fd, mut tbuf, 0, 5) {
+        Ok(n) -> n
+        Err(_) -> panic("read_fd on tcp_into_fd failed")
+    }
+    Testing::eq(tn, 5)
+    Testing::eq(tbuf?[0], Some(102)) -- 'f'
+
+    -- 2. Host `Net::Unix` under `Conc::scope` + `Net::unix_into_fd`.
+    let ul = match Net::unix_listen(sock_path) {
+        Ok(l) -> l
+        Err(e) -> panic(Net::err_message(e))
+    }
+    defer Net::Unix::close_listener(ul)
+    with Conc::scope() as mut s
+    let cli_task = Conc::spawn(mut s, \-> {
+        let uc = match Net::unix_connect(sock_path) {
+            Ok(x) -> x
+            Err(e) -> panic(Net::err_message(e))
+        }
+        defer Net::Unix::close_stream(uc)
+        let _ = match Net::Unix::write(ref uc, bytes"AF_UNIX!") {
+            Ok(n) -> n
+            Err(e) -> panic(Net::err_message(e))
+        }
+        let echo = match Net::Unix::read(ref uc, 16) {
+            Ok(b) -> b
+            Err(e) -> panic(Net::err_message(e))
+        }
+        String::decode_utf8(echo) ?? ""
+    })
+    let us = match Net::Unix::accept(ref ul) {
+        Ok(x) -> x
+        Err(e) -> panic(Net::err_message(e))
+    }
+    let us_fd = match Net::unix_into_fd(us, nonblocking: true) {
+        Ok(f) -> f
+        Err(e) -> panic(Net::err_message(e))
+    }
+    defer Sys::Io::close(us_fd)
+    let _ = match Conc::timeout(1000, \-> Conc::wait_fd(ref us_fd, Sys::Io::POLLIN)) {
+        Time::Timeout::Completed(Ok(r)) -> r
+        _ -> panic("expected us_fd POLLIN")
+    }
+    let mut ubuf = Sys::Buf::alloc_or_exit<U8>(16, 0)
+    defer Sys::Buf::free(ubuf)
+    let un = match Sys::Io::read_fd(ref us_fd, mut ubuf, 0, 8) {
+        Ok(n) -> n
+        Err(_) -> panic("read_fd on unix_into_fd failed")
+    }
+    Testing::eq(un, 8)
+    let _ = match Sys::Io::write_fd(ref us_fd, ref ubuf, 0, 8) {
+        Ok(n) -> n
+        Err(_) -> panic("write_fd on unix_into_fd failed")
+    }
+    Testing::eq(Conc::join(cli_task), "AF_UNIX!")
 }

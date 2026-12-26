@@ -349,6 +349,57 @@ export function createNodeHost() {
                 return $err($mkStr(errMsg(e)));
             }
         },
+        fsReadLink(_rt, p) {
+            try {
+                return $ok($mkStr(fs.readlinkSync($unwrapDraft(p).s)));
+            }
+            catch (e) {
+                return $err($mkStr(errMsg(e)));
+            }
+        },
+        fsSymlink(_rt, target, link) {
+            try {
+                fs.symlinkSync($unwrapDraft(target).s, $unwrapDraft(link).s);
+                return $ok($UNIT);
+            }
+            catch (e) {
+                return $err($mkStr(errMsg(e)));
+            }
+        },
+        fsSync(_rt, p) {
+            const ps = $unwrapDraft(p).s;
+            let fd = -1;
+            try {
+                fd = fs.openSync(ps, "r");
+                fs.fsyncSync(fd);
+                return $ok($UNIT);
+            }
+            catch (e) {
+                const code = e?.code;
+                if (code === "EISDIR" || code === "EINVAL" || code === "EPERM") {
+                    if (fs.existsSync(ps))
+                        return $ok($UNIT);
+                }
+                return $err($mkStr(errMsg(e)));
+            }
+            finally {
+                if (fd >= 0) {
+                    try {
+                        fs.closeSync(fd);
+                    }
+                    catch { }
+                }
+            }
+        },
+        fsSetMode(_rt, p, mode) {
+            try {
+                fs.chmodSync($unwrapDraft(p).s, Number(mode));
+                return $ok($UNIT);
+            }
+            catch (e) {
+                return $err($mkStr(errMsg(e)));
+            }
+        },
         procRun(_rt, program, args, cwd, envMap, clearEnv, stdin, timeoutMs) {
             try {
                 const env = clearEnv ? {} : { ...process.env };
@@ -706,6 +757,21 @@ export function createNodeHost() {
                 },
             };
         },
+        netTcpListenOpts(rt, host, port, _reuseAddr) {
+            return this.netTcpListen(rt, host, port);
+        },
+        netTcpSetOptions(_rt, streamId, nodelay, _sendBuf, _recvBuf) {
+            const st = tcpStreams.get(streamId);
+            if (!st || st.closed)
+                return $err(10n);
+            try {
+                st.socket.setNoDelay(Boolean(nodelay));
+                return $ok($UNIT);
+            }
+            catch (e) {
+                return $err(mapNetErr(e));
+            }
+        },
         netTcpAccept(_rt, listenerId) {
             const st = tcpListeners.get(listenerId);
             if (!st || st.closed)
@@ -993,6 +1059,137 @@ export function createNodeHost() {
             catch (e) {
                 return $err(mapNetErr(e));
             }
+        },
+        netUnixConnect(_rt, p) {
+            const sockPath = $unwrapDraft(p).s;
+            let socket = null;
+            const promise = new Promise((resolve) => {
+                let settled = false;
+                const s = net.createConnection({ path: sockPath });
+                socket = s;
+                const onConnect = () => {
+                    if (settled)
+                        return;
+                    settled = true;
+                    s.removeListener("error", onError);
+                    resolve($ok(attachTcpStream(s)));
+                };
+                const onError = (err) => {
+                    if (settled)
+                        return;
+                    settled = true;
+                    s.removeListener("connect", onConnect);
+                    s.destroy();
+                    resolve($err(mapNetErr(err)));
+                };
+                s.once("connect", onConnect);
+                s.once("error", onError);
+            });
+            return {
+                $rilAwait: true,
+                promise,
+                cancel: () => {
+                    if (socket)
+                        socket.destroy();
+                },
+            };
+        },
+        netUnixListen(_rt, p) {
+            const sockPath = $unwrapDraft(p).s;
+            const server = net.createServer();
+            const st = {
+                server,
+                queue: [],
+                waiters: [],
+                closed: false,
+            };
+            server.on("connection", (sock) => {
+                if (st.closed) {
+                    sock.destroy();
+                    return;
+                }
+                const waiter = st.waiters.shift();
+                if (waiter) {
+                    waiter($ok(attachTcpStream(sock)));
+                }
+                else {
+                    st.queue.push(sock);
+                }
+            });
+            const promise = new Promise((resolve) => {
+                let settled = false;
+                const onListen = () => {
+                    if (settled)
+                        return;
+                    settled = true;
+                    server.removeListener("error", onError);
+                    const lid = nextNetId++;
+                    tcpListeners.set(lid, st);
+                    resolve($ok(lid));
+                };
+                const onError = (err) => {
+                    if (settled)
+                        return;
+                    settled = true;
+                    server.removeListener("listening", onListen);
+                    server.close();
+                    resolve($err(mapNetErr(err)));
+                };
+                server.once("listening", onListen);
+                server.once("error", onError);
+                try {
+                    server.listen(sockPath);
+                }
+                catch (e) {
+                    onError(e);
+                }
+            });
+            return {
+                $rilAwait: true,
+                promise,
+                cancel: () => {
+                    st.closed = true;
+                    server.close();
+                },
+            };
+        },
+        netUnixAccept(_rt, listenerId) {
+            const st = tcpListeners.get(listenerId);
+            if (!st || st.closed)
+                return $err(10n);
+            const queued = st.queue.shift();
+            if (queued) {
+                return $ok(attachTcpStream(queued));
+            }
+            let waiterFn = null;
+            const promise = new Promise((resolve) => {
+                waiterFn = resolve;
+                st.waiters.push(resolve);
+            });
+            return {
+                $rilAwait: true,
+                promise,
+                cancel: () => {
+                    if (waiterFn) {
+                        const idx = st.waiters.indexOf(waiterFn);
+                        if (idx >= 0)
+                            st.waiters.splice(idx, 1);
+                        waiterFn = null;
+                    }
+                },
+            };
+        },
+        netUnixRead(rt, streamId, maxBytes) {
+            return this.netTcpRead(rt, streamId, maxBytes);
+        },
+        netUnixWrite(rt, streamId, data) {
+            return this.netTcpWrite(rt, streamId, data);
+        },
+        netUnixClose(rt, streamId) {
+            return this.netTcpClose(rt, streamId);
+        },
+        netUnixListenerClose(rt, listenerId) {
+            return this.netTcpListenerClose(rt, listenerId);
         },
         // @ril-end-section
         testIndex() {

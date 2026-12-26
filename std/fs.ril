@@ -6,7 +6,7 @@ use std/map
 use std/path
 use std/prelude::clone
 use std/prim
-use std/prim::(Err, None, Ok, Some)
+use std/prim::(Err, None, Ok, Some, U32)
 use std/results
 use std/set
 use std/set::Set
@@ -51,6 +51,14 @@ fn rename_raw(from: str, to: str) @io -> new !<(), str>
 
 fn make_temp_dir(prefix: str) @io -> new !<str, str>
 
+fn read_link_raw(path: str) @io -> new !<str, str>
+
+fn symlink_raw(target: str, link: str) @io -> new !<(), str>
+
+fn sync_raw(path: str) @io -> new !<(), str>
+
+fn set_mode_raw(path: str, mode |> U32) @io -> new !<(), str>
+
 fn decode_kind(tag: int) -> FileKind {
     match tag {
         0 -> FileKind::File
@@ -85,6 +93,7 @@ pub eff Read {
     fn read_dir(path: str) -> new !<[]DirEntry, str>
     fn metadata(path: str) -> new !<Metadata, str>
     fn canonicalize(path: str) -> new !<str, str>
+    fn read_link(path: str) -> new !<str, str>
 }
 
 -- Mutating filesystem capability effect.
@@ -94,6 +103,9 @@ pub eff Write {
     fn remove_file(path: str) -> new !<(), str>
     fn remove_dir_all(path: str) -> new !<(), str>
     fn rename(src: str, dst: str) -> new !<(), str>
+    fn symlink(target: str, link: str) -> new !<(), str>
+    fn sync(path: str) -> new !<(), str>
+    fn set_mode(path: str, mode |> U32) -> new !<(), str>
 }
 
 -- Composite read/write filesystem capability effect.
@@ -129,6 +141,11 @@ pub fn metadata(path: str) @Read -> new !<Metadata, str> {
 -- Resolves all symlinks and returns the canonical absolute path (`@Fs::Read`).
 pub fn canonicalize(path: str) @Read -> new !<str, str> {
     Read::canonicalize(path)
+}
+
+-- Reads the raw target stored in the symbolic link at `path` (`@Fs::Read`).
+pub fn read_link(path: str) @Read -> new !<str, str> {
+    Read::read_link(path)
 }
 
 -- Reports whether `path` exists (`@Fs::Read`).
@@ -183,6 +200,45 @@ pub fn remove_dir_all(path: str) @Write -> new !<(), str> {
 -- Renames or moves `src` to `dst` (`@Fs::Write`).
 pub fn rename(src: str, dst: str) @Write -> new !<(), str> {
     Write::rename(src, dst)
+}
+
+-- Creates a symbolic link at `link` pointing to `target` (`@Fs::Write`).
+pub fn symlink(target: str, link: str) @Write -> new !<(), str> {
+    Write::symlink(target, link)
+}
+
+-- Flushes buffered metadata and data for file or directory `path` to durable storage (`@Fs::Write`).
+pub fn sync(path: str) @Write -> new !<(), str> {
+    Write::sync(path)
+}
+
+-- Updates Unix permission mode bits (e.g. `0o755`) on `path` (`@Fs::Write`).
+pub fn set_mode(path: str, mode |> U32) @Write -> new !<(), str> {
+    Write::set_mode(path, mode)
+}
+
+-- Marks `path` as owner/group/world executable (`0o755`) (`@Fs::Write`).
+pub fn set_executable(path: str) @Write -> new !<(), str> {
+    Write::set_mode(path, 0o755)
+}
+
+-- Crash-safely writes `data` to `path` via sibling temporary file -> `sync` -> atomic `rename`
+-- -> parent directory `sync`, removing the temp file on failure (`@Fs::Write`).
+pub fn write_atomic(path: str, data: bytes) @Write @gc -> new !<(), str> {
+    let tmp = "{path}.ril_tmp"
+    var committed = false
+    defer if !committed {
+        Results::ignore(Write::remove_file(tmp))
+    }
+    Write::write_bytes(tmp, data)?
+    Write::sync(tmp)?
+    Write::rename(tmp, path)?
+    committed = true
+    let parent = match Path::parent(path) {
+        Some(p) -> if p == "" { "." } else { p }
+        None -> "."
+    }
+    Write::sync(parent)
 }
 
 -- Copies file `src` to `dst`, creating parent directories of `dst` if needed (`@Fs::FileSystem`).
@@ -299,6 +355,7 @@ pub fn with_read_host<T, @E>(via action: fn() @Read @E & -> infer T) @io @E @gc 
         read_dir: read_dir_host,
         metadata: metadata_host,
         canonicalize: canonicalize_raw,
+        read_link: read_link_raw,
     }
     action()
 }
@@ -310,11 +367,15 @@ pub fn with_host<T, @E>(via action: fn() @FileSystem @E & -> infer T) @io @E @gc
         read_dir: read_dir_host,
         metadata: metadata_host,
         canonicalize: canonicalize_raw,
+        read_link: read_link_raw,
         write_bytes: write_bytes_raw,
         create_dir_all: create_dir_all_raw,
         remove_file: remove_file_raw,
         remove_dir_all: remove_dir_all_raw,
         rename: rename_raw,
+        symlink: symlink_raw,
+        sync: sync_raw,
+        set_mode: set_mode_raw,
     }
     action()
 }
@@ -323,59 +384,105 @@ fn dir_prefix(norm: str) -> str {
     if norm == "/" { "/" } else { "{norm}/" }
 }
 
+fn resolve_mem_links(ref symlinks: [str: str], p: str) -> new !<str, str> {
+    recur 0..16 as depth, Path::normalize(p) as cur {
+        match symlinks?[cur] {
+            None -> return Ok(cur)
+            Some(target) -> {
+                let next = if String::starts_with(target, "/") {
+                    Path::normalize(target)
+                } else {
+                    match Path::parent(cur) {
+                        Some(dir) -> Path::normalize(Path::join(dir, target))
+                        None -> Path::normalize(target)
+                    }
+                }
+                recur(depth + 1, next)
+            }
+        }
+    }
+    Err("too many symlink levels: {p}")
+}
+
+type MemFsState = .{
+    mut store: [str: bytes],
+    mut symlinks: [str: str],
+    mut modes: [str: U32],
+}
+
 -- Stateful in-memory handler record for `Fs::FileSystem` with snapshot inspection.
 pub type MemoryFs = .{
     fn read_bytes(path: str) &up(ref) -> new !<bytes, str>,
     fn read_dir(path: str) &up(ref) -> new !<[]DirEntry, str>,
     fn metadata(path: str) &up(ref) -> new !<Metadata, str>,
-    fn canonicalize(path: str) -> new !<str, str>,
+    fn canonicalize(path: str) &up(ref) -> new !<str, str>,
+    fn read_link(path: str) &up(ref) -> new !<str, str>,
     fn write_bytes(path: str, data: bytes) &up(^mut) -> new !<(), str>,
     fn create_dir_all(path: str) -> new !<(), str>,
     fn remove_file(path: str) &up(^mut) -> new !<(), str>,
     fn remove_dir_all(path: str) &up(^mut) -> new !<(), str>,
     fn rename(src: str, dst: str) &up(^mut) -> new !<(), str>,
+    fn symlink(target: str, link: str) &up(^mut) -> new !<(), str>,
+    fn sync(path: str) &up(ref) -> new !<(), str>,
+    fn set_mode(path: str, mode |> U32) &up(^mut) -> new !<(), str>,
     fn snapshot() &up(ref) -> new [str: bytes],
 }
 
 -- Constructs an in-memory `Fs::FileSystem` handler record initialized with `initial` files.
 pub fn memory_fs(initial: [str: bytes]) @gc &capture -> new MemoryFs {
-    let mut store: [str: bytes] = [:]
+    let mut state = MemFsState.{ store: [:], symlinks: [:], modes: [:] }
     recur in(let (k, v), initial) {
-        Map::insert(mut store, Path::normalize(k), v)
+        Map::insert(mut state.store, Path::normalize(k), v)
     }
     MemoryFs.{
         read_bytes: ref mem_read_bytes,
         read_dir: ref mem_read_dir,
         metadata: ref mem_metadata,
-        canonicalize: \p -> Ok(Path::normalize(p)),
+        canonicalize: ref mem_canonicalize,
+        read_link: ref mem_read_link,
         write_bytes: ^mut mem_write_bytes,
         create_dir_all: \_ -> Ok(),
         remove_file: ^mut mem_remove_file,
         remove_dir_all: ^mut mem_remove_dir_all,
         rename: ^mut mem_rename,
+        symlink: ^mut mem_symlink,
+        sync: ref mem_sync,
+        set_mode: ^mut mem_set_mode,
         snapshot: ref mem_snapshot,
     }
 where
-    fn mem_snapshot() &up(ref store) -> new [str: bytes] {
-        clone(ref store)
+    fn mem_snapshot() &up(ref state) -> new [str: bytes] {
+        clone(ref state.store)
     }
 
-    fn mem_read_bytes(p: str) &up(ref store) -> new !<bytes, str> {
-        match store?[Path::normalize(p)] {
+    fn mem_canonicalize(p: str) &up(ref state) -> new !<str, str> {
+        resolve_mem_links(ref state.symlinks, p)
+    }
+
+    fn mem_read_link(p: str) &up(ref state) -> new !<str, str> {
+        match state.symlinks?[Path::normalize(p)] {
+            Some(target) -> Ok(target)
+            None -> Err("not a symlink: {p}")
+        }
+    }
+
+    fn mem_read_bytes(p: str) &up(ref state) -> new !<bytes, str> {
+        let resolved = resolve_mem_links(ref state.symlinks, p)?
+        match state.store?[resolved] {
             Some(data) -> Ok(data)
             None -> Err("not found: {p}")
         }
     }
 
-    fn mem_read_dir(p: str) &up(ref store) -> new !<[]DirEntry, str> {
-        let norm = Path::normalize(p)
+    fn mem_read_dir(p: str) &up(ref state) -> new !<[]DirEntry, str> {
+        let norm = resolve_mem_links(ref state.symlinks, p)?
         let prefix = match norm {
             "." | "" -> ""
             _ -> dir_prefix(norm)
         }
         let mut seen: Set<str> = Set::empty<str>()
         let mut entries: []DirEntry = []
-        recur in(let (k, _), ref store) {
+        recur in(let (k, _), ref state.store) {
             let rel = if prefix == "" {
                 Some(k)
             } else {
@@ -392,22 +499,54 @@ where
                 }
             }
         }
+        recur in(let (k, _), ref state.symlinks) {
+            let rel = if prefix == "" {
+                Some(k)
+            } else {
+                String::strip_prefix(k, prefix)
+            }
+            if let Some(rest) = rel && rest != "" {
+                let (name, kind) = match String::split_once(rest, "/") {
+                    Some(dir_name, _) -> (dir_name, FileKind::Dir)
+                    None -> (rest, FileKind::Symlink)
+                }
+                if !in(name, seen) {
+                    Set::insert(mut seen, name)
+                    Array::push(mut entries, DirEntry::(.{ name, kind }))
+                }
+            }
+        }
         Ok(entries)
     }
 
-    fn mem_metadata(p: str) &up(ref store) -> new !<Metadata, str> {
-        let norm = Path::normalize(p)
-        match store?[norm] {
-            Some(data) ->
+    fn mem_metadata(p: str) &up(ref state) -> new !<Metadata, str> {
+        let resolved = resolve_mem_links(ref state.symlinks, p)?
+        match state.store?[resolved] {
+            Some(data) -> {
+                let ro = match state.modes?[resolved] {
+                    Some(m) -> (m & 0o222) == 0
+                    None -> false
+                }
                 Ok(Metadata::(.{
                     kind: FileKind::File,
                     size: Prim::len(data),
-                    readonly: false,
+                    readonly: ro,
                     modified_ms: 0,
                 }))
+            }
             None -> {
-                let prefix = dir_prefix(norm)
-                recur in(let (k, _), ref store) {
+                let prefix = dir_prefix(resolved)
+                recur in(let (k, _), ref state.store) {
+                    if String::starts_with(k, prefix) {
+                        return Ok(Metadata::(.{
+                            kind: FileKind::Dir,
+                            size: 0,
+                            readonly: false,
+                            modified_ms: 0,
+                        }))
+                    }
+                }
+                recur in(let (k, _), ref state.symlinks) {
                     if String::starts_with(k, prefix) {
                         return Ok(Metadata::(.{
                             kind: FileKind::Dir,
@@ -422,38 +561,107 @@ where
         }
     }
 
-    fn mem_write_bytes(p: str, data: bytes) &up(mut store) -> new !<(), str> {
-        Map::insert(mut store, Path::normalize(p), data)
+    fn mem_write_bytes(p: str, data: bytes) &up(mut state) -> new !<(), str> {
+        let norm = Path::normalize(p)
+        let _ = Map::remove(mut state.symlinks, norm)
+        Map::insert(mut state.store, norm, data)
         Ok()
     }
 
-    fn mem_remove_file(p: str) &up(mut store) -> new !<(), str> {
-        match Map::remove(mut store, Path::normalize(p)) {
+    fn mem_remove_file(p: str) &up(mut state) -> new !<(), str> {
+        let norm = Path::normalize(p)
+        let _ = Map::remove(mut state.modes, norm)
+        match Map::remove(mut state.symlinks, norm) {
             Some(_) -> Ok()
-            None -> Err("not found: {p}")
+            None -> match Map::remove(mut state.store, norm) {
+                Some(_) -> Ok()
+                None -> Err("not found: {p}")
+            }
         }
     }
 
-    fn mem_remove_dir_all(p: str) &up(mut store) -> new !<(), str> {
+    fn mem_remove_dir_all(p: str) &up(mut state) -> new !<(), str> {
         let norm = Path::normalize(p)
         let prefix = dir_prefix(norm)
-        let ks = Map::keys(ref store)
+        let ks = Map::keys(ref state.store)
         recur in(let k, ks) {
             if k == norm || String::starts_with(k, prefix) {
-                let _ = Map::remove(mut store, k)
+                let _ = Map::remove(mut state.store, k)
+                let _ = Map::remove(mut state.modes, k)
+            }
+        }
+        let lks = Map::keys(ref state.symlinks)
+        recur in(let k, lks) {
+            if k == norm || String::starts_with(k, prefix) {
+                let _ = Map::remove(mut state.symlinks, k)
             }
         }
         Ok()
     }
 
-    fn mem_rename(src: str, dst: str) &up(mut store) -> new !<(), str> {
-        match Map::remove(mut store, Path::normalize(src)) {
-            Some(data) -> {
-                Map::insert(mut store, Path::normalize(dst), data)
+    fn mem_rename(src: str, dst: str) &up(mut state) -> new !<(), str> {
+        let norm_src = Path::normalize(src)
+        let norm_dst = Path::normalize(dst)
+        match Map::remove(mut state.symlinks, norm_src) {
+            Some(target) -> {
+                let _ = Map::remove(mut state.store, norm_dst)
+                let _ = Map::remove(mut state.modes, norm_dst)
+                Map::insert(mut state.symlinks, norm_dst, target)
                 Ok()
             }
-            None -> Err("not found: {src}")
+            None -> match Map::remove(mut state.store, norm_src) {
+                Some(data) -> {
+                    let _ = Map::remove(mut state.symlinks, norm_dst)
+                    Map::insert(mut state.store, norm_dst, data)
+                    match Map::remove(mut state.modes, norm_src) {
+                        Some(m) -> Map::insert(mut state.modes, norm_dst, m)
+                        None -> {
+                            let _ = Map::remove(mut state.modes, norm_dst)
+                        }
+                    }
+                    Ok()
+                }
+                None -> Err("not found: {src}")
+            }
         }
+    }
+
+    fn mem_symlink(target: str, link: str) &up(mut state) -> new !<(), str> {
+        let norm = Path::normalize(link)
+        if state.store?[norm] != None || state.symlinks?[norm] != None {
+            return Err("already exists: {link}")
+        }
+        Map::insert(mut state.symlinks, norm, target)
+        Ok()
+    }
+
+    fn mem_sync(p: str) &up(ref state) -> new !<(), str> {
+        let norm = Path::normalize(p)
+        if norm == "." || norm == "/" || state.store?[norm] != None ||
+            state.symlinks?[norm] != None {
+            return Ok()
+        }
+        let prefix = dir_prefix(norm)
+        recur in(let (k, _), ref state.store) {
+            if String::starts_with(k, prefix) {
+                return Ok()
+            }
+        }
+        recur in(let (k, _), ref state.symlinks) {
+            if String::starts_with(k, prefix) {
+                return Ok()
+            }
+        }
+        Err("not found: {p}")
+    }
+
+    fn mem_set_mode(p: str, mode |> U32) &up(mut state) -> new !<(), str> {
+        let resolved = resolve_mem_links(ref state.symlinks, p)?
+        if state.store?[resolved] == None {
+            return Err("not found: {p}")
+        }
+        Map::insert(mut state.modes, resolved, mode)
+        Ok()
     }
 }
 

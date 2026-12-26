@@ -316,6 +316,30 @@ pub enum Intrinsic {
     ProcSignalExit,
     SysFdSetNonblocking,
     SysFdPollMany,
+    SysFdSync,
+    SysFdDatasync,
+    SysFdIoctlBytes,
+    SysMmapFd,
+    SysMunmap,
+    SysMmapLen,
+    SysMmapReadInto,
+    SysMmapWriteFrom,
+    SysRandomFill,
+    FsReadLink,
+    FsSymlink,
+    FsSync,
+    FsSetMode,
+    NetTcpListenOpts,
+    NetTcpSetOptions,
+    NetTcpIntoFd,
+    NetUnixConnect,
+    NetUnixListen,
+    NetUnixAccept,
+    NetUnixRead,
+    NetUnixWrite,
+    NetUnixClose,
+    NetUnixListenerClose,
+    NetUnixIntoFd,
     ConcSimEnter,
     ConcSimExit,
     ConcHostEnter,
@@ -339,18 +363,21 @@ impl Intrinsic {
             ReadStdinBytes | ReadStdinLine | ReadStdinExact => TargetCapability::Stdin,
             EnvArgs | EnvVar | EnvVars | EnvCurrentDir | FsReadBytes | FsWriteBytes | FsReadDir
             | FsMetadata | FsCanonicalize | FsCreateDirAll | FsRemoveFile | FsRemoveDirAll
-            | FsRename | FsMakeTempDir | ProcRun | ProcExit | ProcSpawn | ProcWait
-            | ProcTryWait | ProcKill | ProcExec | ProcSignalEnter | ProcSignalWait
-            | ProcSignalExit | NetDnsResolve | NetTcpConnect | NetTcpListen | NetTcpAccept
-            | NetTcpRead | NetTcpWrite | NetTcpClose | NetTcpListenerClose | NetTcpLocalAddr
-            | NetUdpBind | NetUdpSendTo | NetUdpRecvFrom | NetUdpClose | NetUdpLocalAddr => {
-                TargetCapability::OsHost
-            }
+            | FsRename | FsMakeTempDir | FsReadLink | FsSymlink | FsSync | FsSetMode | ProcRun
+            | ProcExit | ProcSpawn | ProcWait | ProcTryWait | ProcKill | ProcExec
+            | ProcSignalEnter | ProcSignalWait | ProcSignalExit | NetDnsResolve | NetTcpConnect
+            | NetTcpListen | NetTcpListenOpts | NetTcpSetOptions | NetTcpAccept | NetTcpRead
+            | NetTcpWrite | NetTcpClose | NetTcpListenerClose | NetTcpLocalAddr | NetUdpBind
+            | NetUdpSendTo | NetUdpRecvFrom | NetUdpClose | NetUdpLocalAddr | NetUnixConnect
+            | NetUnixListen | NetUnixAccept | NetUnixRead | NetUnixWrite | NetUnixClose
+            | NetUnixListenerClose => TargetCapability::OsHost,
             TimeSleepMs => TargetCapability::SyncSleep,
             SysBufAlloc | SysBufWrap | SysBufFree | SysBufGet | SysBufSet | SysBufFill
             | SysBufCopyFrom | SysBufCopyWithin | SysBufEqual | SysBufResize | SysWriteBuf
             | SysReadBuf | SysFdOpen | SysFdClose | SysFdPoll | SysFdSetNonblocking
-            | SysFdPollMany | SysFdIoctl | SysExit | ConcWaitFd | ProcSpawnPiped
+            | SysFdPollMany | SysFdIoctl | SysFdSync | SysFdDatasync | SysFdIoctlBytes
+            | SysMmapFd | SysMunmap | SysMmapLen | SysMmapReadInto | SysMmapWriteFrom
+            | NetTcpIntoFd | NetUnixIntoFd | SysExit | ConcWaitFd | ProcSpawnPiped
             | AioSubmitRead | AioSubmitWrite | AioWait | AioFinish | AioCancel => {
                 TargetCapability::NativeSys
             }

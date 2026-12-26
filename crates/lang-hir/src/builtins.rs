@@ -408,6 +408,38 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             GC_BLOCK,
         ),
         prim(
+            "Fs",
+            "read_link_raw",
+            Runtime,
+            Some(Op::FsReadLink),
+            Some(FsReadLink),
+            GC_BLOCK,
+        ),
+        prim(
+            "Fs",
+            "symlink_raw",
+            Runtime,
+            Some(Op::FsSymlink),
+            Some(FsSymlink),
+            GC_BLOCK,
+        ),
+        prim(
+            "Fs",
+            "sync_raw",
+            Runtime,
+            Some(Op::FsSync),
+            Some(FsSync),
+            GC_BLOCK,
+        ),
+        prim(
+            "Fs",
+            "set_mode_raw",
+            Runtime,
+            Some(Op::FsSetMode),
+            Some(FsSetMode),
+            GC_BLOCK,
+        ),
+        prim(
             "Process",
             "run_raw",
             Runtime,
@@ -1163,6 +1195,78 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             BLOCK,
         ),
         prim(
+            "Sys::Io",
+            "raw_fd_sync",
+            Runtime,
+            Some(Op::SysFdSync),
+            Some(SysFdSync),
+            BLOCK,
+        ),
+        prim(
+            "Sys::Io",
+            "raw_fd_datasync",
+            Runtime,
+            Some(Op::SysFdDatasync),
+            Some(SysFdDatasync),
+            BLOCK,
+        ),
+        prim(
+            "Sys::Io",
+            "raw_fd_ioctl_bytes",
+            Runtime,
+            Some(Op::SysFdIoctlBytes),
+            Some(SysFdIoctlBytes),
+            BLOCK,
+        ),
+        prim(
+            "Sys::Io",
+            "raw_mmap_fd",
+            Runtime,
+            Some(Op::SysMmapFd),
+            Some(SysMmapFd),
+            BLOCK,
+        ),
+        prim(
+            "Sys::Io",
+            "raw_munmap",
+            Runtime,
+            Some(Op::SysMunmap),
+            Some(SysMunmap),
+            BLOCK,
+        ),
+        prim(
+            "Sys::Io",
+            "raw_mmap_len",
+            Runtime,
+            Some(Op::SysMmapLen),
+            Some(SysMmapLen),
+            NONE,
+        ),
+        prim(
+            "Sys::Io",
+            "raw_mmap_read_into",
+            Runtime,
+            Some(Op::SysMmapReadInto),
+            Some(SysMmapReadInto),
+            NONE,
+        ),
+        prim(
+            "Sys::Io",
+            "raw_mmap_write_from",
+            Runtime,
+            Some(Op::SysMmapWriteFrom),
+            Some(SysMmapWriteFrom),
+            NONE,
+        ),
+        prim(
+            "Sys::Random",
+            "raw_fill",
+            Runtime,
+            Some(Op::SysRandomFill),
+            Some(SysRandomFill),
+            NONE,
+        ),
+        prim(
             "Net",
             "dns_resolve_raw",
             Runtime,
@@ -1272,6 +1376,94 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Runtime,
             Some(Op::NetUdpLocalAddr),
             Some(NetUdpLocalAddr),
+            GC,
+        ),
+        prim(
+            "Net",
+            "tcp_listen_opts_raw",
+            Runtime,
+            Some(Op::NetTcpListenOpts),
+            Some(NetTcpListenOpts),
+            GC_BLOCK,
+        ),
+        prim(
+            "Net",
+            "tcp_set_options_raw",
+            Runtime,
+            Some(Op::NetTcpSetOptions),
+            Some(NetTcpSetOptions),
+            GC,
+        ),
+        prim(
+            "Net",
+            "tcp_into_fd_raw",
+            Runtime,
+            Some(Op::NetTcpIntoFd),
+            Some(NetTcpIntoFd),
+            GC,
+        ),
+        prim(
+            "Net",
+            "unix_connect_raw",
+            Runtime,
+            Some(Op::NetUnixConnect),
+            Some(NetUnixConnect),
+            GC_BLOCK,
+        ),
+        prim(
+            "Net",
+            "unix_listen_raw",
+            Runtime,
+            Some(Op::NetUnixListen),
+            Some(NetUnixListen),
+            GC_BLOCK,
+        ),
+        prim(
+            "Net",
+            "unix_accept_raw",
+            Runtime,
+            Some(Op::NetUnixAccept),
+            Some(NetUnixAccept),
+            GC_BLOCK,
+        ),
+        prim(
+            "Net",
+            "unix_read_raw",
+            Runtime,
+            Some(Op::NetUnixRead),
+            Some(NetUnixRead),
+            GC_BLOCK,
+        ),
+        prim(
+            "Net",
+            "unix_write_raw",
+            Runtime,
+            Some(Op::NetUnixWrite),
+            Some(NetUnixWrite),
+            GC_BLOCK,
+        ),
+        prim(
+            "Net",
+            "unix_close_raw",
+            Runtime,
+            Some(Op::NetUnixClose),
+            Some(NetUnixClose),
+            GC,
+        ),
+        prim(
+            "Net",
+            "unix_listener_close_raw",
+            Runtime,
+            Some(Op::NetUnixListenerClose),
+            Some(NetUnixListenerClose),
+            GC,
+        ),
+        prim(
+            "Net",
+            "unix_into_fd_raw",
+            Runtime,
+            Some(Op::NetUnixIntoFd),
+            Some(NetUnixIntoFd),
             GC,
         ),
         prim(
@@ -2015,16 +2207,18 @@ pub fn public_std_target_capability(module_name: &str, name: &str) -> TargetCapa
             | "cleanup" | "exec",
         )
         | ("Os", "with_host")
-        | ("Net", "with_host" | "with_tcp_host" | "with_udp_host" | "with_dns_host") => {
-            TargetCapability::OsHost
-        }
+        | (
+            "Net",
+            "with_host" | "with_tcp_host" | "with_udp_host" | "with_dns_host" | "with_unix_host",
+        ) => TargetCapability::OsHost,
         ("Io", "with_host") => TargetCapability::Stdin,
         ("Time", "with_host" | "with_sleep_host") => TargetCapability::SyncSleep,
         ("Sys::Buf", _)
         | ("Sys::Io", _)
         | ("Sys", "exit")
         | ("Conc", "wait_fd")
-        | ("Process", "spawn_piped") => TargetCapability::NativeSys,
+        | ("Process", "spawn_piped")
+        | ("Net", "tcp_into_fd" | "unix_into_fd") => TargetCapability::NativeSys,
         _ => TargetCapability::All,
     }
 }
@@ -2230,6 +2424,7 @@ pub(super) fn sub_module(parent: &'static str, sub: &str) -> Option<&'static str
         ("Sys", "Fmt") => Some("Sys::Fmt"),
         ("Sys", "Io") => Some("Sys::Io"),
         ("Sys", "Layout") => Some("Sys::Layout"),
+        ("Sys", "Random") => Some("Sys::Random"),
         ("Sync", "Mutex") => Some("Sync::Mutex"),
         ("Sync", "Channel") => Some("Sync::Channel"),
         ("Sync", "SharedCell") => Some("Sync::SharedCell"),
@@ -2635,6 +2830,30 @@ mod tests {
             | Intrinsic::ProcSignalExit
             | Intrinsic::SysFdSetNonblocking
             | Intrinsic::SysFdPollMany
+            | Intrinsic::SysFdSync
+            | Intrinsic::SysFdDatasync
+            | Intrinsic::SysFdIoctlBytes
+            | Intrinsic::SysMmapFd
+            | Intrinsic::SysMunmap
+            | Intrinsic::SysMmapLen
+            | Intrinsic::SysMmapReadInto
+            | Intrinsic::SysMmapWriteFrom
+            | Intrinsic::SysRandomFill
+            | Intrinsic::FsReadLink
+            | Intrinsic::FsSymlink
+            | Intrinsic::FsSync
+            | Intrinsic::FsSetMode
+            | Intrinsic::NetTcpListenOpts
+            | Intrinsic::NetTcpSetOptions
+            | Intrinsic::NetTcpIntoFd
+            | Intrinsic::NetUnixConnect
+            | Intrinsic::NetUnixListen
+            | Intrinsic::NetUnixAccept
+            | Intrinsic::NetUnixRead
+            | Intrinsic::NetUnixWrite
+            | Intrinsic::NetUnixClose
+            | Intrinsic::NetUnixListenerClose
+            | Intrinsic::NetUnixIntoFd
             | Intrinsic::ConcSimEnter
             | Intrinsic::ConcSimExit
             | Intrinsic::ConcHostEnter

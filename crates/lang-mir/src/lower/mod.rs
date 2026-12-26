@@ -847,6 +847,15 @@ impl<'a> Builder<'_, 'a> {
                 | RuntimeOp::SysFdSetNonblocking
                 | RuntimeOp::SysFdPollMany
                 | RuntimeOp::SysFdIoctl
+                | RuntimeOp::SysFdSync
+                | RuntimeOp::SysFdDatasync
+                | RuntimeOp::SysFdIoctlBytes
+                | RuntimeOp::SysMmapFd
+                | RuntimeOp::SysMunmap
+                | RuntimeOp::SysMmapLen
+                | RuntimeOp::SysMmapReadInto
+                | RuntimeOp::SysMmapWriteFrom
+                | RuntimeOp::SysRandomFill
                 | RuntimeOp::SysClzU32
                 | RuntimeOp::SysCtzU32
                 | RuntimeOp::SysPopcountU32

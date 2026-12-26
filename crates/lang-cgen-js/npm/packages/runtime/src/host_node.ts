@@ -392,6 +392,50 @@ export function createNodeHost(): RilHostAdapter {
         return $err($mkStr(errMsg(e)));
       }
     },
+    fsReadLink(_rt: RilRuntime, p: RilValue): RilValue {
+      try {
+        return $ok($mkStr(fs.readlinkSync(($unwrapDraft(p) as RilStr).s)));
+      } catch (e) {
+        return $err($mkStr(errMsg(e)));
+      }
+    },
+    fsSymlink(_rt: RilRuntime, target: RilValue, link: RilValue): RilValue {
+      try {
+        fs.symlinkSync(($unwrapDraft(target) as RilStr).s, ($unwrapDraft(link) as RilStr).s);
+        return $ok($UNIT);
+      } catch (e) {
+        return $err($mkStr(errMsg(e)));
+      }
+    },
+    fsSync(_rt: RilRuntime, p: RilValue): RilValue {
+      const ps = ($unwrapDraft(p) as RilStr).s;
+      let fd = -1;
+      try {
+        fd = fs.openSync(ps, "r");
+        fs.fsyncSync(fd);
+        return $ok($UNIT);
+      } catch (e) {
+        const code = (e as NodeJS.ErrnoException)?.code;
+        if (code === "EISDIR" || code === "EINVAL" || code === "EPERM") {
+          if (fs.existsSync(ps)) return $ok($UNIT);
+        }
+        return $err($mkStr(errMsg(e)));
+      } finally {
+        if (fd >= 0) {
+          try {
+            fs.closeSync(fd);
+          } catch {}
+        }
+      }
+    },
+    fsSetMode(_rt: RilRuntime, p: RilValue, mode: RilValue): RilValue {
+      try {
+        fs.chmodSync(($unwrapDraft(p) as RilStr).s, Number(mode));
+        return $ok($UNIT);
+      } catch (e) {
+        return $err($mkStr(errMsg(e)));
+      }
+    },
     procRun(
       _rt: RilRuntime,
       program: RilValue,
@@ -757,6 +801,30 @@ export function createNodeHost(): RilHostAdapter {
         },
       };
     },
+    netTcpListenOpts(
+      rt: RilRuntime,
+      host: RilValue,
+      port: RilValue,
+      _reuseAddr: RilValue,
+    ): RilValue | AwaitSignal {
+      return this.netTcpListen!(rt, host, port);
+    },
+    netTcpSetOptions(
+      _rt: RilRuntime,
+      streamId: RilValue,
+      nodelay: RilValue,
+      _sendBuf: RilValue,
+      _recvBuf: RilValue,
+    ): RilValue {
+      const st = tcpStreams.get(streamId as bigint);
+      if (!st || st.closed) return $err(10n);
+      try {
+        st.socket.setNoDelay(Boolean(nodelay));
+        return $ok($UNIT);
+      } catch (e) {
+        return $err(mapNetErr(e));
+      }
+    },
     netTcpAccept(_rt: RilRuntime, listenerId: RilValue): RilValue | AwaitSignal {
       const st = tcpListeners.get(listenerId as bigint);
       if (!st || st.closed) return $err(10n);
@@ -1016,6 +1084,128 @@ export function createNodeHost(): RilHostAdapter {
       } catch (e) {
         return $err(mapNetErr(e));
       }
+    },
+    netUnixConnect(_rt: RilRuntime, p: RilValue): RilValue | AwaitSignal {
+      const sockPath = ($unwrapDraft(p) as RilStr).s;
+      let socket: net.Socket | null = null;
+      const promise = new Promise<RilValue>((resolve) => {
+        let settled = false;
+        const s = net.createConnection({ path: sockPath });
+        socket = s;
+        const onConnect = (): void => {
+          if (settled) return;
+          settled = true;
+          s.removeListener("error", onError);
+          resolve($ok(attachTcpStream(s)));
+        };
+        const onError = (err: Error): void => {
+          if (settled) return;
+          settled = true;
+          s.removeListener("connect", onConnect);
+          s.destroy();
+          resolve($err(mapNetErr(err)));
+        };
+        s.once("connect", onConnect);
+        s.once("error", onError);
+      });
+      return {
+        $rilAwait: true,
+        promise,
+        cancel: (): void => {
+          if (socket) socket.destroy();
+        },
+      };
+    },
+    netUnixListen(_rt: RilRuntime, p: RilValue): RilValue | AwaitSignal {
+      const sockPath = ($unwrapDraft(p) as RilStr).s;
+      const server = net.createServer();
+      const st: TcpListenerState = {
+        server,
+        queue: [],
+        waiters: [],
+        closed: false,
+      };
+      server.on("connection", (sock: net.Socket) => {
+        if (st.closed) {
+          sock.destroy();
+          return;
+        }
+        const waiter = st.waiters.shift();
+        if (waiter) {
+          waiter($ok(attachTcpStream(sock)));
+        } else {
+          st.queue.push(sock);
+        }
+      });
+      const promise = new Promise<RilValue>((resolve) => {
+        let settled = false;
+        const onListen = (): void => {
+          if (settled) return;
+          settled = true;
+          server.removeListener("error", onError);
+          const lid = nextNetId++;
+          tcpListeners.set(lid, st);
+          resolve($ok(lid));
+        };
+        const onError = (err: Error): void => {
+          if (settled) return;
+          settled = true;
+          server.removeListener("listening", onListen);
+          server.close();
+          resolve($err(mapNetErr(err)));
+        };
+        server.once("listening", onListen);
+        server.once("error", onError);
+        try {
+          server.listen(sockPath);
+        } catch (e) {
+          onError(e as Error);
+        }
+      });
+      return {
+        $rilAwait: true,
+        promise,
+        cancel: (): void => {
+          st.closed = true;
+          server.close();
+        },
+      };
+    },
+    netUnixAccept(_rt: RilRuntime, listenerId: RilValue): RilValue | AwaitSignal {
+      const st = tcpListeners.get(listenerId as bigint);
+      if (!st || st.closed) return $err(10n);
+      const queued = st.queue.shift();
+      if (queued) {
+        return $ok(attachTcpStream(queued));
+      }
+      let waiterFn: ((res: RilValue) => void) | null = null;
+      const promise = new Promise<RilValue>((resolve) => {
+        waiterFn = resolve;
+        st.waiters.push(resolve);
+      });
+      return {
+        $rilAwait: true,
+        promise,
+        cancel: (): void => {
+          if (waiterFn) {
+            const idx = st.waiters.indexOf(waiterFn);
+            if (idx >= 0) st.waiters.splice(idx, 1);
+            waiterFn = null;
+          }
+        },
+      };
+    },
+    netUnixRead(rt: RilRuntime, streamId: RilValue, maxBytes: RilValue): RilValue | AwaitSignal {
+      return this.netTcpRead!(rt, streamId, maxBytes);
+    },
+    netUnixWrite(rt: RilRuntime, streamId: RilValue, data: RilValue): RilValue | AwaitSignal {
+      return this.netTcpWrite!(rt, streamId, data);
+    },
+    netUnixClose(rt: RilRuntime, streamId: RilValue): RilValue {
+      return this.netTcpClose!(rt, streamId);
+    },
+    netUnixListenerClose(rt: RilRuntime, listenerId: RilValue): RilValue {
+      return this.netTcpListenerClose!(rt, listenerId);
     },
     // @ril-end-section
     testIndex(): bigint {

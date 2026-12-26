@@ -77,6 +77,12 @@ export function createBrowserHost() {
         netTcpListen() {
             return $err(13n);
         },
+        netTcpListenOpts() {
+            return $err(13n);
+        },
+        netTcpSetOptions() {
+            return $err(13n);
+        },
         netTcpAccept() {
             return $err(13n);
         },
@@ -109,6 +115,27 @@ export function createBrowserHost() {
         },
         netUdpLocalAddr() {
             return $err(13n);
+        },
+        netUnixConnect() {
+            return $err(13n);
+        },
+        netUnixListen() {
+            return $err(13n);
+        },
+        netUnixAccept() {
+            return $err(13n);
+        },
+        netUnixRead() {
+            return $err(13n);
+        },
+        netUnixWrite() {
+            return $err(13n);
+        },
+        netUnixClose() {
+            return $UNIT;
+        },
+        netUnixListenerClose() {
+            return $UNIT;
         },
         // @ril-end-section
     };

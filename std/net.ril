@@ -9,8 +9,9 @@ use std/ctl
 use std/map
 use std/prelude::clone
 use std/prim
-use std/prim::(Err, I32, MutByteSeq, Nat, None, Ok, Some, U16, U62, U64)
+use std/prim::(Err, I32, MutByteSeq, Nat, None, Ok, Some, U16, U32, U62, U64)
 use std/string
+use std/sys
 use std/time
 
 -- Flat zero-GC networking error enum (zero heap string allocation).
@@ -68,6 +69,24 @@ pub linear type TcpListener(sub U64)
 -- Must-consume linear UDP socket handle. Close with `Net::Udp::close_socket` (typically via `defer`).
 pub linear type UdpSocket(sub U64)
 
+-- Must-consume linear Unix domain stream socket handle. Close with `Net::Unix::close_stream`.
+pub linear type UnixStream(sub U64)
+
+-- Must-consume linear Unix domain listener handle. Close with `Net::Unix::close_listener`.
+pub linear type UnixListener(sub U64)
+
+-- TCP stream socket options applied via `Net::tcp_set_options` / `Net::Tcp::set_options`.
+pub let type TcpOptions(.{
+    nodelay: bool = false,
+    send_buf_bytes: ?U32 = None,
+    recv_buf_bytes: ?U32 = None,
+})
+
+-- TCP listener socket options applied prior to `bind` via `Net::tcp_listen_with_options`.
+pub let type TcpListenOptions(.{
+    reuse_addr: bool = true,
+})
+
 -- Configuration for the deterministic virtual network simulator (`Net::with_sim`).
 pub let type SimConfig(.{
     dns: [str: []str] = [:],
@@ -107,6 +126,33 @@ fn udp_recv_from_raw(sock_id |> U64, max_bytes |> Nat) @io -> new !<(bytes, str,
 fn udp_close_raw(sock_id |> U64) @io -> ()
 
 fn udp_local_addr_raw(sock_id |> U64) @io -> new !<(str, int), int>
+
+fn tcp_listen_opts_raw(host: str, port |> U16, reuse_addr: bool) @io -> new !<int, int>
+
+fn tcp_set_options_raw(
+    stream_id |> U64,
+    nodelay: bool,
+    send_buf: int,
+    recv_buf: int,
+) @io -> new !<(), int>
+
+fn tcp_into_fd_raw(stream_id |> U64, nonblocking: bool) @io -> new !<int, int>
+
+fn unix_connect_raw(path: str) @io -> new !<int, int>
+
+fn unix_listen_raw(path: str) @io -> new !<int, int>
+
+fn unix_accept_raw(listener_id |> U64) @io -> new !<int, int>
+
+fn unix_read_raw(stream_id |> U64, max_bytes |> Nat) @io -> new !<bytes, int>
+
+fn unix_write_raw(stream_id |> U64, data: bytes) @io -> new !<int, int>
+
+fn unix_close_raw(stream_id |> U64) @io -> ()
+
+fn unix_listener_close_raw(listener_id |> U64) @io -> ()
+
+fn unix_into_fd_raw(stream_id |> U64, nonblocking: bool) @io -> new !<int, int>
 
 fn decode_err(code: int) -> new Error {
     match code {
@@ -168,9 +214,11 @@ pub eff Dns {
 pub eff Tcp {
     fn connect(addr: SocketAddr) @ctl -> new !<TcpStream, Error>
     fn listen(addr: SocketAddr) -> new !<TcpListener, Error>
+    fn listen_with_options(addr: SocketAddr, opts: TcpListenOptions) -> new !<TcpListener, Error>
     fn accept(ref listener: TcpListener) @ctl -> new !<(TcpStream, SocketAddr), Error>
     fn read(ref stream: TcpStream, max_bytes |> Nat) @ctl -> new !<bytes, Error>
     fn write(ref stream: TcpStream, data: bytes) @ctl -> new !<U62, Error>
+    fn set_options(ref stream: TcpStream, opts: TcpOptions) -> new !<(), Error>
     fn close_stream(stream: TcpStream) -> ()
     fn close_listener(listener: TcpListener) -> ()
     fn local_addr(ref listener: TcpListener) -> new !<SocketAddr, Error>
@@ -185,7 +233,18 @@ pub eff Udp {
     fn socket_addr(ref sock: UdpSocket) -> new !<SocketAddr, Error>
 }
 
--- Composite networking capability effect combining DNS, TCP, and UDP.
+-- Unix domain stream socket capability effect (`AF_UNIX`, suspendable `@ctl` I/O).
+pub eff Unix {
+    fn connect(path: str) @ctl -> new !<UnixStream, Error>
+    fn listen(path: str) -> new !<UnixListener, Error>
+    fn accept(ref listener: UnixListener) @ctl -> new !<UnixStream, Error>
+    fn read(ref stream: UnixStream, max_bytes |> Nat) @ctl -> new !<bytes, Error>
+    fn write(ref stream: UnixStream, data: bytes) @ctl -> new !<U62, Error>
+    fn close_stream(stream: UnixStream) -> ()
+    fn close_listener(listener: UnixListener) -> ()
+}
+
+-- Composite IP networking capability effect combining DNS, TCP, and UDP.
 pub eff Network {
     ..Dns
     ..Tcp
@@ -205,6 +264,92 @@ pub fn tcp_connect(addr: SocketAddr) @Tcp -> new !<TcpStream, Error> {
 -- Binds a TCP listener to `addr` using the active `Tcp` handler.
 pub fn tcp_listen(addr: SocketAddr) @Tcp -> new !<TcpListener, Error> {
     Tcp::listen(addr)
+}
+
+-- Binds a TCP listener to `addr` with `opts` (e.g. `reuse_addr`) applied prior to `bind`.
+pub fn tcp_listen_with_options(
+    addr: SocketAddr,
+    opts: TcpListenOptions = TcpListenOptions::(.{}),
+) @Tcp -> new !<TcpListener, Error> {
+    Tcp::listen_with_options(addr, opts)
+}
+
+-- Configures TCP stream socket options (`TCP_NODELAY`, `SO_SNDBUF`, `SO_RCVBUF`).
+pub fn tcp_set_options(ref stream: TcpStream, opts: TcpOptions) @Tcp -> new !<(), Error> {
+    Tcp::set_options(ref stream, opts)
+}
+
+-- Transfers ownership of a host `TcpStream` into a raw linear `Sys::Io::Fd` for low-level
+-- reactor / `Aio` integration. Rejects simulated streams with `Err(Error::Unsupported)`.
+pub fn tcp_into_fd(
+    stream: TcpStream,
+    nonblocking: bool = false,
+) @io @gc -> new !<Sys::Io::Fd, Error> {
+    let TcpStream::(id) = stream
+    match tcp_into_fd_raw(id, nonblocking) {
+        Ok(raw) ->
+            if in(raw, 0..=2147483647) {
+                Ok(Sys::Io::from_raw_fd(raw))
+            } else {
+                Err(Error::InvalidInput)
+            }
+        Err(code) -> Err(decode_err(code))
+    }
+}
+
+-- Connects a Unix domain stream socket to filesystem path `path` (`@Net::Unix`).
+pub fn unix_connect(path: str) @Unix -> new !<UnixStream, Error> {
+    Unix::connect(path)
+}
+
+-- Binds a Unix domain listener socket at filesystem path `path` (`@Net::Unix`).
+pub fn unix_listen(path: str) @Unix -> new !<UnixListener, Error> {
+    Unix::listen(path)
+}
+
+-- Reads up to `count` bytes from `stream` directly into `dst[off..]`.
+pub fn unix_read_into<B: MutByteSeq>(
+    ref stream: UnixStream,
+    mut dst: B,
+    off |> U62 = 0,
+    count |> U62 = 4611686018427387903,
+) @Unix -> new !<U62, Error> {
+    let total = Prim::len(ref dst)
+    if off > total {
+        return Err(Error::InvalidInput)
+    }
+    let avail = total - off
+    let want = if count < avail { count } else { avail }
+    if want == 0 {
+        return Ok(0)
+    }
+    let chunk = Unix::read(ref stream, want)?
+    let clen = Prim::len(chunk)
+    let copy_n = if clen < want { clen } else { want }
+    recur in(let i, 0..copy_n) {
+        if i < clen && off + i < total {
+            dst[off + i] = chunk[i]
+        }
+    }
+    Ok(copy_n)
+}
+
+-- Transfers ownership of a host `UnixStream` into a raw linear `Sys::Io::Fd`.
+-- Rejects simulated streams with `Err(Error::Unsupported)`.
+pub fn unix_into_fd(
+    stream: UnixStream,
+    nonblocking: bool = false,
+) @io @gc -> new !<Sys::Io::Fd, Error> {
+    let UnixStream::(id) = stream
+    match unix_into_fd_raw(id, nonblocking) {
+        Ok(raw) ->
+            if in(raw, 0..=2147483647) {
+                Ok(Sys::Io::from_raw_fd(raw))
+            } else {
+                Err(Error::InvalidInput)
+            }
+        Err(code) -> Err(decode_err(code))
+    }
 }
 
 -- Reads up to `count` bytes from `stream` directly into `dst[off..]` (works over `[N]U8`,
@@ -274,6 +419,15 @@ pub fn with_tcp_host<T, @E>(via action: fn() @Tcp @E & -> infer T) @io @E -> inf
                 Err(code) -> Err(decode_err(code))
             }
         }
+        Tcp::listen_with_options = \addr, opts -> {
+            match tcp_listen_opts_raw(addr.host, addr.port, opts.reuse_addr) {
+                Ok(raw) -> match clamp_u64(raw) {
+                    Ok(id) -> Ok(TcpListener::(id))
+                    Err(e) -> Err(e)
+                }
+                Err(code) -> Err(decode_err(code))
+            }
+        }
         @ctl Tcp::accept = \ref listener, k -> {
             let res = match tcp_accept_raw(listener._) {
                 Ok(raw_id, host, raw_port) -> match clamp_u64(raw_id) {
@@ -300,6 +454,14 @@ pub fn with_tcp_host<T, @E>(via action: fn() @Tcp @E & -> infer T) @io @E -> inf
                 Err(code) -> Err(decode_err(code))
             }
             Ctl::resume(k, res)
+        }
+        Tcp::set_options = \ref stream, opts -> {
+            let sbuf = opts.send_buf_bytes ?? -1
+            let rbuf = opts.recv_buf_bytes ?? -1
+            match tcp_set_options_raw(stream._, opts.nodelay, sbuf, rbuf) {
+                Ok() -> Ok()
+                Err(code) -> Err(decode_err(code))
+            }
         }
         Tcp::close_stream = \stream -> {
             let TcpStream::(id) = stream
@@ -362,9 +524,67 @@ pub fn with_udp_host<T, @E>(via action: fn() @Udp @E & -> infer T) @io @E -> inf
     }
 }
 
--- Runs `action` with the OS host DNS, TCP, and UDP networking stack (`@io`).
-pub fn with_host<T, @E>(via action: fn() @Network @E & -> infer T) @io @E @gc -> infer T {
-    with_dns_host(\-> with_tcp_host(\-> with_udp_host(action)))
+-- Runs `action` with the OS host Unix domain socket stack (`@io`).
+pub fn with_unix_host<T, @E>(via action: fn() @Unix @E & -> infer T) @io @E -> infer T {
+    with {
+        @ctl Unix::connect = \path, k -> {
+            let res = match unix_connect_raw(path) {
+                Ok(raw) -> match clamp_u64(raw) {
+                    Ok(id) -> Ok(UnixStream::(id))
+                    Err(e) -> Err(e)
+                }
+                Err(code) -> Err(decode_err(code))
+            }
+            Ctl::resume(k, res)
+        }
+        Unix::listen = \path -> {
+            match unix_listen_raw(path) {
+                Ok(raw) -> match clamp_u64(raw) {
+                    Ok(id) -> Ok(UnixListener::(id))
+                    Err(e) -> Err(e)
+                }
+                Err(code) -> Err(decode_err(code))
+            }
+        }
+        @ctl Unix::accept = \ref listener, k -> {
+            let res = match unix_accept_raw(listener._) {
+                Ok(raw) -> match clamp_u64(raw) {
+                    Ok(id) -> Ok(UnixStream::(id))
+                    Err(e) -> Err(e)
+                }
+                Err(code) -> Err(decode_err(code))
+            }
+            Ctl::resume(k, res)
+        }
+        @ctl Unix::read = \ref stream, max_bytes, k -> {
+            let res = match unix_read_raw(stream._, max_bytes) {
+                Ok(data) -> Ok(data)
+                Err(code) -> Err(decode_err(code))
+            }
+            Ctl::resume(k, res)
+        }
+        @ctl Unix::write = \ref stream, data, k -> {
+            let res = match unix_write_raw(stream._, data) {
+                Ok(n) -> clamp_u62(n)
+                Err(code) -> Err(decode_err(code))
+            }
+            Ctl::resume(k, res)
+        }
+        Unix::close_stream = \stream -> {
+            let UnixStream::(id) = stream
+            unix_close_raw(id)
+        }
+        Unix::close_listener = \listener -> {
+            let UnixListener::(id) = listener
+            unix_listener_close_raw(id)
+        }
+        action()
+    }
+}
+
+-- Runs `action` with the OS host DNS, TCP, UDP, and Unix domain networking stack (`@io`).
+pub fn with_host<T, @E>(via action: fn() @Network @Unix @E & -> infer T) @io @E @gc -> infer T {
+    with_dns_host(\-> with_tcp_host(\-> with_udp_host(\-> with_unix_host(action))))
 }
 
 fn addr_key(addr: SocketAddr) -> str {
@@ -383,6 +603,11 @@ type SimNetState = .{
     mut udp_by_addr: [str: U64],
     mut udp_addrs: [U64: SocketAddr],
     mut udp_queues: [U64: []UdpPacket],
+    mut unix_listeners: [str: U64],
+    mut unix_listener_paths: [U64: str],
+    mut unix_accept_queues: [U64: []U64],
+    mut unix_peers: [U64: U64],
+    mut unix_rx: [U64: bytes],
 }
 
 fn alloc_id(mut st: SimNetState) -> |> U64 {
@@ -420,7 +645,7 @@ fn alloc_port(mut st: SimNetState, req |> U16) -> |> U16 {
 -- periodic UDP packet drops). Available on every compilation target without `@io`.
 pub fn with_sim<T, @E>(
     config: SimConfig = SimConfig::(.{}),
-    via action: fn() @Network @E & -> infer T,
+    via action: fn() @Network @Unix @E & -> infer T,
 ) @Time::Sleep @E @gc -> infer T {
     let mut s: SimNetState = SimNetState.{
         next_id: 1,
@@ -434,6 +659,11 @@ pub fn with_sim<T, @E>(
         udp_by_addr: [:],
         udp_addrs: [:],
         udp_queues: [:],
+        unix_listeners: [:],
+        unix_listener_paths: [:],
+        unix_accept_queues: [:],
+        unix_peers: [:],
+        unix_rx: [:],
     }
 
     with {
@@ -449,6 +679,21 @@ pub fn with_sim<T, @E>(
             Ctl::resume(k, res)
         }
         Tcp::listen = ^mut \addr -> {
+            let port = alloc_port(mut s, addr.port)
+            let bound = SocketAddr::(.{ host: addr.host, port })
+            let key = addr_key(bound)
+            match s.tcp_listeners?[key] {
+                Some(_) -> Err(Error::AddrInUse)
+                None -> {
+                    let lid = alloc_id(mut s)
+                    s.tcp_listeners[key] = lid
+                    s.tcp_listener_addrs[lid] = bound
+                    s.tcp_accept_queues[lid] = []
+                    Ok(TcpListener::(lid))
+                }
+            }
+        }
+        Tcp::listen_with_options = ^mut \addr, _opts -> {
             let port = alloc_port(mut s, addr.port)
             let bound = SocketAddr::(.{ host: addr.host, port })
             let key = addr_key(bound)
@@ -573,6 +818,12 @@ pub fn with_sim<T, @E>(
                 None -> Err(Error::Closed)
             }
         }
+        Tcp::set_options = ^mut \ref stream, _opts -> {
+            match s.tcp_peers?[stream._] {
+                Some(_) -> Ok()
+                None -> Err(Error::Closed)
+            }
+        }
         Udp::bind = ^mut \addr -> {
             let port = alloc_port(mut s, addr.port)
             let bound = SocketAddr::(.{ host: addr.host, port })
@@ -657,6 +908,116 @@ pub fn with_sim<T, @E>(
                 Some(bound) -> Ok(bound)
                 None -> Err(Error::Closed)
             }
+        }
+        Unix::listen = ^mut \path -> {
+            match s.unix_listeners?[path] {
+                Some(_) -> Err(Error::AddrInUse)
+                None -> {
+                    let lid = alloc_id(mut s)
+                    s.unix_listeners[path] = lid
+                    s.unix_listener_paths[lid] = path
+                    s.unix_accept_queues[lid] = []
+                    Ok(UnixListener::(lid))
+                }
+            }
+        }
+        @ctl Unix::connect = ^mut \path, k -> {
+            defer Ctl::unwind(k)
+            if config.latency_ms > 0 {
+                Time::sleep_ms(config.latency_ms)
+            }
+            let res = match s.unix_listeners?[path] {
+                None -> Err(Error::NotFound)
+                Some(lid) -> {
+                    let cid = alloc_id(mut s)
+                    let sid = alloc_id(mut s)
+                    s.unix_peers[cid] = sid
+                    s.unix_peers[sid] = cid
+                    s.unix_rx[cid] = String::encode_utf8("")
+                    s.unix_rx[sid] = String::encode_utf8("")
+                    let next_q = {
+                        let mut q = match s.unix_accept_queues?[lid] {
+                            Some(existing) -> clone(existing)
+                            None -> []
+                        }
+                        Array::push(mut q, sid)
+                        q
+                    }
+                    s.unix_accept_queues[lid] = next_q
+                    Ok(UnixStream::(cid))
+                }
+            }
+            Ctl::resume(k, res)
+        }
+        @ctl Unix::accept = ^mut \ref listener, k -> {
+            defer Ctl::unwind(k)
+            let lid = listener._
+            if config.latency_ms > 0 {
+                Time::sleep_ms(config.latency_ms)
+            }
+            let res = match s.unix_accept_queues?[lid] {
+                None -> Err(Error::Closed)
+                Some(existing) -> {
+                    if Prim::len(existing) == 0 {
+                        Err(Error::WouldBlock)
+                    } else {
+                        let sid = existing[0]
+                        s.unix_accept_queues[lid] = existing[1..Prim::len(existing)]
+                        Ok(UnixStream::(sid))
+                    }
+                }
+            }
+            Ctl::resume(k, res)
+        }
+        @ctl Unix::write = ^mut \ref stream, data, k -> {
+            defer Ctl::unwind(k)
+            let sid = stream._
+            if config.latency_ms > 0 {
+                Time::sleep_ms(config.latency_ms)
+            }
+            let res = match s.unix_peers?[sid] {
+                None -> Err(Error::Closed)
+                Some(peer_id) -> {
+                    match s.unix_rx?[peer_id] {
+                        None -> Err(Error::BrokenPipe)
+                        Some(prev) -> {
+                            s.unix_rx[peer_id] = Bytes::concat_all([prev, data])
+                            clamp_u62(Prim::len(data))
+                        }
+                    }
+                }
+            }
+            Ctl::resume(k, res)
+        }
+        @ctl Unix::read = ^mut \ref stream, max_bytes, k -> {
+            defer Ctl::unwind(k)
+            let sid = stream._
+            if config.latency_ms > 0 {
+                Time::sleep_ms(config.latency_ms)
+            }
+            let res = match s.unix_rx?[sid] {
+                None -> Err(Error::Closed)
+                Some(buf) -> {
+                    let n = Prim::len(buf)
+                    let take = if max_bytes < n { max_bytes } else { n }
+                    let chunk = buf[0..take]
+                    s.unix_rx[sid] = buf[take..n]
+                    Ok(chunk)
+                }
+            }
+            Ctl::resume(k, res)
+        }
+        Unix::close_stream = ^mut \stream -> {
+            let UnixStream::(id) = stream
+            let _ = Map::remove(mut s.unix_rx, id)
+            let _ = Map::remove(mut s.unix_peers, id)
+        }
+        Unix::close_listener = ^mut \listener -> {
+            let UnixListener::(id) = listener
+            if let Some(p) = Map::remove(mut s.unix_listener_paths, id) {
+                let _ = Map::remove(mut s.unix_listeners, p)
+            }
+            let _ = Map::remove(mut s.unix_accept_queues, id)
         }
         action()
     }

@@ -3,8 +3,9 @@
 -- (native GC/no-GC, C11, freestanding MCU, and JavaScript).
 
 use std/bytes
-use std/prim::(ByteSeq, Len, MutByteSeq, U8, U16, U32, U64, len)
-use std/sys::Bits::(rotr_u64, wrapping_add_u64)
+use std/prim::(ByteSeq, Err, Len, MutByteSeq, Ok, U8, U16, U32, U62, U64, len)
+use std/sys
+use std/sys::Bits::(rotr_u64, wrapping_add_u64, wrapping_mul_u64)
 use std/sys::Endian::(read_u64_be, write_u64_be)
 
 -- Field limb for reduced/active Curve25519 elements (`+-2^20`, product `<= 2^40 << 2^61`).
@@ -1187,4 +1188,78 @@ pub fn sha256<B: ByteSeq>(via data: B) @gc -> bytes {
     let mut out: [32]U8 = [in(let _, 0..32) -> 0]
     sha256_into(data, mut out)
     Bytes::from_array(ref out) ?? bytes""
+}
+
+-- ============================================================================
+-- Capability-Based Cryptographic Entropy (`Crypto::Entropy`)
+-- ============================================================================
+
+-- Cryptographic randomness capability effect. Bridge to the OS CSPRNG via
+-- `Crypto::with_host_entropy` or to a deterministic test PRNG via `Crypto::with_seeded_entropy`.
+pub eff Entropy {
+    fn random_bytes(n |> U62) -> new !<bytes, str>
+}
+
+-- Generates `n` cryptographically random bytes from the active `Entropy` capability.
+pub fn random_bytes(n |> U62) @Entropy -> new !<bytes, str> {
+    Entropy::random_bytes(n)
+}
+
+-- Generates a random unsigned 64-bit integer from the active `Entropy` capability.
+pub fn random_u64() @Entropy @gc -> new !<U64, str> {
+    let raw = Entropy::random_bytes(8)?
+    if len(raw) < 8 {
+        return Err("entropy source returned fewer than 8 bytes")
+    }
+    Ok(read_u64_be(raw, 0))
+}
+
+-- Executes `action` with `Crypto::Entropy` bridged to the OS CSPRNG (`Sys::Random::fill`, `@io`).
+pub fn with_host_entropy<T, @E>(via action: fn() @Entropy @E & -> infer T) @io @E -> infer T {
+    with Entropy::random_bytes = \n -> {
+        let mut buf: []U8 = [in(let _, 0..n) -> 0]
+        match Sys::Random::fill(mut buf) {
+            Ok() -> Ok(Bytes::from_array(ref buf) ?? bytes"")
+            Err(_) -> Err("host CSPRNG failed")
+        }
+    }
+    action()
+}
+
+fn splitmix64_next(state |> U64) -> new (U64, U64) {
+    let next = wrapping_add_u64(state, 0x9e3779b97f4a7c15)
+    let z1 = wrapping_mul_u64(next ^ (next >> 30), 0xbf58476d1ce4e5b9)
+    let z2 = wrapping_mul_u64(z1 ^ (z1 >> 27), 0x94d049bb133111eb)
+    let out = z2 ^ (z2 >> 31)
+    (next, out)
+}
+
+type SeededPrngState = .{ var s |> U64 }
+
+-- Executes `action` with a deterministic seeded PRNG implementing `Crypto::Entropy` (zero `@io`).
+-- Intended for reproducible tests and simulation, never for production cryptographic keys.
+pub fn with_seeded_entropy<T, @E>(
+    seed |> U64,
+    via action: fn() @Entropy @E & -> infer T,
+) @E -> infer T {
+    let mut st = SeededPrngState.{ s: seed }
+    with Entropy::random_bytes = \n -> {
+        let mut out: []U8 = [in(let _, 0..n) -> 0]
+        recur 0..n as pos {
+            let (next_st, word) = splitmix64_next(st.s)
+            st.s = next_st
+            let mut blk: [8]U8 = [0, 0, 0, 0, 0, 0, 0, 0]
+            write_u64_be(mut blk, 0, word)
+            let rem = n - pos
+            let take = if rem < 8 { rem } else { 8 }
+            recur in(let j, 0..take) {
+                if pos + j < len(ref out) {
+                    out[pos + j] = blk[j]
+                }
+            }
+            recur(pos + take)
+        }
+        Ok(Bytes::from_array(ref out) ?? bytes"")
+    }
+    action()
 }

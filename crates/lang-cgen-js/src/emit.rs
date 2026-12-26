@@ -1051,6 +1051,36 @@ fn emit_trampoline_runtime_cmd(op: RuntimeOp, args: &[Register], cleanup: bool) 
                 "{{ op: OP_FOREIGN, invoke: (rt, h, p) => rt.host.netTcpListen ? rt.host.netTcpListen(rt, h, p) : $err(13n), args: [{a0}, {a1}], cleanup: {cl} }}"
             )
         }
+        RuntimeOp::NetTcpListenOpts => {
+            format!(
+                "{{ op: OP_FOREIGN, invoke: (rt, h, p, r) => rt.host.netTcpListenOpts ? rt.host.netTcpListenOpts(rt, h, p, r) : $err(13n), args: [{a0}, {a1}, {a2}], cleanup: {cl} }}"
+            )
+        }
+        RuntimeOp::NetUnixConnect => {
+            format!(
+                "{{ op: OP_FOREIGN, invoke: (rt, p) => rt.host.netUnixConnect ? rt.host.netUnixConnect(rt, p) : $err(13n), args: [{a0}], cleanup: {cl} }}"
+            )
+        }
+        RuntimeOp::NetUnixListen => {
+            format!(
+                "{{ op: OP_FOREIGN, invoke: (rt, p) => rt.host.netUnixListen ? rt.host.netUnixListen(rt, p) : $err(13n), args: [{a0}], cleanup: {cl} }}"
+            )
+        }
+        RuntimeOp::NetUnixAccept => {
+            format!(
+                "{{ op: OP_FOREIGN, invoke: (rt, l) => rt.host.netUnixAccept ? rt.host.netUnixAccept(rt, l) : $err(13n), args: [{a0}], cleanup: {cl} }}"
+            )
+        }
+        RuntimeOp::NetUnixRead => {
+            format!(
+                "{{ op: OP_FOREIGN, invoke: (rt, s, m) => rt.host.netUnixRead ? rt.host.netUnixRead(rt, s, m) : $err(13n), args: [{a0}, {a1}], cleanup: {cl} }}"
+            )
+        }
+        RuntimeOp::NetUnixWrite => {
+            format!(
+                "{{ op: OP_FOREIGN, invoke: (rt, s, d) => rt.host.netUnixWrite ? rt.host.netUnixWrite(rt, s, d) : $err(13n), args: [{a0}, {a1}], cleanup: {cl} }}"
+            )
+        }
         RuntimeOp::NetTcpAccept => {
             format!(
                 "{{ op: OP_FOREIGN, invoke: (rt, l) => rt.host.netTcpAccept ? rt.host.netTcpAccept(rt, l) : $err(13n), args: [{a0}], cleanup: {cl} }}"
@@ -1215,6 +1245,10 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         RuntimeOp::FsRemoveDirAll => format!("$rt.host.fsRemoveDirAll($rt, {a0})"),
         RuntimeOp::FsRename => format!("$rt.host.fsRename($rt, {a0}, {a1})"),
         RuntimeOp::FsMakeTempDir => format!("$rt.host.fsMakeTempDir($rt, {a0})"),
+        RuntimeOp::FsReadLink => format!("$rt.host.fsReadLink($rt, {a0})"),
+        RuntimeOp::FsSymlink => format!("$rt.host.fsSymlink($rt, {a0}, {a1})"),
+        RuntimeOp::FsSync => format!("$rt.host.fsSync($rt, {a0})"),
+        RuntimeOp::FsSetMode => format!("$rt.host.fsSetMode($rt, {a0}, {a1})"),
         RuntimeOp::ProcRun => {
             format!("$rt.host.procRun($rt, {a0}, {a1}, {a2}, {a3}, {a4}, {a5}, {a6})")
         }
@@ -1432,6 +1466,7 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         RuntimeOp::SysArenaUsed => format!("$ops.sysArenaUsed($rt, {a0})"),
         RuntimeOp::SysArenaCap => format!("$ops.sysArenaCap($rt, {a0})"),
         RuntimeOp::SysArenaFree => format!("$ops.sysArenaFree($rt, {a0})"),
+        RuntimeOp::SysRandomFill => format!("$ops.sysRandomFill($rt, {a0})"),
         RuntimeOp::SysBufAlloc
         | RuntimeOp::SysBufAllocF64
         | RuntimeOp::SysBufFree
@@ -1458,6 +1493,16 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         | RuntimeOp::SysFdSetNonblocking
         | RuntimeOp::SysFdPollMany
         | RuntimeOp::SysFdIoctl
+        | RuntimeOp::SysFdSync
+        | RuntimeOp::SysFdDatasync
+        | RuntimeOp::SysFdIoctlBytes
+        | RuntimeOp::SysMmapFd
+        | RuntimeOp::SysMunmap
+        | RuntimeOp::SysMmapLen
+        | RuntimeOp::SysMmapReadInto
+        | RuntimeOp::SysMmapWriteFrom
+        | RuntimeOp::NetTcpIntoFd
+        | RuntimeOp::NetUnixIntoFd
         | RuntimeOp::SysExit
         | RuntimeOp::ConcWaitFd => {
             format!(
@@ -1473,21 +1518,36 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         RuntimeOp::NetTcpLocalAddr => {
             format!("($rt.host.netTcpLocalAddr ? $rt.host.netTcpLocalAddr($rt, {a0}) : $err(13n))")
         }
+        RuntimeOp::NetTcpSetOptions => format!(
+            "($rt.host.netTcpSetOptions ? $rt.host.netTcpSetOptions($rt, {a0}, {a1}, {a2}, {a3}) : $err(13n))"
+        ),
         RuntimeOp::NetUdpClose => {
             format!("($rt.host.netUdpClose ? $rt.host.netUdpClose($rt, {a0}) : $UNIT)")
         }
         RuntimeOp::NetUdpLocalAddr => {
             format!("($rt.host.netUdpLocalAddr ? $rt.host.netUdpLocalAddr($rt, {a0}) : $err(13n))")
         }
+        RuntimeOp::NetUnixClose => {
+            format!("($rt.host.netUnixClose ? $rt.host.netUnixClose($rt, {a0}) : $UNIT)")
+        }
+        RuntimeOp::NetUnixListenerClose => format!(
+            "($rt.host.netUnixListenerClose ? $rt.host.netUnixListenerClose($rt, {a0}) : $UNIT)"
+        ),
         RuntimeOp::NetDnsResolve
         | RuntimeOp::NetTcpConnect
         | RuntimeOp::NetTcpListen
+        | RuntimeOp::NetTcpListenOpts
         | RuntimeOp::NetTcpAccept
         | RuntimeOp::NetTcpRead
         | RuntimeOp::NetTcpWrite
         | RuntimeOp::NetUdpBind
         | RuntimeOp::NetUdpSendTo
-        | RuntimeOp::NetUdpRecvFrom => "$err(13n)".to_owned(),
+        | RuntimeOp::NetUdpRecvFrom
+        | RuntimeOp::NetUnixConnect
+        | RuntimeOp::NetUnixListen
+        | RuntimeOp::NetUnixAccept
+        | RuntimeOp::NetUnixRead
+        | RuntimeOp::NetUnixWrite => "$err(13n)".to_owned(),
 
         RuntimeOp::SretCopy => a1.to_string(),
         RuntimeOp::PromoteToGc => a0.to_string(),

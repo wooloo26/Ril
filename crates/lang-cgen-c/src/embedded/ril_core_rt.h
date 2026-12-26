@@ -43,6 +43,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
 /* @ril-end-section */
 /* @ril-section: PAR_SYNC */
 #include <pthread.h>
@@ -3209,24 +3210,440 @@ static inline uint64_t ril_sys_fd_poll_many(
 static inline uint64_t ril_sys_fd_ioctl(
     RilCoreRuntime *rt,
     uint64_t fd_v,
-    uint64_t req_v,
-    uint64_t arg_v
+    uint64_t req_raw,
+    uint64_t arg_raw
 ) {
     (void)rt;
     int fd = (int)ril_untag_int(fd_v);
-    unsigned long req = (unsigned long)ril_untag_int(req_v);
-    uintptr_t arg = (uintptr_t)ril_untag_int(arg_v);
     if (fd < 0) {
         return ril_tag_int(-9);
     }
 #if defined(_WIN32)
-    (void)req;
-    (void)arg;
+    (void)req_raw;
+    (void)arg_raw;
     return ril_tag_int(-38);
+#elif defined(__GLIBC__) || defined(__APPLE__)
+    int rc = ioctl(fd, (unsigned long)req_raw, (uintptr_t)arg_raw);
+    return ril_tag_int(rc >= 0 ? (int64_t)rc : -(int64_t)errno);
 #else
-    int rc = ioctl(fd, req, arg);
+    int rc = ioctl(fd, (int)req_raw, (uintptr_t)arg_raw);
     return ril_tag_int(rc >= 0 ? (int64_t)rc : -(int64_t)errno);
 #endif
+}
+
+static inline uint64_t ril_sys_fd_sync(RilCoreRuntime *rt, uint64_t fd_v) {
+    (void)rt;
+    int fd = (int)ril_untag_int(fd_v);
+    if (fd < 0) {
+        return ril_tag_int(-7);
+    }
+#if defined(_WIN32)
+    return ril_tag_int(-9);
+#else
+    int rc = fsync(fd);
+    return ril_tag_int(rc < 0 ? ril_sys_norm_errno(errno) : 0);
+#endif
+}
+
+static inline uint64_t ril_sys_fd_datasync(RilCoreRuntime *rt, uint64_t fd_v) {
+    (void)rt;
+    int fd = (int)ril_untag_int(fd_v);
+    if (fd < 0) {
+        return ril_tag_int(-7);
+    }
+#if defined(_WIN32)
+    return ril_tag_int(-9);
+#elif defined(__APPLE__)
+    int rc = fsync(fd);
+    return ril_tag_int(rc < 0 ? ril_sys_norm_errno(errno) : 0);
+#else
+    int rc = fdatasync(fd);
+    return ril_tag_int(rc < 0 ? ril_sys_norm_errno(errno) : 0);
+#endif
+}
+
+static inline uint64_t ril_sys_fd_ioctl_bytes(
+    RilCoreRuntime *rt,
+    uint64_t fd_v,
+    uint64_t req_raw,
+    uint64_t buf_v
+) {
+    (void)rt;
+    int fd = (int)ril_untag_int(fd_v);
+    if (fd < 0) {
+        return ril_tag_int(-7);
+    }
+#if defined(_WIN32)
+    (void)req_raw;
+    (void)buf_v;
+    return ril_tag_int(-9);
+#else
+    if ((buf_v & RIL_SMALL_INT_TAG) != 0u) {
+        RilSysBufHeader *bh = (RilSysBufHeader *)ril_decode_ptr(buf_v);
+        if (!bh || bh->elem_size != 1u || (bh->len > 0u && !bh->ptr)) {
+            return ril_tag_int(-8);
+        }
+#if defined(__GLIBC__) || defined(__APPLE__)
+        int rc = ioctl(fd, (unsigned long)req_raw, bh->ptr);
+#else
+        int rc = ioctl(fd, (int)req_raw, bh->ptr);
+#endif
+        return ril_tag_int(rc < 0 ? ril_sys_norm_errno(errno) : (int64_t)rc);
+    }
+    if (buf_v == 0u || (buf_v & 7u) != 0u) {
+        return ril_tag_int(-8);
+    }
+    const RilHeader *h = (const RilHeader *)(uintptr_t)buf_v;
+    if (h->kind == RIL_KIND_PACKED_ARRAY) {
+        RilRawVec *vec = (RilRawVec *)(uintptr_t)buf_v;
+        if (vec->header.aux != RIL_PACKED_U8) {
+            return ril_tag_int(-8);
+        }
+#if defined(__GLIBC__) || defined(__APPLE__)
+        int rc = ioctl(fd, (unsigned long)req_raw, (uint8_t *)(void *)vec->ptr);
+#else
+        int rc = ioctl(fd, (int)req_raw, (uint8_t *)(void *)vec->ptr);
+#endif
+        return ril_tag_int(rc < 0 ? ril_sys_norm_errno(errno) : (int64_t)rc);
+    }
+    if (h->kind == RIL_KIND_ARRAY) {
+        RilRawVec *vec = (RilRawVec *)(uintptr_t)buf_v;
+        size_t n = vec->len;
+        uint8_t stack_buf[4096];
+        uint8_t *heap_buf = NULL;
+        uint8_t *ptr = stack_buf;
+        if (n > sizeof(stack_buf)) {
+            heap_buf = (uint8_t *)malloc(n);
+            if (!heap_buf) {
+                return ril_tag_int(-112);
+            }
+            ptr = heap_buf;
+        }
+        for (size_t i = 0u; i < n; i++) {
+            ptr[i] = (uint8_t)ril_untag_int(vec->ptr[i]);
+        }
+#if defined(__GLIBC__) || defined(__APPLE__)
+        int rc = ioctl(fd, (unsigned long)req_raw, ptr);
+#else
+        int rc = ioctl(fd, (int)req_raw, ptr);
+#endif
+        int err = rc < 0 ? errno : 0;
+        if (rc >= 0) {
+            for (size_t i = 0u; i < n; i++) {
+                vec->ptr[i] = ril_tag_int((int64_t)ptr[i]);
+            }
+        }
+        if (heap_buf) {
+            free(heap_buf);
+        }
+        return ril_tag_int(rc < 0 ? ril_sys_norm_errno(err) : (int64_t)rc);
+    }
+    return ril_tag_int(-8);
+#endif
+}
+
+typedef struct {
+    int in_use;
+    uint8_t *ptr;
+    size_t len;
+    int writable;
+} RilMmapSlot;
+
+#define RIL_MAX_MMAP_SLOTS 64u
+static RilMmapSlot ril_mmap_slots[RIL_MAX_MMAP_SLOTS];
+
+static inline uint64_t ril_sys_mmap_fd(
+    RilCoreRuntime *rt,
+    uint64_t fd_v,
+    uint64_t off_raw,
+    uint64_t len_v,
+    uint64_t writable_v
+) {
+    (void)rt;
+    int fd = (int)ril_untag_int(fd_v);
+    int64_t len_i = ril_untag_int(len_v);
+    if (fd < 0) {
+        return ril_tag_int(-7);
+    }
+    if (len_i <= 0) {
+        return ril_tag_int(-8);
+    }
+    int writable = writable_v == RIL_TAG_TRUE ? 1 : 0;
+#if defined(_WIN32)
+    (void)off_raw;
+    (void)writable;
+    return ril_tag_int(-9);
+#else
+    int prot = writable ? (PROT_READ | PROT_WRITE) : PROT_READ;
+    void *p = mmap(NULL, (size_t)len_i, prot, MAP_SHARED, fd, (off_t)off_raw);
+    if (p == MAP_FAILED) {
+        return ril_tag_int(ril_sys_norm_errno(errno));
+    }
+    for (size_t i = 0u; i < RIL_MAX_MMAP_SLOTS; i++) {
+        if (!ril_mmap_slots[i].in_use) {
+            ril_mmap_slots[i].in_use = 1;
+            ril_mmap_slots[i].ptr = (uint8_t *)p;
+            ril_mmap_slots[i].len = (size_t)len_i;
+            ril_mmap_slots[i].writable = writable;
+            return ril_tag_int((int64_t)(i + 1u));
+        }
+    }
+    (void)munmap(p, (size_t)len_i);
+    return ril_tag_int(-112);
+#endif
+}
+
+static inline uint64_t ril_sys_munmap(RilCoreRuntime *rt, uint64_t id_v) {
+    (void)rt;
+    int64_t id = ril_untag_int(id_v);
+    if (id < 1 || (size_t)id > RIL_MAX_MMAP_SLOTS) {
+        return ril_tag_int(-8);
+    }
+    RilMmapSlot *slot = &ril_mmap_slots[(size_t)(id - 1)];
+    if (!slot->in_use) {
+        return ril_tag_int(-7);
+    }
+    uint8_t *p = slot->ptr;
+    size_t len = slot->len;
+    slot->in_use = 0;
+    slot->ptr = NULL;
+    slot->len = 0u;
+    slot->writable = 0;
+#if defined(_WIN32)
+    (void)p;
+    (void)len;
+    return ril_tag_int(-9);
+#else
+    int rc = munmap((void *)p, len);
+    return ril_tag_int(rc < 0 ? ril_sys_norm_errno(errno) : 0);
+#endif
+}
+
+static inline uint64_t ril_sys_mmap_len(RilCoreRuntime *rt, uint64_t id_v) {
+    (void)rt;
+    int64_t id = ril_untag_int(id_v);
+    if (id < 1 || (size_t)id > RIL_MAX_MMAP_SLOTS) {
+        return ril_tag_int(0);
+    }
+    const RilMmapSlot *slot = &ril_mmap_slots[(size_t)(id - 1)];
+    return ril_tag_int(slot->in_use ? (int64_t)slot->len : 0);
+}
+
+static inline uint64_t ril_sys_mmap_read_into(
+    RilCoreRuntime *rt,
+    uint64_t id_v,
+    uint64_t off_v,
+    uint64_t dst_v,
+    uint64_t count_v
+) {
+    (void)rt;
+    int64_t id = ril_untag_int(id_v);
+    int64_t off_i = ril_untag_int(off_v);
+    int64_t cnt_i = ril_untag_int(count_v);
+    if (id < 1 || (size_t)id > RIL_MAX_MMAP_SLOTS || off_i < 0 || cnt_i < 0) {
+        return ril_tag_int(-8);
+    }
+    const RilMmapSlot *slot = &ril_mmap_slots[(size_t)(id - 1)];
+    if (!slot->in_use) {
+        return ril_tag_int(-7);
+    }
+    size_t off = (size_t)off_i;
+    size_t cnt = (size_t)cnt_i;
+    if (off > slot->len || cnt > slot->len - off) {
+        return ril_tag_int(-8);
+    }
+    const volatile uint8_t *src = (const volatile uint8_t *)(slot->ptr + off);
+    if ((dst_v & RIL_SMALL_INT_TAG) != 0u) {
+        RilSysBufHeader *bh = (RilSysBufHeader *)ril_decode_ptr(dst_v);
+        if (!bh || bh->elem_size != 1u || cnt > bh->len) {
+            return ril_tag_int(-8);
+        }
+        for (size_t i = 0u; i < cnt; i++) {
+            bh->ptr[i] = src[i];
+        }
+        return ril_tag_int((int64_t)cnt);
+    }
+    if (dst_v == 0u || (dst_v & 7u) != 0u) {
+        return ril_tag_int(-8);
+    }
+    const RilHeader *h = (const RilHeader *)(uintptr_t)dst_v;
+    if (h->kind == RIL_KIND_PACKED_ARRAY) {
+        RilRawVec *vec = (RilRawVec *)(uintptr_t)dst_v;
+        if (vec->header.aux != RIL_PACKED_U8 || cnt > vec->len) {
+            return ril_tag_int(-8);
+        }
+        uint8_t *vp = (uint8_t *)(void *)vec->ptr;
+        for (size_t i = 0u; i < cnt; i++) {
+            vp[i] = src[i];
+        }
+        return ril_tag_int((int64_t)cnt);
+    }
+    if (h->kind == RIL_KIND_ARRAY) {
+        RilRawVec *vec = (RilRawVec *)(uintptr_t)dst_v;
+        if (cnt > vec->len) {
+            return ril_tag_int(-8);
+        }
+        for (size_t i = 0u; i < cnt; i++) {
+            vec->ptr[i] = ril_tag_int((int64_t)src[i]);
+        }
+        return ril_tag_int((int64_t)cnt);
+    }
+    return ril_tag_int(-8);
+}
+
+static inline uint64_t ril_sys_mmap_write_from(
+    RilCoreRuntime *rt,
+    uint64_t id_v,
+    uint64_t off_v,
+    uint64_t src_v,
+    uint64_t count_v
+) {
+    (void)rt;
+    int64_t id = ril_untag_int(id_v);
+    int64_t off_i = ril_untag_int(off_v);
+    int64_t cnt_i = ril_untag_int(count_v);
+    if (id < 1 || (size_t)id > RIL_MAX_MMAP_SLOTS || off_i < 0 || cnt_i < 0) {
+        return ril_tag_int(-8);
+    }
+    const RilMmapSlot *slot = &ril_mmap_slots[(size_t)(id - 1)];
+    if (!slot->in_use) {
+        return ril_tag_int(-7);
+    }
+    if (!slot->writable) {
+        return ril_tag_int(-2);
+    }
+    size_t off = (size_t)off_i;
+    size_t cnt = (size_t)cnt_i;
+    if (off > slot->len || cnt > slot->len - off) {
+        return ril_tag_int(-8);
+    }
+    volatile uint8_t *dst = (volatile uint8_t *)(slot->ptr + off);
+    if ((src_v & RIL_SMALL_INT_TAG) != 0u) {
+        const RilSysBufHeader *bh = (const RilSysBufHeader *)ril_decode_ptr(src_v);
+        if (!bh || bh->elem_size != 1u || cnt > bh->len) {
+            return ril_tag_int(-8);
+        }
+        for (size_t i = 0u; i < cnt; i++) {
+            dst[i] = bh->ptr[i];
+        }
+        return ril_tag_int((int64_t)cnt);
+    }
+    if (src_v == 0u || (src_v & 7u) != 0u) {
+        return ril_tag_int(-8);
+    }
+    const RilHeader *h = (const RilHeader *)(uintptr_t)src_v;
+    if (h->kind == RIL_KIND_STATIC_BYTES) {
+        const RilStaticBytes *sb = (const RilStaticBytes *)(uintptr_t)src_v;
+        if (cnt > sb->len) {
+            return ril_tag_int(-8);
+        }
+        for (size_t i = 0u; i < cnt; i++) {
+            dst[i] = sb->ptr[i];
+        }
+        return ril_tag_int((int64_t)cnt);
+    }
+    if (h->kind == RIL_KIND_PACKED_ARRAY) {
+        const RilRawVec *vec = (const RilRawVec *)(uintptr_t)src_v;
+        if (vec->header.aux != RIL_PACKED_U8 || cnt > vec->len) {
+            return ril_tag_int(-8);
+        }
+        const uint8_t *vp = (const uint8_t *)(const void *)vec->ptr;
+        for (size_t i = 0u; i < cnt; i++) {
+            dst[i] = vp[i];
+        }
+        return ril_tag_int((int64_t)cnt);
+    }
+    if (h->kind == RIL_KIND_ARRAY) {
+        const RilRawVec *vec = (const RilRawVec *)(uintptr_t)src_v;
+        if (cnt > vec->len) {
+            return ril_tag_int(-8);
+        }
+        for (size_t i = 0u; i < cnt; i++) {
+            dst[i] = (uint8_t)ril_untag_int(vec->ptr[i]);
+        }
+        return ril_tag_int((int64_t)cnt);
+    }
+    return ril_tag_int(-8);
+}
+
+static inline int64_t ril_sys_random_fill_slice(uint8_t *dst, size_t len) {
+    if (len == 0u) {
+        return 0;
+    }
+#if defined(_WIN32)
+    (void)dst;
+    return -9;
+#else
+    int flags = O_RDONLY;
+#ifdef O_CLOEXEC
+    flags |= O_CLOEXEC;
+#endif
+    int fd = open("/dev/urandom", flags);
+    if (fd < 0) {
+        return ril_sys_norm_errno(errno);
+    }
+    size_t filled = 0u;
+    int64_t rc = 0;
+    while (filled < len) {
+        ssize_t n = read(fd, dst + filled, len - filled);
+        if (n > 0) {
+            filled += (size_t)n;
+        } else if (n == 0) {
+            rc = -8;
+            break;
+        } else if (errno == EINTR) {
+            continue;
+        } else {
+            rc = ril_sys_norm_errno(errno);
+            break;
+        }
+    }
+    (void)close(fd);
+    return rc;
+#endif
+}
+
+static inline uint64_t ril_sys_random_fill(RilCoreRuntime *rt, uint64_t dst_v) {
+    (void)rt;
+    if ((dst_v & RIL_SMALL_INT_TAG) != 0u) {
+        RilSysBufHeader *bh = (RilSysBufHeader *)ril_decode_ptr(dst_v);
+        if (!bh || bh->elem_size != 1u) {
+            return ril_tag_int(-8);
+        }
+        return ril_tag_int(ril_sys_random_fill_slice(bh->ptr, bh->len));
+    }
+    if (dst_v == 0u || (dst_v & 7u) != 0u) {
+        return ril_tag_int(-8);
+    }
+    const RilHeader *h = (const RilHeader *)(uintptr_t)dst_v;
+    if (h->kind == RIL_KIND_PACKED_ARRAY) {
+        RilRawVec *vec = (RilRawVec *)(uintptr_t)dst_v;
+        if (vec->header.aux != RIL_PACKED_U8) {
+            return ril_tag_int(-8);
+        }
+        return ril_tag_int(ril_sys_random_fill_slice((uint8_t *)(void *)vec->ptr, vec->len));
+    }
+    if (h->kind == RIL_KIND_ARRAY) {
+        RilRawVec *vec = (RilRawVec *)(uintptr_t)dst_v;
+        uint8_t chunk[4096];
+        size_t off = 0u;
+        while (off < vec->len) {
+            size_t n = vec->len - off;
+            if (n > sizeof(chunk)) {
+                n = sizeof(chunk);
+            }
+            int64_t rc = ril_sys_random_fill_slice(chunk, n);
+            if (rc < 0) {
+                return ril_tag_int(rc);
+            }
+            for (size_t i = 0u; i < n; i++) {
+                vec->ptr[off + i] = ril_tag_int((int64_t)chunk[i]);
+            }
+            off += n;
+        }
+        return ril_tag_int(0);
+    }
+    return ril_tag_int(-8);
 }
 
 static inline uint64_t ril_sys_write_raw_bytes(int fd, const uint8_t *ptr, size_t ucnt) {

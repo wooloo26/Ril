@@ -832,6 +832,18 @@ fn emit_trampoline_runtime_cmd(op: RuntimeOp, args: &[Register], cleanup: bool) 
         RuntimeOp::NetUdpRecvFrom => {
             format!("(_OP_FOREIGN, _Ops.net_udp_recv_from, [{a0}, {a1}], {cl})")
         }
+        RuntimeOp::NetUnixConnect => {
+            format!("(_OP_FOREIGN, _Ops.net_unix_connect, [{a0}], {cl})")
+        }
+        RuntimeOp::NetUnixAccept => {
+            format!("(_OP_FOREIGN, _Ops.net_unix_accept, [{a0}], {cl})")
+        }
+        RuntimeOp::NetUnixRead => {
+            format!("(_OP_FOREIGN, _Ops.net_unix_read, [{a0}, {a1}], {cl})")
+        }
+        RuntimeOp::NetUnixWrite => {
+            format!("(_OP_FOREIGN, _Ops.net_unix_write, [{a0}, {a1}], {cl})")
+        }
         RuntimeOp::ConcSleepMs => {
             format!("(_OP_FOREIGN, _Ops.conc_sleep_ms, [{a0}], {cl})")
         }
@@ -945,6 +957,10 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         RuntimeOp::FsRemoveDirAll => format!("_Ops.fs_remove_dir_all(_rt, {a0})"),
         RuntimeOp::FsRename => format!("_Ops.fs_rename(_rt, {a0}, {a1})"),
         RuntimeOp::FsMakeTempDir => format!("_Ops.fs_make_temp_dir(_rt, {a0})"),
+        RuntimeOp::FsReadLink => format!("_Ops.fs_read_link(_rt, {a0})"),
+        RuntimeOp::FsSymlink => format!("_Ops.fs_symlink(_rt, {a0}, {a1})"),
+        RuntimeOp::FsSync => format!("_Ops.fs_sync(_rt, {a0})"),
+        RuntimeOp::FsSetMode => format!("_Ops.fs_set_mode(_rt, {a0}, {a1})"),
         RuntimeOp::ProcRun => {
             format!("_Ops.proc_run(_rt, {a0}, {a1}, {a2}, {a3}, {a4}, {a5}, {a6})")
         }
@@ -1140,6 +1156,7 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         RuntimeOp::SysArenaUsed => format!("_Ops.sys_arena_used(_rt, {a0})"),
         RuntimeOp::SysArenaCap => format!("_Ops.sys_arena_cap(_rt, {a0})"),
         RuntimeOp::SysArenaFree => format!("_Ops.sys_arena_free(_rt, {a0})"),
+        RuntimeOp::SysRandomFill => format!("_Ops.sys_random_fill(_rt, {a0})"),
         RuntimeOp::SysBufAlloc
         | RuntimeOp::SysBufAllocF64
         | RuntimeOp::SysBufFree
@@ -1166,6 +1183,16 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         | RuntimeOp::SysFdSetNonblocking
         | RuntimeOp::SysFdPollMany
         | RuntimeOp::SysFdIoctl
+        | RuntimeOp::SysFdSync
+        | RuntimeOp::SysFdDatasync
+        | RuntimeOp::SysFdIoctlBytes
+        | RuntimeOp::SysMmapFd
+        | RuntimeOp::SysMunmap
+        | RuntimeOp::SysMmapLen
+        | RuntimeOp::SysMmapReadInto
+        | RuntimeOp::SysMmapWriteFrom
+        | RuntimeOp::NetTcpIntoFd
+        | RuntimeOp::NetUnixIntoFd
         | RuntimeOp::SysExit
         | RuntimeOp::ConcWaitFd => {
             format!("_rt.raise_panic('native-only std/sys op {op:?} is unsupported on py target')")
@@ -1173,6 +1200,10 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         RuntimeOp::NetDnsResolve => format!("_Ops.net_dns_resolve(_rt, {a0})"),
         RuntimeOp::NetTcpConnect => format!("_Ops.net_tcp_connect(_rt, {a0}, {a1})"),
         RuntimeOp::NetTcpListen => format!("_Ops.net_tcp_listen(_rt, {a0}, {a1})"),
+        RuntimeOp::NetTcpListenOpts => format!("_Ops.net_tcp_listen_opts(_rt, {a0}, {a1}, {a2})"),
+        RuntimeOp::NetTcpSetOptions => {
+            format!("_Ops.net_tcp_set_options(_rt, {a0}, {a1}, {a2}, {a3})")
+        }
         RuntimeOp::NetTcpAccept => format!("_Ops.net_tcp_accept(_rt, {a0})"),
         RuntimeOp::NetTcpRead => format!("_Ops.net_tcp_read(_rt, {a0}, {a1})"),
         RuntimeOp::NetTcpWrite => format!("_Ops.net_tcp_write(_rt, {a0}, {a1})"),
@@ -1184,6 +1215,13 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         RuntimeOp::NetUdpRecvFrom => format!("_Ops.net_udp_recv_from(_rt, {a0}, {a1})"),
         RuntimeOp::NetUdpClose => format!("_Ops.net_udp_close(_rt, {a0})"),
         RuntimeOp::NetUdpLocalAddr => format!("_Ops.net_udp_local_addr(_rt, {a0})"),
+        RuntimeOp::NetUnixConnect => format!("_Ops.net_unix_connect(_rt, {a0})"),
+        RuntimeOp::NetUnixListen => format!("_Ops.net_unix_listen(_rt, {a0})"),
+        RuntimeOp::NetUnixAccept => format!("_Ops.net_unix_accept(_rt, {a0})"),
+        RuntimeOp::NetUnixRead => format!("_Ops.net_unix_read(_rt, {a0}, {a1})"),
+        RuntimeOp::NetUnixWrite => format!("_Ops.net_unix_write(_rt, {a0}, {a1})"),
+        RuntimeOp::NetUnixClose => format!("_Ops.net_unix_close(_rt, {a0})"),
+        RuntimeOp::NetUnixListenerClose => format!("_Ops.net_unix_listener_close(_rt, {a0})"),
 
         RuntimeOp::SretCopy => a1.to_string(),
         RuntimeOp::PromoteToGc => a0.to_string(),

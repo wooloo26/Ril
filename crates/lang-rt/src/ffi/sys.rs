@@ -36,6 +36,10 @@ crate::__define_runtime_functions! {
     fn lrt_fs_remove_dir_all(rt, path: Value) -> Value { crate::sys::fs_remove_dir_all(rt, path) }
     fn lrt_fs_rename(rt, from: Value, to: Value) -> Value { crate::sys::fs_rename(rt, from, to) }
     fn lrt_fs_make_temp_dir(rt, prefix: Value) -> Value { crate::sys::fs_make_temp_dir(rt, prefix) }
+    fn lrt_fs_read_link(rt, path: Value) -> Value { crate::sys::fs_read_link(rt, path) }
+    fn lrt_fs_symlink(rt, target: Value, link: Value) -> Value { crate::sys::fs_symlink(rt, target, link) }
+    fn lrt_fs_sync(rt, path: Value) -> Value { crate::sys::fs_sync(rt, path) }
+    fn lrt_fs_set_mode(rt, path: Value, mode: Value) -> Value { crate::sys::fs_set_mode(rt, path, mode) }
     fn lrt_proc_run(rt, program: Value, args: Value, cwd: Value, env: Value, clear_env: Value, stdin: Value, timeout_ms: Value) -> Value {
         crate::sys::proc_run(rt, program, args, cwd, env, clear_env, stdin, timeout_ms)
     }
@@ -195,6 +199,40 @@ crate::__define_runtime_functions! {
     fn lrt_sys_fd_ioctl(_rt, fd: Value, request: Value, arg: Value) -> Value {
         Value(lang_rt_core::sys_fd_ioctl(fd.0, request.0, arg.0))
     }
+    fn lrt_sys_fd_sync(_rt, fd: Value) -> Value {
+        Value(lang_rt_core::sys_fd_sync(fd.0))
+    }
+    fn lrt_sys_fd_datasync(_rt, fd: Value) -> Value {
+        Value(lang_rt_core::sys_fd_datasync(fd.0))
+    }
+    fn lrt_sys_fd_ioctl_bytes(_rt, fd: Value, request: Value, buf: Value) -> Value {
+        Value(lang_rt_core::sys_fd_ioctl_bytes(fd.0, request.0, buf.0))
+    }
+    fn lrt_sys_mmap_fd(_rt, fd: Value, offset: Value, len: Value, writable: Value) -> Value {
+        Value(lang_rt_core::sys_mmap_fd(fd.0, offset.0, len.0, writable.0))
+    }
+    fn lrt_sys_munmap(_rt, id: Value) -> Value {
+        Value(lang_rt_core::sys_munmap(id.0))
+    }
+    fn lrt_sys_mmap_len(_rt, id: Value) -> Value {
+        Value(lang_rt_core::sys_mmap_len(id.0))
+    }
+    fn lrt_sys_mmap_read_into(_rt, id: Value, off: Value, dst: Value, count: Value) -> Value {
+        Value(lang_rt_core::sys_mmap_read_into(id.0, off.0, dst.0, count.0))
+    }
+    fn lrt_sys_mmap_write_from(rt, id: Value, off: Value, src: Value, count: Value) -> Value {
+        if (src.0 & 1) == 0
+            && let Some(crate::ObjRef::Bytes(slice)) = rt.gc.object(src)
+        {
+            return Value(lang_rt_core::sys_mmap_write_raw_slice(
+                id.0, off.0, slice, count.0,
+            ));
+        }
+        Value(lang_rt_core::sys_mmap_write_from(id.0, off.0, src.0, count.0))
+    }
+    fn lrt_sys_random_fill(_rt, dst: Value) -> Value {
+        Value(lang_rt_core::sys_random_fill(dst.0))
+    }
     fn lrt_net_dns_resolve(rt, host: Value) -> Value { crate::sys::net_dns_resolve(rt, host) }
     fn lrt_net_tcp_connect(rt, host: Value, port: Value) -> Value { crate::sys::net_tcp_connect(rt, host, port) }
     fn lrt_net_tcp_listen(rt, host: Value, port: Value) -> Value { crate::sys::net_tcp_listen(rt, host, port) }
@@ -213,6 +251,25 @@ crate::__define_runtime_functions! {
     }
     fn lrt_net_udp_close(rt, sock_id: Value) -> Value { crate::sys::net_udp_close(rt, sock_id) }
     fn lrt_net_udp_local_addr(rt, sock_id: Value) -> Value { crate::sys::net_udp_local_addr(rt, sock_id) }
+    fn lrt_net_tcp_listen_opts(rt, host: Value, port: Value, reuse_addr: Value) -> Value {
+        crate::sys::net_tcp_listen_opts(rt, host, port, reuse_addr)
+    }
+    fn lrt_net_tcp_set_options(rt, stream_id: Value, nodelay: Value, send_buf: Value, recv_buf: Value) -> Value {
+        crate::sys::net_tcp_set_options(rt, stream_id, nodelay, send_buf, recv_buf)
+    }
+    fn lrt_net_tcp_into_fd(rt, stream_id: Value, nonblocking: Value) -> Value {
+        crate::sys::net_tcp_into_fd(rt, stream_id, nonblocking)
+    }
+    fn lrt_net_unix_connect(rt, path: Value) -> Value { crate::sys::net_unix_connect(rt, path) }
+    fn lrt_net_unix_listen(rt, path: Value) -> Value { crate::sys::net_unix_listen(rt, path) }
+    fn lrt_net_unix_accept(rt, listener_id: Value) -> Value { crate::sys::net_unix_accept(rt, listener_id) }
+    fn lrt_net_unix_read(rt, stream_id: Value, max_bytes: Value) -> Value { crate::sys::net_unix_read(rt, stream_id, max_bytes) }
+    fn lrt_net_unix_write(rt, stream_id: Value, data: Value) -> Value { crate::sys::net_unix_write(rt, stream_id, data) }
+    fn lrt_net_unix_close(rt, stream_id: Value) -> Value { crate::sys::net_unix_close(rt, stream_id) }
+    fn lrt_net_unix_listener_close(rt, listener_id: Value) -> Value { crate::sys::net_unix_listener_close(rt, listener_id) }
+    fn lrt_net_unix_into_fd(rt, stream_id: Value, nonblocking: Value) -> Value {
+        crate::sys::net_unix_into_fd(rt, stream_id, nonblocking)
+    }
     fn lrt_sys_clz_u32(_rt, val: Value) -> Value {
         Value(lang_rt_core::sys_clz_u32(val.0))
     }

@@ -338,6 +338,8 @@ class _RilRuntime:
         self._net_tcp_streams: dict[int, socket.socket] = {}
         self._net_tcp_listeners: dict[int, socket.socket] = {}
         self._net_udp_sockets: dict[int, socket.socket] = {}
+        self._net_unix_streams: dict[int, socket.socket] = {}
+        self._net_unix_listeners: dict[int, socket.socket] = {}
         self._next_net_id = 1
         # @ril-end-section
         # @ril-section: TIME
@@ -1184,8 +1186,13 @@ class _Ops:
         return _RilStr("")
 
     @staticmethod
-    def bytes_from_array(rt: _RilRuntime, arr: Any) -> _RilBytes:
-        return _RilBytes(bytes(int(b) & 0xFF for b in _unwrap_draft(arr).items))
+    def bytes_from_array(rt: _RilRuntime, arr: Any) -> Any:
+        out = bytearray()
+        for b in _unwrap_draft(arr).items:
+            if type(b) is not int or b < 0 or b > 255:
+                return _NONE
+            out.append(b)
+        return _some(_RilBytes(bytes(out)))
 
     @staticmethod
     def bytes_concat_all(rt: _RilRuntime, arr: Any) -> _RilBytes:
@@ -1195,11 +1202,11 @@ class _Ops:
     def bytes_slice_utf8(rt: _RilRuntime, data: Any, lo: int, hi: int) -> Any:
         dv = _unwrap_draft(data).v
         if lo < 0 or hi < lo or hi > len(dv):
-            return _err(_RilStr("slice out of bounds"))
+            return _RilStr("")
         try:
-            return _ok(_RilStr(dv[lo:hi].decode("utf-8")))
-        except UnicodeDecodeError as exc:
-            return _err(_RilStr(str(exc)))
+            return _RilStr(dv[lo:hi].decode("utf-8"))
+        except UnicodeDecodeError:
+            return _RilStr("")
 
     @staticmethod
     def bytes_to_hex(rt: _RilRuntime, data: Any) -> _RilStr:
@@ -1208,9 +1215,9 @@ class _Ops:
     @staticmethod
     def bytes_from_hex(rt: _RilRuntime, s: Any) -> Any:
         try:
-            return _ok(_RilBytes(bytes.fromhex(_unwrap_draft(s).v)))
-        except ValueError as exc:
-            return _err(_RilStr(str(exc)))
+            return _some(_RilBytes(bytes.fromhex(_unwrap_draft(s).v)))
+        except ValueError:
+            return _NONE
 
     # @ril-end-section
 
@@ -1458,22 +1465,26 @@ class _Ops:
         return _unwrap_draft(target).entries[pos][0]
 
     @staticmethod
-    def slice(rt: _RilRuntime, target: Any, lo: int, hi: int, inclusive: bool, safe: bool) -> Any:
+    def slice(rt: _RilRuntime, target: Any, lo: Any, hi: Any, inclusive: bool, safe: bool) -> Any:
         t = _unwrap_draft(target)
-        end = hi + 1 if inclusive else hi
         tt = type(t)
         n = len(t.items) if tt is _RilArr else len(t.v)
-        if lo < 0 or end < lo or end > n:
+        s = 0 if lo is _UNIT else int(lo)
+        if hi is _UNIT:
+            end = n
+        else:
+            end = int(hi) + 1 if inclusive else int(hi)
+        if s < 0 or end < s or end > n:
             if safe:
                 return _NONE
             rt.raise_panic("slice out of bounds")
             return _UNIT
         if tt is _RilArr:
-            res: Any = _RilArr(list(t.items[lo:end]))
+            res: Any = _RilArr(list(t.items[s:end]))
         elif tt is _RilBytes:
-            res = _RilBytes(t.v[lo:end])
+            res = _RilBytes(t.v[s:end])
         else:
-            res = _RilStr(t.v[lo:end])
+            res = _RilStr(t.v[s:end])
         return _some(res) if safe else res
 
     @staticmethod
@@ -1761,6 +1772,62 @@ class _Ops:
             return _err(_RilStr(str(exc)))
 
     @staticmethod
+    def fs_read_link(rt: _RilRuntime, path: Any) -> Any:
+        try:
+            return _ok(_RilStr(os.readlink(_unwrap_draft(path).v)))
+        except OSError as exc:
+            return _err(_RilStr(str(exc)))
+
+    @staticmethod
+    def fs_symlink(rt: _RilRuntime, target: Any, link: Any) -> Any:
+        try:
+            os.symlink(_unwrap_draft(target).v, _unwrap_draft(link).v)
+            return _ok(_UNIT)
+        except OSError as exc:
+            return _err(_RilStr(str(exc)))
+
+    @staticmethod
+    def fs_sync(rt: _RilRuntime, path: Any) -> Any:
+        p = _unwrap_draft(path).v
+        fd = -1
+        try:
+            flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
+            fd = os.open(p, flags)
+            os.fsync(fd)
+            return _ok(_UNIT)
+        except OSError as exc:
+            if os.path.isdir(p) and exc.errno in (21, 22, 13, 1):
+                return _ok(_UNIT)
+            return _err(_RilStr(str(exc)))
+        finally:
+            if fd >= 0:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+
+    @staticmethod
+    def fs_set_mode(rt: _RilRuntime, path: Any, mode: int) -> Any:
+        try:
+            os.chmod(_unwrap_draft(path).v, int(mode))
+            return _ok(_UNIT)
+        except OSError as exc:
+            return _err(_RilStr(str(exc)))
+
+    @staticmethod
+    def sys_random_fill(rt: _RilRuntime, dst: Any) -> int:
+        target = _unwrap_draft(dst)
+        if not isinstance(target, _RilArr):
+            return -8
+        try:
+            raw = os.urandom(len(target.items))
+            for idx, b in enumerate(raw):
+                target.items[idx] = b
+            return 0
+        except OSError:
+            return -105
+
+    @staticmethod
     def _proc_output_tuple(returncode: int, timed_out: bool, out: bytes, err: bytes) -> _RilTup:
         if returncode < 0:
             sig = _some(-returncode)
@@ -1962,16 +2029,35 @@ class _Ops:
 
     @staticmethod
     def net_tcp_listen(rt: _RilRuntime, host: Any, port: int) -> Any:
+        return _Ops.net_tcp_listen_opts(rt, host, port, True)
+
+    @staticmethod
+    def net_tcp_listen_opts(rt: _RilRuntime, host: Any, port: int, reuse_addr: bool) -> Any:
         try:
             h = _unwrap_draft(host).v
             af = socket.AF_INET6 if ":" in h else socket.AF_INET
             s = socket.socket(af, socket.SOCK_STREAM)
-            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1 if reuse_addr else 0)
             s.bind((h, int(port)))
             s.listen(128)
             lid = _Ops._alloc_net_id(rt)
             rt._net_tcp_listeners[lid] = s
             return _ok(lid)
+        except OSError as exc:
+            return _err(_Ops._map_net_err(exc))
+
+    @staticmethod
+    def net_tcp_set_options(rt: _RilRuntime, sid: int, nodelay: bool, send_buf: int, recv_buf: int) -> Any:
+        s = rt._net_tcp_streams.get(int(sid))
+        if s is None:
+            return _err(10)
+        try:
+            s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1 if nodelay else 0)
+            if int(send_buf) >= 0:
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, int(send_buf))
+            if int(recv_buf) >= 0:
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, int(recv_buf))
+            return _ok(_UNIT)
         except OSError as exc:
             return _err(_Ops._map_net_err(exc))
 
@@ -2179,6 +2265,141 @@ class _Ops:
             return _ok(_RilTup([_RilStr(str(addr[0])), int(addr[1])]))
         except OSError as exc:
             return _err(_Ops._map_net_err(exc))
+
+    @staticmethod
+    def net_unix_connect(rt: _RilRuntime, path: Any) -> Any:
+        if not hasattr(socket, "AF_UNIX"):
+            return _err(13)
+        p = _unwrap_draft(path).v
+        loop = _Ops._running_loop()
+        if loop is not None:
+            async def _connect() -> Any:
+                s = None
+                try:
+                    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                    s.setblocking(False)
+                    await loop.sock_connect(s, p)
+                    sid = _Ops._alloc_net_id(rt)
+                    rt._net_unix_streams[sid] = s
+                    return _ok(sid)
+                except OSError as exc:
+                    if s is not None:
+                        s.close()
+                    return _err(_Ops._map_net_err(exc))
+            return _connect()
+        try:
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            s.connect(p)
+            sid = _Ops._alloc_net_id(rt)
+            rt._net_unix_streams[sid] = s
+            return _ok(sid)
+        except OSError as exc:
+            return _err(_Ops._map_net_err(exc))
+
+    @staticmethod
+    def net_unix_listen(rt: _RilRuntime, path: Any) -> Any:
+        if not hasattr(socket, "AF_UNIX"):
+            return _err(13)
+        try:
+            p = _unwrap_draft(path).v
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            s.bind(p)
+            s.listen(128)
+            lid = _Ops._alloc_net_id(rt)
+            rt._net_unix_listeners[lid] = s
+            return _ok(lid)
+        except OSError as exc:
+            return _err(_Ops._map_net_err(exc))
+
+    @staticmethod
+    def net_unix_accept(rt: _RilRuntime, lid: int) -> Any:
+        listener = rt._net_unix_listeners.get(int(lid))
+        if listener is None:
+            return _err(10)
+        loop = _Ops._running_loop()
+        if loop is not None:
+            async def _accept() -> Any:
+                try:
+                    listener.setblocking(False)
+                    conn, _ = await loop.sock_accept(listener)
+                    conn.setblocking(False)
+                    sid = _Ops._alloc_net_id(rt)
+                    rt._net_unix_streams[sid] = conn
+                    return _ok(sid)
+                except OSError as exc:
+                    return _err(_Ops._map_net_err(exc))
+            return _accept()
+        try:
+            conn, _ = listener.accept()
+            sid = _Ops._alloc_net_id(rt)
+            rt._net_unix_streams[sid] = conn
+            return _ok(sid)
+        except OSError as exc:
+            return _err(_Ops._map_net_err(exc))
+
+    @staticmethod
+    def net_unix_read(rt: _RilRuntime, sid: int, max_bytes: int) -> Any:
+        s = rt._net_unix_streams.get(int(sid))
+        if s is None:
+            return _err(10)
+        limit = max(0, int(max_bytes))
+        if limit == 0:
+            return _ok(_RilBytes(b""))
+        loop = _Ops._running_loop()
+        if loop is not None:
+            async def _read() -> Any:
+                try:
+                    s.setblocking(False)
+                    data = await loop.sock_recv(s, limit)
+                    return _ok(_RilBytes(data))
+                except OSError as exc:
+                    return _err(_Ops._map_net_err(exc))
+            return _read()
+        try:
+            return _ok(_RilBytes(s.recv(limit)))
+        except OSError as exc:
+            return _err(_Ops._map_net_err(exc))
+
+    @staticmethod
+    def net_unix_write(rt: _RilRuntime, sid: int, data: Any) -> Any:
+        s = rt._net_unix_streams.get(int(sid))
+        if s is None:
+            return _err(10)
+        payload = _unwrap_draft(data).v
+        loop = _Ops._running_loop()
+        if loop is not None:
+            async def _write() -> Any:
+                try:
+                    s.setblocking(False)
+                    await loop.sock_sendall(s, payload)
+                    return _ok(len(payload))
+                except OSError as exc:
+                    return _err(_Ops._map_net_err(exc))
+            return _write()
+        try:
+            return _ok(int(s.send(payload)))
+        except OSError as exc:
+            return _err(_Ops._map_net_err(exc))
+
+    @staticmethod
+    def net_unix_close(rt: _RilRuntime, sid: int) -> Any:
+        s = rt._net_unix_streams.pop(int(sid), None)
+        if s is not None:
+            try:
+                s.close()
+            except OSError:
+                pass
+        return _UNIT
+
+    @staticmethod
+    def net_unix_listener_close(rt: _RilRuntime, lid: int) -> Any:
+        s = rt._net_unix_listeners.pop(int(lid), None)
+        if s is not None:
+            try:
+                s.close()
+            except OSError:
+                pass
+        return _UNIT
 
     # @ril-end-section
 

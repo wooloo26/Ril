@@ -2674,6 +2674,30 @@ export const $ops = {
         return $UNIT;
     },
     // @ril-end-section
+    // @ril-section: OS_HOST
+    sysRandomFill(_rt, dst) {
+        const cryptoObj = globalThis.crypto;
+        if (!cryptoObj || typeof cryptoObj.getRandomValues !== "function") {
+            return -9n;
+        }
+        const target = $unwrapDraft(dst);
+        if (!$isRilObj(target) || target.k !== K_ARR) {
+            return -8n;
+        }
+        const n = target.e.length;
+        let off = 0;
+        while (off < n) {
+            const chunkLen = Math.min(65536, n - off);
+            const chunk = new Uint8Array(chunkLen);
+            cryptoObj.getRandomValues(chunk);
+            for (let i = 0; i < chunkLen; i++) {
+                target.e[off + i] = BigInt(chunk[i]);
+            }
+            off += chunkLen;
+        }
+        return 0n;
+    },
+    // @ril-end-section
     finish(rt, value) {
         if (rt.unwindState === UNWIND_PANIC) {
             const trace = rt.panicTrace ?? rt.formatStackTrace();

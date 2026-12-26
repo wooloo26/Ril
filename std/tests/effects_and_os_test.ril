@@ -1,12 +1,14 @@
 -- Native tests for pure algebraic effect mocks (`Io`, `Env`, `Time`, `Fs`, `Process`),
 -- `Testing::panics` / `should_panic` / `skip`, and real `@io` OS integration via `Os::with_host`.
 
+use std/crypto
 use std/env
 use std/fs
 use std/io
 use std/os
 use std/path
 use std/process
+use std/sys
 use std/testing::(Test, contains, eq, fail, ok, panics, should_panic, skip, tag)
 use std/time
 
@@ -162,5 +164,155 @@ fn temp_dir_and_process_io_integration() @io -> new !<(), str> {
     eq(elapsed >= 0, true)
     eq(Env::get_or("__MISSING_TEST_ENV__", "fallback"), "fallback")
     contains("ril-test-system", "test")
+    Ok()
+}
+
+meta(Test, tag("effects"))
+fn fs_atomic_ota_symlinks_and_seeded_entropy_pure() -> new !<(), str> {
+    -- 1. Pure in-memory atomic OTA: write_atomic, symlink, atomic symlink swap, set_executable.
+    let (read_after_swap, final_files) = Fs::with_memory([:]) \-> {
+        Fs::write_atomic("/ota/v1/bin", bytes"v1_payload")?
+        Fs::write_atomic("/ota/v2/bin", bytes"v2_payload")?
+        Fs::set_executable("/ota/v2/bin")?
+        Fs::symlink("/ota/v1/bin", "/ota/current")?
+        eq(Fs::read_link("/ota/current")?, "/ota/v1/bin")
+        eq(Fs::read_bytes("/ota/current")?, bytes"v1_payload")
+        -- Atomic symlink flip via sibling link + rename:
+        Fs::symlink("/ota/v2/bin", "/ota/current.next")?
+        Fs::rename("/ota/current.next", "/ota/current")?
+        eq(Fs::read_link("/ota/current")?, "/ota/v2/bin")
+        eq(Fs::canonicalize("/ota/current")?, "/ota/v2/bin")
+        Fs::sync("/ota")?
+        Fs::read_bytes("/ota/current")
+    }
+    eq(read_after_swap?, bytes"v2_payload")
+    eq(final_files?["/ota/v2/bin"], Some(bytes"v2_payload"))
+
+    -- 2. Deterministic `Crypto::with_seeded_entropy` (zero `@io`, identical across runs).
+    let (a1, u1) = Crypto::with_seeded_entropy(0xDEADBEEF, \-> {
+        let b = Crypto::random_bytes(16)?
+        let u = Crypto::random_u64()?
+        Ok(b, u)
+    })?
+    let (a2, u2) = Crypto::with_seeded_entropy(0xDEADBEEF, \-> {
+        let b = Crypto::random_bytes(16)?
+        let u = Crypto::random_u64()?
+        Ok(b, u)
+    })?
+    eq(len(a1), 16)
+    eq(a1, a2)
+    eq(u1, u2)
+    Ok()
+}
+
+meta(Test, tag("os"))
+fn host_ota_fs_mmap_ioctl_bytes_and_csprng() @io -> new !<(), str> {
+    let td = Fs::temp_dir("ril_b2_ota_")?
+    defer Fs::cleanup_temp_dir(td)
+    let root = Fs::temp_dir_path(ref td)
+
+    -- 1. Host FS atomic write, symlink, read_link, sync, set_executable.
+    with Fs::with_host()
+    let v1 = Path::join(root, "v1.bin")
+    let v2 = Path::join(root, "v2.bin")
+    let cur = Path::join(root, "current")
+    let cur_next = Path::join(root, "current.next")
+    Fs::write_atomic(v1, bytes"RELEASE_1")?
+    Fs::write_atomic(v2, bytes"RELEASE_2")?
+    Fs::set_executable(v2)?
+    Fs::symlink(v1, cur)?
+    eq(Fs::read_link(cur)?, v1)
+    eq(Fs::read_bytes(cur)?, bytes"RELEASE_1")
+    Fs::symlink(v2, cur_next)?
+    Fs::rename(cur_next, cur)?
+    Fs::sync(root)?
+    eq(Fs::read_link(cur)?, v2)
+    eq(Fs::read_bytes(cur)?, bytes"RELEASE_2")
+
+    -- 2. Host `Sys::Io::{sync_fd, datasync_fd, mmap_fd, mmap_read_into, mmap_write_from, munmap}`.
+    let mmap_file = Path::join(root, "frame.bin")
+    Fs::write_bytes(mmap_file, bytes"0123456789ABCDEF")?
+    let fd = match Sys::Io::open(String::encode_utf8(mmap_file), Sys::Io::O_RDWR, 0) {
+        Ok(f) -> f
+        Err(_) -> return Err("open mmap_file failed")
+    }
+    defer Sys::Io::close(fd)
+    match Sys::Io::sync_fd(ref fd) {
+        Ok() -> ()
+        Err(_) -> return Err("sync_fd failed")
+    }
+    match Sys::Io::datasync_fd(ref fd) {
+        Ok() -> ()
+        Err(_) -> return Err("datasync_fd failed")
+    }
+    -- `Sys::Io::ioctl_bytes`: query Linux `FIONREAD` (`0x541B`) on 16-byte regular file.
+    let mut fionread_buf: [4]U8 = [0, 0, 0, 0]
+    match Sys::Io::ioctl_bytes(ref fd, 0x541B, mut fionread_buf) {
+        Ok(_) ->
+            if len(ref fionread_buf) == 4 {
+                let unread = Sys::Endian::read_u32_le(ref fionread_buf, 0)
+                eq(unread, 16)
+            } else {
+                return Err("fionread_buf length mismatch")
+            }
+        Err(_) -> return Err("ioctl_bytes FIONREAD failed")
+    }
+    -- Read-only mapping rejects `mmap_write_from` with `PermissionDenied`.
+    {
+        let Ok(mut ro) = Sys::Io::mmap_fd(ref fd, 0, 16, writable: false) else {
+            return Err("ro mmap_fd failed")
+        }
+        defer Sys::Io::munmap(ro)
+        eq(Sys::Io::mmap_len(ref ro), 16)
+        match Sys::Io::mmap_write_from(mut ro, 0, bytes"XXXX", 4) {
+            Err(Sys::IoErr::PermissionDenied) -> ()
+            _ -> return Err("expected PermissionDenied on read-only mmap")
+        }
+    }
+    -- Writable mapping updates underlying file bytes cleanly.
+    {
+        let Ok(mut rw) = Sys::Io::mmap_fd(ref fd, 0, 16, writable: true) else {
+            return Err("rw mmap_fd failed")
+        }
+        defer Sys::Io::munmap(rw)
+        let nw = match Sys::Io::mmap_write_from(mut rw, 4, bytes"WXYZ", 4) {
+            Ok(n) -> n
+            Err(_) -> return Err("mmap_write_from failed")
+        }
+        eq(nw, 4)
+        let mut out_arr: [8]U8 = [0, 0, 0, 0, 0, 0, 0, 0]
+        let nr = match Sys::Io::mmap_read_into(ref rw, 2, mut out_arr, 8) {
+            Ok(n) -> n
+            Err(_) -> return Err("mmap_read_into failed")
+        }
+        eq(nr, 8)
+        eq(out_arr?[2], Some(87)) -- 'W'
+        eq(out_arr?[5], Some(90)) -- 'Z'
+    }
+    eq(Fs::read_bytes(mmap_file)?, bytes"0123WXYZ89ABCDEF")
+
+    -- 3. `Sys::Random::fill` across `[N]U8`, `Sys::Buffer<U8>` & `Crypto::with_host_entropy`.
+    let mut r_fixed: [32]U8 = [in(let _, 0..32) -> 0]
+    match Sys::Random::fill(mut r_fixed) {
+        Ok() -> ()
+        Err(_) -> return Err("Sys::Random::fill fixed failed")
+    }
+    let mut r_buf = Sys::Buf::alloc_or_exit<U8>(32, 0)
+    defer Sys::Buf::free(r_buf)
+    match Sys::Random::fill(mut r_buf) {
+        Ok() -> ()
+        Err(_) -> return Err("Sys::Random::fill Sys::Buf failed")
+    }
+    var any_nonzero = false
+    recur in(let i, 0..32) {
+        if r_fixed?[i] != Some(0) || r_buf?[i] != Some(0) {
+            any_nonzero = true
+        }
+    }
+    eq(any_nonzero, true)
+    with Crypto::with_host_entropy()
+    let rb = Crypto::random_bytes(24)?
+    eq(len(rb), 24)
+    let _u = Crypto::random_u64()?
     Ok()
 }

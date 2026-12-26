@@ -408,9 +408,22 @@ mod unix_fd {
     unsafe extern "C" {
         pub(super) fn open(path: *const u8, oflag: i32, ...) -> i32;
         pub(super) fn close(fd: i32) -> i32;
+        pub(super) fn read(fd: i32, buf: *mut u8, count: usize) -> isize;
         pub(super) fn fcntl(fd: i32, cmd: i32, ...) -> i32;
         pub(super) fn poll(fds: *mut PollFd, nfds: u64, timeout: i32) -> i32;
         pub(super) fn ioctl(fd: i32, request: u64, ...) -> i32;
+        pub(super) fn fsync(fd: i32) -> i32;
+        #[cfg(not(target_os = "macos"))]
+        pub(super) fn fdatasync(fd: i32) -> i32;
+        pub(super) fn mmap(
+            addr: *mut core::ffi::c_void,
+            len: usize,
+            prot: i32,
+            flags: i32,
+            fd: i32,
+            offset: i64,
+        ) -> *mut core::ffi::c_void;
+        pub(super) fn munmap(addr: *mut core::ffi::c_void, len: usize) -> i32;
     }
 }
 
@@ -739,12 +752,8 @@ pub fn sys_fd_poll_many(fds_val: u64, timeout_val: u64) -> u64 {
 }
 
 #[allow(unsafe_code, reason = "POSIX ioctl for Sys::Io::Fd device control")]
-pub fn sys_fd_ioctl(fd_val: u64, req_val: u64, arg_val: u64) -> u64 {
-    let (Some(fd), Some(req), Some(arg)) = (
-        untag_small_int(fd_val),
-        untag_small_int(req_val),
-        untag_small_int(arg_val),
-    ) else {
+pub fn sys_fd_ioctl(fd_val: u64, req_raw: u64, arg_raw: u64) -> u64 {
+    let Some(fd) = untag_small_int(fd_val) else {
         return tag_small_int(-22);
     };
     if fd < 0 {
@@ -752,8 +761,8 @@ pub fn sys_fd_ioctl(fd_val: u64, req_val: u64, arg_val: u64) -> u64 {
     }
     #[cfg(unix)]
     {
-        // SAFETY: integer ioctl on live opened fd.
-        let rc = unsafe { unix_fd::ioctl(fd as i32, req as u64, arg as usize) };
+        // SAFETY: integer ioctl on live opened fd; `req_raw` and `arg_raw` are unboxed 64-bit values.
+        let rc = unsafe { unix_fd::ioctl(fd as i32, req_raw, arg_raw as usize) };
         if rc < 0 {
             let code = os::last_os_error(22);
             tag_small_int(-i64::from(code))
@@ -763,8 +772,767 @@ pub fn sys_fd_ioctl(fd_val: u64, req_val: u64, arg_val: u64) -> u64 {
     }
     #[cfg(not(unix))]
     {
-        let _ = (req, arg);
+        let _ = (req_raw, arg_raw);
         tag_small_int(-38)
+    }
+}
+
+#[allow(unsafe_code, reason = "POSIX fsync for Sys::Io::Fd")]
+pub fn sys_fd_sync(fd_val: u64) -> u64 {
+    let Some(fd) = untag_small_int(fd_val) else {
+        return tag_small_int(-8);
+    };
+    if fd < 0 {
+        return tag_small_int(-7);
+    }
+    #[cfg(unix)]
+    {
+        // SAFETY: `fd` is a valid live descriptor.
+        let rc = unsafe { unix_fd::fsync(fd as i32) };
+        if rc < 0 {
+            tag_small_int(normalize_sys_io_errno(os::last_os_error(5)))
+        } else {
+            tag_small_int(0)
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        tag_small_int(-9)
+    }
+}
+
+#[allow(unsafe_code, reason = "POSIX fdatasync for Sys::Io::Fd")]
+pub fn sys_fd_datasync(fd_val: u64) -> u64 {
+    let Some(fd) = untag_small_int(fd_val) else {
+        return tag_small_int(-8);
+    };
+    if fd < 0 {
+        return tag_small_int(-7);
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        // SAFETY: `fd` is a valid live descriptor.
+        let rc = unsafe { unix_fd::fdatasync(fd as i32) };
+        if rc < 0 {
+            tag_small_int(normalize_sys_io_errno(os::last_os_error(5)))
+        } else {
+            tag_small_int(0)
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        sys_fd_sync(fd_val)
+    }
+    #[cfg(not(unix))]
+    {
+        tag_small_int(-9)
+    }
+}
+
+#[allow(
+    unsafe_code,
+    reason = "POSIX ioctl with mutable byte buffer across all MutByteSeq layouts"
+)]
+pub fn sys_fd_ioctl_bytes(fd_val: u64, req_raw: u64, buf_val: u64) -> u64 {
+    let Some(fd) = untag_small_int(fd_val) else {
+        return tag_small_int(-8);
+    };
+    if fd < 0 {
+        return tag_small_int(-7);
+    }
+    #[cfg(unix)]
+    {
+        if (buf_val & SMALL_INT_TAG) != 0 {
+            let hdr_ptr = decode_handle::<SysBufHeader>(buf_val);
+            if hdr_ptr.is_null() {
+                return tag_small_int(-8);
+            }
+            // SAFETY: `hdr_ptr` is a live `SysBufHeader` exclusively borrowed via `mut`.
+            let hdr = unsafe { &mut *hdr_ptr };
+            if hdr.elem_size != 1 || (hdr.len > 0 && hdr.ptr.is_null()) {
+                return tag_small_int(-8);
+            }
+            // SAFETY: caller exclusively borrows `mut buf`; kernel reads/writes `hdr.ptr`.
+            let rc = unsafe { unix_fd::ioctl(fd as i32, req_raw, hdr.ptr) };
+            return if rc < 0 {
+                tag_small_int(normalize_sys_io_errno(os::last_os_error(22)))
+            } else {
+                tag_small_int(i64::from(rc))
+            };
+        }
+        if buf_val == 0 || (buf_val & 7) != 0 {
+            return tag_small_int(-8);
+        }
+        // SAFETY: `buf_val` is an 8-byte aligned non-null object pointer.
+        let kind = unsafe { (*(buf_val as *const ObjHeader)).kind };
+        match kind {
+            KIND_PACKED_ARRAY => {
+                // SAFETY: `kind == KIND_PACKED_ARRAY` guarantees `ObjRawVec<u8>`.
+                let vec = unsafe { &mut *(buf_val as *mut ObjRawVec<u8>) };
+                if vec.header.aux != PACKED_U8 {
+                    return tag_small_int(-8);
+                }
+                // SAFETY: `vec.ptr` is contiguous mutable bytes exclusively borrowed via `mut`.
+                let rc = unsafe { unix_fd::ioctl(fd as i32, req_raw, vec.ptr) };
+                if rc < 0 {
+                    tag_small_int(normalize_sys_io_errno(os::last_os_error(22)))
+                } else {
+                    tag_small_int(i64::from(rc))
+                }
+            }
+            KIND_ARRAY => {
+                // SAFETY: `kind == KIND_ARRAY` guarantees `ObjRawVec<u64>`.
+                let vec = unsafe { &mut *(buf_val as *mut ObjRawVec<u64>) };
+                let n = vec.len;
+                let mut stack_buf = [0u8; 4096];
+                let mut heap_ptr: *mut u8 = core::ptr::null_mut();
+                let mut heap_layout = Layout::new::<u8>();
+                let ptr: *mut u8 = if n <= stack_buf.len() {
+                    stack_buf.as_mut_ptr()
+                } else {
+                    let Ok(lay) = Layout::from_size_align(n, 8) else {
+                        return tag_small_int(-112);
+                    };
+                    // SAFETY: temporary scratch buffer for unpacked byte array ioctl.
+                    let raw = unsafe { alloc(lay) };
+                    if raw.is_null() {
+                        return tag_small_int(-112);
+                    }
+                    heap_ptr = raw;
+                    heap_layout = lay;
+                    raw
+                };
+                for i in 0..n {
+                    // SAFETY: `i < n == vec.len`.
+                    unsafe {
+                        let v = vec.ptr.add(i).read();
+                        ptr.add(i).write(untag_small_int(v).unwrap_or(0) as u8);
+                    }
+                }
+                // SAFETY: `ptr` holds `n` writable scratch bytes for `ioctl`.
+                let rc = unsafe { unix_fd::ioctl(fd as i32, req_raw, ptr) };
+                let err = if rc < 0 { os::last_os_error(22) } else { 0 };
+                if rc >= 0 {
+                    for i in 0..n {
+                        // SAFETY: `i < n == vec.len`.
+                        unsafe {
+                            let b = ptr.add(i).read();
+                            vec.ptr.add(i).write(tag_small_int(i64::from(b)));
+                        }
+                    }
+                }
+                if !heap_ptr.is_null() {
+                    // SAFETY: `heap_ptr` was allocated with `heap_layout`.
+                    unsafe { dealloc(heap_ptr, heap_layout) };
+                }
+                if rc < 0 {
+                    tag_small_int(normalize_sys_io_errno(err))
+                } else {
+                    tag_small_int(i64::from(rc))
+                }
+            }
+            _ => tag_small_int(-8),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (req_raw, buf_val);
+        tag_small_int(-9)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct MmapSlot {
+    in_use: bool,
+    ptr: *mut u8,
+    len: usize,
+    writable: bool,
+}
+
+impl MmapSlot {
+    const EMPTY: Self = Self {
+        in_use: false,
+        ptr: core::ptr::null_mut(),
+        len: 0,
+        writable: false,
+    };
+}
+
+const MAX_MMAP_SLOTS: usize = 64;
+static MMAP_LOCK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+static mut MMAP_SLOTS: [MmapSlot; MAX_MMAP_SLOTS] = [MmapSlot::EMPTY; MAX_MMAP_SLOTS];
+
+#[inline]
+fn mmap_lock() {
+    while MMAP_LOCK
+        .compare_exchange_weak(
+            false,
+            true,
+            core::sync::atomic::Ordering::Acquire,
+            core::sync::atomic::Ordering::Relaxed,
+        )
+        .is_err()
+    {
+        core::hint::spin_loop();
+    }
+}
+
+#[inline]
+fn mmap_unlock() {
+    MMAP_LOCK.store(false, core::sync::atomic::Ordering::Release);
+}
+
+#[allow(
+    unsafe_code,
+    reason = "zero-alloc fixed 64-slot mmap descriptor table for linear Sys::Io::Mmap"
+)]
+pub fn sys_mmap_fd(fd_val: u64, off_raw: u64, len_val: u64, writable_val: u64) -> u64 {
+    let (Some(fd), Some(len_i)) = (untag_small_int(fd_val), untag_small_int(len_val)) else {
+        return tag_small_int(-8);
+    };
+    if fd < 0 {
+        return tag_small_int(-7);
+    }
+    if len_i <= 0 {
+        return tag_small_int(-8);
+    }
+    let Ok(off_i64) = i64::try_from(off_raw) else {
+        return tag_small_int(-8);
+    };
+    let writable = writable_val == TAG_TRUE;
+    #[cfg(unix)]
+    {
+        const PROT_READ: i32 = 1;
+        const PROT_WRITE: i32 = 2;
+        const MAP_SHARED: i32 = 1;
+        let prot = if writable {
+            PROT_READ | PROT_WRITE
+        } else {
+            PROT_READ
+        };
+        let len = len_i as usize;
+        // SAFETY: POSIX `mmap(NULL, len, prot, MAP_SHARED, fd, off)`.
+        let ptr = unsafe {
+            unix_fd::mmap(
+                core::ptr::null_mut(),
+                len,
+                prot,
+                MAP_SHARED,
+                fd as i32,
+                off_i64,
+            )
+            .cast::<u8>()
+        };
+        if ptr as usize == usize::MAX {
+            return tag_small_int(normalize_sys_io_errno(os::last_os_error(22)));
+        }
+        mmap_lock();
+        let mut chosen = 0usize;
+        // SAFETY: protected by `MMAP_LOCK`.
+        unsafe {
+            let slots = &raw mut MMAP_SLOTS;
+            for (idx, slot) in (*slots).iter_mut().enumerate() {
+                if !slot.in_use {
+                    *slot = MmapSlot {
+                        in_use: true,
+                        ptr,
+                        len,
+                        writable,
+                    };
+                    chosen = idx + 1;
+                    break;
+                }
+            }
+        }
+        mmap_unlock();
+        if chosen == 0 {
+            // SAFETY: table full — immediately unmap to avoid leaking mapping.
+            unsafe {
+                let _ = unix_fd::munmap(ptr.cast::<core::ffi::c_void>(), len);
+            }
+            return tag_small_int(-112);
+        }
+        tag_small_int(chosen as i64)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (off_i64, writable);
+        tag_small_int(-9)
+    }
+}
+
+#[allow(
+    unsafe_code,
+    reason = "unmaps and frees a linear Sys::Io::Mmap descriptor slot"
+)]
+pub fn sys_munmap(id_val: u64) -> u64 {
+    let Some(id) = untag_small_int(id_val) else {
+        return tag_small_int(-8);
+    };
+    if id < 1 || (id as usize) > MAX_MMAP_SLOTS {
+        return tag_small_int(-8);
+    }
+    let idx = (id as usize) - 1;
+    mmap_lock();
+    // SAFETY: protected by `MMAP_LOCK`.
+    let taken = unsafe {
+        let slots = &raw mut MMAP_SLOTS;
+        if let Some(slot) = (*slots).get_mut(idx)
+            && slot.in_use
+        {
+            let copy = *slot;
+            *slot = MmapSlot::EMPTY;
+            Some(copy)
+        } else {
+            None
+        }
+    };
+    mmap_unlock();
+    let Some(slot) = taken else {
+        return tag_small_int(-7);
+    };
+    #[cfg(unix)]
+    {
+        // SAFETY: `slot.ptr` / `slot.len` came from `mmap` and linear `Mmap` guarantees single unmap.
+        let rc = unsafe { unix_fd::munmap(slot.ptr.cast::<core::ffi::c_void>(), slot.len) };
+        if rc < 0 {
+            tag_small_int(normalize_sys_io_errno(os::last_os_error(22)))
+        } else {
+            tag_small_int(0)
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = slot;
+        tag_small_int(-9)
+    }
+}
+
+#[allow(unsafe_code, reason = "queries length of active Sys::Io::Mmap slot")]
+pub fn sys_mmap_len(id_val: u64) -> u64 {
+    let Some(id) = untag_small_int(id_val) else {
+        return tag_small_int(0);
+    };
+    if id < 1 || (id as usize) > MAX_MMAP_SLOTS {
+        return tag_small_int(0);
+    }
+    let idx = (id as usize) - 1;
+    mmap_lock();
+    // SAFETY: protected by `MMAP_LOCK`.
+    let len = unsafe {
+        let slots = &raw const MMAP_SLOTS;
+        (*slots)
+            .get(idx)
+            .copied()
+            .filter(|slot| slot.in_use)
+            .map_or(0, |slot| slot.len)
+    };
+    mmap_unlock();
+    tag_small_int(len as i64)
+}
+
+#[allow(
+    unsafe_code,
+    reason = "volatile byte copy from Sys::Io::Mmap into any MutByteSeq"
+)]
+pub fn sys_mmap_read_into(id_val: u64, off_val: u64, dst_val: u64, count_val: u64) -> u64 {
+    let (Some(id), Some(off_i), Some(count_i)) = (
+        untag_small_int(id_val),
+        untag_small_int(off_val),
+        untag_small_int(count_val),
+    ) else {
+        return tag_small_int(-8);
+    };
+    if id < 1 || (id as usize) > MAX_MMAP_SLOTS || off_i < 0 || count_i < 0 {
+        return tag_small_int(-8);
+    }
+    let off = off_i as usize;
+    let count = count_i as usize;
+    let idx = (id as usize) - 1;
+    mmap_lock();
+    // SAFETY: protected by `MMAP_LOCK`.
+    let slot = unsafe {
+        let slots = &raw const MMAP_SLOTS;
+        (*slots).get(idx).copied().unwrap_or(MmapSlot::EMPTY)
+    };
+    mmap_unlock();
+    if !slot.in_use {
+        return tag_small_int(-7);
+    }
+    let Some(end) = off.checked_add(count) else {
+        return tag_small_int(-8);
+    };
+    if end > slot.len {
+        return tag_small_int(-8);
+    }
+    if (dst_val & SMALL_INT_TAG) != 0 {
+        let hdr_ptr = decode_handle::<SysBufHeader>(dst_val);
+        if hdr_ptr.is_null() {
+            return tag_small_int(-8);
+        }
+        // SAFETY: `hdr_ptr` is a live `SysBufHeader`.
+        let hdr = unsafe { &mut *hdr_ptr };
+        if hdr.elem_size != 1 || count > hdr.len {
+            return tag_small_int(-8);
+        }
+        for i in 0..count {
+            // SAFETY: `off + i < slot.len` and `i < hdr.len`.
+            unsafe {
+                let b = core::ptr::read_volatile(slot.ptr.add(off + i));
+                hdr.ptr.add(i).write(b);
+            }
+        }
+        return tag_small_int(count as i64);
+    }
+    if dst_val == 0 || (dst_val & 7) != 0 {
+        return tag_small_int(-8);
+    }
+    // SAFETY: `dst_val` is an 8-byte aligned non-null object pointer.
+    let kind = unsafe { (*(dst_val as *const ObjHeader)).kind };
+    match kind {
+        KIND_PACKED_ARRAY => {
+            // SAFETY: `kind == KIND_PACKED_ARRAY` guarantees `ObjRawVec<u8>`.
+            let vec = unsafe { &mut *(dst_val as *mut ObjRawVec<u8>) };
+            if vec.header.aux != PACKED_U8 || count > vec.len {
+                return tag_small_int(-8);
+            }
+            for i in 0..count {
+                // SAFETY: `off + i < slot.len` and `i < vec.len`.
+                unsafe {
+                    let b = core::ptr::read_volatile(slot.ptr.add(off + i));
+                    vec.ptr.add(i).write(b);
+                }
+            }
+            tag_small_int(count as i64)
+        }
+        KIND_ARRAY => {
+            // SAFETY: `kind == KIND_ARRAY` guarantees `ObjRawVec<u64>`.
+            let vec = unsafe { &mut *(dst_val as *mut ObjRawVec<u64>) };
+            if count > vec.len {
+                return tag_small_int(-8);
+            }
+            for i in 0..count {
+                // SAFETY: `off + i < slot.len` and `i < vec.len`.
+                unsafe {
+                    let b = core::ptr::read_volatile(slot.ptr.add(off + i));
+                    vec.ptr.add(i).write(tag_small_int(i64::from(b)));
+                }
+            }
+            tag_small_int(count as i64)
+        }
+        _ => tag_small_int(-8),
+    }
+}
+
+#[allow(
+    unsafe_code,
+    reason = "volatile byte copy from raw Rust byte slice into writable Sys::Io::Mmap"
+)]
+pub fn sys_mmap_write_raw_slice(id_val: u64, off_val: u64, src: &[u8], count_val: u64) -> u64 {
+    let (Some(id), Some(off_i), Some(count_i)) = (
+        untag_small_int(id_val),
+        untag_small_int(off_val),
+        untag_small_int(count_val),
+    ) else {
+        return tag_small_int(-8);
+    };
+    if id < 1 || (id as usize) > MAX_MMAP_SLOTS || off_i < 0 || count_i < 0 {
+        return tag_small_int(-8);
+    }
+    let off = off_i as usize;
+    let count = count_i as usize;
+    if count > src.len() {
+        return tag_small_int(-8);
+    }
+    let idx = (id as usize) - 1;
+    mmap_lock();
+    // SAFETY: protected by `MMAP_LOCK`.
+    let slot = unsafe {
+        let slots = &raw const MMAP_SLOTS;
+        (*slots).get(idx).copied().unwrap_or(MmapSlot::EMPTY)
+    };
+    mmap_unlock();
+    if !slot.in_use {
+        return tag_small_int(-7);
+    }
+    if !slot.writable {
+        return tag_small_int(-2);
+    }
+    let Some(end) = off.checked_add(count) else {
+        return tag_small_int(-8);
+    };
+    if end > slot.len {
+        return tag_small_int(-8);
+    }
+    for (i, &b) in src.iter().take(count).enumerate() {
+        // SAFETY: `off + i < slot.len`.
+        unsafe {
+            core::ptr::write_volatile(slot.ptr.add(off + i), b);
+        }
+    }
+    tag_small_int(count as i64)
+}
+
+#[allow(
+    unsafe_code,
+    reason = "volatile byte copy from any ByteSeq into writable Sys::Io::Mmap"
+)]
+pub fn sys_mmap_write_from(id_val: u64, off_val: u64, src_val: u64, count_val: u64) -> u64 {
+    let (Some(id), Some(off_i), Some(count_i)) = (
+        untag_small_int(id_val),
+        untag_small_int(off_val),
+        untag_small_int(count_val),
+    ) else {
+        return tag_small_int(-8);
+    };
+    if id < 1 || (id as usize) > MAX_MMAP_SLOTS || off_i < 0 || count_i < 0 {
+        return tag_small_int(-8);
+    }
+    let off = off_i as usize;
+    let count = count_i as usize;
+    let idx = (id as usize) - 1;
+    mmap_lock();
+    // SAFETY: protected by `MMAP_LOCK`.
+    let slot = unsafe {
+        let slots = &raw const MMAP_SLOTS;
+        (*slots).get(idx).copied().unwrap_or(MmapSlot::EMPTY)
+    };
+    mmap_unlock();
+    if !slot.in_use {
+        return tag_small_int(-7);
+    }
+    if !slot.writable {
+        return tag_small_int(-2);
+    }
+    let Some(end) = off.checked_add(count) else {
+        return tag_small_int(-8);
+    };
+    if end > slot.len {
+        return tag_small_int(-8);
+    }
+    if (src_val & SMALL_INT_TAG) != 0 {
+        let hdr_ptr = decode_handle::<SysBufHeader>(src_val);
+        if hdr_ptr.is_null() {
+            return tag_small_int(-8);
+        }
+        // SAFETY: `hdr_ptr` is a live `SysBufHeader`.
+        let hdr = unsafe { &*hdr_ptr };
+        if hdr.elem_size != 1 || count > hdr.len {
+            return tag_small_int(-8);
+        }
+        for i in 0..count {
+            // SAFETY: `i < hdr.len` and `off + i < slot.len`.
+            unsafe {
+                let b = hdr.ptr.add(i).read();
+                core::ptr::write_volatile(slot.ptr.add(off + i), b);
+            }
+        }
+        return tag_small_int(count as i64);
+    }
+    if src_val == 0 || (src_val & 7) != 0 {
+        return tag_small_int(-8);
+    }
+    // SAFETY: `src_val` is an 8-byte aligned non-null object pointer.
+    let kind = unsafe { (*(src_val as *const ObjHeader)).kind };
+    match kind {
+        KIND_STATIC_BYTES => {
+            // SAFETY: `kind == KIND_STATIC_BYTES` guarantees `StaticBytes`.
+            let sb = unsafe { &*(src_val as *const StaticBytes) };
+            if count > sb.len {
+                return tag_small_int(-8);
+            }
+            for i in 0..count {
+                // SAFETY: `i < sb.len` and `off + i < slot.len`.
+                unsafe {
+                    let b = sb.ptr.add(i).read();
+                    core::ptr::write_volatile(slot.ptr.add(off + i), b);
+                }
+            }
+            tag_small_int(count as i64)
+        }
+        KIND_PACKED_ARRAY => {
+            // SAFETY: `kind == KIND_PACKED_ARRAY` guarantees `ObjRawVec<u8>`.
+            let vec = unsafe { &*(src_val as *const ObjRawVec<u8>) };
+            if vec.header.aux != PACKED_U8 || count > vec.len {
+                return tag_small_int(-8);
+            }
+            for i in 0..count {
+                // SAFETY: `i < vec.len` and `off + i < slot.len`.
+                unsafe {
+                    let b = vec.ptr.add(i).read();
+                    core::ptr::write_volatile(slot.ptr.add(off + i), b);
+                }
+            }
+            tag_small_int(count as i64)
+        }
+        KIND_ARRAY => {
+            // SAFETY: `kind == KIND_ARRAY` guarantees `ObjRawVec<u64>`.
+            let vec = unsafe { &*(src_val as *const ObjRawVec<u64>) };
+            if count > vec.len {
+                return tag_small_int(-8);
+            }
+            for i in 0..count {
+                // SAFETY: `i < vec.len` and `off + i < slot.len`.
+                unsafe {
+                    let v = vec.ptr.add(i).read();
+                    core::ptr::write_volatile(
+                        slot.ptr.add(off + i),
+                        untag_small_int(v).unwrap_or(0) as u8,
+                    );
+                }
+            }
+            tag_small_int(count as i64)
+        }
+        _ => tag_small_int(-8),
+    }
+}
+
+#[allow(unsafe_code, reason = "OS CSPRNG entropy fill for Sys::Random::fill")]
+fn fill_os_random_slice(dst: &mut [u8]) -> i64 {
+    if dst.is_empty() {
+        return 0;
+    }
+    #[cfg(unix)]
+    {
+        #[cfg(target_os = "macos")]
+        const O_CLOEXEC: i32 = 0x1000000;
+        #[cfg(not(target_os = "macos"))]
+        const O_CLOEXEC: i32 = 0x80000;
+        const URANDOM_PATH: &[u8] = b"/dev/urandom\0";
+        // SAFETY: NUL-terminated path to OS CSPRNG device.
+        let fd = unsafe { unix_fd::open(URANDOM_PATH.as_ptr(), O_CLOEXEC) };
+        if fd < 0 {
+            return normalize_sys_io_errno(os::last_os_error(5));
+        }
+        let mut filled = 0usize;
+        let mut err_out = 0i64;
+        while filled < dst.len() {
+            // SAFETY: `filled < dst.len()`.
+            let n = unsafe { unix_fd::read(fd, dst.as_mut_ptr().add(filled), dst.len() - filled) };
+            if n > 0 {
+                filled += n as usize;
+            } else if n == 0 {
+                err_out = -8;
+                break;
+            } else {
+                let norm = normalize_sys_io_errno(os::last_os_error(5));
+                if norm == -5 {
+                    continue;
+                }
+                err_out = norm;
+                break;
+            }
+        }
+        // SAFETY: `fd` was opened above.
+        unsafe {
+            let _ = unix_fd::close(fd);
+        }
+        err_out
+    }
+    #[cfg(windows)]
+    {
+        #[link(name = "bcrypt")]
+        unsafe extern "system" {
+            fn BCryptGenRandom(
+                h_algorithm: *mut core::ffi::c_void,
+                pb_buffer: *mut u8,
+                cb_buffer: u32,
+                dw_flags: u32,
+            ) -> i32;
+        }
+        const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x0000_0002;
+        let mut off = 0usize;
+        while off < dst.len() {
+            let chunk = (dst.len() - off).min(u32::MAX as usize) as u32;
+            // SAFETY: `off + chunk <= dst.len()`.
+            let status = unsafe {
+                BCryptGenRandom(
+                    core::ptr::null_mut(),
+                    dst.as_mut_ptr().add(off),
+                    chunk,
+                    BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+                )
+            };
+            if status < 0 {
+                return -105;
+            }
+            off += chunk as usize;
+        }
+        0
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = dst;
+        -9
+    }
+}
+
+#[allow(
+    unsafe_code,
+    reason = "fills any MutByteSeq layout with OS CSPRNG bytes for Sys::Random::fill"
+)]
+pub fn sys_random_fill(dst_val: u64) -> u64 {
+    if (dst_val & SMALL_INT_TAG) != 0 {
+        let hdr_ptr = decode_handle::<SysBufHeader>(dst_val);
+        if hdr_ptr.is_null() {
+            return tag_small_int(-8);
+        }
+        // SAFETY: `hdr_ptr` is a live `SysBufHeader` exclusively borrowed via `mut`.
+        let hdr = unsafe { &mut *hdr_ptr };
+        if hdr.elem_size != 1 {
+            return tag_small_int(-8);
+        }
+        if hdr.len == 0 {
+            return tag_small_int(0);
+        }
+        // SAFETY: `hdr.ptr` has `hdr.len` writable bytes.
+        let slice = unsafe { core::slice::from_raw_parts_mut(hdr.ptr, hdr.len) };
+        return tag_small_int(fill_os_random_slice(slice));
+    }
+    if dst_val == 0 || (dst_val & 7) != 0 {
+        return tag_small_int(-8);
+    }
+    // SAFETY: `dst_val` is an 8-byte aligned non-null object pointer.
+    let kind = unsafe { (*(dst_val as *const ObjHeader)).kind };
+    match kind {
+        KIND_PACKED_ARRAY => {
+            // SAFETY: `kind == KIND_PACKED_ARRAY` guarantees `ObjRawVec<u8>`.
+            let vec = unsafe { &mut *(dst_val as *mut ObjRawVec<u8>) };
+            if vec.header.aux != PACKED_U8 {
+                return tag_small_int(-8);
+            }
+            if vec.len == 0 {
+                return tag_small_int(0);
+            }
+            // SAFETY: `vec.ptr` has `vec.len` writable bytes.
+            let slice = unsafe { core::slice::from_raw_parts_mut(vec.ptr, vec.len) };
+            tag_small_int(fill_os_random_slice(slice))
+        }
+        KIND_ARRAY => {
+            // SAFETY: `kind == KIND_ARRAY` guarantees `ObjRawVec<u64>`.
+            let vec = unsafe { &mut *(dst_val as *mut ObjRawVec<u64>) };
+            let mut chunk = [0u8; 4096];
+            let mut off = 0usize;
+            while off < vec.len {
+                let n = (vec.len - off).min(chunk.len());
+                let Some(slice) = chunk.get_mut(..n) else {
+                    break;
+                };
+                let rc = fill_os_random_slice(slice);
+                if rc < 0 {
+                    return tag_small_int(rc);
+                }
+                for (i, &b) in slice.iter().enumerate() {
+                    // SAFETY: `off + i < vec.len`.
+                    unsafe {
+                        vec.ptr.add(off + i).write(tag_small_int(i64::from(b)));
+                    }
+                }
+                off += n;
+            }
+            tag_small_int(0)
+        }
+        _ => tag_small_int(-8),
     }
 }
 

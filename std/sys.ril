@@ -1085,11 +1085,17 @@ pub sub Fmt {
 -- Zero-GC file-descriptor I/O primitives.
 -- Works uniformly over `bytes`, `[]U8`, `[N]U8`, and `Sys::Buffer<U8>`.
 pub sub Io {
-    use std/prim::(ByteSeq, Err, I32, I64, MutByteSeq, Ok, U32, U64)
+    use std/prim::(ByteSeq, Err, I32, I64, MutByteSeq, Ok, Positive, U32, U64)
 
     -- Linear opened OS file descriptor handle (for opened files, sockets, or devices — never stdio).
     -- Must be closed with `Sys::Io::close` (typically via `defer Sys::Io::close(fd)`).
     pub linear type Fd(sub I32)
+
+    -- Linear zero-alloc memory-mapped region handle (e.g., V4L2/device ring buffers).
+    -- Unmap via `Sys::Io::munmap` (typically via `defer Sys::Io::munmap(m)`).
+    -- Reads and writes go through explicit `@io` `mmap_read_into`/`mmap_write_from` primitives
+    -- so DMA/device writes never violate `let` deep immutability.
+    pub linear type Mmap(sub I64)
 
     -- Open flag: read-only access.
     pub meta let O_RDONLY: int = 0
@@ -1139,6 +1145,24 @@ pub sub Io {
     fn raw_fd_set_nonblocking(fd |> I32, enabled: bool) @io -> |> I32
     fn raw_fd_poll_many(mut fds: []PollFd, timeout_ms |> I32) @io -> |> I32
     fn raw_fd_ioctl(fd |> I32, request |> U64, arg |> I64) @io -> |> I64
+    fn raw_fd_sync(fd |> I32) @io -> |> I32
+    fn raw_fd_datasync(fd |> I32) @io -> |> I32
+    fn raw_fd_ioctl_bytes<B: MutByteSeq>(fd |> I32, request |> U64, mut buf: B) @io -> |> I32
+    fn raw_mmap_fd(fd |> I32, offset |> U64, len |> Positive, writable: bool) @io -> |> I64
+    fn raw_munmap(id |> I64) @io -> |> I32
+    fn raw_mmap_len(id |> I64) -> |> Super::U62
+    fn raw_mmap_read_into<B: MutByteSeq>(
+        id |> I64,
+        off |> Super::U62,
+        mut dst: B,
+        count |> Super::U62,
+    ) @io -> int |> -2147483648..=4611686018427387903
+    fn raw_mmap_write_from<B: ByteSeq>(
+        mut m: Mmap,
+        off |> Super::U62,
+        via src: B,
+        count |> Super::U62,
+    ) @io -> int |> -2147483648..=4611686018427387903
 
     -- Poll descriptor passed to `Sys::Io::poll_fds` for zero-GC multi-fd readiness polling.
     pub type PollFd = .{
@@ -1245,6 +1269,79 @@ pub sub Io {
         raw_fd_ioctl(fd._, request, arg)
     }
 
+    -- Flushes all buffered data and metadata for `fd` to durable storage (`fsync(2)`).
+    pub fn sync_fd(ref fd: Fd) @io -> new !<(), Super::IoErr> {
+        let raw = raw_fd_sync(fd._)
+        if raw >= 0 { Ok() } else { Err(decode_io_err(raw)) }
+    }
+
+    -- Flushes buffered data for `fd` to durable storage (`fdatasync(2)`, falling back to `fsync` on macOS).
+    pub fn datasync_fd(ref fd: Fd) @io -> new !<(), Super::IoErr> {
+        let raw = raw_fd_datasync(fd._)
+        if raw >= 0 { Ok() } else { Err(decode_io_err(raw)) }
+    }
+
+    -- Performs a structured-buffer `ioctl(fd, request, buf_ptr)` call on `fd`, allowing the kernel
+    -- driver (e.g., `termios`, `V4L2`, `SPI`, `I2C`) to read and mutate `mut buf` in place.
+    pub fn ioctl_bytes<B: MutByteSeq>(
+        ref fd: Fd,
+        request |> U64,
+        mut buf: B,
+    ) @io -> new !<I32, Super::IoErr> {
+        let raw = raw_fd_ioctl_bytes(fd._, request, mut buf)
+        if raw >= 0 { Ok(raw) } else { Err(decode_io_err(raw)) }
+    }
+
+    -- Maps `len` bytes starting at `offset` from opened descriptor `fd` into a linear zero-alloc
+    -- `Mmap` handle (`MAP_SHARED`). Release with `Sys::Io::munmap` (typically via `defer`).
+    pub fn mmap_fd(
+        ref fd: Fd,
+        offset |> U64,
+        len |> Positive,
+        writable: bool = false,
+    ) @io -> new !<Mmap, Super::IoErr> {
+        let raw = raw_mmap_fd(fd._, offset, len, writable)
+        match {
+            raw > 0 -> Ok(Mmap::(raw))
+            in(raw, -2147483648..=-1) -> Err(decode_io_err(raw))
+            _ -> Err(Super::IoErr::InvalidInput)
+        }
+    }
+
+    -- Unmaps and consumes a linear `Mmap` handle.
+    pub fn munmap(m: Mmap) @io -> () {
+        let Mmap::(id) = m
+        let _ = raw_munmap(id)
+    }
+
+    -- Returns the byte length of `m` without consuming it.
+    pub fn mmap_len(ref m: Mmap) -> |> Super::U62 {
+        raw_mmap_len(m._)
+    }
+
+    -- Copies `count` volatile bytes from `m[off..]` into `dst[0..count]`.
+    pub fn mmap_read_into<B: MutByteSeq>(
+        ref m: Mmap,
+        off |> Super::U62,
+        mut dst: B,
+        count |> Super::U62,
+    ) @io -> new !<Super::U62, Super::IoErr> {
+        let raw = raw_mmap_read_into(m._, off, mut dst, count)
+        if raw >= 0 { Ok(raw) } else { Err(decode_io_err(raw)) }
+    }
+
+    -- Copies `count` volatile bytes from `src[0..count]` into writable mapping `m[off..]`.
+    -- Returns `Err(IoErr::PermissionDenied)` if `m` was mapped read-only.
+    pub fn mmap_write_from<B: ByteSeq>(
+        mut m: Mmap,
+        off |> Super::U62,
+        via src: B,
+        count |> Super::U62,
+    ) @io -> new !<Super::U62, Super::IoErr> {
+        let raw = raw_mmap_write_from(mut m, off, src, count)
+        if raw >= 0 { Ok(raw) } else { Err(decode_io_err(raw)) }
+    }
+
     -- Writes `count` bytes from `buf[off..]` to raw fd `fd` (`1` = stdout, `2` = stderr).
     -- Returns the number of bytes written (`>= 0`) or a negative OS error code.
     pub fn write_bytes<B: ByteSeq>(
@@ -1265,6 +1362,20 @@ pub sub Io {
         count |> Super::U62,
     ) @io -> |> I64 {
         raw_read_bytes(fd, mut buf, off, count)
+    }
+}
+
+-- Cryptographically secure host entropy source (`getrandom` / `/dev/urandom` / `crypto.getRandomValues` / `os.urandom`).
+-- Works across Native (GC & `@no(gc)`), hosted C11, JavaScript, and Python; rejected on `--freestanding`.
+pub sub Random {
+    use std/prim::(Err, I32, MutByteSeq, Ok)
+
+    fn raw_fill<B: MutByteSeq>(mut dst: B) @io -> |> I32
+
+    -- Fills every byte of `dst` with cryptographically secure random bytes from the host OS.
+    pub fn fill<B: MutByteSeq>(mut dst: B) @io -> new !<(), Super::IoErr> {
+        let raw = raw_fill(mut dst)
+        if raw >= 0 { Ok() } else { Err(Super::Io::decode_io_err(raw)) }
     }
 }
 

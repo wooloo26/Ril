@@ -3721,3 +3721,152 @@ fn main() @io -> () {
     assert_eq!(run.stdout, b"POLL_MANY_OK\n");
     Ok(())
 }
+
+#[test]
+fn c_target_sys_io_sync_mmap_ioctl_bytes_and_random_fill() -> Result<(), String> {
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let backing_path = dir.path().join("mmap_c.bin");
+    std::fs::write(&backing_path, b"ABCDEFGH12345678").map_err(|e| e.to_string())?;
+    let path_str = backing_path.to_string_lossy().replace('\\', "/");
+
+    let source = format!(
+        r#"
+use @no(gc)
+
+use std/sys
+
+fn main() @io -> () {{
+    let fd = match Sys::Io::open(bytes"{path_str}", Sys::Io::O_RDWR, 0) {{
+        Ok(f) -> f
+        Err(_) -> Sys::exit(2)
+    }}
+    defer Sys::Io::close(fd)
+    match Sys::Io::sync_fd(ref fd) {{
+        Ok() -> ()
+        Err(_) -> Sys::exit(3)
+    }}
+    match Sys::Io::datasync_fd(ref fd) {{
+        Ok() -> ()
+        Err(_) -> Sys::exit(4)
+    }}
+    -- Structured-buffer `ioctl_bytes` (`FIONREAD = 0x541B` on 16-byte regular file).
+    let mut fionread_buf: [4]U8 = [0, 0, 0, 0]
+    match Sys::Io::ioctl_bytes(ref fd, 0x541B, mut fionread_buf) {{
+        Ok(_) -> {{
+            if len(ref fionread_buf) != 4 || Sys::Endian::read_u32_le(ref fionread_buf, 0) != 16 {{
+                Sys::exit(16)
+            }}
+        }}
+        Err(_) -> Sys::exit(17)
+    }}
+    -- Read-only mapping must reject `mmap_write_from` with PermissionDenied.
+    {{
+        let Ok(mut ro) = Sys::Io::mmap_fd(ref fd, 0, 16, writable: false) else {{
+            Sys::exit(5)
+        }}
+        defer Sys::Io::munmap(ro)
+        if Sys::Io::mmap_len(ref ro) != 16 {{
+            Sys::exit(6)
+        }}
+        match Sys::Io::mmap_write_from(mut ro, 0, bytes"ZZ", 2) {{
+            Err(Sys::IoErr::PermissionDenied) -> ()
+            _ -> Sys::exit(7)
+        }}
+    }}
+    -- Writable mapping updates file in place.
+    {{
+        let Ok(mut rw) = Sys::Io::mmap_fd(ref fd, 0, 16, writable: true) else {{
+            Sys::exit(8)
+        }}
+        defer Sys::Io::munmap(rw)
+        match Sys::Io::mmap_write_from(mut rw, 0, bytes"WXYZ", 4) {{
+            Ok(n) -> if n != 4 {{ Sys::exit(9) }}
+            Err(_) -> Sys::exit(10)
+        }}
+        let mut dst = Sys::Buf::alloc_or_exit<U8>(8, 0)
+        defer Sys::Buf::free(dst)
+        match Sys::Io::mmap_read_into(ref rw, 0, mut dst, 8) {{
+            Ok(n) -> if n != 8 {{ Sys::exit(11) }}
+            Err(_) -> Sys::exit(12)
+        }}
+        if len(ref dst) != 8 || dst[0] != 87 || dst[3] != 90 || dst[4] != 69 {{
+            Sys::exit(13)
+        }}
+    }}
+    -- Host CSPRNG fill under `@no(gc)` (zero heap/GC allocation).
+    let mut rnd: [16]U8 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    match Sys::Random::fill(mut rnd) {{
+        Ok() -> ()
+        Err(_) -> Sys::exit(14)
+    }}
+    var nz = false
+    if len(ref rnd) == 16 {{
+        recur in(let i, 0..16) {{
+            if rnd[i] != 0 {{
+                nz = true
+            }}
+        }}
+    }}
+    if !nz {{
+        Sys::exit(15)
+    }}
+    let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, bytes"B2_C11_OK\n", 0, 10)
+}}
+"#
+    );
+
+    // 1. Verify `--target c --freestanding` rejects `Sys::Random::fill`.
+    let fs_rand_src = r#"
+use @no(gc)
+use std/sys
+fn main() @io -> () {
+    let mut buf: [8]U8 = [0, 0, 0, 0, 0, 0, 0, 0]
+    match Sys::Random::fill(mut buf) {
+        Ok() -> ()
+        Err(_) -> ()
+    }
+}
+"#;
+    let mut fs_pkg = VirtualPackage::new(Unit::Bin);
+    fs_pkg.target = CompileTarget::C;
+    fs_pkg.no = NoProfile::NOGC;
+    fs_pkg.insert(fs_pkg.entry.clone(), fs_rand_src.as_bytes().to_vec());
+    let fs_opts = CEmitOptions {
+        is_executable: true,
+        emit_header: false,
+        inline_runtime: false,
+        freestanding: true,
+        module_stem: "rand_fs".to_owned(),
+    };
+    assert!(
+        Compiler::default().compile_c(&fs_pkg, &fs_opts).is_err(),
+        "expected --freestanding to reject Sys::Random::fill"
+    );
+
+    // 2. Compile & run hosted C11 `@no(gc)` executable with strict `-std=c11 -Wall -Wextra -Werror -Wpedantic`.
+    let mut pkg = VirtualPackage::new(Unit::Bin);
+    pkg.target = CompileTarget::C;
+    pkg.no = NoProfile::NOGC;
+    pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
+    let c_opts = CEmitOptions {
+        is_executable: true,
+        emit_header: false,
+        inline_runtime: false,
+        freestanding: false,
+        module_stem: "b2_c11".to_owned(),
+    };
+    let artifacts = Compiler::default()
+        .build_c_to_dir(&pkg, dir.path(), None, &c_opts)
+        .map_err(|diags| format!("build_c_to_dir failed: {diags:#?}"))?;
+    let run = strict_compile_and_run(dir.path(), &[&artifacts.c_path], "b2_c11")?;
+    assert!(
+        run.status.success(),
+        "b2_c11 failed: status={:?} stderr={}",
+        run.status,
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(run.stdout, b"B2_C11_OK\n");
+    let final_bytes = std::fs::read(&backing_path).map_err(|e| e.to_string())?;
+    assert_eq!(&final_bytes, b"WXYZEFGH12345678");
+    Ok(())
+}

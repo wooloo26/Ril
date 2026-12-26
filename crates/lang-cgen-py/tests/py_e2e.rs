@@ -1006,3 +1006,71 @@ fn main() @io -> () {
     assert_eq!(code, 0, "stderr:\n{stderr}\nstdout:\n{stdout}");
     assert_eq!(stdout.trim(), "35|99|1:88|1:7|1");
 }
+
+#[test]
+fn py_e2e_fs_atomic_ota_unix_sockets_and_csprng() {
+    let source = r#"
+use std/conc
+use std/crypto
+use std/fs
+use std/io
+use std/net
+use std/path
+use std/sys
+
+fn main() @io -> () {
+    let td = match Fs::temp_dir("ril_py_b2_") {
+        Ok(d) -> d
+        Err(e) -> panic(e)
+    }
+    defer Fs::cleanup_temp_dir(td)
+    let root = Fs::temp_dir_path(ref td)
+
+    let fs_ok = Fs::with_host(\-> {
+        let p1 = Path::join(root, "a.bin")
+        let lnk = Path::join(root, "cur")
+        match Fs::write_atomic(p1, bytes"PY_OTA") { Ok() -> (); Err(e) -> panic(e) }
+        match Fs::set_executable(p1) { Ok() -> (); Err(e) -> panic(e) }
+        match Fs::symlink(p1, lnk) { Ok() -> (); Err(e) -> panic(e) }
+        let tgt = match Fs::read_link(lnk) { Ok(t) -> t; Err(e) -> panic(e) }
+        let data = match Fs::read_bytes(lnk) { Ok(d) -> d; Err(e) -> panic(e) }
+        if tgt == p1 && data == bytes"PY_OTA" { 1 } else { 0 }
+    })
+
+    let unix_msg = Conc::with_host(\-> Net::with_host(\-> {
+        let sp = Path::join(root, "py.sock")
+        let ul = match Net::unix_listen(sp) { Ok(l) -> l; Err(e) -> panic(Net::err_message(e)) }
+        defer Net::Unix::close_listener(ul)
+        Conc::scope(\mut s -> {
+            let cli = Conc::spawn(mut s, \-> {
+                let uc = match Net::unix_connect(sp) { Ok(c) -> c; Err(e) -> panic(Net::err_message(e)) }
+                defer Net::Unix::close_stream(uc)
+                match Net::Unix::write(ref uc, bytes"py_unix") { Ok(_) -> (); Err(e) -> panic(Net::err_message(e)) }
+            })
+            let srv = match Net::Unix::accept(ref ul) { Ok(a) -> a; Err(e) -> panic(Net::err_message(e)) }
+            defer Net::Unix::close_stream(srv)
+            let got = match Net::Unix::read(ref srv, 16) { Ok(b) -> b; Err(e) -> panic(Net::err_message(e)) }
+            Conc::join(cli)
+            String::decode_utf8(got) ?? ""
+        })
+    }))
+
+    let mut rbuf: [16]U8 = [in(let _, 0..16) -> 0]
+    match Sys::Random::fill(mut rbuf) { Ok() -> (); Err(_) -> panic("random failed") }
+    let seeded_ok = Crypto::with_seeded_entropy(42, \-> {
+        let b1 = match Crypto::random_bytes(8) { Ok(b) -> b; Err(e) -> panic(e) }
+        len(b1) == 8
+    })
+    let host_ok = Crypto::with_host_entropy(\-> {
+        let b2 = match Crypto::random_bytes(12) { Ok(b) -> b; Err(e) -> panic(e) }
+        len(b2) == 12
+    })
+    Io::with_host(\-> Io::println("{fs_ok}|{unix_msg}|{seeded_ok}|{host_ok}"))
+}
+"#;
+    let out = compile_ril_to_py(source, Unit::Bin, "b2_py.ril")
+        .unwrap_or_else(|diags| panic!("py b2 compile failed: {diags:#?}"));
+    let (code, stdout, stderr) = run_py(&out.py, &[]);
+    assert_eq!(code, 0, "stderr:\n{stderr}\nstdout:\n{stdout}");
+    assert_eq!(stdout.trim(), "1|py_unix|true|true");
+}

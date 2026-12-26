@@ -92,6 +92,12 @@ export function createBrowserHost(): RilHostAdapter {
     netTcpListen(): RilValue {
       return $err(13n);
     },
+    netTcpListenOpts(): RilValue {
+      return $err(13n);
+    },
+    netTcpSetOptions(): RilValue {
+      return $err(13n);
+    },
     netTcpAccept(): RilValue {
       return $err(13n);
     },
@@ -124,6 +130,27 @@ export function createBrowserHost(): RilHostAdapter {
     },
     netUdpLocalAddr(): RilValue {
       return $err(13n);
+    },
+    netUnixConnect(): RilValue {
+      return $err(13n);
+    },
+    netUnixListen(): RilValue {
+      return $err(13n);
+    },
+    netUnixAccept(): RilValue {
+      return $err(13n);
+    },
+    netUnixRead(): RilValue {
+      return $err(13n);
+    },
+    netUnixWrite(): RilValue {
+      return $err(13n);
+    },
+    netUnixClose(): RilValue {
+      return $UNIT;
+    },
+    netUnixListenerClose(): RilValue {
+      return $UNIT;
     },
     // @ril-end-section
   };

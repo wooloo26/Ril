@@ -180,6 +180,15 @@ macro_rules! define_runtime_ops {
                         | Self::SysFdSetNonblocking
                         | Self::SysFdPollMany
                         | Self::SysFdIoctl
+                        | Self::SysFdSync
+                        | Self::SysFdDatasync
+                        | Self::SysFdIoctlBytes
+                        | Self::SysMmapFd
+                        | Self::SysMunmap
+                        | Self::SysMmapLen
+                        | Self::SysMmapReadInto
+                        | Self::SysMmapWriteFrom
+                        | Self::SysRandomFill
                         | Self::SysExit
                         | Self::AtomicAlloc
                         | Self::AtomicFree
@@ -322,6 +331,10 @@ define_runtime_ops! {
     FsRemoveDirAll => { sym: "lrt_fs_remove_dir_all", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: false },
     FsRename => { sym: "lrt_fs_rename", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: false },
     FsMakeTempDir => { sym: "lrt_fs_make_temp_dir", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: false },
+    FsReadLink => { sym: "lrt_fs_read_link", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: false },
+    FsSymlink => { sym: "lrt_fs_symlink", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: false },
+    FsSync => { sym: "lrt_fs_sync", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: false },
+    FsSetMode => { sym: "lrt_fs_set_mode", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: false },
     ProcRun => { sym: "lrt_proc_run", takes_rt: true, params: [I64, I64, I64, I64, I64, I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: false },
     ProcExit => { sym: "lrt_proc_exit", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: false },
     ProcSpawn => { sym: "lrt_proc_spawn", takes_rt: true, params: [I64, I64, I64, I64, I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: false },
@@ -526,6 +539,15 @@ define_runtime_ops! {
     SysFdSetNonblocking => { sym: "lrt_sys_fd_set_nonblocking", takes_rt: true, params: [I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: true },
     SysFdPollMany => { sym: "lrt_sys_fd_poll_many", takes_rt: true, params: [I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: true },
     SysFdIoctl => { sym: "lrt_sys_fd_ioctl", takes_rt: true, params: [I64, I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: true },
+    SysFdSync => { sym: "lrt_sys_fd_sync", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: true },
+    SysFdDatasync => { sym: "lrt_sys_fd_datasync", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: true },
+    SysFdIoctlBytes => { sym: "lrt_sys_fd_ioctl_bytes", takes_rt: true, params: [I64, I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: true },
+    SysMmapFd => { sym: "lrt_sys_mmap_fd", takes_rt: true, params: [I64, I64, I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: true },
+    SysMunmap => { sym: "lrt_sys_munmap", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: true },
+    SysMmapLen => { sym: "lrt_sys_mmap_len", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: Pure, inline: None, feat: OS_HOST, core_rt: true },
+    SysMmapReadInto => { sym: "lrt_sys_mmap_read_into", takes_rt: true, params: [I64, I64, I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: true },
+    SysMmapWriteFrom => { sym: "lrt_sys_mmap_write_from", takes_rt: true, params: [I64, I64, I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: true },
+    SysRandomFill => { sym: "lrt_sys_random_fill", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: true },
     SysClzU32 => { sym: "lrt_sys_clz_u32", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: Pure, inline: None, feat: CORE, core_rt: true },
     SysCtzU32 => { sym: "lrt_sys_ctz_u32", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: Pure, inline: None, feat: CORE, core_rt: true },
     SysPopcountU32 => { sym: "lrt_sys_popcount_u32", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: Pure, inline: None, feat: CORE, core_rt: true },
@@ -546,6 +568,17 @@ define_runtime_ops! {
     NetUdpRecvFrom => { sym: "lrt_net_udp_recv_from", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: NET, core_rt: false },
     NetUdpClose => { sym: "lrt_net_udp_close", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: NET, core_rt: false },
     NetUdpLocalAddr => { sym: "lrt_net_udp_local_addr", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: NET, core_rt: false },
+    NetTcpListenOpts => { sym: "lrt_net_tcp_listen_opts", takes_rt: true, params: [I64, I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: NET, core_rt: false },
+    NetTcpSetOptions => { sym: "lrt_net_tcp_set_options", takes_rt: true, params: [I64, I64, I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: NET, core_rt: false },
+    NetTcpIntoFd => { sym: "lrt_net_tcp_into_fd", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: NET, core_rt: false },
+    NetUnixConnect => { sym: "lrt_net_unix_connect", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: NET, core_rt: false },
+    NetUnixListen => { sym: "lrt_net_unix_listen", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: NET, core_rt: false },
+    NetUnixAccept => { sym: "lrt_net_unix_accept", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: NET, core_rt: false },
+    NetUnixRead => { sym: "lrt_net_unix_read", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: NET, core_rt: false },
+    NetUnixWrite => { sym: "lrt_net_unix_write", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: NET, core_rt: false },
+    NetUnixClose => { sym: "lrt_net_unix_close", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: NET, core_rt: false },
+    NetUnixListenerClose => { sym: "lrt_net_unix_listener_close", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: NET, core_rt: false },
+    NetUnixIntoFd => { sym: "lrt_net_unix_into_fd", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: NET, core_rt: false },
 
     // Lexical bump-arena boundaries (`FLAG_UNMANAGED | FLAG_ARENA`) & cross-frame OOM unwind
     ArenaScopeEnter => { sym: "lrt_arena_scope_enter", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: false, mem: ClobberAll, inline: None, feat: ARENA, core_rt: true },
