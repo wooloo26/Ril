@@ -7,9 +7,9 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-use lang_cgen as cranelift;
+use lang_cgen_native as cranelift;
 use lang_mir as mir;
-use lang_pkg::{ExecOutput, VirtualPackage, run_worker};
+use lang_session::{ExecOutput, VirtualPackage, run_worker};
 use lang_source::diag::Diagnostic;
 use serde::{Deserialize, Serialize};
 
@@ -293,7 +293,7 @@ impl Compiler {
         }
         let (typed, analysis, _, _) = self.analyze_arc(package)?;
         let iface = self.interface_arc(package)?;
-        if package.unit == lang_pkg::Unit::Cdylib {
+        if package.unit == lang_session::Unit::Cdylib {
             for (name, export) in &iface.functions {
                 if !export.public || export.compile_time {
                     continue;
@@ -407,7 +407,7 @@ impl Compiler {
                 p.to_path_buf()
             }
             None => {
-                if package.unit == lang_pkg::Unit::Cdylib {
+                if package.unit == lang_session::Unit::Cdylib {
                     out_dir.join(crate::c::default_cdylib_filename(module_stem))
                 } else {
                     out_dir.join(format!("lib{module_stem}.a"))
@@ -415,7 +415,7 @@ impl Compiler {
             }
         };
 
-        if package.unit == lang_pkg::Unit::Cdylib {
+        if package.unit == lang_session::Unit::Cdylib {
             let runtime = if use_core_rt {
                 runtime_core_archive_for(triple)?
             } else {
@@ -1222,7 +1222,7 @@ mod tests {
     use super::*;
 
     fn pkg_with(src: &str) -> VirtualPackage {
-        let mut pkg = VirtualPackage::new(lang_pkg::Unit::Bin);
+        let mut pkg = VirtualPackage::new(lang_session::Unit::Bin);
         pkg.insert(PathBuf::from("pkg/main.ril"), src.as_bytes().to_vec());
         pkg
     }

@@ -35,7 +35,7 @@ impl Checker<'_> {
             );
         }
         use crate::check::{RecurFrame, RecurRangeSlot, RecurSlot, RecurTerminationTrack};
-        use crate::dbm::{Atom, Place};
+        use crate::solver::{Atom, Place};
 
         let mut loop_env = Box::new(env.clone());
         let mut slots = Vec::with_capacity(inits.len());
@@ -425,7 +425,7 @@ impl Checker<'_> {
                                 );
                             }
                             let goal =
-                                crate::dbm::ProofPred::diff_le(Some(Atom::Zero), Some(atom), 0);
+                                crate::solver::ProofPred::diff_le(Some(Atom::Zero), Some(atom), 0);
                             self.attach_proof_failure_notes(&mut diag, &rank_dbm, &goal);
                             diag = diag.with_help(
                                 "prove measure >= 0 on loop entry (e.g. via a loop invariant `where (m >= 0)`)",
@@ -969,7 +969,7 @@ impl Checker<'_> {
         elem_ty: &Ty,
         facts: &InSourceFacts,
     ) -> Vec<DefinitionId> {
-        use crate::dbm::{Atom, Place};
+        use crate::solver::{Atom, Place};
         let pat_span = self.ast(env.ctx.file).pattern(pattern).span;
         let (inner_pat, ann_ty_id) = match &self.ast(env.ctx.file).pattern(pattern).value {
             syntax::Pattern::Typed { pattern: inner, ty } => (*inner, Some(*ty)),
@@ -1376,13 +1376,13 @@ enum InSourceFacts {
         inclusive: bool,
     },
     Array {
-        place: Option<crate::dbm::Place>,
+        place: Option<crate::solver::Place>,
     },
     Bytes,
     Map {
-        place: Option<crate::dbm::Place>,
+        place: Option<crate::solver::Place>,
     },
     Set {
-        place: Option<crate::dbm::Place>,
+        place: Option<crate::solver::Place>,
     },
 }

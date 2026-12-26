@@ -8,7 +8,7 @@ use num_traits::ToPrimitive;
 use crate::{
     Ty, Value,
     check::{Checker, Env},
-    dbm::{Atom, Dbm, KeyConst, ProofPred},
+    solver::{Atom, Dbm, KeyConst, ProofPred},
 };
 
 use super::{CallReturnProof, CallerArgRef, LinExpr, ProofArgVal, ReturnAtom};
@@ -378,7 +378,7 @@ impl Checker<'_> {
                             {
                                 parts.push(ProofPred::FloatBound {
                                     atom: ReturnAtom::SubjectVal(Vec::new()),
-                                    constraint: crate::dbm::FloatConstraint::Ge,
+                                    constraint: crate::solver::FloatConstraint::Ge,
                                     rhs: Some(rhs),
                                     negated: false,
                                 });
@@ -389,9 +389,9 @@ impl Checker<'_> {
                                 parts.push(ProofPred::FloatBound {
                                     atom: ReturnAtom::SubjectVal(Vec::new()),
                                     constraint: if *inclusive {
-                                        crate::dbm::FloatConstraint::Le
+                                        crate::solver::FloatConstraint::Le
                                     } else {
-                                        crate::dbm::FloatConstraint::Lt
+                                        crate::solver::FloatConstraint::Lt
                                     },
                                     rhs: Some(rhs),
                                     negated: false,
@@ -656,7 +656,7 @@ impl Checker<'_> {
     /// Returns `(is_len, path, idx_id, off + k)`.
     pub(crate) fn collect_pred_self_eq_witnesses(
         pred: &ProofPred<crate::RefinementAtom>,
-    ) -> Vec<(bool, Vec<crate::dbm::PathStep>, DefinitionId, i128)> {
+    ) -> Vec<(bool, Vec<crate::solver::PathStep>, DefinitionId, i128)> {
         let mut flat = Vec::new();
         fn flatten<'a>(
             p: &'a ProofPred<crate::RefinementAtom>,
@@ -720,7 +720,7 @@ impl Checker<'_> {
     fn find_pred_self_eq_bound(
         pred: &ProofPred<crate::RefinementAtom>,
         want_len: bool,
-        want_path: &[crate::dbm::PathStep],
+        want_path: &[crate::solver::PathStep],
     ) -> Option<crate::BoundExpr> {
         let mut flat = Vec::new();
         fn flatten<'a>(

@@ -4,10 +4,10 @@ use lang_syntax::syntax::{Expr, ExprId, StmtKind};
 use crate::{
     Ty,
     check::Checker,
-    dbm::{Atom, Dbm},
     env::DbmCtx,
     narrowing::relate::RangeBounds,
     proofs::{LinExpr, ReturnAtom},
+    solver::{Atom, Dbm},
 };
 
 impl Checker<'_> {

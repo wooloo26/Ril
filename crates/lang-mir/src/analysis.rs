@@ -1,6 +1,6 @@
 //! Unified whole-program MIR reachability, runtime feature slicing, and runtime profile analysis.
 //!
-//! Single source of truth consumed by `lang-mir` (`verify_mem_contracts`), `lang-cgen`
+//! Single source of truth consumed by `lang-mir` (`verify_mem_contracts`), `lang-cgen-native`
 //! (Cranelift AOT/JIT runtime selection), and `lang-cgen-c` (C11 validation & header slicing).
 
 use std::collections::{BTreeSet, VecDeque};

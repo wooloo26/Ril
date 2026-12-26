@@ -8,8 +8,8 @@ use num_traits::ToPrimitive;
 use crate::{
     ProofAstArg, Ty, Value,
     check::{Checker, Env},
-    dbm::{Atom, KeyConst, PathStep, Place},
     forms::partition_type_fn_params,
+    solver::{Atom, KeyConst, PathStep, Place},
 };
 
 use super::{CallerArgRef, ProofArgVal, ast_arg_to_proof_val};

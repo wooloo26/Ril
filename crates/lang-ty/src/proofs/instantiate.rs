@@ -5,7 +5,7 @@ use lang_syntax::syntax::{Expr, ExprId, StmtKind};
 
 use crate::{
     check::{Checker, Env},
-    dbm::{Atom, Dbm, KeyConst, PathStep, Place, ProofAtom, ProofPlace, ProofPred},
+    solver::{Atom, Dbm, KeyConst, PathStep, Place, ProofAtom, ProofPlace, ProofPred},
 };
 
 use super::ProofArgVal;

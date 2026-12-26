@@ -8,7 +8,7 @@ use num_traits::ToPrimitive;
 use crate::{
     Ty, Value,
     check::Checker,
-    dbm::{FloatConstraint, KeyConst, PathStep, ProofAtom, ProofPlace, ProofPred},
+    solver::{FloatConstraint, KeyConst, PathStep, ProofAtom, ProofPlace, ProofPred},
 };
 
 use super::{LinExpr, LowerError, TfLocal, lower_range_pred};

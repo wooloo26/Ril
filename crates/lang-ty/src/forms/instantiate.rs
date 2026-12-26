@@ -145,7 +145,7 @@ impl Checker<'_> {
                         )
                     {
                         return Some(crate::env::SymVal::Bound(crate::BoundExpr::Place(
-                            crate::dbm::Place::local(id),
+                            crate::solver::Place::local(id),
                             0,
                         )));
                     }
@@ -161,9 +161,9 @@ impl Checker<'_> {
         local: &Env,
         param: &GenericParam,
         bound: &crate::BoundExpr,
-    ) -> Vec<crate::dbm::ProofPred<crate::RefinementAtom>> {
+    ) -> Vec<crate::solver::ProofPred<crate::RefinementAtom>> {
         use crate::RefinementAtom;
-        use crate::dbm::ProofPred;
+        use crate::solver::ProofPred;
         let mut out = Vec::new();
         let subj = RefinementAtom::Bound(bound.clone());
         let def_file = param.name.span.file;

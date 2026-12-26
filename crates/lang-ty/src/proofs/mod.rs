@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     ProofAstArg,
-    dbm::{
+    solver::{
         Atom, Dbm, FloatConstraint, KeyConst, PathStep, Place, ProofAtom, ProofPlace, ProofPred,
         preds_entail,
     },
@@ -208,7 +208,7 @@ pub(super) struct CallReturnProof {
     pub(super) is_payload: bool,
 }
 
-pub(super) use lang_dbm::LinExpr;
+pub(super) use lang_solver::LinExpr;
 
 #[derive(Clone)]
 pub(crate) enum TfLocal {

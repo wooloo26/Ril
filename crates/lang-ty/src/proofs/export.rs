@@ -10,7 +10,7 @@ use lang_syntax::syntax::{self, Expr, ExprId, StmtKind, Type};
 use crate::{
     ProofAstArg, Ty,
     check::{Checker, Env},
-    dbm::{Atom, Dbm, PathStep, Place, ProofAtom, ProofPlace, ProofPred},
+    solver::{Atom, Dbm, PathStep, Place, ProofAtom, ProofPlace, ProofPred},
 };
 
 use super::{
@@ -1454,7 +1454,7 @@ impl Checker<'_> {
             *diag = diag.clone().with_note(format!(
                 "solver atom budget reached ({}/{}); extract a helper or add a `let x |> ...` checkpoint",
                 dbm.atom_count(),
-                crate::dbm::MAX_DBM_ATOMS,
+                crate::solver::MAX_DBM_ATOMS,
             ));
             return;
         }

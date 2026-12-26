@@ -4,7 +4,7 @@ use std::{fs, path::Path, process::Command};
 
 use lang_cgen_c::CEmitOptions;
 use lang_driver::{Compiler, Driver, c::find_c_compiler};
-use lang_pkg::{Stage, Unit, VirtualPackage};
+use lang_session::{Stage, Unit, VirtualPackage};
 use lang_source::{
     diag::Code,
     target::{CompileTarget, NoProfile},
@@ -1229,7 +1229,7 @@ fn main() @io -> () {
 "#;
     let mut bad_pkg = VirtualPackage::new(Unit::Bin);
     bad_pkg.insert(bad_pkg.entry.clone(), bad_cb_src.as_bytes().to_vec());
-    let checked = Compiler::default().check(&bad_pkg, lang_pkg::Stage::Type);
+    let checked = Compiler::default().check(&bad_pkg, lang_session::Stage::Type);
     assert!(
         checked
             .result
@@ -1440,7 +1440,7 @@ fn main() @io -> () {
     leak_pkg.target = CompileTarget::C;
     leak_pkg.no = NoProfile::NOGC;
     leak_pkg.insert(leak_pkg.entry.clone(), leak_src.as_bytes().to_vec());
-    let leak_res = Compiler::default().check(&leak_pkg, lang_pkg::Stage::Access);
+    let leak_res = Compiler::default().check(&leak_pkg, lang_session::Stage::Access);
     assert!(
         leak_res
             .result
@@ -2205,7 +2205,7 @@ pub fn ok(v: BadAlign) -> |> U32 { v._.x }
     bad_pkg.target = CompileTarget::C;
     bad_pkg.no = NoProfile::NOGC;
     bad_pkg.insert(bad_pkg.entry.clone(), bad_align_src.as_bytes().to_vec());
-    let bad_res = Compiler::default().check(&bad_pkg, lang_pkg::Stage::Type);
+    let bad_res = Compiler::default().check(&bad_pkg, lang_session::Stage::Type);
     assert!(
         bad_res
             .result
@@ -3493,7 +3493,7 @@ fn main() @io -> () {
         bad_pkg.target = CompileTarget::C;
         bad_pkg.no = NoProfile::NOGC;
         bad_pkg.insert(bad_pkg.entry.clone(), bad_src.as_bytes().to_vec());
-        let res = Compiler::default().check(&bad_pkg, lang_pkg::Stage::Access);
+        let res = Compiler::default().check(&bad_pkg, lang_session::Stage::Access);
         assert!(
             res.result
                 .diagnostics

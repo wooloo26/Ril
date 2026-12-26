@@ -7,7 +7,7 @@ mod shield;
 mod spec;
 
 pub use doc::{discover_doc, doc_suite};
-pub use lang_pkg::{
+pub use lang_session::{
     CheckResult, ExecOutput, Stage, TestDriver, Unit, VirtualFile, VirtualPackage, WorkerError,
     run_worker,
 };

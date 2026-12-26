@@ -570,24 +570,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "lang-cgen"
-version = "0.1.0"
-dependencies = [
- "cranelift-codegen",
- "cranelift-frontend",
- "cranelift-jit",
- "cranelift-module",
- "cranelift-native",
- "cranelift-object",
- "lang-abi",
- "lang-mir",
- "lang-rt",
- "lang-source",
- "sha2",
- "target-lexicon",
-]
-
-[[package]]
 name = "lang-cgen-c"
 version = "0.1.0"
 dependencies = [
@@ -608,6 +590,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "lang-cgen-native"
+version = "0.1.0"
+dependencies = [
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "cranelift-jit",
+ "cranelift-module",
+ "cranelift-native",
+ "cranelift-object",
+ "lang-abi",
+ "lang-mir",
+ "lang-rt",
+ "lang-source",
+ "sha2",
+ "target-lexicon",
+]
+
+[[package]]
 name = "lang-cgen-py"
 version = "0.1.0"
 dependencies = [
@@ -619,26 +619,18 @@ dependencies = [
 ]
 
 [[package]]
-name = "lang-dbm"
-version = "0.1.0"
-dependencies = [
- "lang-source",
- "serde",
-]
-
-[[package]]
 name = "lang-driver"
 version = "0.1.0"
 dependencies = [
  "lang-access",
- "lang-cgen",
  "lang-cgen-c",
  "lang-cgen-js",
+ "lang-cgen-native",
  "lang-cgen-py",
  "lang-hir",
  "lang-lint",
  "lang-mir",
- "lang-pkg",
+ "lang-session",
  "lang-source",
  "lang-syntax",
  "lang-ty",
@@ -653,7 +645,7 @@ name = "lang-fuzz"
 version = "0.1.0"
 dependencies = [
  "lang-access",
- "lang-cgen",
+ "lang-cgen-native",
  "lang-driver",
  "lang-hir",
  "lang-mir",
@@ -704,13 +696,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "lang-pkg"
-version = "0.1.0"
-dependencies = [
- "lang-source",
-]
-
-[[package]]
 name = "lang-rt"
 version = "0.1.0"
 dependencies = [
@@ -726,6 +711,21 @@ name = "lang-rt-core"
 version = "0.1.0"
 dependencies = [
  "lang-abi",
+]
+
+[[package]]
+name = "lang-session"
+version = "0.1.0"
+dependencies = [
+ "lang-source",
+]
+
+[[package]]
+name = "lang-solver"
+version = "0.1.0"
+dependencies = [
+ "lang-source",
+ "serde",
 ]
 
 [[package]]
@@ -751,7 +751,7 @@ dependencies = [
 name = "lang-test"
 version = "0.1.0"
 dependencies = [
- "lang-pkg",
+ "lang-session",
  "lang-source",
  "libtest-mimic",
  "tempfile",
@@ -761,8 +761,8 @@ dependencies = [
 name = "lang-ty"
 version = "0.1.0"
 dependencies = [
- "lang-dbm",
  "lang-hir",
+ "lang-solver",
  "lang-source",
  "lang-syntax",
  "num-bigint",

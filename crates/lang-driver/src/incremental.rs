@@ -9,7 +9,7 @@ use lang_access::{Analysis, iface::Interface};
 use lang_hir as hir;
 #[cfg(feature = "native")]
 use lang_mir as mir;
-use lang_pkg::{CheckResult, CompileTarget, NoProfile, Stage, Unit};
+use lang_session::{CheckResult, CompileTarget, NoProfile, Stage, Unit};
 use lang_source::{
     diag::{Code, Diagnostic},
     span::{FileId, SourceFile, SourceMap, Span},

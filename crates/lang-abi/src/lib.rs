@@ -1,4 +1,4 @@
-//! Shared ABI contract between `lang-mir`, `lang-cgen`, and `lang-rt`.
+//! Shared ABI contract between `lang-mir`, `lang-cgen-native`, and `lang-rt`.
 //!
 //! All tagged-value bit encodings, heap object kinds/flags, `#[repr(C)]` struct field
 //! offsets, effect handler arm codes, and typed `lrt_*` runtime symbols live here as

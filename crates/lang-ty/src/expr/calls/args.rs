@@ -505,7 +505,7 @@ impl Checker<'_> {
 
     pub(super) fn record_disjoint_index_pairs(&mut self, env: &Env, args: &[Argument]) {
         let ast = self.ast(env.ctx.file);
-        let mut indexed: Vec<(Span, crate::dbm::Place, ExprId)> = Vec::new();
+        let mut indexed: Vec<(Span, crate::solver::Place, ExprId)> = Vec::new();
         for arg in args {
             if arg.mode != Mode::Mut {
                 continue;
@@ -541,7 +541,7 @@ impl Checker<'_> {
                 let mut scratch = env.flow.refinements.dbm.clone();
                 let a_atom = self.expr_to_atom(dctx, &mut scratch, *idx_a);
                 let b_atom = self.expr_to_atom(dctx, &mut scratch, *idx_b);
-                let neq_pred = crate::dbm::ProofPred::diff_ne(Some(a_atom), Some(b_atom), 0);
+                let neq_pred = crate::solver::ProofPred::diff_ne(Some(a_atom), Some(b_atom), 0);
                 if scratch.entails(&neq_pred) {
                     self.proofs.disjoint_index_pairs.insert((*span_a, *span_b));
                     self.proofs.disjoint_index_pairs.insert((*span_b, *span_a));

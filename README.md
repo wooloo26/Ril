@@ -160,7 +160,7 @@ pub fn sum_prefix(xs: []int, n |> 0..=Len<xs>) -> int {
 There are no macros, no trait boilerplate, and no separate language for type gymnastics. `meta fn` and `type` share one compile-time layer: `meta fn` computes compile-time values (constants, field lists, static checks), and `type` computes erased types, constraints, and associated types in the same Ril syntax, calling `meta fn` directly. Even integer widths like `U8` are plain `type` definitions, and runtime code enters this layer with `meta` expressions or `meta match <T>`.
 
 ```ril
--- Integer widths are plain range types (`std/core` defines `pub type U8 = 0..=255` this way)
+-- Integer widths are plain range types (`std/prim` defines `pub type U8 = 0..=255` this way)
 pub type U24 = 0..=0xFFFFFF
 
 -- `meta fn` runs normal Ril at compile time

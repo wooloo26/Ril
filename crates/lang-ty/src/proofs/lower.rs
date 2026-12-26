@@ -8,8 +8,8 @@ use num_traits::ToPrimitive;
 use crate::{
     Ty,
     check::{Checker, Env, Phase},
-    dbm::{Atom, Dbm, KeyConst, ProofAtom, ProofPlace, ProofPred},
     forms::partition_type_fn_params,
+    solver::{Atom, Dbm, KeyConst, ProofAtom, ProofPlace, ProofPred},
 };
 
 use super::{LowerError, LoweredTypeFn, ProofArgVal, TfLocal, substitute_tf_pred};
@@ -328,7 +328,7 @@ impl Checker<'_> {
                         {
                             parts.push(ProofPred::FloatBound {
                                 atom: quant_val.clone(),
-                                constraint: crate::dbm::FloatConstraint::Ge,
+                                constraint: crate::solver::FloatConstraint::Ge,
                                 rhs: Some(rhs),
                                 negated: false,
                             });
@@ -339,9 +339,9 @@ impl Checker<'_> {
                             parts.push(ProofPred::FloatBound {
                                 atom: quant_val.clone(),
                                 constraint: if *inclusive {
-                                    crate::dbm::FloatConstraint::Le
+                                    crate::solver::FloatConstraint::Le
                                 } else {
-                                    crate::dbm::FloatConstraint::Lt
+                                    crate::solver::FloatConstraint::Lt
                                 },
                                 rhs: Some(rhs),
                                 negated: false,
@@ -634,7 +634,7 @@ impl Checker<'_> {
                     {
                         parts.push(ProofPred::FloatBound {
                             atom: subj.clone(),
-                            constraint: crate::dbm::FloatConstraint::Ge,
+                            constraint: crate::solver::FloatConstraint::Ge,
                             rhs: Some(ProofAtom::Const(KeyConst::F64(lo_f.to_bits()))),
                             negated: false,
                         });
@@ -645,9 +645,9 @@ impl Checker<'_> {
                         parts.push(ProofPred::FloatBound {
                             atom: subj,
                             constraint: if inclusive {
-                                crate::dbm::FloatConstraint::Le
+                                crate::solver::FloatConstraint::Le
                             } else {
-                                crate::dbm::FloatConstraint::Lt
+                                crate::solver::FloatConstraint::Lt
                             },
                             rhs: Some(ProofAtom::Const(KeyConst::F64(hi_f.to_bits()))),
                             negated: false,
@@ -758,7 +758,7 @@ impl Checker<'_> {
                                 {
                                     parts.push(ProofPred::FloatBound {
                                         atom: subj.clone(),
-                                        constraint: crate::dbm::FloatConstraint::Ge,
+                                        constraint: crate::solver::FloatConstraint::Ge,
                                         rhs: Some(ProofAtom::Const(KeyConst::F64(lo_f.to_bits()))),
                                         negated: false,
                                     });
@@ -769,9 +769,9 @@ impl Checker<'_> {
                                     parts.push(ProofPred::FloatBound {
                                         atom: subj.clone(),
                                         constraint: if *inclusive {
-                                            crate::dbm::FloatConstraint::Le
+                                            crate::solver::FloatConstraint::Le
                                         } else {
-                                            crate::dbm::FloatConstraint::Lt
+                                            crate::solver::FloatConstraint::Lt
                                         },
                                         rhs: Some(ProofAtom::Const(KeyConst::F64(hi_f.to_bits()))),
                                         negated: false,

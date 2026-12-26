@@ -7,10 +7,10 @@ use num_traits::ToPrimitive;
 use crate::{
     Ty, Value,
     check::{Checker, Env},
-    dbm::{Atom, Dbm, KeyConst, PathStep, Place},
     env::DbmCtx,
     narrowing::relate::RangeBounds,
     proofs::LinExpr,
+    solver::{Atom, Dbm, KeyConst, PathStep, Place},
 };
 
 impl Checker<'_> {
@@ -806,7 +806,7 @@ impl Checker<'_> {
                                 disj.push(p);
                             }
                             if !disj.is_empty() {
-                                dbm.assume(&crate::dbm::ProofPred::or(disj));
+                                dbm.assume(&crate::solver::ProofPred::or(disj));
                             }
                             dbm.forget_temps();
                         }
@@ -817,9 +817,9 @@ impl Checker<'_> {
                             if let Some(lo_b) = lo
                                 && let Some(rhs) = self.float_bound_to_atom(dctx, dbm, lo_b)
                             {
-                                disj.push(crate::dbm::ProofPred::FloatBound {
+                                disj.push(crate::solver::ProofPred::FloatBound {
                                     atom: val_atom.clone(),
-                                    constraint: crate::dbm::FloatConstraint::Ge,
+                                    constraint: crate::solver::FloatConstraint::Ge,
                                     rhs: Some(rhs),
                                     negated: true,
                                 });
@@ -827,19 +827,19 @@ impl Checker<'_> {
                             if let Some(hi_b) = hi
                                 && let Some(rhs) = self.float_bound_to_atom(dctx, dbm, hi_b)
                             {
-                                disj.push(crate::dbm::ProofPred::FloatBound {
+                                disj.push(crate::solver::ProofPred::FloatBound {
                                     atom: val_atom,
                                     constraint: if *inclusive {
-                                        crate::dbm::FloatConstraint::Le
+                                        crate::solver::FloatConstraint::Le
                                     } else {
-                                        crate::dbm::FloatConstraint::Lt
+                                        crate::solver::FloatConstraint::Lt
                                     },
                                     rhs: Some(rhs),
                                     negated: true,
                                 });
                             }
                             if !disj.is_empty() {
-                                dbm.assume(&crate::dbm::ProofPred::or(disj));
+                                dbm.assume(&crate::solver::ProofPred::or(disj));
                             }
                             dbm.forget_temps();
                         }
@@ -868,7 +868,7 @@ impl Checker<'_> {
                                     disj.push(pred);
                                 }
                                 if !disj.is_empty() {
-                                    dbm.assume(&crate::dbm::ProofPred::or(disj));
+                                    dbm.assume(&crate::solver::ProofPred::or(disj));
                                 }
                                 dbm.forget_temps();
                             }
@@ -962,14 +962,14 @@ impl Checker<'_> {
             {
                 dbm.add_float_facts(
                     val_atom,
-                    lang_dbm::FloatFacts::from_const_f32(f32::from_bits(bits)),
+                    lang_solver::FloatFacts::from_const_f32(f32::from_bits(bits)),
                 );
             } else if let Some(Atom::KeyConst(KeyConst::F64(bits))) =
                 self.key_expr_to_atom(dctx, dbm, expr)
             {
                 dbm.add_float_facts(
                     val_atom,
-                    lang_dbm::FloatFacts::from_const(f64::from_bits(bits)),
+                    lang_solver::FloatFacts::from_const(f64::from_bits(bits)),
                 );
             }
         }

@@ -1,7 +1,7 @@
 use crate::{
     Ty, Value,
     check::{Checker, Env},
-    dbm::{Atom, ProofPred},
+    solver::{Atom, ProofPred},
 };
 use lang_source::{
     diag::{Code, Diagnostic},
@@ -15,7 +15,7 @@ impl Checker<'_> {
     pub(crate) fn verify_ty_refinements_on_atom(
         &mut self,
         env: &mut Env,
-        base_dbm: &crate::dbm::Dbm,
+        base_dbm: &crate::solver::Dbm,
         atom: Atom,
         actual_ty: Option<&Ty>,
         expected_ty: &Ty,

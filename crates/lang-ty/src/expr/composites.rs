@@ -268,16 +268,16 @@ impl Checker<'_> {
                                 && let Some(place) = self.resolve_place(env, be)
                             {
                                 let mut scratch = env.flow.refinements.dbm.clone();
-                                let len_a = crate::dbm::Atom::Len(place);
+                                let len_a = crate::solver::Atom::Len(place);
                                 let mut goals = Vec::new();
                                 if let Some(s) = start {
                                     let sa = self.expr_to_atom(env.dbm_ctx(), &mut scratch, *s);
-                                    goals.push(crate::dbm::ProofPred::diff_le(
+                                    goals.push(crate::solver::ProofPred::diff_le(
                                         None,
                                         Some(sa.clone()),
                                         0,
                                     ));
-                                    goals.push(crate::dbm::ProofPred::diff_le(
+                                    goals.push(crate::solver::ProofPred::diff_le(
                                         Some(sa),
                                         Some(len_a.clone()),
                                         0,
@@ -285,19 +285,19 @@ impl Checker<'_> {
                                 }
                                 if let Some(e) = end {
                                     let ea = self.expr_to_atom(env.dbm_ctx(), &mut scratch, *e);
-                                    goals.push(crate::dbm::ProofPred::diff_le(
+                                    goals.push(crate::solver::ProofPred::diff_le(
                                         None,
                                         Some(ea.clone()),
                                         0,
                                     ));
-                                    goals.push(crate::dbm::ProofPred::diff_le(
+                                    goals.push(crate::solver::ProofPred::diff_le(
                                         Some(ea),
                                         Some(len_a),
                                         0,
                                     ));
                                 }
                                 if !goals.is_empty() {
-                                    let goal = crate::dbm::ProofPred::and(goals);
+                                    let goal = crate::solver::ProofPred::and(goals);
                                     self.attach_proof_failure_notes(&mut diag, &scratch, &goal);
                                 }
                             }
@@ -362,10 +362,10 @@ impl Checker<'_> {
                         {
                             let mut scratch = env.flow.refinements.dbm.clone();
                             let ia = self.expr_to_atom(env.dbm_ctx(), &mut scratch, index);
-                            let len_a = crate::dbm::Atom::Len(place);
-                            let goal = crate::dbm::ProofPred::and(vec![
-                                crate::dbm::ProofPred::diff_le(None, Some(ia.clone()), 0),
-                                crate::dbm::ProofPred::diff_le(Some(ia), Some(len_a), -1),
+                            let len_a = crate::solver::Atom::Len(place);
+                            let goal = crate::solver::ProofPred::and(vec![
+                                crate::solver::ProofPred::diff_le(None, Some(ia.clone()), 0),
+                                crate::solver::ProofPred::diff_le(Some(ia), Some(len_a), -1),
                             ]);
                             self.attach_proof_failure_notes(&mut diag, &scratch, &goal);
                         }
@@ -542,7 +542,7 @@ impl Checker<'_> {
                     }
                 }
             } else if let Some(def_id) = self.resolve(field.name.span) {
-                let p = crate::dbm::Place::local(def_id);
+                let p = crate::solver::Place::local(def_id);
                 val_bounds.insert(
                     field.name.value.clone(),
                     crate::BoundExpr::Place(p.clone(), 0),
@@ -576,7 +576,7 @@ impl Checker<'_> {
                         self.verify_ty_refinements_on_atom(
                             env,
                             &dbm,
-                            crate::dbm::Atom::Val(crate::dbm::Place::local(def_id)),
+                            crate::solver::Atom::Val(crate::solver::Place::local(def_id)),
                             Some(&ty),
                             &found.ty,
                             crate::proofs::ProofReport {
@@ -647,10 +647,10 @@ impl Checker<'_> {
                         let mut dbm = env.flow.refinements.dbm.clone();
                         let field_atom = if let Some(ref base_place) = spread_place {
                             let mut sub = base_place.clone();
-                            sub.path.push(crate::dbm::PathStep::field(&fname));
-                            crate::dbm::Atom::Val(sub)
+                            sub.path.push(crate::solver::PathStep::field(&fname));
+                            crate::solver::Atom::Val(sub)
                         } else {
-                            let tmp = crate::dbm::Atom::Temp(spread_span.start as u32);
+                            let tmp = crate::solver::Atom::Temp(spread_span.start as u32);
                             self.constrain_atom_from_ty(env.dbm_ctx(), &mut dbm, &tmp, &smem.ty);
                             tmp
                         };
@@ -726,7 +726,7 @@ impl Checker<'_> {
                 self.verify_ty_refinements_on_atom(
                     env,
                     &dbm,
-                    crate::dbm::Atom::Val(crate::dbm::Place::local(def_id)),
+                    crate::solver::Atom::Val(crate::solver::Place::local(def_id)),
                     Some(&ty),
                     &inst_ty,
                     crate::proofs::ProofReport {

@@ -24,8 +24,8 @@ use num_traits::ToPrimitive;
 use super::{
     Ty, Value,
     check::{Checker, Env},
-    dbm::{Atom, Dbm, PathStep, Place},
     proofs::CallReturnProof,
+    solver::{Atom, Dbm, PathStep, Place},
 };
 
 /// Copy-on-Write `Arc<Dbm>` wrapper so `Env::clone()` is O(1), empty `Refinements` share a
@@ -504,7 +504,7 @@ impl Checker<'_> {
         &self,
         env: &Env,
         expr: ExprId,
-    ) -> Option<super::dbm::Place> {
+    ) -> Option<super::solver::Place> {
         let ast = self.ast(env.ctx.file);
         let (callee_id, target_expr) = match &ast.expr(expr).value {
             Expr::Call { callee, args } => {

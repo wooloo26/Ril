@@ -4,15 +4,15 @@ use lang_hir::{DefinitionId, Program, ScopeId};
 use lang_source::span::Span;
 use lang_syntax::syntax::{Mode, Visibility};
 
-use crate::{Display, Value, check, dbm, proofs};
+use crate::{Display, Value, check, proofs, solver};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum BoundExpr {
     Const(i128),
-    Place(dbm::Place, i128),
-    Len(dbm::Place, i128),
-    EntryVal(dbm::Place, i128),
-    EntryLen(dbm::Place, i128),
+    Place(solver::Place, i128),
+    Len(solver::Place, i128),
+    EntryVal(solver::Place, i128),
+    EntryLen(solver::Place, i128),
     /// Self-relative Sigma dependent record sibling field value (`sib + offset`).
     SelfField(String, i128),
     /// Self-relative Sigma dependent record sibling field length (`Len<sib> + offset`).
@@ -34,16 +34,16 @@ impl BoundExpr {
         }
     }
 
-    pub fn instantiate_self_field(&self, base: &dbm::Place) -> Self {
+    pub fn instantiate_self_field(&self, base: &solver::Place) -> Self {
         match self {
             Self::SelfField(name, off) => {
                 let mut p = base.clone();
-                p.path.push(dbm::PathStep::field(name));
+                p.path.push(solver::PathStep::field(name));
                 Self::Place(p, *off)
             }
             Self::SelfFieldLen(name, off) => {
                 let mut p = base.clone();
-                p.path.push(dbm::PathStep::field(name));
+                p.path.push(solver::PathStep::field(name));
                 Self::Len(p, *off)
             }
             other => other.clone(),
@@ -101,7 +101,7 @@ pub enum ProofAstArg {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum BoolSingletonPred {
     Has {
-        container: dbm::Place,
+        container: solver::Place,
         key: lang_syntax::syntax::ExprId,
     },
     Named {
@@ -114,20 +114,20 @@ pub enum BoolSingletonPred {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum FloatBound {
     Const(u64),
-    Place(dbm::Place),
+    Place(solver::Place),
     Expr(lang_source::span::FileId, lang_syntax::syntax::ExprId),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RefinementAtom {
     /// Subject value itself (`path.is_empty()`) or an immutable field/tuple projection (`m.rows`).
-    SelfVal(Vec<dbm::PathStep>),
+    SelfVal(Vec<solver::PathStep>),
     /// Length of the subject (`Len<m>`) or an immutable field projection (`Len<m.data>`).
-    SelfLen(Vec<dbm::PathStep>),
+    SelfLen(Vec<solver::PathStep>),
     /// Captured outer bound expression (constant, param/local `Place`, `Len`, `SelfField`, etc.).
     Bound(BoundExpr),
     /// Constant key value (bool/int/str/bytes/tag).
-    Const(dbm::KeyConst),
+    Const(solver::KeyConst),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -165,7 +165,7 @@ pub enum TypeRefinement {
         span: Span,
     },
     /// Self-contained, `.rili`-serializable predicate produced by `|> (\m -> ...)` and symbolic type functions.
-    Pred(lang_dbm::ProofPred<RefinementAtom>),
+    Pred(lang_solver::ProofPred<RefinementAtom>),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1049,7 +1049,7 @@ impl Ty {
         self.map_bound_exprs(&mut |b| b.rewrite_prior_fields(prior, used))
     }
 
-    pub fn instantiate_self_fields(&self, base: &dbm::Place) -> Self {
+    pub fn instantiate_self_fields(&self, base: &solver::Place) -> Self {
         self.map_bound_exprs(&mut |b| b.instantiate_self_field(base))
     }
 

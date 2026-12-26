@@ -6,7 +6,7 @@ use num_traits::ToPrimitive;
 use crate::{
     Ty, Value,
     check::Checker,
-    dbm::{KeyConst, ProofAtom, ProofPlace, ProofPred},
+    solver::{KeyConst, ProofAtom, ProofPlace, ProofPred},
 };
 
 use super::{ExportProof, LinExpr, TfLocal};
@@ -138,7 +138,7 @@ impl Checker<'_> {
                             {
                                 parts.push(ProofPred::FloatBound {
                                     atom: ProofAtom::Val(subject.clone()),
-                                    constraint: crate::dbm::FloatConstraint::Ge,
+                                    constraint: crate::solver::FloatConstraint::Ge,
                                     rhs: Some(rhs),
                                     negated: false,
                                 });
@@ -149,9 +149,9 @@ impl Checker<'_> {
                                 parts.push(ProofPred::FloatBound {
                                     atom: ProofAtom::Val(subject.clone()),
                                     constraint: if *inclusive {
-                                        crate::dbm::FloatConstraint::Le
+                                        crate::solver::FloatConstraint::Le
                                     } else {
-                                        crate::dbm::FloatConstraint::Lt
+                                        crate::solver::FloatConstraint::Lt
                                     },
                                     rhs: Some(rhs),
                                     negated: false,

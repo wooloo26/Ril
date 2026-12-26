@@ -1282,7 +1282,7 @@ fn oops(x: int) -> new []int {
     let mut gc_pkg = VirtualPackage::new(Unit::Lib);
     gc_pkg.insert(gc_pkg.entry.clone(), bad_gc.as_bytes().to_vec());
     let diags = Driver
-        .check(&gc_pkg, lang_pkg::Stage::Access)
+        .check(&gc_pkg, lang_session::Stage::Access)
         .result
         .diagnostics;
     assert!(
@@ -1300,7 +1300,7 @@ use @no(gc)
     let mut pos_pkg = VirtualPackage::new(Unit::Lib);
     pos_pkg.insert(pos_pkg.entry.clone(), bad_pos.as_bytes().to_vec());
     let pos_diags = Driver
-        .check(&pos_pkg, lang_pkg::Stage::Parse)
+        .check(&pos_pkg, lang_session::Stage::Parse)
         .result
         .diagnostics;
     assert!(
@@ -1642,7 +1642,7 @@ fn make_counter() &capture -> new fn(int |> U32) @no(gc) &up -> int {
         bad_shared_closure.as_bytes().to_vec(),
     );
     let diags = Driver
-        .check(&bad_pkg, lang_pkg::Stage::Access)
+        .check(&bad_pkg, lang_session::Stage::Access)
         .result
         .diagnostics;
     assert!(
@@ -1772,7 +1772,7 @@ fn bad() -> |> U8 {
     let mut bad_pkg = VirtualPackage::new(Unit::Lib);
     bad_pkg.insert(bad_pkg.entry.clone(), resumable_ctl.as_bytes().to_vec());
     let diags = Driver
-        .check(&bad_pkg, lang_pkg::Stage::Access)
+        .check(&bad_pkg, lang_session::Stage::Access)
         .result
         .diagnostics;
     assert!(
@@ -1791,7 +1791,7 @@ fn use_no_syntax_and_manifest_no_unification() -> Result<(), String> {
     let mut pkg = VirtualPackage::new(Unit::Lib);
     pkg.insert(pkg.entry.clone(), bad_vis.as_bytes().to_vec());
     let diags = Driver
-        .check(&pkg, lang_pkg::Stage::Parse)
+        .check(&pkg, lang_session::Stage::Parse)
         .result
         .diagnostics;
     assert!(
@@ -1826,7 +1826,7 @@ fn use_no_syntax_and_manifest_no_unification() -> Result<(), String> {
     io_pkg.no = NoProfile::parse_csv("io")?;
     io_pkg.insert(io_pkg.entry.clone(), io_src.as_bytes().to_vec());
     let io_diags = Driver
-        .check(&io_pkg, lang_pkg::Stage::Access)
+        .check(&io_pkg, lang_session::Stage::Access)
         .result
         .diagnostics;
     assert!(
@@ -1842,7 +1842,7 @@ fn use_no_syntax_and_manifest_no_unification() -> Result<(), String> {
     div_pkg.no = NoProfile::parse_csv("diverge")?;
     div_pkg.insert(div_pkg.entry.clone(), div_src.as_bytes().to_vec());
     let div_diags = Driver
-        .check(&div_pkg, lang_pkg::Stage::Access)
+        .check(&div_pkg, lang_session::Stage::Access)
         .result
         .diagnostics;
     assert!(

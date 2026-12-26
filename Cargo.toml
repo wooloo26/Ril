@@ -27,9 +27,9 @@ serde_json = "1.0.154"
 sha2 = "0.10.9"
 tempfile = "3.27.0"
 lang-abi = { path = "crates/lang-abi" }
-lang-pkg = { path = "crates/lang-pkg" }
+lang-session = { path = "crates/lang-session" }
 lang-std-embed = { path = "crates/lang-std-embed" }
-lang-dbm = { path = "crates/lang-dbm" }
+lang-solver = { path = "crates/lang-solver" }
 lang-source = { path = "crates/lang-source" }
 lang-syntax = { path = "crates/lang-syntax" }
 lang-hir = { path = "crates/lang-hir" }
@@ -37,7 +37,7 @@ lang-ty = { path = "crates/lang-ty" }
 lang-access = { path = "crates/lang-access" }
 lang-lint = { path = "crates/lang-lint" }
 lang-mir = { path = "crates/lang-mir" }
-lang-cgen = { path = "crates/lang-cgen" }
+lang-cgen-native = { path = "crates/lang-cgen-native" }
 lang-cgen-c = { path = "crates/lang-cgen-c" }
 lang-cgen-js = { path = "crates/lang-cgen-js" }
 lang-cgen-py = { path = "crates/lang-cgen-py" }
@@ -79,5 +79,5 @@ debug = "line-tables-only"
 opt-level = 2
 debug = false
 
-[profile.dev.package.lang-dbm]
+[profile.dev.package.lang-solver]
 opt-level = 2

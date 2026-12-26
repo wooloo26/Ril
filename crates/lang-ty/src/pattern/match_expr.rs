@@ -161,7 +161,7 @@ impl Checker<'_> {
         let staged = is_meta && self.stage_match(env, span, value, arms);
         let mut remaining_env = env.clone();
         let mut merged_dbm: Option<crate::narrowing::CowDbm> = None;
-        let mut merged_unpacked: HashSet<crate::dbm::Place> = HashSet::new();
+        let mut merged_unpacked: HashSet<crate::solver::Place> = HashSet::new();
         for (index, arm) in arms.iter().enumerate() {
             let mut local = remaining_env.clone();
             if staged {

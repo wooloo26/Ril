@@ -5,8 +5,8 @@ use lang_syntax::syntax::{self, Expr, ExprId, Mode, Pattern, StmtKind};
 
 use crate::{
     check::{Checker, Env, RecurRangeSlot, RecurSlot},
-    dbm::{Atom, Dbm, Place},
     env::DbmCtx,
+    solver::{Atom, Dbm, Place},
 };
 
 const MAX_WIDEN_NODES: usize = 256;

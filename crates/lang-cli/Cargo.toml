@@ -8,7 +8,7 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
-lang-pkg.workspace = true
+lang-session.workspace = true
 lang-source.workspace = true
 lang-syntax.workspace = true
 lang-lint.workspace = true

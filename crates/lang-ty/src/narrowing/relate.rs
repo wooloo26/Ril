@@ -6,9 +6,9 @@ use lang_syntax::syntax::{Expr, ExprId};
 use crate::{
     Ty, Value,
     check::{Checker, Env},
-    dbm::{Atom, Dbm, FloatConstraint, KeyConst, Place},
     env::DbmCtx,
     proofs::{LinExpr, ReturnAtom, ReturnPredExt},
+    solver::{Atom, Dbm, FloatConstraint, KeyConst, Place},
 };
 
 #[derive(Clone, Copy)]
@@ -238,7 +238,7 @@ impl Checker<'_> {
                         (true, false) => dbm.assume(&hi_neg),
                         (false, true) => dbm.assume(&lo_neg),
                         (false, false) => {
-                            dbm.assume(&crate::dbm::ProofPred::or(vec![lo_neg, hi_neg]));
+                            dbm.assume(&crate::solver::ProofPred::or(vec![lo_neg, hi_neg]));
                         }
                     }
                 }
@@ -406,7 +406,7 @@ impl Checker<'_> {
                     self.expr_to_disj_pred(dctx, dbm, *left, truth),
                     self.expr_to_disj_pred(dctx, dbm, *right, truth),
                 ) {
-                    dbm.assume(&crate::dbm::ProofPred::or(vec![lp, rp]));
+                    dbm.assume(&crate::solver::ProofPred::or(vec![lp, rp]));
                 }
             }
             Expr::Call { callee, args } => {
@@ -764,7 +764,7 @@ impl Checker<'_> {
                 {
                     let mut disj = Vec::with_capacity(3);
                     if matches!(la, Atom::Val(_)) {
-                        disj.push(crate::dbm::ProofPred::FloatBound {
+                        disj.push(crate::solver::ProofPred::FloatBound {
                             atom: la.clone(),
                             constraint: FloatConstraint::NonNaN,
                             rhs: None,
@@ -772,20 +772,20 @@ impl Checker<'_> {
                         });
                     }
                     if matches!(ra, Atom::Val(_)) {
-                        disj.push(crate::dbm::ProofPred::FloatBound {
+                        disj.push(crate::solver::ProofPred::FloatBound {
                             atom: ra.clone(),
                             constraint: FloatConstraint::NonNaN,
                             rhs: None,
                             negated: true,
                         });
                     }
-                    disj.push(crate::dbm::ProofPred::FloatBound {
+                    disj.push(crate::solver::ProofPred::FloatBound {
                         atom: la,
                         constraint: flipped,
                         rhs: Some(ra),
                         negated: false,
                     });
-                    dbm.assume(&crate::dbm::ProofPred::or(disj));
+                    dbm.assume(&crate::solver::ProofPred::or(disj));
                 }
             }
             return;
@@ -855,7 +855,7 @@ impl Checker<'_> {
         dbm: &mut Dbm,
         expr: ExprId,
         truth: bool,
-    ) -> Option<crate::dbm::ProofPred<Atom>> {
+    ) -> Option<crate::solver::ProofPred<Atom>> {
         let ast = self.ast(dctx.file);
         match &ast.expr(expr).value {
             Expr::Unary { op, value } if op.value == "!" => {
@@ -866,14 +866,14 @@ impl Checker<'_> {
             {
                 let l = self.expr_to_disj_pred(dctx, dbm, *left, truth)?;
                 let r = self.expr_to_disj_pred(dctx, dbm, *right, truth)?;
-                Some(crate::dbm::ProofPred::or(vec![l, r]))
+                Some(crate::solver::ProofPred::or(vec![l, r]))
             }
             Expr::Binary { op, left, right }
                 if (op.value == "&&" && truth) || (op.value == "||" && !truth) =>
             {
                 let l = self.expr_to_disj_pred(dctx, dbm, *left, truth)?;
                 let r = self.expr_to_disj_pred(dctx, dbm, *right, truth)?;
-                Some(crate::dbm::ProofPred::and(vec![l, r]))
+                Some(crate::solver::ProofPred::and(vec![l, r]))
             }
             Expr::Binary { op, left, right }
                 if matches!(op.value.as_str(), "==" | "!=" | "<" | "<=" | ">" | ">=") =>
@@ -902,7 +902,7 @@ impl Checker<'_> {
                     .get(&span)
                     .is_some_and(|t| matches!(self.normalize(t).erased_base(), Ty::Bool));
                 if is_bool && let Some(p) = self.resolve_place_in(dctx.file, expr) {
-                    Some(crate::dbm::ProofPred::Bool {
+                    Some(crate::solver::ProofPred::Bool {
                         atom: Atom::Val(p),
                         negated: !truth,
                     })
@@ -1047,19 +1047,19 @@ impl Checker<'_> {
                 dbm.unsat = true;
                 return;
             }
-            let t = lang_dbm::Tnum {
+            let t = lang_solver::Tnum {
                 val: cv,
                 mask: !m,
-                tail: lang_dbm::TailBits::Any,
+                tail: lang_solver::TailBits::Any,
                 known_pow2: false,
             };
             dbm.add_tnum(x_atom, t);
         } else if op == "!=" && m == 1 && (c == 0 || c == 1) {
             let flipped = if c == 0 { 1u128 } else { 0u128 };
-            let t = lang_dbm::Tnum {
+            let t = lang_solver::Tnum {
                 val: flipped,
                 mask: !1u128,
-                tail: lang_dbm::TailBits::Any,
+                tail: lang_solver::TailBits::Any,
                 known_pow2: false,
             };
             dbm.add_tnum(x_atom, t);

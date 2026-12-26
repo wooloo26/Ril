@@ -6,8 +6,8 @@ use lang_syntax::syntax::{Expr, ExprId};
 use crate::{
     ProofAstArg, Ty, Value,
     check::{Checker, Env},
-    dbm::{Atom, Dbm, KeyConst, PathStep, Place, ProofPred},
     env::DbmCtx,
+    solver::{Atom, Dbm, KeyConst, PathStep, Place, ProofPred},
 };
 
 use super::{LinExpr, ProofArgVal, ast_arg_to_proof_val};
@@ -241,7 +241,7 @@ impl Checker<'_> {
                             {
                                 dbm.assume(&ProofPred::FloatBound {
                                     atom: subj.clone(),
-                                    constraint: crate::dbm::FloatConstraint::Ge,
+                                    constraint: crate::solver::FloatConstraint::Ge,
                                     rhs: Some(rhs),
                                     negated: false,
                                 });
@@ -252,9 +252,9 @@ impl Checker<'_> {
                                 dbm.assume(&ProofPred::FloatBound {
                                     atom: subj,
                                     constraint: if *inclusive {
-                                        crate::dbm::FloatConstraint::Le
+                                        crate::solver::FloatConstraint::Le
                                     } else {
-                                        crate::dbm::FloatConstraint::Lt
+                                        crate::solver::FloatConstraint::Lt
                                     },
                                     rhs: Some(rhs),
                                     negated: false,

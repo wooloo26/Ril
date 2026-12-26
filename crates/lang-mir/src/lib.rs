@@ -9,9 +9,9 @@ mod fmt;
 mod inline;
 mod lower;
 mod opt;
-mod promote;
-mod specialize_abort_ctl;
+mod specialize_ctl;
 mod specialize_fn_effects;
+mod stack_promote;
 mod verify;
 
 use lang_hir::DefinitionId;
@@ -80,7 +80,7 @@ fn optimize_and_verify(lowered: &mut Program, options: LowerOptions<'_>) -> Resu
     // Stage A — High-MIR fixpoint: scalar opt, devirtualization/inlining, effect & ctl specialization.
     opt::optimize(lowered);
     inline::inline_program(lowered);
-    let abort_dirty = specialize_abort_ctl::specialize_program(lowered);
+    let abort_dirty = specialize_ctl::specialize_program(lowered);
     if !abort_dirty.is_empty() {
         opt::optimize_functions(lowered, &abort_dirty);
         inline::inline_program(lowered);
@@ -93,7 +93,7 @@ fn optimize_and_verify(lowered: &mut Program, options: LowerOptions<'_>) -> Resu
     let defunc_dirty = defunctionalize::defunctionalize_program(lowered);
     if !defunc_dirty.is_empty() {
         opt::optimize_functions(lowered, &defunc_dirty);
-        let abort_dirty2 = specialize_abort_ctl::specialize_program(lowered);
+        let abort_dirty2 = specialize_ctl::specialize_program(lowered);
         if !abort_dirty2.is_empty() {
             opt::optimize_functions(lowered, &abort_dirty2);
             inline::inline_program(lowered);
@@ -115,7 +115,7 @@ fn optimize_and_verify(lowered: &mut Program, options: LowerOptions<'_>) -> Resu
     opt::unbox_scalar_functions(lowered);
     let has_strict_unmanaged = lowered.functions.iter().any(|f| f.mem_policy.is_strict());
     if options.stack_promote || options.no.is_nogc() || has_strict_unmanaged {
-        let promo_dirty = promote::promote_program(lowered);
+        let promo_dirty = stack_promote::promote_program(lowered);
         if !promo_dirty.is_empty() {
             opt::optimize_functions(lowered, &promo_dirty);
         }

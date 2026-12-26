@@ -9,7 +9,7 @@ use lang_syntax::syntax::{Expr, ExprId, StmtKind};
 
 use crate::{
     check::{Checker, Env},
-    dbm::Place,
+    solver::Place,
 };
 
 use super::{FalliblePayload, ProofArgVal, ProofReport, export_proofs_entail};

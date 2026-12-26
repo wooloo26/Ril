@@ -14,8 +14,8 @@ pub(super) struct RecurRangeSlot {
     pub(super) lo_name: Option<String>,
     pub(super) hi_def: Option<DefinitionId>,
     pub(super) hi_name: Option<String>,
-    pub(super) init_lo: super::dbm::Atom,
-    pub(super) init_hi: super::dbm::Atom,
+    pub(super) init_lo: super::solver::Atom,
+    pub(super) init_hi: super::solver::Atom,
 }
 
 #[derive(Clone)]
@@ -35,7 +35,7 @@ pub(super) struct RecurFrame {
     pub(super) loop_span: Span,
     pub(super) varying_outer: HashSet<DefinitionId>,
     pub(super) all_state_defs: Vec<DefinitionId>,
-    pub(super) tracked_containers: Vec<(DefinitionId, super::dbm::Atom)>,
+    pub(super) tracked_containers: Vec<(DefinitionId, super::solver::Atom)>,
     pub(super) entry_defer_depth: usize,
 }
 

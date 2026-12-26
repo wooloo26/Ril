@@ -6,9 +6,9 @@ use num_traits::ToPrimitive;
 use crate::{
     Ty, Value,
     check::{Checker, Env},
-    dbm::{Atom, Dbm, KeyConst},
     env::DbmCtx,
     proofs::LinExpr,
+    solver::{Atom, Dbm, KeyConst},
 };
 
 impl Checker<'_> {
@@ -209,9 +209,9 @@ impl Checker<'_> {
                         if let Some(lo_b) = lo
                             && let Some(rhs) = self.float_bound_to_atom(dctx, dbm, lo_b)
                         {
-                            dbm.assume(&crate::dbm::ProofPred::FloatBound {
+                            dbm.assume(&crate::solver::ProofPred::FloatBound {
                                 atom: target.clone(),
-                                constraint: crate::dbm::FloatConstraint::Ge,
+                                constraint: crate::solver::FloatConstraint::Ge,
                                 rhs: Some(rhs),
                                 negated: false,
                             });
@@ -219,12 +219,12 @@ impl Checker<'_> {
                         if let Some(hi_b) = hi
                             && let Some(rhs) = self.float_bound_to_atom(dctx, dbm, hi_b)
                         {
-                            dbm.assume(&crate::dbm::ProofPred::FloatBound {
+                            dbm.assume(&crate::solver::ProofPred::FloatBound {
                                 atom: target.clone(),
                                 constraint: if *inclusive {
-                                    crate::dbm::FloatConstraint::Le
+                                    crate::solver::FloatConstraint::Le
                                 } else {
-                                    crate::dbm::FloatConstraint::Lt
+                                    crate::solver::FloatConstraint::Lt
                                 },
                                 rhs: Some(rhs),
                                 negated: false,
@@ -326,9 +326,9 @@ impl Checker<'_> {
                             if let Some(lo_b) = lo
                                 && let Some(rhs) = self.float_bound_to_atom(dctx, dbm, lo_b)
                             {
-                                dbm.assume(&crate::dbm::ProofPred::FloatBound {
+                                dbm.assume(&crate::solver::ProofPred::FloatBound {
                                     atom: target.clone(),
-                                    constraint: crate::dbm::FloatConstraint::Ge,
+                                    constraint: crate::solver::FloatConstraint::Ge,
                                     rhs: Some(rhs),
                                     negated: false,
                                 });
@@ -336,12 +336,12 @@ impl Checker<'_> {
                             if let Some(hi_b) = hi
                                 && let Some(rhs) = self.float_bound_to_atom(dctx, dbm, hi_b)
                             {
-                                dbm.assume(&crate::dbm::ProofPred::FloatBound {
+                                dbm.assume(&crate::solver::ProofPred::FloatBound {
                                     atom: target.clone(),
                                     constraint: if *inclusive {
-                                        crate::dbm::FloatConstraint::Le
+                                        crate::solver::FloatConstraint::Le
                                     } else {
-                                        crate::dbm::FloatConstraint::Lt
+                                        crate::solver::FloatConstraint::Lt
                                     },
                                     rhs: Some(rhs),
                                     negated: false,
@@ -379,7 +379,7 @@ impl Checker<'_> {
                                 match m {
                                     crate::ValueUnionMember::Literal(Value::Int(n)) => {
                                         if let Some(c) = n.to_i128() {
-                                            disj.push(crate::dbm::ProofPred::diff_eq(
+                                            disj.push(crate::solver::ProofPred::diff_eq(
                                                 Some(target.clone()),
                                                 None,
                                                 c,
@@ -408,14 +408,14 @@ impl Checker<'_> {
                                             parts.push(p);
                                         }
                                         if !parts.is_empty() {
-                                            disj.push(crate::dbm::ProofPred::and(parts));
+                                            disj.push(crate::solver::ProofPred::and(parts));
                                         }
                                     }
                                     _ => {}
                                 }
                             }
                             if !disj.is_empty() && disj.len() == members.len() {
-                                dbm.assume(&crate::dbm::ProofPred::or(disj));
+                                dbm.assume(&crate::solver::ProofPred::or(disj));
                             }
                         }
                         crate::TypeRefinement::SingletonExpr(bound) => {
@@ -438,8 +438,8 @@ impl Checker<'_> {
         dctx: DbmCtx<'_>,
         dbm: &mut Dbm,
         expr: ExprId,
-    ) -> lang_dbm::FloatFacts {
-        use lang_dbm::{FloatFacts, FloatWidth};
+    ) -> lang_solver::FloatFacts {
+        use lang_solver::{FloatFacts, FloatWidth};
         let ast = self.ast(dctx.file);
         let width = if self
             .types

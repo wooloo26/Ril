@@ -317,7 +317,7 @@ impl Checker<'_> {
         &mut self,
         env: &Env,
         base: &Ty,
-        path: &[crate::dbm::PathStep],
+        path: &[crate::solver::PathStep],
     ) -> bool {
         let mut cur = self.normalize(base).erased_base();
         for step in path {
@@ -328,7 +328,7 @@ impl Checker<'_> {
                 cur = self.normalize(&rep).erased_base();
             }
             match (step, &cur) {
-                (crate::dbm::PathStep::Field(name), Ty::Record(fields, _)) => {
+                (crate::solver::PathStep::Field(name), Ty::Record(fields, _)) => {
                     let Some(m) = fields.get(name.as_str()) else {
                         return false;
                     };
@@ -337,7 +337,7 @@ impl Checker<'_> {
                     }
                     cur = self.normalize(&m.ty).erased_base();
                 }
-                (crate::dbm::PathStep::Tuple(idx), Ty::Tuple(items)) => {
+                (crate::solver::PathStep::Tuple(idx), Ty::Tuple(items)) => {
                     let Some(m) = items.get(*idx) else {
                         return false;
                     };

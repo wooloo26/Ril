@@ -7,7 +7,7 @@ use lang_syntax::syntax::{Expr, ExprId, Mode, StmtId, StmtKind};
 use crate::{
     NarrowDrop, NarrowDropCause, Ty,
     check::{Checker, Env},
-    dbm::{Atom, Place},
+    solver::{Atom, Place},
 };
 
 use super::{CowDbm, Fact, Refinements};
@@ -257,7 +257,7 @@ impl Checker<'_> {
                         if c == 0 {
                             Atom::Zero
                         } else {
-                            Atom::KeyConst(crate::dbm::KeyConst::Int(c))
+                            Atom::KeyConst(crate::solver::KeyConst::Int(c))
                         }
                     })
                 });
@@ -266,7 +266,7 @@ impl Checker<'_> {
                 if c == 0 {
                     Atom::Zero
                 } else {
-                    Atom::KeyConst(crate::dbm::KeyConst::Int(c))
+                    Atom::KeyConst(crate::solver::KeyConst::Int(c))
                 }
             });
             dbm.forget_matching(|a| match a {
@@ -758,7 +758,7 @@ impl Checker<'_> {
                     && p.root == place.root
                     && p.path.len() == place.path.len() + 1
                     && p.path.starts_with(&place.path)
-                    && matches!(p.path.last(), Some(crate::dbm::PathStep::Field(name)) if preserved_fields.contains(name.as_str()))
+                    && matches!(p.path.last(), Some(crate::solver::PathStep::Field(name)) if preserved_fields.contains(name.as_str()))
             };
             // Soundness fix: ALWAYS invalidate `Len(place.*)` when `!preserve_len`, even when
             // `place` is an indexed sub-collection `xs.0` (since `p.extends(&place)` preserves

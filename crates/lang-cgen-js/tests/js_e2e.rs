@@ -5,7 +5,7 @@ use std::process::Command;
 
 use lang_cgen_js::{JsEmitOptions, JsOutput, emit};
 use lang_driver::{CompileOptions, Compiler};
-use lang_pkg::{Unit, VirtualPackage};
+use lang_session::{Unit, VirtualPackage};
 use lang_source::diag::Code;
 use lang_source::target::CompileTarget;
 

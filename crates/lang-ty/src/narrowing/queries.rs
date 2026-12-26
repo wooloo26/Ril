@@ -8,8 +8,8 @@ use num_traits::ToPrimitive;
 use crate::{
     Ty, Value,
     check::{Checker, Env},
-    dbm::{Atom, Dbm, KeyConst},
     env::{DbmCtx, GenericEnv},
+    solver::{Atom, Dbm, KeyConst},
 };
 
 impl Checker<'_> {
@@ -449,7 +449,7 @@ impl Checker<'_> {
         &mut self,
         env: &Env,
         scratch: &mut Dbm,
-        pred: &crate::dbm::ProofPred<Atom>,
+        pred: &crate::solver::ProofPred<Atom>,
     ) {
         if env.flags.shadow || env.flow.refinements.protected_via_lens.is_empty() {
             return;
@@ -511,7 +511,7 @@ impl Checker<'_> {
             };
             let ok = scratch.entails_le(&idx, &len_atom, -1);
             if ok && !env.flow.refinements.protected_via_lens.is_empty() {
-                let pred = crate::dbm::ProofPred::diff_le(Some(idx), Some(len_atom), -1);
+                let pred = crate::solver::ProofPred::diff_le(Some(idx), Some(len_atom), -1);
                 self.record_via_len_reliance_for_pred(env, scratch, &pred);
             }
             ok
@@ -554,7 +554,7 @@ impl Checker<'_> {
                 (None, None, false) => true,
                 (None, Some(hi), false) => {
                     let h = self.expr_to_atom(env.dbm_ctx(), scratch, hi);
-                    goals.push(crate::dbm::ProofPred::diff_le(
+                    goals.push(crate::solver::ProofPred::diff_le(
                         Some(h.clone()),
                         Some(len_atom.clone()),
                         0,
@@ -563,7 +563,7 @@ impl Checker<'_> {
                 }
                 (None, Some(hi), true) => {
                     let h = self.expr_to_atom(env.dbm_ctx(), scratch, hi);
-                    goals.push(crate::dbm::ProofPred::diff_le(
+                    goals.push(crate::solver::ProofPred::diff_le(
                         Some(h.clone()),
                         Some(len_atom.clone()),
                         -1,
@@ -572,7 +572,7 @@ impl Checker<'_> {
                 }
                 (Some(lo), None, false) => {
                     let l = self.expr_to_atom(env.dbm_ctx(), scratch, lo);
-                    goals.push(crate::dbm::ProofPred::diff_le(
+                    goals.push(crate::solver::ProofPred::diff_le(
                         Some(l.clone()),
                         Some(len_atom.clone()),
                         0,
@@ -582,7 +582,7 @@ impl Checker<'_> {
                 (Some(lo), Some(hi), false) => {
                     let l = self.expr_to_atom(env.dbm_ctx(), scratch, lo);
                     let h = self.expr_to_atom(env.dbm_ctx(), scratch, hi);
-                    goals.push(crate::dbm::ProofPred::diff_le(
+                    goals.push(crate::solver::ProofPred::diff_le(
                         Some(h.clone()),
                         Some(len_atom.clone()),
                         0,
@@ -594,7 +594,7 @@ impl Checker<'_> {
                 (Some(lo), Some(hi), true) => {
                     let l = self.expr_to_atom(env.dbm_ctx(), scratch, lo);
                     let h = self.expr_to_atom(env.dbm_ctx(), scratch, hi);
-                    goals.push(crate::dbm::ProofPred::diff_le(
+                    goals.push(crate::solver::ProofPred::diff_le(
                         Some(h.clone()),
                         Some(len_atom.clone()),
                         -1,
@@ -606,7 +606,7 @@ impl Checker<'_> {
                 _ => false,
             };
             if ok && !goals.is_empty() && !env.flow.refinements.protected_via_lens.is_empty() {
-                let pred = crate::dbm::ProofPred::and(goals);
+                let pred = crate::solver::ProofPred::and(goals);
                 self.record_via_len_reliance_for_pred(env, scratch, &pred);
             }
             ok

@@ -8,8 +8,8 @@ use lang_source::span::{FileId, Span};
 use lang_syntax::syntax;
 
 use super::{
-    GenericValue, Ty, dbm::Dbm, narrowing::Refinements, proofs::CallReturnProof, sct::RecurFrame,
-    staging::StaticGate,
+    GenericValue, Ty, narrowing::Refinements, proofs::CallReturnProof, sct::RecurFrame,
+    solver::Dbm, staging::StaticGate,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -139,7 +139,7 @@ pub(super) enum SymVal {
 pub(super) struct GenericEnv {
     pub(super) values: HashMap<DefinitionId, GenericValue>,
     pub(super) sym_values: HashMap<DefinitionId, SymVal>,
-    pub(super) sym_param_preds: Vec<crate::dbm::ProofPred<crate::RefinementAtom>>,
+    pub(super) sym_param_preds: Vec<crate::solver::ProofPred<crate::RefinementAtom>>,
     pub(super) domains: HashMap<DefinitionId, Vec<Ty>>,
     pub(super) dependent_bounds: Vec<(DefinitionId, Vec<syntax::TypeId>)>,
     pub(super) meta_keys: HashMap<DefinitionId, Ty>,

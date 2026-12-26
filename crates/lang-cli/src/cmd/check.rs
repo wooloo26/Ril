@@ -2,7 +2,7 @@ use std::{io::IsTerminal as _, path::PathBuf, process::ExitCode, time::Instant};
 
 use clap::Args;
 use lang_driver::{OptLevel, infer_unit, load_package};
-use lang_pkg::{Stage, Unit};
+use lang_session::{Stage, Unit};
 use lang_source::diag::Severity;
 
 use crate::common::{

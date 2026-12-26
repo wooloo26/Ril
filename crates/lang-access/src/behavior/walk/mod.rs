@@ -722,7 +722,7 @@ impl<'a> Collector<'a> {
                     .exported_return_proofs
                     .get(&def_id)
                     .is_some_and(|proofs| {
-                        use lang_ty::dbm::{ProofAtom, ProofPred};
+                        use lang_ty::solver::{ProofAtom, ProofPred};
                         let is_subj = |a: &ProofAtom| {
                             matches!(a, ProofAtom::Val(p) if p.param_idx == 0 && p.path.is_empty() && !p.is_entry)
                         };

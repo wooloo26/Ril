@@ -5,7 +5,7 @@ use std::{
 };
 
 use lang_access::iface::Interface;
-use lang_pkg::{Unit, VirtualPackage};
+use lang_session::{Unit, VirtualPackage};
 use lang_source::span::{FileId, SourceFile};
 use lang_syntax::lexer;
 

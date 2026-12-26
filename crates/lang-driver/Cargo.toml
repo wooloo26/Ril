@@ -9,10 +9,10 @@ workspace = true
 
 [features]
 default = ["native"]
-native = ["dep:lang-mir", "dep:lang-cgen", "dep:lang-cgen-c", "dep:lang-cgen-js", "dep:lang-cgen-py"]
+native = ["dep:lang-mir", "dep:lang-cgen-native", "dep:lang-cgen-c", "dep:lang-cgen-js", "dep:lang-cgen-py"]
 
 [dependencies]
-lang-pkg.workspace = true
+lang-session.workspace = true
 lang-source.workspace = true
 lang-syntax.workspace = true
 lang-hir.workspace = true
@@ -20,7 +20,7 @@ lang-ty.workspace = true
 lang-access.workspace = true
 lang-lint.workspace = true
 lang-mir = { workspace = true, optional = true }
-lang-cgen = { workspace = true, features = ["native-runtime"], optional = true }
+lang-cgen-native = { workspace = true, features = ["native-runtime"], optional = true }
 lang-cgen-c = { workspace = true, optional = true }
 lang-cgen-js = { workspace = true, optional = true }
 lang-cgen-py = { workspace = true, optional = true }

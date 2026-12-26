@@ -18,7 +18,7 @@ impl Checker<'_> {
         span: Span,
     ) -> Ty {
         use crate::check::{SctMatrix, SctRel};
-        use crate::dbm::{Atom, Place};
+        use crate::solver::{Atom, Place};
 
         let Some(frame) = env.frame.recur_frame.clone() else {
             for arg in args {
@@ -637,14 +637,18 @@ impl Checker<'_> {
                             diag.with_label(*rspan, "required by this 'where recur(...)' clause");
                     }
                     if let Some(bad_a) = failing_nonneg {
-                        let goal = crate::dbm::ProofPred::diff_le(Some(Atom::Zero), Some(bad_a), 0);
+                        let goal =
+                            crate::solver::ProofPred::diff_le(Some(Atom::Zero), Some(bad_a), 0);
                         self.attach_proof_failure_notes(&mut diag, &next_dbm, &goal);
                         diag = diag.with_help(
                             "ensure the updated termination measure stays >= 0 before jumping",
                         );
                     } else if let (Some(na), Some(ca)) = (next_atoms.first(), cur_atoms.first()) {
-                        let goal =
-                            crate::dbm::ProofPred::diff_le(Some(na.clone()), Some(ca.clone()), -1);
+                        let goal = crate::solver::ProofPred::diff_le(
+                            Some(na.clone()),
+                            Some(ca.clone()),
+                            -1,
+                        );
                         self.attach_proof_failure_notes(&mut diag, &next_dbm, &goal);
                         diag = diag.with_help(
                             "ensure at least one termination measure component strictly decreases while earlier components do not grow",

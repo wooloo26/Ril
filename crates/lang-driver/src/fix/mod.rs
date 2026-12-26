@@ -11,7 +11,7 @@ use std::{
 };
 
 use lang_access::AnalysisMode;
-use lang_pkg::{Unit, VirtualPackage};
+use lang_session::{Unit, VirtualPackage};
 use lang_source::{
     diag::{Code, Diagnostic, Severity},
     fix::{CapabilityDelta, Fix, FixKind, FixSafety, TextEdit},

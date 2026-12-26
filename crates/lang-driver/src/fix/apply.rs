@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use lang_access::AnalysisMode;
-use lang_pkg::VirtualPackage;
+use lang_session::VirtualPackage;
 use lang_source::{
     diag::{Code, Severity},
     fix::{FixKind, FixSafety, TextEdit},

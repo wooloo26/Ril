@@ -64,10 +64,10 @@ impl Checker<'_> {
                 self.locals.confined_locals.insert(id);
             }
             let mut dbm = body_env.flow.refinements.dbm.clone();
-            let target = crate::dbm::Atom::Len(crate::dbm::Place::local(id));
+            let target = crate::solver::Atom::Len(crate::solver::Place::local(id));
             self.constrain_len_expr(env.dbm_ctx(), &mut dbm, &target, base);
             body_env.flow.refinements.dbm = dbm;
-            self.seed_type_invariants(&mut body_env, &crate::dbm::Place::local(id), &base_ty);
+            self.seed_type_invariants(&mut body_env, &crate::solver::Place::local(id), &base_ty);
             body_env
                 .fn_ctx_mut()
                 .draft_params

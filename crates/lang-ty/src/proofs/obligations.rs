@@ -11,8 +11,8 @@ use num_traits::ToPrimitive;
 use crate::{
     GenericValue, Ty, Value,
     check::{Checker, Env, Phase},
-    dbm::{Atom, Dbm, KeyConst},
     forms::partition_type_fn_params,
+    solver::{Atom, Dbm, KeyConst},
 };
 
 use super::ProofArgVal;

@@ -17,7 +17,7 @@ use std::{
     sync::{Mutex, OnceLock},
 };
 
-use lang_pkg::{Unit, VirtualPackage};
+use lang_session::{Unit, VirtualPackage};
 use lang_source::{
     diag::{Code, Diagnostic},
     span::{FileId, SourceFile, Span},

@@ -636,7 +636,7 @@ impl Checker<'_> {
                         let right_span = self.ast(env.ctx.file).expr(right).span;
                         let mut scratch = env.flow.refinements.dbm.clone();
                         let ra = self.expr_to_atom(env.dbm_ctx(), &mut scratch, right);
-                        let goal = crate::dbm::ProofPred::diff_ne(Some(ra), None, 0);
+                        let goal = crate::solver::ProofPred::diff_ne(Some(ra), None, 0);
                         let mut diag = lang_source::diag::Diagnostic::error(
                             Code::E0361,
                             right_span,
@@ -656,9 +656,9 @@ impl Checker<'_> {
                         let mut scratch = env.flow.refinements.dbm.clone();
                         let ra = self.expr_to_atom(env.dbm_ctx(), &mut scratch, right);
                         let goal = if !scratch.is_nonneg(&ra) {
-                            crate::dbm::ProofPred::diff_le(None, Some(ra), 0)
+                            crate::solver::ProofPred::diff_le(None, Some(ra), 0)
                         } else {
-                            crate::dbm::ProofPred::diff_le(Some(ra), None, 65_536)
+                            crate::solver::ProofPred::diff_le(Some(ra), None, 65_536)
                         };
                         let mut diag = lang_source::diag::Diagnostic::error(
                             Code::E0361,
@@ -674,7 +674,7 @@ impl Checker<'_> {
                     let right_span = self.ast(env.ctx.file).expr(right).span;
                     let mut scratch = env.flow.refinements.dbm.clone();
                     let ra = self.expr_to_atom(env.dbm_ctx(), &mut scratch, right);
-                    let goal = crate::dbm::ProofPred::diff_le(None, Some(ra), 0);
+                    let goal = crate::solver::ProofPred::diff_le(None, Some(ra), 0);
                     let mut diag = lang_source::diag::Diagnostic::error(
                         Code::E0361,
                         right_span,

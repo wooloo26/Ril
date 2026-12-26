@@ -10,7 +10,7 @@ use lang_syntax::syntax::{self, Expr, ExprId, StmtKind};
 use crate::{
     ProofAstArg, Ty,
     check::{Checker, Env},
-    dbm::{Atom, Place, ProofPlace, ProofPred},
+    solver::{Atom, Place, ProofPlace, ProofPred},
 };
 
 use super::{

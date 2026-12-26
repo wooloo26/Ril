@@ -13,8 +13,8 @@ use lang_access::{
 };
 use lang_hir::{self as hir, Program};
 #[cfg(feature = "native")]
-use lang_pkg::ExecOutput;
-use lang_pkg::{CheckResult, Stage, TestDriver, Unit, VirtualPackage};
+use lang_session::ExecOutput;
+use lang_session::{CheckResult, Stage, TestDriver, Unit, VirtualPackage};
 use lang_source::{
     diag::{Code, Diagnostic},
     span::{FileId, SourceMap, Span},
@@ -98,11 +98,11 @@ pub enum OptLevel {
 
 #[cfg(feature = "native")]
 impl OptLevel {
-    pub const fn to_backend(self) -> lang_cgen::OptLevel {
+    pub const fn to_backend(self) -> lang_cgen_native::OptLevel {
         match self {
-            Self::None => lang_cgen::OptLevel::None,
-            Self::Speed => lang_cgen::OptLevel::Speed,
-            Self::SpeedAndSize => lang_cgen::OptLevel::SpeedAndSize,
+            Self::None => lang_cgen_native::OptLevel::None,
+            Self::Speed => lang_cgen_native::OptLevel::Speed,
+            Self::SpeedAndSize => lang_cgen_native::OptLevel::SpeedAndSize,
         }
     }
 }

@@ -1,4 +1,4 @@
-//! Fixed `#[repr(C)]` byte offsets and sizes shared between `lang-rt` and `lang-cgen`.
+//! Fixed `#[repr(C)]` byte offsets and sizes shared between `lang-rt` and `lang-cgen-native`.
 //!
 //! Every constant here is verified against the real Rust struct definitions via `const _`
 //! assertions in `lang-rt`.

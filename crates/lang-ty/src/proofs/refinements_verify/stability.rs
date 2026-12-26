@@ -1,7 +1,7 @@
 use crate::{
     ProofAstArg, Ty,
     check::{Checker, Env},
-    dbm::{Atom, ProofPred},
+    solver::{Atom, ProofPred},
 };
 use lang_hir::DefinitionId;
 use lang_source::{
@@ -309,7 +309,7 @@ impl Checker<'_> {
         let subject_place = if let Some(p) = self.resolve_place(env, expr) {
             p
         } else {
-            let synth = crate::dbm::Place::local(DefinitionId::SYNTHETIC);
+            let synth = crate::solver::Place::local(DefinitionId::SYNTHETIC);
             self.seed_synthetic_subject(env, &mut scratch, &synth, expr);
             synth
         };
@@ -329,8 +329,8 @@ impl Checker<'_> {
     pub(super) fn seed_synthetic_subject(
         &self,
         env: &Env,
-        scratch: &mut crate::dbm::Dbm,
-        synth: &crate::dbm::Place,
+        scratch: &mut crate::solver::Dbm,
+        synth: &crate::solver::Place,
         expr: ExprId,
     ) {
         let ast = self.ast(env.ctx.file);
@@ -360,9 +360,9 @@ impl Checker<'_> {
                     for fname in sp_fields.keys() {
                         if !explicit.contains(fname.as_str()) {
                             let mut dst = synth.clone();
-                            dst.path.push(crate::dbm::PathStep::field(fname));
+                            dst.path.push(crate::solver::PathStep::field(fname));
                             let mut src = sp_place.clone();
-                            src.path.push(crate::dbm::PathStep::field(fname));
+                            src.path.push(crate::solver::PathStep::field(fname));
                             scratch.add_eq(Atom::Val(dst.clone()), Atom::Val(src.clone()), 0);
                             scratch.add_eq(Atom::Len(dst), Atom::Len(src), 0);
                         }
@@ -371,7 +371,7 @@ impl Checker<'_> {
                 for field in fields {
                     let mut dst = synth.clone();
                     dst.path
-                        .push(crate::dbm::PathStep::field(&field.name.value));
+                        .push(crate::solver::PathStep::field(&field.name.value));
                     if let Some(val_expr) = field.value {
                         self.seed_field_expr_into_scratch(env, scratch, &dst, val_expr);
                     }
@@ -386,8 +386,8 @@ impl Checker<'_> {
     pub(super) fn seed_ty_preds_into_scratch(
         &self,
         dctx: crate::env::DbmCtx<'_>,
-        scratch: &mut crate::dbm::Dbm,
-        place: &crate::dbm::Place,
+        scratch: &mut crate::solver::Dbm,
+        place: &crate::solver::Place,
         ty: &Ty,
     ) {
         if let Ty::Refined(base, refs) = ty {
@@ -429,8 +429,8 @@ impl Checker<'_> {
     pub(super) fn seed_field_expr_into_scratch(
         &self,
         env: &Env,
-        scratch: &mut crate::dbm::Dbm,
-        dst: &crate::dbm::Place,
+        scratch: &mut crate::solver::Dbm,
+        dst: &crate::solver::Place,
         value_expr: ExprId,
     ) {
         let dctx = env.dbm_ctx();

@@ -278,8 +278,8 @@ impl Checker<'_> {
                 .options
                 .retain(|p, _| !self.locals.live.contains(&p.root));
             local.flow.refinements.dbm.forget_matching(|a| match a {
-                crate::dbm::Atom::Val(p) => self.locals.live.contains(&p.root),
-                crate::dbm::Atom::Len(p) => {
+                crate::solver::Atom::Val(p) => self.locals.live.contains(&p.root),
+                crate::solver::Atom::Len(p) => {
                     if !self.locals.live.contains(&p.root) {
                         return false;
                     }
@@ -507,11 +507,15 @@ impl Checker<'_> {
                         .insert(param_id, (local_file, (**cb_sig).clone()));
                 }
                 local.fn_ctx_mut().param_defs.insert(param_id);
-                self.seed_type_invariants(&mut local, &crate::dbm::Place::local(param_id), &ty.ty);
+                self.seed_type_invariants(
+                    &mut local,
+                    &crate::solver::Place::local(param_id),
+                    &ty.ty,
+                );
                 if local.ctx.phase == Phase::Runtime
                     && self.normalize(&ty.ty).erased_base() == Ty::Int
                 {
-                    let atom = crate::dbm::Atom::Val(crate::dbm::Place::local(param_id));
+                    let atom = crate::solver::Atom::Val(crate::solver::Place::local(param_id));
                     if let (Some(lo), Some(hi)) = (
                         local.flow.refinements.dbm.lb(&atom),
                         local.flow.refinements.dbm.ub(&atom),
@@ -575,7 +579,7 @@ impl Checker<'_> {
                     for (measures, rspan) in &rank_measures {
                         for &m_expr in measures {
                             let atom = self.expr_to_atom(local.dbm_ctx(), &mut entry_dbm, m_expr);
-                            if !entry_dbm.entails_le(&crate::dbm::Atom::Zero, &atom, 0) {
+                            if !entry_dbm.entails_le(&crate::solver::Atom::Zero, &atom, 0) {
                                 self.proof_scratch.fn_rank_invalid.insert(id);
                                 let m_span = self.ast(local.ctx.file).expr(m_expr).span;
                                 let mut diag = lang_source::diag::Diagnostic::error(
@@ -589,8 +593,8 @@ impl Checker<'_> {
                                         "required by this 'where recur(...)' clause",
                                     );
                                 }
-                                let goal = crate::dbm::ProofPred::diff_le(
-                                    Some(crate::dbm::Atom::Zero),
+                                let goal = crate::solver::ProofPred::diff_le(
+                                    Some(crate::solver::Atom::Zero),
                                     Some(atom),
                                     0,
                                 );
@@ -931,7 +935,11 @@ impl Checker<'_> {
                 self.collect_pattern_defs(local, *pattern, &mut bound_ids);
                 for id in bound_ids {
                     if let Some(bound_ty) = self.bindings.get(&id).cloned() {
-                        self.seed_type_invariants(local, &crate::dbm::Place::local(id), &bound_ty);
+                        self.seed_type_invariants(
+                            local,
+                            &crate::solver::Place::local(id),
+                            &bound_ty,
+                        );
                     }
                     let bound_live = force_live
                         || self
@@ -1782,7 +1790,7 @@ impl Checker<'_> {
         if matches!(self.normalize(ty), Ty::Int)
             && let Some(proofs) = self.proofs.exported_return_proofs.get(&def_id)
         {
-            use crate::dbm::{ProofAtom, ProofPred};
+            use crate::solver::{ProofAtom, ProofPred};
             let is_subject = |a: &ProofAtom| -> bool {
                 matches!(a, ProofAtom::Val(p) if p.param_idx == 0 && p.path.is_empty() && !p.is_entry)
             };
@@ -1943,7 +1951,7 @@ impl Checker<'_> {
             .options
             .retain(|p, _| !self.locals.live.contains(&p.root));
         defer_env.flow.refinements.dbm.forget_matching(|a| match a {
-            crate::dbm::Atom::Val(p) | crate::dbm::Atom::Len(p) => {
+            crate::solver::Atom::Val(p) | crate::solver::Atom::Len(p) => {
                 self.locals.live.contains(&p.root)
             }
             _ => false,
@@ -2071,11 +2079,11 @@ impl Checker<'_> {
                             !p.is_payload
                                 && p.pred.as_ref().is_some_and(|pred| {
                                     !pred.any_atom(&mut |a| match a {
-                                        crate::dbm::ProofAtom::Val(pp)
-                                        | crate::dbm::ProofAtom::Len(pp) => pp.param_idx != 0,
-                                        crate::dbm::ProofAtom::Const(_)
-                                        | crate::dbm::ProofAtom::QuantElem
-                                        | crate::dbm::ProofAtom::QuantIdx => false,
+                                        crate::solver::ProofAtom::Val(pp)
+                                        | crate::solver::ProofAtom::Len(pp) => pp.param_idx != 0,
+                                        crate::solver::ProofAtom::Const(_)
+                                        | crate::solver::ProofAtom::QuantElem
+                                        | crate::solver::ProofAtom::QuantIdx => false,
                                     })
                                 })
                         })

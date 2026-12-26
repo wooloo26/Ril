@@ -2,7 +2,7 @@ use std::{path::PathBuf, process::ExitCode};
 
 use clap::Args;
 use lang_driver::{OptLevel, infer_unit, load_package};
-use lang_pkg::Unit;
+use lang_session::Unit;
 
 use crate::common::{compiler_for, load_explicit_config};
 

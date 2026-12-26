@@ -5,7 +5,7 @@ use std::process::Command;
 
 use lang_cgen_py::{PyEmitOptions, PyOutput};
 use lang_driver::Compiler;
-use lang_pkg::{Unit, VirtualPackage};
+use lang_session::{Unit, VirtualPackage};
 use lang_source::{diag::Code, target::CompileTarget};
 
 fn compile_ril_to_py(
@@ -365,7 +365,7 @@ fn main() @io -> () {
     browser_pkg.target = CompileTarget::JsBrowser;
     browser_pkg.no = CompileTarget::JsBrowser.default_no();
     browser_pkg.insert(browser_pkg.entry.clone(), source.as_bytes().to_vec());
-    let browser_res = Compiler::default().check(&browser_pkg, lang_pkg::Stage::Access);
+    let browser_res = Compiler::default().check(&browser_pkg, lang_session::Stage::Access);
     assert!(
         browser_res
             .result

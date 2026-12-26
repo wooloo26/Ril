@@ -203,13 +203,13 @@ impl Checker<'_> {
                     && let Some(place) = self.resolve_place(env, id)
                 {
                     env.flow.refinements.dbm.add_le(
-                        crate::dbm::Atom::Zero,
-                        crate::dbm::Atom::Val(place.clone()),
+                        crate::solver::Atom::Zero,
+                        crate::solver::Atom::Val(place.clone()),
                         0,
                     );
                     env.flow.refinements.dbm.add_le(
-                        crate::dbm::Atom::Val(place),
-                        crate::dbm::Atom::Zero,
+                        crate::solver::Atom::Val(place),
+                        crate::solver::Atom::Zero,
                         255,
                     );
                 }
@@ -605,18 +605,18 @@ impl Checker<'_> {
         let bound_expr_lb = |b: &crate::BoundExpr| -> Option<i128> {
             match b {
                 crate::BoundExpr::Const(v) => Some(*v),
-                crate::BoundExpr::Place(p, off) => {
-                    dbm.lb(&crate::dbm::Atom::Val(p.clone()))?.checked_add(*off)
-                }
+                crate::BoundExpr::Place(p, off) => dbm
+                    .lb(&crate::solver::Atom::Val(p.clone()))?
+                    .checked_add(*off),
                 crate::BoundExpr::Len(p, off) => dbm
-                    .lb(&crate::dbm::Atom::Len(p.clone()))
+                    .lb(&crate::solver::Atom::Len(p.clone()))
                     .or(Some(0))?
                     .checked_add(*off),
                 crate::BoundExpr::EntryVal(p, off) => dbm
-                    .lb(&crate::dbm::Atom::EntryVal(p.clone()))?
+                    .lb(&crate::solver::Atom::EntryVal(p.clone()))?
                     .checked_add(*off),
                 crate::BoundExpr::EntryLen(p, off) => dbm
-                    .lb(&crate::dbm::Atom::EntryLen(p.clone()))
+                    .lb(&crate::solver::Atom::EntryLen(p.clone()))
                     .or(Some(0))?
                     .checked_add(*off),
                 _ => None,
@@ -625,18 +625,18 @@ impl Checker<'_> {
         let bound_expr_ub = |b: &crate::BoundExpr| -> Option<i128> {
             match b {
                 crate::BoundExpr::Const(v) => Some(*v),
-                crate::BoundExpr::Place(p, off) => {
-                    dbm.ub(&crate::dbm::Atom::Val(p.clone()))?.checked_add(*off)
-                }
+                crate::BoundExpr::Place(p, off) => dbm
+                    .ub(&crate::solver::Atom::Val(p.clone()))?
+                    .checked_add(*off),
                 crate::BoundExpr::Len(p, off) => dbm
-                    .ub(&crate::dbm::Atom::Len(p.clone()))
+                    .ub(&crate::solver::Atom::Len(p.clone()))
                     .or(Some(SMALL_INT_MAX))?
                     .checked_add(*off),
                 crate::BoundExpr::EntryVal(p, off) => dbm
-                    .ub(&crate::dbm::Atom::EntryVal(p.clone()))?
+                    .ub(&crate::solver::Atom::EntryVal(p.clone()))?
                     .checked_add(*off),
                 crate::BoundExpr::EntryLen(p, off) => dbm
-                    .ub(&crate::dbm::Atom::EntryLen(p.clone()))
+                    .ub(&crate::solver::Atom::EntryLen(p.clone()))
                     .or(Some(SMALL_INT_MAX))?
                     .checked_add(*off),
                 _ => None,
@@ -677,7 +677,7 @@ impl Checker<'_> {
 
         // 3. Direct DBM query for paths/places/len(...)
         if let Some(place) = self.place(env, id) {
-            let atom = crate::dbm::Atom::Val(place);
+            let atom = crate::solver::Atom::Val(place);
             tighten(dbm.lb(&atom), dbm.ub(&atom));
         }
 
@@ -810,7 +810,7 @@ impl Checker<'_> {
                     if let Some(arg) = args.first()
                         && let Some(arg_place) = self.place(env, arg.value)
                     {
-                        let len_atom = crate::dbm::Atom::Len(arg_place);
+                        let len_atom = crate::solver::Atom::Len(arg_place);
                         tighten(dbm.lb(&len_atom), dbm.ub(&len_atom));
                     }
                 }
@@ -1189,7 +1189,11 @@ impl Checker<'_> {
         self.literal_integer_in(env.ctx.file, id)
     }
 
-    pub(super) fn record_drained_containers(&mut self, dbm: &super::dbm::Dbm, branch_span: Span) {
+    pub(super) fn record_drained_containers(
+        &mut self,
+        dbm: &super::solver::Dbm,
+        branch_span: Span,
+    ) {
         let roots = dbm.zero_len_roots();
         if !roots.is_empty() {
             let decls: Vec<Span> = roots

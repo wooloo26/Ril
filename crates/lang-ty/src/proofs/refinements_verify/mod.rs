@@ -4,7 +4,7 @@ mod stability;
 use crate::{
     Ty, Value,
     check::{Checker, Env},
-    dbm::{Atom, ProofPred},
+    solver::{Atom, ProofPred},
 };
 use lang_source::{
     diag::{Code, Diagnostic},
@@ -195,7 +195,7 @@ impl Checker<'_> {
                             {
                                 goals.push(ProofPred::FloatBound {
                                     atom: val_atom.clone(),
-                                    constraint: crate::dbm::FloatConstraint::Ge,
+                                    constraint: crate::solver::FloatConstraint::Ge,
                                     rhs: Some(rhs),
                                     negated: false,
                                 });
@@ -207,9 +207,9 @@ impl Checker<'_> {
                                 goals.push(ProofPred::FloatBound {
                                     atom: val_atom,
                                     constraint: if *inclusive {
-                                        crate::dbm::FloatConstraint::Le
+                                        crate::solver::FloatConstraint::Le
                                     } else {
-                                        crate::dbm::FloatConstraint::Lt
+                                        crate::solver::FloatConstraint::Lt
                                     },
                                     rhs: Some(rhs),
                                     negated: false,
@@ -593,7 +593,7 @@ impl Checker<'_> {
                         }
                         if let Some(ref p) = base_place {
                             let mut sub = p.clone();
-                            sub.path.push(crate::dbm::PathStep::Tuple(idx));
+                            sub.path.push(crate::solver::PathStep::Tuple(idx));
                             self.verify_ty_refinements_on_atom(
                                 env,
                                 &env.flow.refinements.dbm.clone(),
@@ -645,7 +645,7 @@ impl Checker<'_> {
                                 self.verify_ty_refinements_on_atom(
                                     env,
                                     &dbm,
-                                    Atom::Val(crate::dbm::Place::local(def_id)),
+                                    Atom::Val(crate::solver::Place::local(def_id)),
                                     actual_ty.as_ref(),
                                     &expected_member.ty,
                                     super::ProofReport {
@@ -674,7 +674,7 @@ impl Checker<'_> {
                         }
                         if let Some(ref p) = base_place {
                             let mut sub = p.clone();
-                            sub.path.push(crate::dbm::PathStep::field(fname));
+                            sub.path.push(crate::solver::PathStep::field(fname));
                             let dbm = env.flow.refinements.dbm.clone();
                             self.verify_ty_refinements_on_atom(
                                 env,

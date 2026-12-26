@@ -7,7 +7,7 @@ use std::{
 
 use clap::ValueEnum;
 use lang_driver::{CompileOptions, Driver, OptLevel};
-use lang_pkg::Unit;
+use lang_session::Unit;
 use lang_source::diag::Diagnostic;
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -118,7 +118,7 @@ pub(crate) fn resolve_incremental_dir(
 pub(crate) fn render_compile_errors(
     diagnostics: &[Diagnostic],
     compiler: &lang_driver::Compiler,
-    package: &lang_pkg::VirtualPackage,
+    package: &lang_session::VirtualPackage,
     message_format: MessageFormat,
 ) -> Result<ExitCode, String> {
     let sources = compiler.sources_for(package);

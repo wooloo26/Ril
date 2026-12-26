@@ -2,7 +2,7 @@ use std::{path::PathBuf, process::ExitCode};
 
 use clap::Args;
 use lang_driver::{OptLevel, infer_unit};
-use lang_pkg::Unit;
+use lang_session::Unit;
 
 use crate::common::{
     FixFilterArg, MessageFormat, compiler_for, prepare_lint_targets, resolve_target_lint_config,

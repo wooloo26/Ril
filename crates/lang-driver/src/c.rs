@@ -8,7 +8,7 @@ use std::{
 
 use lang_cgen_c::{CEmitOptions, COutput, emit};
 use lang_mir as mir;
-use lang_pkg::{ExecOutput, Unit, VirtualPackage};
+use lang_session::{ExecOutput, Unit, VirtualPackage};
 use lang_source::diag::Diagnostic;
 
 use crate::Compiler;

@@ -182,23 +182,23 @@ impl Checker<'_> {
                 self.verify_type_invariants(
                     env,
                     adt,
-                    crate::proofs::ProofArgVal::Place(crate::dbm::Place::local(*draft_id)),
+                    crate::proofs::ProofArgVal::Place(crate::solver::Place::local(*draft_id)),
                     span,
                 );
             } else if let Ty::Record(fields, _) = &inner_norm
                 && inner_norm.is_sigma_record()
             {
-                let base_place = crate::dbm::Place::local(*draft_id);
+                let base_place = crate::solver::Place::local(*draft_id);
                 let dbm = env.flow.refinements.dbm.clone();
                 for (fname, member) in fields {
                     let inst_ty = member.ty.instantiate_self_fields(&base_place);
                     if Self::ty_contains_refinement(&self.normalize(&inst_ty)) {
                         let mut fplace = base_place.clone();
-                        fplace.path.push(crate::dbm::PathStep::field(fname));
+                        fplace.path.push(crate::solver::PathStep::field(fname));
                         self.verify_ty_refinements_on_atom(
                             env,
                             &dbm,
-                            crate::dbm::Atom::Val(fplace),
+                            crate::solver::Atom::Val(fplace),
                             None,
                             &inst_ty,
                             crate::proofs::ProofReport {
@@ -398,12 +398,12 @@ impl Checker<'_> {
             && call.postconditions.iter().any(|p| {
                 p.pred.as_ref().is_some_and(|pred| {
                     pred.any_atom(&mut |a| match a {
-                        crate::dbm::ProofAtom::Val(pp) | crate::dbm::ProofAtom::Len(pp) => {
+                        crate::solver::ProofAtom::Val(pp) | crate::solver::ProofAtom::Len(pp) => {
                             pp.is_entry
                         }
-                        crate::dbm::ProofAtom::Const(_)
-                        | crate::dbm::ProofAtom::QuantElem
-                        | crate::dbm::ProofAtom::QuantIdx => false,
+                        crate::solver::ProofAtom::Const(_)
+                        | crate::solver::ProofAtom::QuantElem
+                        | crate::solver::ProofAtom::QuantIdx => false,
                     })
                 })
             });
@@ -435,7 +435,7 @@ impl Checker<'_> {
                 .entry(call_expr)
                 .or_default()
                 .push(crate::proofs::CallReturnProof {
-                    pred: crate::dbm::ProofPred::IsTag {
+                    pred: crate::solver::ProofPred::IsTag {
                         target: crate::proofs::ReturnAtom::SubjectVal(Vec::new()),
                         tag: "Some".into(),
                         negated: false,

@@ -38,7 +38,7 @@ fn apply_int_interval(schema: &mut FfiSchema, lo: i128, hi: i128) {
 }
 
 fn apply_return_proof_bounds(schema: &mut FfiSchema, proofs: &[lang_ty::proofs::ExportProof]) {
-    use lang_ty::dbm::{ProofAtom, ProofPred};
+    use lang_ty::solver::{ProofAtom, ProofPred};
     if !matches!(schema, FfiSchema::Int { .. }) {
         return;
     }

@@ -7,9 +7,9 @@ use lang_syntax::syntax::{Expr, ExprId, StmtKind};
 use crate::{
     Ty,
     check::Checker,
-    dbm::{Atom, Dbm},
     env::DbmCtx,
     proofs::ReturnAtom,
+    solver::{Atom, Dbm},
 };
 
 impl Checker<'_> {
@@ -157,30 +157,30 @@ impl Checker<'_> {
                 if is_float {
                     if let Some(vp) = self.resolve_place_in(dctx.file, *value) {
                         let va = Atom::Val(vp);
-                        dbm.assume(&crate::dbm::ProofPred::or(vec![
-                            crate::dbm::ProofPred::FloatBound {
+                        dbm.assume(&crate::solver::ProofPred::or(vec![
+                            crate::solver::ProofPred::FloatBound {
                                 atom: va.clone(),
-                                constraint: crate::dbm::FloatConstraint::Finite,
+                                constraint: crate::solver::FloatConstraint::Finite,
                                 rhs: None,
                                 negated: true,
                             },
-                            crate::dbm::ProofPred::FloatBound {
+                            crate::solver::ProofPred::FloatBound {
                                 atom: target.clone(),
-                                constraint: crate::dbm::FloatConstraint::Finite,
+                                constraint: crate::solver::FloatConstraint::Finite,
                                 rhs: None,
                                 negated: false,
                             },
                         ]));
-                        dbm.assume(&crate::dbm::ProofPred::or(vec![
-                            crate::dbm::ProofPred::FloatBound {
+                        dbm.assume(&crate::solver::ProofPred::or(vec![
+                            crate::solver::ProofPred::FloatBound {
                                 atom: va,
-                                constraint: crate::dbm::FloatConstraint::NonNaN,
+                                constraint: crate::solver::FloatConstraint::NonNaN,
                                 rhs: None,
                                 negated: true,
                             },
-                            crate::dbm::ProofPred::FloatBound {
+                            crate::solver::ProofPred::FloatBound {
                                 atom: target.clone(),
-                                constraint: crate::dbm::FloatConstraint::NonNaN,
+                                constraint: crate::solver::FloatConstraint::NonNaN,
                                 rhs: None,
                                 negated: false,
                             },
@@ -597,35 +597,35 @@ impl Checker<'_> {
                         }
                         // Sign-agnostic clauses: `b >= 1 => target + b >= 1 && target <= b - 1`,
                         // and `b <= -1 => target - b >= 1 && target + b <= -1`.
-                        let b_neg = crate::dbm::ProofPred::diff_le(Some(b.clone()), None, -1);
-                        let b_pos = crate::dbm::ProofPred::diff_le(None, Some(b.clone()), -1);
-                        if let Some(pos_lo) = crate::dbm::ProofPred::try_lin_le(
+                        let b_neg = crate::solver::ProofPred::diff_le(Some(b.clone()), None, -1);
+                        let b_pos = crate::solver::ProofPred::diff_le(None, Some(b.clone()), -1);
+                        if let Some(pos_lo) = crate::solver::ProofPred::try_lin_le(
                             vec![(target.clone(), -1), (b.clone(), -1)],
                             -1,
                         ) {
-                            dbm.assume(&crate::dbm::ProofPred::or(vec![b_neg.clone(), pos_lo]));
+                            dbm.assume(&crate::solver::ProofPred::or(vec![b_neg.clone(), pos_lo]));
                         }
-                        dbm.assume(&crate::dbm::ProofPred::or(vec![
+                        dbm.assume(&crate::solver::ProofPred::or(vec![
                             b_neg,
-                            crate::dbm::ProofPred::diff_le(
+                            crate::solver::ProofPred::diff_le(
                                 Some(target.clone()),
                                 Some(b.clone()),
                                 -1,
                             ),
                         ]));
-                        dbm.assume(&crate::dbm::ProofPred::or(vec![
+                        dbm.assume(&crate::solver::ProofPred::or(vec![
                             b_pos.clone(),
-                            crate::dbm::ProofPred::diff_le(
+                            crate::solver::ProofPred::diff_le(
                                 Some(b.clone()),
                                 Some(target.clone()),
                                 -1,
                             ),
                         ]));
-                        if let Some(neg_hi) = crate::dbm::ProofPred::try_lin_le(
+                        if let Some(neg_hi) = crate::solver::ProofPred::try_lin_le(
                             vec![(target.clone(), 1), (b.clone(), 1)],
                             -1,
                         ) {
-                            dbm.assume(&crate::dbm::ProofPred::or(vec![b_pos, neg_hi]));
+                            dbm.assume(&crate::solver::ProofPred::or(vec![b_pos, neg_hi]));
                         }
                     }
                     if let Some(d) = dbm.exact(&b)
@@ -640,7 +640,7 @@ impl Checker<'_> {
                                 dbm.add_eq(target.clone(), a.clone(), 0);
                             }
                             if (abs_d as u128).is_power_of_two() {
-                                let t = dbm.tnum_of(&a).bitand(lang_dbm::Tnum::from_const(pm1));
+                                let t = dbm.tnum_of(&a).bitand(lang_solver::Tnum::from_const(pm1));
                                 dbm.add_tnum(target.clone(), t);
                             }
                         }
@@ -745,7 +745,7 @@ impl Checker<'_> {
                         }
                     } else if dbm.tnum_of(&a).known_pow2 && dbm.is_nonneg(&b) {
                         // `2^k << s` with `s >= 0` is still a power of two (`>= 1`).
-                        let mut pow2 = lang_dbm::Tnum::nonneg();
+                        let mut pow2 = lang_solver::Tnum::nonneg();
                         pow2.known_pow2 = true;
                         dbm.add_tnum(target.clone(), pow2);
                     }

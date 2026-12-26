@@ -16,7 +16,7 @@ use crate::{
     Adt, AdtKind, BoolSingletonPred, BoundExpr, Callable, GenericValue, Member, Parameter, Ty,
     TypeRefinement, Value, ValueUnionMember,
     check::{Checker, Env, Phase, unknown_callable},
-    dbm::Place,
+    solver::Place,
 };
 
 impl Checker<'_> {
@@ -972,7 +972,7 @@ impl Checker<'_> {
                     if !sym_preds.is_empty() && ty != Ty::Unknown {
                         ty = Ty::with_refinement(
                             ty,
-                            TypeRefinement::Pred(lang_dbm::ProofPred::and(sym_preds)),
+                            TypeRefinement::Pred(lang_solver::ProofPred::and(sym_preds)),
                         );
                     }
                     return ty;
@@ -2158,8 +2158,8 @@ impl Checker<'_> {
         env: &Env,
         param_id: DefinitionId,
         expr: syntax::ExprId,
-    ) -> Option<lang_dbm::ProofPred<crate::RefinementAtom>> {
-        use lang_dbm::ProofPred;
+    ) -> Option<lang_solver::ProofPred<crate::RefinementAtom>> {
+        use lang_solver::ProofPred;
         let ast = self.ast(env.ctx.file);
         match &ast.expr(expr).value {
             syntax::Expr::Literal(lit) => match super::super::literal(lit).ok()? {
@@ -2195,9 +2195,9 @@ impl Checker<'_> {
         op: &str,
         left: syntax::ExprId,
         right: syntax::ExprId,
-    ) -> Option<lang_dbm::ProofPred<crate::RefinementAtom>> {
+    ) -> Option<lang_solver::ProofPred<crate::RefinementAtom>> {
         use crate::RefinementAtom;
-        use lang_dbm::ProofPred;
+        use lang_solver::ProofPred;
         // 1. Check product forms (`a * b == rhs`, `total == Len<m.data>`, `a * b <= rhs`).
         if matches!(op, "==" | "<=" | ">=") {
             let try_mul = |mul_e: syntax::ExprId,
@@ -2361,7 +2361,7 @@ impl Checker<'_> {
         env: &Env,
         param_id: DefinitionId,
         expr: syntax::ExprId,
-    ) -> Option<Vec<crate::dbm::PathStep>> {
+    ) -> Option<Vec<crate::solver::PathStep>> {
         let ast = self.ast(env.ctx.file);
         match &ast.expr(expr).value {
             syntax::Expr::Path(path) => {
@@ -2379,12 +2379,12 @@ impl Checker<'_> {
                 let mut steps = self.expr_to_refinement_self_path(env, param_id, *base)?;
                 match member {
                     syntax::Member::Name(name) => {
-                        steps.push(crate::dbm::PathStep::field(&name.value));
+                        steps.push(crate::solver::PathStep::field(&name.value));
                         Some(steps)
                     }
                     syntax::Member::Index(name) => {
                         let idx = name.value.parse::<usize>().ok()?;
-                        steps.push(crate::dbm::PathStep::Tuple(idx));
+                        steps.push(crate::solver::PathStep::Tuple(idx));
                         Some(steps)
                     }
                     syntax::Member::Computed(_) => None,

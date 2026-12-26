@@ -123,7 +123,7 @@ impl Checker<'_> {
             .options
             .retain(|p, _| !self.locals.live.contains(&p.root));
         local.flow.refinements.dbm.forget_matching(|a| match a {
-            crate::dbm::Atom::Val(p) | crate::dbm::Atom::Len(p) => {
+            crate::solver::Atom::Val(p) | crate::solver::Atom::Len(p) => {
                 self.locals.live.contains(&p.root)
             }
             _ => false,
@@ -186,7 +186,7 @@ impl Checker<'_> {
                     if let Some(bound_ty) = self.bindings.get(id).cloned() {
                         self.seed_type_invariants(
                             &mut local,
-                            &crate::dbm::Place::local(*id),
+                            &crate::solver::Place::local(*id),
                             &bound_ty,
                         );
                     }
@@ -195,9 +195,9 @@ impl Checker<'_> {
                     for p in pending_cb_proofs.iter().filter(|p| p.cb_param_idx == index) {
                         let mut scratch = local.flow.refinements.dbm.clone();
                         let mut arg_vals = Vec::with_capacity(1 + p.extra.len());
-                        arg_vals.push(crate::proofs::ProofArgVal::Place(crate::dbm::Place::local(
-                            *param_id,
-                        )));
+                        arg_vals.push(crate::proofs::ProofArgVal::Place(
+                            crate::solver::Place::local(*param_id),
+                        ));
                         let mut ok = true;
                         for opt in &p.extra {
                             if let Some(a) = opt {
@@ -236,7 +236,7 @@ impl Checker<'_> {
                 closure_param_ids.push(resolved);
                 if let Some(id) = resolved {
                     local.fn_ctx_mut().param_defs.insert(id);
-                    self.seed_type_invariants(&mut local, &crate::dbm::Place::local(id), &ty);
+                    self.seed_type_invariants(&mut local, &crate::solver::Place::local(id), &ty);
                 }
             } else {
                 closure_param_ids.push(None);
@@ -286,7 +286,7 @@ impl Checker<'_> {
                 if let Some(pid) = opt_id {
                     param_locals.insert(
                         *pid,
-                        crate::proofs::TfLocal::Place(crate::dbm::ProofPlace {
+                        crate::proofs::TfLocal::Place(crate::solver::ProofPlace {
                             param_idx: idx,
                             path: Vec::new(),
                             is_entry: false,
@@ -304,9 +304,9 @@ impl Checker<'_> {
                 {
                     let mut scratch = local.flow.refinements.dbm.clone();
                     let mut arg_vals = Vec::with_capacity(1 + extra.len());
-                    arg_vals.push(crate::proofs::ProofArgVal::Place(crate::dbm::Place::local(
-                        *pid,
-                    )));
+                    arg_vals.push(crate::proofs::ProofArgVal::Place(
+                        crate::solver::Place::local(*pid),
+                    ));
                     for opt in extra {
                         arg_vals.push(crate::proofs::ast_arg_to_proof_val(opt));
                     }
@@ -318,7 +318,7 @@ impl Checker<'_> {
                         local.flow.refinements.dbm = scratch;
                     }
                 }
-                let subject = crate::proofs::TfLocal::Place(crate::dbm::ProofPlace {
+                let subject = crate::proofs::TfLocal::Place(crate::solver::ProofPlace {
                     param_idx: *idx,
                     path: Vec::new(),
                     is_entry: false,

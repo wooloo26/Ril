@@ -9,7 +9,7 @@ use clap::Args;
 use lang_driver::{
     CEmitOptions, JsEmitOptions, PyEmitOptions, find_manifest_for, infer_unit, load_package,
 };
-use lang_pkg::Unit;
+use lang_session::Unit;
 use lang_source::target::{CompileTarget, NoProfile};
 
 use crate::common::{
@@ -165,7 +165,7 @@ pub(crate) fn run_build(args: BuildArgs) -> Result<ExitCode, String> {
 
         if package.target.is_c() {
             if args.no_emit {
-                let checked = compiler.check(&package, lang_pkg::Stage::Access);
+                let checked = compiler.check(&package, lang_session::Stage::Access);
                 if !checked.result.diagnostics.is_empty() {
                     return render_compile_errors(
                         &checked.result.diagnostics,
@@ -298,7 +298,7 @@ pub(crate) fn run_build(args: BuildArgs) -> Result<ExitCode, String> {
 
         if package.target.is_py() {
             if args.no_emit {
-                let checked = compiler.check(&package, lang_pkg::Stage::Access);
+                let checked = compiler.check(&package, lang_session::Stage::Access);
                 if !checked.result.diagnostics.is_empty() {
                     return render_compile_errors(
                         &checked.result.diagnostics,
@@ -359,7 +359,7 @@ pub(crate) fn run_build(args: BuildArgs) -> Result<ExitCode, String> {
 
         if package.target.is_js() {
             if args.no_emit {
-                let checked = compiler.check(&package, lang_pkg::Stage::Access);
+                let checked = compiler.check(&package, lang_session::Stage::Access);
                 if !checked.result.diagnostics.is_empty() {
                     return render_compile_errors(
                         &checked.result.diagnostics,
@@ -427,7 +427,7 @@ pub(crate) fn run_build(args: BuildArgs) -> Result<ExitCode, String> {
 
         if package.unit.is_library() && !args.emit_obj {
             if args.no_emit {
-                let checked = compiler.check(&package, lang_pkg::Stage::Access);
+                let checked = compiler.check(&package, lang_session::Stage::Access);
                 if !checked.result.diagnostics.is_empty() {
                     return render_compile_errors(
                         &checked.result.diagnostics,
@@ -484,7 +484,7 @@ pub(crate) fn run_build(args: BuildArgs) -> Result<ExitCode, String> {
             return Err("output would overwrite the source file".into());
         }
         if args.no_emit {
-            let checked = compiler.check(&package, lang_pkg::Stage::Access);
+            let checked = compiler.check(&package, lang_session::Stage::Access);
             if !checked.result.diagnostics.is_empty() {
                 return render_compile_errors(
                     &checked.result.diagnostics,

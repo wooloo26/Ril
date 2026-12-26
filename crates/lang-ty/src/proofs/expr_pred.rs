@@ -8,8 +8,8 @@ use num_traits::ToPrimitive;
 use crate::{
     Value,
     check::{Checker, Env},
-    dbm::{Atom, Dbm, FloatConstraint, KeyConst, Place, ProofPred},
     env::DbmCtx,
+    solver::{Atom, Dbm, FloatConstraint, KeyConst, Place, ProofPred},
 };
 
 use super::{LinExpr, ReturnAtom, ReturnPredExt};
@@ -667,7 +667,7 @@ impl Checker<'_> {
         def_file: FileId,
         expr: ExprId,
         formal_to_caller: &HashMap<DefinitionId, ExprId>,
-    ) -> Option<crate::dbm::Place> {
+    ) -> Option<crate::solver::Place> {
         let ast = self.ast(def_file);
         match &ast.expr(expr).value {
             Expr::Path(path) => {
@@ -683,10 +683,10 @@ impl Checker<'_> {
                 let mut p = self.callee_place_to_caller(env, def_file, *base, formal_to_caller)?;
                 match member {
                     syntax::Member::Name(name) => {
-                        p.path.push(crate::dbm::PathStep::field(&name.value));
+                        p.path.push(crate::solver::PathStep::field(&name.value));
                     }
                     syntax::Member::Index(idx) => {
-                        p.path.push(crate::dbm::PathStep::Tuple(
+                        p.path.push(crate::solver::PathStep::Tuple(
                             idx.value.parse::<usize>().ok()?,
                         ));
                     }
@@ -699,7 +699,7 @@ impl Checker<'_> {
                 safe: false,
             } => {
                 let mut p = self.callee_place_to_caller(env, def_file, *inner, formal_to_caller)?;
-                p.path.push(crate::dbm::PathStep::Inner);
+                p.path.push(crate::solver::PathStep::Inner);
                 Some(p)
             }
             _ => None,
