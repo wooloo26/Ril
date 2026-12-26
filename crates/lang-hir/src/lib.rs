@@ -9,7 +9,8 @@ mod prelude;
 mod walk;
 
 pub use builtins::{
-    PRIMITIVE_FNS, PRIMITIVE_TYPES, PrimitiveSpec, PrimitiveTypeSpec, public_std_target_capability,
+    BehaviorFlags, MirIntrinsicFlags, PRIMITIVE_FNS, PRIMITIVE_TYPES, PrimitiveSpec,
+    PrimitiveTypeSpec, primitive_spec_by_intrinsic, public_std_target_capability,
 };
 pub use builtins::{stdlib_module_specs, stdlib_source};
 pub use collect::{lower, lower_for_target, lower_partial, lower_partial_for_target, module_key};
@@ -822,8 +823,12 @@ impl Program {
         builtins::lookup_primitive(module, def.name.value.as_str())
     }
 
+    pub fn runtime_op(&self, id: DefinitionId) -> Option<lang_abi::ops::RuntimeOp> {
+        self.primitive_spec(id)?.runtime_op
+    }
+
     pub fn runtime_symbol(&self, id: DefinitionId) -> Option<&'static str> {
-        self.primitive_spec(id)?.runtime_symbol
+        self.runtime_op(id).map(lang_abi::ops::RuntimeOp::symbol)
     }
 
     pub fn intrinsic(&self, id: DefinitionId) -> Option<Intrinsic> {

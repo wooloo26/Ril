@@ -577,81 +577,10 @@ impl Builder<'_, '_> {
             }
             _ => {}
         }
-        let Some(symbol) = self.global.typed.hir.runtime_symbol(id) else {
+        let Some(op) = self.global.typed.hir.runtime_op(id) else {
             return Err(self.unsupported(span, &format!("primitive {name}")));
         };
-        let Some(op) = RuntimeOp::from_symbol(symbol) else {
-            return Err(self.unsupported(span, &format!("unknown runtime symbol {symbol}")));
-        };
         match (op, values.as_slice()) {
-            (RuntimeOp::MathSqrt, [x]) => {
-                let raw = self.instruction(Instruction::UnboxF64(*x));
-                let res = self.instruction(Instruction::FloatUnaryOp {
-                    op: FloatUnaryOp::Sqrt,
-                    value: raw,
-                });
-                return Ok(self.instruction(Instruction::BoxF64(res)));
-            }
-            (RuntimeOp::MathFloor, [x]) => {
-                let raw = self.instruction(Instruction::UnboxF64(*x));
-                let res = self.instruction(Instruction::FloatUnaryOp {
-                    op: FloatUnaryOp::Floor,
-                    value: raw,
-                });
-                return Ok(self.instruction(Instruction::BoxF64(res)));
-            }
-            (RuntimeOp::MathCeil, [x]) => {
-                let raw = self.instruction(Instruction::UnboxF64(*x));
-                let res = self.instruction(Instruction::FloatUnaryOp {
-                    op: FloatUnaryOp::Ceil,
-                    value: raw,
-                });
-                return Ok(self.instruction(Instruction::BoxF64(res)));
-            }
-            (RuntimeOp::MathTrunc, [x]) => {
-                let raw = self.instruction(Instruction::UnboxF64(*x));
-                let res = self.instruction(Instruction::FloatUnaryOp {
-                    op: FloatUnaryOp::Trunc,
-                    value: raw,
-                });
-                return Ok(self.instruction(Instruction::BoxF64(res)));
-            }
-            (
-                RuntimeOp::MathRound
-                | RuntimeOp::MathExp
-                | RuntimeOp::MathLn
-                | RuntimeOp::MathSin
-                | RuntimeOp::MathCos
-                | RuntimeOp::MathTan,
-                [x],
-            ) => {
-                let raw_op = match op {
-                    RuntimeOp::MathRound => RuntimeOp::MathRoundRaw,
-                    RuntimeOp::MathExp => RuntimeOp::MathExpRaw,
-                    RuntimeOp::MathLn => RuntimeOp::MathLnRaw,
-                    RuntimeOp::MathSin => RuntimeOp::MathSinRaw,
-                    RuntimeOp::MathCos => RuntimeOp::MathCosRaw,
-                    _ => RuntimeOp::MathTanRaw,
-                };
-                let raw = self.instruction(Instruction::UnboxF64(*x));
-                let res = self.runtime(raw_op, vec![raw]);
-                return Ok(self.instruction(Instruction::BoxF64(res)));
-            }
-            (RuntimeOp::MathPow | RuntimeOp::MathAtan2, [a, b]) => {
-                let raw_op = if op == RuntimeOp::MathPow {
-                    RuntimeOp::MathPowRaw
-                } else {
-                    RuntimeOp::MathAtan2Raw
-                };
-                let ra = self.instruction(Instruction::UnboxF64(*a));
-                let rb = self.instruction(Instruction::UnboxF64(*b));
-                let res = self.runtime(raw_op, vec![ra, rb]);
-                return Ok(self.instruction(Instruction::BoxF64(res)));
-            }
-            (RuntimeOp::ToF64, [x]) => {
-                let res = self.instruction(Instruction::IntToF64(*x));
-                return Ok(self.instruction(Instruction::BoxF64(res)));
-            }
             (RuntimeOp::Append, [arr, item])
                 if args
                     .first()
@@ -1875,30 +1804,8 @@ impl Builder<'_, '_> {
     }
 
     pub(super) fn is_float_intrinsic(intr: Intrinsic) -> bool {
-        matches!(
-            intr,
-            Intrinsic::NumericToFloat
-                | Intrinsic::NumericParseFloat
-                | Intrinsic::NumericTrunc
-                | Intrinsic::NumericF32ToF64
-                | Intrinsic::NumericF64ToF32
-                | Intrinsic::NumericF32ToBits
-                | Intrinsic::NumericF32FromBits
-                | Intrinsic::NumericF64ToBits
-                | Intrinsic::NumericF64FromBits
-                | Intrinsic::MathSqrt
-                | Intrinsic::MathFloor
-                | Intrinsic::MathCeil
-                | Intrinsic::MathTrunc
-                | Intrinsic::MathRound
-                | Intrinsic::MathExp
-                | Intrinsic::MathLn
-                | Intrinsic::MathSin
-                | Intrinsic::MathCos
-                | Intrinsic::MathTan
-                | Intrinsic::MathPow
-                | Intrinsic::MathAtan2
-        )
+        lang_hir::primitive_spec_by_intrinsic(intr)
+            .is_some_and(|spec| spec.mir_flags.contains(lang_hir::MirIntrinsicFlags::FLOAT))
     }
 
     pub(super) fn emit_float_intrinsic(

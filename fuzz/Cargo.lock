@@ -669,6 +669,7 @@ dependencies = [
 name = "lang-hir"
 version = "0.1.0"
 dependencies = [
+ "lang-abi",
  "lang-source",
  "lang-std-embed",
  "lang-syntax",

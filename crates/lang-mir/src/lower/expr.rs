@@ -1372,7 +1372,7 @@ impl<'a> Builder<'_, 'a> {
                 Ok(self.box_closure(id, arity, environment))
             }
             DefinitionKind::Primitive(_)
-                if self.global.typed.hir.runtime_symbol(source).is_some()
+                if self.global.typed.hir.runtime_op(source).is_some()
                     || self.global.typed.hir.intrinsic(source)
                         == Some(lang_hir::Intrinsic::StringRepr) =>
             {
@@ -1380,8 +1380,7 @@ impl<'a> Builder<'_, 'a> {
                     .global
                     .typed
                     .hir
-                    .runtime_symbol(source)
-                    .and_then(RuntimeOp::from_symbol)
+                    .runtime_op(source)
                     .unwrap_or(RuntimeOp::Inspect);
                 let arity = self
                     .global

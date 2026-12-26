@@ -763,9 +763,12 @@ impl<'a> Collector<'a> {
                 }
                 return;
             }
-            if let Some(intrinsic) = self.program.hir.intrinsic(def_id) {
+            if let Some(intrinsic) = self.program.hir.intrinsic(def_id)
+                && let Some(spec) = lang_hir::primitive_spec_by_intrinsic(intrinsic)
+            {
                 let name = display_def_name(&self.program.hir, def_id);
-                if Self::intrinsic_may_gc(intrinsic) {
+                let flags = spec.behaviors;
+                if flags.contains(lang_hir::BehaviorFlags::MAY_GC) {
                     self.seed(
                         owner,
                         BKind::Gc,
@@ -778,7 +781,7 @@ impl<'a> Collector<'a> {
                         },
                     );
                 }
-                if Self::intrinsic_may_os_alloc(intrinsic) {
+                if flags.contains(lang_hir::BehaviorFlags::MAY_OS_ALLOC) {
                     self.seed(
                         owner,
                         BKind::Alloc,
@@ -791,7 +794,7 @@ impl<'a> Collector<'a> {
                         },
                     );
                 }
-                if Self::intrinsic_may_blocking(intrinsic) {
+                if flags.contains(lang_hir::BehaviorFlags::MAY_BLOCKING) {
                     self.seed(
                         owner,
                         BKind::Blocking,
@@ -804,40 +807,31 @@ impl<'a> Collector<'a> {
                         },
                     );
                 }
-                match intrinsic {
-                    Intrinsic::Panic => {
-                        self.seed(
-                            owner,
-                            BKind::Panic,
-                            RuleOrigin {
-                                at: None,
-                                call: Some(name),
-                                cause: Some(WitnessCause::Panic),
-                                detail: None,
-                                follow_premise: None,
-                            },
-                        );
-                    }
-                    Intrinsic::ReadStdinBytes
-                    | Intrinsic::ReadStdinLine
-                    | Intrinsic::ReadStdinExact
-                    | Intrinsic::ProcRun
-                    | Intrinsic::ProcExit
-                    | Intrinsic::ProcWait
-                    | Intrinsic::TimeSleepMs => {
-                        self.seed(
-                            owner,
-                            BKind::Diverge,
-                            RuleOrigin {
-                                at: None,
-                                call: Some(name),
-                                cause: Some(WitnessCause::Ffi),
-                                detail: None,
-                                follow_premise: None,
-                            },
-                        );
-                    }
-                    _ => {}
+                if flags.contains(lang_hir::BehaviorFlags::MAY_PANIC) {
+                    self.seed(
+                        owner,
+                        BKind::Panic,
+                        RuleOrigin {
+                            at: None,
+                            call: Some(name.clone()),
+                            cause: Some(WitnessCause::Panic),
+                            detail: None,
+                            follow_premise: None,
+                        },
+                    );
+                }
+                if flags.contains(lang_hir::BehaviorFlags::MAY_DIVERGE) {
+                    self.seed(
+                        owner,
+                        BKind::Diverge,
+                        RuleOrigin {
+                            at: None,
+                            call: Some(name),
+                            cause: Some(WitnessCause::Ffi),
+                            detail: None,
+                            follow_premise: None,
+                        },
+                    );
                 }
             }
             return;
@@ -2658,220 +2652,6 @@ impl<'a> Collector<'a> {
                 effect_ops,
             });
         }
-    }
-
-    pub(super) fn intrinsic_may_gc(intrinsic: Intrinsic) -> bool {
-        use Intrinsic::*;
-        !matches!(
-            intrinsic,
-            Len | Panic
-                | UnwindCtl
-                | NumericToFloat
-                | NumericF32ToF64
-                | NumericF64ToF32
-                | NumericF32ToBits
-                | NumericF32FromBits
-                | NumericF64ToBits
-                | NumericF64FromBits
-                | MathFloor
-                | MathCeil
-                | MathRound
-                | MathTrunc
-                | MathSqrt
-                | MathPow
-                | MathExp
-                | MathLn
-                | MathSin
-                | MathCos
-                | MathTan
-                | MathAtan2
-                | ArraySwap
-                | ArrayReverse
-                | ArraySort
-                | FfiSameHandle
-                | TimeNowMs
-                | TimeNowNs
-                | TimeSleepMs
-                | ReflectTupleLen
-                | ReflectTypeAttrs
-                | ReflectFieldAttrs
-                | ReflectSumAttrs
-                | ReflectFnAttrs
-                | ReflectEffOps
-                | ReflectEffOpAttrs
-                | ReflectSubFnNames
-                | ReflectSubFnAttrs
-                | ReflectDefaultValue
-                | ReflectTypeKind
-                | ReflectIsSharedObject
-                | ReflectIsLinear
-                | ReflectIsFlat
-                | ReflectSizeOf
-                | ReflectAlignOf
-                | ReflectOffsetOf
-                | PlatformTargetOs
-                | PlatformTargetArch
-                | PlatformTargetName
-                | TypeName
-                | Fields
-                | SumCases
-                | MetaDispatch
-                | SysBufAlloc
-                | SysBufWrap
-                | SysBufFree
-                | SysBufGet
-                | SysBufSet
-                | SysBufFill
-                | SysBufCopyFrom
-                | SysBufCopyWithin
-                | SysBufEqual
-                | SysBufResize
-                | SysArenaNew
-                | SysArenaUsed
-                | SysArenaCap
-                | SysArenaFree
-                | SysArenaFixed
-                | SysArenaFrame
-                | SysArenaScoped
-                | SysArenaCurrent
-                | SysArenaInRegion
-                | SysWriteBuf
-                | SysReadBuf
-                | SysFdOpen
-                | SysFdClose
-                | SysFdPoll
-                | SysFdIoctl
-                | SysClzU32
-                | SysCtzU32
-                | SysPopcountU32
-                | SysClzU64
-                | SysCtzU64
-                | SysPopcountU64
-                | SysWrappingAddU64
-                | SysWrappingSubU64
-                | SysWrappingMulU64
-                | SysSaturatingAddU64
-                | SysSaturatingSubU64
-                | SysRotlU64
-                | SysRotrU64
-                | SysBswapU64
-                | SysReverseBitsU64
-                | SysExit
-                | ArrayWithSplitMut
-                | MetaIsThreadLocal
-                | AtomicWithU64
-                | AtomicWithI64
-                | AtomicWithBool
-                | AtomicAllocU64
-                | AtomicAllocI64
-                | AtomicAllocBool
-                | AtomicFree
-                | AtomicLoadU64
-                | AtomicStoreU64
-                | AtomicSwapU64
-                | AtomicFetchAddU64
-                | AtomicFetchSubU64
-                | AtomicCasU64
-                | AtomicLoadI64
-                | AtomicStoreI64
-                | AtomicSwapI64
-                | AtomicFetchAddI64
-                | AtomicFetchSubI64
-                | AtomicCasI64
-                | AtomicLoadBool
-                | AtomicStoreBool
-                | AtomicSwapBool
-                | AtomicCasBool
-                | AtomicFence
-                | ParJoin
-                | ParAvailable
-                | SyncFenceRaw
-                | MutexCreate
-                | MutexWith
-                | MutexLock
-                | MutexTryLock
-                | MutexGet
-                | MutexSet
-                | MutexFree
-                | ChanBounded
-                | ChanSend
-                | ChanSendNew
-                | ChanTrySend
-                | ChanTrySendNew
-                | ChanRecv
-                | ChanRecvNew
-                | ChanTryRecv
-                | ChanCloseTx
-                | ChanCloseRx
-                | RingSubmitRead
-                | RingSubmitWrite
-                | RingWait
-                | RingFinish
-                | RingCancel
-        )
-    }
-
-    pub(super) fn intrinsic_may_os_alloc(intrinsic: Intrinsic) -> bool {
-        matches!(
-            intrinsic,
-            Intrinsic::SysBufAlloc
-                | Intrinsic::SysBufResize
-                | Intrinsic::SysArenaNew
-                | Intrinsic::SysArenaFrame
-                | Intrinsic::SysArenaScoped
-                | Intrinsic::AtomicAllocU64
-                | Intrinsic::AtomicAllocI64
-                | Intrinsic::AtomicAllocBool
-                | Intrinsic::MutexCreate
-                | Intrinsic::MutexWith
-                | Intrinsic::ChanBounded
-        )
-    }
-
-    pub(super) fn intrinsic_may_blocking(intrinsic: Intrinsic) -> bool {
-        use Intrinsic::*;
-        matches!(
-            intrinsic,
-            Print
-                | Eprint
-                | ReadStdinBytes
-                | ReadStdinLine
-                | ReadStdinExact
-                | FsReadBytes
-                | FsWriteBytes
-                | FsReadDir
-                | FsMetadata
-                | FsCanonicalize
-                | FsCreateDirAll
-                | FsRemoveFile
-                | FsRemoveDirAll
-                | FsRename
-                | FsMakeTempDir
-                | ProcRun
-                | ProcSpawn
-                | ProcWait
-                | TimeSleepMs
-                | SysWriteBuf
-                | SysReadBuf
-                | SysFdOpen
-                | SysFdClose
-                | SysFdPoll
-                | SysFdIoctl
-                | NetDnsResolve
-                | NetTcpConnect
-                | NetTcpListen
-                | NetTcpAccept
-                | NetTcpRead
-                | NetTcpWrite
-                | NetUdpBind
-                | NetUdpSendTo
-                | NetUdpRecvFrom
-                | ChanSend
-                | ChanSendNew
-                | ChanRecv
-                | ChanRecvNew
-                | RingWait
-        )
     }
 }
 

@@ -1,5 +1,6 @@
 use std::{path::Path, sync::OnceLock};
 
+use lang_abi::ops::RuntimeOp;
 use lang_source::{
     diag::{Code, Diagnostic},
     span::{FileId, SourceFile, Span},
@@ -14,13 +15,59 @@ use lang_syntax::{
 
 use super::{File, Intrinsic, PrimitivePhase, StdType};
 
+/// Implicit runtime behavioral facts seeded for a bodyless standard library primitive.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub struct BehaviorFlags(u8);
+
+impl BehaviorFlags {
+    pub const NONE: Self = Self(0);
+    pub const MAY_GC: Self = Self(1 << 0);
+    pub const MAY_OS_ALLOC: Self = Self(1 << 1);
+    pub const MAY_BLOCKING: Self = Self(1 << 2);
+    pub const MAY_PANIC: Self = Self(1 << 3);
+    pub const MAY_DIVERGE: Self = Self(1 << 4);
+
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    pub const fn contains(self, other: Self) -> bool {
+        (self.0 & other.0) == other.0
+    }
+}
+
+/// MIR lowering classification flags for bodyless standard library primitives.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub struct MirIntrinsicFlags(u8);
+
+impl MirIntrinsicFlags {
+    pub const NONE: Self = Self(0);
+    /// Generic `f32`/`f64` math or numeric conversion intrinsic lowered via `emit_float_intrinsic`.
+    pub const FLOAT: Self = Self(1 << 0);
+
+    pub const fn contains(self, other: Self) -> bool {
+        (self.0 & other.0) == other.0
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PrimitiveSpec {
     pub module: &'static str,
     pub name: &'static str,
     pub phase: PrimitivePhase,
-    pub runtime_symbol: Option<&'static str>,
+    pub runtime_op: Option<RuntimeOp>,
     pub intrinsic: Option<Intrinsic>,
+    pub behaviors: BehaviorFlags,
+    pub mir_flags: MirIntrinsicFlags,
+}
+
+impl PrimitiveSpec {
+    pub const fn runtime_symbol(&self) -> Option<&'static str> {
+        match self.runtime_op {
+            Some(op) => Some(op.symbol()),
+            None => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -35,15 +82,36 @@ const fn prim(
     module: &'static str,
     name: &'static str,
     phase: PrimitivePhase,
-    runtime_symbol: Option<&'static str>,
+    runtime_op: Option<RuntimeOp>,
     intrinsic: Option<Intrinsic>,
+    behaviors: BehaviorFlags,
 ) -> PrimitiveSpec {
     PrimitiveSpec {
         module,
         name,
         phase,
-        runtime_symbol,
+        runtime_op,
         intrinsic,
+        behaviors,
+        mir_flags: MirIntrinsicFlags::NONE,
+    }
+}
+
+const fn prim_float(
+    module: &'static str,
+    name: &'static str,
+    phase: PrimitivePhase,
+    intrinsic: Intrinsic,
+    behaviors: BehaviorFlags,
+) -> PrimitiveSpec {
+    PrimitiveSpec {
+        module,
+        name,
+        phase,
+        runtime_op: None,
+        intrinsic: Some(intrinsic),
+        behaviors,
+        mir_flags: MirIntrinsicFlags::FLOAT,
     }
 }
 
@@ -112,24 +180,37 @@ pub const PRIMITIVE_TYPES: &[PrimitiveTypeSpec] = {
 pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
     use Intrinsic::*;
     use PrimitivePhase::{Both, Runtime, Static};
+    use RuntimeOp as Op;
+    const NONE: BehaviorFlags = BehaviorFlags::NONE;
+    const GC: BehaviorFlags = BehaviorFlags::MAY_GC;
+    const OS_ALLOC: BehaviorFlags = BehaviorFlags::MAY_OS_ALLOC;
+    const BLOCKING: BehaviorFlags = BehaviorFlags::MAY_BLOCKING;
+    const PANIC: BehaviorFlags = BehaviorFlags::MAY_PANIC;
+    const DIVERGE: BehaviorFlags = BehaviorFlags::MAY_DIVERGE;
+    const GC_BLOCK: BehaviorFlags = GC.union(BLOCKING);
+    const GC_DIV: BehaviorFlags = GC.union(DIVERGE);
+    const GC_BLOCK_DIV: BehaviorFlags = GC.union(BLOCKING).union(DIVERGE);
+    const BLOCK_DIV: BehaviorFlags = BLOCKING.union(DIVERGE);
     &[
         // Core & Prelude
-        prim("Core", "len", Both, Some("lrt_len"), Some(Len)),
-        prim("Prelude", "clone", Both, Some("lrt_clone"), Some(Clone)),
+        prim("Core", "len", Both, Some(Op::Len), Some(Len), NONE),
+        prim("Prelude", "clone", Both, Some(Op::Clone), Some(Clone), GC),
         prim(
             "Core::Ctl",
             "unwind",
             Runtime,
-            Some("lrt_abort_ctl"),
+            Some(Op::AbortCtl),
             Some(UnwindCtl),
+            NONE,
         ),
-        prim("Panic", "recover", Runtime, None, Some(RecoverPanic)),
+        prim("Panic", "recover", Runtime, None, Some(RecoverPanic), GC),
         prim(
             "Core",
             "compile_error_code",
             Static,
             None,
             Some(CompileErrorCode),
+            NONE,
         ),
         prim(
             "Platform",
@@ -137,6 +218,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Static,
             None,
             Some(PlatformTargetOs),
+            NONE,
         ),
         prim(
             "Platform",
@@ -144,6 +226,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Static,
             None,
             Some(PlatformTargetArch),
+            NONE,
         ),
         prim(
             "Platform",
@@ -151,286 +234,316 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Static,
             None,
             Some(PlatformTargetName),
+            NONE,
         ),
         prim(
             "Ffi",
             "same_handle",
             Runtime,
-            Some("lrt_ffi_same_handle"),
+            Some(Op::FfiSameHandle),
             Some(FfiSameHandle),
+            NONE,
         ),
-        prim("Core", "panic", Both, Some("lrt_panic"), Some(Panic)),
+        prim("Core", "panic", Both, Some(Op::Panic), Some(Panic), PANIC),
         // Io / Env / Fs / Process
-        prim("Io", "print_raw", Runtime, Some("lrt_print"), Some(Print)),
+        prim(
+            "Io",
+            "print_raw",
+            Runtime,
+            Some(Op::Print),
+            Some(Print),
+            GC_BLOCK,
+        ),
         prim(
             "Io",
             "eprint_raw",
             Runtime,
-            Some("lrt_eprint"),
+            Some(Op::Eprint),
             Some(Eprint),
+            GC_BLOCK,
         ),
         prim(
             "Io",
             "read_stdin_bytes_raw",
             Runtime,
-            Some("lrt_read_stdin_bytes"),
+            Some(Op::ReadStdinBytes),
             Some(ReadStdinBytes),
+            GC_BLOCK_DIV,
         ),
         prim(
             "Io",
             "read_stdin_line_raw",
             Runtime,
-            Some("lrt_read_stdin_line"),
+            Some(Op::ReadStdinLine),
             Some(ReadStdinLine),
+            GC_BLOCK_DIV,
         ),
         prim(
             "Io",
             "read_stdin_exact_raw",
             Runtime,
-            Some("lrt_read_stdin_exact"),
+            Some(Op::ReadStdinExact),
             Some(ReadStdinExact),
+            GC_BLOCK_DIV,
         ),
         prim(
             "Env",
             "args_raw",
             Runtime,
-            Some("lrt_env_args"),
+            Some(Op::EnvArgs),
             Some(EnvArgs),
+            GC,
         ),
-        prim("Env", "get_raw", Runtime, Some("lrt_env_var"), Some(EnvVar)),
+        prim(
+            "Env",
+            "get_raw",
+            Runtime,
+            Some(Op::EnvVar),
+            Some(EnvVar),
+            GC,
+        ),
         prim(
             "Env",
             "vars_raw",
             Runtime,
-            Some("lrt_env_vars"),
+            Some(Op::EnvVars),
             Some(EnvVars),
+            GC,
         ),
         prim(
             "Env",
             "current_dir_raw",
             Runtime,
-            Some("lrt_env_current_dir"),
+            Some(Op::EnvCurrentDir),
             Some(EnvCurrentDir),
+            GC,
         ),
         prim(
             "Fs",
             "read_bytes_raw",
             Runtime,
-            Some("lrt_fs_read_bytes"),
+            Some(Op::FsReadBytes),
             Some(FsReadBytes),
+            GC_BLOCK,
         ),
         prim(
             "Fs",
             "write_bytes_raw",
             Runtime,
-            Some("lrt_fs_write_bytes"),
+            Some(Op::FsWriteBytes),
             Some(FsWriteBytes),
+            GC_BLOCK,
         ),
         prim(
             "Fs",
             "read_dir_raw",
             Runtime,
-            Some("lrt_fs_read_dir"),
+            Some(Op::FsReadDir),
             Some(FsReadDir),
+            GC_BLOCK,
         ),
         prim(
             "Fs",
             "metadata_raw",
             Runtime,
-            Some("lrt_fs_metadata"),
+            Some(Op::FsMetadata),
             Some(FsMetadata),
+            GC_BLOCK,
         ),
         prim(
             "Fs",
             "canonicalize_raw",
             Runtime,
-            Some("lrt_fs_canonicalize"),
+            Some(Op::FsCanonicalize),
             Some(FsCanonicalize),
+            GC_BLOCK,
         ),
         prim(
             "Fs",
             "create_dir_all_raw",
             Runtime,
-            Some("lrt_fs_create_dir_all"),
+            Some(Op::FsCreateDirAll),
             Some(FsCreateDirAll),
+            GC_BLOCK,
         ),
         prim(
             "Fs",
             "remove_file_raw",
             Runtime,
-            Some("lrt_fs_remove_file"),
+            Some(Op::FsRemoveFile),
             Some(FsRemoveFile),
+            GC_BLOCK,
         ),
         prim(
             "Fs",
             "remove_dir_all_raw",
             Runtime,
-            Some("lrt_fs_remove_dir_all"),
+            Some(Op::FsRemoveDirAll),
             Some(FsRemoveDirAll),
+            GC_BLOCK,
         ),
         prim(
             "Fs",
             "rename_raw",
             Runtime,
-            Some("lrt_fs_rename"),
+            Some(Op::FsRename),
             Some(FsRename),
+            GC_BLOCK,
         ),
         prim(
             "Fs",
             "make_temp_dir",
             Runtime,
-            Some("lrt_fs_make_temp_dir"),
+            Some(Op::FsMakeTempDir),
             Some(FsMakeTempDir),
+            GC_BLOCK,
         ),
         prim(
             "Process",
             "run_raw",
             Runtime,
-            Some("lrt_proc_run"),
+            Some(Op::ProcRun),
             Some(ProcRun),
+            GC_BLOCK_DIV,
         ),
         prim(
             "Process",
             "exit",
             Runtime,
-            Some("lrt_proc_exit"),
+            Some(Op::ProcExit),
             Some(ProcExit),
+            GC_DIV,
         ),
         prim(
             "Process",
             "spawn_raw",
             Runtime,
-            Some("lrt_proc_spawn"),
+            Some(Op::ProcSpawn),
             Some(ProcSpawn),
+            GC_BLOCK,
         ),
         prim(
             "Process",
             "wait_raw",
             Runtime,
-            Some("lrt_proc_wait"),
+            Some(Op::ProcWait),
             Some(ProcWait),
+            GC_BLOCK_DIV,
         ),
         prim(
             "Process",
             "try_wait_raw",
             Runtime,
-            Some("lrt_proc_try_wait"),
+            Some(Op::ProcTryWait),
             Some(ProcTryWait),
+            GC,
         ),
         prim(
             "Process",
             "kill_raw",
             Runtime,
-            Some("lrt_proc_kill"),
+            Some(Op::ProcKill),
             Some(ProcKill),
+            GC,
         ),
         // Time
         prim(
             "Time",
             "now_ms_raw",
             Runtime,
-            Some("lrt_time_now_ms"),
+            Some(Op::TimeNowMs),
             Some(TimeNowMs),
+            NONE,
         ),
         prim(
             "Time",
             "now_ns_raw",
             Runtime,
-            Some("lrt_time_now_ns"),
+            Some(Op::TimeNowNs),
             Some(TimeNowNs),
+            NONE,
         ),
         prim(
             "Time",
             "sleep_ms_raw",
             Runtime,
-            Some("lrt_time_sleep_ms"),
+            Some(Op::TimeSleepMs),
             Some(TimeSleepMs),
+            BLOCK_DIV,
         ),
         // Numeric
-        prim("Numeric", "to_float", Both, None, Some(NumericToFloat)),
-        prim("Numeric", "f32_to_f64", Both, None, Some(NumericF32ToF64)),
-        prim("Numeric", "f64_to_f32", Both, None, Some(NumericF64ToF32)),
-        prim("Numeric", "f32_to_bits", Both, None, Some(NumericF32ToBits)),
-        prim(
-            "Numeric",
-            "f32_from_bits",
-            Both,
-            None,
-            Some(NumericF32FromBits),
-        ),
-        prim("Numeric", "f64_to_bits", Both, None, Some(NumericF64ToBits)),
-        prim(
-            "Numeric",
-            "f64_from_bits",
-            Both,
-            None,
-            Some(NumericF64FromBits),
-        ),
-        prim("Numeric", "to_int_trunc", Both, None, Some(NumericTrunc)),
-        prim(
-            "Numeric",
-            "parse_float",
-            Both,
-            None,
-            Some(NumericParseFloat),
-        ),
+        prim_float("Numeric", "to_float", Both, NumericToFloat, NONE),
+        prim_float("Numeric", "f32_to_f64", Both, NumericF32ToF64, NONE),
+        prim_float("Numeric", "f64_to_f32", Both, NumericF64ToF32, NONE),
+        prim_float("Numeric", "f32_to_bits", Both, NumericF32ToBits, NONE),
+        prim_float("Numeric", "f32_from_bits", Both, NumericF32FromBits, NONE),
+        prim_float("Numeric", "f64_to_bits", Both, NumericF64ToBits, NONE),
+        prim_float("Numeric", "f64_from_bits", Both, NumericF64FromBits, NONE),
+        prim_float("Numeric", "to_int_trunc", Both, NumericTrunc, GC),
+        prim_float("Numeric", "parse_float", Both, NumericParseFloat, GC),
         prim(
             "Numeric",
             "parse_int_radix",
             Both,
-            Some("lrt_parse_int_radix"),
+            Some(Op::ParseIntRadix),
             Some(NumericParseIntRadix),
+            GC,
         ),
         prim(
             "Numeric",
             "format_int_radix",
             Both,
-            Some("lrt_format_int_radix"),
+            Some(Op::FormatIntRadix),
             Some(NumericFormatIntRadix),
+            GC,
         ),
         // Math
-        prim("Math", "floor", Both, None, Some(MathFloor)),
-        prim("Math", "ceil", Both, None, Some(MathCeil)),
-        prim("Math", "round", Both, None, Some(MathRound)),
-        prim("Math", "trunc", Both, None, Some(MathTrunc)),
-        prim("Math", "sqrt", Both, None, Some(MathSqrt)),
-        prim("Math", "pow", Both, None, Some(MathPow)),
-        prim("Math", "exp", Both, None, Some(MathExp)),
-        prim("Math", "ln", Both, None, Some(MathLn)),
-        prim("Math", "sin", Both, None, Some(MathSin)),
-        prim("Math", "cos", Both, None, Some(MathCos)),
-        prim("Math", "tan", Both, None, Some(MathTan)),
-        prim("Math", "atan2", Both, None, Some(MathAtan2)),
+        prim_float("Math", "floor", Both, MathFloor, NONE),
+        prim_float("Math", "ceil", Both, MathCeil, NONE),
+        prim_float("Math", "round", Both, MathRound, NONE),
+        prim_float("Math", "trunc", Both, MathTrunc, NONE),
+        prim_float("Math", "sqrt", Both, MathSqrt, NONE),
+        prim_float("Math", "pow", Both, MathPow, NONE),
+        prim_float("Math", "exp", Both, MathExp, NONE),
+        prim_float("Math", "ln", Both, MathLn, NONE),
+        prim_float("Math", "sin", Both, MathSin, NONE),
+        prim_float("Math", "cos", Both, MathCos, NONE),
+        prim_float("Math", "tan", Both, MathTan, NONE),
+        prim_float("Math", "atan2", Both, MathAtan2, NONE),
         // Array
         prim(
             "Array",
             "with_capacity",
             Runtime,
-            Some("lrt_array_with_capacity"),
+            Some(Op::ArrayWithCapacity),
             Some(ArrayWithCapacity),
+            GC,
         ),
-        prim("Array", "push", Both, Some("lrt_append"), Some(ArrayPush)),
-        prim("Array", "pop", Both, Some("lrt_array_pop"), Some(ArrayPop)),
+        prim("Array", "push", Both, Some(Op::Append), Some(ArrayPush), GC),
+        prim("Array", "pop", Both, Some(Op::ArrayPop), Some(ArrayPop), GC),
         prim(
             "Array",
             "swap",
             Both,
-            Some("lrt_array_swap"),
+            Some(Op::ArraySwap),
             Some(ArraySwap),
+            NONE,
         ),
         prim(
             "Array",
             "reverse",
             Both,
-            Some("lrt_array_reverse"),
+            Some(Op::ArrayReverse),
             Some(ArrayReverse),
+            NONE,
         ),
         prim(
             "Array",
             "sort",
             Both,
-            Some("lrt_array_sort"),
+            Some(Op::ArraySort),
             Some(ArraySort),
+            NONE,
         ),
         prim(
             "Array",
@@ -438,245 +551,326 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Runtime,
             None,
             Some(ArrayWithSplitMut),
+            NONE,
         ),
         // Map
         prim(
             "Map",
             "replace",
             Both,
-            Some("lrt_map_replace"),
+            Some(Op::MapReplace),
             Some(MapReplace),
+            GC,
         ),
         prim(
             "Map",
             "remove",
             Both,
-            Some("lrt_map_remove"),
+            Some(Op::MapRemove),
             Some(MapRemove),
+            GC,
         ),
         prim(
             "Map",
             "pop_entry",
             Both,
-            Some("lrt_map_pop_entry"),
+            Some(Op::MapPopEntry),
             Some(MapPopEntry),
+            GC,
         ),
-        prim("Map", "keys", Both, Some("lrt_map_keys"), Some(MapKeys)),
+        prim("Map", "keys", Both, Some(Op::MapKeys), Some(MapKeys), GC),
         prim(
             "Map",
             "entries",
             Both,
-            Some("lrt_map_entries"),
+            Some(Op::MapEntries),
             Some(MapEntries),
+            GC,
         ),
         // String
-        prim("String", "repr", Both, None, Some(StringRepr)),
+        prim("String", "repr", Both, None, Some(StringRepr), GC),
         prim(
             "String",
             "concat_all",
             Both,
-            Some("lrt_concat_many"),
+            Some(Op::ConcatMany),
             Some(StringConcatMany),
+            GC,
         ),
         prim(
             "String",
             "scalar_at",
             Both,
-            Some("lrt_str_at"),
+            Some(Op::StrAt),
             Some(StringAt),
+            GC,
         ),
         prim(
             "String",
             "encode_utf8",
             Both,
-            Some("lrt_encode_utf8"),
+            Some(Op::EncodeUtf8),
             Some(StringEncodeUtf8),
+            GC,
         ),
         prim(
             "String",
             "decode_utf8",
             Both,
-            Some("lrt_decode_utf8"),
+            Some(Op::DecodeUtf8),
             Some(StringDecodeUtf8),
+            GC,
         ),
         prim(
             "String",
             "starts_with",
             Both,
-            Some("lrt_str_starts_with"),
+            Some(Op::StrStartsWith),
             Some(StringStartsWith),
+            GC,
         ),
         prim(
             "String",
             "ends_with",
             Both,
-            Some("lrt_str_ends_with"),
+            Some(Op::StrEndsWith),
             Some(StringEndsWith),
+            GC,
         ),
         prim(
             "String",
             "contains",
             Both,
-            Some("lrt_str_contains"),
+            Some(Op::StrContains),
             Some(StringContains),
+            GC,
         ),
         prim(
             "String",
             "index_of",
             Both,
-            Some("lrt_str_index_of"),
+            Some(Op::StrIndexOf),
             Some(StringIndexOf),
+            GC,
         ),
         prim(
             "String",
             "last_index_of",
             Both,
-            Some("lrt_str_last_index_of"),
+            Some(Op::StrLastIndexOf),
             Some(StringLastIndexOf),
+            GC,
         ),
         prim(
             "String",
             "trim",
             Both,
-            Some("lrt_str_trim"),
+            Some(Op::StrTrim),
             Some(StringTrim),
+            GC,
         ),
         prim(
             "String",
             "trim_start",
             Both,
-            Some("lrt_str_trim_start"),
+            Some(Op::StrTrimStart),
             Some(StringTrimStart),
+            GC,
         ),
         prim(
             "String",
             "trim_end",
             Both,
-            Some("lrt_str_trim_end"),
+            Some(Op::StrTrimEnd),
             Some(StringTrimEnd),
+            GC,
         ),
         prim(
             "String",
             "split",
             Both,
-            Some("lrt_str_split"),
+            Some(Op::StrSplit),
             Some(StringSplit),
+            GC,
         ),
         prim(
             "String",
             "replace",
             Both,
-            Some("lrt_str_replace"),
+            Some(Op::StrReplace),
             Some(StringReplace),
+            GC,
         ),
         prim(
             "String",
             "join",
             Both,
-            Some("lrt_str_join"),
+            Some(Op::StrJoin),
             Some(StringJoin),
+            GC,
         ),
         prim(
             "String",
             "repeat",
             Both,
-            Some("lrt_str_repeat"),
+            Some(Op::StrRepeat),
             Some(StringRepeat),
+            GC,
         ),
         prim(
             "String",
             "to_ascii_lower",
             Both,
-            Some("lrt_str_to_ascii_lower"),
+            Some(Op::StrToAsciiLower),
             Some(StringToAsciiLower),
+            GC,
         ),
         prim(
             "String",
             "to_ascii_upper",
             Both,
-            Some("lrt_str_to_ascii_upper"),
+            Some(Op::StrToAsciiUpper),
             Some(StringToAsciiUpper),
+            GC,
         ),
         prim(
             "String",
             "scalars",
             Both,
-            Some("lrt_str_scalars"),
+            Some(Op::StrScalars),
             Some(StringScalars),
+            GC,
         ),
         prim(
             "String",
             "from_scalars",
             Both,
-            Some("lrt_str_from_scalars"),
+            Some(Op::StrFromScalars),
             Some(StringFromScalars),
+            GC,
         ),
         // Bytes
         prim(
             "Bytes",
             "from_array",
             Both,
-            Some("lrt_bytes_from_array"),
+            Some(Op::BytesFromArray),
             Some(BytesFromArray),
+            GC,
         ),
         prim(
             "Bytes",
             "concat_all",
             Both,
-            Some("lrt_bytes_concat_all"),
+            Some(Op::BytesConcatAll),
             Some(BytesConcatAll),
+            GC,
         ),
         prim(
             "Bytes",
             "slice_utf8",
             Both,
-            Some("lrt_bytes_slice_utf8"),
+            Some(Op::BytesSliceUtf8),
             Some(BytesSliceUtf8),
+            GC,
         ),
         prim(
             "Bytes",
             "to_hex",
             Both,
-            Some("lrt_bytes_to_hex"),
+            Some(Op::BytesToHex),
             Some(BytesToHex),
+            GC,
         ),
         prim(
             "Bytes",
             "from_hex",
             Both,
-            Some("lrt_bytes_from_hex"),
+            Some(Op::BytesFromHex),
             Some(BytesFromHex),
+            GC,
         ),
         // Meta
-        prim("Meta", "type_name", Static, None, Some(TypeName)),
-        prim("Meta", "fields", Static, None, Some(Fields)),
-        prim("Meta", "tuple_len", Static, None, Some(ReflectTupleLen)),
-        prim("Meta", "sum_cases", Static, None, Some(SumCases)),
-        prim("Meta", "dispatch", Both, None, Some(MetaDispatch)),
-        prim("Meta", "type_kind", Static, None, Some(ReflectTypeKind)),
+        prim("Meta", "type_name", Static, None, Some(TypeName), NONE),
+        prim("Meta", "fields", Static, None, Some(Fields), NONE),
+        prim(
+            "Meta",
+            "tuple_len",
+            Static,
+            None,
+            Some(ReflectTupleLen),
+            NONE,
+        ),
+        prim("Meta", "sum_cases", Static, None, Some(SumCases), NONE),
+        prim("Meta", "dispatch", Both, None, Some(MetaDispatch), NONE),
+        prim(
+            "Meta",
+            "type_kind",
+            Static,
+            None,
+            Some(ReflectTypeKind),
+            NONE,
+        ),
         prim(
             "Meta",
             "is_shared_object",
             Static,
             None,
             Some(ReflectIsSharedObject),
+            NONE,
         ),
-        prim("Meta", "is_linear", Static, None, Some(ReflectIsLinear)),
-        prim("Meta", "is_flat", Static, None, Some(ReflectIsFlat)),
-        prim("Meta", "size_of", Static, None, Some(ReflectSizeOf)),
-        prim("Meta", "align_of", Static, None, Some(ReflectAlignOf)),
-        prim("Meta", "offset_of", Static, None, Some(ReflectOffsetOf)),
-        prim("Meta", "type_attrs", Static, None, Some(ReflectTypeAttrs)),
-        prim("Meta", "field_attrs", Static, None, Some(ReflectFieldAttrs)),
-        prim("Meta", "sum_attrs", Static, None, Some(ReflectSumAttrs)),
-        prim("Meta", "fn_attrs", Static, None, Some(ReflectFnAttrs)),
-        prim("Meta", "eff_ops", Static, None, Some(ReflectEffOps)),
+        prim(
+            "Meta",
+            "is_linear",
+            Static,
+            None,
+            Some(ReflectIsLinear),
+            NONE,
+        ),
+        prim("Meta", "is_flat", Static, None, Some(ReflectIsFlat), NONE),
+        prim("Meta", "size_of", Static, None, Some(ReflectSizeOf), NONE),
+        prim("Meta", "align_of", Static, None, Some(ReflectAlignOf), NONE),
+        prim(
+            "Meta",
+            "offset_of",
+            Static,
+            None,
+            Some(ReflectOffsetOf),
+            NONE,
+        ),
+        prim(
+            "Meta",
+            "type_attrs",
+            Static,
+            None,
+            Some(ReflectTypeAttrs),
+            NONE,
+        ),
+        prim(
+            "Meta",
+            "field_attrs",
+            Static,
+            None,
+            Some(ReflectFieldAttrs),
+            NONE,
+        ),
+        prim(
+            "Meta",
+            "sum_attrs",
+            Static,
+            None,
+            Some(ReflectSumAttrs),
+            NONE,
+        ),
+        prim("Meta", "fn_attrs", Static, None, Some(ReflectFnAttrs), NONE),
+        prim("Meta", "eff_ops", Static, None, Some(ReflectEffOps), NONE),
         prim(
             "Meta",
             "eff_op_attrs",
             Static,
             None,
             Some(ReflectEffOpAttrs),
+            NONE,
         ),
         prim(
             "Meta",
@@ -684,6 +878,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Static,
             None,
             Some(ReflectSubFnNames),
+            NONE,
         ),
         prim(
             "Meta",
@@ -691,6 +886,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Static,
             None,
             Some(ReflectSubFnAttrs),
+            NONE,
         ),
         prim(
             "Meta",
@@ -698,14 +894,16 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Static,
             None,
             Some(ReflectDefaultValue),
+            NONE,
         ),
         // Sys (zero-GC system primitives)
         prim(
             "Sys::Buf",
             "raw_alloc",
             Runtime,
-            Some("lrt_sys_buf_alloc"),
+            Some(Op::SysBufAlloc),
             Some(SysBufAlloc),
+            OS_ALLOC,
         ),
         prim(
             "Sys::Buf",
@@ -713,100 +911,135 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Runtime,
             None,
             Some(SysBufWrap),
+            NONE,
         ),
         prim(
             "Sys::Buf",
             "raw_free",
             Runtime,
-            Some("lrt_sys_buf_free"),
+            Some(Op::SysBufFree),
             Some(SysBufFree),
+            NONE,
         ),
         prim(
             "Sys::Buf",
             "raw_get",
             Runtime,
-            Some("lrt_sys_buf_get"),
+            Some(Op::SysBufGet),
             Some(SysBufGet),
+            NONE,
         ),
         prim(
             "Sys::Buf",
             "raw_set",
             Runtime,
-            Some("lrt_sys_buf_set"),
+            Some(Op::SysBufSet),
             Some(SysBufSet),
+            NONE,
         ),
         prim(
             "Sys::Buf",
             "raw_fill",
             Runtime,
-            Some("lrt_sys_buf_fill"),
+            Some(Op::SysBufFill),
             Some(SysBufFill),
+            NONE,
         ),
         prim(
             "Sys::Buf",
             "raw_copy_from",
             Runtime,
-            Some("lrt_sys_buf_copy_from"),
+            Some(Op::SysBufCopyFrom),
             Some(SysBufCopyFrom),
+            NONE,
         ),
         prim(
             "Sys::Buf",
             "raw_copy_within",
             Runtime,
-            Some("lrt_sys_buf_copy_within"),
+            Some(Op::SysBufCopyWithin),
             Some(SysBufCopyWithin),
+            NONE,
         ),
         prim(
             "Sys::Buf",
             "raw_equal",
             Runtime,
-            Some("lrt_sys_buf_equal"),
+            Some(Op::SysBufEqual),
             Some(SysBufEqual),
+            NONE,
         ),
         prim(
             "Sys::Buf",
             "raw_resize",
             Runtime,
-            Some("lrt_sys_buf_resize"),
+            Some(Op::SysBufResize),
             Some(SysBufResize),
+            OS_ALLOC,
         ),
         prim(
             "Sys::Arena",
             "raw_new",
             Runtime,
-            Some("lrt_sys_arena_new"),
+            Some(Op::SysArenaNew),
             Some(SysArenaNew),
+            OS_ALLOC,
         ),
         prim(
             "Sys::Arena",
             "raw_used",
             Runtime,
-            Some("lrt_sys_arena_used"),
+            Some(Op::SysArenaUsed),
             Some(SysArenaUsed),
+            NONE,
         ),
         prim(
             "Sys::Arena",
             "raw_cap",
             Runtime,
-            Some("lrt_sys_arena_cap"),
+            Some(Op::SysArenaCap),
             Some(SysArenaCap),
+            NONE,
         ),
         prim(
             "Sys::Arena",
             "raw_free",
             Runtime,
-            Some("lrt_sys_arena_free"),
+            Some(Op::SysArenaFree),
             Some(SysArenaFree),
+            NONE,
         ),
-        prim("Sys::Arena", "fixed", Runtime, None, Some(SysArenaFixed)),
-        prim("Sys::Arena", "frame", Runtime, None, Some(SysArenaFrame)),
-        prim("Sys::Arena", "scoped", Runtime, None, Some(SysArenaScoped)),
+        prim(
+            "Sys::Arena",
+            "fixed",
+            Runtime,
+            None,
+            Some(SysArenaFixed),
+            NONE,
+        ),
+        prim(
+            "Sys::Arena",
+            "frame",
+            Runtime,
+            None,
+            Some(SysArenaFrame),
+            OS_ALLOC,
+        ),
+        prim(
+            "Sys::Arena",
+            "scoped",
+            Runtime,
+            None,
+            Some(SysArenaScoped),
+            OS_ALLOC,
+        ),
         prim(
             "Sys::Arena",
             "current",
             Runtime,
-            Some("lrt_arena_current"),
+            Some(Op::ArenaCurrent),
             Some(SysArenaCurrent),
+            NONE,
         ),
         prim(
             "Sys::Arena",
@@ -814,176 +1047,201 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Runtime,
             None,
             Some(SysArenaInRegion),
+            NONE,
         ),
         prim(
             "Sys::Io",
             "raw_write_bytes",
             Runtime,
-            Some("lrt_sys_write_buf"),
+            Some(Op::SysWriteBuf),
             Some(SysWriteBuf),
+            BLOCKING,
         ),
         prim(
             "Sys::Io",
             "raw_read_bytes",
             Runtime,
-            Some("lrt_sys_read_buf"),
+            Some(Op::SysReadBuf),
             Some(SysReadBuf),
+            BLOCKING,
         ),
         prim(
             "Sys::Io",
             "raw_fd_open",
             Runtime,
-            Some("lrt_sys_fd_open"),
+            Some(Op::SysFdOpen),
             Some(SysFdOpen),
+            BLOCKING,
         ),
         prim(
             "Sys::Io",
             "raw_fd_close",
             Runtime,
-            Some("lrt_sys_fd_close"),
+            Some(Op::SysFdClose),
             Some(SysFdClose),
+            BLOCKING,
         ),
         prim(
             "Sys::Io",
             "raw_fd_poll",
             Runtime,
-            Some("lrt_sys_fd_poll"),
+            Some(Op::SysFdPoll),
             Some(SysFdPoll),
+            BLOCKING,
         ),
         prim(
             "Sys::Io",
             "raw_fd_ioctl",
             Runtime,
-            Some("lrt_sys_fd_ioctl"),
+            Some(Op::SysFdIoctl),
             Some(SysFdIoctl),
+            BLOCKING,
         ),
         prim(
             "Net",
             "dns_resolve_raw",
             Runtime,
-            Some("lrt_net_dns_resolve"),
+            Some(Op::NetDnsResolve),
             Some(NetDnsResolve),
+            GC_BLOCK,
         ),
         prim(
             "Net",
             "tcp_connect_raw",
             Runtime,
-            Some("lrt_net_tcp_connect"),
+            Some(Op::NetTcpConnect),
             Some(NetTcpConnect),
+            GC_BLOCK,
         ),
         prim(
             "Net",
             "tcp_listen_raw",
             Runtime,
-            Some("lrt_net_tcp_listen"),
+            Some(Op::NetTcpListen),
             Some(NetTcpListen),
+            GC_BLOCK,
         ),
         prim(
             "Net",
             "tcp_accept_raw",
             Runtime,
-            Some("lrt_net_tcp_accept"),
+            Some(Op::NetTcpAccept),
             Some(NetTcpAccept),
+            GC_BLOCK,
         ),
         prim(
             "Net",
             "tcp_read_raw",
             Runtime,
-            Some("lrt_net_tcp_read"),
+            Some(Op::NetTcpRead),
             Some(NetTcpRead),
+            GC_BLOCK,
         ),
         prim(
             "Net",
             "tcp_write_raw",
             Runtime,
-            Some("lrt_net_tcp_write"),
+            Some(Op::NetTcpWrite),
             Some(NetTcpWrite),
+            GC_BLOCK,
         ),
         prim(
             "Net",
             "tcp_close_raw",
             Runtime,
-            Some("lrt_net_tcp_close"),
+            Some(Op::NetTcpClose),
             Some(NetTcpClose),
+            GC,
         ),
         prim(
             "Net",
             "tcp_listener_close_raw",
             Runtime,
-            Some("lrt_net_tcp_listener_close"),
+            Some(Op::NetTcpListenerClose),
             Some(NetTcpListenerClose),
+            GC,
         ),
         prim(
             "Net",
             "tcp_local_addr_raw",
             Runtime,
-            Some("lrt_net_tcp_local_addr"),
+            Some(Op::NetTcpLocalAddr),
             Some(NetTcpLocalAddr),
+            GC,
         ),
         prim(
             "Net",
             "udp_bind_raw",
             Runtime,
-            Some("lrt_net_udp_bind"),
+            Some(Op::NetUdpBind),
             Some(NetUdpBind),
+            GC_BLOCK,
         ),
         prim(
             "Net",
             "udp_send_to_raw",
             Runtime,
-            Some("lrt_net_udp_send_to"),
+            Some(Op::NetUdpSendTo),
             Some(NetUdpSendTo),
+            GC_BLOCK,
         ),
         prim(
             "Net",
             "udp_recv_from_raw",
             Runtime,
-            Some("lrt_net_udp_recv_from"),
+            Some(Op::NetUdpRecvFrom),
             Some(NetUdpRecvFrom),
+            GC_BLOCK,
         ),
         prim(
             "Net",
             "udp_close_raw",
             Runtime,
-            Some("lrt_net_udp_close"),
+            Some(Op::NetUdpClose),
             Some(NetUdpClose),
+            GC,
         ),
         prim(
             "Net",
             "udp_local_addr_raw",
             Runtime,
-            Some("lrt_net_udp_local_addr"),
+            Some(Op::NetUdpLocalAddr),
             Some(NetUdpLocalAddr),
+            GC,
         ),
         prim(
             "Sys::Bits",
             "clz_u32",
             Runtime,
-            Some("lrt_sys_clz_u32"),
+            Some(Op::SysClzU32),
             Some(SysClzU32),
+            NONE,
         ),
         prim(
             "Sys::Bits",
             "ctz_u32",
             Runtime,
-            Some("lrt_sys_ctz_u32"),
+            Some(Op::SysCtzU32),
             Some(SysCtzU32),
+            NONE,
         ),
         prim(
             "Sys::Bits",
             "popcount_u32",
             Runtime,
-            Some("lrt_sys_popcount_u32"),
+            Some(Op::SysPopcountU32),
             Some(SysPopcountU32),
+            NONE,
         ),
-        prim("Sys::Bits", "clz_u64", Both, None, Some(SysClzU64)),
-        prim("Sys::Bits", "ctz_u64", Both, None, Some(SysCtzU64)),
+        prim("Sys::Bits", "clz_u64", Both, None, Some(SysClzU64), NONE),
+        prim("Sys::Bits", "ctz_u64", Both, None, Some(SysCtzU64), NONE),
         prim(
             "Sys::Bits",
             "popcount_u64",
             Both,
             None,
             Some(SysPopcountU64),
+            NONE,
         ),
         prim(
             "Sys::Bits",
@@ -991,6 +1249,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Both,
             None,
             Some(SysWrappingAddU64),
+            NONE,
         ),
         prim(
             "Sys::Bits",
@@ -998,6 +1257,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Both,
             None,
             Some(SysWrappingSubU64),
+            NONE,
         ),
         prim(
             "Sys::Bits",
@@ -1005,6 +1265,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Both,
             None,
             Some(SysWrappingMulU64),
+            NONE,
         ),
         prim(
             "Sys::Bits",
@@ -1012,6 +1273,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Both,
             None,
             Some(SysSaturatingAddU64),
+            NONE,
         ),
         prim(
             "Sys::Bits",
@@ -1019,18 +1281,34 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Both,
             None,
             Some(SysSaturatingSubU64),
+            NONE,
         ),
-        prim("Sys::Bits", "rotl_u64", Both, None, Some(SysRotlU64)),
-        prim("Sys::Bits", "rotr_u64", Both, None, Some(SysRotrU64)),
-        prim("Sys::Bits", "bswap_u64", Both, None, Some(SysBswapU64)),
+        prim("Sys::Bits", "rotl_u64", Both, None, Some(SysRotlU64), NONE),
+        prim("Sys::Bits", "rotr_u64", Both, None, Some(SysRotrU64), NONE),
+        prim(
+            "Sys::Bits",
+            "bswap_u64",
+            Both,
+            None,
+            Some(SysBswapU64),
+            NONE,
+        ),
         prim(
             "Sys::Bits",
             "reverse_bits_u64",
             Both,
             None,
             Some(SysReverseBitsU64),
+            NONE,
         ),
-        prim("Sys", "exit", Runtime, Some("lrt_sys_exit"), Some(SysExit)),
+        prim(
+            "Sys",
+            "exit",
+            Runtime,
+            Some(Op::SysExit),
+            Some(SysExit),
+            NONE,
+        ),
         // Meta thread-locality classification
         prim(
             "Meta",
@@ -1038,6 +1316,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Static,
             None,
             Some(MetaIsThreadLocal),
+            NONE,
         ),
         // Sys::Atomic
         prim(
@@ -1046,6 +1325,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Runtime,
             None,
             Some(AtomicWithU64),
+            NONE,
         ),
         prim(
             "Sys::Atomic",
@@ -1053,6 +1333,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Runtime,
             None,
             Some(AtomicWithI64),
+            NONE,
         ),
         prim(
             "Sys::Atomic",
@@ -1060,6 +1341,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Runtime,
             None,
             Some(AtomicWithBool),
+            NONE,
         ),
         prim(
             "Sys::Atomic",
@@ -1067,6 +1349,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Runtime,
             None,
             Some(AtomicAllocU64),
+            OS_ALLOC,
         ),
         prim(
             "Sys::Atomic",
@@ -1074,6 +1357,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Runtime,
             None,
             Some(AtomicAllocI64),
+            OS_ALLOC,
         ),
         prim(
             "Sys::Atomic",
@@ -1081,14 +1365,23 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Runtime,
             None,
             Some(AtomicAllocBool),
+            OS_ALLOC,
         ),
-        prim("Sys::Atomic", "raw_free", Runtime, None, Some(AtomicFree)),
+        prim(
+            "Sys::Atomic",
+            "raw_free",
+            Runtime,
+            None,
+            Some(AtomicFree),
+            NONE,
+        ),
         prim(
             "Sys::Atomic",
             "raw_load_u64",
             Runtime,
             None,
             Some(AtomicLoadU64),
+            NONE,
         ),
         prim(
             "Sys::Atomic",
@@ -1096,6 +1389,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Runtime,
             None,
             Some(AtomicStoreU64),
+            NONE,
         ),
         prim(
             "Sys::Atomic",
@@ -1103,6 +1397,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Runtime,
             None,
             Some(AtomicSwapU64),
+            NONE,
         ),
         prim(
             "Sys::Atomic",
@@ -1110,6 +1405,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Runtime,
             None,
             Some(AtomicFetchAddU64),
+            NONE,
         ),
         prim(
             "Sys::Atomic",
@@ -1117,6 +1413,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Runtime,
             None,
             Some(AtomicFetchSubU64),
+            NONE,
         ),
         prim(
             "Sys::Atomic",
@@ -1124,6 +1421,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Runtime,
             None,
             Some(AtomicCasU64),
+            NONE,
         ),
         prim(
             "Sys::Atomic",
@@ -1131,6 +1429,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Runtime,
             None,
             Some(AtomicLoadI64),
+            NONE,
         ),
         prim(
             "Sys::Atomic",
@@ -1138,6 +1437,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Runtime,
             None,
             Some(AtomicStoreI64),
+            NONE,
         ),
         prim(
             "Sys::Atomic",
@@ -1145,6 +1445,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Runtime,
             None,
             Some(AtomicSwapI64),
+            NONE,
         ),
         prim(
             "Sys::Atomic",
@@ -1152,6 +1453,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Runtime,
             None,
             Some(AtomicFetchAddI64),
+            NONE,
         ),
         prim(
             "Sys::Atomic",
@@ -1159,6 +1461,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Runtime,
             None,
             Some(AtomicFetchSubI64),
+            NONE,
         ),
         prim(
             "Sys::Atomic",
@@ -1166,6 +1469,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Runtime,
             None,
             Some(AtomicCasI64),
+            NONE,
         ),
         prim(
             "Sys::Atomic",
@@ -1173,6 +1477,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Runtime,
             None,
             Some(AtomicLoadBool),
+            NONE,
         ),
         prim(
             "Sys::Atomic",
@@ -1180,6 +1485,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Runtime,
             None,
             Some(AtomicStoreBool),
+            NONE,
         ),
         prim(
             "Sys::Atomic",
@@ -1187,6 +1493,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Runtime,
             None,
             Some(AtomicSwapBool),
+            NONE,
         ),
         prim(
             "Sys::Atomic",
@@ -1194,40 +1501,86 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Runtime,
             None,
             Some(AtomicCasBool),
+            NONE,
         ),
-        prim("Sys::Atomic", "raw_fence", Runtime, None, Some(AtomicFence)),
+        prim(
+            "Sys::Atomic",
+            "raw_fence",
+            Runtime,
+            None,
+            Some(AtomicFence),
+            NONE,
+        ),
         // Par
-        prim("Par", "join", Runtime, None, Some(ParJoin)),
+        prim("Par", "join", Runtime, None, Some(ParJoin), NONE),
         prim(
             "Par",
             "available_parallelism",
             Runtime,
-            Some("lrt_par_available"),
+            Some(Op::ParAvailable),
             Some(ParAvailable),
+            NONE,
         ),
         // Sync & Sync::Mutex & Sync::Channel
         prim(
             "Sync",
             "sync_fence_raw",
             Runtime,
-            Some("lrt_sync_fence"),
+            Some(Op::SyncFence),
             Some(SyncFenceRaw),
+            NONE,
         ),
-        prim("Sync::Mutex", "create", Runtime, None, Some(MutexCreate)),
-        prim("Sync::Mutex", "scoped", Runtime, None, Some(MutexWith)),
-        prim("Sync::Mutex", "lock", Runtime, None, Some(MutexLock)),
-        prim("Sync::Mutex", "try_lock", Runtime, None, Some(MutexTryLock)),
-        prim("Sync::Mutex", "get", Runtime, None, Some(MutexGet)),
-        prim("Sync::Mutex", "set", Runtime, None, Some(MutexSet)),
-        prim("Sync::Mutex", "free", Runtime, None, Some(MutexFree)),
-        prim("Sync::Channel", "bounded", Runtime, None, Some(ChanBounded)),
-        prim("Sync::Channel", "send", Runtime, None, Some(ChanSend)),
+        prim(
+            "Sync::Mutex",
+            "create",
+            Runtime,
+            None,
+            Some(MutexCreate),
+            OS_ALLOC,
+        ),
+        prim(
+            "Sync::Mutex",
+            "scoped",
+            Runtime,
+            None,
+            Some(MutexWith),
+            OS_ALLOC,
+        ),
+        prim("Sync::Mutex", "lock", Runtime, None, Some(MutexLock), NONE),
+        prim(
+            "Sync::Mutex",
+            "try_lock",
+            Runtime,
+            None,
+            Some(MutexTryLock),
+            NONE,
+        ),
+        prim("Sync::Mutex", "get", Runtime, None, Some(MutexGet), NONE),
+        prim("Sync::Mutex", "set", Runtime, None, Some(MutexSet), NONE),
+        prim("Sync::Mutex", "free", Runtime, None, Some(MutexFree), NONE),
+        prim(
+            "Sync::Channel",
+            "bounded",
+            Runtime,
+            None,
+            Some(ChanBounded),
+            OS_ALLOC,
+        ),
+        prim(
+            "Sync::Channel",
+            "send",
+            Runtime,
+            None,
+            Some(ChanSend),
+            BLOCKING,
+        ),
         prim(
             "Sync::Channel",
             "send_new",
             Runtime,
             None,
             Some(ChanSendNew),
+            BLOCKING,
         ),
         prim(
             "Sync::Channel",
@@ -1235,6 +1588,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Runtime,
             None,
             Some(ChanTrySend),
+            NONE,
         ),
         prim(
             "Sync::Channel",
@@ -1242,14 +1596,23 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Runtime,
             None,
             Some(ChanTrySendNew),
+            NONE,
         ),
-        prim("Sync::Channel", "recv", Runtime, None, Some(ChanRecv)),
+        prim(
+            "Sync::Channel",
+            "recv",
+            Runtime,
+            None,
+            Some(ChanRecv),
+            BLOCKING,
+        ),
         prim(
             "Sync::Channel",
             "recv_new",
             Runtime,
             None,
             Some(ChanRecvNew),
+            BLOCKING,
         ),
         prim(
             "Sync::Channel",
@@ -1257,6 +1620,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Runtime,
             None,
             Some(ChanTryRecv),
+            NONE,
         ),
         prim(
             "Sync::Channel",
@@ -1264,6 +1628,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Runtime,
             None,
             Some(ChanCloseTx),
+            NONE,
         ),
         prim(
             "Sync::Channel",
@@ -1271,6 +1636,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Runtime,
             None,
             Some(ChanCloseRx),
+            NONE,
         ),
         prim(
             "Sync::SharedCell",
@@ -1278,6 +1644,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Runtime,
             None,
             Some(SharedCellCreate),
+            GC,
         ),
         prim(
             "Sync::SharedCell",
@@ -1285,6 +1652,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Runtime,
             None,
             Some(SharedCellLoad),
+            GC,
         ),
         prim(
             "Sync::SharedCell",
@@ -1292,6 +1660,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Runtime,
             None,
             Some(SharedCellStore),
+            GC,
         ),
         prim(
             "Sync::SharedCell",
@@ -1299,81 +1668,92 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Runtime,
             None,
             Some(SharedCellCas),
+            GC,
         ),
         // Conc
         prim(
             "Conc",
             "scope_enter_raw",
             Runtime,
-            Some("lrt_conc_scope_enter"),
+            Some(Op::ConcScopeEnter),
             Some(ConcScopeEnter),
+            GC,
         ),
         prim(
             "Conc",
             "scope_exit_raw",
             Runtime,
-            Some("lrt_conc_scope_exit"),
+            Some(Op::ConcScopeExit),
             Some(ConcScopeExit),
+            GC,
         ),
-        prim("Conc", "spawn", Runtime, None, Some(ConcSpawn)),
-        prim("Conc", "join", Runtime, None, Some(ConcJoin)),
-        prim("Conc", "race", Runtime, None, Some(ConcRace)),
-        prim("Conc", "blocking", Runtime, None, Some(ConcBlocking)),
+        prim("Conc", "spawn", Runtime, None, Some(ConcSpawn), GC),
+        prim("Conc", "join", Runtime, None, Some(ConcJoin), GC),
+        prim("Conc", "race", Runtime, None, Some(ConcRace), GC),
+        prim("Conc", "blocking", Runtime, None, Some(ConcBlocking), GC),
         prim(
             "Conc",
             "sim_enter_raw",
             Runtime,
-            Some("lrt_conc_sim_enter"),
+            Some(Op::ConcSimEnter),
             Some(ConcSimEnter),
+            GC,
         ),
         prim(
             "Conc",
             "sim_exit_raw",
             Runtime,
-            Some("lrt_conc_sim_exit"),
+            Some(Op::ConcSimExit),
             Some(ConcSimExit),
+            GC,
         ),
         prim(
             "Conc",
             "host_enter_raw",
             Runtime,
-            Some("lrt_conc_host_enter"),
+            Some(Op::ConcHostEnter),
             Some(ConcHostEnter),
+            GC,
         ),
         prim(
             "Conc",
             "host_exit_raw",
             Runtime,
-            Some("lrt_conc_host_exit"),
+            Some(Op::ConcHostExit),
             Some(ConcHostExit),
+            GC,
         ),
         prim(
             "Conc",
             "clock_ms_raw",
             Runtime,
-            Some("lrt_conc_clock_ms"),
+            Some(Op::ConcClockMs),
             Some(ConcClockMs),
+            GC,
         ),
         prim(
             "Conc",
             "clock_ns_raw",
             Runtime,
-            Some("lrt_conc_clock_ns"),
+            Some(Op::ConcClockNs),
             Some(ConcClockNs),
+            GC,
         ),
         prim(
             "Conc",
             "sleep_ms_raw",
             Runtime,
-            Some("lrt_conc_sleep_ms"),
+            Some(Op::ConcSleepMs),
             Some(ConcSleepMs),
+            GC,
         ),
         prim(
             "Conc",
             "yield_raw",
             Runtime,
-            Some("lrt_conc_yield"),
+            Some(Op::ConcYield),
             Some(ConcYieldRaw),
+            GC,
         ),
         // Ring
         prim(
@@ -1382,6 +1762,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Runtime,
             None,
             Some(RingSubmitRead),
+            NONE,
         ),
         prim(
             "Ring",
@@ -1389,21 +1770,24 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Runtime,
             None,
             Some(RingSubmitWrite),
+            NONE,
         ),
         prim(
             "Ring",
             "wait_raw",
             Runtime,
-            Some("lrt_ring_wait"),
+            Some(Op::RingWait),
             Some(RingWait),
+            BLOCKING,
         ),
-        prim("Ring", "finish_raw", Runtime, None, Some(RingFinish)),
+        prim("Ring", "finish_raw", Runtime, None, Some(RingFinish), NONE),
         prim(
             "Ring",
             "cancel_raw",
             Runtime,
-            Some("lrt_ring_cancel"),
+            Some(Op::RingCancel),
             Some(RingCancel),
+            NONE,
         ),
     ]
 };
@@ -1412,6 +1796,13 @@ pub(crate) fn lookup_primitive(module_name: &str, name: &str) -> Option<&'static
     PRIMITIVE_FNS
         .iter()
         .find(|spec| spec.module == module_name && spec.name == name)
+}
+
+/// Looks up the single-source `PrimitiveSpec` for a bodyless runtime/static `Intrinsic`.
+pub fn primitive_spec_by_intrinsic(intrinsic: Intrinsic) -> Option<&'static PrimitiveSpec> {
+    PRIMITIVE_FNS
+        .iter()
+        .find(|spec| spec.intrinsic == Some(intrinsic))
 }
 
 /// Returns the target host capability required by a public standard library item
@@ -1715,4 +2106,337 @@ fn mismatch(span: Span) -> Diagnostic {
         span,
         "declaration differs from the registered primitive signature",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::*;
+
+    #[test]
+    fn primitive_manifest_is_unique_and_consistent_with_runtime_op_nogc() {
+        let mut seen_names = BTreeSet::new();
+        let mut seen_intrinsics = BTreeSet::new();
+        for spec in PRIMITIVE_FNS {
+            assert!(
+                seen_names.insert((spec.module, spec.name)),
+                "duplicate PRIMITIVE_FNS entry {}::{}",
+                spec.module,
+                spec.name
+            );
+            let intr = spec.intrinsic.unwrap_or_else(|| {
+                panic!(
+                    "PRIMITIVE_FNS entry {}::{} must bind an Intrinsic",
+                    spec.module, spec.name
+                )
+            });
+            assert!(
+                seen_intrinsics.insert(intr),
+                "duplicate Intrinsic {intr:?} in PRIMITIVE_FNS"
+            );
+            assert_eq!(primitive_spec_by_intrinsic(intr), Some(spec));
+
+            if spec.phase == PrimitivePhase::Static {
+                assert!(
+                    spec.runtime_op.is_none(),
+                    "static-only primitive {}::{} must not bind a RuntimeOp",
+                    spec.module,
+                    spec.name
+                );
+                assert!(
+                    !spec.behaviors.contains(BehaviorFlags::MAY_GC),
+                    "static-only primitive {}::{} must not set MAY_GC",
+                    spec.module,
+                    spec.name
+                );
+            }
+
+            if let Some(op) = spec.runtime_op
+                && !op.is_nogc_safe()
+                && intr != Intrinsic::UnwindCtl
+            {
+                assert!(
+                    spec.behaviors.contains(BehaviorFlags::MAY_GC),
+                    "primitive {}::{} binds GC-only RuntimeOp::{op:?} but omits BehaviorFlags::MAY_GC",
+                    spec.module,
+                    spec.name
+                );
+            }
+        }
+
+        // Exhaustive check ensuring every non-proof Intrinsic variant is registered in PRIMITIVE_FNS.
+        let check_all = |intr: Intrinsic| match intr {
+            Intrinsic::KeyIn
+            | Intrinsic::IsTag
+            | Intrinsic::All
+            | Intrinsic::Pre
+            | Intrinsic::ProofLen => {
+                assert!(
+                    primitive_spec_by_intrinsic(intr).is_none(),
+                    "proof type primitive {intr:?} should not be in PRIMITIVE_FNS"
+                );
+            }
+            Intrinsic::Len
+            | Intrinsic::Clone
+            | Intrinsic::UnwindCtl
+            | Intrinsic::RecoverPanic
+            | Intrinsic::TypeName
+            | Intrinsic::Fields
+            | Intrinsic::SumCases
+            | Intrinsic::MetaDispatch
+            | Intrinsic::CompileErrorCode
+            | Intrinsic::Panic
+            | Intrinsic::Print
+            | Intrinsic::Eprint
+            | Intrinsic::ReadStdinBytes
+            | Intrinsic::ReadStdinLine
+            | Intrinsic::ReadStdinExact
+            | Intrinsic::EnvArgs
+            | Intrinsic::EnvVar
+            | Intrinsic::EnvVars
+            | Intrinsic::EnvCurrentDir
+            | Intrinsic::FsReadBytes
+            | Intrinsic::FsWriteBytes
+            | Intrinsic::FsReadDir
+            | Intrinsic::FsMetadata
+            | Intrinsic::FsCanonicalize
+            | Intrinsic::FsCreateDirAll
+            | Intrinsic::FsRemoveFile
+            | Intrinsic::FsRemoveDirAll
+            | Intrinsic::FsRename
+            | Intrinsic::FsMakeTempDir
+            | Intrinsic::ProcRun
+            | Intrinsic::ProcExit
+            | Intrinsic::ProcSpawn
+            | Intrinsic::ProcWait
+            | Intrinsic::ProcTryWait
+            | Intrinsic::ProcKill
+            | Intrinsic::NumericToFloat
+            | Intrinsic::NumericF32ToF64
+            | Intrinsic::NumericF64ToF32
+            | Intrinsic::NumericF32ToBits
+            | Intrinsic::NumericF32FromBits
+            | Intrinsic::NumericF64ToBits
+            | Intrinsic::NumericF64FromBits
+            | Intrinsic::NumericTrunc
+            | Intrinsic::NumericParseFloat
+            | Intrinsic::NumericParseIntRadix
+            | Intrinsic::NumericFormatIntRadix
+            | Intrinsic::MathFloor
+            | Intrinsic::MathCeil
+            | Intrinsic::MathRound
+            | Intrinsic::MathTrunc
+            | Intrinsic::MathSqrt
+            | Intrinsic::MathPow
+            | Intrinsic::MathExp
+            | Intrinsic::MathLn
+            | Intrinsic::MathSin
+            | Intrinsic::MathCos
+            | Intrinsic::MathTan
+            | Intrinsic::MathAtan2
+            | Intrinsic::ArrayWithCapacity
+            | Intrinsic::ArrayWithSplitMut
+            | Intrinsic::ArrayPush
+            | Intrinsic::ArrayPop
+            | Intrinsic::ArraySwap
+            | Intrinsic::ArrayReverse
+            | Intrinsic::ArraySort
+            | Intrinsic::MapReplace
+            | Intrinsic::MapRemove
+            | Intrinsic::MapPopEntry
+            | Intrinsic::MapKeys
+            | Intrinsic::MapEntries
+            | Intrinsic::StringRepr
+            | Intrinsic::StringConcatMany
+            | Intrinsic::StringAt
+            | Intrinsic::StringEncodeUtf8
+            | Intrinsic::StringDecodeUtf8
+            | Intrinsic::StringStartsWith
+            | Intrinsic::StringEndsWith
+            | Intrinsic::StringContains
+            | Intrinsic::StringIndexOf
+            | Intrinsic::StringLastIndexOf
+            | Intrinsic::StringTrim
+            | Intrinsic::StringTrimStart
+            | Intrinsic::StringTrimEnd
+            | Intrinsic::StringSplit
+            | Intrinsic::StringReplace
+            | Intrinsic::StringJoin
+            | Intrinsic::StringRepeat
+            | Intrinsic::StringToAsciiLower
+            | Intrinsic::StringToAsciiUpper
+            | Intrinsic::StringScalars
+            | Intrinsic::StringFromScalars
+            | Intrinsic::BytesFromArray
+            | Intrinsic::BytesConcatAll
+            | Intrinsic::BytesSliceUtf8
+            | Intrinsic::BytesToHex
+            | Intrinsic::BytesFromHex
+            | Intrinsic::ReflectTupleLen
+            | Intrinsic::ReflectTypeAttrs
+            | Intrinsic::ReflectFieldAttrs
+            | Intrinsic::ReflectSumAttrs
+            | Intrinsic::ReflectFnAttrs
+            | Intrinsic::ReflectEffOps
+            | Intrinsic::ReflectEffOpAttrs
+            | Intrinsic::ReflectSubFnNames
+            | Intrinsic::ReflectSubFnAttrs
+            | Intrinsic::ReflectDefaultValue
+            | Intrinsic::ReflectTypeKind
+            | Intrinsic::ReflectIsSharedObject
+            | Intrinsic::ReflectIsLinear
+            | Intrinsic::ReflectIsFlat
+            | Intrinsic::ReflectSizeOf
+            | Intrinsic::ReflectAlignOf
+            | Intrinsic::ReflectOffsetOf
+            | Intrinsic::PlatformTargetOs
+            | Intrinsic::PlatformTargetArch
+            | Intrinsic::PlatformTargetName
+            | Intrinsic::FfiSameHandle
+            | Intrinsic::TimeNowMs
+            | Intrinsic::TimeNowNs
+            | Intrinsic::TimeSleepMs
+            | Intrinsic::SysBufAlloc
+            | Intrinsic::SysBufWrap
+            | Intrinsic::SysBufFree
+            | Intrinsic::SysBufGet
+            | Intrinsic::SysBufSet
+            | Intrinsic::SysBufFill
+            | Intrinsic::SysBufCopyFrom
+            | Intrinsic::SysBufCopyWithin
+            | Intrinsic::SysBufEqual
+            | Intrinsic::SysBufResize
+            | Intrinsic::SysArenaNew
+            | Intrinsic::SysArenaUsed
+            | Intrinsic::SysArenaCap
+            | Intrinsic::SysArenaFree
+            | Intrinsic::SysArenaFixed
+            | Intrinsic::SysArenaFrame
+            | Intrinsic::SysArenaScoped
+            | Intrinsic::SysArenaCurrent
+            | Intrinsic::SysArenaInRegion
+            | Intrinsic::SysWriteBuf
+            | Intrinsic::SysReadBuf
+            | Intrinsic::SysFdOpen
+            | Intrinsic::SysFdClose
+            | Intrinsic::SysFdPoll
+            | Intrinsic::SysFdIoctl
+            | Intrinsic::SysClzU32
+            | Intrinsic::SysCtzU32
+            | Intrinsic::SysPopcountU32
+            | Intrinsic::SysClzU64
+            | Intrinsic::SysCtzU64
+            | Intrinsic::SysPopcountU64
+            | Intrinsic::SysWrappingAddU64
+            | Intrinsic::SysWrappingSubU64
+            | Intrinsic::SysWrappingMulU64
+            | Intrinsic::SysSaturatingAddU64
+            | Intrinsic::SysSaturatingSubU64
+            | Intrinsic::SysRotlU64
+            | Intrinsic::SysRotrU64
+            | Intrinsic::SysBswapU64
+            | Intrinsic::SysReverseBitsU64
+            | Intrinsic::SysExit
+            | Intrinsic::NetDnsResolve
+            | Intrinsic::NetTcpConnect
+            | Intrinsic::NetTcpListen
+            | Intrinsic::NetTcpAccept
+            | Intrinsic::NetTcpRead
+            | Intrinsic::NetTcpWrite
+            | Intrinsic::NetTcpClose
+            | Intrinsic::NetTcpListenerClose
+            | Intrinsic::NetTcpLocalAddr
+            | Intrinsic::NetUdpBind
+            | Intrinsic::NetUdpSendTo
+            | Intrinsic::NetUdpRecvFrom
+            | Intrinsic::NetUdpClose
+            | Intrinsic::NetUdpLocalAddr
+            | Intrinsic::MetaIsThreadLocal
+            | Intrinsic::SyncFenceRaw
+            | Intrinsic::AtomicWithU64
+            | Intrinsic::AtomicWithI64
+            | Intrinsic::AtomicWithBool
+            | Intrinsic::AtomicAllocU64
+            | Intrinsic::AtomicAllocI64
+            | Intrinsic::AtomicAllocBool
+            | Intrinsic::AtomicFree
+            | Intrinsic::AtomicLoadU64
+            | Intrinsic::AtomicStoreU64
+            | Intrinsic::AtomicSwapU64
+            | Intrinsic::AtomicFetchAddU64
+            | Intrinsic::AtomicFetchSubU64
+            | Intrinsic::AtomicCasU64
+            | Intrinsic::AtomicLoadI64
+            | Intrinsic::AtomicStoreI64
+            | Intrinsic::AtomicSwapI64
+            | Intrinsic::AtomicFetchAddI64
+            | Intrinsic::AtomicFetchSubI64
+            | Intrinsic::AtomicCasI64
+            | Intrinsic::AtomicLoadBool
+            | Intrinsic::AtomicStoreBool
+            | Intrinsic::AtomicSwapBool
+            | Intrinsic::AtomicCasBool
+            | Intrinsic::AtomicFence
+            | Intrinsic::ParJoin
+            | Intrinsic::ParAvailable
+            | Intrinsic::MutexCreate
+            | Intrinsic::MutexWith
+            | Intrinsic::MutexLock
+            | Intrinsic::MutexTryLock
+            | Intrinsic::MutexGet
+            | Intrinsic::MutexSet
+            | Intrinsic::MutexFree
+            | Intrinsic::ChanBounded
+            | Intrinsic::ChanSend
+            | Intrinsic::ChanSendNew
+            | Intrinsic::ChanTrySend
+            | Intrinsic::ChanTrySendNew
+            | Intrinsic::ChanRecv
+            | Intrinsic::ChanRecvNew
+            | Intrinsic::ChanTryRecv
+            | Intrinsic::ChanCloseTx
+            | Intrinsic::ChanCloseRx
+            | Intrinsic::SharedCellCreate
+            | Intrinsic::SharedCellLoad
+            | Intrinsic::SharedCellStore
+            | Intrinsic::SharedCellCas
+            | Intrinsic::ConcScopeEnter
+            | Intrinsic::ConcScopeExit
+            | Intrinsic::ConcSpawn
+            | Intrinsic::ConcJoin
+            | Intrinsic::ConcRace
+            | Intrinsic::ConcBlocking
+            | Intrinsic::ConcSimEnter
+            | Intrinsic::ConcSimExit
+            | Intrinsic::ConcHostEnter
+            | Intrinsic::ConcHostExit
+            | Intrinsic::ConcClockMs
+            | Intrinsic::ConcClockNs
+            | Intrinsic::ConcSleepMs
+            | Intrinsic::ConcYieldRaw
+            | Intrinsic::RingSubmitRead
+            | Intrinsic::RingSubmitWrite
+            | Intrinsic::RingWait
+            | Intrinsic::RingFinish
+            | Intrinsic::RingCancel => {
+                assert!(
+                    seen_intrinsics.contains(&intr),
+                    "Intrinsic::{intr:?} is missing from PRIMITIVE_FNS"
+                );
+            }
+        };
+        for &intr in &seen_intrinsics {
+            check_all(intr);
+        }
+        for proof in [
+            Intrinsic::KeyIn,
+            Intrinsic::IsTag,
+            Intrinsic::All,
+            Intrinsic::Pre,
+            Intrinsic::ProofLen,
+        ] {
+            check_all(proof);
+        }
+    }
 }
