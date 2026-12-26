@@ -902,7 +902,7 @@ fn native_nogc_aot_safe_decl_c_and_compile_time_guards() -> Result<(), String> {
 use std/ffi
 use std/sys
 
-decl Host: c {
+use c as Host {
     fn sum_bytes(ref buf: Sys::Buffer<U8>) @no(all) -> U32
     fn checked_score(mode |> U32) @no(io, panic, abort, diverge) -> new !<0..=100, Ffi::Fault>
     fn mutate_buf(mut buf: Sys::Buffer<U8>, fail: bool) @no(io, panic, abort, diverge) -> new !<(), Ffi::Fault>
@@ -1065,7 +1065,7 @@ RilResult_unit host_close_box(RilFfiHandle h) {
     // Verify negative compile-time guards on `decl c`:
     // 1. `@no(panic)` on refined non-Result return is rejected with E0628.
     let bad_no_panic = r#"
-decl Bad: c {
+use c as Bad {
     fn bad() @no(io, panic) -> 0..=100
 }
 fn main() -> () { let _ = Bad::bad() }
@@ -1085,7 +1085,7 @@ fn main() -> () { let _ = Bad::bad() }
     // 2. `@Ffi::Async` on `decl c` is rejected with E0620.
     let bad_async = r#"
 use std/ffi
-decl Bad: c {
+use c as Bad {
     fn bad() @io @Ffi::Async -> ()
 }
 fn main() -> () {}
@@ -2714,7 +2714,7 @@ fn native_unit_lib_and_cdylib_with_symbol_owned_handle_and_cfn() -> Result<(), S
 use std/eff
 use std/ffi
 
-decl Host: c {
+use c as Host {
     fn apply(f: Ffi::Cfn<fn(U32) @no(Eff::Managed) -> U32>, x |> U32) @no(io, Eff::Managed) -> U32
 }
 
@@ -2733,7 +2733,7 @@ use std/ffi
 
 type ResTag
 
-decl Host: c {
+use c as Host {
     fn open_res() @io @no(panic, abort, diverge) -> new !<Ffi::OwnedHandle<ResTag>, Ffi::Fault>
 }
 
@@ -2753,7 +2753,7 @@ use std/ffi
 
 type ResTag
 
-decl Host: c {
+use c as Host {
     fn open_res() @io @no(panic, abort, diverge) -> new !<Ffi::OwnedHandle<ResTag>, Ffi::Fault>
     fn close_res(h: Ffi::OwnedHandle<ResTag>) @io @no(panic, abort, diverge) -> ()
 }
@@ -2773,7 +2773,7 @@ fn main() @io -> () {
             "bare @no(panic) decl c returning bool rejected",
             Code::E0628,
             r#"
-decl Host: c {
+use c as Host {
     fn bad_flag(x |> U32) @no(io, panic) -> bool
 }
 

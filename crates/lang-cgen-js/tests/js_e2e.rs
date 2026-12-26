@@ -237,7 +237,7 @@ fn main() @io -> () {
     );
 
     let bad_decl = r#"
-decl NodeHost: js/node {
+use js/node as NodeHost {
     fn host_only() @io -> ()
 }
 fn main() @io -> () {
@@ -291,7 +291,7 @@ use std/panic
 type Config = .{ var score: int |> 0..=100, name: str }
 type Counter = .{ var n: int }
 
-decl Host: js/node {
+use js/node as Host {
     fn try_mutate_let(cfg: Config) @io -> bool
     fn escape_ref(ref cfg: Config) @io -> ()
     fn probe_escaped_ref() @io -> bool
@@ -470,7 +470,7 @@ fn js_e2e_ffi_callback_pending_unwind_cannot_be_swallowed() {
     let ril_src = r#"
 use std/io
 
-decl Host: js/node {
+use js/node as Host {
     fn run_cb_and_swallow(cb: fn(int) -> int) @io -> ()
 }
 
@@ -543,11 +543,11 @@ use std/fs
 use std/io
 use std/platform
 
-decl NativeMod: c {
+use c as NativeMod {
     fn c_magic(x |> I32) @no(io) -> I32
 }
 
-decl WebMod: js/browser {
+use js/browser as WebMod {
     fn web_magic(x |> I32) @io -> I32
     fn web_fallback() @io -> str
 }
@@ -1414,7 +1414,7 @@ use std/sys
 
 type Vec2 = .{ x |> I32, y |> I32 }
 
-decl AudioJs: js {
+use js as AudioJs {
     fn scale_pcm(mut pcm: Sys::Buffer<f32>, factor: f64) @io -> bool
     fn inspect_frame(ref frame: Sys::Buffer<U8>) @io -> int
     fn throw_after_write(mut pcm: Sys::Buffer<f32>) @io -> new !<(), Ffi::Error>
@@ -1601,4 +1601,26 @@ console.log(`${sum}|${samples[0]}|${samples[1]}|${samples[2]}`);
     let (lcode, lout, lerr) = run_js_in_node(runner_js, &[("lib.mjs", &lib_out.js)]);
     assert_eq!(lcode, 0, "stderr:\n{lerr}\nstdout:\n{lout}");
     assert_eq!(lout.trim(), "10|3|-4|7");
+}
+
+#[test]
+fn js_e2e_foreign_use_inline_module_specifier() {
+    let source = r#"
+use std/io
+
+use js "./custom_host.mjs" as CustomHost {
+    fn triple(x |> I32) @no(io) -> I32
+}
+
+fn main() @io -> () {
+    with Io::with_host()
+    Io::println("{CustomHost::triple(14)}")
+}
+"#;
+    let custom_host = "export function triple(x) { return x * 3; }\n";
+    let out = compile_ril_to_js(source, CompileTarget::JsNode, Unit::Bin, "mod_spec.ril")
+        .unwrap_or_else(|diags| panic!("compile failed: {diags:#?}"));
+    let (code, stdout, stderr) = run_js_in_node(&out.js, &[("custom_host.mjs", custom_host)]);
+    assert_eq!(code, 0, "stderr:\n{stderr}\nstdout:\n{stdout}");
+    assert_eq!(stdout.trim(), "42");
 }

@@ -54,10 +54,6 @@ pub type Error {
 -- Sealed to `std/ffi` and serviced by the host target runtime.
 pub eff Async(sub) @ctl
 
--- Overrides the external symbol name bound by a `decl` function declaration.
+-- Overrides the external symbol name bound by a foreign `use` function declaration.
 meta(Meta::AttrSpec::(.{ targets: [Meta::AttrTarget::Fn], unique: true }))
 pub type Symbol(str)
-
--- Overrides the external module specifier bound by a `decl` block.
-meta(Meta::AttrSpec::(.{ targets: [Meta::AttrTarget::Decl], unique: true }))
-pub type Module(str)

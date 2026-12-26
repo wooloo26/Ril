@@ -17,7 +17,7 @@ pub(crate) fn mode_str(mode: FfiMode) -> &'static str {
 
 /// Resolves the companion JS ESM import specifier for a `ForeignFn`.
 ///
-/// If `@Ffi::Module("...")` is specified on the `decl` block, that specifier is used verbatim.
+/// If a module specifier string (`use js "..." as Name`) is specified, that specifier is used verbatim.
 /// Otherwise `foo/bar.ril` resolves to `./bar.ffi.js` (or relative to `ffi_module_base`).
 pub(crate) fn resolve_ffi_specifier(ffn: &ForeignFn, ffi_module_base: Option<&str>) -> String {
     if let Some(override_spec) = &ffn.module_override {

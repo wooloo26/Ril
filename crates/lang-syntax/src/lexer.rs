@@ -37,7 +37,6 @@ impl IdentKind {
 #[repr(u8)]
 pub enum Kw {
     As,
-    Decl,
     Defer,
     Derive,
     Eff,
@@ -76,7 +75,6 @@ impl Kw {
     pub fn parse(word: &str) -> Option<Self> {
         match word {
             "as" => Some(Self::As),
-            "decl" => Some(Self::Decl),
             "defer" => Some(Self::Defer),
             "derive" => Some(Self::Derive),
             "eff" => Some(Self::Eff),
@@ -109,7 +107,6 @@ impl Kw {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::As => "as",
-            Self::Decl => "decl",
             Self::Defer => "defer",
             Self::Derive => "derive",
             Self::Eff => "eff",
@@ -140,7 +137,7 @@ impl Kw {
 
     pub const fn semantic_role(self) -> KwSemanticRole {
         match self {
-            Self::Decl | Self::Eff | Self::Fn | Self::Let | Self::Sub | Self::Type | Self::Var => {
+            Self::Eff | Self::Fn | Self::Let | Self::Sub | Self::Type | Self::Var => {
                 KwSemanticRole::Declaration
             }
             Self::Pub
@@ -207,9 +204,9 @@ impl Prim {
 }
 
 pub const KEYWORDS: &[&str] = &[
-    "as", "decl", "defer", "derive", "eff", "else", "fn", "if", "in", "infer", "let", "match",
-    "meta", "mut", "new", "pkg", "pub", "recur", "ref", "return", "sub", "type", "use", "var",
-    "via", "where", "with",
+    "as", "defer", "derive", "eff", "else", "fn", "if", "in", "infer", "let", "match", "meta",
+    "mut", "new", "pkg", "pub", "recur", "ref", "return", "sub", "type", "use", "var", "via",
+    "where", "with",
 ];
 
 pub const PRIMITIVES: &[&str] = &["bool", "int", "f32", "f64", "str", "bytes", "never"];

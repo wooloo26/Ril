@@ -1027,7 +1027,7 @@ fn parse_decl_function() @Parser -> new !<Function, Diagnostic> {
         return Err(Diag::error(
             Code::E0904,
             fn_span,
-            "main cannot be declared inside a 'decl' block",
+            "main cannot be declared inside a foreign 'use' block",
         ))
     }
     let generics = ParsePath::parse_generics()?
@@ -1035,7 +1035,7 @@ fn parse_decl_function() @Parser -> new !<Function, Diagnostic> {
         return Err(Diag::error(
             Code::E0120,
             name.span,
-            "generic parameters are not allowed on 'decl' functions",
+            "generic parameters are not allowed on foreign 'use' functions",
         ))
     }
     let base_sig = parse_signature(true, false)?
@@ -1063,17 +1063,85 @@ fn parse_decl_function() @Parser -> new !<Function, Diagnostic> {
         return Err(Diag::error(
             Code::E0120,
             State::cur_span(),
-            "'decl' functions cannot have a body",
+            "foreign 'use' functions cannot have a body",
         ))
     }
     Ok(Function.{ name, is_meta: false, generics, signature, helpers, body: None })
 }
 
--- Parses a `decl Name: <target> { ... }` foreign declaration block.
+-- Lookahead distinguishing `use <target> ["mod"] as Name { ... }` from ordinary `use` imports.
+pkg fn is_foreign_use_block() @Parser -> bool {
+    let toks = Parser::tokens()
+    let n = len(toks)
+    let start = Parser::pos() + 1
+    if !in(start, 0..n) || toks[start].kind != Kind::Ident(IdentKind::Value) {
+        return false
+    }
+    var idx = start + 1
+    recur @diverge {
+        if in(idx, 0..n) && in(idx + 1, 0..n) && toks[idx].kind == Kind::Slash &&
+            toks[idx].tight_left &&
+            toks[idx + 1].kind == Kind::Ident(IdentKind::Value) &&
+            toks[idx + 1].tight_left {
+            idx = idx + 2
+            recur()
+        }
+    }
+    if !in(idx, 0..n) {
+        return false
+    }
+    match toks[idx].kind {
+        Kind::StringStart | Kind::RawString | Kind::Bytes | Kind::RawBytes -> true
+        Kind::Keyword(Kw::As) ->
+            in(idx + 1, 0..n) && in(idx + 2, 0..n) &&
+                toks[idx + 1].kind == Kind::Ident(IdentKind::Pascal) &&
+                toks[idx + 2].kind == Kind::LeftBrace
+        _ -> false
+    }
+}
+
+fn parse_plain_string_spec(what: str) @Parser -> new !<(str, Span), Diagnostic> {
+    let k = State::current().kind
+    if k == Kind::RawString || k == Kind::Bytes || k == Kind::RawBytes {
+        let sp = State::bump_span()
+        return Err(Diag::error(
+            Code::E0120,
+            sp,
+            "{what} must be a plain double-quoted string literal",
+        ))
+    }
+    let expr_id = ParseExpr::parse_string()?
+    let expr_node = Parser::expr(expr_id)
+    let path_span = expr_node.span
+    let path_raw = match expr_node.value {
+        Expr::LiteralExpr(lit) -> {
+            let raw = lit.text
+            let inner = match String::strip_prefix(raw, "\"") {
+                Some(s1) -> String::strip_suffix(s1, "\"") ?? raw
+                None -> raw
+            }
+            if has_escape_or_control(inner) {
+                return Err(Diag::error(
+                    Code::E0120,
+                    path_span,
+                    "{what} cannot contain escapes or control characters",
+                ))
+            }
+            inner
+        }
+        _ ->
+            return Err(Diag::error(
+                Code::E0120,
+                path_span,
+                "{what} cannot contain string interpolation",
+            ))
+    }
+    Ok(path_raw, path_span)
+}
+
+-- Parses a `use <target> ["mod"] as Name { ... }` foreign declaration block.
 pkg fn parse_decl_block() @Parser -> new !<StmtKind, Diagnostic> {
-    let _ = State::bump_span()
-    let name = State::parse_name(Some(Word::Pascal), false)?
-    let _ = State::require_text(":")?
+    State::require_text("use")?
     let first = parse_decl_target_segment()?
     var target_span = first.span
     let mut target: []Name = [first]
@@ -1093,6 +1161,24 @@ pkg fn parse_decl_block() @Parser -> new !<StmtKind, Diagnostic> {
             recur()
         }
     }
+    let k = State::current().kind
+    let module_override: ?(str, Span) = if k == Kind::StringStart || k == Kind::RawString ||
+        k == Kind::Bytes ||
+        k == Kind::RawBytes {
+        let (spec, spec_span) = parse_plain_string_spec("foreign module specifier")?
+        if len(ref target) == 1 && target[0].value == "c" {
+            return Err(Diag::error(
+                Code::E0120,
+                spec_span,
+                "target 'c' does not accept a string module specifier",
+            ))
+        }
+        Some(spec, spec_span)
+    } else {
+        None
+    }
+    State::require_text("as")?
+    let name = State::parse_name(Some(Word::Pascal), false)?
     let _ = State::open_delim("{{", "}}", Layout::Block)?
     let mut items: []StmtId = []
     let _ = State::separators()
@@ -1104,14 +1190,14 @@ pkg fn parse_decl_block() @Parser -> new !<StmtKind, Diagnostic> {
                 return Err(Diag::error(
                     Code::E0120,
                     start,
-                    "visibility modifier belongs on the 'decl' header, not on functions inside a 'decl' block",
+                    "visibility modifier belongs on the foreign 'use' header, not on inner functions",
                 ))
             }
             if State::is_text("meta") {
                 return Err(Diag::error(
                     Code::E0120,
                     State::cur_span(),
-                    "'meta fn' is not allowed inside a 'decl' block",
+                    "'meta fn' is not allowed inside a foreign 'use' block",
                 ))
             }
             let func = parse_decl_function()?
@@ -1126,7 +1212,7 @@ pkg fn parse_decl_block() @Parser -> new !<StmtKind, Diagnostic> {
         }
     }
     State::close_delim("}}")?
-    Ok(StmtKind::Decl(name, target, target_span, items))
+    Ok(StmtKind::Decl(name, target, target_span, module_override, items))
 }
 
 fn has_escape_or_control(s: str) -> bool {
@@ -1146,41 +1232,7 @@ fn has_escape_or_control(s: str) -> bool {
 
 pkg fn parse_resource_decl() @Parser -> new !<ResourceDecl, Diagnostic> {
     State::require_text("use")?
-    let k = State::current().kind
-    if k == Kind::RawString || k == Kind::Bytes || k == Kind::RawBytes {
-        let sp = State::bump_span()
-        return Err(Diag::error(
-            Code::E0120,
-            sp,
-            "declarative resource path must be a plain double-quoted string literal",
-        ))
-    }
-    let expr_id = ParseExpr::parse_string()?
-    let expr_node = Parser::expr(expr_id)
-    let path_span = expr_node.span
-    let path_raw = match expr_node.value {
-        Expr::LiteralExpr(lit) -> {
-            let raw = lit.text
-            let inner = match String::strip_prefix(raw, "\"") {
-                Some(s1) -> String::strip_suffix(s1, "\"") ?? raw
-                None -> raw
-            }
-            if has_escape_or_control(inner) {
-                return Err(Diag::error(
-                    Code::E0120,
-                    path_span,
-                    "declarative resource path cannot contain escapes or control characters",
-                ))
-            }
-            inner
-        }
-        _ ->
-            return Err(Diag::error(
-                Code::E0120,
-                path_span,
-                "declarative resource path cannot contain string interpolation",
-            ))
-    }
+    let (path_raw, path_span) = parse_plain_string_spec("declarative resource path")?
     State::require_text("as")?
     let name = State::parse_name(Some(Word::Constant), false)?
     State::require_text(":")?

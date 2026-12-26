@@ -598,6 +598,7 @@ pub enum StmtKind {
         name: Name,
         target: Vec<Name>,
         target_span: Span,
+        module_override: Option<(String, Span)>,
         items: Vec<StmtId>,
     },
     ModuleForbids(Vec<Path>),

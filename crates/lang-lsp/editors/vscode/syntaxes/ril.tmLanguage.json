@@ -148,7 +148,7 @@
         },
         {
           "name": "storage.type.ril",
-          "match": "\\b(?:decl|eff|fn|let|sub|type|var)\\b"
+          "match": "\\b(?:eff|fn|let|sub|type|var)\\b"
         },
         {
           "name": "storage.modifier.ril",

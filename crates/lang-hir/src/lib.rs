@@ -450,12 +450,13 @@ pub enum StdType {
     RingIoOp,
 }
 
-/// Metadata recorded for each bodyless foreign function declared inside a `decl Name: <target> { ... }` block.
+/// Metadata recorded for each bodyless foreign function declared inside a `use <target> ["mod"] as Name { ... }` block.
 #[derive(Clone, Debug)]
 pub struct DeclFnInfo {
     pub namespace: String,
     pub target: String,
     pub target_span: Span,
+    pub module_override: Option<String>,
     pub decl_stmt: StmtId,
 }
 

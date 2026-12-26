@@ -840,37 +840,48 @@ pkg fn print_sub(
     Context::concat(ref parts)
 }
 
-pkg fn print_decl(
-    vis: DocId,
+pkg let type DeclSpec(.{
     name: Name,
-    via target: []Name,
-    via items: []StmtId,
+    target: []Name,
+    module_override: ?(str, Span),
+    items: []StmtId,
     stmt_span: Span,
-) @Fmt -> DocId {
-    let mut parts: []DocId = [
-        vis,
-        Context::text("decl "),
-        Context::text(name.value),
-        Context::text(": "),
-    ]
+})
+
+pkg fn print_decl(vis: DocId, spec: DeclSpec) @Fmt -> DocId {
+    let target = spec.target
+    let items = spec.items
+    let mut parts: []DocId = [vis, Context::text("use ")]
     recur in(let idx, 0..len(target)) {
         if idx > 0 {
             Array::push(mut parts, Context::text("/"))
         }
         Array::push(mut parts, Context::text(target[idx].value))
     }
-    let target_end = if len(target) > 0 { target[len(target) - 1].span.end } else { name.span.end }
+    if let Some(mod_spec, spec_span) = spec.module_override {
+        let raw = Spans::slice_span(Fmt::source(), spec_span)
+        let mod_text = if String::starts_with(raw, "\"") && String::ends_with(raw, "\"") {
+            raw
+        } else {
+            "\"{mod_spec}\""
+        }
+        Array::push(mut parts, Context::text(" "))
+        Array::push(mut parts, Context::text(mod_text))
+    }
+    Array::push(mut parts, Context::text(" as "))
+    Array::push(mut parts, Context::text(spec.name.value))
+    let header_end = spec.name.span.end
     let close_byte = match Tokens::find_bracket_span(
         Fmt::tokens(),
-        target_end,
-        stmt_span.end,
+        header_end,
+        spec.stmt_span.end,
         "{{",
     ) {
         Some(_, c) -> c
-        None -> stmt_span.end
+        None -> spec.stmt_span.end
     }
     let ni = len(items)
-    if ni == 0 && !Fmt::has_comment_in(target_end, close_byte) {
+    if ni == 0 && !Fmt::has_comment_in(header_end, close_byte) {
         Array::push(mut parts, Context::text(" {{}}"))
         return Context::concat(ref parts)
     }

@@ -42,7 +42,7 @@ pub(crate) fn mode_str(mode: FfiMode) -> &'static str {
 }
 
 /// Resolves companion Python host module import target:
-/// - `@Ffi::Module("pkg.mod")` -> `("import", "pkg.mod")`
+/// - `use py "pkg.mod" as Name` -> `("import", "pkg.mod")`
 /// - default for `foo/bar.ril` -> `("file", "bar.ffi.py")`
 pub(crate) fn resolve_ffi_specifier(ffn: &ForeignFn) -> (String, String) {
     if let Some(override_spec) = &ffn.module_override {

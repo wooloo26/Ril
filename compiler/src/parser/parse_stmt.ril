@@ -248,15 +248,7 @@ fn parse_statement(context: DeclContext) @Parser -> new !<StmtId, Diagnostic> {
     let is_let_type = type_mod == Some(ContextualTypeModifier::Let)
     let cur_t = State::text()
     let is_type_decl = cur_t == "type" || is_linear_type || is_let_type
-    let is_decl_block = State::at_kind(Kind::Keyword(Kw::Decl))
-    let is_decl = cur_t == "fn" || cur_t == "eff" || cur_t == "sub" || is_type_decl || is_decl_block
-    if is_decl_block && is_meta {
-        return Err(Diag::error(
-            Code::E0120,
-            start,
-            "meta modifier cannot be applied to a 'decl' block",
-        ))
-    }
+    let is_decl = cur_t == "fn" || cur_t == "eff" || cur_t == "sub" || is_type_decl
     if context == DeclContext::Block && is_decl {
         return Err(Diag::error(
             Code::E0703,
@@ -264,11 +256,10 @@ fn parse_statement(context: DeclContext) @Parser -> new !<StmtId, Diagnostic> {
             "local declaration belongs in a trailing where clause",
         ))
     }
-    if context == DeclContext::BlockWhere && (!is_decl || cur_t == "sub" || is_decl_block) {
+    if context == DeclContext::BlockWhere && (!is_decl || cur_t == "sub") {
         return Err(Diag::error(Code::E0702, start, "invalid declaration in block where clause"))
     }
-    if context == DeclContext::SignatureWhere &&
-        (!is_decl || cur_t == "sub" || cur_t == "eff" || is_decl_block) {
+    if context == DeclContext::SignatureWhere && (!is_decl || cur_t == "sub" || cur_t == "eff") {
         return Err(Diag::error(Code::E0704, start, "invalid declaration in signature where clause"))
     }
     if context == DeclContext::LoopWhere && !is_type_decl {
@@ -309,7 +300,6 @@ fn parse_statement(context: DeclContext) @Parser -> new !<StmtId, Diagnostic> {
             StmtKind::Sub(name, items)
         }
         cur_t == "eff" -> Decl::parse_effect()?
-        is_decl_block -> Decl::parse_decl_block()?
         cur_t == "use" -> {
             let is_module_forbid = match State::peek_token(1) {
                 Some(t1) ->
@@ -375,6 +365,24 @@ fn parse_statement(context: DeclContext) @Parser -> new !<StmtId, Diagnostic> {
                     }
                     StmtKind::Resource(Decl::parse_resource_decl()?)
                 }
+                Decl::is_foreign_use_block() -> {
+                    if is_meta {
+                        return Err(Diag::error(
+                            Code::E0120,
+                            start,
+                            "meta modifier cannot be applied to a foreign 'use' block",
+                        ))
+                    }
+                    if context != DeclContext::Module && context != DeclContext::Sub &&
+                        context != DeclContext::Snippet {
+                        return Err(Diag::error(
+                            Code::E0120,
+                            start,
+                            "foreign 'use' declaration is only allowed at module or sub top level",
+                        ))
+                    }
+                    Decl::parse_decl_block()?
+                }
                 _ -> StmtKind::Import(Decl::parse_import()?)
             }
         }
@@ -405,6 +413,7 @@ fn parse_statement(context: DeclContext) @Parser -> new !<StmtId, Diagnostic> {
         | StmtKind::Import(_)
         | StmtKind::ModuleForbids(_)
         | StmtKind::Resource(_)
+        | StmtKind::Decl(..)
         | StmtKind::Defer(..)
         | StmtKind::EffectAlias(..) -> true
         StmtKind::TypeDeclStmt(td) ->

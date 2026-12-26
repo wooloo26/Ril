@@ -311,7 +311,7 @@ fn c_target_safe_decl_c_boundary_guards_rollback_and_handle_table() -> Result<()
 use std/ffi
 use std/sys
 
-decl Host: c {
+use c as Host {
     fn sum_bytes(ref buf: Sys::Buffer<U8>) @no(all) -> U32
     fn checked_score(mode |> U32) @no(io, panic, abort, diverge) -> new !<0..=100, Ffi::Fault>
     fn checked_float(bad: bool) @no(io, panic, abort, diverge) -> new !<f64 |> Finite, Ffi::Fault>
@@ -1136,11 +1136,11 @@ fn multi_target_meta_if_prunes_inactive_decls_on_c_target() -> Result<(), String
 use std/platform
 use std/sys
 
-decl NativeLed: c {
+use c as NativeLed {
     fn c_led_value(v |> I32) @no(io) -> I32
 }
 
-decl WebLed: js/browser {
+use js/browser as WebLed {
     fn js_led_value(v |> I32) @io -> I32
 }
 
@@ -1220,7 +1220,7 @@ int32_t native_led_c_led_value(int32_t v) {
 fn native_decl_c_gc_types_payload_sum_callbacks_and_zerocopy_views() -> Result<(), String> {
     // 1. Verify omitting `@no(panic)` on a `decl c` callback is rejected with E0628.
     let bad_cb_src = r#"
-decl BadCb: c {
+use c as BadCb {
     fn invoke(cb: fn(int) -> int) @io -> int
 }
 fn main() @io -> () {
@@ -1253,7 +1253,7 @@ type SensorEvent {
     Reading(I32, f64)
 }
 
-decl NativeBridge: c {
+use c as NativeBridge {
     fn greet(name: str) @io -> new !<str, Ffi::Fault>
     fn bad_utf8() @io -> new !<str, Ffi::Fault>
     fn xor_bytes(data: bytes) @io -> bytes
@@ -2866,7 +2866,7 @@ use std/sys
 
 type CounterTag
 
-decl Host: c {
+use c as Host {
     fn open_counter(init |> U32) @io @no(panic, abort, diverge) -> new !<Ffi::OwnedHandle<CounterTag>, Ffi::Fault>
     fn read_counter(ref h: Ffi::OwnedHandle<CounterTag>) @io @no(panic, abort, diverge) -> U32
     fn close_counter(h: Ffi::OwnedHandle<CounterTag>) @io @no(panic, abort, diverge) -> ()

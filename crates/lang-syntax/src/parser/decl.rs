@@ -1,4 +1,4 @@
-use lang_source::diag::Code;
+use lang_source::{diag::Code, span::Span};
 
 use crate::{
     lexer::{ContextualTypeModifier, IdentKind, Kind, Kw, Word, contextual_type_modifier_at},
@@ -203,16 +203,7 @@ impl Parser<'_> {
         let is_linear_type = type_modifier == Some(ContextualTypeModifier::Linear);
         let is_let_type = type_modifier == Some(ContextualTypeModifier::Let);
         let is_type_decl = self.is("type") || is_linear_type || is_let_type;
-        let is_decl_block = self.current().kind == Kind::Keyword(Kw::Decl);
-        let declaration =
-            matches!(self.text(), "fn" | "eff" | "sub") || is_type_decl || is_decl_block;
-        if is_decl_block && meta {
-            return Err(self.error(
-                Code::E0120,
-                start,
-                "meta modifier cannot be applied to a 'decl' block",
-            ));
-        }
+        let declaration = matches!(self.text(), "fn" | "eff" | "sub") || is_type_decl;
         if context == Context::Block && declaration {
             return Err(self.error(
                 Code::E0703,
@@ -220,7 +211,7 @@ impl Parser<'_> {
                 "local declaration belongs in a trailing where clause",
             ));
         }
-        if context == Context::BlockWhere && (!declaration || self.is("sub") || is_decl_block) {
+        if context == Context::BlockWhere && (!declaration || self.is("sub")) {
             return Err(self.error(
                 Code::E0702,
                 start,
@@ -228,7 +219,7 @@ impl Parser<'_> {
             ));
         }
         if context == Context::SignatureWhere
-            && (!declaration || matches!(self.text(), "sub" | "eff") || is_decl_block)
+            && (!declaration || matches!(self.text(), "sub" | "eff"))
         {
             return Err(self.error(
                 Code::E0704,
@@ -276,7 +267,6 @@ impl Parser<'_> {
                 StmtKind::Sub { name, items }
             }
             "eff" => self.effect()?,
-            "decl" => self.decl_block()?,
             "use" => {
                 let next_kind = self.tokens.get(self.pos + 1).map(|t| t.kind);
                 if matches!(next_kind, Some(Kind::At))
@@ -329,6 +319,22 @@ impl Parser<'_> {
                         ));
                     }
                     StmtKind::Resource(self.resource_decl()?)
+                } else if self.is_foreign_use_block() {
+                    if meta {
+                        return Err(self.error(
+                            Code::E0120,
+                            start,
+                            "meta modifier cannot be applied to a foreign 'use' block",
+                        ));
+                    }
+                    if !matches!(context, Context::Module | Context::Sub | Context::Snippet) {
+                        return Err(self.error(
+                            Code::E0120,
+                            start,
+                            "foreign 'use' declaration is only allowed at module or sub top level",
+                        ));
+                    }
+                    self.decl_block()?
                 } else {
                     StmtKind::Import(self.import()?)
                 }
@@ -451,6 +457,7 @@ impl Parser<'_> {
                     | StmtKind::Import(_)
                     | StmtKind::ModuleForbids(_)
                     | StmtKind::Resource(_)
+                    | StmtKind::Decl { .. }
                     | StmtKind::Defer { .. }
                     | StmtKind::EffectAlias { .. }
             ) || matches!(&kind, StmtKind::Type(decl) if decl.kind == TypeKind::Alias && !matches!(decl.definition, TypeDefinition::Sum(_))))
@@ -1710,10 +1717,82 @@ impl Parser<'_> {
         })
     }
 
+    fn is_foreign_use_block(&self) -> bool {
+        let mut i = self.pos + 1;
+        if !matches!(
+            self.tokens.get(i).map(|t| t.kind),
+            Some(Kind::Ident(IdentKind::Value))
+        ) {
+            return false;
+        }
+        i += 1;
+        while self
+            .tokens
+            .get(i)
+            .is_some_and(|t| t.kind == Kind::Slash && t.tight_left)
+            && self
+                .tokens
+                .get(i + 1)
+                .is_some_and(|t| t.kind == Kind::Ident(IdentKind::Value) && t.tight_left)
+        {
+            i += 2;
+        }
+        match self.tokens.get(i).map(|t| t.kind) {
+            Some(Kind::StringStart | Kind::RawString | Kind::Bytes | Kind::RawBytes) => true,
+            Some(Kind::Keyword(Kw::As)) => {
+                matches!(
+                    self.tokens.get(i + 1).map(|t| t.kind),
+                    Some(Kind::Ident(IdentKind::Pascal))
+                ) && matches!(self.tokens.get(i + 2).map(|t| t.kind), Some(Kind::LBrace))
+            }
+            _ => false,
+        }
+    }
+
+    fn parse_plain_string_spec(&mut self, what: &str) -> Result<(String, Span)> {
+        if matches!(
+            self.current().kind,
+            Kind::RawString | Kind::Bytes | Kind::RawBytes
+        ) {
+            let span = self.current().span;
+            self.bump();
+            return Err(self.error(
+                Code::E0120,
+                span,
+                format!("{what} must be a plain double-quoted string literal"),
+            ));
+        }
+        let expr_id = self.string()?;
+        let path_span = self.ast.expr(expr_id).span;
+        let path_raw = match &self.ast.expr(expr_id).value {
+            crate::syntax::Expr::Literal(lit) => {
+                let raw = lit.text.as_str();
+                let inner = raw
+                    .strip_prefix('"')
+                    .and_then(|s| s.strip_suffix('"'))
+                    .unwrap_or(raw);
+                if inner.contains('\\') || inner.chars().any(char::is_control) {
+                    return Err(self.error(
+                        Code::E0120,
+                        path_span,
+                        format!("{what} cannot contain escapes or control characters"),
+                    ));
+                }
+                inner.to_owned()
+            }
+            _ => {
+                return Err(self.error(
+                    Code::E0120,
+                    path_span,
+                    format!("{what} cannot contain string interpolation"),
+                ));
+            }
+        };
+        Ok((path_raw, path_span))
+    }
+
     fn decl_block(&mut self) -> Result<StmtKind> {
-        self.bump(); // "decl"
-        let name = self.name(Some(Word::Pascal), false)?;
-        self.require(":")?;
+        self.require("use")?;
         let first = self.decl_target_segment()?;
         let mut target_span = first.span;
         let mut target = vec![first];
@@ -1730,6 +1809,24 @@ impl Parser<'_> {
             target_span = target_span.join(seg.span);
             target.push(seg);
         }
+        let module_override = if matches!(
+            self.current().kind,
+            Kind::StringStart | Kind::RawString | Kind::Bytes | Kind::RawBytes
+        ) {
+            let (spec, spec_span) = self.parse_plain_string_spec("foreign module specifier")?;
+            if target.len() == 1 && target.first().is_some_and(|t| t.value == "c") {
+                return Err(self.error(
+                    Code::E0120,
+                    spec_span,
+                    "target 'c' does not accept a string module specifier",
+                ));
+            }
+            Some((spec, spec_span))
+        } else {
+            None
+        };
+        self.require("as")?;
+        let name = self.name(Some(Word::Pascal), false)?;
         self.open("{", "}", Layout::Block)?;
         let mut items = Vec::new();
         self.separators();
@@ -1740,14 +1837,14 @@ impl Parser<'_> {
                 return Err(self.error(
                     Code::E0120,
                     start,
-                    "visibility modifier belongs on the 'decl' header, not on functions inside a 'decl' block",
+                    "visibility modifier belongs on the foreign 'use' header, not on inner functions",
                 ));
             }
             if self.is("meta") {
                 return Err(self.error(
                     Code::E0120,
                     self.current().span,
-                    "'meta fn' is not allowed inside a 'decl' block",
+                    "'meta fn' is not allowed inside a foreign 'use' block",
                 ));
             }
             let function = self.decl_function()?;
@@ -1768,6 +1865,7 @@ impl Parser<'_> {
             name,
             target,
             target_span,
+            module_override,
             items,
         })
     }
@@ -1791,7 +1889,7 @@ impl Parser<'_> {
             return Err(self.error(
                 Code::E0904,
                 fn_span,
-                "main cannot be declared inside a 'decl' block",
+                "main cannot be declared inside a foreign 'use' block",
             ));
         }
         let generics = self.generics()?;
@@ -1799,7 +1897,7 @@ impl Parser<'_> {
             return Err(self.error(
                 Code::E0120,
                 name.span,
-                "generic parameters are not allowed on 'decl' functions",
+                "generic parameters are not allowed on foreign 'use' functions",
             ));
         }
         let mut signature = self.signature(true, false)?;
@@ -1819,7 +1917,7 @@ impl Parser<'_> {
             return Err(self.error(
                 Code::E0120,
                 self.current().span,
-                "'decl' functions cannot have a body",
+                "foreign 'use' functions cannot have a body",
             ));
         }
         Ok(Function {
@@ -1834,44 +1932,7 @@ impl Parser<'_> {
 
     fn resource_decl(&mut self) -> Result<crate::syntax::ResourceDecl> {
         self.require("use")?;
-        if matches!(
-            self.current().kind,
-            Kind::RawString | Kind::Bytes | Kind::RawBytes
-        ) {
-            let span = self.current().span;
-            self.bump();
-            return Err(self.error(
-                Code::E0120,
-                span,
-                "declarative resource path must be a plain double-quoted string literal",
-            ));
-        }
-        let expr_id = self.string()?;
-        let path_span = self.ast.expr(expr_id).span;
-        let path_raw = match &self.ast.expr(expr_id).value {
-            crate::syntax::Expr::Literal(lit) => {
-                let raw = lit.text.as_str();
-                let inner = raw
-                    .strip_prefix('"')
-                    .and_then(|s| s.strip_suffix('"'))
-                    .unwrap_or(raw);
-                if inner.contains('\\') || inner.chars().any(char::is_control) {
-                    return Err(self.error(
-                        Code::E0120,
-                        path_span,
-                        "declarative resource path cannot contain escapes or control characters",
-                    ));
-                }
-                inner.to_owned()
-            }
-            _ => {
-                return Err(self.error(
-                    Code::E0120,
-                    path_span,
-                    "declarative resource path cannot contain string interpolation",
-                ));
-            }
-        };
+        let (path_raw, path_span) = self.parse_plain_string_spec("declarative resource path")?;
         self.require("as")?;
         let name = self.name(Some(Word::Constant), false)?;
         self.require(":")?;

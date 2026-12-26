@@ -148,8 +148,7 @@ impl Lowering<'_> {
                     def.name.value.clone()
                 }
             });
-        let module_override = decl_info
-            .and_then(|d| self.extract_str_attr(def.name.span.file, Some(d.decl_stmt), "Module"));
+        let module_override = decl_info.and_then(|d| d.module_override.clone());
 
         let callable = self.typed.callables.get(&def_id);
         let mut params = Vec::new();

@@ -202,6 +202,7 @@ pub fn walk_stmt<'ast, V: AstVisitor<'ast> + ?Sized>(v: &mut V, ast: &'ast Ast, 
             name: _,
             target: _,
             target_span: _,
+            module_override: _,
             items,
         } => {
             v.visit_stmt_list(ast, items);

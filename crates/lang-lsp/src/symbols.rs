@@ -192,7 +192,7 @@ fn collect_stmt_symbols(source: &SourceFile, ast: &Ast, items: &[StmtId]) -> Vec
                 let children = collect_stmt_symbols(source, ast, items);
                 out.push(json!({
                     "name": name.value,
-                    "detail": format!("decl {target_name}"),
+                    "detail": format!("use {target_name}"),
                     "kind": 3, // Namespace
                     "range": full_range,
                     "selectionRange": sel,

@@ -39,7 +39,7 @@ pub struct PyOutput {
     pub py: String,
     /// Optional `.pyi` typing stub for library exports (`--unit lib`).
     pub pyi: Option<String>,
-    /// Companion `*.decl.pyi` contract files `(filename, content)` for every `decl Name: py` block.
+    /// Companion `*.decl.pyi` contract files `(filename, content)` for every `use py ... as Name` block.
     pub ffi_contracts: Vec<(String, String)>,
 }
 

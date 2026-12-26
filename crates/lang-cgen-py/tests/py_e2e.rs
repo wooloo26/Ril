@@ -142,7 +142,7 @@ fn main() @io -> () {
 fn py_e2e_decl_py_async_zerocopy_bytes_ffi_error_mut_rollback_and_traps() {
     // 1. Verify `^mut` is rejected on `decl py` with E0401.
     let bad_shared = r#"
-decl PyBad: py {
+use py as PyBad {
     fn hold(^mut xs: []int) @io -> ()
 }
 fn main() @io -> () {
@@ -162,7 +162,7 @@ fn main() @io -> () {
 use std/ffi
 use std/io
 
-decl PyAudio: py {
+use py as PyAudio {
     fn async_echo(data: bytes) @io @Ffi::Async -> bytes
     fn bool_trap() @io -> new !<int, Ffi::Error>
     fn surrogate_trap() @io -> new !<str, Ffi::Error>
@@ -384,7 +384,7 @@ use std/ffi
 use std/io
 use std/time
 
-decl PyHost: py {
+use py as PyHost {
     fn yield_once() @io @Ffi::Async -> ()
 }
 
@@ -1145,7 +1145,7 @@ use std/sys
 
 type Vec2 = .{ x |> I32, y |> I32 }
 
-decl AudioPy: py {
+use py as AudioPy {
     fn scale_pcm(mut pcm: Sys::Buffer<f32>, factor: f64) @io -> bool
     fn inspect_frame(ref frame: Sys::Buffer<U8>) @io -> int
     fn throw_after_write(mut pcm: Sys::Buffer<f32>) @io -> new !<(), Ffi::Error>
@@ -1344,4 +1344,25 @@ print(f"{s}|{samples[0]:.1f}|{samples[1]:.1f}|{samples[2]:.1f}")
     let (lcode, lout, lerr) = run_py(runner_py, &[("dsp_lib.py", &lib_out.py)]);
     assert_eq!(lcode, 0, "stderr:\n{lerr}\nstdout:\n{lout}");
     assert_eq!(lout.trim(), "10|3.0|-4.0|7.0");
+}
+
+#[test]
+fn py_e2e_foreign_use_inline_module_specifier() {
+    let source = r#"
+use std/io
+
+use py "math" as PyMath {
+    fn isqrt(n |> Nat) @no(io) -> Nat
+}
+
+fn main() @io -> () {
+    with Io::with_host()
+    Io::println("{PyMath::isqrt(81)}")
+}
+"#;
+    let out = compile_ril_to_py(source, Unit::Bin, "py_math_spec.ril")
+        .unwrap_or_else(|diags| panic!("compile failed: {diags:#?}"));
+    let (code, stdout, stderr) = run_py(&out.py, &[]);
+    assert_eq!(code, 0, "stderr:\n{stderr}\nstdout:\n{stdout}");
+    assert_eq!(stdout.trim(), "9");
 }

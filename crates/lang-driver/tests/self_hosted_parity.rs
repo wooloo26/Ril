@@ -654,6 +654,7 @@ impl AstHasher {
                 name,
                 target,
                 target_span,
+                module_override,
                 items,
             } => {
                 self.mix(13);
@@ -662,6 +663,14 @@ impl AstHasher {
                 self.mix(target.len());
                 for seg in target {
                     self.mix_name(seg);
+                }
+                match module_override {
+                    Some((spec, span)) => {
+                        self.mix(1);
+                        self.mix_str(spec);
+                        self.mix_span(*span);
+                    }
+                    None => self.mix(0),
                 }
                 self.mix(items.len());
                 for &item in items {

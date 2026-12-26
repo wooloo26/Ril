@@ -574,13 +574,21 @@ fn hash_stmt(via ast: Ast, mut h: Hasher, id: StmtId) -> () {
             mix_name(mut h, name)
             hash_stmts(ast, mut h, items)
         }
-        StmtKind::Decl(name, target, target_span, items) -> {
+        StmtKind::Decl(name, target, target_span, module_override, items) -> {
             mix(mut h, 13)
             mix_name(mut h, name)
             mix_span(mut h, target_span)
             mix(mut h, len(target))
             recur in(let seg, target) {
                 mix_name(mut h, seg)
+            }
+            match module_override {
+                Some(spec, span) -> {
+                    mix(mut h, 1)
+                    mix_str(mut h, spec)
+                    mix_span(mut h, span)
+                }
+                None -> mix(mut h, 0)
             }
             hash_stmts(ast, mut h, items)
         }

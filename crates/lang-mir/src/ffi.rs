@@ -152,7 +152,7 @@ pub struct ForeignParam {
     pub schema: FfiSchema,
 }
 
-/// Complete lowered descriptor of a `decl Name: <target> { fn ... }` external function.
+/// Complete lowered descriptor of a `use <target> ["mod"] as Name { fn ... }` external function.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ForeignFn {
     pub id: ForeignFnId,

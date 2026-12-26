@@ -403,6 +403,7 @@ impl Program {
                     name,
                     target,
                     target_span,
+                    module_override,
                     items,
                 } => {
                     let target_path = target
@@ -410,9 +411,9 @@ impl Program {
                         .map(|seg| seg.value.as_str())
                         .collect::<Vec<_>>()
                         .join("/");
-                    // Unknown `decl` target names fail eagerly; known cross-target `decl`
+                    // Unknown foreign target names fail eagerly; known cross-target foreign
                     // blocks defer `E0911` to `lang-ty` on live branches after `meta if`
-                    // pruning so multi-target packages can co-locate `decl` blocks.
+                    // pruning so multi-target packages can co-locate platform adapters.
                     if !matches!(
                         target_path.as_str(),
                         "c" | "js" | "js/node" | "js/browser" | "py"
@@ -420,9 +421,10 @@ impl Program {
                         errors.push(Diagnostic::error(
                             Code::E0911,
                             target_span,
-                            format!("unknown decl target '{target_path}'"),
+                            format!("unknown foreign target '{target_path}'"),
                         ));
                     }
+                    let module_override = module_override.map(|(spec, _)| spec);
                     let namespace = self.child(scope, vis, false);
                     let decl_ns_name = name.value.clone();
                     let ns_res =
@@ -444,6 +446,7 @@ impl Program {
                                             namespace: decl_ns_name.clone(),
                                             target: target_path.clone(),
                                             target_span,
+                                            module_override: module_override.clone(),
                                             decl_stmt: id,
                                         },
                                     );

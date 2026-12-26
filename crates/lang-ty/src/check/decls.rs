@@ -829,7 +829,6 @@ impl Checker<'_> {
                 StmtKind::Type(_) => Some("TypeDecl"),
                 StmtKind::Effect { .. } => Some("Effect"),
                 StmtKind::Sub { .. } => Some("Sub"),
-                StmtKind::Decl { .. } => Some("Decl"),
                 StmtKind::Function(fun) => {
                     let is_op = self
                         .resolve(fun.name.span)

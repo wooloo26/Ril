@@ -390,16 +390,49 @@ fn bad() -> () {
     ()
 }
 
--- @case decl_reserved_keyword_rejected_as_binding_e0113 compile-fail E0113 stage=parse
-fn bad() -> int {
+-- @case decl_is_ordinary_identifier_compile_pass compile-pass
+fn decl() -> int {
     let decl = 1
-    --  ^ E0113
     decl
 }
 
--- @case decl_reserved_keyword_rejected_as_fn_name_e0113 compile-fail E0113 stage=parse
-fn decl() -> int { 1 }
--- ^ E0113
+-- @case foreign_use_c_parses_compile_pass compile-pass stage=parse
+use c as NativeLib {
+    fn add(a: int, b: int) @no(io) -> int
+}
+
+-- @case foreign_use_js_with_module_spec_parses_compile_pass compile-pass stage=parse
+use js "./custom.ffi.js" as CustomJs {
+    fn ping() @io -> ()
+}
+
+-- @case foreign_use_c_module_spec_rejected_e0120 compile-fail E0120 stage=parse
+use c "libm" as BadC {
+    -- ^ E0120
+    fn sin(x: f64) @no(io) -> f64
+}
+
+-- @case foreign_use_block_local_rejected_e0120 compile-fail E0120 stage=parse
+fn bad() -> () {
+    use c as LocalC {
+    -- ^ E0120
+        fn ping() @io -> ()
+    }
+}
+
+-- @case foreign_use_attrs_rejected_e0708 compile-fail E0708 stage=parse
+type Tag
+meta(Tag)
+-- ^ E0708
+use c as TaggedC {
+    fn ping() @io -> ()
+}
+
+-- @case regular_use_followed_by_next_line_block_not_foreign_compile_pass compile-pass stage=parse
+fn ok() -> int {
+    use std/math as M
+    { 1 }
+}
 
 -- @case at_fn_sigil_rejected_e0120 compile-fail E0120 stage=parse
 type BadCb = fn() @fn -> ()
