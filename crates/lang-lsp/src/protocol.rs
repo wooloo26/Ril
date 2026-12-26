@@ -248,13 +248,13 @@ pub(crate) fn builtin_doc(name: &str) -> Option<BuiltinDoc> {
             signature: "primitive type f32",
             detail: "built-in value type",
             kind: 7,
-            doc: "Copy-by-value IEEE 754 binary32 floating-point number (4-byte flat scalar, immediate tagged value with zero heap allocation). Float literals infer `f32` contextually. Convert explicitly with `Numeric::to_f32`, `Numeric::f32_to_f64`, or `Numeric::f64_to_f32`. Not eligible as a `Map` key or `Set` element (`E0328`).",
+            doc: "Copy-by-value IEEE 754 binary32 floating-point number (4-byte flat scalar, immediate tagged value with zero heap allocation). Float literals infer `f32` contextually. Convert explicitly with `Numeric::to_float<f32>`, `Numeric::f32_to_f64`, or `Numeric::f64_to_f32`. Not eligible as a `Map` key or `Set` element (`E0328`).",
         },
         "f64" => BuiltinDoc {
             signature: "primitive type f64",
             detail: "built-in value type",
             kind: 7,
-            doc: "Copy-by-value IEEE 754 binary64 floating-point number. Convert explicitly with `Numeric::to_f64`, `Numeric::trunc`, or `Numeric::convert`. Not eligible as a `Map` key or `Set` element (`E0328`).",
+            doc: "Copy-by-value IEEE 754 binary64 floating-point number. Convert explicitly with `Numeric::to_float<f64>`, `Numeric::to_int_trunc`, or `Numeric::f64_to_f32`. Not eligible as a `Map` key or `Set` element (`E0328`).",
         },
         "str" => BuiltinDoc {
             signature: "primitive type str",

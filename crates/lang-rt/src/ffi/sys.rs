@@ -138,10 +138,10 @@ crate::__define_runtime_functions! {
                 off.small_int(),
                 count.small_int(),
             ) else {
-                return rt.gc.int_i64(-22);
+                return rt.gc.int_i64(-8);
             };
             if off_i < 0 || cnt_i < 0 {
-                return rt.gc.int_i64(-22);
+                return rt.gc.int_i64(-8);
             }
             let (uoff, ucnt) = (off_i as usize, cnt_i as usize);
             if let Some(crate::ObjRef::Bytes(slice)) = rt.gc.object(seq) {
@@ -149,7 +149,7 @@ crate::__define_runtime_functions! {
                     .checked_add(ucnt)
                     .and_then(|end| slice.get(uoff..end))
                 else {
-                    return rt.gc.int_i64(-22);
+                    return rt.gc.int_i64(-8);
                 };
                 let rc = lang_rt_nogc::sys_write_raw_slice(fd_i as i32, sub);
                 return rt.gc.int_i64(rc);
@@ -165,7 +165,7 @@ crate::__define_runtime_functions! {
             && let Some(crate::ObjRef::Bytes(slice)) = rt.gc.object(path)
         {
             let (Some(fl), Some(mo)) = (flags.small_int(), mode.small_int()) else {
-                return rt.gc.int_i64(-22);
+                return rt.gc.int_i64(-8);
             };
             return rt.gc.int_i64(lang_rt_nogc::sys_fd_open_raw_slice(slice, fl, mo));
         }

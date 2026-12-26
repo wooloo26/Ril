@@ -855,14 +855,14 @@ impl Lowering<'_> {
                             | FfiSchema::F64 {
                                 finite, non_nan, ..
                             },
-                            "Finite" | "Finite32",
+                            "Finite",
                         ) => {
                             *finite = true;
                             *non_nan = true;
                         }
                         (
                             FfiSchema::F32 { non_nan, .. } | FfiSchema::F64 { non_nan, .. },
-                            "NonNaN" | "NonNaN32",
+                            "NonNaN",
                         ) => {
                             *non_nan = true;
                         }

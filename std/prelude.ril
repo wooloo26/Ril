@@ -16,6 +16,7 @@ pub use std/core::(
     Ctl,
     Err,
     Finite,
+    Float,
     I8,
     I16,
     I32,

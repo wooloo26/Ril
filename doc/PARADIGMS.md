@@ -312,14 +312,15 @@ fn parallel_demo() @io -> int {
     with Sync::with_host()
     let mut xs = [1, 2, 3, 4]
     par_scale(mut xs, 2)
-    let mtotal = match {
+    let res = {
         with Sync::Mutex::scoped(Counter.{ total: 0 }) as m
         let _ = Par::join(
             \-> Sync::Mutex::lock(m, \mut c -> { c.total += 10 }),
             \-> Sync::Mutex::lock(m, \mut c -> { c.total += 20 }),
         )
         Sync::Mutex::get(m).total
-    } {
+    }
+    let mtotal = match res {
         Ok(v) -> v
         Err(_) -> 0
     }

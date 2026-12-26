@@ -2467,8 +2467,7 @@ impl<'a> Collector<'a> {
             intrinsic,
             Len | Panic
                 | UnwindCtl
-                | NumericToF64
-                | NumericToF32
+                | NumericToFloat
                 | NumericF32ToF64
                 | NumericF64ToF32
                 | NumericF32ToBits
@@ -2487,18 +2486,6 @@ impl<'a> Collector<'a> {
                 | MathCos
                 | MathTan
                 | MathAtan2
-                | MathFloorF32
-                | MathCeilF32
-                | MathRoundF32
-                | MathTruncF32
-                | MathSqrtF32
-                | MathPowF32
-                | MathExpF32
-                | MathLnF32
-                | MathSinF32
-                | MathCosF32
-                | MathTanF32
-                | MathAtan2F32
                 | ArraySwap
                 | ArrayReverse
                 | ArraySort

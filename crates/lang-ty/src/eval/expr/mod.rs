@@ -78,10 +78,10 @@ impl Checker<'_> {
         match &node.value {
             Expr::Literal(value) => {
                 let is_f32 = value.kind == lang_syntax::syntax::LiteralKind::F64
-                    && self
-                        .types
-                        .get(&span)
-                        .is_some_and(|t| self.normalize(t).erased_base() == Ty::F32);
+                    && self.types.get(&span).is_some_and(|t| {
+                        let concrete = crate::subst::substitute(t, &env.generics.values);
+                        self.normalize(&concrete).erased_base() == Ty::F32
+                    });
                 if is_f32 {
                     crate::value::literal_f32(value)
                 } else {

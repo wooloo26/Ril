@@ -2084,7 +2084,45 @@ pub unsafe fn arena_vec_push_f64(arr_ptr: *mut u8, val: f64) -> bool {
     }
 }
 
-/// Writes `bytes` completely to `fd`, returning bytes written or `-errno`.
+/// Normalizes a raw OS errno into Ril's portable negative `Sys::IoErr` wire code:
+/// `-1` NotFound, `-2` PermissionDenied, `-3` AlreadyExists, `-4` BrokenPipe,
+/// `-5` Interrupted, `-6` WouldBlock, `-7` InvalidFd, `-8` InvalidInput,
+/// `-9` Unsupported, `-100 - errno` OsError(errno).
+#[must_use]
+pub const fn normalize_sys_io_errno(err: i32) -> i64 {
+    #[cfg(target_os = "macos")]
+    {
+        match err {
+            2 => -1,       // ENOENT
+            1 | 13 => -2,  // EPERM / EACCES
+            17 => -3,      // EEXIST
+            32 => -4,      // EPIPE
+            4 => -5,       // EINTR
+            35 => -6,      // EAGAIN / EWOULDBLOCK
+            9 => -7,       // EBADF
+            22 => -8,      // EINVAL
+            45 | 78 => -9, // EOPNOTSUPP / ENOSYS
+            other => -100 - if other > 0 { other as i64 } else { 0 },
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        match err {
+            2 => -1,       // ENOENT
+            1 | 13 => -2,  // EPERM / EACCES
+            17 => -3,      // EEXIST
+            32 => -4,      // EPIPE
+            4 => -5,       // EINTR
+            11 => -6,      // EAGAIN / EWOULDBLOCK
+            9 => -7,       // EBADF
+            22 => -8,      // EINVAL
+            38 | 95 => -9, // ENOSYS / EOPNOTSUPP
+            other => -100 - if other > 0 { other as i64 } else { 0 },
+        }
+    }
+}
+
+/// Writes `bytes` completely to `fd`, returning bytes written or a normalized negative `Sys::IoErr` code.
 pub fn sys_write_raw_slice(fd: i32, bytes: &[u8]) -> i64 {
     let mut written_total = 0usize;
     while written_total < bytes.len() {
@@ -2094,28 +2132,28 @@ pub fn sys_write_raw_slice(fd: i32, bytes: &[u8]) -> i64 {
         match os::write_fd(fd, rem) {
             Ok(0) => break,
             Ok(w) => written_total += w,
-            Err(code) => return -i64::from(code),
+            Err(code) => return normalize_sys_io_errno(code),
         }
     }
     written_total as i64
 }
 
-/// Reads into `dst` from `fd`, returning bytes read or `-errno`.
+/// Reads into `dst` from `fd`, returning bytes read or a normalized negative `Sys::IoErr` code.
 pub fn sys_read_raw_slice(fd: i32, dst: &mut [u8]) -> i64 {
     if dst.is_empty() {
         return 0;
     }
     match os::read_fd(fd, dst) {
         Ok(n) => n as i64,
-        Err(code) => -i64::from(code),
+        Err(code) => normalize_sys_io_errno(code),
     }
 }
 
 /// Opens a file path given as raw UTF-8 bytes (no NUL terminator required).
 #[allow(unsafe_code, reason = "POSIX open for Sys::Io::Fd from raw byte slice")]
 pub fn sys_fd_open_raw_slice(path_bytes: &[u8], flags: i64, mode: i64) -> i64 {
-    if path_bytes.contains(&0) {
-        return -22;
+    if path_bytes.is_empty() || path_bytes.contains(&0) {
+        return -8;
     }
     #[cfg(unix)]
     {
@@ -2176,7 +2214,7 @@ pub fn sys_fd_open_raw_slice(path_bytes: &[u8], flags: i64, mode: i64) -> i64 {
             unsafe { dealloc(heap_cpath, heap_layout) };
         }
         if fd < 0 {
-            -i64::from(err)
+            normalize_sys_io_errno(err)
         } else {
             i64::from(fd)
         }
@@ -2184,7 +2222,7 @@ pub fn sys_fd_open_raw_slice(path_bytes: &[u8], flags: i64, mode: i64) -> i64 {
     #[cfg(not(unix))]
     {
         let _ = (path_bytes, flags, mode);
-        -38
+        -138
     }
 }
 
@@ -2198,22 +2236,22 @@ pub fn sys_write_buf(fd_val: u64, seq_val: u64, off_val: u64, count_val: u64) ->
         untag_small_int(off_val),
         untag_small_int(count_val),
     ) else {
-        return tag_small_int(-22);
+        return tag_small_int(-8);
     };
     if off < 0 || count < 0 {
-        return tag_small_int(-22);
+        return tag_small_int(-8);
     }
     let off = off as usize;
     let count = count as usize;
     if (seq_val & SMALL_INT_TAG) != 0 {
         let hdr_ptr = decode_handle::<SysBufHeader>(seq_val);
         if hdr_ptr.is_null() {
-            return tag_small_int(-22);
+            return tag_small_int(-8);
         }
         // SAFETY: `hdr_ptr` is a live `SysBufHeader`; bounds are checked against `hdr.len`.
         let hdr = unsafe { &*hdr_ptr };
         if off.saturating_add(count) > hdr.len {
-            return tag_small_int(-22);
+            return tag_small_int(-8);
         }
         if count == 0 {
             return tag_small_int(0);
@@ -2238,13 +2276,13 @@ pub fn sys_write_buf(fd_val: u64, seq_val: u64, off_val: u64, count_val: u64) ->
             match os::write_fd(fd as i32, chunk) {
                 Ok(0) => break,
                 Ok(w) => written_total += w,
-                Err(code) => return tag_small_int(-i64::from(code)),
+                Err(code) => return tag_small_int(normalize_sys_io_errno(code)),
             }
         }
         return tag_small_int(written_total as i64);
     }
     if seq_val == 0 || (seq_val & 7) != 0 {
-        return tag_small_int(-22);
+        return tag_small_int(-8);
     }
     // SAFETY: `seq_val` is an 8-byte aligned non-null object pointer with `NogcHeader`.
     let kind = unsafe { (*(seq_val as *const NogcHeader)).kind };
@@ -2253,7 +2291,7 @@ pub fn sys_write_buf(fd_val: u64, seq_val: u64, off_val: u64, count_val: u64) ->
             // SAFETY: `kind == KIND_STATIC_BYTES` guarantees `NogcStaticBytes`.
             let sb = unsafe { &*(seq_val as *const NogcStaticBytes) };
             if off.saturating_add(count) > sb.len {
-                return tag_small_int(-22);
+                return tag_small_int(-8);
             }
             if count == 0 {
                 return tag_small_int(0);
@@ -2266,7 +2304,7 @@ pub fn sys_write_buf(fd_val: u64, seq_val: u64, off_val: u64, count_val: u64) ->
             // SAFETY: `kind == KIND_PACKED_ARRAY` guarantees `NogcRawVec<u8>` header.
             let vec = unsafe { &*(seq_val as *const NogcRawVec<u8>) };
             if vec.header.aux != PACKED_U8 || off.saturating_add(count) > vec.len {
-                return tag_small_int(-22);
+                return tag_small_int(-8);
             }
             if count == 0 {
                 return tag_small_int(0);
@@ -2279,7 +2317,7 @@ pub fn sys_write_buf(fd_val: u64, seq_val: u64, off_val: u64, count_val: u64) ->
             // SAFETY: `kind == KIND_ARRAY` guarantees `NogcRawVec<u64>`.
             let vec = unsafe { &*(seq_val as *const NogcRawVec<u64>) };
             if off.saturating_add(count) > vec.len {
-                return tag_small_int(-22);
+                return tag_small_int(-8);
             }
             if count == 0 {
                 return tag_small_int(0);
@@ -2299,12 +2337,12 @@ pub fn sys_write_buf(fd_val: u64, seq_val: u64, off_val: u64, count_val: u64) ->
                 match os::write_fd(fd as i32, chunk) {
                     Ok(0) => break,
                     Ok(w) => written_total += w,
-                    Err(code) => return tag_small_int(-i64::from(code)),
+                    Err(code) => return tag_small_int(normalize_sys_io_errno(code)),
                 }
             }
             tag_small_int(written_total as i64)
         }
-        _ => tag_small_int(-22),
+        _ => tag_small_int(-8),
     }
 }
 
@@ -2318,22 +2356,25 @@ pub fn sys_read_buf(fd_val: u64, seq_val: u64, off_val: u64, count_val: u64) -> 
         untag_small_int(off_val),
         untag_small_int(count_val),
     ) else {
-        return tag_small_int(-22);
+        return tag_small_int(-8);
     };
-    if off < 0 || count < 0 || fd < 0 || fd == 1 || fd == 2 {
-        return tag_small_int(-9);
+    if off < 0 || count < 0 {
+        return tag_small_int(-8);
+    }
+    if fd < 0 || fd == 1 || fd == 2 {
+        return tag_small_int(-7);
     }
     let off = off as usize;
     let count = count as usize;
     if (seq_val & SMALL_INT_TAG) != 0 {
         let hdr_ptr = decode_handle::<SysBufHeader>(seq_val);
         if hdr_ptr.is_null() {
-            return tag_small_int(-9);
+            return tag_small_int(-8);
         }
         // SAFETY: `hdr_ptr` is a live `SysBufHeader`; bounds are checked below.
         let hdr = unsafe { &*hdr_ptr };
         if off.saturating_add(count) > hdr.len {
-            return tag_small_int(-22);
+            return tag_small_int(-8);
         }
         if count == 0 {
             return tag_small_int(0);
@@ -2361,11 +2402,11 @@ pub fn sys_read_buf(fd_val: u64, seq_val: u64, off_val: u64, count_val: u64) -> 
                 }
                 tag_small_int(n as i64)
             }
-            Err(code) => tag_small_int(-i64::from(code)),
+            Err(code) => tag_small_int(normalize_sys_io_errno(code)),
         };
     }
     if seq_val == 0 || (seq_val & 7) != 0 {
-        return tag_small_int(-22);
+        return tag_small_int(-8);
     }
     // SAFETY: `seq_val` is an 8-byte aligned non-null object pointer with `NogcHeader`.
     let kind = unsafe { (*(seq_val as *const NogcHeader)).kind };
@@ -2374,7 +2415,7 @@ pub fn sys_read_buf(fd_val: u64, seq_val: u64, off_val: u64, count_val: u64) -> 
             // SAFETY: `kind == KIND_PACKED_ARRAY` guarantees `NogcRawVec<u8>`.
             let vec = unsafe { &mut *(seq_val as *mut NogcRawVec<u8>) };
             if vec.header.aux != PACKED_U8 || off.saturating_add(count) > vec.len {
-                return tag_small_int(-22);
+                return tag_small_int(-8);
             }
             if count == 0 {
                 return tag_small_int(0);
@@ -2387,7 +2428,7 @@ pub fn sys_read_buf(fd_val: u64, seq_val: u64, off_val: u64, count_val: u64) -> 
             // SAFETY: `kind == KIND_ARRAY` guarantees `NogcRawVec<u64>`.
             let vec = unsafe { &mut *(seq_val as *mut NogcRawVec<u64>) };
             if off.saturating_add(count) > vec.len {
-                return tag_small_int(-22);
+                return tag_small_int(-8);
             }
             if count == 0 {
                 return tag_small_int(0);
@@ -2410,10 +2451,10 @@ pub fn sys_read_buf(fd_val: u64, seq_val: u64, off_val: u64, count_val: u64) -> 
                     }
                     tag_small_int(n as i64)
                 }
-                Err(code) => tag_small_int(-i64::from(code)),
+                Err(code) => tag_small_int(normalize_sys_io_errno(code)),
             }
         }
-        _ => tag_small_int(-22),
+        _ => tag_small_int(-8),
     }
 }
 
@@ -2441,24 +2482,24 @@ mod unix_fd {
 )]
 pub fn sys_fd_open(path_val: u64, flags_val: u64, mode_val: u64) -> u64 {
     let (Some(flags), Some(mode)) = (untag_small_int(flags_val), untag_small_int(mode_val)) else {
-        return tag_small_int(-22);
+        return tag_small_int(-8);
     };
     if (path_val & SMALL_INT_TAG) != 0 {
         let hdr_ptr = decode_handle::<SysBufHeader>(path_val);
         if hdr_ptr.is_null() {
-            return tag_small_int(-22);
+            return tag_small_int(-8);
         }
         // SAFETY: `hdr_ptr` is a live `SysBufHeader` borrowed via `ref`.
         let hdr = unsafe { &*hdr_ptr };
         if hdr.elem_size != 1 || hdr.len == 0 || hdr.ptr.is_null() {
-            return tag_small_int(-22);
+            return tag_small_int(-8);
         }
         // SAFETY: `hdr.ptr` holds `hdr.len` bytes.
         let path_bytes = unsafe { core::slice::from_raw_parts(hdr.ptr, hdr.len) };
         return tag_small_int(sys_fd_open_raw_slice(path_bytes, flags, mode));
     }
     if path_val == 0 || (path_val & 7) != 0 {
-        return tag_small_int(-22);
+        return tag_small_int(-8);
     }
     // SAFETY: `path_val` is an 8-byte aligned non-null object pointer with `NogcHeader`.
     let kind = unsafe { (*(path_val as *const NogcHeader)).kind };
@@ -2560,10 +2601,10 @@ pub fn sys_fd_poll(fd_val: u64, events_val: u64, timeout_val: u64) -> u64 {
         untag_small_int(events_val),
         untag_small_int(timeout_val),
     ) else {
-        return tag_small_int(-22);
+        return tag_small_int(-8);
     };
     if fd < 0 {
-        return tag_small_int(-9);
+        return tag_small_int(-7);
     }
     #[cfg(unix)]
     {
@@ -2576,7 +2617,7 @@ pub fn sys_fd_poll(fd_val: u64, events_val: u64, timeout_val: u64) -> u64 {
         let rc = unsafe { unix_fd::poll(&raw mut pfd, 1, timeout_ms as i32) };
         if rc < 0 {
             let code = os::last_os_error(5);
-            tag_small_int(-i64::from(code))
+            tag_small_int(normalize_sys_io_errno(code))
         } else if rc == 0 {
             tag_small_int(0)
         } else {
@@ -2586,7 +2627,7 @@ pub fn sys_fd_poll(fd_val: u64, events_val: u64, timeout_val: u64) -> u64 {
     #[cfg(not(unix))]
     {
         let _ = (events, timeout_ms);
-        tag_small_int(-38)
+        tag_small_int(-9)
     }
 }
 

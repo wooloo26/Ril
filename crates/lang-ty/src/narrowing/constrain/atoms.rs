@@ -444,7 +444,7 @@ impl Checker<'_> {
         let width = if self
             .types
             .get(&ast.expr(expr).span)
-            .is_some_and(|t| self.normalize(t).erased_base() == Ty::F32)
+            .is_some_and(|t| self.float_scalar_includes_f32_in(dctx.generics, t))
         {
             FloatWidth::F32
         } else {
@@ -482,21 +482,11 @@ impl Checker<'_> {
                     if self.hir.is_stdlib_file(def.name.span.file) {
                         let module = self.hir.primitive_module(id);
                         match (module, def.name.value.as_str()) {
-                            (Some("Numeric" | "Numeric::NoGc"), "to_f64") => {
+                            (Some("Numeric" | "Numeric::NoGc"), "to_float") => {
                                 if let [arg] = args.as_slice() {
                                     let a = self.expr_to_atom(dctx, dbm, arg.value);
                                     return FloatFacts::from_int_range_with(
-                                        FloatWidth::F64,
-                                        dbm.lb(&a),
-                                        dbm.ub(&a),
-                                    );
-                                }
-                            }
-                            (Some("Numeric" | "Numeric::NoGc"), "to_f32") => {
-                                if let [arg] = args.as_slice() {
-                                    let a = self.expr_to_atom(dctx, dbm, arg.value);
-                                    return FloatFacts::from_int_range_with(
-                                        FloatWidth::F32,
+                                        width,
                                         dbm.lb(&a),
                                         dbm.ub(&a),
                                     );
@@ -514,33 +504,33 @@ impl Checker<'_> {
                                         .narrow_to_f32();
                                 }
                             }
-                            (Some("Math" | "Math::F32"), "abs") => {
+                            (Some("Math"), "abs") => {
                                 if let [arg] = args.as_slice() {
                                     return self.eval_f64_facts(dctx, dbm, arg.value).abs();
                                 }
                             }
-                            (Some("Math" | "Math::F32"), "sqrt") => {
+                            (Some("Math"), "sqrt") => {
                                 if let [arg] = args.as_slice() {
                                     return self
                                         .eval_f64_facts(dctx, dbm, arg.value)
                                         .sqrt_with(width);
                                 }
                             }
-                            (Some("Math" | "Math::F32"), "min") => {
+                            (Some("Math"), "min") => {
                                 if let [a, b] = args.as_slice() {
                                     let fa = self.eval_f64_facts(dctx, dbm, a.value);
                                     let fb = self.eval_f64_facts(dctx, dbm, b.value);
                                     return fa.min(&fb);
                                 }
                             }
-                            (Some("Math" | "Math::F32"), "max") => {
+                            (Some("Math"), "max") => {
                                 if let [a, b] = args.as_slice() {
                                     let fa = self.eval_f64_facts(dctx, dbm, a.value);
                                     let fb = self.eval_f64_facts(dctx, dbm, b.value);
                                     return fa.max(&fb);
                                 }
                             }
-                            (Some("Math" | "Math::F32"), "clamp") => {
+                            (Some("Math"), "clamp") => {
                                 if let [x, lo, hi] = args.as_slice() {
                                     let fx = self.eval_f64_facts(dctx, dbm, x.value);
                                     let flo = self.eval_f64_facts(dctx, dbm, lo.value);

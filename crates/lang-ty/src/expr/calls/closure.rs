@@ -353,7 +353,14 @@ impl Checker<'_> {
         } else {
             local.fn_ctx.expected_return.clone()
         };
+        let result_has_refinement =
+            !infer_result
+                && local.fn_ctx.expected_return.as_ref().is_some_and(|t| {
+                    matches!(self.normalize(t), Ty::Refined(_, _) | Ty::Literal(_))
+                });
+        local.flags.checking_fn_tail = result_has_refinement;
         let result = self.expr(&mut local, body, target.as_ref());
+        local.flags.checking_fn_tail = false;
         // Pack/Unpack: verify all unpacked mutable-invariant objects (closure params and captured
         // outer mutable bindings) before exiting the closure body.
         if !local.flow.refinements.unpacked.is_empty() && !local.flags.shadow {

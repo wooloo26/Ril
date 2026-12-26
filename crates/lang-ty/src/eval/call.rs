@@ -256,6 +256,17 @@ impl Checker<'_> {
                             };
                             items.sort_by(|a, b| match (a, b) {
                                 (Value::Int(x), Value::Int(y)) => x.cmp(y),
+                                (Value::F32(xb), Value::F32(yb)) => {
+                                    let (x, y) = (f32::from_bits(*xb), f32::from_bits(*yb));
+                                    match (x.is_nan(), y.is_nan()) {
+                                        (true, true) => std::cmp::Ordering::Equal,
+                                        (true, false) => std::cmp::Ordering::Greater,
+                                        (false, true) => std::cmp::Ordering::Less,
+                                        (false, false) => {
+                                            x.partial_cmp(&y).unwrap_or(std::cmp::Ordering::Equal)
+                                        }
+                                    }
+                                }
                                 (Value::F64(xb), Value::F64(yb)) => {
                                     let (x, y) = (f64::from_bits(*xb), f64::from_bits(*yb));
                                     match (x.is_nan(), y.is_nan()) {

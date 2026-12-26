@@ -611,7 +611,8 @@ impl Checker<'_> {
             local.flags.checking_fn_tail = !local.fn_ctx.return_proofs.is_empty()
                 || !local.fn_ctx.exit_where_proofs.is_empty()
                 || result_has_refinement;
-            self.expect(&mut local, body, &call.result);
+            let body_expected = self.refine_expected_with_return_proofs(&local, &call.result);
+            self.expect(&mut local, body, &body_expected);
             local.flags.checking_fn_tail = false;
             if !local.flow.refinements.unpacked.is_empty() && !local.flags.shadow {
                 let mut exit_env = local.clone();
@@ -628,6 +629,37 @@ impl Checker<'_> {
             self.locals.captured_locals = prev_captured;
             self.drain_pending_infer_checks(infer_mark);
         }
+    }
+
+    pub(crate) fn refine_expected_with_return_proofs(&mut self, env: &Env, base: &Ty) -> Ty {
+        let norm_base = self.normalize(base);
+        if Self::ty_contains_refinement(&norm_base) || env.fn_ctx.return_proofs.is_empty() {
+            return base.clone();
+        }
+        if !matches!(norm_base, Ty::Int | Ty::F32 | Ty::F64) {
+            return base.clone();
+        }
+        for guard in &env.fn_ctx.return_proofs {
+            if let Some(id) = self.hir.resolve_static_proof_guard(guard) {
+                let def = self.hir.definition(id);
+                let def_file = def.name.span.file;
+                if let Some(stmt) = def.stmt
+                    && let StmtKind::Type(decl) = &self.ast(def_file).stmt(stmt).value.kind
+                    && let TypeDefinition::Data(ty_id) = &decl.definition
+                    && decl.kind == syntax::TypeKind::Alias
+                    && self.hir.is_refinement_alias_ty(def_file, *ty_id)
+                {
+                    let mut alias_env = Env::new(def_file, def.scope);
+                    let resolved = self.type_expr(&mut alias_env, *ty_id);
+                    if resolved.erased_base() == norm_base
+                        && Self::ty_contains_refinement(&resolved)
+                    {
+                        return resolved;
+                    }
+                }
+            }
+        }
+        base.clone()
     }
 
     fn collect_captured_locals(
@@ -1301,17 +1333,19 @@ impl Checker<'_> {
                                 | Ty::TypeFn { .. }
                                 | Ty::Bool
                                 | Ty::Int
+                                | Ty::F32
                                 | Ty::F64
                                 | Ty::Str
                                 | Ty::Bytes
                                 | Ty::Never
                                 | Ty::Unknown
                                 | Ty::Infer(_)
-                        ) {
+                        ) && !self.is_float_scalar_in(&local.generics, &norm)
+                        {
                             self.error(
                                 Code::E0306,
                                 self.ast(local.ctx.file).expr(*body).span,
-                                "type function must return a type value `<T>`, a static predicate `type(...) -> ...`, or an erased scalar value (`bool`, `int`, `f64`, `str`, `bytes`)",
+                                "type function must return a type value `<T>`, a static predicate `type(...) -> ...`, or an erased scalar value (`bool`, `int`, `f32`, `f64`, `str`, `bytes`)",
                             );
                         }
                     }

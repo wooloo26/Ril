@@ -50,6 +50,7 @@ enum NativeBody<'a> {
     Accessor(&'a [(bool, lang_ty::tir::TirAccessorStep)]),
     Constructor(&'a str, usize),
     Primitive(RuntimeOp, usize),
+    FloatIntrinsic(lang_hir::Intrinsic, bool, usize),
     EffectOp(DefinitionId, String, usize),
 }
 
@@ -217,6 +218,7 @@ struct Lowering<'a> {
     named_index: HashMap<DefinitionId, Vec<FunctionId>>,
     ctor_index: HashMap<(DefinitionId, usize), FunctionId>,
     prim_index: HashMap<DefinitionId, FunctionId>,
+    float_intr_index: HashMap<(DefinitionId, bool), FunctionId>,
     effect_op_index: HashMap<(DefinitionId, String), FunctionId>,
     closure_index: HashMap<TirExprId, Vec<FunctionId>>,
     defer_index: HashMap<TirExprId, Vec<FunctionId>>,
@@ -257,6 +259,7 @@ impl<'a> Lowering<'a> {
             named_index: HashMap::new(),
             ctor_index: HashMap::new(),
             prim_index: HashMap::new(),
+            float_intr_index: HashMap::new(),
             effect_op_index: HashMap::new(),
             closure_index: HashMap::new(),
             defer_index: HashMap::new(),
@@ -335,6 +338,7 @@ pub(super) enum AllocMode {
 enum Work {
     Constructor(DefinitionId, usize),
     Primitive(DefinitionId, RuntimeOp, usize),
+    FloatIntrinsic(DefinitionId, lang_hir::Intrinsic, bool, usize),
     EffectOp {
         id: DefinitionId,
         label: String,

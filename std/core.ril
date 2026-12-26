@@ -29,6 +29,9 @@ pub type Ordering {
 -- Closed type set of built-in totally ordered primitive types.
 pub type Orderable = int | f32 | f64 | str | bytes
 
+-- Closed type set of built-in IEEE-754 floating-point types (`f32` and `f64`).
+pub type Float = f32 | f64
+
 -- Transparent runtime behavior aliases for `@no(...)` contracts (`use std/core::Behavior`).
 pub sub Behavior {
     -- Operations that may suspend via `ctl` or block the OS thread.
@@ -193,43 +196,31 @@ pub type InBounds = \i: int, xs: T, T |> LenTarget -> In<i, 0..Len<xs>>
 pub type WithinLen = \i: int, xs: T, T |> LenTarget -> In<i, 0..=Len<xs>>
 
 -- Static predicate that `x` is not IEEE-754 NaN (`x == x`).
-pub type NonNaN = \x: f64 -> x == x
+pub type NonNaN = \x: F, F: Float -> x == x
 
 -- Static predicate that `x` is finite, i.e. neither NaN nor ±Infinity (`(x - x) == 0.0`).
-pub type Finite = \x: f64 -> (x - x) == 0.0
+pub type Finite = \x: F, F: Float -> (x - x) == 0.0
 
 -- Bi-conditional finiteness postcondition on a `bool` result: `ok == Finite<x>`.
-pub type IffFinite = \ok: bool, x: f64 -> if ok { Finite<x> } else { !Finite<x> }
+pub type IffFinite = \ok: bool, x: F, F: Float -> if ok { Finite<x> } else { !Finite<x> }
 
 -- Bi-conditional NaN postcondition on a `bool` result: `ok == !NonNaN<x>`.
-pub type IffNaN = \ok: bool, x: f64 -> if ok { !NonNaN<x> } else { NonNaN<x> }
-
--- Static predicate that `f32` value `x` is not IEEE-754 NaN (`x == x`).
-pub type NonNaN32 = \x: f32 -> x == x
-
--- Static predicate that `f32` value `x` is finite, i.e. neither NaN nor ±Infinity (`(x - x) == 0.0`).
-pub type Finite32 = \x: f32 -> (x - x) == 0.0
-
--- Bi-conditional finiteness postcondition on a `bool` result for `f32`: `ok == Finite32<x>`.
-pub type IffFinite32 = \ok: bool, x: f32 -> if ok { Finite32<x> } else { !Finite32<x> }
-
--- Bi-conditional NaN postcondition on a `bool` result for `f32`: `ok == !NonNaN32<x>`.
-pub type IffNaN32 = \ok: bool, x: f32 -> if ok { !NonNaN32<x> } else { NonNaN32<x> }
+pub type IffNaN = \ok: bool, x: F, F: Float -> if ok { !NonNaN<x> } else { NonNaN<x> }
 
 -- Static predicate that `x` is non-NaN and non-zero.
-pub type NonZeroF = \x: f64 -> NonNaN<x> && x != 0.0
+pub type NonZeroF = \x: F, F: Float -> NonNaN<x> && x != 0.0
 
 -- Static predicate that `x` is finite and strictly positive (`x > 0.0`).
-pub type PositiveF = \x: f64 -> Finite<x> && x > 0.0
+pub type PositiveF = \x: F, F: Float -> Finite<x> && x > 0.0
 
 -- Static predicate that `x` is finite and non-negative (`x >= 0.0`).
-pub type NonNegF = \x: f64 -> Finite<x> && x >= 0.0
+pub type NonNegF = \x: F, F: Float -> Finite<x> && x >= 0.0
 
 -- Static predicate that `x` is finite and satisfies `lo <= x && x <= hi`.
-pub type BetweenF = \x: f64, lo: f64, hi: f64 -> In<x, lo..=hi>
+pub type BetweenF = \x: F, lo: F, hi: F, F: Float -> In<x, lo..=hi>
 
 -- Static predicate that `x` is finite and in the unit interval `[0.0, 1.0]`.
-pub type UnitInterval = \x: f64 -> In<x, 0.0..=1.0>
+pub type UnitInterval = \x: F, F: Float -> Finite<x> && 0.0 <= x && x <= 1.0
 
 -- Static predicate that `Len<a> >= Len<b>`.
 pub type AtLeastLen = \a: A, b: B, A |> LenTarget, B |> LenTarget -> Len<a> >= Len<b>

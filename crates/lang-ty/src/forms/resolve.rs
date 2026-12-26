@@ -311,11 +311,11 @@ impl Checker<'_> {
                 end,
                 inclusive,
             } => {
-                if self.range_endpoints_are_f64(env, *start, *end) {
+                if let Some(float_ty) = self.range_endpoints_float_ty(env, *start, *end) {
                     let lo = start.map(|e| self.resolve_float_bound_expr(env, e));
                     let hi = end.map(|e| self.resolve_float_bound_expr(env, e));
                     Ty::Refined(
-                        Box::new(Ty::F64),
+                        Box::new(float_ty),
                         vec![TypeRefinement::FloatRange {
                             lo,
                             hi,
@@ -1399,22 +1399,32 @@ impl Checker<'_> {
         BoundExpr::Expr(env.ctx.file, expr)
     }
 
+    pub(crate) fn range_endpoints_float_ty(
+        &mut self,
+        env: &Env,
+        start: Option<syntax::ExprId>,
+        end: Option<syntax::ExprId>,
+    ) -> Option<Ty> {
+        let mut check_env = env.clone();
+        check_env.ctx.phase = Phase::TypeEval;
+        check_env.flags.shadow = true;
+        for expr in [start, end].into_iter().flatten() {
+            let ty = self.expr(&mut check_env, expr, None);
+            let base = self.normalize(&ty).erased_base();
+            if self.is_float_scalar_in(&check_env.generics, &base) {
+                return Some(base);
+            }
+        }
+        None
+    }
+
     pub(crate) fn range_endpoints_are_f64(
         &mut self,
         env: &Env,
         start: Option<syntax::ExprId>,
         end: Option<syntax::ExprId>,
     ) -> bool {
-        let mut check_env = env.clone();
-        check_env.ctx.phase = Phase::TypeEval;
-        check_env.flags.shadow = true;
-        for expr in [start, end].into_iter().flatten() {
-            let ty = self.expr(&mut check_env, expr, None);
-            if matches!(self.normalize(&ty).erased_base(), Ty::F64) {
-                return true;
-            }
-        }
-        false
+        self.range_endpoints_float_ty(env, start, end).is_some()
     }
 
     pub(crate) fn resolve_float_bound_expr(
@@ -1847,7 +1857,7 @@ impl Checker<'_> {
                 } => {
                     let erased_base = self.normalize(&cur).erased_base();
                     has_value_refinement = true;
-                    if matches!(erased_base, Ty::F64) {
+                    if self.is_float_scalar_in(&env.generics, &erased_base) {
                         let lo = start.map(|e| self.resolve_float_bound_expr(env, e));
                         let hi = end.map(|e| self.resolve_float_bound_expr(env, e));
                         cur = Ty::with_refinement(
@@ -1863,7 +1873,7 @@ impl Checker<'_> {
                             self.error(
                                 Code::E0306,
                                 *span,
-                                "range refinement applies only to 'int' or 'f64'",
+                                "range refinement applies only to 'int', 'f32', or 'f64'",
                             );
                         }
                         let lo = start.map(|e| self.resolve_bound_expr(env, e));

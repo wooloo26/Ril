@@ -266,7 +266,7 @@ fn parse_scalar(mut c: Bytes::Cursor, pos: int) -> new !<Value, str> {
     if let Some(iv) = Numeric::parse_int(cleaned) {
         return Ok(Value::Int(iv))
     }
-    if let Some(fv) = Numeric::parse_f64(cleaned) {
+    if let Some(fv) = Numeric::parse_float<f64>(cleaned) {
         return Ok(Value::Float(fv))
     }
     Err("invalid TOML value '{raw}' at byte {pos}")
@@ -578,7 +578,7 @@ pub fn get_int(via tbl: [str: Value], key: str) -> new ?int {
 pub fn get_float(via tbl: [str: Value], key: str) -> new ?f64 {
     match tbl?[key] {
         Some(Value::Float(f)) -> Some(f)
-        Some(Value::Int(n)) -> Some(Numeric::to_f64(n))
+        Some(Value::Int(n)) -> Some(Numeric::to_float(n))
         _ -> None
     }
 }

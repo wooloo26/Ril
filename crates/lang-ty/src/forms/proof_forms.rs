@@ -414,10 +414,12 @@ impl Checker<'_> {
         hint: Option<&Ty>,
     ) -> Ty {
         if let Some(h) = hint {
-            match self.normalize(h).erased_base() {
-                Ty::F64 => return Ty::F64,
-                Ty::Int => return Ty::Int,
-                _ => {}
+            let hb = self.normalize(h).erased_base();
+            if self.is_float_scalar_in(&env.generics, &hb) {
+                return hb;
+            }
+            if hb == Ty::Int {
+                return Ty::Int;
             }
         }
         let mut probe_env = env.clone();
@@ -426,9 +428,9 @@ impl Checker<'_> {
         let saved = self.diagnostics.len();
         for bound in start.into_iter().chain(end) {
             let ty = self.expr(&mut probe_env, bound, None).erased_base();
-            if ty == Ty::F64 {
+            if self.is_float_scalar_in(&probe_env.generics, &ty) {
                 self.diagnostics.truncate(saved);
-                return Ty::F64;
+                return ty;
             }
             if ty == Ty::Int {
                 self.diagnostics.truncate(saved);
@@ -1186,6 +1188,7 @@ impl Checker<'_> {
                         norm,
                         Ty::Bool
                             | Ty::Int
+                            | Ty::F32
                             | Ty::F64
                             | Ty::Str
                             | Ty::Bytes

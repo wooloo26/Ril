@@ -311,13 +311,13 @@ use std/testing::assert
             let joined = String::join(separator: "-", parts: parts)
             assert(joined == "alpha-beta-gamma")
 
-            let f_to_f64 = Numeric::to_f64
+            let f_to_f64: fn(int) -> f64 = Numeric::to_float<f64>
             let floats = Array::map([1, 2, 3], f_to_f64)
             assert(floats == [1.0, 2.0, 3.0])
 
-            -- BigInt to_f64 overflow returns +-infinity rather than panicking
+            -- BigInt to_float overflow returns +-infinity rather than panicking
             let huge = 1 << 2000
-            let inf = Numeric::to_f64(huge)
+            let inf = Numeric::to_float<f64>(huge)
             assert(inf > 1.0e300 && Numeric::to_int_trunc(inf) == None)
 
             let f_sub: fn(left: int, right: int) -> int = sub_named

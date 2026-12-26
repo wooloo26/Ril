@@ -2126,7 +2126,7 @@ fn build_mesh_indices(verts: []f64) -> new [](0..Len<verts>) {
     out
 }
 
-fn lerp(a |> Finite, b |> Finite, t |> UnitInterval) -> f64 {
+fn lerp(a: f64 |> Finite, b: f64 |> Finite, t: f64 |> UnitInterval) -> f64 {
     a + (b - a) * t
 }
 
@@ -2139,11 +2139,11 @@ fn safe_blend(a: f64, b: f64, t: f64) -> f64 {
 }
 
 -- @case f64_unit_interval_violation_is_e0323 compile-fail E0323
-fn need_unit(t |> UnitInterval) -> f64 {
+fn need_unit(t: f64 |> UnitInterval) -> f64 {
     t
 }
 
-fn bad_unit(x |> Finite) -> f64 {
+fn bad_unit(x: f64 |> Finite) -> f64 {
     need_unit(x)
     --        ^ E0323
 }
@@ -3495,14 +3495,14 @@ fn no_half_int(x |> Nat) -> |> Nat {
 use std/math
 use std/numeric
 
-fn bounded_f64(n |> Between<0, 100>) -> |> Finite {
-    let f = Numeric::to_f64(n)
+fn bounded_f64(n |> Between<0, 100>) -> f64 |> Finite {
+    let f = Numeric::to_float<f64>(n)
     let r = Math::sqrt(f)
     Math::abs(r)
 }
 
 -- @case stage2_f64_overflow_not_finite_rejected compile-fail E0323
-fn overflow_sum() -> |> Finite {
+fn overflow_sum() -> f64 |> Finite {
     let huge = 1.0e308
     huge + huge
     -- ^ E0323

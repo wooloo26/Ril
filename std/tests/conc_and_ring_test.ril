@@ -97,9 +97,7 @@ fn test_shared_cell_rcu_derive_par_cas_and_panic_rollback() @io -> () {
             let _ = derive(snap, d) {
                 d.count += 999
             }
-            if snap.count >= 0 {
-                panic("abort_rcu_update")
-            }
+            panic("abort_rcu_update")
             (snap, 0)
         })
     })
@@ -372,7 +370,7 @@ fn fill_ascii(mut buf: Sys::Buffer<U8>, text: bytes) -> () {
     }
 }
 
-fn open_path(text: bytes, flags |> I32, mode |> U32) @io -> new !<Sys::Io::Fd, I32> {
+fn open_path(text: bytes, flags |> I32, mode |> U32) @io -> new !<Sys::Io::Fd, Sys::IoErr> {
     let n = len(text)
     let mut path = Sys::Buf::alloc_or_exit<U8>(n, 0)
     defer Sys::Buf::free(path)
@@ -391,9 +389,7 @@ fn test_ring_with_sim_normal_and_timeout_cancel_zero_leak() @io -> () {
             Ok(f) -> f
             Err(_) -> panic("failed to open /dev/null")
         }
-        defer {
-            let _ = Sys::Io::close(fd)
-        }
+        defer Sys::Io::close(fd)
         let buf = Sys::Buf::alloc_or_exit<U8>(16, 0)
         let op = Ring::submit_read(ref fd, buf)
         defer Ring::cancel_and_reclaim(op)
@@ -421,9 +417,7 @@ fn test_ring_with_sim_normal_and_timeout_cancel_zero_leak() @io -> () {
             Ok(f) -> f
             Err(_) -> panic("failed to open /dev/null")
         }
-        defer {
-            let _ = Sys::Io::close(fd2)
-        }
+        defer Sys::Io::close(fd2)
         let buf2 = Sys::Buf::alloc_or_exit<U8>(16, 0)
         let op2 = Ring::submit_read(ref fd2, buf2)
         defer Ring::cancel_and_reclaim(op2)
@@ -456,9 +450,7 @@ fn test_ring_with_host_real_file_write_and_read() @io -> () {
             Ok(f) -> f
             Err(_) -> panic("open write failed")
         }
-        defer {
-            let _ = Sys::Io::close(wfd)
-        }
+        defer Sys::Io::close(wfd)
         let mut wbuf = Sys::Buf::alloc_or_exit<U8>(8, 0)
         fill_ascii(mut wbuf, bytes"RING_OK!")
         let wop = Ring::submit_write(ref wfd, wbuf)
@@ -481,9 +473,7 @@ fn test_ring_with_host_real_file_write_and_read() @io -> () {
             Ok(f) -> f
             Err(_) -> panic("open read failed")
         }
-        defer {
-            let _ = Sys::Io::close(rfd)
-        }
+        defer Sys::Io::close(rfd)
         let rbuf = Sys::Buf::alloc_or_exit<U8>(8, 0)
         let rop = Ring::submit_read(ref rfd, rbuf)
         defer Ring::cancel_and_reclaim(rop)

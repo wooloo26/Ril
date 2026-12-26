@@ -480,7 +480,7 @@ use std/sys
 fn main() @io -> () {
     let p24: f32 = 16777216.0
     let rounded = p24 + 1.0 == p24
-    let r = Math::F32::sqrt(9.0) + 1.5
+    let r = Math::sqrt<f32>(9.0) + 1.5
     let bits = Numeric::f32_to_bits(r)
     let mut raw: [4]U8 = [in(let _, 0..4) -> 0]
     Sys::Endian::write_f32_le(mut raw, 0, Numeric::f32_from_bits(bits))

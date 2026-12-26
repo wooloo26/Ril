@@ -214,9 +214,7 @@ fn drain_sim_bufs(mut m: [U64: I64]) -> () {
         let Some(_, h) = Map::pop_entry(mut m) else {
             return ()
         }
-        if in(h, -9223372036854775808..=9223372036854775807) {
-            Sys::Buf::free<U8>(Sys::Buffer::(h))
-        }
+        Sys::Buf::free<U8>(Sys::Buffer::(h))
         recur()
     }
 }

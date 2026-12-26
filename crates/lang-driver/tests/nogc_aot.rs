@@ -2253,7 +2253,7 @@ use std/sys
 fn main() @io @no(gc, panic, abort, diverge) -> () {
     let mut arr: [4]f32 = [0.0, 2.5, 3.5, 9.0]
     arr[0] = 1.0
-    let s = Math::F32::sqrt(arr[0] + arr[1] + arr[2] + arr[3])
+    let s = Math::sqrt(arr[0] + arr[1] + arr[2] + arr[3])
     let mut buf = Sys::Buf::alloc_or_exit<f32>(2, 1.5)
     defer Sys::Buf::free(buf)
     buf[1] = s
@@ -2339,7 +2339,7 @@ fn run_dual_arena() @no(gc, panic, abort, diverge) -> new !<U32, Sys::AllocErr> 
     with Sys::Arena::scoped(4096)
     let outer = Sys::Arena::current()
     let mut out_pts: []Pt = Array::with_capacity(8)
-    let inner_res: !<U32, Sys::AllocErr> = {
+    let inner_res: !<Nat, Sys::AllocErr> = {
         with Sys::Arena::scoped(512)
         let mut scratch: []U32 = Array::with_capacity(8)
         recur in(let i, 0..6) {

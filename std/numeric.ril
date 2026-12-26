@@ -1,19 +1,16 @@
 -- Standard Numeric module: numeric conversions, parsing, formatting, and proved integer helpers.
 
-use std/core::(Finite, Finite32, Implies, Nat, NonZero, None, Some)
+use std/core::(Finite, Float, Implies, Nat, NonZero, None, Some)
 use std/math
 use std/string
 
 -- Zero-GC scalar conversions and ordering helpers.
 sub NoGc {
     use @no(gc)
-    use std/core::(AtLeast, AtMost, Between, Ordering, U32, U64)
+    use std/core::(AtLeast, AtMost, Between, Float, Ordering, U32, U64)
 
-    -- Converts an arbitrary-precision `int` to IEEE-754 binary64 `f64` (saturating to `±inf` on overflow).
-    pub fn to_f64(n: int) -> f64
-
-    -- Converts an arbitrary-precision `int` to IEEE-754 binary32 `f32` (saturating to `±inf` on overflow).
-    pub fn to_f32(n: int) -> f32
+    -- Converts an arbitrary-precision `int` to IEEE-754 `f32` or `f64` (saturating to `±inf` on overflow).
+    pub fn to_float<F: Float>(n: int) -> F
 
     -- Losslessly widens an IEEE-754 binary32 `f32` to `f64`.
     pub fn f32_to_f64(x: f32) -> f64
@@ -81,26 +78,21 @@ pub use NoGc::(
     f64_to_f32,
     max,
     min,
-    to_f32,
-    to_f64,
+    to_float,
 )
 
 -- Truncates finite `x` toward zero into `Some(int)`, returning `None` for `NaN` or `±inf`.
-pub fn to_int_trunc(x: f64) -> new ?int
+pub fn to_int_trunc<F: Float>(x: F) -> new ?int
 
--- Parses a finite base-10 / scientific `f64` literal without surrounding whitespace.
--- Returns `None` for invalid syntax, whitespace, `NaN`, or `±inf`.
-pub fn parse_f64(text: str) -> new ?f64 |> Finite
-
--- Parses a finite base-10 / scientific `f32` literal without surrounding whitespace.
--- Returns `None` for invalid syntax, whitespace, overflow outside `f32`, `NaN`, or `±inf`.
-pub fn parse_f32(text: str) -> new ?f32 |> Finite32
+-- Parses a finite base-10 / scientific `f32` or `f64` literal without surrounding whitespace.
+-- Returns `None` for invalid syntax, whitespace, overflow outside `F`, `NaN`, or `±inf`.
+pub fn parse_float<F: Float>(text: str) -> new ?F |> Finite
 
 -- Converts finite integer-valued `x` into `Some(int)`, returning `None` when `x` is
 -- non-finite or has a nonzero fractional part.
-pub fn to_int_exact(x: f64) -> new ?int {
+pub fn to_int_exact<F: Float>(x: F) -> new ?int {
     if let Some(n) = to_int_trunc(x) {
-        if to_f64(n) == x {
+        if to_float<F>(n) == x {
             Some(n)
         } else {
             None
@@ -138,12 +130,16 @@ pub fn format_bin(value: int) -> str {
 }
 
 -- Formats finite `value` with exactly `decimals` (`0..=12`) digits after the decimal point.
-pub fn format_fixed(value |> Finite, decimals |> 0..=12) -> str {
+pub fn format_fixed<F: Float>(value: F |> Finite, decimals |> 0..=12) -> str {
+    let v64: f64 = meta match <F> {
+        <f32> -> f32_to_f64(value)
+        <f64> -> value
+    }
     let scale = pow(10, decimals)
     if scale <= 0 {
         return "0"
     }
-    let scaled_f = Math::round(value * to_f64(scale))
+    let scaled_f = Math::round(v64 * to_float<f64>(scale))
     let scaled = to_int_trunc(scaled_f) ?? 0
     let neg = scaled < 0
     let abs_scaled = abs(scaled)

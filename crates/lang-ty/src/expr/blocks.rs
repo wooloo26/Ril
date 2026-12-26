@@ -119,6 +119,12 @@ impl Checker<'_> {
             };
             if result != Ty::Never {
                 result = right;
+            } else if last
+                && right != Ty::Never
+                && let Some(exp) = expected
+            {
+                let tail_span = self.ast(env.ctx.file).stmt(item).span;
+                self.require(env, tail_span, &right, exp);
             }
             if result == Ty::Never {
                 env.flow.refinements.dbm.unsat = true;
@@ -370,6 +376,12 @@ impl Checker<'_> {
             };
             if result != Ty::Never {
                 result = right;
+            } else if last
+                && right != Ty::Never
+                && let Some(exp) = ctl_answer.as_ref().or(expected)
+            {
+                let tail_span = self.ast(env.ctx.file).stmt(item).span;
+                self.require(env, tail_span, &right, exp);
             }
             if result == Ty::Never {
                 env.flow.refinements.dbm.unsat = true;

@@ -201,18 +201,6 @@ pub(super) fn eval_text(intrinsic: Intrinsic, args: &[Value], span: Span) -> Opt
             }
             Ok(option((valid && hi.is_none()).then_some(Value::Bytes(out))))
         }
-        (NumericParseF64, [Value::Str(text)]) => {
-            let parsed = (!text.is_empty() && !text.as_bytes().iter().any(u8::is_ascii_whitespace))
-                .then(|| text.parse::<f64>().ok().filter(|v| v.is_finite()))
-                .flatten();
-            Ok(option(parsed.map(|v| Value::F64(v.to_bits()))))
-        }
-        (NumericParseF32, [Value::Str(text)]) => {
-            let parsed = (!text.is_empty() && !text.as_bytes().iter().any(u8::is_ascii_whitespace))
-                .then(|| text.parse::<f32>().ok().filter(|v| v.is_finite()))
-                .flatten();
-            Ok(option(parsed.map(|v| Value::F32(v.to_bits()))))
-        }
         (NumericF32ToF64, [Value::F32(bits)]) => {
             Ok(Value::F64(f64::from(f32::from_bits(*bits)).to_bits()))
         }
@@ -291,26 +279,20 @@ pub(super) fn eval_text(intrinsic: Intrinsic, args: &[Value], span: Span) -> Opt
         (MathAtan2, [Value::F64(y), Value::F64(x)]) => Ok(Value::F64(
             f64::from_bits(*y).atan2(f64::from_bits(*x)).to_bits(),
         )),
-        (MathFloorF32, [Value::F32(bits)]) => {
-            Ok(Value::F32(f32::from_bits(*bits).floor().to_bits()))
-        }
-        (MathCeilF32, [Value::F32(bits)]) => Ok(Value::F32(f32::from_bits(*bits).ceil().to_bits())),
-        (MathRoundF32, [Value::F32(bits)]) => {
-            Ok(Value::F32(f32::from_bits(*bits).round().to_bits()))
-        }
-        (MathTruncF32, [Value::F32(bits)]) => {
-            Ok(Value::F32(f32::from_bits(*bits).trunc().to_bits()))
-        }
-        (MathSqrtF32, [Value::F32(bits)]) => Ok(Value::F32(f32::from_bits(*bits).sqrt().to_bits())),
-        (MathPowF32, [Value::F32(a), Value::F32(b)]) => Ok(Value::F32(
+        (MathFloor, [Value::F32(bits)]) => Ok(Value::F32(f32::from_bits(*bits).floor().to_bits())),
+        (MathCeil, [Value::F32(bits)]) => Ok(Value::F32(f32::from_bits(*bits).ceil().to_bits())),
+        (MathRound, [Value::F32(bits)]) => Ok(Value::F32(f32::from_bits(*bits).round().to_bits())),
+        (MathTrunc, [Value::F32(bits)]) => Ok(Value::F32(f32::from_bits(*bits).trunc().to_bits())),
+        (MathSqrt, [Value::F32(bits)]) => Ok(Value::F32(f32::from_bits(*bits).sqrt().to_bits())),
+        (MathPow, [Value::F32(a), Value::F32(b)]) => Ok(Value::F32(
             f32::from_bits(*a).powf(f32::from_bits(*b)).to_bits(),
         )),
-        (MathExpF32, [Value::F32(bits)]) => Ok(Value::F32(f32::from_bits(*bits).exp().to_bits())),
-        (MathLnF32, [Value::F32(bits)]) => Ok(Value::F32(f32::from_bits(*bits).ln().to_bits())),
-        (MathSinF32, [Value::F32(bits)]) => Ok(Value::F32(f32::from_bits(*bits).sin().to_bits())),
-        (MathCosF32, [Value::F32(bits)]) => Ok(Value::F32(f32::from_bits(*bits).cos().to_bits())),
-        (MathTanF32, [Value::F32(bits)]) => Ok(Value::F32(f32::from_bits(*bits).tan().to_bits())),
-        (MathAtan2F32, [Value::F32(y), Value::F32(x)]) => Ok(Value::F32(
+        (MathExp, [Value::F32(bits)]) => Ok(Value::F32(f32::from_bits(*bits).exp().to_bits())),
+        (MathLn, [Value::F32(bits)]) => Ok(Value::F32(f32::from_bits(*bits).ln().to_bits())),
+        (MathSin, [Value::F32(bits)]) => Ok(Value::F32(f32::from_bits(*bits).sin().to_bits())),
+        (MathCos, [Value::F32(bits)]) => Ok(Value::F32(f32::from_bits(*bits).cos().to_bits())),
+        (MathTan, [Value::F32(bits)]) => Ok(Value::F32(f32::from_bits(*bits).tan().to_bits())),
+        (MathAtan2, [Value::F32(y), Value::F32(x)]) => Ok(Value::F32(
             f32::from_bits(*y).atan2(f32::from_bits(*x)).to_bits(),
         )),
         (SysClzU64, [Value::Int(x)]) => {
@@ -435,8 +417,6 @@ pub(super) fn eval_text(intrinsic: Intrinsic, args: &[Value], span: Span) -> Opt
             | BytesSliceUtf8
             | BytesToHex
             | BytesFromHex
-            | NumericParseF64
-            | NumericParseF32
             | NumericF32ToF64
             | NumericF64ToF32
             | NumericF32ToBits
@@ -457,18 +437,6 @@ pub(super) fn eval_text(intrinsic: Intrinsic, args: &[Value], span: Span) -> Opt
             | MathCos
             | MathTan
             | MathAtan2
-            | MathFloorF32
-            | MathCeilF32
-            | MathRoundF32
-            | MathTruncF32
-            | MathSqrtF32
-            | MathPowF32
-            | MathExpF32
-            | MathLnF32
-            | MathSinF32
-            | MathCosF32
-            | MathTanF32
-            | MathAtan2F32
             | SysClzU64
             | SysCtzU64
             | SysPopcountU64
@@ -684,32 +652,74 @@ impl Checker<'_> {
                     "sum_cases requires a sum type",
                 )),
             },
-            (NumericToF64, [Value::Int(value)]) => Ok(Value::F64(
-                value
-                    .to_f64()
-                    .unwrap_or_else(|| {
-                        if value.is_negative() {
-                            f64::NEG_INFINITY
-                        } else {
-                            f64::INFINITY
-                        }
-                    })
-                    .to_bits(),
-            )),
-            (NumericToF32, [Value::Int(value)]) => Ok(Value::F32(
-                value
-                    .to_f32()
-                    .unwrap_or_else(|| {
-                        if value.is_negative() {
-                            f32::NEG_INFINITY
-                        } else {
-                            f32::INFINITY
-                        }
-                    })
-                    .to_bits(),
-            )),
+            (NumericToFloat, [Value::Int(value)]) => {
+                let is_f32 = self.types.get(&span).is_some_and(|t| {
+                    let concrete = crate::subst::substitute(t, &env.generics.values);
+                    self.normalize(&concrete).erased_base() == Ty::F32
+                });
+                if is_f32 {
+                    Ok(Value::F32(
+                        value
+                            .to_f32()
+                            .unwrap_or_else(|| {
+                                if value.is_negative() {
+                                    f32::NEG_INFINITY
+                                } else {
+                                    f32::INFINITY
+                                }
+                            })
+                            .to_bits(),
+                    ))
+                } else {
+                    Ok(Value::F64(
+                        value
+                            .to_f64()
+                            .unwrap_or_else(|| {
+                                if value.is_negative() {
+                                    f64::NEG_INFINITY
+                                } else {
+                                    f64::INFINITY
+                                }
+                            })
+                            .to_bits(),
+                    ))
+                }
+            }
+            (NumericParseFloat, [Value::Str(text)]) => {
+                let is_f32 = self.types.get(&span).is_some_and(|t| {
+                    let concrete = crate::subst::substitute(t, &env.generics.values);
+                    self.normalize(&concrete)
+                        .as_option(self.hir)
+                        .is_some_and(|inner| self.normalize(inner).erased_base() == Ty::F32)
+                });
+                let non_ws =
+                    !text.is_empty() && !text.as_bytes().iter().any(u8::is_ascii_whitespace);
+                let parsed = if is_f32 {
+                    non_ws
+                        .then(|| text.parse::<f32>().ok().filter(|v| v.is_finite()))
+                        .flatten()
+                        .map(|v| Value::F32(v.to_bits()))
+                } else {
+                    non_ws
+                        .then(|| text.parse::<f64>().ok().filter(|v| v.is_finite()))
+                        .flatten()
+                        .map(|v| Value::F64(v.to_bits()))
+                };
+                Ok(parsed.map_or_else(
+                    || Value::Tag("None".into(), Vec::new()),
+                    |v| Value::Tag("Some".into(), vec![v]),
+                ))
+            }
             (NumericTrunc, [Value::F64(value)]) => {
                 let value = f64::from_bits(*value);
+                let integer = BigInt::from_f64(value.trunc());
+                Ok(integer.map_or_else(
+                    || Value::Tag("None".into(), Vec::new()),
+                    |value| Value::Tag("Some".into(), vec![Value::Int(value)]),
+                ))
+            }
+            (NumericTrunc, [Value::F32(value)]) => {
+                let value = f64::from(f32::from_bits(*value));
                 let integer = BigInt::from_f64(value.trunc());
                 Ok(integer.map_or_else(
                     || Value::Tag("None".into(), Vec::new()),

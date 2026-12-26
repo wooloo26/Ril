@@ -49,7 +49,7 @@ impl Checker<'_> {
             }
             Pattern::Wildcard | Pattern::Rest(None) => {}
             Pattern::Literal(syntax) => {
-                let ty = self.literal_type(syntax, Some(&normalized), node.span);
+                let ty = self.literal_type(env, syntax, Some(&normalized), node.span);
                 self.require(env, node.span, &ty, &normalized);
             }
             Pattern::RangeBind { .. } => {
@@ -150,7 +150,7 @@ impl Checker<'_> {
                 }
             }
             Pattern::Tuple(items) => {
-                if let Ty::Tuple(components) = &normalized {
+                if let Ty::Tuple(components) = normalized.base_ty() {
                     let slots: Vec<Ty> = components.iter().map(|m| m.ty.clone()).collect();
                     self.check_positional_items(
                         env,
@@ -281,8 +281,7 @@ impl Checker<'_> {
                     && parts.len() >= 2
                 {
                     let inner = self.normalize(only_payload);
-                    let base = inner.erased_base();
-                    if let Ty::Tuple(elems) = base {
+                    if let Ty::Tuple(elems) = inner.base_ty() {
                         let (before, rest, after_raw) = ast.slice_parts(parts);
                         let after_len = after_raw
                             .iter()
@@ -393,7 +392,7 @@ impl Checker<'_> {
                         }
                         if let Some(rest_name) = rec_rest.binding()
                             && let Some(rep) = self.representation(env, adt)
-                            && let Ty::Record(rep_fields, _) = self.normalize(&rep).erased_base()
+                            && let Ty::Record(rep_fields, _) = self.normalize(&rep).base_ty()
                         {
                             for fname in rep_fields.keys() {
                                 if !matched.contains(fname.as_str())

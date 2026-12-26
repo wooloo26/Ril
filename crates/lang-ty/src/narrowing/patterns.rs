@@ -947,7 +947,7 @@ impl Checker<'_> {
             let is_f64 = self
                 .types
                 .get(&self.ast(dctx.file).expr(expr).span)
-                .is_some_and(|t| matches!(self.normalize(t).erased_base(), Ty::F32 | Ty::F64));
+                .is_some_and(|t| self.is_float_scalar_in(dctx.generics, t));
             if let Some(src_place) = self.resolve_place_in(dctx.file, expr) {
                 dbm.copy_float_facts(&val_atom, &Atom::Val(src_place.clone()));
                 dbm.copy_tag_facts(&val_atom, &Atom::Val(src_place));

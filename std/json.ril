@@ -191,7 +191,7 @@ fn parse_number(mut c: Bytes::Cursor) -> new !<Value, str> {
     }
     let text = Bytes::slice_from(ref c, start)
     if is_float {
-        match Numeric::parse_f64(text) {
+        match Numeric::parse_float<f64>(text) {
             Some(f) -> Ok(Float(f))
             None -> Err("invalid JSON float '{text}'")
         }
@@ -825,7 +825,7 @@ fn from_value_at<T>(val: Value, path: str, strict: bool) -> new !<T, str> {
         <f64> ->
             return match val {
                 Float(f) -> Ok(f)
-                Int(n) -> Ok(Numeric::to_f64(n))
+                Int(n) -> Ok(Numeric::to_float<f64>(n))
                 _ -> Err("{path}: expected f64, got {kind_name(val)}")
             }
         <str> ->
@@ -1121,7 +1121,7 @@ sub NoGc {
     pub fn as_f64(via val: Super::Value) -> new ?f64 {
         match val {
             Super::Value::Float(f) -> Some(f)
-            Super::Value::Int(n) -> Some(Numeric::to_f64(n))
+            Super::Value::Int(n) -> Some(Numeric::to_float(n))
             _ -> None
         }
     }

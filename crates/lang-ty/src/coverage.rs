@@ -100,8 +100,8 @@ impl Checker<'_> {
                     && let Some(part_ids) = parts.as_ref()
                 {
                     let inner = payload.first().cloned().unwrap_or(Ty::Unknown);
-                    let slots: Vec<Ty> = match inner.erased_base() {
-                        Ty::Tuple(elems) => elems.into_iter().map(|m| m.ty).collect(),
+                    let slots: Vec<Ty> = match inner.base_ty() {
+                        Ty::Tuple(elems) => elems.iter().map(|m| m.ty.clone()).collect(),
                         _ => Vec::new(),
                     };
                     let child_shapes = self.positional_shapes(env, part_ids, &slots);

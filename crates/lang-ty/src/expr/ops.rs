@@ -413,7 +413,11 @@ impl Checker<'_> {
             env.flags.map_store = Some(ast.expr(left).span);
         }
         let defer_left_float_lit = !assignment
-            && expected.is_none_or(|e| e.erased_base() != Ty::F32)
+            && expected.is_none_or(|e| {
+                let eb = self.normalize(e).erased_base();
+                eb != Ty::F32
+                    && !(matches!(eb, Ty::Param(_)) && self.is_float_scalar_in(&env.generics, &eb))
+            })
             && matches!(
                 name,
                 "+" | "-" | "*" | "/" | "%" | "==" | "!=" | "<" | ">" | "<=" | ">="
@@ -465,8 +469,12 @@ impl Checker<'_> {
         env.frame.staging_gates.truncate(gate_depth);
         if defer_left_float_lit {
             let b_norm = self.normalize(&b);
-            let left_exp = if b_norm.erased_base() == Ty::F32 {
-                Some(&Ty::F32)
+            let b_base = b_norm.erased_base();
+            let left_exp = if b_base == Ty::F32
+                || (matches!(b_base, Ty::Param(_))
+                    && self.is_float_scalar_in(&env.generics, &b_base))
+            {
+                Some(&b_base)
             } else {
                 None
             };

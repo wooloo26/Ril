@@ -80,8 +80,8 @@ fn numeric_and_math_helpers() -> () {
         check_eq(Numeric::clamp(15, 0, 10), 10, "clamp-hi")
         check_eq(Numeric::clamp(-3, 0, 10), 0, "clamp-lo")
     }
-    approx_eq(Numeric::to_f64(7) / 2.0, 3.5)
-    ne(Numeric::to_f64(1), 2.0)
+    approx_eq(Numeric::to_float<f64>(7) / 2.0, 3.5)
+    ne(Numeric::to_float<f64>(1), 2.0)
     eq(Math::is_finite(3.25), true)
 }
 
@@ -213,36 +213,40 @@ fn f32_literals_math_endian_packed_and_meta_eval() -> () {
     let nz: f32 = -0.0
     eq(pz, nz)
     let nan32: f32 = 0.0 / pz
-    assert(Math::F32::is_nan(nan32))
+    assert(Math::is_nan(nan32))
     assert(nan32 != nan32)
-    assert(!Math::F32::is_finite(nan32))
+    assert(!Math::is_finite(nan32))
 
     -- Meta evaluation and Numeric conversions/bitcasts
     eq(F32_META_BITS, 0x3FC00000)
     eq(F32_META_ROUNDTRIP, 1.5)
-    eq(Numeric::to_f32(7) / 2.0, 3.5)
+    eq(Numeric::to_float<f32>(7) / 2.0, 3.5)
     eq(Numeric::f32_to_f64(a), 0.5)
     eq(Numeric::f64_to_f32(1.25), 1.25)
     eq(Numeric::f32_to_bits(1.5), 0x3FC00000)
     eq(Numeric::f32_from_bits(0x3FC00000), 1.5)
     eq(Numeric::f64_to_bits(1.5), 0x3FF8000000000000)
     eq(Numeric::f64_from_bits(0x3FF8000000000000), 1.5)
-    eq(Numeric::parse_f32("3.25"), Some(3.25))
-    none(Numeric::parse_f32("nope"))
+    eq(Numeric::parse_float<f32>("3.25"), Some(3.25))
+    none(Numeric::parse_float<f32>("nope"))
+    eq(Numeric::to_int_trunc(b), Some(-1))
+    eq(Numeric::to_int_exact<f32>(2.0), Some(2))
+    eq(Numeric::format_fixed<f32>(1.25, 2), "1.25")
+    eq(Numeric::format_fixed<f32>(1.0, 12), "1.000000000000")
 
-    -- Math::F32 helpers & Orderable
-    eq(Math::F32::sqrt(16.0), 4.0)
-    eq(Math::F32::floor(2.75), 2.0)
-    eq(Math::F32::ceil(2.25), 3.0)
-    eq(Math::F32::trunc(-2.75), -2.0)
-    eq(Math::F32::round(2.6), 3.0)
-    eq(Math::F32::abs(b), 1.5)
-    eq(Math::F32::min(a, b), -1.5)
-    eq(Math::F32::max(a, b), 0.5)
-    eq(Math::F32::clamp(5.0, 0.0, 1.0), 1.0)
-    eq(Math::F32::pow(2.0, 3.0), 8.0)
-    assert(Math::F32::is_finite(Math::F32::PI))
-    assert(Math::F32::is_finite(Math::F32::EULER))
+    -- Unified generic Math helpers & Orderable
+    eq(Math::sqrt<f32>(16.0), 4.0)
+    eq(Math::floor<f32>(2.75), 2.0)
+    eq(Math::ceil<f32>(2.25), 3.0)
+    eq(Math::trunc<f32>(-2.75), -2.0)
+    eq(Math::round<f32>(2.6), 3.0)
+    eq(Math::abs(b), 1.5)
+    eq(Math::min(a, b), -1.5)
+    eq(Math::max(a, b), 0.5)
+    eq(Math::clamp<f32>(5.0, 0.0, 1.0), 1.0)
+    eq(Math::pow<f32>(2.0, 3.0), 8.0)
+    assert(Math::is_finite(Math::pi<f32>()))
+    assert(Math::is_finite(Math::euler<f32>()))
     eq(min_ord_test(a, b), -1.5)
 
     -- Packed []f32 sort/reverse/equality + Option/Result
@@ -252,7 +256,7 @@ fn f32_literals_math_endian_packed_and_meta_eval() -> () {
     eq(xs[1], 0.0)
     eq(xs[2], 2.0)
     eq(xs[3], 3.0)
-    assert(Math::F32::is_nan(xs[4]))
+    assert(Math::is_nan(xs[4]))
     let mut ys: []f32 = [1.0, 2.0, 3.0]
     Array::reverse(mut ys)
     eq(ref ys, [3.0, 2.0, 1.0])

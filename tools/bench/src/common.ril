@@ -24,7 +24,7 @@ pkg let type SampleStats(.{
 })
 
 pkg fn ns_to_ms(ns: int) -> f64 {
-    Numeric::to_f64(ns) / 1000000.0
+    Numeric::to_float<f64>(ns) / 1000000.0
 }
 
 pkg fn fmt_fixed_safe(v: f64, decimals |> 0..=12) -> str {
@@ -87,7 +87,7 @@ pkg fn summarize_samples(mut samples: []int) -> SampleStats {
     let p95_idx = ((n - 1) * 95) / 100
     let p95_ms = ns_to_ms(samples[p95_idx])
     let total_ns = Array::fold(ref samples, 0, \acc, s -> acc + s)
-    let mean_ms = ns_to_ms(total_ns) / Numeric::to_f64(n)
+    let mean_ms = ns_to_ms(total_ns) / Numeric::to_float<f64>(n)
     SampleStats::(.{ median_ms, min_ms, p95_ms, mean_ms })
 }
 
@@ -189,7 +189,7 @@ pkg fn build_flags_for_suite(build_flags: []str, suite: str) -> new []str {
 
 pkg fn binary_size_kb(exe: str) @Fs::Read -> f64 {
     match Fs::metadata(exe) {
-        Ok(meta_info) -> Numeric::to_f64(meta_info.size) / 1024.0
+        Ok(meta_info) -> Numeric::to_float<f64>(meta_info.size) / 1024.0
         Err(_) -> 0.0
     }
 }

@@ -189,6 +189,16 @@ impl<'a> Lowering<'a> {
                 self.queued.push(work);
                 function
             }
+            Work::FloatIntrinsic(id, _, is_f32, _) => {
+                let key = (*id, *is_f32);
+                if let Some(&func) = self.float_intr_index.get(&key) {
+                    return func;
+                }
+                let function = FunctionId(self.queued.len());
+                self.float_intr_index.insert(key, function);
+                self.queued.push(work);
+                function
+            }
             Work::EffectOp { id, label, .. } => {
                 let key = (*id, label.clone());
                 if let Some(&func) = self.effect_op_index.get(&key) {
@@ -388,6 +398,19 @@ impl<'a> Lowering<'a> {
                     def.name.span,
                     self.typed.hir.export_name(id),
                     NativeBody::Primitive(symbol, arity),
+                    &[][..],
+                    Vec::new(),
+                    BTreeMap::new(),
+                    BTreeMap::new(),
+                )
+            }
+            Work::FloatIntrinsic(id, intr, is_f32, arity) => {
+                let def = self.typed.hir.definition(id);
+                (
+                    if is_f32 { "prim_f32" } else { "prim_f64" },
+                    def.name.span,
+                    self.typed.hir.export_name(id),
+                    NativeBody::FloatIntrinsic(intr, is_f32, arity),
                     &[][..],
                     Vec::new(),
                     BTreeMap::new(),
@@ -595,6 +618,7 @@ impl<'a> Lowering<'a> {
             NativeBody::CtlArmAdapter { .. } => 2,
             NativeBody::Constructor(_, arity)
             | NativeBody::Primitive(_, arity)
+            | NativeBody::FloatIntrinsic(_, _, arity)
             | NativeBody::EffectOp(_, _, arity) => arity,
             _ if is_defer_thunk => captures.len(),
             _ => params.len(),
@@ -783,6 +807,10 @@ impl<'a> Lowering<'a> {
             }
             NativeBody::Constructor(tag, _) => builder.tag(tag, builder.params(entry)),
             NativeBody::Primitive(symbol, _) => builder.runtime(symbol, builder.params(entry)),
+            NativeBody::FloatIntrinsic(intr, is_f32, _) => {
+                let args = builder.params(entry);
+                builder.emit_float_intrinsic(intr, is_f32, &args)
+            }
             NativeBody::EffectOp(id, ref label, _) => {
                 builder.perform_effect_op(id, label, builder.params(entry))
             }

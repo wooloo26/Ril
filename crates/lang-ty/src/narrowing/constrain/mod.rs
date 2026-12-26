@@ -28,11 +28,11 @@ impl Checker<'_> {
             dbm.add_eq(target.clone(), Atom::Zero, c);
             return;
         }
-        // 1b. Strict IEEE-754 `f32`/`f64` interval transfer functions.
+        // 1b. Strict IEEE-754 `f32`/`f64`/`Float` interval transfer functions.
         if self
             .types
             .get(&self.ast(dctx.file).expr(expr).span)
-            .is_some_and(|t| matches!(self.normalize(t).erased_base(), Ty::F32 | Ty::F64))
+            .is_some_and(|t| self.is_float_scalar_in(dctx.generics, t))
         {
             let facts = self.eval_f64_facts(dctx, dbm, expr);
             dbm.add_float_facts(target.clone(), facts);
@@ -153,7 +153,7 @@ impl Checker<'_> {
                 let is_float = self
                     .types
                     .get(&ast.expr(expr).span)
-                    .is_some_and(|t| matches!(self.normalize(t).erased_base(), Ty::F32 | Ty::F64));
+                    .is_some_and(|t| self.is_float_scalar_in(dctx.generics, t));
                 if is_float {
                     if let Some(vp) = self.resolve_place_in(dctx.file, *value) {
                         let va = Atom::Val(vp);

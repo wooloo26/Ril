@@ -841,7 +841,7 @@ fn main() -> () {
     assert(~min == max && (high | 3) ^ high == 3)
     assert(Numeric::abs(min) == high && Numeric::min(min, max) == min && Numeric::max(min, max) == max)
     assert(Numeric::clamp(high, min, max) == max)
-    assert(Numeric::to_f64(max) == Numeric::to_f64(high))
+    assert(Numeric::to_float<f64>(max) == Numeric::to_float<f64>(high))
     assert(Numeric::to_int_trunc(-3.5) == Some(-3))
     let keys = [max: "small", high: "large"]
     assert(keys?[high - 1] == Some("small") && keys?[max + 1] == Some("large"))
@@ -1743,9 +1743,9 @@ fn main() -> () {
     assert(Numeric::parse_int("+42") == Some(42))
     assert(Numeric::parse_int("-123456789012345678901234567890") == Some(-123456789012345678901234567890))
     assert(Numeric::parse_int("") == None && Numeric::parse_int("-") == None && Numeric::parse_int(" 1") == None)
-    assert(Numeric::parse_f64("3.5") == Some(3.5))
-    assert(Numeric::parse_f64("-1.25e2") == Some(-125.0))
-    assert(Numeric::parse_f64("NaN") == None && Numeric::parse_f64("inf") == None && Numeric::parse_f64(" 1.0") == None)
+    assert(Numeric::parse_float<f64>("3.5") == Some(3.5))
+    assert(Numeric::parse_float<f64>("-1.25e2") == Some(-125.0))
+    assert(Numeric::parse_float<f64>("NaN") == None && Numeric::parse_float<f64>("inf") == None && Numeric::parse_float<f64>(" 1.0") == None)
     assert(Numeric::pow(2, 10) == 1024 && Numeric::pow(0, 0) == 1 && Numeric::pow(-3, 3) == -27)
     assert(Numeric::div_euclid(-7, 3) == -3 && Numeric::rem_euclid(-7, 3) == 2)
     assert(Numeric::div_euclid(-7, -3) == 3 && Numeric::rem_euclid(-7, -3) == 2)
@@ -1754,7 +1754,7 @@ fn main() -> () {
     -- Dual-phase `meta` evaluation of Math and Numeric primitives
     let static_ok = meta {
         let a = Math::sqrt(16.0) == 4.0 && Math::floor(3.7) == 3.0
-        let b = Numeric::parse_int("-99") == Some(-99) && Numeric::parse_f64("2.25") == Some(2.25)
+        let b = Numeric::parse_int("-99") == Some(-99) && Numeric::parse_float<f64>("2.25") == Some(2.25)
         let c = Numeric::pow(3, 4) == 81 && Numeric::rem_euclid(-7, 3) == 2
         a && b && c
     }

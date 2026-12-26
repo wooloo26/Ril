@@ -987,7 +987,7 @@ pub fn parse_crc_frame(ref buf: Sys::Buffer<U8>) -> new !<Vec2, Ffi::Fault> {
         return Err(Ffi::Fault::LengthMismatch)
     }
     let crc = Crypto::crc16_ccitt(ref buf)
-    Ok(Vec2::(.{ x: Numeric::to_f64(crc), y: Numeric::to_f64(n) }))
+    Ok(Vec2::(.{ x: Numeric::to_float(crc), y: Numeric::to_float(n) }))
 }
 
 pub fn scale_inplace(mut samples: Sys::Buffer<f64>, gain: f64) @no(gc, panic, abort, diverge) -> () {
@@ -1475,18 +1475,22 @@ fn write_and_read() @io -> |> I32 {{
         let flags = meta (Sys::Io::O_RDWR + Sys::Io::O_CREAT + Sys::Io::O_TRUNC)
         let ok_w = match Sys::Io::open(ref path, flags, 420) {{
             Ok(fd) -> {{
-                defer {{
-                    let _ = Sys::Io::close(fd)
-                }}
+                defer Sys::Io::close(fd)
                 let mut payload = Sys::Buf::alloc_or_exit<U8>(4, 0)
                 defer Sys::Buf::free(payload)
                 payload[0] = 87
                 payload[1] = 69
                 payload[2] = 73
                 payload[3] = 33
-                let revents = Sys::Io::poll_fd(ref fd, Sys::Io::POLLOUT, 0)
-                let nw = Sys::Io::write_fd(ref fd, ref payload, 0, 4)
-                if revents >= 0 && nw == 4 {{ 1 }} else {{ 0 }}
+                let rev_ok = match Sys::Io::poll_fd(ref fd, Sys::Io::POLLOUT, 0) {{
+                    Ok(_) -> true
+                    Err(_) -> false
+                }}
+                let nw_ok = match Sys::Io::write_fd(ref fd, ref payload, 0, 4) {{
+                    Ok(nw) -> nw == 4
+                    Err(_) -> false
+                }}
+                if rev_ok && nw_ok {{ 1 }} else {{ 0 }}
             }}
             Err(_) -> 0
         }}
@@ -1495,14 +1499,18 @@ fn write_and_read() @io -> |> I32 {{
         }} else {{
             match Sys::Io::open(ref path, Sys::Io::O_RDONLY, 0) {{
                 Ok(fd) -> {{
-                    defer {{
-                        let _ = Sys::Io::close(fd)
-                    }}
+                    defer Sys::Io::close(fd)
                     let mut dst = Sys::Buf::alloc_or_exit<U8>(4, 0)
                     defer Sys::Buf::free(dst)
-                    let rev = Sys::Io::poll_fd(ref fd, Sys::Io::POLLIN, 0)
-                    let nr = Sys::Io::read_fd(ref fd, mut dst, 0, 4)
-                    if rev >= 0 && nr == 4 {{
+                    let rev_ok = match Sys::Io::poll_fd(ref fd, Sys::Io::POLLIN, 0) {{
+                        Ok(_) -> true
+                        Err(_) -> false
+                    }}
+                    let nr_ok = match Sys::Io::read_fd(ref fd, mut dst, 0, 4) {{
+                        Ok(nr) -> nr == 4
+                        Err(_) -> false
+                    }}
+                    if rev_ok && nr_ok {{
                         let _ = Sys::Io::write_bytes(1, ref dst, 0, 4)
                         0
                     }} else {{
@@ -2442,8 +2450,8 @@ pub fn sum_f32_slice(ref xs: Sys::Buffer<f32>) @no(gc, panic, abort, diverge) ->
 }
 
 pub fn f32_math_and_bits(x: f32) @no(gc, panic, abort, diverge) -> int |> U32 {
-    let r = Math::F32::sqrt(x)
-    let fl = Math::F32::floor(r + 0.75)
+    let r = Math::sqrt(x)
+    let fl = Math::floor(r + 0.75)
     let bits = Numeric::f32_to_bits(fl)
     let back = Numeric::f32_from_bits(bits)
     let mut raw: [4]U8 = [in(let _, 0..4) -> 0]
@@ -3365,9 +3373,7 @@ fn run_ring() @io -> |> I32 {{
         defer Sys::Buf::free(path)
         match Sys::Io::open(ref path, flags, 420) {{
             Ok(fd) -> {{
-                defer {{
-                    let _ = Sys::Io::close(fd)
-                }}
+                defer Sys::Io::close(fd)
                 let mut wbuf = Sys::Buf::alloc_or_exit<U8>(5, 0)
                 wbuf[0] = 82
                 wbuf[1] = 73
@@ -3394,14 +3400,12 @@ fn run_ring() @io -> |> I32 {{
     if w_ok != 1 {{
         return 1
     }}
-    Ring::with_host<I32>(\-> {{
+    Ring::with_host(\-> {{
         let path = make_path()
         defer Sys::Buf::free(path)
         match Sys::Io::open(ref path, Sys::Io::O_RDONLY, 0) {{
             Ok(fd) -> {{
-                defer {{
-                    let _ = Sys::Io::close(fd)
-                }}
+                defer Sys::Io::close(fd)
                 let rbuf = Sys::Buf::alloc_or_exit<U8>(5, 0)
                 let op = Ring::submit_read(ref fd, rbuf)
                 defer Ring::cancel_and_reclaim(op)

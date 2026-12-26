@@ -163,7 +163,7 @@ impl Checker<'_> {
             let span = ast.expr(e).span;
             self.types
                 .get(&span)
-                .is_some_and(|t| matches!(self.normalize(t).erased_base(), Ty::F32 | Ty::F64))
+                .is_some_and(|t| self.is_float_scalar_in(dctx.generics, t))
                 || matches!(
                     &ast.expr(e).value,
                     Expr::Literal(lit) if matches!(crate::literal(lit), Ok(Value::F64(_)))
@@ -648,7 +648,7 @@ impl Checker<'_> {
             let span = ast.expr(e).span;
             self.types
                 .get(&span)
-                .is_some_and(|t| matches!(self.normalize(t).erased_base(), Ty::F32 | Ty::F64))
+                .is_some_and(|t| self.is_float_scalar_in(dctx.generics, t))
                 || matches!(
                     &ast.expr(e).value,
                     Expr::Literal(lit) if matches!(crate::literal(lit), Ok(Value::F64(_)))

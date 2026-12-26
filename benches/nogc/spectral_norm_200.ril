@@ -6,7 +6,7 @@ use std/sys
 
 fn eval_a(i |> 0..200, j |> 0..200) -> f64 {
     let ij = i + j
-    let denom = Numeric::to_f64((ij * (ij + 1)) / 2 + i + 1)
+    let denom = Numeric::to_float<f64>((ij * (ij + 1)) / 2 + i + 1)
     1.0 / denom
 }
 

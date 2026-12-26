@@ -6,7 +6,7 @@ use lang_syntax::syntax::{self, Expr, ExprId};
 use num_traits::ToPrimitive;
 
 use crate::{
-    Ty, Value,
+    Value,
     check::{Checker, Env},
     dbm::{Atom, Dbm, FloatConstraint, KeyConst, Place, ProofPred},
     env::DbmCtx,
@@ -95,9 +95,10 @@ impl Checker<'_> {
                             self.resolve_place_in(dctx.file, *left),
                             self.resolve_place_in(dctx.file, *right),
                         ) && lp == rp
-                            && self.types.get(&ast.expr(*left).span).is_some_and(|t| {
-                                matches!(self.normalize(t).erased_base(), Ty::F32 | Ty::F64)
-                            })
+                            && self
+                                .types
+                                .get(&ast.expr(*left).span)
+                                .is_some_and(|t| self.is_float_scalar_in(dctx.generics, t))
                         {
                             return Some(ProofPred::FloatBound {
                                 atom: Atom::Val(lp),

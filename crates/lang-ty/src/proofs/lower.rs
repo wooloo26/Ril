@@ -459,7 +459,10 @@ impl Checker<'_> {
 
             let mut locals: HashMap<DefinitionId, TfLocal> = HashMap::new();
             let mut type_bindings: HashMap<DefinitionId, Ty> = HashMap::new();
-            let def_env = Env::new(file, scope);
+            let mut def_env = Env::new(file, scope);
+            def_env.ctx.phase = Phase::TypeEval;
+            def_env.flags.shadow = true;
+            self.generic_env(&mut def_env, &params);
             for (idx, vp) in value_params.iter().enumerate() {
                 let Some(arg) = tf_args.get(idx) else {
                     return Err(LowerError {
@@ -470,13 +473,13 @@ impl Checker<'_> {
                 if let Some(id) = self.resolve(vp.name.span) {
                     let param_base = vp.bound.first().map(|&ty_id| {
                         let mut tenv = def_env.clone();
-                        tenv.ctx.phase = Phase::TypeEval;
-                        tenv.flags.shadow = true;
                         let ty = self.type_expr(&mut tenv, ty_id);
                         self.normalize(&ty).erased_base()
                     });
                     let is_bool = param_base == Some(Ty::Bool);
-                    let is_f64 = matches!(param_base, Some(Ty::F32 | Ty::F64));
+                    let is_f64 = param_base
+                        .as_ref()
+                        .is_some_and(|t| self.is_float_scalar_in(&def_env.generics, t));
                     let bound_local = match arg {
                         TfLocal::Place(p) if is_bool => TfLocal::Pred(ProofPred::Bool {
                             atom: ProofAtom::Val(p.clone()),
@@ -877,6 +880,10 @@ impl Checker<'_> {
             value_params.extend(trailing.iter());
 
             let mut locals: HashMap<DefinitionId, TfLocal> = HashMap::new();
+            let mut def_env = Env::new(file, def.scope);
+            def_env.ctx.phase = Phase::TypeEval;
+            def_env.flags.shadow = true;
+            self.generic_env(&mut def_env, &params);
             for (idx, vp) in value_params.iter().enumerate() {
                 if let Some(id) = self.resolve(vp.name.span) {
                     let place = ProofPlace {
@@ -885,14 +892,14 @@ impl Checker<'_> {
                         is_entry: false,
                     };
                     let param_base = vp.bound.first().map(|&ty_id| {
-                        let mut tenv = Env::new(file, self.hir.definition(id).scope);
-                        tenv.ctx.phase = Phase::TypeEval;
-                        tenv.flags.shadow = true;
+                        let mut tenv = def_env.clone();
                         let ty = self.type_expr(&mut tenv, ty_id);
                         self.normalize(&ty).erased_base()
                     });
                     let is_bool = param_base == Some(Ty::Bool);
-                    let is_f64 = matches!(param_base, Some(Ty::F32 | Ty::F64));
+                    let is_f64 = param_base
+                        .as_ref()
+                        .is_some_and(|t| self.is_float_scalar_in(&def_env.generics, t));
                     if is_bool {
                         locals.insert(
                             id,

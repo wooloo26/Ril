@@ -100,6 +100,15 @@ impl<'a> Builder<'_, 'a> {
         match &node.kind {
             TirExpr::Unit => Ok(self.unit()),
             TirExpr::Closure { .. } | TirExpr::Accessor(_) => self.lift(id, None),
+            TirExpr::Lit(Value::F64(bits))
+                if node
+                    .ty
+                    .as_ref()
+                    .is_some_and(|t| self.concrete(t).erased_base() == Ty::F32) =>
+            {
+                let f32_val = Value::F32((f64::from_bits(*bits) as f32).to_bits());
+                self.constant(&f32_val, span)
+            }
             TirExpr::Lit(value) => self.constant(value, span),
             TirExpr::Path { def, .. } => {
                 let def = def.ok_or_else(|| self.unsupported(span, "namespace as a value"))?;
@@ -1366,6 +1375,52 @@ impl<'a> Builder<'_, 'a> {
                     .declaration(source)
                     .map_or(0, |f| f.params.iter().filter(|p| !p.is_meta).count());
                 let id = self.global.queue(Work::Primitive(source, op, arity));
+                let environment = self.unit();
+                Ok(self.box_closure(id, arity, environment))
+            }
+            DefinitionKind::Primitive(_)
+                if self
+                    .global
+                    .typed
+                    .hir
+                    .intrinsic(source)
+                    .is_some_and(Self::is_float_intrinsic) =>
+            {
+                let intr = self
+                    .global
+                    .typed
+                    .hir
+                    .intrinsic(source)
+                    .unwrap_or_else(|| lang_source::ice!("checked float intrinsic"));
+                let is_f32 = self
+                    .global
+                    .typed
+                    .types
+                    .get(&span)
+                    .and_then(|t| match self.concrete(t) {
+                        Ty::Callable(c) => Some(c),
+                        _ => None,
+                    })
+                    .is_some_and(|c| match intr {
+                        lang_hir::Intrinsic::NumericToFloat => {
+                            self.concrete(&c.result).erased_base() == Ty::F32
+                        }
+                        lang_hir::Intrinsic::NumericParseFloat => self
+                            .concrete(&c.result)
+                            .as_option(&self.global.typed.hir)
+                            .is_some_and(|inner| inner.erased_base() == Ty::F32),
+                        _ => c
+                            .parameters
+                            .first()
+                            .is_some_and(|p| self.concrete(&p.ty).erased_base() == Ty::F32),
+                    });
+                let arity = self
+                    .global
+                    .declaration(source)
+                    .map_or(0, |f| f.params.iter().filter(|p| !p.is_meta).count());
+                let id = self
+                    .global
+                    .queue(Work::FloatIntrinsic(source, intr, is_f32, arity));
                 let environment = self.unit();
                 Ok(self.box_closure(id, arity, environment))
             }

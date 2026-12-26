@@ -66,7 +66,7 @@ impl Checker<'_> {
         let ty = match &node.value {
             Expr::Path(path) => self.path_expr(env, path, expected, false),
             Expr::Unit => Ty::Unit,
-            Expr::Literal(value) => self.literal_type(value, expected, span),
+            Expr::Literal(value) => self.literal_type(env, value, expected, span),
             Expr::Interpolated(parts) => {
                 for part in parts {
                     if let syntax::StringPart::Interpolation(value) = part {
@@ -1085,25 +1085,49 @@ impl Checker<'_> {
 
     pub(super) fn literal_type(
         &mut self,
+        env: &Env,
         syntax: &syntax::Literal,
         expected: Option<&Ty>,
         span: Span,
     ) -> Ty {
         if syntax.kind == syntax::LiteralKind::F64
-            && expected.is_some_and(|t| t.erased_base() == Ty::F32)
+            && let Some(exp) = expected
         {
-            return match crate::value::literal_f32(syntax) {
-                Ok(Value::F32(_)) => Ty::F32,
-                Err(LiteralError::Overflow) => {
-                    self.error(
-                        Code::E0326,
-                        span,
-                        "floating literal is outside the finite f32 range",
-                    );
-                    Ty::Unknown
-                }
-                _ => Ty::Unknown,
-            };
+            let exp_base = self.normalize(exp).erased_base();
+            if exp_base == Ty::F32 {
+                return match crate::value::literal_f32(syntax) {
+                    Ok(Value::F32(_)) => Ty::F32,
+                    Err(LiteralError::Overflow) => {
+                        self.error(
+                            Code::E0326,
+                            span,
+                            "floating literal is outside the finite f32 range",
+                        );
+                        Ty::Unknown
+                    }
+                    _ => Ty::Unknown,
+                };
+            }
+            if matches!(exp_base, Ty::Param(_)) && self.is_float_scalar_in(&env.generics, &exp_base)
+            {
+                let check = if self.float_scalar_includes_f32_in(&env.generics, &exp_base) {
+                    crate::value::literal_f32(syntax).map(|_| ())
+                } else {
+                    literal(syntax).map(|_| ())
+                };
+                return match check {
+                    Ok(()) => exp_base,
+                    Err(LiteralError::Overflow) => {
+                        self.error(
+                            Code::E0326,
+                            span,
+                            "floating literal is outside the finite f32 range",
+                        );
+                        Ty::Unknown
+                    }
+                    _ => Ty::Unknown,
+                };
+            }
         }
         match literal(syntax) {
             Ok(Value::Int(_)) => Ty::Int,

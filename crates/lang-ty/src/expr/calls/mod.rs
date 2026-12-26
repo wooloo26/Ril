@@ -128,7 +128,12 @@ impl Checker<'_> {
         span: Span,
     ) {
         let target = env.fn_ctx.expected_return.clone();
-        let actual = value.map_or(Ty::Unit, |value| self.expr(env, value, target.as_ref()));
+        let expr_target = target
+            .as_ref()
+            .map(|t| self.refine_expected_with_return_proofs(env, t));
+        let actual = value.map_or(Ty::Unit, |value| {
+            self.expr(env, value, expr_target.as_ref())
+        });
         if env.fn_ctx.return_scope.is_some_and(|scope| {
             self.exposes_type(&actual, |id| {
                 let name = self.hir.definition(id).name.span;

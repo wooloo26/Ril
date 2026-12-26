@@ -25,15 +25,27 @@ pub type FmtErr {
     InvalidNumber
 }
 
--- Structured error for low-level file-descriptor I/O.
+-- Structured flat error for low-level file-descriptor I/O.
 pub let type IoErr {
-    -- End of stream reached.
-    Eof
+    -- Path or file does not exist.
+    NotFound
+    -- Operation lacked sufficient OS permissions.
+    PermissionDenied
+    -- Target file or path already exists.
+    AlreadyExists
     -- Peer closed the pipe or socket.
     BrokenPipe
     -- Operation was interrupted by a signal.
     Interrupted
-    -- Raw OS error code.
+    -- Non-blocking operation would block.
+    WouldBlock
+    -- File descriptor is invalid or closed.
+    InvalidFd
+    -- Invalid offset, count, path, or argument.
+    InvalidInput
+    -- Operation is unsupported on this target.
+    Unsupported
+    -- Unclassified raw OS error code.
     OsError(I32)
 }
 
@@ -1112,33 +1124,53 @@ pub sub Io {
         via buf: B,
         off |> Super::U62,
         count |> Super::U62,
-    ) @io -> |> I64
+    ) @io -> int |> -2147483648..=4611686018427387903
     fn raw_read_bytes<B: MutByteSeq>(
         fd |> I32,
         mut buf: B,
         off |> Super::U62,
         count |> Super::U62,
-    ) @io -> |> I64
+    ) @io -> int |> -2147483648..=4611686018427387903
     fn raw_fd_open<B: ByteSeq>(via path: B, flags |> I32, mode |> U32) @io -> |> I32
     fn raw_fd_close(fd |> I32) @io -> |> I32
     fn raw_fd_poll(fd |> I32, events |> I32, timeout_ms |> I32) @io -> |> I32
     fn raw_fd_ioctl(fd |> I32, request |> U64, arg |> I64) @io -> |> I64
 
+    fn decode_io_err(code |> -2147483648..=-1) -> Super::IoErr {
+        match code {
+            -1 -> Super::IoErr::NotFound
+            -2 -> Super::IoErr::PermissionDenied
+            -3 -> Super::IoErr::AlreadyExists
+            -4 -> Super::IoErr::BrokenPipe
+            -5 -> Super::IoErr::Interrupted
+            -6 -> Super::IoErr::WouldBlock
+            -7 -> Super::IoErr::InvalidFd
+            -8 -> Super::IoErr::InvalidInput
+            -9 -> Super::IoErr::Unsupported
+            _ ->
+                match {
+                    in(code, -2147483647..=-100) -> Super::IoErr::OsError((0 - code) - 100)
+                    code >= -2147483647 -> Super::IoErr::OsError(0 - code)
+                    _ -> Super::IoErr::OsError(0)
+                }
+        }
+    }
+
     -- Opens a file or device path stored in `path` (UTF-8 bytes; no NUL terminator required).
-    -- Returns a must-consume linear `Fd` on success or a negative OS error code.
+    -- Returns a must-consume linear `Fd` on success or a structured `Sys::IoErr`.
     pub fn open<B: ByteSeq>(
         via path: B,
         flags |> I32,
         mode |> U32,
-    ) @io -> new !<Fd, I32> {
+    ) @io -> new !<Fd, Super::IoErr> {
         let raw = raw_fd_open(path, flags, mode)
-        if raw >= 0 { Ok(Fd::(raw)) } else { Err(raw) }
+        if raw >= 0 { Ok(Fd::(raw)) } else { Err(decode_io_err(raw)) }
     }
 
-    -- Closes and consumes an opened linear `Fd`. Returns `0` on success or a negative OS error code.
-    pub fn close(fd: Fd) @io -> |> I32 {
+    -- Closes and consumes an opened linear `Fd`.
+    pub fn close(fd: Fd) @io -> () {
         let Fd::(raw) = fd
-        raw_fd_close(raw)
+        let _ = raw_fd_close(raw)
     }
 
     -- Returns the raw OS file descriptor integer without consuming `fd`.
@@ -1147,32 +1179,35 @@ pub sub Io {
     }
 
     -- Writes `count` bytes from `buf[off..]` to an opened `Fd`.
-    -- Returns the number of bytes written (`>= 0`) or a negative OS error code.
+    -- Returns the number of bytes written (`U62`) or a structured `Sys::IoErr`.
     pub fn write_fd<B: ByteSeq>(
         ref fd: Fd,
         via buf: B,
         off |> Super::U62,
         count |> Super::U62,
-    ) @io -> |> I64 {
-        raw_write_bytes(fd._, buf, off, count)
+    ) @io -> new !<Super::U62, Super::IoErr> {
+        let raw = raw_write_bytes(fd._, buf, off, count)
+        if raw >= 0 { Ok(raw) } else { Err(decode_io_err(raw)) }
     }
 
     -- Reads up to `count` bytes from an opened `Fd` into `buf[off..]`.
-    -- Returns the number of bytes read (`>= 0`, `0` on EOF) or a negative OS error code.
+    -- Returns the number of bytes read (`Ok(0)` on EOF) or a structured `Sys::IoErr`.
     pub fn read_fd<B: MutByteSeq>(
         ref fd: Fd,
         mut buf: B,
         off |> Super::U62,
         count |> Super::U62,
-    ) @io -> |> I64 {
-        raw_read_bytes(fd._, mut buf, off, count)
+    ) @io -> new !<Super::U62, Super::IoErr> {
+        let raw = raw_read_bytes(fd._, mut buf, off, count)
+        if raw >= 0 { Ok(raw) } else { Err(decode_io_err(raw)) }
     }
 
     -- Polls `fd` for readiness matching `events` (`POLLIN` / `POLLOUT`) up to `timeout_ms` ms
     -- (`0` = immediate non-blocking check, `-1` = wait indefinitely).
-    -- Returns the ready revents bitmask (`>= 0`) or a negative OS error code.
-    pub fn poll_fd(ref fd: Fd, events |> I32, timeout_ms |> I32) @io -> |> I32 {
-        raw_fd_poll(fd._, events, timeout_ms)
+    -- Returns the ready revents bitmask (`U32`) or a structured `Sys::IoErr`.
+    pub fn poll_fd(ref fd: Fd, events |> I32, timeout_ms |> I32) @io -> new !<U32, Super::IoErr> {
+        let raw = raw_fd_poll(fd._, events, timeout_ms)
+        if raw >= 0 { Ok(raw) } else { Err(decode_io_err(raw)) }
     }
 
     -- Performs a low-level integer `ioctl(fd, request, arg)` device control call.
