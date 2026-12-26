@@ -9,8 +9,9 @@ use std/meta
 -- Executes `left` and `right` in parallel and waits for both to complete before returning
 -- `(left_result, right_result)`. Static analysis enforces disjoint captures (`E0523`),
 -- portable captures and returns (`Meta::Portable`), `@no(Behavior::Suspend)`, and no shared outer
--- active `Arena` allocation. If either branch panics, `Par::join` always waits for its
--- sibling to exit before unwinding.
+-- active `Arena` allocation. Active parallel OS worker threads are capped proportionally to
+-- available cores, falling back seamlessly to inline execution under deep recursion. If either
+-- branch panics, `Par::join` always waits for its sibling to exit before unwinding.
 pub fn join<A |> Meta::Portable, B |> Meta::Portable, @E1, @E2>(
     via left: fn() @E1 @no(Behavior::Suspend) & -> infer A,
     via right: fn() @E2 @no(Behavior::Suspend) & -> infer B,

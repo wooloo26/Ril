@@ -527,3 +527,61 @@ fn test_with_as_parameterized_and_fallible_sugar() -> () {
         Err(_) -> panic("unexpected AllocErr")
     }
 }
+
+-- lint: allow(may_abort) -- bounded binary fork-join tree recursion (depth <= 9)
+fn par_tree_sum(depth |> 0..=9) -> int
+where recur(depth) {
+    if depth == 0 {
+        1
+    } else {
+        let (a, b) = Par::join(\-> par_tree_sum(depth - 1), \-> par_tree_sum(depth - 1))
+        a + b
+    }
+}
+
+meta(Testing::Test)
+fn test_deep_par_join_thread_cap_and_inline_fallback() -> () {
+    -- Depth 9 spawns 511 recursive Par::join calls (far above the active worker cap)
+    -- and exercises both parallel TLAB workers and deterministic inline fallback.
+    Testing::eq(par_tree_sum(9), 512)
+}
+
+meta(Testing::Test, Testing::tag("io"))
+fn test_ring_with_host_cooperative_in_conc() @io -> () {
+    with Conc::with_host()
+    with Ring::with_host()
+    with Conc::scope() as mut s
+
+    let bg = Conc::spawn(mut s, \-> {
+        Conc::yield_now()
+        Time::sleep_ms(10)
+        99
+    })
+
+    let wfd = match open_path(
+        bytes"/tmp/ril_ring_conc_coop.bin",
+        Sys::Io::O_WRONLY | Sys::Io::O_CREAT | Sys::Io::O_TRUNC,
+        0o644,
+    ) {
+        Ok(f) -> f
+        Err(_) -> panic("open write failed")
+    }
+    defer Sys::Io::close(wfd)
+    let mut wbuf = Sys::Buf::alloc_or_exit<U8>(6, 0)
+    fill_ascii(mut wbuf, bytes"COOP!!")
+    let wop = Ring::submit_write(ref wfd, wbuf)
+    defer Ring::cancel_and_reclaim(wop)
+    Ring::wait(ref wop)
+    match Ring::finish(wop) {
+        Ok(.{ n, buf }) -> {
+            defer Sys::Buf::free(buf)
+            Testing::eq(n, 6)
+        }
+        Err(.{ buf, .. }) -> {
+            Sys::Buf::free(buf)
+            panic("coop ring write failed")
+        }
+    }
+
+    Testing::eq(Conc::join(bg), 99)
+}

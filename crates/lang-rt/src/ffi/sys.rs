@@ -548,107 +548,157 @@ crate::__define_runtime_functions! {
 
         #[cfg(not(miri))]
         {
+            use std::sync::{OnceLock, atomic::Ordering};
+
             struct SendWorkerRt(crate::Runtime);
             // SAFETY: `fork_worker` creates a thread-isolated TLAB `Runtime` with empty `ctl`
             // continuations; it is moved exclusively to one scoped worker thread and returned
             // to the parent for `merge_worker` before the scope exits.
             unsafe impl Send for SendWorkerRt {}
 
-            rt.gc
-                .shared
-                .active_workers
-                .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-            let mut worker_rt = SendWorkerRt(rt.fork_worker());
-            let raw_rt: *mut crate::Runtime = rt;
-            // Run `right` on a parallel OS thread with its own 64 KiB Immix TLAB while
-            // running `left` concurrently on the current thread; always wait for `right`
-            // to complete even if `left` panics.
-            let right_done = std::thread::scope(|scope| {
-                let handle = scope.spawn(move || {
-                    let w_raw: *mut crate::Runtime = &raw mut worker_rt.0;
-                    let sret_ptr = if r_sret { right_buf.wrapping_add(8) } else { 0 };
-                    let val = if r_thunk {
-                        // SAFETY: `right_fn` is a compiled `Work::ParThunk`.
-                        let f: ParThunkFn = unsafe { std::mem::transmute::<u64, ParThunkFn>(right_fn) };
-                        // SAFETY: `w_raw`, `right_env`, `sret_ptr` match ABI.
-                        unsafe { f(w_raw, right_env, sret_ptr) }
-                    } else {
-                        // SAFETY: `right_fn` is a compiled 0-arity closure.
-                        let f: ParZeroFn = unsafe { std::mem::transmute::<u64, ParZeroFn>(right_fn) };
-                        // SAFETY: `w_raw` and `right_env` match ABI.
-                        unsafe { f(w_raw, right_env) }
-                    };
-                    if right_buf != 0 {
-                        // SAFETY: `right_buf` is an 8-byte aligned stack slot in the parent frame.
-                        unsafe { *(right_buf as *mut u64) = val };
+            struct ParSlotGuard(std::sync::Arc<crate::gc::SharedHeap>, bool);
+            impl Drop for ParSlotGuard {
+                fn drop(&mut self) {
+                    if self.1 {
+                        self.0.active_workers.fetch_sub(1, Ordering::AcqRel);
                     }
-                    let r_panic = worker_rt.0.take_panic();
-                    (worker_rt, r_panic)
-                });
-
-                let l_sret_ptr = if l_sret { left_buf.wrapping_add(8) } else { 0 };
-                let l_val = if l_thunk {
-                    // SAFETY: `left_fn` is a compiled `Work::ParThunk`.
-                    let f: ParThunkFn = unsafe { std::mem::transmute::<u64, ParThunkFn>(left_fn) };
-                    // SAFETY: `raw_rt`, `left_env`, `l_sret_ptr` match ABI.
-                    unsafe { f(raw_rt, left_env, l_sret_ptr) }
-                } else {
-                    // SAFETY: `left_fn` is a compiled 0-arity closure.
-                    let f: ParZeroFn = unsafe { std::mem::transmute::<u64, ParZeroFn>(left_fn) };
-                    // SAFETY: `raw_rt` and `left_env` match ABI.
-                    unsafe { f(raw_rt, left_env) }
-                };
-                if left_buf != 0 {
-                    // SAFETY: `left_buf` is an 8-byte aligned stack slot.
-                    unsafe { *(left_buf as *mut u64) = l_val };
+                    self.0.active_par_workers.fetch_sub(1, Ordering::AcqRel);
                 }
+            }
 
-                // Always join sibling `right` before propagating any unwind from `left`.
-                handle.join().ok()
+            static PAR_MAX_WORKERS: OnceLock<usize> = OnceLock::new();
+            let max_workers = *PAR_MAX_WORKERS.get_or_init(|| {
+                let cpus = std::thread::available_parallelism()
+                    .map(std::num::NonZeroUsize::get)
+                    .unwrap_or(1);
+                cpus.saturating_mul(2).clamp(2, 64)
             });
-            if let Some((worker_rt, r_panic)) = right_done {
-                rt.merge_worker(worker_rt.0);
-                if rt.unwinding == 0
-                    && let Some(msg) = r_panic
-                {
-                    rt.raise(msg);
+
+            let shared = std::sync::Arc::clone(&rt.gc.shared);
+            let mut acquired = false;
+            let mut cur = shared.active_par_workers.load(Ordering::Acquire);
+            while cur < max_workers {
+                match shared.active_par_workers.compare_exchange_weak(
+                    cur,
+                    cur + 1,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                ) {
+                    Ok(_) => {
+                        acquired = true;
+                        break;
+                    }
+                    Err(actual) => cur = actual,
                 }
             }
-            rt.gc
-                .shared
-                .active_workers
-                .fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
-            return Value::UNIT;
+
+            if acquired {
+                shared.active_workers.fetch_add(1, Ordering::AcqRel);
+                let _guard = ParSlotGuard(shared, true);
+                let mut worker_rt = SendWorkerRt(rt.fork_worker());
+                let raw_rt: *mut crate::Runtime = rt;
+
+                // Run `right` on a parallel OS thread with its own 64 KiB Immix TLAB while
+                // running `left` concurrently on the current thread; always wait for `right`
+                // to complete even if `left` panics. If OS thread creation fails, fall back
+                // cleanly to inline execution.
+                let right_done = std::thread::scope(|scope| {
+                    let spawned = std::thread::Builder::new().spawn_scoped(scope, move || {
+                        let w_raw: *mut crate::Runtime = &raw mut worker_rt.0;
+                        let sret_ptr = if r_sret { right_buf.wrapping_add(8) } else { 0 };
+                        let val = if r_thunk {
+                            // SAFETY: `right_fn` is a compiled `Work::ParThunk`.
+                            let f: ParThunkFn =
+                                unsafe { std::mem::transmute::<u64, ParThunkFn>(right_fn) };
+                            // SAFETY: `w_raw`, `right_env`, `sret_ptr` match ABI.
+                            unsafe { f(w_raw, right_env, sret_ptr) }
+                        } else {
+                            // SAFETY: `right_fn` is a compiled 0-arity closure.
+                            let f: ParZeroFn =
+                                unsafe { std::mem::transmute::<u64, ParZeroFn>(right_fn) };
+                            // SAFETY: `w_raw` and `right_env` match ABI.
+                            unsafe { f(w_raw, right_env) }
+                        };
+                        if right_buf != 0 {
+                            // SAFETY: `right_buf` is an 8-byte aligned stack slot in the parent frame.
+                            unsafe { *(right_buf as *mut u64) = val };
+                        }
+                        let r_panic = worker_rt.0.take_panic();
+                        (worker_rt, r_panic)
+                    });
+                    let Ok(handle) = spawned else {
+                        // Worker runtime was not started; caller will fall back inline.
+                        return None;
+                    };
+
+                    let l_sret_ptr = if l_sret { left_buf.wrapping_add(8) } else { 0 };
+                    let l_val = if l_thunk {
+                        // SAFETY: `left_fn` is a compiled `Work::ParThunk`.
+                        let f: ParThunkFn =
+                            unsafe { std::mem::transmute::<u64, ParThunkFn>(left_fn) };
+                        // SAFETY: `raw_rt`, `left_env`, `l_sret_ptr` match ABI.
+                        unsafe { f(raw_rt, left_env, l_sret_ptr) }
+                    } else {
+                        // SAFETY: `left_fn` is a compiled 0-arity closure.
+                        let f: ParZeroFn =
+                            unsafe { std::mem::transmute::<u64, ParZeroFn>(left_fn) };
+                        // SAFETY: `raw_rt` and `left_env` match ABI.
+                        unsafe { f(raw_rt, left_env) }
+                    };
+                    if left_buf != 0 {
+                        // SAFETY: `left_buf` is an 8-byte aligned stack slot.
+                        unsafe { *(left_buf as *mut u64) = l_val };
+                    }
+
+                    // Always join sibling `right` before propagating any unwind from `left`.
+                    handle.join().ok()
+                });
+                if let Some((worker_rt, r_panic)) = right_done {
+                    rt.merge_worker(worker_rt.0);
+                    if rt.unwinding == 0
+                        && let Some(msg) = r_panic
+                    {
+                        rt.raise(msg);
+                    }
+                    // `_gc_guard` and `_par_guard` drop here, AFTER `merge_worker`.
+                    return Value::UNIT;
+                }
+                // Guards drop here before inline fallback runs.
+            }
         }
 
-        #[cfg(miri)]
-        {
-            let raw_rt: *mut crate::Runtime = rt;
-            let run_one = |fn_ptr: u64, env: u64, out_buf: u64, sret: bool, is_thunk: bool| {
-                let sret_ptr = if sret { out_buf.wrapping_add(8) } else { 0 };
-                let val = if is_thunk {
-                    let f: ParThunkFn = unsafe { std::mem::transmute::<u64, ParThunkFn>(fn_ptr) };
-                    unsafe { f(raw_rt, env, sret_ptr) }
-                } else {
-                    let f: ParZeroFn = unsafe { std::mem::transmute::<u64, ParZeroFn>(fn_ptr) };
-                    unsafe { f(raw_rt, env) }
-                };
-                if out_buf != 0 {
-                    unsafe { *(out_buf as *mut u64) = val };
-                }
-            };
-            run_one(left_fn, left_env, left_buf, l_sret, l_thunk);
-            let left_unwind = if rt.unwinding != 0 {
-                Some(rt.take_unwind_raw())
+        // Inline fallback (at thread cap, OS spawn failure, or Miri): execute both branches
+        // sequentially while preserving `left` panic precedence.
+        let raw_rt: *mut crate::Runtime = rt;
+        let run_one = |fn_ptr: u64, env: u64, out_buf: u64, sret: bool, is_thunk: bool| {
+            let sret_ptr = if sret { out_buf.wrapping_add(8) } else { 0 };
+            let val = if is_thunk {
+                // SAFETY: `fn_ptr` is a compiled `Work::ParThunk`.
+                let f: ParThunkFn = unsafe { std::mem::transmute::<u64, ParThunkFn>(fn_ptr) };
+                // SAFETY: `raw_rt`, `env`, `sret_ptr` match ABI.
+                unsafe { f(raw_rt, env, sret_ptr) }
             } else {
-                None
+                // SAFETY: `fn_ptr` is a compiled 0-arity closure.
+                let f: ParZeroFn = unsafe { std::mem::transmute::<u64, ParZeroFn>(fn_ptr) };
+                // SAFETY: `raw_rt` and `env` match ABI.
+                unsafe { f(raw_rt, env) }
             };
-            run_one(right_fn, right_env, right_buf, r_sret, r_thunk);
-            if let Some(saved) = left_unwind {
-                rt.restore_unwind_raw(saved);
+            if out_buf != 0 {
+                // SAFETY: `out_buf` is an 8-byte aligned stack slot in the parent frame.
+                unsafe { *(out_buf as *mut u64) = val };
             }
-            Value::UNIT
+        };
+        run_one(left_fn, left_env, left_buf, l_sret, l_thunk);
+        let left_unwind = if rt.unwinding != 0 {
+            Some(rt.take_unwind_raw())
+        } else {
+            None
+        };
+        run_one(right_fn, right_env, right_buf, r_sret, r_thunk);
+        if let Some(saved) = left_unwind {
+            rt.restore_unwind_raw(saved);
         }
+        Value::UNIT
     }
     fn lrt_mutex_new(_rt, init_val: Value, payload_bytes: u64) -> Value {
         // SAFETY: `init_val` is a valid Ril ABI word.
@@ -777,11 +827,23 @@ crate::__define_runtime_functions! {
         Value(lang_rt_nogc::ring::ring_submit_write(fd.0, buf.0))
     }
     fn lrt_ring_wait(rt, op_id: Value) -> Value {
-        if crate::conc::is_in_host_fiber(rt)
-            && let Some((fd, ev)) = lang_rt_nogc::ring::ring_op_poll_info(op_id.0)
-            && crate::conc::yield_wait_fd(rt, fd, ev)
-        {
-            return Value::UNIT;
+        if crate::conc::is_in_host_fiber(rt) {
+            while let Some(wait) = lang_rt_nogc::ring::ring_op_poll_info(op_id.0) {
+                match wait {
+                    lang_rt_nogc::ring::RingPollWait::UringFd(ring_fd) => {
+                        // Shared Linux `io_uring` fd signals CQE readiness with `POLLIN` (1).
+                        // Loop because a woken CQE may belong to a sibling fiber's op; each
+                        // iteration re-drains CQEs via `ring_op_poll_info`.
+                        if !crate::conc::yield_wait_fd(rt, ring_fd, 1) {
+                            break;
+                        }
+                    }
+                    lang_rt_nogc::ring::RingPollWait::TargetFd(fd, ev) => {
+                        let _ = crate::conc::yield_wait_fd(rt, fd, ev);
+                        break;
+                    }
+                }
+            }
         }
         Value(lang_rt_nogc::ring::ring_wait(op_id.0))
     }

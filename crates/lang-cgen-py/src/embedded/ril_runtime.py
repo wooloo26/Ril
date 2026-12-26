@@ -233,6 +233,40 @@ def _validate_str_utf8(s: str) -> bool:
         return False
 
 
+class _SimContext:
+    __slots__ = (
+        "rng",
+        "now_ms",
+        "active_runnable",
+        "timers",
+        "yields",
+        "waiters",
+        "pump_scheduled",
+        "seq",
+    )
+
+    def __init__(self, seed: int, start_ms: int) -> None:
+        s = int(seed) & 0xFFFFFFFFFFFFFFFF
+        self.rng = s if s != 0 else 1
+        self.now_ms = max(0, int(start_ms))
+        self.active_runnable = 0
+        self.timers: list[tuple[int, int, _FiberState, asyncio.Future[Any]]] = []
+        self.yields: list[tuple[_FiberState, asyncio.Future[Any]]] = []
+        self.waiters: dict[_FiberState, asyncio.Future[Any]] = {}
+        self.pump_scheduled = False
+        self.seq = 0
+
+    def next_rand(self) -> int:
+        x = self.rng
+        if x == 0:
+            x = 0x9E3779B97F4A7C15
+        x ^= (x >> 12) & 0xFFFFFFFFFFFFFFFF
+        x ^= (x << 25) & 0xFFFFFFFFFFFFFFFF
+        x ^= (x >> 27) & 0xFFFFFFFFFFFFFFFF
+        self.rng = x & 0xFFFFFFFFFFFFFFFF
+        return (x * 0x2545F4914F6CDD1D) & 0xFFFFFFFFFFFFFFFF
+
+
 class _FiberState:
     __slots__ = (
         "unwind_state",
@@ -241,6 +275,8 @@ class _FiberState:
         "handler_stack",
         "active_fn_handlers",
         "saved_unwind",
+        "sim_ctx",
+        "sim_runnable",
     )
 
     def __init__(self) -> None:
@@ -250,6 +286,8 @@ class _FiberState:
         self.handler_stack: list[Any] = []
         self.active_fn_handlers: list[Any] = []
         self.saved_unwind: list[tuple[int, str | None]] = []
+        self.sim_ctx: _SimContext | None = None
+        self.sim_runnable = False
 
 
 class _RilRuntime:
@@ -275,15 +313,11 @@ class _RilRuntime:
         self._shared_cells: dict[int, Any] = {}
         self._shared_cell_lock = threading.Lock()
         self._next_sync_id = 1
-        self._conc_mode: dict[str, Any] = {"kind": "idle", "rng": 1, "now_ms": 0}
+        self._conc_mode: dict[str, Any] = {"kind": "idle", "sim": None}
         self._conc_saved_modes: list[dict[str, Any]] = []
         self._conc_scopes: dict[int, list[int]] = {}
         self._conc_tasks: dict[int, dict[str, Any]] = {}
-        self._conc_timers: list[tuple[int, int, asyncio.Future[Any]]] = []
-        self._conc_yields: list[asyncio.Future[Any]] = []
         self._conc_next_id = 1
-        self._conc_seq = 0
-        self._conc_pump_scheduled = False
 
     @property
     def fiber(self) -> _FiberState:
@@ -2190,78 +2224,103 @@ class _Ops:
             return False
 
     @staticmethod
-    def _conc_next_rand(rt: _RilRuntime) -> int:
-        x = rt._conc_mode["rng"]
-        if x == 0:
-            x = 0x9E3779B97F4A7C15
-        x ^= (x >> 12) & 0xFFFFFFFFFFFFFFFF
-        x ^= (x << 25) & 0xFFFFFFFFFFFFFFFF
-        x ^= (x >> 27) & 0xFFFFFFFFFFFFFFFF
-        rt._conc_mode["rng"] = x & 0xFFFFFFFFFFFFFFFF
-        return (x * 0x2545F4914F6CDD1D) & 0xFFFFFFFFFFFFFFFF
+    def _sim_mark_runnable(fiber: _FiberState, ctx: _SimContext | None) -> None:
+        if ctx is None:
+            return
+        if fiber.sim_ctx is not ctx:
+            if fiber.sim_ctx is not None and fiber.sim_runnable:
+                fiber.sim_runnable = False
+                fiber.sim_ctx.active_runnable = max(0, fiber.sim_ctx.active_runnable - 1)
+            fiber.sim_ctx = ctx
+        if not fiber.sim_runnable:
+            fiber.sim_runnable = True
+            ctx.active_runnable += 1
 
     @staticmethod
-    def _conc_schedule_sim_pump(rt: _RilRuntime, loop: Any) -> None:
-        if rt._conc_pump_scheduled:
+    def _sim_mark_parked_or_done(fiber: _FiberState, loop: Any) -> None:
+        ctx = fiber.sim_ctx
+        if ctx is None:
             return
-        rt._conc_pump_scheduled = True
+        if fiber.sim_runnable:
+            fiber.sim_runnable = False
+            ctx.active_runnable = max(0, ctx.active_runnable - 1)
+        if ctx.active_runnable == 0 and loop is not None:
+            _Ops._conc_schedule_sim_pump(ctx, loop)
 
-        def _pump_turn2() -> None:
-            rt._conc_pump_scheduled = False
-            if rt._conc_mode["kind"] != "sim":
+    @staticmethod
+    def _conc_schedule_sim_pump(ctx: _SimContext, loop: Any) -> None:
+        if ctx.pump_scheduled:
+            return
+        ctx.pump_scheduled = True
+
+        def _pump() -> None:
+            ctx.pump_scheduled = False
+            if ctx.active_runnable > 0:
                 return
-            rt._conc_yields = [f for f in rt._conc_yields if not f.done()]
-            if rt._conc_yields:
-                idx = (
-                    _Ops._conc_next_rand(rt) % len(rt._conc_yields)
-                    if len(rt._conc_yields) > 1
-                    else 0
-                )
-                picked = rt._conc_yields.pop(idx)
+            ctx.yields = [(f, fut) for f, fut in ctx.yields if not fut.done()]
+            if ctx.yields:
+                idx = ctx.next_rand() % len(ctx.yields) if len(ctx.yields) > 1 else 0
+                y_fiber, picked = ctx.yields.pop(idx)
                 if not picked.done():
+                    _Ops._sim_mark_runnable(y_fiber, ctx)
                     picked.set_result(None)
-                if rt._conc_yields or any(not f.done() for _, _, f in rt._conc_timers):
-                    _Ops._conc_schedule_sim_pump(rt, loop)
                 return
-            rt._conc_timers = [t for t in rt._conc_timers if not t[2].done()]
-            if not rt._conc_timers:
+            ctx.timers = [t for t in ctx.timers if not t[3].done()]
+            if ctx.timers:
+                best_idx = 0
+                for i in range(1, len(ctx.timers)):
+                    if (ctx.timers[i][0], ctx.timers[i][1]) < (
+                        ctx.timers[best_idx][0],
+                        ctx.timers[best_idx][1],
+                    ):
+                        best_idx = i
+                wake_ms, _, t_fiber, fut = ctx.timers.pop(best_idx)
+                if wake_ms > ctx.now_ms:
+                    ctx.now_ms = wake_ms
+                if not fut.done():
+                    _Ops._sim_mark_runnable(t_fiber, ctx)
+                    fut.set_result(None)
                 return
-            best_idx = 0
-            for i in range(1, len(rt._conc_timers)):
-                if (rt._conc_timers[i][0], rt._conc_timers[i][1]) < (
-                    rt._conc_timers[best_idx][0],
-                    rt._conc_timers[best_idx][1],
-                ):
-                    best_idx = i
-            wake_ms, _, fut = rt._conc_timers.pop(best_idx)
-            if wake_ms > rt._conc_mode["now_ms"]:
-                rt._conc_mode["now_ms"] = wake_ms
-            if not fut.done():
-                fut.set_result(None)
-            if rt._conc_yields or any(not f.done() for _, _, f in rt._conc_timers):
-                _Ops._conc_schedule_sim_pump(rt, loop)
+            if ctx.waiters:
+                err = RilAbortError(
+                    "[RT_PANIC] Conc::sim deadlock: all fibers parked with no runnable tasks or pending timers"
+                )
+                pending = list(ctx.waiters.items())
+                ctx.waiters.clear()
+                for w_fiber, w_fut in pending:
+                    _Ops._sim_mark_runnable(w_fiber, ctx)
+                    if not w_fut.done():
+                        w_fut.set_exception(err)
 
-        loop.call_soon(lambda: loop.call_soon(_pump_turn2))
+        loop.call_soon(_pump)
 
     @staticmethod
     def conc_sim_enter(rt: _RilRuntime, seed: int, start_ms: int) -> int:
         idx = len(rt._conc_saved_modes)
         rt._conc_saved_modes.append(rt._conc_mode)
-        s = int(seed) & 0xFFFFFFFFFFFFFFFF
-        rt._conc_mode = {"kind": "sim", "rng": s if s != 0 else 1, "now_ms": max(0, int(start_ms))}
+        sim_ctx = _SimContext(seed, start_ms)
+        rt._conc_mode = {"kind": "sim", "sim": sim_ctx}
+        _Ops._sim_mark_runnable(rt.fiber, sim_ctx)
         return idx
 
     @staticmethod
     def conc_sim_exit(rt: _RilRuntime, prev: int) -> Any:
+        exiting = rt._conc_mode.get("sim")
         if rt._conc_saved_modes:
             rt._conc_mode = rt._conc_saved_modes.pop()
+        outer_sim = rt._conc_mode.get("sim")
+        if exiting is not None and rt.fiber.sim_ctx is exiting:
+            _Ops._sim_mark_parked_or_done(rt.fiber, _Ops._running_loop())
+            rt.fiber.sim_ctx = outer_sim
+            if outer_sim is not None:
+                _Ops._sim_mark_runnable(rt.fiber, outer_sim)
         return _UNIT
 
     @staticmethod
     def conc_host_enter(rt: _RilRuntime) -> int:
         idx = len(rt._conc_saved_modes)
         rt._conc_saved_modes.append(rt._conc_mode)
-        rt._conc_mode = {"kind": "host", "rng": 1, "now_ms": 0}
+        rt._conc_mode = {"kind": "host", "sim": None}
         return idx
 
     @staticmethod
@@ -2272,29 +2331,32 @@ class _Ops:
 
     @staticmethod
     def conc_clock_ms(rt: _RilRuntime) -> int:
-        if rt._conc_mode["kind"] == "sim":
-            return int(rt._conc_mode["now_ms"])
+        sim_ctx = rt._conc_mode.get("sim")
+        if sim_ctx is not None:
+            return int(sim_ctx.now_ms)
         return (time.monotonic_ns() - rt._t0_ns) // 1_000_000
 
     @staticmethod
     def conc_clock_ns(rt: _RilRuntime) -> int:
-        if rt._conc_mode["kind"] == "sim":
-            return int(rt._conc_mode["now_ms"]) * 1_000_000
+        sim_ctx = rt._conc_mode.get("sim")
+        if sim_ctx is not None:
+            return int(sim_ctx.now_ms) * 1_000_000
         return time.monotonic_ns() - rt._t0_ns
 
     @staticmethod
     def conc_sleep_ms(rt: _RilRuntime, ms: int) -> Any:
         dur = max(0, int(ms))
         loop = _Ops._running_loop()
-        if rt._conc_mode["kind"] == "sim":
+        sim_ctx: _SimContext | None = rt._conc_mode.get("sim")
+        if sim_ctx is not None:
             if loop is None:
-                rt._conc_mode["now_ms"] += dur
+                sim_ctx.now_ms += dur
                 return _UNIT
-            wake_ms = rt._conc_mode["now_ms"] + dur
-            rt._conc_seq += 1
+            fiber = rt.fiber
+            wake_ms = sim_ctx.now_ms + dur
+            sim_ctx.seq += 1
             fut: asyncio.Future[Any] = loop.create_future()
-            rt._conc_timers.append((wake_ms, rt._conc_seq, fut))
-            _Ops._conc_schedule_sim_pump(rt, loop)
+            sim_ctx.timers.append((wake_ms, sim_ctx.seq, fiber, fut))
 
             async def _wait_sim() -> Any:
                 await fut
@@ -2308,10 +2370,11 @@ class _Ops:
         loop = _Ops._running_loop()
         if loop is None:
             return _UNIT
-        if rt._conc_mode["kind"] == "sim":
+        sim_ctx: _SimContext | None = rt._conc_mode.get("sim")
+        if sim_ctx is not None:
+            fiber = rt.fiber
             fut: asyncio.Future[Any] = loop.create_future()
-            rt._conc_yields.append(fut)
-            _Ops._conc_schedule_sim_pump(rt, loop)
+            sim_ctx.yields.append((fiber, fut))
 
             async def _wait_yield() -> Any:
                 await fut
@@ -2335,23 +2398,30 @@ class _Ops:
     @staticmethod
     def conc_scope_exit(rt: _RilRuntime, scope_id: int) -> Any:
         tids = rt._conc_scopes.pop(int(scope_id), [])
-        pending: list[asyncio.Task[Any]] = []
+        parent_fiber = rt.fiber
+        sim_ctx = parent_fiber.sim_ctx
+        pending: list[tuple[asyncio.Task[Any], _FiberState | None]] = []
         for tid in reversed(tids):
             info = rt._conc_tasks.pop(tid, None)
             if info is not None:
                 t = info["task"]
+                cf: _FiberState | None = info.get("fiber")
                 if t is not None and not t.done():
+                    if cf is not None and sim_ctx is not None:
+                        _Ops._sim_mark_runnable(cf, sim_ctx)
                     t.cancel()
-                    pending.append(t)
+                    pending.append((t, cf))
         if not pending or _Ops._running_loop() is None:
             return _UNIT
 
         async def _drain() -> Any:
-            for t in pending:
+            for t, _ in pending:
                 try:
                     await t
                 except BaseException:
                     pass
+            if sim_ctx is not None:
+                _Ops._sim_mark_runnable(parent_fiber, sim_ctx)
             return _UNIT
 
         return _drain()
@@ -2362,13 +2432,52 @@ class _Ops:
         tid = rt._conc_next_id
         rt._conc_next_id += 1
         inherited = list(rt.fiber.handler_stack)
+        sim_ctx: _SimContext | None = rt._conc_mode.get("sim")
         loop = _Ops._running_loop()
         if loop is not None:
-            task = loop.create_task(_run_async(rt, clo.fn, clo.env, [], False, inherited))
-            rt._conc_tasks[tid] = {"task": task, "sync_val": _UNIT, "sync_done": False}
+            child_fiber = _FiberState()
+            child_fiber.handler_stack.extend(inherited)
+            if sim_ctx is not None:
+                _Ops._sim_mark_runnable(child_fiber, sim_ctx)
+            waiters: list[tuple[_FiberState, asyncio.Future[Any]]] = []
+
+            def _on_settled() -> None:
+                for w_fiber, w_fut in waiters:
+                    if sim_ctx is not None:
+                        sim_ctx.waiters.pop(w_fiber, None)
+                        _Ops._sim_mark_runnable(w_fiber, sim_ctx)
+                    if not w_fut.done():
+                        w_fut.set_result(None)
+                waiters.clear()
+
+            task = loop.create_task(
+                _run_async(
+                    rt,
+                    clo.fn,
+                    clo.env,
+                    [],
+                    False,
+                    None,
+                    fiber=child_fiber,
+                    on_settled=_on_settled,
+                )
+            )
+            rt._conc_tasks[tid] = {
+                "task": task,
+                "fiber": child_fiber,
+                "waiters": waiters,
+                "sync_val": _UNIT,
+                "sync_done": False,
+            }
         else:
             val = _run_sync(rt, clo.fn, clo.env, [])
-            rt._conc_tasks[tid] = {"task": None, "sync_val": val, "sync_done": True}
+            rt._conc_tasks[tid] = {
+                "task": None,
+                "fiber": None,
+                "waiters": [],
+                "sync_val": val,
+                "sync_done": True,
+            }
         sc = rt._conc_scopes.get(int(scope_id))
         if sc is not None:
             sc.append(tid)
@@ -2383,10 +2492,12 @@ class _Ops:
         if info["sync_done"]:
             return info["sync_val"]
         task = info["task"]
-
-        async def _await_task() -> Any:
+        parent_fiber = rt.fiber
+        sim_ctx = parent_fiber.sim_ctx
+        loop = _Ops._running_loop()
+        if task.done():
             try:
-                return await task
+                return task.result()
             except RilAbortError as exc:
                 msg = str(exc)
                 if msg.startswith("[RT_PANIC] "):
@@ -2394,39 +2505,106 @@ class _Ops:
                 rt.raise_panic(msg)
                 return _UNIT
 
+        wait_fut: asyncio.Future[Any] | None = None
+        if sim_ctx is not None and loop is not None:
+            wait_fut = loop.create_future()
+            info["waiters"].append((parent_fiber, wait_fut))
+            sim_ctx.waiters[parent_fiber] = wait_fut
+
+        async def _await_task() -> Any:
+            try:
+                if wait_fut is not None:
+                    await wait_fut
+                return await task
+            except RilAbortError as exc:
+                msg = str(exc)
+                if msg.startswith("[RT_PANIC] "):
+                    msg = msg[len("[RT_PANIC] ") :]
+                rt.raise_panic(msg)
+                return _UNIT
+            finally:
+                if sim_ctx is not None:
+                    sim_ctx.waiters.pop(parent_fiber, None)
+
         return _await_task()
 
     @staticmethod
     def conc_race(rt: _RilRuntime, first_clo: Any, second_clo: Any, out_slot: list[Any]) -> Any:
         c1 = _unwrap_draft(first_clo)
         c2 = _unwrap_draft(second_clo)
-        inherited = list(rt.fiber.handler_stack)
+        parent_fiber = rt.fiber
+        sim_ctx: _SimContext | None = rt._conc_mode.get("sim")
+        inherited = list(parent_fiber.handler_stack)
         loop = _Ops._running_loop()
         if loop is None:
             out_slot[0] = _run_sync(rt, c1.fn, c1.env, [])
             return 0
 
+        f1 = _FiberState()
+        f1.handler_stack.extend(inherited)
+        f2 = _FiberState()
+        f2.handler_stack.extend(inherited)
+        if sim_ctx is not None:
+            _Ops._sim_mark_runnable(f1, sim_ctx)
+            _Ops._sim_mark_runnable(f2, sim_ctx)
+        race_fut: asyncio.Future[Any] = loop.create_future()
+        if sim_ctx is not None:
+            sim_ctx.waiters[parent_fiber] = race_fut
+        winner_ref: list[int | None] = [None]
+
         async def _do_race() -> Any:
-            t1 = loop.create_task(_run_async(rt, c1.fn, c1.env, [], False, list(inherited)))
-            t2 = loop.create_task(_run_async(rt, c2.fn, c2.env, [], False, list(inherited)))
-            winner_ref: list[asyncio.Task[Any] | None] = [None]
+            t1: asyncio.Task[Any] | None = None
+            t2: asyncio.Task[Any] | None = None
 
-            def _cancel_other(done_task: asyncio.Task[Any]) -> None:
-                if winner_ref[0] is None:
-                    winner_ref[0] = done_task
-                    other = t2 if done_task is t1 else t1
-                    if not other.done():
-                        other.cancel()
+            def _on_done(idx: int) -> None:
+                if winner_ref[0] is not None:
+                    return
+                winner_ref[0] = idx
+                other_t = t2 if idx == 0 else t1
+                other_f = f2 if idx == 0 else f1
+                if other_t is not None and not other_t.done():
+                    if sim_ctx is not None:
+                        _Ops._sim_mark_runnable(other_f, sim_ctx)
+                    other_t.cancel()
+                if sim_ctx is not None:
+                    sim_ctx.waiters.pop(parent_fiber, None)
+                    _Ops._sim_mark_runnable(parent_fiber, sim_ctx)
+                if not race_fut.done():
+                    race_fut.set_result(idx)
 
-            t1.add_done_callback(_cancel_other)
-            t2.add_done_callback(_cancel_other)
-            try:
-                done, pending = await asyncio.wait(
-                    {t1, t2}, return_when=asyncio.FIRST_COMPLETED
+            t1 = loop.create_task(
+                _run_async(
+                    rt,
+                    c1.fn,
+                    c1.env,
+                    [],
+                    False,
+                    None,
+                    fiber=f1,
+                    on_settled=lambda: _on_done(0),
                 )
+            )
+            t2 = loop.create_task(
+                _run_async(
+                    rt,
+                    c2.fn,
+                    c2.env,
+                    [],
+                    False,
+                    None,
+                    fiber=f2,
+                    on_settled=lambda: _on_done(1),
+                )
+            )
+            try:
+                win_idx = await race_fut
             except asyncio.CancelledError:
-                for t in (t2, t1):
+                if sim_ctx is not None:
+                    sim_ctx.waiters.pop(parent_fiber, None)
+                for t, cf in ((t2, f2), (t1, f1)):
                     if not t.done():
+                        if sim_ctx is not None:
+                            _Ops._sim_mark_runnable(cf, sim_ctx)
                         t.cancel()
                 for t in (t2, t1):
                     try:
@@ -2434,15 +2612,27 @@ class _Ops:
                     except BaseException:
                         pass
                 raise
-            winner = winner_ref[0] if winner_ref[0] is not None else (t1 if t1 in done else t2)
-            loser = t2 if winner is t1 else t1
-            win_idx = 0 if winner is t1 else 1
+            except RilAbortError as exc:
+                if sim_ctx is not None:
+                    sim_ctx.waiters.pop(parent_fiber, None)
+                msg = str(exc)
+                if msg.startswith("[RT_PANIC] "):
+                    msg = msg[len("[RT_PANIC] ") :]
+                rt.raise_panic(msg)
+                return 0
+            winner = t1 if win_idx == 0 else t2
+            loser = t2 if win_idx == 0 else t1
             if not loser.done():
+                loser_f = f2 if win_idx == 0 else f1
+                if sim_ctx is not None:
+                    _Ops._sim_mark_runnable(loser_f, sim_ctx)
                 loser.cancel()
             try:
                 await loser
             except BaseException:
                 pass
+            if sim_ctx is not None:
+                _Ops._sim_mark_runnable(parent_fiber, sim_ctx)
             try:
                 out_slot[0] = winner.result()
             except RilAbortError as exc:
@@ -2458,17 +2648,31 @@ class _Ops:
     @staticmethod
     def conc_blocking(rt: _RilRuntime, work_clo: Any) -> Any:
         clo = _unwrap_draft(work_clo)
-        inherited = list(rt.fiber.handler_stack)
+        parent_fiber = rt.fiber
+        inherited = list(parent_fiber.handler_stack)
         loop = _Ops._running_loop()
         if loop is None:
             return _run_sync(rt, clo.fn, clo.env, [])
-        if rt._conc_mode["kind"] == "sim":
+        sim_ctx: _SimContext | None = rt._conc_mode.get("sim")
+        if sim_ctx is not None:
             async def _sim_block() -> Any:
                 fut: asyncio.Future[Any] = loop.create_future()
-                rt._conc_yields.append(fut)
-                _Ops._conc_schedule_sim_pump(rt, loop)
+                sim_ctx.yields.append((parent_fiber, fut))
                 await fut
-                return await _run_async(rt, clo.fn, clo.env, [], False, inherited)
+                child_fiber = _FiberState()
+                child_fiber.handler_stack.extend(inherited)
+                _Ops._sim_mark_runnable(child_fiber, sim_ctx)
+                _Ops._sim_mark_parked_or_done(parent_fiber, loop)
+                return await _run_async(
+                    rt,
+                    clo.fn,
+                    clo.env,
+                    [],
+                    False,
+                    None,
+                    fiber=child_fiber,
+                    on_settled=lambda: _Ops._sim_mark_runnable(parent_fiber, sim_ctx),
+                )
 
             return _sim_block()
 
@@ -2717,48 +2921,60 @@ async def _run_async(
     args: list[Any],
     finish_entry: bool = False,
     initial_handlers: list[Any] | None = None,
+    fiber: _FiberState | None = None,
+    on_settled: Any = None,
 ) -> Any:
-    fiber = _FiberState()
-    if initial_handlers:
-        fiber.handler_stack.extend(initial_handlers)
+    if fiber is None:
+        fiber = _FiberState()
+        if initial_handlers:
+            fiber.handler_stack.extend(initial_handlers)
     frames = [_Frame(fn(rt, env, *args))]
     pending_send: Any = None
-    while True:
-        prev = rt.set_fiber(fiber)
-        try:
-            done, payload = _step_trampoline(rt, frames, pending_send, True)
-            if done:
-                if finish_entry:
-                    return _Ops.finish(rt, payload)
-                if fiber.unwind_state == _UNWIND_PANIC:
-                    raise RilAbortError(f"[RT_PANIC] {fiber.panic_msg or 'panic'}")
-                return payload
-        finally:
-            rt.set_fiber(prev)
-        awaitable, cleanup = payload
-        try:
-            val = await awaitable
-        except asyncio.CancelledError:
+    loop = _Ops._running_loop()
+    try:
+        while True:
             prev = rt.set_fiber(fiber)
             try:
-                if cleanup:
-                    rt.leave_cleanup()
-                fiber.unwind_state = _UNWIND_PANIC
-                fiber.panic_msg = "__ril_ctl_unwind__"
-                for uf in frames:
-                    uf.ctl_marker = -1
-                _step_trampoline(rt, list(frames), (True, _UNIT), False)
+                done, payload = _step_trampoline(rt, frames, pending_send, True)
+                if done:
+                    if finish_entry:
+                        return _Ops.finish(rt, payload)
+                    if fiber.unwind_state == _UNWIND_PANIC:
+                        raise RilAbortError(f"[RT_PANIC] {fiber.panic_msg or 'panic'}")
+                    return payload
             finally:
                 rt.set_fiber(prev)
-            raise
-        prev = rt.set_fiber(fiber)
-        try:
-            u = fiber.unwind_state != _UNWIND_NONE
-            if cleanup:
-                rt.leave_cleanup()
-            pending_send = (u, val)
-        finally:
-            rt.set_fiber(prev)
+            awaitable, cleanup = payload
+            _Ops._sim_mark_parked_or_done(fiber, loop)
+            try:
+                val = await awaitable
+            except asyncio.CancelledError:
+                _Ops._sim_mark_runnable(fiber, fiber.sim_ctx)
+                prev = rt.set_fiber(fiber)
+                try:
+                    if cleanup:
+                        rt.leave_cleanup()
+                    fiber.unwind_state = _UNWIND_PANIC
+                    fiber.panic_msg = "__ril_ctl_unwind__"
+                    for uf in frames:
+                        uf.ctl_marker = -1
+                    _step_trampoline(rt, list(frames), (True, _UNIT), False)
+                finally:
+                    rt.set_fiber(prev)
+                raise
+            _Ops._sim_mark_runnable(fiber, fiber.sim_ctx)
+            prev = rt.set_fiber(fiber)
+            try:
+                u = fiber.unwind_state != _UNWIND_NONE
+                if cleanup:
+                    rt.leave_cleanup()
+                pending_send = (u, val)
+            finally:
+                rt.set_fiber(prev)
+    finally:
+        if on_settled is not None:
+            on_settled()
+        _Ops._sim_mark_parked_or_done(fiber, loop)
 
 
 # ---------------- FFI Marshaling, Validation & Companion Loading ----------------

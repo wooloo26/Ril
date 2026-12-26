@@ -82,10 +82,13 @@ export function createFiber() {
         activeCancel: null,
         onCancelResolve: null,
         cancelled: false,
+        simCtx: null,
+        simRunnable: false,
     };
 }
 function createChildFiber(rt) {
     const child = createFiber();
+    child.simCtx = rt.conc.mode.simCtx;
     const parentStack = rt.activeFiber.handlerStack;
     for (let i = 0; i < parentStack.length; i++) {
         const frame = parentStack[i];
@@ -104,6 +107,9 @@ export function cancelFiber(rt, fiber) {
     if (fiber.cancelled)
         return;
     fiber.cancelled = true;
+    const simCtx = fiber.simCtx;
+    if (simCtx)
+        simCtx.waiters.delete(fiber);
     const cancel = fiber.activeCancel;
     fiber.activeCancel = null;
     if (cancel) {
@@ -122,73 +128,99 @@ export function cancelFiber(rt, fiber) {
     fiber.onCancelResolve = null;
     if (finish)
         finish();
+    simMarkParkedOrDone(fiber);
 }
 function createConcState() {
     return {
-        mode: { kind: "idle", rng: 1n, nowMs: 0n },
+        mode: { kind: "idle", simCtx: null },
         savedModes: [],
         scopes: new Map(),
         tasks: new Map(),
-        timers: [],
-        yields: [],
         nextId: 1,
-        seq: 0,
-        pumpScheduled: false,
     };
 }
-function concNextRand(c) {
-    let x = c.mode.rng === 0n ? 0x9e3779b97f4a7c15n : c.mode.rng;
+function concNextRand(ctx) {
+    let x = ctx.rng === 0n ? 0x9e3779b97f4a7c15n : ctx.rng;
     x ^= x >> 12n;
     x ^= BigInt.asUintN(64, x << 25n);
     x ^= x >> 27n;
-    c.mode.rng = BigInt.asUintN(64, x);
+    ctx.rng = BigInt.asUintN(64, x);
     return BigInt.asUintN(64, x * 0x2545f4914f6cdd1dn);
 }
-function scheduleSimPump(c) {
-    if (c.pumpScheduled)
+function simMarkRunnable(fiber, ctx) {
+    if (!ctx)
         return;
-    c.pumpScheduled = true;
-    // Wait two microtask turns so all ready sibling fibers reach their suspension points.
-    Promise.resolve()
-        .then(() => Promise.resolve())
-        .then(() => {
-        c.pumpScheduled = false;
-        if (c.mode.kind !== "sim")
+    if (fiber.simCtx !== ctx) {
+        if (fiber.simCtx && fiber.simRunnable) {
+            simMarkParkedOrDone(fiber);
+        }
+        fiber.simCtx = ctx;
+    }
+    if (!fiber.simRunnable) {
+        fiber.simRunnable = true;
+        ctx.activeRunnable++;
+    }
+}
+function simMarkParkedOrDone(fiber) {
+    const ctx = fiber.simCtx;
+    if (!ctx)
+        return;
+    if (fiber.simRunnable) {
+        fiber.simRunnable = false;
+        ctx.activeRunnable = Math.max(0, ctx.activeRunnable - 1);
+    }
+    if (ctx.activeRunnable === 0) {
+        scheduleSimPump(ctx);
+    }
+}
+function scheduleSimPump(ctx) {
+    if (ctx.pumpScheduled)
+        return;
+    ctx.pumpScheduled = true;
+    Promise.resolve().then(() => {
+        ctx.pumpScheduled = false;
+        if (ctx.activeRunnable > 0)
             return;
-        // Scrub cancelled yields & timers
-        while (c.yields.length > 0 && c.yields[0].cancelled)
-            c.yields.shift();
-        const liveYields = c.yields.filter((y) => !y.cancelled);
-        c.yields.length = 0;
-        c.yields.push(...liveYields);
-        if (c.yields.length > 0) {
-            const idx = c.yields.length > 1 ? Number(concNextRand(c) % BigInt(c.yields.length)) : 0;
-            const picked = c.yields.splice(idx, 1)[0];
+        // Scrub cancelled yields and wake one deterministically via PRNG.
+        const liveYields = ctx.yields.filter((y) => !y.cancelled && !y.fiber.cancelled);
+        ctx.yields.length = 0;
+        ctx.yields.push(...liveYields);
+        if (ctx.yields.length > 0) {
+            const idx = ctx.yields.length > 1 ? Number(concNextRand(ctx) % BigInt(ctx.yields.length)) : 0;
+            const picked = ctx.yields.splice(idx, 1)[0];
+            simMarkRunnable(picked.fiber, ctx);
             picked.resolve();
-            if (c.yields.length > 0 || c.timers.some((t) => !t.cancelled)) {
-                scheduleSimPump(c);
-            }
             return;
         }
-        const liveTimers = c.timers.filter((t) => !t.cancelled);
-        c.timers.length = 0;
-        c.timers.push(...liveTimers);
-        if (c.timers.length === 0)
-            return;
-        let bestIdx = 0;
-        for (let i = 1; i < c.timers.length; i++) {
-            const cur = c.timers[i];
-            const best = c.timers[bestIdx];
-            if (cur.wakeMs < best.wakeMs || (cur.wakeMs === best.wakeMs && cur.seq < best.seq)) {
-                bestIdx = i;
+        // All runnable fibers and yields are exhausted: advance virtual clock to earliest live timer.
+        const liveTimers = ctx.timers.filter((t) => !t.cancelled && !t.fiber.cancelled);
+        ctx.timers.length = 0;
+        ctx.timers.push(...liveTimers);
+        if (ctx.timers.length > 0) {
+            let bestIdx = 0;
+            for (let i = 1; i < ctx.timers.length; i++) {
+                const cur = ctx.timers[i];
+                const best = ctx.timers[bestIdx];
+                if (cur.wakeMs < best.wakeMs || (cur.wakeMs === best.wakeMs && cur.seq < best.seq)) {
+                    bestIdx = i;
+                }
             }
+            const next = ctx.timers.splice(bestIdx, 1)[0];
+            if (next.wakeMs > ctx.nowMs)
+                ctx.nowMs = next.wakeMs;
+            simMarkRunnable(next.fiber, ctx);
+            next.resolve();
+            return;
         }
-        const next = c.timers.splice(bestIdx, 1)[0];
-        if (next.wakeMs > c.mode.nowMs)
-            c.mode.nowMs = next.wakeMs;
-        next.resolve();
-        if (c.yields.length > 0 || c.timers.some((t) => !t.cancelled)) {
-            scheduleSimPump(c);
+        // No runnable fibers, no yields, no timers, yet waiters remain parked -> deterministic deadlock.
+        if (ctx.waiters.size > 0) {
+            const err = new Error("Conc::sim deadlock: all fibers parked with no runnable tasks or pending timers");
+            const pending = Array.from(ctx.waiters.entries());
+            ctx.waiters.clear();
+            for (const [waiterFiber, reject] of pending) {
+                simMarkRunnable(waiterFiber, ctx);
+                reject(err);
+            }
         }
     });
 }
@@ -682,7 +714,7 @@ export function runSync(rt, fn, env, args, fiber = createFiber()) {
     const res = drive(rt, null, { u: false, v: undefined }, stopDepth, fiber);
     return "$suspended" in res ? $UNIT : (res.v ?? $UNIT);
 }
-export function runAsync(rt, fn, env, args, fiber = createFiber(), stopDepth = fiber.callStack.length) {
+export function runAsync(rt, fn, env, args, fiber = createFiber(), stopDepth = fiber.callStack.length, onSettled) {
     fiber.callStack.push({
         kind: FRAME_FN,
         gen: fn(rt, env, ...args),
@@ -690,29 +722,45 @@ export function runAsync(rt, fn, env, args, fiber = createFiber(), stopDepth = f
         loc: fn.$rilLoc ?? null,
     });
     return new Promise((resolve, reject) => {
+        let settled = false;
         const finishOk = (v) => {
+            if (settled)
+                return;
+            settled = true;
             fiber.onCancelResolve = null;
+            if (onSettled)
+                onSettled(v);
+            simMarkParkedOrDone(fiber);
             resolve(v);
         };
         const finishErr = (e) => {
+            if (settled)
+                return;
+            settled = true;
             fiber.onCancelResolve = null;
+            if (onSettled)
+                onSettled($UNIT);
+            simMarkParkedOrDone(fiber);
             reject(e);
         };
-        fiber.onCancelResolve = () => resolve($UNIT);
+        fiber.onCancelResolve = () => finishOk($UNIT);
         function pump(nextInput) {
             if (fiber.cancelled) {
                 finishOk($UNIT);
                 return;
             }
+            simMarkRunnable(fiber, fiber.simCtx);
             try {
                 const res = drive(rt, (promise, onResolve, onReject, cancel) => {
                     fiber.activeCancel = cancel ?? null;
+                    simMarkParkedOrDone(fiber);
                     Promise.resolve(promise).then((raw) => {
                         fiber.activeCancel = null;
                         if (fiber.cancelled) {
                             finishOk($UNIT);
                             return;
                         }
+                        simMarkRunnable(fiber, fiber.simCtx);
                         try {
                             const prevFiber = rt.activeFiber;
                             rt.activeFiber = fiber;
@@ -734,6 +782,7 @@ export function runAsync(rt, fn, env, args, fiber = createFiber(), stopDepth = f
                             finishOk($UNIT);
                             return;
                         }
+                        simMarkRunnable(fiber, fiber.simCtx);
                         try {
                             const prevFiber = rt.activeFiber;
                             rt.activeFiber = fiber;
@@ -1826,24 +1875,39 @@ export const $ops = {
         const idx = rt.conc.savedModes.length;
         rt.conc.savedModes.push(prev);
         const s = BigInt(seed);
-        rt.conc.mode = {
-            kind: "sim",
+        const simCtx = {
             rng: s === 0n ? 1n : BigInt.asUintN(64, s),
             nowMs: BigInt(startMs),
+            activeRunnable: 0,
+            timers: [],
+            yields: [],
+            waiters: new Map(),
+            pumpScheduled: false,
+            seq: 0,
         };
+        rt.conc.mode = { kind: "sim", simCtx };
+        simMarkRunnable(rt.activeFiber, simCtx);
         return BigInt(idx);
     },
     concSimExit(rt, _prev) {
+        const exitingCtx = rt.conc.mode.simCtx;
         const saved = rt.conc.savedModes.pop();
         if (saved)
             rt.conc.mode = saved;
+        if (exitingCtx && rt.activeFiber.simCtx === exitingCtx) {
+            simMarkParkedOrDone(rt.activeFiber);
+            rt.activeFiber.simCtx = rt.conc.mode.simCtx;
+            if (rt.conc.mode.simCtx) {
+                simMarkRunnable(rt.activeFiber, rt.conc.mode.simCtx);
+            }
+        }
         return $UNIT;
     },
     concHostEnter(rt) {
         const prev = rt.conc.mode;
         const idx = rt.conc.savedModes.length;
         rt.conc.savedModes.push(prev);
-        rt.conc.mode = { kind: "host", rng: 1n, nowMs: 0n };
+        rt.conc.mode = { kind: "host", simCtx: null };
         return BigInt(idx);
     },
     concHostExit(rt, _prev) {
@@ -1853,24 +1917,25 @@ export const $ops = {
         return $UNIT;
     },
     concClockMs(rt) {
-        if (rt.conc.mode.kind === "sim")
-            return rt.conc.mode.nowMs;
+        if (rt.conc.mode.simCtx)
+            return rt.conc.mode.simCtx.nowMs;
         return rt.host.timeNowMs ? rt.host.timeNowMs(rt) : 0n;
     },
     concClockNs(rt) {
-        if (rt.conc.mode.kind === "sim")
-            return rt.conc.mode.nowMs * 1000000n;
+        if (rt.conc.mode.simCtx)
+            return rt.conc.mode.simCtx.nowMs * 1000000n;
         return rt.host.timeNowNs ? rt.host.timeNowNs(rt) : 0n;
     },
     concSleepMs(rt, ms) {
         const dur = BigInt(ms);
-        if (rt.conc.mode.kind === "sim") {
-            const wakeMs = rt.conc.mode.nowMs + (dur > 0n ? dur : 0n);
+        const simCtx = rt.conc.mode.simCtx;
+        if (simCtx) {
+            const wakeMs = simCtx.nowMs + (dur > 0n ? dur : 0n);
+            const fiber = rt.activeFiber;
             let entry;
             const promise = new Promise((resolve) => {
-                entry = { wakeMs, seq: ++rt.conc.seq, resolve, cancelled: false };
-                rt.conc.timers.push(entry);
-                scheduleSimPump(rt.conc);
+                entry = { wakeMs, seq: ++simCtx.seq, fiber, resolve, cancelled: false };
+                simCtx.timers.push(entry);
             });
             return {
                 $rilAwait: true,
@@ -1884,12 +1949,13 @@ export const $ops = {
         return rt.host.timeSleepMs ? rt.host.timeSleepMs(rt, ms) : $UNIT;
     },
     concYield(rt) {
-        if (rt.conc.mode.kind === "sim") {
+        const simCtx = rt.conc.mode.simCtx;
+        if (simCtx) {
+            const fiber = rt.activeFiber;
             let entry;
             const promise = new Promise((resolve) => {
-                entry = { resolve, cancelled: false };
-                rt.conc.yields.push(entry);
-                scheduleSimPump(rt.conc);
+                entry = { fiber, resolve, cancelled: false };
+                simCtx.yields.push(entry);
             });
             return {
                 $rilAwait: true,
@@ -1935,11 +2001,12 @@ export const $ops = {
         const task = {
             fiber: childFiber,
             promise: Promise.resolve($UNIT),
+            waiters: [],
             done: false,
             value: $UNIT,
             panic: null,
         };
-        const p = runAsync(rt, clo.fn, clo.env, [], childFiber, 0).then((val) => {
+        const p = runAsync(rt, clo.fn, clo.env, [], childFiber, 0, (val) => {
             task.done = true;
             if (childFiber.unwindState === UNWIND_PANIC) {
                 task.panic = childFiber.panicMessage ?? "panic in spawned task";
@@ -1947,7 +2014,14 @@ export const $ops = {
             else {
                 task.value = val;
             }
-            return val;
+            // Synchronous waiter handoff: mark joining parents runnable BEFORE child parks/completes.
+            const simCtx = childFiber.simCtx;
+            for (const waiter of task.waiters) {
+                if (simCtx)
+                    simCtx.waiters.delete(waiter.fiber);
+                simMarkRunnable(waiter.fiber, simCtx);
+            }
+            task.waiters.length = 0;
         });
         task.promise = p;
         rt.conc.tasks.set(tid, task);
@@ -1969,46 +2043,96 @@ export const $ops = {
             }
             return task.value;
         }
+        const parentFiber = rt.activeFiber;
+        const simCtx = parentFiber.simCtx;
+        let rejectDeadlock;
+        const deadlockPromise = new Promise((_resolve, reject) => {
+            rejectDeadlock = reject;
+        });
+        const waiter = { fiber: parentFiber, reject: rejectDeadlock };
+        task.waiters.push(waiter);
+        if (simCtx)
+            simCtx.waiters.set(parentFiber, rejectDeadlock);
+        const racePromise = Promise.race([task.promise, deadlockPromise]);
         return {
             $rilAwait: true,
-            promise: task.promise,
+            promise: racePromise,
             onResolve: () => {
+                if (simCtx)
+                    simCtx.waiters.delete(parentFiber);
                 if (task.panic !== null) {
                     rt.raise(task.panic);
                     return $UNIT;
                 }
                 return task.value;
             },
+            onReject: (err) => {
+                if (simCtx)
+                    simCtx.waiters.delete(parentFiber);
+                rt.raise(err instanceof Error ? err.message : String(err));
+                return $UNIT;
+            },
+            cancel: () => {
+                if (simCtx)
+                    simCtx.waiters.delete(parentFiber);
+                const idx = task.waiters.indexOf(waiter);
+                if (idx >= 0)
+                    task.waiters.splice(idx, 1);
+            },
         };
     },
     concRace(rt, firstClo, secondClo, outSlot) {
         const c1 = $unwrapDraft(firstClo);
         const c2 = $unwrapDraft(secondClo);
+        const parentFiber = rt.activeFiber;
+        const simCtx = parentFiber.simCtx;
         const f1 = createChildFiber(rt);
         const f2 = createChildFiber(rt);
         let settled = false;
-        const promise = new Promise((resolve) => {
-            runAsync(rt, c1.fn, c1.env, [], f1, 0).then((v) => {
-                if (settled)
-                    return;
-                settled = true;
-                cancelFiber(rt, f2);
-                const panic = f1.unwindState === UNWIND_PANIC ? (f1.panicMessage ?? "panic") : null;
-                resolve({ idx: 0n, val: v, panic });
-            });
-            runAsync(rt, c2.fn, c2.env, [], f2, 0).then((v) => {
-                if (settled)
-                    return;
-                settled = true;
-                cancelFiber(rt, f1);
-                const panic = f2.unwindState === UNWIND_PANIC ? (f2.panicMessage ?? "panic") : null;
-                resolve({ idx: 1n, val: v, panic });
-            });
+        let syncResult = null;
+        let resolveRace;
+        let rejectRace;
+        const promise = new Promise((resolve, reject) => {
+            resolveRace = resolve;
+            rejectRace = reject;
         });
+        const settleWinner = (idx, winner, loser, val) => {
+            if (settled)
+                return;
+            settled = true;
+            cancelFiber(rt, loser);
+            const panic = winner.unwindState === UNWIND_PANIC ? (winner.panicMessage ?? "panic") : null;
+            const res = { idx, val, panic };
+            syncResult = res;
+            if (simCtx) {
+                simCtx.waiters.delete(parentFiber);
+                simMarkRunnable(parentFiber, simCtx);
+            }
+            resolveRace(res);
+        };
+        if (simCtx)
+            simCtx.waiters.set(parentFiber, rejectRace);
+        void runAsync(rt, c1.fn, c1.env, [], f1, 0, (v) => settleWinner(0n, f1, f2, v));
+        if (!settled) {
+            void runAsync(rt, c2.fn, c2.env, [], f2, 0, (v) => settleWinner(1n, f2, f1, v));
+        }
+        if (syncResult !== null) {
+            const res = syncResult;
+            if (simCtx)
+                simCtx.waiters.delete(parentFiber);
+            if (res.panic !== null) {
+                rt.raise(res.panic);
+                return 0n;
+            }
+            outSlot[0] = res.val;
+            return res.idx;
+        }
         return {
             $rilAwait: true,
             promise,
             onResolve: (raw) => {
+                if (simCtx)
+                    simCtx.waiters.delete(parentFiber);
                 const res = raw;
                 if (res.panic !== null) {
                     rt.raise(res.panic);
@@ -2017,7 +2141,15 @@ export const $ops = {
                 outSlot[0] = res.val;
                 return res.idx;
             },
+            onReject: (err) => {
+                if (simCtx)
+                    simCtx.waiters.delete(parentFiber);
+                rt.raise(err instanceof Error ? err.message : String(err));
+                return 0n;
+            },
             cancel: () => {
+                if (simCtx)
+                    simCtx.waiters.delete(parentFiber);
                 if (!settled) {
                     settled = true;
                     cancelFiber(rt, f2);
@@ -2028,14 +2160,22 @@ export const $ops = {
     },
     concBlocking(rt, workClo) {
         const clo = $unwrapDraft(workClo);
+        const parentFiber = rt.activeFiber;
+        const simCtx = rt.conc.mode.simCtx;
         const childFiber = createChildFiber(rt);
-        const promise = (rt.conc.mode.kind === "sim"
+        let yieldEntry = null;
+        const start = simCtx
             ? new Promise((resolve) => {
-                const entry = { resolve, cancelled: false };
-                rt.conc.yields.push(entry);
-                scheduleSimPump(rt.conc);
+                yieldEntry = { fiber: childFiber, resolve, cancelled: false };
+                simCtx.yields.push(yieldEntry);
             })
-            : Promise.resolve()).then(() => runAsync(rt, clo.fn, clo.env, [], childFiber, 0));
+            : Promise.resolve();
+        const promise = start.then(() => runAsync(rt, clo.fn, clo.env, [], childFiber, 0, () => {
+            if (simCtx) {
+                simCtx.waiters.delete(parentFiber);
+                simMarkRunnable(parentFiber, simCtx);
+            }
+        }));
         return {
             $rilAwait: true,
             promise,
@@ -2046,7 +2186,11 @@ export const $ops = {
                 }
                 return raw;
             },
-            cancel: () => cancelFiber(rt, childFiber),
+            cancel: () => {
+                if (yieldEntry)
+                    yieldEntry.cancelled = true;
+                cancelFiber(rt, childFiber);
+            },
         };
     },
     finish(rt, value) {

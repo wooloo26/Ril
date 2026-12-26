@@ -318,6 +318,8 @@ export interface RilFiber {
   activeCancel: (() => void) | null;
   onCancelResolve: (() => void) | null;
   cancelled: boolean;
+  simCtx: JsSimContext | null;
+  simRunnable: boolean;
 }
 
 export function createFiber(): RilFiber {
@@ -335,11 +337,14 @@ export function createFiber(): RilFiber {
     activeCancel: null,
     onCancelResolve: null,
     cancelled: false,
+    simCtx: null,
+    simRunnable: false,
   };
 }
 
 function createChildFiber(rt: RilRuntime): RilFiber {
   const child = createFiber();
+  child.simCtx = rt.conc.mode.simCtx;
   const parentStack = rt.activeFiber.handlerStack;
   for (let i = 0; i < parentStack.length; i++) {
     const frame = parentStack[i]!;
@@ -358,6 +363,8 @@ function createChildFiber(rt: RilRuntime): RilFiber {
 export function cancelFiber(rt: RilRuntime, fiber: RilFiber): void {
   if (fiber.cancelled) return;
   fiber.cancelled = true;
+  const simCtx = fiber.simCtx;
+  if (simCtx) simCtx.waiters.delete(fiber);
   const cancel = fiber.activeCancel;
   fiber.activeCancel = null;
   if (cancel) {
@@ -374,23 +381,43 @@ export function cancelFiber(rt: RilRuntime, fiber: RilFiber): void {
   const finish = fiber.onCancelResolve;
   fiber.onCancelResolve = null;
   if (finish) finish();
+  simMarkParkedOrDone(fiber);
 }
 
 interface JsConcTimer {
   readonly wakeMs: bigint;
   readonly seq: number;
+  readonly fiber: RilFiber;
   readonly resolve: () => void;
   cancelled: boolean;
 }
 
 interface JsConcYield {
+  readonly fiber: RilFiber;
   readonly resolve: () => void;
   cancelled: boolean;
+}
+
+interface JsSimWaiter {
+  readonly fiber: RilFiber;
+  readonly reject: (err: Error) => void;
+}
+
+interface JsSimContext {
+  rng: bigint;
+  nowMs: bigint;
+  activeRunnable: number;
+  readonly timers: JsConcTimer[];
+  readonly yields: JsConcYield[];
+  readonly waiters: Map<RilFiber, (err: Error) => void>;
+  pumpScheduled: boolean;
+  seq: number;
 }
 
 interface JsConcTask {
   readonly fiber: RilFiber;
   readonly promise: Promise<RilValue>;
+  readonly waiters: JsSimWaiter[];
   done: boolean;
   value: RilValue;
   panic: string | null;
@@ -398,8 +425,7 @@ interface JsConcTask {
 
 interface JsConcMode {
   readonly kind: "idle" | "sim" | "host";
-  rng: bigint;
-  nowMs: bigint;
+  readonly simCtx: JsSimContext | null;
 }
 
 interface JsConcState {
@@ -407,79 +433,107 @@ interface JsConcState {
   readonly savedModes: JsConcMode[];
   readonly scopes: Map<number, number[]>;
   readonly tasks: Map<number, JsConcTask>;
-  readonly timers: JsConcTimer[];
-  readonly yields: JsConcYield[];
   nextId: number;
-  seq: number;
-  pumpScheduled: boolean;
 }
 
 function createConcState(): JsConcState {
   return {
-    mode: { kind: "idle", rng: 1n, nowMs: 0n },
+    mode: { kind: "idle", simCtx: null },
     savedModes: [],
     scopes: new Map(),
     tasks: new Map(),
-    timers: [],
-    yields: [],
     nextId: 1,
-    seq: 0,
-    pumpScheduled: false,
   };
 }
 
-function concNextRand(c: JsConcState): bigint {
-  let x = c.mode.rng === 0n ? 0x9e3779b97f4a7c15n : c.mode.rng;
+function concNextRand(ctx: JsSimContext): bigint {
+  let x = ctx.rng === 0n ? 0x9e3779b97f4a7c15n : ctx.rng;
   x ^= x >> 12n;
   x ^= BigInt.asUintN(64, x << 25n);
   x ^= x >> 27n;
-  c.mode.rng = BigInt.asUintN(64, x);
+  ctx.rng = BigInt.asUintN(64, x);
   return BigInt.asUintN(64, x * 0x2545f4914f6cdd1dn);
 }
 
-function scheduleSimPump(c: JsConcState): void {
-  if (c.pumpScheduled) return;
-  c.pumpScheduled = true;
-  // Wait two microtask turns so all ready sibling fibers reach their suspension points.
-  Promise.resolve()
-    .then(() => Promise.resolve())
-    .then(() => {
-      c.pumpScheduled = false;
-      if (c.mode.kind !== "sim") return;
-      // Scrub cancelled yields & timers
-      while (c.yields.length > 0 && c.yields[0]!.cancelled) c.yields.shift();
-      const liveYields = c.yields.filter((y) => !y.cancelled);
-      c.yields.length = 0;
-      c.yields.push(...liveYields);
-      if (c.yields.length > 0) {
-        const idx =
-          c.yields.length > 1 ? Number(concNextRand(c) % BigInt(c.yields.length)) : 0;
-        const picked = c.yields.splice(idx, 1)[0]!;
-        picked.resolve();
-        if (c.yields.length > 0 || c.timers.some((t) => !t.cancelled)) {
-          scheduleSimPump(c);
-        }
-        return;
-      }
-      const liveTimers = c.timers.filter((t) => !t.cancelled);
-      c.timers.length = 0;
-      c.timers.push(...liveTimers);
-      if (c.timers.length === 0) return;
+function simMarkRunnable(fiber: RilFiber, ctx: JsSimContext | null): void {
+  if (!ctx) return;
+  if (fiber.simCtx !== ctx) {
+    if (fiber.simCtx && fiber.simRunnable) {
+      simMarkParkedOrDone(fiber);
+    }
+    fiber.simCtx = ctx;
+  }
+  if (!fiber.simRunnable) {
+    fiber.simRunnable = true;
+    ctx.activeRunnable++;
+  }
+}
+
+function simMarkParkedOrDone(fiber: RilFiber): void {
+  const ctx = fiber.simCtx;
+  if (!ctx) return;
+  if (fiber.simRunnable) {
+    fiber.simRunnable = false;
+    ctx.activeRunnable = Math.max(0, ctx.activeRunnable - 1);
+  }
+  if (ctx.activeRunnable === 0) {
+    scheduleSimPump(ctx);
+  }
+}
+
+function scheduleSimPump(ctx: JsSimContext): void {
+  if (ctx.pumpScheduled) return;
+  ctx.pumpScheduled = true;
+  Promise.resolve().then(() => {
+    ctx.pumpScheduled = false;
+    if (ctx.activeRunnable > 0) return;
+
+    // Scrub cancelled yields and wake one deterministically via PRNG.
+    const liveYields = ctx.yields.filter((y) => !y.cancelled && !y.fiber.cancelled);
+    ctx.yields.length = 0;
+    ctx.yields.push(...liveYields);
+    if (ctx.yields.length > 0) {
+      const idx =
+        ctx.yields.length > 1 ? Number(concNextRand(ctx) % BigInt(ctx.yields.length)) : 0;
+      const picked = ctx.yields.splice(idx, 1)[0]!;
+      simMarkRunnable(picked.fiber, ctx);
+      picked.resolve();
+      return;
+    }
+
+    // All runnable fibers and yields are exhausted: advance virtual clock to earliest live timer.
+    const liveTimers = ctx.timers.filter((t) => !t.cancelled && !t.fiber.cancelled);
+    ctx.timers.length = 0;
+    ctx.timers.push(...liveTimers);
+    if (ctx.timers.length > 0) {
       let bestIdx = 0;
-      for (let i = 1; i < c.timers.length; i++) {
-        const cur = c.timers[i]!;
-        const best = c.timers[bestIdx]!;
+      for (let i = 1; i < ctx.timers.length; i++) {
+        const cur = ctx.timers[i]!;
+        const best = ctx.timers[bestIdx]!;
         if (cur.wakeMs < best.wakeMs || (cur.wakeMs === best.wakeMs && cur.seq < best.seq)) {
           bestIdx = i;
         }
       }
-      const next = c.timers.splice(bestIdx, 1)[0]!;
-      if (next.wakeMs > c.mode.nowMs) c.mode.nowMs = next.wakeMs;
+      const next = ctx.timers.splice(bestIdx, 1)[0]!;
+      if (next.wakeMs > ctx.nowMs) ctx.nowMs = next.wakeMs;
+      simMarkRunnable(next.fiber, ctx);
       next.resolve();
-      if (c.yields.length > 0 || c.timers.some((t) => !t.cancelled)) {
-        scheduleSimPump(c);
+      return;
+    }
+
+    // No runnable fibers, no yields, no timers, yet waiters remain parked -> deterministic deadlock.
+    if (ctx.waiters.size > 0) {
+      const err = new Error(
+        "Conc::sim deadlock: all fibers parked with no runnable tasks or pending timers",
+      );
+      const pending = Array.from(ctx.waiters.entries());
+      ctx.waiters.clear();
+      for (const [waiterFiber, reject] of pending) {
+        simMarkRunnable(waiterFiber, ctx);
+        reject(err);
       }
-    });
+    }
+  });
 }
 
 export interface RilRuntime extends RilRuntimeBase {
@@ -1042,6 +1096,7 @@ export function runAsync(
   args: RilValue[],
   fiber: RilFiber = createFiber(),
   stopDepth: number = fiber.callStack.length,
+  onSettled?: (val: RilValue) => void,
 ): Promise<RilValue> {
   fiber.callStack.push({
     kind: FRAME_FN,
@@ -1050,25 +1105,36 @@ export function runAsync(
     loc: fn.$rilLoc ?? null,
   });
   return new Promise<RilValue>((resolve, reject) => {
+    let settled = false;
     const finishOk = (v: RilValue): void => {
+      if (settled) return;
+      settled = true;
       fiber.onCancelResolve = null;
+      if (onSettled) onSettled(v);
+      simMarkParkedOrDone(fiber);
       resolve(v);
     };
     const finishErr = (e: unknown): void => {
+      if (settled) return;
+      settled = true;
       fiber.onCancelResolve = null;
+      if (onSettled) onSettled($UNIT);
+      simMarkParkedOrDone(fiber);
       reject(e);
     };
-    fiber.onCancelResolve = () => resolve($UNIT);
+    fiber.onCancelResolve = () => finishOk($UNIT);
     function pump(nextInput: StepInput): void {
       if (fiber.cancelled) {
         finishOk($UNIT);
         return;
       }
+      simMarkRunnable(fiber, fiber.simCtx);
       try {
         const res = drive(
           rt,
           (promise, onResolve, onReject, cancel): SuspendedSignal => {
             fiber.activeCancel = cancel ?? null;
+            simMarkParkedOrDone(fiber);
             Promise.resolve(promise).then(
               (raw) => {
                 fiber.activeCancel = null;
@@ -1076,6 +1142,7 @@ export function runAsync(
                   finishOk($UNIT);
                   return;
                 }
+                simMarkRunnable(fiber, fiber.simCtx);
                 try {
                   const prevFiber = rt.activeFiber;
                   rt.activeFiber = fiber;
@@ -1096,6 +1163,7 @@ export function runAsync(
                   finishOk($UNIT);
                   return;
                 }
+                simMarkRunnable(fiber, fiber.simCtx);
                 try {
                   const prevFiber = rt.activeFiber;
                   rt.activeFiber = fiber;
@@ -2336,23 +2404,38 @@ export const $ops: RilRuntimeOps = {
     const idx = rt.conc.savedModes.length;
     rt.conc.savedModes.push(prev);
     const s = BigInt(seed as bigint | number);
-    rt.conc.mode = {
-      kind: "sim",
+    const simCtx: JsSimContext = {
       rng: s === 0n ? 1n : BigInt.asUintN(64, s),
       nowMs: BigInt(startMs as bigint | number),
+      activeRunnable: 0,
+      timers: [],
+      yields: [],
+      waiters: new Map(),
+      pumpScheduled: false,
+      seq: 0,
     };
+    rt.conc.mode = { kind: "sim", simCtx };
+    simMarkRunnable(rt.activeFiber, simCtx);
     return BigInt(idx);
   },
   concSimExit(rt: RilRuntime, _prev: RilValue): RilValue {
+    const exitingCtx = rt.conc.mode.simCtx;
     const saved = rt.conc.savedModes.pop();
     if (saved) rt.conc.mode = saved;
+    if (exitingCtx && rt.activeFiber.simCtx === exitingCtx) {
+      simMarkParkedOrDone(rt.activeFiber);
+      rt.activeFiber.simCtx = rt.conc.mode.simCtx;
+      if (rt.conc.mode.simCtx) {
+        simMarkRunnable(rt.activeFiber, rt.conc.mode.simCtx);
+      }
+    }
     return $UNIT;
   },
   concHostEnter(rt: RilRuntime): bigint {
     const prev = rt.conc.mode;
     const idx = rt.conc.savedModes.length;
     rt.conc.savedModes.push(prev);
-    rt.conc.mode = { kind: "host", rng: 1n, nowMs: 0n };
+    rt.conc.mode = { kind: "host", simCtx: null };
     return BigInt(idx);
   },
   concHostExit(rt: RilRuntime, _prev: RilValue): RilValue {
@@ -2361,22 +2444,23 @@ export const $ops: RilRuntimeOps = {
     return $UNIT;
   },
   concClockMs(rt: RilRuntime): bigint {
-    if (rt.conc.mode.kind === "sim") return rt.conc.mode.nowMs;
+    if (rt.conc.mode.simCtx) return rt.conc.mode.simCtx.nowMs;
     return rt.host.timeNowMs ? rt.host.timeNowMs(rt) : 0n;
   },
   concClockNs(rt: RilRuntime): bigint {
-    if (rt.conc.mode.kind === "sim") return rt.conc.mode.nowMs * 1_000_000n;
+    if (rt.conc.mode.simCtx) return rt.conc.mode.simCtx.nowMs * 1_000_000n;
     return rt.host.timeNowNs ? rt.host.timeNowNs(rt) : 0n;
   },
   concSleepMs(rt: RilRuntime, ms: RilValue): RilValue | AwaitSignal {
     const dur = BigInt(ms as bigint | number);
-    if (rt.conc.mode.kind === "sim") {
-      const wakeMs = rt.conc.mode.nowMs + (dur > 0n ? dur : 0n);
+    const simCtx = rt.conc.mode.simCtx;
+    if (simCtx) {
+      const wakeMs = simCtx.nowMs + (dur > 0n ? dur : 0n);
+      const fiber = rt.activeFiber;
       let entry!: JsConcTimer;
       const promise = new Promise<void>((resolve) => {
-        entry = { wakeMs, seq: ++rt.conc.seq, resolve, cancelled: false };
-        rt.conc.timers.push(entry);
-        scheduleSimPump(rt.conc);
+        entry = { wakeMs, seq: ++simCtx.seq, fiber, resolve, cancelled: false };
+        simCtx.timers.push(entry);
       });
       return {
         $rilAwait: true,
@@ -2390,12 +2474,13 @@ export const $ops: RilRuntimeOps = {
     return rt.host.timeSleepMs ? rt.host.timeSleepMs(rt, ms) : $UNIT;
   },
   concYield(rt: RilRuntime): RilValue | AwaitSignal {
-    if (rt.conc.mode.kind === "sim") {
+    const simCtx = rt.conc.mode.simCtx;
+    if (simCtx) {
+      const fiber = rt.activeFiber;
       let entry!: JsConcYield;
       const promise = new Promise<void>((resolve) => {
-        entry = { resolve, cancelled: false };
-        rt.conc.yields.push(entry);
-        scheduleSimPump(rt.conc);
+        entry = { fiber, resolve, cancelled: false };
+        simCtx.yields.push(entry);
       });
       return {
         $rilAwait: true,
@@ -2440,18 +2525,25 @@ export const $ops: RilRuntimeOps = {
     const task: JsConcTask = {
       fiber: childFiber,
       promise: Promise.resolve($UNIT),
+      waiters: [],
       done: false,
       value: $UNIT,
       panic: null,
     };
-    const p = runAsync(rt, clo.fn, clo.env, [], childFiber, 0).then((val) => {
+    const p = runAsync(rt, clo.fn, clo.env, [], childFiber, 0, (val) => {
       task.done = true;
       if (childFiber.unwindState === UNWIND_PANIC) {
         task.panic = childFiber.panicMessage ?? "panic in spawned task";
       } else {
         task.value = val;
       }
-      return val;
+      // Synchronous waiter handoff: mark joining parents runnable BEFORE child parks/completes.
+      const simCtx = childFiber.simCtx;
+      for (const waiter of task.waiters) {
+        if (simCtx) simCtx.waiters.delete(waiter.fiber);
+        simMarkRunnable(waiter.fiber, simCtx);
+      }
+      task.waiters.length = 0;
     });
     (task as { promise: Promise<RilValue> }).promise = p;
     rt.conc.tasks.set(tid, task);
@@ -2472,15 +2564,36 @@ export const $ops: RilRuntimeOps = {
       }
       return task.value;
     }
+    const parentFiber = rt.activeFiber;
+    const simCtx = parentFiber.simCtx;
+    let rejectDeadlock!: (err: Error) => void;
+    const deadlockPromise = new Promise<never>((_resolve, reject) => {
+      rejectDeadlock = reject;
+    });
+    const waiter: JsSimWaiter = { fiber: parentFiber, reject: rejectDeadlock };
+    task.waiters.push(waiter);
+    if (simCtx) simCtx.waiters.set(parentFiber, rejectDeadlock);
+    const racePromise = Promise.race([task.promise, deadlockPromise]);
     return {
       $rilAwait: true,
-      promise: task.promise,
+      promise: racePromise,
       onResolve: (): RilValue => {
+        if (simCtx) simCtx.waiters.delete(parentFiber);
         if (task.panic !== null) {
           rt.raise(task.panic);
           return $UNIT;
         }
         return task.value;
+      },
+      onReject: (err: unknown): RilValue => {
+        if (simCtx) simCtx.waiters.delete(parentFiber);
+        rt.raise(err instanceof Error ? err.message : String(err));
+        return $UNIT;
+      },
+      cancel: (): void => {
+        if (simCtx) simCtx.waiters.delete(parentFiber);
+        const idx = task.waiters.indexOf(waiter);
+        if (idx >= 0) task.waiters.splice(idx, 1);
       },
     };
   },
@@ -2492,29 +2605,53 @@ export const $ops: RilRuntimeOps = {
   ): RilValue | AwaitSignal {
     const c1 = $unwrapDraft(firstClo) as RilClosure;
     const c2 = $unwrapDraft(secondClo) as RilClosure;
+    const parentFiber = rt.activeFiber;
+    const simCtx = parentFiber.simCtx;
     const f1 = createChildFiber(rt);
     const f2 = createChildFiber(rt);
     let settled = false;
-    const promise = new Promise<{ idx: bigint; val: RilValue; panic: string | null }>((resolve) => {
-      runAsync(rt, c1.fn, c1.env, [], f1, 0).then((v) => {
-        if (settled) return;
-        settled = true;
-        cancelFiber(rt, f2);
-        const panic = f1.unwindState === UNWIND_PANIC ? (f1.panicMessage ?? "panic") : null;
-        resolve({ idx: 0n, val: v, panic });
-      });
-      runAsync(rt, c2.fn, c2.env, [], f2, 0).then((v) => {
-        if (settled) return;
-        settled = true;
-        cancelFiber(rt, f1);
-        const panic = f2.unwindState === UNWIND_PANIC ? (f2.panicMessage ?? "panic") : null;
-        resolve({ idx: 1n, val: v, panic });
-      });
-    });
+    let syncResult: { idx: bigint; val: RilValue; panic: string | null } | null = null;
+    let resolveRace!: (res: { idx: bigint; val: RilValue; panic: string | null }) => void;
+    let rejectRace!: (err: Error) => void;
+    const promise = new Promise<{ idx: bigint; val: RilValue; panic: string | null }>(
+      (resolve, reject) => {
+        resolveRace = resolve;
+        rejectRace = reject;
+      },
+    );
+    const settleWinner = (idx: bigint, winner: RilFiber, loser: RilFiber, val: RilValue): void => {
+      if (settled) return;
+      settled = true;
+      cancelFiber(rt, loser);
+      const panic = winner.unwindState === UNWIND_PANIC ? (winner.panicMessage ?? "panic") : null;
+      const res: { idx: bigint; val: RilValue; panic: string | null } = { idx, val, panic };
+      syncResult = res;
+      if (simCtx) {
+        simCtx.waiters.delete(parentFiber);
+        simMarkRunnable(parentFiber, simCtx);
+      }
+      resolveRace(res);
+    };
+    if (simCtx) simCtx.waiters.set(parentFiber, rejectRace);
+    void runAsync(rt, c1.fn, c1.env, [], f1, 0, (v) => settleWinner(0n, f1, f2, v));
+    if (!settled) {
+      void runAsync(rt, c2.fn, c2.env, [], f2, 0, (v) => settleWinner(1n, f2, f1, v));
+    }
+    if (syncResult !== null) {
+      const res = syncResult as { idx: bigint; val: RilValue; panic: string | null };
+      if (simCtx) simCtx.waiters.delete(parentFiber);
+      if (res.panic !== null) {
+        rt.raise(res.panic);
+        return 0n;
+      }
+      outSlot[0] = res.val;
+      return res.idx;
+    }
     return {
       $rilAwait: true,
       promise,
       onResolve: (raw: unknown): RilValue => {
+        if (simCtx) simCtx.waiters.delete(parentFiber);
         const res = raw as { idx: bigint; val: RilValue; panic: string | null };
         if (res.panic !== null) {
           rt.raise(res.panic);
@@ -2523,7 +2660,13 @@ export const $ops: RilRuntimeOps = {
         outSlot[0] = res.val;
         return res.idx;
       },
+      onReject: (err: unknown): RilValue => {
+        if (simCtx) simCtx.waiters.delete(parentFiber);
+        rt.raise(err instanceof Error ? err.message : String(err));
+        return 0n;
+      },
       cancel: (): void => {
+        if (simCtx) simCtx.waiters.delete(parentFiber);
         if (!settled) {
           settled = true;
           cancelFiber(rt, f2);
@@ -2534,16 +2677,24 @@ export const $ops: RilRuntimeOps = {
   },
   concBlocking(rt: RilRuntime, workClo: RilValue): RilValue | AwaitSignal {
     const clo = $unwrapDraft(workClo) as RilClosure;
+    const parentFiber = rt.activeFiber;
+    const simCtx = rt.conc.mode.simCtx;
     const childFiber = createChildFiber(rt);
-    const promise = (
-      rt.conc.mode.kind === "sim"
-        ? new Promise<void>((resolve) => {
-            const entry: JsConcYield = { resolve, cancelled: false };
-            rt.conc.yields.push(entry);
-            scheduleSimPump(rt.conc);
-          })
-        : Promise.resolve()
-    ).then(() => runAsync(rt, clo.fn, clo.env, [], childFiber, 0));
+    let yieldEntry: JsConcYield | null = null;
+    const start = simCtx
+      ? new Promise<void>((resolve) => {
+          yieldEntry = { fiber: childFiber, resolve, cancelled: false };
+          simCtx.yields.push(yieldEntry);
+        })
+      : Promise.resolve();
+    const promise = start.then(() =>
+      runAsync(rt, clo.fn, clo.env, [], childFiber, 0, () => {
+        if (simCtx) {
+          simCtx.waiters.delete(parentFiber);
+          simMarkRunnable(parentFiber, simCtx);
+        }
+      }),
+    );
     return {
       $rilAwait: true,
       promise,
@@ -2554,7 +2705,10 @@ export const $ops: RilRuntimeOps = {
         }
         return raw as RilValue;
       },
-      cancel: (): void => cancelFiber(rt, childFiber),
+      cancel: (): void => {
+        if (yieldEntry) yieldEntry.cancelled = true;
+        cancelFiber(rt, childFiber);
+      },
     };
   },
   finish(rt: RilRuntime, value: RilValue): number {

@@ -1045,12 +1045,59 @@ fn main() @io -> () {
         })
     })
 
-    Io::with_host(\-> Io::println("{c_val}:{rb_ok}|{sim_res}|{host_res}"))
+    -- 4. Multi-hop `Conc::sim` exact runnable accounting: sibling yields + nested joins must
+    --    all finish at `now_ms == 0` BEFORE the 50ms timer wakes, deterministically across runs.
+    let run_det = \-> {
+        with Sync::fence = \-> ()
+        let log = Sync::SharedCell::create(State.{ count: 0, trace: [] })
+        Conc::sim(77, 0, \-> {
+            Conc::scope(\mut s -> {
+                let sleeper = Conc::spawn(mut s, \-> {
+                    Time::sleep_ms(50)
+                    log_ev(log, 999)
+                    Time::now_ms()
+                })
+                let worker = Conc::spawn(mut s, \-> {
+                    Conc::scope(\mut inner -> {
+                        let c1 = Conc::spawn(mut inner, \-> {
+                            Conc::yield_now()
+                            Conc::yield_now()
+                            log_ev(log, Time::now_ms() + 1)
+                        })
+                        let c2 = Conc::spawn(mut inner, \-> {
+                            Conc::yield_now()
+                            log_ev(log, Time::now_ms() + 2)
+                        })
+                        Conc::join(c1)
+                        Conc::join(c2)
+                    })
+                    log_ev(log, Time::now_ms() + 3)
+                })
+                Conc::join(worker)
+                let wake_t = Conc::join(sleeper)
+                let tr = Sync::SharedCell::load(log).trace
+                let last = tr?[len(tr) - 1] ?? 0
+                "{wake_t}:{len(tr)}:{last}:{tr?[0] ?? 0}:{tr?[1] ?? 0}:{tr?[2] ?? 0}"
+            })
+        })
+    }
+    let d1 = run_det()
+    let d2 = run_det()
+    let det_eq = if d1 == d2 { 1 } else { 0 }
+
+    Io::with_host(\-> Io::println("{c_val}:{rb_ok}|{sim_res}|{host_res}|{det_eq}:{d1}"))
 }
 "#;
     let out = compile_ril_to_js(source, CompileTarget::JsNode, Unit::Bin, "conc_js.ril")
         .unwrap_or_else(|diags| panic!("js conc compile failed: {diags:#?}"));
     let (code, stdout, stderr) = run_js_in_node(&out.js, &[]);
     assert_eq!(code, 0, "stderr:\n{stderr}\nstdout:\n{stdout}");
-    assert_eq!(stdout.trim(), "15:1|77:100:2,1|42:fast");
+    assert!(
+        stdout
+            .trim()
+            .starts_with("15:1|77:100:2,1|42:fast|1:50:4:999:")
+            && stdout.trim().ends_with(":3"),
+        "unexpected js conc output: {}",
+        stdout.trim()
+    );
 }

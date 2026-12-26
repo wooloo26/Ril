@@ -411,6 +411,10 @@ mod linux_uring {
             let _ = self.push_sqe(sqe);
         }
 
+        pub(super) fn ring_fd(&self) -> i32 {
+            self.ring_fd
+        }
+
         pub(super) fn pop_cqe(&self) -> Option<(u64, i32)> {
             // SAFETY: CQ ring pointers are mapped and exclusively accessed under spinlock.
             unsafe {
@@ -425,12 +429,12 @@ mod linux_uring {
             }
         }
 
-        pub(super) fn wait_one_cqe(&self) {
-            // SAFETY: blocks until at least 1 CQE is available.
+        pub(super) fn wait_one_cqe_fd(ring_fd: i32) {
+            // SAFETY: blocks until at least 1 CQE is available on the process-lifetime `ring_fd`.
             unsafe {
                 let _ = syscall(
                     SYS_IO_URING_ENTER,
-                    i64::from(self.ring_fd),
+                    i64::from(ring_fd),
                     0i64,
                     1i64,
                     i64::from(IORING_ENTER_GETEVENTS),
@@ -565,21 +569,39 @@ pub fn ring_submit_write(fd_val: u64, buf_handle: u64) -> u64 {
     submit_op(true, fd_val, buf_handle)
 }
 
-/// Returns `(fd, poll_events)` if `op_id` is a pending non-uring op that can be polled
-/// cooperatively inside an M:N fiber scheduler (`POLLIN = 1`, `POLLOUT = 4`).
-pub fn ring_op_poll_info(op_id: u64) -> Option<(i32, i16)> {
+/// Descriptor of how a cooperative M:N fiber scheduler should poll a pending `Ring` op.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RingPollWait {
+    /// Linux `io_uring` shared ring fd (poll with `POLLIN = 1` in a loop, draining CQEs each turn).
+    UringFd(i32),
+    /// Portable fallback target fd with poll event mask (`POLLIN = 1` or `POLLOUT = 4`).
+    TargetFd(i32, i16),
+}
+
+/// Returns a cooperative poll target if `op_id` is still pending, draining any completed
+/// Linux `io_uring` CQEs first so already-completed ops return `None` immediately.
+pub fn ring_op_poll_info(op_id: u64) -> Option<RingPollWait> {
     let (idx, generation) = unpack_op_id(op_id)?;
     RING_TABLE.with(|table| {
+        #[cfg(all(target_os = "linux", not(miri), not(feature = "no-std")))]
+        drain_cqes(table);
         let slot = table.slots.get(idx)?;
-        if slot.kind == OP_FREE
-            || slot.generation != generation
-            || slot.state == STATE_DONE
-            || slot.using_uring
-        {
+        if slot.kind == OP_FREE || slot.generation != generation || slot.state == STATE_DONE {
+            return None;
+        }
+        if slot.using_uring {
+            #[cfg(all(target_os = "linux", not(miri), not(feature = "no-std")))]
+            {
+                return table
+                    .uring
+                    .as_ref()
+                    .map(|u| RingPollWait::UringFd(u.ring_fd()));
+            }
+            #[cfg(not(all(target_os = "linux", not(miri), not(feature = "no-std"))))]
             return None;
         }
         let ev = if slot.kind == OP_WRITE { 4i16 } else { 1i16 };
-        Some((slot.fd, ev))
+        Some(RingPollWait::TargetFd(slot.fd, ev))
     })
 }
 
@@ -616,7 +638,8 @@ pub fn ring_wait(op_id: u64) -> u64 {
     loop {
         enum Action {
             Done,
-            WaitUring,
+            #[cfg(all(target_os = "linux", not(miri), not(feature = "no-std")))]
+            WaitUring(i32),
             RunFallback {
                 is_write: bool,
                 fd: i32,
@@ -632,7 +655,11 @@ pub fn ring_wait(op_id: u64) -> u64 {
             if slot.kind == OP_FREE || slot.generation != generation || slot.state == STATE_DONE {
                 Action::Done
             } else if slot.using_uring {
-                Action::WaitUring
+                #[cfg(all(target_os = "linux", not(miri), not(feature = "no-std")))]
+                if let Some(ref uring) = table.uring {
+                    return Action::WaitUring(uring.ring_fd());
+                }
+                Action::Done
             } else {
                 Action::RunFallback {
                     is_write: slot.kind == OP_WRITE,
@@ -643,17 +670,11 @@ pub fn ring_wait(op_id: u64) -> u64 {
         });
         match act {
             Action::Done => return 0,
-            Action::WaitUring => {
-                #[cfg(all(target_os = "linux", not(miri), not(feature = "no-std")))]
-                RING_TABLE.with(|table| {
-                    drain_cqes(table);
-                    if table.slots.get(idx).is_some_and(|s| s.state != STATE_DONE)
-                        && let Some(ref uring) = table.uring
-                    {
-                        uring.wait_one_cqe();
-                        drain_cqes(table);
-                    }
-                });
+            #[cfg(all(target_os = "linux", not(miri), not(feature = "no-std")))]
+            Action::WaitUring(ring_fd) => {
+                // Wait outside `RING_TABLE` spinlock so concurrent submit/poll/cancel on other
+                // threads or fibers cannot deadlock against a blocking `io_uring_enter`.
+                linux_uring::KernelUring::wait_one_cqe_fd(ring_fd);
             }
             Action::RunFallback {
                 is_write,

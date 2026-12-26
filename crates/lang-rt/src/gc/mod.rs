@@ -22,6 +22,9 @@ pub(crate) struct SharedHeap {
     /// While `> 0`, threads bump-allocate into independent 64 KiB Immix TLAB blocks without
     /// running STW sweep; upon rejoin, worker blocks merge back before GC resumes.
     pub(crate) active_workers: AtomicUsize,
+    /// Dedicated count of active `Par::join` worker threads, capped to prevent OS thread
+    /// explosion under deep recursive fork-join parallelism.
+    pub(crate) active_par_workers: AtomicUsize,
     /// Owned `AtomicU64` slots for `Sync::SharedCell` (traced as GC roots on every cycle).
     shared_cells: Mutex<Vec<usize>>,
 }
@@ -55,6 +58,7 @@ impl SharedHeap {
     pub(crate) fn new() -> Self {
         Self {
             active_workers: AtomicUsize::new(0),
+            active_par_workers: AtomicUsize::new(0),
             shared_cells: Mutex::new(Vec::new()),
         }
     }
