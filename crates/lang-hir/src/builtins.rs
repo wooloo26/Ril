@@ -455,6 +455,46 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Some(ProcKill),
             GC,
         ),
+        prim(
+            "Process",
+            "spawn_piped_raw",
+            Runtime,
+            Some(Op::ProcSpawnPiped),
+            Some(ProcSpawnPiped),
+            GC_BLOCK,
+        ),
+        prim(
+            "Process",
+            "exec_raw",
+            Runtime,
+            Some(Op::ProcExec),
+            Some(ProcExec),
+            GC_BLOCK_DIV,
+        ),
+        prim(
+            "Process",
+            "signal_host_enter_raw",
+            Runtime,
+            Some(Op::ProcSignalEnter),
+            Some(ProcSignalEnter),
+            GC,
+        ),
+        prim(
+            "Process",
+            "signal_host_wait_raw",
+            Runtime,
+            Some(Op::ProcSignalWait),
+            Some(ProcSignalWait),
+            GC,
+        ),
+        prim(
+            "Process",
+            "signal_host_exit_raw",
+            Runtime,
+            Some(Op::ProcSignalExit),
+            Some(ProcSignalExit),
+            GC,
+        ),
         // Time
         prim(
             "Time",
@@ -1100,6 +1140,22 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Sys::Io",
+            "raw_fd_set_nonblocking",
+            Runtime,
+            Some(Op::SysFdSetNonblocking),
+            Some(SysFdSetNonblocking),
+            NONE,
+        ),
+        prim(
+            "Sys::Io",
+            "raw_fd_poll_many",
+            Runtime,
+            Some(Op::SysFdPollMany),
+            Some(SysFdPollMany),
+            BLOCK,
+        ),
+        prim(
+            "Sys::Io",
             "raw_fd_ioctl",
             Runtime,
             Some(Op::SysFdIoctl),
@@ -1699,7 +1755,136 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         prim("Conc", "spawn", Runtime, None, Some(ConcSpawn), GC),
         prim("Conc", "join", Runtime, None, Some(ConcJoin), GC),
         prim("Conc", "race", Runtime, None, Some(ConcRace), GC),
+        prim("Conc", "race_any", Runtime, None, Some(ConcRaceAny), GC),
+        prim(
+            "Conc",
+            "wait_fd_raw",
+            Runtime,
+            Some(Op::ConcWaitFd),
+            Some(ConcWaitFd),
+            GC,
+        ),
         prim("Conc", "blocking", Runtime, None, Some(ConcBlocking), GC),
+        prim(
+            "Conc::Channel",
+            "bounded",
+            Runtime,
+            None,
+            Some(ConcChanBounded),
+            GC,
+        ),
+        prim(
+            "Conc::Channel",
+            "send",
+            Runtime,
+            None,
+            Some(ConcChanSend),
+            GC,
+        ),
+        prim(
+            "Conc::Channel",
+            "send_new",
+            Runtime,
+            None,
+            Some(ConcChanSendNew),
+            GC,
+        ),
+        prim(
+            "Conc::Channel",
+            "try_send",
+            Runtime,
+            None,
+            Some(ConcChanTrySend),
+            GC,
+        ),
+        prim(
+            "Conc::Channel",
+            "try_send_new",
+            Runtime,
+            None,
+            Some(ConcChanTrySendNew),
+            GC,
+        ),
+        prim(
+            "Conc::Channel",
+            "recv",
+            Runtime,
+            None,
+            Some(ConcChanRecv),
+            GC,
+        ),
+        prim(
+            "Conc::Channel",
+            "recv_new",
+            Runtime,
+            None,
+            Some(ConcChanRecvNew),
+            GC,
+        ),
+        prim(
+            "Conc::Channel",
+            "try_recv",
+            Runtime,
+            None,
+            Some(ConcChanTryRecv),
+            GC,
+        ),
+        prim(
+            "Conc::Channel",
+            "close_tx",
+            Runtime,
+            None,
+            Some(ConcChanCloseTx),
+            NONE,
+        ),
+        prim(
+            "Conc::Channel",
+            "close_rx",
+            Runtime,
+            None,
+            Some(ConcChanCloseRx),
+            NONE,
+        ),
+        prim(
+            "Conc::Watch",
+            "create",
+            Runtime,
+            None,
+            Some(ConcWatchCreate),
+            GC,
+        ),
+        prim(
+            "Conc::Watch",
+            "send",
+            Runtime,
+            None,
+            Some(ConcWatchSend),
+            GC,
+        ),
+        prim(
+            "Conc::Watch",
+            "latest",
+            Runtime,
+            None,
+            Some(ConcWatchLatest),
+            GC,
+        ),
+        prim(
+            "Conc::Watch",
+            "changed_since",
+            Runtime,
+            None,
+            Some(ConcWatchChanged),
+            GC,
+        ),
+        prim(
+            "Conc::Watch",
+            "close",
+            Runtime,
+            None,
+            Some(ConcWatchClose),
+            NONE,
+        ),
         prim(
             "Conc",
             "sim_enter_raw",
@@ -1824,14 +2009,22 @@ pub fn public_std_target_capability(module_name: &str, name: &str) -> TargetCapa
             "with_host" | "with_read_host" | "temp_dir" | "remove_temp_dir" | "cleanup_temp_dir",
         )
         | ("Env", "with_host")
-        | ("Process", "with_host" | "exit" | "spawn" | "wait" | "try_wait" | "kill" | "cleanup")
+        | (
+            "Process",
+            "with_host" | "with_signal_host" | "exit" | "spawn" | "wait" | "try_wait" | "kill"
+            | "cleanup" | "exec",
+        )
         | ("Os", "with_host")
         | ("Net", "with_host" | "with_tcp_host" | "with_udp_host" | "with_dns_host") => {
             TargetCapability::OsHost
         }
         ("Io", "with_host") => TargetCapability::Stdin,
         ("Time", "with_host" | "with_sleep_host") => TargetCapability::SyncSleep,
-        ("Sys::Buf", _) | ("Sys::Io", _) | ("Sys", "exit") => TargetCapability::NativeSys,
+        ("Sys::Buf", _)
+        | ("Sys::Io", _)
+        | ("Sys", "exit")
+        | ("Conc", "wait_fd")
+        | ("Process", "spawn_piped") => TargetCapability::NativeSys,
         _ => TargetCapability::All,
     }
 }
@@ -2040,6 +2233,8 @@ pub(super) fn sub_module(parent: &'static str, sub: &str) -> Option<&'static str
         ("Sync", "Mutex") => Some("Sync::Mutex"),
         ("Sync", "Channel") => Some("Sync::Channel"),
         ("Sync", "SharedCell") => Some("Sync::SharedCell"),
+        ("Conc", "Channel") => Some("Conc::Channel"),
+        ("Conc", "Watch") => Some("Conc::Watch"),
         _ => None,
     }
 }
@@ -2415,7 +2610,31 @@ mod tests {
             | Intrinsic::ConcSpawn
             | Intrinsic::ConcJoin
             | Intrinsic::ConcRace
+            | Intrinsic::ConcRaceAny
+            | Intrinsic::ConcWaitFd
             | Intrinsic::ConcBlocking
+            | Intrinsic::ConcChanBounded
+            | Intrinsic::ConcChanSend
+            | Intrinsic::ConcChanSendNew
+            | Intrinsic::ConcChanTrySend
+            | Intrinsic::ConcChanTrySendNew
+            | Intrinsic::ConcChanRecv
+            | Intrinsic::ConcChanRecvNew
+            | Intrinsic::ConcChanTryRecv
+            | Intrinsic::ConcChanCloseTx
+            | Intrinsic::ConcChanCloseRx
+            | Intrinsic::ConcWatchCreate
+            | Intrinsic::ConcWatchSend
+            | Intrinsic::ConcWatchLatest
+            | Intrinsic::ConcWatchChanged
+            | Intrinsic::ConcWatchClose
+            | Intrinsic::ProcSpawnPiped
+            | Intrinsic::ProcExec
+            | Intrinsic::ProcSignalEnter
+            | Intrinsic::ProcSignalWait
+            | Intrinsic::ProcSignalExit
+            | Intrinsic::SysFdSetNonblocking
+            | Intrinsic::SysFdPollMany
             | Intrinsic::ConcSimEnter
             | Intrinsic::ConcSimExit
             | Intrinsic::ConcHostEnter

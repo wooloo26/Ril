@@ -251,3 +251,42 @@ fn bad(k: Ctl<fn() @io -> ()>) -> () {
 -- ^ E0612
     Ctl::unwind(k)
 }
+
+-- @case conc_spawn_rejects_capturing_linear_rx_e0625 compile-fail E0625
+use std/conc
+fn bad() @Conc @gc -> () {
+    let (tx, rx) = Conc::Channel::bounded<int>(1)
+    defer Conc::Channel::close_rx(rx)
+    with Conc::scope() as mut s
+    let _t = Conc::spawn(mut s, \-> {
+        --                      ^ E0625
+        match Conc::Channel::try_recv(ref rx) {
+            Ok(v) -> v
+            Err(_) -> 0
+        }
+    })
+    Conc::Channel::close_tx(tx)
+}
+
+-- @case conc_timeout_rejects_consuming_scoped_linear_e0528 compile-fail E0528
+use std/conc
+use std/prim::Sync
+use std/time
+fn bad() @Conc @Time::Sleep @Sync @gc -> () {
+    let (tx, rx) = Conc::Channel::bounded<int>(1)
+    --       ^ E0528
+    defer Conc::Channel::close_rx(rx)
+    let _ = Conc::timeout(10, \-> Conc::Channel::close_rx(rx))
+    Conc::Channel::close_tx(tx)
+}
+
+-- @case escaping_closure_rejects_capturing_linear_e0625 compile-fail E0625
+use std/conc
+fn bad() @Conc @gc -> () {
+    let (tx, rx) = Conc::Channel::bounded<int>(1)
+    defer Conc::Channel::close_rx(rx)
+    let f = \-> match Conc::Channel::try_recv(ref rx) { Ok(v) -> v; Err(_) -> 0 }
+    --      ^ E0625
+    let _ = f()
+    Conc::Channel::close_tx(tx)
+}

@@ -6,8 +6,10 @@
 
 use std/ctl
 pub use std/meta::Portable
-use std/prim::(I64, U62, U64)
+use std/prim::(Err, I32, I64, InBounds, NonEmpty, Ok, Positive, Sync, U32, U62, U64)
+use std/sync as SyncMod
 pub use std/sync::SharedCell
+use std/sys
 use std/time
 
 -- Cooperative concurrency capability effect.
@@ -28,9 +30,15 @@ pub type Winner<A, B> {
     Second(B)
 }
 
+-- Task closure alias used by `Conc::race_any`.
+pub type TaskFn<T, @E> = fn() @Conc @E -> T
+
 fn scope_enter_raw() -> |> U64
 
 fn scope_exit_raw(sid |> U64) -> ()
+
+-- lint: allow(mixed_ambient_io_and_capability) -- bridges OS fd polling onto the `@Conc` reactor
+fn wait_fd_raw(fd |> I32, events |> I32) @Conc @io -> |> I32
 
 fn sim_enter_raw(seed |> U64, start_ms |> U62) -> |> I64
 
@@ -80,14 +88,157 @@ pub fn race<A |> Portable, B |> Portable, @E1, @E2>(
     via second: fn() @Conc @E2 & -> infer B,
 ) @Conc @E1 @E2 @gc -> new Winner<A, B>
 
+-- Races all `tasks` concurrently, returning `(winner_index, value)` for the first task
+-- to finish and immediately cancelling + unwinding all remaining sibling tasks LIFO.
+pub fn race_any<T |> Portable, @E>(tasks: []TaskFn<T, @E> |> NonEmpty)
+    @Conc @E @gc
+    -> new (int |> InBounds<tasks>, T)
+
+-- Runs `action` with a cooperative deadline of `ms` milliseconds, cancelling any suspended
+-- `@Conc` operation (`Net`, `Aio`, `Conc::Channel`, `Conc::Watch`, `Conc::wait_fd`, `Time::sleep_ms`,
+-- `Process::Signal`) and unwinding armed `defer` cleanups LIFO on timeout.
+pub fn timeout<T |> Portable, @E>(
+    ms |> U62,
+    via action: fn() @Conc @E & -> infer T,
+) @Conc @Time::Sleep @E @gc -> new Time::Timeout<T> {
+    match race(action, \-> Time::sleep_ms(ms)) {
+        Winner::First(v) -> Time::Timeout::Completed(v)
+        Winner::Second() -> Time::Timeout::TimedOut
+    }
+}
+
+-- Cooperatively suspends the current fiber until OS file descriptor `fd` is ready for `events`
+-- (`Sys::Io::POLLIN` / `Sys::Io::POLLOUT`), returning the ready `revents` bitmask.
+-- Cancellable via `Conc::timeout`, `Conc::race`, `Conc::race_any`, and `Conc::scope`.
+-- lint: allow(mixed_ambient_io_and_capability) -- bridges OS fd polling onto the `@Conc` reactor
+pub fn wait_fd(ref fd: Sys::Io::Fd, events |> I32) @Conc @io @gc -> new !<U32, Sys::IoErr> {
+    let raw = wait_fd_raw(Sys::Io::fd_raw(ref fd), events)
+    if raw >= 0 { Ok(raw) } else { Err(Sys::Io::decode_io_err(raw)) }
+}
+
 -- Offloads a blocking non-`ctl` computation onto the runtime's dedicated blocking thread pool
 -- (or runs cooperatively under `Conc::sim` / `asyncio.to_thread` on Python) without starving
 -- cooperative fibers.
 pub fn blocking<T |> Portable, @E>(via work: fn() @E @no(ctl) & -> infer T) @Conc @E @gc -> infer T
 
--- Runs `action` under the host M:N concurrency runtime (`@Conc` + `@Time::Timer`), bridging
--- fibers, timers, non-blocking OS socket readiness, and the dedicated blocking pool to `@io`.
-pub fn with_host<T, @E>(via action: fn() @Conc @Time::Timer @E & -> infer T) @io @E @gc -> infer T {
+-- Fiber-suspending bounded MPSC/MPMC channel with backpressure and cancellation safety.
+-- Suspending `send`/`recv` park the calling fiber cooperatively (`@Conc`) rather than blocking
+-- OS threads, while `try_send`/`try_recv`/`close_tx`/`close_rx` are non-suspending (`defer`-safe).
+pub sub Channel {
+    use std/prim::(I64, Positive, Sync)
+
+    -- Deeply immutable portable sender handle, freely shared across fibers via plain `let`.
+    pub type Tx<T>(pkg I64)
+
+    -- Must-consume portable receiver handle (`defer Conc::Channel::close_rx(rx)`).
+    pub linear type Rx<T>(pkg I64)
+
+    -- Error returned when sending into a closed channel, returning the unsent payload `T`.
+    pub type SendErr<T> {
+        Closed(T)
+    }
+
+    -- Error returned by non-blocking `try_send` / `try_send_new`.
+    pub type TrySendErr<T> {
+        Full(T)
+        Closed(T)
+    }
+
+    -- Error returned when receiving from an empty, closed channel.
+    pub type RecvErr {
+        Closed
+    }
+
+    -- Error returned by non-blocking `try_recv`.
+    pub type TryRecvErr {
+        Empty
+        Closed
+    }
+
+    -- Creates a bounded cooperative channel with capacity `cap >= 1`.
+    pub fn bounded<T |> Super::Portable>(cap |> Positive) @gc -> new (Tx<T>, Rx<T>)
+
+    -- Cooperatively sends `value` into `tx`, suspending the current fiber if the buffer is full.
+    pub fn send<T>(tx: Tx<T>, value: T) @Super::Conc @Sync @gc -> new !<(), SendErr<T>>
+
+    -- Cooperatively sends an isolated `new` value into `tx`, suspending if the buffer is full.
+    pub fn send_new<T>(tx: Tx<T>, new value: T) @Super::Conc @Sync @gc -> new !<(), SendErr<T>>
+
+    -- Attempts to send `value` into `tx` without suspending.
+    pub fn try_send<T>(tx: Tx<T>, value: T) @Sync @gc -> new !<(), TrySendErr<T>>
+
+    -- Attempts to send an isolated `new` value into `tx` without suspending.
+    pub fn try_send_new<T>(tx: Tx<T>, new value: T) @Sync @gc -> new !<(), TrySendErr<T>>
+
+    -- Cooperatively receives the next value from `rx`, suspending until an item arrives or closes.
+    pub fn recv<T>(ref rx: Rx<T>) @Super::Conc @Sync @gc -> new !<T, RecvErr>
+
+    -- Cooperatively receives the next isolated `new` value from `rx`.
+    pub fn recv_new<T>(ref rx: Rx<T>) @Super::Conc @Sync @gc -> new !<T, RecvErr>
+
+    -- Attempts to receive the next value from `rx` without suspending.
+    pub fn try_recv<T>(ref rx: Rx<T>) @Sync @gc -> new !<T, TryRecvErr>
+
+    -- Closes the sending side `tx`, waking all suspended receivers.
+    pub fn close_tx<T>(tx: Tx<T>) @Sync -> ()
+
+    -- Closes and consumes the receiving side `rx`, waking all suspended senders (`defer`-safe).
+    pub fn close_rx<T>(rx: Rx<T>) @Sync -> ()
+}
+
+-- Latest-snapshot cooperative state slot (`@Conc`). Holds the most recent deeply immutable
+-- value paired with a monotonically increasing `Version` token; multiple readers observe
+-- zero-copy snapshots via `latest` and wait for newer versions via `changed_since` without
+-- lagging or hidden cursor mutation.
+pub sub Watch {
+    use std/prim::(I64, Sync, U62)
+
+    -- Deeply immutable portable publisher handle.
+    pub type Tx<T>(pkg I64)
+
+    -- Deeply immutable stateless observer handle (freely shared via plain `let`).
+    pub type Rx<T>(pkg I64)
+
+    -- Monotonically increasing snapshot version token returned by `latest` and `changed_since`.
+    pub type Version(sub U62)
+
+    -- Error returned by `changed_since` after the publisher closes the watch without a newer value.
+    pub type ClosedErr {
+        Closed
+    }
+
+    -- Creates a new watch initialized with deeply immutable snapshot `init`.
+    pub fn create<T |> Super::Portable>(init: T) @gc -> new (Tx<T>, Rx<T>)
+
+    -- Creates an additional stateless observer handle subscribed to `tx`.
+    pub fn subscribe<T>(tx: Tx<T>) -> Rx<T> {
+        Rx::(tx._)
+    }
+
+    -- Publishes `value` as the latest snapshot, incrementing the version and waking all waiters.
+    pub fn send<T>(tx: Tx<T>, value: T) @Sync @gc -> ()
+
+    -- Immediately returns `(current_snapshot, current_version)` without suspending.
+    pub fn latest<T>(rx: Rx<T>) @Sync @gc -> new (T, Version)
+
+    -- Cooperatively suspends until a version strictly greater than `since` is published,
+    -- returning `Ok(snapshot, next_version)` or `Err(ClosedErr::Closed)` once closed.
+    pub fn changed_since<T>(
+        rx: Rx<T>,
+        since: Version,
+    ) @Super::Conc @Sync @gc -> new !<(T, Version), ClosedErr>
+
+    -- Closes `tx`, waking all fibers waiting in `changed_since`.
+    pub fn close<T>(tx: Tx<T>) @Sync -> ()
+}
+
+-- Runs `action` under the host M:N concurrency runtime (`@Conc` + `@Time::Timer` + `@Sync`),
+-- bridging fibers, timers, non-blocking OS socket/fd readiness, channels, watches, and the
+-- dedicated blocking pool to `@io`.
+pub fn with_host<T, @E>(via action: fn() @Conc @Time::Timer @Sync @E & -> infer T)
+    @io @E @gc
+    -> infer T {
+    with SyncMod::with_host
     let prev = host_enter_raw()
     defer host_exit_raw(prev)
     with {
@@ -108,14 +259,15 @@ pub fn with_host<T, @E>(via action: fn() @Conc @Time::Timer @E & -> infer T) @io
 }
 
 -- Runs `action` under a seeded deterministic discrete-event concurrency & virtual-time
--- simulator (`@Conc` + `@Time::Timer`) with zero `@io`. Virtual time advances strictly when
--- all ready fibers are parked in `Time::sleep_ms`, making timeouts, races, and schedules
--- 100% reproducible from `seed`.
+-- simulator (`@Conc` + `@Time::Timer` + `@Sync`) with zero `@io`. Virtual time advances strictly
+-- when all ready fibers are parked in `Time::sleep_ms`, making timeouts, races, channels, watches,
+-- and schedules 100% reproducible from `seed`.
 pub fn sim<T, @E>(
     seed |> U64 = 1,
     start_ms |> U62 = 0,
-    via action: fn() @Conc @Time::Timer @E & -> infer T,
+    via action: fn() @Conc @Time::Timer @Sync @E & -> infer T,
 ) @E @gc -> infer T {
+    with Sync::fence = \-> ()
     let prev = sim_enter_raw(seed, start_ms)
     defer sim_exit_raw(prev)
     with {

@@ -66,6 +66,20 @@ export function createNodeHost() {
     const children = new Map();
     let nextChildId = 1n;
     // @ril-end-section
+    // @ril-section: CONC
+    const SIG_NAMES = [
+        "SIGINT",
+        "SIGTERM",
+        "SIGHUP",
+        "SIGUSR1",
+        "SIGUSR2",
+    ];
+    let sigRefCount = 0;
+    let nextSigToken = 1n;
+    const sigPending = [0, 0, 0, 0, 0];
+    const sigWaiters = [[], [], [], [], []];
+    const sigHandlers = [];
+    // @ril-end-section
     // @ril-section: NET
     const tcpStreams = new Map();
     const tcpListeners = new Map();
@@ -488,6 +502,85 @@ export function createNodeHost() {
             state.child.kill("SIGKILL");
             children.delete(hid);
             return $ok($UNIT);
+        },
+        procExec() {
+            return $err($mkStr("Process::exec is not supported on Node.js target"));
+        },
+        // @ril-end-section
+        // @ril-section: CONC
+        procSignalEnter() {
+            if (sigRefCount === 0) {
+                for (let i = 0; i < SIG_NAMES.length; i++) {
+                    sigPending[i] = 0;
+                    const idx = i;
+                    const fn = () => {
+                        const waiter = sigWaiters[idx].shift();
+                        if (waiter) {
+                            waiter();
+                        }
+                        else {
+                            sigPending[idx] = (sigPending[idx] ?? 0) + 1;
+                        }
+                    };
+                    sigHandlers[i] = fn;
+                    try {
+                        process.on(SIG_NAMES[i], fn);
+                    }
+                    catch {
+                        // Some POSIX signals (e.g. SIGUSR1 on Windows) may be unavailable.
+                    }
+                }
+            }
+            sigRefCount++;
+            return nextSigToken++;
+        },
+        procSignalWait(_rt, code) {
+            const idx = Number(code);
+            if (idx < 0 || idx >= SIG_NAMES.length)
+                return $UNIT;
+            if ((sigPending[idx] ?? 0) > 0) {
+                sigPending[idx] = sigPending[idx] - 1;
+                return $UNIT;
+            }
+            let waiterFn = null;
+            const promise = new Promise((resolve) => {
+                waiterFn = resolve;
+                sigWaiters[idx].push(resolve);
+            });
+            return {
+                $rilAwait: true,
+                promise,
+                onResolve: () => $UNIT,
+                cancel: () => {
+                    if (waiterFn) {
+                        const pos = sigWaiters[idx].indexOf(waiterFn);
+                        if (pos >= 0)
+                            sigWaiters[idx].splice(pos, 1);
+                        waiterFn = null;
+                    }
+                },
+            };
+        },
+        procSignalExit() {
+            if (sigRefCount <= 0)
+                return $UNIT;
+            sigRefCount--;
+            if (sigRefCount === 0) {
+                for (let i = 0; i < SIG_NAMES.length; i++) {
+                    const fn = sigHandlers[i];
+                    if (fn) {
+                        try {
+                            process.removeListener(SIG_NAMES[i], fn);
+                        }
+                        catch {
+                            // Ignore listener removal errors on unsupported signals.
+                        }
+                    }
+                    sigPending[i] = 0;
+                }
+                sigHandlers.length = 0;
+            }
+            return $UNIT;
         },
         // @ril-end-section
         // @ril-section: NET

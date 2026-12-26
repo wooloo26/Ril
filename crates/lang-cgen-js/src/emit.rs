@@ -1101,9 +1101,34 @@ fn emit_trampoline_runtime_cmd(op: RuntimeOp, args: &[Register], cleanup: bool) 
                 "{{ op: OP_FOREIGN, invoke: (rt, f, s, o) => $ops.concRace(rt, f, s, o), args: [{a0}, {a1}, {a2}], cleanup: {cl} }}"
             )
         }
+        RuntimeOp::ConcRaceAny => {
+            format!(
+                "{{ op: OP_FOREIGN, invoke: (rt, ts, o) => $ops.concRaceAny(rt, ts, o), args: [{a0}, {a1}], cleanup: {cl} }}"
+            )
+        }
+        RuntimeOp::ConcChanSend => {
+            format!(
+                "{{ op: OP_FOREIGN, invoke: (rt, h, v, f) => $ops.concChanSend(rt, h, v, f), args: [{a0}, {a1}, {a2}], cleanup: {cl} }}"
+            )
+        }
+        RuntimeOp::ConcChanRecv => {
+            format!(
+                "{{ op: OP_FOREIGN, invoke: (rt, h, o, f) => $ops.concChanRecv(rt, h, o, f), args: [{a0}, {a1}, {a2}], cleanup: {cl} }}"
+            )
+        }
+        RuntimeOp::ConcWatchChanged => {
+            format!(
+                "{{ op: OP_FOREIGN, invoke: (rt, h, s, o) => $ops.concWatchChanged(rt, h, s, o), args: [{a0}, {a1}, {a2}], cleanup: {cl} }}"
+            )
+        }
         RuntimeOp::ConcBlocking => {
             format!(
                 "{{ op: OP_FOREIGN, invoke: (rt, w) => $ops.concBlocking(rt, w), args: [{a0}], cleanup: {cl} }}"
+            )
+        }
+        RuntimeOp::ProcSignalWait => {
+            format!(
+                "{{ op: OP_FOREIGN, invoke: (rt, c) => rt.host.procSignalWait ? rt.host.procSignalWait(rt, c) : (rt.raise(\"Process::with_signal_host is unsupported on this JS host\"), $UNIT), args: [{a0}], cleanup: {cl} }}"
             )
         }
         _ => return None,
@@ -1200,6 +1225,22 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         RuntimeOp::ProcWait => format!("$rt.host.procWait($rt, {a0}, {a1})"),
         RuntimeOp::ProcTryWait => format!("$rt.host.procTryWait($rt, {a0})"),
         RuntimeOp::ProcKill => format!("$rt.host.procKill($rt, {a0})"),
+        RuntimeOp::ProcSpawnPiped => {
+            "(() => { throw new Error('native-only Process::spawn_piped is unsupported on JS targets'); })()"
+                .to_owned()
+        }
+        RuntimeOp::ProcExec => format!(
+            "($rt.host.procExec ? $rt.host.procExec($rt, {a0}, {a1}, {a2}, {a3}, {a4}) : $err($mkStr(\"Process::exec is unsupported on JS targets\")))"
+        ),
+        RuntimeOp::ProcSignalEnter => {
+            "($rt.host.procSignalEnter ? $rt.host.procSignalEnter($rt) : 0n)".to_owned()
+        }
+        RuntimeOp::ProcSignalWait => {
+            "($rt.raise(\"ProcSignalWait in straight-line position\"), $UNIT)".to_owned()
+        }
+        RuntimeOp::ProcSignalExit => {
+            format!("($rt.host.procSignalExit ? $rt.host.procSignalExit($rt, {a0}) : $UNIT)")
+        }
 
         // Numeric & Math
         RuntimeOp::Trunc => format!("$ops.trunc($rt, {a0})"),
@@ -1414,8 +1455,11 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         | RuntimeOp::SysFdOpen
         | RuntimeOp::SysFdClose
         | RuntimeOp::SysFdPoll
+        | RuntimeOp::SysFdSetNonblocking
+        | RuntimeOp::SysFdPollMany
         | RuntimeOp::SysFdIoctl
-        | RuntimeOp::SysExit => {
+        | RuntimeOp::SysExit
+        | RuntimeOp::ConcWaitFd => {
             format!(
                 "(() => {{ throw new Error('native-only std/sys op {op:?} is unsupported on JS targets'); }})()"
             )
@@ -1493,7 +1537,20 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         RuntimeOp::ConcYield => "$ops.concYield($rt)".to_owned(),
         RuntimeOp::ConcJoin => format!("$ops.concJoin($rt, {a0})"),
         RuntimeOp::ConcRace => format!("$ops.concRace($rt, {a0}, {a1}, {a2})"),
+        RuntimeOp::ConcRaceAny => format!("$ops.concRaceAny($rt, {a0}, {a1})"),
         RuntimeOp::ConcBlocking => format!("$ops.concBlocking($rt, {a0})"),
+        RuntimeOp::ConcChanNew => format!("$ops.concChanNew($rt, {a0})"),
+        RuntimeOp::ConcChanSend => format!("$ops.concChanSend($rt, {a0}, {a1}, {a2})"),
+        RuntimeOp::ConcChanTrySend => format!("$ops.concChanTrySend($rt, {a0}, {a1}, {a2})"),
+        RuntimeOp::ConcChanRecv => format!("$ops.concChanRecv($rt, {a0}, {a1}, {a2})"),
+        RuntimeOp::ConcChanTryRecv => format!("$ops.concChanTryRecv($rt, {a0}, {a1})"),
+        RuntimeOp::ConcChanCloseTx => format!("$ops.concChanCloseTx($rt, {a0})"),
+        RuntimeOp::ConcChanCloseRx => format!("$ops.concChanCloseRx($rt, {a0})"),
+        RuntimeOp::ConcWatchNew => format!("$ops.concWatchNew($rt, {a0})"),
+        RuntimeOp::ConcWatchSend => format!("$ops.concWatchSend($rt, {a0}, {a1})"),
+        RuntimeOp::ConcWatchLatest => format!("$ops.concWatchLatest($rt, {a0}, {a1})"),
+        RuntimeOp::ConcWatchChanged => format!("$ops.concWatchChanged($rt, {a0}, {a1}, {a2})"),
+        RuntimeOp::ConcWatchClose => format!("$ops.concWatchClose($rt, {a0})"),
         RuntimeOp::AioSubmitRead
         | RuntimeOp::AioSubmitWrite
         | RuntimeOp::AioWait

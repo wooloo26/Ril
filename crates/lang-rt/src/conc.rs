@@ -43,16 +43,21 @@ enum FiberResume {
     Start,
     Continue,
     Cancel,
+    FdReady(i16),
 }
 
 #[cfg(not(miri))]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 enum FiberYield {
     Yield,
     SleepUntilMs(u64),
     WaitFd { fd: i32, events: i16 },
     Join(u64),
+    JoinAny(Vec<u64>),
     WaitBlocking(u64),
+    WaitConcChanSend(u64),
+    WaitConcChanRecv(u64),
+    WaitConcWatch(u64),
 }
 
 #[cfg(not(miri))]
@@ -68,7 +73,11 @@ enum FiberStatus {
     Sleeping,
     WaitingFd,
     WaitingJoin,
+    WaitingRace,
     WaitingBlocking,
+    WaitingConcChanSend(u64),
+    WaitingConcChanRecv(u64),
+    WaitingConcWatch(u64),
     Completed(Value),
     Panicked(String),
     Cancelled,
@@ -87,6 +96,8 @@ struct FiberEntry {
     started: bool,
     status: FiberStatus,
     waiters: Vec<u64>,
+    pending_resume: Option<FiberResume>,
+    woken_chan: Option<(u64, bool)>,
 }
 
 #[cfg(not(miri))]
@@ -320,20 +331,26 @@ pub(crate) fn is_in_host_fiber(rt: &Runtime) -> bool {
     unsafe_code,
     reason = "suspends active corosensei fiber via thread-local Yielder"
 )]
-fn suspend_current(rt: &mut Runtime, msg: FiberYield) -> bool {
+fn suspend_current_ex(rt: &mut Runtime, msg: FiberYield) -> FiberResume {
     let yielder_ptr = FIBER_YIELDER.with(Cell::get);
     if yielder_ptr.is_null() {
-        return false;
+        return FiberResume::Continue;
     }
     // SAFETY: `yielder_ptr` points to the live `Yielder` on the current coroutine's entry frame.
     let resume = unsafe { (*yielder_ptr).suspend(msg) };
     if matches!(resume, FiberResume::Cancel) {
         rt.begin_abort();
-        true
-    } else {
-        false
     }
+    resume
 }
+
+#[cfg(not(miri))]
+fn suspend_current(rt: &mut Runtime, msg: FiberYield) -> bool {
+    matches!(suspend_current_ex(rt, msg), FiberResume::Cancel)
+}
+
+#[cfg(all(unix, not(miri)))]
+const POSIX_POLLNVAL: i16 = 0x0020;
 
 #[cfg(all(unix, not(miri)))]
 #[repr(C)]
@@ -349,14 +366,35 @@ unsafe extern "C" {
     fn poll(fds: *mut PosixPollFd, nfds: usize, timeout: i32) -> i32;
 }
 
+/// Immediately moves any fibers parked on `target_fd` back to the ready queue.
+/// Used by `Process::Signal` after draining newly arrived signal bytes from the shared self-pipe.
+#[cfg(not(miri))]
+pub(crate) fn wake_fd_waiters_for(rt: &mut Runtime, target_fd: i32) {
+    let mut remaining = Vec::with_capacity(rt.conc.fd_waiters.len());
+    for item in rt.conc.fd_waiters.drain(..) {
+        if item.1 == target_fd {
+            let tid = item.0;
+            if let Some(f) = rt.conc.fibers.get_mut(&tid)
+                && matches!(f.status, FiberStatus::WaitingFd)
+            {
+                f.pending_resume = Some(FiberResume::FdReady(1));
+                f.status = FiberStatus::Ready;
+                rt.conc.ready.push_back(tid);
+            }
+        } else {
+            remaining.push(item);
+        }
+    }
+    rt.conc.fd_waiters = remaining;
+}
+
+#[cfg(miri)]
+pub(crate) fn wake_fd_waiters_for(_rt: &mut Runtime, _target_fd: i32) {}
+
 /// Cooperatively yields the current host fiber (or drives the M:N scheduler when called from
 /// the root task inside `Conc::with_host`) until OS `fd` is ready for `events`
 /// (`POLLIN = 1`, `POLLOUT = 4`), or returns `true` if cancelled/unwinding.
 #[cfg(not(miri))]
-#[allow(
-    unsafe_code,
-    reason = "POSIX poll on root host task while driving cooperative fibers"
-)]
 pub(crate) fn yield_wait_fd(rt: &mut Runtime, fd: i32, events: i16) -> bool {
     if !rt.conc.is_host() {
         return false;
@@ -364,25 +402,19 @@ pub(crate) fn yield_wait_fd(rt: &mut Runtime, fd: i32, events: i16) -> bool {
     if in_fiber() {
         return suspend_current(rt, FiberYield::WaitFd { fd, events });
     }
-    // Root task inside `Conc::with_host`: pump ready fibers / timers / fd waiters so sibling
-    // tasks (e.g. a spawned client connecting to our listening socket) make progress without
-    // deadlocking the scheduler thread.
+    // Root task inside `Conc::with_host`: poll `fd` together with all sibling fiber fds in one
+    // syscall while pumping ready fibers and timers.
     #[cfg(unix)]
     {
-        let mut pfd = PosixPollFd {
-            fd,
-            events,
-            revents: 0,
-        };
-        // First do a non-blocking poll check.
-        // SAFETY: `pfd` is a valid stack PosixPollFd of length 1.
-        if unsafe { poll(&raw mut pfd, 1, 0) } > 0 {
+        let (_, rev) = poll_fd_waiters(rt, 0, Some((fd, events)));
+        if rev.is_some() {
             return rt.unwinding != 0;
         }
-        if !drive_scheduler_step(rt, Some(rt.conc.now_ms().saturating_add(5))) {
-            // SAFETY: no other fibers runnable; wait briefly on `fd`.
-            let _ = unsafe { poll(&raw mut pfd, 1, 10) };
-        }
+        let _ = drive_scheduler_step_inner(
+            rt,
+            Some(rt.conc.now_ms().saturating_add(10)),
+            Some((fd, events)),
+        );
         rt.unwinding != 0
     }
     #[cfg(not(unix))]
@@ -392,6 +424,74 @@ pub(crate) fn yield_wait_fd(rt: &mut Runtime, fd: i32, events: i16) -> bool {
             std::thread::sleep(Duration::from_millis(1));
         }
         rt.unwinding != 0
+    }
+}
+
+/// Cooperatively waits for `fd` to become ready for `events`, returning `revents >= 0` or a
+/// normalized negative `Sys::IoErr` wire code (`-7` InvalidFd on `POLLNVAL`, `-9` Unsupported).
+pub(crate) fn conc_wait_fd(rt: &mut Runtime, fd_val: Value, events_val: Value) -> Value {
+    let Some(fd_i) = fd_val.small_int() else {
+        return rt.gc.int_i64(-8);
+    };
+    if fd_i < 0 {
+        return rt.gc.int_i64(-7);
+    }
+    let events = events_val.small_int().unwrap_or(0) as i16;
+    if !rt.conc.is_host() {
+        return rt.gc.int_i64(-9);
+    }
+    #[cfg(all(unix, not(miri)))]
+    {
+        let fd = fd_i as i32;
+        if in_fiber() {
+            return match suspend_current_ex(rt, FiberYield::WaitFd { fd, events }) {
+                FiberResume::Cancel => rt.gc.int_i64(0),
+                FiberResume::FdReady(rev) => {
+                    if (rev & POSIX_POLLNVAL) != 0 {
+                        rt.gc.int_i64(-7)
+                    } else {
+                        rt.gc.int_i64(i64::from(rev as u16))
+                    }
+                }
+                _ => rt.gc.int_i64(0),
+            };
+        }
+        loop {
+            if rt.unwinding != 0 {
+                return rt.gc.int_i64(0);
+            }
+            let (_, immediate_rev) = poll_fd_waiters(rt, 0, Some((fd, events)));
+            if let Some(rev) = immediate_rev {
+                return if (rev & POSIX_POLLNVAL) != 0 {
+                    rt.gc.int_i64(-7)
+                } else {
+                    rt.gc.int_i64(i64::from(rev as u16))
+                };
+            }
+            let (progressed, rev_opt) = drive_scheduler_step_inner(rt, None, Some((fd, events)));
+            if let Some(rev) = rev_opt {
+                return if (rev & POSIX_POLLNVAL) != 0 {
+                    rt.gc.int_i64(-7)
+                } else {
+                    rt.gc.int_i64(i64::from(rev as u16))
+                };
+            }
+            if !progressed {
+                let (_, waited_rev) = poll_fd_waiters(rt, 10, Some((fd, events)));
+                if let Some(rev) = waited_rev {
+                    return if (rev & POSIX_POLLNVAL) != 0 {
+                        rt.gc.int_i64(-7)
+                    } else {
+                        rt.gc.int_i64(i64::from(rev as u16))
+                    };
+                }
+            }
+        }
+    }
+    #[cfg(any(not(unix), miri))]
+    {
+        let _ = (fd_i, events);
+        rt.gc.int_i64(-9)
     }
 }
 
@@ -534,6 +634,8 @@ fn spawn_fiber_in_scope(rt: &mut Runtime, sid: Option<u64>, task_clo: Value) -> 
             started: false,
             status: FiberStatus::Ready,
             waiters: Vec::new(),
+            pending_resume: None,
+            woken_chan: None,
         },
     );
     if let Some(scope_id) = sid
@@ -563,12 +665,74 @@ fn pick_next_ready(rt: &mut Runtime) -> Option<u64> {
 fn wake_waiters(rt: &mut Runtime, waiters: Vec<u64>) {
     for wid in waiters {
         if let Some(wf) = rt.conc.fibers.get_mut(&wid)
-            && matches!(wf.status, FiberStatus::WaitingJoin)
+            && matches!(
+                wf.status,
+                FiberStatus::WaitingJoin | FiberStatus::WaitingRace
+            )
         {
             wf.status = FiberStatus::Ready;
             rt.conc.ready.push_back(wid);
         }
     }
+}
+
+#[cfg(not(miri))]
+fn wake_conc_fiber(rt: &mut Runtime, wid: u64, woken_chan_hint: Option<(u64, bool)>) {
+    if let Some(wf) = rt.conc.fibers.get_mut(&wid) {
+        if matches!(
+            wf.status,
+            FiberStatus::WaitingConcChanSend(_)
+                | FiberStatus::WaitingConcChanRecv(_)
+                | FiberStatus::WaitingConcWatch(_)
+        ) {
+            wf.status = FiberStatus::Ready;
+            wf.woken_chan = woken_chan_hint;
+            rt.conc.ready.push_back(wid);
+        }
+        return;
+    }
+    // Called from a forked worker thread (`Par::join` / `Conc::blocking`): post wakeup for Pool 1.
+    if let Ok(mut queue) = rt.gc.shared.external_wakes.lock() {
+        queue.push((wid, woken_chan_hint));
+        rt.gc
+            .shared
+            .external_wakes_pending
+            .store(true, Ordering::Release);
+    }
+}
+
+#[cfg(not(miri))]
+fn drain_external_wakes(rt: &mut Runtime) -> bool {
+    if !rt.gc.shared.external_wakes_pending.load(Ordering::Acquire) {
+        return false;
+    }
+    let items = {
+        let Ok(mut queue) = rt.gc.shared.external_wakes.lock() else {
+            return false;
+        };
+        rt.gc
+            .shared
+            .external_wakes_pending
+            .store(false, Ordering::Release);
+        std::mem::take(&mut *queue)
+    };
+    let mut woke = false;
+    for (wid, hint) in items {
+        if let Some(wf) = rt.conc.fibers.get_mut(&wid)
+            && matches!(
+                wf.status,
+                FiberStatus::WaitingConcChanSend(_)
+                    | FiberStatus::WaitingConcChanRecv(_)
+                    | FiberStatus::WaitingConcWatch(_)
+            )
+        {
+            wf.status = FiberStatus::Ready;
+            wf.woken_chan = hint;
+            rt.conc.ready.push_back(wid);
+            woke = true;
+        }
+    }
+    woke
 }
 
 #[cfg(not(miri))]
@@ -589,11 +753,18 @@ fn step_fiber(rt: &mut Runtime, tid: u64, resume_msg: FiberResume) {
         rt.conc.fibers.insert(tid, entry);
         return;
     };
-    let input = if !entry.started && !matches!(resume_msg, FiberResume::Cancel) {
+    let input = if matches!(resume_msg, FiberResume::Cancel) {
+        entry.pending_resume = None;
+        entry.woken_chan = None;
+        FiberResume::Cancel
+    } else if !entry.started {
         entry.started = true;
+        entry.pending_resume = None;
+        entry.woken_chan = None;
         FiberResume::Start
     } else {
-        resume_msg
+        entry.woken_chan = None;
+        entry.pending_resume.take().unwrap_or(resume_msg)
     };
 
     // Expose `rt` provenance for the coroutine entry closure before switching stacks.
@@ -659,8 +830,45 @@ fn step_fiber(rt: &mut Runtime, tid: u64, resume_msg: FiberResume) {
                         }
                     }
                 }
+                FiberYield::JoinAny(targets) => {
+                    let any_done = targets.iter().any(|target| {
+                        rt.conc.fibers.get(target).is_none_or(|t| {
+                            matches!(
+                                t.status,
+                                FiberStatus::Completed(_)
+                                    | FiberStatus::Panicked(_)
+                                    | FiberStatus::Cancelled
+                            )
+                        })
+                    });
+                    if any_done {
+                        entry.status = FiberStatus::Ready;
+                        rt.conc.fibers.insert(tid, entry);
+                        rt.conc.ready.push_back(tid);
+                    } else {
+                        entry.status = FiberStatus::WaitingRace;
+                        rt.conc.fibers.insert(tid, entry);
+                        for target in targets {
+                            if let Some(t) = rt.conc.fibers.get_mut(&target) {
+                                t.waiters.push(tid);
+                            }
+                        }
+                    }
+                }
                 FiberYield::WaitBlocking(_job_id) => {
                     entry.status = FiberStatus::WaitingBlocking;
+                    rt.conc.fibers.insert(tid, entry);
+                }
+                FiberYield::WaitConcChanSend(cid) => {
+                    entry.status = FiberStatus::WaitingConcChanSend(cid);
+                    rt.conc.fibers.insert(tid, entry);
+                }
+                FiberYield::WaitConcChanRecv(cid) => {
+                    entry.status = FiberStatus::WaitingConcChanRecv(cid);
+                    rt.conc.fibers.insert(tid, entry);
+                }
+                FiberYield::WaitConcWatch(wid) => {
+                    entry.status = FiberStatus::WaitingConcWatch(wid);
                     rt.conc.fibers.insert(tid, entry);
                 }
             }
@@ -701,6 +909,63 @@ fn cancel_fiber(rt: &mut Runtime, tid: u64) {
     // Scrub from ready queue and fd waiters first.
     rt.conc.ready.retain(|&id| id != tid);
     rt.conc.fd_waiters.retain(|&(id, _, _)| id != tid);
+
+    // Scrub from Conc::Channel / Conc::Watch waiter lists and relay any pending woken_chan token
+    // so cancelling a woken waiter never drops a wakeup for remaining MPMC waiters.
+    let (chan_scrub, watch_scrub, relay_token) = match rt.conc.fibers.get_mut(&tid) {
+        Some(e) => {
+            let cs = match e.status {
+                FiberStatus::WaitingConcChanSend(cid) => Some((cid, true)),
+                FiberStatus::WaitingConcChanRecv(cid) => Some((cid, false)),
+                _ => None,
+            };
+            let ws = match e.status {
+                FiberStatus::WaitingConcWatch(wid) => Some(wid),
+                _ => None,
+            };
+            let rt_tok = e.woken_chan.take();
+            (cs, ws, rt_tok)
+        }
+        None => (None, None, None),
+    };
+    if let Some((cid, is_send)) = chan_scrub
+        && let Ok(mut chans) = rt.gc.shared.conc_chans.lock()
+        && let Some(ch) = chans.get_mut(&cid)
+    {
+        if is_send {
+            ch.send_waiters.retain(|&id| id != tid);
+        } else {
+            ch.recv_waiters.retain(|&id| id != tid);
+        }
+    }
+    if let Some(wid) = watch_scrub
+        && let Ok(mut watches) = rt.gc.shared.conc_watches.lock()
+        && let Some(w) = watches.get_mut(&wid)
+    {
+        w.waiters.retain(|&id| id != tid);
+    }
+    if let Some((cid, is_send)) = relay_token {
+        let next_wid = if let Ok(mut chans) = rt.gc.shared.conc_chans.lock()
+            && let Some(ch) = chans.get_mut(&cid)
+        {
+            if is_send {
+                if ch.buf.len() < ch.cap || ch.rx_closed || ch.tx_closed {
+                    ch.send_waiters.pop_front()
+                } else {
+                    None
+                }
+            } else if !ch.buf.is_empty() || ch.tx_closed {
+                ch.recv_waiters.pop_front()
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some(next_id) = next_wid {
+            wake_conc_fiber(rt, next_id, Some((cid, is_send)));
+        }
+    }
     let needs_cancel = rt.conc.fibers.get(&tid).is_some_and(|e| {
         !matches!(
             e.status,
@@ -720,7 +985,9 @@ fn cancel_fiber(rt: &mut Runtime, tid: u64) {
             }
             unpin_handler_frames(rt, &entry.handler_stack);
             entry.handler_stack.clear();
-            if let Some(coro) = entry.coro.take() {
+            if let Some(coro) = entry.coro.take()
+                && coro.done()
+            {
                 let stack = coro.into_stack();
                 if rt.conc.stack_pool.len() < MAX_CONC_STACKS {
                     rt.conc.stack_pool.push(stack);
@@ -762,33 +1029,47 @@ fn cleanup_fiber_slot(rt: &mut Runtime, tid: u64) {
     unsafe_code,
     reason = "POSIX poll for non-blocking M:N fiber I/O reactor"
 )]
-fn poll_fd_waiters(rt: &mut Runtime, timeout_ms: i32) -> bool {
-    if rt.conc.fd_waiters.is_empty() {
-        return false;
+fn poll_fd_waiters(
+    rt: &mut Runtime,
+    timeout_ms: i32,
+    extra_fd: Option<(i32, i16)>,
+) -> (bool, Option<i16>) {
+    let fiber_count = rt.conc.fd_waiters.len();
+    if fiber_count == 0 && extra_fd.is_none() {
+        return (false, None);
     }
-    let mut pfds: Vec<PosixPollFd> = rt
-        .conc
-        .fd_waiters
-        .iter()
-        .map(|&(_, fd, events)| PosixPollFd {
+    let mut pfds: Vec<PosixPollFd> =
+        Vec::with_capacity(fiber_count + usize::from(extra_fd.is_some()));
+    for &(_, fd, events) in &rt.conc.fd_waiters {
+        pfds.push(PosixPollFd {
             fd,
             events,
             revents: 0,
-        })
-        .collect();
+        });
+    }
+    if let Some((efd, eev)) = extra_fd {
+        pfds.push(PosixPollFd {
+            fd: efd,
+            events: eev,
+            revents: 0,
+        });
+    }
     // SAFETY: `pfds` is a valid contiguous buffer of `PosixPollFd` structs.
     let rc = unsafe { poll(pfds.as_mut_ptr(), pfds.len(), timeout_ms) };
     if rc <= 0 {
-        return false;
+        return (false, None);
     }
     let mut woke = false;
-    let mut remaining = Vec::with_capacity(rt.conc.fd_waiters.len());
+    let mut remaining = Vec::with_capacity(fiber_count);
     for (idx, item) in rt.conc.fd_waiters.drain(..).enumerate() {
-        if pfds.get(idx).is_some_and(|p| p.revents != 0) {
+        if let Some(p) = pfds.get(idx)
+            && p.revents != 0
+        {
             let tid = item.0;
             if let Some(f) = rt.conc.fibers.get_mut(&tid)
                 && matches!(f.status, FiberStatus::WaitingFd)
             {
+                f.pending_resume = Some(FiberResume::FdReady(p.revents));
                 f.status = FiberStatus::Ready;
                 rt.conc.ready.push_back(tid);
                 woke = true;
@@ -798,13 +1079,22 @@ fn poll_fd_waiters(rt: &mut Runtime, timeout_ms: i32) -> bool {
         }
     }
     rt.conc.fd_waiters = remaining;
-    woke
+    let extra_rev = extra_fd.and_then(|_| {
+        pfds.get(fiber_count)
+            .filter(|p| p.revents != 0)
+            .map(|p| p.revents)
+    });
+    (woke, extra_rev)
 }
 
 #[cfg(all(not(unix), not(miri)))]
-fn poll_fd_waiters(rt: &mut Runtime, timeout_ms: i32) -> bool {
+fn poll_fd_waiters(
+    rt: &mut Runtime,
+    timeout_ms: i32,
+    _extra_fd: Option<(i32, i16)>,
+) -> (bool, Option<i16>) {
     if rt.conc.fd_waiters.is_empty() {
-        return false;
+        return (false, None);
     }
     if timeout_ms > 0 {
         std::thread::sleep(Duration::from_millis(timeout_ms.min(5) as u64));
@@ -815,12 +1105,13 @@ fn poll_fd_waiters(rt: &mut Runtime, timeout_ms: i32) -> bool {
         if let Some(f) = rt.conc.fibers.get_mut(&tid)
             && matches!(f.status, FiberStatus::WaitingFd)
         {
+            f.pending_resume = Some(FiberResume::FdReady(0));
             f.status = FiberStatus::Ready;
             rt.conc.ready.push_back(tid);
             woke = true;
         }
     }
-    woke
+    (woke, None)
 }
 
 #[cfg(not(miri))]
@@ -867,16 +1158,21 @@ fn wake_due_timers(rt: &mut Runtime, now_ms: u64) -> bool {
 }
 
 /// Drives one scheduler tick: runs one ready fiber, or wakes ready blocking/fd/timer waiters,
-/// or advances virtual/real time to the next event. Returns `false` if completely idle.
+/// or advances virtual/real time to the next event. Returns `(progressed, extra_fd_revents)`.
 #[cfg(not(miri))]
-fn drive_scheduler_step(rt: &mut Runtime, outer_deadline_ms: Option<u64>) -> bool {
+fn drive_scheduler_step_inner(
+    rt: &mut Runtime,
+    outer_deadline_ms: Option<u64>,
+    extra_fd: Option<(i32, i16)>,
+) -> (bool, Option<i16>) {
+    let _ = drain_external_wakes(rt);
     let _ = poll_blocking_waiters(rt);
     let now = rt.conc.now_ms();
     let _ = wake_due_timers(rt, now);
 
     if let Some(tid) = pick_next_ready(rt) {
         step_fiber(rt, tid, FiberResume::Continue);
-        return true;
+        return (true, None);
     }
 
     // Discard stale timers belonging to completed/cancelled fibers.
@@ -909,9 +1205,9 @@ fn drive_scheduler_step(rt: &mut Runtime, outer_deadline_ms: Option<u64>) -> boo
             }
             let cur = rt.conc.now_ms();
             let _ = wake_due_timers(rt, cur);
-            return true;
+            return (true, None);
         }
-        return false;
+        return (false, None);
     }
 
     // Host mode: poll fds / blocking pool / sleep until earliest timer.
@@ -919,14 +1215,19 @@ fn drive_scheduler_step(rt: &mut Runtime, outer_deadline_ms: Option<u64>) -> boo
         let rem = t.saturating_sub(rt.conc.now_ms());
         rem.min(10) as i32
     });
-    if !rt.conc.fd_waiters.is_empty() {
-        let _ = poll_fd_waiters(rt, wait_ms);
-        return true;
+    if !rt.conc.fd_waiters.is_empty() || extra_fd.is_some() {
+        let (woke, rev) = poll_fd_waiters(rt, wait_ms, extra_fd);
+        let _ = wake_due_timers(rt, rt.conc.now_ms());
+        return (
+            woke || rev.is_some() || !rt.conc.ready.is_empty() || !rt.conc.fd_waiters.is_empty(),
+            rev,
+        );
     }
     if !rt.conc.blocking_waiters.is_empty() {
         std::thread::sleep(Duration::from_millis(wait_ms.clamp(1, 5) as u64));
+        let _ = drain_external_wakes(rt);
         let _ = poll_blocking_waiters(rt);
-        return true;
+        return (true, None);
     }
     if let Some(t) = target_ms {
         let rem = t.saturating_sub(rt.conc.now_ms());
@@ -935,9 +1236,14 @@ fn drive_scheduler_step(rt: &mut Runtime, outer_deadline_ms: Option<u64>) -> boo
         }
         let cur = rt.conc.now_ms();
         let _ = wake_due_timers(rt, cur);
-        return true;
+        return (true, None);
     }
-    false
+    (false, None)
+}
+
+#[cfg(not(miri))]
+fn drive_scheduler_step(rt: &mut Runtime, outer_deadline_ms: Option<u64>) -> bool {
+    drive_scheduler_step_inner(rt, outer_deadline_ms, None).0
 }
 
 pub(crate) fn conc_yield(rt: &mut Runtime) -> Value {
@@ -1057,16 +1363,23 @@ pub(crate) fn conc_join(rt: &mut Runtime, task_id: Value) -> Value {
     unsafe_code,
     reason = "writes winning branch result into caller out_slot"
 )]
-pub(crate) unsafe fn conc_race(
-    rt: &mut Runtime,
-    first_clo: Value,
-    second_clo: Value,
-    out_slot: u64,
-) -> Value {
+unsafe fn race_closures(rt: &mut Runtime, closures: &[Value], out_slot: u64) -> Value {
+    if closures.is_empty() {
+        rt.raise("Conc::race_any requires a non-empty task array");
+        return rt.gc.int_i64(0);
+    }
     #[cfg(not(miri))]
     {
-        let t1 = spawn_fiber_in_scope(rt, None, first_clo);
-        let t2 = spawn_fiber_in_scope(rt, None, second_clo);
+        for &clo in closures {
+            rt.gc.pin(clo);
+        }
+        let mut tids = Vec::with_capacity(closures.len());
+        for &clo in closures {
+            tids.push(spawn_fiber_in_scope(rt, None, clo));
+        }
+        for &clo in closures {
+            rt.gc.unpin(clo);
+        }
 
         let is_done = |r: &Runtime, id: u64| {
             r.conc.fibers.get(&id).is_some_and(|e| {
@@ -1077,42 +1390,41 @@ pub(crate) unsafe fn conc_race(
             })
         };
 
-        // Drive until either `t1` or `t2` finishes.
         let mut cancelled_self = false;
-        while !is_done(rt, t1) && !is_done(rt, t2) {
+        let mut deadlocked = false;
+        while !tids.iter().any(|&id| is_done(rt, id)) {
             if in_fiber() {
-                // Inside a parent fiber: yield cooperatively so outer scheduler / timers advance,
-                // while also stepping our two race children in lockstep.
-                let _ = drive_scheduler_step(rt, None);
-                if is_done(rt, t1) || is_done(rt, t2) {
-                    break;
-                }
-                if suspend_current(rt, FiberYield::Yield) {
+                if suspend_current(rt, FiberYield::JoinAny(tids.clone())) {
                     cancelled_self = true;
                     break;
                 }
             } else if !drive_scheduler_step(rt, None) {
+                deadlocked = true;
                 break;
             }
         }
 
-        if cancelled_self {
-            cancel_fiber(rt, t2);
-            cancel_fiber(rt, t1);
-            cleanup_fiber_slot(rt, t2);
-            cleanup_fiber_slot(rt, t1);
+        if cancelled_self || deadlocked {
+            for &id in tids.iter().rev() {
+                cancel_fiber(rt, id);
+                cleanup_fiber_slot(rt, id);
+            }
+            if deadlocked {
+                rt.raise("deadlock in Conc::race");
+            }
             return rt.gc.int_i64(0);
         }
 
-        let (winner_idx, winner_id, loser_id) = if is_done(rt, t1) {
-            (0i64, t1, t2)
-        } else {
-            (1i64, t2, t1)
-        };
+        let winner_pos = tids.iter().position(|&id| is_done(rt, id)).unwrap_or(0);
+        let winner_id = tids.get(winner_pos).copied().unwrap_or(0);
 
-        // Immediately cancel and unwind the losing fiber LIFO before returning!
-        cancel_fiber(rt, loser_id);
-        cleanup_fiber_slot(rt, loser_id);
+        // Immediately cancel and unwind all losing sibling fibers in LIFO order before returning.
+        for (idx, &id) in tids.iter().enumerate().rev() {
+            if idx != winner_pos {
+                cancel_fiber(rt, id);
+                cleanup_fiber_slot(rt, id);
+            }
+        }
 
         let outcome = rt.conc.fibers.remove(&winner_id);
         match outcome.map(|e| e.status) {
@@ -1122,27 +1434,508 @@ pub(crate) unsafe fn conc_race(
                     // SAFETY: `out_slot` is a valid 8-byte stack slot.
                     unsafe { *(out_slot as *mut u64) = val.0 };
                 }
-                rt.gc.int_i64(winner_idx)
+                rt.gc.int_i64(winner_pos as i64)
             }
             Some(FiberStatus::Panicked(msg)) => {
                 rt.raise(msg);
-                rt.gc.int_i64(winner_idx)
+                rt.gc.int_i64(winner_pos as i64)
             }
             _ => {
                 rt.raise("Conc::race winner was cancelled");
-                rt.gc.int_i64(winner_idx)
+                rt.gc.int_i64(winner_pos as i64)
             }
         }
     }
     #[cfg(miri)]
     {
-        let _ = second_clo;
+        let first_clo = closures[0];
         let val = unsafe { invoke_closure0(rt as *mut Runtime, first_clo) };
         if out_slot != 0 {
             unsafe { *(out_slot as *mut u64) = val.0 };
         }
         rt.gc.int_i64(0)
     }
+}
+
+#[allow(
+    unsafe_code,
+    reason = "writes winning branch result into caller out_slot"
+)]
+pub(crate) unsafe fn conc_race(
+    rt: &mut Runtime,
+    first_clo: Value,
+    second_clo: Value,
+    out_slot: u64,
+) -> Value {
+    // SAFETY: forwards caller `out_slot` to `race_closures`.
+    unsafe { race_closures(rt, &[first_clo, second_clo], out_slot) }
+}
+
+#[allow(
+    unsafe_code,
+    reason = "writes winning branch result into caller out_slot"
+)]
+pub(crate) unsafe fn conc_race_any(rt: &mut Runtime, tasks_arr: Value, out_slot: u64) -> Value {
+    let closures = match rt.gc.object(tasks_arr) {
+        Some(ObjRef::Array(items)) => items.to_vec(),
+        _ => {
+            rt.raise("Conc::race_any expects an array of task closures");
+            return rt.gc.int_i64(0);
+        }
+    };
+    // SAFETY: forwards caller `out_slot` to `race_closures`.
+    unsafe { race_closures(rt, &closures, out_slot) }
+}
+
+// ---------------------------------------------------------------------------
+// Cooperative M:N Channels (`Conc::Channel`) & Latest-Snapshot Watches (`Conc::Watch`)
+// ---------------------------------------------------------------------------
+
+pub(crate) fn conc_chan_new(rt: &mut Runtime, cap_val: Value) -> Value {
+    let cap = cap_val.small_int().unwrap_or(1).max(1) as usize;
+    let cid = rt.gc.shared.fresh_conc_obj_id();
+    if let Ok(mut chans) = rt.gc.shared.conc_chans.lock() {
+        chans.insert(
+            cid,
+            crate::gc::ConcChanData {
+                cap,
+                buf: VecDeque::with_capacity(cap.min(64)),
+                tx_closed: false,
+                rx_closed: false,
+                send_waiters: VecDeque::new(),
+                recv_waiters: VecDeque::new(),
+            },
+        );
+    }
+    rt.gc.int_i64(cid as i64)
+}
+
+pub(crate) fn conc_chan_try_send(
+    rt: &mut Runtime,
+    handle: Value,
+    val: Value,
+    mode_flags: u64,
+) -> Value {
+    let Some(cid) = handle.small_int().map(|v| v as u64) else {
+        return rt.gc.int_i64(2);
+    };
+    let is_new = (mode_flags & 1) != 0;
+    let (status, wake_tid) = {
+        let Ok(mut chans) = rt.gc.shared.conc_chans.lock() else {
+            return rt.gc.int_i64(2);
+        };
+        if let Some(ch) = chans.get_mut(&cid) {
+            if ch.rx_closed || ch.tx_closed {
+                (2i64, None)
+            } else if ch.buf.len() < ch.cap {
+                ch.buf.push_back((val, is_new));
+                (0i64, ch.recv_waiters.pop_front())
+            } else {
+                (1i64, None)
+            }
+        } else {
+            (2i64, None)
+        }
+    };
+    #[cfg(not(miri))]
+    if let Some(wid) = wake_tid {
+        wake_conc_fiber(rt, wid, Some((cid, false)));
+    }
+    #[cfg(miri)]
+    let _ = wake_tid;
+    rt.gc.int_i64(status)
+}
+
+pub(crate) fn conc_chan_send(
+    rt: &mut Runtime,
+    handle: Value,
+    val: Value,
+    mode_flags: u64,
+) -> Value {
+    let Some(cid) = handle.small_int().map(|v| v as u64) else {
+        return rt.gc.int_i64(2);
+    };
+    let is_new = (mode_flags & 1) != 0;
+    loop {
+        let step = {
+            let Ok(mut chans) = rt.gc.shared.conc_chans.lock() else {
+                return rt.gc.int_i64(2);
+            };
+            if let Some(ch) = chans.get_mut(&cid) {
+                if ch.rx_closed || ch.tx_closed {
+                    (2u8, None)
+                } else if ch.buf.len() < ch.cap {
+                    ch.buf.push_back((val, is_new));
+                    (0u8, ch.recv_waiters.pop_front())
+                } else {
+                    #[cfg(not(miri))]
+                    if let Some(cur_tid) = rt.conc.current_fiber {
+                        ch.send_waiters.push_back(cur_tid);
+                    }
+                    (1u8, None)
+                }
+            } else {
+                (2u8, None)
+            }
+        };
+        match step {
+            (0, wake_tid) => {
+                #[cfg(not(miri))]
+                if let Some(wid) = wake_tid {
+                    wake_conc_fiber(rt, wid, Some((cid, false)));
+                }
+                #[cfg(miri)]
+                let _ = wake_tid;
+                return rt.gc.int_i64(0);
+            }
+            (2, _) => return rt.gc.int_i64(2),
+            _ => {
+                #[cfg(not(miri))]
+                {
+                    if in_fiber() {
+                        if suspend_current(rt, FiberYield::WaitConcChanSend(cid)) {
+                            return rt.gc.int_i64(2);
+                        }
+                    } else if !drive_scheduler_step(rt, None) {
+                        rt.raise("deadlock in Conc::Channel::send");
+                        return rt.gc.int_i64(2);
+                    }
+                }
+                #[cfg(miri)]
+                {
+                    rt.raise("deadlock in Conc::Channel::send");
+                    return rt.gc.int_i64(2);
+                }
+            }
+        }
+    }
+}
+
+#[allow(unsafe_code, reason = "writes received value word into caller out_buf")]
+pub(crate) unsafe fn conc_chan_try_recv(rt: &mut Runtime, handle: Value, out_buf: u64) -> Value {
+    let Some(cid) = handle.small_int().map(|v| v as u64) else {
+        return rt.gc.int_i64(2);
+    };
+    let (status, received, wake_tid) = {
+        let Ok(mut chans) = rt.gc.shared.conc_chans.lock() else {
+            return rt.gc.int_i64(2);
+        };
+        if let Some(ch) = chans.get_mut(&cid) {
+            if let Some((val, _was_new)) = ch.buf.pop_front() {
+                let w = ch.send_waiters.pop_front();
+                (0i64, Some(val), w)
+            } else if ch.tx_closed {
+                (2i64, None, None)
+            } else {
+                (1i64, None, None)
+            }
+        } else {
+            (2i64, None, None)
+        }
+    };
+    #[cfg(not(miri))]
+    if let Some(wid) = wake_tid {
+        wake_conc_fiber(rt, wid, Some((cid, true)));
+    }
+    #[cfg(miri)]
+    let _ = wake_tid;
+    if let Some(val) = received
+        && out_buf != 0
+    {
+        // SAFETY: `out_buf` is a valid 8-byte stack slot.
+        unsafe { *(out_buf as *mut u64) = val.0 };
+    }
+    rt.gc.int_i64(status)
+}
+
+#[allow(unsafe_code, reason = "writes received value word into caller out_buf")]
+pub(crate) unsafe fn conc_chan_recv(
+    rt: &mut Runtime,
+    handle: Value,
+    out_buf: u64,
+    mode_flags: u64,
+) -> Value {
+    let Some(cid) = handle.small_int().map(|v| v as u64) else {
+        return rt.gc.int_i64(2);
+    };
+    let is_recv_new = (mode_flags & 1) != 0;
+    loop {
+        let step = {
+            let Ok(mut chans) = rt.gc.shared.conc_chans.lock() else {
+                return rt.gc.int_i64(2);
+            };
+            if let Some(ch) = chans.get_mut(&cid) {
+                if let Some((val, was_new)) = ch.buf.pop_front() {
+                    let w = ch.send_waiters.pop_front();
+                    (0u8, Some((val, was_new)), w)
+                } else if ch.tx_closed {
+                    (2u8, None, None)
+                } else {
+                    #[cfg(not(miri))]
+                    if let Some(cur_tid) = rt.conc.current_fiber {
+                        ch.recv_waiters.push_back(cur_tid);
+                    }
+                    (1u8, None, None)
+                }
+            } else {
+                (2u8, None, None)
+            }
+        };
+        match step {
+            (0, Some((mut val, was_new)), wake_tid) => {
+                #[cfg(not(miri))]
+                if let Some(wid) = wake_tid {
+                    wake_conc_fiber(rt, wid, Some((cid, true)));
+                }
+                #[cfg(miri)]
+                let _ = wake_tid;
+                if is_recv_new && !was_new && !val.is_immediate() && !rt.gc.is_non_gc(val) {
+                    rt.gc.pin(val);
+                    if let Ok(cloned) = rt.gc.clone_graph(val) {
+                        rt.gc.unpin(val);
+                        val = cloned;
+                    } else {
+                        rt.gc.unpin(val);
+                    }
+                }
+                if out_buf != 0 {
+                    // SAFETY: `out_buf` is a valid 8-byte stack slot.
+                    unsafe { *(out_buf as *mut u64) = val.0 };
+                }
+                return rt.gc.int_i64(0);
+            }
+            (2, _, _) => return rt.gc.int_i64(2),
+            _ => {
+                #[cfg(not(miri))]
+                {
+                    if in_fiber() {
+                        if suspend_current(rt, FiberYield::WaitConcChanRecv(cid)) {
+                            return rt.gc.int_i64(2);
+                        }
+                    } else if !drive_scheduler_step(rt, None) {
+                        rt.raise("deadlock in Conc::Channel::recv");
+                        return rt.gc.int_i64(2);
+                    }
+                }
+                #[cfg(miri)]
+                {
+                    rt.raise("deadlock in Conc::Channel::recv");
+                    return rt.gc.int_i64(2);
+                }
+            }
+        }
+    }
+}
+
+pub(crate) fn conc_chan_close_tx(rt: &mut Runtime, handle: Value) {
+    let Some(cid) = handle.small_int().map(|v| v as u64) else {
+        return;
+    };
+    let waiters: Vec<u64> = {
+        let Ok(mut chans) = rt.gc.shared.conc_chans.lock() else {
+            return;
+        };
+        let Some(ch) = chans.get_mut(&cid) else {
+            return;
+        };
+        ch.tx_closed = true;
+        let drained: Vec<u64> = ch.recv_waiters.drain(..).collect();
+        if ch.rx_closed && ch.buf.is_empty() {
+            chans.remove(&cid);
+        }
+        drained
+    };
+    #[cfg(not(miri))]
+    for wid in waiters {
+        wake_conc_fiber(rt, wid, None);
+    }
+    #[cfg(miri)]
+    let _ = waiters;
+}
+
+pub(crate) fn conc_chan_close_rx(rt: &mut Runtime, handle: Value) {
+    let Some(cid) = handle.small_int().map(|v| v as u64) else {
+        return;
+    };
+    let waiters: Vec<u64> = {
+        let Ok(mut chans) = rt.gc.shared.conc_chans.lock() else {
+            return;
+        };
+        let Some(ch) = chans.get_mut(&cid) else {
+            return;
+        };
+        ch.rx_closed = true;
+        ch.buf.clear();
+        let drained: Vec<u64> = ch.send_waiters.drain(..).collect();
+        if ch.tx_closed {
+            chans.remove(&cid);
+        }
+        drained
+    };
+    #[cfg(not(miri))]
+    for wid in waiters {
+        wake_conc_fiber(rt, wid, None);
+    }
+    #[cfg(miri)]
+    let _ = waiters;
+}
+
+pub(crate) fn conc_watch_new(rt: &mut Runtime, init: Value) -> Value {
+    let wid = rt.gc.shared.fresh_conc_obj_id();
+    if let Ok(mut watches) = rt.gc.shared.conc_watches.lock() {
+        watches.insert(
+            wid,
+            crate::gc::ConcWatchData {
+                val: init,
+                version: 0,
+                closed: false,
+                waiters: Vec::new(),
+            },
+        );
+    }
+    rt.gc.int_i64(wid as i64)
+}
+
+pub(crate) fn conc_watch_send(rt: &mut Runtime, handle: Value, val: Value) {
+    let Some(wid) = handle.small_int().map(|v| v as u64) else {
+        return;
+    };
+    let waiters: Vec<u64> = {
+        let Ok(mut watches) = rt.gc.shared.conc_watches.lock() else {
+            return;
+        };
+        let Some(w) = watches.get_mut(&wid) else {
+            return;
+        };
+        if w.closed {
+            return;
+        }
+        w.val = val;
+        w.version = w.version.saturating_add(1);
+        std::mem::take(&mut w.waiters)
+    };
+    #[cfg(not(miri))]
+    for tid in waiters {
+        wake_conc_fiber(rt, tid, None);
+    }
+    #[cfg(miri)]
+    let _ = waiters;
+}
+
+#[allow(
+    unsafe_code,
+    reason = "writes latest snapshot value into caller out_slot"
+)]
+pub(crate) unsafe fn conc_watch_latest(rt: &mut Runtime, handle: Value, out_slot: u64) -> Value {
+    let Some(wid) = handle.small_int().map(|v| v as u64) else {
+        return rt.gc.int_i64(0);
+    };
+    let (val, ver) = {
+        let Ok(watches) = rt.gc.shared.conc_watches.lock() else {
+            return rt.gc.int_i64(0);
+        };
+        match watches.get(&wid) {
+            Some(w) => (w.val, w.version),
+            None => (Value::UNIT, 0),
+        }
+    };
+    if out_slot != 0 {
+        // SAFETY: `out_slot` is a valid 8-byte stack slot.
+        unsafe { *(out_slot as *mut u64) = val.0 };
+    }
+    let clamped = ver.min(lang_abi::value::SMALL_INT_MAX as u64) as i64;
+    rt.gc.int_i64(clamped)
+}
+
+#[allow(
+    unsafe_code,
+    reason = "writes updated snapshot value into caller out_slot"
+)]
+pub(crate) unsafe fn conc_watch_changed(
+    rt: &mut Runtime,
+    handle: Value,
+    since_val: Value,
+    out_slot: u64,
+) -> Value {
+    let Some(wid) = handle.small_int().map(|v| v as u64) else {
+        return rt.gc.int_i64(-1);
+    };
+    let since = since_val.small_int().unwrap_or(0).max(0) as u64;
+    loop {
+        let step = {
+            let Ok(mut watches) = rt.gc.shared.conc_watches.lock() else {
+                return rt.gc.int_i64(-1);
+            };
+            if let Some(w) = watches.get_mut(&wid) {
+                if w.version > since {
+                    (0u8, w.val, w.version)
+                } else if w.closed {
+                    (2u8, Value::UNIT, 0)
+                } else {
+                    #[cfg(not(miri))]
+                    if let Some(cur_tid) = rt.conc.current_fiber
+                        && !w.waiters.contains(&cur_tid)
+                    {
+                        w.waiters.push(cur_tid);
+                    }
+                    (1u8, Value::UNIT, 0)
+                }
+            } else {
+                (2u8, Value::UNIT, 0)
+            }
+        };
+        match step {
+            (0, val, ver) => {
+                if out_slot != 0 {
+                    // SAFETY: `out_slot` is a valid 8-byte stack slot.
+                    unsafe { *(out_slot as *mut u64) = val.0 };
+                }
+                let clamped = ver.min(lang_abi::value::SMALL_INT_MAX as u64) as i64;
+                return rt.gc.int_i64(clamped);
+            }
+            (2, _, _) => return rt.gc.int_i64(-1),
+            _ => {
+                #[cfg(not(miri))]
+                {
+                    if in_fiber() {
+                        if suspend_current(rt, FiberYield::WaitConcWatch(wid)) {
+                            return rt.gc.int_i64(-1);
+                        }
+                    } else if !drive_scheduler_step(rt, None) {
+                        rt.raise("deadlock in Conc::Watch::changed_since");
+                        return rt.gc.int_i64(-1);
+                    }
+                }
+                #[cfg(miri)]
+                {
+                    rt.raise("deadlock in Conc::Watch::changed_since");
+                    return rt.gc.int_i64(-1);
+                }
+            }
+        }
+    }
+}
+
+pub(crate) fn conc_watch_close(rt: &mut Runtime, handle: Value) {
+    let Some(wid) = handle.small_int().map(|v| v as u64) else {
+        return;
+    };
+    let waiters: Vec<u64> = {
+        let Ok(mut watches) = rt.gc.shared.conc_watches.lock() else {
+            return;
+        };
+        let Some(w) = watches.get_mut(&wid) else {
+            return;
+        };
+        w.closed = true;
+        std::mem::take(&mut w.waiters)
+    };
+    #[cfg(not(miri))]
+    for tid in waiters {
+        wake_conc_fiber(rt, tid, None);
+    }
+    #[cfg(miri)]
+    let _ = waiters;
 }
 
 #[allow(

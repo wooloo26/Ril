@@ -188,6 +188,8 @@ fn runtime_op_c_name(op: RuntimeOp) -> Result<&'static str, Diagnostic> {
         RuntimeOp::SysFdOpen => "ril_sys_fd_open",
         RuntimeOp::SysFdClose => "ril_sys_fd_close",
         RuntimeOp::SysFdPoll => "ril_sys_fd_poll",
+        RuntimeOp::SysFdSetNonblocking => "ril_sys_fd_set_nonblocking",
+        RuntimeOp::SysFdPollMany => "ril_sys_fd_poll_many",
         RuntimeOp::SysFdIoctl => "ril_sys_fd_ioctl",
         RuntimeOp::SysClzU32 => "ril_sys_clz_u32",
         RuntimeOp::SysCtzU32 => "ril_sys_ctz_u32",

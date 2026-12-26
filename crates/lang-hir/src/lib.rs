@@ -291,7 +291,31 @@ pub enum Intrinsic {
     ConcSpawn,
     ConcJoin,
     ConcRace,
+    ConcRaceAny,
+    ConcWaitFd,
     ConcBlocking,
+    ConcChanBounded,
+    ConcChanSend,
+    ConcChanSendNew,
+    ConcChanTrySend,
+    ConcChanTrySendNew,
+    ConcChanRecv,
+    ConcChanRecvNew,
+    ConcChanTryRecv,
+    ConcChanCloseTx,
+    ConcChanCloseRx,
+    ConcWatchCreate,
+    ConcWatchSend,
+    ConcWatchLatest,
+    ConcWatchChanged,
+    ConcWatchClose,
+    ProcSpawnPiped,
+    ProcExec,
+    ProcSignalEnter,
+    ProcSignalWait,
+    ProcSignalExit,
+    SysFdSetNonblocking,
+    SysFdPollMany,
     ConcSimEnter,
     ConcSimExit,
     ConcHostEnter,
@@ -316,14 +340,17 @@ impl Intrinsic {
             EnvArgs | EnvVar | EnvVars | EnvCurrentDir | FsReadBytes | FsWriteBytes | FsReadDir
             | FsMetadata | FsCanonicalize | FsCreateDirAll | FsRemoveFile | FsRemoveDirAll
             | FsRename | FsMakeTempDir | ProcRun | ProcExit | ProcSpawn | ProcWait
-            | ProcTryWait | ProcKill | NetDnsResolve | NetTcpConnect | NetTcpListen
-            | NetTcpAccept | NetTcpRead | NetTcpWrite | NetTcpClose | NetTcpListenerClose
-            | NetTcpLocalAddr | NetUdpBind | NetUdpSendTo | NetUdpRecvFrom | NetUdpClose
-            | NetUdpLocalAddr => TargetCapability::OsHost,
+            | ProcTryWait | ProcKill | ProcExec | ProcSignalEnter | ProcSignalWait
+            | ProcSignalExit | NetDnsResolve | NetTcpConnect | NetTcpListen | NetTcpAccept
+            | NetTcpRead | NetTcpWrite | NetTcpClose | NetTcpListenerClose | NetTcpLocalAddr
+            | NetUdpBind | NetUdpSendTo | NetUdpRecvFrom | NetUdpClose | NetUdpLocalAddr => {
+                TargetCapability::OsHost
+            }
             TimeSleepMs => TargetCapability::SyncSleep,
             SysBufAlloc | SysBufWrap | SysBufFree | SysBufGet | SysBufSet | SysBufFill
             | SysBufCopyFrom | SysBufCopyWithin | SysBufEqual | SysBufResize | SysWriteBuf
-            | SysReadBuf | SysFdOpen | SysFdClose | SysFdPoll | SysFdIoctl | SysExit
+            | SysReadBuf | SysFdOpen | SysFdClose | SysFdPoll | SysFdSetNonblocking
+            | SysFdPollMany | SysFdIoctl | SysExit | ConcWaitFd | ProcSpawnPiped
             | AioSubmitRead | AioSubmitWrite | AioWait | AioFinish | AioCancel => {
                 TargetCapability::NativeSys
             }

@@ -844,6 +844,8 @@ impl<'a> Builder<'_, 'a> {
                 | RuntimeOp::SysFdOpen
                 | RuntimeOp::SysFdClose
                 | RuntimeOp::SysFdPoll
+                | RuntimeOp::SysFdSetNonblocking
+                | RuntimeOp::SysFdPollMany
                 | RuntimeOp::SysFdIoctl
                 | RuntimeOp::SysClzU32
                 | RuntimeOp::SysCtzU32
@@ -863,6 +865,17 @@ impl<'a> Builder<'_, 'a> {
                 | RuntimeOp::ConcScopeEnter
                 | RuntimeOp::ConcSpawn
                 | RuntimeOp::ConcRace
+                | RuntimeOp::ConcRaceAny
+                | RuntimeOp::ConcWaitFd
+                | RuntimeOp::ConcChanNew
+                | RuntimeOp::ConcChanSend
+                | RuntimeOp::ConcChanTrySend
+                | RuntimeOp::ConcChanRecv
+                | RuntimeOp::ConcChanTryRecv
+                | RuntimeOp::ConcWatchNew
+                | RuntimeOp::ConcWatchLatest
+                | RuntimeOp::ConcWatchChanged
+                | RuntimeOp::ProcSignalEnter
                 | RuntimeOp::AioSubmitRead
                 | RuntimeOp::AioSubmitWrite
                 | RuntimeOp::AioFinish => MirTy::SmallInt,

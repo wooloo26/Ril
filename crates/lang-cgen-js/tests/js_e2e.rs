@@ -1201,3 +1201,80 @@ fn main() -> () {
     let (code, _stdout, stderr) = run_js_in_node(&out.js, &[]);
     assert_eq!(code, 0, "min_arith.mjs failed:\n{stderr}");
 }
+
+#[test]
+fn js_e2e_conc_channel_watch_race_any_timeout_and_signal_sim() {
+    let source = r#"
+use std/conc
+use std/io
+use std/process
+use std/sync
+use std/time
+
+type Log = .{ var trace: []int }
+
+fn push_ev(cell: Sync::SharedCell::Cell<Log>, v: int) @Sync -> () {
+    let _ = Sync::SharedCell::update(cell, \s -> (derive(s, d) { Array::push(mut d.trace, v) }, ()))
+}
+
+fn main() @io -> () {
+    let res = Conc::sim(2026, 0, \-> {
+        let (tx, rx) = Conc::Channel::bounded<int>(1)
+        defer Conc::Channel::close_rx(rx)
+        let chan_sum = Conc::scope(\mut s -> {
+            let p = Conc::spawn(mut s, \-> {
+                match Conc::Channel::send(tx, 10) { Ok(()) -> (); Err(_) -> () }
+                match Conc::Channel::send(tx, 25) { Ok(()) -> (); Err(_) -> () }
+                Conc::Channel::close_tx(tx)
+            })
+            let a = match Conc::Channel::recv(ref rx) { Ok(v) -> v; Err(_) -> 0 }
+            let b = match Conc::Channel::recv(ref rx) { Ok(v) -> v; Err(_) -> 0 }
+            Conc::join(p)
+            a + b
+        })
+
+        let (wtx, wrx) = Conc::Watch::create<int>(1)
+        let (_, v0) = Conc::Watch::latest(wrx)
+        let watch_val = Conc::scope(\mut s -> {
+            let obs = Conc::spawn(mut s, \-> {
+                match Conc::Watch::changed_since(wrx, v0) {
+                    Ok(v, _) -> v
+                    Err(_) -> -1
+                }
+            })
+            Time::sleep_ms(10)
+            Conc::Watch::send(wtx, 99)
+            Conc::Watch::close(wtx)
+            Conc::join(obs)
+        })
+
+        let rlog = Sync::SharedCell::create(Log.{ trace: [] })
+        let tasks: []Conc::TaskFn<int, @Time::Sleep @Sync> = [
+            \-> { defer push_ev(rlog, 1); Time::sleep_ms(100); 100 },
+            \-> { Time::sleep_ms(20); 7 },
+            \-> { defer push_ev(rlog, 3); Time::sleep_ms(150); 300 },
+        ]
+        let (widx, wval) = Conc::race_any(tasks)
+        let rtr = Sync::SharedCell::load(rlog).trace
+
+        let sig_ok = Process::with_signal_sim([(25, Process::Sig::Term)], \-> {
+            match Conc::timeout(100, \-> {
+                Process::wait_signal(Process::Sig::Term)
+                1
+            }) {
+                Time::Timeout::Completed(x) -> x
+                Time::Timeout::TimedOut -> 0
+            }
+        })
+
+        "{chan_sum}|{watch_val}|{widx}:{wval}:{rtr?[0] ?? 0},{rtr?[1] ?? 0}|{sig_ok}"
+    })
+    Io::with_host(\-> Io::println(res))
+}
+"#;
+    let out = compile_ril_to_js(source, CompileTarget::JsNode, Unit::Bin, "conc_b1.ril")
+        .unwrap_or_else(|diags| panic!("js conc_b1 compile failed: {diags:#?}"));
+    let (code, stdout, stderr) = run_js_in_node(&out.js, &[]);
+    assert_eq!(code, 0, "stderr:\n{stderr}\nstdout:\n{stdout}");
+    assert_eq!(stdout.trim(), "35|99|1:7:3,1|1");
+}

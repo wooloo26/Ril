@@ -9,6 +9,7 @@ use std/conc
 use std/net
 use std/panic
 use std/par
+use std/process
 use std/sync
 use std/sys
 use std/testing
@@ -584,4 +585,290 @@ fn test_ring_with_host_cooperative_in_conc() @io -> () {
     }
 
     Testing::eq(Conc::join(bg), 99)
+}
+
+type MsgBox = .{ var id: int, label: str }
+
+meta(Testing::Test)
+fn test_conc_channel_watch_race_any_timeout_and_signal_sim() -> () {
+    -- Zero `@io`, zero manual `with Sync::fence`: `Conc::sim` bridges `@Sync` automatically!
+    with Conc::sim(2026, 0)
+
+    -- 1. Bounded `Conc::Channel` backpressure, `defer close_rx`, and `send` -> `recv_new` isolation.
+    let shared_msg = MsgBox.{ id: 10, label: "shared" }
+    let chan_sum = {
+        let (tx, rx) = Conc::Channel::bounded<MsgBox>(2)
+        defer Conc::Channel::close_rx(rx)
+        with Conc::scope() as mut s
+        let prod = Conc::spawn(mut s, \-> {
+            match Conc::Channel::send(tx, shared_msg) {
+                Ok(()) -> ()
+                Err(_) -> panic("send shared failed")
+            }
+            match Conc::Channel::send_new(tx, MsgBox.{ id: 20, label: "owned" }) {
+                Ok(()) -> ()
+                Err(_) -> panic("send_new owned failed")
+            }
+            match Conc::Channel::send(tx, MsgBox.{ id: 30, label: "backpressure" }) {
+                Ok(()) -> ()
+                Err(_) -> panic("send backpressure failed")
+            }
+            Conc::Channel::close_tx(tx)
+        })
+        -- First item sent via `send(shared)` and received via `recv_new`: mutating it must NOT
+        -- mutate `shared_msg`!
+        let Ok(mut first) = Conc::Channel::recv_new(ref rx) else {
+            panic("expected first msg")
+        }
+        first.id = 999
+        Testing::eq(shared_msg.id, 10)
+        let second = match Conc::Channel::recv(ref rx) {
+            Ok(m) -> m
+            Err(_) -> panic("expected second msg")
+        }
+        let third = match Conc::Channel::recv(ref rx) {
+            Ok(m) -> m
+            Err(_) -> panic("expected third msg")
+        }
+        match Conc::Channel::recv(ref rx) {
+            Err(Conc::Channel::RecvErr::Closed) -> ()
+            Ok(_) -> panic("expected Closed after close_tx")
+        }
+        Conc::join(prod)
+        first.id + second.id + third.id
+    }
+    Testing::eq(chan_sum, 1049)
+
+    -- 2. `Conc::timeout` cancelling blocked channel recv + MPMC wakeup relay.
+    let timeout_log = Sync::SharedCell::create(CounterSnap.{ count: 0, events: [] })
+    {
+        let (tx, rx) = Conc::Channel::bounded<int>(1)
+        defer Conc::Channel::close_rx(rx)
+        let timed = Conc::timeout(25, \-> {
+            defer push_event(timeout_log, 77)
+            Conc::Channel::recv(ref rx)
+        })
+        match timed {
+            Time::Timeout::TimedOut -> ()
+            Time::Timeout::Completed(r) -> {
+                match r {
+                    Ok(_) -> panic("expected channel recv timeout")
+                    Err(_) -> panic("expected channel recv timeout, got closed")
+                }
+            }
+        }
+        Testing::eq(Time::now_ms(), 25)
+        Testing::eq(Sync::SharedCell::load(timeout_log).events, [77])
+        -- Channel remains completely usable after a receiver timed out.
+        match Conc::Channel::try_send(tx, 123) {
+            Ok(()) -> ()
+            Err(_) -> panic("expected try_send ok")
+        }
+        match Conc::Channel::try_recv(ref rx) {
+            Ok(v) -> Testing::eq(v, 123)
+            Err(_) -> panic("expected try_recv 123")
+        }
+        Conc::Channel::close_tx(tx)
+    }
+
+    -- 3. Stateless-`Rx` `Conc::Watch` with explicit `Version` tokens & multiple observers.
+    {
+        let (wtx, wrx1) = Conc::Watch::create<BoxedItem>(BoxedItem.{ id: 1, tag: "v0" })
+        let wrx2 = Conc::Watch::subscribe(wtx)
+        let (init_val, v0) = Conc::Watch::latest(wrx1)
+        Testing::eq(init_val.id, 1)
+
+        with Conc::scope() as mut s
+        let obs1 = Conc::spawn(mut s, \-> {
+            match Conc::Watch::changed_since(wrx1, v0) {
+                Ok(item, v1) -> {
+                    match Conc::Watch::changed_since(wrx1, v1) {
+                        Err(Conc::Watch::ClosedErr::Closed) -> item.id
+                        Ok(item2, _) -> item.id + item2.id
+                    }
+                }
+                Err(_) -> -1
+            }
+        })
+        let obs2 = Conc::spawn(mut s, \-> {
+            match Conc::Watch::changed_since(wrx2, v0) {
+                Ok(item, _) -> item.tag
+                Err(_) -> "closed"
+            }
+        })
+        Time::sleep_ms(10)
+        Conc::Watch::send(wtx, BoxedItem.{ id: 42, tag: "pose_v1" })
+        Time::sleep_ms(10)
+        Conc::Watch::close(wtx)
+        Testing::eq(Conc::join(obs1), 42)
+        Testing::eq(Conc::join(obs2), "pose_v1")
+    }
+
+    -- 4. `Conc::race_any` with 3 tasks + LIFO `defer` unwind of all losing branches.
+    let race_log = Sync::SharedCell::create(CounterSnap.{ count: 0, events: [] })
+    let tasks: []Conc::TaskFn<str, @Time::Sleep @Sync> = [
+        \-> {
+            defer push_event(race_log, 10)
+            Time::sleep_ms(200)
+            "slow_0"
+        },
+        \-> {
+            Time::sleep_ms(15)
+            "fast_1"
+        },
+        \-> {
+            defer push_event(race_log, 30)
+            Time::sleep_ms(300)
+            "slow_2"
+        },
+    ]
+    let (win_idx, win_val) = Conc::race_any(tasks)
+    Testing::eq(win_idx, 1)
+    Testing::eq(win_val, "fast_1")
+    -- Losers cancelled in reverse index order: index 2 then index 0 -> [30, 10].
+    Testing::eq(Sync::SharedCell::load(race_log).events, [30, 10])
+
+    -- 5. Deterministic scripted `Process::with_signal_sim` (unsorted script + pre-arrival + timeout).
+    let sig_events = {
+        with Process::with_signal_sim([
+            (80, Process::Sig::Term),
+            (30, Process::Sig::Usr1),
+        ])
+        -- Sleep past 30ms so `Usr1` arrives BEFORE `wait_signal` is called (pre-arrival buffering).
+        Time::sleep_ms(40)
+        Process::wait_signal(Process::Sig::Usr1)
+        let t_usr1 = Time::now_ms()
+        -- Wait for `Term` at 80ms (40ms from now) with a 100ms timeout -> completes at t_start + 80.
+        let term_res = Conc::timeout(100, \-> {
+            Process::wait_signal(Process::Sig::Term)
+            Time::now_ms()
+        })
+        let t_term = match term_res {
+            Time::Timeout::Completed(t) -> t
+            Time::Timeout::TimedOut -> -1
+        }
+        -- Waiting for an unsent `Hup` under a 20ms timeout cancels cleanly.
+        let hup_timed = match Conc::timeout(20, \-> Process::wait_signal(Process::Sig::Hup)) {
+            Time::Timeout::TimedOut -> 1
+            Time::Timeout::Completed(()) -> 0
+        }
+        (t_term - t_usr1, hup_timed)
+    }
+    Testing::eq(sig_events.0, 40)
+    Testing::eq(sig_events.1, 1)
+}
+
+meta(Testing::Test, Testing::tag("io"))
+fn test_piped_child_wait_fd_poll_fds_and_host_signal() @io -> () {
+    with Conc::with_host()
+
+    -- 1. `Process::spawn_piped` + `Sys::Io::set_nonblocking` + `Conc::wait_fd` + `Conc::timeout` + `poll_fds`.
+    let piped = match Process::spawn_piped(
+        Process::Command::(.{
+            program: "sh",
+            args: ["-c", "IFS= read -r line; printf 'echo:%s' \"$line\""],
+        }),
+        pipe_stdin: true,
+        pipe_stdout: true,
+    ) {
+        Ok(p) -> p
+        Err(e) -> panic("spawn_piped failed: {e}")
+    }
+    let .{ child, stdin: opt_in, stdout: opt_out, stderr: opt_err } = piped
+    defer Process::cleanup(child)
+    if let Some(efd) = opt_err {
+        Sys::Io::close(efd)
+    }
+    let in_fd = match opt_in {
+        Some(f) -> f
+        None -> panic("missing stdin pipe")
+    }
+    defer Sys::Io::close(in_fd)
+    let out_fd = match opt_out {
+        Some(f) -> f
+        None -> panic("missing stdout pipe")
+    }
+    defer Sys::Io::close(out_fd)
+
+    match Sys::Io::set_nonblocking(ref out_fd, true) {
+        Ok(()) -> ()
+        Err(_) -> panic("set_nonblocking failed")
+    }
+    -- Before writing to stdin, stdout is not readable; `Conc::timeout` cancels `Conc::wait_fd`!
+    match Conc::timeout(30, \-> Conc::wait_fd(ref out_fd, Sys::Io::POLLIN)) {
+        Time::Timeout::TimedOut -> ()
+        Time::Timeout::Completed(r) -> {
+            match r {
+                Ok(_) -> panic("expected wait_fd to time out before stdin write")
+                Err(_) -> panic("expected wait_fd timeout, got io err")
+            }
+        }
+    }
+
+    -- Send payload into child's stdin and close write end so `read` finishes.
+    let _ = match Sys::Io::write_fd(ref in_fd, bytes"hello_pipe\n", 0, 11) {
+        Ok(n) -> n
+        Err(_) -> panic("write_fd to stdin pipe failed")
+    }
+    Sys::Io::close(in_fd)
+
+    -- Wait cooperatively for child's stdout to become readable.
+    let rev = match Conc::timeout(2000, \-> Conc::wait_fd(ref out_fd, Sys::Io::POLLIN)) {
+        Time::Timeout::Completed(Ok(r)) -> r
+        Time::Timeout::Completed(Err(_)) -> panic("wait_fd returned io err")
+        Time::Timeout::TimedOut -> panic("wait_fd timed out waiting for child stdout")
+    }
+    Testing::eq((rev & Sys::Io::POLLIN) != 0, true)
+
+    -- Also verify synchronous batch `Sys::Io::poll_fds` sees `POLLIN` on `out_fd`.
+    let mut pfds: []Sys::Io::PollFd = [
+        Sys::Io::PollFd.{ fd: Sys::Io::fd_raw(ref out_fd), events: Sys::Io::POLLIN, revents: 0 },
+    ]
+    let ready_n = match Sys::Io::poll_fds(mut pfds, 100) {
+        Ok(n) -> n
+        Err(_) -> panic("poll_fds failed")
+    }
+    Testing::eq(ready_n, 1)
+    if let Some(entry) = pfds?[0] {
+        Testing::eq((entry.revents & Sys::Io::POLLIN) != 0, true)
+    } else {
+        panic("missing pfds[0]")
+    }
+
+    let mut rbuf = Sys::Buf::alloc_or_exit<U8>(32, 0)
+    defer Sys::Buf::free(rbuf)
+    let got_n = match Sys::Io::read_fd(ref out_fd, mut rbuf, 0, 32) {
+        Ok(n) -> n
+        Err(_) -> panic("read_fd from stdout pipe failed")
+    }
+    Testing::eq(got_n, 15)
+    Testing::eq(rbuf?[0], Some(101)) -- 'e'
+    Testing::eq(rbuf?[14], Some(101)) -- 'e'
+
+    let out = match Process::wait(child) {
+        Ok(o) -> o
+        Err(e) -> panic("wait piped child failed: {e}")
+    }
+    Testing::eq(out.status, 0)
+
+    -- 2. Host OS signal delivery (`Process::with_signal_host` via self-pipe + `SIGUSR1`).
+    let got_usr1 = {
+        with Process::with_signal_host()
+        with Conc::scope() as mut s
+        let _sender = Conc::spawn(mut s, \-> {
+            with Process::with_host()
+            match Process::run(Process::Command::(.{
+                program: "sh",
+                args: ["-c", "sleep 0.03; kill -USR1 $PPID"],
+            })) {
+                Ok(_) -> ()
+                Err(_) -> ()
+            }
+        })
+        match Conc::timeout(2000, \-> Process::wait_signal(Process::Sig::Usr1)) {
+            Time::Timeout::Completed(()) -> true
+            Time::Timeout::TimedOut -> false
+        }
+    }
+    Testing::eq(got_usr1, true)
 }

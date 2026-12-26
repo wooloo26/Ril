@@ -1,12 +1,12 @@
 use core::alloc::Layout;
 
 use lang_abi::{
-    heap::{KIND_ARRAY, KIND_PACKED_ARRAY, KIND_STATIC_BYTES, PACKED_U8},
-    value::SMALL_INT_TAG,
+    heap::{KIND_ARRAY, KIND_PACKED_ARRAY, KIND_RECORD, KIND_STATIC_BYTES, PACKED_U8},
+    value::{SMALL_INT_TAG, TAG_TRUE},
 };
 
 use crate::{
-    ObjHeader, ObjRawVec, StaticBytes, SysBufHeader, decode_handle,
+    ObjHeader, ObjRawVec, ObjSeqHeader, StaticBytes, SysBufHeader, decode_handle,
     os::{self, alloc, dealloc},
     tag_small_int, untag_small_int,
 };
@@ -49,7 +49,8 @@ pub const fn normalize_sys_io_errno(err: i32) -> i64 {
     }
 }
 
-/// Writes `bytes` completely to `fd`, returning bytes written or a normalized negative `Sys::IoErr` code.
+/// Writes `bytes` to `fd`, retrying `EINTR`, returning partial bytes written on subsequent errors
+/// (e.g. `EAGAIN` on non-blocking fds) or a normalized negative `Sys::IoErr` code if zero bytes were written.
 pub fn sys_write_raw_slice(fd: i32, bytes: &[u8]) -> i64 {
     let mut written_total = 0usize;
     while written_total < bytes.len() {
@@ -59,7 +60,16 @@ pub fn sys_write_raw_slice(fd: i32, bytes: &[u8]) -> i64 {
         match os::write_fd(fd, rem) {
             Ok(0) => break,
             Ok(w) => written_total += w,
-            Err(code) => return normalize_sys_io_errno(code),
+            Err(code) => {
+                let norm = normalize_sys_io_errno(code);
+                if norm == -5 {
+                    continue;
+                }
+                if written_total > 0 {
+                    return written_total as i64;
+                }
+                return norm;
+            }
         }
     }
     written_total as i64
@@ -398,6 +408,7 @@ mod unix_fd {
     unsafe extern "C" {
         pub(super) fn open(path: *const u8, oflag: i32, ...) -> i32;
         pub(super) fn close(fd: i32) -> i32;
+        pub(super) fn fcntl(fd: i32, cmd: i32, ...) -> i32;
         pub(super) fn poll(fds: *mut PollFd, nfds: u64, timeout: i32) -> i32;
         pub(super) fn ioctl(fd: i32, request: u64, ...) -> i32;
     }
@@ -554,6 +565,175 @@ pub fn sys_fd_poll(fd_val: u64, events_val: u64, timeout_val: u64) -> u64 {
     #[cfg(not(unix))]
     {
         let _ = (events, timeout_ms);
+        tag_small_int(-9)
+    }
+}
+
+#[allow(unsafe_code, reason = "POSIX fcntl O_NONBLOCK toggle for Sys::Io::Fd")]
+pub fn sys_fd_set_nonblocking(fd_val: u64, enabled_val: u64) -> u64 {
+    let Some(fd) = untag_small_int(fd_val) else {
+        return tag_small_int(-8);
+    };
+    if fd < 0 {
+        return tag_small_int(-7);
+    }
+    let enabled = enabled_val == TAG_TRUE;
+    #[cfg(unix)]
+    {
+        const F_GETFL: i32 = 3;
+        const F_SETFL: i32 = 4;
+        #[cfg(target_os = "macos")]
+        const O_NONBLOCK_FLAG: i32 = 0x0004;
+        #[cfg(not(target_os = "macos"))]
+        const O_NONBLOCK_FLAG: i32 = 0x0800;
+
+        // SAFETY: `fcntl(F_GETFL)` reads descriptor status flags for `fd`.
+        let cur = unsafe { unix_fd::fcntl(fd as i32, F_GETFL) };
+        if cur < 0 {
+            return tag_small_int(normalize_sys_io_errno(os::last_os_error(9)));
+        }
+        let next = if enabled {
+            cur | O_NONBLOCK_FLAG
+        } else {
+            cur & !O_NONBLOCK_FLAG
+        };
+        // SAFETY: `fcntl(F_SETFL, next)` updates descriptor status flags for `fd`.
+        let rc = unsafe { unix_fd::fcntl(fd as i32, F_SETFL, next) };
+        if rc < 0 {
+            tag_small_int(normalize_sys_io_errno(os::last_os_error(9)))
+        } else {
+            tag_small_int(0)
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = enabled;
+        tag_small_int(-9)
+    }
+}
+
+#[allow(unsafe_code, reason = "POSIX batch poll(2) over []Sys::Io::PollFd")]
+pub fn sys_fd_poll_many(fds_val: u64, timeout_val: u64) -> u64 {
+    let Some(timeout_ms) = untag_small_int(timeout_val) else {
+        return tag_small_int(-8);
+    };
+    if fds_val == 0 || (fds_val & 7) != 0 {
+        return tag_small_int(-8);
+    }
+    // SAFETY: `fds_val` is an 8-byte aligned non-null array pointer with `ObjHeader`.
+    let hdr = unsafe { &*(fds_val as *const ObjHeader) };
+    if hdr.kind != KIND_ARRAY {
+        return tag_small_int(-8);
+    }
+    // SAFETY: `kind == KIND_ARRAY` guarantees `ObjRawVec<u64>`.
+    let vec = unsafe { &*(fds_val as *const ObjRawVec<u64>) };
+    let n = vec.len;
+    if n == 0 {
+        return tag_small_int(0);
+    }
+    #[cfg(unix)]
+    {
+        // Record layout for `Sys::Io::PollFd = .{ fd, events, var revents }` in alphabetical order:
+        // slot 0 = events, slot 1 = fd, slot 2 = revents.
+        let mut stack_pfds = [const {
+            unix_fd::PollFd {
+                fd: -1,
+                events: 0,
+                revents: 0,
+            }
+        }; 64];
+        let mut heap_ptr: *mut unix_fd::PollFd = core::ptr::null_mut();
+        let mut heap_layout = Layout::new::<unix_fd::PollFd>();
+        let pfds_ptr: *mut unix_fd::PollFd = if n <= stack_pfds.len() {
+            stack_pfds.as_mut_ptr()
+        } else {
+            let Ok(lay) = Layout::array::<unix_fd::PollFd>(n) else {
+                return tag_small_int(-112);
+            };
+            // SAFETY: allocates temporary pollfd array for `n > 64`.
+            let raw = unsafe { alloc(lay) };
+            if raw.is_null() {
+                return tag_small_int(-112);
+            }
+            heap_ptr = raw.cast::<unix_fd::PollFd>();
+            heap_layout = lay;
+            heap_ptr
+        };
+
+        let mut invalid = false;
+        for i in 0..n {
+            // SAFETY: `i < vec.len`.
+            let rec_val = unsafe { vec.ptr.add(i).read() };
+            if rec_val == 0 || (rec_val & 7) != 0 {
+                invalid = true;
+                break;
+            }
+            // SAFETY: aligned non-null record pointer.
+            let rec_hdr = unsafe { &*(rec_val as *const ObjSeqHeader) };
+            if rec_hdr.header.kind != KIND_RECORD || rec_hdr.len < 3 {
+                invalid = true;
+                break;
+            }
+            // SAFETY: `rec_hdr.len >= 3`; fields immediately follow `ObjSeqHeader`.
+            let fields = unsafe {
+                (rec_val as *const u8)
+                    .add(core::mem::size_of::<ObjSeqHeader>())
+                    .cast::<u64>()
+            };
+            // SAFETY: slots 0 and 1 are initialized tagged small ints.
+            let (Some(events), Some(fd)) = (
+                untag_small_int(unsafe { fields.add(0).read() }),
+                untag_small_int(unsafe { fields.add(1).read() }),
+            ) else {
+                invalid = true;
+                break;
+            };
+            // SAFETY: `i < n`.
+            unsafe {
+                pfds_ptr.add(i).write(unix_fd::PollFd {
+                    fd: fd as i32,
+                    events: events as i16,
+                    revents: 0,
+                });
+            }
+        }
+        if invalid {
+            if !heap_ptr.is_null() {
+                // SAFETY: `heap_ptr` was allocated with `heap_layout`.
+                unsafe { dealloc(heap_ptr.cast::<u8>(), heap_layout) };
+            }
+            return tag_small_int(-8);
+        }
+
+        // SAFETY: `pfds_ptr` holds `n` initialized `PollFd` structs.
+        let rc = unsafe { unix_fd::poll(pfds_ptr, n as u64, timeout_ms as i32) };
+        let err = if rc < 0 { os::last_os_error(5) } else { 0 };
+        if rc >= 0 {
+            for i in 0..n {
+                // SAFETY: `i < n` and validated above as `KIND_RECORD` with `len >= 3`.
+                unsafe {
+                    let revents = (*pfds_ptr.add(i)).revents;
+                    let rec_val = vec.ptr.add(i).read();
+                    let fields = (rec_val as *mut u8)
+                        .add(core::mem::size_of::<ObjSeqHeader>())
+                        .cast::<u64>();
+                    fields.add(2).write(tag_small_int(i64::from(revents)));
+                }
+            }
+        }
+        if !heap_ptr.is_null() {
+            // SAFETY: `heap_ptr` was allocated with `heap_layout`.
+            unsafe { dealloc(heap_ptr.cast::<u8>(), heap_layout) };
+        }
+        if rc < 0 {
+            tag_small_int(normalize_sys_io_errno(err))
+        } else {
+            tag_small_int(i64::from(rc))
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (vec, timeout_ms);
         tag_small_int(-9)
     }
 }

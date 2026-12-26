@@ -511,7 +511,7 @@ impl<'a> Collector<'a> {
                 } else {
                     match elem_expected
                         .as_ref()
-                        .and_then(|et| self.program.is_flat_nogc_layout(et))
+                        .and_then(|et| self.program.is_flat_arena_layout(et))
                     {
                         Some(true) | None => {
                             self.seed_gc_alloc(
@@ -656,7 +656,7 @@ impl<'a> Collector<'a> {
                             .types
                             .get(&span)
                             .and_then(|ty| match ty.base_ty() {
-                                Ty::Array(m) => self.program.is_flat_nogc_layout(&m.ty),
+                                Ty::Array(m) => self.program.is_flat_arena_layout(&m.ty),
                                 _ => None,
                             });
                     match elem_flat {

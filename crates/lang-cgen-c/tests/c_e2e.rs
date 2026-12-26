@@ -3643,3 +3643,81 @@ fn main() -> () {
     assert!(run.status.success(), "min_arith exited non-zero");
     Ok(())
 }
+
+#[test]
+fn c_target_sys_io_set_nonblocking_and_poll_fds() -> Result<(), String> {
+    let source = r#"
+use @no(gc)
+
+use std/sys
+
+fn main() @io -> () {
+    let fd = match Sys::Io::open(bytes"/dev/null", Sys::Io::O_RDWR, 0) {
+        Ok(f) -> f
+        Err(_) -> {
+            Sys::exit(2)
+        }
+    }
+    defer Sys::Io::close(fd)
+    match Sys::Io::set_nonblocking(ref fd, true) {
+        Ok(()) -> ()
+        Err(_) -> {
+            Sys::exit(3)
+        }
+    }
+    let mut arena = Sys::Arena::create_or_exit(4096)
+    defer Sys::Arena::free(arena)
+    let ok = match Sys::Arena::frame(mut arena, \-> {
+        let mut fds: []Sys::Io::PollFd = [
+            Sys::Io::PollFd.{
+                fd: Sys::Io::fd_raw(ref fd),
+                events: Sys::Io::POLLIN | Sys::Io::POLLOUT,
+                revents: 0,
+            },
+        ]
+        let ready = match Sys::Io::poll_fds(mut fds, 100) {
+            Ok(n) -> n
+            Err(_) -> -1
+        }
+        let revents: int |> I32 = if len(ref fds) > 0 {
+            fds[0].revents
+        } else {
+            0
+        }
+        ready == 1 && revents >= 0 && (revents & Sys::Io::POLLOUT) != 0
+    }) {
+        Ok(b) -> b
+        Err(_) -> false
+    }
+    if !ok {
+        Sys::exit(5)
+    }
+    let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, bytes"POLL_MANY_OK\n", 0, 13)
+}
+"#;
+    let mut pkg = VirtualPackage::new(Unit::Bin);
+    pkg.target = CompileTarget::C;
+    pkg.no = NoProfile::NOGC;
+    pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
+
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let c_opts = CEmitOptions {
+        is_executable: true,
+        emit_header: false,
+        inline_runtime: false,
+        freestanding: false,
+        module_stem: "poll_many_c".to_owned(),
+    };
+    let artifacts = Compiler::default()
+        .build_c_to_dir(&pkg, dir.path(), None, &c_opts)
+        .map_err(|diags| format!("build_c_to_dir failed: {diags:#?}"))?;
+    let run = strict_compile_and_run(dir.path(), &[&artifacts.c_path], "poll_many_c")?;
+    assert!(
+        run.status.success(),
+        "poll_many_c failed: status={:?} stderr={}",
+        run.status,
+        String::from_utf8_lossy(&run.stderr)
+    );
+    assert_eq!(run.stdout, b"POLL_MANY_OK\n");
+    Ok(())
+}

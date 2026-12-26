@@ -454,6 +454,27 @@ impl Analyzer<'_> {
             .map(|param| param.name.as_ref().map(|name| name.span))
             .collect();
         locals.enter_capture_storage(node.span, &inner.formals, |_| true);
+        if ctx.allow_scoped_linear_capture {
+            for (&decl, slot) in &mut locals.slots {
+                if slot.variable {
+                    continue;
+                }
+                let is_non_ctl_linear = self
+                    .definition(decl)
+                    .and_then(|id| self.program.bindings.get(&id))
+                    .is_some_and(|ty| {
+                        self.program.is_must_consume(ty) && !Self::ty_contains_ctl(self.program, ty)
+                    });
+                if is_non_ctl_linear {
+                    if slot.value.roots.is_empty() {
+                        slot.value = Datum::source(decl, Access::from_mode(slot.mode), false);
+                    }
+                    slot.value.transform(&mut |origin| {
+                        origin.call_scoped_access = true;
+                    });
+                }
+            }
+        }
         if let Ty::Callable(signature) = self.ty(node.span) {
             let axes = member_axes(signature, &inner.formals);
             inner.member_via |= !axes.is_empty();
@@ -859,11 +880,14 @@ impl Analyzer<'_> {
             {
                 self.seed(ctx, Obligation::ReadUp(decl));
             }
-            let is_must_consume = self
+            let captured_ty = self
                 .definition(decl)
-                .and_then(|id| self.program.bindings.get(&id))
-                .is_some_and(|ty| self.program.is_must_consume(ty));
-            if is_must_consume {
+                .and_then(|id| self.program.bindings.get(&id));
+            let is_must_consume = captured_ty.is_some_and(|ty| self.program.is_must_consume(ty));
+            let allow_scoped_linear = ctx.allow_scoped_linear_capture
+                && captured_ty.is_some_and(|ty| !Self::ty_contains_ctl(self.program, ty))
+                && ledger.slots.get(&decl).is_some_and(|slot| !slot.variable);
+            if is_must_consume && !allow_scoped_linear {
                 self.error(
                     Code::E0625,
                     node.span,

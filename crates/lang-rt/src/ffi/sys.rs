@@ -46,6 +46,15 @@ crate::__define_runtime_functions! {
     fn lrt_proc_wait(rt, handle: Value, timeout_ms: Value) -> Value { crate::sys::proc_wait(rt, handle, timeout_ms) }
     fn lrt_proc_try_wait(rt, handle: Value) -> Value { crate::sys::proc_try_wait(rt, handle) }
     fn lrt_proc_kill(rt, handle: Value) -> Value { crate::sys::proc_kill(rt, handle) }
+    fn lrt_proc_spawn_piped(rt, program: Value, args: Value, cwd: Value, env: Value, clear_env: Value, pipe_flags: Value) -> Value {
+        crate::sys::proc_spawn_piped(rt, program, args, cwd, env, clear_env, pipe_flags)
+    }
+    fn lrt_proc_exec(rt, program: Value, args: Value, cwd: Value, env: Value, clear_env: Value) -> Value {
+        crate::sys::proc_exec(rt, program, args, cwd, env, clear_env)
+    }
+    fn lrt_proc_signal_enter(rt) -> Value { crate::sys::proc_signal_enter(rt) }
+    fn lrt_proc_signal_wait(rt, code: Value) -> Value { crate::sys::proc_signal_wait(rt, code) }
+    fn lrt_proc_signal_exit(rt, token: Value) { crate::sys::proc_signal_exit(rt, token); }
     fn lrt_test_index(rt) -> Value {
         let idx = std::env::var("__TEST_INDEX")
             .ok()
@@ -176,6 +185,12 @@ crate::__define_runtime_functions! {
     }
     fn lrt_sys_fd_poll(_rt, fd: Value, events: Value, timeout_ms: Value) -> Value {
         Value(lang_rt_core::sys_fd_poll(fd.0, events.0, timeout_ms.0))
+    }
+    fn lrt_sys_fd_set_nonblocking(_rt, fd: Value, enabled: Value) -> Value {
+        Value(lang_rt_core::sys_fd_set_nonblocking(fd.0, enabled.0))
+    }
+    fn lrt_sys_fd_poll_many(_rt, fds: Value, timeout_ms: Value) -> Value {
+        Value(lang_rt_core::sys_fd_poll_many(fds.0, timeout_ms.0))
     }
     fn lrt_sys_fd_ioctl(_rt, fd: Value, request: Value, arg: Value) -> Value {
         Value(lang_rt_core::sys_fd_ioctl(fd.0, request.0, arg.0))
@@ -836,8 +851,55 @@ crate::__define_runtime_functions! {
         // SAFETY: `out_slot` is a valid 8-byte stack slot.
         unsafe { crate::conc::conc_race(rt, first_clo, second_clo, out_slot) }
     }
+    fn lrt_conc_race_any(rt, tasks: Value, out_slot: u64) -> Value {
+        // SAFETY: `out_slot` is a valid 8-byte stack slot.
+        unsafe { crate::conc::conc_race_any(rt, tasks, out_slot) }
+    }
+    fn lrt_conc_wait_fd(rt, fd: Value, events: Value) -> Value {
+        crate::conc::conc_wait_fd(rt, fd, events)
+    }
     fn lrt_conc_blocking(rt, work_clo: Value) -> Value {
         crate::conc::conc_blocking(rt, work_clo)
+    }
+    fn lrt_conc_chan_new(rt, cap: Value) -> Value {
+        crate::conc::conc_chan_new(rt, cap)
+    }
+    fn lrt_conc_chan_send(rt, handle: Value, val: Value, mode_flags: u64) -> Value {
+        crate::conc::conc_chan_send(rt, handle, val, mode_flags)
+    }
+    fn lrt_conc_chan_try_send(rt, handle: Value, val: Value, mode_flags: u64) -> Value {
+        crate::conc::conc_chan_try_send(rt, handle, val, mode_flags)
+    }
+    fn lrt_conc_chan_recv(rt, handle: Value, out_buf: u64, mode_flags: u64) -> Value {
+        // SAFETY: `out_buf` is a valid 8-byte stack slot.
+        unsafe { crate::conc::conc_chan_recv(rt, handle, out_buf, mode_flags) }
+    }
+    fn lrt_conc_chan_try_recv(rt, handle: Value, out_buf: u64) -> Value {
+        // SAFETY: `out_buf` is a valid 8-byte stack slot.
+        unsafe { crate::conc::conc_chan_try_recv(rt, handle, out_buf) }
+    }
+    fn lrt_conc_chan_close_tx(rt, handle: Value) {
+        crate::conc::conc_chan_close_tx(rt, handle);
+    }
+    fn lrt_conc_chan_close_rx(rt, handle: Value) {
+        crate::conc::conc_chan_close_rx(rt, handle);
+    }
+    fn lrt_conc_watch_new(rt, init: Value) -> Value {
+        crate::conc::conc_watch_new(rt, init)
+    }
+    fn lrt_conc_watch_send(rt, handle: Value, val: Value) {
+        crate::conc::conc_watch_send(rt, handle, val);
+    }
+    fn lrt_conc_watch_latest(rt, handle: Value, out_slot: u64) -> Value {
+        // SAFETY: `out_slot` is a valid 8-byte stack slot.
+        unsafe { crate::conc::conc_watch_latest(rt, handle, out_slot) }
+    }
+    fn lrt_conc_watch_changed(rt, handle: Value, since: Value, out_slot: u64) -> Value {
+        // SAFETY: `out_slot` is a valid 8-byte stack slot.
+        unsafe { crate::conc::conc_watch_changed(rt, handle, since, out_slot) }
+    }
+    fn lrt_conc_watch_close(rt, handle: Value) {
+        crate::conc::conc_watch_close(rt, handle);
     }
     fn lrt_aio_submit_read(_rt, fd: Value, buf: Value) -> Value {
         Value(lang_rt_core::aio::aio_submit_read(fd.0, buf.0))

@@ -3112,6 +3112,100 @@ static inline uint64_t ril_sys_fd_poll(
 #endif
 }
 
+static inline uint64_t ril_sys_fd_set_nonblocking(
+    RilCoreRuntime *rt,
+    uint64_t fd_v,
+    uint64_t enabled_v
+) {
+    (void)rt;
+    int fd = (int)ril_untag_int(fd_v);
+    bool enabled = (enabled_v == RIL_TAG_TRUE);
+    if (fd < 0) {
+        return ril_tag_int(-7);
+    }
+#if defined(_WIN32)
+    (void)enabled;
+    return ril_tag_int(-9);
+#else
+    int cur = fcntl(fd, F_GETFL);
+    if (cur < 0) {
+        return ril_tag_int(ril_sys_norm_errno(errno));
+    }
+    int next = enabled ? (cur | O_NONBLOCK) : (cur & ~O_NONBLOCK);
+    if (fcntl(fd, F_SETFL, next) < 0) {
+        return ril_tag_int(ril_sys_norm_errno(errno));
+    }
+    return ril_tag_int(0);
+#endif
+}
+
+static inline uint64_t ril_sys_fd_poll_many(
+    RilCoreRuntime *rt,
+    uint64_t fds_v,
+    uint64_t timeout_v
+) {
+    (void)rt;
+    int timeout_ms = (int)ril_untag_int(timeout_v);
+    if (fds_v == 0 || (fds_v & 7u) != 0) {
+        return ril_tag_int(-8);
+    }
+    const RilHeader *h = (const RilHeader *)(uintptr_t)fds_v;
+    if (h->kind != RIL_KIND_ARRAY) {
+        return ril_tag_int(-8);
+    }
+    const RilRawVec *vec = (const RilRawVec *)(uintptr_t)fds_v;
+    size_t n = vec->len;
+    if (n == 0u) {
+        return ril_tag_int(0);
+    }
+#if defined(_WIN32)
+    (void)timeout_ms;
+    return ril_tag_int(-9);
+#else
+    struct pollfd stack_pfds[64];
+    struct pollfd *pfds = stack_pfds;
+    bool heap_alloc = false;
+    if (n > 64u) {
+        if (n > SIZE_MAX / sizeof(struct pollfd)) {
+            return ril_tag_int(-112);
+        }
+        pfds = (struct pollfd *)malloc(n * sizeof(struct pollfd));
+        if (pfds == NULL) {
+            return ril_tag_int(-112);
+        }
+        heap_alloc = true;
+    }
+    for (size_t i = 0; i < n; i++) {
+        uint64_t rec_v = vec->ptr[i];
+        if (rec_v == 0 || (rec_v & 7u) != 0) {
+            if (heap_alloc) free(pfds);
+            return ril_tag_int(-8);
+        }
+        const RilSeqHeader *rh = (const RilSeqHeader *)(uintptr_t)rec_v;
+        if (rh->header.kind != RIL_KIND_RECORD || rh->len < 3u) {
+            if (heap_alloc) free(pfds);
+            return ril_tag_int(-8);
+        }
+        const uint64_t *fields = (const uint64_t *)(const void *)((const uint8_t *)(uintptr_t)rec_v + sizeof(RilSeqHeader));
+        /* Alphabetical field order: slot 0 = events, slot 1 = fd, slot 2 = revents */
+        pfds[i].events = (short)ril_untag_int(fields[0]);
+        pfds[i].fd = (int)ril_untag_int(fields[1]);
+        pfds[i].revents = 0;
+    }
+    int rc = poll(pfds, (nfds_t)n, timeout_ms);
+    int err = errno;
+    if (rc >= 0) {
+        for (size_t i = 0; i < n; i++) {
+            uint64_t rec_v = vec->ptr[i];
+            uint64_t *fields = (uint64_t *)(void *)((uint8_t *)(uintptr_t)rec_v + sizeof(RilSeqHeader));
+            fields[2] = ril_tag_int((int64_t)pfds[i].revents);
+        }
+    }
+    if (heap_alloc) free(pfds);
+    return ril_tag_int(rc < 0 ? ril_sys_norm_errno(err) : (int64_t)rc);
+#endif
+}
+
 static inline uint64_t ril_sys_fd_ioctl(
     RilCoreRuntime *rt,
     uint64_t fd_v,

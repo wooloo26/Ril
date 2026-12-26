@@ -511,6 +511,17 @@ impl<'p> Analyzer<'p> {
             }
         }
         if let Some(fun) = syntax {
+            if def.is_some_and(|d| {
+                name == "timeout"
+                    && self
+                        .program
+                        .hir
+                        .file(d.name.span.file)
+                        .path
+                        .ends_with("std/conc.ril")
+            }) {
+                self.check_conc_timeout_arg(ctx, ledger, &values, args, span);
+            }
             return self.named_call(ctx, ledger, fun, sig, (&values, &value_spans), (span, &[]));
         }
         let carries_callable =
@@ -637,6 +648,41 @@ impl<'p> Analyzer<'p> {
                 meta.sig.and_then(|sig| sig.parameters.get(index))
             };
             let value = if matches!(node.value, Expr::Closure { .. }) {
+                let allow_scoped_linear = !meta.is_constructor
+                    && !matches!(
+                        intrinsic,
+                        Some(
+                            lang_hir::Intrinsic::ConcSpawn
+                                | lang_hir::Intrinsic::RecoverPanic
+                                | lang_hir::Intrinsic::ResumeCtl
+                        )
+                    )
+                    && parameter.is_some_and(|p| matches!(p.ty.base_ty(), Ty::Callable(_)))
+                    && meta.def.is_some_and(|d| {
+                        matches!(
+                            d.kind,
+                            DefinitionKind::Function | DefinitionKind::Primitive(_)
+                        ) && ((self.program.hir.is_stdlib_file(d.name.span.file)
+                            && meta.name != "panics")
+                            || meta.sig.is_some_and(|sig| {
+                                !sig.open_state
+                                    && sig.state.is_empty()
+                                    && !sig.parameters.iter().enumerate().any(|(i, p)| {
+                                        i != index
+                                            && (matches!(p.mode, Mode::Mut | Mode::Shared)
+                                                || crate::check::higher_order::carries_callable(
+                                                    self.program,
+                                                    &p.ty,
+                                                ))
+                                    })
+                                    && !crate::check::higher_order::carries_callable(
+                                        self.program,
+                                        &sig.result,
+                                    )
+                            }))
+                    });
+                let mut arg_ctx = ctx.clone();
+                arg_ctx.allow_scoped_linear_capture = allow_scoped_linear;
                 if index == 1
                     && matches!(
                         intrinsic,
@@ -647,7 +693,6 @@ impl<'p> Analyzer<'p> {
                         )
                     )
                 {
-                    let mut arg_ctx = ctx.clone();
                     let depth = (arg_ctx.arena_stack.len() as u32) + 1;
                     arg_ctx.arena_stack.push(ArenaFrame {
                         scope: call_span,
@@ -658,25 +703,20 @@ impl<'p> Analyzer<'p> {
                         scope: call_span,
                         depth,
                     };
-                    self.closure(&arg_ctx, ledger, arg.value, true)
                 } else if index == 1 && intrinsic == Some(lang_hir::Intrinsic::SysArenaInRegion) {
-                    let mut arg_ctx = ctx.clone();
                     let target_region = values
                         .iter()
                         .find(|(pos, _, _)| *pos == 0)
                         .and_then(|(_, _, tok)| tok.token_region)
                         .unwrap_or(AllocRegion::CallerAlloc);
                     arg_ctx.active_region = target_region;
-                    self.closure(&arg_ctx, ledger, arg.value, true)
                 } else if index == 2 && intrinsic == Some(lang_hir::Intrinsic::ArrayWithSplitMut) {
-                    let mut arg_ctx = ctx.clone();
                     let xs_region = values
                         .iter()
                         .find(|(pos, _, _)| *pos == 0)
                         .and_then(|(_, _, xs)| xs.roots.first().map(|r| r.alloc_region))
                         .unwrap_or(ctx.active_region);
                     arg_ctx.fixed_slice_param_region = Some(xs_region);
-                    self.closure(&arg_ctx, ledger, arg.value, true)
                 } else if index == 1
                     && matches!(
                         intrinsic,
@@ -688,28 +728,30 @@ impl<'p> Analyzer<'p> {
                         )
                     )
                 {
-                    let mut arg_ctx = ctx.clone();
                     arg_ctx.scoped_param_token = Some(call_span);
-                    self.closure(&arg_ctx, ledger, arg.value, true)
                 } else if (matches!(index, 0 | 1)
                     && matches!(
                         intrinsic,
                         Some(lang_hir::Intrinsic::ParJoin | lang_hir::Intrinsic::ConcRace)
                     ))
-                    || (index == 1 && intrinsic == Some(lang_hir::Intrinsic::ConcSpawn))
+                    || (index == 1
+                        && (intrinsic == Some(lang_hir::Intrinsic::ConcSpawn)
+                            || (meta.name == "timeout"
+                                && meta.def.is_some_and(|d| {
+                                    self.program
+                                        .hir
+                                        .file(d.name.span.file)
+                                        .path
+                                        .ends_with("std/conc.ril")
+                                }))))
                     || (index == 0 && intrinsic == Some(lang_hir::Intrinsic::ConcBlocking))
                 {
-                    let mut arg_ctx = ctx.clone();
                     arg_ctx.arena_stack.clear();
                     arg_ctx.active_region = AllocRegion::StaticOrGc;
-                    self.closure(&arg_ctx, ledger, arg.value, true)
                 } else if parameter.is_some_and(|p| p.mode == Mode::New) {
-                    let mut arg_ctx = ctx.clone();
                     arg_ctx.expected = Mode::New;
-                    self.closure(&arg_ctx, ledger, arg.value, true)
-                } else {
-                    self.closure(ctx, ledger, arg.value, true)
                 }
+                self.closure(&arg_ctx, ledger, arg.value, true)
             } else if refining_assert && position == 0 {
                 self.expr_with_truth(ctx, ledger, arg.value, Some(true))
             } else {

@@ -20,9 +20,9 @@ use crate::{
     sys_buf_copy_within, sys_buf_equal, sys_buf_fill, sys_buf_fill_f64, sys_buf_free, sys_buf_get,
     sys_buf_get_f64, sys_buf_get_word, sys_buf_get_word_f64, sys_buf_len, sys_buf_resize,
     sys_buf_resize_f64, sys_buf_set, sys_buf_set_f64, sys_buf_set_word, sys_clz_u32, sys_ctz_u32,
-    sys_exit, sys_fd_close, sys_fd_ioctl, sys_fd_open, sys_fd_poll, sys_ffi_same_handle,
-    sys_handle_alloc, sys_handle_get, sys_handle_take, sys_popcount_u32, sys_read_buf,
-    sys_write_buf, tag_small_int, untag_small_int,
+    sys_exit, sys_fd_close, sys_fd_ioctl, sys_fd_open, sys_fd_poll, sys_fd_poll_many,
+    sys_fd_set_nonblocking, sys_ffi_same_handle, sys_handle_alloc, sys_handle_get, sys_handle_take,
+    sys_popcount_u32, sys_read_buf, sys_write_buf, tag_small_int, untag_small_int,
 };
 
 #[unsafe(no_mangle)]
@@ -311,6 +311,16 @@ pub extern "C" fn lrt_sys_fd_poll(
     timeout_ms: u64,
 ) -> u64 {
     sys_fd_poll(fd, events, timeout_ms)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn lrt_sys_fd_set_nonblocking(_rt: *mut CoreRuntime, fd: u64, enabled: u64) -> u64 {
+    sys_fd_set_nonblocking(fd, enabled)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn lrt_sys_fd_poll_many(_rt: *mut CoreRuntime, fds: u64, timeout_ms: u64) -> u64 {
+    sys_fd_poll_many(fds, timeout_ms)
 }
 
 #[unsafe(no_mangle)]

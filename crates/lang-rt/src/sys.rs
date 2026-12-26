@@ -765,6 +765,401 @@ pub(crate) fn proc_kill(rt: &mut Runtime, handle: Value) -> Value {
     ok(rt, Value::UNIT)
 }
 
+pub(crate) fn proc_spawn_piped(
+    rt: &mut Runtime,
+    program: Value,
+    args: Value,
+    cwd: Value,
+    env: Value,
+    clear_env: Value,
+    pipe_flags: Value,
+) -> Value {
+    let parsed = (|| -> Result<_, &'static str> {
+        let prog = read_str(rt, program)?;
+        let args = read_str_array(rt, args)?;
+        let cwd = read_opt_str(rt, cwd)?;
+        let env = read_str_map(rt, env)?;
+        let clear_env = clear_env.as_bool().ok_or("expected bool")?;
+        let flags = pipe_flags.small_int().ok_or("expected I32 pipe_flags")? as i32;
+        Ok((prog, args, cwd, env, clear_env, flags))
+    })();
+    let (prog, args, cwd, env, clear_env, flags) = match parsed {
+        Ok(v) => v,
+        Err(msg) => return err_str(rt, msg.into()),
+    };
+    #[cfg(unix)]
+    {
+        use std::os::fd::IntoRawFd;
+        let mut cmd = Command::new(&prog);
+        cmd.args(&args);
+        if let Some(dir) = cwd.as_deref() {
+            cmd.current_dir(Path::new(dir));
+        }
+        if clear_env {
+            cmd.env_clear();
+        }
+        for (k, v) in &env {
+            cmd.env(k, v);
+        }
+        cmd.stdin(if (flags & 1) != 0 {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        });
+        cmd.stdout(if (flags & 2) != 0 {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        });
+        cmd.stderr(if (flags & 4) != 0 {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        });
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => return err_str(rt, e.to_string()),
+        };
+        let in_fd = child.stdin.take().map(IntoRawFd::into_raw_fd);
+        let out_fd = child.stdout.take().map(IntoRawFd::into_raw_fd);
+        let err_fd = child.stderr.take().map(IntoRawFd::into_raw_fd);
+        rt.procs.next_id += 1;
+        let id = rt.procs.next_id;
+        rt.procs.children.insert(
+            id,
+            ManagedChild {
+                child,
+                stdout_thread: None,
+                stderr_thread: None,
+            },
+        );
+        let id_v = rt.gc.int_i64(i64::try_from(id).unwrap_or(i64::MAX));
+        rt.gc.pin(id_v);
+        let mk_opt_fd = |rt: &mut Runtime, fd: Option<i32>| -> Value {
+            let inner = fd.map(|f| rt.gc.int_i64(i64::from(f)));
+            text::option(&mut rt.gc, inner)
+        };
+        let in_v = mk_opt_fd(rt, in_fd);
+        rt.gc.pin(in_v);
+        let out_v = mk_opt_fd(rt, out_fd);
+        rt.gc.pin(out_v);
+        let err_v = mk_opt_fd(rt, err_fd);
+        rt.gc.pin(err_v);
+        let tup = rt.gc.alloc(Object::Tuple(vec![id_v, in_v, out_v, err_v]));
+        rt.gc.unpin(err_v);
+        rt.gc.unpin(out_v);
+        rt.gc.unpin(in_v);
+        rt.gc.unpin(id_v);
+        ok(rt, tup)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (prog, args, cwd, env, clear_env, flags);
+        err_str(rt, "Process::spawn_piped is only supported on Unix".into())
+    }
+}
+
+pub(crate) fn proc_exec(
+    rt: &mut Runtime,
+    program: Value,
+    args: Value,
+    cwd: Value,
+    env: Value,
+    clear_env: Value,
+) -> Value {
+    let parsed = (|| -> Result<_, &'static str> {
+        let prog = read_str(rt, program)?;
+        let args = read_str_array(rt, args)?;
+        let cwd = read_opt_str(rt, cwd)?;
+        let env = read_str_map(rt, env)?;
+        let clear_env = clear_env.as_bool().ok_or("expected bool")?;
+        Ok((prog, args, cwd, env, clear_env))
+    })();
+    let (prog, args, cwd, env, clear_env) = match parsed {
+        Ok(v) => v,
+        Err(msg) => return err_str(rt, msg.into()),
+    };
+    let _ = std::io::stdout().flush();
+    let _ = std::io::stderr().flush();
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        let mut cmd = Command::new(&prog);
+        cmd.args(&args);
+        if let Some(dir) = cwd.as_deref() {
+            cmd.current_dir(Path::new(dir));
+        }
+        if clear_env {
+            cmd.env_clear();
+        }
+        for (k, v) in &env {
+            cmd.env(k, v);
+        }
+        let err = cmd.exec();
+        err_str(rt, err.to_string())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (prog, args, cwd, env, clear_env);
+        err_str(rt, "Process::exec is only supported on Unix".into())
+    }
+}
+
+#[cfg(all(unix, not(miri)))]
+#[allow(
+    unsafe_code,
+    reason = "async-signal-safe self-pipe for Process::Signal"
+)]
+mod unix_signal {
+    use std::sync::{
+        Mutex, OnceLock,
+        atomic::{AtomicI32, Ordering},
+    };
+
+    #[cfg(target_os = "macos")]
+    const SIG_NUMS: [i32; 5] = [2, 15, 1, 30, 31];
+    #[cfg(not(target_os = "macos"))]
+    const SIG_NUMS: [i32; 5] = [2, 15, 1, 10, 12];
+
+    const F_GETFD: i32 = 1;
+    const F_SETFD: i32 = 2;
+    const F_GETFL: i32 = 3;
+    const F_SETFL: i32 = 4;
+    const FD_CLOEXEC: i32 = 1;
+    #[cfg(target_os = "macos")]
+    const O_NONBLOCK: i32 = 0x0004;
+    #[cfg(not(target_os = "macos"))]
+    const O_NONBLOCK: i32 = 0x0800;
+
+    unsafe extern "C" {
+        fn pipe(fds: *mut i32) -> i32;
+        fn fcntl(fd: i32, cmd: i32, ...) -> i32;
+        fn read(fd: i32, buf: *mut u8, count: usize) -> isize;
+        fn write(fd: i32, buf: *const u8, count: usize) -> isize;
+        fn signal(sig: i32, handler: usize) -> usize;
+        #[cfg(target_os = "macos")]
+        fn __error() -> *mut i32;
+        #[cfg(not(target_os = "macos"))]
+        fn __errno_location() -> *mut i32;
+    }
+
+    #[inline]
+    unsafe fn errno_ptr() -> *mut i32 {
+        #[cfg(target_os = "macos")]
+        // SAFETY: macOS libc thread-local errno accessor.
+        unsafe {
+            __error()
+        }
+        #[cfg(not(target_os = "macos"))]
+        // SAFETY: Linux/POSIX libc thread-local errno accessor.
+        unsafe {
+            __errno_location()
+        }
+    }
+
+    static SIG_WRITE_FD: AtomicI32 = AtomicI32::new(-1);
+    static SIG_PIPE: OnceLock<(i32, i32)> = OnceLock::new();
+    static SIG_STATE: OnceLock<Mutex<SignalState>> = OnceLock::new();
+
+    struct SignalState {
+        refcount: usize,
+        saved_handlers: [usize; 5],
+        pending: [u64; 5],
+        next_token: i32,
+    }
+
+    extern "C" fn ril_signal_handler(signum: i32) {
+        let wfd = SIG_WRITE_FD.load(Ordering::Relaxed);
+        if wfd < 0 {
+            return;
+        }
+        let Some(code) = SIG_NUMS.iter().position(|&s| s == signum).map(|i| i as u8) else {
+            return;
+        };
+        // SAFETY: save & restore thread-local errno around async-signal-safe `write(2)`.
+        unsafe {
+            let eptr = errno_ptr();
+            let saved_errno = *eptr;
+            let _ = write(wfd, &raw const code, 1);
+            *eptr = saved_errno;
+        }
+    }
+
+    pub(super) fn read_fd() -> i32 {
+        SIG_PIPE
+            .get_or_init(|| {
+                let mut fds = [-1i32; 2];
+                // SAFETY: `fds` is a valid 2-element array for POSIX `pipe(2)`.
+                if unsafe { pipe(fds.as_mut_ptr()) } == 0 {
+                    for fd in fds {
+                        // SAFETY: set `FD_CLOEXEC` and `O_NONBLOCK` on both self-pipe ends.
+                        unsafe {
+                            let fd_fl = fcntl(fd, F_GETFD);
+                            if fd_fl >= 0 {
+                                let _ = fcntl(fd, F_SETFD, fd_fl | FD_CLOEXEC);
+                            }
+                            let fl = fcntl(fd, F_GETFL);
+                            if fl >= 0 {
+                                let _ = fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+                            }
+                        }
+                    }
+                    SIG_WRITE_FD.store(fds[1], Ordering::Release);
+                }
+                (fds[0], fds[1])
+            })
+            .0
+    }
+
+    fn state() -> &'static Mutex<SignalState> {
+        SIG_STATE.get_or_init(|| {
+            Mutex::new(SignalState {
+                refcount: 0,
+                saved_handlers: [0; 5],
+                pending: [0; 5],
+                next_token: 1,
+            })
+        })
+    }
+
+    pub(super) fn enter() -> i32 {
+        let _rfd = read_fd();
+        let Ok(mut st) = state().lock() else {
+            return 0;
+        };
+        if st.refcount == 0 {
+            st.pending = [0; 5];
+            let handler_addr = ril_signal_handler as *const () as usize;
+            for (idx, &sig) in SIG_NUMS.iter().enumerate() {
+                // SAFETY: installs async-signal-safe self-pipe handler and records prior handler.
+                let prev = unsafe { signal(sig, handler_addr) };
+                if let Some(slot) = st.saved_handlers.get_mut(idx) {
+                    *slot = prev;
+                }
+            }
+        }
+        st.refcount += 1;
+        let tok = st.next_token;
+        st.next_token = st.next_token.wrapping_add(1).max(1);
+        tok
+    }
+
+    pub(super) fn exit() {
+        let Ok(mut st) = state().lock() else {
+            return;
+        };
+        if st.refcount == 0 {
+            return;
+        }
+        st.refcount -= 1;
+        if st.refcount == 0 {
+            for (idx, &sig) in SIG_NUMS.iter().enumerate() {
+                let prev = st.saved_handlers.get(idx).copied().unwrap_or(0);
+                // SAFETY: restores the prior signal disposition recorded on `enter`.
+                unsafe {
+                    let _ = signal(sig, prev);
+                }
+            }
+            st.pending = [0; 5];
+            // Drain any leftover bytes in the self-pipe.
+            let rfd = read_fd();
+            if rfd >= 0 {
+                let mut tmp = [0u8; 64];
+                // SAFETY: non-blocking drain of `rfd`.
+                while unsafe { read(rfd, tmp.as_mut_ptr(), tmp.len()) } > 0 {}
+            }
+        }
+    }
+
+    /// Drains all currently queued self-pipe bytes into `state.pending`, returning `(consumed_target, drained_any)`.
+    pub(super) fn drain_and_try_take(code: usize) -> (bool, bool) {
+        let rfd = read_fd();
+        let mut buf = [0u8; 64];
+        let mut drained_any = false;
+        let Ok(mut st) = state().lock() else {
+            return (false, false);
+        };
+        if rfd >= 0 {
+            loop {
+                // SAFETY: non-blocking read from self-pipe `rfd`.
+                let n = unsafe { read(rfd, buf.as_mut_ptr(), buf.len()) };
+                if n <= 0 {
+                    break;
+                }
+                drained_any = true;
+                for &b in buf.get(..n as usize).unwrap_or(&[]) {
+                    if let Some(slot) = st.pending.get_mut(usize::from(b)) {
+                        *slot = slot.saturating_add(1);
+                    }
+                }
+            }
+        }
+        if let Some(slot) = st.pending.get_mut(code)
+            && *slot > 0
+        {
+            *slot -= 1;
+            return (true, drained_any);
+        }
+        (false, drained_any)
+    }
+}
+
+pub(crate) fn proc_signal_enter(rt: &mut Runtime) -> Value {
+    #[cfg(all(unix, not(miri)))]
+    {
+        rt.gc.int_i64(i64::from(unix_signal::enter()))
+    }
+    #[cfg(any(not(unix), miri))]
+    {
+        rt.gc.int_i64(0)
+    }
+}
+
+pub(crate) fn proc_signal_wait(rt: &mut Runtime, code_val: Value) -> Value {
+    let code = code_val.small_int().unwrap_or(-1);
+    if !(0..=4).contains(&code) {
+        rt.raise("invalid Process::Sig code");
+        return Value::UNIT;
+    }
+    #[cfg(all(unix, not(miri)))]
+    {
+        let rfd = unix_signal::read_fd();
+        if rfd < 0 {
+            rt.raise("Process::Signal self-pipe unavailable");
+            return Value::UNIT;
+        }
+        loop {
+            let (took, drained_any) = unix_signal::drain_and_try_take(code as usize);
+            if drained_any {
+                crate::conc::wake_fd_waiters_for(rt, rfd);
+            }
+            if took {
+                return Value::UNIT;
+            }
+            if !crate::conc::is_in_host_fiber(rt) {
+                rt.raise("Process::with_signal_host requires Conc::with_host");
+                return Value::UNIT;
+            }
+            if crate::conc::yield_wait_fd(rt, rfd, 1) {
+                return Value::UNIT;
+            }
+        }
+    }
+    #[cfg(any(not(unix), miri))]
+    {
+        let _ = code;
+        rt.raise("Process::with_signal_host is only supported on Unix");
+        Value::UNIT
+    }
+}
+
+pub(crate) fn proc_signal_exit(_rt: &mut Runtime, _token: Value) {
+    #[cfg(all(unix, not(miri)))]
+    {
+        unix_signal::exit();
+    }
+}
+
 fn read_u16(rt: &Runtime, value: Value) -> Result<u16, &'static str> {
     rt.gc
         .integer(value)

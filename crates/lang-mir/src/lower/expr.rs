@@ -356,12 +356,11 @@ impl<'a> Builder<'_, 'a> {
                 if let Some(def) = *defaults_def {
                     self.defaults(def, &mut provided)?;
                 }
-                let use_arena = self.arena_depth > 0
-                    && node
-                        .ty
-                        .as_ref()
-                        .and_then(|t| self.global.typed.is_flat_nogc_layout(&self.concrete(t)))
-                        == Some(true);
+                let use_arena =
+                    self.arena_depth > 0
+                        && node.ty.as_ref().and_then(|t| {
+                            self.global.typed.is_flat_arena_layout(&self.concrete(t))
+                        }) == Some(true);
                 Ok(self.build_record_in(provided, &f64_fields, use_arena))
             }
             TirExpr::MappedTuple { value } => {
@@ -540,7 +539,7 @@ impl<'a> Builder<'_, 'a> {
                     .ty
                     .as_ref()
                     .and_then(|ty| match self.concrete(ty).base_ty() {
-                        Ty::Array(m) => self.global.typed.is_flat_nogc_layout(&m.ty),
+                        Ty::Array(m) => self.global.typed.is_flat_arena_layout(&m.ty),
                         _ => None,
                     })
                     == Some(true);
@@ -582,7 +581,7 @@ impl<'a> Builder<'_, 'a> {
                         .ty
                         .as_ref()
                         .and_then(|ty| match self.concrete(ty).base_ty() {
-                            Ty::Array(m) => self.global.typed.is_flat_nogc_layout(&m.ty),
+                            Ty::Array(m) => self.global.typed.is_flat_arena_layout(&m.ty),
                             _ => None,
                         })
                         == Some(true);

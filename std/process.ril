@@ -1,9 +1,16 @@
 -- Standard Process module: capability-based subprocess execution (`Process::Runner`),
--- clean exit unwinding, and linear `Child` handles.
+-- cooperative OS signal handling (`Process::Signal`), streaming child pipes (`Process::spawn_piped`),
+-- in-place image replacement (`Process::exec`), clean exit unwinding, and linear `Child` handles.
 
-use std/prim::(None, Ok, Some)
+use std/array
+use std/conc
+use std/ctl
+use std/prim
+use std/prim::(Err, I32, None, Ok, Some, Sync, U62)
 use std/results
 use std/string
+use std/sys
+use std/time
 
 -- Structured command configuration passed to `Process::run` and `Process::spawn`.
 pub let type Command(.{
@@ -52,6 +59,30 @@ fn wait_raw(handle: int, timeout_ms: ?int) @io -> new !<(int, ?int, bool, bytes,
 fn try_wait_raw(handle: int) @io -> new !<?(int, ?int, bool, bytes, bytes), str>
 
 fn kill_raw(handle: int) @io -> new !<(), str>
+
+fn spawn_piped_raw(
+    program: str,
+    args: []str,
+    cwd: ?str,
+    env: [str: str],
+    clear_env: bool,
+    pipe_flags |> I32,
+) @io -> new !<(int, ?I32, ?I32, ?I32), str>
+
+fn exec_raw(
+    program: str,
+    args: []str,
+    cwd: ?str,
+    env: [str: str],
+    clear_env: bool,
+) @io -> new !<never, str>
+
+fn signal_host_enter_raw() @io -> |> I32
+
+-- lint: allow(mixed_ambient_io_and_capability) -- bridges host OS signal self-pipe onto `@Conc`
+fn signal_host_wait_raw(code |> 0..=4) @Conc::Conc @io -> ()
+
+fn signal_host_exit_raw(token |> I32) @io -> ()
 
 fn decode_output(raw: (int, ?int, bool, bytes, bytes)) -> Output {
     let (status, signal, timed_out, stdout, stderr) = raw
@@ -144,6 +175,210 @@ pub fn kill(child: Child) @io @gc -> new !<(), str> {
 pub fn cleanup(child: Child) @io @gc -> () {
     let Child::(id) = child
     Results::ignore(kill_raw(id))
+}
+
+-- Linear handle bundle returned by `Process::spawn_piped`, exposing streaming `Sys::Io::Fd`
+-- pipe endpoints alongside the must-consume `Child` handle.
+pub type PipedChild = .{
+    child: Child,
+    stdin: ?Sys::Io::Fd,
+    stdout: ?Sys::Io::Fd,
+    stderr: ?Sys::Io::Fd,
+}
+
+-- Spawns `cmd` with selectable streaming `stdin`/`stdout`/`stderr` OS pipe file descriptors
+-- (`Sys::Io::Fd`), directly usable with `Sys::Io::{read_fd, write_fd}`, `Aio`, and `Conc::wait_fd`.
+pub fn spawn_piped(
+    cmd: Command,
+    pipe_stdin: bool = false,
+    pipe_stdout: bool = true,
+    pipe_stderr: bool = false,
+) @io @gc -> new !<PipedChild, str> {
+    let f_in = if pipe_stdin { 1 } else { 0 }
+    let f_out = if pipe_stdout { 2 } else { 0 }
+    let f_err = if pipe_stderr { 4 } else { 0 }
+    let (id, raw_in, raw_out, raw_err) = spawn_piped_raw(
+        cmd.program,
+        cmd.args,
+        cmd.cwd,
+        cmd.env,
+        cmd.clear_env,
+        f_in | f_out | f_err,
+    )?
+    let stdin = match raw_in {
+        Some(fd) -> Some(Sys::Io::from_raw_fd(fd))
+        None -> None
+    }
+    let stdout = match raw_out {
+        Some(fd) -> Some(Sys::Io::from_raw_fd(fd))
+        None -> None
+    }
+    let stderr = match raw_err {
+        Some(fd) -> Some(Sys::Io::from_raw_fd(fd))
+        None -> None
+    }
+    Ok(PipedChild.{
+        child: Child::(id),
+        stdin,
+        stdout,
+        stderr,
+    })
+}
+
+-- Replaces the current process image with `cmd` (Unix `execvp`/`execve`). Never returns on success;
+-- returns `Err(msg)` if spawning fails or on platforms without `exec`. Call at an outer boundary
+-- after critical `defer` cleanups and flushes have completed.
+pub fn exec(cmd: Command) @io @gc -> new !<never, str> {
+    exec_raw(cmd.program, cmd.args, cmd.cwd, cmd.env, cmd.clear_env)
+}
+
+-- OS signal identifier handled cooperatively via `Process::Signal`.
+pub type Sig {
+    Int
+    Term
+    Hup
+    Usr1
+    Usr2
+}
+
+fn sig_code(sig: Sig) -> |> 0..=4 {
+    match sig {
+        Sig::Int -> 0
+        Sig::Term -> 1
+        Sig::Hup -> 2
+        Sig::Usr1 -> 3
+        Sig::Usr2 -> 4
+    }
+}
+
+-- Cooperative OS signal capability effect (`@ctl` suspendable and cancellable via `Conc::race`).
+pub eff Signal {
+    fn wait(sig: Sig) @ctl -> ()
+}
+
+-- Cooperatively suspends until OS signal `sig` is delivered (`@Process::Signal`).
+pub fn wait_signal(sig: Sig) @Signal -> () {
+    Signal::wait(sig)
+}
+
+-- Executes `action` with `Process::Signal` bridged to OS signals via a signal-safe self-pipe
+-- integrated into the `@Conc` reactor (works on Native, Node, and Python). Pair with `Conc::race`
+-- to cancel running tasks and unwind all `defer` cleanups LIFO on `SIGTERM`/`SIGINT`.
+pub fn with_signal_host<T, @E>(via action: fn() @Signal @E & -> infer T)
+    @Conc @io @E @gc
+    -> infer T {
+    let tok = signal_host_enter_raw()
+    defer signal_host_exit_raw(tok)
+    with @ctl Signal::wait = \sig, k -> {
+        defer Ctl::unwind(k)
+        signal_host_wait_raw(sig_code(sig))
+        Ctl::resume(k)
+    }
+    action()
+}
+
+-- Executes `action` under a deterministic scripted `@Process::Signal` simulator (zero `@io`).
+-- `script` is a list of `(at_ms, sig)` timestamps; signals fire at their virtual timestamps
+-- under `Conc::sim`, buffering pre-arrived deliveries until consumed by `wait_signal`.
+pub fn with_signal_sim<T, @E>(
+    script: [](U62, Sig),
+    via action: fn() @Signal @E & -> infer T,
+) @Conc @Time::Sleep @Sync @E @gc -> infer T {
+    let sorted: [](U62, Sig) = {
+        let mut arr: [](U62, Sig) = []
+        recur in(let entry, script) {
+            Array::push(mut arr, entry)
+        }
+        let n = Prim::len(ref arr)
+        recur in(let i, 1..n) {
+            let cur = arr[i]
+            let (cur_t, _) = cur
+            recur i as j {
+                if j > 0 {
+                    let prev = arr[j - 1]
+                    let (prev_t, _) = prev
+                    if prev_t > cur_t {
+                        arr[j] = prev
+                        arr[j - 1] = cur
+                        recur(j - 1)
+                    }
+                }
+            }
+        }
+        arr
+    }
+    let zero_counts = SigCounts.{ int_c: 0, term_c: 0, hup_c: 0, usr1_c: 0, usr2_c: 0 }
+    let (tx, rx) = Conc::Watch::create<SigCounts>(zero_counts)
+    let mut consumed = SigCounts.{ int_c: 0, term_c: 0, hup_c: 0, usr1_c: 0, usr2_c: 0 }
+    Conc::scope(\mut s -> {
+        let _ = Conc::spawn(mut s, \-> {
+            var elapsed: int = 0
+            recur in(let (at_ms, sig), sorted) {
+                if at_ms > elapsed {
+                    let dt = at_ms - elapsed
+                    if in(dt, 0..=4611686018427387903) {
+                        Time::sleep_ms(dt)
+                    }
+                    elapsed = at_ms
+                }
+                let (counts, _) = Conc::Watch::latest(rx)
+                let next = derive(counts, d) {
+                    bump_count(mut d, sig)
+                }
+                Conc::Watch::send(tx, next)
+            }
+        })
+        with @ctl Signal::wait = \sig, k -> {
+            defer Ctl::unwind(k)
+            let (cur_counts, start_ver) = Conc::Watch::latest(rx)
+            if get_count(ref cur_counts, sig) > get_count(ref consumed, sig) {
+                bump_count(mut consumed, sig)
+            } else {
+                recur @diverge start_ver as ver {
+                    match Conc::Watch::changed_since(rx, ver) {
+                        Ok(counts, next_ver) -> {
+                            if get_count(ref counts, sig) > get_count(ref consumed, sig) {
+                                bump_count(mut consumed, sig)
+                            } else {
+                                recur(next_ver)
+                            }
+                        }
+                        Err(_) -> ()
+                    }
+                }
+            }
+            Ctl::resume(k)
+        }
+        action()
+    })
+where
+    type SigCounts = .{
+        var int_c: int,
+        var term_c: int,
+        var hup_c: int,
+        var usr1_c: int,
+        var usr2_c: int,
+    }
+
+    fn get_count(ref c: SigCounts, sig: Sig) -> int {
+        match sig {
+            Sig::Int -> c.int_c
+            Sig::Term -> c.term_c
+            Sig::Hup -> c.hup_c
+            Sig::Usr1 -> c.usr1_c
+            Sig::Usr2 -> c.usr2_c
+        }
+    }
+
+    fn bump_count(mut c: SigCounts, sig: Sig) -> () {
+        match sig {
+            Sig::Int -> c.int_c += 1
+            Sig::Term -> c.term_c += 1
+            Sig::Hup -> c.hup_c += 1
+            Sig::Usr1 -> c.usr1_c += 1
+            Sig::Usr2 -> c.usr2_c += 1
+        }
+    }
 }
 
 -- Executes `action` with `Process::Runner` bridged to host subprocess execution (`@io`).

@@ -525,14 +525,21 @@ impl Analyzer<'_> {
                 | Intrinsic::ChanSendNew
                 | Intrinsic::ChanTrySend
                 | Intrinsic::ChanTrySendNew
+                | Intrinsic::ConcChanSend
+                | Intrinsic::ConcChanSendNew
+                | Intrinsic::ConcChanTrySend
+                | Intrinsic::ConcChanTrySendNew
+                | Intrinsic::ConcWatchCreate
+                | Intrinsic::ConcWatchSend
                 | Intrinsic::SharedCellCreate
                 | Intrinsic::SharedCellStore
                 | Intrinsic::SharedCellCas),
             ) => {
                 let val_idx = match intr {
-                    Intrinsic::MutexCreate | Intrinsic::MutexWith | Intrinsic::SharedCellCreate => {
-                        0
-                    }
+                    Intrinsic::MutexCreate
+                    | Intrinsic::MutexWith
+                    | Intrinsic::SharedCellCreate
+                    | Intrinsic::ConcWatchCreate => 0,
                     Intrinsic::SharedCellCas => 2,
                     _ => 1,
                 };
@@ -624,18 +631,55 @@ impl Analyzer<'_> {
                     );
                     return res;
                 }
+                if intr == Intrinsic::ConcWatchCreate {
+                    let mut pair =
+                        Datum::source_in(span, Access::Mut, true, AllocRegion::StaticOrGc);
+                    pair.members.insert(
+                        Coordinate::Index("0".into()),
+                        Datum::source_in(span, Access::Immutable, false, AllocRegion::StaticOrGc),
+                    );
+                    pair.members.insert(
+                        Coordinate::Index("1".into()),
+                        Datum::source_in(span, Access::Immutable, false, AllocRegion::StaticOrGc),
+                    );
+                    return pair;
+                }
                 if matches!(
                     intr,
                     Intrinsic::MutexSet
                         | Intrinsic::SharedCellCreate
                         | Intrinsic::SharedCellStore
                         | Intrinsic::SharedCellCas
+                        | Intrinsic::ConcWatchSend
                 ) {
                     return Datum::default();
                 }
                 return Datum::source_in(span, Access::Mut, true, ctx.active_region);
             }
-            Some(intr @ (Intrinsic::ConcSpawn | Intrinsic::ConcRace | Intrinsic::ConcBlocking)) => {
+            Some(
+                intr @ (Intrinsic::ConcSpawn
+                | Intrinsic::ConcRace
+                | Intrinsic::ConcRaceAny
+                | Intrinsic::ConcBlocking),
+            ) => {
+                if intr == Intrinsic::ConcRaceAny {
+                    if let Some((_, _, tasks_datum)) = args.iter().find(|(i, _, _)| *i == 0) {
+                        for member in tasks_datum.members.values() {
+                            self.check_conc_task_datum(
+                                ctx,
+                                ledger,
+                                member,
+                                syntax
+                                    .first()
+                                    .map(|a| self.ast(ctx.file).expr(a.value).span),
+                                "Conc::race_any",
+                                false,
+                                span,
+                            );
+                        }
+                    }
+                    return Datum::source_in(span, Access::Mut, true, AllocRegion::StaticOrGc);
+                }
                 let cb_indices: &[usize] = match intr {
                     Intrinsic::ConcSpawn => &[1],
                     Intrinsic::ConcRace => &[0, 1],
@@ -653,103 +697,28 @@ impl Analyzer<'_> {
                     let Some((_, _, cb)) = args.iter().find(|(i, _, _)| *i == cb_idx) else {
                         continue;
                     };
-                    self.invoke_callable_obligations(ctx, ledger, cb, span);
+                    let cb_span = syntax
+                        .get(cb_idx)
+                        .map(|a| self.ast(ctx.file).expr(a.value).span);
+                    self.check_conc_task_datum(
+                        ctx,
+                        ledger,
+                        cb,
+                        cb_span,
+                        op_name,
+                        intr == Intrinsic::ConcBlocking,
+                        span,
+                    );
                     if intr == Intrinsic::ConcBlocking
-                        && (cb.uses_ctl_handler
-                            || cb
-                                .latent_operations
-                                .iter()
-                                .any(|op| self.program.hir.is_ctl_operation(op.0)))
+                        && let Some(cb_span) = cb_span
                     {
-                        self.error(
-                            Code::E0616,
-                            span,
-                            "ctl cannot be performed inside Conc::blocking",
-                        );
-                    }
-                    for (op_id, eff) in &cb.latent_operations {
-                        let op_key = crate::check::Operation {
-                            id: *op_id,
-                            effect: eff.clone(),
-                        };
-                        if let Some(handler_datum) = ctx.handlers.get(&op_key)
-                            && (handler_datum.contains_live_callable_environment()
-                                || handler_datum
-                                    .members
-                                    .values()
-                                    .flat_map(Datum::origins)
-                                    .any(|o| o.mode != Access::Immutable))
+                        if let Some(modes) = self.closure_modes.get(&cb_span).cloned()
+                            && let Some(combined) = modes.returns.into_iter().reduce(Datum::joined)
                         {
-                            self.error(
-                                Code::E0523,
-                                span,
-                                format!(
-                                    "{op_name} cannot invoke stateful local outer effect handler across concurrent tasks"
-                                ),
-                            );
-                            break;
-                        }
-                    }
-                    if let Some(cb_arg) = syntax.get(cb_idx) {
-                        let cb_span = self.ast(ctx.file).expr(cb_arg.value).span;
-                        if let Some(caps) = self.closure_captures.get(&cb_span).cloned() {
-                            for (decl, mode) in &caps {
-                                if matches!(mode, Mode::Mut | Mode::Shared) {
-                                    self.error(
-                                        Code::E0523,
-                                        cb_span,
-                                        format!("{op_name} cannot capture mutable or ^mut binding"),
-                                    );
-                                }
-                                if let Some(ty) = self
-                                    .definition(*decl)
-                                    .and_then(|id| self.program.bindings.get(&id))
-                                    && self.program.is_thread_local(ty) == Some(true)
-                                {
-                                    self.error(
-                                        Code::E0301,
-                                        cb_span,
-                                        format!("{op_name} cannot capture thread-local value"),
-                                    );
-                                }
-                            }
-                        }
-                        if cb
-                            .members
-                            .values()
-                            .flat_map(Datum::origins)
-                            .any(|o| matches!(o.mode, Access::Mut | Access::Shared))
-                        {
-                            self.error(
-                                Code::E0523,
-                                cb_span,
-                                format!("{op_name} cannot capture live mutable state"),
-                            );
-                        }
-                        if cb.members.values().flat_map(Datum::origins).any(|o| {
-                            o.region_token_scope.is_some()
-                                || matches!(o.alloc_region, AllocRegion::Local { .. })
-                        }) {
-                            self.error(
-                                Code::E0607,
-                                cb_span,
-                                format!("{op_name} cannot capture scoped or arena-allocated value"),
-                            );
-                        }
-                        if intr == Intrinsic::ConcBlocking {
-                            if let Some(modes) = self.closure_modes.get(&cb_span).cloned()
-                                && let Some(combined) =
-                                    modes.returns.into_iter().reduce(Datum::joined)
-                            {
-                                ret_payload = combined;
-                            } else if cb.result_fresh {
-                                ret_payload = Datum::source_in(
-                                    span,
-                                    Access::Mut,
-                                    true,
-                                    AllocRegion::StaticOrGc,
-                                );
-                            }
+                            ret_payload = combined;
+                        } else if cb.result_fresh {
+                            ret_payload =
+                                Datum::source_in(span, Access::Mut, true, AllocRegion::StaticOrGc);
                         }
                     }
                 }
@@ -809,15 +778,33 @@ impl Analyzer<'_> {
                 res.members.insert(Coordinate::Index("0".into()), pair);
                 return res;
             }
+            Some(Intrinsic::ConcChanBounded) => {
+                let mut pair = Datum::source_in(span, Access::Mut, true, AllocRegion::StaticOrGc);
+                pair.members.insert(
+                    Coordinate::Index("0".into()),
+                    Datum::source_in(span, Access::Immutable, false, AllocRegion::StaticOrGc),
+                );
+                pair.members.insert(
+                    Coordinate::Index("1".into()),
+                    Datum::source_in(span, Access::Immutable, false, AllocRegion::StaticOrGc),
+                );
+                return pair;
+            }
             Some(
-                intr @ (Intrinsic::ChanRecv | Intrinsic::ChanRecvNew | Intrinsic::ChanTryRecv),
+                intr @ (Intrinsic::ChanRecv
+                | Intrinsic::ChanRecvNew
+                | Intrinsic::ChanTryRecv
+                | Intrinsic::ConcChanRecv
+                | Intrinsic::ConcChanRecvNew
+                | Intrinsic::ConcChanTryRecv),
             ) => {
                 let ok_ty = self
                     .ty(span)
                     .as_result(&self.program.hir)
                     .map(|(ok, _)| ok.clone())
                     .unwrap_or(Ty::Unknown);
-                let payload = if intr == Intrinsic::ChanRecvNew {
+                let payload = if matches!(intr, Intrinsic::ChanRecvNew | Intrinsic::ConcChanRecvNew)
+                {
                     Datum::source_in(span, Access::Mut, true, AllocRegion::StaticOrGc)
                 } else if self.program.is_linear_root(&ok_ty) {
                     Datum::source_in(span, Access::Mut, true, AllocRegion::OwnedHeap)
@@ -827,6 +814,9 @@ impl Analyzer<'_> {
                 let mut res = Datum::source_in(span, Access::Mut, true, ctx.active_region);
                 res.members.insert(Coordinate::Index("0".into()), payload);
                 return res;
+            }
+            Some(Intrinsic::ConcWatchLatest | Intrinsic::ConcWatchChanged) => {
+                return Datum::source_in(span, Access::Mut, true, AllocRegion::StaticOrGc);
             }
             Some(Intrinsic::ArrayWithCapacity) => {
                 return Datum::source_in(span, Access::Mut, true, ctx.active_region);
@@ -996,5 +986,115 @@ impl Analyzer<'_> {
             };
         }
         self.snapshot_value(span)
+    }
+
+    pub(super) fn check_conc_timeout_arg(
+        &mut self,
+        ctx: &mut Context,
+        ledger: &mut Ledger,
+        args: &[(usize, Mode, Datum)],
+        syntax: &[Argument],
+        span: Span,
+    ) {
+        if let Some((_, _, cb)) = args.iter().find(|(i, _, _)| *i == 1) {
+            let cb_span = syntax.get(1).map(|a| self.ast(ctx.file).expr(a.value).span);
+            self.check_conc_task_datum(ctx, ledger, cb, cb_span, "Conc::timeout", false, span);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn check_conc_task_datum(
+        &mut self,
+        ctx: &mut Context,
+        ledger: &mut Ledger,
+        cb: &Datum,
+        cb_span: Option<Span>,
+        op_name: &str,
+        forbid_ctl: bool,
+        span: Span,
+    ) {
+        self.invoke_callable_obligations(ctx, ledger, cb, span);
+        if forbid_ctl
+            && (cb.uses_ctl_handler
+                || cb
+                    .latent_operations
+                    .iter()
+                    .any(|op| self.program.hir.is_ctl_operation(op.0)))
+        {
+            self.error(
+                Code::E0616,
+                span,
+                format!("ctl cannot be performed inside {op_name}"),
+            );
+        }
+        for (op_id, eff) in &cb.latent_operations {
+            let op_key = crate::check::Operation {
+                id: *op_id,
+                effect: eff.clone(),
+            };
+            if let Some(handler_datum) = ctx.handlers.get(&op_key)
+                && (handler_datum.contains_live_callable_environment()
+                    || handler_datum
+                        .members
+                        .values()
+                        .flat_map(Datum::origins)
+                        .any(|o| o.mode != Access::Immutable))
+            {
+                self.error(
+                    Code::E0523,
+                    span,
+                    format!(
+                        "{op_name} cannot invoke stateful local outer effect handler across concurrent tasks"
+                    ),
+                );
+                break;
+            }
+        }
+        let err_span = cb_span.unwrap_or(span);
+        if let Some(cb_span) = cb_span
+            && let Some(caps) = self.closure_captures.get(&cb_span).cloned()
+        {
+            for (decl, mode) in &caps {
+                if matches!(mode, Mode::Mut | Mode::Shared) {
+                    self.error(
+                        Code::E0523,
+                        cb_span,
+                        format!("{op_name} cannot capture mutable or ^mut binding"),
+                    );
+                }
+                if let Some(ty) = self
+                    .definition(*decl)
+                    .and_then(|id| self.program.bindings.get(&id))
+                    && self.program.is_thread_local(ty) == Some(true)
+                {
+                    self.error(
+                        Code::E0301,
+                        cb_span,
+                        format!("{op_name} cannot capture thread-local value"),
+                    );
+                }
+            }
+        }
+        if cb
+            .members
+            .values()
+            .flat_map(Datum::origins)
+            .any(|o| matches!(o.mode, Access::Mut | Access::Shared))
+        {
+            self.error(
+                Code::E0523,
+                err_span,
+                format!("{op_name} cannot capture live mutable state"),
+            );
+        }
+        if cb.members.values().flat_map(Datum::origins).any(|o| {
+            o.region_token_scope.is_some() || matches!(o.alloc_region, AllocRegion::Local { .. })
+        }) {
+            self.error(
+                Code::E0607,
+                err_span,
+                format!("{op_name} cannot capture scoped or arena-allocated value"),
+            );
+        }
     }
 }

@@ -27,6 +27,9 @@ import sys
 # @ril-section: PAR_SYNC | CONC
 import threading
 # @ril-end-section
+# @ril-section: CONC
+import signal as _signal
+# @ril-end-section
 # @ril-section: TIME
 import time
 # @ril-end-section
@@ -364,7 +367,14 @@ class _RilRuntime:
         self._conc_saved_modes: list[dict[str, Any]] = []
         self._conc_scopes: dict[int, list[int]] = {}
         self._conc_tasks: dict[int, dict[str, Any]] = {}
+        self._conc_chans: dict[int, dict[str, Any]] = {}
+        self._conc_watches: dict[int, dict[str, Any]] = {}
         self._conc_next_id = 1
+        self._sig_refcount = 0
+        self._sig_next_token = 1
+        self._sig_pending: list[int] = [0, 0, 0, 0, 0]
+        self._sig_waiters: list[list[asyncio.Future[Any]]] = [[], [], [], [], []]
+        self._sig_installed: list[int] = []
         # @ril-end-section
 
     @property
@@ -1751,6 +1761,14 @@ class _Ops:
             return _err(_RilStr(str(exc)))
 
     @staticmethod
+    def _proc_output_tuple(returncode: int, timed_out: bool, out: bytes, err: bytes) -> _RilTup:
+        if returncode < 0:
+            sig = _some(-returncode)
+        else:
+            sig = _NONE
+        return _RilTup([int(returncode), sig, timed_out, _RilBytes(out), _RilBytes(err)])
+
+    @staticmethod
     def proc_run(rt: _RilRuntime, prog: Any, args: Any, cwd: Any, env: Any, clear_env: bool, stdin_val: Any, timeout_ms: Any) -> Any:
         try:
             cmd = [_unwrap_draft(prog).v] + [_unwrap_draft(a).v for a in _unwrap_draft(args).items]
@@ -1758,10 +1776,16 @@ class _Ops:
             env_dict = {} if clear_env else dict(os.environ)
             for k, v in _unwrap_draft(env).entries:
                 env_dict[_unwrap_draft(k).v] = _unwrap_draft(v).v
-            in_bytes = _unwrap_draft(stdin_val.payloads[0]).v if isinstance(stdin_val, _RilSum) and stdin_val.tag_id == 1 else None
+            raw_in = _unwrap_draft(stdin_val)
+            in_bytes = raw_in.v if isinstance(raw_in, _RilBytes) and raw_in.v else None
             timeout = (timeout_ms.payloads[0] / 1000.0) if isinstance(timeout_ms, _RilSum) and timeout_ms.tag_id == 1 else None
-            res = subprocess.run(cmd, cwd=cwd_s, env=env_dict, input=in_bytes, capture_output=True, timeout=timeout)
-            return _ok(_RilTup([int(res.returncode), _RilBytes(res.stdout), _RilBytes(res.stderr)]))
+            try:
+                res = subprocess.run(cmd, cwd=cwd_s, env=env_dict, input=in_bytes, capture_output=True, timeout=timeout)
+                return _ok(_Ops._proc_output_tuple(int(res.returncode), False, res.stdout or b"", res.stderr or b""))
+            except subprocess.TimeoutExpired as exc:
+                out_b = exc.stdout if isinstance(exc.stdout, bytes) else b""
+                err_b = exc.stderr if isinstance(exc.stderr, bytes) else b""
+                return _ok(_Ops._proc_output_tuple(-9, True, out_b, err_b))
         except Exception as exc:
             return _err(_RilStr(str(exc)))
 
@@ -1777,7 +1801,22 @@ class _Ops:
             env_dict = {} if clear_env else dict(os.environ)
             for k, v in _unwrap_draft(env).entries:
                 env_dict[_unwrap_draft(k).v] = _unwrap_draft(v).v
-            p = subprocess.Popen(cmd, cwd=cwd_s, env=env_dict, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            raw_in = _unwrap_draft(stdin_val)
+            in_bytes = raw_in.v if isinstance(raw_in, _RilBytes) and raw_in.v else None
+            p = subprocess.Popen(
+                cmd,
+                cwd=cwd_s,
+                env=env_dict,
+                stdin=subprocess.PIPE if in_bytes is not None else subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            if in_bytes is not None and p.stdin is not None:
+                try:
+                    p.stdin.write(in_bytes)
+                    p.stdin.close()
+                except OSError:
+                    pass
             pid = rt._next_proc_id
             rt._next_proc_id += 1
             rt._proc_table[pid] = p
@@ -1792,8 +1831,13 @@ class _Ops:
             return _err(_RilStr("invalid process handle"))
         try:
             timeout = (timeout_ms.payloads[0] / 1000.0) if isinstance(timeout_ms, _RilSum) and timeout_ms.tag_id == 1 else None
-            out, err = p.communicate(timeout=timeout)
-            return _ok(_RilTup([int(p.returncode or 0), _RilBytes(out or b""), _RilBytes(err or b"")]))
+            try:
+                out, err = p.communicate(timeout=timeout)
+                return _ok(_Ops._proc_output_tuple(int(p.returncode or 0), False, out or b"", err or b""))
+            except subprocess.TimeoutExpired:
+                p.kill()
+                out, err = p.communicate()
+                return _ok(_Ops._proc_output_tuple(int(p.returncode if p.returncode is not None else -9), True, out or b"", err or b""))
         except Exception as exc:
             return _err(_RilStr(str(exc)))
 
@@ -1807,16 +1851,34 @@ class _Ops:
             return _ok(_NONE)
         rt._proc_table.pop(int(handle), None)
         out, err = p.communicate()
-        return _ok(_some(_RilTup([int(code), _RilBytes(out or b""), _RilBytes(err or b"")])))
+        return _ok(_some(_Ops._proc_output_tuple(int(code), False, out or b"", err or b"")))
 
     @staticmethod
     def proc_kill(rt: _RilRuntime, handle: int) -> Any:
-        p = rt._proc_table.get(int(handle))
+        p = rt._proc_table.pop(int(handle), None)
         if p is None:
-            return _err(_RilStr("invalid process handle"))
+            return _ok(_UNIT)
         try:
             p.kill()
+            p.wait()
             return _ok(_UNIT)
+        except Exception as exc:
+            return _err(_RilStr(str(exc)))
+
+    @staticmethod
+    def proc_exec(rt: _RilRuntime, prog: Any, args: Any, cwd: Any, env: Any, clear_env: bool) -> Any:
+        try:
+            prog_s = _unwrap_draft(prog).v
+            cmd = [prog_s] + [_unwrap_draft(a).v for a in _unwrap_draft(args).items]
+            cwd_s = _unwrap_draft(cwd.payloads[0]).v if isinstance(cwd, _RilSum) and cwd.tag_id == 1 else None
+            env_dict = {} if clear_env else dict(os.environ)
+            for k, v in _unwrap_draft(env).entries:
+                env_dict[_unwrap_draft(k).v] = _unwrap_draft(v).v
+            sys.stdout.flush()
+            sys.stderr.flush()
+            if cwd_s is not None:
+                os.chdir(cwd_s)
+            os.execvpe(prog_s, cmd, env_dict)
         except Exception as exc:
             return _err(_RilStr(str(exc)))
 
@@ -2769,6 +2831,483 @@ class _Ops:
         return _do_race()
 
     @staticmethod
+    def conc_race_any(rt: _RilRuntime, tasks_arr: Any, out_slot: list[Any]) -> Any:
+        arr = _unwrap_draft(tasks_arr)
+        if not isinstance(arr, _RilArr) or not arr.items:
+            rt.raise_panic("Conc::race_any requires a non-empty task array")
+            return 0
+        closures = [_unwrap_draft(c) for c in arr.items]
+        parent_fiber = rt.fiber
+        sim_ctx: _SimContext | None = rt._conc_mode.get("sim")
+        inherited = list(parent_fiber.handler_stack)
+        loop = _Ops._running_loop()
+        if loop is None:
+            out_slot[0] = _run_sync(rt, closures[0].fn, closures[0].env, [])
+            return 0
+
+        fibers: list[_FiberState] = []
+        for _ in closures:
+            f = _FiberState()
+            f.handler_stack.extend(inherited)
+            if sim_ctx is not None:
+                _Ops._sim_mark_runnable(f, sim_ctx)
+            fibers.append(f)
+        race_fut: asyncio.Future[Any] = loop.create_future()
+        if sim_ctx is not None:
+            sim_ctx.waiters[parent_fiber] = race_fut
+        winner_ref: list[int | None] = [None]
+
+        async def _do_race_any() -> Any:
+            tasks: list[asyncio.Task[Any]] = []
+
+            def _on_done(idx: int) -> None:
+                if winner_ref[0] is not None:
+                    return
+                winner_ref[0] = idx
+                for j in range(len(tasks) - 1, -1, -1):
+                    if j != idx and not tasks[j].done():
+                        if sim_ctx is not None:
+                            _Ops._sim_mark_runnable(fibers[j], sim_ctx)
+                        tasks[j].cancel()
+                if sim_ctx is not None:
+                    sim_ctx.waiters.pop(parent_fiber, None)
+                    _Ops._sim_mark_runnable(parent_fiber, sim_ctx)
+                if not race_fut.done():
+                    race_fut.set_result(idx)
+
+            for i, (clo, f) in enumerate(zip(closures, fibers)):
+                t = loop.create_task(
+                    _run_async(
+                        rt,
+                        clo.fn,
+                        clo.env,
+                        [],
+                        False,
+                        None,
+                        fiber=f,
+                        on_settled=(lambda idx=i: _on_done(idx)),
+                    )
+                )
+                tasks.append(t)
+            try:
+                win_idx = await race_fut
+            except asyncio.CancelledError:
+                if sim_ctx is not None:
+                    sim_ctx.waiters.pop(parent_fiber, None)
+                for j in range(len(tasks) - 1, -1, -1):
+                    if not tasks[j].done():
+                        if sim_ctx is not None:
+                            _Ops._sim_mark_runnable(fibers[j], sim_ctx)
+                        tasks[j].cancel()
+                for j in range(len(tasks) - 1, -1, -1):
+                    try:
+                        await tasks[j]
+                    except BaseException:
+                        pass
+                raise
+            except RilAbortError as exc:
+                if sim_ctx is not None:
+                    sim_ctx.waiters.pop(parent_fiber, None)
+                msg = str(exc)
+                if msg.startswith("[RT_PANIC] "):
+                    msg = msg[len("[RT_PANIC] ") :]
+                rt.raise_panic(msg)
+                return 0
+            for j in range(len(tasks) - 1, -1, -1):
+                if j != win_idx:
+                    if not tasks[j].done():
+                        if sim_ctx is not None:
+                            _Ops._sim_mark_runnable(fibers[j], sim_ctx)
+                        tasks[j].cancel()
+                    try:
+                        await tasks[j]
+                    except BaseException:
+                        pass
+            if sim_ctx is not None:
+                _Ops._sim_mark_runnable(parent_fiber, sim_ctx)
+            try:
+                out_slot[0] = tasks[win_idx].result()
+            except RilAbortError as exc:
+                msg = str(exc)
+                if msg.startswith("[RT_PANIC] "):
+                    msg = msg[len("[RT_PANIC] ") :]
+                rt.raise_panic(msg)
+                return win_idx
+            return win_idx
+
+        return _do_race_any()
+
+    @staticmethod
+    def _conc_wake_one_waiter(waiters: list[tuple[_FiberState, asyncio.Future[Any]]]) -> None:
+        while waiters:
+            w_fiber, w_fut = waiters.pop(0)
+            if w_fut.done():
+                continue
+            sctx = w_fiber.sim_ctx
+            if sctx is not None:
+                sctx.waiters.pop(w_fiber, None)
+                _Ops._sim_mark_runnable(w_fiber, sctx)
+            w_fut.set_result(None)
+            return
+
+    @staticmethod
+    def _conc_wake_all_waiters(waiters: list[tuple[_FiberState, asyncio.Future[Any]]]) -> None:
+        pending = list(waiters)
+        waiters.clear()
+        for w_fiber, w_fut in pending:
+            if w_fut.done():
+                continue
+            sctx = w_fiber.sim_ctx
+            if sctx is not None:
+                sctx.waiters.pop(w_fiber, None)
+                _Ops._sim_mark_runnable(w_fiber, sctx)
+            w_fut.set_result(None)
+
+    @staticmethod
+    def conc_chan_new(rt: _RilRuntime, cap: int) -> int:
+        c = max(1, int(cap))
+        cid = rt._conc_next_id
+        rt._conc_next_id += 1
+        rt._conc_chans[cid] = {
+            "cap": c,
+            "buf": [],
+            "tx_closed": False,
+            "rx_closed": False,
+            "send_waiters": [],
+            "recv_waiters": [],
+        }
+        return cid
+
+    @staticmethod
+    def conc_chan_try_send(rt: _RilRuntime, handle: int, val: Any, mode_flags: int) -> int:
+        ch = rt._conc_chans.get(int(handle))
+        if ch is None or ch["rx_closed"] or ch["tx_closed"]:
+            return 2
+        if len(ch["buf"]) < ch["cap"]:
+            ch["buf"].append((val, (int(mode_flags) & 1) != 0))
+            _Ops._conc_wake_one_waiter(ch["recv_waiters"])
+            return 0
+        return 1
+
+    @staticmethod
+    def conc_chan_send(rt: _RilRuntime, handle: int, val: Any, mode_flags: int) -> Any:
+        ch = rt._conc_chans.get(int(handle))
+        if ch is None or ch["rx_closed"] or ch["tx_closed"]:
+            return 2
+        is_new = (int(mode_flags) & 1) != 0
+        if len(ch["buf"]) < ch["cap"]:
+            ch["buf"].append((val, is_new))
+            _Ops._conc_wake_one_waiter(ch["recv_waiters"])
+            return 0
+        loop = _Ops._running_loop()
+        if loop is None:
+            rt.raise_panic("deadlock in Conc::Channel::send")
+            return 2
+        fiber = rt.fiber
+        sim_ctx = fiber.sim_ctx
+        first_fut: asyncio.Future[Any] = loop.create_future()
+        ch["send_waiters"].append((fiber, first_fut))
+        if sim_ctx is not None:
+            sim_ctx.waiters[fiber] = first_fut
+
+        async def _wait_send() -> int:
+            cur_fut: asyncio.Future[Any] | None = first_fut
+            try:
+                while True:
+                    if cur_fut is not None:
+                        await cur_fut
+                        cur_fut = None
+                    if ch["rx_closed"] or ch["tx_closed"]:
+                        return 2
+                    if len(ch["buf"]) < ch["cap"]:
+                        ch["buf"].append((val, is_new))
+                        _Ops._conc_wake_one_waiter(ch["recv_waiters"])
+                        return 0
+                    cur_fut = loop.create_future()
+                    ch["send_waiters"].append((fiber, cur_fut))
+                    if sim_ctx is not None:
+                        sim_ctx.waiters[fiber] = cur_fut
+                    _Ops._sim_mark_parked_or_done(fiber, loop)
+            except asyncio.CancelledError:
+                if sim_ctx is not None:
+                    sim_ctx.waiters.pop(fiber, None)
+                if cur_fut is not None:
+                    ch["send_waiters"] = [w for w in ch["send_waiters"] if w[1] is not cur_fut]
+                if len(ch["buf"]) < ch["cap"] or ch["rx_closed"] or ch["tx_closed"]:
+                    _Ops._conc_wake_one_waiter(ch["send_waiters"])
+                raise
+            except RilAbortError as exc:
+                if sim_ctx is not None:
+                    sim_ctx.waiters.pop(fiber, None)
+                msg = str(exc)
+                if msg.startswith("[RT_PANIC] "):
+                    msg = msg[len("[RT_PANIC] ") :]
+                rt.raise_panic(msg)
+                return 2
+
+        return _wait_send()
+
+    @staticmethod
+    def conc_chan_try_recv(rt: _RilRuntime, handle: int, out_buf: list[Any]) -> int:
+        ch = rt._conc_chans.get(int(handle))
+        if ch is None:
+            return 2
+        if ch["buf"]:
+            val, _ = ch["buf"].pop(0)
+            out_buf[0] = val
+            _Ops._conc_wake_one_waiter(ch["send_waiters"])
+            return 0
+        return 2 if ch["tx_closed"] else 1
+
+    @staticmethod
+    def conc_chan_recv(rt: _RilRuntime, handle: int, out_buf: list[Any], mode_flags: int) -> Any:
+        ch = rt._conc_chans.get(int(handle))
+        if ch is None:
+            return 2
+        is_recv_new = (int(mode_flags) & 1) != 0
+        if ch["buf"]:
+            val, was_new = ch["buf"].pop(0)
+            out_buf[0] = _clone(rt, val) if (is_recv_new and not was_new) else val
+            _Ops._conc_wake_one_waiter(ch["send_waiters"])
+            return 0
+        if ch["tx_closed"]:
+            return 2
+        loop = _Ops._running_loop()
+        if loop is None:
+            rt.raise_panic("deadlock in Conc::Channel::recv")
+            return 2
+        fiber = rt.fiber
+        sim_ctx = fiber.sim_ctx
+        first_fut: asyncio.Future[Any] = loop.create_future()
+        ch["recv_waiters"].append((fiber, first_fut))
+        if sim_ctx is not None:
+            sim_ctx.waiters[fiber] = first_fut
+
+        async def _wait_recv() -> int:
+            cur_fut: asyncio.Future[Any] | None = first_fut
+            try:
+                while True:
+                    if cur_fut is not None:
+                        await cur_fut
+                        cur_fut = None
+                    if ch["buf"]:
+                        val, was_new = ch["buf"].pop(0)
+                        out_buf[0] = _clone(rt, val) if (is_recv_new and not was_new) else val
+                        _Ops._conc_wake_one_waiter(ch["send_waiters"])
+                        return 0
+                    if ch["tx_closed"]:
+                        return 2
+                    cur_fut = loop.create_future()
+                    ch["recv_waiters"].append((fiber, cur_fut))
+                    if sim_ctx is not None:
+                        sim_ctx.waiters[fiber] = cur_fut
+                    _Ops._sim_mark_parked_or_done(fiber, loop)
+            except asyncio.CancelledError:
+                if sim_ctx is not None:
+                    sim_ctx.waiters.pop(fiber, None)
+                if cur_fut is not None:
+                    ch["recv_waiters"] = [w for w in ch["recv_waiters"] if w[1] is not cur_fut]
+                if ch["buf"] or ch["tx_closed"]:
+                    _Ops._conc_wake_one_waiter(ch["recv_waiters"])
+                raise
+            except RilAbortError as exc:
+                if sim_ctx is not None:
+                    sim_ctx.waiters.pop(fiber, None)
+                msg = str(exc)
+                if msg.startswith("[RT_PANIC] "):
+                    msg = msg[len("[RT_PANIC] ") :]
+                rt.raise_panic(msg)
+                return 2
+
+        return _wait_recv()
+
+    @staticmethod
+    def conc_chan_close_tx(rt: _RilRuntime, handle: int) -> Any:
+        cid = int(handle)
+        ch = rt._conc_chans.get(cid)
+        if ch is not None:
+            ch["tx_closed"] = True
+            _Ops._conc_wake_all_waiters(ch["recv_waiters"])
+            if ch["rx_closed"] and not ch["buf"]:
+                rt._conc_chans.pop(cid, None)
+        return _UNIT
+
+    @staticmethod
+    def conc_chan_close_rx(rt: _RilRuntime, handle: int) -> Any:
+        cid = int(handle)
+        ch = rt._conc_chans.get(cid)
+        if ch is not None:
+            ch["rx_closed"] = True
+            ch["buf"].clear()
+            _Ops._conc_wake_all_waiters(ch["send_waiters"])
+            if ch["tx_closed"]:
+                rt._conc_chans.pop(cid, None)
+        return _UNIT
+
+    @staticmethod
+    def conc_watch_new(rt: _RilRuntime, init_val: Any) -> int:
+        wid = rt._conc_next_id
+        rt._conc_next_id += 1
+        rt._conc_watches[wid] = {"val": init_val, "ver": 0, "closed": False, "waiters": []}
+        return wid
+
+    @staticmethod
+    def conc_watch_send(rt: _RilRuntime, handle: int, val: Any) -> Any:
+        w = rt._conc_watches.get(int(handle))
+        if w is not None and not w["closed"]:
+            w["val"] = val
+            w["ver"] += 1
+            _Ops._conc_wake_all_waiters(w["waiters"])
+        return _UNIT
+
+    @staticmethod
+    def conc_watch_latest(rt: _RilRuntime, handle: int, out_slot: list[Any]) -> int:
+        w = rt._conc_watches.get(int(handle))
+        if w is None:
+            out_slot[0] = _UNIT
+            return 0
+        out_slot[0] = w["val"]
+        return int(w["ver"])
+
+    @staticmethod
+    def conc_watch_changed(rt: _RilRuntime, handle: int, since: int, out_slot: list[Any]) -> Any:
+        w = rt._conc_watches.get(int(handle))
+        if w is None:
+            return -1
+        since_ver = int(since)
+        if w["ver"] > since_ver:
+            out_slot[0] = w["val"]
+            return int(w["ver"])
+        if w["closed"]:
+            return -1
+        loop = _Ops._running_loop()
+        if loop is None:
+            rt.raise_panic("deadlock in Conc::Watch::changed_since")
+            return -1
+        fiber = rt.fiber
+        sim_ctx = fiber.sim_ctx
+        first_fut: asyncio.Future[Any] = loop.create_future()
+        w["waiters"].append((fiber, first_fut))
+        if sim_ctx is not None:
+            sim_ctx.waiters[fiber] = first_fut
+
+        async def _wait_watch() -> int:
+            cur_fut: asyncio.Future[Any] | None = first_fut
+            try:
+                while True:
+                    if cur_fut is not None:
+                        await cur_fut
+                        cur_fut = None
+                    if w["ver"] > since_ver:
+                        out_slot[0] = w["val"]
+                        return int(w["ver"])
+                    if w["closed"]:
+                        return -1
+                    cur_fut = loop.create_future()
+                    w["waiters"].append((fiber, cur_fut))
+                    if sim_ctx is not None:
+                        sim_ctx.waiters[fiber] = cur_fut
+                    _Ops._sim_mark_parked_or_done(fiber, loop)
+            except asyncio.CancelledError:
+                if sim_ctx is not None:
+                    sim_ctx.waiters.pop(fiber, None)
+                if cur_fut is not None:
+                    w["waiters"] = [x for x in w["waiters"] if x[1] is not cur_fut]
+                raise
+            except RilAbortError as exc:
+                if sim_ctx is not None:
+                    sim_ctx.waiters.pop(fiber, None)
+                msg = str(exc)
+                if msg.startswith("[RT_PANIC] "):
+                    msg = msg[len("[RT_PANIC] ") :]
+                rt.raise_panic(msg)
+                return -1
+
+        return _wait_watch()
+
+    @staticmethod
+    def conc_watch_close(rt: _RilRuntime, handle: int) -> Any:
+        w = rt._conc_watches.get(int(handle))
+        if w is not None:
+            w["closed"] = True
+            _Ops._conc_wake_all_waiters(w["waiters"])
+        return _UNIT
+
+    @staticmethod
+    def proc_signal_enter(rt: _RilRuntime) -> int:
+        if rt._sig_refcount == 0:
+            rt._sig_pending = [0, 0, 0, 0, 0]
+            rt._sig_installed = []
+            loop = _Ops._running_loop()
+            sig_names = ("SIGINT", "SIGTERM", "SIGHUP", "SIGUSR1", "SIGUSR2")
+            if loop is not None:
+                for idx, name in enumerate(sig_names):
+                    sig_num = getattr(_signal, name, None)
+                    if sig_num is None:
+                        continue
+
+                    def _on_sig(code: int = idx) -> None:
+                        waiters = rt._sig_waiters[code]
+                        while waiters:
+                            fut = waiters.pop(0)
+                            if not fut.done():
+                                fut.set_result(None)
+                                return
+                        rt._sig_pending[code] += 1
+
+                    try:
+                        loop.add_signal_handler(sig_num, _on_sig)
+                        rt._sig_installed.append(sig_num)
+                    except (NotImplementedError, RuntimeError, ValueError, OSError):
+                        pass
+        rt._sig_refcount += 1
+        tok = rt._sig_next_token
+        rt._sig_next_token += 1
+        return tok
+
+    @staticmethod
+    def proc_signal_wait(rt: _RilRuntime, code: int) -> Any:
+        idx = int(code)
+        if idx < 0 or idx >= 5:
+            return _UNIT
+        if rt._sig_pending[idx] > 0:
+            rt._sig_pending[idx] -= 1
+            return _UNIT
+        loop = _Ops._running_loop()
+        if loop is None:
+            rt.raise_panic("Process::with_signal_host requires async event loop")
+            return _UNIT
+        fut: asyncio.Future[Any] = loop.create_future()
+        rt._sig_waiters[idx].append(fut)
+
+        async def _wait_sig() -> Any:
+            try:
+                await fut
+                return _UNIT
+            except asyncio.CancelledError:
+                rt._sig_waiters[idx] = [f for f in rt._sig_waiters[idx] if f is not fut]
+                raise
+
+        return _wait_sig()
+
+    @staticmethod
+    def proc_signal_exit(rt: _RilRuntime, _token: int) -> Any:
+        if rt._sig_refcount <= 0:
+            return _UNIT
+        rt._sig_refcount -= 1
+        if rt._sig_refcount == 0:
+            loop = _Ops._running_loop()
+            if loop is not None:
+                for sig_num in rt._sig_installed:
+                    try:
+                        loop.remove_signal_handler(sig_num)
+                    except (NotImplementedError, RuntimeError, ValueError, OSError):
+                        pass
+            rt._sig_installed = []
+            rt._sig_pending = [0, 0, 0, 0, 0]
+        return _UNIT
+
+    @staticmethod
     def conc_blocking(rt: _RilRuntime, work_clo: Any) -> Any:
         clo = _unwrap_draft(work_clo)
         parent_fiber = rt.fiber
@@ -3097,17 +3636,39 @@ async def _run_async(
                 # @ril-section: CONC
                 _Ops._sim_mark_runnable(fiber, fiber.sim_ctx)
                 # @ril-end-section
+                unwind_frames = list(frames)
+                for uf in unwind_frames:
+                    uf.ctl_marker = -1
                 prev = rt.set_fiber(fiber)
                 try:
                     if cleanup:
                         rt.leave_cleanup()
-                    fiber.unwind_state = _UNWIND_PANIC
-                    fiber.panic_msg = "__ril_ctl_unwind__"
-                    for uf in frames:
-                        uf.ctl_marker = -1
-                    _step_trampoline(rt, list(frames), (True, _UNIT), False)
+                    fiber.unwind_state = _UNWIND_ABORT
+                    fiber.panic_msg = None
                 finally:
                     rt.set_fiber(prev)
+                u_send: Any = (True, _UNIT)
+                while unwind_frames:
+                    prev = rt.set_fiber(fiber)
+                    try:
+                        u_done, u_payload = _step_trampoline(rt, unwind_frames, u_send, True)
+                    finally:
+                        rt.set_fiber(prev)
+                    if u_done:
+                        break
+                    u_await, u_clean = u_payload
+                    try:
+                        u_val = await u_await
+                    except BaseException:
+                        u_val = _UNIT
+                    prev = rt.set_fiber(fiber)
+                    try:
+                        u_u = fiber.unwind_state != _UNWIND_NONE
+                        if u_clean:
+                            rt.leave_cleanup()
+                        u_send = (u_u, u_val)
+                    finally:
+                        rt.set_fiber(prev)
                 raise
             # @ril-section: CONC
             _Ops._sim_mark_runnable(fiber, fiber.sim_ctx)

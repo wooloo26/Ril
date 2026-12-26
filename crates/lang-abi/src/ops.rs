@@ -177,6 +177,8 @@ macro_rules! define_runtime_ops {
                         | Self::SysFdOpen
                         | Self::SysFdClose
                         | Self::SysFdPoll
+                        | Self::SysFdSetNonblocking
+                        | Self::SysFdPollMany
                         | Self::SysFdIoctl
                         | Self::SysExit
                         | Self::AtomicAlloc
@@ -326,6 +328,11 @@ define_runtime_ops! {
     ProcWait => { sym: "lrt_proc_wait", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: false },
     ProcTryWait => { sym: "lrt_proc_try_wait", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: false },
     ProcKill => { sym: "lrt_proc_kill", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: false },
+    ProcSpawnPiped => { sym: "lrt_proc_spawn_piped", takes_rt: true, params: [I64, I64, I64, I64, I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: false },
+    ProcExec => { sym: "lrt_proc_exec", takes_rt: true, params: [I64, I64, I64, I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: false },
+    ProcSignalEnter => { sym: "lrt_proc_signal_enter", takes_rt: true, params: [], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: CONC, core_rt: false },
+    ProcSignalWait => { sym: "lrt_proc_signal_wait", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: CONC, core_rt: false },
+    ProcSignalExit => { sym: "lrt_proc_signal_exit", takes_rt: true, params: [I64], ret: Void, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: CONC, core_rt: false },
 
     // Numeric & Math
     ToF64 => { sym: "lrt_to_f64", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: Pure, inline: None, feat: MATH_FMT, core_rt: false },
@@ -516,6 +523,8 @@ define_runtime_ops! {
     SysFdOpen => { sym: "lrt_sys_fd_open", takes_rt: true, params: [I64, I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: true },
     SysFdClose => { sym: "lrt_sys_fd_close", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: true },
     SysFdPoll => { sym: "lrt_sys_fd_poll", takes_rt: true, params: [I64, I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: true },
+    SysFdSetNonblocking => { sym: "lrt_sys_fd_set_nonblocking", takes_rt: true, params: [I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: true },
+    SysFdPollMany => { sym: "lrt_sys_fd_poll_many", takes_rt: true, params: [I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: true },
     SysFdIoctl => { sym: "lrt_sys_fd_ioctl", takes_rt: true, params: [I64, I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: OS_HOST, core_rt: true },
     SysClzU32 => { sym: "lrt_sys_clz_u32", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: Pure, inline: None, feat: CORE, core_rt: true },
     SysCtzU32 => { sym: "lrt_sys_ctz_u32", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: Pure, inline: None, feat: CORE, core_rt: true },
@@ -609,19 +618,33 @@ define_runtime_ops! {
     ConcHostExit => { sym: "lrt_conc_host_exit", takes_rt: true, params: [I64], ret: Void, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: CONC, core_rt: false },
     ConcClockMs => { sym: "lrt_conc_clock_ms", takes_rt: true, params: [], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: CONC, core_rt: false },
     ConcClockNs => { sym: "lrt_conc_clock_ns", takes_rt: true, params: [], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: CONC, core_rt: false },
-    ConcSleepMs => { sym: "lrt_conc_sleep_ms", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: false, mem: ClobberAll, inline: None, feat: CONC, core_rt: false },
-    ConcYield => { sym: "lrt_conc_yield", takes_rt: true, params: [], ret: I64, nounwind: false, may_alloc: false, mem: ClobberAll, inline: None, feat: CONC, core_rt: false },
+    ConcSleepMs => { sym: "lrt_conc_sleep_ms", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: CONC, core_rt: false },
+    ConcYield => { sym: "lrt_conc_yield", takes_rt: true, params: [], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: CONC, core_rt: false },
     ConcScopeEnter => { sym: "lrt_conc_scope_enter", takes_rt: true, params: [], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: CONC, core_rt: false },
-    ConcScopeExit => { sym: "lrt_conc_scope_exit", takes_rt: true, params: [I64], ret: Void, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: CONC, core_rt: false },
+    ConcScopeExit => { sym: "lrt_conc_scope_exit", takes_rt: true, params: [I64], ret: Void, nounwind: true, may_alloc: true, mem: ClobberAll, inline: None, feat: CONC, core_rt: false },
     ConcSpawn => { sym: "lrt_conc_spawn", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: CONC, core_rt: false },
-    ConcJoin => { sym: "lrt_conc_join", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: false, mem: ClobberAll, inline: None, feat: CONC, core_rt: false },
+    ConcJoin => { sym: "lrt_conc_join", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: CONC, core_rt: false },
     ConcRace => { sym: "lrt_conc_race", takes_rt: true, params: [I64, I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: CONC, core_rt: false },
+    ConcRaceAny => { sym: "lrt_conc_race_any", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: CONC, core_rt: false },
+    ConcWaitFd => { sym: "lrt_conc_wait_fd", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: CONC, core_rt: false },
     ConcBlocking => { sym: "lrt_conc_blocking", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: CONC, core_rt: false },
+    ConcChanNew => { sym: "lrt_conc_chan_new", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: CONC, core_rt: false },
+    ConcChanSend => { sym: "lrt_conc_chan_send", takes_rt: true, params: [I64, I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: CONC, core_rt: false },
+    ConcChanTrySend => { sym: "lrt_conc_chan_try_send", takes_rt: true, params: [I64, I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: CONC, core_rt: false },
+    ConcChanRecv => { sym: "lrt_conc_chan_recv", takes_rt: true, params: [I64, I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: CONC, core_rt: false },
+    ConcChanTryRecv => { sym: "lrt_conc_chan_try_recv", takes_rt: true, params: [I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: CONC, core_rt: false },
+    ConcChanCloseTx => { sym: "lrt_conc_chan_close_tx", takes_rt: true, params: [I64], ret: Void, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: CONC, core_rt: false },
+    ConcChanCloseRx => { sym: "lrt_conc_chan_close_rx", takes_rt: true, params: [I64], ret: Void, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: CONC, core_rt: false },
+    ConcWatchNew => { sym: "lrt_conc_watch_new", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: CONC, core_rt: false },
+    ConcWatchSend => { sym: "lrt_conc_watch_send", takes_rt: true, params: [I64, I64], ret: Void, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: CONC, core_rt: false },
+    ConcWatchLatest => { sym: "lrt_conc_watch_latest", takes_rt: true, params: [I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: CONC, core_rt: false },
+    ConcWatchChanged => { sym: "lrt_conc_watch_changed", takes_rt: true, params: [I64, I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: CONC, core_rt: false },
+    ConcWatchClose => { sym: "lrt_conc_watch_close", takes_rt: true, params: [I64], ret: Void, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: CONC, core_rt: false },
 
     // Zero-copy asynchronous I/O (`std/aio`, `@no(gc)` & `@no(alloc)` compatible)
     AioSubmitRead => { sym: "lrt_aio_submit_read", takes_rt: true, params: [I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: AIO, core_rt: true },
     AioSubmitWrite => { sym: "lrt_aio_submit_write", takes_rt: true, params: [I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: AIO, core_rt: true },
-    AioWait => { sym: "lrt_aio_wait", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: false, mem: ClobberAll, inline: None, feat: AIO, core_rt: true },
+    AioWait => { sym: "lrt_aio_wait", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: AIO, core_rt: true },
     AioFinish => { sym: "lrt_aio_finish", takes_rt: true, params: [I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: AIO, core_rt: true },
     AioCancel => { sym: "lrt_aio_cancel", takes_rt: true, params: [I64], ret: Void, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: AIO, core_rt: true },
 }

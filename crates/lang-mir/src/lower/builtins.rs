@@ -240,6 +240,124 @@ impl Builder<'_, '_> {
             self.current = Some(join);
             return Ok(self.result_param(join));
         }
+        if intrinsic == Some(Intrinsic::ConcRaceAny)
+            && let [tasks_arg] = args
+        {
+            let tasks_reg = self.expr(tasks_arg.value)?;
+            let out_slot = self.instruction(Instruction::StackSretBuf(8));
+            let winner_idx = self.runtime(RuntimeOp::ConcRaceAny, vec![tasks_reg, out_slot]);
+            let win_val = self.runtime(RuntimeOp::OutBufRead, vec![out_slot]);
+            return Ok(self.build_tuple(vec![winner_idx, win_val]));
+        }
+        if intrinsic == Some(Intrinsic::ConcChanBounded)
+            && let [cap_arg] = args
+        {
+            let cap = self.expr(cap_arg.value)?;
+            let cid = self.runtime(RuntimeOp::ConcChanNew, vec![cap]);
+            return Ok(self.build_tuple(vec![cid, cid]));
+        }
+        if let Some(
+            intr @ (Intrinsic::ConcChanSend
+            | Intrinsic::ConcChanSendNew
+            | Intrinsic::ConcChanTrySend
+            | Intrinsic::ConcChanTrySendNew),
+        ) = intrinsic
+            && let [tx_arg, val_arg] = args
+        {
+            return self.lower_conc_chan_send(intr, tx_arg.value, val_arg.value, args);
+        }
+        if let Some(
+            intr @ (Intrinsic::ConcChanRecv
+            | Intrinsic::ConcChanRecvNew
+            | Intrinsic::ConcChanTryRecv),
+        ) = intrinsic
+            && let [rx_arg] = args
+        {
+            return self.lower_conc_chan_recv(intr, rx_arg.value);
+        }
+        if intrinsic == Some(Intrinsic::ConcChanCloseTx)
+            && let [tx_arg] = args
+        {
+            let tx = self.expr(tx_arg.value)?;
+            self.disarm_consumed_args(args);
+            self.runtime(RuntimeOp::ConcChanCloseTx, vec![tx]);
+            return Ok(self.unit());
+        }
+        if intrinsic == Some(Intrinsic::ConcChanCloseRx)
+            && let [rx_arg] = args
+        {
+            let rx = self.expr(rx_arg.value)?;
+            self.disarm_consumed_args(args);
+            self.runtime(RuntimeOp::ConcChanCloseRx, vec![rx]);
+            return Ok(self.unit());
+        }
+        if intrinsic == Some(Intrinsic::ConcWatchCreate)
+            && let [init_arg] = args
+        {
+            let init = self.expr(init_arg.value)?;
+            self.disarm_consumed_args(args);
+            let wid = self.runtime(RuntimeOp::ConcWatchNew, vec![init]);
+            return Ok(self.build_tuple(vec![wid, wid]));
+        }
+        if intrinsic == Some(Intrinsic::ConcWatchSend)
+            && let [tx_arg, val_arg] = args
+        {
+            let tx = self.expr(tx_arg.value)?;
+            let val = self.expr(val_arg.value)?;
+            self.disarm_consumed_args(args);
+            self.runtime(RuntimeOp::ConcWatchSend, vec![tx, val]);
+            return Ok(self.unit());
+        }
+        if intrinsic == Some(Intrinsic::ConcWatchLatest)
+            && let [rx_arg] = args
+        {
+            let rx = self.expr(rx_arg.value)?;
+            let out_slot = self.instruction(Instruction::StackSretBuf(8));
+            let ver = self.runtime(RuntimeOp::ConcWatchLatest, vec![rx, out_slot]);
+            let val = self.runtime(RuntimeOp::OutBufRead, vec![out_slot]);
+            return Ok(self.build_tuple(vec![val, ver]));
+        }
+        if intrinsic == Some(Intrinsic::ConcWatchChanged)
+            && let [rx_arg, since_arg] = args
+        {
+            let rx = self.expr(rx_arg.value)?;
+            let since = self.expr(since_arg.value)?;
+            let out_slot = self.instruction(Instruction::StackSretBuf(8));
+            let ver_or_neg = self.runtime(RuntimeOp::ConcWatchChanged, vec![rx, since, out_slot]);
+            let zero = self.integer("0");
+            let is_ok = self.instruction(Instruction::IntBinOp {
+                op: crate::IntBinOp::Ge,
+                left: ver_or_neg,
+                right: zero,
+            });
+            let ok_blk = self.block(0);
+            let closed_blk = self.block(0);
+            let join = self.block(1);
+            self.terminate(Terminator::Branch {
+                condition: is_ok,
+                yes: ok_blk,
+                no: closed_blk,
+            });
+            self.current = Some(ok_blk);
+            let val = self.runtime(RuntimeOp::OutBufRead, vec![out_slot]);
+            let pair = self.build_tuple(vec![val, ver_or_neg]);
+            let ok_res = self.tag("Ok", vec![pair]);
+            self.terminate(Terminator::Jump(join, vec![ok_res]));
+            self.current = Some(closed_blk);
+            let closed_tag = self.tag("Closed", Vec::new());
+            let err_res = self.tag("Err", vec![closed_tag]);
+            self.terminate(Terminator::Jump(join, vec![err_res]));
+            self.current = Some(join);
+            return Ok(self.result_param(join));
+        }
+        if intrinsic == Some(Intrinsic::ConcWatchClose)
+            && let [tx_arg] = args
+        {
+            let tx = self.expr(tx_arg.value)?;
+            self.disarm_consumed_args(args);
+            self.runtime(RuntimeOp::ConcWatchClose, vec![tx]);
+            return Ok(self.unit());
+        }
         if intrinsic == Some(Intrinsic::ConcBlocking)
             && let [work_arg] = args
         {
@@ -727,7 +845,7 @@ impl Builder<'_, '_> {
         let elem_flat = ret_ty
             .as_ref()
             .and_then(|ty| match self.concrete(ty).base_ty() {
-                Ty::Array(m) => self.global.typed.is_flat_nogc_layout(&m.ty),
+                Ty::Array(m) => self.global.typed.is_flat_arena_layout(&m.ty),
                 _ => None,
             })
             == Some(true);
@@ -1603,6 +1721,146 @@ impl Builder<'_, '_> {
         } else {
             let closed_tag = self.tag_in("Closed", vec![val], self.arena_depth > 0);
             let err_closed = self.tag_in("Err", vec![closed_tag], self.arena_depth > 0);
+            self.terminate(Terminator::Jump(join, vec![err_closed]));
+        }
+        self.current = Some(join);
+        Ok(self.result_param(join))
+    }
+
+    fn lower_conc_chan_send(
+        &mut self,
+        intr: Intrinsic,
+        tx_expr: TirExprId,
+        val_expr: TirExprId,
+        args: &[TirArg],
+    ) -> Result<Register> {
+        let tx = self.expr(tx_expr)?;
+        let val = self.expr(val_expr)?;
+        self.disarm_consumed_args(args);
+        let is_try = matches!(
+            intr,
+            Intrinsic::ConcChanTrySend | Intrinsic::ConcChanTrySendNew
+        );
+        let is_new = matches!(
+            intr,
+            Intrinsic::ConcChanSendNew | Intrinsic::ConcChanTrySendNew
+        );
+        let flags_reg = self.instruction(Instruction::RawU64(u64::from(is_new)));
+        let op = if is_try {
+            RuntimeOp::ConcChanTrySend
+        } else {
+            RuntimeOp::ConcChanSend
+        };
+        let st = self.runtime(op, vec![tx, val, flags_reg]);
+        let zero = self.integer("0");
+        let is_ok = self.instruction(Instruction::IntBinOp {
+            op: crate::IntBinOp::Eq,
+            left: st,
+            right: zero,
+        });
+        let ok_blk = self.block(0);
+        let fail_blk = self.block(0);
+        let join = self.block(1);
+        self.terminate(Terminator::Branch {
+            condition: is_ok,
+            yes: ok_blk,
+            no: fail_blk,
+        });
+        self.current = Some(ok_blk);
+        let unit = self.unit();
+        let ok_res = self.tag("Ok", vec![unit]);
+        self.terminate(Terminator::Jump(join, vec![ok_res]));
+
+        self.current = Some(fail_blk);
+        if is_try {
+            let one = self.integer("1");
+            let is_full = self.instruction(Instruction::IntBinOp {
+                op: crate::IntBinOp::Eq,
+                left: st,
+                right: one,
+            });
+            let full_blk = self.block(0);
+            let closed_blk = self.block(0);
+            self.terminate(Terminator::Branch {
+                condition: is_full,
+                yes: full_blk,
+                no: closed_blk,
+            });
+            self.current = Some(full_blk);
+            let full_tag = self.tag("Full", vec![val]);
+            let err_full = self.tag("Err", vec![full_tag]);
+            self.terminate(Terminator::Jump(join, vec![err_full]));
+
+            self.current = Some(closed_blk);
+            let closed_tag = self.tag("Closed", vec![val]);
+            let err_closed = self.tag("Err", vec![closed_tag]);
+            self.terminate(Terminator::Jump(join, vec![err_closed]));
+        } else {
+            let closed_tag = self.tag("Closed", vec![val]);
+            let err_closed = self.tag("Err", vec![closed_tag]);
+            self.terminate(Terminator::Jump(join, vec![err_closed]));
+        }
+        self.current = Some(join);
+        Ok(self.result_param(join))
+    }
+
+    fn lower_conc_chan_recv(&mut self, intr: Intrinsic, rx_expr: TirExprId) -> Result<Register> {
+        let rx = self.expr(rx_expr)?;
+        let out_buf = self.instruction(Instruction::StackSretBuf(8));
+        let is_try = intr == Intrinsic::ConcChanTryRecv;
+        let is_new = intr == Intrinsic::ConcChanRecvNew;
+        let st = if is_try {
+            self.runtime(RuntimeOp::ConcChanTryRecv, vec![rx, out_buf])
+        } else {
+            let flags_reg = self.instruction(Instruction::RawU64(u64::from(is_new)));
+            self.runtime(RuntimeOp::ConcChanRecv, vec![rx, out_buf, flags_reg])
+        };
+        let zero = self.integer("0");
+        let is_ok = self.instruction(Instruction::IntBinOp {
+            op: crate::IntBinOp::Eq,
+            left: st,
+            right: zero,
+        });
+        let ok_blk = self.block(0);
+        let fail_blk = self.block(0);
+        let join = self.block(1);
+        self.terminate(Terminator::Branch {
+            condition: is_ok,
+            yes: ok_blk,
+            no: fail_blk,
+        });
+        self.current = Some(ok_blk);
+        let val = self.runtime(RuntimeOp::OutBufRead, vec![out_buf]);
+        let ok_res = self.tag("Ok", vec![val]);
+        self.terminate(Terminator::Jump(join, vec![ok_res]));
+
+        self.current = Some(fail_blk);
+        if is_try {
+            let one = self.integer("1");
+            let is_empty = self.instruction(Instruction::IntBinOp {
+                op: crate::IntBinOp::Eq,
+                left: st,
+                right: one,
+            });
+            let empty_blk = self.block(0);
+            let closed_blk = self.block(0);
+            self.terminate(Terminator::Branch {
+                condition: is_empty,
+                yes: empty_blk,
+                no: closed_blk,
+            });
+            self.current = Some(empty_blk);
+            let empty_tag = self.tag("Empty", Vec::new());
+            let err_empty = self.tag("Err", vec![empty_tag]);
+            self.terminate(Terminator::Jump(join, vec![err_empty]));
+
+            self.current = Some(closed_blk);
+            let closed_tag = self.tag("Closed", Vec::new());
+            let err_closed = self.tag("Err", vec![closed_tag]);
+            self.terminate(Terminator::Jump(join, vec![err_closed]));
+        } else {
+            let closed_tag = self.tag("Closed", Vec::new());
+            let err_closed = self.tag("Err", vec![closed_tag]);
             self.terminate(Terminator::Jump(join, vec![err_closed]));
         }
         self.current = Some(join);

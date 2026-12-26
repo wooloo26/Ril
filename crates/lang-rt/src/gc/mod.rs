@@ -6,17 +6,37 @@ mod registry;
 
 use std::{
     alloc::dealloc,
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, VecDeque},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
 };
 
 use crate::{draft::DraftNode, map::RtStr};
 
+/// Bounded cooperative channel storage living on `SharedHeap` so GC always traces
+/// buffered values and cross-thread `@Sync` wakes (`try_send`/`close`) remain safe.
+pub(crate) struct ConcChanData {
+    pub(crate) cap: usize,
+    pub(crate) buf: VecDeque<(Value, bool)>,
+    pub(crate) tx_closed: bool,
+    pub(crate) rx_closed: bool,
+    pub(crate) send_waiters: VecDeque<u64>,
+    pub(crate) recv_waiters: VecDeque<u64>,
+}
+
+/// Latest-snapshot cooperative watch storage living on `SharedHeap`.
+pub(crate) struct ConcWatchData {
+    pub(crate) val: Value,
+    pub(crate) version: u64,
+    pub(crate) closed: bool,
+    pub(crate) waiters: Vec<u64>,
+}
+
 /// Shared cross-core heap coordinator for per-core TLAB Immix workers (`Par::join`,
-/// `Conc::blocking`) and lock-free `Sync::SharedCell` RCU atomic slots.
+/// `Conc::blocking`), lock-free `Sync::SharedCell` RCU atomic slots, and GC-traced
+/// `Conc::Channel` / `Conc::Watch` tables.
 pub(crate) struct SharedHeap {
     /// Count of active parallel OS worker `Runtime`s forked from the parent heap.
     /// While `> 0`, threads bump-allocate into independent 64 KiB Immix TLAB blocks without
@@ -27,7 +47,17 @@ pub(crate) struct SharedHeap {
     pub(crate) active_par_workers: AtomicUsize,
     /// Owned `AtomicU64` slots for `Sync::SharedCell` (traced as GC roots on every cycle).
     shared_cells: Mutex<Vec<usize>>,
+    /// Cooperative M:N channels (`Conc::Channel`), traced as GC roots on every cycle.
+    pub(crate) conc_chans: Mutex<BTreeMap<u64, ConcChanData>>,
+    /// Cooperative M:N watch slots (`Conc::Watch`), traced as GC roots on every cycle.
+    pub(crate) conc_watches: Mutex<BTreeMap<u64, ConcWatchData>>,
+    /// Cross-thread fiber wakeups posted by forked workers (`Par::join` / `Conc::blocking`).
+    pub(crate) external_wakes_pending: AtomicBool,
+    pub(crate) external_wakes: Mutex<Vec<ExternalWake>>,
+    next_conc_obj_id: AtomicU64,
 }
+
+pub(crate) type ExternalWake = (u64, Option<(u64, bool)>);
 
 impl Default for SharedHeap {
     fn default() -> Self {
@@ -60,6 +90,30 @@ impl SharedHeap {
             active_workers: AtomicUsize::new(0),
             active_par_workers: AtomicUsize::new(0),
             shared_cells: Mutex::new(Vec::new()),
+            conc_chans: Mutex::new(BTreeMap::new()),
+            conc_watches: Mutex::new(BTreeMap::new()),
+            external_wakes_pending: AtomicBool::new(false),
+            external_wakes: Mutex::new(Vec::new()),
+            next_conc_obj_id: AtomicU64::new(0),
+        }
+    }
+
+    pub(crate) fn fresh_conc_obj_id(&self) -> u64 {
+        self.next_conc_obj_id.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    pub(crate) fn visit_conc_roots(&self, mut visit: impl FnMut(Value)) {
+        if let Ok(chans) = self.conc_chans.lock() {
+            for ch in chans.values() {
+                for &(val, _) in &ch.buf {
+                    visit(val);
+                }
+            }
+        }
+        if let Ok(watches) = self.conc_watches.lock() {
+            for w in watches.values() {
+                visit(w.val);
+            }
         }
     }
 

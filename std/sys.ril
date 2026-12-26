@@ -1136,9 +1136,22 @@ pub sub Io {
     fn raw_fd_open<B: ByteSeq>(via path: B, flags |> I32, mode |> U32) @io -> |> I32
     fn raw_fd_close(fd |> I32) @io -> |> I32
     fn raw_fd_poll(fd |> I32, events |> I32, timeout_ms |> I32) @io -> |> I32
+    fn raw_fd_set_nonblocking(fd |> I32, enabled: bool) @io -> |> I32
+    fn raw_fd_poll_many(mut fds: []PollFd, timeout_ms |> I32) @io -> |> I32
     fn raw_fd_ioctl(fd |> I32, request |> U64, arg |> I64) @io -> |> I64
 
-    fn decode_io_err(code |> -2147483648..=-1) -> Super::IoErr {
+    -- Poll descriptor passed to `Sys::Io::poll_fds` for zero-GC multi-fd readiness polling.
+    pub type PollFd = .{
+        fd |> I32,
+        events |> I32,
+        var revents |> I32,
+    }
+
+    pkg fn from_raw_fd(raw |> I32) -> Fd {
+        Fd::(raw)
+    }
+
+    pkg fn decode_io_err(code |> -2147483648..=-1) -> Super::IoErr {
         match code {
             -1 -> Super::IoErr::NotFound
             -2 -> Super::IoErr::PermissionDenied
@@ -1209,6 +1222,20 @@ pub sub Io {
     -- Returns the ready revents bitmask (`U32`) or a structured `Sys::IoErr`.
     pub fn poll_fd(ref fd: Fd, events |> I32, timeout_ms |> I32) @io -> new !<U32, Super::IoErr> {
         let raw = raw_fd_poll(fd._, events, timeout_ms)
+        if raw >= 0 { Ok(raw) } else { Err(decode_io_err(raw)) }
+    }
+
+    -- Enables or disables `O_NONBLOCK` on an opened `Fd`.
+    pub fn set_nonblocking(ref fd: Fd, enabled: bool) @io -> new !<(), Super::IoErr> {
+        let raw = raw_fd_set_nonblocking(fd._, enabled)
+        if raw >= 0 { Ok() } else { Err(decode_io_err(raw)) }
+    }
+
+    -- Synchronously polls a slice of `PollFd` entries for up to `timeout_ms` ms
+    -- (`0` = immediate check, `-1` = wait indefinitely), updating each entry's `revents` in place
+    -- and returning the count of ready descriptors. Works under `@no(gc)`.
+    pub fn poll_fds(mut fds: []PollFd, timeout_ms |> I32) @io -> new !<U32, Super::IoErr> {
+        let raw = raw_fd_poll_many(mut fds, timeout_ms)
         if raw >= 0 { Ok(raw) } else { Err(decode_io_err(raw)) }
     }
 
