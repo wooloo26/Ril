@@ -2,15 +2,15 @@ use core::alloc::Layout;
 
 use lang_abi::{
     heap::{
-        FLAG_ARENA, FLAG_NON_GC, KIND_ARRAY, KIND_F64, KIND_FLOAT_ARRAY, KIND_PACKED_ARRAY,
+        FLAG_ARENA, FLAG_UNMANAGED, KIND_ARRAY, KIND_F64, KIND_FLOAT_ARRAY, KIND_PACKED_ARRAY,
         KIND_RECORD, KIND_TAG_N, KIND_TAG1, KIND_TAG2, KIND_TUPLE, PACKED_U8, packed_elem_size,
     },
     value::{SMALL_INT_TAG, TAG_UNIT, UNIT_TAG_BITS},
 };
 
 use crate::{
-    ArenaChunk, ArenaFixedState, ArenaScopeFrame, NogcHeader, NogcRawVec, NogcSeqHeader, NogcTag1,
-    NogcTag2, SysArenaHeader, SysBufHeader, decode_handle, encode_handle,
+    ArenaChunk, ArenaFixedState, ArenaScopeFrame, ObjHeader, ObjRawVec, ObjSeqHeader, ObjTag1,
+    ObjTag2, SysArenaHeader, SysBufHeader, decode_handle, encode_handle,
     os::{alloc, dealloc},
     tag_small_int, untag_small_int,
 };
@@ -229,12 +229,12 @@ unsafe fn extract_mut_byte_slice(backing: u64) -> (*mut u8, usize) {
     if backing == 0 || (backing & 7) != 0 {
         return (core::ptr::null_mut(), 0);
     }
-    // SAFETY: `backing` is an 8-byte aligned non-null object pointer with `NogcHeader`.
-    let hdr = unsafe { &*(backing as *const NogcHeader) };
+    // SAFETY: `backing` is an 8-byte aligned non-null object pointer with `ObjHeader`.
+    let hdr = unsafe { &*(backing as *const ObjHeader) };
     match hdr.kind {
         KIND_PACKED_ARRAY if hdr.aux == PACKED_U8 => {
-            // SAFETY: `KIND_PACKED_ARRAY` guarantees `NogcRawVec<u8>`.
-            let vec = unsafe { &*(backing as *const NogcRawVec<u8>) };
+            // SAFETY: `KIND_PACKED_ARRAY` guarantees `ObjRawVec<u8>`.
+            let vec = unsafe { &*(backing as *const ObjRawVec<u8>) };
             if vec.len == 0 || vec.ptr.is_null() {
                 (core::ptr::null_mut(), 0)
             } else {
@@ -242,8 +242,8 @@ unsafe fn extract_mut_byte_slice(backing: u64) -> (*mut u8, usize) {
             }
         }
         KIND_ARRAY => {
-            // SAFETY: `KIND_ARRAY` guarantees `NogcRawVec<u64>`.
-            let vec = unsafe { &*(backing as *const NogcRawVec<u64>) };
+            // SAFETY: `KIND_ARRAY` guarantees `ObjRawVec<u64>`.
+            let vec = unsafe { &*(backing as *const ObjRawVec<u64>) };
             if vec.len == 0 || vec.ptr.is_null() {
                 (core::ptr::null_mut(), 0)
             } else {
@@ -473,7 +473,7 @@ pub unsafe fn is_owned_by_arena(val: u64, arena_hdr: *mut SysArenaHeader) -> boo
         return false;
     }
     let addr = val as usize;
-    let hdr_size = core::mem::size_of::<NogcHeader>();
+    let hdr_size = core::mem::size_of::<ObjHeader>();
     let mut in_chunk = false;
     // SAFETY: `arena_hdr` and its chunk chain are live.
     let mut cur = unsafe { (*arena_hdr).cur };
@@ -496,7 +496,7 @@ pub unsafe fn is_owned_by_arena(val: u64, arena_hdr: *mut SysArenaHeader) -> boo
         return false;
     }
     // SAFETY: `addr` lies within `[chunk.ptr, chunk.ptr + chunk.pos)` of a live arena chunk.
-    let hdr = unsafe { &*(addr as *const NogcHeader) };
+    let hdr = unsafe { &*(addr as *const ObjHeader) };
     (hdr.flags & FLAG_ARENA) != 0 && hdr.next.cast::<SysArenaHeader>() == arena_hdr
 }
 
@@ -520,7 +520,7 @@ pub unsafe fn arena_evacuate_to_arena(
     }
     // SAFETY: `val` is a valid `FLAG_ARENA` object in `src_arena`.
     unsafe {
-        let hdr = &*(val as *const NogcHeader);
+        let hdr = &*(val as *const ObjHeader);
         match hdr.kind {
             KIND_F64 => {
                 let bits = (val as *const u8)
@@ -531,10 +531,10 @@ pub unsafe fn arena_evacuate_to_arena(
                 if raw.is_null() {
                     return None;
                 }
-                raw.cast::<NogcHeader>().write(NogcHeader {
+                raw.cast::<ObjHeader>().write(ObjHeader {
                     next: dst_arena.cast::<u8>(),
                     kind: KIND_F64,
-                    flags: FLAG_NON_GC | FLAG_ARENA,
+                    flags: FLAG_UNMANAGED | FLAG_ARENA,
                     age: 0,
                     _pad: 0,
                     aux: 0,
@@ -545,18 +545,18 @@ pub unsafe fn arena_evacuate_to_arena(
                 Some(raw as u64)
             }
             KIND_TAG1 => {
-                let src = &*(val as *const NogcTag1);
+                let src = &*(val as *const ObjTag1);
                 let payload = arena_evacuate_to_arena(src.payload, src_arena, dst_arena)?;
-                let raw = arena_alloc_aligned(dst_arena, core::mem::size_of::<NogcTag1>(), 8);
+                let raw = arena_alloc_aligned(dst_arena, core::mem::size_of::<ObjTag1>(), 8);
                 if raw.is_null() {
                     return None;
                 }
-                let dst = raw.cast::<NogcTag1>();
-                dst.write(NogcTag1 {
-                    header: NogcHeader {
+                let dst = raw.cast::<ObjTag1>();
+                dst.write(ObjTag1 {
+                    header: ObjHeader {
                         next: dst_arena.cast::<u8>(),
                         kind: KIND_TAG1,
-                        flags: FLAG_NON_GC | FLAG_ARENA,
+                        flags: FLAG_UNMANAGED | FLAG_ARENA,
                         age: 0,
                         _pad: 0,
                         aux: src.header.aux,
@@ -566,19 +566,19 @@ pub unsafe fn arena_evacuate_to_arena(
                 Some(dst as u64)
             }
             KIND_TAG2 => {
-                let src = &*(val as *const NogcTag2);
+                let src = &*(val as *const ObjTag2);
                 let a = arena_evacuate_to_arena(src.a, src_arena, dst_arena)?;
                 let b = arena_evacuate_to_arena(src.b, src_arena, dst_arena)?;
-                let raw = arena_alloc_aligned(dst_arena, core::mem::size_of::<NogcTag2>(), 8);
+                let raw = arena_alloc_aligned(dst_arena, core::mem::size_of::<ObjTag2>(), 8);
                 if raw.is_null() {
                     return None;
                 }
-                let dst = raw.cast::<NogcTag2>();
-                dst.write(NogcTag2 {
-                    header: NogcHeader {
+                let dst = raw.cast::<ObjTag2>();
+                dst.write(ObjTag2 {
+                    header: ObjHeader {
                         next: dst_arena.cast::<u8>(),
                         kind: KIND_TAG2,
-                        flags: FLAG_NON_GC | FLAG_ARENA,
+                        flags: FLAG_UNMANAGED | FLAG_ARENA,
                         age: 0,
                         _pad: 0,
                         aux: src.header.aux,
@@ -589,18 +589,18 @@ pub unsafe fn arena_evacuate_to_arena(
                 Some(dst as u64)
             }
             KIND_RECORD | KIND_TUPLE | KIND_TAG_N => {
-                let src = &*(val as *const NogcSeqHeader);
+                let src = &*(val as *const ObjSeqHeader);
                 let len = src.len;
-                let total = core::mem::size_of::<NogcSeqHeader>() + len * 8;
+                let total = core::mem::size_of::<ObjSeqHeader>() + len * 8;
                 let dst = arena_alloc_aligned(dst_arena, total, 8);
                 if dst.is_null() {
                     return None;
                 }
-                dst.cast::<NogcSeqHeader>().write(NogcSeqHeader {
-                    header: NogcHeader {
+                dst.cast::<ObjSeqHeader>().write(ObjSeqHeader {
+                    header: ObjHeader {
                         next: dst_arena.cast::<u8>(),
                         kind: src.header.kind,
-                        flags: FLAG_NON_GC | FLAG_ARENA,
+                        flags: FLAG_UNMANAGED | FLAG_ARENA,
                         age: 0,
                         _pad: 0,
                         aux: src.header.aux,
@@ -620,11 +620,11 @@ pub unsafe fn arena_evacuate_to_arena(
                 Some(dst as u64)
             }
             KIND_ARRAY => {
-                let src = &*(val as *const NogcRawVec<u64>);
+                let src = &*(val as *const ObjRawVec<u64>);
                 let len = src.len;
                 let dst_hdr =
-                    arena_alloc_aligned(dst_arena, core::mem::size_of::<NogcRawVec<u64>>(), 8)
-                        .cast::<NogcRawVec<u64>>();
+                    arena_alloc_aligned(dst_arena, core::mem::size_of::<ObjRawVec<u64>>(), 8)
+                        .cast::<ObjRawVec<u64>>();
                 if dst_hdr.is_null() {
                     return None;
                 }
@@ -643,11 +643,11 @@ pub unsafe fn arena_evacuate_to_arena(
                     }
                     raw
                 };
-                dst_hdr.write(NogcRawVec {
-                    header: NogcHeader {
+                dst_hdr.write(ObjRawVec {
+                    header: ObjHeader {
                         next: dst_arena.cast::<u8>(),
                         kind: KIND_ARRAY,
-                        flags: FLAG_NON_GC | FLAG_ARENA,
+                        flags: FLAG_UNMANAGED | FLAG_ARENA,
                         age: 0,
                         _pad: 0,
                         aux: src.header.aux,
@@ -659,11 +659,11 @@ pub unsafe fn arena_evacuate_to_arena(
                 Some(dst_hdr as u64)
             }
             KIND_FLOAT_ARRAY => {
-                let src = &*(val as *const NogcRawVec<f64>);
+                let src = &*(val as *const ObjRawVec<f64>);
                 let len = src.len;
                 let dst_hdr =
-                    arena_alloc_aligned(dst_arena, core::mem::size_of::<NogcRawVec<f64>>(), 8)
-                        .cast::<NogcRawVec<f64>>();
+                    arena_alloc_aligned(dst_arena, core::mem::size_of::<ObjRawVec<f64>>(), 8)
+                        .cast::<ObjRawVec<f64>>();
                 if dst_hdr.is_null() {
                     return None;
                 }
@@ -678,11 +678,11 @@ pub unsafe fn arena_evacuate_to_arena(
                     core::ptr::copy_nonoverlapping(src.ptr, raw, len);
                     raw
                 };
-                dst_hdr.write(NogcRawVec {
-                    header: NogcHeader {
+                dst_hdr.write(ObjRawVec {
+                    header: ObjHeader {
                         next: dst_arena.cast::<u8>(),
                         kind: KIND_FLOAT_ARRAY,
-                        flags: FLAG_NON_GC | FLAG_ARENA,
+                        flags: FLAG_UNMANAGED | FLAG_ARENA,
                         age: 0,
                         _pad: 0,
                         aux: src.header.aux,
@@ -694,12 +694,12 @@ pub unsafe fn arena_evacuate_to_arena(
                 Some(dst_hdr as u64)
             }
             KIND_PACKED_ARRAY => {
-                let src = &*(val as *const NogcRawVec<u8>);
+                let src = &*(val as *const ObjRawVec<u8>);
                 let len = src.len;
                 let es = packed_elem_size(src.header.aux);
                 let dst_hdr =
-                    arena_alloc_aligned(dst_arena, core::mem::size_of::<NogcRawVec<u8>>(), 8)
-                        .cast::<NogcRawVec<u8>>();
+                    arena_alloc_aligned(dst_arena, core::mem::size_of::<ObjRawVec<u8>>(), 8)
+                        .cast::<ObjRawVec<u8>>();
                 if dst_hdr.is_null() {
                     return None;
                 }
@@ -714,11 +714,11 @@ pub unsafe fn arena_evacuate_to_arena(
                     core::ptr::copy_nonoverlapping(src.ptr, raw, bytes);
                     raw
                 };
-                dst_hdr.write(NogcRawVec {
-                    header: NogcHeader {
+                dst_hdr.write(ObjRawVec {
+                    header: ObjHeader {
                         next: dst_arena.cast::<u8>(),
                         kind: KIND_PACKED_ARRAY,
-                        flags: FLAG_NON_GC | FLAG_ARENA,
+                        flags: FLAG_UNMANAGED | FLAG_ARENA,
                         age: 0,
                         _pad: 0,
                         aux: src.header.aux,
@@ -797,7 +797,7 @@ pub unsafe fn arena_scope_exit_nogc(
     out
 }
 
-/// Bump-allocates a `GcArray` (`FLAG_NON_GC | FLAG_ARENA`) in `active_arena` with `cap` slots.
+/// Bump-allocates a `GcArray` (`FLAG_UNMANAGED | FLAG_ARENA`) in `active_arena` with `cap` slots.
 /// Returns `0` on OOM.
 ///
 /// # Safety
@@ -822,16 +822,16 @@ pub unsafe fn arena_array_with_capacity(active_arena: usize, cap: usize) -> u64 
         } else {
             core::ptr::NonNull::dangling().as_ptr()
         };
-        let raw_hdr = arena_alloc_aligned(arena, core::mem::size_of::<NogcRawVec<u64>>(), 8);
+        let raw_hdr = arena_alloc_aligned(arena, core::mem::size_of::<ObjRawVec<u64>>(), 8);
         if raw_hdr.is_null() {
             return 0;
         }
-        let ptr = raw_hdr.cast::<NogcRawVec<u64>>();
-        ptr.write(NogcRawVec {
-            header: NogcHeader {
+        let ptr = raw_hdr.cast::<ObjRawVec<u64>>();
+        ptr.write(ObjRawVec {
+            header: ObjHeader {
                 next: arena.cast::<u8>(),
                 kind: KIND_ARRAY,
-                flags: FLAG_NON_GC | FLAG_ARENA,
+                flags: FLAG_UNMANAGED | FLAG_ARENA,
                 age: 0,
                 _pad: 0,
                 aux: 0,
@@ -844,7 +844,7 @@ pub unsafe fn arena_array_with_capacity(active_arena: usize, cap: usize) -> u64 
     }
 }
 
-/// Bump-allocates a `GcArray` (`FLAG_NON_GC | FLAG_ARENA`) in `active_arena`.
+/// Bump-allocates a `GcArray` (`FLAG_UNMANAGED | FLAG_ARENA`) in `active_arena`.
 /// Returns `0` on OOM.
 ///
 /// # Safety
@@ -855,7 +855,7 @@ pub unsafe fn arena_array_new(active_arena: usize) -> u64 {
     unsafe { arena_array_with_capacity(active_arena, 0) }
 }
 
-/// Bump-allocates a `GcFloatArray` (`FLAG_NON_GC | FLAG_ARENA`) in `active_arena` with `cap` slots.
+/// Bump-allocates a `GcFloatArray` (`FLAG_UNMANAGED | FLAG_ARENA`) in `active_arena` with `cap` slots.
 /// Returns `0` on OOM.
 ///
 /// # Safety
@@ -883,16 +883,16 @@ pub unsafe fn arena_f64_array_with_capacity(active_arena: usize, cap: usize) -> 
         } else {
             core::ptr::NonNull::dangling().as_ptr()
         };
-        let raw_hdr = arena_alloc_aligned(arena, core::mem::size_of::<NogcRawVec<f64>>(), 8);
+        let raw_hdr = arena_alloc_aligned(arena, core::mem::size_of::<ObjRawVec<f64>>(), 8);
         if raw_hdr.is_null() {
             return 0;
         }
-        let ptr = raw_hdr.cast::<NogcRawVec<f64>>();
-        ptr.write(NogcRawVec {
-            header: NogcHeader {
+        let ptr = raw_hdr.cast::<ObjRawVec<f64>>();
+        ptr.write(ObjRawVec {
+            header: ObjHeader {
                 next: arena.cast::<u8>(),
                 kind: KIND_FLOAT_ARRAY,
-                flags: FLAG_NON_GC | FLAG_ARENA,
+                flags: FLAG_UNMANAGED | FLAG_ARENA,
                 age: 0,
                 _pad: 0,
                 aux: 0,
@@ -905,7 +905,7 @@ pub unsafe fn arena_f64_array_with_capacity(active_arena: usize, cap: usize) -> 
     }
 }
 
-/// Bump-allocates a `GcFloatArray` (`FLAG_NON_GC | FLAG_ARENA`) in `active_arena`.
+/// Bump-allocates a `GcFloatArray` (`FLAG_UNMANAGED | FLAG_ARENA`) in `active_arena`.
 /// Returns `0` on OOM.
 ///
 /// # Safety
@@ -919,7 +919,7 @@ pub unsafe fn arena_f64_array_new(active_arena: usize) -> u64 {
     unsafe { arena_f64_array_with_capacity(active_arena, 0) }
 }
 
-/// Bump-allocates a `GcRaw64Array` (`KIND_PACKED_ARRAY`, `FLAG_NON_GC | FLAG_ARENA`) with `cap` elements.
+/// Bump-allocates a `GcRaw64Array` (`KIND_PACKED_ARRAY`, `FLAG_UNMANAGED | FLAG_ARENA`) with `cap` elements.
 /// Returns `0` on OOM.
 ///
 /// # Safety
@@ -952,16 +952,16 @@ pub unsafe fn arena_raw64_array_with_capacity(
         } else {
             core::ptr::NonNull::dangling().as_ptr()
         };
-        let raw_hdr = arena_alloc_aligned(arena, core::mem::size_of::<NogcRawVec<u64>>(), 8);
+        let raw_hdr = arena_alloc_aligned(arena, core::mem::size_of::<ObjRawVec<u64>>(), 8);
         if raw_hdr.is_null() {
             return 0;
         }
-        let ptr = raw_hdr.cast::<NogcRawVec<u64>>();
-        ptr.write(NogcRawVec {
-            header: NogcHeader {
+        let ptr = raw_hdr.cast::<ObjRawVec<u64>>();
+        ptr.write(ObjRawVec {
+            header: ObjHeader {
                 next: arena.cast::<u8>(),
                 kind: KIND_PACKED_ARRAY,
-                flags: FLAG_NON_GC | FLAG_ARENA,
+                flags: FLAG_UNMANAGED | FLAG_ARENA,
                 age: 0,
                 _pad: 0,
                 aux: elem_kind,
@@ -974,7 +974,7 @@ pub unsafe fn arena_raw64_array_with_capacity(
     }
 }
 
-/// Bump-allocates a `GcRaw64Array` (`KIND_PACKED_ARRAY`, `FLAG_NON_GC | FLAG_ARENA`) in `active_arena`.
+/// Bump-allocates a `GcRaw64Array` (`KIND_PACKED_ARRAY`, `FLAG_UNMANAGED | FLAG_ARENA`) in `active_arena`.
 /// Returns `0` on OOM.
 ///
 /// # Safety
@@ -1000,18 +1000,18 @@ pub unsafe fn arena_record_new(active_arena: usize, shape: u64, len: u64) -> u64
         return 0;
     }
     let len = usize::try_from(len).unwrap_or(0);
-    let total = core::mem::size_of::<NogcSeqHeader>() + len * 8;
+    let total = core::mem::size_of::<ObjSeqHeader>() + len * 8;
     // SAFETY: `arena` is a live `SysArenaHeader`.
     unsafe {
         let raw = arena_alloc_aligned(arena, total, 8);
         if raw.is_null() {
             return 0;
         }
-        raw.cast::<NogcSeqHeader>().write(NogcSeqHeader {
-            header: NogcHeader {
+        raw.cast::<ObjSeqHeader>().write(ObjSeqHeader {
+            header: ObjHeader {
                 next: arena.cast::<u8>(),
                 kind: KIND_RECORD,
-                flags: FLAG_NON_GC | FLAG_ARENA,
+                flags: FLAG_UNMANAGED | FLAG_ARENA,
                 age: 0,
                 _pad: 0,
                 aux: u32::try_from(shape).unwrap_or(0),
@@ -1038,18 +1038,18 @@ pub unsafe fn arena_tuple_new(active_arena: usize, len: u64) -> u64 {
         return 0;
     }
     let len = usize::try_from(len).unwrap_or(0);
-    let total = core::mem::size_of::<NogcSeqHeader>() + len * 8;
+    let total = core::mem::size_of::<ObjSeqHeader>() + len * 8;
     // SAFETY: `arena` is a live `SysArenaHeader`.
     unsafe {
         let raw = arena_alloc_aligned(arena, total, 8);
         if raw.is_null() {
             return 0;
         }
-        raw.cast::<NogcSeqHeader>().write(NogcSeqHeader {
-            header: NogcHeader {
+        raw.cast::<ObjSeqHeader>().write(ObjSeqHeader {
+            header: ObjHeader {
                 next: arena.cast::<u8>(),
                 kind: KIND_TUPLE,
-                flags: FLAG_NON_GC | FLAG_ARENA,
+                flags: FLAG_UNMANAGED | FLAG_ARENA,
                 age: 0,
                 _pad: 0,
                 aux: 0,
@@ -1084,16 +1084,16 @@ pub unsafe fn arena_tag_new(active_arena: usize, tag_id: u64, len: u64) -> u64 {
     unsafe {
         match len {
             1 => {
-                let raw = arena_alloc_aligned(arena, core::mem::size_of::<NogcTag1>(), 8);
+                let raw = arena_alloc_aligned(arena, core::mem::size_of::<ObjTag1>(), 8);
                 if raw.is_null() {
                     return 0;
                 }
-                let ptr = raw.cast::<NogcTag1>();
-                ptr.write(NogcTag1 {
-                    header: NogcHeader {
+                let ptr = raw.cast::<ObjTag1>();
+                ptr.write(ObjTag1 {
+                    header: ObjHeader {
                         next: arena.cast::<u8>(),
                         kind: KIND_TAG1,
-                        flags: FLAG_NON_GC | FLAG_ARENA,
+                        flags: FLAG_UNMANAGED | FLAG_ARENA,
                         age: 0,
                         _pad: 0,
                         aux,
@@ -1103,16 +1103,16 @@ pub unsafe fn arena_tag_new(active_arena: usize, tag_id: u64, len: u64) -> u64 {
                 ptr as u64
             }
             2 => {
-                let raw = arena_alloc_aligned(arena, core::mem::size_of::<NogcTag2>(), 8);
+                let raw = arena_alloc_aligned(arena, core::mem::size_of::<ObjTag2>(), 8);
                 if raw.is_null() {
                     return 0;
                 }
-                let ptr = raw.cast::<NogcTag2>();
-                ptr.write(NogcTag2 {
-                    header: NogcHeader {
+                let ptr = raw.cast::<ObjTag2>();
+                ptr.write(ObjTag2 {
+                    header: ObjHeader {
                         next: arena.cast::<u8>(),
                         kind: KIND_TAG2,
-                        flags: FLAG_NON_GC | FLAG_ARENA,
+                        flags: FLAG_UNMANAGED | FLAG_ARENA,
                         age: 0,
                         _pad: 0,
                         aux,
@@ -1123,16 +1123,16 @@ pub unsafe fn arena_tag_new(active_arena: usize, tag_id: u64, len: u64) -> u64 {
                 ptr as u64
             }
             _ => {
-                let total = core::mem::size_of::<NogcSeqHeader>() + len * 8;
+                let total = core::mem::size_of::<ObjSeqHeader>() + len * 8;
                 let raw = arena_alloc_aligned(arena, total, 8);
                 if raw.is_null() {
                     return 0;
                 }
-                raw.cast::<NogcSeqHeader>().write(NogcSeqHeader {
-                    header: NogcHeader {
+                raw.cast::<ObjSeqHeader>().write(ObjSeqHeader {
+                    header: ObjHeader {
                         next: arena.cast::<u8>(),
                         kind: KIND_TAG_N,
-                        flags: FLAG_NON_GC | FLAG_ARENA,
+                        flags: FLAG_UNMANAGED | FLAG_ARENA,
                         age: 0,
                         _pad: 0,
                         aux,
@@ -1153,7 +1153,7 @@ pub unsafe fn arena_tag_new(active_arena: usize, tag_id: u64, len: u64) -> u64 {
 /// Returns `false` on OOM.
 ///
 /// # Safety
-/// `arr_ptr` must be null or point to a live `FLAG_ARENA` `NogcRawVec<u64>`.
+/// `arr_ptr` must be null or point to a live `FLAG_ARENA` `ObjRawVec<u64>`.
 #[allow(
     unsafe_code,
     reason = "grows arena-backed GcRawVec in its owning bump arena"
@@ -1162,9 +1162,9 @@ pub unsafe fn arena_vec_push_u64(arr_ptr: *mut u8, val: u64) -> bool {
     if arr_ptr.is_null() {
         return true;
     }
-    // SAFETY: `arr_ptr` points to a live `FLAG_ARENA` `NogcRawVec<u64>`.
+    // SAFETY: `arr_ptr` points to a live `FLAG_ARENA` `ObjRawVec<u64>`.
     unsafe {
-        let arr = &mut *arr_ptr.cast::<NogcRawVec<u64>>();
+        let arr = &mut *arr_ptr.cast::<ObjRawVec<u64>>();
         if arr.len == arr.cap {
             let new_cap = arr.cap.saturating_mul(2).max(4);
             let owner = arr.header.next.cast::<SysArenaHeader>();
@@ -1192,7 +1192,7 @@ pub unsafe fn arena_vec_push_u64(arr_ptr: *mut u8, val: u64) -> bool {
 /// Returns `false` on OOM.
 ///
 /// # Safety
-/// `arr_ptr` must be null or point to a live `FLAG_ARENA` `NogcRawVec<f64>`.
+/// `arr_ptr` must be null or point to a live `FLAG_ARENA` `ObjRawVec<f64>`.
 #[allow(
     unsafe_code,
     reason = "grows arena-backed GcRawVec<f64> in its owning bump arena"
@@ -1201,9 +1201,9 @@ pub unsafe fn arena_vec_push_f64(arr_ptr: *mut u8, val: f64) -> bool {
     if arr_ptr.is_null() {
         return true;
     }
-    // SAFETY: `arr_ptr` points to a live `FLAG_ARENA` `NogcRawVec<f64>`.
+    // SAFETY: `arr_ptr` points to a live `FLAG_ARENA` `ObjRawVec<f64>`.
     unsafe {
-        let arr = &mut *arr_ptr.cast::<NogcRawVec<f64>>();
+        let arr = &mut *arr_ptr.cast::<ObjRawVec<f64>>();
         if arr.len == arr.cap {
             let new_cap = arr.cap.saturating_mul(2).max(4);
             let owner = arr.header.next.cast::<SysArenaHeader>();
@@ -1243,10 +1243,10 @@ pub unsafe fn arena_box_f64(active_arena: usize, val: f64) -> u64 {
         if raw.is_null() {
             return 0;
         }
-        raw.cast::<NogcHeader>().write(NogcHeader {
+        raw.cast::<ObjHeader>().write(ObjHeader {
             next: arena.cast::<u8>(),
             kind: KIND_F64,
-            flags: FLAG_NON_GC | FLAG_ARENA,
+            flags: FLAG_UNMANAGED | FLAG_ARENA,
             age: 0,
             _pad: 0,
             aux: 0,

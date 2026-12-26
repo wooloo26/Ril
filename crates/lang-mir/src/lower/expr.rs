@@ -1072,7 +1072,7 @@ impl<'a> Builder<'_, 'a> {
         }
         let f64_fields = self.record_f64_fields(self.global.typed.types.get(&span));
         let use_arena = self.arena_depth > 0
-            && (self.function.mem_policy.is_hard_nogc()
+            && (self.function.mem_policy.is_strict()
                 || self
                     .global
                     .typed
@@ -1346,7 +1346,7 @@ impl<'a> Builder<'_, 'a> {
                 let captures = self.named_captures(source);
                 let environment = self.environment(&captures);
                 let (types, statics) = self.project_callee_env(source, span, BTreeMap::new());
-                let (alloc_mode, caller_hard_nogc) = if self.function.mem_policy.is_hard_nogc()
+                let (alloc_mode, caller_strict_flat) = if self.function.mem_policy.is_strict()
                     && self
                         .global
                         .named_sret_bytes(source, &types, super::AllocMode::Stack)
@@ -1363,7 +1363,7 @@ impl<'a> Builder<'_, 'a> {
                     statics,
                     alloc_mode,
                     for_addr_taken: true,
-                    caller_hard_nogc,
+                    caller_strict_flat,
                 });
                 let arity = self
                     .global

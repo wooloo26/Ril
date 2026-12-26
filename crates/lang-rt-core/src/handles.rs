@@ -6,7 +6,7 @@ use lang_abi::{
 };
 
 use crate::{
-    NogcSeqHeader,
+    ObjSeqHeader,
     os::{alloc, realloc_mem},
 };
 
@@ -197,10 +197,10 @@ pub fn sys_ffi_same_handle(a: u64, b: u64) -> u64 {
     if a == 0 || b == 0 || (a & 7) != 0 || (b & 7) != 0 {
         return TAG_FALSE;
     }
-    // SAFETY: non-zero 8-byte aligned ABI words point to live objects with `NogcHeader` prefix.
+    // SAFETY: non-zero 8-byte aligned ABI words point to live objects with `ObjHeader` prefix.
     unsafe {
-        let sa = &*(a as *const NogcSeqHeader);
-        let sb = &*(b as *const NogcSeqHeader);
+        let sa = &*(a as *const ObjSeqHeader);
+        let sb = &*(b as *const ObjSeqHeader);
         if sa.header.kind != KIND_RECORD || sb.header.kind != KIND_RECORD {
             return TAG_FALSE;
         }
@@ -208,10 +208,10 @@ pub fn sys_ffi_same_handle(a: u64, b: u64) -> u64 {
             return TAG_FALSE;
         }
         let fa = (a as *const u8)
-            .add(core::mem::size_of::<NogcSeqHeader>())
+            .add(core::mem::size_of::<ObjSeqHeader>())
             .cast::<u64>();
         let fb = (b as *const u8)
-            .add(core::mem::size_of::<NogcSeqHeader>())
+            .add(core::mem::size_of::<ObjSeqHeader>())
             .cast::<u64>();
         if *fa == *fb && *fa.add(1) == *fb.add(1) {
             TAG_TRUE

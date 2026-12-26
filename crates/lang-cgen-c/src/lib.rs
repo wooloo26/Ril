@@ -1,8 +1,8 @@
 //! Portable C11 zero-GC backend (`--target c`) for Ril.
 //!
 //! Emits strict, warning-free C11 (`-std=c11 -Wall -Wextra -Werror -Wpedantic`) targeting the
-//! zero-GC `runtime = "nogc"` profile, paired with the embedded single-header runtime
-//! `ril_nogc_rt.h` and optional public C11 library headers (`--unit lib`).
+//! zero-GC `no = ["gc"]` profile, paired with the embedded single-header runtime
+//! `ril_core_rt.h` and optional public C11 library headers (`--unit lib`).
 
 #![forbid(unsafe_code)]
 #![deny(clippy::indexing_slicing)]
@@ -15,12 +15,12 @@ mod validate;
 use lang_mir as mir;
 use lang_source::diag::Diagnostic;
 
-/// Embedded pure-C11 zero-GC runtime header (`ril_nogc_rt.h`).
-pub const RIL_NOGC_RT_H: &str = include_str!("embedded/ril_nogc_rt.h");
+/// Embedded pure-C11 zero-GC runtime header (`ril_core_rt.h`).
+pub const RIL_CORE_RT_H: &str = include_str!("embedded/ril_core_rt.h");
 
-/// Slices the embedded `ril_nogc_rt.h` header down to the exact `features` bitmask required.
+/// Slices the embedded `ril_core_rt.h` header down to the exact `features` bitmask required.
 pub fn slice_runtime_header(features: mir::RuntimeFeatures) -> String {
-    mir::slice_runtime_sections(RIL_NOGC_RT_H, features.close_deps(), "/*", "*/")
+    mir::slice_runtime_sections(RIL_CORE_RT_H, features.close_deps(), "/*", "*/")
 }
 
 /// Configuration controlling C11 code emission.
@@ -30,7 +30,7 @@ pub struct CEmitOptions {
     pub is_executable: bool,
     /// Emit a public `.h` library header when `--unit lib` exports functions.
     pub emit_header: bool,
-    /// Inline `ril_nogc_rt.h` directly inside the emitted `.c` file instead of `#include "ril_nogc_rt.h"`.
+    /// Inline `ril_core_rt.h` directly inside the emitted `.c` file instead of `#include "ril_core_rt.h"`.
     pub inline_runtime: bool,
     /// Emit bare-metal freestanding C11 (`#define RIL_FREESTANDING 1`, zero OS headers/libc).
     pub freestanding: bool,
@@ -57,7 +57,7 @@ pub struct COutput {
     pub c_source: String,
     /// Optional public library header (`<stem>.h`) when `emit_header` is true and exports exist.
     pub header: Option<String>,
-    /// Standalone `ril_nogc_rt.h` content when `inline_runtime` is false.
+    /// Standalone `ril_core_rt.h` content when `inline_runtime` is false.
     pub runtime_header: Option<String>,
     /// Generated `*.decl.h` C FFI contract headers for `decl c { ... }` blocks (filename, contents).
     pub decl_headers: Vec<(String, String)>,

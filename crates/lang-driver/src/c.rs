@@ -114,7 +114,7 @@ impl Compiler {
         emit(&mir_prog, options).map_err(|e| vec![e])
     }
 
-    /// Emits generated C11 `.c`, `.h`, `ril_nogc_rt.h`, and `*.decl.h` files into `out_dir`.
+    /// Emits generated C11 `.c`, `.h`, `ril_core_rt.h`, and `*.decl.h` files into `out_dir`.
     pub fn build_c_to_dir(
         &self,
         package: &VirtualPackage,
@@ -140,9 +140,9 @@ impl Compiler {
         };
 
         let runtime_header_path = if let Some(rt_h) = &output.runtime_header {
-            let p = out_dir.join("ril_nogc_rt.h");
+            let p = out_dir.join("ril_core_rt.h");
             fs::write(&p, rt_h)
-                .map_err(|e| vec![Diagnostic::unsupported(format!("write ril_nogc_rt.h: {e}"))])?;
+                .map_err(|e| vec![Diagnostic::unsupported(format!("write ril_core_rt.h: {e}"))])?;
             Some(p)
         } else {
             None
@@ -330,9 +330,9 @@ impl Compiler {
             .map_err(|e| vec![Diagnostic::unsupported(format!("write cdylib header: {e}"))])?;
 
         let runtime_header_path = if let Some(rt_src) = &artifacts.runtime_header_path {
-            let dst = out_dir.join("ril_nogc_rt.h");
+            let dst = out_dir.join("ril_core_rt.h");
             fs::copy(rt_src, &dst)
-                .map_err(|e| vec![Diagnostic::unsupported(format!("write ril_nogc_rt.h: {e}"))])?;
+                .map_err(|e| vec![Diagnostic::unsupported(format!("write ril_core_rt.h: {e}"))])?;
             Some(dst)
         } else {
             None

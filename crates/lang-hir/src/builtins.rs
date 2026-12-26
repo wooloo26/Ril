@@ -2153,7 +2153,7 @@ mod tests {
             }
 
             if let Some(op) = spec.runtime_op
-                && !op.is_nogc_safe()
+                && !op.is_core_rt()
                 && intr != Intrinsic::UnwindCtl
             {
                 assert!(

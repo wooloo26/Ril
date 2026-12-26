@@ -77,8 +77,8 @@ fn main() @io @no(gc, panic, abort, diverge) -> () {
                 );
             }
             assert!(
-                syms.contains("lrt_nogc_finish"),
-                "nogc binary should link `liblrt_nogc.a` (`lrt_nogc_finish`)"
+                syms.contains("lrt_core_finish"),
+                "zero-GC binary should link `liblrt_core.a` (`lrt_core_finish`)"
             );
         }
     }
@@ -1266,7 +1266,7 @@ fn main() @io -> () {
             .map_err(|err| format!("nm failed: {err}"))?;
         if nm.status.success() {
             let syms = String::from_utf8_lossy(&nm.stdout);
-            assert!(syms.contains("lrt_nogc_finish"));
+            assert!(syms.contains("lrt_core_finish"));
             assert!(!syms.contains("lrt_create"));
         }
     }
@@ -1447,7 +1447,7 @@ fn main() @io -> () {
             .map_err(|err| format!("nm failed: {err}"))?;
         if nm.status.success() {
             let syms = String::from_utf8_lossy(&nm.stdout);
-            assert!(syms.contains("lrt_nogc_finish"));
+            assert!(syms.contains("lrt_core_finish"));
             assert!(!syms.contains("lrt_create"));
         }
     }
@@ -1617,7 +1617,7 @@ fn main() @io -> () {
             .map_err(|err| format!("nm failed: {err}"))?;
         if nm.status.success() {
             let syms = String::from_utf8_lossy(&nm.stdout);
-            assert!(syms.contains("lrt_nogc_finish"));
+            assert!(syms.contains("lrt_core_finish"));
             assert!(!syms.contains("lrt_create"));
         }
     }
@@ -1746,7 +1746,7 @@ fn main() @io -> () {
             .map_err(|err| format!("nm failed: {err}"))?;
         if nm.status.success() {
             let syms = String::from_utf8_lossy(&nm.stdout);
-            assert!(syms.contains("lrt_nogc_finish"));
+            assert!(syms.contains("lrt_core_finish"));
             assert!(!syms.contains("lrt_create"));
         }
     }

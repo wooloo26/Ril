@@ -118,7 +118,7 @@ pub(super) fn build_test_dispatch(test_fns: &[FunctionId]) -> Function {
         nounwind: false,
         sret_bytes: 0,
         pending_sret_bytes: 0,
-        mem_policy: crate::FnMemPolicy::GcManaged,
+        mem_policy: crate::MemPolicy::Managed,
         blocks,
     }
 }
@@ -379,7 +379,7 @@ impl<'a> Lowering<'a> {
         let mut explicit_alloc_mode: Option<AllocMode> = None;
         let mut par_thunk_sret: Option<u32> = None;
         let mut named_for_addr_taken = false;
-        let mut named_caller_hard_nogc = false;
+        let mut named_caller_strict_flat = false;
         let (kind_tag, fn_span, name, body, params, captures, types, statics) = match work {
             Work::Constructor(id, arity) => {
                 let def = self.typed.hir.definition(id);
@@ -440,11 +440,11 @@ impl<'a> Lowering<'a> {
                 statics,
                 alloc_mode,
                 for_addr_taken,
-                caller_hard_nogc,
+                caller_strict_flat,
             } => {
                 named_def = Some(id);
                 named_for_addr_taken = for_addr_taken;
-                named_caller_hard_nogc = caller_hard_nogc;
+                named_caller_strict_flat = caller_strict_flat;
                 let f = self
                     .declaration(id)
                     .ok_or_else(|| Diagnostic::unsupported("missing native function definition"))?;
@@ -669,30 +669,30 @@ impl<'a> Lowering<'a> {
         };
         let initial_arena_depth = usize::from(fn_alloc_mode == AllocMode::Arena);
         let mem_policy = if !self.supports_stack_flat() {
-            crate::FnMemPolicy::GcManaged
+            crate::MemPolicy::Managed
         } else {
-            let def_hard_nogc = named_def.is_some_and(|id| self.fn_is_nogc(id, AllocMode::Gc))
-                || named_caller_hard_nogc
+            let def_strict_flat = named_def.is_some_and(|id| self.fn_is_nogc(id, AllocMode::Gc))
+                || named_caller_strict_flat
                 || self.no.is_nogc()
                 || self.typed.hir.target.is_c();
             match fn_alloc_mode {
-                AllocMode::Stack => crate::FnMemPolicy::HardNoGc,
+                AllocMode::Stack => crate::MemPolicy::StrictFlat,
                 AllocMode::Arena => {
-                    if def_hard_nogc {
-                        crate::FnMemPolicy::HardArenaNoGc
-                    } else if named_def.is_some_and(|id| self.fn_is_inferred_nogc(id)) {
-                        crate::FnMemPolicy::InferredNoGc
+                    if def_strict_flat {
+                        crate::MemPolicy::StrictArena
+                    } else if named_def.is_some_and(|id| self.fn_is_inferred_unmanaged(id)) {
+                        crate::MemPolicy::InferredUnmanaged
                     } else {
-                        crate::FnMemPolicy::GcManaged
+                        crate::MemPolicy::Managed
                     }
                 }
                 AllocMode::Gc => {
                     if kind_tag == "ctl_arm"
-                        || named_def.is_some_and(|id| self.fn_is_inferred_nogc(id))
+                        || named_def.is_some_and(|id| self.fn_is_inferred_unmanaged(id))
                     {
-                        crate::FnMemPolicy::InferredNoGc
+                        crate::MemPolicy::InferredUnmanaged
                     } else {
-                        crate::FnMemPolicy::GcManaged
+                        crate::MemPolicy::Managed
                     }
                 }
             }

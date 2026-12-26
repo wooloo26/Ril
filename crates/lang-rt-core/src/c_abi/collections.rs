@@ -11,37 +11,37 @@ use lang_abi::{
     value::{IMM_TAG_MASK, TAG_FALSE, TAG_TRUE, TAG_UNIT, UNIT_TAG_BITS, tag_f32, untag_f32},
 };
 
-use super::lrt_nogc_panic;
+use super::lrt_core_panic;
 use crate::{
-    NogcHeader, NogcRawVec, NogcRuntime, NogcSeqHeader, NogcStaticBytes, NogcTag1, NogcTag2,
-    SysArenaHeader, arena_alloc_aligned, arena_vec_push_f64, arena_vec_push_u64,
+    CoreRuntime, ObjHeader, ObjRawVec, ObjSeqHeader, ObjTag1, ObjTag2, StaticBytes, SysArenaHeader,
+    arena_alloc_aligned, arena_vec_push_f64, arena_vec_push_u64,
     os::{self, alloc, realloc_mem},
     tag_small_int, untag_small_int,
 };
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lrt_len(_rt: *mut NogcRuntime, obj: u64) -> u64 {
+pub unsafe extern "C" fn lrt_len(_rt: *mut CoreRuntime, obj: u64) -> u64 {
     if obj == 0 || (obj & 7) != 0 {
         return tag_small_int(0);
     }
     // SAFETY: `obj` is a valid non-GC object header.
     unsafe {
-        let hdr = &*(obj as *const NogcHeader);
+        let hdr = &*(obj as *const ObjHeader);
         match hdr.kind {
             KIND_ARRAY | KIND_PACKED_ARRAY => {
-                tag_small_int((*(obj as *const NogcRawVec<u64>)).len as i64)
+                tag_small_int((*(obj as *const ObjRawVec<u64>)).len as i64)
             }
-            KIND_FLOAT_ARRAY => tag_small_int((*(obj as *const NogcRawVec<f64>)).len as i64),
+            KIND_FLOAT_ARRAY => tag_small_int((*(obj as *const ObjRawVec<f64>)).len as i64),
             KIND_TUPLE | KIND_RECORD | KIND_TAG_N => {
-                tag_small_int((*(obj as *const NogcSeqHeader)).len as i64)
+                tag_small_int((*(obj as *const ObjSeqHeader)).len as i64)
             }
-            KIND_STATIC_BYTES => tag_small_int((*(obj as *const NogcStaticBytes)).len as i64),
+            KIND_STATIC_BYTES => tag_small_int((*(obj as *const StaticBytes)).len as i64),
             _ => tag_small_int(0),
         }
     }
 }
 
-unsafe fn packed_read_tagged(vec: &NogcRawVec<u8>, idx: usize) -> u64 {
+unsafe fn packed_read_tagged(vec: &ObjRawVec<u8>, idx: usize) -> u64 {
     // SAFETY: `idx < vec.len` and `vec.ptr` is 8-byte aligned.
     unsafe {
         match vec.header.aux {
@@ -58,7 +58,7 @@ unsafe fn packed_read_tagged(vec: &NogcRawVec<u8>, idx: usize) -> u64 {
     }
 }
 
-unsafe fn packed_write_tagged(vec: &NogcRawVec<u8>, idx: usize, val: u64) {
+unsafe fn packed_write_tagged(vec: &ObjRawVec<u8>, idx: usize, val: u64) {
     if vec.header.aux == PACKED_F32 {
         // SAFETY: `idx < vec.len` and `vec.ptr` is 8-byte aligned.
         unsafe { vec.ptr.cast::<u32>().add(idx).write(untag_f32(val)) };
@@ -77,9 +77,9 @@ unsafe fn packed_write_tagged(vec: &NogcRawVec<u8>, idx: usize, val: u64) {
 }
 
 unsafe fn arena_packed_push_tagged(arr_ptr: *mut u8, val: u64) -> bool {
-    // SAFETY: `arr_ptr` is a live `FLAG_ARENA` `NogcRawVec<u8>` with `KIND_PACKED_ARRAY`.
+    // SAFETY: `arr_ptr` is a live `FLAG_ARENA` `ObjRawVec<u8>` with `KIND_PACKED_ARRAY`.
     unsafe {
-        let arr = &mut *arr_ptr.cast::<NogcRawVec<u8>>();
+        let arr = &mut *arr_ptr.cast::<ObjRawVec<u8>>();
         let es = packed_elem_size(arr.header.aux);
         if arr.len >= arr.cap {
             let new_cap = arr.cap.saturating_mul(2).max(4);
@@ -104,7 +104,7 @@ unsafe fn arena_packed_push_tagged(arr_ptr: *mut u8, val: u64) -> bool {
     }
 }
 
-unsafe fn heap_packed_push_tagged(arr: &mut NogcRawVec<u8>, val: u64) {
+unsafe fn heap_packed_push_tagged(arr: &mut ObjRawVec<u8>, val: u64) {
     let es = packed_elem_size(arr.header.aux);
     if arr.len >= arr.cap {
         let new_cap = if arr.cap == 0 {
@@ -142,13 +142,13 @@ unsafe fn heap_packed_push_tagged(arr: &mut NogcRawVec<u8>, val: u64) {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lrt_append(rt: *mut NogcRuntime, target: u64, val: u64) -> u64 {
+pub unsafe extern "C" fn lrt_append(rt: *mut CoreRuntime, target: u64, val: u64) -> u64 {
     if target == 0 || (target & 7) != 0 {
         return TAG_UNIT;
     }
-    // SAFETY: `target` is a live `NogcRawVec`.
+    // SAFETY: `target` is a live `ObjRawVec`.
     unsafe {
-        let hdr = &*(target as *const NogcHeader);
+        let hdr = &*(target as *const ObjHeader);
         if (hdr.flags & lang_abi::heap::FLAG_SLICE_VIEW) != 0 {
             if !rt.is_null() {
                 const MSG: &[u8] = b"cannot resize a fixed split slice view";
@@ -165,7 +165,7 @@ pub unsafe extern "C" fn lrt_append(rt: *mut NogcRuntime, target: u64, val: u64)
                         (*rt).unwinding = UNWIND_OOM;
                     }
                 } else {
-                    let arr = &mut *(target as *mut NogcRawVec<u64>);
+                    let arr = &mut *(target as *mut ObjRawVec<u64>);
                     raw_vec_push(arr, val);
                 }
             }
@@ -175,7 +175,7 @@ pub unsafe extern "C" fn lrt_append(rt: *mut NogcRuntime, target: u64, val: u64)
                         (*rt).unwinding = UNWIND_OOM;
                     }
                 } else {
-                    let arr = &mut *(target as *mut NogcRawVec<u8>);
+                    let arr = &mut *(target as *mut ObjRawVec<u8>);
                     heap_packed_push_tagged(arr, val);
                 }
             }
@@ -185,7 +185,7 @@ pub unsafe extern "C" fn lrt_append(rt: *mut NogcRuntime, target: u64, val: u64)
     TAG_UNIT
 }
 
-unsafe fn raw_vec_push<T: Copy>(arr: &mut NogcRawVec<T>, val: T) {
+unsafe fn raw_vec_push<T: Copy>(arr: &mut ObjRawVec<T>, val: T) {
     if arr.len >= arr.cap {
         let new_cap = if arr.cap == 0 {
             4
@@ -205,10 +205,10 @@ unsafe fn raw_vec_push<T: Copy>(arr: &mut NogcRawVec<T>, val: T) {
             else {
                 os::os_exit(12);
             };
-            // SAFETY: allocates backing buffer for `NogcRawVec`.
+            // SAFETY: allocates backing buffer for `ObjRawVec`.
             unsafe { alloc(new_layout).cast::<T>() }
         } else {
-            // SAFETY: grows existing backing buffer for `NogcRawVec`.
+            // SAFETY: grows existing backing buffer for `ObjRawVec`.
             unsafe { realloc_mem(arr.ptr.cast::<u8>(), old_layout, new_bytes).cast::<T>() }
         };
         if new_ptr.is_null() {
@@ -225,13 +225,13 @@ unsafe fn raw_vec_push<T: Copy>(arr: &mut NogcRawVec<T>, val: T) {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lrt_f64_array_push(rt: *mut NogcRuntime, target: u64, val: f64) -> u64 {
+pub unsafe extern "C" fn lrt_f64_array_push(rt: *mut CoreRuntime, target: u64, val: f64) -> u64 {
     if target == 0 || (target & 7) != 0 {
         return TAG_UNIT;
     }
-    // SAFETY: `target` is a live `NogcRawVec<f64>`.
+    // SAFETY: `target` is a live `ObjRawVec<f64>`.
     unsafe {
-        let hdr = &*(target as *const NogcHeader);
+        let hdr = &*(target as *const ObjHeader);
         if hdr.kind != KIND_FLOAT_ARRAY {
             return TAG_UNIT;
         }
@@ -240,7 +240,7 @@ pub unsafe extern "C" fn lrt_f64_array_push(rt: *mut NogcRuntime, target: u64, v
                 (*rt).unwinding = UNWIND_OOM;
             }
         } else {
-            let arr = &mut *(target as *mut NogcRawVec<f64>);
+            let arr = &mut *(target as *mut ObjRawVec<f64>);
             raw_vec_push(arr, val);
         }
     }
@@ -248,13 +248,13 @@ pub unsafe extern "C" fn lrt_f64_array_push(rt: *mut NogcRuntime, target: u64, v
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lrt_raw64_array_push(rt: *mut NogcRuntime, target: u64, val: u64) -> u64 {
+pub unsafe extern "C" fn lrt_raw64_array_push(rt: *mut CoreRuntime, target: u64, val: u64) -> u64 {
     if target == 0 || (target & 7) != 0 {
         return TAG_UNIT;
     }
-    // SAFETY: `target` is a live `NogcRawVec<u64>`.
+    // SAFETY: `target` is a live `ObjRawVec<u64>`.
     unsafe {
-        let hdr = &*(target as *const NogcHeader);
+        let hdr = &*(target as *const ObjHeader);
         if hdr.kind != KIND_PACKED_ARRAY {
             return TAG_UNIT;
         }
@@ -263,7 +263,7 @@ pub unsafe extern "C" fn lrt_raw64_array_push(rt: *mut NogcRuntime, target: u64,
                 (*rt).unwinding = UNWIND_OOM;
             }
         } else {
-            let arr = &mut *(target as *mut NogcRawVec<u64>);
+            let arr = &mut *(target as *mut ObjRawVec<u64>);
             raw_vec_push(arr, val);
         }
     }
@@ -271,24 +271,24 @@ pub unsafe extern "C" fn lrt_raw64_array_push(rt: *mut NogcRuntime, target: u64,
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lrt_raw64_array_get(rt: *mut NogcRuntime, arr: u64, key: u64) -> u64 {
+pub unsafe extern "C" fn lrt_raw64_array_get(rt: *mut CoreRuntime, arr: u64, key: u64) -> u64 {
     let Some(idx) = untag_small_int(key) else {
         let msg = b"index out of bounds";
-        unsafe { lrt_nogc_panic(rt, msg.as_ptr(), msg.len()) };
+        unsafe { lrt_core_panic(rt, msg.as_ptr(), msg.len()) };
         return 0;
     };
     if arr == 0 || (arr & 7) != 0 || idx < 0 {
         let msg = b"index out of bounds";
-        unsafe { lrt_nogc_panic(rt, msg.as_ptr(), msg.len()) };
+        unsafe { lrt_core_panic(rt, msg.as_ptr(), msg.len()) };
         return 0;
     }
-    // SAFETY: `arr` is a live `NogcRawVec<u64>`.
+    // SAFETY: `arr` is a live `ObjRawVec<u64>`.
     unsafe {
-        let vec = &*(arr as *const NogcRawVec<u64>);
+        let vec = &*(arr as *const ObjRawVec<u64>);
         let i = idx as usize;
         if i >= vec.len {
             let msg = b"index out of bounds";
-            lrt_nogc_panic(rt, msg.as_ptr(), msg.len());
+            lrt_core_panic(rt, msg.as_ptr(), msg.len());
             return 0;
         }
         vec.ptr.add(i).read()
@@ -297,26 +297,26 @@ pub unsafe extern "C" fn lrt_raw64_array_get(rt: *mut NogcRuntime, arr: u64, key
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lrt_raw64_array_set(
-    rt: *mut NogcRuntime,
+    rt: *mut CoreRuntime,
     arr: u64,
     key: u64,
     val: u64,
 ) -> u64 {
     let Some(idx) = untag_small_int(key) else {
         let msg = b"index out of bounds";
-        return unsafe { lrt_nogc_panic(rt, msg.as_ptr(), msg.len()) };
+        return unsafe { lrt_core_panic(rt, msg.as_ptr(), msg.len()) };
     };
     if arr == 0 || (arr & 7) != 0 || idx < 0 {
         let msg = b"index out of bounds";
-        return unsafe { lrt_nogc_panic(rt, msg.as_ptr(), msg.len()) };
+        return unsafe { lrt_core_panic(rt, msg.as_ptr(), msg.len()) };
     }
-    // SAFETY: `arr` is a live `NogcRawVec<u64>`.
+    // SAFETY: `arr` is a live `ObjRawVec<u64>`.
     unsafe {
-        let vec = &*(arr as *const NogcRawVec<u64>);
+        let vec = &*(arr as *const ObjRawVec<u64>);
         let i = idx as usize;
         if i >= vec.len {
             let msg = b"index out of bounds";
-            return lrt_nogc_panic(rt, msg.as_ptr(), msg.len());
+            return lrt_core_panic(rt, msg.as_ptr(), msg.len());
         }
         vec.ptr.add(i).write(val);
     }
@@ -325,7 +325,7 @@ pub unsafe extern "C" fn lrt_raw64_array_set(
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lrt_raw64_array_get_proved(
-    _rt: *mut NogcRuntime,
+    _rt: *mut CoreRuntime,
     arr: u64,
     key: u64,
 ) -> u64 {
@@ -336,7 +336,7 @@ pub unsafe extern "C" fn lrt_raw64_array_get_proved(
     if base.is_null() || idx < 0 {
         return 0;
     }
-    // SAFETY: `arr` is a live `NogcRawVec<u64>` and `idx` is statically proved in bounds.
+    // SAFETY: `arr` is a live `ObjRawVec<u64>` and `idx` is statically proved in bounds.
     unsafe {
         let ptr = base
             .add(lang_abi::layout::ARR_PTR_OFF)
@@ -348,7 +348,7 @@ pub unsafe extern "C" fn lrt_raw64_array_get_proved(
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lrt_raw64_array_set_proved(
-    _rt: *mut NogcRuntime,
+    _rt: *mut CoreRuntime,
     arr: u64,
     key: u64,
     val: u64,
@@ -360,7 +360,7 @@ pub unsafe extern "C" fn lrt_raw64_array_set_proved(
     if base.is_null() || idx < 0 {
         return TAG_UNIT;
     }
-    // SAFETY: `arr` is a live `NogcRawVec<u64>` and `idx` is statically proved in bounds.
+    // SAFETY: `arr` is a live `ObjRawVec<u64>` and `idx` is statically proved in bounds.
     unsafe {
         let ptr = base
             .add(lang_abi::layout::ARR_PTR_OFF)
@@ -372,73 +372,73 @@ pub unsafe extern "C" fn lrt_raw64_array_set_proved(
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn lrt_unbox_u64(_rt: *mut NogcRuntime, val: u64) -> u64 {
+pub extern "C" fn lrt_unbox_u64(_rt: *mut CoreRuntime, val: u64) -> u64 {
     untag_small_int(val).map_or(0, |n| n as u64)
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn lrt_unbox_i64(_rt: *mut NogcRuntime, val: u64) -> i64 {
+pub extern "C" fn lrt_unbox_i64(_rt: *mut CoreRuntime, val: u64) -> i64 {
     untag_small_int(val).unwrap_or(0)
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lrt_array_get(rt: *mut NogcRuntime, arr: u64, key: u64) -> u64 {
+pub unsafe extern "C" fn lrt_array_get(rt: *mut CoreRuntime, arr: u64, key: u64) -> u64 {
     let Some(idx) = untag_small_int(key) else {
         let msg = b"index out of bounds";
-        return unsafe { lrt_nogc_panic(rt, msg.as_ptr(), msg.len()) };
+        return unsafe { lrt_core_panic(rt, msg.as_ptr(), msg.len()) };
     };
     if arr == 0 || (arr & 7) != 0 || idx < 0 {
         let msg = b"index out of bounds";
-        return unsafe { lrt_nogc_panic(rt, msg.as_ptr(), msg.len()) };
+        return unsafe { lrt_core_panic(rt, msg.as_ptr(), msg.len()) };
     }
-    // SAFETY: `arr` is a live `NogcRawVec`.
+    // SAFETY: `arr` is a live `ObjRawVec`.
     unsafe {
-        let hdr = &*(arr as *const NogcHeader);
+        let hdr = &*(arr as *const ObjHeader);
         let i = idx as usize;
         if hdr.kind == KIND_PACKED_ARRAY {
-            let vec = &*(arr as *const NogcRawVec<u8>);
+            let vec = &*(arr as *const ObjRawVec<u8>);
             if i >= vec.len {
                 let msg = b"index out of bounds";
-                return lrt_nogc_panic(rt, msg.as_ptr(), msg.len());
+                return lrt_core_panic(rt, msg.as_ptr(), msg.len());
             }
             return packed_read_tagged(vec, i);
         }
-        let vec = &*(arr as *const NogcRawVec<u64>);
+        let vec = &*(arr as *const ObjRawVec<u64>);
         if i >= vec.len {
             let msg = b"index out of bounds";
-            return lrt_nogc_panic(rt, msg.as_ptr(), msg.len());
+            return lrt_core_panic(rt, msg.as_ptr(), msg.len());
         }
         vec.ptr.add(i).read()
     }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lrt_array_set(rt: *mut NogcRuntime, arr: u64, key: u64, val: u64) -> u64 {
+pub unsafe extern "C" fn lrt_array_set(rt: *mut CoreRuntime, arr: u64, key: u64, val: u64) -> u64 {
     let Some(idx) = untag_small_int(key) else {
         let msg = b"index out of bounds";
-        return unsafe { lrt_nogc_panic(rt, msg.as_ptr(), msg.len()) };
+        return unsafe { lrt_core_panic(rt, msg.as_ptr(), msg.len()) };
     };
     if arr == 0 || (arr & 7) != 0 || idx < 0 {
         let msg = b"index out of bounds";
-        return unsafe { lrt_nogc_panic(rt, msg.as_ptr(), msg.len()) };
+        return unsafe { lrt_core_panic(rt, msg.as_ptr(), msg.len()) };
     }
-    // SAFETY: `arr` is a live `NogcRawVec`.
+    // SAFETY: `arr` is a live `ObjRawVec`.
     unsafe {
-        let hdr = &*(arr as *const NogcHeader);
+        let hdr = &*(arr as *const ObjHeader);
         let i = idx as usize;
         if hdr.kind == KIND_PACKED_ARRAY {
-            let vec = &*(arr as *const NogcRawVec<u8>);
+            let vec = &*(arr as *const ObjRawVec<u8>);
             if i >= vec.len {
                 let msg = b"index out of bounds";
-                return lrt_nogc_panic(rt, msg.as_ptr(), msg.len());
+                return lrt_core_panic(rt, msg.as_ptr(), msg.len());
             }
             packed_write_tagged(vec, i, val);
             return TAG_UNIT;
         }
-        let vec = &*(arr as *const NogcRawVec<u64>);
+        let vec = &*(arr as *const ObjRawVec<u64>);
         if i >= vec.len {
             let msg = b"index out of bounds";
-            return lrt_nogc_panic(rt, msg.as_ptr(), msg.len());
+            return lrt_core_panic(rt, msg.as_ptr(), msg.len());
         }
         vec.ptr.add(i).write(val);
     }
@@ -446,24 +446,24 @@ pub unsafe extern "C" fn lrt_array_set(rt: *mut NogcRuntime, arr: u64, key: u64,
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lrt_f64_array_get(rt: *mut NogcRuntime, arr: u64, key: u64) -> f64 {
+pub unsafe extern "C" fn lrt_f64_array_get(rt: *mut CoreRuntime, arr: u64, key: u64) -> f64 {
     let Some(idx) = untag_small_int(key) else {
         let msg = b"index out of bounds";
-        unsafe { lrt_nogc_panic(rt, msg.as_ptr(), msg.len()) };
+        unsafe { lrt_core_panic(rt, msg.as_ptr(), msg.len()) };
         return 0.0;
     };
     if arr == 0 || (arr & 7) != 0 || idx < 0 {
         let msg = b"index out of bounds";
-        unsafe { lrt_nogc_panic(rt, msg.as_ptr(), msg.len()) };
+        unsafe { lrt_core_panic(rt, msg.as_ptr(), msg.len()) };
         return 0.0;
     }
-    // SAFETY: `arr` is a live `NogcRawVec<f64>`.
+    // SAFETY: `arr` is a live `ObjRawVec<f64>`.
     unsafe {
-        let vec = &*(arr as *const NogcRawVec<f64>);
+        let vec = &*(arr as *const ObjRawVec<f64>);
         let i = idx as usize;
         if i >= vec.len {
             let msg = b"index out of bounds";
-            lrt_nogc_panic(rt, msg.as_ptr(), msg.len());
+            lrt_core_panic(rt, msg.as_ptr(), msg.len());
             return 0.0;
         }
         vec.ptr.add(i).read()
@@ -472,26 +472,26 @@ pub unsafe extern "C" fn lrt_f64_array_get(rt: *mut NogcRuntime, arr: u64, key: 
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lrt_f64_array_set(
-    rt: *mut NogcRuntime,
+    rt: *mut CoreRuntime,
     arr: u64,
     key: u64,
     val: f64,
 ) -> u64 {
     let Some(idx) = untag_small_int(key) else {
         let msg = b"index out of bounds";
-        return unsafe { lrt_nogc_panic(rt, msg.as_ptr(), msg.len()) };
+        return unsafe { lrt_core_panic(rt, msg.as_ptr(), msg.len()) };
     };
     if arr == 0 || (arr & 7) != 0 || idx < 0 {
         let msg = b"index out of bounds";
-        return unsafe { lrt_nogc_panic(rt, msg.as_ptr(), msg.len()) };
+        return unsafe { lrt_core_panic(rt, msg.as_ptr(), msg.len()) };
     }
-    // SAFETY: `arr` is a live `NogcRawVec<f64>`.
+    // SAFETY: `arr` is a live `ObjRawVec<f64>`.
     unsafe {
-        let vec = &*(arr as *const NogcRawVec<f64>);
+        let vec = &*(arr as *const ObjRawVec<f64>);
         let i = idx as usize;
         if i >= vec.len {
             let msg = b"index out of bounds";
-            return lrt_nogc_panic(rt, msg.as_ptr(), msg.len());
+            return lrt_core_panic(rt, msg.as_ptr(), msg.len());
         }
         vec.ptr.add(i).write(val);
     }
@@ -500,37 +500,37 @@ pub unsafe extern "C" fn lrt_f64_array_set(
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lrt_array_swap(
-    rt: *mut NogcRuntime,
+    rt: *mut CoreRuntime,
     arr: u64,
     i_val: u64,
     j_val: u64,
 ) -> u64 {
     let (Some(i), Some(j)) = (untag_small_int(i_val), untag_small_int(j_val)) else {
         let msg = b"index out of bounds";
-        return unsafe { lrt_nogc_panic(rt, msg.as_ptr(), msg.len()) };
+        return unsafe { lrt_core_panic(rt, msg.as_ptr(), msg.len()) };
     };
     if arr == 0 || (arr & 7) != 0 || i < 0 || j < 0 {
         let msg = b"index out of bounds";
-        return unsafe { lrt_nogc_panic(rt, msg.as_ptr(), msg.len()) };
+        return unsafe { lrt_core_panic(rt, msg.as_ptr(), msg.len()) };
     }
     let (i, j) = (i as usize, j as usize);
-    // SAFETY: `arr` is a live `NogcRawVec`.
+    // SAFETY: `arr` is a live `ObjRawVec`.
     unsafe {
-        let hdr = &*(arr as *const NogcHeader);
+        let hdr = &*(arr as *const ObjHeader);
         match hdr.kind {
             KIND_ARRAY => {
-                let vec = &*(arr as *const NogcRawVec<u64>);
+                let vec = &*(arr as *const ObjRawVec<u64>);
                 if i >= vec.len || j >= vec.len {
                     let msg = b"index out of bounds";
-                    return lrt_nogc_panic(rt, msg.as_ptr(), msg.len());
+                    return lrt_core_panic(rt, msg.as_ptr(), msg.len());
                 }
                 core::slice::from_raw_parts_mut(vec.ptr, vec.len).swap(i, j);
             }
             KIND_PACKED_ARRAY => {
-                let vec = &*(arr as *const NogcRawVec<u8>);
+                let vec = &*(arr as *const ObjRawVec<u8>);
                 if i >= vec.len || j >= vec.len {
                     let msg = b"index out of bounds";
-                    return lrt_nogc_panic(rt, msg.as_ptr(), msg.len());
+                    return lrt_core_panic(rt, msg.as_ptr(), msg.len());
                 }
                 match hdr.aux {
                     PACKED_U8 | PACKED_I8 => {
@@ -548,10 +548,10 @@ pub unsafe extern "C" fn lrt_array_swap(
                 }
             }
             KIND_FLOAT_ARRAY => {
-                let vec = &*(arr as *const NogcRawVec<f64>);
+                let vec = &*(arr as *const ObjRawVec<f64>);
                 if i >= vec.len || j >= vec.len {
                     let msg = b"index out of bounds";
-                    return lrt_nogc_panic(rt, msg.as_ptr(), msg.len());
+                    return lrt_core_panic(rt, msg.as_ptr(), msg.len());
                 }
                 core::slice::from_raw_parts_mut(vec.ptr, vec.len).swap(i, j);
             }
@@ -562,22 +562,22 @@ pub unsafe extern "C" fn lrt_array_swap(
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lrt_array_reverse(_rt: *mut NogcRuntime, arr: u64) -> u64 {
+pub unsafe extern "C" fn lrt_array_reverse(_rt: *mut CoreRuntime, arr: u64) -> u64 {
     if arr == 0 || (arr & 7) != 0 {
         return TAG_UNIT;
     }
-    // SAFETY: `arr` is a live `NogcRawVec`.
+    // SAFETY: `arr` is a live `ObjRawVec`.
     unsafe {
-        let hdr = &*(arr as *const NogcHeader);
+        let hdr = &*(arr as *const ObjHeader);
         match hdr.kind {
             KIND_ARRAY => {
-                let vec = &*(arr as *const NogcRawVec<u64>);
+                let vec = &*(arr as *const ObjRawVec<u64>);
                 if vec.len > 1 {
                     core::slice::from_raw_parts_mut(vec.ptr, vec.len).reverse();
                 }
             }
             KIND_PACKED_ARRAY => {
-                let vec = &*(arr as *const NogcRawVec<u8>);
+                let vec = &*(arr as *const ObjRawVec<u8>);
                 if vec.len > 1 {
                     match hdr.aux {
                         PACKED_U8 | PACKED_I8 => {
@@ -599,7 +599,7 @@ pub unsafe extern "C" fn lrt_array_reverse(_rt: *mut NogcRuntime, arr: u64) -> u
                 }
             }
             KIND_FLOAT_ARRAY => {
-                let vec = &*(arr as *const NogcRawVec<f64>);
+                let vec = &*(arr as *const ObjRawVec<f64>);
                 if vec.len > 1 {
                     core::slice::from_raw_parts_mut(vec.ptr, vec.len).reverse();
                 }
@@ -611,16 +611,16 @@ pub unsafe extern "C" fn lrt_array_reverse(_rt: *mut NogcRuntime, arr: u64) -> u
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lrt_array_sort(_rt: *mut NogcRuntime, arr: u64) -> u64 {
+pub unsafe extern "C" fn lrt_array_sort(_rt: *mut CoreRuntime, arr: u64) -> u64 {
     if arr == 0 || (arr & 7) != 0 {
         return TAG_UNIT;
     }
-    // SAFETY: `arr` is a live `NogcRawVec`.
+    // SAFETY: `arr` is a live `ObjRawVec`.
     unsafe {
-        let hdr = &*(arr as *const NogcHeader);
+        let hdr = &*(arr as *const ObjHeader);
         match hdr.kind {
             KIND_ARRAY => {
-                let vec = &*(arr as *const NogcRawVec<u64>);
+                let vec = &*(arr as *const ObjRawVec<u64>);
                 if vec.len > 1 {
                     os::heapsort_by(
                         core::slice::from_raw_parts_mut(vec.ptr, vec.len),
@@ -633,7 +633,7 @@ pub unsafe extern "C" fn lrt_array_sort(_rt: *mut NogcRuntime, arr: u64) -> u64 
                 }
             }
             KIND_PACKED_ARRAY => {
-                let vec = &*(arr as *const NogcRawVec<u8>);
+                let vec = &*(arr as *const ObjRawVec<u8>);
                 if vec.len > 1 {
                     match hdr.aux {
                         PACKED_U8 => os::heapsort_by(
@@ -679,7 +679,7 @@ pub unsafe extern "C" fn lrt_array_sort(_rt: *mut NogcRuntime, arr: u64) -> u64 
                 }
             }
             KIND_FLOAT_ARRAY => {
-                let vec = &*(arr as *const NogcRawVec<f64>);
+                let vec = &*(arr as *const ObjRawVec<f64>);
                 if vec.len > 1 {
                     os::heapsort_by(
                         core::slice::from_raw_parts_mut(vec.ptr, vec.len),
@@ -694,13 +694,13 @@ pub unsafe extern "C" fn lrt_array_sort(_rt: *mut NogcRuntime, arr: u64) -> u64 
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lrt_record_get(_rt: *mut NogcRuntime, target: u64, idx: u64) -> u64 {
+pub unsafe extern "C" fn lrt_record_get(_rt: *mut CoreRuntime, target: u64, idx: u64) -> u64 {
     if target == 0 || (target & 7) != 0 {
         return TAG_UNIT;
     }
-    // SAFETY: `target` is a live `NogcSeqHeader` (`KIND_RECORD`).
+    // SAFETY: `target` is a live `ObjSeqHeader` (`KIND_RECORD`).
     unsafe {
-        let rec = &*(target as *const NogcSeqHeader);
+        let rec = &*(target as *const ObjSeqHeader);
         let i = idx as usize;
         if i >= rec.len {
             return TAG_UNIT;
@@ -715,7 +715,7 @@ pub unsafe extern "C" fn lrt_record_get(_rt: *mut NogcRuntime, target: u64, idx:
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lrt_record_set(
-    _rt: *mut NogcRuntime,
+    _rt: *mut CoreRuntime,
     target: u64,
     idx: u64,
     val: u64,
@@ -723,9 +723,9 @@ pub unsafe extern "C" fn lrt_record_set(
     if target == 0 || (target & 7) != 0 {
         return TAG_UNIT;
     }
-    // SAFETY: `target` is a live `NogcSeqHeader` (`KIND_RECORD`).
+    // SAFETY: `target` is a live `ObjSeqHeader` (`KIND_RECORD`).
     unsafe {
-        let rec = &*(target as *const NogcSeqHeader);
+        let rec = &*(target as *const ObjSeqHeader);
         let i = idx as usize;
         if i < rec.len {
             (target as *mut u8)
@@ -739,13 +739,13 @@ pub unsafe extern "C" fn lrt_record_set(
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lrt_record_get_f64(_rt: *mut NogcRuntime, target: u64, idx: u64) -> f64 {
+pub unsafe extern "C" fn lrt_record_get_f64(_rt: *mut CoreRuntime, target: u64, idx: u64) -> f64 {
     f64::from_bits(unsafe { lrt_record_get(_rt, target, idx) })
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lrt_record_set_f64(
-    _rt: *mut NogcRuntime,
+    _rt: *mut CoreRuntime,
     target: u64,
     idx: u64,
     val: f64,
@@ -754,7 +754,7 @@ pub unsafe extern "C" fn lrt_record_set_f64(
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lrt_load(rt: *mut NogcRuntime, obj: u64, key: u64) -> u64 {
+pub unsafe extern "C" fn lrt_load(rt: *mut CoreRuntime, obj: u64, key: u64) -> u64 {
     let Some(idx) = untag_small_int(key) else {
         return TAG_UNIT;
     };
@@ -764,14 +764,14 @@ pub unsafe extern "C" fn lrt_load(rt: *mut NogcRuntime, obj: u64, key: u64) -> u
     let i = idx as usize;
     // SAFETY: `obj` is a valid non-GC heap object.
     unsafe {
-        let hdr = &*(obj as *const NogcHeader);
+        let hdr = &*(obj as *const ObjHeader);
         match hdr.kind {
             KIND_ARRAY | KIND_PACKED_ARRAY => lrt_array_get(rt, obj, key),
-            KIND_TAG1 if i == 0 => (*(obj as *const NogcTag1)).payload,
-            KIND_TAG2 if i == 0 => (*(obj as *const NogcTag2)).a,
-            KIND_TAG2 if i == 1 => (*(obj as *const NogcTag2)).b,
+            KIND_TAG1 if i == 0 => (*(obj as *const ObjTag1)).payload,
+            KIND_TAG2 if i == 0 => (*(obj as *const ObjTag2)).a,
+            KIND_TAG2 if i == 1 => (*(obj as *const ObjTag2)).b,
             KIND_TUPLE | KIND_TAG_N | KIND_RECORD => {
-                let seq = &*(obj as *const NogcSeqHeader);
+                let seq = &*(obj as *const ObjSeqHeader);
                 if i >= seq.len {
                     return TAG_UNIT;
                 }
@@ -782,10 +782,10 @@ pub unsafe extern "C" fn lrt_load(rt: *mut NogcRuntime, obj: u64, key: u64) -> u
                     .read()
             }
             KIND_STATIC_BYTES => {
-                let sb = &*(obj as *const NogcStaticBytes);
+                let sb = &*(obj as *const StaticBytes);
                 if i >= sb.len {
                     let msg = b"index out of bounds";
-                    return lrt_nogc_panic(rt, msg.as_ptr(), msg.len());
+                    return lrt_core_panic(rt, msg.as_ptr(), msg.len());
                 }
                 tag_small_int(i64::from(*sb.ptr.add(i)))
             }
@@ -795,7 +795,7 @@ pub unsafe extern "C" fn lrt_load(rt: *mut NogcRuntime, obj: u64, key: u64) -> u
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lrt_store(rt: *mut NogcRuntime, obj: u64, key: u64, val: u64) -> u64 {
+pub unsafe extern "C" fn lrt_store(rt: *mut CoreRuntime, obj: u64, key: u64, val: u64) -> u64 {
     let Some(idx) = untag_small_int(key) else {
         return TAG_UNIT;
     };
@@ -805,23 +805,23 @@ pub unsafe extern "C" fn lrt_store(rt: *mut NogcRuntime, obj: u64, key: u64, val
     let i = idx as usize;
     // SAFETY: `obj` is a valid non-GC heap object.
     unsafe {
-        let hdr = &*(obj as *const NogcHeader);
+        let hdr = &*(obj as *const ObjHeader);
         match hdr.kind {
             KIND_ARRAY | KIND_PACKED_ARRAY => lrt_array_set(rt, obj, key, val),
             KIND_TAG1 if i == 0 => {
-                (*(obj as *mut NogcTag1)).payload = val;
+                (*(obj as *mut ObjTag1)).payload = val;
                 TAG_UNIT
             }
             KIND_TAG2 if i == 0 => {
-                (*(obj as *mut NogcTag2)).a = val;
+                (*(obj as *mut ObjTag2)).a = val;
                 TAG_UNIT
             }
             KIND_TAG2 if i == 1 => {
-                (*(obj as *mut NogcTag2)).b = val;
+                (*(obj as *mut ObjTag2)).b = val;
                 TAG_UNIT
             }
             KIND_TUPLE | KIND_TAG_N | KIND_RECORD => {
-                let seq = &*(obj as *const NogcSeqHeader);
+                let seq = &*(obj as *const ObjSeqHeader);
                 if i < seq.len {
                     (obj as *mut u8)
                         .add(lang_abi::layout::SEQ_ITEMS_OFF)
@@ -837,7 +837,7 @@ pub unsafe extern "C" fn lrt_store(rt: *mut NogcRuntime, obj: u64, key: u64, val
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lrt_is_tag_id(_rt: *mut NogcRuntime, obj: u64, expected: u64) -> u64 {
+pub unsafe extern "C" fn lrt_is_tag_id(_rt: *mut CoreRuntime, obj: u64, expected: u64) -> u64 {
     if (obj & IMM_TAG_MASK) == UNIT_TAG_BITS {
         return if (obj >> 3) == expected {
             TAG_TRUE
@@ -850,7 +850,7 @@ pub unsafe extern "C" fn lrt_is_tag_id(_rt: *mut NogcRuntime, obj: u64, expected
     }
     // SAFETY: `obj` is a valid non-GC heap object.
     unsafe {
-        let hdr = &*(obj as *const NogcHeader);
+        let hdr = &*(obj as *const ObjHeader);
         if matches!(hdr.kind, KIND_TAG1 | KIND_TAG2 | KIND_TAG_N) && u64::from(hdr.aux) == expected
         {
             TAG_TRUE
@@ -861,7 +861,7 @@ pub unsafe extern "C" fn lrt_is_tag_id(_rt: *mut NogcRuntime, obj: u64, expected
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lrt_array_get_proved(_rt: *mut NogcRuntime, arr: u64, key: u64) -> u64 {
+pub unsafe extern "C" fn lrt_array_get_proved(_rt: *mut CoreRuntime, arr: u64, key: u64) -> u64 {
     let Some(idx) = untag_small_int(key) else {
         return TAG_UNIT;
     };
@@ -869,11 +869,11 @@ pub unsafe extern "C" fn lrt_array_get_proved(_rt: *mut NogcRuntime, arr: u64, k
     if base.is_null() || idx < 0 {
         return TAG_UNIT;
     }
-    // SAFETY: `arr` is a live `NogcRawVec` and `idx` is statically proved in bounds.
+    // SAFETY: `arr` is a live `ObjRawVec` and `idx` is statically proved in bounds.
     unsafe {
-        let hdr = &*(arr as *const NogcHeader);
+        let hdr = &*(arr as *const ObjHeader);
         if hdr.kind == KIND_PACKED_ARRAY {
-            let vec = &*(arr as *const NogcRawVec<u8>);
+            let vec = &*(arr as *const ObjRawVec<u8>);
             return packed_read_tagged(vec, idx as usize);
         }
         let ptr = base
@@ -886,7 +886,7 @@ pub unsafe extern "C" fn lrt_array_get_proved(_rt: *mut NogcRuntime, arr: u64, k
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lrt_array_set_proved(
-    _rt: *mut NogcRuntime,
+    _rt: *mut CoreRuntime,
     arr: u64,
     key: u64,
     val: u64,
@@ -898,11 +898,11 @@ pub unsafe extern "C" fn lrt_array_set_proved(
     if base.is_null() || idx < 0 {
         return TAG_UNIT;
     }
-    // SAFETY: `arr` is a live `NogcRawVec` and `idx` is statically proved in bounds.
+    // SAFETY: `arr` is a live `ObjRawVec` and `idx` is statically proved in bounds.
     unsafe {
-        let hdr = &*(arr as *const NogcHeader);
+        let hdr = &*(arr as *const ObjHeader);
         if hdr.kind == KIND_PACKED_ARRAY {
-            let vec = &*(arr as *const NogcRawVec<u8>);
+            let vec = &*(arr as *const ObjRawVec<u8>);
             packed_write_tagged(vec, idx as usize, val);
             return TAG_UNIT;
         }
@@ -917,7 +917,7 @@ pub unsafe extern "C" fn lrt_array_set_proved(
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lrt_f64_array_get_proved(
-    _rt: *mut NogcRuntime,
+    _rt: *mut CoreRuntime,
     arr: u64,
     key: u64,
 ) -> f64 {
@@ -940,7 +940,7 @@ pub unsafe extern "C" fn lrt_f64_array_get_proved(
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lrt_f64_array_set_proved(
-    _rt: *mut NogcRuntime,
+    _rt: *mut CoreRuntime,
     arr: u64,
     key: u64,
     val: f64,

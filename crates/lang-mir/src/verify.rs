@@ -831,10 +831,10 @@ fn verify_function(function: &Function, all_functions: &[Function]) -> Result<()
 /// callees) and enforces:
 /// 1. `reg_domains.len() == registers` on every reachable function.
 /// 2. Address-taken non-`ParThunk` functions never carry `sret_bytes > 0`.
-/// 3. `HardNoGc` / `HardArenaNoGc` functions contain zero GC heap ops/allocations,
-///    `HardArenaNoGc` contains zero surviving `BoxF64` / `StackCompositeInit`, and `Arena*`
+/// 3. `StrictFlat` / `StrictArena` functions contain zero GC heap ops/allocations,
+///    `StrictArena` contains zero surviving `BoxF64` / `StackCompositeInit`, and `Arena*`
 ///    allocations occur only inside active arena scopes.
-/// 4. `GcManaged` functions (`sret_bytes == 0`) never return a `MemDomain::Stack` register or
+/// 4. `Managed` functions (`sret_bytes == 0`) never return a `MemDomain::Stack` register or
 ///    store a `MemDomain::Stack` register into a `MemDomain::GcHeap` container.
 pub(crate) fn verify_mem_contracts(program: &Program) -> Result<(), Diagnostic> {
     if program.target.is_js() || program.target.is_py() {
@@ -947,7 +947,7 @@ pub(crate) fn verify_mem_contracts(program: &Program) -> Result<(), Diagnostic> 
             ));
         }
         let live_blocks = crate::analysis::live_rpo(program, func);
-        if func.mem_policy.is_hard_nogc() {
+        if func.mem_policy.is_strict() {
             let (entry_depth, _) = crate::domains::compute_arena_depths(func);
             for bid in &live_blocks {
                 let mut cur_depth = entry_depth.get(bid).copied().unwrap_or(0);
@@ -974,23 +974,23 @@ pub(crate) fn verify_mem_contracts(program: &Program) -> Result<(), Diagnostic> 
                             ));
                         }
                         Instruction::BoxF64(_)
-                            if func.mem_policy == crate::FnMemPolicy::HardArenaNoGc =>
+                            if func.mem_policy == crate::MemPolicy::StrictArena =>
                         {
                             return Err(err(
                                 func,
-                                "HardArenaNoGc function forbids surviving stack BoxF64 (must use ArenaBoxF64)",
+                                "StrictArena function forbids surviving stack BoxF64 (must use ArenaBoxF64)",
                             ));
                         }
                         Instruction::StackCompositeInit { .. }
-                            if func.mem_policy == crate::FnMemPolicy::HardArenaNoGc =>
+                            if func.mem_policy == crate::MemPolicy::StrictArena =>
                         {
                             return Err(err(
                                 func,
-                                "HardArenaNoGc function forbids StackCompositeInit (must allocate in active arena)",
+                                "StrictArena function forbids StackCompositeInit (must allocate in active arena)",
                             ));
                         }
                         Instruction::RuntimeCall { op, .. } => {
-                            if !op.is_nogc_safe() {
+                            if !op.is_core_rt() {
                                 return Err(err(
                                     func,
                                     format!(
@@ -1028,7 +1028,7 @@ pub(crate) fn verify_mem_contracts(program: &Program) -> Result<(), Diagnostic> 
                             ));
                         }
                         Target::Runtime(op) => {
-                            if !op.is_nogc_safe() {
+                            if !op.is_core_rt() {
                                 return Err(err(
                                     func,
                                     format!(
@@ -1052,7 +1052,7 @@ pub(crate) fn verify_mem_contracts(program: &Program) -> Result<(), Diagnostic> 
                     }
                 }
             }
-        } else if func.mem_policy == crate::FnMemPolicy::GcManaged && func.sret_bytes == 0 {
+        } else if func.mem_policy == crate::MemPolicy::Managed && func.sret_bytes == 0 {
             let dom_of = |r: Register| {
                 func.reg_domains
                     .get(r.0)
@@ -1073,7 +1073,7 @@ pub(crate) fn verify_mem_contracts(program: &Program) -> Result<(), Diagnostic> 
                                 return Err(err(
                                     func,
                                     format!(
-                                        "GcManaged function stores Stack register {val:?} into GC record"
+                                        "Managed function stores Stack register {val:?} into GC record"
                                     ),
                                 ));
                             }
@@ -1088,7 +1088,7 @@ pub(crate) fn verify_mem_contracts(program: &Program) -> Result<(), Diagnostic> 
                                 return Err(err(
                                     func,
                                     format!(
-                                        "GcManaged function stores Stack register {val:?} into GC tuple"
+                                        "Managed function stores Stack register {val:?} into GC tuple"
                                     ),
                                 ));
                             }
@@ -1100,7 +1100,7 @@ pub(crate) fn verify_mem_contracts(program: &Program) -> Result<(), Diagnostic> 
                                 return Err(err(
                                     func,
                                     format!(
-                                        "GcManaged function stores Stack register {val:?} into GC tag"
+                                        "Managed function stores Stack register {val:?} into GC tag"
                                     ),
                                 ));
                             }
@@ -1114,7 +1114,7 @@ pub(crate) fn verify_mem_contracts(program: &Program) -> Result<(), Diagnostic> 
                             return Err(err(
                                 func,
                                 format!(
-                                    "GcManaged function stores Stack register {val:?} into GcHeap container {container:?}"
+                                    "Managed function stores Stack register {val:?} into GcHeap container {container:?}"
                                 ),
                             ));
                         }
@@ -1127,7 +1127,7 @@ pub(crate) fn verify_mem_contracts(program: &Program) -> Result<(), Diagnostic> 
                             return Err(err(
                                 func,
                                 format!(
-                                    "GcManaged function appends Stack register {val:?} into GcHeap array {container:?}"
+                                    "Managed function appends Stack register {val:?} into GcHeap array {container:?}"
                                 ),
                             ));
                         }
@@ -1150,7 +1150,7 @@ pub(crate) fn verify_mem_contracts(program: &Program) -> Result<(), Diagnostic> 
                         return Err(err(
                             func,
                             format!(
-                                "GcManaged function returns escaping Stack register {r:?} without NogcToGc"
+                                "Managed function returns escaping Stack register {r:?} without PromoteToGc"
                             ),
                         ));
                     }
@@ -1177,7 +1177,7 @@ mod contract_tests {
 
     use super::verify_mem_contracts;
     use crate::{
-        Block, BlockId, FnMemPolicy, Function, FunctionId, Instruction, MemDomain, MirTy, Program,
+        Block, BlockId, Function, FunctionId, Instruction, MemDomain, MemPolicy, MirTy, Program,
         Register, ScalarAbi, StackCompositeKind, Target, Terminator,
     };
 
@@ -1199,7 +1199,7 @@ mod contract_tests {
 
     fn make_fn(
         name: &str,
-        mem_policy: FnMemPolicy,
+        mem_policy: MemPolicy,
         reg_types: Vec<MirTy>,
         reg_domains: Vec<MemDomain>,
         blocks: Vec<Block>,
@@ -1225,10 +1225,10 @@ mod contract_tests {
     }
 
     #[test]
-    fn rejects_gc_op_in_hard_nogc() {
+    fn rejects_gc_op_in_strict_flat() {
         let f = make_fn(
             "bad_nogc",
-            FnMemPolicy::HardNoGc,
+            MemPolicy::StrictFlat,
             vec![MirTy::Array],
             vec![MemDomain::GcHeap],
             vec![Block {
@@ -1245,15 +1245,15 @@ mod contract_tests {
             }],
         );
         let err = verify_mem_contracts(&make_program(vec![f]))
-            .expect_err("HardNoGc must reject lrt_array_new");
+            .expect_err("StrictFlat must reject lrt_array_new");
         assert!(err.message.contains("forbids GC runtime op"), "{err:?}");
     }
 
     #[test]
-    fn rejects_surviving_box_f64_and_stack_composite_in_hard_arena_nogc() {
+    fn rejects_surviving_box_f64_and_stack_composite_in_strict_arena() {
         let f_box = make_fn(
             "bad_arena_box_f64",
-            FnMemPolicy::HardArenaNoGc,
+            MemPolicy::StrictArena,
             vec![MirTy::RawF64, MirTy::F64],
             vec![MemDomain::Scalar, MemDomain::Stack],
             vec![Block {
@@ -1267,12 +1267,12 @@ mod contract_tests {
             }],
         );
         let err = verify_mem_contracts(&make_program(vec![f_box]))
-            .expect_err("HardArenaNoGc must reject BoxF64");
+            .expect_err("StrictArena must reject BoxF64");
         assert!(err.message.contains("surviving stack BoxF64"), "{err:?}");
 
         let f_stack = make_fn(
             "bad_arena_stack_comp",
-            FnMemPolicy::HardArenaNoGc,
+            MemPolicy::StrictArena,
             vec![MirTy::Obj],
             vec![MemDomain::Stack],
             vec![Block {
@@ -1291,7 +1291,7 @@ mod contract_tests {
             }],
         );
         let err = verify_mem_contracts(&make_program(vec![f_stack]))
-            .expect_err("HardArenaNoGc must reject StackCompositeInit");
+            .expect_err("StrictArena must reject StackCompositeInit");
         assert!(
             err.message.contains("forbids StackCompositeInit"),
             "{err:?}"
@@ -1302,7 +1302,7 @@ mod contract_tests {
     fn rejects_arena_alloc_outside_active_scope() {
         let f = make_fn(
             "bad_arena_outside_scope",
-            FnMemPolicy::HardNoGc,
+            MemPolicy::StrictFlat,
             vec![MirTy::Array],
             vec![MemDomain::Arena],
             vec![Block {
@@ -1330,7 +1330,7 @@ mod contract_tests {
     fn rejects_address_taken_sret_function_except_par_join() {
         let mut sret_callee = make_fn(
             "sret_callee",
-            FnMemPolicy::HardNoGc,
+            MemPolicy::StrictFlat,
             vec![MirTy::Unit],
             vec![MemDomain::Scalar],
             vec![Block {
@@ -1344,7 +1344,7 @@ mod contract_tests {
 
         let caller_bad = make_fn(
             "main",
-            FnMemPolicy::GcManaged,
+            MemPolicy::Managed,
             vec![MirTy::RawFnPtr, MirTy::RawU64, MirTy::Unit, MirTy::Closure],
             vec![
                 MemDomain::Scalar,
@@ -1382,7 +1382,7 @@ mod contract_tests {
     fn rejects_gc_managed_stack_escape_and_gc_container_store() {
         let f_ret = make_fn(
             "bad_stack_ret",
-            FnMemPolicy::GcManaged,
+            MemPolicy::Managed,
             vec![MirTy::Obj],
             vec![MemDomain::Stack],
             vec![Block {
@@ -1401,7 +1401,7 @@ mod contract_tests {
             }],
         );
         let err = verify_mem_contracts(&make_program(vec![f_ret]))
-            .expect_err("GcManaged must reject returning MemDomain::Stack");
+            .expect_err("Managed must reject returning MemDomain::Stack");
         assert!(
             err.message.contains("returns escaping Stack register"),
             "{err:?}"
@@ -1409,7 +1409,7 @@ mod contract_tests {
 
         let f_store = make_fn(
             "bad_stack_store",
-            FnMemPolicy::GcManaged,
+            MemPolicy::Managed,
             vec![MirTy::Array, MirTy::Obj, MirTy::Unit],
             vec![MemDomain::GcHeap, MemDomain::Stack, MemDomain::Scalar],
             vec![
@@ -1452,7 +1452,7 @@ mod contract_tests {
             ],
         );
         let err = verify_mem_contracts(&make_program(vec![f_store]))
-            .expect_err("GcManaged must reject appending MemDomain::Stack into GcHeap array");
+            .expect_err("Managed must reject appending MemDomain::Stack into GcHeap array");
         assert!(
             err.message
                 .contains("appends Stack register Register(1) into GcHeap array"),
@@ -1464,7 +1464,7 @@ mod contract_tests {
     fn rejects_mismatched_reg_domains_length() {
         let f = make_fn(
             "bad_domains_len",
-            FnMemPolicy::GcManaged,
+            MemPolicy::Managed,
             vec![MirTy::Unit],
             Vec::new(),
             vec![Block {

@@ -1,16 +1,16 @@
 [package]
-name = "lang-rt-nogc-static"
+name = "lang-rt-core-static"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.97"
 publish = false
 
 [lib]
-name = "lrt_nogc"
+name = "lrt_core"
 crate-type = ["staticlib"]
 
 [dependencies]
-lang_rt_nogc_impl = { package = "lang-rt-nogc", path = "../../crates/lang-rt-nogc", features = ["c-abi", "no-std"] }
+lang_rt_core_impl = { package = "lang-rt-core", path = "../../crates/lang-rt-core", features = ["c-abi", "no-std"] }
 
 [profile.dev]
 panic = "abort"

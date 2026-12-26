@@ -15,10 +15,10 @@ use crate::{
 /// Selected native runtime library profile for a lowered MIR `Program`.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum RuntimeProfile {
-    /// Pure zero-GC runtime (`lang-rt-nogc` / `liblrt_nogc.a`): no GC, no BigInt, no `corosensei`.
-    Nogc,
-    /// Full GC runtime (`lang-rt` / `liblrt.a`): Immix GC + BigInt + `corosensei` + nogc interop.
-    Gc,
+    /// Core zero-GC runtime (`lang-rt-core` / `liblrt_core.a`): no GC, no BigInt, no `corosensei`.
+    Core,
+    /// Full managed runtime (`lang-rt` / `liblrt.a`): Immix GC + BigInt + `corosensei` + core interop.
+    Managed,
 }
 
 /// Whole-program MIR facts computed once over reachable functions and live CFG blocks.
@@ -28,7 +28,7 @@ pub struct ProgramAnalysis {
     pub reachable: Vec<bool>,
     /// Transitive embedded runtime feature mask required by reachable functions.
     pub features: RuntimeFeatures,
-    /// Selected native runtime profile (`Nogc` vs `Gc`).
+    /// Selected native runtime profile (`Core` vs `Managed`).
     pub runtime_profile: RuntimeProfile,
 }
 
@@ -37,10 +37,10 @@ impl ProgramAnalysis {
     pub fn compute(program: &Program) -> Self {
         let reachable = reachable_functions(program);
         let features = crate::features::required_runtime_features(program, Some(&reachable));
-        let runtime_profile = if program_is_pure_nogc(program, &reachable) {
-            RuntimeProfile::Nogc
+        let runtime_profile = if program_is_pure_core(program, &reachable) {
+            RuntimeProfile::Core
         } else {
-            RuntimeProfile::Gc
+            RuntimeProfile::Managed
         };
         Self {
             reachable,
@@ -49,8 +49,8 @@ impl ProgramAnalysis {
         }
     }
 
-    pub const fn uses_nogc_runtime(&self) -> bool {
-        matches!(self.runtime_profile, RuntimeProfile::Nogc)
+    pub const fn uses_core_runtime(&self) -> bool {
+        matches!(self.runtime_profile, RuntimeProfile::Core)
     }
 }
 
@@ -168,7 +168,7 @@ fn is_nonzero_smallint_const(function: &Function, reg: Register) -> bool {
 
 /// Returns `true` when `IntBinOp` / `IntUnaryOp` compiles to pure inline `SmallInt` machine
 /// instructions with zero BigInt slow path and zero GC safepoint.
-pub fn int_op_is_nogc_inline(function: &Function, dst: Register, inst: &Instruction) -> bool {
+pub fn int_op_is_small_inline(function: &Function, dst: Register, inst: &Instruction) -> bool {
     match inst {
         Instruction::IntBinOp { op, left, right } => {
             let both_small = function.reg_types.get(left.0) == Some(&MirTy::SmallInt)
@@ -204,7 +204,7 @@ pub fn int_op_is_nogc_inline(function: &Function, dst: Register, inst: &Instruct
     }
 }
 
-fn program_is_pure_nogc(program: &Program, reachable: &[bool]) -> bool {
+fn program_is_pure_core(program: &Program, reachable: &[bool]) -> bool {
     for (idx, &is_live) in reachable.iter().enumerate() {
         if !is_live {
             continue;
@@ -231,18 +231,18 @@ fn program_is_pure_nogc(program: &Program, reachable: &[bool]) -> bool {
                         return false;
                     }
                     Instruction::IntBinOp { .. } | Instruction::IntUnaryOp { .. }
-                        if !int_op_is_nogc_inline(func, *dst, inst) =>
+                        if !int_op_is_small_inline(func, *dst, inst) =>
                     {
                         return false;
                     }
-                    Instruction::RuntimeCall { op, .. } if !op.is_nogc_safe() => return false,
+                    Instruction::RuntimeCall { op, .. } if !op.is_core_rt() => return false,
                     _ => {}
                 }
             }
             if let Some(Terminator::Invoke { target, .. }) = &block.terminator {
                 match target {
                     Target::Function(_) | Target::FunctionWithEnv { .. } | Target::Foreign(_) => {}
-                    Target::Runtime(op) if op.is_nogc_safe() => {}
+                    Target::Runtime(op) if op.is_core_rt() => {}
                     Target::Runtime(_) | Target::Draft(_) | Target::Indirect { .. } => {
                         return false;
                     }

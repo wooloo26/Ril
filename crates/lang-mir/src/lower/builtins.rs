@@ -1290,10 +1290,10 @@ impl Builder<'_, '_> {
         let mut r_val = self.runtime(RuntimeOp::OutBufRead, vec![r_buf]);
         if self.alloc_mode == super::AllocMode::Gc && self.arena_depth == 0 {
             if l_sret > 0 {
-                l_val = self.runtime(RuntimeOp::NogcToGc, vec![l_val]);
+                l_val = self.runtime(RuntimeOp::PromoteToGc, vec![l_val]);
             }
             if r_sret > 0 {
-                r_val = self.runtime(RuntimeOp::NogcToGc, vec![r_val]);
+                r_val = self.runtime(RuntimeOp::PromoteToGc, vec![r_val]);
             }
         }
         Ok(self.build_tuple_in(vec![l_val, r_val], self.arena_depth > 0))

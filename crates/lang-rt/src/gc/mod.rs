@@ -118,7 +118,7 @@ use immix::{
     MAX_IMMIX_OBJ_SIZE, MIN_MAJOR_GC_BYTES, NURSERY_BUDGET, block_layout,
 };
 pub(crate) use layout::{
-    BoxedObj, FLAG_NON_GC, FieldKind, GcPackedArray, KIND_PACKED_ARRAY, ObjMut, RecordShape,
+    BoxedObj, FLAG_UNMANAGED, FieldKind, GcPackedArray, KIND_PACKED_ARRAY, ObjMut, RecordShape,
     TAG_ERR, TAG_OK, TAG_SET, TAG_SOME,
 };
 pub use layout::{
@@ -424,7 +424,7 @@ impl GcRuntime {
             return false;
         };
         // SAFETY: `value` is a live aligned object pointer with a `GcHeader` prefix.
-        (unsafe { std::ptr::read(&raw const (*hdr).flags) } & lang_abi::heap::FLAG_NON_GC) != 0
+        (unsafe { std::ptr::read(&raw const (*hdr).flags) } & lang_abi::heap::FLAG_UNMANAGED) != 0
     }
 
     #[inline]

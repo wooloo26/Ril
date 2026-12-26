@@ -150,7 +150,7 @@ fn record_runtime_op(features: &mut RuntimeFeatures, target: CompileTarget, op: 
             RuntimeOp::Append | RuntimeOp::F64ArrayPush | RuntimeOp::Raw64ArrayPush
         )
     {
-        // Growable array pushes in `ril_nogc_rt.h` allocate growth slabs via `ril_arena_alloc_aligned`.
+        // Growable array pushes in `ril_core_rt.h` allocate growth slabs via `ril_arena_alloc_aligned`.
         *features |= RuntimeFeatures::ARENA;
     }
 }

@@ -1160,7 +1160,7 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         RuntimeOp::NetUdpLocalAddr => format!("_Ops.net_udp_local_addr(_rt, {a0})"),
 
         RuntimeOp::SretCopy => a1.to_string(),
-        RuntimeOp::NogcToGc => a0.to_string(),
+        RuntimeOp::PromoteToGc => a0.to_string(),
         RuntimeOp::OutBufRead => format!("{a0}[0]"),
         RuntimeOp::ArraySplitView => format!("_Ops.array_split_view(_rt, {a0}, {a1}, {a2})"),
         RuntimeOp::ArraySplitCommit => format!("_Ops.array_split_commit(_rt, {a0}, {a1}, {a2})"),

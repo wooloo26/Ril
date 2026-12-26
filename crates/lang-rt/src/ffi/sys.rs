@@ -54,10 +54,10 @@ crate::__define_runtime_functions! {
         rt.gc.int_i64(idx)
     }
     fn lrt_ffi_same_handle(_rt, a: Value, b: Value) -> Value {
-        Value(lang_rt_nogc::sys_ffi_same_handle(a.0, b.0))
+        Value(lang_rt_core::sys_ffi_same_handle(a.0, b.0))
     }
     fn lrt_sys_buf_alloc(_rt, count: Value, init: Value, elem_size: Value, elem_kind: Value) -> Value {
-        Value(lang_rt_nogc::sys_buf_alloc(
+        Value(lang_rt_core::sys_buf_alloc(
             count.0,
             init.0,
             elem_size.0,
@@ -65,71 +65,71 @@ crate::__define_runtime_functions! {
         ))
     }
     fn lrt_sys_buf_alloc_f64(_rt, count: Value, init: f64) -> Value {
-        Value(lang_rt_nogc::sys_buf_alloc_f64(count.0, init))
+        Value(lang_rt_core::sys_buf_alloc_f64(count.0, init))
     }
     fn lrt_sys_buf_free(_rt, handle: Value) -> Value {
-        Value(lang_rt_nogc::sys_buf_free(handle.0))
+        Value(lang_rt_core::sys_buf_free(handle.0))
     }
     fn lrt_sys_buf_len(_rt, handle: Value) -> Value {
-        Value(lang_rt_nogc::sys_buf_len(handle.0))
+        Value(lang_rt_core::sys_buf_len(handle.0))
     }
     fn lrt_sys_buf_get(_rt, handle: Value, idx: Value) -> Value {
-        Value(lang_rt_nogc::sys_buf_get(handle.0, idx.0))
+        Value(lang_rt_core::sys_buf_get(handle.0, idx.0))
     }
     fn lrt_sys_buf_set(_rt, handle: Value, idx: Value, val: Value) -> Value {
-        Value(lang_rt_nogc::sys_buf_set(handle.0, idx.0, val.0))
+        Value(lang_rt_core::sys_buf_set(handle.0, idx.0, val.0))
     }
     fn lrt_sys_buf_get_f64(_rt, handle: Value, idx: Value) -> f64 {
-        lang_rt_nogc::sys_buf_get_f64(handle.0, idx.0)
+        lang_rt_core::sys_buf_get_f64(handle.0, idx.0)
     }
     fn lrt_sys_buf_set_f64(_rt, handle: Value, idx: Value, val: f64) -> Value {
-        Value(lang_rt_nogc::sys_buf_set_f64(handle.0, idx.0, val))
+        Value(lang_rt_core::sys_buf_set_f64(handle.0, idx.0, val))
     }
     fn lrt_sys_buf_get_word(_rt, handle: Value, idx: Value, word_idx: u64) -> Value {
-        Value(lang_rt_nogc::sys_buf_get_word(handle.0, idx.0, word_idx))
+        Value(lang_rt_core::sys_buf_get_word(handle.0, idx.0, word_idx))
     }
     fn lrt_sys_buf_get_word_f64(_rt, handle: Value, idx: Value, word_idx: u64) -> f64 {
-        lang_rt_nogc::sys_buf_get_word_f64(handle.0, idx.0, word_idx)
+        lang_rt_core::sys_buf_get_word_f64(handle.0, idx.0, word_idx)
     }
     fn lrt_sys_buf_set_word(_rt, handle: Value, idx: Value, word_idx: u64, val: Value) -> Value {
-        Value(lang_rt_nogc::sys_buf_set_word(handle.0, idx.0, word_idx, val.0))
+        Value(lang_rt_core::sys_buf_set_word(handle.0, idx.0, word_idx, val.0))
     }
     fn lrt_sys_buf_fill(_rt, handle: Value, val: Value) -> Value {
-        Value(lang_rt_nogc::sys_buf_fill(handle.0, val.0))
+        Value(lang_rt_core::sys_buf_fill(handle.0, val.0))
     }
     fn lrt_sys_buf_fill_f64(_rt, handle: Value, val: f64) -> Value {
-        Value(lang_rt_nogc::sys_buf_fill_f64(handle.0, val))
+        Value(lang_rt_core::sys_buf_fill_f64(handle.0, val))
     }
     fn lrt_sys_buf_copy_from(_rt, dst: Value, dst_off: Value, src: Value, src_off: Value, count: Value) -> Value {
-        Value(lang_rt_nogc::sys_buf_copy_from(
+        Value(lang_rt_core::sys_buf_copy_from(
             dst.0, dst_off.0, src.0, src_off.0, count.0,
         ))
     }
     fn lrt_sys_buf_copy_within(_rt, handle: Value, src_off: Value, dst_off: Value, count: Value) -> Value {
-        Value(lang_rt_nogc::sys_buf_copy_within(
+        Value(lang_rt_core::sys_buf_copy_within(
             handle.0, src_off.0, dst_off.0, count.0,
         ))
     }
     fn lrt_sys_buf_equal(_rt, a: Value, b: Value) -> Value {
-        Value(lang_rt_nogc::sys_buf_equal(a.0, b.0))
+        Value(lang_rt_core::sys_buf_equal(a.0, b.0))
     }
     fn lrt_sys_buf_resize(_rt, handle: Value, new_len: Value, fill: Value) -> Value {
-        Value(lang_rt_nogc::sys_buf_resize(handle.0, new_len.0, fill.0))
+        Value(lang_rt_core::sys_buf_resize(handle.0, new_len.0, fill.0))
     }
     fn lrt_sys_buf_resize_f64(_rt, handle: Value, new_len: Value, fill: f64) -> Value {
-        Value(lang_rt_nogc::sys_buf_resize_f64(handle.0, new_len.0, fill))
+        Value(lang_rt_core::sys_buf_resize_f64(handle.0, new_len.0, fill))
     }
     fn lrt_sys_arena_new(_rt, cap: Value) -> Value {
-        Value(lang_rt_nogc::sys_arena_new(cap.0))
+        Value(lang_rt_core::sys_arena_new(cap.0))
     }
     fn lrt_sys_arena_used(_rt, handle: Value) -> Value {
-        Value(lang_rt_nogc::sys_arena_used(handle.0))
+        Value(lang_rt_core::sys_arena_used(handle.0))
     }
     fn lrt_sys_arena_cap(_rt, handle: Value) -> Value {
-        Value(lang_rt_nogc::sys_arena_cap(handle.0))
+        Value(lang_rt_core::sys_arena_cap(handle.0))
     }
     fn lrt_sys_arena_free(_rt, handle: Value) -> Value {
-        Value(lang_rt_nogc::sys_arena_free(handle.0))
+        Value(lang_rt_core::sys_arena_free(handle.0))
     }
     fn lrt_sys_write_buf(rt, fd: Value, seq: Value, off: Value, count: Value) -> Value {
         if (seq.0 & 1) == 0 {
@@ -151,14 +151,14 @@ crate::__define_runtime_functions! {
                 else {
                     return rt.gc.int_i64(-8);
                 };
-                let rc = lang_rt_nogc::sys_write_raw_slice(fd_i as i32, sub);
+                let rc = lang_rt_core::sys_write_raw_slice(fd_i as i32, sub);
                 return rt.gc.int_i64(rc);
             }
         }
-        Value(lang_rt_nogc::sys_write_buf(fd.0, seq.0, off.0, count.0))
+        Value(lang_rt_core::sys_write_buf(fd.0, seq.0, off.0, count.0))
     }
     fn lrt_sys_read_buf(_rt, fd: Value, seq: Value, off: Value, count: Value) -> Value {
-        Value(lang_rt_nogc::sys_read_buf(fd.0, seq.0, off.0, count.0))
+        Value(lang_rt_core::sys_read_buf(fd.0, seq.0, off.0, count.0))
     }
     fn lrt_sys_fd_open(rt, path: Value, flags: Value, mode: Value) -> Value {
         if (path.0 & 1) == 0
@@ -167,18 +167,18 @@ crate::__define_runtime_functions! {
             let (Some(fl), Some(mo)) = (flags.small_int(), mode.small_int()) else {
                 return rt.gc.int_i64(-8);
             };
-            return rt.gc.int_i64(lang_rt_nogc::sys_fd_open_raw_slice(slice, fl, mo));
+            return rt.gc.int_i64(lang_rt_core::sys_fd_open_raw_slice(slice, fl, mo));
         }
-        Value(lang_rt_nogc::sys_fd_open(path.0, flags.0, mode.0))
+        Value(lang_rt_core::sys_fd_open(path.0, flags.0, mode.0))
     }
     fn lrt_sys_fd_close(_rt, fd: Value) -> Value {
-        Value(lang_rt_nogc::sys_fd_close(fd.0))
+        Value(lang_rt_core::sys_fd_close(fd.0))
     }
     fn lrt_sys_fd_poll(_rt, fd: Value, events: Value, timeout_ms: Value) -> Value {
-        Value(lang_rt_nogc::sys_fd_poll(fd.0, events.0, timeout_ms.0))
+        Value(lang_rt_core::sys_fd_poll(fd.0, events.0, timeout_ms.0))
     }
     fn lrt_sys_fd_ioctl(_rt, fd: Value, request: Value, arg: Value) -> Value {
-        Value(lang_rt_nogc::sys_fd_ioctl(fd.0, request.0, arg.0))
+        Value(lang_rt_core::sys_fd_ioctl(fd.0, request.0, arg.0))
     }
     fn lrt_net_dns_resolve(rt, host: Value) -> Value { crate::sys::net_dns_resolve(rt, host) }
     fn lrt_net_tcp_connect(rt, host: Value, port: Value) -> Value { crate::sys::net_tcp_connect(rt, host, port) }
@@ -199,21 +199,21 @@ crate::__define_runtime_functions! {
     fn lrt_net_udp_close(rt, sock_id: Value) -> Value { crate::sys::net_udp_close(rt, sock_id) }
     fn lrt_net_udp_local_addr(rt, sock_id: Value) -> Value { crate::sys::net_udp_local_addr(rt, sock_id) }
     fn lrt_sys_clz_u32(_rt, val: Value) -> Value {
-        Value(lang_rt_nogc::sys_clz_u32(val.0))
+        Value(lang_rt_core::sys_clz_u32(val.0))
     }
     fn lrt_sys_ctz_u32(_rt, val: Value) -> Value {
-        Value(lang_rt_nogc::sys_ctz_u32(val.0))
+        Value(lang_rt_core::sys_ctz_u32(val.0))
     }
     fn lrt_sys_popcount_u32(_rt, val: Value) -> Value {
-        Value(lang_rt_nogc::sys_popcount_u32(val.0))
+        Value(lang_rt_core::sys_popcount_u32(val.0))
     }
     fn lrt_sys_exit(_rt, code: Value) -> Value {
-        Value(lang_rt_nogc::sys_exit(code.0))
+        Value(lang_rt_core::sys_exit(code.0))
     }
     fn lrt_arena_scope_enter(rt, arena: Value) -> Value {
         // SAFETY: `rt.gc.active_arena` is a valid pointer-sized aligned field.
         let tok = unsafe {
-            lang_rt_nogc::arena_scope_enter(
+            lang_rt_core::arena_scope_enter(
                 (&raw mut rt.gc.active_arena).cast::<usize>(),
                 arena.0,
             )
@@ -226,7 +226,7 @@ crate::__define_runtime_functions! {
     fn lrt_arena_fixed_enter(rt, state_buf: u64, backing: Value) -> Value {
         // SAFETY: `rt.gc.active_arena` and `state_buf` are valid.
         Value(unsafe {
-            lang_rt_nogc::arena_fixed_enter(
+            lang_rt_core::arena_fixed_enter(
                 (&raw mut rt.gc.active_arena).cast::<usize>(),
                 state_buf,
                 backing.0,
@@ -236,7 +236,7 @@ crate::__define_runtime_functions! {
     fn lrt_arena_scoped_enter(rt, cap: Value) -> Value {
         // SAFETY: `rt.gc.active_arena` is a valid pointer-sized aligned field.
         let tok = unsafe {
-            lang_rt_nogc::arena_scoped_enter(
+            lang_rt_core::arena_scoped_enter(
                 (&raw mut rt.gc.active_arena).cast::<usize>(),
                 cap.0,
             )
@@ -250,17 +250,17 @@ crate::__define_runtime_functions! {
         let mut out = ret_val;
         // SAFETY: `token` came from `lrt_arena_scope_enter` and is live until `arena_scope_abort`.
         unsafe {
-            if let Some((src_arena, prev_active)) = lang_rt_nogc::arena_scope_peek(token.0) {
+            if let Some((src_arena, prev_active)) = lang_rt_core::arena_scope_peek(token.0) {
                 if prev_active != 0 {
-                    if lang_rt_nogc::is_owned_by_arena(ret_val.0, src_arena) {
-                        match lang_rt_nogc::arena_evacuate_to_arena(
+                    if lang_rt_core::is_owned_by_arena(ret_val.0, src_arena) {
+                        match lang_rt_core::arena_evacuate_to_arena(
                             ret_val.0,
                             src_arena,
-                            prev_active as *mut lang_rt_nogc::SysArenaHeader,
+                            prev_active as *mut lang_rt_core::SysArenaHeader,
                         ) {
                             Some(v) => out = Value(v),
                             None => {
-                                lang_rt_nogc::arena_scope_abort(
+                                lang_rt_core::arena_scope_abort(
                                     (&raw mut rt.gc.active_arena).cast::<usize>(),
                                     token.0,
                                 );
@@ -269,17 +269,17 @@ crate::__define_runtime_functions! {
                             }
                         }
                     }
-                } else if lang_rt_nogc::is_owned_by_arena(ret_val.0, src_arena)
+                } else if lang_rt_core::is_owned_by_arena(ret_val.0, src_arena)
                     || (ret_val.0 != 0
                         && (ret_val.0 & 7) == 0
                         && (*(ret_val.0 as *const u8).add(lang_abi::layout::HDR_FLAGS_OFF)
-                            & lang_abi::heap::FLAG_NON_GC)
+                            & lang_abi::heap::FLAG_UNMANAGED)
                             != 0)
                 {
                     out = rt.gc.clone_graph(ret_val).unwrap_or(ret_val);
                 }
             }
-            lang_rt_nogc::arena_scope_abort(
+            lang_rt_core::arena_scope_abort(
                 (&raw mut rt.gc.active_arena).cast::<usize>(),
                 token.0,
             );
@@ -289,7 +289,7 @@ crate::__define_runtime_functions! {
     fn lrt_arena_scope_abort(rt, token: Value) -> Value {
         // SAFETY: `token` came from `lrt_arena_scope_enter`.
         Value(unsafe {
-            lang_rt_nogc::arena_scope_abort(
+            lang_rt_core::arena_scope_abort(
                 (&raw mut rt.gc.active_arena).cast::<usize>(),
                 token.0,
             )
@@ -298,13 +298,13 @@ crate::__define_runtime_functions! {
     fn lrt_arena_current(rt) -> Value {
         // SAFETY: `rt.gc.active_arena` is valid.
         Value(unsafe {
-            lang_rt_nogc::arena_current((&raw const rt.gc.active_arena).cast::<usize>())
+            lang_rt_core::arena_current((&raw const rt.gc.active_arena).cast::<usize>())
         })
     }
     fn lrt_arena_in_region_enter(rt, token: Value) -> Value {
         // SAFETY: `rt.gc.active_arena` is valid.
         Value(unsafe {
-            lang_rt_nogc::arena_in_region_enter(
+            lang_rt_core::arena_in_region_enter(
                 (&raw mut rt.gc.active_arena).cast::<usize>(),
                 token.0,
             )
@@ -313,7 +313,7 @@ crate::__define_runtime_functions! {
     fn lrt_arena_in_region_exit(rt, saved_prev: Value) -> Value {
         // SAFETY: `rt.gc.active_arena` is valid.
         Value(unsafe {
-            lang_rt_nogc::arena_in_region_exit(
+            lang_rt_core::arena_in_region_exit(
                 (&raw mut rt.gc.active_arena).cast::<usize>(),
                 saved_prev.0,
             )
@@ -327,7 +327,7 @@ crate::__define_runtime_functions! {
             return rt.gc.alloc_array(Vec::new());
         }
         // SAFETY: `rt.gc.active_arena` is a live `SysArenaHeader`.
-        let out = unsafe { lang_rt_nogc::arena_array_new(rt.gc.active_arena as usize) };
+        let out = unsafe { lang_rt_core::arena_array_new(rt.gc.active_arena as usize) };
         if out == 0 {
             rt.begin_oom();
             return Value::UNIT;
@@ -345,7 +345,7 @@ crate::__define_runtime_functions! {
         }
         // SAFETY: `rt.gc.active_arena` is a live `SysArenaHeader`.
         let out =
-            unsafe { lang_rt_nogc::arena_array_with_capacity(rt.gc.active_arena as usize, n) };
+            unsafe { lang_rt_core::arena_array_with_capacity(rt.gc.active_arena as usize, n) };
         if out == 0 {
             rt.begin_oom();
             return Value::UNIT;
@@ -357,7 +357,7 @@ crate::__define_runtime_functions! {
             return rt.gc.alloc_float_array(Vec::new());
         }
         // SAFETY: `rt.gc.active_arena` is a live `SysArenaHeader`.
-        let out = unsafe { lang_rt_nogc::arena_f64_array_new(rt.gc.active_arena as usize) };
+        let out = unsafe { lang_rt_core::arena_f64_array_new(rt.gc.active_arena as usize) };
         if out == 0 {
             rt.begin_oom();
             return Value::UNIT;
@@ -375,7 +375,7 @@ crate::__define_runtime_functions! {
         }
         // SAFETY: `rt.gc.active_arena` is a live `SysArenaHeader`.
         let out =
-            unsafe { lang_rt_nogc::arena_f64_array_with_capacity(rt.gc.active_arena as usize, n) };
+            unsafe { lang_rt_core::arena_f64_array_with_capacity(rt.gc.active_arena as usize, n) };
         if out == 0 {
             rt.begin_oom();
             return Value::UNIT;
@@ -388,7 +388,7 @@ crate::__define_runtime_functions! {
         }
         // SAFETY: `rt.gc.active_arena` is a live `SysArenaHeader`.
         let out = unsafe {
-            lang_rt_nogc::arena_raw64_array_new(rt.gc.active_arena as usize, elem_kind as u32)
+            lang_rt_core::arena_raw64_array_new(rt.gc.active_arena as usize, elem_kind as u32)
         };
         if out == 0 {
             rt.begin_oom();
@@ -407,7 +407,7 @@ crate::__define_runtime_functions! {
         }
         // SAFETY: `rt.gc.active_arena` is a live `SysArenaHeader`.
         let out = unsafe {
-            lang_rt_nogc::arena_raw64_array_with_capacity(
+            lang_rt_core::arena_raw64_array_with_capacity(
                 rt.gc.active_arena as usize,
                 elem_kind as u32,
                 n,
@@ -427,7 +427,7 @@ crate::__define_runtime_functions! {
         }
         // SAFETY: `rt.gc.active_arena` is a live `SysArenaHeader`.
         let out =
-            unsafe { lang_rt_nogc::arena_record_new(rt.gc.active_arena as usize, shape, len) };
+            unsafe { lang_rt_core::arena_record_new(rt.gc.active_arena as usize, shape, len) };
         if out == 0 {
             rt.begin_oom();
             return Value::UNIT;
@@ -439,7 +439,7 @@ crate::__define_runtime_functions! {
             return rt.gc.alloc_tuple(&vec![Value::UNIT; len as usize]);
         }
         // SAFETY: `rt.gc.active_arena` is a live `SysArenaHeader`.
-        let out = unsafe { lang_rt_nogc::arena_tuple_new(rt.gc.active_arena as usize, len) };
+        let out = unsafe { lang_rt_core::arena_tuple_new(rt.gc.active_arena as usize, len) };
         if out == 0 {
             rt.begin_oom();
             return Value::UNIT;
@@ -468,7 +468,7 @@ crate::__define_runtime_functions! {
         }
         // SAFETY: `rt.gc.active_arena` is a live `SysArenaHeader`.
         let out =
-            unsafe { lang_rt_nogc::arena_tag_new(rt.gc.active_arena as usize, tag_id, len) };
+            unsafe { lang_rt_core::arena_tag_new(rt.gc.active_arena as usize, tag_id, len) };
         if out == 0 && len > 0 {
             rt.begin_oom();
             return Value::UNIT;
@@ -478,7 +478,7 @@ crate::__define_runtime_functions! {
     fn lrt_arena_box_f64(rt, val: f64) -> Value {
         if !rt.gc.active_arena.is_null() {
             // SAFETY: `rt.gc.active_arena` is a live `SysArenaHeader`.
-            let out = unsafe { lang_rt_nogc::arena_box_f64(rt.gc.active_arena as usize, val) };
+            let out = unsafe { lang_rt_core::arena_box_f64(rt.gc.active_arena as usize, val) };
             if out == 0 {
                 rt.begin_oom();
                 return Value::UNIT;
@@ -490,13 +490,13 @@ crate::__define_runtime_functions! {
     }
     fn lrt_sret_copy(_rt, dst_buf: u64, val: Value) -> Value {
         // SAFETY: caller provides an 8-byte aligned `dst_buf` sized by `flat_sret_bytes`.
-        Value(unsafe { lang_rt_nogc::sret_copy(dst_buf as *mut u8, val.0) })
+        Value(unsafe { lang_rt_core::sret_copy(dst_buf as *mut u8, val.0) })
     }
-    fn lrt_nogc_to_gc(rt, val: Value) -> Value {
+    fn lrt_promote_to_gc(rt, val: Value) -> Value {
         if val.0 != 0 && (val.0 & 7) == 0 {
             // SAFETY: aligned non-null pointer has valid header.
             let flags = unsafe { *(val.0 as *const u8).add(lang_abi::layout::HDR_FLAGS_OFF) };
-            if (flags & lang_abi::heap::FLAG_NON_GC) != 0 {
+            if (flags & lang_abi::heap::FLAG_UNMANAGED) != 0 {
                 return rt.gc.clone_graph(val).unwrap_or(val);
             }
         }
@@ -504,58 +504,58 @@ crate::__define_runtime_functions! {
     }
     fn lrt_out_buf_read(_rt, buf: u64) -> Value {
         // SAFETY: `buf` is an 8-byte aligned stack slot from `StackSretBuf`.
-        Value(unsafe { lang_rt_nogc::sync::out_buf_read(buf) })
+        Value(unsafe { lang_rt_core::sync::out_buf_read(buf) })
     }
     fn lrt_array_split_view(_rt, arr: Value, offset: Value, len: Value, dst_buf: u64) -> Value {
         // SAFETY: `arr` is a live array and `dst_buf` is a 48-byte `StackSretBuf`.
-        Value(unsafe { lang_rt_nogc::sync::array_split_view(arr.0, offset.0, len.0, dst_buf) })
+        Value(unsafe { lang_rt_core::sync::array_split_view(arr.0, offset.0, len.0, dst_buf) })
     }
     fn lrt_array_split_commit(_rt, arr: Value, view: Value, offset: Value) {
-        lang_rt_nogc::sync::array_split_commit(arr.0, view.0, offset.0);
+        lang_rt_core::sync::array_split_commit(arr.0, view.0, offset.0);
     }
     fn lrt_sync_fence(_rt) -> Value {
-        Value(lang_rt_nogc::sync::sync_fence())
+        Value(lang_rt_core::sync::sync_fence())
     }
     fn lrt_atomic_init_stack(_rt, slot_buf: u64, raw_init: u64) -> Value {
         // SAFETY: `slot_buf` is an 8-byte aligned `StackSretBuf(8)`.
-        Value(unsafe { lang_rt_nogc::sync::atomic_init_stack(slot_buf, raw_init) })
+        Value(unsafe { lang_rt_core::sync::atomic_init_stack(slot_buf, raw_init) })
     }
     fn lrt_atomic_alloc(_rt, raw_init: u64) -> Value {
-        Value(lang_rt_nogc::sync::atomic_alloc(raw_init))
+        Value(lang_rt_core::sync::atomic_alloc(raw_init))
     }
     fn lrt_atomic_free(_rt, handle: Value) {
         // SAFETY: `handle` came from `atomic_alloc`.
-        unsafe { lang_rt_nogc::sync::atomic_free(handle.0) };
+        unsafe { lang_rt_core::sync::atomic_free(handle.0) };
     }
     fn lrt_atomic_load(_rt, handle: Value, ord: u64) -> u64 {
         // SAFETY: `handle` points to a live atomic slot.
-        unsafe { lang_rt_nogc::sync::atomic_load(handle.0, ord) }
+        unsafe { lang_rt_core::sync::atomic_load(handle.0, ord) }
     }
     fn lrt_atomic_store(_rt, handle: Value, val: u64, ord: u64) {
         // SAFETY: `handle` points to a live atomic slot.
-        unsafe { lang_rt_nogc::sync::atomic_store(handle.0, val, ord) };
+        unsafe { lang_rt_core::sync::atomic_store(handle.0, val, ord) };
     }
     fn lrt_atomic_swap(_rt, handle: Value, val: u64, ord: u64) -> u64 {
         // SAFETY: `handle` points to a live atomic slot.
-        unsafe { lang_rt_nogc::sync::atomic_swap(handle.0, val, ord) }
+        unsafe { lang_rt_core::sync::atomic_swap(handle.0, val, ord) }
     }
     fn lrt_atomic_fetch_add(_rt, handle: Value, delta: u64, ord: u64) -> u64 {
         // SAFETY: `handle` points to a live atomic slot.
-        unsafe { lang_rt_nogc::sync::atomic_fetch_add(handle.0, delta, ord) }
+        unsafe { lang_rt_core::sync::atomic_fetch_add(handle.0, delta, ord) }
     }
     fn lrt_atomic_fetch_sub(_rt, handle: Value, delta: u64, ord: u64) -> u64 {
         // SAFETY: `handle` points to a live atomic slot.
-        unsafe { lang_rt_nogc::sync::atomic_fetch_sub(handle.0, delta, ord) }
+        unsafe { lang_rt_core::sync::atomic_fetch_sub(handle.0, delta, ord) }
     }
     fn lrt_atomic_cas(_rt, handle: Value, expected: u64, desired: u64, packed_orders: u64, out_prev: u64) -> Value {
         // SAFETY: `handle` and `out_prev` are valid live pointers.
-        Value(unsafe { lang_rt_nogc::sync::atomic_cas(handle.0, expected, desired, packed_orders, out_prev) })
+        Value(unsafe { lang_rt_core::sync::atomic_cas(handle.0, expected, desired, packed_orders, out_prev) })
     }
     fn lrt_atomic_fence(_rt, ord: u64) {
-        lang_rt_nogc::sync::atomic_fence(ord);
+        lang_rt_core::sync::atomic_fence(ord);
     }
     fn lrt_par_available(_rt) -> Value {
-        Value(lang_rt_nogc::sync::par_available())
+        Value(lang_rt_core::sync::par_available())
     }
     fn lrt_par_join(rt, left_fn: u64, left_env: u64, left_buf: u64, right_fn: u64, right_env: u64, right_buf: u64, flags: u64) -> Value {
         type ParThunkFn = unsafe extern "C" fn(*mut crate::Runtime, u64, u64) -> u64;
@@ -721,39 +721,39 @@ crate::__define_runtime_functions! {
     }
     fn lrt_mutex_new(_rt, init_val: Value, payload_bytes: u64) -> Value {
         // SAFETY: `init_val` is a valid Ril ABI word.
-        Value(unsafe { lang_rt_nogc::sync::mutex_new(init_val.0, payload_bytes) })
+        Value(unsafe { lang_rt_core::sync::mutex_new(init_val.0, payload_bytes) })
     }
     fn lrt_mutex_lock(_rt, handle: Value) -> Value {
         // SAFETY: `handle` came from `lrt_mutex_new`.
-        Value(unsafe { lang_rt_nogc::sync::mutex_lock(handle.0) })
+        Value(unsafe { lang_rt_core::sync::mutex_lock(handle.0) })
     }
     fn lrt_mutex_try_lock(_rt, handle: Value, out_val: u64) -> Value {
         // SAFETY: `handle` came from `lrt_mutex_new` and `out_val` is an 8-byte slot.
-        Value(unsafe { lang_rt_nogc::sync::mutex_try_lock(handle.0, out_val) })
+        Value(unsafe { lang_rt_core::sync::mutex_try_lock(handle.0, out_val) })
     }
     fn lrt_mutex_unlock(_rt, handle: Value) {
         // SAFETY: caller holds `handle`.
-        unsafe { lang_rt_nogc::sync::mutex_unlock(handle.0) };
+        unsafe { lang_rt_core::sync::mutex_unlock(handle.0) };
     }
     fn lrt_mutex_set(_rt, handle: Value, val: Value) {
         // SAFETY: `handle` came from `lrt_mutex_new`.
-        unsafe { lang_rt_nogc::sync::mutex_set(handle.0, val.0) };
+        unsafe { lang_rt_core::sync::mutex_set(handle.0, val.0) };
     }
     fn lrt_mutex_free(_rt, handle: Value) {
         // SAFETY: `handle` came from `lrt_mutex_new`.
-        unsafe { lang_rt_nogc::sync::mutex_free(handle.0) };
+        unsafe { lang_rt_core::sync::mutex_free(handle.0) };
     }
     fn lrt_chan_new(_rt, cap: Value, elem_bytes: u64) -> Value {
         // SAFETY: allocates bounded channel ring buffer.
-        Value(unsafe { lang_rt_nogc::sync::chan_new(cap.0, elem_bytes) })
+        Value(unsafe { lang_rt_core::sync::chan_new(cap.0, elem_bytes) })
     }
     fn lrt_chan_send(_rt, handle: Value, val: Value, mode_flags: u64) -> Value {
         // SAFETY: `handle` came from `lrt_chan_new`.
-        Value(unsafe { lang_rt_nogc::sync::chan_send(handle.0, val.0, mode_flags) })
+        Value(unsafe { lang_rt_core::sync::chan_send(handle.0, val.0, mode_flags) })
     }
     fn lrt_chan_recv(rt, handle: Value, out_buf: u64, mode_flags: u64) -> Value {
         // SAFETY: `handle` came from `lrt_chan_new` and `out_buf` is valid.
-        let (status, was_new) = unsafe { lang_rt_nogc::sync::chan_recv_raw(handle.0, out_buf, mode_flags) };
+        let (status, was_new) = unsafe { lang_rt_core::sync::chan_recv_raw(handle.0, out_buf, mode_flags) };
         let is_recv_new = (mode_flags & 2) != 0;
         if status == 1 && is_recv_new && !was_new && out_buf != 0 {
             // Mix of `Channel::send(shared_gc_obj)` + `Channel::recv_new()`: deep-clone GC
@@ -763,7 +763,7 @@ crate::__define_runtime_functions! {
             if raw != 0 && (raw & 7) == 0 {
                 // SAFETY: aligned non-null pointer has valid header.
                 let flags = unsafe { *(raw as *const u8).add(lang_abi::layout::HDR_FLAGS_OFF) };
-                if (flags & lang_abi::heap::FLAG_NON_GC) == 0
+                if (flags & lang_abi::heap::FLAG_UNMANAGED) == 0
                     && let Ok(cloned) = rt.gc.clone_graph(Value(raw))
                 {
                     // SAFETY: overwrite `out_buf` with isolated GC clone.
@@ -775,11 +775,11 @@ crate::__define_runtime_functions! {
     }
     fn lrt_chan_close_tx(_rt, handle: Value) {
         // SAFETY: `handle` came from `lrt_chan_new`.
-        unsafe { lang_rt_nogc::sync::chan_close_tx(handle.0) };
+        unsafe { lang_rt_core::sync::chan_close_tx(handle.0) };
     }
     fn lrt_chan_close_rx(_rt, handle: Value) {
         // SAFETY: `handle` came from `lrt_chan_new`.
-        unsafe { lang_rt_nogc::sync::chan_close_rx(handle.0) };
+        unsafe { lang_rt_core::sync::chan_close_rx(handle.0) };
     }
     fn lrt_shared_cell_new(rt, init: Value) -> Value {
         Value(rt.gc.shared.create_cell(init))
@@ -840,16 +840,16 @@ crate::__define_runtime_functions! {
         crate::conc::conc_blocking(rt, work_clo)
     }
     fn lrt_ring_submit_read(_rt, fd: Value, buf: Value) -> Value {
-        Value(lang_rt_nogc::ring::ring_submit_read(fd.0, buf.0))
+        Value(lang_rt_core::ring::ring_submit_read(fd.0, buf.0))
     }
     fn lrt_ring_submit_write(_rt, fd: Value, buf: Value) -> Value {
-        Value(lang_rt_nogc::ring::ring_submit_write(fd.0, buf.0))
+        Value(lang_rt_core::ring::ring_submit_write(fd.0, buf.0))
     }
     fn lrt_ring_wait(rt, op_id: Value) -> Value {
         if crate::conc::is_in_host_fiber(rt) {
-            while let Some(wait) = lang_rt_nogc::ring::ring_op_poll_info(op_id.0) {
+            while let Some(wait) = lang_rt_core::ring::ring_op_poll_info(op_id.0) {
                 match wait {
-                    lang_rt_nogc::ring::RingPollWait::UringFd(ring_fd) => {
+                    lang_rt_core::ring::RingPollWait::UringFd(ring_fd) => {
                         // Shared Linux `io_uring` fd signals CQE readiness with `POLLIN` (1).
                         // Loop because a woken CQE may belong to a sibling fiber's op; each
                         // iteration re-drains CQEs via `ring_op_poll_info`.
@@ -857,37 +857,37 @@ crate::__define_runtime_functions! {
                             break;
                         }
                     }
-                    lang_rt_nogc::ring::RingPollWait::TargetFd(fd, ev) => {
+                    lang_rt_core::ring::RingPollWait::TargetFd(fd, ev) => {
                         let _ = crate::conc::yield_wait_fd(rt, fd, ev);
                         break;
                     }
                 }
             }
         }
-        Value(lang_rt_nogc::ring::ring_wait(op_id.0))
+        Value(lang_rt_core::ring::ring_wait(op_id.0))
     }
     fn lrt_ring_finish(_rt, op_id: Value, out_buf: u64) -> Value {
         // SAFETY: `out_buf` is a valid 8-byte stack slot.
-        Value(unsafe { lang_rt_nogc::ring::ring_finish(op_id.0, out_buf) })
+        Value(unsafe { lang_rt_core::ring::ring_finish(op_id.0, out_buf) })
     }
     fn lrt_ring_cancel(_rt, op_id: Value) {
-        lang_rt_nogc::ring::ring_cancel(op_id.0);
+        lang_rt_core::ring::ring_cancel(op_id.0);
     }
 }
 
 #[unsafe(no_mangle)]
 extern "C" fn lrt_handle_alloc(_rt: *mut c_void, ptr: *mut c_void, type_tag: u32) -> u64 {
-    lang_rt_nogc::sys_handle_alloc(ptr, type_tag)
+    lang_rt_core::sys_handle_alloc(ptr, type_tag)
 }
 
 #[unsafe(no_mangle)]
 extern "C" fn lrt_handle_get(_rt: *const c_void, packed: u64, expected_tag: u32) -> *mut c_void {
-    lang_rt_nogc::sys_handle_get(packed, expected_tag)
+    lang_rt_core::sys_handle_get(packed, expected_tag)
 }
 
 #[unsafe(no_mangle)]
 extern "C" fn lrt_handle_take(_rt: *mut c_void, packed: u64, expected_tag: u32) -> *mut c_void {
-    lang_rt_nogc::sys_handle_take(packed, expected_tag)
+    lang_rt_core::sys_handle_take(packed, expected_tag)
 }
 
 #[unsafe(no_mangle)]

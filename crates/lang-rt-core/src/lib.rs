@@ -1,9 +1,9 @@
-//! Minimal zero-GC system runtime for Ril (`runtime = "nogc"`).
+//! Minimal zero-GC system runtime for Ril (`no = ["gc"]`).
 //!
 //! Contains ZERO garbage collector, ZERO `num-bigint`, and ZERO `corosensei` dependencies.
 //! Pure core functions operate on raw tagged 64-bit ABI words (`u64`) and are shared with
 //! `lang-rt` (for JIT & GC-mode execution of `std/sys`), while the `c-abi` feature exports
-//! standalone `#[unsafe(no_mangle)]` symbols for `runtime/lang-rt-nogc-static` (`liblrt_nogc.a`).
+//! standalone `#[unsafe(no_mangle)]` symbols for `runtime/lang-rt-core-static` (`liblrt_core.a`).
 
 #![cfg_attr(all(feature = "no-std", unix), no_std)]
 
@@ -12,7 +12,7 @@ mod buf;
 #[cfg(feature = "c-abi")]
 #[allow(
     unsafe_code,
-    reason = "standalone C-ABI entrypoints exported by liblrt_nogc.a"
+    reason = "standalone C-ABI entrypoints exported by liblrt_core.a"
 )]
 pub mod c_abi;
 mod handles;
@@ -32,12 +32,12 @@ pub use sys_ops::*;
 
 use lang_abi::value::{SMALL_INT_MAX, SMALL_INT_MIN, SMALL_INT_TAG, TAG_UNIT};
 
-/// Minimal stack-allocated runtime state for `runtime = "nogc"` executables (`56` bytes, 0 heap allocs).
+/// Minimal stack-allocated runtime state for `no = ["gc"]` executables (`56` bytes, 0 heap allocs).
 ///
 /// Shares the exact `#[repr(C)]` header prefix (`unwinding`, `top_frame`, `has_drafts`, `active_arena`)
 /// with `lang_rt::Runtime`, verified by `const _` assertions against `lang_abi::layout`.
 #[repr(C)]
-pub struct NogcRuntime {
+pub struct CoreRuntime {
     pub unwinding: u8,
     pub saved_unwind: [u8; 7],
     pub top_frame: usize,
@@ -50,7 +50,7 @@ pub struct NogcRuntime {
     pub panic_len: usize,
 }
 
-impl Default for NogcRuntime {
+impl Default for CoreRuntime {
     fn default() -> Self {
         Self {
             unwinding: 0,
@@ -69,11 +69,11 @@ impl Default for NogcRuntime {
 
 const _: () = {
     use lang_abi::layout;
-    assert!(core::mem::offset_of!(NogcRuntime, unwinding) == layout::RT_UNWINDING_OFF);
-    assert!(core::mem::offset_of!(NogcRuntime, top_frame) == layout::RT_TOP_FRAME_OFF);
-    assert!(core::mem::offset_of!(NogcRuntime, has_drafts) == layout::RT_HAS_DRAFTS_OFF);
-    assert!(core::mem::offset_of!(NogcRuntime, active_arena) == layout::RT_ACTIVE_ARENA_OFF);
-    assert!(core::mem::size_of::<NogcRuntime>() == layout::NOGC_RT_SIZE);
+    assert!(core::mem::offset_of!(CoreRuntime, unwinding) == layout::RT_UNWINDING_OFF);
+    assert!(core::mem::offset_of!(CoreRuntime, top_frame) == layout::RT_TOP_FRAME_OFF);
+    assert!(core::mem::offset_of!(CoreRuntime, has_drafts) == layout::RT_HAS_DRAFTS_OFF);
+    assert!(core::mem::offset_of!(CoreRuntime, active_arena) == layout::RT_ACTIVE_ARENA_OFF);
+    assert!(core::mem::size_of::<CoreRuntime>() == layout::CORE_RT_SIZE);
 };
 
 pub(crate) const SYS_BUF_FLAG_EXTERNAL: u16 = 1;
@@ -141,7 +141,7 @@ const _: () = {
 };
 
 #[repr(C, align(8))]
-pub(crate) struct NogcHeader {
+pub(crate) struct ObjHeader {
     pub(crate) next: *mut u8,
     pub(crate) kind: u8,
     pub(crate) flags: u8,
@@ -151,54 +151,54 @@ pub(crate) struct NogcHeader {
 }
 
 #[repr(C, align(8))]
-pub(crate) struct NogcRawVec<T> {
-    pub(crate) header: NogcHeader,
+pub(crate) struct ObjRawVec<T> {
+    pub(crate) header: ObjHeader,
     pub(crate) ptr: *mut T,
     pub(crate) len: usize,
     pub(crate) cap: usize,
 }
 
 #[repr(C, align(8))]
-pub(crate) struct NogcSeqHeader {
-    pub(crate) header: NogcHeader,
+pub(crate) struct ObjSeqHeader {
+    pub(crate) header: ObjHeader,
     pub(crate) len: usize,
 }
 
 #[repr(C, align(8))]
-pub(crate) struct NogcTag1 {
-    pub(crate) header: NogcHeader,
+pub(crate) struct ObjTag1 {
+    pub(crate) header: ObjHeader,
     pub(crate) payload: u64,
 }
 
 #[repr(C, align(8))]
-pub(crate) struct NogcTag2 {
-    pub(crate) header: NogcHeader,
+pub(crate) struct ObjTag2 {
+    pub(crate) header: ObjHeader,
     pub(crate) a: u64,
     pub(crate) b: u64,
 }
 
 #[repr(C, align(8))]
-pub(crate) struct NogcStaticBytes {
-    pub(crate) header: NogcHeader,
+pub(crate) struct StaticBytes {
+    pub(crate) header: ObjHeader,
     pub(crate) ptr: *const u8,
     pub(crate) len: usize,
 }
 
 const _: () = {
     use lang_abi::layout;
-    assert!(core::mem::size_of::<NogcHeader>() == layout::HDR_SIZE);
-    assert!(core::mem::offset_of!(NogcHeader, next) == layout::HDR_NEXT_OFF);
-    assert!(core::mem::offset_of!(NogcHeader, kind) == layout::HDR_KIND_OFF);
-    assert!(core::mem::offset_of!(NogcHeader, flags) == layout::HDR_FLAGS_OFF);
-    assert!(core::mem::offset_of!(NogcHeader, aux) == layout::HDR_AUX_OFF);
-    assert!(core::mem::offset_of!(NogcRawVec<u64>, ptr) == layout::ARR_PTR_OFF);
-    assert!(core::mem::offset_of!(NogcRawVec<u64>, len) == layout::ARR_LEN_OFF);
-    assert!(core::mem::offset_of!(NogcRawVec<u64>, cap) == layout::ARR_CAP_OFF);
-    assert!(core::mem::offset_of!(NogcSeqHeader, len) == layout::REC_LEN_OFF);
-    assert!(core::mem::size_of::<NogcSeqHeader>() == lang_abi::layout::REC_FIELDS_OFF);
-    assert!(core::mem::offset_of!(NogcTag1, payload) == layout::TAG_PAYLOAD_OFF);
-    assert!(core::mem::offset_of!(NogcTag2, a) == layout::TAG2_A_OFF);
-    assert!(core::mem::offset_of!(NogcTag2, b) == layout::TAG2_B_OFF);
+    assert!(core::mem::size_of::<ObjHeader>() == layout::HDR_SIZE);
+    assert!(core::mem::offset_of!(ObjHeader, next) == layout::HDR_NEXT_OFF);
+    assert!(core::mem::offset_of!(ObjHeader, kind) == layout::HDR_KIND_OFF);
+    assert!(core::mem::offset_of!(ObjHeader, flags) == layout::HDR_FLAGS_OFF);
+    assert!(core::mem::offset_of!(ObjHeader, aux) == layout::HDR_AUX_OFF);
+    assert!(core::mem::offset_of!(ObjRawVec<u64>, ptr) == layout::ARR_PTR_OFF);
+    assert!(core::mem::offset_of!(ObjRawVec<u64>, len) == layout::ARR_LEN_OFF);
+    assert!(core::mem::offset_of!(ObjRawVec<u64>, cap) == layout::ARR_CAP_OFF);
+    assert!(core::mem::offset_of!(ObjSeqHeader, len) == layout::REC_LEN_OFF);
+    assert!(core::mem::size_of::<ObjSeqHeader>() == lang_abi::layout::REC_FIELDS_OFF);
+    assert!(core::mem::offset_of!(ObjTag1, payload) == layout::TAG_PAYLOAD_OFF);
+    assert!(core::mem::offset_of!(ObjTag2, a) == layout::TAG2_A_OFF);
+    assert!(core::mem::offset_of!(ObjTag2, b) == layout::TAG2_B_OFF);
 };
 
 #[inline]

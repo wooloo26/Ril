@@ -38,7 +38,7 @@ fn c_fn_proto(func: &Function) -> String {
         "uint64_t"
     };
     let mut s = format!(
-        "static {ret} {}(RilNogcRuntime *rt, uint64_t env",
+        "static {ret} {}(RilCoreRuntime *rt, uint64_t env",
         func.symbol
     );
     for i in 0..func.arity {
@@ -221,7 +221,7 @@ fn emit_bytes_array(out: &mut String, name: &str, bytes: &[u8]) {
     let _ = writeln!(out, "}};");
     let _ = writeln!(
         out,
-        "static const RilStaticBytes {name} = {{ {{ NULL, RIL_KIND_STATIC_BYTES, RIL_FLAG_NON_GC, 0u, 0u }}, {name}_data, {}u }};",
+        "static const RilStaticBytes {name} = {{ {{ NULL, RIL_KIND_STATIC_BYTES, RIL_FLAG_UNMANAGED, 0u, 0u }}, {name}_data, {}u }};",
         bytes.len()
     );
 }
@@ -255,7 +255,7 @@ pub(crate) fn emit_program(
         out.push_str(runtime_header);
         out.push('\n');
     } else {
-        let _ = writeln!(out, "#include \"ril_nogc_rt.h\"\n");
+        let _ = writeln!(out, "#include \"ril_core_rt.h\"\n");
     }
 
     // Companion `decl c` contract headers & validating boundary wrappers.
@@ -318,8 +318,8 @@ pub(crate) fn emit_program(
             ));
         };
         let _ = writeln!(out, "int main(void) {{");
-        let _ = writeln!(out, "    RilNogcRuntime rt;");
-        let _ = writeln!(out, "    ril_nogc_rt_init(&rt);");
+        let _ = writeln!(out, "    RilCoreRuntime rt;");
+        let _ = writeln!(out, "    ril_core_rt_init(&rt);");
         if entry_fn.ret_abi.is_f64() {
             let _ = writeln!(out, "    (void){}(&rt, RIL_TAG_UNIT);", entry_fn.symbol);
             let _ = writeln!(
@@ -340,7 +340,7 @@ pub(crate) fn emit_program(
                 "    int32_t code = ril_nogc_finish(&rt, RIL_TAG_UNIT);"
             );
         }
-        let _ = writeln!(out, "    ril_nogc_rt_destroy(&rt);");
+        let _ = writeln!(out, "    ril_core_rt_destroy(&rt);");
         let _ = writeln!(out, "    return (int)code;");
         let _ = writeln!(out, "}}");
     }
@@ -916,7 +916,7 @@ fn emit_instruction(
             };
             let _ = writeln!(out, "    stk_vec_{sid}.header.next = NULL;");
             let _ = writeln!(out, "    stk_vec_{sid}.header.kind = {kind};");
-            let _ = writeln!(out, "    stk_vec_{sid}.header.flags = RIL_FLAG_NON_GC;");
+            let _ = writeln!(out, "    stk_vec_{sid}.header.flags = RIL_FLAG_UNMANAGED;");
             let _ = writeln!(out, "    stk_vec_{sid}.header.age = 0u;");
             let _ = writeln!(out, "    stk_vec_{sid}.header.aux = {aux};");
             if *elem == StackArrayElem::F64 {
@@ -957,9 +957,9 @@ fn emit_instruction(
                 let _ = writeln!(out, "    stk_comp_{sid}[0] = {ptr_mask}ULL;");
             }
             let flags_c = if has_nested {
-                "(RIL_FLAG_NON_GC | RIL_FLAG_HAS_NESTED_PTRS)"
+                "(RIL_FLAG_UNMANAGED | RIL_FLAG_HAS_NESTED_PTRS)"
             } else {
-                "RIL_FLAG_NON_GC"
+                "RIL_FLAG_UNMANAGED"
             };
             let _ = writeln!(out, "    {{");
             let _ = writeln!(
@@ -1010,7 +1010,7 @@ fn emit_instruction(
             };
             let _ = writeln!(out, "    stk_f64_{sid}.header.next = NULL;");
             let _ = writeln!(out, "    stk_f64_{sid}.header.kind = RIL_KIND_F64;");
-            let _ = writeln!(out, "    stk_f64_{sid}.header.flags = RIL_FLAG_NON_GC;");
+            let _ = writeln!(out, "    stk_f64_{sid}.header.flags = RIL_FLAG_UNMANAGED;");
             let _ = writeln!(out, "    stk_f64_{sid}.header.age = 0u;");
             let _ = writeln!(out, "    stk_f64_{sid}.header.aux = 0u;");
             let _ = writeln!(

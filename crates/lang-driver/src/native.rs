@@ -241,11 +241,16 @@ impl Compiler {
             })
             .collect::<Result<Vec<_>>>()?;
         let compiled = self.lower_arc(package)?;
-        let use_nogc = cranelift::program_uses_nogc_runtime(&compiled);
+        let use_core_rt = cranelift::program_uses_core_runtime(&compiled);
         let triple = package.triple.as_deref();
         let _ffi_tmp = if lang_cgen_c::ffi::has_c_foreign_fns(&compiled) {
-            let (tmp, extra_objs) =
-                compile_native_decl_c_objects(package, &compiled, use_nogc, triple, cc_override)?;
+            let (tmp, extra_objs) = compile_native_decl_c_objects(
+                package,
+                &compiled,
+                use_core_rt,
+                triple,
+                cc_override,
+            )?;
             links.extend(extra_objs);
             Some(tmp)
         } else {
@@ -257,19 +262,19 @@ impl Compiler {
                 std::slice::from_ref(&*object),
                 &links,
                 output,
-                use_nogc,
+                use_core_rt,
                 triple,
                 cc_override,
             )
         } else {
             let objects = self.compile_objects(package, cgu_count)?;
-            link_objects(&objects, &links, output, use_nogc, triple, cc_override)
+            link_objects(&objects, &links, output, use_core_rt, triple, cc_override)
         }
     }
 
     /// Compiles a `--target native --unit lib` or `--unit cdylib` package using Cranelift PIC
     /// codegen + the unified `Program::exports` C11 header & shim, emitting `<stem>.h`,
-    /// `<stem>.rili`, `ril_nogc_rt.h`, and `lib<stem>.{a,so,dylib,dll}`.
+    /// `<stem>.rili`, `ril_core_rt.h`, and `lib<stem>.{a,so,dylib,dll}`.
     #[allow(clippy::too_many_arguments)]
     pub fn compile_native_library(
         &self,
@@ -315,7 +320,7 @@ impl Compiler {
         }
         let lower_opts = self.lower_options_for(package.no, &analysis);
         let compiled = mir::lower_library_with_options(&typed, lower_opts).map_err(|e| vec![e])?;
-        let use_nogc = cranelift::program_uses_nogc_runtime(&compiled);
+        let use_core_rt = cranelift::program_uses_core_runtime(&compiled);
         let triple = package.triple.as_deref();
         let clif_obj_bytes =
             cranelift::library_object_with_opt(&compiled, self.options().opt_level.to_backend())
@@ -329,14 +334,14 @@ impl Compiler {
             module_stem: module_stem.to_owned(),
         };
         let (header_opt, shim_c) =
-            lang_cgen_c::header::emit_native_export_shim(&compiled, &c_opts, use_nogc)
+            lang_cgen_c::header::emit_native_export_shim(&compiled, &c_opts, use_core_rt)
                 .map_err(|e| vec![e])?;
 
         let work_dir = tempfile::tempdir().map_err(failure)?;
         let clif_obj = work_dir.path().join(format!("{module_stem}_clif.o"));
         fs::write(&clif_obj, &clif_obj_bytes).map_err(failure)?;
-        let rt_h = work_dir.path().join("ril_nogc_rt.h");
-        fs::write(&rt_h, lang_cgen_c::RIL_NOGC_RT_H).map_err(failure)?;
+        let rt_h = work_dir.path().join("ril_core_rt.h");
+        fs::write(&rt_h, lang_cgen_c::RIL_CORE_RT_H).map_err(failure)?;
         let shim_c_path = work_dir.path().join(format!("{module_stem}_shim.c"));
         fs::write(&shim_c_path, &shim_c).map_err(failure)?;
         let shim_obj = work_dir.path().join(format!("{module_stem}_shim.o"));
@@ -368,8 +373,13 @@ impl Compiler {
 
         let mut extra_links: Vec<PathBuf> = links.to_vec();
         let _ffi_tmp = if lang_cgen_c::ffi::has_c_foreign_fns(&compiled) {
-            let (tmp, extra_objs) =
-                compile_native_decl_c_objects(package, &compiled, use_nogc, triple, cc_override)?;
+            let (tmp, extra_objs) = compile_native_decl_c_objects(
+                package,
+                &compiled,
+                use_core_rt,
+                triple,
+                cc_override,
+            )?;
             extra_links.extend(extra_objs);
             Some(tmp)
         } else {
@@ -381,8 +391,8 @@ impl Compiler {
         if let Some(hdr) = &header_opt {
             fs::write(&header_path, hdr).map_err(failure)?;
         }
-        let runtime_header_path = out_dir.join("ril_nogc_rt.h");
-        fs::write(&runtime_header_path, lang_cgen_c::RIL_NOGC_RT_H).map_err(failure)?;
+        let runtime_header_path = out_dir.join("ril_core_rt.h");
+        fs::write(&runtime_header_path, lang_cgen_c::RIL_CORE_RT_H).map_err(failure)?;
         let rili_bytes = iface.encode().map_err(failure)?;
         let rili_path = out_dir.join(format!("{module_stem}.rili"));
         fs::write(&rili_path, &rili_bytes).map_err(failure)?;
@@ -406,8 +416,8 @@ impl Compiler {
         };
 
         if package.unit == lang_pkg::Unit::Cdylib {
-            let runtime = if use_nogc {
-                runtime_nogc_archive_for(triple)?
+            let runtime = if use_core_rt {
+                runtime_core_archive_for(triple)?
             } else {
                 runtime_archive_for(triple)?
             };
@@ -435,8 +445,8 @@ impl Compiler {
                 )));
             }
         } else {
-            let runtime = if use_nogc {
-                runtime_nogc_archive_for(triple)?
+            let runtime = if use_core_rt {
+                runtime_core_archive_for(triple)?
             } else {
                 runtime_archive_for(triple)?
             };
@@ -642,7 +652,7 @@ fn resolve_cross_cc(
 fn compile_native_decl_c_objects(
     package: &VirtualPackage,
     compiled: &mir::Program,
-    use_nogc: bool,
+    use_core_rt: bool,
     triple: Option<&str>,
     cc_override: Option<&str>,
 ) -> Result<(tempfile::TempDir, Vec<PathBuf>)> {
@@ -652,7 +662,8 @@ fn compile_native_decl_c_objects(
         ));
     };
     let (decl_headers, thunk_src) =
-        lang_cgen_c::ffi::emit_native_decl_c_artifacts(compiled, use_nogc).map_err(|e| vec![e])?;
+        lang_cgen_c::ffi::emit_native_decl_c_artifacts(compiled, use_core_rt)
+            .map_err(|e| vec![e])?;
     let tmp = tempfile::tempdir().map_err(failure)?;
     for (name, content) in &decl_headers {
         fs::write(tmp.path().join(name), content).map_err(failure)?;
@@ -780,7 +791,7 @@ pub(crate) fn link_objects(
     objects: &[Vec<u8>],
     links: &[PathBuf],
     output: &Path,
-    use_nogc: bool,
+    use_core_rt: bool,
     triple: Option<&str>,
     cc_override: Option<&str>,
 ) -> Result<()> {
@@ -791,8 +802,8 @@ pub(crate) fn link_objects(
         fs::write(&object_path, bytes).map_err(failure)?;
         object_paths.push(object_path);
     }
-    let runtime = if use_nogc {
-        runtime_nogc_archive_for(triple)?
+    let runtime = if use_core_rt {
+        runtime_core_archive_for(triple)?
     } else {
         runtime_archive_for(triple)?
     };
@@ -917,28 +928,28 @@ fn exit_status_from_code(code: i32) -> std::process::ExitStatus {
     std::process::ExitStatus::from_raw(code.cast_unsigned())
 }
 
-fn runtime_nogc_archive_for(triple: Option<&str>) -> Result<PathBuf> {
-    if let Some(path) = std::env::var_os("RIL_RUNTIME_NOGC_ARCHIVE") {
+fn runtime_core_archive_for(triple: Option<&str>) -> Result<PathBuf> {
+    if let Some(path) = std::env::var_os("RIL_RUNTIME_CORE_ARCHIVE") {
         return Ok(path.into());
     }
     if triple.is_none() {
-        static CACHED_NOGC_ARCHIVE: OnceLock<PathBuf> = OnceLock::new();
-        if let Some(path) = CACHED_NOGC_ARCHIVE.get() {
+        static CACHED_CORE_ARCHIVE: OnceLock<PathBuf> = OnceLock::new();
+        if let Some(path) = CACHED_CORE_ARCHIVE.get() {
             return Ok(path.clone());
         }
-        let resolved = resolve_nogc_runtime_archive(None)?;
-        let _ = CACHED_NOGC_ARCHIVE.set(resolved.clone());
+        let resolved = resolve_core_runtime_archive(None)?;
+        let _ = CACHED_CORE_ARCHIVE.set(resolved.clone());
         return Ok(resolved);
     }
-    resolve_nogc_runtime_archive(triple)
+    resolve_core_runtime_archive(triple)
 }
 
-fn resolve_nogc_runtime_archive(triple: Option<&str>) -> Result<PathBuf> {
+fn resolve_core_runtime_archive(triple: Option<&str>) -> Result<PathBuf> {
     let is_msvc = triple.map_or(cfg!(target_env = "msvc"), |t| t.contains("msvc"));
     let archive_name = if is_msvc {
-        "lang_rt_nogc.lib"
+        "lrt_core.lib"
     } else {
-        "liblrt_nogc.a"
+        "liblrt_core.a"
     };
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
@@ -953,20 +964,20 @@ fn resolve_nogc_runtime_archive(triple: Option<&str>) -> Result<PathBuf> {
         }
     }
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let digest = runtime_nogc_source_digest(&root, triple)?;
+    let digest = runtime_core_source_digest(&root, triple)?;
     let cache_dir = root.join("target/rt-cache");
     let cached = cache_dir.join(format!("{digest}-{archive_name}"));
     if cached.is_file() {
         return Ok(cached);
     }
     fs::create_dir_all(&cache_dir).map_err(failure)?;
-    let lock_path = cache_dir.join(format!("{digest}.nogc.lock"));
+    let lock_path = cache_dir.join(format!("{digest}.core.lock"));
     let _lock = crate::file_lock::FileLock::acquire(&lock_path).map_err(failure)?;
     if cached.is_file() {
         return Ok(cached);
     }
-    let manifest = root.join("runtime/lang-rt-nogc-static/Cargo.toml");
-    let target = root.join("target/rt-nogc-build");
+    let manifest = root.join("runtime/lang-rt-core-static/Cargo.toml");
+    let target = root.join("target/rt-core-build");
     let cargo = find_cargo();
     let mut cmd = Command::new(cargo);
     cmd.args(["build", "--release", "--manifest-path"])
@@ -979,10 +990,10 @@ fn resolve_nogc_runtime_archive(triple: Option<&str>) -> Result<PathBuf> {
     let build = cmd.output().map_err(failure)?;
     if !build.status.success() {
         let hint = triple
-            .map(|t| format!("\n(hint: ensure `rustup target add {t}` is installed or set RIL_RUNTIME_NOGC_ARCHIVE)"))
+            .map(|t| format!("\n(hint: ensure `rustup target add {t}` is installed or set RIL_RUNTIME_CORE_ARCHIVE)"))
             .unwrap_or_default();
         return Err(failure(format!(
-            "nogc runtime archive build failed{hint}\n{}",
+            "core runtime archive build failed{hint}\n{}",
             String::from_utf8_lossy(&build.stderr)
         )));
     }
@@ -992,17 +1003,17 @@ fn resolve_nogc_runtime_archive(triple: Option<&str>) -> Result<PathBuf> {
         target.join("release").join(archive_name)
     };
     let seq = ARCHIVE_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let tmp = cache_dir.join(format!("{digest}.nogc.tmp.{}.{seq}", std::process::id()));
+    let tmp = cache_dir.join(format!("{digest}.core.tmp.{}.{seq}", std::process::id()));
     fs::copy(&built, &tmp).map_err(failure)?;
     fs::rename(&tmp, &cached).map_err(failure)?;
     Ok(cached)
 }
 
-fn runtime_nogc_source_digest(root: &Path, triple: Option<&str>) -> Result<String> {
+fn runtime_core_source_digest(root: &Path, triple: Option<&str>) -> Result<String> {
     use sha2::{Digest as _, Sha256};
 
     let mut hasher = Sha256::new();
-    hasher.update(b"nogc-");
+    hasher.update(b"core-");
     if let Some(t) = triple {
         hasher.update(t.as_bytes());
     } else {
@@ -1018,8 +1029,8 @@ fn runtime_nogc_source_digest(root: &Path, triple: Option<&str>) -> Result<Strin
     }
     let mut files = Vec::new();
     collect_files(&root.join("crates/lang-abi"), &mut files);
-    collect_files(&root.join("crates/lang-rt-nogc"), &mut files);
-    collect_files(&root.join("runtime/lang-rt-nogc-static"), &mut files);
+    collect_files(&root.join("crates/lang-rt-core"), &mut files);
+    collect_files(&root.join("runtime/lang-rt-core-static"), &mut files);
     files.sort();
     for path in files {
         if let Ok(bytes) = fs::read(&path) {
@@ -1157,7 +1168,7 @@ fn runtime_source_digest(root: &Path, triple: Option<&str>) -> Result<String> {
     }
     let mut files = Vec::new();
     collect_files(&root.join("crates/lang-abi"), &mut files);
-    collect_files(&root.join("crates/lang-rt-nogc"), &mut files);
+    collect_files(&root.join("crates/lang-rt-core"), &mut files);
     collect_files(&root.join("crates/lang-rt"), &mut files);
     collect_files(&root.join("runtime/lang-rt-static"), &mut files);
     files.sort();

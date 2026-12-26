@@ -7,15 +7,15 @@ name = "lang-abi"
 version = "0.1.0"
 
 [[package]]
-name = "lang-rt-nogc"
+name = "lang-rt-core"
 version = "0.1.0"
 dependencies = [
  "lang-abi",
 ]
 
 [[package]]
-name = "lang-rt-nogc-static"
+name = "lang-rt-core-static"
 version = "0.1.0"
 dependencies = [
- "lang-rt-nogc",
+ "lang-rt-core",
 ]

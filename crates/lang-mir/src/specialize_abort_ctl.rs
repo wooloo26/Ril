@@ -534,7 +534,7 @@ fn find_abort_ctl_site(
         {
             continue;
         }
-        let max_blocks = if program.no.is_nogc() || caller.mem_policy.is_hard_nogc() {
+        let max_blocks = if program.no.is_nogc() || caller.mem_policy.is_strict() {
             1600
         } else {
             800

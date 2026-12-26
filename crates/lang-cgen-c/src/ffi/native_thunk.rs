@@ -8,7 +8,7 @@ use super::{emit_decl_headers, wrappers::emit_all_wrappers};
 #[derive(Clone, Copy)]
 pub(super) enum WrapperTarget {
     CTarget,
-    NativeThunk { use_nogc: bool },
+    NativeThunk { use_core_rt: bool },
 }
 
 pub(super) fn find_tag_id(program: &Program, name: &str) -> u32 {
@@ -48,9 +48,9 @@ pub(crate) fn emit_c_target_wrappers(
     }
     out.push('\n');
     out.push_str("#if !defined(__STDC_NO_THREADS__) && !defined(RIL_FREESTANDING)\n");
-    out.push_str("static _Thread_local RilNogcRuntime *ril_active_ffi_rt = NULL;\n");
+    out.push_str("static _Thread_local RilCoreRuntime *ril_active_ffi_rt = NULL;\n");
     out.push_str("#else\n");
-    out.push_str("static RilNogcRuntime *ril_active_ffi_rt = NULL;\n");
+    out.push_str("static RilCoreRuntime *ril_active_ffi_rt = NULL;\n");
     out.push_str("#endif\n\n");
     out.push_str("RilFfiHandle ril_ffi_handle_alloc(void *ptr, uint32_t type_tag) {\n");
     out.push_str("    RilFfiHandle inv = {0u, 0u};\n");
@@ -70,10 +70,10 @@ pub(crate) fn emit_c_target_wrappers(
 }
 
 /// Generates `*.decl.h` headers and standalone `__ril_decl_thunk.c` source for Cranelift
-/// `--target native` linking against `liblrt_nogc.a` (`use_nogc = true`) or `liblrt.a`.
+/// `--target native` linking against `liblrt_core.a` (`use_core_rt = true`) or `liblrt.a`.
 pub fn emit_native_decl_c_artifacts(
     program: &Program,
-    use_nogc: bool,
+    use_core_rt: bool,
 ) -> Result<(Vec<(String, String)>, String), Diagnostic> {
     let decl_headers = emit_decl_headers(program)?;
     let mut c = String::new();
@@ -94,7 +94,7 @@ pub fn emit_native_decl_c_artifacts(
     }
     c.push('\n');
 
-    // Minimal ABI constants and extern declarations matching `lang-abi` / `lang-rt-nogc` / `lang-rt`.
+    // Minimal ABI constants and extern declarations matching `lang-abi` / `lang-rt-core` / `lang-rt`.
     c.push_str(
         r#"#define RIL_TAG_UNIT UINT64_C(0)
 #define RIL_TAG_FALSE UINT64_C(2)
@@ -231,7 +231,7 @@ void *ril_ffi_handle_take(RilFfiHandle h, uint32_t expected_tag) {
 "#,
     );
 
-    if !use_nogc {
+    if !use_core_rt {
         c.push_str(
             r#"
 extern uint64_t lrt_tag1(void *rt, uint64_t tag_id, uint64_t payload);
@@ -261,7 +261,7 @@ static inline uintptr_t ril_thunk_active_arena(void *rt) {
     }
 
     c.push('\n');
-    emit_all_wrappers(program, WrapperTarget::NativeThunk { use_nogc }, &mut c)?;
+    emit_all_wrappers(program, WrapperTarget::NativeThunk { use_core_rt }, &mut c)?;
     Ok((decl_headers, c))
 }
 
@@ -269,29 +269,29 @@ pub(super) fn emit_alloc_helpers(target: WrapperTarget, out: &mut String) {
     match target {
         WrapperTarget::CTarget => {
             out.push_str(
-                r#"static inline uint64_t ril_ffi_alloc_tag1(RilNogcRuntime *rt, uint32_t tag_id, uint64_t payload) {
+                r#"static inline uint64_t ril_ffi_alloc_tag1(RilCoreRuntime *rt, uint32_t tag_id, uint64_t payload) {
     uint64_t obj = ril_arena_tag_new(rt, (uint64_t)tag_id, 1u);
     ril_store(rt, obj, ril_tag_int(0), payload);
     return obj;
 }
 
-static inline uint64_t ril_ffi_alloc_record(RilNogcRuntime *rt, uint32_t shape_id, size_t len) {
+static inline uint64_t ril_ffi_alloc_record(RilCoreRuntime *rt, uint32_t shape_id, size_t len) {
     return ril_arena_record_new(rt, (uint64_t)shape_id, (uint64_t)len);
 }
 
-static inline uint64_t ril_ffi_box_f64(RilNogcRuntime *rt, double v) {
+static inline uint64_t ril_ffi_box_f64(RilCoreRuntime *rt, double v) {
     return ril_arena_box_f64(rt, v);
 }
 
-static inline uint64_t ril_ffi_load_field(RilNogcRuntime *rt, uint64_t obj, size_t idx) {
+static inline uint64_t ril_ffi_load_field(RilCoreRuntime *rt, uint64_t obj, size_t idx) {
     return ril_load(rt, obj, ril_tag_int((int64_t)idx));
 }
 
-static inline void ril_ffi_store_field(RilNogcRuntime *rt, uint64_t obj, size_t idx, uint64_t val) {
+static inline void ril_ffi_store_field(RilCoreRuntime *rt, uint64_t obj, size_t idx, uint64_t val) {
     (void)ril_store(rt, obj, ril_tag_int((int64_t)idx), val);
 }
 
-static inline uint32_t ril_ffi_tag_id(RilNogcRuntime *rt, uint64_t val) {
+static inline uint32_t ril_ffi_tag_id(RilCoreRuntime *rt, uint64_t val) {
     (void)rt;
     if ((val & 7u) == RIL_UNIT_TAG_BITS) return (uint32_t)(val >> 3);
     if (val != 0 && (val & 7u) == 0) {
@@ -301,11 +301,11 @@ static inline uint32_t ril_ffi_tag_id(RilNogcRuntime *rt, uint64_t val) {
     return UINT32_MAX;
 }
 
-static inline uint64_t ril_ffi_tag_payload(RilNogcRuntime *rt, uint64_t val, size_t idx) {
+static inline uint64_t ril_ffi_tag_payload(RilCoreRuntime *rt, uint64_t val, size_t idx) {
     return ril_load(rt, val, ril_tag_int((int64_t)idx));
 }
 
-static inline uint64_t ril_ffi_tag_make(RilNogcRuntime *rt, uint32_t tag_id, const uint64_t *payloads, size_t count) {
+static inline uint64_t ril_ffi_tag_make(RilCoreRuntime *rt, uint32_t tag_id, const uint64_t *payloads, size_t count) {
     if (count == 0u) return (((uint64_t)tag_id) << 3) | RIL_UNIT_TAG_BITS;
     uint64_t obj = ril_arena_tag_new(rt, (uint64_t)tag_id, (uint64_t)count);
     for (size_t i = 0; i < count; i++) {
@@ -316,8 +316,8 @@ static inline uint64_t ril_ffi_tag_make(RilNogcRuntime *rt, uint32_t tag_id, con
 "#,
             );
         }
-        WrapperTarget::NativeThunk { use_nogc } => {
-            if use_nogc {
+        WrapperTarget::NativeThunk { use_core_rt } => {
+            if use_core_rt {
                 out.push_str(
                     r#"static inline uint64_t ril_ffi_alloc_tag1(void *rt, uint32_t tag_id, uint64_t payload) {
     uint64_t obj = lrt_arena_tag_new(rt, (uint64_t)tag_id, 1u);
@@ -515,7 +515,7 @@ static inline void ril_ffi_arr_set(RilRawVec *v, size_t idx, uint64_t val) {
 
 pub(super) fn emit_fault_builder(program: &Program, target: WrapperTarget, out: &mut String) {
     let rt_ty = match target {
-        WrapperTarget::CTarget => "RilNogcRuntime *",
+        WrapperTarget::CTarget => "RilCoreRuntime *",
         WrapperTarget::NativeThunk { .. } => "void *",
     };
     let ok_id = find_tag_id(program, "Ok");

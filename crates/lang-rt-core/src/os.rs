@@ -1,5 +1,5 @@
-//! Thin OS/libc abstraction layer so `lang-rt-nogc` compiles as `#![no_std]` for standalone
-//! `liblrt_nogc.a` archives (avoiding linking Rust `std`, shrinking binaries from ~2.9 MB to ~25 KB)
+//! Thin OS/libc abstraction layer so `lang-rt-core` compiles as `#![no_std]` for standalone
+//! `liblrt_core.a` archives (avoiding linking Rust `std`, shrinking binaries from ~2.9 MB to ~25 KB)
 //! while continuing to work seamlessly inside `std` host builds (JIT & Windows).
 
 #[cfg(all(feature = "no-std", unix))]

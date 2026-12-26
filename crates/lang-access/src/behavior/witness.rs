@@ -389,7 +389,7 @@ impl<'a> Collector<'a> {
             }
         }
 
-        // Evaluate `@no(...)` contracts and `runtime = "nogc"` package requirements.
+        // Evaluate `@no(...)` contracts and `no = ["gc"]` package requirements.
         for check in &self.forbid_checks {
             let kind = BKind::from_forbidden(check.behavior);
             match check.target {

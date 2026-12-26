@@ -1,6 +1,6 @@
 [workspace]
 members = ["crates/*"]
-exclude = ["runtime/lang-rt-static", "runtime/lang-rt-nogc-static", "fuzz"]
+exclude = ["runtime/lang-rt-static", "runtime/lang-rt-core-static", "fuzz"]
 resolver = "3"
 
 [workspace.package]
@@ -42,7 +42,7 @@ lang-cgen-c = { path = "crates/lang-cgen-c" }
 lang-cgen-js = { path = "crates/lang-cgen-js" }
 lang-cgen-py = { path = "crates/lang-cgen-py" }
 lang-rt = { path = "crates/lang-rt" }
-lang-rt-nogc = { path = "crates/lang-rt-nogc" }
+lang-rt-core = { path = "crates/lang-rt-core" }
 lang-driver = { path = "crates/lang-driver", default-features = false }
 lang-lsp = { path = "crates/lang-lsp" }
 lang-test = { path = "crates/lang-test" }

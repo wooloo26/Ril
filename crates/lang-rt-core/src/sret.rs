@@ -1,11 +1,11 @@
 use lang_abi::heap::{
-    FLAG_HAS_NESTED_PTRS, FLAG_NON_GC, KIND_F64, KIND_RECORD, KIND_TAG_N, KIND_TAG1, KIND_TAG2,
+    FLAG_HAS_NESTED_PTRS, FLAG_UNMANAGED, KIND_F64, KIND_RECORD, KIND_TAG_N, KIND_TAG1, KIND_TAG2,
     KIND_TUPLE,
 };
 
-use crate::{NogcHeader, NogcSeqHeader, NogcTag1, NogcTag2};
+use crate::{ObjHeader, ObjSeqHeader, ObjTag1, ObjTag2};
 
-/// Deep-copies a flat `FLAG_NON_GC` stack composite graph into a caller-allocated `sret` buffer.
+/// Deep-copies a flat `FLAG_UNMANAGED` stack composite graph into a caller-allocated `sret` buffer.
 ///
 /// Immediate scalars, unit tags, and GC-managed pointers are returned unchanged.
 /// Nested composite pointers are identified strictly via `FLAG_HAS_NESTED_PTRS` + the `ptr_mask`
@@ -16,7 +16,7 @@ use crate::{NogcHeader, NogcSeqHeader, NogcTag1, NogcTag2};
 /// the flat composite layout computed by `TypedProgram::flat_sret_bytes`.
 #[allow(
     unsafe_code,
-    reason = "copies flat FLAG_NON_GC composite graph into caller stack sret buffer"
+    reason = "copies flat FLAG_UNMANAGED composite graph into caller stack sret buffer"
 )]
 pub unsafe fn sret_copy(dst_buf: *mut u8, val: u64) -> u64 {
     if dst_buf.is_null() || val == 0 || (val & 7) != 0 {
@@ -36,9 +36,9 @@ unsafe fn sret_copy_inner(dst_buf: *mut u8, cursor: &mut usize, val: u64) -> u64
     if val == 0 || (val & 7) != 0 {
         return val;
     }
-    // SAFETY: aligned non-null pointer has valid `NogcHeader`.
-    let hdr = unsafe { &*(val as *const NogcHeader) };
-    if (hdr.flags & FLAG_NON_GC) == 0 {
+    // SAFETY: aligned non-null pointer has valid `ObjHeader`.
+    let hdr = unsafe { &*(val as *const ObjHeader) };
+    if (hdr.flags & FLAG_UNMANAGED) == 0 {
         return val;
     }
     let has_nested = (hdr.flags & FLAG_HAS_NESTED_PTRS) != 0;
@@ -50,21 +50,21 @@ unsafe fn sret_copy_inner(dst_buf: *mut u8, cursor: &mut usize, val: u64) -> u64
     };
     let (node_bytes, fields_off, field_count) = match hdr.kind {
         KIND_TAG1 => (
-            core::mem::size_of::<NogcTag1>(),
+            core::mem::size_of::<ObjTag1>(),
             lang_abi::layout::TAG_PAYLOAD_OFF,
             1usize,
         ),
         KIND_TAG2 => (
-            core::mem::size_of::<NogcTag2>(),
+            core::mem::size_of::<ObjTag2>(),
             lang_abi::layout::TAG2_A_OFF,
             2usize,
         ),
         KIND_F64 => (24usize, 0usize, 0usize),
         KIND_RECORD | KIND_TUPLE | KIND_TAG_N => {
-            // SAFETY: `NogcSeqHeader` layout matches `KIND_RECORD`/`KIND_TUPLE`/`KIND_TAG_N`.
-            let len = unsafe { (*(val as *const NogcSeqHeader)).len };
+            // SAFETY: `ObjSeqHeader` layout matches `KIND_RECORD`/`KIND_TUPLE`/`KIND_TAG_N`.
+            let len = unsafe { (*(val as *const ObjSeqHeader)).len };
             (
-                core::mem::size_of::<NogcSeqHeader>() + len * 8,
+                core::mem::size_of::<ObjSeqHeader>() + len * 8,
                 lang_abi::layout::SEQ_ITEMS_OFF,
                 len,
             )
@@ -86,10 +86,10 @@ unsafe fn sret_copy_inner(dst_buf: *mut u8, cursor: &mut usize, val: u64) -> u64
         core::ptr::copy_nonoverlapping(val as *const u8, dst_node, node_bytes);
     }
     // Clear `FLAG_ARENA` on copied stack node so it is treated as a pure stack composite.
-    // SAFETY: `dst_node` begins with `NogcHeader`.
+    // SAFETY: `dst_node` begins with `ObjHeader`.
     unsafe {
-        (*dst_node.cast::<NogcHeader>()).flags = FLAG_NON_GC | (hdr.flags & FLAG_HAS_NESTED_PTRS);
-        (*dst_node.cast::<NogcHeader>()).next = core::ptr::null_mut();
+        (*dst_node.cast::<ObjHeader>()).flags = FLAG_UNMANAGED | (hdr.flags & FLAG_HAS_NESTED_PTRS);
+        (*dst_node.cast::<ObjHeader>()).next = core::ptr::null_mut();
     }
     if ptr_mask != 0 && field_count > 0 {
         // SAFETY: `dst_node + fields_off` holds `field_count` 64-bit words.

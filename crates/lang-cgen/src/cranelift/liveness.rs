@@ -431,7 +431,7 @@ fn inst_safepoint_kind(
         | Instruction::StaticBytes(_) => SafepointKind::Hot,
         Instruction::BoxU64(_) | Instruction::BoxI64(_) => SafepointKind::Cold,
         Instruction::IntBinOp { .. } | Instruction::IntUnaryOp { .. } => {
-            if lang_mir::int_op_is_nogc_inline(function, dst, inst) {
+            if lang_mir::int_op_is_small_inline(function, dst, inst) {
                 SafepointKind::None
             } else {
                 SafepointKind::Cold

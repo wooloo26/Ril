@@ -4,7 +4,7 @@ use lang_abi::{
 };
 
 use crate::{
-    NogcRuntime, arena_array_with_capacity, arena_box_f64, arena_current,
+    CoreRuntime, arena_array_with_capacity, arena_box_f64, arena_current,
     arena_f64_array_with_capacity, arena_fixed_enter, arena_in_region_enter, arena_in_region_exit,
     arena_raw64_array_with_capacity, arena_record_new, arena_scope_abort, arena_scope_enter,
     arena_scope_exit_nogc, arena_scoped_enter, arena_tag_new, arena_tuple_new, tag_small_int,
@@ -12,7 +12,7 @@ use crate::{
 };
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lrt_arena_scope_enter(rt: *mut NogcRuntime, arena: u64) -> u64 {
+pub unsafe extern "C" fn lrt_arena_scope_enter(rt: *mut CoreRuntime, arena: u64) -> u64 {
     if rt.is_null() {
         return 0;
     }
@@ -27,7 +27,7 @@ pub unsafe extern "C" fn lrt_arena_scope_enter(rt: *mut NogcRuntime, arena: u64)
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lrt_arena_fixed_enter(
-    rt: *mut NogcRuntime,
+    rt: *mut CoreRuntime,
     state_buf: u64,
     backing: u64,
 ) -> u64 {
@@ -39,7 +39,7 @@ pub unsafe extern "C" fn lrt_arena_fixed_enter(
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lrt_arena_scoped_enter(rt: *mut NogcRuntime, cap: u64) -> u64 {
+pub unsafe extern "C" fn lrt_arena_scoped_enter(rt: *mut CoreRuntime, cap: u64) -> u64 {
     if rt.is_null() {
         return 0;
     }
@@ -54,7 +54,7 @@ pub unsafe extern "C" fn lrt_arena_scoped_enter(rt: *mut NogcRuntime, cap: u64) 
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lrt_arena_scope_exit(
-    rt: *mut NogcRuntime,
+    rt: *mut CoreRuntime,
     token: u64,
     ret_val: u64,
 ) -> u64 {
@@ -73,7 +73,7 @@ pub unsafe extern "C" fn lrt_arena_scope_exit(
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lrt_arena_scope_abort(rt: *mut NogcRuntime, token: u64) -> u64 {
+pub unsafe extern "C" fn lrt_arena_scope_abort(rt: *mut CoreRuntime, token: u64) -> u64 {
     if rt.is_null() {
         return TAG_UNIT;
     }
@@ -82,7 +82,7 @@ pub unsafe extern "C" fn lrt_arena_scope_abort(rt: *mut NogcRuntime, token: u64)
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lrt_arena_current(rt: *mut NogcRuntime) -> u64 {
+pub unsafe extern "C" fn lrt_arena_current(rt: *mut CoreRuntime) -> u64 {
     if rt.is_null() {
         return tag_small_int(0);
     }
@@ -91,7 +91,7 @@ pub unsafe extern "C" fn lrt_arena_current(rt: *mut NogcRuntime) -> u64 {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lrt_arena_in_region_enter(rt: *mut NogcRuntime, token: u64) -> u64 {
+pub unsafe extern "C" fn lrt_arena_in_region_enter(rt: *mut CoreRuntime, token: u64) -> u64 {
     if rt.is_null() {
         return tag_small_int(0);
     }
@@ -100,7 +100,7 @@ pub unsafe extern "C" fn lrt_arena_in_region_enter(rt: *mut NogcRuntime, token: 
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lrt_arena_in_region_exit(rt: *mut NogcRuntime, saved_prev: u64) -> u64 {
+pub unsafe extern "C" fn lrt_arena_in_region_exit(rt: *mut CoreRuntime, saved_prev: u64) -> u64 {
     if rt.is_null() {
         return TAG_UNIT;
     }
@@ -109,7 +109,7 @@ pub unsafe extern "C" fn lrt_arena_in_region_exit(rt: *mut NogcRuntime, saved_pr
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lrt_arena_take_oom(rt: *mut NogcRuntime) -> u64 {
+pub unsafe extern "C" fn lrt_arena_take_oom(rt: *mut CoreRuntime) -> u64 {
     if rt.is_null() {
         return TAG_FALSE;
     }
@@ -125,13 +125,13 @@ pub unsafe extern "C" fn lrt_arena_take_oom(rt: *mut NogcRuntime) -> u64 {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lrt_arena_array_new(rt: *mut NogcRuntime) -> u64 {
+pub unsafe extern "C" fn lrt_arena_array_new(rt: *mut CoreRuntime) -> u64 {
     // SAFETY: forwards to `lrt_arena_array_with_capacity`.
     unsafe { lrt_arena_array_with_capacity(rt, tag_small_int(0)) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lrt_arena_array_with_capacity(rt: *mut NogcRuntime, cap_val: u64) -> u64 {
+pub unsafe extern "C" fn lrt_arena_array_with_capacity(rt: *mut CoreRuntime, cap_val: u64) -> u64 {
     let active = if rt.is_null() {
         0
     } else {
@@ -150,14 +150,14 @@ pub unsafe extern "C" fn lrt_arena_array_with_capacity(rt: *mut NogcRuntime, cap
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lrt_arena_f64_array_new(rt: *mut NogcRuntime) -> u64 {
+pub unsafe extern "C" fn lrt_arena_f64_array_new(rt: *mut CoreRuntime) -> u64 {
     // SAFETY: forwards to `lrt_arena_f64_array_with_capacity`.
     unsafe { lrt_arena_f64_array_with_capacity(rt, tag_small_int(0)) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lrt_arena_f64_array_with_capacity(
-    rt: *mut NogcRuntime,
+    rt: *mut CoreRuntime,
     cap_val: u64,
 ) -> u64 {
     let active = if rt.is_null() {
@@ -178,14 +178,14 @@ pub unsafe extern "C" fn lrt_arena_f64_array_with_capacity(
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lrt_arena_raw64_array_new(rt: *mut NogcRuntime, elem_kind: u64) -> u64 {
+pub unsafe extern "C" fn lrt_arena_raw64_array_new(rt: *mut CoreRuntime, elem_kind: u64) -> u64 {
     // SAFETY: forwards to `lrt_arena_raw64_array_with_capacity`.
     unsafe { lrt_arena_raw64_array_with_capacity(rt, elem_kind, tag_small_int(0)) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lrt_arena_raw64_array_with_capacity(
-    rt: *mut NogcRuntime,
+    rt: *mut CoreRuntime,
     elem_kind: u64,
     cap_val: u64,
 ) -> u64 {
@@ -207,7 +207,7 @@ pub unsafe extern "C" fn lrt_arena_raw64_array_with_capacity(
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lrt_arena_record_new(rt: *mut NogcRuntime, shape: u64, len: u64) -> u64 {
+pub unsafe extern "C" fn lrt_arena_record_new(rt: *mut CoreRuntime, shape: u64, len: u64) -> u64 {
     let active = if rt.is_null() {
         0
     } else {
@@ -225,7 +225,7 @@ pub unsafe extern "C" fn lrt_arena_record_new(rt: *mut NogcRuntime, shape: u64, 
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lrt_arena_tuple_new(rt: *mut NogcRuntime, len: u64) -> u64 {
+pub unsafe extern "C" fn lrt_arena_tuple_new(rt: *mut CoreRuntime, len: u64) -> u64 {
     let active = if rt.is_null() {
         0
     } else {
@@ -243,7 +243,7 @@ pub unsafe extern "C" fn lrt_arena_tuple_new(rt: *mut NogcRuntime, len: u64) -> 
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lrt_arena_tag_new(rt: *mut NogcRuntime, tag_id: u64, len: u64) -> u64 {
+pub unsafe extern "C" fn lrt_arena_tag_new(rt: *mut CoreRuntime, tag_id: u64, len: u64) -> u64 {
     let active = if rt.is_null() {
         0
     } else {
@@ -261,8 +261,8 @@ pub unsafe extern "C" fn lrt_arena_tag_new(rt: *mut NogcRuntime, tag_id: u64, le
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn lrt_arena_box_f64(rt: *mut NogcRuntime, val: f64) -> u64 {
-    // SAFETY: `rt` is a valid live `NogcRuntime`.
+pub extern "C" fn lrt_arena_box_f64(rt: *mut CoreRuntime, val: f64) -> u64 {
+    // SAFETY: `rt` is a valid live `CoreRuntime`.
     let arena = unsafe { (*rt).active_arena };
     // SAFETY: `arena` is null or a live `SysArenaHeader`.
     let out = unsafe { arena_box_f64(arena, val) };

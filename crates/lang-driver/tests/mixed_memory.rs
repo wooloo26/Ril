@@ -189,8 +189,8 @@ fn main() @io -> () {
 }
 
 #[test]
-fn hard_arena_nogc_recur_pushes_boxed_f64_tuples_and_evacuates_without_aliasing()
--> Result<(), String> {
+fn strict_arena_recur_pushes_boxed_f64_tuples_and_evacuates_without_aliasing() -> Result<(), String>
+{
     let source = r#"
 use std/io
 use std/sys

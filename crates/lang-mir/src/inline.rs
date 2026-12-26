@@ -484,16 +484,16 @@ fn callee_has_nogc_local_allocs(callee: &Function) -> bool {
 
 /// Enforces GC / NoGC / Arena memory-policy safety across inlining boundaries.
 pub(crate) fn can_inline_across_policy(caller: &Function, callee: &Function) -> bool {
-    if caller.mem_policy.is_hard_nogc() && !callee.mem_policy.is_nogc_code() {
+    if caller.mem_policy.is_strict() && !callee.mem_policy.is_unmanaged() {
         return false;
     }
-    if callee.mem_policy == crate::FnMemPolicy::HardArenaNoGc
-        && caller.mem_policy != crate::FnMemPolicy::HardArenaNoGc
+    if callee.mem_policy == crate::MemPolicy::StrictArena
+        && caller.mem_policy != crate::MemPolicy::StrictArena
     {
         return false;
     }
-    if !caller.mem_policy.is_hard_nogc()
-        && callee.mem_policy.is_hard_nogc()
+    if !caller.mem_policy.is_strict()
+        && callee.mem_policy.is_strict()
         && (callee.sret_bytes > 0 || callee_has_nogc_local_allocs(callee))
     {
         return false;
@@ -519,7 +519,7 @@ fn should_inline_callee(
     if callee.blocks.len() < 2 || !is_root_fail_block(callee) {
         return false;
     }
-    let caller_nogc = is_nogc || caller.mem_policy.is_hard_nogc();
+    let caller_nogc = is_nogc || caller.mem_policy.is_strict();
     let max_caller_blocks = if caller_nogc { 1600 } else { MAX_CALLER_BLOCKS };
     if caller.blocks.len() + callee.blocks.len() > max_caller_blocks {
         return false;

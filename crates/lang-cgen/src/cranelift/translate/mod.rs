@@ -34,7 +34,7 @@ const HDR_FLAGS_OFF: i32 = lang_abi::layout::HDR_FLAGS_OFF as i32;
 const HDR_AUX_OFF: i32 = lang_abi::layout::HDR_AUX_OFF as i32;
 const FLAG_YOUNG: i64 = lang_abi::heap::FLAG_YOUNG as i64;
 const FLAG_REMEMBERED: i64 = lang_abi::heap::FLAG_REMEMBERED as i64;
-const FLAG_NON_GC: i64 = lang_abi::heap::FLAG_NON_GC as i64;
+const FLAG_UNMANAGED: i64 = lang_abi::heap::FLAG_UNMANAGED as i64;
 const F64_BITS_OFF: i32 = lang_abi::layout::F64_BITS_OFF as i32;
 const TAG_PAYLOAD_OFF: i32 = lang_abi::layout::TAG_PAYLOAD_OFF as i32;
 const REC_LEN_OFF: i32 = lang_abi::layout::REC_LEN_OFF as i32;
@@ -238,7 +238,7 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                             ),
                         };
                         let meta_word = (kind_byte & 0xFF)
-                            | ((i64::from(lang_abi::heap::FLAG_NON_GC) & 0xFF) << 8)
+                            | ((i64::from(lang_abi::heap::FLAG_UNMANAGED) & 0xFF) << 8)
                             | ((aux_word & 0xFFFF_FFFF) << 32);
                         let meta_val = builder.ins().iconst(types::I64, meta_word);
                         let len_val = builder
@@ -304,7 +304,7 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                             builder.ins().stack_store(types::I64, mask_val, slot, 0);
                         }
                         let zero64 = builder.ins().iconst(types::I64, 0);
-                        let flags = lang_abi::heap::FLAG_NON_GC
+                        let flags = lang_abi::heap::FLAG_UNMANAGED
                             | if has_nested {
                                 lang_abi::heap::FLAG_HAS_NESTED_PTRS
                             } else {
@@ -435,7 +435,7 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                         let bits = builder
                             .ins()
                             .bitcast(types::I64, ir::MemFlagsData::new(), v);
-                        if self.use_nogc || function.mem_policy.is_hard_nogc() {
+                        if self.use_core_rt || function.mem_policy.is_strict() {
                             let slot = builder.create_sized_stack_slot(ir::StackSlotData::new(
                                 ir::StackSlotKind::ExplicitSlot,
                                 24,
@@ -444,7 +444,7 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                             let addr = builder.ins().stack_addr(types::I64, slot, 0);
                             let zero64 = builder.ins().iconst(types::I64, 0);
                             let hdr_meta =
-                                (KIND_F64 as u64) | ((lang_abi::heap::FLAG_NON_GC as u64) << 8);
+                                (KIND_F64 as u64) | ((lang_abi::heap::FLAG_UNMANAGED as u64) << 8);
                             let meta_val = builder.ins().iconst(types::I64, hdr_meta as i64);
                             builder.ins().stack_store(types::I64, zero64, slot, 0);
                             builder.ins().stack_store(types::I64, meta_val, slot, 8);
@@ -805,7 +805,7 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                             &mut builder,
                             rt,
                             instruction,
-                            function.mem_policy.is_hard_nogc(),
+                            function.mem_policy.is_strict(),
                         )?;
                         registers.insert(*result, value);
                         store_root(&mut builder, root_frame, &root_layout, *result, value);
@@ -1012,7 +1012,7 @@ impl<M: Module> MirToClifTranslator<'_, M> {
         builder: &mut FunctionBuilder<'_>,
         rt: Value,
         instruction: &Instruction,
-        fn_hard_nogc: bool,
+        fn_strict_flat: bool,
     ) -> Result<Value> {
         match instruction {
             Instruction::Environment
@@ -1088,8 +1088,8 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                     .get(*blob_id)
                     .copied()
                     .ok_or_else(|| diagnostic(format!("invalid rodata blob id {blob_id}")))?;
-                if self.use_nogc
-                    || (fn_hard_nogc && matches!(instruction, Instruction::StaticBytes(_)))
+                if self.use_core_rt
+                    || (fn_strict_flat && matches!(instruction, Instruction::StaticBytes(_)))
                 {
                     return self.emit_nogc_static_bytes(builder, id, byte_len);
                 }
@@ -1122,8 +1122,8 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                     self.data_pool.insert(data.clone(), id);
                     id
                 };
-                if (self.use_nogc && !matches!(instruction, Instruction::Integer(_)))
-                    || (fn_hard_nogc && matches!(instruction, Instruction::Bytes(_)))
+                if (self.use_core_rt && !matches!(instruction, Instruction::Integer(_)))
+                    || (fn_strict_flat && matches!(instruction, Instruction::Bytes(_)))
                 {
                     return self.emit_nogc_static_bytes(builder, id, data.len());
                 }
@@ -1153,9 +1153,9 @@ impl<M: Module> MirToClifTranslator<'_, M> {
         let mut desc = DataDescription::new();
         desc.set_align(8);
         let mut buf = [0u8; 32];
-        // NogcHeader: next=0 (0..8), kind=KIND_STATIC_BYTES (8), flags=FLAG_NON_GC (9)
+        // ObjHeader: next=0 (0..8), kind=KIND_STATIC_BYTES (8), flags=FLAG_UNMANAGED (9)
         buf[8] = lang_abi::heap::KIND_STATIC_BYTES;
-        buf[9] = lang_abi::heap::FLAG_NON_GC;
+        buf[9] = lang_abi::heap::FLAG_UNMANAGED;
         // len at offset 24..32
         buf[24..32].copy_from_slice(&(byte_len as u64).to_ne_bytes());
         desc.define(Box::new(buf));

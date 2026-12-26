@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, HashMap};
 use lang_abi::ops::RuntimeOp;
 
 use crate::{
-    Block, BlockId, FnMemPolicy, Function, Instruction, MemDomain, MirTy, Program, Register,
-    Target, Terminator,
+    Block, BlockId, Function, Instruction, MemDomain, MemPolicy, MirTy, Program, Register, Target,
+    Terminator,
 };
 
 /// Returns `true` if `op` allocates a new object inside the currently active `Sys::Arena`.
@@ -39,7 +39,7 @@ pub(crate) const fn arena_scope_delta(op: RuntimeOp) -> i32 {
 pub(crate) fn compute_arena_depths(
     func: &Function,
 ) -> (HashMap<BlockId, usize>, HashMap<BlockId, BlockId>) {
-    let initial_depth = usize::from(func.mem_policy == FnMemPolicy::HardArenaNoGc);
+    let initial_depth = usize::from(func.mem_policy == MemPolicy::StrictArena);
     let mut entry_depth: HashMap<BlockId, usize> = HashMap::new();
     let mut entry_unwind: HashMap<BlockId, BlockId> = HashMap::new();
     let root_unwind = if func.blocks.len() > 1 {
@@ -145,8 +145,8 @@ fn propagate_depth(map: &mut HashMap<BlockId, usize>, succ: BlockId, depth: usiz
     }
 }
 
-/// Rewrites surviving `Instruction::BoxF64(raw)` instructions inside `HardArenaNoGc` functions
-/// or inside active `Sys::Arena` scopes of `HardNoGc` functions into `Terminator::Invoke` of
+/// Rewrites surviving `Instruction::BoxF64(raw)` instructions inside `StrictArena` functions
+/// or inside active `Sys::Arena` scopes of `StrictFlat` functions into `Terminator::Invoke` of
 /// `RuntimeOp::ArenaBoxF64`, preventing prologue stack-slot aliasing across arena loops and
 /// dangling stack pointers across arena evacuation.
 pub(crate) fn rewrite_arena_box_f64(program: &mut Program) {
@@ -154,7 +154,7 @@ pub(crate) fn rewrite_arena_box_f64(program: &mut Program) {
         return;
     }
     for func in &mut program.functions {
-        if !func.mem_policy.is_hard_nogc() {
+        if !func.mem_policy.is_strict() {
             continue;
         }
         loop {
@@ -351,7 +351,7 @@ fn classify_inst_domain(func: &Function, dst: Register, inst: &Instruction) -> M
         | Instruction::StackCompositeInit { .. }
         | Instruction::StackSretBuf(_) => MemDomain::Stack,
         Instruction::BoxF64(_) => {
-            if func.mem_policy.is_hard_nogc() {
+            if func.mem_policy.is_strict() {
                 MemDomain::Stack
             } else {
                 MemDomain::GcHeap
@@ -473,7 +473,7 @@ fn classify_runtime_op_domain(func: &Function, dst: Register, op: RuntimeOp) -> 
     }
     if matches!(
         op,
-        RuntimeOp::NogcToGc
+        RuntimeOp::PromoteToGc
             | RuntimeOp::Record0
             | RuntimeOp::Record1
             | RuntimeOp::Record2

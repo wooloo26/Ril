@@ -100,7 +100,7 @@ fn validate_function(
                         func.name
                     )));
                 }
-                Instruction::RuntimeCall { op, .. } if !op.is_nogc_safe() => {
+                Instruction::RuntimeCall { op, .. } if !op.is_core_rt() => {
                     return Err(Diagnostic::unsupported(format!(
                         "C target forbids GC runtime op `{op:?}` in `{}`",
                         func.name
@@ -118,7 +118,7 @@ fn validate_function(
                         func.name
                     )));
                 }
-                Target::Runtime(op) if op.is_nogc_safe() => {}
+                Target::Runtime(op) if op.is_core_rt() => {}
                 Target::Runtime(op) => {
                     return Err(Diagnostic::unsupported(format!(
                         "C target forbids GC runtime call `{op:?}` in `{}`",

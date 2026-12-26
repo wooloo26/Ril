@@ -1446,7 +1446,7 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         | RuntimeOp::NetUdpRecvFrom => "$err(13n)".to_owned(),
 
         RuntimeOp::SretCopy => a1.to_string(),
-        RuntimeOp::NogcToGc => a0.to_string(),
+        RuntimeOp::PromoteToGc => a0.to_string(),
         RuntimeOp::OutBufRead => format!("{a0}[0]"),
         RuntimeOp::ArraySplitView => format!("$ops.arraySplitView($rt, {a0}, {a1}, {a2})"),
         RuntimeOp::ArraySplitCommit => format!("$ops.arraySplitCommit($rt, {a0}, {a1}, {a2})"),

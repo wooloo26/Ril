@@ -93,7 +93,7 @@ fn emit_callback_trampoline(
     let ret_c = reg.return_c_type(cb_result)?;
     let is_c_target = matches!(target, WrapperTarget::CTarget);
     let rt_ptr_ty = if is_c_target {
-        "RilNogcRuntime *"
+        "RilCoreRuntime *"
     } else {
         "void *"
     };
@@ -202,7 +202,7 @@ fn emit_callback_trampoline(
                 );
                 let _ = writeln!(out, "    ril_memset(&{rec_var}, 0, sizeof({rec_var}));");
                 let _ = writeln!(out, "    {rec_var}.hdr.header.kind = RIL_KIND_RECORD;");
-                let _ = writeln!(out, "    {rec_var}.hdr.header.flags = RIL_FLAG_NON_GC;");
+                let _ = writeln!(out, "    {rec_var}.hdr.header.flags = RIL_FLAG_UNMANAGED;");
                 let _ = writeln!(out, "    {rec_var}.hdr.header.aux = {shape_id}u;");
                 let _ = writeln!(out, "    {rec_var}.hdr.len = {}u;", fields.len());
                 for (fi, f) in fields.iter().enumerate() {
@@ -297,7 +297,7 @@ fn emit_one_wrapper(
 ) -> Result<(), Diagnostic> {
     let is_nogc_target = matches!(
         target,
-        WrapperTarget::CTarget | WrapperTarget::NativeThunk { use_nogc: true }
+        WrapperTarget::CTarget | WrapperTarget::NativeThunk { use_core_rt: true }
     );
     if is_nogc_target {
         let needs_gc = ffn
@@ -357,7 +357,7 @@ fn emit_one_wrapper(
             let ret_c = if ret_is_f64 { "double" } else { "uint64_t" };
             let _ = write!(
                 out,
-                "static {ret_c} {}(RilNogcRuntime *rt",
+                "static {ret_c} {}(RilCoreRuntime *rt",
                 c_wrapper_symbol(ffn)
             );
             for (i, p) in ffn.params.iter().enumerate() {
@@ -389,7 +389,7 @@ fn emit_one_wrapper(
     );
     let _ = writeln!(out, "    (void)fault;");
     if matches!(target, WrapperTarget::CTarget) {
-        let _ = writeln!(out, "    RilNogcRuntime *_prev_ffi_rt = ril_active_ffi_rt;");
+        let _ = writeln!(out, "    RilCoreRuntime *_prev_ffi_rt = ril_active_ffi_rt;");
     }
     // Whether the entire call is statically infallible post-call (no fault channel, no post-call
     // validation on return or any `mut` param), allowing zero-copy direct `mut Sys::Buffer<T>` views.
@@ -912,7 +912,7 @@ fn emit_one_wrapper(
                     .ok_or_else(|| Diagnostic::unsupported("missing callback trampoline"))?;
                 if *zero_capture {
                     let rt_ptr_ty = match target {
-                        WrapperTarget::CTarget => "RilNogcRuntime *",
+                        WrapperTarget::CTarget => "RilCoreRuntime *",
                         WrapperTarget::NativeThunk { .. } => "void *",
                     };
                     let _ = writeln!(out, "    uint64_t _prev_cfn_addr_{i} = {ctx_or_slot}_addr;");

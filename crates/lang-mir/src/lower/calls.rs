@@ -48,7 +48,7 @@ impl Builder<'_, '_> {
                         statics,
                         alloc_mode: self.alloc_mode,
                         for_addr_taken: true,
-                        caller_hard_nogc: self.function.mem_policy.is_hard_nogc(),
+                        caller_strict_flat: self.function.mem_policy.is_strict(),
                     });
                     return Ok(self.instruction(Instruction::FunctionAddress(id)));
                 }
@@ -229,7 +229,7 @@ impl Builder<'_, '_> {
                 statics,
                 alloc_mode,
                 for_addr_taken: false,
-                caller_hard_nogc: self.function.mem_policy.is_hard_nogc(),
+                caller_strict_flat: self.function.mem_policy.is_strict(),
             });
             let target = environment.map_or(Target::Function(function), |environment| {
                 Target::FunctionWithEnv {
@@ -239,7 +239,7 @@ impl Builder<'_, '_> {
             });
             let ret = self.invoke(target, values, false);
             if callee_sret > 0 && self.alloc_mode == super::AllocMode::Gc && self.arena_depth == 0 {
-                return Ok(self.runtime(RuntimeOp::NogcToGc, vec![ret]));
+                return Ok(self.runtime(RuntimeOp::PromoteToGc, vec![ret]));
             }
             Ok(ret)
         } else if self.global.typed.hir.is_decl_fn(id) {

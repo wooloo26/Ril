@@ -4,7 +4,8 @@ use cranelift_module::Module;
 use lang_abi::ops::{AbiTy, RuntimeOp};
 
 use super::{
-    F64_BITS_OFF, FLAG_NON_GC, FLAG_REMEMBERED, FLAG_YOUNG, HDR_FLAGS_OFF, HDR_KIND_OFF, KIND_F64,
+    F64_BITS_OFF, FLAG_REMEMBERED, FLAG_UNMANAGED, FLAG_YOUNG, HDR_FLAGS_OFF, HDR_KIND_OFF,
+    KIND_F64,
 };
 use crate::cranelift::{MirToClifTranslator, Result, TAG_UNIT, diagnostic};
 
@@ -45,7 +46,7 @@ impl<M: Module> MirToClifTranslator<'_, M> {
         );
         let skip_parent = builder
             .ins()
-            .band_imm_s(p_flags, FLAG_YOUNG | FLAG_REMEMBERED | FLAG_NON_GC);
+            .band_imm_s(p_flags, FLAG_YOUNG | FLAG_REMEMBERED | FLAG_UNMANAGED);
         builder.ins().brif(skip_parent, done, &[], check_child, &[]);
 
         builder.switch_to_block(check_child);

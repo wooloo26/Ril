@@ -3530,7 +3530,7 @@ fn c_runtime_header_tree_shaking_compile_matrix() -> Result<(), String> {
         let header = lang_cgen_c::slice_runtime_header(feat);
         let c_file = work_dir.join(format!("matrix_{name}.c"));
         let src = format!(
-            "{header}\nint ril_matrix_probe_{name}(void) {{ RilNogcRuntime rt; ril_nogc_rt_init(&rt); ril_nogc_rt_destroy(&rt); return 0; }}\n"
+            "{header}\nint ril_matrix_probe_{name}(void) {{ RilCoreRuntime rt; ril_core_rt_init(&rt); ril_core_rt_destroy(&rt); return 0; }}\n"
         );
         fs::write(&c_file, &src).map_err(|e| format!("write {name}: {e}"))?;
 
@@ -3559,7 +3559,7 @@ fn c_runtime_header_tree_shaking_compile_matrix() -> Result<(), String> {
     let raw_file = work_dir.join("matrix_RAW.c");
     let raw_src = format!(
         "{}\nint ril_matrix_probe_raw(void) {{ return 0; }}\n",
-        lang_cgen_c::RIL_NOGC_RT_H
+        lang_cgen_c::RIL_CORE_RT_H
     );
     fs::write(&raw_file, &raw_src).map_err(|e| format!("write RAW: {e}"))?;
     let out = Command::new(&cc)
@@ -3576,7 +3576,7 @@ fn c_runtime_header_tree_shaking_compile_matrix() -> Result<(), String> {
         .map_err(|e| format!("spawn {cc}: {e}"))?;
     assert!(
         out.status.success(),
-        "unsliced RIL_NOGC_RT_H failed strict C11 check:\n{}",
+        "unsliced RIL_CORE_RT_H failed strict C11 check:\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
 
@@ -3617,7 +3617,7 @@ fn main() -> () {
         .as_ref()
         .ok_or("missing standalone runtime header")?;
     let rt_h = fs::read_to_string(rt_path).map_err(|e| format!("read header: {e}"))?;
-    let full_len = lang_cgen_c::RIL_NOGC_RT_H.len();
+    let full_len = lang_cgen_c::RIL_CORE_RT_H.len();
     let sliced_len = rt_h.len();
     assert!(
         sliced_len * 100 < full_len * 30,

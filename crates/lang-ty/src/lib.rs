@@ -33,7 +33,7 @@ use lang_source::diag::Diagnostic;
 pub use display::Display;
 pub(crate) use display::mode_name;
 pub use layout::{MAX_FLAT_SRET_BYTES, TypeLayout};
-pub use lowering_plan::{FnPolicyHint, LoweringPlan};
+pub use lowering_plan::{LoweringPlan, MemPolicyHint};
 pub use model::{
     Adt, AdtKind, BoolSingletonPred, BoundExpr, Callable, EffectRow, FloatBound, GenericValue,
     ImportedTypeMeta, Member, MemberMode, Parameter, ProofAstArg, RefinementAtom, SharedObjectKind,

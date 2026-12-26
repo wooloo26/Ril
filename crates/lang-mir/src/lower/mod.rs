@@ -71,8 +71,8 @@ pub(super) fn lower_with_no(
         .map(|(id, _)| id)
         .ok_or_else(|| Diagnostic::unsupported("native lowering requires an executable entry"))?;
     let mut lowering = Lowering::new(typed, no, lowering_plan);
-    let entry_hard_nogc = lowering.fn_is_nogc(entry, AllocMode::Gc);
-    let entry_mode = if entry_hard_nogc {
+    let entry_strict_flat = lowering.fn_is_nogc(entry, AllocMode::Gc);
+    let entry_mode = if entry_strict_flat {
         AllocMode::Stack
     } else {
         AllocMode::Gc
@@ -84,7 +84,7 @@ pub(super) fn lower_with_no(
         statics: BTreeMap::new(),
         alloc_mode: entry_mode,
         for_addr_taken: false,
-        caller_hard_nogc: entry_hard_nogc,
+        caller_strict_flat: entry_strict_flat,
     });
     let mut functions = Vec::new();
     while let Some(work) = lowering.queued.get(functions.len()).cloned() {
@@ -137,8 +137,8 @@ pub(super) fn lower_library_with_no(
         .collect();
     pub_defs.sort();
     for def_id in pub_defs {
-        let export_hard_nogc = lowering.fn_is_nogc(def_id, AllocMode::Gc);
-        let export_alloc = if export_hard_nogc {
+        let export_strict_flat = lowering.fn_is_nogc(def_id, AllocMode::Gc);
+        let export_alloc = if export_strict_flat {
             AllocMode::Stack
         } else {
             AllocMode::Gc
@@ -150,7 +150,7 @@ pub(super) fn lower_library_with_no(
             statics: BTreeMap::new(),
             alloc_mode: export_alloc,
             for_addr_taken: false,
-            caller_hard_nogc: export_hard_nogc,
+            caller_strict_flat: export_strict_flat,
         });
         if let Some(exp) = lowering.build_exported_fn(def_id, fn_id) {
             lowering.exports.push(exp);
@@ -192,7 +192,7 @@ pub(super) fn lower_tests_with_no(
             statics: BTreeMap::new(),
             alloc_mode: AllocMode::Gc,
             for_addr_taken: true,
-            caller_hard_nogc: false,
+            caller_strict_flat: false,
         });
         test_fns.push(fn_id);
     }
@@ -324,11 +324,11 @@ impl<'a> Lowering<'a> {
                 }))
     }
 
-    pub(super) fn fn_is_inferred_nogc(&self, id: DefinitionId) -> bool {
+    pub(super) fn fn_is_inferred_unmanaged(&self, id: DefinitionId) -> bool {
         self.supports_stack_flat()
             && self
                 .lowering_plan
-                .is_some_and(|plan| plan.inferred_nogc_fns.contains(&id))
+                .is_some_and(|plan| plan.inferred_unmanaged_fns.contains(&id))
     }
 
     pub(super) fn named_sret_bytes(
@@ -380,7 +380,7 @@ enum Work {
         statics: BTreeMap<DefinitionId, Value>,
         alloc_mode: AllocMode,
         for_addr_taken: bool,
-        caller_hard_nogc: bool,
+        caller_strict_flat: bool,
     },
     Closure {
         expr: TirExprId,

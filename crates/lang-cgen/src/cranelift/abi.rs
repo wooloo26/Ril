@@ -225,10 +225,10 @@ impl<M: Module> MirToClifTranslator<'_, M> {
         Ok((id, text))
     }
 
-    /// Minimal zero-GC `main` wrapper for `runtime = "nogc"` and auto-stripped `@no(gc)` AOT
-    /// binaries: stack-allocates a zeroed 32-byte `NogcRuntime`, skips `lrt_create`/tag/shape
-    /// registration, and links solely against `liblrt_nogc.a` (zero Immix/BigInt/corosensei).
-    pub(super) fn wrapper_nogc(&mut self, entry: FunctionId) -> Result<(FuncId, String)> {
+    /// Minimal zero-GC `main` wrapper for `no = ["gc"]` and auto-stripped `@no(gc)` AOT
+    /// binaries: stack-allocates a zeroed 32-byte `CoreRuntime`, skips `lrt_create`/tag/shape
+    /// registration, and links solely against `liblrt_core.a` (zero Immix/BigInt/corosensei).
+    pub(super) fn wrapper_core(&mut self, entry: FunctionId) -> Result<(FuncId, String)> {
         let mut context = self.module.make_context();
         context.func.signature = self.signature(0, Some(types::I32));
         let id = self
@@ -240,8 +240,8 @@ impl<M: Module> MirToClifTranslator<'_, M> {
         let block = builder.create_block();
         builder.switch_to_block(block);
 
-        // Stack-allocate zeroed `NogcRuntime` (aligned to 8 bytes) matching `lang_abi::layout::NOGC_RT_SIZE`.
-        let rt_size = lang_abi::layout::NOGC_RT_SIZE as u32;
+        // Stack-allocate zeroed `CoreRuntime` (aligned to 8 bytes) matching `lang_abi::layout::CORE_RT_SIZE`.
+        let rt_size = lang_abi::layout::CORE_RT_SIZE as u32;
         let slot = builder.create_sized_stack_slot(ir::StackSlotData::new(
             ir::StackSlotKind::ExplicitSlot,
             rt_size,
@@ -262,11 +262,11 @@ impl<M: Module> MirToClifTranslator<'_, M> {
         let exit = self
             .native(
                 &mut builder,
-                "lrt_nogc_finish",
+                "lrt_core_finish",
                 &[rt, value],
                 Some(types::I32),
             )?
-            .ok_or_else(|| diagnostic("nogc runtime finish must return status"))?;
+            .ok_or_else(|| diagnostic("core runtime finish must return status"))?;
         builder.ins().return_(&[exit]);
         builder.seal_block(block);
         builder.finalize(self.module.target_config());

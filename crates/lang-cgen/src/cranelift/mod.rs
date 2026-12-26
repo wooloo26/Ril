@@ -126,8 +126,9 @@ pub fn object_with_opt(program: &lang_mir::Program, opt_level: OptLevel) -> Resu
     .map_err(diagnostic)?;
     object.unwind_info(!triple_is_macos(triple));
     let mut module = ObjectModule::new(object);
-    let use_nogc = program_uses_nogc_runtime(program);
-    let _ = MirToClifTranslator::compile_unit(&mut module, program, None, false, use_nogc, false)?;
+    let use_core_rt = program_uses_core_runtime(program);
+    let _ =
+        MirToClifTranslator::compile_unit(&mut module, program, None, false, use_core_rt, false)?;
     module.finish().emit().map_err(diagnostic)
 }
 
@@ -146,15 +147,16 @@ pub fn library_object_with_opt(
     .map_err(diagnostic)?;
     object.unwind_info(false);
     let mut module = ObjectModule::new(object);
-    let use_nogc = program_uses_nogc_runtime(program);
-    let _ = MirToClifTranslator::compile_unit(&mut module, program, None, false, use_nogc, true)?;
+    let use_core_rt = program_uses_core_runtime(program);
+    let _ =
+        MirToClifTranslator::compile_unit(&mut module, program, None, false, use_core_rt, true)?;
     module.finish().emit().map_err(diagnostic)
 }
 
 /// Returns `true` when every function reachable from `program.entry` and `program.exports`
-/// (along live CFG blocks) performs zero GC allocations and invokes only `lang-rt-nogc` symbols.
-pub fn program_uses_nogc_runtime(program: &lang_mir::Program) -> bool {
-    lang_mir::ProgramAnalysis::compute(program).uses_nogc_runtime()
+/// (along live CFG blocks) performs zero GC allocations and invokes only `lang-rt-core` symbols.
+pub fn program_uses_core_runtime(program: &lang_mir::Program) -> bool {
+    lang_mir::ProgramAnalysis::compute(program).uses_core_runtime()
 }
 
 /// Deterministic CGU partition mapping each function index to its owning CGU index `0..count`.
@@ -224,7 +226,7 @@ pub fn cgu_fingerprint(
     h.update([0]);
     h.update(opt_level.as_cranelift().as_bytes());
     h.update([0]);
-    h.update([u8::from(program_uses_nogc_runtime(program))]);
+    h.update([u8::from(program_uses_core_runtime(program))]);
     h.update((cgu as u64).to_le_bytes());
     if cgu == 0 {
         hash_fn_ref(&mut h, program, &fn_may_alloc, program.entry);
@@ -908,7 +910,7 @@ struct MirToClifTranslator<'a, M> {
     data_pool: HashMap<Box<[u8]>, DataId>,
     rodata_ids: Vec<(DataId, usize)>,
     emit_text: bool,
-    use_nogc: bool,
+    use_core_rt: bool,
 }
 
 impl<'a, M: Module> MirToClifTranslator<'a, M> {
@@ -942,8 +944,15 @@ impl<'a, M: Module> MirToClifTranslator<'a, M> {
         owners: &[usize],
         cgu: usize,
     ) -> Result<()> {
-        let use_nogc = program_uses_nogc_runtime(program);
-        let _ = Self::compile_unit(module, program, Some((owners, cgu)), false, use_nogc, false)?;
+        let use_core_rt = program_uses_core_runtime(program);
+        let _ = Self::compile_unit(
+            module,
+            program,
+            Some((owners, cgu)),
+            false,
+            use_core_rt,
+            false,
+        )?;
         Ok(())
     }
 
@@ -952,7 +961,7 @@ impl<'a, M: Module> MirToClifTranslator<'a, M> {
         program: &lang_mir::Program,
         cgu_partition: Option<(&[usize], usize)>,
         emit_text: bool,
-        use_nogc_wrapper: bool,
+        use_core_wrapper: bool,
         is_library: bool,
     ) -> Result<(Option<FuncId>, String, Vec<Option<FuncId>>)> {
         let mut compiler = MirToClifTranslator {
@@ -963,7 +972,7 @@ impl<'a, M: Module> MirToClifTranslator<'a, M> {
             data_pool: HashMap::new(),
             rodata_ids: Vec::with_capacity(program.rodata.len()),
             emit_text,
-            use_nogc: use_nogc_wrapper,
+            use_core_rt: use_core_wrapper,
         };
         for blob in &program.rodata {
             let shared_cgu = cgu_partition.map(|(_, cgu)| cgu);
@@ -1008,7 +1017,7 @@ impl<'a, M: Module> MirToClifTranslator<'a, M> {
             };
             compiler.rodata_ids.push((id, blob.bytes.len()));
         }
-        let reachable = use_nogc_wrapper.then(|| lang_mir::reachable_functions(program));
+        let reachable = use_core_wrapper.then(|| lang_mir::reachable_functions(program));
         let is_live = |index: usize| {
             reachable
                 .as_ref()
@@ -1056,8 +1065,8 @@ impl<'a, M: Module> MirToClifTranslator<'a, M> {
             }
         }
         let entry = if !is_library && cgu_partition.is_none_or(|(_, cgu)| cgu == 0) {
-            let (entry, wrapper) = if use_nogc_wrapper {
-                compiler.wrapper_nogc(program.entry)?
+            let (entry, wrapper) = if use_core_wrapper {
+                compiler.wrapper_core(program.entry)?
             } else {
                 compiler.wrapper(program.entry, &program.tag_names, &program.record_shapes)?
             };

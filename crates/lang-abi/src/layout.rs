@@ -3,7 +3,7 @@
 //! Every constant here is verified against the real Rust struct definitions via `const _`
 //! assertions in `lang-rt`.
 
-// `Runtime` and `GcRuntime` (shared prefix verified in both `lang-rt` and `lang-rt-nogc`)
+// `Runtime` and `GcRuntime` (shared prefix verified in both `lang-rt` and `lang-rt-core`)
 pub const RT_UNWINDING_OFF: usize = 0;
 pub const RT_GC_OFF: usize = 8;
 pub const GC_TOP_FRAME_OFF: usize = 0;
@@ -12,7 +12,7 @@ pub const GC_ACTIVE_ARENA_OFF: usize = 16;
 pub const RT_TOP_FRAME_OFF: usize = RT_GC_OFF + GC_TOP_FRAME_OFF;
 pub const RT_HAS_DRAFTS_OFF: usize = RT_GC_OFF + GC_HAS_DRAFTS_OFF;
 pub const RT_ACTIVE_ARENA_OFF: usize = RT_GC_OFF + GC_ACTIVE_ARENA_OFF;
-pub const NOGC_RT_SIZE: usize = 56;
+pub const CORE_RT_SIZE: usize = 56;
 
 // `RootFrameHeader`
 pub const ROOT_FRAME_PREV_OFF: usize = 0;
@@ -53,12 +53,12 @@ pub const ARR_PTR_OFF: usize = 16;
 pub const ARR_LEN_OFF: usize = 24;
 pub const ARR_CAP_OFF: usize = 32;
 
-// `NogcStaticBytes` (`KIND_STATIC_BYTES`, 32 bytes)
+// `StaticBytes` (`KIND_STATIC_BYTES`, 32 bytes)
 pub const STATIC_BYTES_PTR_OFF: usize = 16;
 pub const STATIC_BYTES_LEN_OFF: usize = 24;
 pub const STATIC_BYTES_SIZE: usize = 32;
 
-// `SysBufHeader` (24 bytes, verified in `lang-rt-nogc`)
+// `SysBufHeader` (24 bytes, verified in `lang-rt-core`)
 pub const SYS_BUF_PTR_OFF: usize = 0;
 pub const SYS_BUF_LEN_OFF: usize = 8;
 pub const SYS_BUF_ELEM_SIZE_OFF: usize = 16;

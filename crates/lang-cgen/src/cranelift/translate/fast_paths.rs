@@ -521,7 +521,7 @@ impl<M: Module> MirToClifTranslator<'_, M> {
         let val_ty = if is_f64 { types::F64 } else { types::I64 };
 
         // Pure zero-branch fast path in nogc mode for F64 / Raw64 arrays when index is SmallInt.
-        if self.use_nogc && key_known_small && (is_f64 || is_raw64) {
+        if self.use_core_rt && key_known_small && (is_f64 || is_raw64) {
             let idx = builder.ins().sshr_imm_s(key, 1);
             let ptr = builder
                 .ins()
@@ -538,7 +538,7 @@ impl<M: Module> MirToClifTranslator<'_, M> {
         builder.append_block_param(merge_block, val_ty);
         builder.set_cold_block(slow_block);
 
-        if !self.use_nogc {
+        if !self.use_core_rt {
             let has_drafts = builder.ins().load(
                 types::I8,
                 ir::MemFlagsData::trusted(),
@@ -652,7 +652,7 @@ impl<M: Module> MirToClifTranslator<'_, M> {
         let is_raw = is_f64 || is_raw64;
 
         // Pure zero-branch fast path in nogc mode for F64 / Raw64 arrays when index is SmallInt.
-        if self.use_nogc && key_known_small && is_raw {
+        if self.use_core_rt && key_known_small && is_raw {
             let idx = builder.ins().sshr_imm_s(key, 1);
             let ptr = builder
                 .ins()
@@ -669,7 +669,7 @@ impl<M: Module> MirToClifTranslator<'_, M> {
         let merge_block = builder.create_block();
         builder.set_cold_block(slow_block);
 
-        if !self.use_nogc {
+        if !self.use_core_rt {
             let has_drafts = builder.ins().load(
                 types::I8,
                 ir::MemFlagsData::trusted(),
@@ -747,7 +747,7 @@ impl<M: Module> MirToClifTranslator<'_, M> {
         builder
             .ins()
             .store(ir::MemFlagsData::trusted(), val, elem_addr, 0);
-        if !is_raw && !self.use_nogc && !val_is_scalar {
+        if !is_raw && !self.use_core_rt && !val_is_scalar {
             self.emit_write_barrier(builder, rt, arr, val)?;
         }
         builder.ins().jump(merge_block, &[]);

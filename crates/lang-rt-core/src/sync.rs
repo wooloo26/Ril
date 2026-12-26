@@ -1,5 +1,5 @@
 //! Concurrency, parallelism, atomic, mutex, bounded channel, and disjoint array-view
-//! primitives shared between `lang-rt-nogc` (`#![no_std]` zero-GC AOT) and `lang-rt` (JIT/GC).
+//! primitives shared between `lang-rt-core` (`#![no_std]` zero-GC AOT) and `lang-rt` (JIT/GC).
 
 #![allow(
     unsafe_code,
@@ -17,14 +17,14 @@ use core::{
 use lang_abi::{
     ctl::UNWIND_NONE,
     heap::{
-        FLAG_NON_GC, FLAG_SLICE_VIEW, KIND_ARRAY, KIND_FLOAT_ARRAY, KIND_PACKED_ARRAY,
+        FLAG_SLICE_VIEW, FLAG_UNMANAGED, KIND_ARRAY, KIND_FLOAT_ARRAY, KIND_PACKED_ARRAY,
         packed_elem_size,
     },
     value::{TAG_FALSE, TAG_TRUE, TAG_UNIT},
 };
 
 use crate::{
-    NogcHeader, NogcRawVec, NogcRuntime, decode_handle, encode_handle,
+    CoreRuntime, ObjHeader, ObjRawVec, decode_handle, encode_handle,
     os::{self, OsCondvar, OsMutex, alloc, dealloc},
     sret_copy, tag_small_int, untag_small_int,
 };
@@ -46,8 +46,8 @@ pub unsafe fn array_split_view(arr: u64, offset: u64, len: u64, dst_buf: u64) ->
     }
     let off = untag_small_int(offset).unwrap_or(0).max(0) as usize;
     let sub_len = untag_small_int(len).unwrap_or(0).max(0) as usize;
-    // SAFETY: `arr` is a live `NogcRawVec` / `GcArray` / `GcFloatArray` / `GcPackedArray`.
-    let src = unsafe { &*(arr as *const NogcRawVec<u8>) };
+    // SAFETY: `arr` is a live `ObjRawVec` / `GcArray` / `GcFloatArray` / `GcPackedArray`.
+    let src = unsafe { &*(arr as *const ObjRawVec<u8>) };
     let elem_bytes = match src.header.kind {
         KIND_ARRAY | KIND_FLOAT_ARRAY => 8usize,
         KIND_PACKED_ARRAY => packed_elem_size(src.header.aux),
@@ -61,11 +61,11 @@ pub unsafe fn array_split_view(arr: u64, offset: u64, len: u64, dst_buf: u64) ->
         // SAFETY: `clamped_off <= src.len` and `elem_bytes` matches `src.header.kind`.
         unsafe { src.ptr.add(clamped_off.saturating_mul(elem_bytes)) }
     };
-    let view = NogcRawVec::<u8> {
-        header: NogcHeader {
+    let view = ObjRawVec::<u8> {
+        header: ObjHeader {
             next: core::ptr::null_mut(),
             kind: src.header.kind,
-            flags: FLAG_NON_GC | FLAG_SLICE_VIEW,
+            flags: FLAG_UNMANAGED | FLAG_SLICE_VIEW,
             age: 0,
             _pad: 0,
             aux: src.header.aux,
@@ -76,7 +76,7 @@ pub unsafe fn array_split_view(arr: u64, offset: u64, len: u64, dst_buf: u64) ->
     };
     // SAFETY: `dst_buf` is an 8-byte aligned 48-byte `StackSretBuf`.
     unsafe {
-        (dst_buf as *mut NogcRawVec<u8>).write(view);
+        (dst_buf as *mut ObjRawVec<u8>).write(view);
     }
     dst_buf
 }
@@ -264,11 +264,11 @@ struct ParTask {
     panic_len: usize,
 }
 
-type ParThunkFn = unsafe extern "C" fn(*mut NogcRuntime, u64, u64) -> u64;
-type ParZeroFn = unsafe extern "C" fn(*mut NogcRuntime, u64) -> u64;
+type ParThunkFn = unsafe extern "C" fn(*mut CoreRuntime, u64, u64) -> u64;
+type ParZeroFn = unsafe extern "C" fn(*mut CoreRuntime, u64) -> u64;
 
 unsafe fn run_par_branch(
-    rt: *mut NogcRuntime,
+    rt: *mut CoreRuntime,
     fn_ptr: u64,
     env: u64,
     out_buf: u64,
@@ -357,7 +357,7 @@ unsafe extern "C" fn par_worker_loop(_arg: *mut c_void) -> *mut c_void {
         }
         // SAFETY: `task_ptr` was uniquely popped under `pool.mu`, so parent MUST wait for `TASK_DONE`.
         let task = unsafe { &mut *task_ptr };
-        let mut worker_rt = NogcRuntime::default();
+        let mut worker_rt = CoreRuntime::default();
         // SAFETY: `task` fields remain valid until we set `TASK_DONE` and signal.
         unsafe {
             run_par_branch(
@@ -419,7 +419,7 @@ fn ensure_pool() -> usize {
 /// or propagating any panic/OOM unwind.
 #[allow(clippy::too_many_arguments)]
 pub unsafe fn par_join_nogc(
-    rt: *mut NogcRuntime,
+    rt: *mut CoreRuntime,
     left_fn: u64,
     left_env: u64,
     left_buf: u64,
@@ -498,7 +498,7 @@ pub unsafe fn par_join_nogc(
                 found
             };
             if stolen {
-                let mut right_rt = NogcRuntime::default();
+                let mut right_rt = CoreRuntime::default();
                 unsafe {
                     run_par_branch(
                         &raw mut right_rt,
@@ -556,7 +556,7 @@ pub unsafe fn par_join_nogc(
     unsafe {
         run_par_branch(rt, left_fn, left_env, left_buf, l_sret, l_thunk);
     }
-    let mut right_rt = NogcRuntime::default();
+    let mut right_rt = CoreRuntime::default();
     unsafe {
         run_par_branch(
             &raw mut right_rt,

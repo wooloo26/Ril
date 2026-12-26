@@ -837,7 +837,7 @@ pub(crate) fn defunctionalize_program(program: &mut Program) -> BTreeSet<Functio
                 sites
                     .get(s)
                     .and_then(|site| program.functions.get(site.creator_fn.0))
-                    .is_some_and(|f| f.mem_policy.is_hard_nogc())
+                    .is_some_and(|f| f.mem_policy.is_strict())
             });
         if !any_bad && wants_nogc {
             defunc_sites.extend(comp);
@@ -1183,7 +1183,7 @@ pub(crate) fn apply_pending_sret(program: &mut Program) -> BTreeSet<FunctionId> 
             continue;
         };
         let (arena_depths, _) = crate::domains::compute_arena_depths(caller);
-        let caller_needs_gc_clone = !caller.mem_policy.is_nogc_code();
+        let caller_needs_gc_clone = !caller.mem_policy.is_unmanaged();
         for (bid, bytes) in call_sites {
             let buf_reg = alloc_reg(caller, MirTy::RawU64);
             if let Some(entry) = caller.blocks.first_mut() {
@@ -1220,7 +1220,7 @@ pub(crate) fn apply_pending_sret(program: &mut Program) -> BTreeSet<FunctionId> 
                     params: vec![raw_ret],
                     instructions: Vec::new(),
                     terminator: Some(Terminator::Invoke {
-                        target: Target::Runtime(RuntimeOp::NogcToGc),
+                        target: Target::Runtime(RuntimeOp::PromoteToGc),
                         arguments: vec![raw_ret],
                         normal: old_normal,
                         unwind: unwind_blk,

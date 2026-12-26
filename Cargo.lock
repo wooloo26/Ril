@@ -713,13 +713,13 @@ version = "0.1.0"
 dependencies = [
  "corosensei",
  "lang-abi",
- "lang-rt-nogc",
+ "lang-rt-core",
  "num-bigint",
  "num-traits",
 ]
 
 [[package]]
-name = "lang-rt-nogc"
+name = "lang-rt-core"
 version = "0.1.0"
 dependencies = [
  "lang-abi",

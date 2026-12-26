@@ -570,35 +570,35 @@ fn build_lowering_plan(
     no: NoProfile,
 ) -> lang_ty::LoweringPlan {
     let mut fn_policies = BTreeMap::new();
-    let mut inferred_nogc_fns = BTreeSet::new();
-    let global_hard_nogc = no.is_nogc() || program.hir.target.is_c();
+    let mut inferred_unmanaged_fns = BTreeSet::new();
+    let global_strict_flat = no.is_nogc() || program.hir.target.is_c();
     for (&def_id, callable) in &program.callables {
-        let is_hard_nogc = global_hard_nogc || callable.forbids_behavior(ForbiddenBehavior::Gc);
-        let policy = if is_hard_nogc {
+        let is_strict = global_strict_flat || callable.forbids_behavior(ForbiddenBehavior::Gc);
+        let policy = if is_strict {
             if callable
                 .parameters
                 .iter()
                 .any(|p| is_arena_region_param(program, &p.ty))
             {
-                lang_ty::FnPolicyHint::HardArenaNoGc
+                lang_ty::MemPolicyHint::StrictArena
             } else {
-                lang_ty::FnPolicyHint::HardNoGc
+                lang_ty::MemPolicyHint::StrictFlat
             }
         } else if behavior
             .summaries
             .get(&def_id)
             .is_some_and(|summary| !summary.may_gc)
         {
-            inferred_nogc_fns.insert(def_id);
-            lang_ty::FnPolicyHint::InferredNoGc
+            inferred_unmanaged_fns.insert(def_id);
+            lang_ty::MemPolicyHint::InferredUnmanaged
         } else {
-            lang_ty::FnPolicyHint::GcManaged
+            lang_ty::MemPolicyHint::Managed
         };
         fn_policies.insert(def_id, policy);
     }
     lang_ty::LoweringPlan {
         stack_arrays,
         fn_policies,
-        inferred_nogc_fns,
+        inferred_unmanaged_fns,
     }
 }

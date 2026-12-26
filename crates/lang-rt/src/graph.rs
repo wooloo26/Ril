@@ -554,7 +554,7 @@ impl GcRuntime {
             Record(u32, usize),
             Map,
         }
-        // Stack/arena `FLAG_NON_GC` leaves (`KIND_F64`, `KIND_STATIC_BYTES`, etc.) must be
+        // Stack/arena `FLAG_UNMANAGED` leaves (`KIND_F64`, `KIND_STATIC_BYTES`, etc.) must be
         // copied onto the GC heap rather than reused by pointer identity.
         let is_non_gc = self.is_non_gc(value);
         let shell = match self.object(value).ok_or("invalid object identity")? {

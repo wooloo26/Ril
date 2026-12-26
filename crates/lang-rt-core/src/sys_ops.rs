@@ -6,7 +6,7 @@ use lang_abi::{
 };
 
 use crate::{
-    NogcHeader, NogcRawVec, NogcStaticBytes, SysBufHeader, decode_handle,
+    ObjHeader, ObjRawVec, StaticBytes, SysBufHeader, decode_handle,
     os::{self, alloc, dealloc},
     tag_small_int, untag_small_int,
 };
@@ -211,12 +211,12 @@ pub fn sys_write_buf(fd_val: u64, seq_val: u64, off_val: u64, count_val: u64) ->
     if seq_val == 0 || (seq_val & 7) != 0 {
         return tag_small_int(-8);
     }
-    // SAFETY: `seq_val` is an 8-byte aligned non-null object pointer with `NogcHeader`.
-    let kind = unsafe { (*(seq_val as *const NogcHeader)).kind };
+    // SAFETY: `seq_val` is an 8-byte aligned non-null object pointer with `ObjHeader`.
+    let kind = unsafe { (*(seq_val as *const ObjHeader)).kind };
     match kind {
         KIND_STATIC_BYTES => {
-            // SAFETY: `kind == KIND_STATIC_BYTES` guarantees `NogcStaticBytes`.
-            let sb = unsafe { &*(seq_val as *const NogcStaticBytes) };
+            // SAFETY: `kind == KIND_STATIC_BYTES` guarantees `StaticBytes`.
+            let sb = unsafe { &*(seq_val as *const StaticBytes) };
             if off.saturating_add(count) > sb.len {
                 return tag_small_int(-8);
             }
@@ -228,8 +228,8 @@ pub fn sys_write_buf(fd_val: u64, seq_val: u64, off_val: u64, count_val: u64) ->
             tag_small_int(sys_write_raw_slice(fd as i32, bytes))
         }
         KIND_PACKED_ARRAY => {
-            // SAFETY: `kind == KIND_PACKED_ARRAY` guarantees `NogcRawVec<u8>` header.
-            let vec = unsafe { &*(seq_val as *const NogcRawVec<u8>) };
+            // SAFETY: `kind == KIND_PACKED_ARRAY` guarantees `ObjRawVec<u8>` header.
+            let vec = unsafe { &*(seq_val as *const ObjRawVec<u8>) };
             if vec.header.aux != PACKED_U8 || off.saturating_add(count) > vec.len {
                 return tag_small_int(-8);
             }
@@ -241,8 +241,8 @@ pub fn sys_write_buf(fd_val: u64, seq_val: u64, off_val: u64, count_val: u64) ->
             tag_small_int(sys_write_raw_slice(fd as i32, bytes))
         }
         KIND_ARRAY => {
-            // SAFETY: `kind == KIND_ARRAY` guarantees `NogcRawVec<u64>`.
-            let vec = unsafe { &*(seq_val as *const NogcRawVec<u64>) };
+            // SAFETY: `kind == KIND_ARRAY` guarantees `ObjRawVec<u64>`.
+            let vec = unsafe { &*(seq_val as *const ObjRawVec<u64>) };
             if off.saturating_add(count) > vec.len {
                 return tag_small_int(-8);
             }
@@ -335,12 +335,12 @@ pub fn sys_read_buf(fd_val: u64, seq_val: u64, off_val: u64, count_val: u64) -> 
     if seq_val == 0 || (seq_val & 7) != 0 {
         return tag_small_int(-8);
     }
-    // SAFETY: `seq_val` is an 8-byte aligned non-null object pointer with `NogcHeader`.
-    let kind = unsafe { (*(seq_val as *const NogcHeader)).kind };
+    // SAFETY: `seq_val` is an 8-byte aligned non-null object pointer with `ObjHeader`.
+    let kind = unsafe { (*(seq_val as *const ObjHeader)).kind };
     match kind {
         KIND_PACKED_ARRAY => {
-            // SAFETY: `kind == KIND_PACKED_ARRAY` guarantees `NogcRawVec<u8>`.
-            let vec = unsafe { &mut *(seq_val as *mut NogcRawVec<u8>) };
+            // SAFETY: `kind == KIND_PACKED_ARRAY` guarantees `ObjRawVec<u8>`.
+            let vec = unsafe { &mut *(seq_val as *mut ObjRawVec<u8>) };
             if vec.header.aux != PACKED_U8 || off.saturating_add(count) > vec.len {
                 return tag_small_int(-8);
             }
@@ -352,8 +352,8 @@ pub fn sys_read_buf(fd_val: u64, seq_val: u64, off_val: u64, count_val: u64) -> 
             tag_small_int(sys_read_raw_slice(fd as i32, slice))
         }
         KIND_ARRAY => {
-            // SAFETY: `kind == KIND_ARRAY` guarantees `NogcRawVec<u64>`.
-            let vec = unsafe { &mut *(seq_val as *mut NogcRawVec<u64>) };
+            // SAFETY: `kind == KIND_ARRAY` guarantees `ObjRawVec<u64>`.
+            let vec = unsafe { &mut *(seq_val as *mut ObjRawVec<u64>) };
             if off.saturating_add(count) > vec.len {
                 return tag_small_int(-8);
             }
@@ -428,12 +428,12 @@ pub fn sys_fd_open(path_val: u64, flags_val: u64, mode_val: u64) -> u64 {
     if path_val == 0 || (path_val & 7) != 0 {
         return tag_small_int(-8);
     }
-    // SAFETY: `path_val` is an 8-byte aligned non-null object pointer with `NogcHeader`.
-    let kind = unsafe { (*(path_val as *const NogcHeader)).kind };
+    // SAFETY: `path_val` is an 8-byte aligned non-null object pointer with `ObjHeader`.
+    let kind = unsafe { (*(path_val as *const ObjHeader)).kind };
     match kind {
         KIND_STATIC_BYTES => {
-            // SAFETY: `kind == KIND_STATIC_BYTES` guarantees `NogcStaticBytes`.
-            let sb = unsafe { &*(path_val as *const NogcStaticBytes) };
+            // SAFETY: `kind == KIND_STATIC_BYTES` guarantees `StaticBytes`.
+            let sb = unsafe { &*(path_val as *const StaticBytes) };
             let slice = if sb.len == 0 {
                 &[]
             } else {
@@ -443,8 +443,8 @@ pub fn sys_fd_open(path_val: u64, flags_val: u64, mode_val: u64) -> u64 {
             tag_small_int(sys_fd_open_raw_slice(slice, flags, mode))
         }
         KIND_PACKED_ARRAY => {
-            // SAFETY: `kind == KIND_PACKED_ARRAY` guarantees `NogcRawVec<u8>`.
-            let vec = unsafe { &*(path_val as *const NogcRawVec<u8>) };
+            // SAFETY: `kind == KIND_PACKED_ARRAY` guarantees `ObjRawVec<u8>`.
+            let vec = unsafe { &*(path_val as *const ObjRawVec<u8>) };
             if vec.header.aux != PACKED_U8 {
                 return tag_small_int(-22);
             }
@@ -457,8 +457,8 @@ pub fn sys_fd_open(path_val: u64, flags_val: u64, mode_val: u64) -> u64 {
             tag_small_int(sys_fd_open_raw_slice(slice, flags, mode))
         }
         KIND_ARRAY => {
-            // SAFETY: `kind == KIND_ARRAY` guarantees `NogcRawVec<u64>`.
-            let vec = unsafe { &*(path_val as *const NogcRawVec<u64>) };
+            // SAFETY: `kind == KIND_ARRAY` guarantees `ObjRawVec<u64>`.
+            let vec = unsafe { &*(path_val as *const ObjRawVec<u64>) };
             let mut stack_buf = [0u8; 512];
             if vec.len <= stack_buf.len()
                 && let Some(dst) = stack_buf.get_mut(..vec.len)

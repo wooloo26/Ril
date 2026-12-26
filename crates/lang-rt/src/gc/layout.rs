@@ -7,7 +7,7 @@ use super::{BLOCK_SIZE, FIRST_USABLE_OFFSET};
 use crate::map::{RtMap, RtStr};
 
 pub(crate) use lang_abi::heap::{
-    FLAG_NON_GC, KIND_PACKED_ARRAY, PACKED_F32, PACKED_I8, PACKED_I16, PACKED_I32, PACKED_I64,
+    FLAG_UNMANAGED, KIND_PACKED_ARRAY, PACKED_F32, PACKED_I8, PACKED_I16, PACKED_I32, PACKED_I64,
     PACKED_U8, PACKED_U16, PACKED_U32, packed_elem_size,
 };
 pub(crate) use lang_abi::value::{TAG_ERR, TAG_NONE, TAG_OK, TAG_SET, TAG_SOME};
@@ -278,12 +278,12 @@ impl GcPackedArray {
                 .unwrap_or_else(|| std::process::abort())
         };
         if (self.header.flags & lang_abi::heap::FLAG_ARENA) != 0 {
-            let owner = self.header.next.cast::<lang_rt_nogc::SysArenaHeader>();
+            let owner = self.header.next.cast::<lang_rt_core::SysArenaHeader>();
             let Some(new_bytes) = new_cap.checked_mul(es) else {
                 return false;
             };
             // SAFETY: `owner` is the live owning bump arena of this `FLAG_ARENA` packed array.
-            let new_ptr = unsafe { lang_rt_nogc::arena_alloc_aligned(owner, new_bytes, 8) };
+            let new_ptr = unsafe { lang_rt_core::arena_alloc_aligned(owner, new_bytes, 8) };
             if new_ptr.is_null() {
                 return false;
             }
@@ -318,7 +318,7 @@ impl GcPackedArray {
     }
 
     pub(crate) fn drop_backing(&mut self) {
-        if self.cap > 0 && !self.ptr.is_null() && (self.header.flags & FLAG_NON_GC) == 0 {
+        if self.cap > 0 && !self.ptr.is_null() && (self.header.flags & FLAG_UNMANAGED) == 0 {
             let layout = Layout::from_size_align(self.cap * self.elem_size(), 8)
                 .unwrap_or_else(|_| std::process::abort());
             // SAFETY: `ptr` was allocated with `layout`.
@@ -641,7 +641,7 @@ impl<T> GcRawVec<T> {
 
     pub(crate) fn try_push(&mut self, value: T) -> bool {
         if (self.header.flags & lang_abi::heap::FLAG_ARENA) != 0 {
-            let owner = self.header.next.cast::<lang_rt_nogc::SysArenaHeader>();
+            let owner = self.header.next.cast::<lang_rt_core::SysArenaHeader>();
             if self.len == self.cap {
                 let new_cap = self.cap.saturating_mul(2).max(4);
                 let Some(byte_size) = new_cap.checked_mul(std::mem::size_of::<T>()) else {
@@ -649,7 +649,7 @@ impl<T> GcRawVec<T> {
                 };
                 let align = std::mem::align_of::<T>().max(8);
                 // SAFETY: `owner` is the live owning bump arena of this `FLAG_ARENA` array.
-                let raw = unsafe { lang_rt_nogc::arena_alloc_aligned(owner, byte_size, align) };
+                let raw = unsafe { lang_rt_core::arena_alloc_aligned(owner, byte_size, align) };
                 if raw.is_null() {
                     return false;
                 }

@@ -15,7 +15,7 @@ use lang_abi::{
 };
 
 use crate::{
-    NogcHeader, NogcRuntime, os, sret_copy, sync as rt_sync, sys_arena_cap, sys_arena_free,
+    CoreRuntime, ObjHeader, os, sret_copy, sync as rt_sync, sys_arena_cap, sys_arena_free,
     sys_arena_new, sys_arena_used, sys_buf_alloc, sys_buf_alloc_f64, sys_buf_copy_from,
     sys_buf_copy_within, sys_buf_equal, sys_buf_fill, sys_buf_fill_f64, sys_buf_free, sys_buf_get,
     sys_buf_get_f64, sys_buf_get_word, sys_buf_get_word_f64, sys_buf_len, sys_buf_resize,
@@ -26,17 +26,17 @@ use crate::{
 };
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lrt_nogc_finish(rt: *mut NogcRuntime, _value: u64) -> i32 {
+pub unsafe extern "C" fn lrt_core_finish(rt: *mut CoreRuntime, _value: u64) -> i32 {
     if rt.is_null() {
         return 0;
     }
-    // SAFETY: `rt` points to the stack-allocated `NogcRuntime` in generated `main`.
+    // SAFETY: `rt` points to the stack-allocated `CoreRuntime` in generated `main`.
     let r = unsafe { &*rt };
     if r.unwinding != 0 { 101 } else { r.exit_code }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lrt_nogc_panic(rt: *mut NogcRuntime, ptr: *const u8, len: usize) -> u64 {
+pub unsafe extern "C" fn lrt_core_panic(rt: *mut CoreRuntime, ptr: *const u8, len: usize) -> u64 {
     if !ptr.is_null() && len > 0 {
         // SAFETY: caller passes static rodata slice.
         let bytes = unsafe { core::slice::from_raw_parts(ptr, len) };
@@ -58,7 +58,7 @@ pub unsafe extern "C" fn lrt_nogc_panic(rt: *mut NogcRuntime, ptr: *const u8, le
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lrt_cleanup_enter(rt: *mut NogcRuntime) -> u64 {
+pub unsafe extern "C" fn lrt_cleanup_enter(rt: *mut CoreRuntime) -> u64 {
     if !rt.is_null() {
         // SAFETY: `rt` is valid.
         unsafe {
@@ -75,7 +75,7 @@ pub unsafe extern "C" fn lrt_cleanup_enter(rt: *mut NogcRuntime) -> u64 {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lrt_cleanup_leave(rt: *mut NogcRuntime) -> u64 {
+pub unsafe extern "C" fn lrt_cleanup_leave(rt: *mut CoreRuntime) -> u64 {
     if !rt.is_null() {
         // SAFETY: `rt` is valid.
         unsafe {
@@ -93,22 +93,22 @@ pub unsafe extern "C" fn lrt_cleanup_leave(rt: *mut NogcRuntime) -> u64 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn lrt_write_barrier(_rt: *mut NogcRuntime, _parent: u64) {}
+pub extern "C" fn lrt_write_barrier(_rt: *mut CoreRuntime, _parent: u64) {}
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lrt_sret_copy(_rt: *mut NogcRuntime, dst_buf: u64, val: u64) -> u64 {
+pub unsafe extern "C" fn lrt_sret_copy(_rt: *mut CoreRuntime, dst_buf: u64, val: u64) -> u64 {
     // SAFETY: caller provides an 8-byte aligned `dst_buf` sized by `flat_sret_bytes`.
     unsafe { sret_copy(dst_buf as *mut u8, val) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lrt_out_buf_read(_rt: *mut NogcRuntime, buf: u64) -> u64 {
+pub unsafe extern "C" fn lrt_out_buf_read(_rt: *mut CoreRuntime, buf: u64) -> u64 {
     unsafe { rt_sync::out_buf_read(buf) }
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn lrt_sys_buf_alloc(
-    _rt: *mut NogcRuntime,
+    _rt: *mut CoreRuntime,
     count: u64,
     init: u64,
     elem_size: u64,
@@ -118,38 +118,38 @@ pub extern "C" fn lrt_sys_buf_alloc(
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn lrt_sys_buf_free(_rt: *mut NogcRuntime, handle: u64) -> u64 {
+pub extern "C" fn lrt_sys_buf_free(_rt: *mut CoreRuntime, handle: u64) -> u64 {
     sys_buf_free(handle)
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn lrt_sys_buf_len(_rt: *mut NogcRuntime, handle: u64) -> u64 {
+pub extern "C" fn lrt_sys_buf_len(_rt: *mut CoreRuntime, handle: u64) -> u64 {
     sys_buf_len(handle)
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn lrt_sys_buf_get(_rt: *mut NogcRuntime, handle: u64, idx: u64) -> u64 {
+pub extern "C" fn lrt_sys_buf_get(_rt: *mut CoreRuntime, handle: u64, idx: u64) -> u64 {
     sys_buf_get(handle, idx)
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn lrt_sys_buf_set(_rt: *mut NogcRuntime, handle: u64, idx: u64, val: u64) -> u64 {
+pub extern "C" fn lrt_sys_buf_set(_rt: *mut CoreRuntime, handle: u64, idx: u64, val: u64) -> u64 {
     sys_buf_set(handle, idx, val)
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn lrt_sys_buf_alloc_f64(_rt: *mut NogcRuntime, count: u64, init: f64) -> u64 {
+pub extern "C" fn lrt_sys_buf_alloc_f64(_rt: *mut CoreRuntime, count: u64, init: f64) -> u64 {
     sys_buf_alloc_f64(count, init)
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn lrt_sys_buf_get_f64(_rt: *mut NogcRuntime, handle: u64, idx: u64) -> f64 {
+pub extern "C" fn lrt_sys_buf_get_f64(_rt: *mut CoreRuntime, handle: u64, idx: u64) -> f64 {
     sys_buf_get_f64(handle, idx)
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn lrt_sys_buf_set_f64(
-    _rt: *mut NogcRuntime,
+    _rt: *mut CoreRuntime,
     handle: u64,
     idx: u64,
     val: f64,
@@ -159,7 +159,7 @@ pub extern "C" fn lrt_sys_buf_set_f64(
 
 #[unsafe(no_mangle)]
 pub extern "C" fn lrt_sys_buf_get_word(
-    _rt: *mut NogcRuntime,
+    _rt: *mut CoreRuntime,
     handle: u64,
     idx: u64,
     word_idx: u64,
@@ -169,7 +169,7 @@ pub extern "C" fn lrt_sys_buf_get_word(
 
 #[unsafe(no_mangle)]
 pub extern "C" fn lrt_sys_buf_get_word_f64(
-    _rt: *mut NogcRuntime,
+    _rt: *mut CoreRuntime,
     handle: u64,
     idx: u64,
     word_idx: u64,
@@ -179,7 +179,7 @@ pub extern "C" fn lrt_sys_buf_get_word_f64(
 
 #[unsafe(no_mangle)]
 pub extern "C" fn lrt_sys_buf_set_word(
-    _rt: *mut NogcRuntime,
+    _rt: *mut CoreRuntime,
     handle: u64,
     idx: u64,
     word_idx: u64,
@@ -189,18 +189,18 @@ pub extern "C" fn lrt_sys_buf_set_word(
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn lrt_sys_buf_fill(_rt: *mut NogcRuntime, handle: u64, val: u64) -> u64 {
+pub extern "C" fn lrt_sys_buf_fill(_rt: *mut CoreRuntime, handle: u64, val: u64) -> u64 {
     sys_buf_fill(handle, val)
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn lrt_sys_buf_fill_f64(_rt: *mut NogcRuntime, handle: u64, val: f64) -> u64 {
+pub extern "C" fn lrt_sys_buf_fill_f64(_rt: *mut CoreRuntime, handle: u64, val: f64) -> u64 {
     sys_buf_fill_f64(handle, val)
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn lrt_sys_buf_copy_from(
-    _rt: *mut NogcRuntime,
+    _rt: *mut CoreRuntime,
     dst: u64,
     dst_off: u64,
     src: u64,
@@ -212,7 +212,7 @@ pub extern "C" fn lrt_sys_buf_copy_from(
 
 #[unsafe(no_mangle)]
 pub extern "C" fn lrt_sys_buf_copy_within(
-    _rt: *mut NogcRuntime,
+    _rt: *mut CoreRuntime,
     handle: u64,
     src_off: u64,
     dst_off: u64,
@@ -222,13 +222,13 @@ pub extern "C" fn lrt_sys_buf_copy_within(
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn lrt_sys_buf_equal(_rt: *mut NogcRuntime, a: u64, b: u64) -> u64 {
+pub extern "C" fn lrt_sys_buf_equal(_rt: *mut CoreRuntime, a: u64, b: u64) -> u64 {
     sys_buf_equal(a, b)
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn lrt_sys_buf_resize(
-    _rt: *mut NogcRuntime,
+    _rt: *mut CoreRuntime,
     handle: u64,
     new_len: u64,
     fill: u64,
@@ -238,7 +238,7 @@ pub extern "C" fn lrt_sys_buf_resize(
 
 #[unsafe(no_mangle)]
 pub extern "C" fn lrt_sys_buf_resize_f64(
-    _rt: *mut NogcRuntime,
+    _rt: *mut CoreRuntime,
     handle: u64,
     new_len: u64,
     fill: f64,
@@ -247,28 +247,28 @@ pub extern "C" fn lrt_sys_buf_resize_f64(
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn lrt_sys_arena_new(_rt: *mut NogcRuntime, cap: u64) -> u64 {
+pub extern "C" fn lrt_sys_arena_new(_rt: *mut CoreRuntime, cap: u64) -> u64 {
     sys_arena_new(cap)
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn lrt_sys_arena_used(_rt: *mut NogcRuntime, handle: u64) -> u64 {
+pub extern "C" fn lrt_sys_arena_used(_rt: *mut CoreRuntime, handle: u64) -> u64 {
     sys_arena_used(handle)
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn lrt_sys_arena_cap(_rt: *mut NogcRuntime, handle: u64) -> u64 {
+pub extern "C" fn lrt_sys_arena_cap(_rt: *mut CoreRuntime, handle: u64) -> u64 {
     sys_arena_cap(handle)
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn lrt_sys_arena_free(_rt: *mut NogcRuntime, handle: u64) -> u64 {
+pub extern "C" fn lrt_sys_arena_free(_rt: *mut CoreRuntime, handle: u64) -> u64 {
     sys_arena_free(handle)
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn lrt_sys_write_buf(
-    _rt: *mut NogcRuntime,
+    _rt: *mut CoreRuntime,
     fd: u64,
     handle: u64,
     off: u64,
@@ -279,7 +279,7 @@ pub extern "C" fn lrt_sys_write_buf(
 
 #[unsafe(no_mangle)]
 pub extern "C" fn lrt_sys_read_buf(
-    _rt: *mut NogcRuntime,
+    _rt: *mut CoreRuntime,
     fd: u64,
     handle: u64,
     off: u64,
@@ -290,7 +290,7 @@ pub extern "C" fn lrt_sys_read_buf(
 
 #[unsafe(no_mangle)]
 pub extern "C" fn lrt_sys_fd_open(
-    _rt: *mut NogcRuntime,
+    _rt: *mut CoreRuntime,
     path_handle: u64,
     flags: u64,
     mode: u64,
@@ -299,13 +299,13 @@ pub extern "C" fn lrt_sys_fd_open(
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn lrt_sys_fd_close(_rt: *mut NogcRuntime, fd: u64) -> u64 {
+pub extern "C" fn lrt_sys_fd_close(_rt: *mut CoreRuntime, fd: u64) -> u64 {
     sys_fd_close(fd)
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn lrt_sys_fd_poll(
-    _rt: *mut NogcRuntime,
+    _rt: *mut CoreRuntime,
     fd: u64,
     events: u64,
     timeout_ms: u64,
@@ -314,46 +314,46 @@ pub extern "C" fn lrt_sys_fd_poll(
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn lrt_sys_fd_ioctl(_rt: *mut NogcRuntime, fd: u64, request: u64, arg: u64) -> u64 {
+pub extern "C" fn lrt_sys_fd_ioctl(_rt: *mut CoreRuntime, fd: u64, request: u64, arg: u64) -> u64 {
     sys_fd_ioctl(fd, request, arg)
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn lrt_sys_clz_u32(_rt: *mut NogcRuntime, val: u64) -> u64 {
+pub extern "C" fn lrt_sys_clz_u32(_rt: *mut CoreRuntime, val: u64) -> u64 {
     sys_clz_u32(val)
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn lrt_sys_ctz_u32(_rt: *mut NogcRuntime, val: u64) -> u64 {
+pub extern "C" fn lrt_sys_ctz_u32(_rt: *mut CoreRuntime, val: u64) -> u64 {
     sys_ctz_u32(val)
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn lrt_sys_popcount_u32(_rt: *mut NogcRuntime, val: u64) -> u64 {
+pub extern "C" fn lrt_sys_popcount_u32(_rt: *mut CoreRuntime, val: u64) -> u64 {
     sys_popcount_u32(val)
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn lrt_sys_exit(_rt: *mut NogcRuntime, code: u64) -> u64 {
+pub extern "C" fn lrt_sys_exit(_rt: *mut CoreRuntime, code: u64) -> u64 {
     sys_exit(code)
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn lrt_time_now_ms(_rt: *mut NogcRuntime) -> u64 {
+pub extern "C" fn lrt_time_now_ms(_rt: *mut CoreRuntime) -> u64 {
     let elapsed = os::monotonic_now_ns() / 1_000_000u128;
     let clamped = elapsed.min(4_611_686_018_427_387_903u128) as i64;
     tag_small_int(clamped)
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn lrt_time_now_ns(_rt: *mut NogcRuntime) -> u64 {
+pub extern "C" fn lrt_time_now_ns(_rt: *mut CoreRuntime) -> u64 {
     let elapsed = os::monotonic_now_ns();
     let clamped = elapsed.min(4_611_686_018_427_387_903u128) as i64;
     tag_small_int(clamped)
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn lrt_time_sleep_ms(_rt: *mut NogcRuntime, ms_val: u64) -> u64 {
+pub extern "C" fn lrt_time_sleep_ms(_rt: *mut CoreRuntime, ms_val: u64) -> u64 {
     if let Some(ms) = untag_small_int(ms_val)
         && ms > 0
     {
@@ -363,107 +363,107 @@ pub extern "C" fn lrt_time_sleep_ms(_rt: *mut NogcRuntime, ms_val: u64) -> u64 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn lrt_f64_rem_raw(_rt: *mut NogcRuntime, a: f64, b: f64) -> f64 {
+pub extern "C" fn lrt_f64_rem_raw(_rt: *mut CoreRuntime, a: f64, b: f64) -> f64 {
     a % b
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn lrt_f32_rem_raw(_rt: *mut NogcRuntime, a: f32, b: f32) -> f32 {
+pub extern "C" fn lrt_f32_rem_raw(_rt: *mut CoreRuntime, a: f32, b: f32) -> f32 {
     a % b
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn lrt_to_f32_raw(_rt: *mut NogcRuntime, val: u64) -> f32 {
+pub extern "C" fn lrt_to_f32_raw(_rt: *mut CoreRuntime, val: u64) -> f32 {
     untag_small_int(val).unwrap_or(0) as f32
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn lrt_to_f32(_rt: *mut NogcRuntime, val: u64) -> u64 {
+pub extern "C" fn lrt_to_f32(_rt: *mut CoreRuntime, val: u64) -> u64 {
     tag_f32((untag_small_int(val).unwrap_or(0) as f32).to_bits())
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn lrt_math_round_raw(_rt: *mut NogcRuntime, a: f64) -> f64 {
+pub extern "C" fn lrt_math_round_raw(_rt: *mut CoreRuntime, a: f64) -> f64 {
     os::math_round(a)
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn lrt_math_pow_raw(_rt: *mut NogcRuntime, a: f64, b: f64) -> f64 {
+pub extern "C" fn lrt_math_pow_raw(_rt: *mut CoreRuntime, a: f64, b: f64) -> f64 {
     os::math_pow(a, b)
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn lrt_math_exp_raw(_rt: *mut NogcRuntime, a: f64) -> f64 {
+pub extern "C" fn lrt_math_exp_raw(_rt: *mut CoreRuntime, a: f64) -> f64 {
     os::math_exp(a)
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn lrt_math_ln_raw(_rt: *mut NogcRuntime, a: f64) -> f64 {
+pub extern "C" fn lrt_math_ln_raw(_rt: *mut CoreRuntime, a: f64) -> f64 {
     os::math_ln(a)
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn lrt_math_sin_raw(_rt: *mut NogcRuntime, a: f64) -> f64 {
+pub extern "C" fn lrt_math_sin_raw(_rt: *mut CoreRuntime, a: f64) -> f64 {
     os::math_sin(a)
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn lrt_math_cos_raw(_rt: *mut NogcRuntime, a: f64) -> f64 {
+pub extern "C" fn lrt_math_cos_raw(_rt: *mut CoreRuntime, a: f64) -> f64 {
     os::math_cos(a)
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn lrt_math_tan_raw(_rt: *mut NogcRuntime, a: f64) -> f64 {
+pub extern "C" fn lrt_math_tan_raw(_rt: *mut CoreRuntime, a: f64) -> f64 {
     os::math_tan(a)
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn lrt_math_atan2_raw(_rt: *mut NogcRuntime, y: f64, x: f64) -> f64 {
+pub extern "C" fn lrt_math_atan2_raw(_rt: *mut CoreRuntime, y: f64, x: f64) -> f64 {
     os::math_atan2(y, x)
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn lrt_math_round_f32_raw(_rt: *mut NogcRuntime, a: f32) -> f32 {
+pub extern "C" fn lrt_math_round_f32_raw(_rt: *mut CoreRuntime, a: f32) -> f32 {
     os::math_round(f64::from(a)) as f32
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn lrt_math_pow_f32_raw(_rt: *mut NogcRuntime, a: f32, b: f32) -> f32 {
+pub extern "C" fn lrt_math_pow_f32_raw(_rt: *mut CoreRuntime, a: f32, b: f32) -> f32 {
     os::math_pow(f64::from(a), f64::from(b)) as f32
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn lrt_math_exp_f32_raw(_rt: *mut NogcRuntime, a: f32) -> f32 {
+pub extern "C" fn lrt_math_exp_f32_raw(_rt: *mut CoreRuntime, a: f32) -> f32 {
     os::math_exp(f64::from(a)) as f32
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn lrt_math_ln_f32_raw(_rt: *mut NogcRuntime, a: f32) -> f32 {
+pub extern "C" fn lrt_math_ln_f32_raw(_rt: *mut CoreRuntime, a: f32) -> f32 {
     os::math_ln(f64::from(a)) as f32
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn lrt_math_sin_f32_raw(_rt: *mut NogcRuntime, a: f32) -> f32 {
+pub extern "C" fn lrt_math_sin_f32_raw(_rt: *mut CoreRuntime, a: f32) -> f32 {
     os::math_sin(f64::from(a)) as f32
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn lrt_math_cos_f32_raw(_rt: *mut NogcRuntime, a: f32) -> f32 {
+pub extern "C" fn lrt_math_cos_f32_raw(_rt: *mut CoreRuntime, a: f32) -> f32 {
     os::math_cos(f64::from(a)) as f32
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn lrt_math_tan_f32_raw(_rt: *mut NogcRuntime, a: f32) -> f32 {
+pub extern "C" fn lrt_math_tan_f32_raw(_rt: *mut CoreRuntime, a: f32) -> f32 {
     os::math_tan(f64::from(a)) as f32
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn lrt_math_atan2_f32_raw(_rt: *mut NogcRuntime, y: f32, x: f32) -> f32 {
+pub extern "C" fn lrt_math_atan2_f32_raw(_rt: *mut CoreRuntime, y: f32, x: f32) -> f32 {
     os::math_atan2(f64::from(y), f64::from(x)) as f32
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn lrt_ffi_same_handle(_rt: *mut NogcRuntime, a: u64, b: u64) -> u64 {
+pub extern "C" fn lrt_ffi_same_handle(_rt: *mut CoreRuntime, a: u64, b: u64) -> u64 {
     sys_ffi_same_handle(a, b)
 }
 
@@ -487,11 +487,11 @@ pub extern "C" fn lrt_handle_take(_rt: *mut c_void, packed: u64, expected_tag: u
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn lrt_f64_unbox(rt: *mut NogcRuntime, val: u64) -> f64 {
+pub extern "C" fn lrt_f64_unbox(rt: *mut CoreRuntime, val: u64) -> f64 {
     if val != 0 && (val & 7) == 0 {
-        // SAFETY: `val` is a non-null aligned heap/stack/arena pointer with `NogcHeader`.
+        // SAFETY: `val` is a non-null aligned heap/stack/arena pointer with `ObjHeader`.
         unsafe {
-            let hdr = &*(val as *const NogcHeader);
+            let hdr = &*(val as *const ObjHeader);
             if hdr.kind == KIND_F64 {
                 let bits = (val as *const u8)
                     .add(lang_abi::layout::F64_BITS_OFF)
@@ -502,7 +502,7 @@ pub extern "C" fn lrt_f64_unbox(rt: *mut NogcRuntime, val: u64) -> f64 {
         }
     }
     if !rt.is_null() {
-        // SAFETY: `rt` is a live `NogcRuntime`.
+        // SAFETY: `rt` is a live `CoreRuntime`.
         unsafe {
             (*rt).unwinding = 1;
         }
@@ -511,9 +511,9 @@ pub extern "C" fn lrt_f64_unbox(rt: *mut NogcRuntime, val: u64) -> f64 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn lrt_panic(rt: *mut NogcRuntime, msg: u64) -> u64 {
+pub extern "C" fn lrt_panic(rt: *mut CoreRuntime, msg: u64) -> u64 {
     if !rt.is_null() {
-        // SAFETY: `rt` is a live `NogcRuntime`.
+        // SAFETY: `rt` is a live `CoreRuntime`.
         unsafe {
             (*rt).unwinding = 1;
         }
