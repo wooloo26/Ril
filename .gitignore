@@ -5,3 +5,12 @@
 /fuzz/target/
 node_modules/
 *.tsbuildinfo
+.venv/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+__pycache__/
+*.pyc
+crates/lang-cgen-c/runtime/compile_commands.json
+crates/lang-cgen-c/runtime/tests/build/
+crates/lang-cgen-c/runtime/.cache/

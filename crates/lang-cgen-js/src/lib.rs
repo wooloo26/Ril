@@ -6,6 +6,7 @@
 mod dts;
 mod emit;
 mod ffi;
+mod runtime;
 mod sourcemap;
 
 use lang_mir::Program;

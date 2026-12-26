@@ -8,6 +8,11 @@
   "include": [
     "src/index.ts",
     "src/values.ts",
+    "src/vm_core.ts",
+    "src/ops_text.ts",
+    "src/ops_collections.ts",
+    "src/ops_sys.ts",
+    "src/ops_conc.ts",
     "src/vm.ts",
     "src/ffi.ts",
     "src/devtools.ts",

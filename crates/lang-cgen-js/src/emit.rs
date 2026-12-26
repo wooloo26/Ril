@@ -9,7 +9,6 @@ use lang_mir::{
     BitUnaryOp, Block, DraftOp, ExportedFn, FloatBinOp, FloatCmpOp, FloatUnaryOp, ForeignFn,
     Function, Instruction, IntBinOp, IntUnaryOp, Program, Register, RuntimeFeatures,
     StackArrayElem, Target, Terminator, WrapBinOp, required_runtime_features,
-    slice_runtime_sections,
 };
 use lang_source::diag::Diagnostic;
 use lang_source::target::CompileTarget;
@@ -18,15 +17,9 @@ use crate::dts::emit_dts;
 use crate::ffi::{
     emit_ffi_contracts, emit_js_f64, emit_schema_js, mode_str, resolve_ffi_specifier,
 };
+use crate::runtime::{flatten_js_module, select_inlined_modules};
 use crate::sourcemap::SourceMapBuilder;
 use crate::{JsEmitOptions, JsOutput};
-
-const RT_VALUES_JS: &str = include_str!("../embedded/values.js");
-const RT_VM_JS: &str = include_str!("../embedded/vm.js");
-const RT_FFI_JS: &str = include_str!("../embedded/ffi.js");
-const RT_DEVTOOLS_JS: &str = include_str!("../embedded/devtools.js");
-const RT_HOST_NODE_JS: &str = include_str!("../embedded/host_node.js");
-const RT_HOST_BROWSER_JS: &str = include_str!("../embedded/host_browser.js");
 
 struct JsWriter {
     buf: String,
@@ -199,7 +192,7 @@ pub(crate) fn emit_program(
 }
 
 fn emit_node_builtin_imports(w: &mut JsWriter, target: CompileTarget, features: RuntimeFeatures) {
-    if target != CompileTarget::JsNode {
+    if target == CompileTarget::JsBrowser {
         return;
     }
     if features.contains(RuntimeFeatures::NET) {
@@ -229,28 +222,8 @@ pub(crate) fn slice_inlined_runtime(target: CompileTarget, features: RuntimeFeat
 }
 
 fn emit_inlined_runtime(w: &mut JsWriter, target: CompileTarget, features: RuntimeFeatures) {
-    let host_src = match target {
-        CompileTarget::JsBrowser => RT_HOST_BROWSER_JS,
-        CompileTarget::JsNode | CompileTarget::Native | CompileTarget::C | CompileTarget::Py => {
-            RT_HOST_NODE_JS
-        }
-    };
-    let mut modules: Vec<(&str, bool)> = vec![(RT_VALUES_JS, true), (RT_VM_JS, true)];
-    if features.contains(RuntimeFeatures::FFI) {
-        modules.push((RT_FFI_JS, false));
-    }
-    if features.contains(RuntimeFeatures::DEVTOOLS) {
-        modules.push((RT_DEVTOOLS_JS, false));
-    }
-    modules.push((host_src, true));
-
-    for (src, slice) in modules {
-        let stripped = strip_esm_imports_exports(src);
-        let final_src = if slice {
-            slice_runtime_sections(&stripped, features, "//", "")
-        } else {
-            stripped
-        };
+    for (src, slice) in select_inlined_modules(target, features) {
+        let final_src = flatten_js_module(src, features, slice);
         w.raw(&final_src);
         w.line("");
     }
@@ -261,36 +234,6 @@ fn emit_inlined_runtime(w: &mut JsWriter, target: CompileTarget, features: Runti
         }
     }
     w.line("");
-}
-
-fn strip_esm_imports_exports(src: &str) -> String {
-    let mut out = String::with_capacity(src.len());
-    let mut skipping_import = false;
-    for line in src.lines() {
-        let trimmed = line.trim();
-        if skipping_import {
-            if trimmed.ends_with(';') {
-                skipping_import = false;
-            }
-            continue;
-        }
-        if trimmed.starts_with("import ") {
-            if !trimmed.ends_with(';') {
-                skipping_import = true;
-            }
-            continue;
-        }
-        if trimmed.starts_with("//# sourceMappingURL=") {
-            continue;
-        }
-        if let Some(rest) = line.strip_prefix("export ") {
-            out.push_str(rest);
-        } else {
-            out.push_str(line);
-        }
-        out.push('\n');
-    }
-    out
 }
 
 fn emit_static_tables(w: &mut JsWriter, program: &Program) {

@@ -364,7 +364,7 @@ export function $draftInsert(rt: RilRuntimeBase, target: RilValue, value: RilVal
   return out;
 }
 
-// @ril-section: COLLECTIONS
+// @ril-section: COLLECTIONS | PAR_SYNC | CONC
 // --- Graph-preserving deep clone ---
 export function $clone(rt: RilRuntimeBase, val: RilValue): RilValue {
   const seen = new Map<RilObject, RilValue>();

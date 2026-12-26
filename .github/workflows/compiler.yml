@@ -62,6 +62,29 @@ jobs:
       - run: just test-opt-speed
       - run: just test-concurrency
 
+  c-runtime:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y clang clangd
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
+      - run: just c-check
+
+  py-runtime:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python -m pip install --upgrade pip && pip install "mypy>=1.15" "ruff>=0.9" "pytest>=8.3"
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
+      - run: just py-check
+
   js:
     runs-on: ubuntu-latest
     steps:

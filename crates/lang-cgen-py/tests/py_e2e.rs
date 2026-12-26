@@ -866,6 +866,33 @@ fn py_runtime_tree_shaking_py_compile_matrix() {
             String::from_utf8_lossy(&exec.stderr)
         );
     }
+
+    // Also verify zero undefined globals (F821) across every feature slice when ruff is available.
+    let venv_ruff = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("runtime/.venv/bin/ruff");
+    let ruff_bin = if venv_ruff.exists() {
+        Some(venv_ruff)
+    } else if Command::new("ruff")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        Some(PathBuf::from("ruff"))
+    } else {
+        None
+    };
+    if let Some(ruff) = ruff_bin {
+        let f821 = Command::new(ruff)
+            .args(["check", "--no-cache", "--isolated", "--select", "F821"])
+            .arg(dir.path())
+            .output()
+            .expect("spawn ruff F821 check");
+        assert!(
+            f821.status.success(),
+            "undefined globals (F821) detected in sliced Python runtime matrix:\n{}{}",
+            String::from_utf8_lossy(&f821.stdout),
+            String::from_utf8_lossy(&f821.stderr)
+        );
+    }
 }
 
 #[test]
@@ -898,9 +925,9 @@ fn main() -> () {
         "def _run_async(",
         "def _ffi_call(",
         "class _SimContext:",
-        "def sys_arena_new(",
-        "def net_tcp_connect(",
-        "def mutex_new(",
+        "sys_arena_new",
+        "net_tcp_connect",
+        "mutex_new",
     ] {
         assert!(
             !out.py.contains(forbidden),

@@ -1,0 +1,46 @@
+# clangd configuration for the Ril Zero-GC Portable C11 Runtime (`crates/lang-cgen-c/runtime/`).
+CompileFlags:
+  Add:
+    - -std=c11
+    - -Wall
+    - -Wextra
+    - -Werror
+    - -Wpedantic
+    - -Wshadow
+    - -Wconversion
+    - -Wstrict-prototypes
+    - -Wmissing-prototypes
+Diagnostics:
+  ClangTidy:
+    Add:
+      - bugprone-*
+      - cert-*
+    Remove:
+      - bugprone-branch-clone
+      - bugprone-casting-through-void
+      - bugprone-easily-swappable-parameters
+      - bugprone-implicit-widening-of-multiplication-result
+      - bugprone-macro-parentheses
+      - bugprone-narrowing-conversions
+      - cert-err33-c
+---
+If:
+  PathMatch: .*include/.*\.h$
+CompileFlags:
+  Add:
+    - -x
+    - c-header
+---
+If:
+  PathMatch: .*tests/.*\.c$
+CompileFlags:
+  Add:
+    - -I../include
+---
+If:
+  PathMatch: .*test_freestanding_core\.c$
+CompileFlags:
+  Add:
+    - -DRIL_FREESTANDING=1
+    - -DRIL_FREESTANDING_SW_ATOMICS
+    - -ffreestanding

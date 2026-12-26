@@ -21,10 +21,11 @@
     "dist/**"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.core.json && tsc -p tsconfig.node.json && node scripts/sync_embedded.mjs",
-    "check:embedded": "node scripts/sync_embedded.mjs --check",
-    "typecheck": "tsc -p tsconfig.core.json --noEmit && tsc -p tsconfig.node.json --noEmit",
-    "test": "node --test test/runtime.test.ts"
+    "build:tsc": "tsc -p tsconfig.core.json && tsc -p tsconfig.node.json",
+    "build": "pnpm run build:tsc && node scripts/sync_runtime.mjs",
+    "check:runtime": "node scripts/sync_runtime.mjs --check",
+    "typecheck": "tsc -p tsconfig.core.json --noEmit && tsc -p tsconfig.node.json --noEmit && tsc -p tsconfig.json --noEmit",
+    "test": "node --test test/*.test.ts"
   },
   "engines": {
     "node": ">=22.0.0"

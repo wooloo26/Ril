@@ -2,7 +2,7 @@
 // Compiled under tsconfig.core.json with zero @types/node dependency.
 
 import { $err, $UNIT, $unwrapDraft, type RilStr, type RilValue } from "./values.ts";
-import type { AwaitSignal, RilHostAdapter, RilRuntime } from "./vm.ts";
+import type { AwaitSignal, RilHostAdapter, RilRuntime } from "./vm_core.ts";
 
 interface BrowserGlobal {
   readonly performance?: { now(): number };

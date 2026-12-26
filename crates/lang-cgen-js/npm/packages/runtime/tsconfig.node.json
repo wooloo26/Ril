@@ -6,6 +6,9 @@
     "outDir": "dist"
   },
   "include": [
+    "src/host_node_core.ts",
+    "src/host_node_os.ts",
+    "src/host_node_net.ts",
     "src/host_node.ts"
   ]
 }

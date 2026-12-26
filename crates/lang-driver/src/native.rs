@@ -501,8 +501,9 @@ impl Compiler {
         let work_dir = tempfile::tempdir().map_err(failure)?;
         let clif_obj = work_dir.path().join(format!("{module_stem}_clif.o"));
         fs::write(&clif_obj, &clif_obj_bytes).map_err(failure)?;
+        let full_rt = lang_cgen_c::full_runtime_header();
         let rt_h = work_dir.path().join("ril_core_rt.h");
-        fs::write(&rt_h, lang_cgen_c::RIL_CORE_RT_H).map_err(failure)?;
+        fs::write(&rt_h, &full_rt).map_err(failure)?;
         let shim_c_path = work_dir.path().join(format!("{module_stem}_shim.c"));
         fs::write(&shim_c_path, &shim_c).map_err(failure)?;
         let shim_obj = work_dir.path().join(format!("{module_stem}_shim.o"));
@@ -550,7 +551,7 @@ impl Compiler {
             fs::write(&header_path, hdr).map_err(failure)?;
         }
         let runtime_header_path = out_dir.join("ril_core_rt.h");
-        fs::write(&runtime_header_path, lang_cgen_c::RIL_CORE_RT_H).map_err(failure)?;
+        fs::write(&runtime_header_path, &full_rt).map_err(failure)?;
         let rili_bytes = iface.encode().map_err(failure)?;
         let rili_path = out_dir.join(format!("{module_stem}.rili"));
         fs::write(&rili_path, &rili_bytes).map_err(failure)?;

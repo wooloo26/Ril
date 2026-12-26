@@ -24,7 +24,7 @@ pub enum CompileTarget {
     JsNode,
     /// JavaScript ESM target for Browser / WebWorker / Electron renderer process.
     JsBrowser,
-    /// Python 3.10+ target with generator trampoline, `asyncio` interop, and `.pyi` contracts.
+    /// Python 3.12+ target with generator trampoline, `asyncio` interop, and `.pyi` contracts.
     Py,
 }
 

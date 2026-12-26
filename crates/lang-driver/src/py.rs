@@ -36,7 +36,7 @@ fn find_python() -> Option<String> {
 }
 
 impl Compiler {
-    /// Compiles a `VirtualPackage` targeting `py` to Python 3.10+, optional `.pyi`, and `*.decl.pyi`.
+    /// Compiles a `VirtualPackage` targeting `py` to Python 3.12+, optional `.pyi`, and `*.decl.pyi`.
     pub fn compile_py(
         &self,
         package: &VirtualPackage,

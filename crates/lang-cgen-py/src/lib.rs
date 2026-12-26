@@ -1,11 +1,12 @@
 #![forbid(unsafe_code)]
 
-//! MIR-to-Python 3.10+ transpiler, `.pyi` typing stub generator (library `.pyi` and companion
-//! `*.decl.pyi` `Protocol` contracts), and embedded fiber-isolated generator-trampoline runtime
+//! MIR-to-Python 3.12+ transpiler, `.pyi` typing stub generator (library `.pyi` and companion
+//! `*.decl.pyi` `Protocol` contracts), and modular fiber-isolated generator-trampoline runtime
 //! for Ril's `--target py` backend.
 
 mod emit;
 mod ffi;
+mod runtime;
 
 use lang_mir::Program;
 use lang_source::diag::Diagnostic;
@@ -34,7 +35,7 @@ impl Default for PyEmitOptions {
 /// Generated Python compilation artifacts for a single Ril program or library package.
 #[derive(Clone, Debug)]
 pub struct PyOutput {
-    /// Emitted standalone Python 3.10+ module source (including embedded runtime).
+    /// Emitted standalone Python 3.12+ module source (including assembled runtime).
     pub py: String,
     /// Optional `.pyi` typing stub for library exports (`--unit lib`).
     pub pyi: Option<String>,
@@ -42,14 +43,14 @@ pub struct PyOutput {
     pub ffi_contracts: Vec<(String, String)>,
 }
 
-/// Compiles a lowered MIR `Program` into Python 3.10+ source, optional `.pyi` library stub,
+/// Compiles a lowered MIR `Program` into Python 3.12+ source, optional `.pyi` library stub,
 /// and companion `*.decl.pyi` contracts.
 pub fn emit(program: &Program, options: &PyEmitOptions) -> Result<PyOutput, Diagnostic> {
     emit::emit_program(program, options)
 }
 
-/// Slices the embedded Python runtime down to `features`, used by tests to verify syntax and
-/// import cleanliness across every feature bit.
+/// Assembles the modular Python 3.12+ runtime down to `features`, used by tests to verify syntax
+/// and import cleanliness across every feature bit.
 pub fn slice_runtime(features: lang_mir::RuntimeFeatures) -> String {
-    emit::slice_runtime(features.close_deps())
+    runtime::assemble_runtime(features)
 }

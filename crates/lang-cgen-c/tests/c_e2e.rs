@@ -3555,11 +3555,11 @@ fn c_runtime_header_tree_shaking_compile_matrix() -> Result<(), String> {
         }
     }
 
-    // Also verify unsliced raw header remains valid C11 (used by native decl-c thunks).
+    // Also verify full assembled header remains valid C11 (used by native export shims).
     let raw_file = work_dir.join("matrix_RAW.c");
     let raw_src = format!(
         "{}\nint ril_matrix_probe_raw(void) {{ return 0; }}\n",
-        lang_cgen_c::RIL_CORE_RT_H
+        lang_cgen_c::full_runtime_header()
     );
     fs::write(&raw_file, &raw_src).map_err(|e| format!("write RAW: {e}"))?;
     let out = Command::new(&cc)
@@ -3576,7 +3576,7 @@ fn c_runtime_header_tree_shaking_compile_matrix() -> Result<(), String> {
         .map_err(|e| format!("spawn {cc}: {e}"))?;
     assert!(
         out.status.success(),
-        "unsliced RIL_CORE_RT_H failed strict C11 check:\n{}",
+        "full runtime header failed strict C11 check:\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
 
@@ -3617,7 +3617,7 @@ fn main() -> () {
         .as_ref()
         .ok_or("missing standalone runtime header")?;
     let rt_h = fs::read_to_string(rt_path).map_err(|e| format!("read header: {e}"))?;
-    let full_len = lang_cgen_c::RIL_CORE_RT_H.len();
+    let full_len = lang_cgen_c::full_runtime_header().len();
     let sliced_len = rt_h.len();
     assert!(
         sliced_len * 100 < full_len * 30,

@@ -10,17 +10,20 @@
 mod emit;
 pub mod ffi;
 pub mod header;
+mod runtime;
 mod validate;
 
 use lang_mir as mir;
 use lang_source::diag::Diagnostic;
 
-/// Embedded pure-C11 zero-GC runtime header (`ril_core_rt.h`).
-pub const RIL_CORE_RT_H: &str = include_str!("embedded/ril_core_rt.h");
+/// Assembles the full pure-C11 zero-GC runtime header (`ril_core_rt.h`) with every subsystem.
+pub fn full_runtime_header() -> String {
+    runtime::assemble_runtime_header(mir::RuntimeFeatures::ALL)
+}
 
-/// Slices the embedded `ril_core_rt.h` header down to the exact `features` bitmask required.
+/// Slices and assembles the modular C11 runtime headers down to the exact `features` bitmask.
 pub fn slice_runtime_header(features: mir::RuntimeFeatures) -> String {
-    mir::slice_runtime_sections(RIL_CORE_RT_H, features.close_deps(), "/*", "*/")
+    runtime::assemble_runtime_header(features)
 }
 
 /// Configuration controlling C11 code emission.

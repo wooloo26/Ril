@@ -45,11 +45,12 @@ import {
   type RilFiber,
   type RilRuntime,
   type RilSysBufEntry,
+  registerOps,
   runAsync,
   runSync,
   type TypedArrayView,
   UNWIND_NONE,
-} from "./vm.ts";
+} from "./vm_core.ts";
 
 export type FfiMode = "plain" | "ref" | "mut" | "shared";
 
@@ -1571,3 +1572,13 @@ export function $wrapRilExport(
     return $ffiEncode(rt, ret, meta.result, "plain", [], null, new Map());
   };
 }
+
+registerOps({
+  ffiSameHandle(_rt: RilRuntime, a: RilValue, b: RilValue): boolean {
+    const va = $unwrapDraft(a);
+    const vb = $unwrapDraft(b);
+    return (
+      $isRilObj(va) && $isRilObj(vb) && va.k === K_HANDLE && vb.k === K_HANDLE && va.ref === vb.ref
+    );
+  },
+});

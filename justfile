@@ -36,7 +36,7 @@ _ensure-compiler:
     set -euo pipefail
     bin="{{compiler}}"
     if [ "$bin" = "./target/debug/ril" ] && [ -x "./target/release/ril" ]; then
-        if [ -z "$(find crates \( -path crates/lang-lsp/editors -o -path crates/lang-cgen-js/npm/node_modules \) -prune -o -type f -newer ./target/release/ril -print -quit)" ] \
+        if [ -z "$(find crates \( -path crates/lang-lsp/editors -o -path crates/lang-cgen-js/npm -o -path crates/lang-cgen-py/runtime/.venv -o -path crates/lang-cgen-py/runtime/.mypy_cache -o -path crates/lang-cgen-py/runtime/.ruff_cache -o -path crates/lang-cgen-py/runtime/.pytest_cache -o -path crates/lang-cgen-c/runtime/tests/build -o -path crates/lang-cgen-c/runtime/.cache -o -path crates/lang-cgen-c/runtime/compile_commands.json -o -name __pycache__ \) -prune -o -type f -newer ./target/release/ril -print -quit)" ] \
             && [ ! Cargo.toml -nt ./target/release/ril ] \
             && [ ! Cargo.lock -nt ./target/release/ril ]; then
             if [ -n "$(find std -maxdepth 1 -name '*.ril' -newer ./target/release/ril -print -quit)" ]; then
@@ -46,7 +46,7 @@ _ensure-compiler:
         fi
     fi
     if [ ! -x "$bin" ] \
-        || [ -n "$(find crates \( -path crates/lang-lsp/editors -o -path crates/lang-cgen-js/npm/node_modules \) -prune -o -type f -newer "$bin" -print -quit)" ] \
+        || [ -n "$(find crates \( -path crates/lang-lsp/editors -o -path crates/lang-cgen-js/npm -o -path crates/lang-cgen-py/runtime/.venv -o -path crates/lang-cgen-py/runtime/.mypy_cache -o -path crates/lang-cgen-py/runtime/.ruff_cache -o -path crates/lang-cgen-py/runtime/.pytest_cache -o -path crates/lang-cgen-c/runtime/tests/build -o -path crates/lang-cgen-c/runtime/.cache -o -path crates/lang-cgen-c/runtime/compile_commands.json -o -name __pycache__ \) -prune -o -type f -newer "$bin" -print -quit)" ] \
         || [ -n "$(find std -maxdepth 1 -name '*.ril' -newer "$bin" -print -quit)" ] \
         || [ Cargo.toml -nt "$bin" ] \
         || [ Cargo.lock -nt "$bin" ]; then
@@ -63,7 +63,7 @@ _run-ril *args: _ensure-compiler
     set -euo pipefail
     bin="{{compiler}}"
     if [ "$bin" = "./target/debug/ril" ] && [ -x "./target/release/ril" ]; then
-        if [ -z "$(find crates \( -path crates/lang-lsp/editors -o -path crates/lang-cgen-js/npm/node_modules \) -prune -o -type f -newer ./target/release/ril -print -quit)" ] \
+        if [ -z "$(find crates \( -path crates/lang-lsp/editors -o -path crates/lang-cgen-js/npm -o -path crates/lang-cgen-py/runtime/.venv -o -path crates/lang-cgen-py/runtime/.mypy_cache -o -path crates/lang-cgen-py/runtime/.ruff_cache -o -path crates/lang-cgen-py/runtime/.pytest_cache -o -path crates/lang-cgen-c/runtime/tests/build -o -path crates/lang-cgen-c/runtime/.cache -o -path crates/lang-cgen-c/runtime/compile_commands.json -o -name __pycache__ \) -prune -o -type f -newer ./target/release/ril -print -quit)" ] \
             && [ -z "$(find std -maxdepth 1 -name '*.ril' -newer ./target/release/ril -print -quit)" ] \
             && [ ! Cargo.toml -nt ./target/release/ril ] \
             && [ ! Cargo.lock -nt ./target/release/ril ]; then
@@ -79,7 +79,7 @@ _build-tool name: _ensure-compiler
     mkdir -p "{{tools_dir}}"
     ril_bin="{{compiler}}"
     if [ "$ril_bin" = "./target/debug/ril" ] && [ -x "./target/release/ril" ]; then
-        if [ -z "$(find crates \( -path crates/lang-lsp/editors -o -path crates/lang-cgen-js/npm/node_modules \) -prune -o -type f -newer ./target/release/ril -print -quit)" ] \
+        if [ -z "$(find crates \( -path crates/lang-lsp/editors -o -path crates/lang-cgen-js/npm -o -path crates/lang-cgen-py/runtime/.venv -o -path crates/lang-cgen-py/runtime/.mypy_cache -o -path crates/lang-cgen-py/runtime/.ruff_cache -o -path crates/lang-cgen-py/runtime/.pytest_cache -o -path crates/lang-cgen-c/runtime/tests/build -o -path crates/lang-cgen-c/runtime/.cache -o -path crates/lang-cgen-c/runtime/compile_commands.json -o -name __pycache__ \) -prune -o -type f -newer ./target/release/ril -print -quit)" ] \
             && [ -z "$(find std -maxdepth 1 -name '*.ril' -newer ./target/release/ril -print -quit)" ] \
             && [ ! Cargo.toml -nt ./target/release/ril ] \
             && [ ! Cargo.lock -nt ./target/release/ril ]; then
@@ -260,17 +260,51 @@ formal-verify: formal-check
         exec cargo test -p lang-test --test interfaces --locked -- --include-ignored
     fi
 
-# Typecheck, lint, build, and test the TypeScript @ril/runtime and @ril/compiler packages
+# Verify modular C11 runtime (compile_commands.json, standalone hosted/freestanding headers, clangd LSP, ASan/UBSan + freestanding unit tests)
+c-check:
+    python3 crates/lang-cgen-c/runtime/scripts/check.py
+
+# Lint, format-check, strict-typecheck (mypy), and unit-test (pytest) the modular Python 3.12+ runtime
+py-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd crates/lang-cgen-py/runtime
+    if [ -x .venv/bin/ruff ] && [ -x .venv/bin/mypy ] && [ -x .venv/bin/pytest ]; then
+        RUFF=.venv/bin/ruff
+        MYPY=.venv/bin/mypy
+        PYTEST=.venv/bin/pytest
+    elif command -v ruff >/dev/null 2>&1 && command -v mypy >/dev/null 2>&1 && command -v pytest >/dev/null 2>&1; then
+        RUFF=ruff
+        MYPY=mypy
+        PYTEST=pytest
+    else
+        echo "[FAIL] py-check requires ruff, mypy, and pytest (install into crates/lang-cgen-py/runtime/.venv or PATH)" >&2
+        exit 1
+    fi
+    "$RUFF" check ril_rt tests
+    "$RUFF" format --check ril_rt tests
+    "$MYPY" ril_rt tests
+    "$PYTEST"
+
+# Typecheck, lint, verify runtime/ sync, and test the TypeScript @ril/runtime and @ril/compiler packages
 js-check:
     #!/usr/bin/env bash
     set -euo pipefail
-    if command -v pnpm >/dev/null 2>&1 && [ -d crates/lang-cgen-js/npm/node_modules ]; then
-        cd crates/lang-cgen-js/npm && pnpm run check
-    elif command -v pnpm.cmd >/dev/null 2>&1 && [ -d crates/lang-cgen-js/npm/node_modules ]; then
-        cd crates/lang-cgen-js/npm && pnpm.cmd run check
-    else
-        echo "[skip] js-check (pnpm or node_modules not found)"
+    if [ ! -d crates/lang-cgen-js/npm/node_modules ]; then
+        echo "[skip] js-check (crates/lang-cgen-js/npm/node_modules not found)"
+        exit 0
     fi
+    if pnpm --version >/dev/null 2>&1; then
+        cd crates/lang-cgen-js/npm && pnpm run check
+    elif command -v cmd.exe >/dev/null 2>&1 && command -v wslpath >/dev/null 2>&1; then
+        win_dir="$(wslpath -w "$PWD/crates/lang-cgen-js/npm")"
+        cmd.exe /c "pushd ${win_dir} && node node_modules/@biomejs/biome/bin/biome check packages && cd packages\runtime && node ../../node_modules/typescript/bin/tsc -p tsconfig.core.json --noEmit && node ../../node_modules/typescript/bin/tsc -p tsconfig.node.json --noEmit && node ../../node_modules/typescript/bin/tsc -p tsconfig.json --noEmit && node ../../node_modules/typescript/bin/tsc -p tsconfig.core.json && node ../../node_modules/typescript/bin/tsc -p tsconfig.node.json && node scripts/sync_runtime.mjs --check && node --test test/*.test.ts && cd ..\compiler && node ../../node_modules/typescript/bin/tsc -p tsconfig.json --noEmit && node --test test/rilc.test.ts && popd"
+    else
+        echo "[skip] js-check (pnpm not available)"
+    fi
+
+# Run all three cgen target runtime verification suites (C11, Python 3.12+, JS/TS)
+runtime-checks: c-check py-check js-check
 
 # Typecheck the VS Code LSP extension
 vscode-typecheck:
