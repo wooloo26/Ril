@@ -5216,12 +5216,12 @@ fn bad() @Conc::Conc -> () {
     Conc::blocking(\-> Conc::yield_now())
 }
 
--- @case ring_unconsumed_io_op_e0625 compile-fail E0625
-use std/ring
+-- @case aio_unconsumed_io_op_e0625 compile-fail E0625
+use std/aio
 use std/sys
 
-fn bad(ref fd: Sys::Io::Fd) @Ring::Ring @io -> () {
+fn bad(ref fd: Sys::Io::Fd) @Aio::Aio @io -> () {
     let buf = Sys::Buf::alloc_or_exit<U8>(8, 0)
-    let op = Ring::submit_read(ref fd, buf)
-    Ring::wait(ref op)
+    let op = Aio::submit_read(ref fd, buf)
+    Aio::wait(ref op)
 }

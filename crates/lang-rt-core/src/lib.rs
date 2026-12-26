@@ -7,6 +7,7 @@
 
 #![cfg_attr(all(feature = "no-std", unix), no_std)]
 
+pub mod aio;
 mod arena;
 mod buf;
 #[cfg(feature = "c-abi")]
@@ -17,7 +18,6 @@ mod buf;
 pub mod c_abi;
 mod handles;
 mod os;
-pub mod ring;
 mod sret;
 pub mod sync;
 mod sys_ops;

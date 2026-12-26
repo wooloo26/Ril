@@ -299,11 +299,11 @@ pub enum Intrinsic {
     ConcClockNs,
     ConcSleepMs,
     ConcYieldRaw,
-    RingSubmitRead,
-    RingSubmitWrite,
-    RingWait,
-    RingFinish,
-    RingCancel,
+    AioSubmitRead,
+    AioSubmitWrite,
+    AioWait,
+    AioFinish,
+    AioCancel,
 }
 
 impl Intrinsic {
@@ -323,7 +323,7 @@ impl Intrinsic {
             SysBufAlloc | SysBufWrap | SysBufFree | SysBufGet | SysBufSet | SysBufFill
             | SysBufCopyFrom | SysBufCopyWithin | SysBufEqual | SysBufResize | SysWriteBuf
             | SysReadBuf | SysFdOpen | SysFdClose | SysFdPoll | SysFdIoctl | SysExit
-            | RingSubmitRead | RingSubmitWrite | RingWait | RingFinish | RingCancel => {
+            | AioSubmitRead | AioSubmitWrite | AioWait | AioFinish | AioCancel => {
                 TargetCapability::NativeSys
             }
             _ => TargetCapability::All,

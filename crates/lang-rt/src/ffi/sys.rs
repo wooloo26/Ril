@@ -839,39 +839,39 @@ crate::__define_runtime_functions! {
     fn lrt_conc_blocking(rt, work_clo: Value) -> Value {
         crate::conc::conc_blocking(rt, work_clo)
     }
-    fn lrt_ring_submit_read(_rt, fd: Value, buf: Value) -> Value {
-        Value(lang_rt_core::ring::ring_submit_read(fd.0, buf.0))
+    fn lrt_aio_submit_read(_rt, fd: Value, buf: Value) -> Value {
+        Value(lang_rt_core::aio::aio_submit_read(fd.0, buf.0))
     }
-    fn lrt_ring_submit_write(_rt, fd: Value, buf: Value) -> Value {
-        Value(lang_rt_core::ring::ring_submit_write(fd.0, buf.0))
+    fn lrt_aio_submit_write(_rt, fd: Value, buf: Value) -> Value {
+        Value(lang_rt_core::aio::aio_submit_write(fd.0, buf.0))
     }
-    fn lrt_ring_wait(rt, op_id: Value) -> Value {
+    fn lrt_aio_wait(rt, op_id: Value) -> Value {
         if crate::conc::is_in_host_fiber(rt) {
-            while let Some(wait) = lang_rt_core::ring::ring_op_poll_info(op_id.0) {
+            while let Some(wait) = lang_rt_core::aio::aio_op_poll_info(op_id.0) {
                 match wait {
-                    lang_rt_core::ring::RingPollWait::UringFd(ring_fd) => {
+                    lang_rt_core::aio::AioPollWait::UringFd(ring_fd) => {
                         // Shared Linux `io_uring` fd signals CQE readiness with `POLLIN` (1).
                         // Loop because a woken CQE may belong to a sibling fiber's op; each
-                        // iteration re-drains CQEs via `ring_op_poll_info`.
+                        // iteration re-drains CQEs via `aio_op_poll_info`.
                         if !crate::conc::yield_wait_fd(rt, ring_fd, 1) {
                             break;
                         }
                     }
-                    lang_rt_core::ring::RingPollWait::TargetFd(fd, ev) => {
+                    lang_rt_core::aio::AioPollWait::TargetFd(fd, ev) => {
                         let _ = crate::conc::yield_wait_fd(rt, fd, ev);
                         break;
                     }
                 }
             }
         }
-        Value(lang_rt_core::ring::ring_wait(op_id.0))
+        Value(lang_rt_core::aio::aio_wait(op_id.0))
     }
-    fn lrt_ring_finish(_rt, op_id: Value, out_buf: u64) -> Value {
+    fn lrt_aio_finish(_rt, op_id: Value, out_buf: u64) -> Value {
         // SAFETY: `out_buf` is a valid 8-byte stack slot.
-        Value(unsafe { lang_rt_core::ring::ring_finish(op_id.0, out_buf) })
+        Value(unsafe { lang_rt_core::aio::aio_finish(op_id.0, out_buf) })
     }
-    fn lrt_ring_cancel(_rt, op_id: Value) {
-        lang_rt_core::ring::ring_cancel(op_id.0);
+    fn lrt_aio_cancel(_rt, op_id: Value) {
+        lang_rt_core::aio::aio_cancel(op_id.0);
     }
 }
 

@@ -1922,14 +1922,14 @@ fn use_no_syntax_and_manifest_no_unification() -> Result<(), String> {
             .iter()
             .any(|f| f.sym == "Sync::SharedCell::create" && f.gc_class == "gc")
     );
-    let ring_report = compiler.inspect_stdlib(Some("ring"), NoProfile::NONE, &[])?;
+    let aio_report = compiler.inspect_stdlib(Some("aio"), NoProfile::NONE, &[])?;
     assert!(
-        ring_report
+        aio_report
             .functions
             .iter()
-            .filter(|f| f.sym != "Ring::with_sim")
+            .filter(|f| f.sym != "Aio::with_sim")
             .all(|f| f.gc_class != "gc"),
-        "std/ring host/op APIs must have zero @gc functions"
+        "std/aio host/op APIs must have zero @gc functions"
     );
     let numeric_nogc = compiler.inspect_stdlib(Some("numeric"), NoProfile::NOGC, &[])?;
     assert!(

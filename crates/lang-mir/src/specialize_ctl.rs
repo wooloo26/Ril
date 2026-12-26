@@ -220,7 +220,7 @@ struct AbortCtlSite {
 /// Detects a trivial `StmtThunk` forwarding body `{ action() }` where `body_env` is
 /// `Tuple1(action_clo)` and `body_func` simply loads slot 0 of its env parameter, invokes that
 /// 0-arity closure directly, and returns its result. Returns `(user_fn, user_env)` so HOF bridges
-/// like `Ring::with_host(\-> { ... })` specialize directly on the user's closure body.
+/// like `Aio::with_host(\-> { ... })` specialize directly on the user's closure body.
 fn unwrap_forwarding_thunk(
     body_func: &Function,
     body_env: Register,
@@ -614,7 +614,7 @@ fn find_abort_ctl_site(
         }
 
         // Check whether we can specialize via stateless transitive callee-subgraph cloning
-        // (supports HOF bridges like `Ring::with_host` with nested user closures & `defer` helpers),
+        // (supports HOF bridges like `Aio::with_host` with nested user closures & `defer` helpers),
         // or via direct single-body inlining (required when abort-only `ctl` jumps are present).
         let all_stateless_direct = handlers.values().all(|h| match *h {
             FastHandler::Fn { env, .. }

@@ -39,8 +39,8 @@ impl RuntimeFeatures {
     pub const PAR_SYNC: Self = Self(1 << 11);
     /// Structured M:N fiber concurrency and deterministic simulation scheduler (`Conc::*`).
     pub const CONC: Self = Self(1 << 12);
-    /// Zero-copy asynchronous I/O ring (`Ring::*`).
-    pub const RING: Self = Self(1 << 13);
+    /// Zero-copy asynchronous I/O (`Aio::*`).
+    pub const AIO: Self = Self(1 << 13);
     /// Transcendental/rounding float math, float/int parsing, and radix formatting.
     pub const MATH_FMT: Self = Self(1 << 14);
     /// Foreign function marshaling, exports, and handle tables (`decl`, `export`, `Ffi::*`).
@@ -65,7 +65,7 @@ impl RuntimeFeatures {
         ("ATOMICS", Self::ATOMICS),
         ("PAR_SYNC", Self::PAR_SYNC),
         ("CONC", Self::CONC),
-        ("RING", Self::RING),
+        ("AIO", Self::AIO),
         ("MATH_FMT", Self::MATH_FMT),
         ("FFI", Self::FFI),
         ("DEVTOOLS", Self::DEVTOOLS),
@@ -112,7 +112,7 @@ impl RuntimeFeatures {
             "ATOMICS" => Some(Self::ATOMICS),
             "PAR_SYNC" => Some(Self::PAR_SYNC),
             "CONC" => Some(Self::CONC),
-            "RING" => Some(Self::RING),
+            "AIO" => Some(Self::AIO),
             "MATH_FMT" => Some(Self::MATH_FMT),
             "FFI" => Some(Self::FFI),
             "DEVTOOLS" => Some(Self::DEVTOOLS),
@@ -123,12 +123,12 @@ impl RuntimeFeatures {
 
     /// Computes the transitive dependency closure across runtime feature sections.
     ///
-    /// - `RING` uses `Sys::Buffer` cleanup (`ril_sys_buf_free`) and host fd I/O headers (`OS_HOST`).
+    /// - `AIO` uses `Sys::Buffer` cleanup (`ril_sys_buf_free`) and host fd I/O headers (`OS_HOST`).
     /// - `CONC` requires the async driver (`ASYNC`) and clock/timer state (`TIME`).
     /// - `DERIVE` wraps mutable collection operations (`COLLECTIONS`).
     pub const fn close_deps(self) -> Self {
         let mut out = self.0;
-        if (out & Self::RING.0) != 0 {
+        if (out & Self::AIO.0) != 0 {
             out |= Self::SYS_BUF.0 | Self::OS_HOST.0;
         }
         if (out & Self::CONC.0) != 0 {
@@ -182,8 +182,8 @@ mod tests {
     #[test]
     fn close_deps_is_idempotent_and_satisfies_edges() {
         assert_eq!(
-            RuntimeFeatures::RING.close_deps(),
-            RuntimeFeatures::RING | RuntimeFeatures::SYS_BUF | RuntimeFeatures::OS_HOST
+            RuntimeFeatures::AIO.close_deps(),
+            RuntimeFeatures::AIO | RuntimeFeatures::SYS_BUF | RuntimeFeatures::OS_HOST
         );
         assert_eq!(
             RuntimeFeatures::CONC.close_deps(),

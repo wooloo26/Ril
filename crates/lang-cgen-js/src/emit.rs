@@ -1494,13 +1494,13 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         RuntimeOp::ConcJoin => format!("$ops.concJoin($rt, {a0})"),
         RuntimeOp::ConcRace => format!("$ops.concRace($rt, {a0}, {a1}, {a2})"),
         RuntimeOp::ConcBlocking => format!("$ops.concBlocking($rt, {a0})"),
-        RuntimeOp::RingSubmitRead
-        | RuntimeOp::RingSubmitWrite
-        | RuntimeOp::RingWait
-        | RuntimeOp::RingFinish
-        | RuntimeOp::RingCancel => {
+        RuntimeOp::AioSubmitRead
+        | RuntimeOp::AioSubmitWrite
+        | RuntimeOp::AioWait
+        | RuntimeOp::AioFinish
+        | RuntimeOp::AioCancel => {
             format!(
-                "(() => {{ throw new Error('native-only std/ring op {op:?} is unsupported on JS targets'); }})()"
+                "(() => {{ throw new Error('native-only std/aio op {op:?} is unsupported on JS targets'); }})()"
             )
         }
 

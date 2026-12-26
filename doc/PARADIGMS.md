@@ -328,9 +328,9 @@ fn parallel_demo() @io -> int {
 }
 ```
 
-### Structured concurrency, `SharedCell`, and zero-copy `Ring` I/O
+### Structured concurrency, `SharedCell`, and zero-copy `Aio` I/O
 
-Use `std/conc` (`Conc::scope`, `Conc::spawn`, `Conc::join`, `Conc::race`, `Conc::blocking`) for structured M:N fiber concurrency with automatic LIFO `defer` cancellation on scope exit or race loss, `Sync::SharedCell` (`@gc`) for lock-free RCU snapshot updates via `derive`, and `std/ring` (`linear Ring::IoOp`) for zero-copy asynchronous DMA/file I/O that works identically in `@no(gc, alloc)` and GC code:
+Use `std/conc` (`Conc::scope`, `Conc::spawn`, `Conc::join`, `Conc::race`, `Conc::blocking`) for structured M:N fiber concurrency with automatic LIFO `defer` cancellation on scope exit or race loss, `Sync::SharedCell` (`@gc`) for lock-free RCU snapshot updates via `derive`, and `std/aio` (`linear Aio::IoOp`) for zero-copy asynchronous DMA/file I/O that works identically in `@no(gc, alloc)` and GC code:
 
 ```ril
 use std/conc

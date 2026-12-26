@@ -812,8 +812,8 @@ impl<'a> Builder<'_, 'a> {
                 | RuntimeOp::ConcScopeExit
                 | RuntimeOp::ConcSleepMs
                 | RuntimeOp::ConcYield
-                | RuntimeOp::RingWait
-                | RuntimeOp::RingCancel => MirTy::Unit,
+                | RuntimeOp::AioWait
+                | RuntimeOp::AioCancel => MirTy::Unit,
                 RuntimeOp::ArenaTakeOom
                 | RuntimeOp::SysBufCopyFrom
                 | RuntimeOp::SysBufCopyWithin
@@ -863,9 +863,9 @@ impl<'a> Builder<'_, 'a> {
                 | RuntimeOp::ConcScopeEnter
                 | RuntimeOp::ConcSpawn
                 | RuntimeOp::ConcRace
-                | RuntimeOp::RingSubmitRead
-                | RuntimeOp::RingSubmitWrite
-                | RuntimeOp::RingFinish => MirTy::SmallInt,
+                | RuntimeOp::AioSubmitRead
+                | RuntimeOp::AioSubmitWrite
+                | RuntimeOp::AioFinish => MirTy::SmallInt,
                 _ => {
                     if op.meta().ret == AbiTy::F64 {
                         MirTy::RawF64

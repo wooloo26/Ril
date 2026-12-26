@@ -269,7 +269,7 @@ arena_only
 arena_and_col
 // @ril-end-section
 // @ril-end-section
-// @ril-section: OS_HOST | RING
+// @ril-section: OS_HOST | AIO
 host_or_ring
 // @ril-end-section
 // @ril-section: NET & ASYNC
@@ -295,7 +295,7 @@ core2
             "core1\narena_only\narena_and_col\ncore2\n"
         );
         assert_eq!(
-            slice_runtime_sections(src, RuntimeFeatures::RING, "//", ""),
+            slice_runtime_sections(src, RuntimeFeatures::AIO, "//", ""),
             "core1\nhost_or_ring\ncore2\n"
         );
         assert_eq!(

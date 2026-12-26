@@ -193,11 +193,11 @@ macro_rules! define_runtime_ops {
                         | Self::ChanRecv
                         | Self::ChanCloseTx
                         | Self::ChanCloseRx
-                        | Self::RingSubmitRead
-                        | Self::RingSubmitWrite
-                        | Self::RingWait
-                        | Self::RingFinish
-                        | Self::RingCancel
+                        | Self::AioSubmitRead
+                        | Self::AioSubmitWrite
+                        | Self::AioWait
+                        | Self::AioFinish
+                        | Self::AioCancel
                 )
             }
 
@@ -618,12 +618,12 @@ define_runtime_ops! {
     ConcRace => { sym: "lrt_conc_race", takes_rt: true, params: [I64, I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: CONC, core_rt: false },
     ConcBlocking => { sym: "lrt_conc_blocking", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: CONC, core_rt: false },
 
-    // Zero-copy asynchronous I/O ring (`std/ring`, `@no(gc)` & `@no(alloc)` compatible)
-    RingSubmitRead => { sym: "lrt_ring_submit_read", takes_rt: true, params: [I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: RING, core_rt: true },
-    RingSubmitWrite => { sym: "lrt_ring_submit_write", takes_rt: true, params: [I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: RING, core_rt: true },
-    RingWait => { sym: "lrt_ring_wait", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: false, mem: ClobberAll, inline: None, feat: RING, core_rt: true },
-    RingFinish => { sym: "lrt_ring_finish", takes_rt: true, params: [I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: RING, core_rt: true },
-    RingCancel => { sym: "lrt_ring_cancel", takes_rt: true, params: [I64], ret: Void, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: RING, core_rt: true },
+    // Zero-copy asynchronous I/O (`std/aio`, `@no(gc)` & `@no(alloc)` compatible)
+    AioSubmitRead => { sym: "lrt_aio_submit_read", takes_rt: true, params: [I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: AIO, core_rt: true },
+    AioSubmitWrite => { sym: "lrt_aio_submit_write", takes_rt: true, params: [I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: AIO, core_rt: true },
+    AioWait => { sym: "lrt_aio_wait", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: false, mem: ClobberAll, inline: None, feat: AIO, core_rt: true },
+    AioFinish => { sym: "lrt_aio_finish", takes_rt: true, params: [I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: AIO, core_rt: true },
+    AioCancel => { sym: "lrt_aio_cancel", takes_rt: true, params: [I64], ret: Void, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: AIO, core_rt: true },
 }
 
 #[cfg(test)]

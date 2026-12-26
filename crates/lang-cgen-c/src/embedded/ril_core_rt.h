@@ -31,14 +31,14 @@
 #include <string.h>
 
 #if defined(_WIN32)
-/* @ril-section: OS_HOST | RING */
+/* @ril-section: OS_HOST | AIO */
 #include <io.h>
 /* @ril-end-section */
 /* @ril-section: TIME | PAR_SYNC */
 #include <windows.h>
 /* @ril-end-section */
 #else
-/* @ril-section: OS_HOST | RING */
+/* @ril-section: OS_HOST | AIO */
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -50,7 +50,7 @@
 /* @ril-section: TIME */
 #include <time.h>
 /* @ril-end-section */
-/* @ril-section: OS_HOST | PAR_SYNC | RING */
+/* @ril-section: OS_HOST | PAR_SYNC | AIO */
 #include <unistd.h>
 /* @ril-end-section */
 #endif
@@ -4206,9 +4206,9 @@ static inline void ril_chan_close_rx(RilCoreRuntime *rt, uint64_t h) {
 #endif /* RIL_FREESTANDING */
 /* @ril-end-section */
 
-/* @ril-section: RING */
+/* @ril-section: AIO */
 #ifndef RIL_FREESTANDING
-/* ---- Zero-copy asynchronous I/O ring (`std/ring`) ---- */
+/* ---- Zero-copy asynchronous I/O (`std/aio`) ---- */
 typedef struct {
     uint8_t kind;   /* 0=free, 1=read, 2=write */
     uint8_t done;
@@ -4216,21 +4216,21 @@ typedef struct {
     uint32_t gen;
     uint64_t buf_handle;
     int64_t result;
-} RilRingOpSlot;
+} RilAioOpSlot;
 
-static RilRingOpSlot ril_ring_slots[256];
+static RilAioOpSlot ril_aio_slots[256];
 
-static inline uint64_t ril_ring_submit_common(uint8_t kind, uint64_t fd_val, uint64_t buf_handle) {
+static inline uint64_t ril_aio_submit_common(uint8_t kind, uint64_t fd_val, uint64_t buf_handle) {
     int32_t fd = (int32_t)ril_untag_int(fd_val);
     for (size_t i = 0u; i < 256u; i++) {
-        if (ril_ring_slots[i].kind == 0u) {
-            uint32_t g = ril_ring_slots[i].gen ? ril_ring_slots[i].gen : 1u;
-            ril_ring_slots[i].kind = kind;
-            ril_ring_slots[i].done = (fd < 0) ? 1u : 0u;
-            ril_ring_slots[i].fd = fd;
-            ril_ring_slots[i].gen = g;
-            ril_ring_slots[i].buf_handle = buf_handle;
-            ril_ring_slots[i].result = (fd < 0) ? -4 : 0;
+        if (ril_aio_slots[i].kind == 0u) {
+            uint32_t g = ril_aio_slots[i].gen ? ril_aio_slots[i].gen : 1u;
+            ril_aio_slots[i].kind = kind;
+            ril_aio_slots[i].done = (fd < 0) ? 1u : 0u;
+            ril_aio_slots[i].fd = fd;
+            ril_aio_slots[i].gen = g;
+            ril_aio_slots[i].buf_handle = buf_handle;
+            ril_aio_slots[i].result = (fd < 0) ? -4 : 0;
             uint64_t raw = (((uint64_t)g) << 16u) | (uint64_t)(i + 1u);
             return ril_tag_int((int64_t)raw);
         }
@@ -4239,23 +4239,23 @@ static inline uint64_t ril_ring_submit_common(uint8_t kind, uint64_t fd_val, uin
     return ril_tag_int(0);
 }
 
-static inline uint64_t ril_ring_submit_read(RilCoreRuntime *rt, uint64_t fd_val, uint64_t buf_handle) {
+static inline uint64_t ril_aio_submit_read(RilCoreRuntime *rt, uint64_t fd_val, uint64_t buf_handle) {
     (void)rt;
-    return ril_ring_submit_common(1u, fd_val, buf_handle);
+    return ril_aio_submit_common(1u, fd_val, buf_handle);
 }
 
-static inline uint64_t ril_ring_submit_write(RilCoreRuntime *rt, uint64_t fd_val, uint64_t buf_handle) {
+static inline uint64_t ril_aio_submit_write(RilCoreRuntime *rt, uint64_t fd_val, uint64_t buf_handle) {
     (void)rt;
-    return ril_ring_submit_common(2u, fd_val, buf_handle);
+    return ril_aio_submit_common(2u, fd_val, buf_handle);
 }
 
-static inline uint64_t ril_ring_wait(RilCoreRuntime *rt, uint64_t op_id) {
+static inline uint64_t ril_aio_wait(RilCoreRuntime *rt, uint64_t op_id) {
     (void)rt;
     uint64_t raw = (uint64_t)ril_untag_int(op_id);
     size_t idx = (size_t)(raw & 0xFFFFu);
     uint32_t gen = (uint32_t)(raw >> 16u);
     if (idx == 0u || idx > 256u) return RIL_TAG_UNIT;
-    RilRingOpSlot *s = &ril_ring_slots[idx - 1u];
+    RilAioOpSlot *s = &ril_aio_slots[idx - 1u];
     if (s->kind == 0u || s->gen != gen || s->done) return RIL_TAG_UNIT;
     RilSysBufHeader *b = (RilSysBufHeader *)ril_decode_ptr(s->buf_handle);
     if (!b) { s->done = 1u; s->result = -5; return RIL_TAG_UNIT; }
@@ -4273,8 +4273,8 @@ static inline uint64_t ril_ring_wait(RilCoreRuntime *rt, uint64_t op_id) {
     return RIL_TAG_UNIT;
 }
 
-static inline uint64_t ril_ring_finish(RilCoreRuntime *rt, uint64_t op_id, uint64_t out_buf) {
-    (void)ril_ring_wait(rt, op_id);
+static inline uint64_t ril_aio_finish(RilCoreRuntime *rt, uint64_t op_id, uint64_t out_buf) {
+    (void)ril_aio_wait(rt, op_id);
     uint64_t raw = (uint64_t)ril_untag_int(op_id);
     size_t idx = (size_t)(raw & 0xFFFFu);
     uint32_t gen = (uint32_t)(raw >> 16u);
@@ -4282,7 +4282,7 @@ static inline uint64_t ril_ring_finish(RilCoreRuntime *rt, uint64_t op_id, uint6
         if (out_buf) *(uint64_t *)(uintptr_t)out_buf = 0u;
         return ril_tag_int(-2);
     }
-    RilRingOpSlot *s = &ril_ring_slots[idx - 1u];
+    RilAioOpSlot *s = &ril_aio_slots[idx - 1u];
     if (s->kind == 0u || s->gen != gen) {
         if (out_buf) *(uint64_t *)(uintptr_t)out_buf = 0u;
         return ril_tag_int(-2);
@@ -4295,12 +4295,12 @@ static inline uint64_t ril_ring_finish(RilCoreRuntime *rt, uint64_t op_id, uint6
     return ril_tag_int(res);
 }
 
-static inline uint64_t ril_ring_cancel(RilCoreRuntime *rt, uint64_t op_id) {
+static inline uint64_t ril_aio_cancel(RilCoreRuntime *rt, uint64_t op_id) {
     uint64_t raw = (uint64_t)ril_untag_int(op_id);
     size_t idx = (size_t)(raw & 0xFFFFu);
     uint32_t gen = (uint32_t)(raw >> 16u);
     if (idx == 0u || idx > 256u) return RIL_TAG_UNIT;
-    RilRingOpSlot *s = &ril_ring_slots[idx - 1u];
+    RilAioOpSlot *s = &ril_aio_slots[idx - 1u];
     if (s->kind == 0u || s->gen != gen) return RIL_TAG_UNIT;
     uint64_t bh = s->buf_handle;
     s->kind = 0u;

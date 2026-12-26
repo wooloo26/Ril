@@ -1206,12 +1206,12 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         RuntimeOp::ConcJoin => format!("_Ops.conc_join(_rt, {a0})"),
         RuntimeOp::ConcRace => format!("_Ops.conc_race(_rt, {a0}, {a1}, {a2})"),
         RuntimeOp::ConcBlocking => format!("_Ops.conc_blocking(_rt, {a0})"),
-        RuntimeOp::RingSubmitRead
-        | RuntimeOp::RingSubmitWrite
-        | RuntimeOp::RingWait
-        | RuntimeOp::RingFinish
-        | RuntimeOp::RingCancel => {
-            format!("_rt.raise_panic('native-only std/ring op {op:?} is unsupported on py target')")
+        RuntimeOp::AioSubmitRead
+        | RuntimeOp::AioSubmitWrite
+        | RuntimeOp::AioWait
+        | RuntimeOp::AioFinish
+        | RuntimeOp::AioCancel => {
+            format!("_rt.raise_panic('native-only std/aio op {op:?} is unsupported on py target')")
         }
 
         RuntimeOp::CallFnHandler0

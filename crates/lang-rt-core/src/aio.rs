@@ -1,4 +1,4 @@
-//! Zero-GC, `@no(alloc)`-compatible asynchronous I/O ring backend (`std/ring`).
+//! Zero-GC, `@no(alloc)`-compatible asynchronous I/O backend (`std/aio`).
 //!
 //! Uses a fixed pre-allocated op table (256 slots, zero heap allocation). On Linux hosts
 //! (outside `miri` / `no-std`), lazily initializes a real kernel `io_uring` instance
@@ -13,7 +13,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::{SysBufHeader, sys_buf_free, tag_small_int, untag_small_int};
 
-const MAX_RING_OPS: usize = 256;
+const MAX_AIO_OPS: usize = 256;
 
 const OP_FREE: u8 = 0;
 const OP_READ: u8 = 1;
@@ -22,7 +22,7 @@ const OP_WRITE: u8 = 2;
 const STATE_PENDING: u8 = 0;
 const STATE_DONE: u8 = 1;
 
-// Normalized negative error codes decoded by `std/ring.ril::decode_io_err`.
+// Normalized negative error codes decoded by `std/aio.ril::decode_io_err`.
 const ERR_CANCELLED: i64 = -1;
 const ERR_CLOSED: i64 = -2;
 const ERR_INVALID_FD: i64 = -4;
@@ -31,7 +31,7 @@ const ERR_INVALID_INPUT: i64 = -5;
 const ERR_UNSUPPORTED: i64 = -6;
 
 #[derive(Clone, Copy)]
-struct RingOpSlot {
+struct AioOpSlot {
     kind: u8,
     state: u8,
     using_uring: bool,
@@ -41,7 +41,7 @@ struct RingOpSlot {
     result: i64,
 }
 
-impl RingOpSlot {
+impl AioOpSlot {
     const fn empty() -> Self {
         Self {
             kind: OP_FREE,
@@ -88,18 +88,18 @@ impl<T> SpinLock<T> {
     }
 }
 
-struct RingTable {
-    slots: [RingOpSlot; MAX_RING_OPS],
+struct AioTable {
+    slots: [AioOpSlot; MAX_AIO_OPS],
     #[cfg(all(target_os = "linux", not(miri), not(feature = "no-std")))]
     uring: Option<linux_uring::KernelUring>,
     #[cfg(all(target_os = "linux", not(miri), not(feature = "no-std")))]
     uring_probed: bool,
 }
 
-impl RingTable {
+impl AioTable {
     const fn new() -> Self {
         Self {
-            slots: [RingOpSlot::empty(); MAX_RING_OPS],
+            slots: [AioOpSlot::empty(); MAX_AIO_OPS],
             #[cfg(all(target_os = "linux", not(miri), not(feature = "no-std")))]
             uring: None,
             #[cfg(all(target_os = "linux", not(miri), not(feature = "no-std")))]
@@ -110,12 +110,12 @@ impl RingTable {
 
 #[allow(
     unsafe_code,
-    reason = "KernelUring ring pointers are protected by RING_TABLE SpinLock"
+    reason = "KernelUring ring pointers are protected by AIO_TABLE SpinLock"
 )]
-// SAFETY: raw pointers inside `KernelUring` are only accessed while `RING_TABLE` spinlock is held.
-unsafe impl Send for RingTable {}
+// SAFETY: raw pointers inside `KernelUring` are only accessed while `AIO_TABLE` spinlock is held.
+unsafe impl Send for AioTable {}
 
-static RING_TABLE: SpinLock<RingTable> = SpinLock::new(RingTable::new());
+static AIO_TABLE: SpinLock<AioTable> = SpinLock::new(AioTable::new());
 
 fn pack_op_id(slot: usize, generation: u32) -> u64 {
     let raw = ((u64::from(generation)) << 16) | (slot as u64 + 1);
@@ -126,7 +126,7 @@ fn unpack_op_id(op_id: u64) -> Option<(usize, u32)> {
     let raw = untag_small_int(op_id)? as u64;
     let slot_plus_1 = (raw & 0xFFFF) as usize;
     let generation = (raw >> 16) as u32;
-    if slot_plus_1 == 0 || slot_plus_1 > MAX_RING_OPS || generation == 0 {
+    if slot_plus_1 == 0 || slot_plus_1 > MAX_AIO_OPS || generation == 0 {
         return None;
     }
     Some((slot_plus_1 - 1, generation))
@@ -510,7 +510,7 @@ fn fallback_rw(_is_write: bool, _fd: i32, _ptr: *mut u8, _len: usize) -> i64 {
 )]
 fn submit_op(is_write: bool, fd_val: u64, buf_handle: u64) -> u64 {
     let fd = untag_small_int(fd_val).unwrap_or(-1) as i32;
-    RING_TABLE.with(|table| {
+    AIO_TABLE.with(|table| {
         #[cfg(all(target_os = "linux", not(miri), not(feature = "no-std")))]
         if !table.uring_probed {
             table.uring_probed = true;
@@ -560,18 +560,18 @@ fn submit_op(is_write: bool, fd_val: u64, buf_handle: u64) -> u64 {
 }
 
 /// Submits an asynchronous read from `fd_val` into `buf_handle` (taking linear ownership).
-pub fn ring_submit_read(fd_val: u64, buf_handle: u64) -> u64 {
+pub fn aio_submit_read(fd_val: u64, buf_handle: u64) -> u64 {
     submit_op(false, fd_val, buf_handle)
 }
 
 /// Submits an asynchronous write of `buf_handle` to `fd_val` (taking linear ownership).
-pub fn ring_submit_write(fd_val: u64, buf_handle: u64) -> u64 {
+pub fn aio_submit_write(fd_val: u64, buf_handle: u64) -> u64 {
     submit_op(true, fd_val, buf_handle)
 }
 
-/// Descriptor of how a cooperative M:N fiber scheduler should poll a pending `Ring` op.
+/// Descriptor of how a cooperative M:N fiber scheduler should poll a pending `Aio` op.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RingPollWait {
+pub enum AioPollWait {
     /// Linux `io_uring` shared ring fd (poll with `POLLIN = 1` in a loop, draining CQEs each turn).
     UringFd(i32),
     /// Portable fallback target fd with poll event mask (`POLLIN = 1` or `POLLOUT = 4`).
@@ -580,9 +580,9 @@ pub enum RingPollWait {
 
 /// Returns a cooperative poll target if `op_id` is still pending, draining any completed
 /// Linux `io_uring` CQEs first so already-completed ops return `None` immediately.
-pub fn ring_op_poll_info(op_id: u64) -> Option<RingPollWait> {
+pub fn aio_op_poll_info(op_id: u64) -> Option<AioPollWait> {
     let (idx, generation) = unpack_op_id(op_id)?;
-    RING_TABLE.with(|table| {
+    AIO_TABLE.with(|table| {
         #[cfg(all(target_os = "linux", not(miri), not(feature = "no-std")))]
         drain_cqes(table);
         let slot = table.slots.get(idx)?;
@@ -595,18 +595,18 @@ pub fn ring_op_poll_info(op_id: u64) -> Option<RingPollWait> {
                 return table
                     .uring
                     .as_ref()
-                    .map(|u| RingPollWait::UringFd(u.ring_fd()));
+                    .map(|u| AioPollWait::UringFd(u.ring_fd()));
             }
             #[cfg(not(all(target_os = "linux", not(miri), not(feature = "no-std"))))]
             return None;
         }
         let ev = if slot.kind == OP_WRITE { 4i16 } else { 1i16 };
-        Some(RingPollWait::TargetFd(slot.fd, ev))
+        Some(AioPollWait::TargetFd(slot.fd, ev))
     })
 }
 
 #[cfg(all(target_os = "linux", not(miri), not(feature = "no-std")))]
-fn drain_cqes(table: &mut RingTable) {
+fn drain_cqes(table: &mut AioTable) {
     let Some(ref uring) = table.uring else {
         return;
     };
@@ -631,7 +631,7 @@ fn drain_cqes(table: &mut RingTable) {
     unsafe_code,
     reason = "reads owned SysBufHeader pointer for zero-copy fallback rw"
 )]
-pub fn ring_wait(op_id: u64) -> u64 {
+pub fn aio_wait(op_id: u64) -> u64 {
     let Some((idx, generation)) = unpack_op_id(op_id) else {
         return 0;
     };
@@ -646,7 +646,7 @@ pub fn ring_wait(op_id: u64) -> u64 {
                 buf_handle: u64,
             },
         }
-        let act = RING_TABLE.with(|table| {
+        let act = AIO_TABLE.with(|table| {
             #[cfg(all(target_os = "linux", not(miri), not(feature = "no-std")))]
             drain_cqes(table);
             let Some(slot) = table.slots.get(idx) else {
@@ -672,7 +672,7 @@ pub fn ring_wait(op_id: u64) -> u64 {
             Action::Done => return 0,
             #[cfg(all(target_os = "linux", not(miri), not(feature = "no-std")))]
             Action::WaitUring(ring_fd) => {
-                // Wait outside `RING_TABLE` spinlock so concurrent submit/poll/cancel on other
+                // Wait outside `AIO_TABLE` spinlock so concurrent submit/poll/cancel on other
                 // threads or fibers cannot deadlock against a blocking `io_uring_enter`.
                 linux_uring::KernelUring::wait_one_cqe_fd(ring_fd);
             }
@@ -686,7 +686,7 @@ pub fn ring_wait(op_id: u64) -> u64 {
                     Some((ptr, len)) => fallback_rw(is_write, fd, ptr, len),
                     None => ERR_INVALID_INPUT,
                 };
-                RING_TABLE.with(|table| {
+                AIO_TABLE.with(|table| {
                     if let Some(slot) = table.slots.get_mut(idx)
                         && slot.kind != OP_FREE
                         && slot.generation == generation
@@ -710,7 +710,7 @@ pub fn ring_wait(op_id: u64) -> u64 {
     unsafe_code,
     reason = "writes reclaimed buffer handle into caller out_buf slot"
 )]
-pub unsafe fn ring_finish(op_id: u64, out_buf: u64) -> u64 {
+pub unsafe fn aio_finish(op_id: u64, out_buf: u64) -> u64 {
     let Some((idx, generation)) = unpack_op_id(op_id) else {
         if out_buf != 0 {
             // SAFETY: caller passed valid 8-byte out slot.
@@ -719,8 +719,8 @@ pub unsafe fn ring_finish(op_id: u64, out_buf: u64) -> u64 {
         return tag_small_int(ERR_CLOSED);
     };
     // Ensure completion if caller called `finish` without prior `wait`.
-    ring_wait(op_id);
-    let (rc, buf_handle) = RING_TABLE.with(|table| {
+    aio_wait(op_id);
+    let (rc, buf_handle) = AIO_TABLE.with(|table| {
         let Some(slot) = table.slots.get_mut(idx) else {
             return (ERR_CLOSED, 0u64);
         };
@@ -743,13 +743,13 @@ pub unsafe fn ring_finish(op_id: u64, out_buf: u64) -> u64 {
 
 /// Cancels an in-flight operation, waits for kernel DMA completion before freeing, and
 /// frees the owned `Sys::Buffer<U8>`. Safe inside `defer` (`@no(panic)`).
-pub fn ring_cancel(op_id: u64) {
+pub fn aio_cancel(op_id: u64) {
     let Some((idx, generation)) = unpack_op_id(op_id) else {
         return;
     };
     #[cfg(all(target_os = "linux", not(miri), not(feature = "no-std")))]
     {
-        let need_uring_cancel = RING_TABLE.with(|table| {
+        let need_uaio_cancel = AIO_TABLE.with(|table| {
             drain_cqes(table);
             let Some(slot) = table.slots.get(idx) else {
                 return false;
@@ -767,12 +767,12 @@ pub fn ring_cancel(op_id: u64) {
                 false
             }
         });
-        if need_uring_cancel {
+        if need_uaio_cancel {
             // Must wait for kernel CQE so DMA no longer touches `buf_handle` before freeing.
-            ring_wait(op_id);
+            aio_wait(op_id);
         }
     }
-    let buf_handle = RING_TABLE.with(|table| {
+    let buf_handle = AIO_TABLE.with(|table| {
         let Some(slot) = table.slots.get_mut(idx) else {
             return 0u64;
         };

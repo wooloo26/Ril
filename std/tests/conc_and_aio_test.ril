@@ -2,13 +2,13 @@
 -- `Sync::SharedCell` + `derive` + panic rollback, structured M:N fiber concurrency
 -- (`Conc::sim`, `Conc::with_host`, `Conc::scope`, `Conc::spawn`, `Conc::join`,
 -- `Conc::race`, `Conc::yield_now`, `Conc::blocking`), and zero-copy asynchronous I/O
--- (`Ring::with_sim`, `Ring::with_host`, `linear Ring::IoOp`, static defer auto-disarm).
+-- (`Aio::with_sim`, `Aio::with_host`, `linear Aio::IoOp`, static defer auto-disarm).
 
+use std/aio
 use std/conc
 use std/net
 use std/panic
 use std/par
-use std/ring
 use std/sync
 use std/sys
 use std/testing
@@ -383,18 +383,18 @@ fn test_ring_with_sim_normal_and_timeout_cancel_zero_leak() @io -> () {
     with Time::with_sim(0)
 
     {
-        with Ring::with_sim(50, bytes"ring_dma")
-        -- 1. Normal completion: `Ring::finish(op)` disarms `defer Ring::cancel_and_reclaim(op)`.
+        with Aio::with_sim(50, bytes"ring_dma")
+        -- 1. Normal completion: `Aio::finish(op)` disarms `defer Aio::cancel_and_reclaim(op)`.
         let fd = match open_path(bytes"/dev/null", Sys::Io::O_RDONLY, 0) {
             Ok(f) -> f
             Err(_) -> panic("failed to open /dev/null")
         }
         defer Sys::Io::close(fd)
         let buf = Sys::Buf::alloc_or_exit<U8>(16, 0)
-        let op = Ring::submit_read(ref fd, buf)
-        defer Ring::cancel_and_reclaim(op)
-        Ring::wait(ref op)
-        match Ring::finish(op) {
+        let op = Aio::submit_read(ref fd, buf)
+        defer Aio::cancel_and_reclaim(op)
+        Aio::wait(ref op)
+        match Aio::finish(op) {
             Ok(.{ n, buf: out_buf }) -> {
                 defer Sys::Buf::free(out_buf)
                 Testing::eq(n, 8)
@@ -409,20 +409,20 @@ fn test_ring_with_sim_normal_and_timeout_cancel_zero_leak() @io -> () {
         Testing::eq(Time::now_ms(), 50)
     }
 
-    -- 2. Timeout unwind: `defer Ring::cancel_and_reclaim(op)` reclaims & frees `buf`!
+    -- 2. Timeout unwind: `defer Aio::cancel_and_reclaim(op)` reclaims & frees `buf`!
     let timed = {
         with Time::timeout(10)
-        with Ring::with_sim(50, bytes"ring_dma")
+        with Aio::with_sim(50, bytes"ring_dma")
         let fd2 = match open_path(bytes"/dev/null", Sys::Io::O_RDONLY, 0) {
             Ok(f) -> f
             Err(_) -> panic("failed to open /dev/null")
         }
         defer Sys::Io::close(fd2)
         let buf2 = Sys::Buf::alloc_or_exit<U8>(16, 0)
-        let op2 = Ring::submit_read(ref fd2, buf2)
-        defer Ring::cancel_and_reclaim(op2)
-        Ring::wait(ref op2)
-        match Ring::finish(op2) {
+        let op2 = Aio::submit_read(ref fd2, buf2)
+        defer Aio::cancel_and_reclaim(op2)
+        Aio::wait(ref op2)
+        match Aio::finish(op2) {
             Ok(.{ n, buf: b }) -> {
                 Sys::Buf::free(b)
                 n
@@ -443,20 +443,20 @@ fn test_ring_with_sim_normal_and_timeout_cancel_zero_leak() @io -> () {
 meta(Testing::Test, Testing::tag("io"))
 fn test_ring_with_host_real_file_write_and_read() @io -> () {
     let flags = meta (Sys::Io::O_RDWR + Sys::Io::O_CREAT + Sys::Io::O_TRUNC)
-    with Ring::with_host()
+    with Aio::with_host()
 
     {
-        let wfd = match open_path(bytes"/tmp/ril_ring_host_test.bin", flags, 420) {
+        let wfd = match open_path(bytes"/tmp/ril_aio_host_test.bin", flags, 420) {
             Ok(f) -> f
             Err(_) -> panic("open write failed")
         }
         defer Sys::Io::close(wfd)
         let mut wbuf = Sys::Buf::alloc_or_exit<U8>(8, 0)
         fill_ascii(mut wbuf, bytes"RING_OK!")
-        let wop = Ring::submit_write(ref wfd, wbuf)
-        defer Ring::cancel_and_reclaim(wop)
-        Ring::wait(ref wop)
-        match Ring::finish(wop) {
+        let wop = Aio::submit_write(ref wfd, wbuf)
+        defer Aio::cancel_and_reclaim(wop)
+        Aio::wait(ref wop)
+        match Aio::finish(wop) {
             Ok(.{ n, buf }) -> {
                 defer Sys::Buf::free(buf)
                 Testing::eq(n, 8)
@@ -469,16 +469,16 @@ fn test_ring_with_host_real_file_write_and_read() @io -> () {
     }
 
     {
-        let rfd = match open_path(bytes"/tmp/ril_ring_host_test.bin", Sys::Io::O_RDONLY, 0) {
+        let rfd = match open_path(bytes"/tmp/ril_aio_host_test.bin", Sys::Io::O_RDONLY, 0) {
             Ok(f) -> f
             Err(_) -> panic("open read failed")
         }
         defer Sys::Io::close(rfd)
         let rbuf = Sys::Buf::alloc_or_exit<U8>(8, 0)
-        let rop = Ring::submit_read(ref rfd, rbuf)
-        defer Ring::cancel_and_reclaim(rop)
-        Ring::wait(ref rop)
-        match Ring::finish(rop) {
+        let rop = Aio::submit_read(ref rfd, rbuf)
+        defer Aio::cancel_and_reclaim(rop)
+        Aio::wait(ref rop)
+        match Aio::finish(rop) {
             Ok(.{ n, buf }) -> {
                 defer Sys::Buf::free(buf)
                 Testing::eq(n, 8)
@@ -549,7 +549,7 @@ fn test_deep_par_join_thread_cap_and_inline_fallback() -> () {
 meta(Testing::Test, Testing::tag("io"))
 fn test_ring_with_host_cooperative_in_conc() @io -> () {
     with Conc::with_host()
-    with Ring::with_host()
+    with Aio::with_host()
     with Conc::scope() as mut s
 
     let bg = Conc::spawn(mut s, \-> {
@@ -559,7 +559,7 @@ fn test_ring_with_host_cooperative_in_conc() @io -> () {
     })
 
     let wfd = match open_path(
-        bytes"/tmp/ril_ring_conc_coop.bin",
+        bytes"/tmp/ril_aio_conc_coop.bin",
         Sys::Io::O_WRONLY | Sys::Io::O_CREAT | Sys::Io::O_TRUNC,
         0o644,
     ) {
@@ -569,10 +569,10 @@ fn test_ring_with_host_cooperative_in_conc() @io -> () {
     defer Sys::Io::close(wfd)
     let mut wbuf = Sys::Buf::alloc_or_exit<U8>(6, 0)
     fill_ascii(mut wbuf, bytes"COOP!!")
-    let wop = Ring::submit_write(ref wfd, wbuf)
-    defer Ring::cancel_and_reclaim(wop)
-    Ring::wait(ref wop)
-    match Ring::finish(wop) {
+    let wop = Aio::submit_write(ref wfd, wbuf)
+    defer Aio::cancel_and_reclaim(wop)
+    Aio::wait(ref wop)
+    match Aio::finish(wop) {
         Ok(.{ n, buf }) -> {
             defer Sys::Buf::free(buf)
             Testing::eq(n, 6)

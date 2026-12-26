@@ -169,7 +169,7 @@ pub const PRIMITIVE_TYPES: &[PrimitiveTypeSpec] = {
         ptype("Sync::SharedCell", "Cell", SyncSharedCell, None),
         ptype("Conc", "Scope", ConcScope, None),
         ptype("Conc", "Task", ConcTask, None),
-        ptype("Ring", "IoOp", RingIoOp, None),
+        ptype("Aio", "IoOp", RingIoOp, None),
     ]
 };
 
@@ -1757,36 +1757,36 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         // Ring
         prim(
-            "Ring",
+            "Aio",
             "submit_read_raw",
             Runtime,
             None,
-            Some(RingSubmitRead),
+            Some(AioSubmitRead),
             NONE,
         ),
         prim(
-            "Ring",
+            "Aio",
             "submit_write_raw",
             Runtime,
             None,
-            Some(RingSubmitWrite),
+            Some(AioSubmitWrite),
             NONE,
         ),
         prim(
-            "Ring",
+            "Aio",
             "wait_raw",
             Runtime,
-            Some(Op::RingWait),
-            Some(RingWait),
+            Some(Op::AioWait),
+            Some(AioWait),
             BLOCK,
         ),
-        prim("Ring", "finish_raw", Runtime, None, Some(RingFinish), NONE),
+        prim("Aio", "finish_raw", Runtime, None, Some(AioFinish), NONE),
         prim(
-            "Ring",
+            "Aio",
             "cancel_raw",
             Runtime,
-            Some(Op::RingCancel),
-            Some(RingCancel),
+            Some(Op::AioCancel),
+            Some(AioCancel),
             NONE,
         ),
     ]
@@ -2415,11 +2415,11 @@ mod tests {
             | Intrinsic::ConcClockNs
             | Intrinsic::ConcSleepMs
             | Intrinsic::ConcYieldRaw
-            | Intrinsic::RingSubmitRead
-            | Intrinsic::RingSubmitWrite
-            | Intrinsic::RingWait
-            | Intrinsic::RingFinish
-            | Intrinsic::RingCancel => {
+            | Intrinsic::AioSubmitRead
+            | Intrinsic::AioSubmitWrite
+            | Intrinsic::AioWait
+            | Intrinsic::AioFinish
+            | Intrinsic::AioCancel => {
                 assert!(
                     seen_intrinsics.contains(&intr),
                     "Intrinsic::{intr:?} is missing from PRIMITIVE_FNS"

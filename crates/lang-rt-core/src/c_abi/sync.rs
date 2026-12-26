@@ -1,4 +1,4 @@
-use crate::{CoreRuntime, ring, sync};
+use crate::{CoreRuntime, aio, sync};
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lrt_array_split_view(
@@ -195,26 +195,26 @@ pub unsafe extern "C" fn lrt_chan_close_rx(_rt: *mut CoreRuntime, handle: u64) {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lrt_ring_submit_read(_rt: *mut CoreRuntime, fd: u64, buf: u64) -> u64 {
-    ring::ring_submit_read(fd, buf)
+pub unsafe extern "C" fn lrt_aio_submit_read(_rt: *mut CoreRuntime, fd: u64, buf: u64) -> u64 {
+    aio::aio_submit_read(fd, buf)
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lrt_ring_submit_write(_rt: *mut CoreRuntime, fd: u64, buf: u64) -> u64 {
-    ring::ring_submit_write(fd, buf)
+pub unsafe extern "C" fn lrt_aio_submit_write(_rt: *mut CoreRuntime, fd: u64, buf: u64) -> u64 {
+    aio::aio_submit_write(fd, buf)
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lrt_ring_wait(_rt: *mut CoreRuntime, op_id: u64) -> u64 {
-    ring::ring_wait(op_id)
+pub unsafe extern "C" fn lrt_aio_wait(_rt: *mut CoreRuntime, op_id: u64) -> u64 {
+    aio::aio_wait(op_id)
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lrt_ring_finish(_rt: *mut CoreRuntime, op_id: u64, out_buf: u64) -> u64 {
-    unsafe { ring::ring_finish(op_id, out_buf) }
+pub unsafe extern "C" fn lrt_aio_finish(_rt: *mut CoreRuntime, op_id: u64, out_buf: u64) -> u64 {
+    unsafe { aio::aio_finish(op_id, out_buf) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lrt_ring_cancel(_rt: *mut CoreRuntime, op_id: u64) {
-    ring::ring_cancel(op_id);
+pub unsafe extern "C" fn lrt_aio_cancel(_rt: *mut CoreRuntime, op_id: u64) {
+    aio::aio_cancel(op_id);
 }

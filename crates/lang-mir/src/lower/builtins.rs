@@ -222,29 +222,29 @@ impl Builder<'_, '_> {
             let work_clo = self.expr(work_arg.value)?;
             return Ok(self.runtime(RuntimeOp::ConcBlocking, vec![work_clo]));
         }
-        if intrinsic == Some(Intrinsic::RingSubmitRead)
+        if intrinsic == Some(Intrinsic::AioSubmitRead)
             && let [fd_arg, buf_arg] = args
         {
             let fd = self.expr(fd_arg.value)?;
             let buf = self.expr(buf_arg.value)?;
             self.disarm_consumed_args(args);
-            return Ok(self.runtime(RuntimeOp::RingSubmitRead, vec![fd, buf]));
+            return Ok(self.runtime(RuntimeOp::AioSubmitRead, vec![fd, buf]));
         }
-        if intrinsic == Some(Intrinsic::RingSubmitWrite)
+        if intrinsic == Some(Intrinsic::AioSubmitWrite)
             && let [fd_arg, buf_arg] = args
         {
             let fd = self.expr(fd_arg.value)?;
             let buf = self.expr(buf_arg.value)?;
             self.disarm_consumed_args(args);
-            return Ok(self.runtime(RuntimeOp::RingSubmitWrite, vec![fd, buf]));
+            return Ok(self.runtime(RuntimeOp::AioSubmitWrite, vec![fd, buf]));
         }
-        if intrinsic == Some(Intrinsic::RingFinish)
+        if intrinsic == Some(Intrinsic::AioFinish)
             && let [op_arg] = args
         {
             let op_id = self.expr(op_arg.value)?;
             self.disarm_consumed_args(args);
             let out_buf = self.instruction(Instruction::StackSretBuf(8));
-            let status = self.runtime(RuntimeOp::RingFinish, vec![op_id, out_buf]);
+            let status = self.runtime(RuntimeOp::AioFinish, vec![op_id, out_buf]);
             let buf_handle = self.runtime(RuntimeOp::OutBufRead, vec![out_buf]);
             return Ok(self.build_tuple(vec![status, buf_handle]));
         }

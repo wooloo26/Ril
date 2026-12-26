@@ -3358,7 +3358,7 @@ fn c_target_ring_host_zero_copy_file_io_and_no_gc_rejects_conc_and_shared_cell()
         r#"
 use @no(gc)
 
-use std/ring
+use std/aio
 use std/sys
 
 fn make_path() @io -> Sys::Buffer<U8> {{
@@ -3369,7 +3369,7 @@ fn make_path() @io -> Sys::Buffer<U8> {{
 
 fn run_ring() @io -> |> I32 {{
     let flags = meta (Sys::Io::O_RDWR + Sys::Io::O_CREAT + Sys::Io::O_TRUNC)
-    let w_ok = Ring::with_host<I32>(\-> {{
+    let w_ok = Aio::with_host<I32>(\-> {{
         let path = make_path()
         defer Sys::Buf::free(path)
         match Sys::Io::open(ref path, flags, 420) {{
@@ -3381,10 +3381,10 @@ fn run_ring() @io -> |> I32 {{
                 wbuf[2] = 78
                 wbuf[3] = 71
                 wbuf[4] = 33
-                let op = Ring::submit_write(ref fd, wbuf)
-                defer Ring::cancel_and_reclaim(op)
-                Ring::wait(ref op)
-                match Ring::finish(op) {{
+                let op = Aio::submit_write(ref fd, wbuf)
+                defer Aio::cancel_and_reclaim(op)
+                Aio::wait(ref op)
+                match Aio::finish(op) {{
                     Ok(.{{ n, buf }}) -> {{
                         defer Sys::Buf::free(buf)
                         if n == 5 {{ 1 }} else {{ 0 }}
@@ -3401,17 +3401,17 @@ fn run_ring() @io -> |> I32 {{
     if w_ok != 1 {{
         return 1
     }}
-    Ring::with_host(\-> {{
+    Aio::with_host(\-> {{
         let path = make_path()
         defer Sys::Buf::free(path)
         match Sys::Io::open(ref path, Sys::Io::O_RDONLY, 0) {{
             Ok(fd) -> {{
                 defer Sys::Io::close(fd)
                 let rbuf = Sys::Buf::alloc_or_exit<U8>(5, 0)
-                let op = Ring::submit_read(ref fd, rbuf)
-                defer Ring::cancel_and_reclaim(op)
-                Ring::wait(ref op)
-                match Ring::finish(op) {{
+                let op = Aio::submit_read(ref fd, rbuf)
+                defer Aio::cancel_and_reclaim(op)
+                Aio::wait(ref op)
+                match Aio::finish(op) {{
                     Ok(.{{ n, buf }}) -> {{
                         defer Sys::Buf::free(buf)
                         if n == 5 {{
@@ -3456,7 +3456,7 @@ fn main() @io -> () {{
     };
     Compiler::default()
         .compile_c_binary(&pkg, &c_bin, None, &c_opts, None, &[], &[], false)
-        .map_err(|diags| format!("C Ring build failed: {diags:#?}"))?;
+        .map_err(|diags| format!("C Aio build failed: {diags:#?}"))?;
     let c_out = Command::new(&c_bin)
         .output()
         .map_err(|e| format!("failed to run ring_c_bin: {e}"))?;
@@ -3626,7 +3626,7 @@ fn main() -> () {
     for forbidden in [
         "ril_sys_buf_alloc",
         "ril_arena_scope_enter",
-        "ril_ring_submit_read",
+        "ril_aio_submit_read",
         "ril_par_join",
         "ril_array_sort",
         "#include <pthread.h>",
