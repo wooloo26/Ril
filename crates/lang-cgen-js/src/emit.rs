@@ -1293,6 +1293,7 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         RuntimeOp::ArenaRecordNew => format!("$ops.arenaRecordNew($rt, {a0}, {a1})"),
         RuntimeOp::ArenaTupleNew => format!("$ops.arenaTupleNew($rt, {a0})"),
         RuntimeOp::ArenaTagNew => format!("$ops.arenaTagNew($rt, {a0}, {a1})"),
+        RuntimeOp::ArenaBoxF64 => a0.to_owned(),
         RuntimeOp::ArrayGet
         | RuntimeOp::ArrayGetProved
         | RuntimeOp::F64ArrayGet

@@ -154,6 +154,7 @@ fn runtime_op_c_name(op: RuntimeOp) -> Result<&'static str, Diagnostic> {
         RuntimeOp::ArenaRecordNew => "ril_arena_record_new",
         RuntimeOp::ArenaTupleNew => "ril_arena_tuple_new",
         RuntimeOp::ArenaTagNew => "ril_arena_tag_new",
+        RuntimeOp::ArenaBoxF64 => "ril_arena_box_f64",
         RuntimeOp::SretCopy => "ril_sret_copy",
         RuntimeOp::OutBufRead => "ril_out_buf_read",
         RuntimeOp::ArraySplitView => "ril_array_split_view",

@@ -250,26 +250,32 @@ crate::__define_runtime_functions! {
         let mut out = ret_val;
         // SAFETY: `token` came from `lrt_arena_scope_enter` and is live until `arena_scope_abort`.
         unsafe {
-            if let Some((src_arena, prev_active)) = lang_rt_nogc::arena_scope_peek(token.0)
-                && lang_rt_nogc::is_owned_by_arena(ret_val.0, src_arena)
-            {
+            if let Some((src_arena, prev_active)) = lang_rt_nogc::arena_scope_peek(token.0) {
                 if prev_active != 0 {
-                    match lang_rt_nogc::arena_evacuate_to_arena(
-                        ret_val.0,
-                        src_arena,
-                        prev_active as *mut lang_rt_nogc::SysArenaHeader,
-                    ) {
-                        Some(v) => out = Value(v),
-                        None => {
-                            lang_rt_nogc::arena_scope_abort(
-                                (&raw mut rt.gc.active_arena).cast::<usize>(),
-                                token.0,
-                            );
-                            rt.begin_oom();
-                            return Value::UNIT;
+                    if lang_rt_nogc::is_owned_by_arena(ret_val.0, src_arena) {
+                        match lang_rt_nogc::arena_evacuate_to_arena(
+                            ret_val.0,
+                            src_arena,
+                            prev_active as *mut lang_rt_nogc::SysArenaHeader,
+                        ) {
+                            Some(v) => out = Value(v),
+                            None => {
+                                lang_rt_nogc::arena_scope_abort(
+                                    (&raw mut rt.gc.active_arena).cast::<usize>(),
+                                    token.0,
+                                );
+                                rt.begin_oom();
+                                return Value::UNIT;
+                            }
                         }
                     }
-                } else {
+                } else if lang_rt_nogc::is_owned_by_arena(ret_val.0, src_arena)
+                    || (ret_val.0 != 0
+                        && (ret_val.0 & 7) == 0
+                        && (*(ret_val.0 as *const u8).add(lang_abi::layout::HDR_FLAGS_OFF)
+                            & lang_abi::heap::FLAG_NON_GC)
+                            != 0)
+                {
                     out = rt.gc.clone_graph(ret_val).unwrap_or(ret_val);
                 }
             }
@@ -468,6 +474,19 @@ crate::__define_runtime_functions! {
             return Value::UNIT;
         }
         Value(out)
+    }
+    fn lrt_arena_box_f64(rt, val: f64) -> Value {
+        if !rt.gc.active_arena.is_null() {
+            // SAFETY: `rt.gc.active_arena` is a live `SysArenaHeader`.
+            let out = unsafe { lang_rt_nogc::arena_box_f64(rt.gc.active_arena as usize, val) };
+            if out == 0 {
+                rt.begin_oom();
+                return Value::UNIT;
+            }
+            Value(out)
+        } else {
+            rt.gc.alloc_f64(val.to_bits())
+        }
     }
     fn lrt_sret_copy(_rt, dst_buf: u64, val: Value) -> Value {
         // SAFETY: caller provides an 8-byte aligned `dst_buf` sized by `flat_sret_bytes`.
@@ -869,23 +888,6 @@ extern "C" fn lrt_handle_get(_rt: *const c_void, packed: u64, expected_tag: u32)
 #[unsafe(no_mangle)]
 extern "C" fn lrt_handle_take(_rt: *mut c_void, packed: u64, expected_tag: u32) -> *mut c_void {
     lang_rt_nogc::sys_handle_take(packed, expected_tag)
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn lrt_arena_box_f64(raw: *mut crate::Runtime, val: f64) -> Value {
-    // SAFETY: caller passes a live `Runtime` pointer.
-    let rt = unsafe { &mut *raw };
-    if !rt.gc.active_arena.is_null() {
-        // SAFETY: `rt.gc.active_arena` is a live `SysArenaHeader`.
-        let out = unsafe { lang_rt_nogc::arena_box_f64(rt.gc.active_arena as usize, val) };
-        if out == 0 {
-            rt.begin_oom();
-            return Value::UNIT;
-        }
-        Value(out)
-    } else {
-        rt.gc.alloc_f64(val.to_bits())
-    }
 }
 
 #[unsafe(no_mangle)]

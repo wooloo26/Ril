@@ -493,6 +493,9 @@ impl GcRuntime {
         }
         enum Shell {
             Reuse,
+            F64(u64),
+            Str(String),
+            Bytes(Vec<u8>),
             FloatArray(Vec<f64>),
             PackedArray(u32, usize, Vec<u8>),
             Array(usize),
@@ -503,7 +506,13 @@ impl GcRuntime {
             Record(u32, usize),
             Map,
         }
+        // Stack/arena `FLAG_NON_GC` leaves (`KIND_F64`, `KIND_STATIC_BYTES`, etc.) must be
+        // copied onto the GC heap rather than reused by pointer identity.
+        let is_non_gc = self.is_non_gc(value);
         let shell = match self.object(value).ok_or("invalid object identity")? {
+            ObjRef::F64(bits) if is_non_gc => Shell::F64(bits),
+            ObjRef::Bytes(bytes) if is_non_gc => Shell::Bytes(bytes.to_vec()),
+            ObjRef::Str(s) if is_non_gc => Shell::Str(s.as_str().to_owned()),
             ObjRef::Int(_) | ObjRef::F64(_) | ObjRef::Str(_) | ObjRef::Bytes(_) => Shell::Reuse,
             // A contained callable is a value with its original immutable environment.
             ObjRef::Closure { .. } => Shell::Reuse,
@@ -522,6 +531,24 @@ impl GcRuntime {
         };
         let copy = match shell {
             Shell::Reuse => return Ok(value),
+            Shell::F64(bits) => {
+                let copy = self.alloc_f64(bits);
+                self.pin(copy);
+                copied.insert(value, copy);
+                return Ok(copy);
+            }
+            Shell::Str(s) => {
+                let copy = self.alloc(crate::Object::Str(s.into()));
+                self.pin(copy);
+                copied.insert(value, copy);
+                return Ok(copy);
+            }
+            Shell::Bytes(b) => {
+                let copy = self.alloc(crate::Object::Bytes(std::borrow::Cow::Owned(b)));
+                self.pin(copy);
+                copied.insert(value, copy);
+                return Ok(copy);
+            }
             Shell::FloatArray(items) => {
                 let copy = self.alloc_float_array(items);
                 self.pin(copy);

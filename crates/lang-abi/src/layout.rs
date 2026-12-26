@@ -53,6 +53,11 @@ pub const ARR_PTR_OFF: usize = 16;
 pub const ARR_LEN_OFF: usize = 24;
 pub const ARR_CAP_OFF: usize = 32;
 
+// `NogcStaticBytes` (`KIND_STATIC_BYTES`, 32 bytes)
+pub const STATIC_BYTES_PTR_OFF: usize = 16;
+pub const STATIC_BYTES_LEN_OFF: usize = 24;
+pub const STATIC_BYTES_SIZE: usize = 32;
+
 // `SysBufHeader` (24 bytes, verified in `lang-rt-nogc`)
 pub const SYS_BUF_PTR_OFF: usize = 0;
 pub const SYS_BUF_LEN_OFF: usize = 8;

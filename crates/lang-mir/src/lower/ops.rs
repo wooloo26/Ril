@@ -290,7 +290,11 @@ impl Builder<'_, '_> {
                         self.flat_var_bufs.insert(slot, (fresh, bytes));
                         fresh
                     };
-                    let copied = self.runtime(RuntimeOp::SretCopy, vec![buf, right]);
+                    // Double-buffer through a scratch slot so self-updates (`x = Outer.{ inner: x.inner }`)
+                    // never overwrite `buf` while `sret_copy` is still reading nested pointers from it.
+                    let scratch = self.instruction(Instruction::StackSretBuf(bytes));
+                    let staged = self.runtime(RuntimeOp::SretCopy, vec![scratch, right]);
+                    let copied = self.runtime(RuntimeOp::SretCopy, vec![buf, staged]);
                     self.locals.insert(slot, copied);
                 } else {
                     self.locals.insert(slot, right);

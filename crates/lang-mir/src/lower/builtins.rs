@@ -1220,7 +1220,17 @@ impl Builder<'_, '_> {
             let side_span = node.span;
             let is_inline = matches!(&node.kind, TirExpr::Closure { params, .. } if params.iter().all(|p| p.is_meta));
             if is_inline {
-                let sret_bytes = self.flat_payload_sret_bytes(side_ty);
+                let sret_bytes = if thunk_alloc == super::AllocMode::Stack
+                    && self.global.supports_stack_flat()
+                {
+                    self.global
+                        .typed
+                        .flat_sret_bytes(&self.concrete(side_ty))
+                        .and_then(|b| u32::try_from(b).ok())
+                        .unwrap_or(0)
+                } else {
+                    0
+                };
                 let captures = self.collect_captures_in_spans(std::iter::once(side_span));
                 let env = self.environment(&captures);
                 let fn_id = self.global.queue(super::Work::ParThunk {
@@ -1263,8 +1273,16 @@ impl Builder<'_, '_> {
             RuntimeOp::ParJoin,
             vec![l_fn, l_env, l_buf, r_fn, r_env, r_buf, flags_reg],
         );
-        let l_val = self.runtime(RuntimeOp::OutBufRead, vec![l_buf]);
-        let r_val = self.runtime(RuntimeOp::OutBufRead, vec![r_buf]);
+        let mut l_val = self.runtime(RuntimeOp::OutBufRead, vec![l_buf]);
+        let mut r_val = self.runtime(RuntimeOp::OutBufRead, vec![r_buf]);
+        if self.alloc_mode == super::AllocMode::Gc && self.arena_depth == 0 {
+            if l_sret > 0 {
+                l_val = self.runtime(RuntimeOp::NogcToGc, vec![l_val]);
+            }
+            if r_sret > 0 {
+                r_val = self.runtime(RuntimeOp::NogcToGc, vec![r_val]);
+            }
+        }
         Ok(self.build_tuple_in(vec![l_val, r_val], self.arena_depth > 0))
     }
 

@@ -1455,15 +1455,41 @@ pub unsafe fn arena_scope_peek(token: u64) -> Option<(*mut SysArenaHeader, usize
 
 /// Returns `true` if `val` is a `FLAG_ARENA` pointer owned by `arena_hdr`.
 ///
+/// Checks that `val` lies inside the allocated byte range of one of `arena_hdr`'s live chunks
+/// BEFORE dereferencing the header, so raw `f64`/`u64` record fields can never cause a segfault.
+///
 /// # Safety
-/// If `val` is non-zero and 8-byte aligned, it must point to a live object with a `NogcHeader` prefix.
-#[allow(unsafe_code, reason = "checks GcHeader flags and arena owner")]
+/// `arena_hdr` must be null or a live `SysArenaHeader`.
+#[allow(unsafe_code, reason = "checks arena chunk bounds and GcHeader flags")]
 pub unsafe fn is_owned_by_arena(val: u64, arena_hdr: *mut SysArenaHeader) -> bool {
-    if val == 0 || (val & 7) != 0 {
+    if val == 0 || (val & 7) != 0 || arena_hdr.is_null() {
         return false;
     }
-    // SAFETY: `val` is an 8-byte aligned object pointer with `NogcHeader` prefix.
-    let hdr = unsafe { &*(val as *const NogcHeader) };
+    let addr = val as usize;
+    let hdr_size = core::mem::size_of::<NogcHeader>();
+    let mut in_chunk = false;
+    // SAFETY: `arena_hdr` and its chunk chain are live.
+    let mut cur = unsafe { (*arena_hdr).cur };
+    while !cur.is_null() {
+        // SAFETY: `cur` is a live `ArenaChunk` in `arena_hdr`.
+        let chunk = unsafe { &*cur };
+        if !chunk.ptr.is_null() && chunk.pos >= hdr_size {
+            let start = chunk.ptr as usize;
+            if let Some(end) = start.checked_add(chunk.pos)
+                && addr >= start
+                && addr.checked_add(hdr_size).is_some_and(|hi| hi <= end)
+            {
+                in_chunk = true;
+                break;
+            }
+        }
+        cur = chunk.prev;
+    }
+    if !in_chunk {
+        return false;
+    }
+    // SAFETY: `addr` lies within `[chunk.ptr, chunk.ptr + chunk.pos)` of a live arena chunk.
+    let hdr = unsafe { &*(addr as *const NogcHeader) };
     (hdr.flags & FLAG_ARENA) != 0 && hdr.next.cast::<SysArenaHeader>() == arena_hdr
 }
 
@@ -1585,6 +1611,116 @@ pub unsafe fn arena_evacuate_to_arena(
                         .write(arena_evacuate_to_arena(elem, src_arena, dst_arena)?);
                 }
                 Some(dst as u64)
+            }
+            KIND_ARRAY => {
+                let src = &*(val as *const NogcRawVec<u64>);
+                let len = src.len;
+                let dst_hdr =
+                    arena_alloc_aligned(dst_arena, core::mem::size_of::<NogcRawVec<u64>>(), 8)
+                        .cast::<NogcRawVec<u64>>();
+                if dst_hdr.is_null() {
+                    return None;
+                }
+                let dst_data = if len == 0 {
+                    core::ptr::null_mut()
+                } else {
+                    let bytes = len.checked_mul(8)?;
+                    let raw = arena_alloc_aligned(dst_arena, bytes, 8).cast::<u64>();
+                    if raw.is_null() {
+                        return None;
+                    }
+                    for i in 0..len {
+                        let elem = src.ptr.add(i).read();
+                        raw.add(i)
+                            .write(arena_evacuate_to_arena(elem, src_arena, dst_arena)?);
+                    }
+                    raw
+                };
+                dst_hdr.write(NogcRawVec {
+                    header: NogcHeader {
+                        next: dst_arena.cast::<u8>(),
+                        kind: KIND_ARRAY,
+                        flags: FLAG_NON_GC | FLAG_ARENA,
+                        age: 0,
+                        _pad: 0,
+                        aux: src.header.aux,
+                    },
+                    ptr: dst_data,
+                    len,
+                    cap: len,
+                });
+                Some(dst_hdr as u64)
+            }
+            KIND_FLOAT_ARRAY => {
+                let src = &*(val as *const NogcRawVec<f64>);
+                let len = src.len;
+                let dst_hdr =
+                    arena_alloc_aligned(dst_arena, core::mem::size_of::<NogcRawVec<f64>>(), 8)
+                        .cast::<NogcRawVec<f64>>();
+                if dst_hdr.is_null() {
+                    return None;
+                }
+                let dst_data = if len == 0 {
+                    core::ptr::null_mut()
+                } else {
+                    let bytes = len.checked_mul(8)?;
+                    let raw = arena_alloc_aligned(dst_arena, bytes, 8).cast::<f64>();
+                    if raw.is_null() {
+                        return None;
+                    }
+                    core::ptr::copy_nonoverlapping(src.ptr, raw, len);
+                    raw
+                };
+                dst_hdr.write(NogcRawVec {
+                    header: NogcHeader {
+                        next: dst_arena.cast::<u8>(),
+                        kind: KIND_FLOAT_ARRAY,
+                        flags: FLAG_NON_GC | FLAG_ARENA,
+                        age: 0,
+                        _pad: 0,
+                        aux: src.header.aux,
+                    },
+                    ptr: dst_data,
+                    len,
+                    cap: len,
+                });
+                Some(dst_hdr as u64)
+            }
+            KIND_PACKED_ARRAY => {
+                let src = &*(val as *const NogcRawVec<u8>);
+                let len = src.len;
+                let es = packed_elem_size(src.header.aux);
+                let dst_hdr =
+                    arena_alloc_aligned(dst_arena, core::mem::size_of::<NogcRawVec<u8>>(), 8)
+                        .cast::<NogcRawVec<u8>>();
+                if dst_hdr.is_null() {
+                    return None;
+                }
+                let dst_data = if len == 0 {
+                    core::ptr::null_mut()
+                } else {
+                    let bytes = len.checked_mul(es)?;
+                    let raw = arena_alloc_aligned(dst_arena, bytes, 8);
+                    if raw.is_null() {
+                        return None;
+                    }
+                    core::ptr::copy_nonoverlapping(src.ptr, raw, bytes);
+                    raw
+                };
+                dst_hdr.write(NogcRawVec {
+                    header: NogcHeader {
+                        next: dst_arena.cast::<u8>(),
+                        kind: KIND_PACKED_ARRAY,
+                        flags: FLAG_NON_GC | FLAG_ARENA,
+                        age: 0,
+                        _pad: 0,
+                        aux: src.header.aux,
+                    },
+                    ptr: dst_data,
+                    len,
+                    cap: len,
+                });
+                Some(dst_hdr as u64)
             }
             _ => Some(val),
         }

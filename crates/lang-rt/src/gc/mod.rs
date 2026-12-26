@@ -419,6 +419,15 @@ impl GcRuntime {
     }
 
     #[inline]
+    pub(crate) fn is_non_gc(&self, value: Value) -> bool {
+        let Some(hdr) = value.as_ptr() else {
+            return false;
+        };
+        // SAFETY: `value` is a live aligned object pointer with a `GcHeader` prefix.
+        (unsafe { std::ptr::read(&raw const (*hdr).flags) } & lang_abi::heap::FLAG_NON_GC) != 0
+    }
+
+    #[inline]
     pub fn object(&self, value: Value) -> Option<ObjRef<'_>> {
         let hdr = value.as_ptr()?;
         // SAFETY: `value` is a live heap pointer managed by `self` and borrowed for `'_`.
@@ -491,6 +500,23 @@ impl GcRuntime {
                 KIND_PACKED_ARRAY => {
                     let p = &*hdr.cast::<GcPackedArray>();
                     Some(ObjRef::PackedArray(p))
+                }
+                lang_abi::heap::KIND_STATIC_BYTES => {
+                    let base = hdr.cast::<u8>();
+                    let ptr = std::ptr::read(
+                        base.add(lang_abi::layout::STATIC_BYTES_PTR_OFF)
+                            .cast::<*const u8>(),
+                    );
+                    let len = std::ptr::read(
+                        base.add(lang_abi::layout::STATIC_BYTES_LEN_OFF)
+                            .cast::<usize>(),
+                    );
+                    let slice = if len == 0 || ptr.is_null() {
+                        &[]
+                    } else {
+                        std::slice::from_raw_parts(ptr, len)
+                    };
+                    Some(ObjRef::Bytes(slice))
                 }
                 KIND_BOXED => {
                     let p = &*hdr.cast::<GcBoxed>();

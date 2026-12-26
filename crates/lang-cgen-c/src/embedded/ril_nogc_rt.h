@@ -1462,7 +1462,24 @@ static inline uint64_t ril_sys_arena_free(RilNogcRuntime *rt, uint64_t handle) {
 }
 
 static inline bool ril_is_owned_by_arena(uint64_t val, const RilArenaHeader *arena) {
-    if (val == 0 || (val & 7u) != 0) {
+    if (val == 0 || (val & 7u) != 0 || arena == NULL) {
+        return false;
+    }
+    uintptr_t addr = (uintptr_t)val;
+    bool in_chunk = false;
+    const RilArenaChunk *cur = arena->cur;
+    while (cur != NULL) {
+        if (cur->ptr != NULL && cur->pos >= sizeof(RilHeader)) {
+            uintptr_t start = (uintptr_t)cur->ptr;
+            uintptr_t end = start + cur->pos;
+            if (addr >= start && addr + sizeof(RilHeader) <= end) {
+                in_chunk = true;
+                break;
+            }
+        }
+        cur = cur->prev;
+    }
+    if (!in_chunk) {
         return false;
     }
     const RilHeader *hdr = (const RilHeader *)(uintptr_t)val;
@@ -1551,6 +1568,75 @@ static inline bool ril_arena_evacuate(
             di[i] = elem;
         }
         *out_val = (uint64_t)(uintptr_t)raw;
+        return true;
+    }
+    if (hdr->kind == RIL_KIND_ARRAY) {
+        const RilRawVec *s = (const RilRawVec *)(uintptr_t)val;
+        uint8_t *hdr_raw = ril_arena_alloc_aligned(dst_arena, sizeof(RilRawVec), 8u);
+        if (hdr_raw == NULL) return false;
+        RilRawVec *d = (RilRawVec *)(void *)hdr_raw;
+        d->header = s->header;
+        d->header.next = (uint8_t *)(void *)dst_arena;
+        d->len = s->len;
+        d->cap = s->len;
+        if (s->len == 0u) {
+            d->ptr = NULL;
+        } else {
+            if (s->len > SIZE_MAX / sizeof(uint64_t)) return false;
+            uint8_t *data_raw = ril_arena_alloc_aligned(dst_arena, s->len * sizeof(uint64_t), 8u);
+            if (data_raw == NULL) return false;
+            uint64_t *di = (uint64_t *)(void *)data_raw;
+            for (size_t i = 0u; i < s->len; i++) {
+                uint64_t elem = 0u;
+                if (!ril_arena_evacuate(s->ptr[i], src_arena, dst_arena, &elem)) return false;
+                di[i] = elem;
+            }
+            d->ptr = di;
+        }
+        *out_val = (uint64_t)(uintptr_t)d;
+        return true;
+    }
+    if (hdr->kind == RIL_KIND_FLOAT_ARRAY) {
+        const RilF64Vec *s = (const RilF64Vec *)(uintptr_t)val;
+        uint8_t *hdr_raw = ril_arena_alloc_aligned(dst_arena, sizeof(RilF64Vec), 8u);
+        if (hdr_raw == NULL) return false;
+        RilF64Vec *d = (RilF64Vec *)(void *)hdr_raw;
+        d->header = s->header;
+        d->header.next = (uint8_t *)(void *)dst_arena;
+        d->len = s->len;
+        d->cap = s->len;
+        if (s->len == 0u) {
+            d->ptr = NULL;
+        } else {
+            if (s->len > SIZE_MAX / sizeof(double)) return false;
+            uint8_t *data_raw = ril_arena_alloc_aligned(dst_arena, s->len * sizeof(double), 8u);
+            if (data_raw == NULL) return false;
+            ril_memcpy(data_raw, s->ptr, s->len * sizeof(double));
+            d->ptr = (double *)(void *)data_raw;
+        }
+        *out_val = (uint64_t)(uintptr_t)d;
+        return true;
+    }
+    if (hdr->kind == RIL_KIND_PACKED_ARRAY) {
+        const RilRawVec *s = (const RilRawVec *)(uintptr_t)val;
+        size_t es = ril_packed_elem_size(s->header.aux);
+        uint8_t *hdr_raw = ril_arena_alloc_aligned(dst_arena, sizeof(RilRawVec), 8u);
+        if (hdr_raw == NULL) return false;
+        RilRawVec *d = (RilRawVec *)(void *)hdr_raw;
+        d->header = s->header;
+        d->header.next = (uint8_t *)(void *)dst_arena;
+        d->len = s->len;
+        d->cap = s->len;
+        if (s->len == 0u) {
+            d->ptr = NULL;
+        } else {
+            if (s->len > SIZE_MAX / es) return false;
+            uint8_t *data_raw = ril_arena_alloc_aligned(dst_arena, s->len * es, 8u);
+            if (data_raw == NULL) return false;
+            ril_memcpy(data_raw, s->ptr, s->len * es);
+            d->ptr = (uint64_t *)(void *)data_raw;
+        }
+        *out_val = (uint64_t)(uintptr_t)d;
         return true;
     }
     *out_val = val;

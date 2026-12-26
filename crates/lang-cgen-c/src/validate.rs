@@ -58,38 +58,7 @@ pub(crate) fn reachable_functions(program: &Program) -> Vec<bool> {
 }
 
 fn is_os_host_op(op: lang_abi::ops::RuntimeOp) -> bool {
-    matches!(
-        op,
-        lang_abi::ops::RuntimeOp::TimeNowNs
-            | lang_abi::ops::RuntimeOp::TimeNowMs
-            | lang_abi::ops::RuntimeOp::TimeSleepMs
-            | lang_abi::ops::RuntimeOp::SysWriteBuf
-            | lang_abi::ops::RuntimeOp::SysReadBuf
-            | lang_abi::ops::RuntimeOp::SysFdOpen
-            | lang_abi::ops::RuntimeOp::SysFdClose
-            | lang_abi::ops::RuntimeOp::SysFdPoll
-            | lang_abi::ops::RuntimeOp::SysFdIoctl
-            | lang_abi::ops::RuntimeOp::SysExit
-            | lang_abi::ops::RuntimeOp::AtomicAlloc
-            | lang_abi::ops::RuntimeOp::AtomicFree
-            | lang_abi::ops::RuntimeOp::ParAvailable
-            | lang_abi::ops::RuntimeOp::MutexNew
-            | lang_abi::ops::RuntimeOp::MutexLock
-            | lang_abi::ops::RuntimeOp::MutexTryLock
-            | lang_abi::ops::RuntimeOp::MutexUnlock
-            | lang_abi::ops::RuntimeOp::MutexSet
-            | lang_abi::ops::RuntimeOp::MutexFree
-            | lang_abi::ops::RuntimeOp::ChanNew
-            | lang_abi::ops::RuntimeOp::ChanSend
-            | lang_abi::ops::RuntimeOp::ChanRecv
-            | lang_abi::ops::RuntimeOp::ChanCloseTx
-            | lang_abi::ops::RuntimeOp::ChanCloseRx
-            | lang_abi::ops::RuntimeOp::RingSubmitRead
-            | lang_abi::ops::RuntimeOp::RingSubmitWrite
-            | lang_abi::ops::RuntimeOp::RingWait
-            | lang_abi::ops::RuntimeOp::RingFinish
-            | lang_abi::ops::RuntimeOp::RingCancel
-    )
+    op.is_os_host()
 }
 
 /// Validates that every reachable function in `program` is strictly zero-GC and supported by C11.

@@ -490,9 +490,7 @@ fn inst_safepoint_kind(
             }
         }
         Instruction::RuntimeCall { op, .. } => {
-            if matches!(op, lang_abi::ops::RuntimeOp::ArenaScopeExit) {
-                SafepointKind::Hot
-            } else if matches!(
+            if matches!(
                 op,
                 lang_abi::ops::RuntimeOp::ArrayGetProved
                     | lang_abi::ops::RuntimeOp::ArraySetProved
