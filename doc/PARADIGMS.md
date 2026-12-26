@@ -1,20 +1,168 @@
-# Ril Programming Paradigms
+# Ril Guide and Paradigms
 
-A short guide to the main ways of structuring code in Ril. For full language rules, see [SPEC.md](SPEC.md).
+A concise, code-first guide to Ril's mental model, core features, state paradigms, and standard library. For formal grammar, complete static rules, package targets, and all 174 diagnostic codes, see [SPEC.md](SPEC.md).
 
-| Paradigm | State shape | How it works |
+---
+
+## 1. Mental model (Ril vs. Rust)
+
+Ril uses familiar keywords (`let`, `mut`, `ref`, `match`) with **different semantics** from Rust. Do not project ownership, borrowing, lifetimes, moves, or `Drop` onto Ril:
+
+| Rust concept | Ril reality |
+| :--- | :--- |
+| Ownership & lifetimes (`'a`) | **No memory ownership or lifetimes.** Access modes govern static read/write authority, not allocation or deallocation. |
+| `&T` / `&mut T` reference types | `ref`, `mut`, `^mut` are **access modes** (no `*x`, no pointer types). In signatures, `&^mut`/`&up`/`&capture`/`&return(...)` are **state clauses**. |
+| Move semantics | Plain `let y = x` shares a deeply immutable snapshot without invalidating `x`. `new` marks an unbound newly created `SharedObject` (plus scope-exit promotion of pinned `let mut` locals). |
+| Affine `Drop` destructors | Reclamation never runs user code (under GC or `@no(gc)`). Deterministic cleanup uses LIFO `defer` paired with must-consume `linear type`s (`E0625`). |
+| `for` / `while` / `loop` | Single construct `recur` (`recur in(...)`, `recur lo..hi as i, acc`, `recur @diverge`), checked for termination by default (`E0709`). |
+| `struct` / `enum` / `trait` | Single keyword `type`: aliases (`type A = B`), records (`.{...}`), sums (`S::Case(...)`), nominals (`T::(...)` / `._`), `let type`, `linear type`, and erased `type` predicates. |
+| Exceptions / `async` coloring | One-shot algebraic effects (`eff`, `ctl`, `Ctl<fn(...) -> ...>`, `with`), dynamically dispatched along the stack; fallible values `!<T, E>` must be inspected (`E0720`). |
+| GC vs. manual memory worlds | **Uncolored mixing**: ordinary code uses GC automatically; `@no(gc)` / `@no(alloc)` opt out per function, `sub`, file (`use @no(gc)`), or package (`ril.toml`) while sharing one language. |
+
+---
+
+## 2. Core feature cheat sheet
+
+### Bindings, access modes, `new`, `via`, and `derive`
+
+- `let` pins a slot; `var` allows slot reassignment (must be reassigned). Plain bindings hold deeply immutable snapshots.
+- `ref` observes read-only; `mut` grants unshared write access (also written at call sites); `^mut` acknowledges retained shared writers (`&^mut`).
+- `via` binds a static mode template and `-> infer T` forwards the caller's mode/provenance.
+- `derive` edits an immutable snapshot through a confined mutable draft, leaving the base unchanged and re-verifying invariants on exit.
+
+```ril
+type Box = .{ var n: int }
+
+fn first_elem<T>(via xs: []T |> NonEmpty) -> infer T {
+    xs[0]
+}
+
+fn bump(mut b: Box, delta: int) -> () {
+    b.n += delta
+}
+
+fn modes_demo() -> new (int, int) {
+    let snap = Box.{ n: 10 }
+    let next = snap |> derive(d) { d.n += 5 }
+    let mut live = Box.{ n: 1 }
+    bump(mut live, 2)
+    let arr = [Box.{ n: 3 }]
+    let ref head = first_elem(ref arr)
+    (snap.n + next.n, live.n + head.n)
+}
+```
+
+### Types, nominals, `sub`/`pkg` visibility, and `linear type`
+
+- Records attach `.{ ... }`; payload nominals wrap with tight `T::(...)` and unwrap with postfix `._`; sum variants qualify as `Sum::Case(...)` (prelude `Some`, `None`, `Ok`, `Err`).
+- `sub` seals a nominal payload, root record field, or sum outside its defining file/`sub`; `pkg` seals outside the defining package (`E0308`).
+- `let type` declares deeply immutable `SharedObject` nominals born `let` (no `-> new` or mode annotations).
+- `linear type` enforces explicit consumption on every path (`E0625`), while still allowing call-scoped `ref`/`mut` access and `defer` cleanup.
+
+```ril
+let type Tag(.{ label: str })
+
+sub Handle {
+    pub linear type Fd(sub .{ raw: int })
+
+    pub fn open(raw: int) -> Fd {
+        Fd::(.{ raw })
+    }
+
+    pub fn id(ref fd: Fd) -> int {
+        fd._.raw
+    }
+
+    pub fn close(fd: Fd) -> () {
+        let Fd::(.{ raw: _ }) = fd
+    }
+}
+
+fn nominal_demo() -> new (str, int) {
+    let tag = Tag::(.{ label: "ok" })
+    let fd = Handle::open(3)
+    defer Handle::close(fd)
+    (tag._.label, Handle::id(ref fd))
+}
+```
+
+### Effects, `with`, `Ctl<fn(...) -> ...>`, and `@no(...)`
+
+- `eff` declares direct `fn` ops and one-shot delimited `ctl` ops. `@io` is the sole built-in system effect.
+- `with [ctl] Eff::op = expr` governs the rest of the block; `with { ... }` scopes handlers to its body; `with fn_expr` desugars the rest of the block into a trailing closure (`with Io::with_host`).
+- A `ctl` arm receives a `sub`-sealed linear handle `k: Ctl<fn(...) -> R>`, discharged once by `Ctl::resume(k)` / `Ctl::resume(k, val)` or `Ctl::unwind(k)` (direct `k(...)` fails `E0338`). Abort-only `ctl op(...) -> never` omits `k`.
+- Implicit behaviors (`gc`, `alloc`, `ctl`, `block`, `panic`, `abort`, `diverge`) are inferred interprocedurally and restricted via `@no(...)` or `std/eff` aliases (`Eff::Suspend`, `Eff::Managed`, `Eff::Unbounded`).
+
+```ril
+use std/eff
+
+eff Emit {
+    ctl send(v: int) -> ()
+}
+
+fn collect_two() -> new []int {
+    let mut out: []int = []
+    with {
+        ctl Emit::send = \v, k -> {
+            Array::push(mut out, v)
+            if len(ref out) < 2 { Ctl::resume(k) } else { Ctl::unwind(k) }
+        }
+        Emit::send(10)
+        Emit::send(20)
+        Emit::send(30)
+    }
+    out
+}
+
+fn pure_add(a |> U32, b |> U32) @no(Eff::Managed) -> int {
+    a + b
+}
+```
+
+### Three phases (`fn` / `meta` / erased `type`), refinements, and `recur`
+
+- `fn` runs at runtime; `meta fn` / `meta let` run at compile time (entered via `meta expr`, `meta if`, `meta match <T>`); erased `type` predicates/functions verify refinements (`|>`) and `where` contracts with zero runtime cost.
+- `xs[i]` requires a static bounds proof (`InBounds<xs>`); unchecked access uses `xs?[i]` returning `?T`.
+- `recur` checks termination by default; intentionally unbounded loops must write `recur @diverge`.
+
+```ril
+type Port(1..=65535)
+
+meta fn type_tag<T>(t: Type<T>) -> str {
+    meta match t {
+        <int> -> "int"
+        _ -> Meta::type_name(t)
+    }
+}
+
+fn sum_prefix(xs: []int, n |> 0..=Len<xs>) -> int {
+    recur 0..n as i, 0 as acc {
+        recur(i + 1, acc + xs[i])
+    } else {
+        acc
+    }
+}
+
+fn phases_demo() -> new (Port, str, int) {
+    let p = Port::(8080)
+    let tag = meta type_tag(<int>)
+    let xs = [2, 4, 6]
+    (p, tag, sum_prefix(xs, 2))
+}
+```
+
+---
+
+## 3. Four state paradigms (Ledger comparison)
+
+| Paradigm | State shape | When to prefer |
 | :--- | :--- | :--- |
-| **1. Explicit context passing** | Record or `sub`-sealed nominal | Pass `mut` and `ref` state directly to module or `sub` functions |
-| **2. Encapsulated closures (`where`)** | Private local object | Capture state via `&up(...)` in `where` helpers and return a record of functions |
-| **3. Immutable values + `derive`** | `let` / `let type` snapshots | Update immutable values through local `derive` drafts |
-| **4. Effect-scoped state** | Local state behind `eff` | Declare operations as an `eff`, compose with `@Eff`, wire locally with `with` |
-| **5. Orthogonal tools** | Effects, linear handles, proofs, `@no(gc)` | Capability effects, `linear type` + `defer`, refinements + `recur`, and mixed GC / `@no(gc)` |
+| **1. Explicit context passing** | Record or `sub`-sealed nominal | Default choice: direct `mut`/`ref` data flow, zero closures, zero `^mut` |
+| **2. Encapsulated closures (`where`)** | Private local object | Object-style capability handle returning a record of `&up` methods |
+| **3. Immutable values + `derive`** | `let` / `let type` snapshots | Value-oriented domain state, checkpoints, snapshots, and `SharedCell` |
+| **4. Effect-scoped state (`eff` + `with`)** | Local state behind `eff` | Context shared across deep call trees or higher-order callbacks |
 
-Sections 1 to 4 build the same small **ledger** so you can compare the four state styles side by side.
-
-## 1. Explicit context passing
-
-Keep data and functions separate. State lives in a `sub`-sealed nominal type and is passed explicitly via `mut` and `ref`, with no closures and no `^mut`.
+### 3.1 Explicit context passing
 
 ```ril
 sub Ledger {
@@ -47,9 +195,7 @@ fn run_batch(deltas: []int) -> int {
 }
 ```
 
-## 2. Encapsulated closures (`where`)
-
-Allocate private state inside a constructor, capture it in inline closures or `where` helpers via `&up(...)`, and return a record of callables. Callers only see the returned interface.
+### 3.2 Encapsulated closures (`where`)
 
 ```ril
 type Ledger = .{
@@ -84,11 +230,7 @@ fn run_batch(deltas: []int) -> int {
 }
 ```
 
-If a closure record only captures immutable `let` or `let type` values, its fields stay plain `fn(...) -> ...` without `&up` or `^mut`.
-
-## 3. Immutable values and `derive`
-
-Model domain state with `let type` so it is deeply immutable from creation, with no `mut`, `ref`, `^mut`, or `&return(...)` annotations. Apply transitions with `derive` so the edits read like normal local code while leaving earlier snapshots untouched.
+### 3.3 Immutable values and `derive`
 
 ```ril
 let type Ledger(.{ total: int, entries: []int })
@@ -112,9 +254,7 @@ fn run_with_checkpoint(a: int, b: int) -> new (int, int) {
 }
 ```
 
-## 4. Effect-scoped state (`eff` and `with`)
-
-When several functions share one context across a call tree, declare its operations as an `eff` instead of threading a `mut` argument everywhere. Wire handlers locally with `with` (or plug in a whole closure record from section 2 with `with Ledger = new_ledger()`), keeping the public boundary pure and avoiding `^mut` aliasing conflicts in higher-order code.
+### 3.4 Effect-scoped state (`eff` and `with`)
 
 ```ril
 eff Ledger {
@@ -150,89 +290,13 @@ where
 }
 ```
 
-## 5. Orthogonal tools
+---
 
-### Capability effects (`eff` and `with`)
-
-Declare external services or resumable control flow as effects and bind them on the call stack with `with`, making tests plain in-memory handlers instead of mocks:
-
-```ril
-eff Clock {
-    fn now_ms() -> int
-}
-
-eff Audit {
-    fn log(msg: str) -> ()
-}
-
-fn charge(amount: int) @Clock @Audit -> int {
-    let ts = Clock::now_ms()
-    Audit::log("ts={ts} amount={amount}")
-    amount
-}
-
-fn run_test() -> new (int, []str) {
-    let mut logs: []str = []
-    let paid = with {
-        Clock::now_ms = \-> 1700
-        Audit::log = \msg -> Array::push(mut logs, msg)
-        charge(50)
-    }
-    (paid, logs)
-}
-```
-
-### Linear resources (`linear type` and `defer`)
-
-Because Ril never runs hidden destructors (under GC or `@no(gc)`), pair must-consume `linear type` handles with LIFO `defer`:
-
-```ril
-sub FileHandle {
-    pub linear type Handle(sub .{ id: int })
-
-    pub fn open(id: int) -> Handle {
-        Handle::(.{ id: id })
-    }
-
-    pub fn read_size(ref h: Handle) -> int {
-        h._.id * 64
-    }
-
-    pub fn close(h: Handle) -> () {
-        let Handle::(.{ id: _ }) = h
-    }
-}
-
-fn inspect_file(id: int) -> int {
-    let h = FileHandle::open(id)
-    defer FileHandle::close(h)
-    FileHandle::read_size(ref h)
-}
-```
-
-### Refinements and terminating `recur`
-
-Put bounds and value invariants directly in types (`|>`). `recur` makes terminating loops natural to write and checks termination by default unless marked `recur @diverge`:
-
-```ril
-type Port(1..=65535)
-
-fn sum_prefix(xs: []int, n |> 0..=Len<xs>) -> int {
-    recur 0..n as i, 0 as acc {
-        recur(i + 1, acc + xs[i])
-    } else {
-        acc
-    }
-}
-
-fn default_port() -> Port {
-    Port::(8080)
-}
-```
+## 4. Systems, `@no(gc)`, and concurrency
 
 ### Mixed GC and `@no(gc)` code
 
-Ordinary GC code and `@no(gc)` code can live in the same program with clear boundaries and no function coloring or lifetimes. You can opt out of GC, dynamic allocation, host I/O, panics, aborts, or divergence per package (`ril.toml`), file (`use @no(gc)`), `sub`, or function, while keeping flat composites, `derive`, closures, `eff fn`, abort-only `ctl`, stack arrays, arena boundary functions (`Sys::Arena::{fixed, frame, scoped, in_region}`), and linear `Sys::Buffer<T>` handles. See [TOOLCHAIN.md](TOOLCHAIN.md) for targets and [INTERNALS.md](INTERNALS.md) for lowering details:
+Ordinary GC code and `@no(gc)` code mix freely without function coloring. Opt out per package (`ril.toml`), file (`use @no(gc)`), `sub`, or function while keeping flat composites, `derive`, closures, `eff fn`, abort-only `ctl`, stack arrays, lexical arenas (`Sys::Arena::{fixed, frame, scoped, in_region}`), and linear `Sys::Buffer<T>` handles:
 
 ```ril
 sub Kernel {
@@ -279,9 +343,9 @@ sub Kernel {
 }
 ```
 
-### Structured data parallelism and synchronization (`Par`, `Sync`)
+### Structured parallelism and synchronization (`Par`, `Sync`)
 
-Combine `Array::with_split_mut` and `Par::join` for race-free divide-and-conquer parallelism without lifetimes, and use `Sys::Atomic`, `Sync::Mutex` (`@no(Eff::Suspend, panic)`), and `Sync::Channel::bounded` for portable cross-thread coordination across both GC and `@no(gc)` code:
+Combine `Array::with_split_mut` and `Par::join` for race-free fork-join parallelism without lifetimes, and use `Sys::Atomic`, `Sync::Mutex` (`@no(Eff::Suspend, panic)`), and `Sync::Channel::bounded` for portable cross-thread coordination across GC and `@no(gc)`:
 
 ```ril
 use std/eff
@@ -328,9 +392,9 @@ fn parallel_demo() @io -> int {
 }
 ```
 
-### Structured concurrency, `SharedCell`, and zero-copy `Aio` I/O
+### Structured concurrency, `SharedCell`, and zero-copy `Aio`
 
-Use `std/conc` (`Conc::scope`, `Conc::spawn`, `Conc::join`, `Conc::race`, `Conc::blocking`) for structured M:N fiber concurrency with automatic LIFO `defer` cancellation on scope exit or race loss, `Sync::SharedCell` (`@gc`) for lock-free RCU snapshot updates via `derive`, and `std/aio` (`linear Aio::IoOp`) for zero-copy asynchronous DMA/file I/O that works identically in `@no(gc, alloc)` and GC code:
+Use `std/conc` (`Conc::{scope, spawn, join, race, yield_now, blocking, with_host, sim}`) for M:N fiber concurrency with deterministic LIFO `defer` cancellation, `Sync::SharedCell` (`@gc`) for lock-free RCU snapshot updates via `derive`, and `std/aio` (`linear Aio::IoOp`) for zero-copy async I/O compatible with `@no(gc, alloc)`:
 
 ```ril
 use std/conc
@@ -365,4 +429,21 @@ fn simulated_race_demo() -> int {
     }
     out + Sync::SharedCell::load(stats).hits
 }
+```
+
+---
+
+## 5. Standard library map (37 modules)
+
+- **Layer 0 (zero imports)**: `prim` (erased `Len`/`Pre`/`IsTag`/`All`/`In`, `Option`, `Result`, `Ordering`, `U8`–`U64`/`I8`–`I64`, `Range`, `@Sync`), `ctl` (`Ctl<F>`, `Ctl::resume`, `Ctl::unwind`), `eff` (`Eff::{Suspend, Managed, Unbounded}`), `panic` (`Panic::recover`), `platform` (`TARGET`, `OS`, `ARCH`, `IS_*`, `HAS_*`).
+- **Prelude-reexported (12 modules → `prelude`)**: `prim`, `ctl`, `meta`, `array`, `bytes`, `map`, `math`, `numeric`, `options`, `results`, `set`, `string` (plus `clone`).
+- **Systems, FFI & concurrency**: `ffi` (`Error`, `Fault`, `Handle`, `OwnedHandle`, `Cfn`, `Symbol`, `@Ffi::Async`), `sys` (`Buffer`, `Arena`, `Atomic`, `Layout`, `Bits`, `Endian`, `Fmt`, `Io`), `par` (`join`, `available_parallelism`), `sync` (`Mutex`, `Channel`, `SharedCell`), `conc` (M:N fibers + `Conc::sim`), `aio` (zero-copy `IoOp` + `Aio::with_sim`).
+- **Host/capability modules** (bridged to `@io` via `with_host` or deterministic simulators): `io`, `time` (`with_sim`, `timeout`), `env`, `path`, `fs` (`with_memory`), `net` (`with_sim`), `process`, `os`.
+- **Pure libraries & testing**: `cli`, `crypto`, `diff`, `json`, `toml`, `regex`, `testing` (`assert`, `Test`, `tag`).
+
+Query exact public signatures and memory tiers (`no_alloc` / `alloc` / `poly` / `gc`) from the CLI:
+
+```sh
+ril inspect std --no gc --pretty
+ril inspect std/sys --pretty
 ```

@@ -197,4 +197,4 @@ Ril compiles to native binaries via Cranelift (JIT/AOT across `x86_64`, `aarch64
 
 GC and `@no(gc)` code mix freely in the same program without coloring functions, and pure zero-GC native builds strip the GC runtime automatically. Put `@no(gc)`, `@no(io)`, or `@no(panic)` on a function, module, or package whenever you want a strict boundary.
 
-See [`doc/SPEC.md`](doc/SPEC.md) for the language specification and [`doc/PARADIGMS.md`](doc/PARADIGMS.md) for programming paradigms.
+See [`doc/PARADIGMS.md`](doc/PARADIGMS.md) for the concise language guide and programming paradigms, and [`doc/SPEC.md`](doc/SPEC.md) for the canonical specification.
