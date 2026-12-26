@@ -1,7 +1,7 @@
 -- Standard Diff module: pure-Ril line diffing and unified diff formatting.
 
 use std/array
-use std/core::(Ok, U32, len)
+use std/prim::(Ok, U32, len)
 use std/string
 use std/sys
 

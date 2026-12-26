@@ -281,14 +281,14 @@ sub Kernel {
 
 ### Structured data parallelism and synchronization (`Par`, `Sync`)
 
-Combine `Array::with_split_mut` and `Par::join` for race-free divide-and-conquer parallelism without lifetimes, and use `Sys::Atomic`, `Sync::Mutex` (`@no(Behavior::Suspend, panic)`), and `Sync::Channel::bounded` for portable cross-thread coordination across both GC and `@no(gc)` code:
+Combine `Array::with_split_mut` and `Par::join` for race-free divide-and-conquer parallelism without lifetimes, and use `Sys::Atomic`, `Sync::Mutex` (`@no(Eff::Suspend, panic)`), and `Sync::Channel::bounded` for portable cross-thread coordination across both GC and `@no(gc)` code:
 
 ```ril
-use std/core::Behavior
+use std/eff
 use std/par
 use std/sync
 
-fn par_scale(mut xs: [n]int, factor: int) @no(Behavior::Suspend) -> () {
+fn par_scale(mut xs: [n]int, factor: int) @no(Eff::Suspend) -> () {
     let m = len(ref xs)
     if m <= 16 {
         recur 0..m as i {

@@ -3,8 +3,8 @@
 -- Layer 1 of the standard library DAG.
 
 use std/array
-use std/core::(Nat, Positive, compile_error_code, len)
-pub use std/core::KeyType
+use std/prim::(Nat, Positive, compile_error_code, len)
+pub use std/prim::KeyType
 
 -- Aborts compilation at static evaluation time with diagnostic `E0832` and `message`.
 pub meta fn compile_error(message: str) -> never {

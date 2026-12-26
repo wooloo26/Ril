@@ -3,7 +3,7 @@
 -- (native GC/no-GC, C11, freestanding MCU, and JavaScript).
 
 use std/bytes
-use std/core::(ByteSeq, Len, MutByteSeq, U8, U16, U32, U64, len)
+use std/prim::(ByteSeq, Len, MutByteSeq, U8, U16, U32, U64, len)
 use std/sys::Bits::(rotr_u64, wrapping_add_u64)
 use std/sys::Endian::(read_u64_be, write_u64_be)
 

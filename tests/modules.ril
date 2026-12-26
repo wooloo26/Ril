@@ -155,8 +155,8 @@ pub fn pop<T>(mut xs: [via]T) -> new ?T
 
 -- @case registered_core_unwind_signature_must_match compile-fail E0909 unit=lib
 -- @file pkg/main.ril
-use std/core
--- @file std/core.ril
+use std/prim
+-- @file std/prim.ril
 pub sub Ctl {
     pub fn unwind(x: int) -> ()
     -- ^ E0909
@@ -177,8 +177,8 @@ pub fn with_host<T, @E>(via action: fn() @Console @E & -> infer T) @io @E -> inf
 
 -- @case registered_core_primitive_signature_must_match compile-fail E0909 unit=lib
 -- @file pkg/main.ril
-use std/core
--- @file std/core.ril
+use std/prim
+-- @file std/prim.ril
 pub fn panic(message: int) -> never
 -- ^ E0909
 

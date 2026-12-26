@@ -46,7 +46,7 @@ pub(super) fn is_var_plus_one(
 }
 
 pub(super) fn is_low_layer_array_stdlib(file_path: &str) -> bool {
-    file_path.ends_with("std/core.ril")
+    file_path.ends_with("std/prim.ril")
         || file_path.ends_with("std/meta.ril")
         || file_path.ends_with("std/array.ril")
 }

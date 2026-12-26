@@ -4,9 +4,9 @@
 -- fallback), and deterministic virtual ring simulation (`Ring::with_sim`).
 -- Compatible with `@no(gc)` and `@no(alloc)` (pre-allocated fixed op table & `Sys::Buffer<U8>`).
 
-use std/core
-use std/core::(Ctl, Err, I32, I64, None, Ok, Some, U8, U62, U64)
 use std/map
+use std/prim
+use std/prim::(Ctl, Err, I32, I64, None, Ok, Some, U8, U62, U64)
 use std/sys
 use std/time
 
@@ -140,8 +140,8 @@ pub fn with_sim<T, @E>(
         Ring::submit_read = ^mut \ref _fd, buf -> {
             let id = alloc_op_id(mut next_id)
             let mut b = buf
-            let blen = Core::len(ref b)
-            let plen = Core::len(payload)
+            let blen = Prim::len(ref b)
+            let plen = Prim::len(payload)
             let n = if plen < blen { plen } else { blen }
             recur in(let i, 0..n) {
                 b[i] = payload[i]
@@ -153,7 +153,7 @@ pub fn with_sim<T, @E>(
         }
         Ring::submit_write = ^mut \ref _fd, buf -> {
             let id = alloc_op_id(mut next_id)
-            let n = Core::len(ref buf)
+            let n = Prim::len(ref buf)
             let Sys::Buffer::(h) = buf
             bufs[id] = h
             counts[id] = n
@@ -175,7 +175,7 @@ pub fn with_sim<T, @E>(
                 None -> {
                     match Sys::Buf::alloc<U8>(0, 0) {
                         Ok(fallback) -> Err(FailedOp.{ err: IoErr::Closed, buf: fallback })
-                        Err(_) -> Core::panic("ring sim zero-length fallback alloc failed")
+                        Err(_) -> Prim::panic("ring sim zero-length fallback alloc failed")
                     }
                 }
             }

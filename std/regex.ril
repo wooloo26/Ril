@@ -1,7 +1,7 @@
 -- Standard Regex module: pure-Ril linear-time Thompson NFA regular expression engine.
 
 use std/array
-use std/core::(Err, Nat, Ok, Some, len)
+use std/prim::(Err, Nat, Ok, Some, len)
 use std/string
 
 type CharRange = .{ lo: int, hi: int }

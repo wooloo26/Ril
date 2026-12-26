@@ -72,7 +72,7 @@ Automatic termination checking for `recur` loops and named recursive functions c
 The compiler implements Ril's unified static layer with two exits into runtime code:
 
 - **Materialization exit (`MetaValue`)**: `meta fn`, `meta let`, `meta expr`, `meta(...)` — produces deeply immutable runtime snapshots under a deterministic step budget (`E0811`).
-- **Erased verification exit (`TypeEval`)**: erased `type` functions, refinements, and contracts — produces zero-runtime-cost types or erased scalars over five irreducible built-in primitives in `std/core.ril` (`Len`, `Pre`, `pkg KeyIn`, `IsTag`, `All`). Standard prelude refinements and `Meta` helpers are self-hosted in `std/`.
+- **Erased verification exit (`TypeEval`)**: erased `type` functions, refinements, and contracts — produces zero-runtime-cost types or erased scalars over five irreducible built-in primitives in `std/prim.ril` (`Len`, `Pre`, `pkg KeyIn`, `IsTag`, `All`). Standard prelude refinements and `Meta` helpers are self-hosted in `std/`.
 - **Representation accessibility tiers**: `T.(k)` field projection checks single-field accessibility (the nominal wrapper and the accessed field), while `Meta::fields` requires full structural accessibility of all fields.
 
 ---

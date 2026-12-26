@@ -4,7 +4,7 @@
 -- Works across Native (`corosensei` fibers + OS reactor + blocking pool), JS (Promise fibers
 -- + `AwaitSignal.cancel`), and Python (`asyncio` + `to_thread` + `CancelledError` unwind).
 
-use std/core::(Ctl, I64, U62, U64)
+use std/prim::(Ctl, I64, U62, U64)
 pub use std/meta::Portable
 pub use std/sync::SharedCell
 use std/time

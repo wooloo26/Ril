@@ -480,7 +480,7 @@ fn check_between_guard(
             .path
             .to_string_lossy()
             .replace('\\', "/")
-            .ends_with("std/core.ril")
+            .ends_with("std/prim.ril")
     {
         return;
     }
@@ -699,7 +699,7 @@ pub(super) fn check_between_in_where_proofs(
         .path
         .to_string_lossy()
         .replace('\\', "/");
-    if file_path.ends_with("std/core.ril") {
+    if file_path.ends_with("std/prim.ril") {
         return;
     }
     for wp in proofs {
@@ -722,7 +722,7 @@ pub(super) fn check_type_level_proof_lints(ctx: &mut LintContext<'_>, env: Typed
             .path
             .to_string_lossy()
             .replace('\\', "/")
-            .ends_with("std/core.ril");
+            .ends_with("std/prim.ril");
     if !want_explicit && !want_redundant && !want_between {
         return;
     }
@@ -1028,7 +1028,7 @@ pub(super) fn check_redundant_proof_base_types(
             .path
             .to_string_lossy()
             .replace('\\', "/");
-        if !file_path.ends_with("std/core.ril") {
+        if !file_path.ends_with("std/prim.ril") {
             for param in &fun.signature.params {
                 for guard in &param.guards {
                     check_between_guard(ctx, typed, file_id, ast, src, guard, false);
@@ -1071,7 +1071,7 @@ pub(super) fn check_redundant_binding_proof_base_type(
             .path
             .to_string_lossy()
             .replace('\\', "/");
-        if !file_path.ends_with("std/core.ril") {
+        if !file_path.ends_with("std/prim.ril") {
             for guard in guards {
                 check_between_guard(ctx, typed, file_id, ast, src, guard, false);
             }

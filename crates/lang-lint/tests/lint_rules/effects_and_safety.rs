@@ -639,17 +639,17 @@ fn explicit_alloc_gc_and_forbid_justification_lints() -> Result<(), String> {
 
     // 3. `explicit_forbid_implicit_behavior` and `explicit_forbid_alloc_gc` default to Warn,
     //    require `-- <reason>` on allow directives, expand behavior aliases, and exempt
-    //    callback parameter types and `@no(ctl|blocking|Behavior::Suspend)`.
+    //    callback parameter types and `@no(ctl|blocking|Eff::Suspend)`.
     let forbid_src = concat!(
-        "use std/core::Behavior\n",
+        "use std/eff\n",
         "pub fn no_gc_unjustified(n: int) @no(gc) -> bool { n == 0 }\n",
         "pub fn no_panic_unjustified(n: int) @no(panic) -> bool { n == 0 }\n",
-        "pub fn no_unbounded(n: int) @no(Behavior::Unbounded) -> bool { n == 0 }\n",
+        "pub fn no_unbounded(n: int) @no(Eff::Unbounded) -> bool { n == 0 }\n",
         "-- lint: allow(explicit_forbid_alloc_gc)\n",
         "pub fn missing_reason(n: int) @no(gc) -> bool { n == 0 }\n",
         "-- lint: allow(explicit_forbid_alloc_gc) -- hot-path scanner\n",
         "pub fn justified_nogc(n: int) @no(gc) -> bool { n == 0 }\n",
-        "pub fn exempt_suspend(via f: fn() @no(Behavior::Suspend, panic) -> int) @no(Behavior::Suspend) -> int {\n",
+        "pub fn exempt_suspend(via f: fn() @no(Eff::Suspend, panic) -> int) @no(Eff::Suspend) -> int {\n",
         "    f()\n",
         "}\n",
     );

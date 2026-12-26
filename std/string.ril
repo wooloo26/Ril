@@ -1,7 +1,7 @@
 -- Standard String module: native UTF-8/scalar primitives plus self-hosted Ril helpers.
 
 use std/array
-use std/core::(
+use std/prim::(
     ImpliesAtLeastLen,
     InBounds,
     Len,

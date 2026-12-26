@@ -790,7 +790,7 @@ mod tests {
             "loaded compiler package must exclude *_test.ril files"
         );
         let std_deps = collect_transitive_embedded_std(&pkg);
-        for expected in ["prelude", "core", "string", "fs", "path", "platform"] {
+        for expected in ["prelude", "prim", "string", "fs", "path", "platform"] {
             assert!(
                 std_deps.contains_key(expected),
                 "expected transitive std dep `{expected}`"

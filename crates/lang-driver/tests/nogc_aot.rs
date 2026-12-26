@@ -467,7 +467,7 @@ fn main() -> () {
 #[test]
 fn layer2_arena_scope_runs_in_nogc_aot_with_nesting_and_overflow() -> Result<(), String> {
     let source = r#"
-use std/core::Behavior
+use std/eff
 use std/sys
 
 type Pt = .{ x |> U32, y |> U32 }
@@ -2373,7 +2373,7 @@ fn arena_fixed_oom_cross_frame_lifo_defer_and_dual_arena_in_nogc_and_gc() -> Res
     // 1. `@no(Unbounded)` `Arena::fixed(mut backing)` + cross-frame OOM unwind + LIFO `defer`s + `Array::with_capacity`
     //    AND `Arena::scoped` + `Arena::current` + `Arena::in_region` dual-arena in `@no(gc)` AOT!
     let nogc_source = r#"
-use std/core::Behavior
+use std/eff
 use std/sys
 
 type Pt = .{ x |> U32, y |> U32 }
@@ -2394,7 +2394,7 @@ fn outer_helper(n |> U32, mut log: Log) @no(panic, abort, diverge) -> |> U32 {
     push_many(n, mut log)
 }
 
-fn run_fixed_ok() @no(Behavior::Unbounded) -> new !<U32, Sys::AllocErr> {
+fn run_fixed_ok() @no(Eff::Unbounded) -> new !<U32, Sys::AllocErr> {
     let mut backing: [512]U8 = [in(let _, 0..512) -> 0]
     let mut log: Log = Log.{ a: 0, b: 0, c: 0, d: 0 }
     with Sys::Arena::fixed(mut backing)
@@ -2402,7 +2402,7 @@ fn run_fixed_ok() @no(Behavior::Unbounded) -> new !<U32, Sys::AllocErr> {
     if log.a == 1 && log.b == 2 && log.c == 3 && v == 15 { v } else { 0 }
 }
 
-fn run_fixed_oom(mut log: Log) @no(Behavior::Unbounded) -> new !<U32, Sys::AllocErr> {
+fn run_fixed_oom(mut log: Log) @no(Eff::Unbounded) -> new !<U32, Sys::AllocErr> {
     let mut backing: [64]U8 = [in(let _, 0..64) -> 0]
     with Sys::Arena::fixed(mut backing)
     defer { log.d = 4 }
@@ -2711,16 +2711,16 @@ fn native_unit_lib_and_cdylib_with_symbol_owned_handle_and_cfn() -> Result<(), S
             "capturing closure into Ffi::Cfn",
             Code::E0534,
             r#"
-use std/core::Behavior
+use std/eff
 use std/ffi
 
 decl Host: c {
-    fn apply(f: Ffi::Cfn<fn(U32) @no(Behavior::Managed) -> |> U32>, x |> U32) @no(io, Behavior::Managed) -> |> U32
+    fn apply(f: Ffi::Cfn<fn(U32) @no(Eff::Managed) -> |> U32>, x |> U32) @no(io, Eff::Managed) -> |> U32
 }
 
 fn main() -> () {
     let bias |> U32 = 5
-    let cb: Ffi::Cfn<fn(U32) @no(Behavior::Managed) -> |> U32> = Ffi::Cfn::(\x -> if x <= 100 && bias <= 100 { x + bias } else { 0 })
+    let cb: Ffi::Cfn<fn(U32) @no(Eff::Managed) -> |> U32> = Ffi::Cfn::(\x -> if x <= 100 && bias <= 100 { x + bias } else { 0 })
     let _ = Host::apply(cb, 10)
 }
 "#,
@@ -2803,11 +2803,11 @@ fn main() -> () {
     //    and C entry slice alignment guard.
     let lib_src = r#"
 use @no(gc)
-use std/core::Behavior
+use std/eff
 use std/ffi
 
 meta(Ffi::Symbol::("ril_native_sum_u32"))
-pub fn sum_u32(ref xs: []U32) @no(Behavior::Managed) -> |> U32 {
+pub fn sum_u32(ref xs: []U32) @no(Eff::Managed) -> |> U32 {
     let n = len(ref xs)
     recur 0..n as i, 0 as acc
     where 0 <= acc && acc <= 0xFFFFFFFF {
@@ -2910,7 +2910,7 @@ fn nogc_aot_par_join_split_mut_atomic_mutex_and_channel_multicore() -> Result<()
     //    + Mutex flat-record contention + Channel with flat records & linear Sys::Buffer<U8>.
     let nogc_src = r#"
 use @no(gc)
-use std/core::Behavior
+use std/eff
 use std/par
 use std/sync
 use std/sys
@@ -2918,7 +2918,7 @@ use std/sys
 type Counter = .{ var total |> U64, var hits |> U32 }
 type Packet = .{ a |> U32, b |> U32 }
 
-fn par_scale(mut xs: [n]U32, factor |> U32) @no(alloc, Behavior::Suspend, panic) -> () {
+fn par_scale(mut xs: [n]U32, factor |> U32) @no(alloc, Eff::Suspend, panic) -> () {
     let m = len(ref xs)
     if m <= 32 {
         recur 0..m as i {
@@ -2937,7 +2937,7 @@ fn par_scale(mut xs: [n]U32, factor |> U32) @no(alloc, Behavior::Suspend, panic)
     }
 }
 
-fn bump_atomic(a: Sys::Atomic::AtomicU64, n |> U32) @Sync @no(alloc, Behavior::Suspend, panic, abort, diverge) -> |> U32 {
+fn bump_atomic(a: Sys::Atomic::AtomicU64, n |> U32) @Sync @no(alloc, Eff::Suspend, panic, abort, diverge) -> |> U32 {
     recur 0..n as i {
         let _ = Sys::Atomic::fetch_add_u64(a, 1)
         recur(i + 1)
@@ -2946,7 +2946,7 @@ fn bump_atomic(a: Sys::Atomic::AtomicU64, n |> U32) @Sync @no(alloc, Behavior::S
     }
 }
 
-fn bump_mutex(m: Sync::Mutex::Lock<Counter>, n |> U32) @Sync @no(alloc, Behavior::Suspend, panic, abort, diverge) -> () {
+fn bump_mutex(m: Sync::Mutex::Lock<Counter>, n |> U32) @Sync @no(alloc, Eff::Suspend, panic, abort, diverge) -> () {
     recur 0..n as i {
         Sync::Mutex::lock(m, \mut c -> {
             c.total = Sys::Bits::wrapping_add_u64(c.total, 3)
@@ -3104,14 +3104,14 @@ fn main() @io @no(gc) -> () {
 
     // 2. Native GC JIT: Par::join panic waits for sibling to finish + Channel::send_new/recv_new isolation.
     let gc_src = r#"
-use std/core::Behavior
+use std/eff
 use std/io
 use std/panic
 use std/par
 use std/sync
 use std/sys
 
-fn spin_inc(a: Sys::Atomic::AtomicU64, n: int) @Sync @no(Behavior::Suspend) -> int {
+fn spin_inc(a: Sys::Atomic::AtomicU64, n: int) @Sync @no(Eff::Suspend) -> int {
     recur 0..n as i {
         let _ = Sys::Atomic::fetch_add_u64(a, 1)
         recur(i + 1)

@@ -5,10 +5,10 @@
 
 use std/array
 use std/bytes
-use std/core
-use std/core::(Ctl, Err, I32, MutByteSeq, Nat, None, Ok, Some, U16, U62, U64)
 use std/map
 use std/prelude::clone
+use std/prim
+use std/prim::(Ctl, Err, I32, MutByteSeq, Nat, None, Ok, Some, U16, U62, U64)
 use std/string
 use std/time
 
@@ -214,7 +214,7 @@ pub fn tcp_read_into<B: MutByteSeq>(
     off |> U62 = 0,
     count |> U62 = 4611686018427387903,
 ) @Tcp -> new !<U62, Error> {
-    let total = Core::len(ref dst)
+    let total = Prim::len(ref dst)
     if off > total {
         return Err(Error::InvalidInput)
     }
@@ -224,7 +224,7 @@ pub fn tcp_read_into<B: MutByteSeq>(
         return Ok(0)
     }
     let chunk = Tcp::read(ref stream, want)?
-    let clen = Core::len(chunk)
+    let clen = Prim::len(chunk)
     let copy_n = if clen < want { clen } else { want }
     recur in(let i, 0..copy_n) {
         if i < clen && off + i < total {
@@ -502,11 +502,11 @@ pub fn with_sim<T, @E>(
             let res = match s.tcp_accept_queues?[lid] {
                 None -> Err(Error::Closed)
                 Some(existing) -> {
-                    if Core::len(existing) == 0 {
+                    if Prim::len(existing) == 0 {
                         Err(Error::WouldBlock)
                     } else {
                         let first = existing[0]
-                        let rest = existing[1..Core::len(existing)]
+                        let rest = existing[1..Prim::len(existing)]
                         s.tcp_accept_queues[lid] = rest
                         let (sid, peer_addr) = first
                         Ok(TcpStream::(sid), peer_addr)
@@ -528,7 +528,7 @@ pub fn with_sim<T, @E>(
                         None -> Err(Error::BrokenPipe)
                         Some(prev) -> {
                             s.tcp_rx[peer_id] = Bytes::concat_all([prev, data])
-                            clamp_u62(Core::len(data))
+                            clamp_u62(Prim::len(data))
                         }
                     }
                 }
@@ -544,7 +544,7 @@ pub fn with_sim<T, @E>(
             let res = match s.tcp_rx?[sid] {
                 None -> Err(Error::Closed)
                 Some(buf) -> {
-                    let n = Core::len(buf)
+                    let n = Prim::len(buf)
                     let take = if max_bytes < n { max_bytes } else { n }
                     let chunk = buf[0..take]
                     let rem = buf[take..n]
@@ -596,14 +596,14 @@ pub fn with_sim<T, @E>(
             s.udp_sent_count = s.udp_sent_count + 1
             let dropped = config.drop_udp_every > 0 && s.udp_sent_count % config.drop_udp_every == 0
             let res = if dropped {
-                clamp_u62(Core::len(data))
+                clamp_u62(Prim::len(data))
             } else {
                 match s.udp_addrs?[sid] {
                     None -> Err(Error::Closed)
                     Some(from_addr) -> {
                         let key = addr_key(addr)
                         match s.udp_by_addr?[key] {
-                            None -> clamp_u62(Core::len(data))
+                            None -> clamp_u62(Prim::len(data))
                             Some(dst_id) -> {
                                 let next_q = {
                                     let mut q = match s.udp_queues?[dst_id] {
@@ -614,7 +614,7 @@ pub fn with_sim<T, @E>(
                                     q
                                 }
                                 s.udp_queues[dst_id] = next_q
-                                clamp_u62(Core::len(data))
+                                clamp_u62(Prim::len(data))
                             }
                         }
                     }
@@ -631,13 +631,13 @@ pub fn with_sim<T, @E>(
             let res = match s.udp_queues?[sid] {
                 None -> Err(Error::Closed)
                 Some(existing) -> {
-                    if Core::len(existing) == 0 {
+                    if Prim::len(existing) == 0 {
                         Err(Error::WouldBlock)
                     } else {
                         let pkt = existing[0]
-                        s.udp_queues[sid] = existing[1..Core::len(existing)]
+                        s.udp_queues[sid] = existing[1..Prim::len(existing)]
                         let d = pkt.data
-                        let take = if max_bytes < Core::len(d) { max_bytes } else { Core::len(d) }
+                        let take = if max_bytes < Prim::len(d) { max_bytes } else { Prim::len(d) }
                         Ok(UdpPacket::(.{ data: d[0..take], from: pkt.from }))
                     }
                 }

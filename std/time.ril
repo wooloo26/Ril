@@ -3,7 +3,7 @@
 -- bridges (`Time::with_host`), and deterministic virtual-time simulation (`Time::with_sim`).
 -- `Time::Clock` remains `@no(gc)` and works on Native, Hosted C11, JS, and Python.
 
-use std/core::(Ctl, U62)
+use std/prim::(Ctl, U62)
 
 fn now_ms_raw() @io -> |> U62
 

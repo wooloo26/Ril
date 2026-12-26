@@ -133,8 +133,8 @@ const fn ptype(
 pub const PRIMITIVE_TYPES: &[PrimitiveTypeSpec] = {
     use StdType::*;
     &[
-        ptype("Core", "Option", Option, None),
-        ptype("Core", "Result", Result, None),
+        ptype("Prim", "Option", Option, None),
+        ptype("Prim", "Result", Result, None),
         ptype("Panic", "Report", PanicReport, None),
         ptype("Panic", "Error", PanicError, None),
         ptype("Meta", "KeyOf", KeyOf, None),
@@ -143,13 +143,13 @@ pub const PRIMITIVE_TYPES: &[PrimitiveTypeSpec] = {
         ptype("Meta", "Slot", Slot, None),
         ptype("Meta", "Field", Field, None),
         ptype("Meta", "AttrSpec", AttrSpec, None),
-        ptype("Core", "Set", Set, None),
-        ptype("Core", "Buffer", SysBuffer, None),
-        ptype("Core", "Len", Len, None),
-        ptype("Core", "Pre", Pre, None),
-        ptype("Core", "KeyIn", KeyIn, None),
-        ptype("Core", "IsTag", IsTag, None),
-        ptype("Core", "All", All, None),
+        ptype("Prim", "Set", Set, None),
+        ptype("Prim", "Buffer", SysBuffer, None),
+        ptype("Prim", "Len", Len, None),
+        ptype("Prim", "Pre", Pre, None),
+        ptype("Prim", "KeyIn", KeyIn, None),
+        ptype("Prim", "IsTag", IsTag, None),
+        ptype("Prim", "All", All, None),
         ptype("Ffi", "Handle", FfiHandle, None),
         ptype("Ffi", "OwnedHandle", FfiOwnedHandle, None),
         ptype("Ffi", "Cfn", FfiCFn, None),
@@ -193,10 +193,10 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
     const BLOCK_DIV: BehaviorFlags = BLOCKING.union(DIVERGE);
     &[
         // Core & Prelude
-        prim("Core", "len", Both, Some(Op::Len), Some(Len), NONE),
+        prim("Prim", "len", Both, Some(Op::Len), Some(Len), NONE),
         prim("Prelude", "clone", Both, Some(Op::Clone), Some(Clone), GC),
         prim(
-            "Core::Ctl",
+            "Prim::Ctl",
             "unwind",
             Runtime,
             Some(Op::AbortCtl),
@@ -205,7 +205,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim("Panic", "recover", Runtime, None, Some(RecoverPanic), GC),
         prim(
-            "Core",
+            "Prim",
             "compile_error_code",
             Static,
             None,
@@ -244,7 +244,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Some(FfiSameHandle),
             NONE,
         ),
-        prim("Core", "panic", Both, Some(Op::Panic), Some(Panic), PANIC),
+        prim("Prim", "panic", Both, Some(Op::Panic), Some(Panic), PANIC),
         // Io / Env / Fs / Process
         prim(
             "Io",
@@ -2020,7 +2020,7 @@ pub(super) fn registered_type(
 
 pub(super) fn sub_module(parent: &'static str, sub: &str) -> Option<&'static str> {
     match (parent, sub) {
-        ("Core", "Ctl") => Some("Core::Ctl"),
+        ("Prim", "Ctl") => Some("Prim::Ctl"),
         ("Sys", "Buf") => Some("Sys::Buf"),
         ("Sys", "Arena") => Some("Sys::Arena"),
         ("Sys", "Atomic") => Some("Sys::Atomic"),

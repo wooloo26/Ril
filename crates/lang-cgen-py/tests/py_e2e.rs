@@ -576,7 +576,7 @@ print(py_custom_add(19, 23))
 #[test]
 fn py_target_par_join_split_mut_atomic_mutex_and_channel() {
     let source = r#"
-use std/core::Behavior
+use std/eff
 use std/io
 use std/panic
 use std/par
@@ -585,7 +585,7 @@ use std/sys
 
 type Counter = .{ var total: int }
 
-fn par_double(mut xs: [n]int) @no(Behavior::Suspend) -> () {
+fn par_double(mut xs: [n]int) @no(Eff::Suspend) -> () {
     let m = len(ref xs)
     if m <= 2 {
         recur 0..m as i {

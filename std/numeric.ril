@@ -1,6 +1,7 @@
 -- Standard Numeric module: numeric conversions, parsing, formatting, and proved integer helpers.
 
-use std/core::(
+use std/math
+use std/prim::(
     AtLeast,
     AtMost,
     Between,
@@ -15,7 +16,6 @@ use std/core::(
     U32,
     U64,
 )
-use std/math
 use std/string
 
 -- Converts an arbitrary-precision `int` to IEEE-754 `f32` or `f64` (saturating to `±inf` on overflow).

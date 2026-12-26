@@ -3,7 +3,12 @@
 
 pub use std/array
 pub use std/bytes
-pub use std/core::(
+pub use std/map
+pub use std/math
+pub use std/meta
+pub use std/numeric
+pub use std/options
+pub use std/prim::(
     All,
     And,
     AtLeast,
@@ -68,11 +73,6 @@ pub use std/core::(
     len,
     panic,
 )
-pub use std/map
-pub use std/math
-pub use std/meta
-pub use std/numeric
-pub use std/options
 pub use std/results
 pub use std/set
 pub use std/set::Set

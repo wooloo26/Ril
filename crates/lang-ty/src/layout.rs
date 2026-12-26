@@ -925,7 +925,7 @@ mod tests {
     fn classify_layout_closes_unbounded_int_hole_and_distinguishes_boundaries() {
         let prog = typecheck_snippet(
             r#"
-use std/core::(U32, U64)
+use std/prim::(U32, U64)
 type ScalarFields = .{ a: int, b |> U32, c |> U64, d: f64 }
 type FlatRec = .{ x |> U32, y: f64 }
 type BigIntRec = .{ x: int, y |> U32 }

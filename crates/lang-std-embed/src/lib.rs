@@ -9,10 +9,16 @@
 /// Embedded stdlib module descriptor `(module_name, import_key, virtual_path, source_text)`.
 pub const STD_SOURCES: &[(&str, &str, &str, &str)] = &[
     (
-        "Core",
-        "std/core",
-        "std/core.ril",
-        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/core.ril")),
+        "Prim",
+        "std/prim",
+        "std/prim.ril",
+        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/prim.ril")),
+    ),
+    (
+        "Eff",
+        "std/eff",
+        "std/eff.ril",
+        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/eff.ril")),
     ),
     (
         "Meta",

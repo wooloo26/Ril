@@ -1,7 +1,7 @@
 -- Standard Bytes module: native byte primitives, incremental builder, and cursor helpers.
 
 use std/array
-use std/core::(
+use std/prim::(
     ByteSeq,
     Implies,
     ImpliesAtLeastLen,

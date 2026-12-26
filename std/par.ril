@@ -3,19 +3,20 @@
 -- and degrades deterministically to equivalent sequential execution on Freestanding C11,
 -- JavaScript, and Python.
 
-use std/core::(Behavior, Positive)
+use std/eff
 use std/meta
+use std/prim::Positive
 
 -- Executes `left` and `right` in parallel and waits for both to complete before returning
 -- `(left_result, right_result)`. Static analysis enforces disjoint captures (`E0523`),
--- portable captures and returns (`Meta::Portable`), `@no(Behavior::Suspend)`, and no shared outer
+-- portable captures and returns (`Meta::Portable`), `@no(Eff::Suspend)`, and no shared outer
 -- active `Arena` allocation. Active parallel OS worker threads are capped proportionally to
 -- available cores, falling back seamlessly to inline execution under deep recursion. If either
 -- branch panics, `Par::join` always waits for its sibling to exit before unwinding.
 pub fn join<A |> Meta::Portable, B |> Meta::Portable, @E1, @E2>(
-    via left: fn() @E1 @no(Behavior::Suspend) & -> infer A,
-    via right: fn() @E2 @no(Behavior::Suspend) & -> infer B,
-) @E1 @E2 @no(Behavior::Suspend) -> new (A, B)
+    via left: fn() @E1 @no(Eff::Suspend) & -> infer A,
+    via right: fn() @E2 @no(Eff::Suspend) & -> infer B,
+) @E1 @E2 @no(Eff::Suspend) -> new (A, B)
 
 -- Returns the number of hardware threads available for parallel execution (`>= 1`).
-pub fn available_parallelism() @io @no(Behavior::Suspend) -> |> Positive
+pub fn available_parallelism() @io @no(Eff::Suspend) -> |> Positive

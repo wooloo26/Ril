@@ -1,0 +1,11 @@
+-- Standard Effect Aliases module: transparent `@no(...)` / `@...` effect aliases.
+-- Layer 0 of the standard library DAG (zero imports, opt-in via `use std/eff`).
+
+-- Operations that may suspend via `ctl` or block the OS thread.
+pub eff Suspend = ctl | blocking
+
+-- Managed runtime behaviors (GC, delimited `ctl`, and `panic`).
+pub eff Managed = gc | ctl | panic
+
+-- All unbounded runtime behaviors (dynamic allocation, `ctl`, blocking, `panic`, `abort`, `diverge`).
+pub eff Unbounded = alloc | ctl | blocking | panic | abort | diverge

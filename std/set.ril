@@ -1,7 +1,7 @@
 -- Standard Set module: ordered set self-hosted over Map.
 
-use std/core::(LenEq, None, SameLen, len)
-pub use std/core::Set
+use std/prim::(LenEq, None, SameLen, len)
+pub use std/prim::Set
 use std/map
 
 -- Creates a new empty `Set<T>`.

@@ -1,4 +1,4 @@
--- Standard Core module: irreducible language-coupled types and primitives.
+-- Standard Primitives module: irreducible language-coupled types, refinements, and primitives.
 -- Layer 0 of the standard library DAG (zero imports).
 
 -- Optional value representing either `Some(value)` or absence (`None`).
@@ -31,18 +31,6 @@ pub type Orderable = int | f32 | f64 | str | bytes
 
 -- Closed type set of built-in IEEE-754 floating-point types (`f32` and `f64`).
 pub type Float = f32 | f64
-
--- Transparent runtime behavior aliases for `@no(...)` contracts (`use std/core::Behavior`).
-pub sub Behavior {
-    -- Operations that may suspend via `ctl` or block the OS thread.
-    pub eff Suspend = ctl | blocking
-
-    -- Managed runtime behaviors (GC, delimited `ctl`, and `panic`).
-    pub eff Managed = gc | ctl | panic
-
-    -- All unbounded runtime behaviors (dynamic allocation, `ctl`, blocking, `panic`, `abort`, `diverge`).
-    pub eff Unbounded = alloc | ctl | blocking | panic | abort | diverge
-}
 
 -- Closed type set of read-only indexable byte sequences (`bytes`, `[]U8` / `[N]U8`, and `Sys::Buffer<U8>`).
 pub type ByteSeq = bytes | []U8 | Buffer<U8>

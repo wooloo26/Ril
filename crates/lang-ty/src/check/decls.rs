@@ -1600,7 +1600,7 @@ impl Checker<'_> {
                         self.error(
                             Code::E0301,
                             param_span,
-                            "Ffi::Cfn requires a function type `fn(...) @no(Behavior::Managed) -> R`",
+                            "Ffi::Cfn requires a function type `fn(...) @no(Eff::Managed) -> R`",
                         );
                         continue;
                     };
@@ -1626,7 +1626,7 @@ impl Checker<'_> {
                         self.error(
                             Code::E0616,
                             param_span,
-                            "Ffi::Cfn function type must have an empty effect set (use '@no(Behavior::Managed)')",
+                            "Ffi::Cfn function type must have an empty effect set (use '@no(Eff::Managed)')",
                         );
                     }
                     if !cb.forbids_behavior(syntax::ForbiddenBehavior::Gc)
@@ -1636,7 +1636,7 @@ impl Checker<'_> {
                         self.error(
                             Code::E0628,
                             param_span,
-                            "Ffi::Cfn function type must declare '@no(Behavior::Managed)' (forbidding gc, ctl, and panic)",
+                            "Ffi::Cfn function type must declare '@no(Eff::Managed)' (forbidding gc, ctl, and panic)",
                         );
                     }
                     if cb.parameters.iter().any(|p| p.mode == Mode::Shared)

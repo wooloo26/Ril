@@ -2,9 +2,9 @@
 
 use std/array
 use std/bytes
-use std/core::(AtLeast, Err, None, Ok, Some, WithinLen, len)
 use std/map
 use std/numeric
+use std/prim::(AtLeast, Err, None, Ok, Some, WithinLen, len)
 use std/string
 
 -- Dynamically typed TOML value.

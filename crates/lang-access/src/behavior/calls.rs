@@ -142,7 +142,7 @@ impl<'a> Collector<'a> {
         }
         // Special-case `Par::join(left, right)` BEFORE walking `args` so both branches are
         // walked with `target_depth = 0` (isolated from any enclosing thread-local `Arena`),
-        // and enforce `@no(Behavior::Suspend)` (`blocking` + `ctl`) on both closures.
+        // and enforce `@no(Eff::Suspend)` (`blocking` + `ctl`) on both closures.
         if let Expr::Path(path) = &callee_node.value
             && let Some(def_id) = self.resolve_def(path.span)
             && self.program.hir.intrinsic(def_id) == Some(Intrinsic::ParJoin)

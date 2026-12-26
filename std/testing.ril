@@ -2,11 +2,11 @@
 -- fallible unwrappers, pure panic assertions, and soft-check collection.
 
 use std/array
-use std/core
-use std/core::(Err, Ok, Some, panic)
 use std/diff
 use std/math
 use std/panic
+use std/prim
+use std/prim::(Err, Ok, Some, panic)
 use std/string
 
 -- Marks a private zero-argument runtime function as an executable test case (`meta(Testing::Test)`).
@@ -202,8 +202,8 @@ pub fn collect_checks<@E>(via body: fn() @Check @E & -> ()) @E @gc -> () {
         }
         body()
     }
-    if Core::len(ref failures) > 0 {
+    if Prim::len(ref failures) > 0 {
         let joined = String::join(ref failures, "\n  - ")
-        panic("multiple check failures ({Core::len(ref failures)}):\n  - {joined}")
+        panic("multiple check failures ({Prim::len(ref failures)}):\n  - {joined}")
     }
 }

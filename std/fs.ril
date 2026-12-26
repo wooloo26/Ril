@@ -2,11 +2,11 @@
 -- linear `TempDir` RAII, and host / in-memory handlers.
 
 use std/array
-use std/core
-use std/core::(Err, None, Ok, Some)
 use std/map
 use std/path
 use std/prelude::clone
+use std/prim
+use std/prim::(Err, None, Ok, Some)
 use std/results
 use std/set
 use std/set::Set
@@ -213,8 +213,8 @@ pub fn copy_dir_all(src: str, dst: str) @FileSystem @gc -> new !<(), str> {
                 _ -> ()
             }
         }
-        recur (Core::len(ref subdirs) - 1) as si {
-            if in(si, 0..Core::len(ref subdirs)) {
+        recur (Prim::len(ref subdirs) - 1) as si {
+            if in(si, 0..Prim::len(ref subdirs)) {
                 Array::push(mut work, subdirs[si])
                 recur(si - 1)
             }
@@ -249,8 +249,8 @@ pub fn walk(root: str, via should_skip_dir: fn(str) @& -> bool) @Read @gc -> new
                 _ -> ()
             }
         }
-        recur (Core::len(ref subdirs) - 1) as si {
-            if in(si, 0..Core::len(ref subdirs)) {
+        recur (Prim::len(ref subdirs) - 1) as si {
+            if in(si, 0..Prim::len(ref subdirs)) {
                 Array::push(mut work, subdirs[si])
                 recur(si - 1)
             }
@@ -401,7 +401,7 @@ where
             Some(data) ->
                 Ok(Metadata::(.{
                     kind: FileKind::File,
-                    size: Core::len(data),
+                    size: Prim::len(data),
                     readonly: false,
                     modified_ms: 0,
                 }))

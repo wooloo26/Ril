@@ -2667,7 +2667,7 @@ fn c_target_arena_fixed_freestanding_oom_lifo_defer_and_dual_arena() -> Result<(
     // 1. `--target c --freestanding` compiles `@no(Unbounded)` `Arena::fixed` + `Array::with_capacity`
     //    + cross-frame OOM unwind + LIFO `defer` with `-ffreestanding -nostdlib`.
     let fs_source = r#"
-use std/core::Behavior
+use std/eff
 use std/sys
 
 type Log = .{ var a |> U8, var b |> U8, var c |> U8 }
@@ -2681,7 +2681,7 @@ fn inner_alloc(n |> U32, mut log: Log) @no(panic, abort, diverge) -> |> U32 {
     if len(ref xs) == n && n > 0 { xs[n - 1] } else { 0 }
 }
 
-pub fn probe_fixed(n |> U32) @no(Behavior::Unbounded) -> |> U32 {
+pub fn probe_fixed(n |> U32) @no(Eff::Unbounded) -> |> U32 {
     let mut backing: [64]U8 = [in(let _, 0..64) -> 0]
     let mut log: Log = Log.{ a: 0, b: 0, c: 0 }
     let res: !<U32, Sys::AllocErr> = {
@@ -2740,7 +2740,7 @@ pub fn probe_fixed(n |> U32) @no(Behavior::Unbounded) -> |> U32 {
     //    `Arena::in_region`, and `Array::with_capacity`.
     let hosted_source = r#"
 use @no(panic, abort, diverge)
-use std/core::Behavior
+use std/eff
 use std/sys
 
 type Log = .{ var a |> U8, var b |> U8, var c |> U8 }
@@ -2754,7 +2754,7 @@ fn inner_alloc(n |> U32, mut log: Log) -> |> U32 {
     if len(ref xs) == n && n > 0 { xs[n - 1] } else { 0 }
 }
 
-fn probe_oom() @no(Behavior::Unbounded) -> |> U32 {
+fn probe_oom() @no(Eff::Unbounded) -> |> U32 {
     let mut backing: [64]U8 = [in(let _, 0..64) -> 0]
     let mut log: Log = Log.{ a: 0, b: 0, c: 0 }
     let res: !<U32, Sys::AllocErr> = {
@@ -2860,7 +2860,7 @@ fn c_target_safe_ffi_owned_handle_cfn_symbol_and_slice_alignment_guard() -> Resu
     // 1. `decl c` using `linear Ffi::OwnedHandle<Tag>` + zero-capture `Ffi::Cfn`.
     let ril_src = r#"
 use @no(gc)
-use std/core::Behavior
+use std/eff
 use std/ffi
 use std/sys
 
@@ -2870,13 +2870,13 @@ decl Host: c {
     fn open_counter(init |> U32) @io @no(panic, abort, diverge) -> new !<Ffi::OwnedHandle<CounterTag>, Ffi::Fault>
     fn read_counter(ref h: Ffi::OwnedHandle<CounterTag>) @io @no(panic, abort, diverge) -> |> U32
     fn close_counter(h: Ffi::OwnedHandle<CounterTag>) @io @no(panic, abort, diverge) -> ()
-    fn apply_pair(a |> U32, b |> U32, f: Ffi::Cfn<fn(U32, U32) @no(Behavior::Managed) -> |> U32>) @no(io, Behavior::Managed) -> |> U32
+    fn apply_pair(a |> U32, b |> U32, f: Ffi::Cfn<fn(U32, U32) @no(Eff::Managed) -> |> U32>) @no(io, Eff::Managed) -> |> U32
 }
 
 fn main() @io -> () {
     let total_res: !<U32, Sys::AllocErr> = {
         with Sys::Arena::scoped(1024)
-        let cb: Ffi::Cfn<fn(U32, U32) @no(Behavior::Managed) -> |> U32> =
+        let cb: Ffi::Cfn<fn(U32, U32) @no(Eff::Managed) -> |> U32> =
             Ffi::Cfn::(\a, b -> Sys::Bits::wrapping_add_u32(a, b))
         let cfn_val = Host::apply_pair(17, 25, cb)
         let h_val = match Host::open_counter(50) {
@@ -3092,7 +3092,7 @@ fn c_target_hosted_par_join_split_mut_atomic_mutex_channel_and_freestanding_rule
     //    real pthread multi-core Par::join + Array::with_split_mut + Atomic + Mutex + Channel.
     let hosted_src = r#"
 use @no(gc)
-use std/core::Behavior
+use std/eff
 use std/par
 use std/sync
 use std/sys
@@ -3100,7 +3100,7 @@ use std/sys
 type Counter = .{ var total |> U32, var hits |> U32 }
 type Packet = .{ a |> U32, b |> U32 }
 
-fn par_scale(mut xs: [n]U32, factor |> U32) @no(alloc, Behavior::Suspend, panic) -> () {
+fn par_scale(mut xs: [n]U32, factor |> U32) @no(alloc, Eff::Suspend, panic) -> () {
     let m = len(ref xs)
     if m <= 32 {
         recur 0..m as i {
@@ -3119,14 +3119,14 @@ fn par_scale(mut xs: [n]U32, factor |> U32) @no(alloc, Behavior::Suspend, panic)
     }
 }
 
-fn bump_atomic(a: Sys::Atomic::AtomicU64, n |> U32) @Sync @no(alloc, Behavior::Suspend, panic, abort, diverge) -> () {
+fn bump_atomic(a: Sys::Atomic::AtomicU64, n |> U32) @Sync @no(alloc, Eff::Suspend, panic, abort, diverge) -> () {
     recur 0..n as i {
         let _ = Sys::Atomic::fetch_add_u64(a, 1)
         recur(i + 1)
     }
 }
 
-fn bump_mutex(m: Sync::Mutex::Lock<Counter>, n |> U32) @Sync @no(alloc, Behavior::Suspend, panic, abort, diverge) -> () {
+fn bump_mutex(m: Sync::Mutex::Lock<Counter>, n |> U32) @Sync @no(alloc, Eff::Suspend, panic, abort, diverge) -> () {
     recur 0..n as i {
         Sync::Mutex::lock(m, \mut c -> {
             c.total = Sys::Bits::wrapping_add_u32(c.total, 2)
@@ -3238,11 +3238,12 @@ fn main() @io @no(gc) -> () {
     //    `Atomic::with_u64`, `Array::with_split_mut`, and sequential `Par::join` MUST compile cleanly!
     let fs_ok_src = r#"
 use @no(alloc)
-use std/core::(Behavior, Sync)
+use std/eff
+use std/prim::Sync
 use std/par
 use std/sys
 
-pub fn freestanding_par_atomic(seed |> U64) @Sync @no(alloc, Behavior::Suspend, panic, abort, diverge) -> |> U64 {
+pub fn freestanding_par_atomic(seed |> U64) @Sync @no(alloc, Eff::Suspend, panic, abort, diverge) -> |> U64 {
     let mut arr: [16]U32 = [in(let i, 0..16) -> i]
     Array::with_split_mut(mut arr, 8, \mut left, mut right -> {
         let _ = Par::join(

@@ -1,7 +1,7 @@
 -- Standard Io module: capability-based console I/O (`Io::Console`) plus host and capture handlers.
 
 use std/bytes
-use std/core::(Err, None, Ok, Some)
+use std/prim::(Err, None, Ok, Some)
 use std/string
 
 fn print_raw(text: str) @io -> ()

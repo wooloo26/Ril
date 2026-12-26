@@ -1,8 +1,8 @@
 -- Standard Cli module: pure command-line argument parser (no `@io`).
 
 use std/array
-use std/core::(Err, Nat, None, Ok, Some, len)
 use std/prelude::clone
+use std/prim::(Err, Nat, None, Ok, Some, len)
 use std/set
 use std/string
 

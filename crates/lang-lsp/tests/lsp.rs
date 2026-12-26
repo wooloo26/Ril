@@ -391,12 +391,12 @@ fn lsp_prelude_definitions_jump_to_std_prelude_ril() -> Result<(), String> {
     );
 
     for (idx, label, expected_suffix) in [
-        (2, "Option", "std/core.ril"),
-        (3, "Result", "std/core.ril"),
+        (2, "Option", "std/prim.ril"),
+        (3, "Result", "std/prim.ril"),
         (4, "Panic::Error", "std/panic.ril"),
-        (5, "len", "std/core.ril"),
+        (5, "len", "std/prim.ril"),
         (6, "SharedObject", "std/meta.ril"),
-        (7, "LenTarget", "std/core.ril"),
+        (7, "LenTarget", "std/prim.ril"),
     ] {
         let uri = frames
             .get(idx)

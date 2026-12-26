@@ -3,12 +3,12 @@
 
 use std/array as StdArray
 use std/bytes
-use std/core::(Err, None, Ok, Set, Some, len)
 use std/map
 use std/meta
 use std/numeric
 use std/options
 use std/prelude::clone
+use std/prim::(Err, None, Ok, Set, Some, len)
 use std/set as StdSet
 use std/string
 

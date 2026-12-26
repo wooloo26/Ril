@@ -58,7 +58,7 @@ pub(in crate::passes::typed) fn check_prefer_in_range(
         ast,
         src,
     } = env;
-    if file_path.ends_with("std/core.ril") {
+    if file_path.ends_with("std/prim.ril") {
         return;
     }
     let lhs_cmp = rightmost_in_chain(ast, left, chain_op);

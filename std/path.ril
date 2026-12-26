@@ -1,8 +1,8 @@
 -- Standard Path module: pure lexical cross-platform path manipulation.
 
 use std/array
-use std/core::(None, Some, len)
 use std/platform
+use std/prim::(None, Some, len)
 use std/string
 
 -- Converts Windows backslashes in `path` to POSIX forward slashes.

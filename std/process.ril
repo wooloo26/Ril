@@ -1,7 +1,7 @@
 -- Standard Process module: capability-based subprocess execution (`Process::Runner`),
 -- clean exit unwinding, and linear `Child` handles.
 
-use std/core::(None, Ok, Some)
+use std/prim::(None, Ok, Some)
 use std/results
 use std/string
 

@@ -1,12 +1,12 @@
 -- Standard Sys module: zero-GC system programming primitives for linear manual buffers,
 -- bump arenas, fixed-width bit manipulation, endian codecs, zero-alloc formatting, and raw fd I/O.
 
-use std/core::(
+use std/prim::(
     I32,
     I64,
 )
 
-pkg use std/core::U62
+pkg use std/prim::U62
 
 -- Error returned when a manual zero-GC allocation fails.
 pub type AllocErr {
@@ -50,7 +50,7 @@ pub let type IoErr {
 
 -- Must-consume linear handle to a manually managed, non-GC heap buffer of `T`.
 -- Release buffers with `Sys::Buf::free` (typically via `defer Sys::Buf::free(buf)`).
-pub use std/core::Buffer
+pub use std/prim::Buffer
 
 -- Standard input file descriptor (`0`).
 pub meta let STDIN_FD: int = 0
@@ -74,7 +74,7 @@ pub fn exit(code |> I32) @io -> never
 
 -- Manual non-GC heap buffer operations.
 pub sub Buf {
-    use std/core::(
+    use std/prim::(
         Err,
         I8,
         I16,
@@ -298,7 +298,7 @@ pub sub Buf {
 -- Memory layout attributes (`Layout::C`, `Layout::Align`, `Layout::Packed`) and
 -- deterministic zero-padding byte serialization for flat zero-GC types.
 pub sub Layout {
-    use std/core::(
+    use std/prim::(
         Err,
         I8,
         I16,
@@ -479,7 +479,7 @@ pub sub Layout {
 
 -- Manual non-GC bump arena boundaries and dual-region switching.
 pub sub Arena {
-    use std/core::(Err, I64, MutByteSeq, Nat, Ok, Positive)
+    use std/prim::(Err, I64, MutByteSeq, Nat, Ok, Positive)
 
     fn raw_new(size: int) -> |> I64
     fn raw_used(handle |> I64) -> |> Nat
@@ -563,7 +563,7 @@ pub sub Arena {
 
 -- Pure fixed-width wrapping, saturating, rotation, bit-reversal, bitfield, and bit-counting operations.
 pub sub Bits {
-    use std/core::(U8, U16, U32, U64)
+    use std/prim::(U8, U16, U32, U64)
 
     -- Counts leading zero bits in the 32-bit unsigned value `x`.
     pub fn clz_u32(x |> U32) -> |> 0..=32
@@ -772,7 +772,7 @@ pub sub Bits {
 -- Zero-allocation fixed-width big-endian and little-endian readers and writers.
 -- Works uniformly over `bytes`, `[]U8`, `[N]U8`, and `Sys::Buffer<U8>`.
 pub sub Endian {
-    use std/core::(ByteSeq, Len, MutByteSeq, U16, U32, U64)
+    use std/prim::(ByteSeq, Len, MutByteSeq, U16, U32, U64)
     use std/numeric
 
     -- Reads a big-endian `U16` at `buf[off..off + 2]`.
@@ -909,7 +909,7 @@ pub sub Endian {
 -- Zero-allocation decimal formatting and ASCII parsing helpers.
 -- Works uniformly over `bytes`, `[]U8`, `[N]U8`, and `Sys::Buffer<U8>`.
 pub sub Fmt {
-    use std/core::(ByteSeq, Err, MutByteSeq, Ok, U32, U64, len)
+    use std/prim::(ByteSeq, Err, MutByteSeq, Ok, U32, U64, len)
 
     fn count_digits_u32(x |> U32) -> |> 1..=10 {
         recur x as v, 1 as d
@@ -1085,7 +1085,7 @@ pub sub Fmt {
 -- Zero-GC file-descriptor I/O primitives.
 -- Works uniformly over `bytes`, `[]U8`, `[N]U8`, and `Sys::Buffer<U8>`.
 pub sub Io {
-    use std/core::(ByteSeq, Err, I32, I64, MutByteSeq, Ok, U32, U64)
+    use std/prim::(ByteSeq, Err, I32, I64, MutByteSeq, Ok, U32, U64)
 
     -- Linear opened OS file descriptor handle (for opened files, sockets, or devices — never stdio).
     -- Must be closed with `Sys::Io::close` (typically via `defer Sys::Io::close(fd)`).
@@ -1244,7 +1244,8 @@ pub sub Io {
 -- Hardware atomic memory cells and fences with compile-time memory ordering validation.
 -- Compatible with `@no(gc)`, `@no(alloc)` (via `with_*`), `--target c --freestanding`, JS, and Python.
 pub sub Atomic {
-    use std/core::(Behavior, Err, I64, Ok, Sync, U64)
+    use std/eff
+    use std/prim::(Err, I64, Ok, Sync, U64)
     use std/meta
 
     -- Memory ordering constraint for atomic operations (validated at compile time via `meta order`).
@@ -1367,9 +1368,7 @@ pub sub Atomic {
     ) @E @no(ctl) -> infer R
 
     -- Allocates a heap-backed `AtomicU64` initialized to `init`.
-    pub fn create_u64(init |> U64)
-        @alloc @no(Behavior::Suspend)
-        -> new !<AtomicU64, Super::AllocErr> {
+    pub fn create_u64(init |> U64) @alloc @no(Eff::Suspend) -> new !<AtomicU64, Super::AllocErr> {
         let h = raw_alloc_u64(init)
         if h == 0 {
             Err(Super::AllocErr::OutOfMemory)
@@ -1379,9 +1378,7 @@ pub sub Atomic {
     }
 
     -- Allocates a heap-backed `AtomicI64` initialized to `init`.
-    pub fn create_i64(init |> I64)
-        @alloc @no(Behavior::Suspend)
-        -> new !<AtomicI64, Super::AllocErr> {
+    pub fn create_i64(init |> I64) @alloc @no(Eff::Suspend) -> new !<AtomicI64, Super::AllocErr> {
         let h = raw_alloc_i64(init)
         if h == 0 {
             Err(Super::AllocErr::OutOfMemory)
@@ -1391,9 +1388,7 @@ pub sub Atomic {
     }
 
     -- Allocates a heap-backed `AtomicBool` initialized to `init`.
-    pub fn create_bool(init: bool)
-        @alloc @no(Behavior::Suspend)
-        -> new !<AtomicBool, Super::AllocErr> {
+    pub fn create_bool(init: bool) @alloc @no(Eff::Suspend) -> new !<AtomicBool, Super::AllocErr> {
         let h = raw_alloc_bool(init)
         if h == 0 {
             Err(Super::AllocErr::OutOfMemory)
@@ -1403,17 +1398,17 @@ pub sub Atomic {
     }
 
     -- Frees a heap-backed `AtomicU64` allocated by `create_u64`.
-    pub fn free_u64(a: AtomicU64) @Sync @no(Behavior::Suspend) -> () {
+    pub fn free_u64(a: AtomicU64) @Sync @no(Eff::Suspend) -> () {
         raw_free(a._)
     }
 
     -- Frees a heap-backed `AtomicI64` allocated by `create_i64`.
-    pub fn free_i64(a: AtomicI64) @Sync @no(Behavior::Suspend) -> () {
+    pub fn free_i64(a: AtomicI64) @Sync @no(Eff::Suspend) -> () {
         raw_free(a._)
     }
 
     -- Frees a heap-backed `AtomicBool` allocated by `create_bool`.
-    pub fn free_bool(a: AtomicBool) @Sync @no(Behavior::Suspend) -> () {
+    pub fn free_bool(a: AtomicBool) @Sync @no(Eff::Suspend) -> () {
         raw_free(a._)
     }
 
@@ -1421,7 +1416,7 @@ pub sub Atomic {
     pub fn load_u64(
         a: AtomicU64,
         meta order: Order = Order::SeqCst,
-    ) @Sync @no(Behavior::Suspend) -> |> U64 {
+    ) @Sync @no(Eff::Suspend) -> |> U64 {
         raw_load_u64(a._, meta load_order_code(order))
     }
 
@@ -1430,7 +1425,7 @@ pub sub Atomic {
         a: AtomicU64,
         val |> U64,
         meta order: Order = Order::SeqCst,
-    ) @Sync @no(Behavior::Suspend) -> () {
+    ) @Sync @no(Eff::Suspend) -> () {
         raw_store_u64(a._, val, meta store_order_code(order))
     }
 
@@ -1439,7 +1434,7 @@ pub sub Atomic {
         a: AtomicU64,
         val |> U64,
         meta order: Order = Order::SeqCst,
-    ) @Sync @no(Behavior::Suspend) -> |> U64 {
+    ) @Sync @no(Eff::Suspend) -> |> U64 {
         raw_swap_u64(a._, val, meta rmw_order_code(order))
     }
 
@@ -1448,7 +1443,7 @@ pub sub Atomic {
         a: AtomicU64,
         delta |> U64,
         meta order: Order = Order::SeqCst,
-    ) @Sync @no(Behavior::Suspend) -> |> U64 {
+    ) @Sync @no(Eff::Suspend) -> |> U64 {
         raw_fetch_add_u64(a._, delta, meta rmw_order_code(order))
     }
 
@@ -1457,7 +1452,7 @@ pub sub Atomic {
         a: AtomicU64,
         delta |> U64,
         meta order: Order = Order::SeqCst,
-    ) @Sync @no(Behavior::Suspend) -> |> U64 {
+    ) @Sync @no(Eff::Suspend) -> |> U64 {
         raw_fetch_sub_u64(a._, delta, meta rmw_order_code(order))
     }
 
@@ -1469,7 +1464,7 @@ pub sub Atomic {
         desired |> U64,
         meta success: Order = Order::SeqCst,
         meta failure: Order = Order::SeqCst,
-    ) @Sync @no(Behavior::Suspend) -> new !<U64, U64> {
+    ) @Sync @no(Eff::Suspend) -> new !<U64, U64> {
         raw_cas_u64(
             a._,
             expected,
@@ -1483,7 +1478,7 @@ pub sub Atomic {
     pub fn load_i64(
         a: AtomicI64,
         meta order: Order = Order::SeqCst,
-    ) @Sync @no(Behavior::Suspend) -> |> I64 {
+    ) @Sync @no(Eff::Suspend) -> |> I64 {
         raw_load_i64(a._, meta load_order_code(order))
     }
 
@@ -1492,7 +1487,7 @@ pub sub Atomic {
         a: AtomicI64,
         val |> I64,
         meta order: Order = Order::SeqCst,
-    ) @Sync @no(Behavior::Suspend) -> () {
+    ) @Sync @no(Eff::Suspend) -> () {
         raw_store_i64(a._, val, meta store_order_code(order))
     }
 
@@ -1501,7 +1496,7 @@ pub sub Atomic {
         a: AtomicI64,
         val |> I64,
         meta order: Order = Order::SeqCst,
-    ) @Sync @no(Behavior::Suspend) -> |> I64 {
+    ) @Sync @no(Eff::Suspend) -> |> I64 {
         raw_swap_i64(a._, val, meta rmw_order_code(order))
     }
 
@@ -1510,7 +1505,7 @@ pub sub Atomic {
         a: AtomicI64,
         delta |> I64,
         meta order: Order = Order::SeqCst,
-    ) @Sync @no(Behavior::Suspend) -> |> I64 {
+    ) @Sync @no(Eff::Suspend) -> |> I64 {
         raw_fetch_add_i64(a._, delta, meta rmw_order_code(order))
     }
 
@@ -1519,7 +1514,7 @@ pub sub Atomic {
         a: AtomicI64,
         delta |> I64,
         meta order: Order = Order::SeqCst,
-    ) @Sync @no(Behavior::Suspend) -> |> I64 {
+    ) @Sync @no(Eff::Suspend) -> |> I64 {
         raw_fetch_sub_i64(a._, delta, meta rmw_order_code(order))
     }
 
@@ -1531,7 +1526,7 @@ pub sub Atomic {
         desired |> I64,
         meta success: Order = Order::SeqCst,
         meta failure: Order = Order::SeqCst,
-    ) @Sync @no(Behavior::Suspend) -> new !<I64, I64> {
+    ) @Sync @no(Eff::Suspend) -> new !<I64, I64> {
         raw_cas_i64(
             a._,
             expected,
@@ -1545,7 +1540,7 @@ pub sub Atomic {
     pub fn load_bool(
         a: AtomicBool,
         meta order: Order = Order::SeqCst,
-    ) @Sync @no(Behavior::Suspend) -> bool {
+    ) @Sync @no(Eff::Suspend) -> bool {
         raw_load_bool(a._, meta load_order_code(order))
     }
 
@@ -1554,7 +1549,7 @@ pub sub Atomic {
         a: AtomicBool,
         val: bool,
         meta order: Order = Order::SeqCst,
-    ) @Sync @no(Behavior::Suspend) -> () {
+    ) @Sync @no(Eff::Suspend) -> () {
         raw_store_bool(a._, val, meta store_order_code(order))
     }
 
@@ -1563,7 +1558,7 @@ pub sub Atomic {
         a: AtomicBool,
         val: bool,
         meta order: Order = Order::SeqCst,
-    ) @Sync @no(Behavior::Suspend) -> bool {
+    ) @Sync @no(Eff::Suspend) -> bool {
         raw_swap_bool(a._, val, meta rmw_order_code(order))
     }
 
@@ -1575,7 +1570,7 @@ pub sub Atomic {
         desired: bool,
         meta success: Order = Order::SeqCst,
         meta failure: Order = Order::SeqCst,
-    ) @Sync @no(Behavior::Suspend) -> new !<bool, bool> {
+    ) @Sync @no(Eff::Suspend) -> new !<bool, bool> {
         raw_cas_bool(
             a._,
             expected,
@@ -1586,7 +1581,7 @@ pub sub Atomic {
     }
 
     -- Emits a hardware memory fence with ordering `order` (default `SeqCst`; forbids `Relaxed`).
-    pub fn fence(meta order: Order = Order::SeqCst) @Sync @no(Behavior::Suspend) -> () {
+    pub fn fence(meta order: Order = Order::SeqCst) @Sync @no(Eff::Suspend) -> () {
         raw_fence(meta fence_order_code(order))
     }
 }
