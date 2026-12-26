@@ -757,6 +757,11 @@ impl Checker<'_> {
                 _ => None,
             };
             self.check_attr_specs(env, &node.value.attrs, target_tag);
+            if let StmtKind::Function(fun) = &node.value.kind
+                && !env.flags.shadow
+            {
+                self.check_interrupt_attr(env, &node.value.attrs, fun);
+            }
         }
         match &node.value.kind {
             StmtKind::Binding(binding) => {
@@ -828,6 +833,19 @@ impl Checker<'_> {
                     );
                 }
                 let binding_infer_mark = self.pending_infer_checks.len();
+                let is_top_const_binding = !*is_meta
+                    && local.fn_ctx.return_scope.is_none()
+                    && matches!(
+                        &self.ast(local.ctx.file).pattern(*pattern).value,
+                        syntax::Pattern::Binding(_, name)
+                            if self
+                                .resolve(name.span)
+                                .is_some_and(|id| self.hir.definition(id).kind == DefinitionKind::Constant)
+                    );
+                let prev_allowed_static = self.allowed_static_init_expr;
+                if is_top_const_binding && let Some(expr) = value {
+                    self.allowed_static_init_expr = Some((local.ctx.file, *expr));
+                }
                 let inferred = match (value, &expect) {
                     (Some(expr), Some(ty)) => {
                         let res = self.receive(local, *expr, ty);
@@ -850,6 +868,7 @@ impl Checker<'_> {
                     (None, Some(ty)) => ty.clone(),
                     (None, None) => Ty::Unknown,
                 };
+                self.allowed_static_init_expr = prev_allowed_static;
                 if let Some(fallback) = fallback {
                     let mut fb_env = local.clone();
                     if let Some(val_expr) = value {
@@ -2343,6 +2362,159 @@ impl Checker<'_> {
         };
         self.guards.active_metadata.remove(&span);
         result
+    }
+
+    fn is_valid_c_interrupt_symbol(sym: &str) -> bool {
+        const C_KEYWORDS: &[&str] = &[
+            "auto",
+            "break",
+            "case",
+            "char",
+            "const",
+            "continue",
+            "default",
+            "do",
+            "double",
+            "else",
+            "enum",
+            "extern",
+            "float",
+            "for",
+            "goto",
+            "if",
+            "inline",
+            "int",
+            "long",
+            "register",
+            "restrict",
+            "return",
+            "short",
+            "signed",
+            "sizeof",
+            "static",
+            "struct",
+            "switch",
+            "typedef",
+            "union",
+            "unsigned",
+            "void",
+            "volatile",
+            "while",
+            "_Alignas",
+            "_Alignof",
+            "_Atomic",
+            "_Bool",
+            "_Complex",
+            "_Generic",
+            "_Imaginary",
+            "_Noreturn",
+            "_Static_assert",
+            "_Thread_local",
+            "main",
+        ];
+        if sym.is_empty() || C_KEYWORDS.contains(&sym) {
+            return false;
+        }
+        let mut chars = sym.chars();
+        let Some(first) = chars.next() else {
+            return false;
+        };
+        if !(first.is_ascii_alphabetic() || first == '_') {
+            return false;
+        }
+        chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+    }
+
+    fn check_interrupt_attr(
+        &mut self,
+        env: &Env,
+        attrs: &[syntax::ExprId],
+        fun: &syntax::Function,
+    ) {
+        for &attribute in attrs {
+            let Some((ty, val)) = self.metadata(env, attribute) else {
+                continue;
+            };
+            let attr_span = self.ast(env.ctx.file).expr(attribute).span;
+            let Ty::Adt(attr_adt) = self.normalize(&ty) else {
+                continue;
+            };
+            if self.hir.std_type(attr_adt.definition) != Some(lang_hir::StdType::SysInterrupt) {
+                continue;
+            }
+            let Value::Str(sym) = val else {
+                self.error(
+                    Code::E0708,
+                    attr_span,
+                    "Sys::Interrupt requires a string symbol name",
+                );
+                continue;
+            };
+            if !Self::is_valid_c_interrupt_symbol(&sym) {
+                self.error(
+                    Code::E0708,
+                    attr_span,
+                    format!(
+                        "Sys::Interrupt symbol '{sym}' must be a valid C identifier and cannot be a C keyword or 'main'"
+                    ),
+                );
+                continue;
+            }
+            if env.fn_ctx.return_scope.is_some() {
+                self.error(
+                    Code::E0708,
+                    attr_span,
+                    "Sys::Interrupt is only allowed on module-level or sub-level functions",
+                );
+                continue;
+            }
+            if fun.is_meta || !fun.generics.is_empty() || !fun.signature.params.is_empty() {
+                self.error(
+                    Code::E0708,
+                    attr_span,
+                    "Sys::Interrupt function must be non-meta, non-generic, and take zero parameters",
+                );
+                continue;
+            }
+            let Some(def_id) = self.resolve(fun.name.span) else {
+                continue;
+            };
+            if let Some(callable) = self.callables.get(&def_id).cloned() {
+                let norm_res = self.normalize(&callable.result);
+                if norm_res != Ty::Unit {
+                    self.error(
+                        Code::E0708,
+                        fun.name.span,
+                        "Sys::Interrupt function must return '()'",
+                    );
+                    continue;
+                }
+                let has_forbidden_eff = callable.open_effects
+                    || callable.direct_open_effects
+                    || !callable.effect_vars.is_empty()
+                    || callable
+                        .effects
+                        .iter()
+                        .any(|e| e != "io" && !e.ends_with("::Sync"));
+                if has_forbidden_eff {
+                    self.error(
+                        Code::E0708,
+                        fun.name.span,
+                        "Sys::Interrupt function may only declare '@io' and '@Sync' effects (no user effects or open '@')",
+                    );
+                    continue;
+                }
+            }
+            if !self.interrupt_symbols.insert(sym.clone()) {
+                self.error(
+                    Code::E0708,
+                    attr_span,
+                    format!("duplicate Sys::Interrupt symbol '{sym}'"),
+                );
+                continue;
+            }
+            self.interrupt_fns.insert(def_id, sym);
+        }
     }
 
     #[inline(never)]

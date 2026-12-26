@@ -247,6 +247,70 @@ impl Checker<'_> {
                             reason: "non-linear integer comparison is outside the decidable proof fragment",
                         });
                     }
+                    // Bitwise power-of-two alignment predicates:
+                    // `(x & (2^k - 1)) == 0` / `(x % 2^k) == 0` (and `!= 0`).
+                    if matches!(op.value.as_str(), "==" | "!=") {
+                        let ast = self.ast(file);
+                        let is_int_zero = |e: ExprId| -> bool {
+                            matches!(self.lower_tf_lin(file, e, locals), Ok(LinExpr::Const(0)))
+                        };
+                        let align_expr = |e: ExprId| -> Option<(ProofAtom, u64)> {
+                            let Expr::Binary {
+                                op: bop,
+                                left: bl,
+                                right: br,
+                            } = &ast.expr(e).value
+                            else {
+                                return None;
+                            };
+                            if bop.value == "&" {
+                                let pair = match (
+                                    self.lower_tf_lin(file, *bl, locals),
+                                    self.lower_tf_lin(file, *br, locals),
+                                ) {
+                                    (
+                                        Ok(LinExpr::Pos { atom, offset: 0 }),
+                                        Ok(LinExpr::Const(c)),
+                                    )
+                                    | (
+                                        Ok(LinExpr::Const(c)),
+                                        Ok(LinExpr::Pos { atom, offset: 0 }),
+                                    ) => Some((atom, c)),
+                                    _ => None,
+                                }?;
+                                let mask = u64::try_from(pair.1).ok()?;
+                                if mask > 0 && mask.checked_add(1).is_some_and(u64::is_power_of_two)
+                                {
+                                    return Some((pair.0, mask));
+                                }
+                            } else if bop.value == "%"
+                                && let (Ok(LinExpr::Pos { atom, offset: 0 }), Ok(LinExpr::Const(k))) = (
+                                    self.lower_tf_lin(file, *bl, locals),
+                                    self.lower_tf_lin(file, *br, locals),
+                                )
+                            {
+                                let pow2 = u64::try_from(k).ok()?;
+                                if pow2 >= 2 && pow2.is_power_of_two() {
+                                    return Some((atom, pow2 - 1));
+                                }
+                            }
+                            None
+                        };
+                        let aligned = if is_int_zero(*right) {
+                            align_expr(*left)
+                        } else if is_int_zero(*left) {
+                            align_expr(*right)
+                        } else {
+                            None
+                        };
+                        if let Some((atom, mask)) = aligned {
+                            return Ok(ProofPred::Aligned {
+                                atom,
+                                mask,
+                                negated: op.value == "!=",
+                            });
+                        }
+                    }
                     // Targeted 2D stride / rectangle product bound: `a * b <= rhs` or `rhs >= a * b`.
                     if matches!(op.value.as_str(), "<=" | ">=") {
                         let (mul_side, rhs_side) = if op.value == "<=" {

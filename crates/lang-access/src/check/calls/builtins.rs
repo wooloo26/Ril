@@ -298,9 +298,12 @@ impl Analyzer<'_> {
                 }
                 return self.snapshot_value(span);
             }
-            Some(
-                Intrinsic::AtomicWithU64 | Intrinsic::AtomicWithI64 | Intrinsic::AtomicWithBool,
-            ) => {
+            Some(intr @ (Intrinsic::AtomicWithCell | Intrinsic::StaticWithCritical)) => {
+                let api_name = if intr == Intrinsic::AtomicWithCell {
+                    "Sys::Atomic::with_cell"
+                } else {
+                    "Sys::Static::with_critical"
+                };
                 if let Some((_, _, callback)) = args.iter().find(|(i, _, _)| *i == 1) {
                     self.invoke_callable_obligations(ctx, ledger, callback, span);
                     if callback.uses_ctl_handler
@@ -312,7 +315,7 @@ impl Analyzer<'_> {
                         self.error(
                             Code::E0616,
                             span,
-                            "ctl cannot be performed across Sys::Atomic::with_*",
+                            format!("ctl cannot be performed across {api_name}"),
                         );
                     }
                     if let Some(action_arg) = syntax.get(1) {
@@ -336,7 +339,7 @@ impl Analyzer<'_> {
                                 self.error(
                                     Code::E0607,
                                     span,
-                                    "scoped atomic handle cannot escape Sys::Atomic::with_*",
+                                    format!("scoped handle cannot escape {api_name}"),
                                 );
                             }
                             if let Some(ret_datum) = combined {

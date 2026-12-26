@@ -588,43 +588,160 @@ crate::__define_runtime_functions! {
     fn lrt_sync_fence(_rt) -> Value {
         Value(lang_rt_core::sync::sync_fence())
     }
-    fn lrt_atomic_init_stack(_rt, slot_buf: u64, raw_init: u64) -> Value {
-        // SAFETY: `slot_buf` is an 8-byte aligned `StackSretBuf(8)`.
-        Value(unsafe { lang_rt_core::sync::atomic_init_stack(slot_buf, raw_init) })
+    fn lrt_atomic_init_stack_8(_rt, slot_buf: u64, raw_init: u64) -> Value {
+        // SAFETY: `slot_buf` is an 8-byte aligned stack slot from MIR `StackSretBuf`.
+        Value(unsafe { lang_rt_core::sync::atomic_init_stack_8(slot_buf, raw_init) })
     }
-    fn lrt_atomic_alloc(_rt, raw_init: u64) -> Value {
-        Value(lang_rt_core::sync::atomic_alloc(raw_init))
+    fn lrt_atomic_init_stack_32(_rt, slot_buf: u64, raw_init: u64) -> Value {
+        // SAFETY: `slot_buf` is an 8-byte aligned stack slot from MIR `StackSretBuf`.
+        Value(unsafe { lang_rt_core::sync::atomic_init_stack_32(slot_buf, raw_init) })
+    }
+    fn lrt_atomic_init_stack_64(_rt, slot_buf: u64, raw_init: u64) -> Value {
+        // SAFETY: `slot_buf` is an 8-byte aligned stack slot from MIR `StackSretBuf`.
+        Value(unsafe { lang_rt_core::sync::atomic_init_stack_64(slot_buf, raw_init) })
+    }
+    fn lrt_atomic_alloc_8(_rt, raw_init: u64) -> Value {
+        Value(lang_rt_core::sync::atomic_alloc_8(raw_init))
+    }
+    fn lrt_atomic_alloc_32(_rt, raw_init: u64) -> Value {
+        Value(lang_rt_core::sync::atomic_alloc_32(raw_init))
+    }
+    fn lrt_atomic_alloc_64(_rt, raw_init: u64) -> Value {
+        Value(lang_rt_core::sync::atomic_alloc_64(raw_init))
     }
     fn lrt_atomic_free(_rt, handle: Value) {
-        // SAFETY: `handle` came from `atomic_alloc`.
+        // SAFETY: `handle` was allocated by `atomic_alloc_*` and is no longer referenced.
         unsafe { lang_rt_core::sync::atomic_free(handle.0) };
     }
-    fn lrt_atomic_load(_rt, handle: Value, ord: u64) -> u64 {
-        // SAFETY: `handle` points to a live atomic slot.
-        unsafe { lang_rt_core::sync::atomic_load(handle.0, ord) }
+    fn lrt_atomic_load_8(_rt, handle: Value, ord: u64) -> u64 {
+        // SAFETY: `handle` points to a live 8-bit atomic cell.
+        unsafe { lang_rt_core::sync::atomic_load_8(handle.0, ord) }
     }
-    fn lrt_atomic_store(_rt, handle: Value, val: u64, ord: u64) {
-        // SAFETY: `handle` points to a live atomic slot.
-        unsafe { lang_rt_core::sync::atomic_store(handle.0, val, ord) };
+    fn lrt_atomic_load_32(_rt, handle: Value, ord: u64) -> u64 {
+        // SAFETY: `handle` points to a live 32-bit atomic cell.
+        unsafe { lang_rt_core::sync::atomic_load_32(handle.0, ord) }
     }
-    fn lrt_atomic_swap(_rt, handle: Value, val: u64, ord: u64) -> u64 {
-        // SAFETY: `handle` points to a live atomic slot.
-        unsafe { lang_rt_core::sync::atomic_swap(handle.0, val, ord) }
+    fn lrt_atomic_load_64(_rt, handle: Value, ord: u64) -> u64 {
+        // SAFETY: `handle` points to a live 64-bit atomic cell.
+        unsafe { lang_rt_core::sync::atomic_load_64(handle.0, ord) }
     }
-    fn lrt_atomic_fetch_add(_rt, handle: Value, delta: u64, ord: u64) -> u64 {
-        // SAFETY: `handle` points to a live atomic slot.
-        unsafe { lang_rt_core::sync::atomic_fetch_add(handle.0, delta, ord) }
+    fn lrt_atomic_store_8(_rt, handle: Value, val: u64, ord: u64) {
+        // SAFETY: `handle` points to a live 8-bit atomic cell.
+        unsafe { lang_rt_core::sync::atomic_store_8(handle.0, val, ord) };
     }
-    fn lrt_atomic_fetch_sub(_rt, handle: Value, delta: u64, ord: u64) -> u64 {
-        // SAFETY: `handle` points to a live atomic slot.
-        unsafe { lang_rt_core::sync::atomic_fetch_sub(handle.0, delta, ord) }
+    fn lrt_atomic_store_32(_rt, handle: Value, val: u64, ord: u64) {
+        // SAFETY: `handle` points to a live 32-bit atomic cell.
+        unsafe { lang_rt_core::sync::atomic_store_32(handle.0, val, ord) };
     }
-    fn lrt_atomic_cas(_rt, handle: Value, expected: u64, desired: u64, packed_orders: u64, out_prev: u64) -> Value {
-        // SAFETY: `handle` and `out_prev` are valid live pointers.
-        Value(unsafe { lang_rt_core::sync::atomic_cas(handle.0, expected, desired, packed_orders, out_prev) })
+    fn lrt_atomic_store_64(_rt, handle: Value, val: u64, ord: u64) {
+        // SAFETY: `handle` points to a live 64-bit atomic cell.
+        unsafe { lang_rt_core::sync::atomic_store_64(handle.0, val, ord) };
+    }
+    fn lrt_atomic_swap_8(_rt, handle: Value, val: u64, ord: u64) -> u64 {
+        // SAFETY: `handle` points to a live 8-bit atomic cell.
+        unsafe { lang_rt_core::sync::atomic_swap_8(handle.0, val, ord) }
+    }
+    fn lrt_atomic_swap_32(_rt, handle: Value, val: u64, ord: u64) -> u64 {
+        // SAFETY: `handle` points to a live 32-bit atomic cell.
+        unsafe { lang_rt_core::sync::atomic_swap_32(handle.0, val, ord) }
+    }
+    fn lrt_atomic_swap_64(_rt, handle: Value, val: u64, ord: u64) -> u64 {
+        // SAFETY: `handle` points to a live 64-bit atomic cell.
+        unsafe { lang_rt_core::sync::atomic_swap_64(handle.0, val, ord) }
+    }
+    fn lrt_atomic_fetch_add_8(_rt, handle: Value, delta: u64, ord: u64) -> u64 {
+        // SAFETY: `handle` points to a live 8-bit atomic cell.
+        unsafe { lang_rt_core::sync::atomic_fetch_add_8(handle.0, delta, ord) }
+    }
+    fn lrt_atomic_fetch_add_32(_rt, handle: Value, delta: u64, ord: u64) -> u64 {
+        // SAFETY: `handle` points to a live 32-bit atomic cell.
+        unsafe { lang_rt_core::sync::atomic_fetch_add_32(handle.0, delta, ord) }
+    }
+    fn lrt_atomic_fetch_add_64(_rt, handle: Value, delta: u64, ord: u64) -> u64 {
+        // SAFETY: `handle` points to a live 64-bit atomic cell.
+        unsafe { lang_rt_core::sync::atomic_fetch_add_64(handle.0, delta, ord) }
+    }
+    fn lrt_atomic_fetch_sub_8(_rt, handle: Value, delta: u64, ord: u64) -> u64 {
+        // SAFETY: `handle` points to a live 8-bit atomic cell.
+        unsafe { lang_rt_core::sync::atomic_fetch_sub_8(handle.0, delta, ord) }
+    }
+    fn lrt_atomic_fetch_sub_32(_rt, handle: Value, delta: u64, ord: u64) -> u64 {
+        // SAFETY: `handle` points to a live 32-bit atomic cell.
+        unsafe { lang_rt_core::sync::atomic_fetch_sub_32(handle.0, delta, ord) }
+    }
+    fn lrt_atomic_fetch_sub_64(_rt, handle: Value, delta: u64, ord: u64) -> u64 {
+        // SAFETY: `handle` points to a live 64-bit atomic cell.
+        unsafe { lang_rt_core::sync::atomic_fetch_sub_64(handle.0, delta, ord) }
+    }
+    fn lrt_atomic_cas_8(_rt, handle: Value, expected: u64, desired: u64, packed_orders: u64, out_prev: u64) -> Value {
+        // SAFETY: `handle` points to a live 8-bit atomic cell and `out_prev` is valid.
+        Value(unsafe { lang_rt_core::sync::atomic_cas_8(handle.0, expected, desired, packed_orders, out_prev) })
+    }
+    fn lrt_atomic_cas_32(_rt, handle: Value, expected: u64, desired: u64, packed_orders: u64, out_prev: u64) -> Value {
+        // SAFETY: `handle` points to a live 32-bit atomic cell and `out_prev` is valid.
+        Value(unsafe { lang_rt_core::sync::atomic_cas_32(handle.0, expected, desired, packed_orders, out_prev) })
+    }
+    fn lrt_atomic_cas_64(_rt, handle: Value, expected: u64, desired: u64, packed_orders: u64, out_prev: u64) -> Value {
+        // SAFETY: `handle` points to a live 64-bit atomic cell and `out_prev` is valid.
+        Value(unsafe { lang_rt_core::sync::atomic_cas_64(handle.0, expected, desired, packed_orders, out_prev) })
     }
     fn lrt_atomic_fence(_rt, ord: u64) {
         lang_rt_core::sync::atomic_fence(ord);
+    }
+    fn lrt_sys_mmio_read_u8(_rt, addr: u64) -> Value {
+        // SAFETY: caller supplies a valid MMIO register address.
+        Value(unsafe { lang_rt_core::sys_mmio_read_u8(addr) })
+    }
+    fn lrt_sys_mmio_write_u8(_rt, addr: u64, val: u64) {
+        // SAFETY: caller supplies a valid MMIO register address.
+        unsafe { lang_rt_core::sys_mmio_write_u8(addr, val) };
+    }
+    fn lrt_sys_mmio_read_u16(_rt, addr: u64) -> Value {
+        // SAFETY: caller proved `Aligned2` and supplies a valid MMIO register address.
+        Value(unsafe { lang_rt_core::sys_mmio_read_u16(addr) })
+    }
+    fn lrt_sys_mmio_write_u16(_rt, addr: u64, val: u64) {
+        // SAFETY: caller proved `Aligned2` and supplies a valid MMIO register address.
+        unsafe { lang_rt_core::sys_mmio_write_u16(addr, val) };
+    }
+    fn lrt_sys_mmio_read_u32(_rt, addr: u64) -> Value {
+        // SAFETY: caller proved `Aligned4` and supplies a valid MMIO register address.
+        Value(unsafe { lang_rt_core::sys_mmio_read_u32(addr) })
+    }
+    fn lrt_sys_mmio_write_u32(_rt, addr: u64, val: u64) {
+        // SAFETY: caller proved `Aligned4` and supplies a valid MMIO register address.
+        unsafe { lang_rt_core::sys_mmio_write_u32(addr, val) };
+    }
+    fn lrt_static_irq_enter(_rt) -> Value {
+        // SAFETY: acquires global reentrant critical section for static cells.
+        Value(unsafe { lang_rt_core::sync::static_irq_enter() })
+    }
+    fn lrt_static_irq_exit(_rt, state: Value) {
+        // SAFETY: matches a prior `lrt_static_irq_enter` on the current thread.
+        unsafe { lang_rt_core::sync::static_irq_exit(state.0) };
+    }
+    fn lrt_static_critical_addr(_rt, cell: Value) -> Value {
+        Value(lang_rt_core::sync::static_critical_addr(cell.0))
+    }
+    fn lrt_static_critical_get(_rt, cell: Value, out_buf: u64) -> Value {
+        // SAFETY: `cell` points to a valid `.bss` critical cell and `out_buf` is sized appropriately.
+        Value(unsafe { lang_rt_core::sync::static_critical_get(cell.0, out_buf) })
+    }
+    fn lrt_static_critical_set(_rt, cell: Value, val: Value, is_record: u64) {
+        // SAFETY: `cell` points to a valid `.bss` critical cell matching `val`'s layout.
+        unsafe { lang_rt_core::sync::static_critical_set(cell.0, val.0, is_record) };
+    }
+    fn lrt_static_ring_push(_rt, ring_h: Value, byte_v: Value) -> Value {
+        // SAFETY: `ring_h` points to a valid static `StaticIrqRing`.
+        Value(unsafe { lang_rt_core::sync::static_ring_push(ring_h.0, byte_v.0) })
+    }
+    fn lrt_static_ring_pop(_rt, ring_h: Value) -> Value {
+        // SAFETY: `ring_h` points to a valid static `StaticIrqRing`.
+        Value(unsafe { lang_rt_core::sync::static_ring_pop(ring_h.0) })
+    }
+    fn lrt_static_ring_len(_rt, ring_h: Value) -> Value {
+        // SAFETY: `ring_h` points to a valid static `StaticIrqRing`.
+        Value(unsafe { lang_rt_core::sync::static_ring_len(ring_h.0) })
     }
     fn lrt_par_available(_rt) -> Value {
         Value(lang_rt_core::sync::par_available())

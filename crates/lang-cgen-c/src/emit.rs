@@ -19,6 +19,8 @@ fn c_reg_type(ty: MirTy) -> &'static str {
     match ty {
         MirTy::RawF64 => "double",
         MirTy::RawF32 => "float",
+        MirTy::IntU32 => "uint32_t",
+        MirTy::IntI32 => "int32_t",
         _ => "uint64_t",
     }
 }
@@ -27,32 +29,31 @@ fn c_reg_zero(ty: MirTy) -> &'static str {
     match ty {
         MirTy::RawF64 => "0.0",
         MirTy::RawF32 => "0.0f",
+        MirTy::IntU32 => "0u",
+        MirTy::IntI32 => "0",
         _ => "0",
     }
 }
 
+fn c_abi_type(abi: ScalarAbi) -> &'static str {
+    if abi.is_f64() {
+        return "double";
+    }
+    match abi {
+        ScalarAbi::IntU32 => "uint32_t",
+        ScalarAbi::IntI32 => "int32_t",
+        _ => "uint64_t",
+    }
+}
+
 fn c_fn_proto(func: &Function) -> String {
-    let ret = if func.ret_abi.is_f64() {
-        "double"
-    } else {
-        "uint64_t"
-    };
+    let ret = c_abi_type(func.ret_abi);
     let mut s = format!(
         "static {ret} {}(RilCoreRuntime *rt, uint64_t env",
         func.symbol
     );
     for i in 0..func.arity {
-        let pty = if func
-            .param_abi
-            .get(i)
-            .copied()
-            .unwrap_or(ScalarAbi::Value)
-            .is_f64()
-        {
-            "double"
-        } else {
-            "uint64_t"
-        };
+        let pty = c_abi_type(func.param_abi.get(i).copied().unwrap_or(ScalarAbi::Value));
         let _ = write!(s, ", {pty} arg_{i}");
     }
     s.push(')');
@@ -113,16 +114,46 @@ fn runtime_op_c_name(op: RuntimeOp) -> Result<&'static str, Diagnostic> {
         RuntimeOp::ArraySplitView => "ril_array_split_view",
         RuntimeOp::ArraySplitCommit => "ril_array_split_commit",
         RuntimeOp::SyncFence => "ril_sync_fence",
-        RuntimeOp::AtomicInitStack => "ril_atomic_init_stack",
-        RuntimeOp::AtomicAlloc => "ril_atomic_alloc",
+        RuntimeOp::AtomicInitStack8 => "ril_atomic_init_stack_8",
+        RuntimeOp::AtomicInitStack32 => "ril_atomic_init_stack_32",
+        RuntimeOp::AtomicInitStack64 => "ril_atomic_init_stack_64",
+        RuntimeOp::AtomicAlloc8 => "ril_atomic_alloc_8",
+        RuntimeOp::AtomicAlloc32 => "ril_atomic_alloc_32",
+        RuntimeOp::AtomicAlloc64 => "ril_atomic_alloc_64",
         RuntimeOp::AtomicFree => "ril_atomic_free",
-        RuntimeOp::AtomicLoad => "ril_atomic_load",
-        RuntimeOp::AtomicStore => "ril_atomic_store",
-        RuntimeOp::AtomicSwap => "ril_atomic_swap",
-        RuntimeOp::AtomicFetchAdd => "ril_atomic_fetch_add",
-        RuntimeOp::AtomicFetchSub => "ril_atomic_fetch_sub",
-        RuntimeOp::AtomicCas => "ril_atomic_cas",
+        RuntimeOp::AtomicLoad8 => "ril_atomic_load_8",
+        RuntimeOp::AtomicLoad32 => "ril_atomic_load_32",
+        RuntimeOp::AtomicLoad64 => "ril_atomic_load_64",
+        RuntimeOp::AtomicStore8 => "ril_atomic_store_8",
+        RuntimeOp::AtomicStore32 => "ril_atomic_store_32",
+        RuntimeOp::AtomicStore64 => "ril_atomic_store_64",
+        RuntimeOp::AtomicSwap8 => "ril_atomic_swap_8",
+        RuntimeOp::AtomicSwap32 => "ril_atomic_swap_32",
+        RuntimeOp::AtomicSwap64 => "ril_atomic_swap_64",
+        RuntimeOp::AtomicFetchAdd8 => "ril_atomic_fetch_add_8",
+        RuntimeOp::AtomicFetchAdd32 => "ril_atomic_fetch_add_32",
+        RuntimeOp::AtomicFetchAdd64 => "ril_atomic_fetch_add_64",
+        RuntimeOp::AtomicFetchSub8 => "ril_atomic_fetch_sub_8",
+        RuntimeOp::AtomicFetchSub32 => "ril_atomic_fetch_sub_32",
+        RuntimeOp::AtomicFetchSub64 => "ril_atomic_fetch_sub_64",
+        RuntimeOp::AtomicCas8 => "ril_atomic_cas_8",
+        RuntimeOp::AtomicCas32 => "ril_atomic_cas_32",
+        RuntimeOp::AtomicCas64 => "ril_atomic_cas_64",
         RuntimeOp::AtomicFence => "ril_atomic_fence",
+        RuntimeOp::SysMmioReadU8 => "ril_sys_mmio_read_u8",
+        RuntimeOp::SysMmioWriteU8 => "ril_sys_mmio_write_u8",
+        RuntimeOp::SysMmioReadU16 => "ril_sys_mmio_read_u16",
+        RuntimeOp::SysMmioWriteU16 => "ril_sys_mmio_write_u16",
+        RuntimeOp::SysMmioReadU32 => "ril_sys_mmio_read_u32",
+        RuntimeOp::SysMmioWriteU32 => "ril_sys_mmio_write_u32",
+        RuntimeOp::StaticIrqEnter => "ril_static_irq_enter",
+        RuntimeOp::StaticIrqExit => "ril_static_irq_exit",
+        RuntimeOp::StaticCriticalAddr => "ril_static_critical_addr",
+        RuntimeOp::StaticCriticalGet => "ril_static_critical_get",
+        RuntimeOp::StaticCriticalSet => "ril_static_critical_set",
+        RuntimeOp::StaticRingPush => "ril_static_ring_push",
+        RuntimeOp::StaticRingPop => "ril_static_ring_pop",
+        RuntimeOp::StaticRingLen => "ril_static_ring_len",
         RuntimeOp::ParAvailable => "ril_par_available",
         RuntimeOp::ParJoin => "ril_par_join",
         RuntimeOp::MutexNew => "ril_mutex_new",
@@ -237,12 +268,348 @@ fn emit_bytes_array(out: &mut String, name: &str, bytes: &[u8]) {
     );
 }
 
+fn format_i32_literal(n: i32) -> String {
+    if n == i32::MIN {
+        "(-INT32_C(2147483647) - 1)".to_owned()
+    } else {
+        format!("INT32_C({n})")
+    }
+}
+
 fn format_i64_literal(n: i64) -> String {
     if n == i64::MIN {
         "(-INT64_C(9223372036854775807) - 1)".to_owned()
     } else {
         format!("INT64_C({n})")
     }
+}
+
+fn runtime_op_uses_rt(op: RuntimeOp) -> bool {
+    matches!(
+        op,
+        RuntimeOp::Panic
+            | RuntimeOp::CleanupEnter
+            | RuntimeOp::CleanupLeave
+            | RuntimeOp::ArenaScopeEnter
+            | RuntimeOp::ArenaFixedEnter
+            | RuntimeOp::ArenaScopedEnter
+            | RuntimeOp::ArenaScopeExit
+            | RuntimeOp::ArenaScopeAbort
+            | RuntimeOp::ArenaCurrent
+            | RuntimeOp::ArenaInRegionEnter
+            | RuntimeOp::ArenaInRegionExit
+            | RuntimeOp::ArenaTakeOom
+            | RuntimeOp::ArenaArrayNew
+            | RuntimeOp::ArenaArrayWithCapacity
+            | RuntimeOp::ArenaF64ArrayNew
+            | RuntimeOp::ArenaF64ArrayWithCapacity
+            | RuntimeOp::ArenaRaw64ArrayNew
+            | RuntimeOp::ArenaRaw64ArrayWithCapacity
+            | RuntimeOp::ArenaRecordNew
+            | RuntimeOp::ArenaTupleNew
+            | RuntimeOp::ArenaTagNew
+            | RuntimeOp::ArenaBoxF64
+            | RuntimeOp::SysExit
+            | RuntimeOp::ParJoin
+    )
+}
+
+fn c_op_is_nounwind(op: RuntimeOp) -> bool {
+    op.meta().nounwind
+        || matches!(
+            op,
+            RuntimeOp::RecordGet
+                | RuntimeOp::RecordSet
+                | RuntimeOp::RecordGetF64
+                | RuntimeOp::RecordSetF64
+        )
+}
+
+fn c_live_rpo(func: &Function, c_fn_nounwind: &[bool]) -> Vec<lang_mir::BlockId> {
+    let mut order = Vec::new();
+    let mut visited = BTreeSet::new();
+    let mut stack = vec![(lang_mir::BlockId(0), false)];
+    while let Some((id, done)) = stack.pop() {
+        if done {
+            order.push(id);
+        } else if visited.insert(id) {
+            let Some(block) = func.blocks.get(id.0) else {
+                continue;
+            };
+            stack.push((id, true));
+            if let Some(term) = &block.terminator {
+                match term {
+                    Terminator::Unreachable | Terminator::Return(_) => {}
+                    Terminator::Jump(target, _) => stack.push((*target, false)),
+                    Terminator::Branch { yes, no, .. } => {
+                        stack.push((*yes, false));
+                        stack.push((*no, false));
+                    }
+                    Terminator::Invoke {
+                        target,
+                        normal,
+                        unwind,
+                        cleanup,
+                        ..
+                    } => {
+                        stack.push((*normal, false));
+                        let callee_nounwind = !*cleanup
+                            && match target {
+                                Target::Function(f)
+                                | Target::FunctionWithEnv { function: f, .. } => {
+                                    c_fn_nounwind.get(f.0).copied().unwrap_or(false)
+                                }
+                                Target::Runtime(op) => c_op_is_nounwind(*op),
+                                Target::Foreign(_) => true,
+                                Target::Indirect { .. } | Target::Draft(_) => false,
+                            };
+                        if !callee_nounwind && unwind != normal {
+                            stack.push((*unwind, false));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    order.reverse();
+    order
+}
+
+fn compute_c_fn_nounwind(program: &Program, reachable: &[bool]) -> Vec<bool> {
+    let mut nounwind = vec![true; program.functions.len()];
+    loop {
+        let mut changed = false;
+        for (fid, func) in program.functions.iter().enumerate() {
+            if !nounwind.get(fid).copied().unwrap_or(false)
+                || !reachable.get(fid).copied().unwrap_or(false)
+            {
+                continue;
+            }
+            'blocks: for bid in c_live_rpo(func, &nounwind) {
+                let Some(block) = func.blocks.get(bid.0) else {
+                    continue;
+                };
+                for (_, inst) in &block.instructions {
+                    if let Instruction::RuntimeCall { op, .. } = inst
+                        && !c_op_is_nounwind(*op)
+                    {
+                        if let Some(slot) = nounwind.get_mut(fid) {
+                            *slot = false;
+                        }
+                        changed = true;
+                        break 'blocks;
+                    }
+                }
+                if let Some(Terminator::Invoke {
+                    target, cleanup, ..
+                }) = &block.terminator
+                {
+                    let can_unwind = *cleanup
+                        || match target {
+                            Target::Runtime(op) => !c_op_is_nounwind(*op),
+                            Target::Function(cf) | Target::FunctionWithEnv { function: cf, .. } => {
+                                !nounwind.get(cf.0).copied().unwrap_or(false)
+                            }
+                            Target::Foreign(_) => false,
+                            Target::Indirect { .. } | Target::Draft(_) => true,
+                        };
+                    if can_unwind {
+                        if let Some(slot) = nounwind.get_mut(fid) {
+                            *slot = false;
+                        }
+                        changed = true;
+                        break 'blocks;
+                    }
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    nounwind
+}
+
+fn compute_fn_uses_rt(program: &Program, reachable: &[bool], c_fn_nounwind: &[bool]) -> Vec<bool> {
+    let mut uses_rt = vec![false; program.functions.len()];
+    for (fid, func) in program.functions.iter().enumerate() {
+        if !reachable.get(fid).copied().unwrap_or(false) {
+            continue;
+        }
+        let mut needs_rt = false;
+        for bid in c_live_rpo(func, c_fn_nounwind) {
+            let Some(block) = func.blocks.get(bid.0) else {
+                continue;
+            };
+            for (_, inst) in &block.instructions {
+                if let Instruction::RuntimeCall { op, .. } = inst
+                    && runtime_op_uses_rt(*op)
+                {
+                    needs_rt = true;
+                }
+            }
+            if let Some(Terminator::Invoke {
+                target,
+                normal,
+                unwind,
+                cleanup,
+                ..
+            }) = &block.terminator
+            {
+                if *cleanup {
+                    needs_rt = true;
+                }
+                match target {
+                    Target::Runtime(op) => {
+                        if runtime_op_uses_rt(*op) || (!c_op_is_nounwind(*op) && unwind != normal) {
+                            needs_rt = true;
+                        }
+                    }
+                    Target::Foreign(_) | Target::Indirect { .. } | Target::Draft(_) => {
+                        needs_rt = true;
+                    }
+                    Target::Function(cf) | Target::FunctionWithEnv { function: cf, .. } => {
+                        if !c_fn_nounwind.get(cf.0).copied().unwrap_or(false) && unwind != normal {
+                            needs_rt = true;
+                        }
+                    }
+                }
+            }
+        }
+        if needs_rt && let Some(slot) = uses_rt.get_mut(fid) {
+            *slot = true;
+        }
+    }
+    loop {
+        let mut changed = false;
+        for (fid, func) in program.functions.iter().enumerate() {
+            if uses_rt.get(fid).copied().unwrap_or(false)
+                || !reachable.get(fid).copied().unwrap_or(false)
+            {
+                continue;
+            }
+            'blocks: for bid in c_live_rpo(func, c_fn_nounwind) {
+                let Some(block) = func.blocks.get(bid.0) else {
+                    continue;
+                };
+                if let Some(Terminator::Invoke {
+                    target: Target::Function(cf) | Target::FunctionWithEnv { function: cf, .. },
+                    ..
+                }) = &block.terminator
+                    && uses_rt.get(cf.0).copied().unwrap_or(false)
+                {
+                    if let Some(slot) = uses_rt.get_mut(fid) {
+                        *slot = true;
+                    }
+                    changed = true;
+                    break 'blocks;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    uses_rt
+}
+
+fn emit_static_slots(out: &mut String, program: &Program) {
+    if program.statics.is_empty() {
+        return;
+    }
+    let _ = writeln!(
+        out,
+        "/* --- Controlled `.bss` static storage slots (`std/sys::Static`) --- */"
+    );
+    for (idx, slot) in program.statics.iter().enumerate() {
+        match slot {
+            lang_mir::StaticSlot::Atomic8(v) => {
+                let _ = writeln!(
+                    out,
+                    "#if !defined(__STDC_NO_ATOMICS__) && !(defined(RIL_FREESTANDING) && defined(RIL_FREESTANDING_SW_ATOMICS))"
+                );
+                let _ = writeln!(
+                    out,
+                    "static _Alignas(8) _Atomic uint8_t ril_bss_{idx} = {v}u;"
+                );
+                let _ = writeln!(out, "#else");
+                let _ = writeln!(out, "static _Alignas(8) uint8_t ril_bss_{idx} = {v}u;");
+                let _ = writeln!(out, "#endif");
+            }
+            lang_mir::StaticSlot::Atomic32(v) => {
+                let _ = writeln!(
+                    out,
+                    "#if !defined(__STDC_NO_ATOMICS__) && !(defined(RIL_FREESTANDING) && defined(RIL_FREESTANDING_SW_ATOMICS))"
+                );
+                let _ = writeln!(
+                    out,
+                    "static _Alignas(8) _Atomic uint32_t ril_bss_{idx} = UINT32_C({v});"
+                );
+                let _ = writeln!(out, "#else");
+                let _ = writeln!(
+                    out,
+                    "static _Alignas(8) uint32_t ril_bss_{idx} = UINT32_C({v});"
+                );
+                let _ = writeln!(out, "#endif");
+            }
+            lang_mir::StaticSlot::Atomic64(v) => {
+                let _ = writeln!(
+                    out,
+                    "#if !defined(__STDC_NO_ATOMICS__) && !(defined(RIL_FREESTANDING) && defined(RIL_FREESTANDING_SW_ATOMICS))"
+                );
+                let _ = writeln!(
+                    out,
+                    "static _Alignas(8) _Atomic uint64_t ril_bss_{idx} = UINT64_C({v});"
+                );
+                let _ = writeln!(out, "#else");
+                let _ = writeln!(
+                    out,
+                    "static _Alignas(8) uint64_t ril_bss_{idx} = UINT64_C({v});"
+                );
+                let _ = writeln!(out, "#endif");
+            }
+            lang_mir::StaticSlot::CriticalCell {
+                words,
+                record_shape_id: None,
+            } => {
+                let w = words.first().copied().unwrap_or(0);
+                let _ = writeln!(
+                    out,
+                    "static _Alignas(8) uint64_t ril_bss_{idx} = UINT64_C({w});"
+                );
+            }
+            lang_mir::StaticSlot::CriticalCell {
+                words,
+                record_shape_id: Some(shape_id),
+            } => {
+                if words.is_empty() {
+                    let _ = writeln!(
+                        out,
+                        "static _Alignas(8) struct {{ RilSeqHeader hdr; }} ril_bss_{idx} = {{ {{ {{ NULL, RIL_KIND_RECORD, RIL_FLAG_UNMANAGED, 0u, {shape_id}u }}, 0u }} }};"
+                    );
+                } else {
+                    let init_words: Vec<String> =
+                        words.iter().map(|w| format!("UINT64_C({w})")).collect();
+                    let _ = writeln!(
+                        out,
+                        "static _Alignas(8) struct {{ RilSeqHeader hdr; uint64_t fields[{}]; }} ril_bss_{idx} = {{ {{ {{ NULL, RIL_KIND_RECORD, RIL_FLAG_UNMANAGED, 0u, {shape_id}u }}, {}u }}, {{ {} }} }};",
+                        words.len(),
+                        words.len(),
+                        init_words.join(", ")
+                    );
+                }
+            }
+            lang_mir::StaticSlot::IrqRingU8 { cap } => {
+                let c = (*cap).max(1);
+                let _ = writeln!(out, "static uint8_t ril_bss_{idx}_buf[{c}];");
+                let _ = writeln!(
+                    out,
+                    "static _Alignas(8) RilIrqRing ril_bss_{idx} = {{ ril_bss_{idx}_buf, UINT32_C({c}), 0u, 0u, 0u }};"
+                );
+            }
+        }
+    }
+    out.push('\n');
 }
 
 pub(crate) fn emit_program(
@@ -301,6 +668,9 @@ pub(crate) fn emit_program(
         out.push('\n');
     }
 
+    // Controlled `.bss` static slots (`Sys::Static::*`).
+    emit_static_slots(&mut out, program);
+
     // Forward declarations for all reachable MIR functions.
     for (fid, func) in program.functions.iter().enumerate() {
         if reachable.get(fid).copied().unwrap_or(false) {
@@ -309,10 +679,13 @@ pub(crate) fn emit_program(
     }
     out.push('\n');
 
+    // C11-specific nounwind analysis (zero-GC record get/set never unwind or touch `rt`).
+    let c_fn_nounwind = compute_c_fn_nounwind(program, reachable);
+
     // Function definitions.
     for (fid, func) in program.functions.iter().enumerate() {
         if reachable.get(fid).copied().unwrap_or(false) {
-            emit_function(&mut out, program, fid, func, &inline_blobs)?;
+            emit_function(&mut out, program, fid, func, &inline_blobs, &c_fn_nounwind)?;
             out.push('\n');
         }
     }
@@ -320,6 +693,30 @@ pub(crate) fn emit_program(
     // Optional public library exports & header.
     let (hdr, wrappers) = header::emit_exports(program, options)?;
     out.push_str(&wrappers);
+
+    // Exported bare-metal interrupt handlers (`meta(Sys::Interrupt::("SYM"))`).
+    if !program.interrupts.is_empty() {
+        let fn_uses_rt = compute_fn_uses_rt(program, reachable, &c_fn_nounwind);
+        let _ = writeln!(
+            out,
+            "/* --- Exported interrupt handlers (`Sys::Interrupt`) --- */"
+        );
+        for isr in &program.interrupts {
+            let Some(func) = program.functions.get(isr.function.0) else {
+                continue;
+            };
+            let _ = writeln!(out, "void {}(void) {{", isr.symbol);
+            if fn_uses_rt.get(isr.function.0).copied().unwrap_or(true) {
+                let _ = writeln!(out, "    RilCoreRuntime rt;");
+                let _ = writeln!(out, "    ril_core_rt_init(&rt);");
+                let _ = writeln!(out, "    (void){}(&rt, RIL_TAG_UNIT);", func.symbol);
+                let _ = writeln!(out, "    ril_core_rt_destroy(&rt);");
+            } else {
+                let _ = writeln!(out, "    (void){}(NULL, RIL_TAG_UNIT);", func.symbol);
+            }
+            let _ = writeln!(out, "}}\n");
+        }
+    }
 
     // Executable `main()` entry wrapper.
     if options.is_executable {
@@ -365,6 +762,7 @@ fn emit_function(
     fid: usize,
     func: &Function,
     inline_blobs: &BTreeMap<(usize, usize, usize), String>,
+    c_fn_nounwind: &[bool],
 ) -> Result<(), Diagnostic> {
     let _ = writeln!(out, "/* {} */", func.name);
     let _ = writeln!(out, "{} {{", c_fn_proto(func));
@@ -373,7 +771,7 @@ fn emit_function(
 
     // Collect live registers via fixpoint over reachable blocks (ignoring dead unwind edges)
     // so emitted C11 has zero `-Wunused-variable`, `-Wunused-but-set-variable`, or `-Wunused-label`.
-    let rpo = live_rpo(program, func);
+    let rpo = c_live_rpo(func, c_fn_nounwind);
     let mut read_regs: BTreeSet<usize> = BTreeSet::new();
     let mut used_labels: BTreeSet<usize> = BTreeSet::new();
     let mut used_slots: BTreeSet<usize> = BTreeSet::new();
@@ -434,9 +832,9 @@ fn emit_function(
                     used_labels.insert(normal.0);
                     let callee_nounwind = match target {
                         Target::Function(f) | Target::FunctionWithEnv { function: f, .. } => {
-                            program.functions.get(f.0).is_some_and(|cf| cf.nounwind)
+                            c_fn_nounwind.get(f.0).copied().unwrap_or(false)
                         }
-                        Target::Runtime(op) => op.meta().nounwind,
+                        Target::Runtime(op) => c_op_is_nounwind(*op),
                         Target::Foreign(_) => true,
                         _ => false,
                     };
@@ -544,18 +942,21 @@ fn emit_function(
                         _ => 3 + *len,
                     };
                     let total_words = (prefix_words + node_words).max(1);
-                    let _ = writeln!(out, "    uint64_t stk_comp_{sid}[{total_words}];");
+                    let _ = writeln!(
+                        out,
+                        "    _Alignas(8) uint64_t stk_comp_{sid}[{total_words}];"
+                    );
                 } else if let Instruction::StackSretBuf(bytes) = inst {
                     let sid = next_stk;
                     next_stk += 1;
                     stack_arr_ids.insert((bid.0, iidx), sid);
                     let words = ((*bytes as usize).div_ceil(8)).max(1);
-                    let _ = writeln!(out, "    uint64_t stk_sret_{sid}[{words}];");
+                    let _ = writeln!(out, "    _Alignas(8) uint64_t stk_sret_{sid}[{words}];");
                 } else if let Instruction::BoxF64(_) = inst {
                     let sid = next_stk;
                     next_stk += 1;
                     stack_arr_ids.insert((bid.0, iidx), sid);
-                    let _ = writeln!(out, "    RilF64 stk_f64_{sid};");
+                    let _ = writeln!(out, "    _Alignas(8) RilF64Box stk_f64_{sid};");
                 }
             }
         }
@@ -596,7 +997,7 @@ fn emit_function(
             )?;
         }
         if let Some(term) = &block.terminator {
-            emit_terminator(out, program, func, term, &read_regs)?;
+            emit_terminator(out, program, func, term, &read_regs, c_fn_nounwind)?;
         } else {
             let _ = writeln!(out, "    ril_unreachable();");
         }
@@ -668,7 +1069,8 @@ fn emit_instruction(
         }
         Instruction::IntToF64(v) => {
             let rhs = match func.reg_types.get(v.0).copied() {
-                Some(MirTy::IntU64) => format!("(double)r{}", v.0),
+                Some(MirTy::IntU32 | MirTy::IntU64) => format!("(double)r{}", v.0),
+                Some(MirTy::IntI32) => format!("(double)r{}", v.0),
                 Some(MirTy::IntI64) => format!("(double)(int64_t)r{}", v.0),
                 _ => format!("(double)ril_untag_int(r{})", v.0),
             };
@@ -722,7 +1124,8 @@ fn emit_instruction(
         }
         Instruction::IntToF32(v) => {
             let rhs = match func.reg_types.get(v.0).copied() {
-                Some(MirTy::IntU64) => format!("(float)r{}", v.0),
+                Some(MirTy::IntU32 | MirTy::IntU64) => format!("(float)r{}", v.0),
+                Some(MirTy::IntI32) => format!("(float)r{}", v.0),
                 Some(MirTy::IntI64) => format!("(float)(int64_t)r{}", v.0),
                 _ => format!("(float)ril_untag_int(r{})", v.0),
             };
@@ -739,6 +1142,94 @@ fn emit_instruction(
         }
         Instruction::BitcastU32ToF32(v) => {
             assign(out, &format!("ril_u32_to_f32((uint32_t)r{})", v.0));
+        }
+        Instruction::StaticSlotAddr(idx) => {
+            assign(out, &format!("ril_encode_ptr((void *)&ril_bss_{idx})"));
+        }
+        Instruction::ConstU32(n) => {
+            assign(out, &format!("UINT32_C({n})"));
+        }
+        Instruction::ConstI32(n) => {
+            assign(out, &format_i32_literal(*n));
+        }
+        Instruction::UnboxU32(v) => {
+            assign(out, &format!("(uint32_t)ril_untag_int(r{})", v.0));
+        }
+        Instruction::UnboxI32(v) => {
+            assign(out, &format!("(int32_t)ril_untag_int(r{})", v.0));
+        }
+        Instruction::U32ToSmallInt(v) => {
+            assign(out, &format!("ril_tag_int((int64_t)(uint64_t)r{})", v.0));
+        }
+        Instruction::I32ToSmallInt(v) => {
+            assign(out, &format!("ril_tag_int((int64_t)r{})", v.0));
+        }
+        Instruction::U32BinOp { op, left, right } => {
+            let helper = match op {
+                IntBinOp::Add => "ril_u32_add",
+                IntBinOp::Sub => "ril_u32_sub",
+                IntBinOp::Mul => "ril_u32_mul",
+                IntBinOp::Div => "ril_u32_div",
+                IntBinOp::Rem => "ril_u32_rem",
+                IntBinOp::BitAnd => "ril_u32_and",
+                IntBinOp::BitOr => "ril_u32_or",
+                IntBinOp::BitXor => "ril_u32_xor",
+                IntBinOp::Shl => "ril_u32_shl",
+                IntBinOp::Shr => "ril_u32_shr",
+                IntBinOp::Eq => "ril_u32_eq",
+                IntBinOp::Ne => "ril_u32_ne",
+                IntBinOp::Lt => "ril_u32_lt",
+                IntBinOp::Le => "ril_u32_le",
+                IntBinOp::Gt => "ril_u32_gt",
+                IntBinOp::Ge => "ril_u32_ge",
+            };
+            assign(out, &format!("{helper}(r{}, r{})", left.0, right.0));
+        }
+        Instruction::I32BinOp { op, left, right } => {
+            let helper = match op {
+                IntBinOp::Add => "ril_i32_add",
+                IntBinOp::Sub => "ril_i32_sub",
+                IntBinOp::Mul => "ril_i32_mul",
+                IntBinOp::Div => "ril_i32_div",
+                IntBinOp::Rem => "ril_i32_rem",
+                IntBinOp::BitAnd => "ril_i32_and",
+                IntBinOp::BitOr => "ril_i32_or",
+                IntBinOp::BitXor => "ril_i32_xor",
+                IntBinOp::Shl => "ril_i32_shl",
+                IntBinOp::Shr => "ril_i32_shr",
+                IntBinOp::Eq => "ril_i32_eq",
+                IntBinOp::Ne => "ril_i32_ne",
+                IntBinOp::Lt => "ril_i32_lt",
+                IntBinOp::Le => "ril_i32_le",
+                IntBinOp::Gt => "ril_i32_gt",
+                IntBinOp::Ge => "ril_i32_ge",
+            };
+            assign(out, &format!("{helper}(r{}, r{})", left.0, right.0));
+        }
+        Instruction::I32Neg(v) => {
+            assign(out, &format!("ril_i32_neg(r{})", v.0));
+        }
+        Instruction::U32WrapOp { op, left, right } => {
+            let helper = match op {
+                WrapBinOp::Add => "ril_u32_add",
+                WrapBinOp::Sub => "ril_u32_sub",
+                WrapBinOp::Mul => "ril_u32_mul",
+                WrapBinOp::SatAdd => "ril_u32_sat_add",
+                WrapBinOp::SatSub => "ril_u32_sat_sub",
+                WrapBinOp::Rotl => "ril_u32_rotl",
+                WrapBinOp::Rotr => "ril_u32_rotr",
+            };
+            assign(out, &format!("{helper}(r{}, r{})", left.0, right.0));
+        }
+        Instruction::U32BitUnary { op, value } => {
+            let helper = match op {
+                BitUnaryOp::Clz => "ril_u32_clz",
+                BitUnaryOp::Ctz => "ril_u32_ctz",
+                BitUnaryOp::Popcount => "ril_u32_popcount",
+                BitUnaryOp::Bswap => "ril_u32_bswap",
+                BitUnaryOp::RevBits => "ril_u32_revbits",
+            };
+            assign(out, &format!("{helper}(r{})", value.0));
         }
         Instruction::ConstU64(n) => {
             assign(out, &format!("UINT64_C({n})"));
@@ -972,18 +1463,28 @@ fn emit_instruction(
             } else {
                 "RIL_FLAG_UNMANAGED"
             };
-            let _ = writeln!(out, "    {{");
-            let _ = writeln!(
-                out,
-                "        RilHeader _stk_hdr = {{ NULL, {kind_c}, {flags_c}, 0u, {aux}u }};"
-            );
-            let _ = writeln!(
-                out,
-                "        ril_memcpy(&stk_comp_{sid}[{hdr_word}], &_stk_hdr, sizeof(RilHeader));"
-            );
-            let _ = writeln!(out, "    }}");
             if write_len {
-                let _ = writeln!(out, "    stk_comp_{sid}[{}] = {len}u;", hdr_word + 2);
+                let _ = writeln!(out, "    {{");
+                let _ = writeln!(
+                    out,
+                    "        RilSeqHeader _stk_seq = {{ {{ NULL, {kind_c}, {flags_c}, 0u, {aux}u }}, {len}u }};"
+                );
+                let _ = writeln!(
+                    out,
+                    "        ril_memcpy(&stk_comp_{sid}[{hdr_word}], &_stk_seq, sizeof(RilSeqHeader));"
+                );
+                let _ = writeln!(out, "    }}");
+            } else {
+                let _ = writeln!(out, "    {{");
+                let _ = writeln!(
+                    out,
+                    "        RilHeader _stk_hdr = {{ NULL, {kind_c}, {flags_c}, 0u, {aux}u }};"
+                );
+                let _ = writeln!(
+                    out,
+                    "        ril_memcpy(&stk_comp_{sid}[{hdr_word}], &_stk_hdr, sizeof(RilHeader));"
+                );
+                let _ = writeln!(out, "    }}");
             }
             assign(
                 out,
@@ -1013,7 +1514,14 @@ fn emit_instruction(
             for arg in arguments {
                 args.push(format!("r{}", arg.0));
             }
-            assign(out, &format!("{callee}({})", args.join(", ")));
+            if op.meta().ret == lang_abi::ops::AbiTy::Void {
+                let _ = writeln!(out, "    {callee}({});", args.join(", "));
+                if dst_live {
+                    let _ = writeln!(out, "    r{d} = RIL_TAG_UNIT;");
+                }
+            } else {
+                assign(out, &format!("{callee}({})", args.join(", ")));
+            }
         }
         Instruction::BoxF64(value) => {
             let Some(&sid) = stack_arr_ids.get(&(bid, iidx)) else {
@@ -1024,11 +1532,7 @@ fn emit_instruction(
             let _ = writeln!(out, "    stk_f64_{sid}.header.flags = RIL_FLAG_UNMANAGED;");
             let _ = writeln!(out, "    stk_f64_{sid}.header.age = 0u;");
             let _ = writeln!(out, "    stk_f64_{sid}.header.aux = 0u;");
-            let _ = writeln!(
-                out,
-                "    stk_f64_{sid}.bits = ril_f64_to_u64(r{});",
-                value.0
-            );
+            let _ = writeln!(out, "    stk_f64_{sid}.value = r{};", value.0);
             assign(out, &format!("(uint64_t)(uintptr_t)&stk_f64_{sid}"));
         }
         Instruction::Integer(_)
@@ -1092,6 +1596,7 @@ fn emit_terminator(
     func: &Function,
     term: &Terminator,
     read_regs: &BTreeSet<usize>,
+    c_fn_nounwind: &[bool],
 ) -> Result<(), Diagnostic> {
     match term {
         Terminator::Return(r) => {
@@ -1131,7 +1636,7 @@ fn emit_terminator(
                     (
                         format!("{}({})", cf.symbol, args.join(", ")),
                         cf.ret_abi.is_f64(),
-                        cf.nounwind,
+                        c_fn_nounwind.get(fid.0).copied().unwrap_or(false),
                     )
                 }
                 Target::FunctionWithEnv {
@@ -1148,7 +1653,7 @@ fn emit_terminator(
                     (
                         format!("{}({})", cf.symbol, args.join(", ")),
                         cf.ret_abi.is_f64(),
-                        cf.nounwind,
+                        c_fn_nounwind.get(fid.0).copied().unwrap_or(false),
                     )
                 }
                 Target::Runtime(op) => {
@@ -1161,7 +1666,7 @@ fn emit_terminator(
                     (
                         format!("{cname}({})", args.join(", ")),
                         meta.ret == lang_abi::ops::AbiTy::F64,
-                        meta.nounwind,
+                        c_op_is_nounwind(*op),
                     )
                 }
                 Target::Foreign(fid) => {

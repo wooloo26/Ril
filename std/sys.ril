@@ -1,12 +1,18 @@
 -- Standard Sys module: zero-GC system programming primitives for linear manual buffers,
 -- bump arenas, fixed-width bit manipulation, endian codecs, zero-alloc formatting, and raw fd I/O.
 
+use std/meta
 use std/prim::(
     I32,
     I64,
 )
 
 pkg use std/prim::U62
+
+-- Marks a zero-argument, non-generic, `@no(Eff::Unbounded)` module-level function as an
+-- exported bare-metal interrupt handler symbol (`void SYMBOL(void)` in C11).
+meta(Meta::AttrSpec::(.{ targets: [Meta::AttrTarget::Fn], unique: true }))
+pub type Interrupt(str)
 
 -- Error returned when a manual zero-GC allocation fails.
 pub type AllocErr {
@@ -1379,12 +1385,13 @@ pub sub Random {
     }
 }
 
--- Hardware atomic memory cells and fences with compile-time memory ordering validation.
--- Compatible with `@no(gc)`, `@no(alloc)` (via `with_*`), `--target c --freestanding`, JS, and Python.
+-- Hardware atomic memory cells and fences with compile-time width and ordering validation.
+-- Compatible with `@no(gc)`, `@no(alloc)` (via `with_cell` or `Sys::Static::atomic`),
+-- `--target c --freestanding`, JS, and Python.
 pub sub Atomic {
     use std/eff
-    use std/prim::(Err, I64, Ok, Sync, U64)
     use std/meta
+    use std/prim::(Err, I32, I64, Ok, Sync, U8, U32, U64, compile_error_code)
 
     -- Memory ordering constraint for atomic operations (validated at compile time via `meta order`).
     pub type Order {
@@ -1395,14 +1402,28 @@ pub sub Atomic {
         SeqCst
     }
 
-    -- Portable 64-bit unsigned atomic memory cell handle.
-    pub type AtomicU64(pkg I64)
+    -- Static predicate accepting atomic cell element types (`bool`, `U8`, `U32`, `I32`, `U64`, `I64`).
+    pub type AtomicTarget = \T -> match <T> {
+        <bool> | <U8> | <U32> | <I32> | <U64> | <I64> -> true
+        _ ->
+            compile_error_code(
+                "E0301",
+                "Sys::Atomic::Cell<T> requires bool, U8, U32, I32, U64, or I64",
+            )
+    }
 
-    -- Portable 64-bit signed atomic memory cell handle.
-    pub type AtomicI64(pkg I64)
+    -- Static predicate accepting atomic arithmetic element types (`U8`, `U32`, `I32`, `U64`, `I64`).
+    pub type AtomicInt = \T -> match <T> {
+        <U8> | <U32> | <I32> | <U64> | <I64> -> true
+        _ ->
+            compile_error_code(
+                "E0301",
+                "atomic arithmetic requires U8, U32, I32, U64, or I64",
+            )
+    }
 
-    -- Portable boolean atomic memory cell handle.
-    pub type AtomicBool(pkg I64)
+    -- Portable width-specialized hardware atomic memory cell handle.
+    pub type Cell<T>(pkg I64)
 
     meta fn load_order_code(o: Order) -> |> 0..=4 {
         match o {
@@ -1444,272 +1465,100 @@ pub sub Atomic {
         }
     }
 
-    fn raw_alloc_u64(init |> U64) -> |> I64
-    fn raw_alloc_i64(init |> I64) -> |> I64
-    fn raw_alloc_bool(init: bool) -> |> I64
+    fn raw_alloc<T |> AtomicTarget>(init: T) -> |> I64
     fn raw_free(handle |> I64) @Sync -> ()
-    fn raw_load_u64(handle |> I64, order |> 0..=4) @Sync -> |> U64
-    fn raw_store_u64(handle |> I64, val |> U64, order |> 0..=4) @Sync -> ()
-    fn raw_swap_u64(handle |> I64, val |> U64, order |> 0..=4) @Sync -> |> U64
-    fn raw_fetch_add_u64(handle |> I64, delta |> U64, order |> 0..=4) @Sync -> |> U64
-    fn raw_fetch_sub_u64(handle |> I64, delta |> U64, order |> 0..=4) @Sync -> |> U64
-    fn raw_cas_u64(
+    fn raw_load<T |> AtomicTarget>(handle |> I64, order |> 0..=4) @Sync -> T
+    fn raw_store<T |> AtomicTarget>(handle |> I64, val: T, order |> 0..=4) @Sync -> ()
+    fn raw_swap<T |> AtomicTarget>(handle |> I64, val: T, order |> 0..=4) @Sync -> T
+    fn raw_fetch_add<T |> AtomicInt>(handle |> I64, delta: T, order |> 0..=4) @Sync -> T
+    fn raw_fetch_sub<T |> AtomicInt>(handle |> I64, delta: T, order |> 0..=4) @Sync -> T
+    fn raw_cas<T |> AtomicTarget>(
         handle |> I64,
-        expected |> U64,
-        desired |> U64,
+        expected: T,
+        desired: T,
         succ |> 0..=4,
         fail |> 0..=4,
-    ) @Sync -> new !<U64, U64>
-    fn raw_load_i64(handle |> I64, order |> 0..=4) @Sync -> |> I64
-    fn raw_store_i64(handle |> I64, val |> I64, order |> 0..=4) @Sync -> ()
-    fn raw_swap_i64(handle |> I64, val |> I64, order |> 0..=4) @Sync -> |> I64
-    fn raw_fetch_add_i64(handle |> I64, delta |> I64, order |> 0..=4) @Sync -> |> I64
-    fn raw_fetch_sub_i64(handle |> I64, delta |> I64, order |> 0..=4) @Sync -> |> I64
-    fn raw_cas_i64(
-        handle |> I64,
-        expected |> I64,
-        desired |> I64,
-        succ |> 0..=4,
-        fail |> 0..=4,
-    ) @Sync -> new !<I64, I64>
-    fn raw_load_bool(handle |> I64, order |> 0..=4) @Sync -> bool
-    fn raw_store_bool(handle |> I64, val: bool, order |> 0..=4) @Sync -> ()
-    fn raw_swap_bool(handle |> I64, val: bool, order |> 0..=4) @Sync -> bool
-    fn raw_cas_bool(
-        handle |> I64,
-        expected: bool,
-        desired: bool,
-        succ |> 0..=4,
-        fail |> 0..=4,
-    ) @Sync -> new !<bool, bool>
+    ) @Sync -> new !<T, T>
     fn raw_fence(order |> 0..=4) @Sync -> ()
 
-    -- Runs `action` with a zero-allocation stack-resident `AtomicU64` initialized to `init`.
+    -- Runs `action` with a zero-allocation stack-resident `Cell<T>` initialized to `init`.
     -- The handle cannot escape `action` (`E0607`). Safe in `@no(alloc)` and `--freestanding`.
-    pub fn with_u64<R, @E>(
-        init |> U64,
-        via action: fn(AtomicU64) @E @no(ctl) & -> infer R,
+    pub fn with_cell<T |> AtomicTarget, R, @E>(
+        init: T,
+        via action: fn(Cell<T>) @E @no(ctl) & -> infer R,
     ) @E @no(ctl) -> infer R
 
-    -- Runs `action` with a zero-allocation stack-resident `AtomicI64` initialized to `init`.
-    -- The handle cannot escape `action` (`E0607`). Safe in `@no(alloc)` and `--freestanding`.
-    pub fn with_i64<R, @E>(
-        init |> I64,
-        via action: fn(AtomicI64) @E @no(ctl) & -> infer R,
-    ) @E @no(ctl) -> infer R
-
-    -- Runs `action` with a zero-allocation stack-resident `AtomicBool` initialized to `init`.
-    -- The handle cannot escape `action` (`E0607`). Safe in `@no(alloc)` and `--freestanding`.
-    pub fn with_bool<R, @E>(
-        init: bool,
-        via action: fn(AtomicBool) @E @no(ctl) & -> infer R,
-    ) @E @no(ctl) -> infer R
-
-    -- Allocates a heap-backed `AtomicU64` initialized to `init`.
-    pub fn create_u64(init |> U64) @alloc @no(Eff::Suspend) -> new !<AtomicU64, Super::AllocErr> {
-        let h = raw_alloc_u64(init)
+    -- Allocates a heap-backed `Cell<T>` initialized to `init`.
+    pub fn create<T |> AtomicTarget>(init: T)
+        @alloc @no(Eff::Suspend)
+        -> new !<Cell<T>, Super::AllocErr> {
+        let h = raw_alloc<T>(init)
         if h == 0 {
             Err(Super::AllocErr::OutOfMemory)
         } else {
-            Ok(AtomicU64::(h))
+            Ok(Cell::(h))
         }
     }
 
-    -- Allocates a heap-backed `AtomicI64` initialized to `init`.
-    pub fn create_i64(init |> I64) @alloc @no(Eff::Suspend) -> new !<AtomicI64, Super::AllocErr> {
-        let h = raw_alloc_i64(init)
-        if h == 0 {
-            Err(Super::AllocErr::OutOfMemory)
-        } else {
-            Ok(AtomicI64::(h))
-        }
-    }
-
-    -- Allocates a heap-backed `AtomicBool` initialized to `init`.
-    pub fn create_bool(init: bool) @alloc @no(Eff::Suspend) -> new !<AtomicBool, Super::AllocErr> {
-        let h = raw_alloc_bool(init)
-        if h == 0 {
-            Err(Super::AllocErr::OutOfMemory)
-        } else {
-            Ok(AtomicBool::(h))
-        }
-    }
-
-    -- Frees a heap-backed `AtomicU64` allocated by `create_u64`.
-    pub fn free_u64(a: AtomicU64) @Sync @no(Eff::Suspend) -> () {
+    -- Frees a heap-backed `Cell<T>` allocated by `create`.
+    pub fn free<T |> AtomicTarget>(a: Cell<T>) @Sync @no(Eff::Suspend) -> () {
         raw_free(a._)
     }
 
-    -- Frees a heap-backed `AtomicI64` allocated by `create_i64`.
-    pub fn free_i64(a: AtomicI64) @Sync @no(Eff::Suspend) -> () {
-        raw_free(a._)
-    }
-
-    -- Frees a heap-backed `AtomicBool` allocated by `create_bool`.
-    pub fn free_bool(a: AtomicBool) @Sync @no(Eff::Suspend) -> () {
-        raw_free(a._)
-    }
-
-    -- Atomically loads the current `U64` value from `a` using `order` (default `SeqCst`).
-    pub fn load_u64(
-        a: AtomicU64,
+    -- Atomically loads the current `T` value from `a` using `order` (default `SeqCst`).
+    pub fn load<T |> AtomicTarget>(
+        a: Cell<T>,
         meta order: Order = Order::SeqCst,
-    ) @Sync @no(Eff::Suspend) -> |> U64 {
-        raw_load_u64(a._, meta load_order_code(order))
+    ) @Sync @no(Eff::Suspend) -> T {
+        raw_load<T>(a._, meta load_order_code(order))
     }
 
     -- Atomically stores `val` into `a` using `order` (default `SeqCst`).
-    pub fn store_u64(
-        a: AtomicU64,
-        val |> U64,
+    pub fn store<T |> AtomicTarget>(
+        a: Cell<T>,
+        val: T,
         meta order: Order = Order::SeqCst,
     ) @Sync @no(Eff::Suspend) -> () {
-        raw_store_u64(a._, val, meta store_order_code(order))
+        raw_store<T>(a._, val, meta store_order_code(order))
     }
 
     -- Atomically replaces `a` with `val` and returns the previous value.
-    pub fn swap_u64(
-        a: AtomicU64,
-        val |> U64,
+    pub fn swap<T |> AtomicTarget>(
+        a: Cell<T>,
+        val: T,
         meta order: Order = Order::SeqCst,
-    ) @Sync @no(Eff::Suspend) -> |> U64 {
-        raw_swap_u64(a._, val, meta rmw_order_code(order))
+    ) @Sync @no(Eff::Suspend) -> T {
+        raw_swap<T>(a._, val, meta rmw_order_code(order))
     }
 
-    -- Atomically adds `delta` to `a` (wrapping modulo 2^64) and returns the previous value.
-    pub fn fetch_add_u64(
-        a: AtomicU64,
-        delta |> U64,
+    -- Atomically adds `delta` to `a` (wrapping at the element width) and returns the previous value.
+    pub fn fetch_add<T |> AtomicInt>(
+        a: Cell<T>,
+        delta: T,
         meta order: Order = Order::SeqCst,
-    ) @Sync @no(Eff::Suspend) -> |> U64 {
-        raw_fetch_add_u64(a._, delta, meta rmw_order_code(order))
+    ) @Sync @no(Eff::Suspend) -> T {
+        raw_fetch_add<T>(a._, delta, meta rmw_order_code(order))
     }
 
-    -- Atomically subtracts `delta` from `a` (wrapping modulo 2^64) and returns the previous value.
-    pub fn fetch_sub_u64(
-        a: AtomicU64,
-        delta |> U64,
+    -- Atomically subtracts `delta` from `a` (wrapping at the element width) and returns the previous value.
+    pub fn fetch_sub<T |> AtomicInt>(
+        a: Cell<T>,
+        delta: T,
         meta order: Order = Order::SeqCst,
-    ) @Sync @no(Eff::Suspend) -> |> U64 {
-        raw_fetch_sub_u64(a._, delta, meta rmw_order_code(order))
+    ) @Sync @no(Eff::Suspend) -> T {
+        raw_fetch_sub<T>(a._, delta, meta rmw_order_code(order))
     }
 
     -- Atomically compares `a` against `expected` and swaps in `desired` on match.
     -- Returns `Ok(expected)` on exchange or `Err(actual)` on mismatch.
-    pub fn compare_exchange_u64(
-        a: AtomicU64,
-        expected |> U64,
-        desired |> U64,
+    pub fn compare_exchange<T |> AtomicTarget>(
+        a: Cell<T>,
+        expected: T,
+        desired: T,
         meta success: Order = Order::SeqCst,
         meta failure: Order = Order::SeqCst,
-    ) @Sync @no(Eff::Suspend) -> new !<U64, U64> {
-        raw_cas_u64(
-            a._,
-            expected,
-            desired,
-            meta rmw_order_code(success),
-            meta load_order_code(failure),
-        )
-    }
-
-    -- Atomically loads the current `I64` value from `a` using `order` (default `SeqCst`).
-    pub fn load_i64(
-        a: AtomicI64,
-        meta order: Order = Order::SeqCst,
-    ) @Sync @no(Eff::Suspend) -> |> I64 {
-        raw_load_i64(a._, meta load_order_code(order))
-    }
-
-    -- Atomically stores `val` into `a` using `order` (default `SeqCst`).
-    pub fn store_i64(
-        a: AtomicI64,
-        val |> I64,
-        meta order: Order = Order::SeqCst,
-    ) @Sync @no(Eff::Suspend) -> () {
-        raw_store_i64(a._, val, meta store_order_code(order))
-    }
-
-    -- Atomically replaces `a` with `val` and returns the previous value.
-    pub fn swap_i64(
-        a: AtomicI64,
-        val |> I64,
-        meta order: Order = Order::SeqCst,
-    ) @Sync @no(Eff::Suspend) -> |> I64 {
-        raw_swap_i64(a._, val, meta rmw_order_code(order))
-    }
-
-    -- Atomically adds `delta` to `a` (two's-complement wrapping) and returns the previous value.
-    pub fn fetch_add_i64(
-        a: AtomicI64,
-        delta |> I64,
-        meta order: Order = Order::SeqCst,
-    ) @Sync @no(Eff::Suspend) -> |> I64 {
-        raw_fetch_add_i64(a._, delta, meta rmw_order_code(order))
-    }
-
-    -- Atomically subtracts `delta` from `a` (two's-complement wrapping) and returns the previous value.
-    pub fn fetch_sub_i64(
-        a: AtomicI64,
-        delta |> I64,
-        meta order: Order = Order::SeqCst,
-    ) @Sync @no(Eff::Suspend) -> |> I64 {
-        raw_fetch_sub_i64(a._, delta, meta rmw_order_code(order))
-    }
-
-    -- Atomically compares `a` against `expected` and swaps in `desired` on match.
-    -- Returns `Ok(expected)` on exchange or `Err(actual)` on mismatch.
-    pub fn compare_exchange_i64(
-        a: AtomicI64,
-        expected |> I64,
-        desired |> I64,
-        meta success: Order = Order::SeqCst,
-        meta failure: Order = Order::SeqCst,
-    ) @Sync @no(Eff::Suspend) -> new !<I64, I64> {
-        raw_cas_i64(
-            a._,
-            expected,
-            desired,
-            meta rmw_order_code(success),
-            meta load_order_code(failure),
-        )
-    }
-
-    -- Atomically loads the current `bool` value from `a` using `order` (default `SeqCst`).
-    pub fn load_bool(
-        a: AtomicBool,
-        meta order: Order = Order::SeqCst,
-    ) @Sync @no(Eff::Suspend) -> bool {
-        raw_load_bool(a._, meta load_order_code(order))
-    }
-
-    -- Atomically stores `val` into `a` using `order` (default `SeqCst`).
-    pub fn store_bool(
-        a: AtomicBool,
-        val: bool,
-        meta order: Order = Order::SeqCst,
-    ) @Sync @no(Eff::Suspend) -> () {
-        raw_store_bool(a._, val, meta store_order_code(order))
-    }
-
-    -- Atomically replaces `a` with `val` and returns the previous value.
-    pub fn swap_bool(
-        a: AtomicBool,
-        val: bool,
-        meta order: Order = Order::SeqCst,
-    ) @Sync @no(Eff::Suspend) -> bool {
-        raw_swap_bool(a._, val, meta rmw_order_code(order))
-    }
-
-    -- Atomically compares `a` against `expected` and swaps in `desired` on match.
-    -- Returns `Ok(expected)` on exchange or `Err(actual)` on mismatch.
-    pub fn compare_exchange_bool(
-        a: AtomicBool,
-        expected: bool,
-        desired: bool,
-        meta success: Order = Order::SeqCst,
-        meta failure: Order = Order::SeqCst,
-    ) @Sync @no(Eff::Suspend) -> new !<bool, bool> {
-        raw_cas_bool(
+    ) @Sync @no(Eff::Suspend) -> new !<T, T> {
+        raw_cas<T>(
             a._,
             expected,
             desired,
@@ -1722,4 +1571,89 @@ pub sub Atomic {
     pub fn fence(meta order: Order = Order::SeqCst) @Sync @no(Eff::Suspend) -> () {
         raw_fence(meta fence_order_code(order))
     }
+}
+
+-- Volatile memory-mapped I/O register access (`--target c --freestanding` and native).
+-- 16-bit and 32-bit operations statically require `Aligned2` / `Aligned4` addresses.
+pub sub Mmio {
+    use std/eff
+    use std/prim::(U8, U16, U32, U64)
+
+    -- Static predicate asserting 2-byte address alignment (`(addr & 1) == 0`).
+    pub type Aligned2 = \addr: int -> (addr & 1) == 0
+
+    -- Static predicate asserting 4-byte address alignment (`(addr & 3) == 0`).
+    pub type Aligned4 = \addr: int -> (addr & 3) == 0
+
+    -- Performs a volatile 8-bit load from MMIO address `addr`.
+    pub fn read_u8(addr |> U64) @io @no(Eff::Suspend) -> |> U8
+
+    -- Performs a volatile 8-bit store of `val` to MMIO address `addr`.
+    pub fn write_u8(addr |> U64, val |> U8) @io @no(Eff::Suspend) -> ()
+
+    -- Performs a volatile 16-bit load from 2-byte-aligned MMIO address `addr`.
+    pub fn read_u16(addr |> U64 |> Aligned2) @io @no(Eff::Suspend) -> |> U16
+
+    -- Performs a volatile 16-bit store of `val` to 2-byte-aligned MMIO address `addr`.
+    pub fn write_u16(addr |> U64 |> Aligned2, val |> U16) @io @no(Eff::Suspend) -> ()
+
+    -- Performs a volatile 32-bit load from 4-byte-aligned MMIO address `addr`.
+    pub fn read_u32(addr |> U64 |> Aligned4) @io @no(Eff::Suspend) -> |> U32
+
+    -- Performs a volatile 32-bit store of `val` to 4-byte-aligned MMIO address `addr`.
+    pub fn write_u32(addr |> U64 |> Aligned4, val |> U32) @io @no(Eff::Suspend) -> ()
+}
+
+-- Controlled `.bss` static storage slots for bare-metal MCU firmware and host synchronization.
+-- Constructors (`atomic`, `critical_cell`, `ring_u8`) may only initialize module-level `let` bindings.
+pub sub Static {
+    use std/eff
+    use std/meta
+    use std/prim::(I64, None, Positive, Some, Sync, U8)
+
+    -- Handle to a statically allocated `.bss` critical-section cell holding a flat value `T`.
+    pub type CriticalCell<T>(pkg I64)
+
+    -- Handle to a statically allocated `.bss` IRQ-safe byte ring buffer.
+    pub type IrqRing(pkg I64)
+
+    -- Declares a `.bss` static atomic cell initialized to compile-time constant `init`.
+    pub fn atomic<T |> Super::Atomic::AtomicTarget>(meta init: T) -> Super::Atomic::Cell<T>
+
+    -- Declares a `.bss` static critical-section cell initialized to compile-time constant `init`.
+    pub fn critical_cell<T |> Meta::FlatTarget>(meta init: T) -> CriticalCell<T>
+
+    -- Declares a `.bss` static IRQ-safe byte ring buffer of capacity `cap` bytes (`1..=65536`).
+    pub fn ring_u8(meta cap |> 1..=65536) -> IrqRing
+
+    -- Runs `body` inside an IRQ-masked (freestanding) or mutex-guarded (hosted) critical section
+    -- with exclusive `mut` access to the static flat record inside `cell`.
+    -- The `mut T` parameter cannot escape `body` (`E0607`).
+    pub fn with_critical<T |> Meta::FlatRecord, R, @E>(
+        cell: CriticalCell<T>,
+        via body: fn(mut T) @E @no(Eff::Suspend, panic) & -> infer R,
+    ) @Sync @E @no(Eff::Suspend) -> infer R
+
+    -- Atomically snapshots the value stored in `cell` inside a critical section.
+    pub fn get_critical<T |> Meta::FlatTarget>(cell: CriticalCell<T>) @Sync @no(Eff::Suspend) -> T
+
+    -- Atomically replaces the value stored in `cell` inside a critical section.
+    pub fn set_critical<T |> Meta::FlatTarget>(
+        cell: CriticalCell<T>,
+        val: T,
+    ) @Sync @no(Eff::Suspend) -> ()
+
+    -- Pushes `byte` into `ring` inside an IRQ-safe critical section. Returns `false` if full.
+    pub fn ring_push(ring: IrqRing, byte |> U8) @Sync @no(Eff::Suspend) -> bool
+
+    fn ring_pop_raw(ring: IrqRing) @Sync @no(Eff::Suspend) -> |> -1..=255
+
+    -- Pops the oldest byte from `ring` inside an IRQ-safe critical section (`None` if empty).
+    pub fn ring_pop(ring: IrqRing) @Sync @no(Eff::Suspend) -> new ?U8 {
+        let raw = ring_pop_raw(ring)
+        if raw >= 0 { Some(raw) } else { None }
+    }
+
+    -- Returns the current number of buffered bytes in `ring`.
+    pub fn ring_len(ring: IrqRing) @Sync @no(Eff::Suspend) -> |> Super::U62
 }

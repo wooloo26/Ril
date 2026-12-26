@@ -17,7 +17,7 @@
 #include <stddef.h>
 #include <stdint.h>
 /* @ril-section: ATOMICS */
-#if !defined(__STDC_NO_ATOMICS__)
+#if !defined(__STDC_NO_ATOMICS__) && !(defined(RIL_FREESTANDING) && defined(RIL_FREESTANDING_SW_ATOMICS))
 #include <stdatomic.h>
 #endif
 /* @ril-end-section */
@@ -34,7 +34,7 @@
 /* @ril-section: OS_HOST | AIO */
 #include <io.h>
 /* @ril-end-section */
-/* @ril-section: TIME | PAR_SYNC */
+/* @ril-section: TIME | PAR_SYNC | STATIC_IRQ */
 #include <windows.h>
 /* @ril-end-section */
 #else
@@ -45,7 +45,7 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 /* @ril-end-section */
-/* @ril-section: PAR_SYNC */
+/* @ril-section: PAR_SYNC | STATIC_IRQ */
 #include <pthread.h>
 /* @ril-end-section */
 /* @ril-section: TIME */
@@ -2695,14 +2695,17 @@ static inline uint64_t ril_load(RilCoreRuntime *rt, uint64_t obj, uint64_t key_v
         return ((const RilTag1 *)(uintptr_t)obj)->payload;
     }
     if (h->kind == RIL_KIND_TAG2) {
-        const RilTag2 *t = (const RilTag2 *)(uintptr_t)obj;
+        volatile uint64_t tag2_obj = obj;
+        const RilTag2 *t = (const RilTag2 *)(uintptr_t)tag2_obj;
         return (idx == 0) ? t->a : t->b;
     }
     if (h->kind == RIL_KIND_ARRAY || h->kind == RIL_KIND_PACKED_ARRAY) {
-        return ril_array_get(rt, obj, key_v);
+        volatile uint64_t arr_obj = obj;
+        return ril_array_get(rt, arr_obj, key_v);
     }
     if (h->kind == RIL_KIND_STATIC_BYTES) {
-        const RilStaticBytes *sb = (const RilStaticBytes *)(uintptr_t)obj;
+        volatile uint64_t sb_obj = obj;
+        const RilStaticBytes *sb = (const RilStaticBytes *)(uintptr_t)sb_obj;
         if (idx < 0 || (uint64_t)idx >= (uint64_t)sb->len) {
             ril_abort_trap("bytes index out of bounds", 1);
             return ril_tag_int(0);
@@ -2721,7 +2724,8 @@ static inline uint64_t ril_store(RilCoreRuntime *rt, uint64_t obj, uint64_t key_
         return RIL_TAG_UNIT;
     }
     if (h->kind == RIL_KIND_TAG2) {
-        RilTag2 *t = (RilTag2 *)(uintptr_t)obj;
+        volatile uint64_t tag2_obj = obj;
+        RilTag2 *t = (RilTag2 *)(uintptr_t)tag2_obj;
         if (idx == 0) t->a = val; else t->b = val;
         return RIL_TAG_UNIT;
     }
@@ -2939,6 +2943,140 @@ static inline uint64_t ril_i64_lt(uint64_t a, uint64_t b) { return (int64_t)a < 
 static inline uint64_t ril_i64_le(uint64_t a, uint64_t b) { return (int64_t)a <= (int64_t)b ? RIL_TAG_TRUE : RIL_TAG_FALSE; }
 static inline uint64_t ril_i64_gt(uint64_t a, uint64_t b) { return (int64_t)a > (int64_t)b ? RIL_TAG_TRUE : RIL_TAG_FALSE; }
 static inline uint64_t ril_i64_ge(uint64_t a, uint64_t b) { return (int64_t)a >= (int64_t)b ? RIL_TAG_TRUE : RIL_TAG_FALSE; }
+
+/* --- Unboxed 32-bit integer arithmetic & bitops (strict C11, UB-free) --- */
+static inline uint32_t ril_u32_add(uint32_t a, uint32_t b) { return a + b; }
+static inline uint32_t ril_u32_sub(uint32_t a, uint32_t b) { return a - b; }
+static inline uint32_t ril_u32_mul(uint32_t a, uint32_t b) { return a * b; }
+static inline uint32_t ril_u32_div(uint32_t a, uint32_t b) { return b == 0u ? 0u : (a / b); }
+static inline uint32_t ril_u32_rem(uint32_t a, uint32_t b) { return b == 0u ? 0u : (a % b); }
+static inline uint32_t ril_u32_and(uint32_t a, uint32_t b) { return a & b; }
+static inline uint32_t ril_u32_or(uint32_t a, uint32_t b) { return a | b; }
+static inline uint32_t ril_u32_xor(uint32_t a, uint32_t b) { return a ^ b; }
+static inline uint32_t ril_u32_shl(uint32_t a, uint32_t b) { return b >= 32u ? UINT32_C(0) : (a << b); }
+static inline uint32_t ril_u32_shr(uint32_t a, uint32_t b) { return b >= 32u ? UINT32_C(0) : (a >> b); }
+static inline uint64_t ril_u32_eq(uint32_t a, uint32_t b) { return a == b ? RIL_TAG_TRUE : RIL_TAG_FALSE; }
+static inline uint64_t ril_u32_ne(uint32_t a, uint32_t b) { return a != b ? RIL_TAG_TRUE : RIL_TAG_FALSE; }
+static inline uint64_t ril_u32_lt(uint32_t a, uint32_t b) { return a < b ? RIL_TAG_TRUE : RIL_TAG_FALSE; }
+static inline uint64_t ril_u32_le(uint32_t a, uint32_t b) { return a <= b ? RIL_TAG_TRUE : RIL_TAG_FALSE; }
+static inline uint64_t ril_u32_gt(uint32_t a, uint32_t b) { return a > b ? RIL_TAG_TRUE : RIL_TAG_FALSE; }
+static inline uint64_t ril_u32_ge(uint32_t a, uint32_t b) { return a >= b ? RIL_TAG_TRUE : RIL_TAG_FALSE; }
+
+static inline uint32_t ril_u32_sat_add(uint32_t a, uint32_t b) {
+    uint32_t s = a + b;
+    return s < a ? UINT32_MAX : s;
+}
+static inline uint32_t ril_u32_sat_sub(uint32_t a, uint32_t b) {
+    return a < b ? UINT32_C(0) : (a - b);
+}
+static inline uint32_t ril_u32_rotl(uint32_t a, uint32_t b) {
+    unsigned s = (unsigned)(b & 31u);
+    return s == 0u ? a : ((a << s) | (a >> (32u - s)));
+}
+static inline uint32_t ril_u32_rotr(uint32_t a, uint32_t b) {
+    unsigned s = (unsigned)(b & 31u);
+    return s == 0u ? a : ((a >> s) | (a << (32u - s)));
+}
+static inline uint64_t ril_u32_clz(uint32_t x) {
+    if (x == UINT32_C(0)) return ril_tag_int(32);
+    int64_t n = 0;
+    while ((x & UINT32_C(0x80000000)) == UINT32_C(0)) {
+        n++;
+        x <<= 1;
+    }
+    return ril_tag_int(n);
+}
+static inline uint64_t ril_u32_ctz(uint32_t x) {
+    if (x == UINT32_C(0)) return ril_tag_int(32);
+    int64_t n = 0;
+    while ((x & UINT32_C(1)) == UINT32_C(0)) {
+        n++;
+        x >>= 1;
+    }
+    return ril_tag_int(n);
+}
+static inline uint64_t ril_u32_popcount(uint32_t x) {
+    int64_t n = 0;
+    while (x != UINT32_C(0)) {
+        x &= (x - UINT32_C(1));
+        n++;
+    }
+    return ril_tag_int(n);
+}
+static inline uint32_t ril_u32_bswap(uint32_t x) {
+    return ((x & UINT32_C(0x000000FF)) << 24)
+        | ((x & UINT32_C(0x0000FF00)) << 8)
+        | ((x & UINT32_C(0x00FF0000)) >> 8)
+        | ((x & UINT32_C(0xFF000000)) >> 24);
+}
+static inline uint32_t ril_u32_revbits(uint32_t x) {
+    uint32_t r = UINT32_C(0);
+    for (int i = 0; i < 32; i++) {
+        r = (r << 1) | (x & UINT32_C(1));
+        x >>= 1;
+    }
+    return r;
+}
+
+static inline int32_t ril_i32_add(int32_t a, int32_t b) { return (int32_t)((uint32_t)a + (uint32_t)b); }
+static inline int32_t ril_i32_sub(int32_t a, int32_t b) { return (int32_t)((uint32_t)a - (uint32_t)b); }
+static inline int32_t ril_i32_mul(int32_t a, int32_t b) { return (int32_t)((uint32_t)a * (uint32_t)b); }
+static inline int32_t ril_i32_div(int32_t a, int32_t b) {
+    if (b == 0 || (a == INT32_MIN && b == -1)) return 0;
+    return a / b;
+}
+static inline int32_t ril_i32_rem(int32_t a, int32_t b) {
+    if (b == 0 || (a == INT32_MIN && b == -1)) return 0;
+    return a % b;
+}
+static inline int32_t ril_i32_and(int32_t a, int32_t b) { return (int32_t)((uint32_t)a & (uint32_t)b); }
+static inline int32_t ril_i32_or(int32_t a, int32_t b) { return (int32_t)((uint32_t)a | (uint32_t)b); }
+static inline int32_t ril_i32_xor(int32_t a, int32_t b) { return (int32_t)((uint32_t)a ^ (uint32_t)b); }
+static inline int32_t ril_i32_shl(int32_t a, int32_t b) {
+    if (b < 0 || b >= 32) return 0;
+    return (int32_t)(((uint32_t)a) << (unsigned)b);
+}
+static inline int32_t ril_i32_shr(int32_t a, int32_t b) {
+    unsigned s = b <= 0 ? 0u : (b > 31 ? 31u : (unsigned)b);
+    uint32_t ua = (uint32_t)a;
+    if ((ua & UINT32_C(0x80000000)) != UINT32_C(0)) {
+        return (int32_t)(s == 0u ? ua : ((ua >> s) | (~UINT32_C(0) << (32u - s))));
+    }
+    return (int32_t)(ua >> s);
+}
+static inline int32_t ril_i32_neg(int32_t a) { return (int32_t)(UINT32_C(0) - (uint32_t)a); }
+static inline uint64_t ril_i32_eq(int32_t a, int32_t b) { return a == b ? RIL_TAG_TRUE : RIL_TAG_FALSE; }
+static inline uint64_t ril_i32_ne(int32_t a, int32_t b) { return a != b ? RIL_TAG_TRUE : RIL_TAG_FALSE; }
+static inline uint64_t ril_i32_lt(int32_t a, int32_t b) { return a < b ? RIL_TAG_TRUE : RIL_TAG_FALSE; }
+static inline uint64_t ril_i32_le(int32_t a, int32_t b) { return a <= b ? RIL_TAG_TRUE : RIL_TAG_FALSE; }
+static inline uint64_t ril_i32_gt(int32_t a, int32_t b) { return a > b ? RIL_TAG_TRUE : RIL_TAG_FALSE; }
+static inline uint64_t ril_i32_ge(int32_t a, int32_t b) { return a >= b ? RIL_TAG_TRUE : RIL_TAG_FALSE; }
+
+/* --- Volatile MMIO register access (`std/sys::Mmio`, valid on freestanding MCUs) --- */
+static inline uint64_t ril_sys_mmio_read_u8(RilCoreRuntime *rt, uint64_t addr) {
+    (void)rt;
+    return ril_tag_int((int64_t)(*(const volatile uint8_t *)(uintptr_t)addr));
+}
+static inline void ril_sys_mmio_write_u8(RilCoreRuntime *rt, uint64_t addr, uint64_t val) {
+    (void)rt;
+    *(volatile uint8_t *)(uintptr_t)addr = (uint8_t)val;
+}
+static inline uint64_t ril_sys_mmio_read_u16(RilCoreRuntime *rt, uint64_t addr) {
+    (void)rt;
+    return ril_tag_int((int64_t)(*(const volatile uint16_t *)(uintptr_t)addr));
+}
+static inline void ril_sys_mmio_write_u16(RilCoreRuntime *rt, uint64_t addr, uint64_t val) {
+    (void)rt;
+    *(volatile uint16_t *)(uintptr_t)addr = (uint16_t)val;
+}
+static inline uint64_t ril_sys_mmio_read_u32(RilCoreRuntime *rt, uint64_t addr) {
+    (void)rt;
+    return ril_tag_int((int64_t)(*(const volatile uint32_t *)(uintptr_t)addr));
+}
+static inline void ril_sys_mmio_write_u32(RilCoreRuntime *rt, uint64_t addr, uint64_t val) {
+    (void)rt;
+    *(volatile uint32_t *)(uintptr_t)addr = (uint32_t)val;
+}
 
 /* @ril-section: OS_HOST */
 #ifndef RIL_FREESTANDING
@@ -3918,9 +4056,9 @@ static inline float ril_math_round_f32_raw(RilCoreRuntime *rt, float a) {
 /* @ril-end-section */
 
 /* @ril-section: ATOMICS */
-/* --- Hardware atomics --- */
+/* --- Width-specialized hardware atomics (8/32/64-bit) --- */
 
-#if !defined(__STDC_NO_ATOMICS__)
+#if !defined(__STDC_NO_ATOMICS__) && !(defined(RIL_FREESTANDING) && defined(RIL_FREESTANDING_SW_ATOMICS))
 static inline memory_order ril_rmw_order(uint64_t code) {
     switch (code) {
         case 0u: return memory_order_relaxed;
@@ -3953,137 +4091,178 @@ static inline uint64_t ril_sync_fence(RilCoreRuntime *rt) {
     return RIL_TAG_UNIT;
 }
 
-static inline uint64_t ril_atomic_init_stack(RilCoreRuntime *rt, uint64_t slot_buf, uint64_t raw_init) {
-    (void)rt;
-    if (slot_buf == 0u) return ril_tag_int(0);
-    _Atomic uint64_t *p = (_Atomic uint64_t *)(uintptr_t)slot_buf;
-    atomic_init(p, raw_init);
-    return ril_encode_ptr((void *)p);
+#define RIL_DEFINE_C11_ATOMIC_WIDTH(W, T) \
+static inline uint64_t ril_atomic_init_stack_##W(RilCoreRuntime *rt, uint64_t slot_buf, uint64_t raw_init) { \
+    (void)rt; \
+    if (slot_buf == 0u) return ril_tag_int(0); \
+    *(uint64_t *)(uintptr_t)slot_buf = 0u; \
+    _Atomic T *p = (_Atomic T *)(uintptr_t)slot_buf; \
+    atomic_init(p, (T)raw_init); \
+    return ril_encode_ptr((void *)(uintptr_t)slot_buf); \
+} \
+static inline uint64_t ril_atomic_load_##W(RilCoreRuntime *rt, uint64_t handle, uint64_t ord) { \
+    (void)rt; \
+    _Atomic T *p = (_Atomic T *)ril_decode_ptr(handle); \
+    if (p == NULL) return 0u; \
+    return (uint64_t)atomic_load_explicit(p, ril_load_order(ord)); \
+} \
+static inline void ril_atomic_store_##W(RilCoreRuntime *rt, uint64_t handle, uint64_t val, uint64_t ord) { \
+    (void)rt; \
+    _Atomic T *p = (_Atomic T *)ril_decode_ptr(handle); \
+    if (p != NULL) atomic_store_explicit(p, (T)val, ril_store_order(ord)); \
+} \
+static inline uint64_t ril_atomic_swap_##W(RilCoreRuntime *rt, uint64_t handle, uint64_t val, uint64_t ord) { \
+    (void)rt; \
+    _Atomic T *p = (_Atomic T *)ril_decode_ptr(handle); \
+    if (p == NULL) return 0u; \
+    return (uint64_t)atomic_exchange_explicit(p, (T)val, ril_rmw_order(ord)); \
+} \
+static inline uint64_t ril_atomic_fetch_add_##W(RilCoreRuntime *rt, uint64_t handle, uint64_t delta, uint64_t ord) { \
+    (void)rt; \
+    _Atomic T *p = (_Atomic T *)ril_decode_ptr(handle); \
+    if (p == NULL) return 0u; \
+    return (uint64_t)atomic_fetch_add_explicit(p, (T)delta, ril_rmw_order(ord)); \
+} \
+static inline uint64_t ril_atomic_fetch_sub_##W(RilCoreRuntime *rt, uint64_t handle, uint64_t delta, uint64_t ord) { \
+    (void)rt; \
+    _Atomic T *p = (_Atomic T *)ril_decode_ptr(handle); \
+    if (p == NULL) return 0u; \
+    return (uint64_t)atomic_fetch_sub_explicit(p, (T)delta, ril_rmw_order(ord)); \
+} \
+static inline uint64_t ril_atomic_cas_##W( \
+    RilCoreRuntime *rt, uint64_t handle, uint64_t expected, uint64_t desired, \
+    uint64_t packed_orders, uint64_t out_prev \
+) { \
+    (void)rt; \
+    _Atomic T *p = (_Atomic T *)ril_decode_ptr(handle); \
+    if (p == NULL) { \
+        if (out_prev != 0u) *(uint64_t *)(uintptr_t)out_prev = 0u; \
+        return RIL_TAG_FALSE; \
+    } \
+    T exp = (T)expected; \
+    bool ok = atomic_compare_exchange_strong_explicit( \
+        p, &exp, (T)desired, \
+        ril_rmw_order(packed_orders & 0xFFu), \
+        ril_load_order((packed_orders >> 8) & 0xFFu) \
+    ); \
+    if (out_prev != 0u) *(uint64_t *)(uintptr_t)out_prev = (uint64_t)exp; \
+    return ok ? RIL_TAG_TRUE : RIL_TAG_FALSE; \
 }
 
-static inline uint64_t ril_atomic_load(RilCoreRuntime *rt, uint64_t handle, uint64_t ord) {
-    (void)rt;
-    _Atomic uint64_t *p = (_Atomic uint64_t *)ril_decode_ptr(handle);
-    if (p == NULL) return 0u;
-    return atomic_load_explicit(p, ril_load_order(ord));
-}
-
-static inline void ril_atomic_store(RilCoreRuntime *rt, uint64_t handle, uint64_t val, uint64_t ord) {
-    (void)rt;
-    _Atomic uint64_t *p = (_Atomic uint64_t *)ril_decode_ptr(handle);
-    if (p != NULL) atomic_store_explicit(p, val, ril_store_order(ord));
-}
-
-static inline uint64_t ril_atomic_swap(RilCoreRuntime *rt, uint64_t handle, uint64_t val, uint64_t ord) {
-    (void)rt;
-    _Atomic uint64_t *p = (_Atomic uint64_t *)ril_decode_ptr(handle);
-    if (p == NULL) return 0u;
-    return atomic_exchange_explicit(p, val, ril_rmw_order(ord));
-}
-
-static inline uint64_t ril_atomic_fetch_add(RilCoreRuntime *rt, uint64_t handle, uint64_t delta, uint64_t ord) {
-    (void)rt;
-    _Atomic uint64_t *p = (_Atomic uint64_t *)ril_decode_ptr(handle);
-    if (p == NULL) return 0u;
-    return atomic_fetch_add_explicit(p, delta, ril_rmw_order(ord));
-}
-
-static inline uint64_t ril_atomic_fetch_sub(RilCoreRuntime *rt, uint64_t handle, uint64_t delta, uint64_t ord) {
-    (void)rt;
-    _Atomic uint64_t *p = (_Atomic uint64_t *)ril_decode_ptr(handle);
-    if (p == NULL) return 0u;
-    return atomic_fetch_sub_explicit(p, delta, ril_rmw_order(ord));
-}
-
-static inline uint64_t ril_atomic_cas(
-    RilCoreRuntime *rt,
-    uint64_t handle,
-    uint64_t expected,
-    uint64_t desired,
-    uint64_t packed_orders,
-    uint64_t out_prev
-) {
-    (void)rt;
-    _Atomic uint64_t *p = (_Atomic uint64_t *)ril_decode_ptr(handle);
-    if (p == NULL) {
-        if (out_prev != 0u) *(uint64_t *)(uintptr_t)out_prev = 0u;
-        return RIL_TAG_FALSE;
-    }
-    uint64_t exp = expected;
-    bool ok = atomic_compare_exchange_strong_explicit(
-        p, &exp, desired,
-        ril_rmw_order(packed_orders & 0xFFu),
-        ril_load_order((packed_orders >> 8) & 0xFFu)
-    );
-    if (out_prev != 0u) *(uint64_t *)(uintptr_t)out_prev = exp;
-    return ok ? RIL_TAG_TRUE : RIL_TAG_FALSE;
-}
+RIL_DEFINE_C11_ATOMIC_WIDTH(8, uint8_t)
+RIL_DEFINE_C11_ATOMIC_WIDTH(32, uint32_t)
+RIL_DEFINE_C11_ATOMIC_WIDTH(64, uint64_t)
+#undef RIL_DEFINE_C11_ATOMIC_WIDTH
 
 static inline void ril_atomic_fence(RilCoreRuntime *rt, uint64_t ord) {
     (void)rt;
     atomic_thread_fence(ril_rmw_order(ord));
 }
 #else
+#ifdef RIL_FREESTANDING
+#ifndef RIL_IRQ_HOOKS_DECLARED
+#define RIL_IRQ_HOOKS_DECLARED
+extern uint32_t ril_irq_disable(void);
+extern void ril_irq_restore(uint32_t state);
+#endif
+#define RIL_SW_ATOMIC_ENTER() uint32_t _ril_irq_st = ril_irq_disable()
+#define RIL_SW_ATOMIC_EXIT() ril_irq_restore(_ril_irq_st)
+#else
+#define RIL_SW_ATOMIC_ENTER() ((void)0)
+#define RIL_SW_ATOMIC_EXIT() ((void)0)
+#endif
+
 static inline uint64_t ril_sync_fence(RilCoreRuntime *rt) { (void)rt; return RIL_TAG_UNIT; }
-static inline uint64_t ril_atomic_init_stack(RilCoreRuntime *rt, uint64_t slot_buf, uint64_t raw_init) {
-    (void)rt;
-    if (slot_buf == 0u) return ril_tag_int(0);
-    volatile uint64_t *p = (volatile uint64_t *)(uintptr_t)slot_buf;
-    *p = raw_init;
-    return ril_encode_ptr((void *)(uintptr_t)slot_buf);
+
+#define RIL_DEFINE_SW_ATOMIC_WIDTH(W, T, LOCK_RW) \
+static inline uint64_t ril_atomic_init_stack_##W(RilCoreRuntime *rt, uint64_t slot_buf, uint64_t raw_init) { \
+    (void)rt; \
+    if (slot_buf == 0u) return ril_tag_int(0); \
+    *(uint64_t *)(uintptr_t)slot_buf = 0u; \
+    *(volatile T *)(uintptr_t)slot_buf = (T)raw_init; \
+    return ril_encode_ptr((void *)(uintptr_t)slot_buf); \
+} \
+static inline uint64_t ril_atomic_load_##W(RilCoreRuntime *rt, uint64_t h, uint64_t o) { \
+    (void)rt; (void)o; \
+    volatile T *p = (volatile T *)ril_decode_ptr(h); \
+    if (p == NULL) return 0u; \
+    T v; \
+    if (LOCK_RW) { RIL_SW_ATOMIC_ENTER(); v = *p; RIL_SW_ATOMIC_EXIT(); } else { v = *p; } \
+    return (uint64_t)v; \
+} \
+static inline void ril_atomic_store_##W(RilCoreRuntime *rt, uint64_t h, uint64_t v, uint64_t o) { \
+    (void)rt; (void)o; \
+    volatile T *p = (volatile T *)ril_decode_ptr(h); \
+    if (p == NULL) return; \
+    if (LOCK_RW) { RIL_SW_ATOMIC_ENTER(); *p = (T)v; RIL_SW_ATOMIC_EXIT(); } else { *p = (T)v; } \
+} \
+static inline uint64_t ril_atomic_swap_##W(RilCoreRuntime *rt, uint64_t h, uint64_t v, uint64_t o) { \
+    (void)rt; (void)o; \
+    volatile T *p = (volatile T *)ril_decode_ptr(h); \
+    if (p == NULL) return 0u; \
+    RIL_SW_ATOMIC_ENTER(); \
+    T old = *p; \
+    *p = (T)v; \
+    RIL_SW_ATOMIC_EXIT(); \
+    return (uint64_t)old; \
+} \
+static inline uint64_t ril_atomic_fetch_add_##W(RilCoreRuntime *rt, uint64_t h, uint64_t d, uint64_t o) { \
+    (void)rt; (void)o; \
+    volatile T *p = (volatile T *)ril_decode_ptr(h); \
+    if (p == NULL) return 0u; \
+    RIL_SW_ATOMIC_ENTER(); \
+    T old = *p; \
+    *p = (T)(old + (T)d); \
+    RIL_SW_ATOMIC_EXIT(); \
+    return (uint64_t)old; \
+} \
+static inline uint64_t ril_atomic_fetch_sub_##W(RilCoreRuntime *rt, uint64_t h, uint64_t d, uint64_t o) { \
+    (void)rt; (void)o; \
+    volatile T *p = (volatile T *)ril_decode_ptr(h); \
+    if (p == NULL) return 0u; \
+    RIL_SW_ATOMIC_ENTER(); \
+    T old = *p; \
+    *p = (T)(old - (T)d); \
+    RIL_SW_ATOMIC_EXIT(); \
+    return (uint64_t)old; \
+} \
+static inline uint64_t ril_atomic_cas_##W(RilCoreRuntime *rt, uint64_t h, uint64_t exp, uint64_t des, uint64_t ord, uint64_t out_prev) { \
+    (void)rt; (void)ord; \
+    volatile T *p = (volatile T *)ril_decode_ptr(h); \
+    if (p == NULL) { if (out_prev) *(uint64_t *)(uintptr_t)out_prev = 0u; return RIL_TAG_FALSE; } \
+    RIL_SW_ATOMIC_ENTER(); \
+    T cur = *p; \
+    bool eq = (cur == (T)exp); \
+    if (eq) { *p = (T)des; } \
+    RIL_SW_ATOMIC_EXIT(); \
+    if (out_prev) *(uint64_t *)(uintptr_t)out_prev = (uint64_t)cur; \
+    return eq ? RIL_TAG_TRUE : RIL_TAG_FALSE; \
 }
-static inline uint64_t ril_atomic_load(RilCoreRuntime *rt, uint64_t h, uint64_t o) {
-    (void)rt; (void)o;
-    volatile uint64_t *p = (volatile uint64_t *)ril_decode_ptr(h);
-    return p ? *p : 0u;
-}
-static inline void ril_atomic_store(RilCoreRuntime *rt, uint64_t h, uint64_t v, uint64_t o) {
-    (void)rt; (void)o;
-    volatile uint64_t *p = (volatile uint64_t *)ril_decode_ptr(h);
-    if (p) *p = v;
-}
-static inline uint64_t ril_atomic_swap(RilCoreRuntime *rt, uint64_t h, uint64_t v, uint64_t o) {
-    (void)rt; (void)o;
-    volatile uint64_t *p = (volatile uint64_t *)ril_decode_ptr(h);
-    if (!p) return 0u;
-    uint64_t old = *p; *p = v; return old;
-}
-static inline uint64_t ril_atomic_fetch_add(RilCoreRuntime *rt, uint64_t h, uint64_t d, uint64_t o) {
-    (void)rt; (void)o;
-    volatile uint64_t *p = (volatile uint64_t *)ril_decode_ptr(h);
-    if (!p) return 0u;
-    uint64_t old = *p; *p = old + d; return old;
-}
-static inline uint64_t ril_atomic_fetch_sub(RilCoreRuntime *rt, uint64_t h, uint64_t d, uint64_t o) {
-    (void)rt; (void)o;
-    volatile uint64_t *p = (volatile uint64_t *)ril_decode_ptr(h);
-    if (!p) return 0u;
-    uint64_t old = *p; *p = old - d; return old;
-}
-static inline uint64_t ril_atomic_cas(RilCoreRuntime *rt, uint64_t h, uint64_t exp, uint64_t des, uint64_t ord, uint64_t out_prev) {
-    (void)rt; (void)ord;
-    volatile uint64_t *p = (volatile uint64_t *)ril_decode_ptr(h);
-    if (!p) { if (out_prev) *(uint64_t *)(uintptr_t)out_prev = 0u; return RIL_TAG_FALSE; }
-    uint64_t cur = *p;
-    if (out_prev) *(uint64_t *)(uintptr_t)out_prev = cur;
-    if (cur == exp) { *p = des; return RIL_TAG_TRUE; }
-    return RIL_TAG_FALSE;
-}
+
+RIL_DEFINE_SW_ATOMIC_WIDTH(8, uint8_t, 0)
+RIL_DEFINE_SW_ATOMIC_WIDTH(32, uint32_t, 0)
+RIL_DEFINE_SW_ATOMIC_WIDTH(64, uint64_t, 1)
+#undef RIL_DEFINE_SW_ATOMIC_WIDTH
+#undef RIL_SW_ATOMIC_ENTER
+#undef RIL_SW_ATOMIC_EXIT
+
 static inline void ril_atomic_fence(RilCoreRuntime *rt, uint64_t o) { (void)rt; (void)o; }
 #endif
 
 #ifndef RIL_FREESTANDING
-static inline uint64_t ril_atomic_alloc(RilCoreRuntime *rt, uint64_t raw_init) {
-    (void)rt;
-    void *mem = ril_alloc_mem(sizeof(uint64_t));
-    if (mem == NULL) return ril_tag_int(0);
-#if !defined(__STDC_NO_ATOMICS__)
-    atomic_init((_Atomic uint64_t *)mem, raw_init);
-#else
-    *(volatile uint64_t *)mem = raw_init;
-#endif
-    return ril_encode_ptr(mem);
+#define RIL_DEFINE_ATOMIC_ALLOC_WIDTH(W, T) \
+static inline uint64_t ril_atomic_alloc_##W(RilCoreRuntime *rt, uint64_t raw_init) { \
+    (void)rt; \
+    void *mem = ril_alloc_mem(sizeof(uint64_t)); \
+    if (mem == NULL) return ril_tag_int(0); \
+    *(uint64_t *)mem = 0u; \
+    return ril_atomic_init_stack_##W(rt, (uint64_t)(uintptr_t)mem, raw_init); \
 }
+
+RIL_DEFINE_ATOMIC_ALLOC_WIDTH(8, uint8_t)
+RIL_DEFINE_ATOMIC_ALLOC_WIDTH(32, uint32_t)
+RIL_DEFINE_ATOMIC_ALLOC_WIDTH(64, uint64_t)
+#undef RIL_DEFINE_ATOMIC_ALLOC_WIDTH
 
 static inline void ril_atomic_free(RilCoreRuntime *rt, uint64_t handle) {
     (void)rt;
@@ -4822,6 +5001,157 @@ static inline uint64_t ril_aio_cancel(RilCoreRuntime *rt, uint64_t op_id) {
     return RIL_TAG_UNIT;
 }
 #endif /* !RIL_FREESTANDING */
+/* @ril-end-section */
+
+/* @ril-section: STATIC_IRQ */
+/* --- Controlled `.bss` static critical sections & IRQ-safe byte rings (`std/sys::Static`) --- */
+typedef struct RilIrqRing {
+    _Alignas(8) uint8_t *data;
+    uint32_t cap;
+    uint32_t head;
+    uint32_t tail;
+    uint32_t len;
+} RilIrqRing;
+
+#ifdef RIL_FREESTANDING
+#ifndef RIL_IRQ_HOOKS_DECLARED
+#define RIL_IRQ_HOOKS_DECLARED
+extern uint32_t ril_irq_disable(void);
+extern void ril_irq_restore(uint32_t state);
+#endif
+static inline uint64_t ril_static_irq_enter(RilCoreRuntime *rt) {
+    (void)rt;
+    return ril_tag_int((int64_t)(uint64_t)ril_irq_disable());
+}
+static inline void ril_static_irq_exit(RilCoreRuntime *rt, uint64_t state) {
+    (void)rt;
+    ril_irq_restore((uint32_t)(uint64_t)ril_untag_int(state));
+}
+#elif defined(_WIN32)
+static SRWLOCK ril_static_irq_mu = SRWLOCK_INIT;
+static _Thread_local uint32_t ril_static_irq_depth = 0u;
+static inline uint64_t ril_static_irq_enter(RilCoreRuntime *rt) {
+    (void)rt;
+    uint32_t prev = ril_static_irq_depth;
+    if (prev == 0u) {
+        AcquireSRWLockExclusive(&ril_static_irq_mu);
+    }
+    ril_static_irq_depth = prev + 1u;
+    return ril_tag_int((int64_t)(prev != 0u ? 1 : 0));
+}
+static inline void ril_static_irq_exit(RilCoreRuntime *rt, uint64_t state) {
+    (void)rt;
+    (void)state;
+    if (ril_static_irq_depth > 0u) {
+        ril_static_irq_depth--;
+        if (ril_static_irq_depth == 0u) {
+            ReleaseSRWLockExclusive(&ril_static_irq_mu);
+        }
+    }
+}
+#else
+static pthread_mutex_t ril_static_irq_mu = PTHREAD_MUTEX_INITIALIZER;
+static _Thread_local uint32_t ril_static_irq_depth = 0u;
+static inline uint64_t ril_static_irq_enter(RilCoreRuntime *rt) {
+    (void)rt;
+    uint32_t prev = ril_static_irq_depth;
+    if (prev == 0u) {
+        pthread_mutex_lock(&ril_static_irq_mu);
+    }
+    ril_static_irq_depth = prev + 1u;
+    return ril_tag_int((int64_t)(prev != 0u ? 1 : 0));
+}
+static inline void ril_static_irq_exit(RilCoreRuntime *rt, uint64_t state) {
+    (void)rt;
+    (void)state;
+    if (ril_static_irq_depth > 0u) {
+        ril_static_irq_depth--;
+        if (ril_static_irq_depth == 0u) {
+            pthread_mutex_unlock(&ril_static_irq_mu);
+        }
+    }
+}
+#endif
+
+static inline uint64_t ril_static_critical_addr(RilCoreRuntime *rt, uint64_t cell) {
+    (void)rt;
+    void *p = ril_decode_ptr(cell);
+    return p == NULL ? RIL_TAG_UNIT : (uint64_t)(uintptr_t)p;
+}
+
+static inline uint64_t ril_static_critical_get(RilCoreRuntime *rt, uint64_t cell, uint64_t out_buf) {
+    void *p = ril_decode_ptr(cell);
+    if (p == NULL) return RIL_TAG_UNIT;
+    uint64_t st = ril_static_irq_enter(rt);
+    uint64_t out;
+    if (out_buf == 0u) {
+        out = *(const uint64_t *)p;
+    } else {
+        out = ril_sret_copy(rt, out_buf, (uint64_t)(uintptr_t)p);
+    }
+    ril_static_irq_exit(rt, st);
+    return out;
+}
+
+static inline void ril_static_critical_set(RilCoreRuntime *rt, uint64_t cell, uint64_t val, uint64_t is_record) {
+    void *p = ril_decode_ptr(cell);
+    if (p == NULL) return;
+    uint64_t st = ril_static_irq_enter(rt);
+    if (is_record == 0u) {
+        *(uint64_t *)p = val;
+    } else if (val != 0u && (val & 7u) == 0u) {
+        RilSeqHeader *dst_h = (RilSeqHeader *)p;
+        const RilSeqHeader *src_h = (const RilSeqHeader *)(uintptr_t)val;
+        size_t n = dst_h->len < src_h->len ? dst_h->len : src_h->len;
+        ril_memcpy(
+            (uint8_t *)p + sizeof(RilSeqHeader),
+            (const uint8_t *)(uintptr_t)val + sizeof(RilSeqHeader),
+            n * sizeof(uint64_t)
+        );
+    }
+    ril_static_irq_exit(rt, st);
+}
+
+static inline uint64_t ril_static_ring_push(RilCoreRuntime *rt, uint64_t ring_h, uint64_t byte_v) {
+    RilIrqRing *r = (RilIrqRing *)ril_decode_ptr(ring_h);
+    if (r == NULL) return RIL_TAG_FALSE;
+    uint8_t b = (uint8_t)ril_untag_int(byte_v);
+    uint64_t st = ril_static_irq_enter(rt);
+    bool pushed = false;
+    if (r->data != NULL && r->cap > 0u && r->len < r->cap) {
+        r->data[r->tail] = b;
+        uint32_t next = r->tail + 1u;
+        r->tail = (next == r->cap) ? 0u : next;
+        r->len++;
+        pushed = true;
+    }
+    ril_static_irq_exit(rt, st);
+    return pushed ? RIL_TAG_TRUE : RIL_TAG_FALSE;
+}
+
+static inline uint64_t ril_static_ring_pop(RilCoreRuntime *rt, uint64_t ring_h) {
+    RilIrqRing *r = (RilIrqRing *)ril_decode_ptr(ring_h);
+    if (r == NULL) return ril_tag_int(-1);
+    uint64_t st = ril_static_irq_enter(rt);
+    int64_t out = -1;
+    if (r->data != NULL && r->cap > 0u && r->len > 0u) {
+        out = (int64_t)r->data[r->head];
+        uint32_t next = r->head + 1u;
+        r->head = (next == r->cap) ? 0u : next;
+        r->len--;
+    }
+    ril_static_irq_exit(rt, st);
+    return ril_tag_int(out);
+}
+
+static inline uint64_t ril_static_ring_len(RilCoreRuntime *rt, uint64_t ring_h) {
+    RilIrqRing *r = (RilIrqRing *)ril_decode_ptr(ring_h);
+    if (r == NULL) return ril_tag_int(0);
+    uint64_t st = ril_static_irq_enter(rt);
+    uint32_t n = r->len;
+    ril_static_irq_exit(rt, st);
+    return ril_tag_int((int64_t)n);
+}
 /* @ril-end-section */
 
 #ifdef __cplusplus

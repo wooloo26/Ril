@@ -821,7 +821,19 @@ fn emit_instruction(w: &mut JsWriter, dst: Register, inst: &Instruction) {
             };
             w.line(&format!("        $r{d} = {expr};"));
         }
-        Instruction::StackCompositeInit { .. } => {
+        Instruction::StackCompositeInit { .. }
+        | Instruction::StaticSlotAddr(_)
+        | Instruction::ConstU32(_)
+        | Instruction::ConstI32(_)
+        | Instruction::UnboxU32(_)
+        | Instruction::UnboxI32(_)
+        | Instruction::U32ToSmallInt(_)
+        | Instruction::I32ToSmallInt(_)
+        | Instruction::U32BinOp { .. }
+        | Instruction::I32BinOp { .. }
+        | Instruction::I32Neg(_)
+        | Instruction::U32WrapOp { .. }
+        | Instruction::U32BitUnary { .. } => {
             w.line(&format!("        $r{d} = $UNIT;"));
         }
         Instruction::StackSretBuf(_) => {
@@ -1555,16 +1567,46 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         RuntimeOp::ArraySplitView => format!("$ops.arraySplitView($rt, {a0}, {a1}, {a2})"),
         RuntimeOp::ArraySplitCommit => format!("$ops.arraySplitCommit($rt, {a0}, {a1}, {a2})"),
         RuntimeOp::SyncFence => "$UNIT".to_owned(),
-        RuntimeOp::AtomicInitStack => format!("$ops.atomicInitStack($rt, {a0}, {a1})"),
-        RuntimeOp::AtomicAlloc => format!("$ops.atomicAlloc($rt, {a0})"),
+        RuntimeOp::AtomicInitStack8 => format!("$ops.atomicInitStack($rt, {a0}, {a1}, 8)"),
+        RuntimeOp::AtomicInitStack32 => format!("$ops.atomicInitStack($rt, {a0}, {a1}, 32)"),
+        RuntimeOp::AtomicInitStack64 => format!("$ops.atomicInitStack($rt, {a0}, {a1}, 64)"),
+        RuntimeOp::AtomicAlloc8 => format!("$ops.atomicAlloc($rt, {a0}, 8)"),
+        RuntimeOp::AtomicAlloc32 => format!("$ops.atomicAlloc($rt, {a0}, 32)"),
+        RuntimeOp::AtomicAlloc64 => format!("$ops.atomicAlloc($rt, {a0}, 64)"),
         RuntimeOp::AtomicFree => format!("$ops.atomicFree($rt, {a0})"),
-        RuntimeOp::AtomicLoad => format!("$ops.atomicLoad($rt, {a0}, {a1})"),
-        RuntimeOp::AtomicStore => format!("$ops.atomicStore($rt, {a0}, {a1}, {a2})"),
-        RuntimeOp::AtomicSwap => format!("$ops.atomicSwap($rt, {a0}, {a1}, {a2})"),
-        RuntimeOp::AtomicFetchAdd => format!("$ops.atomicFetchAdd($rt, {a0}, {a1}, {a2})"),
-        RuntimeOp::AtomicFetchSub => format!("$ops.atomicFetchSub($rt, {a0}, {a1}, {a2})"),
-        RuntimeOp::AtomicCas => format!("$ops.atomicCas($rt, {a0}, {a1}, {a2}, {a3}, {a4})"),
+        RuntimeOp::AtomicLoad8 => format!("$ops.atomicLoad($rt, {a0}, {a1}, 8)"),
+        RuntimeOp::AtomicLoad32 => format!("$ops.atomicLoad($rt, {a0}, {a1}, 32)"),
+        RuntimeOp::AtomicLoad64 => format!("$ops.atomicLoad($rt, {a0}, {a1}, 64)"),
+        RuntimeOp::AtomicStore8 => format!("$ops.atomicStore($rt, {a0}, {a1}, {a2}, 8)"),
+        RuntimeOp::AtomicStore32 => format!("$ops.atomicStore($rt, {a0}, {a1}, {a2}, 32)"),
+        RuntimeOp::AtomicStore64 => format!("$ops.atomicStore($rt, {a0}, {a1}, {a2}, 64)"),
+        RuntimeOp::AtomicSwap8 => format!("$ops.atomicSwap($rt, {a0}, {a1}, {a2}, 8)"),
+        RuntimeOp::AtomicSwap32 => format!("$ops.atomicSwap($rt, {a0}, {a1}, {a2}, 32)"),
+        RuntimeOp::AtomicSwap64 => format!("$ops.atomicSwap($rt, {a0}, {a1}, {a2}, 64)"),
+        RuntimeOp::AtomicFetchAdd8 => format!("$ops.atomicFetchAdd($rt, {a0}, {a1}, {a2}, 8)"),
+        RuntimeOp::AtomicFetchAdd32 => format!("$ops.atomicFetchAdd($rt, {a0}, {a1}, {a2}, 32)"),
+        RuntimeOp::AtomicFetchAdd64 => format!("$ops.atomicFetchAdd($rt, {a0}, {a1}, {a2}, 64)"),
+        RuntimeOp::AtomicFetchSub8 => format!("$ops.atomicFetchSub($rt, {a0}, {a1}, {a2}, 8)"),
+        RuntimeOp::AtomicFetchSub32 => format!("$ops.atomicFetchSub($rt, {a0}, {a1}, {a2}, 32)"),
+        RuntimeOp::AtomicFetchSub64 => format!("$ops.atomicFetchSub($rt, {a0}, {a1}, {a2}, 64)"),
+        RuntimeOp::AtomicCas8 => format!("$ops.atomicCas($rt, {a0}, {a1}, {a2}, {a3}, {a4}, 8)"),
+        RuntimeOp::AtomicCas32 => format!("$ops.atomicCas($rt, {a0}, {a1}, {a2}, {a3}, {a4}, 32)"),
+        RuntimeOp::AtomicCas64 => format!("$ops.atomicCas($rt, {a0}, {a1}, {a2}, {a3}, {a4}, 64)"),
         RuntimeOp::AtomicFence => "$UNIT".to_owned(),
+        RuntimeOp::SysMmioReadU8
+        | RuntimeOp::SysMmioWriteU8
+        | RuntimeOp::SysMmioReadU16
+        | RuntimeOp::SysMmioWriteU16
+        | RuntimeOp::SysMmioReadU32
+        | RuntimeOp::SysMmioWriteU32
+        | RuntimeOp::StaticIrqEnter
+        | RuntimeOp::StaticIrqExit
+        | RuntimeOp::StaticCriticalAddr
+        | RuntimeOp::StaticCriticalGet
+        | RuntimeOp::StaticCriticalSet
+        | RuntimeOp::StaticRingPush
+        | RuntimeOp::StaticRingPop
+        | RuntimeOp::StaticRingLen => "$UNIT".to_owned(),
         RuntimeOp::ParAvailable => "1n".to_owned(),
         RuntimeOp::ParJoin => {
             "($rt.raise(\"ParJoin in straight-line position\"), $UNIT)".to_owned()

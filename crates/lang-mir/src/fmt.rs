@@ -11,6 +11,8 @@ fn fmt_ty(ty: MirTy) -> &'static str {
         MirTy::Bool => "bool",
         MirTy::SmallInt => "smi",
         MirTy::Int => "int",
+        MirTy::IntU32 => "raw_u32",
+        MirTy::IntI32 => "raw_i32",
         MirTy::IntU64 => "raw_u64",
         MirTy::IntI64 => "raw_i64",
         MirTy::F32 => "f32",
@@ -131,6 +133,12 @@ fn fmt_inst(out: &mut String, program: &Program, inst: &Instruction) {
         Instruction::ConstSmallInt(v) => {
             let _ = write!(out, "const.smi {v}");
         }
+        Instruction::ConstU32(v) => {
+            let _ = write!(out, "const.raw_u32 {v}");
+        }
+        Instruction::ConstI32(v) => {
+            let _ = write!(out, "const.raw_i32 {v}");
+        }
         Instruction::ConstU64(v) => {
             let _ = write!(out, "const.raw_u64 {v}");
         }
@@ -139,6 +147,36 @@ fn fmt_inst(out: &mut String, program: &Program, inst: &Instruction) {
         }
         Instruction::RawU64(v) => {
             let _ = write!(out, "const.u64 {v}");
+        }
+        Instruction::UnboxU32(r) => {
+            let _ = write!(out, "unbox_u32 r{}", r.0);
+        }
+        Instruction::UnboxI32(r) => {
+            let _ = write!(out, "unbox_i32 r{}", r.0);
+        }
+        Instruction::U32ToSmallInt(r) => {
+            let _ = write!(out, "u32_to_smi r{}", r.0);
+        }
+        Instruction::I32ToSmallInt(r) => {
+            let _ = write!(out, "i32_to_smi r{}", r.0);
+        }
+        Instruction::U32BinOp { op, left, right } => {
+            let _ = write!(out, "u32.{} r{}, r{}", fmt_int_bin(*op), left.0, right.0);
+        }
+        Instruction::I32BinOp { op, left, right } => {
+            let _ = write!(out, "i32.{} r{}, r{}", fmt_int_bin(*op), left.0, right.0);
+        }
+        Instruction::I32Neg(r) => {
+            let _ = write!(out, "i32.neg r{}", r.0);
+        }
+        Instruction::U32WrapOp { op, left, right } => {
+            let _ = write!(out, "u32.{} r{}, r{}", fmt_wrap_op(*op), left.0, right.0);
+        }
+        Instruction::U32BitUnary { op, value } => {
+            let _ = write!(out, "u32.{} r{}", fmt_bit_un(*op), value.0);
+        }
+        Instruction::StaticSlotAddr(idx) => {
+            let _ = write!(out, "static_slot #{idx}");
         }
         Instruction::BoxU64(r) => {
             let _ = write!(out, "box_u64 r{}", r.0);

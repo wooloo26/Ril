@@ -481,6 +481,33 @@ impl<'a> Collector<'a> {
         }
     }
 
+    pub(in crate::behavior) fn record_interrupt_no_checks(&mut self) {
+        use lang_syntax::syntax::ForbiddenBehavior as FB;
+        let checks = [
+            (FB::Gc, "may allocate on the GC heap"),
+            (FB::Alloc, "may dynamically allocate memory"),
+            (FB::Ctl, "may suspend via unhandled ctl"),
+            (FB::Block, "may block the OS thread"),
+            (FB::Panic, "may panic"),
+            (FB::Abort, "may abort"),
+            (FB::Diverge, "may diverge"),
+        ];
+        for (&def_id, sym) in &self.program.interrupt_fns {
+            let span = self.program.hir.definition(def_id).name.span;
+            for (behavior, phrase) in checks {
+                self.forbid_checks.push(super::ForbidCheck {
+                    span,
+                    behavior,
+                    target: super::ForbidTarget::Owner(Owner::Fn(def_id)),
+                    message: format!(
+                        "interrupt handler `{sym}` {phrase} (interrupt handlers require `@no(Eff::Unbounded)`)"
+                    ),
+                    is_coercion: false,
+                });
+            }
+        }
+    }
+
     fn collect_package_entry_fns(
         &mut self,
         file: FileId,

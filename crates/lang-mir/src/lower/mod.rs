@@ -86,6 +86,21 @@ pub(super) fn lower_with_no(
         for_addr_taken: false,
         caller_strict_flat: entry_strict_flat,
     });
+    for (&def_id, symbol) in &typed.interrupt_fns {
+        let fn_id = lowering.queue(Work::Named {
+            id: def_id,
+            types: BTreeMap::new(),
+            captures: Vec::new(),
+            statics: BTreeMap::new(),
+            alloc_mode: AllocMode::Stack,
+            for_addr_taken: false,
+            caller_strict_flat: true,
+        });
+        lowering.interrupts.push(crate::InterruptFn {
+            symbol: symbol.clone(),
+            function: fn_id,
+        });
+    }
     let mut functions = Vec::new();
     while let Some(work) = lowering.queued.get(functions.len()).cloned() {
         functions.push(lowering.function(work)?);
@@ -98,6 +113,8 @@ pub(super) fn lower_with_no(
         functions,
         source_locs: lowering.source_locs,
         rodata: lowering.rodata,
+        statics: lowering.statics,
+        interrupts: lowering.interrupts,
         tag_names: lowering.tag_names,
         record_shapes: lowering.record_shapes,
         foreign_fns: lowering.foreign_fns,
@@ -120,6 +137,7 @@ pub(super) fn lower_library_with_no(
                 && def.visibility == lang_syntax::syntax::Visibility::Public
                 && !typed.hir.is_stdlib_file(def.name.span.file)
                 && !typed.hir.is_decl_fn(id)
+                && !typed.interrupt_fns.contains_key(&id)
                 && def.name.span.file != FileId::BUILTIN
                 && typed.hir.operation_effect(id).is_none()
             {
@@ -156,6 +174,21 @@ pub(super) fn lower_library_with_no(
             lowering.exports.push(exp);
         }
     }
+    for (&def_id, symbol) in &typed.interrupt_fns {
+        let fn_id = lowering.queue(Work::Named {
+            id: def_id,
+            types: BTreeMap::new(),
+            captures: Vec::new(),
+            statics: BTreeMap::new(),
+            alloc_mode: AllocMode::Stack,
+            for_addr_taken: false,
+            caller_strict_flat: true,
+        });
+        lowering.interrupts.push(crate::InterruptFn {
+            symbol: symbol.clone(),
+            function: fn_id,
+        });
+    }
     let mut functions = Vec::new();
     while let Some(work) = lowering.queued.get(functions.len()).cloned() {
         functions.push(lowering.function(work)?);
@@ -169,6 +202,8 @@ pub(super) fn lower_library_with_no(
         functions,
         source_locs: lowering.source_locs,
         rodata: lowering.rodata,
+        statics: lowering.statics,
+        interrupts: lowering.interrupts,
         tag_names: lowering.tag_names,
         record_shapes: lowering.record_shapes,
         foreign_fns: lowering.foreign_fns,
@@ -211,6 +246,8 @@ pub(super) fn lower_tests_with_no(
             functions,
             source_locs: lowering.source_locs,
             rodata: lowering.rodata,
+            statics: lowering.statics,
+            interrupts: lowering.interrupts,
             tag_names: lowering.tag_names,
             record_shapes: lowering.record_shapes,
             foreign_fns: lowering.foreign_fns,
@@ -241,6 +278,9 @@ struct Lowering<'a> {
     source_locs: Vec<SourceLocEntry>,
     rodata: Vec<crate::ConstBlob>,
     rodata_index: HashMap<[u8; 32], usize>,
+    statics: Vec<crate::StaticSlot>,
+    static_index: HashMap<DefinitionId, usize>,
+    interrupts: Vec<crate::InterruptFn>,
     tag_names: Vec<String>,
     tag_index: HashMap<String, u32>,
     record_shapes: Vec<Vec<(String, bool)>>,
@@ -291,6 +331,9 @@ impl<'a> Lowering<'a> {
             source_locs: Vec::new(),
             rodata: Vec::new(),
             rodata_index: HashMap::new(),
+            statics: Vec::new(),
+            static_index: HashMap::new(),
+            interrupts: Vec::new(),
             tag_names: reserved_tags,
             tag_index,
             record_shapes: Vec::new(),
@@ -430,6 +473,7 @@ pub(super) enum ScopeAction {
     CommitSplit(Register, Register, Register),
     UnlockMutex(Register),
     FreeMutex(Register),
+    StaticIrqExit(Register),
     Defer {
         function: FunctionId,
         capture_args: Vec<Register>,
@@ -656,7 +700,38 @@ impl<'a> Builder<'_, 'a> {
             | Instruction::F32Cmp { .. } => MirTy::Bool,
             Instruction::Handle(v) if (v & 0b111) == 0b100 => MirTy::Unit,
             Instruction::Handle(_) => MirTy::Any,
-            Instruction::ConstSmallInt(_) => MirTy::SmallInt,
+            Instruction::ConstSmallInt(_) | Instruction::StaticSlotAddr(_) => MirTy::SmallInt,
+            Instruction::ConstU32(_) | Instruction::UnboxU32(_) | Instruction::U32WrapOp { .. } => {
+                MirTy::IntU32
+            }
+            Instruction::ConstI32(_) | Instruction::UnboxI32(_) | Instruction::I32Neg(_) => {
+                MirTy::IntI32
+            }
+            Instruction::U32ToSmallInt(_) | Instruction::I32ToSmallInt(_) => MirTy::SmallInt,
+            Instruction::U32BinOp { op, .. } => match op {
+                IntBinOp::Eq
+                | IntBinOp::Ne
+                | IntBinOp::Lt
+                | IntBinOp::Le
+                | IntBinOp::Gt
+                | IntBinOp::Ge => MirTy::Bool,
+                _ => MirTy::IntU32,
+            },
+            Instruction::I32BinOp { op, .. } => match op {
+                IntBinOp::Eq
+                | IntBinOp::Ne
+                | IntBinOp::Lt
+                | IntBinOp::Le
+                | IntBinOp::Gt
+                | IntBinOp::Ge => MirTy::Bool,
+                _ => MirTy::IntI32,
+            },
+            Instruction::U32BitUnary { op, .. } => match op {
+                crate::BitUnaryOp::Clz | crate::BitUnaryOp::Ctz | crate::BitUnaryOp::Popcount => {
+                    MirTy::SmallInt
+                }
+                crate::BitUnaryOp::Bswap | crate::BitUnaryOp::RevBits => MirTy::IntU32,
+            },
             Instruction::ConstU64(_) | Instruction::UnboxU64(_) | Instruction::U64WrapOp { .. } => {
                 MirTy::IntU64
             }
@@ -799,8 +874,15 @@ impl<'a> Builder<'_, 'a> {
                 | RuntimeOp::ArraySplitCommit
                 | RuntimeOp::SyncFence
                 | RuntimeOp::AtomicFree
-                | RuntimeOp::AtomicStore
+                | RuntimeOp::AtomicStore8
+                | RuntimeOp::AtomicStore32
+                | RuntimeOp::AtomicStore64
                 | RuntimeOp::AtomicFence
+                | RuntimeOp::SysMmioWriteU8
+                | RuntimeOp::SysMmioWriteU16
+                | RuntimeOp::SysMmioWriteU32
+                | RuntimeOp::StaticIrqExit
+                | RuntimeOp::StaticCriticalSet
                 | RuntimeOp::MutexUnlock
                 | RuntimeOp::MutexSet
                 | RuntimeOp::MutexFree
@@ -820,13 +902,25 @@ impl<'a> Builder<'_, 'a> {
                 | RuntimeOp::SysBufEqual
                 | RuntimeOp::SysBufResize
                 | RuntimeOp::SysBufResizeF64
-                | RuntimeOp::AtomicCas
+                | RuntimeOp::AtomicCas8
+                | RuntimeOp::AtomicCas32
+                | RuntimeOp::AtomicCas64
+                | RuntimeOp::StaticRingPush
                 | RuntimeOp::MutexTryLock
                 | RuntimeOp::SharedCellCas => MirTy::Bool,
-                RuntimeOp::AtomicLoad
-                | RuntimeOp::AtomicSwap
-                | RuntimeOp::AtomicFetchAdd
-                | RuntimeOp::AtomicFetchSub => MirTy::IntU64,
+                RuntimeOp::AtomicLoad8
+                | RuntimeOp::AtomicLoad32
+                | RuntimeOp::AtomicLoad64
+                | RuntimeOp::AtomicSwap8
+                | RuntimeOp::AtomicSwap32
+                | RuntimeOp::AtomicSwap64
+                | RuntimeOp::AtomicFetchAdd8
+                | RuntimeOp::AtomicFetchAdd32
+                | RuntimeOp::AtomicFetchAdd64
+                | RuntimeOp::AtomicFetchSub8
+                | RuntimeOp::AtomicFetchSub32
+                | RuntimeOp::AtomicFetchSub64 => MirTy::IntU64,
+                RuntimeOp::StaticCriticalAddr => MirTy::Obj,
                 RuntimeOp::TimeNowMs
                 | RuntimeOp::TimeNowNs
                 | RuntimeOp::Len
@@ -856,11 +950,21 @@ impl<'a> Builder<'_, 'a> {
                 | RuntimeOp::SysMmapReadInto
                 | RuntimeOp::SysMmapWriteFrom
                 | RuntimeOp::SysRandomFill
+                | RuntimeOp::SysMmioReadU8
+                | RuntimeOp::SysMmioReadU16
+                | RuntimeOp::SysMmioReadU32
+                | RuntimeOp::StaticIrqEnter
+                | RuntimeOp::StaticRingPop
+                | RuntimeOp::StaticRingLen
                 | RuntimeOp::SysClzU32
                 | RuntimeOp::SysCtzU32
                 | RuntimeOp::SysPopcountU32
-                | RuntimeOp::AtomicInitStack
-                | RuntimeOp::AtomicAlloc
+                | RuntimeOp::AtomicInitStack8
+                | RuntimeOp::AtomicInitStack32
+                | RuntimeOp::AtomicInitStack64
+                | RuntimeOp::AtomicAlloc8
+                | RuntimeOp::AtomicAlloc32
+                | RuntimeOp::AtomicAlloc64
                 | RuntimeOp::ParAvailable
                 | RuntimeOp::MutexNew
                 | RuntimeOp::ChanNew
@@ -1259,6 +1363,9 @@ impl<'a> Builder<'_, 'a> {
                     (Target::Runtime(RuntimeOp::MutexUnlock), vec![m], true)
                 }
                 ScopeAction::FreeMutex(m) => (Target::Runtime(RuntimeOp::MutexFree), vec![m], true),
+                ScopeAction::StaticIrqExit(state) => {
+                    (Target::Runtime(RuntimeOp::StaticIrqExit), vec![state], true)
+                }
                 ScopeAction::Defer {
                     function,
                     capture_args,
@@ -1309,6 +1416,9 @@ impl<'a> Builder<'_, 'a> {
                     }
                     ScopeAction::FreeMutex(m) => {
                         self.runtime(RuntimeOp::MutexFree, vec![m]);
+                    }
+                    ScopeAction::StaticIrqExit(state) => {
+                        self.runtime(RuntimeOp::StaticIrqExit, vec![state]);
                     }
                     ScopeAction::Defer {
                         function,

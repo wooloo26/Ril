@@ -190,7 +190,9 @@ macro_rules! define_runtime_ops {
                         | Self::SysMmapWriteFrom
                         | Self::SysRandomFill
                         | Self::SysExit
-                        | Self::AtomicAlloc
+                        | Self::AtomicAlloc8
+                        | Self::AtomicAlloc32
+                        | Self::AtomicAlloc64
                         | Self::AtomicFree
                         | Self::ParAvailable
                         | Self::MutexNew
@@ -608,18 +610,52 @@ define_runtime_ops! {
     ArraySplitView => { sym: "lrt_array_split_view", takes_rt: true, params: [I64, I64, I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: COLLECTIONS, core_rt: true },
     ArraySplitCommit => { sym: "lrt_array_split_commit", takes_rt: true, params: [I64, I64, I64], ret: Void, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: COLLECTIONS, core_rt: true },
 
-    // Hardware atomics (`std/sys::Atomic`)
+    // Hardware atomics (`std/sys::Atomic`, width-specialized 8/32/64-bit)
     SyncFence => { sym: "lrt_sync_fence", takes_rt: true, params: [], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: ATOMICS, core_rt: true },
-    AtomicInitStack => { sym: "lrt_atomic_init_stack", takes_rt: true, params: [I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: ATOMICS, core_rt: true },
-    AtomicAlloc => { sym: "lrt_atomic_alloc", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: ATOMICS, core_rt: true },
+    AtomicInitStack8 => { sym: "lrt_atomic_init_stack_8", takes_rt: true, params: [I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: ATOMICS, core_rt: true },
+    AtomicInitStack32 => { sym: "lrt_atomic_init_stack_32", takes_rt: true, params: [I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: ATOMICS, core_rt: true },
+    AtomicInitStack64 => { sym: "lrt_atomic_init_stack_64", takes_rt: true, params: [I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: ATOMICS, core_rt: true },
+    AtomicAlloc8 => { sym: "lrt_atomic_alloc_8", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: ATOMICS, core_rt: true },
+    AtomicAlloc32 => { sym: "lrt_atomic_alloc_32", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: ATOMICS, core_rt: true },
+    AtomicAlloc64 => { sym: "lrt_atomic_alloc_64", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: ATOMICS, core_rt: true },
     AtomicFree => { sym: "lrt_atomic_free", takes_rt: true, params: [I64], ret: Void, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: ATOMICS, core_rt: true },
-    AtomicLoad => { sym: "lrt_atomic_load", takes_rt: true, params: [I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: ATOMICS, core_rt: true },
-    AtomicStore => { sym: "lrt_atomic_store", takes_rt: true, params: [I64, I64, I64], ret: Void, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: ATOMICS, core_rt: true },
-    AtomicSwap => { sym: "lrt_atomic_swap", takes_rt: true, params: [I64, I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: ATOMICS, core_rt: true },
-    AtomicFetchAdd => { sym: "lrt_atomic_fetch_add", takes_rt: true, params: [I64, I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: ATOMICS, core_rt: true },
-    AtomicFetchSub => { sym: "lrt_atomic_fetch_sub", takes_rt: true, params: [I64, I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: ATOMICS, core_rt: true },
-    AtomicCas => { sym: "lrt_atomic_cas", takes_rt: true, params: [I64, I64, I64, I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: ATOMICS, core_rt: true },
+    AtomicLoad8 => { sym: "lrt_atomic_load_8", takes_rt: true, params: [I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: ATOMICS, core_rt: true },
+    AtomicLoad32 => { sym: "lrt_atomic_load_32", takes_rt: true, params: [I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: ATOMICS, core_rt: true },
+    AtomicLoad64 => { sym: "lrt_atomic_load_64", takes_rt: true, params: [I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: ATOMICS, core_rt: true },
+    AtomicStore8 => { sym: "lrt_atomic_store_8", takes_rt: true, params: [I64, I64, I64], ret: Void, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: ATOMICS, core_rt: true },
+    AtomicStore32 => { sym: "lrt_atomic_store_32", takes_rt: true, params: [I64, I64, I64], ret: Void, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: ATOMICS, core_rt: true },
+    AtomicStore64 => { sym: "lrt_atomic_store_64", takes_rt: true, params: [I64, I64, I64], ret: Void, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: ATOMICS, core_rt: true },
+    AtomicSwap8 => { sym: "lrt_atomic_swap_8", takes_rt: true, params: [I64, I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: ATOMICS, core_rt: true },
+    AtomicSwap32 => { sym: "lrt_atomic_swap_32", takes_rt: true, params: [I64, I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: ATOMICS, core_rt: true },
+    AtomicSwap64 => { sym: "lrt_atomic_swap_64", takes_rt: true, params: [I64, I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: ATOMICS, core_rt: true },
+    AtomicFetchAdd8 => { sym: "lrt_atomic_fetch_add_8", takes_rt: true, params: [I64, I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: ATOMICS, core_rt: true },
+    AtomicFetchAdd32 => { sym: "lrt_atomic_fetch_add_32", takes_rt: true, params: [I64, I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: ATOMICS, core_rt: true },
+    AtomicFetchAdd64 => { sym: "lrt_atomic_fetch_add_64", takes_rt: true, params: [I64, I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: ATOMICS, core_rt: true },
+    AtomicFetchSub8 => { sym: "lrt_atomic_fetch_sub_8", takes_rt: true, params: [I64, I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: ATOMICS, core_rt: true },
+    AtomicFetchSub32 => { sym: "lrt_atomic_fetch_sub_32", takes_rt: true, params: [I64, I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: ATOMICS, core_rt: true },
+    AtomicFetchSub64 => { sym: "lrt_atomic_fetch_sub_64", takes_rt: true, params: [I64, I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: ATOMICS, core_rt: true },
+    AtomicCas8 => { sym: "lrt_atomic_cas_8", takes_rt: true, params: [I64, I64, I64, I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: ATOMICS, core_rt: true },
+    AtomicCas32 => { sym: "lrt_atomic_cas_32", takes_rt: true, params: [I64, I64, I64, I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: ATOMICS, core_rt: true },
+    AtomicCas64 => { sym: "lrt_atomic_cas_64", takes_rt: true, params: [I64, I64, I64, I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: ATOMICS, core_rt: true },
     AtomicFence => { sym: "lrt_atomic_fence", takes_rt: true, params: [I64], ret: Void, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: ATOMICS, core_rt: true },
+
+    // Volatile MMIO register access (`std/sys::Mmio`, valid on freestanding MCUs)
+    SysMmioReadU8 => { sym: "lrt_sys_mmio_read_u8", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: CORE, core_rt: true },
+    SysMmioWriteU8 => { sym: "lrt_sys_mmio_write_u8", takes_rt: true, params: [I64, I64], ret: Void, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: CORE, core_rt: true },
+    SysMmioReadU16 => { sym: "lrt_sys_mmio_read_u16", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: CORE, core_rt: true },
+    SysMmioWriteU16 => { sym: "lrt_sys_mmio_write_u16", takes_rt: true, params: [I64, I64], ret: Void, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: CORE, core_rt: true },
+    SysMmioReadU32 => { sym: "lrt_sys_mmio_read_u32", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: CORE, core_rt: true },
+    SysMmioWriteU32 => { sym: "lrt_sys_mmio_write_u32", takes_rt: true, params: [I64, I64], ret: Void, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: CORE, core_rt: true },
+
+    // Controlled `.bss` static critical sections and IRQ ring buffers (`std/sys::Static`)
+    StaticIrqEnter => { sym: "lrt_static_irq_enter", takes_rt: true, params: [], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: STATIC_IRQ, core_rt: true },
+    StaticIrqExit => { sym: "lrt_static_irq_exit", takes_rt: true, params: [I64], ret: Void, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: STATIC_IRQ, core_rt: true },
+    StaticCriticalAddr => { sym: "lrt_static_critical_addr", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: STATIC_IRQ, core_rt: true },
+    StaticCriticalGet => { sym: "lrt_static_critical_get", takes_rt: true, params: [I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: STATIC_IRQ, core_rt: true },
+    StaticCriticalSet => { sym: "lrt_static_critical_set", takes_rt: true, params: [I64, I64, I64], ret: Void, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: STATIC_IRQ, core_rt: true },
+    StaticRingPush => { sym: "lrt_static_ring_push", takes_rt: true, params: [I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: STATIC_IRQ, core_rt: true },
+    StaticRingPop => { sym: "lrt_static_ring_pop", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: STATIC_IRQ, core_rt: true },
+    StaticRingLen => { sym: "lrt_static_ring_len", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: STATIC_IRQ, core_rt: true },
 
     // Fork-join data parallelism (`std/par`)
     ParAvailable => { sym: "lrt_par_available", takes_rt: true, params: [], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: PAR_SYNC, core_rt: true },

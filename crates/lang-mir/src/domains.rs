@@ -364,11 +364,23 @@ fn classify_inst_domain(func: &Function, dst: Register, inst: &Instruction) -> M
         | Instruction::BoxU64(_)
         | Instruction::BoxI64(_) => MemDomain::GcHeap,
         Instruction::StaticText(_) | Instruction::StaticBytes(_) => MemDomain::Static,
+        Instruction::StaticSlotAddr(_) => MemDomain::ManualBuf,
         Instruction::Handle(_)
         | Instruction::ConstSmallInt(_)
+        | Instruction::ConstU32(_)
+        | Instruction::ConstI32(_)
         | Instruction::ConstU64(_)
         | Instruction::ConstI64(_)
         | Instruction::RawU64(_)
+        | Instruction::UnboxU32(_)
+        | Instruction::UnboxI32(_)
+        | Instruction::U32ToSmallInt(_)
+        | Instruction::I32ToSmallInt(_)
+        | Instruction::U32BinOp { .. }
+        | Instruction::I32BinOp { .. }
+        | Instruction::I32Neg(_)
+        | Instruction::U32WrapOp { .. }
+        | Instruction::U32BitUnary { .. }
         | Instruction::UnboxU64(_)
         | Instruction::UnboxI64(_)
         | Instruction::U64ToSmallInt(_)
@@ -461,8 +473,13 @@ fn classify_runtime_op_domain(func: &Function, dst: Register, op: RuntimeOp) -> 
         RuntimeOp::SysBufAlloc
             | RuntimeOp::SysBufAllocF64
             | RuntimeOp::SysArenaNew
-            | RuntimeOp::AtomicAlloc
-            | RuntimeOp::AtomicInitStack
+            | RuntimeOp::AtomicAlloc8
+            | RuntimeOp::AtomicAlloc32
+            | RuntimeOp::AtomicAlloc64
+            | RuntimeOp::AtomicInitStack8
+            | RuntimeOp::AtomicInitStack32
+            | RuntimeOp::AtomicInitStack64
+            | RuntimeOp::StaticCriticalAddr
             | RuntimeOp::MutexNew
             | RuntimeOp::ChanNew
     ) {

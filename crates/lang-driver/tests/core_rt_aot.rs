@@ -2937,9 +2937,9 @@ fn par_scale(mut xs: [n]U32, factor |> U32) @no(alloc, Eff::Suspend, panic) -> (
     }
 }
 
-fn bump_atomic(a: Sys::Atomic::AtomicU64, n |> U32) @Sync @no(alloc, Eff::Suspend, panic, abort, diverge) -> |> U32 {
+fn bump_atomic(a: Sys::Atomic::Cell<U64>, n |> U32) @Sync @no(alloc, Eff::Suspend, panic, abort, diverge) -> |> U32 {
     recur 0..n as i {
-        let _ = Sys::Atomic::fetch_add_u64(a, 1)
+        let _ = Sys::Atomic::fetch_add(a, 1)
         recur(i + 1)
     } else {
         n
@@ -2980,21 +2980,21 @@ fn main() @io @no(gc) -> () {
 
     with Sync::with_host()
 
-    let atomic_total = Sys::Atomic::with_u64<U64>(0, \a -> {
+    let atomic_total = Sys::Atomic::with_cell<U64, U64>(0, \a -> {
         let _ = Par::join(
             \-> Par::join(\-> bump_atomic(a, 5000), \-> bump_atomic(a, 5000)),
             \-> Par::join(\-> bump_atomic(a, 5000), \-> bump_atomic(a, 5000)),
         )
-        let cas1 = match Sys::Atomic::compare_exchange_u64(a, 20000, 20042) {
+        let cas1 = match Sys::Atomic::compare_exchange(a, 20000, 20042) {
             Ok(p) -> p == 20000
             Err(_) -> false
         }
-        let cas2 = match Sys::Atomic::compare_exchange_u64(a, 0, 1) {
+        let cas2 = match Sys::Atomic::compare_exchange(a, 0, 1) {
             Err(cur) -> cur == 20042
             Ok(_) -> false
         }
         Sys::Atomic::fence(order: Sys::Atomic::Order::SeqCst)
-        if cas1 && cas2 { Sys::Atomic::load_u64(a) } else { 0 }
+        if cas1 && cas2 { Sys::Atomic::load(a) } else { 0 }
     })
 
     let mutex_res = Sync::Mutex::scoped<Counter, U64>(Counter.{ total: 0, hits: 0 }, \m -> {
@@ -3111,9 +3111,9 @@ use std/par
 use std/sync
 use std/sys
 
-fn spin_inc(a: Sys::Atomic::AtomicU64, n: int) @Sync @no(Eff::Suspend) -> int {
+fn spin_inc(a: Sys::Atomic::Cell<U64>, n: int) @Sync @no(Eff::Suspend) -> int {
     recur 0..n as i {
-        let _ = Sys::Atomic::fetch_add_u64(a, 1)
+        let _ = Sys::Atomic::fetch_add(a, 1)
         recur(i + 1)
     } else {
         n
@@ -3123,7 +3123,7 @@ fn spin_inc(a: Sys::Atomic::AtomicU64, n: int) @Sync @no(Eff::Suspend) -> int {
 fn main() @io -> () {
     Io::with_host(\-> {
         Sync::with_host(\-> {
-            let panic_sibling_count = Sys::Atomic::with_u64(0, \a -> {
+            let panic_sibling_count = Sys::Atomic::with_cell<U64>(0, \a -> {
                 let res = Panic::recover(\-> {
                     with Sync::fence = \-> ()
                     let _ = Par::join<int, int>(
@@ -3136,7 +3136,7 @@ fn main() @io -> () {
                     Err(_) -> true
                     Ok(_) -> false
                 }
-                let final_c = Sys::Atomic::load_u64(a)
+                let final_c = Sys::Atomic::load(a)
                 if panicked { final_c } else { 0 }
             })
 
@@ -3317,12 +3317,12 @@ fn main() -> () {
             Code::E0523,
             NoProfile::NONE,
         ),
-        // 8. Sys::Atomic::with_u64 handle escape -> E0607
+        // 8. Sys::Atomic::with_cell handle escape -> E0607
         (
             r#"
 use std/sys
 fn main() -> () {
-    let _leaked = Sys::Atomic::with_u64(0, \a -> a)
+    let _leaked = Sys::Atomic::with_cell<U64>(0, \a -> a)
     ()
 }
 "#,
@@ -3336,8 +3336,8 @@ use std/sync
 use std/sys
 fn main() @io -> () {
     Sync::with_host(\-> {
-        Sys::Atomic::with_u64(0, \a -> {
-            let _ = Sys::Atomic::load_u64(a, order: Sys::Atomic::Order::Release)
+        Sys::Atomic::with_cell<U64>(0, \a -> {
+            let _ = Sys::Atomic::load(a, order: Sys::Atomic::Order::Release)
             ()
         })
     })
@@ -3443,4 +3443,70 @@ fn main() -> () {
             checked.result.diagnostics
         );
     }
+}
+
+#[test]
+fn batch3_native_atomics_static_and_alignment_proofs() -> Result<(), String> {
+    let src = r#"
+use std/io
+use std/sync
+use std/sys
+
+type State = .{ var count: int |> I32, var bias: int |> I32 }
+
+let g_u8 = Sys::Static::atomic<U8>(255)
+let g_u32 = Sys::Static::atomic<U32>(10)
+let g_i32 = Sys::Static::atomic<I32>(-4)
+let g_state = Sys::Static::critical_cell<State>(State.{ count: 1, bias: -2 })
+let g_scalar = Sys::Static::critical_cell<I32>(-9)
+let g_ring = Sys::Static::ring_u8(4)
+
+fn aligned_ok(addr |> U64 |> Sys::Mmio::Aligned4) -> |> U64 |> Sys::Mmio::Aligned4 {
+    addr
+}
+
+fn main() @io -> () {
+    with Io::with_host()
+    with Sync::with_host()
+    let _ = Sys::Atomic::fetch_add(g_u8, 3)
+    let _ = Sys::Atomic::fetch_add(g_u32, 5)
+    let _ = Sys::Atomic::fetch_sub(g_i32, 6)
+    Sys::Static::with_critical(g_state, \mut s -> {
+        if s.count < 1000 {
+            s.count = s.count + 9
+        }
+        let _ = Sys::Static::ring_push(g_ring, 77)
+        let _ = Sys::Static::ring_push(g_ring, 88)
+        ()
+    })
+    let st = Sys::Static::get_critical(g_state)
+    let old_sc = Sys::Static::get_critical(g_scalar)
+    Sys::Static::set_critical(g_scalar, 123)
+    let new_sc = Sys::Static::get_critical(g_scalar)
+    let r1 = Sys::Static::ring_pop(g_ring) ?? 0
+    let r2 = Sys::Static::ring_pop(g_ring) ?? 0
+    let rlen = Sys::Static::ring_len(g_ring)
+    let a = aligned_ok(0x40000000)
+    let a2 = if (a + 4) <= 0xFFFFFFFF { aligned_ok(a + 4) } else { 0 }
+    let u8_v = Sys::Atomic::load(g_u8)
+    let u32_v = Sys::Atomic::load(g_u32)
+    let i32_v = Sys::Atomic::load(g_i32)
+    Io::println("{u8_v}|{u32_v}|{i32_v}|{st.count}|{st.bias}|{old_sc}|{new_sc}|{r1}|{r2}|{rlen}|{a2}")
+}
+"#;
+    let mut pkg = VirtualPackage::new(Unit::Bin);
+    pkg.insert(pkg.entry.clone(), src.as_bytes().to_vec());
+    let out = Driver
+        .execute_jit(&pkg)
+        .map_err(|diags| format!("batch3 native JIT failed: {diags:#?}"))?;
+    assert!(
+        out.status.success(),
+        "batch3 native JIT failed: stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "2|15|-10|10|-2|-9|123|77|88|0|1073741828"
+    );
+    Ok(())
 }

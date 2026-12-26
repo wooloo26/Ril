@@ -3119,9 +3119,9 @@ fn par_scale(mut xs: [n]U32, factor |> U32) @no(alloc, Eff::Suspend, panic) -> (
     }
 }
 
-fn bump_atomic(a: Sys::Atomic::AtomicU64, n |> U32) @Sync @no(alloc, Eff::Suspend, panic, abort, diverge) -> () {
+fn bump_atomic(a: Sys::Atomic::Cell<U64>, n |> U32) @Sync @no(alloc, Eff::Suspend, panic, abort, diverge) -> () {
     recur 0..n as i {
-        let _ = Sys::Atomic::fetch_add_u64(a, 1)
+        let _ = Sys::Atomic::fetch_add(a, 1)
         recur(i + 1)
     }
 }
@@ -3160,13 +3160,13 @@ fn main() @io @no(gc) -> () {
 
     with Sync::with_host()
 
-    let atomic_total = Sys::Atomic::with_u64<U64>(0, \a -> {
+    let atomic_total = Sys::Atomic::with_cell<U64, U64>(0, \a -> {
         let _ = Par::join(
             \-> Par::join(\-> bump_atomic(a, 4000), \-> bump_atomic(a, 4000)),
             \-> Par::join(\-> bump_atomic(a, 4000), \-> bump_atomic(a, 4000)),
         )
-        match Sys::Atomic::compare_exchange_u64(a, 16000, 16007) {
-            Ok(_) -> Sys::Atomic::load_u64(a)
+        match Sys::Atomic::compare_exchange(a, 16000, 16007) {
+            Ok(_) -> Sys::Atomic::load(a)
             Err(_) -> 0
         }
     })
@@ -3235,7 +3235,7 @@ fn main() @io @no(gc) -> () {
     assert_eq!(out.stdout, b"24768\n16007\n8000\n110\n");
 
     // 2. Freestanding C11 (-ffreestanding -DRIL_FREESTANDING):
-    //    `Atomic::with_u64`, `Array::with_split_mut`, and sequential `Par::join` MUST compile cleanly!
+    //    `Atomic::with_cell`, `Array::with_split_mut`, and sequential `Par::join` MUST compile cleanly!
     let fs_ok_src = r#"
 use @no(alloc)
 use std/eff
@@ -3252,10 +3252,10 @@ pub fn freestanding_par_atomic(seed |> U64) @Sync @no(alloc, Eff::Suspend, panic
         )
         ()
     })
-    Sys::Atomic::with_u64<U64>(seed, \a -> {
-        let _ = Sys::Atomic::fetch_add_u64(a, 5)
+    Sys::Atomic::with_cell<U64, U64>(seed, \a -> {
+        let _ = Sys::Atomic::fetch_add(a, 5)
         Sys::Atomic::fence(order: Sys::Atomic::Order::SeqCst)
-        Sys::Atomic::load_u64(a)
+        Sys::Atomic::load(a)
     })
 }
 "#;
@@ -3868,5 +3868,415 @@ fn main() @io -> () {
     assert_eq!(run.stdout, b"B2_C11_OK\n");
     let final_bytes = std::fs::read(&backing_path).map_err(|e| e.to_string())?;
     assert_eq!(&final_bytes, b"WXYZEFGH12345678");
+    Ok(())
+}
+
+#[test]
+fn c_target_mcu_atomics_mmio_bss_statics_interrupts_and_narrow_32bit() -> Result<(), String> {
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let fw_src = r#"
+use @no(alloc)
+use std/eff
+use std/prim::Sync
+use std/sys
+
+type Cfg = .{ var kp: int |> I32, var kd: int |> I32 }
+
+let tick_cnt = Sys::Static::atomic<U32>(0)
+let flag_u8 = Sys::Static::atomic<U8>(254)
+let delta_i32 = Sys::Static::atomic<I32>(-10)
+let cfg_cell = Sys::Static::critical_cell<Cfg>(Cfg.{ kp: 10, kd: 3 })
+let bias_cell = Sys::Static::critical_cell<I32>(-5)
+let uart_rx = Sys::Static::ring_u8(4)
+
+meta(Sys::Interrupt::("TIM2_IRQHandler"))
+fn tim2_isr() @Sync @no(Eff::Unbounded) -> () {
+    let _ = Sys::Atomic::fetch_add(tick_cnt, 1)
+    let _ = Sys::Atomic::fetch_add(flag_u8, 3)
+    let _ = Sys::Atomic::fetch_add(delta_i32, 3)
+    Sys::Static::with_critical(cfg_cell, \mut c -> {
+        if c.kp < 1000 {
+            c.kp = c.kp + 5
+        }
+        -- Nested critical section inside `with_critical` exercises reentrant IRQ masking.
+        let _ = Sys::Static::ring_push(uart_rx, 0x5A)
+        ()
+    })
+}
+
+pub fn read_mmio_demo(base |> U64 |> Sys::Mmio::Aligned4) @io @no(Eff::Unbounded) -> |> U32 {
+    if base > 0xFFFFFFFFFFFFFFF0 {
+        return 0
+    }
+    Sys::Mmio::write_u32(base, 0x11223344)
+    Sys::Mmio::write_u16(base + 4, 0x5566)
+    Sys::Mmio::write_u8(base + 6, 0x77)
+    let a = Sys::Mmio::read_u32(base)
+    let b = Sys::Mmio::read_u16(base + 4)
+    let c = Sys::Mmio::read_u8(base + 6)
+    Sys::Bits::wrapping_add_u32(Sys::Bits::wrapping_add_u32(a, b), c)
+}
+
+pub fn check_aligned_guard(addr |> U64) @io @no(Eff::Unbounded) -> |> U32 {
+    let v1 = if (addr & 3) == 0 {
+        Sys::Mmio::read_u32(addr)
+    } else {
+        0
+    }
+    let v2 = if (addr % 4) == 0 {
+        Sys::Mmio::read_u32(addr)
+    } else {
+        0
+    }
+    if v1 == v2 { v1 } else { 0 }
+}
+
+pub fn narrow_pid_step(err |> -1000..=1000, prev |> -1000..=1000, acc |> U32) @no(Eff::Unbounded) -> |> U32 {
+    let d = err - prev
+    let neg_e = -err
+    let p = err * 3 + d * 2 + neg_e
+    let adj = if p >= 0 { p } else { -p }
+    let w1 = Sys::Bits::wrapping_add_u32(acc, adj)
+    let w2 = Sys::Bits::rotl_u32(w1, 4)
+    let bsw = Sys::Bits::bswap_u32(w2)
+    let bits = Sys::Bits::clz_u32(bsw) + Sys::Bits::popcount_u32(bsw)
+    Sys::Bits::wrapping_add_u32(bsw, bits)
+}
+
+pub fn run_mcu_checks() @Sync @no(Eff::Unbounded) -> |> U32 {
+    -- Verify TIM2_IRQHandler updates on `.bss` statics.
+    let ticks = Sys::Atomic::load(tick_cnt)
+    let wrapped_u8 = Sys::Atomic::load(flag_u8)
+    let signed_i32 = Sys::Atomic::load(delta_i32)
+    let snap = Sys::Static::get_critical(cfg_cell)
+    let old_bias = Sys::Static::get_critical(bias_cell)
+    Sys::Static::set_critical(bias_cell, -12)
+    let new_bias = Sys::Static::get_critical(bias_cell)
+    let rlen_before = Sys::Static::ring_len(uart_rx)
+    let popped = match Sys::Static::ring_pop(uart_rx) {
+        Some(b) -> b
+        None -> 0
+    }
+    let rlen_after = Sys::Static::ring_len(uart_rx)
+
+    -- Stack-scoped width-specialized atomics: bool, U8, U32, I32, U64, I64.
+    let bool_ok = Sys::Atomic::with_cell<bool, bool>(false, \b -> {
+        let prev = Sys::Atomic::swap(b, true)
+        let cas_ok = match Sys::Atomic::compare_exchange(b, true, false) {
+            Ok(p) -> p
+            Err(_) -> false
+        }
+        !prev && cas_ok && !Sys::Atomic::load(b)
+    })
+    let u32_wrap = Sys::Atomic::with_cell<U32, U32>(0xFFFFFFFF, \u -> {
+        let _ = Sys::Atomic::fetch_add(u, 2)
+        Sys::Atomic::load(u)
+    })
+    let i32_cas = Sys::Atomic::with_cell<I32, I32>(-20, \s -> {
+        let _ = Sys::Atomic::fetch_sub(s, 5)
+        match Sys::Atomic::compare_exchange(s, -25, -3) {
+            Ok(_) -> Sys::Atomic::load(s)
+            Err(_) -> 0
+        }
+    })
+    let u64_ok = Sys::Atomic::with_cell<U64, bool>(100, \q -> {
+        let _ = Sys::Atomic::fetch_add(q, 50)
+        Sys::Atomic::load(q) == 150
+    })
+    let i64_ok = Sys::Atomic::with_cell<I64, bool>(-100, \q -> {
+        let _ = Sys::Atomic::fetch_add(q, 40)
+        Sys::Atomic::load(q) == -60
+    })
+
+    let all_ok = ticks == 1 && wrapped_u8 == 1 && signed_i32 == -7 && snap.kp == 15 && snap.kd == 3 && old_bias == -5 && new_bias == -12 && rlen_before == 1 && popped == 0x5A && rlen_after == 0 && bool_ok && u32_wrap == 1 && i32_cas == -3 && u64_ok && i64_ok
+    if all_ok { 1 } else { 0 }
+}
+"#;
+    let out_dir = dir.path().join("mcu_fw");
+    let mut pkg = VirtualPackage::new(Unit::Lib);
+    pkg.target = CompileTarget::C;
+    pkg.no = NoProfile::NOALLOC;
+    pkg.insert(pkg.entry.clone(), fw_src.as_bytes().to_vec());
+    let opts = CEmitOptions {
+        is_executable: false,
+        emit_header: true,
+        inline_runtime: false,
+        freestanding: true,
+        module_stem: "mcu_fw".to_owned(),
+    };
+    let artifacts = Compiler::default()
+        .build_c_to_dir(&pkg, &out_dir, None, &opts)
+        .map_err(|diags| format!("mcu_fw emit failed: {diags:#?}"))?;
+
+    let c_src = std::fs::read_to_string(&artifacts.c_path).map_err(|e| e.to_string())?;
+    let h_path = artifacts
+        .header_path
+        .as_ref()
+        .ok_or("expected mcu_fw.h to be generated")?;
+    let h_src = std::fs::read_to_string(h_path).map_err(|e| e.to_string())?;
+
+    // Verify header & C11 codegen properties:
+    // 1. ISR prototype exported in `.h` and zero-stack `NULL` rt elision in `.c`.
+    assert!(
+        h_src.contains("void TIM2_IRQHandler(void);"),
+        "missing ISR prototype in mcu_fw.h:\n{h_src}"
+    );
+    let isr_pos = c_src
+        .find("void TIM2_IRQHandler(void)")
+        .ok_or("missing TIM2_IRQHandler definition in mcu_fw.c")?;
+    let isr_snippet = &c_src[isr_pos..(isr_pos + 220).min(c_src.len())];
+    assert!(
+        isr_snippet.contains("(NULL, RIL_TAG_UNIT)"),
+        "expected zero-stack NULL rt elision in TIM2_IRQHandler:\n{isr_snippet}"
+    );
+    assert!(
+        !isr_snippet.contains("RilCoreRuntime rt"),
+        "TIM2_IRQHandler should not allocate RilCoreRuntime on stack:\n{isr_snippet}"
+    );
+    // 2. `.bss` static slots & separate ring byte array.
+    assert!(
+        c_src.contains("static _Alignas(8)"),
+        "missing _Alignas(8) static slots"
+    );
+    assert!(
+        c_src.contains("_buf[4];"),
+        "missing separate .bss ring buffer array"
+    );
+    // 3. Narrow 32-bit native C arithmetic in `narrow_pid_step`.
+    assert!(
+        c_src.contains("uint32_t")
+            && c_src.contains("int32_t")
+            && c_src.contains("ril_u32_")
+            && c_src.contains("ril_i32_"),
+        "expected narrow 32-bit C11 types/helpers in mcu_fw.c"
+    );
+
+    // Host test harness providing mock MCU `ril_irq_disable` / `ril_irq_restore` hooks
+    // and calling the freestanding `.o` symbols directly!
+    let harness_c = dir.path().join("harness.c");
+    std::fs::write(
+        &harness_c,
+        r#"
+#include <stdint.h>
+#include <stdio.h>
+#include "mcu_fw.h"
+
+static uint32_t g_irq_mask = 0u;
+static uint32_t g_irq_disable_calls = 0u;
+static uint32_t g_irq_restore_calls = 0u;
+
+uint32_t ril_irq_disable(void) {
+    uint32_t prev = g_irq_mask;
+    g_irq_mask = 1u;
+    g_irq_disable_calls++;
+    return prev;
+}
+
+void ril_irq_restore(uint32_t state) {
+    g_irq_mask = state;
+    g_irq_restore_calls++;
+}
+
+int main(void) {
+    TIM2_IRQHandler();
+    uint32_t ok = mcu_fw_run_mcu_checks();
+    _Alignas(8) uint32_t regs[4] = { 0u, 0u, 0u, 0u };
+    uint64_t base = (uint64_t)(uintptr_t)regs;
+    uint32_t mmio = mcu_fw_read_mmio_demo(base);
+    uint32_t aligned = mcu_fw_check_aligned_guard(base);
+    uint32_t misaligned = mcu_fw_check_aligned_guard(base + 1u);
+    uint32_t pid = mcu_fw_narrow_pid_step(10, 4, 100u);
+    if (ok != 1u || g_irq_mask != 0u || g_irq_disable_calls == 0u
+        || g_irq_disable_calls != g_irq_restore_calls) {
+        fprintf(stderr, "FAIL ok=%u mask=%u dis=%u res=%u\n",
+                ok, g_irq_mask, g_irq_disable_calls, g_irq_restore_calls);
+        return 1;
+    }
+    if (mmio != (0x11223344u + 0x5566u + 0x77u) || aligned != 0x11223344u || misaligned != 0u) {
+        fprintf(stderr, "FAIL mmio=0x%x aligned=0x%x misaligned=0x%x\n", mmio, aligned, misaligned);
+        return 2;
+    }
+    printf("MCU_OK:%u:%u\n", pid, g_irq_disable_calls);
+    return 0;
+}
+"#,
+    )
+    .map_err(|e| e.to_string())?;
+
+    let cc = find_c_compiler(None).ok_or("no C11 compiler found")?;
+    for (label, extra_flags) in [
+        ("c11_atomics", vec![]),
+        ("sw_atomics", vec!["-DRIL_FREESTANDING_SW_ATOMICS"]),
+    ] {
+        let fw_obj = out_dir.join(format!("mcu_fw_{label}.o"));
+        let mut cc_cmd = Command::new(&cc);
+        cc_cmd.args([
+            "-std=c11",
+            "-ffreestanding",
+            "-DRIL_FREESTANDING",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-Wpedantic",
+            "-O2",
+            "-c",
+        ]);
+        for flag in &extra_flags {
+            cc_cmd.arg(flag);
+        }
+        cc_cmd.args([
+            "-I",
+            out_dir.to_str().unwrap(),
+            artifacts.c_path.to_str().unwrap(),
+            "-o",
+            fw_obj.to_str().unwrap(),
+        ]);
+        let obj_out = cc_cmd.output().map_err(|e| format!("spawn {cc}: {e}"))?;
+        assert!(
+            obj_out.status.success(),
+            "{label} freestanding compile failed:\n{}",
+            String::from_utf8_lossy(&obj_out.stderr)
+        );
+
+        let exe_path = out_dir.join(format!("mcu_harness_{label}"));
+        let link_out = Command::new(&cc)
+            .args([
+                "-std=c11",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-Wpedantic",
+                "-I",
+                out_dir.to_str().unwrap(),
+                harness_c.to_str().unwrap(),
+                fw_obj.to_str().unwrap(),
+                "-o",
+                exe_path.to_str().unwrap(),
+            ])
+            .output()
+            .map_err(|e| format!("link {label}: {e}"))?;
+        assert!(
+            link_out.status.success(),
+            "{label} harness link failed:\n{}",
+            String::from_utf8_lossy(&link_out.stderr)
+        );
+        let run = Command::new(&exe_path)
+            .output()
+            .map_err(|e| format!("run {label}: {e}"))?;
+        assert!(
+            run.status.success(),
+            "{label} harness failed: status={:?} stderr={}",
+            run.status,
+            String::from_utf8_lossy(&run.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&run.stdout);
+        assert!(
+            stdout.starts_with("MCU_OK:"),
+            "{label} unexpected output: {stdout}"
+        );
+    }
+
+    // Compile-fail MCU safety guards:
+    let bad_cases: &[(&str, lang_source::diag::Code)] = &[
+        // 1. Misaligned MMIO u32 read (base + 1) -> E0323
+        (
+            r#"
+use std/sys
+pub fn bad_mmio32(base |> U64 |> Sys::Mmio::Aligned4) @io -> |> U32 {
+    if base < 100000 { Sys::Mmio::read_u32(base + 1) } else { 0 }
+}
+"#,
+            lang_source::diag::Code::E0323,
+        ),
+        // 2. Misaligned MMIO u16 read (base + 1) -> E0323
+        (
+            r#"
+use std/sys
+pub fn bad_mmio16(base |> U64 |> Sys::Mmio::Aligned2) @io -> |> U16 {
+    if base < 100000 { Sys::Mmio::read_u16(base + 1) } else { 0 }
+}
+"#,
+            lang_source::diag::Code::E0323,
+        ),
+        // 3. `Sys::Static::atomic` inside a function -> E0906
+        (
+            r#"
+use std/sys
+pub fn bad_local_static() -> Sys::Atomic::Cell<U32> {
+    Sys::Static::atomic<U32>(0)
+}
+"#,
+            lang_source::diag::Code::E0906,
+        ),
+        // 4. Unbounded `int` in `Sys::Atomic::Cell` -> E0301
+        (
+            r#"
+use std/sys
+pub fn bad_atomic_ty() -> () {
+    let _ = Sys::Atomic::with_cell<int, int>(0, \_ -> 1)
+    ()
+}
+"#,
+            lang_source::diag::Code::E0301,
+        ),
+        // 5. Panicking `Sys::Interrupt` violates `@no(Eff::Unbounded)` -> E0628
+        (
+            r#"
+use std/sys
+meta(Sys::Interrupt::("BAD_PANIC_ISR"))
+fn bad_panic_isr() -> () {
+    panic("no panic in isr")
+}
+"#,
+            lang_source::diag::Code::E0628,
+        ),
+        // 6. Invalid C identifier `"main"` in `Sys::Interrupt` -> E0708
+        (
+            r#"
+use std/sys
+meta(Sys::Interrupt::("main"))
+fn bad_main_isr() -> () { () }
+"#,
+            lang_source::diag::Code::E0708,
+        ),
+        // 7. Duplicate `Sys::Interrupt` symbol -> E0708
+        (
+            r#"
+use std/sys
+meta(Sys::Interrupt::("DUP_ISR"))
+fn isr_a() -> () { () }
+meta(Sys::Interrupt::("DUP_ISR"))
+fn isr_b() -> () { () }
+"#,
+            lang_source::diag::Code::E0708,
+        ),
+        // 8. `Sys::Interrupt` taking a parameter -> E0708
+        (
+            r#"
+use std/sys
+meta(Sys::Interrupt::("PARAM_ISR"))
+fn isr_param(x: int) -> () { let _ = x; () }
+"#,
+            lang_source::diag::Code::E0708,
+        ),
+    ];
+    for (i, &(bad_src, expected_code)) in bad_cases.iter().enumerate() {
+        let mut bad_pkg = VirtualPackage::new(Unit::Lib);
+        bad_pkg.target = CompileTarget::C;
+        bad_pkg.no = NoProfile::NOALLOC;
+        bad_pkg.insert(bad_pkg.entry.clone(), bad_src.as_bytes().to_vec());
+        let res = Compiler::default().compile_c(&bad_pkg, &opts);
+        match res {
+            Ok(_) => panic!(
+                "MCU compile-fail case #{} unexpectedly succeeded:\n{bad_src}",
+                i + 1
+            ),
+            Err(diags) => assert!(
+                diags.iter().any(|d| d.code == Some(expected_code)),
+                "MCU compile-fail case #{} expected {expected_code:?}, got: {diags:#?}",
+                i + 1
+            ),
+        }
+    }
     Ok(())
 }

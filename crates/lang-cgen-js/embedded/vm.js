@@ -1787,51 +1787,51 @@ export const $ops = {
     },
     // @ril-end-section
     // @ril-section: ATOMICS
-    atomicInitStack(rt, _slot, rawInit) {
+    atomicInitStack(rt, _slot, rawInit, bits = 64) {
         const id = rt.nextSyncId++;
-        rt.atomics.set(id, BigInt.asUintN(64, BigInt(rawInit)));
+        rt.atomics.set(id, BigInt.asUintN(bits, BigInt(rawInit)));
         return BigInt(id);
     },
-    atomicAlloc(rt, rawInit) {
+    atomicAlloc(rt, rawInit, bits = 64) {
         const id = rt.nextSyncId++;
-        rt.atomics.set(id, BigInt.asUintN(64, BigInt(rawInit)));
+        rt.atomics.set(id, BigInt.asUintN(bits, BigInt(rawInit)));
         return BigInt(id);
     },
     atomicFree(rt, handle) {
         rt.atomics.delete(Number(handle));
         return $UNIT;
     },
-    atomicLoad(rt, handle, _ord) {
-        return rt.atomics.get(Number(handle)) ?? 0n;
+    atomicLoad(rt, handle, _ord, bits = 64) {
+        return BigInt.asUintN(bits, rt.atomics.get(Number(handle)) ?? 0n);
     },
-    atomicStore(rt, handle, val, _ord) {
-        rt.atomics.set(Number(handle), BigInt.asUintN(64, BigInt(val)));
+    atomicStore(rt, handle, val, _ord, bits = 64) {
+        rt.atomics.set(Number(handle), BigInt.asUintN(bits, BigInt(val)));
         return $UNIT;
     },
-    atomicSwap(rt, handle, val, _ord) {
+    atomicSwap(rt, handle, val, _ord, bits = 64) {
         const id = Number(handle);
-        const prev = rt.atomics.get(id) ?? 0n;
-        rt.atomics.set(id, BigInt.asUintN(64, BigInt(val)));
+        const prev = BigInt.asUintN(bits, rt.atomics.get(id) ?? 0n);
+        rt.atomics.set(id, BigInt.asUintN(bits, BigInt(val)));
         return prev;
     },
-    atomicFetchAdd(rt, handle, delta, _ord) {
+    atomicFetchAdd(rt, handle, delta, _ord, bits = 64) {
         const id = Number(handle);
-        const prev = rt.atomics.get(id) ?? 0n;
-        rt.atomics.set(id, BigInt.asUintN(64, prev + BigInt(delta)));
+        const prev = BigInt.asUintN(bits, rt.atomics.get(id) ?? 0n);
+        rt.atomics.set(id, BigInt.asUintN(bits, prev + BigInt(delta)));
         return prev;
     },
-    atomicFetchSub(rt, handle, delta, _ord) {
+    atomicFetchSub(rt, handle, delta, _ord, bits = 64) {
         const id = Number(handle);
-        const prev = rt.atomics.get(id) ?? 0n;
-        rt.atomics.set(id, BigInt.asUintN(64, prev - BigInt(delta)));
+        const prev = BigInt.asUintN(bits, rt.atomics.get(id) ?? 0n);
+        rt.atomics.set(id, BigInt.asUintN(bits, prev - BigInt(delta)));
         return prev;
     },
-    atomicCas(rt, handle, expected, desired, _ord, outPrev) {
+    atomicCas(rt, handle, expected, desired, _ord, outPrev, bits = 64) {
         const id = Number(handle);
-        const cur = rt.atomics.get(id) ?? 0n;
+        const cur = BigInt.asUintN(bits, rt.atomics.get(id) ?? 0n);
         outPrev[0] = cur;
-        if (cur === BigInt.asUintN(64, BigInt(expected))) {
-            rt.atomics.set(id, BigInt.asUintN(64, BigInt(desired)));
+        if (cur === BigInt.asUintN(bits, BigInt(expected))) {
+            rt.atomics.set(id, BigInt.asUintN(bits, BigInt(desired)));
             return true;
         }
         return false;

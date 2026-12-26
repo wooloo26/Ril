@@ -721,9 +721,8 @@ impl<'p> Analyzer<'p> {
                     && matches!(
                         intrinsic,
                         Some(
-                            lang_hir::Intrinsic::AtomicWithU64
-                                | lang_hir::Intrinsic::AtomicWithI64
-                                | lang_hir::Intrinsic::AtomicWithBool
+                            lang_hir::Intrinsic::AtomicWithCell
+                                | lang_hir::Intrinsic::StaticWithCritical
                                 | lang_hir::Intrinsic::MutexWith
                         )
                     )

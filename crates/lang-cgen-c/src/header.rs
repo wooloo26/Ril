@@ -136,11 +136,11 @@ fn emit_c_val_to_ril_word(
                 let _ = writeln!(ctx.out, "{indent}{dst_var} = ril_f64_to_u64({c_expr});");
             } else {
                 let fv = format!("_f64_{id}");
-                let _ = writeln!(ctx.out, "{indent}_Alignas(8) RilF64 {fv};");
+                let _ = writeln!(ctx.out, "{indent}_Alignas(8) RilF64Box {fv};");
                 let _ = writeln!(ctx.out, "{indent}ril_memset(&{fv}, 0, sizeof({fv}));");
                 let _ = writeln!(ctx.out, "{indent}{fv}.header.kind = RIL_KIND_F64;");
                 let _ = writeln!(ctx.out, "{indent}{fv}.header.flags = RIL_FLAG_UNMANAGED;");
-                let _ = writeln!(ctx.out, "{indent}{fv}.bits = ril_f64_to_u64({c_expr});");
+                let _ = writeln!(ctx.out, "{indent}{fv}.value = ({c_expr});");
                 let _ = writeln!(ctx.out, "{indent}{dst_var} = (uint64_t)(uintptr_t)&{fv};");
             }
         }
@@ -722,7 +722,7 @@ fn emit_exports_with_mode(
     options: &CEmitOptions,
     mode: ExportEmitMode,
 ) -> Result<(Option<String>, String), Diagnostic> {
-    if program.exports.is_empty() {
+    if program.exports.is_empty() && program.interrupts.is_empty() {
         return Ok((None, String::new()));
     }
     let prefix = sanitize_prefix(&options.module_stem);
@@ -775,6 +775,9 @@ fn emit_exports_with_mode(
     let _ = writeln!(hdr);
     for (sig, _) in &sigs {
         let _ = writeln!(hdr, "{sig};");
+    }
+    for isr in &program.interrupts {
+        let _ = writeln!(hdr, "void {}(void);", isr.symbol);
     }
     let _ = writeln!(hdr);
     let _ = writeln!(hdr, "#ifdef __cplusplus");
@@ -888,6 +891,8 @@ fn emit_exports_with_mode(
                     }
                 }
                 FfiSchema::Int { .. } => match param_abi {
+                    ScalarAbi::IntU32 => call_args.push(format!("(uint32_t){pname}")),
+                    ScalarAbi::IntI32 => call_args.push(format!("(int32_t){pname}")),
                     ScalarAbi::IntU64 => call_args.push(format!("(uint64_t){pname}")),
                     ScalarAbi::IntI64 => call_args.push(format!("(uint64_t)(int64_t){pname}")),
                     _ => call_args.push(format!("ril_tag_int((int64_t){pname})")),
@@ -1234,6 +1239,18 @@ fn emit_exports_with_mode(
             }
             let _ = writeln!(wrappers, "    {rt_destroy_stmt}");
             let _ = writeln!(wrappers, "    return out;");
+        } else if matches!(func.ret_abi, ScalarAbi::IntU32 | ScalarAbi::IntI32) {
+            let abi_c = if func.ret_abi == ScalarAbi::IntU32 {
+                "uint32_t"
+            } else {
+                "int32_t"
+            };
+            let _ = writeln!(wrappers, "    {abi_c} raw = {call_expr};");
+            for wb in &post_writebacks {
+                wrappers.push_str(wb);
+            }
+            let _ = writeln!(wrappers, "    {rt_destroy_stmt}");
+            let _ = writeln!(wrappers, "    return ({ret_ty})raw;");
         } else {
             let _ = writeln!(wrappers, "    uint64_t raw = {call_expr};");
             for wb in &post_writebacks {

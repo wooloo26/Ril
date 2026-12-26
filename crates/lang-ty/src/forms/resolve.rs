@@ -720,9 +720,10 @@ impl Checker<'_> {
                     | StdType::SysLayoutC
                     | StdType::SysLayoutAlign
                     | StdType::SysLayoutPacked
-                    | StdType::SysAtomicU64
-                    | StdType::SysAtomicI64
-                    | StdType::SysAtomicBool
+                    | StdType::SysInterrupt
+                    | StdType::SysAtomicCell
+                    | StdType::SysStaticCriticalCell
+                    | StdType::SysStaticIrqRing
                     | StdType::SyncMutexLock
                     | StdType::SyncChanTx
                     | StdType::SyncChanRx

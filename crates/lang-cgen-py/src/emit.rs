@@ -617,7 +617,19 @@ fn emit_instruction(out: &mut String, dst: Register, inst: &Instruction) {
             };
             let _ = writeln!(out, "            _r{d} = {expr}");
         }
-        Instruction::StackCompositeInit { .. } => {
+        Instruction::StackCompositeInit { .. }
+        | Instruction::StaticSlotAddr(_)
+        | Instruction::ConstU32(_)
+        | Instruction::ConstI32(_)
+        | Instruction::UnboxU32(_)
+        | Instruction::UnboxI32(_)
+        | Instruction::U32ToSmallInt(_)
+        | Instruction::I32ToSmallInt(_)
+        | Instruction::U32BinOp { .. }
+        | Instruction::I32BinOp { .. }
+        | Instruction::I32Neg(_)
+        | Instruction::U32WrapOp { .. }
+        | Instruction::U32BitUnary { .. } => {
             let _ = writeln!(out, "            _r{d} = _UNIT");
         }
         Instruction::StackSretBuf(_) => {
@@ -1229,16 +1241,52 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         RuntimeOp::ArraySplitView => format!("_Ops.array_split_view(_rt, {a0}, {a1}, {a2})"),
         RuntimeOp::ArraySplitCommit => format!("_Ops.array_split_commit(_rt, {a0}, {a1}, {a2})"),
         RuntimeOp::SyncFence => "_UNIT".to_owned(),
-        RuntimeOp::AtomicInitStack => format!("_Ops.atomic_init_stack(_rt, {a0}, {a1})"),
-        RuntimeOp::AtomicAlloc => format!("_Ops.atomic_alloc(_rt, {a0})"),
+        RuntimeOp::AtomicInitStack8 => format!("_Ops.atomic_init_stack(_rt, {a0}, {a1}, 8)"),
+        RuntimeOp::AtomicInitStack32 => format!("_Ops.atomic_init_stack(_rt, {a0}, {a1}, 32)"),
+        RuntimeOp::AtomicInitStack64 => format!("_Ops.atomic_init_stack(_rt, {a0}, {a1}, 64)"),
+        RuntimeOp::AtomicAlloc8 => format!("_Ops.atomic_alloc(_rt, {a0}, 8)"),
+        RuntimeOp::AtomicAlloc32 => format!("_Ops.atomic_alloc(_rt, {a0}, 32)"),
+        RuntimeOp::AtomicAlloc64 => format!("_Ops.atomic_alloc(_rt, {a0}, 64)"),
         RuntimeOp::AtomicFree => format!("_Ops.atomic_free(_rt, {a0})"),
-        RuntimeOp::AtomicLoad => format!("_Ops.atomic_load(_rt, {a0}, {a1})"),
-        RuntimeOp::AtomicStore => format!("_Ops.atomic_store(_rt, {a0}, {a1}, {a2})"),
-        RuntimeOp::AtomicSwap => format!("_Ops.atomic_swap(_rt, {a0}, {a1}, {a2})"),
-        RuntimeOp::AtomicFetchAdd => format!("_Ops.atomic_fetch_add(_rt, {a0}, {a1}, {a2})"),
-        RuntimeOp::AtomicFetchSub => format!("_Ops.atomic_fetch_sub(_rt, {a0}, {a1}, {a2})"),
-        RuntimeOp::AtomicCas => format!("_Ops.atomic_cas(_rt, {a0}, {a1}, {a2}, {a3}, {a4})"),
+        RuntimeOp::AtomicLoad8 => format!("_Ops.atomic_load(_rt, {a0}, {a1}, 8)"),
+        RuntimeOp::AtomicLoad32 => format!("_Ops.atomic_load(_rt, {a0}, {a1}, 32)"),
+        RuntimeOp::AtomicLoad64 => format!("_Ops.atomic_load(_rt, {a0}, {a1}, 64)"),
+        RuntimeOp::AtomicStore8 => format!("_Ops.atomic_store(_rt, {a0}, {a1}, {a2}, 8)"),
+        RuntimeOp::AtomicStore32 => format!("_Ops.atomic_store(_rt, {a0}, {a1}, {a2}, 32)"),
+        RuntimeOp::AtomicStore64 => format!("_Ops.atomic_store(_rt, {a0}, {a1}, {a2}, 64)"),
+        RuntimeOp::AtomicSwap8 => format!("_Ops.atomic_swap(_rt, {a0}, {a1}, {a2}, 8)"),
+        RuntimeOp::AtomicSwap32 => format!("_Ops.atomic_swap(_rt, {a0}, {a1}, {a2}, 32)"),
+        RuntimeOp::AtomicSwap64 => format!("_Ops.atomic_swap(_rt, {a0}, {a1}, {a2}, 64)"),
+        RuntimeOp::AtomicFetchAdd8 => format!("_Ops.atomic_fetch_add(_rt, {a0}, {a1}, {a2}, 8)"),
+        RuntimeOp::AtomicFetchAdd32 => format!("_Ops.atomic_fetch_add(_rt, {a0}, {a1}, {a2}, 32)"),
+        RuntimeOp::AtomicFetchAdd64 => format!("_Ops.atomic_fetch_add(_rt, {a0}, {a1}, {a2}, 64)"),
+        RuntimeOp::AtomicFetchSub8 => format!("_Ops.atomic_fetch_sub(_rt, {a0}, {a1}, {a2}, 8)"),
+        RuntimeOp::AtomicFetchSub32 => format!("_Ops.atomic_fetch_sub(_rt, {a0}, {a1}, {a2}, 32)"),
+        RuntimeOp::AtomicFetchSub64 => format!("_Ops.atomic_fetch_sub(_rt, {a0}, {a1}, {a2}, 64)"),
+        RuntimeOp::AtomicCas8 => {
+            format!("_Ops.atomic_cas(_rt, {a0}, {a1}, {a2}, {a3}, {a4}, 8)")
+        }
+        RuntimeOp::AtomicCas32 => {
+            format!("_Ops.atomic_cas(_rt, {a0}, {a1}, {a2}, {a3}, {a4}, 32)")
+        }
+        RuntimeOp::AtomicCas64 => {
+            format!("_Ops.atomic_cas(_rt, {a0}, {a1}, {a2}, {a3}, {a4}, 64)")
+        }
         RuntimeOp::AtomicFence => "_UNIT".to_owned(),
+        RuntimeOp::SysMmioReadU8
+        | RuntimeOp::SysMmioWriteU8
+        | RuntimeOp::SysMmioReadU16
+        | RuntimeOp::SysMmioWriteU16
+        | RuntimeOp::SysMmioReadU32
+        | RuntimeOp::SysMmioWriteU32
+        | RuntimeOp::StaticIrqEnter
+        | RuntimeOp::StaticIrqExit
+        | RuntimeOp::StaticCriticalAddr
+        | RuntimeOp::StaticCriticalGet
+        | RuntimeOp::StaticCriticalSet
+        | RuntimeOp::StaticRingPush
+        | RuntimeOp::StaticRingPop
+        | RuntimeOp::StaticRingLen => "_UNIT".to_owned(),
         RuntimeOp::ParAvailable => "1".to_owned(),
         RuntimeOp::ParJoin => "_rt.raise_panic('ParJoin in straight-line position')".to_owned(),
         RuntimeOp::MutexNew => format!("_Ops.mutex_new(_rt, {a0}, {a1})"),

@@ -129,6 +129,9 @@ pub fn reachable_functions(program: &Program) -> Vec<bool> {
     for exp in &program.exports {
         enqueue(exp.function, &mut visited, &mut queue);
     }
+    for isr in &program.interrupts {
+        enqueue(isr.function, &mut visited, &mut queue);
+    }
     while let Some(fid) = queue.pop_front() {
         let Some(func) = program.functions.get(fid.0) else {
             continue;
@@ -225,7 +228,13 @@ fn program_is_pure_core(program: &Program, reachable: &[bool]) -> bool {
                     Instruction::IntToF64(arg) | Instruction::IntToF32(arg)
                         if !matches!(
                             func.reg_types.get(arg.0),
-                            Some(MirTy::SmallInt | MirTy::IntU64 | MirTy::IntI64)
+                            Some(
+                                MirTy::SmallInt
+                                    | MirTy::IntU32
+                                    | MirTy::IntI32
+                                    | MirTy::IntU64
+                                    | MirTy::IntI64
+                            )
                         ) =>
                     {
                         return false;

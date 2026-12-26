@@ -387,6 +387,27 @@ impl<R: RootId> Dbm<R> {
                     self.add_is_tag(target.clone(), *tag);
                 }
             }
+            ProofPred::Aligned {
+                atom,
+                mask,
+                negated,
+            } => {
+                let m = u128::from(*mask);
+                if *negated {
+                    let t = self.tnum_of(atom);
+                    if (t.mask & m) == 0 && (t.val & m) == 0 {
+                        self.unsat = true;
+                    }
+                } else if m != 0 {
+                    let align_t = crate::tnum::Tnum {
+                        val: 0,
+                        mask: !m,
+                        tail: crate::tnum::TailBits::Any,
+                        known_pow2: false,
+                    };
+                    self.add_tnum(atom.clone(), align_t);
+                }
+            }
             ProofPred::Forall {
                 container,
                 lo,

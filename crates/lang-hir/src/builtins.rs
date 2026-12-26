@@ -160,10 +160,11 @@ pub const PRIMITIVE_TYPES: &[PrimitiveTypeSpec] = {
         ptype("Sys::Layout", "C", SysLayoutC, None),
         ptype("Sys::Layout", "Align", SysLayoutAlign, None),
         ptype("Sys::Layout", "Packed", SysLayoutPacked, None),
+        ptype("Sys", "Interrupt", SysInterrupt, None),
         ptype("Sys", "RegionToken", SysRegionToken, None),
-        ptype("Sys::Atomic", "AtomicU64", SysAtomicU64, None),
-        ptype("Sys::Atomic", "AtomicI64", SysAtomicI64, None),
-        ptype("Sys::Atomic", "AtomicBool", SysAtomicBool, None),
+        ptype("Sys::Atomic", "Cell", SysAtomicCell, None),
+        ptype("Sys::Static", "CriticalCell", SysStaticCriticalCell, None),
+        ptype("Sys::Static", "IrqRing", SysStaticIrqRing, None),
         ptype("Sync::Mutex", "Lock", SyncMutexLock, None),
         ptype("Sync::Channel", "Tx", SyncChanTx, None),
         ptype("Sync::Channel", "Rx", SyncChanRx, None),
@@ -1575,53 +1576,21 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Some(MetaIsThreadLocal),
             NONE,
         ),
-        // Sys::Atomic
+        // Sys::Atomic (generic Cell<T |> AtomicTarget>)
         prim(
             "Sys::Atomic",
-            "with_u64",
+            "with_cell",
             Runtime,
             None,
-            Some(AtomicWithU64),
+            Some(AtomicWithCell),
             NONE,
         ),
         prim(
             "Sys::Atomic",
-            "with_i64",
+            "raw_alloc",
             Runtime,
             None,
-            Some(AtomicWithI64),
-            NONE,
-        ),
-        prim(
-            "Sys::Atomic",
-            "with_bool",
-            Runtime,
-            None,
-            Some(AtomicWithBool),
-            NONE,
-        ),
-        prim(
-            "Sys::Atomic",
-            "raw_alloc_u64",
-            Runtime,
-            None,
-            Some(AtomicAllocU64),
-            OS_ALLOC,
-        ),
-        prim(
-            "Sys::Atomic",
-            "raw_alloc_i64",
-            Runtime,
-            None,
-            Some(AtomicAllocI64),
-            OS_ALLOC,
-        ),
-        prim(
-            "Sys::Atomic",
-            "raw_alloc_bool",
-            Runtime,
-            None,
-            Some(AtomicAllocBool),
+            Some(AtomicAlloc),
             OS_ALLOC,
         ),
         prim(
@@ -1634,130 +1603,50 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Sys::Atomic",
-            "raw_load_u64",
+            "raw_load",
             Runtime,
             None,
-            Some(AtomicLoadU64),
+            Some(AtomicLoad),
             NONE,
         ),
         prim(
             "Sys::Atomic",
-            "raw_store_u64",
+            "raw_store",
             Runtime,
             None,
-            Some(AtomicStoreU64),
+            Some(AtomicStore),
             NONE,
         ),
         prim(
             "Sys::Atomic",
-            "raw_swap_u64",
+            "raw_swap",
             Runtime,
             None,
-            Some(AtomicSwapU64),
+            Some(AtomicSwap),
             NONE,
         ),
         prim(
             "Sys::Atomic",
-            "raw_fetch_add_u64",
+            "raw_fetch_add",
             Runtime,
             None,
-            Some(AtomicFetchAddU64),
+            Some(AtomicFetchAdd),
             NONE,
         ),
         prim(
             "Sys::Atomic",
-            "raw_fetch_sub_u64",
+            "raw_fetch_sub",
             Runtime,
             None,
-            Some(AtomicFetchSubU64),
+            Some(AtomicFetchSub),
             NONE,
         ),
         prim(
             "Sys::Atomic",
-            "raw_cas_u64",
+            "raw_cas",
             Runtime,
             None,
-            Some(AtomicCasU64),
-            NONE,
-        ),
-        prim(
-            "Sys::Atomic",
-            "raw_load_i64",
-            Runtime,
-            None,
-            Some(AtomicLoadI64),
-            NONE,
-        ),
-        prim(
-            "Sys::Atomic",
-            "raw_store_i64",
-            Runtime,
-            None,
-            Some(AtomicStoreI64),
-            NONE,
-        ),
-        prim(
-            "Sys::Atomic",
-            "raw_swap_i64",
-            Runtime,
-            None,
-            Some(AtomicSwapI64),
-            NONE,
-        ),
-        prim(
-            "Sys::Atomic",
-            "raw_fetch_add_i64",
-            Runtime,
-            None,
-            Some(AtomicFetchAddI64),
-            NONE,
-        ),
-        prim(
-            "Sys::Atomic",
-            "raw_fetch_sub_i64",
-            Runtime,
-            None,
-            Some(AtomicFetchSubI64),
-            NONE,
-        ),
-        prim(
-            "Sys::Atomic",
-            "raw_cas_i64",
-            Runtime,
-            None,
-            Some(AtomicCasI64),
-            NONE,
-        ),
-        prim(
-            "Sys::Atomic",
-            "raw_load_bool",
-            Runtime,
-            None,
-            Some(AtomicLoadBool),
-            NONE,
-        ),
-        prim(
-            "Sys::Atomic",
-            "raw_store_bool",
-            Runtime,
-            None,
-            Some(AtomicStoreBool),
-            NONE,
-        ),
-        prim(
-            "Sys::Atomic",
-            "raw_swap_bool",
-            Runtime,
-            None,
-            Some(AtomicSwapBool),
-            NONE,
-        ),
-        prim(
-            "Sys::Atomic",
-            "raw_cas_bool",
-            Runtime,
-            None,
-            Some(AtomicCasBool),
+            Some(AtomicCas),
             NONE,
         ),
         prim(
@@ -1766,6 +1655,128 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Runtime,
             None,
             Some(AtomicFence),
+            NONE,
+        ),
+        // Sys::Mmio (volatile peripheral register access)
+        prim(
+            "Sys::Mmio",
+            "read_u8",
+            Runtime,
+            Some(Op::SysMmioReadU8),
+            Some(SysMmioReadU8),
+            NONE,
+        ),
+        prim(
+            "Sys::Mmio",
+            "write_u8",
+            Runtime,
+            Some(Op::SysMmioWriteU8),
+            Some(SysMmioWriteU8),
+            NONE,
+        ),
+        prim(
+            "Sys::Mmio",
+            "read_u16",
+            Runtime,
+            Some(Op::SysMmioReadU16),
+            Some(SysMmioReadU16),
+            NONE,
+        ),
+        prim(
+            "Sys::Mmio",
+            "write_u16",
+            Runtime,
+            Some(Op::SysMmioWriteU16),
+            Some(SysMmioWriteU16),
+            NONE,
+        ),
+        prim(
+            "Sys::Mmio",
+            "read_u32",
+            Runtime,
+            Some(Op::SysMmioReadU32),
+            Some(SysMmioReadU32),
+            NONE,
+        ),
+        prim(
+            "Sys::Mmio",
+            "write_u32",
+            Runtime,
+            Some(Op::SysMmioWriteU32),
+            Some(SysMmioWriteU32),
+            NONE,
+        ),
+        // Sys::Static (controlled `.bss` static slots & IRQ-safe rings)
+        prim(
+            "Sys::Static",
+            "atomic",
+            Runtime,
+            None,
+            Some(StaticAtomic),
+            NONE,
+        ),
+        prim(
+            "Sys::Static",
+            "critical_cell",
+            Runtime,
+            None,
+            Some(StaticCriticalCell),
+            NONE,
+        ),
+        prim(
+            "Sys::Static",
+            "ring_u8",
+            Runtime,
+            None,
+            Some(StaticRingU8),
+            NONE,
+        ),
+        prim(
+            "Sys::Static",
+            "with_critical",
+            Runtime,
+            None,
+            Some(StaticWithCritical),
+            NONE,
+        ),
+        prim(
+            "Sys::Static",
+            "get_critical",
+            Runtime,
+            None,
+            Some(StaticGetCritical),
+            NONE,
+        ),
+        prim(
+            "Sys::Static",
+            "set_critical",
+            Runtime,
+            None,
+            Some(StaticSetCritical),
+            NONE,
+        ),
+        prim(
+            "Sys::Static",
+            "ring_push",
+            Runtime,
+            Some(Op::StaticRingPush),
+            Some(StaticRingPush),
+            NONE,
+        ),
+        prim(
+            "Sys::Static",
+            "ring_pop_raw",
+            Runtime,
+            Some(Op::StaticRingPop),
+            Some(StaticRingPop),
+            NONE,
+        ),
+        prim(
+            "Sys::Static",
+            "ring_len",
+            Runtime,
+            Some(Op::StaticRingLen),
+            Some(StaticRingLen),
             NONE,
         ),
         // Par
@@ -2215,6 +2226,8 @@ pub fn public_std_target_capability(module_name: &str, name: &str) -> TargetCapa
         ("Time", "with_host" | "with_sleep_host") => TargetCapability::SyncSleep,
         ("Sys::Buf", _)
         | ("Sys::Io", _)
+        | ("Sys::Mmio", _)
+        | ("Sys::Static", _)
         | ("Sys", "exit")
         | ("Conc", "wait_fd")
         | ("Process", "spawn_piped")
@@ -2424,7 +2437,9 @@ pub(super) fn sub_module(parent: &'static str, sub: &str) -> Option<&'static str
         ("Sys", "Fmt") => Some("Sys::Fmt"),
         ("Sys", "Io") => Some("Sys::Io"),
         ("Sys", "Layout") => Some("Sys::Layout"),
+        ("Sys", "Mmio") => Some("Sys::Mmio"),
         ("Sys", "Random") => Some("Sys::Random"),
+        ("Sys", "Static") => Some("Sys::Static"),
         ("Sync", "Mutex") => Some("Sync::Mutex"),
         ("Sync", "Channel") => Some("Sync::Channel"),
         ("Sync", "SharedCell") => Some("Sync::SharedCell"),
@@ -2753,30 +2768,31 @@ mod tests {
             | Intrinsic::NetUdpLocalAddr
             | Intrinsic::MetaIsThreadLocal
             | Intrinsic::SyncFenceRaw
-            | Intrinsic::AtomicWithU64
-            | Intrinsic::AtomicWithI64
-            | Intrinsic::AtomicWithBool
-            | Intrinsic::AtomicAllocU64
-            | Intrinsic::AtomicAllocI64
-            | Intrinsic::AtomicAllocBool
+            | Intrinsic::AtomicWithCell
+            | Intrinsic::AtomicAlloc
             | Intrinsic::AtomicFree
-            | Intrinsic::AtomicLoadU64
-            | Intrinsic::AtomicStoreU64
-            | Intrinsic::AtomicSwapU64
-            | Intrinsic::AtomicFetchAddU64
-            | Intrinsic::AtomicFetchSubU64
-            | Intrinsic::AtomicCasU64
-            | Intrinsic::AtomicLoadI64
-            | Intrinsic::AtomicStoreI64
-            | Intrinsic::AtomicSwapI64
-            | Intrinsic::AtomicFetchAddI64
-            | Intrinsic::AtomicFetchSubI64
-            | Intrinsic::AtomicCasI64
-            | Intrinsic::AtomicLoadBool
-            | Intrinsic::AtomicStoreBool
-            | Intrinsic::AtomicSwapBool
-            | Intrinsic::AtomicCasBool
+            | Intrinsic::AtomicLoad
+            | Intrinsic::AtomicStore
+            | Intrinsic::AtomicSwap
+            | Intrinsic::AtomicFetchAdd
+            | Intrinsic::AtomicFetchSub
+            | Intrinsic::AtomicCas
             | Intrinsic::AtomicFence
+            | Intrinsic::SysMmioReadU8
+            | Intrinsic::SysMmioWriteU8
+            | Intrinsic::SysMmioReadU16
+            | Intrinsic::SysMmioWriteU16
+            | Intrinsic::SysMmioReadU32
+            | Intrinsic::SysMmioWriteU32
+            | Intrinsic::StaticAtomic
+            | Intrinsic::StaticCriticalCell
+            | Intrinsic::StaticRingU8
+            | Intrinsic::StaticWithCritical
+            | Intrinsic::StaticGetCritical
+            | Intrinsic::StaticSetCritical
+            | Intrinsic::StaticRingPush
+            | Intrinsic::StaticRingPop
+            | Intrinsic::StaticRingLen
             | Intrinsic::ParJoin
             | Intrinsic::ParAvailable
             | Intrinsic::MutexCreate

@@ -86,6 +86,15 @@ impl Checker<'_> {
                 tag: *tag,
                 negated: *negated,
             },
+            ProofPred::Aligned {
+                atom,
+                mask,
+                negated,
+            } => ProofPred::Aligned {
+                atom: self.resolve_cached_proof_atom(env, dbm, atom, arg_vals, cache)?,
+                mask: *mask,
+                negated: *negated,
+            },
             ProofPred::Forall {
                 container,
                 lo,

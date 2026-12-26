@@ -68,6 +68,8 @@ fn verify_function(function: &Function, all_functions: &[Function]) -> Result<()
     let ty_abi = |ty: MirTy| -> ScalarAbi {
         match ty {
             MirTy::RawF64 => ScalarAbi::RawF64,
+            MirTy::IntU32 => ScalarAbi::IntU32,
+            MirTy::IntI32 => ScalarAbi::IntI32,
             MirTy::IntU64 => ScalarAbi::IntU64,
             MirTy::IntI64 => ScalarAbi::IntI64,
             _ => ScalarAbi::Value,
@@ -281,6 +283,16 @@ fn verify_function(function: &Function, all_functions: &[Function]) -> Result<()
                     }
                 }
                 Instruction::RawU64(_)
+                | Instruction::StaticSlotAddr(_)
+                | Instruction::ConstU32(_)
+                | Instruction::ConstI32(_)
+                | Instruction::UnboxU32(_)
+                | Instruction::UnboxI32(_)
+                | Instruction::U32BinOp { .. }
+                | Instruction::I32BinOp { .. }
+                | Instruction::I32Neg(_)
+                | Instruction::U32WrapOp { .. }
+                | Instruction::U32BitUnary { .. }
                 | Instruction::ConstU64(_)
                 | Instruction::ConstI64(_)
                 | Instruction::UnboxU64(_)
@@ -363,6 +375,74 @@ fn verify_function(function: &Function, all_functions: &[Function]) -> Result<()
                 _ => {}
             }
             match inst {
+                Instruction::ConstU32(_)
+                | Instruction::UnboxU32(_)
+                | Instruction::U32WrapOp { .. }
+                    if reg_abi(*dst) != ScalarAbi::IntU32 =>
+                {
+                    return Err(err(
+                        function,
+                        format!("u32 instruction dst {:?} must be MirTy::IntU32", dst),
+                    ));
+                }
+                Instruction::ConstI32(_) | Instruction::UnboxI32(_) | Instruction::I32Neg(_)
+                    if reg_abi(*dst) != ScalarAbi::IntI32 =>
+                {
+                    return Err(err(
+                        function,
+                        format!("i32 instruction dst {:?} must be MirTy::IntI32", dst),
+                    ));
+                }
+                Instruction::U32ToSmallInt(r) | Instruction::U32BitUnary { value: r, .. }
+                    if reg_abi(*r) != ScalarAbi::IntU32 =>
+                {
+                    return Err(err(
+                        function,
+                        format!("u32 op operand {:?} must be MirTy::IntU32", r),
+                    ));
+                }
+                Instruction::U32BitUnary { op, .. }
+                    if matches!(op, BitUnaryOp::Bswap | BitUnaryOp::RevBits)
+                        && reg_abi(*dst) != ScalarAbi::IntU32 =>
+                {
+                    return Err(err(
+                        function,
+                        format!("u32 unary dst {:?} must be MirTy::IntU32", dst),
+                    ));
+                }
+                Instruction::I32ToSmallInt(r) | Instruction::I32Neg(r)
+                    if reg_abi(*r) != ScalarAbi::IntI32 =>
+                {
+                    return Err(err(
+                        function,
+                        format!("i32 op operand {:?} must be MirTy::IntI32", r),
+                    ));
+                }
+                Instruction::U32BinOp { left, right, .. }
+                | Instruction::U32WrapOp { left, right, .. }
+                    if reg_abi(*left) != ScalarAbi::IntU32
+                        || reg_abi(*right) != ScalarAbi::IntU32 =>
+                {
+                    return Err(err(
+                        function,
+                        format!(
+                            "u32 binary operands {:?}, {:?} must be MirTy::IntU32",
+                            left, right
+                        ),
+                    ));
+                }
+                Instruction::I32BinOp { left, right, .. }
+                    if reg_abi(*left) != ScalarAbi::IntI32
+                        || reg_abi(*right) != ScalarAbi::IntI32 =>
+                {
+                    return Err(err(
+                        function,
+                        format!(
+                            "i32 binary operands {:?}, {:?} must be MirTy::IntI32",
+                            left, right
+                        ),
+                    ));
+                }
                 Instruction::ConstU64(_)
                 | Instruction::UnboxU64(_)
                 | Instruction::U64WrapOp { .. }
@@ -1194,6 +1274,8 @@ mod contract_tests {
             record_shapes: Vec::new(),
             foreign_fns: Vec::new(),
             exports: Vec::new(),
+            statics: Vec::new(),
+            interrupts: Vec::new(),
         }
     }
 

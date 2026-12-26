@@ -49,6 +49,21 @@ pub fn required_runtime_features(program: &Program, reachable: Option<&[bool]>) 
                     Instruction::StackArrayInit { .. } => {
                         features |= RuntimeFeatures::COLLECTIONS;
                     }
+                    Instruction::StaticSlotAddr(idx) => {
+                        if let Some(slot) = program.statics.get(*idx) {
+                            match slot {
+                                crate::StaticSlot::Atomic8(_)
+                                | crate::StaticSlot::Atomic32(_)
+                                | crate::StaticSlot::Atomic64(_) => {
+                                    features |= RuntimeFeatures::ATOMICS;
+                                }
+                                crate::StaticSlot::CriticalCell { .. }
+                                | crate::StaticSlot::IrqRingU8 { .. } => {
+                                    features |= RuntimeFeatures::STATIC_IRQ;
+                                }
+                            }
+                        }
+                    }
                     _ => {}
                 }
             }

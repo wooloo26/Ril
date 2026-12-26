@@ -556,6 +556,64 @@ impl Checker<'_> {
                     (">=", false) => "<",
                     _ => return,
                 };
+                // Narrow bitwise / modulo power-of-two alignment guards:
+                // `(x & (2^k - 1)) == 0` / `(x % 2^k) == 0` (and `!= 0`).
+                if matches!(effective, "==" | "!=") {
+                    let align_pair = |e: ExprId| -> Option<(Atom, u64)> {
+                        let Expr::Binary {
+                            op: bop,
+                            left: bl,
+                            right: br,
+                        } = &ast.expr(e).value
+                        else {
+                            return None;
+                        };
+                        if bop.value == "&" {
+                            let (place, c) = if let (Some(p), Some(c)) = (
+                                self.resolve_place_in(dctx.file, *bl),
+                                self.const_int_in_dbm(dctx, dbm, *br),
+                            ) {
+                                (p, c)
+                            } else if let (Some(c), Some(p)) = (
+                                self.const_int_in_dbm(dctx, dbm, *bl),
+                                self.resolve_place_in(dctx.file, *br),
+                            ) {
+                                (p, c)
+                            } else {
+                                return None;
+                            };
+                            let mask = u64::try_from(c).ok()?;
+                            if mask > 0 && mask.checked_add(1).is_some_and(u64::is_power_of_two) {
+                                return Some((Atom::Val(place), mask));
+                            }
+                        } else if bop.value == "%"
+                            && let (Some(p), Some(k)) = (
+                                self.resolve_place_in(dctx.file, *bl),
+                                self.const_int_in_dbm(dctx, dbm, *br),
+                            )
+                        {
+                            let pow2 = u64::try_from(k).ok()?;
+                            if pow2 >= 2 && pow2.is_power_of_two() {
+                                return Some((Atom::Val(p), pow2 - 1));
+                            }
+                        }
+                        None
+                    };
+                    let matched = if self.const_int_in_dbm(dctx, dbm, *right) == Some(0) {
+                        align_pair(*left)
+                    } else if self.const_int_in_dbm(dctx, dbm, *left) == Some(0) {
+                        align_pair(*right)
+                    } else {
+                        None
+                    };
+                    if let Some((atom, mask)) = matched {
+                        dbm.assume(&crate::solver::ProofPred::Aligned {
+                            atom,
+                            mask,
+                            negated: effective == "!=",
+                        });
+                    }
+                }
                 if let (Some(l), Some(r)) = (
                     self.lower_expr_to_lin(dctx, dbm, *left),
                     self.lower_expr_to_lin(dctx, dbm, *right),

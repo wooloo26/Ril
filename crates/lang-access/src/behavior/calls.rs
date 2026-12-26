@@ -528,9 +528,12 @@ impl<'a> Collector<'a> {
                         }
                         return;
                     }
-                    Intrinsic::AtomicWithU64
-                    | Intrinsic::AtomicWithI64
-                    | Intrinsic::AtomicWithBool => {
+                    intr @ (Intrinsic::AtomicWithCell | Intrinsic::StaticWithCritical) => {
+                        let api_name = if intr == Intrinsic::AtomicWithCell {
+                            "Sys::Atomic::with_cell"
+                        } else {
+                            "Sys::Static::with_critical"
+                        };
                         if let Some(&action_arg) = args.get(1)
                             && let Some(cb_owner) = self.callable_owner(ctx, action_arg)
                         {
@@ -539,7 +542,7 @@ impl<'a> Collector<'a> {
                                 ctx,
                                 RuleOrigin {
                                     at: Some(call_span),
-                                    call: Some("Sys::Atomic::with_*".into()),
+                                    call: Some(api_name.into()),
                                     cause: None,
                                     detail: None,
                                     follow_premise: Some(0),
@@ -628,9 +631,7 @@ impl<'a> Collector<'a> {
                         }
                         return;
                     }
-                    Intrinsic::AtomicCasU64
-                    | Intrinsic::AtomicCasI64
-                    | Intrinsic::AtomicCasBool => {
+                    Intrinsic::AtomicCas => {
                         return;
                     }
                     Intrinsic::ArrayWithCapacity => {

@@ -177,6 +177,19 @@ impl<R: RootId> Dbm<R> {
                     self.entails_is_tag(target, *tag)
                 }
             }
+            ProofPred::Aligned {
+                atom,
+                mask,
+                negated,
+            } => {
+                let t = self.tnum_of(atom);
+                let m = u128::from(*mask);
+                if *negated {
+                    (t.val & m) != 0
+                } else {
+                    (t.mask & m) == 0 && (t.val & m) == 0
+                }
+            }
             ProofPred::LinLe { .. } => self.entails_via_simplex(pred),
             ProofPred::MulLe { a, b, rhs, negated } => {
                 if *negated {
@@ -286,6 +299,7 @@ impl<R: RootId> Dbm<R> {
             | ProofPred::Contains { .. }
             | ProofPred::Bool { .. }
             | ProofPred::IsTag { .. }
+            | ProofPred::Aligned { .. }
             | ProofPred::LinLe { .. }
             | ProofPred::MulLe { .. }
             | ProofPred::MulEq { .. }
@@ -678,6 +692,31 @@ fn preds_entail_rec<R: RootId>(
                 }
                 if dbm.unsat {
                     return true;
+                }
+            }
+            ProofPred::Aligned {
+                atom,
+                mask,
+                negated,
+            } => {
+                let m = u128::from(mask);
+                if negated {
+                    let t = dbm.tnum_of(&atom);
+                    if (t.mask & m) == 0 && (t.val & m) == 0 {
+                        dbm.unsat = true;
+                        return true;
+                    }
+                } else if m != 0 {
+                    let align_t = crate::tnum::Tnum {
+                        val: 0,
+                        mask: !m,
+                        tail: crate::tnum::TailBits::Any,
+                        known_pow2: false,
+                    };
+                    dbm.add_tnum(atom, align_t);
+                    if dbm.unsat {
+                        return true;
+                    }
                 }
             }
             ProofPred::LinLe { terms, bound } => {

@@ -2424,17 +2424,17 @@ class _Ops:
 
     # @ril-section: ATOMICS
     @staticmethod
-    def atomic_init_stack(rt: _RilRuntime, slot: Any, raw_init: int) -> int:
+    def atomic_init_stack(rt: _RilRuntime, slot: Any, raw_init: int, bits: int = 64) -> int:
         hid = rt._next_sync_id
         rt._next_sync_id += 1
-        rt._atomics[hid] = int(raw_init) & 0xFFFFFFFFFFFFFFFF
+        rt._atomics[hid] = int(raw_init) & ((1 << bits) - 1)
         return hid
 
     @staticmethod
-    def atomic_alloc(rt: _RilRuntime, raw_init: int) -> int:
+    def atomic_alloc(rt: _RilRuntime, raw_init: int, bits: int = 64) -> int:
         hid = rt._next_sync_id
         rt._next_sync_id += 1
-        rt._atomics[hid] = int(raw_init) & 0xFFFFFFFFFFFFFFFF
+        rt._atomics[hid] = int(raw_init) & ((1 << bits) - 1)
         return hid
 
     @staticmethod
@@ -2443,42 +2443,54 @@ class _Ops:
         return _UNIT
 
     @staticmethod
-    def atomic_load(rt: _RilRuntime, handle: int, _ord: int) -> int:
-        return rt._atomics.get(int(handle), 0)
+    def atomic_load(rt: _RilRuntime, handle: int, _ord: int, bits: int = 64) -> int:
+        return rt._atomics.get(int(handle), 0) & ((1 << bits) - 1)
 
     @staticmethod
-    def atomic_store(rt: _RilRuntime, handle: int, val: int, _ord: int) -> Any:
-        rt._atomics[int(handle)] = int(val) & 0xFFFFFFFFFFFFFFFF
+    def atomic_store(rt: _RilRuntime, handle: int, val: int, _ord: int, bits: int = 64) -> Any:
+        rt._atomics[int(handle)] = int(val) & ((1 << bits) - 1)
         return _UNIT
 
     @staticmethod
-    def atomic_swap(rt: _RilRuntime, handle: int, val: int, _ord: int) -> int:
+    def atomic_swap(rt: _RilRuntime, handle: int, val: int, _ord: int, bits: int = 64) -> int:
+        mask = (1 << bits) - 1
         h = int(handle)
-        prev = rt._atomics.get(h, 0)
-        rt._atomics[h] = int(val) & 0xFFFFFFFFFFFFFFFF
+        prev = rt._atomics.get(h, 0) & mask
+        rt._atomics[h] = int(val) & mask
         return prev
 
     @staticmethod
-    def atomic_fetch_add(rt: _RilRuntime, handle: int, delta: int, _ord: int) -> int:
+    def atomic_fetch_add(rt: _RilRuntime, handle: int, delta: int, _ord: int, bits: int = 64) -> int:
+        mask = (1 << bits) - 1
         h = int(handle)
-        prev = rt._atomics.get(h, 0)
-        rt._atomics[h] = (prev + int(delta)) & 0xFFFFFFFFFFFFFFFF
+        prev = rt._atomics.get(h, 0) & mask
+        rt._atomics[h] = (prev + int(delta)) & mask
         return prev
 
     @staticmethod
-    def atomic_fetch_sub(rt: _RilRuntime, handle: int, delta: int, _ord: int) -> int:
+    def atomic_fetch_sub(rt: _RilRuntime, handle: int, delta: int, _ord: int, bits: int = 64) -> int:
+        mask = (1 << bits) - 1
         h = int(handle)
-        prev = rt._atomics.get(h, 0)
-        rt._atomics[h] = (prev - int(delta)) & 0xFFFFFFFFFFFFFFFF
+        prev = rt._atomics.get(h, 0) & mask
+        rt._atomics[h] = (prev - int(delta)) & mask
         return prev
 
     @staticmethod
-    def atomic_cas(rt: _RilRuntime, handle: int, expected: int, desired: int, _ord: int, out_prev: list[Any]) -> bool:
+    def atomic_cas(
+        rt: _RilRuntime,
+        handle: int,
+        expected: int,
+        desired: int,
+        _ord: int,
+        out_prev: list[Any],
+        bits: int = 64,
+    ) -> bool:
+        mask = (1 << bits) - 1
         h = int(handle)
-        cur = rt._atomics.get(h, 0)
+        cur = rt._atomics.get(h, 0) & mask
         out_prev[0] = cur
-        if cur == (int(expected) & 0xFFFFFFFFFFFFFFFF):
-            rt._atomics[h] = int(desired) & 0xFFFFFFFFFFFFFFFF
+        if cur == (int(expected) & mask):
+            rt._atomics[h] = int(desired) & mask
             return True
         return False
 

@@ -196,9 +196,13 @@ impl<'a> Builder<'_, 'a> {
                 let fits_smi = |b: Option<(i128, i128)>| {
                     b.is_some_and(|(lo, hi)| lo >= SMALL_MIN && hi <= SMALL_MAX)
                 };
+                let fits_i32 = |b: Option<(i128, i128)>| {
+                    b.is_some_and(|(lo, hi)| lo >= i32::MIN as i128 && hi <= i32::MAX as i128)
+                };
                 let fits_i64 = |b: Option<(i128, i128)>| {
                     b.is_some_and(|(lo, hi)| lo >= i64::MIN as i128 && hi <= i64::MAX as i128)
                 };
+                let is_c = self.global.typed.hir.target.is_c();
                 match op {
                     TirUnaryOp::Propagate => self.propagate(value),
                     TirUnaryOp::Not => Ok(self.instruction(Instruction::BoolNot(value))),
@@ -217,6 +221,21 @@ impl<'a> Builder<'_, 'a> {
                             value: raw,
                         });
                         Ok(self.instruction(Instruction::BoxF64(neg)))
+                    }
+                    TirUnaryOp::Neg if is_c && fits_i32(val_bounds) && fits_i32(res_bounds) => {
+                        let raw = self.instruction(Instruction::UnboxI32(value));
+                        let neg = self.instruction(Instruction::I32Neg(raw));
+                        Ok(self.instruction(Instruction::I32ToSmallInt(neg)))
+                    }
+                    TirUnaryOp::BitNot if is_c && fits_i32(val_bounds) && fits_i32(res_bounds) => {
+                        let raw = self.instruction(Instruction::UnboxI32(value));
+                        let all_ones = self.instruction(Instruction::ConstI32(-1));
+                        let not = self.instruction(Instruction::I32BinOp {
+                            op: IntBinOp::BitXor,
+                            left: raw,
+                            right: all_ones,
+                        });
+                        Ok(self.instruction(Instruction::I32ToSmallInt(not)))
                     }
                     TirUnaryOp::Neg
                         if !(fits_smi(val_bounds) && fits_smi(res_bounds))
@@ -1303,7 +1322,12 @@ impl<'a> Builder<'_, 'a> {
         }
         match def.kind {
             DefinitionKind::Constant => match self.tir().constant(source) {
-                Some(TirConst::Expr(expr)) => self.expr(*expr),
+                Some(TirConst::Expr(expr)) => {
+                    if let Some(slot_idx) = self.try_lower_static_slot(source, *expr, span)? {
+                        return Ok(self.instruction(Instruction::StaticSlotAddr(slot_idx)));
+                    }
+                    self.expr(*expr)
+                }
                 Some(TirConst::Resource { kind, bytes }) => {
                     let blob_id = self.global.intern_rodata(bytes.clone());
                     Ok(self.instruction(match kind {

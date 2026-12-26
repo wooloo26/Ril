@@ -747,19 +747,24 @@ impl TypedProgram {
                 if items.is_empty() {
                     return Some(Some((0, 1)));
                 }
-                if items
-                    .iter()
-                    .any(|m| m.mode.mode != lang_syntax::syntax::Mode::Plain || m.mode.variable)
-                {
+                if items.iter().any(|m| {
+                    matches!(
+                        m.mode.mode,
+                        lang_syntax::syntax::Mode::Ref | lang_syntax::syntax::Mode::Shared
+                    )
+                }) {
                     return Some(None);
                 }
                 self.flat_fields_layout(items.iter().map(|m| &m.ty), LayoutAttrs::default(), active)
             }
             Ty::Record(fields, open) => {
                 if *open
-                    || fields
-                        .values()
-                        .any(|m| m.mode.mode != lang_syntax::syntax::Mode::Plain || m.mode.variable)
+                    || fields.values().any(|m| {
+                        matches!(
+                            m.mode.mode,
+                            lang_syntax::syntax::Mode::Ref | lang_syntax::syntax::Mode::Shared
+                        )
+                    })
                 {
                     return Some(None);
                 }

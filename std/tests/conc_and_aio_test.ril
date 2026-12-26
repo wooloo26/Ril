@@ -517,9 +517,9 @@ fn test_with_as_parameterized_and_fallible_sugar() -> () {
     Testing::eq(xs?[3], Some(40))
 
     let atomic_val = {
-        with Sys::Atomic::with_u64(5) as a
-        let _ = Sys::Atomic::fetch_add_u64(a, 7)
-        Sys::Atomic::load_u64(a)
+        with Sys::Atomic::with_cell<U64>(5) as a
+        let _ = Sys::Atomic::fetch_add(a, 7)
+        Sys::Atomic::load(a)
     }
     Testing::eq(atomic_val, 12)
 

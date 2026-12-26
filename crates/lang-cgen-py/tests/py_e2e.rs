@@ -608,12 +608,12 @@ fn main() @io -> () {
             par_double(mut arr)
             let sum = arr[0] + arr[1] + arr[2] + arr[3] + arr[4] + arr[5]
 
-            let sibling_ran = Sys::Atomic::with_u64(0, \a -> {
+            let sibling_ran = Sys::Atomic::with_cell<U64>(0, \a -> {
                 let res = Panic::recover(\-> {
                     with Sync::fence = \-> ()
                     let _ = Par::join<int, int>(
                         \-> { panic("left_boom"); 0 },
-                        \-> { let _ = Sys::Atomic::fetch_add_u64(a, 7); 1 },
+                        \-> { let _ = Sys::Atomic::fetch_add(a, 7); 1 },
                     )
                     0
                 })
@@ -621,7 +621,7 @@ fn main() @io -> () {
                     Err(_) -> true
                     Ok(_) -> false
                 }
-                if ok_p { Sys::Atomic::load_u64(a) } else { 0 }
+                if ok_p { Sys::Atomic::load(a) } else { 0 }
             })
 
             let mval = match Sync::Mutex::scoped(Counter.{ total: 10 }, \m -> {
@@ -1073,4 +1073,43 @@ fn main() @io -> () {
     let (code, stdout, stderr) = run_py(&out.py, &[]);
     assert_eq!(code, 0, "stderr:\n{stderr}\nstdout:\n{stdout}");
     assert_eq!(stdout.trim(), "1|py_unix|true|true");
+}
+
+#[test]
+fn py_e2e_width_specialized_atomics() {
+    let source = r#"
+use std/io
+use std/sync
+use std/sys
+
+fn main() @io -> () {
+    with Io::with_host()
+    with Sync::with_host()
+    let u8_res = Sys::Atomic::with_cell<U8>(254, \a -> {
+        let _ = Sys::Atomic::fetch_add(a, 5)
+        Sys::Atomic::load(a)
+    })
+    let u32_res = Sys::Atomic::with_cell<U32>(0xFFFFFFFF, \a -> {
+        let _ = Sys::Atomic::fetch_add(a, 3)
+        Sys::Atomic::load(a)
+    })
+    let i32_res = Sys::Atomic::with_cell<I32>(-10, \a -> {
+        let _ = Sys::Atomic::fetch_sub(a, 5)
+        match Sys::Atomic::compare_exchange(a, -15, -2) {
+            Ok(_) -> Sys::Atomic::load(a)
+            Err(_) -> 0
+        }
+    })
+    let b_res = Sys::Atomic::with_cell<bool>(false, \b -> {
+        let _ = Sys::Atomic::swap(b, true)
+        Sys::Atomic::load(b)
+    })
+    Io::println("{u8_res}|{u32_res}|{i32_res}|{b_res}")
+}
+"#;
+    let out = compile_ril_to_py(source, Unit::Bin, "b3_atomics.ril")
+        .unwrap_or_else(|diags| panic!("py b3 atomics compile failed: {diags:#?}"));
+    let (code, stdout, stderr) = run_py(&out.py, &[]);
+    assert_eq!(code, 0, "stderr:\n{stderr}\nstdout:\n{stdout}");
+    assert_eq!(stdout.trim(), "3|2|-2|true");
 }

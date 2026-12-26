@@ -713,9 +713,35 @@ pub(crate) fn clone_instruction(inst: &Instruction) -> Instruction {
     match inst {
         Instruction::Handle(v) => Instruction::Handle(*v),
         Instruction::ConstSmallInt(v) => Instruction::ConstSmallInt(*v),
+        Instruction::ConstU32(v) => Instruction::ConstU32(*v),
+        Instruction::ConstI32(v) => Instruction::ConstI32(*v),
         Instruction::ConstU64(v) => Instruction::ConstU64(*v),
         Instruction::ConstI64(v) => Instruction::ConstI64(*v),
         Instruction::RawU64(v) => Instruction::RawU64(*v),
+        Instruction::UnboxU32(r) => Instruction::UnboxU32(*r),
+        Instruction::UnboxI32(r) => Instruction::UnboxI32(*r),
+        Instruction::U32ToSmallInt(r) => Instruction::U32ToSmallInt(*r),
+        Instruction::I32ToSmallInt(r) => Instruction::I32ToSmallInt(*r),
+        Instruction::U32BinOp { op, left, right } => Instruction::U32BinOp {
+            op: *op,
+            left: *left,
+            right: *right,
+        },
+        Instruction::I32BinOp { op, left, right } => Instruction::I32BinOp {
+            op: *op,
+            left: *left,
+            right: *right,
+        },
+        Instruction::I32Neg(r) => Instruction::I32Neg(*r),
+        Instruction::U32WrapOp { op, left, right } => Instruction::U32WrapOp {
+            op: *op,
+            left: *left,
+            right: *right,
+        },
+        Instruction::U32BitUnary { op, value } => Instruction::U32BitUnary {
+            op: *op,
+            value: *value,
+        },
         Instruction::BoxU64(r) => Instruction::BoxU64(*r),
         Instruction::UnboxU64(r) => Instruction::UnboxU64(*r),
         Instruction::BoxI64(r) => Instruction::BoxI64(*r),
@@ -792,6 +818,7 @@ pub(crate) fn clone_instruction(inst: &Instruction) -> Instruction {
         Instruction::Bytes(b) => Instruction::Bytes(b.clone()),
         Instruction::StaticText(id) => Instruction::StaticText(*id),
         Instruction::StaticBytes(id) => Instruction::StaticBytes(*id),
+        Instruction::StaticSlotAddr(id) => Instruction::StaticSlotAddr(*id),
         Instruction::IntBinOp { op, left, right } => Instruction::IntBinOp {
             op: *op,
             left: *left,

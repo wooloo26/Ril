@@ -239,30 +239,31 @@ pub enum Intrinsic {
     NetUdpLocalAddr,
     MetaIsThreadLocal,
     SyncFenceRaw,
-    AtomicWithU64,
-    AtomicWithI64,
-    AtomicWithBool,
-    AtomicAllocU64,
-    AtomicAllocI64,
-    AtomicAllocBool,
+    AtomicWithCell,
+    AtomicAlloc,
     AtomicFree,
-    AtomicLoadU64,
-    AtomicStoreU64,
-    AtomicSwapU64,
-    AtomicFetchAddU64,
-    AtomicFetchSubU64,
-    AtomicCasU64,
-    AtomicLoadI64,
-    AtomicStoreI64,
-    AtomicSwapI64,
-    AtomicFetchAddI64,
-    AtomicFetchSubI64,
-    AtomicCasI64,
-    AtomicLoadBool,
-    AtomicStoreBool,
-    AtomicSwapBool,
-    AtomicCasBool,
+    AtomicLoad,
+    AtomicStore,
+    AtomicSwap,
+    AtomicFetchAdd,
+    AtomicFetchSub,
+    AtomicCas,
     AtomicFence,
+    SysMmioReadU8,
+    SysMmioWriteU8,
+    SysMmioReadU16,
+    SysMmioWriteU16,
+    SysMmioReadU32,
+    SysMmioWriteU32,
+    StaticAtomic,
+    StaticCriticalCell,
+    StaticRingU8,
+    StaticWithCritical,
+    StaticGetCritical,
+    StaticSetCritical,
+    StaticRingPush,
+    StaticRingPop,
+    StaticRingLen,
     ParJoin,
     ParAvailable,
     MutexCreate,
@@ -378,9 +379,11 @@ impl Intrinsic {
             | SysFdPollMany | SysFdIoctl | SysFdSync | SysFdDatasync | SysFdIoctlBytes
             | SysMmapFd | SysMunmap | SysMmapLen | SysMmapReadInto | SysMmapWriteFrom
             | NetTcpIntoFd | NetUnixIntoFd | SysExit | ConcWaitFd | ProcSpawnPiped
-            | AioSubmitRead | AioSubmitWrite | AioWait | AioFinish | AioCancel => {
-                TargetCapability::NativeSys
-            }
+            | SysMmioReadU8 | SysMmioWriteU8 | SysMmioReadU16 | SysMmioWriteU16
+            | SysMmioReadU32 | SysMmioWriteU32 | StaticAtomic | StaticCriticalCell
+            | StaticRingU8 | StaticWithCritical | StaticGetCritical | StaticSetCritical
+            | StaticRingPush | StaticRingPop | StaticRingLen | AioSubmitRead | AioSubmitWrite
+            | AioWait | AioFinish | AioCancel => TargetCapability::NativeSys,
             _ => TargetCapability::All,
         }
     }
@@ -434,9 +437,10 @@ pub enum StdType {
     SysLayoutC,
     SysLayoutAlign,
     SysLayoutPacked,
-    SysAtomicU64,
-    SysAtomicI64,
-    SysAtomicBool,
+    SysInterrupt,
+    SysAtomicCell,
+    SysStaticCriticalCell,
+    SysStaticIrqRing,
     SyncMutexLock,
     SyncChanTx,
     SyncChanRx,
@@ -737,9 +741,15 @@ impl Program {
     }
 
     pub fn is_sys_atomic(&self, id: DefinitionId) -> bool {
+        self.std_type(id) == Some(StdType::SysAtomicCell)
+    }
+
+    pub fn is_sys_static_handle(&self, id: DefinitionId) -> bool {
         matches!(
             self.std_type(id),
-            Some(StdType::SysAtomicU64 | StdType::SysAtomicI64 | StdType::SysAtomicBool)
+            Some(
+                StdType::SysAtomicCell | StdType::SysStaticCriticalCell | StdType::SysStaticIrqRing
+            )
         )
     }
 

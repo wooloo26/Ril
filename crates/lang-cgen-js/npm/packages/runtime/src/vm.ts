@@ -1468,14 +1468,32 @@ export interface RilRuntimeOps {
   ffiSameHandle(rt: RilRuntime, a: RilValue, b: RilValue): boolean;
   arraySplitView(rt: RilRuntime, arr: RilValue, offset: RilValue, len: RilValue): RilValue;
   arraySplitCommit(rt: RilRuntime, arr: RilValue, view: RilValue, offset: RilValue): RilValue;
-  atomicInitStack(rt: RilRuntime, slot: RilValue, rawInit: RilValue): bigint;
-  atomicAlloc(rt: RilRuntime, rawInit: RilValue): bigint;
+  atomicInitStack(rt: RilRuntime, slot: RilValue, rawInit: RilValue, bits?: number): bigint;
+  atomicAlloc(rt: RilRuntime, rawInit: RilValue, bits?: number): bigint;
   atomicFree(rt: RilRuntime, handle: RilValue): RilValue;
-  atomicLoad(rt: RilRuntime, handle: RilValue, ord: RilValue): bigint;
-  atomicStore(rt: RilRuntime, handle: RilValue, val: RilValue, ord: RilValue): RilValue;
-  atomicSwap(rt: RilRuntime, handle: RilValue, val: RilValue, ord: RilValue): bigint;
-  atomicFetchAdd(rt: RilRuntime, handle: RilValue, delta: RilValue, ord: RilValue): bigint;
-  atomicFetchSub(rt: RilRuntime, handle: RilValue, delta: RilValue, ord: RilValue): bigint;
+  atomicLoad(rt: RilRuntime, handle: RilValue, ord: RilValue, bits?: number): bigint;
+  atomicStore(
+    rt: RilRuntime,
+    handle: RilValue,
+    val: RilValue,
+    ord: RilValue,
+    bits?: number,
+  ): RilValue;
+  atomicSwap(rt: RilRuntime, handle: RilValue, val: RilValue, ord: RilValue, bits?: number): bigint;
+  atomicFetchAdd(
+    rt: RilRuntime,
+    handle: RilValue,
+    delta: RilValue,
+    ord: RilValue,
+    bits?: number,
+  ): bigint;
+  atomicFetchSub(
+    rt: RilRuntime,
+    handle: RilValue,
+    delta: RilValue,
+    ord: RilValue,
+    bits?: number,
+  ): bigint;
   atomicCas(
     rt: RilRuntime,
     handle: RilValue,
@@ -1483,6 +1501,7 @@ export interface RilRuntimeOps {
     desired: RilValue,
     ord: RilValue,
     outPrev: RilValue[],
+    bits?: number,
   ): boolean;
   mutexNew(rt: RilRuntime, initVal: RilValue, payloadBytes: RilValue): bigint;
   mutexLock(rt: RilRuntime, handle: RilValue): RilValue;
@@ -2412,43 +2431,61 @@ export const $ops: RilRuntimeOps = {
   },
   // @ril-end-section
   // @ril-section: ATOMICS
-  atomicInitStack(rt: RilRuntime, _slot: RilValue, rawInit: RilValue): bigint {
+  atomicInitStack(rt: RilRuntime, _slot: RilValue, rawInit: RilValue, bits = 64): bigint {
     const id = rt.nextSyncId++;
-    rt.atomics.set(id, BigInt.asUintN(64, BigInt(rawInit as bigint | number)));
+    rt.atomics.set(id, BigInt.asUintN(bits, BigInt(rawInit as bigint | number)));
     return BigInt(id);
   },
-  atomicAlloc(rt: RilRuntime, rawInit: RilValue): bigint {
+  atomicAlloc(rt: RilRuntime, rawInit: RilValue, bits = 64): bigint {
     const id = rt.nextSyncId++;
-    rt.atomics.set(id, BigInt.asUintN(64, BigInt(rawInit as bigint | number)));
+    rt.atomics.set(id, BigInt.asUintN(bits, BigInt(rawInit as bigint | number)));
     return BigInt(id);
   },
   atomicFree(rt: RilRuntime, handle: RilValue): RilValue {
     rt.atomics.delete(Number(handle));
     return $UNIT;
   },
-  atomicLoad(rt: RilRuntime, handle: RilValue, _ord: RilValue): bigint {
-    return rt.atomics.get(Number(handle)) ?? 0n;
+  atomicLoad(rt: RilRuntime, handle: RilValue, _ord: RilValue, bits = 64): bigint {
+    return BigInt.asUintN(bits, rt.atomics.get(Number(handle)) ?? 0n);
   },
-  atomicStore(rt: RilRuntime, handle: RilValue, val: RilValue, _ord: RilValue): RilValue {
-    rt.atomics.set(Number(handle), BigInt.asUintN(64, BigInt(val as bigint | number)));
+  atomicStore(
+    rt: RilRuntime,
+    handle: RilValue,
+    val: RilValue,
+    _ord: RilValue,
+    bits = 64,
+  ): RilValue {
+    rt.atomics.set(Number(handle), BigInt.asUintN(bits, BigInt(val as bigint | number)));
     return $UNIT;
   },
-  atomicSwap(rt: RilRuntime, handle: RilValue, val: RilValue, _ord: RilValue): bigint {
+  atomicSwap(rt: RilRuntime, handle: RilValue, val: RilValue, _ord: RilValue, bits = 64): bigint {
     const id = Number(handle);
-    const prev = rt.atomics.get(id) ?? 0n;
-    rt.atomics.set(id, BigInt.asUintN(64, BigInt(val as bigint | number)));
+    const prev = BigInt.asUintN(bits, rt.atomics.get(id) ?? 0n);
+    rt.atomics.set(id, BigInt.asUintN(bits, BigInt(val as bigint | number)));
     return prev;
   },
-  atomicFetchAdd(rt: RilRuntime, handle: RilValue, delta: RilValue, _ord: RilValue): bigint {
+  atomicFetchAdd(
+    rt: RilRuntime,
+    handle: RilValue,
+    delta: RilValue,
+    _ord: RilValue,
+    bits = 64,
+  ): bigint {
     const id = Number(handle);
-    const prev = rt.atomics.get(id) ?? 0n;
-    rt.atomics.set(id, BigInt.asUintN(64, prev + BigInt(delta as bigint | number)));
+    const prev = BigInt.asUintN(bits, rt.atomics.get(id) ?? 0n);
+    rt.atomics.set(id, BigInt.asUintN(bits, prev + BigInt(delta as bigint | number)));
     return prev;
   },
-  atomicFetchSub(rt: RilRuntime, handle: RilValue, delta: RilValue, _ord: RilValue): bigint {
+  atomicFetchSub(
+    rt: RilRuntime,
+    handle: RilValue,
+    delta: RilValue,
+    _ord: RilValue,
+    bits = 64,
+  ): bigint {
     const id = Number(handle);
-    const prev = rt.atomics.get(id) ?? 0n;
-    rt.atomics.set(id, BigInt.asUintN(64, prev - BigInt(delta as bigint | number)));
+    const prev = BigInt.asUintN(bits, rt.atomics.get(id) ?? 0n);
+    rt.atomics.set(id, BigInt.asUintN(bits, prev - BigInt(delta as bigint | number)));
     return prev;
   },
   atomicCas(
@@ -2458,12 +2495,13 @@ export const $ops: RilRuntimeOps = {
     desired: RilValue,
     _ord: RilValue,
     outPrev: RilValue[],
+    bits = 64,
   ): boolean {
     const id = Number(handle);
-    const cur = rt.atomics.get(id) ?? 0n;
+    const cur = BigInt.asUintN(bits, rt.atomics.get(id) ?? 0n);
     outPrev[0] = cur;
-    if (cur === BigInt.asUintN(64, BigInt(expected as bigint | number))) {
-      rt.atomics.set(id, BigInt.asUintN(64, BigInt(desired as bigint | number)));
+    if (cur === BigInt.asUintN(bits, BigInt(expected as bigint | number))) {
+      rt.atomics.set(id, BigInt.asUintN(bits, BigInt(desired as bigint | number)));
       return true;
     }
     return false;

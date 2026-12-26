@@ -49,6 +49,8 @@ impl RuntimeFeatures {
     pub const DEVTOOLS: Self = Self(1 << 16);
     /// Asynchronous event-loop trampoline (`asyncio` / `_run_async` in Python).
     pub const ASYNC: Self = Self(1 << 17);
+    /// Controlled `.bss` static critical sections and IRQ ring buffers (`Sys::Static`).
+    pub const STATIC_IRQ: Self = Self(1 << 18);
 
     /// Every individual non-core feature bit together with its canonical `@ril-section` name.
     pub const ALL_NAMED: &'static [(&'static str, Self)] = &[
@@ -70,10 +72,11 @@ impl RuntimeFeatures {
         ("FFI", Self::FFI),
         ("DEVTOOLS", Self::DEVTOOLS),
         ("ASYNC", Self::ASYNC),
+        ("STATIC_IRQ", Self::STATIC_IRQ),
     ];
 
     /// Bitmask with every defined feature bit set.
-    pub const ALL: Self = Self((1 << 18) - 1);
+    pub const ALL: Self = Self((1 << 19) - 1);
 
     /// Returns the raw underlying bitmask.
     pub const fn bits(self) -> u32 {
@@ -117,6 +120,7 @@ impl RuntimeFeatures {
             "FFI" => Some(Self::FFI),
             "DEVTOOLS" => Some(Self::DEVTOOLS),
             "ASYNC" => Some(Self::ASYNC),
+            "STATIC_IRQ" => Some(Self::STATIC_IRQ),
             _ => None,
         }
     }

@@ -59,6 +59,7 @@ mod imp {
             arg: *mut c_void,
         ) -> i32;
         fn pthread_detach(thread: usize) -> i32;
+        fn pthread_self() -> usize;
     }
 
     #[cfg(target_os = "macos")]
@@ -213,6 +214,12 @@ mod imp {
             // SAFETY: non-null errno pointer.
             unsafe { *ptr }
         }
+    }
+
+    pub(crate) fn current_thread_id() -> usize {
+        // SAFETY: `pthread_self` has no preconditions and returns a non-zero thread identifier.
+        let id = unsafe { pthread_self() };
+        if id == 0 { 1 } else { id }
     }
 
     pub(crate) fn write_fd(fd: i32, data: &[u8]) -> Result<usize, i32> {
@@ -548,6 +555,13 @@ mod imp {
         }
     }
 
+    pub(crate) fn current_thread_id() -> usize {
+        std::thread_local! {
+            static THREAD_MARKER: u8 = const { 0 };
+        }
+        THREAD_MARKER.with(|m| (core::ptr::from_ref(m) as usize).max(1))
+    }
+
     pub(crate) fn available_parallelism() -> usize {
         std::thread::available_parallelism()
             .map(core::num::NonZeroUsize::get)
@@ -574,9 +588,10 @@ mod imp {
 pub use imp::os_abort;
 #[cfg_attr(not(feature = "c-abi"), allow(dead_code, unused_imports))]
 pub(crate) use imp::{
-    OsCondvar, OsMutex, alloc, available_parallelism, dealloc, last_os_error, math_atan2, math_cos,
-    math_exp, math_ln, math_pow, math_round, math_sin, math_tan, monotonic_now_ns, os_exit,
-    read_fd, realloc_mem, sleep_ms, spawn_detached, write_fd, write_stderr_all,
+    OsCondvar, OsMutex, alloc, available_parallelism, current_thread_id, dealloc, last_os_error,
+    math_atan2, math_cos, math_exp, math_ln, math_pow, math_round, math_sin, math_tan,
+    monotonic_now_ns, os_exit, read_fd, realloc_mem, sleep_ms, spawn_detached, write_fd,
+    write_stderr_all,
 };
 
 /// Zero-allocation in-place O(n log n) heapsort for `#![no_std]` array sorting.

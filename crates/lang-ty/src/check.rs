@@ -252,6 +252,7 @@ fn check_impl(
         packed_tuple_patterns,
         receptions,
         via_callable_coercions,
+        interrupt_fns,
         ..
     } = ck;
     let callables = callables.into_owned();
@@ -285,6 +286,7 @@ fn check_impl(
         rest_pattern_skipped,
         receptions,
         via_callable_coercions,
+        interrupt_fns,
         var_bindings: std::collections::HashSet::new(),
         boxed_var_captures: std::collections::BTreeSet::new(),
         inspection_scopes,
@@ -573,6 +575,9 @@ pub(super) struct Checker<'a> {
     pub(super) pending_clone_checks: Vec<(Env, Ty, Span)>,
     pub(super) pending_infer_checks: Vec<PendingInferCheck>,
     pub(super) reachable_stdlib: Option<HashSet<DefinitionId>>,
+    pub(super) interrupt_fns: BTreeMap<DefinitionId, String>,
+    pub(super) interrupt_symbols: HashSet<String>,
+    pub(super) allowed_static_init_expr: Option<(FileId, syntax::ExprId)>,
     pub(super) budget: u64,
 }
 
@@ -617,6 +622,9 @@ impl<'a> Checker<'a> {
             pending_clone_checks: Vec::new(),
             pending_infer_checks: Vec::new(),
             reachable_stdlib: None,
+            interrupt_fns: BTreeMap::new(),
+            interrupt_symbols: HashSet::new(),
+            allowed_static_init_expr: None,
             budget: budget.unwrap_or(DEFAULT_BUDGET),
         }
     }
@@ -814,6 +822,9 @@ impl<'a> Checker<'a> {
             pending_clone_checks: Vec::new(),
             pending_infer_checks: Vec::new(),
             reachable_stdlib: None,
+            interrupt_fns: BTreeMap::new(),
+            interrupt_symbols: HashSet::new(),
+            allowed_static_init_expr: None,
             budget: program.staging.static_budget,
         }
     }
@@ -1636,10 +1647,12 @@ impl<'a> Checker<'a> {
                 if items.is_empty() {
                     return Some(Some((0, 1)));
                 }
-                if items
-                    .iter()
-                    .any(|m| m.mode.mode != lang_syntax::syntax::Mode::Plain || m.mode.variable)
-                {
+                if items.iter().any(|m| {
+                    matches!(
+                        m.mode.mode,
+                        lang_syntax::syntax::Mode::Ref | lang_syntax::syntax::Mode::Shared
+                    )
+                }) {
                     return Some(None);
                 }
                 let tys: Vec<Ty> = items.iter().map(|m| m.ty.clone()).collect();
@@ -1647,9 +1660,12 @@ impl<'a> Checker<'a> {
             }
             Ty::Record(fields, open) => {
                 if *open
-                    || fields
-                        .values()
-                        .any(|m| m.mode.mode != lang_syntax::syntax::Mode::Plain || m.mode.variable)
+                    || fields.values().any(|m| {
+                        matches!(
+                            m.mode.mode,
+                            lang_syntax::syntax::Mode::Ref | lang_syntax::syntax::Mode::Shared
+                        )
+                    })
                 {
                     return Some(None);
                 }

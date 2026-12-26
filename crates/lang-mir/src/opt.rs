@@ -13,6 +13,8 @@ use lang_abi::{
 fn make_box_inst(abi: ScalarAbi, raw: Register) -> (MirTy, Instruction) {
     match abi {
         ScalarAbi::RawF64 => (MirTy::F64, Instruction::BoxF64(raw)),
+        ScalarAbi::IntU32 => (MirTy::SmallInt, Instruction::U32ToSmallInt(raw)),
+        ScalarAbi::IntI32 => (MirTy::SmallInt, Instruction::I32ToSmallInt(raw)),
         ScalarAbi::IntU64 => (MirTy::Int, Instruction::BoxU64(raw)),
         ScalarAbi::IntI64 => (MirTy::Int, Instruction::BoxI64(raw)),
         ScalarAbi::Value => unreachable!("make_box_inst called on ScalarAbi::Value"),
@@ -22,6 +24,8 @@ fn make_box_inst(abi: ScalarAbi, raw: Register) -> (MirTy, Instruction) {
 fn make_unbox_inst(abi: ScalarAbi, boxed: Register) -> (MirTy, Instruction) {
     match abi {
         ScalarAbi::RawF64 => (MirTy::RawF64, Instruction::UnboxF64(boxed)),
+        ScalarAbi::IntU32 => (MirTy::IntU32, Instruction::UnboxU32(boxed)),
+        ScalarAbi::IntI32 => (MirTy::IntI32, Instruction::UnboxI32(boxed)),
         ScalarAbi::IntU64 => (MirTy::IntU64, Instruction::UnboxU64(boxed)),
         ScalarAbi::IntI64 => (MirTy::IntI64, Instruction::UnboxI64(boxed)),
         ScalarAbi::Value => unreachable!("make_unbox_inst called on ScalarAbi::Value"),
@@ -31,6 +35,8 @@ fn make_unbox_inst(abi: ScalarAbi, boxed: Register) -> (MirTy, Instruction) {
 fn make_zero_raw_inst(abi: ScalarAbi) -> Instruction {
     match abi {
         ScalarAbi::RawF64 => Instruction::FloatConst(0),
+        ScalarAbi::IntU32 => Instruction::ConstU32(0),
+        ScalarAbi::IntI32 => Instruction::ConstI32(0),
         ScalarAbi::IntU64 => Instruction::ConstU64(0),
         ScalarAbi::IntI64 => Instruction::ConstI64(0),
         ScalarAbi::Value => unreachable!("make_zero_raw_inst called on ScalarAbi::Value"),
@@ -40,6 +46,8 @@ fn make_zero_raw_inst(abi: ScalarAbi) -> Instruction {
 fn inst_is_box_of(inst: &Instruction, abi: ScalarAbi) -> Option<Register> {
     match (abi, inst) {
         (ScalarAbi::RawF64, Instruction::BoxF64(r)) => Some(*r),
+        (ScalarAbi::IntU32, Instruction::U32ToSmallInt(r)) => Some(*r),
+        (ScalarAbi::IntI32, Instruction::I32ToSmallInt(r)) => Some(*r),
         (ScalarAbi::IntU64, Instruction::BoxU64(r) | Instruction::U64ToSmallInt(r)) => Some(*r),
         (ScalarAbi::IntI64, Instruction::BoxI64(r) | Instruction::I64ToSmallInt(r)) => Some(*r),
         _ => None,
@@ -49,6 +57,8 @@ fn inst_is_box_of(inst: &Instruction, abi: ScalarAbi) -> Option<Register> {
 fn inst_is_unbox_of(inst: &Instruction, abi: ScalarAbi) -> Option<Register> {
     match (abi, inst) {
         (ScalarAbi::RawF64, Instruction::UnboxF64(r)) => Some(*r),
+        (ScalarAbi::IntU32, Instruction::UnboxU32(r)) => Some(*r),
+        (ScalarAbi::IntI32, Instruction::UnboxI32(r)) => Some(*r),
         (ScalarAbi::IntU64, Instruction::UnboxU64(r)) => Some(*r),
         (ScalarAbi::IntI64, Instruction::UnboxI64(r)) => Some(*r),
         _ => None,
@@ -191,6 +201,8 @@ fn optimize_function_with_abis(function: &mut Function, fn_param_abi: &[Vec<Scal
         changed |= eliminate_redundant_block_params(function);
         changed |= unbox_scalar_roundtrips(function);
         changed |= unbox_scalar_block_params(function, fn_param_abi, ScalarAbi::RawF64);
+        changed |= unbox_scalar_block_params(function, fn_param_abi, ScalarAbi::IntU32);
+        changed |= unbox_scalar_block_params(function, fn_param_abi, ScalarAbi::IntI32);
         changed |= unbox_scalar_block_params(function, fn_param_abi, ScalarAbi::IntU64);
         changed |= unbox_scalar_block_params(function, fn_param_abi, ScalarAbi::IntI64);
         changed |= fold_constants(function);
@@ -229,6 +241,24 @@ fn compute_boxed_scalar_regs(
                 (ScalarAbi::RawF64, Instruction::BoxF64(_) | Instruction::Float(_)) => {
                     boxed.insert(dst);
                     strict.insert(dst);
+                }
+                (ScalarAbi::IntU32, Instruction::U32ToSmallInt(_)) => {
+                    boxed.insert(dst);
+                    strict.insert(dst);
+                }
+                (ScalarAbi::IntU32, Instruction::ConstSmallInt(v))
+                    if *v >= 0 && *v <= i64::from(u32::MAX) =>
+                {
+                    boxed.insert(dst);
+                }
+                (ScalarAbi::IntI32, Instruction::I32ToSmallInt(_)) => {
+                    boxed.insert(dst);
+                    strict.insert(dst);
+                }
+                (ScalarAbi::IntI32, Instruction::ConstSmallInt(v))
+                    if *v >= i64::from(i32::MIN) && *v <= i64::from(i32::MAX) =>
+                {
+                    boxed.insert(dst);
                 }
                 (ScalarAbi::IntU64, Instruction::BoxU64(_)) => {
                     boxed.insert(dst);
@@ -348,6 +378,9 @@ pub(crate) fn unbox_scalar_functions(program: &mut Program) {
             ineligible.insert(exp.function.0);
         }
     }
+    for isr in &program.interrupts {
+        ineligible.insert(isr.function.0);
+    }
     for (idx, func) in program.functions.iter().enumerate() {
         if func.name.starts_with("__test_") {
             ineligible.insert(idx);
@@ -445,12 +478,22 @@ pub(crate) fn unbox_scalar_functions(program: &mut Program) {
         }
     }
 
-    let abi_kinds = [ScalarAbi::RawF64, ScalarAbi::IntU64, ScalarAbi::IntI64];
+    let abi_kinds: &[ScalarAbi] = if program.target.is_c() {
+        &[
+            ScalarAbi::RawF64,
+            ScalarAbi::IntU32,
+            ScalarAbi::IntI32,
+            ScalarAbi::IntU64,
+            ScalarAbi::IntI64,
+        ]
+    } else {
+        &[ScalarAbi::RawF64, ScalarAbi::IntU64, ScalarAbi::IntI64]
+    };
 
     for _round in 0..10 {
         let mut dirty: BTreeSet<FunctionId> = BTreeSet::new();
 
-        for abi in abi_kinds {
+        for &abi in abi_kinds {
             let Some(raw_ty) = abi.mir_ty() else {
                 continue;
             };
@@ -1507,6 +1550,8 @@ fn unbox_scalar_roundtrips(function: &mut Function) -> bool {
     let order = function.rpo();
     let mut boxed_f64: HashMap<Register, Register> = HashMap::new();
     let mut boxed_f32: HashMap<Register, Register> = HashMap::new();
+    let mut boxed_u32: HashMap<Register, Register> = HashMap::new();
+    let mut boxed_i32: HashMap<Register, Register> = HashMap::new();
     let mut boxed_u64: HashMap<Register, Register> = HashMap::new();
     let mut boxed_i64: HashMap<Register, Register> = HashMap::new();
     let mut small_consts: HashMap<Register, i64> = HashMap::new();
@@ -1521,6 +1566,12 @@ fn unbox_scalar_roundtrips(function: &mut Function) -> bool {
                 }
                 Instruction::BoxF32(raw) => {
                     boxed_f32.insert(dst, *raw);
+                }
+                Instruction::U32ToSmallInt(raw) => {
+                    boxed_u32.insert(dst, *raw);
+                }
+                Instruction::I32ToSmallInt(raw) => {
+                    boxed_i32.insert(dst, *raw);
                 }
                 Instruction::BoxU64(raw) | Instruction::U64ToSmallInt(raw) => {
                     boxed_u64.insert(dst, *raw);
@@ -1551,6 +1602,28 @@ fn unbox_scalar_roundtrips(function: &mut Function) -> bool {
                 Instruction::UnboxF32(src) => {
                     if let Some(&raw) = boxed_f32.get(src) {
                         replacements.insert(*dst, raw);
+                    }
+                }
+                Instruction::UnboxU32(src) => {
+                    if let Some(&raw) = boxed_u32.get(src) {
+                        replacements.insert(*dst, raw);
+                    } else if let Some(&v) = small_consts.get(src)
+                        && v >= 0
+                        && v <= i64::from(u32::MAX)
+                    {
+                        *inst = Instruction::ConstU32(v as u32);
+                        changed = true;
+                    }
+                }
+                Instruction::UnboxI32(src) => {
+                    if let Some(&raw) = boxed_i32.get(src) {
+                        replacements.insert(*dst, raw);
+                    } else if let Some(&v) = small_consts.get(src)
+                        && v >= i64::from(i32::MIN)
+                        && v <= i64::from(i32::MAX)
+                    {
+                        *inst = Instruction::ConstI32(v as i32);
+                        changed = true;
                     }
                 }
                 Instruction::UnboxU64(src) => {
@@ -1616,14 +1689,23 @@ fn unbox_scalar_block_params(
                 boxed_from.insert(dst, raw);
                 if matches!(
                     inst,
-                    Instruction::BoxF64(_) | Instruction::BoxU64(_) | Instruction::BoxI64(_)
+                    Instruction::BoxF64(_)
+                        | Instruction::U32ToSmallInt(_)
+                        | Instruction::I32ToSmallInt(_)
+                        | Instruction::BoxU64(_)
+                        | Instruction::BoxI64(_)
                 ) {
                     strict_boxed.insert(dst);
                 }
             } else if let Some(src) = inst_is_unbox_of(inst, abi) {
                 unbox_sources.insert(src);
             } else if let Instruction::ConstSmallInt(v) = inst
-                && ((abi == ScalarAbi::IntU64 && *v >= 0) || abi == ScalarAbi::IntI64)
+                && ((abi == ScalarAbi::IntU32 && *v >= 0 && *v <= i64::from(u32::MAX))
+                    || (abi == ScalarAbi::IntI32
+                        && *v >= i64::from(i32::MIN)
+                        && *v <= i64::from(i32::MAX))
+                    || (abi == ScalarAbi::IntU64 && *v >= 0)
+                    || abi == ScalarAbi::IntI64)
             {
                 small_consts.insert(dst, *v);
             }
@@ -1793,6 +1875,8 @@ fn unbox_scalar_block_params(
                         function.registers += 1;
                         function.reg_types.push(raw_ty);
                         let cinst = match abi {
+                            ScalarAbi::IntU32 => Instruction::ConstU32(v as u32),
+                            ScalarAbi::IntI32 => Instruction::ConstI32(v as i32),
                             ScalarAbi::IntU64 => Instruction::ConstU64(v as u64),
                             ScalarAbi::IntI64 => Instruction::ConstI64(v),
                             _ => unreachable!(),
@@ -1844,6 +1928,17 @@ fn unbox_scalar_block_params(
                         | Instruction::FloatCmp { .. }
                         | Instruction::FloatUnaryOp { .. },
                 ) | (
+                    ScalarAbi::IntU32,
+                    Instruction::U32ToSmallInt(_)
+                        | Instruction::U32BinOp { .. }
+                        | Instruction::U32WrapOp { .. }
+                        | Instruction::U32BitUnary { .. },
+                ) | (
+                    ScalarAbi::IntI32,
+                    Instruction::I32ToSmallInt(_)
+                        | Instruction::I32BinOp { .. }
+                        | Instruction::I32Neg(_),
+                ) | (
                     ScalarAbi::IntU64,
                     Instruction::BoxU64(_)
                         | Instruction::U64ToSmallInt(_)
@@ -1878,7 +1973,7 @@ fn unbox_scalar_block_params(
                                         2
                                     )
                             ),
-                            ScalarAbi::Value => false,
+                            ScalarAbi::IntU32 | ScalarAbi::IntI32 | ScalarAbi::Value => false,
                         };
                         if !expects_raw {
                             box_use(
@@ -1941,7 +2036,7 @@ fn unbox_scalar_block_params(
                                         2
                                     )
                             ),
-                            ScalarAbi::Value => false,
+                            ScalarAbi::IntU32 | ScalarAbi::IntI32 | ScalarAbi::Value => false,
                         };
                         if !expects_raw {
                             box_use(

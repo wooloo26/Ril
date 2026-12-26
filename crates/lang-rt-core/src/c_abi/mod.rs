@@ -23,8 +23,9 @@ use crate::{
     sys_exit, sys_fd_close, sys_fd_datasync, sys_fd_ioctl, sys_fd_ioctl_bytes, sys_fd_open,
     sys_fd_poll, sys_fd_poll_many, sys_fd_set_nonblocking, sys_fd_sync, sys_ffi_same_handle,
     sys_handle_alloc, sys_handle_get, sys_handle_take, sys_mmap_fd, sys_mmap_len,
-    sys_mmap_read_into, sys_mmap_write_from, sys_munmap, sys_popcount_u32, sys_random_fill,
-    sys_read_buf, sys_write_buf, tag_small_int, untag_small_int,
+    sys_mmap_read_into, sys_mmap_write_from, sys_mmio_read_u8, sys_mmio_read_u16,
+    sys_mmio_read_u32, sys_mmio_write_u8, sys_mmio_write_u16, sys_mmio_write_u32, sys_munmap,
+    sys_popcount_u32, sys_random_fill, sys_read_buf, sys_write_buf, tag_small_int, untag_small_int,
 };
 
 #[unsafe(no_mangle)]
@@ -416,6 +417,36 @@ pub extern "C" fn lrt_sys_popcount_u32(_rt: *mut CoreRuntime, val: u64) -> u64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn lrt_sys_exit(_rt: *mut CoreRuntime, code: u64) -> u64 {
     sys_exit(code)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lrt_sys_mmio_read_u8(_rt: *mut CoreRuntime, addr: u64) -> u64 {
+    unsafe { sys_mmio_read_u8(addr) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lrt_sys_mmio_write_u8(_rt: *mut CoreRuntime, addr: u64, val: u64) {
+    unsafe { sys_mmio_write_u8(addr, val) };
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lrt_sys_mmio_read_u16(_rt: *mut CoreRuntime, addr: u64) -> u64 {
+    unsafe { sys_mmio_read_u16(addr) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lrt_sys_mmio_write_u16(_rt: *mut CoreRuntime, addr: u64, val: u64) {
+    unsafe { sys_mmio_write_u16(addr, val) };
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lrt_sys_mmio_read_u32(_rt: *mut CoreRuntime, addr: u64) -> u64 {
+    unsafe { sys_mmio_read_u32(addr) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lrt_sys_mmio_write_u32(_rt: *mut CoreRuntime, addr: u64, val: u64) {
+    unsafe { sys_mmio_write_u32(addr, val) };
 }
 
 #[unsafe(no_mangle)]

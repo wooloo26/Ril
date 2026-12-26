@@ -10,6 +10,82 @@ use lang_ty::{
 use super::{Builder, Result};
 use crate::{BitUnaryOp, FloatUnaryOp, Instruction, Register, RuntimeOp, Terminator, WrapBinOp};
 
+#[derive(Clone, Copy)]
+enum AtomicElem {
+    Bool,
+    U8,
+    U32,
+    I32,
+    U64,
+    I64,
+}
+
+impl AtomicElem {
+    const fn init_stack_op(self) -> RuntimeOp {
+        match self {
+            Self::Bool | Self::U8 => RuntimeOp::AtomicInitStack8,
+            Self::U32 | Self::I32 => RuntimeOp::AtomicInitStack32,
+            Self::U64 | Self::I64 => RuntimeOp::AtomicInitStack64,
+        }
+    }
+
+    const fn alloc_op(self) -> RuntimeOp {
+        match self {
+            Self::Bool | Self::U8 => RuntimeOp::AtomicAlloc8,
+            Self::U32 | Self::I32 => RuntimeOp::AtomicAlloc32,
+            Self::U64 | Self::I64 => RuntimeOp::AtomicAlloc64,
+        }
+    }
+
+    const fn load_op(self) -> RuntimeOp {
+        match self {
+            Self::Bool | Self::U8 => RuntimeOp::AtomicLoad8,
+            Self::U32 | Self::I32 => RuntimeOp::AtomicLoad32,
+            Self::U64 | Self::I64 => RuntimeOp::AtomicLoad64,
+        }
+    }
+
+    const fn store_op(self) -> RuntimeOp {
+        match self {
+            Self::Bool | Self::U8 => RuntimeOp::AtomicStore8,
+            Self::U32 | Self::I32 => RuntimeOp::AtomicStore32,
+            Self::U64 | Self::I64 => RuntimeOp::AtomicStore64,
+        }
+    }
+
+    const fn swap_op(self) -> RuntimeOp {
+        match self {
+            Self::Bool | Self::U8 => RuntimeOp::AtomicSwap8,
+            Self::U32 | Self::I32 => RuntimeOp::AtomicSwap32,
+            Self::U64 | Self::I64 => RuntimeOp::AtomicSwap64,
+        }
+    }
+
+    const fn fetch_add_op(self) -> RuntimeOp {
+        match self {
+            Self::Bool | Self::U8 => RuntimeOp::AtomicFetchAdd8,
+            Self::U32 | Self::I32 => RuntimeOp::AtomicFetchAdd32,
+            Self::U64 | Self::I64 => RuntimeOp::AtomicFetchAdd64,
+        }
+    }
+
+    const fn fetch_sub_op(self) -> RuntimeOp {
+        match self {
+            Self::Bool | Self::U8 => RuntimeOp::AtomicFetchSub8,
+            Self::U32 | Self::I32 => RuntimeOp::AtomicFetchSub32,
+            Self::U64 | Self::I64 => RuntimeOp::AtomicFetchSub64,
+        }
+    }
+
+    const fn cas_op(self) -> RuntimeOp {
+        match self {
+            Self::Bool | Self::U8 => RuntimeOp::AtomicCas8,
+            Self::U32 | Self::I32 => RuntimeOp::AtomicCas32,
+            Self::U64 | Self::I64 => RuntimeOp::AtomicCas64,
+        }
+    }
+}
+
 impl Builder<'_, '_> {
     pub(super) fn primitive(
         &mut self,
@@ -108,13 +184,34 @@ impl Builder<'_, '_> {
                 span,
             );
         }
-        if let Some(
-            intr
-            @ (Intrinsic::AtomicWithU64 | Intrinsic::AtomicWithI64 | Intrinsic::AtomicWithBool),
-        ) = intrinsic
+        if intrinsic == Some(Intrinsic::AtomicWithCell)
             && let [init_arg, action_arg] = args
         {
-            return self.lower_atomic_with(intr, init_arg.value, action_arg.value, span);
+            return self.lower_atomic_with_cell(id, init_arg.value, action_arg.value, span);
+        }
+        if intrinsic == Some(Intrinsic::StaticWithCritical)
+            && let [cell_arg, body_arg] = args
+        {
+            return self.lower_static_with_critical(cell_arg.value, body_arg.value, span);
+        }
+        if intrinsic == Some(Intrinsic::StaticGetCritical)
+            && let [cell_arg] = args
+        {
+            return self.lower_static_get_critical(id, cell_arg.value, span);
+        }
+        if intrinsic == Some(Intrinsic::StaticSetCritical)
+            && let [cell_arg, val_arg] = args
+        {
+            return self.lower_static_set_critical(id, cell_arg.value, val_arg.value, args, span);
+        }
+        if matches!(
+            intrinsic,
+            Some(Intrinsic::StaticAtomic | Intrinsic::StaticCriticalCell | Intrinsic::StaticRingU8)
+        ) {
+            return Err(self.unsupported(
+                span,
+                "Sys::Static constructors must directly initialize a module-level `let` binding",
+            ));
         }
         if intrinsic == Some(Intrinsic::ParJoin)
             && let [left_arg, right_arg] = args
@@ -501,6 +598,55 @@ impl Builder<'_, '_> {
             }
             (
                 Some(
+                    intr
+                    @ (Intrinsic::SysClzU32 | Intrinsic::SysCtzU32 | Intrinsic::SysPopcountU32),
+                ),
+                [x],
+            ) if self.global.typed.hir.target.is_c() => {
+                let raw = self.instruction(Instruction::UnboxU32(*x));
+                let op = match intr {
+                    Intrinsic::SysClzU32 => BitUnaryOp::Clz,
+                    Intrinsic::SysCtzU32 => BitUnaryOp::Ctz,
+                    _ => BitUnaryOp::Popcount,
+                };
+                return Ok(self.instruction(Instruction::U32BitUnary { op, value: raw }));
+            }
+            (
+                Some(
+                    intr @ (Intrinsic::SysMmioReadU8
+                    | Intrinsic::SysMmioReadU16
+                    | Intrinsic::SysMmioReadU32),
+                ),
+                [addr],
+            ) => {
+                let raw_addr = self.instruction(Instruction::UnboxU64(*addr));
+                let op = match intr {
+                    Intrinsic::SysMmioReadU8 => RuntimeOp::SysMmioReadU8,
+                    Intrinsic::SysMmioReadU16 => RuntimeOp::SysMmioReadU16,
+                    _ => RuntimeOp::SysMmioReadU32,
+                };
+                return Ok(self.runtime(op, vec![raw_addr]));
+            }
+            (
+                Some(
+                    intr @ (Intrinsic::SysMmioWriteU8
+                    | Intrinsic::SysMmioWriteU16
+                    | Intrinsic::SysMmioWriteU32),
+                ),
+                [addr, val],
+            ) => {
+                let raw_addr = self.instruction(Instruction::UnboxU64(*addr));
+                let raw_val = self.instruction(Instruction::UnboxU64(*val));
+                let op = match intr {
+                    Intrinsic::SysMmioWriteU8 => RuntimeOp::SysMmioWriteU8,
+                    Intrinsic::SysMmioWriteU16 => RuntimeOp::SysMmioWriteU16,
+                    _ => RuntimeOp::SysMmioWriteU32,
+                };
+                self.runtime(op, vec![raw_addr, raw_val]);
+                return Ok(self.unit());
+            }
+            (
+                Some(
                     intr @ (Intrinsic::SysClzU64
                     | Intrinsic::SysCtzU64
                     | Intrinsic::SysPopcountU64
@@ -555,131 +701,53 @@ impl Builder<'_, '_> {
                 });
                 return Ok(self.instruction(Instruction::BoxU64(res)));
             }
-            (Some(Intrinsic::AtomicAllocU64), [init]) => {
-                let raw = self.instruction(Instruction::UnboxU64(*init));
-                return Ok(self.runtime(RuntimeOp::AtomicAlloc, vec![raw]));
-            }
-            (Some(Intrinsic::AtomicAllocI64), [init]) => {
-                let raw = self.instruction(Instruction::UnboxI64(*init));
-                return Ok(self.runtime(RuntimeOp::AtomicAlloc, vec![raw]));
-            }
-            (Some(Intrinsic::AtomicAllocBool), [init]) => {
-                let raw = self.bool_to_raw_u64(*init);
-                return Ok(self.runtime(RuntimeOp::AtomicAlloc, vec![raw]));
+            (Some(Intrinsic::AtomicAlloc), [init]) => {
+                let elem = self.atomic_elem_for_call(id, span, args.first().map(|a| a.value));
+                let raw = self.unbox_atomic_val(elem, *init);
+                return Ok(self.runtime(elem.alloc_op(), vec![raw]));
             }
             (Some(Intrinsic::AtomicFree), [handle]) => {
                 self.runtime(RuntimeOp::AtomicFree, vec![*handle]);
                 return Ok(self.unit());
             }
-            (Some(Intrinsic::AtomicLoadU64), [handle, ord]) => {
+            (Some(Intrinsic::AtomicLoad), [handle, ord]) => {
+                let elem = self.atomic_elem_for_call(id, span, None);
                 let raw_ord = self.instruction(Instruction::UnboxU64(*ord));
-                let raw = self.runtime(RuntimeOp::AtomicLoad, vec![*handle, raw_ord]);
-                return Ok(self.box_u64_for_target(raw));
+                let raw = self.runtime(elem.load_op(), vec![*handle, raw_ord]);
+                return Ok(self.box_atomic_val(elem, raw));
             }
-            (Some(Intrinsic::AtomicLoadI64), [handle, ord]) => {
+            (Some(Intrinsic::AtomicStore), [handle, val, ord]) => {
+                let elem = self.atomic_elem_for_call(id, span, args.get(1).map(|a| a.value));
+                let raw_val = self.unbox_atomic_val(elem, *val);
                 let raw_ord = self.instruction(Instruction::UnboxU64(*ord));
-                let raw = self.runtime(RuntimeOp::AtomicLoad, vec![*handle, raw_ord]);
-                if let Some(slot) = self.function.reg_types.get_mut(raw.0) {
-                    *slot = crate::MirTy::IntI64;
-                }
-                return Ok(self.box_i64_for_target(raw));
-            }
-            (Some(Intrinsic::AtomicLoadBool), [handle, ord]) => {
-                let raw_ord = self.instruction(Instruction::UnboxU64(*ord));
-                let raw = self.runtime(RuntimeOp::AtomicLoad, vec![*handle, raw_ord]);
-                return Ok(self.raw_u64_to_bool(raw));
-            }
-            (Some(Intrinsic::AtomicStoreU64), [handle, val, ord]) => {
-                let raw_val = self.instruction(Instruction::UnboxU64(*val));
-                let raw_ord = self.instruction(Instruction::UnboxU64(*ord));
-                self.runtime(RuntimeOp::AtomicStore, vec![*handle, raw_val, raw_ord]);
+                self.runtime(elem.store_op(), vec![*handle, raw_val, raw_ord]);
                 return Ok(self.unit());
             }
-            (Some(Intrinsic::AtomicStoreI64), [handle, val, ord]) => {
-                let raw_val = self.instruction(Instruction::UnboxI64(*val));
+            (Some(Intrinsic::AtomicSwap), [handle, val, ord]) => {
+                let elem = self.atomic_elem_for_call(id, span, args.get(1).map(|a| a.value));
+                let raw_val = self.unbox_atomic_val(elem, *val);
                 let raw_ord = self.instruction(Instruction::UnboxU64(*ord));
-                self.runtime(RuntimeOp::AtomicStore, vec![*handle, raw_val, raw_ord]);
-                return Ok(self.unit());
+                let prev = self.runtime(elem.swap_op(), vec![*handle, raw_val, raw_ord]);
+                return Ok(self.box_atomic_val(elem, prev));
             }
-            (Some(Intrinsic::AtomicStoreBool), [handle, val, ord]) => {
-                let raw_val = self.bool_to_raw_u64(*val);
+            (Some(Intrinsic::AtomicFetchAdd), [handle, delta, ord]) => {
+                let elem = self.atomic_elem_for_call(id, span, args.get(1).map(|a| a.value));
+                let raw_d = self.unbox_atomic_val(elem, *delta);
                 let raw_ord = self.instruction(Instruction::UnboxU64(*ord));
-                self.runtime(RuntimeOp::AtomicStore, vec![*handle, raw_val, raw_ord]);
-                return Ok(self.unit());
+                let prev = self.runtime(elem.fetch_add_op(), vec![*handle, raw_d, raw_ord]);
+                return Ok(self.box_atomic_val(elem, prev));
             }
-            (Some(Intrinsic::AtomicSwapU64), [handle, val, ord]) => {
-                let raw_val = self.instruction(Instruction::UnboxU64(*val));
+            (Some(Intrinsic::AtomicFetchSub), [handle, delta, ord]) => {
+                let elem = self.atomic_elem_for_call(id, span, args.get(1).map(|a| a.value));
+                let raw_d = self.unbox_atomic_val(elem, *delta);
                 let raw_ord = self.instruction(Instruction::UnboxU64(*ord));
-                let prev = self.runtime(RuntimeOp::AtomicSwap, vec![*handle, raw_val, raw_ord]);
-                return Ok(self.box_u64_for_target(prev));
+                let prev = self.runtime(elem.fetch_sub_op(), vec![*handle, raw_d, raw_ord]);
+                return Ok(self.box_atomic_val(elem, prev));
             }
-            (Some(Intrinsic::AtomicSwapI64), [handle, val, ord]) => {
-                let raw_val = self.instruction(Instruction::UnboxI64(*val));
-                let raw_ord = self.instruction(Instruction::UnboxU64(*ord));
-                let prev = self.runtime(RuntimeOp::AtomicSwap, vec![*handle, raw_val, raw_ord]);
-                if let Some(slot) = self.function.reg_types.get_mut(prev.0) {
-                    *slot = crate::MirTy::IntI64;
-                }
-                return Ok(self.box_i64_for_target(prev));
-            }
-            (Some(Intrinsic::AtomicSwapBool), [handle, val, ord]) => {
-                let raw_val = self.bool_to_raw_u64(*val);
-                let raw_ord = self.instruction(Instruction::UnboxU64(*ord));
-                let prev = self.runtime(RuntimeOp::AtomicSwap, vec![*handle, raw_val, raw_ord]);
-                return Ok(self.raw_u64_to_bool(prev));
-            }
-            (Some(Intrinsic::AtomicFetchAddU64), [handle, delta, ord]) => {
-                let raw_d = self.instruction(Instruction::UnboxU64(*delta));
-                let raw_ord = self.instruction(Instruction::UnboxU64(*ord));
-                let prev = self.runtime(RuntimeOp::AtomicFetchAdd, vec![*handle, raw_d, raw_ord]);
-                return Ok(self.box_u64_for_target(prev));
-            }
-            (Some(Intrinsic::AtomicFetchAddI64), [handle, delta, ord]) => {
-                let raw_d = self.instruction(Instruction::UnboxI64(*delta));
-                let raw_ord = self.instruction(Instruction::UnboxU64(*ord));
-                let prev = self.runtime(RuntimeOp::AtomicFetchAdd, vec![*handle, raw_d, raw_ord]);
-                if let Some(slot) = self.function.reg_types.get_mut(prev.0) {
-                    *slot = crate::MirTy::IntI64;
-                }
-                return Ok(self.box_i64_for_target(prev));
-            }
-            (Some(Intrinsic::AtomicFetchSubU64), [handle, delta, ord]) => {
-                let raw_d = self.instruction(Instruction::UnboxU64(*delta));
-                let raw_ord = self.instruction(Instruction::UnboxU64(*ord));
-                let prev = self.runtime(RuntimeOp::AtomicFetchSub, vec![*handle, raw_d, raw_ord]);
-                return Ok(self.box_u64_for_target(prev));
-            }
-            (Some(Intrinsic::AtomicFetchSubI64), [handle, delta, ord]) => {
-                let raw_d = self.instruction(Instruction::UnboxI64(*delta));
-                let raw_ord = self.instruction(Instruction::UnboxU64(*ord));
-                let prev = self.runtime(RuntimeOp::AtomicFetchSub, vec![*handle, raw_d, raw_ord]);
-                if let Some(slot) = self.function.reg_types.get_mut(prev.0) {
-                    *slot = crate::MirTy::IntI64;
-                }
-                return Ok(self.box_i64_for_target(prev));
-            }
-            (
-                Some(
-                    intr @ (Intrinsic::AtomicCasU64
-                    | Intrinsic::AtomicCasI64
-                    | Intrinsic::AtomicCasBool),
-                ),
-                [handle, expected, desired, succ, fail],
-            ) => {
-                let (raw_exp, raw_des) = match intr {
-                    Intrinsic::AtomicCasU64 => (
-                        self.instruction(Instruction::UnboxU64(*expected)),
-                        self.instruction(Instruction::UnboxU64(*desired)),
-                    ),
-                    Intrinsic::AtomicCasI64 => (
-                        self.instruction(Instruction::UnboxI64(*expected)),
-                        self.instruction(Instruction::UnboxI64(*desired)),
-                    ),
-                    _ => (
-                        self.bool_to_raw_u64(*expected),
-                        self.bool_to_raw_u64(*desired),
-                    ),
-                };
+            (Some(Intrinsic::AtomicCas), [handle, expected, desired, succ, fail]) => {
+                let elem = self.atomic_elem_for_call(id, span, args.get(1).map(|a| a.value));
+                let raw_exp = self.unbox_atomic_val(elem, *expected);
+                let raw_des = self.unbox_atomic_val(elem, *desired);
                 let raw_succ = self.instruction(Instruction::UnboxU64(*succ));
                 let raw_fail = self.instruction(Instruction::UnboxU64(*fail));
                 let shift = self.instruction(Instruction::ConstU64(8));
@@ -695,38 +763,14 @@ impl Builder<'_, '_> {
                 });
                 let out_prev = self.instruction(Instruction::StackSretBuf(8));
                 let ok_bool = self.runtime(
-                    RuntimeOp::AtomicCas,
+                    elem.cas_op(),
                     vec![*handle, raw_exp, raw_des, packed, out_prev],
                 );
                 let prev_raw = self.runtime(RuntimeOp::OutBufRead, vec![out_prev]);
-                let prev_val = match intr {
-                    Intrinsic::AtomicCasU64 => {
-                        if let Some(slot) = self.function.reg_types.get_mut(prev_raw.0) {
-                            *slot = crate::MirTy::IntU64;
-                        }
-                        if self.use_stack_flat() {
-                            self.instruction(Instruction::U64ToSmallInt(prev_raw))
-                        } else {
-                            self.instruction(Instruction::BoxU64(prev_raw))
-                        }
-                    }
-                    Intrinsic::AtomicCasI64 => {
-                        if let Some(slot) = self.function.reg_types.get_mut(prev_raw.0) {
-                            *slot = crate::MirTy::IntI64;
-                        }
-                        if self.use_stack_flat() {
-                            self.instruction(Instruction::I64ToSmallInt(prev_raw))
-                        } else {
-                            self.instruction(Instruction::BoxI64(prev_raw))
-                        }
-                    }
-                    _ => {
-                        if let Some(slot) = self.function.reg_types.get_mut(prev_raw.0) {
-                            *slot = crate::MirTy::IntU64;
-                        }
-                        self.raw_u64_to_bool(prev_raw)
-                    }
-                };
+                if let Some(slot) = self.function.reg_types.get_mut(prev_raw.0) {
+                    *slot = crate::MirTy::IntU64;
+                }
+                let prev_val = self.box_atomic_val(elem, prev_raw);
                 let ok_blk = self.block(0);
                 let err_blk = self.block(0);
                 let join = self.block(1);
@@ -1274,22 +1318,567 @@ impl Builder<'_, '_> {
         Ok(res)
     }
 
-    fn lower_atomic_with(
+    pub(super) fn try_lower_c_bits_u32(
         &mut self,
-        intr: Intrinsic,
+        id: DefinitionId,
+        values: &[Register],
+    ) -> Option<Register> {
+        let export = self.global.typed.hir.export_name(id);
+        let (_, fn_name) = export.rsplit_once("::Bits::")?;
+        match (fn_name, values) {
+            ("wrapping_add_u32", [a, b]) => {
+                let ra = self.instruction(Instruction::UnboxU32(*a));
+                let rb = self.instruction(Instruction::UnboxU32(*b));
+                let res = self.instruction(Instruction::U32WrapOp {
+                    op: WrapBinOp::Add,
+                    left: ra,
+                    right: rb,
+                });
+                Some(self.instruction(Instruction::U32ToSmallInt(res)))
+            }
+            ("wrapping_sub_u32", [a, b]) => {
+                let ra = self.instruction(Instruction::UnboxU32(*a));
+                let rb = self.instruction(Instruction::UnboxU32(*b));
+                let res = self.instruction(Instruction::U32WrapOp {
+                    op: WrapBinOp::Sub,
+                    left: ra,
+                    right: rb,
+                });
+                Some(self.instruction(Instruction::U32ToSmallInt(res)))
+            }
+            ("wrapping_mul_u32", [a, b]) => {
+                let ra = self.instruction(Instruction::UnboxU32(*a));
+                let rb = self.instruction(Instruction::UnboxU32(*b));
+                let res = self.instruction(Instruction::U32WrapOp {
+                    op: WrapBinOp::Mul,
+                    left: ra,
+                    right: rb,
+                });
+                Some(self.instruction(Instruction::U32ToSmallInt(res)))
+            }
+            ("saturating_add_u32", [a, b]) => {
+                let ra = self.instruction(Instruction::UnboxU32(*a));
+                let rb = self.instruction(Instruction::UnboxU32(*b));
+                let res = self.instruction(Instruction::U32WrapOp {
+                    op: WrapBinOp::SatAdd,
+                    left: ra,
+                    right: rb,
+                });
+                Some(self.instruction(Instruction::U32ToSmallInt(res)))
+            }
+            ("saturating_sub_u32", [a, b]) => {
+                let ra = self.instruction(Instruction::UnboxU32(*a));
+                let rb = self.instruction(Instruction::UnboxU32(*b));
+                let res = self.instruction(Instruction::U32WrapOp {
+                    op: WrapBinOp::SatSub,
+                    left: ra,
+                    right: rb,
+                });
+                Some(self.instruction(Instruction::U32ToSmallInt(res)))
+            }
+            ("rotl_u32", [x, n]) => {
+                let rx = self.instruction(Instruction::UnboxU32(*x));
+                let rn = self.instruction(Instruction::UnboxU32(*n));
+                let res = self.instruction(Instruction::U32WrapOp {
+                    op: WrapBinOp::Rotl,
+                    left: rx,
+                    right: rn,
+                });
+                Some(self.instruction(Instruction::U32ToSmallInt(res)))
+            }
+            ("rotr_u32", [x, n]) => {
+                let rx = self.instruction(Instruction::UnboxU32(*x));
+                let rn = self.instruction(Instruction::UnboxU32(*n));
+                let res = self.instruction(Instruction::U32WrapOp {
+                    op: WrapBinOp::Rotr,
+                    left: rx,
+                    right: rn,
+                });
+                Some(self.instruction(Instruction::U32ToSmallInt(res)))
+            }
+            ("bswap_u32", [x]) => {
+                let rx = self.instruction(Instruction::UnboxU32(*x));
+                let res = self.instruction(Instruction::U32BitUnary {
+                    op: BitUnaryOp::Bswap,
+                    value: rx,
+                });
+                Some(self.instruction(Instruction::U32ToSmallInt(res)))
+            }
+            ("reverse_bits_u32", [x]) => {
+                let rx = self.instruction(Instruction::UnboxU32(*x));
+                let res = self.instruction(Instruction::U32BitUnary {
+                    op: BitUnaryOp::RevBits,
+                    value: rx,
+                });
+                Some(self.instruction(Instruction::U32ToSmallInt(res)))
+            }
+            _ => None,
+        }
+    }
+
+    fn first_type_arg(&self, callee_id: DefinitionId, span: Span) -> Option<Ty> {
+        let args = self.lookup_type_arguments(span)?;
+        let def = self.global.typed.hir.definition(callee_id);
+        if let Some(stmt) = def.stmt
+            && let lang_syntax::syntax::StmtKind::Function(f) = &self
+                .global
+                .typed
+                .hir
+                .file(def.name.span.file)
+                .ast
+                .stmt(stmt)
+                .value
+                .kind
+            && let Some(first_g) = f.generics.first()
+            && let Some(lang_hir::Resolution::Definition(gid)) =
+                self.global.typed.hir.resolve(first_g.name.span)
+            && let Some(ty) = args.get(&gid)
+        {
+            return Some(self.concrete(ty));
+        }
+        args.values().next().map(|ty| self.concrete(ty))
+    }
+
+    fn atomic_elem_from_ty(&self, ty: &Ty) -> AtomicElem {
+        let concrete = self.concrete(ty);
+        if concrete.erased_base() == Ty::Bool {
+            return AtomicElem::Bool;
+        }
+        if let Some((lo, hi)) = self.ty_int_bounds(Some(&concrete)) {
+            if lo >= 0 && hi <= u8::MAX as i128 {
+                return AtomicElem::U8;
+            }
+            if lo >= 0 && hi <= u32::MAX as i128 {
+                return AtomicElem::U32;
+            }
+            if lo >= i32::MIN as i128 && hi <= i32::MAX as i128 {
+                return AtomicElem::I32;
+            }
+            if lo >= 0 && hi <= u64::MAX as i128 {
+                return AtomicElem::U64;
+            }
+            if lo >= i64::MIN as i128 && hi <= i64::MAX as i128 {
+                return AtomicElem::I64;
+            }
+        }
+        AtomicElem::U64
+    }
+
+    fn atomic_elem_for_call(
+        &self,
+        callee_id: DefinitionId,
+        span: Span,
+        fallback_expr: Option<TirExprId>,
+    ) -> AtomicElem {
+        if let Some(ty) = self.first_type_arg(callee_id, span) {
+            return self.atomic_elem_from_ty(&ty);
+        }
+        if let Some(expr_id) = fallback_expr
+            && let Some(ty) = self.tir().expr(expr_id).ty.as_ref()
+        {
+            return self.atomic_elem_from_ty(ty);
+        }
+        if let Some(ret_ty) = self.global.typed.types.get(&span) {
+            return self.atomic_elem_from_ty(ret_ty);
+        }
+        AtomicElem::U64
+    }
+
+    fn unbox_atomic_val(&mut self, elem: AtomicElem, val: Register) -> Register {
+        match elem {
+            AtomicElem::Bool => self.bool_to_raw_u64(val),
+            AtomicElem::U8 | AtomicElem::U32 | AtomicElem::U64 => {
+                self.instruction(Instruction::UnboxU64(val))
+            }
+            AtomicElem::I32 | AtomicElem::I64 => self.instruction(Instruction::UnboxI64(val)),
+        }
+    }
+
+    fn box_atomic_val(&mut self, elem: AtomicElem, raw: Register) -> Register {
+        match elem {
+            AtomicElem::Bool => self.raw_u64_to_bool(raw),
+            AtomicElem::U8 | AtomicElem::U32 => self.instruction(Instruction::U64ToSmallInt(raw)),
+            AtomicElem::I32 => {
+                let mask32 = self.instruction(Instruction::ConstU64(0xFFFF_FFFF));
+                let low = self.instruction(Instruction::U64BinOp {
+                    op: crate::IntBinOp::BitAnd,
+                    left: raw,
+                    right: mask32,
+                });
+                let sign_mask = self.instruction(Instruction::ConstU64(0x8000_0000));
+                let sign_bit = self.instruction(Instruction::U64BinOp {
+                    op: crate::IntBinOp::BitAnd,
+                    left: low,
+                    right: sign_mask,
+                });
+                let one = self.instruction(Instruction::ConstU64(1));
+                let sub_term = self.instruction(Instruction::U64BinOp {
+                    op: crate::IntBinOp::Shl,
+                    left: sign_bit,
+                    right: one,
+                });
+                let low_smi = self.instruction(Instruction::U64ToSmallInt(low));
+                let sub_smi = self.instruction(Instruction::U64ToSmallInt(sub_term));
+                let signed = self.instruction(Instruction::IntBinOp {
+                    op: crate::IntBinOp::Sub,
+                    left: low_smi,
+                    right: sub_smi,
+                });
+                if let Some(slot) = self.function.reg_types.get_mut(signed.0) {
+                    *slot = crate::MirTy::SmallInt;
+                }
+                signed
+            }
+            AtomicElem::U64 => self.box_u64_for_target(raw),
+            AtomicElem::I64 => {
+                if let Some(slot) = self.function.reg_types.get_mut(raw.0) {
+                    *slot = crate::MirTy::IntI64;
+                }
+                self.box_i64_for_target(raw)
+            }
+        }
+    }
+
+    fn lower_atomic_with_cell(
+        &mut self,
+        callee_id: DefinitionId,
         init_expr: TirExprId,
         action_expr: TirExprId,
         span: Span,
     ) -> Result<Register> {
+        let elem = self.atomic_elem_for_call(callee_id, span, Some(init_expr));
         let init_val = self.expr(init_expr)?;
-        let raw_init = match intr {
-            Intrinsic::AtomicWithU64 => self.instruction(Instruction::UnboxU64(init_val)),
-            Intrinsic::AtomicWithI64 => self.instruction(Instruction::UnboxI64(init_val)),
-            _ => self.bool_to_raw_u64(init_val),
-        };
+        let raw_init = self.unbox_atomic_val(elem, init_val);
         let slot = self.instruction(Instruction::StackSretBuf(8));
-        let handle = self.runtime(RuntimeOp::AtomicInitStack, vec![slot, raw_init]);
+        let handle = self.runtime(elem.init_stack_op(), vec![slot, raw_init]);
         self.invoke_inline_or_closure(action_expr, vec![handle], span)
+    }
+
+    fn encode_static_scalar_word(&mut self, val: &Value, ty: &Ty, span: Span) -> Result<u64> {
+        let concrete = self.concrete(ty);
+        if concrete.erased_base() == Ty::F64 {
+            return match val {
+                Value::F64(bits) => Ok(*bits),
+                _ => Err(self.unsupported(span, "expected f64 static initializer")),
+            };
+        }
+        if let Some(raw_kind) = self.raw64_int_kind(&concrete) {
+            return match val {
+                Value::Int(n) => match raw_kind {
+                    crate::StackArrayElem::I64 => num_traits::ToPrimitive::to_i64(n)
+                        .map(|v| v as u64)
+                        .ok_or_else(|| {
+                            self.unsupported(span, "static I64 initializer out of range")
+                        }),
+                    _ => num_traits::ToPrimitive::to_u64(n).ok_or_else(|| {
+                        self.unsupported(span, "static U64 initializer out of range")
+                    }),
+                },
+                _ => Err(self.unsupported(span, "expected integer static initializer")),
+            };
+        }
+        Ok(match val {
+            Value::Unit => 0,
+            Value::Bool(b) => {
+                if *b {
+                    6
+                } else {
+                    2
+                }
+            }
+            Value::Int(n) => {
+                let i = num_traits::ToPrimitive::to_i64(n).ok_or_else(|| {
+                    self.unsupported(span, "static integer initializer out of range")
+                })?;
+                ((i as u64) << 1) | 1
+            }
+            Value::F32(bits) => (u64::from(*bits) << 32) | 10,
+            Value::F64(bits) => *bits,
+            Value::Tag(tag, items) if items.is_empty() => {
+                let tag_id = self.global.intern_tag(tag);
+                (u64::from(tag_id) << 3) | 4
+            }
+            _ => {
+                return Err(self.unsupported(
+                    span,
+                    "static critical_cell initializer must be a flat scalar or flat record",
+                ));
+            }
+        })
+    }
+
+    pub(super) fn try_lower_static_slot(
+        &mut self,
+        source: DefinitionId,
+        expr: TirExprId,
+        span: Span,
+    ) -> Result<Option<usize>> {
+        let call_node = self.tir().expr(expr);
+        let call_span = call_node.span;
+        let TirExpr::Call { callee, args } = &call_node.kind else {
+            return Ok(None);
+        };
+        let TirExpr::Path {
+            def: Some(callee_def),
+            ..
+        } = &self.tir().expr(*callee).kind
+        else {
+            return Ok(None);
+        };
+        let callee_def = *callee_def;
+        let Some(
+            intr @ (Intrinsic::StaticAtomic
+            | Intrinsic::StaticCriticalCell
+            | Intrinsic::StaticRingU8),
+        ) = self.global.typed.hir.intrinsic(callee_def)
+        else {
+            return Ok(None);
+        };
+        if let Some(&existing) = self.global.static_index.get(&source) {
+            return Ok(Some(existing));
+        }
+        let args = args.clone();
+        let meta_val = self
+            .global
+            .typed
+            .static_arguments(call_span, &BTreeMap::new(), &BTreeMap::new())
+            .ok()
+            .and_then(|m| m.into_values().next())
+            .or_else(|| args.first().and_then(|a| self.static_expr(a.value)))
+            .ok_or_else(|| self.unsupported(span, "non-constant Sys::Static initializer"))?;
+
+        let slot = match intr {
+            Intrinsic::StaticAtomic => {
+                let elem =
+                    self.atomic_elem_for_call(callee_def, call_span, args.first().map(|a| a.value));
+                match elem {
+                    AtomicElem::Bool => {
+                        let b = match meta_val {
+                            Value::Bool(b) => u8::from(b),
+                            _ => {
+                                return Err(
+                                    self.unsupported(span, "expected bool atomic initializer")
+                                );
+                            }
+                        };
+                        crate::StaticSlot::Atomic8(b)
+                    }
+                    AtomicElem::U8 => {
+                        let v = match meta_val {
+                            Value::Int(ref n) => num_traits::ToPrimitive::to_u8(n),
+                            _ => None,
+                        }
+                        .ok_or_else(|| self.unsupported(span, "expected U8 atomic initializer"))?;
+                        crate::StaticSlot::Atomic8(v)
+                    }
+                    AtomicElem::U32 => {
+                        let v = match meta_val {
+                            Value::Int(ref n) => num_traits::ToPrimitive::to_u32(n),
+                            _ => None,
+                        }
+                        .ok_or_else(|| self.unsupported(span, "expected U32 atomic initializer"))?;
+                        crate::StaticSlot::Atomic32(v)
+                    }
+                    AtomicElem::I32 => {
+                        let v = match meta_val {
+                            Value::Int(ref n) => {
+                                num_traits::ToPrimitive::to_i32(n).map(|x| x as u32)
+                            }
+                            _ => None,
+                        }
+                        .ok_or_else(|| self.unsupported(span, "expected I32 atomic initializer"))?;
+                        crate::StaticSlot::Atomic32(v)
+                    }
+                    AtomicElem::U64 => {
+                        let v = match meta_val {
+                            Value::Int(ref n) => num_traits::ToPrimitive::to_u64(n),
+                            _ => None,
+                        }
+                        .ok_or_else(|| self.unsupported(span, "expected U64 atomic initializer"))?;
+                        crate::StaticSlot::Atomic64(v)
+                    }
+                    AtomicElem::I64 => {
+                        let v = match meta_val {
+                            Value::Int(ref n) => {
+                                num_traits::ToPrimitive::to_i64(n).map(|x| x as u64)
+                            }
+                            _ => None,
+                        }
+                        .ok_or_else(|| self.unsupported(span, "expected I64 atomic initializer"))?;
+                        crate::StaticSlot::Atomic64(v)
+                    }
+                }
+            }
+            Intrinsic::StaticCriticalCell => {
+                let elem_ty = self
+                    .first_type_arg(callee_def, call_span)
+                    .or_else(|| {
+                        args.first()
+                            .and_then(|a| self.tir().expr(a.value).ty.as_ref())
+                            .map(|t| self.concrete(t))
+                    })
+                    .unwrap_or(Ty::Unknown);
+                if let Value::Record(ref rec_vals) = meta_val {
+                    let record_fields = self.unwrap_record_ty(&elem_ty).map(|(f, _)| f);
+                    let mut shape_spec = Vec::with_capacity(rec_vals.len());
+                    let mut words = Vec::with_capacity(rec_vals.len());
+                    for (fname, fval) in rec_vals {
+                        let fty = record_fields
+                            .as_ref()
+                            .and_then(|fs| fs.get(fname))
+                            .map(|m| self.concrete(&m.ty))
+                            .unwrap_or_else(|| match fval {
+                                Value::F64(_) => Ty::F64,
+                                Value::F32(_) => Ty::F32,
+                                Value::Bool(_) => Ty::Bool,
+                                Value::Int(_) => Ty::Int,
+                                _ => Ty::Unit,
+                            });
+                        let is_f64 = fty.erased_base() == Ty::F64 || matches!(fval, Value::F64(_));
+                        shape_spec.push((fname.clone(), is_f64));
+                        let w = self.encode_static_scalar_word(fval, &fty, span)?;
+                        words.push(w);
+                    }
+                    let shape_id = self.global.intern_record_shape(shape_spec);
+                    crate::StaticSlot::CriticalCell {
+                        words,
+                        record_shape_id: Some(shape_id),
+                    }
+                } else {
+                    let word = self.encode_static_scalar_word(&meta_val, &elem_ty, span)?;
+                    crate::StaticSlot::CriticalCell {
+                        words: vec![word],
+                        record_shape_id: None,
+                    }
+                }
+            }
+            Intrinsic::StaticRingU8 => {
+                let cap = match meta_val {
+                    Value::Int(ref n) => num_traits::ToPrimitive::to_usize(n),
+                    _ => None,
+                }
+                .filter(|&c| c > 0)
+                .ok_or_else(|| {
+                    self.unsupported(span, "expected positive Sys::Static::ring_u8 capacity")
+                })?;
+                crate::StaticSlot::IrqRingU8 { cap }
+            }
+            _ => unreachable!(),
+        };
+
+        let idx = self.global.statics.len();
+        self.global.statics.push(slot);
+        self.global.static_index.insert(source, idx);
+        Ok(Some(idx))
+    }
+
+    fn lower_static_with_critical(
+        &mut self,
+        cell_expr: TirExprId,
+        body_expr: TirExprId,
+        span: Span,
+    ) -> Result<Register> {
+        let cell = self.expr(cell_expr)?;
+        let rec_ptr = self.runtime(RuntimeOp::StaticCriticalAddr, vec![cell]);
+        let irq_state = self.runtime(RuntimeOp::StaticIrqEnter, Vec::new());
+        self.scopes
+            .push(super::ScopeAction::StaticIrqExit(irq_state));
+        let res = self.invoke_inline_or_closure(body_expr, vec![rec_ptr], span)?;
+        let _ = self.scopes.pop();
+        self.runtime(RuntimeOp::StaticIrqExit, vec![irq_state]);
+        Ok(res)
+    }
+
+    fn lower_static_get_critical(
+        &mut self,
+        callee_id: DefinitionId,
+        cell_expr: TirExprId,
+        span: Span,
+    ) -> Result<Register> {
+        let elem_ty = self
+            .first_type_arg(callee_id, span)
+            .or_else(|| self.global.typed.types.get(&span).map(|t| self.concrete(t)))
+            .unwrap_or(Ty::Unknown);
+        let cell = self.expr(cell_expr)?;
+        if let Some((fields, false)) = self.unwrap_record_ty(&elem_ty) {
+            let bytes = self
+                .global
+                .typed
+                .flat_sret_bytes(&elem_ty)
+                .unwrap_or(24 + (fields.len() as u64) * 8);
+            let aligned_bytes = ((bytes as u32) + 7) & !7;
+            let out_buf = self.instruction(Instruction::StackSretBuf(aligned_bytes));
+            let rec = self.runtime(RuntimeOp::StaticCriticalGet, vec![cell, out_buf]);
+            if self.alloc_mode == super::AllocMode::Gc && self.arena_depth == 0 {
+                return Ok(self.runtime(RuntimeOp::PromoteToGc, vec![rec]));
+            }
+            return Ok(rec);
+        }
+        let zero = self.instruction(Instruction::RawU64(0));
+        let raw = self.runtime(RuntimeOp::StaticCriticalGet, vec![cell, zero]);
+        if elem_ty.erased_base() == Ty::F64 {
+            let f = self.instruction(Instruction::BitcastU64ToF64(raw));
+            return Ok(self.instruction(Instruction::BoxF64(f)));
+        }
+        if let Some(raw_kind) = self.raw64_int_kind(&elem_ty) {
+            return Ok(match raw_kind {
+                crate::StackArrayElem::I64 => {
+                    if let Some(slot) = self.function.reg_types.get_mut(raw.0) {
+                        *slot = crate::MirTy::IntI64;
+                    }
+                    self.box_i64_for_target(raw)
+                }
+                _ => {
+                    if let Some(slot) = self.function.reg_types.get_mut(raw.0) {
+                        *slot = crate::MirTy::IntU64;
+                    }
+                    self.box_u64_for_target(raw)
+                }
+            });
+        }
+        Ok(raw)
+    }
+
+    fn lower_static_set_critical(
+        &mut self,
+        callee_id: DefinitionId,
+        cell_expr: TirExprId,
+        val_expr: TirExprId,
+        args: &[TirArg],
+        span: Span,
+    ) -> Result<Register> {
+        let elem_ty = self
+            .first_type_arg(callee_id, span)
+            .or_else(|| {
+                self.tir()
+                    .expr(val_expr)
+                    .ty
+                    .as_ref()
+                    .map(|t| self.concrete(t))
+            })
+            .unwrap_or(Ty::Unknown);
+        let cell = self.expr(cell_expr)?;
+        let val = self.expr(val_expr)?;
+        self.disarm_consumed_args(args);
+        if self.unwrap_record_ty(&elem_ty).is_some() {
+            let is_rec = self.instruction(Instruction::RawU64(1));
+            self.runtime(RuntimeOp::StaticCriticalSet, vec![cell, val, is_rec]);
+            return Ok(self.unit());
+        }
+        let word = if elem_ty.erased_base() == Ty::F64 {
+            let f = self.instruction(Instruction::UnboxF64(val));
+            self.instruction(Instruction::BitcastF64ToU64(f))
+        } else if let Some(raw_kind) = self.raw64_int_kind(&elem_ty) {
+            match raw_kind {
+                crate::StackArrayElem::I64 => self.instruction(Instruction::UnboxI64(val)),
+                _ => self.instruction(Instruction::UnboxU64(val)),
+            }
+        } else {
+            val
+        };
+        let is_rec = self.instruction(Instruction::RawU64(0));
+        self.runtime(RuntimeOp::StaticCriticalSet, vec![cell, word, is_rec]);
+        Ok(self.unit())
     }
 
     fn tir_expr_flat_sret_bytes(&self, expr_id: TirExprId) -> Option<u64> {

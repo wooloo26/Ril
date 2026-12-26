@@ -22,17 +22,45 @@ pub extern "C" fn lrt_sync_fence(_rt: *mut CoreRuntime) -> u64 {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lrt_atomic_init_stack(
+pub unsafe extern "C" fn lrt_atomic_init_stack_8(
     _rt: *mut CoreRuntime,
     slot_buf: u64,
     raw_init: u64,
 ) -> u64 {
-    unsafe { sync::atomic_init_stack(slot_buf, raw_init) }
+    unsafe { sync::atomic_init_stack_8(slot_buf, raw_init) }
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn lrt_atomic_alloc(_rt: *mut CoreRuntime, raw_init: u64) -> u64 {
-    sync::atomic_alloc(raw_init)
+pub unsafe extern "C" fn lrt_atomic_init_stack_32(
+    _rt: *mut CoreRuntime,
+    slot_buf: u64,
+    raw_init: u64,
+) -> u64 {
+    unsafe { sync::atomic_init_stack_32(slot_buf, raw_init) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lrt_atomic_init_stack_64(
+    _rt: *mut CoreRuntime,
+    slot_buf: u64,
+    raw_init: u64,
+) -> u64 {
+    unsafe { sync::atomic_init_stack_64(slot_buf, raw_init) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn lrt_atomic_alloc_8(_rt: *mut CoreRuntime, raw_init: u64) -> u64 {
+    sync::atomic_alloc_8(raw_init)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn lrt_atomic_alloc_32(_rt: *mut CoreRuntime, raw_init: u64) -> u64 {
+    sync::atomic_alloc_32(raw_init)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn lrt_atomic_alloc_64(_rt: *mut CoreRuntime, raw_init: u64) -> u64 {
+    sync::atomic_alloc_64(raw_init)
 }
 
 #[unsafe(no_mangle)]
@@ -41,47 +69,142 @@ pub unsafe extern "C" fn lrt_atomic_free(_rt: *mut CoreRuntime, handle: u64) {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lrt_atomic_load(_rt: *mut CoreRuntime, handle: u64, ord: u64) -> u64 {
-    unsafe { sync::atomic_load(handle, ord) }
+pub unsafe extern "C" fn lrt_atomic_load_8(_rt: *mut CoreRuntime, handle: u64, ord: u64) -> u64 {
+    unsafe { sync::atomic_load_8(handle, ord) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lrt_atomic_store(_rt: *mut CoreRuntime, handle: u64, val: u64, ord: u64) {
-    unsafe { sync::atomic_store(handle, val, ord) };
+pub unsafe extern "C" fn lrt_atomic_load_32(_rt: *mut CoreRuntime, handle: u64, ord: u64) -> u64 {
+    unsafe { sync::atomic_load_32(handle, ord) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lrt_atomic_swap(
+pub unsafe extern "C" fn lrt_atomic_load_64(_rt: *mut CoreRuntime, handle: u64, ord: u64) -> u64 {
+    unsafe { sync::atomic_load_64(handle, ord) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lrt_atomic_store_8(
+    _rt: *mut CoreRuntime,
+    handle: u64,
+    val: u64,
+    ord: u64,
+) {
+    unsafe { sync::atomic_store_8(handle, val, ord) };
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lrt_atomic_store_32(
+    _rt: *mut CoreRuntime,
+    handle: u64,
+    val: u64,
+    ord: u64,
+) {
+    unsafe { sync::atomic_store_32(handle, val, ord) };
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lrt_atomic_store_64(
+    _rt: *mut CoreRuntime,
+    handle: u64,
+    val: u64,
+    ord: u64,
+) {
+    unsafe { sync::atomic_store_64(handle, val, ord) };
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lrt_atomic_swap_8(
     _rt: *mut CoreRuntime,
     handle: u64,
     val: u64,
     ord: u64,
 ) -> u64 {
-    unsafe { sync::atomic_swap(handle, val, ord) }
+    unsafe { sync::atomic_swap_8(handle, val, ord) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lrt_atomic_fetch_add(
+pub unsafe extern "C" fn lrt_atomic_swap_32(
+    _rt: *mut CoreRuntime,
+    handle: u64,
+    val: u64,
+    ord: u64,
+) -> u64 {
+    unsafe { sync::atomic_swap_32(handle, val, ord) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lrt_atomic_swap_64(
+    _rt: *mut CoreRuntime,
+    handle: u64,
+    val: u64,
+    ord: u64,
+) -> u64 {
+    unsafe { sync::atomic_swap_64(handle, val, ord) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lrt_atomic_fetch_add_8(
     _rt: *mut CoreRuntime,
     handle: u64,
     delta: u64,
     ord: u64,
 ) -> u64 {
-    unsafe { sync::atomic_fetch_add(handle, delta, ord) }
+    unsafe { sync::atomic_fetch_add_8(handle, delta, ord) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lrt_atomic_fetch_sub(
+pub unsafe extern "C" fn lrt_atomic_fetch_add_32(
     _rt: *mut CoreRuntime,
     handle: u64,
     delta: u64,
     ord: u64,
 ) -> u64 {
-    unsafe { sync::atomic_fetch_sub(handle, delta, ord) }
+    unsafe { sync::atomic_fetch_add_32(handle, delta, ord) }
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn lrt_atomic_cas(
+pub unsafe extern "C" fn lrt_atomic_fetch_add_64(
+    _rt: *mut CoreRuntime,
+    handle: u64,
+    delta: u64,
+    ord: u64,
+) -> u64 {
+    unsafe { sync::atomic_fetch_add_64(handle, delta, ord) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lrt_atomic_fetch_sub_8(
+    _rt: *mut CoreRuntime,
+    handle: u64,
+    delta: u64,
+    ord: u64,
+) -> u64 {
+    unsafe { sync::atomic_fetch_sub_8(handle, delta, ord) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lrt_atomic_fetch_sub_32(
+    _rt: *mut CoreRuntime,
+    handle: u64,
+    delta: u64,
+    ord: u64,
+) -> u64 {
+    unsafe { sync::atomic_fetch_sub_32(handle, delta, ord) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lrt_atomic_fetch_sub_64(
+    _rt: *mut CoreRuntime,
+    handle: u64,
+    delta: u64,
+    ord: u64,
+) -> u64 {
+    unsafe { sync::atomic_fetch_sub_64(handle, delta, ord) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lrt_atomic_cas_8(
     _rt: *mut CoreRuntime,
     handle: u64,
     expected: u64,
@@ -89,12 +212,89 @@ pub unsafe extern "C" fn lrt_atomic_cas(
     packed_orders: u64,
     out_prev: u64,
 ) -> u64 {
-    unsafe { sync::atomic_cas(handle, expected, desired, packed_orders, out_prev) }
+    unsafe { sync::atomic_cas_8(handle, expected, desired, packed_orders, out_prev) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lrt_atomic_cas_32(
+    _rt: *mut CoreRuntime,
+    handle: u64,
+    expected: u64,
+    desired: u64,
+    packed_orders: u64,
+    out_prev: u64,
+) -> u64 {
+    unsafe { sync::atomic_cas_32(handle, expected, desired, packed_orders, out_prev) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lrt_atomic_cas_64(
+    _rt: *mut CoreRuntime,
+    handle: u64,
+    expected: u64,
+    desired: u64,
+    packed_orders: u64,
+    out_prev: u64,
+) -> u64 {
+    unsafe { sync::atomic_cas_64(handle, expected, desired, packed_orders, out_prev) }
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn lrt_atomic_fence(_rt: *mut CoreRuntime, ord: u64) {
     sync::atomic_fence(ord);
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lrt_static_irq_enter(_rt: *mut CoreRuntime) -> u64 {
+    unsafe { sync::static_irq_enter() }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lrt_static_irq_exit(_rt: *mut CoreRuntime, state: u64) {
+    unsafe { sync::static_irq_exit(state) };
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn lrt_static_critical_addr(_rt: *mut CoreRuntime, cell: u64) -> u64 {
+    sync::static_critical_addr(cell)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lrt_static_critical_get(
+    _rt: *mut CoreRuntime,
+    cell: u64,
+    out_buf: u64,
+) -> u64 {
+    unsafe { sync::static_critical_get(cell, out_buf) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lrt_static_critical_set(
+    _rt: *mut CoreRuntime,
+    cell: u64,
+    val: u64,
+    is_record: u64,
+) {
+    unsafe { sync::static_critical_set(cell, val, is_record) };
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lrt_static_ring_push(
+    _rt: *mut CoreRuntime,
+    ring_h: u64,
+    byte_v: u64,
+) -> u64 {
+    unsafe { sync::static_ring_push(ring_h, byte_v) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lrt_static_ring_pop(_rt: *mut CoreRuntime, ring_h: u64) -> u64 {
+    unsafe { sync::static_ring_pop(ring_h) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lrt_static_ring_len(_rt: *mut CoreRuntime, ring_h: u64) -> u64 {
+    unsafe { sync::static_ring_len(ring_h) }
 }
 
 #[unsafe(no_mangle)]

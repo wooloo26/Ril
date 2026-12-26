@@ -1455,15 +1455,41 @@ impl<R: RootId> Dbm<R> {
         }
     }
 
-    /// Returns the refined `Tnum` known-bits abstraction for `atom` (combining stored `tnum`
-    /// with current DBM `[lb, ub]` bounds).
+    /// Returns the refined `Tnum` known-bits abstraction for `atom` (combining stored `tnum`,
+    /// current DBM `[lb, ub]` bounds, and exact-offset DBM neighbors `atom == other + uv`).
     pub fn tnum_of(&self, atom: &Atom<R>) -> Tnum {
         if *atom == Atom::Zero {
             return Tnum::from_const(0);
         }
         let base = self.tnum.get(atom).copied().unwrap_or_else(Tnum::any);
         let range = Tnum::from_range(self.lb(atom), self.ub(atom));
-        base.meet(range).unwrap_or(base)
+        let mut best = base.meet(range).unwrap_or(base);
+        if !self.tnum.is_empty()
+            && let Some(u) = self.atom_idx(atom)
+        {
+            for (other, &t_other) in &self.tnum {
+                if other == atom {
+                    continue;
+                }
+                let Some(v) = self.atom_idx(other) else {
+                    continue;
+                };
+                if let Some(uv) = self.get(u, v)
+                    && let Some(neg_uv) = uv.checked_neg()
+                    && self.get(v, u) == Some(neg_uv)
+                {
+                    let shifted = if uv == 0 {
+                        t_other
+                    } else {
+                        t_other.add(Tnum::from_const(uv))
+                    };
+                    if let Some(m) = best.meet(shifted) {
+                        best = m;
+                    }
+                }
+            }
+        }
+        best
     }
 
     /// Records a known-bits (`Tnum`) fact on `atom`, meeting with any existing bits/bounds,

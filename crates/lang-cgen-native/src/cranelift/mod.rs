@@ -249,6 +249,43 @@ pub fn cgu_fingerprint(
                 h.update(blob.sha256);
             }
         }
+        h.update((program.statics.len() as u64).to_le_bytes());
+        for slot in &program.statics {
+            match slot {
+                lang_mir::StaticSlot::Atomic8(v) => {
+                    h.update([1, *v]);
+                }
+                lang_mir::StaticSlot::Atomic32(v) => {
+                    h.update([2]);
+                    h.update(v.to_le_bytes());
+                }
+                lang_mir::StaticSlot::Atomic64(v) => {
+                    h.update([3]);
+                    h.update(v.to_le_bytes());
+                }
+                lang_mir::StaticSlot::CriticalCell {
+                    words,
+                    record_shape_id,
+                } => {
+                    h.update([4]);
+                    h.update(record_shape_id.unwrap_or(u32::MAX).to_le_bytes());
+                    h.update((words.len() as u64).to_le_bytes());
+                    for w in words {
+                        h.update(w.to_le_bytes());
+                    }
+                }
+                lang_mir::StaticSlot::IrqRingU8 { cap } => {
+                    h.update([5]);
+                    h.update((*cap as u64).to_le_bytes());
+                }
+            }
+        }
+        h.update((program.interrupts.len() as u64).to_le_bytes());
+        for isr in &program.interrupts {
+            h.update(isr.symbol.as_bytes());
+            h.update([0]);
+            hash_fn_ref(&mut h, program, &fn_may_alloc, isr.function);
+        }
     }
     for (idx, func) in program.functions.iter().enumerate() {
         if owners.get(idx).copied() != Some(cgu) {
@@ -508,6 +545,57 @@ pub fn cgu_fingerprint(
                         h.update([41, *op as u8]);
                         h.update((left.0 as u64).to_le_bytes());
                         h.update((right.0 as u64).to_le_bytes());
+                    }
+                    Instruction::StaticSlotAddr(idx) => {
+                        h.update([43]);
+                        h.update((*idx as u64).to_le_bytes());
+                    }
+                    Instruction::ConstU32(v) => {
+                        h.update([44]);
+                        h.update(v.to_le_bytes());
+                    }
+                    Instruction::ConstI32(v) => {
+                        h.update([45]);
+                        h.update(v.to_le_bytes());
+                    }
+                    Instruction::UnboxU32(r) => {
+                        h.update([46]);
+                        h.update((r.0 as u64).to_le_bytes());
+                    }
+                    Instruction::UnboxI32(r) => {
+                        h.update([47]);
+                        h.update((r.0 as u64).to_le_bytes());
+                    }
+                    Instruction::U32ToSmallInt(r) => {
+                        h.update([48]);
+                        h.update((r.0 as u64).to_le_bytes());
+                    }
+                    Instruction::I32ToSmallInt(r) => {
+                        h.update([49]);
+                        h.update((r.0 as u64).to_le_bytes());
+                    }
+                    Instruction::U32BinOp { op, left, right } => {
+                        h.update([50, *op as u8]);
+                        h.update((left.0 as u64).to_le_bytes());
+                        h.update((right.0 as u64).to_le_bytes());
+                    }
+                    Instruction::I32BinOp { op, left, right } => {
+                        h.update([51, *op as u8]);
+                        h.update((left.0 as u64).to_le_bytes());
+                        h.update((right.0 as u64).to_le_bytes());
+                    }
+                    Instruction::I32Neg(r) => {
+                        h.update([52]);
+                        h.update((r.0 as u64).to_le_bytes());
+                    }
+                    Instruction::U32WrapOp { op, left, right } => {
+                        h.update([53, *op as u8]);
+                        h.update((left.0 as u64).to_le_bytes());
+                        h.update((right.0 as u64).to_le_bytes());
+                    }
+                    Instruction::U32BitUnary { op, value } => {
+                        h.update([54, *op as u8]);
+                        h.update((value.0 as u64).to_le_bytes());
                     }
                     Instruction::U64BitUnary { op, value } => {
                         h.update([42, *op as u8]);
@@ -909,6 +997,7 @@ struct MirToClifTranslator<'a, M> {
     fn_may_alloc: Vec<bool>,
     data_pool: HashMap<Box<[u8]>, DataId>,
     rodata_ids: Vec<(DataId, usize)>,
+    static_ids: Vec<DataId>,
     emit_text: bool,
     use_core_rt: bool,
 }
@@ -971,6 +1060,7 @@ impl<'a, M: Module> MirToClifTranslator<'a, M> {
             fn_may_alloc: liveness::compute_fn_may_alloc(program),
             data_pool: HashMap::new(),
             rodata_ids: Vec::with_capacity(program.rodata.len()),
+            static_ids: Vec::with_capacity(program.statics.len()),
             emit_text,
             use_core_rt: use_core_wrapper,
         };
@@ -1016,6 +1106,92 @@ impl<'a, M: Module> MirToClifTranslator<'a, M> {
                 id
             };
             compiler.rodata_ids.push((id, blob.bytes.len()));
+        }
+        for (idx, slot) in program.statics.iter().enumerate() {
+            let is_owner = cgu_partition.is_none_or(|(_, cgu)| cgu == 0);
+            let id = if let Some((_, cgu)) = cgu_partition {
+                let sym = format!("__ril_static_{idx}");
+                let linkage = if cgu == 0 {
+                    Linkage::Export
+                } else {
+                    Linkage::Import
+                };
+                compiler
+                    .module
+                    .declare_data(&sym, linkage, true, false)
+                    .map_err(diagnostic)?
+            } else {
+                compiler
+                    .module
+                    .declare_anonymous_data(true, false)
+                    .map_err(diagnostic)?
+            };
+            if is_owner {
+                let mut description = DataDescription::new();
+                description.set_align(8);
+                match slot {
+                    lang_mir::StaticSlot::Atomic8(v) => {
+                        let mut bytes = [0u8; 8];
+                        bytes[0] = *v;
+                        description.define(Box::new(bytes));
+                    }
+                    lang_mir::StaticSlot::Atomic32(v) => {
+                        let mut bytes = [0u8; 8];
+                        bytes[..4].copy_from_slice(&v.to_le_bytes());
+                        description.define(Box::new(bytes));
+                    }
+                    lang_mir::StaticSlot::Atomic64(v) => {
+                        description.define(Box::new(v.to_le_bytes()));
+                    }
+                    lang_mir::StaticSlot::CriticalCell {
+                        words,
+                        record_shape_id: None,
+                    } => {
+                        let w = words.first().copied().unwrap_or(0);
+                        description.define(Box::new(w.to_le_bytes()));
+                    }
+                    lang_mir::StaticSlot::CriticalCell {
+                        words,
+                        record_shape_id: Some(shape_id),
+                    } => {
+                        let mut bytes = Vec::with_capacity(24 + words.len() * 8);
+                        bytes.extend_from_slice(&0u64.to_le_bytes()); // next
+                        bytes.push(lang_abi::heap::KIND_RECORD);
+                        bytes.push(lang_abi::heap::FLAG_UNMANAGED);
+                        bytes.extend_from_slice(&0u16.to_le_bytes()); // age + _pad
+                        bytes.extend_from_slice(&shape_id.to_le_bytes()); // aux
+                        bytes.extend_from_slice(&(words.len() as u64).to_le_bytes()); // len
+                        for w in words {
+                            bytes.extend_from_slice(&w.to_le_bytes());
+                        }
+                        description.define(bytes.into_boxed_slice());
+                    }
+                    lang_mir::StaticSlot::IrqRingU8 { cap } => {
+                        let buf_id = compiler
+                            .module
+                            .declare_anonymous_data(true, false)
+                            .map_err(diagnostic)?;
+                        let mut buf_desc = DataDescription::new();
+                        buf_desc.define_zeroinit((*cap).max(1));
+                        compiler
+                            .module
+                            .define_data(buf_id, &buf_desc)
+                            .map_err(diagnostic)?;
+                        let mut bytes = [0u8; 24];
+                        bytes[8..12].copy_from_slice(&(*cap as u32).to_le_bytes());
+                        description.define(Box::new(bytes));
+                        let buf_gv = compiler
+                            .module
+                            .declare_data_in_data(buf_id, &mut description);
+                        description.write_data_addr(0, buf_gv, 0);
+                    }
+                }
+                compiler
+                    .module
+                    .define_data(id, &description)
+                    .map_err(diagnostic)?;
+            }
+            compiler.static_ids.push(id);
         }
         let reachable = use_core_wrapper.then(|| lang_mir::reachable_functions(program));
         let is_live = |index: usize| {

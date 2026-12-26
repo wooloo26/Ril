@@ -540,6 +540,10 @@ pub(crate) fn analyze_with_plan(
     if no.gc || no.alloc || no.ctl || no.block || no.panic || no.abort || no.diverge {
         collector.record_package_no_checks(no);
     }
+    // 2c. Interrupt handlers (`meta(Sys::Interrupt::("SYM"))`) must satisfy `@no(Eff::Unbounded)`.
+    if !program.interrupt_fns.is_empty() {
+        collector.record_interrupt_no_checks();
+    }
 
     // 3. Tarjan SCC recursion + `defer_effects` & cross-function `with` handler fixpoint.
     collector.seed_recursion();
@@ -575,7 +579,9 @@ fn build_lowering_plan(
     let mut inferred_unmanaged_fns = BTreeSet::new();
     let global_strict_flat = no.is_nogc() || program.hir.target.is_c();
     for (&def_id, callable) in &program.callables {
-        let is_strict = global_strict_flat || callable.forbids_behavior(ForbiddenBehavior::Gc);
+        let is_strict = global_strict_flat
+            || callable.forbids_behavior(ForbiddenBehavior::Gc)
+            || program.interrupt_fns.contains_key(&def_id);
         let policy = if is_strict {
             if callable
                 .parameters

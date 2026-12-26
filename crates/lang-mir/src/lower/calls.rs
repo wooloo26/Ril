@@ -191,6 +191,16 @@ impl Builder<'_, '_> {
             .static_arguments(span, &self.statics, &self.types)?;
         let mut values = self.arguments(&function.params, args, &metadata, span)?;
         self.disarm_consumed_args(args);
+        if self.global.typed.hir.target.is_c()
+            && self
+                .global
+                .typed
+                .hir
+                .is_stdlib_file(def_info.name.span.file)
+            && let Some(narrow_u32) = self.try_lower_c_bits_u32(id, &values)
+        {
+            return Ok(narrow_u32);
+        }
         if function.body.is_some() {
             let (types, statics) = self.project_callee_env(id, span, metadata);
             let captures = self.named_captures(id);

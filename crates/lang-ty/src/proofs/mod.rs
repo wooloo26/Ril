@@ -512,6 +512,15 @@ fn instantiate_return_proof_pred(
             tag: *tag,
             negated: *negated,
         },
+        ProofPred::Aligned {
+            atom,
+            mask,
+            negated,
+        } => ProofPred::Aligned {
+            atom: map_atom(dbm, atom, extra_resolved)?,
+            mask: *mask,
+            negated: *negated,
+        },
         ProofPred::Forall {
             container,
             lo,
@@ -799,6 +808,15 @@ fn substitute_tf_pred(
         } => ProofPred::IsTag {
             target: subst_raw_atom(target, args)?,
             tag: *tag,
+            negated: *negated,
+        },
+        ProofPred::Aligned {
+            atom,
+            mask,
+            negated,
+        } => ProofPred::Aligned {
+            atom: subst_raw_atom(atom, args)?,
+            mask: *mask,
             negated: *negated,
         },
         ProofPred::Forall {

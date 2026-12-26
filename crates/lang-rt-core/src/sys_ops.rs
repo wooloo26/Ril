@@ -1555,3 +1555,84 @@ pub fn sys_exit(code_val: u64) -> u64 {
     let code = untag_small_int(code_val).unwrap_or(1) as i32;
     os::os_exit(code);
 }
+
+/// Performs a volatile 8-bit MMIO read.
+///
+/// # Safety
+/// `addr` must point to a readable 8-bit MMIO register or memory location.
+#[allow(
+    unsafe_code,
+    reason = "volatile MMIO register read (`Sys::Mmio::read_u8`)"
+)]
+pub unsafe fn sys_mmio_read_u8(addr: u64) -> u64 {
+    // SAFETY: caller supplies a valid MMIO register address.
+    let v = unsafe { core::ptr::read_volatile(addr as usize as *const u8) };
+    tag_small_int(i64::from(v))
+}
+
+/// Performs a volatile 8-bit MMIO write.
+///
+/// # Safety
+/// `addr` must point to a writable 8-bit MMIO register or memory location.
+#[allow(
+    unsafe_code,
+    reason = "volatile MMIO register write (`Sys::Mmio::write_u8`)"
+)]
+pub unsafe fn sys_mmio_write_u8(addr: u64, val: u64) {
+    // SAFETY: caller supplies a valid MMIO register address.
+    unsafe { core::ptr::write_volatile(addr as usize as *mut u8, val as u8) };
+}
+
+/// Performs a volatile 16-bit MMIO read.
+///
+/// # Safety
+/// `addr` must be 2-byte aligned and point to a readable 16-bit MMIO register.
+#[allow(
+    unsafe_code,
+    reason = "volatile MMIO register read (`Sys::Mmio::read_u16`)"
+)]
+pub unsafe fn sys_mmio_read_u16(addr: u64) -> u64 {
+    // SAFETY: caller proved `Aligned2` and supplies a valid MMIO register address.
+    let v = unsafe { core::ptr::read_volatile(addr as usize as *const u16) };
+    tag_small_int(i64::from(v))
+}
+
+/// Performs a volatile 16-bit MMIO write.
+///
+/// # Safety
+/// `addr` must be 2-byte aligned and point to a writable 16-bit MMIO register.
+#[allow(
+    unsafe_code,
+    reason = "volatile MMIO register write (`Sys::Mmio::write_u16`)"
+)]
+pub unsafe fn sys_mmio_write_u16(addr: u64, val: u64) {
+    // SAFETY: caller proved `Aligned2` and supplies a valid MMIO register address.
+    unsafe { core::ptr::write_volatile(addr as usize as *mut u16, val as u16) };
+}
+
+/// Performs a volatile 32-bit MMIO read.
+///
+/// # Safety
+/// `addr` must be 4-byte aligned and point to a readable 32-bit MMIO register.
+#[allow(
+    unsafe_code,
+    reason = "volatile MMIO register read (`Sys::Mmio::read_u32`)"
+)]
+pub unsafe fn sys_mmio_read_u32(addr: u64) -> u64 {
+    // SAFETY: caller proved `Aligned4` and supplies a valid MMIO register address.
+    let v = unsafe { core::ptr::read_volatile(addr as usize as *const u32) };
+    tag_small_int(i64::from(v))
+}
+
+/// Performs a volatile 32-bit MMIO write.
+///
+/// # Safety
+/// `addr` must be 4-byte aligned and point to a writable 32-bit MMIO register.
+#[allow(
+    unsafe_code,
+    reason = "volatile MMIO register write (`Sys::Mmio::write_u32`)"
+)]
+pub unsafe fn sys_mmio_write_u32(addr: u64, val: u64) {
+    // SAFETY: caller proved `Aligned4` and supplies a valid MMIO register address.
+    unsafe { core::ptr::write_volatile(addr as usize as *mut u32, val as u32) };
+}

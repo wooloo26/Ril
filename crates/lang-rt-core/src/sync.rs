@@ -11,7 +11,7 @@
 use core::{
     alloc::Layout,
     ffi::c_void,
-    sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering, fence},
+    sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering, fence},
 };
 
 use lang_abi::{
@@ -24,7 +24,7 @@ use lang_abi::{
 };
 
 use crate::{
-    CoreRuntime, ObjHeader, ObjRawVec, decode_handle, encode_handle,
+    CoreRuntime, ObjHeader, ObjRawVec, ObjSeqHeader, decode_handle, encode_handle,
     os::{self, OsCondvar, OsMutex, alloc, dealloc},
     sret_copy, tag_small_int, untag_small_int,
 };
@@ -120,121 +120,369 @@ const fn store_ordering(code: u64) -> Ordering {
     }
 }
 
-pub unsafe fn atomic_init_stack(slot_buf: u64, raw_init: u64) -> u64 {
-    if slot_buf == 0 {
-        return tag_small_int(0);
-    }
-    let ptr = slot_buf as *mut AtomicU64;
-    // SAFETY: `slot_buf` is an 8-byte aligned `StackSretBuf(8)`.
-    unsafe {
-        ptr.write(AtomicU64::new(raw_init));
-    }
-    encode_handle(ptr)
+const ATOMIC_SLOT_LAYOUT: Layout = match Layout::from_size_align(8, 8) {
+    Ok(l) => l,
+    Err(_) => unreachable!(),
+};
+
+macro_rules! impl_width_atomics {
+    ($bits:ident, $ty:ty, $prim:ty, $init_stack:ident, $alloc_fn:ident, $load_fn:ident, $store_fn:ident, $swap_fn:ident, $fadd_fn:ident, $fsub_fn:ident, $cas_fn:ident) => {
+        #[allow(trivial_numeric_casts)]
+        pub unsafe fn $init_stack(slot_buf: u64, raw_init: u64) -> u64 {
+            if slot_buf == 0 {
+                return tag_small_int(0);
+            }
+            // SAFETY: `slot_buf` is an 8-byte aligned `StackSretBuf(8)`.
+            unsafe {
+                *(slot_buf as *mut u64) = 0;
+                (slot_buf as *mut $ty).write(<$ty>::new(raw_init as $prim));
+            }
+            encode_handle(slot_buf as *mut $ty)
+        }
+
+        #[allow(trivial_numeric_casts)]
+        pub fn $alloc_fn(raw_init: u64) -> u64 {
+            // SAFETY: uniform 8-byte, 8-byte-aligned slot so `atomic_free` and `addr >> 3` are sound.
+            let raw = unsafe { alloc(ATOMIC_SLOT_LAYOUT) };
+            if raw.is_null() {
+                return tag_small_int(0);
+            }
+            let ptr = raw.cast::<$ty>();
+            // SAFETY: freshly allocated 8-byte aligned storage.
+            unsafe {
+                *(raw.cast::<u64>()) = 0;
+                ptr.write(<$ty>::new(raw_init as $prim));
+            }
+            encode_handle(ptr)
+        }
+
+        pub unsafe fn $load_fn(handle: u64, ord: u64) -> u64 {
+            let ptr = decode_handle::<$ty>(handle);
+            if ptr.is_null() {
+                return 0;
+            }
+            // SAFETY: `ptr` points to a live atomic cell of width `$prim`.
+            u64::from(unsafe { (*ptr).load(load_ordering(ord)) })
+        }
+
+        #[allow(trivial_numeric_casts)]
+        pub unsafe fn $store_fn(handle: u64, raw_val: u64, ord: u64) {
+            let ptr = decode_handle::<$ty>(handle);
+            if !ptr.is_null() {
+                // SAFETY: `ptr` points to a live atomic cell of width `$prim`.
+                unsafe { (*ptr).store(raw_val as $prim, store_ordering(ord)) };
+            }
+        }
+
+        #[allow(trivial_numeric_casts)]
+        pub unsafe fn $swap_fn(handle: u64, raw_val: u64, ord: u64) -> u64 {
+            let ptr = decode_handle::<$ty>(handle);
+            if ptr.is_null() {
+                return 0;
+            }
+            // SAFETY: `ptr` points to a live atomic cell of width `$prim`.
+            u64::from(unsafe { (*ptr).swap(raw_val as $prim, rmw_ordering(ord)) })
+        }
+
+        #[allow(trivial_numeric_casts)]
+        pub unsafe fn $fadd_fn(handle: u64, raw_delta: u64, ord: u64) -> u64 {
+            let ptr = decode_handle::<$ty>(handle);
+            if ptr.is_null() {
+                return 0;
+            }
+            // SAFETY: `ptr` points to a live atomic cell of width `$prim`.
+            u64::from(unsafe { (*ptr).fetch_add(raw_delta as $prim, rmw_ordering(ord)) })
+        }
+
+        #[allow(trivial_numeric_casts)]
+        pub unsafe fn $fsub_fn(handle: u64, raw_delta: u64, ord: u64) -> u64 {
+            let ptr = decode_handle::<$ty>(handle);
+            if ptr.is_null() {
+                return 0;
+            }
+            // SAFETY: `ptr` points to a live atomic cell of width `$prim`.
+            u64::from(unsafe { (*ptr).fetch_sub(raw_delta as $prim, rmw_ordering(ord)) })
+        }
+
+        #[allow(trivial_numeric_casts)]
+        pub unsafe fn $cas_fn(
+            handle: u64,
+            expected: u64,
+            desired: u64,
+            packed_orders: u64,
+            out_prev: u64,
+        ) -> u64 {
+            let ptr = decode_handle::<$ty>(handle);
+            if ptr.is_null() {
+                if out_prev != 0 {
+                    // SAFETY: caller-provided 8-byte out slot.
+                    unsafe { *(out_prev as *mut u64) = 0 };
+                }
+                return TAG_FALSE;
+            }
+            let succ = rmw_ordering(packed_orders & 0xFF);
+            let fail = load_ordering((packed_orders >> 8) & 0xFF);
+            // SAFETY: `ptr` points to a live atomic cell of width `$prim`.
+            match unsafe {
+                (*ptr).compare_exchange(expected as $prim, desired as $prim, succ, fail)
+            } {
+                Ok(prev) => {
+                    if out_prev != 0 {
+                        // SAFETY: caller-provided 8-byte out slot.
+                        unsafe { *(out_prev as *mut u64) = u64::from(prev) };
+                    }
+                    TAG_TRUE
+                }
+                Err(actual) => {
+                    if out_prev != 0 {
+                        // SAFETY: caller-provided 8-byte out slot.
+                        unsafe { *(out_prev as *mut u64) = u64::from(actual) };
+                    }
+                    TAG_FALSE
+                }
+            }
+        }
+    };
 }
 
-pub fn atomic_alloc(raw_init: u64) -> u64 {
-    // SAFETY: 8-byte aligned allocation for `AtomicU64`.
-    let ptr = unsafe { alloc(Layout::new::<AtomicU64>()) }.cast::<AtomicU64>();
-    if ptr.is_null() {
-        return tag_small_int(0);
-    }
-    // SAFETY: freshly allocated `AtomicU64`.
-    unsafe {
-        ptr.write(AtomicU64::new(raw_init));
-    }
-    encode_handle(ptr)
-}
+impl_width_atomics!(
+    b8,
+    AtomicU8,
+    u8,
+    atomic_init_stack_8,
+    atomic_alloc_8,
+    atomic_load_8,
+    atomic_store_8,
+    atomic_swap_8,
+    atomic_fetch_add_8,
+    atomic_fetch_sub_8,
+    atomic_cas_8
+);
+impl_width_atomics!(
+    b32,
+    AtomicU32,
+    u32,
+    atomic_init_stack_32,
+    atomic_alloc_32,
+    atomic_load_32,
+    atomic_store_32,
+    atomic_swap_32,
+    atomic_fetch_add_32,
+    atomic_fetch_sub_32,
+    atomic_cas_32
+);
+impl_width_atomics!(
+    b64,
+    AtomicU64,
+    u64,
+    atomic_init_stack_64,
+    atomic_alloc_64,
+    atomic_load_64,
+    atomic_store_64,
+    atomic_swap_64,
+    atomic_fetch_add_64,
+    atomic_fetch_sub_64,
+    atomic_cas_64
+);
 
 pub unsafe fn atomic_free(handle: u64) {
-    let ptr = decode_handle::<AtomicU64>(handle);
+    let ptr = decode_handle::<u8>(handle);
     if !ptr.is_null() {
-        // SAFETY: `ptr` was allocated by `atomic_alloc`.
-        unsafe { dealloc(ptr.cast::<u8>(), Layout::new::<AtomicU64>()) };
-    }
-}
-
-pub unsafe fn atomic_load(handle: u64, ord: u64) -> u64 {
-    let ptr = decode_handle::<AtomicU64>(handle);
-    if ptr.is_null() {
-        return 0;
-    }
-    // SAFETY: `ptr` points to a live `AtomicU64`.
-    unsafe { (*ptr).load(load_ordering(ord)) }
-}
-
-pub unsafe fn atomic_store(handle: u64, raw_val: u64, ord: u64) {
-    let ptr = decode_handle::<AtomicU64>(handle);
-    if !ptr.is_null() {
-        // SAFETY: `ptr` points to a live `AtomicU64`.
-        unsafe { (*ptr).store(raw_val, store_ordering(ord)) };
-    }
-}
-
-pub unsafe fn atomic_swap(handle: u64, raw_val: u64, ord: u64) -> u64 {
-    let ptr = decode_handle::<AtomicU64>(handle);
-    if ptr.is_null() {
-        return 0;
-    }
-    // SAFETY: `ptr` points to a live `AtomicU64`.
-    unsafe { (*ptr).swap(raw_val, rmw_ordering(ord)) }
-}
-
-pub unsafe fn atomic_fetch_add(handle: u64, raw_delta: u64, ord: u64) -> u64 {
-    let ptr = decode_handle::<AtomicU64>(handle);
-    if ptr.is_null() {
-        return 0;
-    }
-    // SAFETY: `ptr` points to a live `AtomicU64`.
-    unsafe { (*ptr).fetch_add(raw_delta, rmw_ordering(ord)) }
-}
-
-pub unsafe fn atomic_fetch_sub(handle: u64, raw_delta: u64, ord: u64) -> u64 {
-    let ptr = decode_handle::<AtomicU64>(handle);
-    if ptr.is_null() {
-        return 0;
-    }
-    // SAFETY: `ptr` points to a live `AtomicU64`.
-    unsafe { (*ptr).fetch_sub(raw_delta, rmw_ordering(ord)) }
-}
-
-pub unsafe fn atomic_cas(
-    handle: u64,
-    expected: u64,
-    desired: u64,
-    packed_orders: u64,
-    out_prev: u64,
-) -> u64 {
-    let ptr = decode_handle::<AtomicU64>(handle);
-    if ptr.is_null() {
-        if out_prev != 0 {
-            // SAFETY: caller-provided 8-byte out slot.
-            unsafe { *(out_prev as *mut u64) = 0 };
-        }
-        return TAG_FALSE;
-    }
-    let succ = rmw_ordering(packed_orders & 0xFF);
-    let fail = load_ordering((packed_orders >> 8) & 0xFF);
-    // SAFETY: `ptr` points to a live `AtomicU64`.
-    match unsafe { (*ptr).compare_exchange(expected, desired, succ, fail) } {
-        Ok(prev) => {
-            if out_prev != 0 {
-                // SAFETY: caller-provided 8-byte out slot.
-                unsafe { *(out_prev as *mut u64) = prev };
-            }
-            TAG_TRUE
-        }
-        Err(actual) => {
-            if out_prev != 0 {
-                // SAFETY: caller-provided 8-byte out slot.
-                unsafe { *(out_prev as *mut u64) = actual };
-            }
-            TAG_FALSE
-        }
+        // SAFETY: `ptr` was allocated with `ATOMIC_SLOT_LAYOUT`.
+        unsafe { dealloc(ptr, ATOMIC_SLOT_LAYOUT) };
     }
 }
 
 pub fn atomic_fence(ord: u64) {
     fence(rmw_ordering(ord));
+}
+
+// ---------------------------------------------------------------------------
+// Controlled `.bss` static critical sections & IRQ-safe byte rings (`std/sys::Static`)
+// ---------------------------------------------------------------------------
+
+static STATIC_IRQ_INIT: AtomicU8 = AtomicU8::new(0);
+static mut STATIC_IRQ_LOCK: OsMutex = OsMutex::uninit();
+static STATIC_IRQ_OWNER: AtomicUsize = AtomicUsize::new(0);
+static STATIC_IRQ_DEPTH: AtomicU32 = AtomicU32::new(0);
+
+fn ensure_static_irq_lock() {
+    if STATIC_IRQ_INIT.load(Ordering::Acquire) == 2 {
+        return;
+    }
+    if STATIC_IRQ_INIT
+        .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+    {
+        // SAFETY: one-time initialization guarded by `STATIC_IRQ_INIT`.
+        unsafe {
+            let lock = &raw mut STATIC_IRQ_LOCK;
+            (*lock).init();
+        }
+        STATIC_IRQ_INIT.store(2, Ordering::Release);
+    } else {
+        while STATIC_IRQ_INIT.load(Ordering::Acquire) != 2 {
+            core::hint::spin_loop();
+        }
+    }
+}
+
+pub unsafe fn static_irq_enter() -> u64 {
+    let tid = os::current_thread_id();
+    if STATIC_IRQ_OWNER.load(Ordering::Relaxed) == tid {
+        STATIC_IRQ_DEPTH.fetch_add(1, Ordering::Relaxed);
+        return tag_small_int(1);
+    }
+    ensure_static_irq_lock();
+    // SAFETY: `STATIC_IRQ_LOCK` is initialized.
+    unsafe {
+        let lock = &raw mut STATIC_IRQ_LOCK;
+        (*lock).lock();
+    }
+    STATIC_IRQ_OWNER.store(tid, Ordering::Relaxed);
+    STATIC_IRQ_DEPTH.store(1, Ordering::Relaxed);
+    tag_small_int(0)
+}
+
+pub unsafe fn static_irq_exit(state: u64) {
+    let was_nested = untag_small_int(state).unwrap_or(0) != 0;
+    let prev = STATIC_IRQ_DEPTH.fetch_sub(1, Ordering::Relaxed);
+    if !was_nested || prev <= 1 {
+        STATIC_IRQ_OWNER.store(0, Ordering::Relaxed);
+        // SAFETY: caller holds `STATIC_IRQ_LOCK`.
+        unsafe {
+            let lock = &raw mut STATIC_IRQ_LOCK;
+            (*lock).unlock();
+        }
+    }
+}
+
+pub fn static_critical_addr(cell: u64) -> u64 {
+    let ptr = decode_handle::<u8>(cell);
+    if ptr.is_null() {
+        TAG_UNIT
+    } else {
+        ptr as usize as u64
+    }
+}
+
+pub unsafe fn static_critical_get(cell: u64, out_buf: u64) -> u64 {
+    let ptr = decode_handle::<u8>(cell);
+    if ptr.is_null() {
+        return TAG_UNIT;
+    }
+    // SAFETY: acquires global reentrant critical section.
+    let st = unsafe { static_irq_enter() };
+    let out = if out_buf == 0 {
+        // SAFETY: scalar `.bss` slot stores one 64-bit word.
+        unsafe { *(ptr as *const u64) }
+    } else {
+        // SAFETY: flat-record `.bss` slot starts with `ObjSeqHeader` and `out_buf` is sized by `flat_sret_bytes`.
+        unsafe { sret_copy(out_buf as *mut u8, ptr as usize as u64) }
+    };
+    // SAFETY: releases matching critical section.
+    unsafe { static_irq_exit(st) };
+    out
+}
+
+pub unsafe fn static_critical_set(cell: u64, val: u64, is_record: u64) {
+    let ptr = decode_handle::<u8>(cell);
+    if ptr.is_null() {
+        return;
+    }
+    // SAFETY: acquires global reentrant critical section.
+    let st = unsafe { static_irq_enter() };
+    if is_record == 0 {
+        // SAFETY: scalar `.bss` slot stores one 64-bit word.
+        unsafe {
+            *(ptr as *mut u64) = val;
+        }
+    } else if val != 0 && (val & 7) == 0 {
+        // SAFETY: both `ptr` and `val` are `ObjSeqHeader` records of identical field count.
+        unsafe {
+            let dst_hdr = &*(ptr as *const ObjSeqHeader);
+            let src_hdr = &*(val as *const ObjSeqHeader);
+            let count = dst_hdr.len.min(src_hdr.len);
+            let dst_fields = ptr.add(core::mem::size_of::<ObjSeqHeader>()).cast::<u64>();
+            let src_fields = (val as *const u8)
+                .add(core::mem::size_of::<ObjSeqHeader>())
+                .cast::<u64>();
+            core::ptr::copy_nonoverlapping(src_fields, dst_fields, count);
+        }
+    }
+    // SAFETY: releases matching critical section.
+    unsafe { static_irq_exit(st) };
+}
+
+#[repr(C, align(8))]
+pub(crate) struct StaticIrqRing {
+    pub(crate) data: *mut u8,
+    pub(crate) cap: u32,
+    pub(crate) head: u32,
+    pub(crate) tail: u32,
+    pub(crate) len: u32,
+}
+
+pub unsafe fn static_ring_push(ring_h: u64, byte_v: u64) -> u64 {
+    let ptr = decode_handle::<StaticIrqRing>(ring_h);
+    if ptr.is_null() {
+        return TAG_FALSE;
+    }
+    let b = untag_small_int(byte_v).unwrap_or(0) as u8;
+    // SAFETY: acquires critical section protecting `StaticIrqRing`.
+    let st = unsafe { static_irq_enter() };
+    let pushed = unsafe {
+        let r = &mut *ptr;
+        if r.data.is_null() || r.cap == 0 || r.len >= r.cap {
+            false
+        } else {
+            r.data.add(r.tail as usize).write(b);
+            let next = r.tail + 1;
+            r.tail = if next == r.cap { 0 } else { next };
+            r.len += 1;
+            true
+        }
+    };
+    // SAFETY: releases critical section.
+    unsafe { static_irq_exit(st) };
+    if pushed { TAG_TRUE } else { TAG_FALSE }
+}
+
+pub unsafe fn static_ring_pop(ring_h: u64) -> u64 {
+    let ptr = decode_handle::<StaticIrqRing>(ring_h);
+    if ptr.is_null() {
+        return tag_small_int(-1);
+    }
+    // SAFETY: acquires critical section protecting `StaticIrqRing`.
+    let st = unsafe { static_irq_enter() };
+    let out = unsafe {
+        let r = &mut *ptr;
+        if r.data.is_null() || r.cap == 0 || r.len == 0 {
+            -1i64
+        } else {
+            let b = r.data.add(r.head as usize).read();
+            let next = r.head + 1;
+            r.head = if next == r.cap { 0 } else { next };
+            r.len -= 1;
+            i64::from(b)
+        }
+    };
+    // SAFETY: releases critical section.
+    unsafe { static_irq_exit(st) };
+    tag_small_int(out)
+}
+
+pub unsafe fn static_ring_len(ring_h: u64) -> u64 {
+    let ptr = decode_handle::<StaticIrqRing>(ring_h);
+    if ptr.is_null() {
+        return tag_small_int(0);
+    }
+    // SAFETY: acquires critical section protecting `StaticIrqRing`.
+    let st = unsafe { static_irq_enter() };
+    let n = unsafe { (*ptr).len };
+    // SAFETY: releases critical section.
+    unsafe { static_irq_exit(st) };
+    tag_small_int(i64::from(n))
 }
 
 // ---------------------------------------------------------------------------

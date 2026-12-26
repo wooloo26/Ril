@@ -715,6 +715,34 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                         let out = Self::emit_u64_bit_unary(&mut builder, *op, a);
                         registers.insert(*result, out);
                     }
+                    Instruction::StaticSlotAddr(idx) => {
+                        let data_id = self
+                            .static_ids
+                            .get(*idx)
+                            .copied()
+                            .ok_or_else(|| diagnostic("invalid static slot index"))?;
+                        let gv = self.module.declare_data_in_func(data_id, builder.func);
+                        let addr = builder.ins().symbol_value(types::I64, gv);
+                        let shifted = builder.ins().ushr_imm_s(addr, 3);
+                        let doubled = builder.ins().ishl_imm_s(shifted, 1);
+                        let tagged = builder.ins().bor_imm_s(doubled, 1);
+                        registers.insert(*result, tagged);
+                    }
+                    Instruction::ConstU32(_)
+                    | Instruction::ConstI32(_)
+                    | Instruction::UnboxU32(_)
+                    | Instruction::UnboxI32(_)
+                    | Instruction::U32ToSmallInt(_)
+                    | Instruction::I32ToSmallInt(_)
+                    | Instruction::U32BinOp { .. }
+                    | Instruction::I32BinOp { .. }
+                    | Instruction::I32Neg(_)
+                    | Instruction::U32WrapOp { .. }
+                    | Instruction::U32BitUnary { .. } => {
+                        return Err(diagnostic(
+                            "32-bit narrow MIR ops are only emitted for --target c",
+                        ));
+                    }
                     Instruction::RuntimeCall { op, arguments } => {
                         let args: Vec<Value> = arguments
                             .iter()
@@ -1058,6 +1086,18 @@ impl<M: Module> MirToClifTranslator<'_, M> {
             | Instruction::I64Neg(_)
             | Instruction::U64WrapOp { .. }
             | Instruction::U64BitUnary { .. }
+            | Instruction::StaticSlotAddr(_)
+            | Instruction::ConstU32(_)
+            | Instruction::ConstI32(_)
+            | Instruction::UnboxU32(_)
+            | Instruction::UnboxI32(_)
+            | Instruction::U32ToSmallInt(_)
+            | Instruction::I32ToSmallInt(_)
+            | Instruction::U32BinOp { .. }
+            | Instruction::I32BinOp { .. }
+            | Instruction::I32Neg(_)
+            | Instruction::U32WrapOp { .. }
+            | Instruction::U32BitUnary { .. }
             | Instruction::RuntimeCall { .. } => {
                 Err(diagnostic("missing native incoming parameter"))
             }

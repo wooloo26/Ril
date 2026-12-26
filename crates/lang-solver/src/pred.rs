@@ -121,6 +121,14 @@ pub enum ProofPred<A> {
         #[serde(default)]
         negated: bool,
     },
+    /// Bitwise low-bit alignment predicate: `(atom & mask) == 0` when `!negated`
+    /// or `(atom & mask) != 0` when `negated` (where `mask = 2^k - 1 > 0`).
+    Aligned {
+        atom: A,
+        mask: u64,
+        #[serde(default)]
+        negated: bool,
+    },
     /// Universally quantified container element predicate: `∀ i ∈ [lo, hi), pred[QuantElem -> container[i], QuantIdx -> i]`.
     Forall {
         container: A,
@@ -292,6 +300,15 @@ impl<A: Clone + Eq> ProofPred<A> {
                 tag: *tag,
                 negated: !negated,
             },
+            Self::Aligned {
+                atom,
+                mask,
+                negated,
+            } => Self::Aligned {
+                atom: atom.clone(),
+                mask: *mask,
+                negated: !negated,
+            },
             Self::Forall { .. } => return None,
             Self::MulLe { a, b, rhs, negated } => Self::MulLe {
                 a: a.clone(),
@@ -417,6 +434,15 @@ impl<A: Clone + Eq> ProofPred<A> {
                 tag: *tag,
                 negated: *negated,
             },
+            Self::Aligned {
+                atom,
+                mask,
+                negated,
+            } => ProofPred::Aligned {
+                atom: f(atom)?,
+                mask: *mask,
+                negated: *negated,
+            },
             Self::Forall {
                 container,
                 lo,
@@ -503,6 +529,7 @@ impl<A: Clone + Eq> ProofPred<A> {
             Self::Contains { container, key, .. } => f(container) || f(key),
             Self::Bool { atom, .. } => f(atom),
             Self::IsTag { target, .. } => f(target),
+            Self::Aligned { atom, .. } => f(atom),
             Self::Forall {
                 container,
                 lo,

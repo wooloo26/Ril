@@ -244,6 +244,25 @@ impl Checker<'_> {
                 ),
             };
 
+        if !env.flags.shadow
+            && let Some(id) = def_id
+            && matches!(
+                self.hir.intrinsic(id),
+                Some(
+                    lang_hir::Intrinsic::StaticAtomic
+                        | lang_hir::Intrinsic::StaticCriticalCell
+                        | lang_hir::Intrinsic::StaticRingU8
+                )
+            )
+            && self.allowed_static_init_expr != Some((env.ctx.file, call_expr))
+        {
+            self.error(
+                Code::E0906,
+                span,
+                "Sys::Static constructors may only initialize a module-level 'let' binding",
+            );
+        }
+
         let mut result = substitute(&call.result, &generics);
         let has_meta = call.parameters.iter().any(|parameter| parameter.is_meta);
         if let Some(expect) = expected {

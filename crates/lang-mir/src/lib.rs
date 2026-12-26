@@ -152,6 +152,8 @@ pub enum MirTy {
     Bool,
     SmallInt,
     Int,
+    IntU32,
+    IntI32,
     IntU64,
     IntI64,
     F32,
@@ -182,6 +184,8 @@ impl MirTy {
             Self::Unit
                 | Self::Bool
                 | Self::SmallInt
+                | Self::IntU32
+                | Self::IntI32
                 | Self::IntU64
                 | Self::IntI64
                 | Self::F32
@@ -390,6 +394,28 @@ impl ConstBlob {
     }
 }
 
+/// Statically allocated `.bss` / `.data` storage slot emitted for `Sys::Static::*`.
+#[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+pub enum StaticSlot {
+    Atomic8(u8),
+    Atomic32(u32),
+    Atomic64(u64),
+    CriticalCell {
+        words: Vec<u64>,
+        record_shape_id: Option<u32>,
+    },
+    IrqRingU8 {
+        cap: usize,
+    },
+}
+
+/// Exported zero-argument bare-metal interrupt handler (`meta(Sys::Interrupt::("SYM"))`).
+#[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+pub struct InterruptFn {
+    pub symbol: String,
+    pub function: FunctionId,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Program {
     pub target: lang_source::target::CompileTarget,
@@ -401,6 +427,10 @@ pub struct Program {
     pub entry: FunctionId,
     pub source_locs: Vec<SourceLocEntry>,
     pub rodata: Vec<ConstBlob>,
+    #[serde(default)]
+    pub statics: Vec<StaticSlot>,
+    #[serde(default)]
+    pub interrupts: Vec<InterruptFn>,
     pub tag_names: Vec<String>,
     pub record_shapes: Vec<Vec<(String, bool)>>,
     pub foreign_fns: Vec<ForeignFn>,
@@ -425,6 +455,8 @@ pub enum ScalarAbi {
     #[default]
     Value,
     RawF64,
+    IntU32,
+    IntI32,
     IntU64,
     IntI64,
 }
@@ -442,6 +474,8 @@ impl ScalarAbi {
         match self {
             Self::Value => None,
             Self::RawF64 => Some(MirTy::RawF64),
+            Self::IntU32 => Some(MirTy::IntU32),
+            Self::IntI32 => Some(MirTy::IntI32),
             Self::IntU64 => Some(MirTy::IntU64),
             Self::IntI64 => Some(MirTy::IntI64),
         }
@@ -658,9 +692,35 @@ pub enum StackCompositeKind {
 pub enum Instruction {
     Handle(u64),
     ConstSmallInt(i64),
+    ConstU32(u32),
+    ConstI32(i32),
     ConstU64(u64),
     ConstI64(i64),
     RawU64(u64),
+    UnboxU32(Register),
+    UnboxI32(Register),
+    U32ToSmallInt(Register),
+    I32ToSmallInt(Register),
+    U32BinOp {
+        op: IntBinOp,
+        left: Register,
+        right: Register,
+    },
+    I32BinOp {
+        op: IntBinOp,
+        left: Register,
+        right: Register,
+    },
+    I32Neg(Register),
+    U32WrapOp {
+        op: WrapBinOp,
+        left: Register,
+        right: Register,
+    },
+    U32BitUnary {
+        op: BitUnaryOp,
+        value: Register,
+    },
     BoxU64(Register),
     UnboxU64(Register),
     BoxI64(Register),
@@ -737,6 +797,8 @@ pub enum Instruction {
     Bytes(Box<[u8]>),
     StaticText(usize),
     StaticBytes(usize),
+    /// Returns the encoded handle of `.bss` static slot `Program::statics[idx]`.
+    StaticSlotAddr(usize),
     IntBinOp {
         op: IntBinOp,
         left: Register,
@@ -797,6 +859,12 @@ impl Instruction {
             | Self::F64ToF32(value)
             | Self::BitcastF32ToU32(value)
             | Self::BitcastU32ToF32(value)
+            | Self::UnboxU32(value)
+            | Self::UnboxI32(value)
+            | Self::U32ToSmallInt(value)
+            | Self::I32ToSmallInt(value)
+            | Self::I32Neg(value)
+            | Self::U32BitUnary { value, .. }
             | Self::BoxU64(value)
             | Self::UnboxU64(value)
             | Self::BoxI64(value)
@@ -809,6 +877,9 @@ impl Instruction {
             | Self::BoolNot(value)
             | Self::EqConst { value, .. } => visit(*value),
             Self::IntBinOp { left, right, .. }
+            | Self::U32BinOp { left, right, .. }
+            | Self::I32BinOp { left, right, .. }
+            | Self::U32WrapOp { left, right, .. }
             | Self::U64BinOp { left, right, .. }
             | Self::I64BinOp { left, right, .. }
             | Self::U64WrapOp { left, right, .. }
@@ -826,6 +897,8 @@ impl Instruction {
             }
             Self::Handle(_)
             | Self::ConstSmallInt(_)
+            | Self::ConstU32(_)
+            | Self::ConstI32(_)
             | Self::ConstU64(_)
             | Self::ConstI64(_)
             | Self::RawU64(_)
@@ -839,6 +912,7 @@ impl Instruction {
             | Self::Bytes(_)
             | Self::StaticText(_)
             | Self::StaticBytes(_)
+            | Self::StaticSlotAddr(_)
             | Self::StackLoad(_)
             | Self::StackArrayInit { .. }
             | Self::StackCompositeInit { .. }
@@ -863,6 +937,12 @@ impl Instruction {
             | Self::F64ToF32(value)
             | Self::BitcastF32ToU32(value)
             | Self::BitcastU32ToF32(value)
+            | Self::UnboxU32(value)
+            | Self::UnboxI32(value)
+            | Self::U32ToSmallInt(value)
+            | Self::I32ToSmallInt(value)
+            | Self::I32Neg(value)
+            | Self::U32BitUnary { value, .. }
             | Self::BoxU64(value)
             | Self::UnboxU64(value)
             | Self::BoxI64(value)
@@ -875,6 +955,9 @@ impl Instruction {
             | Self::BoolNot(value)
             | Self::EqConst { value, .. } => remap(value),
             Self::IntBinOp { left, right, .. }
+            | Self::U32BinOp { left, right, .. }
+            | Self::I32BinOp { left, right, .. }
+            | Self::U32WrapOp { left, right, .. }
             | Self::U64BinOp { left, right, .. }
             | Self::I64BinOp { left, right, .. }
             | Self::U64WrapOp { left, right, .. }
@@ -892,6 +975,8 @@ impl Instruction {
             }
             Self::Handle(_)
             | Self::ConstSmallInt(_)
+            | Self::ConstU32(_)
+            | Self::ConstI32(_)
             | Self::ConstU64(_)
             | Self::ConstI64(_)
             | Self::RawU64(_)
@@ -905,6 +990,7 @@ impl Instruction {
             | Self::Bytes(_)
             | Self::StaticText(_)
             | Self::StaticBytes(_)
+            | Self::StaticSlotAddr(_)
             | Self::StackLoad(_)
             | Self::StackArrayInit { .. }
             | Self::StackCompositeInit { .. }
