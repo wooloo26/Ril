@@ -283,7 +283,7 @@ impl<'a> Collector<'a> {
                     with_span,
                     WitnessCause::CtlStack,
                     format!(
-                        "`with ctl {}` handler requires coroutine stack (use abort-only `ctl ... -> never` or strictly tail-resumptive `Ctl::resume(k, ...)` in `@no(gc)`)",
+                        "`with @ctl {}` handler requires coroutine stack (use abort-only `fn ... @ctl -> never` or strictly tail-resumptive `Ctl::resume(k, ...)` in `@no(gc)`)",
                         handler_key.op
                     ),
                 );

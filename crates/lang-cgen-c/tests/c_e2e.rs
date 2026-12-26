@@ -1982,7 +1982,7 @@ use @no(gc)
 use std/sys
 
 eff Bail {
-    ctl fail(code |> U8) -> never
+    fn fail(code |> U8) @ctl -> never
 }
 
 fn guard_val(v |> U8) @Bail -> () {
@@ -1992,7 +1992,7 @@ fn guard_val(v |> U8) @Bail -> () {
 }
 
 fn run_case(v |> U8, mut trace: Sys::Buffer<U8>) -> |> U8 {
-    with ctl Bail::fail = \code -> code
+    with @ctl Bail::fail = \code -> code
     defer {
         if len(ref trace) >= 1 {
             trace[0] = 33

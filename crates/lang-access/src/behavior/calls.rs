@@ -268,7 +268,7 @@ impl<'a> Collector<'a> {
                 let op_short = &self.program.hir.definition(def_id).name.value;
                 let is_ctl = self.program.hir.is_ctl_operation(def_id);
                 let op_label = if is_ctl {
-                    format!("ctl {eff_name}::{op_short}")
+                    format!("@ctl {eff_name}::{op_short}")
                 } else {
                     format!("{eff_name}::{op_short}")
                 };

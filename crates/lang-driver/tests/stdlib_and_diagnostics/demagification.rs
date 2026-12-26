@@ -10,7 +10,7 @@ fn de_magification_self_hosted_set_stdlib_convert_compile_error_and_wrapper_synt
     let source = r#"
 use std/testing::assert
         use std/io
-        eff Ask { ctl value() -> int }
+        eff Ask { fn value() @ctl -> int }
 
         type UserId(int)
         type AliasInt = int
@@ -93,7 +93,7 @@ use std/testing::assert
             let mut q = [41, 99]
             let head = Array::pop_front(mut q) ?? 0
             let result = with {
-                ctl Ask::value = \k -> Ctl::resume(k, head + 1)
+                @ctl Ask::value = \k -> Ctl::resume(k, head + 1)
                 Ask::value()
             }
             assert(result == 42 && q == [99])

@@ -139,7 +139,7 @@ use std/testing::assert
         use std/io
         type Box = .{ var v: int }
         eff Tag { fn mark() -> int }
-        eff Yield { ctl emit(value: int) -> () }
+        eff Yield { fn emit(value: int) @ctl -> () }
 
         fn make_box() -> new Box { .{ var v: 7 } }
         fn take_plain(f: fn() -> Box) -> int { f().v }
@@ -167,7 +167,7 @@ use std/testing::assert
             let mut out: []int = []
             var unwound = false
             with {
-                ctl Yield::emit = \v, k -> {
+                @ctl Yield::emit = \v, k -> {
                     Array::push(mut out, v)
                     if len(ref out) < 2 { Ctl::resume(k) } else { Ctl::unwind(k) }
                 }
@@ -209,22 +209,22 @@ use std/testing::assert
             Code::E0314,
         ),
         (
-            "use std/panic\neff Y { ctl step() -> () }\nfn main() -> () { with { ctl Y::step = \\k -> { let _ = Panic::recover(\\-> Ctl::unwind(k)); () }; Y::step() } }\n",
+            "use std/panic\neff Y { fn step() @ctl -> () }\nfn main() -> () { with { @ctl Y::step = \\k -> { let _ = Panic::recover(\\-> Ctl::unwind(k)); () }; Y::step() } }\n",
             Stage::Access,
             Code::E0608,
         ),
         (
-            "eff Y { ctl step() -> () }\nfn main() -> () { with { Y::step = \\k -> Ctl::resume(k); Y::step() } }\n",
+            "eff Y { fn step() @ctl -> () }\nfn main() -> () { with { Y::step = \\k -> Ctl::resume(k); Y::step() } }\n",
             Stage::Type,
             Code::E0623,
         ),
         (
-            "eff Y { ctl step() -> () }\nfn bad() @Y -> () { defer Y::step() }\nfn main() -> () { with { ctl Y::step = \\k -> Ctl::resume(k); bad() } }\n",
+            "eff Y { fn step() @ctl -> () }\nfn bad() @Y -> () { defer Y::step() }\nfn main() -> () { with { @ctl Y::step = \\k -> Ctl::resume(k); bad() } }\n",
             Stage::Access,
             Code::E0616,
         ),
         (
-            "eff Y { ctl step() -> () }\nfn main() -> () { with { ctl Y::step = \\k -> { let _ = k; () }; Y::step() } }\n",
+            "eff Y { fn step() @ctl -> () }\nfn main() -> () { with { @ctl Y::step = \\k -> { let _ = k; () }; Y::step() } }\n",
             Stage::Access,
             Code::E0625,
         ),

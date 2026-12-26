@@ -64,7 +64,7 @@ fn parses_core_declarations_types_effects_and_submodules() -> () {
         "pub type Orderable = int | f64 | str | bytes",
         "pub eff Ask<T> {{",
         "    fn read() -> T",
-        "    ctl yield(x: T) -> bool",
+        "    fn yield(x: T) @ctl -> bool",
         "}}",
         "pub sub Inner {{",
         "    pub meta let LIMIT: int = 10",
@@ -160,7 +160,7 @@ fn parses_with_expression_desugaring_and_block_handlers() -> () {
         "    with Boxed<int> = ref g",
         "    with {{",
         "        Ops = .{{ op: \\x -> x }}",
-        "        ctl Eff::ask = \\_, k -> k(42)",
+        "        @ctl Eff::ask = \\_, k -> Ctl::resume(k, 42)",
         "        1",
         "    }}",
         "}}",
@@ -439,6 +439,57 @@ fn parses_bare_where_and_refinement_predicates_and_rejects_compound_range_lhs() 
         parse_err_code(
             46,
             "fn bad(a: int, n: int, x: int |> a + 1..n) -> int {{ x }}\n",
+            FileKind::Module,
+        ),
+        Code::E0120,
+    )
+}
+
+meta(Testing::Test)
+fn parses_at_ctl_and_contextual_ctl_identifier_and_rejects_invalid_forms() -> () {
+    let valid_src = lines([
+        "eff E {{",
+        "    fn ctl() @ctl @no(gc) -> ()",
+        "    fn other() @no(gc) @ctl -> ()",
+        "}}",
+        "fn demo() -> int {{",
+        "    let ctl = \\body: fn() -> int -> body()",
+        "    with ctl",
+        "    with @ctl E::ctl = \\k -> Ctl::resume(k)",
+        "    with {{",
+        "        @ctl E::other = \\k -> Ctl::resume(k)",
+        "        42",
+        "    }}",
+        "}}",
+        "",
+    ])
+    let ast = parse_ok(47, valid_src, FileKind::Module)
+    Testing::eq(len(Arena::items(ast)), 2)
+
+    Testing::eq(
+        parse_err_code(48, "eff E {{ fn op() @ctl @ctl -> () }}\n", FileKind::Module),
+        Code::E0120,
+    )
+    Testing::eq(
+        parse_err_code(49, "eff E {{ ctl op() -> () }}\n", FileKind::Module),
+        Code::E0120,
+    )
+    Testing::eq(
+        parse_err_code(50, "fn f() -> () {{ with @foo E::op = \\-> (); () }}\n", FileKind::Module),
+        Code::E0120,
+    )
+    Testing::eq(
+        parse_err_code(
+            51,
+            "fn f() -> () {{ with {{ @foo E::op = \\-> (); () }} }}\n",
+            FileKind::Module,
+        ),
+        Code::E0120,
+    )
+    Testing::eq(
+        parse_err_code(
+            52,
+            "fn f() -> () {{ with ctl E::op = \\k -> Ctl::resume(k); () }}\n",
             FileKind::Module,
         ),
         Code::E0120,

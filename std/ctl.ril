@@ -2,7 +2,7 @@
 -- and symmetric consumption primitives (`Ctl::resume`, `Ctl::unwind`).
 -- Layer 0 of the standard library DAG (zero imports; re-exported in `std/prelude`).
 
--- Must-consume linear handle for a one-shot delimited continuation captured by `with ctl`.
+-- Must-consume linear handle for a one-shot delimited continuation captured by `with @ctl`.
 -- Consumed by `Ctl::resume` (to resume the suspended computation) or `Ctl::unwind`
 -- (to unwind its suspended frames and run armed `defer` cleanups in LIFO order).
 pub linear type Ctl<F>(sub F)
@@ -12,9 +12,9 @@ pub linear type Ctl<F>(sub F)
 -- consuming `k` and statically disarming any armed `defer Ctl::unwind(k)`.
 --
 -- ```ril
--- eff Ask { ctl ask() -> int }
+-- eff Ask { fn ask() @ctl -> int }
 -- fn run() -> int {
---     with ctl Ask::ask = \k -> Ctl::resume(k, 42)
+--     with @ctl Ask::ask = \k -> Ctl::resume(k, 42)
 --     Ask::ask()
 -- }
 -- ```
@@ -24,9 +24,9 @@ pub fn resume<F, V, R>(k: Ctl<F>, value: V) -> R
 -- frames and running their registered `defer` cleanups in LIFO order, consuming `k`.
 --
 -- ```ril
--- eff Pause { ctl pause() -> () }
+-- eff Pause { fn pause() @ctl -> () }
 -- fn run() -> str {
---     with ctl Pause::pause = \k -> {
+--     with @ctl Pause::pause = \k -> {
 --         Ctl::unwind(k)
 --         "aborted"
 --     }

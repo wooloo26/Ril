@@ -9,12 +9,12 @@ eff Counter {
 
 eff TailAcc {
     -- lint: allow(unnecessary_ctl_op) -- deliberately benchmarks tail-resumptive ctl dispatch
-    ctl add(delta: int) -> int
+    fn add(delta: int) @ctl -> int
 }
 
 eff Yield {
     -- lint: allow(unnecessary_ctl_op) -- deliberately benchmarks fiber ctl dispatch
-    ctl emit(v: int) -> ()
+    fn emit(v: int) @ctl -> ()
 }
 
 fn run_fn_effect(n: int) @Counter -> int {
@@ -45,7 +45,7 @@ fn main() -> () {
 
     var tail_state = 0
     let tail_total = with {
-        ctl TailAcc::add = \d, k -> {
+        @ctl TailAcc::add = \d, k -> {
             tail_state += d
             Ctl::resume(k, tail_state)
         }
@@ -54,7 +54,7 @@ fn main() -> () {
 
     var yield_sum = 0
     with {
-        ctl Yield::emit = \v, k -> {
+        @ctl Yield::emit = \v, k -> {
             yield_sum += v
             Ctl::resume(k)
         }

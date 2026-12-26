@@ -2,7 +2,7 @@
 
 ## Project overview
 
-Ril is a statically typed, expression-oriented language with static access modes (`ref`, `mut`, `^mut`, `new`), modular provenance tracking, one-shot algebraic effects (`eff`, `ctl`, `Ctl<fn(...) -> ...>`, `with`), LIFO `defer`, must-consume `linear` types, `sub`/`pkg` representation visibility, compile-time `meta` evaluation, zero-cost erased `type`-level refinements, and uncolored mixing of automatic GC and `@no(gc)` code. The `ril` toolchain targets Cranelift JIT/AOT, strict C11, JS ESM, and Python 3, paired with Lean 4 formal proofs (`formal/`).
+Ril is a statically typed, expression-oriented language with static access modes (`ref`, `mut`, `^mut`, `new`), modular provenance tracking, one-shot algebraic effects (`eff`, `@ctl`, `Ctl<fn(...) -> ...>`, `with`), LIFO `defer`, must-consume `linear` types, `sub`/`pkg` representation visibility, compile-time `meta` evaluation, zero-cost erased `type`-level refinements, and uncolored mixing of automatic GC and `@no(gc)` code. The `ril` toolchain targets Cranelift JIT/AOT, strict C11, JS ESM, and Python 3, paired with Lean 4 formal proofs (`formal/`).
 
 ## Repository rules
 

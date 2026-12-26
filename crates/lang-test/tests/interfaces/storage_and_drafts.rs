@@ -421,7 +421,7 @@ pub fn with_defer(cb: fn() @fn -> ()) -> () {
             client1.entry.clone(),
             br#"
 use library/kiface
-eff Yield { ctl step() -> () }
+eff Yield { fn step() @ctl -> () }
 fn bad() @Yield -> () {
     Kiface::with_defer(\-> Yield::step())
 }
@@ -441,10 +441,10 @@ fn bad() @Yield -> () {
             client2.entry.clone(),
             br#"
 use library/kiface
-eff Yield { ctl step() -> () }
+eff Yield { fn step() @ctl -> () }
 fn bad() -> () {
     with {
-        ctl Yield::step = \k -> {
+        @ctl Yield::step = \k -> {
             let t = Kiface::make_token(k)
             let _ = t
             ()

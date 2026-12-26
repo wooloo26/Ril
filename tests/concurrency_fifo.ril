@@ -12,8 +12,8 @@ use std/testing::assert
 -- @expect-stdout done
 use std/io
 eff Scheduler {
-    ctl yield_now() -> ()
-    ctl spawn(work: fn() @Scheduler @Io::Console -> ()) -> ()
+    fn yield_now() @ctl -> ()
+    fn spawn(work: fn() @Scheduler @Io::Console -> ()) @ctl -> ()
 }
 
 type Step {
@@ -29,8 +29,8 @@ type TaskItem {
 
 fn step_fresh(work: fn() @Scheduler @Io::Console -> ()) @Io::Console -> new Step {
     with {
-        ctl Scheduler::yield_now = \k -> Step::Yielded(k)
-        ctl Scheduler::spawn = \child, k -> Step::Spawned(.{
+        @ctl Scheduler::yield_now = \k -> Step::Yielded(k)
+        @ctl Scheduler::spawn = \child, k -> Step::Spawned(.{
             child,
             cont: k,
         })
@@ -92,14 +92,14 @@ fn main() @io -> () {
 -- @expect-stdout 2:4:6
 use std/io
 eff Yield<T> {
-    ctl emit(value: T) -> ()
+    fn emit(value: T) @ctl -> ()
 }
 
 fn main() @io -> () {
     with Io::with_host
     let mut out: []int = []
     with {
-        ctl Yield<int>::emit = \v, k -> {
+        @ctl Yield<int>::emit = \v, k -> {
             Array::push(mut out, v)
             if len(ref out) < 3 { Ctl::resume(k) } else { Ctl::unwind(k) }
         }
@@ -115,11 +115,11 @@ fn main() @io -> () {
 -- @expect-stdout 80
 use std/io
 eff Fail<E> {
-    ctl raise(err: E) -> never
+    fn raise(err: E) @ctl -> never
 }
 
 fn run_fail(flag: bool) @Io::Console -> int {
-    with ctl Fail<str>::raise = \_err -> {
+    with @ctl Fail<str>::raise = \_err -> {
         Io::println("arm-body")
         80
     }
@@ -137,24 +137,24 @@ fn main() @io -> () {
 -- @expect-stdout 10:20:30:done
 use std/io
 eff Outer {
-    ctl emit(v: int) -> ()
+    fn emit(v: int) @ctl -> ()
 }
 
 eff Inner {
-    ctl ask() -> int
+    fn ask() @ctl -> int
 }
 
 fn main() @io -> () {
     with Io::with_host
     let mut out: []int = []
     with {
-        ctl Outer::emit = \v, k -> {
+        @ctl Outer::emit = \v, k -> {
             Array::push(mut out, v)
             Ctl::resume(k)
         }
         var step = 10
         with {
-            ctl Inner::ask = \k -> {
+            @ctl Inner::ask = \k -> {
                 let cur = step
                 step += 10
                 Ctl::resume(k, cur)
@@ -193,7 +193,7 @@ fn main() @io -> () {
 use std/io
 use std/panic
 eff Abort {
-    ctl stop() -> never
+    fn stop() @ctl -> never
 }
 
 fn early(mut log: []str) -> int {
@@ -229,7 +229,7 @@ fn main() @io -> () {
 
     let mut abort_log: []str = []
     with {
-        ctl Abort::stop = \-> ()
+        @ctl Abort::stop = \-> ()
         defer Array::push(mut abort_log, "a1")
         defer Array::push(mut abort_log, "a2")
         Abort::stop()
@@ -248,7 +248,7 @@ fn main() -> () {
 -- @expect-stdout 4950
 use std/io
 eff Tick {
-    ctl step(v: int) -> int
+    fn step(v: int) @ctl -> int
 }
 
 fn main() @io -> () {
@@ -256,7 +256,7 @@ fn main() @io -> () {
     let total = recur 0..100 as i..end, 0 as total {
         if i < end {
             let step = with {
-                ctl Tick::step = \v, k -> Ctl::resume(k, v)
+                @ctl Tick::step = \v, k -> Ctl::resume(k, v)
                 Tick::step(i)
             }
             recur((i + 1)..end, total + step)
@@ -275,7 +275,7 @@ fn main() @io -> () {
 use std/io
 
 eff Yield {
-    ctl pause() -> ()
+    fn pause() @ctl -> ()
 }
 
 type Step {
@@ -292,7 +292,7 @@ fn unwind_step(step: Step) @Io::Console -> () {
 
 fn start(work: fn() @Yield @Io::Console -> ()) @Io::Console -> new Step {
     with {
-        ctl Yield::pause = \k -> Step::Paused(k)
+        @ctl Yield::pause = \k -> Step::Paused(k)
         work()
         Step::Done
     }

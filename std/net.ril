@@ -156,31 +156,31 @@ fn make_socket_addr(host: str, raw_port: int) -> new !<SocketAddr, Error> {
     }
 }
 
--- DNS resolution capability effect (suspendable `ctl`).
+-- DNS resolution capability effect (suspendable `@ctl`).
 pub eff Dns {
-    ctl resolve(host: str) -> new !<[]str, Error>
+    fn resolve(host: str) @ctl -> new !<[]str, Error>
 }
 
 -- TCP stream and listener capability effect.
 -- Blocking I/O operations (`connect`, `accept`, `read`, `write`) are native suspendable
--- `ctl` operations taking read-only `ref` on immutable linear handles so `defer` cleanup
+-- `@ctl` operations taking read-only `ref` on immutable linear handles so `defer` cleanup
 -- stays armed across suspension and cancellation.
 pub eff Tcp {
-    ctl connect(addr: SocketAddr) -> new !<TcpStream, Error>
+    fn connect(addr: SocketAddr) @ctl -> new !<TcpStream, Error>
     fn listen(addr: SocketAddr) -> new !<TcpListener, Error>
-    ctl accept(ref listener: TcpListener) -> new !<(TcpStream, SocketAddr), Error>
-    ctl read(ref stream: TcpStream, max_bytes |> Nat) -> new !<bytes, Error>
-    ctl write(ref stream: TcpStream, data: bytes) -> new !<U62, Error>
+    fn accept(ref listener: TcpListener) @ctl -> new !<(TcpStream, SocketAddr), Error>
+    fn read(ref stream: TcpStream, max_bytes |> Nat) @ctl -> new !<bytes, Error>
+    fn write(ref stream: TcpStream, data: bytes) @ctl -> new !<U62, Error>
     fn close_stream(stream: TcpStream) -> ()
     fn close_listener(listener: TcpListener) -> ()
     fn local_addr(ref listener: TcpListener) -> new !<SocketAddr, Error>
 }
 
--- UDP datagram socket capability effect (suspendable `ctl` for `send_to` and `recv_from`).
+-- UDP datagram socket capability effect (suspendable `@ctl` for `send_to` and `recv_from`).
 pub eff Udp {
     fn bind(addr: SocketAddr) -> new !<UdpSocket, Error>
-    ctl send_to(ref sock: UdpSocket, data: bytes, addr: SocketAddr) -> new !<U62, Error>
-    ctl recv_from(ref sock: UdpSocket, max_bytes |> Nat) -> new !<UdpPacket, Error>
+    fn send_to(ref sock: UdpSocket, data: bytes, addr: SocketAddr) @ctl -> new !<U62, Error>
+    fn recv_from(ref sock: UdpSocket, max_bytes |> Nat) @ctl -> new !<UdpPacket, Error>
     fn close_socket(sock: UdpSocket) -> ()
     fn socket_addr(ref sock: UdpSocket) -> new !<SocketAddr, Error>
 }
@@ -242,7 +242,7 @@ pub fn udp_bind(addr: SocketAddr) @Udp -> new !<UdpSocket, Error> {
 
 -- Runs `action` with the OS host DNS resolver (`@io`).
 pub fn with_dns_host<T, @E>(via action: fn() @Dns @E & -> infer T) @io @E -> infer T {
-    with ctl Dns::resolve = \host, k -> {
+    with @ctl Dns::resolve = \host, k -> {
         let res = match dns_resolve_raw(host) {
             Ok(ips) -> Ok(ips)
             Err(code) -> Err(decode_err(code))
@@ -255,7 +255,7 @@ pub fn with_dns_host<T, @E>(via action: fn() @Dns @E & -> infer T) @io @E -> inf
 -- Runs `action` with the OS host TCP stack (`@io`).
 pub fn with_tcp_host<T, @E>(via action: fn() @Tcp @E & -> infer T) @io @E -> infer T {
     with {
-        ctl Tcp::connect = \addr, k -> {
+        @ctl Tcp::connect = \addr, k -> {
             let res = match tcp_connect_raw(addr.host, addr.port) {
                 Ok(raw) -> match clamp_u64(raw) {
                     Ok(id) -> Ok(TcpStream::(id))
@@ -274,7 +274,7 @@ pub fn with_tcp_host<T, @E>(via action: fn() @Tcp @E & -> infer T) @io @E -> inf
                 Err(code) -> Err(decode_err(code))
             }
         }
-        ctl Tcp::accept = \ref listener, k -> {
+        @ctl Tcp::accept = \ref listener, k -> {
             let res = match tcp_accept_raw(listener._) {
                 Ok(raw_id, host, raw_port) -> match clamp_u64(raw_id) {
                     Ok(id) -> match make_socket_addr(host, raw_port) {
@@ -287,14 +287,14 @@ pub fn with_tcp_host<T, @E>(via action: fn() @Tcp @E & -> infer T) @io @E -> inf
             }
             Ctl::resume(k, res)
         }
-        ctl Tcp::read = \ref stream, max_bytes, k -> {
+        @ctl Tcp::read = \ref stream, max_bytes, k -> {
             let res = match tcp_read_raw(stream._, max_bytes) {
                 Ok(data) -> Ok(data)
                 Err(code) -> Err(decode_err(code))
             }
             Ctl::resume(k, res)
         }
-        ctl Tcp::write = \ref stream, data, k -> {
+        @ctl Tcp::write = \ref stream, data, k -> {
             let res = match tcp_write_raw(stream._, data) {
                 Ok(n) -> clamp_u62(n)
                 Err(code) -> Err(decode_err(code))
@@ -331,14 +331,14 @@ pub fn with_udp_host<T, @E>(via action: fn() @Udp @E & -> infer T) @io @E -> inf
                 Err(code) -> Err(decode_err(code))
             }
         }
-        ctl Udp::send_to = \ref sock, data, addr, k -> {
+        @ctl Udp::send_to = \ref sock, data, addr, k -> {
             let res = match udp_send_to_raw(sock._, data, addr.host, addr.port) {
                 Ok(n) -> clamp_u62(n)
                 Err(code) -> Err(decode_err(code))
             }
             Ctl::resume(k, res)
         }
-        ctl Udp::recv_from = \ref sock, max_bytes, k -> {
+        @ctl Udp::recv_from = \ref sock, max_bytes, k -> {
             let res = match udp_recv_from_raw(sock._, max_bytes) {
                 Ok(data, host, raw_port) -> match make_socket_addr(host, raw_port) {
                     Ok(from) -> Ok(UdpPacket::(.{ data, from }))
@@ -437,7 +437,7 @@ pub fn with_sim<T, @E>(
     }
 
     with {
-        ctl Dns::resolve = \host, k -> {
+        @ctl Dns::resolve = \host, k -> {
             defer Ctl::unwind(k)
             if config.latency_ms > 0 {
                 Time::sleep_ms(config.latency_ms)
@@ -463,7 +463,7 @@ pub fn with_sim<T, @E>(
                 }
             }
         }
-        ctl Tcp::connect = ^mut \addr, k -> {
+        @ctl Tcp::connect = ^mut \addr, k -> {
             defer Ctl::unwind(k)
             if config.latency_ms > 0 {
                 Time::sleep_ms(config.latency_ms)
@@ -494,7 +494,7 @@ pub fn with_sim<T, @E>(
             }
             Ctl::resume(k, res)
         }
-        ctl Tcp::accept = ^mut \ref listener, k -> {
+        @ctl Tcp::accept = ^mut \ref listener, k -> {
             defer Ctl::unwind(k)
             let lid = listener._
             if config.latency_ms > 0 {
@@ -516,7 +516,7 @@ pub fn with_sim<T, @E>(
             }
             Ctl::resume(k, res)
         }
-        ctl Tcp::write = ^mut \ref stream, data, k -> {
+        @ctl Tcp::write = ^mut \ref stream, data, k -> {
             defer Ctl::unwind(k)
             let sid = stream._
             if config.latency_ms > 0 {
@@ -536,7 +536,7 @@ pub fn with_sim<T, @E>(
             }
             Ctl::resume(k, res)
         }
-        ctl Tcp::read = ^mut \ref stream, max_bytes, k -> {
+        @ctl Tcp::read = ^mut \ref stream, max_bytes, k -> {
             defer Ctl::unwind(k)
             let sid = stream._
             if config.latency_ms > 0 {
@@ -588,7 +588,7 @@ pub fn with_sim<T, @E>(
                 }
             }
         }
-        ctl Udp::send_to = ^mut \ref sock, data, addr, k -> {
+        @ctl Udp::send_to = ^mut \ref sock, data, addr, k -> {
             defer Ctl::unwind(k)
             let sid = sock._
             if config.latency_ms > 0 {
@@ -623,7 +623,7 @@ pub fn with_sim<T, @E>(
             }
             Ctl::resume(k, res)
         }
-        ctl Udp::recv_from = ^mut \ref sock, max_bytes, k -> {
+        @ctl Udp::recv_from = ^mut \ref sock, max_bytes, k -> {
             defer Ctl::unwind(k)
             let sid = sock._
             if config.latency_ms > 0 {

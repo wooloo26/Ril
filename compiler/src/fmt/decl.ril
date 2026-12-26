@@ -114,7 +114,7 @@ pkg fn print_signature_parts(
     )
 
     let mut tail_parts: []DocId = []
-    let ob_doc = Ty::print_obligations(sig.obligations, method_up_mode)
+    let ob_doc = Ty::print_obligations(sig.obligations, method_up_mode, sig.is_ctl)
     if ob_doc != Docs::EMPTY {
         Array::push(mut tail_parts, Context::line())
         Array::push(mut tail_parts, ob_doc)
@@ -269,10 +269,7 @@ pkg fn print_function(vis: DocId, fun: Function, stmt_span: Span) @Fmt -> DocId 
     if fun.is_meta {
         Array::push(mut header, Context::text("meta "))
     }
-    Array::push(
-        mut header,
-        Context::text(if fun.signature.is_ctl { "ctl " } else { "fn " }),
-    )
+    Array::push(mut header, Context::text("fn "))
     Array::push(mut header, Context::text(fun.name.value))
 
     let ng = len(fun.generics)

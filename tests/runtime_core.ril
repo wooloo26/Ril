@@ -2353,7 +2353,7 @@ fn main() -> () {
 
 -- @case batch_d_selfhosted_stdlib_and_mir_generalizations run-pass backend=both
 eff Ask {
-    ctl get(n: int) -> int
+    fn get(n: int) @ctl -> int
 }
 
 fn require_true(ok: bool) -> ()
@@ -2379,7 +2379,7 @@ fn use_user_assert_and_math(x: int, a: f64, b: f64) -> int {
 }
 
 fn ctl_pipeline_and_guard_match() -> int {
-    with ctl Ask::get = \n, k -> match {
+    with @ctl Ask::get = \n, k -> match {
         n > 0 -> k |> Ctl::resume(n * 10)
         _ -> k |> Ctl::resume(0)
     }
@@ -2565,10 +2565,10 @@ let type Tok {
 }
 
 eff Pick {
-    ctl pick() -> int
+    fn pick() @ctl -> int
 }
 eff Bail {
-    ctl stop() -> never
+    fn stop() @ctl -> never
 }
 
 fn pick_color(n: int) -> Color {
@@ -2584,8 +2584,8 @@ fn extract_tok(ref toks: []Tok, i |> InBounds<toks>) -> Tok {
 }
 
 fn with_ctl_span(bail: bool) -> Span {
-    with ctl Bail::stop = \-> Span::(.{ lo: Pos::(.{ line: 0, col: 0 }), hi: Pos::(.{ line: 0, col: 0 }) })
-    with ctl Pick::pick = \k -> Ctl::resume(k, 4)
+    with @ctl Bail::stop = \-> Span::(.{ lo: Pos::(.{ line: 0, col: 0 }), hi: Pos::(.{ line: 0, col: 0 }) })
+    with @ctl Pick::pick = \k -> Ctl::resume(k, 4)
     if bail {
         Bail::stop()
     }

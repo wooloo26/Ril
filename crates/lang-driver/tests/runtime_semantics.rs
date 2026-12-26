@@ -194,7 +194,7 @@ fn b6_ctl_continuations_abort_cleanly_and_run_lifo_defers() -> Result<(), String
 use std/io
 use std/testing::assert
 eff Stop {
-    ctl halt(v: int) -> never
+    fn halt(v: int) @ctl -> never
 }
 
 fn main() @io -> () {
@@ -203,7 +203,7 @@ fn main() @io -> () {
         if i < end {
             var cleaned = 0
             let v = with {
-                ctl Stop::halt = \n -> n
+                @ctl Stop::halt = \n -> n
                 defer { cleaned += 1 }
                 Stop::halt(i)
             }
@@ -292,7 +292,7 @@ use std/io
 use std/panic
 
 eff Stop {
-    ctl halt(val: int) -> never
+    fn halt(val: int) @ctl -> never
 }
 
 type Cell = .{ val: int }
@@ -309,7 +309,7 @@ fn sum_combinators(xs: []int) -> int {
 }
 
 fn find_with_abort_ctl(limit: int, xs: []int, mut log: []str) -> int {
-    with ctl Stop::halt = \v -> v
+    with @ctl Stop::halt = \v -> v
     defer Array::push(mut log, "outer")
     defer Array::push(mut log, "inner")
     Range::each(0, limit, \i -> {
@@ -328,7 +328,7 @@ fn find_with_abort_ctl(limit: int, xs: []int, mut log: []str) -> int {
 fn derive_with_specialized_ctl_and_abort(base: Cell) -> new (int, int) {
     let updated = derive(base, d) {
         d.val = with {
-            ctl Stop::halt = \v -> v
+            @ctl Stop::halt = \v -> v
             Range::each(0, 50, \i -> {
                 if i == 17 {
                     Stop::halt(i * 10)
@@ -341,7 +341,7 @@ fn derive_with_specialized_ctl_and_abort(base: Cell) -> new (int, int) {
         derive(base, d) {
             d.val = 999
             let hit = with {
-                ctl Stop::halt = \v -> v
+                @ctl Stop::halt = \v -> v
                 Range::each(0, 50, \i -> {
                     if i == 17 {
                         Stop::halt(i * 10)

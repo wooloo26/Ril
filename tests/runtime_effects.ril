@@ -609,10 +609,10 @@ fn main() -> () {
 }
 
 -- @case zero_stack_tail_resumptive_and_abort_ctl_with_defer_lifo run-pass backend=both
-eff Fail { ctl raise(code: int) -> never }
-eff Ask { ctl next(x: int) -> int }
-eff Stop { ctl halt(v: int) -> () }
-eff Step { ctl pause() -> () }
+eff Fail { fn raise(code: int) @ctl -> never }
+eff Ask { fn next(x: int) @ctl -> int }
+eff Stop { fn halt(v: int) @ctl -> () }
+eff Step { fn pause() @ctl -> () }
 eff Log { fn record(msg: str) -> () }
 
 type Suspended { Done(int); Paused(Ctl<fn() @Fail @Log -> new Suspended>) }
@@ -621,7 +621,7 @@ fn main() -> () {
     let mut trace: []str = []
     -- 1. Pure tail-resumptive ctl (zero coroutine stack)
     let summed = with {
-        ctl Ask::next = \x, k -> {
+        @ctl Ask::next = \x, k -> {
             Array::push(mut trace, "ask:{x}")
             Ctl::resume(k, x * 10)
         }
@@ -632,7 +632,7 @@ fn main() -> () {
     -- 2. Pure abort-only ctl (`-> never`) with LIFO defer cleanup
     let mut abort_trace: []str = []
     let aborted = with {
-        ctl Fail::raise = \code -> code
+        @ctl Fail::raise = \code -> code
         defer Array::push(mut abort_trace, "d1")
         defer Array::push(mut abort_trace, "d2")
         Fail::raise(99)
@@ -642,7 +642,7 @@ fn main() -> () {
     -- 3. Wildcard `_` continuation abort with LIFO defer cleanup
     let mut stop_trace: []str = []
     let halted = with {
-        ctl Stop::halt = \v, _ -> v + 1
+        @ctl Stop::halt = \v, _ -> v + 1
         defer Array::push(mut stop_trace, "s1")
         Stop::halt(41)
         0
@@ -652,10 +652,10 @@ fn main() -> () {
     -- 4. Outer abort-only ctl triggered from inside an inner suspending corosensei ctl prompt
     let mut cross_trace: []str = []
     let cross = with {
-        ctl Fail::raise = \code -> code + 100
+        @ctl Fail::raise = \code -> code + 100
         Log::record = \msg -> Array::push(mut cross_trace, msg)
         let s = with {
-            ctl Step::pause = \k -> Suspended::Paused(k)
+            @ctl Step::pause = \k -> Suspended::Paused(k)
             defer Log::record("inner_defer")
             Step::pause()
             Fail::raise(7)
@@ -676,7 +676,7 @@ fn main() -> () {
 type Below = \x: int, hi: int -> 0 <= x && x < hi
 eff Rand {
     fn next_below(hi |> Positive) -> int |> Below<hi>
-    ctl ask_below(hi |> Positive) -> int |> Below<hi>
+    fn ask_below(hi |> Positive) @ctl -> int |> Below<hi>
 }
 
 fn pick_both<T>(xs: []T |> NonEmpty) @Rand &return(xs) -> new (T, T) {
@@ -688,7 +688,7 @@ fn pick_both<T>(xs: []T |> NonEmpty) @Rand &return(xs) -> new (T, T) {
 fn main() -> () {
     let pair = with {
         Rand::next_below = \hi -> hi - 1
-        ctl Rand::ask_below = \hi, k -> Ctl::resume(k, 0)
+        @ctl Rand::ask_below = \hi, k -> Ctl::resume(k, 0)
         pick_both([10, 20, 30])
     }
     assert(pair == (30, 10))
@@ -945,7 +945,7 @@ eff Store<T> {
 }
 
 eff Ask {
-    ctl ask(x: int) -> int
+    fn ask(x: int) @ctl -> int
 }
 
 fn call0(f: fn() @Ops -> int) @Ops -> int { f() }
@@ -992,7 +992,7 @@ fn main() -> () {
 
     -- First-class ctl effect operation
     let mapped = with {
-        ctl Ask::ask = \x, k -> Ctl::resume(k, x + 1)
+        @ctl Ask::ask = \x, k -> Ctl::resume(k, x + 1)
         let f = Ask::ask
         Array::map([10, 20, 30], f)
     }
@@ -1019,7 +1019,7 @@ eff Boxed<T> {
 }
 
 eff Clock { fn now_ms() -> int |> Nat }
-eff Abort { ctl stop(v: int) -> never }
+eff Abort { fn stop(v: int) @ctl -> never }
 
 type LedgerHandle = .{
     ^mut record: fn(int) &up -> (),
@@ -1102,7 +1102,7 @@ fn main() -> () {
     let wrapped = ClockWrap::(.{ now_ms: \-> 100 })
     let mixed = with {
         Clock = wrapped._
-        ctl Abort::stop = \v -> v
+        @ctl Abort::stop = \v -> v
         let t = Clock::now_ms()
         if t > 50 {
             Abort::stop(t + 7)

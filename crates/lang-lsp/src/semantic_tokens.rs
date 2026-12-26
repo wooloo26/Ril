@@ -339,6 +339,7 @@ fn collect_lexical_tokens(
                         }
                         SigilModifier::EffectIo
                         | SigilModifier::EffectFn
+                        | SigilModifier::EffectCtl
                         | SigilModifier::RecurDiverge
                         | SigilModifier::NoBehavior => {
                             insert_token(tokens_by_start, text, merged, TT_MACRO, MOD_DEFAULT_LIB);
@@ -994,6 +995,40 @@ mod tests {
             decoded
                 .iter()
                 .any(|t| t.0 == 2 && t.3 == TT_MODIFIER && t.5 == "&^mut")
+        );
+    }
+
+    #[test]
+    fn highlights_at_ctl_as_macro_and_treats_bare_ctl_as_identifier() {
+        let text = concat!(
+            "let ctl = 1\n",
+            "eff E { fn op() @ctl -> () }\n",
+            "fn f() -> () { with @ctl E::op = \\k -> Ctl::resume(k); E::op() }\n",
+        );
+        let src =
+            SourceFile::from_bytes(FileId(100), PathBuf::from("pkg/ctl.ril"), text.as_bytes())
+                .expect("source");
+        let data = compute_lexical_tokens_only(&src);
+        let decoded = decode(text, &data);
+        // Bare `ctl` in `let ctl = 1` is an ordinary identifier, never keyword/modifier/macro.
+        assert!(
+            !decoded.iter().any(|t| {
+                t.0 == 0 && t.5 == "ctl" && matches!(t.3, TT_KEYWORD | TT_MODIFIER | TT_MACRO)
+            }),
+            "bare `ctl` should not be highlighted as keyword/modifier/macro: {decoded:?}"
+        );
+        // `@ctl` in `eff` op and `with @ctl` highlights as defaultLibrary macro.
+        assert!(
+            decoded.iter().any(|t| {
+                t.0 == 1 && t.3 == TT_MACRO && t.4 == super::MOD_DEFAULT_LIB && t.5 == "@ctl"
+            }),
+            "missing @ctl macro token on eff op: {decoded:?}"
+        );
+        assert!(
+            decoded.iter().any(|t| {
+                t.0 == 2 && t.3 == TT_MACRO && t.4 == super::MOD_DEFAULT_LIB && t.5 == "@ctl"
+            }),
+            "missing @ctl macro token on with handler: {decoded:?}"
         );
     }
 }

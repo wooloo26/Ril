@@ -98,40 +98,60 @@ fn walk_stmt(
                             .iter()
                             .all(|&arm| is_strictly_tail_resumptive_ctl_arm(typed, ast, arm))
                     {
-                        let op_stmt_span = ast.stmt(op_stmt).span;
-                        let ctl_fix = src
-                            .get(op_stmt_span.start..op_fn.name.span.start)
-                            .and_then(|prefix| prefix.find("ctl"))
-                            .map(|offset| {
-                                let kw_start = op_stmt_span.start + offset;
-                                Fix {
-                                    id: format!("unnecessary_ctl_op:{}:{}", file_id.0, kw_start),
-                                    title: format!(
-                                        "Change `ctl {}` to `fn {}`",
-                                        op_fn.name.value, op_fn.name.value
-                                    ),
-                                    safety: FixSafety::Assist,
-                                    kind: FixKind::Lint,
-                                    is_preferred: false,
-                                    is_organize_imports: false,
-                                    edits: vec![TextEdit::new(
-                                        Span::new(file_id, kw_start, kw_start + 3),
-                                        "fn",
-                                    )],
-                                    delta: None,
+                        let ctl_fix = op_fn.signature.ctl_span.map(|ctl_span| {
+                            let bytes = src.as_bytes();
+                            let mut del_start = ctl_span.start;
+                            let mut del_end = ctl_span.end;
+                            let mut line_start = del_start;
+                            while line_start > 0 && bytes.get(line_start - 1) != Some(&b'\n') {
+                                line_start -= 1;
+                            }
+                            let only_ws_before = bytes
+                                .get(line_start..del_start)
+                                .is_some_and(|s| s.iter().all(|&b| b == b' ' || b == b'\t'));
+                            if only_ws_before {
+                                let mut line_end = del_end;
+                                while matches!(bytes.get(line_end), Some(b' ' | b'\t')) {
+                                    line_end += 1;
                                 }
-                            });
+                                if bytes.get(line_end) == Some(&b'\n') {
+                                    del_start = line_start;
+                                    del_end = line_end + 1;
+                                } else {
+                                    del_end = line_end;
+                                }
+                            } else {
+                                while del_start > line_start
+                                    && matches!(bytes.get(del_start - 1), Some(b' ' | b'\t'))
+                                {
+                                    del_start -= 1;
+                                }
+                            }
+                            Fix {
+                                id: format!("unnecessary_ctl_op:{}:{}", file_id.0, ctl_span.start),
+                                title: format!("Remove `@ctl` from `{}`", op_fn.name.value),
+                                safety: FixSafety::Assist,
+                                kind: FixKind::Lint,
+                                is_preferred: false,
+                                is_organize_imports: false,
+                                edits: vec![TextEdit::new(
+                                    Span::new(file_id, del_start, del_end),
+                                    "",
+                                )],
+                                delta: None,
+                            }
+                        });
                         let builder = ctx
                             .report(
                                 &registry::UNNECESSARY_CTL_OP,
                                 op_fn.name.span,
                                 format!(
-                                    "private `ctl` operation `{}` is strictly tail-resumptive at every handler site",
+                                    "private `@ctl` operation `{}` is strictly tail-resumptive at every handler site",
                                     op_fn.name.value
                                 ),
                             )
                             .with_help(
-                                "declare this operation with `fn` instead of `ctl` to avoid fiber capture overhead (and update `with ctl` handlers to `with`)",
+                                "remove `@ctl` to declare this as a direct `fn` operation and avoid fiber capture overhead (and remove `@ctl` from its `with` handlers)",
                             );
                         if let Some(fix) = ctl_fix {
                             let _ = builder.with_fix(fix);

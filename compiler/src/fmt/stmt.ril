@@ -95,7 +95,7 @@ pkg fn print_stmt_list(via stmts: []StmtId, container_end: int) @Fmt -> DocId {
 pkg fn print_handler(handler: Handler) @Fmt -> DocId {
     let mut parts: []DocId = []
     if handler.is_ctl {
-        Array::push(mut parts, Context::text("ctl "))
+        Array::push(mut parts, Context::text("@ctl "))
     }
     Array::push(mut parts, Ty::print_path(handler.operation))
     Array::push(mut parts, Context::text(" = "))

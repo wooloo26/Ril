@@ -21,7 +21,7 @@ impl Parser<'_> {
         let ty = match self.text() {
             "fn" if !pattern => {
                 self.bump();
-                Type::Callable(Box::new(self.signature(false, true, false)?))
+                Type::Callable(Box::new(self.signature(false, true)?))
             }
             "fn" if pattern => self.callable_pattern()?,
             "type" => self.type_fn_type(pattern)?,

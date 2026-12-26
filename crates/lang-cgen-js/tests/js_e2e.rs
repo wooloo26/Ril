@@ -101,7 +101,7 @@ use std/platform
 type Leaf = .{ var x: int }
 
 eff Yield {
-    ctl yield_val(x: int) -> int
+    fn yield_val(x: int) @ctl -> int
 }
 
 eff Log {
@@ -157,7 +157,7 @@ fn main() @io -> () {
         -- 6. One-shot `ctl` effect + `Ctl::unwind`
         var sum = 0
         let _ = with {
-            ctl Yield::yield_val = \v, k -> {
+            @ctl Yield::yield_val = \v, k -> {
                 sum = sum + v
                 if v < 3 {
                     Ctl::resume(k, v * 10)

@@ -10,7 +10,7 @@ import AccessModel.Access.Scope
   handler frame's parent stack.
 - Completing a direct `fn` operation arm revokes temporary `mut` operation
   parameters and dependent views/holds while preserving outer and retained authority.
-- Deep handler arms match `fn`/`ctl` prefixes (`E0623`) and forbid one-shot RHS (`E0534`);
+- Deep handler arms match `fn`/`@ctl` prefixes (`E0623`) and forbid one-shot RHS (`E0534`);
   `absorb_panic` (`E0608`) and `derive` (`E0607`) enforce isolation against outer `ctl`. -/
 namespace AccessModel.CoreBoundary
 
@@ -184,7 +184,7 @@ inductive OpKind where
   | directFn | algebraicCtl
   deriving Repr, DecidableEq
 
-/-- Deep handler arm admissibility: `ctl` prefix must match the operation kind (`E0623`). -/
+/-- Deep handler arm admissibility: `@ctl` prefix must match the operation kind (`E0623`). -/
 def validHandlerArm (opKind : OpKind) (armHasCtlPrefix : Bool) : Bool :=
   decide (opKind = .algebraicCtl) == armHasCtlPrefix
 
@@ -194,7 +194,7 @@ theorem valid_handler_arm_iff (opKind : OpKind) (armHasCtlPrefix : Bool) :
   simp [validHandlerArm]
 
 /-- `absorb_panic` boundary isolation (`E0608`): forbids outer live state, outward
-effects, outer `ctl` handlers, and outer must-consume captures. Local `with { ctl ... }`
+effects, outer `ctl` handlers, and outer must-consume captures. Local `with { @ctl ... }`
 contained inside the `absorb_panic` closure does not set `usesOuterCtlHandler`. -/
 def absorbPanicAdmissible (pureSources : List Source) (body : Summary)
     (outerEnv : List SourceInstance) (usesOuterCtlHandler capturesMustConsume : Bool) : Bool :=

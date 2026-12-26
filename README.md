@@ -13,9 +13,9 @@ Access modes, refinements, and static proofs are all erased at compile time, so 
 | `@no(gc)` (native / C11) | ~1x to 2x |
 | GC (native) | ~1x to 5x |
 
-## 27 keywords
+## 26 keywords
 
-Throwing this many ideas into one language only works if the syntax stays small. Ril has 27 reserved keywords and folds a lot of separate concepts together:
+Throwing this many ideas into one language only works if the syntax stays small. Ril has 26 reserved keywords and folds a lot of separate concepts together:
 
 - `type` handles aliases, nominals, records, sums, invariants, and type functions. No `struct`, `enum`, `class`, or `trait`.
 - `recur` handles every loop and tail jump, making terminating loops natural to write. No `for`, `while`, `loop`, `break`, or `continue`.

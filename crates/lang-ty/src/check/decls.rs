@@ -178,11 +178,15 @@ impl Checker<'_> {
                 }
             }
         }
-        if is_eff_op && !call_val.explicit_behaviors.is_empty() {
+        if is_eff_op
+            && (!call_val.effects.is_empty()
+                || !call_val.effect_vars.is_empty()
+                || !call_val.explicit_behaviors.is_empty())
+        {
             self.error(
                 Code::E0620,
                 function.name.span,
-                "effect operations cannot declare explicit implicit behaviors ('@gc', '@panic', '@abort', '@diverge')",
+                "effect operations cannot declare positive effects or explicit behaviors (only '@ctl' and '@no(...)' are allowed)",
             );
         }
         let call = Arc::new(call_val);
@@ -2007,9 +2011,9 @@ impl Checker<'_> {
                     Code::E0623,
                     handler.operation.span,
                     if op_is_ctl {
-                        "ctl operation handler requires leading 'ctl' keyword"
+                        "ctl operation handler requires leading '@ctl'"
                     } else {
-                        "direct fn operation handler cannot use 'ctl' keyword"
+                        "direct fn operation handler cannot use '@ctl'"
                     },
                 );
             }
@@ -2158,7 +2162,7 @@ impl Checker<'_> {
             self.error(
                 Code::E0623,
                 handler.operation.span,
-                "whole-effect record handler cannot use 'ctl'; handle ctl operations individually with 'with ctl Eff::op = ...'",
+                "whole-effect record handler cannot use '@ctl'; handle ctl operations individually with 'with @ctl Eff::op = ...'",
             );
         }
         if let Some(ctl_op) = self
@@ -2172,7 +2176,7 @@ impl Checker<'_> {
                 Code::E0623,
                 handler.operation.span,
                 format!(
-                    "effect '{eff_name}' contains ctl operation '{op_name}' and cannot be handled with a record; handle ctl operations individually with 'with ctl {eff_name}::{op_name} = ...'"
+                    "effect '{eff_name}' contains ctl operation '{op_name}' and cannot be handled with a record; handle ctl operations individually with 'with @ctl {eff_name}::{op_name} = ...'"
                 ),
             );
         }

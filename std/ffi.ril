@@ -53,7 +53,7 @@ pub type Error {
 -- System one-shot control effect marking asynchronous host `decl` calls (for example, JS Promises).
 -- Handled by the host target runtime; cannot be intercepted by user `with` handlers.
 pub eff Async {
-    ctl suspend() -> ()
+    fn suspend() @ctl -> ()
 }
 
 -- Overrides the external symbol name bound by a `decl` function declaration.

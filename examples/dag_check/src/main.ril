@@ -7,7 +7,7 @@ use std/path
 use std/process
 
 eff Cycle {
-    ctl found(edge: str) -> never
+    fn found(edge: str) @ctl -> never
 }
 
 fn extract_std_imports(text: str) -> new []str {
@@ -34,7 +34,7 @@ fn extract_std_imports(text: str) -> new []str {
 
 fn find_cycle(graph: [str: []str], names: []str) -> new ?str {
     with {
-        ctl Cycle::found = \edge -> Some(edge)
+        @ctl Cycle::found = \edge -> Some(edge)
         let mut visiting: Set<str> = Set::empty()
         let mut visited: Set<str> = Set::empty()
         recur in(let name, names) {

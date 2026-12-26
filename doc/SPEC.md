@@ -166,9 +166,9 @@ fn connect_port(raw: str) -> new !<int, str> {
 2. **Defects (`panic` / `Testing::assert`)**: Trigger deterministic LIFO unwinding of active `defer` statements without requiring explicit source-level signature annotations. `Panic::recover` (`use std/panic`) isolates panics as `!<T, Panic::Error>`. Panicking inside a `defer` body is statically rejected (`E0627`).
 3. **Observational purity**: A callable with no writable parameters (`mut`/`^mut`), empty outward effects, and empty outward state obligations after local containment is observationally pure (deterministic, free of host I/O and external mutation). Immutable `&return(x)` clauses add no state effect; `never` denotes computations that never complete normally.
 4. **Implicit behavioral analysis (`@gc`, `@alloc`, `@ctl`, `@block`, `@panic`, `@abort`, `@diverge`) and `@no(...)` contracts**: Interprocedural analysis infers implicit behavioral properties without requiring source-level coloring on ordinary functions:
-   - `@gc`: reachable GC heap allocations, unproved `int` arithmetic that may require arbitrary-precision allocation outside signed 63-bit machine-integer bounds (`-2^62 ..= 2^62 - 1`), dynamic slice/string/bytes allocations, escaping mutable closures (`&up`/`&^mut`), or resumable `ctl` stack suspension. Non-escaping fixed-size `[N]T` scalar arrays, flat zero-GC composites (`Record`, `Tuple`, `Option`, `Result`, flat `Sum`, and flat `derive` up to 512 bytes), non-escaping closures and closed pure/read-only escaping closures, `eff fn` handlers and abort-only `ctl ... -> never` handlers, packed linear `Sys::Buffer<T>` handles (`Sys::Buf::ElemTarget`), and flat allocations inside `Sys::Arena::{fixed, frame, scoped, in_region}` bump-region boundary functions do not trigger `@gc` and remain orthogonal to `SharedObject` (`-> new`) so generic code stays uncolored.
+   - `@gc`: reachable GC heap allocations, unproved `int` arithmetic that may require arbitrary-precision allocation outside signed 63-bit machine-integer bounds (`-2^62 ..= 2^62 - 1`), dynamic slice/string/bytes allocations, escaping mutable closures (`&up`/`&^mut`), or resumable `@ctl` stack suspension. Non-escaping fixed-size `[N]T` scalar arrays, flat zero-GC composites (`Record`, `Tuple`, `Option`, `Result`, flat `Sum`, and flat `derive` up to 512 bytes), non-escaping closures and closed pure/read-only escaping closures, `eff fn` handlers and abort-only `fn ... @ctl -> never` handlers, packed linear `Sys::Buffer<T>` handles (`Sys::Buf::ElemTarget`), and flat allocations inside `Sys::Arena::{fixed, frame, scoped, in_region}` bump-region boundary functions do not trigger `@gc` and remain orthogonal to `SharedObject` (`-> new`) so generic code stays uncolored.
    - `@alloc`: any dynamic heap allocation, including both GC heap allocations and manual OS allocator calls (`Sys::Buf::alloc`, `Sys::Buf::resize`, `Sys::Arena::{create, frame, scoped}`, unvouched foreign `decl` calls). Strictly ordered with `gc => alloc`: `@no(gc)` forbids GC allocation while permitting manual OS buffers/arenas, whereas `@no(alloc)` implies `@no(gc)` and forbids all dynamic allocation (while still permitting stack arrays, flat composites, and `Sys::Arena::fixed(mut backing)` over caller-owned byte storage).
-   - `@ctl`: unhandled delimited `ctl` suspension (handled locally by `with ctl` handlers). `@fn` is shorthand for `@ @no(ctl)`, and polymorphic direct-only effect rows write `<@E> ... @E @no(ctl)`.
+   - `@ctl`: unhandled delimited `@ctl` suspension (handled locally by `with @ctl` handlers). `@fn` is shorthand for `@ @no(ctl)`, and polymorphic direct-only effect rows write `<@E> ... @E @no(ctl)`.
    - `@block`: synchronous OS-thread-blocking host operations (console/file/process/network/sleep intrinsics and `@io` `decl` calls not vouched `@no(block)`).
    - `@panic`: reachable runtime panics.
    - `@abort`: developer-controllable unrecoverable aborts — runtime recursive call cycles (`recur` compiles to constant-space jumps and never overflows the stack; left shifts are statically bounded to `0..=65536` via `E0361`; `E0627` statically eliminates user `defer` panics).
@@ -318,23 +318,23 @@ QualifiedName      ::= { "Super" "::" } { PathSegment "::" } Identifier
 
 ### Keywords
 
-The following 27 reserved syntax keywords cannot be used as identifiers or field labels (`E0113`):
+The following 26 reserved syntax keywords cannot be used as identifiers or field labels (`E0113`):
 
 ```text
-as       ctl      defer    derive   eff      else     fn
-if       in       infer    let      match    meta     mut
-new      pkg      pub      recur    ref      return   sub
-type     use      var      via      where    with
+as       defer    derive   eff      else     fn       if
+in       infer    let      match    meta     mut      new
+pkg      pub      recur    ref      return   sub      type
+use      var      via      where    with
 ```
 
 - **Boolean Literal Tokens (`true`, `false`)**: Lexed as boolean literal tokens (`Kind::Bool`) rather than keywords; they remain reserved from identifier and field-label positions (`E0113`) and are valid as boolean literal singleton types (`true`, `false`).
 - **Protected Names (`bool`, `int`, `f32`, `f64`, `str`, `bytes`, `never`, `Type`, `Super`)**: Primitive type names cannot be used as identifiers or field labels (`E0113`), `Type` and `Super` cannot be redeclared or shadowed (`E0203`), and bare type names in runtime value expressions fail `E0319` (write `<int>`, `<never>`).
-- **Contextual Identifiers (`linear`, `std`, `io`, `capture`, `up`)**: Ordinary `SnakeCase` identifiers in bindings, parameters, paths, and fields (`let linear = true`, `let io = 1`, `use std/io`). Recognized contextually only in `[linear] type`, `use std/...`, `@io`, `&capture`, and `&up` / `&up(...)`.
+- **Contextual Identifiers (`ctl`, `linear`, `std`, `io`, `capture`, `up`)**: Ordinary `SnakeCase` identifiers in bindings, parameters, paths, and fields (`let ctl = 1`, `let linear = true`, `let io = 1`, `use std/io`). Recognized contextually only in `@ctl`, `[linear] type`, `use std/...`, `@io`, `&capture`, and `&up` / `&up(...)`.
 
 ```ril
+let ctl = 1                            -- OK: contextual outside '@ctl'
 let linear = true                      -- OK: contextual outside 'linear type'
 let io = 1                             -- OK: contextual outside '@io'
--- let ctl = 1                         -- Error [E0113]: reserved keyword
 -- let defer = 1                       -- Error [E0113]: reserved keyword
 -- let where = 1                       -- Error [E0113]: reserved keyword
 -- let pkg = "core"                    -- Error [E0113]: reserved keyword
@@ -1951,7 +1951,7 @@ type PureFn   = fn(int) -> int             -- Closed empty effects, closed pure 
 type IoFn     = fn(str) @io -> ()          -- Closed {io}, closed pure state
 type ReadObs  = fn() &up(ref) -> int       -- Pure effects, read-only closure env (invocable via ref)
 type MutStep  = fn() &up -> int            -- Pure effects, mutable closure env (requires mut/^mut path)
-type ContStep = Ctl<fn(int) -> str>        -- Linear must-consume delimited continuation from 'with ctl'
+type ContStep = Ctl<fn(int) -> str>        -- Linear must-consume delimited continuation from 'with @ctl'
 type AnyEff   = fn() @ -> ()               -- Open effect set (may include ctl), closed pure state
 type DirectCb = fn() @fn -> ()             -- Open direct-only effect set (forbids ctl), closed pure state
 type AnyState = fn() & -> ()               -- Closed empty effects, open state/provenance
@@ -1981,7 +1981,7 @@ test_callables()
 | `@io` | Closed `{io}` | Closed pure |
 | `&up(ref)` | Closed empty | Read-only closure env (invoked via `ref`; pure callables matching `&up(ref)` stay immutable) |
 | `&up` | Closed empty | Mutable/abstract closure env (requires `mut`/`^mut` path, `E0520`) |
-| `Ctl<fn(...) -> ...>` | Closed empty on `fn` | Mode-free `sub`-sealed linear must-consume one-shot continuation handle from `with ctl` (`std/ctl`, re-exported in prelude; `E0625` if unconsumed; discharged by `Ctl::resume(k, ...)` or `Ctl::unwind(k)`; direct `k(...)` fails `E0338`; forbids `mut`/`ref`/`^mut`/`new`/`var`, `clone`, `derive`, `==`, and closure capture) |
+| `Ctl<fn(...) -> ...>` | Closed empty on `fn` | Mode-free `sub`-sealed linear must-consume one-shot continuation handle from `with @ctl` (`std/ctl`, re-exported in prelude; `E0625` if unconsumed; discharged by `Ctl::resume(k, ...)` or `Ctl::unwind(k)`; direct `k(...)` fails `E0338`; forbids `mut`/`ref`/`^mut`/`new`/`var`, `clone`, `derive`, `==`, and closure capture) |
 | `@` | Open effect set (tracked & charged at call; sugar for anonymous `<@E>`) | Closed pure (live narrowings still reject handler writes, `E0533`) |
 | `@fn` | Open direct-only effect set (forbids `ctl`, `E0616`; sugar for `@ @no(ctl)`) | Closed pure |
 | `@E` | Polymorphic flat idempotent effect row parameter (`<@E>`; combine with `@no(ctl)` to forbid `ctl`) | Closed pure (combinable with `&...`) |
@@ -2594,7 +2594,7 @@ fn demo_reception() -> int {
 
 Effects declare two explicit operation kinds dispatched dynamically along the active call stack to the nearest matching `with` handler:
 - **`fn` operations (direct)**: Guaranteed call-and-return (zero continuation capture), permitted inside `defer`.
-- **`ctl` operations (one-shot algebraic)**: Capture a single-use, linear must-consume delimited continuation (`Ctl<fn(...) -> ...>`) up to the nearest enclosing matching `with` boundary (deep handler semantics).
+- **`@ctl` operations (one-shot algebraic)**: Capture a single-use, linear must-consume delimited continuation (`Ctl<fn(...) -> ...>`) up to the nearest enclosing matching `with` boundary (deep handler semantics).
 
 ```ril
 eff Clock { fn now_ms() -> int }
@@ -2603,10 +2603,10 @@ eff Log {
     fn warn(msg: str) -> ()
 }
 eff Yield<T> {
-    ctl emit(value: T) -> ()
+    fn emit(value: T) @ctl -> ()
 }
 eff Fail<E> {
-    ctl raise(err: E) -> never
+    fn raise(err: E) @ctl -> never
 }
 
 fn fixed_clock() -> int { 1700 }
@@ -2619,7 +2619,7 @@ fn audit_event(name: str) @Clock @Log -> str {
 
 -- Statement-level 'with' governs the remainder of its enclosing block/function:
 fn parse_or_default(s: str) -> int {
-    with ctl Fail<str>::raise = \_err -> 80
+    with @ctl Fail<str>::raise = \_err -> 80
     if s == "" { Fail<str>::raise("empty") }
     8080
 }
@@ -2628,7 +2628,7 @@ fn parse_or_default(s: str) -> int {
 fn first_three_doubled(xs: []int) -> new []int {
     let mut out: []int = []
     with {
-        ctl Yield<int>::emit = \v, k -> {
+        @ctl Yield<int>::emit = \v, k -> {
             out |> mut Array::push(v)
             if len(ref out) < 3 { Ctl::resume(k) } else { Ctl::unwind(k) }
         }
@@ -2660,8 +2660,8 @@ test_effects()
 ```ril
 -- Pure deterministic custom scheduler using 'with { ... }', mode-free linear 'Ctl<...>', and 'defer':
 eff Scheduler {
-    ctl yield_now() -> ()
-    ctl spawn(work: fn() @Scheduler -> ()) -> ()
+    fn yield_now() @ctl -> ()
+    fn spawn(work: fn() @Scheduler -> ()) @ctl -> ()
 }
 type Step {
     Done
@@ -2675,8 +2675,8 @@ type TaskItem {
 
 fn step_fresh(work: fn() @Scheduler -> ()) -> new Step {
     with {
-        ctl Scheduler::yield_now = \k -> Step::Yielded(k)
-        ctl Scheduler::spawn     = \child, k -> Step::Spawned(.{
+        @ctl Scheduler::yield_now = \k -> Step::Yielded(k)
+        @ctl Scheduler::spawn     = \child, k -> Step::Spawned(.{
             child,
             cont: k,
         })
@@ -2748,8 +2748,8 @@ let _: bool = ints == [1] && tags == ["a"]
 -- Rejected effect declarations, handler arms, boundaries, and active-hold conflicts:
 -- with { Clock::now_ms = fixed_clock }                    -- Error [E0120]: 'with { ... }' requires a body
 -- with { Clock::now_ms = \-> 1; Clock::now_ms = \-> 2; () } -- Error [E0622]: duplicate handler arm in single 'with'
--- with Yield::emit = \v, k -> Ctl::resume(k)              -- Error [E0623]: 'ctl' op requires 'ctl' arm prefix
--- with ctl Clock::now_ms = fixed_clock                    -- Error [E0623]: 'fn' op forbids 'ctl' arm prefix
+-- with Yield::emit = \v, k -> Ctl::resume(k)              -- Error [E0623]: '@ctl' op requires '@ctl' arm prefix
+-- with @ctl Clock::now_ms = fixed_clock                   -- Error [E0623]: 'fn' op forbids '@ctl' arm prefix
 -- with Array::push = \_ -> ()                             -- Error [E0621]: module function is not an 'eff' op
 -- with Log::warn = step                                   -- Error [E0405]: '&up' variable requires 'mut'/'^mut'
 -- eff BadOpen { fn run(cb: fn() @ -> ()) -> () }          -- Error [E0547]: open '@', '&', '@&' prohibited in 'EffectOpDecl'
@@ -2759,14 +2759,14 @@ let _: bool = ints == [1] && tags == ["a"]
 ```
 
 - **`with` forms (`E0120`, `E0623`)**:
-  - *Statement handler* (`with [ctl] Op = [mode] expr`): governs the rest of the enclosing block (prior locals, `defer`s, and outer `with`s remain outside its boundary).
+  - *Statement handler* (`with [@ctl] Op = [mode] expr`): governs the rest of the enclosing block (prior locals, `defer`s, and outer `with`s remain outside its boundary).
   - *Statement function* (`with handler_expr`): parsed at non-assignment precedence (`with x = 1` fails `E0120`) and desugars the rest of the block into a trailing zero-argument closure (`with Io::with_host` → `Io::with_host(\-> { rest })`).
-  - *Expression handler* (`with { ... }`): governs strictly its own body (`E0120` if body omitted). Arm `ctl` prefixes must match the op kind (`E0623`); arm RHSs evaluate once top-to-bottom in the outer handler environment before activating together (`E0535`/`E0548`/`E0549`).
+  - *Expression handler* (`with { ... }`): governs strictly its own body (`E0120` if body omitted). Arm `@ctl` prefixes must match the op kind (`E0623`); arm RHSs evaluate once top-to-bottom in the outer handler environment before activating together (`E0535`/`E0548`/`E0549`).
 - **`EffectOpDecl` limits (`E0401`, `E0412`, `E0538`, `E0546`, `E0547`)**: Forbids `via`/`infer` (`E0412`), `&up(...)` (`E0538`), and bare open `@`/`@fn`/`&`/`@&` on parameter/return `CallableType`s (`E0547`; explicit `<@E>` declared on `eff` is allowed). `ctl` ops additionally forbid `mut` parameters, `ref` parameters on non-linear or `SharedObject` types (only read-only `ref` on immutable value-backed `linear` handle types such as `TcpStream`/`TcpListener`/`UdpSocket` is permitted, while `defer` cleanup stays armed across suspension), and `ref(...)`/`^mut(...)` root returns (`E0401`/`E0546`).
 - **Dynamic stack dispatch**: Closures and `where`-local `fn`s do not capture outer `with` handlers; effects dispatch dynamically along the call stack. When `Eff::op(args)` matches handler frame `H`, `H`'s arm runs against `H`'s parent frame; for `ctl` ops, frames from `H` (deep handler) to the `op` call site are captured in `k`, and `Ctl::resume(k, v)` (or `Ctl::resume(k)` for unit ops) splices that slice onto the resumer's stack.
 - **`Ctl<F>` typing, `Ctl::resume`, & `Ctl::unwind` (`E0301`, `E0338`, `E0549`, `E0625`)**: Within a `with` boundary of answer type `R` (`K-JOIN` of body and `ctl` arms), a `ctl` arm receives mode-free `k` as its final parameter (`Ctl<fn() @E_res [&S_res] -> R>` when `OpRet ≡ ()`, else `Ctl<fn(OpRet) @E_res [&S_res] -> R>`). `Ctl<F>` (`pub linear type Ctl<F>(sub F)` in `std/ctl`, re-exported in the prelude) is **must-consume (`E0625`)** and `sub`-sealed (`Ctl::(f)` and `k._` fail `E0308`), discharged once by `Ctl::resume(k, v)` / `Ctl::resume(k)` (`E0549` on reuse; direct `k(...)` fails `E0338`) or `Ctl::unwind(k)` (a `_` parameter runs `Ctl::unwind(k)` before the arm body). Both `Ctl::resume` and `Ctl::unwind` require direct application (`E0534` as first-class values). `Ctl::unwind(k)` (`E0301` on non-`Ctl<...>`) is `no_ctl`, unwinds `k`'s armed `defer`s LIFO, returns `()`, and charges `k`'s residual `&State`, `@io`, and `fn`-op `@Eff` labels.
 - **Control-flow, escape & arm compatibility (`E0407`, `E0510`, `E0528`, `E0534`, `E0604`, `E0616`, `E0707`)**:
-  - A `ctl`-bearing `with { ... }`, nested-block `with ctl`, or nested-block `with handler_expr` forbids outer `return`/`recur(...)`/`?` (`E0707`); in a function's top-level block, `return e`/`?` completes that handler boundary with `e`.
+  - A `@ctl`-bearing `with { ... }`, nested-block `with @ctl`, or nested-block `with handler_expr` forbids outer `return`/`recur(...)`/`?` (`E0707`); in a function's top-level block, `return e`/`?` completes that handler boundary with `e`.
   - Inside an arm, `k` participates in overlap checks (`E0523`/`E0524`); if `k` escapes the `with` boundary, outer captures must satisfy escaping-capture rules.
   - Deep handler arms run 0..N times and reject `Ctl<...>` (`E0301`/`E0549`). A `fn` arm checks against `fn(OpParams) @ &up [Op.StateAnnot] -> Op.ReturnType`, forbidding unhandled outer `ctl` (`E0616`) while keeping parameter/return modes and `&^mut`/`&return(...)` exact (`E0407`/`E0534`). Installing a handler charges its outward `@Eff`, `&^mut`, and `E0527` obligations.
 - **Spreading & effect labels (`E0313`, `E0612`, `E0618`, `E0620`–`E0622`, `E0626`)**: `..SubEff` splices an accessible `eff` into `SupEff` (`E0620` non-effect, `E0313` cycle, `E0622` conflict); `@SupEff` covers `@SubEff`, spliced ops share identity (`E0622` if handled twice), and pure-spread composites discharge via chained leaf handlers. Generic instantiations (`Emit<int>` vs. `Emit<str>`) are distinct labels. Arms target declared `eff` ops (`E0621` on `fn` or `@io`) without duplicates (`E0622`); uncovered effects fail `E0612` (`E0618` for block-local `eff`), and unused declared effects fail `E0626`.
@@ -2789,7 +2789,9 @@ EffectAtom         ::= SystemEffect | BehaviorName | EffectIdentifier
 EffectMemberList   ::= EffectMember { Separator EffectMember } [ Separator ]
 EffectMember       ::= EffectSpread | EffectOpDecl
 EffectSpread       ::= ".." TypeReference
-EffectOpDecl       ::= { MetaAttr } ( "fn" | "ctl" ) ValueName "(" [ ParameterTypeList ] ")" [ StateAnnot ] "->" ReturnType [ SignatureWhereClause ]
+EffectOpDecl       ::= { MetaAttr } "fn" ValueName "(" [ ParameterTypeList ] ")" [ EffectOpAnnot ] [ StateAnnot ] "->" ReturnType [ SignatureWhereClause ]
+EffectOpAnnot      ::= EffectOpClause { EffectOpClause }
+EffectOpClause     ::= "@" "ctl" | "@" ForbidClause
 EffectAnnot        ::= EffectClause { EffectClause }
 EffectClause       ::= "@" "(" ")" | "@" ( SystemEffect | BehaviorName | ForbidClause | EffectIdentifier )
 ForbidClause       ::= "no" "(" ForbidAtom { "," ForbidAtom } [ "," ] ")"
@@ -2801,11 +2803,11 @@ EffectOperationRef ::= { "Super" "::" } { PathSegment "::" } PascalCase [ Generi
 WithStatement      ::= "with" ( HandlerArm | Expression [ "as" WithParam { "," WithParam } ] )
 WithParam          ::= [ ParameterMode ] UnmodifiedPattern [ ":" TypeExpression ]
 WithExpression     ::= "with" "{" HandlerArm { Separator HandlerArm } Separator StatementSequence [ BlockWhereClause ] "}"
-HandlerArm         ::= [ "ctl" ] EffectOperationRef "=" [ ArgumentMode ] Expression
+HandlerArm         ::= [ "@" "ctl" ] EffectOperationRef "=" [ ArgumentMode ] Expression
                      | EffectIdentifier "=" [ ArgumentMode ] Expression
 ```
 
-A record handler arm (`EffectIdentifier "=" [ ArgumentMode ] Expression`) binds all operations of a direct (`fn`-only) effect—including generic instantiations and transitively spread sub-effects—from a single record expression (anonymous record or transparent record alias; nominal wrappers unwrap explicitly via `._`). Extra record fields are ignored; missing operation fields fail `E0307`, non-record targets fail `E0301`, and targeting an effect containing any `ctl` operation (or prefixing `ctl`) fails `E0623`. All bound operations are installed together in one lexical handler frame.
+A record handler arm (`EffectIdentifier "=" [ ArgumentMode ] Expression`) binds all operations of a direct (`fn`-only) effect—including generic instantiations and transitively spread sub-effects—from a single record expression (anonymous record or transparent record alias; nominal wrappers unwrap explicitly via `._`). Extra record fields are ignored; missing operation fields fail `E0307`, non-record targets fail `E0301`, and targeting an effect containing any `@ctl` operation (or prefixing `@ctl`) fails `E0623`. All bound operations are installed together in one lexical handler frame.
 
 ### Built-in System Effect
 
@@ -2827,8 +2829,8 @@ Multi-core data parallelism (`std/par`), memory-ordered atomics (`std/sys::Atomi
   - `Sync::Mutex` guards a `Portable` value behind a deeply immutable `Lock<T>` handle (`scoped` / `create` / `free`, `lock` / `try_lock`, `get`, `set`) whose critical sections require `@no(Eff::Suspend, panic)` (`E0534`), eliminating lock poisoning and allowing mutex operations inside `Par::join` and `defer`.
   - `Sync::Channel::bounded<T>(cap)` returns `(Tx<T>, linear Rx<T>)` (requiring explicit `close_rx` consumption, `E0625`). Blocking `send`/`send_new`/`recv`/`recv_new` seed implicit `@block` (rejected inside `Par::join`, `E0534`), whereas `try_send`/`try_send_new`/`try_recv` are non-blocking. Values originating from local or `@no(gc)` caller arenas cannot enter `Mutex`, `Channel`, or `SharedCell` unless flat-copied (`E0607`); `send_new`/`recv_new` preserve isolated `new T` ownership. On `--target c --freestanding`, `Mutex`, `Channel`, `Par::available_parallelism`, and heap `Atomic::create_*` are statically rejected while stack `Atomic::with_*`, `Array::with_split_mut`, and sequential `Par::join` remain available.
   - `Sync::SharedCell` (`@gc` required; statically rejected under `@no(gc)` / `--target c` with `E0628`) provides a lock-free RCU atomic snapshot cell (`Cell<T>`, `create`, `load`, `store`, and CAS-retry `update` typically constructing the next snapshot via `derive`, with automatic rollback on panic).
-- **Structured M:N fiber concurrency (`std/conc`)**: `Conc` defines `@Conc` (`ctl yield_now() -> ()`), lexical `Conc::scope(\mut s -> ...)`, `Conc::spawn(mut s, task)`, `Conc::join(task)`, `Conc::race(first, second) -> new Winner<A, B>`, `Conc::yield_now()`, and `Conc::blocking(work)` (`@no(ctl)`, `E0616`). Tasks must capture only immutable `Portable` values with static/GC provenance (`E0523`/`E0301`/`E0607`) and cannot capture stateful local outer effect handlers (`E0523`). Exiting a `Conc::scope` (normally, via `?`, or via panic) or losing a `Conc::race` immediately cancels unfinished fibers and unwinds their armed `defer` cleanups in strict LIFO order. `Conc::with_host` bridges `@Conc` and `@Time::Timer` to the host M:N runtime (`corosensei` fibers + POSIX `poll` fd reactor + dedicated OS blocking pool on Native; Promise fibers on JS; `asyncio` + `to_thread` on Python); `Conc::sim(seed, start_ms, action)` executes the identical code under a seeded deterministic discrete-event scheduler and virtual clock with zero `@io` (composing directly with `Net::with_sim`). `std/conc` requires `@gc` (`E0628` under `@no(gc)` / `--target c`).
-- **Zero-copy asynchronous I/O (`std/aio`)**: `Aio` defines `@Aio` (`submit_read`, `submit_write`, `ctl wait(ref op: IoOp)`, `finish`, `cancel_and_reclaim`) over must-consume `linear IoOp` handles (`E0625`). Transferring a linear `Sys::Buffer<U8>` into `submit_read`/`submit_write`, arming `defer Aio::cancel_and_reclaim(op)`, suspending across `Aio::wait(ref op)`, and synchronously calling `Aio::finish(op)` statically disarms the `defer` and reclaims the buffer in `Completion` or `FailedOp` with zero leaks even under timeout or race cancellation. `Aio::with_host` bridges `@Aio` to Linux `io_uring` (with portable zero-copy `poll`/`read`/`write` fallback and cooperative fiber yielding inside `Conc::with_host`); because its `ctl Aio::wait` arm is strictly tail-resumptive and its op table is fixed-size, `Aio::with_host` specializes to direct calls with zero coroutine stack and works under `@no(gc)`, `@no(alloc)`, and hosted `--target c`. `Aio::with_sim(latency_ms, payload, action)` simulates completions deterministically over `@Time::Sleep` without `@io`.
+- **Structured M:N fiber concurrency (`std/conc`)**: `Conc` defines `@Conc` (`fn yield_now() @ctl -> ()`), lexical `Conc::scope(\mut s -> ...)`, `Conc::spawn(mut s, task)`, `Conc::join(task)`, `Conc::race(first, second) -> new Winner<A, B>`, `Conc::yield_now()`, and `Conc::blocking(work)` (`@no(ctl)`, `E0616`). Tasks must capture only immutable `Portable` values with static/GC provenance (`E0523`/`E0301`/`E0607`) and cannot capture stateful local outer effect handlers (`E0523`). Exiting a `Conc::scope` (normally, via `?`, or via panic) or losing a `Conc::race` immediately cancels unfinished fibers and unwinds their armed `defer` cleanups in strict LIFO order. `Conc::with_host` bridges `@Conc` and `@Time::Timer` to the host M:N runtime (`corosensei` fibers + POSIX `poll` fd reactor + dedicated OS blocking pool on Native; Promise fibers on JS; `asyncio` + `to_thread` on Python); `Conc::sim(seed, start_ms, action)` executes the identical code under a seeded deterministic discrete-event scheduler and virtual clock with zero `@io` (composing directly with `Net::with_sim`). `std/conc` requires `@gc` (`E0628` under `@no(gc)` / `--target c`).
+- **Zero-copy asynchronous I/O (`std/aio`)**: `Aio` defines `@Aio` (`submit_read`, `submit_write`, `fn wait(ref op: IoOp) @ctl -> ()`, `finish`, `cancel_and_reclaim`) over must-consume `linear IoOp` handles (`E0625`). Transferring a linear `Sys::Buffer<U8>` into `submit_read`/`submit_write`, arming `defer Aio::cancel_and_reclaim(op)`, suspending across `Aio::wait(ref op)`, and synchronously calling `Aio::finish(op)` statically disarms the `defer` and reclaims the buffer in `Completion` or `FailedOp` with zero leaks even under timeout or race cancellation. `Aio::with_host` bridges `@Aio` to Linux `io_uring` (with portable zero-copy `poll`/`read`/`write` fallback and cooperative fiber yielding inside `Conc::with_host`); because its `@ctl Aio::wait` arm is strictly tail-resumptive and its op table is fixed-size, `Aio::with_host` specializes to direct calls with zero coroutine stack and works under `@no(gc)`, `@no(alloc)`, and hosted `--target c`. `Aio::with_sim(latency_ms, payload, action)` simulates completions deterministically over `@Time::Sleep` without `@io`.
 
 ### Deferred Cleanup Statements (`defer`)
 
@@ -2894,7 +2896,7 @@ let _: bool = run_with_cleanup(\-> ()) == ["body", "cleanup"]
 | :--- | :--- |
 | Syntax & type (`E0120`, `E0301`, `E0720`) | Statement only (not an expression); body checks against `()` and must inspect any `Result`. Nested `defer { ...; defer ... }` runs inner `defer`s LIFO when the outer `defer` finishes |
 | Registration & evaluation | Flow-sensitively armed when reached (early exits before `defer` skip it); evaluated lazily at exit (observing final `var` values) **after** any block/return/`?` result expression |
-| Control flow, effects & panic ban (`E0707`, `E0616`, `E0612`, `E0627`) | Forbids outer `return`/`?`/`recur(...)` (`E0707`), unhandled `ctl` (`E0616`; locally handled `with { ctl ... }` is allowed), and any operation or callee with implicit `@panic` (`E0627: DeferPanicProhibitedError`, statically preventing double-panic abort). Synchronous `@io`, `fn` ops, and `Ctl::unwind(k)` are charged at the `defer` site (`E0612`); invoking an open `@` callback constrains it to `no_ctl` (`E0616`) |
+| Control flow, effects & panic ban (`E0707`, `E0616`, `E0612`, `E0627`) | Forbids outer `return`/`?`/`recur(...)` (`E0707`), unhandled `ctl` (`E0616`; locally handled `with { @ctl ... }` is allowed), and any operation or callee with implicit `@panic` (`E0627: DeferPanicProhibitedError`, statically preventing double-panic abort). Synchronous `@io`, `fn` ops, and `Ctl::unwind(k)` are charged at the `defer` site (`E0612`); invoking an open `@` callback constrains it to `no_ctl` (`E0616`) |
 | Provenance & LIFO checking (`E0549`, `E0535`, `E0532`, `E0604`, `E0527`, `E0625`) | Checked in reverse (LIFO) order at every exit edge. Does not lock sequential `ref`/`mut` uses in the body; `defer close(mut conn)` satisfies `E0527`. Once armed, the body and later `defer`s cannot freeze (`E0535`), escape (`E0604`), share via `^mut` (`E0510`/`E0604`), or reassign a `var mut` slot (`E0532`). For a pure single-call `defer f(x)` (or `defer { f(x) }` / `defer x |> f()`) consuming a single same-block non-`var` linear `let x` with only pure read-only extra arguments, consuming or returning `x` on a path statically disarms that `defer` at zero runtime cost (early exits such as `?` still run `defer f(x)`); merging branches where `x` was consumed on only one branch fails `E0625`. Multi-statement, side-effecting, multi-linear, or outer-parameter `defer` cleanups do not auto-disarm and reject subsequent consumption or return (`E0549`) |
 | Unwinding & `with` stacking | Shares one block LIFO stack with statement `with` (`with` above `defer` covers it). Runs once per reached registration on normal exit, `return`, `recur(...)` iteration tail jump (after evaluating next-iteration arguments and before binding the next state), `?`, panic unwinding, and `Ctl::unwind`. Because `E0627` bans panicking `defer` bodies, cleanup cannot trigger a double-panic abort |
 
@@ -2928,7 +2930,7 @@ fn handle_log() @Io::Console -> new !<(), str> {
 
 ```ril
 -- Composite Results, collection exhaustion, and must-consume 'Ctl<...>' linear values (E0625):
-eff Pause { ctl yield_step() -> () }
+eff Pause { fn yield_step() @ctl -> () }
 
 fn inspect_all(xs: []!<int, str>) -> int {
     recur 0..len(xs) as i..n, 0 as sum {
@@ -3592,7 +3594,7 @@ The implicit prelude (`std/prelude.ril`) encloses every compilation unit and inl
 - **Language-coupled types & effects**: Primitive types, `Option<T>` (`?T`, `Some`, `None`), `Result<T, E>` (`!<T, E>`, `Ok`, `Err`), `Ordering`, `Set<T>`, `Ctl<F>` (from `std/ctl`), closed type set `Orderable` (`int | f32 | f64 | str | bytes`), foundational range/refinement aliases (`Nat`, `Positive`, `Byte`, `U8`–`U64` including `U62`, `I8`–`I64`, `UnicodeScalar`), and `@io`.
 - **Language-coupled primitives & erased operators**: `len`, `clone`, `panic`, `Ctl::resume`, `Ctl::unwind`, the five irreducible erased `std/prim` primitives (`Len`, `Pre`, `pkg KeyIn`, `IsTag`, `All`), polymorphic `In`, and the `Meta` static-introspection namespace.
 - **Prelude-reexported modules**: `Prim`, `Ctl`, `Meta`, `Array`, `Bytes`, `Map`, `Math`, `Numeric`, `Options`, `Results`, `Set`, and `String` (plus `Range` from `std/prim`).
-- **Opt-in standard library (`std/*`)**: Effect aliases (`eff` — `Eff::{Suspend, Managed, Unbounded}`), host/capability modules (`ffi`, `sys`, `par`, `sync`, `conc`, `aio`, `panic`, `platform`, `io`, `time`, `env`, `path`, `fs`, `net`, `process`, `os` — bridging capability effects to `@io` via target-compatible `with_host` / `with_output_host` / `with_clock_host` or deterministic simulators/test doubles such as `Fs::with_memory`, `Time::with_sim` (virtual monotonic clock + native suspendable `ctl Sleep::sleep_ms` + `Time::timeout`), `Net::with_sim` (native suspendable `ctl` networking, flat zero-GC `Net::Error`, zero-copy `Net::tcp_read_into<B: MutByteSeq>`, and configurable `@Time::Sleep` latency/UDP drop simulation), `Conc::sim` (seeded deterministic M:N fiber scheduler + virtual time), and `Aio::with_sim` (virtual zero-copy DMA ring with `@Time::Sleep` latency), plus `std/sys` providing zero-GC linear packed `Buffer` (unified with `Prim::len`/`Len`/`LenEq`/`InBounds`, supporting `n == 0`, scalars including `U64`/`I64`, and `Meta::FlatRecord` records, proved indexing, and bulk `fill`/`copy_from`/`copy_within`/`equal`/`resize`), `Layout` (`C`/`Align`/`Packed` + zero-padding `write_bytes`), `Atomic` (stack-scoped and heap memory-ordered atomics), `Region` and `RegionToken` handles, `Sys::Arena::{fixed, frame, scoped, current, in_region}` bump-region boundary functions (returning `!<T, AllocErr>` with cross-frame LIFO OOM unwinding and static Horn `alloc_region` escape checking), `Bits`, `Endian`, `Fmt` (`write_u32`/`write_u64`/`parse_u32`/`parse_u62` returning flat `!<..., FmtErr>`), and polymorphic `ByteSeq`/`MutByteSeq` zero-copy `Sys::Io` with linear `Fd` `open`/`close`/`read_fd`/`write_fd`/`poll_fd`/`ioctl_int`/`read_bytes`/`write_bytes`, `std/par` providing structured fork-join `Par::join` and `Par::available_parallelism`, `std/sync` providing `Sync::with_host`, `Sync::Mutex`, `Sync::Channel`, and `@gc` lock-free RCU `Sync::SharedCell`, `std/conc` providing structured M:N fiber concurrency `Conc::{scope, spawn, join, race, yield_now, blocking, with_host, sim}`, and `std/aio` providing `@no(gc, alloc)`-compatible zero-copy async I/O `Aio::{IoOp, submit_read, submit_write, wait, finish, cancel_and_reclaim, with_host, with_sim}`) and pure utility/testing modules (`cli`, `crypto`, `diff`, `json`, `toml`, `regex`, `testing`) are imported explicitly via `use std/<name>`.
+- **Opt-in standard library (`std/*`)**: Effect aliases (`eff` — `Eff::{Suspend, Managed, Unbounded}`), host/capability modules (`ffi`, `sys`, `par`, `sync`, `conc`, `aio`, `panic`, `platform`, `io`, `time`, `env`, `path`, `fs`, `net`, `process`, `os` — bridging capability effects to `@io` via target-compatible `with_host` / `with_output_host` / `with_clock_host` or deterministic simulators/test doubles such as `Fs::with_memory`, `Time::with_sim` (virtual monotonic clock + native suspendable `@ctl` `Sleep::sleep_ms` + `Time::timeout`), `Net::with_sim` (native suspendable `@ctl` networking, flat zero-GC `Net::Error`, zero-copy `Net::tcp_read_into<B: MutByteSeq>`, and configurable `@Time::Sleep` latency/UDP drop simulation), `Conc::sim` (seeded deterministic M:N fiber scheduler + virtual time), and `Aio::with_sim` (virtual zero-copy DMA ring with `@Time::Sleep` latency), plus `std/sys` providing zero-GC linear packed `Buffer` (unified with `Prim::len`/`Len`/`LenEq`/`InBounds`, supporting `n == 0`, scalars including `U64`/`I64`, and `Meta::FlatRecord` records, proved indexing, and bulk `fill`/`copy_from`/`copy_within`/`equal`/`resize`), `Layout` (`C`/`Align`/`Packed` + zero-padding `write_bytes`), `Atomic` (stack-scoped and heap memory-ordered atomics), `Region` and `RegionToken` handles, `Sys::Arena::{fixed, frame, scoped, current, in_region}` bump-region boundary functions (returning `!<T, AllocErr>` with cross-frame LIFO OOM unwinding and static Horn `alloc_region` escape checking), `Bits`, `Endian`, `Fmt` (`write_u32`/`write_u64`/`parse_u32`/`parse_u62` returning flat `!<..., FmtErr>`), and polymorphic `ByteSeq`/`MutByteSeq` zero-copy `Sys::Io` with linear `Fd` `open`/`close`/`read_fd`/`write_fd`/`poll_fd`/`ioctl_int`/`read_bytes`/`write_bytes`, `std/par` providing structured fork-join `Par::join` and `Par::available_parallelism`, `std/sync` providing `Sync::with_host`, `Sync::Mutex`, `Sync::Channel`, and `@gc` lock-free RCU `Sync::SharedCell`, `std/conc` providing structured M:N fiber concurrency `Conc::{scope, spawn, join, race, yield_now, blocking, with_host, sim}`, and `std/aio` providing `@no(gc, alloc)`-compatible zero-copy async I/O `Aio::{IoOp, submit_read, submit_write, wait, finish, cancel_and_reclaim, with_host, with_sim}`) and pure utility/testing modules (`cli`, `crypto`, `diff`, `json`, `toml`, `regex`, `testing`) are imported explicitly via `use std/<name>`.
 
 #### Built-in Foundational Operations
 

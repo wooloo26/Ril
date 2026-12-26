@@ -16,7 +16,7 @@ Ril uses familiar keywords (`let`, `mut`, `ref`, `match`) with **different seman
 | Affine `Drop` destructors | Reclamation never runs user code (under GC or `@no(gc)`). Deterministic cleanup uses LIFO `defer` paired with must-consume `linear type`s (`E0625`). |
 | `for` / `while` / `loop` | Single construct `recur` (`recur in(...)`, `recur lo..hi as i, acc`, `recur @diverge`), checked for termination by default (`E0709`). |
 | `struct` / `enum` / `trait` | Single keyword `type`: aliases (`type A = B`), records (`.{...}`), sums (`S::Case(...)`), nominals (`T::(...)` / `._`), `let type`, `linear type`, and erased `type` predicates. |
-| Exceptions / `async` coloring | One-shot algebraic effects (`eff`, `ctl`, `Ctl<fn(...) -> ...>`, `with`), dynamically dispatched along the stack; fallible values `!<T, E>` must be inspected (`E0720`). |
+| Exceptions / `async` coloring | One-shot algebraic effects (`eff`, `@ctl`, `Ctl<fn(...) -> ...>`, `with`), dynamically dispatched along the stack; fallible values `!<T, E>` must be inspected (`E0720`). |
 | GC vs. manual memory worlds | **Uncolored mixing**: ordinary code uses GC automatically; `@no(gc)` / `@no(alloc)` opt out per function, `sub`, file (`use @no(gc)`), or package (`ril.toml`) while sharing one language. |
 
 ---
@@ -88,22 +88,22 @@ fn nominal_demo() -> new (str, int) {
 
 ### Effects, `with`, `Ctl<fn(...) -> ...>`, and `@no(...)`
 
-- `eff` declares direct `fn` ops and one-shot delimited `ctl` ops. `@io` is the sole built-in system effect.
-- `with [ctl] Eff::op = expr` governs the rest of the block; `with { ... }` scopes handlers to its body; `with fn_expr` desugars the rest of the block into a trailing closure (`with Io::with_host`).
-- A `ctl` arm receives a `sub`-sealed linear handle `k: Ctl<fn(...) -> R>`, discharged once by `Ctl::resume(k)` / `Ctl::resume(k, val)` or `Ctl::unwind(k)` (direct `k(...)` fails `E0338`). Abort-only `ctl op(...) -> never` omits `k`.
+- `eff` declares direct `fn` ops and one-shot delimited `@ctl` ops (`fn op(...) @ctl -> ...`). `@io` is the sole built-in system effect.
+- `with [@ctl] Eff::op = expr` governs the rest of the block; `with { ... }` scopes handlers to its body; `with fn_expr` desugars the rest of the block into a trailing closure (`with Io::with_host`).
+- A `@ctl` arm receives a `sub`-sealed linear handle `k: Ctl<fn(...) -> R>`, discharged once by `Ctl::resume(k)` / `Ctl::resume(k, val)` or `Ctl::unwind(k)` (direct `k(...)` fails `E0338`). Abort-only `fn op(...) @ctl -> never` omits `k`.
 - Implicit behaviors (`gc`, `alloc`, `ctl`, `block`, `panic`, `abort`, `diverge`) are inferred interprocedurally and restricted via `@no(...)` or `std/eff` aliases (`Eff::Suspend`, `Eff::Managed`, `Eff::Unbounded`).
 
 ```ril
 use std/eff
 
 eff Emit {
-    ctl send(v: int) -> ()
+    fn send(v: int) @ctl -> ()
 }
 
 fn collect_two() -> new []int {
     let mut out: []int = []
     with {
-        ctl Emit::send = \v, k -> {
+        @ctl Emit::send = \v, k -> {
             Array::push(mut out, v)
             if len(ref out) < 2 { Ctl::resume(k) } else { Ctl::unwind(k) }
         }
@@ -296,7 +296,7 @@ where
 
 ### Mixed GC and `@no(gc)` code
 
-Ordinary GC code and `@no(gc)` code mix freely without function coloring. Opt out per package (`ril.toml`), file (`use @no(gc)`), `sub`, or function while keeping flat composites, `derive`, closures, `eff fn`, abort-only `ctl`, stack arrays, lexical arenas (`Sys::Arena::{fixed, frame, scoped, in_region}`), and linear `Sys::Buffer<T>` handles:
+Ordinary GC code and `@no(gc)` code mix freely without function coloring. Opt out per package (`ril.toml`), file (`use @no(gc)`), `sub`, or function while keeping flat composites, `derive`, closures, `eff fn`, abort-only `@ctl`, stack arrays, lexical arenas (`Sys::Arena::{fixed, frame, scoped, in_region}`), and linear `Sys::Buffer<T>` handles:
 
 ```ril
 sub Kernel {
@@ -306,7 +306,7 @@ sub Kernel {
     type Point = .{ x: int |> U32, y: int |> U32 }
 
     eff Bail {
-        ctl fail(code |> U8) -> never
+        fn fail(code |> U8) @ctl -> never
     }
 
     fn make_adder(base |> U32) &capture -> fn(int |> U32) @no(gc) -> |> U32 {
@@ -324,7 +324,7 @@ sub Kernel {
         let moved = shift_point(.{ x: add10(5), y: 2 }, 7)
 
         let code = {
-            with ctl Bail::fail = \c -> c
+            with @ctl Bail::fail = \c -> c
             let mut buf = Sys::Buf::alloc_or_exit<U8>(16, 0)
             defer Sys::Buf::free(buf)
             if moved.x > 20 {

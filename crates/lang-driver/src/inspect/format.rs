@@ -79,6 +79,9 @@ pub fn format_expanded_signature(
     out.push(')');
 
     // Effects
+    if typed.hir.is_ctl_operation(def_id) {
+        out.push_str(" @ctl");
+    }
     if callable.open_effects {
         out.push_str(" @");
     }
@@ -259,7 +262,7 @@ pub(super) fn build_symbol_fact(
                     && typed.hir.is_ctl_operation(id)
             });
             if is_ctl {
-                effect_ops.insert(format!("ctl {short_eff}::{short_op}"));
+                effect_ops.insert(format!("@ctl {short_eff}::{short_op}"));
             } else {
                 effect_ops.insert(format!("{short_eff}::{short_op}"));
             }

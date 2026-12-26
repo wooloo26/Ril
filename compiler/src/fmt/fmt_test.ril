@@ -584,3 +584,36 @@ fn unified_return_guard_pipe_wrapping_and_signature_priority() -> () {
     ])
     Testing::eq(fmt_idempotent(bare_where_and_pipe), bare_where_and_pipe)
 }
+
+meta(Testing::Test)
+fn formats_at_ctl_ops_and_handlers_canonically() -> () {
+    let raw = lines([
+        "eff E {{",
+        "    fn a() @no(gc) @ctl -> ()",
+        "    fn b() @ctl -> ()",
+        "}}",
+        "",
+        "fn demo() -> () {{",
+        "    with @ctl E::b = \\k -> Ctl::resume(k)",
+        "    with {{",
+        "        @ctl E::a = \\k -> Ctl::resume(k)",
+        "        E::a()",
+        "    }}",
+        "}}",
+    ])
+    let expected = lines([
+        "eff E {{",
+        "    fn a() @ctl @no(gc) -> ()",
+        "    fn b() @ctl -> ()",
+        "}}",
+        "",
+        "fn demo() -> () {{",
+        "    with @ctl E::b = \\k -> Ctl::resume(k)",
+        "    with {{",
+        "        @ctl E::a = \\k -> Ctl::resume(k)",
+        "        E::a()",
+        "    }}",
+        "}}",
+    ])
+    Testing::eq(fmt_idempotent(raw), expected)
+}

@@ -23,25 +23,25 @@ fn effects_default_lints_cover_mixed_io_unnecessary_ctl_untagged_test_and_callba
         "\n",
         "-- 2. unnecessary_ctl_op: fires on private strictly tail-resumptive ctl, exempts pub and aborting\n",
         "eff PrivTail {\n",
-        "    ctl ask(x: int) -> int\n",
+        "    fn ask(x: int) @ctl -> int\n",
         "}\n",
         "eff PrivAbort {\n",
-        "    ctl stop(x: int) -> int\n",
+        "    fn stop(x: int) @ctl -> int\n",
         "}\n",
         "pub eff PubTail {\n",
-        "    ctl read() -> int\n",
+        "    fn read() @ctl -> int\n",
         "}\n",
         "pub fn use_ctls() -> int {\n",
         "    let a = with {\n",
-        "        ctl PrivTail::ask = \\x, k -> Ctl::resume(k, x + 1)\n",
+        "        @ctl PrivTail::ask = \\x, k -> Ctl::resume(k, x + 1)\n",
         "        PrivTail::ask(10)\n",
         "    }\n",
         "    let b = with {\n",
-        "        ctl PrivAbort::stop = \\x, _ -> x\n",
+        "        @ctl PrivAbort::stop = \\x, _ -> x\n",
         "        PrivAbort::stop(20)\n",
         "    }\n",
         "    let c = with {\n",
-        "        ctl PubTail::read = \\k -> Ctl::resume(k, 30)\n",
+        "        @ctl PubTail::read = \\k -> Ctl::resume(k, 30)\n",
         "        PubTail::read()\n",
         "    }\n",
         "    a + b + c\n",
@@ -92,11 +92,23 @@ fn effects_default_lints_cover_mixed_io_unnecessary_ctl_untagged_test_and_callba
         "expected 1 mixed_ambient_io_and_capability, got: {:?}",
         count("mixed_ambient_io_and_capability")
     );
+    let unnecessary_ctls = count("unnecessary_ctl_op");
     assert_eq!(
-        count("unnecessary_ctl_op").len(),
+        unnecessary_ctls.len(),
         1,
-        "expected 1 unnecessary_ctl_op (PrivTail::ask only), got: {:?}",
-        count("unnecessary_ctl_op")
+        "expected 1 unnecessary_ctl_op (PrivTail::ask only), got: {unnecessary_ctls:?}",
+    );
+    let ctl_fix = unnecessary_ctls
+        .first()
+        .and_then(|d| d.fixes.first())
+        .expect("unnecessary_ctl_op should offer an autofix");
+    assert_eq!(ctl_fix.edits.len(), 1);
+    let edit = ctl_fix.edits.first().expect("single edit");
+    let mut fixed = src.to_string();
+    fixed.replace_range(edit.span.start..edit.span.end, &edit.replacement);
+    assert!(
+        fixed.contains("    fn ask(x: int) -> int\n"),
+        "expected autofix to strip ` @ctl`, got:\n{fixed}"
     );
     assert_eq!(
         count("io_in_untagged_test").len(),
@@ -124,7 +136,7 @@ fn effects_opt_in_lints_cover_ambient_io_mixed_computation_too_many_effects_and_
         "use std/time\n",
         "\n",
         "pub eff Yield {\n",
-        "    ctl emit(x: int) -> ()\n",
+        "    fn emit(x: int) @ctl -> ()\n",
         "}\n",
         "\n",
         "pub fn exposes_ctl(x: int) @Yield -> () {\n",

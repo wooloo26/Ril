@@ -257,7 +257,7 @@ impl Parser<'_> {
                         "main must be an ordinary function in the executable root",
                     ));
                 }
-                StmtKind::Function(Box::new(self.function(meta, false, false)?))
+                StmtKind::Function(Box::new(self.function(meta, false)?))
             }
             "type" => StmtKind::Type(Box::new(self.type_decl(false, false)?)),
             "linear" if is_linear_type => {
@@ -488,15 +488,40 @@ impl Parser<'_> {
         Ok(attrs)
     }
 
-    fn function(&mut self, meta: bool, operation: bool, is_ctl: bool) -> Result<Function> {
-        if is_ctl {
-            self.require("ctl")?;
-        } else {
-            self.require("fn")?;
-        }
+    fn function(&mut self, meta: bool, operation: bool) -> Result<Function> {
+        self.require("fn")?;
         let name = self.name(Some(Word::Value), false)?;
         let generics = self.generics()?;
-        let mut signature = self.signature(true, operation, is_ctl)?;
+        let mut signature = self.signature(true, operation)?;
+        if operation {
+            let mut keep_effects = Vec::with_capacity(signature.obligations.effects.len());
+            let mut keep_spans = Vec::with_capacity(signature.obligations.effect_spans.len());
+            let effects = std::mem::take(&mut signature.obligations.effects);
+            let spans = std::mem::take(&mut signature.obligations.effect_spans);
+            for (idx, path) in effects.into_iter().enumerate() {
+                let eff_span = spans.get(idx).copied().unwrap_or(path.span);
+                let is_bare_ctl = matches!(
+                    path.segments.as_slice(),
+                    [seg] if seg.arguments.is_empty() && seg.name.value == "ctl"
+                );
+                if is_bare_ctl {
+                    if signature.is_ctl {
+                        return Err(self.error(
+                            Code::E0120,
+                            eff_span,
+                            "duplicate '@ctl' on effect operation",
+                        ));
+                    }
+                    signature.is_ctl = true;
+                    signature.ctl_span = Some(eff_span);
+                } else {
+                    keep_effects.push(path);
+                    keep_spans.push(eff_span);
+                }
+            }
+            signature.obligations.effects = keep_effects;
+            signature.obligations.effect_spans = keep_spans;
+        }
         self.continue_lines(|rest| {
             matches!(
                 rest.first().map(|t| t.kind),
@@ -789,20 +814,14 @@ impl Parser<'_> {
         Ok((helpers, proofs))
     }
 
-    pub(super) fn signature(
-        &mut self,
-        named: bool,
-        parameter_types: bool,
-        is_ctl: bool,
-    ) -> Result<Signature> {
-        self.signature_with_method_up(named, parameter_types, is_ctl, false)
+    pub(super) fn signature(&mut self, named: bool, parameter_types: bool) -> Result<Signature> {
+        self.signature_with_method_up(named, parameter_types, false)
     }
 
     pub(super) fn signature_with_method_up(
         &mut self,
         named: bool,
         parameter_types: bool,
-        is_ctl: bool,
         allow_method_up: bool,
     ) -> Result<Signature> {
         self.open("(", ")", Layout::List)?;
@@ -836,7 +855,8 @@ impl Parser<'_> {
         };
         let where_proofs = Vec::new();
         Ok(Signature {
-            is_ctl,
+            is_ctl: false,
+            ctl_span: None,
             params,
             params_close_span,
             obligations,
@@ -1429,19 +1449,6 @@ impl Parser<'_> {
 
     fn parse_forbid_item(&mut self) -> Result<crate::syntax::Path> {
         let tok = self.current();
-        if tok.kind == Kind::Keyword(Kw::Ctl) {
-            let span = self.bump().span;
-            return Ok(crate::syntax::Path {
-                span,
-                segments: vec![crate::syntax::Segment {
-                    name: crate::syntax::Name {
-                        value: "ctl".to_owned(),
-                        span,
-                    },
-                    arguments: Vec::new(),
-                }],
-            });
-        }
         if !matches!(
             tok.kind,
             Kind::Ident(IdentKind::Value | IdentKind::Pascal | IdentKind::Constant)
@@ -1521,31 +1528,17 @@ impl Parser<'_> {
                     ));
                 }
                 let tok = self.current();
-                let path = if tok.kind == Kind::Keyword(Kw::Ctl) {
-                    let span = self.bump().span;
-                    crate::syntax::Path {
-                        span,
-                        segments: vec![crate::syntax::Segment {
-                            name: crate::syntax::Name {
-                                value: "ctl".to_owned(),
-                                span,
-                            },
-                            arguments: Vec::new(),
-                        }],
-                    }
-                } else {
-                    if !matches!(
-                        tok.kind,
-                        Kind::Ident(IdentKind::Value | IdentKind::Pascal | IdentKind::Constant)
-                    ) {
-                        return Err(self.error(
-                            Code::E0120,
-                            tok.span,
-                            "expected effect or behavior name in effect alias",
-                        ));
-                    }
-                    self.path(Angle::Type, true)?
-                };
+                if !matches!(
+                    tok.kind,
+                    Kind::Ident(IdentKind::Value | IdentKind::Pascal | IdentKind::Constant)
+                ) {
+                    return Err(self.error(
+                        Code::E0120,
+                        tok.span,
+                        "expected effect or behavior name in effect alias",
+                    ));
+                }
+                let path = self.path(Angle::Type, true)?;
                 if let [only] = path.segments.as_slice()
                     && only.arguments.is_empty()
                     && only.name.value == "all"
@@ -1579,8 +1572,7 @@ impl Parser<'_> {
             } else {
                 let start = self.current().span;
                 let attrs = self.attributes()?;
-                let is_ctl = self.is("ctl");
-                let function = self.function(false, true, is_ctl)?;
+                let function = self.function(false, true)?;
                 operations.push(self.ast.add_stmt(
                     start.join(self.last),
                     Stmt {
@@ -1643,13 +1635,6 @@ impl Parser<'_> {
                     "'meta fn' is not allowed inside a 'decl' block",
                 ));
             }
-            if self.is("ctl") {
-                return Err(self.error(
-                    Code::E0120,
-                    self.current().span,
-                    "'ctl' is not allowed inside a 'decl' block; declare '@Ffi::Async' on 'fn'",
-                ));
-            }
             let function = self.decl_function()?;
             items.push(self.ast.add_stmt(
                 start.join(self.last),
@@ -1702,7 +1687,7 @@ impl Parser<'_> {
                 "generic parameters are not allowed on 'decl' functions",
             ));
         }
-        let mut signature = self.signature(true, false, false)?;
+        let mut signature = self.signature(true, false)?;
         self.continue_lines(|rest| {
             matches!(
                 rest.first().map(|t| t.kind),
@@ -1928,7 +1913,20 @@ impl Parser<'_> {
     }
 
     pub(super) fn handler(&mut self) -> Result<Handler> {
-        let is_ctl = self.eat("ctl");
+        let is_ctl = if self.eat("@") {
+            let at_span = self.last;
+            if self.current().tight_left
+                && self.current().kind == Kind::Ident(IdentKind::Value)
+                && self.text() == "ctl"
+            {
+                self.bump();
+                true
+            } else {
+                return Err(self.error(Code::E0120, at_span, "expected '@ctl' on handler arm"));
+            }
+        } else {
+            false
+        };
         let operation = self.path(Angle::Type, false)?;
         self.require("=")?;
         self.skip_lines();
@@ -1943,7 +1941,7 @@ impl Parser<'_> {
     }
 
     pub(super) fn is_handler_arm(&self) -> bool {
-        if self.at_kind(Kind::Keyword(Kw::Ctl)) {
+        if self.at_kind(Kind::At) {
             return true;
         }
         let mut look = self.lookahead();

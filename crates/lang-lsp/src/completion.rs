@@ -18,7 +18,6 @@ use crate::{
 
 const KEYWORDS: &[(&str, &str)] = &[
     ("fn", "fn ${1:name}(${2}) -> ${3:()} {\n    $0\n}"),
-    ("ctl", "ctl ${1:op}(${2}) -> ${3:()}"),
     ("let", "let ${1:name} = $0"),
     ("var", "var ${1:name} = $0"),
     ("type", "type ${1:Name} $0"),
@@ -209,7 +208,13 @@ fn try_effect_completion(
         }
         return Some(items);
     }
-    for (name, desc) in [("io", "Built-in I/O system effect")] {
+    for (name, desc) in [
+        ("io", "Built-in I/O system effect"),
+        (
+            "ctl",
+            "One-shot delimited control-flow marker (eff op / with handler)",
+        ),
+    ] {
         if name.starts_with(prefix) {
             items.push(json!({
                 "label": name,

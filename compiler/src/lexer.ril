@@ -679,7 +679,6 @@ fn classify_word_bytes(data: bytes, s: int, end: int) @no(gc) -> int {
             }
         3 ->
             match {
-                eq3('c', 't', 'l') -> 1
                 eq3('e', 'f', 'f') -> 4
                 eq3('l', 'e', 't') -> 10
                 eq3('m', 'u', 't') -> 13
@@ -786,7 +785,6 @@ where
 fn word_tag_to_kind(tag: int) -> new Kind {
     match tag {
         0 -> Kind::Keyword(Kw::As)
-        1 -> Kind::Keyword(Kw::Ctl)
         2 -> Kind::Keyword(Kw::Defer)
         3 -> Kind::Keyword(Kw::Derive)
         4 -> Kind::Keyword(Kw::Eff)

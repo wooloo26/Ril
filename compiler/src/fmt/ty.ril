@@ -304,13 +304,21 @@ pkg fn print_forbids(via items: []Path) @Fmt -> DocId {
     Context::concat(ref parts)
 }
 
-pkg fn print_obligations(ob: Obligations, method_up_mode: Mode = Mode::Plain) @Fmt -> DocId {
-    if ob.open_effects && !ob.direct_open_effects && ob.open_state && len(ob.effects) == 0 &&
+pkg fn print_obligations(
+    ob: Obligations,
+    method_up_mode: Mode = Mode::Plain,
+    is_ctl: bool = false,
+) @Fmt -> DocId {
+    if !is_ctl && ob.open_effects && !ob.direct_open_effects && ob.open_state &&
+        len(ob.effects) == 0 &&
         len(ob.state) == 0 &&
         len(ob.forbids) == 0 {
         return Context::text("@&")
     }
     let mut parts: []DocId = []
+    if is_ctl {
+        push_spaced(mut parts, Context::text("@ctl"))
+    }
     recur in(let eff_path, ob.effects) {
         let at = Context::text("@")
         let p = print_path(eff_path)

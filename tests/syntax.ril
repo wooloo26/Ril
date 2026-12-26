@@ -270,3 +270,78 @@ fn angle_gt_parenthesized(x: Box<int |> (x > 0)>, y: Box<int |> (\v -> v >= 0)>)
 
 -- @case compound_range_lower_bound_requires_parens_e0120 compile-fail E0120
 fn bad_range(a: int, n: int, x: int |> a + 1..n) -> int { x }
+
+-- @case ctl_is_contextual_identifier compile-pass stage=access
+type CtlRec = .{ ctl: int }
+
+eff E {
+    fn ctl(x: int) @ctl -> int
+}
+
+sub Helpers {
+    pub fn ctl(x: int) -> int { x + 1 }
+}
+
+fn with_ctl_ident() -> int {
+    let ctl = 10
+    let r = CtlRec.{ ctl }
+    let wrap = \body: fn() -> int -> body() + r.ctl
+    with wrap
+    with @ctl E::ctl = \x, k -> Ctl::resume(k, Helpers::ctl(x))
+    E::ctl(ctl)
+}
+
+fn with_ctl_fn_statement() -> int {
+    let ctl = \body: fn() -> int -> body() + 1
+    with ctl
+    41
+}
+
+-- @case effect_op_ctl_and_no_clauses_any_order compile-pass stage=type
+eff A {
+    fn f() @ctl @no(gc) -> ()
+}
+eff B {
+    fn g() @no(gc) @ctl -> ()
+}
+
+-- @case effect_op_duplicate_ctl_rejected_e0120 compile-fail E0120 stage=parse
+eff E {
+    fn op() @ctl @ctl -> ()
+    --           ^ E0120
+}
+
+-- @case effect_op_positive_effect_rejected_e0620 compile-fail E0620 stage=type
+eff E {
+    fn op() @io -> ()
+    --      ^ E0620
+}
+
+-- @case with_unknown_at_prefix_rejected_e0120 compile-fail E0120 stage=parse
+fn bad() -> () {
+    with @foo E::op = \-> ()
+    --   ^ E0120
+    ()
+}
+
+-- @case with_block_unknown_at_prefix_rejected_e0120 compile-fail E0120 stage=parse
+fn bad() -> () {
+    with {
+        @foo E::op = \-> ()
+        -- ^ E0120
+        ()
+    }
+}
+
+-- @case effect_op_old_ctl_prefix_rejected_e0120 compile-fail E0120 stage=parse
+eff E {
+    ctl op() -> ()
+    -- ^ E0120
+}
+
+-- @case with_old_ctl_prefix_rejected_e0120 compile-fail E0120 stage=parse
+fn bad() -> () {
+    with ctl E::op = \k -> Ctl::resume(k)
+    --         ^ E0120
+    ()
+}

@@ -537,7 +537,7 @@ eff Scale {
 }
 
 eff Bail {
-    ctl abort_with(code |> U8) -> never
+    fn abort_with(code |> U8) @ctl -> never
 }
 
 fn scaled_check(v |> U32) @Scale @Bail @no(gc) -> |> U32 {
@@ -552,7 +552,7 @@ fn run_nogc_effects(v |> U32) @no(gc) -> new (int |> U32, int |> U8) {
     let mut trace: [1]U8 = [0]
     let res = {
         with Scale::factor = \-> 7
-        with ctl Bail::abort_with = \code -> code
+        with @ctl Bail::abort_with = \code -> code
         defer {
             if len(ref trace) >= 1 {
                 trace[0] = 9

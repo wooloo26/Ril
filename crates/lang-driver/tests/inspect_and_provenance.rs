@@ -177,7 +177,7 @@ fn main() -> () {
 fn sites_filters_and_partial_broken_file_contract() {
     let src = r#"
 eff Emit {
-    ctl send(v: int) -> ()
+    fn send(v: int) @ctl -> ()
 }
 
 fn pick<T>(via xs: []T) -> infer ?T {
@@ -187,7 +187,7 @@ fn pick<T>(via xs: []T) -> infer ?T {
 fn run(mut items: []int) -> int {
     var total = 0
     with {
-        ctl Emit::send = \v, k -> {
+        @ctl Emit::send = \v, k -> {
             total += v
             if total < 10 { Ctl::resume(k) } else { Ctl::unwind(k); total }
         }
@@ -219,10 +219,10 @@ fn main() -> () {
     assert!(
         sites
             .iter()
-            .any(|s| s["kind"] == "with" && s["op"] == "ctl Emit::send")
+            .any(|s| s["kind"] == "with" && s["op"] == "@ctl Emit::send")
     );
     assert!(sites.iter().any(|s| s["kind"] == "effect_call"
-        && s["op"] == "ctl Emit::send"
+        && s["op"] == "@ctl Emit::send"
         && s["bound_by"] != "caller"));
     assert!(
         sites

@@ -371,7 +371,7 @@ impl HandlerKey {
 
     fn label(&self) -> String {
         if self.is_ctl {
-            format!("ctl {}", self.op)
+            format!("@ctl {}", self.op)
         } else {
             self.op.clone()
         }

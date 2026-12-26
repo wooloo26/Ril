@@ -3393,9 +3393,9 @@ fn bad() -> new []int {
 }
 
 -- @case option_i_ctl_forbids_access_modes_and_var compile-fail E0402
-eff Yield { ctl pause() -> () }
+eff Yield { fn pause() @ctl -> () }
 fn bad() -> () {
-    with ctl Yield::pause = \k -> {
+    with @ctl Yield::pause = \k -> {
         let ref _r = k
         -- ^ E0402
         Ctl::unwind(k)
@@ -3404,9 +3404,9 @@ fn bad() -> () {
 }
 
 -- @case option_i_ctl_forbids_var_slot compile-fail E0532
-eff Yield { ctl pause() -> () }
+eff Yield { fn pause() @ctl -> () }
 fn bad() -> () {
-    with ctl Yield::pause = \k -> {
+    with @ctl Yield::pause = \k -> {
         var holder = k
         -- ^ E0532
         Ctl::unwind(holder)
@@ -3415,10 +3415,10 @@ fn bad() -> () {
 }
 
 -- @case option_i_ctl_container_forbids_indexing_and_for compile-fail E0548
-eff Yield { ctl pause() -> () }
+eff Yield { fn pause() @ctl -> () }
 type Step { Done; Yielded(Ctl<fn() -> new Step>) }
 fn run_step() -> new Step {
-    with ctl Yield::pause = \k -> Step::Yielded(k)
+    with @ctl Yield::pause = \k -> Step::Yielded(k)
     Yield::pause()
     Step::Done
 }
@@ -3441,10 +3441,10 @@ fn bad() -> () {
 }
 
 -- @case option_i_ctl_container_forbids_clear compile-fail E0625
-eff Yield { ctl pause() -> () }
+eff Yield { fn pause() @ctl -> () }
 type Step { Done; Yielded(Ctl<fn() -> new Step>) }
 fn run_step() -> new Step {
-    with ctl Yield::pause = \k -> Step::Yielded(k)
+    with @ctl Yield::pause = \k -> Step::Yielded(k)
     Yield::pause()
     Step::Done
 }
@@ -3459,10 +3459,10 @@ fn bad() -> () {
 }
 
 -- @case option_i_map_insert_overwriting_ctl_is_rejected compile-fail E0625
-eff Yield { ctl pause() -> () }
+eff Yield { fn pause() @ctl -> () }
 type Step { Done; Yielded(Ctl<fn() -> new Step>) }
 fn run_step() -> new Step {
-    with ctl Yield::pause = \k -> Step::Yielded(k)
+    with @ctl Yield::pause = \k -> Step::Yielded(k)
     Yield::pause()
     Step::Done
 }
@@ -3479,10 +3479,10 @@ fn bad() -> () {
 }
 
 -- @case option_i_map_replace_on_ctl_returns_old_for_consumption compile-pass
-eff Yield { ctl pause() -> () }
+eff Yield { fn pause() @ctl -> () }
 type Step { Done; Yielded(Ctl<fn() -> new Step>) }
 fn run_step() -> new Step {
-    with ctl Yield::pause = \k -> Step::Yielded(k)
+    with @ctl Yield::pause = \k -> Step::Yielded(k)
     Yield::pause()
     Step::Done
 }
@@ -3508,11 +3508,11 @@ fn store_and_replace() -> new [int: Ctl<fn() -> new Step>] {
 }
 
 -- @case option_i_generic_identity_accepts_ctl_but_drop_rejects_ctl compile-fail E0625
-eff Yield { ctl pause() -> () }
+eff Yield { fn pause() @ctl -> () }
 fn id<T>(x: T) -> T { x }
 fn drop_any<T>(x: T) -> () { let _ = x }
 fn bad() -> () {
-    with ctl Yield::pause = \k -> {
+    with @ctl Yield::pause = \k -> {
         let k2 = id(k)
         drop_any(k2)
         -- ^ E0625
@@ -3673,7 +3673,7 @@ fn bad() -> Ticket {
 }
 
 -- @case linear_non_consuming_defer_does_not_arm_across_ctl compile-fail E0625
-eff Yield { ctl pause() -> () }
+eff Yield { fn pause() @ctl -> () }
 linear type Fd(sub int)
 fn peek(ref f: Fd) -> int { f._ }
 fn close_fd(f: Fd) -> int { f._ }
@@ -4122,14 +4122,14 @@ fn bad(s: Span) -> Pos {
 -- @case let_type_works_with_ctl_handler compile-pass
 let type Span(.{ start: int, end: int })
 eff Pick {
-    ctl pick() -> int
+    fn pick() @ctl -> int
 }
 eff Fail {
-    ctl fail() -> never
+    fn fail() @ctl -> never
 }
 fn run_with_ctl(flag: bool) -> Span {
-    with ctl Fail::fail = \-> Span::(.{ start: 0, end: 0 })
-    with ctl Pick::pick = \k -> Ctl::resume(k, 7)
+    with @ctl Fail::fail = \-> Span::(.{ start: 0, end: 0 })
+    with @ctl Pick::pick = \k -> Ctl::resume(k, 7)
     if flag {
         Fail::fail()
     }
@@ -5110,14 +5110,14 @@ fn bad() -> () {
 linear type Sock(sub int)
 
 eff NetOp {
-    ctl read(ref s: Sock) -> int
+    fn read(ref s: Sock) @ctl -> int
     fn close(s: Sock) -> ()
 }
 
 fn main() -> () {
     let mut closed_ids: []int = []
     let out = with {
-        ctl NetOp::read = \ref s, k -> {
+        @ctl NetOp::read = \ref s, k -> {
             let v = s._
             if v == 7 {
                 Ctl::unwind(k)
@@ -5145,26 +5145,26 @@ fn main() -> () {
 linear type Sock(sub int)
 
 eff BadNet {
-    ctl write(mut s: Sock) -> ()
+    fn write(mut s: Sock) @ctl -> ()
 }
 
 -- @case ctl_op_ref_shared_object_linear_rejected_e0401 compile-fail E0401
 linear type Boxed(sub .{ var x: int })
 
 eff BadBox {
-    ctl inspect(ref b: Boxed) -> int
+    fn inspect(ref b: Boxed) @ctl -> int
 }
 
 -- @case ctl_op_ref_non_linear_rejected_e0401 compile-fail E0401
 eff BadPlain {
-    ctl peek(ref xs: []int) -> int
+    fn peek(ref xs: []int) @ctl -> int
 }
 
 -- @case ctl_op_unarmed_linear_across_ctl_e0625 compile-fail E0625
 linear type Sock(sub int)
 
 eff NetOp {
-    ctl read(ref s: Sock) -> int
+    fn read(ref s: Sock) @ctl -> int
     fn close(s: Sock) -> ()
 }
 

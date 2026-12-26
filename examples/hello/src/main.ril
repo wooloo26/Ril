@@ -5,7 +5,7 @@ use std/testing
 use pkg/math as Calc
 
 eff Emit {
-    ctl emit(value: int) -> ()
+    fn emit(value: int) @ctl -> ()
 }
 
 fn emit_squares(nums: []int) @Emit -> () {
@@ -30,7 +30,7 @@ fn main() @io -> () {
     let done: []int = {
         let mut collected: []int = []
         with {
-            ctl Emit::emit = \v, k -> {
+            @ctl Emit::emit = \v, k -> {
                 if v < 0 {
                     Ctl::unwind(k)
                 } else {

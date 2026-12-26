@@ -67,7 +67,7 @@ fn decode_io_err(rc |> I32) -> new IoErr {
 pub eff Aio {
     fn submit_read(ref fd: Sys::Io::Fd, buf: Sys::Buffer<U8>) -> IoOp
     fn submit_write(ref fd: Sys::Io::Fd, buf: Sys::Buffer<U8>) -> IoOp
-    ctl wait(ref op: IoOp) -> ()
+    fn wait(ref op: IoOp) @ctl -> ()
     fn finish(op: IoOp) -> new !<Completion, FailedOp>
     fn cancel_and_reclaim(op: IoOp) -> ()
 }
@@ -104,7 +104,7 @@ pub fn with_host<T, @E>(via action: fn() @Aio @E & -> infer T) @io @E -> infer T
     with {
         Aio::submit_read = \ref fd, buf -> IoOp::(submit_read_raw(ref fd, buf))
         Aio::submit_write = \ref fd, buf -> IoOp::(submit_write_raw(ref fd, buf))
-        ctl Aio::wait = \ref op, k -> {
+        @ctl Aio::wait = \ref op, k -> {
             wait_raw(op._)
             Ctl::resume(k)
         }
@@ -160,7 +160,7 @@ pub fn with_sim<T, @E>(
             counts[id] = n
             IoOp::(id)
         }
-        ctl Aio::wait = \ref _op, k -> {
+        @ctl Aio::wait = \ref _op, k -> {
             defer Ctl::unwind(k)
             if latency_ms > 0 {
                 Time::sleep_ms(latency_ms)

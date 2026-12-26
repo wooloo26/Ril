@@ -87,14 +87,14 @@ fn phantom_generic_on_opaque_type_is_exempt_while_alias_flags() -> Result<(), St
 fn detects_redundant_clone_and_needless_return_and_exempts_with_ctl() -> Result<(), String> {
     let src = concat!(
         "eff Ask {\n",
-        "    ctl get() -> int\n",
+        "    fn get() @ctl -> int\n",
         "}\n",
         "pub fn f(xs: []int) -> []int {\n",
         "    let copy = clone(xs)\n",
         "    return copy\n",
         "}\n",
         "pub fn g() -> int {\n",
-        "    with ctl Ask::get = \\k -> Ctl::resume(k, 1)\n",
+        "    with @ctl Ask::get = \\k -> Ctl::resume(k, 1)\n",
         "    return Ask::get()\n",
         "}\n",
     );

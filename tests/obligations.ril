@@ -110,7 +110,7 @@ fn scoped() -> new ?Handle {
 }
 
 -- @case cleanup_cannot_perform_unhandled_ctl compile-fail E0616
-eff Yield { ctl step() -> () }
+eff Yield { fn step() @ctl -> () }
 type Handle(sub .{ id: int })
 fn close(ref _resource: Handle) @Yield -> () { Yield::step() }
 fn acquire() -> new Handle { Handle::(.{ id: 42 }) }
@@ -437,10 +437,10 @@ fn work() -> () {
 }
 
 -- @case defer_single_linear_ctl_auto_disarm_compile_pass compile-pass
-eff Yield { ctl step() -> () }
+eff Yield { fn step() @ctl -> () }
 fn work() -> () {
     with {
-        ctl Yield::step = \k -> {
+        @ctl Yield::step = \k -> {
             defer Ctl::unwind(k)
             Ctl::unwind(k)
         }
@@ -449,10 +449,10 @@ fn work() -> () {
 }
 
 -- @case defer_cannot_consume_linear_ctl_before_cleanup compile-fail E0549
-eff Yield { ctl step() -> () }
+eff Yield { fn step() @ctl -> () }
 fn work(mut log: []int) -> () {
     with {
-        ctl Yield::step = \k -> {
+        @ctl Yield::step = \k -> {
             defer {
                 Array::push(mut log, 1)
                 Ctl::unwind(k)
@@ -465,10 +465,10 @@ fn work(mut log: []int) -> () {
 }
 
 -- @case defer_lifo_order_rejects_use_after_linear_unwind compile-fail E0549
-eff Yield { ctl step() -> () }
+eff Yield { fn step() @ctl -> () }
 fn work() -> () {
     with {
-        ctl Yield::step = \k -> {
+        @ctl Yield::step = \k -> {
             defer Ctl::resume(k)
             -- ^ E0549
             defer Ctl::unwind(k)
@@ -1462,10 +1462,10 @@ fn bad() -> int {
 
 -- @case effect_ctl_handler_violating_resume_proof_rejected_e0323 compile-fail E0323
 type Below = \x: int, hi: int -> 0 <= x && x < hi
-eff Ask { ctl below(hi |> Positive) -> int |> Below<hi> }
+eff Ask { fn below(hi |> Positive) @ctl -> int |> Below<hi> }
 fn bad() -> int {
-    with ctl Ask::below = \hi, k -> Ctl::resume(k, hi)
-    --                                             ^ E0323
+    with @ctl Ask::below = \hi, k -> Ctl::resume(k, hi)
+    --                                              ^ E0323
     Ask::below(5)
 }
 
@@ -1483,12 +1483,12 @@ fn bad() -> () {
 
 -- @case escaping_ctl_continuation_retains_residual_effects_e0534 compile-fail E0534
 eff Clock { fn now() -> int }
-eff Yield { ctl emit() -> () }
+eff Yield { fn emit() @ctl -> () }
 type PureStep { Done; Paused(Ctl<fn() -> new PureStep>) }
 fn bad() @Clock -> new PureStep {
     with {
-        ctl Yield::emit = \k -> PureStep::Paused(k)
-        --                                       ^ E0534
+        @ctl Yield::emit = \k -> PureStep::Paused(k)
+        --                                        ^ E0534
         let _ = Clock::now()
         Yield::emit()
         PureStep::Done
@@ -1506,7 +1506,7 @@ fn bad() @ -> () {}
 -- ^ E0547
 
 -- @case direct_open_effect_rejects_ctl_callback_is_e0616 compile-fail E0616
-eff Yield { ctl step() -> () }
+eff Yield { fn step() @ctl -> () }
 fn run_direct(cb: fn() @fn -> ()) -> () {
     defer cb()
 }
@@ -1516,7 +1516,7 @@ fn bad() @Yield -> () {
 }
 
 -- @case open_effect_first_class_contravariance_is_e0534 compile-fail E0534
-eff Boom { ctl explode() -> () }
+eff Boom { fn explode() @ctl -> () }
 fn apply(f: fn() @ -> ()) -> () { f() }
 fn bad() -> () {
     let h: fn(fn() @Boom -> ()) -> () = apply
@@ -1561,7 +1561,7 @@ fn bad() -> () {
 }
 
 -- @case direct_effect_row_var_rejects_ctl_callback_is_e0616 compile-fail E0616
-eff Yield { ctl step() -> () }
+eff Yield { fn step() @ctl -> () }
 fn run_row<@E>(cb: fn() @E @no(ctl) -> ()) @E @no(ctl) -> () {
     defer cb()
 }
@@ -2420,13 +2420,13 @@ fn bad_closure(n: int) -> fn() -> int {
 
 -- @case phase3_recur_across_with_ctl_is_e0707 compile-fail E0707
 eff Stop {
-    ctl stop() -> never
+    fn stop() @ctl -> never
 }
 
 fn bad_ctl(n: int) -> int {
     recur n as k {
         with {
-            ctl Stop::stop = \_ -> 0
+            @ctl Stop::stop = \_ -> 0
             if k <= 0 {
                 0
             } else {
@@ -3913,7 +3913,7 @@ fn bad(x: int) -> () {
 
 -- @case first_class_ctl_effect_op_in_defer_rejected compile-fail E0616
 eff Ask {
-    ctl ask(x: int) -> int
+    fn ask(x: int) @ctl -> int
 }
 fn bad() @Ask -> () {
     defer {
@@ -3924,7 +3924,7 @@ fn bad() @Ask -> () {
 
 -- @case first_class_ctl_effect_op_rejected_by_direct_callback compile-fail E0616
 eff Ask {
-    ctl ask(x: int) -> int
+    fn ask(x: int) @ctl -> int
 }
 fn take_direct(f: fn(int) @fn -> int) -> () { let _ = f }
 fn bad() -> () {
@@ -3957,7 +3957,7 @@ fn bad(^mut f: fn() &up -> ()) @Outer -> () {
 -- @case whole_effect_record_rejects_ctl_effect compile-fail E0623
 eff Ask {
     fn peek() -> int
-    ctl ask() -> int
+    fn ask() @ctl -> int
 }
 fn bad() -> int {
     with Ask = .{ peek: \-> 1, ask: \-> 2 }
@@ -3970,8 +3970,8 @@ eff Clock {
     fn now() -> int
 }
 fn bad() -> int {
-    with ctl Clock = .{ now: \-> 1 }
-    --       ^ E0623
+    with @ctl Clock = .{ now: \-> 1 }
+    --        ^ E0623
     Clock::now()
 }
 
@@ -4055,7 +4055,7 @@ fn bad() -> int {
 }
 
 -- @case whole_effect_record_rejects_ctl_in_matched_field compile-fail E0616
-eff Yield { ctl step() -> () }
+eff Yield { fn step() @ctl -> () }
 eff Log { fn emit() -> () }
 fn bad() @Yield -> () {
     with Log = .{ emit: \-> Yield::step() }
@@ -4339,17 +4339,17 @@ fn bad(x: int) @no(alloc) -> str {
 
 -- @case no_suspend_rejects_unhandled_ctl_e0628 compile-fail E0628
 use std/eff
-eff Yield { ctl pause() -> () }
+eff Yield { fn pause() @ctl -> () }
 fn bad() @Yield @no(Eff::Suspend) -> () {
     Yield::pause()
 }
 
 -- @case no_suspend_allows_locally_handled_ctl_and_pure_math compile-pass
 use std/eff
-eff Yield { ctl pause(v |> U32) -> |> U32 }
+eff Yield { fn pause(v |> U32) @ctl -> |> U32 }
 fn helper() @Yield -> |> U32 { Yield::pause(41) }
 fn ok() @no(Eff::Suspend) -> |> U32 {
-    with ctl Yield::pause = \v, k -> Ctl::resume(k, v)
+    with @ctl Yield::pause = \v, k -> Ctl::resume(k, v)
     helper()
 }
 

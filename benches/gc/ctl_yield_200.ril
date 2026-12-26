@@ -3,13 +3,13 @@
 -- Benchmark: One-shot algebraic ctl effect (200 yields).
 eff Yield {
     -- lint: allow(unnecessary_ctl_op) -- deliberately benchmarks ctl fiber capture/resume
-    ctl emit(value: int) -> ()
+    fn emit(value: int) @ctl -> ()
 }
 
 fn main() -> () {
     let mut out: []int = []
     with {
-        ctl Yield::emit = \v, k -> {
+        @ctl Yield::emit = \v, k -> {
             Array::push(mut out, v)
             Ctl::resume(k)
         }

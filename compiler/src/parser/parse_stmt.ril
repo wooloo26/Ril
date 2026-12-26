@@ -298,7 +298,7 @@ fn parse_statement(context: DeclContext) @Parser -> new !<StmtId, Diagnostic> {
                     "main must be an ordinary function in the executable root",
                 ))
             }
-            StmtKind::Function(Decl::parse_function(is_meta, false, false)?)
+            StmtKind::Function(Decl::parse_function(is_meta, false)?)
         }
         cur_t == "type" -> StmtKind::TypeDeclStmt(Decl::parse_type_decl(false, false)?)
         cur_t == "linear" && is_linear_type -> {
@@ -640,7 +640,18 @@ fn parse_binding(is_meta: bool, top: bool) @Parser -> new !<StmtKind, Diagnostic
 }
 
 pkg fn parse_handler() @Parser -> new !<Handler, Diagnostic> {
-    let is_ctl = State::eat_text("ctl")
+    let is_ctl = if State::eat_text("@") {
+        let at_span = State::last_span()
+        let cur = State::current()
+        if cur.tight_left && cur.kind == Kind::Ident(IdentKind::Value) && State::text() == "ctl" {
+            let _ = State::bump_span()
+            true
+        } else {
+            return Err(Diag::error(Code::E0120, at_span, "expected '@ctl' on handler arm"))
+        }
+    } else {
+        false
+    }
     let operation = ParsePath::parse_path(Angle::TypeAngle, false)?
     State::require_text("=")?
     State::skip_lines()

@@ -77,7 +77,7 @@ fn ctl_stack_pool_reuses_stacks_across_many_prompts_under_gc_stress() -> Result<
 use std/testing::assert
         use std/io
         eff Yield {
-            ctl emit(v: int) -> ()
+            fn emit(v: int) @ctl -> ()
         }
 
         fn main() @io -> () {
@@ -86,7 +86,7 @@ use std/testing::assert
             recur 0..120 as i..end {
                 if i < end {
                     let v = with {
-                        ctl Yield::emit = \n, k -> {
+                        @ctl Yield::emit = \n, k -> {
                             Array::push(mut out, n)
                             Ctl::resume(k)
                         }

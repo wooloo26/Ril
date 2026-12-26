@@ -56,12 +56,12 @@ eff Log {
 }
 
 eff Yield {
-    ctl emit(x: int) -> int
+    fn emit(x: int) @ctl -> int
 }
 
 fn run_ctl(mut log: []str) -> int {
     var total = 0
-    with ctl Yield::emit = \v, k -> {
+    with @ctl Yield::emit = \v, k -> {
         if v == 2 {
             Ctl::unwind(k)
             total

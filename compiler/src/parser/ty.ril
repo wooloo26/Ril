@@ -678,7 +678,7 @@ fn parse_type_atom(pattern: bool) @Parser -> new !<TypeNode, Diagnostic> {
     match {
         tok_txt == "fn" && !pattern -> {
             let _ = State::bump_span()
-            Ok(TypeNode::Callable(Decl::parse_signature(false, true, false)?))
+            Ok(TypeNode::Callable(Decl::parse_signature(false, true)?))
         }
         tok_txt == "fn" && pattern -> parse_callable_pattern()
         tok_txt == "type" -> parse_type_fn_type(pattern)
@@ -1093,7 +1093,7 @@ fn parse_record_method_field(
     }
     let _ = State::bump_span()
     let name = State::parse_name(Some(Word::Value), false)?
-    let sig = Decl::parse_signature(false, true, false, true)?
+    let sig = Decl::parse_signature(false, true, true)?
     let ty_end = State::last_span()
     if sig.obligations.open_state {
         return Err(Diag::error(

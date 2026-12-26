@@ -12,7 +12,7 @@ use std/time
 
 -- Cooperative concurrency capability effect.
 pub eff Conc {
-    ctl yield_now() -> ()
+    fn yield_now() @ctl -> ()
 }
 
 -- Lexical structured-concurrency scope handle (passed as `mut s: Scope` to `Conc::scope`).
@@ -93,12 +93,12 @@ pub fn with_host<T, @E>(via action: fn() @Conc @Time::Timer @E & -> infer T) @io
     with {
         Time::Clock::now_ms = \-> clock_ms_raw()
         Time::Clock::now_ns = \-> clock_ns_raw()
-        ctl Time::Sleep::sleep_ms = \ms, k -> {
+        @ctl Time::Sleep::sleep_ms = \ms, k -> {
             defer Ctl::unwind(k)
             sleep_ms_raw(ms)
             Ctl::resume(k)
         }
-        ctl Conc::yield_now = \k -> {
+        @ctl Conc::yield_now = \k -> {
             defer Ctl::unwind(k)
             yield_raw()
             Ctl::resume(k)
@@ -121,12 +121,12 @@ pub fn sim<T, @E>(
     with {
         Time::Clock::now_ms = \-> clock_ms_raw()
         Time::Clock::now_ns = \-> clock_ns_raw()
-        ctl Time::Sleep::sleep_ms = \ms, k -> {
+        @ctl Time::Sleep::sleep_ms = \ms, k -> {
             defer Ctl::unwind(k)
             sleep_ms_raw(ms)
             Ctl::resume(k)
         }
-        ctl Conc::yield_now = \k -> {
+        @ctl Conc::yield_now = \k -> {
             defer Ctl::unwind(k)
             yield_raw()
             Ctl::resume(k)

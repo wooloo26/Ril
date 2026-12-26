@@ -115,7 +115,7 @@ impl Parser<'_> {
                 }
                 self.bump();
                 let name = self.name(Some(Word::Value), false)?;
-                let mut sig = self.signature_with_method_up(false, true, false, true)?;
+                let mut sig = self.signature_with_method_up(false, true, true)?;
                 let ty_end = self.last;
                 if sig.obligations.open_state {
                     return Err(self.error(

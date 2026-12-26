@@ -630,7 +630,7 @@ fn main() @io -> () { bad_escape() }
 use std/sys
 
 eff Abort {
-    ctl stop() -> never
+    fn stop() @ctl -> never
 }
 
 fn bad_ctl() @io @Abort -> () {
@@ -647,7 +647,7 @@ fn bad_ctl() @io @Abort -> () {
 }
 
 fn main() @io -> () {
-    with ctl Abort::stop = \_ -> ()
+    with @ctl Abort::stop = \_ -> ()
     bad_ctl()
 }
 "#;
@@ -1662,7 +1662,7 @@ use @no(gc)
 use std/sys
 
 eff Bail {
-    ctl fail(code |> U8) -> never
+    fn fail(code |> U8) @ctl -> never
 }
 
 fn check_val(v |> U8) @Bail -> () {
@@ -1672,7 +1672,7 @@ fn check_val(v |> U8) @Bail -> () {
 }
 
 fn run_case(v |> U8, mut trace: Sys::Buffer<U8>) @io -> |> U8 {
-    with ctl Bail::fail = \code -> code
+    with @ctl Bail::fail = \code -> code
     let scratch = Sys::Buf::alloc_or_exit<U8>(4, 0)
     defer Sys::Buf::free(scratch)
     defer {
@@ -1758,11 +1758,11 @@ fn main() @io -> () {
 use @no(gc)
 
 eff Yield {
-    ctl emit(x |> U8) -> |> U8
+    fn emit(x |> U8) @ctl -> |> U8
 }
 
 fn bad() -> |> U8 {
-    with ctl Yield::emit = \x, k -> {
+    with @ctl Yield::emit = \x, k -> {
         let r = Ctl::resume(k, x)
         if r < 255 { r + 1 } else { r }
     }

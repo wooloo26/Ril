@@ -918,7 +918,7 @@ pub const UNNECESSARY_CTL_OP: LintDescriptor = LintDescriptor {
     category: LintCategory::Idiom,
     default_level: LintLevel::Warn,
     stage: LintStage::Typed,
-    summary: "Private `ctl` effect operation is strictly tail-resumptive at every handler site and can be a direct `fn` op",
+    summary: "Private `@ctl` effect operation is strictly tail-resumptive at every handler site and can be a direct `fn` op",
     fix_safety: Some(FixSafety::Assist),
     tags: NO_TAGS,
     is_pedantic: false,
