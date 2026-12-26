@@ -26,6 +26,14 @@ pub type Ordering {
     Greater
 }
 
+-- Error returned when a manual zero-GC allocation fails.
+pub type AllocErr {
+    -- The host allocator could not satisfy the request.
+    OutOfMemory
+    -- The requested element or byte count was zero.
+    ZeroLength
+}
+
 -- Closed type set of built-in totally ordered primitive types.
 pub type Orderable = int | f32 | f64 | str | bytes
 

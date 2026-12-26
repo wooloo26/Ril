@@ -143,15 +143,8 @@ impl Analyzer<'_> {
                         let action_span = self.ast(ctx.file).expr(action_arg.value).span;
                         if let Some(modes) = self.closure_modes.get(&action_span).cloned() {
                             let mut combined: Option<Datum> = None;
-                            let mut token_escape = false;
                             let mut arena_escape = false;
                             for ret in &modes.returns {
-                                if ret.origins().any(|o| {
-                                    o.region_token_scope
-                                        .is_some_and(|s| ContextInner::span_encloses(span, s))
-                                }) {
-                                    token_escape = true;
-                                }
                                 if !can_evacuate_flat
                                     && ret.origins().any(|o| {
                                         matches!(
@@ -166,13 +159,6 @@ impl Analyzer<'_> {
                                     Some(prev) => prev.joined(ret.clone()),
                                     None => ret.clone(),
                                 });
-                            }
-                            if token_escape {
-                                self.error(
-                                    Code::E0607,
-                                    span,
-                                    "region token cannot escape its Arena scope",
-                                );
                             }
                             if arena_escape {
                                 self.error(
@@ -208,19 +194,6 @@ impl Analyzer<'_> {
                     .members
                     .insert(Coordinate::Index("0".into()), payload);
                 return result;
-            }
-            Some(Intrinsic::SysArenaCurrent) => {
-                let mut token =
-                    Datum::source_in(span, Access::Immutable, false, AllocRegion::StaticOrGc);
-                let token_scope = ctx
-                    .arena_stack
-                    .last()
-                    .map_or(ctx.scope, |frame| frame.scope);
-                for root in &mut token.roots {
-                    root.region_token_scope = Some(token_scope);
-                }
-                token.token_region = Some(ctx.active_region);
-                return token;
             }
             Some(Intrinsic::SysArenaInRegion) => {
                 if let Some((_, _, callback)) = args.iter().find(|(i, _, _)| *i == 1) {
@@ -320,31 +293,10 @@ impl Analyzer<'_> {
                     }
                     if let Some(action_arg) = syntax.get(1) {
                         let action_span = self.ast(ctx.file).expr(action_arg.value).span;
-                        if let Some(modes) = self.closure_modes.get(&action_span).cloned() {
-                            let mut combined: Option<Datum> = None;
-                            let mut escaped = false;
-                            for ret in &modes.returns {
-                                if ret.origins().any(|o| {
-                                    o.region_token_scope
-                                        .is_some_and(|s| ContextInner::span_encloses(span, s))
-                                }) {
-                                    escaped = true;
-                                }
-                                combined = Some(match combined {
-                                    Some(prev) => prev.joined(ret.clone()),
-                                    None => ret.clone(),
-                                });
-                            }
-                            if escaped {
-                                self.error(
-                                    Code::E0607,
-                                    span,
-                                    format!("scoped handle cannot escape {api_name}"),
-                                );
-                            }
-                            if let Some(ret_datum) = combined {
-                                return ret_datum;
-                            }
+                        if let Some(modes) = self.closure_modes.get(&action_span).cloned()
+                            && let Some(ret_datum) = modes.returns.into_iter().reduce(Datum::joined)
+                        {
+                            return ret_datum;
                         }
                     }
                     if callback.result_fresh {
@@ -425,31 +377,11 @@ impl Analyzer<'_> {
                         }
                         if let Some(body_arg) = syntax.get(1) {
                             let body_span = self.ast(ctx.file).expr(body_arg.value).span;
-                            if let Some(modes) = self.closure_modes.get(&body_span).cloned() {
-                                let mut combined: Option<Datum> = None;
-                                let mut escaped = false;
-                                for ret in &modes.returns {
-                                    if ret.origins().any(|o| {
-                                        o.region_token_scope
-                                            .is_some_and(|s| ContextInner::span_encloses(span, s))
-                                    }) {
-                                        escaped = true;
-                                    }
-                                    combined = Some(match combined {
-                                        Some(prev) => prev.joined(ret.clone()),
-                                        None => ret.clone(),
-                                    });
-                                }
-                                if escaped {
-                                    self.error(
-                                        Code::E0607,
-                                        span,
-                                        "scoped mutex handle cannot escape Sync::Mutex::scoped",
-                                    );
-                                }
-                                if let Some(ret_datum) = combined {
-                                    payload = ret_datum;
-                                }
+                            if let Some(modes) = self.closure_modes.get(&body_span).cloned()
+                                && let Some(ret_datum) =
+                                    modes.returns.into_iter().reduce(Datum::joined)
+                            {
+                                payload = ret_datum;
                             } else if callback.result_fresh {
                                 payload =
                                     Datum::source_in(span, Access::Mut, true, ctx.active_region);
@@ -464,7 +396,7 @@ impl Analyzer<'_> {
                     let mut res = Datum::source_in(span, Access::Mut, true, ctx.active_region);
                     res.members.insert(
                         Coordinate::Index("0".into()),
-                        Datum::source_in(span, Access::Immutable, false, AllocRegion::OwnedHeap),
+                        Datum::source_in(span, Access::Mut, true, AllocRegion::OwnedHeap),
                     );
                     return res;
                 }

@@ -32,7 +32,6 @@ impl Datum {
                 variant: None,
                 draft: None,
                 alloc_region: AllocRegion::StaticOrGc,
-                region_token_scope: None,
             }],
             requires_new: new,
             ..DatumInner::default()

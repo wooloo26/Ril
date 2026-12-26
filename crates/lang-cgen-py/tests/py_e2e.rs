@@ -529,13 +529,12 @@ fn main() @io -> () {
         _ -> false
     }
 
-    let outer = Sys::Arena::current()
     let mut keep: []int = Array::with_capacity(4)
     let dual_res = {
-        with Sys::Arena::scoped(1024)
+        with Sys::Arena::scoped(1024) as ref outer
         let scratch: []U32 = [3, 6, 9]
         recur in(let x, scratch) {
-            with Sys::Arena::in_region(outer)
+            with Sys::Arena::in_region(ref outer)
             Array::push(mut keep, x + 1)
         }
     }
@@ -608,27 +607,26 @@ fn main() @io -> () {
             par_double(mut arr)
             let sum = arr[0] + arr[1] + arr[2] + arr[3] + arr[4] + arr[5]
 
-            let sibling_ran = Sys::Atomic::with_cell<U64>(0, \a -> {
-                let res = Panic::recover(\-> {
-                    let _ = Par::join<int, int>(
-                        \-> { panic("left_boom"); 0 },
-                        \-> { let _ = Sys::Atomic::fetch_add(a, 7); 1 },
-                    )
-                    0
-                })
-                let ok_p = match res {
-                    Err(_) -> true
-                    Ok(_) -> false
-                }
-                if ok_p { Sys::Atomic::load(a) } else { 0 }
-            })
-
-            let mval = match Sync::Mutex::scoped(Counter.{ total: 10 }, \m -> {
-                let _ = Par::join(
-                    \-> Sync::Mutex::lock(m, \mut c -> { c.total += 5 }),
-                    \-> Sync::Mutex::lock(m, \mut c -> { c.total += 7 }),
+            let cell = Sync::SharedCell::create(0)
+            let res = Panic::recover(\-> {
+                let _ = Par::join<int, int>(
+                    \-> { panic("left_boom"); 0 },
+                    \-> { Sync::SharedCell::store(cell, 7); 1 },
                 )
-                Sync::Mutex::get(m).total
+                0
+            })
+            let ok_p = match res {
+                Err(_) -> true
+                Ok(_) -> false
+            }
+            let sibling_ran = if ok_p { Sync::SharedCell::load(cell) } else { 0 }
+
+            let mval = match Sync::Mutex::scoped(Counter.{ total: 10 }, \ref m -> {
+                let _ = Par::join(
+                    \-> Sync::Mutex::lock(ref m, \mut c -> { c.total += 5 }),
+                    \-> Sync::Mutex::lock(ref m, \mut c -> { c.total += 7 }),
+                )
+                Sync::Mutex::get(ref m).total
             }) {
                 Ok(v) -> v
                 Err(_) -> 0
@@ -1107,24 +1105,24 @@ use std/sys
 fn main() @io -> () {
     with Io::with_host()
     with Sync::with_host()
-    let u8_res = Sys::Atomic::with_cell<U8>(254, \a -> {
-        let _ = Sys::Atomic::fetch_add(a, 5)
-        Sys::Atomic::load(a)
+    let u8_res = Sys::Atomic::with_cell<U8>(254, \ref a -> {
+        let _ = Sys::Atomic::fetch_add(ref a, 5)
+        Sys::Atomic::load(ref a)
     })
-    let u32_res = Sys::Atomic::with_cell<U32>(0xFFFFFFFF, \a -> {
-        let _ = Sys::Atomic::fetch_add(a, 3)
-        Sys::Atomic::load(a)
+    let u32_res = Sys::Atomic::with_cell<U32>(0xFFFFFFFF, \ref a -> {
+        let _ = Sys::Atomic::fetch_add(ref a, 3)
+        Sys::Atomic::load(ref a)
     })
-    let i32_res = Sys::Atomic::with_cell<I32>(-10, \a -> {
-        let _ = Sys::Atomic::fetch_sub(a, 5)
-        match Sys::Atomic::compare_exchange(a, -15, -2) {
-            Ok(_) -> Sys::Atomic::load(a)
+    let i32_res = Sys::Atomic::with_cell<I32>(-10, \ref a -> {
+        let _ = Sys::Atomic::fetch_sub(ref a, 5)
+        match Sys::Atomic::compare_exchange(ref a, -15, -2) {
+            Ok(_) -> Sys::Atomic::load(ref a)
             Err(_) -> 0
         }
     })
-    let b_res = Sys::Atomic::with_cell<bool>(false, \b -> {
-        let _ = Sys::Atomic::swap(b, true)
-        Sys::Atomic::load(b)
+    let b_res = Sys::Atomic::with_cell<bool>(false, \ref b -> {
+        let _ = Sys::Atomic::swap(ref b, true)
+        Sys::Atomic::load(ref b)
     })
     Io::println("{u8_res}|{u32_res}|{i32_res}|{b_res}")
 }

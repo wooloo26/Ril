@@ -2371,7 +2371,7 @@ fn main() @io @no(gc, panic, abort, diverge) -> () {
 #[test]
 fn arena_fixed_oom_cross_frame_lifo_defer_and_dual_arena_in_nogc_and_gc() -> Result<(), String> {
     // 1. `@no(Unbounded)` `Arena::fixed(mut backing)` + cross-frame OOM unwind + LIFO `defer`s + `Array::with_capacity`
-    //    AND `Arena::scoped` + `Arena::current` + `Arena::in_region` dual-arena in `@no(gc)` AOT!
+    //    AND `Arena::scoped` + `as ref outer` + `Arena::in_region` dual-arena in `@no(gc)` AOT!
     let nogc_source = r#"
 use std/eff
 use std/sys
@@ -2411,16 +2411,15 @@ fn run_fixed_oom(mut log: Log) @no(Eff::Unbounded) -> new !<U32, Sys::AllocErr> 
 
 fn run_dual_arena() @no(gc, panic, abort, diverge) -> new !<U32, Sys::AllocErr> {
     with Sys::Arena::scoped(4096)
-    let outer = Sys::Arena::current()
     let mut out_pts: []Pt = Array::with_capacity(8)
     let inner_res: !<Nat, Sys::AllocErr> = {
-        with Sys::Arena::scoped(512)
+        with Sys::Arena::scoped(512) as ref outer
         let mut scratch: []U32 = Array::with_capacity(8)
         recur in(let i, 0..6) {
             Array::push(mut scratch, i * 10)
         }
         recur in(let v, scratch) {
-            with Sys::Arena::in_region(outer)
+            with Sys::Arena::in_region(ref outer)
             let y |> U32 = if v < 1000 { v + 1 } else { 0 }
             Array::push(mut out_pts, .{ x: v, y })
         }
@@ -2487,19 +2486,18 @@ fn main() @io @no(gc, panic, abort, diverge) -> () {
     );
     assert_eq!(output.stdout, b"216\n");
 
-    // 2. GC-mode `Arena::current()` + `Arena::scoped` + `Arena::in_region(gc_outer)` + `Arena::fixed` OOM!
+    // 2. GC-mode `Arena::scoped` + `as ref outer` + `Arena::in_region(ref outer)` + `Arena::fixed` OOM!
     let gc_source = r#"
 use std/io
 use std/sys
 
 fn gc_dual_arena() -> new !<[]int, Sys::AllocErr> {
-    let outer = Sys::Arena::current()
     let mut keep: []int = Array::with_capacity(4)
     let inner = {
-        with Sys::Arena::scoped(1024)
+        with Sys::Arena::scoped(1024) as ref outer
         let scratch: []U32 = [10, 20, 30]
         recur in(let x, scratch) {
-            with Sys::Arena::in_region(outer)
+            with Sys::Arena::in_region(ref outer)
             Array::push(mut keep, x + 1)
         }
     }
@@ -2611,12 +2609,11 @@ fn wrap_items(items: []U32) -> new Holder {
 }
 
 fn main() -> () {
-    let outer = Sys::Arena::current()
     let mut out: []Holder = []
     let res = {
-        with Sys::Arena::scoped(1024)
+        with Sys::Arena::scoped(1024) as ref outer
         let inner: []U32 = [1, 2, 3]
-        with Sys::Arena::in_region(outer)
+        with Sys::Arena::in_region(ref outer)
         Array::push(mut out, wrap_items(inner))
     }
     match res {
@@ -2649,13 +2646,13 @@ fn main() -> () {
         ),
         (
             "escaping RegionToken out of Arena::scoped",
-            Code::E0607,
+            Code::E0528,
             r#"
 use std/sys
 
 fn bad() -> new !<Sys::RegionToken, Sys::AllocErr> {
-    with Sys::Arena::scoped(1024)
-    Sys::Arena::current()
+    with Sys::Arena::scoped(1024) as ref outer
+    outer
 }
 
 fn main() -> () {
@@ -2937,18 +2934,18 @@ fn par_scale(mut xs: [n]U32, factor |> U32) @no(alloc, Eff::Suspend, panic) -> (
     }
 }
 
-fn bump_atomic(a: Sys::Atomic::Cell<U64>, n |> U32) @Sync @no(alloc, Eff::Suspend, panic, abort, diverge) -> U32 {
+fn bump_atomic(ref a: Sys::Atomic::Cell<U64>, n |> U32) @Sync @no(alloc, Eff::Suspend, panic, abort, diverge) -> U32 {
     recur 0..n as i {
-        let _ = Sys::Atomic::fetch_add(a, 1)
+        let _ = Sys::Atomic::fetch_add(ref a, 1)
         recur(i + 1)
     } else {
         n
     }
 }
 
-fn bump_mutex(m: Sync::Mutex::Lock<Counter>, n |> U32) @Sync @no(alloc, Eff::Suspend, panic, abort, diverge) -> () {
+fn bump_mutex(ref m: Sync::Mutex::Lock<Counter>, n |> U32) @Sync @no(alloc, Eff::Suspend, panic, abort, diverge) -> () {
     recur 0..n as i {
-        Sync::Mutex::lock(m, \mut c -> {
+        Sync::Mutex::lock(ref m, \mut c -> {
             c.total = Sys::Bits::wrapping_add_u64(c.total, 3)
             c.hits = Sys::Bits::wrapping_add_u32(c.hits, 1)
             ()
@@ -2980,36 +2977,36 @@ fn main() @io @no(gc) -> () {
 
     with Sync::with_host()
 
-    let atomic_total = Sys::Atomic::with_cell<U64, U64>(0, \a -> {
+    let atomic_total = Sys::Atomic::with_cell<U64, U64>(0, \ref a -> {
         let _ = Par::join(
-            \-> Par::join(\-> bump_atomic(a, 5000), \-> bump_atomic(a, 5000)),
-            \-> Par::join(\-> bump_atomic(a, 5000), \-> bump_atomic(a, 5000)),
+            \-> Par::join(\-> bump_atomic(ref a, 5000), \-> bump_atomic(ref a, 5000)),
+            \-> Par::join(\-> bump_atomic(ref a, 5000), \-> bump_atomic(ref a, 5000)),
         )
-        let cas1 = match Sys::Atomic::compare_exchange(a, 20000, 20042) {
+        let cas1 = match Sys::Atomic::compare_exchange(ref a, 20000, 20042) {
             Ok(p) -> p == 20000
             Err(_) -> false
         }
-        let cas2 = match Sys::Atomic::compare_exchange(a, 0, 1) {
+        let cas2 = match Sys::Atomic::compare_exchange(ref a, 0, 1) {
             Err(cur) -> cur == 20042
             Ok(_) -> false
         }
         Sys::Atomic::fence(order: Sys::Atomic::Order::SeqCst)
-        if cas1 && cas2 { Sys::Atomic::load(a) } else { 0 }
+        if cas1 && cas2 { Sys::Atomic::load(ref a) } else { 0 }
     })
 
-    let mutex_res = Sync::Mutex::scoped<Counter, U64>(Counter.{ total: 0, hits: 0 }, \m -> {
+    let mutex_res = Sync::Mutex::scoped<Counter, U64>(Counter.{ total: 0, hits: 0 }, \ref m -> {
         let _ = Par::join(
-            \-> Par::join(\-> bump_mutex(m, 1000), \-> bump_mutex(m, 1000)),
-            \-> Par::join(\-> bump_mutex(m, 1000), \-> bump_mutex(m, 1000)),
+            \-> Par::join(\-> bump_mutex(ref m, 1000), \-> bump_mutex(ref m, 1000)),
+            \-> Par::join(\-> bump_mutex(ref m, 1000), \-> bump_mutex(ref m, 1000)),
         )
-        let tried = match Sync::Mutex::try_lock(m, \mut c -> {
+        let tried = match Sync::Mutex::try_lock(ref m, \mut c -> {
             c.hits = Sys::Bits::wrapping_add_u32(c.hits, 1)
             c.hits
         }) {
             Some(h) -> h
             None -> 0
         }
-        let snap = Sync::Mutex::get(m)
+        let snap = Sync::Mutex::get(ref m)
         if tried == 4001 && snap.hits == 4001 { snap.total } else { 0 }
     })
     let mutex_total = match mutex_res {
@@ -3111,9 +3108,9 @@ use std/par
 use std/sync
 use std/sys
 
-fn spin_inc(a: Sys::Atomic::Cell<U64>, n: int) @Sync @no(Eff::Suspend) -> int {
+fn spin_inc(cell: Sync::SharedCell::Cell<int>, n: int) @Sync @gc @no(Eff::Suspend) -> int {
     recur 0..n as i {
-        let _ = Sys::Atomic::fetch_add(a, 1)
+        let _ = Sync::SharedCell::store(cell, i + 1)
         recur(i + 1)
     } else {
         n
@@ -3123,21 +3120,20 @@ fn spin_inc(a: Sys::Atomic::Cell<U64>, n: int) @Sync @no(Eff::Suspend) -> int {
 fn main() @io -> () {
     Io::with_host(\-> {
         Sync::with_host(\-> {
-            let panic_sibling_count = Sys::Atomic::with_cell<U64>(0, \a -> {
-                let res = Panic::recover(\-> {
-                    let _ = Par::join<int, int>(
-                        \-> { panic("left_boom"); 0 },
-                        \-> spin_inc(a, 5000),
-                    )
-                    0
-                })
-                let panicked = match res {
-                    Err(_) -> true
-                    Ok(_) -> false
-                }
-                let final_c = Sys::Atomic::load(a)
-                if panicked { final_c } else { 0 }
+            let cell = Sync::SharedCell::create(0)
+            let res = Panic::recover(\-> {
+                let _ = Par::join<int, int>(
+                    \-> { panic("left_boom"); 0 },
+                    \-> spin_inc(cell, 5000),
+                )
+                0
             })
+            let panicked = match res {
+                Err(_) -> true
+                Ok(_) -> false
+            }
+            let final_c = Sync::SharedCell::load(cell)
+            let panic_sibling_count = if panicked { final_c } else { 0 }
 
             let (tx, rx) = match Sync::Channel::bounded<[]int>(4) {
                 Ok(pair) -> pair
@@ -3241,7 +3237,7 @@ use std/par
 use std/sys
 fn main() @no(gc) -> () {
     let mut backing: [512]U8 = [in(let _, 0..512) -> 0]
-    match Sys::Arena::fixed(mut backing, \-> {
+    match Sys::Arena::fixed(mut backing, \ref _ -> {
         let _ = Par::join(
             \-> {
                 let mut a: []U32 = Array::with_capacity(4)
@@ -3316,16 +3312,16 @@ fn main() -> () {
             Code::E0523,
             NoProfile::NONE,
         ),
-        // 8. Sys::Atomic::with_cell handle escape -> E0607
+        // 8. Sys::Atomic::with_cell handle escape -> E0528
         (
             r#"
 use std/sys
 fn main() -> () {
-    let _leaked = Sys::Atomic::with_cell<U64>(0, \a -> a)
+    let _leaked = Sys::Atomic::with_cell<U64>(0, \ref a -> a)
     ()
 }
 "#,
-            Code::E0607,
+            Code::E0528,
             NoProfile::NONE,
         ),
         // 9. Sys::Atomic invalid compile-time ordering -> E0832
@@ -3335,8 +3331,8 @@ use std/sync
 use std/sys
 fn main() @io -> () {
     Sync::with_host(\-> {
-        Sys::Atomic::with_cell<U64>(0, \a -> {
-            let _ = Sys::Atomic::load(a, order: Sys::Atomic::Order::Release)
+        Sys::Atomic::with_cell<U64>(0, \ref a -> {
+            let _ = Sys::Atomic::load(ref a, order: Sys::Atomic::Order::Release)
             ()
         })
     })
@@ -3345,16 +3341,16 @@ fn main() @io -> () {
             Code::E0832,
             NoProfile::NONE,
         ),
-        // 10. Sync::Mutex::scoped handle escape -> E0607
+        // 10. Sync::Mutex::scoped handle escape -> E0528
         (
             r#"
 use std/sync
 fn main() -> () {
-    let _ = Sync::Mutex::scoped(1, \m -> m)
+    let _ = Sync::Mutex::scoped(1, \ref m -> m)
     ()
 }
 "#,
-            Code::E0607,
+            Code::E0528,
             NoProfile::NONE,
         ),
         // 11. Sync::Mutex::lock panicking body rejected (`@no(Suspend, panic)`) -> E0534
@@ -3364,8 +3360,8 @@ use std/sync
 type Boxed = .{ var v: int }
 fn run_bad(flag: bool) @io -> () {
     Sync::with_host(\-> {
-        match Sync::Mutex::scoped(Boxed.{ v: 0 }, \m -> {
-            Sync::Mutex::lock(m, \mut b -> {
+        match Sync::Mutex::scoped(Boxed.{ v: 0 }, \ref m -> {
+            Sync::Mutex::lock(ref m, \mut b -> {
                 b.v = 1
                 if flag { panic("boom") }
                 ()
@@ -3393,7 +3389,7 @@ fn main() @io @no(gc) -> () {
             Ok((tx, rx)) -> {
                 defer Sync::Channel::close_rx(rx)
                 let mut backing: [512]U8 = [in(let _, 0..512) -> 0]
-                match Sys::Arena::fixed(mut backing, \-> {
+                match Sys::Arena::fixed(mut backing, \ref _ -> {
                     let mut local_arr: []U32 = Array::with_capacity(4)
                     Array::push(mut local_arr, 7)
                     match Sync::Channel::try_send(tx, local_arr) { Ok(()) -> (); Err(_) -> () }
@@ -3422,6 +3418,61 @@ fn main() -> () {
 }
 "#,
             Code::E0625,
+            NoProfile::NONE,
+        ),
+        // 14. Unconsumed `Sync::Mutex::create` linear leak -> E0625
+        (
+            r#"
+use std/sync
+fn main() -> () {
+    match Sync::Mutex::create(1) {
+        Ok(_m) -> ()
+        Err(_) -> ()
+    }
+}
+"#,
+            Code::E0625,
+            NoProfile::NONE,
+        ),
+        // 15. Unconsumed `Sys::Atomic::create` linear leak -> E0625
+        (
+            r#"
+use std/sys
+fn main() -> () {
+    match Sys::Atomic::create<U64>(1) {
+        Ok(_a) -> ()
+        Err(_) -> ()
+    }
+}
+"#,
+            Code::E0625,
+            NoProfile::NONE,
+        ),
+        // 16. Omitting `as` on `with` callback with by-value linear parameter -> E0625
+        (
+            r#"
+linear type Tok(int)
+fn with_tok(f: fn(Tok) -> ()) -> () { f(Tok::(1)) }
+fn main() -> () {
+    with with_tok()
+    ()
+}
+"#,
+            Code::E0625,
+            NoProfile::NONE,
+        ),
+        // 17. Passing `.bss` `Sys::Static::Atomic` to `Sys::Atomic::free` rejected by type -> E0305
+        (
+            r#"
+use std/sync
+use std/sys
+let g = Sys::Static::atomic<U32>(0)
+fn main() @io -> () {
+    with Sync::with_host()
+    Sys::Atomic::free(g)
+}
+"#,
+            Code::E0305,
             NoProfile::NONE,
         ),
     ];
@@ -3467,9 +3518,9 @@ fn aligned_ok(addr |> U64 |> Sys::Mmio::Aligned4) -> U64 |> Sys::Mmio::Aligned4 
 fn main() @io -> () {
     with Io::with_host()
     with Sync::with_host()
-    let _ = Sys::Atomic::fetch_add(g_u8, 3)
-    let _ = Sys::Atomic::fetch_add(g_u32, 5)
-    let _ = Sys::Atomic::fetch_sub(g_i32, 6)
+    let _ = Sys::Static::fetch_add(g_u8, 3)
+    let _ = Sys::Static::fetch_add(g_u32, 5)
+    let _ = Sys::Static::fetch_sub(g_i32, 6)
     Sys::Static::with_critical(g_state, \mut s -> {
         if s.count < 1000 {
             s.count = s.count + 9
@@ -3487,9 +3538,9 @@ fn main() @io -> () {
     let rlen = Sys::Static::ring_len(g_ring)
     let a = aligned_ok(0x40000000)
     let a2 = if (a + 4) <= 0xFFFFFFFF { aligned_ok(a + 4) } else { 0 }
-    let u8_v = Sys::Atomic::load(g_u8)
-    let u32_v = Sys::Atomic::load(g_u32)
-    let i32_v = Sys::Atomic::load(g_i32)
+    let u8_v = Sys::Static::load(g_u8)
+    let u32_v = Sys::Static::load(g_u32)
+    let i32_v = Sys::Static::load(g_i32)
     Io::println("{u8_v}|{u32_v}|{i32_v}|{st.count}|{st.bias}|{old_sc}|{new_sc}|{r1}|{r2}|{rlen}|{a2}")
 }
 "#;

@@ -70,14 +70,6 @@ impl<'a> Collector<'a> {
                                 ctx.local_closures
                                     .insert(binding_id, self.ast(ctx.file).expr(*expr).span);
                             }
-                            if let Expr::Call { callee, .. } = &self.ast(ctx.file).expr(*expr).value
-                                && let Expr::Path(p) = &self.ast(ctx.file).expr(*callee).value
-                                && let Some(cid) = self.resolve_def(p.span)
-                                && self.program.hir.intrinsic(cid)
-                                    == Some(Intrinsic::SysArenaCurrent)
-                            {
-                                ctx.region_tokens.insert(binding_id, ctx.arena_depth);
-                            }
                             let immutable_slot = !binding.storage.variable
                                 && binding.storage.slot_path.is_none()
                                 && binding.storage.slot_expr.is_none()

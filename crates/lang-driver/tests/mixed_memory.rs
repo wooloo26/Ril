@@ -263,13 +263,12 @@ type NestedOut = .{ p: Pair, alt: ?f64, sum_u32 |> U32, sum_f64: f64 }
 
 fn nested_evac() @no(gc) -> new !<NestedOut, Sys::AllocErr> {
     with Sys::Arena::scoped(131072)
-    let outer_tok = Sys::Arena::current()
     let mut outer_ints: []U32 = Array::with_capacity(8)
     let mut outer_floats: []f64 = Array::with_capacity(8)
     let mut outer_pairs: []Pair = Array::with_capacity(8)
     let ptr_bits: int |> U64 = 0x4029_0000_0000_0010
     let inner_res: !<Pair, Sys::AllocErr> = {
-        with Sys::Arena::scoped(32768)
+        with Sys::Arena::scoped(32768) as ref outer_tok
         let mut scratch_ints: []U32 = Array::with_capacity(8)
         let mut scratch_floats: []f64 = Array::with_capacity(8)
         recur in(let i, 0..8) {
@@ -281,7 +280,7 @@ fn nested_evac() @no(gc) -> new !<NestedOut, Sys::AllocErr> {
             }
             Array::push(mut scratch_ints, v_u32)
             Array::push(mut scratch_floats, f)
-            with Sys::Arena::in_region(outer_tok)
+            with Sys::Arena::in_region(ref outer_tok)
             Array::push(mut outer_ints, v_u32)
             Array::push(mut outer_floats, f)
             Array::push(mut outer_pairs, .{ k: i, v: f })

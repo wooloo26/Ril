@@ -493,9 +493,9 @@ fn test_ring_with_host_real_file_write_and_read() @io -> () {
 }
 
 fn stacked_mutex_helper() @Sync -> new !<int, Sys::AllocErr> {
-    with Sync::Mutex::scoped(10)? as m1
-    with Sync::Mutex::scoped(32)? as m2
-    Ok(Sync::Mutex::get(m1) + Sync::Mutex::get(m2))
+    with Sync::Mutex::scoped(10)? as ref m1
+    with Sync::Mutex::scoped(32)? as ref m2
+    Ok(Sync::Mutex::get(ref m1) + Sync::Mutex::get(ref m2))
 }
 
 meta(Testing::Test)
@@ -515,9 +515,9 @@ fn test_with_as_parameterized_and_fallible_sugar() -> () {
     Testing::eq(xs?[3], Some(40))
 
     let atomic_val = {
-        with Sys::Atomic::with_cell<U64>(5) as a
-        let _ = Sys::Atomic::fetch_add(a, 7)
-        Sys::Atomic::load(a)
+        with Sys::Atomic::with_cell<U64>(5) as ref a
+        let _ = Sys::Atomic::fetch_add(ref a, 7)
+        Sys::Atomic::load(ref a)
     }
     Testing::eq(atomic_val, 12)
 

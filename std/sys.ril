@@ -19,6 +19,8 @@ use std/prim::(
 )
 
 pkg use std/prim::U62
+-- Re-exported zero-GC allocation error (`AllocErr`) and linear manual buffer handle (`Buffer<T>`).
+pub use std/prim::(AllocErr, Buffer)
 
 -- Static predicate accepting power-of-two byte alignments between `1` and `4096`.
 pub type Pow2Align = \n: int -> in(n, 1..=4096) && (n & (n - 1)) == 0
@@ -36,14 +38,6 @@ pub type Layout(.{
 -- exported bare-metal interrupt handler symbol (`void SYMBOL(void)` in C11).
 meta(Meta::AttrSpec::(.{ targets: [Meta::AttrTarget::Fn], unique: true }))
 pub type Interrupt(str)
-
--- Error returned when a manual zero-GC allocation fails.
-pub type AllocErr {
-    -- The host allocator could not satisfy the request.
-    OutOfMemory
-    -- The requested element or byte count was zero.
-    ZeroLength
-}
 
 -- Error returned when a fixed-capacity formatting or parsing operation fails.
 pub type FmtErr {
@@ -77,10 +71,6 @@ pub let type IoErr {
     OsError(I32)
 }
 
--- Must-consume linear handle to a manually managed, non-GC heap buffer of `T`.
--- Release buffers with `Sys::Buf::free` (typically via `defer Sys::Buf::free(buf)`).
-pub use std/prim::Buffer
-
 -- Standard input file descriptor (`0`).
 pub meta let STDIN_FD: int = 0
 
@@ -95,10 +85,11 @@ pub meta let STDERR_FD: int = 2
 meta(Meta::ThreadLocal)
 pub linear type Region(pkg I64)
 
--- Non-escaping lexical region token captured by `Sys::Arena::current` for
--- dual-arena allocation switching via `Sys::Arena::in_region`.
+-- Scoped linear token representing the parent allocation region passed into
+-- `Sys::Arena::{fixed, frame, scoped}` for dual-arena allocation switching via
+-- `Sys::Arena::in_region`.
 meta(Meta::ThreadLocal)
-pub type RegionToken(pkg I64)
+pub linear type RegionToken(pkg I64)
 
 -- Terminates the process immediately with exit status `code` without touching the GC runtime.
 meta(Platform::Targets::(Platform::NATIVE_SYS_TARGETS))
@@ -522,40 +513,39 @@ pub sub Arena {
         raw_free(h)
     }
 
-    -- Runs `action` with `backing` installed as a fixed-capacity zero-malloc bump arena.
+    -- Runs `action` with `backing` installed as a fixed-capacity zero-malloc bump arena,
+    -- passing a scoped `ref RegionToken` handle to the enclosing parent allocation region.
     -- Exclusively locks `backing`, discharges `gc`/`alloc`/OOM without touching the OS
     -- allocator, and returns `Err(AllocErr::OutOfMemory)` after LIFO `defer` unwind on OOM.
     -- lint: allow(explicit_forbid_alloc_gc) -- discharges inner gc/alloc into fixed caller buffer
     pub fn fixed<B: MutByteSeq, T, @E>(
         mut backing: B,
-        via action: fn() @E @no(ctl) & -> infer T,
+        via action: fn(ref Super::RegionToken) @E @no(ctl) & -> infer T,
     ) @E @no(alloc, ctl) -> new !<T, Super::AllocErr>
 
-    -- Runs `action` with `arena` installed as the active reusable bump frame.
+    -- Runs `action` with `arena` installed as the active reusable bump frame, passing a
+    -- scoped `ref RegionToken` handle to the enclosing parent allocation region.
     -- Discharges `gc`/OOM, rewinds `arena` in `O(1)` (freeing overflow chunks) on exit or
     -- unwind, and returns `Err(AllocErr::OutOfMemory)` on allocation failure.
     -- lint: allow(explicit_forbid_alloc_gc) -- discharges inner gc into reusable bump arena
     pub fn frame<T, @E>(
         mut arena: Super::Region,
-        via action: fn() @E @no(ctl) & -> infer T,
+        via action: fn(ref Super::RegionToken) @E @no(ctl) & -> infer T,
     ) @E @alloc @no(gc, ctl) -> new !<T, Super::AllocErr>
 
     -- Runs `action` inside a freshly allocated temporary bump arena of `capacity` bytes,
+    -- passing a scoped `ref RegionToken` handle to the enclosing parent allocation region,
     -- automatically freeing it on exit or unwind and returning `Err(AllocErr::OutOfMemory)`
     -- on allocation failure.
     -- lint: allow(explicit_forbid_alloc_gc) -- discharges inner gc into temporary bump arena
     pub fn scoped<T, @E>(
         capacity |> Nat,
-        via action: fn() @E @no(ctl) & -> infer T,
+        via action: fn(ref Super::RegionToken) @E @no(ctl) & -> infer T,
     ) @E @alloc @no(gc, ctl) -> new !<T, Super::AllocErr>
-
-    -- Captures a non-escaping lexical token representing the currently active allocation
-    -- region (an enclosing `Arena::{fixed, frame, scoped}` or the caller/GC region).
-    pub fn current() @no(ctl) -> Super::RegionToken
 
     -- Temporarily switches the active allocation region inside `action` to `token`.
     pub fn in_region<T, @E>(
-        token: Super::RegionToken,
+        ref token: Super::RegionToken,
         via action: fn() @E @no(ctl) & -> infer T,
     ) @E @no(ctl) -> infer T
 }
@@ -1416,10 +1406,11 @@ pub sub Atomic {
             )
     }
 
-    -- Portable width-specialized hardware atomic memory cell handle.
-    pub type Cell<T>(pkg I64)
+    -- Must-consume portable width-specialized hardware atomic memory cell handle.
+    -- Free heap-allocated cells with `Sys::Atomic::free` (typically via `defer`).
+    pub linear type Cell<T>(pkg I64)
 
-    meta fn load_order_code(o: Order) -> 0..=4 {
+    pkg meta fn load_order_code(o: Order) -> 0..=4 {
         match o {
             Order::Relaxed -> 0
             Order::Acquire -> 1
@@ -1429,7 +1420,7 @@ pub sub Atomic {
         }
     }
 
-    meta fn store_order_code(o: Order) -> 0..=4 {
+    pkg meta fn store_order_code(o: Order) -> 0..=4 {
         match o {
             Order::Relaxed -> 0
             Order::Release -> 2
@@ -1439,7 +1430,7 @@ pub sub Atomic {
         }
     }
 
-    meta fn rmw_order_code(o: Order) -> 0..=4 {
+    pkg meta fn rmw_order_code(o: Order) -> 0..=4 {
         match o {
             Order::Relaxed -> 0
             Order::Acquire -> 1
@@ -1461,12 +1452,12 @@ pub sub Atomic {
 
     fn raw_alloc<T |> AtomicTarget>(init: T) -> I64
     fn raw_free(handle |> I64) @Sync -> ()
-    fn raw_load<T |> AtomicTarget>(handle |> I64, order |> 0..=4) @Sync -> T
-    fn raw_store<T |> AtomicTarget>(handle |> I64, val: T, order |> 0..=4) @Sync -> ()
-    fn raw_swap<T |> AtomicTarget>(handle |> I64, val: T, order |> 0..=4) @Sync -> T
-    fn raw_fetch_add<T |> AtomicInt>(handle |> I64, delta: T, order |> 0..=4) @Sync -> T
-    fn raw_fetch_sub<T |> AtomicInt>(handle |> I64, delta: T, order |> 0..=4) @Sync -> T
-    fn raw_cas<T |> AtomicTarget>(
+    pkg fn raw_load<T |> AtomicTarget>(handle |> I64, order |> 0..=4) @Sync -> T
+    pkg fn raw_store<T |> AtomicTarget>(handle |> I64, val: T, order |> 0..=4) @Sync -> ()
+    pkg fn raw_swap<T |> AtomicTarget>(handle |> I64, val: T, order |> 0..=4) @Sync -> T
+    pkg fn raw_fetch_add<T |> AtomicInt>(handle |> I64, delta: T, order |> 0..=4) @Sync -> T
+    pkg fn raw_fetch_sub<T |> AtomicInt>(handle |> I64, delta: T, order |> 0..=4) @Sync -> T
+    pkg fn raw_cas<T |> AtomicTarget>(
         handle |> I64,
         expected: T,
         desired: T,
@@ -1475,14 +1466,14 @@ pub sub Atomic {
     ) @Sync -> new !<T, T>
     fn raw_fence(order |> 0..=4) @Sync -> ()
 
-    -- Runs `action` with a zero-allocation stack-resident `Cell<T>` initialized to `init`.
-    -- The handle cannot escape `action` (`E0607`). Safe in `@no(alloc)` and `--freestanding`.
+    -- Runs `action` with a zero-allocation stack-resident `ref Cell<T>` initialized to `init`.
+    -- The scoped linear handle cannot escape `action` (`E0528`). Safe in `@no(alloc)` and `--freestanding`.
     pub fn with_cell<T |> AtomicTarget, R, @E>(
         init: T,
-        via action: fn(Cell<T>) @E @no(ctl) & -> infer R,
+        via action: fn(ref Cell<T>) @E @no(ctl) & -> infer R,
     ) @E @no(ctl) -> infer R
 
-    -- Allocates a heap-backed `Cell<T>` initialized to `init`.
+    -- Allocates a must-consume heap-backed `Cell<T>` initialized to `init`.
     pub fn create<T |> AtomicTarget>(init: T)
         @alloc @no(Eff::Suspend)
         -> new !<Cell<T>, Super::AllocErr> {
@@ -1494,14 +1485,15 @@ pub sub Atomic {
         }
     }
 
-    -- Frees a heap-backed `Cell<T>` allocated by `create`.
+    -- Consumes and frees a heap-backed `Cell<T>` allocated by `create`.
     pub fn free<T |> AtomicTarget>(a: Cell<T>) @Sync @no(Eff::Suspend) -> () {
-        raw_free(a._)
+        let Cell::(h) = a
+        raw_free(h)
     }
 
     -- Atomically loads the current `T` value from `a` using `order` (default `SeqCst`).
     pub fn load<T |> AtomicTarget>(
-        a: Cell<T>,
+        ref a: Cell<T>,
         meta order: Order = Order::SeqCst,
     ) @Sync @no(Eff::Suspend) -> T {
         raw_load<T>(a._, meta load_order_code(order))
@@ -1509,7 +1501,7 @@ pub sub Atomic {
 
     -- Atomically stores `val` into `a` using `order` (default `SeqCst`).
     pub fn store<T |> AtomicTarget>(
-        a: Cell<T>,
+        ref a: Cell<T>,
         val: T,
         meta order: Order = Order::SeqCst,
     ) @Sync @no(Eff::Suspend) -> () {
@@ -1518,7 +1510,7 @@ pub sub Atomic {
 
     -- Atomically replaces `a` with `val` and returns the previous value.
     pub fn swap<T |> AtomicTarget>(
-        a: Cell<T>,
+        ref a: Cell<T>,
         val: T,
         meta order: Order = Order::SeqCst,
     ) @Sync @no(Eff::Suspend) -> T {
@@ -1527,7 +1519,7 @@ pub sub Atomic {
 
     -- Atomically adds `delta` to `a` (wrapping at the element width) and returns the previous value.
     pub fn fetch_add<T |> AtomicInt>(
-        a: Cell<T>,
+        ref a: Cell<T>,
         delta: T,
         meta order: Order = Order::SeqCst,
     ) @Sync @no(Eff::Suspend) -> T {
@@ -1536,7 +1528,7 @@ pub sub Atomic {
 
     -- Atomically subtracts `delta` from `a` (wrapping at the element width) and returns the previous value.
     pub fn fetch_sub<T |> AtomicInt>(
-        a: Cell<T>,
+        ref a: Cell<T>,
         delta: T,
         meta order: Order = Order::SeqCst,
     ) @Sync @no(Eff::Suspend) -> T {
@@ -1546,7 +1538,7 @@ pub sub Atomic {
     -- Atomically compares `a` against `expected` and swaps in `desired` on match.
     -- Returns `Ok(expected)` on exchange or `Err(actual)` on mismatch.
     pub fn compare_exchange<T |> AtomicTarget>(
-        a: Cell<T>,
+        ref a: Cell<T>,
         expected: T,
         desired: T,
         meta success: Order = Order::SeqCst,
@@ -1607,6 +1599,10 @@ pub sub Static {
     use std/meta
     use std/prim::(I64, None, Positive, Some, Sync, U8)
 
+    -- Handle to a statically allocated `.bss` hardware atomic cell holding `T`.
+    -- Non-linear because `.bss` storage lives for the lifetime of the program and cannot be freed.
+    pub type Atomic<T>(pkg I64)
+
     -- Handle to a statically allocated `.bss` critical-section cell holding a flat value `T`.
     meta(Meta::Owns<T>)
     pub type CriticalCell<T>(pkg I64)
@@ -1615,7 +1611,69 @@ pub sub Static {
     pub type IrqRing(pkg I64)
 
     -- Declares a `.bss` static atomic cell initialized to compile-time constant `init`.
-    pub fn atomic<T |> Super::Atomic::AtomicTarget>(meta init: T) -> Super::Atomic::Cell<T>
+    pub fn atomic<T |> Super::Atomic::AtomicTarget>(meta init: T) -> Atomic<T>
+
+    -- Atomically loads the current `T` value from static slot `a` using `order` (default `SeqCst`).
+    pub fn load<T |> Super::Atomic::AtomicTarget>(
+        a: Atomic<T>,
+        meta order: Super::Atomic::Order = Super::Atomic::Order::SeqCst,
+    ) @Sync @no(Eff::Suspend) -> T {
+        Super::Atomic::raw_load<T>(a._, meta Super::Atomic::load_order_code(order))
+    }
+
+    -- Atomically stores `val` into static slot `a` using `order` (default `SeqCst`).
+    pub fn store<T |> Super::Atomic::AtomicTarget>(
+        a: Atomic<T>,
+        val: T,
+        meta order: Super::Atomic::Order = Super::Atomic::Order::SeqCst,
+    ) @Sync @no(Eff::Suspend) -> () {
+        Super::Atomic::raw_store<T>(a._, val, meta Super::Atomic::store_order_code(order))
+    }
+
+    -- Atomically replaces static slot `a` with `val` and returns the previous value.
+    pub fn swap<T |> Super::Atomic::AtomicTarget>(
+        a: Atomic<T>,
+        val: T,
+        meta order: Super::Atomic::Order = Super::Atomic::Order::SeqCst,
+    ) @Sync @no(Eff::Suspend) -> T {
+        Super::Atomic::raw_swap<T>(a._, val, meta Super::Atomic::rmw_order_code(order))
+    }
+
+    -- Atomically adds `delta` to static slot `a` (wrapping at the element width) and returns the previous value.
+    pub fn fetch_add<T |> Super::Atomic::AtomicInt>(
+        a: Atomic<T>,
+        delta: T,
+        meta order: Super::Atomic::Order = Super::Atomic::Order::SeqCst,
+    ) @Sync @no(Eff::Suspend) -> T {
+        Super::Atomic::raw_fetch_add<T>(a._, delta, meta Super::Atomic::rmw_order_code(order))
+    }
+
+    -- Atomically subtracts `delta` from static slot `a` (wrapping at the element width) and returns the previous value.
+    pub fn fetch_sub<T |> Super::Atomic::AtomicInt>(
+        a: Atomic<T>,
+        delta: T,
+        meta order: Super::Atomic::Order = Super::Atomic::Order::SeqCst,
+    ) @Sync @no(Eff::Suspend) -> T {
+        Super::Atomic::raw_fetch_sub<T>(a._, delta, meta Super::Atomic::rmw_order_code(order))
+    }
+
+    -- Atomically compares static slot `a` against `expected` and swaps in `desired` on match.
+    -- Returns `Ok(expected)` on exchange or `Err(actual)` on mismatch.
+    pub fn compare_exchange<T |> Super::Atomic::AtomicTarget>(
+        a: Atomic<T>,
+        expected: T,
+        desired: T,
+        meta success: Super::Atomic::Order = Super::Atomic::Order::SeqCst,
+        meta failure: Super::Atomic::Order = Super::Atomic::Order::SeqCst,
+    ) @Sync @no(Eff::Suspend) -> new !<T, T> {
+        Super::Atomic::raw_cas<T>(
+            a._,
+            expected,
+            desired,
+            meta Super::Atomic::rmw_order_code(success),
+            meta Super::Atomic::load_order_code(failure),
+        )
+    }
 
     -- Declares a `.bss` static critical-section cell initialized to compile-time constant `init`.
     pub fn critical_cell<T |> Meta::FlatTarget>(meta init: T) -> CriticalCell<T>

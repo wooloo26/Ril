@@ -434,12 +434,12 @@ fn parallel_demo() @io -> int {
     let mut xs = [1, 2, 3, 4]
     par_scale(mut xs, 2)
     let res = {
-        with Sync::Mutex::scoped(Counter.{ total: 0 }) as m
+        with Sync::Mutex::scoped(Counter.{ total: 0 }) as ref m
         let _ = Par::join(
-            \-> Sync::Mutex::lock(m, \mut c -> { c.total += 10 }),
-            \-> Sync::Mutex::lock(m, \mut c -> { c.total += 20 }),
+            \-> Sync::Mutex::lock(ref m, \mut c -> { c.total += 10 }),
+            \-> Sync::Mutex::lock(ref m, \mut c -> { c.total += 20 }),
         )
-        Sync::Mutex::get(m).total
+        Sync::Mutex::get(ref m).total
     }
     let mtotal = match res {
         Ok(v) -> v

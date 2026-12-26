@@ -156,6 +156,32 @@ impl Checker<'_> {
         let mut parameters = Vec::new();
         let mut closure_param_ids: Vec<Option<lang_hir::DefinitionId>> = Vec::new();
         let mut closure_explicit_guards: Vec<(usize, syntax::Path)> = Vec::new();
+        if params.is_empty()
+            && self.ast(env.ctx.file).is_synthetic_span(span)
+            && let Some(exp) = expected_call
+            && !exp.parameters.is_empty()
+        {
+            for exp_param in &exp.parameters {
+                if matches!(exp_param.mode, Mode::Plain | Mode::New | Mode::Via)
+                    && self.is_must_consume_ty(&local, &exp_param.ty)
+                    && !env.flags.shadow
+                {
+                    self.error(
+                        Code::E0625,
+                        span,
+                        "with expression omits 'as' binding for must-consume linear callback parameter",
+                    );
+                }
+                parameters.push(Parameter {
+                    label: None,
+                    mode: exp_param.mode,
+                    ty: exp_param.ty.clone(),
+                    optional: false,
+                    is_meta: exp_param.is_meta,
+                });
+                closure_param_ids.push(None);
+            }
+        }
         for (index, item) in params.iter().enumerate() {
             if item.is_meta {
                 self.declare_meta_key(&mut local, item);

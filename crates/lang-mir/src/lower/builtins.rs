@@ -945,7 +945,7 @@ impl Builder<'_, '_> {
         let saved_locals = self.locals.clone();
         let is_inline_closure = matches!(
             &self.tir().expr(action_expr).kind,
-            TirExpr::Closure { params, .. } if params.is_empty()
+            TirExpr::Closure { params, .. } if params.len() == 1
         );
         let names: Vec<_> = if is_inline_closure {
             saved_locals.keys().copied().collect()
@@ -956,6 +956,7 @@ impl Builder<'_, '_> {
         let join = self.block(names.len() + 1);
         self.traps.push((outer_scope_depth, caught));
 
+        let parent_tok = self.runtime(RuntimeOp::ArenaCurrent, Vec::new());
         let token = match kind {
             Intrinsic::SysArenaFixed => {
                 // 160 bytes stack-resident `SysArenaHeader` + `ArenaChunk` + `ArenaScopeFrame` (0 malloc).
@@ -970,14 +971,20 @@ impl Builder<'_, '_> {
         self.arena_depth += 1;
 
         let result = if let TirExpr::Closure { params, body } = &self.tir().expr(action_expr).kind
-            && params.is_empty()
+            && let [parent_param] = params.as_slice()
         {
+            let parent_param = parent_param.clone();
             let body = *body;
             let body_scope_depth = self.scopes.len();
             let end = self.block(names.len() + 1);
             let old_inline_return =
                 self.inline_return
                     .replace((end, body_scope_depth, names.clone()));
+            if let Some(pat) = parent_param.pattern {
+                self.bind(pat, parent_tok)?;
+            } else if let Some(def) = parent_param.def {
+                self.bind_param_def(def, parent_tok);
+            }
             let body_res = self.expr(body);
             self.inline_return = old_inline_return;
             let body_val = body_res?;
@@ -999,7 +1006,7 @@ impl Builder<'_, '_> {
                 .ok_or_else(|| self.unsupported(span, "arena boundary result"))?
         } else {
             let closure = self.expr(action_expr)?;
-            self.invoke_closure(closure, Vec::new())
+            self.invoke_closure(closure, vec![parent_tok])
         };
 
         self.arena_depth -= 1;

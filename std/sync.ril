@@ -7,7 +7,6 @@ use std/eff
 use std/prim::(I64, Positive)
 pub use std/meta::Portable
 pub use std/prim::Sync
-use std/sys
 
 fn sync_fence_raw() @io @no(Eff::Suspend) -> ()
 
@@ -22,48 +21,47 @@ pub fn with_host<T, @E>(via action: fn() @Sync @E & -> infer T) @io @E -> infer 
 -- section (`@no(Eff::Suspend, panic)`), eliminating lock poisoning and preserving static invariants.
 pub sub Mutex {
     use std/eff
-    use std/prim::(I64, Sync)
+    use std/prim::(AllocErr, I64, Sync)
     use std/meta
-    use std/sys
 
-    -- Deeply immutable portable handle to a mutex-guarded value of type `T`.
-    -- Shared across threads via plain `let` without reference-count cloning.
+    -- Must-consume portable handle to a mutex-guarded value of type `T`.
+    -- Free heap-allocated locks with `Sync::Mutex::free` (typically via `defer`).
     meta(Meta::Owns<T>)
-    pub type Lock<T>(pkg I64)
+    pub linear type Lock<T>(pkg I64)
 
-    -- Allocates a new mutex initialized with `init`. Requires `T` to satisfy `Portable`
+    -- Allocates a new must-consume mutex initialized with `init`. Requires `T` to satisfy `Portable`
     -- and `init` to originate from static, GC, or owned-heap storage (`E0607` on local arena values).
     pub fn create<T |> Super::Portable>(init: T)
         @alloc @no(Eff::Suspend) &detach(init)
-        -> new !<Lock<T>, Sys::AllocErr>
+        -> new !<Lock<T>, AllocErr>
 
-    -- Runs `body` with a mutex initialized to `init`, automatically freeing the mutex on exit.
+    -- Runs `body` with a scoped `ref Lock<T>` initialized to `init`, automatically freeing the mutex on exit.
     pub fn scoped<T |> Super::Portable, R, @E>(
         init: T,
-        via body: fn(Lock<T>) @E @no(ctl) & -> infer R,
-    ) @E @alloc @no(ctl) &detach(init) -> new !<R, Sys::AllocErr>
+        via body: fn(ref Lock<T>) @E @no(ctl) & -> infer R,
+    ) @E @alloc @no(ctl) &detach(init) -> new !<R, AllocErr>
 
     -- Acquires `m`, invokes `body(mut guarded)` inside a panic-free, non-suspending critical
     -- section, releases `m`, and returns `body`'s result.
     pub fn lock<T |> Meta::SharedObject, R, @E>(
-        m: Lock<T>,
+        ref m: Lock<T>,
         via body: fn(mut T) @E @no(Eff::Suspend, panic) & -> infer R,
     ) @Sync @E @no(Eff::Suspend) -> infer R
 
     -- Attempts to acquire `m` without blocking. Returns `Some(result)` if acquired,
     -- or `None` if another thread currently holds `m`.
     pub fn try_lock<T |> Meta::SharedObject, R, @E>(
-        m: Lock<T>,
+        ref m: Lock<T>,
         via body: fn(mut T) @E @no(Eff::Suspend, panic) & -> infer R,
     ) @Sync @E @no(Eff::Suspend) -> new ?R
 
     -- Acquires `m`, copies out a value-typed or immutable snapshot, and releases `m`.
-    pub fn get<T>(m: Lock<T>) @Sync @no(Eff::Suspend) -> T
+    pub fn get<T>(ref m: Lock<T>) @Sync @no(Eff::Suspend) -> T
 
     -- Acquires `m`, replaces the stored value with `val`, and releases `m`.
-    pub fn set<T>(m: Lock<T>, val: T) @Sync @no(Eff::Suspend) &detach(val) -> ()
+    pub fn set<T>(ref m: Lock<T>, val: T) @Sync @no(Eff::Suspend) &detach(val) -> ()
 
-    -- Destroys and frees a mutex created by `Mutex::create`.
+    -- Consumes and frees a mutex created by `Mutex::create`.
     pub fn free<T>(m: Lock<T>) @Sync @no(Eff::Suspend) -> ()
 }
 
@@ -72,8 +70,7 @@ pub sub Mutex {
 pub sub Channel {
     use std/eff
     use std/meta
-    use std/prim::(I64, Positive, Sync)
-    use std/sys
+    use std/prim::(AllocErr, I64, Positive, Sync)
 
     -- Deeply immutable portable sender handle, freely shared across threads via plain `let`.
     meta(Meta::Owns<T>)
@@ -108,7 +105,7 @@ pub sub Channel {
     -- Creates a bounded channel with buffer capacity `cap >= 1`.
     pub fn bounded<T |> Super::Portable>(cap |> Positive)
         @alloc @no(Eff::Suspend)
-        -> new !<(Tx<T>, Rx<T>), Sys::AllocErr>
+        -> new !<(Tx<T>, Rx<T>), AllocErr>
 
     -- Sends `value` into `tx`, blocking if the channel buffer is full.
     pub fn send<T>(tx: Tx<T>, value: T) @Sync @no(ctl) &detach(value) -> new !<(), SendErr<T>>

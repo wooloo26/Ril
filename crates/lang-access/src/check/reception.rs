@@ -1071,7 +1071,6 @@ impl Analyzer<'_> {
         if self.program.is_value(self.ty(span))
             && !self.program.is_must_consume(self.ty(span))
             && value.token_region.is_none()
-            && !value.origins().any(|o| o.region_token_scope.is_some())
         {
             value.roots.clear();
             value.members.clear();
@@ -1245,17 +1244,6 @@ impl Analyzer<'_> {
                     }
                 }
             }
-        }
-        if value.origins().any(|origin| {
-            origin
-                .region_token_scope
-                .is_some_and(|scope| ContextInner::span_encloses(ctx.scope, scope))
-        }) {
-            self.error(
-                Code::E0607,
-                span,
-                "region token cannot escape its lexical scope",
-            );
         }
         ctx.return_values.push(value);
     }

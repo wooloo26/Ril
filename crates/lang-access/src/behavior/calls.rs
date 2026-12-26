@@ -89,6 +89,16 @@ impl<'a> Collector<'a> {
                     body,
                 } = &action_node.value
                 {
+                    let injected_token = if intr != Intrinsic::SysArenaInRegion
+                        && let Some(first_param) = params.first()
+                        && let Some(name) = &first_param.name
+                        && let Some(param_id) = self.resolve_def(name.span)
+                    {
+                        let prev = ctx.region_tokens.insert(param_id, ctx.arena_depth);
+                        Some((param_id, prev))
+                    } else {
+                        None
+                    };
                     self.walk_closure_expr(
                         ctx,
                         action_node.span,
@@ -98,6 +108,13 @@ impl<'a> Collector<'a> {
                         target_depth,
                         all_fns,
                     );
+                    if let Some((param_id, prev)) = injected_token {
+                        if let Some(old_depth) = prev {
+                            ctx.region_tokens.insert(param_id, old_depth);
+                        } else {
+                            ctx.region_tokens.remove(&param_id);
+                        }
+                    }
                 } else {
                     self.walk_expr(ctx, action_arg, all_fns);
                 }

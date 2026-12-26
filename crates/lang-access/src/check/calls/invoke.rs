@@ -176,14 +176,16 @@ impl<'p> Analyzer<'p> {
                         "detached callable cannot capture live mutable state",
                     );
                 }
-                if cb.members.values().flat_map(Datum::origins).any(|o| {
-                    o.region_token_scope.is_some()
-                        || matches!(o.alloc_region, AllocRegion::Local { .. })
-                }) {
+                if cb
+                    .members
+                    .values()
+                    .flat_map(Datum::origins)
+                    .any(|o| matches!(o.alloc_region, AllocRegion::Local { .. }))
+                {
                     self.error(
                         Code::E0607,
                         err_span,
-                        "detached callable cannot capture scoped or arena-allocated value",
+                        "detached callable cannot capture arena-allocated value",
                     );
                 }
             }
@@ -233,13 +235,6 @@ impl<'p> Analyzer<'p> {
         let val_ty = self.ty(val_span);
         let is_flat_copy = self.program.is_immediate_nogc_scalar(val_ty)
             || self.program.flat_sret_bytes(val_ty).is_some();
-        if val_datum.origins().any(|o| o.region_token_scope.is_some()) {
-            self.error(
-                Code::E0607,
-                val_span,
-                "scoped handle or region token cannot escape across &detach boundary",
-            );
-        }
         if !is_flat_copy
             && val_datum.origins().any(|o| {
                 matches!(o.alloc_region, AllocRegion::Local { .. })
@@ -1045,6 +1040,7 @@ impl<'p> Analyzer<'p> {
                     )
                 {
                     let depth = (arg_ctx.arena_stack.len() as u32) + 1;
+                    arg_ctx.parent_token_region = Some(ctx.active_region);
                     arg_ctx.arena_stack.push(ArenaFrame {
                         scope: call_span,
                         depth,
@@ -1068,17 +1064,6 @@ impl<'p> Analyzer<'p> {
                         .and_then(|(_, _, xs)| xs.roots.first().map(|r| r.alloc_region))
                         .unwrap_or(ctx.active_region);
                     arg_ctx.split_slice_region = Some(xs_region);
-                } else if index == 1
-                    && matches!(
-                        intrinsic,
-                        Some(
-                            lang_hir::Intrinsic::AtomicWithCell
-                                | lang_hir::Intrinsic::StaticWithCritical
-                                | lang_hir::Intrinsic::MutexWith
-                        )
-                    )
-                {
-                    arg_ctx.scoped_param_token = Some(call_span);
                 } else if parameter.is_some_and(|p| {
                     matches!(
                         Self::param_detach_kind(&p.ty),

@@ -627,7 +627,6 @@ impl Analyzer<'_> {
         if self.program.is_value(self.ty(span))
             && !self.program.is_must_consume(self.ty(span))
             && value.token_region.is_none()
-            && !value.origins().any(|o| o.region_token_scope.is_some())
         {
             value.roots.clear();
             value.members.clear();

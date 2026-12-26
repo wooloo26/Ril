@@ -199,7 +199,6 @@ pub enum Intrinsic {
     SysArenaFixed,
     SysArenaFrame,
     SysArenaScoped,
-    SysArenaCurrent,
     SysArenaInRegion,
     SysWriteBuf,
     SysReadBuf,

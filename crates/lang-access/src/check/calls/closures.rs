@@ -472,10 +472,18 @@ impl Analyzer<'_> {
         inner.active_region = ctx.active_region;
         inner.via.clone_from(&ctx.via);
         inner.member_via = ctx.member_via;
-        inner.formals = params
-            .iter()
-            .map(|param| param.name.as_ref().map(|name| name.span))
-            .collect();
+        inner.formals = if params.is_empty()
+            && self.ast(ctx.file).is_synthetic_span(node.span)
+            && let Ty::Callable(sig) = self.ty(node.span)
+            && !sig.parameters.is_empty()
+        {
+            vec![None; sig.parameters.len()]
+        } else {
+            params
+                .iter()
+                .map(|param| param.name.as_ref().map(|name| name.span))
+                .collect()
+        };
         locals.enter_capture_storage(node.span, &inner.formals, |_| true);
         if ctx.allow_scoped_linear_capture {
             for (&decl, slot) in &mut locals.slots {
@@ -569,7 +577,7 @@ impl Analyzer<'_> {
                 }
                 let mut value = if is_value
                     && !is_must_consume
-                    && !(param_index == 0 && ctx.scoped_param_token.is_some())
+                    && !(param_index == 0 && ctx.parent_token_region.is_some())
                 {
                     Datum::default()
                 } else {
@@ -609,14 +617,14 @@ impl Analyzer<'_> {
                         );
                     }
                 }
+                if param_index == 0
+                    && let Some(parent_region) = ctx.parent_token_region
+                {
+                    value.token_region = Some(parent_region);
+                }
                 value.transform(&mut |origin| {
                     origin.dependencies.insert(name.span.into());
                     origin.enter_formal(inner.owner, p.mode);
-                    if param_index == 0
-                        && let Some(scope) = ctx.scoped_param_token
-                    {
-                        origin.region_token_scope = Some(scope);
-                    }
                     if param_index < 2
                         && let Some(region) = ctx.split_slice_region
                     {
@@ -701,8 +709,7 @@ impl Analyzer<'_> {
             let body_span = self.ast(ctx.file).expr(*body).span;
             if self.program.is_must_consume(self.ty(body_span))
                 && output
-                    .roots
-                    .iter()
+                    .origins()
                     .any(|root| root.mode == Access::Ref || root.call_scoped_access)
             {
                 self.error(
@@ -773,17 +780,6 @@ impl Analyzer<'_> {
         }
         if output.origins().any(|origin| origin.draft.is_some()) {
             self.error(Code::E0607, node.span, "draft escapes closure");
-        }
-        if output.origins().any(|origin| {
-            origin
-                .region_token_scope
-                .is_some_and(|scope| ContextInner::span_encloses(node.span, scope))
-        }) {
-            self.error(
-                Code::E0607,
-                node.span,
-                "region token cannot escape its lexical scope",
-            );
         }
         let used: BTreeSet<_> = self
             .rules

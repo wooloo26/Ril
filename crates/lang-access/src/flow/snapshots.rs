@@ -444,7 +444,6 @@ impl Datum {
                 root.detached_snapshot = origin.detached_snapshot;
                 root.inherits_mode = origin.inherits_mode;
                 root.alloc_region = origin.alloc_region;
-                root.region_token_scope = origin.region_token_scope;
                 root.entry_graph = origin.entry_graph.as_ref().map(|entry| EntryGraph {
                     callable: entry.callable,
                     new_qualified: entry.new_qualified,

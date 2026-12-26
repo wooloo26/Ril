@@ -134,16 +134,6 @@ impl<'a> Analyzer<'a> {
                             "draft cannot be assigned to an outer slot",
                         );
                     }
-                    if origin
-                        .region_token_scope
-                        .is_some_and(|scope| !ContextInner::span_encloses(scope, decl))
-                    {
-                        self.error(
-                            Code::E0607,
-                            span,
-                            "region token cannot escape its lexical scope",
-                        );
-                    }
                 }
                 if !self.program.is_immediate_nogc_scalar(self.ty(node.span))
                     && value
@@ -277,20 +267,6 @@ impl<'a> Analyzer<'a> {
                 Code::E0607,
                 span,
                 "draft cannot be stored in an outer object",
-            );
-        }
-        if snap_val.origins().any(|origin| {
-            origin.region_token_scope.is_some_and(|scope| {
-                place
-                    .roots
-                    .iter()
-                    .any(|p| !ContextInner::span_encloses(scope, p.region.source))
-            })
-        }) {
-            self.error(
-                Code::E0607,
-                span,
-                "region token cannot escape its lexical scope",
             );
         }
         if !self.program.is_immediate_nogc_scalar(self.ty(span)) {

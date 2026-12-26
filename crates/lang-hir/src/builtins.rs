@@ -1116,14 +1116,6 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Sys::Arena",
-            "current",
-            Runtime,
-            Some(Op::ArenaCurrent),
-            Some(SysArenaCurrent),
-            NONE,
-        ),
-        prim(
-            "Sys::Arena",
             "in_region",
             Runtime,
             None,
@@ -2692,7 +2684,6 @@ mod tests {
             | Intrinsic::SysArenaFixed
             | Intrinsic::SysArenaFrame
             | Intrinsic::SysArenaScoped
-            | Intrinsic::SysArenaCurrent
             | Intrinsic::SysArenaInRegion
             | Intrinsic::SysWriteBuf
             | Intrinsic::SysReadBuf

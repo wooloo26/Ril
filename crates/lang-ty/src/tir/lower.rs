@@ -503,10 +503,30 @@ impl<'a> TirLowerer<'a> {
                 stmts: self.lower_stmt_list(file, statements, Some(span)),
                 has_helpers: !helpers.is_empty(),
             },
-            Expr::Closure { params, body, .. } => TirExpr::Closure {
-                params: self.lower_params(file, params),
-                body: self.lower_expr(file, *body),
-            },
+            Expr::Closure { params, body, .. } => {
+                let mut lowered_params = self.lower_params(file, params);
+                if lowered_params.is_empty()
+                    && self.typed.hir.file(file).ast.is_synthetic_span(span)
+                    && let Some(Ty::Callable(sig)) = self.typed.types.get(&span)
+                {
+                    lowered_params = sig
+                        .parameters
+                        .iter()
+                        .map(|p| TirParam {
+                            def: None,
+                            pattern: None,
+                            name: None,
+                            is_meta: p.is_meta,
+                            default: None,
+                            span,
+                        })
+                        .collect();
+                }
+                TirExpr::Closure {
+                    params: lowered_params,
+                    body: self.lower_expr(file, *body),
+                }
+            }
             Expr::Accessor(path) => {
                 let flattens = self.typed.accessor_flattens.get(&span);
                 TirExpr::Accessor(
