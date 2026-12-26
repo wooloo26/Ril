@@ -2857,7 +2857,7 @@ fn main() @io @no(gc) -> () {
 fn c_target_safe_ffi_owned_handle_cfn_symbol_and_slice_alignment_guard() -> Result<(), String> {
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
 
-    // 1. `decl c` using `linear Ffi::OwnedHandle<Tag>` + zero-capture `Ffi::Cfn`.
+    // 1. `use c` using `linear Ffi::OwnedHandle<Tag>` + zero-capture `&no(up)`.
     let ril_src = r#"
 use @no(gc)
 use std/eff
@@ -2870,14 +2870,14 @@ use c as Host {
     fn open_counter(init |> U32) @io @no(panic, abort, diverge) -> new !<Ffi::OwnedHandle<CounterTag>, Ffi::Fault>
     fn read_counter(ref h: Ffi::OwnedHandle<CounterTag>) @io @no(panic, abort, diverge) -> U32
     fn close_counter(h: Ffi::OwnedHandle<CounterTag>) @io @no(panic, abort, diverge) -> ()
-    fn apply_pair(a |> U32, b |> U32, f: Ffi::Cfn<fn(U32, U32) @no(Eff::Managed) -> U32>) @no(io, Eff::Managed) -> U32
+    fn apply_pair(a |> U32, b |> U32, f: fn(U32, U32) @no(Eff::Managed) &no(up) -> U32) @no(io, Eff::Managed) -> U32
 }
 
 fn main() @io -> () {
     let total_res: !<U32, Sys::AllocErr> = {
         with Sys::Arena::scoped(1024)
-        let cb: Ffi::Cfn<fn(U32, U32) @no(Eff::Managed) -> U32> =
-            Ffi::Cfn::(\a, b -> Sys::Bits::wrapping_add_u32(a, b))
+        let cb: fn(U32, U32) @no(Eff::Managed) &no(up) -> U32 =
+            \a, b -> Sys::Bits::wrapping_add_u32(a, b)
         let cfn_val = Host::apply_pair(17, 25, cb)
         let h_val = match Host::open_counter(50) {
             Ok(h) -> {

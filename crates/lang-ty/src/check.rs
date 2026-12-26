@@ -1346,16 +1346,7 @@ impl<'a> Checker<'a> {
             | Ty::Literal(_) => Some(false),
             Ty::Refined(base, _) => self.is_thread_local_ty(env, base, active),
             Ty::Callable(sig) => {
-                let tl = sig.open_state
-                    || sig.state.iter().any(|s| {
-                        matches!(
-                            s,
-                            crate::StateClause::Share
-                                | crate::StateClause::Capture
-                                | crate::StateClause::Up
-                        )
-                    });
-                Some(tl)
+                Some(!((sig.is_no_up() || sig.is_detach()) && !sig.has_live_state()))
             }
             Ty::Array(member) => {
                 if matches!(
@@ -1673,13 +1664,16 @@ impl<'a> Checker<'a> {
                 }
                 _ => Some(None),
             },
-            Ty::Int
-            | Ty::Str
-            | Ty::Bytes
-            | Ty::Map(..)
-            | Ty::Callable(_)
-            | Ty::TypeFn { .. }
-            | Ty::TypeValue(_) => Some(None),
+            Ty::Callable(sig) => {
+                if sig.is_no_up() {
+                    Some(Some((8, 8)))
+                } else {
+                    Some(None)
+                }
+            }
+            Ty::Int | Ty::Str | Ty::Bytes | Ty::Map(..) | Ty::TypeFn { .. } | Ty::TypeValue(_) => {
+                Some(None)
+            }
             Ty::Refined(base, refs) => {
                 if matches!(base.as_ref(), Ty::Int) {
                     let mut lo = i128::MIN;
@@ -1803,9 +1797,6 @@ impl<'a> Checker<'a> {
                 let attrs = self.adt_layout_attrs(adt.definition);
                 match adt.kind {
                     super::AdtKind::Nominal => {
-                        if self.hir.is_ffi_cfn(adt.definition) {
-                            return Some(crate::TypedProgram::apply_layout_attrs(8, 8, attrs));
-                        }
                         if self.hir.unit_constructor(adt.definition) {
                             return Some(crate::TypedProgram::apply_layout_attrs(0, 1, attrs));
                         }

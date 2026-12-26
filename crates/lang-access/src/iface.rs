@@ -170,7 +170,9 @@ impl Interface {
             let mut shape = (**callable).clone();
             if function.body.is_some() || analysis.imported_functions.contains(&id) {
                 shape.effects.clear();
-                shape.state.clear();
+                shape
+                    .state
+                    .retain(|clause| matches!(clause, lang_ty::StateClause::DetachBindings(_)));
             }
             shape.forbid_behaviors.clear();
             shape.forbid_effects.clear();

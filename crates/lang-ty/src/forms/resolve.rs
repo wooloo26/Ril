@@ -716,7 +716,6 @@ impl Checker<'_> {
                     | StdType::PanicError
                     | StdType::FfiHandle
                     | StdType::FfiOwnedHandle
-                    | StdType::FfiCFn
                     | StdType::FfiError
                     | StdType::FfiFault
                     | StdType::SysBuffer

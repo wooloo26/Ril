@@ -1027,7 +1027,7 @@ impl Parser<'_> {
                     return Err(self.error(
                         Code::E0120,
                         start.join(self.current().span),
-                        "invalid state clause `&mut`; expected `&^mut`, `&capture`, `&up`, or `&return`",
+                        "invalid state clause `&mut`; expected `&^mut`, `&capture`, `&up`, `&return`, `&no(up)`, or `&detach`",
                     ));
                 } else if self.current().tight_left && self.at_shared_mut() {
                     self.eat_shared_mut();
@@ -1038,6 +1038,8 @@ impl Parser<'_> {
                         Kind::Ident(IdentKind::Value) => match self.text() {
                             "capture" => Some(StateKind::Capture),
                             "up" => Some(StateKind::Environment),
+                            "no" => Some(StateKind::NoUp),
+                            "detach" => Some(StateKind::Detach),
                             _ => None,
                         },
                         _ => None,
@@ -1053,19 +1055,58 @@ impl Parser<'_> {
                     obligations.open_state = true;
                     continue;
                 };
-                let bindings = if matches!(kind, StateKind::Environment | StateKind::Return)
-                    && self.tight("(")
+                if kind == StateKind::NoUp {
+                    if !self.tight("(") {
+                        return Err(self.error(
+                            Code::E0120,
+                            start.join(self.last),
+                            "expected '(up)' after '&no'",
+                        ));
+                    }
+                    self.open("(", ")", Layout::List)?;
+                    self.skip_lines();
+                    if self.current().kind == Kind::Ident(IdentKind::Value) && self.text() == "up" {
+                        self.bump();
+                    } else {
+                        return Err(self.error(
+                            Code::E0120,
+                            self.current().span,
+                            "expected 'up' inside '&no(...)'",
+                        ));
+                    }
+                    self.skip_lines();
+                    self.close(")")?;
+                    obligations.state.push(StateClause {
+                        kind,
+                        bindings: Vec::new(),
+                        span: start.join(self.last),
+                    });
+                    continue;
+                }
+                let bindings = if matches!(
+                    kind,
+                    StateKind::Environment | StateKind::Return | StateKind::Detach
+                ) && self.tight("(")
                 {
                     self.open("(", ")", Layout::List)?;
-                    self.list(")", |p| {
+                    let items = self.list(")", |p| {
                         let storage = p.storage(false)?;
-                        let mode_only = kind == StateKind::Environment
+                        let mode_only = matches!(kind, StateKind::Environment | StateKind::Detach)
                             && (p.is(")") || p.is(","))
                             && !storage.variable
                             && storage.keyword_span.is_none()
                             && matches!(storage.mode, Mode::Ref | Mode::Mut | Mode::Shared);
                         let path = if mode_only {
-                            if !allow_method_up && matches!(storage.mode, Mode::Mut | Mode::Shared)
+                            if kind == StateKind::Detach {
+                                if storage.mode != Mode::Mut {
+                                    return Err(p.error(
+                                        Code::E0120,
+                                        storage.mode_span.unwrap_or(p.last),
+                                        "invalid '&detach(...)' clause; expected 'mut' or parameter names",
+                                    ));
+                                }
+                            } else if !allow_method_up
+                                && matches!(storage.mode, Mode::Mut | Mode::Shared)
                             {
                                 return Err(p.error(
                                     Code::E0538,
@@ -1078,10 +1119,30 @@ impl Parser<'_> {
                                 segments: Vec::new(),
                             }
                         } else {
+                            if kind == StateKind::Detach
+                                && (storage.variable || storage.mode != Mode::Plain)
+                            {
+                                return Err(p.error(
+                                    Code::E0120,
+                                    storage
+                                        .mode_span
+                                        .or(storage.keyword_span)
+                                        .unwrap_or(p.last),
+                                    "'&detach(param)' bindings cannot carry access or 'var' modifiers",
+                                ));
+                            }
                             p.path(Angle::None, false)?
                         };
                         Ok((storage, path))
-                    })?
+                    })?;
+                    if kind == StateKind::Detach && items.is_empty() {
+                        return Err(self.error(
+                            Code::E0120,
+                            start.join(self.last),
+                            "'&detach(...)' cannot be empty; write '&detach', '&detach(mut)', or '&detach(param)'",
+                        ));
+                    }
+                    items
                 } else {
                     Vec::new()
                 };

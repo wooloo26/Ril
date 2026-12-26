@@ -405,6 +405,27 @@ impl Checker<'_> {
                         .collect();
                     crate::StateClause::Return(bindings)
                 }
+                StateKind::NoUp => crate::StateClause::NoUp,
+                StateKind::Detach => {
+                    if clause.bindings.is_empty() {
+                        crate::StateClause::Detach
+                    } else if let [(storage, path)] = clause.bindings.as_slice()
+                        && path.segments.is_empty()
+                        && storage.mode == Mode::Mut
+                    {
+                        crate::StateClause::DetachMut
+                    } else {
+                        let bindings = clause
+                            .bindings
+                            .iter()
+                            .map(|(storage, path)| crate::StateBinding {
+                                mode: self.member_mode(env, storage),
+                                name: path_name(path),
+                            })
+                            .collect();
+                        crate::StateClause::DetachBindings(bindings)
+                    }
+                }
             };
             state.push(parsed);
         }
@@ -417,6 +438,7 @@ impl Checker<'_> {
         signature: &syntax::Signature,
         named: bool,
     ) -> Callable {
+        let allow_detach_mut = std::mem::replace(&mut env.flags.allow_detach_mut, false);
         // Read the complete signature before deciding which mode parameters
         // are in scope for a nested callable type.
         // 2-pass parameter resolution so proof-guarded parameters (e.g., `k |> In<m>` or
@@ -435,10 +457,13 @@ impl Checker<'_> {
                     self.reject_colon_refinement(env, ty_id);
                 }
                 let prev_open = env.flags.allow_open_record;
+                let prev_detach_mut = env.flags.allow_detach_mut;
                 env.flags.allow_open_record = named;
+                env.flags.allow_detach_mut = named;
                 let base_resolved = self.type_expr(env, ty_id);
                 let (resolved, _) = self.apply_type_pipe_guards(env, base_resolved, &param.guards);
                 env.flags.allow_open_record = prev_open;
+                env.flags.allow_detach_mut = prev_detach_mut;
                 if let Some(name) = &param.name
                     && let Some(pid) = self.resolve(name.span)
                 {
@@ -671,6 +696,84 @@ impl Checker<'_> {
         let forbid_effects = forbid_row.concrete;
         let forbid_all_effects = forbid_all_span.is_some();
         let state = self.state_clauses_from_obligations(env, &signature.obligations);
+        let has_detach = state.contains(&crate::StateClause::Detach);
+        let has_detach_mut = state.contains(&crate::StateClause::DetachMut);
+        let has_live = signature.obligations.open_state
+            || state.iter().any(|s| {
+                matches!(
+                    s,
+                    crate::StateClause::Share
+                        | crate::StateClause::Capture
+                        | crate::StateClause::Up
+                        | crate::StateClause::UpRef
+                        | crate::StateClause::UpBindings(_)
+                )
+            });
+        for clause in &signature.obligations.state {
+            match clause.kind {
+                StateKind::NoUp => {
+                    if has_live || has_detach || has_detach_mut {
+                        self.error(
+                            Code::E0538,
+                            clause.span,
+                            "'&no(up)' cannot be combined with '&up', '&capture', '&^mut', '&detach', or open '&'",
+                        );
+                    }
+                }
+                StateKind::Detach => {
+                    let is_mut = matches!(
+                        clause.bindings.as_slice(),
+                        [(storage, path)] if path.segments.is_empty() && storage.mode == Mode::Mut
+                    );
+                    if is_mut {
+                        if named || !allow_detach_mut {
+                            self.error(
+                                Code::E0538,
+                                clause.span,
+                                "'&detach(mut)' is only allowed on direct callable parameters of a function",
+                            );
+                        }
+                        if has_live || has_detach {
+                            self.error(
+                                Code::E0538,
+                                clause.span,
+                                "'&detach(mut)' cannot be combined with '&up', '&capture', '&^mut', '&detach', or open '&'",
+                            );
+                        }
+                    } else if clause.bindings.is_empty() {
+                        if has_live {
+                            self.error(
+                                Code::E0538,
+                                clause.span,
+                                "'&detach' cannot be combined with '&up', '&capture', '&^mut', or open '&'",
+                            );
+                        }
+                    } else if !named {
+                        self.error(
+                            Code::E0538,
+                            clause.span,
+                            "'&detach(param)' is only allowed on named function signatures",
+                        );
+                    } else {
+                        for (_, path) in &clause.bindings {
+                            let pname = path_name(path);
+                            if !signature
+                                .params
+                                .iter()
+                                .any(|p| p.name.as_ref().is_some_and(|n| n.value == pname))
+                            {
+                                self.error(
+                                    Code::E0538,
+                                    path.span,
+                                    format!("'&detach({pname})' does not name a parameter of this function"),
+                                );
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
         if matches!(signature.result_mode, Mode::New | Mode::Ref | Mode::Shared)
             && self.is_linear_root_ty(env, &result)
         {

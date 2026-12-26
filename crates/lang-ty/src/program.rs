@@ -847,16 +847,7 @@ impl TypedProgram {
             Ty::Refined(base, _) => self.is_thread_local_inner(base, active),
             Ty::TypeValue(_) | Ty::TypeFn { .. } | Ty::Domain(_) | Ty::Literal(_) => Some(false),
             Ty::Callable(sig) => {
-                let tl = sig.open_state
-                    || sig.state.iter().any(|s| {
-                        matches!(
-                            s,
-                            crate::StateClause::Share
-                                | crate::StateClause::Capture
-                                | crate::StateClause::Up
-                        )
-                    });
-                Some(tl)
+                Some(!((sig.is_no_up() || sig.is_detach()) && !sig.has_live_state()))
             }
             Ty::Array(member) => {
                 if matches!(member.mode.mode, Mode::Shared | Mode::Ref) {

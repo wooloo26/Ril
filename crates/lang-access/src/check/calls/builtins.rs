@@ -369,75 +369,7 @@ impl Analyzer<'_> {
                     let Some(cb) = cb_opt else {
                         continue;
                     };
-                    self.invoke_callable_obligations(ctx, ledger, cb, span);
-                    if cb.uses_ctl_handler
-                        || cb
-                            .latent_operations
-                            .iter()
-                            .any(|op| self.program.hir.is_ctl_operation(op.0))
-                    {
-                        self.error(
-                            Code::E0616,
-                            span,
-                            "ctl cannot be performed inside Par::join",
-                        );
-                    }
-                    for (op_id, eff) in &cb.latent_operations {
-                        let op_key = crate::check::Operation {
-                            id: *op_id,
-                            effect: eff.clone(),
-                        };
-                        if let Some(handler_datum) = ctx.handlers.get(&op_key)
-                            && (handler_datum.contains_live_callable_environment()
-                                || handler_datum
-                                    .members
-                                    .values()
-                                    .flat_map(Datum::origins)
-                                    .any(|o| o.mode != Access::Immutable))
-                        {
-                            self.error(
-                                Code::E0523,
-                                span,
-                                "Par::join cannot invoke stateful outer effect handler across parallel threads",
-                            );
-                            break;
-                        }
-                    }
                     if let Some(cb_span) = cb_span_opt {
-                        if let Some(caps) = self.closure_captures.get(&cb_span).cloned() {
-                            for (decl, mode) in &caps {
-                                if *mode == Mode::Shared {
-                                    self.error(
-                                        Code::E0301,
-                                        cb_span,
-                                        "Par::join cannot capture ^mut shared-mutable binding",
-                                    );
-                                }
-                                if let Some(ty) = self
-                                    .definition(*decl)
-                                    .and_then(|id| self.program.bindings.get(&id))
-                                    && self.program.is_thread_local(ty) == Some(true)
-                                {
-                                    self.error(
-                                        Code::E0301,
-                                        cb_span,
-                                        "Par::join cannot capture thread-local value",
-                                    );
-                                }
-                            }
-                        }
-                        if cb
-                            .members
-                            .values()
-                            .flat_map(Datum::origins)
-                            .any(|o| o.mode == Access::Shared)
-                        {
-                            self.error(
-                                Code::E0301,
-                                cb_span,
-                                "Par::join cannot capture ^mut shared-mutable state",
-                            );
-                        }
                         if let Some(modes) = self.closure_modes.get(&cb_span).cloned()
                             && let Some(combined) = modes.returns.into_iter().reduce(Datum::joined)
                         {
@@ -445,69 +377,6 @@ impl Analyzer<'_> {
                         } else if cb.result_fresh {
                             *payload_slot =
                                 Datum::source_in(span, Access::Mut, true, AllocRegion::StaticOrGc);
-                        }
-                    }
-                }
-                // Cross-closure capture disjointness check (`E0523`).
-                if let (Some(l_span), Some(r_span)) = (left_span, right_span)
-                    && let (Some(l_caps), Some(r_caps)) = (
-                        self.closure_captures.get(&l_span).cloned(),
-                        self.closure_captures.get(&r_span).cloned(),
-                    )
-                {
-                    let mut reported = false;
-                    for (l_decl, l_mode) in &l_caps {
-                        for (r_decl, r_mode) in &r_caps {
-                            if l_decl == r_decl
-                                && (matches!(l_mode, Mode::Mut | Mode::Shared)
-                                    || matches!(r_mode, Mode::Mut | Mode::Shared))
-                            {
-                                self.error(
-                                    Code::E0523,
-                                    span,
-                                    "Par::join branches cannot share mutable binding",
-                                );
-                                reported = true;
-                                break;
-                            }
-                        }
-                        if reported {
-                            break;
-                        }
-                    }
-                }
-                if let (Some(l_cb), Some(r_cb)) = (left_arg, right_arg) {
-                    let cap_mode = |d: &Datum| {
-                        if d.origins().any(|o| o.mode == Access::Shared) {
-                            Mode::Shared
-                        } else if d.origins().any(|o| o.mode == Access::Mut) {
-                            Mode::Mut
-                        } else if d.origins().any(|o| o.mode == Access::Ref) {
-                            Mode::Ref
-                        } else {
-                            Mode::Plain
-                        }
-                    };
-                    let mut reported = false;
-                    for l_cap in l_cb.members.values() {
-                        let lm = cap_mode(l_cap);
-                        for r_cap in r_cb.members.values() {
-                            let rm = cap_mode(r_cap);
-                            if (matches!(lm, Mode::Mut | Mode::Shared)
-                                || matches!(rm, Mode::Mut | Mode::Shared))
-                                && conflicts(l_cap, lm, r_cap, rm).next().is_some()
-                            {
-                                self.error(
-                                    Code::E0523,
-                                    span,
-                                    "Par::join branches capture overlapping mutable regions",
-                                );
-                                reported = true;
-                                break;
-                            }
-                        }
-                        if reported {
-                            break;
                         }
                     }
                 }
@@ -538,41 +407,6 @@ impl Analyzer<'_> {
                 | Intrinsic::SharedCellStore
                 | Intrinsic::SharedCellCas),
             ) => {
-                let val_idx = match intr {
-                    Intrinsic::MutexCreate
-                    | Intrinsic::MutexWith
-                    | Intrinsic::SharedCellCreate
-                    | Intrinsic::ConcWatchCreate => 0,
-                    Intrinsic::SharedCellCas => 2,
-                    _ => 1,
-                };
-                if let Some((_, _, val_datum)) = args.iter().find(|(i, _, _)| *i == val_idx) {
-                    let val_span = syntax
-                        .get(val_idx)
-                        .map_or(span, |a| self.ast(ctx.file).expr(a.value).span);
-                    let val_ty = self.ty(val_span);
-                    let is_flat_copy = self.program.is_immediate_nogc_scalar(val_ty)
-                        || self.program.flat_sret_bytes(val_ty).is_some();
-                    if val_datum.origins().any(|o| o.region_token_scope.is_some()) {
-                        self.error(
-                            Code::E0607,
-                            val_span,
-                            "scoped handle or region token cannot escape into Mutex or Channel",
-                        );
-                    }
-                    if !is_flat_copy
-                        && val_datum.origins().any(|o| {
-                            matches!(o.alloc_region, AllocRegion::Local { .. })
-                                || (self.no.gc && o.alloc_region == AllocRegion::CallerAlloc)
-                        })
-                    {
-                        self.error(
-                            Code::E0607,
-                            val_span,
-                            "arena-allocated value cannot be sent across threads via Mutex or Channel",
-                        );
-                    }
-                }
                 if intr == Intrinsic::MutexWith {
                     let mut payload = self.snapshot_value(span);
                     if let Some((_, _, callback)) = args.iter().find(|(i, _, _)| *i == 1) {
@@ -665,55 +499,12 @@ impl Analyzer<'_> {
                 | Intrinsic::ConcRaceAny
                 | Intrinsic::ConcBlocking),
             ) => {
-                if intr == Intrinsic::ConcRaceAny {
-                    if let Some((_, _, tasks_datum)) = args.iter().find(|(i, _, _)| *i == 0) {
-                        for member in tasks_datum.members.values() {
-                            self.check_conc_task_datum(
-                                ctx,
-                                ledger,
-                                member,
-                                syntax
-                                    .first()
-                                    .map(|a| self.ast(ctx.file).expr(a.value).span),
-                                "Conc::race_any",
-                                false,
-                                span,
-                            );
-                        }
-                    }
-                    return Datum::source_in(span, Access::Mut, true, AllocRegion::StaticOrGc);
-                }
-                let cb_indices: &[usize] = match intr {
-                    Intrinsic::ConcSpawn => &[1],
-                    Intrinsic::ConcRace => &[0, 1],
-                    Intrinsic::ConcBlocking => &[0],
-                    _ => &[],
-                };
-                let op_name = match intr {
-                    Intrinsic::ConcSpawn => "Conc::spawn",
-                    Intrinsic::ConcRace => "Conc::race",
-                    Intrinsic::ConcBlocking => "Conc::blocking",
-                    _ => "Conc",
-                };
-                let mut ret_payload = self.snapshot_value(span);
-                for &cb_idx in cb_indices {
-                    let Some((_, _, cb)) = args.iter().find(|(i, _, _)| *i == cb_idx) else {
-                        continue;
-                    };
-                    let cb_span = syntax
-                        .get(cb_idx)
-                        .map(|a| self.ast(ctx.file).expr(a.value).span);
-                    self.check_conc_task_datum(
-                        ctx,
-                        ledger,
-                        cb,
-                        cb_span,
-                        op_name,
-                        intr == Intrinsic::ConcBlocking,
-                        span,
-                    );
-                    if intr == Intrinsic::ConcBlocking
-                        && let Some(cb_span) = cb_span
+                if intr == Intrinsic::ConcBlocking {
+                    let mut ret_payload = self.snapshot_value(span);
+                    if let Some((_, _, cb)) = args.iter().find(|(i, _, _)| *i == 0)
+                        && let Some(cb_span) = syntax
+                            .first()
+                            .map(|a| self.ast(ctx.file).expr(a.value).span)
                     {
                         if let Some(modes) = self.closure_modes.get(&cb_span).cloned()
                             && let Some(combined) = modes.returns.into_iter().reduce(Datum::joined)
@@ -724,14 +515,12 @@ impl Analyzer<'_> {
                                 Datum::source_in(span, Access::Mut, true, AllocRegion::StaticOrGc);
                         }
                     }
-                }
-                if intr == Intrinsic::ConcRace {
-                    return Datum::source_in(span, Access::Mut, true, AllocRegion::StaticOrGc);
+                    return ret_payload;
                 }
                 if intr == Intrinsic::ConcSpawn {
                     return Datum::default();
                 }
-                return ret_payload;
+                return Datum::source_in(span, Access::Mut, true, AllocRegion::StaticOrGc);
             }
             Some(intr @ (Intrinsic::MutexLock | Intrinsic::MutexTryLock)) => {
                 let mut payload = self.snapshot_value(span);
@@ -1017,115 +806,5 @@ impl Analyzer<'_> {
             };
         }
         self.snapshot_value(span)
-    }
-
-    pub(super) fn check_conc_timeout_arg(
-        &mut self,
-        ctx: &mut Context,
-        ledger: &mut Ledger,
-        args: &[(usize, Mode, Datum)],
-        syntax: &[Argument],
-        span: Span,
-    ) {
-        if let Some((_, _, cb)) = args.iter().find(|(i, _, _)| *i == 1) {
-            let cb_span = syntax.get(1).map(|a| self.ast(ctx.file).expr(a.value).span);
-            self.check_conc_task_datum(ctx, ledger, cb, cb_span, "Conc::timeout", false, span);
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn check_conc_task_datum(
-        &mut self,
-        ctx: &mut Context,
-        ledger: &mut Ledger,
-        cb: &Datum,
-        cb_span: Option<Span>,
-        op_name: &str,
-        forbid_ctl: bool,
-        span: Span,
-    ) {
-        self.invoke_callable_obligations(ctx, ledger, cb, span);
-        if forbid_ctl
-            && (cb.uses_ctl_handler
-                || cb
-                    .latent_operations
-                    .iter()
-                    .any(|op| self.program.hir.is_ctl_operation(op.0)))
-        {
-            self.error(
-                Code::E0616,
-                span,
-                format!("ctl cannot be performed inside {op_name}"),
-            );
-        }
-        for (op_id, eff) in &cb.latent_operations {
-            let op_key = crate::check::Operation {
-                id: *op_id,
-                effect: eff.clone(),
-            };
-            if let Some(handler_datum) = ctx.handlers.get(&op_key)
-                && (handler_datum.contains_live_callable_environment()
-                    || handler_datum
-                        .members
-                        .values()
-                        .flat_map(Datum::origins)
-                        .any(|o| o.mode != Access::Immutable))
-            {
-                self.error(
-                    Code::E0523,
-                    span,
-                    format!(
-                        "{op_name} cannot invoke stateful local outer effect handler across concurrent tasks"
-                    ),
-                );
-                break;
-            }
-        }
-        let err_span = cb_span.unwrap_or(span);
-        if let Some(cb_span) = cb_span
-            && let Some(caps) = self.closure_captures.get(&cb_span).cloned()
-        {
-            for (decl, mode) in &caps {
-                if matches!(mode, Mode::Mut | Mode::Shared) {
-                    self.error(
-                        Code::E0523,
-                        cb_span,
-                        format!("{op_name} cannot capture mutable or ^mut binding"),
-                    );
-                }
-                if let Some(ty) = self
-                    .definition(*decl)
-                    .and_then(|id| self.program.bindings.get(&id))
-                    && self.program.is_thread_local(ty) == Some(true)
-                {
-                    self.error(
-                        Code::E0301,
-                        cb_span,
-                        format!("{op_name} cannot capture thread-local value"),
-                    );
-                }
-            }
-        }
-        if cb
-            .members
-            .values()
-            .flat_map(Datum::origins)
-            .any(|o| matches!(o.mode, Access::Mut | Access::Shared))
-        {
-            self.error(
-                Code::E0523,
-                err_span,
-                format!("{op_name} cannot capture live mutable state"),
-            );
-        }
-        if cb.members.values().flat_map(Datum::origins).any(|o| {
-            o.region_token_scope.is_some() || matches!(o.alloc_region, AllocRegion::Local { .. })
-        }) {
-            self.error(
-                Code::E0607,
-                err_span,
-                format!("{op_name} cannot capture scoped or arena-allocated value"),
-            );
-        }
     }
 }

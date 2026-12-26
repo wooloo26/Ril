@@ -154,7 +154,7 @@ impl Checker<'_> {
                 };
                 return self.adt(id, decl_ref, args);
             }
-            let mut ty = self.def_type(env, id, path.span, called);
+            let mut ty = self.def_type(env, id, path.span, expected, called);
             if !called && let Some(eff_id) = self.hir.operation_effect(id) {
                 let op_bindings = self.operation_instance(env, id, path);
                 let label = self

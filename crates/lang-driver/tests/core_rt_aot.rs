@@ -2705,22 +2705,22 @@ fn main() -> () {
 
 #[test]
 fn native_unit_lib_and_cdylib_with_symbol_owned_handle_and_cfn() -> Result<(), String> {
-    // 1. Static safety checks for Ffi::Cfn (E0534), Ffi::OwnedHandle (E0625/E0549), and tightened is_total_c_type (E0628).
+    // 1. Static safety checks for `&no(up)` C callbacks (E0534), Ffi::OwnedHandle (E0625/E0549), and tightened is_total_c_type (E0628).
     let reject_cases = [
         (
-            "capturing closure into Ffi::Cfn",
+            "capturing closure into &no(up) C callback",
             Code::E0534,
             r#"
 use std/eff
 use std/ffi
 
 use c as Host {
-    fn apply(f: Ffi::Cfn<fn(U32) @no(Eff::Managed) -> U32>, x |> U32) @no(io, Eff::Managed) -> U32
+    fn apply(f: fn(U32) @no(Eff::Managed) &no(up) -> U32, x |> U32) @no(io, Eff::Managed) -> U32
 }
 
 fn main() -> () {
     let bias |> U32 = 5
-    let cb: Ffi::Cfn<fn(U32) @no(Eff::Managed) -> U32> = Ffi::Cfn::(\x -> if x <= 100 && bias <= 100 { x + bias } else { 0 })
+    let cb: fn(U32) @no(Eff::Managed) &no(up) -> U32 = \x -> if x <= 100 && bias <= 100 { x + bias } else { 0 }
     let _ = Host::apply(cb, 10)
 }
 "#,

@@ -11,54 +11,7 @@ use super::{Builder, Result, Work};
 use crate::{Instruction, Register, RuntimeOp, Target};
 
 impl Builder<'_, '_> {
-    pub(super) fn wrap(&mut self, args: &[TirExprId], span: Span) -> Result<Register> {
-        let is_ffi_cfn = self.global.typed.types.get(&span).is_some_and(|ty| {
-            matches!(
-                ty.base_ty(),
-                Ty::Adt(adt) if self.global.typed.hir.is_ffi_cfn(adt.definition)
-            )
-        });
-        if is_ffi_cfn && let [arg] = args {
-            let arg_node = self.tir().expr(*arg);
-            match &arg_node.kind {
-                TirExpr::Closure { .. } => {
-                    let work = Work::Closure {
-                        expr: *arg,
-                        captures: Vec::new(),
-                        types: self.types.clone(),
-                        statics: self.statics.clone(),
-                        tail_resume_k: None,
-                        alloc_mode: self.alloc_mode,
-                    };
-                    let function = self.global.queue(work);
-                    return Ok(self.instruction(Instruction::FunctionAddress(function)));
-                }
-                TirExpr::Path {
-                    def: Some(source),
-                    path_span,
-                } if self.global.typed.hir.definition(*source).kind == DefinitionKind::Function
-                    && self.global.declaration(*source).is_some() =>
-                {
-                    let (types, statics) =
-                        self.project_callee_env(*source, *path_span, BTreeMap::new());
-                    let id = self.global.queue(Work::Named {
-                        id: *source,
-                        types,
-                        captures: Vec::new(),
-                        statics,
-                        alloc_mode: self.alloc_mode,
-                        for_addr_taken: true,
-                        caller_strict_flat: self.function.mem_policy.is_strict(),
-                    });
-                    return Ok(self.instruction(Instruction::FunctionAddress(id)));
-                }
-                _ => {
-                    let reg = self.expr(*arg)?;
-                    self.disarm_consumed_expr(*arg);
-                    return Ok(reg);
-                }
-            }
-        }
+    pub(super) fn wrap(&mut self, args: &[TirExprId], _span: Span) -> Result<Register> {
         match args {
             [] => Ok(self.unit()),
             [arg] => {
@@ -99,27 +52,10 @@ impl Builder<'_, '_> {
                 self.disarm_consumed_args(args);
                 return Ok(self.invoke_closure(value, lowered_args));
             }
-            let callee_is_cfn = callee_node.ty.as_ref().is_some_and(|t| {
-                matches!(
-                    self.concrete(t).base_ty(),
-                    Ty::Adt(adt) if self.global.typed.hir.is_ffi_cfn(adt.definition)
-                )
-            });
             let callee_ty = callee_node.ty.as_ref();
             let value = self.expr(callee)?;
             let lowered_args = self.indirect_arguments(callee_ty, args, span)?;
             self.disarm_consumed_args(args);
-            if callee_is_cfn {
-                let unit = self.unit();
-                return Ok(self.invoke(
-                    Target::Indirect {
-                        address: value,
-                        environment: unit,
-                    },
-                    lowered_args,
-                    false,
-                ));
-            }
             return Ok(self.invoke_closure(value, lowered_args));
         };
         let id = def.ok_or_else(|| self.unsupported(span, "unresolved call"))?;
@@ -256,6 +192,24 @@ impl Builder<'_, '_> {
                             .collect()
                     })
                     .unwrap_or_default();
+                let param_zero_capture_arity: Vec<Option<usize>> = self
+                    .global
+                    .foreign_fns
+                    .get(fid.0)
+                    .map(|f| {
+                        f.params
+                            .iter()
+                            .map(|p| match &p.schema {
+                                crate::FfiSchema::Callable {
+                                    params,
+                                    zero_capture: true,
+                                    ..
+                                } => Some(params.len()),
+                                _ => None,
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 let ret_is_f64 = self
                     .global
                     .foreign_fns
@@ -265,6 +219,13 @@ impl Builder<'_, '_> {
                 for (idx, val) in values.into_iter().enumerate() {
                     if param_is_f64.get(idx).copied().unwrap_or(false) {
                         c_values.push(self.instruction(Instruction::UnboxF64(val)));
+                    } else if let Some(arity) = param_zero_capture_arity.get(idx).copied().flatten()
+                    {
+                        let arity_reg = self.instruction(Instruction::RawU64(
+                            u64::try_from(arity).unwrap_or(u64::MAX),
+                        ));
+                        c_values
+                            .push(self.runtime(RuntimeOp::ClosureAddress, vec![val, arity_reg]));
                     } else {
                         c_values.push(val);
                     }

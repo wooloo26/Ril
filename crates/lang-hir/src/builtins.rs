@@ -155,7 +155,6 @@ pub const PRIMITIVE_TYPES: &[PrimitiveTypeSpec] = {
         ptype("Prim", "All", All, None),
         ptype("Ffi", "Handle", FfiHandle, None),
         ptype("Ffi", "OwnedHandle", FfiOwnedHandle, None),
-        ptype("Ffi", "Cfn", FfiCFn, None),
         ptype("Ffi", "Error", FfiError, None),
         ptype("Ffi", "Fault", FfiFault, None),
         ptype("Ffi", "Async", FfiAsync, None),

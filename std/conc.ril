@@ -35,7 +35,7 @@ pub type Winner<A, B> {
 }
 
 -- Task closure alias used by `Conc::race_any`.
-pub type TaskFn<T, @E> = fn() @Conc @E -> T
+pub type TaskFn<T, @E> = fn() @Conc @E &detach -> T
 
 fn scope_enter_raw() -> U64
 
@@ -79,7 +79,7 @@ pub fn scope<T, @E>(via body: fn(mut Scope) @Conc @E & -> infer T) @Conc @E @gc 
 -- with static/GC provenance (`E0523`/`E0607` on mutable or local-arena captures).
 pub fn spawn<T |> Portable, @E>(
     mut s: Scope,
-    via task: fn() @Conc @E & -> infer T,
+    via task: fn() @Conc @E &detach -> infer T,
 ) @Conc @E @gc -> Task<T>
 
 -- Cooperatively suspends until `task` completes and returns its result (propagating panics).
@@ -88,8 +88,8 @@ pub fn join<T>(task: Task<T>) @Conc @gc -> T
 -- Races `first` and `second` concurrently, returning `Winner::First(a)` or `Winner::Second(b)`
 -- as soon as either finishes and immediately cancelling + unwinding the losing branch's `defer`s.
 pub fn race<A |> Portable, B |> Portable, @E1, @E2>(
-    via first: fn() @Conc @E1 & -> infer A,
-    via second: fn() @Conc @E2 & -> infer B,
+    via first: fn() @Conc @E1 &detach -> infer A,
+    via second: fn() @Conc @E2 &detach -> infer B,
 ) @Conc @E1 @E2 @gc -> new Winner<A, B>
 
 -- Races all `tasks` concurrently, returning `(winner_index, value)` for the first task
@@ -103,7 +103,7 @@ pub fn race_any<T |> Portable, @E>(tasks: []TaskFn<T, @E> |> NonEmpty)
 -- `Process::Signal`) and unwinding armed `defer` cleanups LIFO on timeout.
 pub fn timeout<T |> Portable, @E>(
     ms |> U62,
-    via action: fn() @Conc @E & -> infer T,
+    via action: fn() @Conc @E &detach -> infer T,
 ) @Conc @Time::Sleep @E @gc -> new Time::Timeout<T> {
     match race(action, \-> Time::sleep_ms(ms)) {
         Winner::First(v) -> Time::Timeout::Completed(v)
@@ -124,7 +124,9 @@ pub fn wait_fd(ref fd: Sys::Io::Fd, events |> I32) @Conc @io @gc -> new !<U32, S
 -- Offloads a blocking non-`ctl` computation onto the runtime's dedicated blocking thread pool
 -- (or runs cooperatively under `Conc::sim` / `asyncio.to_thread` on Python) without starving
 -- cooperative fibers.
-pub fn blocking<T |> Portable, @E>(via work: fn() @E @no(ctl) & -> infer T) @Conc @E @gc -> infer T
+pub fn blocking<T |> Portable, @E>(via work: fn() @E @no(ctl) &detach -> infer T)
+    @Conc @E @gc
+    -> infer T
 
 -- Fiber-suspending bounded MPSC/MPMC channel with backpressure and cancellation safety.
 -- Suspending `send`/`recv` park the calling fiber cooperatively (`@Conc`) rather than blocking
@@ -167,16 +169,24 @@ pub sub Channel {
     pub fn bounded<T |> Super::Portable>(cap |> Positive) @gc -> new (Tx<T>, Rx<T>)
 
     -- Cooperatively sends `value` into `tx`, suspending the current fiber if the buffer is full.
-    pub fn send<T>(tx: Tx<T>, value: T) @Super::Conc @Sync @gc -> new !<(), SendErr<T>>
+    pub fn send<T>(tx: Tx<T>, value: T)
+        @Super::Conc @Sync @gc &detach(value)
+        -> new !<(), SendErr<T>>
 
     -- Cooperatively sends an isolated `new` value into `tx`, suspending if the buffer is full.
-    pub fn send_new<T>(tx: Tx<T>, new value: T) @Super::Conc @Sync @gc -> new !<(), SendErr<T>>
+    pub fn send_new<T>(
+        tx: Tx<T>,
+        new value: T,
+    ) @Super::Conc @Sync @gc &detach(value) -> new !<(), SendErr<T>>
 
     -- Attempts to send `value` into `tx` without suspending.
-    pub fn try_send<T>(tx: Tx<T>, value: T) @Sync @gc -> new !<(), TrySendErr<T>>
+    pub fn try_send<T>(tx: Tx<T>, value: T) @Sync @gc &detach(value) -> new !<(), TrySendErr<T>>
 
     -- Attempts to send an isolated `new` value into `tx` without suspending.
-    pub fn try_send_new<T>(tx: Tx<T>, new value: T) @Sync @gc -> new !<(), TrySendErr<T>>
+    pub fn try_send_new<T>(
+        tx: Tx<T>,
+        new value: T,
+    ) @Sync @gc &detach(value) -> new !<(), TrySendErr<T>>
 
     -- Cooperatively receives the next value from `rx`, suspending until an item arrives or closes.
     pub fn recv<T>(ref rx: Rx<T>) @Super::Conc @Sync @gc -> new !<T, RecvErr>
@@ -219,7 +229,7 @@ pub sub Watch {
     }
 
     -- Creates a new watch initialized with deeply immutable snapshot `init`.
-    pub fn create<T |> Super::Portable>(init: T) @gc -> new (Tx<T>, Rx<T>)
+    pub fn create<T |> Super::Portable>(init: T) @gc &detach(init) -> new (Tx<T>, Rx<T>)
 
     -- Creates an additional stateless observer handle subscribed to `tx`.
     pub fn subscribe<T>(tx: Tx<T>) -> Rx<T> {
@@ -227,7 +237,7 @@ pub sub Watch {
     }
 
     -- Publishes `value` as the latest snapshot, incrementing the version and waking all waiters.
-    pub fn send<T>(tx: Tx<T>, value: T) @Sync @gc -> ()
+    pub fn send<T>(tx: Tx<T>, value: T) @Sync @gc &detach(value) -> ()
 
     -- Immediately returns `(current_snapshot, current_version)` without suspending.
     pub fn latest<T>(rx: Rx<T>) @Sync @gc -> new (T, Version)

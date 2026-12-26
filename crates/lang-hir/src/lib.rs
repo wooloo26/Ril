@@ -431,7 +431,6 @@ pub enum StdType {
     All,
     FfiHandle,
     FfiOwnedHandle,
-    FfiCFn,
     FfiError,
     FfiFault,
     FfiAsync,
@@ -720,8 +719,18 @@ impl Program {
         self.std_type(id) == Some(StdType::FfiOwnedHandle)
     }
 
-    pub fn is_ffi_cfn(&self, id: DefinitionId) -> bool {
-        self.std_type(id) == Some(StdType::FfiCFn)
+    pub fn is_module_level_fn(&self, id: DefinitionId) -> bool {
+        let def = self.definition(id);
+        if !matches!(
+            def.kind,
+            DefinitionKind::Function | DefinitionKind::Primitive(_)
+        ) {
+            return false;
+        }
+        self.scope(def.scope)
+            .names
+            .get(&def.name.value)
+            .is_some_and(|entry| matches!(entry.target, Target::Def(found) if found == id))
     }
 
     pub fn is_ffi_error(&self, id: DefinitionId) -> bool {

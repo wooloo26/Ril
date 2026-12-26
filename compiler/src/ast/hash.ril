@@ -149,6 +149,8 @@ fn mix_state_kind(mut h: Hasher, k: StateKind) -> () {
             StateKind::Capture -> 1
             StateKind::Environment -> 2
             StateKind::Return -> 3
+            StateKind::NoUp -> 4
+            StateKind::Detach -> 5
         },
     )
 }

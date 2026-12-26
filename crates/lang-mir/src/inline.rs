@@ -219,6 +219,46 @@ pub(crate) fn devirtualize_closures(function: &mut Function) -> bool {
             changed = true;
         }
     }
+    // Fold standalone `ClosureAddress(known_closure, arity)` (for example, `&no(up)` C FFI
+    // function pointers) directly to `FunctionAddress(fid)` so dead `RuntimeOp::Closure`
+    // allocations can be eliminated cleanly in `@no(gc)`.
+    for &bid in &order {
+        let fold_info = function
+            .blocks
+            .get(bid.0)
+            .and_then(|block| match &block.terminator {
+                Some(Terminator::Invoke {
+                    target: Target::Runtime(RuntimeOp::ClosureAddress),
+                    arguments,
+                    normal,
+                    keep_result: true,
+                    ..
+                }) => {
+                    let [clos_r, arity_r] = arguments.as_slice() else {
+                        return None;
+                    };
+                    let &(fid, arity, _) = known_closures.get(clos_r)?;
+                    let expected_arity =
+                        raw_u64s.get(arity_r).and_then(|&v| usize::try_from(v).ok());
+                    expected_arity
+                        .is_none_or(|a| a == arity)
+                        .then_some((fid, *normal))
+                }
+                _ => None,
+            });
+        if let Some((fid, normal)) = fold_info {
+            let addr_reg = Register(function.registers);
+            function.registers += 1;
+            function.reg_types.push(crate::MirTy::RawFnPtr);
+            if let Some(block) = function.blocks.get_mut(bid.0) {
+                block
+                    .instructions
+                    .push((addr_reg, Instruction::FunctionAddress(fid)));
+                block.terminator = Some(Terminator::Jump(normal, vec![addr_reg]));
+                changed = true;
+            }
+        }
+    }
     changed
 }
 

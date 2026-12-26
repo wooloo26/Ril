@@ -10,15 +10,10 @@ use std/prim::(I32, U32, U62)
 meta(Meta::ThreadLocal)
 pub type Handle(sub .{ slot |> U32, gen |> U32 })
 
--- 8-byte register-passed must-consume linear handle for manually managed `decl c` resources.
+-- 8-byte register-passed must-consume linear handle for manually managed `use c` resources.
 -- Marshals directly as an opaque 64-bit `RilOwnedHandle` with zero GC and static leak /
 -- use-after-close prevention (`E0625` / `E0549`).
 pub linear type OwnedHandle<Tag>(pkg U62)
-
--- Strict zero-capture C function pointer wrapper (`Cfn<fn(...) @no(Eff::Managed) -> R>`).
--- Enforces an empty capture/state set (no `&up`, `&^mut`, or `&capture`) and `@no(Eff::Managed)`
--- so it lowers directly to a plain C function pointer without a closure context argument.
-pub type Cfn<F>(F)
 
 -- Reports whether `a` and `b` reference the same underlying host object identity.
 pub fn same_handle(ref a: Handle, ref b: Handle) -> bool

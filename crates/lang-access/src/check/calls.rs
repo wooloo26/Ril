@@ -41,6 +41,7 @@ mod named;
 mod returns;
 mod storage_apply;
 mod via_args;
+pub(in crate::check) use invoke::DetachParamKind;
 
 type CallArgument = (usize, Mode, Datum);
 

@@ -753,6 +753,10 @@ pub enum StateClause {
     UpRef,
     UpBindings(Vec<StateBinding>),
     Return(Vec<StateBinding>),
+    NoUp,
+    Detach,
+    DetachMut,
+    DetachBindings(Vec<StateBinding>),
 }
 
 impl StateClause {
@@ -777,6 +781,14 @@ impl StateClause {
                     || (expected.contains(&Self::UpRef)
                         && bs.iter().all(|b| b.mode.is_readonly_up()))
             }
+            Self::NoUp => {
+                // `&no(up)` is at the bottom of the capture lattice (`&no(up) <: &detach <: fn()`,
+                // and `&no(up) <: &detach(mut)`).
+                true
+            }
+            Self::Detach => !expected.contains(&Self::NoUp),
+            Self::DetachMut => expected.contains(&Self::DetachMut),
+            Self::DetachBindings(_) => true,
             Self::Share | Self::Capture | Self::Return(_) => false,
         }
     }
@@ -802,6 +814,19 @@ impl std::fmt::Display for StateClause {
             Self::Return(bs) if bs.is_empty() => f.write_str("return"),
             Self::Return(bs) => {
                 f.write_str("return(")?;
+                for (i, b) in bs.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str(", ")?;
+                    }
+                    write!(f, "{b}")?;
+                }
+                f.write_str(")")
+            }
+            Self::NoUp => f.write_str("no(up)"),
+            Self::Detach => f.write_str("detach"),
+            Self::DetachMut => f.write_str("detach(mut)"),
+            Self::DetachBindings(bs) => {
+                f.write_str("detach(")?;
                 for (i, b) in bs.iter().enumerate() {
                     if i > 0 {
                         f.write_str(", ")?;
@@ -897,6 +922,42 @@ impl Callable {
 
     pub fn has_writable_up(&self) -> bool {
         self.state.iter().any(StateClause::has_writable_up)
+    }
+
+    pub fn is_no_up(&self) -> bool {
+        self.state.contains(&StateClause::NoUp)
+    }
+
+    pub fn is_detach(&self) -> bool {
+        self.state.contains(&StateClause::Detach)
+    }
+
+    pub fn is_detach_mut(&self) -> bool {
+        self.state.contains(&StateClause::DetachMut)
+    }
+
+    pub fn has_live_state(&self) -> bool {
+        self.open_state
+            || self.state.iter().any(|s| {
+                matches!(
+                    s,
+                    StateClause::Share
+                        | StateClause::Capture
+                        | StateClause::Up
+                        | StateClause::UpRef
+                        | StateClause::UpBindings(_)
+                )
+            })
+    }
+
+    pub fn detach_binding_names(&self) -> impl Iterator<Item = &str> {
+        self.state
+            .iter()
+            .flat_map(|s| match s {
+                StateClause::DetachBindings(bs) => bs.as_slice(),
+                _ => &[],
+            })
+            .map(|b| b.name.as_str())
     }
 
     pub fn effect_heads(&self) -> impl Iterator<Item = &str> {

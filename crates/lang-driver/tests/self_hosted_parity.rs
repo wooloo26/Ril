@@ -129,6 +129,8 @@ impl AstHasher {
             StateKind::Capture => 1,
             StateKind::Environment => 2,
             StateKind::Return => 3,
+            StateKind::NoUp => 4,
+            StateKind::Detach => 5,
         });
     }
 

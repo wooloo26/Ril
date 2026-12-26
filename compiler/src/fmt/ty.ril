@@ -502,6 +502,31 @@ fn print_state_clause(clause: StateClause, method_up_mode: Mode) @Fmt -> DocId {
                 false,
             )
         }
+        StateKind::NoUp -> Context::text("&no(up)")
+        StateKind::Detach -> {
+            if len(clause.bindings) == 0 {
+                return Context::text("&detach")
+            }
+            let mut items: []SpannedDoc = []
+            recur in(let (storage, path), clause.bindings) {
+                let psp = path.span
+                let d = if len(path.segments) == 0 && storage.mode == Mode::Mut {
+                    Context::text("mut")
+                } else {
+                    let s = print_storage(storage, true)
+                    let p = print_path(path)
+                    Context::concat([s, p])
+                }
+                Array::push(mut items, SpannedDoc::(.{ span: psp, doc: d }))
+            }
+            Context::delimited_list(
+                "&detach(",
+                ")",
+                ref items,
+                (clause.span.start, clause.span.end),
+                false,
+            )
+        }
     }
 }
 

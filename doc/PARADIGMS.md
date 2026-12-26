@@ -11,7 +11,7 @@ Ril uses familiar keywords (`let`, `mut`, `ref`, `match`) with **different seman
 | Rust concept | Ril reality |
 | :--- | :--- |
 | Ownership & lifetimes (`'a`) | **No memory ownership or lifetimes.** Access modes govern static read/write authority, not allocation or deallocation. |
-| `&T` / `&mut T` reference types | `ref`, `mut`, `^mut` are **access modes** (no `*x`, no pointer types). In signatures, `&^mut`/`&up`/`&capture`/`&return(...)` are **state clauses**. |
+| `&T` / `&mut T` reference types | `ref`, `mut`, `^mut` are **access modes** (no `*x`, no pointer types). In signatures, `&^mut`/`&up`/`&capture`/`&no(up)`/`&detach`/`&detach(mut)`/`&detach(x)`/`&return(...)` are **state clauses**. |
 | Move semantics | Plain `let y = x` shares a deeply immutable snapshot without invalidating `x`. `new` marks an unbound newly created `SharedObject` (plus scope-exit promotion of pinned `let mut` locals). |
 | Affine `Drop` destructors | Reclamation never runs user code (under GC or `@no(gc)`). Deterministic cleanup uses LIFO `defer` paired with must-consume `linear type`s (`E0625`). |
 | `for` / `while` / `loop` | Single construct `recur` (`recur in(...)`, `recur lo..hi as i, acc`, `recur @diverge`), checked for termination by default (`E0709`). |

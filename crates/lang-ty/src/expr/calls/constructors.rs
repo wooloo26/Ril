@@ -157,7 +157,7 @@ impl Checker<'_> {
                                 .concrete_dynamic_targets
                                 .insert(span, member_id);
                         }
-                        let member_ty = self.def_type(env, member_id, span, args.is_some());
+                        let member_ty = self.def_type(env, member_id, span, None, args.is_some());
                         if let Some(args) = args {
                             return self.call_resolved_dynamic(
                                 env, member_id, &member_ty, args, expected, span,

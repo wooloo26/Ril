@@ -247,7 +247,13 @@ struct IndirectSite {
     env_reg: Register,
 }
 
-fn find_indirect_sites(func: &Function) -> Vec<IndirectSite> {
+struct StandaloneAddrSite {
+    addr_block: BlockId,
+    addr_normal: BlockId,
+    cls_reg: Register,
+}
+
+fn find_indirect_sites(func: &Function) -> (Vec<IndirectSite>, Vec<StandaloneAddrSite>) {
     let mut addr_defs: HashMap<Register, (BlockId, Register, BlockId)> = HashMap::new();
     let mut env_defs: HashMap<Register, (BlockId, Register)> = HashMap::new();
     for (bidx, block) in func.blocks.iter().enumerate() {
@@ -280,6 +286,7 @@ fn find_indirect_sites(func: &Function) -> Vec<IndirectSite> {
     }
 
     let mut out = Vec::new();
+    let mut used_addr_blocks = BTreeSet::new();
     for (bidx, block) in func.blocks.iter().enumerate() {
         let Some(Terminator::Invoke {
             target:
@@ -296,6 +303,7 @@ fn find_indirect_sites(func: &Function) -> Vec<IndirectSite> {
             (addr_defs.get(address), env_defs.get(environment))
             && cls_a == cls_e
         {
+            used_addr_blocks.insert(addr_block);
             out.push(IndirectSite {
                 addr_block,
                 addr_normal,
@@ -306,7 +314,16 @@ fn find_indirect_sites(func: &Function) -> Vec<IndirectSite> {
             });
         }
     }
-    out
+    let standalone = addr_defs
+        .into_values()
+        .filter(|(addr_block, _, _)| !used_addr_blocks.contains(addr_block))
+        .map(|(addr_block, cls_reg, addr_normal)| StandaloneAddrSite {
+            addr_block,
+            addr_normal,
+            cls_reg,
+        })
+        .collect();
+    (out, standalone)
 }
 
 /// Flow-sensitively defunctionalizes closed finite non-cyclic `@no(gc)` closures into
@@ -378,8 +395,8 @@ pub(crate) fn defunctionalize_program(program: &mut Program) -> BTreeSet<Functio
         })
         .collect();
 
-    let indirect_sites: Vec<Vec<IndirectSite>> =
-        program.functions.iter().map(find_indirect_sites).collect();
+    let (indirect_sites, standalone_addr_sites): (Vec<_>, Vec<_>) =
+        program.functions.iter().map(find_indirect_sites).unzip();
 
     let mut reg_flow: Vec<Vec<RegFlow>> = program
         .functions
@@ -982,6 +999,88 @@ pub(crate) fn defunctionalize_program(program: &mut Program) -> BTreeSet<Functio
                                 cleanup,
                                 keep_result,
                             }),
+                            source_loc: None,
+                        });
+                        func.blocks.push(Block {
+                            params: Vec::new(),
+                            instructions: Vec::new(),
+                            terminator: None,
+                            source_loc: None,
+                        });
+                        cur_block = next_block;
+                    }
+                }
+            }
+            dirty.insert(FunctionId(fidx));
+        }
+    }
+
+    // Rewrite 1b: standalone `ClosureAddress` sites (for example, `&no(up)` C FFI pointers)
+    // -> static `FunctionAddress` or `IsTagId` dispatch returning `MirTy::RawFnPtr`.
+    for (fidx, asites) in standalone_addr_sites.into_iter().enumerate() {
+        for asite in asites {
+            let Some(rf) = flow_of(&reg_flow, fidx, asite.cls_reg) else {
+                continue;
+            };
+            if !rf.is_closed_known() || !rf.sites.iter().all(|s| defunc_sites.contains(s)) {
+                continue;
+            }
+            let targets: Vec<(u32, FunctionId)> = rf
+                .sites
+                .iter()
+                .filter_map(|&sidx| Some((*site_tags.get(&sidx)?, sites.get(sidx)?.target_fn)))
+                .collect();
+            if targets.is_empty() {
+                continue;
+            }
+            let Some(func) = program.functions.get_mut(fidx) else {
+                continue;
+            };
+            if let [(_, target_fn)] = targets.as_slice() {
+                let addr_reg = alloc_reg(func, MirTy::RawFnPtr);
+                if let Some(blk) = func.blocks.get_mut(asite.addr_block.0) {
+                    blk.instructions
+                        .push((addr_reg, Instruction::FunctionAddress(*target_fn)));
+                    blk.terminator = Some(Terminator::Jump(asite.addr_normal, vec![addr_reg]));
+                }
+            } else {
+                let mut cur_block = asite.addr_block;
+                for (i, &(tag_id, target_fn)) in targets.iter().enumerate() {
+                    let is_last = i + 1 == targets.len();
+                    if is_last {
+                        let addr_reg = alloc_reg(func, MirTy::RawFnPtr);
+                        if let Some(blk) = func.blocks.get_mut(cur_block.0) {
+                            blk.instructions
+                                .push((addr_reg, Instruction::FunctionAddress(target_fn)));
+                            blk.terminator =
+                                Some(Terminator::Jump(asite.addr_normal, vec![addr_reg]));
+                        }
+                    } else {
+                        let tag_reg = alloc_reg(func, MirTy::RawU64);
+                        let cond_reg = alloc_reg(func, MirTy::Bool);
+                        let addr_reg = alloc_reg(func, MirTy::RawFnPtr);
+                        let arm_block = BlockId(func.blocks.len());
+                        let next_block = BlockId(func.blocks.len() + 1);
+                        if let Some(blk) = func.blocks.get_mut(cur_block.0) {
+                            blk.instructions
+                                .push((tag_reg, Instruction::RawU64(u64::from(tag_id))));
+                            blk.instructions.push((
+                                cond_reg,
+                                Instruction::RuntimeCall {
+                                    op: RuntimeOp::IsTagId,
+                                    arguments: vec![asite.cls_reg, tag_reg],
+                                },
+                            ));
+                            blk.terminator = Some(Terminator::Branch {
+                                condition: cond_reg,
+                                yes: arm_block,
+                                no: next_block,
+                            });
+                        }
+                        func.blocks.push(Block {
+                            params: Vec::new(),
+                            instructions: vec![(addr_reg, Instruction::FunctionAddress(target_fn))],
+                            terminator: Some(Terminator::Jump(asite.addr_normal, vec![addr_reg])),
                             source_loc: None,
                         });
                         func.blocks.push(Block {

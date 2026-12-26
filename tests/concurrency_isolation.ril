@@ -270,3 +270,142 @@ fn bad() @Conc @gc -> () {
     let _ = f()
     Conc::Channel::close_tx(tx)
 }
+
+-- @case detach_and_no_up_lattice_and_user_fns compile-pass
+use std/meta
+
+fn add_one(x: int) -> int { x + 1 }
+
+fn take_plain(f: fn(int) -> int) -> int { f(1) }
+fn take_detach(f: fn(int) &detach -> int) -> int { f(1) }
+fn take_no_up(f: fn(int) &no(up) -> int) -> int { f(1) }
+fn take_detach_mut(
+    a: fn() &detach(mut) -> int,
+    b: fn() &detach(mut) -> int,
+) -> new (int, int) {
+    (a(), b())
+}
+fn user_send<T>(x: T) &detach(x) -> () { let _ = x }
+
+meta let _ = Meta::assert(!Meta::is_thread_local(<fn(int) &no(up) -> int>))
+meta let _ = Meta::assert(!Meta::is_thread_local(<fn(int) &detach -> int>))
+meta let _ = Meta::assert(Meta::is_thread_local(<fn(int) -> int>))
+
+fn ok(f_noup: fn(int) &no(up) -> int, f_det: fn(int) &detach -> int) -> int {
+    let base = 10
+    let a = take_no_up(add_one)
+    let b = take_no_up(f_noup)
+    let c = take_detach(f_noup)
+    let d = take_detach(f_det)
+    let e = take_detach(\x -> x + base)
+    let g = take_plain(f_noup)
+    let h = take_plain(f_det)
+    let mut left = .{ var v: 1 }
+    let mut right = .{ var v: 2 }
+    let (p, q) = take_detach_mut(\-> { left.v += 1; left.v }, \-> { right.v += 2; right.v })
+    let zero_cap: fn() &no(up) -> int = \-> 7
+    let (r, s) = take_detach_mut(zero_cap, zero_cap)
+    user_send([1, 2, 3])
+    a + b + c + d + e + g + h + p + q + r + s
+}
+
+-- @case plain_fn_rejected_by_detach_e0534 compile-fail E0534
+fn take_detach(f: fn() &detach -> int) -> int { f() }
+fn bad(f: fn() -> int) -> int {
+    take_detach(f)
+    --          ^ E0534
+}
+
+-- @case plain_fn_rejected_by_detach_mut_e0534 compile-fail E0534
+fn take_par(a: fn() &detach(mut) -> int, b: fn() &detach(mut) -> int) -> int { a() + b() }
+fn bad(f: fn() -> int) -> int {
+    take_par(f, \-> 1)
+    --       ^ E0534
+}
+
+-- @case detach_rejected_by_no_up_e0534 compile-fail E0534
+fn take_no_up(f: fn() &no(up) -> int) -> int { f() }
+fn bad(f: fn() &detach -> int) -> int {
+    take_no_up(f)
+    --         ^ E0534
+}
+
+-- @case detach_mut_rejected_by_plain_e0534 compile-fail E0534
+fn take_plain(f: fn() -> int) -> int { f() }
+fn bad(f: fn() &detach(mut) -> int) -> int {
+    take_plain(f)
+    --         ^ E0534
+}
+
+-- @case detach_mut_forbidden_in_let_annotation_e0538 compile-fail E0538
+fn bad() -> () {
+    let f: fn() &detach(mut) -> int = \-> 1
+    --          ^ E0538
+    let _ = f()
+}
+
+-- @case detach_mut_forbidden_in_return_type_e0538 compile-fail E0538
+fn bad() -> fn() &detach(mut) -> int {
+--               ^ E0538
+    \-> 1
+}
+
+-- @case no_up_conflict_with_up_e0538 compile-fail E0538
+fn bad(_f: fn() &no(up) &up -> int) -> () {}
+--              ^ E0538
+
+-- @case detach_non_param_e0538 compile-fail E0538
+fn outer() -> () {
+    let other = 1
+    let _ = bad(other)
+where
+    fn bad(x: int) &detach(other) -> int { x }
+    --             ^ E0538
+}
+
+-- @case explicit_no_up_closure_rejects_capture_e0534 compile-fail E0534
+fn bad() -> () {
+    let x = 1
+    let f = \ &no(up) -> x
+    --      ^ E0534
+    let _ = f()
+}
+
+-- @case user_detach_rejects_mut_capture_e0523 compile-fail E0523
+fn user_spawn(f: fn() &detach -> int) -> int { f() }
+fn bad() -> int {
+    let mut c = .{ var n: 0 }
+    user_spawn(\-> { c.n += 1; c.n })
+    --         ^ E0523
+}
+
+-- @case user_detach_rejects_stateful_handler_via_latent_effect_e0523 compile-fail E0523
+eff Counter { fn next() -> int }
+fn bump() @Counter -> int { Counter::next() }
+fn user_spawn<@E>(f: fn() @E &detach -> int) @E -> int { f() }
+fn bad() -> int {
+    var n = 0
+    with Counter::next = \-> { n += 1; n }
+    user_spawn(\-> bump())
+    -- ^ E0523
+}
+
+-- @case user_detach_mut_rejects_aliased_param_e0523 compile-fail E0523
+fn user_par(a: fn() &detach(mut) -> int, b: fn() &detach(mut) -> int) -> int { a() + b() }
+fn bad(work: fn() &detach(mut) -> int) -> int {
+    user_par(work, work)
+    -- ^ E0523
+}
+
+-- @case user_detach_value_rejects_local_arena_e0607 compile-fail E0607
+use std/sys
+fn user_send<T>(x: T) &detach(x) -> () { let _ = x }
+fn bad() @io -> new !<(), Sys::AllocErr> {
+    let mut arena = Sys::Arena::create_or_exit(4096)
+    defer Sys::Arena::free(arena)
+    with Sys::Arena::frame(mut arena)
+    let local_arr = [1, 2, 3]
+    user_send(local_arr)
+    --        ^ E0607
+    ()
+}

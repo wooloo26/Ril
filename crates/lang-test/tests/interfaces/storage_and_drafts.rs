@@ -844,3 +844,116 @@ fn bad(x: SealedMeta::Leak) -> () {
         );
     }
 }
+
+#[test]
+fn detach_and_no_up_state_clauses_survive_separate_compilation() {
+    use lang_source::diag::Code;
+
+    let source = br#"
+pub fn run_noup(f: fn(int) &no(up) -> int) -> int { f(1) }
+pub fn run_detach(f: fn() &detach -> int) -> int { f() }
+pub fn run_par(a: fn() &detach(mut) -> int, b: fn() &detach(mut) -> int) -> int { a() + b() }
+pub fn send_detached<T>(x: T) &detach(x) -> () { let _ = x }
+"#;
+    let mut provider = VirtualPackage::new(Unit::Lib);
+    provider.entry = "pkg/detach_iface.ril".into();
+    provider.insert(provider.entry.clone(), source.to_vec());
+    let iface = Driver.interface(&provider).unwrap();
+    let encoded = iface.encode().unwrap();
+    let decoded = Interface::decode(&encoded).unwrap();
+    assert!(
+        decoded.functions["pkg/detach_iface.ril::run_noup"]
+            .signature
+            .contains("&no(up)"),
+        "expected &no(up) in interface: {:?}",
+        decoded.functions["pkg/detach_iface.ril::run_noup"].signature
+    );
+    assert!(
+        decoded.functions["pkg/detach_iface.ril::run_detach"]
+            .signature
+            .contains("&detach"),
+        "expected &detach in interface: {:?}",
+        decoded.functions["pkg/detach_iface.ril::run_detach"].signature
+    );
+    assert!(
+        decoded.functions["pkg/detach_iface.ril::run_par"]
+            .signature
+            .contains("&detach(mut)"),
+        "expected &detach(mut) in interface: {:?}",
+        decoded.functions["pkg/detach_iface.ril::run_par"].signature
+    );
+    assert!(
+        decoded.functions["pkg/detach_iface.ril::send_detached"]
+            .signature
+            .contains("&detach(x)"),
+        "expected &detach(x) in interface: {:?}",
+        decoded.functions["pkg/detach_iface.ril::send_detached"].signature
+    );
+
+    // Changing `&detach(x)` on an exported function must be caught by `Interface::compare`.
+    let mut revised = VirtualPackage::new(Unit::Lib);
+    revised.entry = "pkg/detach_iface.ril".into();
+    revised.insert(
+        revised.entry.clone(),
+        br#"
+pub fn run_noup(f: fn(int) &no(up) -> int) -> int { f(1) }
+pub fn run_detach(f: fn() &detach -> int) -> int { f() }
+pub fn run_par(a: fn() &detach(mut) -> int, b: fn() &detach(mut) -> int) -> int { a() + b() }
+pub fn send_detached<T>(x: T) -> () { let _ = x }
+"#
+        .to_vec(),
+    );
+    let rev_iface = Driver.interface(&revised).unwrap();
+    let cmp_diags = iface.compare(&rev_iface);
+    assert!(
+        cmp_diags.iter().any(|d| d.code == Some(Code::E0552)),
+        "expected E0552 when removing &detach(x) from published interface, got {cmp_diags:?}"
+    );
+
+    for (mount, bytes) in [
+        ("library/detach_iface.ril", source.as_slice()),
+        ("library/detach_iface.rili", encoded.as_slice()),
+    ] {
+        // 1. Plain `fn()` cannot satisfy imported `&detach`.
+        let mut client1 = VirtualPackage::new(Unit::Lib);
+        client1.insert(mount.into(), bytes.to_vec());
+        client1.insert(
+            client1.entry.clone(),
+            br#"
+use library/detach_iface
+fn bad(f: fn() -> int) -> int { DetachIface::run_detach(f) }
+"#
+            .to_vec(),
+        );
+        let d1 = Driver.analyze(&client1).err().unwrap_or_default();
+        assert!(
+            d1.iter().any(|d| d.code == Some(Code::E0534)),
+            "{mount}: expected E0534 for plain fn into &detach, got {d1:?}"
+        );
+
+        // 2. Local arena value cannot satisfy imported `&detach(x)`.
+        let mut client2 = VirtualPackage::new(Unit::Lib);
+        client2.insert(mount.into(), bytes.to_vec());
+        client2.insert(
+            client2.entry.clone(),
+            br#"
+use library/detach_iface
+use std/sys
+fn bad() @io -> new !<(), Sys::AllocErr> {
+    let mut arena = Sys::Arena::create_or_exit(4096)
+    defer Sys::Arena::free(arena)
+    with Sys::Arena::frame(mut arena)
+    let local_arr = [1, 2, 3]
+    DetachIface::send_detached(local_arr)
+    ()
+}
+"#
+            .to_vec(),
+        );
+        let d2 = Driver.analyze(&client2).err().unwrap_or_default();
+        assert!(
+            d2.iter().any(|d| d.code == Some(Code::E0607)),
+            "{mount}: expected E0607 for local arena into imported &detach(x), got {d2:?}"
+        );
+    }
+}

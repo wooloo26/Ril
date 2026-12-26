@@ -265,6 +265,20 @@ impl Checker<'_> {
         if !self.guards.mark_checked(id) {
             return;
         }
+        if let Some(clause) = fun
+            .signature
+            .obligations
+            .state
+            .iter()
+            .find(|c| c.kind == syntax::StateKind::NoUp)
+            && !self.is_zero_capture_fn(id)
+        {
+            self.error(
+                Code::E0534,
+                clause.span,
+                "'&no(up)' function cannot capture outer local bindings",
+            );
+        }
         let mut local = env.clone();
         // Nested `where` helpers are checked after the enclosing block body and may be called
         // before or after mutations / early exits; wipe outer live facts, call proofs, and unsat.
@@ -1715,44 +1729,15 @@ impl Checker<'_> {
                     .get(idx)
                     .and_then(|p| p.name.as_ref().map(|n| n.span))
                     .unwrap_or(fun.name.span);
-                let cfn_inner = match self.normalize(&param.ty) {
-                    Ty::Adt(adt) if self.hir.is_ffi_cfn(adt.definition) => {
-                        match adt.arguments.first() {
-                            Some(GenericValue::Type(inner)) => Some(self.normalize(inner)),
-                            _ => Some(Ty::Unknown),
-                        }
-                    }
-                    _ => None,
-                };
-                if let Some(inner) = cfn_inner {
-                    if !is_c_decl {
-                        self.error(
-                            Code::E0301,
-                            param_span,
-                            format!("Ffi::Cfn is only supported in `decl c` (found `decl {target_name}`)"),
-                        );
-                        continue;
-                    }
-                    let Ty::Callable(cb) = inner else {
-                        self.error(
-                            Code::E0301,
-                            param_span,
-                            "Ffi::Cfn requires a function type `fn(...) @no(Eff::Managed) -> R`",
-                        );
-                        continue;
-                    };
-                    if cb.open_state || !cb.state.is_empty() {
-                        self.error(
-                            Code::E0534,
-                            param_span,
-                            "Ffi::Cfn requires a zero-capture function type with an empty state set (no '&up', '&^mut', or '&capture')",
-                        );
-                    }
+                if is_c_decl
+                    && let Ty::Callable(cb) = self.normalize(&param.ty)
+                    && cb.is_no_up()
+                {
                     if cb.open_effects || !cb.effects.is_empty() || !cb.effect_vars.is_empty() {
                         self.error(
                             Code::E0616,
                             param_span,
-                            "Ffi::Cfn function type must have an empty effect set (use '@no(Eff::Managed)')",
+                            "zero-capture C callback '&no(up)' must have an empty effect set (use '@no(Eff::Managed)')",
                         );
                     }
                     if !cb.forbids_behavior(syntax::ForbiddenBehavior::Gc)
@@ -1762,7 +1747,7 @@ impl Checker<'_> {
                         self.error(
                             Code::E0628,
                             param_span,
-                            "Ffi::Cfn function type must declare '@no(Eff::Managed)' (forbidding gc, ctl, and panic)",
+                            "zero-capture C callback '&no(up)' must declare '@no(Eff::Managed)' (forbidding gc, ctl, and panic)",
                         );
                     }
                     if cb.parameters.iter().any(|p| p.mode == Mode::Shared)
@@ -1771,7 +1756,7 @@ impl Checker<'_> {
                         self.error(
                             Code::E0401,
                             param_span,
-                            "Ffi::Cfn function type forbids '^mut' shared modes",
+                            "zero-capture C callback '&no(up)' forbids '^mut' shared modes",
                         );
                     }
                     continue;
@@ -2011,7 +1996,6 @@ impl Checker<'_> {
                 }
                 if self.hir.is_ffi_handle(adt.definition)
                     || self.hir.is_ffi_owned_handle(adt.definition)
-                    || self.hir.is_ffi_cfn(adt.definition)
                     || self.has_type_invariants(adt.definition)
                 {
                     return false;
@@ -2760,13 +2744,37 @@ impl Checker<'_> {
         }
     }
 
+    pub(crate) fn is_zero_capture_fn(&self, id: DefinitionId) -> bool {
+        if self.hir.is_module_level_fn(id) {
+            return true;
+        }
+        let def = self.hir.definition(id);
+        def.stmt.is_some_and(|stmt_id| {
+            let fn_span = self.ast(def.name.span.file).stmt(stmt_id).span;
+            !self.hir.references_within(fn_span).any(|(_, ref_id)| {
+                let rdef = self.hir.definition(ref_id);
+                rdef.kind == DefinitionKind::Local
+                    && !(rdef.name.span.file == fn_span.file
+                        && rdef.name.span.start >= fn_span.start
+                        && rdef.name.span.end <= fn_span.end)
+            })
+        })
+    }
+
     pub(crate) fn def_type(
         &mut self,
         env: &mut Env,
         id: DefinitionId,
         span: Span,
+        expected: Option<&Ty>,
         callee: bool,
     ) -> Ty {
+        let expected_wants_detach = expected.is_some_and(|t| {
+            matches!(
+                self.normalize(t).base_ty(),
+                Ty::Callable(c) if c.is_no_up() || c.is_detach() || c.is_detach_mut()
+            )
+        });
         let def = self.hir.definition(id);
         match def.kind {
             DefinitionKind::Function => {
@@ -2786,6 +2794,18 @@ impl Checker<'_> {
                         span,
                         "function with open-effect callback parameter cannot be used as a first-class callable; call directly, wrap in a closure, or declare an explicit '<@E>' effect row parameter",
                     );
+                }
+                if expected_wants_detach
+                    && !callee
+                    && !call.has_live_state()
+                    && !call.is_no_up()
+                    && !call.is_detach()
+                    && !call.is_detach_mut()
+                    && self.is_zero_capture_fn(id)
+                {
+                    let mut with_no_up = (*call).clone();
+                    with_no_up.state.push(crate::StateClause::NoUp);
+                    return Ty::Callable(Arc::new(with_no_up));
                 }
                 Ty::Callable(call)
             }
@@ -2881,6 +2901,17 @@ impl Checker<'_> {
                             span,
                             "function with open-effect callback parameter cannot be used as a first-class callable; call directly, wrap in a closure, or declare an explicit '<@E>' effect row parameter",
                         );
+                    }
+                    if expected_wants_detach
+                        && !callee
+                        && !call.has_live_state()
+                        && !call.is_no_up()
+                        && !call.is_detach()
+                        && !call.is_detach_mut()
+                    {
+                        let mut with_no_up = (*call).clone();
+                        with_no_up.state.push(crate::StateClause::NoUp);
+                        return Ty::Callable(Arc::new(with_no_up));
                     }
                     return Ty::Callable(call);
                 }

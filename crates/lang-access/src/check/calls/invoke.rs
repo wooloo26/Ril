@@ -37,7 +37,362 @@ struct IndirectCallReturn<'a> {
     span: Span,
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(in crate::check) enum DetachParamKind {
+    Detach,
+    DetachMut,
+    DetachSlice,
+}
+
 impl<'p> Analyzer<'p> {
+    pub(in crate::check) fn param_detach_kind(ty: &Ty) -> Option<DetachParamKind> {
+        match ty.base_ty() {
+            Ty::Callable(cb) if cb.is_detach_mut() => Some(DetachParamKind::DetachMut),
+            Ty::Callable(cb) if cb.is_detach() => Some(DetachParamKind::Detach),
+            Ty::Array(elem) if matches!(elem.ty.base_ty(), Ty::Callable(cb) if cb.is_detach()) => {
+                Some(DetachParamKind::DetachSlice)
+            }
+            _ => None,
+        }
+    }
+
+    fn has_stateful_outer_handler(&self, ctx: &Context, cb: &Datum) -> bool {
+        let handler_is_stateful = |handler_datum: &Datum| {
+            handler_datum.contains_live_callable_environment()
+                || handler_datum
+                    .members
+                    .values()
+                    .flat_map(Datum::origins)
+                    .any(|o| o.mode != Access::Immutable)
+        };
+        for (op_id, eff) in &cb.latent_operations {
+            let op_key = crate::check::Operation {
+                id: *op_id,
+                effect: eff.clone(),
+            };
+            if ctx.handlers.get(&op_key).is_some_and(handler_is_stateful) {
+                return true;
+            }
+        }
+        for eff in &cb.latent_effects {
+            if ctx
+                .handlers
+                .iter()
+                .any(|(op, handler_datum)| op.effect == *eff && handler_is_stateful(handler_datum))
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::check) fn check_detach_callable_datum(
+        &mut self,
+        ctx: &mut Context,
+        ledger: &mut Ledger,
+        cb: &Datum,
+        cb_span: Option<Span>,
+        kind: DetachParamKind,
+        forbid_ctl: bool,
+        invoke_obligations: bool,
+        call_span: Span,
+    ) {
+        if kind == DetachParamKind::DetachSlice {
+            for member in cb.members.values() {
+                let elem_span = member.roots.first().and_then(|r| r.snapshot_provider);
+                self.check_detach_callable_datum(
+                    ctx,
+                    ledger,
+                    member,
+                    elem_span.or(cb_span),
+                    DetachParamKind::Detach,
+                    forbid_ctl,
+                    invoke_obligations,
+                    call_span,
+                );
+            }
+            return;
+        }
+        if invoke_obligations {
+            self.invoke_callable_obligations(ctx, ledger, cb, call_span);
+        }
+        if forbid_ctl
+            && (cb.uses_ctl_handler
+                || cb
+                    .latent_operations
+                    .iter()
+                    .any(|op| self.program.hir.is_ctl_operation(op.0)))
+        {
+            self.error(
+                Code::E0616,
+                call_span,
+                "ctl cannot be performed inside detached @no(ctl) callable",
+            );
+        }
+        if self.has_stateful_outer_handler(ctx, cb) {
+            self.error(
+                Code::E0523,
+                call_span,
+                "detached callable cannot invoke stateful outer effect handler",
+            );
+        }
+        let err_span = cb_span.unwrap_or(call_span);
+        match kind {
+            DetachParamKind::Detach => {
+                if let Some(span) = cb_span
+                    && let Some(caps) = self.closure_captures.get(&span).cloned()
+                {
+                    for (decl, mode) in &caps {
+                        if matches!(mode, Mode::Mut | Mode::Shared) {
+                            self.error(
+                                Code::E0523,
+                                span,
+                                "detached callable cannot capture mutable or ^mut binding",
+                            );
+                        }
+                        if let Some(ty) = self
+                            .definition(*decl)
+                            .and_then(|id| self.program.bindings.get(&id))
+                            && self.program.is_thread_local(ty) == Some(true)
+                        {
+                            self.error(
+                                Code::E0301,
+                                span,
+                                "detached callable cannot capture thread-local value",
+                            );
+                        }
+                    }
+                }
+                if cb
+                    .members
+                    .values()
+                    .flat_map(Datum::origins)
+                    .any(|o| matches!(o.mode, Access::Mut | Access::Shared))
+                {
+                    self.error(
+                        Code::E0523,
+                        err_span,
+                        "detached callable cannot capture live mutable state",
+                    );
+                }
+                if cb.members.values().flat_map(Datum::origins).any(|o| {
+                    o.region_token_scope.is_some()
+                        || matches!(o.alloc_region, AllocRegion::Local { .. })
+                }) {
+                    self.error(
+                        Code::E0607,
+                        err_span,
+                        "detached callable cannot capture scoped or arena-allocated value",
+                    );
+                }
+            }
+            DetachParamKind::DetachMut => {
+                if let Some(span) = cb_span
+                    && let Some(caps) = self.closure_captures.get(&span).cloned()
+                {
+                    for (decl, mode) in &caps {
+                        if *mode == Mode::Shared {
+                            self.error(
+                                Code::E0301,
+                                span,
+                                "&detach(mut) callable cannot capture ^mut shared-mutable binding",
+                            );
+                        }
+                        if let Some(ty) = self
+                            .definition(*decl)
+                            .and_then(|id| self.program.bindings.get(&id))
+                            && self.program.is_thread_local(ty) == Some(true)
+                        {
+                            self.error(
+                                Code::E0301,
+                                span,
+                                "&detach(mut) callable cannot capture thread-local value",
+                            );
+                        }
+                    }
+                }
+                if cb
+                    .members
+                    .values()
+                    .flat_map(Datum::origins)
+                    .any(|o| o.mode == Access::Shared)
+                {
+                    self.error(
+                        Code::E0301,
+                        err_span,
+                        "&detach(mut) callable cannot capture ^mut shared-mutable state",
+                    );
+                }
+            }
+            DetachParamKind::DetachSlice => unreachable!(),
+        }
+    }
+
+    fn check_detach_value_arg(&mut self, val_datum: &Datum, val_span: Span) {
+        let val_ty = self.ty(val_span);
+        let is_flat_copy = self.program.is_immediate_nogc_scalar(val_ty)
+            || self.program.flat_sret_bytes(val_ty).is_some();
+        if val_datum.origins().any(|o| o.region_token_scope.is_some()) {
+            self.error(
+                Code::E0607,
+                val_span,
+                "scoped handle or region token cannot escape across &detach boundary",
+            );
+        }
+        if !is_flat_copy
+            && val_datum.origins().any(|o| {
+                matches!(o.alloc_region, AllocRegion::Local { .. })
+                    || (self.no.gc && o.alloc_region == AllocRegion::CallerAlloc)
+            })
+        {
+            self.error(
+                Code::E0607,
+                val_span,
+                "arena-allocated value cannot escape across &detach boundary",
+            );
+        }
+    }
+
+    fn check_detach_call_arguments(
+        &mut self,
+        ctx: &mut Context,
+        ledger: &mut Ledger,
+        sig: &Callable,
+        values: &[(usize, Mode, Datum)],
+        value_spans: &[Span],
+        call_span: Span,
+    ) {
+        for param_name in sig.detach_binding_names() {
+            if let Some(param_idx) = sig
+                .parameters
+                .iter()
+                .position(|p| p.label.as_deref() == Some(param_name))
+                && let Some(((_, _, val_datum), &val_span)) = values
+                    .iter()
+                    .zip(value_spans)
+                    .find(|((idx, _, _), _)| *idx == param_idx)
+            {
+                self.check_detach_value_arg(val_datum, val_span);
+            }
+        }
+
+        let mut detach_mut_args: Vec<(Span, &Datum)> = Vec::new();
+        for ((param_idx, _, arg_datum), &arg_span) in values.iter().zip(value_spans) {
+            let Some(param) = sig.parameters.get(*param_idx) else {
+                continue;
+            };
+            let Some(kind) = Self::param_detach_kind(&param.ty) else {
+                continue;
+            };
+            let forbid_ctl = matches!(
+                param.ty.base_ty(),
+                Ty::Callable(cb) if cb.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Ctl)
+            );
+            self.check_detach_callable_datum(
+                ctx,
+                ledger,
+                arg_datum,
+                Some(arg_span),
+                kind,
+                forbid_ctl,
+                true,
+                call_span,
+            );
+            if kind == DetachParamKind::DetachMut {
+                detach_mut_args.push((arg_span, arg_datum));
+            }
+        }
+
+        let cap_mode = |d: &Datum| {
+            if d.origins().any(|o| o.mode == Access::Shared) {
+                Mode::Shared
+            } else if d.origins().any(|o| o.mode == Access::Mut) {
+                Mode::Mut
+            } else if d.origins().any(|o| o.mode == Access::Ref) {
+                Mode::Ref
+            } else {
+                Mode::Plain
+            }
+        };
+        for i in 0..detach_mut_args.len() {
+            let Some(&(l_span, l_cb)) = detach_mut_args.get(i) else {
+                continue;
+            };
+            for &(r_span, r_cb) in detach_mut_args.iter().skip(i + 1) {
+                if let (Some(l_caps), Some(r_caps)) = (
+                    self.closure_captures.get(&l_span).cloned(),
+                    self.closure_captures.get(&r_span).cloned(),
+                ) {
+                    let mut reported = false;
+                    for (l_decl, l_mode) in &l_caps {
+                        for (r_decl, r_mode) in &r_caps {
+                            if l_decl == r_decl
+                                && (matches!(l_mode, Mode::Mut | Mode::Shared)
+                                    || matches!(r_mode, Mode::Mut | Mode::Shared))
+                            {
+                                self.error(
+                                    Code::E0523,
+                                    call_span,
+                                    "&detach(mut) branches cannot share mutable binding",
+                                );
+                                reported = true;
+                                break;
+                            }
+                        }
+                        if reported {
+                            break;
+                        }
+                    }
+                }
+                let mut reported = false;
+                for l_cap in l_cb.members.values() {
+                    let lm = cap_mode(l_cap);
+                    for r_cap in r_cb.members.values() {
+                        let rm = cap_mode(r_cap);
+                        if (matches!(lm, Mode::Mut | Mode::Shared)
+                            || matches!(rm, Mode::Mut | Mode::Shared))
+                            && conflicts(l_cap, lm, r_cap, rm).next().is_some()
+                        {
+                            self.error(
+                                Code::E0523,
+                                call_span,
+                                "&detach(mut) branches capture overlapping mutable regions",
+                            );
+                            reported = true;
+                            break;
+                        }
+                    }
+                    if reported {
+                        break;
+                    }
+                }
+                if !reported {
+                    let l_is_detach_mut = matches!(
+                        self.ty(l_span).base_ty(),
+                        Ty::Callable(cb) if cb.is_detach_mut()
+                    );
+                    let r_is_detach_mut = matches!(
+                        self.ty(r_span).base_ty(),
+                        Ty::Callable(cb) if cb.is_detach_mut()
+                    );
+                    if (l_is_detach_mut || r_is_detach_mut)
+                        && (conflicts(l_cb, Mode::Mut, r_cb, Mode::Mut).next().is_some()
+                            || l_cb.roots.iter().any(|lr| {
+                                r_cb.roots.iter().any(|rr| lr.region.overlaps(&rr.region))
+                            }))
+                    {
+                        self.error(
+                            Code::E0523,
+                            call_span,
+                            "&detach(mut) arguments cannot alias the same mutable callable",
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     pub(in crate::check) fn wrap(
         &mut self,
         ctx: &mut Context,
@@ -49,10 +404,6 @@ impl<'p> Analyzer<'p> {
         let ast = self.ast(ctx.file);
         let target_ty = self.ty(span).clone();
         let is_let_target = self.program.is_let_type(&target_ty);
-        let is_ffi_cfn_target = matches!(
-            target_ty.base_ty(),
-            Ty::Adt(adt) if self.program.hir.is_ffi_cfn(adt.definition)
-        );
         match args {
             [] => Datum::default(),
             [arg] => {
@@ -62,18 +413,6 @@ impl<'p> Analyzer<'p> {
                 } else {
                     self.expr(ctx, ledger, arg.value)
                 };
-                if is_ffi_cfn_target
-                    && (!value.environments.is_empty()
-                        || value.live_callable_state
-                        || value.uses_ctl_handler
-                        || !value.members.is_empty())
-                {
-                    self.error(
-                        Code::E0534,
-                        node.span,
-                        "Ffi::Cfn requires a strictly zero-capture function or closure",
-                    );
-                }
                 let mut value = if is_let_target {
                     let mut val =
                         self.prepare_argument(ctx, ledger, arg, value, node.span, Mode::Plain);
@@ -310,6 +649,9 @@ impl<'p> Analyzer<'p> {
             },
         );
         self.check_argument_authority_conflicts(ctx, ledger, &values, &value_spans);
+        if let Some(sig) = sig {
+            self.check_detach_call_arguments(ctx, ledger, sig, &values, &value_spans, span);
+        }
 
         if module == Some("Array")
             && matches!(
@@ -511,17 +853,6 @@ impl<'p> Analyzer<'p> {
             }
         }
         if let Some(fun) = syntax {
-            if def.is_some_and(|d| {
-                name == "timeout"
-                    && self
-                        .program
-                        .hir
-                        .file(d.name.span.file)
-                        .path
-                        .ends_with("std/conc.ril")
-            }) {
-                self.check_conc_timeout_arg(ctx, ledger, &values, args, span);
-            }
             return self.named_call(ctx, ledger, fun, sig, (&values, &value_spans), (span, &[]));
         }
         let carries_callable =
@@ -728,23 +1059,12 @@ impl<'p> Analyzer<'p> {
                     )
                 {
                     arg_ctx.scoped_param_token = Some(call_span);
-                } else if (matches!(index, 0 | 1)
-                    && matches!(
-                        intrinsic,
-                        Some(lang_hir::Intrinsic::ParJoin | lang_hir::Intrinsic::ConcRace)
-                    ))
-                    || (index == 1
-                        && (intrinsic == Some(lang_hir::Intrinsic::ConcSpawn)
-                            || (meta.name == "timeout"
-                                && meta.def.is_some_and(|d| {
-                                    self.program
-                                        .hir
-                                        .file(d.name.span.file)
-                                        .path
-                                        .ends_with("std/conc.ril")
-                                }))))
-                    || (index == 0 && intrinsic == Some(lang_hir::Intrinsic::ConcBlocking))
-                {
+                } else if parameter.is_some_and(|p| {
+                    matches!(
+                        Self::param_detach_kind(&p.ty),
+                        Some(DetachParamKind::Detach | DetachParamKind::DetachMut)
+                    )
+                }) {
                     arg_ctx.arena_stack.clear();
                     arg_ctx.active_region = AllocRegion::StaticOrGc;
                 } else if parameter.is_some_and(|p| p.mode == Mode::New) {

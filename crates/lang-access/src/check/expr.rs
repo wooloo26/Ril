@@ -30,6 +30,25 @@ impl Analyzer<'_> {
                 };
                 let span = ast.expr(*value_id).span;
                 let mut value = self.expr(ctx, ledger, *value_id);
+                if let Some(ty_id) = binding.ty {
+                    let declared_ty = self.ty(ast.ty(ty_id).span).clone();
+                    if let Some(
+                        kind @ (calls::DetachParamKind::Detach
+                        | calls::DetachParamKind::DetachSlice),
+                    ) = Self::param_detach_kind(&declared_ty)
+                    {
+                        self.check_detach_callable_datum(
+                            ctx,
+                            ledger,
+                            &value,
+                            Some(span),
+                            kind,
+                            false,
+                            false,
+                            span,
+                        );
+                    }
+                }
                 if let Some(adjustments) = self.program.receptions.get(&span) {
                     for adjustment in adjustments {
                         if !value.requires_new

@@ -229,6 +229,7 @@ impl TypedProgram {
                     TypeLayout::GcOnly
                 }
             }
+            Ty::Callable(sig) if sig.is_no_up() => TypeLayout::ImmediateScalar,
             Ty::Literal(_)
             | Ty::Int
             | Ty::Str
@@ -270,8 +271,7 @@ impl TypedProgram {
                 if active.contains(&adt.definition) {
                     return TypeLayout::GcOnly;
                 }
-                if self.hir.is_ffi_cfn(adt.definition) || self.hir.unit_constructor(adt.definition)
-                {
+                if self.hir.unit_constructor(adt.definition) {
                     return TypeLayout::ImmediateScalar;
                 }
                 let Some(rep) = self.nominal_layout(adt) else {
@@ -356,6 +356,7 @@ impl TypedProgram {
     fn is_immediate_nogc_scalar_inner(&self, ty: &Ty, active: &mut Vec<DefinitionId>) -> bool {
         match ty {
             Ty::Bool | Ty::Unit | Ty::Never | Ty::F32 | Ty::F64 => true,
+            Ty::Callable(sig) if sig.is_no_up() => true,
             Ty::Literal(Value::Bool(_)) => true,
             Ty::Literal(Value::Int(n)) => {
                 num_traits::ToPrimitive::to_i128(n).is_some_and(|v| fits_machine_int64(v, v))
@@ -373,9 +374,7 @@ impl TypedProgram {
                 }
                 match adt.kind {
                     AdtKind::Nominal => {
-                        if self.hir.unit_constructor(adt.definition)
-                            || self.hir.is_ffi_cfn(adt.definition)
-                        {
+                        if self.hir.unit_constructor(adt.definition) {
                             return true;
                         }
                         if adt.is_let {
@@ -436,6 +435,7 @@ impl TypedProgram {
         active: &mut Vec<DefinitionId>,
     ) -> Option<u64> {
         match ty {
+            Ty::Callable(sig) if sig.is_no_up() => Some(0),
             Ty::Param(_)
             | Ty::Infer(_)
             | Ty::Projection(..)
@@ -517,9 +517,7 @@ impl TypedProgram {
                 }
                 match adt.kind {
                     AdtKind::Nominal => {
-                        if self.hir.unit_constructor(adt.definition)
-                            || self.hir.is_ffi_cfn(adt.definition)
-                        {
+                        if self.hir.unit_constructor(adt.definition) {
                             return Some(0);
                         }
                         let Some(rep) = self.nominal_layout(adt) else {
@@ -754,6 +752,7 @@ impl TypedProgram {
                 }
                 _ => Some(None),
             },
+            Ty::Callable(sig) if sig.is_no_up() => Some(Some((8, 8))),
             Ty::Int
             | Ty::Str
             | Ty::Bytes
@@ -824,9 +823,6 @@ impl TypedProgram {
                 let attrs = self.layout_attrs(adt.definition);
                 match adt.kind {
                     AdtKind::Nominal => {
-                        if self.hir.is_ffi_cfn(adt.definition) {
-                            return Some(Self::apply_layout_attrs(8, 8, attrs));
-                        }
                         if self.hir.unit_constructor(adt.definition) {
                             return Some(Self::apply_layout_attrs(0, 1, attrs));
                         }

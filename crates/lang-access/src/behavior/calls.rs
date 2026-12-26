@@ -250,8 +250,59 @@ impl<'a> Collector<'a> {
             }
             return;
         }
-        for &arg in args {
-            self.walk_expr(ctx, arg, all_fns);
+        let callee_sig = match &callee_node.value {
+            Expr::Path(path) => self
+                .resolve_def(path.span)
+                .and_then(|id| self.program.callables.get(&id).map(std::sync::Arc::as_ref)),
+            _ => None,
+        }
+        .or_else(|| match self.program.types.get(&callee_node.span) {
+            Some(lang_ty::Ty::Callable(cb)) => Some(cb.as_ref()),
+            _ => None,
+        });
+        for (arg_idx, &arg) in args.iter().enumerate() {
+            let is_detached_param = callee_sig
+                .and_then(|sig| sig.parameters.get(arg_idx))
+                .is_some_and(|p| {
+                    matches!(
+                        p.ty.base_ty(),
+                        lang_ty::Ty::Callable(cb) if cb.is_detach() || cb.is_detach_mut()
+                    )
+                });
+            let arg_node = self.ast(ctx.file).expr(arg);
+            if is_detached_param
+                && let Expr::Closure {
+                    params,
+                    obligations,
+                    body,
+                } = &arg_node.value
+            {
+                self.walk_closure_expr(ctx, arg_node.span, params, obligations, *body, 0, all_fns);
+                if ctx.arena_depth > 0 {
+                    let cb_owner = Owner::Closure(arg_node.span);
+                    self.push_rule(
+                        horn::Rule {
+                            premises: vec![BFact {
+                                owner: cb_owner,
+                                kind: BKind::GcAlloc,
+                            }],
+                            conclusion: BFact {
+                                owner: ctx.owner,
+                                kind: BKind::Gc,
+                            },
+                        },
+                        RuleOrigin {
+                            at: Some(call_span),
+                            call: None,
+                            cause: None,
+                            detail: None,
+                            follow_premise: Some(0),
+                        },
+                    );
+                }
+            } else {
+                self.walk_expr(ctx, arg, all_fns);
+            }
         }
         // Only walk callee expression if it is complex (not a plain resolved path).
         if !matches!(callee_node.value, Expr::Path(_)) {

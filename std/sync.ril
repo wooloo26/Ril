@@ -34,14 +34,14 @@ pub sub Mutex {
     -- Allocates a new mutex initialized with `init`. Requires `T` to satisfy `Portable`
     -- and `init` to originate from static, GC, or owned-heap storage (`E0607` on local arena values).
     pub fn create<T |> Super::Portable>(init: T)
-        @alloc @no(Eff::Suspend)
+        @alloc @no(Eff::Suspend) &detach(init)
         -> new !<Lock<T>, Sys::AllocErr>
 
     -- Runs `body` with a mutex initialized to `init`, automatically freeing the mutex on exit.
     pub fn scoped<T |> Super::Portable, R, @E>(
         init: T,
         via body: fn(Lock<T>) @E @no(ctl) & -> infer R,
-    ) @E @alloc @no(ctl) -> new !<R, Sys::AllocErr>
+    ) @E @alloc @no(ctl) &detach(init) -> new !<R, Sys::AllocErr>
 
     -- Acquires `m`, invokes `body(mut guarded)` inside a panic-free, non-suspending critical
     -- section, releases `m`, and returns `body`'s result.
@@ -61,7 +61,7 @@ pub sub Mutex {
     pub fn get<T>(m: Lock<T>) @Sync @no(Eff::Suspend) -> T
 
     -- Acquires `m`, replaces the stored value with `val`, and releases `m`.
-    pub fn set<T>(m: Lock<T>, val: T) @Sync @no(Eff::Suspend) -> ()
+    pub fn set<T>(m: Lock<T>, val: T) @Sync @no(Eff::Suspend) &detach(val) -> ()
 
     -- Destroys and frees a mutex created by `Mutex::create`.
     pub fn free<T>(m: Lock<T>) @Sync @no(Eff::Suspend) -> ()
@@ -111,20 +111,26 @@ pub sub Channel {
         -> new !<(Tx<T>, Rx<T>), Sys::AllocErr>
 
     -- Sends `value` into `tx`, blocking if the channel buffer is full.
-    pub fn send<T>(tx: Tx<T>, value: T) @Sync @no(ctl) -> new !<(), SendErr<T>>
+    pub fn send<T>(tx: Tx<T>, value: T) @Sync @no(ctl) &detach(value) -> new !<(), SendErr<T>>
 
     -- Sends an isolated `new` value into `tx`, blocking if the channel buffer is full.
     -- Rejects `opaque_new` and local-arena values (`E0607`).
-    pub fn send_new<T>(tx: Tx<T>, new value: T) @Sync @no(ctl) -> new !<(), SendErr<T>>
+    pub fn send_new<T>(
+        tx: Tx<T>,
+        new value: T,
+    ) @Sync @no(ctl) &detach(value) -> new !<(), SendErr<T>>
 
     -- Attempts to send `value` into `tx` without blocking.
-    pub fn try_send<T>(tx: Tx<T>, value: T) @Sync @no(Eff::Suspend) -> new !<(), TrySendErr<T>>
+    pub fn try_send<T>(
+        tx: Tx<T>,
+        value: T,
+    ) @Sync @no(Eff::Suspend) &detach(value) -> new !<(), TrySendErr<T>>
 
     -- Attempts to send an isolated `new` value into `tx` without blocking.
     pub fn try_send_new<T>(
         tx: Tx<T>,
         new value: T,
-    ) @Sync @no(Eff::Suspend) -> new !<(), TrySendErr<T>>
+    ) @Sync @no(Eff::Suspend) &detach(value) -> new !<(), TrySendErr<T>>
 
     -- Receives the next value from `rx`, blocking until an item arrives or all senders close.
     pub fn recv<T>(ref rx: Rx<T>) @Sync @no(ctl) -> new !<T, RecvErr>
@@ -154,15 +160,15 @@ pub sub SharedCell {
     pub type Cell<T>(pkg I64)
 
     -- Allocates a new `SharedCell` initialized with immutable snapshot `init` (`@gc` required).
-    pub fn create<T |> Super::Portable>(init: T) @gc -> Cell<T>
+    pub fn create<T |> Super::Portable>(init: T) @gc &detach(init) -> Cell<T>
 
     -- Lock-free `Acquire` load of the current immutable snapshot.
     pub fn load<T>(cell: Cell<T>) @Sync @gc -> T
 
     -- `Release` atomic swap replacing the stored snapshot with `val`.
-    pub fn store<T>(cell: Cell<T>, val: T) @Sync @gc -> ()
+    pub fn store<T>(cell: Cell<T>, val: T) @Sync @gc &detach(val) -> ()
 
-    fn cas_raw<T>(cell: Cell<T>, expected: T, next: T) @Sync -> bool
+    fn cas_raw<T>(cell: Cell<T>, expected: T, next: T) @Sync &detach(next) -> bool
 
     -- Atomically transforms the snapshot via a CAS-retry loop. Typically constructs the new
     -- snapshot via `derive(cur, d) { ... }`. If `body` panics, the cell remains unchanged.

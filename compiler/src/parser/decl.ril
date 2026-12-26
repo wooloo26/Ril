@@ -413,7 +413,7 @@ pkg fn parse_obligations(allow_method_up: bool = false) @Parser -> new !<Obligat
                 return Err(Diag::error(
                     Code::E0120,
                     Spans::join(start, State::cur_span()),
-                    "invalid state clause `&mut`; expected `&^mut`, `&capture`, `&up`, or `&return`",
+                    "invalid state clause `&mut`; expected `&^mut`, `&capture`, `&up`, `&return`, `&no(up)`, or `&detach`",
                 ))
             }
             let cur_tok = State::current()
@@ -429,6 +429,10 @@ pkg fn parse_obligations(allow_method_up: bool = false) @Parser -> new !<Obligat
                             Some(StateKind::Capture)
                         Kind::Ident(IdentKind::Value) if State::text() == "up" ->
                             Some(StateKind::Environment)
+                        Kind::Ident(IdentKind::Value) if State::text() == "no" ->
+                            Some(StateKind::NoUp)
+                        Kind::Ident(IdentKind::Value) if State::text() == "detach" ->
+                            Some(StateKind::Detach)
                         _ -> None
                     }
                     if k != None {
@@ -442,15 +446,51 @@ pkg fn parse_obligations(allow_method_up: bool = false) @Parser -> new !<Obligat
                 open_state = true
                 recur()
             }
+            if sk == StateKind::NoUp {
+                if !State::tight_text("(") {
+                    return Err(Diag::error(
+                        Code::E0120,
+                        State::join_last(start),
+                        "expected '(up)' after '&no'",
+                    ))
+                }
+                let _ = State::open_delim("(", ")", Layout::List)?
+                State::skip_lines()
+                if State::current().kind == Kind::Ident(IdentKind::Value) && State::text() == "up" {
+                    let _ = State::bump_span()
+                } else {
+                    return Err(Diag::error(
+                        Code::E0120,
+                        State::cur_span(),
+                        "expected 'up' inside '&no(...)'",
+                    ))
+                }
+                State::skip_lines()
+                State::close_delim(")")?
+                Array::push(
+                    mut state,
+                    StateClause.{ kind: sk, bindings: [], span: State::join_last(start) },
+                )
+                recur()
+            }
             let bindings: [](
                 Storage,
                 Path,
-            ) = if (sk == StateKind::Environment || sk == StateKind::Return) &&
+            ) = if (sk == StateKind::Environment || sk == StateKind::Return ||
+                sk == StateKind::Detach) &&
                 State::tight_text("(") {
                 let _ = State::open_delim("(", ")", Layout::List)?
-                State::parse_list(")", \-> {
+                let items = State::parse_list(")", \-> {
                     parse_state_binding(sk, allow_method_up)
                 })?
+                if sk == StateKind::Detach && len(items) == 0 {
+                    return Err(Diag::error(
+                        Code::E0120,
+                        State::join_last(start),
+                        "'&detach(...)' cannot be empty; write '&detach', '&detach(mut)', or '&detach(param)'",
+                    ))
+                }
+                items
             } else {
                 []
             }
@@ -476,13 +516,33 @@ fn parse_state_binding(
     allow_method_up: bool,
 ) @Parser -> new !<(Storage, Path), Diagnostic> {
     let st = ParsePath::parse_storage(false)?
-    let mode_only = sk == StateKind::Environment && (State::is_text(")") || State::is_text(",")) &&
+    let mode_only = (sk == StateKind::Environment || sk == StateKind::Detach) &&
+        (State::is_text(")") || State::is_text(",")) &&
         !st.variable &&
         st.keyword_span == None &&
         (st.mode == Mode::Ref || st.mode == Mode::Mut || st.mode == Mode::Shared)
     if !mode_only {
+        if sk == StateKind::Detach && (st.variable || st.mode != Mode::Plain) {
+            let err_span = st.mode_span ?? st.keyword_span ?? State::last_span()
+            return Err(Diag::error(
+                Code::E0120,
+                err_span,
+                "'&detach(param)' bindings cannot carry access or 'var' modifiers",
+            ))
+        }
         let path = ParsePath::parse_path(Angle::NoAngle, false)?
         return Ok(st, path)
+    }
+    if sk == StateKind::Detach {
+        if st.mode != Mode::Mut {
+            let err_span = st.mode_span ?? State::last_span()
+            return Err(Diag::error(
+                Code::E0120,
+                err_span,
+                "invalid '&detach(...)' clause; expected 'mut' or parameter names",
+            ))
+        }
+        return Ok(st, Nodes::make_path([], State::last_span()))
     }
     if !allow_method_up && (st.mode == Mode::Mut || st.mode == Mode::Shared) {
         let err_span = st.mode_span ?? State::last_span()

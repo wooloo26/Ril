@@ -430,13 +430,12 @@ impl Checker<'_> {
         let mut rc = HashSet::new();
         let mut ho = false;
         self.collect_loop_mutations(&local, body, &mut mv, &mut rc, &mut ho);
-        let is_outer_live = |id: &lang_hir::DefinitionId| {
-            self.locals.live.contains(id) && {
-                let s = self.hir.definition(*id).name.span;
-                !(s.file == span.file && s.start >= span.start && s.end <= span.end)
-            }
-        };
         let body_span = self.ast(env.ctx.file).expr(body).span;
+        let is_outer_span =
+            |s: Span| !(s.file == span.file && s.start >= span.start && s.end <= span.end);
+        let is_outer_live = |id: &lang_hir::DefinitionId| {
+            self.locals.live.contains(id) && is_outer_span(self.hir.definition(*id).name.span)
+        };
         let mutates_outer = mv.iter().any(is_outer_live)
             || rc.iter().any(is_outer_live)
             || (ho
@@ -445,7 +444,56 @@ impl Checker<'_> {
                     .references_within(body_span)
                     .into_iter()
                     .any(|(_, id)| is_outer_live(&id)));
-        let state = if mutates_outer {
+        let mut has_any_outer_capture = false;
+        for (_, id) in self.hir.references_within(body_span) {
+            let def = self.hir.definition(id);
+            if !is_outer_span(def.name.span) {
+                continue;
+            }
+            match def.kind {
+                lang_hir::DefinitionKind::Local => {
+                    has_any_outer_capture = true;
+                }
+                lang_hir::DefinitionKind::Function if !self.is_zero_capture_fn(id) => {
+                    has_any_outer_capture = true;
+                }
+                _ => {}
+            }
+        }
+        let explicit_state = self.state_clauses_from_obligations(&mut local, obligations);
+        if explicit_state.contains(&crate::StateClause::NoUp)
+            && (has_any_outer_capture || mutates_outer)
+            && !env.flags.shadow
+        {
+            self.error(
+                Code::E0534,
+                span,
+                "'&no(up)' closure cannot capture outer local bindings",
+            );
+        }
+        let state = if !explicit_state.is_empty() {
+            explicit_state
+        } else if expected_call.is_some_and(|sig| sig.is_no_up()) {
+            if !has_any_outer_capture && !mutates_outer {
+                vec![crate::StateClause::NoUp]
+            } else if mutates_outer {
+                vec![crate::StateClause::Up]
+            } else {
+                Vec::new()
+            }
+        } else if expected_call.is_some_and(|sig| sig.is_detach_mut()) {
+            if !has_any_outer_capture && !mutates_outer {
+                vec![crate::StateClause::NoUp]
+            } else {
+                vec![crate::StateClause::DetachMut]
+            }
+        } else if expected_call.is_some_and(|sig| sig.is_detach()) {
+            if !has_any_outer_capture && !mutates_outer {
+                vec![crate::StateClause::NoUp]
+            } else {
+                vec![crate::StateClause::Detach]
+            }
+        } else if mutates_outer {
             vec![crate::StateClause::Up]
         } else {
             Vec::new()
@@ -459,7 +507,9 @@ impl Checker<'_> {
             && effects.is_empty()
             && effect_vars.is_empty()
             && !open_effects
-            && state.is_empty()
+            && state
+                .iter()
+                .all(|s| matches!(s, crate::StateClause::NoUp | crate::StateClause::Detach))
         {
             return Ty::TypeFn {
                 params: parameters.into_iter().map(|p| p.ty).collect(),

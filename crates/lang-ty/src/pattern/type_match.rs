@@ -301,11 +301,31 @@ impl Checker<'_> {
                 }
                 let expected_state = self.state_clauses_from_obligations(env, obligations);
                 for req in &expected_state {
-                    if !target_call
-                        .state
-                        .iter()
-                        .any(|actual| Self::state_clause_fits(std::slice::from_ref(req), actual))
-                    {
+                    let matched = match req {
+                        crate::StateClause::NoUp => {
+                            target_call.is_no_up() && !target_call.has_live_state()
+                        }
+                        crate::StateClause::Detach => {
+                            (target_call.is_no_up() || target_call.is_detach())
+                                && !target_call.has_live_state()
+                        }
+                        crate::StateClause::DetachMut => {
+                            (target_call.is_no_up()
+                                || target_call.is_detach()
+                                || target_call.is_detach_mut())
+                                && !target_call.has_live_state()
+                        }
+                        _ => target_call.state.iter().any(|actual| {
+                            !matches!(
+                                actual,
+                                crate::StateClause::NoUp
+                                    | crate::StateClause::Detach
+                                    | crate::StateClause::DetachMut
+                                    | crate::StateClause::DetachBindings(_)
+                            ) && Self::state_clause_fits(std::slice::from_ref(req), actual)
+                        }),
+                    };
+                    if !matched {
                         return Ok(false);
                     }
                 }

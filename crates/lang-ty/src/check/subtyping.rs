@@ -853,6 +853,30 @@ impl Checker<'_> {
         clause.fits(expected)
     }
 
+    pub(crate) fn callable_state_fits(actual: &Callable, expected: &Callable) -> bool {
+        if expected.is_no_up() {
+            return actual.is_no_up() && !actual.has_live_state() && !actual.is_detach_mut();
+        }
+        if expected.is_detach() {
+            return (actual.is_no_up() || actual.is_detach())
+                && !actual.has_live_state()
+                && !actual.is_detach_mut();
+        }
+        if expected.is_detach_mut() {
+            return (actual.is_no_up() || actual.is_detach() || actual.is_detach_mut())
+                && !actual.has_live_state();
+        }
+        if actual.is_detach_mut() {
+            return false;
+        }
+        expected.open_state
+            || (!actual.open_state
+                && actual
+                    .state
+                    .iter()
+                    .all(|clause| Self::state_clause_fits(&expected.state, clause)))
+    }
+
     fn callable_fits(
         &mut self,
         env: &Env,
@@ -976,12 +1000,7 @@ impl Checker<'_> {
         };
         let actual_result = rename_ty(&actual.result);
         effects_ok
-            && (expected.open_state
-                || !actual.open_state
-                    && actual
-                        .state
-                        .iter()
-                        .all(|clause| Self::state_clause_fits(&expected.state, clause)))
+            && Self::callable_state_fits(actual, expected)
             && (actual.result_mode == expected.result_mode
                 || expected.result_mode == Mode::Infer
                 || actual.result_mode == Mode::New && expected.result_mode == Mode::Plain)
@@ -1345,33 +1364,54 @@ impl Checker<'_> {
                 ));
             }
         }
-        if !expected.open_state {
+        if !Self::callable_state_fits(actual, expected) {
+            if expected.is_no_up() {
+                return Diagnostic::error(
+                    Code::E0534,
+                    span,
+                    "target requires zero-capture '&no(up)' callable",
+                );
+            }
+            if expected.is_detach() {
+                return Diagnostic::error(
+                    Code::E0534,
+                    span,
+                    "target requires thread-detached '&detach' callable",
+                );
+            }
+            if expected.is_detach_mut() {
+                return Diagnostic::error(
+                    Code::E0534,
+                    span,
+                    "target requires fork-join '&detach(mut)' callable",
+                );
+            }
             let bad_state: Vec<String> = actual
                 .state
                 .iter()
                 .filter(|clause| !Self::state_clause_fits(&expected.state, clause))
                 .map(|c| format!("&{c}"))
                 .collect();
-            if actual.open_state || !bad_state.is_empty() {
-                let what = if actual.open_state {
-                    "open '&'".to_owned()
-                } else {
-                    bad_state.join(", ")
-                };
-                let mut diag = Diagnostic::error(
-                    Code::E0534,
-                    span,
-                    format!("callable state {what} is not permitted by target signature"),
+            let what = if actual.open_state {
+                "open '&'".to_owned()
+            } else if bad_state.is_empty() {
+                "incompatible state".to_owned()
+            } else {
+                bad_state.join(", ")
+            };
+            let mut diag = Diagnostic::error(
+                Code::E0534,
+                span,
+                format!("callable state {what} is not permitted by target signature"),
+            );
+            if expected.state.contains(&crate::StateClause::UpRef)
+                && actual.state.iter().any(crate::StateClause::has_writable_up)
+            {
+                diag = diag.with_help(
+                    "target expects read-only '&up(ref)' state, but callable mutates or reassigns captured bindings",
                 );
-                if expected.state.contains(&crate::StateClause::UpRef)
-                    && actual.state.iter().any(crate::StateClause::has_writable_up)
-                {
-                    diag = diag.with_help(
-                        "target expects read-only '&up(ref)' state, but callable mutates or reassigns captured bindings",
-                    );
-                }
-                return diag;
             }
+            return diag;
         }
         if actual.result_mode != expected.result_mode
             && expected.result_mode != Mode::Infer

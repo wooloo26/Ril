@@ -604,7 +604,8 @@ impl Checker<'_> {
                 for clause in &obligations.state {
                     let invalid = match clause.kind {
                         lang_syntax::syntax::StateKind::Return => true,
-                        lang_syntax::syntax::StateKind::Environment => clause
+                        lang_syntax::syntax::StateKind::Environment
+                        | lang_syntax::syntax::StateKind::Detach => clause
                             .bindings
                             .iter()
                             .any(|(_, path)| !path.segments.is_empty()),
@@ -614,7 +615,7 @@ impl Checker<'_> {
                         self.error(
                             Code::E0538,
                             clause.span,
-                            "callable type pattern cannot name '&up(...)' bindings or '&return(...)' clauses",
+                            "callable type pattern cannot name '&up(...)', '&detach(...)', or '&return(...)' bindings",
                         );
                     }
                 }

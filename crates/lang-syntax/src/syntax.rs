@@ -379,6 +379,8 @@ pub enum StateKind {
     Capture,
     Environment,
     Return,
+    NoUp,
+    Detach,
 }
 
 #[derive(Clone, Debug)]

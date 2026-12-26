@@ -999,6 +999,23 @@ impl Analyzer<'_> {
                 .collect();
             closure.invocations.insert(inner.owner, bindings);
         }
+        if obligations
+            .state
+            .iter()
+            .any(|s| s.kind == StateKind::Detach && s.bindings.is_empty())
+        {
+            let mut check_ctx = ctx.clone();
+            self.check_detach_callable_datum(
+                &mut check_ctx,
+                ledger,
+                &closure,
+                Some(node.span),
+                super::DetachParamKind::Detach,
+                false,
+                false,
+                node.span,
+            );
+        }
         closure
     }
 }
