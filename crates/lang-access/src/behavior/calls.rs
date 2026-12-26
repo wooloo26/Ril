@@ -587,7 +587,7 @@ impl<'a> Collector<'a> {
                                 ctx,
                                 RuleOrigin {
                                     at: Some(call_span),
-                                    call: Some("Array::with_split_mut".into()),
+                                    call: Some("Array::split_mut".into()),
                                     cause: None,
                                     detail: None,
                                     follow_premise: Some(0),
@@ -598,7 +598,7 @@ impl<'a> Collector<'a> {
                     }
                     intr @ (Intrinsic::AtomicWithCell | Intrinsic::StaticWithCritical) => {
                         let api_name = if intr == Intrinsic::AtomicWithCell {
-                            "Sys::Atomic::with_cell"
+                            "Sys::Atomic::scoped"
                         } else {
                             "Sys::Static::with_critical"
                         };
@@ -1387,7 +1387,7 @@ impl<'a> Collector<'a> {
             }
         }
         // Record callable arguments for call-site specialized handler linking (covers both ordinary
-        // and `via` wrapper functions such as `Io::with_host` / `Time::with_host`).
+        // and `via` wrapper functions such as `Io::host` / `Time::host`).
         for (cb_idx, &arg_expr) in args.iter().enumerate() {
             let arg_span = self.ast(ctx.file).expr(arg_expr).span;
             if let Some(lang_ty::Ty::Callable(c)) = self.program.types.get(&arg_span) {

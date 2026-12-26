@@ -1370,7 +1370,7 @@ pub sub Random {
 }
 
 -- Hardware atomic memory cells and fences with compile-time width and ordering validation.
--- Compatible with `@no(gc)`, `@no(alloc)` (via `with_cell` or `Sys::Static::atomic`),
+-- Compatible with `@no(gc)`, `@no(alloc)` (via `scoped` or `Sys::Static::atomic`),
 -- `--target c --freestanding`, JS, and Python.
 pub sub Atomic {
     use std/eff
@@ -1468,7 +1468,7 @@ pub sub Atomic {
 
     -- Runs `action` with a zero-allocation stack-resident `ref Cell<T>` initialized to `init`.
     -- The scoped linear handle cannot escape `action` (`E0528`). Safe in `@no(alloc)` and `--freestanding`.
-    pub fn with_cell<T |> AtomicTarget, R, @E>(
+    pub fn scoped<T |> AtomicTarget, R, @E>(
         init: T,
         via action: fn(ref Cell<T>) @E @no(ctl) & -> infer R,
     ) @E @no(ctl) -> infer R

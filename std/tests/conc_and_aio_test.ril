@@ -1,8 +1,8 @@
 -- Unit tests for Stage 4B: multi-core per-core TLAB GC `Par::join`, lock-free RCU
 -- `Sync::SharedCell` + `derive` + panic rollback, structured M:N fiber concurrency
--- (`Conc::sim`, `Conc::with_host`, `Conc::scope`, `Conc::spawn`, `Conc::join`,
+-- (`Conc::sim`, `Conc::host`, `Conc::scope`, `Conc::spawn`, `Conc::join`,
 -- `Conc::race`, `Conc::yield_now`, `Conc::blocking`), and zero-copy asynchronous I/O
--- (`Aio::with_sim`, `Aio::with_host`, `linear Aio::IoOp`, static defer auto-disarm).
+-- (`Aio::sim`, `Aio::host`, `linear Aio::IoOp`, static defer auto-disarm).
 
 use std/aio
 use std/conc
@@ -63,7 +63,7 @@ fn test_par_join_multicore_gc_tlab_alloc_and_merge() -> () {
 
 meta(Testing::Test, Testing::tag("io"))
 fn test_shared_cell_rcu_derive_par_cas_and_panic_rollback() @io -> () {
-    with Sync::with_host()
+    with Sync::host()
     let cell = Sync::SharedCell::create(CounterSnap.{ count: 0, events: [] })
     let _ = Par::join(
         \-> {
@@ -125,13 +125,13 @@ fn push_event(cell: Sync::SharedCell::Cell<CounterSnap>, code: int) @Sync -> () 
 
 meta(Testing::Test)
 fn test_conc_sim_race_net_sim_timeout_scope_cancel_and_determinism() -> () {
-    -- Zero `@io`: deterministic `Conc::sim` + `Net::with_sim` + `Conc::race` + `Conc::scope`.
+    -- Zero `@io`: deterministic `Conc::sim` + `Net::sim` + `Conc::race` + `Conc::scope`.
     with Conc::sim(2026, 0)
     let trace_cell = Sync::SharedCell::create(CounterSnap.{ count: 0, events: [] })
 
     {
         let cfg = Net::SimConfig::(.{ latency_ms: 500 })
-        with Net::with_sim(cfg)
+        with Net::sim(cfg)
         let listener = match Net::tcp_listen(Net::SocketAddr::(.{
             host: "127.0.0.1",
             port: 0,
@@ -236,9 +236,9 @@ fn test_conc_sim_race_net_sim_timeout_scope_cancel_and_determinism() -> () {
 
 meta(Testing::Test, Testing::tag("io"))
 fn test_conc_with_host_fibers_tcp_race_and_blocking_pool() @io -> () {
-    with Conc::with_host()
-    with Net::with_host()
-    with Sync::with_host()
+    with Conc::host()
+    with Net::host()
+    with Sync::host()
 
     -- 1. Concurrent TCP client/server as sibling fibers on Pool 1.
     let echo = {
@@ -379,10 +379,10 @@ fn open_path(text: bytes, flags |> I32, mode |> U32) @io -> new !<Sys::Io::Fd, S
 
 meta(Testing::Test, Testing::tag("io"))
 fn test_ring_with_sim_normal_and_timeout_cancel_zero_leak() @io -> () {
-    with Time::with_sim(0)
+    with Time::sim(0)
 
     {
-        with Aio::with_sim(50, bytes"ring_dma")
+        with Aio::sim(50, bytes"ring_dma")
         -- 1. Normal completion: `Aio::finish(op)` disarms `defer(op) Aio::cancel_and_reclaim(op)`.
         let fd = match open_path(bytes"/dev/null", Sys::Io::O_RDONLY, 0) {
             Ok(f) -> f
@@ -411,7 +411,7 @@ fn test_ring_with_sim_normal_and_timeout_cancel_zero_leak() @io -> () {
     -- 2. Timeout unwind: `defer(op) Aio::cancel_and_reclaim(op)` reclaims & frees `buf`!
     let timed = {
         with Time::timeout(10)
-        with Aio::with_sim(50, bytes"ring_dma")
+        with Aio::sim(50, bytes"ring_dma")
         let fd2 = match open_path(bytes"/dev/null", Sys::Io::O_RDONLY, 0) {
             Ok(f) -> f
             Err(_) -> panic("failed to open /dev/null")
@@ -442,7 +442,7 @@ fn test_ring_with_sim_normal_and_timeout_cancel_zero_leak() @io -> () {
 meta(Testing::Test, Testing::tag("io"))
 fn test_ring_with_host_real_file_write_and_read() @io -> () {
     let flags = meta (Sys::Io::O_RDWR + Sys::Io::O_CREAT + Sys::Io::O_TRUNC)
-    with Aio::with_host()
+    with Aio::host()
 
     {
         let wfd = match open_path(bytes"/tmp/ril_aio_host_test.bin", flags, 420) {
@@ -503,7 +503,7 @@ fn test_with_as_parameterized_and_fallible_sugar() -> () {
     with Conc::sim(1, 0)
     let mut xs: [4]int = [1, 2, 3, 4]
     {
-        with Array::with_split_mut(mut xs, 2) as mut left, mut right
+        with Array::split_mut(mut xs, 2) as mut left, mut right
         if len(ref left) > 0 && len(ref right) > 1 {
             left[0] = 10
             right[1] = 40
@@ -515,7 +515,7 @@ fn test_with_as_parameterized_and_fallible_sugar() -> () {
     Testing::eq(xs?[3], Some(40))
 
     let atomic_val = {
-        with Sys::Atomic::with_cell<U64>(5) as ref a
+        with Sys::Atomic::scoped<U64>(5) as ref a
         let _ = Sys::Atomic::fetch_add(ref a, 7)
         Sys::Atomic::load(ref a)
     }
@@ -547,8 +547,8 @@ fn test_deep_par_join_thread_cap_and_inline_fallback() -> () {
 
 meta(Testing::Test, Testing::tag("io"))
 fn test_ring_with_host_cooperative_in_conc() @io -> () {
-    with Conc::with_host()
-    with Aio::with_host()
+    with Conc::host()
+    with Aio::host()
     with Conc::scope() as mut s
 
     let bg = Conc::spawn(mut s, \-> {
@@ -726,9 +726,9 @@ fn test_conc_channel_watch_race_any_timeout_and_signal_sim() -> () {
     -- Losers cancelled in reverse index order: index 2 then index 0 -> [30, 10].
     Testing::eq(Sync::SharedCell::load(race_log).events, [30, 10])
 
-    -- 5. Deterministic scripted `Process::with_signal_sim` (unsorted script + pre-arrival + timeout).
+    -- 5. Deterministic scripted `Process::signal_sim` (unsorted script + pre-arrival + timeout).
     let sig_events = {
-        with Process::with_signal_sim([
+        with Process::signal_sim([
             (80, Process::Sig::Term),
             (30, Process::Sig::Usr1),
         ])
@@ -758,7 +758,7 @@ fn test_conc_channel_watch_race_any_timeout_and_signal_sim() -> () {
 
 meta(Testing::Test, Testing::tag("io"))
 fn test_piped_child_wait_fd_poll_fds_and_host_signal() @io -> () {
-    with Conc::with_host()
+    with Conc::host()
 
     -- 1. `Process::spawn_piped` + `Sys::Io::set_nonblocking` + `Conc::wait_fd` + `Conc::timeout` + `poll_fds`.
     let piped = match Process::spawn_piped(
@@ -849,12 +849,12 @@ fn test_piped_child_wait_fd_poll_fds_and_host_signal() @io -> () {
     }
     Testing::eq(out.status, 0)
 
-    -- 2. Host OS signal delivery (`Process::with_signal_host` via self-pipe + `SIGUSR1`).
+    -- 2. Host OS signal delivery (`Process::signal_host` via self-pipe + `SIGUSR1`).
     let got_usr1 = {
-        with Process::with_signal_host()
+        with Process::signal_host()
         with Conc::scope() as mut s
         let _sender = Conc::spawn(mut s, \-> {
-            with Process::with_host()
+            with Process::host()
             match Process::run(Process::Command::(.{
                 program: "sh",
                 args: ["-c", "sleep 0.03; kill -USR1 $PPID"],

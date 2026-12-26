@@ -1,5 +1,5 @@
 -- Standard Os module: composite host-capability effect (`Io`, `Fs`, `Env`, `Time`, `Process`)
--- and single-line `Os::with_host` bridge for executable entrypoints.
+-- and single-line `Os::host` bridge for executable entrypoints.
 
 use std/env
 use std/fs
@@ -13,11 +13,11 @@ pub eff System = Io::Console + Fs::FileSystem + Env::Environment + Time::Timer +
 
 -- Executes `action` with all standard host-OS capabilities bridged to the host (`@io`).
 meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
-pub fn with_host<T, @E>(via action: fn() @System @E & -> infer T) @io @E @gc -> infer T {
-    with Io::with_host
-    with Fs::with_host
-    with Env::with_host
-    with Time::with_host
-    with Process::with_host
+pub fn host<T, @E>(via action: fn() @System @E & -> infer T) @io @E @gc -> infer T {
+    with Io::host
+    with Fs::host
+    with Env::host
+    with Time::host
+    with Process::host
     action()
 }

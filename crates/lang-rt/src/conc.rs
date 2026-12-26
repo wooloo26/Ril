@@ -1,6 +1,6 @@
 //! Three-pool M:N concurrency runtime (`std/conc`):
 //! - Pool 1: Cooperative M:N `corosensei` fiber scheduler with deterministic seeded simulation
-//!   (`Conc::sim`), real OS timers (`Conc::with_host`), and non-blocking `poll` fd reactor.
+//!   (`Conc::sim`), real OS timers (`Conc::host`), and non-blocking `poll` fd reactor.
 //! - Pool 2: Multi-core per-core TLAB Immix fork-join (`Par::join` in `ffi/sys.rs`).
 //! - Pool 3: Dedicated OS blocking thread pool (`Conc::blocking`) so blocking FFI / I/O
 //!   never starves Pool 1 cooperative fibers.
@@ -392,7 +392,7 @@ pub(crate) fn wake_fd_waiters_for(rt: &mut Runtime, target_fd: i32) {
 pub(crate) fn wake_fd_waiters_for(_rt: &mut Runtime, _target_fd: i32) {}
 
 /// Cooperatively yields the current host fiber (or drives the M:N scheduler when called from
-/// the root task inside `Conc::with_host`) until OS `fd` is ready for `events`
+/// the root task inside `Conc::host`) until OS `fd` is ready for `events`
 /// (`POLLIN = 1`, `POLLOUT = 4`), or returns `true` if cancelled/unwinding.
 #[cfg(not(miri))]
 pub(crate) fn yield_wait_fd(rt: &mut Runtime, fd: i32, events: i16) -> bool {
@@ -402,7 +402,7 @@ pub(crate) fn yield_wait_fd(rt: &mut Runtime, fd: i32, events: i16) -> bool {
     if in_fiber() {
         return suspend_current(rt, FiberYield::WaitFd { fd, events });
     }
-    // Root task inside `Conc::with_host`: poll `fd` together with all sibling fiber fds in one
+    // Root task inside `Conc::host`: poll `fd` together with all sibling fiber fds in one
     // syscall while pumping ready fibers and timers.
     #[cfg(unix)]
     {

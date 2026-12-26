@@ -4252,7 +4252,7 @@ pub sub Tight {
 fn run_sandbox(via f: fn() @ @no(io) -> ()) @no(io) -> () { f() }
 fn do_io() @io -> () {
     use std/io
-    with Io::with_host
+    with Io::host
     Io::println("hi")
 }
 fn main() @io -> () { run_sandbox(do_io) }
@@ -4437,7 +4437,7 @@ fn ok() @no(Eff::Suspend) -> U32 {
 use std/eff
 use std/io
 fn bad() @io @no(Eff::Suspend) -> () {
-    with Io::with_host()
+    with Io::host()
     Io::println("blocking")
 }
 

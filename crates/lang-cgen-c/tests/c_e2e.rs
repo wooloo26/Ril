@@ -599,7 +599,7 @@ fn hw_stamp(cmd |> I32) @Time::Clock @no(gc, panic, abort, diverge) -> U62 {
 }
 
 fn main() @io @no(gc, panic, abort, diverge) -> () {
-    let res = Time::with_clock_host(\-> {
+    let res = Time::clock_host(\-> {
         with MotorBus::stamp = \cmd -> hw_stamp(cmd)
         control_step(1)
     })
@@ -936,7 +936,7 @@ int main(void) {
     let os_source = r#"
 use std/time
 pub fn bad_tick() @io @no(gc, panic, abort, diverge) -> U62 {
-    Time::with_clock_host(\-> Time::now_ns())
+    Time::clock_host(\-> Time::now_ns())
 }
 "#;
     let mut os_pkg = VirtualPackage::new(Unit::Lib);
@@ -946,7 +946,7 @@ pub fn bad_tick() @io @no(gc, panic, abort, diverge) -> U62 {
     let os_res = Compiler::default().build_c_to_dir(&os_pkg, dir.path(), None, &opts);
     assert!(
         os_res.is_err(),
-        "freestanding C11 must reject OS Time::with_clock_host"
+        "freestanding C11 must reject OS Time::clock_host"
     );
     Ok(())
 }
@@ -1266,7 +1266,7 @@ use c as NativeBridge {
 }
 
 fn main() @io -> () {
-    Io::with_host(\ -> {
+    Io::host(\ -> {
         let g = match NativeBridge::greet("wei") {
             Ok(s) -> s
             Err(_) -> "ERR"
@@ -3088,7 +3088,7 @@ fn c_target_hosted_par_join_split_mut_atomic_mutex_channel_and_freestanding_rule
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
 
     // 1. Hosted C11 (-std=c11 -Wall -Wextra -Werror -Wpedantic -O2 -lm -lpthread):
-    //    real pthread multi-core Par::join + Array::with_split_mut + Atomic + Mutex + Channel.
+    //    real pthread multi-core Par::join + Array::split_mut + Atomic + Mutex + Channel.
     let hosted_src = r#"
 use @no(gc)
 use std/eff
@@ -3108,7 +3108,7 @@ fn par_scale(mut xs: [n]U32, factor |> U32) @no(alloc, Eff::Suspend, panic) -> (
         }
     } else {
         let mid = m / 2
-        Array::with_split_mut(mut xs, mid, \mut left, mut right -> {
+        Array::split_mut(mut xs, mid, \mut left, mut right -> {
             let _ = Par::join(
                 \-> par_scale(mut left, factor),
                 \-> par_scale(mut right, factor),
@@ -3157,9 +3157,9 @@ fn main() @io @no(gc) -> () {
         acc
     }
 
-    with Sync::with_host()
+    with Sync::host()
 
-    let atomic_total = Sys::Atomic::with_cell<U64, U64>(0, \ref a -> {
+    let atomic_total = Sys::Atomic::scoped<U64, U64>(0, \ref a -> {
         let _ = Par::join(
             \-> Par::join(\-> bump_atomic(ref a, 4000), \-> bump_atomic(ref a, 4000)),
             \-> Par::join(\-> bump_atomic(ref a, 4000), \-> bump_atomic(ref a, 4000)),
@@ -3234,7 +3234,7 @@ fn main() @io @no(gc) -> () {
     assert_eq!(out.stdout, b"24768\n16007\n8000\n110\n");
 
     // 2. Freestanding C11 (-ffreestanding -DRIL_FREESTANDING):
-    //    `Atomic::with_cell`, `Array::with_split_mut`, and sequential `Par::join` MUST compile cleanly!
+    //    `Atomic::scoped`, `Array::split_mut`, and sequential `Par::join` MUST compile cleanly!
     let fs_ok_src = r#"
 use @no(alloc)
 use std/eff
@@ -3244,14 +3244,14 @@ use std/sys
 
 pub fn freestanding_par_atomic(seed |> U64) @Sync @no(alloc, Eff::Suspend, panic, abort, diverge) -> U64 {
     let mut arr: [16]U32 = [in(let i, 0..16) -> i]
-    Array::with_split_mut(mut arr, 8, \mut left, mut right -> {
+    Array::split_mut(mut arr, 8, \mut left, mut right -> {
         let _ = Par::join(
             \-> { if len(ref left) > 0 { left[0] = 10 }; () },
             \-> { if len(ref right) > 0 { right[0] = 20 }; () },
         )
         ()
     })
-    Sys::Atomic::with_cell<U64, U64>(seed, \ref a -> {
+    Sys::Atomic::scoped<U64, U64>(seed, \ref a -> {
         let _ = Sys::Atomic::fetch_add(ref a, 5)
         Sys::Atomic::fence(order: Sys::Atomic::Order::SeqCst)
         Sys::Atomic::load(ref a)
@@ -3368,7 +3368,7 @@ fn make_path() @io -> Sys::Buffer<U8> {{
 
 fn run_ring() @io -> I32 {{
     let flags = meta (Sys::Io::O_RDWR + Sys::Io::O_CREAT + Sys::Io::O_TRUNC)
-    let w_ok = Aio::with_host<I32>(\-> {{
+    let w_ok = Aio::host<I32>(\-> {{
         let path = make_path()
         defer Sys::Buf::free(path)
         match Sys::Io::open(ref path, flags, 420) {{
@@ -3400,7 +3400,7 @@ fn run_ring() @io -> I32 {{
     if w_ok != 1 {{
         return 1
     }}
-    Aio::with_host(\-> {{
+    Aio::host(\-> {{
         let path = make_path()
         defer Sys::Buf::free(path)
         match Sys::Io::open(ref path, Sys::Io::O_RDONLY, 0) {{
@@ -3479,7 +3479,7 @@ fn main() -> () {
 use @no(gc)
 use std/conc
 fn main() @io -> () {
-    Conc::with_host(\-> {
+    Conc::host(\-> {
         Conc::scope(\mut s -> {
             let t = Conc::spawn(mut s, \-> 1)
             let _ = Conc::join(t)
@@ -3959,7 +3959,7 @@ pub fn run_mcu_checks() @Sync @no(Eff::Unbounded) -> U32 {
     let rlen_after = Sys::Static::ring_len(uart_rx)
 
     -- Stack-scoped width-specialized atomics: bool, U8, U32, I32, U64, I64.
-    let bool_ok = Sys::Atomic::with_cell<bool, bool>(false, \ref b -> {
+    let bool_ok = Sys::Atomic::scoped<bool, bool>(false, \ref b -> {
         let prev = Sys::Atomic::swap(ref b, true)
         let cas_ok = match Sys::Atomic::compare_exchange(ref b, true, false) {
             Ok(p) -> p
@@ -3967,22 +3967,22 @@ pub fn run_mcu_checks() @Sync @no(Eff::Unbounded) -> U32 {
         }
         !prev && cas_ok && !Sys::Atomic::load(ref b)
     })
-    let u32_wrap = Sys::Atomic::with_cell<U32, U32>(0xFFFFFFFF, \ref u -> {
+    let u32_wrap = Sys::Atomic::scoped<U32, U32>(0xFFFFFFFF, \ref u -> {
         let _ = Sys::Atomic::fetch_add(ref u, 2)
         Sys::Atomic::load(ref u)
     })
-    let i32_cas = Sys::Atomic::with_cell<I32, I32>(-20, \ref s -> {
+    let i32_cas = Sys::Atomic::scoped<I32, I32>(-20, \ref s -> {
         let _ = Sys::Atomic::fetch_sub(ref s, 5)
         match Sys::Atomic::compare_exchange(ref s, -25, -3) {
             Ok(_) -> Sys::Atomic::load(ref s)
             Err(_) -> 0
         }
     })
-    let u64_ok = Sys::Atomic::with_cell<U64, bool>(100, \ref q -> {
+    let u64_ok = Sys::Atomic::scoped<U64, bool>(100, \ref q -> {
         let _ = Sys::Atomic::fetch_add(ref q, 50)
         Sys::Atomic::load(ref q) == 150
     })
-    let i64_ok = Sys::Atomic::with_cell<I64, bool>(-100, \ref q -> {
+    let i64_ok = Sys::Atomic::scoped<I64, bool>(-100, \ref q -> {
         let _ = Sys::Atomic::fetch_add(ref q, 40)
         Sys::Atomic::load(ref q) == -60
     })
@@ -4212,7 +4212,7 @@ pub fn bad_local_static() -> Sys::Static::Atomic<U32> {
             r#"
 use std/sys
 pub fn bad_atomic_ty() -> () {
-    let _ = Sys::Atomic::with_cell<int, int>(0, \ref _ -> 1)
+    let _ = Sys::Atomic::scoped<int, int>(0, \ref _ -> 1)
     ()
 }
 "#,

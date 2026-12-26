@@ -718,7 +718,7 @@ impl Checker<'_> {
         match self.hir.primitive_module(id) {
             Some("Array" | "Array::NoGc") => matches!(
                 def.name.value.as_str(),
-                "sort" | "sort_by" | "reverse" | "with_pair_mut"
+                "sort" | "sort_by" | "reverse" | "pair_mut"
             ),
             Some("Sys::Buf") => matches!(
                 def.name.value.as_str(),

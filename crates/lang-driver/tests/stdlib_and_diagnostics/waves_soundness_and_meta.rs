@@ -27,7 +27,7 @@ use std/testing::assert
         }
 
         fn main() @io -> () {
-            with Io::with_host
+            with Io::host
             -- Nominal wrap inside closure
             let ids = Array::map([1, 2, 3], \x -> UserId::(x))
             assert(len(ids) == 3 && ids[0]._ == 1 && ids[2]._ == 3)
@@ -152,7 +152,7 @@ use std/testing::assert
         }
 
         fn main() @io -> () {
-            with Io::with_host
+            with Io::host
             -- -> new T into -> T
             assert(take_plain(make_box) == 7)
 
@@ -271,7 +271,7 @@ use std/testing::assert
         type FieldRec<S: Meta::Slot, A: Meta::Access, V> = .{ S A item: V }
 
         fn main() @io -> () {
-            with Io::with_host
+            with Io::host
             -- Self-hosted LenTarget in std/prelude.ril
             assert(len("hello") == 5)
             assert(len([1, 2, 3]) == 3)

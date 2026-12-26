@@ -1,6 +1,6 @@
 -- Standard Conc module: structured M:N fiber concurrency (`Conc::scope`, `Conc::spawn`,
 -- `Conc::join`, `Conc::race`, `Conc::yield_now`, `Conc::blocking`), host M:N runtime
--- (`Conc::with_host`), and seeded deterministic discrete-event simulation (`Conc::sim`).
+-- (`Conc::host`), and seeded deterministic discrete-event simulation (`Conc::sim`).
 -- Works across Native (`corosensei` fibers + OS reactor + blocking pool), JS (Promise fibers
 -- + `AwaitSignal.cancel`), and Python (`asyncio` + `to_thread` + `CancelledError` unwind).
 
@@ -256,10 +256,10 @@ pub sub Watch {
 -- Runs `action` under the host M:N concurrency runtime (`@Conc` + `@Time::Timer` + `@Sync`),
 -- bridging fibers, timers, non-blocking OS socket/fd readiness, channels, watches, and the
 -- dedicated blocking pool to `@io`.
-pub fn with_host<T, @E>(via action: fn() @Conc @Time::Timer @Sync @E & -> infer T)
+pub fn host<T, @E>(via action: fn() @Conc @Time::Timer @Sync @E & -> infer T)
     @io @E @gc
     -> infer T {
-    with SyncMod::with_host
+    with SyncMod::host
     let prev = host_enter_raw()
     defer host_exit_raw(prev)
     with {

@@ -10,7 +10,7 @@ fn self_hosted_stdlib_combinators_execute_under_gc_stress() -> Result<(), String
 use std/testing::assert
         use std/io
         fn main() @io -> () {
-            with Io::with_host
+            with Io::host
             assert(Numeric::abs(-42) == 42)
             assert(Numeric::min(42, 6) == 6)
             assert(Numeric::max(42, 6) == 42)
@@ -91,7 +91,7 @@ use std/testing::assert
             helper(identity(n))
         }
         fn main() @io -> () {
-            with Io::with_host
+            with Io::host
             assert(wrap(1, 10) == 11)
             assert(wrap("hi", 20) == 21)
             assert(wrap(true, 30) == 31)
@@ -188,7 +188,7 @@ use std/testing::assert
         fn check_set_sig(s: Set<int>) -> int { len(s) }
 
         fn main() @io -> new Result<(), str> {
-            with Io::with_host
+            with Io::host
             let opt: Option<int> = Option::Some(42)
             assert(opt == Some(42))
             let none_val: Option<int> = Option::None
@@ -252,7 +252,7 @@ use std/testing::assert
         fn sub_named(left: int, right: int) -> int { left - right }
 
         fn main() @io -> () {
-            with Io::with_host
+            with Io::host
             -- Array::{pop, insert, remove, sort, clear, len}
             let mut xs = [30, 10, 20]
             Array::sort(mut xs)

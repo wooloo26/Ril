@@ -9,7 +9,7 @@ use std/process
 use pkg/audit
 
 fn main() @io -> () {
-    with Os::with_host
+    with Os::host
     let argv: []str = match Env::args() {
         [_, ..rest] -> rest
         _ -> []

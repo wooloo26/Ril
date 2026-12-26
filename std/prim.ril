@@ -289,5 +289,5 @@ pub sub Range {
 
 -- Capability effect governing cross-thread shared synchronization operations (`Sys::Atomic`,
 -- `Sync::Mutex`, `Sync::Channel`) so observational purity is preserved across thread boundaries.
--- Package-sealed to `std`; bridged to `@io` via `Sync::with_host` or deterministically via `Conc::sim`.
+-- Package-sealed to `std`; bridged to `@io` via `Sync::host` or deterministically via `Conc::sim`.
 pub eff Sync(pkg)

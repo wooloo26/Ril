@@ -79,7 +79,7 @@ fn run_ctl(mut log: []str) -> int {
 }
 
 fn main() @io -> () {
-    Io::with_host(\ -> {
+    Io::host(\ -> {
         let big = 1000000000000000000000000000000 + 42
         let td = (-7) / 2
         let tr = (-7) % 2
@@ -171,7 +171,7 @@ use py as PyAudio {
 }
 
 fn main() @io @Ffi::Async -> () {
-    Io::with_host(\ -> {
+    Io::host(\ -> {
         let raw = String::encode_utf8("pcm_ok")
         let echoed = PyAudio::async_echo(raw)
         let echoed_txt = match String::decode_utf8(echoed) {
@@ -288,9 +288,9 @@ use std/net
 use std/time
 
 fn main() @io -> () {
-    let sim_out = Time::with_sim(500, \ -> {
+    let sim_out = Time::sim(500, \ -> {
         let cfg = Net::SimConfig::(.{ dns: ["bot.local": ["10.0.0.7"]], latency_ms: 15 })
-        Net::with_sim(cfg, \ -> {
+        Net::sim(cfg, \ -> {
             let ips = match Net::resolve("bot.local") {
                 Ok(xs) -> xs
                 Err(e) -> panic(Net::err_message(e))
@@ -300,11 +300,11 @@ fn main() @io -> () {
             "{ip}:{t}"
         })
     })
-    let timeout_out = Time::with_sim(500, \ -> {
+    let timeout_out = Time::sim(500, \ -> {
         let cfg = Net::SimConfig::(.{ dns: ["bot.local": ["10.0.0.7"]], latency_ms: 15 })
         let mut cleaned: []int = []
         let timed = Time::timeout(5, \ -> {
-            Net::with_sim(cfg, \ -> {
+            Net::sim(cfg, \ -> {
                 defer Array::push(mut cleaned, 1)
                 match Net::resolve("bot.local") {
                     Ok(_) -> ()
@@ -319,7 +319,7 @@ fn main() @io -> () {
         }
     })
 
-    let host_out = Net::with_host(\ -> {
+    let host_out = Net::host(\ -> {
         let listener = match Net::tcp_listen(Net::SocketAddr::(.{ host: "127.0.0.1", port: 0 })) {
             Ok(l) -> l
             Err(e) -> panic(Net::err_message(e))
@@ -350,8 +350,8 @@ fn main() @io -> () {
         String::decode_utf8(got) ?? "bad"
     })
 
-    Time::with_host(\ -> Time::sleep_ms(5))
-    Io::with_host(\ -> Io::println("{sim_out}:{timeout_out}|{host_out}"))
+    Time::host(\ -> Time::sleep_ms(5))
+    Io::host(\ -> Io::println("{sim_out}:{timeout_out}|{host_out}"))
 }
 "#;
     let out = compile_ril_to_py(source, Unit::Bin, "net_py.ril")
@@ -360,7 +360,7 @@ fn main() @io -> () {
     assert_eq!(code, 0, "stderr:\n{stderr}\nstdout:\n{stdout}");
     assert_eq!(stdout.trim(), "10.0.0.7:515:to|py_tcp");
 
-    // Also verify `Net::with_host` is rejected statically with E0911 on `js/browser`.
+    // Also verify `Net::host` is rejected statically with E0911 on `js/browser`.
     let mut browser_pkg = VirtualPackage::new(Unit::Bin);
     browser_pkg.target = CompileTarget::JsBrowser;
     browser_pkg.no = CompileTarget::JsBrowser.default_no();
@@ -372,7 +372,7 @@ fn main() @io -> () {
             .diagnostics
             .iter()
             .any(|d| d.code == Some(lang_source::diag::Code::E0911)),
-        "expected E0911 for Net::with_host on js/browser, got: {:#?}",
+        "expected E0911 for Net::host on js/browser, got: {:#?}",
         browser_res.result.diagnostics
     );
 }
@@ -389,8 +389,8 @@ use py as PyHost {
 }
 
 pub fn sleep_with_defer() @io @Ffi::Async -> () {
-    Io::with_host(\ -> {
-        Time::with_host(\ -> {
+    Io::host(\ -> {
+        Time::host(\ -> {
             defer Io::println("defer_ran")
             PyHost::yield_once()
             Time::sleep_ms(5000)
@@ -452,7 +452,7 @@ fn main() @io -> () {
     let roundtrip = Sys::Endian::read_u64_be(ref raw, 0)
     let min_i64 |> I64 = -9223372036854775808
     let shifted = min_i64 >> 3
-    Io::with_output_host(\ -> Io::println("{roundtrip}:{shifted}"))
+    Io::output_host(\ -> Io::println("{roundtrip}:{shifted}"))
 }
 "#;
     let out = compile_ril_to_py(source, Unit::Bin, "u64_py.ril")
@@ -486,7 +486,7 @@ fn main() @io -> () {
     Sys::Endian::write_f32_le(mut raw, 0, Numeric::f32_from_bits(bits))
     let rt_bits = Numeric::f32_to_bits(Sys::Endian::read_f32_le(ref raw, 0))
     let f64_bits = Numeric::f64_to_bits(Numeric::f32_to_f64(r))
-    Io::with_output_host(\ -> Io::println("{rounded}:{rt_bits}:{f64_bits}"))
+    Io::output_host(\ -> Io::println("{rounded}:{rt_bits}:{f64_bits}"))
 }
 "#;
     let out = compile_ril_to_py(source, Unit::Bin, "f32_py.ril")
@@ -542,7 +542,7 @@ fn main() @io -> () {
         Ok(()) -> keep == [4, 7, 10]
         Err(_) -> false
     }
-    Io::with_output_host(\-> Io::println("{oom_ok}:{dual_ok}"))
+    Io::output_host(\-> Io::println("{oom_ok}:{dual_ok}"))
 }
 "#;
     let out = compile_ril_to_py(source, Unit::Bin, "arena_py.ril")
@@ -593,7 +593,7 @@ fn par_double(mut xs: [n]int) @no(Eff::Suspend) -> () {
         }
     } else {
         let mid = m / 2
-        Array::with_split_mut(mut xs, mid, \mut left, mut right -> {
+        Array::split_mut(mut xs, mid, \mut left, mut right -> {
             let _ = Par::join(\-> par_double(mut left), \-> par_double(mut right))
             ()
         })
@@ -601,8 +601,8 @@ fn par_double(mut xs: [n]int) @no(Eff::Suspend) -> () {
 }
 
 fn main() @io -> () {
-    Io::with_host(\-> {
-        Sync::with_host(\-> {
+    Io::host(\-> {
+        Sync::host(\-> {
             let mut arr = [1, 2, 3, 4, 5, 6]
             par_double(mut arr)
             let sum = arr[0] + arr[1] + arr[2] + arr[3] + arr[4] + arr[5]
@@ -689,10 +689,10 @@ fn log_ev(cell: Sync::SharedCell::Cell<State>, v: int) @Sync -> () {
 fn main() @io -> () {
     -- 1. `SharedCell` RCU `derive` update + panic rollback.
     let cell = Sync::SharedCell::create(State.{ count: 10, trace: [] })
-    Sync::with_host(\-> {
+    Sync::host(\-> {
         let _ = Sync::SharedCell::update(cell, \snap -> (derive(snap, d) { d.count += 5 }, ()))
     })
-    let rb = Sync::with_host(\-> {
+    let rb = Sync::host(\-> {
         Panic::recover(\-> {
             Sync::SharedCell::update(cell, \snap -> {
                 let _ = derive(snap, d) { d.count += 99 }
@@ -702,13 +702,13 @@ fn main() @io -> () {
         })
     })
     let rb_ok = match rb { Err(_) -> 1; Ok(_) -> 0 }
-    let c_val = Sync::with_host(\-> Sync::SharedCell::load(cell).count)
+    let c_val = Sync::host(\-> Sync::SharedCell::load(cell).count)
 
-    -- 2. Deterministic `Conc::sim` + `Net::with_sim` + `Conc::race` + `defer` LIFO unwind.
+    -- 2. Deterministic `Conc::sim` + `Net::sim` + `Conc::race` + `defer` LIFO unwind.
     let sim_res = Conc::sim(2026, 0, \-> {
         let log = Sync::SharedCell::create(State.{ count: 0, trace: [] })
         let cfg = Net::SimConfig::(.{ latency_ms: 500 })
-        Net::with_sim(cfg, \-> {
+        Net::sim(cfg, \-> {
             let l = match Net::tcp_listen(Net::SocketAddr::(.{ host: "127.0.0.1", port: 0 })) {
                 Ok(x) -> x
                 Err(e) -> panic(Net::err_message(e))
@@ -744,8 +744,8 @@ fn main() @io -> () {
         })
     })
 
-    -- 3. `Conc::with_host` + `asyncio` `Conc::scope`/`spawn`/`join`/`race` + `to_thread` `Conc::blocking`.
-    let host_res = Conc::with_host(\-> {
+    -- 3. `Conc::host` + `asyncio` `Conc::scope`/`spawn`/`join`/`race` + `to_thread` `Conc::blocking`.
+    let host_res = Conc::host(\-> {
         Conc::scope(\mut s -> {
             let t1 = Conc::spawn(mut s, \-> {
                 Conc::yield_now()
@@ -801,7 +801,7 @@ fn main() @io -> () {
     let d2 = run_det()
     let det_eq = if d1 == d2 { 1 } else { 0 }
 
-    Io::with_host(\-> Io::println("{c_val}:{rb_ok}|{sim_res}|{host_res}|{det_eq}:{d1}"))
+    Io::host(\-> Io::println("{c_val}:{rb_ok}|{sim_res}|{host_res}|{det_eq}:{d1}"))
 }
 "#;
     let out = compile_ril_to_py(source, Unit::Bin, "conc_py.ril")
@@ -1005,7 +1005,7 @@ fn main() @io -> () {
         ]
         let (widx, wval) = Conc::race_any(tasks)
 
-        let sig_ok = Process::with_signal_sim([(25, Process::Sig::Term)], \-> {
+        let sig_ok = Process::signal_sim([(25, Process::Sig::Term)], \-> {
             match Conc::timeout(100, \-> {
                 Process::wait_signal(Process::Sig::Term)
                 1
@@ -1017,7 +1017,7 @@ fn main() @io -> () {
 
         "{chan_sum}|{watch_val}|{nested_to}:{ntr?[0] ?? 0}|{widx}:{wval}|{sig_ok}"
     })
-    Io::with_host(\-> Io::println(res))
+    Io::host(\-> Io::println(res))
 }
 "#;
     let out = compile_ril_to_py(source, Unit::Bin, "conc_b1_py.ril")
@@ -1046,7 +1046,7 @@ fn main() @io -> () {
     defer Fs::cleanup_temp_dir(td)
     let root = Fs::temp_dir_path(ref td)
 
-    let fs_ok = Fs::with_host(\-> {
+    let fs_ok = Fs::host(\-> {
         let p1 = Path::join(root, "a.bin")
         let lnk = Path::join(root, "cur")
         match Fs::write_atomic(p1, bytes"PY_OTA") { Ok() -> (); Err(e) -> panic(e) }
@@ -1057,7 +1057,7 @@ fn main() @io -> () {
         if tgt == p1 && data == bytes"PY_OTA" { 1 } else { 0 }
     })
 
-    let unix_msg = Conc::with_host(\-> Net::with_host(\-> {
+    let unix_msg = Conc::host(\-> Net::host(\-> {
         let sp = Path::join(root, "py.sock")
         let ul = match Net::unix_listen(sp) { Ok(l) -> l; Err(e) -> panic(Net::err_message(e)) }
         defer Net::Unix::close_listener(ul)
@@ -1077,15 +1077,15 @@ fn main() @io -> () {
 
     let mut rbuf: [16]U8 = [in(let _, 0..16) -> 0]
     match Sys::Random::fill(mut rbuf) { Ok() -> (); Err(_) -> panic("random failed") }
-    let seeded_ok = Crypto::with_seeded_entropy(42, \-> {
+    let seeded_ok = Crypto::seeded_entropy(42, \-> {
         let b1 = match Crypto::random_bytes(8) { Ok(b) -> b; Err(e) -> panic(e) }
         len(b1) == 8
     })
-    let host_ok = Crypto::with_host_entropy(\-> {
+    let host_ok = Crypto::host_entropy(\-> {
         let b2 = match Crypto::random_bytes(12) { Ok(b) -> b; Err(e) -> panic(e) }
         len(b2) == 12
     })
-    Io::with_host(\-> Io::println("{fs_ok}|{unix_msg}|{seeded_ok}|{host_ok}"))
+    Io::host(\-> Io::println("{fs_ok}|{unix_msg}|{seeded_ok}|{host_ok}"))
 }
 "#;
     let out = compile_ril_to_py(source, Unit::Bin, "b2_py.ril")
@@ -1103,24 +1103,24 @@ use std/sync
 use std/sys
 
 fn main() @io -> () {
-    with Io::with_host()
-    with Sync::with_host()
-    let u8_res = Sys::Atomic::with_cell<U8>(254, \ref a -> {
+    with Io::host()
+    with Sync::host()
+    let u8_res = Sys::Atomic::scoped<U8>(254, \ref a -> {
         let _ = Sys::Atomic::fetch_add(ref a, 5)
         Sys::Atomic::load(ref a)
     })
-    let u32_res = Sys::Atomic::with_cell<U32>(0xFFFFFFFF, \ref a -> {
+    let u32_res = Sys::Atomic::scoped<U32>(0xFFFFFFFF, \ref a -> {
         let _ = Sys::Atomic::fetch_add(ref a, 3)
         Sys::Atomic::load(ref a)
     })
-    let i32_res = Sys::Atomic::with_cell<I32>(-10, \ref a -> {
+    let i32_res = Sys::Atomic::scoped<I32>(-10, \ref a -> {
         let _ = Sys::Atomic::fetch_sub(ref a, 5)
         match Sys::Atomic::compare_exchange(ref a, -15, -2) {
             Ok(_) -> Sys::Atomic::load(ref a)
             Err(_) -> 0
         }
     })
-    let b_res = Sys::Atomic::with_cell<bool>(false, \ref b -> {
+    let b_res = Sys::Atomic::scoped<bool>(false, \ref b -> {
         let _ = Sys::Atomic::swap(ref b, true)
         Sys::Atomic::load(ref b)
     })
@@ -1153,7 +1153,7 @@ use py as AudioPy {
 }
 
 fn main() @io -> () {
-    with Io::with_host()
+    with Io::host()
 
     let mut pcm = match Sys::Buf::alloc<f32>(4, 1.5) {
         Ok(b) -> b
@@ -1354,7 +1354,7 @@ use py "math" as PyMath {
 }
 
 fn main() @io -> () {
-    with Io::with_host()
+    with Io::host()
     Io::println("{PyMath::isqrt(81)}")
 }
 "#;

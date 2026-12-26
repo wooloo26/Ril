@@ -976,7 +976,7 @@ def _op_proc_signal_wait(rt: _RilRuntime, code: int) -> Any:
         return _UNIT
     loop = _running_loop()
     if loop is None:
-        rt.raise_panic("Process::with_signal_host requires async event loop")
+        rt.raise_panic("Process::signal_host requires async event loop")
         return _UNIT
     fut: asyncio.Future[Any] = loop.create_future()
     _conc_state(rt).sig_waiters[idx].append(fut)

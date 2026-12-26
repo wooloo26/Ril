@@ -57,7 +57,7 @@ type Resource(sub .{ message: str })
 fn acquire(message: str) -> new Resource { Resource::(.{ message }) }
 fn close(resource: Resource) @Io::Console -> () { Io::println(resource.message) }
 fn main() @io -> () {
-    with Io::with_host
+    with Io::host
     let first = acquire("first")
     defer close(first)
     let second = acquire("second")
@@ -70,7 +70,7 @@ use std/io
 type Resource(sub .{ id: int })
 fn close(_resource: Resource) @Io::Console -> () { Io::println("cleanup") }
 fn main() @io -> () {
-    with Io::with_host
+    with Io::host
     let resource = Resource::(.{ id: 1 })
     defer close(resource)
     panic("failure")
@@ -84,7 +84,7 @@ eff Finalize { fn report(message: str) -> () }
 type Resource(sub .{ message: str })
 fn close(resource: Resource) @Finalize -> () { Finalize::report(resource.message) }
 fn main() @io -> () {
-    with Io::with_host
+    with Io::host
     with Finalize::report = \message: str -> Io::println(message)
     let first = Resource::(.{ message: "first" })
     defer close(first)
@@ -109,7 +109,7 @@ fn main() -> () {
 use std/io
 eff Clock { fn now() -> int }
 fn main() @io -> () {
-    with Io::with_host
+    with Io::host
     with Clock::now = \-> 42
     Io::println("{Clock::now()}")
 }
@@ -119,7 +119,7 @@ fn main() @io -> () {
 use std/io
 use std/panic
 fn main() @io -> () {
-    with Io::with_host
+    with Io::host
     let outcome = Panic::recover \-> { panic("caught") }
     match outcome { Ok(_) -> (); Err(_) -> Io::println("survived") }
 }
@@ -130,7 +130,7 @@ use std/io
 eff Clock { fn now() -> int }
 fn time() @Clock -> int { Clock::now() }
 fn main() @io -> () {
-    with Io::with_host
+    with Io::host
     with Clock::now = \-> 41
     Io::println("{time()}")
 }
@@ -144,7 +144,7 @@ fn factory() -> fn() @Clock -> int {
     \-> Clock::now()
 }
 fn main() @io -> () {
-    with Io::with_host
+    with Io::host
     let clock = factory()
     with Clock::now = \-> 9
     Io::println("{clock()}")
@@ -155,7 +155,7 @@ fn main() @io -> () {
 use std/io
 fn make(x: int) &capture -> fn(int) -> int { \y: int -> x + y }
 fn main() @io -> () {
-    with Io::with_host
+    with Io::host
     let f = make(10)
     Io::println("{f(6)}")
 }
@@ -188,7 +188,7 @@ fn now() @Clock -> int { Clock::now() }
 -- @expect-stdout 2:3:3
 use std/io
 fn main() @io -> () {
-    with Io::with_host
+    with Io::host
     var count = 1
     let ^mut next = \-> { count += 1; count }
     let first = next()
@@ -207,7 +207,7 @@ where
     fn add(value: int) &up(var sum) -> () { sum += value }
 }
 fn main() @io -> () {
-    with Io::with_host
+    with Io::host
     Io::println("{total(5)}")
 }
 
@@ -216,7 +216,7 @@ fn main() @io -> () {
 use std/io
 type Profile = .{ count: int, values: []int }
 fn main() @io -> () {
-    with Io::with_host
+    with Io::host
     let base = Profile.{ count: 3, values: [1] }
     let updated = derive(base, draft) {
         draft.count = 5
@@ -259,7 +259,7 @@ fn main() -> () {
 -- @expect-stdout 42
 use std/io
 fn main() @io -> () {
-    with Io::with_host
+    with Io::host
     with Shift::apply = \left, right -> left - right
     Io::println("{Shift::apply(right: 1, left: 43)}")
 where
@@ -272,7 +272,7 @@ use std/io
 eff First { fn read() -> int }
 eff Second { fn read() -> int }
 fn main() @io -> () {
-    with Io::with_host
+    with Io::host
     with First::read = \-> 12
     with Second::read = \-> 34
     Io::println("{First::read()}:{Second::read()}")
@@ -286,7 +286,7 @@ type Extended { ..Basic; Second }
 fn first() -> new !<int, Basic> { Err(Basic::First) }
 fn second() -> new !<int, Extended> { Ok(3) }
 fn main() @io -> () {
-    with Io::with_host
+    with Io::host
     let sum = \-> {
         let a = first()?
         Ok(a + second()?)
@@ -316,7 +316,7 @@ use std/io
 use std/panic
 fn fail() -> int { panic("expected failure") }
 fn main() @io -> () {
-    with Io::with_host
+    with Io::host
     let action = fail
     let caught: !<int, Panic::Error> = Panic::recover(action)
     match caught {
@@ -422,7 +422,7 @@ fn main() -> () {
 use std/io
 type Cell = .{ count: int }
 fn main() @io -> () {
-    with Io::with_host
+    with Io::host
     let first = Cell.{ count: 1 }
     let outside = Cell.{ count: 7 }
     let row = [first]
@@ -442,7 +442,7 @@ fn main() @io -> () {
 -- @expect-stdout 1:2:10:20
 use std/io
 fn main() @io -> () {
-    with Io::with_host
+    with Io::host
     let base = [1: 10]
     let updated = derive(base, draft) { draft[2] = 20 }
     assert(len(base) == 1 && base?[2] == None)
@@ -457,7 +457,7 @@ fn main() @io -> () {
 use std/io
 type Cell = .{ count: int }
 fn main() @io -> () {
-    with Io::with_host
+    with Io::host
     let row = [Cell.{ count: 1 }, Cell.{ count: 7 }]
     let base = (row, row)
     let updated = derive(base, draft) { draft.0 = [row[1]] }
@@ -470,7 +470,7 @@ fn main() @io -> () {
 use std/io
 type Cell = .{ count: int }
 fn main() @io -> () {
-    with Io::with_host
+    with Io::host
     let row = [Cell.{ count: 1 }, Cell.{ count: 7 }]
     let base = (row, row)
     let updated = derive(base, draft) {
@@ -487,7 +487,7 @@ use std/io
 use std/panic
 type Cell = .{ count: int }
 fn main() @io -> () {
-    with Io::with_host
+    with Io::host
     let outside = Cell.{ count: 7 }
     let row = [Cell.{ count: 1 }, outside]
     let base = (row, row)
@@ -523,7 +523,7 @@ eff Report { fn emit(value: int) -> () }
 type Event(sub .{ value: int })
 fn record(event: Event) @Report -> () { Report::emit(event.value) }
 fn main() @io -> () {
-    with Io::with_host
+    with Io::host
     with Report::emit = \value: int -> {
         if value == 5 { Io::print("5:") } else { Io::println("{value}") }
     }

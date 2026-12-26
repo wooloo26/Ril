@@ -9,7 +9,7 @@ use pkg/bench
 use pkg/compare
 
 fn main() @io -> () {
-    with Os::with_host
+    with Os::host
     let td = match Fs::temp_dir("bench_") {
         Ok(d) -> d
         Err(e) -> {

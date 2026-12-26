@@ -1,7 +1,7 @@
 -- Standard Net module: native suspendable capability-based networking (`Net::Dns`,
 -- `Net::Tcp`, `Net::Udp`, `Net::Network`), flat zero-GC `Net::Error`, must-consume linear
--- socket handles, zero-copy `Net::tcp_read_into`, host async bridges (`Net::with_host`),
--- and deterministic latency/drop network simulation (`Net::with_sim`).
+-- socket handles, zero-copy `Net::tcp_read_into`, host async bridges (`Net::host`),
+-- and deterministic latency/drop network simulation (`Net::sim`).
 
 use std/array
 use std/bytes
@@ -88,18 +88,18 @@ pub let type TcpListenOptions(.{
     reuse_addr: bool = true,
 })
 
--- Configuration for the deterministic virtual network simulator (`Net::with_sim`).
+-- Configuration for the deterministic virtual network simulator (`Net::sim`).
 pub let type SimConfig(.{
     dns: [str: []str] = [:],
     latency_ms |> U62 = 0,
     drop_udp_every |> Nat = 0,
 })
 
-fn dns_resolve_raw(host: str) @io -> new !<[]str, int>
+fn dns_resolve_raw(hostname: str) @io -> new !<[]str, int>
 
-fn tcp_connect_raw(host: str, port |> U16) @io -> new !<int, int>
+fn tcp_connect_raw(hostname: str, port |> U16) @io -> new !<int, int>
 
-fn tcp_listen_raw(host: str, port |> U16) @io -> new !<int, int>
+fn tcp_listen_raw(hostname: str, port |> U16) @io -> new !<int, int>
 
 fn tcp_accept_raw(listener_id |> U64) @io -> new !<(int, str, int), int>
 
@@ -113,12 +113,12 @@ fn tcp_listener_close_raw(listener_id |> U64) @io -> ()
 
 fn tcp_local_addr_raw(listener_id |> U64) @io -> new !<(str, int), int>
 
-fn udp_bind_raw(host: str, port |> U16) @io -> new !<int, int>
+fn udp_bind_raw(hostname: str, port |> U16) @io -> new !<int, int>
 
 fn udp_send_to_raw(
     sock_id |> U64,
     data: bytes,
-    host: str,
+    hostname: str,
     port |> U16,
 ) @io -> new !<int, int>
 
@@ -128,7 +128,7 @@ fn udp_close_raw(sock_id |> U64) @io -> ()
 
 fn udp_local_addr_raw(sock_id |> U64) @io -> new !<(str, int), int>
 
-fn tcp_listen_opts_raw(host: str, port |> U16, reuse_addr: bool) @io -> new !<int, int>
+fn tcp_listen_opts_raw(hostname: str, port |> U16, reuse_addr: bool) @io -> new !<int, int>
 
 fn tcp_set_options_raw(
     stream_id |> U64,
@@ -195,9 +195,9 @@ fn clamp_u62(raw: int) -> new !<U62, Error> {
     }
 }
 
-fn make_socket_addr(host: str, raw_port: int) -> new !<SocketAddr, Error> {
+fn make_socket_addr(hostname: str, raw_port: int) -> new !<SocketAddr, Error> {
     if in(raw_port, 0..=65535) {
-        Ok(SocketAddr::(.{ host, port: raw_port }))
+        Ok(SocketAddr::(.{ host: hostname, port: raw_port }))
     } else {
         Err(Error::InvalidAddr)
     }
@@ -205,7 +205,7 @@ fn make_socket_addr(host: str, raw_port: int) -> new !<SocketAddr, Error> {
 
 -- DNS resolution capability effect (suspendable `@ctl`).
 pub eff Dns {
-    fn resolve(host: str) @ctl -> new !<[]str, Error>
+    fn resolve(hostname: str) @ctl -> new !<[]str, Error>
 }
 
 -- TCP stream and listener capability effect.
@@ -248,9 +248,9 @@ pub eff Unix {
 -- Composite IP networking capability effect combining DNS, TCP, and UDP.
 pub eff Network = Dns + Tcp + Udp
 
--- Resolves `host` into a list of IP address strings using the active `Dns` handler.
-pub fn resolve(host: str) @Dns -> new !<[]str, Error> {
-    Dns::resolve(host)
+-- Resolves `hostname` into a list of IP address strings using the active `Dns` handler.
+pub fn resolve(hostname: str) @Dns -> new !<[]str, Error> {
+    Dns::resolve(hostname)
 }
 
 -- Connects a TCP stream to `addr` using the active `Tcp` handler.
@@ -382,9 +382,9 @@ pub fn udp_bind(addr: SocketAddr) @Udp -> new !<UdpSocket, Error> {
 
 -- Runs `action` with the OS host DNS resolver (`@io`).
 meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
-pub fn with_dns_host<T, @E>(via action: fn() @Dns @E & -> infer T) @io @E -> infer T {
-    with @ctl Dns::resolve = \host, k -> {
-        let res = match dns_resolve_raw(host) {
+pub fn dns_host<T, @E>(via action: fn() @Dns @E & -> infer T) @io @E -> infer T {
+    with @ctl Dns::resolve = \hostname, k -> {
+        let res = match dns_resolve_raw(hostname) {
             Ok(ips) -> Ok(ips)
             Err(code) -> Err(decode_err(code))
         }
@@ -395,7 +395,7 @@ pub fn with_dns_host<T, @E>(via action: fn() @Dns @E & -> infer T) @io @E -> inf
 
 -- Runs `action` with the OS host TCP stack (`@io`).
 meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
-pub fn with_tcp_host<T, @E>(via action: fn() @Tcp @E & -> infer T) @io @E -> infer T {
+pub fn tcp_host<T, @E>(via action: fn() @Tcp @E & -> infer T) @io @E -> infer T {
     with {
         @ctl Tcp::connect = \addr, k -> {
             let res = match tcp_connect_raw(addr.host, addr.port) {
@@ -427,8 +427,8 @@ pub fn with_tcp_host<T, @E>(via action: fn() @Tcp @E & -> infer T) @io @E -> inf
         }
         @ctl Tcp::accept = \ref listener, k -> {
             let res = match tcp_accept_raw(listener._) {
-                Ok(raw_id, host, raw_port) -> match clamp_u64(raw_id) {
-                    Ok(id) -> match make_socket_addr(host, raw_port) {
+                Ok(raw_id, hostname, raw_port) -> match clamp_u64(raw_id) {
+                    Ok(id) -> match make_socket_addr(hostname, raw_port) {
                         Ok(peer) -> Ok(TcpStream::(id), peer)
                         Err(e) -> Err(e)
                     }
@@ -470,7 +470,7 @@ pub fn with_tcp_host<T, @E>(via action: fn() @Tcp @E & -> infer T) @io @E -> inf
         }
         Tcp::local_addr = \ref listener -> {
             match tcp_local_addr_raw(listener._) {
-                Ok(host, raw_port) -> make_socket_addr(host, raw_port)
+                Ok(hostname, raw_port) -> make_socket_addr(hostname, raw_port)
                 Err(code) -> Err(decode_err(code))
             }
         }
@@ -480,7 +480,7 @@ pub fn with_tcp_host<T, @E>(via action: fn() @Tcp @E & -> infer T) @io @E -> inf
 
 -- Runs `action` with the OS host UDP stack (`@io`).
 meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
-pub fn with_udp_host<T, @E>(via action: fn() @Udp @E & -> infer T) @io @E -> infer T {
+pub fn udp_host<T, @E>(via action: fn() @Udp @E & -> infer T) @io @E -> infer T {
     with {
         Udp::bind = \addr -> {
             match udp_bind_raw(addr.host, addr.port) {
@@ -500,7 +500,7 @@ pub fn with_udp_host<T, @E>(via action: fn() @Udp @E & -> infer T) @io @E -> inf
         }
         @ctl Udp::recv_from = \ref sock, max_bytes, k -> {
             let res = match udp_recv_from_raw(sock._, max_bytes) {
-                Ok(data, host, raw_port) -> match make_socket_addr(host, raw_port) {
+                Ok(data, hostname, raw_port) -> match make_socket_addr(hostname, raw_port) {
                     Ok(from) -> Ok(UdpPacket::(.{ data, from }))
                     Err(e) -> Err(e)
                 }
@@ -514,7 +514,7 @@ pub fn with_udp_host<T, @E>(via action: fn() @Udp @E & -> infer T) @io @E -> inf
         }
         Udp::socket_addr = \ref sock -> {
             match udp_local_addr_raw(sock._) {
-                Ok(host, raw_port) -> make_socket_addr(host, raw_port)
+                Ok(hostname, raw_port) -> make_socket_addr(hostname, raw_port)
                 Err(code) -> Err(decode_err(code))
             }
         }
@@ -524,7 +524,7 @@ pub fn with_udp_host<T, @E>(via action: fn() @Udp @E & -> infer T) @io @E -> inf
 
 -- Runs `action` with the OS host Unix domain socket stack (`@io`).
 meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
-pub fn with_unix_host<T, @E>(via action: fn() @Unix @E & -> infer T) @io @E -> infer T {
+pub fn unix_host<T, @E>(via action: fn() @Unix @E & -> infer T) @io @E -> infer T {
     with {
         @ctl Unix::connect = \path, k -> {
             let res = match unix_connect_raw(path) {
@@ -583,8 +583,8 @@ pub fn with_unix_host<T, @E>(via action: fn() @Unix @E & -> infer T) @io @E -> i
 
 -- Runs `action` with the OS host DNS, TCP, UDP, and Unix domain networking stack (`@io`).
 meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
-pub fn with_host<T, @E>(via action: fn() @Network @Unix @E & -> infer T) @io @E @gc -> infer T {
-    with_dns_host(\-> with_tcp_host(\-> with_udp_host(\-> with_unix_host(action))))
+pub fn host<T, @E>(via action: fn() @Network @Unix @E & -> infer T) @io @E @gc -> infer T {
+    dns_host(\-> tcp_host(\-> udp_host(\-> unix_host(action))))
 }
 
 fn addr_key(addr: SocketAddr) -> str {
@@ -643,7 +643,7 @@ fn alloc_port(mut st: SimNetState, req |> U16) -> U16 {
 -- Runs `action` against the deterministic virtual network simulator (DNS table, loopback
 -- TCP listeners/streams, UDP datagrams, configurable `@Time::Sleep` latency, and optional
 -- periodic UDP packet drops). Available on every compilation target without `@io`.
-pub fn with_sim<T, @E>(
+pub fn sim<T, @E>(
     config: SimConfig = SimConfig::(.{}),
     via action: fn() @Network @Unix @E & -> infer T,
 ) @Time::Sleep @E @gc -> infer T {
@@ -667,12 +667,12 @@ pub fn with_sim<T, @E>(
     }
 
     with {
-        @ctl Dns::resolve = \host, k -> {
+        @ctl Dns::resolve = \hostname, k -> {
             defer(k) Ctl::unwind(k)
             if config.latency_ms > 0 {
                 Time::sleep_ms(config.latency_ms)
             }
-            let res = match config.dns?[host] {
+            let res = match config.dns?[hostname] {
                 Some(ips) -> Ok(clone(ips))
                 None -> Err(Error::NotFound)
             }

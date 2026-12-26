@@ -1,6 +1,6 @@
--- Unit tests for `std/net` (deterministic virtual-network simulation `Net::with_sim`
+-- Unit tests for `std/net` (deterministic virtual-network simulation `Net::sim`
 -- with `@Time::Sleep` latency, `Time::timeout` cancellation, zero-copy `Net::tcp_read_into`,
--- periodic UDP drops, flat `Net::Error`, plus real OS loopback `Net::with_host`).
+-- periodic UDP drops, flat `Net::Error`, plus real OS loopback `Net::host`).
 
 use std/conc
 use std/fs
@@ -18,8 +18,8 @@ fn test_net_sim_dns_tcp_udp_timeout_and_drop() -> () {
         drop_udp_every: 2,
     })
     {
-        with Time::with_sim(1000)
-        with Net::with_sim(cfg)
+        with Time::sim(1000)
+        with Net::sim(cfg)
         let t0 = Time::now_ms()
         Testing::eq(t0, 1000)
 
@@ -136,14 +136,14 @@ fn test_net_sim_dns_tcp_udp_timeout_and_drop() -> () {
         Testing::eq(String::decode_utf8(pkt3.data), Some("three"))
     }
 
-    -- Nested `Time::timeout` around `Net::with_sim` cancels a 10ms simulated `Tcp::read`,
-    -- unwinds `Net::with_sim`'s `defer Ctl::unwind(k)`, and runs the caller's armed `defer`s LIFO!
+    -- Nested `Time::timeout` around `Net::sim` cancels a 10ms simulated `Tcp::read`,
+    -- unwinds `Net::sim`'s `defer Ctl::unwind(k)`, and runs the caller's armed `defer`s LIFO!
     {
-        with Time::with_sim(2000)
+        with Time::sim(2000)
         let mut cleanup_log: []int = []
         let timed = {
             with Time::timeout(5)
-            with Net::with_sim(cfg)
+            with Net::sim(cfg)
             let listener = match Net::tcp_listen(Net::SocketAddr::(.{
                 host: "127.0.0.1",
                 port: 0,
@@ -175,7 +175,7 @@ fn test_net_sim_dns_tcp_udp_timeout_and_drop() -> () {
 
 meta(Testing::Test, Testing::tag("io"))
 fn test_net_host_loopback_tcp_and_udp() @io -> () {
-    with Net::with_host()
+    with Net::host()
     let listener = match Net::tcp_listen(Net::SocketAddr::(.{ host: "127.0.0.1", port: 0 })) {
         Ok(l) -> l
         Err(e) -> panic(Net::err_message(e))
@@ -237,8 +237,8 @@ fn test_net_host_loopback_tcp_and_udp() @io -> () {
 
 meta(Testing::Test)
 fn test_net_sim_unix_tcp_options_and_into_fd_rejects_sim() -> () {
-    with Time::with_sim(100)
-    with Net::with_sim(Net::SimConfig::(.{ latency_ms: 5 }))
+    with Time::sim(100)
+    with Net::sim(Net::SimConfig::(.{ latency_ms: 5 }))
 
     -- 1. Simulated `Tcp::listen_with_options` and `Tcp::set_options`.
     let l = match Net::tcp_listen_with_options(
@@ -299,8 +299,8 @@ meta(Testing::Test, Testing::tag("io"))
 fn test_net_host_unix_tcp_options_and_into_fd() @io -> () {
     -- Verify simulated handles are rejected by `tcp_into_fd` / `unix_into_fd` via host bit-60 tag!
     {
-        with Time::with_sim(0)
-        with Net::with_sim(Net::SimConfig::(.{ latency_ms: 0 }))
+        with Time::sim(0)
+        with Net::sim(Net::SimConfig::(.{ latency_ms: 0 }))
         let ul = match Net::unix_listen("/sim/reject.sock") {
             Ok(x) -> x
             Err(e) -> panic(Net::err_message(e))
@@ -327,8 +327,8 @@ fn test_net_host_unix_tcp_options_and_into_fd() @io -> () {
     defer Fs::cleanup_temp_dir(td)
     let sock_path = Path::join(Fs::temp_dir_path(ref td), "wei.sock")
 
-    with Conc::with_host()
-    with Net::with_host()
+    with Conc::host()
+    with Net::host()
 
     -- 1. Host `Tcp::listen_with_options` + `Tcp::set_options` + `Net::tcp_into_fd`.
     let tl = match Net::tcp_listen_with_options(

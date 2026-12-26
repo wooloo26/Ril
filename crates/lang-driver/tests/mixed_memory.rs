@@ -91,7 +91,7 @@ fn main() @io -> () {
             Choice::Empty -> assert(i % 2 == 1)
         }
     }
-    Io::with_output_host(\-> Io::println("nested-sret-ok"))
+    Io::output_host(\-> Io::println("nested-sret-ok"))
 }
 "#;
     compile_and_run_gc_stress("mixed_nested_sret", source, "nested-sret-ok\n")
@@ -144,7 +144,7 @@ fn main() @io -> () {
         assert(Numeric::f64_to_bits(x) == expected_bits)
         assert(y == Numeric::to_float<f64>(i) + 0.125)
     }
-    Io::with_output_host(\-> Io::println("f64-clone-ok"))
+    Io::output_host(\-> Io::println("f64-clone-ok"))
 }
 "#;
     compile_and_run_gc_stress("mixed_f64_clone", source, "f64-clone-ok\n")
@@ -182,7 +182,7 @@ fn main() @io -> () {
     assert(pick_static_bytes(1) != pick_static_bytes(2))
     let joined = Bytes::concat_all([pick_static_bytes(0), bytes":", pick_static_bytes(1)])
     assert(joined == bytes"alpha-static:beta-static")
-    Io::with_output_host(\-> Io::println("static-bytes-ok"))
+    Io::output_host(\-> Io::println("static-bytes-ok"))
 }
 "#;
     compile_and_run_gc_stress("mixed_static_bytes", source, "static-bytes-ok\n")
@@ -245,7 +245,7 @@ fn main() @io -> () {
         -- sum_{i=0..31} 2 * (4*i + 0.75) = 2 * (4 * 496 + 24) = 4016.0
         assert(s.total == 4016.0)
     }
-    Io::with_output_host(\-> Io::println("arena-boxf64-ok"))
+    Io::output_host(\-> Io::println("arena-boxf64-ok"))
 }
 "#;
     compile_and_run_gc_stress("hard_arena_boxf64", source, "arena-boxf64-ok\n")
@@ -332,7 +332,7 @@ fn main() @io -> () {
         -- sum_{i=0..7, i!=3} (i + 1.5) = (28 - 3) + 7 * 1.5 = 35.5
         assert(b.sum_f64 == 35.5)
     }
-    Io::with_output_host(\-> Io::println("nested-arena-ok"))
+    Io::output_host(\-> Io::println("nested-arena-ok"))
 }
 "#;
     compile_and_run_gc_stress("nested_arena_evac", source, "nested-arena-ok\n")
@@ -387,7 +387,7 @@ fn main() @io -> () {
         assert(rec.pos.x == x && rec.pos.y == y)
         assert(rec.vel.x == -x && rec.vel.y == y * 2.0)
     }
-    Io::with_output_host(\-> Io::println("gc-arena-evac-ok"))
+    Io::output_host(\-> Io::println("gc-arena-evac-ok"))
 }
 "#;
     compile_and_run_gc_stress("gc_arena_evac", source, "gc-arena-evac-ok\n")
@@ -430,7 +430,7 @@ fn main() @io -> () {
         assert(s.inner.a == 21.5)
         assert(s.inner.b == 42.5)
     }
-    Io::with_output_host(\-> Io::println("double-buf-sret-ok"))
+    Io::output_host(\-> Io::println("double-buf-sret-ok"))
 }
 "#;
     compile_and_run_gc_stress("double_buf_sret", source, "double-buf-sret-ok\n")
@@ -487,7 +487,7 @@ fn main() @io -> () {
         assert(a.id == i && a.score == Numeric::to_float<f64>(i) * 1.5 + 0.5)
         assert(b.id == i + 10 && b.score == Numeric::to_float<f64>(i + 10) * 2.5 + 0.5)
     }
-    Io::with_output_host(\-> Io::println("par-join-mixed-ok"))
+    Io::output_host(\-> Io::println("par-join-mixed-ok"))
 }
 "#;
     compile_and_run_gc_stress("par_join_mixed", source, "par-join-mixed-ok\n")
@@ -518,7 +518,7 @@ fn main() @io -> () {
         let p = pts[i]
         assert(p.x == 7 && p.y == i && p.w == 0.25 + Numeric::to_float<f64>(i))
     }
-    Io::with_output_host(\-> Io::println("closure-sret-gc-ok"))
+    Io::output_host(\-> Io::println("closure-sret-gc-ok"))
 }
 "#;
     compile_and_run_gc_stress("closure_sret_gc", source, "closure-sret-gc-ok\n")
@@ -575,7 +575,7 @@ fn main() @io -> () {
         Array::push(mut log, "eff-{i}-{r}")
     }
     assert(len(ref log) == 20)
-    Io::with_output_host(\-> Io::println("mixed-nogc-eff-ok"))
+    Io::output_host(\-> Io::println("mixed-nogc-eff-ok"))
 }
 "#;
     compile_and_run_gc_stress("mixed_nogc_eff", source, "mixed-nogc-eff-ok\n")
@@ -616,7 +616,7 @@ fn main() @io -> () {
     assert(fixed[0] == 116 && fixed[15] == 131)
     assert(String::starts_with(strs[0], "iter-0-"))
     assert(String::starts_with(strs[31], "iter-31-"))
-    Io::with_output_host(\-> Io::println("root-layout-mixed-ok"))
+    Io::output_host(\-> Io::println("root-layout-mixed-ok"))
 }
 "#;
     compile_and_run_gc_stress("root_layout_mixed", source, "root-layout-mixed-ok\n")

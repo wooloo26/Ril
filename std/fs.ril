@@ -351,7 +351,7 @@ pub fn cleanup_temp_dir(d: TempDir) @io @gc -> () {
 
 -- Executes `action` with `Fs::Read` bridged to the host filesystem (`@io`).
 meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
-pub fn with_read_host<T, @E>(via action: fn() @Read @E & -> infer T) @io @E @gc -> infer T {
+pub fn read_host<T, @E>(via action: fn() @Read @E & -> infer T) @io @E @gc -> infer T {
     with Read = .{
         read_bytes: read_bytes_raw,
         read_dir: read_dir_host,
@@ -364,7 +364,7 @@ pub fn with_read_host<T, @E>(via action: fn() @Read @E & -> infer T) @io @E @gc 
 
 -- Executes `action` with `Fs::FileSystem` (`Fs::Read` + `Fs::Write`) bridged to the host filesystem (`@io`).
 meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
-pub fn with_host<T, @E>(via action: fn() @FileSystem @E & -> infer T) @io @E @gc -> infer T {
+pub fn host<T, @E>(via action: fn() @FileSystem @E & -> infer T) @io @E @gc -> infer T {
     with FileSystem = .{
         read_bytes: read_bytes_raw,
         read_dir: read_dir_host,
@@ -670,7 +670,7 @@ where
 
 -- Executes `action` against a deterministic in-memory virtual filesystem without `@io`.
 -- Returns `(result, final_files)` keyed by normalized path.
-pub fn with_memory<T, @E>(
+pub fn memory<T, @E>(
     initial: [str: bytes],
     via action: fn() @FileSystem @E & -> T,
 ) @E @gc -> new (T, [str: bytes]) {

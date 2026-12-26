@@ -628,7 +628,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Array",
-            "with_split_mut",
+            "split_mut",
             Runtime,
             None,
             Some(ArrayWithSplitMut),
@@ -1570,7 +1570,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         // Sys::Atomic (generic Cell<T |> AtomicTarget>)
         prim(
             "Sys::Atomic",
-            "with_cell",
+            "scoped",
             Runtime,
             None,
             Some(AtomicWithCell),

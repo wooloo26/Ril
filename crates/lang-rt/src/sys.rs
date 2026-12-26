@@ -1238,7 +1238,7 @@ pub(crate) fn proc_signal_wait(rt: &mut Runtime, code_val: Value) -> Value {
                 return Value::UNIT;
             }
             if !crate::conc::is_in_host_fiber(rt) {
-                rt.raise("Process::with_signal_host requires Conc::with_host");
+                rt.raise("Process::signal_host requires Conc::host");
                 return Value::UNIT;
             }
             if crate::conc::yield_wait_fd(rt, rfd, 1) {
@@ -1249,7 +1249,7 @@ pub(crate) fn proc_signal_wait(rt: &mut Runtime, code_val: Value) -> Value {
     #[cfg(any(not(unix), miri))]
     {
         let _ = code;
-        rt.raise("Process::with_signal_host is only supported on Unix");
+        rt.raise("Process::signal_host is only supported on Unix");
         Value::UNIT
     }
 }

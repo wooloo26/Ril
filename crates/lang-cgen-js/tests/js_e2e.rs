@@ -109,7 +109,7 @@ eff Log {
 }
 
 fn main() @io -> () {
-    Io::with_host(\ -> {
+    Io::host(\ -> {
         -- 1. Arbitrary-precision BigInt, Unicode scalars, Platform::TARGET
         let big = 1000000000000000000000000000000 + 42
         Io::println("big={big}")
@@ -226,11 +226,11 @@ fn js_browser_target_gating_rejects_os_host_and_allows_memory_and_output_host() 
     let bad_fs = r#"
 use std/fs
 fn main() @io -> () {
-    let _ = Fs::with_host(\ -> Fs::read_text("a.txt"))
+    let _ = Fs::host(\ -> Fs::read_text("a.txt"))
 }
 "#;
     let err = compile_ril_to_js(bad_fs, CompileTarget::JsBrowser, Unit::Bin, "app.ril")
-        .expect_err("Fs::with_host must fail E0911 on js/browser");
+        .expect_err("Fs::host must fail E0911 on js/browser");
     assert!(
         err.iter().any(|d| d.code == Some(Code::E0911)),
         "expected E0911, got: {err:#?}"
@@ -258,9 +258,9 @@ use std/time
 use std/platform
 
 fn main() @io -> () {
-    Io::with_output_host(\ -> {
-        Time::with_clock_host(\ -> {
-            let (res, _) = Fs::with_memory([:], \ -> {
+    Io::output_host(\ -> {
+        Time::clock_host(\ -> {
+            let (res, _) = Fs::memory([:], \ -> {
                 match Fs::write_text("hello.txt", "from_browser_mem") {
                     Ok() -> Fs::read_text("hello.txt")
                     Err(e) -> Err(e)
@@ -306,7 +306,7 @@ use js/node as Host {
 }
 
 fn main() @io @Ffi::Async -> () {
-    Io::with_host(\ -> {
+    Io::host(\ -> {
         -- 1. `let` frozen immutable argument rejects host mutation
         let c1 = Config.{ score: 50, name: "ro" }
         let let_blocked = Host::try_mutate_let(c1)
@@ -475,7 +475,7 @@ use js/node as Host {
 }
 
 fn main() @io -> () {
-    Io::with_host(\ -> {
+    Io::host(\ -> {
         defer Io::println("defer_ran_on_pending_unwind")
         Host::run_cb_and_swallow(\x -> {
             if x > 0 { panic("cb_boom") }
@@ -554,7 +554,7 @@ use js/browser as WebMod {
 
 fn read_or_fallback() @io -> str {
     meta if Platform::HAS_OS_HOST {
-        match Fs::with_host(\ -> Fs::read_text("unused.txt")) {
+        match Fs::host(\ -> Fs::read_text("unused.txt")) {
             Ok(s) -> s
             Err(_) -> "err"
         }
@@ -572,7 +572,7 @@ fn compute(x |> I32) @io -> I32 {
 }
 
 fn main() @io -> () {
-    Io::with_output_host(\ -> {
+    Io::output_host(\ -> {
         let v = compute(19)
         let msg = read_or_fallback()
         Io::println("{v}:{msg}:{Platform::IS_JS}:{Platform::HAS_ASYNC_HOST}")
@@ -620,7 +620,7 @@ fn main() @io -> () {
     let roundtrip = Sys::Endian::read_u64_be(ref raw, 0)
     let min_i64 |> I64 = -9223372036854775808
     let shifted = min_i64 >> 3
-    Io::with_output_host(\ -> Io::println("{roundtrip}:{shifted}"))
+    Io::output_host(\ -> Io::println("{roundtrip}:{shifted}"))
 }
 "#;
     let out = compile_ril_to_js(source, CompileTarget::JsNode, Unit::Bin, "u64_js.ril")
@@ -654,7 +654,7 @@ fn main() @io -> () {
     Sys::Endian::write_f32_le(mut raw, 0, Numeric::f32_from_bits(bits))
     let rt_bits = Numeric::f32_to_bits(Sys::Endian::read_f32_le(ref raw, 0))
     let f64_bits = Numeric::f64_to_bits(Numeric::f32_to_f64(r))
-    Io::with_output_host(\ -> Io::println("{rounded}:{rt_bits}:{f64_bits}"))
+    Io::output_host(\ -> Io::println("{rounded}:{rt_bits}:{f64_bits}"))
 }
 "#;
     let out = compile_ril_to_js(source, CompileTarget::JsNode, Unit::Bin, "f32_js.ril")
@@ -710,7 +710,7 @@ fn main() @io -> () {
         Ok(()) -> keep == [4, 7, 10]
         Err(_) -> false
     }
-    Io::with_output_host(\-> Io::println("{oom_ok}:{dual_ok}"))
+    Io::output_host(\-> Io::println("{oom_ok}:{dual_ok}"))
 }
 "#;
     let out = compile_ril_to_js(source, CompileTarget::JsNode, Unit::Bin, "arena_js.ril")
@@ -764,7 +764,7 @@ fn par_double(mut xs: [n]int) @no(Eff::Suspend) -> () {
         }
     } else {
         let mid = m / 2
-        Array::with_split_mut(mut xs, mid, \mut left, mut right -> {
+        Array::split_mut(mut xs, mid, \mut left, mut right -> {
             let _ = Par::join(\-> par_double(mut left), \-> par_double(mut right))
             ()
         })
@@ -772,8 +772,8 @@ fn par_double(mut xs: [n]int) @no(Eff::Suspend) -> () {
 }
 
 fn main() @io -> () {
-    Io::with_host(\-> {
-        Sync::with_host(\-> {
+    Io::host(\-> {
+        Sync::host(\-> {
             let mut arr = [1, 2, 3, 4, 5, 6]
             par_double(mut arr)
             let sum = arr[0] + arr[1] + arr[2] + arr[3] + arr[4] + arr[5]
@@ -843,9 +843,9 @@ use std/net
 use std/time
 
 fn main() @io -> () {
-    let sim_out = Time::with_sim(200, \ -> {
+    let sim_out = Time::sim(200, \ -> {
         let cfg = Net::SimConfig::(.{ dns: ["node.local": ["10.0.0.9"]], latency_ms: 20 })
-        Net::with_sim(cfg, \ -> {
+        Net::sim(cfg, \ -> {
             let ips = match Net::resolve("node.local") {
                 Ok(xs) -> xs
                 Err(e) -> panic(Net::err_message(e))
@@ -855,11 +855,11 @@ fn main() @io -> () {
             "{ip}:{t}"
         })
     })
-    let timeout_out = Time::with_sim(200, \ -> {
+    let timeout_out = Time::sim(200, \ -> {
         let cfg = Net::SimConfig::(.{ dns: ["node.local": ["10.0.0.9"]], latency_ms: 20 })
         let mut cleaned: []int = []
         let timed = Time::timeout(10, \ -> {
-            Net::with_sim(cfg, \ -> {
+            Net::sim(cfg, \ -> {
                 defer Array::push(mut cleaned, 1)
                 match Net::resolve("node.local") {
                     Ok(_) -> ()
@@ -874,7 +874,7 @@ fn main() @io -> () {
         }
     })
 
-    let host_out = Net::with_host(\ -> {
+    let host_out = Net::host(\ -> {
         let listener = match Net::tcp_listen(Net::SocketAddr::(.{ host: "127.0.0.1", port: 0 })) {
             Ok(l) -> l
             Err(e) -> panic(Net::err_message(e))
@@ -930,8 +930,8 @@ fn main() @io -> () {
         "{tcp_s}:{udp_s}"
     })
 
-    Time::with_host(\ -> Time::sleep_ms(5))
-    Io::with_host(\ -> Io::println("{sim_out}:{timeout_out}|{host_out}"))
+    Time::host(\ -> Time::sleep_ms(5))
+    Io::host(\ -> Io::println("{sim_out}:{timeout_out}|{host_out}"))
 }
 "#;
     let out = compile_ril_to_js(source, CompileTarget::JsNode, Unit::Bin, "net_js.ril")
@@ -966,10 +966,10 @@ fn log_ev(cell: Sync::SharedCell::Cell<State>, v: int) @Sync -> () {
 fn main() @io -> () {
     -- 1. `SharedCell` RCU `derive` update + panic rollback.
     let cell = Sync::SharedCell::create(State.{ count: 10, trace: [] })
-    Sync::with_host(\-> {
+    Sync::host(\-> {
         let _ = Sync::SharedCell::update(cell, \snap -> (derive(snap, d) { d.count += 5 }, ()))
     })
-    let rb = Sync::with_host(\-> {
+    let rb = Sync::host(\-> {
         Panic::recover(\-> {
             Sync::SharedCell::update(cell, \snap -> {
                 let _ = derive(snap, d) { d.count += 99 }
@@ -979,13 +979,13 @@ fn main() @io -> () {
         })
     })
     let rb_ok = match rb { Err(_) -> 1; Ok(_) -> 0 }
-    let c_val = Sync::with_host(\-> Sync::SharedCell::load(cell).count)
+    let c_val = Sync::host(\-> Sync::SharedCell::load(cell).count)
 
-    -- 2. Deterministic `Conc::sim` + `Net::with_sim` + `Conc::race` + `defer` LIFO unwind.
+    -- 2. Deterministic `Conc::sim` + `Net::sim` + `Conc::race` + `defer` LIFO unwind.
     let sim_res = Conc::sim(2026, 0, \-> {
         let log = Sync::SharedCell::create(State.{ count: 0, trace: [] })
         let cfg = Net::SimConfig::(.{ latency_ms: 500 })
-        Net::with_sim(cfg, \-> {
+        Net::sim(cfg, \-> {
             let l = match Net::tcp_listen(Net::SocketAddr::(.{ host: "127.0.0.1", port: 0 })) {
                 Ok(x) -> x
                 Err(e) -> panic(Net::err_message(e))
@@ -1021,8 +1021,8 @@ fn main() @io -> () {
         })
     })
 
-    -- 3. `Conc::with_host` + `Conc::scope` + `spawn`/`join`/`race`/`blocking`.
-    let host_res = Conc::with_host(\-> {
+    -- 3. `Conc::host` + `Conc::scope` + `spawn`/`join`/`race`/`blocking`.
+    let host_res = Conc::host(\-> {
         Conc::scope(\mut s -> {
             let t1 = Conc::spawn(mut s, \-> {
                 Conc::yield_now()
@@ -1078,7 +1078,7 @@ fn main() @io -> () {
     let d2 = run_det()
     let det_eq = if d1 == d2 { 1 } else { 0 }
 
-    Io::with_host(\-> Io::println("{c_val}:{rb_ok}|{sim_res}|{host_res}|{det_eq}:{d1}"))
+    Io::host(\-> Io::println("{c_val}:{rb_ok}|{sim_res}|{host_res}|{det_eq}:{d1}"))
 }
 "#;
     let out = compile_ril_to_js(source, CompileTarget::JsNode, Unit::Bin, "conc_js.ril")
@@ -1250,7 +1250,7 @@ fn main() @io -> () {
         let (widx, wval) = Conc::race_any(tasks)
         let rtr = Sync::SharedCell::load(rlog).trace
 
-        let sig_ok = Process::with_signal_sim([(25, Process::Sig::Term)], \-> {
+        let sig_ok = Process::signal_sim([(25, Process::Sig::Term)], \-> {
             match Conc::timeout(100, \-> {
                 Process::wait_signal(Process::Sig::Term)
                 1
@@ -1262,7 +1262,7 @@ fn main() @io -> () {
 
         "{chan_sum}|{watch_val}|{widx}:{wval}:{rtr?[0] ?? 0},{rtr?[1] ?? 0}|{sig_ok}"
     })
-    Io::with_host(\-> Io::println(res))
+    Io::host(\-> Io::println(res))
 }
 "#;
     let out = compile_ril_to_js(source, CompileTarget::JsNode, Unit::Bin, "conc_b1.ril")
@@ -1292,7 +1292,7 @@ fn main() @io -> () {
     let root = Fs::temp_dir_path(ref td)
 
     let mem_ok = {
-        let (r, _) = Fs::with_memory([:], \-> {
+        let (r, _) = Fs::memory([:], \-> {
             Fs::write_atomic("/ota/v1", bytes"M1")?
             Fs::symlink("/ota/v1", "/ota/cur")?
             let t = Fs::read_link("/ota/cur")?
@@ -1302,7 +1302,7 @@ fn main() @io -> () {
         match r { Ok(true) -> 1; _ -> 0 }
     }
 
-    let fs_ok = Fs::with_host(\-> {
+    let fs_ok = Fs::host(\-> {
         let p1 = Path::join(root, "a.bin")
         let lnk = Path::join(root, "cur")
         match Fs::write_atomic(p1, bytes"JS_OTA") { Ok() -> (); Err(e) -> panic(e) }
@@ -1322,7 +1322,7 @@ fn main() @io -> () {
         }
     })
 
-    let unix_msg = Conc::with_host(\-> Net::with_host(\-> {
+    let unix_msg = Conc::host(\-> Net::host(\-> {
         let sp = if String::contains(root, ":") {
             "\\\\.\\pipe\\ril_js_b2_unix_sock"
         } else {
@@ -1346,15 +1346,15 @@ fn main() @io -> () {
 
     let mut rbuf: [16]U8 = [in(let _, 0..16) -> 0]
     match Sys::Random::fill(mut rbuf) { Ok() -> (); Err(_) -> panic("random failed") }
-    let seeded_ok = Crypto::with_seeded_entropy(42, \-> {
+    let seeded_ok = Crypto::seeded_entropy(42, \-> {
         let b1 = match Crypto::random_bytes(8) { Ok(b) -> b; Err(e) -> panic(e) }
         len(b1) == 8
     })
-    let host_ok = Crypto::with_host_entropy(\-> {
+    let host_ok = Crypto::host_entropy(\-> {
         let b2 = match Crypto::random_bytes(12) { Ok(b) -> b; Err(e) -> panic(e) }
         len(b2) == 12
     })
-    Io::with_host(\-> Io::println("{mem_ok}|{fs_ok}|{unix_msg}|{seeded_ok}|{host_ok}"))
+    Io::host(\-> Io::println("{mem_ok}|{fs_ok}|{unix_msg}|{seeded_ok}|{host_ok}"))
 }
 "#;
     let out = compile_ril_to_js(source, CompileTarget::JsNode, Unit::Bin, "b2_js.ril")
@@ -1372,24 +1372,24 @@ use std/sync
 use std/sys
 
 fn main() @io -> () {
-    with Io::with_host()
-    with Sync::with_host()
-    let u8_res = Sys::Atomic::with_cell<U8>(254, \ref a -> {
+    with Io::host()
+    with Sync::host()
+    let u8_res = Sys::Atomic::scoped<U8>(254, \ref a -> {
         let _ = Sys::Atomic::fetch_add(ref a, 5)
         Sys::Atomic::load(ref a)
     })
-    let u32_res = Sys::Atomic::with_cell<U32>(0xFFFFFFFF, \ref a -> {
+    let u32_res = Sys::Atomic::scoped<U32>(0xFFFFFFFF, \ref a -> {
         let _ = Sys::Atomic::fetch_add(ref a, 3)
         Sys::Atomic::load(ref a)
     })
-    let i32_res = Sys::Atomic::with_cell<I32>(-10, \ref a -> {
+    let i32_res = Sys::Atomic::scoped<I32>(-10, \ref a -> {
         let _ = Sys::Atomic::fetch_sub(ref a, 5)
         match Sys::Atomic::compare_exchange(ref a, -15, -2) {
             Ok(_) -> Sys::Atomic::load(ref a)
             Err(_) -> 0
         }
     })
-    let b_res = Sys::Atomic::with_cell<bool>(false, \ref b -> {
+    let b_res = Sys::Atomic::scoped<bool>(false, \ref b -> {
         let _ = Sys::Atomic::swap(ref b, true)
         Sys::Atomic::load(ref b)
     })
@@ -1422,7 +1422,7 @@ use js as AudioJs {
 }
 
 fn main() @io -> () {
-    with Io::with_host()
+    with Io::host()
 
     let mut pcm = match Sys::Buf::alloc<f32>(4, 1.5) {
         Ok(b) -> b
@@ -1611,7 +1611,7 @@ use js "./custom_host.mjs" as CustomHost {
 }
 
 fn main() @io -> () {
-    with Io::with_host()
+    with Io::host()
     Io::println("{CustomHost::triple(14)}")
 }
 "#;

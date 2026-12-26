@@ -1,5 +1,5 @@
 -- Native tests for pure algebraic effect mocks (`Io`, `Env`, `Time`, `Fs`, `Process`),
--- `Testing::panics` / `should_panic` / `skip`, and real `@io` OS integration via `Os::with_host`.
+-- `Testing::panics` / `should_panic` / `skip`, and real `@io` OS integration via `Os::host`.
 
 use std/crypto
 use std/env
@@ -25,9 +25,9 @@ fn render_banner() @Io::Console @Env::Environment @Time::Clock -> str {
 meta(Test, tag("effects"))
 fn pure_effect_mocks_run_without_io() -> () {
     let vars: [str: str] = ["TEST_USER": "ada"]
-    let (res, captured) = Io::with_capture \-> {
-        with Env::with_fake(["prog", "--flag"], vars, "/virtual")
-        with Time::with_fake_clock(1000, 250)
+    let (res, captured) = Io::captured \-> {
+        with Env::fake(["prog", "--flag"], vars, "/virtual")
+        with Time::clock_fake(1000, 250)
         render_banner()
     }
     eq(res, "hello ada dt=250")
@@ -41,7 +41,7 @@ fn pure_in_memory_fs_mock_reads_writes_and_lists() -> new !<(), str> {
         "/app/a.txt": bytes"alpha",
         "/app/sub/b.txt": bytes"beta",
     ]
-    let (read_val, final_files) = Fs::with_memory(initial) \-> {
+    let (read_val, final_files) = Fs::memory(initial) \-> {
         ok(Fs::write_bytes("/app/c.txt", bytes"gamma"))
         let raw = ok(Fs::read_bytes("/app/a.txt"))
         let entries = ok(Fs::read_dir("/app"))
@@ -83,8 +83,8 @@ fn direct_record_handler_constructors_compose_without_nesting() -> new !<(), str
 
 meta(Test, tag("effects"))
 fn pure_fake_process_and_sleep_run_without_io() -> () {
-    with Time::with_sim(1000)
-    with Process::with_fake(
+    with Time::sim(1000)
+    with Process::fake(
         \cmd ->
             Ok(Process::Output::(.{
                 status: 0,
@@ -149,7 +149,7 @@ fn temp_dir_and_process_io_integration() @io -> new !<(), str> {
     let td = Fs::temp_dir("std_fs_test_")?
     defer Fs::cleanup_temp_dir(td)
     let root = Fs::temp_dir_path(ref td)
-    with Os::with_host
+    with Os::host
     let file = Path::join(root, "note.txt")
     Fs::write_text(file, "hello-fs")?
     eq(Fs::read_text(file)?, "hello-fs")
@@ -172,7 +172,7 @@ fn temp_dir_and_process_io_integration() @io -> new !<(), str> {
 meta(Test, tag("effects"))
 fn fs_atomic_ota_symlinks_and_seeded_entropy_pure() -> new !<(), str> {
     -- 1. Pure in-memory atomic OTA: write_atomic, symlink, atomic symlink swap, set_executable.
-    let (read_after_swap, final_files) = Fs::with_memory([:]) \-> {
+    let (read_after_swap, final_files) = Fs::memory([:]) \-> {
         Fs::write_atomic("/ota/v1/bin", bytes"v1_payload")?
         Fs::write_atomic("/ota/v2/bin", bytes"v2_payload")?
         Fs::set_executable("/ota/v2/bin")?
@@ -190,13 +190,13 @@ fn fs_atomic_ota_symlinks_and_seeded_entropy_pure() -> new !<(), str> {
     eq(read_after_swap?, bytes"v2_payload")
     eq(final_files?["/ota/v2/bin"], Some(bytes"v2_payload"))
 
-    -- 2. Deterministic `Crypto::with_seeded_entropy` (zero `@io`, identical across runs).
-    let (a1, u1) = Crypto::with_seeded_entropy(0xDEADBEEF, \-> {
+    -- 2. Deterministic `Crypto::seeded_entropy` (zero `@io`, identical across runs).
+    let (a1, u1) = Crypto::seeded_entropy(0xDEADBEEF, \-> {
         let b = Crypto::random_bytes(16)?
         let u = Crypto::random_u64()?
         Ok(b, u)
     })?
-    let (a2, u2) = Crypto::with_seeded_entropy(0xDEADBEEF, \-> {
+    let (a2, u2) = Crypto::seeded_entropy(0xDEADBEEF, \-> {
         let b = Crypto::random_bytes(16)?
         let u = Crypto::random_u64()?
         Ok(b, u)
@@ -214,7 +214,7 @@ fn host_ota_fs_mmap_ioctl_bytes_and_csprng() @io -> new !<(), str> {
     let root = Fs::temp_dir_path(ref td)
 
     -- 1. Host FS atomic write, symlink, read_link, sync, set_executable.
-    with Fs::with_host()
+    with Fs::host()
     let v1 = Path::join(root, "v1.bin")
     let v2 = Path::join(root, "v2.bin")
     let cur = Path::join(root, "current")
@@ -293,7 +293,7 @@ fn host_ota_fs_mmap_ioctl_bytes_and_csprng() @io -> new !<(), str> {
     }
     eq(Fs::read_bytes(mmap_file)?, bytes"0123WXYZ89ABCDEF")
 
-    -- 3. `Sys::Random::fill` across `[N]U8`, `Sys::Buffer<U8>` & `Crypto::with_host_entropy`.
+    -- 3. `Sys::Random::fill` across `[N]U8`, `Sys::Buffer<U8>` & `Crypto::host_entropy`.
     let mut r_fixed: [32]U8 = [in(let _, 0..32) -> 0]
     match Sys::Random::fill(mut r_fixed) {
         Ok() -> ()
@@ -312,7 +312,7 @@ fn host_ota_fs_mmap_ioctl_bytes_and_csprng() @io -> new !<(), str> {
         }
     }
     eq(any_nonzero, true)
-    with Crypto::with_host_entropy()
+    with Crypto::host_entropy()
     let rb = Crypto::random_bytes(24)?
     eq(len(rb), 24)
     let _u = Crypto::random_u64()?

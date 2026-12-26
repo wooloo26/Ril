@@ -1849,7 +1849,7 @@ fn arch_tag() -> str {
 }
 
 fn main() @io -> () {
-    Io::with_host(\ -> {
+    Io::host(\ -> {
         let xs = [1, 2, 3]
         Io::println("{arch_tag()}:{len(xs)}")
     })

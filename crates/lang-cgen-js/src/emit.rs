@@ -1113,7 +1113,7 @@ fn emit_trampoline_runtime_cmd(op: RuntimeOp, args: &[Register], cleanup: bool) 
         }
         RuntimeOp::ProcSignalWait => {
             format!(
-                "{{ op: OP_FOREIGN, invoke: (rt, c) => rt.host.procSignalWait ? rt.host.procSignalWait(rt, c) : (rt.raise(\"Process::with_signal_host is unsupported on this JS host\"), $UNIT), args: [{a0}], cleanup: {cl} }}"
+                "{{ op: OP_FOREIGN, invoke: (rt, c) => rt.host.procSignalWait ? rt.host.procSignalWait(rt, c) : (rt.raise(\"Process::signal_host is unsupported on this JS host\"), $UNIT), args: [{a0}], cleanup: {cl} }}"
             )
         }
         _ => return None,

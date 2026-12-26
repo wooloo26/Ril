@@ -131,7 +131,7 @@ fn run_audit(
 }
 
 fn main() @io -> () {
-    with Os::with_host
+    with Os::host
     let t0 = Time::now_ms()
     let argv: []str = match Env::args() {
         [_, ..rest] -> rest

@@ -271,7 +271,7 @@ impl<'a> Collector<'a> {
                 }
             }
         }
-        // Call-site specialized handler linking for wrapper functions (`with_host`, etc.)
+        // Call-site specialized handler linking for wrapper functions (`host`, etc.)
         // that install `with` handlers before invoking a callback parameter.
         let wrapper_sites = std::mem::take(&mut self.wrapper_cb_sites);
         for (caller_owner, post_defers, callee_id, cb_idx, call_span, cb_heads) in wrapper_sites {

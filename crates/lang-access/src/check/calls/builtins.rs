@@ -241,7 +241,7 @@ impl Analyzer<'_> {
                         self.error(
                             Code::E0616,
                             span,
-                            "ctl cannot be performed across Array::with_split_mut",
+                            "ctl cannot be performed across Array::split_mut",
                         );
                     }
                     let aliases_xs = callback.members.values().any(|cap| {
@@ -254,7 +254,7 @@ impl Analyzer<'_> {
                         self.error(
                             Code::E0523,
                             span,
-                            "cannot access array inside Array::with_split_mut while it is split",
+                            "cannot access array inside Array::split_mut while it is split",
                         );
                     }
                     if let Some(body_arg) = syntax.get(2) {
@@ -273,7 +273,7 @@ impl Analyzer<'_> {
             }
             Some(intr @ (Intrinsic::AtomicWithCell | Intrinsic::StaticWithCritical)) => {
                 let api_name = if intr == Intrinsic::AtomicWithCell {
-                    "Sys::Atomic::with_cell"
+                    "Sys::Atomic::scoped"
                 } else {
                     "Sys::Static::with_critical"
                 };

@@ -1,7 +1,7 @@
 -- Standard Aio module: zero-copy asynchronous I/O (`linear IoOp`, `Aio::submit_read`,
 -- `Aio::submit_write`, `Aio::wait`, `Aio::finish`, `Aio::cancel_and_reclaim`), host
--- kernel ring bridge (`Aio::with_host` using Linux `io_uring` with portable `poll` reactor
--- fallback), and deterministic virtual ring simulation (`Aio::with_sim`).
+-- kernel ring bridge (`Aio::host` using Linux `io_uring` with portable `poll` reactor
+-- fallback), and deterministic virtual ring simulation (`Aio::sim`).
 -- Compatible with `@no(gc)` and `@no(alloc)` (pre-allocated fixed op table & `Sys::Buffer<U8>`).
 
 use std/ctl
@@ -102,7 +102,7 @@ pub fn cancel_and_reclaim(op: IoOp) @Aio -> () {
 
 -- Runs `action` bridged to the OS asynchronous I/O ring (`io_uring` on Linux with portable
 -- non-blocking `poll` fallback). Compatible with `@no(gc)` and `@no(alloc)`.
-pub fn with_host<T, @E>(via action: fn() @Aio @E & -> infer T) @io @E -> infer T {
+pub fn host<T, @E>(via action: fn() @Aio @E & -> infer T) @io @E -> infer T {
     with {
         Aio::submit_read = \ref fd, buf -> IoOp::(submit_read_raw(ref fd, buf))
         Aio::submit_write = \ref fd, buf -> IoOp::(submit_write_raw(ref fd, buf))
@@ -130,7 +130,7 @@ pub fn with_host<T, @E>(via action: fn() @Aio @E & -> infer T) @io @E -> infer T
 -- Runs `action` against a deterministic virtual I/O ring simulator (scripted `payload` bytes
 -- + configurable `@Time::Sleep` `latency_ms`) with zero `@io`. Works cleanly with `Time::timeout`
 -- and `Conc::race` to test zero-leak cancellation and `defer(op) Aio::cancel_and_reclaim(op)`.
-pub fn with_sim<T, @E>(
+pub fn sim<T, @E>(
     latency_ms |> U62 = 0,
     payload: bytes = bytes"",
     via action: fn() @Aio @E & -> infer T,

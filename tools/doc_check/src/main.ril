@@ -108,7 +108,7 @@ fn render_diag(d: Diag::Diag, root: str) -> str {
 }
 
 fn main() @io -> () {
-    with Os::with_host
+    with Os::host
     let argv: []str = match Env::args() {
         [_, ..rest] -> rest
         _ -> []

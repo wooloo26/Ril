@@ -606,7 +606,7 @@ define_runtime_ops! {
     PromoteToGc => { sym: "lrt_promote_to_gc", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: CORE, core_rt: false },
     OutBufRead => { sym: "lrt_out_buf_read", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: CORE, core_rt: true },
 
-    // Disjoint zero-copy array splitting (`Array::with_split_mut`)
+    // Disjoint zero-copy array splitting (`Array::split_mut`)
     ArraySplitView => { sym: "lrt_array_split_view", takes_rt: true, params: [I64, I64, I64, I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: COLLECTIONS, core_rt: true },
     ArraySplitCommit => { sym: "lrt_array_split_commit", takes_rt: true, params: [I64, I64, I64], ret: Void, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: COLLECTIONS, core_rt: true },
 

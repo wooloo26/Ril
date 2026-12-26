@@ -1195,7 +1195,7 @@ pub fn sha256<B: ByteSeq>(via data: B) @gc -> bytes {
 -- ============================================================================
 
 -- Cryptographic randomness capability effect. Bridge to the OS CSPRNG via
--- `Crypto::with_host_entropy` or to a deterministic test PRNG via `Crypto::with_seeded_entropy`.
+-- `Crypto::host_entropy` or to a deterministic test PRNG via `Crypto::seeded_entropy`.
 pub eff Entropy {
     fn random_bytes(n |> U62) -> new !<bytes, str>
 }
@@ -1215,7 +1215,7 @@ pub fn random_u64() @Entropy @gc -> new !<U64, str> {
 }
 
 -- Executes `action` with `Crypto::Entropy` bridged to the OS CSPRNG (`Sys::Random::fill`, `@io`).
-pub fn with_host_entropy<T, @E>(via action: fn() @Entropy @E & -> infer T) @io @E -> infer T {
+pub fn host_entropy<T, @E>(via action: fn() @Entropy @E & -> infer T) @io @E -> infer T {
     with Entropy::random_bytes = \n -> {
         let mut buf: []U8 = [in(let _, 0..n) -> 0]
         match Sys::Random::fill(mut buf) {
@@ -1238,7 +1238,7 @@ type SeededPrngState = .{ var s |> U64 }
 
 -- Executes `action` with a deterministic seeded PRNG implementing `Crypto::Entropy` (zero `@io`).
 -- Intended for reproducible tests and simulation, never for production cryptographic keys.
-pub fn with_seeded_entropy<T, @E>(
+pub fn seeded_entropy<T, @E>(
     seed |> U64,
     via action: fn() @Entropy @E & -> infer T,
 ) @E -> infer T {

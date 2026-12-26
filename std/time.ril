@@ -1,6 +1,6 @@
 -- Standard Time module: capability-based monotonic clock (`Time::Clock`), native
 -- suspendable sleep (`Time::Sleep`), deadline cancellation (`Time::timeout`), host
--- bridges (`Time::with_host`), and deterministic virtual-time simulation (`Time::with_sim`).
+-- bridges (`Time::host`), and deterministic virtual-time simulation (`Time::sim`).
 -- `Time::Clock` remains `@no(gc)` and works on Native, Hosted C11, JS, and Python.
 
 use std/ctl
@@ -20,7 +20,7 @@ pub eff Clock {
 }
 
 -- Suspendable sleep capability effect (`@ctl` op). Suspends cooperatively under host
--- async/fiber runtimes and advances virtual time deterministically under `Time::with_sim`.
+-- async/fiber runtimes and advances virtual time deterministically under `Time::sim`.
 pub eff Sleep {
     fn sleep_ms(ms |> U62) @ctl -> ()
 }
@@ -128,7 +128,7 @@ where type Budget = .{ var remaining |> U62 }
 
 -- Executes `action` with `Time::Clock` bridged to the host monotonic clock (`@io`).
 -- Available on hosted targets including `js/browser`, `native` (`gc`/`nogc`), and `--target c`.
-pub fn with_clock_host<T, @E>(via action: fn() @Clock @E & -> infer T) @io @E -> infer T {
+pub fn clock_host<T, @E>(via action: fn() @Clock @E & -> infer T) @io @E -> infer T {
     with Clock::now_ms = \-> now_ms_raw()
     with Clock::now_ns = \-> now_ns_raw()
     action()
@@ -136,7 +136,7 @@ pub fn with_clock_host<T, @E>(via action: fn() @Clock @E & -> infer T) @io @E ->
 
 -- Executes `action` with `Time::Sleep` bridged to host timer suspension (`@io`).
 meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
-pub fn with_sleep_host<T, @E>(via action: fn() @Sleep @E & -> infer T) @io @E -> infer T {
+pub fn sleep_host<T, @E>(via action: fn() @Sleep @E & -> infer T) @io @E -> infer T {
     with @ctl Sleep::sleep_ms = \ms, k -> {
         sleep_ms_raw(ms)
         Ctl::resume(k)
@@ -146,7 +146,7 @@ pub fn with_sleep_host<T, @E>(via action: fn() @Sleep @E & -> infer T) @io @E ->
 
 -- Executes `action` with `Time::Timer` (`Time::Clock` + `Time::Sleep`) bridged to the host (`@io`).
 meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
-pub fn with_host<T, @E>(via action: fn() @Timer @E & -> infer T) @io @E -> infer T {
+pub fn host<T, @E>(via action: fn() @Timer @E & -> infer T) @io @E -> infer T {
     with Clock::now_ms = \-> now_ms_raw()
     with Clock::now_ns = \-> now_ns_raw()
     with @ctl Sleep::sleep_ms = \ms, k -> {
@@ -196,7 +196,7 @@ where
 }
 
 -- Executes `action` with a deterministic monotonic clock advancing by `step_ns` per call (no `@io`).
-pub fn with_fake_clock<T, @E>(
+pub fn clock_fake<T, @E>(
     start_ns |> U62,
     step_ns |> U62,
     via action: fn() @Clock @E & -> infer T,
@@ -207,7 +207,7 @@ pub fn with_fake_clock<T, @E>(
 
 -- Executes `action` under a deterministic virtual clock and suspendable sleep simulator (no `@io`).
 -- `Sleep::sleep_ms(ms)` advances the virtual clock by `ms` instantaneously without blocking OS threads.
-pub fn with_sim<T, @E>(
+pub fn sim<T, @E>(
     start_ms |> U62 = 0,
     via action: fn() @Timer @E & -> infer T,
 ) @E -> infer T {

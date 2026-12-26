@@ -878,7 +878,7 @@ fn lsp_hover_inlay_and_e0627_surface_implicit_behavior_and_provenance() -> Resul
         "    head\n",
         "}\n",
         "fn main() @io -> () {\n",
-        "    with Io::with_host\n",
+        "    with Io::host\n",
         "    let mut out = [1, 2]\n",
         "    let log_push = \\x: int -> {\n",
         "        Io::println(String::repr(x))\n",

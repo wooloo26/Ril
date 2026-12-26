@@ -45,7 +45,7 @@ pub fn contains<T>(via xs: [via]T, via target: T) -> bool {
 
 -- Splits `xs` into two disjoint mutable views `[0..mid)` and `[mid..len)` for the duration of `body`.
 -- Zero-copy on native and C11 targets; both halves may be mutated in parallel via `Par::join`.
-pub fn with_split_mut<T, R, @E>(
+pub fn split_mut<T, R, @E>(
     mut xs: [n]T,
     mid |> 0..=n,
     via body: fn(mut [mid]T, mut [n - mid]T) @E @no(ctl) & -> infer R,
@@ -527,7 +527,7 @@ pub fn partition<T>(via xs: []T, via pred: fn(T) @& -> bool) @gc -> new ([]T, []
 
 -- Invokes `f(mut xs[i], mut xs[j])` with simultaneous exclusive mutable access to two
 -- statically distinct elements (`i != j`) of `xs`.
-pub fn with_pair_mut<T, R>(
+pub fn pair_mut<T, R>(
     mut xs: [mut]T,
     i |> Prim::InBounds<xs>,
     j |> Prim::InBounds<xs>,

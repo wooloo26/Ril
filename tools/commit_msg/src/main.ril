@@ -10,9 +10,9 @@ use pkg/validator
 
 fn main() @io -> () {
     let code = {
-        with Io::with_host
-        with Env::with_host
-        with Fs::with_read_host
+        with Io::host
+        with Env::host
+        with Fs::read_host
         Validator::run_cli()
     }
     if code != 0 {

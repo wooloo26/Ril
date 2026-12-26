@@ -16,7 +16,7 @@ fn cli_opt_stack_promote_matches_jit_and_aot_and_emits_promoted_ir() {
 use std/io
 type Point = .{ var x: int, var y: int }
 fn main() @io -> () {
-    with Io::with_host
+    with Io::host
     let total = recur 0..40 as i..end, 0 as acc {
         if i < end {
             let mut p = Point.{ x: i, y: i + 1 }
@@ -150,7 +150,7 @@ fn cli_incremental_cache_reuses_and_invalidates_on_source_dep_and_option_changes
     let exe = dir.path().join("app_bin");
     fs::write(
         &app,
-        "use std/io\nfn main() @io -> () { with Io::with_host; Io::println(\"v1\") }\n",
+        "use std/io\nfn main() @io -> () { with Io::host; Io::println(\"v1\") }\n",
     )
     .unwrap();
     for flag in [None, Some("--opt-stack-promote")] {
@@ -175,7 +175,7 @@ fn cli_incremental_cache_reuses_and_invalidates_on_source_dep_and_option_changes
 
     fs::write(
         &app,
-        "use std/io\nfn main() @io -> () { with Io::with_host; Io::println(\"v2\") }\n",
+        "use std/io\nfn main() @io -> () { with Io::host; Io::println(\"v2\") }\n",
     )
     .unwrap();
     let rebuilt = Command::new(ril_bin())
@@ -680,7 +680,7 @@ fn cli_inspect_behavioral_facts_and_on_disk_rili_packages() {
     .unwrap();
     fs::write(
         c_dir.join("src/main.ril"),
-        "use std/io\nuse provider/lib\nfn main() @io -> () {\n    with Io::with_host\n    let mut c = Lib::Counter.{ value: 40 }\n    Lib::bump(mut c, 2)\n    let v = Lib::peek(ref c)\n    let p = Lib::make_port(15)\n    let port_num = p._\n    Io::println(\"{v}:{port_num}\")\n}\n",
+        "use std/io\nuse provider/lib\nfn main() @io -> () {\n    with Io::host\n    let mut c = Lib::Counter.{ value: 40 }\n    Lib::bump(mut c, 2)\n    let v = Lib::peek(ref c)\n    let p = Lib::make_port(15)\n    let port_num = p._\n    Io::println(\"{v}:{port_num}\")\n}\n",
     )
     .unwrap();
     let run_pub = Command::new(ril_bin())
@@ -711,7 +711,7 @@ fn cli_ariadne_compile_errors_and_default_workspace_incremental_cache() {
     let bad_main = pkg.join("src/main.ril");
     fs::write(
         &bad_main,
-        "use std/io\nfn main() @io -> () {\n    with Io::with_host\n    let x: int = \"bad\"\n    Io::println(\"{x}\")\n}\n",
+        "use std/io\nfn main() @io -> () {\n    with Io::host\n    let x: int = \"bad\"\n    Io::println(\"{x}\")\n}\n",
     )
     .unwrap();
     let out_bin = dir.path().join("bad_out");
@@ -755,7 +755,7 @@ fn cli_ariadne_compile_errors_and_default_workspace_incremental_cache() {
     // 2. Valid program: `--no-incremental` writes nothing; default check/lint/build populates outermost `<root>/target/ril-cache`.
     fs::write(
         &bad_main,
-        "use std/io\nfn main() @io -> () {\n    with Io::with_host\n    Io::println(\"ok\")\n}\n",
+        "use std/io\nfn main() @io -> () {\n    with Io::host\n    Io::println(\"ok\")\n}\n",
     )
     .unwrap();
     let cache_dir = root.join("target").join("ril-cache");
@@ -869,7 +869,7 @@ fn cli_workspace_multi_target_check_build_test_fmt_lint() {
     .unwrap();
     fs::write(
         sim_dir.join("src/main.ril"),
-        "use std/io\nuse core/lib\n\nfn main() @io -> () {\n    Io::with_output_host(\\-> Io::println(\"{Lib::clamp_u16(123)}\"))\n}\n",
+        "use std/io\nuse core/lib\n\nfn main() @io -> () {\n    Io::output_host(\\-> Io::println(\"{Lib::clamp_u16(123)}\"))\n}\n",
     )
     .unwrap();
     fs::write(
@@ -888,7 +888,7 @@ fn cli_workspace_multi_target_check_build_test_fmt_lint() {
     .unwrap();
     fs::write(
         cloud_dir.join("src/main.ril"),
-        "use std/io\nuse core/lib\n\nfn main() @io -> () {\n    Io::with_host(\\-> Io::println(\"{Lib::clamp_u16(456)}\"))\n}\n",
+        "use std/io\nuse core/lib\n\nfn main() @io -> () {\n    Io::host(\\-> Io::println(\"{Lib::clamp_u16(456)}\"))\n}\n",
     )
     .unwrap();
     fs::write(
@@ -907,7 +907,7 @@ fn cli_workspace_multi_target_check_build_test_fmt_lint() {
     .unwrap();
     fs::write(
         edge_dir.join("src/main.ril"),
-        "use std/io\nuse core/lib\n\nfn main() @io -> () {\n    Io::with_host(\\-> Io::println(\"edge:{Lib::clamp_u16(789)}\"))\n}\n",
+        "use std/io\nuse core/lib\n\nfn main() @io -> () {\n    Io::host(\\-> Io::println(\"edge:{Lib::clamp_u16(789)}\"))\n}\n",
     )
     .unwrap();
     fs::write(

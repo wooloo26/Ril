@@ -519,7 +519,9 @@ fn check_function_effects(
             })
     });
     let is_host_bridge = fun.name.value == "main"
-        || (fun.name.value.starts_with("with_") && fun.name.value.ends_with("_host"));
+        || fun.name.value == "host"
+        || fun.name.value.ends_with("_host")
+        || fun.name.value.starts_with("host_");
 
     // 1. mixed_ambient_io_and_capability (default Warn)
     if has_ambient_io
@@ -536,7 +538,7 @@ fn check_function_effects(
             ),
         )
         .with_help(
-            "either declare only capability effects or bridge them inside this `@io` boundary with `with ...::with_host`",
+            "either declare only capability effects or bridge them inside this `@io` boundary with `with ...::host`",
         );
     }
 
@@ -556,7 +558,7 @@ fn check_function_effects(
             ),
         )
         .with_help(
-            "prefer pure capability mocks (`Io::with_capture`, `Fs::with_memory`, `Env::with_fake`) or tag real I/O tests with `meta(Test, tag(\"...\"))`",
+            "prefer pure capability mocks (`Io::captured`, `Fs::memory`, `Env::fake`) or tag real I/O tests with `meta(Test, tag(\"...\"))`",
         );
     }
 

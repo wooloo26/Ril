@@ -274,9 +274,7 @@ pub fn wait_signal(sig: Sig) @Signal -> () {
 -- integrated into the `@Conc` reactor (works on Native, Node, and Python). Pair with `Conc::race`
 -- to cancel running tasks and unwind all `defer` cleanups LIFO on `SIGTERM`/`SIGINT`.
 meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
-pub fn with_signal_host<T, @E>(via action: fn() @Signal @E & -> infer T)
-    @Conc @io @E @gc
-    -> infer T {
+pub fn signal_host<T, @E>(via action: fn() @Signal @E & -> infer T) @Conc @io @E @gc -> infer T {
     let tok = signal_host_enter_raw()
     defer signal_host_exit_raw(tok)
     with @ctl Signal::wait = \sig, k -> {
@@ -290,7 +288,7 @@ pub fn with_signal_host<T, @E>(via action: fn() @Signal @E & -> infer T)
 -- Executes `action` under a deterministic scripted `@Process::Signal` simulator (zero `@io`).
 -- `script` is a list of `(at_ms, sig)` timestamps; signals fire at their virtual timestamps
 -- under `Conc::sim`, buffering pre-arrived deliveries until consumed by `wait_signal`.
-pub fn with_signal_sim<T, @E>(
+pub fn signal_sim<T, @E>(
     script: [](U62, Sig),
     via action: fn() @Signal @E & -> infer T,
 ) @Conc @Time::Sleep @Sync @E @gc -> infer T {
@@ -393,13 +391,13 @@ where
 
 -- Executes `action` with `Process::Runner` bridged to host subprocess execution (`@io`).
 meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
-pub fn with_host<T, @E>(via action: fn() @Runner @E & -> infer T) @io @E -> infer T {
+pub fn host<T, @E>(via action: fn() @Runner @E & -> infer T) @io @E -> infer T {
     with Runner::run = run_host
     action()
 }
 
 -- Executes `action` with `Process::Runner` handled by deterministic fake `handler` (no `@io`).
-pub fn with_fake<T, @E>(
+pub fn fake<T, @E>(
     via handler: fn(Command) @ @no(ctl) & -> !<Output, str>,
     via action: fn() @Runner @E & -> infer T,
 ) @E -> infer T {

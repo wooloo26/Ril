@@ -91,7 +91,7 @@ fn nogc_package_rejects_gc_allocating_main_with_e0628() {
 use std/io
 
 fn main() @io -> () {
-    with Io::with_host
+    with Io::host
     let xs = [1, 2, 3]
     Io::println("${len(xs)}")
 }
@@ -1474,7 +1474,7 @@ fn main() @io -> () {
     }
     let arr = [p1, p2]
     let bonus = if p1.w == 3.5 && p2.w == 3.5 { 1 } else { 0 }
-    Io::with_host(\-> {
+    Io::host(\-> {
         Io::println("{arr[0].x + arr[0].y + arr[1].x + arr[1].y + bonus}")
     })
 }
@@ -1821,7 +1821,7 @@ fn use_no_syntax_and_manifest_no_unification() -> Result<(), String> {
 
     // 3. Package-level `no = ["io"]` rejects `@io` on `main` with E0628.
     let io_src =
-        "use std/io\nfn main() @io -> () {\n    with Io::with_host\n    Io::println(\"hi\")\n}\n";
+        "use std/io\nfn main() @io -> () {\n    with Io::host\n    Io::println(\"hi\")\n}\n";
     let mut io_pkg = VirtualPackage::new(Unit::Bin);
     io_pkg.no = NoProfile::parse_csv("io")?;
     io_pkg.insert(io_pkg.entry.clone(), io_src.as_bytes().to_vec());
@@ -1908,7 +1908,7 @@ fn use_no_syntax_and_manifest_no_unification() -> Result<(), String> {
             .iter()
             .filter(|f| !f.sym.starts_with("Sync::SharedCell::"))
             .all(|f| f.gc_class != "gc"),
-        "std/sync Mutex/Channel/with_host must have zero @gc functions"
+        "std/sync Mutex/Channel/host must have zero @gc functions"
     );
     assert!(
         sync_report
@@ -1927,7 +1927,7 @@ fn use_no_syntax_and_manifest_no_unification() -> Result<(), String> {
         aio_report
             .functions
             .iter()
-            .filter(|f| f.sym != "Aio::with_sim")
+            .filter(|f| f.sym != "Aio::sim")
             .all(|f| f.gc_class != "gc"),
         "std/aio host/op APIs must have zero @gc functions"
     );
@@ -2299,7 +2299,7 @@ fn main() @io -> () {
     let s_i16 = sum_ints(ref is)
     let s_u32 = sum_ints(ref us)
     let eq_ok = bs == [10, 50, 200] && us == [5, 42, 100000]
-    Io::with_host(\-> {
+    Io::host(\-> {
         Io::println("{s_u8}|{s_i16}|{s_u32}|{eq_ok}")
     })
 }
@@ -2527,7 +2527,7 @@ fn main() @io -> () {
         Err(_) -> []
     }
     let oom_ok = gc_fixed_oom()
-    Io::with_host(\-> Io::println("{len(ref xs)}:{xs == [11, 21, 31]}:{oom_ok}"))
+    Io::host(\-> Io::println("{len(ref xs)}:{xs == [11, 21, 31]}:{oom_ok}"))
 }
 "#;
     let mut gc_pkg = VirtualPackage::new(Unit::Bin);
@@ -2903,7 +2903,7 @@ int main(void) {
 
 #[test]
 fn nogc_aot_par_join_split_mut_atomic_mutex_and_channel_multicore() -> Result<(), String> {
-    // 1. Native `--no gc` AOT multi-core: Par::join + Array::with_split_mut + Atomic contention
+    // 1. Native `--no gc` AOT multi-core: Par::join + Array::split_mut + Atomic contention
     //    + Mutex flat-record contention + Channel with flat records & linear Sys::Buffer<U8>.
     let nogc_src = r#"
 use @no(gc)
@@ -2924,7 +2924,7 @@ fn par_scale(mut xs: [n]U32, factor |> U32) @no(alloc, Eff::Suspend, panic) -> (
         }
     } else {
         let mid = m / 2
-        Array::with_split_mut(mut xs, mid, \mut left, mut right -> {
+        Array::split_mut(mut xs, mid, \mut left, mut right -> {
             let _ = Par::join(
                 \-> par_scale(mut left, factor),
                 \-> par_scale(mut right, factor),
@@ -2975,9 +2975,9 @@ fn main() @io @no(gc) -> () {
         acc
     }
 
-    with Sync::with_host()
+    with Sync::host()
 
-    let atomic_total = Sys::Atomic::with_cell<U64, U64>(0, \ref a -> {
+    let atomic_total = Sys::Atomic::scoped<U64, U64>(0, \ref a -> {
         let _ = Par::join(
             \-> Par::join(\-> bump_atomic(ref a, 5000), \-> bump_atomic(ref a, 5000)),
             \-> Par::join(\-> bump_atomic(ref a, 5000), \-> bump_atomic(ref a, 5000)),
@@ -3118,8 +3118,8 @@ fn spin_inc(cell: Sync::SharedCell::Cell<int>, n: int) @Sync @gc @no(Eff::Suspen
 }
 
 fn main() @io -> () {
-    Io::with_host(\-> {
-        Sync::with_host(\-> {
+    Io::host(\-> {
+        Sync::host(\-> {
             let cell = Sync::SharedCell::create(0)
             let res = Panic::recover(\-> {
                 let _ = Par::join<int, int>(
@@ -3262,7 +3262,7 @@ fn main() @no(gc) -> () {
 use std/par
 use std/sync
 fn main() @io -> () {
-    Sync::with_host(\-> {
+    Sync::host(\-> {
         match Sync::Channel::bounded<int>(2) {
             Ok((tx, rx)) -> {
                 defer Sync::Channel::close_rx(rx)
@@ -3280,12 +3280,12 @@ fn main() @io -> () {
             Code::E0534,
             NoProfile::NONE,
         ),
-        // 6. Array::with_split_mut forbids resizing split slice view -> E0306 (fixed `[mid]T` view!)
+        // 6. Array::split_mut forbids resizing split slice view -> E0306 (fixed `[mid]T` view!)
         (
             r#"
 fn main() -> () {
     let mut xs = [1, 2, 3, 4]
-    Array::with_split_mut(mut xs, 2, \mut left, mut right -> {
+    Array::split_mut(mut xs, 2, \mut left, mut right -> {
         Array::push(mut left, 99)
         right[0] = 1
     })
@@ -3294,12 +3294,12 @@ fn main() -> () {
             Code::E0306,
             NoProfile::NONE,
         ),
-        // 7. Array::with_split_mut forbids aliasing outer `xs` inside body -> E0523
+        // 7. Array::split_mut forbids aliasing outer `xs` inside body -> E0523
         (
             r#"
 fn main() -> () {
     let mut xs = [1, 2, 3, 4]
-    Array::with_split_mut(mut xs, 2, \mut left, mut right -> {
+    Array::split_mut(mut xs, 2, \mut left, mut right -> {
         if len(ref left) > 0 && len(ref xs) > 0 {
             left[0] = xs[0]
         }
@@ -3312,12 +3312,12 @@ fn main() -> () {
             Code::E0523,
             NoProfile::NONE,
         ),
-        // 8. Sys::Atomic::with_cell handle escape -> E0528
+        // 8. Sys::Atomic::scoped handle escape -> E0528
         (
             r#"
 use std/sys
 fn main() -> () {
-    let _leaked = Sys::Atomic::with_cell<U64>(0, \ref a -> a)
+    let _leaked = Sys::Atomic::scoped<U64>(0, \ref a -> a)
     ()
 }
 "#,
@@ -3330,8 +3330,8 @@ fn main() -> () {
 use std/sync
 use std/sys
 fn main() @io -> () {
-    Sync::with_host(\-> {
-        Sys::Atomic::with_cell<U64>(0, \ref a -> {
+    Sync::host(\-> {
+        Sys::Atomic::scoped<U64>(0, \ref a -> {
             let _ = Sys::Atomic::load(ref a, order: Sys::Atomic::Order::Release)
             ()
         })
@@ -3359,7 +3359,7 @@ fn main() -> () {
 use std/sync
 type Boxed = .{ var v: int }
 fn run_bad(flag: bool) @io -> () {
-    Sync::with_host(\-> {
+    Sync::host(\-> {
         match Sync::Mutex::scoped(Boxed.{ v: 0 }, \ref m -> {
             Sync::Mutex::lock(ref m, \mut b -> {
                 b.v = 1
@@ -3384,7 +3384,7 @@ use @no(gc)
 use std/sync
 use std/sys
 fn main() @io @no(gc) -> () {
-    Sync::with_host(\-> {
+    Sync::host(\-> {
         match Sync::Channel::bounded<[]U32>(2) {
             Ok((tx, rx)) -> {
                 defer Sync::Channel::close_rx(rx)
@@ -3468,7 +3468,7 @@ use std/sync
 use std/sys
 let g = Sys::Static::atomic<U32>(0)
 fn main() @io -> () {
-    with Sync::with_host()
+    with Sync::host()
     Sys::Atomic::free(g)
 }
 "#,
@@ -3516,8 +3516,8 @@ fn aligned_ok(addr |> U64 |> Sys::Mmio::Aligned4) -> U64 |> Sys::Mmio::Aligned4 
 }
 
 fn main() @io -> () {
-    with Io::with_host()
-    with Sync::with_host()
+    with Io::host()
+    with Sync::host()
     let _ = Sys::Static::fetch_add(g_u8, 3)
     let _ = Sys::Static::fetch_add(g_u32, 5)
     let _ = Sys::Static::fetch_sub(g_i32, 6)
