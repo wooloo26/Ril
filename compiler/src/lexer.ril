@@ -101,7 +101,7 @@ fn set_top_mode(mut st: LexerState, mode: LexMode) -> () {
 
 -- Decodes one UTF-8 scalar at `pos` under `@no(gc)`, returning `width * 16777216 + cp`
 -- (`0` at EOF). Avoids allocating a `(cp, width)` tuple on every scanned character.
-fn decode_utf8_packed(data: bytes, pos: int) @no(gc) -> |> 0..=69206015 {
+fn decode_utf8_packed(data: bytes, pos: int) @no(gc) -> 0..=69206015 {
     let n = len(data)
     if !in(pos, 0..n) {
         return 0

@@ -8,7 +8,7 @@ use std/io
 
 -- Zero-GC single-pass byte scanner for Git commit messages.
 -- Returns `0` = valid, `1` = missing uppercase ASCII first character, `2` = contains colon (`:`).
-pkg fn validate_bytes(data: bytes, strip_comments: bool) @no(gc) -> |> 0..=2 {
+pkg fn validate_bytes(data: bytes, strip_comments: bool) @no(gc) -> 0..=2 {
     let n = len(data)
     let scissors = bytes"# ------------------------ >8 ------------------------"
     let slen = len(scissors)

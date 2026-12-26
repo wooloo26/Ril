@@ -77,7 +77,7 @@ fn exec_raw(
     clear_env: bool,
 ) @io -> new !<never, str>
 
-fn signal_host_enter_raw() @io -> |> I32
+fn signal_host_enter_raw() @io -> I32
 
 -- lint: allow(mixed_ambient_io_and_capability) -- bridges host OS signal self-pipe onto `@Conc`
 fn signal_host_wait_raw(code |> 0..=4) @Conc::Conc @io -> ()
@@ -241,7 +241,7 @@ pub type Sig {
     Usr2
 }
 
-fn sig_code(sig: Sig) -> |> 0..=4 {
+fn sig_code(sig: Sig) -> 0..=4 {
     match sig {
         Sig::Int -> 0
         Sig::Term -> 1

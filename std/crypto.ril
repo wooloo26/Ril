@@ -14,7 +14,7 @@ type FeLimb = -1048576..=1048576
 -- Wide intermediate accumulator limb for `fe_mul` (`+-2^47`, well inside 62-bit `SmallInt`).
 type FeWide = -140737488355328..=140737488355328
 
-fn crc16_byte(crc |> U16, b |> U8) -> |> U16 {
+fn crc16_byte(crc |> U16, b |> U8) -> U16 {
     let x0 = crc ^ (b << 8)
     recur 0..8 as bit, x0 as c
     where 0 <= c && c <= 0xFFFF {
@@ -28,7 +28,7 @@ fn crc16_byte(crc |> U16, b |> U8) -> |> U16 {
 
 -- Computes CRC-16/CCITT-FALSE (polynomial `0x1021`, default seed `0xFFFF`).
 -- Suitable for framing/UART integrity checks (`crc16_ccitt(bytes"123456789") == 0x29B1`).
-pub fn crc16_ccitt<B: ByteSeq>(via data: B, init |> U16 = 0xFFFF) -> |> U16 {
+pub fn crc16_ccitt<B: ByteSeq>(via data: B, init |> U16 = 0xFFFF) -> U16 {
     let n = len(data)
     recur 0..n as i, init as crc
     where 0 <= crc && crc <= 0xFFFF {
@@ -38,7 +38,7 @@ pub fn crc16_ccitt<B: ByteSeq>(via data: B, init |> U16 = 0xFFFF) -> |> U16 {
     }
 }
 
-fn crc32_byte(crc |> U32, b |> U8) -> |> U32 {
+fn crc32_byte(crc |> U32, b |> U8) -> U32 {
     let x0 = crc ^ b
     recur 0..8 as bit, x0 as c
     where 0 <= c && c <= 0xFFFFFFFF {
@@ -51,7 +51,7 @@ fn crc32_byte(crc |> U32, b |> U8) -> |> U32 {
 
 -- Computes standard IEEE 802.3 CRC-32 (reflected polynomial `0xEDB88320`, default seed `0`).
 -- (`crc32(bytes"123456789") == 0xCBF43926`).
-pub fn crc32<B: ByteSeq>(via data: B, init |> U32 = 0) -> |> U32 {
+pub fn crc32<B: ByteSeq>(via data: B, init |> U32 = 0) -> U32 {
     let n = len(data)
     let seed = init ^ 0xFFFFFFFF
     recur 0..n as i, seed as crc
@@ -81,21 +81,21 @@ pub fn constant_time_eq<A: ByteSeq, B: ByteSeq>(via a: A, via b: B) -> bool {
 -- SHA-256 (FIPS 180-4) — Pure zero-GC (`@no(gc)`)
 -- ============================================================================
 
-fn add32(a |> U32, b |> U32) -> |> U32 {
+fn add32(a |> U32, b |> U32) -> U32 {
     (a + b) & 0xFFFFFFFF
 }
 
-fn xor32(a |> U32, b |> U32) -> |> U32 {
+fn xor32(a |> U32, b |> U32) -> U32 {
     a ^ b
 }
 
-fn rotr32(x |> U32, n |> 1..32) -> |> U32 {
+fn rotr32(x |> U32, n |> 1..32) -> U32 {
     let mask = ((1 << n) - 1) & 0x7FFFFFFF
     let hi = ((x & mask) << (32 - n)) & 0xFFFFFFFF
     (x >> n) | hi
 }
 
-fn sha256_k(idx |> 0..64) -> |> U32 {
+fn sha256_k(idx |> 0..64) -> U32 {
     match idx {
         0 -> 0x428a2f98
         1 -> 0x71374491
@@ -209,7 +209,7 @@ fn sha256_compress(mut h: [8]U32, ref block: [64]U8) -> () {
     }
 }
 
-fn sha256_absorb<B: ByteSeq>(via data: B, mut h: [8]U32, mut block: [64]U8) -> |> 0..64 {
+fn sha256_absorb<B: ByteSeq>(via data: B, mut h: [8]U32, mut block: [64]U8) -> 0..64 {
     let n = len(data)
     recur 0..n as i, 0 as pos
     where 0 <= pos && pos < 64 {
@@ -290,7 +290,7 @@ where
 -- SHA-512 (FIPS 180-4) using native unboxed 64-bit `U64` — Pure zero-GC (`@no(gc)`)
 -- ============================================================================
 
-fn sha512_k(idx |> 0..80) -> |> U64 {
+fn sha512_k(idx |> 0..80) -> U64 {
     match idx {
         0 -> 0x428a2f98d728ae22
         1 -> 0x7137449123ef65cd
@@ -506,7 +506,7 @@ where
 -- Clamp bound `+-10^16` (well inside 62-bit `SmallInt` `+-4.6e18`).
 type FeSafe = -10000000000000000..=10000000000000000
 
-fn fe_clamp(v |> FeSafe) -> |> FeLimb {
+fn fe_clamp(v |> FeSafe) -> FeLimb {
     match {
         v < -1048576 -> -1048576
         v > 1048576 -> 1048576
@@ -514,7 +514,7 @@ fn fe_clamp(v |> FeSafe) -> |> FeLimb {
     }
 }
 
-fn fe_wide_clamp(v |> FeSafe) -> |> FeWide {
+fn fe_wide_clamp(v |> FeSafe) -> FeWide {
     match {
         v < -140737488355328 -> -140737488355328
         v > 140737488355328 -> 140737488355328
@@ -523,19 +523,19 @@ fn fe_wide_clamp(v |> FeSafe) -> |> FeWide {
 }
 
 -- Exact mathematical `floor(v / 65536)` over `FeWide` without signed bit ops.
-fn floor_div_65536(v |> FeWide) -> |> -2147483648..=2147483648 {
+fn floor_div_65536(v |> FeWide) -> -2147483648..=2147483648 {
     let shifted = v + 140737488355328
     (shifted / 65536) - 2147483648
 }
 
 -- Exact mathematical `floor(v / 256)` over `[-2^28, 2^28]` without signed bit ops.
-fn floor_div_256(v |> -268435456..=268435456) -> |> -1048576..=1048576 {
+fn floor_div_256(v |> -268435456..=268435456) -> -1048576..=1048576 {
     let shifted = v + 268435456
     (shifted / 256) - 1048576
 }
 
 -- Exact mathematical `floor(v / 16)` over `FeLimb` without signed bit ops.
-fn floor_div_16(v |> FeLimb) -> |> -65536..=65536 {
+fn floor_div_16(v |> FeLimb) -> -65536..=65536 {
     let shifted = v + 1048576
     (shifted / 16) - 65536
 }
@@ -700,7 +700,7 @@ fn fe_pack(mut o: [32]U8, ref n: [16]FeLimb) -> () {
     }
 }
 
-fn fe_par(ref a: [16]FeLimb) -> |> 0..=1 {
+fn fe_par(ref a: [16]FeLimb) -> 0..=1 {
     let mut d: [32]U8 = [in(let _, 0..32) -> 0]
     fe_pack(mut d, ref a)
     d[0] & 1
@@ -1006,7 +1006,7 @@ where Len<pk> == 32 {
     true
 }
 
-fn ed25519_order_byte(idx |> 0..32) -> |> U8 {
+fn ed25519_order_byte(idx |> 0..32) -> U8 {
     match idx {
         0 -> 0xed
         1 -> 0xd3
@@ -1045,7 +1045,7 @@ where Len<sig> == 64 {
     false
 }
 
-fn modl_clamp28(v |> -2199023255552..=2199023255552) -> |> -268435456..=268435456 {
+fn modl_clamp28(v |> -2199023255552..=2199023255552) -> -268435456..=268435456 {
     match {
         v < -268435456 -> -268435456
         v > 268435456 -> 268435456
@@ -1058,7 +1058,7 @@ fn modl_pass1_step(
     start |> 0..32,
     k_end |> 20..52,
     xi |> FeLimb,
-) -> |> FeLimb
+) -> FeLimb
 where start <= k_end && k_end - start == 20 {
     let xi16 = 16 * xi
     recur start..k_end as j, 0 as carry
@@ -1075,7 +1075,7 @@ where start <= k_end && k_end - start == 20 {
     }
 }
 
-fn modl_pass2(mut x: [64]FeLimb) -> |> FeLimb {
+fn modl_pass2(mut x: [64]FeLimb) -> FeLimb {
     recur 0..32 as j, 0 as carry
     where -1048576 <= carry && carry <= 1048576 {
         let x31 = x[31]

@@ -1697,7 +1697,7 @@ MetaParam            ::= "meta" ( ValueName | Wildcard ) [ ":" TypeExpression ]
 ParameterMode        ::= "mut" | "^mut" | "ref" | "new" | "via"
 ReturnSpec           ::= [ EffectAnnot ] [ StateAnnot ] "->" ReturnType
 StaticProof          ::= "|>" RefinementPred
-ReturnType           ::= [ ReturnMode ] ( TypeExpression | StaticProof { StaticProof } )
+ReturnType           ::= [ ReturnMode ] TypeExpression
 ReturnMode           ::= "new"
                        | "infer"
                        | ( "ref" | "^mut" ) "(" ReturnSources ")"
@@ -3126,7 +3126,7 @@ pub type NonEmptySpan = \s: Span -> s.lo < s.hi
 pub type Below = \x: int, hi: int -> 0 <= x && x < hi
 pub type MinLen = \xs: []int, n: int -> Len<xs> >= n
 
-pub fn make_span(lo |> Below<hi>, hi |> Positive) -> new |> NonEmptySpan {
+pub fn make_span(lo |> Below<hi>, hi: Positive) -> new Span |> NonEmptySpan {
     Span.{ lo, hi }
 }
 
@@ -3150,7 +3150,7 @@ pub fn build_range(n |> Nat) -> new [n]int {
 pub fn countdown(n |> Nat) -> int {
     if n == 0 { 0 } else { countdown(n - 1) }
 }
-pub fn ack(m |> Nat, n |> Nat) -> |> Nat
+pub fn ack(m: Nat, n: Nat) -> Nat
 where
     recur(m, n)
 {
@@ -3174,14 +3174,14 @@ test_proofs()
 ```ril
 -- Rejected static proof and refinement forms:
 -- fn bad_colon(n: NonZero) -> int { n }                           -- Error [E0306]: unapplied predicate 'NonZero' is not a Type; write 'n |> NonZero'
--- fn bad_ret() -> NonZero { 1 }                                   -- Error [E0306]: use '-> |> NonZero' or '-> int |> NonZero'
+-- fn bad_ret() -> NonZero { 1 }                                   -- Error [E0306]: write '-> int |> NonZero'
 -- fn bad_let() -> int { let n |> Nat = -1; n }                    -- Error [E0323]: fails refinement '0..'
 -- fn bad_var() -> int { var n |> NonZero = 5; n = 6; n }          -- Error [E0120]: 'let |> Pred' requires immutable 'let'
 -- fn bad_untyped(x) -> int { x }                                  -- Error [E0544]: missing parameter type or leading proof
 ```
 
-- **Kind discipline (`E0306`)**: First-class range, refinement, sized-array, and literal-union aliases (`Nat`, `Positive`, `Port`) have kind `Type` and appear directly in bare type positions (`[Nat]Nat`, `?Nat`, `fn(0..n) -> T`) or after `|>`. Unapplied `bool`-returning `type` functions (`NonZero`, `Between`, `InBounds`) have function kind and must be introduced via `|>` (`E0306` in bare `Type` position).
-- **Base-type omission (`E0344`, `E0534`)**: Whenever a leading `|> Pred` uniquely determines a concrete non-domain subject type, the base type may be omitted on generic value parameters (`<cap |> Positive>`), record fields, `type`-function parameters, function/`eff`/callable/closure parameters (`x |> NonZero`, `k |> In<m>`), immutable `let` bindings, `recur` state annotations, and returns (`-> |> Positive`). Generic/domain subjects (`NonEmpty`, `SameLen`) and wrapped returns (`?T`, `!<T, E>`) require an explicit base type (`E0344` on signatures; `let xs |> NonEmpty = [1]` infers from RHS).
+- **Kind discipline (`E0306`)**: First-class range types (`0..=32`, `0..n`) and pure range aliases (`Nat`, `Positive`, `U8`–`U64`, `I8`–`I64`, `Byte`) have kind `Type` and appear directly after `:` and `->` (`x: U32`, `addr: U64 |> Aligned`, `-> 0..=32`, `-> Positive`, `[Nat]Nat`, `?Nat`). Non-range refinement aliases (`type EvenInt = int |> Even`) and unapplied `bool`-returning `type` functions (`NonZero`, `Between`, `InBounds`) must be introduced via `|>` (`E0306` after `:` or in bare `Type` position).
+- **Base-type omission (`E0344`, `E0534`)**: Whenever a leading `|> Pred` uniquely determines a concrete non-domain subject type, the base type may be omitted on generic value parameters (`<cap |> Positive>`), record fields, `type`-function parameters, function/`eff`/callable/closure parameters (`x |> NonZero`, `k |> In<m>`), immutable `let` bindings, and `recur` state annotations. Return types always begin with an explicit type (`-> U32`, `-> 0..=32`, `-> int |> NonZero`, `-> new Span |> NonEmptySpan`); generic/domain subjects (`NonEmpty`, `SameLen`) and wrapped returns (`?T`, `!<T, E>`) require an explicit base type (`E0344` on signatures; `let xs |> NonEmpty = [1]` infers from RHS).
 - **Five irreducible erased primitives (`E0810`)**: `std/prim` defines five irreducible erased built-in type functions — `Len<xs>`, `Pre<x>`, `pkg KeyIn<key, c>` (exposed via polymorphic `In<x, target>`), `IsTag<x, tag>`, and `All<xs, P>` — atop which standard prelude refinement aliases (`Nat`, `Positive`, `Byte`, `UnicodeScalar`, `NonZero`, `Between`, `InBounds`, `Finite`, `NonNaN`, `IsSome`, `IsOk`, etc. in `std/prim.ril`) are self-hosted. Calling erased `type` functions at runtime fails `E0810`.
 - **Ground vs. symbolic static evaluation (`E0313`, `E0810`, `E0811`, `E0814`)**:
   - *Ground mode* (all-constant arguments): evaluates concretely under the step budget (`E0811`/`E0830`/`E0831` hard-abort compilation, never folding to `false`/`unsat`).

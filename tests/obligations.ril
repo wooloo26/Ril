@@ -1073,7 +1073,7 @@ fn irrefutable_nonempty_and_in(
     head + v
 }
 
-fn bitwise_and_shift_bounds(v |> Between<0, 65535>, raw: bytes) -> |> Between<0, 255> {
+fn bitwise_and_shift_bounds(v |> Between<0, 65535>, raw: bytes) -> int |> Between<0, 255> {
     let hi = (v >> 8) & 0xFF
     let lo = v & 0xFF
     match {
@@ -1097,11 +1097,11 @@ type ValidSliceFlag = \ok: bool, lo: int, hi: int, xs: []int ->
     ok == (lo >= 0 && lo <= hi && hi <= Len<xs>)
 type ImpliesPos = \ok: bool, x: int -> !ok || x > 0
 
-fn is_valid_slice(lo: int, hi: int, xs: []int) -> |> ValidSliceFlag<lo, hi, xs> {
+fn is_valid_slice(lo: int, hi: int, xs: []int) -> bool |> ValidSliceFlag<lo, hi, xs> {
     lo >= 0 && lo <= hi && hi <= len(xs)
 }
 
-fn is_pos_strict(x: int) -> |> ImpliesPos<x> {
+fn is_pos_strict(x: int) -> bool |> ImpliesPos<x> {
     x > 10
 }
 
@@ -1419,7 +1419,7 @@ type InRangeFlag = \ok: bool, x: int, lo: int, hi: int -> ok == (x >= lo && x <=
 
 fn get_explicit(xs: []int, i |> InBounds<xs, []int>) -> int { xs[i] }
 fn lookup_explicit(m: [str: int], k |> In<m, [str: int]>) -> int { m[k] }
-fn in_range_cmp(x: int, lo: int, hi: int) -> |> InRangeFlag<x, lo, hi> {
+fn in_range_cmp(x: int, lo: int, hi: int) -> bool |> InRangeFlag<x, lo, hi> {
     x >= lo && x <= hi
 }
 fn push_nonempty(mut xs: []int, v: int) -> ()
@@ -1767,10 +1767,10 @@ type Below = \x: int, hi: int -> 0 <= x && x < hi
 type BoundedPos = \n |> Positive, hi: int -> n <= hi
 type Chunk<cap |> Positive = 64> = .{ size: int }
 
-fn make_span(lo |> Below<hi>, hi |> Positive) -> new |> NonEmptySpan {
+fn make_span(lo |> Below<hi>, hi: Positive) -> new Span |> NonEmptySpan {
     Span.{ lo, hi }
 }
-fn keep_pos(x |> BoundedPos<10>) -> |> BoundedPos<10> { x }
+fn keep_pos(x |> BoundedPos<10>) -> int |> BoundedPos<10> { x }
 fn starts_slice(text: str, prefix: str) -> str {
     if String::starts_with(text, prefix) {
         text[len(prefix)..]
@@ -1793,27 +1793,27 @@ fn check_unified(xs: []int, ys: []int |> AtLeastLen<xs>) -> int {
 fn bad() -> NonZero { 1 }
 --          ^ E0306
 
--- @case return_proof_omission_on_polymorphic_proof_is_e0344 compile-fail E0344
+-- @case orphan_return_pipe_is_e0120 compile-fail E0120
 fn bad() -> new |> NonEmpty { [1] }
---                 ^ E0344
+--              ^ E0120
 
--- @case return_proof_omission_on_closed_set_proof_is_e0344 compile-fail E0344
+-- @case orphan_return_pipe_without_mode_is_e0120 compile-fail E0120
 type OrdAny = \x: T, T: Orderable -> true
 fn bad() -> |> OrdAny { 1 }
---             ^ E0344
+--          ^ E0120
 
 -- @case generic_value_param_omission_on_polymorphic_proof_is_e0344 compile-fail E0344
 type Bad<xs |> NonEmpty> = int
 --             ^ E0344
 
 -- @case callable_return_pipe_proof_compile_pass compile-pass
-fn ok(f: fn() -> |> Positive) -> int { 100 / f() }
+fn ok(f: fn() -> Positive) -> int { 100 / f() }
 
 -- @case first_class_callable_proofs_table_alpha_and_pre_compile_pass compile-pass
-fn safe_div(a: int, b |> NonZero) -> |> Nat {
+fn safe_div(a: int, b |> NonZero) -> Nat {
     if a >= 0 && b > 0 { a / b } else { 0 }
 }
-fn always_pos(a: int, b: int) -> |> Positive { 1 }
+fn always_pos(a: int, b: int) -> Positive { 1 }
 type Indexer<T> = fn(xs: []T, i |> InBounds<xs>) -> T
 fn get_int(arr: []int, idx |> InBounds<arr>) -> int { arr[idx] }
 
@@ -1826,13 +1826,13 @@ where
 }
 
 fn test_first_class(xs: []int |> NonEmpty, d |> NonZero) -> int {
-    let table: []fn(int, |> NonZero) -> |> Nat = [
+    let table: []fn(int, |> NonZero) -> Nat = [
         safe_div,
         always_pos,
         \a, b -> if a > 0 && b > 0 { a / b } else { 0 },
     ]
     let inc = \x |> Positive -> x + 1
-    let f: fn(|> Positive) -> |> Nat = inc
+    let f: fn(|> Positive) -> Nat = inc
     let idx_fn: Indexer<int> = get_int
     let mut ys = [10]
     push_twice(mut ys, 20, 30)
@@ -1931,7 +1931,7 @@ where
         m[k] = 0
     }
 }
-fn push_count(mut xs: []int, v: int) -> |> Positive
+fn push_count(mut xs: []int, v: int) -> Positive
 where
     -> NonEmpty<xs>
 {
@@ -2188,7 +2188,7 @@ type RawCfg = .{
     slot |> 0..16,
 }
 
-fn nat_table(xs: [Nat]Nat) -> |> Nat {
+fn nat_table(xs: [Nat]Nat) -> Nat {
     len(xs)
 }
 
@@ -2331,9 +2331,18 @@ fn bad_pattern_erased(xs: [n]int, raw: int) -> int {
     }
 }
 
--- @case phase2_colon_range_or_nat_is_e0306 compile-fail E0306
-fn bad_colon_nat(n: Nat) -> int {
-    --              ^ E0306
+-- @case phase2_colon_range_and_range_alias_allowed_compile_pass compile-pass
+fn ok_colon_ranges(n: Nat, x: 0..=10, addr: U64 |> NonZero) -> U64 {
+    let local_port: 1..=65535 = 8080
+    let _ = (n, x, local_port)
+    addr
+}
+
+-- @case phase2_colon_non_range_refinement_alias_is_e0306 compile-fail E0306
+type Even = \n: int -> n % 2 == 0
+type EvenInt = int |> Even
+fn bad_colon_refinement_alias(n: EvenInt) -> int {
+    --                           ^ E0306
     n
 }
 
@@ -3219,7 +3228,7 @@ sub Buf {
         c.value = 0
     }
 
-    pub fn get(via c: Counter) -> |> Between<0, c.limit> {
+    pub fn get(via c: Counter) -> int |> Between<0, c.limit> {
         c.value
     }
 }
@@ -3273,7 +3282,7 @@ type BadMutable(.{ var x: int }) |> (x >= 0)
 -- @case byte_unicode_scalar_implies_is_tag_pass compile-pass
 type ImpliesPos = \ok: bool, x: int -> Implies<ok, (x > 0)>
 
-fn check_pos(x: int) -> |> ImpliesPos<x> {
+fn check_pos(x: int) -> bool |> ImpliesPos<x> {
     x > 0
 }
 
@@ -3357,7 +3366,7 @@ fn count_down(n |> Nat) -> int {
     }
 }
 
-fn ack(m |> Nat, n |> Nat) -> |> Nat
+fn ack(m |> Nat, n |> Nat) -> Nat
 where
     recur(m, n)
 {
@@ -3462,7 +3471,7 @@ fn median_and_p95(xs: []int) -> int {
 -- @case stage2_exact_div_rem_shift_and_concat_len compile-pass
 use std/string
 
-fn shift_and_concat(a: str, b: str, x |> Between<0, 100>) -> |> Nat {
+fn shift_and_concat(a: str, b: str, x |> Between<0, 100>) -> Nat {
     let c = String::concat(a, b)
     let half = x >> 1
     let dbl = half << 1
@@ -3482,7 +3491,7 @@ fn shift_and_concat(a: str, b: str, x |> Between<0, 100>) -> |> Nat {
 }
 
 -- @case stage2_true_lia_parity_unsat compile-pass
-fn no_half_int(x |> Nat) -> |> Nat {
+fn no_half_int(x |> Nat) -> Nat {
     if x + x == 1 {
         -- Unreachable over Z (true LIA refutes `2x == 1`)!
         -1
@@ -3509,7 +3518,7 @@ fn overflow_sum() -> f64 |> Finite {
 }
 
 -- @case stage2_euf_mccarthy_row_and_map_cardinality compile-pass
-fn row_and_map(mut xs: []int, i |> InBounds<xs>, j |> InBounds<xs>) -> |> Between<0, 42> {
+fn row_and_map(mut xs: []int, i |> InBounds<xs>, j |> InBounds<xs>) -> int |> Between<0, 42> {
     if i != j {
         xs[i] = 42
         xs[j] = 7
@@ -3524,7 +3533,7 @@ fn row_and_map(mut xs: []int, i |> InBounds<xs>, j |> InBounds<xs>) -> |> Betwee
     }
 }
 
-fn map_three_keys(mut m: [str: int]) -> |> AtLeast<3> {
+fn map_three_keys(mut m: [str: int]) -> int |> AtLeast<3> {
     m["a"] = 1
     m["b"] = 2
     m["c"] = 3
@@ -4111,7 +4120,7 @@ fn run_obs(x |> U32) @Obs -> () {
     Metrics::inc()
 }
 
-fn pure_fast(a |> U32, b |> U32) @no(all) -> |> U32 {
+fn pure_fast(a |> U32, b |> U32) @no(all) -> U32 {
     (a + b) & 0xFFFFFFFF
 }
 
@@ -4121,7 +4130,7 @@ fn no_risky(via f: fn() @ @no(Risky) -> ()) @no(Risky) -> () {
 
 pub sub PureMath {
     use @no(all)
-    pub fn add1(x |> U32) -> |> U32 { (x + 1) & 0xFFFFFFFF }
+    pub fn add1(x |> U32) -> U32 { (x + 1) & 0xFFFFFFFF }
 }
 
 fn main() -> () {
@@ -4249,7 +4258,7 @@ fn emit(x |> U32) @Telemetry -> () {
     Metrics::count(x)
 }
 
-fn pure_calc(x |> U32) @no(Strict, Telemetry) -> |> U32 {
+fn pure_calc(x |> U32) @no(Strict, Telemetry) -> U32 {
     x
 }
 
@@ -4276,7 +4285,7 @@ fn read_state() @Boxed<int> -> int {
 
 sub PureKernel {
     use @no(all)
-    pub fn add1(x |> 0..=100) -> |> 1..=101 { x + 1 }
+    pub fn add1(x |> 0..=100) -> 1..=101 { x + 1 }
 }
 
 fn main() -> () {
@@ -4306,7 +4315,7 @@ sub BadOrder {
 }
 
 -- @case explicit_behavior_minimality_unused_panic_e0626 compile-fail E0626
-fn bad(x |> U32) @panic -> |> U32 { x }
+fn bad(x |> U32) @panic -> U32 { x }
 
 -- @case explicit_behavior_contradicts_no_e0628 compile-fail E0628
 fn bad() @panic @no(panic) -> never { panic("boom") }
@@ -4320,13 +4329,13 @@ fn main() @io -> () { run_no_io(loud) }
 -- @case no_gc_allows_os_buffer_while_no_alloc_rejects_it_e0628 compile-fail E0628
 use std/sys
 
-fn ok_nogc() @no(gc) -> |> U8 {
+fn ok_nogc() @no(gc) -> U8 {
     let mut b = Sys::Buf::alloc_or_exit<U8>(4, 7)
     defer Sys::Buf::free(b)
     b[0]
 }
 
-fn bad_noalloc() @no(alloc) -> |> U8 {
+fn bad_noalloc() @no(alloc) -> U8 {
     let mut b = Sys::Buf::alloc_or_exit<U8>(4, 7)
     defer Sys::Buf::free(b)
     b[0]
@@ -4346,9 +4355,9 @@ fn bad() @Yield @no(Eff::Suspend) -> () {
 
 -- @case no_suspend_allows_locally_handled_ctl_and_pure_math compile-pass
 use std/eff
-eff Yield { fn pause(v |> U32) @ctl -> |> U32 }
-fn helper() @Yield -> |> U32 { Yield::pause(41) }
-fn ok() @no(Eff::Suspend) -> |> U32 {
+eff Yield { fn pause(v |> U32) @ctl -> U32 }
+fn helper() @Yield -> U32 { Yield::pause(41) }
+fn ok() @no(Eff::Suspend) -> U32 {
     with @ctl Yield::pause = \v, k -> Ctl::resume(k, v)
     helper()
 }
@@ -4383,7 +4392,7 @@ fn dsp_gain(mut buf: [4]f32, g: f32) @no(Eff::Unbounded) -> f32 {
 
 -- @case no_managed_alias_forbids_gc_ctl_panic compile-pass
 use std/eff
-fn kernel(x |> U32) @no(Eff::Managed) -> |> U32 {
+fn kernel(x |> U32) @no(Eff::Managed) -> U32 {
     x
 }
 

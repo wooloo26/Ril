@@ -19,4 +19,4 @@ pub fn join<A |> Meta::Portable, B |> Meta::Portable, @E1, @E2>(
 ) @E1 @E2 @no(Eff::Suspend) -> new (A, B)
 
 -- Returns the number of hardware threads available for parallel execution (`>= 1`).
-pub fn available_parallelism() @io @no(Eff::Suspend) -> |> Positive
+pub fn available_parallelism() @io @no(Eff::Suspend) -> Positive

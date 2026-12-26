@@ -236,7 +236,7 @@ fn packed_sys_buf_and_proved_ops_in_nogc_aot() -> Result<(), String> {
     let source = r#"
 use std/sys
 
-fn sum_proved(n |> 1..=16, ref xs: [n]U32) @no(gc, panic, abort, diverge) -> |> U32 {
+fn sum_proved(n |> 1..=16, ref xs: [n]U32) @no(gc, panic, abort, diverge) -> U32 {
     recur 0..n as i, 0 as acc
     where 0 <= acc && acc <= 16000 {
         let v = xs[i]
@@ -342,7 +342,7 @@ fn make_grid(n |> 1..=64) -> new []U32 {
     Array::repeat<U32>(7, n)
 }
 
-fn compute_stack_and_arena() @io @no(gc, panic, abort, diverge) -> |> U32 {
+fn compute_stack_and_arena() @io @no(gc, panic, abort, diverge) -> U32 {
     -- Compile-time fixed-size non-escaping scalar array -> true native stack slot (0 GC/malloc).
     let mut fixed: []U32 = [30, 10, 20]
     Array::sort(mut fixed)
@@ -472,7 +472,7 @@ use std/sys
 
 type Pt = .{ x |> U32, y |> U32 }
 
-fn run_arena() @io @no(gc, panic, abort, diverge) -> |> U32 {
+fn run_arena() @io @no(gc, panic, abort, diverge) -> U32 {
     -- Small initial capacity (128 bytes) forces overflow chunk allocation and cleanup on rewind.
     let mut outer = Sys::Arena::create_or_exit(128)
     defer Sys::Arena::free(outer)
@@ -903,7 +903,7 @@ use std/ffi
 use std/sys
 
 decl Host: c {
-    fn sum_bytes(ref buf: Sys::Buffer<U8>) @no(all) -> |> U32
+    fn sum_bytes(ref buf: Sys::Buffer<U8>) @no(all) -> U32
     fn checked_score(mode |> U32) @no(io, panic, abort, diverge) -> new !<0..=100, Ffi::Fault>
     fn mutate_buf(mut buf: Sys::Buffer<U8>, fail: bool) @no(io, panic, abort, diverge) -> new !<(), Ffi::Fault>
     fn open_box(val |> I32) @io @no(panic, abort, diverge) -> new !<Ffi::Handle, Ffi::Fault>
@@ -911,7 +911,7 @@ decl Host: c {
     fn close_box(ref h: Ffi::Handle) @io @no(panic, abort, diverge) -> new !<(), Ffi::Fault>
 }
 
-fn bit(ok: bool, v |> U16) @no(gc, panic, abort, diverge) -> |> U16 {
+fn bit(ok: bool, v |> U16) @no(gc, panic, abort, diverge) -> U16 {
     if ok { v } else { 0 }
 }
 
@@ -1118,7 +1118,7 @@ meta fn tag_of<T>() -> int {
     }
 }
 
-fn check_len(ref buf: Sys::Buffer<U8>) @no(gc, panic, abort, diverge) -> |> 0..=1000
+fn check_len(ref buf: Sys::Buffer<U8>) @no(gc, panic, abort, diverge) -> 0..=1000
 where
     Len<buf> == 4
 {
@@ -1508,11 +1508,11 @@ eff Lookup {
     fn find(k |> U32) -> new ?(int |> U32)
 }
 
-fn make_adder(base |> U32) &capture -> fn(int |> U32) @no(gc) -> |> U32 {
+fn make_adder(base |> U32) &capture -> fn(int |> U32) @no(gc) -> U32 {
     \x -> if x <= 100000 && base <= 100000 { base + x } else { 0 }
 }
 
-fn pick(flag: bool, a |> U32, b |> U32) &capture -> fn(int |> U32) @no(gc) -> |> U32 {
+fn pick(flag: bool, a |> U32, b |> U32) &capture -> fn(int |> U32) @no(gc) -> U32 {
     if flag {
         \x -> if x <= 10000 && a <= 10000 { x + a } else { 0 }
     } else {
@@ -1524,7 +1524,7 @@ fn make_point_fn(x |> U32) &capture -> fn(int |> U32) @no(gc) -> new Point {
     \y -> .{ x, y }
 }
 
-fn apply_u32(f: fn(int |> U32) @no(gc) -> |> U32, v |> U32) -> |> U32 {
+fn apply_u32(f: fn(int |> U32) @no(gc) -> U32, v |> U32) -> U32 {
     f(v)
 }
 
@@ -1533,7 +1533,7 @@ fn apply_mut(f: fn(int |> U32) @no(gc) & -> ()) -> () {
     f(20)
 }
 
-fn lookup_sum(k |> U32) @Lookup -> |> U32 {
+fn lookup_sum(k |> U32) @Lookup -> U32 {
     match Lookup::find(k) {
         Some(v) -> if in(v, 0..=4294967295) { v } else { 0 }
         None -> 0
@@ -1671,7 +1671,7 @@ fn check_val(v |> U8) @Bail -> () {
     }
 }
 
-fn run_case(v |> U8, mut trace: Sys::Buffer<U8>) @io -> |> U8 {
+fn run_case(v |> U8, mut trace: Sys::Buffer<U8>) @io -> U8 {
     with @ctl Bail::fail = \code -> code
     let scratch = Sys::Buf::alloc_or_exit<U8>(4, 0)
     defer Sys::Buf::free(scratch)
@@ -1758,10 +1758,10 @@ fn main() @io -> () {
 use @no(gc)
 
 eff Yield {
-    fn emit(x |> U8) @ctl -> |> U8
+    fn emit(x |> U8) @ctl -> U8
 }
 
-fn bad() -> |> U8 {
+fn bad() -> U8 {
     with @ctl Yield::emit = \x, k -> {
         let r = Ctl::resume(k, x)
         if r < 255 { r + 1 } else { r }
@@ -2055,7 +2055,7 @@ fn unboxed_u64_i64_nogc_aot_links_zero_gc_and_runs_exact() -> Result<(), String>
 use @no(gc, panic, abort, diverge)
 use std/sys
 
-fn mix64(a |> U64, b |> U64) -> |> U64 {
+fn mix64(a |> U64, b |> U64) -> U64 {
     let mut xs: [4]U64 = [0, b, Sys::Bits::bswap_u64(a), Sys::Bits::rotr_u64(b, 13)]
     xs[0] = a
     let s0 = Sys::Bits::wrapping_add_u64(xs[0], xs[1])
@@ -2379,7 +2379,7 @@ use std/sys
 type Pt = .{ x |> U32, y |> U32 }
 type Log = .{ var a |> U8, var b |> U8, var c |> U8, var d |> U8 }
 
-fn push_many(n |> U32, mut log: Log) @no(panic, abort, diverge) -> |> U32 {
+fn push_many(n |> U32, mut log: Log) @no(panic, abort, diverge) -> U32 {
     defer { log.b = 2 }
     let mut xs: []U32 = Array::with_capacity(n)
     recur in(let i, 0..n) {
@@ -2388,7 +2388,7 @@ fn push_many(n |> U32, mut log: Log) @no(panic, abort, diverge) -> |> U32 {
     if len(ref xs) == n && n > 0 { xs[n - 1] } else { 0 }
 }
 
-fn outer_helper(n |> U32, mut log: Log) @no(panic, abort, diverge) -> |> U32 {
+fn outer_helper(n |> U32, mut log: Log) @no(panic, abort, diverge) -> U32 {
     defer { log.c = 3 }
     log.a = 1
     push_many(n, mut log)
@@ -2715,12 +2715,12 @@ use std/eff
 use std/ffi
 
 decl Host: c {
-    fn apply(f: Ffi::Cfn<fn(U32) @no(Eff::Managed) -> |> U32>, x |> U32) @no(io, Eff::Managed) -> |> U32
+    fn apply(f: Ffi::Cfn<fn(U32) @no(Eff::Managed) -> U32>, x |> U32) @no(io, Eff::Managed) -> U32
 }
 
 fn main() -> () {
     let bias |> U32 = 5
-    let cb: Ffi::Cfn<fn(U32) @no(Eff::Managed) -> |> U32> = Ffi::Cfn::(\x -> if x <= 100 && bias <= 100 { x + bias } else { 0 })
+    let cb: Ffi::Cfn<fn(U32) @no(Eff::Managed) -> U32> = Ffi::Cfn::(\x -> if x <= 100 && bias <= 100 { x + bias } else { 0 })
     let _ = Host::apply(cb, 10)
 }
 "#,
@@ -2807,7 +2807,7 @@ use std/eff
 use std/ffi
 
 meta(Ffi::Symbol::("ril_native_sum_u32"))
-pub fn sum_u32(ref xs: []U32) @no(Eff::Managed) -> |> U32 {
+pub fn sum_u32(ref xs: []U32) @no(Eff::Managed) -> U32 {
     let n = len(ref xs)
     recur 0..n as i, 0 as acc
     where 0 <= acc && acc <= 0xFFFFFFFF {
@@ -2937,7 +2937,7 @@ fn par_scale(mut xs: [n]U32, factor |> U32) @no(alloc, Eff::Suspend, panic) -> (
     }
 }
 
-fn bump_atomic(a: Sys::Atomic::Cell<U64>, n |> U32) @Sync @no(alloc, Eff::Suspend, panic, abort, diverge) -> |> U32 {
+fn bump_atomic(a: Sys::Atomic::Cell<U64>, n |> U32) @Sync @no(alloc, Eff::Suspend, panic, abort, diverge) -> U32 {
     recur 0..n as i {
         let _ = Sys::Atomic::fetch_add(a, 1)
         recur(i + 1)
@@ -3461,7 +3461,7 @@ let g_state = Sys::Static::critical_cell<State>(State.{ count: 1, bias: -2 })
 let g_scalar = Sys::Static::critical_cell<I32>(-9)
 let g_ring = Sys::Static::ring_u8(4)
 
-fn aligned_ok(addr |> U64 |> Sys::Mmio::Aligned4) -> |> U64 |> Sys::Mmio::Aligned4 {
+fn aligned_ok(addr |> U64 |> Sys::Mmio::Aligned4) -> U64 |> Sys::Mmio::Aligned4 {
     addr
 }
 

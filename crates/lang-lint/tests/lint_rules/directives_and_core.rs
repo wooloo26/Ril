@@ -465,63 +465,35 @@ fn all_stdlib_modules_pass_default_lints() -> Result<(), String> {
 }
 
 #[test]
-fn explicit_return_base_type_covers_all_return_positions_without_ping_pong() -> Result<(), String> {
+fn redundant_proof_base_type_uses_colon_for_ranges_and_pipe_for_predicates() -> Result<(), String> {
     let src = concat!(
-        "pub eff Counter {\n",
-        "    fn next() -> |> NonZero\n",
+        "pub fn range_param(x: int |> U32) -> U32 {\n",
+        "    x\n",
         "}\n",
-        "pub type Handle = .{\n",
-        "    fn count() -> |> NonZero,\n",
-        "    cb: fn() -> |> NonZero,\n",
+        "pub fn pred_param(x: int |> NonZero) -> int |> NonZero {\n",
+        "    x\n",
         "}\n",
-        "pub fn bare_ret() -> |> NonZero {\n",
-        "    1\n",
-        "}\n",
-        "pub fn mixed_ret() -> |> NonZero |> \\r -> r < 10 {\n",
-        "    1\n",
-        "}\n",
-        "pub fn ok_explicit() -> int |> NonZero {\n",
-        "    1\n",
-        "}\n",
-        "pub fn ok_range_pipe() -> |> Nat {\n",
-        "    0\n",
-        "}\n",
-        "pub fn ok_u32_pipe() -> |> U32 {\n",
-        "    0\n",
-        "}\n",
-        "pub fn ok_range_lit_pipe() -> |> 0..=32 {\n",
-        "    0\n",
-        "}\n",
-        "pub fn ok_range_chained_pipe() -> |> U32 |> NonZero {\n",
-        "    1\n",
-        "}\n",
-        "pub fn ok_range() -> 0..=100 {\n",
-        "    0\n",
+        "pub fn ok_direct(a: U32, b: 0..=10, c |> NonZero) -> U32 {\n",
+        "    let _ = (b, c)\n",
+        "    a\n",
         "}\n",
     );
     let report = run(src, &LintConfig::default())?;
-    let explicit: Vec<_> = report
-        .diagnostics
-        .iter()
-        .filter(|d| d.rule == "explicit_return_base_type")
-        .collect();
     let redundant: Vec<_> = report
         .diagnostics
         .iter()
         .filter(|d| d.rule == "redundant_proof_base_type")
         .collect();
-    assert_eq!(
-        explicit.len(),
-        5,
-        "expected non-range eff op, record method, callable type, bare fn return, and mixed refined return to flag while exempting pure range returns: {explicit:?}"
+    assert_eq!(redundant.len(), 2, "expected 2 diagnostics: {redundant:?}");
+    assert!(
+        redundant[0].message.contains("x: U32"),
+        "range alias should suggest colon syntax: {}",
+        redundant[0].message
     );
     assert!(
-        explicit.iter().all(|d| !d.fixes.is_empty()),
-        "all primitive return base types should have safe fixes: {explicit:?}"
-    );
-    assert!(
-        redundant.is_empty(),
-        "redundant_proof_base_type must never fire on return types: {redundant:?}"
+        redundant[1].message.contains("x |> NonZero"),
+        "predicate should suggest pipe syntax: {}",
+        redundant[1].message
     );
     Ok(())
 }

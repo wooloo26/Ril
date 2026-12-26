@@ -5,7 +5,7 @@ use lang_source::{
 };
 use lang_syntax::syntax::{
     Ast, Expr, ExprId, Function, GenericParam, InTarget, LiteralKind, Pattern, RefinementPred,
-    Signature, StmtKind, Type, TypeDefinition, TypeId, Visibility, WhereProof, WhereProofKind,
+    StmtKind, Type, TypeDefinition, TypeId, Visibility, WhereProof, WhereProofKind,
 };
 use lang_ty::{Ty, TypedProgram};
 
@@ -276,149 +276,6 @@ pub(super) fn check_prefer_type_pipelines(ctx: &mut LintContext<'_>, env: TypedE
     }
 }
 
-fn static_proof_subject_base_type_text(
-    typed: &TypedProgram,
-    current_file: FileId,
-    tf_id: DefinitionId,
-    visited: &mut std::collections::HashSet<DefinitionId>,
-) -> Option<String> {
-    if !visited.insert(tf_id) {
-        return None;
-    }
-    let def = typed.hir.definition(tf_id);
-    let stmt = def.stmt?;
-    let def_file = def.name.span.file;
-    let file = typed.hir.files().find(|f| f.id == def_file)?;
-    let StmtKind::Type(decl) = &file.ast.stmt(stmt).value.kind else {
-        return None;
-    };
-    if let TypeDefinition::Data(ty_id) = &decl.definition
-        && decl.kind == lang_syntax::syntax::TypeKind::Alias
-        && let Type::Range { start, end, .. } = &file.ast.ty(*ty_id).value
-    {
-        return Some(range_expr_base_type(&file.ast, *start, *end).to_owned());
-    }
-    let TypeDefinition::Function(params, _) = &decl.definition else {
-        return None;
-    };
-    let subject = params.first()?;
-    if !subject
-        .name
-        .value
-        .starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
-    {
-        return None;
-    }
-    if subject.bound.is_empty() {
-        let inner_tf = subject
-            .guards
-            .first()
-            .and_then(|g| typed.hir.resolve_static_proof_guard(g))?;
-        return static_proof_subject_base_type_text(typed, current_file, inner_tf, visited);
-    }
-    if subject.bound.len() != 1 {
-        return None;
-    }
-    let bound_id = *subject.bound.first()?;
-    render_safe_subject_type(typed, current_file, def_file, &file.ast, bound_id)
-}
-
-fn range_expr_base_type(ast: &Ast, start: Option<ExprId>, end: Option<ExprId>) -> &'static str {
-    let is_f64 = |id: ExprId| match &ast.expr(id).value {
-        Expr::Literal(lit) => lit.kind == lang_syntax::syntax::LiteralKind::F64,
-        Expr::Unary { value, .. } => matches!(
-            &ast.expr(*value).value,
-            Expr::Literal(lit) if lit.kind == lang_syntax::syntax::LiteralKind::F64
-        ),
-        _ => false,
-    };
-    if start.is_some_and(is_f64) || end.is_some_and(is_f64) {
-        "f64"
-    } else {
-        "int"
-    }
-}
-
-fn render_safe_subject_type(
-    typed: &TypedProgram,
-    current_file: FileId,
-    def_file: FileId,
-    def_ast: &Ast,
-    ty_id: TypeId,
-) -> Option<String> {
-    match &def_ast.ty(ty_id).value {
-        Type::Unit => Some("()".to_owned()),
-        Type::Range { start, end, .. } => {
-            Some(range_expr_base_type(def_ast, *start, *end).to_owned())
-        }
-        Type::Refined(Some(base), _) => {
-            render_safe_subject_type(typed, current_file, def_file, def_ast, *base)
-        }
-        Type::Refined(None, preds) => match preds.first()? {
-            RefinementPred::Range { start, end, .. } => {
-                Some(range_expr_base_type(def_ast, *start, *end).to_owned())
-            }
-            RefinementPred::Named(path) => {
-                let inner_tf = typed.hir.resolve_static_proof_guard(path)?;
-                let mut visited = std::collections::HashSet::new();
-                static_proof_subject_base_type_text(typed, current_file, inner_tf, &mut visited)
-            }
-            _ => None,
-        },
-        Type::Named(path) if path.segments.len() == 1 => {
-            let seg = path.segments.first()?;
-            if !seg.arguments.is_empty() {
-                return None;
-            }
-            if matches!(
-                seg.name.value.as_str(),
-                "int" | "f32" | "f64" | "bool" | "str" | "bytes" | "never"
-            ) {
-                return Some(seg.name.value.clone());
-            }
-            if def_file == current_file
-                && !is_closed_type_set_ast_type(
-                    typed,
-                    def_ast,
-                    ty_id,
-                    &mut std::collections::HashSet::new(),
-                )
-            {
-                return Some(seg.name.value.clone());
-            }
-            None
-        }
-        Type::Array(st, elem) if !st.variable && st.mode == lang_syntax::syntax::Mode::Plain => {
-            let inner = render_safe_subject_type(typed, current_file, def_file, def_ast, *elem)?;
-            Some(format!("[]{inner}"))
-        }
-        Type::Option(inner) => {
-            let inner = render_safe_subject_type(typed, current_file, def_file, def_ast, *inner)?;
-            Some(format!("?{inner}"))
-        }
-        _ => None,
-    }
-}
-
-fn infer_safe_base_type_for_pred(
-    typed: &TypedProgram,
-    file_id: FileId,
-    ast: &Ast,
-    pred: &RefinementPred,
-) -> Option<String> {
-    match pred {
-        RefinementPred::Range { start, end, .. } => {
-            Some(range_expr_base_type(ast, *start, *end).to_owned())
-        }
-        RefinementPred::Named(path) => {
-            let tf_id = typed.hir.resolve_static_proof_guard(path)?;
-            let mut visited = std::collections::HashSet::new();
-            static_proof_subject_base_type_text(typed, file_id, tf_id, &mut visited)
-        }
-        _ => None,
-    }
-}
-
 fn is_plain_unrefined_base_type(typed: &TypedProgram, ast: &Ast, ty_id: TypeId) -> bool {
     match &ast.ty(ty_id).value {
         Type::Option(_) | Type::Result(_, _) | Type::Range { .. } | Type::Refined(..) => false,
@@ -617,93 +474,6 @@ fn is_pure_range_type_alias(
     }
 }
 
-fn is_pure_range_pred(typed: &TypedProgram, pred: &RefinementPred) -> bool {
-    match pred {
-        RefinementPred::Range { .. } => true,
-        RefinementPred::Named(path) => typed
-            .hir
-            .resolve(path.span)
-            .and_then(lang_hir::Resolution::definition)
-            .is_some_and(|id| {
-                is_pure_range_type_alias(typed, id, &mut std::collections::HashSet::new())
-            }),
-        RefinementPred::Expr(_) | RefinementPred::Lambda { .. } => false,
-    }
-}
-
-pub(super) fn check_explicit_return_base_type_for_signature(
-    ctx: &mut LintContext<'_>,
-    env: TypedEnv<'_>,
-    sig: &Signature,
-) {
-    if !ctx.may_fire(&registry::EXPLICIT_RETURN_BASE_TYPE) {
-        return;
-    }
-    let TypedEnv {
-        typed,
-        file_id,
-        ast,
-        src,
-    } = env;
-
-    let (pipe_pos, report_span, first_pred_owned): (usize, Span, RefinementPred) =
-        if let Some(ret_id) = sig.result {
-            let ret_node = ast.ty(ret_id);
-            let Type::Refined(None, preds) = &ret_node.value else {
-                return;
-            };
-            let Some(first) = preds.first() else {
-                return;
-            };
-            (ret_node.span.start, ret_node.span, first.clone())
-        } else if let Some(first_guard) = sig.guards.first() {
-            let search_start = sig.result_mode_span.map_or(sig.arrow_span.end, |sp| sp.end);
-            let Some(between) = src.get(search_start..first_guard.span.start) else {
-                return;
-            };
-            let Some(rel) = between.rfind("|>") else {
-                return;
-            };
-            let pipe_start = search_start + rel;
-            (
-                pipe_start,
-                Span::new(file_id, pipe_start, first_guard.span.end),
-                RefinementPred::Named(first_guard.clone()),
-            )
-        } else {
-            return;
-        };
-
-    // Exempt pure range literals (`-> |> 0..=32`) and pure range type aliases (`-> |> U32`,
-    // `-> |> Nat`, including chained proofs starting with a pure range like `-> |> U32 |> NonZero`).
-    if is_pure_range_pred(typed, &first_pred_owned) {
-        return;
-    }
-
-    let builder = ctx.report(
-        &registry::EXPLICIT_RETURN_BASE_TYPE,
-        report_span,
-        "function return type should explicitly spell its base type before `|>`",
-    );
-    if let Some(base_ty) = infer_safe_base_type_for_pred(typed, file_id, ast, &first_pred_owned) {
-        builder
-            .with_help(format!("write `-> {base_ty} |> ...`"))
-            .with_fix(Fix {
-                id: format!("explicit_return_base_type:{}:{}", file_id.0, pipe_pos),
-                title: format!("Add explicit return base type `{base_ty}`"),
-                safety: FixSafety::Safe,
-                kind: FixKind::Lint,
-                is_preferred: true,
-                is_organize_imports: false,
-                edits: vec![TextEdit::new(
-                    Span::new(file_id, pipe_pos, pipe_pos),
-                    format!("{base_ty} "),
-                )],
-                delta: None,
-            });
-    }
-}
-
 pub(super) fn check_between_in_where_proofs(
     ctx: &mut LintContext<'_>,
     env: TypedEnv<'_>,
@@ -732,7 +502,6 @@ pub(super) fn check_between_in_where_proofs(
 }
 
 pub(super) fn check_type_level_proof_lints(ctx: &mut LintContext<'_>, env: TypedEnv<'_>) {
-    let want_explicit = ctx.may_fire(&registry::EXPLICIT_RETURN_BASE_TYPE);
     let want_redundant = ctx.may_fire(&registry::REDUNDANT_PROOF_BASE_TYPE);
     let want_between = ctx.may_fire(&registry::PREFER_RANGE_TYPE_OVER_BETWEEN)
         && !env
@@ -743,14 +512,13 @@ pub(super) fn check_type_level_proof_lints(ctx: &mut LintContext<'_>, env: Typed
             .to_string_lossy()
             .replace('\\', "/")
             .ends_with("std/prim.ril");
-    if !want_explicit && !want_redundant && !want_between {
+    if !want_redundant && !want_between {
         return;
     }
 
     struct TypeProofVisitor<'a, 'b> {
         ctx: &'a mut LintContext<'b>,
         env: TypedEnv<'a>,
-        want_explicit: bool,
         want_redundant: bool,
         want_between: bool,
     }
@@ -760,9 +528,6 @@ pub(super) fn check_type_level_proof_lints(ctx: &mut LintContext<'_>, env: Typed
             if !self.ctx.is_in_pruned_meta_branch(node.span) {
                 match &node.value {
                     Type::Callable(sig) => {
-                        if self.want_explicit {
-                            check_explicit_return_base_type_for_signature(self.ctx, self.env, sig);
-                        }
                         if self.want_redundant {
                             check_redundant_param_proof_base_types(self.ctx, self.env, &sig.params);
                         }
@@ -809,6 +574,12 @@ pub(super) fn check_type_level_proof_lints(ctx: &mut LintContext<'_>, env: Typed
                                     .src
                                     .get(first_guard.span.start..first_guard.span.end)
                             {
+                                let is_range = is_pure_range_type_alias(
+                                    self.env.typed,
+                                    tf_id,
+                                    &mut std::collections::HashSet::new(),
+                                );
+                                let sep = if is_range { ": " } else { " |> " };
                                 let replace_span = Span::new(
                                     self.env.file_id,
                                     f.name.span.end,
@@ -824,14 +595,17 @@ pub(super) fn check_type_level_proof_lints(ctx: &mut LintContext<'_>, env: Typed
                                         "redundant_proof_base_type:{}:{}",
                                         self.env.file_id.0, full_span.start
                                     ),
-                                    title: format!("Simplify to `{} |> {guard_txt}`", f.name.value),
+                                    title: format!(
+                                        "Simplify to `{}{sep}{guard_txt}`",
+                                        f.name.value
+                                    ),
                                     safety: FixSafety::Safe,
                                     kind: FixKind::Lint,
                                     is_preferred: true,
                                     is_organize_imports: false,
                                     edits: vec![TextEdit::new(
                                         replace_span,
-                                        format!(" |> {guard_txt}"),
+                                        format!("{sep}{guard_txt}"),
                                     )],
                                     delta: None,
                                 };
@@ -840,7 +614,7 @@ pub(super) fn check_type_level_proof_lints(ctx: &mut LintContext<'_>, env: Typed
                                         &registry::REDUNDANT_PROOF_BASE_TYPE,
                                         full_span,
                                         format!(
-                                            "redundant base type before `|> {guard_txt}`; write `{} |> {guard_txt}` directly",
+                                            "redundant base type before `|> {guard_txt}`; write `{}{sep}{guard_txt}` directly",
                                             f.name.value
                                         ),
                                     )
@@ -884,6 +658,12 @@ pub(super) fn check_type_level_proof_lints(ctx: &mut LintContext<'_>, env: Typed
                     .src
                     .get(first_guard.span.start..first_guard.span.end)
             {
+                let is_range = is_pure_range_type_alias(
+                    self.env.typed,
+                    tf_id,
+                    &mut std::collections::HashSet::new(),
+                );
+                let sep = if is_range { ": " } else { " |> " };
                 let inner_sp = ast.pattern(*inner).span;
                 let inner_txt = self
                     .env
@@ -897,12 +677,12 @@ pub(super) fn check_type_level_proof_lints(ctx: &mut LintContext<'_>, env: Typed
                         "redundant_proof_base_type:{}:{}",
                         self.env.file_id.0, full_span.start
                     ),
-                    title: format!("Simplify to `{inner_txt} |> {guard_txt}`"),
+                    title: format!("Simplify to `{inner_txt}{sep}{guard_txt}`"),
                     safety: FixSafety::Safe,
                     kind: FixKind::Lint,
                     is_preferred: true,
                     is_organize_imports: false,
-                    edits: vec![TextEdit::new(replace_span, format!(" |> {guard_txt}"))],
+                    edits: vec![TextEdit::new(replace_span, format!("{sep}{guard_txt}"))],
                     delta: None,
                 };
                 self.ctx
@@ -910,7 +690,7 @@ pub(super) fn check_type_level_proof_lints(ctx: &mut LintContext<'_>, env: Typed
                         &registry::REDUNDANT_PROOF_BASE_TYPE,
                         full_span,
                         format!(
-                            "redundant base type before `|> {guard_txt}`; write `{inner_txt} |> {guard_txt}` directly"
+                            "redundant base type before `|> {guard_txt}`; write `{inner_txt}{sep}{guard_txt}` directly"
                         ),
                     )
                     .with_fix(fix);
@@ -940,7 +720,6 @@ pub(super) fn check_type_level_proof_lints(ctx: &mut LintContext<'_>, env: Typed
     let mut visitor = TypeProofVisitor {
         ctx,
         env,
-        want_explicit,
         want_redundant,
         want_between,
     };
@@ -977,7 +756,10 @@ fn check_redundant_param_proof_base_types(
         let Some(guard_txt) = src.get(guard_span.start..guard_span.end) else {
             continue;
         };
+        let is_range =
+            is_pure_range_type_alias(typed, tf_id, &mut std::collections::HashSet::new());
         if let Some(name) = &param.name {
+            let sep = if is_range { ": " } else { " |> " };
             let replace_span = Span::new(file_id, name.span.end, guard_span.end);
             let full_span = Span::new(file_id, name.span.start, guard_span.end);
             let fix = Fix {
@@ -985,24 +767,29 @@ fn check_redundant_param_proof_base_types(
                     "redundant_proof_base_type:{}:{}",
                     file_id.0, full_span.start
                 ),
-                title: format!("Simplify to `{} |> {guard_txt}`", name.value),
+                title: format!("Simplify to `{}{sep}{guard_txt}`", name.value),
                 safety: FixSafety::Safe,
                 kind: FixKind::Lint,
                 is_preferred: true,
                 is_organize_imports: false,
-                edits: vec![TextEdit::new(replace_span, format!(" |> {guard_txt}"))],
+                edits: vec![TextEdit::new(replace_span, format!("{sep}{guard_txt}"))],
                 delta: None,
             };
             ctx.report(
                 &registry::REDUNDANT_PROOF_BASE_TYPE,
                 full_span,
                 format!(
-                    "redundant base type before `|> {guard_txt}`; write `{} |> {guard_txt}` directly",
+                    "redundant base type before `|> {guard_txt}`; write `{}{sep}{guard_txt}` directly",
                     name.value
                 ),
             )
             .with_fix(fix);
         } else {
+            let replacement = if is_range {
+                guard_txt.to_owned()
+            } else {
+                format!("|> {guard_txt}")
+            };
             let ty_span = ast.ty(base_id).span;
             let full_span = Span::new(file_id, ty_span.start, guard_span.end);
             let fix = Fix {
@@ -1010,19 +797,19 @@ fn check_redundant_param_proof_base_types(
                     "redundant_proof_base_type:{}:{}",
                     file_id.0, full_span.start
                 ),
-                title: format!("Simplify to `|> {guard_txt}`"),
+                title: format!("Simplify to `{replacement}`"),
                 safety: FixSafety::Safe,
                 kind: FixKind::Lint,
                 is_preferred: true,
                 is_organize_imports: false,
-                edits: vec![TextEdit::new(full_span, format!("|> {guard_txt}"))],
+                edits: vec![TextEdit::new(full_span, replacement.clone())],
                 delta: None,
             };
             ctx.report(
                 &registry::REDUNDANT_PROOF_BASE_TYPE,
                 full_span,
                 format!(
-                    "redundant base type before `|> {guard_txt}`; write `|> {guard_txt}` directly"
+                    "redundant base type before `|> {guard_txt}`; write `{replacement}` directly"
                 ),
             )
             .with_fix(fix);
@@ -1059,10 +846,6 @@ pub(super) fn check_redundant_proof_base_types(
             }
             check_between_in_where_proofs(ctx, env, &fun.signature.where_proofs);
         }
-    }
-
-    if ctx.may_fire(&registry::EXPLICIT_RETURN_BASE_TYPE) {
-        check_explicit_return_base_type_for_signature(ctx, env, &fun.signature);
     }
 
     if !ctx.may_fire(&registry::REDUNDANT_PROOF_BASE_TYPE) {
@@ -1116,6 +899,8 @@ pub(super) fn check_redundant_binding_proof_base_type(
     let Some(guard_txt) = src.get(guard_span.start..guard_span.end) else {
         return;
     };
+    let is_range = is_pure_range_type_alias(typed, tf_id, &mut std::collections::HashSet::new());
+    let sep = if is_range { ": " } else { " |> " };
     let pat_span = ast.pattern(pattern).span;
     let pat_txt = src.get(pat_span.start..pat_span.end).unwrap_or("_");
     let replace_span = Span::new(file_id, pat_span.end, guard_span.end);
@@ -1125,19 +910,19 @@ pub(super) fn check_redundant_binding_proof_base_type(
             "redundant_proof_base_type:{}:{}",
             file_id.0, full_span.start
         ),
-        title: format!("Simplify to `{pat_txt} |> {guard_txt}`"),
+        title: format!("Simplify to `{pat_txt}{sep}{guard_txt}`"),
         safety: FixSafety::Safe,
         kind: FixKind::Lint,
         is_preferred: true,
         is_organize_imports: false,
-        edits: vec![TextEdit::new(replace_span, format!(" |> {guard_txt}"))],
+        edits: vec![TextEdit::new(replace_span, format!("{sep}{guard_txt}"))],
         delta: None,
     };
     ctx.report(
         &registry::REDUNDANT_PROOF_BASE_TYPE,
         full_span,
         format!(
-            "redundant base type before `|> {guard_txt}`; write `{pat_txt} |> {guard_txt}` directly"
+            "redundant base type before `|> {guard_txt}`; write `{pat_txt}{sep}{guard_txt}` directly"
         ),
     )
     .with_fix(fix);
@@ -1188,6 +973,9 @@ pub(super) fn check_redundant_generic_proof_base_types(
         let Some(guard_txt) = src.get(guard_span.start..guard_span.end) else {
             continue;
         };
+        let is_range =
+            is_pure_range_type_alias(typed, tf_id, &mut std::collections::HashSet::new());
+        let sep = if is_range { ": " } else { " |> " };
         let replace_span = Span::new(file_id, param.name.span.end, guard_span.end);
         let full_span = Span::new(file_id, param.name.span.start, guard_span.end);
         let fix = Fix {
@@ -1195,19 +983,19 @@ pub(super) fn check_redundant_generic_proof_base_types(
                 "redundant_proof_base_type:{}:{}",
                 file_id.0, full_span.start
             ),
-            title: format!("Simplify to `{} |> {guard_txt}`", param.name.value),
+            title: format!("Simplify to `{}{sep}{guard_txt}`", param.name.value),
             safety: FixSafety::Safe,
             kind: FixKind::Lint,
             is_preferred: true,
             is_organize_imports: false,
-            edits: vec![TextEdit::new(replace_span, format!(" |> {guard_txt}"))],
+            edits: vec![TextEdit::new(replace_span, format!("{sep}{guard_txt}"))],
             delta: None,
         };
         ctx.report(
             &registry::REDUNDANT_PROOF_BASE_TYPE,
             full_span,
             format!(
-                "redundant base type before `|> {guard_txt}`; write `{} |> {guard_txt}` directly",
+                "redundant base type before `|> {guard_txt}`; write `{}{sep}{guard_txt}` directly",
                 param.name.value
             ),
         )

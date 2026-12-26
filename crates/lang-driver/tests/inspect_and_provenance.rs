@@ -662,7 +662,7 @@ fn refutable_pop_probe(mut xs: []int) -> int {
     }
 }
 
-fn step_ge(start: int) -> |> AtLeast<start> {
+fn step_ge(start: int) -> int |> AtLeast<start> {
     start
 }
 
@@ -750,7 +750,7 @@ fn tree_sum(t: Tree) -> int {
     }
 }
 
-fn ack(m |> Nat, n |> Nat) -> |> Nat
+fn ack(m |> Nat, n |> Nat) -> Nat
 where
     recur(m, n)
 {

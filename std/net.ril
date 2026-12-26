@@ -606,7 +606,7 @@ type SimNetState = .{
     mut unix_rx: [U64: bytes],
 }
 
-fn alloc_id(mut st: SimNetState) -> |> U64 {
+fn alloc_id(mut st: SimNetState) -> U64 {
     let id = st.next_id
     if in(id, 0..=18446744073709551615) {
         if id < 18446744073709551615 {
@@ -619,7 +619,7 @@ fn alloc_id(mut st: SimNetState) -> |> U64 {
     }
 }
 
-fn alloc_port(mut st: SimNetState, req |> U16) -> |> U16 {
+fn alloc_port(mut st: SimNetState, req |> U16) -> U16 {
     if req != 0 {
         req
     } else {

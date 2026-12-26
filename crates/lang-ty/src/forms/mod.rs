@@ -432,7 +432,7 @@ impl Checker<'_> {
         for (idx, param) in signature.params.iter().enumerate() {
             if let Some(ty_id) = param.ty {
                 if param.name.is_some() {
-                    self.reject_colon_refinement_or_range(env, ty_id);
+                    self.reject_colon_refinement(env, ty_id);
                 }
                 let prev_open = env.flags.allow_open_record;
                 env.flags.allow_open_record = named;

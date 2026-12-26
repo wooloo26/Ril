@@ -544,11 +544,11 @@ use std/io
 use std/platform
 
 decl NativeMod: c {
-    fn c_magic(x |> I32) @no(io) -> |> I32
+    fn c_magic(x |> I32) @no(io) -> I32
 }
 
 decl WebMod: js/browser {
-    fn web_magic(x |> I32) @io -> |> I32
+    fn web_magic(x |> I32) @io -> I32
     fn web_fallback() @io -> str
 }
 
@@ -563,7 +563,7 @@ fn read_or_fallback() @io -> str {
     }
 }
 
-fn compute(x |> I32) @io -> |> I32 {
+fn compute(x |> I32) @io -> I32 {
     meta if Platform::IS_C_FAMILY {
         NativeMod::c_magic(x)
     } else {
@@ -675,7 +675,7 @@ use std/sys
 
 type Log = .{ var a |> U8, var b |> U8 }
 
-fn inner_fill(n |> U32, mut log: Log) -> |> U32 {
+fn inner_fill(n |> U32, mut log: Log) -> U32 {
     defer { log.a = 9 }
     let mut xs: []U32 = Array::with_capacity(n)
     recur in(let i, 0..n) {

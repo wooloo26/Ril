@@ -348,7 +348,7 @@ sub SharedMath {
     pub type Point = .{ x: int |> U32, y: int |> U32 }
 
     -- Narrow input refinements prove `base + x` fits `U32` with zero runtime branches.
-    pub fn make_adder(base |> U16) &capture -> fn(int |> U16) @no(gc) -> |> U32 {
+    pub fn make_adder(base: U16) &capture -> fn(U16) @no(gc) -> U32 {
         \x -> base + x
     }
 

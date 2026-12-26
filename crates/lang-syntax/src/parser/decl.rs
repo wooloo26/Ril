@@ -844,12 +844,15 @@ impl Parser<'_> {
             self.close(")")?;
         }
         let result_mode_span = result_mode_start.map(|start| start.join(self.last));
-        let (result, guards) = if self.text() == "|>" {
-            self.parse_guarded_type_slot(None)?
-        } else {
-            let base = self.type_union(false)?;
-            self.parse_guarded_type_slot(Some(base))?
-        };
+        if self.text() == "|>" {
+            return Err(self.error(
+                Code::E0120,
+                self.current().span,
+                "return type requires a base type before '|>' (write '-> U32' for ranges or '-> T |> Pred' for predicates)",
+            ));
+        }
+        let base = self.type_union(false)?;
+        let (result, guards) = self.parse_guarded_type_slot(Some(base))?;
         let where_proofs = Vec::new();
         Ok(Signature {
             is_ctl: false,

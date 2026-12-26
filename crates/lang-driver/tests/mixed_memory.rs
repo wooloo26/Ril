@@ -533,14 +533,14 @@ use std/sys
 use std/testing::assert
 
 eff Scale {
-    fn factor() -> |> U32
+    fn factor() -> U32
 }
 
 eff Bail {
     fn abort_with(code |> U8) @ctl -> never
 }
 
-fn scaled_check(v |> U32) @Scale @Bail @no(gc) -> |> U32 {
+fn scaled_check(v |> U32) @Scale @Bail @no(gc) -> U32 {
     let f = Scale::factor()
     if v >= 10 {
         Bail::abort_with(42)
@@ -590,7 +590,7 @@ use std/io
 use std/sys
 use std/testing::assert
 
-fn hash_slice(ref arr: [16]U32, seed |> U32) @no(gc) -> |> U32 {
+fn hash_slice(ref arr: [16]U32, seed |> U32) @no(gc) -> U32 {
     recur 0..16 as i, seed as acc
     where 0 <= acc && acc <= 0xFFFFFFFF {
         recur(i + 1, Sys::Bits::wrapping_add_u32(Sys::Bits::rotl_u32(acc, 3), arr[i]))

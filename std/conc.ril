@@ -33,24 +33,24 @@ pub type Winner<A, B> {
 -- Task closure alias used by `Conc::race_any`.
 pub type TaskFn<T, @E> = fn() @Conc @E -> T
 
-fn scope_enter_raw() -> |> U64
+fn scope_enter_raw() -> U64
 
 fn scope_exit_raw(sid |> U64) -> ()
 
 -- lint: allow(mixed_ambient_io_and_capability) -- bridges OS fd polling onto the `@Conc` reactor
-fn wait_fd_raw(fd |> I32, events |> I32) @Conc @io -> |> I32
+fn wait_fd_raw(fd |> I32, events |> I32) @Conc @io -> I32
 
-fn sim_enter_raw(seed |> U64, start_ms |> U62) -> |> I64
+fn sim_enter_raw(seed |> U64, start_ms |> U62) -> I64
 
 fn sim_exit_raw(prev |> I64) -> ()
 
-fn host_enter_raw() @io -> |> I64
+fn host_enter_raw() @io -> I64
 
 fn host_exit_raw(prev |> I64) @io -> ()
 
-fn clock_ms_raw() -> |> U62
+fn clock_ms_raw() -> U62
 
-fn clock_ns_raw() -> |> U62
+fn clock_ns_raw() -> U62
 
 fn sleep_ms_raw(ms |> U62) -> ()
 

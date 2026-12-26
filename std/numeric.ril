@@ -28,13 +28,13 @@ pub fn f32_to_f64(x: f32) -> f64
 pub fn f64_to_f32(x: f64) -> f32
 
 -- Reinterprets the raw IEEE-754 binary32 bit pattern of `x` as `U32`.
-pub fn f32_to_bits(x: f32) -> |> U32
+pub fn f32_to_bits(x: f32) -> U32
 
 -- Reinterprets a raw 32-bit IEEE-754 binary32 bit pattern as `f32`.
 pub fn f32_from_bits(bits |> U32) -> f32
 
 -- Reinterprets the raw IEEE-754 binary64 bit pattern of `x` as `U64`.
-pub fn f64_to_bits(x: f64) -> |> U64
+pub fn f64_to_bits(x: f64) -> U64
 
 -- Reinterprets a raw 64-bit IEEE-754 binary64 bit pattern as `f64`.
 pub fn f64_from_bits(bits |> U64) -> f64

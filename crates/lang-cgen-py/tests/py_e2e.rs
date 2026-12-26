@@ -507,7 +507,7 @@ use std/sys
 
 type Log = .{ var a |> U8, var b |> U8 }
 
-fn inner_fill(n |> U32, mut log: Log) -> |> U32 {
+fn inner_fill(n |> U32, mut log: Log) -> U32 {
     defer { log.a = 9 }
     let mut xs: []U32 = Array::with_capacity(n)
     recur in(let i, 0..n) {

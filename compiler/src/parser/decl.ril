@@ -277,12 +277,15 @@ pkg fn parse_signature(
     } else {
         None
     }
-    let (result, guards) = if State::is_text("|>") {
-        Ty::parse_guarded_type_slot(None)?
-    } else {
-        let base = Ty::parse_type_union(false)?
-        Ty::parse_guarded_type_slot(Some(base))?
+    if State::is_text("|>") {
+        return Err(Diag::error(
+            Code::E0120,
+            State::cur_span(),
+            "return type requires a base type before '|>' (write '-> U32' for ranges or '-> T |> Pred' for predicates)",
+        ))
     }
+    let base = Ty::parse_type_union(false)?
+    let (result, guards) = Ty::parse_guarded_type_slot(Some(base))?
     Ok(Signature.{
         is_ctl: false,
         params,

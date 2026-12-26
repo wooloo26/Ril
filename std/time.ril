@@ -6,16 +6,16 @@
 use std/ctl
 use std/prim::U62
 
-fn now_ms_raw() @io -> |> U62
+fn now_ms_raw() @io -> U62
 
-fn now_ns_raw() @io -> |> U62
+fn now_ns_raw() @io -> U62
 
 fn sleep_ms_raw(ms |> U62) @io -> ()
 
 -- Monotonic clock capability effect (synchronous, `@no(gc)`-compatible).
 pub eff Clock {
-    fn now_ms() -> |> U62
-    fn now_ns() -> |> U62
+    fn now_ms() -> U62
+    fn now_ns() -> U62
 }
 
 -- Suspendable sleep capability effect (`@ctl` op). Suspends cooperatively under host
@@ -37,12 +37,12 @@ pub type Timeout<T> {
 }
 
 -- Returns monotonic milliseconds elapsed since an arbitrary process-local origin (`@Time::Clock`).
-pub fn now_ms() @Clock -> |> U62 {
+pub fn now_ms() @Clock -> U62 {
     Clock::now_ms()
 }
 
 -- Returns monotonic nanoseconds elapsed since an arbitrary process-local origin (`@Time::Clock`).
-pub fn now_ns() @Clock -> |> U62 {
+pub fn now_ns() @Clock -> U62 {
     Clock::now_ns()
 }
 
@@ -58,7 +58,7 @@ pub fn sleep_s(s |> 0..=4611686018427387) @Sleep -> () {
 }
 
 -- Returns milliseconds elapsed since `since_ms`, clamped to `0` (`@Time::Clock`).
-pub fn elapsed_ms(since_ms |> U62) @Clock -> |> U62 {
+pub fn elapsed_ms(since_ms |> U62) @Clock -> U62 {
     let now = Clock::now_ms()
     if now <= since_ms {
         0
@@ -68,7 +68,7 @@ pub fn elapsed_ms(since_ms |> U62) @Clock -> |> U62 {
 }
 
 -- Returns nanoseconds elapsed since `since_ns`, clamped to `0` (`@Time::Clock`).
-pub fn elapsed_ns(since_ns |> U62) @Clock -> |> U62 {
+pub fn elapsed_ns(since_ns |> U62) @Clock -> U62 {
     let now = Clock::now_ns()
     if now <= since_ns {
         0
@@ -160,8 +160,8 @@ pub fn with_host<T, @E>(via action: fn() @Timer @E & -> infer T) @io @E -> infer
 
 -- Stateful deterministic handler record for `Time::Clock`.
 pub type FakeClock = .{
-    fn now_ns() &up(^mut) -> |> U62,
-    fn now_ms() &up(^mut) -> |> U62,
+    fn now_ns() &up(^mut) -> U62,
+    fn now_ms() &up(^mut) -> U62,
 }
 
 -- Constructs a deterministic `Time::Clock` handler record advancing by `step_ns` per call.
@@ -174,7 +174,7 @@ pub fn fake_clock(start_ns |> U62, step_ns |> U62) @gc &capture -> new FakeClock
 where
     type ClockState = .{ var current |> U62 }
 
-    fn next_ns() &up(mut state) -> |> U62 {
+    fn next_ns() &up(mut state) -> U62 {
         let now = state.current
         let max_size: int = 4611686018427387903
         if now <= max_size - step_ns {
@@ -185,7 +185,7 @@ where
         now
     }
 
-    fn next_ms() &up(mut state) -> |> U62 {
+    fn next_ms() &up(mut state) -> U62 {
         let now = state.current
         let max_size: int = 4611686018427387903
         if now <= max_size - step_ns {

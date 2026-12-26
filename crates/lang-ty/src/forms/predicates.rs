@@ -55,42 +55,54 @@ impl Checker<'_> {
         }
     }
 
-    pub(crate) fn reject_colon_refinement_or_range(&mut self, env: &Env, ty_id: syntax::TypeId) {
+    pub(crate) fn reject_colon_refinement(&mut self, env: &Env, ty_id: syntax::TypeId) {
         if env.flags.shadow {
             return;
         }
         let node = self.ast(env.ctx.file).ty(ty_id);
-        match &node.value {
-            Type::Range { .. } => {
-                self.error(
-                    Code::E0306,
-                    node.span,
-                    "range type belongs after '|>' (e.g. 'x |> 0..n') instead of ':'",
-                );
+        let Type::Named(path) = &node.value else {
+            return;
+        };
+        let Some(mut id) = self.resolve(path.span) else {
+            return;
+        };
+        let mut seen = HashSet::new();
+        while seen.insert(id) {
+            let def = self.hir.definition(id);
+            if def.kind != lang_hir::DefinitionKind::Type {
+                return;
             }
-            Type::Named(path) => {
-                if let Some(id) = self.resolve(path.span) {
-                    let def = self.hir.definition(id);
-                    if def.kind == lang_hir::DefinitionKind::Type
-                        && let Some(stmt) = def.stmt
-                        && let StmtKind::Type(decl) =
-                            &self.ast(def.name.span.file).stmt(stmt).value.kind
-                        && decl.kind == syntax::TypeKind::Alias
-                        && let TypeDefinition::Data(target_ty) = &decl.definition
-                        && matches!(
-                            self.ast(def.name.span.file).ty(*target_ty).value,
-                            Type::Range { .. } | Type::Refined(..)
-                        )
-                    {
-                        self.error(
-                            Code::E0306,
-                            node.span,
-                            "range or refinement alias belongs after '|>' (e.g. 'x |> Nat') instead of ':'",
-                        );
-                    }
+            let Some(stmt) = def.stmt else {
+                return;
+            };
+            let def_file = def.name.span.file;
+            let StmtKind::Type(decl) = &self.ast(def_file).stmt(stmt).value.kind else {
+                return;
+            };
+            if decl.kind != syntax::TypeKind::Alias {
+                return;
+            }
+            let TypeDefinition::Data(target_ty) = &decl.definition else {
+                return;
+            };
+            match &self.ast(def_file).ty(*target_ty).value {
+                Type::Range { .. } => return,
+                Type::Refined(..) => {
+                    self.error(
+                        Code::E0306,
+                        node.span,
+                        "refinement alias belongs after '|>' instead of ':'",
+                    );
+                    return;
                 }
+                Type::Named(next_path) => {
+                    let Some(next_id) = self.resolve(next_path.span) else {
+                        return;
+                    };
+                    id = next_id;
+                }
+                _ => return,
             }
-            _ => {}
         }
     }
 

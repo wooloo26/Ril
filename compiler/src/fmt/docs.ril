@@ -180,26 +180,26 @@ meta let MODE_FORCE_FLAT: int = 2
 
 -- Packs `(indent, mode, doc_id)` into a single 54-bit unboxed `U62` word:
 -- bits 0..28 = doc_id (up to 268M nodes), bits 28..30 = mode, bits 30..54 = indent.
-fn pack_cmd(ind_val: int, mode |> 0..=2, doc: int) @no(gc) -> |> U62 {
+fn pack_cmd(ind_val: int, mode |> 0..=2, doc: int) @no(gc) -> U62 {
     let ind = if in(ind_val, 0..=0xFFFFFF) { ind_val } else { 0 }
     let d = if in(doc, 0..=0xFFFFFFF) { doc } else { 0 }
     (ind << 30) | (mode << 28) | d
 }
 
-fn cmd_indent(c |> U62) @no(gc) -> |> 0..=0xFFFFFF {
+fn cmd_indent(c |> U62) @no(gc) -> 0..=0xFFFFFF {
     (c >> 30) & 0xFFFFFF
 }
 
-fn cmd_mode(c |> U62) @no(gc) -> |> 0..=2 {
+fn cmd_mode(c |> U62) @no(gc) -> 0..=2 {
     let m = (c >> 28) & 3
     if m <= 2 { m } else { 1 }
 }
 
-fn cmd_doc(c |> U62) @no(gc) -> |> 0..=0xFFFFFFF {
+fn cmd_doc(c |> U62) @no(gc) -> 0..=0xFFFFFFF {
     c & 0xFFFFFFF
 }
 
-fn buf_push_u62(mut buf: Sys::Buffer<U62>, sp: int, val |> U62) @no(gc) -> |> Nat {
+fn buf_push_u62(mut buf: Sys::Buffer<U62>, sp: int, val |> U62) @no(gc) -> Nat {
     if sp < 0 {
         return 0
     }
@@ -216,7 +216,7 @@ fn buf_push_u62(mut buf: Sys::Buffer<U62>, sp: int, val |> U62) @no(gc) -> |> Na
     }
 }
 
-fn pack_range(start: int, count: int) @no(gc) -> |> U62 {
+fn pack_range(start: int, count: int) @no(gc) -> U62 {
     let s = if in(start, 0..=0xFFFFFFF) { start } else { 0 }
     let c = if in(count, 0..=0xFFFFFFF) { count } else { 0 }
     (s << 28) | c
@@ -515,7 +515,7 @@ where
         mut fb: Sys::Buffer<U62>,
         extra |> U62,
     ) &up(ref arena) -> bool {
-        let init_sp = buf_push_u62(mut fb, 0, extra)
+        let init_sp: int = buf_push_u62(mut fb, 0, extra)
         let init_outer = if outer_len >= 0 { outer_len } else { 0 }
         let max_steps = len(ref arena._.nodes) + len(ref arena._.items) + init_outer + 1
         recur

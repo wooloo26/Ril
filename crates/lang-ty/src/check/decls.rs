@@ -876,7 +876,7 @@ impl Checker<'_> {
                     env
                 };
                 let (expect, guard_skip) = if let Some(ty) = ty {
-                    self.reject_colon_refinement_or_range(local, *ty);
+                    self.reject_colon_refinement(local, *ty);
                     let base_resolved = self.type_expr(local, *ty);
                     let (resolved, consumed) =
                         self.apply_type_pipe_guards(local, base_resolved, guards);
@@ -1898,8 +1898,9 @@ impl Checker<'_> {
         if !has_exported_proofs {
             return self.is_total_c_type(env, ty, &mut HashSet::new());
         }
-        // Support `-> |> U32` / `-> |> I32` / `-> |> U8` etc. via exported return proof bounds.
-        if matches!(self.normalize(ty), Ty::Int)
+        // Support fixed-width integer range returns (`-> U32`, `-> I32`, `-> U8`, etc.)
+        // when no extra non-C-range refinement or `where ->` postcondition narrows them.
+        if matches!(self.normalize(ty).erased_base(), Ty::Int)
             && let Some(proofs) = self.proofs.exported_return_proofs.get(&def_id)
         {
             use crate::solver::{ProofAtom, ProofPred};
@@ -1909,17 +1910,19 @@ impl Checker<'_> {
             let mut lo = i128::MIN;
             let mut hi = i128::MAX;
             let mut bounded = false;
+            let mut has_extra = false;
             fn collect(
                 pred: &ProofPred<ProofAtom>,
                 is_subject: &dyn Fn(&ProofAtom) -> bool,
                 lo: &mut i128,
                 hi: &mut i128,
                 bounded: &mut bool,
+                has_extra: &mut bool,
             ) {
                 match pred {
                     ProofPred::And(items) => {
                         for p in items {
-                            collect(p, is_subject, lo, hi, bounded);
+                            collect(p, is_subject, lo, hi, bounded, has_extra);
                         }
                     }
                     ProofPred::DiffLe { lhs, rhs, bound } => {
@@ -1929,19 +1932,32 @@ impl Checker<'_> {
                         } else if lhs.as_ref().is_some_and(is_subject) && rhs.is_none() {
                             *hi = (*hi).min(*bound);
                             *bounded = true;
+                        } else {
+                            *has_extra = true;
                         }
                     }
-                    _ => {}
+                    _ => {
+                        *has_extra = true;
+                    }
                 }
             }
             for ep in proofs {
-                if !ep.is_payload
-                    && let Some(pred) = &ep.pred
-                {
-                    collect(pred, &is_subject, &mut lo, &mut hi, &mut bounded);
+                if !ep.is_payload {
+                    if let Some(pred) = &ep.pred {
+                        collect(
+                            pred,
+                            &is_subject,
+                            &mut lo,
+                            &mut hi,
+                            &mut bounded,
+                            &mut has_extra,
+                        );
+                    } else {
+                        has_extra = true;
+                    }
                 }
             }
-            return bounded && Self::is_exact_c_int_range(lo, hi);
+            return bounded && !has_extra && Self::is_exact_c_int_range(lo, hi);
         }
         false
     }

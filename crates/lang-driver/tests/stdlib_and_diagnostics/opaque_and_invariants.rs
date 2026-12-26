@@ -46,7 +46,7 @@ pub fn make_port(n: int |> Between<1, 65535>) -> Port {
     Port::(n)
 }
 
-pub fn port_gt_zero(p: Port) -> |> Positive {
+pub fn port_gt_zero(p: Port) -> Positive {
     p._
 }
 

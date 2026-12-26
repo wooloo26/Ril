@@ -722,16 +722,6 @@ pub const REDUNDANT_PROOF_BASE_TYPE: LintDescriptor = LintDescriptor {
     tags: UNNECESSARY,
     is_pedantic: false,
 };
-pub const EXPLICIT_RETURN_BASE_TYPE: LintDescriptor = LintDescriptor {
-    id: "explicit_return_base_type",
-    category: LintCategory::Style,
-    default_level: LintLevel::Warn,
-    stage: LintStage::Typed,
-    summary: "Function return type with `|>` refinement should spell its explicit base type (e.g. `-> bool |> Pred`)",
-    fix_safety: Some(FixSafety::Safe),
-    tags: NO_TAGS,
-    is_pedantic: false,
-};
 pub const PROOF_PLACEMENT: LintDescriptor = LintDescriptor {
     id: "proof_placement",
     category: LintCategory::Style,
@@ -1313,7 +1303,6 @@ pub const ALL_LINTS: &[&LintDescriptor] = &[
     &UNEXPECTED_BEHAVIOR_IN_PUB,
     &PREFER_TYPE_PIPELINE,
     &REDUNDANT_PROOF_BASE_TYPE,
-    &EXPLICIT_RETURN_BASE_TYPE,
     &PROOF_PLACEMENT,
     &MISSING_RECUR_IN_UNIT_BRANCH,
     &TRIVIAL_NON_RECURRING_LOOP,

@@ -6,7 +6,7 @@
 use @no(gc, panic, abort, diverge)
 use std/sys
 
-fn crc32_byte(crc |> U32, byte |> U8) -> |> U32 {
+fn crc32_byte(crc |> U32, byte |> U8) -> U32 {
     let x0 = crc ^ byte
     recur 0..8 as bit, x0 as c
     where 0 <= c && c <= 0xFFFFFFFF {
@@ -17,7 +17,7 @@ fn crc32_byte(crc |> U32, byte |> U8) -> |> U32 {
     }
 }
 
-fn crc32_step(crc |> U32, word |> U32) -> |> U32 {
+fn crc32_step(crc |> U32, word |> U32) -> U32 {
     let c0 = crc32_byte(crc, (word >> 24) & 0xFF)
     let c1 = crc32_byte(c0, (word >> 16) & 0xFF)
     let c2 = crc32_byte(c1, (word >> 8) & 0xFF)
@@ -27,7 +27,7 @@ fn crc32_step(crc |> U32, word |> U32) -> |> U32 {
 fn crc32_read_round(
     ref buf: Sys::Buffer<U8> |> LenEq<1024>,
     init_crc |> U32,
-) -> |> U32 {
+) -> U32 {
     recur 0..256 as i, init_crc as cur
     where 0 <= cur && cur <= 0xFFFFFFFF {
         let off = i * 4

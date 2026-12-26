@@ -125,7 +125,7 @@ impl Checker<'_> {
                 let mut prior_modes: std::collections::HashMap<DefinitionId, crate::MemberMode> =
                     std::collections::HashMap::new();
                 for field in fields {
-                    self.reject_colon_refinement_or_range(env, field.ty);
+                    self.reject_colon_refinement(env, field.ty);
                     let mut member = self.member(env, &field.storage, field.ty);
                     if !prior_names.is_empty() {
                         let mut used = HashSet::new();

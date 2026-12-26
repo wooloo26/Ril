@@ -82,7 +82,7 @@ use std/sys
 
 type Pt = .{ x |> U32, y |> U32 }
 
-fn run_all() @io @no(gc, panic, abort, diverge) -> |> I32 {
+fn run_all() @io @no(gc, panic, abort, diverge) -> I32 {
     -- Stack fixed-size array
     let mut arr: [4]f64 = [1.0, 2.0, 3.0, 4.0]
     arr[0] = 1.0
@@ -191,7 +191,7 @@ fn c_target_unit_lib_header_integrates_with_c_caller() -> Result<(), String> {
     let source = r#"
 use std/sys
 
-pub fn add_u32(a |> U32, b |> U32) @no(gc, panic, abort, diverge) -> |> U32 {
+pub fn add_u32(a |> U32, b |> U32) @no(gc, panic, abort, diverge) -> U32 {
     Sys::Bits::wrapping_add_u32(a, b)
 }
 
@@ -312,7 +312,7 @@ use std/ffi
 use std/sys
 
 decl Host: c {
-    fn sum_bytes(ref buf: Sys::Buffer<U8>) @no(all) -> |> U32
+    fn sum_bytes(ref buf: Sys::Buffer<U8>) @no(all) -> U32
     fn checked_score(mode |> U32) @no(io, panic, abort, diverge) -> new !<0..=100, Ffi::Fault>
     fn checked_float(bad: bool) @no(io, panic, abort, diverge) -> new !<f64 |> Finite, Ffi::Fault>
     fn mutate_buf(mut buf: Sys::Buffer<U8>, fail: bool) @no(io, panic, abort, diverge) -> new !<(), Ffi::Fault>
@@ -322,7 +322,7 @@ decl Host: c {
     fn forged_handle() @no(io, panic, abort, diverge) -> new !<Ffi::Handle, Ffi::Fault>
 }
 
-fn bit(ok: bool, v |> U16) @no(gc, panic, abort, diverge) -> |> U16 {
+fn bit(ok: bool, v |> U16) @no(gc, panic, abort, diverge) -> U16 {
     if ok { v } else { 0 }
 }
 
@@ -585,14 +585,14 @@ use std/sys
 use std/time
 
 eff MotorBus {
-    fn stamp(cmd |> I32) -> |> U62
+    fn stamp(cmd |> I32) -> U62
 }
 
-fn control_step(cmd |> I32) @MotorBus @no(gc, panic, abort, diverge) -> |> U62 {
+fn control_step(cmd |> I32) @MotorBus @no(gc, panic, abort, diverge) -> U62 {
     MotorBus::stamp(cmd)
 }
 
-fn hw_stamp(cmd |> I32) @Time::Clock @no(gc, panic, abort, diverge) -> |> U62 {
+fn hw_stamp(cmd |> I32) @Time::Clock @no(gc, panic, abort, diverge) -> U62 {
     let t0 = Time::now_ns()
     let dt = Time::elapsed_ns(t0)
     if cmd > 0 && dt <= 1000000000000 { dt + 42 } else { 0 }
@@ -662,7 +662,7 @@ fn push_imu(
     ring[idx] = ImuSample::(.{ ax: ax, ay: ay, az: az, ts: ts })
 }
 
-fn read_sum(ref ring: Sys::Buffer<ImuSample>) @no(gc, panic, abort, diverge) -> |> U32 {
+fn read_sum(ref ring: Sys::Buffer<ImuSample>) @no(gc, panic, abort, diverge) -> U32 {
     let n = len(ring)
     recur 0..n as i, 0 as total
     where 0 <= total && total <= 1000000 {
@@ -841,7 +841,7 @@ fn c_target_freestanding_compiles_with_ffreestanding_and_rejects_os_host() -> Re
 use std/crypto
 use std/math
 
-pub fn frame_crc16(b0 |> U8, b1 |> U8, b2 |> U8, b3 |> U8) @no(gc, panic, abort, diverge) -> |> U16 {
+pub fn frame_crc16(b0 |> U8, b1 |> U8, b2 |> U8, b3 |> U8) @no(gc, panic, abort, diverge) -> U16 {
     let frame: [4]U8 = [b0, b1, b2, b3]
     Crypto::crc16_ccitt(ref frame)
 }
@@ -935,7 +935,7 @@ int main(void) {
     // Verify OS host ops are rejected when `freestanding: true`.
     let os_source = r#"
 use std/time
-pub fn bad_tick() @io @no(gc, panic, abort, diverge) -> |> U62 {
+pub fn bad_tick() @io @no(gc, panic, abort, diverge) -> U62 {
     Time::with_clock_host(\-> Time::now_ns())
 }
 "#;
@@ -976,7 +976,7 @@ pub fn motor_step(mut ctrl: MotorCtrl, vel: f64, dt: f64) @no(gc, panic, abort, 
     ctrl._.pos
 }
 
-pub fn motor_ticks(ref ctrl: MotorCtrl) @no(gc, panic, abort, diverge) -> |> U32 {
+pub fn motor_ticks(ref ctrl: MotorCtrl) @no(gc, panic, abort, diverge) -> U32 {
     let t = ctrl._.ticks
     if t >= 0 && t <= 4294967295 { t } else { 0 }
 }
@@ -1137,14 +1137,14 @@ use std/platform
 use std/sys
 
 decl NativeLed: c {
-    fn c_led_value(v |> I32) @no(io) -> |> I32
+    fn c_led_value(v |> I32) @no(io) -> I32
 }
 
 decl WebLed: js/browser {
-    fn js_led_value(v |> I32) @io -> |> I32
+    fn js_led_value(v |> I32) @io -> I32
 }
 
-fn led_step(v |> I32) @no(gc) -> |> I32 {
+fn led_step(v |> I32) @no(gc) -> I32 {
     meta if Platform::IS_C_FAMILY {
         NativeLed::c_led_value(v)
     } else {
@@ -1262,7 +1262,7 @@ decl NativeBridge: c {
     fn feed_frame(
         cb: fn(ref Sys::Buffer<U8>) @no(panic) -> U32,
         mut_cb: fn(mut Sys::Buffer<U8>) @no(panic) -> (),
-    ) @io -> |> U32
+    ) @io -> U32
 }
 
 fn main() @io -> () {
@@ -1464,7 +1464,7 @@ fn main() @io -> () {
         r#"
 use std/sys
 
-fn write_and_read() @io -> |> I32 {{
+fn write_and_read() @io -> I32 {{
     let mut arena = Sys::Arena::create_or_exit(4096)
     defer Sys::Arena::free(arena)
     let res: !<I32, Sys::AllocErr> = {{
@@ -1649,7 +1649,7 @@ pub fn init_state(bias |> I32) -> new PolicyState {
     PolicyState::(.{ step_count: 0, bias })
 }
 
-pub fn eval_policy(mut st: PolicyState, sensor |> 0..=100) @no(gc, panic, abort, diverge) -> |> I32 {
+pub fn eval_policy(mut st: PolicyState, sensor |> 0..=100) @no(gc, panic, abort, diverge) -> I32 {
     let sc = st._.step_count
     if sc >= 0 && sc < 4294967295 {
         st._.step_count = sc + 1
@@ -1658,7 +1658,7 @@ pub fn eval_policy(mut st: PolicyState, sensor |> 0..=100) @no(gc, panic, abort,
     if out >= -2147483648 && out <= 2147483647 { out } else { 0 }
 }
 
-pub fn steps_taken(ref st: PolicyState) @no(gc, panic, abort, diverge) -> |> U32 {
+pub fn steps_taken(ref st: PolicyState) @no(gc, panic, abort, diverge) -> U32 {
     let sc = st._.step_count
     if sc >= 0 && sc <= 4294967295 { sc } else { 0 }
 }
@@ -1673,7 +1673,7 @@ pub fn init_state(bias |> I32) -> new PolicyState {
     PolicyState::(.{ step_count: 0, bias })
 }
 
-pub fn eval_policy(mut st: PolicyState, sensor |> 0..=200) @no(gc, panic, abort, diverge) -> |> I32 {
+pub fn eval_policy(mut st: PolicyState, sensor |> 0..=200) @no(gc, panic, abort, diverge) -> I32 {
     let sc = st._.step_count
     if sc >= 0 && sc < 4294967295 {
         st._.step_count = sc + 1
@@ -1682,12 +1682,12 @@ pub fn eval_policy(mut st: PolicyState, sensor |> 0..=200) @no(gc, panic, abort,
     if out >= -2147483648 && out <= 2147483647 { out } else { 0 }
 }
 
-pub fn steps_taken(ref st: PolicyState) @no(gc, panic, abort, diverge) -> |> U32 {
+pub fn steps_taken(ref st: PolicyState) @no(gc, panic, abort, diverge) -> U32 {
     let sc = st._.step_count
     if sc >= 0 && sc <= 4294967295 { sc } else { 0 }
 }
 
-pub fn v2_marker() @no(gc, panic, abort, diverge) -> |> I32 {
+pub fn v2_marker() @no(gc, panic, abort, diverge) -> I32 {
     2
 }
 "#;
@@ -1700,12 +1700,12 @@ pub fn init_state(bias |> I32) -> new PolicyState {
     PolicyState::(.{ step_count: 0, bias })
 }
 
-pub fn eval_policy(mut st: PolicyState, sensor |> 10..=100) @no(gc, panic, abort, diverge) -> |> I32 {
+pub fn eval_policy(mut st: PolicyState, sensor |> 10..=100) @no(gc, panic, abort, diverge) -> I32 {
     st._.step_count = 0
     sensor
 }
 
-pub fn steps_taken(ref st: PolicyState) @no(gc, panic, abort, diverge) -> |> U32 {
+pub fn steps_taken(ref st: PolicyState) @no(gc, panic, abort, diverge) -> U32 {
     let sc = st._.step_count
     if sc >= 0 && sc <= 4294967295 { sc } else { 0 }
 }
@@ -1863,11 +1863,11 @@ eff Lookup {
     fn find(k |> U32) -> new ?Point
 }
 
-fn make_adder(base |> U32) &capture -> fn(int |> U32) @no(gc) -> |> U32 {
+fn make_adder(base |> U32) &capture -> fn(int |> U32) @no(gc) -> U32 {
     \x -> if x <= 100000 && base <= 100000 { base + x } else { 0 }
 }
 
-fn pick(flag: bool, a |> U32, b |> U32) &capture -> fn(int |> U32) @no(gc) -> |> U32 {
+fn pick(flag: bool, a |> U32, b |> U32) &capture -> fn(int |> U32) @no(gc) -> U32 {
     if flag {
         \x -> if x <= 10000 && a <= 10000 { x + a } else { 0 }
     } else {
@@ -1891,7 +1891,7 @@ fn swap_pt(p1: Point, p2: Point, steps |> U8) -> Point {
     }
 }
 
-fn query(k |> U32) @Lookup -> |> U32 {
+fn query(k |> U32) @Lookup -> U32 {
     match Lookup::find(k) {
         Some(p) -> {
             let s = p.x + p.y + (if p.w == 2.5 { 1 } else { 0 })
@@ -1991,7 +1991,7 @@ fn guard_val(v |> U8) @Bail -> () {
     }
 }
 
-fn run_case(v |> U8, mut trace: Sys::Buffer<U8>) -> |> U8 {
+fn run_case(v |> U8, mut trace: Sys::Buffer<U8>) -> U8 {
     with @ctl Bail::fail = \code -> code
     defer {
         if len(ref trace) >= 1 {
@@ -2064,7 +2064,7 @@ fn c_target_unboxed_u64_i64_and_bitops_freestanding() -> Result<(), String> {
 use @no(gc, panic, abort, diverge)
 use std/sys
 
-pub fn mix64(a |> U64, b |> U64) -> |> U64 {
+pub fn mix64(a |> U64, b |> U64) -> U64 {
     let mut buf: [4]U64 = [0, b, Sys::Bits::bswap_u64(a), Sys::Bits::rotr_u64(b, 13)]
     buf[0] = a
     let s0 = Sys::Bits::wrapping_add_u64(buf[0], buf[1])
@@ -2076,7 +2076,7 @@ pub fn mix64(a |> U64, b |> U64) -> |> U64 {
     Sys::Endian::read_u64_be(ref raw, 0)
 }
 
-pub fn signed64_shift(x |> I64) -> |> I64 {
+pub fn signed64_shift(x |> I64) -> I64 {
     x >> 3
 }
 "#;
@@ -2199,7 +2199,7 @@ use std/sys
 meta(Sys::Layout::Align::(3))
 pub type BadAlign(.{ x |> U32 })
 
-pub fn ok(v: BadAlign) -> |> U32 { v._.x }
+pub fn ok(v: BadAlign) -> U32 { v._.x }
 "#;
     let mut bad_pkg = VirtualPackage::new(Unit::Lib);
     bad_pkg.target = CompileTarget::C;
@@ -2233,7 +2233,7 @@ pub type CacheLine(.{ tag |> U32, count |> U32 })
 meta(Sys::Layout::C, Sys::Layout::Packed)
 pub type WireHdr(.{ magic |> U8, length |> U32, crc |> U16 })
 
-pub fn layout_metrics() -> |> U32 {
+pub fn layout_metrics() -> U32 {
     let s1 = meta Meta::size_of(<CPacket>)
     let a1 = meta Meta::align_of(<CPacket>)
     let o1_z = meta Meta::offset_of(<CPacket>, "z_tag")
@@ -2267,7 +2267,7 @@ pub fn echo_wirehdr(w: WireHdr) -> WireHdr {
     w
 }
 
-pub fn verify_write_bytes_zero_padding() -> |> U32 {
+pub fn verify_write_bytes_zero_padding() -> U32 {
     let mut dst: [16]U8 = [in(let _, 0..16) -> 0xAA]
     let pkt = CPacket::(.{ z_tag: 0x5A, a_val: 0x11223344, m_crc: 0xBEEF })
     match Sys::Layout::write_bytes(pkt, mut dst, 0) {
@@ -2283,7 +2283,7 @@ pub fn verify_write_bytes_zero_padding() -> |> U32 {
     }
 }
 
-pub fn sum_u64_slice(ref xs: Sys::Buffer<U64>) -> |> U64 {
+pub fn sum_u64_slice(ref xs: Sys::Buffer<U64>) -> U64 {
     let n = len(xs)
     recur 0..n as i, 0 as acc |> U64 {
         recur(i + 1, Sys::Bits::wrapping_add_u64(acc, xs[i]))
@@ -2292,7 +2292,7 @@ pub fn sum_u64_slice(ref xs: Sys::Buffer<U64>) -> |> U64 {
     }
 }
 
-pub fn first_i64_or_zero(ref xs: Sys::Buffer<I64>) -> |> I64 {
+pub fn first_i64_or_zero(ref xs: Sys::Buffer<I64>) -> I64 {
     if len(xs) > 0 { xs[0] } else { 0 }
 }
 "#;
@@ -2672,7 +2672,7 @@ use std/sys
 
 type Log = .{ var a |> U8, var b |> U8, var c |> U8 }
 
-fn inner_alloc(n |> U32, mut log: Log) @no(panic, abort, diverge) -> |> U32 {
+fn inner_alloc(n |> U32, mut log: Log) @no(panic, abort, diverge) -> U32 {
     defer { log.b = 2 }
     let mut xs: []U32 = Array::with_capacity(n)
     recur in(let i, 0..n) {
@@ -2681,7 +2681,7 @@ fn inner_alloc(n |> U32, mut log: Log) @no(panic, abort, diverge) -> |> U32 {
     if len(ref xs) == n && n > 0 { xs[n - 1] } else { 0 }
 }
 
-pub fn probe_fixed(n |> U32) @no(Eff::Unbounded) -> |> U32 {
+pub fn probe_fixed(n |> U32) @no(Eff::Unbounded) -> U32 {
     let mut backing: [64]U8 = [in(let _, 0..64) -> 0]
     let mut log: Log = Log.{ a: 0, b: 0, c: 0 }
     let res: !<U32, Sys::AllocErr> = {
@@ -2745,7 +2745,7 @@ use std/sys
 
 type Log = .{ var a |> U8, var b |> U8, var c |> U8 }
 
-fn inner_alloc(n |> U32, mut log: Log) -> |> U32 {
+fn inner_alloc(n |> U32, mut log: Log) -> U32 {
     defer { log.b = 2 }
     let mut xs: []U32 = Array::with_capacity(n)
     recur in(let i, 0..n) {
@@ -2754,7 +2754,7 @@ fn inner_alloc(n |> U32, mut log: Log) -> |> U32 {
     if len(ref xs) == n && n > 0 { xs[n - 1] } else { 0 }
 }
 
-fn probe_oom() @no(Eff::Unbounded) -> |> U32 {
+fn probe_oom() @no(Eff::Unbounded) -> U32 {
     let mut backing: [64]U8 = [in(let _, 0..64) -> 0]
     let mut log: Log = Log.{ a: 0, b: 0, c: 0 }
     let res: !<U32, Sys::AllocErr> = {
@@ -2868,15 +2868,15 @@ type CounterTag
 
 decl Host: c {
     fn open_counter(init |> U32) @io @no(panic, abort, diverge) -> new !<Ffi::OwnedHandle<CounterTag>, Ffi::Fault>
-    fn read_counter(ref h: Ffi::OwnedHandle<CounterTag>) @io @no(panic, abort, diverge) -> |> U32
+    fn read_counter(ref h: Ffi::OwnedHandle<CounterTag>) @io @no(panic, abort, diverge) -> U32
     fn close_counter(h: Ffi::OwnedHandle<CounterTag>) @io @no(panic, abort, diverge) -> ()
-    fn apply_pair(a |> U32, b |> U32, f: Ffi::Cfn<fn(U32, U32) @no(Eff::Managed) -> |> U32>) @no(io, Eff::Managed) -> |> U32
+    fn apply_pair(a |> U32, b |> U32, f: Ffi::Cfn<fn(U32, U32) @no(Eff::Managed) -> U32>) @no(io, Eff::Managed) -> U32
 }
 
 fn main() @io -> () {
     let total_res: !<U32, Sys::AllocErr> = {
         with Sys::Arena::scoped(1024)
-        let cb: Ffi::Cfn<fn(U32, U32) @no(Eff::Managed) -> |> U32> =
+        let cb: Ffi::Cfn<fn(U32, U32) @no(Eff::Managed) -> U32> =
             Ffi::Cfn::(\a, b -> Sys::Bits::wrapping_add_u32(a, b))
         let cfn_val = Host::apply_pair(17, 25, cb)
         let h_val = match Host::open_counter(50) {
@@ -2949,8 +2949,8 @@ void host_close_counter(RilOwnedHandle h) {
     free((void *)h.raw);
 }
 
-uint32_t host_apply_pair(uint32_t a, uint32_t b, RilCFn_i64_u32_u32 f) {
-    return (uint32_t)f(a, b);
+uint32_t host_apply_pair(uint32_t a, uint32_t b, RilCFn_u32_u32_u32 f) {
+    return f(a, b);
 }
 "#;
     let src_dir = dir.path().join("owned_cfn_src");
@@ -3243,7 +3243,7 @@ use std/prim::Sync
 use std/par
 use std/sys
 
-pub fn freestanding_par_atomic(seed |> U64) @Sync @no(alloc, Eff::Suspend, panic, abort, diverge) -> |> U64 {
+pub fn freestanding_par_atomic(seed |> U64) @Sync @no(alloc, Eff::Suspend, panic, abort, diverge) -> U64 {
     let mut arr: [16]U32 = [in(let i, 0..16) -> i]
     Array::with_split_mut(mut arr, 8, \mut left, mut right -> {
         let _ = Par::join(
@@ -3367,7 +3367,7 @@ fn make_path() @io -> Sys::Buffer<U8> {{
     path
 }}
 
-fn run_ring() @io -> |> I32 {{
+fn run_ring() @io -> I32 {{
     let flags = meta (Sys::Io::O_RDWR + Sys::Io::O_CREAT + Sys::Io::O_TRUNC)
     let w_ok = Aio::with_host<I32>(\-> {{
         let path = make_path()
@@ -3587,7 +3587,7 @@ fn c_runtime_header_tree_shaking_compile_matrix() -> Result<(), String> {
 #[test]
 fn c_minimal_arithmetic_tree_shakes_runtime_header() -> Result<(), String> {
     let source = r#"
-fn add(a |> U16, b |> U16) -> |> I32 {
+fn add(a |> U16, b |> U16) -> I32 {
     a + b
 }
 
@@ -3904,7 +3904,7 @@ fn tim2_isr() @Sync @no(Eff::Unbounded) -> () {
     })
 }
 
-pub fn read_mmio_demo(base |> U64 |> Sys::Mmio::Aligned4) @io @no(Eff::Unbounded) -> |> U32 {
+pub fn read_mmio_demo(base |> U64 |> Sys::Mmio::Aligned4) @io @no(Eff::Unbounded) -> U32 {
     if base > 0xFFFFFFFFFFFFFFF0 {
         return 0
     }
@@ -3917,7 +3917,7 @@ pub fn read_mmio_demo(base |> U64 |> Sys::Mmio::Aligned4) @io @no(Eff::Unbounded
     Sys::Bits::wrapping_add_u32(Sys::Bits::wrapping_add_u32(a, b), c)
 }
 
-pub fn check_aligned_guard(addr |> U64) @io @no(Eff::Unbounded) -> |> U32 {
+pub fn check_aligned_guard(addr |> U64) @io @no(Eff::Unbounded) -> U32 {
     let v1 = if (addr & 3) == 0 {
         Sys::Mmio::read_u32(addr)
     } else {
@@ -3931,7 +3931,7 @@ pub fn check_aligned_guard(addr |> U64) @io @no(Eff::Unbounded) -> |> U32 {
     if v1 == v2 { v1 } else { 0 }
 }
 
-pub fn narrow_pid_step(err |> -1000..=1000, prev |> -1000..=1000, acc |> U32) @no(Eff::Unbounded) -> |> U32 {
+pub fn narrow_pid_step(err |> -1000..=1000, prev |> -1000..=1000, acc |> U32) @no(Eff::Unbounded) -> U32 {
     let d = err - prev
     let neg_e = -err
     let p = err * 3 + d * 2 + neg_e
@@ -3943,7 +3943,7 @@ pub fn narrow_pid_step(err |> -1000..=1000, prev |> -1000..=1000, acc |> U32) @n
     Sys::Bits::wrapping_add_u32(bsw, bits)
 }
 
-pub fn run_mcu_checks() @Sync @no(Eff::Unbounded) -> |> U32 {
+pub fn run_mcu_checks() @Sync @no(Eff::Unbounded) -> U32 {
     -- Verify TIM2_IRQHandler updates on `.bss` statics.
     let ticks = Sys::Atomic::load(tick_cnt)
     let wrapped_u8 = Sys::Atomic::load(flag_u8)
@@ -4182,7 +4182,7 @@ int main(void) {
         (
             r#"
 use std/sys
-pub fn bad_mmio32(base |> U64 |> Sys::Mmio::Aligned4) @io -> |> U32 {
+pub fn bad_mmio32(base |> U64 |> Sys::Mmio::Aligned4) @io -> U32 {
     if base < 100000 { Sys::Mmio::read_u32(base + 1) } else { 0 }
 }
 "#,
@@ -4192,7 +4192,7 @@ pub fn bad_mmio32(base |> U64 |> Sys::Mmio::Aligned4) @io -> |> U32 {
         (
             r#"
 use std/sys
-pub fn bad_mmio16(base |> U64 |> Sys::Mmio::Aligned2) @io -> |> U16 {
+pub fn bad_mmio16(base |> U64 |> Sys::Mmio::Aligned2) @io -> U16 {
     if base < 100000 { Sys::Mmio::read_u16(base + 1) } else { 0 }
 }
 "#,
