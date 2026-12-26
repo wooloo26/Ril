@@ -1150,21 +1150,39 @@ impl Checker<'_> {
     ) -> (Dbm, HashSet<DefinitionId>) {
         let mut mutated_vars = HashSet::new();
         let mut resized_colls = HashSet::new();
-        let mut has_open = false;
-        self.collect_loop_mutations(
-            env,
+        let mut open_mut = super::invalidate::OpenMutation::None;
+        self.collect_loop_mutations_detailed_in(
+            env.ctx.file,
             body,
             &mut mutated_vars,
             &mut resized_colls,
-            &mut has_open,
+            &mut open_mut,
         );
+        let has_open = open_mut != super::invalidate::OpenMutation::None;
+        let empty_excluded = HashSet::new();
         let mut varying_outer = HashSet::new();
         varying_outer.extend(mutated_vars.iter().copied());
         varying_outer.extend(resized_colls.iter().copied());
-        if has_open {
-            for &id in &self.locals.live {
-                if !self.locals.confined_locals.contains(&id) {
-                    varying_outer.insert(id);
+        match open_mut {
+            super::invalidate::OpenMutation::None => {}
+            super::invalidate::OpenMutation::EffectOnly => {
+                for &id in &self.locals.live {
+                    if !self.is_effect_preserved_root(
+                        id,
+                        &env.fn_ctx.current_mut_params,
+                        &env.fn_ctx.current_ref_params,
+                        true,
+                        &empty_excluded,
+                    ) {
+                        varying_outer.insert(id);
+                    }
+                }
+            }
+            super::invalidate::OpenMutation::AnyLive => {
+                for &id in &self.locals.live {
+                    if !self.locals.confined_locals.contains(&id) {
+                        varying_outer.insert(id);
+                    }
                 }
             }
         }
@@ -1222,23 +1240,58 @@ impl Checker<'_> {
                 matches!(a, Atom::Len(p) | Atom::Val(p) if p.root == coll && !is_preserved_field(p))
             });
         }
-        if has_open {
-            out.forget_matching(|a| match a {
-                Atom::Val(p) => {
-                    self.locals.live.contains(&p.root)
-                        && !is_preserved_field(p)
-                        && !(p.path.is_empty() && self.locals.confined_locals.contains(&p.root))
-                }
-                Atom::Len(p) => {
-                    if p.path.is_empty() && env.fn_ctx.via_param_defs.contains(&p.root) {
-                        return false;
+        match open_mut {
+            super::invalidate::OpenMutation::None => {}
+            super::invalidate::OpenMutation::EffectOnly => {
+                out.forget_matching(|a| match a {
+                    Atom::Val(p) => {
+                        if !self.locals.live.contains(&p.root) || is_preserved_field(p) {
+                            return false;
+                        }
+                        !(self.is_effect_preserved_root(
+                            p.root,
+                            &env.fn_ctx.current_mut_params,
+                            &env.fn_ctx.current_ref_params,
+                            true,
+                            &empty_excluded,
+                        ) && self.place_subtree_is_exclusive(p))
                     }
-                    self.locals.live.contains(&p.root)
-                        && !is_preserved_field(p)
-                        && !(p.path.is_empty() && self.locals.confined_locals.contains(&p.root))
-                }
-                _ => false,
-            });
+                    Atom::Len(p) => {
+                        if p.path.is_empty() && env.fn_ctx.via_param_defs.contains(&p.root) {
+                            return false;
+                        }
+                        if !self.locals.live.contains(&p.root) || is_preserved_field(p) {
+                            return false;
+                        }
+                        !(self.is_effect_preserved_root(
+                            p.root,
+                            &env.fn_ctx.current_mut_params,
+                            &env.fn_ctx.current_ref_params,
+                            true,
+                            &empty_excluded,
+                        ) && self.place_spine_is_exclusive(p))
+                    }
+                    _ => false,
+                });
+            }
+            super::invalidate::OpenMutation::AnyLive => {
+                out.forget_matching(|a| match a {
+                    Atom::Val(p) => {
+                        self.locals.live.contains(&p.root)
+                            && !is_preserved_field(p)
+                            && !(p.path.is_empty() && self.locals.confined_locals.contains(&p.root))
+                    }
+                    Atom::Len(p) => {
+                        if p.path.is_empty() && env.fn_ctx.via_param_defs.contains(&p.root) {
+                            return false;
+                        }
+                        self.locals.live.contains(&p.root)
+                            && !is_preserved_field(p)
+                            && !(p.path.is_empty() && self.locals.confined_locals.contains(&p.root))
+                    }
+                    _ => false,
+                });
+            }
         }
         for var in nonneg_var_adds {
             out.add_le(Atom::Zero, Atom::Val(Place::local(var)), 0);

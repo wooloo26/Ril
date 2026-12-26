@@ -151,6 +151,36 @@ fn phases_demo() -> new (Port, str, int) {
 }
 ```
 
+### Proof obligations: idioms and anti-patterns
+
+When the static prover reports `E0323` (unproved refinement), `E0362` (unproved index/slice/key), or `@no(gc)` `E0628` (unproved 64-bit integer bound), choose one of three canonical resolutions:
+
+1. **Push the contract to the signature** (default for internal helpers): tighten parameter refinements (`i |> InBounds<xs>`, `a |> U16`), range types (`0..=65535`), or `where` preconditions so callers discharge the proof statically.
+2. **Expose fallibility in the return type** (default at public or untrusted boundaries): use checked access (`xs?[i]`, `m?[k]`), `?T`, or `!<T, E>` and propagate with `?`.
+3. **Use explicit domain arithmetic** when saturation or wrap-around is part of the specification (`Sys::Bits` wrapping/saturating ops, `Math::clamp`, explicit `Numeric` conversions).
+
+**Avoid proof-silencing anti-patterns** — never fabricate dummy runtime branches just to satisfy the solver:
+- Do not write `if i < len(xs) { xs[i] } else { 0 }` or `xs?[i] ?? 0` when an out-of-bounds index is a caller bug.
+- Do not invent arbitrary magic caps (`if x <= 100000 { a + x } else { 0 }`) to silence `@no(gc)` overflow proofs; bound parameters accurately or use `Sys::Bits`.
+- Do not write leading `if cond { panic(...) }` guards on private helpers when a refinement or `where` precondition expresses the same invariant statically (flagged by `prefer_precondition_over_panic_guard`).
+
+```ril
+fn elem_at_checked(xs: []int, i |> InBounds<xs>) -> int {
+    xs[i]
+}
+
+fn elem_at_boundary(xs: []int, i: int) -> new ?int {
+    xs?[i]
+}
+
+fn proof_idioms_demo() -> int {
+    let xs = [10, 20, 30]
+    let a = elem_at_checked(xs, 1)
+    let b = elem_at_boundary(xs, 9) ?? 0
+    a + b
+}
+```
+
 ---
 
 ## 3. Four state paradigms (Ledger comparison)
@@ -294,34 +324,61 @@ where
 
 ## 4. Systems, `@no(gc)`, and concurrency
 
-### Mixed GC and `@no(gc)` code
+### Mixed GC and `@no(gc)` code (Shared Language Guarantee)
 
-Ordinary GC code and `@no(gc)` code mix freely without function coloring. Opt out per package (`ril.toml`), file (`use @no(gc)`), `sub`, or function while keeping flat composites, `derive`, closures, `eff fn`, abort-only `@ctl`, stack arrays, lexical arenas (`Sys::Arena::{fixed, frame, scoped, in_region}`), and linear `Sys::Buffer<T>` handles:
+Ordinary GC code and `@no(gc)` code mix freely without function coloring. Opt out per package (`ril.toml`), file (`use @no(gc)`), `sub`, or function.
+
+**Shared language guarantee**: Everything outside the five heap/suspension boundaries below works **identically** in GC, `@no(gc)`, and `@no(alloc)` code — including all access modes (`let`/`var`/`ref`/`mut`/`^mut`/`new`/`via`/`derive`), `type`/`let type`/`linear type`, `sub`/`pkg` representation visibility, `recur` + termination proofs, static refinements and `where` proofs, `eff fn` direct handlers, abort-only (`-> never`) and strictly tail-resumptive `@ctl` handlers (e.g. `Aio::with_host`), non-escaping closures (including `&up(mut)`), escaping pure/read-only closures, `meta` evaluation, `defer`, `Par::join` (outside thread-local `Sys::Arena` within the 512-byte flat `sret` cap), and `Sys::Atomic`.
+
+| Boundary | Default (GC) | `@no(gc)` (`@alloc`) | `@no(gc, alloc)` / `--freestanding` |
+| :--- | :--- | :--- | :--- |
+| **Collections & strings** | GC `[]T`, `[K: V]`, `Set<T>`, `str`, `bytes` | Linear `Sys::Buffer<T>`, fixed `[N]T`, `Sys::Arena` (`fixed`/`frame`/`scoped`), static `str`/`bytes` literals | Fixed `[N]T` (flat ≤ 512 B), caller-provided `Sys::Buffer<T>` / `Sys::Arena::fixed`, static literals |
+| **Integer bounds (`int`)** | Arbitrary-precision `BigInt` fallback on overflow | Must statically prove 64-bit fit (`I64` or `U64`) or use `Sys::Bits` (`E0628`) | Same 64-bit proof (lowered to 8/16/32-bit C registers on 32-bit `--freestanding`) |
+| **Closures & composites** | Any closure, cyclic graphs, arbitrary-size structs | Non-escaping closures (incl. `&up(mut)`), escaping pure/read-only closures, flat composites ≤ 512 B (no escaping mutable closures, `E0628`) | Same as `@no(gc)` (stack/value-only) |
+| **Effects & `@ctl`** | Direct `eff fn`, arbitrary stackful `@ctl` (incl. `Conc` M:N fibers) | Direct `eff fn`, abort-only `@ctl -> never`, strictly tail-resumptive `@ctl` (e.g. `Aio::with_host`; stackful suspension fails `E0628`) | Same as `@no(gc)` |
+| **Sync & concurrency** | `Sync::SharedCell`, `Sync::Mutex`, `Sync::Channel`, `Conc`, `Par::join`, `Aio`, `Sys::Atomic` | `Sync::Mutex`, `Sync::Channel`, `Par::join` (flat ≤ 512 B, outside `Sys::Arena`), `Aio`, `Sys::Atomic` (no `Sync::SharedCell` / `Conc`) | `Sys::Atomic::with_cell`, `Sys::Mmio`, `Sys::Static`, `Aio` |
+
+Because pure helpers share one language, narrow range refinements (`U16`, `U32`) or `Sys::Bits` let the exact same logic run cleanly in both GC and `@no(gc)` callers without duplicating functions or inserting dummy runtime caps:
 
 ```ril
-sub Kernel {
+sub SharedMath {
     use @no(gc)
     use std/sys
 
-    type Point = .{ x: int |> U32, y: int |> U32 }
+    pub type Point = .{ x: int |> U32, y: int |> U32 }
+
+    -- Narrow input refinements prove `base + x` fits `U32` with zero runtime branches.
+    pub fn make_adder(base |> U16) &capture -> fn(int |> U16) @no(gc) -> |> U32 {
+        \x -> base + x
+    }
+
+    -- `derive` works identically on flat composites under `@no(gc)`.
+    pub fn shift_x(base: Point, dx |> U32) -> Point {
+        derive base {
+            base.x = Sys::Bits::wrapping_add_u32(base.x, dx)
+        }
+    }
+}
+
+-- Default GC caller: freely builds GC arrays using the `@no(gc)` helpers above.
+fn gc_caller() -> new []int {
+    let add10 = SharedMath::make_adder(10)
+    let p = SharedMath::shift_x(.{ x: add10(5), y: 2 }, 7)
+    [p.x, p.y]
+}
+
+-- `@no(gc)` caller: combines `derive`, abort-only `@ctl`, linear `Sys::Buffer`, and `defer`.
+sub Kernel {
+    use @no(gc)
+    use std/sys
 
     eff Bail {
         fn fail(code |> U8) @ctl -> never
     }
 
-    fn make_adder(base |> U32) &capture -> fn(int |> U32) @no(gc) -> |> U32 {
-        \x -> if x <= 100000 && base <= 100000 { base + x } else { 0 }
-    }
-
-    fn shift_point(base: Point, dx |> U32) -> Point {
-        derive base {
-            base.x = if base.x <= 100000 && dx <= 100000 { base.x + dx } else { base.x }
-        }
-    }
-
     pub fn run_sys() @io -> () {
-        let add10 = make_adder(10)
-        let moved = shift_point(.{ x: add10(5), y: 2 }, 7)
+        let add10 = Super::SharedMath::make_adder(10)
+        let moved = Super::SharedMath::shift_x(.{ x: add10(5), y: 2 }, 7)
 
         let code = {
             with @ctl Bail::fail = \c -> c
@@ -435,7 +492,7 @@ fn simulated_race_demo() -> int {
 
 ## 5. Standard library map (37 modules)
 
-- **Layer 0 (zero imports)**: `prim` (erased `Len`/`Pre`/`IsTag`/`All`/`In`, `Option`, `Result`, `Ordering`, `U8`–`U64`/`I8`–`I64`, `Range`, `@Sync`), `ctl` (`Ctl<F>`, `Ctl::resume`, `Ctl::unwind`), `eff` (`Eff::{Suspend, Managed, Unbounded}`), `panic` (`Panic::recover`), `platform` (`TARGET`, `OS`, `ARCH`, `IS_*`, `HAS_*`).
+- **Layer 0 (zero imports)**: `prim` (erased `Len`/`Pre`/`IsTag`/`All`/`In`, `Option`, `Result`, `Ordering`, `U8`–`U64`/`I8`–`I64`, `Range`, `@Sync`), `ctl` (`CtlFn`, `Ctl<F |> CtlFn>`, `Ctl::resume`, `Ctl::unwind`), `eff` (`Eff::{Suspend, Managed, Unbounded}`), `panic` (`Panic::recover`), `platform` (`TARGET`, `OS`, `ARCH`, `IS_*`, `HAS_*`).
 - **Prelude-reexported (12 modules → `prelude`)**: `prim`, `ctl`, `meta`, `array`, `bytes`, `map`, `math`, `numeric`, `options`, `results`, `set`, `string` (plus `clone`).
 - **Systems, FFI & concurrency**: `ffi` (`Error`, `Fault`, `Handle`, `OwnedHandle`, `Cfn`, `Symbol`, `@Ffi::Async`), `sys` (`Buffer`, `Arena`, `Atomic`, `Mmio`, `Static`, `Interrupt`, `Random`, `Layout`, `Bits`, `Endian`, `Fmt`, `Io`), `par` (`join`, `available_parallelism`), `sync` (`Mutex`, `Channel`, `SharedCell`), `conc` (M:N fibers + `Conc::sim`), `aio` (zero-copy `IoOp` + `Aio::with_sim`).
 - **Host/capability modules** (bridged to `@io` via `with_host` or deterministic simulators): `io`, `time` (`with_sim`, `timeout`), `env`, `path`, `fs` (`with_memory`), `net` (`with_sim`), `process`, `os`.

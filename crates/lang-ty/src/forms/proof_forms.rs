@@ -1193,6 +1193,7 @@ impl Checker<'_> {
                             | Ty::Str
                             | Ty::Bytes
                             | Ty::TypeFn { .. }
+                            | Ty::ImplicitParam(_)
                             | Ty::Never
                     );
                 }
@@ -1296,14 +1297,71 @@ impl Checker<'_> {
         }
     }
 
+    pub(crate) fn resolve_value_param_bound_ty(
+        &mut self,
+        env: &mut Env,
+        bound: &[syntax::TypeId],
+        allow_domain: bool,
+    ) -> Option<Ty> {
+        if bound.is_empty() {
+            return None;
+        }
+        let prev = env.flags.allow_domain;
+        if allow_domain {
+            env.flags.allow_domain = true;
+        }
+        let res = if bound.len() == 1 {
+            bound.first().map(|&id| self.type_expr(env, id))
+        } else if allow_domain {
+            let mut members = Vec::new();
+            for &ty_id in bound {
+                let resolved_ty = self.type_expr(env, ty_id);
+                match self.normalize(&resolved_ty) {
+                    Ty::Domain(inner) => {
+                        for m in inner {
+                            if !members.contains(&m) {
+                                members.push(m);
+                            }
+                        }
+                    }
+                    other => {
+                        if !members.contains(&other) {
+                            members.push(other);
+                        }
+                    }
+                }
+            }
+            Some(Ty::Domain(members))
+        } else {
+            let first_span = bound
+                .first()
+                .map(|&id| self.ast(env.ctx.file).ty(id).span)
+                .unwrap_or_default();
+            self.error(
+                Code::E0318,
+                first_span,
+                "closed type set is only valid as a generic domain bound, compile-time type value, or erased type-function parameter",
+            );
+            Some(Ty::Unknown)
+        };
+        env.flags.allow_domain = prev;
+        res
+    }
+
     pub(crate) fn value_generic_param_type(
         &mut self,
         env: &mut Env,
         param: &GenericParam,
     ) -> Option<Ty> {
-        if let Some(&ty_id) = param.bound.first() {
-            let base = self.type_expr(env, ty_id);
+        if !param.bound.is_empty() {
+            let allow_dom = env.ctx.phase == Phase::TypeEval || env.flags.checking_type_template;
+            let base = self.resolve_value_param_bound_ty(env, &param.bound, allow_dom)?;
+            let prev = env.flags.allow_domain;
+            if allow_dom {
+                env.flags.allow_domain = true;
+            }
             let (resolved, _) = self.apply_type_pipe_guards(env, base, &param.guards);
+            env.flags.allow_domain = prev;
             return Some(resolved);
         }
         let guard = param.guards.first()?;

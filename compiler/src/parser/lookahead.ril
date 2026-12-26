@@ -368,11 +368,6 @@ pkg fn is_where_proof_start() @Parser -> bool {
                 return false
             }
             let cur_txt = State::text()
-            if cur_txt == "decl" &&
-                let Some(next) = State::peek_token(1) &&
-                next.kind == Kind::Ident(IdentKind::Value) {
-                return false
-            }
             if cur_txt == "linear" {
                 let is_let_type = kind_at(Parser::pos() + 1) == Some(Kind::Keyword(Kw::Let)) &&
                     kind_at(Parser::pos() + 2) == Some(Kind::Keyword(Kw::TypeKw))

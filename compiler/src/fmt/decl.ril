@@ -332,62 +332,62 @@ pkg fn print_function(vis: DocId, fun: Function, stmt_span: Span) @Fmt -> DocId 
     Context::concat(ref parts)
 }
 
-pkg fn print_type_decl(vis: DocId, decl: TypeDecl, stmt_span: Span) @Fmt -> DocId {
+pkg fn print_type_decl(vis: DocId, td: TypeDecl, stmt_span: Span) @Fmt -> DocId {
     var mut parts: []DocId = [vis]
-    if decl.is_linear {
+    if td.is_linear {
         Array::push(mut parts, Context::text("linear "))
     }
-    if decl.is_let {
+    if td.is_let {
         Array::push(mut parts, Context::text("let "))
     }
     Array::push(mut parts, Context::text("type "))
-    Array::push(mut parts, Context::text(decl.name.value))
-    let ng = len(decl.generics)
+    Array::push(mut parts, Context::text(td.name.value))
+    let ng = len(td.generics)
     if ng > 0 {
         let gen_limit = Tokens::find_angle_close(
             Fmt::tokens(),
-            decl.name.span.end,
+            td.name.span.end,
             stmt_span.end,
         )
             ?? stmt_span.end
         Array::push(
             mut parts,
-            Ty::print_generic_params(decl.generics, decl.name.span.end, gen_limit),
+            Ty::print_generic_params(td.generics, td.name.span.end, gen_limit),
         )
     }
 
-    match decl.definition {
+    match td.definition {
         TypeDefinition::Unit -> ()
         TypeDefinition::Sealed -> Array::push(mut parts, Context::text("(sub)"))
         TypeDefinition::BuiltinFunction(params, ret_id) -> {
             if len(params) > 0 {
                 let gen_limit = Tokens::find_angle_close(
                     Fmt::tokens(),
-                    decl.name.span.end,
+                    td.name.span.end,
                     stmt_span.end,
                 )
                     ?? stmt_span.end
                 Array::push(
                     mut parts,
-                    Ty::print_generic_params(params, decl.name.span.end, gen_limit),
+                    Ty::print_generic_params(params, td.name.span.end, gen_limit),
                 )
             }
             Array::push(mut parts, Context::text(" -> "))
             Array::push(mut parts, Ty::print_type(ret_id))
         }
-        TypeDefinition::Data(ty_id) -> print_type_data_def(mut parts, decl, ty_id, stmt_span.end)
+        TypeDefinition::Data(ty_id) -> print_type_data_def(mut parts, td, ty_id, stmt_span.end)
         TypeDefinition::TypeFunction(params, body_id) -> {
             let fn_doc = print_type_function_def(ref parts, params, body_id)
             parts = [fn_doc]
         }
         TypeDefinition::Sum(variants) -> {
-            if let Some(vis_str) = Ids::rep_as_str(decl.rep_vis) {
+            if let Some(vis_str) = Ids::rep_as_str(td.rep_vis) {
                 Array::push(mut parts, Context::text(" "))
                 Array::push(mut parts, Context::text(vis_str))
             }
             let close_byte = match Tokens::find_bracket_span(
                 Fmt::tokens(),
-                decl.name.span.end,
+                td.name.span.end,
                 stmt_span.end,
                 "{{",
             ) {
@@ -396,21 +396,21 @@ pkg fn print_type_decl(vis: DocId, decl: TypeDecl, stmt_span: Span) @Fmt -> DocI
             }
             Array::push(
                 mut parts,
-                print_sum_variants_block(decl.name.span.end, close_byte, variants),
+                print_sum_variants_block(td.name.span.end, close_byte, variants),
             )
         }
     }
 
-    let n_guards = len(decl.guards)
+    let n_guards = len(td.guards)
     if n_guards > 0 {
-        let g_start = decl.guards[0].span.start
-        let g_end = decl.guards[n_guards - 1].span.end
+        let g_start = td.guards[0].span.start
+        let g_end = td.guards[n_guards - 1].span.end
         let g_span = Spans::make_span(stmt_span.file, g_start, g_end)
         let force_break = n_guards >= 3 ||
             (n_guards >= 2 && Tokens::has_newline_in_span(Fmt::source(), g_span)) ||
             Fmt::has_comment_in(g_start, g_end)
         let mut guard_parts: []DocId = []
-        recur in(let guard, decl.guards) {
+        recur in(let guard, td.guards) {
             let (leading, had) = Fmt::emit_leading(guard.span.start, false)
             if had {
                 Array::push(mut guard_parts, Context::hard_line())
@@ -431,11 +431,11 @@ pkg fn print_type_decl(vis: DocId, decl: TypeDecl, stmt_span: Span) @Fmt -> DocI
 
 fn print_type_data_def(
     mut parts: []DocId,
-    decl: TypeDecl,
+    td: TypeDecl,
     ty_id: TypeId,
     stmt_end: int,
 ) @Fmt -> () {
-    if decl.kind == TypeKind::Alias {
+    if td.kind == TypeKind::Alias {
         if let TypeNode::TypeSet(members) = Arena::ty(Fmt::ast(), ty_id).value &&
             len(members) >= 2 {
             let mut union_parts: []DocId = [
@@ -458,13 +458,13 @@ fn print_type_data_def(
         Array::push(mut parts, Ty::print_type(ty_id))
         return ()
     }
-    let ng = len(decl.generics)
+    let ng = len(td.generics)
     let payload_start = if ng > 0 {
-        decl.generics[ng - 1].name.span.end
+        td.generics[ng - 1].name.span.end
     } else {
-        decl.name.span.end
+        td.name.span.end
     }
-    let rep_prefix = Options::map(Ids::rep_as_str(decl.rep_vis), \s -> "{s} ")
+    let rep_prefix = Options::map(Ids::rep_as_str(td.rep_vis), \s -> "{s} ")
     let ty_val = Arena::ty(Fmt::ast(), ty_id).value
     if let TypeNode::Tuple(elems) = ty_val &&
         Tokens::nominal_tuple_is_unwrapped(Fmt::tokens(), payload_start) {

@@ -7,10 +7,30 @@ use lang_syntax::syntax::{Expr, ExprId, Mode, StmtId, StmtKind};
 use crate::{
     NarrowDrop, NarrowDropCause, Ty,
     check::{Checker, Env},
-    solver::{Atom, Place},
+    solver::{Atom, PathStep, Place},
 };
 
 use super::{CowDbm, Fact, Refinements};
+
+/// Classification of open/effectful mutations encountered while scanning an expression or loop body.
+#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) enum OpenMutation {
+    /// No open-state or non-`@io` effect calls were observed.
+    #[default]
+    None,
+    /// Only non-`@io` effect calls (without `^mut` aliasing, `&up`, `&`, or `Ctl::resume`/`unwind`).
+    EffectOnly,
+    /// Arbitrary open-state, `^mut` aliasing, `&up`, unknown callee, or continuation resume/unwind.
+    AnyLive,
+}
+
+impl OpenMutation {
+    pub(crate) fn merge(&mut self, other: Self) {
+        if other > *self {
+            *self = other;
+        }
+    }
+}
 
 impl Checker<'_> {
     // -------------------------------------------------------------------------
@@ -22,14 +42,14 @@ impl Checker<'_> {
             CowDbm::from(self.loop_fallback_dbm(env, &env.flow.refinements.dbm, body));
     }
 
-    pub(super) fn collect_call_mutations_in(
+    pub(super) fn collect_call_mutations_detailed_in(
         &self,
         file: lang_source::span::FileId,
         callee: ExprId,
         args: impl Iterator<Item = (Mode, ExprId)>,
         mutated_vars: &mut HashSet<DefinitionId>,
         resized_colls: &mut HashSet<DefinitionId>,
-        has_open: &mut bool,
+        open_mut: &mut OpenMutation,
     ) {
         let ast = self.ast(file);
         let args: Vec<(Mode, ExprId)> = args.collect();
@@ -39,50 +59,110 @@ impl Checker<'_> {
         };
         let length_preserving = callee_id.is_some_and(|id| self.is_length_preserving_callee(id));
         let callee_sig = callee_id.and_then(|id| self.callables.get(&id));
+        let mut any_shared_arg = false;
         if !length_preserving {
             for (arg_idx, &(mode, value)) in args.iter().enumerate() {
                 let param_preserves_len = mode == Mode::Mut
                     && callee_sig
                         .and_then(|sig| sig.parameters.get(arg_idx))
                         .is_some_and(|p| Self::is_exact_array_len_refinement(&p.ty));
-                if matches!(mode, Mode::Mut | Mode::Shared) && !param_preserves_len {
+                let arg_span = ast.expr(value).span;
+                let plain_has_live = mode == Mode::Plain
+                    && self.types.get(&arg_span).is_some_and(|t| {
+                        let n = self.normalize(t);
+                        n.contains_live_member_schema()
+                            || matches!(n.erased_base(), Ty::Callable(_))
+                    });
+                if (matches!(mode, Mode::Mut | Mode::Shared) || plain_has_live)
+                    && !param_preserves_len
+                {
                     if let Some(id) = self.resolve_local_in(file, value) {
                         resized_colls.insert(id);
                         if self.locals.shared_live.contains(&id) {
-                            *has_open = true;
+                            open_mut.merge(OpenMutation::AnyLive);
+                        }
+                    } else if self.is_indexed_subplace_in(file, value) {
+                        if let Some(root) = self.indexed_root_place_in(file, value) {
+                            mutated_vars.insert(root.root);
+                            if self.locals.shared_live.contains(&root.root) {
+                                open_mut.merge(OpenMutation::AnyLive);
+                            }
+                        } else {
+                            open_mut.merge(OpenMutation::AnyLive);
+                        }
+                    } else {
+                        for (_, ref_id) in self.hir.references_within(arg_span) {
+                            resized_colls.insert(ref_id);
                         }
                     }
                     if mode == Mode::Shared {
-                        *has_open = true;
+                        any_shared_arg = true;
+                        open_mut.merge(OpenMutation::AnyLive);
                     }
                 }
             }
         }
-        let is_known_safe = match &ast.expr(callee).value {
-            Expr::Path(path) => self.resolve(path.span).is_some_and(|id| {
-                self.hir.operation_effect(id).is_none()
-                    && (matches!(
+        let call_open_kind = match &ast.expr(callee).value {
+            Expr::Path(path) => match self.resolve(path.span) {
+                Some(id) => {
+                    if matches!(
+                        self.hir.intrinsic(id),
+                        Some(Intrinsic::ResumeCtl | Intrinsic::UnwindCtl)
+                    ) {
+                        OpenMutation::AnyLive
+                    } else if matches!(
                         self.hir.definition(id).kind,
                         lang_hir::DefinitionKind::Variant(_) | lang_hir::DefinitionKind::Type
-                    ) || self.hir.intrinsic(id).is_some()
-                        || self.callables.get(&id).is_some_and(|sig| {
-                            !sig.open_effects
-                                && !sig.direct_open_effects
-                                && !sig.has_open_effect_or_state_param()
-                                && sig.effect_vars.is_empty()
-                                && !sig.open_state
-                                && sig.effects.iter().all(|e| e == "io")
-                                && sig.state.is_empty()
-                        }))
-            }),
-            _ => false,
+                    ) || (self.hir.operation_effect(id).is_none()
+                        && self.hir.intrinsic(id).is_some())
+                    {
+                        OpenMutation::None
+                    } else if let Some(sig) = self.callables.get(&id) {
+                        let is_state_open = sig.open_state
+                            || sig.has_live_up()
+                            || sig.has_open_effect_or_state_param()
+                            || sig.state.contains(&crate::StateClause::Share);
+                        let has_effects = sig.open_effects
+                            || sig.direct_open_effects
+                            || !sig.effect_vars.is_empty()
+                            || !sig.effect_infers.is_empty()
+                            || sig.effects.iter().any(|e| e != "io")
+                            || self.hir.operation_effect(id).is_some();
+                        if is_state_open || any_shared_arg {
+                            OpenMutation::AnyLive
+                        } else if has_effects {
+                            OpenMutation::EffectOnly
+                        } else if !sig.state.is_empty() {
+                            OpenMutation::AnyLive
+                        } else {
+                            OpenMutation::None
+                        }
+                    } else {
+                        OpenMutation::AnyLive
+                    }
+                }
+                None => OpenMutation::AnyLive,
+            },
+            _ => OpenMutation::AnyLive,
         };
-        if !is_known_safe && !length_preserving {
-            *has_open = true;
+        if !length_preserving || call_open_kind != OpenMutation::None {
+            open_mut.merge(call_open_kind);
         }
-        self.collect_loop_mutations_in(file, callee, mutated_vars, resized_colls, has_open);
+        self.collect_loop_mutations_detailed_in(
+            file,
+            callee,
+            mutated_vars,
+            resized_colls,
+            open_mut,
+        );
         for &(_, value) in &args {
-            self.collect_loop_mutations_in(file, value, mutated_vars, resized_colls, has_open);
+            self.collect_loop_mutations_detailed_in(
+                file,
+                value,
+                mutated_vars,
+                resized_colls,
+                open_mut,
+            );
         }
     }
 
@@ -105,6 +185,31 @@ impl Checker<'_> {
         resized_colls: &mut HashSet<DefinitionId>,
         has_open: &mut bool,
     ) {
+        let mut open_mut = if *has_open {
+            OpenMutation::AnyLive
+        } else {
+            OpenMutation::None
+        };
+        self.collect_loop_mutations_detailed_in(
+            file,
+            expr,
+            mutated_vars,
+            resized_colls,
+            &mut open_mut,
+        );
+        if open_mut != OpenMutation::None {
+            *has_open = true;
+        }
+    }
+
+    pub(crate) fn collect_loop_mutations_detailed_in(
+        &self,
+        file: lang_source::span::FileId,
+        expr: ExprId,
+        mutated_vars: &mut HashSet<DefinitionId>,
+        resized_colls: &mut HashSet<DefinitionId>,
+        open_mut: &mut OpenMutation,
+    ) {
         use lang_syntax::visit::{AstVisitor, WithExprMode, walk_expr, walk_stmt};
 
         struct LoopMutationCollector<'a> {
@@ -112,7 +217,7 @@ impl Checker<'_> {
             file: lang_source::span::FileId,
             mutated_vars: &'a mut HashSet<DefinitionId>,
             resized_colls: &'a mut HashSet<DefinitionId>,
-            has_open: &'a mut bool,
+            open_mut: &'a mut OpenMutation,
         }
 
         impl<'ast> AstVisitor<'ast> for LoopMutationCollector<'_> {
@@ -165,7 +270,7 @@ impl Checker<'_> {
                                     self.mutated_vars.insert(p.root);
                                     self.resized_colls.insert(p.root);
                                 } else {
-                                    *self.has_open = true;
+                                    self.open_mut.merge(OpenMutation::AnyLive);
                                 }
                             } else if let Some(p) = self.checker.place_in(self.file, *left) {
                                 self.mutated_vars.insert(p.root);
@@ -173,20 +278,20 @@ impl Checker<'_> {
                                     self.resized_colls.insert(p.root);
                                 }
                             } else if !self.checker.is_indexed_subplace_in(self.file, *left) {
-                                *self.has_open = true;
+                                self.open_mut.merge(OpenMutation::AnyLive);
                             }
                         }
                         self.visit_expr(ast, *left);
                         self.visit_expr(ast, *right);
                     }
                     Expr::Call { callee, args } => {
-                        self.checker.collect_call_mutations_in(
+                        self.checker.collect_call_mutations_detailed_in(
                             self.file,
                             *callee,
                             args.iter().map(|a| (a.mode, a.value)),
                             self.mutated_vars,
                             self.resized_colls,
-                            self.has_open,
+                            self.open_mut,
                         );
                     }
                     Expr::Pipeline {
@@ -198,23 +303,23 @@ impl Checker<'_> {
                         Expr::Call { callee, args } => {
                             let extra = std::iter::once((*mode, *value))
                                 .chain(args.iter().map(|a| (a.mode, a.value)));
-                            self.checker.collect_call_mutations_in(
+                            self.checker.collect_call_mutations_detailed_in(
                                 self.file,
                                 *callee,
                                 extra,
                                 self.mutated_vars,
                                 self.resized_colls,
-                                self.has_open,
+                                self.open_mut,
                             );
                         }
                         _ => {
-                            self.checker.collect_call_mutations_in(
+                            self.checker.collect_call_mutations_detailed_in(
                                 self.file,
                                 *target,
                                 std::iter::once((*mode, *value)),
                                 self.mutated_vars,
                                 self.resized_colls,
-                                self.has_open,
+                                self.open_mut,
                             );
                         }
                     },
@@ -229,7 +334,7 @@ impl Checker<'_> {
             file,
             mutated_vars,
             resized_colls,
-            has_open,
+            open_mut,
         };
         collector.visit_expr(self.ast(file), expr);
     }
@@ -822,6 +927,296 @@ impl Checker<'_> {
                     && p.root != target.root
                     && self.locals.live.contains(&p.root)
                     && !(p.path.is_empty() && self.locals.confined_locals.contains(&p.root))
+            }
+            _ => false,
+        });
+        env.flow.refinements.protected_via_lens.extend(protected);
+    }
+
+    fn readonly_nominal_rep(&self, adt: &crate::Adt) -> Option<Ty> {
+        if !adt.arguments.is_empty() {
+            if self.adts.dependent_adts.contains(&adt.definition) {
+                let norm_args = self.finalize_generic_values(&adt.arguments);
+                if let Some(entries) = self.adts.instantiated_nominal_layouts.get(&adt.definition)
+                    && let Some((_, rep)) = entries.iter().find(|(a, _)| *a == norm_args)
+                {
+                    return Some(rep.clone());
+                }
+            }
+            return None;
+        }
+        self.adts.nominal_layouts.get(&adt.definition).cloned()
+    }
+
+    fn is_readonly_let_type(&self, adt: &crate::Adt) -> bool {
+        let def = self.hir.definition(adt.definition);
+        if let Some(stmt) = def.stmt
+            && let StmtKind::Type(decl) = &self.ast(def.name.span.file).stmt(stmt).value.kind
+        {
+            return decl.is_let;
+        }
+        false
+    }
+
+    /// Walks `place.path` from `place.root`'s declared type and returns the leaf type iff
+    /// every traversed edge is exclusively owned (no `ref`, `^mut`, `via`, generic param,
+    /// callable, or opaque/sealed nominal crossing). Used to guard `Atom::Len(p)` and
+    /// `options` tag preservation across effect calls.
+    pub(crate) fn place_spine_exclusive_leaf(&self, place: &Place) -> Option<Ty> {
+        let mut cur = self.normalize(self.bindings.get(&place.root)?);
+        for step in &place.path {
+            cur = cur.erased_base();
+            match step {
+                PathStep::Field(sym) => {
+                    let fields = match &cur {
+                        Ty::Record(fields, _) => fields.clone(),
+                        Ty::Adt(adt) => {
+                            let rep = self.readonly_nominal_rep(adt)?.erased_base();
+                            match rep {
+                                Ty::Record(fields, _) => fields,
+                                _ => return None,
+                            }
+                        }
+                        _ => return None,
+                    };
+                    let member = fields.get(sym.as_str())?;
+                    if matches!(member.mode.mode, Mode::Ref | Mode::Shared | Mode::Via) {
+                        return None;
+                    }
+                    cur = self.normalize(&member.ty);
+                }
+                PathStep::Tuple(idx) => {
+                    let items = match &cur {
+                        Ty::Tuple(items) => items.clone(),
+                        Ty::Adt(adt) => {
+                            let rep = self.readonly_nominal_rep(adt)?.erased_base();
+                            match rep {
+                                Ty::Tuple(items) => items,
+                                _ => return None,
+                            }
+                        }
+                        _ => return None,
+                    };
+                    let member = items.get(*idx)?;
+                    if matches!(member.mode.mode, Mode::Ref | Mode::Shared | Mode::Via) {
+                        return None;
+                    }
+                    cur = self.normalize(&member.ty);
+                }
+                PathStep::Index(_) => match &cur {
+                    Ty::Array(elem) => {
+                        if matches!(elem.mode.mode, Mode::Ref | Mode::Shared | Mode::Via) {
+                            return None;
+                        }
+                        cur = self.normalize(&elem.ty);
+                    }
+                    Ty::Adt(adt) if self.hir.is_sys_buffer(adt.definition) => {
+                        if let Some(crate::GenericValue::Type(elem_ty)) = adt.arguments.first() {
+                            cur = self.normalize(elem_ty);
+                        } else {
+                            return None;
+                        }
+                    }
+                    _ => return None,
+                },
+                PathStep::Key(_) => match &cur {
+                    Ty::Map(_, val) => {
+                        if matches!(val.mode.mode, Mode::Ref | Mode::Shared | Mode::Via) {
+                            return None;
+                        }
+                        cur = self.normalize(&val.ty);
+                    }
+                    _ => return None,
+                },
+                PathStep::Inner => {
+                    if let Some(inner) = cur.as_option(self.hir) {
+                        cur = self.normalize(inner);
+                    } else if let Some((ok, _)) = cur.as_result(self.hir) {
+                        cur = self.normalize(ok);
+                    } else if let Ty::Adt(adt) = &cur {
+                        cur = self.normalize(&self.readonly_nominal_rep(adt)?);
+                    } else {
+                        return None;
+                    }
+                }
+                PathStep::TupleCall => return None,
+            }
+        }
+        let leaf = cur.erased_base();
+        if matches!(
+            leaf,
+            Ty::Infer(_) | Ty::Unknown | Ty::Callable(_) | Ty::Projection(..)
+        ) {
+            return None;
+        }
+        Some(leaf)
+    }
+
+    fn ty_subtree_is_exclusive_rec(&self, ty: &Ty, seen: &mut HashSet<DefinitionId>) -> bool {
+        let norm = self.normalize(ty).erased_base();
+        match norm {
+            Ty::Unit | Ty::Bool | Ty::Int | Ty::F32 | Ty::F64 | Ty::Str | Ty::Bytes | Ty::Never => {
+                true
+            }
+            Ty::Tuple(items) => items.iter().all(|m| {
+                !matches!(m.mode.mode, Mode::Ref | Mode::Shared | Mode::Via)
+                    && self.ty_subtree_is_exclusive_rec(&m.ty, seen)
+            }),
+            Ty::Record(fields, _) => fields.values().all(|m| {
+                !matches!(m.mode.mode, Mode::Ref | Mode::Shared | Mode::Via)
+                    && self.ty_subtree_is_exclusive_rec(&m.ty, seen)
+            }),
+            Ty::Array(item) => {
+                !matches!(item.mode.mode, Mode::Ref | Mode::Shared | Mode::Via)
+                    && self.ty_subtree_is_exclusive_rec(&item.ty, seen)
+            }
+            Ty::Map(k, v) => {
+                !matches!(v.mode.mode, Mode::Ref | Mode::Shared | Mode::Via)
+                    && self.ty_subtree_is_exclusive_rec(&k, seen)
+                    && self.ty_subtree_is_exclusive_rec(&v.ty, seen)
+            }
+            Ty::Adt(adt) => {
+                if let Some(inner) = Ty::Adt(adt.clone()).as_option(self.hir) {
+                    return self.ty_subtree_is_exclusive_rec(inner, seen);
+                }
+                if let Some((ok, err)) = Ty::Adt(adt.clone()).as_result(self.hir) {
+                    return self.ty_subtree_is_exclusive_rec(ok, seen)
+                        && self.ty_subtree_is_exclusive_rec(err, seen);
+                }
+                if let Some(elem) = Ty::Adt(adt.clone()).as_set(self.hir) {
+                    return self.ty_subtree_is_exclusive_rec(elem, seen);
+                }
+                if self.hir.is_sys_buffer(adt.definition) {
+                    return adt.arguments.first().is_some_and(|arg| match arg {
+                        crate::GenericValue::Type(t) => self.ty_subtree_is_exclusive_rec(t, seen),
+                        _ => false,
+                    });
+                }
+                if self.is_readonly_let_type(&adt) {
+                    return true;
+                }
+                if !seen.insert(adt.definition) {
+                    return false;
+                }
+                let ok = if let Some(rep) = self.readonly_nominal_rep(&adt) {
+                    self.ty_subtree_is_exclusive_rec(&rep, seen)
+                } else if adt.arguments.is_empty()
+                    && let Some(variants) = self.adts.sum_variant_payloads.get(&adt.definition)
+                {
+                    variants
+                        .values()
+                        .all(|ps| ps.iter().all(|p| self.ty_subtree_is_exclusive_rec(p, seen)))
+                } else {
+                    false
+                };
+                seen.remove(&adt.definition);
+                ok
+            }
+            _ => false,
+        }
+    }
+
+    pub(crate) fn place_spine_is_exclusive(&self, place: &Place) -> bool {
+        self.place_spine_exclusive_leaf(place).is_some()
+    }
+
+    pub(crate) fn place_subtree_is_exclusive(&self, place: &Place) -> bool {
+        let Some(leaf) = self.place_spine_exclusive_leaf(place) else {
+            return false;
+        };
+        self.ty_subtree_is_exclusive_rec(&leaf, &mut HashSet::new())
+    }
+
+    pub(crate) fn is_effect_preserved_root(
+        &self,
+        root: DefinitionId,
+        current_mut_params: &HashSet<DefinitionId>,
+        current_ref_params: &HashSet<DefinitionId>,
+        allow_exclusive_params: bool,
+        excluded_roots: &HashSet<DefinitionId>,
+    ) -> bool {
+        if excluded_roots.contains(&root)
+            || self.locals.shared_escaped_locals.contains(&root)
+            || self.locals.shared_live.contains(&root)
+        {
+            return false;
+        }
+        self.locals.confined_locals.contains(&root)
+            || (allow_exclusive_params
+                && (current_mut_params.contains(&root) || current_ref_params.contains(&root)))
+    }
+
+    pub(crate) fn invalidate_live_effect_call(
+        &mut self,
+        env: &mut Env,
+        code: Code,
+        cause_span: Span,
+        cause: NarrowDropCause,
+        allow_exclusive_params: bool,
+        excluded_roots: &HashSet<DefinitionId>,
+    ) {
+        let current_mut_params = env.fn_ctx.current_mut_params.clone();
+        let current_ref_params = env.fn_ctx.current_ref_params.clone();
+        let via_params = env.fn_ctx.via_param_defs.clone();
+        let mut dropped = Vec::new();
+        for (place, fact) in &mut env.flow.refinements.options {
+            if self.locals.live.contains(&place.root) && fact.invalidated.is_none() {
+                let preserved = self.is_effect_preserved_root(
+                    place.root,
+                    &current_mut_params,
+                    &current_ref_params,
+                    allow_exclusive_params,
+                    excluded_roots,
+                ) && self.place_spine_is_exclusive(place);
+                if !preserved {
+                    if fact.depth > 0 {
+                        dropped.push(self.format_place(place));
+                    }
+                    fact.invalidated = Some((code, cause_span));
+                }
+            }
+        }
+        for path in dropped {
+            self.proofs.narrow_drops.push(NarrowDrop {
+                span: cause_span,
+                path,
+                cause,
+            });
+        }
+        let mut protected = Vec::new();
+        env.flow.refinements.dbm.forget_matching(|a| match a {
+            Atom::Val(p) => {
+                if !self.locals.live.contains(&p.root) {
+                    return false;
+                }
+                let preserved = self.is_effect_preserved_root(
+                    p.root,
+                    &current_mut_params,
+                    &current_ref_params,
+                    allow_exclusive_params,
+                    excluded_roots,
+                ) && self.place_subtree_is_exclusive(p);
+                !preserved
+            }
+            Atom::Len(p) => {
+                if p.path.is_empty()
+                    && via_params.contains(&p.root)
+                    && !excluded_roots.contains(&p.root)
+                {
+                    protected.push(p.root);
+                    return false;
+                }
+                if !self.locals.live.contains(&p.root) {
+                    return false;
+                }
+                let preserved = self.is_effect_preserved_root(
+                    p.root,
+                    &current_mut_params,
+                    &current_ref_params,
+                    allow_exclusive_params,
+                    excluded_roots,
+                ) && self.place_spine_is_exclusive(p);
+                !preserved
             }
             _ => false,
         });

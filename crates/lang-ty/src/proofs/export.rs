@@ -1475,6 +1475,11 @@ impl Checker<'_> {
                 .clone()
                 .with_note(format!("known here: {}", known.join(", ")));
         }
+        if diag.code == Some(lang_source::diag::Code::E0323) && diag.help().is_empty() {
+            *diag = diag.clone().with_help(
+                "strengthen parameter refinements or signature `where` preconditions instead of inserting ad-hoc fallback branches",
+            );
+        }
     }
 
     pub(super) fn lower_export_arg_ast(

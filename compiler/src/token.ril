@@ -21,9 +21,10 @@ pub type IdentKind {
     Wildcard
 }
 
--- All 26 reserved keywords in Ril v0.1.0.
+-- All 27 reserved keywords in Ril v0.1.0.
 pub type Kw {
     As
+    Decl
     Defer
     Derive
     Eff
@@ -189,6 +190,7 @@ pub fn ident_as_word(ident: IdentKind) -> Word {
 pub fn kw_parse(word: str) -> new ?Kw {
     match word {
         "as" -> Some(Kw::As)
+        "decl" -> Some(Kw::Decl)
         "defer" -> Some(Kw::Defer)
         "derive" -> Some(Kw::Derive)
         "eff" -> Some(Kw::Eff)
@@ -222,6 +224,7 @@ pub fn kw_parse(word: str) -> new ?Kw {
 pub fn kw_as_str(kw: Kw) -> str {
     match kw {
         Kw::As -> "as"
+        Kw::Decl -> "decl"
         Kw::Defer -> "defer"
         Kw::Derive -> "derive"
         Kw::Eff -> "eff"
@@ -253,7 +256,8 @@ pub fn kw_as_str(kw: Kw) -> str {
 -- Returns the semantic role of a keyword.
 pub fn kw_semantic_role(kw: Kw) -> KwSemanticRole {
     match kw {
-        Kw::Let | Kw::Var | Kw::Fn | Kw::TypeKw | Kw::Eff | Kw::Sub -> KwSemanticRole::Declaration
+        Kw::Decl | Kw::Let | Kw::Var | Kw::Fn | Kw::TypeKw | Kw::Eff | Kw::Sub ->
+            KwSemanticRole::Declaration
         Kw::Pub | Kw::Pkg | Kw::Meta | Kw::Mut | Kw::Ref | Kw::New | Kw::Via | Kw::Infer ->
             KwSemanticRole::Modifier
         _ -> KwSemanticRole::Keyword
@@ -492,23 +496,6 @@ pub fn contextual_type_modifier_at(
         return Some(ContextualTypeModifier::Let)
     }
     None
-}
-
--- Reports whether `idx` starts a contextual `decl Name: <target> { ... }` block.
-pub fn contextual_decl_at(
-    via tokens: []Token,
-    source: SourceFile,
-    idx: int,
-) -> bool {
-    let n = len(tokens)
-    if !in(idx, 0..n) || idx + 1 >= n {
-        return false
-    }
-    let tok = tokens[idx]
-    if tok.kind != Kind::Ident(IdentKind::Value) || token_text(source, tok) != "decl" {
-        return false
-    }
-    tokens[idx + 1].kind == Kind::Ident(IdentKind::Pascal)
 }
 
 fn amp_sigil_modifier_at(

@@ -1,14 +1,15 @@
-use lang_hir::{DefinitionId, DefinitionKind};
+use lang_hir::{DefinitionId, DefinitionKind, Intrinsic, Resolution};
 use lang_source::{
     fix::{Fix, FixKind, FixSafety, TextEdit},
     span::{FileId, Span},
 };
 use lang_syntax::syntax::{
-    Ast, Expr, ExprId, Function, Pattern, RefinementPred, Signature, StmtKind, Type,
-    TypeDefinition, TypeId, WhereProof, WhereProofKind,
+    Ast, Expr, ExprId, Function, GenericParam, InTarget, LiteralKind, Pattern, RefinementPred,
+    Signature, StmtKind, Type, TypeDefinition, TypeId, Visibility, WhereProof, WhereProofKind,
 };
-use lang_ty::TypedProgram;
+use lang_ty::{Ty, TypedProgram};
 
+use super::util::{unwrap_refined_ty, unwrap_single_block_expr};
 use crate::{LintContext, ProofPlacement, passes::util::TypedEnv, registry};
 
 fn static_proof_uniquely_determines_subject(typed: &TypedProgram, tf_id: DefinitionId) -> bool {
@@ -58,6 +59,18 @@ fn static_proof_uniquely_determines_subject(typed: &TypedProgram, tf_id: Definit
             .is_some_and(|inner| {
                 inner != tf_id && static_proof_uniquely_determines_subject(typed, inner)
             });
+    }
+    if subject.bound.len() > 1
+        || subject.bound.first().is_some_and(|&first_b| {
+            is_closed_type_set_ast_type(
+                typed,
+                &file.ast,
+                first_b,
+                &mut std::collections::HashSet::new(),
+            )
+        })
+    {
+        return false;
     }
     if type_params.is_empty() {
         return true;
@@ -363,7 +376,14 @@ fn render_safe_subject_type(
             ) {
                 return Some(seg.name.value.clone());
             }
-            if def_file == current_file {
+            if def_file == current_file
+                && !is_closed_type_set_ast_type(
+                    typed,
+                    def_ast,
+                    ty_id,
+                    &mut std::collections::HashSet::new(),
+                )
+            {
                 return Some(seg.name.value.clone());
             }
             None
@@ -1574,4 +1594,444 @@ pub(super) fn check_nested_angle_generic_args(ctx: &mut LintContext<'_>, env: Ty
         seen: std::collections::HashSet::new(),
     };
     lang_syntax::visit::walk_ast(&mut visitor, env.ast);
+}
+
+fn attrs_have_test_attr(typed: &TypedProgram, ast: &Ast, attrs: &[ExprId]) -> bool {
+    attrs.iter().any(|&attr_id| {
+        let Expr::Path(path) = &ast.expr(attr_id).value else {
+            return false;
+        };
+        let Some(Resolution::Definition(def_id)) = typed.hir.resolve(path.span) else {
+            return false;
+        };
+        let def = typed.hir.definition(def_id);
+        def.name.value == "Test" && typed.hir.is_testing_stdlib_file(def.name.span.file)
+    })
+}
+
+fn is_panic_call_expr(typed: &TypedProgram, ast: &Ast, expr_id: ExprId) -> bool {
+    let inner = unwrap_single_block_expr(ast, expr_id);
+    let Expr::Call { callee, .. } = &ast.expr(inner).value else {
+        return false;
+    };
+    let Expr::Path(path) = &ast.expr(*callee).value else {
+        return false;
+    };
+    typed
+        .hir
+        .resolve(path.span)
+        .and_then(Resolution::definition)
+        .is_some_and(|def_id| typed.hir.intrinsic(def_id) == Some(Intrinsic::Panic))
+}
+
+fn is_param_projection(
+    typed: &TypedProgram,
+    ast: &Ast,
+    expr_id: ExprId,
+    param_defs: &std::collections::HashSet<DefinitionId>,
+    refs_param: &mut bool,
+) -> bool {
+    match &ast.expr(expr_id).value {
+        Expr::Path(path) => {
+            let is_param = typed
+                .hir
+                .resolve(path.span)
+                .and_then(Resolution::definition)
+                .is_some_and(|id| param_defs.contains(&id));
+            if is_param {
+                *refs_param = true;
+            }
+            is_param
+        }
+        Expr::Member {
+            base, safe: false, ..
+        }
+        | Expr::Raw { base, safe: false } => {
+            is_param_projection(typed, ast, *base, param_defs, refs_param)
+        }
+        _ => false,
+    }
+}
+
+fn is_numeric_or_bool_ty(typed: &TypedProgram, ast: &Ast, expr_id: ExprId) -> bool {
+    typed
+        .types
+        .get(&ast.expr(expr_id).span)
+        .map(unwrap_refined_ty)
+        .is_some_and(|ty| matches!(ty, Ty::Int | Ty::F32 | Ty::F64 | Ty::Bool))
+}
+
+fn is_solver_expressible_param_cond(
+    typed: &TypedProgram,
+    ast: &Ast,
+    expr_id: ExprId,
+    param_defs: &std::collections::HashSet<DefinitionId>,
+    refs_param: &mut bool,
+) -> bool {
+    match &ast.expr(expr_id).value {
+        Expr::Path(_) | Expr::Member { safe: false, .. } | Expr::Raw { safe: false, .. } => {
+            is_param_projection(typed, ast, expr_id, param_defs, refs_param)
+        }
+        Expr::Literal(lit) => matches!(
+            lit.kind,
+            LiteralKind::Int | LiteralKind::F64 | LiteralKind::Bool | LiteralKind::Char
+        ),
+        Expr::Unary { op, value } if matches!(op.value.as_str(), "!" | "-") => {
+            is_solver_expressible_param_cond(typed, ast, *value, param_defs, refs_param)
+        }
+        Expr::Binary { op, left, right } => match op.value.as_str() {
+            "&&" | "||" | "<" | "<=" | ">" | ">=" | "+" | "-" | "*" => {
+                is_solver_expressible_param_cond(typed, ast, *left, param_defs, refs_param)
+                    && is_solver_expressible_param_cond(typed, ast, *right, param_defs, refs_param)
+            }
+            "==" | "!=" => {
+                is_numeric_or_bool_ty(typed, ast, *left)
+                    && is_numeric_or_bool_ty(typed, ast, *right)
+                    && is_solver_expressible_param_cond(typed, ast, *left, param_defs, refs_param)
+                    && is_solver_expressible_param_cond(typed, ast, *right, param_defs, refs_param)
+            }
+            _ => false,
+        },
+        Expr::In { value, target, .. } => {
+            let val_ok =
+                is_solver_expressible_param_cond(typed, ast, *value, param_defs, refs_param);
+            if !val_ok {
+                return false;
+            }
+            match target {
+                InTarget::Range { start, end, .. } => {
+                    start.is_none_or(|e| {
+                        is_solver_expressible_param_cond(typed, ast, e, param_defs, refs_param)
+                    }) && end.is_none_or(|e| {
+                        is_solver_expressible_param_cond(typed, ast, e, param_defs, refs_param)
+                    })
+                }
+                InTarget::Expr(t) => is_param_projection(typed, ast, *t, param_defs, refs_param),
+            }
+        }
+        Expr::Call { callee, args } if args.len() == 1 => {
+            let Some(arg0) = args.first() else {
+                return false;
+            };
+            if arg0.name.is_some() {
+                return false;
+            }
+            let Expr::Path(path) = &ast.expr(*callee).value else {
+                return false;
+            };
+            let is_len = typed
+                .hir
+                .resolve(path.span)
+                .and_then(Resolution::definition)
+                .is_some_and(|id| typed.hir.intrinsic(id) == Some(Intrinsic::Len));
+            is_len && is_param_projection(typed, ast, arg0.value, param_defs, refs_param)
+        }
+        _ => false,
+    }
+}
+
+pub(super) fn check_prefer_precondition_over_panic_guard(
+    ctx: &mut LintContext<'_>,
+    env: TypedEnv<'_>,
+    visibility: Visibility,
+    attrs: &[ExprId],
+    fun: &Function,
+    fn_fallible: bool,
+    file_path: &str,
+) {
+    if !ctx.may_fire(&registry::PREFER_PRECONDITION_OVER_PANIC_GUARD) {
+        return;
+    }
+    if visibility != Visibility::Private
+        || fun.is_meta
+        || fun.name.value == "main"
+        || fn_fallible
+        || file_path.ends_with("_test.ril")
+        || file_path.starts_with("tests/")
+        || file_path.contains("/tests/")
+    {
+        return;
+    }
+    let Some(body_id) = fun.body else {
+        return;
+    };
+    let TypedEnv { typed, ast, .. } = env;
+    if attrs_have_test_attr(typed, ast, attrs) {
+        return;
+    }
+    let Expr::Block { statements, .. } = &ast.expr(body_id).value else {
+        return;
+    };
+    let param_defs: std::collections::HashSet<DefinitionId> = fun
+        .signature
+        .params
+        .iter()
+        .filter_map(|p| {
+            p.name
+                .as_ref()
+                .and_then(|n| typed.hir.def_by_name_span(n.span))
+        })
+        .collect();
+    if param_defs.is_empty() {
+        return;
+    }
+    for &stmt_id in statements {
+        let StmtKind::Expr(expr_id) = ast.stmt(stmt_id).value.kind else {
+            break;
+        };
+        let Expr::If {
+            is_meta: false,
+            condition,
+            yes,
+            no: None,
+        } = &ast.expr(expr_id).value
+        else {
+            break;
+        };
+        if !is_panic_call_expr(typed, ast, *yes) {
+            break;
+        }
+        let Some(cond_expr) = condition.as_single_expr() else {
+            continue;
+        };
+        // Avoid double-reporting when `redundant_bounds_check` already flags a statically proved guard.
+        if typed
+            .proofs
+            .proved_conditions
+            .contains_key(&ast.expr(cond_expr).span)
+        {
+            continue;
+        }
+        let mut refs_param = false;
+        if is_solver_expressible_param_cond(typed, ast, cond_expr, &param_defs, &mut refs_param)
+            && refs_param
+        {
+            ctx.report(
+                &registry::PREFER_PRECONDITION_OVER_PANIC_GUARD,
+                ast.expr(expr_id).span,
+                "leading `if ... { panic(...) }` guard on a private function can be expressed as a static precondition",
+            )
+            .with_help(
+                "encode this requirement as a parameter refinement (`|>`), range type, or `where` precondition so callers prove it statically",
+            );
+        }
+    }
+}
+
+fn is_closed_type_set_ast_type(
+    typed: &TypedProgram,
+    ast: &Ast,
+    ty_id: TypeId,
+    seen: &mut std::collections::HashSet<DefinitionId>,
+) -> bool {
+    match &ast.ty(ty_id).value {
+        Type::TypeSet(_) => true,
+        Type::Named(path) => {
+            let Some(def_id) = typed
+                .hir
+                .resolve(path.span)
+                .and_then(Resolution::definition)
+            else {
+                return false;
+            };
+            if !seen.insert(def_id) {
+                return false;
+            }
+            let def = typed.hir.definition(def_id);
+            let Some(stmt) = def.stmt else {
+                return false;
+            };
+            let Some(file) = typed.hir.files().find(|f| f.id == def.name.span.file) else {
+                return false;
+            };
+            let StmtKind::Type(decl) = &file.ast.stmt(stmt).value.kind else {
+                return false;
+            };
+            if decl.kind != lang_syntax::syntax::TypeKind::Alias {
+                return false;
+            }
+            let TypeDefinition::Data(inner) = &decl.definition else {
+                return false;
+            };
+            is_closed_type_set_ast_type(typed, &file.ast, *inner, seen)
+        }
+        _ => false,
+    }
+}
+
+fn collect_refs_in_span(
+    typed: &TypedProgram,
+    outer: Span,
+    target: DefinitionId,
+    out: &mut std::collections::HashSet<Span>,
+) {
+    for (sp, rid) in typed.hir.references_within(outer) {
+        if rid == target && sp.end <= outer.end {
+            out.insert(sp);
+        }
+    }
+}
+
+pub(super) fn check_redundant_type_fn_generic(
+    ctx: &mut LintContext<'_>,
+    env: TypedEnv<'_>,
+    visibility: Visibility,
+    params: &[GenericParam],
+    body: ExprId,
+) {
+    if !ctx.may_fire(&registry::REDUNDANT_TYPE_FN_GENERIC) {
+        return;
+    }
+    let v = params
+        .iter()
+        .take_while(|p| {
+            p.name
+                .value
+                .starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+        })
+        .count();
+    if v == 0 || v == params.len() {
+        return;
+    }
+    let TypedEnv {
+        typed,
+        file_id,
+        ast,
+        src,
+    } = env;
+    let (value_params, type_params) = params.split_at(v);
+    let body_span = ast.expr(body).span;
+
+    for tp in type_params {
+        if tp.is_effect || !tp.guards.is_empty() || tp.default.is_some() || tp.bound.is_empty() {
+            continue;
+        }
+        let is_domain = tp.bound.len() > 1
+            || tp.bound.first().is_some_and(|&first_ty| {
+                is_closed_type_set_ast_type(
+                    typed,
+                    ast,
+                    first_ty,
+                    &mut std::collections::HashSet::new(),
+                )
+            });
+        if !is_domain {
+            continue;
+        }
+        let Some(tp_def_id) = typed.hir.def_by_name_span(tp.name.span) else {
+            continue;
+        };
+        let mut refs = std::collections::HashSet::new();
+        for p in params {
+            for &b in &p.bound {
+                collect_refs_in_span(typed, ast.ty(b).span, tp_def_id, &mut refs);
+            }
+            for g in &p.guards {
+                collect_refs_in_span(typed, g.span, tp_def_id, &mut refs);
+            }
+            if let Some(d) = &p.default {
+                let d_span = match d {
+                    lang_syntax::syntax::GenericArg::Type(t) => Some(ast.ty(*t).span),
+                    lang_syntax::syntax::GenericArg::Value(e) => Some(ast.expr(*e).span),
+                    lang_syntax::syntax::GenericArg::Effect(_, s)
+                    | lang_syntax::syntax::GenericArg::Angled { span: s, .. } => Some(*s),
+                    lang_syntax::syntax::GenericArg::Mode(m) => m
+                        .mode_span
+                        .or(m.slot_path.as_ref().map(|p| p.span))
+                        .or(m.mode_path.as_ref().map(|p| p.span)),
+                };
+                if let Some(ds) = d_span {
+                    collect_refs_in_span(typed, ds, tp_def_id, &mut refs);
+                }
+            }
+        }
+        collect_refs_in_span(typed, body_span, tp_def_id, &mut refs);
+        if refs.len() != 1 {
+            continue;
+        }
+        let Some(&sole_span) = refs.iter().next() else {
+            continue;
+        };
+        let Some((vp, val_span)) = value_params.iter().find_map(|vp| {
+            let [bound_ty] = vp.bound.as_slice() else {
+                return None;
+            };
+            let node = ast.ty(*bound_ty);
+            let Type::Named(path) = &node.value else {
+                return None;
+            };
+            let [seg] = path.segments.as_slice() else {
+                return None;
+            };
+            (path.span == sole_span && seg.arguments.is_empty()).then_some((vp, node.span))
+        }) else {
+            continue;
+        };
+        let (Some(&first_b), Some(&last_b)) = (tp.bound.first(), tp.bound.last()) else {
+            continue;
+        };
+        let bound_start = ast.ty(first_b).span.start;
+        let bound_end = ast.ty(last_b).span.end;
+        let Some(bound_text) = src.get(bound_start..bound_end).map(str::trim) else {
+            continue;
+        };
+        let mut builder = ctx
+            .report(
+                &registry::REDUNDANT_TYPE_FN_GENERIC,
+                tp.name.span,
+                format!(
+                    "type parameter `{}` is only used as the type of `{}` and can be replaced directly by `{bound_text}`",
+                    tp.name.value, vp.name.value
+                ),
+            )
+            .with_label(val_span, format!("write `{}: {bound_text}` directly", vp.name.value));
+
+        // Build non-overlapping autofix by removing the preceding comma + trailing type param.
+        let bytes = src.as_bytes();
+        let mut comma_search = tp.name.span.start;
+        while comma_search > 0
+            && matches!(
+                bytes.get(comma_search - 1),
+                Some(b' ' | b'\t' | b'\n' | b'\r')
+            )
+        {
+            comma_search -= 1;
+        }
+        if comma_search > 0
+            && bytes.get(comma_search - 1) == Some(&b',')
+            && val_span.end < comma_search
+        {
+            let del_start = comma_search - 1;
+            let del_end = bound_end;
+            let val_src = src.get(val_span.start..val_span.end).unwrap_or("");
+            let del_src = src.get(del_start..del_end).unwrap_or("");
+            if !val_src.contains("--") && !del_src.contains("--") && !bound_text.contains("--") {
+                let safety = if visibility == Visibility::Private {
+                    FixSafety::Safe
+                } else {
+                    FixSafety::Assist
+                };
+                builder = builder.with_fix(Fix {
+                    id: format!(
+                        "redundant_type_fn_generic:{}:{}",
+                        file_id.0, tp.name.span.start
+                    ),
+                    title: format!(
+                        "Inline `{bound_text}` on `{}` and remove `{}`",
+                        vp.name.value, tp.name.value
+                    ),
+                    safety,
+                    kind: FixKind::Lint,
+                    is_preferred: true,
+                    is_organize_imports: false,
+                    edits: vec![
+                        TextEdit::new(val_span, bound_text.to_owned()),
+                        TextEdit::new(Span::new(file_id, del_start, del_end), String::new()),
+                    ],
+                    delta: None,
+                });
+            }
+        }
+        let _ = builder;
+    }
 }

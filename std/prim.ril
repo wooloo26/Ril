@@ -184,31 +184,31 @@ pub type InBounds = \i: int, xs: T, T |> LenTarget -> In<i, 0..Len<xs>>
 pub type WithinLen = \i: int, xs: T, T |> LenTarget -> In<i, 0..=Len<xs>>
 
 -- Static predicate that `x` is not IEEE-754 NaN (`x == x`).
-pub type NonNaN = \x: F, F: Float -> x == x
+pub type NonNaN = \x: Float -> x == x
 
 -- Static predicate that `x` is finite, i.e. neither NaN nor ±Infinity (`(x - x) == 0.0`).
-pub type Finite = \x: F, F: Float -> (x - x) == 0.0
+pub type Finite = \x: Float -> (x - x) == 0.0
 
 -- Bi-conditional finiteness postcondition on a `bool` result: `ok == Finite<x>`.
-pub type IffFinite = \ok: bool, x: F, F: Float -> if ok { Finite<x> } else { !Finite<x> }
+pub type IffFinite = \ok: bool, x: Float -> if ok { Finite<x> } else { !Finite<x> }
 
 -- Bi-conditional NaN postcondition on a `bool` result: `ok == !NonNaN<x>`.
-pub type IffNaN = \ok: bool, x: F, F: Float -> if ok { !NonNaN<x> } else { NonNaN<x> }
+pub type IffNaN = \ok: bool, x: Float -> if ok { !NonNaN<x> } else { NonNaN<x> }
 
 -- Static predicate that `x` is non-NaN and non-zero.
-pub type NonZeroF = \x: F, F: Float -> NonNaN<x> && x != 0.0
+pub type NonZeroF = \x: Float -> NonNaN<x> && x != 0.0
 
 -- Static predicate that `x` is finite and strictly positive (`x > 0.0`).
-pub type PositiveF = \x: F, F: Float -> Finite<x> && x > 0.0
+pub type PositiveF = \x: Float -> Finite<x> && x > 0.0
 
 -- Static predicate that `x` is finite and non-negative (`x >= 0.0`).
-pub type NonNegF = \x: F, F: Float -> Finite<x> && x >= 0.0
+pub type NonNegF = \x: Float -> Finite<x> && x >= 0.0
 
 -- Static predicate that `x` is finite and satisfies `lo <= x && x <= hi`.
 pub type BetweenF = \x: F, lo: F, hi: F, F: Float -> In<x, lo..=hi>
 
 -- Static predicate that `x` is finite and in the unit interval `[0.0, 1.0]`.
-pub type UnitInterval = \x: F, F: Float -> Finite<x> && 0.0 <= x && x <= 1.0
+pub type UnitInterval = \x: Float -> Finite<x> && 0.0 <= x && x <= 1.0
 
 -- Static predicate that `Len<a> >= Len<b>`.
 pub type AtLeastLen = \a: A, b: B, A |> LenTarget, B |> LenTarget -> Len<a> >= Len<b>

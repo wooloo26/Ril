@@ -243,19 +243,20 @@ impl Checker<'_> {
             } else {
                 return Err(nonstatic(span));
             };
-            if !type_param_ids.is_empty() {
-                let actual_ty = self.value_static_ty(env, &val);
-                if actual_ty != Ty::Unknown {
-                    let param_ty = self
-                        .value_generic_param_type(&mut local, param)
-                        .unwrap_or(Ty::Unknown);
-                    let expected_ty = crate::check::substitute(&param_ty, &subst);
-                    let _ = self.fits(&local, &actual_ty, &expected_ty);
-                }
+            let actual_ty = self.value_static_ty(env, &val);
+            if !type_param_ids.is_empty() && actual_ty != Ty::Unknown {
+                let param_ty = self
+                    .value_generic_param_type(&mut local, param)
+                    .unwrap_or(Ty::Unknown);
+                let expected_ty = crate::check::substitute(&param_ty, &subst);
+                let _ = self.fits(&local, &actual_ty, &expected_ty);
             }
             let gv = GenericValue::Data(val);
             if let Some(pid) = self.resolve(param.name.span) {
                 local.generics_mut().values.insert(pid, gv.clone());
+                if actual_ty != Ty::Unknown {
+                    local.generics_mut().value_param_tys.insert(pid, actual_ty);
+                }
             }
             bound_values.push((param, gv));
         }
@@ -454,19 +455,20 @@ impl Checker<'_> {
                 } else {
                     return Err(nonstatic(path.span));
                 };
-                if !inferred_type_param_ids.is_empty() {
-                    let actual_ty = self.value_static_ty(env, &val);
-                    if actual_ty != Ty::Unknown {
-                        let param_ty = self
-                            .value_generic_param_type(&mut local, param)
-                            .unwrap_or(Ty::Unknown);
-                        let expected_ty = crate::check::substitute(&param_ty, &subst);
-                        let _ = self.fits(&local, &actual_ty, &expected_ty);
-                    }
+                let actual_ty = self.value_static_ty(env, &val);
+                if !inferred_type_param_ids.is_empty() && actual_ty != Ty::Unknown {
+                    let param_ty = self
+                        .value_generic_param_type(&mut local, param)
+                        .unwrap_or(Ty::Unknown);
+                    let expected_ty = crate::check::substitute(&param_ty, &subst);
+                    let _ = self.fits(&local, &actual_ty, &expected_ty);
                 }
                 let gv = GenericValue::Data(val);
                 if let Some(pid) = self.resolve(param.name.span) {
                     local.generics_mut().values.insert(pid, gv.clone());
+                    if actual_ty != Ty::Unknown {
+                        local.generics_mut().value_param_tys.insert(pid, actual_ty);
+                    }
                 }
                 bound_values.push((param, gv));
             }

@@ -157,7 +157,16 @@ pub fn pop<T>(mut xs: [via]T) -> new ?T
 -- @file pkg/main.ril
 use std/ctl
 -- @file std/ctl.ril
-pub linear type Ctl<F>(sub F)
+pub type CtlFn = \F -> match <F> {
+    | <fn(ref _) @& -> _>
+    | <fn(mut _) @& -> _>
+    | <fn(^mut _) @& -> _>
+    | <fn(new _) @& -> _>
+    | <fn(via _) @& -> _> -> false
+    <fn() @& -> _> | <fn(_) @& -> _> -> true
+    _ -> false
+}
+pub linear type Ctl<F |> CtlFn>(sub F)
 pub fn unwind(x: int) -> ()
 -- ^ E0909
 

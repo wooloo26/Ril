@@ -831,3 +831,51 @@ sub SortByBad {
         b.b -= 5
     }
 }
+
+-- @case type_fn_direct_closed_type_set_value_params_compile_pass compile-pass
+type MyNonNaN = \x: Float -> x == x
+type MyNonZeroF = \x: Float -> x != 0.0
+type InlineFloatOk = \x: f32 | f64 -> x == x
+
+meta let CHECK_F64 = Meta::assert(
+    MyNonNaN<1.5> && Finite<1.5> && NonZeroF<1.5> && !NonZeroF<0.0> && UnitInterval<0.5>
+)
+meta let CHECK_F32 = Meta::assert(
+    MyNonNaN<Numeric::f64_to_f32(1.5)>
+        && Finite<Numeric::f64_to_f32(1.5)>
+        && NonZeroF<Numeric::f64_to_f32(1.5)>
+        && !NonZeroF<Numeric::f64_to_f32(0.0)>
+        && UnitInterval<Numeric::f64_to_f32(0.5)>
+        && InlineFloatOk<Numeric::f64_to_f32(2.0)>
+)
+
+fn use_float_predicates(a: f32 |> NonNegF, b: f64 |> NonNegF) -> f64 {
+    let sa: f32 |> NonNegF = Math::sqrt(a)
+    let sb: f64 |> NonNegF = Math::sqrt(b)
+    Numeric::f32_to_f64(sa) + sb
+}
+
+-- @case type_fn_independent_closed_type_set_params_reject_cross_cmp_e0301 compile-fail E0301
+type BadCross = \a: Orderable, b: Orderable -> a < b
+
+-- @case type_fn_direct_closed_type_set_rejects_out_of_domain_e0301 compile-fail E0301
+type MyFloatPred = \x: Float -> x == x
+meta let BAD = MyFloatPred<42>
+
+-- @case ctl_fn_predicate_compile_pass compile-pass
+meta let CTL_OK0 = Meta::assert(Ctl::CtlFn<fn() -> int>)
+meta let CTL_OK1 = Meta::assert(Ctl::CtlFn<fn(int) -> ()>)
+meta let CTL_OK_EFF = Meta::assert(Ctl::CtlFn<fn(str) @& -> int>)
+meta let CTL_BAD_INT = Meta::assert(!Ctl::CtlFn<int>)
+meta let CTL_BAD_ARITY = Meta::assert(!Ctl::CtlFn<fn(int, int) -> ()>)
+meta let CTL_BAD_MUT = Meta::assert(!Ctl::CtlFn<fn(mut []int) -> ()>)
+meta let CTL_BAD_REF = Meta::assert(!Ctl::CtlFn<fn(ref []int) -> ()>)
+
+-- @case ctl_non_callable_arg_rejected_e0301 compile-fail E0301
+type BadCtl = Ctl<int>
+
+-- @case ctl_multi_arg_callable_rejected_e0314 compile-fail E0314
+type BadCtl = Ctl<fn(int, int) -> ()>
+
+-- @case ctl_mode_param_callable_rejected_e0401 compile-fail E0401
+type BadCtl = Ctl<fn(mut []int) -> ()>

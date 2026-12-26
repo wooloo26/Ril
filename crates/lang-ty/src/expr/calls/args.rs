@@ -556,14 +556,16 @@ impl Checker<'_> {
         env: &mut Env,
         call: &Callable,
         mutation_kind: CallMutationKind,
-        is_ctl_resume: bool,
+        is_ctl_transfer: bool,
+        is_effect_op: bool,
         args: &[Argument],
         arg_by_formal: &[Option<ExprId>],
         span: Span,
     ) -> bool {
         let mut pop_proved_nonempty = false;
         let ast = self.ast(env.ctx.file);
-        if is_ctl_resume
+        if is_ctl_transfer
+            || is_effect_op
             || call.open_effects
             || call.direct_open_effects
             || call.has_open_effect_or_state_param()
@@ -573,13 +575,76 @@ impl Checker<'_> {
             || call.effects.iter().any(|eff| eff != "io")
             || call.has_live_up()
         {
-            self.invalidate_live(
+            let mut excluded_roots = std::collections::HashSet::new();
+            let mut any_shared_arg = false;
+            for argument in args {
+                let arg_span = ast.expr(argument.value).span;
+                let arg_ty = self
+                    .types
+                    .get(&arg_span)
+                    .cloned()
+                    .map(|t| self.normalize(&t));
+                let has_shared_schema = arg_ty
+                    .as_ref()
+                    .is_some_and(Ty::contains_shared_member_schema);
+                let has_live_schema = arg_ty.as_ref().is_some_and(|t| {
+                    self.contains_live_member_schema_deep(
+                        env,
+                        t,
+                        &mut std::collections::HashSet::new(),
+                    ) || matches!(t.erased_base(), Ty::Callable(_))
+                });
+                if argument.mode == Mode::Shared || has_shared_schema {
+                    any_shared_arg = true;
+                }
+                let param_preserves_len = argument.mode == Mode::Mut
+                    && (mutation_kind == CallMutationKind::LengthPreserving
+                        || arg_by_formal
+                            .iter()
+                            .enumerate()
+                            .find_map(|(idx, &expr)| {
+                                (expr == Some(argument.value))
+                                    .then(|| call.parameters.get(idx))
+                                    .flatten()
+                            })
+                            .is_some_and(|p| {
+                                Self::is_exact_array_len_refinement(&self.normalize(&p.ty))
+                            }));
+                if (!matches!(argument.mode, Mode::Plain | Mode::Ref) && !param_preserves_len)
+                    || (argument.mode == Mode::Plain && has_live_schema)
+                {
+                    if let Some(p) = self.resolve_place(env, argument.value) {
+                        excluded_roots.insert(p.root);
+                    }
+                    for (_, ref_id) in self.hir.references_within(arg_span) {
+                        excluded_roots.insert(ref_id);
+                    }
+                }
+            }
+            let allow_mut_params = !is_ctl_transfer
+                && !call.open_state
+                && !call.has_live_up()
+                && !call.state.contains(&crate::StateClause::Share)
+                && !any_shared_arg;
+            self.invalidate_live_effect_call(
                 env,
                 Code::E0533,
                 span,
                 crate::NarrowDropCause::OpenStateCall,
+                allow_mut_params,
+                &excluded_roots,
             );
             for argument in args {
+                let arg_span = ast.expr(argument.value).span;
+                let arg_ty = self
+                    .types
+                    .get(&arg_span)
+                    .cloned()
+                    .map(|t| self.normalize(&t));
+                let plain_writable = argument.mode == Mode::Plain
+                    && arg_ty.as_ref().is_some_and(|t| {
+                        t.contains_writable_member_schema() || t.contains_shared_member_schema()
+                    });
                 let param_preserves_len = argument.mode == Mode::Mut
                     && arg_by_formal
                         .iter()
@@ -596,7 +661,7 @@ impl Checker<'_> {
                     && (mutation_kind == CallMutationKind::LengthPreserving || param_preserves_len)
                 {
                     self.writes_place_preserving_len(env, argument.value, span);
-                } else if matches!(argument.mode, Mode::Mut | Mode::Shared) {
+                } else if matches!(argument.mode, Mode::Mut | Mode::Shared) || plain_writable {
                     self.writes_place(env, argument.value, span);
                 }
             }

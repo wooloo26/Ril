@@ -22,6 +22,7 @@ const KEYWORDS: &[(&str, &str)] = &[
     ("var", "var ${1:name} = $0"),
     ("type", "type ${1:Name} $0"),
     ("eff", "eff ${1:Name} {\n    fn ${2:op}(${3}) -> ${4:()}\n}"),
+    ("decl", "decl ${1:Name}: ${2:c} {\n    $0\n}"),
     ("sub", "sub ${1:Name} {\n    $0\n}"),
     ("if", "if ${1:cond} {\n    $0\n}"),
     ("in", "in(${1:value}, ${2:target})"),

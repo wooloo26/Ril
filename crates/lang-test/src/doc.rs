@@ -178,6 +178,7 @@ fn is_top_level_decl_line(trimmed: &str) -> bool {
         || trimmed.starts_with("type ")
         || trimmed.starts_with("linear ")
         || trimmed.starts_with("eff ")
+        || trimmed.starts_with("decl ")
         || trimmed.starts_with("fn ")
         || trimmed.starts_with("meta ")
         || trimmed.starts_with("meta(")

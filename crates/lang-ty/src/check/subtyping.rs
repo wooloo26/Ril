@@ -36,6 +36,7 @@ impl Checker<'_> {
             return true;
         }
         match (&actual, &expected) {
+            (Ty::Infer(_), Ty::Domain(_)) => false,
             (Ty::Infer(var), _) => self.bind_variable(*var, &expected),
             (_, Ty::Infer(var)) => self.bind_variable(*var, &actual),
             (Ty::Literal(a), Ty::Literal(b)) => a == b,
@@ -53,6 +54,30 @@ impl Checker<'_> {
             }
             (_, Ty::Refined(b_base, _)) => {
                 self.fits_with_coercion(env, &actual, b_base, allow_via_coercion)
+            }
+            (Ty::Param(id), Ty::Domain(b)) => {
+                if let Some(GenericValue::Type(bound)) = env.generics.values.get(id)
+                    && bound != &actual
+                {
+                    self.fits_with_coercion(env, bound, &expected, allow_via_coercion)
+                } else {
+                    env.generics.domains.get(id).is_some_and(|dom| {
+                        !dom.is_empty()
+                            && dom.iter().all(|x| {
+                                b.iter()
+                                    .any(|y| self.fits_with_coercion(env, x, y, allow_via_coercion))
+                            })
+                    })
+                }
+            }
+            (Ty::ImplicitParam(id), Ty::Domain(b)) => {
+                env.generics.domains.get(id).is_some_and(|dom| {
+                    !dom.is_empty()
+                        && dom.iter().all(|x| {
+                            b.iter()
+                                .any(|y| self.fits_with_coercion(env, x, y, allow_via_coercion))
+                        })
+                })
             }
             (Ty::Param(id), _) => env
                 .generics
@@ -82,9 +107,13 @@ impl Checker<'_> {
                 self.equiv(env, a, b) && self.normalize(a) == self.normalize(b)
             }
             (Ty::TypeValue(Some(_)), Ty::TypeValue(None)) => true,
-            (Ty::Domain(a), Ty::Domain(b)) => {
-                a.len() == b.len() && a.iter().zip(b).all(|(x, y)| self.equiv(env, x, y))
-            }
+            (Ty::Domain(a), Ty::Domain(b)) => a.iter().all(|x| {
+                b.iter()
+                    .any(|y| self.fits_with_coercion(env, x, y, allow_via_coercion))
+            }),
+            (_, Ty::Domain(b)) => b
+                .iter()
+                .any(|y| self.fits_with_coercion(env, &actual, y, allow_via_coercion)),
             (Ty::Array(a), Ty::Array(b)) => self.member_fits(env, a, b, true),
             (Ty::Map(ak, a), Ty::Map(bk, b)) => {
                 self.equiv(env, ak, bk) && self.member_fits(env, a, b, true)

@@ -471,11 +471,13 @@ impl Checker<'_> {
                     });
                 };
                 if let Some(id) = self.resolve(vp.name.span) {
-                    let param_base = vp.bound.first().map(|&ty_id| {
+                    let param_base = if !vp.bound.is_empty() {
                         let mut tenv = def_env.clone();
-                        let ty = self.type_expr(&mut tenv, ty_id);
-                        self.normalize(&ty).erased_base()
-                    });
+                        self.resolve_value_param_bound_ty(&mut tenv, &vp.bound, true)
+                            .map(|ty| self.normalize(&ty).erased_base())
+                    } else {
+                        None
+                    };
                     let is_bool = param_base == Some(Ty::Bool);
                     let is_f64 = param_base
                         .as_ref()
@@ -891,11 +893,13 @@ impl Checker<'_> {
                         path: Vec::new(),
                         is_entry: false,
                     };
-                    let param_base = vp.bound.first().map(|&ty_id| {
+                    let param_base = if !vp.bound.is_empty() {
                         let mut tenv = def_env.clone();
-                        let ty = self.type_expr(&mut tenv, ty_id);
-                        self.normalize(&ty).erased_base()
-                    });
+                        self.resolve_value_param_bound_ty(&mut tenv, &vp.bound, true)
+                            .map(|ty| self.normalize(&ty).erased_base())
+                    } else {
+                        None
+                    };
                     let is_bool = param_base == Some(Ty::Bool);
                     let is_f64 = param_base
                         .as_ref()

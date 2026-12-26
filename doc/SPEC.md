@@ -318,13 +318,13 @@ QualifiedName      ::= { "Super" "::" } { PathSegment "::" } Identifier
 
 ### Keywords
 
-The following 26 reserved syntax keywords cannot be used as identifiers or field labels (`E0113`):
+The following 27 reserved syntax keywords cannot be used as identifiers or field labels (`E0113`):
 
 ```text
-as       defer    derive   eff      else     fn       if
-in       infer    let      match    meta     mut      new
-pkg      pub      recur    ref      return   sub      type
-use      var      via      where    with
+as       decl     defer    derive   eff      else     fn
+if       in       infer    let      match    meta     mut
+new      pkg      pub      recur    ref      return   sub
+type     use      var      via      where    with
 ```
 
 - **Boolean Literal Tokens (`true`, `false`)**: Lexed as boolean literal tokens (`Kind::Bool`) rather than keywords; they remain reserved from identifier and field-label positions (`E0113`) and are valid as boolean literal singleton types (`true`, `false`).
@@ -336,6 +336,7 @@ let ctl = 1                            -- OK: contextual outside '@ctl'
 let linear = true                      -- OK: contextual outside 'linear type'
 let io = 1                             -- OK: contextual outside '@io'
 -- let defer = 1                       -- Error [E0113]: reserved keyword
+-- let decl = 1                        -- Error [E0113]: reserved keyword
 -- let where = 1                       -- Error [E0113]: reserved keyword
 -- let pkg = "core"                    -- Error [E0113]: reserved keyword
 -- let via = 1                         -- Error [E0113]: reserved keyword
@@ -745,7 +746,7 @@ close_conn(dial(open_raw(), 3))
 
 - **Type aliases & closed type sets (`E0313`, `E0318`, `E0359`, `E0708`)**:
   - `type A = B` expands transparently (`E0313` on cycles; forbids `meta(...)` `E0708` and field defaults `E0359`). Record aliases construct via `Point.{ x: 1.0, y: 2.0 }` and destructure via `.{ x, y }`.
-  - Homogeneous literal unions (`"GET" | "POST"`, `200 | 404`) and range/refinement aliases (`Nat = 0..`) are first-class runtime types. Heterogeneous closed type sets (`int | f64 | str | bytes`) are valid only in generic bounds, quoted `<A | B>` type values, and `meta match` patterns (`E0318` elsewhere).
+  - Homogeneous literal unions (`"GET" | "POST"`, `200 | 404`) and range/refinement aliases (`Nat = 0..`) are first-class runtime types. Heterogeneous closed type sets (`int | f64 | str | bytes`) are valid only in generic bounds, value parameter types of erased `type` functions (`\x: Float -> x == x`), quoted `<A | B>` type values, top-level aliases, and `meta match` patterns (`E0318` elsewhere).
 - **Nominal construction & unwrapping (`::(...)`, `._`)**:
   - Distinct compile-time erased identity (`E0305`, `E0313` direct cycles); inherits value vs. `SharedObject` and must-consume status across interfaces.
   - Unit nominals stand alone (`Marker::()` fails `E0338`). Payload nominals wrap and destructure via tight `::(...)` (`UserId::(42)`, `Req::(.{ k: "a" })`, `let UserId::(n) = u`; bare payload nominal in value position fails `E0319`).
@@ -917,7 +918,7 @@ type Checked<n: int |> WrongCheck> = int
 - **Closed type sets (`E0301`, `E0306`, `E0318`)**:
   - Written inline (`T: int | f64`), named via alias (`type Orderable = int | f64 | str | bytes`), or computed by a type function returning `<A | B>` or `<never>`.
   - Generic bodies typecheck once at definition time against every admitted member (`E0301`), each instantiation selects one concrete member (`E0306`; `<never>` admits none), and `meta match <T>` over all members is exhaustive. Transparent unguarded type-pattern decision trees (`\T -> match <T> { <int> | <f64> -> <T>; _ -> <never> }`) supply path-specific positive and negative type facts to constrained generic bodies.
-  - Heterogeneous closed type sets are valid only in generic domain bounds, `<A | B>` type quotes, top-level aliases, and `meta match` patterns; using them in runtime storage, parameter, return, or compound-type positions fails `E0318` (homogeneous literal unions like `"GET" | "POST"` are first-class runtime types).
+  - Heterogeneous closed type sets are valid only in generic domain bounds, value parameter types of erased `type` functions (`\x: Float -> x == x`, where each such value parameter introduces an independent implicit domain variable so `\a: Orderable, b: Orderable -> a < b` fails `E0301` and cross-parameter typing still binds an explicit shared type parameter `\a: T, b: T, T: Orderable -> a < b`), `<A | B>` type quotes, top-level aliases, and `meta match` patterns; using them in runtime storage, runtime parameter/return, or compound-type positions fails `E0318` (homogeneous literal unions like `"GET" | "POST"` are first-class runtime types).
 - **Static type and value checks (`E0301`, `E0306`, `E0323`)**:
   - Type checks (`T |> Check<Args>`) pass `T` first and hold iff `Check<T, Args>` returns `true` or preserves `T` ($T \not\equiv \text{never} \wedge \text{Check}\langle T, \text{Args} \rangle \equiv T$).
   - Value checks (`cap: int |> NonZero`, `cap |> Positive |> MinCap<1>`) run after kind checking and substitution, accepting `true`, rejecting `false` (`E0323`), and failing `E0306` on non-`bool` results. `Meta::KeyOf<T>` validates field keys of `T`.
@@ -1981,7 +1982,7 @@ test_callables()
 | `@io` | Closed `{io}` | Closed pure |
 | `&up(ref)` | Closed empty | Read-only closure env (invoked via `ref`; pure callables matching `&up(ref)` stay immutable) |
 | `&up` | Closed empty | Mutable/abstract closure env (requires `mut`/`^mut` path, `E0520`) |
-| `Ctl<fn(...) -> ...>` | Closed empty on `fn` | Mode-free `sub`-sealed linear must-consume one-shot continuation handle from `with @ctl` (`std/ctl`, re-exported in prelude; `E0625` if unconsumed; discharged by `Ctl::resume(k, ...)` or `Ctl::unwind(k)`; direct `k(...)` fails `E0338`; forbids `mut`/`ref`/`^mut`/`new`/`var`, `clone`, `derive`, `==`, and closure capture) |
+| `Ctl<fn(...) -> ...>` | Closed empty on `fn` | Mode-free `sub`-sealed linear must-consume one-shot continuation handle from `with @ctl` (`std/ctl`: `pub linear type Ctl<F \|> CtlFn>(sub F)`, re-exported in prelude; `CtlFn` admits only mode-free 0- or 1-parameter callables; `E0625` if unconsumed; discharged by `Ctl::resume(k, ...)` or `Ctl::unwind(k)`; direct `k(...)` fails `E0338`; forbids `mut`/`ref`/`^mut`/`new`/`var`, `clone`, `derive`, `==`, and closure capture) |
 | `@` | Open effect set (tracked & charged at call; sugar for anonymous `<@E>`) | Closed pure (live narrowings still reject handler writes, `E0533`) |
 | `@fn` | Open direct-only effect set (forbids `ctl`, `E0616`; sugar for `@ @no(ctl)`) | Closed pure |
 | `@E` | Polymorphic flat idempotent effect row parameter (`<@E>`; combine with `@no(ctl)` to forbid `ctl`) | Closed pure (combinable with `&...`) |
@@ -3510,9 +3511,9 @@ ModuleHeader ::= "use" "@" ForbidClause { "@" ForbidClause }
 ModuleItem   ::= UseDecl | SubDecl | DeclBlock | FunctionDecl | MetaFnDecl | MetaLetDecl
                | LetDecl | TypeDecl | NominalTypeDecl
                | SumTypeDecl | EffectDecl | EffectAliasDecl
-DeclBlock  ::= { MetaAttr } "decl" TargetPath "{" { DeclFnItem Separator } [ DeclFnItem ] "}"
+DeclBlock  ::= { MetaAttr } [ Visibility ] "decl" PascalCase ":" TargetPath "{" { DeclFnItem Separator } [ DeclFnItem ] "}"
 TargetPath ::= SnakeCase { "/" SnakeCase }
-DeclFnItem ::= { MetaAttr } [ Visibility ] "fn" ValueName "(" [ ParameterList ] ")" ReturnSpec
+DeclFnItem ::= { MetaAttr } "fn" ValueName "(" [ ParameterList ] ")" ReturnSpec
                [ SignatureWhereClause ]
 SubDecl    ::= { MetaAttr } [ Visibility ] "sub" PascalCase "{" { ModuleHeader Separator } { SubItem Separator } [ SubItem ] "}"
 SubItem    ::= ModuleItem
@@ -3586,7 +3587,7 @@ fn main() @io -> new !<(), str> {
 
 ### Target-Scoped Foreign Declarations (`decl`)
 
-Target-scoped `[pub | pkg] decl <PascalCase>: <TargetPath> { ... }` blocks declare named non-isolated foreign function namespaces directly inside regular `.ril` modules (at module or `sub` top level) using contextual keyword `decl` (not a reserved keyword), matching `eff` visibility and scoping rules (visibility belongs on the `decl` header; inner `fn`s see enclosing module types and `sub`-sealed representations, and are accessed via `Name::fn_name`):
+Target-scoped `[pub | pkg] decl <PascalCase>: <TargetPath> { ... }` blocks declare named non-isolated foreign function namespaces directly inside regular `.ril` modules (at module or `sub` top level) using the reserved keyword `decl`, matching `eff` visibility and scoping rules (visibility belongs on the `decl` header; inner `fn`s see enclosing module types and `sub`-sealed representations, and are accessed via `Name::fn_name`):
 - **Target matching & capability gating (`E0911`)**: Active compilation targets (`native`, `c`, `js/node`, `js/browser`, `py`) match exact `TargetPath`s or parent prefixes (`decl js` matches both `js/node` and `js/browser`; `decl c` matches both `c` and `native`; `decl py` matches `py`). Target `c` implicitly includes `"gc"` in `no` (GC runtime is disallowed on `c`). Unrecognized `decl` target names fail `E0911` eagerly; known cross-target `decl` blocks and target-unavailable host bridges (such as `Fs::with_host`, `Env::with_host`, `Process::with_host`, `Os::with_host`, `Io::with_host`, `Time::with_host`, or `Net::with_host` on `js/browser`) defer `E0911` until after `meta if` branch pruning so multi-target packages can co-locate platform adapters gated by `Platform::IS_C_FAMILY`, `Platform::IS_JS`, `Platform::IS_PY`, `Platform::HAS_OS_HOST`, and `Platform::HAS_ASYNC_HOST`. Pure effects and browser-safe bridges (`Fs::with_memory`, `Time::with_sim`, `Net::with_sim`, `Io::with_output_host`, `Time::with_clock_host`) remain available on all targets. See [Packages, Targets, and Toolchain](#packages-targets-and-toolchain) for manifest rules, cross-compilation triples, and emitted FFI artifacts.
 - **Foreign signatures (`E0120`, `E0401`, `E0538`, `E0620`, `E0628`, `E0702`, `E0703`)**: Each `DeclFnItem` is bodyless (`E0120` on bodies), non-generic (`E0702`), non-`main` (`E0904`), and must declare explicit `@io` or `@no(io)` (for pure foreign helpers); JS and Python targets additionally admit `@Ffi::Async` (which forbids call-scoped `ref` / `mut` parameters, `E0401`). `decl c` forbids `@Ffi::Async`, `^mut` / `&^mut`, and returned callables, while permitting C callback parameters that declare `@no(panic)` (`E0628`) and forbid `ctl` / `^mut`. `@no(panic)` on a `decl` function is soundly restricted (`E0628`) to functions returning `!<T, Ffi::Error>` / `!<T, Ffi::Fault>` or total unrefined C boundary types. `via`, `infer`, `&up(...)`, open effects (`@`, `@fn`), and `Ctl<...>` continuations are prohibited across FFI boundaries.
 - **Failure & `std/ffi` contracts**: Functions returning normalized `!<T, Ffi::Error>` (JS and Python targets) or zero-GC flat `!<T, Ffi::Fault>` (`OutOfRange`, `NonFinite`, `InvalidTag`, `InvalidHandle`, `LengthMismatch`, `OutOfMemory`, `HostError(I32)`, C/native targets) catch host errors and boundary schema mismatches as values without introducing implicit `@panic` (legal inside `defer` under `E0627`). All other non-total return types carry `@panic` and fail immediately on host error or contract violation.
@@ -3595,7 +3596,7 @@ Target-scoped `[pub | pkg] decl <PascalCase>: <TargetPath> { ... }` blocks decla
 ### Prelude Scope
 
 The implicit prelude (`std/prelude.ril`) encloses every compilation unit and inline `sub`. This specification defines only the language-coupled bindings below; full standard-library APIs are documented directly in `std/*.ril`:
-- **Language-coupled types & effects**: Primitive types, `Option<T>` (`?T`, `Some`, `None`), `Result<T, E>` (`!<T, E>`, `Ok`, `Err`), `Ordering`, `Set<T>`, `Ctl<F>` (from `std/ctl`), closed type set `Orderable` (`int | f32 | f64 | str | bytes`), foundational range/refinement aliases (`Nat`, `Positive`, `Byte`, `U8`–`U64` including `U62`, `I8`–`I64`, `UnicodeScalar`), and `@io`.
+- **Language-coupled types & effects**: Primitive types, `Option<T>` (`?T`, `Some`, `None`), `Result<T, E>` (`!<T, E>`, `Ok`, `Err`), `Ordering`, `Set<T>`, `CtlFn` and `Ctl<F |> CtlFn>` (from `std/ctl`), closed type set `Orderable` (`int | f32 | f64 | str | bytes`), foundational range/refinement aliases (`Nat`, `Positive`, `Byte`, `U8`–`U64` including `U62`, `I8`–`I64`, `UnicodeScalar`), and `@io`.
 - **Language-coupled primitives & erased operators**: `len`, `clone`, `panic`, `Ctl::resume`, `Ctl::unwind`, the five irreducible erased `std/prim` primitives (`Len`, `Pre`, `pkg KeyIn`, `IsTag`, `All`), polymorphic `In`, and the `Meta` static-introspection namespace.
 - **Prelude-reexported modules**: `Prim`, `Ctl`, `Meta`, `Array`, `Bytes`, `Map`, `Math`, `Numeric`, `Options`, `Results`, `Set`, and `String` (plus `Range` from `std/prim`).
 - **Opt-in standard library (`std/*`)**: Effect aliases (`eff` — `Eff::{Suspend, Managed, Unbounded}`), host/capability modules (`ffi`, `sys`, `par`, `sync`, `conc`, `aio`, `panic`, `platform`, `io`, `time`, `env`, `path`, `fs`, `net`, `process`, `os` — bridging capability effects to `@io` via target-compatible `with_host` / `with_output_host` / `with_clock_host` or deterministic simulators/test doubles such as `Fs::with_memory` (including `read_link`, `symlink`, `sync`, `set_mode`, `set_executable`, and crash-safe `write_atomic`), `Time::with_sim` (virtual monotonic clock + native suspendable `@ctl` `Sleep::sleep_ms` + `Time::timeout`), `Net::with_sim` (native suspendable `@ctl` DNS/TCP/UDP and `Net::Unix` `AF_UNIX` networking, `TcpOptions` / `TcpListenOptions`, flat zero-GC `Net::Error`, zero-copy `Net::{tcp,unix}_read_into<B: MutByteSeq>`, `NativeSys` `Net::{tcp,unix}_into_fd`, and configurable `@Time::Sleep` latency/UDP drop simulation), `Conc::sim` (seeded deterministic M:N fiber scheduler + virtual time), and `Aio::with_sim` (virtual zero-copy DMA ring with `@Time::Sleep` latency), plus `std/sys` providing zero-GC linear packed `Buffer` (unified with `Prim::len`/`Len`/`LenEq`/`InBounds`, supporting `n == 0`, scalars including `U64`/`I64`, and `Meta::FlatRecord` records, proved indexing, and bulk `fill`/`copy_from`/`copy_within`/`equal`/`resize`), `Layout` (`C`/`Align`/`Packed` + zero-padding `write_bytes`), `Atomic` (stack-scoped and heap memory-ordered atomics), `Region` and `RegionToken` handles, `Sys::Arena::{fixed, frame, scoped, current, in_region}` bump-region boundary functions (returning `!<T, AllocErr>` with cross-frame LIFO OOM unwinding and static Horn `alloc_region` escape checking), `Bits`, `Endian`, `Fmt` (`write_u32`/`write_u64`/`parse_u32`/`parse_u62` returning flat `!<..., FmtErr>`), `Sys::Random::fill<B: MutByteSeq>` (host CSPRNG across Native/hosted C11/JS/Python, rejected on `--freestanding`), and polymorphic `ByteSeq`/`MutByteSeq` zero-copy `Sys::Io` with linear `Fd` `open`/`close`/`read_fd`/`write_fd`/`poll_fd`/`poll_fds`/`set_nonblocking`/`sync_fd`/`datasync_fd`/`ioctl_int`/`ioctl_bytes`/`read_bytes`/`write_bytes` and zero-alloc linear `Mmap` (`mmap_fd`/`munmap`/`mmap_len`/`mmap_read_into`/`mmap_write_from`), `std/par` providing structured fork-join `Par::join` and `Par::available_parallelism`, `std/sync` providing `Sync::with_host`, `Sync::Mutex`, `Sync::Channel`, and `@gc` lock-free RCU `Sync::SharedCell`, `std/conc` providing structured M:N fiber concurrency `Conc::{scope, spawn, join, race, race_any, timeout, wait_fd, yield_now, blocking, Channel, Watch, with_host, sim}`, `std/process` providing subprocess execution (`Runner`, `spawn`, `spawn_piped`, `exec`), cooperative OS signals (`Signal`, `Sig`, `wait_signal`, `with_signal_host`, `with_signal_sim`), and `std/aio` providing `@no(gc, alloc)`-compatible zero-copy async I/O `Aio::{IoOp, submit_read, submit_write, wait, finish, cancel_and_reclaim, with_host, with_sim}`) and pure utility/testing modules (`cli`, `crypto` — including `Crypto::{Entropy, random_bytes, random_u64, with_host_entropy, with_seeded_entropy}`, `diff`, `json`, `toml`, `regex`, `testing`) are imported explicitly via `use std/<name>`.

@@ -6,6 +6,7 @@ use lang_syntax::syntax::{self, Expr, ExprId, Mode, Pattern, StmtKind};
 use crate::{
     check::{Checker, Env, RecurRangeSlot, RecurSlot},
     env::DbmCtx,
+    narrowing::invalidate::OpenMutation,
     solver::{Atom, Dbm, Place},
 };
 
@@ -28,6 +29,8 @@ struct WidenCtx<'a> {
     single_cursors: &'a [RecurRangeSlot],
     all_state_defs: &'a [DefinitionId],
     via_param_defs: &'a HashSet<DefinitionId>,
+    current_mut_params: &'a HashSet<DefinitionId>,
+    current_ref_params: &'a HashSet<DefinitionId>,
 }
 
 struct WidenStepState {
@@ -93,6 +96,8 @@ impl Checker<'_> {
             single_cursors,
             all_state_defs,
             via_param_defs: &env.fn_ctx.via_param_defs,
+            current_mut_params: &env.fn_ctx.current_mut_params,
+            current_ref_params: &env.fn_ctx.current_ref_params,
         };
 
         let f0 = self.widen_abstract_step(&wctx, &s0, body)?;
@@ -411,12 +416,24 @@ impl Checker<'_> {
                 }
                 let mut mv = HashSet::new();
                 let mut rc = HashSet::new();
-                let mut ho = false;
-                self.collect_loop_mutations_in(wctx.dctx.file, *inner, &mut mv, &mut rc, &mut ho);
+                let mut open_mut = OpenMutation::None;
+                self.collect_loop_mutations_detailed_in(
+                    wctx.dctx.file,
+                    *inner,
+                    &mut mv,
+                    &mut rc,
+                    &mut open_mut,
+                );
                 if let Some(ex) = exit {
-                    self.collect_loop_mutations_in(wctx.dctx.file, *ex, &mut mv, &mut rc, &mut ho);
+                    self.collect_loop_mutations_detailed_in(
+                        wctx.dctx.file,
+                        *ex,
+                        &mut mv,
+                        &mut rc,
+                        &mut open_mut,
+                    );
                 }
-                self.widen_invalidate_roots(cur, &mv, &rc, ho, wctx.via_param_defs);
+                self.widen_invalidate_roots(cur, &mv, &rc, open_mut, wctx);
                 Some(())
             }
             Expr::RecurIn {
@@ -427,9 +444,15 @@ impl Checker<'_> {
                 self.widen_step_expr(wctx, cur, *source, st)?;
                 let mut mv = HashSet::new();
                 let mut rc = HashSet::new();
-                let mut ho = false;
-                self.collect_loop_mutations_in(wctx.dctx.file, *inner, &mut mv, &mut rc, &mut ho);
-                self.widen_invalidate_roots(cur, &mv, &rc, ho, wctx.via_param_defs);
+                let mut open_mut = OpenMutation::None;
+                self.collect_loop_mutations_detailed_in(
+                    wctx.dctx.file,
+                    *inner,
+                    &mut mv,
+                    &mut rc,
+                    &mut open_mut,
+                );
+                self.widen_invalidate_roots(cur, &mv, &rc, open_mut, wctx);
                 Some(())
             }
             Expr::With { .. } => None,
@@ -551,16 +574,16 @@ impl Checker<'_> {
         // General call: invalidate mutated args and, if open/shared, all non-confined live atoms.
         let mut mv = HashSet::new();
         let mut rc = HashSet::new();
-        let mut ho = false;
-        self.collect_call_mutations_in(
+        let mut open_mut = OpenMutation::None;
+        self.collect_call_mutations_detailed_in(
             wctx.dctx.file,
             callee,
             args.iter().copied(),
             &mut mv,
             &mut rc,
-            &mut ho,
+            &mut open_mut,
         );
-        self.widen_invalidate_roots(cur, &mv, &rc, ho, wctx.via_param_defs);
+        self.widen_invalidate_roots(cur, &mv, &rc, open_mut, wctx);
         Some(())
     }
 
@@ -590,11 +613,47 @@ impl Checker<'_> {
         cur: &mut Dbm,
         mutated_vars: &HashSet<DefinitionId>,
         resized_colls: &HashSet<DefinitionId>,
-        has_open: bool,
-        via_param_defs: &HashSet<DefinitionId>,
+        open_mut: OpenMutation,
+        wctx: &WidenCtx<'_>,
     ) {
-        if has_open {
-            self.widen_invalidate_non_confined_live(cur, via_param_defs);
+        match open_mut {
+            OpenMutation::None => {}
+            OpenMutation::EffectOnly => {
+                let empty_excluded = HashSet::new();
+                cur.forget_matching(|a| match a {
+                    Atom::Val(p) => {
+                        if !self.locals.live.contains(&p.root) {
+                            return false;
+                        }
+                        !(self.is_effect_preserved_root(
+                            p.root,
+                            wctx.current_mut_params,
+                            wctx.current_ref_params,
+                            true,
+                            &empty_excluded,
+                        ) && self.place_subtree_is_exclusive(p))
+                    }
+                    Atom::Len(p) => {
+                        if p.path.is_empty() && wctx.via_param_defs.contains(&p.root) {
+                            return false;
+                        }
+                        if !self.locals.live.contains(&p.root) {
+                            return false;
+                        }
+                        !(self.is_effect_preserved_root(
+                            p.root,
+                            wctx.current_mut_params,
+                            wctx.current_ref_params,
+                            true,
+                            &empty_excluded,
+                        ) && self.place_spine_is_exclusive(p))
+                    }
+                    _ => false,
+                });
+            }
+            OpenMutation::AnyLive => {
+                self.widen_invalidate_non_confined_live(cur, wctx.via_param_defs);
+            }
         }
         if !mutated_vars.is_empty() || !resized_colls.is_empty() {
             cur.forget_matching(|a| match a {

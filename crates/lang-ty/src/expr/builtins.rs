@@ -95,6 +95,9 @@ impl Checker<'_> {
         if !env.flags.shadow {
             env.merge_effects_from(&body_env);
         }
+        // A `derive` block is not a closure, so it may directly mutate outer `let mut` locals
+        // in `confined_locals`; apply loop-mutation invalidation on `body` before live invalidation.
+        self.invalidate_loop_mutations(env, body);
         self.invalidate_live(
             env,
             Code::E0533,

@@ -345,3 +345,14 @@ fn bad() -> () {
     --         ^ E0120
     ()
 }
+
+-- @case decl_reserved_keyword_rejected_as_binding_e0113 compile-fail E0113 stage=parse
+fn bad() -> int {
+    let decl = 1
+    --  ^ E0113
+    decl
+}
+
+-- @case decl_reserved_keyword_rejected_as_fn_name_e0113 compile-fail E0113 stage=parse
+fn decl() -> int { 1 }
+-- ^ E0113

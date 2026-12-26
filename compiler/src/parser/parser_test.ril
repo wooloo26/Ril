@@ -358,11 +358,11 @@ fn parses_record_fn_method_fields_and_rejects_invalid_forms() -> () {
     let ast = parse_ok(38, valid_src, FileKind::Module)
     let items = Arena::items(ast)
     Testing::assert(len(items) == 1)
-    let StmtKind::TypeDeclStmt(decl) = Arena::stmt(ast, items[0]).value.kind else {
+    let StmtKind::TypeDeclStmt(td) = Arena::stmt(ast, items[0]).value.kind else {
         Testing::fail("expected TypeDeclStmt")
         return ()
     }
-    let TypeDefinition::Data(ty_id) = decl.definition else {
+    let TypeDefinition::Data(ty_id) = td.definition else {
         Testing::fail("expected Data type definition")
         return ()
     }

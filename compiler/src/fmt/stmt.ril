@@ -286,7 +286,7 @@ pkg fn print_stmt(id: StmtId) @Fmt -> DocId {
     let vis = print_visibility(stmt.visibility)
     let body = match stmt.kind {
         StmtKind::Function(fun) -> Decl::print_function(vis, fun, stmt_span)
-        StmtKind::TypeDeclStmt(decl) -> Decl::print_type_decl(vis, decl, stmt_span)
+        StmtKind::TypeDeclStmt(td) -> Decl::print_type_decl(vis, td, stmt_span)
         StmtKind::Effect(name, generics, operations, spreads) ->
             Decl::print_effect(
                 vis,

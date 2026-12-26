@@ -81,7 +81,9 @@ impl Checker<'_> {
                     let actual = self.normalize(actual);
                     self.check_domain_bound(env, &mut local, param, &actual, span);
                 }
-                self.validate_static_checks(&mut local, param, &value, span);
+                if !self.hir.is_ctl_type(id) {
+                    self.validate_static_checks(&mut local, param, &value, span);
+                }
             }
             values.push(value);
         }
@@ -1232,6 +1234,12 @@ impl Checker<'_> {
             };
             if let Some(id) = self.resolve(subject.name.span) {
                 local.generics_mut().values.insert(id, input.clone());
+                if let GenericValue::Data(val) = input {
+                    let actual_ty = self.value_static_ty(env, val);
+                    if actual_ty != Ty::Unknown {
+                        local.generics_mut().value_param_tys.insert(id, actual_ty);
+                    }
+                }
             }
             let mut value_bindings: Vec<(&GenericParam, GenericValue)> =
                 vec![(subject, input.clone())];
@@ -1263,6 +1271,12 @@ impl Checker<'_> {
                     };
                     if let Some(id) = self.resolve(parameter.name.span) {
                         local.generics_mut().values.insert(id, value.clone());
+                        if let GenericValue::Data(val) = &value {
+                            let actual_ty = self.value_static_ty(env, val);
+                            if actual_ty != Ty::Unknown {
+                                local.generics_mut().value_param_tys.insert(id, actual_ty);
+                            }
+                        }
                     }
                     value_bindings.push((parameter, value));
                 }
@@ -1282,6 +1296,12 @@ impl Checker<'_> {
                     };
                     if let Some(id) = self.resolve(parameter.name.span) {
                         local.generics_mut().values.insert(id, value.clone());
+                        if let GenericValue::Data(val) = &value {
+                            let actual_ty = self.value_static_ty(env, val);
+                            if actual_ty != Ty::Unknown {
+                                local.generics_mut().value_param_tys.insert(id, actual_ty);
+                            }
+                        }
                     }
                     value_bindings.push((parameter, value));
                 }

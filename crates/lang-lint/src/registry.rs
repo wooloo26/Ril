@@ -1225,6 +1225,26 @@ pub const PREFER_RECUR_IN: LintDescriptor = LintDescriptor {
     tags: NO_TAGS,
     is_pedantic: false,
 };
+pub const PREFER_PRECONDITION_OVER_PANIC_GUARD: LintDescriptor = LintDescriptor {
+    id: "prefer_precondition_over_panic_guard",
+    category: LintCategory::Idiom,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Typed,
+    summary: "Leading `if <cond> { panic(...) }` guard on a private function can be expressed as a parameter refinement or `where` precondition",
+    fix_safety: None,
+    tags: NO_TAGS,
+    is_pedantic: false,
+};
+pub const REDUNDANT_TYPE_FN_GENERIC: LintDescriptor = LintDescriptor {
+    id: "redundant_type_fn_generic",
+    category: LintCategory::Idiom,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Typed,
+    summary: "Trailing closed-type-set generic parameter in an erased `type` function is used only once as a value parameter type; inline the closed type set directly",
+    fix_safety: Some(FixSafety::Safe),
+    tags: UNNECESSARY,
+    is_pedantic: false,
+};
 
 pub const ALL_LINTS: &[&LintDescriptor] = &[
     &CANNOT_SUPPRESS_ERROR,
@@ -1344,6 +1364,8 @@ pub const ALL_LINTS: &[&LintDescriptor] = &[
     &REDUNDANT_TYPE_QUOTE_ROUNDTRIP,
     &NESTED_ANGLE_GENERIC_ARG,
     &PREFER_RECUR_IN,
+    &PREFER_PRECONDITION_OVER_PANIC_GUARD,
+    &REDUNDANT_TYPE_FN_GENERIC,
 ];
 
 pub fn find_rule(id: &str) -> Option<&'static LintDescriptor> {

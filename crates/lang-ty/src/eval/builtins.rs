@@ -540,9 +540,11 @@ impl Checker<'_> {
                         AdtKind::Nominal => "Nominal",
                         AdtKind::Sum => "Sum",
                     },
-                    Ty::TypeValue(_) | Ty::TypeFn { .. } | Ty::Domain(_) | Ty::Refined(..) => {
-                        "Meta"
-                    }
+                    Ty::TypeValue(_)
+                    | Ty::TypeFn { .. }
+                    | Ty::Domain(_)
+                    | Ty::ImplicitParam(_)
+                    | Ty::Refined(..) => "Meta",
                 };
                 Ok(Value::Tag(tag.into(), Vec::new()))
             }

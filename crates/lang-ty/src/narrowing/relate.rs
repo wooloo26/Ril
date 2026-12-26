@@ -366,13 +366,13 @@ impl Checker<'_> {
                 // Soundness: if `right` mutates any variable/collection, drop invalidated `left` facts before `right`.
                 let mut mutated_vars = HashSet::new();
                 let mut resized_colls = HashSet::new();
-                let mut has_open = false;
-                self.collect_loop_mutations_in(
+                let mut open_mut = super::invalidate::OpenMutation::None;
+                self.collect_loop_mutations_detailed_in(
                     dctx.file,
                     *right,
                     &mut mutated_vars,
                     &mut resized_colls,
-                    &mut has_open,
+                    &mut open_mut,
                 );
                 for var in mutated_vars {
                     dbm.forget_matching(|a| matches!(a, Atom::Val(p) if p.root == var));
@@ -382,15 +382,36 @@ impl Checker<'_> {
                         |a| matches!(a, Atom::Len(p) | Atom::Val(p) if p.root == coll),
                     );
                 }
-                if has_open {
-                    dbm.forget_matching(|a| match a {
-                        Atom::Val(p) | Atom::Len(p) => {
-                            self.locals.live.contains(&p.root)
-                                && !(p.path.is_empty()
-                                    && self.locals.confined_locals.contains(&p.root))
-                        }
-                        _ => false,
-                    });
+                match open_mut {
+                    super::invalidate::OpenMutation::None => {}
+                    super::invalidate::OpenMutation::EffectOnly => {
+                        let empty = HashSet::new();
+                        dbm.forget_matching(|a| match a {
+                            Atom::Val(p) => {
+                                self.locals.live.contains(&p.root)
+                                    && !(self.is_effect_preserved_root(
+                                        p.root, &empty, &empty, false, &empty,
+                                    ) && self.place_subtree_is_exclusive(p))
+                            }
+                            Atom::Len(p) => {
+                                self.locals.live.contains(&p.root)
+                                    && !(self.is_effect_preserved_root(
+                                        p.root, &empty, &empty, false, &empty,
+                                    ) && self.place_spine_is_exclusive(p))
+                            }
+                            _ => false,
+                        });
+                    }
+                    super::invalidate::OpenMutation::AnyLive => {
+                        dbm.forget_matching(|a| match a {
+                            Atom::Val(p) | Atom::Len(p) => {
+                                self.locals.live.contains(&p.root)
+                                    && !(p.path.is_empty()
+                                        && self.locals.confined_locals.contains(&p.root))
+                            }
+                            _ => false,
+                        });
+                    }
                 }
                 self.relate_proofs_in_dbm(dctx, dbm, *right, truth);
             }

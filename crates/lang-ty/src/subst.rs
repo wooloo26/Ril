@@ -30,7 +30,15 @@ pub(super) fn substitute_effect_row(
 }
 
 pub(super) fn substitute(ty: &Ty, generics: &HashMap<DefinitionId, GenericValue>) -> Ty {
-    if generics.is_empty() {
+    substitute_eval(ty, generics, &HashMap::new())
+}
+
+pub(super) fn substitute_eval(
+    ty: &Ty,
+    generics: &HashMap<DefinitionId, GenericValue>,
+    value_param_tys: &HashMap<DefinitionId, Ty>,
+) -> Ty {
+    if generics.is_empty() && value_param_tys.is_empty() {
         return ty.clone();
     }
     transform(ty, &mut |ty| match ty {
@@ -41,6 +49,7 @@ pub(super) fn substitute(ty: &Ty, generics: &HashMap<DefinitionId, GenericValue>
                 None
             }
         }
+        Ty::ImplicitParam(id) => value_param_tys.get(id).cloned(),
         Ty::Callable(call) if !call.effect_vars.is_empty() => {
             let row = substitute_effect_row(
                 &EffectRow {

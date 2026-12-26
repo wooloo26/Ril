@@ -249,12 +249,13 @@ impl Checker<'_> {
                     );
                     return Ty::Unknown;
                 }
-                let prev_domain = std::mem::replace(&mut env.flags.allow_domain, false);
+                let prev_domain = std::mem::replace(&mut env.flags.allow_domain, true);
                 let mut lowered_params = Vec::with_capacity(params.len());
                 for &p in params {
                     let pt = self.type_expr(env, p);
                     lowered_params.push(pt);
                 }
+                env.flags.allow_domain = false;
                 let lowered_result = self.type_expr(env, *result);
                 env.flags.allow_domain = prev_domain;
                 Ty::TypeFn {

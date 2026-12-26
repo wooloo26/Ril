@@ -1046,3 +1046,128 @@ fn prefer_recur_in_detects_simple_range_and_container_loops_without_false_positi
     );
     Ok(())
 }
+
+#[test]
+fn prefer_precondition_over_panic_guard_rules_and_exclusions() -> Result<(), String> {
+    let src = concat!(
+        "-- 1. Private fn with solver-expressible leading panic guard: MUST warn\n",
+        "fn helper_bounds(xs: []int, i: int) -> int {\n",
+        "    if i < 0 || i >= len(xs) {\n",
+        "        panic(\"oob\")\n",
+        "    }\n",
+        "    xs[i]\n",
+        "}\n",
+        "-- 2. Public API boundary guard: MUST NOT warn\n",
+        "pub fn pub_bounds(xs: []int, i: int) -> int {\n",
+        "    if i < 0 || i >= len(xs) {\n",
+        "        panic(\"oob\")\n",
+        "    }\n",
+        "    xs[i]\n",
+        "}\n",
+        "-- 3. Fallible fn: handled by panic_in_fallible_fn, MUST NOT warn here\n",
+        "fn fallible_guard(n: int) -> !<int, str> {\n",
+        "    if n <= 0 {\n",
+        "        panic(\"bad\")\n",
+        "    }\n",
+        "    Ok(n)\n",
+        "}\n",
+        "-- 4. Non-solver call in guard: MUST NOT warn\n",
+        "fn is_bad(n: int) -> bool { n % 3 == 0 }\n",
+        "fn complex_guard(n: int) -> int {\n",
+        "    if is_bad(n) {\n",
+        "        panic(\"bad\")\n",
+        "    }\n",
+        "    n\n",
+        "}\n",
+        "-- 5. Mid-body panic guard (after local binding): MUST NOT warn\n",
+        "fn mid_body_guard(n: int) -> int {\n",
+        "    let doubled = n * 2\n",
+        "    if doubled < 0 {\n",
+        "        panic(\"neg\")\n",
+        "    }\n",
+        "    doubled\n",
+        "}\n",
+        "pub fn keep_used(xs: []int) -> int {\n",
+        "    let _ = fallible_guard(1)\n",
+        "    helper_bounds(xs, 0) + complex_guard(1) + mid_body_guard(1)\n",
+        "}\n",
+    );
+    let report = run(src, &LintConfig::default())?;
+    let hits: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "prefer_precondition_over_panic_guard")
+        .collect();
+    assert_eq!(
+        hits.len(),
+        1,
+        "expected exactly 1 prefer_precondition_over_panic_guard hit, got: {hits:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn redundant_type_fn_generic_lint_and_autofix() -> Result<(), String> {
+    let src = concat!(
+        "-- 1. Private single redundant generic: safe autofix\n",
+        "type MyNonNaN = \\x: F, F: Float -> x == x\n",
+        "-- 2. Private multi redundant generics + inline union: non-overlapping safe autofix\n",
+        "type BothOk = \\x: F, y: G, F: Float, G: int | f64 -> x == x && y == y\n",
+        "-- 3. Public redundant generic: Assist autofix (NOT applied by apply_safe_fixes)\n",
+        "pub type PubNonZeroF = \\x: F, F: Float -> x != 0.0\n",
+        "-- 4. Shared generic tying two value params: MUST NOT warn\n",
+        "pub type OrderedPair = \\a: T, b: T, T: Orderable -> a <= b\n",
+        "-- 5. Generic referenced in body: MUST NOT warn\n",
+        "pub type IsF32 = \\x: F, F: Float -> <F> == <f32> && x == x\n",
+        "-- 6. Already clean direct closed type set: MUST NOT warn\n",
+        "pub type CleanFloat = \\x: Float -> x == x\n",
+        "pub meta let KEEP = MyNonNaN<1.0> && BothOk<1.0, 2> && PubNonZeroF<1.0>\n",
+    );
+    let report = run(src, &LintConfig::default())?;
+    let hits: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "redundant_type_fn_generic")
+        .collect();
+    assert_eq!(
+        hits.len(),
+        4,
+        "expected 4 redundant_type_fn_generic hits (F, F, G, pub F), got: {hits:?}"
+    );
+    let pub_hit = hits.iter().find(|d| {
+        d.fixes
+            .iter()
+            .any(|f| f.safety == lang_source::fix::FixSafety::Assist)
+    });
+    assert!(
+        pub_hit.is_some(),
+        "expected public type fn fix to be FixSafety::Assist, got: {hits:?}"
+    );
+
+    let fixed = super::apply_safe_fixes(src, &report);
+    assert!(
+        fixed.contains("type MyNonNaN = \\x: Float -> x == x"),
+        "expected MyNonNaN fixed:\n{fixed}"
+    );
+    assert!(
+        fixed.contains("type BothOk = \\x: Float, y: int | f64 -> x == x && y == y"),
+        "expected BothOk multi-param fixed cleanly:\n{fixed}"
+    );
+    assert!(
+        fixed.contains("pub type PubNonZeroF = \\x: F, F: Float -> x != 0.0"),
+        "expected pub type fn NOT modified by safe-only fix:\n{fixed}"
+    );
+
+    let after = run(&fixed, &LintConfig::default())?;
+    let remaining: Vec<_> = after
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "redundant_type_fn_generic")
+        .collect();
+    assert_eq!(
+        remaining.len(),
+        1,
+        "expected only PubNonZeroF to remain after safe fixes, got: {remaining:?}\nfixed:\n{fixed}"
+    );
+    Ok(())
+}

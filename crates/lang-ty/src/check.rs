@@ -322,9 +322,11 @@ pub(super) struct InferState {
 pub(super) struct LocalAuthoritySets {
     pub(super) live: HashSet<DefinitionId>,
     pub(super) confined_locals: HashSet<DefinitionId>,
+    pub(super) unaliased_ref_params: HashSet<DefinitionId>,
     pub(super) exclusive_mut_locals: HashSet<DefinitionId>,
     pub(super) shared_live: HashSet<DefinitionId>,
     pub(super) captured_locals: HashSet<DefinitionId>,
+    pub(super) shared_escaped_locals: HashSet<DefinitionId>,
 }
 
 #[derive(Default)]
@@ -1120,7 +1122,8 @@ impl<'a> Checker<'a> {
             | Ty::Callable(_)
             | Ty::TypeFn { .. }
             | Ty::TypeValue(_)
-            | Ty::Domain(_) => Some(false),
+            | Ty::Domain(_)
+            | Ty::ImplicitParam(_) => Some(false),
             Ty::Adt(adt) => match adt.kind {
                 super::AdtKind::Sum => Some(!crate::program::is_pure_tag_sum_def(
                     self.hir,
@@ -1235,6 +1238,7 @@ impl<'a> Checker<'a> {
             | Ty::TypeValue(_)
             | Ty::TypeFn { .. }
             | Ty::Domain(_)
+            | Ty::ImplicitParam(_)
             | Ty::Literal(_) => Some(false),
             Ty::Refined(base, _) => self.is_thread_local_ty(env, base, active),
             Ty::Callable(sig) => {
@@ -1515,7 +1519,12 @@ impl<'a> Checker<'a> {
     ) -> Option<Option<(u64, u64)>> {
         let target = self.normalize(ty);
         match &target {
-            Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown | Ty::Domain(_) => None,
+            Ty::Param(_)
+            | Ty::ImplicitParam(_)
+            | Ty::Infer(_)
+            | Ty::Projection(..)
+            | Ty::Unknown
+            | Ty::Domain(_) => None,
             Ty::Unit | Ty::Never => Some(Some((0, 1))),
             Ty::Bool => Some(Some((1, 1))),
             Ty::F32 => Some(Some((4, 4))),
@@ -2118,6 +2127,7 @@ impl<'a> Checker<'a> {
             Ty::Callable(_)
             | Ty::TypeFn { .. }
             | Ty::Param(_)
+            | Ty::ImplicitParam(_)
             | Ty::Domain(_)
             | Ty::Infer(_)
             | Ty::Projection(..)

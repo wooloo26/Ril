@@ -248,11 +248,7 @@ fn parse_statement(context: DeclContext) @Parser -> new !<StmtId, Diagnostic> {
     let is_let_type = type_mod == Some(ContextualTypeModifier::Let)
     let cur_t = State::text()
     let is_type_decl = cur_t == "type" || is_linear_type || is_let_type
-    let is_decl_block = Token::contextual_decl_at(
-        Parser::tokens(),
-        Parser::source(),
-        Parser::pos(),
-    )
+    let is_decl_block = State::at_kind(Kind::Keyword(Kw::Decl))
     let is_decl = cur_t == "fn" || cur_t == "eff" || cur_t == "sub" || is_type_decl || is_decl_block
     if is_decl_block && is_meta {
         return Err(Diag::error(
@@ -419,9 +415,9 @@ fn parse_statement(context: DeclContext) @Parser -> new !<StmtId, Diagnostic> {
         | StmtKind::Resource(_)
         | StmtKind::Defer(_)
         | StmtKind::EffectAlias(..) -> true
-        StmtKind::TypeDeclStmt(decl) ->
-            decl.kind == TypeKind::Alias &&
-                match decl.definition {
+        StmtKind::TypeDeclStmt(td) ->
+            td.kind == TypeKind::Alias &&
+                match td.definition {
                     TypeDefinition::Sum(_) -> false
                     _ -> true
                 }

@@ -203,9 +203,12 @@ impl TypedProgram {
 
     fn classify_layout_inner(&self, ty: &Ty, active: &mut Vec<DefinitionId>) -> TypeLayout {
         match ty {
-            Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown | Ty::Domain(_) => {
-                TypeLayout::Unknown
-            }
+            Ty::Param(_)
+            | Ty::ImplicitParam(_)
+            | Ty::Infer(_)
+            | Ty::Projection(..)
+            | Ty::Unknown
+            | Ty::Domain(_) => TypeLayout::Unknown,
             Ty::Unit | Ty::Never | Ty::Bool | Ty::F32 | Ty::Literal(Value::Bool(_)) => {
                 TypeLayout::ImmediateScalar
             }
@@ -411,6 +414,7 @@ impl TypedProgram {
     ) -> Option<u64> {
         match ty {
             Ty::Param(_)
+            | Ty::ImplicitParam(_)
             | Ty::Infer(_)
             | Ty::Projection(..)
             | Ty::Unknown
@@ -677,7 +681,12 @@ impl TypedProgram {
         active: &mut Vec<DefinitionId>,
     ) -> Option<Option<(u64, u64)>> {
         match ty {
-            Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown | Ty::Domain(_) => None,
+            Ty::Param(_)
+            | Ty::ImplicitParam(_)
+            | Ty::Infer(_)
+            | Ty::Projection(..)
+            | Ty::Unknown
+            | Ty::Domain(_) => None,
             Ty::Unit | Ty::Never => Some(Some((0, 1))),
             Ty::Bool => Some(Some((1, 1))),
             Ty::F32 => Some(Some((4, 4))),

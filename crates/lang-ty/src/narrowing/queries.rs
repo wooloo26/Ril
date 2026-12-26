@@ -204,7 +204,13 @@ impl Checker<'_> {
     pub(crate) fn is_float_scalar_in(&self, generics: &GenericEnv, ty: &Ty) -> bool {
         match self.normalize(ty).erased_base() {
             Ty::F32 | Ty::F64 => true,
-            Ty::Param(id) => generics.domains.get(&id).is_some_and(|dom| {
+            Ty::Domain(dom) => {
+                !dom.is_empty()
+                    && dom
+                        .iter()
+                        .all(|t| matches!(self.normalize(t).erased_base(), Ty::F32 | Ty::F64))
+            }
+            Ty::Param(id) | Ty::ImplicitParam(id) => generics.domains.get(&id).is_some_and(|dom| {
                 !dom.is_empty()
                     && dom
                         .iter()
@@ -217,7 +223,16 @@ impl Checker<'_> {
     pub(crate) fn float_scalar_includes_f32_in(&self, generics: &GenericEnv, ty: &Ty) -> bool {
         match self.normalize(ty).erased_base() {
             Ty::F32 => true,
-            Ty::Param(id) => generics.domains.get(&id).is_some_and(|dom| {
+            Ty::Domain(dom) => {
+                !dom.is_empty()
+                    && dom
+                        .iter()
+                        .all(|t| matches!(self.normalize(t).erased_base(), Ty::F32 | Ty::F64))
+                    && dom
+                        .iter()
+                        .any(|t| self.normalize(t).erased_base() == Ty::F32)
+            }
+            Ty::Param(id) | Ty::ImplicitParam(id) => generics.domains.get(&id).is_some_and(|dom| {
                 !dom.is_empty()
                     && dom
                         .iter()
@@ -243,7 +258,10 @@ impl Checker<'_> {
     ) -> bool {
         match self.normalize(ty) {
             Ty::F32 | Ty::F64 => true,
-            Ty::Param(id) => generics.domains.get(&id).is_none_or(|dom| {
+            Ty::Domain(dom) => dom
+                .iter()
+                .any(|t| self.ty_contains_f64_rec(generics, t, seen)),
+            Ty::Param(id) | Ty::ImplicitParam(id) => generics.domains.get(&id).is_none_or(|dom| {
                 dom.iter()
                     .any(|t| self.ty_contains_f64_rec(generics, t, seen))
             }),

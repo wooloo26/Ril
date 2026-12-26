@@ -115,6 +115,8 @@ impl Default for CheckFlags {
 pub(super) struct FnCtx {
     pub(super) current_fn: Option<DefinitionId>,
     pub(super) param_defs: HashSet<DefinitionId>,
+    pub(super) current_mut_params: HashSet<DefinitionId>,
+    pub(super) current_ref_params: HashSet<DefinitionId>,
     pub(super) via_param_defs: HashSet<DefinitionId>,
     pub(super) expected_return: Option<Ty>,
     pub(super) inferred_return: Option<usize>,
@@ -138,6 +140,7 @@ pub(super) enum SymVal {
 #[derive(Clone, Default)]
 pub(super) struct GenericEnv {
     pub(super) values: HashMap<DefinitionId, GenericValue>,
+    pub(super) value_param_tys: HashMap<DefinitionId, Ty>,
     pub(super) sym_values: HashMap<DefinitionId, SymVal>,
     pub(super) sym_param_preds: Vec<crate::solver::ProofPred<crate::RefinementAtom>>,
     pub(super) domains: HashMap<DefinitionId, Vec<Ty>>,

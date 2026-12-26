@@ -203,8 +203,7 @@ impl Parser<'_> {
         let is_linear_type = type_modifier == Some(ContextualTypeModifier::Linear);
         let is_let_type = type_modifier == Some(ContextualTypeModifier::Let);
         let is_type_decl = self.is("type") || is_linear_type || is_let_type;
-        let is_decl_block =
-            crate::lexer::contextual_decl_at(self.tokens, self.file.text(), self.pos);
+        let is_decl_block = self.current().kind == Kind::Keyword(Kw::Decl);
         let declaration =
             matches!(self.text(), "fn" | "eff" | "sub") || is_type_decl || is_decl_block;
         if is_decl_block && meta {
@@ -277,7 +276,7 @@ impl Parser<'_> {
                 StmtKind::Sub { name, items }
             }
             "eff" => self.effect()?,
-            "decl" if is_decl_block => self.decl_block()?,
+            "decl" => self.decl_block()?,
             "use" => {
                 let next_kind = self.tokens.get(self.pos + 1).map(|t| t.kind);
                 if matches!(next_kind, Some(Kind::At))
@@ -684,9 +683,7 @@ impl Parser<'_> {
             | Kind::RawBytes
             | Kind::Ident(IdentKind::Pascal | IdentKind::Constant) => true,
             Kind::Ident(IdentKind::Value) => {
-                if contextual_type_modifier_at(self.tokens, self.file.text(), self.pos).is_some()
-                    || crate::lexer::contextual_decl_at(self.tokens, self.file.text(), self.pos)
-                {
+                if contextual_type_modifier_at(self.tokens, self.file.text(), self.pos).is_some() {
                     return false;
                 }
                 if self.text() == "linear"
@@ -1596,7 +1593,7 @@ impl Parser<'_> {
     }
 
     fn decl_block(&mut self) -> Result<StmtKind> {
-        self.bump(); // contextual "decl"
+        self.bump(); // "decl"
         let name = self.name(Some(Word::Pascal), false)?;
         self.require(":")?;
         let first = self.decl_target_segment()?;

@@ -262,7 +262,10 @@ impl Checker<'_> {
                             let mut diag = lang_source::diag::Diagnostic::error(
                                 Code::E0362,
                                 span,
-                                "slice bounds are not statically proved in range; use '?[lo..hi]' or guard bounds before slicing",
+                                "slice bounds are not statically proved in range",
+                            )
+                            .with_help(
+                                "add a parameter refinement or `where` precondition (e.g. `|> 0..=Len<xs>`), or use checked slicing `?[lo..hi]`",
                             );
                             if let Some(be) = base_expr
                                 && let Some(place) = self.resolve_place(env, be)
@@ -337,10 +340,15 @@ impl Checker<'_> {
                     if self.is_proved_map_index(env, base_expr, index) {
                         self.proofs.proved_ops.insert(span);
                     } else {
-                        self.error(
-                            Code::E0362,
-                            span,
-                            "map key is not statically proved present; use '?[k]', 'if in(k, m)', 'if m?[k] != None', or require '|> In<m>'",
+                        self.diagnostics.push(
+                            lang_source::diag::Diagnostic::error(
+                                Code::E0362,
+                                span,
+                                "map key is not statically proved present",
+                            )
+                            .with_help(
+                                "require `|> In<m>`, check with `if in(k, m)` / `if m?[k] != None`, or use checked indexing `m?[k]`",
+                            ),
                         );
                     }
                 } else if self.is_proved_map_index(env, base_expr, index) {
@@ -355,7 +363,10 @@ impl Checker<'_> {
                         let mut diag = lang_source::diag::Diagnostic::error(
                             Code::E0362,
                             span,
-                            "index is not statically proved in bounds; use '?[i]', '|> InBounds<xs>', or guard '0 <= i && i < len(xs)'",
+                            "index is not statically proved in bounds",
+                        )
+                        .with_help(
+                            "add a parameter refinement or `where` precondition (e.g. `|> InBounds<xs>`, `|> NonEmpty`), or use checked indexing `xs?[i]`",
                         );
                         if let Some(be) = base_expr
                             && let Some(place) = self.resolve_place(env, be)

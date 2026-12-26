@@ -1133,6 +1133,16 @@ fn analyze_with_mode_inner(
                 diag = diag.with_note(detail);
             }
         }
+        if code == Code::E0628
+            && violation
+                .witness
+                .iter()
+                .any(|s| s.cause == Some(crate::behavior::WitnessCause::BigIntOverflow))
+        {
+            diag = diag.with_help(
+                "bound operands with narrow range refinements (e.g. `U8`..`U62`, `I8`..`I32`), add a `where` bound, or use `Sys::Bits` wrapping/saturating ops",
+            );
+        }
         analyzer.error_diag(diag);
     }
     (analysis, analyzer.diagnostics)

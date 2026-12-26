@@ -115,6 +115,9 @@ impl Checker<'_> {
             None
         };
         let mut local = env.clone();
+        local.fn_ctx_mut().current_mut_params.clear();
+        local.fn_ctx_mut().current_ref_params.clear();
+        local.fn_ctx_mut().via_param_defs.clear();
         local.flow.refinements.unpacked.clear();
         // Closures may be invoked after outer live/var bindings are mutated; wipe all outer live facts.
         local

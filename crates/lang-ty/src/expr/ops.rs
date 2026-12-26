@@ -415,7 +415,8 @@ impl Checker<'_> {
             && expected.is_none_or(|e| {
                 let eb = self.normalize(e).erased_base();
                 eb != Ty::F32
-                    && !(matches!(eb, Ty::Param(_)) && self.is_float_scalar_in(&env.generics, &eb))
+                    && !(matches!(eb, Ty::Param(_) | Ty::ImplicitParam(_))
+                        && self.is_float_scalar_in(&env.generics, &eb))
             })
             && matches!(
                 name,
@@ -470,7 +471,7 @@ impl Checker<'_> {
             let b_norm = self.normalize(&b);
             let b_base = b_norm.erased_base();
             let left_exp = if b_base == Ty::F32
-                || (matches!(b_base, Ty::Param(_))
+                || (matches!(b_base, Ty::Param(_) | Ty::ImplicitParam(_))
                     && self.is_float_scalar_in(&env.generics, &b_base))
             {
                 Some(&b_base)
@@ -735,6 +736,13 @@ impl Checker<'_> {
     ) -> bool {
         match ty {
             Ty::Callable(_) => false,
+            Ty::Domain(members) => members.iter().all(|m| self.equatable(env, m, seen)),
+            Ty::ImplicitParam(id) => env
+                .generics
+                .domains
+                .get(id)
+                .cloned()
+                .is_none_or(|ms| ms.iter().all(|m| self.equatable(env, m, seen))),
             Ty::Literal(_) => true,
             Ty::Refined(base, _) => self.equatable(env, base, seen),
             Ty::Array(item) => self.equatable(env, &item.ty, seen),
@@ -793,11 +801,14 @@ impl Checker<'_> {
             break;
         }
         let valid_type = match &current {
-            Ty::Param(id) => env
+            Ty::Param(id) | Ty::ImplicitParam(id) => env
                 .generics
                 .domains
                 .get(id)
                 .is_some_and(|domain| domain.iter().all(|item| valid.contains(item))),
+            Ty::Domain(domain) => {
+                !domain.is_empty() && domain.iter().all(|item| valid.contains(item))
+            }
             Ty::Unknown | Ty::Never => true,
             Ty::Infer(_) => false,
             _ => valid.contains(&current),
@@ -826,6 +837,11 @@ impl Checker<'_> {
                     Ty::Int => Ty::Int,
                     Ty::F32 => Ty::F32,
                     Ty::F64 => Ty::F64,
+                    Ty::Param(_) | Ty::ImplicitParam(_)
+                        if self.is_float_scalar_in(&env.generics, &val_base) =>
+                    {
+                        val_base
+                    }
                     Ty::Unknown | Ty::Never | Ty::Infer(_) => {
                         let inferred = start
                             .or(*end)

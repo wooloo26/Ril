@@ -121,6 +121,15 @@ pub(super) fn walk_stmt(
             proofs::check_redundant_proof_base_types(ctx, env, fun);
             proofs::check_redundant_generic_proof_base_types(ctx, env, &fun.generics);
             proofs::check_proof_placement(ctx, typed, ast, src, fun);
+            proofs::check_prefer_precondition_over_panic_guard(
+                ctx,
+                env,
+                spanned.value.visibility,
+                &spanned.value.attrs,
+                fun,
+                fn_fallible,
+                flags.file_path,
+            );
             for p in &fun.signature.params {
                 if let Some(pat) = p.pattern {
                     exprs::walk_pattern(ctx, env, pat);
@@ -145,8 +154,15 @@ pub(super) fn walk_stmt(
         }
         StmtKind::Type(decl) => {
             proofs::check_redundant_generic_proof_base_types(ctx, env, &decl.generics);
-            if let TypeDefinition::Function(params, _) = &decl.definition {
+            if let TypeDefinition::Function(params, body) = &decl.definition {
                 proofs::check_redundant_generic_proof_base_types(ctx, env, params);
+                proofs::check_redundant_type_fn_generic(
+                    ctx,
+                    env,
+                    spanned.value.visibility,
+                    params,
+                    *body,
+                );
             }
         }
         StmtKind::Effect {

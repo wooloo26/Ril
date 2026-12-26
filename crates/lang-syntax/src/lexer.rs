@@ -37,6 +37,7 @@ impl IdentKind {
 #[repr(u8)]
 pub enum Kw {
     As,
+    Decl,
     Defer,
     Derive,
     Eff,
@@ -75,6 +76,7 @@ impl Kw {
     pub fn parse(word: &str) -> Option<Self> {
         match word {
             "as" => Some(Self::As),
+            "decl" => Some(Self::Decl),
             "defer" => Some(Self::Defer),
             "derive" => Some(Self::Derive),
             "eff" => Some(Self::Eff),
@@ -107,6 +109,7 @@ impl Kw {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::As => "as",
+            Self::Decl => "decl",
             Self::Defer => "defer",
             Self::Derive => "derive",
             Self::Eff => "eff",
@@ -137,7 +140,7 @@ impl Kw {
 
     pub const fn semantic_role(self) -> KwSemanticRole {
         match self {
-            Self::Let | Self::Var | Self::Fn | Self::Type | Self::Eff | Self::Sub => {
+            Self::Decl | Self::Eff | Self::Fn | Self::Let | Self::Sub | Self::Type | Self::Var => {
                 KwSemanticRole::Declaration
             }
             Self::Pub
@@ -204,9 +207,9 @@ impl Prim {
 }
 
 pub const KEYWORDS: &[&str] = &[
-    "as", "defer", "derive", "eff", "else", "fn", "if", "in", "infer", "let", "match", "meta",
-    "mut", "new", "pkg", "pub", "recur", "ref", "return", "sub", "type", "use", "var", "via",
-    "where", "with",
+    "as", "decl", "defer", "derive", "eff", "else", "fn", "if", "in", "infer", "let", "match",
+    "meta", "mut", "new", "pkg", "pub", "recur", "ref", "return", "sub", "type", "use", "var",
+    "via", "where", "with",
 ];
 
 pub const PRIMITIVES: &[&str] = &["bool", "int", "f32", "f64", "str", "bytes", "never"];
@@ -499,23 +502,6 @@ pub fn contextual_type_modifier_at(
         return Some(ContextualTypeModifier::Let);
     }
     None
-}
-
-/// Returns `true` when `tokens[idx]` is the contextual `decl` keyword introducing a
-/// named target-scoped foreign declaration block (`decl Sqlite: c { ... }`).
-///
-/// Requires the following token to be a `Pascal` identifier so `decl` remains a normal
-/// identifier in bindings and expressions (`let decl = 1`, `decl / x`, `decl(x)`).
-pub fn contextual_decl_at(tokens: &[Token], text: &str, idx: usize) -> bool {
-    let Some(tok) = tokens.get(idx) else {
-        return false;
-    };
-    if tok.kind != Kind::Ident(IdentKind::Value) || tok_slice(tokens, text, idx) != Some("decl") {
-        return false;
-    }
-    tokens
-        .get(idx + 1)
-        .is_some_and(|next| next.kind == Kind::Ident(IdentKind::Pascal))
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

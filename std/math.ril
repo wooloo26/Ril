@@ -3,24 +3,24 @@
 use std/prim::(Finite, Float, IffFinite, IffNaN, Implies, NonNaN, Ordering)
 
 -- Static postcondition asserting `res` is finite whenever `x` is finite.
-pub type FinitePreserving = \res: F, x: F, F: Float -> Implies<Finite<x>, Finite<res>>
+pub type FinitePreserving = \res: Float, x: Float -> Implies<Finite<x>, Finite<res>>
 
 -- Static postcondition for `sqrt`: finite non-negative input yields finite non-negative result.
-pub type SqrtPost = \res: F, x: F, F: Float ->
+pub type SqrtPost = \res: Float, x: Float ->
     Implies<(Finite<x> && x >= 0.0), (Finite<res> && res >= 0.0)>
 
 -- Static postcondition for bounded trig functions (`sin`, `cos`) on finite inputs.
-pub type UnitTrigPost = \res: F, x: F, F: Float -> Implies<Finite<x>, (-1.0 <= res && res <= 1.0)>
+pub type UnitTrigPost = \res: Float, x: Float -> Implies<Finite<x>, (-1.0 <= res && res <= 1.0)>
 
 -- Static postcondition for `exp`: non-NaN input yields non-NaN non-negative result.
-pub type ExpPost = \res: F, x: F, F: Float -> Implies<NonNaN<x>, (NonNaN<res> && res >= 0.0)>
+pub type ExpPost = \res: Float, x: Float -> Implies<NonNaN<x>, (NonNaN<res> && res >= 0.0)>
 
 -- Static postcondition for `abs`: preserves finiteness and yields non-negative result for non-NaN input.
-pub type AbsPost = \res: F, x: F, F: Float ->
+pub type AbsPost = \res: Float, x: Float ->
     Implies<NonNaN<x>, (NonNaN<res> && res >= 0.0)> && Implies<Finite<x>, Finite<res>>
 
 -- Static postcondition for `min` and `max`: finite inputs yield finite result.
-pub type MinMaxPost = \res: F, a: F, b: F, F: Float ->
+pub type MinMaxPost = \res: Float, a: Float, b: Float ->
     Implies<(Finite<a> && Finite<b>), Finite<res>>
 
 -- Static postcondition for `clamp`: non-NaN inputs with `lo <= hi` yield `lo <= res <= hi`.

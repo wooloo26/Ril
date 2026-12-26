@@ -451,11 +451,16 @@ impl Checker<'_> {
         };
 
         // 2. Sound call invalidation (including plain args containing writable/shared member schemas!).
+        let is_effect_op = def_id.is_some_and(|id| self.hir.operation_effect(id).is_some());
+        let is_ctl_transfer = is_ctl_resume
+            || def_id
+                .is_some_and(|id| self.hir.intrinsic(id) == Some(lang_hir::Intrinsic::UnwindCtl));
         let pop_proved_nonempty = self.apply_call_invalidation(
             env,
             &call,
             mutation_kind,
-            is_ctl_resume,
+            is_ctl_transfer,
+            is_effect_op,
             call_args,
             &bound.arg_by_formal,
             span,

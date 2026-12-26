@@ -296,7 +296,7 @@ impl Checker<'_> {
                                 Ty::Adt(adt) if self.hir.is_sys_buffer(adt.definition)
                             )
                         });
-                        let is_unaliased_ref = self.locals.confined_locals.contains(&p.root)
+                        let is_unaliased_ref = self.locals.unaliased_ref_params.contains(&p.root)
                             && self.locals.shared_live.is_empty();
                         if (is_sys_buf || is_unaliased_ref)
                             && self.hir.definition(p.root).stmt.is_none()
@@ -395,7 +395,17 @@ impl Checker<'_> {
         }
         local.fn_ctx_mut().expected_return = Some(call.result.clone());
         local.fn_ctx_mut().inferred_return = None;
+        local.fn_ctx_mut().current_mut_params.clear();
+        local.fn_ctx_mut().current_ref_params.clear();
         local.fn_ctx_mut().via_param_defs.clear();
+        let prev_local_escapes = if let Some(body) = fun.body {
+            let prev_captured = std::mem::take(&mut self.locals.captured_locals);
+            let prev_shared_escaped = std::mem::take(&mut self.locals.shared_escaped_locals);
+            self.collect_captured_locals(local.ctx.file, body, &fun.helpers);
+            Some((prev_captured, prev_shared_escaped))
+        } else {
+            None
+        };
         for (index, (p, ty)) in fun
             .signature
             .params
@@ -413,14 +423,20 @@ impl Checker<'_> {
                     && let Some(param_id) = self.resolve(name.span)
                 {
                     self.locals.live.insert(param_id);
-                    if p.mode == Mode::Shared {
+                    if p.mode == Mode::Shared
+                        || self.locals.shared_escaped_locals.contains(&param_id)
+                    {
                         self.locals.shared_live.insert(param_id);
                     } else if matches!(p.mode, Mode::Mut | Mode::New) {
                         self.locals.exclusive_mut_locals.insert(param_id);
+                        if !self.locals.captured_locals.contains(&param_id) {
+                            local.fn_ctx_mut().current_mut_params.insert(param_id);
+                        }
                     } else if p.mode == Mode::Ref
                         && !self.locals.captured_locals.contains(&param_id)
                     {
-                        self.locals.confined_locals.insert(param_id);
+                        self.locals.unaliased_ref_params.insert(param_id);
+                        local.fn_ctx_mut().current_ref_params.insert(param_id);
                     } else if p.mode == Mode::Via
                         && !self.locals.captured_locals.contains(&param_id)
                     {
@@ -571,8 +587,6 @@ impl Checker<'_> {
         self.collect_export_proofs(local.ctx.file, id, fun);
         if let Some(body) = fun.body {
             let infer_mark = self.pending_infer_checks.len();
-            let prev_captured = std::mem::take(&mut self.locals.captured_locals);
-            self.collect_captured_locals(local.ctx.file, body, &fun.helpers);
             local.fn_ctx_mut().current_fn = Some(id);
             local.fn_ctx_mut().return_scope = Some(self.ast(local.ctx.file).expr(body).span);
             let rank_measures = self.where_proofs_rank_measures(&fun.signature.where_proofs);
@@ -634,8 +648,14 @@ impl Checker<'_> {
                     "mutable invariant not restored before function exit",
                 );
             }
-            self.locals.captured_locals = prev_captured;
+            if let Some((prev_captured, prev_shared_escaped)) = prev_local_escapes {
+                self.locals.captured_locals = prev_captured;
+                self.locals.shared_escaped_locals = prev_shared_escaped;
+            }
             self.drain_pending_infer_checks(infer_mark);
+        } else if let Some((prev_captured, prev_shared_escaped)) = prev_local_escapes {
+            self.locals.captured_locals = prev_captured;
+            self.locals.shared_escaped_locals = prev_shared_escaped;
         }
     }
 
@@ -681,6 +701,7 @@ impl Checker<'_> {
         struct CapturedLocalsCollector<'a> {
             hir: &'a lang_hir::Program,
             captured: &'a mut HashSet<DefinitionId>,
+            shared_escaped: &'a mut HashSet<DefinitionId>,
         }
 
         impl<'ast> AstVisitor<'ast> for CapturedLocalsCollector<'_> {
@@ -694,6 +715,9 @@ impl Checker<'_> {
                 let span = ast.expr(handler.value).span;
                 for (_, id) in self.hir.references_within(span) {
                     self.captured.insert(id);
+                    if handler.mode == Mode::Shared {
+                        self.shared_escaped.insert(id);
+                    }
                 }
             }
 
@@ -708,24 +732,76 @@ impl Checker<'_> {
                         }
                         self.visit_stmt_list(ast, &nested.helpers);
                     }
+                    StmtKind::Binding(binding) => {
+                        if binding.storage.mode == Mode::Shared
+                            && let Some(val) = binding.value
+                        {
+                            let span = ast.expr(val).span;
+                            for (_, ref_id) in self.hir.references_within(span) {
+                                self.shared_escaped.insert(ref_id);
+                            }
+                        }
+                        walk_stmt(self, ast, id);
+                    }
                     _ => walk_stmt(self, ast, id),
                 }
             }
 
             fn visit_expr(&mut self, ast: &'ast syntax::Ast, id: syntax::ExprId) {
-                if let syntax::Expr::Closure { body, .. } = &ast.expr(id).value {
-                    let span = ast.expr(*body).span;
-                    for (_, ref_id) in self.hir.references_within(span) {
-                        let def_span = self.hir.definition(ref_id).name.span;
-                        if !(def_span.file == span.file
-                            && def_span.start >= span.start
-                            && def_span.end <= span.end)
-                        {
-                            self.captured.insert(ref_id);
+                match &ast.expr(id).value {
+                    syntax::Expr::Closure { body, .. } => {
+                        let span = ast.expr(*body).span;
+                        for (_, ref_id) in self.hir.references_within(span) {
+                            let def_span = self.hir.definition(ref_id).name.span;
+                            if !(def_span.file == span.file
+                                && def_span.start >= span.start
+                                && def_span.end <= span.end)
+                            {
+                                self.captured.insert(ref_id);
+                            }
+                        }
+                        self.visit_expr(ast, *body);
+                        return;
+                    }
+                    syntax::Expr::Unary { op, value } if op.value == "^mut" => {
+                        let span = ast.expr(*value).span;
+                        for (_, ref_id) in self.hir.references_within(span) {
+                            self.shared_escaped.insert(ref_id);
                         }
                     }
-                    self.visit_expr(ast, *body);
-                    return;
+                    syntax::Expr::Call { args, .. } => {
+                        for arg in args {
+                            if arg.mode == Mode::Shared {
+                                let span = ast.expr(arg.value).span;
+                                for (_, ref_id) in self.hir.references_within(span) {
+                                    self.shared_escaped.insert(ref_id);
+                                }
+                            }
+                        }
+                    }
+                    syntax::Expr::Pipeline { mode, value, .. } if *mode == Mode::Shared => {
+                        let span = ast.expr(*value).span;
+                        for (_, ref_id) in self.hir.references_within(span) {
+                            self.shared_escaped.insert(ref_id);
+                        }
+                    }
+                    syntax::Expr::Record { fields, .. } => {
+                        for field in fields {
+                            if field.storage.mode == Mode::Shared {
+                                if let Some(val) = field.value {
+                                    let span = ast.expr(val).span;
+                                    for (_, ref_id) in self.hir.references_within(span) {
+                                        self.shared_escaped.insert(ref_id);
+                                    }
+                                } else {
+                                    for (_, ref_id) in self.hir.references_within(field.name.span) {
+                                        self.shared_escaped.insert(ref_id);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
                 }
                 walk_expr(self, ast, id);
             }
@@ -735,6 +811,7 @@ impl Checker<'_> {
         let mut collector = CapturedLocalsCollector {
             hir: self.hir,
             captured: &mut self.locals.captured_locals,
+            shared_escaped: &mut self.locals.shared_escaped_locals,
         };
         collector.visit_expr(ast, expr);
         collector.visit_stmt_list(ast, helpers);
@@ -972,13 +1049,15 @@ impl Checker<'_> {
                             .is_some_and(|t| self.normalize(&t).contains_live_member_schema());
                     if bound_live {
                         self.locals.live.insert(id);
-                        if storage.mode == Mode::Shared {
+                        let shared_escaped = self.locals.shared_escaped_locals.contains(&id);
+                        if storage.mode == Mode::Shared || shared_escaped {
                             self.locals.shared_live.insert(id);
                         } else if storage.mode == Mode::Mut && !storage.variable {
                             self.locals.exclusive_mut_locals.insert(id);
                         }
                         let is_confined = self.hir.definition(id).kind == DefinitionKind::Local
                             && !self.locals.captured_locals.contains(&id)
+                            && !shared_escaped
                             && ((storage.mode == Mode::Mut && !storage.variable)
                                 || (storage.variable
                                     && storage.mode == Mode::Plain

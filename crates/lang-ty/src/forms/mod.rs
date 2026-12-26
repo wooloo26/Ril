@@ -315,11 +315,20 @@ impl Checker<'_> {
             if !is_value_generic_param(param) {
                 continue;
             }
-            if let Some(&ty_id) = param.bound.first() {
-                let base = self.type_expr(env, ty_id);
+            if !param.bound.is_empty() {
+                let allow_dom =
+                    env.flags.checking_type_template || env.ctx.phase == Phase::TypeEval;
+                let base = self
+                    .resolve_value_param_bound_ty(env, &param.bound, allow_dom)
+                    .unwrap_or(Ty::Unknown);
                 let (ty, _) = self.apply_type_pipe_guards(env, base, &param.guards);
                 if let Some(id) = self.resolve(param.name.span) {
-                    self.bindings.insert(id, ty);
+                    if allow_dom && let Ty::Domain(members) = self.normalize(&ty) {
+                        env.generics_mut().domains.insert(id, members);
+                        self.bindings.insert(id, Ty::ImplicitParam(id));
+                    } else {
+                        self.bindings.insert(id, ty);
+                    }
                 }
             } else {
                 unresolved.push(param);

@@ -2,10 +2,22 @@
 -- and symmetric consumption primitives (`Ctl::resume`, `Ctl::unwind`).
 -- Layer 0 of the standard library DAG (zero imports; re-exported in `std/prelude`).
 
+-- Static type check accepting zero- or single-parameter plain-mode function types
+-- (`fn() @& -> R` or `fn(V) @& -> R`) eligible for `Ctl<F>`.
+pub type CtlFn = \F -> match <F> {
+    | <fn(ref _) @& -> _>
+    | <fn(mut _) @& -> _>
+    | <fn(^mut _) @& -> _>
+    | <fn(new _) @& -> _>
+    | <fn(via _) @& -> _> -> false
+    <fn() @& -> _> | <fn(_) @& -> _> -> true
+    _ -> false
+}
+
 -- Must-consume linear handle for a one-shot delimited continuation captured by `with @ctl`.
 -- Consumed by `Ctl::resume` (to resume the suspended computation) or `Ctl::unwind`
 -- (to unwind its suspended frames and run armed `defer` cleanups in LIFO order).
-pub linear type Ctl<F>(sub F)
+pub linear type Ctl<F |> CtlFn>(sub F)
 
 -- Resumes a one-shot delimited continuation `k` with the operation's return value
 -- (`Ctl::resume(k)` when resuming a `()` operation, or `Ctl::resume(k, value)` otherwise),
