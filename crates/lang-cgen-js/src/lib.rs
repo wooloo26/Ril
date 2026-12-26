@@ -60,3 +60,12 @@ pub struct JsOutput {
 pub fn emit(program: &Program, options: &JsEmitOptions) -> Result<JsOutput, Diagnostic> {
     emit::emit_program(program, options)
 }
+
+/// Emits the tree-shaken inlined JS runtime (including conditional `node:*` imports) for `target`
+/// and `features`, used by tests to syntax-check every feature combination independently.
+pub fn slice_inlined_runtime(
+    target: lang_source::target::CompileTarget,
+    features: lang_mir::RuntimeFeatures,
+) -> String {
+    emit::slice_inlined_runtime(target, features.close_deps())
+}

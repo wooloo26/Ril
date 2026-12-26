@@ -38,16 +38,23 @@ interface ChildState {
   waitResolve: (() => void) | null;
 }
 
+// @ril-section: OS_HOST
 function mapSignal(sig: NodeJS.Signals | null): RilSum {
   if (!sig) return $NONE;
   const code = (os.constants.signals as Record<string, number | undefined>)[sig];
   return code !== undefined ? $some(BigInt(code)) : $NONE;
 }
 
+// @ril-end-section
+
+// @ril-section: STDIO | OS_HOST
 function errMsg(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
+// @ril-end-section
+
+// @ril-section: NET
 function mapNetErr(e: unknown): bigint {
   const err = e as NodeJS.ErrnoException | null | undefined;
   switch (err?.code) {
@@ -108,10 +115,17 @@ interface UdpSocketState {
   closed: boolean;
 }
 
+// @ril-end-section
+
 export function createNodeHost(): RilHostAdapter {
+  // @ril-section: TIME
   const startHr: bigint = process.hrtime.bigint();
+  // @ril-end-section
+  // @ril-section: OS_HOST
   const children: Map<bigint, ChildState> = new Map();
   let nextChildId = 1n;
+  // @ril-end-section
+  // @ril-section: NET
   const tcpStreams: Map<bigint, TcpStreamState> = new Map();
   const tcpListeners: Map<bigint, TcpListenerState> = new Map();
   const udpSockets: Map<bigint, UdpSocketState> = new Map();
@@ -164,6 +178,8 @@ export function createNodeHost(): RilHostAdapter {
     return head;
   }
 
+  // @ril-end-section
+
   return {
     printRaw(text: string): void {
       process.stdout.write(text);
@@ -171,6 +187,7 @@ export function createNodeHost(): RilHostAdapter {
     eprintRaw(text: string): void {
       process.stderr.write(text);
     },
+    // @ril-section: STDIO
     print(_rt: RilRuntime, v: RilValue): RilValue {
       process.stdout.write(($unwrapDraft(v) as RilStr).s);
       return $UNIT;
@@ -219,6 +236,8 @@ export function createNodeHost(): RilHostAdapter {
         return $err($mkStr(errMsg(e)));
       }
     },
+    // @ril-end-section
+    // @ril-section: TIME
     timeNowMs(): bigint {
       return (process.hrtime.bigint() - startHr) / 1_000_000n;
     },
@@ -247,6 +266,8 @@ export function createNodeHost(): RilHostAdapter {
         },
       };
     },
+    // @ril-end-section
+    // @ril-section: OS_HOST
     envArgs(): RilValue {
       return $mkArr(process.argv.slice(1).map($mkStr));
     },
@@ -534,6 +555,8 @@ export function createNodeHost(): RilHostAdapter {
       children.delete(hid);
       return $ok($UNIT);
     },
+    // @ril-end-section
+    // @ril-section: NET
     netDnsResolve(_rt: RilRuntime, host: RilValue): RilValue | AwaitSignal {
       const hostname = ($unwrapDraft(host) as RilStr).s;
       return {
@@ -907,6 +930,7 @@ export function createNodeHost(): RilHostAdapter {
         return $err(mapNetErr(e));
       }
     },
+    // @ril-end-section
     testIndex(): bigint {
       const raw = process.env["__TEST_INDEX"];
       return raw ? BigInt(Number.parseInt(raw, 10) || 0) : 0n;

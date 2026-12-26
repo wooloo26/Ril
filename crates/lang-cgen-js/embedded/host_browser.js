@@ -2,9 +2,11 @@
 // Compiled under tsconfig.core.json with zero @types/node dependency.
 import { $err, $UNIT, $unwrapDraft } from "./values.js";
 const BROWSER_GLOBAL = globalThis;
+// @ril-section: TIME
 const startPerf = BROWSER_GLOBAL.performance
     ? BROWSER_GLOBAL.performance.now()
     : Date.now();
+// @ril-end-section
 export function createBrowserHost() {
     let outBuf = "";
     let errBuf = "";
@@ -22,6 +24,7 @@ export function createBrowserHost() {
         eprintRaw(text) {
             errBuf = flushLines(errBuf + text, (l) => BROWSER_GLOBAL.console?.error(l));
         },
+        // @ril-section: STDIO
         print(_rt, v) {
             outBuf = flushLines(outBuf + $unwrapDraft(v).s, (l) => BROWSER_GLOBAL.console?.log(l));
             return $UNIT;
@@ -30,6 +33,8 @@ export function createBrowserHost() {
             errBuf = flushLines(errBuf + $unwrapDraft(v).s, (l) => BROWSER_GLOBAL.console?.error(l));
             return $UNIT;
         },
+        // @ril-end-section
+        // @ril-section: TIME
         timeNowMs() {
             const now = BROWSER_GLOBAL.performance ? BROWSER_GLOBAL.performance.now() : Date.now();
             return BigInt(Math.max(0, Math.floor(now - startPerf)));
@@ -61,6 +66,8 @@ export function createBrowserHost() {
                 },
             };
         },
+        // @ril-end-section
+        // @ril-section: NET
         netDnsResolve() {
             return $err(13n);
         },
@@ -103,5 +110,6 @@ export function createBrowserHost() {
         netUdpLocalAddr() {
             return $err(13n);
         },
+        // @ril-end-section
     };
 }

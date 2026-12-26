@@ -12,7 +12,7 @@ use lang_mir::{
 };
 use lang_source::diag::Diagnostic;
 
-use crate::{CEmitOptions, RIL_NOGC_RT_H, ffi, header};
+use crate::{CEmitOptions, ffi, header};
 
 /// Returns blocks reachable from `BlockId(0)` ignoring dead unwind edges of `nounwind` callees.
 pub(crate) fn live_rpo(program: &Program, func: &Function) -> Vec<BlockId> {
@@ -284,6 +284,7 @@ pub(crate) fn emit_program(
     program: &Program,
     reachable: &[bool],
     decl_headers: &[(String, String)],
+    runtime_header: &str,
     options: &CEmitOptions,
 ) -> Result<(String, Option<String>), Diagnostic> {
     let mut out = String::new();
@@ -297,7 +298,7 @@ pub(crate) fn emit_program(
         let _ = writeln!(out, "#endif\n");
     }
     if options.inline_runtime {
-        out.push_str(RIL_NOGC_RT_H);
+        out.push_str(runtime_header);
         out.push('\n');
     } else {
         let _ = writeln!(out, "#include \"ril_nogc_rt.h\"\n");

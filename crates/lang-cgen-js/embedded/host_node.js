@@ -7,15 +7,20 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { $err, $mkArr, $mkBytes, $mkMap, $mkStr, $mkTup, $NONE, $ok, $some, $UNIT, $unwrapDraft, } from "./values.js";
+// @ril-section: OS_HOST
 function mapSignal(sig) {
     if (!sig)
         return $NONE;
     const code = os.constants.signals[sig];
     return code !== undefined ? $some(BigInt(code)) : $NONE;
 }
+// @ril-end-section
+// @ril-section: STDIO | OS_HOST
 function errMsg(e) {
     return e instanceof Error ? e.message : String(e);
 }
+// @ril-end-section
+// @ril-section: NET
 function mapNetErr(e) {
     const err = e;
     switch (err?.code) {
@@ -52,10 +57,16 @@ function mapNetErr(e) {
         }
     }
 }
+// @ril-end-section
 export function createNodeHost() {
+    // @ril-section: TIME
     const startHr = process.hrtime.bigint();
+    // @ril-end-section
+    // @ril-section: OS_HOST
     const children = new Map();
     let nextChildId = 1n;
+    // @ril-end-section
+    // @ril-section: NET
     const tcpStreams = new Map();
     const tcpListeners = new Map();
     const udpSockets = new Map();
@@ -108,6 +119,7 @@ export function createNodeHost() {
         st.chunks[0] = first.subarray(maxBytes);
         return head;
     }
+    // @ril-end-section
     return {
         printRaw(text) {
             process.stdout.write(text);
@@ -115,6 +127,7 @@ export function createNodeHost() {
         eprintRaw(text) {
             process.stderr.write(text);
         },
+        // @ril-section: STDIO
         print(_rt, v) {
             process.stdout.write($unwrapDraft(v).s);
             return $UNIT;
@@ -171,6 +184,8 @@ export function createNodeHost() {
                 return $err($mkStr(errMsg(e)));
             }
         },
+        // @ril-end-section
+        // @ril-section: TIME
         timeNowMs() {
             return (process.hrtime.bigint() - startHr) / 1000000n;
         },
@@ -200,6 +215,8 @@ export function createNodeHost() {
                 },
             };
         },
+        // @ril-end-section
+        // @ril-section: OS_HOST
         envArgs() {
             return $mkArr(process.argv.slice(1).map($mkStr));
         },
@@ -472,6 +489,8 @@ export function createNodeHost() {
             children.delete(hid);
             return $ok($UNIT);
         },
+        // @ril-end-section
+        // @ril-section: NET
         netDnsResolve(_rt, host) {
             const hostname = $unwrapDraft(host).s;
             return {
@@ -882,6 +901,7 @@ export function createNodeHost() {
                 return $err(mapNetErr(e));
             }
         },
+        // @ril-end-section
         testIndex() {
             const raw = process.env["__TEST_INDEX"];
             return raw ? BigInt(Number.parseInt(raw, 10) || 0) : 0n;

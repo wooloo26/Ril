@@ -16,30 +16,48 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+/* @ril-section: ATOMICS */
 #if !defined(__STDC_NO_ATOMICS__)
 #include <stdatomic.h>
 #endif
+/* @ril-end-section */
 
 #ifndef RIL_FREESTANDING
+/* @ril-section: MATH_FMT */
 #include <math.h>
+/* @ril-end-section */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #if defined(_WIN32)
+/* @ril-section: OS_HOST | RING */
 #include <io.h>
+/* @ril-end-section */
+/* @ril-section: TIME | PAR_SYNC */
 #include <windows.h>
+/* @ril-end-section */
 #else
+/* @ril-section: OS_HOST | RING */
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
-#include <pthread.h>
 #include <sys/ioctl.h>
+/* @ril-end-section */
+/* @ril-section: PAR_SYNC */
+#include <pthread.h>
+/* @ril-end-section */
+/* @ril-section: TIME */
 #include <time.h>
+/* @ril-end-section */
+/* @ril-section: OS_HOST | PAR_SYNC | RING */
 #include <unistd.h>
+/* @ril-end-section */
 #endif
 #elif defined(RIL_FREESTANDING_LIBM)
+/* @ril-section: MATH_FMT */
 #include <math.h>
+/* @ril-end-section */
 #endif
 
 #ifdef __cplusplus
@@ -253,6 +271,7 @@ static inline bool ril_is_f32(uint64_t v) {
     return (v & UINT64_C(0xFFFFFFFF)) == RIL_TAG_F32;
 }
 
+/* @ril-section: MATH_FMT */
 #ifndef RIL_FREESTANDING
 static inline double ril_f64_sqrt(double x) { return sqrt(x); }
 static inline double ril_f64_floor(double x) { return floor(x); }
@@ -310,6 +329,7 @@ static inline float ril_f32_floor(float x) { return (float)ril_f64_floor((double
 static inline float ril_f32_ceil(float x) { return (float)ril_f64_ceil((double)x); }
 static inline float ril_f32_sqrt(float x) { return (float)ril_f64_sqrt((double)x); }
 #endif
+/* @ril-end-section */
 
 static inline uint64_t ril_iadd(uint64_t a, uint64_t b) {
     int64_t x = ril_untag_int(a);
@@ -618,6 +638,83 @@ static inline void *ril_decode_ptr(uint64_t handle) {
     return (void *)addr;
 }
 
+static inline double ril_unbox_f64(uint64_t val) {
+    double out = 0.0;
+    if (val != 0 && (val & 7u) == 0) {
+        const RilF64Box *box = (const RilF64Box *)(uintptr_t)val;
+        out = box->value;
+    }
+    return out;
+}
+
+static inline uint64_t ril_out_buf_read(RilNogcRuntime *rt, uint64_t buf) {
+    (void)rt;
+    if (buf == 0u) return RIL_TAG_UNIT;
+    return *(const uint64_t *)(uintptr_t)buf;
+}
+
+static inline uint64_t ril_sret_copy_inner(uint8_t *dst_buf, size_t *cursor, uint64_t val) {
+    if (val == 0u || (val & 7u) != 0u) return val;
+    const RilHeader *hdr = (const RilHeader *)(uintptr_t)val;
+    if ((hdr->flags & RIL_FLAG_NON_GC) == 0u) return val;
+    bool has_nested = (hdr->flags & RIL_FLAG_HAS_NESTED_PTRS) != 0u;
+    uint64_t ptr_mask = 0u;
+    if (has_nested) {
+        ril_memcpy(&ptr_mask, (const uint8_t *)(uintptr_t)val - 8u, sizeof(uint64_t));
+    }
+    size_t node_bytes = 0u;
+    size_t fields_off = 0u;
+    size_t field_count = 0u;
+    if (hdr->kind == RIL_KIND_TAG1) {
+        node_bytes = sizeof(RilTag1);
+        fields_off = offsetof(RilTag1, payload);
+        field_count = 1u;
+    } else if (hdr->kind == RIL_KIND_TAG2) {
+        node_bytes = sizeof(RilTag2);
+        fields_off = offsetof(RilTag2, a);
+        field_count = 2u;
+    } else if (hdr->kind == RIL_KIND_F64) {
+        node_bytes = 24u;
+    } else if (hdr->kind == RIL_KIND_RECORD || hdr->kind == RIL_KIND_TUPLE ||
+               hdr->kind == RIL_KIND_TAG_N) {
+        size_t len = ((const RilSeqHeader *)(uintptr_t)val)->len;
+        node_bytes = sizeof(RilSeqHeader) + len * sizeof(uint64_t);
+        fields_off = sizeof(RilSeqHeader);
+        field_count = len;
+    } else {
+        return val;
+    }
+    if (has_nested) {
+        ril_memcpy(dst_buf + *cursor, &ptr_mask, sizeof(uint64_t));
+        *cursor += 8u;
+    }
+    uint8_t *dst_node = dst_buf + *cursor;
+    *cursor += node_bytes;
+    ril_memcpy(dst_node, (const void *)(uintptr_t)val, node_bytes);
+    RilHeader *dh = (RilHeader *)dst_node;
+    dh->flags = (uint8_t)(RIL_FLAG_NON_GC | (hdr->flags & RIL_FLAG_HAS_NESTED_PTRS));
+    dh->next = NULL;
+    if (ptr_mask != 0u && field_count > 0u) {
+        uint64_t *fields = (uint64_t *)(dst_node + fields_off);
+        size_t lim = field_count < 64u ? field_count : 64u;
+        for (size_t i = 0u; i < lim; ++i) {
+            if (((ptr_mask >> i) & 1u) != 0u) {
+                fields[i] = ril_sret_copy_inner(dst_buf, cursor, fields[i]);
+            }
+        }
+    }
+    return (uint64_t)(uintptr_t)dst_node;
+}
+
+static inline uint64_t ril_sret_copy(RilNogcRuntime *rt, uint64_t dst_buf, uint64_t val) {
+    (void)rt;
+    if (dst_buf == 0u || val == 0u || (val & 7u) != 0u) return val;
+    if (val == dst_buf || val == dst_buf + 8u) return val;
+    size_t cursor = 0u;
+    return ril_sret_copy_inner((uint8_t *)(uintptr_t)dst_buf, &cursor, val);
+}
+
+/* @ril-section: FFI */
 /* --- Generation-checked Ffi::Handle API --- */
 #ifndef RIL_FFI_HANDLE_DEFINED
 #define RIL_FFI_HANDLE_DEFINED
@@ -719,6 +816,9 @@ static inline uint64_t ril_ffi_same_handle(RilNogcRuntime *rt, uint64_t a, uint6
     return (fa[0] == fb[0] && fa[1] == fb[1]) ? RIL_TAG_TRUE : RIL_TAG_FALSE;
 }
 
+/* @ril-end-section */
+
+/* @ril-section: SYS_BUF */
 /* --- Manual non-GC Sys::Buf implementation --- */
 static inline uint64_t ril_sys_buf_alloc(
     RilNogcRuntime *rt,
@@ -1200,6 +1300,24 @@ static inline uint64_t ril_sys_buf_resize_f64(RilNogcRuntime *rt, uint64_t handl
     return RIL_TAG_TRUE;
 }
 
+/* @ril-end-section */
+
+/* @ril-section: ARENA | COLLECTIONS */
+static inline size_t ril_packed_elem_size(uint32_t kind) {
+    switch (kind) {
+        case RIL_PACKED_U8:
+        case RIL_PACKED_I8: return 1u;
+        case RIL_PACKED_U16:
+        case RIL_PACKED_I16: return 2u;
+        case RIL_PACKED_U32:
+        case RIL_PACKED_I32:
+        case RIL_PACKED_F32: return 4u;
+        default: return 8u;
+    }
+}
+/* @ril-end-section */
+
+/* @ril-section: ARENA */
 /* --- Chunked bump arena (`Sys::Arena::{fixed, frame, scoped, current, in_region}`) --- */
 static inline RilArenaChunk *ril_alloc_arena_chunk(size_t cap, RilArenaChunk *prev) {
     if (cap < 64) {
@@ -1438,8 +1556,6 @@ static inline bool ril_arena_evacuate(
     *out_val = val;
     return true;
 }
-
-static inline size_t ril_packed_elem_size(uint32_t kind);
 
 static inline uint64_t ril_arena_scope_enter_ex(
     RilNogcRuntime *rt,
@@ -1811,15 +1927,6 @@ static inline uint64_t ril_arena_box_f64(RilNogcRuntime *rt, double val) {
     return (uint64_t)(uintptr_t)box;
 }
 
-static inline double ril_unbox_f64(uint64_t val) {
-    double out = 0.0;
-    if (val != 0 && (val & 7u) == 0) {
-        const RilF64Box *box = (const RilF64Box *)(uintptr_t)val;
-        out = box->value;
-    }
-    return out;
-}
-
 static inline uint64_t ril_arena_tag_new(RilNogcRuntime *rt, uint64_t tag_id, uint64_t len) {
     size_t n = (size_t)len;
     if (n == 0u) {
@@ -1877,6 +1984,9 @@ static inline uint64_t ril_arena_tag_new(RilNogcRuntime *rt, uint64_t tag_id, ui
     return (uint64_t)(uintptr_t)raw;
 }
 
+/* @ril-end-section */
+
+/* @ril-section: COLLECTIONS */
 /* --- Array, record, tuple, and tag accessors --- */
 static inline uint64_t ril_len(RilNogcRuntime *rt, uint64_t obj) {
     (void)rt;
@@ -1897,19 +2007,6 @@ static inline uint64_t ril_len(RilNogcRuntime *rt, uint64_t obj) {
         return ril_tag_int((int64_t)((const RilSeqHeader *)(uintptr_t)obj)->len);
     }
     return ril_tag_int(0);
-}
-
-static inline size_t ril_packed_elem_size(uint32_t kind) {
-    switch (kind) {
-        case RIL_PACKED_U8:
-        case RIL_PACKED_I8: return 1u;
-        case RIL_PACKED_U16:
-        case RIL_PACKED_I16: return 2u;
-        case RIL_PACKED_U32:
-        case RIL_PACKED_I32:
-        case RIL_PACKED_F32: return 4u;
-        default: return 8u;
-    }
 }
 
 static inline uint64_t ril_packed_read_tagged(const RilRawVec *v, size_t idx) {
@@ -1945,6 +2042,7 @@ static inline void ril_packed_write_tagged(RilRawVec *v, size_t idx, uint64_t va
     }
 }
 
+/* @ril-section: ARENA */
 static inline uint64_t ril_append(RilNogcRuntime *rt, uint64_t arr, uint64_t item) {
     RilRawVec *v = (RilRawVec *)(uintptr_t)arr;
     if ((v->header.flags & RIL_FLAG_SLICE_VIEW) != 0u) {
@@ -2022,6 +2120,8 @@ static inline uint64_t ril_f64_array_push(RilNogcRuntime *rt, uint64_t arr, doub
     v->ptr[v->len++] = item;
     return RIL_TAG_UNIT;
 }
+
+/* @ril-end-section */
 
 static inline uint64_t ril_array_get_proved(RilNogcRuntime *rt, uint64_t arr, uint64_t idx_v) {
     (void)rt;
@@ -2111,6 +2211,7 @@ static inline uint64_t ril_f64_array_set(RilNogcRuntime *rt, uint64_t arr, uint6
     return RIL_TAG_UNIT;
 }
 
+/* @ril-section: ARENA */
 static inline uint64_t ril_raw64_array_push(RilNogcRuntime *rt, uint64_t arr, uint64_t item) {
     RilRawVec *v = (RilRawVec *)(uintptr_t)arr;
     if (v->len == v->cap) {
@@ -2135,6 +2236,8 @@ static inline uint64_t ril_raw64_array_push(RilNogcRuntime *rt, uint64_t arr, ui
     v->ptr[v->len++] = item;
     return RIL_TAG_UNIT;
 }
+
+/* @ril-end-section */
 
 static inline uint64_t ril_raw64_array_get_proved(RilNogcRuntime *rt, uint64_t arr, uint64_t idx_v) {
     (void)rt;
@@ -2544,67 +2647,6 @@ static inline uint64_t ril_store(RilNogcRuntime *rt, uint64_t obj, uint64_t key_
     return RIL_TAG_UNIT;
 }
 
-static uint64_t ril_sret_copy_inner(uint8_t *dst_buf, size_t *cursor, uint64_t val) {
-    if (val == 0u || (val & 7u) != 0u) return val;
-    const RilHeader *hdr = (const RilHeader *)(uintptr_t)val;
-    if ((hdr->flags & RIL_FLAG_NON_GC) == 0u) return val;
-    bool has_nested = (hdr->flags & RIL_FLAG_HAS_NESTED_PTRS) != 0u;
-    uint64_t ptr_mask = 0u;
-    if (has_nested) {
-        ril_memcpy(&ptr_mask, (const uint8_t *)(uintptr_t)val - 8u, sizeof(uint64_t));
-    }
-    size_t node_bytes = 0u;
-    size_t fields_off = 0u;
-    size_t field_count = 0u;
-    if (hdr->kind == RIL_KIND_TAG1) {
-        node_bytes = sizeof(RilTag1);
-        fields_off = offsetof(RilTag1, payload);
-        field_count = 1u;
-    } else if (hdr->kind == RIL_KIND_TAG2) {
-        node_bytes = sizeof(RilTag2);
-        fields_off = offsetof(RilTag2, a);
-        field_count = 2u;
-    } else if (hdr->kind == RIL_KIND_F64) {
-        node_bytes = 24u;
-    } else if (hdr->kind == RIL_KIND_RECORD || hdr->kind == RIL_KIND_TUPLE ||
-               hdr->kind == RIL_KIND_TAG_N) {
-        size_t len = ((const RilSeqHeader *)(uintptr_t)val)->len;
-        node_bytes = sizeof(RilSeqHeader) + len * sizeof(uint64_t);
-        fields_off = sizeof(RilSeqHeader);
-        field_count = len;
-    } else {
-        return val;
-    }
-    if (has_nested) {
-        ril_memcpy(dst_buf + *cursor, &ptr_mask, sizeof(uint64_t));
-        *cursor += 8u;
-    }
-    uint8_t *dst_node = dst_buf + *cursor;
-    *cursor += node_bytes;
-    ril_memcpy(dst_node, (const void *)(uintptr_t)val, node_bytes);
-    RilHeader *dh = (RilHeader *)dst_node;
-    dh->flags = (uint8_t)(RIL_FLAG_NON_GC | (hdr->flags & RIL_FLAG_HAS_NESTED_PTRS));
-    dh->next = NULL;
-    if (ptr_mask != 0u && field_count > 0u) {
-        uint64_t *fields = (uint64_t *)(dst_node + fields_off);
-        size_t lim = field_count < 64u ? field_count : 64u;
-        for (size_t i = 0u; i < lim; ++i) {
-            if (((ptr_mask >> i) & 1u) != 0u) {
-                fields[i] = ril_sret_copy_inner(dst_buf, cursor, fields[i]);
-            }
-        }
-    }
-    return (uint64_t)(uintptr_t)dst_node;
-}
-
-static inline uint64_t ril_sret_copy(RilNogcRuntime *rt, uint64_t dst_buf, uint64_t val) {
-    (void)rt;
-    if (dst_buf == 0u || val == 0u || (val & 7u) != 0u) return val;
-    if (val == dst_buf || val == dst_buf + 8u) return val;
-    size_t cursor = 0u;
-    return ril_sret_copy_inner((uint8_t *)(uintptr_t)dst_buf, &cursor, val);
-}
-
 static inline uint64_t ril_is_tag_id(RilNogcRuntime *rt, uint64_t obj, uint64_t expected_tag) {
     (void)rt;
     if ((obj & 7u) == RIL_UNIT_TAG_BITS) {
@@ -2619,6 +2661,55 @@ static inline uint64_t ril_is_tag_id(RilNogcRuntime *rt, uint64_t obj, uint64_t 
     }
     return RIL_TAG_FALSE;
 }
+
+static inline uint64_t ril_array_split_view(
+    RilNogcRuntime *rt,
+    uint64_t arr,
+    uint64_t offset,
+    uint64_t len,
+    uint64_t dst_buf
+) {
+    (void)rt;
+    if (arr == 0u || (arr & 7u) != 0u || dst_buf == 0u) return RIL_TAG_UNIT;
+    int64_t off_i = ril_untag_int(offset);
+    int64_t sub_i = ril_untag_int(len);
+    size_t off = off_i > 0 ? (size_t)off_i : 0u;
+    size_t sub_len = sub_i > 0 ? (size_t)sub_i : 0u;
+    const RilRawVec *src = (const RilRawVec *)(uintptr_t)arr;
+    size_t elem_bytes = 8u;
+    if (src->header.kind == RIL_KIND_PACKED_ARRAY) {
+        elem_bytes = ril_packed_elem_size(src->header.aux);
+    } else if (src->header.kind != RIL_KIND_ARRAY && src->header.kind != RIL_KIND_FLOAT_ARRAY) {
+        return arr;
+    }
+    if (off > src->len) off = src->len;
+    if (sub_len > src->len - off) sub_len = src->len - off;
+    RilRawVec *dst = (RilRawVec *)(uintptr_t)dst_buf;
+    dst->header.next = NULL;
+    dst->header.kind = src->header.kind;
+    dst->header.flags = (uint8_t)(RIL_FLAG_NON_GC | RIL_FLAG_SLICE_VIEW);
+    dst->header.age = 0u;
+    dst->header.aux = src->header.aux;
+    if (sub_len == 0u || src->ptr == NULL) {
+        dst->ptr = src->ptr;
+    } else {
+        dst->ptr = (uint64_t *)(void *)((uint8_t *)(void *)src->ptr + off * elem_bytes);
+    }
+    dst->len = sub_len;
+    dst->cap = sub_len;
+    return dst_buf;
+}
+
+static inline void ril_array_split_commit(
+    RilNogcRuntime *rt,
+    uint64_t arr,
+    uint64_t view,
+    uint64_t offset
+) {
+    (void)rt; (void)arr; (void)view; (void)offset;
+}
+
+/* @ril-end-section */
 
 /* --- Bitops, raw math, raw fd I/O, and exit --- */
 static inline uint64_t ril_sys_clz_u32(RilNogcRuntime *rt, uint64_t val) {
@@ -2762,6 +2853,7 @@ static inline uint64_t ril_i64_le(uint64_t a, uint64_t b) { return (int64_t)a <=
 static inline uint64_t ril_i64_gt(uint64_t a, uint64_t b) { return (int64_t)a > (int64_t)b ? RIL_TAG_TRUE : RIL_TAG_FALSE; }
 static inline uint64_t ril_i64_ge(uint64_t a, uint64_t b) { return (int64_t)a >= (int64_t)b ? RIL_TAG_TRUE : RIL_TAG_FALSE; }
 
+/* @ril-section: OS_HOST */
 #ifndef RIL_FREESTANDING
 static inline int64_t ril_sys_norm_errno(int err) {
     switch (err) {
@@ -3113,6 +3205,11 @@ static inline uint64_t ril_sys_exit(RilNogcRuntime *rt, uint64_t code_v) {
     return RIL_TAG_UNIT;
 }
 
+#endif /* !RIL_FREESTANDING */
+/* @ril-end-section */
+
+/* @ril-section: TIME */
+#ifndef RIL_FREESTANDING
 static inline uint64_t ril_time_now_ns(RilNogcRuntime *rt) {
     (void)rt;
     static uint64_t origin_ns = 0u;
@@ -3164,7 +3261,9 @@ static inline uint64_t ril_time_sleep_ms(RilNogcRuntime *rt, uint64_t ms_v) {
     return RIL_TAG_UNIT;
 }
 #endif /* !RIL_FREESTANDING */
+/* @ril-end-section */
 
+/* @ril-section: MATH_FMT */
 #if !defined(RIL_FREESTANDING) || defined(RIL_FREESTANDING_LIBM)
 static inline double ril_f64_rem_raw(RilNogcRuntime *rt, double a, double b) { (void)rt; return fmod(a, b); }
 static inline double ril_math_round_raw(RilNogcRuntime *rt, double a) { (void)rt; return round(a); }
@@ -3219,60 +3318,10 @@ static inline float ril_math_round_f32_raw(RilNogcRuntime *rt, float a) {
 }
 #endif
 
-/* --- Disjoint array views, hardware atomics, Par::join, Mutex, and Channel --- */
+/* @ril-end-section */
 
-static inline uint64_t ril_out_buf_read(RilNogcRuntime *rt, uint64_t buf) {
-    (void)rt;
-    if (buf == 0u) return RIL_TAG_UNIT;
-    return *(const uint64_t *)(uintptr_t)buf;
-}
-
-static inline uint64_t ril_array_split_view(
-    RilNogcRuntime *rt,
-    uint64_t arr,
-    uint64_t offset,
-    uint64_t len,
-    uint64_t dst_buf
-) {
-    (void)rt;
-    if (arr == 0u || (arr & 7u) != 0u || dst_buf == 0u) return RIL_TAG_UNIT;
-    int64_t off_i = ril_untag_int(offset);
-    int64_t sub_i = ril_untag_int(len);
-    size_t off = off_i > 0 ? (size_t)off_i : 0u;
-    size_t sub_len = sub_i > 0 ? (size_t)sub_i : 0u;
-    const RilRawVec *src = (const RilRawVec *)(uintptr_t)arr;
-    size_t elem_bytes = 8u;
-    if (src->header.kind == RIL_KIND_PACKED_ARRAY) {
-        elem_bytes = ril_packed_elem_size(src->header.aux);
-    } else if (src->header.kind != RIL_KIND_ARRAY && src->header.kind != RIL_KIND_FLOAT_ARRAY) {
-        return arr;
-    }
-    if (off > src->len) off = src->len;
-    if (sub_len > src->len - off) sub_len = src->len - off;
-    RilRawVec *dst = (RilRawVec *)(uintptr_t)dst_buf;
-    dst->header.next = NULL;
-    dst->header.kind = src->header.kind;
-    dst->header.flags = (uint8_t)(RIL_FLAG_NON_GC | RIL_FLAG_SLICE_VIEW);
-    dst->header.age = 0u;
-    dst->header.aux = src->header.aux;
-    if (sub_len == 0u || src->ptr == NULL) {
-        dst->ptr = src->ptr;
-    } else {
-        dst->ptr = (uint64_t *)(void *)((uint8_t *)(void *)src->ptr + off * elem_bytes);
-    }
-    dst->len = sub_len;
-    dst->cap = sub_len;
-    return dst_buf;
-}
-
-static inline void ril_array_split_commit(
-    RilNogcRuntime *rt,
-    uint64_t arr,
-    uint64_t view,
-    uint64_t offset
-) {
-    (void)rt; (void)arr; (void)view; (void)offset;
-}
+/* @ril-section: ATOMICS */
+/* --- Hardware atomics --- */
 
 #if !defined(__STDC_NO_ATOMICS__)
 static inline memory_order ril_rmw_order(uint64_t code) {
@@ -3426,6 +3475,30 @@ static inline uint64_t ril_atomic_cas(RilNogcRuntime *rt, uint64_t h, uint64_t e
 static inline void ril_atomic_fence(RilNogcRuntime *rt, uint64_t o) { (void)rt; (void)o; }
 #endif
 
+#ifndef RIL_FREESTANDING
+static inline uint64_t ril_atomic_alloc(RilNogcRuntime *rt, uint64_t raw_init) {
+    (void)rt;
+    void *mem = ril_alloc_mem(sizeof(uint64_t));
+    if (mem == NULL) return ril_tag_int(0);
+#if !defined(__STDC_NO_ATOMICS__)
+    atomic_init((_Atomic uint64_t *)mem, raw_init);
+#else
+    *(volatile uint64_t *)mem = raw_init;
+#endif
+    return ril_encode_ptr(mem);
+}
+
+static inline void ril_atomic_free(RilNogcRuntime *rt, uint64_t handle) {
+    (void)rt;
+    void *p = ril_decode_ptr(handle);
+    if (p != NULL) ril_free_mem(p);
+}
+
+#endif
+/* @ril-end-section */
+
+/* @ril-section: PAR_SYNC */
+/* --- Fork-join Par::join, Mutex, and Channel --- */
 typedef uint64_t (*RilParThunkFn)(RilNogcRuntime *, uint64_t, uint64_t);
 typedef uint64_t (*RilParZeroFn)(RilNogcRuntime *, uint64_t);
 
@@ -3476,24 +3549,6 @@ static inline uint64_t ril_par_join(
     return RIL_TAG_UNIT;
 }
 #else
-static inline uint64_t ril_atomic_alloc(RilNogcRuntime *rt, uint64_t raw_init) {
-    (void)rt;
-    void *mem = ril_alloc_mem(sizeof(uint64_t));
-    if (mem == NULL) return ril_tag_int(0);
-#if !defined(__STDC_NO_ATOMICS__)
-    atomic_init((_Atomic uint64_t *)mem, raw_init);
-#else
-    *(volatile uint64_t *)mem = raw_init;
-#endif
-    return ril_encode_ptr(mem);
-}
-
-static inline void ril_atomic_free(RilNogcRuntime *rt, uint64_t handle) {
-    (void)rt;
-    void *p = ril_decode_ptr(handle);
-    if (p != NULL) ril_free_mem(p);
-}
-
 static inline uint64_t ril_par_available(RilNogcRuntime *rt) {
     (void)rt;
 #if defined(_WIN32)
@@ -4062,6 +4117,11 @@ static inline void ril_chan_close_rx(RilNogcRuntime *rt, uint64_t h) {
 }
 #endif
 
+#endif /* RIL_FREESTANDING */
+/* @ril-end-section */
+
+/* @ril-section: RING */
+#ifndef RIL_FREESTANDING
 /* ---- Zero-copy asynchronous I/O ring (`std/ring`) ---- */
 typedef struct {
     uint8_t kind;   /* 0=free, 1=read, 2=write */
@@ -4164,7 +4224,8 @@ static inline uint64_t ril_ring_cancel(RilNogcRuntime *rt, uint64_t op_id) {
     if (bh) (void)ril_sys_buf_free(rt, bh);
     return RIL_TAG_UNIT;
 }
-#endif /* RIL_FREESTANDING */
+#endif /* !RIL_FREESTANDING */
+/* @ril-end-section */
 
 #ifdef __cplusplus
 }

@@ -3504,3 +3504,141 @@ fn main() @io -> () {
     }
     Ok(())
 }
+
+#[test]
+fn c_runtime_header_tree_shaking_compile_matrix() -> Result<(), String> {
+    let cc = find_c_compiler(None).ok_or("no C11 compiler found (cc/gcc/clang)")?;
+    let work_dir =
+        std::env::temp_dir().join(format!("ril_c_tree_shake_matrix_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&work_dir);
+    fs::create_dir_all(&work_dir).map_err(|e| format!("mkdir: {e}"))?;
+
+    let mut cases: Vec<(&str, lang_mir::RuntimeFeatures)> = vec![
+        ("CORE", lang_mir::RuntimeFeatures::CORE),
+        (
+            "ARENA_AND_COLLECTIONS",
+            lang_mir::RuntimeFeatures::ARENA | lang_mir::RuntimeFeatures::COLLECTIONS,
+        ),
+        ("ALL", lang_mir::RuntimeFeatures::ALL),
+    ];
+    for &(name, feat) in lang_mir::RuntimeFeatures::ALL_NAMED {
+        cases.push((name, feat));
+    }
+
+    for (name, feat) in cases {
+        let header = lang_cgen_c::slice_runtime_header(feat);
+        let c_file = work_dir.join(format!("matrix_{name}.c"));
+        let src = format!(
+            "{header}\nint ril_matrix_probe_{name}(void) {{ RilNogcRuntime rt; ril_nogc_rt_init(&rt); ril_nogc_rt_destroy(&rt); return 0; }}\n"
+        );
+        fs::write(&c_file, &src).map_err(|e| format!("write {name}: {e}"))?;
+
+        for freestanding in [false, true] {
+            let mut cmd = Command::new(&cc);
+            cmd.arg("-std=c11")
+                .arg("-Wall")
+                .arg("-Wextra")
+                .arg("-Werror")
+                .arg("-Wpedantic")
+                .arg("-fsyntax-only");
+            if freestanding {
+                cmd.arg("-DRIL_FREESTANDING=1");
+            }
+            cmd.arg(&c_file);
+            let out = cmd.output().map_err(|e| format!("spawn {cc}: {e}"))?;
+            assert!(
+                out.status.success(),
+                "C11 syntax check failed for feature `{name}` (freestanding={freestanding}):\n{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    }
+
+    // Also verify unsliced raw header remains valid C11 (used by native decl-c thunks).
+    let raw_file = work_dir.join("matrix_RAW.c");
+    let raw_src = format!(
+        "{}\nint ril_matrix_probe_raw(void) {{ return 0; }}\n",
+        lang_cgen_c::RIL_NOGC_RT_H
+    );
+    fs::write(&raw_file, &raw_src).map_err(|e| format!("write RAW: {e}"))?;
+    let out = Command::new(&cc)
+        .args([
+            "-std=c11",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-Wpedantic",
+            "-fsyntax-only",
+        ])
+        .arg(&raw_file)
+        .output()
+        .map_err(|e| format!("spawn {cc}: {e}"))?;
+    assert!(
+        out.status.success(),
+        "unsliced RIL_NOGC_RT_H failed strict C11 check:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let _ = fs::remove_dir_all(&work_dir);
+    Ok(())
+}
+
+#[test]
+fn c_minimal_arithmetic_tree_shakes_runtime_header() -> Result<(), String> {
+    let source = r#"
+fn add(a |> U16, b |> U16) -> |> I32 {
+    a + b
+}
+
+fn main() -> () {
+    let x = add(20, 22)
+    let _ = x
+}
+"#;
+    let mut pkg = VirtualPackage::new(Unit::Bin);
+    pkg.target = CompileTarget::C;
+    pkg.no = NoProfile::NOGC;
+    pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
+
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let c_opts = CEmitOptions {
+        is_executable: true,
+        emit_header: false,
+        inline_runtime: false,
+        freestanding: false,
+        module_stem: "min_arith".to_owned(),
+    };
+    let artifacts = Compiler::default()
+        .build_c_to_dir(&pkg, dir.path(), None, &c_opts)
+        .map_err(|diags| format!("build_c_to_dir failed: {diags:#?}"))?;
+    let rt_path = artifacts
+        .runtime_header_path
+        .as_ref()
+        .ok_or("missing standalone runtime header")?;
+    let rt_h = fs::read_to_string(rt_path).map_err(|e| format!("read header: {e}"))?;
+    let full_len = lang_cgen_c::RIL_NOGC_RT_H.len();
+    let sliced_len = rt_h.len();
+    assert!(
+        sliced_len * 100 < full_len * 30,
+        "expected sliced C11 runtime header ({sliced_len} bytes) to be <30% of full ({full_len} bytes)"
+    );
+    for forbidden in [
+        "ril_sys_buf_alloc",
+        "ril_arena_scope_enter",
+        "ril_ring_submit_read",
+        "ril_par_join",
+        "ril_array_sort",
+        "#include <pthread.h>",
+        "#include <math.h>",
+        "#include <stdatomic.h>",
+    ] {
+        assert!(
+            !rt_h.contains(forbidden),
+            "minimal arithmetic C11 header should not contain `{forbidden}`"
+        );
+    }
+
+    let run = strict_compile_and_run(dir.path(), &[&artifacts.c_path], "min_arith")?;
+    assert!(run.status.success(), "min_arith exited non-zero");
+    Ok(())
+}

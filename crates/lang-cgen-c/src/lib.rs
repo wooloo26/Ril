@@ -18,6 +18,11 @@ use lang_source::diag::Diagnostic;
 /// Embedded pure-C11 zero-GC runtime header (`ril_nogc_rt.h`).
 pub const RIL_NOGC_RT_H: &str = include_str!("embedded/ril_nogc_rt.h");
 
+/// Slices the embedded `ril_nogc_rt.h` header down to the exact `features` bitmask required.
+pub fn slice_runtime_header(features: mir::RuntimeFeatures) -> String {
+    mir::slice_runtime_sections(RIL_NOGC_RT_H, features.close_deps(), "/*", "*/")
+}
+
 /// Configuration controlling C11 code emission.
 #[derive(Clone, Debug)]
 pub struct CEmitOptions {
@@ -61,12 +66,15 @@ pub struct COutput {
 /// Validates and lowers a zero-GC MIR `Program` into portable C11 source and headers.
 pub fn emit(program: &mir::Program, options: &CEmitOptions) -> Result<COutput, Diagnostic> {
     let reachable = validate::validate_program(program, options.freestanding)?;
+    let features = mir::required_runtime_features(program, Some(&reachable));
+    let sliced_rt = slice_runtime_header(features);
     let decl_headers = ffi::emit_decl_headers(program)?;
-    let (c_source, header) = emit::emit_program(program, &reachable, &decl_headers, options)?;
+    let (c_source, header) =
+        emit::emit_program(program, &reachable, &decl_headers, &sliced_rt, options)?;
     let runtime_header = if options.inline_runtime {
         None
     } else {
-        Some(RIL_NOGC_RT_H.to_owned())
+        Some(sliced_rt)
     };
     Ok(COutput {
         c_source,

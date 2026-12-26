@@ -824,3 +824,93 @@ fn main() @io -> () {
         stdout.trim()
     );
 }
+
+#[test]
+fn py_runtime_tree_shaking_py_compile_matrix() {
+    let dir = tempfile::tempdir().expect("tempdir");
+
+    let mut cases: Vec<(&str, lang_mir::RuntimeFeatures)> = vec![
+        ("CORE", lang_mir::RuntimeFeatures::CORE),
+        ("ALL", lang_mir::RuntimeFeatures::ALL),
+    ];
+    for &(name, feat) in lang_mir::RuntimeFeatures::ALL_NAMED {
+        cases.push((name, feat));
+    }
+
+    for (name, feat) in cases {
+        let py = lang_cgen_py::slice_runtime(feat);
+        let probe = format!(
+            "{py}\n_probe_rt = _RilRuntime([], [])\nassert _probe_rt.fiber.unwind_state == _UNWIND_NONE\n"
+        );
+        let path = dir.path().join(format!("matrix_{name}.py"));
+        std::fs::write(&path, &probe).expect("write matrix py");
+
+        let compile = Command::new("python3")
+            .args(["-m", "py_compile"])
+            .arg(&path)
+            .output()
+            .expect("spawn python3 -m py_compile");
+        assert!(
+            compile.status.success(),
+            "py_compile failed for feature={name}:\n{}",
+            String::from_utf8_lossy(&compile.stderr)
+        );
+
+        let exec = Command::new("python3")
+            .arg(&path)
+            .output()
+            .expect("spawn python3");
+        assert!(
+            exec.status.success(),
+            "python3 runtime init failed for feature={name}:\n{}",
+            String::from_utf8_lossy(&exec.stderr)
+        );
+    }
+}
+
+#[test]
+fn py_minimal_arithmetic_tree_shakes_runtime_and_drops_asyncio() {
+    let source = r#"
+fn add(a: int, b: int) -> int {
+    a + b
+}
+
+fn main() -> () {
+    let x = add(20, 22)
+    let _ = x
+}
+"#;
+    let out = compile_ril_to_py(source, Unit::Bin, "min_arith.ril")
+        .unwrap_or_else(|diags| panic!("py min_arith compile failed: {diags:#?}"));
+    let full_len = lang_cgen_py::slice_runtime(lang_mir::RuntimeFeatures::ALL).len();
+    let emitted_len = out.py.len();
+    assert!(
+        emitted_len * 100 < full_len * 35,
+        "expected minimal arithmetic Python bundle ({emitted_len} bytes) to be <35% of full runtime ({full_len} bytes)"
+    );
+    for forbidden in [
+        "import asyncio",
+        "asyncio.run(",
+        "import socket",
+        "import subprocess",
+        "import threading",
+        "import importlib",
+        "def _run_async(",
+        "def _ffi_call(",
+        "class _SimContext:",
+        "def sys_arena_new(",
+        "def net_tcp_connect(",
+        "def mutex_new(",
+    ] {
+        assert!(
+            !out.py.contains(forbidden),
+            "minimal arithmetic Python output should not contain `{forbidden}`"
+        );
+    }
+    assert!(
+        out.py.contains("_run_sync(_rt, _fn_"),
+        "expected synchronous `_run_sync` entrypoint for non-async executable"
+    );
+    let (code, _stdout, stderr) = run_py(&out.py, &[]);
+    assert_eq!(code, 0, "min_arith.py failed:\n{stderr}");
+}

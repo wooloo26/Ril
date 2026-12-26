@@ -12,9 +12,12 @@ interface BrowserGlobal {
 }
 
 const BROWSER_GLOBAL: BrowserGlobal = globalThis as unknown as BrowserGlobal;
+// @ril-section: TIME
 const startPerf: number = BROWSER_GLOBAL.performance
   ? BROWSER_GLOBAL.performance.now()
   : Date.now();
+
+// @ril-end-section
 
 export function createBrowserHost(): RilHostAdapter {
   let outBuf = "";
@@ -33,6 +36,7 @@ export function createBrowserHost(): RilHostAdapter {
     eprintRaw(text: string): void {
       errBuf = flushLines(errBuf + text, (l) => BROWSER_GLOBAL.console?.error(l));
     },
+    // @ril-section: STDIO
     print(_rt: RilRuntime, v: RilValue): RilValue {
       outBuf = flushLines(outBuf + ($unwrapDraft(v) as RilStr).s, (l) =>
         BROWSER_GLOBAL.console?.log(l),
@@ -45,6 +49,8 @@ export function createBrowserHost(): RilHostAdapter {
       );
       return $UNIT;
     },
+    // @ril-end-section
+    // @ril-section: TIME
     timeNowMs(): bigint {
       const now = BROWSER_GLOBAL.performance ? BROWSER_GLOBAL.performance.now() : Date.now();
       return BigInt(Math.max(0, Math.floor(now - startPerf)));
@@ -75,6 +81,8 @@ export function createBrowserHost(): RilHostAdapter {
         },
       };
     },
+    // @ril-end-section
+    // @ril-section: NET
     netDnsResolve(): RilValue {
       return $err(13n);
     },
@@ -117,5 +125,6 @@ export function createBrowserHost(): RilHostAdapter {
     netUdpLocalAddr(): RilValue {
       return $err(13n);
     },
+    // @ril-end-section
   };
 }

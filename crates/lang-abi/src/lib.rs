@@ -9,6 +9,7 @@
 #![forbid(unsafe_code)]
 
 pub mod ctl;
+pub mod features;
 pub mod heap;
 pub mod layout;
 pub mod ops;

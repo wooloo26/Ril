@@ -235,6 +235,7 @@ export function $unwrapDraft(v: RilValue): RilValue {
   return $isRilObj(v) && v.k === K_DRAFT ? v.cur : v;
 }
 
+// @ril-section: DERIVE
 function $shallowCloneNode(node: RilValue): RilValue {
   if (!$isRilObj(node)) return node;
   switch (node.k) {
@@ -283,8 +284,7 @@ export function $draftAbort(rt: RilRuntimeBase, draft: RilValue): RilValue {
   return $UNIT;
 }
 
-// Edge-independent child draft: navigating (parent, edgeKey) isolates that edge from diamond siblings
-export function $draftChild(
+function $draftChildImpl(
   rt: RilRuntimeBase,
   parent: RilValue,
   edgeKey: unknown,
@@ -329,8 +329,7 @@ export function $draftChild(
   return cloned;
 }
 
-// Self-insertion guard: inserting a live draft node into another live draft clones it to avoid aliasing
-export function $draftInsert(rt: RilRuntimeBase, target: RilValue, value: RilValue): RilValue {
+function $draftInsertImpl(rt: RilRuntimeBase, target: RilValue, value: RilValue): RilValue {
   if (rt.activeDrafts.size === 0) return value;
   const tNode = $unwrapDraft(target);
   if (!$isRilObj(tNode) || !rt.activeDrafts.has(tNode)) return value;
@@ -340,7 +339,32 @@ export function $draftInsert(rt: RilRuntimeBase, target: RilValue, value: RilVal
   }
   return vNode;
 }
+// @ril-end-section
 
+// Edge-independent child draft: navigating (parent, edgeKey) isolates that edge from diamond siblings
+export function $draftChild(
+  rt: RilRuntimeBase,
+  parent: RilValue,
+  edgeKey: unknown,
+  child: RilValue,
+): RilValue {
+  let out = child;
+  // @ril-section: DERIVE
+  out = $draftChildImpl(rt, parent, edgeKey, child);
+  // @ril-end-section
+  return out;
+}
+
+// Self-insertion guard: inserting a live draft node into another live draft clones it to avoid aliasing
+export function $draftInsert(rt: RilRuntimeBase, target: RilValue, value: RilValue): RilValue {
+  let out = value;
+  // @ril-section: DERIVE
+  out = $draftInsertImpl(rt, target, value);
+  // @ril-end-section
+  return out;
+}
+
+// @ril-section: COLLECTIONS
 // --- Graph-preserving deep clone ---
 export function $clone(rt: RilRuntimeBase, val: RilValue): RilValue {
   const seen = new Map<RilObject, RilValue>();
@@ -392,6 +416,8 @@ export function $clone(rt: RilRuntimeBase, val: RilValue): RilValue {
   }
   return walk(val);
 }
+
+// @ril-end-section
 
 // --- Structural equality with cyclic bisimulation ---
 export function $eq(
@@ -655,6 +681,7 @@ export function $inspectTyped(rt: RilRuntimeBase, val: RilValue, plan: RilValue)
 }
 
 // --- Exact numeric helpers ---
+// @ril-section: MATH_FMT
 export function $mathRound(x: number): number {
   if (!Number.isFinite(x) || x === 0) return x;
   const t = Math.trunc(x);
@@ -673,6 +700,9 @@ export function $parseF64(strVal: RilValue): RilSum {
   return Number.isFinite(n) ? $some(n) : $NONE;
 }
 
+// @ril-end-section
+
+// @ril-section: STR_BYTES
 export function $encodeUtf8(strVal: RilValue): RilBytes {
   const unwrapped = $unwrapDraft(strVal) as RilStr;
   return $mkBytes(UTF8_ENCODER.encode(unwrapped.s));
@@ -686,6 +716,8 @@ export function $decodeUtf8(bytesVal: RilValue): RilSum {
     return $NONE;
   }
 }
+
+// @ril-end-section
 
 export function $intShl(rt: RilRuntimeBase, a: bigint, b: bigint): bigint {
   if (b < 0n) {

@@ -17,9 +17,9 @@ The workspace compiles Ril packages through a linear crate pipeline:
 7. **`lang-mir`**: MIR lowering, LIFO `with`/`defer` scope lowering, stack promotion, flat `sret` lowering, flow-sensitive closure defunctionalization, `eff fn` monomorphization, and abort-only `ctl ... -> never` specialization.
 8. **Backends & runtimes**:
    - **`lang-cgen` + `lang-rt` / `lang-rt-nogc`**: Cranelift JIT/AOT native code generation paired with either the full GC runtime (generational Immix GC, `num-bigint` arbitrary-precision integers, `corosensei` one-shot `ctl` fibers, panic unwinding; standalone staticlib in `runtime/lang-rt-static`) or the `#![no_std]` zero-GC runtime (`lang-rt-nogc` / `runtime/lang-rt-nogc-static`, ~63 KiB native binaries with zero GC, `BigInt`, or `corosensei` symbols).
-   - **`lang-cgen-c`**: strict C11 zero-GC backend paired with the embedded single-header runtime `ril_nogc_rt.h` (including optional `--freestanding` mode and C FFI wrapper generation).
-   - **`lang-cgen-js`**: MIR-to-JS ESM backend paired with the TypeScript `@ril/runtime` and `@ril/compiler` packages in `crates/lang-cgen-js/npm/`.
-   - **`lang-cgen-py`**: MIR-to-Python 3.10+ backend with generator-trampoline `ctl` runtime, `asyncio` interop, and `.pyi` stub emission.
+   - **`lang-cgen-c`**: strict C11 zero-GC backend paired with the embedded single-header runtime `ril_nogc_rt.h` (including optional `--freestanding` mode, C FFI wrapper generation, and on-demand `@ril-section` tree-shaking driven by `lang_mir::required_runtime_features`).
+   - **`lang-cgen-js`**: MIR-to-JS ESM backend paired with the TypeScript `@ril/runtime` and `@ril/compiler` packages in `crates/lang-cgen-js/npm/`, with on-demand runtime section slicing, conditional `node:*` imports, and whole-file `ffi.js`/`devtools.js` elision.
+   - **`lang-cgen-py`**: MIR-to-Python 3.10+ backend with generator-trampoline `ctl` runtime, `asyncio` interop, `.pyi` stub emission, and on-demand `@ril-section` slicing (emitting a synchronous `_run_sync` entrypoint with zero `asyncio` import when unused).
 9. **Tooling**: `lang-lint`, `lang-driver` (package loader, incremental cache, `inspect` & `inspect std` projection, native test runner), `lang-lsp`, `lang-cli`, and `lang-test`.
 
 ---
@@ -36,10 +36,10 @@ When a function, `sub`, file, or package enforces `@no(gc)` (via `use @no(gc)` i
 - **Runtime auto-stripping**: `cranelift::program_uses_nogc_runtime` verifies reachability from `main`; when no reachable instruction requires GC, `BigInt`, or `corosensei`, native AOT builds link `lang-rt-nogc` automatically.
 - **Multi-core TLAB GC, 3-pool M:N concurrency, `SharedCell`, and `io_uring` `Ring`**:
   - `Array::with_split_mut` creates zero-copy `FLAG_SLICE_VIEW` array views with commit-on-unwind scopes.
-  - `Par::join` runs truly in parallel on BOTH `@no(gc)` (bounded OS work-stealing pool in `lang-rt-nogc/src/sync.rs` and C11 `<pthread.h>` in `ril_nogc_rt.h`) AND GC (`std::thread::scope` in `lang-rt` using per-core 64 KiB Immix TLABs via `GcRuntime::fork_worker` / `merge_worker` coordinated by `SharedHeap::active_workers`), always awaiting the sibling branch before propagating panics.
+  - `Par::join` runs truly in parallel on BOTH `@no(gc)` (bounded OS work-stealing pool in `lang-rt-nogc/src/sync.rs` and C11 `<pthread.h>` in `ril_nogc_rt.h`) AND GC (`std::thread::scope` in `lang-rt` using per-core 64 KiB Immix TLABs via `GcRuntime::fork_worker` / `merge_worker` coordinated by `SharedHeap::active_workers` and bounded by `SharedHeap::active_par_workers` with inline fallback), always awaiting the sibling branch before propagating panics.
   - `Sync::Mutex`, `Sync::Channel`, and `@gc` lock-free RCU `Sync::SharedCell` (`AtomicU64` slot table in `SharedHeap`) trace all live GC handles as roots during minor and major collections.
   - `std/conc` runs on a 3-pool architecture in `lang-rt/src/conc.rs`: Pool 1 cooperative M:N `corosensei` fibers (inheriting active `ctl` prompt frames via `ctl::run_with_inherited_handlers`, with timer heap + POSIX `poll` fd reactor for non-blocking `Net::Tcp`/`Net::Udp`/`Ring::wait`, plus seeded `xorshift64*` PRNG `Conc::sim`), Pool 2 `Par::join` compute threads, and Pool 3 dedicated OS `BlockingPool` threads for `Conc::blocking`.
-  - `std/ring` (`lang-rt-nogc/src/ring.rs` and `ril_nogc_rt.h`) uses a pre-allocated 256-slot zero-allocation op table with direct Linux `io_uring` syscalls (`SYS_io_uring_setup`/`enter`, `IORING_OP_READ`/`WRITE`/`ASYNC_CANCEL`) and portable zero-copy `poll`/`read`/`write` fallback.
+  - `std/ring` (`lang-rt-nogc/src/ring.rs` and `ril_nogc_rt.h`) uses a pre-allocated 256-slot zero-allocation op table with direct Linux `io_uring` syscalls (`SYS_io_uring_setup`/`enter`, `IORING_OP_READ`/`WRITE`/`ASYNC_CANCEL`, exposing the `io_uring` fd for cooperative `POLLIN` integration under `Conc::with_host`) and portable zero-copy `poll`/`read`/`write` fallback.
 
 ---
 

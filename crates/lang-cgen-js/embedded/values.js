@@ -100,6 +100,7 @@ export function $codePoints(strVal) {
 export function $unwrapDraft(v) {
     return $isRilObj(v) && v.k === K_DRAFT ? v.cur : v;
 }
+// @ril-section: DERIVE
 function $shallowCloneNode(node) {
     if (!$isRilObj(node))
         return node;
@@ -145,8 +146,7 @@ export function $draftAbort(rt, draft) {
     }
     return $UNIT;
 }
-// Edge-independent child draft: navigating (parent, edgeKey) isolates that edge from diamond siblings
-export function $draftChild(rt, parent, edgeKey, child) {
+function $draftChildImpl(rt, parent, edgeKey, child) {
     if (rt.activeDrafts.size === 0)
         return child;
     const pNode = $unwrapDraft(parent);
@@ -189,8 +189,7 @@ export function $draftChild(rt, parent, edgeKey, child) {
     }
     return cloned;
 }
-// Self-insertion guard: inserting a live draft node into another live draft clones it to avoid aliasing
-export function $draftInsert(rt, target, value) {
+function $draftInsertImpl(rt, target, value) {
     if (rt.activeDrafts.size === 0)
         return value;
     const tNode = $unwrapDraft(target);
@@ -202,6 +201,24 @@ export function $draftInsert(rt, target, value) {
     }
     return vNode;
 }
+// @ril-end-section
+// Edge-independent child draft: navigating (parent, edgeKey) isolates that edge from diamond siblings
+export function $draftChild(rt, parent, edgeKey, child) {
+    let out = child;
+    // @ril-section: DERIVE
+    out = $draftChildImpl(rt, parent, edgeKey, child);
+    // @ril-end-section
+    return out;
+}
+// Self-insertion guard: inserting a live draft node into another live draft clones it to avoid aliasing
+export function $draftInsert(rt, target, value) {
+    let out = value;
+    // @ril-section: DERIVE
+    out = $draftInsertImpl(rt, target, value);
+    // @ril-end-section
+    return out;
+}
+// @ril-section: COLLECTIONS
 // --- Graph-preserving deep clone ---
 export function $clone(rt, val) {
     const seen = new Map();
@@ -262,6 +279,7 @@ export function $clone(rt, val) {
     }
     return walk(val);
 }
+// @ril-end-section
 // --- Structural equality with cyclic bisimulation ---
 export function $eq(rt, a, b, seen = null) {
     a = $unwrapDraft(a);
@@ -561,6 +579,7 @@ export function $inspectTyped(rt, val, plan) {
     return $mkStr(fmt(val, 1n, new Set(), 0));
 }
 // --- Exact numeric helpers ---
+// @ril-section: MATH_FMT
 export function $mathRound(x) {
     if (!Number.isFinite(x) || x === 0)
         return x;
@@ -580,6 +599,8 @@ export function $parseF64(strVal) {
     const n = Number(unwrapped.s);
     return Number.isFinite(n) ? $some(n) : $NONE;
 }
+// @ril-end-section
+// @ril-section: STR_BYTES
 export function $encodeUtf8(strVal) {
     const unwrapped = $unwrapDraft(strVal);
     return $mkBytes(UTF8_ENCODER.encode(unwrapped.s));
@@ -593,6 +614,7 @@ export function $decodeUtf8(bytesVal) {
         return $NONE;
     }
 }
+// @ril-end-section
 export function $intShl(rt, a, b) {
     if (b < 0n) {
         rt.raise("negative shift count");

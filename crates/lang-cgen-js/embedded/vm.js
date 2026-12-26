@@ -25,6 +25,7 @@ export const UNWIND_ABORT = 2;
 export const UNWIND_CTL_ABORT = 3;
 export const UNWIND_EXIT = 4;
 export const UNWIND_OOM = 5;
+// @ril-section: ARENA
 const ARENA_OWNER_MAP = new WeakMap();
 function packedElemSize(kind) {
     switch (kind) {
@@ -57,6 +58,7 @@ function chargeArena(rt, arena, bytes) {
     }
     return true;
 }
+// @ril-end-section
 // HandlerArmKind discriminants (matching lang-abi/src/ctl.rs)
 const ARM_FN = 0;
 const ARM_CTL_CORO = 1;
@@ -86,6 +88,7 @@ export function createFiber() {
         simRunnable: false,
     };
 }
+// @ril-section: CONC
 function createChildFiber(rt) {
     const child = createFiber();
     child.simCtx = rt.conc.mode.simCtx;
@@ -103,13 +106,16 @@ function createChildFiber(rt) {
     }
     return child;
 }
+// @ril-end-section
 export function cancelFiber(rt, fiber) {
     if (fiber.cancelled)
         return;
     fiber.cancelled = true;
+    // @ril-section: CONC
     const simCtx = fiber.simCtx;
     if (simCtx)
         simCtx.waiters.delete(fiber);
+    // @ril-end-section
     const cancel = fiber.activeCancel;
     fiber.activeCancel = null;
     if (cancel) {
@@ -128,8 +134,11 @@ export function cancelFiber(rt, fiber) {
     fiber.onCancelResolve = null;
     if (finish)
         finish();
+    // @ril-section: CONC
     simMarkParkedOrDone(fiber);
+    // @ril-end-section
 }
+// @ril-section: CONC
 function createConcState() {
     return {
         mode: { kind: "idle", simCtx: null },
@@ -224,6 +233,7 @@ function scheduleSimPump(ctx) {
         }
     });
 }
+// @ril-end-section
 export class RilAbortError extends Error {
     constructor(message) {
         super(message);
@@ -285,16 +295,26 @@ export function createRuntime(options = {}) {
         },
         nextPromptId: 1,
         sharedProxies: new WeakMap(),
+        // @ril-section: ARENA
         arenas: new Map(),
         arenaFrames: new Map(),
         nextArenaId: 1,
         activeArena: null,
+        // @ril-end-section
+        // @ril-section: ATOMICS
         atomics: new Map(),
+        // @ril-end-section
+        // @ril-section: PAR_SYNC
         mutexes: new Map(),
         channels: new Map(),
         sharedCells: new Map(),
+        // @ril-end-section
+        // @ril-section: CONC
         conc: createConcState(),
+        // @ril-end-section
+        // @ril-section: ATOMICS | PAR_SYNC
         nextSyncId: 1,
+        // @ril-end-section
         raise(message) {
             const f = this.activeFiber;
             if (f.unwindState === UNWIND_PANIC ||
@@ -398,6 +418,7 @@ function decodeArmEntries(rawEntries) {
     }
     return arms;
 }
+// @ril-section: CTL
 function shiftPromptBases(callFrames, newBase) {
     const first = callFrames[0];
     if (!first || first.kind !== FRAME_CTL_PROMPT)
@@ -410,6 +431,7 @@ function shiftPromptBases(callFrames, newBase) {
             frame.handlerBase += delta;
     }
 }
+// @ril-end-section
 function isAwaitSignal(v) {
     return v !== null && typeof v === "object" && "$rilAwait" in v && v.$rilAwait;
 }
@@ -528,6 +550,7 @@ export function drive(rt, onAwait, initialInput = { u: false, v: undefined }, st
                     input = { u: false, v: undefined };
                     break;
                 }
+                // @ril-section: CTL
                 case OP_WITH_CTL: {
                     const promptId = rt.nextPromptId++;
                     const arms = decodeArmEntries(cmd.entries);
@@ -671,6 +694,7 @@ export function drive(rt, onAwait, initialInput = { u: false, v: undefined }, st
                     input = { u: true, v: undefined };
                     break;
                 }
+                // @ril-end-section
                 case OP_AWAIT: {
                     if (!onAwait) {
                         rt.raise("async operation attempted inside synchronous execution");
@@ -730,7 +754,9 @@ export function runAsync(rt, fn, env, args, fiber = createFiber(), stopDepth = f
             fiber.onCancelResolve = null;
             if (onSettled)
                 onSettled(v);
+            // @ril-section: CONC
             simMarkParkedOrDone(fiber);
+            // @ril-end-section
             resolve(v);
         };
         const finishErr = (e) => {
@@ -740,7 +766,9 @@ export function runAsync(rt, fn, env, args, fiber = createFiber(), stopDepth = f
             fiber.onCancelResolve = null;
             if (onSettled)
                 onSettled($UNIT);
+            // @ril-section: CONC
             simMarkParkedOrDone(fiber);
+            // @ril-end-section
             reject(e);
         };
         fiber.onCancelResolve = () => finishOk($UNIT);
@@ -749,18 +777,24 @@ export function runAsync(rt, fn, env, args, fiber = createFiber(), stopDepth = f
                 finishOk($UNIT);
                 return;
             }
+            // @ril-section: CONC
             simMarkRunnable(fiber, fiber.simCtx);
+            // @ril-end-section
             try {
                 const res = drive(rt, (promise, onResolve, onReject, cancel) => {
                     fiber.activeCancel = cancel ?? null;
+                    // @ril-section: CONC
                     simMarkParkedOrDone(fiber);
+                    // @ril-end-section
                     Promise.resolve(promise).then((raw) => {
                         fiber.activeCancel = null;
                         if (fiber.cancelled) {
                             finishOk($UNIT);
                             return;
                         }
+                        // @ril-section: CONC
                         simMarkRunnable(fiber, fiber.simCtx);
+                        // @ril-end-section
                         try {
                             const prevFiber = rt.activeFiber;
                             rt.activeFiber = fiber;
@@ -782,7 +816,9 @@ export function runAsync(rt, fn, env, args, fiber = createFiber(), stopDepth = f
                             finishOk($UNIT);
                             return;
                         }
+                        // @ril-section: CONC
                         simMarkRunnable(fiber, fiber.simCtx);
+                        // @ril-end-section
                         try {
                             const prevFiber = rt.activeFiber;
                             rt.activeFiber = fiber;
@@ -818,6 +854,7 @@ export function runAsync(rt, fn, env, args, fiber = createFiber(), stopDepth = f
         pump({ u: false, v: undefined });
     });
 }
+// @ril-section: STR_BYTES
 // --- Helpers for String & Bytes runtime ops ---
 const UNICODE_WS_START = /^[\t-\r \x85\xA0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]+/;
 const UNICODE_WS_END = /[\t-\r \x85\xA0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]+$/;
@@ -834,6 +871,7 @@ function utf16ToScalarOffset(rs, utf16Idx) {
     }
     return scalars;
 }
+// @ril-end-section
 export const $ops = {
     $UNIT,
     $NONE,
@@ -849,20 +887,28 @@ export const $ops = {
     $mkSum,
     $mkClo,
     $unitTag,
+    // @ril-section: DERIVE
     $draftBegin,
     $draftRead,
     $draftCommit,
     $draftAbort,
+    // @ril-end-section
+    // @ril-section: COLLECTIONS
     $clone,
+    // @ril-end-section
     $eq,
     $cmp,
     $text,
     $inspectStr,
     $inspectTyped,
+    // @ril-section: MATH_FMT
     $mathRound,
     $parseF64,
+    // @ril-end-section
+    // @ril-section: STR_BYTES
     $encodeUtf8,
     $decodeUtf8,
+    // @ril-end-section
     $intShl,
     $intShr,
     $intDiv,
@@ -882,6 +928,7 @@ export const $ops = {
         rt.panicTrace = null;
         return $mkStr(msg);
     },
+    // @ril-section: ARENA
     sysArenaNew(rt, cap) {
         const n = Number(cap);
         if (!Number.isFinite(n) || n <= 0)
@@ -1026,6 +1073,8 @@ export const $ops = {
         }
         return $ops.tagNNew(rt, tagId, len);
     },
+    // @ril-end-section
+    // @ril-section: COLLECTIONS
     len(rt, val) {
         const v = $unwrapDraft(val);
         if (!$isRilObj(v)) {
@@ -1048,6 +1097,8 @@ export const $ops = {
                 return 0n;
         }
     },
+    // @ril-end-section
+    // @ril-section: STR_BYTES
     concat(_rt, a, b) {
         return $mkStr($unwrapDraft(a).s + $unwrapDraft(b).s);
     },
@@ -1246,6 +1297,8 @@ export const $ops = {
             return $NONE;
         return $some($mkBytes(new Uint8Array(out)));
     },
+    // @ril-end-section
+    // @ril-section: MATH_FMT
     parseIntRadix(rt, text, radix) {
         const r = Number(radix);
         if (!Number.isSafeInteger(r) || r < 2 || r > 36) {
@@ -1298,6 +1351,8 @@ export const $ops = {
         }
         return $mkStr(value.toString(r));
     },
+    // @ril-end-section
+    // @ril-section: COLLECTIONS
     arrayGet(rt, arr, idx) {
         const a = $unwrapDraft(arr);
         const i = Number(idx);
@@ -1319,10 +1374,12 @@ export const $ops = {
     },
     arrayPush(rt, arr, val) {
         const a = $unwrapDraft(arr);
+        // @ril-section: ARENA
         const owned = ARENA_OWNER_MAP.get(a);
         if (owned && !chargeArena(rt, owned.arena, owned.elemSize)) {
             return $UNIT;
         }
+        // @ril-end-section
         a.e.push($draftInsert(rt, arr, val));
         return $UNIT;
     },
@@ -1600,6 +1657,7 @@ export const $ops = {
         const v = $unwrapDraft(val);
         return $isRilObj(v) && v.k === K_SUM && v.tag === Number(tagId);
     },
+    // @ril-end-section
     handlerPushFn(rt, opId, clo) {
         const arms = new Map();
         arms.set(Number(opId), { kind: ARM_FN, closure: clo });
@@ -1630,6 +1688,7 @@ export const $ops = {
             rt.handlerStack.push(...saved);
         return $UNIT;
     },
+    // @ril-section: MATH_FMT
     trunc(rt, x) {
         if (!Number.isFinite(x)) {
             rt.raise("cannot convert non-finite f64 to int");
@@ -1637,6 +1696,7 @@ export const $ops = {
         }
         return BigInt(Math.trunc(x));
     },
+    // @ril-end-section
     closure(_rt, fn, arity, env) {
         const clo = $mkClo(fn, env);
         clo.arity = Number(arity);
@@ -1660,6 +1720,7 @@ export const $ops = {
         }
         return c.env;
     },
+    // @ril-section: COLLECTIONS
     tupleNew(_rt, len) {
         return $mkTup(new Array(Number(len)).fill($UNIT));
     },
@@ -1669,11 +1730,15 @@ export const $ops = {
     tagNNew(_rt, tagId, len) {
         return $mkSum(Number(tagId), new Array(Number(len)).fill($UNIT));
     },
+    // @ril-end-section
+    // @ril-section: FFI
     ffiSameHandle(_rt, a, b) {
         const va = $unwrapDraft(a);
         const vb = $unwrapDraft(b);
         return ($isRilObj(va) && $isRilObj(vb) && va.k === K_HANDLE && vb.k === K_HANDLE && va.ref === vb.ref);
     },
+    // @ril-end-section
+    // @ril-section: COLLECTIONS
     arraySplitView(_rt, arr, offset, len) {
         const a = $unwrapDraft(arr);
         if (!$isRilObj(a) || a.k !== K_ARR)
@@ -1693,6 +1758,8 @@ export const $ops = {
         }
         return $UNIT;
     },
+    // @ril-end-section
+    // @ril-section: ATOMICS
     atomicInitStack(rt, _slot, rawInit) {
         const id = rt.nextSyncId++;
         rt.atomics.set(id, BigInt.asUintN(64, BigInt(rawInit)));
@@ -1742,6 +1809,8 @@ export const $ops = {
         }
         return false;
     },
+    // @ril-end-section
+    // @ril-section: PAR_SYNC
     mutexNew(rt, initVal, _payloadBytes) {
         const id = rt.nextSyncId++;
         rt.mutexes.set(id, { val: initVal, locked: false });
@@ -1870,6 +1939,8 @@ export const $ops = {
         }
         return false;
     },
+    // @ril-end-section
+    // @ril-section: CONC
     concSimEnter(rt, seed, startMs) {
         const prev = rt.conc.mode;
         const idx = rt.conc.savedModes.length;
@@ -2193,6 +2264,7 @@ export const $ops = {
             },
         };
     },
+    // @ril-end-section
     finish(rt, value) {
         if (rt.unwindState === UNWIND_PANIC) {
             const trace = rt.panicTrace ?? rt.formatStackTrace();

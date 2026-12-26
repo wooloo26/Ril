@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod defunctionalize;
+pub mod features;
 pub mod ffi;
 mod fmt;
 mod inline;
@@ -16,10 +17,12 @@ use lang_source::diag::Diagnostic;
 use lang_ty::TypedProgram;
 use serde::{Deserialize, Serialize};
 
+pub use features::{required_runtime_features, slice_runtime_sections};
 pub use ffi::{
     ExportedFn, FfiField, FfiLiteral, FfiMode, FfiSchema, FfiVariant, ForeignFn, ForeignFnId,
     ForeignParam,
 };
+pub use lang_abi::features::RuntimeFeatures;
 pub use lang_abi::ops::RuntimeOp;
 
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]

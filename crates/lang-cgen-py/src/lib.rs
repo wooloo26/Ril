@@ -47,3 +47,9 @@ pub struct PyOutput {
 pub fn emit(program: &Program, options: &PyEmitOptions) -> Result<PyOutput, Diagnostic> {
     emit::emit_program(program, options)
 }
+
+/// Slices the embedded Python runtime down to `features`, used by tests to verify syntax and
+/// import cleanliness across every feature bit.
+pub fn slice_runtime(features: lang_mir::RuntimeFeatures) -> String {
+    emit::slice_runtime(features.close_deps())
+}

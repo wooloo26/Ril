@@ -1,21 +1,35 @@
 # Auto-embedded Ril Python 3.10+ Runtime
 from __future__ import annotations
 
+# @ril-section: ASYNC
 import asyncio
+import inspect as _py_inspect
+# @ril-end-section
+# @ril-section: NET
 import errno as _errno
+import socket
+# @ril-end-section
+# @ril-section: FFI
 import importlib
 import importlib.util
-import inspect as _py_inspect
+# @ril-end-section
 import math
+# @ril-section: OS_HOST
 import os
-import pathlib
 import shutil
-import socket
 import subprocess
-import sys
 import tempfile
+# @ril-end-section
+# @ril-section: OS_HOST | FFI
+import pathlib
+# @ril-end-section
+import sys
+# @ril-section: PAR_SYNC | CONC
 import threading
+# @ril-end-section
+# @ril-section: TIME
 import time
+# @ril-end-section
 from typing import Any
 
 _UNIT = object()
@@ -63,6 +77,7 @@ class _RilArr:
         self._arena_owner: tuple[Any, int] | None = None
 
 
+# @ril-section: ARENA
 class _PyArena:
     __slots__ = ("id", "cap", "used", "fixed")
 
@@ -95,6 +110,9 @@ def _charge_arena(rt: _RilRuntime, arena: _PyArena | None, nbytes: int) -> bool:
     if not arena.fixed and arena.used > arena.cap:
         arena.cap = max(arena.cap * 2, arena.used)
     return True
+
+
+# @ril-end-section
 
 
 class _RilTup:
@@ -233,6 +251,7 @@ def _validate_str_utf8(s: str) -> bool:
         return False
 
 
+# @ril-section: CONC
 class _SimContext:
     __slots__ = (
         "rng",
@@ -267,6 +286,16 @@ class _SimContext:
         return (x * 0x2545F4914F6CDD1D) & 0xFFFFFFFFFFFFFFFF
 
 
+# @ril-end-section
+
+
+class _LocalFiber:
+    __slots__ = ("fiber",)
+
+    def __init__(self) -> None:
+        self.fiber: _FiberState | None = None
+
+
 class _FiberState:
     __slots__ = (
         "unwind_state",
@@ -294,30 +323,49 @@ class _RilRuntime:
     def __init__(self, tag_names: list[str], record_shapes: list[list[list[Any]]]) -> None:
         self.tag_names = tag_names
         self.record_shapes = record_shapes
+        self._tls: Any = _LocalFiber()
+        # @ril-section: PAR_SYNC | CONC
         self._tls = threading.local()
+        # @ril-end-section
+        # @ril-section: OS_HOST
         self._proc_table: dict[int, subprocess.Popen[bytes]] = {}
         self._next_proc_id = 1
+        # @ril-end-section
+        # @ril-section: NET
         self._net_tcp_streams: dict[int, socket.socket] = {}
         self._net_tcp_listeners: dict[int, socket.socket] = {}
         self._net_udp_sockets: dict[int, socket.socket] = {}
         self._next_net_id = 1
+        # @ril-end-section
+        # @ril-section: TIME
         self._t0_ns = time.monotonic_ns()
+        # @ril-end-section
         self._tag_id_by_name = {name: idx for idx, name in enumerate(tag_names)}
+        # @ril-section: ARENA
         self._arenas: dict[int, _PyArena] = {}
         self._arena_frames: dict[int, tuple[_PyArena | None, _PyArena, int, bool]] = {}
         self._next_arena_id = 1
         self._active_arena: _PyArena | None = None
+        # @ril-end-section
+        # @ril-section: ATOMICS
         self._atomics: dict[int, int] = {}
+        # @ril-end-section
+        # @ril-section: PAR_SYNC
         self._mutexes: dict[int, list[Any]] = {}
         self._channels: dict[int, dict[str, Any]] = {}
         self._shared_cells: dict[int, Any] = {}
         self._shared_cell_lock = threading.Lock()
+        # @ril-end-section
+        # @ril-section: ATOMICS | PAR_SYNC
         self._next_sync_id = 1
+        # @ril-end-section
+        # @ril-section: CONC
         self._conc_mode: dict[str, Any] = {"kind": "idle", "sim": None}
         self._conc_saved_modes: list[dict[str, Any]] = []
         self._conc_scopes: dict[int, list[int]] = {}
         self._conc_tasks: dict[int, dict[str, Any]] = {}
         self._conc_next_id = 1
+        # @ril-end-section
 
     @property
     def fiber(self) -> _FiberState:
@@ -405,6 +453,7 @@ def _int_shr(rt: _RilRuntime, a: int, b: int) -> int:
     return a >> b
 
 
+# @ril-section: MATH_FMT
 def _math_round(x: float) -> float:
     if math.isnan(x) or math.isinf(x):
         return x
@@ -444,12 +493,16 @@ def _f64_trunc(x: float) -> float:
     return float(math.trunc(x))
 
 
+# @ril-end-section
+
+
 def _f64_eq(a: float, b: float) -> bool:
     if math.isnan(a) or math.isnan(b):
         return False
     return a == b
 
 
+# @ril-section: MATH_FMT
 def _f32(x: float) -> float:
     import struct
     if math.isnan(x):
@@ -480,6 +533,9 @@ def _f64_to_bits(x: float) -> int:
 def _f64_from_bits(u: int) -> float:
     import struct
     return struct.unpack("<d", struct.pack("<Q", int(u) & 0xFFFFFFFFFFFFFFFF))[0]
+
+
+# @ril-end-section
 
 
 def _eq(rt: _RilRuntime, a: Any, b: Any) -> bool:
@@ -570,6 +626,7 @@ def _cmp(rt: _RilRuntime, a: Any, b: Any) -> int:
     return 0
 
 
+# @ril-section: COLLECTIONS
 def _clone(rt: _RilRuntime, root: Any) -> Any:
     memo: dict[int, Any] = {}
     work: list[tuple[Any, Any]] = []
@@ -622,6 +679,9 @@ def _clone(rt: _RilRuntime, root: Any) -> Any:
         elif ts is _RilMap:
             dst.entries = [[_alloc_shallow(k), _alloc_shallow(v)] for k, v in src.entries]
     return res
+
+
+# @ril-end-section
 
 
 def _format_f64(v: float) -> str:
@@ -705,6 +765,7 @@ def _text(rt: _RilRuntime, v: Any) -> _RilStr:
     return _RilStr(_inspect_str(rt, v))
 
 
+# @ril-section: DERIVE
 def _draft_begin(rt: _RilRuntime, base: Any) -> _RilDraft:
     return _RilDraft(base, _clone(rt, base))
 
@@ -726,6 +787,10 @@ def _draft_abort(rt: _RilRuntime, d: Any) -> Any:
     return _UNIT
 
 
+# @ril-end-section
+
+
+# @ril-section: MATH_FMT
 def _parse_f64(s: Any) -> Any:
     raw = _unwrap_draft(s)
     if type(raw) is not _RilStr:
@@ -758,6 +823,10 @@ def _parse_f32(s: Any) -> Any:
         return _NONE
 
 
+# @ril-end-section
+
+
+# @ril-section: STR_BYTES
 def _encode_utf8(s: Any) -> _RilBytes:
     raw = _unwrap_draft(s)
     return _RilBytes(raw.v.encode("utf-8"))
@@ -769,6 +838,9 @@ def _decode_utf8(b: Any) -> Any:
         return _some(_RilStr(raw.v.decode("utf-8")))
     except UnicodeDecodeError:
         return _NONE
+
+
+# @ril-end-section
 
 
 class _Ops:
@@ -800,6 +872,7 @@ class _Ops:
         f.panic_msg = None
         return _RilStr(msg)
 
+    # @ril-section: ARENA
     @staticmethod
     def sys_arena_new(rt: _RilRuntime, cap: int) -> int:
         n = int(cap)
@@ -942,6 +1015,9 @@ class _Ops:
             return _UNIT
         return _Ops.tag_n_new(rt, tag_id, length)
 
+    # @ril-end-section
+
+    # @ril-section: COLLECTIONS
     @staticmethod
     def len(rt: _RilRuntime, v: Any) -> int:
         v = _unwrap_draft(v)
@@ -959,6 +1035,9 @@ class _Ops:
         rt.raise_panic("len on unsupported value")
         return 0
 
+    # @ril-end-section
+
+    # @ril-section: MATH_FMT
     @staticmethod
     def trunc(rt: _RilRuntime, v: Any) -> Any:
         if math.isnan(v) or math.isinf(v):
@@ -997,6 +1076,9 @@ class _Ops:
         chars.reverse()
         return _RilStr("".join(chars))
 
+    # @ril-end-section
+
+    # @ril-section: STR_BYTES
     @staticmethod
     def concat(rt: _RilRuntime, a: Any, b: Any) -> _RilStr:
         return _RilStr(_text(rt, a).v + _text(rt, b).v)
@@ -1120,6 +1202,9 @@ class _Ops:
         except ValueError as exc:
             return _err(_RilStr(str(exc)))
 
+    # @ril-end-section
+
+    # @ril-section: COLLECTIONS
     @staticmethod
     def array_get(rt: _RilRuntime, arr: Any, idx: int) -> Any:
         a = _unwrap_draft(arr)
@@ -1140,10 +1225,12 @@ class _Ops:
     @staticmethod
     def array_push(rt: _RilRuntime, arr: Any, val: Any) -> Any:
         a = _unwrap_draft(arr)
+        # @ril-section: ARENA
         if a._arena_owner is not None:
             owner, es = a._arena_owner
             if not _charge_arena(rt, owner, es):
                 return _UNIT
+        # @ril-end-section
         a.items.append(val)
         return _UNIT
 
@@ -1383,6 +1470,8 @@ class _Ops:
     def safe_member(rt: _RilRuntime, target: Any, key: Any) -> Any:
         return _Ops.safe_load(rt, target, key)
 
+    # @ril-end-section
+
     @staticmethod
     def closure(rt: _RilRuntime, fn: Any, arity: int, env: Any) -> _RilClo:
         return _RilClo(fn, int(arity), env)
@@ -1440,11 +1529,14 @@ class _Ops:
             rt.fiber.handler_stack.extend(rt.fiber.active_fn_handlers.pop())
         return _UNIT
 
+    # @ril-section: FFI
     @staticmethod
     def ffi_same_handle(rt: _RilRuntime, a: Any, b: Any) -> bool:
         return _unwrap_draft(a) is _unwrap_draft(b)
 
-    # Host OS operations
+    # @ril-end-section
+
+    # @ril-section: TIME
     @staticmethod
     def time_now_ms(rt: _RilRuntime) -> int:
         return int(time.time() * 1000)
@@ -1453,13 +1545,19 @@ class _Ops:
     def time_now_ns(rt: _RilRuntime) -> int:
         return time.monotonic_ns() - rt._t0_ns
 
+    # @ril-end-section
+
     @staticmethod
     def _running_loop() -> Any:
+        # @ril-section: ASYNC
         try:
             return asyncio.get_running_loop()
         except RuntimeError:
             return None
+        # @ril-end-section
+        return None
 
+    # @ril-section: NET
     @staticmethod
     def _map_net_err(exc: OSError) -> int:
         if isinstance(exc, socket.gaierror):
@@ -1501,18 +1599,25 @@ class _Ops:
             return -code
         return -1
 
+    # @ril-end-section
+
+    # @ril-section: TIME
     @staticmethod
     def time_sleep_ms(rt: _RilRuntime, ms: int) -> Any:
         if ms <= 0:
             return _UNIT
+        # @ril-section: ASYNC
         if _Ops._running_loop() is not None:
             async def _sleep_coro() -> Any:
                 await asyncio.sleep(ms / 1000.0)
                 return _UNIT
             return _sleep_coro()
+        # @ril-end-section
         time.sleep(ms / 1000.0)
         return _UNIT
+    # @ril-end-section
 
+    # @ril-section: STDIO
     @staticmethod
     def print(rt: _RilRuntime, val: Any) -> Any:
         sys.stdout.write(_text(rt, val).v)
@@ -1543,6 +1648,9 @@ class _Ops:
             return _err(_RilStr("unexpected EOF"))
         return _ok(_RilBytes(data))
 
+    # @ril-end-section
+
+    # @ril-section: OS_HOST
     @staticmethod
     def env_args(rt: _RilRuntime) -> _RilArr:
         return _RilArr([_RilStr(a) for a in sys.argv])
@@ -1712,6 +1820,9 @@ class _Ops:
         except Exception as exc:
             return _err(_RilStr(str(exc)))
 
+    # @ril-end-section
+
+    # @ril-section: NET
     @staticmethod
     def _alloc_net_id(rt: _RilRuntime) -> int:
         nid = rt._next_net_id
@@ -2007,6 +2118,9 @@ class _Ops:
         except OSError as exc:
             return _err(_Ops._map_net_err(exc))
 
+    # @ril-end-section
+
+    # @ril-section: COLLECTIONS
     @staticmethod
     def array_split_view(rt: _RilRuntime, arr: Any, offset: int, length: int) -> Any:
         a = _unwrap_draft(arr)
@@ -2023,6 +2137,9 @@ class _Ops:
         a.items[o : o + len(v.items)] = v.items
         return _UNIT
 
+    # @ril-end-section
+
+    # @ril-section: ATOMICS
     @staticmethod
     def atomic_init_stack(rt: _RilRuntime, slot: Any, raw_init: int) -> int:
         hid = rt._next_sync_id
@@ -2082,6 +2199,9 @@ class _Ops:
             return True
         return False
 
+    # @ril-end-section
+
+    # @ril-section: PAR_SYNC
     @staticmethod
     def mutex_new(rt: _RilRuntime, init_val: Any, _payload_bytes: int) -> int:
         hid = rt._next_sync_id
@@ -2223,6 +2343,9 @@ class _Ops:
                 return True
             return False
 
+    # @ril-end-section
+
+    # @ril-section: CONC
     @staticmethod
     def _sim_mark_runnable(fiber: _FiberState, ctx: _SimContext | None) -> None:
         if ctx is None:
@@ -2702,6 +2825,9 @@ class _Ops:
         return _host_block()
 
 
+    # @ril-end-section
+
+
 # ---------------- Plain Generator Trampoline + Async Driver ----------------
 
 
@@ -2721,6 +2847,7 @@ def _find_fn_handler(fiber: _FiberState, op_id: int) -> Any:
     return None
 
 
+# @ril-section: CTL
 def _find_ctl_handler(fiber: _FiberState, op_id: int) -> Any:
     for idx in range(len(fiber.handler_stack) - 1, -1, -1):
         entry = fiber.handler_stack[idx]
@@ -2729,6 +2856,9 @@ def _find_ctl_handler(fiber: _FiberState, op_id: int) -> Any:
                 if pid == op_id:
                     return (idx, arm_kind, clo, entry[2])
     return None
+
+
+# @ril-end-section
 
 
 class _Frame:
@@ -2786,6 +2916,7 @@ def _step_trampoline(rt: _RilRuntime, frames: list[_Frame], pending_send: Any, a
             gen = clo.fn(rt, clo.env, *args)
             frames.append(_Frame(gen, cleanup=cleanup, saved_handlers=saved))
             send_val = None
+        # @ril-section: CTL
         elif op == _OP_WITH_CTL:
             _, entries_val, body_clo, cleanup = cmd
             raw = _unwrap_draft(entries_val).items
@@ -2879,17 +3010,20 @@ def _step_trampoline(rt: _RilRuntime, frames: list[_Frame], pending_send: Any, a
             _step_trampoline(rt, unwind_frames, (True, _UNIT), False)
             fiber.unwind_state, fiber.panic_msg = saved_st
             send_val = (False, _UNIT)
+        # @ril-end-section
         elif op == _OP_FOREIGN:
             _, invoke_fn, args, cleanup = cmd
             if cleanup:
                 rt.enter_cleanup()
             res = invoke_fn(rt, *args)
+            # @ril-section: ASYNC
             if _py_inspect.isawaitable(res):
                 if not allow_async:
                     if cleanup:
                         rt.leave_cleanup()
                     raise RilAbortError("cannot await async FFI call from synchronous context")
                 return (False, (res, cleanup))
+            # @ril-end-section
             u = fiber.unwind_state != _UNWIND_NONE
             if cleanup:
                 rt.leave_cleanup()
@@ -2899,7 +3033,13 @@ def _step_trampoline(rt: _RilRuntime, frames: list[_Frame], pending_send: Any, a
     return (True, _UNIT)
 
 
-def _run_sync(rt: _RilRuntime, fn: Any, env: Any, args: list[Any]) -> Any:
+def _run_sync(
+    rt: _RilRuntime,
+    fn: Any,
+    env: Any,
+    args: list[Any],
+    finish_entry: bool = False,
+) -> Any:
     fiber = _FiberState()
     prev = rt.set_fiber(fiber)
     try:
@@ -2907,6 +3047,8 @@ def _run_sync(rt: _RilRuntime, fn: Any, env: Any, args: list[Any]) -> Any:
         done, val = _step_trampoline(rt, frames, None, False)
         if not done:
             raise RilAbortError("unexpected async suspension in sync runner")
+        if finish_entry:
+            return _Ops.finish(rt, val)
         if fiber.unwind_state == _UNWIND_PANIC:
             raise RilAbortError(f"[RT_PANIC] {fiber.panic_msg or 'panic'}")
         return val
@@ -2914,6 +3056,7 @@ def _run_sync(rt: _RilRuntime, fn: Any, env: Any, args: list[Any]) -> Any:
         rt.set_fiber(prev)
 
 
+# @ril-section: ASYNC
 async def _run_async(
     rt: _RilRuntime,
     fn: Any,
@@ -2945,11 +3088,15 @@ async def _run_async(
             finally:
                 rt.set_fiber(prev)
             awaitable, cleanup = payload
+            # @ril-section: CONC
             _Ops._sim_mark_parked_or_done(fiber, loop)
+            # @ril-end-section
             try:
                 val = await awaitable
             except asyncio.CancelledError:
+                # @ril-section: CONC
                 _Ops._sim_mark_runnable(fiber, fiber.sim_ctx)
+                # @ril-end-section
                 prev = rt.set_fiber(fiber)
                 try:
                     if cleanup:
@@ -2962,7 +3109,9 @@ async def _run_async(
                 finally:
                     rt.set_fiber(prev)
                 raise
+            # @ril-section: CONC
             _Ops._sim_mark_runnable(fiber, fiber.sim_ctx)
+            # @ril-end-section
             prev = rt.set_fiber(fiber)
             try:
                 u = fiber.unwind_state != _UNWIND_NONE
@@ -2974,9 +3123,13 @@ async def _run_async(
     finally:
         if on_settled is not None:
             on_settled()
+        # @ril-section: CONC
         _Ops._sim_mark_parked_or_done(fiber, loop)
+        # @ril-end-section
+# @ril-end-section
 
 
+# @ril-section: FFI
 # ---------------- FFI Marshaling, Validation & Companion Loading ----------------
 
 
@@ -3277,6 +3430,7 @@ def _ffi_call(rt: _RilRuntime, meta: dict[str, Any], host_fn: Any, args: list[An
 def _wrap_export(rt: _RilRuntime, fn: Any, meta: dict[str, Any]) -> Any:
     p_specs = meta["params"]
     res_spec = meta["result"]
+    # @ril-section: ASYNC
     if meta["is_async"]:
         async def _exported_async(*py_args: Any) -> Any:
             if len(py_args) != len(p_specs):
@@ -3286,6 +3440,7 @@ def _wrap_export(rt: _RilRuntime, fn: Any, meta: dict[str, Any]) -> Any:
             return _marshal_to_py(rt, out, res_spec, "plain")
         _exported_async.__name__ = meta["name"]
         return _exported_async
+    # @ril-end-section
 
     def _exported_sync(*py_args: Any) -> Any:
         if len(py_args) != len(p_specs):
@@ -3295,3 +3450,4 @@ def _wrap_export(rt: _RilRuntime, fn: Any, meta: dict[str, Any]) -> Any:
         return _marshal_to_py(rt, out, res_spec, "plain")
     _exported_sync.__name__ = meta["name"]
     return _exported_sync
+# @ril-end-section

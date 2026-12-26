@@ -1101,3 +1101,103 @@ fn main() @io -> () {
         stdout.trim()
     );
 }
+
+#[test]
+fn js_runtime_tree_shaking_node_check_matrix() {
+    let Some((node_bin, use_wslpath)) = find_node() else {
+        panic!("Node.js not found (checked `node` and `/mnt/c/nvm4w/nodejs/node.exe`)");
+    };
+    let dir = tempfile::tempdir().expect("tempdir");
+
+    let mut cases: Vec<(&str, lang_mir::RuntimeFeatures)> = vec![
+        ("CORE", lang_mir::RuntimeFeatures::CORE),
+        ("ALL", lang_mir::RuntimeFeatures::ALL),
+    ];
+    for &(name, feat) in lang_mir::RuntimeFeatures::ALL_NAMED {
+        cases.push((name, feat));
+    }
+
+    for target in [CompileTarget::JsNode, CompileTarget::JsBrowser] {
+        let tname = if target == CompileTarget::JsBrowser {
+            "browser"
+        } else {
+            "node"
+        };
+        for &(name, feat) in &cases {
+            let js = lang_cgen_js::slice_inlined_runtime(target, feat);
+            let probe = format!(
+                "{js}\nconst $probeRt = createRuntime({{ tagNames: [], recordShapes: [], host: $createHost() }});\nif ($probeRt.tagNames.length !== 0) throw new Error('bad probe');\n"
+            );
+            let file_path = dir.path().join(format!("matrix_{tname}_{name}.mjs"));
+            std::fs::write(&file_path, &probe).expect("write matrix js");
+            let arg_path = to_node_path(&file_path, use_wslpath);
+            let out = Command::new(&node_bin)
+                .arg("--check")
+                .arg(&arg_path)
+                .output()
+                .expect("spawn node --check");
+            assert!(
+                out.status.success(),
+                "node --check failed for target={tname} feature={name}:\n{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            // Also execute runtime initialization on Node target to catch any ReferenceError at load time.
+            if target == CompileTarget::JsNode {
+                let run = Command::new(&node_bin)
+                    .arg(&arg_path)
+                    .output()
+                    .expect("spawn node");
+                assert!(
+                    run.status.success(),
+                    "node runtime init failed for feature={name}:\n{}",
+                    String::from_utf8_lossy(&run.stderr)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn js_minimal_arithmetic_tree_shakes_runtime() {
+    let source = r#"
+fn add(a: int, b: int) -> int {
+    a + b
+}
+
+fn main() -> () {
+    let x = add(20, 22)
+    let _ = x
+}
+"#;
+    let out = compile_ril_to_js(source, CompileTarget::JsNode, Unit::Bin, "min_arith.ril")
+        .unwrap_or_else(|diags| panic!("js min_arith compile failed: {diags:#?}"));
+    let full_len =
+        lang_cgen_js::slice_inlined_runtime(CompileTarget::JsNode, lang_mir::RuntimeFeatures::ALL)
+            .len();
+    let emitted_len = out.js.len();
+    assert!(
+        emitted_len * 100 < full_len * 40,
+        "expected minimal arithmetic JS bundle ({emitted_len} bytes) to be <40% of full runtime ({full_len} bytes)"
+    );
+    for forbidden in [
+        "import dgram from \"node:dgram\"",
+        "import net from \"node:net\"",
+        "import fs from \"node:fs\"",
+        "import os from \"node:os\"",
+        "import { spawnSync, spawn }",
+        "installDevtoolsFormatter",
+        "function $ffiCall",
+        "concSimEnter(",
+        "sysArenaNew(",
+        "netTcpConnect(",
+        "atomicInitStack(",
+        "mutexNew(",
+    ] {
+        assert!(
+            !out.js.contains(forbidden),
+            "minimal arithmetic JS bundle should not contain `{forbidden}`"
+        );
+    }
+    let (code, _stdout, stderr) = run_js_in_node(&out.js, &[]);
+    assert_eq!(code, 0, "min_arith.mjs failed:\n{stderr}");
+}
