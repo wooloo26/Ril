@@ -18,12 +18,14 @@ pub use loader::{
     load_package_with_paths,
 };
 pub use manifest::{
-    CTargetConfig, JsTargetConfig, LintOptionsOverlay, PackageManifest, ProjectTargets,
-    TestManifestConfig, find_manifest_for, find_targets_manifest, parse_manifest,
-    resolve_lint_config_for,
+    CTargetConfig, JsTargetConfig, LintOptionsOverlay, NativeTargetConfig, PackageManifest,
+    ProjectTargets, ResolvedWorkspace, TestManifestConfig, WorkspaceConfig, WorkspaceMember,
+    find_manifest_for, find_targets_manifest, find_workspace_root, parse_manifest,
+    resolve_lint_config_for, resolve_workspace,
 };
 pub use test_discovery::{
-    LoadedTestTarget, TestTarget, TestTargetKind, discover_test_targets, load_test_target,
+    LoadedTestTarget, TestTarget, TestTargetKind, discover_package_only_test_targets,
+    discover_test_targets, load_test_target,
 };
 
 /// Lightweight token-stream check for a top-level `fn main` without constructing an AST.
@@ -263,13 +265,38 @@ pub(crate) fn scan_use_imports(source: &SourceFile, tokens: &[Token]) -> Vec<Vec
     out
 }
 
+pub(super) fn resolve_package_entry(dir: &Path, manifest: &PackageManifest) -> PathBuf {
+    if let Some(ref entry) = manifest.entry {
+        return dir.join(entry);
+    }
+    let main = dir.join("src/main.ril");
+    if main.is_file() {
+        return main;
+    }
+    let lib = dir.join("src/lib.ril");
+    if lib.is_file() {
+        return lib;
+    }
+    main
+}
+
 pub fn infer_unit(path: &Path) -> Unit {
     let target = if path.is_dir() {
         fs::read_to_string(path.join("ril.toml"))
             .ok()
             .and_then(|text| parse_manifest(&text).ok())
-            .and_then(|m| m.entry)
-            .map_or_else(|| path.join("src/main.ril"), |entry| path.join(entry))
+            .map_or_else(
+                || {
+                    let main = path.join("src/main.ril");
+                    if main.is_file() {
+                        main
+                    } else {
+                        let lib = path.join("src/lib.ril");
+                        if lib.is_file() { lib } else { main }
+                    }
+                },
+                |m| resolve_package_entry(path, &m),
+            )
     } else {
         path.to_owned()
     };

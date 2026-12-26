@@ -32,15 +32,21 @@ pub struct CdylibArtifacts {
     pub runtime_header_path: Option<PathBuf>,
 }
 
-/// Default platform shared library filename (`lib<stem>.so` / `lib<stem>.dylib` / `<stem>.dll`).
-pub fn default_cdylib_filename(stem: &str) -> String {
-    if cfg!(target_os = "macos") {
+/// Default platform shared library filename (`lib<stem>.so` / `lib<stem>.dylib` / `<stem>.dll`)
+/// for a specific target OS string (`"macos"`, `"windows"`, `"linux"`, ...).
+pub fn default_cdylib_filename_for_os(stem: &str, target_os: &str) -> String {
+    if target_os == "macos" {
         format!("lib{stem}.dylib")
-    } else if cfg!(target_os = "windows") {
+    } else if target_os == "windows" {
         format!("{stem}.dll")
     } else {
         format!("lib{stem}.so")
     }
+}
+
+/// Default platform shared library filename (`lib<stem>.so` / `lib<stem>.dylib` / `<stem>.dll`).
+pub fn default_cdylib_filename(stem: &str) -> String {
+    default_cdylib_filename_for_os(stem, std::env::consts::OS)
 }
 
 /// Locates a C11 compiler (`cc_override`, `$CC`, `cc`, `gcc`, or `clang`).

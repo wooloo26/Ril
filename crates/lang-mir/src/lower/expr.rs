@@ -202,7 +202,7 @@ impl<'a> Builder<'_, 'a> {
                 let fits_i64 = |b: Option<(i128, i128)>| {
                     b.is_some_and(|(lo, hi)| lo >= i64::MIN as i128 && hi <= i64::MAX as i128)
                 };
-                let is_c = self.global.typed.hir.target.is_c();
+                let is_c = self.global.target.is_c();
                 match op {
                     TirUnaryOp::Propagate => self.propagate(value),
                     TirUnaryOp::Not => Ok(self.instruction(Instruction::BoolNot(value))),

@@ -5,12 +5,17 @@ use lang_driver::{OptLevel, infer_unit};
 use lang_session::Unit;
 
 use crate::common::{
-    FixFilterArg, MessageFormat, compiler_for, prepare_lint_targets, resolve_target_lint_config,
+    FixFilterArg, MessageFormat, WorkspaceFlags, compiler_for, prepare_lint_targets,
+    resolve_target_lint_config,
 };
 
 #[derive(Args)]
 pub(crate) struct FixArgs {
     pub(crate) paths: Vec<PathBuf>,
+    #[arg(long)]
+    pub(crate) workspace: bool,
+    #[arg(short = 'p', long = "package", value_name = "PKG")]
+    pub(crate) packages: Vec<String>,
     #[arg(long)]
     pub(crate) unit: Option<Unit>,
     #[arg(long, value_enum, default_value = "all")]
@@ -59,6 +64,10 @@ pub(crate) fn run(
         args.config.as_deref(),
         args.strict,
         lint_cli_overrides,
+        WorkspaceFlags {
+            workspace: args.workspace,
+            packages: args.packages,
+        },
         "fix",
     ) {
         Ok(p) => p,

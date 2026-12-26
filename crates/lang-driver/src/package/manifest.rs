@@ -86,6 +86,38 @@ pub struct CTargetConfig {
     pub freestanding: Option<bool>,
 }
 
+/// `[workspace]` multi-package orchestration settings in `ril.toml`.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct WorkspaceConfig {
+    pub members: Vec<PathBuf>,
+}
+
+/// Optional `[target.native]` cross-compilation & linking settings in `ril.toml`.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct NativeTargetConfig {
+    pub triple: Option<String>,
+    pub linker: Option<String>,
+    pub sysroot: Option<PathBuf>,
+    pub rt_dir: Option<PathBuf>,
+    pub ldflags: Vec<String>,
+}
+
+/// A resolved workspace member package.
+#[derive(Clone, Debug)]
+pub struct WorkspaceMember {
+    pub name: String,
+    pub dir: PathBuf,
+    pub manifest: PackageManifest,
+}
+
+/// A validated workspace root and its ordered member packages.
+#[derive(Clone, Debug)]
+pub struct ResolvedWorkspace {
+    pub root_dir: PathBuf,
+    pub root_manifest: PackageManifest,
+    pub members: Vec<WorkspaceMember>,
+}
+
 /// Parsed subset of a `ril.toml` package or repository manifest.
 #[derive(Clone, Debug, Default)]
 pub struct PackageManifest {
@@ -95,6 +127,8 @@ pub struct PackageManifest {
     pub entry: Option<PathBuf>,
     pub target: Option<lang_source::target::CompileTarget>,
     pub no: lang_source::target::NoProfile,
+    pub workspace: Option<WorkspaceConfig>,
+    pub native_target: Option<NativeTargetConfig>,
     pub js_targets: BTreeMap<String, JsTargetConfig>,
     pub c_target: Option<CTargetConfig>,
     pub dependencies: BTreeMap<String, PathBuf>,
@@ -109,6 +143,10 @@ pub struct PackageManifest {
 impl PackageManifest {
     pub fn is_package(&self) -> bool {
         self.has_package_section || self.name.is_some() || self.entry.is_some()
+    }
+
+    pub fn is_workspace(&self) -> bool {
+        self.workspace.is_some()
     }
 
     pub fn apply_lint_to(&self, target: &mut lang_lint::LintConfig) {
@@ -135,6 +173,10 @@ pub fn parse_manifest(text: &str) -> Result<PackageManifest, String> {
             section = header.trim().to_owned();
             if section == "package" {
                 manifest.has_package_section = true;
+            } else if section == "workspace" {
+                manifest
+                    .workspace
+                    .get_or_insert_with(WorkspaceConfig::default);
             } else if section.starts_with("lint.") && section != "lint.options" {
                 return Err(format!(
                     "ril.toml:{line_no}: unknown lint section `[{section}]`"
@@ -333,6 +375,24 @@ pub fn parse_manifest(text: &str) -> Result<PackageManifest, String> {
                     return Err(format!("ril.toml:{line_no}: unknown lint option `{key}`"));
                 }
             },
+            "workspace" => match key {
+                "members" => {
+                    let members =
+                        toml_lite::parse_string_array(value, line_no, "workspace.members")?
+                            .into_iter()
+                            .map(PathBuf::from)
+                            .collect();
+                    manifest
+                        .workspace
+                        .get_or_insert_with(WorkspaceConfig::default)
+                        .members = members;
+                }
+                _ => {
+                    return Err(format!(
+                        "ril.toml:{line_no}: unknown workspace key `{key}` (expected `members`)"
+                    ));
+                }
+            },
             "targets" => match key {
                 "paths" => {
                     manifest.targets.paths = Some(
@@ -373,6 +433,55 @@ pub fn parse_manifest(text: &str) -> Result<PackageManifest, String> {
                 let raw_target = sec.trim_start_matches("target.").trim();
                 let target_name =
                     toml_lite::unquote_string(raw_target).unwrap_or_else(|| raw_target.to_owned());
+                if target_name == "native" {
+                    let entry = manifest
+                        .native_target
+                        .get_or_insert_with(NativeTargetConfig::default);
+                    match key {
+                        "triple" => {
+                            let t = toml_lite::unquote_string(value).ok_or_else(|| {
+                                format!(
+                                    "ril.toml:{line_no}: expected string for `target.native.triple`"
+                                )
+                            })?;
+                            lang_source::target::parse_triple_os_arch(&t)
+                                .map_err(|e| format!("ril.toml:{line_no}: {e}"))?;
+                            entry.triple = Some(t);
+                        }
+                        "linker" => {
+                            entry.linker = Some(toml_lite::unquote_string(value).ok_or_else(|| {
+                                format!("ril.toml:{line_no}: expected string for `target.native.linker`")
+                            })?);
+                        }
+                        "sysroot" => {
+                            entry.sysroot = Some(PathBuf::from(
+                                toml_lite::unquote_string(value).ok_or_else(|| {
+                                    format!("ril.toml:{line_no}: expected string for `target.native.sysroot`")
+                                })?,
+                            ));
+                        }
+                        "rt_dir" | "rtDir" => {
+                            entry.rt_dir = Some(PathBuf::from(
+                                toml_lite::unquote_string(value).ok_or_else(|| {
+                                    format!("ril.toml:{line_no}: expected string for `target.native.{key}`")
+                                })?,
+                            ));
+                        }
+                        "ldflags" => {
+                            entry.ldflags = toml_lite::parse_string_array(
+                                value,
+                                line_no,
+                                "target.native.ldflags",
+                            )?;
+                        }
+                        _ => {
+                            return Err(format!(
+                                "ril.toml:{line_no}: unknown `target.native` key `{key}` (expected `triple`, `linker`, `sysroot`, `rt_dir`, or `ldflags`)"
+                            ));
+                        }
+                    }
+                    continue;
+                }
                 if target_name == "c" {
                     let entry = manifest.c_target.get_or_insert_with(CTargetConfig::default);
                     match key {
@@ -496,6 +605,23 @@ pub fn parse_manifest(text: &str) -> Result<PackageManifest, String> {
             "ril.toml: `test.gc_stress = true` cannot be used with `gc` in `package.no`".to_owned(),
         );
     }
+    if let Some(ws) = &manifest.workspace {
+        if ws.members.is_empty() {
+            return Err("ril.toml: `[workspace].members` cannot be empty".to_owned());
+        }
+        for member in &ws.members {
+            if member.is_absolute()
+                || member
+                    .components()
+                    .any(|c| matches!(c, std::path::Component::ParentDir))
+            {
+                return Err(format!(
+                    "ril.toml: `[workspace].members` entry `{}` must be a relative path inside the workspace",
+                    member.display()
+                ));
+            }
+        }
+    }
     Ok(manifest)
 }
 
@@ -567,15 +693,195 @@ pub fn resolve_lint_config_for(path: &Path) -> Result<lang_lint::LintConfig, Str
     Ok(cfg)
 }
 
-/// Finds the manifest governing zero-argument target commands (`lint`, `fmt`, `fix`, `check`)
+/// Locates the enclosing `[workspace]` manifest for `start`, rejecting nested workspaces.
+pub fn find_workspace_root(start: &Path) -> Result<Option<(PathBuf, PackageManifest)>, String> {
+    let manifests = collect_enclosing_manifests(start)?;
+    let workspaces: Vec<(PathBuf, PackageManifest)> = manifests
+        .into_iter()
+        .filter(|(_, m)| m.is_workspace())
+        .collect();
+    if workspaces.len() > 1 {
+        let paths: Vec<String> = workspaces
+            .iter()
+            .map(|(d, _)| d.join("ril.toml").display().to_string())
+            .collect();
+        return Err(format!(
+            "nested `[workspace]` manifests are not allowed: {}",
+            paths.join(" -> ")
+        ));
+    }
+    Ok(workspaces.into_iter().next())
+}
+
+/// Resolves and validates all members declared by a `[workspace]` manifest.
+pub fn resolve_workspace(
+    root_dir: &Path,
+    root_manifest: &PackageManifest,
+) -> Result<ResolvedWorkspace, String> {
+    let Some(ws) = &root_manifest.workspace else {
+        return Err(format!(
+            "{}: manifest does not declare `[workspace]`",
+            root_dir.join("ril.toml").display()
+        ));
+    };
+    let canon_root = root_dir
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", root_dir.display()))?;
+    let mut members: Vec<WorkspaceMember> = Vec::new();
+    let mut seen_dirs: std::collections::BTreeSet<PathBuf> = std::collections::BTreeSet::new();
+    let mut seen_names: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+
+    let push_member = |dir: PathBuf,
+                       manifest: PackageManifest,
+                       members: &mut Vec<WorkspaceMember>,
+                       seen_dirs: &mut std::collections::BTreeSet<PathBuf>,
+                       seen_names: &mut std::collections::BTreeSet<String>|
+     -> Result<(), String> {
+        if !seen_dirs.insert(dir.clone()) {
+            return Err(format!(
+                "duplicate `[workspace]` member directory `{}`",
+                dir.display()
+            ));
+        }
+        let name = manifest.name.clone().unwrap_or_else(|| {
+            dir.file_name()
+                .and_then(std::ffi::OsStr::to_str)
+                .unwrap_or("pkg")
+                .to_owned()
+        });
+        if !seen_names.insert(name.clone()) {
+            return Err(format!(
+                "duplicate `[workspace]` member package name `{name}` ({})",
+                dir.display()
+            ));
+        }
+        members.push(WorkspaceMember {
+            name,
+            dir,
+            manifest,
+        });
+        Ok(())
+    };
+
+    let mut root_explicitly_listed = false;
+    for rel in &ws.members {
+        let joined = canon_root.join(rel);
+        let member_dir = joined
+            .canonicalize()
+            .map_err(|e| format!("workspace member `{}`: {e}", joined.display()))?;
+        if !member_dir.is_dir() {
+            return Err(format!(
+                "workspace member `{}` is not a directory",
+                member_dir.display()
+            ));
+        }
+        if !member_dir.starts_with(&canon_root) {
+            return Err(format!(
+                "workspace member `{}` resolves outside workspace root `{}`",
+                rel.display(),
+                canon_root.display()
+            ));
+        }
+        if member_dir == canon_root {
+            if !root_manifest.is_package() {
+                return Err(format!(
+                    "workspace member `.` in `{}` requires `[package]` in the root manifest",
+                    canon_root.join("ril.toml").display()
+                ));
+            }
+            root_explicitly_listed = true;
+            push_member(
+                canon_root.clone(),
+                root_manifest.clone(),
+                &mut members,
+                &mut seen_dirs,
+                &mut seen_names,
+            )?;
+            continue;
+        }
+        let member_toml = member_dir.join("ril.toml");
+        if !member_toml.is_file() {
+            return Err(format!(
+                "workspace member `{}` is missing `ril.toml`",
+                member_dir.display()
+            ));
+        }
+        let text = fs::read_to_string(&member_toml)
+            .map_err(|e| format!("{}: {e}", member_toml.display()))?;
+        let member_manifest =
+            parse_manifest(&text).map_err(|e| format!("{}: {e}", member_toml.display()))?;
+        if member_manifest.is_workspace() {
+            return Err(format!(
+                "nested `[workspace]` is not allowed in workspace member `{}`",
+                member_toml.display()
+            ));
+        }
+        if !member_manifest.is_package() {
+            return Err(format!(
+                "workspace member `{}` must declare `[package]`",
+                member_toml.display()
+            ));
+        }
+        push_member(
+            member_dir,
+            member_manifest,
+            &mut members,
+            &mut seen_dirs,
+            &mut seen_names,
+        )?;
+    }
+
+    if root_manifest.is_package() && !root_explicitly_listed {
+        let root_name = root_manifest.name.clone().unwrap_or_else(|| {
+            canon_root
+                .file_name()
+                .and_then(std::ffi::OsStr::to_str)
+                .unwrap_or("pkg")
+                .to_owned()
+        });
+        if !seen_names.insert(root_name.clone()) {
+            return Err(format!(
+                "duplicate `[workspace]` package name `{root_name}` shared by root and member"
+            ));
+        }
+        members.insert(
+            0,
+            WorkspaceMember {
+                name: root_name,
+                dir: canon_root.clone(),
+                manifest: root_manifest.clone(),
+            },
+        );
+    }
+
+    Ok(ResolvedWorkspace {
+        root_dir: canon_root,
+        root_manifest: root_manifest.clone(),
+        members,
+    })
+}
+
+/// Finds the manifest governing zero-argument target commands (`lint`, `fmt`, `fix`, `check`, `build`)
 /// from `start`: walks upward from `start` and returns the nearest enclosing `ril.toml`
-/// that either declares `[targets].paths` or defines a `[package]`.
+/// that declares `[targets].paths`, `[package]`, or `[workspace]`.
 pub fn find_targets_manifest(start: &Path) -> Result<Option<(PathBuf, PackageManifest)>, String> {
     let manifests = collect_enclosing_manifests(start)?;
+    let ws_count = manifests.iter().filter(|(_, m)| m.is_workspace()).count();
+    if ws_count > 1 {
+        let paths: Vec<String> = manifests
+            .iter()
+            .filter(|(_, m)| m.is_workspace())
+            .map(|(d, _)| d.join("ril.toml").display().to_string())
+            .collect();
+        return Err(format!(
+            "nested `[workspace]` manifests are not allowed: {}",
+            paths.join(" -> ")
+        ));
+    }
     Ok(manifests
         .into_iter()
         .rev()
-        .find(|(_, m)| m.targets.paths.is_some() || m.is_package()))
+        .find(|(_, m)| m.targets.paths.is_some() || m.is_package() || m.is_workspace()))
 }
 
 /// Locates and parses the nearest enclosing `ril.toml` manifest for `path`.
@@ -614,4 +920,58 @@ pub(super) fn find_package_manifest(start: &Path) -> Option<(PathBuf, PackageMan
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_workspace_and_target_native_manifest_sections() {
+        let text = r#"
+[workspace]
+members = ["core", "edge", "firmware"]
+
+[package]
+name = "root_pkg"
+target = "native"
+
+[target.native]
+triple = "aarch64-unknown-linux-musl"
+linker = "zig cc"
+sysroot = "sysroots/arm64"
+rt_dir = "prebuilt/rt"
+ldflags = ["-Wl,-s"]
+"#;
+        let m = parse_manifest(text).expect("valid manifest");
+        assert!(m.is_workspace());
+        assert!(m.is_package());
+        assert_eq!(
+            m.workspace.as_ref().expect("ws").members,
+            vec![
+                PathBuf::from("core"),
+                PathBuf::from("edge"),
+                PathBuf::from("firmware")
+            ]
+        );
+        let nt = m.native_target.as_ref().expect("native target");
+        assert_eq!(nt.triple.as_deref(), Some("aarch64-unknown-linux-musl"));
+        assert_eq!(nt.linker.as_deref(), Some("zig cc"));
+        assert_eq!(nt.sysroot.as_deref(), Some(Path::new("sysroots/arm64")));
+        assert_eq!(nt.rt_dir.as_deref(), Some(Path::new("prebuilt/rt")));
+        assert_eq!(nt.ldflags, vec!["-Wl,-s"]);
+    }
+
+    #[test]
+    fn rejects_invalid_workspace_and_target_native_configs() {
+        assert!(parse_manifest("[workspace]\nmembers = []\n").is_err());
+        assert!(parse_manifest("[workspace]\nmembers = [\"../escape\"]\n").is_err());
+        assert!(parse_manifest("[workspace]\nmembers = [\"/abs/path\"]\n").is_err());
+        assert!(parse_manifest("[workspace]\nunknown_key = true\n").is_err());
+        assert!(
+            parse_manifest("[target.native]\ntriple = \"thumbv6m-none-eabi\"\n").is_err(),
+            "32-bit triple must be rejected in [target.native]"
+        );
+        assert!(parse_manifest("[target.native]\nunknown = 1\n").is_err());
+    }
 }

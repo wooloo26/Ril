@@ -21,6 +21,127 @@ fn failure(error: impl ToString) -> Vec<Diagnostic> {
     vec![Diagnostic::unsupported(error.to_string())]
 }
 
+/// Configuration for native AOT / library compilation and cross-linking.
+#[derive(Clone, Debug, Default)]
+pub struct NativeLinkOptions<'a> {
+    /// Explicit linker or C compiler driver (`--linker` / `[target.native].linker` / `--cc`).
+    pub linker: Option<&'a str>,
+    /// Explicit target sysroot directory (`--sysroot` / `[target.native].sysroot`).
+    pub sysroot: Option<&'a Path>,
+    /// Explicit prebuilt runtime archive directory (`--rt-dir` / `[target.native].rt_dir`).
+    pub rt_dir: Option<&'a Path>,
+    /// Extra linker flags (`[target.native].ldflags`).
+    pub ldflags: &'a [String],
+}
+
+/// Availability report returned by `check_target_rt` (`ril target check-rt`).
+#[derive(Clone, Debug)]
+pub struct TargetRtStatus {
+    pub triple: String,
+    pub is_cross: bool,
+    pub managed_archive: Option<PathBuf>,
+    pub core_archive: Option<PathBuf>,
+    pub linker: std::result::Result<(String, Vec<String>), String>,
+    pub archiver: std::result::Result<(String, Vec<String>), String>,
+}
+
+/// Built archive paths returned by `build_target_rt` (`ril target build-rt`).
+#[derive(Clone, Debug)]
+pub struct BuiltTargetRt {
+    pub triple: String,
+    pub core_archive: PathBuf,
+    pub managed_archive: Option<PathBuf>,
+}
+
+/// Canonical host target triple string for diagnostics and `ril target` commands.
+pub fn host_target_triple() -> String {
+    let arch = std::env::consts::ARCH;
+    let os = std::env::consts::OS;
+    match os {
+        "linux" => {
+            let env = if cfg!(target_env = "musl") {
+                "musl"
+            } else {
+                "gnu"
+            };
+            format!("{arch}-unknown-linux-{env}")
+        }
+        "macos" => format!("{arch}-apple-darwin"),
+        "windows" => {
+            let env = if cfg!(target_env = "msvc") {
+                "msvc"
+            } else {
+                "gnu"
+            };
+            format!("{arch}-pc-windows-{env}")
+        }
+        other => format!("{arch}-unknown-{other}"),
+    }
+}
+
+/// Inspects linker, archiver, and prebuilt/cached runtime archive readiness without triggering builds.
+pub fn check_target_rt(
+    triple: Option<&str>,
+    opts: &NativeLinkOptions<'_>,
+) -> Result<TargetRtStatus> {
+    if let Some(t) = triple {
+        lang_source::target::parse_triple_os_arch(t).map_err(failure)?;
+    }
+    let effective = triple.map_or_else(host_target_triple, str::to_owned);
+    let is_cross = is_cross_triple(triple);
+    let managed_archive = locate_existing_runtime_archive(triple, false, opts.rt_dir);
+    let core_archive = locate_existing_runtime_archive(triple, true, opts.rt_dir);
+    let linker = resolve_cross_cc(triple, opts);
+    let archiver = resolve_cross_ar(triple);
+    Ok(TargetRtStatus {
+        triple: effective,
+        is_cross,
+        managed_archive,
+        core_archive,
+        linker,
+        archiver,
+    })
+}
+
+/// Builds and caches native runtime static archive(s) for `triple` (or host when `None`),
+/// optionally copying the outputs into `<out_dir>/<triple>/`.
+pub fn build_target_rt(
+    triple: Option<&str>,
+    core_only: bool,
+    out_dir: Option<&Path>,
+    opts: &NativeLinkOptions<'_>,
+) -> Result<BuiltTargetRt> {
+    if let Some(t) = triple {
+        lang_source::target::parse_triple_os_arch(t).map_err(failure)?;
+    }
+    let effective = triple.map_or_else(host_target_triple, str::to_owned);
+    let mut core_archive = build_core_runtime_archive(triple, opts)?;
+    let mut managed_archive = if core_only {
+        None
+    } else {
+        Some(build_managed_runtime_archive(triple, opts)?)
+    };
+    if let Some(dest_root) = out_dir {
+        let dest_dir = dest_root.join(&effective);
+        fs::create_dir_all(&dest_dir).map_err(failure)?;
+        let core_name = runtime_archive_filename(triple, true);
+        let core_dest = dest_dir.join(core_name);
+        fs::copy(&core_archive, &core_dest).map_err(failure)?;
+        core_archive = core_dest;
+        if let Some(managed_src) = managed_archive {
+            let managed_name = runtime_archive_filename(triple, false);
+            let managed_dest = dest_dir.join(managed_name);
+            fs::copy(&managed_src, &managed_dest).map_err(failure)?;
+            managed_archive = Some(managed_dest);
+        }
+    }
+    Ok(BuiltTargetRt {
+        triple: effective,
+        core_archive,
+        managed_archive,
+    })
+}
+
 impl Compiler {
     pub fn lower(&self, package: &VirtualPackage) -> Result<mir::Program> {
         let (typed, analysis, _, _) = self.analyze_arc(package)?;
@@ -233,6 +354,21 @@ impl Compiler {
         cgu_count: usize,
         cc_override: Option<&str>,
     ) -> Result<()> {
+        let link_opts = NativeLinkOptions {
+            linker: cc_override,
+            ..NativeLinkOptions::default()
+        };
+        self.compile_aot_with_options(package, output, links, cgu_count, &link_opts)
+    }
+
+    pub fn compile_aot_with_options(
+        &self,
+        package: &VirtualPackage,
+        output: &Path,
+        links: &[PathBuf],
+        cgu_count: usize,
+        link_opts: &NativeLinkOptions<'_>,
+    ) -> Result<()> {
         let mut links = links
             .iter()
             .map(|path| {
@@ -244,13 +380,8 @@ impl Compiler {
         let use_core_rt = cranelift::program_uses_core_runtime(&compiled);
         let triple = package.triple.as_deref();
         let _ffi_tmp = if lang_cgen_c::ffi::has_c_foreign_fns(&compiled) {
-            let (tmp, extra_objs) = compile_native_decl_c_objects(
-                package,
-                &compiled,
-                use_core_rt,
-                triple,
-                cc_override,
-            )?;
+            let (tmp, extra_objs) =
+                compile_native_decl_c_objects(package, &compiled, use_core_rt, triple, link_opts)?;
             links.extend(extra_objs);
             Some(tmp)
         } else {
@@ -258,17 +389,17 @@ impl Compiler {
         };
         if cgu_count <= 1 {
             let object = self.compile_object(package)?;
-            link_objects(
+            link_objects_with_options(
                 std::slice::from_ref(&*object),
                 &links,
                 output,
                 use_core_rt,
                 triple,
-                cc_override,
+                link_opts,
             )
         } else {
             let objects = self.compile_objects(package, cgu_count)?;
-            link_objects(&objects, &links, output, use_core_rt, triple, cc_override)
+            link_objects_with_options(&objects, &links, output, use_core_rt, triple, link_opts)
         }
     }
 
@@ -284,6 +415,34 @@ impl Compiler {
         module_stem: &str,
         links: &[PathBuf],
         cc_override: Option<&str>,
+        release: bool,
+    ) -> Result<crate::c::CdylibArtifacts> {
+        let link_opts = NativeLinkOptions {
+            linker: cc_override,
+            ..NativeLinkOptions::default()
+        };
+        self.compile_native_library_with_options(
+            package,
+            out_dir,
+            output_override,
+            module_stem,
+            links,
+            &link_opts,
+            release,
+        )
+    }
+
+    /// Compiles a `--target native --unit lib` or `--unit cdylib` package with explicit
+    /// cross-linking options (`--linker`, `--sysroot`, `--rt-dir`, `ldflags`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn compile_native_library_with_options(
+        &self,
+        package: &VirtualPackage,
+        out_dir: &Path,
+        output_override: Option<&Path>,
+        module_stem: &str,
+        links: &[PathBuf],
+        link_opts: &NativeLinkOptions<'_>,
         release: bool,
     ) -> Result<crate::c::CdylibArtifacts> {
         if !package.unit.is_library() {
@@ -322,6 +481,8 @@ impl Compiler {
         let compiled = mir::lower_library_with_options(&typed, lower_opts).map_err(|e| vec![e])?;
         let use_core_rt = cranelift::program_uses_core_runtime(&compiled);
         let triple = package.triple.as_deref();
+        let target_os = target_os_for_triple(triple);
+        let is_musl = is_musl_triple(triple);
         let clif_obj_bytes =
             cranelift::library_object_with_opt(&compiled, self.options().opt_level.to_backend())
                 .map_err(|e| vec![e])?;
@@ -346,14 +507,16 @@ impl Compiler {
         fs::write(&shim_c_path, &shim_c).map_err(failure)?;
         let shim_obj = work_dir.path().join(format!("{module_stem}_shim.o"));
 
-        let (cc_bin, cc_extra) =
-            resolve_cross_cc(triple, cc_override).unwrap_or_else(|| ("cc".to_owned(), Vec::new()));
+        let (cc_bin, cc_extra) = resolve_cross_cc(triple, link_opts).map_err(failure)?;
         let mut cc_cmd = Command::new(&cc_bin);
         cc_cmd
             .args(&cc_extra)
             .arg("-std=c11")
             .arg(if release { "-O2" } else { "-O0" });
-        if !cfg!(target_os = "windows") {
+        if let Some(sysroot) = link_opts.sysroot {
+            cc_cmd.arg(format!("--sysroot={}", sysroot.display()));
+        }
+        if target_os != "windows" {
             cc_cmd.arg("-fPIC");
         }
         cc_cmd
@@ -373,13 +536,8 @@ impl Compiler {
 
         let mut extra_links: Vec<PathBuf> = links.to_vec();
         let _ffi_tmp = if lang_cgen_c::ffi::has_c_foreign_fns(&compiled) {
-            let (tmp, extra_objs) = compile_native_decl_c_objects(
-                package,
-                &compiled,
-                use_core_rt,
-                triple,
-                cc_override,
-            )?;
+            let (tmp, extra_objs) =
+                compile_native_decl_c_objects(package, &compiled, use_core_rt, triple, link_opts)?;
             extra_links.extend(extra_objs);
             Some(tmp)
         } else {
@@ -408,22 +566,29 @@ impl Compiler {
             }
             None => {
                 if package.unit == lang_session::Unit::Cdylib {
-                    out_dir.join(crate::c::default_cdylib_filename(module_stem))
+                    out_dir.join(crate::c::default_cdylib_filename_for_os(
+                        module_stem,
+                        target_os,
+                    ))
                 } else {
                     out_dir.join(format!("lib{module_stem}.a"))
                 }
             }
         };
 
+        let runtime = if use_core_rt {
+            runtime_core_archive_for_with_opts(triple, link_opts)?
+        } else {
+            runtime_archive_for_with_opts(triple, link_opts)?
+        };
+
         if package.unit == lang_session::Unit::Cdylib {
-            let runtime = if use_core_rt {
-                runtime_core_archive_for(triple)?
-            } else {
-                runtime_archive_for(triple)?
-            };
             let mut link_cmd = Command::new(&cc_bin);
             link_cmd.args(&cc_extra);
-            if cfg!(target_os = "macos") {
+            if let Some(sysroot) = link_opts.sysroot {
+                link_cmd.arg(format!("--sysroot={}", sysroot.display()));
+            }
+            if target_os == "macos" {
                 link_cmd.arg("-dynamiclib");
             } else {
                 link_cmd.arg("-shared");
@@ -433,9 +598,14 @@ impl Compiler {
                 .arg(&shim_obj)
                 .args(&extra_links)
                 .arg(&runtime);
-            if cfg!(target_os = "linux") {
-                link_cmd.args(["-ldl", "-lpthread", "-lm"]);
+            if target_os == "linux" {
+                if is_musl {
+                    link_cmd.args(["-lpthread", "-lm"]);
+                } else {
+                    link_cmd.args(["-ldl", "-lpthread", "-lm"]);
+                }
             }
+            link_cmd.args(link_opts.ldflags);
             link_cmd.arg("-o").arg(&out_lib);
             let link_out = link_cmd.output().map_err(failure)?;
             if !link_out.status.success() {
@@ -445,14 +615,11 @@ impl Compiler {
                 )));
             }
         } else {
-            let runtime = if use_core_rt {
-                runtime_core_archive_for(triple)?
-            } else {
-                runtime_archive_for(triple)?
-            };
+            let (ar_bin, ar_extra) = resolve_cross_ar(triple).map_err(failure)?;
             let rt_dir = work_dir.path().join("rt_objs");
             fs::create_dir_all(&rt_dir).map_err(failure)?;
-            let extract_out = Command::new("ar")
+            let extract_out = Command::new(&ar_bin)
+                .args(&ar_extra)
                 .current_dir(&rt_dir)
                 .arg("x")
                 .arg(&runtime)
@@ -460,7 +627,7 @@ impl Compiler {
                 .map_err(failure)?;
             if !extract_out.status.success() {
                 return Err(failure(format!(
-                    "archiver `ar x` failed extracting runtime `{}`:\n{}",
+                    "archiver `{ar_bin} x` failed extracting runtime `{}`:\n{}",
                     runtime.display(),
                     String::from_utf8_lossy(&extract_out.stderr)
                 )));
@@ -471,8 +638,9 @@ impl Compiler {
                 .filter(|p| p.extension().and_then(OsStr::to_str) == Some("o"))
                 .collect();
             rt_objs.sort();
-            let mut ar_cmd = Command::new("ar");
+            let mut ar_cmd = Command::new(&ar_bin);
             ar_cmd
+                .args(&ar_extra)
                 .arg("rcs")
                 .arg(&out_lib)
                 .arg(&clif_obj)
@@ -482,7 +650,7 @@ impl Compiler {
             let ar_out = ar_cmd.output().map_err(failure)?;
             if !ar_out.status.success() {
                 return Err(failure(format!(
-                    "archiver `ar` failed building native static lib:\n{}",
+                    "archiver `{ar_bin}` failed building native static lib:\n{}",
                     String::from_utf8_lossy(&ar_out.stderr)
                 )));
             }
@@ -601,52 +769,333 @@ impl Compiler {
     }
 }
 
+fn target_os_for_triple(triple: Option<&str>) -> &'static str {
+    triple
+        .and_then(|t| {
+            lang_source::target::parse_triple_os_arch(t)
+                .ok()
+                .map(|(os, _)| os)
+        })
+        .unwrap_or(std::env::consts::OS)
+}
+
+fn is_musl_triple(triple: Option<&str>) -> bool {
+    match triple {
+        Some(t) => t.ends_with("-musl") || t.contains("-musl"),
+        None => cfg!(target_env = "musl"),
+    }
+}
+
+fn is_msvc_triple(triple: Option<&str>) -> bool {
+    match triple {
+        Some(t) => t.contains("msvc"),
+        None => cfg!(target_env = "msvc"),
+    }
+}
+
+fn is_cross_triple(triple: Option<&str>) -> bool {
+    let Some(t) = triple else {
+        return false;
+    };
+    let Ok((os, arch)) = lang_source::target::parse_triple_os_arch(t) else {
+        return true;
+    };
+    if os != std::env::consts::OS || arch != std::env::consts::ARCH {
+        return true;
+    }
+    let host_env = if cfg!(target_env = "musl") {
+        "musl"
+    } else if cfg!(target_env = "gnu") {
+        "gnu"
+    } else if cfg!(target_env = "msvc") {
+        "msvc"
+    } else {
+        ""
+    };
+    if let Some(triple_env) = t.split('-').nth(3)
+        && !triple_env.is_empty()
+        && !host_env.is_empty()
+        && triple_env != host_env
+    {
+        return true;
+    }
+    false
+}
+
+fn zig_target_for_triple(triple: &str) -> Option<String> {
+    let exact = match triple {
+        "aarch64-unknown-linux-gnu" => Some("aarch64-linux-gnu"),
+        "aarch64-unknown-linux-musl" => Some("aarch64-linux-musl"),
+        "x86_64-unknown-linux-gnu" => Some("x86_64-linux-gnu"),
+        "x86_64-unknown-linux-musl" => Some("x86_64-linux-musl"),
+        "riscv64gc-unknown-linux-gnu" | "riscv64-unknown-linux-gnu" => Some("riscv64-linux-gnu"),
+        "riscv64gc-unknown-linux-musl" | "riscv64-unknown-linux-musl" => Some("riscv64-linux-musl"),
+        "aarch64-apple-darwin" => Some("aarch64-macos"),
+        "x86_64-apple-darwin" => Some("x86_64-macos"),
+        "x86_64-pc-windows-gnu" => Some("x86_64-windows-gnu"),
+        "aarch64-pc-windows-gnullvm" => Some("aarch64-windows-gnu"),
+        _ => None,
+    };
+    if let Some(mapped) = exact {
+        return Some(mapped.to_owned());
+    }
+    let (os, arch) = lang_source::target::parse_triple_os_arch(triple).ok()?;
+    match os {
+        "linux" => {
+            let env = if is_musl_triple(Some(triple)) {
+                "musl"
+            } else {
+                "gnu"
+            };
+            Some(format!("{arch}-linux-{env}"))
+        }
+        "macos" => Some(format!("{arch}-macos")),
+        "windows" if !is_msvc_triple(Some(triple)) => Some(format!("{arch}-windows-gnu")),
+        _ => None,
+    }
+}
+
+fn split_tool_spec(spec: &str) -> Option<(String, Vec<String>)> {
+    let trimmed = spec.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if Path::new(trimmed).is_file() {
+        return Some((trimmed.to_owned(), Vec::new()));
+    }
+    let mut parts = trimmed.split_whitespace();
+    let bin = parts.next()?.to_owned();
+    let args = parts.map(str::to_owned).collect();
+    Some((bin, args))
+}
+
+fn command_available(bin: &str, probe_arg: &str) -> bool {
+    Command::new(bin)
+        .arg(probe_arg)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+fn env_var_for_triple(prefix: &str, triple: &str) -> Option<String> {
+    let underscored = triple.replace('-', "_");
+    let exact = format!("{prefix}_{underscored}");
+    if let Some(val) = std::env::var_os(&exact).and_then(|v| v.into_string().ok())
+        && !val.trim().is_empty()
+    {
+        return Some(val);
+    }
+    let upper = format!("{prefix}_{}", underscored.to_ascii_uppercase());
+    if upper != exact
+        && let Some(val) = std::env::var_os(&upper).and_then(|v| v.into_string().ok())
+        && !val.trim().is_empty()
+    {
+        return Some(val);
+    }
+    None
+}
+
+fn augment_explicit_cross_tool(
+    triple: Option<&str>,
+    bin: String,
+    mut extra: Vec<String>,
+) -> (String, Vec<String>) {
+    let Some(t) = triple.filter(|_| is_cross_triple(triple)) else {
+        return (bin, extra);
+    };
+    let has_target_flag = extra
+        .iter()
+        .any(|a| a == "-target" || a.starts_with("--target"));
+    if !has_target_flag {
+        let base = Path::new(&bin)
+            .file_stem()
+            .and_then(OsStr::to_str)
+            .unwrap_or(&bin);
+        if base == "clang" {
+            extra.push(format!("--target={t}"));
+        } else if base == "zig"
+            && extra.first().map(String::as_str) == Some("cc")
+            && let Some(zt) = zig_target_for_triple(t)
+        {
+            extra.push("-target".to_owned());
+            extra.push(zt);
+        }
+    }
+    (bin, extra)
+}
+
+fn cross_gcc_candidates(triple: &str) -> &'static [&'static str] {
+    match triple {
+        "aarch64-unknown-linux-gnu" => &["aarch64-linux-gnu-gcc", "aarch64-unknown-linux-gnu-gcc"],
+        "aarch64-unknown-linux-musl" => {
+            &["aarch64-linux-musl-gcc", "aarch64-unknown-linux-musl-gcc"]
+        }
+        "riscv64gc-unknown-linux-gnu" | "riscv64-unknown-linux-gnu" => {
+            &["riscv64-linux-gnu-gcc", "riscv64-unknown-linux-gnu-gcc"]
+        }
+        "riscv64gc-unknown-linux-musl" | "riscv64-unknown-linux-musl" => {
+            &["riscv64-linux-musl-gcc", "riscv64-unknown-linux-musl-gcc"]
+        }
+        "x86_64-unknown-linux-gnu" => &["x86_64-linux-gnu-gcc", "x86_64-unknown-linux-gnu-gcc"],
+        "x86_64-unknown-linux-musl" => &["x86_64-linux-musl-gcc", "musl-gcc"],
+        "x86_64-pc-windows-gnu" => &["x86_64-w64-mingw32-gcc"],
+        "aarch64-pc-windows-gnullvm" => &["aarch64-w64-mingw32-clang"],
+        _ => &[],
+    }
+}
+
 fn resolve_cross_cc(
     triple: Option<&str>,
-    cc_override: Option<&str>,
-) -> Option<(String, Vec<String>)> {
-    if let Some(explicit) = cc_override {
-        return Some((explicit.to_owned(), Vec::new()));
+    opts: &NativeLinkOptions<'_>,
+) -> std::result::Result<(String, Vec<String>), String> {
+    resolve_cross_cc_with_probe(triple, opts, command_available)
+}
+
+fn resolve_cross_cc_with_probe<F>(
+    triple: Option<&str>,
+    opts: &NativeLinkOptions<'_>,
+    mut probe: F,
+) -> std::result::Result<(String, Vec<String>), String>
+where
+    F: FnMut(&str, &str) -> bool,
+{
+    // 1. Explicit CLI `--linker` / `--cc` or manifest `[target.native].linker`.
+    if let Some(explicit) = opts.linker
+        && let Some((bin, extra)) = split_tool_spec(explicit)
+    {
+        return Ok(augment_explicit_cross_tool(triple, bin, extra));
     }
-    if let Some(env_cc) = std::env::var_os("CC").and_then(|v| v.into_string().ok()) {
-        return Some((env_cc, Vec::new()));
+    // 2. Per-triple environment variable `CC_<triple_underscored>`.
+    if let Some(t) = triple
+        && let Some(env_cc) = env_var_for_triple("CC", t)
+        && let Some((bin, extra)) = split_tool_spec(&env_cc)
+    {
+        return Ok(augment_explicit_cross_tool(triple, bin, extra));
     }
-    if let Some(t) = triple {
-        let candidates: &[&str] = match t {
-            "aarch64-unknown-linux-gnu" => {
-                &["aarch64-linux-gnu-gcc", "aarch64-unknown-linux-gnu-gcc"]
-            }
-            "aarch64-unknown-linux-musl" => {
-                &["aarch64-linux-musl-gcc", "aarch64-unknown-linux-musl-gcc"]
-            }
-            "riscv64gc-unknown-linux-gnu" | "riscv64-unknown-linux-gnu" => {
-                &["riscv64-linux-gnu-gcc", "riscv64-unknown-linux-gnu-gcc"]
-            }
-            "x86_64-unknown-linux-musl" => &["x86_64-linux-musl-gcc", "musl-gcc"],
-            _ => &[],
-        };
-        for cand in candidates {
-            if Command::new(cand)
-                .arg("--version")
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()
-                .is_ok_and(|s| s.success())
-            {
-                return Some(((*cand).to_owned(), Vec::new()));
+    // 3. Cross-target auto-discovery (NEVER fall back to host `gcc`/`cc`/`$CC`!).
+    if let Some(t) = triple
+        && is_cross_triple(triple)
+    {
+        for &cand in cross_gcc_candidates(t) {
+            if probe(cand, "--version") {
+                return Ok((cand.to_owned(), Vec::new()));
             }
         }
-        if Command::new("clang")
-            .arg("--version")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
+        if opts.sysroot.is_some() && probe("clang", "--version") {
+            return Ok(("clang".to_owned(), vec![format!("--target={t}")]));
+        }
+        if let Some(zt) = zig_target_for_triple(t)
+            && probe("zig", "version")
         {
-            return Some(("clang".to_owned(), vec![format!("--target={t}")]));
+            return Ok((
+                "zig".to_owned(),
+                vec!["cc".to_owned(), "-target".to_owned(), zt],
+            ));
+        }
+        if probe("clang", "--version") {
+            return Ok(("clang".to_owned(), vec![format!("--target={t}")]));
+        }
+        let suggested = cross_gcc_candidates(t).first().copied().unwrap_or("clang");
+        let env_name = format!("CC_{}", t.replace('-', "_"));
+        return Err(format!(
+            "no cross-linker found for target triple `{t}`; install `{suggested}` or `zig`, set `{env_name}`, or pass `--linker <TOOL>` (and `--sysroot <DIR>` if needed)"
+        ));
+    }
+    // 4. Native host compiler/linker (`$CC`, then `cc`/`gcc`/`clang`).
+    if let Some(env_cc) = std::env::var_os("CC").and_then(|v| v.into_string().ok())
+        && let Some((bin, extra)) = split_tool_spec(&env_cc)
+    {
+        return Ok((bin, extra));
+    }
+    for cand in ["cc", "gcc", "clang"] {
+        if probe(cand, "--version") {
+            return Ok((cand.to_owned(), Vec::new()));
         }
     }
-    crate::c::find_c_compiler(None).map(|cc| (cc, Vec::new()))
+    Err("a C11 compiler/linker (`cc`, `gcc`, or `clang`) is required for native linking".to_owned())
+}
+
+fn cross_ar_candidates(triple: &str) -> &'static [&'static str] {
+    match triple {
+        "aarch64-unknown-linux-gnu" => &["aarch64-linux-gnu-ar", "aarch64-unknown-linux-gnu-ar"],
+        "aarch64-unknown-linux-musl" => &["aarch64-linux-musl-ar", "aarch64-unknown-linux-musl-ar"],
+        "riscv64gc-unknown-linux-gnu" | "riscv64-unknown-linux-gnu" => {
+            &["riscv64-linux-gnu-ar", "riscv64-unknown-linux-gnu-ar"]
+        }
+        "riscv64gc-unknown-linux-musl" | "riscv64-unknown-linux-musl" => {
+            &["riscv64-linux-musl-ar", "riscv64-unknown-linux-musl-ar"]
+        }
+        "x86_64-unknown-linux-gnu" => &["x86_64-linux-gnu-ar", "x86_64-unknown-linux-gnu-ar"],
+        "x86_64-unknown-linux-musl" => &["x86_64-linux-musl-ar"],
+        "x86_64-pc-windows-gnu" => &["x86_64-w64-mingw32-ar"],
+        _ => &[],
+    }
+}
+
+fn resolve_cross_ar(triple: Option<&str>) -> std::result::Result<(String, Vec<String>), String> {
+    resolve_cross_ar_with_probe(triple, command_available)
+}
+
+fn resolve_cross_ar_with_probe<F>(
+    triple: Option<&str>,
+    mut probe: F,
+) -> std::result::Result<(String, Vec<String>), String>
+where
+    F: FnMut(&str, &str) -> bool,
+{
+    if let Some(t) = triple
+        && let Some(env_ar) = env_var_for_triple("AR", t)
+        && let Some((bin, extra)) = split_tool_spec(&env_ar)
+    {
+        return Ok((bin, extra));
+    }
+    if let Some(t) = triple
+        && is_cross_triple(triple)
+    {
+        for &cand in cross_ar_candidates(t) {
+            if probe(cand, "--version") {
+                return Ok((cand.to_owned(), Vec::new()));
+            }
+        }
+        if probe("llvm-ar", "--version") {
+            return Ok(("llvm-ar".to_owned(), Vec::new()));
+        }
+        if probe("zig", "version") {
+            return Ok(("zig".to_owned(), vec!["ar".to_owned()]));
+        }
+        let target_os = target_os_for_triple(triple);
+        if cfg!(target_os = "linux")
+            && matches!(
+                target_os,
+                "linux" | "freebsd" | "netbsd" | "openbsd" | "none"
+            )
+            && probe("ar", "--version")
+        {
+            return Ok(("ar".to_owned(), Vec::new()));
+        }
+        let env_name = format!("AR_{}", t.replace('-', "_"));
+        return Err(format!(
+            "no cross-archiver found for target triple `{t}`; install `llvm-ar` or `zig`, or set `{env_name}`"
+        ));
+    }
+    if let Some(env_ar) = std::env::var_os("AR").and_then(|v| v.into_string().ok())
+        && let Some((bin, extra)) = split_tool_spec(&env_ar)
+    {
+        return Ok((bin, extra));
+    }
+    for cand in ["ar", "llvm-ar"] {
+        if probe(cand, "--version") {
+            return Ok((cand.to_owned(), Vec::new()));
+        }
+    }
+    if probe("zig", "version") {
+        return Ok(("zig".to_owned(), vec!["ar".to_owned()]));
+    }
+    Err(
+        "an archive tool (`ar`, `llvm-ar`, or `zig ar`) is required to build static libraries"
+            .to_owned(),
+    )
 }
 
 fn compile_native_decl_c_objects(
@@ -654,13 +1103,9 @@ fn compile_native_decl_c_objects(
     compiled: &mir::Program,
     use_core_rt: bool,
     triple: Option<&str>,
-    cc_override: Option<&str>,
+    link_opts: &NativeLinkOptions<'_>,
 ) -> Result<(tempfile::TempDir, Vec<PathBuf>)> {
-    let Some((cc, cc_extra_args)) = resolve_cross_cc(triple, cc_override) else {
-        return Err(failure(
-            "a C11 compiler (`cc`, `gcc`, or `clang`) is required to compile `decl c` bindings",
-        ));
-    };
+    let (cc, cc_extra_args) = resolve_cross_cc(triple, link_opts).map_err(failure)?;
     let (decl_headers, thunk_src) =
         lang_cgen_c::ffi::emit_native_decl_c_artifacts(compiled, use_core_rt)
             .map_err(|e| vec![e])?;
@@ -726,9 +1171,11 @@ fn compile_native_decl_c_objects(
         cmd.args(&cc_extra_args)
             .arg("-std=c11")
             .arg("-O2")
-            .arg("-c")
-            .arg("-I")
-            .arg(tmp.path());
+            .arg("-c");
+        if let Some(sysroot) = link_opts.sysroot {
+            cmd.arg(format!("--sysroot={}", sysroot.display()));
+        }
+        cmd.arg("-I").arg(tmp.path());
         for dir in &search_dirs {
             cmd.arg("-I").arg(dir);
         }
@@ -795,6 +1242,21 @@ pub(crate) fn link_objects(
     triple: Option<&str>,
     cc_override: Option<&str>,
 ) -> Result<()> {
+    let link_opts = NativeLinkOptions {
+        linker: cc_override,
+        ..NativeLinkOptions::default()
+    };
+    link_objects_with_options(objects, links, output, use_core_rt, triple, &link_opts)
+}
+
+pub(crate) fn link_objects_with_options(
+    objects: &[Vec<u8>],
+    links: &[PathBuf],
+    output: &Path,
+    use_core_rt: bool,
+    triple: Option<&str>,
+    link_opts: &NativeLinkOptions<'_>,
+) -> Result<()> {
     let tmp = tempfile::tempdir().map_err(failure)?;
     let mut object_paths = Vec::with_capacity(objects.len());
     for (idx, bytes) in objects.iter().enumerate() {
@@ -803,55 +1265,53 @@ pub(crate) fn link_objects(
         object_paths.push(object_path);
     }
     let runtime = if use_core_rt {
-        runtime_core_archive_for(triple)?
+        runtime_core_archive_for_with_opts(triple, link_opts)?
     } else {
-        runtime_archive_for(triple)?
+        runtime_archive_for_with_opts(triple, link_opts)?
     };
-    let target_os = triple
-        .and_then(|t| {
-            lang_source::target::parse_triple_os_arch(t)
-                .ok()
-                .map(|(os, _)| os)
-        })
-        .unwrap_or(std::env::consts::OS);
-    let is_msvc_target = if let Some(t) = triple {
-        t.contains("msvc")
-    } else {
-        cfg!(target_env = "msvc")
-    };
-    let mut command = if is_msvc_target && cc_override.is_none() && std::env::var_os("CC").is_none()
-    {
-        let mut cmd = Command::new("link.exe");
-        cmd.arg("/NOLOGO")
-            .arg("/OPT:REF")
-            .args(&object_paths)
-            .args(links)
-            .arg(&runtime)
-            .args([
-                "ws2_32.lib",
-                "userenv.lib",
-                "bcrypt.lib",
-                "ntdll.lib",
-                "advapi32.lib",
-            ])
-            .arg(format!("/OUT:{}", output.display()));
-        cmd
-    } else {
-        let (linker, extra_args) =
-            resolve_cross_cc(triple, cc_override).unwrap_or_else(|| ("cc".to_owned(), Vec::new()));
-        let mut cmd = Command::new(&linker);
-        cmd.args(&extra_args)
-            .args(&object_paths)
-            .args(links)
-            .arg(&runtime);
-        if target_os == "linux" {
-            cmd.args(["-Wl,--gc-sections", "-ldl", "-lpthread", "-lm"]);
-        } else if target_os == "macos" {
-            cmd.arg("-Wl,-dead_strip");
-        }
-        cmd.arg("-o").arg(output);
-        cmd
-    };
+    let target_os = target_os_for_triple(triple);
+    let is_msvc_target = is_msvc_triple(triple);
+    let is_musl_target = is_musl_triple(triple);
+    let mut command =
+        if is_msvc_target && link_opts.linker.is_none() && std::env::var_os("CC").is_none() {
+            let mut cmd = Command::new("link.exe");
+            cmd.arg("/NOLOGO")
+                .arg("/OPT:REF")
+                .args(&object_paths)
+                .args(links)
+                .arg(&runtime)
+                .args([
+                    "ws2_32.lib",
+                    "userenv.lib",
+                    "bcrypt.lib",
+                    "ntdll.lib",
+                    "advapi32.lib",
+                ])
+                .args(link_opts.ldflags)
+                .arg(format!("/OUT:{}", output.display()));
+            cmd
+        } else {
+            let (linker, extra_args) = resolve_cross_cc(triple, link_opts).map_err(failure)?;
+            let mut cmd = Command::new(&linker);
+            cmd.args(&extra_args);
+            if let Some(sysroot) = link_opts.sysroot {
+                cmd.arg(format!("--sysroot={}", sysroot.display()));
+            }
+            cmd.args(&object_paths).args(links).arg(&runtime);
+            if target_os == "linux" {
+                cmd.arg("-Wl,--gc-sections");
+                if is_musl_target {
+                    cmd.args(["-static", "-lpthread", "-lm"]);
+                } else {
+                    cmd.args(["-ldl", "-lpthread", "-lm"]);
+                }
+            } else if target_os == "macos" {
+                cmd.arg("-Wl,-dead_strip");
+            }
+            cmd.args(link_opts.ldflags);
+            cmd.arg("-o").arg(output);
+            cmd
+        };
     let link = command.output().map_err(failure)?;
     if link.status.success() {
         Ok(())
@@ -928,42 +1388,166 @@ fn exit_status_from_code(code: i32) -> std::process::ExitStatus {
     std::process::ExitStatus::from_raw(code.cast_unsigned())
 }
 
-fn runtime_core_archive_for(triple: Option<&str>) -> Result<PathBuf> {
-    if let Some(path) = std::env::var_os("RIL_RUNTIME_CORE_ARCHIVE") {
-        return Ok(path.into());
+fn runtime_archive_filename(triple: Option<&str>, core: bool) -> &'static str {
+    let is_msvc = is_msvc_triple(triple);
+    match (core, is_msvc) {
+        (true, true) => "lrt_core.lib",
+        (true, false) => "liblrt_core.a",
+        (false, true) => "lrt.lib",
+        (false, false) => "liblrt.a",
     }
-    if triple.is_none() {
+}
+
+fn find_archive_in_dir(dir: &Path, triple: Option<&str>, archive_name: &str) -> Option<PathBuf> {
+    let host;
+    let effective = match triple {
+        Some(t) => t,
+        None => {
+            host = host_target_triple();
+            host.as_str()
+        }
+    };
+    let per_triple = dir.join(effective).join(archive_name);
+    if per_triple.is_file() {
+        return Some(per_triple);
+    }
+    let direct = dir.join(archive_name);
+    if direct.is_file() {
+        return Some(direct);
+    }
+    None
+}
+
+fn find_prebuilt_runtime_archive(
+    triple: Option<&str>,
+    core: bool,
+    rt_dir: Option<&Path>,
+) -> Option<PathBuf> {
+    let env_var = if core {
+        "RIL_RUNTIME_CORE_ARCHIVE"
+    } else {
+        "RIL_RUNTIME_ARCHIVE"
+    };
+    let archive_name = runtime_archive_filename(triple, core);
+    // 1. Direct archive override env var.
+    if let Some(path) = std::env::var_os(env_var)
+        && !path.is_empty()
+    {
+        return Some(PathBuf::from(path));
+    }
+    // 2. Explicit `--rt-dir` / `[target.native].rt_dir`.
+    if let Some(dir) = rt_dir
+        && let Some(found) = find_archive_in_dir(dir, triple, archive_name)
+    {
+        return Some(found);
+    }
+    // 3. `RIL_RT_DIR` environment directory.
+    if let Some(env_dir) = std::env::var_os("RIL_RT_DIR")
+        && !env_dir.is_empty()
+        && let Some(found) = find_archive_in_dir(Path::new(&env_dir), triple, archive_name)
+    {
+        return Some(found);
+    }
+    // 4. Standalone distribution paths relative to the `ril` binary.
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(exe_dir) = exe.parent()
+    {
+        if let Some(t) = triple {
+            let sibling = exe_dir.join(t).join(archive_name);
+            if sibling.is_file() {
+                return Some(sibling);
+            }
+            let lib_rt = exe_dir.join("../lib/ril/rt").join(t).join(archive_name);
+            if lib_rt.is_file() {
+                return Some(lib_rt);
+            }
+        } else {
+            let sibling = exe_dir.join(archive_name);
+            if sibling.is_file() {
+                return Some(sibling);
+            }
+            let lib_rt = exe_dir.join("../lib/ril/rt").join(archive_name);
+            if lib_rt.is_file() {
+                return Some(lib_rt);
+            }
+        }
+    }
+    None
+}
+
+fn locate_existing_runtime_archive(
+    triple: Option<&str>,
+    core: bool,
+    rt_dir: Option<&Path>,
+) -> Option<PathBuf> {
+    if let Some(found) = find_prebuilt_runtime_archive(triple, core, rt_dir) {
+        return Some(found);
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let archive_name = runtime_archive_filename(triple, core);
+    let digest = if core {
+        runtime_core_source_digest(&root, triple).ok()?
+    } else {
+        runtime_source_digest(&root, triple).ok()?
+    };
+    let cached = root
+        .join("target/rt-cache")
+        .join(format!("{digest}-{archive_name}"));
+    cached.is_file().then_some(cached)
+}
+
+fn configure_cross_cargo_env(
+    cmd: &mut Command,
+    triple: Option<&str>,
+    opts: &NativeLinkOptions<'_>,
+) {
+    if let Some(t) = triple
+        && is_cross_triple(triple)
+        && env_var_for_triple("CC", t).is_none()
+        && let Ok((cc_bin, cc_extra)) = resolve_cross_cc(triple, opts)
+    {
+        let underscored = t.replace('-', "_");
+        let full = if cc_extra.is_empty() {
+            cc_bin
+        } else {
+            format!("{cc_bin} {}", cc_extra.join(" "))
+        };
+        cmd.env(format!("CC_{underscored}"), full);
+    }
+}
+
+fn runtime_core_archive_for_with_opts(
+    triple: Option<&str>,
+    opts: &NativeLinkOptions<'_>,
+) -> Result<PathBuf> {
+    if let Some(found) = find_prebuilt_runtime_archive(triple, true, opts.rt_dir) {
+        return Ok(found);
+    }
+    if triple.is_none() && opts.rt_dir.is_none() && std::env::var_os("RIL_RT_DIR").is_none() {
         static CACHED_CORE_ARCHIVE: OnceLock<PathBuf> = OnceLock::new();
         if let Some(path) = CACHED_CORE_ARCHIVE.get() {
             return Ok(path.clone());
         }
-        let resolved = resolve_core_runtime_archive(None)?;
+        let resolved = build_core_runtime_archive(None, opts)?;
         let _ = CACHED_CORE_ARCHIVE.set(resolved.clone());
         return Ok(resolved);
     }
-    resolve_core_runtime_archive(triple)
+    build_core_runtime_archive(triple, opts)
 }
 
-fn resolve_core_runtime_archive(triple: Option<&str>) -> Result<PathBuf> {
-    let is_msvc = triple.map_or(cfg!(target_env = "msvc"), |t| t.contains("msvc"));
-    let archive_name = if is_msvc {
-        "lrt_core.lib"
-    } else {
-        "liblrt_core.a"
-    };
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent()
-    {
-        let sibling = if let Some(t) = triple {
-            dir.join(t).join(archive_name)
-        } else {
-            dir.join(archive_name)
-        };
-        if sibling.is_file() {
-            return Ok(sibling);
-        }
-    }
+fn build_core_runtime_archive(
+    triple: Option<&str>,
+    opts: &NativeLinkOptions<'_>,
+) -> Result<PathBuf> {
+    let archive_name = runtime_archive_filename(triple, true);
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let manifest = root.join("runtime/lang-rt-core-static/Cargo.toml");
+    if !manifest.is_file() {
+        let target_label = triple.map_or_else(host_target_triple, str::to_owned);
+        return Err(failure(format!(
+            "prebuilt core runtime archive `{archive_name}` for `{target_label}` not found; pass `--rt-dir <DIR>` or set `RIL_RT_DIR` / `RIL_RUNTIME_CORE_ARCHIVE`"
+        )));
+    }
     let digest = runtime_core_source_digest(&root, triple)?;
     let cache_dir = root.join("target/rt-cache");
     let cached = cache_dir.join(format!("{digest}-{archive_name}"));
@@ -976,21 +1560,25 @@ fn resolve_core_runtime_archive(triple: Option<&str>) -> Result<PathBuf> {
     if cached.is_file() {
         return Ok(cached);
     }
-    let manifest = root.join("runtime/lang-rt-core-static/Cargo.toml");
     let target = root.join("target/rt-core-build");
     let cargo = find_cargo();
     let mut cmd = Command::new(cargo);
-    cmd.args(["build", "--release", "--manifest-path"])
-        .arg(manifest)
+    cmd.args(["build", "--release", "--locked", "--manifest-path"])
+        .arg(&manifest)
         .arg("--target-dir")
         .arg(&target);
     if let Some(t) = triple {
         cmd.arg("--target").arg(t);
     }
+    configure_cross_cargo_env(&mut cmd, triple, opts);
     let build = cmd.output().map_err(failure)?;
     if !build.status.success() {
         let hint = triple
-            .map(|t| format!("\n(hint: ensure `rustup target add {t}` is installed or set RIL_RUNTIME_CORE_ARCHIVE)"))
+            .map(|t| {
+                format!(
+                    "\n(hint: ensure `rustup target add {t}` is installed, run `ril target build-rt --triple {t} --core-only`, or set `--rt-dir` / `RIL_RUNTIME_CORE_ARCHIVE`)"
+                )
+            })
             .unwrap_or_default();
         return Err(failure(format!(
             "core runtime archive build failed{hint}\n{}",
@@ -1043,40 +1631,39 @@ fn runtime_core_source_digest(root: &Path, triple: Option<&str>) -> Result<Strin
     Ok(hex.chars().take(16).collect())
 }
 
-fn runtime_archive_for(triple: Option<&str>) -> Result<PathBuf> {
-    if let Some(path) = std::env::var_os("RIL_RUNTIME_ARCHIVE") {
-        return Ok(path.into());
+fn runtime_archive_for_with_opts(
+    triple: Option<&str>,
+    opts: &NativeLinkOptions<'_>,
+) -> Result<PathBuf> {
+    if let Some(found) = find_prebuilt_runtime_archive(triple, false, opts.rt_dir) {
+        return Ok(found);
     }
-    if triple.is_none() {
+    if triple.is_none() && opts.rt_dir.is_none() && std::env::var_os("RIL_RT_DIR").is_none() {
         static CACHED_ARCHIVE: OnceLock<PathBuf> = OnceLock::new();
         if let Some(path) = CACHED_ARCHIVE.get() {
             return Ok(path.clone());
         }
-        let resolved = resolve_default_runtime_archive(None)?;
+        let resolved = build_managed_runtime_archive(None, opts)?;
         let _ = CACHED_ARCHIVE.set(resolved.clone());
         return Ok(resolved);
     }
-    resolve_default_runtime_archive(triple)
+    build_managed_runtime_archive(triple, opts)
 }
 
-fn resolve_default_runtime_archive(triple: Option<&str>) -> Result<PathBuf> {
-    let is_msvc = triple.map_or(cfg!(target_env = "msvc"), |t| t.contains("msvc"));
-    let archive_name = if is_msvc { "lang_rt.lib" } else { "liblrt.a" };
-    // 1. Check alongside the running `ril` executable (standalone distribution).
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent()
-    {
-        let sibling = if let Some(t) = triple {
-            dir.join(t).join(archive_name)
-        } else {
-            dir.join(archive_name)
-        };
-        if sibling.is_file() {
-            return Ok(sibling);
-        }
-    }
-    // 2. Content-addressed cached build keyed on runtime sources + rustc version + target triple.
+fn build_managed_runtime_archive(
+    triple: Option<&str>,
+    opts: &NativeLinkOptions<'_>,
+) -> Result<PathBuf> {
+    let archive_name = runtime_archive_filename(triple, false);
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let manifest = root.join("runtime/lang-rt-static/Cargo.toml");
+    if !manifest.is_file() {
+        let target_label = triple.map_or_else(host_target_triple, str::to_owned);
+        return Err(failure(format!(
+            "prebuilt runtime archive `{archive_name}` for `{target_label}` not found; pass `--rt-dir <DIR>` or set `RIL_RT_DIR` / `RIL_RUNTIME_ARCHIVE`"
+        )));
+    }
+    // Content-addressed cached build keyed on runtime sources + rustc version + target triple.
     let digest = runtime_source_digest(&root, triple)?;
     let cache_dir = root.join("target/rt-cache");
     let cached = cache_dir.join(format!("{digest}-{archive_name}"));
@@ -1092,21 +1679,25 @@ fn resolve_default_runtime_archive(triple: Option<&str>) -> Result<PathBuf> {
         return Ok(cached);
     }
 
-    let manifest = root.join("runtime/lang-rt-static/Cargo.toml");
     let target = root.join("target/rt-build");
     let cargo = find_cargo();
     let mut cmd = Command::new(cargo);
     cmd.args(["build", "--release", "--locked", "--manifest-path"])
-        .arg(manifest)
+        .arg(&manifest)
         .arg("--target-dir")
         .arg(&target);
     if let Some(t) = triple {
         cmd.arg("--target").arg(t);
     }
+    configure_cross_cargo_env(&mut cmd, triple, opts);
     let build = cmd.output().map_err(failure)?;
     if !build.status.success() {
         let hint = triple
-            .map(|t| format!("\n(hint: ensure `rustup target add {t}` is installed or set RIL_RUNTIME_ARCHIVE)"))
+            .map(|t| {
+                format!(
+                    "\n(hint: ensure `rustup target add {t}` is installed, run `ril target build-rt --triple {t}`, or set `--rt-dir` / `RIL_RUNTIME_ARCHIVE`)"
+                )
+            })
             .unwrap_or_default();
         return Err(failure(format!(
             "runtime archive build failed{hint}\n{}",
@@ -1333,5 +1924,183 @@ fn main() @no(gc) -> () {
                 "compile_object must reject 32-bit triple {bad}"
             );
         }
+    }
+
+    #[test]
+    fn cross_linker_archiver_precedence_no_host_fallback_and_rt_lookup() {
+        let empty = NativeLinkOptions::default();
+
+        // 1. Explicit linker always wins and auto-augments plain `clang` / `zig cc` for cross triples.
+        let explicit_clang = NativeLinkOptions {
+            linker: Some("clang"),
+            ..NativeLinkOptions::default()
+        };
+        let (bin, args) = resolve_cross_cc_with_probe(
+            Some("aarch64-unknown-linux-gnu"),
+            &explicit_clang,
+            |_, _| false,
+        )
+        .expect("explicit clang");
+        assert_eq!(bin, "clang");
+        assert_eq!(args, vec!["--target=aarch64-unknown-linux-gnu"]);
+
+        let explicit_zig = NativeLinkOptions {
+            linker: Some("zig cc"),
+            ..NativeLinkOptions::default()
+        };
+        let (bin, args) = resolve_cross_cc_with_probe(
+            Some("aarch64-unknown-linux-musl"),
+            &explicit_zig,
+            |_, _| false,
+        )
+        .expect("explicit zig cc");
+        assert_eq!(bin, "zig");
+        assert_eq!(args, vec!["cc", "-target", "aarch64-linux-musl"]);
+
+        // 2. Triple-prefixed GCC beats zig and clang.
+        let (bin, args) =
+            resolve_cross_cc_with_probe(Some("aarch64-unknown-linux-gnu"), &empty, |tool, _| {
+                matches!(tool, "aarch64-linux-gnu-gcc" | "zig" | "clang")
+            })
+            .expect("triple gcc");
+        assert_eq!(bin, "aarch64-linux-gnu-gcc");
+        assert!(args.is_empty());
+
+        // 3. With sysroot and no triple GCC, clang beats zig.
+        let with_sysroot = NativeLinkOptions {
+            sysroot: Some(Path::new("/opt/arm64-sysroot")),
+            ..NativeLinkOptions::default()
+        };
+        let (bin, args) = resolve_cross_cc_with_probe(
+            Some("aarch64-unknown-linux-gnu"),
+            &with_sysroot,
+            |tool, _| matches!(tool, "zig" | "clang"),
+        )
+        .expect("clang with sysroot");
+        assert_eq!(bin, "clang");
+        assert_eq!(args, vec!["--target=aarch64-unknown-linux-gnu"]);
+
+        // 4. Without sysroot and without triple GCC, zig cc beats plain clang.
+        let (bin, args) =
+            resolve_cross_cc_with_probe(Some("aarch64-unknown-linux-gnu"), &empty, |tool, _| {
+                matches!(tool, "zig" | "clang")
+            })
+            .expect("zig cc");
+        assert_eq!(bin, "zig");
+        assert_eq!(args, vec!["cc", "-target", "aarch64-linux-gnu"]);
+
+        // 5. Cross-linking NEVER falls back to host `cc`/`gcc`!
+        let err =
+            resolve_cross_cc_with_probe(Some("aarch64-unknown-linux-gnu"), &empty, |tool, _| {
+                matches!(tool, "cc" | "gcc")
+            })
+            .expect_err("must not fall back to host gcc for aarch64");
+        assert!(
+            err.contains("aarch64-linux-gnu-gcc") && err.contains("--linker"),
+            "unexpected error: {err}"
+        );
+
+        // Same-arch different-libc (musl on gnu host) is treated as cross too.
+        if cfg!(all(
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_env = "gnu"
+        )) {
+            assert!(is_cross_triple(Some("x86_64-unknown-linux-musl")));
+            assert!(!is_cross_triple(Some("x86_64-unknown-linux-gnu")));
+            assert!(
+                resolve_cross_cc_with_probe(
+                    Some("x86_64-unknown-linux-musl"),
+                    &empty,
+                    |tool, _| matches!(tool, "cc" | "gcc"),
+                )
+                .is_err()
+            );
+        }
+
+        // 6. Native host lookup falls back to host `cc`.
+        if std::env::var_os("CC").is_none() {
+            let (bin, args) =
+                resolve_cross_cc_with_probe(None, &empty, |tool, _| tool == "cc").expect("host cc");
+            assert_eq!(bin, "cc");
+            assert!(args.is_empty());
+        }
+
+        // 7. Cross archiver precedence: triple ar > llvm-ar > zig ar.
+        let (ar, ar_args) =
+            resolve_cross_ar_with_probe(Some("aarch64-unknown-linux-gnu"), |tool, _| {
+                matches!(tool, "aarch64-linux-gnu-ar" | "llvm-ar" | "zig")
+            })
+            .expect("triple ar");
+        assert_eq!(ar, "aarch64-linux-gnu-ar");
+        assert!(ar_args.is_empty());
+
+        let (ar, ar_args) =
+            resolve_cross_ar_with_probe(Some("aarch64-unknown-linux-gnu"), |tool, _| {
+                matches!(tool, "llvm-ar" | "zig")
+            })
+            .expect("llvm-ar");
+        assert_eq!(ar, "llvm-ar");
+        assert!(ar_args.is_empty());
+
+        let (ar, ar_args) =
+            resolve_cross_ar_with_probe(Some("aarch64-unknown-linux-gnu"), |tool, _| tool == "zig")
+                .expect("zig ar");
+        assert_eq!(ar, "zig");
+        assert_eq!(ar_args, vec!["ar"]);
+
+        // 8. Archive & cdylib naming fixes.
+        assert_eq!(
+            runtime_archive_filename(Some("x86_64-pc-windows-msvc"), false),
+            "lrt.lib"
+        );
+        assert_eq!(
+            runtime_archive_filename(Some("x86_64-pc-windows-msvc"), true),
+            "lrt_core.lib"
+        );
+        assert_eq!(
+            runtime_archive_filename(Some("aarch64-unknown-linux-gnu"), false),
+            "liblrt.a"
+        );
+        assert_eq!(
+            runtime_archive_filename(Some("aarch64-unknown-linux-gnu"), true),
+            "liblrt_core.a"
+        );
+        assert_eq!(
+            crate::c::default_cdylib_filename_for_os("foo", "linux"),
+            "libfoo.so"
+        );
+        assert_eq!(
+            crate::c::default_cdylib_filename_for_os("foo", "macos"),
+            "libfoo.dylib"
+        );
+        assert_eq!(
+            crate::c::default_cdylib_filename_for_os("foo", "windows"),
+            "foo.dll"
+        );
+
+        // 9. `--rt-dir` lookup prefers `<rt_dir>/<triple>/<archive>` over flat `<rt_dir>/<archive>`.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let flat = tmp.path().join("liblrt_core.a");
+        let per_triple = tmp.path().join("aarch64-unknown-linux-gnu/liblrt_core.a");
+        fs::write(&flat, b"flat").expect("write flat");
+        assert_eq!(
+            find_archive_in_dir(
+                tmp.path(),
+                Some("aarch64-unknown-linux-gnu"),
+                "liblrt_core.a"
+            ),
+            Some(flat)
+        );
+        fs::create_dir_all(per_triple.parent().expect("parent")).expect("mkdir");
+        fs::write(&per_triple, b"arm64").expect("write per-triple");
+        assert_eq!(
+            find_archive_in_dir(
+                tmp.path(),
+                Some("aarch64-unknown-linux-gnu"),
+                "liblrt_core.a"
+            ),
+            Some(per_triple)
+        );
     }
 }

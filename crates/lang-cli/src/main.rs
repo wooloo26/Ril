@@ -25,6 +25,7 @@ enum Action {
     Lsp,
     Run(cmd::compile::RunArgs),
     EmitIr(cmd::compile::EmitIrArgs),
+    Target(cmd::target::TargetArgs),
     Test(cmd::test::TestArgs),
 }
 
@@ -66,6 +67,7 @@ fn run(
         }
         Action::Run(args) => cmd::compile::run_exec(args),
         Action::EmitIr(args) => cmd::compile::run_emit_ir(args),
+        Action::Target(args) => cmd::target::run(args),
         Action::Test(args) => cmd::test::run(args),
     }
 }

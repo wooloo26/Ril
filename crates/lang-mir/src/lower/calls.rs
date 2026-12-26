@@ -191,7 +191,7 @@ impl Builder<'_, '_> {
             .static_arguments(span, &self.statics, &self.types)?;
         let mut values = self.arguments(&function.params, args, &metadata, span)?;
         self.disarm_consumed_args(args);
-        if self.global.typed.hir.target.is_c()
+        if self.global.target.is_c()
             && self
                 .global
                 .typed

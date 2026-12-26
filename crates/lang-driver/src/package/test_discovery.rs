@@ -166,6 +166,13 @@ fn discover_packages_under(dir: &Path, out: &mut Vec<TestTarget>) -> Result<(), 
         let text = fs::read_to_string(&manifest_path)
             .map_err(|err| format!("{}: {err}", manifest_path.display()))?;
         let manifest = parse_manifest(&text)?;
+        if manifest.is_workspace() {
+            let ws = super::manifest::resolve_workspace(dir, &manifest)?;
+            for member in ws.members {
+                discover_package_test_targets(&member.dir, &member.manifest, out)?;
+            }
+            return Ok(());
+        }
         if manifest.is_package() {
             return discover_package_test_targets(dir, &manifest, out);
         }
@@ -199,8 +206,23 @@ fn discover_packages_under(dir: &Path, out: &mut Vec<TestTarget>) -> Result<(), 
     Ok(())
 }
 
+/// Discovers native Ril test targets for a single package directory ONLY (without expanding
+/// `[workspace]` members — used when `-p <root>` selects the root package of a hybrid workspace).
+pub fn discover_package_only_test_targets(dir: &Path) -> Result<Vec<TestTarget>, String> {
+    let canon = dir
+        .canonicalize()
+        .map_err(|err| format!("{}: {err}", dir.display()))?;
+    let manifest_path = canon.join("ril.toml");
+    let text = fs::read_to_string(&manifest_path)
+        .map_err(|err| format!("{}: {err}", manifest_path.display()))?;
+    let manifest = parse_manifest(&text)?;
+    let mut targets = Vec::new();
+    discover_package_test_targets(&canon, &manifest, &mut targets)?;
+    Ok(targets)
+}
+
 /// Discovers native Ril test targets under `path` (a single `.ril` file, package dir,
-/// stdlib dir, or workspace root with `ril.toml` `[targets]`).
+/// stdlib dir, or workspace root with `ril.toml` `[targets]` / `[workspace]`).
 pub fn discover_test_targets(path: &Path) -> Result<Vec<TestTarget>, String> {
     let canon = path
         .canonicalize()
@@ -311,6 +333,12 @@ pub fn load_test_target(target: &TestTarget) -> Result<LoadedTestTarget, String>
         .as_ref()
         .and_then(|(_, m)| m.resource_roots.clone())
         .unwrap_or_else(default_root_resource_roots);
+    if let Some((_, m)) = &manifest_parsed {
+        if let Some(target) = m.target {
+            package.target = target;
+        }
+        package.no = m.no.union(package.target.default_no());
+    }
     let root_pkg_dir = target.manifest_dir.clone();
 
     let (base_dir, entry_mount, logical_prefix): (PathBuf, &str, PathBuf) = match target.kind {

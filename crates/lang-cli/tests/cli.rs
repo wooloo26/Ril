@@ -833,3 +833,396 @@ fn serde_json_escape(text: &str) -> String {
     out.push('"');
     out
 }
+
+#[test]
+fn cli_workspace_multi_target_check_build_test_fmt_lint() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(
+        root.join("ril.toml"),
+        "[workspace]\nmembers = [\"core\", \"sim\", \"cloud\", \"edge\", \"firmware\"]\n",
+    )
+    .unwrap();
+
+    // 1. Shared pure zero-alloc library `core`.
+    let core_dir = root.join("core");
+    fs::create_dir_all(core_dir.join("src")).unwrap();
+    fs::write(core_dir.join("ril.toml"), "[package]\nname = \"core\"\n").unwrap();
+    fs::write(
+        core_dir.join("src/lib.ril"),
+        "pub fn clamp_u16(x: int) -> int {\n    match {\n        x < 0 -> 0\n        x > 65535 -> 65535\n        _ -> x\n    }\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        core_dir.join("src/lib_test.ril"),
+        "use std/testing::(Test, eq)\nuse pkg/lib\n\nmeta(Test)\nfn core_clamp_works() -> () {\n    eq(Lib::clamp_u16(-5), 0)\n    eq(Lib::clamp_u16(42), 42)\n    eq(Lib::clamp_u16(70000), 65535)\n}\n",
+    )
+    .unwrap();
+
+    // 2. `sim` targeting `js/browser`.
+    let sim_dir = root.join("sim");
+    fs::create_dir_all(sim_dir.join("src")).unwrap();
+    fs::write(
+        sim_dir.join("ril.toml"),
+        "[package]\nname = \"sim\"\ntarget = \"js/browser\"\n\n[dependencies]\ncore = \"../core\"\n",
+    )
+    .unwrap();
+    fs::write(
+        sim_dir.join("src/main.ril"),
+        "use std/io\nuse core/lib\n\nfn main() @io -> () {\n    Io::with_output_host(\\-> Io::println(\"{Lib::clamp_u16(123)}\"))\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        sim_dir.join("src/sim_test.ril"),
+        "use std/testing::(Test, eq)\nuse core/lib\n\nmeta(Test)\nfn sim_uses_core() -> () {\n    eq(Lib::clamp_u16(123), 123)\n}\n",
+    )
+    .unwrap();
+
+    // 3. `cloud` targeting `py`.
+    let cloud_dir = root.join("cloud");
+    fs::create_dir_all(cloud_dir.join("src")).unwrap();
+    fs::write(
+        cloud_dir.join("ril.toml"),
+        "[package]\nname = \"cloud\"\ntarget = \"py\"\n\n[dependencies]\ncore = \"../core\"\n",
+    )
+    .unwrap();
+    fs::write(
+        cloud_dir.join("src/main.ril"),
+        "use std/io\nuse core/lib\n\nfn main() @io -> () {\n    Io::with_host(\\-> Io::println(\"{Lib::clamp_u16(456)}\"))\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        cloud_dir.join("src/cloud_test.ril"),
+        "use std/testing::(Test, eq)\nuse core/lib\n\nmeta(Test)\nfn cloud_uses_core() -> () {\n    eq(Lib::clamp_u16(456), 456)\n}\n",
+    )
+    .unwrap();
+
+    // 4. `edge` targeting `native`.
+    let edge_dir = root.join("edge");
+    fs::create_dir_all(edge_dir.join("src")).unwrap();
+    fs::write(
+        edge_dir.join("ril.toml"),
+        "[package]\nname = \"edge\"\ntarget = \"native\"\n\n[dependencies]\ncore = \"../core\"\n",
+    )
+    .unwrap();
+    fs::write(
+        edge_dir.join("src/main.ril"),
+        "use std/io\nuse core/lib\n\nfn main() @io -> () {\n    Io::with_host(\\-> Io::println(\"edge:{Lib::clamp_u16(789)}\"))\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        edge_dir.join("src/edge_test.ril"),
+        "use std/testing::(Test, eq)\nuse core/lib\n\nmeta(Test)\nfn edge_uses_core() -> () {\n    eq(Lib::clamp_u16(789), 789)\n}\n",
+    )
+    .unwrap();
+
+    // 5. `firmware` targeting `c` freestanding with `no = ["alloc"]` and relative `out_dir = "gen"`.
+    let fw_dir = root.join("firmware");
+    fs::create_dir_all(fw_dir.join("src")).unwrap();
+    fs::write(
+        fw_dir.join("ril.toml"),
+        "[package]\nname = \"firmware\"\ntarget = \"c\"\nno = [\"alloc\"]\n\n[dependencies]\ncore = \"../core\"\n\n[target.c]\nout_dir = \"gen\"\nfreestanding = true\n",
+    )
+    .unwrap();
+    fs::write(
+        fw_dir.join("src/main.ril"),
+        "use core/lib\n\nfn main() -> () {\n    let _ = Lib::clamp_u16(99999)\n}\n",
+    )
+    .unwrap();
+    fs::write(
+        fw_dir.join("src/fw_test.ril"),
+        "use std/testing::(Test)\nuse core/lib\n\nmeta(Test)\nfn fw_no_alloc_check() -> () {\n    if Lib::clamp_u16(99999) != 65535 {\n        panic(\"clamp failed\")\n    }\n}\n",
+    )
+    .unwrap();
+
+    // Format all files first, then verify `--workspace --check` & `lint --workspace --deny warnings`.
+    let fmt_all = Command::new(ril_bin())
+        .current_dir(root)
+        .args(["fmt", "--workspace"])
+        .output()
+        .unwrap();
+    assert!(
+        fmt_all.status.success(),
+        "fmt --workspace failed: {}",
+        String::from_utf8_lossy(&fmt_all.stderr)
+    );
+    let fmt_chk = Command::new(ril_bin())
+        .current_dir(root)
+        .args(["fmt", "--workspace", "--check"])
+        .output()
+        .unwrap();
+    assert!(
+        fmt_chk.status.success(),
+        "fmt --workspace --check failed: {}",
+        String::from_utf8_lossy(&fmt_chk.stderr)
+    );
+    let lint_ws = Command::new(ril_bin())
+        .current_dir(root)
+        .args(["lint", "--workspace", "--deny", "warnings"])
+        .output()
+        .unwrap();
+    assert!(
+        lint_ws.status.success(),
+        "lint --workspace failed: {}",
+        String::from_utf8_lossy(&lint_ws.stderr)
+    );
+
+    // Check whole workspace and single member selection (`-p`), plus multi-member flag guards.
+    let check_ws = Command::new(ril_bin())
+        .current_dir(root)
+        .args(["check", "--workspace"])
+        .output()
+        .unwrap();
+    assert!(
+        check_ws.status.success(),
+        "check --workspace failed: {}",
+        String::from_utf8_lossy(&check_ws.stderr)
+    );
+    let check_one = Command::new(ril_bin())
+        .current_dir(root)
+        .args(["check", "-p", "firmware"])
+        .output()
+        .unwrap();
+    assert!(
+        check_one.status.success(),
+        "check -p firmware failed: {}",
+        String::from_utf8_lossy(&check_one.stderr)
+    );
+    let bad_pkg = Command::new(ril_bin())
+        .current_dir(root)
+        .args(["check", "-p", "nonexistent"])
+        .output()
+        .unwrap();
+    assert!(!bad_pkg.status.success());
+    let bad_emit = Command::new(ril_bin())
+        .current_dir(root)
+        .args(["check", "--workspace", "--emit-interface", "out.rili"])
+        .output()
+        .unwrap();
+    assert!(!bad_emit.status.success());
+
+    // Build whole workspace: each member emits to its own directory (relative `out_dir` inside member!).
+    let bad_build_out = Command::new(ril_bin())
+        .current_dir(root)
+        .args(["build", "--workspace", "-o", "single_out"])
+        .output()
+        .unwrap();
+    assert!(!bad_build_out.status.success());
+
+    let build_ws = Command::new(ril_bin())
+        .current_dir(root)
+        .args(["build", "--workspace"])
+        .output()
+        .unwrap();
+    assert!(
+        build_ws.status.success(),
+        "build --workspace failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&build_ws.stdout),
+        String::from_utf8_lossy(&build_ws.stderr)
+    );
+    assert!(core_dir.join("dist/libcore.a").is_file());
+    assert!(core_dir.join("dist/core.h").is_file());
+    assert!(core_dir.join("dist/core.rili").is_file());
+    assert!(sim_dir.join("dist/sim.mjs").is_file());
+    assert!(cloud_dir.join("dist/cloud.py").is_file());
+    let edge_bin = edge_dir.join(format!("dist/edge{}", std::env::consts::EXE_SUFFIX));
+    assert!(edge_bin.is_file(), "missing {}", edge_bin.display());
+    let edge_run = Command::new(&edge_bin).output().unwrap();
+    assert!(edge_run.status.success());
+    assert_eq!(String::from_utf8_lossy(&edge_run.stdout), "edge:789\n");
+    assert!(
+        fw_dir.join("gen/firmware.c").is_file(),
+        "relative [target.c].out_dir must resolve inside firmware/gen/"
+    );
+    assert!(
+        !root.join("gen").exists(),
+        "relative member out_dir must NOT leak into workspace root"
+    );
+
+    // Test whole workspace natively (all 5 members including js/browser, py, and c/no-alloc!).
+    let test_ws = Command::new(ril_bin())
+        .current_dir(root)
+        .args(["test", "--workspace"])
+        .output()
+        .unwrap();
+    assert!(
+        test_ws.status.success(),
+        "test --workspace failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&test_ws.stdout),
+        String::from_utf8_lossy(&test_ws.stderr)
+    );
+    let test_stdout = String::from_utf8_lossy(&test_ws.stdout);
+    assert!(
+        test_stdout.contains("5 passed, 0 failed"),
+        "expected all 5 workspace member tests to pass, got:\n{test_stdout}"
+    );
+}
+
+#[test]
+fn cli_workspace_hybrid_root_exclusion_and_nested_workspace_rejection() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::create_dir_all(root.join("subpkg/src")).unwrap();
+    fs::write(
+        root.join("ril.toml"),
+        "[package]\nname = \"root_app\"\n\n[workspace]\nmembers = [\"subpkg\"]\n",
+    )
+    .unwrap();
+    fs::write(root.join("src/main.ril"), "fn main() -> () {\n    ()\n}\n").unwrap();
+    fs::write(
+        root.join("subpkg/ril.toml"),
+        "[package]\nname = \"subpkg\"\n",
+    )
+    .unwrap();
+    // Intentionally badly formatted file inside `subpkg`.
+    fs::write(
+        root.join("subpkg/src/main.ril"),
+        "fn main()->(){    ()   }\n",
+    )
+    .unwrap();
+
+    // Selecting only `-p root_app` must exclude `subpkg` so `fmt --check` passes!
+    let fmt_root_only = Command::new(ril_bin())
+        .current_dir(root)
+        .args(["fmt", "-p", "root_app", "--check"])
+        .output()
+        .unwrap();
+    assert!(
+        fmt_root_only.status.success(),
+        "fmt -p root_app --check should exclude subpkg, stderr:\n{}",
+        String::from_utf8_lossy(&fmt_root_only.stderr)
+    );
+    // `--workspace` includes `subpkg` so `fmt --check` fails.
+    let fmt_all = Command::new(ril_bin())
+        .current_dir(root)
+        .args(["fmt", "--workspace", "--check"])
+        .output()
+        .unwrap();
+    assert!(!fmt_all.status.success());
+
+    // Nested `[workspace]` inside a member must be rejected!
+    fs::write(
+        root.join("subpkg/ril.toml"),
+        "[package]\nname = \"subpkg\"\n\n[workspace]\nmembers = [\"inner\"]\n",
+    )
+    .unwrap();
+    let nested = Command::new(ril_bin())
+        .current_dir(root)
+        .args(["check", "--workspace"])
+        .output()
+        .unwrap();
+    assert!(!nested.status.success());
+    let stderr = String::from_utf8_lossy(&nested.stderr);
+    assert!(
+        stderr.contains("nested `[workspace]`"),
+        "expected nested workspace error, got:\n{stderr}"
+    );
+}
+
+#[test]
+fn cli_target_build_rt_check_rt_and_native_manifest_options() {
+    let dir = tempfile::tempdir().unwrap();
+    let rt_dir = dir.path().join("prebuilt_rt");
+
+    // 1. Build core runtime archive into a custom `--out-dir` for host triple.
+    let build_rt = Command::new(ril_bin())
+        .args(["target", "build-rt", "--core-only", "--out-dir"])
+        .arg(&rt_dir)
+        .output()
+        .unwrap();
+    assert!(
+        build_rt.status.success(),
+        "target build-rt failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&build_rt.stdout),
+        String::from_utf8_lossy(&build_rt.stderr)
+    );
+    let host_triple = lang_driver::host_target_triple();
+    let expected_core = rt_dir
+        .join(&host_triple)
+        .join(if cfg!(target_env = "msvc") {
+            "lrt_core.lib"
+        } else {
+            "liblrt_core.a"
+        });
+    assert!(
+        expected_core.is_file(),
+        "expected built core archive at {}",
+        expected_core.display()
+    );
+
+    // 2. `ril target check-rt --core-only --rt-dir <rt_dir>` reports ready and exits 0.
+    let check_host = Command::new(ril_bin())
+        .args(["target", "check-rt", "--core-only", "--rt-dir"])
+        .arg(&rt_dir)
+        .output()
+        .unwrap();
+    assert!(
+        check_host.status.success(),
+        "target check-rt failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&check_host.stdout),
+        String::from_utf8_lossy(&check_host.stderr)
+    );
+    let check_out = String::from_utf8_lossy(&check_host.stdout);
+    assert!(
+        check_out.contains("(ready)") && check_out.contains("(ok)"),
+        "unexpected check-rt output:\n{check_out}"
+    );
+
+    // 3. `ril target check-rt` for an unbuilt cross triple reports `(cross)` and `missing`.
+    let empty_rt = dir.path().join("empty_rt");
+    fs::create_dir_all(&empty_rt).unwrap();
+    let check_cross = Command::new(ril_bin())
+        .args([
+            "target",
+            "check-rt",
+            "--triple",
+            "aarch64-unknown-linux-musl",
+            "--rt-dir",
+        ])
+        .arg(&empty_rt)
+        .output()
+        .unwrap();
+    assert!(!check_cross.status.success());
+    let cross_out = String::from_utf8_lossy(&check_cross.stdout);
+    assert!(
+        cross_out.contains("aarch64-unknown-linux-musl (cross)")
+            && cross_out.contains("lrt_core: missing"),
+        "unexpected cross check-rt output:\n{cross_out}"
+    );
+
+    // 4. Reject 32-bit MCU triple in `ril target check-rt`.
+    let bad_triple = Command::new(ril_bin())
+        .args(["target", "check-rt", "--triple", "thumbv6m-none-eabi"])
+        .output()
+        .unwrap();
+    assert!(!bad_triple.status.success());
+
+    // 5. Build a `@no(gc)` native package consuming `[target.native].rt_dir` from `ril.toml`.
+    let pkg_dir = dir.path().join("edge_nogc");
+    fs::create_dir_all(pkg_dir.join("src")).unwrap();
+    fs::write(
+        pkg_dir.join("ril.toml"),
+        "[package]\nname = \"edge_nogc\"\ntarget = \"native\"\nno = [\"gc\"]\n\n[target.native]\nrt_dir = \"../prebuilt_rt\"\n",
+    )
+    .unwrap();
+    fs::write(
+        pkg_dir.join("src/main.ril"),
+        "use std/crypto\nuse std/sys\n\nfn main() @no(gc) -> () {\n    match Sys::Buf::alloc<U8>(4, 7) {\n        Ok(b) -> {\n            defer Sys::Buf::free(b)\n            let _ = Crypto::crc32(ref b)\n        }\n        Err(_) -> ()\n    }\n}\n",
+    )
+    .unwrap();
+    let build_pkg = Command::new(ril_bin())
+        .current_dir(&pkg_dir)
+        .args(["build"])
+        .output()
+        .unwrap();
+    assert!(
+        build_pkg.status.success(),
+        "build with [target.native].rt_dir failed:\n{}",
+        String::from_utf8_lossy(&build_pkg.stderr)
+    );
+    let bin = pkg_dir.join(format!("dist/edge_nogc{}", std::env::consts::EXE_SUFFIX));
+    assert!(bin.is_file());
+    let run_bin = Command::new(&bin).output().unwrap();
+    assert!(run_bin.status.success());
+}

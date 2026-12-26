@@ -1,25 +1,31 @@
 use std::{
     io::Write as _,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, ExitCode},
     time::Instant,
 };
 
 use clap::Args;
 use lang_driver::{
-    CEmitOptions, JsEmitOptions, PyEmitOptions, find_manifest_for, infer_unit, load_package,
+    CEmitOptions, JsEmitOptions, NativeLinkOptions, PyEmitOptions, find_manifest_for, infer_unit,
+    load_package,
 };
 use lang_session::Unit;
 use lang_source::target::{CompileTarget, NoProfile};
 
 use crate::common::{
-    Backend, IrFormat, MessageFormat, compiler_for, exit, parse_opt_level, render_compile_errors,
-    resolve_incremental_dir, run_watch_loop, same_file,
+    Backend, IrFormat, MessageFormat, WorkspaceFlags, compiler_for, exit, parse_opt_level,
+    render_compile_errors, resolve_incremental_dir, resolve_package_targets, run_watch_loop,
+    same_file,
 };
 
 #[derive(Args)]
 pub(crate) struct BuildArgs {
-    pub(crate) path: PathBuf,
+    pub(crate) path: Option<PathBuf>,
+    #[arg(long)]
+    pub(crate) workspace: bool,
+    #[arg(short = 'p', long = "package", value_name = "PKG")]
+    pub(crate) packages: Vec<String>,
     #[arg(short, long)]
     pub(crate) output: Option<PathBuf>,
     #[arg(long, value_name = "native|c|js/node|js/browser|py")]
@@ -38,6 +44,12 @@ pub(crate) struct BuildArgs {
     pub(crate) emit_obj: bool,
     #[arg(long, value_name = "CC")]
     pub(crate) cc: Option<String>,
+    #[arg(long, value_name = "LINKER")]
+    pub(crate) linker: Option<String>,
+    #[arg(long, value_name = "DIR")]
+    pub(crate) sysroot: Option<PathBuf>,
+    #[arg(long, value_name = "DIR")]
+    pub(crate) rt_dir: Option<PathBuf>,
     #[arg(long)]
     pub(crate) no_source_map: bool,
     #[arg(long)]
@@ -77,6 +89,12 @@ pub(crate) struct RunArgs {
     pub(crate) no: Vec<String>,
     #[arg(long, value_name = "CC")]
     pub(crate) cc: Option<String>,
+    #[arg(long, value_name = "LINKER")]
+    pub(crate) linker: Option<String>,
+    #[arg(long, value_name = "DIR")]
+    pub(crate) sysroot: Option<PathBuf>,
+    #[arg(long, value_name = "DIR")]
+    pub(crate) rt_dir: Option<PathBuf>,
     #[arg(long, value_enum, default_value = "jit")]
     pub(crate) backend: Backend,
     #[arg(long, value_name = "OBJECT_OR_LIBRARY")]
@@ -130,16 +148,38 @@ pub(crate) fn run_build(args: BuildArgs) -> Result<ExitCode, String> {
     let target_override = parse_target_flag(args.target.as_deref())?;
     let no_override = parse_no_flags(&args.no)?;
     let (opt_level, default_promote) = parse_opt_level(args.release, args.opt.as_deref())?;
-    let cache_dir = resolve_incremental_dir(args.incremental, args.no_incremental, &args.path);
+    let targets = resolve_package_targets(
+        args.path.clone(),
+        WorkspaceFlags {
+            workspace: args.workspace,
+            packages: args.packages.clone(),
+        },
+    )?;
+    let multi_member = targets.len() > 1;
+    if multi_member {
+        if args.output.is_some() {
+            return Err(
+                "`--output` cannot be used when building multiple workspace members".into(),
+            );
+        }
+        if args.unit.is_some() {
+            return Err("`--unit` cannot be used when building multiple workspace members".into());
+        }
+    }
+    let cache_anchor = targets
+        .first()
+        .map_or_else(|| Path::new("."), PathBuf::as_path);
+    let cache_dir =
+        resolve_incremental_dir(args.incremental.clone(), args.no_incremental, cache_anchor);
     let compiler = compiler_for(
         args.opt_stack_promote || default_promote,
         opt_level,
         cache_dir,
     );
-    let run_once = || -> Result<ExitCode, String> {
+    let build_one = |target_path: &Path| -> Result<ExitCode, String> {
         let t0 = Instant::now();
-        let unit = args.unit.unwrap_or_else(|| infer_unit(&args.path));
-        let mut package = load_package(&args.path, unit)?;
+        let unit = args.unit.unwrap_or_else(|| infer_unit(target_path));
+        let mut package = load_package(target_path, unit)?;
         if let Some(t) = target_override {
             package.target = t;
             package.no = package.no.union(t.default_no());
@@ -160,6 +200,62 @@ pub(crate) fn run_build(args: BuildArgs) -> Result<ExitCode, String> {
                     .into(),
             );
         }
+        let manifest_info = find_manifest_for(target_path);
+        let manifest_dir = manifest_info.as_ref().map(|(d, _)| d.clone());
+        let manifest_ref = manifest_info.as_ref().map(|(_, m)| m);
+        let pkg_stem = args
+            .output
+            .as_ref()
+            .and_then(|p| p.file_stem())
+            .and_then(|s| s.to_str())
+            .map(str::to_owned)
+            .or_else(|| {
+                if target_path.is_dir() {
+                    manifest_ref.and_then(|m| m.name.clone())
+                } else {
+                    None
+                }
+            })
+            .or_else(|| {
+                target_path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .map(str::to_owned)
+            })
+            .unwrap_or_else(|| "main".to_owned());
+
+        let resolve_out_dir = |manifest_out: Option<PathBuf>| -> PathBuf {
+            if let Some(ref cli_dir) = args.out_dir {
+                return if multi_member {
+                    cli_dir.join(&pkg_stem)
+                } else {
+                    cli_dir.clone()
+                };
+            }
+            if let Some(rel) = manifest_out {
+                return if rel.is_absolute() {
+                    rel
+                } else if let Some(ref mdir) = manifest_dir {
+                    mdir.join(rel)
+                } else {
+                    rel
+                };
+            }
+            if let Some(parent) = args
+                .output
+                .as_ref()
+                .and_then(|p| p.parent().map(Path::to_path_buf))
+                .filter(|p| !p.as_os_str().is_empty())
+            {
+                return parent;
+            }
+            if target_path.is_dir() {
+                target_path.join("dist")
+            } else {
+                PathBuf::from("dist")
+            }
+        };
+
         let t_load = t0.elapsed();
         let t1 = Instant::now();
 
@@ -176,44 +272,26 @@ pub(crate) fn run_build(args: BuildArgs) -> Result<ExitCode, String> {
                 }
                 return Ok(ExitCode::SUCCESS);
             }
-            let manifest_cfg = find_manifest_for(&args.path)
-                .and_then(|(_, m)| m.c_target)
+            let manifest_cfg = manifest_ref
+                .and_then(|m| m.c_target.clone())
                 .unwrap_or_default();
-            let module_stem = args
-                .output
-                .as_ref()
-                .and_then(|p| p.file_stem())
-                .and_then(|s| s.to_str())
-                .or_else(|| args.path.file_stem().and_then(|s| s.to_str()))
-                .unwrap_or("main")
-                .to_owned();
             let opts = CEmitOptions {
                 is_executable: !package.unit.is_library(),
                 emit_header: manifest_cfg.emit_header.unwrap_or(true),
                 inline_runtime: args.inline_runtime || manifest_cfg.inline_runtime.unwrap_or(false),
                 freestanding: args.freestanding || manifest_cfg.freestanding.unwrap_or(false),
-                module_stem,
+                module_stem: pkg_stem.clone(),
             };
-            let source_dir = if args.path.is_file() {
-                args.path.parent()
+            let source_dir = if target_path.is_file() {
+                target_path.parent()
             } else {
-                Some(args.path.as_path())
+                Some(target_path)
             };
             let emit_bin = args.emit_bin || manifest_cfg.emit_bin.unwrap_or(false);
+            let out_dir = resolve_out_dir(manifest_cfg.out_dir);
             if package.unit == Unit::Cdylib {
-                let out_dir = args
-                    .out_dir
-                    .clone()
-                    .or(manifest_cfg.out_dir)
-                    .or_else(|| {
-                        args.output
-                            .as_ref()
-                            .and_then(|p| p.parent().map(std::path::Path::to_path_buf))
-                            .filter(|p| !p.as_os_str().is_empty())
-                    })
-                    .unwrap_or_else(|| PathBuf::from("dist"));
                 if let Some(ref out_p) = args.output
-                    && same_file(&args.path, out_p)
+                    && same_file(target_path, out_p)
                 {
                     return Err("output would overwrite the source file".into());
                 }
@@ -238,11 +316,16 @@ pub(crate) fn run_build(args: BuildArgs) -> Result<ExitCode, String> {
                     );
                 }
             } else if emit_bin {
-                let output_bin = args
-                    .output
-                    .clone()
-                    .unwrap_or_else(|| args.path.with_extension(std::env::consts::EXE_EXTENSION));
-                if same_file(&args.path, &output_bin) {
+                let output_bin = if let Some(ref explicit) = args.output {
+                    explicit.clone()
+                } else if target_path.is_dir() {
+                    std::fs::create_dir_all(&out_dir)
+                        .map_err(|err| format!("{}: {err}", out_dir.display()))?;
+                    out_dir.join(format!("{pkg_stem}{}", std::env::consts::EXE_SUFFIX))
+                } else {
+                    target_path.with_extension(std::env::consts::EXE_EXTENSION)
+                };
+                if same_file(target_path, &output_bin) {
                     return Err("output would overwrite the source file".into());
                 }
                 let cc = args.cc.as_deref().or(manifest_cfg.cc.as_deref());
@@ -264,26 +347,10 @@ pub(crate) fn run_build(args: BuildArgs) -> Result<ExitCode, String> {
                         MessageFormat::Human,
                     );
                 }
-            } else {
-                let out_dir = args
-                    .out_dir
-                    .clone()
-                    .or(manifest_cfg.out_dir)
-                    .or_else(|| {
-                        args.output
-                            .as_ref()
-                            .and_then(|p| p.parent().map(std::path::Path::to_path_buf))
-                            .filter(|p| !p.as_os_str().is_empty())
-                    })
-                    .unwrap_or_else(|| PathBuf::from("dist"));
-                if let Err(diags) = compiler.build_c_to_dir(&package, &out_dir, source_dir, &opts) {
-                    return render_compile_errors(
-                        &diags,
-                        &compiler,
-                        &package,
-                        MessageFormat::Human,
-                    );
-                }
+            } else if let Err(diags) =
+                compiler.build_c_to_dir(&package, &out_dir, source_dir, &opts)
+            {
+                return render_compile_errors(&diags, &compiler, &package, MessageFormat::Human);
             }
             if args.timings {
                 eprintln!(
@@ -309,39 +376,26 @@ pub(crate) fn run_build(args: BuildArgs) -> Result<ExitCode, String> {
                 }
                 return Ok(ExitCode::SUCCESS);
             }
-            let out_dir = args
-                .out_dir
-                .clone()
-                .or_else(|| {
-                    args.output
-                        .as_ref()
-                        .and_then(|p| p.parent().map(std::path::Path::to_path_buf))
-                        .filter(|p| !p.as_os_str().is_empty())
-                })
-                .unwrap_or_else(|| PathBuf::from("dist"));
+            let manifest_out = manifest_ref
+                .and_then(|m| m.js_targets.get("py"))
+                .and_then(|c| c.out_dir.clone());
+            let out_dir = resolve_out_dir(manifest_out);
             let output_file_name = args
                 .output
                 .as_ref()
                 .and_then(|p| p.file_name())
                 .and_then(|n| n.to_str())
                 .map(str::to_owned)
-                .unwrap_or_else(|| {
-                    let stem = args
-                        .path
-                        .file_stem()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("main");
-                    format!("{stem}.py")
-                });
+                .unwrap_or_else(|| format!("{pkg_stem}.py"));
             let opts = PyEmitOptions {
                 emit_pyi: !args.no_emit_dts,
                 is_executable: !package.unit.is_library(),
                 output_file_name,
             };
-            let source_dir = if args.path.is_file() {
-                args.path.parent()
+            let source_dir = if target_path.is_file() {
+                target_path.parent()
             } else {
-                Some(args.path.as_path())
+                Some(target_path)
             };
             if let Err(diags) = compiler.build_py_to_dir(&package, &out_dir, source_dir, &opts) {
                 return render_compile_errors(&diags, &compiler, &package, MessageFormat::Human);
@@ -370,19 +424,10 @@ pub(crate) fn run_build(args: BuildArgs) -> Result<ExitCode, String> {
                 }
                 return Ok(ExitCode::SUCCESS);
             }
-            let manifest_cfg = find_manifest_for(&args.path)
-                .and_then(|(_, m)| m.js_targets.get(package.target.as_str()).cloned())
+            let manifest_cfg = manifest_ref
+                .and_then(|m| m.js_targets.get(package.target.as_str()).cloned())
                 .unwrap_or_default();
-            let out_dir = args
-                .out_dir
-                .clone()
-                .or(manifest_cfg.out_dir)
-                .or_else(|| {
-                    args.output
-                        .as_ref()
-                        .and_then(|p| p.parent().map(std::path::Path::to_path_buf))
-                })
-                .unwrap_or_else(|| PathBuf::from("dist"));
+            let out_dir = resolve_out_dir(manifest_cfg.out_dir);
             let output_file_name = args
                 .output
                 .as_ref()
@@ -390,11 +435,14 @@ pub(crate) fn run_build(args: BuildArgs) -> Result<ExitCode, String> {
                 .and_then(|n| n.to_str())
                 .map(str::to_owned)
                 .unwrap_or_else(|| {
-                    let stem = args
-                        .path
-                        .file_stem()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("index");
+                    let stem = if target_path.is_dir() {
+                        pkg_stem.as_str()
+                    } else {
+                        target_path
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("index")
+                    };
                     format!("{stem}.mjs")
                 });
             let opts = JsEmitOptions {
@@ -405,10 +453,10 @@ pub(crate) fn run_build(args: BuildArgs) -> Result<ExitCode, String> {
                 output_file_name,
                 ffi_module_base: None,
             };
-            let source_dir = if args.path.is_file() {
-                args.path.parent()
+            let source_dir = if target_path.is_file() {
+                target_path.parent()
             } else {
-                Some(args.path.as_path())
+                Some(target_path)
             };
             if let Err(diags) = compiler.build_js_to_dir(&package, &out_dir, source_dir, &opts) {
                 return render_compile_errors(&diags, &compiler, &package, MessageFormat::Human);
@@ -425,6 +473,40 @@ pub(crate) fn run_build(args: BuildArgs) -> Result<ExitCode, String> {
             return Ok(ExitCode::SUCCESS);
         }
 
+        let native_cfg = manifest_ref
+            .and_then(|m| m.native_target.clone())
+            .unwrap_or_default();
+        let resolve_manifest_rel = |raw: Option<PathBuf>| -> Option<PathBuf> {
+            raw.map(|p| {
+                if p.is_absolute() {
+                    p
+                } else if let Some(ref mdir) = manifest_dir {
+                    mdir.join(p)
+                } else {
+                    p
+                }
+            })
+        };
+        let effective_linker = args
+            .linker
+            .as_deref()
+            .or(args.cc.as_deref())
+            .or(native_cfg.linker.as_deref());
+        let effective_sysroot = args
+            .sysroot
+            .clone()
+            .or_else(|| resolve_manifest_rel(native_cfg.sysroot.clone()));
+        let effective_rt_dir = args
+            .rt_dir
+            .clone()
+            .or_else(|| resolve_manifest_rel(native_cfg.rt_dir.clone()));
+        let native_link_opts = NativeLinkOptions {
+            linker: effective_linker,
+            sysroot: effective_sysroot.as_deref(),
+            rt_dir: effective_rt_dir.as_deref(),
+            ldflags: &native_cfg.ldflags,
+        };
+
         if package.unit.is_library() && !args.emit_obj {
             if args.no_emit {
                 let checked = compiler.check(&package, lang_session::Stage::Access);
@@ -438,37 +520,20 @@ pub(crate) fn run_build(args: BuildArgs) -> Result<ExitCode, String> {
                 }
                 return Ok(ExitCode::SUCCESS);
             }
-            let out_dir = args
-                .out_dir
-                .clone()
-                .or_else(|| {
-                    args.output
-                        .as_ref()
-                        .and_then(|p| p.parent().map(std::path::Path::to_path_buf))
-                        .filter(|p| !p.as_os_str().is_empty())
-                })
-                .unwrap_or_else(|| PathBuf::from("dist"));
-            let module_stem = args
-                .output
-                .as_ref()
-                .and_then(|p| p.file_stem())
-                .and_then(|s| s.to_str())
-                .or_else(|| args.path.file_stem().and_then(|s| s.to_str()))
-                .unwrap_or("main")
-                .to_owned();
+            let out_dir = resolve_out_dir(None);
             if let Some(ref out_p) = args.output
-                && same_file(&args.path, out_p)
+                && same_file(target_path, out_p)
             {
                 return Err("output would overwrite the source file".into());
             }
             let is_opt = args.release || !matches!(opt_level, lang_driver::OptLevel::None);
-            if let Err(diags) = compiler.compile_native_library(
+            if let Err(diags) = compiler.compile_native_library_with_options(
                 &package,
                 &out_dir,
                 args.output.as_deref(),
-                &module_stem,
+                &pkg_stem,
                 &args.link,
-                args.cc.as_deref(),
+                &native_link_opts,
                 is_opt,
             ) {
                 return render_compile_errors(&diags, &compiler, &package, MessageFormat::Human);
@@ -476,13 +541,6 @@ pub(crate) fn run_build(args: BuildArgs) -> Result<ExitCode, String> {
             return Ok(ExitCode::SUCCESS);
         }
 
-        let output = args
-            .output
-            .clone()
-            .unwrap_or_else(|| args.path.with_extension(std::env::consts::EXE_EXTENSION));
-        if same_file(&args.path, &output) {
-            return Err("output would overwrite the source file".into());
-        }
         if args.no_emit {
             let checked = compiler.check(&package, lang_session::Stage::Access);
             if !checked.result.diagnostics.is_empty() {
@@ -496,11 +554,17 @@ pub(crate) fn run_build(args: BuildArgs) -> Result<ExitCode, String> {
             return Ok(ExitCode::SUCCESS);
         }
         if args.emit_obj {
-            let obj_out = args
-                .output
-                .clone()
-                .unwrap_or_else(|| args.path.with_extension("o"));
-            if same_file(&args.path, &obj_out) {
+            let obj_out = if let Some(ref explicit) = args.output {
+                explicit.clone()
+            } else if target_path.is_dir() {
+                let out_dir = resolve_out_dir(None);
+                std::fs::create_dir_all(&out_dir)
+                    .map_err(|err| format!("{}: {err}", out_dir.display()))?;
+                out_dir.join(format!("{pkg_stem}.o"))
+            } else {
+                target_path.with_extension("o")
+            };
+            if same_file(target_path, &obj_out) {
                 return Err("output would overwrite the source file".into());
             }
             match compiler.compile_object(&package) {
@@ -519,12 +583,25 @@ pub(crate) fn run_build(args: BuildArgs) -> Result<ExitCode, String> {
             }
             return Ok(ExitCode::SUCCESS);
         }
-        if let Err(diags) = compiler.compile_aot_with_cgus_and_cc(
+        let output = if let Some(ref explicit) = args.output {
+            explicit.clone()
+        } else if target_path.is_dir() {
+            let out_dir = resolve_out_dir(None);
+            std::fs::create_dir_all(&out_dir)
+                .map_err(|err| format!("{}: {err}", out_dir.display()))?;
+            out_dir.join(format!("{pkg_stem}{}", std::env::consts::EXE_SUFFIX))
+        } else {
+            target_path.with_extension(std::env::consts::EXE_EXTENSION)
+        };
+        if same_file(target_path, &output) {
+            return Err("output would overwrite the source file".into());
+        }
+        if let Err(diags) = compiler.compile_aot_with_options(
             &package,
             &output,
             &args.link,
             args.cgus,
-            args.cc.as_deref(),
+            &native_link_opts,
         ) {
             return render_compile_errors(&diags, &compiler, &package, MessageFormat::Human);
         }
@@ -539,9 +616,25 @@ pub(crate) fn run_build(args: BuildArgs) -> Result<ExitCode, String> {
         }
         Ok(ExitCode::SUCCESS)
     };
+    let run_once = || -> Result<ExitCode, String> {
+        let mut any_failed = false;
+        for target_path in &targets {
+            if build_one(target_path)? != ExitCode::SUCCESS {
+                any_failed = true;
+            }
+        }
+        Ok(if any_failed {
+            ExitCode::FAILURE
+        } else {
+            ExitCode::SUCCESS
+        })
+    };
     if args.watch {
-        let label = format!("build {}", args.path.display());
-        run_watch_loop(std::slice::from_ref(&args.path), &label, run_once)
+        let label = match targets.as_slice() {
+            [single] => format!("build {}", single.display()),
+            _ => format!("build ({} targets)", targets.len()),
+        };
+        run_watch_loop(&targets, &label, run_once)
     } else {
         run_once()
     }

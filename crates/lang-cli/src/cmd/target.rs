@@ -1,0 +1,187 @@
+use std::{
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
+
+use clap::{Args, Subcommand};
+use lang_driver::{
+    NativeLinkOptions, build_target_rt, check_target_rt, find_manifest_for, host_target_triple,
+};
+
+use crate::common::display;
+
+#[derive(Args)]
+pub(crate) struct TargetArgs {
+    #[command(subcommand)]
+    pub(crate) command: TargetCommand,
+}
+
+#[derive(Subcommand)]
+pub(crate) enum TargetCommand {
+    /// Inspect runtime archives, linker, and archiver availability for a native target triple.
+    CheckRt(CheckRtArgs),
+    /// Build and cache native runtime static archives (`liblrt.a` and `liblrt_core.a`).
+    BuildRt(BuildRtArgs),
+}
+
+#[derive(Args)]
+pub(crate) struct CheckRtArgs {
+    #[arg(long, value_name = "TRIPLE")]
+    pub(crate) triple: Option<String>,
+    #[arg(long, value_name = "LINKER")]
+    pub(crate) linker: Option<String>,
+    #[arg(long, value_name = "DIR")]
+    pub(crate) sysroot: Option<PathBuf>,
+    #[arg(long, value_name = "DIR")]
+    pub(crate) rt_dir: Option<PathBuf>,
+    #[arg(long)]
+    pub(crate) core_only: bool,
+}
+
+#[derive(Args)]
+pub(crate) struct BuildRtArgs {
+    #[arg(long, value_name = "TRIPLE")]
+    pub(crate) triple: Option<String>,
+    #[arg(long)]
+    pub(crate) core_only: bool,
+    #[arg(long, value_name = "DIR")]
+    pub(crate) out_dir: Option<PathBuf>,
+    #[arg(long, value_name = "LINKER")]
+    pub(crate) linker: Option<String>,
+    #[arg(long, value_name = "DIR")]
+    pub(crate) sysroot: Option<PathBuf>,
+}
+
+fn resolve_rel(manifest_dir: Option<&Path>, raw: Option<PathBuf>) -> Option<PathBuf> {
+    raw.map(|p| {
+        if p.is_absolute() {
+            p
+        } else if let Some(dir) = manifest_dir {
+            dir.join(p)
+        } else {
+            p
+        }
+    })
+}
+
+fn format_tool(tool: &(String, Vec<String>)) -> String {
+    if tool.1.is_empty() {
+        tool.0.clone()
+    } else {
+        format!("{} {}", tool.0, tool.1.join(" "))
+    }
+}
+
+pub(crate) fn run(args: TargetArgs) -> Result<ExitCode, String> {
+    match args.command {
+        TargetCommand::CheckRt(cmd) => run_check_rt(cmd),
+        TargetCommand::BuildRt(cmd) => run_build_rt(cmd),
+    }
+}
+
+fn run_check_rt(args: CheckRtArgs) -> Result<ExitCode, String> {
+    let cwd = Path::new(".");
+    let manifest_info = find_manifest_for(cwd);
+    let manifest_dir = manifest_info.as_ref().map(|(d, _)| d.as_path());
+    let native_cfg = manifest_info
+        .as_ref()
+        .and_then(|(_, m)| m.native_target.as_ref());
+
+    let triple = args
+        .triple
+        .or_else(|| native_cfg.and_then(|c| c.triple.clone()));
+    let linker = args
+        .linker
+        .or_else(|| native_cfg.and_then(|c| c.linker.clone()));
+    let sysroot = args
+        .sysroot
+        .or_else(|| resolve_rel(manifest_dir, native_cfg.and_then(|c| c.sysroot.clone())));
+    let rt_dir = args
+        .rt_dir
+        .or_else(|| resolve_rel(manifest_dir, native_cfg.and_then(|c| c.rt_dir.clone())));
+    let ldflags = native_cfg.map_or(&[][..], |c| c.ldflags.as_slice());
+
+    let opts = NativeLinkOptions {
+        linker: linker.as_deref(),
+        sysroot: sysroot.as_deref(),
+        rt_dir: rt_dir.as_deref(),
+        ldflags,
+    };
+    let status = check_target_rt(triple.as_deref(), &opts).map_err(display)?;
+    let kind = if status.is_cross { "cross" } else { "host" };
+    println!("target:   {} ({kind})", status.triple);
+    match &status.linker {
+        Ok(tool) => println!("linker:   {} (ok)", format_tool(tool)),
+        Err(msg) => println!("linker:   missing ({msg})"),
+    }
+    match &status.archiver {
+        Ok(tool) => println!("archiver: {} (ok)", format_tool(tool)),
+        Err(msg) => println!("archiver: missing ({msg})"),
+    }
+    match &status.core_archive {
+        Some(path) => println!("lrt_core: {} (ready)", path.display()),
+        None => println!(
+            "lrt_core: missing (run `ril target build-rt --triple {} --core-only` or set `--rt-dir` / `RIL_RT_DIR`)",
+            status.triple
+        ),
+    }
+    if !args.core_only {
+        match &status.managed_archive {
+            Some(path) => println!("lrt:      {} (ready)", path.display()),
+            None => println!(
+                "lrt:      missing (run `ril target build-rt --triple {}` or set `--rt-dir` / `RIL_RT_DIR`)",
+                status.triple
+            ),
+        }
+    }
+    let ready = status.linker.is_ok()
+        && status.core_archive.is_some()
+        && (args.core_only || status.managed_archive.is_some());
+    Ok(if ready {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
+}
+
+fn run_build_rt(args: BuildRtArgs) -> Result<ExitCode, String> {
+    let cwd = Path::new(".");
+    let manifest_info = find_manifest_for(cwd);
+    let manifest_dir = manifest_info.as_ref().map(|(d, _)| d.as_path());
+    let native_cfg = manifest_info
+        .as_ref()
+        .and_then(|(_, m)| m.native_target.as_ref());
+
+    let triple = args
+        .triple
+        .or_else(|| native_cfg.and_then(|c| c.triple.clone()));
+    let linker = args
+        .linker
+        .or_else(|| native_cfg.and_then(|c| c.linker.clone()));
+    let sysroot = args
+        .sysroot
+        .or_else(|| resolve_rel(manifest_dir, native_cfg.and_then(|c| c.sysroot.clone())));
+    let ldflags = native_cfg.map_or(&[][..], |c| c.ldflags.as_slice());
+
+    let opts = NativeLinkOptions {
+        linker: linker.as_deref(),
+        sysroot: sysroot.as_deref(),
+        rt_dir: None,
+        ldflags,
+    };
+    let effective_triple = triple.clone().unwrap_or_else(host_target_triple);
+    eprintln!("building native runtime archive(s) for {effective_triple}...");
+    let built = build_target_rt(
+        triple.as_deref(),
+        args.core_only,
+        args.out_dir.as_deref(),
+        &opts,
+    )
+    .map_err(display)?;
+    println!("target:   {}", built.triple);
+    println!("lrt_core: {}", built.core_archive.display());
+    if let Some(managed) = built.managed_archive {
+        println!("lrt:      {}", managed.display());
+    }
+    Ok(ExitCode::SUCCESS)
+}

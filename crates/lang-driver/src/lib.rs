@@ -55,13 +55,18 @@ pub use lang_cgen_js::{JsEmitOptions, JsOutput};
 #[cfg(feature = "native")]
 pub use lang_cgen_py::{PyEmitOptions, PyOutput};
 #[cfg(feature = "native")]
-pub use native::worker_entry;
+pub use native::{
+    BuiltTargetRt, NativeLinkOptions, TargetRtStatus, build_target_rt, check_target_rt,
+    host_target_triple, worker_entry,
+};
 pub use package::{
-    CTargetConfig, JsTargetConfig, LintOptionsOverlay, LoadedTestTarget, PackageManifest,
-    ProjectTargets, TestManifestConfig, TestTarget, TestTargetKind, collect_ril_files_checked,
-    detect_stdlib_file, discover_targets, discover_test_targets, find_manifest_for,
-    find_targets_manifest, infer_unit, is_stdlib_dir, load_package, load_package_with_paths,
-    load_test_target, parse_manifest, resolve_lint_config_for, scan_use_resources,
+    CTargetConfig, JsTargetConfig, LintOptionsOverlay, LoadedTestTarget, NativeTargetConfig,
+    PackageManifest, ProjectTargets, ResolvedWorkspace, TestManifestConfig, TestTarget,
+    TestTargetKind, WorkspaceConfig, WorkspaceMember, collect_ril_files_checked,
+    detect_stdlib_file, discover_package_only_test_targets, discover_targets,
+    discover_test_targets, find_manifest_for, find_targets_manifest, find_workspace_root,
+    infer_unit, is_stdlib_dir, load_package, load_package_with_paths, load_test_target,
+    parse_manifest, resolve_lint_config_for, resolve_workspace, scan_use_resources,
     validate_resource_path,
 };
 #[cfg(feature = "native")]

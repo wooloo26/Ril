@@ -224,7 +224,7 @@ impl Builder<'_, '_> {
         if let (Some(current), TirAssignOp::Compound(bop)) = (current, op) {
             let token = bop.token();
             let narrow32 = if lhs_is_int
-                && self.global.typed.hir.target.is_c()
+                && self.global.target.is_c()
                 && let Some(iop) = IntBinOp::from_token(token)
             {
                 let fits_u32 = |b: Option<(i128, i128)>| {
@@ -542,7 +542,7 @@ impl Builder<'_, '_> {
                 || right_bounds.is_some_and(|(lo, hi)| lo > 0 || hi < 0);
             let shift32_ok = !matches!(op, IntBinOp::Shl | IntBinOp::Shr)
                 || right_bounds.is_some_and(|(lo, hi)| lo >= 0 && hi <= 31);
-            if self.global.typed.hir.target.is_c() && shift32_ok && div_nonzero {
+            if self.global.target.is_c() && shift32_ok && div_nonzero {
                 if fits_u32(left_bounds)
                     && fits_u32(right_bounds)
                     && (is_cmp || fits_u32(res_bounds))

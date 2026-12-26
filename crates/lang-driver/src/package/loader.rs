@@ -61,6 +61,15 @@ pub fn discover_targets(roots: &[PathBuf], excludes: &[PathBuf]) -> Result<Vec<P
                 .map_err(|e| format!("{}: {e}", manifest_path.display()))?;
             let manifest =
                 parse_manifest(&text).map_err(|e| format!("{}: {e}", manifest_path.display()))?;
+            if manifest.is_workspace() {
+                let ws = super::manifest::resolve_workspace(&canon, &manifest)?;
+                for member in ws.members {
+                    if !is_excluded(&member.dir, excludes) {
+                        package_dirs.insert(member.dir);
+                    }
+                }
+                return Ok(());
+            }
             if manifest.is_package() {
                 package_dirs.insert(canon);
                 return Ok(());
@@ -348,15 +357,11 @@ pub fn load_package_with_paths(
                 toml_path.display()
             ));
         }
-        let rel = manifest
-            .entry
-            .clone()
-            .unwrap_or_else(|| PathBuf::from("src/main.ril"));
+        let entry_path = super::resolve_package_entry(&entry, &manifest);
         let dir = entry;
-        entry = dir
-            .join(&rel)
+        entry = entry_path
             .canonicalize()
-            .map_err(|err| format!("{}: {err}", dir.join(&rel).display()))?;
+            .map_err(|err| format!("{}: {err}", entry_path.display()))?;
         manifest_info = Some((dir, manifest));
     } else if entry.file_name().is_some_and(|name| name == "ril.toml") {
         let dir = entry
@@ -372,14 +377,10 @@ pub fn load_package_with_paths(
                 entry.display()
             ));
         }
-        let rel = manifest
-            .entry
-            .clone()
-            .unwrap_or_else(|| PathBuf::from("src/main.ril"));
-        entry = dir
-            .join(&rel)
+        let entry_path = super::resolve_package_entry(&dir, &manifest);
+        entry = entry_path
             .canonicalize()
-            .map_err(|err| format!("{}: {err}", dir.join(&rel).display()))?;
+            .map_err(|err| format!("{}: {err}", entry_path.display()))?;
         manifest_info = Some((dir, manifest));
     } else if let Some(parent) = entry.parent() {
         manifest_info = find_package_manifest(parent);
@@ -419,6 +420,12 @@ pub fn load_package_with_paths(
             package.target = target;
         }
         package.no = m.no.union(package.target.default_no());
+        if package.target == lang_source::target::CompileTarget::Native
+            && let Some(ref nt) = m.native_target
+            && let Some(ref triple) = nt.triple
+        {
+            package.triple = Some(triple.clone());
+        }
     }
     package.allow_resources = manifest_info.is_some();
     let entry_mount = if in_stdlib_internal { "std" } else { "pkg" };

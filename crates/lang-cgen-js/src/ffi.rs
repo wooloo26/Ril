@@ -45,6 +45,41 @@ pub(crate) fn contract_file_name(ffn: &ForeignFn) -> String {
     format!("{stem}.decl.d.ts")
 }
 
+pub(crate) fn classify_buffer_scalar(elem: &FfiSchema) -> Option<&'static str> {
+    match elem {
+        FfiSchema::F32 { .. } => Some("f32"),
+        FfiSchema::F64 { .. } => Some("f64"),
+        FfiSchema::Int { min, max, .. } => match (*min, *max) {
+            (Some(0), Some(255)) => Some("u8"),
+            (Some(-128), Some(127)) => Some("i8"),
+            (Some(0), Some(65_535)) => Some("u16"),
+            (Some(-32_768), Some(32_767)) => Some("i16"),
+            (Some(0), Some(4_294_967_295)) => Some("u32"),
+            (Some(-2_147_483_648), Some(2_147_483_647)) => Some("i32"),
+            (Some(0), Some(18_446_744_073_709_551_615)) => Some("u64"),
+            (Some(-9_223_372_036_854_775_808), Some(9_223_372_036_854_775_807)) => Some("i64"),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn ts_typed_array_name(scalar: &str) -> &'static str {
+    match scalar {
+        "u8" => "Uint8Array",
+        "i8" => "Int8Array",
+        "u16" => "Uint16Array",
+        "i16" => "Int16Array",
+        "u32" => "Uint32Array",
+        "i32" => "Int32Array",
+        "u64" => "BigUint64Array",
+        "i64" => "BigInt64Array",
+        "f32" => "Float32Array",
+        "f64" => "Float64Array",
+        _ => "Uint8Array",
+    }
+}
+
 /// Serializes an `FfiSchema` into a JS literal expression consumed by `@ril/runtime/ffi`.
 pub(crate) fn emit_schema_js(schema: &FfiSchema, out: &mut String) {
     match schema {
@@ -132,8 +167,12 @@ pub(crate) fn emit_schema_js(schema: &FfiSchema, out: &mut String) {
             emit_schema_js(inner, out);
             out.push_str(" }");
         }
-        FfiSchema::Buffer { .. } => {
-            out.push_str("{ kind: \"opaque\", name: \"Sys::Buffer\" }");
+        FfiSchema::Buffer { elem } => {
+            if let Some(scalar) = classify_buffer_scalar(elem) {
+                let _ = write!(out, "{{ kind: \"buffer\", elemKind: \"{scalar}\" }}");
+            } else {
+                out.push_str("{ kind: \"opaque\", name: \"Sys::Buffer\" }");
+            }
         }
         FfiSchema::Result {
             ok,
@@ -364,7 +403,13 @@ pub(crate) fn schema_to_ts(schema: &FfiSchema, mode: FfiMode, for_return: bool) 
                 )
             }
         }
-        FfiSchema::Buffer { .. } => "RilOpaque<\"Sys::Buffer\">".to_owned(),
+        FfiSchema::Buffer { elem } => {
+            if let Some(scalar) = classify_buffer_scalar(elem) {
+                ts_typed_array_name(scalar).to_owned()
+            } else {
+                "RilOpaque<\"Sys::Buffer\">".to_owned()
+            }
+        }
         FfiSchema::Result {
             ok,
             err,

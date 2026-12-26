@@ -91,6 +91,11 @@ pub fn required_runtime_features(program: &Program, reachable: Option<&[bool]>) 
         if program.foreign_fns.iter().any(|f| f.is_async) {
             features |= RuntimeFeatures::ASYNC;
         }
+        if program.foreign_fns.iter().any(|f| {
+            schema_uses_buffer(&f.result) || f.params.iter().any(|p| schema_uses_buffer(&p.schema))
+        }) {
+            features |= RuntimeFeatures::SYS_BUF;
+        }
         if program.target == CompileTarget::C {
             // `lang-cgen-c::ffi` emits boundary helpers backed by `ril_arena_*` and packed arrays,
             // and validates float schemas with `<math.h>` (`isfinite` / `isnan`).
@@ -109,6 +114,11 @@ pub fn required_runtime_features(program: &Program, reachable: Option<&[bool]>) 
         if program.exports.iter().any(|e| e.is_async) {
             features |= RuntimeFeatures::ASYNC;
         }
+        if program.exports.iter().any(|e| {
+            schema_uses_buffer(&e.result) || e.params.iter().any(|p| schema_uses_buffer(&p.schema))
+        }) {
+            features |= RuntimeFeatures::SYS_BUF;
+        }
         if program.target == CompileTarget::C {
             // `lang-cgen-c::header` marshals fixed-length arrays via `ril_packed_read_tagged`
             // and may validate float arguments via `<math.h>`.
@@ -123,6 +133,31 @@ pub fn required_runtime_features(program: &Program, reachable: Option<&[bool]>) 
     }
 
     features.close_deps()
+}
+
+fn schema_uses_buffer(schema: &crate::FfiSchema) -> bool {
+    match schema {
+        crate::FfiSchema::Buffer { .. } => true,
+        crate::FfiSchema::Array { elem, .. } => schema_uses_buffer(elem),
+        crate::FfiSchema::Option { inner, .. } => schema_uses_buffer(inner),
+        crate::FfiSchema::Result { ok, err, .. } => {
+            schema_uses_buffer(ok) || schema_uses_buffer(err)
+        }
+        crate::FfiSchema::Tuple(elems) => elems.iter().any(schema_uses_buffer),
+        crate::FfiSchema::Record { fields, .. } => {
+            fields.iter().any(|f| schema_uses_buffer(&f.schema))
+        }
+        crate::FfiSchema::Map { key, val, .. } => {
+            schema_uses_buffer(key) || schema_uses_buffer(val)
+        }
+        crate::FfiSchema::Sum { variants, .. } => variants
+            .iter()
+            .any(|v| v.payloads.iter().any(schema_uses_buffer)),
+        crate::FfiSchema::Callable { params, result, .. } => {
+            params.iter().any(|(_, s)| schema_uses_buffer(s)) || schema_uses_buffer(result)
+        }
+        _ => false,
+    }
 }
 
 fn schema_uses_float(schema: &crate::FfiSchema) -> bool {

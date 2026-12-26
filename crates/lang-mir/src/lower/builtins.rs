@@ -602,7 +602,7 @@ impl Builder<'_, '_> {
                     @ (Intrinsic::SysClzU32 | Intrinsic::SysCtzU32 | Intrinsic::SysPopcountU32),
                 ),
                 [x],
-            ) if self.global.typed.hir.target.is_c() => {
+            ) if self.global.target.is_c() => {
                 let raw = self.instruction(Instruction::UnboxU32(*x));
                 let op = match intr {
                     Intrinsic::SysClzU32 => BitUnaryOp::Clz,

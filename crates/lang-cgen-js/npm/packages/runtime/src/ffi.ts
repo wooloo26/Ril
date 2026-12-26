@@ -44,8 +44,10 @@ import {
   type PendingUnwind,
   type RilFiber,
   type RilRuntime,
+  type RilSysBufEntry,
   runAsync,
   runSync,
+  type TypedArrayView,
   UNWIND_NONE,
 } from "./vm.ts";
 
@@ -89,6 +91,7 @@ export type FfiSchema =
   | { readonly kind: "bytes" }
   | { readonly kind: "handle"; readonly name: string }
   | { readonly kind: "opaque"; readonly name: string }
+  | { readonly kind: "buffer"; readonly elemKind: string }
   | { readonly kind: "litUnion"; readonly lits: readonly FfiLiteral[] }
   | { readonly kind: "option"; readonly flattenNull: boolean; readonly inner: FfiSchema }
   | {
@@ -327,6 +330,90 @@ function describeActual(v: unknown): string {
   return typeof v;
 }
 
+interface BufferScalarInfo {
+  readonly name: string;
+  readonly elemSize: number;
+  readonly elemKind: number;
+  readonly check: (v: unknown) => v is TypedArrayView;
+}
+
+function bufferScalarInfo(scalar: string): BufferScalarInfo | null {
+  switch (scalar) {
+    case "u8":
+      return {
+        name: "Uint8Array",
+        elemSize: 1,
+        elemKind: 0,
+        check: (v): v is Uint8Array => v instanceof Uint8Array,
+      };
+    case "i8":
+      return {
+        name: "Int8Array",
+        elemSize: 1,
+        elemKind: 1,
+        check: (v): v is Int8Array => v instanceof Int8Array,
+      };
+    case "u16":
+      return {
+        name: "Uint16Array",
+        elemSize: 2,
+        elemKind: 0,
+        check: (v): v is Uint16Array => v instanceof Uint16Array,
+      };
+    case "i16":
+      return {
+        name: "Int16Array",
+        elemSize: 2,
+        elemKind: 1,
+        check: (v): v is Int16Array => v instanceof Int16Array,
+      };
+    case "u32":
+      return {
+        name: "Uint32Array",
+        elemSize: 4,
+        elemKind: 0,
+        check: (v): v is Uint32Array => v instanceof Uint32Array,
+      };
+    case "i32":
+      return {
+        name: "Int32Array",
+        elemSize: 4,
+        elemKind: 1,
+        check: (v): v is Int32Array => v instanceof Int32Array,
+      };
+    case "u64":
+      return {
+        name: "BigUint64Array",
+        elemSize: 8,
+        elemKind: 4,
+        check: (v): v is BigUint64Array => v instanceof BigUint64Array,
+      };
+    case "i64":
+      return {
+        name: "BigInt64Array",
+        elemSize: 8,
+        elemKind: 5,
+        check: (v): v is BigInt64Array => v instanceof BigInt64Array,
+      };
+    case "f32":
+      return {
+        name: "Float32Array",
+        elemSize: 4,
+        elemKind: 6,
+        check: (v): v is Float32Array => v instanceof Float32Array,
+      };
+    case "f64":
+      return {
+        name: "Float64Array",
+        elemSize: 8,
+        elemKind: 2,
+        check: (v): v is Float64Array => v instanceof Float64Array,
+      };
+    default:
+      return null;
+  }
+}
+
 // --- Single-pass JS -> Ril materialization + validation (defeats TOCTOU & immutable ADT cycles) ---
 export function $ffiMaterialize(
   rt: RilRuntime,
@@ -334,6 +421,7 @@ export function $ffiMaterialize(
   schema: FfiSchema | undefined,
   path = "$",
   active: Set<object> = new Set(),
+  tempBufHandles: number[] | null = null,
 ): MaterializeResult {
   if (!schema || schema.kind === "any") return { ok: true, val: raw as RilValue };
   switch (schema.kind) {
@@ -401,6 +489,29 @@ export function $ffiMaterialize(
       const meta = raw !== null && typeof raw === "object" ? PROXY_META.get(raw) : undefined;
       if (meta) return { ok: true, val: meta.rilObj };
       return failVal(path, schema.name || "opaque Ril value", raw);
+    }
+    case "buffer": {
+      const info = bufferScalarInfo(schema.elemKind);
+      if (!info?.check(raw)) {
+        return failVal(path, info ? info.name : "TypedArray", raw);
+      }
+      const ab = raw.buffer;
+      const isShared = SAB_CTOR !== undefined && ab instanceof SAB_CTOR;
+      if (!isShared && AB_DETACHED_GET && AB_DETACHED_GET.call(ab as ArrayBuffer)) {
+        return failVal(path, `non-detached ${info.name}`, "detached TypedArray");
+      }
+      const entry: RilSysBufEntry = {
+        elemSize: info.elemSize,
+        elemKind: info.elemKind,
+        len: raw.length,
+        typed: raw,
+        values: null,
+        recordWords: 0,
+      };
+      const id = rt.nextSyncId++;
+      rt.sysBufs.set(id, entry);
+      if (tempBufHandles) tempBufHandles.push(id);
+      return { ok: true, val: BigInt(id) };
     }
     case "litUnion": {
       for (const lit of schema.lits) {
@@ -620,6 +731,57 @@ export function $ffiEncode(
       const box = Object.freeze({ __rilOpaque: schema.name });
       PROXY_META.set(box, { rilObj: val as RilObject, mode, schema });
       return box;
+    }
+    case "buffer": {
+      const entry = rt.sysBufs?.get(Number(val));
+      if (!entry?.typed) {
+        const box = Object.freeze({ __rilOpaque: "Sys::Buffer" });
+        PROXY_META.set(box, { rilObj: val as unknown as RilObject, mode, schema });
+        return box;
+      }
+      if (mode === "mut") {
+        // Zero-copy direct TypedArray! On call exit (success or error), reclaim the backing
+        // ArrayBuffer via ArrayBuffer.prototype.transfer() so any escaped JS alias is detached.
+        const view = entry.typed;
+        const Ctor = view.constructor as new (buf: ArrayBuffer) => TypedArrayView;
+        if (revokers) {
+          revokers.push(() => {
+            const ab = view.buffer;
+            const isShared = SAB_CTOR !== undefined && ab instanceof SAB_CTOR;
+            if (
+              !isShared &&
+              AB_TRANSFER !== undefined &&
+              !AB_DETACHED_GET?.call(ab as ArrayBuffer)
+            ) {
+              try {
+                const moved = AB_TRANSFER.call(ab as ArrayBuffer);
+                entry.typed = new Ctor(moved);
+              } catch {
+                entry.typed = new Ctor(view.slice().buffer as ArrayBuffer);
+              }
+            } else if (!isShared && AB_DETACHED_GET && AB_DETACHED_GET.call(ab as ArrayBuffer)) {
+              entry.typed = new Ctor(new ArrayBuffer(entry.len * entry.elemSize));
+            }
+          });
+        }
+        return view;
+      }
+      // `ref` / `plain`: immutable snapshot TypedArray (real ArrayBufferView compatible with WebGL/Node)
+      // that is also detached on call exit so escaped aliases cannot linger.
+      const snap = entry.typed.slice();
+      if (revokers && AB_TRANSFER !== undefined) {
+        revokers.push(() => {
+          const ab = snap.buffer as ArrayBuffer;
+          if (!AB_DETACHED_GET?.call(ab)) {
+            try {
+              AB_TRANSFER.call(ab);
+            } catch {
+              // Ignore non-transferable buffer.
+            }
+          }
+        });
+      }
+      return snap;
     }
     case "litUnion":
       return $isRilObj(val) && val.k === K_STR
@@ -1326,16 +1488,24 @@ export function $ffiCall(
   }
 
   popPendingBox(rt);
-  for (let i = revokers.length - 1; i >= 0; i--) revokers[i]!();
-
   if (meta.isAsync) {
+    const revokeAll = (): void => {
+      for (let i = revokers.length - 1; i >= 0; i--) revokers[i]!();
+    };
     return {
       $rilAwait: true,
       promise: Promise.resolve(raw),
-      onResolve: (resolved: unknown): RilValue => finishResult(resolved, null, false),
-      onReject: (rejected: unknown): RilValue => finishResult(undefined, rejected, true),
+      onResolve: (resolved: unknown): RilValue => {
+        revokeAll();
+        return finishResult(resolved, null, false);
+      },
+      onReject: (rejected: unknown): RilValue => {
+        revokeAll();
+        return finishResult(undefined, rejected, true);
+      },
     };
   }
+  for (let i = revokers.length - 1; i >= 0; i--) revokers[i]!();
   return finishResult(raw, null, false);
 }
 
@@ -1346,11 +1516,23 @@ export function $wrapRilExport(
   meta: ExportedFnMeta,
 ): (...jsArgs: unknown[]) => unknown {
   return (...jsArgs: unknown[]): unknown => {
+    const tempBufHandles: number[] = [];
+    const cleanupBufs = (): void => {
+      for (const hid of tempBufHandles) rt.sysBufs?.delete(hid);
+    };
     const rilArgs: RilValue[] = [];
     for (let i = 0; i < meta.params.length; i++) {
       const p = meta.params[i]!;
-      const mat = $ffiMaterialize(rt, jsArgs[i], p.schema, `arg${i}(${p.name})`);
+      const mat = $ffiMaterialize(
+        rt,
+        jsArgs[i],
+        p.schema,
+        `arg${i}(${p.name})`,
+        new Set(),
+        tempBufHandles,
+      );
       if (!mat.ok) {
+        cleanupBufs();
         const err = new TypeError(
           `RilBoundaryError in '${meta.name}' at ${mat.path}: expected ${mat.expected}, got ${mat.actual}`,
         );
@@ -1361,15 +1543,27 @@ export function $wrapRilExport(
     }
     const fiber = createFiber();
     if (meta.isAsync) {
-      return runAsync(rt, fn, $UNIT, rilArgs, fiber).then((ret) => {
-        if (fiber.unwindState !== UNWIND_NONE) {
-          const msg = fiber.panicMessage ?? "Ril panic";
-          throw new Error(`Ril panic in '${meta.name}': ${msg}`);
-        }
-        return $ffiEncode(rt, ret, meta.result, "plain", [], null, new Map());
-      });
+      return runAsync(rt, fn, $UNIT, rilArgs, fiber).then(
+        (ret) => {
+          cleanupBufs();
+          if (fiber.unwindState !== UNWIND_NONE) {
+            const msg = fiber.panicMessage ?? "Ril panic";
+            throw new Error(`Ril panic in '${meta.name}': ${msg}`);
+          }
+          return $ffiEncode(rt, ret, meta.result, "plain", [], null, new Map());
+        },
+        (err) => {
+          cleanupBufs();
+          throw err;
+        },
+      );
     }
-    const ret = runSync(rt, fn, $UNIT, rilArgs, fiber);
+    let ret: RilValue;
+    try {
+      ret = runSync(rt, fn, $UNIT, rilArgs, fiber);
+    } finally {
+      cleanupBufs();
+    }
     if (fiber.unwindState !== UNWIND_NONE) {
       const msg = fiber.panicMessage ?? "Ril panic";
       throw new Error(`Ril panic in '${meta.name}': ${msg}`);

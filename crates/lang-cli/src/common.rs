@@ -47,6 +47,18 @@ pub(crate) enum TestFormatArg {
 
 pub(crate) type ExplicitConfig = (PathBuf, PathBuf, lang_driver::PackageManifest);
 
+#[derive(Clone, Debug, Default)]
+pub(crate) struct WorkspaceFlags {
+    pub(crate) workspace: bool,
+    pub(crate) packages: Vec<String>,
+}
+
+pub(crate) struct ResolvedRoots {
+    pub(crate) roots: Vec<PathBuf>,
+    pub(crate) excludes: Vec<PathBuf>,
+    pub(crate) exact_packages: bool,
+}
+
 pub(crate) struct PreparedLintTargets {
     pub(crate) parsed_overrides: Vec<lang_lint::CliOverride>,
     pub(crate) explicit_cfg: Option<ExplicitConfig>,
@@ -157,6 +169,7 @@ pub(crate) fn prepare_lint_targets(
     config: Option<&Path>,
     strict: bool,
     lint_cli_overrides: Vec<(lang_lint::LintLevel, String)>,
+    ws_flags: WorkspaceFlags,
     verb: &str,
 ) -> Result<PreparedLintTargets, ExitCode> {
     let mut parsed_overrides = Vec::with_capacity(lint_cli_overrides.len() + usize::from(strict));
@@ -182,18 +195,22 @@ pub(crate) fn prepare_lint_targets(
             return Err(ExitCode::from(2));
         }
     };
-    let (raw_roots, raw_excludes) = match resolve_cli_roots(paths, explicit_cfg.as_ref()) {
-        Ok(pair) => pair,
+    let resolved = match resolve_cli_roots(paths, explicit_cfg.as_ref(), ws_flags) {
+        Ok(r) => r,
         Err(e) => {
             eprintln!("{e}");
             return Err(ExitCode::from(2));
         }
     };
-    let targets = match lang_driver::discover_targets(&raw_roots, &raw_excludes) {
-        Ok(t) => t,
-        Err(e) => {
-            eprintln!("{e}");
-            return Err(ExitCode::from(2));
+    let targets = if resolved.exact_packages {
+        resolved.roots
+    } else {
+        match lang_driver::discover_targets(&resolved.roots, &resolved.excludes) {
+            Ok(t) => t,
+            Err(e) => {
+                eprintln!("{e}");
+                return Err(ExitCode::from(2));
+            }
         }
     };
     if targets.is_empty() {
@@ -277,14 +294,102 @@ pub(crate) fn load_explicit_config(
 pub(crate) fn resolve_cli_roots(
     paths: Vec<PathBuf>,
     explicit_cfg: Option<&ExplicitConfig>,
-) -> Result<(Vec<PathBuf>, Vec<PathBuf>), String> {
+    ws_flags: WorkspaceFlags,
+) -> Result<ResolvedRoots, String> {
+    if ws_flags.workspace && !ws_flags.packages.is_empty() {
+        return Err("cannot combine `--workspace` and `-p/--package`".to_owned());
+    }
+    if !paths.is_empty() && (ws_flags.workspace || !ws_flags.packages.is_empty()) {
+        return Err(
+            "cannot combine explicit <PATH> arguments with `--workspace` or `-p/--package`"
+                .to_owned(),
+        );
+    }
+
+    if ws_flags.workspace || !ws_flags.packages.is_empty() {
+        let (ws_dir, ws_manifest) = if let Some((cfg_file, dir, manifest)) = explicit_cfg {
+            if !manifest.is_workspace() {
+                return Err(format!(
+                    "`{}` does not declare `[workspace]`",
+                    cfg_file.display()
+                ));
+            }
+            (dir.clone(), manifest.clone())
+        } else {
+            let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+            lang_driver::find_workspace_root(&cwd)?
+                .ok_or_else(|| "no enclosing `[workspace]` found in `ril.toml`".to_owned())?
+        };
+        let ws = lang_driver::resolve_workspace(&ws_dir, &ws_manifest)?;
+        let mut excludes: Vec<PathBuf> = ws_manifest
+            .targets
+            .exclude
+            .iter()
+            .map(|p| ws.root_dir.join(p))
+            .collect();
+        if ws_flags.workspace {
+            let roots = ws.members.into_iter().map(|m| m.dir).collect();
+            return Ok(ResolvedRoots {
+                roots,
+                excludes,
+                exact_packages: true,
+            });
+        }
+        let available: Vec<&str> = ws.members.iter().map(|m| m.name.as_str()).collect();
+        let mut selected = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        for req in &ws_flags.packages {
+            let Some(member) = ws.members.iter().find(|m| &m.name == req) else {
+                return Err(format!(
+                    "unknown workspace package `{req}` (available: {})",
+                    available.join(", ")
+                ));
+            };
+            if seen.insert(member.dir.clone()) {
+                selected.push(member.dir.clone());
+            }
+        }
+        // When selecting the root package of a hybrid root+workspace, exclude unselected
+        // member directories so recursive tools like `ril fmt` do not touch sibling members.
+        if seen.contains(&ws.root_dir) {
+            for member in &ws.members {
+                if !seen.contains(&member.dir) {
+                    excludes.push(member.dir.clone());
+                }
+            }
+        }
+        return Ok(ResolvedRoots {
+            roots: selected,
+            excludes,
+            exact_packages: true,
+        });
+    }
+
     if !paths.is_empty() {
         let excludes = explicit_cfg
             .map(|(_, dir, m)| m.targets.exclude.iter().map(|p| dir.join(p)).collect())
             .unwrap_or_default();
-        return Ok((paths, excludes));
+        return Ok(ResolvedRoots {
+            roots: paths,
+            excludes,
+            exact_packages: false,
+        });
     }
     if let Some((cfg_file, dir, manifest)) = explicit_cfg {
+        if manifest.is_workspace() {
+            let ws = lang_driver::resolve_workspace(dir, manifest)?;
+            let excludes = manifest
+                .targets
+                .exclude
+                .iter()
+                .map(|p| dir.join(p))
+                .collect();
+            return Ok(ResolvedRoots {
+                roots: ws.members.into_iter().map(|m| m.dir).collect(),
+                excludes,
+                exact_packages: true,
+            });
+        }
         if let Some(cfg_paths) = &manifest.targets.paths {
             if cfg_paths.is_empty() {
                 return Err(format!(
@@ -292,21 +397,26 @@ pub(crate) fn resolve_cli_roots(
                     cfg_file.display()
                 ));
             }
-            return Ok((
-                cfg_paths.iter().map(|p| dir.join(p)).collect(),
-                manifest
+            return Ok(ResolvedRoots {
+                roots: cfg_paths.iter().map(|p| dir.join(p)).collect(),
+                excludes: manifest
                     .targets
                     .exclude
                     .iter()
                     .map(|p| dir.join(p))
                     .collect(),
-            ));
+                exact_packages: false,
+            });
         }
         if manifest.is_package() {
-            return Ok((vec![dir.clone()], Vec::new()));
+            return Ok(ResolvedRoots {
+                roots: vec![dir.clone()],
+                excludes: Vec::new(),
+                exact_packages: true,
+            });
         }
         return Err(format!(
-            "missing <PATH> argument and `{}` defines no `[targets].paths`",
+            "missing <PATH> argument and `{}` defines no `[targets].paths` or `[workspace]`",
             cfg_file.display()
         ));
     }
@@ -314,6 +424,20 @@ pub(crate) fn resolve_cli_roots(
     let Some((dir, manifest)) = lang_driver::find_targets_manifest(&cwd)? else {
         return Err("missing <PATH> argument (no enclosing `ril.toml` found)".to_owned());
     };
+    if manifest.is_workspace() {
+        let ws = lang_driver::resolve_workspace(&dir, &manifest)?;
+        let excludes = manifest
+            .targets
+            .exclude
+            .iter()
+            .map(|p| dir.join(p))
+            .collect();
+        return Ok(ResolvedRoots {
+            roots: ws.members.into_iter().map(|m| m.dir).collect(),
+            excludes,
+            exact_packages: true,
+        });
+    }
     if let Some(cfg_paths) = &manifest.targets.paths {
         if cfg_paths.is_empty() {
             return Err(format!(
@@ -321,18 +445,57 @@ pub(crate) fn resolve_cli_roots(
                 dir.join("ril.toml").display()
             ));
         }
-        Ok((
-            cfg_paths.iter().map(|p| dir.join(p)).collect(),
-            manifest
+        Ok(ResolvedRoots {
+            roots: cfg_paths.iter().map(|p| dir.join(p)).collect(),
+            excludes: manifest
                 .targets
                 .exclude
                 .iter()
                 .map(|p| dir.join(p))
                 .collect(),
-        ))
+            exact_packages: false,
+        })
     } else {
-        Ok((vec![dir], Vec::new()))
+        Ok(ResolvedRoots {
+            roots: vec![dir],
+            excludes: Vec::new(),
+            exact_packages: true,
+        })
     }
+}
+
+/// Resolves package/file targets for `ril check` and `ril build`, expanding `[workspace]`
+/// manifests when invoked at a workspace root, via `--workspace` / `-p`, or with an explicit
+/// workspace directory path.
+pub(crate) fn resolve_package_targets(
+    path: Option<PathBuf>,
+    ws_flags: WorkspaceFlags,
+) -> Result<Vec<PathBuf>, String> {
+    let resolved = resolve_cli_roots(path.into_iter().collect(), None, ws_flags)?;
+    if resolved.exact_packages {
+        return Ok(resolved.roots);
+    }
+    if let [single] = resolved.roots.as_slice()
+        && single.is_file()
+    {
+        if single.file_name().is_some_and(|n| n == "ril.toml")
+            && let Ok(text) = std::fs::read_to_string(single)
+            && let Ok(manifest) = lang_driver::parse_manifest(&text)
+            && manifest.is_workspace()
+        {
+            let dir = single
+                .parent()
+                .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+            let ws = lang_driver::resolve_workspace(&dir, &manifest)?;
+            return Ok(ws.members.into_iter().map(|m| m.dir).collect());
+        }
+        return Ok(vec![single.clone()]);
+    }
+    let targets = lang_driver::discover_targets(&resolved.roots, &resolved.excludes)?;
+    if targets.is_empty() {
+        return Err("no build/check targets found".to_owned());
+    }
+    Ok(targets)
 }
 
 fn file_stamp(path: &Path) -> Option<(SystemTime, u64)> {

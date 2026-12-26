@@ -11,13 +11,17 @@ use lang_session::Unit;
 use lang_source::diag::Severity;
 
 use crate::common::{
-    MessageFormat, compiler_for, prepare_lint_targets, render_diagnostic, render_lint_diagnostic,
-    resolve_incremental_dir, resolve_target_lint_config, run_watch_loop,
+    MessageFormat, WorkspaceFlags, compiler_for, prepare_lint_targets, render_diagnostic,
+    render_lint_diagnostic, resolve_incremental_dir, resolve_target_lint_config, run_watch_loop,
 };
 
 #[derive(Args)]
 pub(crate) struct LintArgs {
     pub(crate) paths: Vec<PathBuf>,
+    #[arg(long)]
+    pub(crate) workspace: bool,
+    #[arg(short = 'p', long = "package", value_name = "PKG")]
+    pub(crate) packages: Vec<String>,
     #[arg(long)]
     pub(crate) unit: Option<Unit>,
     #[arg(long, value_name = "TOML")]
@@ -71,6 +75,10 @@ pub(crate) fn run(
         args.config.as_deref(),
         args.strict,
         lint_cli_overrides,
+        WorkspaceFlags {
+            workspace: args.workspace,
+            packages: args.packages,
+        },
         "lint",
     ) {
         Ok(p) => p,

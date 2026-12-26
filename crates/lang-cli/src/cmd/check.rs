@@ -1,4 +1,9 @@
-use std::{io::IsTerminal as _, path::PathBuf, process::ExitCode, time::Instant};
+use std::{
+    io::IsTerminal as _,
+    path::{Path, PathBuf},
+    process::ExitCode,
+    time::Instant,
+};
 
 use clap::Args;
 use lang_driver::{OptLevel, infer_unit, load_package};
@@ -6,13 +11,17 @@ use lang_session::{Stage, Unit};
 use lang_source::diag::Severity;
 
 use crate::common::{
-    MessageFormat, compiler_for, display, render_diagnostic, resolve_incremental_dir,
-    run_watch_loop,
+    MessageFormat, WorkspaceFlags, compiler_for, display, render_diagnostic,
+    resolve_incremental_dir, resolve_package_targets, run_watch_loop,
 };
 
 #[derive(Args)]
 pub(crate) struct CheckArgs {
-    pub(crate) path: PathBuf,
+    pub(crate) path: Option<PathBuf>,
+    #[arg(long)]
+    pub(crate) workspace: bool,
+    #[arg(short = 'p', long = "package", value_name = "PKG")]
+    pub(crate) packages: Vec<String>,
     #[arg(long, default_value = "access")]
     pub(crate) stage: Stage,
     #[arg(long)]
@@ -52,17 +61,43 @@ pub(crate) fn run(args: CheckArgs) -> Result<ExitCode, String> {
     for raw in &args.no {
         no_override = no_override.union(lang_source::target::NoProfile::parse_csv(raw)?);
     }
-    let cache_dir = resolve_incremental_dir(args.incremental, args.no_incremental, &args.path);
+    let targets = resolve_package_targets(
+        args.path,
+        WorkspaceFlags {
+            workspace: args.workspace,
+            packages: args.packages,
+        },
+    )?;
+    if targets.len() > 1 {
+        if args.unit.is_some() {
+            return Err("`--unit` cannot be used when checking multiple workspace members".into());
+        }
+        if args.emit_interface.is_some() || args.emit_interface_json.is_some() {
+            return Err(
+                "`--emit-interface` cannot be used when checking multiple workspace members".into(),
+            );
+        }
+        if args.verify_compat.is_some() {
+            return Err(
+                "`--verify-compat` cannot be used when checking multiple workspace members".into(),
+            );
+        }
+    }
+    let cache_anchor = targets
+        .first()
+        .map_or_else(|| Path::new("."), PathBuf::as_path);
+    let cache_dir = resolve_incremental_dir(args.incremental, args.no_incremental, cache_anchor);
     let compiler = compiler_for(args.opt_stack_promote, OptLevel::None, cache_dir);
     let run_once = || -> Result<ExitCode, String> {
         let use_color = std::io::stderr().is_terminal();
-        if let Some(ref baseline_path) = args.verify_compat
-            && args.path.extension().and_then(|e| e.to_str()) == Some("rili")
+        if let [single] = targets.as_slice()
+            && let Some(ref baseline_path) = args.verify_compat
+            && single.extension().and_then(|e| e.to_str()) == Some("rili")
         {
             let baseline_bytes = std::fs::read(baseline_path)
                 .map_err(|err| format!("read {}: {err}", baseline_path.display()))?;
-            let revision_bytes = std::fs::read(&args.path)
-                .map_err(|err| format!("read {}: {err}", args.path.display()))?;
+            let revision_bytes =
+                std::fs::read(single).map_err(|err| format!("read {}: {err}", single.display()))?;
             return match lang_driver::verify_rili_compat(&baseline_bytes, &revision_bytes) {
                 Ok(()) => Ok(ExitCode::SUCCESS),
                 Err(diags) => {
@@ -74,77 +109,113 @@ pub(crate) fn run(args: CheckArgs) -> Result<ExitCode, String> {
                 }
             };
         }
-        let t0 = Instant::now();
-        let unit = args.unit.unwrap_or_else(|| infer_unit(&args.path));
-        let mut package = load_package(&args.path, unit)?;
-        if let Some(t) = target_override {
-            package.target = t;
-            package.no = package.no.union(t.default_no());
-        } else if unit == Unit::Cdylib {
-            package.target = lang_source::target::CompileTarget::C;
-            package.no = package.no.union(lang_source::target::NoProfile::NOGC);
-        }
-        package.no = package.no.union(no_override);
-        if let Some(ref triple) = args.triple {
-            lang_source::target::parse_triple_os_arch(triple)?;
-            package.triple = Some(triple.clone());
-        }
-        package.target.validate_no(package.no)?;
-        let t_load = t0.elapsed();
-        let t1 = Instant::now();
-        let checked = compiler.check(&package, args.stage);
-        let t_check = t1.elapsed();
-        for diagnostic in &checked.result.diagnostics {
-            render_diagnostic(diagnostic, &checked.sources, args.message_format, use_color)?;
-        }
-        if args.timings {
-            eprintln!(
-                "timings: load={:.2}ms check={:.2}ms total={:.2}ms",
-                t_load.as_secs_f64() * 1000.0,
-                t_check.as_secs_f64() * 1000.0,
-                t0.elapsed().as_secs_f64() * 1000.0,
-            );
-        }
-        if checked
-            .result
-            .diagnostics
-            .iter()
-            .any(|diag| diag.severity == Severity::Error)
-        {
-            return Ok(ExitCode::FAILURE);
-        }
-        if args.emit_interface.is_some()
-            || args.emit_interface_json.is_some()
-            || args.verify_compat.is_some()
-        {
-            let interface = compiler.interface_arc(&package).map_err(display)?;
-            if let Some(ref baseline_path) = args.verify_compat {
-                let baseline_bytes = std::fs::read(baseline_path)
-                    .map_err(|err| format!("read {}: {err}", baseline_path.display()))?;
-                let revision_bytes = interface.encode().map_err(|err| err.to_string())?;
-                if let Err(diags) =
-                    lang_driver::verify_rili_compat(&baseline_bytes, &revision_bytes)
-                {
-                    for diag in &diags {
-                        render_diagnostic(diag, &checked.sources, args.message_format, use_color)?;
-                    }
-                    return Ok(ExitCode::FAILURE);
+        let mut any_failed = false;
+        let t_all = Instant::now();
+        for target_path in &targets {
+            let t0 = Instant::now();
+            let unit = args.unit.unwrap_or_else(|| infer_unit(target_path));
+            let mut package = load_package(target_path, unit)?;
+            if let Some(t) = target_override {
+                package.target = t;
+                package.no = package.no.union(t.default_no());
+            } else if unit == Unit::Cdylib {
+                package.target = lang_source::target::CompileTarget::C;
+                package.no = package.no.union(lang_source::target::NoProfile::NOGC);
+            }
+            package.no = package.no.union(no_override);
+            if let Some(ref triple) = args.triple {
+                lang_source::target::parse_triple_os_arch(triple)?;
+                package.triple = Some(triple.clone());
+            }
+            package.target.validate_no(package.no)?;
+            let t_load = t0.elapsed();
+            let t1 = Instant::now();
+            let checked = compiler.check(&package, args.stage);
+            let t_check = t1.elapsed();
+            for diagnostic in &checked.result.diagnostics {
+                render_diagnostic(diagnostic, &checked.sources, args.message_format, use_color)?;
+            }
+            if args.timings {
+                if targets.len() == 1 {
+                    eprintln!(
+                        "timings: load={:.2}ms check={:.2}ms total={:.2}ms",
+                        t_load.as_secs_f64() * 1000.0,
+                        t_check.as_secs_f64() * 1000.0,
+                        t0.elapsed().as_secs_f64() * 1000.0,
+                    );
+                } else {
+                    eprintln!(
+                        "timings [{}]: load={:.2}ms check={:.2}ms total={:.2}ms (target={})",
+                        target_path.display(),
+                        t_load.as_secs_f64() * 1000.0,
+                        t_check.as_secs_f64() * 1000.0,
+                        t0.elapsed().as_secs_f64() * 1000.0,
+                        package.target.as_str(),
+                    );
                 }
             }
-            if let Some(ref out_path) = args.emit_interface {
-                let bytes = interface.encode().map_err(|err| err.to_string())?;
-                std::fs::write(out_path, bytes).map_err(|err| err.to_string())?;
+            if checked
+                .result
+                .diagnostics
+                .iter()
+                .any(|diag| diag.severity == Severity::Error)
+            {
+                any_failed = true;
+                continue;
             }
-            if let Some(ref out_path) = args.emit_interface_json {
-                let bytes = interface.encode_json().map_err(|err| err.to_string())?;
-                std::fs::write(out_path, bytes).map_err(|err| err.to_string())?;
+            if args.emit_interface.is_some()
+                || args.emit_interface_json.is_some()
+                || args.verify_compat.is_some()
+            {
+                let interface = compiler.interface_arc(&package).map_err(display)?;
+                if let Some(ref baseline_path) = args.verify_compat {
+                    let baseline_bytes = std::fs::read(baseline_path)
+                        .map_err(|err| format!("read {}: {err}", baseline_path.display()))?;
+                    let revision_bytes = interface.encode().map_err(|err| err.to_string())?;
+                    if let Err(diags) =
+                        lang_driver::verify_rili_compat(&baseline_bytes, &revision_bytes)
+                    {
+                        for diag in &diags {
+                            render_diagnostic(
+                                diag,
+                                &checked.sources,
+                                args.message_format,
+                                use_color,
+                            )?;
+                        }
+                        any_failed = true;
+                        continue;
+                    }
+                }
+                if let Some(ref out_path) = args.emit_interface {
+                    let bytes = interface.encode().map_err(|err| err.to_string())?;
+                    std::fs::write(out_path, bytes).map_err(|err| err.to_string())?;
+                }
+                if let Some(ref out_path) = args.emit_interface_json {
+                    let bytes = interface.encode_json().map_err(|err| err.to_string())?;
+                    std::fs::write(out_path, bytes).map_err(|err| err.to_string())?;
+                }
             }
         }
-        Ok(ExitCode::SUCCESS)
+        if args.timings && targets.len() > 1 {
+            eprintln!(
+                "timings: total={:.2}ms ({} targets)",
+                t_all.elapsed().as_secs_f64() * 1000.0,
+                targets.len()
+            );
+        }
+        Ok(if any_failed {
+            ExitCode::FAILURE
+        } else {
+            ExitCode::SUCCESS
+        })
     };
     if args.watch {
-        let label = format!("check {}", args.path.display());
-        run_watch_loop(std::slice::from_ref(&args.path), &label, run_once)
+        let label = match targets.as_slice() {
+            [single] => format!("check {}", single.display()),
+            _ => format!("check ({} targets)", targets.len()),
+        };
+        run_watch_loop(&targets, &label, run_once)
     } else {
         run_once()
     }

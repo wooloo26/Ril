@@ -81,6 +81,25 @@ pub(crate) fn emit_py_f64(v: f64, out: &mut String) {
     }
 }
 
+pub(crate) fn classify_buffer_scalar(elem: &FfiSchema) -> Option<&'static str> {
+    match elem {
+        FfiSchema::F32 { .. } => Some("f32"),
+        FfiSchema::F64 { .. } => Some("f64"),
+        FfiSchema::Int { min, max, .. } => match (*min, *max) {
+            (Some(0), Some(255)) => Some("u8"),
+            (Some(-128), Some(127)) => Some("i8"),
+            (Some(0), Some(65_535)) => Some("u16"),
+            (Some(-32_768), Some(32_767)) => Some("i16"),
+            (Some(0), Some(4_294_967_295)) => Some("u32"),
+            (Some(-2_147_483_648), Some(2_147_483_647)) => Some("i32"),
+            (Some(0), Some(18_446_744_073_709_551_615)) => Some("u64"),
+            (Some(-9_223_372_036_854_775_808), Some(9_223_372_036_854_775_807)) => Some("i64"),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// Serializes an `FfiSchema` into a Python dict literal consumed by `_ffi_call` / `_wrap_export`.
 pub(crate) fn emit_schema_py(schema: &FfiSchema, out: &mut String) {
     match schema {
@@ -143,8 +162,12 @@ pub(crate) fn emit_schema_py(schema: &FfiSchema, out: &mut String) {
         FfiSchema::Opaque { name } => {
             let _ = write!(out, "{{'kind': 'opaque', 'name': {}}}", py_str_lit(name));
         }
-        FfiSchema::Buffer { .. } => {
-            out.push_str("{'kind': 'opaque', 'name': 'Sys::Buffer'}");
+        FfiSchema::Buffer { elem } => {
+            if let Some(scalar) = classify_buffer_scalar(elem) {
+                let _ = write!(out, "{{'kind': 'buffer', 'elem_kind': '{scalar}'}}");
+            } else {
+                out.push_str("{'kind': 'opaque', 'name': 'Sys::Buffer'}");
+            }
         }
         FfiSchema::Option {
             inner,
@@ -341,10 +364,16 @@ pub(crate) fn schema_to_py_type(schema: &FfiSchema, mode: FfiMode, for_return: b
                 "bytes".to_owned()
             }
         }
-        FfiSchema::Handle { .. }
-        | FfiSchema::OwnedHandle { .. }
-        | FfiSchema::Opaque { .. }
-        | FfiSchema::Buffer { .. } => "object".to_owned(),
+        FfiSchema::Handle { .. } | FfiSchema::OwnedHandle { .. } | FfiSchema::Opaque { .. } => {
+            "object".to_owned()
+        }
+        FfiSchema::Buffer { elem } => {
+            if classify_buffer_scalar(elem).is_some() {
+                "memoryview".to_owned()
+            } else {
+                "object".to_owned()
+            }
+        }
         FfiSchema::Option {
             inner,
             flatten_null,

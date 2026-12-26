@@ -2224,8 +2224,7 @@ pub fn public_std_target_capability(module_name: &str, name: &str) -> TargetCapa
         ) => TargetCapability::OsHost,
         ("Io", "with_host") => TargetCapability::Stdin,
         ("Time", "with_host" | "with_sleep_host") => TargetCapability::SyncSleep,
-        ("Sys::Buf", _)
-        | ("Sys::Io", _)
+        ("Sys::Io", _)
         | ("Sys::Mmio", _)
         | ("Sys::Static", _)
         | ("Sys", "exit")

@@ -59,6 +59,48 @@ function chargeArena(rt, arena, bytes) {
     return true;
 }
 // @ril-end-section
+// @ril-section: SYS_BUF
+function mkSysBufTypedArray(elemSize, elemKind, len) {
+    if (elemKind === 6 && elemSize === 4)
+        return new Float32Array(len);
+    if (elemKind === 2 && elemSize === 8)
+        return new Float64Array(len);
+    if (elemKind === 4 && elemSize === 8)
+        return new BigUint64Array(len);
+    if (elemKind === 5 && elemSize === 8)
+        return new BigInt64Array(len);
+    if (elemKind === 0) {
+        if (elemSize === 1)
+            return new Uint8Array(len);
+        if (elemSize === 2)
+            return new Uint16Array(len);
+        if (elemSize === 4)
+            return new Uint32Array(len);
+    }
+    if (elemKind === 1) {
+        if (elemSize === 1)
+            return new Int8Array(len);
+        if (elemSize === 2)
+            return new Int16Array(len);
+        if (elemSize === 4)
+            return new Int32Array(len);
+    }
+    return null;
+}
+function fillSysBufTyped(view, val, start, end) {
+    if (start >= end)
+        return;
+    if (view instanceof BigUint64Array) {
+        view.fill(BigInt.asUintN(64, BigInt(val)), start, end);
+    }
+    else if (view instanceof BigInt64Array) {
+        view.fill(BigInt.asIntN(64, BigInt(val)), start, end);
+    }
+    else {
+        view.fill(Number(val), start, end);
+    }
+}
+// @ril-end-section
 // HandlerArmKind discriminants (matching lang-abi/src/ctl.rs)
 const ARM_FN = 0;
 const ARM_CTL_CORO = 1;
@@ -331,6 +373,9 @@ export function createRuntime(options = {}) {
         // @ril-section: ATOMICS
         atomics: new Map(),
         // @ril-end-section
+        // @ril-section: SYS_BUF
+        sysBufs: new Map(),
+        // @ril-end-section
         // @ril-section: PAR_SYNC
         mutexes: new Map(),
         channels: new Map(),
@@ -339,7 +384,7 @@ export function createRuntime(options = {}) {
         // @ril-section: CONC
         conc: createConcState(),
         // @ril-end-section
-        // @ril-section: ATOMICS | PAR_SYNC
+        // @ril-section: ATOMICS | PAR_SYNC | SYS_BUF
         nextSyncId: 1,
         // @ril-end-section
         raise(message) {
@@ -2674,11 +2719,294 @@ export const $ops = {
         return $UNIT;
     },
     // @ril-end-section
+    // @ril-section: SYS_BUF
+    sysBufAlloc(rt, count, init, elemSize, elemKind) {
+        const len = Number(count);
+        const es = Number(elemSize);
+        const ek = Number(elemKind);
+        if (!Number.isSafeInteger(len) || len < 0 || es <= 0 || ek < 0 || ek > 6)
+            return 0n;
+        const typed = mkSysBufTypedArray(es, ek, len);
+        let entry;
+        if (typed !== null) {
+            fillSysBufTyped(typed, init, 0, len);
+            entry = { elemSize: es, elemKind: ek, len, typed, values: null, recordWords: 0 };
+        }
+        else if (ek === 3) {
+            const rw = Math.floor(es / 8);
+            if (rw <= 0)
+                return 0n;
+            const rec = $unwrapDraft(init);
+            const vals = new Array(len * rw);
+            for (let i = 0; i < len; i++) {
+                for (let w = 0; w < rw; w++) {
+                    vals[i * rw + w] = rec.f[w];
+                }
+            }
+            entry = { elemSize: es, elemKind: ek, len, typed: null, values: vals, recordWords: rw };
+        }
+        else {
+            const vals = new Array(len).fill(init);
+            entry = { elemSize: es, elemKind: ek, len, typed: null, values: vals, recordWords: 0 };
+        }
+        const id = rt.nextSyncId++;
+        rt.sysBufs.set(id, entry);
+        return BigInt(id);
+    },
+    sysBufAllocF64(rt, count, init) {
+        return $ops.sysBufAlloc(rt, count, init, 8n, 2n);
+    },
+    sysBufFree(rt, handle) {
+        rt.sysBufs.delete(Number(handle));
+        return $UNIT;
+    },
+    sysBufLen(rt, handle) {
+        const e = rt.sysBufs.get(Number(handle));
+        return BigInt(e ? e.len : 0);
+    },
+    sysBufGet(rt, handle, idx) {
+        const e = rt.sysBufs.get(Number(handle));
+        const i = Number(idx);
+        if (!e || i < 0 || i >= e.len)
+            return $UNIT;
+        if (e.typed !== null) {
+            if (e.typed instanceof Float32Array || e.typed instanceof Float64Array) {
+                return e.typed[i];
+            }
+            if (e.typed instanceof BigUint64Array || e.typed instanceof BigInt64Array) {
+                return e.typed[i];
+            }
+            return BigInt(e.typed[i]);
+        }
+        return e.values[i];
+    },
+    sysBufSet(rt, handle, idx, val) {
+        const e = rt.sysBufs.get(Number(handle));
+        const i = Number(idx);
+        if (!e || i < 0 || i >= e.len)
+            return $UNIT;
+        if (e.typed !== null) {
+            if (e.typed instanceof BigUint64Array) {
+                e.typed[i] = BigInt.asUintN(64, BigInt(val));
+            }
+            else if (e.typed instanceof BigInt64Array) {
+                e.typed[i] = BigInt.asIntN(64, BigInt(val));
+            }
+            else {
+                e.typed[i] = Number(val);
+            }
+        }
+        else if (e.elemKind === 3 && e.values !== null) {
+            const rec = $unwrapDraft(val);
+            const base = i * e.recordWords;
+            for (let w = 0; w < e.recordWords; w++)
+                e.values[base + w] = rec.f[w];
+        }
+        else if (e.values !== null) {
+            e.values[i] = val;
+        }
+        return $UNIT;
+    },
+    sysBufGetF64(rt, handle, idx) {
+        const e = rt.sysBufs.get(Number(handle));
+        const i = Number(idx);
+        if (!e || i < 0 || i >= e.len || !(e.typed instanceof Float64Array))
+            return 0.0;
+        return e.typed[i];
+    },
+    sysBufSetF64(rt, handle, idx, val) {
+        const e = rt.sysBufs.get(Number(handle));
+        const i = Number(idx);
+        if (e && i >= 0 && i < e.len && e.typed instanceof Float64Array) {
+            e.typed[i] = Number(val);
+        }
+        return $UNIT;
+    },
+    sysBufGetWord(rt, handle, idx, wordIdx) {
+        const e = rt.sysBufs.get(Number(handle));
+        const i = Number(idx);
+        const w = Number(wordIdx);
+        if (!e?.values || i < 0 || i >= e.len || w < 0 || w >= e.recordWords)
+            return $UNIT;
+        return e.values[i * e.recordWords + w];
+    },
+    sysBufGetWordF64(rt, handle, idx, wordIdx) {
+        const e = rt.sysBufs.get(Number(handle));
+        const i = Number(idx);
+        const w = Number(wordIdx);
+        if (!e?.values || i < 0 || i >= e.len || w < 0 || w >= e.recordWords)
+            return 0.0;
+        return Number(e.values[i * e.recordWords + w]);
+    },
+    sysBufSetWord(rt, handle, idx, wordIdx, val) {
+        const e = rt.sysBufs.get(Number(handle));
+        const i = Number(idx);
+        const w = Number(wordIdx);
+        if (e?.values && i >= 0 && i < e.len && w >= 0 && w < e.recordWords) {
+            e.values[i * e.recordWords + w] = val;
+        }
+        return $UNIT;
+    },
+    sysBufFill(rt, handle, val) {
+        const e = rt.sysBufs.get(Number(handle));
+        if (!e || e.len === 0)
+            return $UNIT;
+        if (e.typed !== null) {
+            fillSysBufTyped(e.typed, val, 0, e.len);
+        }
+        else if (e.elemKind === 3 && e.values !== null) {
+            const rec = $unwrapDraft(val);
+            for (let i = 0; i < e.len; i++) {
+                for (let w = 0; w < e.recordWords; w++)
+                    e.values[i * e.recordWords + w] = rec.f[w];
+            }
+        }
+        else if (e.values !== null) {
+            e.values.fill(val);
+        }
+        return $UNIT;
+    },
+    sysBufFillF64(rt, handle, val) {
+        const e = rt.sysBufs.get(Number(handle));
+        if (e && e.typed instanceof Float64Array)
+            e.typed.fill(Number(val));
+        return $UNIT;
+    },
+    sysBufCopyFrom(rt, dstH, dstOff, srcH, srcOff, count) {
+        const dst = rt.sysBufs.get(Number(dstH));
+        const src = rt.sysBufs.get(Number(srcH));
+        const d = Number(dstOff);
+        const s = Number(srcOff);
+        const n = Number(count);
+        if (!dst ||
+            !src ||
+            dst.elemSize !== src.elemSize ||
+            dst.elemKind !== src.elemKind ||
+            d < 0 ||
+            s < 0 ||
+            n < 0 ||
+            d + n > dst.len ||
+            s + n > src.len) {
+            return false;
+        }
+        if (n === 0)
+            return true;
+        if (dst.typed !== null && src.typed !== null) {
+            if (dst === src) {
+                dst.typed.copyWithin(d, s, s + n);
+            }
+            else {
+                dst.typed.set(src.typed.subarray(s, s + n), d);
+            }
+            return true;
+        }
+        if (dst.values !== null && src.values !== null) {
+            const stride = dst.recordWords > 0 ? dst.recordWords : 1;
+            const slice = src.values.slice(s * stride, (s + n) * stride);
+            for (let i = 0; i < slice.length; i++) {
+                dst.values[d * stride + i] = slice[i];
+            }
+            return true;
+        }
+        return false;
+    },
+    sysBufCopyWithin(rt, handle, srcOff, dstOff, count) {
+        return $ops.sysBufCopyFrom(rt, handle, dstOff, handle, srcOff, count);
+    },
+    sysBufEqual(rt, aH, bH) {
+        const a = rt.sysBufs.get(Number(aH));
+        const b = rt.sysBufs.get(Number(bH));
+        if (!a || !b || a.len !== b.len || a.elemSize !== b.elemSize || a.elemKind !== b.elemKind) {
+            return false;
+        }
+        if (a.typed !== null && b.typed !== null) {
+            for (let i = 0; i < a.len; i++) {
+                if (a.typed[i] !== b.typed[i])
+                    return false;
+            }
+            return true;
+        }
+        if (a.values !== null && b.values !== null) {
+            for (let i = 0; i < a.values.length; i++) {
+                if (!$eq(rt, a.values[i], b.values[i]))
+                    return false;
+            }
+            return true;
+        }
+        return false;
+    },
+    sysBufResize(rt, handle, newLenV, fill) {
+        const e = rt.sysBufs.get(Number(handle));
+        const newLen = Number(newLenV);
+        if (!e || !Number.isSafeInteger(newLen) || newLen < 0)
+            return false;
+        if (newLen === e.len)
+            return true;
+        const keep = Math.min(e.len, newLen);
+        if (e.typed !== null) {
+            const next = mkSysBufTypedArray(e.elemSize, e.elemKind, newLen);
+            if (!next)
+                return false;
+            if (keep > 0) {
+                next.set(e.typed.subarray(0, keep), 0);
+            }
+            if (newLen > e.len) {
+                fillSysBufTyped(next, fill, e.len, newLen);
+            }
+            e.typed = next;
+            e.len = newLen;
+            return true;
+        }
+        if (e.values !== null) {
+            if (e.elemKind === 3) {
+                const rw = e.recordWords;
+                const next = new Array(newLen * rw);
+                for (let i = 0; i < keep * rw; i++)
+                    next[i] = e.values[i];
+                if (newLen > e.len) {
+                    const rec = $unwrapDraft(fill);
+                    for (let i = e.len; i < newLen; i++) {
+                        for (let w = 0; w < rw; w++)
+                            next[i * rw + w] = rec.f[w];
+                    }
+                }
+                e.values = next;
+            }
+            else {
+                const next = new Array(newLen);
+                for (let i = 0; i < keep; i++)
+                    next[i] = e.values[i];
+                for (let i = e.len; i < newLen; i++)
+                    next[i] = fill;
+                e.values = next;
+            }
+            e.len = newLen;
+            return true;
+        }
+        return false;
+    },
+    sysBufResizeF64(rt, handle, newLenV, fill) {
+        return $ops.sysBufResize(rt, handle, newLenV, fill);
+    },
+    // @ril-end-section
     // @ril-section: OS_HOST
-    sysRandomFill(_rt, dst) {
+    sysRandomFill(rt, dst) {
         const cryptoObj = globalThis.crypto;
         if (!cryptoObj || typeof cryptoObj.getRandomValues !== "function") {
             return -9n;
+        }
+        if (typeof dst === "bigint" && rt.sysBufs) {
+            const entry = rt.sysBufs.get(Number(dst));
+            if (!entry || !(entry.typed instanceof Uint8Array))
+                return -8n;
+            const view = entry.typed;
+            let off = 0;
+            while (off < view.length) {
+                const chunkLen = Math.min(65536, view.length - off);
+                cryptoObj.getRandomValues(view.subarray(off, off + chunkLen));
+                off += chunkLen;
+            }
+            return 0n;
         }
         const target = $unwrapDraft(dst);
         if (!$isRilObj(target) || target.k !== K_ARR) {

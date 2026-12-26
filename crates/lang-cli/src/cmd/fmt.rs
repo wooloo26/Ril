@@ -6,12 +6,23 @@ use std::{
 
 use clap::Args;
 
-use crate::common::{MessageFormat, render_diagnostic, resolve_cli_roots, unified_diff};
+use crate::common::{
+    MessageFormat, WorkspaceFlags, render_diagnostic, resolve_cli_roots, unified_diff,
+};
 
 #[derive(Args)]
 pub(crate) struct FmtArgs {
     #[arg(conflicts_with = "stdin")]
     pub(crate) paths: Vec<PathBuf>,
+    #[arg(long, conflicts_with = "stdin")]
+    pub(crate) workspace: bool,
+    #[arg(
+        short = 'p',
+        long = "package",
+        value_name = "PKG",
+        conflicts_with = "stdin"
+    )]
+    pub(crate) packages: Vec<String>,
     #[arg(long)]
     pub(crate) check: bool,
     #[arg(long)]
@@ -100,14 +111,21 @@ pub(crate) fn run(args: FmtArgs) -> Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS);
     }
 
-    let (raw_roots, raw_excludes) = match resolve_cli_roots(args.paths, None) {
-        Ok(pair) => pair,
+    let resolved = match resolve_cli_roots(
+        args.paths,
+        None,
+        WorkspaceFlags {
+            workspace: args.workspace,
+            packages: args.packages,
+        },
+    ) {
+        Ok(r) => r,
         Err(e) => {
             eprintln!("{e}");
             return Ok(ExitCode::from(2));
         }
     };
-    let files = match lang_driver::collect_ril_files_checked(&raw_roots, &raw_excludes) {
+    let files = match lang_driver::collect_ril_files_checked(&resolved.roots, &resolved.excludes) {
         Ok(f) => f,
         Err(e) => {
             eprintln!("{e}");

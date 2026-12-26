@@ -1169,25 +1169,29 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         RuntimeOp::SysArenaCap => format!("_Ops.sys_arena_cap(_rt, {a0})"),
         RuntimeOp::SysArenaFree => format!("_Ops.sys_arena_free(_rt, {a0})"),
         RuntimeOp::SysRandomFill => format!("_Ops.sys_random_fill(_rt, {a0})"),
-        RuntimeOp::SysBufAlloc
-        | RuntimeOp::SysBufAllocF64
-        | RuntimeOp::SysBufFree
-        | RuntimeOp::SysBufLen
-        | RuntimeOp::SysBufGet
-        | RuntimeOp::SysBufSet
-        | RuntimeOp::SysBufGetF64
-        | RuntimeOp::SysBufSetF64
-        | RuntimeOp::SysBufGetWord
-        | RuntimeOp::SysBufGetWordF64
-        | RuntimeOp::SysBufSetWord
-        | RuntimeOp::SysBufFill
-        | RuntimeOp::SysBufFillF64
-        | RuntimeOp::SysBufCopyFrom
-        | RuntimeOp::SysBufCopyWithin
-        | RuntimeOp::SysBufEqual
-        | RuntimeOp::SysBufResize
-        | RuntimeOp::SysBufResizeF64
-        | RuntimeOp::SysWriteBuf
+        RuntimeOp::SysBufAlloc => format!("_Ops.sys_buf_alloc(_rt, {a0}, {a1}, {a2}, {a3})"),
+        RuntimeOp::SysBufAllocF64 => format!("_Ops.sys_buf_alloc_f64(_rt, {a0}, {a1})"),
+        RuntimeOp::SysBufFree => format!("_Ops.sys_buf_free(_rt, {a0})"),
+        RuntimeOp::SysBufLen => format!("_Ops.sys_buf_len(_rt, {a0})"),
+        RuntimeOp::SysBufGet => format!("_Ops.sys_buf_get(_rt, {a0}, {a1})"),
+        RuntimeOp::SysBufSet => format!("_Ops.sys_buf_set(_rt, {a0}, {a1}, {a2})"),
+        RuntimeOp::SysBufGetF64 => format!("_Ops.sys_buf_get_f64(_rt, {a0}, {a1})"),
+        RuntimeOp::SysBufSetF64 => format!("_Ops.sys_buf_set_f64(_rt, {a0}, {a1}, {a2})"),
+        RuntimeOp::SysBufGetWord => format!("_Ops.sys_buf_get_word(_rt, {a0}, {a1}, {a2})"),
+        RuntimeOp::SysBufGetWordF64 => format!("_Ops.sys_buf_get_word_f64(_rt, {a0}, {a1}, {a2})"),
+        RuntimeOp::SysBufSetWord => format!("_Ops.sys_buf_set_word(_rt, {a0}, {a1}, {a2}, {a3})"),
+        RuntimeOp::SysBufFill => format!("_Ops.sys_buf_fill(_rt, {a0}, {a1})"),
+        RuntimeOp::SysBufFillF64 => format!("_Ops.sys_buf_fill_f64(_rt, {a0}, {a1})"),
+        RuntimeOp::SysBufCopyFrom => {
+            format!("_Ops.sys_buf_copy_from(_rt, {a0}, {a1}, {a2}, {a3}, {a4})")
+        }
+        RuntimeOp::SysBufCopyWithin => {
+            format!("_Ops.sys_buf_copy_within(_rt, {a0}, {a1}, {a2}, {a3})")
+        }
+        RuntimeOp::SysBufEqual => format!("_Ops.sys_buf_equal(_rt, {a0}, {a1})"),
+        RuntimeOp::SysBufResize => format!("_Ops.sys_buf_resize(_rt, {a0}, {a1}, {a2})"),
+        RuntimeOp::SysBufResizeF64 => format!("_Ops.sys_buf_resize_f64(_rt, {a0}, {a1}, {a2})"),
+        RuntimeOp::SysWriteBuf
         | RuntimeOp::SysReadBuf
         | RuntimeOp::SysFdOpen
         | RuntimeOp::SysFdClose

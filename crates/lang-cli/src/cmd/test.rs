@@ -9,13 +9,18 @@ use lang_driver::{CompileOptions, Driver};
 use lang_test::Stage;
 
 use crate::common::{
-    Backend, MessageFormat, TestFormatArg, parse_opt_level, render_diagnostic, run_watch_loop,
+    Backend, MessageFormat, TestFormatArg, WorkspaceFlags, parse_opt_level, render_diagnostic,
+    resolve_cli_roots, run_watch_loop,
 };
 
 #[derive(Args)]
 pub(crate) struct TestArgs {
     pub(crate) path: Option<PathBuf>,
     pub(crate) filter_pos: Option<String>,
+    #[arg(long, conflicts_with_all = ["doc", "sync_spec_md", "suite"])]
+    pub(crate) workspace: bool,
+    #[arg(short = 'p', long = "package", value_name = "PKG", conflicts_with_all = ["doc", "sync_spec_md", "suite"])]
+    pub(crate) packages: Vec<String>,
     #[arg(long, conflicts_with = "doc")]
     pub(crate) sync_spec_md: bool,
     #[arg(long, conflicts_with = "sync_spec_md")]
@@ -186,7 +191,21 @@ pub(crate) fn run(mut args: TestArgs) -> Result<ExitCode, String> {
         });
     }
 
-    let target_path = args.path.unwrap_or_else(|| PathBuf::from("."));
+    let ws_flags = WorkspaceFlags {
+        workspace: args.workspace,
+        packages: args.packages,
+    };
+    let explicit_ws = ws_flags.workspace || !ws_flags.packages.is_empty();
+    let watch_roots: Vec<PathBuf> = if explicit_ws {
+        resolve_cli_roots(
+            args.path.clone().into_iter().collect(),
+            None,
+            ws_flags.clone(),
+        )?
+        .roots
+    } else {
+        vec![args.path.clone().unwrap_or_else(|| PathBuf::from("."))]
+    };
     let run_opts = lang_driver::test_runner::TestRunOptions {
         filters: args.filters,
         exact: args.exact,
@@ -215,9 +234,30 @@ pub(crate) fn run(mut args: TestArgs) -> Result<ExitCode, String> {
         },
     };
     let run_native_once = || -> Result<ExitCode, String> {
-        let targets = lang_driver::discover_test_targets(&target_path)?;
+        let targets = if explicit_ws {
+            let resolved = resolve_cli_roots(
+                args.path.clone().into_iter().collect(),
+                None,
+                ws_flags.clone(),
+            )?;
+            let mut all = Vec::new();
+            for dir in &resolved.roots {
+                all.extend(lang_driver::discover_package_only_test_targets(dir)?);
+            }
+            all
+        } else {
+            let target_path = watch_roots
+                .first()
+                .map_or_else(|| Path::new("."), PathBuf::as_path);
+            lang_driver::discover_test_targets(target_path)?
+        };
         if targets.is_empty() {
-            println!("no native Ril tests found under {}", target_path.display());
+            println!(
+                "no native Ril tests found under {}",
+                watch_roots
+                    .first()
+                    .map_or_else(|| ".".to_owned(), |p| p.display().to_string())
+            );
             return Ok(ExitCode::SUCCESS);
         }
         let mut stdout = std::io::stdout().lock();
@@ -251,8 +291,8 @@ pub(crate) fn run(mut args: TestArgs) -> Result<ExitCode, String> {
         }
     };
     if args.watch {
-        let label = format!("test {}", target_path.display());
-        run_watch_loop(std::slice::from_ref(&target_path), &label, run_native_once)
+        let label = format!("test ({} root(s))", watch_roots.len());
+        run_watch_loop(&watch_roots, &label, run_native_once)
     } else {
         run_native_once()
     }

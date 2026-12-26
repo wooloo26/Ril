@@ -441,9 +441,14 @@ fn simulated_race_demo() -> int {
 - **Host/capability modules** (bridged to `@io` via `with_host` or deterministic simulators): `io`, `time` (`with_sim`, `timeout`), `env`, `path`, `fs` (`with_memory`), `net` (`with_sim`), `process`, `os`.
 - **Pure libraries & testing**: `cli`, `crypto`, `diff`, `json`, `toml`, `regex`, `testing` (`assert`, `Test`, `tag`).
 
-Query exact public signatures and memory tiers (`no_alloc` / `alloc` / `poly` / `gc`) from the CLI:
+Query exact public signatures and memory tiers (`no_alloc` / `alloc` / `poly` / `gc`) from the CLI, orchestrate multi-target workspaces (`[workspace]` in `ril.toml`), and prepare native cross-compilation runtimes:
 
 ```sh
 ril inspect std --no gc --pretty
 ril inspect std/sys --pretty
+ril check --workspace && ril test --workspace && ril build --workspace
+ril target check-rt --triple aarch64-unknown-linux-musl
+ril target build-rt --triple aarch64-unknown-linux-musl --out-dir dist/rt
 ```
+
+Across JS (`js/node`, `js/browser`) and Python (`py`) FFI boundaries, scalar `Sys::Buffer<T>` parameters pass zero-copy as `TypedArray` / `memoryview` views with automatic post-call detachment or release on exit and unwind.

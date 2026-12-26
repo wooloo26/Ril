@@ -1479,25 +1479,29 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         RuntimeOp::SysArenaCap => format!("$ops.sysArenaCap($rt, {a0})"),
         RuntimeOp::SysArenaFree => format!("$ops.sysArenaFree($rt, {a0})"),
         RuntimeOp::SysRandomFill => format!("$ops.sysRandomFill($rt, {a0})"),
-        RuntimeOp::SysBufAlloc
-        | RuntimeOp::SysBufAllocF64
-        | RuntimeOp::SysBufFree
-        | RuntimeOp::SysBufLen
-        | RuntimeOp::SysBufGet
-        | RuntimeOp::SysBufSet
-        | RuntimeOp::SysBufGetF64
-        | RuntimeOp::SysBufSetF64
-        | RuntimeOp::SysBufGetWord
-        | RuntimeOp::SysBufGetWordF64
-        | RuntimeOp::SysBufSetWord
-        | RuntimeOp::SysBufFill
-        | RuntimeOp::SysBufFillF64
-        | RuntimeOp::SysBufCopyFrom
-        | RuntimeOp::SysBufCopyWithin
-        | RuntimeOp::SysBufEqual
-        | RuntimeOp::SysBufResize
-        | RuntimeOp::SysBufResizeF64
-        | RuntimeOp::SysWriteBuf
+        RuntimeOp::SysBufAlloc => format!("$ops.sysBufAlloc($rt, {a0}, {a1}, {a2}, {a3})"),
+        RuntimeOp::SysBufAllocF64 => format!("$ops.sysBufAllocF64($rt, {a0}, {a1})"),
+        RuntimeOp::SysBufFree => format!("$ops.sysBufFree($rt, {a0})"),
+        RuntimeOp::SysBufLen => format!("$ops.sysBufLen($rt, {a0})"),
+        RuntimeOp::SysBufGet => format!("$ops.sysBufGet($rt, {a0}, {a1})"),
+        RuntimeOp::SysBufSet => format!("$ops.sysBufSet($rt, {a0}, {a1}, {a2})"),
+        RuntimeOp::SysBufGetF64 => format!("$ops.sysBufGetF64($rt, {a0}, {a1})"),
+        RuntimeOp::SysBufSetF64 => format!("$ops.sysBufSetF64($rt, {a0}, {a1}, {a2})"),
+        RuntimeOp::SysBufGetWord => format!("$ops.sysBufGetWord($rt, {a0}, {a1}, {a2})"),
+        RuntimeOp::SysBufGetWordF64 => format!("$ops.sysBufGetWordF64($rt, {a0}, {a1}, {a2})"),
+        RuntimeOp::SysBufSetWord => format!("$ops.sysBufSetWord($rt, {a0}, {a1}, {a2}, {a3})"),
+        RuntimeOp::SysBufFill => format!("$ops.sysBufFill($rt, {a0}, {a1})"),
+        RuntimeOp::SysBufFillF64 => format!("$ops.sysBufFillF64($rt, {a0}, {a1})"),
+        RuntimeOp::SysBufCopyFrom => {
+            format!("$ops.sysBufCopyFrom($rt, {a0}, {a1}, {a2}, {a3}, {a4})")
+        }
+        RuntimeOp::SysBufCopyWithin => {
+            format!("$ops.sysBufCopyWithin($rt, {a0}, {a1}, {a2}, {a3})")
+        }
+        RuntimeOp::SysBufEqual => format!("$ops.sysBufEqual($rt, {a0}, {a1})"),
+        RuntimeOp::SysBufResize => format!("$ops.sysBufResize($rt, {a0}, {a1}, {a2})"),
+        RuntimeOp::SysBufResizeF64 => format!("$ops.sysBufResizeF64($rt, {a0}, {a1}, {a2})"),
+        RuntimeOp::SysWriteBuf
         | RuntimeOp::SysReadBuf
         | RuntimeOp::SysFdOpen
         | RuntimeOp::SysFdClose

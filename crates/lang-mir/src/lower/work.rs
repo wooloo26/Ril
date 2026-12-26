@@ -660,7 +660,7 @@ impl<'a> Lowering<'a> {
                         | "ctl_body"
                         | "ctl_body_stack"
                 ) && self.supports_stack_flat()
-                    && (self.no.is_nogc() || self.typed.hir.target.is_c()) =>
+                    && (self.no.is_nogc() || self.target.is_c()) =>
                 {
                     AllocMode::Stack
                 }
@@ -674,7 +674,7 @@ impl<'a> Lowering<'a> {
             let def_strict_flat = named_def.is_some_and(|id| self.fn_is_nogc(id, AllocMode::Gc))
                 || named_caller_strict_flat
                 || self.no.is_nogc()
-                || self.typed.hir.target.is_c();
+                || self.target.is_c();
             match fn_alloc_mode {
                 AllocMode::Stack => crate::MemPolicy::StrictFlat,
                 AllocMode::Arena => {

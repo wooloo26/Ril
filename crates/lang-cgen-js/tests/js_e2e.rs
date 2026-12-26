@@ -1409,3 +1409,201 @@ fn main() @io -> () {
     assert_eq!(code, 0, "stderr:\n{stderr}\nstdout:\n{stdout}");
     assert_eq!(stdout.trim(), "3|2|-2|true");
 }
+
+#[test]
+fn js_e2e_sys_buffer_zerocopy_typedarray_ffi() {
+    let source = r#"
+use std/ffi
+use std/io
+use std/sys
+
+type Vec2 = .{ x |> I32, y |> I32 }
+
+decl AudioJs: js {
+    fn scale_pcm(mut pcm: Sys::Buffer<f32>, factor: f64) @io -> bool
+    fn inspect_frame(ref frame: Sys::Buffer<U8>) @io -> int
+    fn throw_after_write(mut pcm: Sys::Buffer<f32>) @io -> new !<(), Ffi::Error>
+    fn check_detached_aliases() @io -> bool
+    fn touch_i64(mut xs: Sys::Buffer<I64>) @io -> bool
+    fn touch_recs(ref recs: Sys::Buffer<Vec2>) @io -> bool
+}
+
+fn main() @io -> () {
+    with Io::with_host()
+
+    let mut pcm = match Sys::Buf::alloc<f32>(4, 1.5) {
+        Ok(b) -> b
+        Err(_) -> panic("alloc pcm failed")
+    }
+    defer Sys::Buf::free(pcm)
+    if len(ref pcm) < 4 { panic("bad pcm len") }
+    pcm[1] = 2.5
+    let sync_ok = AudioJs::scale_pcm(mut pcm, 2.0)
+    let threw_ok = match AudioJs::throw_after_write(mut pcm) {
+        Err(_) -> true
+        Ok() -> false
+    }
+
+    let mut frame = match Sys::Buf::alloc<U8>(4, 10) {
+        Ok(b) -> b
+        Err(_) -> panic("alloc frame failed")
+    }
+    defer Sys::Buf::free(frame)
+    if len(ref frame) < 4 { panic("bad frame len") }
+    frame[2] = 42
+    let frame_sum = AudioJs::inspect_frame(ref frame)
+    let frame_untouched = frame[0] == 10 && frame[2] == 42
+
+    let mut frame2 = match Sys::Buf::alloc<U8>(4, 0) {
+        Ok(b) -> b
+        Err(_) -> panic("alloc frame2 failed")
+    }
+    defer Sys::Buf::free(frame2)
+    let copied = Sys::Buf::copy_from(mut frame2, 0, ref frame, 0, 4)
+    let eq_ok = Sys::Buf::equal(ref frame, ref frame2)
+    let resized = Sys::Buf::resize(mut frame2, 6, 77)
+    let resize_ok = resized && len(ref frame2) == 6 && frame2[5] == 77
+    let rand_ok = match Sys::Random::fill(mut frame2) {
+        Ok() -> true
+        Err(_) -> false
+    }
+
+    let mut i64s = match Sys::Buf::alloc<I64>(2, -100) {
+        Ok(b) -> b
+        Err(_) -> panic("alloc i64s failed")
+    }
+    defer Sys::Buf::free(i64s)
+    if len(ref i64s) < 2 { panic("bad i64s len") }
+    let i64_ok = AudioJs::touch_i64(mut i64s) && len(ref i64s) >= 2 && i64s[0] == -50 && i64s[1] == 9007199254740995
+
+    let mut recs = match Sys::Buf::alloc<Vec2>(2, Vec2.{ x: 3, y: 4 }) {
+        Ok(b) -> b
+        Err(_) -> panic("alloc recs failed")
+    }
+    defer Sys::Buf::free(recs)
+    if len(ref recs) < 2 { panic("bad recs len") }
+    recs[1] = Vec2.{ x: 7, y: 8 }
+    let rec_opaque_ok = AudioJs::touch_recs(ref recs) && recs[0].x == 3 && recs[1].y == 8
+
+    let detached_ok = AudioJs::check_detached_aliases()
+    if len(ref pcm) < 2 { panic("bad pcm len after") }
+    let p0 = pcm[0]
+    let p1 = pcm[1]
+    Io::println("{sync_ok}|{threw_ok}|{p0}|{p1}|{frame_sum}|{frame_untouched}|{copied}|{eq_ok}|{resize_ok}|{rand_ok}|{i64_ok}|{rec_opaque_ok}|{detached_ok}")
+}
+"#;
+    let host_js = r#"
+let stashedMut = null;
+let stashedRef = null;
+let stashedThrow = null;
+
+export function scale_pcm(pcm, factor) {
+    if (!(pcm instanceof Float32Array) || !ArrayBuffer.isView(pcm) || pcm.length !== 4) {
+        return false;
+    }
+    stashedMut = pcm;
+    for (let i = 0; i < pcm.length; i++) {
+        pcm[i] = pcm[i] * factor;
+    }
+    return true;
+}
+
+export function inspect_frame(frame) {
+    if (!(frame instanceof Uint8Array) || frame.length !== 4) return -1;
+    stashedRef = frame;
+    const sum = frame[0] + frame[1] + frame[2] + frame[3];
+    // Mutating the ref snapshot must NOT affect Ril's buffer.
+    frame[0] = 99;
+    return sum;
+}
+
+export function throw_after_write(pcm) {
+    stashedThrow = pcm;
+    pcm[0] = pcm[0] + 1.0;
+    pcm[1] = pcm[1] + 2.0;
+    throw new Error("expected_host_error");
+}
+
+export function check_detached_aliases() {
+    const mutDetached = stashedMut !== null && stashedMut.byteLength === 0;
+    const refDetached = stashedRef !== null && stashedRef.byteLength === 0;
+    const throwDetached = stashedThrow !== null && stashedThrow.byteLength === 0;
+    return mutDetached && refDetached && throwDetached;
+}
+
+export function touch_i64(xs) {
+    if (!(xs instanceof BigInt64Array) || xs.length !== 2) return false;
+    xs[0] = xs[0] + 50n;
+    xs[1] = 9007199254740995n;
+    return true;
+}
+
+export function touch_recs(recs) {
+    return recs !== null && typeof recs === "object" && recs.__rilOpaque === "Sys::Buffer";
+}
+"#;
+    let out = compile_ril_to_js(source, CompileTarget::JsNode, Unit::Bin, "audio_buf.ril")
+        .unwrap_or_else(|diags| panic!("js sys_buffer compile failed: {diags:#?}"));
+    // Verify generated TypeScript contract maps scalar buffers to exact TypedArrays and flat-record buffers to RilOpaque.
+    let contract = out
+        .ffi_contracts
+        .iter()
+        .find(|(name, _)| name == "audio_buf.decl.d.ts")
+        .map(|(_, text)| text.as_str())
+        .expect("expected audio_buf.decl.d.ts");
+    assert!(
+        contract.contains("pcm: /* mut */ Float32Array")
+            && contract.contains("frame: /* ref */ Uint8Array")
+            && contract.contains("xs: /* mut */ BigInt64Array")
+            && contract.contains("recs: /* ref */ RilOpaque<\"Sys::Buffer\">"),
+        "unexpected audio_buf.decl.d.ts:\n{contract}"
+    );
+    let (code, stdout, stderr) = run_js_in_node(&out.js, &[("audio_buf.ffi.js", host_js)]);
+    assert_eq!(code, 0, "stderr:\n{stderr}\nstdout:\n{stdout}");
+    assert_eq!(
+        stdout.trim(),
+        "true|true|4.0|7.0|72|true|true|true|true|true|true|true|true"
+    );
+
+    // Also test inbound JS -> Ril exported library functions with zero-copy TypedArray!
+    let lib_src = r#"
+use std/sys
+
+pub fn sum_u8(ref buf: Sys::Buffer<U8>) -> int {
+    let n = len(ref buf)
+    recur 0..n as i, 0 as acc {
+        recur(i + 1, acc + buf[i])
+    } else {
+        acc
+    }
+}
+
+pub fn double_f32(mut buf: Sys::Buffer<f32>) -> () {
+    let n = len(ref buf)
+    recur 0..n as i {
+        buf[i] = buf[i] * 2.0
+        recur(i + 1)
+    } else {
+        ()
+    }
+}
+"#;
+    let lib_out = compile_ril_to_js(lib_src, CompileTarget::JsNode, Unit::Lib, "dsp_lib.ril")
+        .unwrap_or_else(|diags| panic!("js dsp_lib compile failed: {diags:#?}"));
+    let dts = lib_out.dts.as_deref().expect("expected .d.ts");
+    assert!(
+        dts.contains("buf: Uint8Array") && dts.contains("buf: Float32Array"),
+        "expected TypedArray types in .d.ts:\n{dts}"
+    );
+    let runner_js = r#"
+import { sum_u8, double_f32 } from "./lib.mjs";
+const bytes = new Uint8Array([1, 2, 3, 4]);
+const sum = sum_u8(bytes);
+const samples = new Float32Array([1.5, -2.0, 3.5]);
+double_f32(samples);
+console.log(`${sum}|${samples[0]}|${samples[1]}|${samples[2]}`);
+"#;
+    let (lcode, lout, lerr) = run_js_in_node(runner_js, &[("lib.mjs", &lib_out.js)]);
+    assert_eq!(lcode, 0, "stderr:\n{lerr}\nstdout:\n{lout}");
+    assert_eq!(lout.trim(), "10|3|-4|7");
+}

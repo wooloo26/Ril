@@ -1113,3 +1113,213 @@ fn main() @io -> () {
     assert_eq!(code, 0, "stderr:\n{stderr}\nstdout:\n{stdout}");
     assert_eq!(stdout.trim(), "3|2|-2|true");
 }
+
+#[test]
+fn py_e2e_sys_buffer_zerocopy_memoryview_ffi() {
+    let source = r#"
+use std/ffi
+use std/io
+use std/sys
+
+type Vec2 = .{ x |> I32, y |> I32 }
+
+decl AudioPy: py {
+    fn scale_pcm(mut pcm: Sys::Buffer<f32>, factor: f64) @io -> bool
+    fn inspect_frame(ref frame: Sys::Buffer<U8>) @io -> int
+    fn throw_after_write(mut pcm: Sys::Buffer<f32>) @io -> new !<(), Ffi::Error>
+    fn check_released_aliases() @io -> bool
+    fn touch_i64(mut xs: Sys::Buffer<I64>) @io -> bool
+    fn touch_recs(ref recs: Sys::Buffer<Vec2>) @io -> bool
+}
+
+fn main() @io -> () {
+    with Io::with_host()
+
+    let mut pcm = match Sys::Buf::alloc<f32>(4, 1.5) {
+        Ok(b) -> b
+        Err(_) -> panic("alloc pcm failed")
+    }
+    defer Sys::Buf::free(pcm)
+    if len(ref pcm) < 4 { panic("bad pcm len") }
+    pcm[1] = 2.5
+    let sync_ok = AudioPy::scale_pcm(mut pcm, 2.0)
+    let threw_ok = match AudioPy::throw_after_write(mut pcm) {
+        Err(_) -> true
+        Ok() -> false
+    }
+
+    let mut frame = match Sys::Buf::alloc<U8>(4, 10) {
+        Ok(b) -> b
+        Err(_) -> panic("alloc frame failed")
+    }
+    defer Sys::Buf::free(frame)
+    if len(ref frame) < 4 { panic("bad frame len") }
+    frame[2] = 42
+    let frame_sum = AudioPy::inspect_frame(ref frame)
+    let frame_untouched = frame[0] == 10 && frame[2] == 42
+
+    let mut frame2 = match Sys::Buf::alloc<U8>(4, 0) {
+        Ok(b) -> b
+        Err(_) -> panic("alloc frame2 failed")
+    }
+    defer Sys::Buf::free(frame2)
+    let copied = Sys::Buf::copy_from(mut frame2, 0, ref frame, 0, 4)
+    let eq_ok = Sys::Buf::equal(ref frame, ref frame2)
+    let resized = Sys::Buf::resize(mut frame2, 6, 77)
+    let resize_ok = resized && len(ref frame2) == 6 && frame2[5] == 77
+    let rand_ok = match Sys::Random::fill(mut frame2) {
+        Ok() -> true
+        Err(_) -> false
+    }
+
+    let mut i64s = match Sys::Buf::alloc<I64>(2, -100) {
+        Ok(b) -> b
+        Err(_) -> panic("alloc i64s failed")
+    }
+    defer Sys::Buf::free(i64s)
+    if len(ref i64s) < 2 { panic("bad i64s len") }
+    let i64_ok = AudioPy::touch_i64(mut i64s) && len(ref i64s) >= 2 && i64s[0] == -50 && i64s[1] == 9007199254740995
+
+    let mut recs = match Sys::Buf::alloc<Vec2>(2, Vec2.{ x: 3, y: 4 }) {
+        Ok(b) -> b
+        Err(_) -> panic("alloc recs failed")
+    }
+    defer Sys::Buf::free(recs)
+    if len(ref recs) < 2 { panic("bad recs len") }
+    recs[1] = Vec2.{ x: 7, y: 8 }
+    let rec_opaque_ok = AudioPy::touch_recs(ref recs) && recs[0].x == 3 && recs[1].y == 8
+
+    let released_ok = AudioPy::check_released_aliases()
+    if len(ref pcm) < 2 { panic("bad pcm len after") }
+    let p0 = pcm[0]
+    let p1 = pcm[1]
+    Io::println("{sync_ok}|{threw_ok}|{p0}|{p1}|{frame_sum}|{frame_untouched}|{copied}|{eq_ok}|{resize_ok}|{rand_ok}|{i64_ok}|{rec_opaque_ok}|{released_ok}")
+}
+"#;
+    let host_py = r#"
+stashed_mut = None
+stashed_ref = None
+stashed_throw = None
+
+
+def scale_pcm(pcm: memoryview, factor: float) -> bool:
+    global stashed_mut
+    if not isinstance(pcm, memoryview) or pcm.readonly or pcm.format != "f" or len(pcm) != 4:
+        return False
+    stashed_mut = pcm
+    for i in range(len(pcm)):
+        pcm[i] = pcm[i] * factor
+    return True
+
+
+def inspect_frame(frame: memoryview) -> int:
+    global stashed_ref
+    if not isinstance(frame, memoryview) or not frame.readonly or len(frame) != 4:
+        return -1
+    stashed_ref = frame
+    # Writing to read-only memoryview MUST raise TypeError!
+    try:
+        frame[0] = 99
+        return -2
+    except TypeError:
+        pass
+    return int(frame[0] + frame[1] + frame[2] + frame[3])
+
+
+def throw_after_write(pcm: memoryview) -> None:
+    global stashed_throw
+    stashed_throw = pcm
+    pcm[0] = pcm[0] + 1.0
+    pcm[1] = pcm[1] + 2.0
+    raise RuntimeError("expected_host_error")
+
+
+def check_released_aliases() -> bool:
+    for mv in (stashed_mut, stashed_ref, stashed_throw):
+        if mv is None:
+            return False
+        try:
+            _ = mv[0]
+            return False
+        except ValueError:
+            pass
+    return True
+
+
+def touch_i64(xs: memoryview) -> bool:
+    if not isinstance(xs, memoryview) or xs.readonly or xs.itemsize != 8 or len(xs) != 2:
+        return False
+    xs[0] = xs[0] + 50
+    xs[1] = 9007199254740995
+    return True
+
+
+def touch_recs(recs: object) -> bool:
+    return not isinstance(recs, memoryview)
+"#;
+    let out = compile_ril_to_py(source, Unit::Bin, "audio_buf.ril")
+        .unwrap_or_else(|diags| panic!("py sys_buffer compile failed: {diags:#?}"));
+    let contract = out
+        .ffi_contracts
+        .iter()
+        .find(|(name, _)| name == "audio_buf.decl.pyi")
+        .map(|(_, text)| text.as_str())
+        .expect("expected audio_buf.decl.pyi");
+    assert!(
+        contract.contains("pcm: memoryview")
+            && contract.contains("frame: memoryview")
+            && contract.contains("xs: memoryview")
+            && contract.contains("recs: object"),
+        "unexpected audio_buf.decl.pyi:\n{contract}"
+    );
+    let (code, stdout, stderr) = run_py(&out.py, &[("audio_buf.ffi.py", host_py)]);
+    assert_eq!(code, 0, "stderr:\n{stderr}\nstdout:\n{stdout}");
+    assert_eq!(
+        stdout.trim(),
+        "true|true|4.0|7.0|72|true|true|true|true|true|true|true|true"
+    );
+
+    // Also test inbound Python -> Ril exported library functions with zero-copy bytearray & array('f')!
+    let lib_src = r#"
+use std/sys
+
+pub fn sum_u8(ref buf: Sys::Buffer<U8>) -> int {
+    let n = len(ref buf)
+    recur 0..n as i, 0 as acc {
+        recur(i + 1, acc + buf[i])
+    } else {
+        acc
+    }
+}
+
+pub fn double_f32(mut buf: Sys::Buffer<f32>) -> () {
+    let n = len(ref buf)
+    recur 0..n as i {
+        buf[i] = buf[i] * 2.0
+        recur(i + 1)
+    } else {
+        ()
+    }
+}
+"#;
+    let lib_out = compile_ril_to_py(lib_src, Unit::Lib, "dsp_lib.ril")
+        .unwrap_or_else(|diags| panic!("py dsp_lib compile failed: {diags:#?}"));
+    let pyi = lib_out.pyi.as_deref().expect("expected .pyi");
+    assert!(
+        pyi.contains("buf: memoryview"),
+        "expected memoryview type in .pyi:\n{pyi}"
+    );
+    let runner_py = r#"
+import array
+import dsp_lib
+
+raw_bytes = bytearray([1, 2, 3, 4])
+s = dsp_lib.sum_u8(raw_bytes)
+samples = array.array("f", [1.5, -2.0, 3.5])
+dsp_lib.double_f32(samples)
+print(f"{s}|{samples[0]:.1f}|{samples[1]:.1f}|{samples[2]:.1f}")
+"#;
+    let (lcode, lout, lerr) = run_py(runner_py, &[("dsp_lib.py", &lib_out.py)]);
+    assert_eq!(lcode, 0, "stderr:\n{lerr}\nstdout:\n{lout}");
+    assert_eq!(lout.trim(), "10|3.0|-4.0|7.0");
+}

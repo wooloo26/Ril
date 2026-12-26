@@ -106,7 +106,7 @@ pub(super) fn lower_with_no(
         functions.push(lowering.function(work)?);
     }
     Ok(Program {
-        target: typed.hir.target,
+        target: lowering.target,
         no,
         target_triple: typed.hir.target_triple.clone(),
         entry,
@@ -195,7 +195,7 @@ pub(super) fn lower_library_with_no(
     }
     let entry = FunctionId(0);
     Ok(Program {
-        target: typed.hir.target,
+        target: lowering.target,
         no,
         target_triple: typed.hir.target_triple.clone(),
         entry,
@@ -218,6 +218,9 @@ pub(super) fn lower_tests_with_no(
     lowering_plan: Option<&lang_ty::LoweringPlan>,
 ) -> Result<super::LoweredTestSuite> {
     let mut lowering = Lowering::new(typed, no, lowering_plan);
+    // Native test runner always executes on host Cranelift JIT/AOT even when the package
+    // targets `c`, `js/*`, or `py` (type/access checks already enforced the member's target).
+    lowering.target = lang_source::target::CompileTarget::Native;
     let mut test_fns = Vec::with_capacity(tests.len());
     for &def_id in tests {
         let fn_id = lowering.queue(Work::Named {
@@ -239,7 +242,7 @@ pub(super) fn lower_tests_with_no(
     functions.push(build_test_dispatch(&test_fns));
     Ok(super::LoweredTestSuite {
         program: Program {
-            target: typed.hir.target,
+            target: lowering.target,
             no,
             target_triple: typed.hir.target_triple.clone(),
             entry,
@@ -260,6 +263,7 @@ pub(super) fn lower_tests_with_no(
 struct Lowering<'a> {
     typed: &'a TypedProgram,
     tir: &'a TirProgram,
+    target: lang_source::target::CompileTarget,
     no: lang_source::target::NoProfile,
     #[allow(dead_code, reason = "consumed by per-function memory policy lowering")]
     lowering_plan: Option<&'a lang_ty::LoweringPlan>,
@@ -314,6 +318,7 @@ impl<'a> Lowering<'a> {
         Self {
             typed,
             tir,
+            target: typed.hir.target,
             no,
             lowering_plan,
             stack_arrays,
@@ -354,13 +359,13 @@ impl<'a> Lowering<'a> {
     }
 
     pub(super) fn supports_stack_flat(&self) -> bool {
-        !self.typed.hir.target.is_js() && !self.typed.hir.target.is_py()
+        !self.target.is_js() && !self.target.is_py()
     }
 
     pub(super) fn fn_is_nogc(&self, id: DefinitionId, caller_alloc: AllocMode) -> bool {
         self.supports_stack_flat()
             && (self.no.is_nogc()
-                || self.typed.hir.target.is_c()
+                || self.target.is_c()
                 || caller_alloc == AllocMode::Stack
                 || self.typed.callables.get(&id).is_some_and(|c| {
                     c.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Gc)
