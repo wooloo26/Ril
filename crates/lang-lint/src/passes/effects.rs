@@ -258,7 +258,7 @@ fn expand_forbid_path_behaviors(
                 ForbiddenBehavior::Gc,
                 ForbiddenBehavior::Alloc,
                 ForbiddenBehavior::Ctl,
-                ForbiddenBehavior::Blocking,
+                ForbiddenBehavior::Block,
                 ForbiddenBehavior::Panic,
                 ForbiddenBehavior::Abort,
                 ForbiddenBehavior::Diverge,
@@ -323,7 +323,7 @@ fn check_forbid_paths(
                     alloc_gc_span.get_or_insert(path.span);
                     alloc_gc_names.insert(b.as_str());
                 }
-                ForbiddenBehavior::Ctl | ForbiddenBehavior::Blocking => {}
+                ForbiddenBehavior::Ctl | ForbiddenBehavior::Block => {}
             }
         }
     }

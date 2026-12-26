@@ -74,7 +74,7 @@ impl<'a> Collector<'a> {
             may_gc: gc_witness,
             may_alloc: alloc_witness,
             may_ctl: get(summary.may_ctl, BKind::Ctl),
-            may_blocking: get(summary.may_blocking, BKind::Blocking),
+            may_block: get(summary.may_block, BKind::Block),
             may_panic: get(summary.may_panic, BKind::Panic),
             may_abort: get(summary.may_abort, BKind::Abort),
             may_diverge: get(summary.may_diverge, BKind::Diverge),
@@ -175,9 +175,9 @@ impl<'a> Collector<'a> {
                             owner: target_owner,
                             kind: BKind::Ctl,
                         }),
-                        may_blocking: facts.contains(&BFact {
+                        may_block: facts.contains(&BFact {
                             owner: target_owner,
-                            kind: BKind::Blocking,
+                            kind: BKind::Block,
                         }),
                         may_panic: facts.contains(&BFact {
                             owner: target_owner,
@@ -225,9 +225,9 @@ impl<'a> Collector<'a> {
                     owner,
                     kind: BKind::Ctl,
                 }),
-                may_blocking: facts.contains(&BFact {
+                may_block: facts.contains(&BFact {
                     owner,
-                    kind: BKind::Blocking,
+                    kind: BKind::Block,
                 }),
                 may_panic: facts.contains(&BFact {
                     owner,
@@ -298,9 +298,9 @@ impl<'a> Collector<'a> {
                     owner,
                     kind: BKind::Ctl,
                 }),
-                may_blocking: facts.contains(&BFact {
+                may_block: facts.contains(&BFact {
                     owner,
-                    kind: BKind::Blocking,
+                    kind: BKind::Block,
                 }),
                 may_panic: facts.contains(&BFact {
                     owner,

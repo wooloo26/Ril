@@ -112,7 +112,7 @@ impl<'a> Collector<'a> {
                     self.link_in_ctx(cb_owner, ctx, BKind::Gc, origin.clone());
                     self.link_in_ctx(cb_owner, ctx, BKind::Alloc, origin.clone());
                     self.link_in_ctx(cb_owner, ctx, BKind::Ctl, origin.clone());
-                    self.link_in_ctx(cb_owner, ctx, BKind::Blocking, origin.clone());
+                    self.link_in_ctx(cb_owner, ctx, BKind::Block, origin.clone());
                     self.link_in_ctx(cb_owner, ctx, BKind::Panic, origin.clone());
                     self.link_in_ctx(cb_owner, ctx, BKind::Abort, origin.clone());
                     self.link_in_ctx(cb_owner, ctx, BKind::Diverge, origin.clone());
@@ -142,7 +142,7 @@ impl<'a> Collector<'a> {
         }
         // Special-case `Par::join(left, right)` BEFORE walking `args` so both branches are
         // walked with `target_depth = 0` (isolated from any enclosing thread-local `Arena`),
-        // and enforce `@no(Eff::Suspend)` (`blocking` + `ctl`) on both closures.
+        // and enforce `@no(Eff::Suspend)` (`block` + `ctl`) on both closures.
         if let Expr::Path(path) = &callee_node.value
             && let Some(def_id) = self.resolve_def(path.span)
             && self.program.hir.intrinsic(def_id) == Some(Intrinsic::ParJoin)
@@ -200,14 +200,14 @@ impl<'a> Collector<'a> {
                     }
                     self.link_in_ctx(owner, ctx, BKind::Alloc, origin.clone());
                     self.link_in_ctx(owner, ctx, BKind::Ctl, origin.clone());
-                    self.link_in_ctx(owner, ctx, BKind::Blocking, origin.clone());
+                    self.link_in_ctx(owner, ctx, BKind::Block, origin.clone());
                     self.link_in_ctx(owner, ctx, BKind::Panic, origin.clone());
                     self.link_in_ctx(owner, ctx, BKind::Abort, origin.clone());
                     self.link_in_ctx(owner, ctx, BKind::Diverge, origin);
                 }
                 let target = if let Some(owner) = cb_owner {
                     Some(super::ForbidTarget::Owner(owner))
-                } else if matches!(actual_ty, Some(lang_ty::Ty::Callable(c)) if c.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Blocking))
+                } else if matches!(actual_ty, Some(lang_ty::Ty::Callable(c)) if c.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Block))
                 {
                     None
                 } else {
@@ -216,9 +216,9 @@ impl<'a> Collector<'a> {
                 if let Some(target) = target {
                     self.forbid_checks.push(super::ForbidCheck {
                         span: branch_node.span,
-                        behavior: lang_syntax::syntax::ForbiddenBehavior::Blocking,
+                        behavior: lang_syntax::syntax::ForbiddenBehavior::Block,
                         target,
-                        message: "callable argument does not satisfy `@no(blocking)` required by `Par::join`"
+                        message: "callable argument does not satisfy `@no(block)` required by `Par::join`"
                             .into(),
                         is_coercion: true,
                     });
@@ -348,7 +348,7 @@ impl<'a> Collector<'a> {
                             self.link_in_ctx(cb_owner, ctx, BKind::Gc, origin.clone());
                             self.link_in_ctx(cb_owner, ctx, BKind::Alloc, origin.clone());
                             self.link_in_ctx(cb_owner, ctx, BKind::Ctl, origin.clone());
-                            self.link_in_ctx(cb_owner, ctx, BKind::Blocking, origin.clone());
+                            self.link_in_ctx(cb_owner, ctx, BKind::Block, origin.clone());
                             self.link_in_ctx(cb_owner, ctx, BKind::Abort, origin.clone());
                             self.link_in_ctx(cb_owner, ctx, BKind::Diverge, origin.clone());
                             // Inside `defer`, `enter_cleanup` suspends the outer panic so
@@ -473,7 +473,7 @@ impl<'a> Collector<'a> {
                                 );
                             }
                             for behavior in [
-                                lang_syntax::syntax::ForbiddenBehavior::Blocking,
+                                lang_syntax::syntax::ForbiddenBehavior::Block,
                                 lang_syntax::syntax::ForbiddenBehavior::Panic,
                             ] {
                                 let target = if let Some(owner) = cb_owner {
@@ -804,10 +804,10 @@ impl<'a> Collector<'a> {
                             },
                         );
                     }
-                    if fb.may_blocking {
+                    if fb.may_block {
                         self.seed_in_ctx(
                             ctx,
-                            BKind::Blocking,
+                            BKind::Block,
                             RuleOrigin {
                                 at: Some(call_span),
                                 call: detail.clone(),
@@ -937,11 +937,11 @@ impl<'a> Collector<'a> {
             );
         }
         if !callee_call
-            .is_some_and(|c| c.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Blocking))
+            .is_some_and(|c| c.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Block))
         {
             self.seed_in_ctx(
                 ctx,
-                BKind::Blocking,
+                BKind::Block,
                 RuleOrigin {
                     at: Some(call_span),
                     call: None,
@@ -1055,7 +1055,7 @@ impl<'a> Collector<'a> {
             if !ctl_handled {
                 self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::Ctl, origin.clone());
             }
-            self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::Blocking, origin.clone());
+            self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::Block, origin.clone());
             self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::Panic, origin.clone());
             self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::Abort, origin.clone());
             self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::Diverge, origin);
@@ -1068,7 +1068,7 @@ impl<'a> Collector<'a> {
             if !ctl_handled {
                 self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::Ctl, origin.clone());
             }
-            self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::Blocking, origin.clone());
+            self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::Block, origin.clone());
             self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::Panic, origin.clone());
             self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::Abort, origin.clone());
             self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::Diverge, origin.clone());

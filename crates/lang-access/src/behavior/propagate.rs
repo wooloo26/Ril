@@ -51,10 +51,10 @@ impl<'a> Collector<'a> {
                     },
                 );
             }
-            if imported.may_blocking {
+            if imported.may_block {
                 self.seed(
                     owner,
-                    BKind::Blocking,
+                    BKind::Block,
                     RuleOrigin {
                         at: None,
                         call: Some(name.clone()),
@@ -224,7 +224,7 @@ impl<'a> Collector<'a> {
                             self.link(owner, Owner::Fn(caller_id), BKind::Gc, origin.clone());
                             self.link(owner, Owner::Fn(caller_id), BKind::Alloc, origin.clone());
                             self.link(owner, Owner::Fn(caller_id), BKind::Ctl, origin.clone());
-                            self.link(owner, Owner::Fn(caller_id), BKind::Blocking, origin.clone());
+                            self.link(owner, Owner::Fn(caller_id), BKind::Block, origin.clone());
                             self.link(owner, Owner::Fn(caller_id), BKind::Panic, origin.clone());
                             self.link(owner, Owner::Fn(caller_id), BKind::Abort, origin.clone());
                             self.link(owner, Owner::Fn(caller_id), BKind::Diverge, origin);
@@ -304,7 +304,7 @@ impl<'a> Collector<'a> {
                 self.link(handler_owner, caller_owner, BKind::Gc, origin.clone());
                 self.link(handler_owner, caller_owner, BKind::Alloc, origin.clone());
                 self.link(handler_owner, caller_owner, BKind::Ctl, origin.clone());
-                self.link(handler_owner, caller_owner, BKind::Blocking, origin.clone());
+                self.link(handler_owner, caller_owner, BKind::Block, origin.clone());
                 self.link(handler_owner, caller_owner, BKind::Panic, origin.clone());
                 for &post in &post_defers {
                     self.link(handler_owner, post, BKind::Panic, origin.clone());

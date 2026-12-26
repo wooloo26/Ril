@@ -3261,7 +3261,7 @@ fn main() @no(gc) -> () {
             Code::E0628,
             NoProfile::NOGC,
         ),
-        // 5. Par::join calling blocking `Channel::recv` -> E0534 (`@no(blocking)`)
+        // 5. Par::join calling blocking `Channel::recv` -> E0534 (`@no(block)`)
         (
             r#"
 use std/par

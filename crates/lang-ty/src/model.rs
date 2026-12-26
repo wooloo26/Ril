@@ -925,7 +925,7 @@ impl Callable {
                 ForbiddenBehavior::Gc,
                 ForbiddenBehavior::Alloc,
                 ForbiddenBehavior::Ctl,
-                ForbiddenBehavior::Blocking,
+                ForbiddenBehavior::Block,
                 ForbiddenBehavior::Panic,
                 ForbiddenBehavior::Abort,
                 ForbiddenBehavior::Diverge,

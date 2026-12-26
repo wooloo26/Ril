@@ -47,7 +47,7 @@ pub struct NoProfile {
     pub alloc: bool,
     pub io: bool,
     pub ctl: bool,
-    pub blocking: bool,
+    pub block: bool,
     pub panic: bool,
     pub abort: bool,
     pub diverge: bool,
@@ -59,7 +59,7 @@ impl NoProfile {
         alloc: false,
         io: false,
         ctl: false,
-        blocking: false,
+        block: false,
         panic: false,
         abort: false,
         diverge: false,
@@ -70,7 +70,7 @@ impl NoProfile {
         alloc: false,
         io: false,
         ctl: false,
-        blocking: false,
+        block: false,
         panic: false,
         abort: false,
         diverge: false,
@@ -81,7 +81,7 @@ impl NoProfile {
         alloc: true,
         io: false,
         ctl: false,
-        blocking: false,
+        block: false,
         panic: false,
         abort: false,
         diverge: false,
@@ -92,7 +92,7 @@ impl NoProfile {
         alloc: true,
         io: true,
         ctl: true,
-        blocking: true,
+        block: true,
         panic: true,
         abort: true,
         diverge: true,
@@ -107,7 +107,7 @@ impl NoProfile {
             || self.alloc
             || self.io
             || self.ctl
-            || self.blocking
+            || self.block
             || self.panic
             || self.abort
             || self.diverge)
@@ -120,7 +120,7 @@ impl NoProfile {
             alloc,
             io: self.io || other.io,
             ctl: self.ctl || other.ctl,
-            blocking: self.blocking || other.blocking,
+            block: self.block || other.block,
             panic: self.panic || other.panic,
             abort: self.abort || other.abort,
             diverge: self.diverge || other.diverge,
@@ -146,8 +146,8 @@ impl NoProfile {
                 ctl: true,
                 ..Self::NONE
             }),
-            "blocking" => Ok(Self {
-                blocking: true,
+            "block" => Ok(Self {
+                block: true,
                 ..Self::NONE
             }),
             "panic" => Ok(Self {
@@ -164,7 +164,7 @@ impl NoProfile {
             }),
             "all" => Ok(Self::ALL),
             _ => Err(format!(
-                "unknown built-in behavior {atom:?} in `no` (expected 'gc', 'alloc', 'io', 'ctl', 'blocking', 'panic', 'abort', 'diverge', or 'all')"
+                "unknown built-in behavior {atom:?} in `no` (expected 'gc', 'alloc', 'io', 'ctl', 'block', 'panic', 'abort', 'diverge', or 'all')"
             )),
         }
     }
@@ -175,7 +175,7 @@ impl NoProfile {
         for item in raw.split(',').map(str::trim) {
             if item.is_empty() {
                 return Err(format!(
-                    "empty entry in `--no {raw}` (expected 'gc', 'alloc', 'io', 'ctl', 'blocking', 'panic', 'abort', 'diverge', or 'all')"
+                    "empty entry in `--no {raw}` (expected 'gc', 'alloc', 'io', 'ctl', 'block', 'panic', 'abort', 'diverge', or 'all')"
                 ));
             }
             out = out.union(Self::parse_atom(item)?);
@@ -183,7 +183,7 @@ impl NoProfile {
         }
         if !any {
             return Err(
-                "expected at least one built-in behavior in `--no` ('gc', 'alloc', 'io', 'ctl', 'blocking', 'panic', 'abort', 'diverge', or 'all')"
+                "expected at least one built-in behavior in `--no` ('gc', 'alloc', 'io', 'ctl', 'block', 'panic', 'abort', 'diverge', or 'all')"
                     .to_owned(),
             );
         }
@@ -216,8 +216,8 @@ impl NoProfile {
         if self.ctl {
             out.push("ctl");
         }
-        if self.blocking {
-            out.push("blocking");
+        if self.block {
+            out.push("block");
         }
         if self.panic {
             out.push("panic");

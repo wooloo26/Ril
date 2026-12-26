@@ -100,7 +100,7 @@ impl<'a> Collector<'a> {
         }
         self.link_in_ctx(from, ctx, BKind::Alloc, origin.clone());
         self.link_in_ctx(from, ctx, BKind::Ctl, origin.clone());
-        self.link_in_ctx(from, ctx, BKind::Blocking, origin.clone());
+        self.link_in_ctx(from, ctx, BKind::Block, origin.clone());
         self.link_in_ctx(from, ctx, BKind::Panic, origin.clone());
         self.link_in_ctx(from, ctx, BKind::Abort, origin.clone());
         self.link_in_ctx(from, ctx, BKind::Diverge, origin);
@@ -430,9 +430,9 @@ impl<'a> Collector<'a> {
                 "may suspend via unhandled ctl",
             ));
         }
-        if no.blocking {
+        if no.block {
             behaviors.push((
-                lang_syntax::syntax::ForbiddenBehavior::Blocking,
+                lang_syntax::syntax::ForbiddenBehavior::Block,
                 "may block the OS thread",
             ));
         }
@@ -664,7 +664,7 @@ impl<'a> Collector<'a> {
                     c.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Alloc)
                 });
                 let vouched_no_blocking = call.is_some_and(|c| {
-                    c.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Blocking)
+                    c.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Block)
                 });
                 let has_io = call.is_some_and(|c| {
                     c.open_effects || c.direct_open_effects || c.effect_heads().any(|h| h == "io")
@@ -691,7 +691,7 @@ impl<'a> Collector<'a> {
                 if has_io && !vouched_no_blocking {
                     self.seed(
                         owner,
-                        BKind::Blocking,
+                        BKind::Block,
                         RuleOrigin {
                             at: None,
                             call: Some(name.clone()),
@@ -821,10 +821,10 @@ impl<'a> Collector<'a> {
                         },
                     );
                 }
-                if flags.contains(lang_hir::BehaviorFlags::MAY_BLOCKING) {
+                if flags.contains(lang_hir::BehaviorFlags::MAY_BLOCK) {
                     self.seed(
                         owner,
-                        BKind::Blocking,
+                        BKind::Block,
                         RuleOrigin {
                             at: None,
                             call: Some(name.clone()),

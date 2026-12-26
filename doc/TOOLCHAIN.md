@@ -26,12 +26,12 @@ This guide documents the `ril` CLI, `ril.toml` package manifest, compilation tar
 - `gc` — forbid GC heap allocation and select the standalone zero-GC runtime (valid on `native` and `c` targets).
 - `alloc` — forbid all dynamic allocation (implies `gc`; permits stack arrays, flat composites, and `Sys::Arena::fixed`).
 - `ctl` — forbid unhandled delimited `ctl` suspension.
-- `blocking` — forbid synchronous OS-thread-blocking host operations.
+- `block` — forbid synchronous OS-thread-blocking host operations.
 - `io` — forbid ambient host `@io`.
 - `panic` — forbid reachable runtime panics.
 - `abort` — forbid developer-controllable unrecoverable aborts.
 - `diverge` — forbid unproved non-termination.
-- `all` — shorthand for `gc,alloc,ctl,blocking,io,panic,abort,diverge`.
+- `all` — shorthand for `gc,alloc,ctl,block,io,panic,abort,diverge`.
 
 ### Standard Library Inspection (`ril inspect std`)
 
@@ -59,7 +59,7 @@ ril inspect std --no gc,panic --pretty
 name = "firmware"
 entry = "src/main.ril"
 target = "native"                 # "native" | "c" | "js/node" | "js/browser" | "py"
-no = ["gc", "panic", "diverge"]   # built-in lowercase atoms: "gc"|"alloc"|"ctl"|"blocking"|"io"|"panic"|"abort"|"diverge"|"all"
+no = ["gc", "panic", "diverge"]   # built-in lowercase atoms: "gc"|"alloc"|"ctl"|"block"|"io"|"panic"|"abort"|"diverge"|"all"
 
 [dependencies]
 protocol = "../protocol"
@@ -100,7 +100,7 @@ emit_dts = true
 inline_runtime = false
 ```
 
-- `package.no` accepts only built-in lowercase names (`"gc"`, `"alloc"`, `"ctl"`, `"blocking"`, `"io"`, `"panic"`, `"abort"`, `"diverge"`, `"all"`). User-defined `eff` aliases are valid in `.ril` source (`use @no(MyPolicy)`), not in `ril.toml`.
+- `package.no` accepts only built-in lowercase names (`"gc"`, `"alloc"`, `"ctl"`, `"block"`, `"io"`, `"panic"`, `"abort"`, `"diverge"`, `"all"`). User-defined `eff` aliases are valid in `.ril` source (`use @no(MyPolicy)`), not in `ril.toml`.
 - Including `"gc"` in `package.no` (or setting `target = "c"`, which implies `"gc"`) automatically strips the GC runtime on native builds and forbids `test.gc_stress = true`.
 - `[resources] roots` controls the allowlist for declarative `use "path" as NAME: str | bytes` embedding (per-file cap 4 MiB, per-package cap 32 MiB; `ril.toml`, `.git`, `.env*`, `*.ril`, `*.rili`, `*.pem`, `*.key`, `id_rsa`, `id_ed25519` are unconditionally denied).
 

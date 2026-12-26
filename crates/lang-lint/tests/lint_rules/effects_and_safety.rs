@@ -639,7 +639,7 @@ fn explicit_alloc_gc_and_forbid_justification_lints() -> Result<(), String> {
 
     // 3. `explicit_forbid_implicit_behavior` and `explicit_forbid_alloc_gc` default to Warn,
     //    require `-- <reason>` on allow directives, expand behavior aliases, and exempt
-    //    callback parameter types and `@no(ctl|blocking|Eff::Suspend)`.
+    //    callback parameter types and `@no(ctl|block|Eff::Suspend)`.
     let forbid_src = concat!(
         "use std/eff\n",
         "pub fn no_gc_unjustified(n: int) @no(gc) -> bool { n == 0 }\n",

@@ -29,7 +29,7 @@ pub struct FieldBehavior {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub may_ctl: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub may_blocking: bool,
+    pub may_block: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub may_panic: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -53,7 +53,7 @@ pub struct BehaviorSummary {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub may_ctl: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub may_blocking: bool,
+    pub may_block: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub may_panic: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -73,7 +73,7 @@ impl BehaviorSummary {
         !self.may_gc
             && !self.may_alloc
             && !self.may_ctl
-            && !self.may_blocking
+            && !self.may_block
             && !self.may_panic
             && !self.may_abort
             && !self.may_diverge
@@ -155,7 +155,7 @@ pub struct BehaviorWitnesses {
     pub may_gc: Vec<WitnessStep>,
     pub may_alloc: Vec<WitnessStep>,
     pub may_ctl: Vec<WitnessStep>,
-    pub may_blocking: Vec<WitnessStep>,
+    pub may_block: Vec<WitnessStep>,
     pub may_panic: Vec<WitnessStep>,
     pub may_abort: Vec<WitnessStep>,
     pub may_diverge: Vec<WitnessStep>,
@@ -283,7 +283,7 @@ enum BKind {
     GcAlloc,
     Alloc,
     Ctl,
-    Blocking,
+    Block,
     Panic,
     Abort,
     Diverge,
@@ -295,7 +295,7 @@ impl BKind {
             ForbiddenBehavior::Gc => Self::Gc,
             ForbiddenBehavior::Alloc => Self::Alloc,
             ForbiddenBehavior::Ctl => Self::Ctl,
-            ForbiddenBehavior::Blocking => Self::Blocking,
+            ForbiddenBehavior::Block => Self::Block,
             ForbiddenBehavior::Panic => Self::Panic,
             ForbiddenBehavior::Abort => Self::Abort,
             ForbiddenBehavior::Diverge => Self::Diverge,
@@ -535,7 +535,7 @@ pub(crate) fn analyze_with_plan(
     }
 
     // 2b. Package-level `no = [...]` enforcement on entrypoints (Bin) or public exports (Lib).
-    if no.gc || no.alloc || no.ctl || no.blocking || no.panic || no.abort || no.diverge {
+    if no.gc || no.alloc || no.ctl || no.block || no.panic || no.abort || no.diverge {
         collector.record_package_no_checks(no);
     }
 

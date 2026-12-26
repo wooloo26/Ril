@@ -131,7 +131,7 @@ impl<'a> Collector<'a> {
                     self.link_in_ctx(defer_owner, ctx, BKind::Gc, defer_origin.clone());
                     self.link_in_ctx(defer_owner, ctx, BKind::Alloc, defer_origin.clone());
                     self.link_in_ctx(defer_owner, ctx, BKind::Ctl, defer_origin.clone());
-                    self.link_in_ctx(defer_owner, ctx, BKind::Blocking, defer_origin.clone());
+                    self.link_in_ctx(defer_owner, ctx, BKind::Block, defer_origin.clone());
                     self.link_in_ctx(defer_owner, ctx, BKind::Panic, defer_origin.clone());
                     self.link_in_ctx(defer_owner, ctx, BKind::Abort, defer_origin.clone());
                     self.link_in_ctx(defer_owner, ctx, BKind::Diverge, defer_origin);

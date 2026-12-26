@@ -23,7 +23,7 @@ impl BehaviorFlags {
     pub const NONE: Self = Self(0);
     pub const MAY_GC: Self = Self(1 << 0);
     pub const MAY_OS_ALLOC: Self = Self(1 << 1);
-    pub const MAY_BLOCKING: Self = Self(1 << 2);
+    pub const MAY_BLOCK: Self = Self(1 << 2);
     pub const MAY_PANIC: Self = Self(1 << 3);
     pub const MAY_DIVERGE: Self = Self(1 << 4);
 
@@ -184,13 +184,13 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
     const NONE: BehaviorFlags = BehaviorFlags::NONE;
     const GC: BehaviorFlags = BehaviorFlags::MAY_GC;
     const OS_ALLOC: BehaviorFlags = BehaviorFlags::MAY_OS_ALLOC;
-    const BLOCKING: BehaviorFlags = BehaviorFlags::MAY_BLOCKING;
+    const BLOCK: BehaviorFlags = BehaviorFlags::MAY_BLOCK;
     const PANIC: BehaviorFlags = BehaviorFlags::MAY_PANIC;
     const DIVERGE: BehaviorFlags = BehaviorFlags::MAY_DIVERGE;
-    const GC_BLOCK: BehaviorFlags = GC.union(BLOCKING);
+    const GC_BLOCK: BehaviorFlags = GC.union(BLOCK);
     const GC_DIV: BehaviorFlags = GC.union(DIVERGE);
-    const GC_BLOCK_DIV: BehaviorFlags = GC.union(BLOCKING).union(DIVERGE);
-    const BLOCK_DIV: BehaviorFlags = BLOCKING.union(DIVERGE);
+    const GC_BLOCK_DIV: BehaviorFlags = GC.union(BLOCK).union(DIVERGE);
+    const BLOCK_DIV: BehaviorFlags = BLOCK.union(DIVERGE);
     &[
         // Core & Prelude
         prim("Prim", "len", Both, Some(Op::Len), Some(Len), NONE),
@@ -1055,7 +1055,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Runtime,
             Some(Op::SysWriteBuf),
             Some(SysWriteBuf),
-            BLOCKING,
+            BLOCK,
         ),
         prim(
             "Sys::Io",
@@ -1063,7 +1063,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Runtime,
             Some(Op::SysReadBuf),
             Some(SysReadBuf),
-            BLOCKING,
+            BLOCK,
         ),
         prim(
             "Sys::Io",
@@ -1071,7 +1071,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Runtime,
             Some(Op::SysFdOpen),
             Some(SysFdOpen),
-            BLOCKING,
+            BLOCK,
         ),
         prim(
             "Sys::Io",
@@ -1079,7 +1079,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Runtime,
             Some(Op::SysFdClose),
             Some(SysFdClose),
-            BLOCKING,
+            BLOCK,
         ),
         prim(
             "Sys::Io",
@@ -1087,7 +1087,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Runtime,
             Some(Op::SysFdPoll),
             Some(SysFdPoll),
-            BLOCKING,
+            BLOCK,
         ),
         prim(
             "Sys::Io",
@@ -1095,7 +1095,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Runtime,
             Some(Op::SysFdIoctl),
             Some(SysFdIoctl),
-            BLOCKING,
+            BLOCK,
         ),
         prim(
             "Net",
@@ -1572,7 +1572,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Runtime,
             None,
             Some(ChanSend),
-            BLOCKING,
+            BLOCK,
         ),
         prim(
             "Sync::Channel",
@@ -1580,7 +1580,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Runtime,
             None,
             Some(ChanSendNew),
-            BLOCKING,
+            BLOCK,
         ),
         prim(
             "Sync::Channel",
@@ -1604,7 +1604,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Runtime,
             None,
             Some(ChanRecv),
-            BLOCKING,
+            BLOCK,
         ),
         prim(
             "Sync::Channel",
@@ -1612,7 +1612,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Runtime,
             None,
             Some(ChanRecvNew),
-            BLOCKING,
+            BLOCK,
         ),
         prim(
             "Sync::Channel",
@@ -1778,7 +1778,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Runtime,
             Some(Op::RingWait),
             Some(RingWait),
-            BLOCKING,
+            BLOCK,
         ),
         prim("Ring", "finish_raw", Runtime, None, Some(RingFinish), NONE),
         prim(
