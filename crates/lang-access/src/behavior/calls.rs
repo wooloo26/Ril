@@ -1323,23 +1323,20 @@ impl<'a> Collector<'a> {
         for (cb_idx, &arg_expr) in args.iter().enumerate() {
             let arg_span = self.ast(ctx.file).expr(arg_expr).span;
             if let Some(lang_ty::Ty::Callable(c)) = self.program.types.get(&arg_span) {
-                let cb_heads = if !c.open_effects
-                    && !c.direct_open_effects
-                    && c.effect_vars.is_empty()
-                    && c.effect_infers.is_empty()
-                {
-                    let mut heads = Vec::new();
-                    for eff in &c.effects {
-                        for leaf in self.program.expand_pure_spread_effect(eff) {
-                            let base = leaf.split('<').next().unwrap_or(leaf.as_str());
-                            let head = base.rsplit("::").next().unwrap_or(base);
-                            heads.push(head.to_owned());
+                let cb_heads =
+                    if !c.open_effects && c.effect_vars.is_empty() && c.effect_infers.is_empty() {
+                        let mut heads = Vec::new();
+                        for eff in &c.effects {
+                            for leaf in self.program.expand_pure_spread_effect(eff) {
+                                let base = leaf.split('<').next().unwrap_or(leaf.as_str());
+                                let head = base.rsplit("::").next().unwrap_or(base);
+                                heads.push(head.to_owned());
+                            }
                         }
-                    }
-                    Some(heads)
-                } else {
-                    None
-                };
+                        Some(heads)
+                    } else {
+                        None
+                    };
                 self.wrapper_cb_sites.push((
                     ctx.owner,
                     ctx.active_post_defers.clone(),

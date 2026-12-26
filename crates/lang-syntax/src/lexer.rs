@@ -518,8 +518,6 @@ pub enum SigilModifier {
     StateReturn,
     /// `@io` (2 tokens)
     EffectIo,
-    /// `@fn` (2 tokens)
-    EffectFn,
     /// `@ctl` (2 tokens)
     EffectCtl,
     /// `@diverge` (2 tokens)
@@ -531,7 +529,7 @@ pub enum SigilModifier {
 }
 
 /// Classifies multi-token sigil-prefixed modifiers (`^mut`, `&^mut`, `&capture`, `&up`, `&return`,
-/// `@io`, `@fn`, `@&`) starting at `idx`, returning `(modifier, token_count)`.
+/// `@io`, `@&`) starting at `idx`, returning `(modifier, token_count)`.
 /// Shared by parser and LSP semantic tokens.
 pub fn sigil_modifier_at(
     tokens: &[Token],
@@ -563,7 +561,6 @@ pub fn sigil_modifier_at(
             _ => None,
         },
         Kind::At => match next.kind {
-            Kind::Keyword(Kw::Fn) => Some((SigilModifier::EffectFn, 2)),
             Kind::Ident(IdentKind::Value) if tok_slice(tokens, text, idx + 1) == Some("io") => {
                 Some((SigilModifier::EffectIo, 2))
             }

@@ -887,7 +887,6 @@ impl<'a> Checker<'a> {
             vars: row.vars.clone(),
             infers: Vec::new(),
             open: row.open,
-            direct_open: row.direct_open,
         };
         let mut stack = row.infers.clone();
         let mut seen = HashSet::new();
@@ -910,7 +909,6 @@ impl<'a> Checker<'a> {
                     stack.push(nested);
                 }
                 out.open |= bound.open;
-                out.direct_open |= bound.direct_open;
             }
         }
         out.concrete.sort();
@@ -928,11 +926,7 @@ impl<'a> Checker<'a> {
             .get(effect)
             .map(|inst| inst.definition)
             .or_else(|| self.hir.effect_by_label(effect));
-        def.is_some_and(|id| {
-            self.hir
-                .effect_operations(id)
-                .any(|op| self.hir.is_ctl_operation(op))
-        })
+        def.is_some_and(|id| self.hir.effect_has_ctl(id))
     }
 
     pub(super) fn normalize_cow<'b>(&self, ty: &'b Ty) -> Cow<'b, Ty> {
@@ -973,7 +967,6 @@ impl<'a> Checker<'a> {
                     vars: call.effect_vars.clone(),
                     infers: call.effect_infers.clone(),
                     open: call.open_effects,
-                    direct_open: call.direct_open_effects,
                 });
                 Some(Ty::Callable(Arc::new(Callable {
                     parameters: call
@@ -989,7 +982,6 @@ impl<'a> Checker<'a> {
                     effect_vars: row.vars,
                     effect_infers: Vec::new(),
                     open_effects: row.open,
-                    direct_open_effects: row.direct_open,
                     ..(**call).clone()
                 })))
             }

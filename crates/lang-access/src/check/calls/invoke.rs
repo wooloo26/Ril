@@ -862,7 +862,6 @@ impl<'p> Analyzer<'p> {
         };
         let may_perform_unhandled_effect = sig.is_some_and(|sig| {
             sig.open_effects
-                || sig.direct_open_effects
                 || !sig.effect_vars.is_empty()
                 || sig.effects.iter().any(|eff| has_unhandled(eff))
                 || sig

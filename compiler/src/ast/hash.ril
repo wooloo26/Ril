@@ -350,7 +350,6 @@ fn hash_params(via ast: Ast, mut h: Hasher, params: []Parameter) -> () {
 fn hash_obligations(via ast: Ast, mut h: Hasher, ob: Obligations) -> () {
     hash_paths(ast, mut h, ob.effects)
     mix_bool(mut h, ob.open_effects)
-    mix_bool(mut h, ob.direct_open_effects)
     hash_paths(ast, mut h, ob.forbids)
     let st = ob.state
     mix(mut h, len(st))

@@ -190,20 +190,16 @@ impl Checker<'_> {
             );
         }
         let call = Arc::new(call_val);
-        if call.open_effects || call.direct_open_effects || call.open_state {
+        if call.open_effects || call.open_state {
             self.error(
                 Code::E0547,
                 function.name.span,
-                "named definitions cannot declare bare '@', '@fn', or '&' on their outer arrow; put them on callback parameters or declare an explicit '<@E>' effect row parameter",
+                "named definitions cannot declare bare '@' or '&' on their outer arrow; put them on callback parameters or declare an explicit '<@E>' effect row parameter",
             );
         }
         if self.hir.operation_effect(id).is_some() {
-            let is_open_callable = |part: &Ty| {
-                matches!(
-                    part,
-                    Ty::Callable(c) if c.open_effects || c.direct_open_effects || c.open_state
-                )
-            };
+            let is_open_callable =
+                |part: &Ty| matches!(part, Ty::Callable(c) if c.open_effects || c.open_state);
             let has_open = call
                 .parameters
                 .iter()
@@ -372,7 +368,6 @@ impl Checker<'_> {
                 );
             }
             if call.open_effects
-                || call.direct_open_effects
                 || call.open_state
                 || !call.effects.is_empty()
                 || !call.effect_vars.is_empty()
@@ -1584,7 +1579,7 @@ impl Checker<'_> {
                 );
             }
         }
-        if obl.open_effects || obl.direct_open_effects || obl.open_state {
+        if obl.open_effects || obl.open_state {
             self.error(
                 Code::E0547,
                 fun.name.span,
@@ -1740,11 +1735,7 @@ impl Checker<'_> {
                             "Ffi::Cfn requires a zero-capture function type with an empty state set (no '&up', '&^mut', or '&capture')",
                         );
                     }
-                    if cb.open_effects
-                        || cb.direct_open_effects
-                        || !cb.effects.is_empty()
-                        || !cb.effect_vars.is_empty()
-                    {
+                    if cb.open_effects || !cb.effects.is_empty() || !cb.effect_vars.is_empty() {
                         self.error(
                             Code::E0616,
                             param_span,
@@ -1788,11 +1779,11 @@ impl Checker<'_> {
                 if caps.allows_callables
                     && let Ty::Callable(cb) = self.normalize(&param.ty)
                 {
-                    if cb.open_effects && !cb.direct_open_effects {
+                    if cb.is_unrestricted_open() {
                         self.error(
                             Code::E0547,
                             param_span,
-                            "decl callback parameters must not carry open ctl effects (use '@fn' or closed direct effects)",
+                            "decl callback parameters must not carry open ctl effects (use '@ @no(ctl)' or closed direct effects)",
                         );
                     }
                     if cb.effects.iter().any(|eff| {
@@ -2218,6 +2209,11 @@ impl Checker<'_> {
                         })
                         .cloned()
                         .collect();
+                    let k_forbid_behaviors = if !residual_open.0 && residual_open.1 {
+                        vec![syntax::ForbiddenBehavior::Ctl]
+                    } else {
+                        Vec::new()
+                    };
                     let k_ty = self.ctl_adt(Ty::Callable(Arc::new(Callable {
                         parameters: k_params,
                         result: ans.clone(),
@@ -2225,9 +2221,8 @@ impl Checker<'_> {
                         effects: residual_effects.to_vec(),
                         effect_vars: Vec::new(),
                         effect_infers: Vec::new(),
-                        open_effects: residual_open.0,
-                        direct_open_effects: residual_open.1,
-                        forbid_behaviors: Vec::new(),
+                        open_effects: residual_open.0 || residual_open.1,
+                        forbid_behaviors: k_forbid_behaviors,
                         forbid_effects: Vec::new(),
                         forbid_all_effects: false,
                         explicit_behaviors: Vec::new(),
@@ -2600,7 +2595,6 @@ impl Checker<'_> {
                     continue;
                 }
                 let has_forbidden_eff = callable.open_effects
-                    || callable.direct_open_effects
                     || !callable.effect_vars.is_empty()
                     || callable
                         .effects

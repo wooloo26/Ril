@@ -240,10 +240,7 @@ impl TestCollector<'_> {
                     };
 
                     let mut is_io = false;
-                    if callable.open_effects
-                        || callable.direct_open_effects
-                        || !callable.effect_vars.is_empty()
-                    {
+                    if callable.open_effects || !callable.effect_vars.is_empty() {
                         diagnostics.push(Diagnostic::error(
                             Code::E0612,
                             fun.name.span,

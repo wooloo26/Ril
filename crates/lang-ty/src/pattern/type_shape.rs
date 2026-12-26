@@ -386,11 +386,25 @@ impl Checker<'_> {
                     .collect();
                 eff_parts.sort();
                 eff_parts.dedup();
-                if obligations.direct_open_effects || effect_row.direct_open {
-                    eff_parts.push("@fn".into());
-                }
                 if obligations.open_effects || effect_row.open {
                     eff_parts.push("@".into());
+                }
+                if !obligations.forbids.is_empty() {
+                    let (forbid_row, forbid_behaviors, forbid_all) =
+                        self.expand_effect_paths(&mut ob_env, &obligations.forbids, true, true);
+                    if forbid_all.is_some() {
+                        eff_parts.push("@no(all)".into());
+                    } else {
+                        let mut no_parts: Vec<String> = forbid_row.concrete;
+                        for (b, _) in forbid_behaviors {
+                            no_parts.push(b.as_str().to_owned());
+                        }
+                        no_parts.sort();
+                        no_parts.dedup();
+                        if !no_parts.is_empty() {
+                            eff_parts.push(format!("@no({})", no_parts.join(",")));
+                        }
+                    }
                 }
                 if obligations.open_state {
                     eff_parts.push("&".into());

@@ -1570,7 +1570,7 @@ fn bad() @ -> () {}
 
 -- @case direct_open_effect_rejects_ctl_callback_is_e0616 compile-fail E0616
 eff Yield { fn step() @ctl -> () }
-fn run_direct(cb: fn() @fn -> ()) -> () {
+fn run_direct(cb: fn() @ @no(ctl) -> ()) -> () {
     defer cb()
 }
 fn bad() @Yield -> () {
@@ -3994,7 +3994,7 @@ fn bad() @Ask -> () {
 eff Ask {
     fn ask(x: int) @ctl -> int
 }
-fn take_direct(f: fn(int) @fn -> int) -> () { let _ = f }
+fn take_direct(f: fn(int) @ @no(ctl) -> int) -> () { let _ = f }
 fn bad() -> () {
     take_direct(Ask::ask)
     --          ^ E0616

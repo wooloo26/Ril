@@ -325,7 +325,6 @@ impl AstHasher {
     fn hash_obligations(&mut self, ast: &Ast, ob: &Obligations) {
         self.hash_paths(ast, &ob.effects);
         self.mix_bool(ob.open_effects);
-        self.mix_bool(ob.direct_open_effects);
         self.hash_paths(ast, &ob.forbids);
         self.mix(ob.state.len());
         for cl in &ob.state {

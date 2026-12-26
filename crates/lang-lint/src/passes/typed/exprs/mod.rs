@@ -629,7 +629,6 @@ pub(in crate::passes::typed) fn walk_expr(
             let empty_obligations = obligations.effects.is_empty()
                 && obligations.state.is_empty()
                 && !obligations.open_effects
-                && !obligations.direct_open_effects
                 && !obligations.open_state;
 
             // `prefer_accessor_shorthand`: `\x -> x.a.b` → `\.a.b`

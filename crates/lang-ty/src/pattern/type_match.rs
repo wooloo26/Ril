@@ -221,8 +221,9 @@ impl Checker<'_> {
                     }
                 }
                 let expected_row = self.effect_row_from_paths(env, &obligations.effects);
+                let (forbid_row, forbid_behavior_spans, forbid_all_span) =
+                    self.expand_effect_paths(env, &obligations.forbids, true, true);
                 let pat_open = obligations.open_effects || expected_row.open;
-                let pat_direct = obligations.direct_open_effects || expected_row.direct_open;
                 for req in &expected_row.concrete {
                     if !target_call
                         .effects
@@ -237,31 +238,61 @@ impl Checker<'_> {
                         return Ok(false);
                     }
                 }
-                if pat_open {
-                    // '@' matches any remaining effects.
-                } else if pat_direct {
-                    if !target_call.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Ctl) {
-                        if target_call.open_effects {
-                            return Ok(false);
-                        }
-                        let extra_ctl = target_call.effects.iter().any(|eff| {
-                            !expected_row
-                                .concrete
+                if forbid_all_span.is_some()
+                    && !target_call.forbid_all_effects
+                    && (target_call.open_effects
+                        || !target_call.effects.is_empty()
+                        || !target_call.effect_vars.is_empty()
+                        || !target_call.effect_infers.is_empty())
+                {
+                    return Ok(false);
+                }
+                for &(behavior, _) in &forbid_behavior_spans {
+                    if behavior == lang_syntax::syntax::ForbiddenBehavior::Ctl {
+                        if !target_call
+                            .forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Ctl)
+                        {
+                            if target_call.open_effects {
+                                return Ok(false);
+                            }
+                            let extra_ctl = target_call.effects.iter().any(|eff| {
+                                !expected_row
+                                    .concrete
+                                    .iter()
+                                    .any(|req| self.effect_covers(eff, req))
+                                    && self.effect_label_has_ctl(eff)
+                            }) || target_call
+                                .effect_vars
                                 .iter()
-                                .any(|req| self.effect_covers(eff, req))
-                                && self.effect_label_has_ctl(eff)
-                        }) || target_call
-                            .effect_vars
-                            .iter()
-                            .any(|v| !expected_row.vars.contains(v));
-                        if extra_ctl {
-                            return Ok(false);
+                                .any(|v| !expected_row.vars.contains(v));
+                            if extra_ctl {
+                                return Ok(false);
+                            }
                         }
+                    } else if !target_call.forbids_behavior(behavior) {
+                        return Ok(false);
                     }
-                } else if expected_row.concrete.is_empty()
+                }
+                for forbid_eff in &forbid_row.concrete {
+                    let target_forbids_it = target_call.forbid_all_effects
+                        || target_call.forbid_effects.iter().any(|af| {
+                            self.effect_covers(af, forbid_eff) || self.effect_covers(forbid_eff, af)
+                        });
+                    if !target_forbids_it
+                        && (target_call.open_effects
+                            || !target_call.effect_vars.is_empty()
+                            || target_call.effects.iter().any(|eff| {
+                                self.effect_covers(forbid_eff, eff)
+                                    || self.effect_covers(eff, forbid_eff)
+                            }))
+                    {
+                        return Ok(false);
+                    }
+                }
+                if !pat_open
+                    && expected_row.concrete.is_empty()
                     && expected_row.vars.is_empty()
                     && (target_call.open_effects
-                        || target_call.direct_open_effects
                         || !target_call.effects.is_empty()
                         || !target_call.effect_vars.is_empty()
                         || !target_call.effect_infers.is_empty())

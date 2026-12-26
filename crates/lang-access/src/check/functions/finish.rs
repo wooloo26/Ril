@@ -215,7 +215,7 @@ impl Analyzer<'_> {
                 for forbid in &sig.forbid_effects {
                     let missing_forbid = sig.parameters.iter().any(|param| {
                         param.ty.any_nested_callable(&|c| {
-                            (c.open_effects || c.direct_open_effects)
+                            c.open_effects
                                 && !(c.forbid_all_effects
                                     || c.forbid_effects.iter().any(|af| {
                                         self.program.effect_covers(af, forbid)
@@ -271,7 +271,7 @@ impl Analyzer<'_> {
                 self.error(
                     Code::E0616,
                     name,
-                    "open '@' callback may perform ctl and cannot be covered by '@fn'",
+                    "open '@' callback may perform ctl and cannot be covered by '@ @no(ctl)'",
                 );
             } else {
                 self.error(

@@ -225,7 +225,7 @@ impl Analyzer<'_> {
                     for &var in &actual.effect_vars {
                         self.use_effect_var(ctx, ledger, var, actual_direct, span);
                     }
-                    if actual.open_effects || actual.direct_open_effects {
+                    if actual.open_effects {
                         self.use_open_effect(ctx, ledger, actual_direct, span);
                     }
                 }

@@ -111,7 +111,6 @@ pub let type Obligations(.{
     effects: []Path = [],
     effect_spans: []Span = [],
     open_effects: bool = false,
-    direct_open_effects: bool = false,
     forbids: []Path = [],
     state: []StateClause = [],
     open_state: bool = false,

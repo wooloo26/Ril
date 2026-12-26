@@ -689,9 +689,7 @@ impl Checker<'_> {
             );
         }
         let open_effects = signature.obligations.open_effects || effect_row.open;
-        let direct_open_effects =
-            signature.obligations.direct_open_effects || effect_row.direct_open;
-        if forbid_all_effects && (open_effects || direct_open_effects) {
+        if forbid_all_effects && open_effects {
             self.error(
                 Code::E0628,
                 forbid_all_span.unwrap_or(signature.arrow_span),
@@ -706,7 +704,6 @@ impl Checker<'_> {
             effect_vars,
             effect_infers,
             open_effects,
-            direct_open_effects,
             forbid_behaviors,
             forbid_effects,
             forbid_all_effects,

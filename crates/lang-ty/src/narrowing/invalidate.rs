@@ -176,7 +176,6 @@ impl Checker<'_> {
                             || sig.has_open_effect_or_state_param()
                             || sig.state.contains(&crate::StateClause::Share);
                         let has_effects = sig.open_effects
-                            || sig.direct_open_effects
                             || !sig.effect_vars.is_empty()
                             || !sig.effect_infers.is_empty()
                             || sig.effects.iter().any(|e| e != "io")

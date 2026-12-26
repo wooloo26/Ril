@@ -58,9 +58,6 @@ fn label(hir: &Program, definition: DefinitionId, arguments: &[GenericValue]) ->
                 for &v in &row.vars {
                     parts.push(format!("@{}", hir.definition(v).name.value));
                 }
-                if row.direct_open {
-                    parts.push("@fn".into());
-                }
                 if row.open {
                     parts.push("@".into());
                 }
@@ -435,7 +432,6 @@ impl Checker<'_> {
             true,
         );
         raw.open |= function.signature.obligations.open_effects;
-        raw.direct_open |= function.signature.obligations.direct_open_effects;
         Some(self.normalize_effect_row(&raw))
     }
 }

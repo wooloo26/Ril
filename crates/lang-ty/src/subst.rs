@@ -14,7 +14,6 @@ pub(super) fn substitute_effect_row(
         vars: Vec::new(),
         infers: row.infers.clone(),
         open: row.open,
-        direct_open: row.direct_open,
     };
     for &var in &row.vars {
         if let Some(GenericValue::Effects(bound)) = generics.get(&var) {
@@ -56,7 +55,6 @@ pub(super) fn substitute_eval(
                     vars: call.effect_vars.clone(),
                     infers: call.effect_infers.clone(),
                     open: call.open_effects,
-                    direct_open: call.direct_open_effects,
                 },
                 generics,
             );
@@ -74,7 +72,6 @@ pub(super) fn substitute_eval(
                 effect_vars: row.vars,
                 effect_infers: row.infers,
                 open_effects: row.open,
-                direct_open_effects: row.direct_open,
                 ..(**call).clone()
             })))
         }
@@ -328,7 +325,6 @@ pub(super) fn unknown_callable() -> Callable {
         effect_vars: Vec::new(),
         effect_infers: Vec::new(),
         open_effects: false,
-        direct_open_effects: false,
         forbid_behaviors: Vec::new(),
         forbid_effects: Vec::new(),
         forbid_all_effects: false,

@@ -633,7 +633,6 @@ pub struct EffectRow {
     pub vars: Vec<DefinitionId>,
     pub infers: Vec<usize>,
     pub open: bool,
-    pub direct_open: bool,
 }
 
 impl EffectRow {
@@ -645,11 +644,7 @@ impl EffectRow {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.concrete.is_empty()
-            && self.vars.is_empty()
-            && self.infers.is_empty()
-            && !self.open
-            && !self.direct_open
+        self.concrete.is_empty() && self.vars.is_empty() && self.infers.is_empty() && !self.open
     }
 
     pub fn merge(&mut self, other: &Self) {
@@ -669,7 +664,6 @@ impl EffectRow {
             }
         }
         self.open |= other.open;
-        self.direct_open |= other.direct_open;
         self.concrete.sort();
         self.vars.sort();
         self.infers.sort();
@@ -845,7 +839,6 @@ pub struct Callable {
     pub effect_vars: Vec<DefinitionId>,
     pub effect_infers: Vec<usize>,
     pub open_effects: bool,
-    pub direct_open_effects: bool,
     pub forbid_behaviors: Vec<lang_syntax::syntax::ForbiddenBehavior>,
     pub forbid_effects: Vec<String>,
     pub forbid_all_effects: bool,
@@ -902,11 +895,18 @@ impl Callable {
             .any(|param| param.ty.contains_open_effect_or_state_callable())
     }
 
+    pub fn is_direct_open(&self) -> bool {
+        self.open_effects && self.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Ctl)
+    }
+
+    pub fn is_unrestricted_open(&self) -> bool {
+        self.open_effects && !self.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Ctl)
+    }
+
     pub fn forbids_behavior(&self, b: lang_syntax::syntax::ForbiddenBehavior) -> bool {
         use lang_syntax::syntax::ForbiddenBehavior;
         self.forbid_all_effects
             || self.forbid_behaviors.contains(&b)
-            || (b == ForbiddenBehavior::Ctl && self.direct_open_effects)
             || (b == ForbiddenBehavior::Gc
                 && self.forbid_behaviors.contains(&ForbiddenBehavior::Alloc))
     }
@@ -931,9 +931,6 @@ impl Callable {
             ]
         } else {
             let mut out = self.forbid_behaviors.clone();
-            if self.direct_open_effects && !out.contains(&ForbiddenBehavior::Ctl) {
-                out.push(ForbiddenBehavior::Ctl);
-            }
             if out.contains(&ForbiddenBehavior::Alloc) && !out.contains(&ForbiddenBehavior::Gc) {
                 out.push(ForbiddenBehavior::Gc);
             }
@@ -944,25 +941,19 @@ impl Callable {
 
 impl Ty {
     pub fn contains_open_effect_callable(&self) -> bool {
-        self.any_nested_callable(&|c| {
-            c.open_effects && !c.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Ctl)
-        })
+        self.any_nested_callable(&Callable::is_unrestricted_open)
     }
 
     pub fn contains_direct_open_effect_callable(&self) -> bool {
-        self.any_nested_callable(&|c| {
-            c.direct_open_effects
-                || (c.open_effects
-                    && c.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Ctl))
-        })
+        self.any_nested_callable(&Callable::is_direct_open)
     }
 
     pub fn contains_any_open_effect_callable(&self) -> bool {
-        self.any_nested_callable(&|c| c.open_effects || c.direct_open_effects)
+        self.any_nested_callable(&|c| c.open_effects)
     }
 
     pub fn contains_open_effect_or_state_callable(&self) -> bool {
-        self.any_nested_callable(&|c| c.open_effects || c.direct_open_effects || c.open_state)
+        self.any_nested_callable(&|c| c.open_effects || c.open_state)
     }
 
     pub fn any_nested_callable(&self, pred: &impl Fn(&Callable) -> bool) -> bool {

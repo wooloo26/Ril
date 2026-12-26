@@ -363,7 +363,6 @@ pkg fn parse_obligations(allow_method_up: bool = false) @Parser -> new !<Obligat
     let mut effects: []Path = []
     let mut effect_spans: []Span = []
     var open_effects = false
-    var direct_open_effects = false
     let mut forbids: []Path = []
     let mut state: []StateClause = []
     var open_state = false
@@ -375,9 +374,11 @@ pkg fn parse_obligations(allow_method_up: bool = false) @Parser -> new !<Obligat
             let at_span = State::last_span()
             let cur_tok = State::current()
             if State::text() == "fn" && cur_tok.tight_left {
-                let _ = State::bump_span()
-                direct_open_effects = true
-                recur()
+                return Err(Diag::error(
+                    Code::E0120,
+                    Spans::join(at_span, State::cur_span()),
+                    "unexpected keyword 'fn' after '@'; use '@ @no(ctl)' for direct-only open effects",
+                ))
             }
             if State::text() == "no" && cur_tok.tight_left &&
                 cur_tok.kind == Kind::Ident(IdentKind::Value) {
@@ -463,7 +464,6 @@ pkg fn parse_obligations(allow_method_up: bool = false) @Parser -> new !<Obligat
         effects,
         effect_spans,
         open_effects,
-        direct_open_effects,
         forbids,
         state,
         open_state,

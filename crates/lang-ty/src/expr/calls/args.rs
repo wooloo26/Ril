@@ -567,7 +567,6 @@ impl Checker<'_> {
         if is_ctl_transfer
             || is_effect_op
             || call.open_effects
-            || call.direct_open_effects
             || call.has_open_effect_or_state_param()
             || !call.effect_vars.is_empty()
             || !call.effect_infers.is_empty()
@@ -798,16 +797,15 @@ impl Checker<'_> {
                 vars: call.effect_vars.clone(),
                 infers: call.effect_infers.clone(),
                 open: call.open_effects,
-                direct_open: call.direct_open_effects,
             });
             (row.concrete, row.vars)
         };
         if !env.flags.shadow {
             env.flow.effects.effects_seen.extend(effects);
             env.flow.effects.effect_vars_seen.extend(effect_vars);
-            if call.open_effects {
+            if call.is_unrestricted_open() {
                 env.flow.effects.open_effects_seen = true;
-            } else if call.direct_open_effects {
+            } else if call.is_direct_open() {
                 env.flow.effects.direct_open_effects_seen = true;
             }
             for (index, param) in call.parameters.iter().enumerate() {

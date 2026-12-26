@@ -75,8 +75,6 @@ impl fmt::Display for Display<'_> {
                                 }
                                 if row.open {
                                     parts.push("@".into());
-                                } else if row.direct_open {
-                                    parts.push("@fn".into());
                                 }
                                 if parts.is_empty() {
                                     f.write_str("@()")?;
@@ -142,9 +140,6 @@ impl fmt::Display for Display<'_> {
                 }
                 for &var in &call.effect_vars {
                     write!(f, " @{}", self.hir.definition(var).name.value)?;
-                }
-                if call.direct_open_effects {
-                    f.write_str(" @fn")?;
                 }
                 if call.open_effects {
                     f.write_str(" @")?;

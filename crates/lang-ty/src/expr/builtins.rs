@@ -418,7 +418,6 @@ impl Checker<'_> {
                             Expr::Closure { .. }
                         )
                     }) && (call.open_effects
-                        || call.direct_open_effects
                         || !call.effects.is_empty()
                         || !call.effect_vars.is_empty())
                     {

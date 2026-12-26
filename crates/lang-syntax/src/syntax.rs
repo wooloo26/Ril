@@ -368,7 +368,6 @@ pub struct Obligations {
     pub effects: Vec<Path>,
     pub effect_spans: Vec<Span>,
     pub open_effects: bool,
-    pub direct_open_effects: bool,
     pub forbids: Vec<Path>,
     pub state: Vec<StateClause>,
     pub open_state: bool,

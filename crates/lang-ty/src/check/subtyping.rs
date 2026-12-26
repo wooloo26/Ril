@@ -750,7 +750,6 @@ impl Checker<'_> {
                         vars: a.effect_vars.clone(),
                         infers: Vec::new(),
                         open: a.open_effects,
-                        direct_open: a.direct_open_effects,
                     });
                 }
             }
@@ -763,7 +762,6 @@ impl Checker<'_> {
                         vars: b.effect_vars.clone(),
                         infers: Vec::new(),
                         open: b.open_effects,
-                        direct_open: b.direct_open_effects,
                     });
                 }
             }
@@ -782,7 +780,6 @@ impl Checker<'_> {
             b_forbid_eff.sort();
             b_forbid_eff.dedup();
             a.open_effects == b.open_effects
-                && a.direct_open_effects == b.direct_open_effects
                 && a.effects == b.effects
                 && a.effect_vars == b.effect_vars
                 && a.forbid_all_effects == b.forbid_all_effects
@@ -902,34 +899,14 @@ impl Checker<'_> {
                         vars: extra_vars.clone(),
                         infers: extra_infers.clone(),
                         open: actual.open_effects,
-                        direct_open: actual.direct_open_effects,
                     });
                 }
             }
             true
         } else if expected.open_effects {
             true
-        } else if expected.direct_open_effects {
-            actual.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Ctl)
-                || (!actual.open_effects
-                    && actual
-                        .effects
-                        .iter()
-                        .flat_map(|eff| self.expand_pure_spread_effect(eff))
-                        .all(|eff| {
-                            expected
-                                .effects
-                                .iter()
-                                .any(|cover| self.effect_covers(cover, &eff))
-                                || !self.effect_label_has_ctl(&eff)
-                        })
-                    && actual
-                        .effect_vars
-                        .iter()
-                        .all(|v| expected.effect_vars.contains(v)))
         } else {
             !actual.open_effects
-                && !actual.direct_open_effects
                 && actual
                     .effects
                     .iter()
@@ -964,18 +941,14 @@ impl Checker<'_> {
                     .iter()
                     .all(|v| expected.effect_vars.contains(v)));
         let forbid_effects_ok = if expected.forbid_all_effects {
-            !actual.open_effects
-                && !actual.direct_open_effects
-                && actual.effects.is_empty()
-                && actual.effect_vars.is_empty()
+            !actual.open_effects && actual.effects.is_empty() && actual.effect_vars.is_empty()
         } else {
             expected.forbid_effects.iter().all(|forbid_eff| {
                 let actual_forbids_it = actual.forbid_all_effects
                     || actual.forbid_effects.iter().any(|af| {
                         self.effect_covers(af, forbid_eff) || self.effect_covers(forbid_eff, af)
                     });
-                let open_ok =
-                    (!actual.open_effects && !actual.direct_open_effects) || actual_forbids_it;
+                let open_ok = !actual.open_effects || actual_forbids_it;
                 let concrete_ok = actual
                     .effects
                     .iter()
@@ -1332,7 +1305,7 @@ impl Checker<'_> {
                 let mut diag = Diagnostic::error(
                     Code::E0616,
                     span,
-                    "callable using ctl effect cannot be passed to a '@fn' or '@no(ctl)' target",
+                    "callable using ctl effect cannot be passed to a '@no(ctl)' target",
                 );
                 if !ctl_effs.is_empty() || !ctl_vars.is_empty() {
                     let mut items: Vec<String> =
@@ -1344,13 +1317,13 @@ impl Checker<'_> {
                     ));
                 } else {
                     diag = diag.with_help(
-                        "widen the target to '@' or restrict the callback with '@fn' / '@no(ctl)'",
+                        "widen the target to '@' or restrict the callback with '@no(ctl)'",
                     );
                 }
                 return diag;
             }
         }
-        if !expected.open_effects && !expected.direct_open_effects {
+        if !expected.open_effects {
             let mut missing: Vec<String> = actual
                 .effects
                 .iter()
@@ -1364,9 +1337,11 @@ impl Checker<'_> {
                 }
             }
             if actual.open_effects {
-                missing.push("@".into());
-            } else if actual.direct_open_effects {
-                missing.push("@fn".into());
+                missing.push(if actual.is_direct_open() {
+                    "@ @no(ctl)".into()
+                } else {
+                    "@".into()
+                });
             }
             missing.sort();
             missing.dedup();
@@ -1493,18 +1468,14 @@ impl Checker<'_> {
             );
         }
         let forbid_effects_ok = if expected.forbid_all_effects {
-            !actual.open_effects
-                && !actual.direct_open_effects
-                && actual.effects.is_empty()
-                && actual.effect_vars.is_empty()
+            !actual.open_effects && actual.effects.is_empty() && actual.effect_vars.is_empty()
         } else {
             expected.forbid_effects.iter().all(|forbid_eff| {
                 let actual_forbids_it = actual.forbid_all_effects
                     || actual.forbid_effects.iter().any(|af| {
                         self.effect_covers(af, forbid_eff) || self.effect_covers(forbid_eff, af)
                     });
-                let open_ok =
-                    (!actual.open_effects && !actual.direct_open_effects) || actual_forbids_it;
+                let open_ok = !actual.open_effects || actual_forbids_it;
                 let concrete_ok = actual
                     .effects
                     .iter()

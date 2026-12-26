@@ -309,9 +309,7 @@ pkg fn print_obligations(
     method_up_mode: Mode = Mode::Plain,
     is_ctl: bool = false,
 ) @Fmt -> DocId {
-    if !is_ctl && ob.open_effects && !ob.direct_open_effects && ob.open_state &&
-        len(ob.effects) == 0 &&
-        len(ob.state) == 0 &&
+    if !is_ctl && ob.open_effects && ob.open_state && len(ob.effects) == 0 && len(ob.state) == 0 &&
         len(ob.forbids) == 0 {
         return Context::text("@&")
     }
@@ -323,9 +321,6 @@ pkg fn print_obligations(
         let at = Context::text("@")
         let p = print_path(eff_path)
         push_spaced(mut parts, Context::concat([at, p]))
-    }
-    if ob.direct_open_effects {
-        push_spaced(mut parts, Context::text("@fn"))
     }
     if ob.open_effects {
         push_spaced(mut parts, Context::text("@"))

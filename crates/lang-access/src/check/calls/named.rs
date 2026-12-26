@@ -25,7 +25,7 @@ impl<'program> Analyzer<'program> {
             charge,
         } = arg;
         match formal_ty {
-            Ty::Callable(formal_cb) if formal_cb.open_effects || formal_cb.direct_open_effects => {
+            Ty::Callable(formal_cb) if formal_cb.open_effects => {
                 let formal_covered: &[String] = formal_cb.effects.as_slice();
                 let formal_direct_only =
                     formal_cb.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Ctl);
@@ -35,7 +35,7 @@ impl<'program> Analyzer<'program> {
                     self.error(
                         Code::E0616,
                         arg_span,
-                        "callable using unhandled ctl effect cannot be passed to a '@no(ctl)' or '@fn' parameter",
+                        "callable using unhandled ctl effect cannot be passed to a '@no(ctl)' parameter",
                     );
                 }
                 if !charge {
@@ -74,7 +74,7 @@ impl<'program> Analyzer<'program> {
                     for &var in &actual.effect_vars {
                         self.use_effect_var(ctx, ledger, var, actual_direct, arg_span);
                     }
-                    if actual.open_effects || actual.direct_open_effects {
+                    if actual.open_effects {
                         self.use_open_effect(ctx, ledger, actual_direct, arg_span);
                     }
                 }
@@ -107,7 +107,6 @@ impl<'program> Analyzer<'program> {
                             })
                     })
                     || matches!(arg_ty, Ty::Callable(actual) if actual.open_effects
-                    || actual.direct_open_effects
                     || !actual.effect_vars.is_empty()
                     || actual.effects.iter().any(|eff| {
                         eff != "io"
@@ -904,7 +903,7 @@ impl<'program> Analyzer<'program> {
             for &var in &signature.effect_vars {
                 self.use_effect_var(ctx, ledger, var, sig_direct, span);
             }
-            if signature.open_effects || signature.direct_open_effects {
+            if signature.open_effects {
                 self.use_open_effect(ctx, ledger, sig_direct, span);
             }
         }

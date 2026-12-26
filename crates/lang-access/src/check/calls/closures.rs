@@ -192,7 +192,7 @@ impl Analyzer<'_> {
                 for &var in &sig.effect_vars {
                     self.use_effect_var(&effect_ctx, ledger, var, sig_direct, rhs_span);
                 }
-                if sig.open_effects || sig.direct_open_effects {
+                if sig.open_effects {
                     self.use_open_effect(&effect_ctx, ledger, sig_direct, rhs_span);
                 }
             }
@@ -502,7 +502,7 @@ impl Analyzer<'_> {
                 },
             );
         }
-        if obligations.open_effects || obligations.direct_open_effects || obligations.open_state {
+        if obligations.open_effects || obligations.open_state {
             self.error(
                 Code::E0547,
                 node.span,

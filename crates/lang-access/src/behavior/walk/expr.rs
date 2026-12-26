@@ -950,7 +950,6 @@ impl<'a> Collector<'a> {
             .any(|p| crate::check::carries_callable(self.program, &p.ty));
         let has_non_io_effects = c.effect_heads().any(|e| e != "io")
             || c.open_effects
-            || c.direct_open_effects
             || !c.effect_vars.is_empty()
             || !c.effect_infers.is_empty();
         !has_callable_param && !has_non_io_effects
@@ -1117,9 +1116,14 @@ impl<'a> Collector<'a> {
                 ops.insert(format!("@{name}"));
             }
             if c.open_effects {
-                ops.insert("@".into());
-            } else if c.direct_open_effects {
-                ops.insert("@fn".into());
+                ops.insert(
+                    if c.is_direct_open() {
+                        "@ @no(ctl)"
+                    } else {
+                        "@"
+                    }
+                    .into(),
+                );
             }
         }
         ops.into_iter().collect()

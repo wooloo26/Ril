@@ -713,7 +713,7 @@ fn compose<A, B, C, @E>(f: fn(A) @E -> B, g: fn(B) @E -> C) &capture -> fn(A) @E
     \x -> g(f(x))
 }
 
-fn with_direct_cleanup(cb: fn() @fn -> ()) -> () {
+fn with_direct_cleanup(cb: fn() @ @no(ctl) -> ()) -> () {
     defer cb()
 }
 
@@ -751,7 +751,7 @@ fn main() -> () {
     let r = Route<@Log>.{ handle: \n -> { Log::emit("route"); n + 7 } }
     assert(run_route(r, 3) == 10)
 
-    -- 5. @fn and <@E> with @no(ctl) inside defer
+    -- 5. @ @no(ctl) and <@E> with @no(ctl) inside defer
     with_direct_cleanup(\-> Log::emit("d1"))
     with_direct_row(\-> Log::emit("d2"))
 

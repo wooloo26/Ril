@@ -168,7 +168,7 @@ fn connect_port(raw: str) -> new !<int, str> {
 4. **Implicit behavioral analysis (`@gc`, `@alloc`, `@ctl`, `@block`, `@panic`, `@abort`, `@diverge`) and `@no(...)` contracts**: Interprocedural analysis infers implicit behavioral properties without requiring source-level coloring on ordinary functions:
    - `@gc`: reachable GC heap allocations, unproved `int` arithmetic that may require arbitrary-precision allocation outside signed 63-bit machine-integer bounds (`-2^62 ..= 2^62 - 1`), dynamic slice/string/bytes allocations, escaping mutable closures (`&up`/`&^mut`), or resumable `@ctl` stack suspension. Non-escaping fixed-size `[N]T` scalar arrays, flat zero-GC composites (`Record`, `Tuple`, `Option`, `Result`, flat `Sum`, and flat `derive` up to 512 bytes), non-escaping closures and closed pure/read-only escaping closures, `eff fn` handlers and abort-only `fn ... @ctl -> never` handlers, packed linear `Sys::Buffer<T>` handles (`Sys::Buf::ElemTarget`), and flat allocations inside `Sys::Arena::{fixed, frame, scoped, in_region}` bump-region boundary functions do not trigger `@gc` and remain orthogonal to `SharedObject` (`-> new`) so generic code stays uncolored.
    - `@alloc`: any dynamic heap allocation, including both GC heap allocations and manual OS allocator calls (`Sys::Buf::alloc`, `Sys::Buf::resize`, `Sys::Arena::{create, frame, scoped}`, unvouched foreign `decl` calls). Strictly ordered with `gc => alloc`: `@no(gc)` forbids GC allocation while permitting manual OS buffers/arenas, whereas `@no(alloc)` implies `@no(gc)` and forbids all dynamic allocation (while still permitting stack arrays, flat composites, and `Sys::Arena::fixed(mut backing)` over caller-owned byte storage).
-   - `@ctl`: unhandled delimited `@ctl` suspension (handled locally by `with @ctl` handlers). `@fn` is shorthand for `@ @no(ctl)`, and polymorphic direct-only effect rows write `<@E> ... @E @no(ctl)`.
+   - `@ctl`: unhandled delimited `@ctl` suspension (handled locally by `with @ctl` handlers). Direct-only open effect bounds write `@ @no(ctl)`, and polymorphic direct-only effect rows write `<@E> ... @E @no(ctl)`.
    - `@block`: synchronous OS-thread-blocking host operations (console/file/process/network/sleep intrinsics and `@io` `decl` calls not vouched `@no(block)`).
    - `@panic`: reachable runtime panics.
    - `@abort`: developer-controllable unrecoverable aborts — runtime recursive call cycles (`recur` compiles to constant-space jumps and never overflows the stack; left shifts are statically bounded to `0..=65536` via `E0361`; `E0627` statically eliminates user `defer` panics).
@@ -558,8 +558,8 @@ RecordFieldList     ::= RecordTail
 RecordField         ::= RecordMethodField
                       | { MetaAttr } [ RepVisibility ] [ RecordFieldMode ] FieldLabel ( ":" TypeExpression | StaticProof { StaticProof } ) [ "=" Expression ]
 RecordMethodField   ::= { MetaAttr } [ RepVisibility ] [ "var" ] "fn" FieldLabel "(" [ ParameterTypeList ] ")" [ MethodCallableAnnot ] "->" ReturnType
-MethodCallableAnnot ::= EffectAnnot [ "@" | "@fn" ] [ MethodStateAnnot ]
-                      | ( "@" | "@fn" ) [ MethodStateAnnot ]
+MethodCallableAnnot ::= EffectAnnot [ "@" ] [ MethodStateAnnot ]
+                      | "@" [ MethodStateAnnot ]
                       | MethodStateAnnot
 MethodStateAnnot    ::= MethodStateClause { MethodStateClause }
 MethodStateClause   ::= "&up(" ( "ref" | "mut" | "^mut" ) ")" | "&^mut" | "&capture" | ReturnDependencyGroup
@@ -1940,12 +1940,12 @@ The compiler infers complete effects and provenance for every callable body:
 
 #### Closed, Open, and Polymorphic Effect and State Sets
 
-- **Closed vs. open bounds (`E0547`, `E0616`)**: Omitted sets are closed empty (`@()` denotes the empty effect row in generic arguments). `@` (any effects, including `ctl`), `@fn` (direct effects only: `@io` and `fn` ops, forbidding `ctl`, `E0616`), `&`, and `@&` open compiler-tracked bounds on `CallableType` in parameters, record fields, and collection elements (`E0547` on `EffectOpDecl`, outer arrows of named definitions, or local `where` functions capturing open-effect callables via `&up(...)`).
-- **Call-site propagation & local discharge (`E0534`)**: Named functions taking open-effect callback parameters propagate invoked callback effects automatically at each call site without repeating `@`/`@fn` on the outer arrow, while effects handled locally inside the body (`fn f(cb: fn() @Clock @ -> T) -> T`) are discharged from the caller. Such functions require direct application (`E0534` as first-class values; wrap in a closure or use `<@E>` instead).
+- **Closed vs. open bounds (`E0547`, `E0616`)**: Omitted sets are closed empty (`@()` denotes the empty effect row in generic arguments). `@` (any effects, including `ctl`; combine with `@no(ctl)` for direct-only effects forbidding `ctl`, `E0616`), `&`, and `@&` open compiler-tracked bounds on `CallableType` in parameters, record fields, and collection elements (`E0547` on `EffectOpDecl`, outer arrows of named definitions, or local `where` functions capturing open-effect callables via `&up(...)`).
+- **Call-site propagation & local discharge (`E0534`)**: Named functions taking open-effect callback parameters propagate invoked callback effects automatically at each call site without repeating `@` on the outer arrow, while effects handled locally inside the body (`fn f(cb: fn() @Clock @ -> T) -> T`) are discharged from the caller. Such functions require direct application (`E0534` as first-class values; wrap in a closure or use `<@E>` instead).
 
-When multiple callbacks, stored types, first-class higher-order values, or `eff` declarations must share or return the same polymorphic effect row, declare an explicit flat idempotent effect row parameter `<@E>` (and combine with `@no(ctl)` for direct-only rows): `@` is syntactic sugar for an anonymous `<@E>`, and `@fn` is syntactic sugar for `@ @no(ctl)`. Underlying effects, state obligations, and provenance remain tracked through bindings, records, collections, and module interfaces and are charged at every call site.
+When multiple callbacks, stored types, first-class higher-order values, or `eff` declarations must share or return the same polymorphic effect row, declare an explicit flat idempotent effect row parameter `<@E>` (and combine with `@no(ctl)` for direct-only rows): `@` is syntactic sugar for an anonymous `<@E>`. Underlying effects, state obligations, and provenance remain tracked through bindings, records, collections, and module interfaces and are charged at every call site.
 
-Access modes remain orthogonal to `@`/`@fn`/`&`/`@&`: immutable fields/bindings forbid `&up` (`E0535`) while admitting any `@Eff`; mutable `&up` closures require `mut`/`^mut`/`M`/`via` storage; linear `Ctl<...>` continuations are mode-free (`E0402`/`E0532`) and live in plain mode-free bindings, records, sums, arrays, and maps (`[]Ctl<...>`, `[K: Ctl<...>]`, `.{ k: Ctl<...> }`).
+Access modes remain orthogonal to `@`/`&`/`@&`: immutable fields/bindings forbid `&up` (`E0535`) while admitting any `@Eff`; mutable `&up` closures require `mut`/`^mut`/`M`/`via` storage; linear `Ctl<...>` continuations are mode-free (`E0402`/`E0532`) and live in plain mode-free bindings, records, sums, arrays, and maps (`[]Ctl<...>`, `[K: Ctl<...>]`, `.{ k: Ctl<...> }`).
 
 ```ril
 type PureFn   = fn(int) -> int             -- Closed empty effects, closed pure state
@@ -1954,7 +1954,7 @@ type ReadObs  = fn() &up(ref) -> int       -- Pure effects, read-only closure en
 type MutStep  = fn() &up -> int            -- Pure effects, mutable closure env (requires mut/^mut path)
 type ContStep = Ctl<fn(int) -> str>        -- Linear must-consume delimited continuation from 'with @ctl'
 type AnyEff   = fn() @ -> ()               -- Open effect set (may include ctl), closed pure state
-type DirectCb = fn() @fn -> ()             -- Open direct-only effect set (forbids ctl), closed pure state
+type DirectCb = fn() @ @no(ctl) -> ()      -- Open direct-only effect set (forbids ctl), closed pure state
 type AnyState = fn() & -> ()               -- Closed empty effects, open state/provenance
 type AnyCall  = fn() @& -> ()              -- Open effects and open state/provenance
 
@@ -1984,7 +1984,7 @@ test_callables()
 | `&up` | Closed empty | Mutable/abstract closure env (requires `mut`/`^mut` path, `E0520`) |
 | `Ctl<fn(...) -> ...>` | Closed empty on `fn` | Mode-free `sub`-sealed linear must-consume one-shot continuation handle from `with @ctl` (`std/ctl`: `pub linear type Ctl<F \|> Sig>(sub F)`, re-exported in prelude with `Ctl::Sig`; admits only mode-free 0- or 1-parameter callables; `E0625` if unconsumed; discharged by `Ctl::resume(k, ...)` or `Ctl::unwind(k)`; direct `k(...)` fails `E0338`; forbids `mut`/`ref`/`^mut`/`new`/`var`, `clone`, `derive`, `==`, and closure capture) |
 | `@` | Open effect set (tracked & charged at call; sugar for anonymous `<@E>`) | Closed pure (live narrowings still reject handler writes, `E0533`) |
-| `@fn` | Open direct-only effect set (forbids `ctl`, `E0616`; sugar for `@ @no(ctl)`) | Closed pure |
+| `@ @no(ctl)` | Open direct-only effect set (forbids `ctl`, `E0616`) | Closed pure |
 | `@E` | Polymorphic flat idempotent effect row parameter (`<@E>`; combine with `@no(ctl)` to forbid `ctl`) | Closed pure (combinable with `&...`) |
 | `&` | Closed empty | Open state/provenance set (tracked & charged at call; orthogonal to access mode) |
 | `@&` | Open effect set (tracked & charged at call) | Open state/provenance set (tracked & charged at call; orthogonal to access mode) |
@@ -2004,7 +2004,7 @@ fn run_step(mut f: Step) -> int { f() }   -- OK: '&up' invoked through 'mut' pat
 -- Rejected callable signatures and conversions:
 -- fn bad_step(ref f: Step) -> int { f() }     -- Error [E0520]: '&up' requires 'mut' or '^mut' callable path
 -- pub fn len(x: int) -> int                   -- Error [E0909]: built-in signature mismatch in prelude
--- fn bad_open() @ -> () {}                    -- Error [E0547]: named definitions cannot declare bare '@', '@fn', or '&' on their outer arrow
+-- fn bad_open() @ -> () {}                    -- Error [E0547]: named definitions cannot declare bare '@' or '&' on their outer arrow
 -- fn bad_ret(ref a: []int) -> []int { a }     -- Error [E0544]: missing 'ref(a)' return mode annotation
 -- fn bad_new_omit() -> []int { [1, 2] }       -- Error [E0544]: missing 'new' return mode annotation
 -- let pure_cb: fn() -> () = \-> Io::println("hi") -- Error [E0534]: '@Io::Console' incompatible with pure 'fn() -> ()'
@@ -2012,9 +2012,9 @@ fn run_step(mut f: Step) -> int { f() }   -- OK: '&up' invoked through 'mut' pat
 -- let idle_cb = \mut _xs: []int -> ()         -- Error [E0527]: wildcard does not waive 'mut' use
 ```
 
-Under `MatchCallable`, a callable of actual signature $C_{\text{act}}$ matches expected `CallableType` $C_{\text{exp}}$ (`E0534` on signature/return-mode mismatch, `E0407` on parameter mode mismatch, `E0616` on `ctl` effect into `@fn` or `@no(ctl)`) iff:
+Under `MatchCallable`, a callable of actual signature $C_{\text{act}}$ matches expected `CallableType` $C_{\text{exp}}$ (`E0534` on signature/return-mode mismatch, `E0407` on parameter mode mismatch, `E0616` on `ctl` effect into `@no(ctl)`) iff:
 1. **Types & modes**: Parameter count matches (`E0314`), parameter types are contravariant, return type is covariant, concrete parameter modes match (`E0407`; `mut`/`^mut` definitions still satisfy `E0527`), and return modes/sources satisfy $C_{\text{exp}}$ (`E0534`; a caller's plain `-> T` target may receive a freezable `-> new T` result).
-2. **Effects**: Every effect in $C_{\text{act}}$ appears in $C_{\text{exp}}$ (or is covered by an `@SupEff` spread in $C_{\text{exp}}$, unified into an effect row parameter `<@E>`, or permitted by open `@` / `@fn` / `@&`). Pure-spread composite effects (declaring only `..SubEff` spreads and no direct operations) expand into their constituent leaf effects so chained partial handlers discharge subsets cleanly.
+2. **Effects**: Every effect in $C_{\text{act}}$ appears in $C_{\text{exp}}$ (or is covered by an `@SupEff` spread in $C_{\text{exp}}$, unified into an effect row parameter `<@E>`, or permitted by open `@` / `@&`, subject to `@no(...)` exclusions). Pure-spread composite effects (declaring only `..SubEff` spreads and no direct operations) expand into their constituent leaf effects so chained partial handlers discharge subsets cleanly.
 3. **State & captures**: Every non-pure state/capture obligation in $C_{\text{act}}$ is permitted by $C_{\text{exp}}$ (`&` / `@&` opens state obligations):
    - `&up(ref)` admits pure or read-only observer closures callable via `ref`.
    - `&up` admits mutable closure environments; invoking an `&up` callable requires a `mut` or `^mut` path and exercises the callable's writable authority (`E0527`).
@@ -2026,8 +2026,8 @@ CallableType        ::= "fn" "(" [ ParameterTypeList ] ")" [ CallableAnnot ] "->
 ParameterTypeList   ::= ParameterTypeItem { "," ParameterTypeItem } [ "," ]
 ParameterTypeItem   ::= [ ParameterMode ] ( ValueName ( ":" TypeExpression { StaticProof } | StaticProof { StaticProof } ) | TypeExpression { StaticProof } )
 CallableAnnot       ::= "@&"
-                      | EffectAnnot [ "@" | "@fn" ] [ CallableStateAnnot ]
-                      | ( "@" | "@fn" ) [ CallableStateAnnot ]
+                      | EffectAnnot [ "@" ] [ CallableStateAnnot ]
+                      | "@" [ CallableStateAnnot ]
                       | CallableStateAnnot
 CallableStateAnnot  ::= "&" | ClosedCallableState
 ClosedCallableState ::= CallableStateClause { CallableStateClause }
@@ -2770,7 +2770,7 @@ let _: bool = ints == [1] && tags == ["a"]
   - *Single handler* (`with [@ctl] Op = [mode] expr`): governs the rest of the enclosing block (prior locals, `defer`s, and outer `with`s remain outside its boundary).
   - *Handler group* (`with { arm1; arm2; ... }`): installs one or more handler arms atomically in a single frame governing the rest of the enclosing block (`E0120` if empty or containing non-arm statements). Arm `@ctl` prefixes must match the op kind (`E0623`); arm RHSs evaluate once top-to-bottom in the outer handler environment before activating together (`E0535`/`E0548`/`E0549`).
   - *Callback handler* (`with handler_expr [as params]`): parsed at non-assignment precedence (`with x = 1` fails `E0120`) and desugars the rest of the block into a trailing closure (`with Io::with_host` → `Io::with_host(\-> { rest })`).
-- **`EffectOpDecl` limits (`E0401`, `E0412`, `E0538`, `E0546`, `E0547`)**: Forbids `via`/`infer` (`E0412`), `&up(...)` (`E0538`), and bare open `@`/`@fn`/`&`/`@&` on parameter/return `CallableType`s (`E0547`; explicit `<@E>` declared on `eff` is allowed). `ctl` ops additionally forbid `mut` parameters, `ref` parameters on non-linear or `SharedObject` types (only read-only `ref` on immutable value-backed `linear` handle types such as `TcpStream`/`TcpListener`/`UdpSocket` is permitted, while `defer` cleanup stays armed across suspension), and `ref(...)`/`^mut(...)` root returns (`E0401`/`E0546`).
+- **`EffectOpDecl` limits (`E0401`, `E0412`, `E0538`, `E0546`, `E0547`)**: Forbids `via`/`infer` (`E0412`), `&up(...)` (`E0538`), and bare open `@`/`&`/`@&` on parameter/return `CallableType`s (`E0547`; explicit `<@E>` declared on `eff` is allowed). `ctl` ops additionally forbid `mut` parameters, `ref` parameters on non-linear or `SharedObject` types (only read-only `ref` on immutable value-backed `linear` handle types such as `TcpStream`/`TcpListener`/`UdpSocket` is permitted, while `defer` cleanup stays armed across suspension), and `ref(...)`/`^mut(...)` root returns (`E0401`/`E0546`).
 - **Dynamic stack dispatch**: Closures and `where`-local `fn`s do not capture outer `with` handlers; effects dispatch dynamically along the call stack. When `Eff::op(args)` matches handler frame `H`, `H`'s arm runs against `H`'s parent frame; for `ctl` ops, frames from `H` (deep handler) to the `op` call site are captured in `k`, and `Ctl::resume(k, v)` (or `Ctl::resume(k)` for unit ops) splices that slice onto the resumer's stack.
 - **`Ctl<F>` typing, `Ctl::resume`, & `Ctl::unwind` (`E0301`, `E0338`, `E0549`, `E0625`)**: Within a `with` boundary of answer type `R` (`K-JOIN` of body and `ctl` arms), a `ctl` arm receives mode-free `k` as its final parameter (`Ctl<fn() @E_res [&S_res] -> R>` when `OpRet ≡ ()`, else `Ctl<fn(OpRet) @E_res [&S_res] -> R>`). `Ctl<F>` (`pub linear type Ctl<F>(sub F)` in `std/ctl`, re-exported in the prelude) is **must-consume (`E0625`)** and `sub`-sealed (`Ctl::(f)` and `k._` fail `E0308`), discharged once by `Ctl::resume(k, v)` / `Ctl::resume(k)` (`E0549` on reuse; direct `k(...)` fails `E0338`) or `Ctl::unwind(k)` (a `_` parameter runs `Ctl::unwind(k)` before the arm body). Both `Ctl::resume` and `Ctl::unwind` require direct application (`E0534` as first-class values). `Ctl::unwind(k)` (`E0301` on non-`Ctl<...>`) is `no_ctl`, unwinds `k`'s armed `defer`s LIFO, returns `()`, and charges `k`'s residual `&State`, `@io`, and `fn`-op `@Eff` labels.
 - **Control-flow, escape & arm compatibility (`E0407`, `E0510`, `E0528`, `E0534`, `E0604`, `E0616`, `E0707`)**:
@@ -2879,16 +2879,16 @@ fn run_query() @Io::Console -> new !<int, str> {
 ```
 
 ```ril
--- Unified LIFO stack with 'with', and '@fn' direct-only open-effect callback check:
+-- Unified LIFO stack with 'with', and '@ @no(ctl)' direct-only open-effect callback check:
 eff Trace { fn log(msg: str) -> () }
 
-fn run_with_cleanup(cb: fn() @fn -> ()) -> new []str {
+fn run_with_cleanup(cb: fn() @ @no(ctl) -> ()) -> new []str {
     let mut events: []str = []
     {
         with Trace::log = \m -> Array::push(mut events, m) -- Above 'defer': covers 'defer' calls
         defer {
             Trace::log("cleanup")
-            cb()                                           -- '@fn' forbids ctl callbacks (E0616)
+            cb()                                           -- '@ @no(ctl)' forbids ctl callbacks (E0616)
         }
         Trace::log("body")
     }
@@ -3288,7 +3288,7 @@ let _: bool = demo_conn() == 3
 ```
 
 - **Type-pattern binders & wildcards**: `let U` binds an exact type variable (or `Slot`/`Access` in `let S let A field: ...` / `let A field: ...`; `let _` ignores the mode when paired with a non-`_` type). In array (`<[]_>`), map value (`<[let K: _]>`, `<[_: _]>`), and record field (`<.{ id: _ }>`) type patterns, bare `_` wildcards both storage mode and type. `<(..)>` matches nonempty tuples (distinct from `()`). Bare `PascalCase` heads match concrete nominal or sum constructors (`E0306` on type-constructor pattern variables).
-- **Callable type patterns**: `<fn(..) [CallableAnnot] -> let R>` matches callable types structurally using `CallableType` parameter-mode, effect, and state annotations (`(..)` matches any parameter list; omitted parameter mode matches plain mode only, explicit `ref`/`mut`/`^mut`/`new` match that exact mode, and `via` matches any parameter mode; omitted `@`/`&` matches pure empty sets; `@` / `@fn` / `&` / `@&` match open sets; explicit `@Eff` and `&up` / `&up(ref)` / `&^mut` / `&capture` require matching clauses; named `&up(x)` and `&return(...)` fail `E0538`). Continuation handles match via nominal pattern `<Ctl<let F>>` (or `<Ctl<fn(..) -> let R>>`).
+- **Callable type patterns**: `<fn(..) [CallableAnnot] -> let R>` matches callable types structurally using `CallableType` parameter-mode, effect, and state annotations (`(..)` matches any parameter list; omitted parameter mode matches plain mode only, explicit `ref`/`mut`/`^mut`/`new` match that exact mode, and `via` matches any parameter mode; omitted `@`/`&` matches pure empty sets; `@` / `&` / `@&` match open sets; `@no(...)` exclusions constrain allowed effects/behaviors; explicit `@Eff` and `&up` / `&up(ref)` / `&^mut` / `&capture` require matching clauses; named `&up(x)` and `&return(...)` fail `E0538`). Continuation handles match via nominal pattern `<Ctl<let F>>` (or `<Ctl<fn(..) -> let R>>`).
 - **Nominal wrapper patterns (`<_::(pat)>`, `<let N::(pat)>`)**: Match any accessible nominal wrapper type (unit nominals have payload `()`), optionally binding the complete outer wrapper type to `N` and matching the payload against `pat` (never `sub`/`pkg`-sealed nominals or sums).
 - **Sum type patterns (`<_::{ ... }>`, `<let S::{ ... }>`)**: Match any accessible sum type (never `sub`/`pkg`-sealed sums), optionally binding the complete outer sum type to `S`, with either exact variant matching (`<let S::{ Ok(let V), Err(let E) }>`) or open `..` partial matching (`<_::{ .. }>`, `<let S::{ Circle(let R), .. }>`).
 
@@ -3597,7 +3597,7 @@ fn main() @io -> new !<(), str> {
 
 Target-scoped `[pub | pkg] decl <PascalCase>: <TargetPath> { ... }` blocks declare named non-isolated foreign function namespaces directly inside regular `.ril` modules (at module or `sub` top level) using the reserved keyword `decl`, matching `eff` visibility and scoping rules (visibility belongs on the `decl` header; inner `fn`s see enclosing module types and `sub`-sealed representations, and are accessed via `Name::fn_name`):
 - **Target matching & capability gating (`E0911`)**: Active compilation targets (`native`, `c`, `js/node`, `js/browser`, `py`) match exact `TargetPath`s or parent prefixes (`decl js` matches both `js/node` and `js/browser`; `decl c` matches both `c` and `native`; `decl py` matches `py`). Target `c` implicitly includes `"gc"` in `no` (GC runtime is disallowed on `c`). Unrecognized `decl` target names fail `E0911` eagerly; known cross-target `decl` blocks and target-unavailable host bridges (such as `Fs::with_host`, `Env::with_host`, `Process::with_host`, `Os::with_host`, `Io::with_host`, `Time::with_host`, or `Net::with_host` on `js/browser`) defer `E0911` until after `meta if` branch pruning so multi-target packages can co-locate platform adapters gated by `Platform::IS_C_FAMILY`, `Platform::IS_JS`, `Platform::IS_PY`, `Platform::HAS_OS_HOST`, and `Platform::HAS_ASYNC_HOST`. Pure effects and browser-safe bridges (`Fs::with_memory`, `Time::with_sim`, `Net::with_sim`, `Io::with_output_host`, `Time::with_clock_host`) remain available on all targets. See [Packages, Targets, and Toolchain](#packages-targets-and-toolchain) for manifest rules, cross-compilation triples, and emitted FFI artifacts.
-- **Foreign signatures (`E0120`, `E0401`, `E0538`, `E0620`, `E0628`, `E0702`, `E0703`)**: Each `DeclFnItem` is bodyless (`E0120` on bodies), non-generic (`E0702`), non-`main` (`E0904`), and must declare explicit `@io` or `@no(io)` (for pure foreign helpers); JS and Python targets additionally admit `@Ffi::Async` (which forbids call-scoped `ref` / `mut` parameters, `E0401`). `decl c` forbids `@Ffi::Async`, `^mut` / `&^mut`, and returned callables, while permitting C callback parameters that declare `@no(panic)` (`E0628`) and forbid `ctl` / `^mut`. `@no(panic)` on a `decl` function is soundly restricted (`E0628`) to functions returning `!<T, Ffi::Error>` / `!<T, Ffi::Fault>` or total unrefined C boundary types. `via`, `infer`, `&up(...)`, open effects (`@`, `@fn`), and `Ctl<...>` continuations are prohibited across FFI boundaries.
+- **Foreign signatures (`E0120`, `E0401`, `E0538`, `E0620`, `E0628`, `E0702`, `E0703`)**: Each `DeclFnItem` is bodyless (`E0120` on bodies), non-generic (`E0702`), non-`main` (`E0904`), and must declare explicit `@io` or `@no(io)` (for pure foreign helpers); JS and Python targets additionally admit `@Ffi::Async` (which forbids call-scoped `ref` / `mut` parameters, `E0401`). `decl c` forbids `@Ffi::Async`, `^mut` / `&^mut`, and returned callables, while permitting C callback parameters that declare `@no(panic)` (`E0628`) and forbid `ctl` / `^mut`. `@no(panic)` on a `decl` function is soundly restricted (`E0628`) to functions returning `!<T, Ffi::Error>` / `!<T, Ffi::Fault>` or total unrefined C boundary types. `via`, `infer`, `&up(...)`, open effects (`@`), and `Ctl<...>` continuations are prohibited across FFI boundaries.
 - **Failure & `std/ffi` contracts**: Functions returning normalized `!<T, Ffi::Error>` (JS and Python targets) or zero-GC flat `!<T, Ffi::Fault>` (`OutOfRange`, `NonFinite`, `InvalidTag`, `InvalidHandle`, `LengthMismatch`, `OutOfMemory`, `HostError(I32)`, C/native targets) catch host errors and boundary schema mismatches as values without introducing implicit `@panic` (legal inside `defer` under `E0627`). All other non-total return types carry `@panic` and fail immediately on host error or contract violation.
 - **Zero-compromise access modes & handle safety**: `decl` preserves Ril access modes (`let`, `ref`, `mut`, plus `^mut` on JS/Python) with zero unsafe shortcuts: runtimes enforce deep immutability, post-return `ref`/`mut`/callback revocation, atomic `mut` rollback on host error or validation failure, persistent `^mut` validating proxies (JS/Python), UTF-8 validation on `str`, zero-copy external `ref`/`mut []T` and `Sys::Buffer<T>` views inside `decl c` (with C/Native library entry null and alignment validation), zero-copy scalar `Sys::Buffer<T>` views across JS (`TypedArray` — `Uint8Array` through `BigInt64Array`/`Float32Array`/`Float64Array`, reclaimed/detached on exit/throw via `ArrayBuffer.prototype.transfer()`) and Python (`memoryview` — writable for `mut`, read-only for `ref`, released in `finally`; flat-record buffers remain opaque), strict zero-capture C function pointers (`Ffi::Cfn<F>`, rejecting capturing closures with `E0534`), generation-checked `Ffi::Handle` (`sub .{ slot |> U32, gen |> U32 }`), and register-passed 8-byte must-consume `linear Ffi::OwnedHandle<Tag>` handles for `decl c` (`E0301`/`E0327`/`E0356`/`E0536`/`E0625`). Library root `pub fn` exports are uniform across `--target native|c|js/*|py` (`--unit lib|cdylib`) and accept optional `meta(Ffi::Symbol::("..."))` export names.
 
@@ -3804,7 +3804,7 @@ Separate compilation validates binary interface compatibility (`E0552`) between 
 | **`E0544`** | [`MissingInferredFunctionAnnotationError`](#mandatory-signature-inference-and-completion); [Static Proofs](#static-refinements-termination-and-static-proof-guarantees) | Required signature annotation (state, return mode, or static contract) missing on a named function. |
 | **`E0545`** | [`InvalidReturnSourceError`](#return-construction-access-modes-and-sources) | `&return(...)` lists a source that cannot contribute live provenance to the return value. |
 | **`E0546`** | [`InvalidNewReturnError`](#return-construction-access-modes-and-sources) | `-> new T` function returns an already-aliased or non-fresh object. |
-| **`E0547`** | [`InvalidOpenEffectOrStatePlacementError`](#closed-open-and-polymorphic-effect-and-state-sets); [Effect Declarations and Handlers](#effect-declarations-and-handlers) | Open effect/state marker (`@`, `@fn`, `&`, `@&`) placed where a closed or concrete signature is required. |
+| **`E0547`** | [`InvalidOpenEffectOrStatePlacementError`](#closed-open-and-polymorphic-effect-and-state-sets); [Effect Declarations and Handlers](#effect-declarations-and-handlers) | Open effect/state marker (`@`, `&`, `@&`) placed where a closed or concrete signature is required. |
 | **`E0548`** | [`InvalidNewSourceError`](#parameter-modes-caller-obligations-and-defaults) | `new` argument or composite field receives a non-fresh or already-aliased object. |
 | **`E0549`** | [`UseAfterNewHandoffError`](#new-qualified-locals-and-mode-preserving-reception) | Binding accessed or returned after `new` handoff, linear consumption, or consuming `defer`. |
 | **`E0550`** | [`RedundantModeViaError`](#inference-domains-and-signature-completion) | `via` mode variable is redundant and collapses to a single concrete mode. |

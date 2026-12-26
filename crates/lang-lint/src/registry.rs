@@ -928,7 +928,7 @@ pub const MISSING_OPEN_EFFECT_ON_CALLBACK: LintDescriptor = LintDescriptor {
     category: LintCategory::Idiom,
     default_level: LintLevel::Warn,
     stage: LintStage::Typed,
-    summary: "Public `via` callback parameter omits `@` / `@fn` / `<@E>`, locking callers out of effectful closures",
+    summary: "Public `via` callback parameter omits `@` / `<@E>`, locking callers out of effectful closures",
     fix_safety: Some(FixSafety::Assist),
     tags: NO_TAGS,
     is_pedantic: false,

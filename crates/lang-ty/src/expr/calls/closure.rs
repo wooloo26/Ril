@@ -422,10 +422,10 @@ impl Checker<'_> {
         };
         let open_effects = obligations.open_effects
             || (!env.flow.effects.open_effects_seen && local.flow.effects.open_effects_seen);
-        let direct_open_effects = obligations.direct_open_effects
-            || (!open_effects
-                && !env.flow.effects.direct_open_effects_seen
-                && local.flow.effects.direct_open_effects_seen);
+        let inferred_direct_open = !open_effects
+            && !env.flow.effects.direct_open_effects_seen
+            && local.flow.effects.direct_open_effects_seen;
+        let open_effects = open_effects || inferred_direct_open;
         let mut mv = HashSet::new();
         let mut rc = HashSet::new();
         let mut ho = false;
@@ -459,7 +459,6 @@ impl Checker<'_> {
             && effects.is_empty()
             && effect_vars.is_empty()
             && !open_effects
-            && !direct_open_effects
             && state.is_empty()
         {
             return Ty::TypeFn {
@@ -470,7 +469,13 @@ impl Checker<'_> {
         let mut forbid_env = env.clone();
         let (forbid_row, forbid_behavior_spans, forbid_all_span) =
             self.expand_effect_paths(&mut forbid_env, &obligations.forbids, true, true);
-        let forbid_behaviors: Vec<_> = forbid_behavior_spans.into_iter().map(|(b, _)| b).collect();
+        let mut forbid_behaviors: Vec<_> =
+            forbid_behavior_spans.into_iter().map(|(b, _)| b).collect();
+        if inferred_direct_open
+            && !forbid_behaviors.contains(&lang_syntax::syntax::ForbiddenBehavior::Ctl)
+        {
+            forbid_behaviors.push(lang_syntax::syntax::ForbiddenBehavior::Ctl);
+        }
         let forbid_effects = forbid_row.concrete;
         let forbid_all_effects = forbid_all_span.is_some();
         Ty::Callable(Arc::new(Callable {
@@ -481,7 +486,6 @@ impl Checker<'_> {
             effect_vars,
             effect_infers: Vec::new(),
             open_effects,
-            direct_open_effects,
             forbid_behaviors,
             forbid_effects,
             forbid_all_effects,
@@ -502,7 +506,7 @@ impl Checker<'_> {
         let formal = self.normalize(formal_ty);
         let actual = self.normalize(actual_ty);
         match (&formal, &actual) {
-            (Ty::Callable(f), Ty::Callable(a)) if f.open_effects || f.direct_open_effects => {
+            (Ty::Callable(f), Ty::Callable(a)) if f.open_effects => {
                 for eff in a
                     .effects
                     .iter()
@@ -517,9 +521,9 @@ impl Checker<'_> {
                         env.flow.effects.effect_vars_seen.insert(var);
                     }
                 }
-                if a.open_effects {
+                if a.is_unrestricted_open() {
                     env.flow.effects.open_effects_seen = true;
-                } else if a.direct_open_effects {
+                } else if a.is_direct_open() {
                     env.flow.effects.direct_open_effects_seen = true;
                 }
             }

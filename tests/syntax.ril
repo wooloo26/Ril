@@ -400,3 +400,7 @@ fn bad() -> int {
 -- @case decl_reserved_keyword_rejected_as_fn_name_e0113 compile-fail E0113 stage=parse
 fn decl() -> int { 1 }
 -- ^ E0113
+
+-- @case at_fn_sigil_rejected_e0120 compile-fail E0120 stage=parse
+type BadCb = fn() @fn -> ()
+--                ^ E0120

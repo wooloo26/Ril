@@ -144,7 +144,6 @@ impl<'a> Collector<'a> {
                             self.program.callables.get(&target_id).is_some_and(|c| {
                                 c.effect_heads().any(|e| e != "io")
                                     || c.open_effects
-                                    || c.direct_open_effects
                                     || !c.effect_vars.is_empty()
                                     || !c.effect_infers.is_empty()
                             });

@@ -24,7 +24,7 @@ pub(crate) const TOKEN_TYPES: &[&str] = &[
     "variable",      // 5
     "property",      // 6
     "enumMember",    // 7
-    "macro",         // 8 (effects: @io, @fn, @Eff, eff decls)
+    "macro",         // 8 (effects: @io, @Eff, eff decls)
     "keyword",       // 9
     "modifier",      // 10 (mut, ^mut, ref, new, via, infer, pub, pkg, meta, opaque, linear, &...)
     "comment",       // 11
@@ -336,7 +336,6 @@ fn collect_lexical_tokens(
                             insert_token(tokens_by_start, text, merged, TT_MODIFIER, 0);
                         }
                         SigilModifier::EffectIo
-                        | SigilModifier::EffectFn
                         | SigilModifier::EffectCtl
                         | SigilModifier::RecurDiverge
                         | SigilModifier::NoBehavior => {

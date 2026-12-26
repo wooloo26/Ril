@@ -693,9 +693,8 @@ impl<'a> Collector<'a> {
                 let vouched_no_blocking = call.is_some_and(|c| {
                     c.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Block)
                 });
-                let has_io = call.is_some_and(|c| {
-                    c.open_effects || c.direct_open_effects || c.effect_heads().any(|h| h == "io")
-                });
+                let has_io =
+                    call.is_some_and(|c| c.open_effects || c.effect_heads().any(|h| h == "io"));
                 let mk_origin = || RuleOrigin {
                     at: None,
                     call: Some(name.clone()),

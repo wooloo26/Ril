@@ -984,9 +984,11 @@ impl Parser<'_> {
             if self.eat("@") {
                 let at_span = self.last;
                 if self.text() == "fn" && self.current().tight_left {
-                    self.bump();
-                    obligations.direct_open_effects = true;
-                    continue;
+                    return Err(self.error(
+                        Code::E0120,
+                        at_span.join(self.current().span),
+                        "unexpected keyword 'fn' after '@'; use '@ @no(ctl)' for direct-only open effects",
+                    ));
                 }
                 if self.text() == "no"
                     && self.current().tight_left

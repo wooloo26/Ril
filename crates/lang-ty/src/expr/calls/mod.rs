@@ -355,7 +355,6 @@ impl Checker<'_> {
             }
             let has_callback_or_effects = !call.effects.is_empty()
                 || call.open_effects
-                || call.direct_open_effects
                 || !call.effect_vars.is_empty()
                 || call
                     .parameters

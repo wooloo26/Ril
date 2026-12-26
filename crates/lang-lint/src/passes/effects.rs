@@ -568,7 +568,6 @@ fn check_function_effects(
                 && let Some(ty_id) = param.ty
                 && let Type::Callable(cb_sig) = &ast.ty(ty_id).value
                 && !cb_sig.obligations.open_effects
-                && !cb_sig.obligations.direct_open_effects
                 && cb_sig.obligations.effects.is_empty()
             {
                 let param_name = param.name.as_ref().map_or("_", |n| n.value.as_str());
@@ -604,11 +603,11 @@ fn check_function_effects(
                         &registry::MISSING_OPEN_EFFECT_ON_CALLBACK,
                         param_span,
                         format!(
-                            "public `via` callback parameter `{param_name}` omits `@`, `@fn`, or an effect parameter"
+                            "public `via` callback parameter `{param_name}` omits `@` or an effect parameter"
                         ),
                     )
                     .with_help(
-                        "add `@` (or `@fn` for direct-only callbacks) so callers can pass effectful closures",
+                        "add `@` (or `@ @no(ctl)` for direct-only callbacks) so callers can pass effectful closures",
                     );
                 if let Some(fix) = open_eff_fix {
                     let _ = builder.with_fix(fix);
