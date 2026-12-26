@@ -58,6 +58,7 @@ pub enum PrimitivePhase {
 pub enum Intrinsic {
     Len,
     Clone,
+    ResumeCtl,
     UnwindCtl,
     RecoverPanic,
     TypeName,
@@ -337,6 +338,7 @@ impl Intrinsic {
             self,
             Len | Clone
                 | MetaDispatch
+                | ResumeCtl
                 | UnwindCtl
                 | RecoverPanic
                 | ReflectFnAttrs
@@ -353,6 +355,7 @@ pub enum StdType {
     Option,
     Result,
     Set,
+    Ctl,
     KeyOf,
     SumTagOf,
     Access,
@@ -812,6 +815,10 @@ impl Program {
 
     pub fn std_type_id(&self, kind: StdType) -> Option<DefinitionId> {
         self.std_types.get(&kind).copied()
+    }
+
+    pub fn is_ctl_type(&self, id: DefinitionId) -> bool {
+        self.std_type(id) == Some(StdType::Ctl)
     }
 
     pub fn primitive_spec(&self, id: DefinitionId) -> Option<&'static PrimitiveSpec> {

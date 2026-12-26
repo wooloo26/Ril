@@ -550,18 +550,20 @@ impl Checker<'_> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn apply_call_invalidation(
         &mut self,
         env: &mut Env,
         call: &Callable,
         mutation_kind: CallMutationKind,
+        is_ctl_resume: bool,
         args: &[Argument],
         arg_by_formal: &[Option<ExprId>],
         span: Span,
     ) -> bool {
         let mut pop_proved_nonempty = false;
         let ast = self.ast(env.ctx.file);
-        if call.is_ctl
+        if is_ctl_resume
             || call.open_effects
             || call.direct_open_effects
             || call.has_open_effect_or_state_param()

@@ -94,7 +94,7 @@ fn detects_redundant_clone_and_needless_return_and_exempts_with_ctl() -> Result<
         "    return copy\n",
         "}\n",
         "pub fn g() -> int {\n",
-        "    with ctl Ask::get = \\k -> k(1)\n",
+        "    with ctl Ask::get = \\k -> Ctl::resume(k, 1)\n",
         "    return Ask::get()\n",
         "}\n",
     );

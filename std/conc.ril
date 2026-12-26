@@ -4,8 +4,9 @@
 -- Works across Native (`corosensei` fibers + OS reactor + blocking pool), JS (Promise fibers
 -- + `AwaitSignal.cancel`), and Python (`asyncio` + `to_thread` + `CancelledError` unwind).
 
-use std/prim::(Ctl, I64, U62, U64)
+use std/ctl
 pub use std/meta::Portable
+use std/prim::(I64, U62, U64)
 pub use std/sync::SharedCell
 use std/time
 
@@ -95,12 +96,12 @@ pub fn with_host<T, @E>(via action: fn() @Conc @Time::Timer @E & -> infer T) @io
         ctl Time::Sleep::sleep_ms = \ms, k -> {
             defer Ctl::unwind(k)
             sleep_ms_raw(ms)
-            k()
+            Ctl::resume(k)
         }
         ctl Conc::yield_now = \k -> {
             defer Ctl::unwind(k)
             yield_raw()
-            k()
+            Ctl::resume(k)
         }
         action()
     }
@@ -123,12 +124,12 @@ pub fn sim<T, @E>(
         ctl Time::Sleep::sleep_ms = \ms, k -> {
             defer Ctl::unwind(k)
             sleep_ms_raw(ms)
-            k()
+            Ctl::resume(k)
         }
         ctl Conc::yield_now = \k -> {
             defer Ctl::unwind(k)
             yield_raw()
-            k()
+            Ctl::resume(k)
         }
         action()
     }

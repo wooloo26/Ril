@@ -1268,7 +1268,6 @@ fn compute_clonable(program: &TypedProgram, ty: &Ty) -> bool {
         match ty {
             Ty::Refined(base, _) => walk(program, base, seen),
             Ty::TypeValue(_) => false,
-            Ty::Callable(c) if c.is_ctl => false,
             Ty::Array(m) => walk(program, &m.ty, seen),
             Ty::Map(k, v) => walk(program, k, seen) && walk(program, &v.ty, seen),
             Ty::Record(fields, open) => {

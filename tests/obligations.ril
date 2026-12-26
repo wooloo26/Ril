@@ -469,7 +469,7 @@ eff Yield { ctl step() -> () }
 fn work() -> () {
     with {
         ctl Yield::step = \k -> {
-            defer k()
+            defer Ctl::resume(k)
             -- ^ E0549
             defer Ctl::unwind(k)
         }
@@ -1464,8 +1464,8 @@ fn bad() -> int {
 type Below = \x: int, hi: int -> 0 <= x && x < hi
 eff Ask { ctl below(hi |> Positive) -> int |> Below<hi> }
 fn bad() -> int {
-    with ctl Ask::below = \hi, k -> k(hi)
-    --                                ^ E0323
+    with ctl Ask::below = \hi, k -> Ctl::resume(k, hi)
+    --                                             ^ E0323
     Ask::below(5)
 }
 
@@ -1484,7 +1484,7 @@ fn bad() -> () {
 -- @case escaping_ctl_continuation_retains_residual_effects_e0534 compile-fail E0534
 eff Clock { fn now() -> int }
 eff Yield { ctl emit() -> () }
-type PureStep { Done; Paused(ctl() -> new PureStep) }
+type PureStep { Done; Paused(Ctl<fn() -> new PureStep>) }
 fn bad() @Clock -> new PureStep {
     with {
         ctl Yield::emit = \k -> PureStep::Paused(k)
@@ -3007,7 +3007,7 @@ type Port(int) |> 1..=65535
 fn mixed_named_and_expr(x: int |> Nat |> (x < 10)) -> 0..10 { x }
 fn guard_only_mixed(x |> Nat |> (x < 10)) -> 0..10 { x }
 fn generic_range_bound<n: int |> 1..10>() -> int { n }
-fn ctl_return_guard(k: ctl(int) -> int |> Nat) -> int { k(1) }
+fn ctl_return_guard(k: Ctl<fn(int) -> int |> Nat>) -> int { Ctl::resume(k, 1) }
 
 -- @case semantic_refined_type_equiv_across_spans_compile_pass compile-pass
 type Pos = \n: int -> n > 0
@@ -4349,7 +4349,7 @@ use std/eff
 eff Yield { ctl pause(v |> U32) -> |> U32 }
 fn helper() @Yield -> |> U32 { Yield::pause(41) }
 fn ok() @no(Eff::Suspend) -> |> U32 {
-    with ctl Yield::pause = \v, k -> k(v)
+    with ctl Yield::pause = \v, k -> Ctl::resume(k, v)
     helper()
 }
 

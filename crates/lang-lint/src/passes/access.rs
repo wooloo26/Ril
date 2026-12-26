@@ -1091,7 +1091,9 @@ fn scope_may_dispatch_dynamically(typed: &TypedProgram, ast: &Ast, scope: Span) 
             {
                 return true;
             }
-            if is_intrinsic_call(typed, ast, *callee, Intrinsic::UnwindCtl) {
+            if is_intrinsic_call(typed, ast, *callee, Intrinsic::UnwindCtl)
+                || is_intrinsic_call(typed, ast, *callee, Intrinsic::ResumeCtl)
+            {
                 return true;
             }
         }

@@ -4,7 +4,7 @@ use lang_test::{Stage, Unit, VirtualPackage};
 
 #[test]
 fn hidden_clone_restrictions_survive_separate_compilation() {
-    let source = b"pub linear type Parcel(sub .{ cont: ctl() -> () })";
+    let source = b"pub linear type Parcel(sub .{ cont: Ctl<fn() -> ()> })";
     let mut library = VirtualPackage::new(Unit::Lib);
     library.entry = "pkg/vault.ril".into();
     library.insert(library.entry.clone(), source.to_vec());

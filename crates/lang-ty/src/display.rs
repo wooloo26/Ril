@@ -121,7 +121,7 @@ impl fmt::Display for Display<'_> {
                 write!(f, "{}]", show(&member.ty))
             }
             Ty::Callable(call) => {
-                f.write_str(if call.is_ctl { "ctl(" } else { "fn(" })?;
+                f.write_str("fn(")?;
                 for (index, p) in call.parameters.iter().enumerate() {
                     comma(f, index)?;
                     member_mode(

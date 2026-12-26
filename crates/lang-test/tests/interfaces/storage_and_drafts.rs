@@ -388,8 +388,8 @@ fn k_iface_no_ctl_params_and_opaque_must_consume_survive_separate_compilation() 
     use lang_source::diag::Code;
 
     let source = br#"
-pub linear type Token(sub .{ k: ctl() -> () })
-pub fn make_token(k: ctl() -> ()) -> Token { Token::(.{ k }) }
+pub linear type Token(sub .{ k: Ctl<fn() -> ()> })
+pub fn make_token(k: Ctl<fn() -> ()>) -> Token { Token::(.{ k }) }
 pub fn consume_token(t: Token) -> () {
     let Token::(.{ k }) = t
     Ctl::unwind(k)

@@ -19,6 +19,30 @@ impl Builder<'_, '_> {
         span: Span,
     ) -> Result<Register> {
         let intrinsic = self.global.typed.hir.intrinsic(id);
+        if intrinsic == Some(Intrinsic::ResumeCtl) {
+            let Some(k_arg) = args.first() else {
+                return Err(self.unsupported(span, "Ctl::resume missing continuation argument"));
+            };
+            if let TirExpr::Path {
+                def: Some(k_id), ..
+            } = &self.tir().expr(k_arg.value).kind
+                && self.tail_resume_k == Some(*k_id)
+            {
+                let val = match args.get(1) {
+                    Some(v) => self.expr(v.value)?,
+                    None => self.unit(),
+                };
+                self.disarm_consumed_args(args.get(1..).unwrap_or(&[]));
+                return Ok(val);
+            }
+            let k = self.expr(k_arg.value)?;
+            let val = match args.get(1) {
+                Some(v) => self.expr(v.value)?,
+                None => self.unit(),
+            };
+            self.disarm_consumed_args(args);
+            return Ok(self.runtime(RuntimeOp::ResumeCtl, vec![k, val]));
+        }
         if intrinsic == Some(Intrinsic::RecoverPanic)
             && let [action] = args
         {

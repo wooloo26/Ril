@@ -260,7 +260,7 @@ impl Checker<'_> {
         visited: &mut HashSet<DefinitionId>,
     ) -> bool {
         match self.normalize(ty) {
-            Ty::Callable(c) => c.is_ctl,
+            Ty::Callable(_) => false,
             Ty::Array(member) => self.is_must_consume_ty_inner(env, &member.ty, visited),
             Ty::Map(key, member) => {
                 self.is_must_consume_ty_inner(env, &key, visited)

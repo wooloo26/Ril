@@ -338,7 +338,7 @@ pub type TypeNode {
     MappedTuple(Storage, PatternId, ExprId, TypeId)
     Callable(Signature)
     TypeFn(bool, []TypeId, TypeId)
-    CallablePattern(bool, bool, [](Mode, TypeId), Obligations, ?Mode, TypeId)
+    CallablePattern(bool, [](Mode, TypeId), Obligations, ?Mode, TypeId)
     Unquote(ExprId)
     Project(TypeId, Member)
     Raw(TypeId)

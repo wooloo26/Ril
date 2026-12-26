@@ -457,6 +457,7 @@ struct Collector<'a> {
     with_sites: Vec<WithSiteFact>,
     effect_calls: Vec<EffectCallSiteFact>,
     factory_record_fields: BTreeMap<DefinitionId, BTreeMap<String, FactoryFieldTarget>>,
+    ctl_handler_k_params: BTreeSet<DefinitionId>,
 }
 
 pub fn analyze(
@@ -516,6 +517,7 @@ pub(crate) fn analyze_with_plan(
         with_sites: Vec::new(),
         effect_calls: Vec::new(),
         factory_record_fields: BTreeMap::new(),
+        ctl_handler_k_params: BTreeSet::new(),
     };
 
     // 1. Seed imported functions from `.rili` `Interface.behavior`.

@@ -101,8 +101,6 @@ pub type TypeKind {
     Nominal
     -- Function type `fn(...) -> ...`.
     Fn
-    -- One-shot delimited continuation type `ctl(...) -> ...`.
-    Ctl
     -- Purely static type (`Type`, `Type<T>`, or closed type set).
     Meta
 }
@@ -166,7 +164,7 @@ pub type SharedObject = \T ->
     }
 
 -- Reports whether `target` is thread-local and cannot safely cross OS thread boundaries
--- (for example `Sys::Region`, `Sys::RegionToken`, `Ffi::Handle`, `ctl(...)`, `^mut` graphs,
+-- (for example `Sys::Region`, `Sys::RegionToken`, `Ffi::Handle`, `Ctl<...>`, `^mut` graphs,
 -- or closures capturing mutable/shared state).
 pub meta fn is_thread_local<T>(target: Type<T>) -> bool
 

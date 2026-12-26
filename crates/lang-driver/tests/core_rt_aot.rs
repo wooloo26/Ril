@@ -1752,7 +1752,7 @@ fn main() @io -> () {
     }
 
     // Negative check: non-tail-resumable `ctl` (which genuinely requires a coroutine stack)
-    // MUST still fail E0628 in `@no(gc)` (whereas strictly tail-resumptive `k(...)` runs
+    // MUST still fail E0628 in `@no(gc)` (whereas strictly tail-resumptive `Ctl::resume(k, ...)` runs
     // zero-stack without GC).
     let resumable_ctl = r#"
 use @no(gc)
@@ -1763,7 +1763,7 @@ eff Yield {
 
 fn bad() -> |> U8 {
     with ctl Yield::emit = \x, k -> {
-        let r = k(x)
+        let r = Ctl::resume(k, x)
         if r < 255 { r + 1 } else { r }
     }
     Yield::emit(5)

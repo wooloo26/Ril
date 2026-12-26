@@ -8,7 +8,7 @@ use lang_source::{diag::Code, span::Span};
 use lang_syntax::syntax::{self, GenericArg, GenericParam, StmtKind, Type, TypeDefinition};
 
 use crate::{
-    Adt, AdtKind, GenericValue, Ty, Value,
+    Adt, AdtKind, Callable, GenericValue, Ty, Value,
     check::{Checker, Env, Phase},
     value::static_argument,
 };
@@ -665,8 +665,93 @@ impl Checker<'_> {
         }
     }
 
+    pub(crate) fn ctl_adt(&self, inner: Ty) -> Ty {
+        let Some(id) = self.hir.std_type_id(lang_hir::StdType::Ctl) else {
+            return Ty::Unknown;
+        };
+        let def = self.hir.definition(id);
+        let Some(stmt) = def.stmt else {
+            return Ty::Unknown;
+        };
+        let lang_syntax::syntax::StmtKind::Type(decl) =
+            &self.ast(def.name.span.file).stmt(stmt).value.kind
+        else {
+            return Ty::Unknown;
+        };
+        self.adt(id, decl, vec![GenericValue::Type(inner)])
+    }
+
+    pub(crate) fn extract_ctl_callable(&mut self, ty: &Ty) -> Option<Arc<Callable>> {
+        let norm = self.normalize(ty);
+        let Ty::Adt(adt) = norm.base_ty() else {
+            return None;
+        };
+        if !self.hir.is_ctl_type(adt.definition) {
+            return None;
+        }
+        let Some(GenericValue::Type(inner)) = adt.arguments.first() else {
+            return None;
+        };
+        match self.normalize(inner) {
+            Ty::Callable(cb) => Some(cb),
+            _ => None,
+        }
+    }
+
     pub(crate) fn is_ctl_ty(&mut self, env: &Env, ty: &Ty) -> bool {
-        matches!(self.unwrap_wrapper(env, ty), Ty::Callable(c) if c.is_ctl)
+        let mut cur = self.normalize(ty);
+        let mut active: Vec<Arc<Adt>> = Vec::new();
+        loop {
+            if let Ty::Refined(base, _) = cur {
+                cur = self.normalize(&base);
+                continue;
+            }
+            if let Ty::Param(id) = &cur
+                && let Some(GenericValue::Type(specialized)) = env.generics.values.get(id)
+                && *specialized != cur
+            {
+                cur = self.normalize(specialized);
+                continue;
+            }
+            let Ty::Adt(adt) = &cur else {
+                return false;
+            };
+            if self.hir.is_ctl_type(adt.definition) {
+                return true;
+            }
+            if adt.kind != AdtKind::Nominal {
+                return false;
+            }
+            if self
+                .guards
+                .must_consume_active
+                .iter()
+                .rev()
+                .find(|outer| outer.definition == adt.definition)
+                .is_some_and(|outer| !crate::nested_type_argument(outer, adt))
+            {
+                return false;
+            }
+            if active
+                .iter()
+                .rev()
+                .find(|outer| outer.definition == adt.definition)
+                .is_some_and(|outer| !crate::nested_type_argument(outer, adt))
+            {
+                return false;
+            }
+            if self.hir.unit_constructor(adt.definition) {
+                return false;
+            }
+            active.push(Arc::clone(adt));
+            self.guards.must_consume_active.push(Arc::clone(adt));
+            let rep = self.representation(env, adt);
+            self.guards.must_consume_active.pop();
+            let Some(rep) = rep else {
+                return false;
+            };
+            cur = self.normalize(&rep);
+        }
     }
 
     pub(crate) fn is_linear_root_ty(&mut self, env: &Env, ty: &Ty) -> bool {

@@ -215,6 +215,23 @@ impl<'a> Collector<'a> {
         scope: Span,
         all_fns: &mut Vec<DefinitionId>,
     ) {
+        if handler.is_ctl {
+            let ast = self.ast(ctx.file);
+            let mut cur = handler.value;
+            while let Expr::Unary { op, value } = &ast.expr(cur).value
+                && matches!(op.value.as_str(), "ref" | "^mut" | "mut")
+            {
+                cur = *value;
+            }
+            if let Expr::Closure { params, .. } = &ast.expr(cur).value
+                && let Some(last_param) = params.last()
+                && let Some(name) = &last_param.name
+                && name.value != "_"
+                && let Some(k_id) = self.resolve_def(name.span)
+            {
+                self.ctl_handler_k_params.insert(k_id);
+            }
+        }
         self.walk_expr(ctx, handler.value, all_fns);
         if let Some(eff_def) = self.resolve_def(handler.operation.span)
             && matches!(
@@ -266,7 +283,7 @@ impl<'a> Collector<'a> {
                     with_span,
                     WitnessCause::CtlStack,
                     format!(
-                        "`with ctl {}` handler requires coroutine stack (use abort-only `ctl ... -> never` or strictly tail-resumptive `k(...)` in `@no(gc)`)",
+                        "`with ctl {}` handler requires coroutine stack (use abort-only `ctl ... -> never` or strictly tail-resumptive `Ctl::resume(k, ...)` in `@no(gc)`)",
                         handler_key.op
                     ),
                 );
@@ -358,10 +375,17 @@ impl<'a> Collector<'a> {
         match &ast.expr(expr_id).value {
             Expr::Call { callee, args } => {
                 if let Expr::Path(path) = &ast.expr(*callee).value
-                    && self.resolve_def(path.span) == Some(k_id)
+                    && self
+                        .resolve_def(path.span)
+                        .and_then(|id| self.program.hir.intrinsic(id))
+                        == Some(Intrinsic::ResumeCtl)
+                    && let Some(first) = args.first()
+                    && let Expr::Path(k_path) = &ast.expr(first.value).value
+                    && self.resolve_def(k_path.span) == Some(k_id)
                 {
                     return args
                         .iter()
+                        .skip(1)
                         .all(|a| self.span_free_of_def(ast.expr(a.value).span, k_id));
                 }
                 false

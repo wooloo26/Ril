@@ -544,7 +544,6 @@ fn check_function_effects(
             if param.mode == Mode::Via
                 && let Some(ty_id) = param.ty
                 && let Type::Callable(cb_sig) = &ast.ty(ty_id).value
-                && !cb_sig.is_ctl
                 && !cb_sig.obligations.open_effects
                 && !cb_sig.obligations.direct_open_effects
                 && cb_sig.obligations.effects.is_empty()
@@ -1050,10 +1049,15 @@ fn expr_is_strictly_tail_resumptive(
     match &ast.expr(expr_id).value {
         Expr::Call { callee, args } => {
             if let Expr::Path(path) = &ast.expr(*callee).value
-                && typed.hir.resolve(path.span) == Some(Resolution::Definition(k_id))
+                && let Some(Resolution::Definition(callee_def)) = typed.hir.resolve(path.span)
+                && typed.hir.intrinsic(callee_def) == Some(lang_hir::Intrinsic::ResumeCtl)
+                && let Some(first_arg) = args.first()
+                && let Expr::Path(k_path) = &ast.expr(first_arg.value).value
+                && typed.hir.resolve(k_path.span) == Some(Resolution::Definition(k_id))
             {
                 return args
                     .iter()
+                    .skip(1)
                     .all(|a| span_free_of(typed, ast.expr(a.value).span, k_id));
             }
             false

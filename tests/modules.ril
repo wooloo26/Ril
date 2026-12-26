@@ -155,12 +155,11 @@ pub fn pop<T>(mut xs: [via]T) -> new ?T
 
 -- @case registered_core_unwind_signature_must_match compile-fail E0909 unit=lib
 -- @file pkg/main.ril
-use std/prim
--- @file std/prim.ril
-pub sub Ctl {
-    pub fn unwind(x: int) -> ()
-    -- ^ E0909
-}
+use std/ctl
+-- @file std/ctl.ril
+pub linear type Ctl<F>(sub F)
+pub fn unwind(x: int) -> ()
+-- ^ E0909
 
 -- @case registered_io_primitive_can_be_bodyless compile-pass unit=lib
 -- @file pkg/main.ril

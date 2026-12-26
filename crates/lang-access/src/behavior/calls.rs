@@ -377,6 +377,136 @@ impl<'a> Collector<'a> {
                         }
                         return;
                     }
+                    Intrinsic::ResumeCtl => {
+                        let Some(&k_arg) = args.first() else {
+                            return;
+                        };
+                        let k_node = self.ast(ctx.file).expr(k_arg);
+                        // A `with ctl` handler closure's own continuation parameter resumes the
+                        // enclosing `with` body, whose behaviors are already walked directly.
+                        if let Expr::Path(p) = &k_node.value
+                            && let Some(k_id) = self.resolve_def(p.span)
+                            && self.ctl_handler_k_params.contains(&k_id)
+                        {
+                            return;
+                        }
+                        let callee_call = self
+                            .program
+                            .types
+                            .get(&k_node.span)
+                            .and_then(|ty| self.program.extract_ctl_callable(ty));
+                        let detail = Some("Ctl::resume".to_owned());
+                        if !callee_call.is_some_and(|c| {
+                            c.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Gc)
+                        }) {
+                            self.seed_in_ctx(
+                                ctx,
+                                BKind::Gc,
+                                RuleOrigin {
+                                    at: Some(call_span),
+                                    call: detail.clone(),
+                                    cause: Some(WitnessCause::IndirectCall),
+                                    detail: detail.clone(),
+                                    follow_premise: None,
+                                },
+                            );
+                        }
+                        if !callee_call.is_some_and(|c| {
+                            c.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Alloc)
+                        }) {
+                            self.seed_in_ctx(
+                                ctx,
+                                BKind::Alloc,
+                                RuleOrigin {
+                                    at: Some(call_span),
+                                    call: detail.clone(),
+                                    cause: Some(WitnessCause::IndirectCall),
+                                    detail: detail.clone(),
+                                    follow_premise: None,
+                                },
+                            );
+                        }
+                        let may_ctl = callee_call.is_none_or(|c| {
+                            !c.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Ctl)
+                                && (c.open_effects
+                                    || !c.effect_vars.is_empty()
+                                    || c.effects.iter().any(|e| self.program.effect_has_ctl(e)))
+                        });
+                        if may_ctl {
+                            self.seed_in_ctx(
+                                ctx,
+                                BKind::Ctl,
+                                RuleOrigin {
+                                    at: Some(call_span),
+                                    call: detail.clone(),
+                                    cause: Some(WitnessCause::IndirectCall),
+                                    detail: detail.clone(),
+                                    follow_premise: None,
+                                },
+                            );
+                        }
+                        if !callee_call.is_some_and(|c| {
+                            c.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Block)
+                        }) {
+                            self.seed_in_ctx(
+                                ctx,
+                                BKind::Block,
+                                RuleOrigin {
+                                    at: Some(call_span),
+                                    call: detail.clone(),
+                                    cause: Some(WitnessCause::IndirectCall),
+                                    detail: detail.clone(),
+                                    follow_premise: None,
+                                },
+                            );
+                        }
+                        if !callee_call.is_some_and(|c| {
+                            c.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Panic)
+                        }) {
+                            self.seed_in_ctx(
+                                ctx,
+                                BKind::Panic,
+                                RuleOrigin {
+                                    at: Some(call_span),
+                                    call: detail.clone(),
+                                    cause: Some(WitnessCause::IndirectCall),
+                                    detail: detail.clone(),
+                                    follow_premise: None,
+                                },
+                            );
+                        }
+                        if !callee_call.is_some_and(|c| {
+                            c.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Abort)
+                        }) {
+                            self.seed_in_ctx(
+                                ctx,
+                                BKind::Abort,
+                                RuleOrigin {
+                                    at: Some(call_span),
+                                    call: detail.clone(),
+                                    cause: Some(WitnessCause::IndirectCall),
+                                    detail: detail.clone(),
+                                    follow_premise: None,
+                                },
+                            );
+                        }
+                        if !callee_call.is_some_and(|c| {
+                            c.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Diverge)
+                        }) {
+                            self.seed_in_ctx(
+                                ctx,
+                                BKind::Diverge,
+                                RuleOrigin {
+                                    at: Some(call_span),
+                                    call: detail.clone(),
+                                    cause: Some(WitnessCause::IndirectCall),
+                                    detail,
+                                    follow_premise: None,
+                                },
+                            );
+                        }
+                        return;
+                    }
                     Intrinsic::UnwindCtl => {
                         return;
                     }
@@ -604,38 +734,35 @@ impl<'a> Collector<'a> {
                                 lang_ty::Ty::Callable(c) => Some(c.as_ref()),
                                 _ => None,
                             });
-                        if !formal_call.is_some_and(|c| c.is_ctl) {
-                            let fname = self.program.hir.definition(def_id).name.value.clone();
-                            for b in forbids {
-                                let may_violate =
-                                    if b == lang_syntax::syntax::ForbiddenBehavior::Ctl {
-                                        formal_call.is_none_or(|c| {
-                                            !c.forbids_behavior(b)
-                                                && (c.open_effects
-                                                    || !c.effect_vars.is_empty()
-                                                    || c.effects
-                                                        .iter()
-                                                        .any(|e| self.program.effect_has_ctl(e)))
-                                        })
-                                    } else {
-                                        !formal_call.is_some_and(|c| c.forbids_behavior(b))
-                                    };
-                                if may_violate {
-                                    self.seed_in_ctx(
-                                        ctx,
-                                        BKind::from_forbidden(b),
-                                        RuleOrigin {
-                                            at: Some(call_span),
-                                            call: Some(fname.clone()),
-                                            cause: Some(WitnessCause::IndirectCall),
-                                            detail: Some(format!(
-                                                "callback parameter `{fname}` does not declare `@no({})`",
-                                                b.as_str()
-                                            )),
-                                            follow_premise: None,
-                                        },
-                                    );
-                                }
+                        let fname = self.program.hir.definition(def_id).name.value.clone();
+                        for b in forbids {
+                            let may_violate = if b == lang_syntax::syntax::ForbiddenBehavior::Ctl {
+                                formal_call.is_none_or(|c| {
+                                    !c.forbids_behavior(b)
+                                        && (c.open_effects
+                                            || !c.effect_vars.is_empty()
+                                            || c.effects
+                                                .iter()
+                                                .any(|e| self.program.effect_has_ctl(e)))
+                                })
+                            } else {
+                                !formal_call.is_some_and(|c| c.forbids_behavior(b))
+                            };
+                            if may_violate {
+                                self.seed_in_ctx(
+                                    ctx,
+                                    BKind::from_forbidden(b),
+                                    RuleOrigin {
+                                        at: Some(call_span),
+                                        call: Some(fname.clone()),
+                                        cause: Some(WitnessCause::IndirectCall),
+                                        detail: Some(format!(
+                                            "callback parameter `{fname}` does not declare `@no({})`",
+                                            b.as_str()
+                                        )),
+                                        follow_premise: None,
+                                    },
+                                );
                             }
                         }
                     }

@@ -2380,8 +2380,8 @@ fn use_user_assert_and_math(x: int, a: f64, b: f64) -> int {
 
 fn ctl_pipeline_and_guard_match() -> int {
     with ctl Ask::get = \n, k -> match {
-        n > 0 -> (n * 10) |> k
-        _ -> 0 |> k
+        n > 0 -> k |> Ctl::resume(n * 10)
+        _ -> k |> Ctl::resume(0)
     }
     Ask::get(3) + Ask::get(-1)
 }
@@ -2585,7 +2585,7 @@ fn extract_tok(ref toks: []Tok, i |> InBounds<toks>) -> Tok {
 
 fn with_ctl_span(bail: bool) -> Span {
     with ctl Bail::stop = \-> Span::(.{ lo: Pos::(.{ line: 0, col: 0 }), hi: Pos::(.{ line: 0, col: 0 }) })
-    with ctl Pick::pick = \k -> k(4)
+    with ctl Pick::pick = \k -> Ctl::resume(k, 4)
     if bail {
         Bail::stop()
     }

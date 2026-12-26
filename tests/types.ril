@@ -284,7 +284,7 @@ fn copied() -> new fn() -> int {
 
 -- @case clone_rejects_ctl_through_nested_generic_payloads compile-fail E0301
 type Box<T>(.{ mut item: T })
-type Message { Empty; Full(Box<Box<ctl() -> ()>>) }
+type Message { Empty; Full(Box<Box<Ctl<fn() -> ()>>>) }
 fn duplicate(ref value: Message) -> new Message {
     clone(ref value)
     -- ^ E0301
@@ -303,7 +303,7 @@ fn duplicate<T>(value: T) -> new T {
 
 -- @case clone_requires_proof_for_every_member_of_a_generic_domain compile-fail E0301
 type Parcel<T>(.{ mut item: T })
-fn duplicate<T: int | ctl() -> ()>(ref value: Parcel<T>) -> new Parcel<T> {
+fn duplicate<T: int | Ctl<fn() -> ()>>(ref value: Parcel<T>) -> new Parcel<T> {
     clone(ref value)
     -- ^ E0301
 }

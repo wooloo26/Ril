@@ -703,6 +703,7 @@ impl Checker<'_> {
                     StdType::Option
                     | StdType::Result
                     | StdType::Set
+                    | StdType::Ctl
                     | StdType::Access
                     | StdType::Slot
                     | StdType::Field
@@ -1044,6 +1045,45 @@ impl Checker<'_> {
                         path.span,
                         "set element type does not support stable equality",
                     );
+                } else if self.hir.is_ctl_type(id)
+                    && let [GenericValue::Type(inner)] = arguments.as_slice()
+                {
+                    let norm = self.normalize(inner);
+                    match &norm {
+                        Ty::Param(_) | Ty::Infer(_) | Ty::Unknown => {}
+                        Ty::Callable(cb) => {
+                            if cb.parameters.len() > 1 {
+                                self.error(
+                                    Code::E0314,
+                                    path.span,
+                                    "Ctl<fn(...) -> ...> accepts at most one resume parameter",
+                                );
+                            }
+                            if let Some(p) = cb.parameters.first() {
+                                if p.mode != Mode::Plain {
+                                    self.error(
+                                        Code::E0401,
+                                        path.span,
+                                        "Ctl<fn(...) -> ...> resume parameter must be plain without an access mode",
+                                    );
+                                }
+                                if p.optional || p.is_meta {
+                                    self.error(
+                                        Code::E0301,
+                                        path.span,
+                                        "Ctl<fn(...) -> ...> resume parameter cannot be optional or meta",
+                                    );
+                                }
+                            }
+                        }
+                        _ => {
+                            self.error(
+                                Code::E0301,
+                                path.span,
+                                "Ctl<F> requires a function type 'fn(...) -> ...'",
+                            );
+                        }
+                    }
                 }
                 self.adt(id, decl, arguments)
             }

@@ -105,16 +105,10 @@ impl Builder<'_, '_> {
                     Ty::Adt(adt) if self.global.typed.hir.is_ffi_cfn(adt.definition)
                 )
             });
-            let callee_span = callee_node.span;
             let callee_ty = callee_node.ty.as_ref();
             let value = self.expr(callee)?;
             let lowered_args = self.indirect_arguments(callee_ty, args, span)?;
             self.disarm_consumed_args(args);
-            if self.is_ctl_callable(callee_span) {
-                self.disarm_consumed_expr(callee);
-                let arg = lowered_args.first().copied().unwrap_or_else(|| self.unit());
-                return Ok(self.runtime(RuntimeOp::ResumeCtl, vec![value, arg]));
-            }
             if callee_is_cfn {
                 let unit = self.unit();
                 return Ok(self.invoke(
@@ -149,19 +143,10 @@ impl Builder<'_, '_> {
             return Ok(self.perform_effect_op(id, &label, lowered_args));
         }
         if def_info.kind == DefinitionKind::Local {
-            let callee_span = callee_node.span;
             let callee_ty = callee_node.ty.as_ref();
             let lowered_args = self.indirect_arguments(callee_ty, args, span)?;
             self.disarm_consumed_args(args);
-            if self.tail_resume_k == Some(id) {
-                return Ok(lowered_args.first().copied().unwrap_or_else(|| self.unit()));
-            }
             let closure = self.read(id, span)?;
-            if self.is_ctl_callable(callee_span) {
-                self.disarm_linear_defer(id);
-                let arg = lowered_args.first().copied().unwrap_or_else(|| self.unit());
-                return Ok(self.runtime(RuntimeOp::ResumeCtl, vec![closure, arg]));
-            }
             return Ok(self.invoke_closure(closure, lowered_args));
         }
         if matches!(def_info.kind, DefinitionKind::Variant(_)) {
@@ -380,15 +365,6 @@ impl Builder<'_, '_> {
         self.global
             .typed
             .specialize_ty(ty, &self.statics, &self.types)
-    }
-
-    fn is_ctl_callable(&self, callee_span: Span) -> bool {
-        self.global
-            .typed
-            .types
-            .get(&callee_span)
-            .map(|ty| self.concrete(ty))
-            .is_some_and(|ty| matches!(ty, Ty::Callable(sig) if sig.is_ctl))
     }
 
     pub(super) fn arguments(

@@ -767,7 +767,6 @@ impl AstHasher {
                 self.hash_ty(ast, *result);
             }
             Type::CallablePattern {
-                is_ctl,
                 any_params,
                 params,
                 obligations,
@@ -775,7 +774,6 @@ impl AstHasher {
                 result,
             } => {
                 self.mix(17);
-                self.mix_bool(*is_ctl);
                 self.mix_bool(*any_params);
                 self.mix(params.len());
                 for (m, t) in params {

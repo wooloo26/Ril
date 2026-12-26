@@ -5,7 +5,7 @@
 eff Yield { ctl emit(v: int) -> () }
 fn bad() -> () {
     with {
-        Yield::emit = \_, k -> k()
+        Yield::emit = \_, k -> Ctl::resume(k)
         -- ^ E0623
         Yield::emit(1)
     }
@@ -42,7 +42,7 @@ fn bad() @Outer -> () {
         ctl Yield::emit = \k -> {
             Outer::ping()
             -- ^ E0625
-            k()
+            Ctl::resume(k)
         }
         Yield::emit()
     }
@@ -81,7 +81,7 @@ fn bad() -> () {
     -- ^ E0301
 }
 
--- @case deep_handler_arm_rejects_ctl_rhs compile-fail E0534
+-- @case deep_handler_arm_rejects_ctl_rhs compile-fail E0301
 eff Log { fn emit() -> () }
 eff Yield { ctl step() -> () }
 fn bad() -> () {
@@ -89,7 +89,7 @@ fn bad() -> () {
         ctl Yield::step = \k -> {
             with {
                 Log::emit = k
-                -- ^ E0534
+                -- ^ E0301
                 Log::emit()
             }
         }
@@ -99,12 +99,12 @@ fn bad() -> () {
 
 -- @case ctl_continuation_forbids_projected_invocation compile-fail E0548
 eff Yield { ctl emit() -> () }
-type Holder = .{ k: ctl() -> () }
+type Holder = .{ k: Ctl<fn() -> ()> }
 fn bad() -> () {
     with {
         ctl Yield::emit = \k -> {
             let h = Holder.{ k }
-            h.k()
+            Ctl::resume(h.k)
             -- ^ E0548
         }
         Yield::emit()
@@ -116,8 +116,8 @@ eff Yield { ctl emit() -> () }
 fn bad() -> () {
     with {
         ctl Yield::emit = \k -> {
-            k()
-            k()
+            Ctl::resume(k)
+            Ctl::resume(k)
             -- ^ E0549
         }
         Yield::emit()
@@ -130,7 +130,7 @@ fn take(f: fn() &up -> ()) -> () { f() }
 fn bad() -> () {
     with {
         ctl Yield::emit = \k -> {
-            let f: fn() &up -> () = \-> k()
+            let f: fn() &up -> () = \-> Ctl::resume(k)
             -- ^ E0625
             take(f)
         }
@@ -171,7 +171,7 @@ fn bad(b: Box) @Yield -> Box {
 eff Yield { ctl emit() -> () }
 type Box = .{ v: int }
 fn bad(b: Box) -> Box {
-    with ctl Yield::emit = \k -> k()
+    with ctl Yield::emit = \k -> Ctl::resume(k)
     derive b {
         Yield::emit()
         -- ^ E0616
@@ -183,7 +183,7 @@ fn bad(b: Box) -> Box {
 use std/panic
 eff Yield { ctl emit() -> () }
 fn bad() -> () {
-    with ctl Yield::emit = \k -> k()
+    with ctl Yield::emit = \k -> Ctl::resume(k)
     let _ = Panic::recover(\-> Yield::emit())
     -- ^ E0608
 }
@@ -194,4 +194,60 @@ fn make() -> fn() -> int {
 -- ^ E0534
     with Clock::now = \-> 42
     \-> Clock::now()
+}
+
+-- @case ctl_direct_call_rejected_e0338 compile-fail E0338 stage=type
+eff Yield { ctl emit() -> () }
+fn bad() -> () {
+    with ctl Yield::emit = \k -> k()
+    --                           ^ E0338
+    Yield::emit()
+}
+
+-- @case ctl_wrap_is_sub_sealed_e0308 compile-fail E0308 stage=type
+fn bad() -> Ctl<fn() -> ()> {
+    Ctl::(\-> ())
+    -- ^ E0308
+}
+
+-- @case ctl_unwrap_is_sub_sealed_e0308 compile-fail E0308 stage=type
+fn bad(k: Ctl<fn() -> ()>) -> fn() -> () {
+    k._
+    -- ^ E0308
+}
+
+-- @case ctl_resume_first_class_rejected_e0534 compile-fail E0534 stage=type
+fn bad() -> () {
+    let _ = Ctl::resume
+    --      ^ E0534
+}
+
+-- @case ctl_unwind_first_class_rejected_e0534 compile-fail E0534 stage=type
+fn bad() -> () {
+    let _ = Ctl::unwind
+    --      ^ E0534
+}
+
+-- @case ctl_covariance_and_fallible_resume_arg_compile_pass compile-pass
+eff Log { fn msg(s: str) -> () }
+eff Ask { ctl fetch() -> !<int, str> }
+fn widen(k: Ctl<fn() -> int>) -> Ctl<fn() @Log -> int> { k }
+fn use_fallible() -> int {
+    with ctl Ask::fetch = \k -> Ctl::resume(k, Ok(42))
+    match Ask::fetch() {
+        Ok(n) -> n
+        Err(_) -> 0
+    }
+}
+
+-- @case ctl_is_thread_local_not_portable compile-pass
+fn check_tl() -> () {
+    let tl: bool = meta Meta::is_thread_local(<Ctl<fn() -> ()>>)
+    let _ = tl
+}
+
+-- @case ctl_unwind_charges_residual_io_e0612 compile-fail E0612
+fn bad(k: Ctl<fn() @io -> ()>) -> () {
+-- ^ E0612
+    Ctl::unwind(k)
 }

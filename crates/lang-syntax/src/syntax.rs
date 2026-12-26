@@ -668,7 +668,6 @@ pub enum Type {
         result: TypeId,
     },
     CallablePattern {
-        is_ctl: bool,
         any_params: bool,
         params: Vec<(Mode, TypeId)>,
         obligations: Obligations,

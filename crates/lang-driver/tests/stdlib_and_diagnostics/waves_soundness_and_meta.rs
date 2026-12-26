@@ -169,7 +169,7 @@ use std/testing::assert
             with {
                 ctl Yield::emit = \v, k -> {
                     Array::push(mut out, v)
-                    if len(ref out) < 2 { k() } else { Ctl::unwind(k) }
+                    if len(ref out) < 2 { Ctl::resume(k) } else { Ctl::unwind(k) }
                 }
                 defer { unwound = true }
                 let _ = Array::map([10, 20, 30], \x -> { Yield::emit(x); x })
@@ -214,12 +214,12 @@ use std/testing::assert
             Code::E0608,
         ),
         (
-            "eff Y { ctl step() -> () }\nfn main() -> () { with { Y::step = \\k -> k(); Y::step() } }\n",
+            "eff Y { ctl step() -> () }\nfn main() -> () { with { Y::step = \\k -> Ctl::resume(k); Y::step() } }\n",
             Stage::Type,
             Code::E0623,
         ),
         (
-            "eff Y { ctl step() -> () }\nfn bad() @Y -> () { defer Y::step() }\nfn main() -> () { with { ctl Y::step = \\k -> k(); bad() } }\n",
+            "eff Y { ctl step() -> () }\nfn bad() @Y -> () { defer Y::step() }\nfn main() -> () { with { ctl Y::step = \\k -> Ctl::resume(k); bad() } }\n",
             Stage::Access,
             Code::E0616,
         ),

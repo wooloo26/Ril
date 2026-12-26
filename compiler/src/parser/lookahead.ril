@@ -421,7 +421,6 @@ fn is_paren_type_only_kind(k: Kind) -> bool {
         | Kind::DotDotEq
         | Kind::Arrow
         | Kind::Keyword(Kw::Fn)
-        | Kind::Keyword(Kw::Ctl)
         | Kind::Keyword(Kw::TypeKw)
         | Kind::Question -> true
         _ -> false

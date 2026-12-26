@@ -184,13 +184,6 @@ impl Analyzer<'_> {
         let mut has_up = false;
         let mut requires_writer = false;
         if let Ty::Callable(sig) = unwrapped {
-            if sig.is_ctl {
-                self.error(
-                    Code::E0534,
-                    rhs_span,
-                    "deep handler arm cannot use a ctl continuation",
-                );
-            }
             if charge_sig_effects {
                 let sig_direct = sig.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Ctl);
                 for effect in &sig.effects {

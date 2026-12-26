@@ -838,7 +838,6 @@ impl Parameter {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Callable {
-    pub is_ctl: bool,
     pub parameters: Vec<Parameter>,
     pub result: Ty,
     pub result_mode: Mode,

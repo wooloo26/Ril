@@ -192,7 +192,6 @@ impl Checker<'_> {
             }
             (
                 Type::CallablePattern {
-                    is_ctl,
                     any_params,
                     params,
                     obligations,
@@ -201,9 +200,6 @@ impl Checker<'_> {
                 },
                 Ty::Callable(target_call),
             ) => {
-                if *is_ctl != target_call.is_ctl {
-                    return Ok(false);
-                }
                 if !*any_params {
                     if params.len() != target_call.parameters.len() {
                         return Ok(false);

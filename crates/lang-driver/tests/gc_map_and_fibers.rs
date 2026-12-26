@@ -88,7 +88,7 @@ use std/testing::assert
                     let v = with {
                         ctl Yield::emit = \n, k -> {
                             Array::push(mut out, n)
-                            k()
+                            Ctl::resume(k)
                         }
                         Yield::emit(i * 2)
                         i * 2

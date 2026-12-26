@@ -104,10 +104,16 @@ impl<'a> Builder<'_, 'a> {
         match &node.kind {
             TirExpr::Call { callee, args } => {
                 if let TirExpr::Path { def: Some(def), .. } = &tir.expr(*callee).kind
-                    && *def == k_id
+                    && self.global.typed.hir.intrinsic(*def) == Some(lang_hir::Intrinsic::ResumeCtl)
+                    && let Some(first_arg) = args.first()
+                    && let TirExpr::Path {
+                        def: Some(arg_def), ..
+                    } = &tir.expr(first_arg.value).kind
+                    && *arg_def == k_id
                 {
                     return args
                         .iter()
+                        .skip(1)
                         .all(|a| self.span_free_of(tir.expr(a.value).span, k_id));
                 }
                 false

@@ -680,12 +680,7 @@ fn parse_type_atom(pattern: bool) @Parser -> new !<TypeNode, Diagnostic> {
             let _ = State::bump_span()
             Ok(TypeNode::Callable(Decl::parse_signature(false, true, false)?))
         }
-        tok_txt == "fn" && pattern -> parse_callable_pattern(false)
-        tok_txt == "ctl" && !pattern -> {
-            let _ = State::bump_span()
-            Ok(TypeNode::Callable(Decl::parse_signature(false, true, true)?))
-        }
-        tok_txt == "ctl" && pattern -> parse_callable_pattern(true)
+        tok_txt == "fn" && pattern -> parse_callable_pattern()
         tok_txt == "type" -> parse_type_fn_type(pattern)
         tok_txt == "<" && !pattern -> {
             let _ = State::open_delim("<", ">", Layout::List)?
@@ -922,7 +917,7 @@ fn parse_nominal_or_sum_pattern(outer: ?Name) @Parser -> new !<TypeNode, Diagnos
     Ok(TypeNode::SumPattern(outer, variants, rest))
 }
 
-fn parse_callable_pattern(is_ctl: bool) @Parser -> new !<TypeNode, Diagnostic> {
+fn parse_callable_pattern() @Parser -> new !<TypeNode, Diagnostic> {
     let _ = State::bump_span()
     let _ = State::open_delim("(", ")", Layout::List)?
     State::skip_lines()
@@ -949,7 +944,7 @@ fn parse_callable_pattern(is_ctl: bool) @Parser -> new !<TypeNode, Diagnostic> {
         None -> None
     }
     let result = parse_type_expr(true)?
-    Ok(TypeNode::CallablePattern(is_ctl, any_params, params, obligations, result_mode, result))
+    Ok(TypeNode::CallablePattern(any_params, params, obligations, result_mode, result))
 }
 
 fn parse_record_type(pattern: bool) @Parser -> new !<TypeNode, Diagnostic> {

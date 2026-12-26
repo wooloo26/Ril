@@ -115,7 +115,6 @@ impl Checker<'_> {
                 ty = substitute(&ty, &op_bindings);
                 if let Ty::Callable(call) = ty {
                     let mut call = (*call).clone();
-                    call.is_ctl = false;
                     if !call.effects.iter().any(|e| e == &label) {
                         call.effects.push(label);
                     }

@@ -3416,14 +3416,14 @@ fn bad() -> () {
 
 -- @case option_i_ctl_container_forbids_indexing_and_for compile-fail E0548
 eff Yield { ctl pause() -> () }
-type Step { Done; Yielded(ctl() -> new Step) }
+type Step { Done; Yielded(Ctl<fn() -> new Step>) }
 fn run_step() -> new Step {
     with ctl Yield::pause = \k -> Step::Yielded(k)
     Yield::pause()
     Step::Done
 }
 fn bad() -> () {
-    let mut ready: []ctl() -> new Step = []
+    let mut ready: []Ctl<fn() -> new Step> = []
     match run_step() {
         Step::Done -> ()
         Step::Yielded(k) -> Array::push(mut ready, k)
@@ -3442,14 +3442,14 @@ fn bad() -> () {
 
 -- @case option_i_ctl_container_forbids_clear compile-fail E0625
 eff Yield { ctl pause() -> () }
-type Step { Done; Yielded(ctl() -> new Step) }
+type Step { Done; Yielded(Ctl<fn() -> new Step>) }
 fn run_step() -> new Step {
     with ctl Yield::pause = \k -> Step::Yielded(k)
     Yield::pause()
     Step::Done
 }
 fn bad() -> () {
-    let mut ready: []ctl() -> new Step = []
+    let mut ready: []Ctl<fn() -> new Step> = []
     match run_step() {
         Step::Done -> ()
         Step::Yielded(k) -> Array::push(mut ready, k)
@@ -3460,14 +3460,14 @@ fn bad() -> () {
 
 -- @case option_i_map_insert_overwriting_ctl_is_rejected compile-fail E0625
 eff Yield { ctl pause() -> () }
-type Step { Done; Yielded(ctl() -> new Step) }
+type Step { Done; Yielded(Ctl<fn() -> new Step>) }
 fn run_step() -> new Step {
     with ctl Yield::pause = \k -> Step::Yielded(k)
     Yield::pause()
     Step::Done
 }
 fn bad() -> () {
-    let mut m: [int: ctl() -> new Step] = [:]
+    let mut m: [int: Ctl<fn() -> new Step>] = [:]
     match run_step() {
         Step::Done -> ()
         Step::Yielded(k) -> Map::insert(mut m, 1, k)
@@ -3480,14 +3480,14 @@ fn bad() -> () {
 
 -- @case option_i_map_replace_on_ctl_returns_old_for_consumption compile-pass
 eff Yield { ctl pause() -> () }
-type Step { Done; Yielded(ctl() -> new Step) }
+type Step { Done; Yielded(Ctl<fn() -> new Step>) }
 fn run_step() -> new Step {
     with ctl Yield::pause = \k -> Step::Yielded(k)
     Yield::pause()
     Step::Done
 }
-fn store_and_replace() -> new [int: ctl() -> new Step] {
-    let mut m: [int: ctl() -> new Step] = [:]
+fn store_and_replace() -> new [int: Ctl<fn() -> new Step>] {
+    let mut m: [int: Ctl<fn() -> new Step>] = [:]
     match run_step() {
         Step::Done -> ()
         Step::Yielded(k) -> {
@@ -3535,7 +3535,7 @@ type Bad(.{ var sub x: int })
 --              ^ E0120
 
 -- @case opaque_wrapping_ctl_without_linear_rejected compile-fail E0625
-type Bad(sub .{ k: ctl() -> () })
+type Bad(sub .{ k: Ctl<fn() -> ()> })
 -- ^ E0625
 
 -- @case linear_scoped_access_file_and_typestate_pool compile-pass
@@ -4129,7 +4129,7 @@ eff Fail {
 }
 fn run_with_ctl(flag: bool) -> Span {
     with ctl Fail::fail = \-> Span::(.{ start: 0, end: 0 })
-    with ctl Pick::pick = \k -> k(7)
+    with ctl Pick::pick = \k -> Ctl::resume(k, 7)
     if flag {
         Fail::fail()
     }
@@ -5123,7 +5123,7 @@ fn main() -> () {
                 Ctl::unwind(k)
                 -1
             } else {
-                k(v * 10)
+                Ctl::resume(k, v * 10)
             }
         }
         NetOp::close = \s -> {

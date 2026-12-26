@@ -23,6 +23,10 @@ pub(super) enum ResolvedCallee {
         generics: HashMap<DefinitionId, crate::GenericValue>,
         def_id: Option<DefinitionId>,
     },
+    ResumeCtl {
+        call: Arc<Callable>,
+        k_def_id: Option<DefinitionId>,
+    },
 }
 
 pub(super) struct BoundCallArgs {
@@ -223,14 +227,21 @@ impl Checker<'_> {
         expected: Option<&Ty>,
         span: Span,
     ) -> Ty {
-        let (call, generics, def_id) =
+        let (call, generics, def_id, call_args, is_ctl_resume) =
             match self.resolve_call_callee(env, callee_id, args, expected, span) {
                 ResolvedCallee::EarlyReturn(ty) => return ty,
                 ResolvedCallee::Callable {
                     call,
                     generics,
                     def_id,
-                } => (call, generics, def_id),
+                } => (call, generics, def_id, args, false),
+                ResolvedCallee::ResumeCtl { call, k_def_id } => (
+                    call,
+                    HashMap::new(),
+                    k_def_id,
+                    args.get(1..).unwrap_or(&[]),
+                    true,
+                ),
             };
 
         let mut result = substitute(&call.result, &generics);
@@ -238,17 +249,19 @@ impl Checker<'_> {
         if let Some(expect) = expected {
             self.fits(env, &result, expect);
         }
-        let is_variant = def_id
-            .is_some_and(|id| matches!(self.hir.definition(id).kind, DefinitionKind::Variant(_)));
+        let is_variant = !is_ctl_resume
+            && def_id.is_some_and(|id| {
+                matches!(self.hir.definition(id).kind, DefinitionKind::Variant(_))
+            });
         let variant_shorthand_handled = is_variant
-            && (args.is_empty()
+            && (call_args.is_empty()
                 && matches!(call.parameters.as_slice(), [parameter] if {
                     let norm = self.normalize(&parameter.ty);
                     norm == Ty::Unit || (matches!(norm, Ty::Infer(_)) && self.fits(env, &Ty::Unit, &norm))
                 })
                 || self.check_tuple_payload(
                     env,
-                    args,
+                    call_args,
                     &call
                         .parameters
                         .iter()
@@ -256,11 +269,11 @@ impl Checker<'_> {
                         .collect::<Vec<_>>(),
                     span,
                 )
-                || self.check_packed_tuple_payload(env, args, &call.parameters, span));
+                || self.check_packed_tuple_payload(env, call_args, &call.parameters, span));
 
         if variant_shorthand_handled {
             if !env.flags.shadow && !env.flow.refinements.unpacked.is_empty() {
-                for arg in args {
+                for arg in call_args {
                     if let Some(place) = self.resolve_place(env, arg.value) {
                         let mut to_repack: Vec<_> = env
                             .flow
@@ -287,14 +300,18 @@ impl Checker<'_> {
             return self.normalize(&result);
         }
 
-        let bound = self.check_call_arguments(env, &call, &generics, def_id, args, span);
-        let mutation_kind = self.classify_call_mutation(def_id);
+        let bound = self.check_call_arguments(env, &call, &generics, def_id, call_args, span);
+        let mutation_kind = if is_ctl_resume {
+            CallMutationKind::General
+        } else {
+            self.classify_call_mutation(def_id)
+        };
 
         // Pack/Unpack: repack any unpacked mutable-invariant object passed as an argument
         // (or nested inside a passed argument), or any externally observable / param / ^mut /
         // captured / defer-referenced unpacked object before a call that may re-enter or unwind.
         if !env.flags.shadow && !env.flow.refinements.unpacked.is_empty() {
-            for arg in args {
+            for arg in call_args {
                 if let Some(place) = self.resolve_place(env, arg.value) {
                     let mut to_repack: Vec<_> = env
                         .flow
@@ -325,7 +342,8 @@ impl Checker<'_> {
                     .parameters
                     .iter()
                     .any(|p| matches!(self.normalize(&p.ty).base_ty(), Ty::Callable(_)));
-            let is_non_reentrant_leaf = !has_callback_or_effects
+            let is_non_reentrant_leaf = !is_ctl_resume
+                && !has_callback_or_effects
                 && def_id.is_some_and(|id| {
                     self.hir.intrinsic(id).is_some_and(|intr| {
                         matches!(
@@ -391,7 +409,7 @@ impl Checker<'_> {
 
         // 1b. Record call-site disjoint mut array index pairs (`mut xs[i]`, `mut xs[j]` with `i != j`).
         if !env.flags.shadow {
-            self.record_disjoint_index_pairs(env, args);
+            self.record_disjoint_index_pairs(env, call_args);
         }
 
         let needs_entry_snaps = !env.flags.shadow
@@ -418,7 +436,8 @@ impl Checker<'_> {
             env,
             &call,
             mutation_kind,
-            args,
+            is_ctl_resume,
+            call_args,
             &bound.arg_by_formal,
             span,
         );
@@ -446,7 +465,7 @@ impl Checker<'_> {
 
         // Pack/Unpack: mutating a sub-field or `._` inner of a mutable-invariant ADT unpacks all
         // enclosing mutable-invariant prefixes.
-        for arg in args {
+        for arg in call_args {
             if matches!(arg.mode, Mode::Mut | Mode::Shared) {
                 self.mark_unpacked_prefixes_in_expr(env, arg.value, false);
             }
@@ -618,6 +637,45 @@ impl Checker<'_> {
                         let generic = self.call_argument_types(env, id, type_args, span);
                         (Ty::Callable(self.declare_function(id)), generic)
                     } else {
+                        if self.hir.intrinsic(id) == Some(lang_hir::Intrinsic::ResumeCtl) {
+                            let Some(first_arg) = args.first() else {
+                                self.error(
+                                    Code::E0314,
+                                    span,
+                                    "Ctl::resume requires a continuation argument",
+                                );
+                                return ResolvedCallee::EarlyReturn(Ty::Unknown);
+                            };
+                            let first_span = self.ast(env.ctx.file).expr(first_arg.value).span;
+                            if first_arg.mode != Mode::Plain {
+                                self.error(
+                                    Code::E0406,
+                                    first_span,
+                                    "Ctl::resume takes a plain Ctl<...> continuation without an access mode",
+                                );
+                            }
+                            let k_ty = self.expr(env, first_arg.value, None);
+                            let k_def_id = match &self.ast(env.ctx.file).expr(first_arg.value).value
+                            {
+                                Expr::Path(p) => self.resolve(p.span),
+                                _ => None,
+                            };
+                            if let Some(call) = self.extract_ctl_callable(&k_ty) {
+                                return ResolvedCallee::ResumeCtl { call, k_def_id };
+                            }
+                            for arg in args.iter().skip(1) {
+                                self.expr(env, arg.value, None);
+                            }
+                            let norm = self.normalize(&k_ty);
+                            if !matches!(norm, Ty::Unknown | Ty::Infer(_)) {
+                                self.error(
+                                    Code::E0301,
+                                    first_span,
+                                    "Ctl::resume requires a Ctl<fn(...) -> ...> continuation",
+                                );
+                            }
+                            return ResolvedCallee::EarlyReturn(Ty::Unknown);
+                        }
                         if let Some(
                             intrinsic @ (lang_hir::Intrinsic::ReflectFnAttrs
                             | lang_hir::Intrinsic::ReflectEffOps
@@ -725,7 +783,12 @@ impl Checker<'_> {
                 self.expr(env, arg.value, None);
             }
             if ty != Ty::Unknown && ty != Ty::Never {
-                self.error(Code::E0338, callee.span, "expression is not callable");
+                let msg = if self.is_ctl_ty(env, &ty) {
+                    "continuations are not directly callable; use 'Ctl::resume(k, ...)'"
+                } else {
+                    "expression is not callable"
+                };
+                self.error(Code::E0338, callee.span, msg);
             }
             return ResolvedCallee::EarlyReturn(Ty::Unknown);
         };

@@ -259,10 +259,9 @@ impl Checker<'_> {
                 });
             let mode = if item.mode == Mode::Plain
                 && is_wildcard
-                && expected_param.is_some_and(|param| {
-                    param.mode == Mode::New
-                        && matches!(self.normalize(&param.ty), Ty::Callable(c) if c.is_ctl)
-                }) {
+                && expected_param
+                    .is_some_and(|param| param.mode == Mode::New && self.is_ctl_ty(env, &param.ty))
+            {
                 Mode::New
             } else {
                 item.mode

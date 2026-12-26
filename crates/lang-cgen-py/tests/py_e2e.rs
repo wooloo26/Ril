@@ -67,7 +67,7 @@ fn run_ctl(mut log: []str) -> int {
             total
         } else {
             total = total + v
-            k(v * 10)
+            Ctl::resume(k, v * 10)
         }
     }
     {

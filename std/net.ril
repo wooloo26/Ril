@@ -5,10 +5,11 @@
 
 use std/array
 use std/bytes
+use std/ctl
 use std/map
 use std/prelude::clone
 use std/prim
-use std/prim::(Ctl, Err, I32, MutByteSeq, Nat, None, Ok, Some, U16, U62, U64)
+use std/prim::(Err, I32, MutByteSeq, Nat, None, Ok, Some, U16, U62, U64)
 use std/string
 use std/time
 
@@ -246,7 +247,7 @@ pub fn with_dns_host<T, @E>(via action: fn() @Dns @E & -> infer T) @io @E -> inf
             Ok(ips) -> Ok(ips)
             Err(code) -> Err(decode_err(code))
         }
-        k(res)
+        Ctl::resume(k, res)
     }
     action()
 }
@@ -262,7 +263,7 @@ pub fn with_tcp_host<T, @E>(via action: fn() @Tcp @E & -> infer T) @io @E -> inf
                 }
                 Err(code) -> Err(decode_err(code))
             }
-            k(res)
+            Ctl::resume(k, res)
         }
         Tcp::listen = \addr -> {
             match tcp_listen_raw(addr.host, addr.port) {
@@ -284,21 +285,21 @@ pub fn with_tcp_host<T, @E>(via action: fn() @Tcp @E & -> infer T) @io @E -> inf
                 }
                 Err(code) -> Err(decode_err(code))
             }
-            k(res)
+            Ctl::resume(k, res)
         }
         ctl Tcp::read = \ref stream, max_bytes, k -> {
             let res = match tcp_read_raw(stream._, max_bytes) {
                 Ok(data) -> Ok(data)
                 Err(code) -> Err(decode_err(code))
             }
-            k(res)
+            Ctl::resume(k, res)
         }
         ctl Tcp::write = \ref stream, data, k -> {
             let res = match tcp_write_raw(stream._, data) {
                 Ok(n) -> clamp_u62(n)
                 Err(code) -> Err(decode_err(code))
             }
-            k(res)
+            Ctl::resume(k, res)
         }
         Tcp::close_stream = \stream -> {
             let TcpStream::(id) = stream
@@ -335,7 +336,7 @@ pub fn with_udp_host<T, @E>(via action: fn() @Udp @E & -> infer T) @io @E -> inf
                 Ok(n) -> clamp_u62(n)
                 Err(code) -> Err(decode_err(code))
             }
-            k(res)
+            Ctl::resume(k, res)
         }
         ctl Udp::recv_from = \ref sock, max_bytes, k -> {
             let res = match udp_recv_from_raw(sock._, max_bytes) {
@@ -345,7 +346,7 @@ pub fn with_udp_host<T, @E>(via action: fn() @Udp @E & -> infer T) @io @E -> inf
                 }
                 Err(code) -> Err(decode_err(code))
             }
-            k(res)
+            Ctl::resume(k, res)
         }
         Udp::close_socket = \sock -> {
             let UdpSocket::(id) = sock
@@ -445,7 +446,7 @@ pub fn with_sim<T, @E>(
                 Some(ips) -> Ok(clone(ips))
                 None -> Err(Error::NotFound)
             }
-            k(res)
+            Ctl::resume(k, res)
         }
         Tcp::listen = ^mut \addr -> {
             let port = alloc_port(mut s, addr.port)
@@ -491,7 +492,7 @@ pub fn with_sim<T, @E>(
                     Ok(TcpStream::(cid))
                 }
             }
-            k(res)
+            Ctl::resume(k, res)
         }
         ctl Tcp::accept = ^mut \ref listener, k -> {
             defer Ctl::unwind(k)
@@ -513,7 +514,7 @@ pub fn with_sim<T, @E>(
                     }
                 }
             }
-            k(res)
+            Ctl::resume(k, res)
         }
         ctl Tcp::write = ^mut \ref stream, data, k -> {
             defer Ctl::unwind(k)
@@ -533,7 +534,7 @@ pub fn with_sim<T, @E>(
                     }
                 }
             }
-            k(res)
+            Ctl::resume(k, res)
         }
         ctl Tcp::read = ^mut \ref stream, max_bytes, k -> {
             defer Ctl::unwind(k)
@@ -552,7 +553,7 @@ pub fn with_sim<T, @E>(
                     Ok(chunk)
                 }
             }
-            k(res)
+            Ctl::resume(k, res)
         }
         Tcp::close_stream = ^mut \stream -> {
             let TcpStream::(id) = stream
@@ -620,7 +621,7 @@ pub fn with_sim<T, @E>(
                     }
                 }
             }
-            k(res)
+            Ctl::resume(k, res)
         }
         ctl Udp::recv_from = ^mut \ref sock, max_bytes, k -> {
             defer Ctl::unwind(k)
@@ -642,7 +643,7 @@ pub fn with_sim<T, @E>(
                     }
                 }
             }
-            k(res)
+            Ctl::resume(k, res)
         }
         Udp::close_socket = ^mut \sock -> {
             let UdpSocket::(id) = sock

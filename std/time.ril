@@ -3,7 +3,8 @@
 -- bridges (`Time::with_host`), and deterministic virtual-time simulation (`Time::with_sim`).
 -- `Time::Clock` remains `@no(gc)` and works on Native, Hosted C11, JS, and Python.
 
-use std/prim::(Ctl, U62)
+use std/ctl
+use std/prim::U62
 
 fn now_ms_raw() @io -> |> U62
 
@@ -121,7 +122,7 @@ pub fn timeout<T, @E>(
             } else {
                 budget.remaining = budget.remaining - wait_ms
                 Sleep::sleep_ms(wait_ms)
-                k()
+                Ctl::resume(k)
             }
         }
         Timeout::Completed(action())
@@ -141,7 +142,7 @@ pub fn with_clock_host<T, @E>(via action: fn() @Clock @E & -> infer T) @io @E ->
 pub fn with_sleep_host<T, @E>(via action: fn() @Sleep @E & -> infer T) @io @E -> infer T {
     with ctl Sleep::sleep_ms = \ms, k -> {
         sleep_ms_raw(ms)
-        k()
+        Ctl::resume(k)
     }
     action()
 }
@@ -152,7 +153,7 @@ pub fn with_host<T, @E>(via action: fn() @Timer @E & -> infer T) @io @E -> infer
     with Clock::now_ns = \-> now_ns_raw()
     with ctl Sleep::sleep_ms = \ms, k -> {
         sleep_ms_raw(ms)
-        k()
+        Ctl::resume(k)
     }
     action()
 }
@@ -231,7 +232,7 @@ pub fn with_sim<T, @E>(
             } else {
                 state.current_ms = max_size
             }
-            k()
+            Ctl::resume(k)
         }
         action()
     }

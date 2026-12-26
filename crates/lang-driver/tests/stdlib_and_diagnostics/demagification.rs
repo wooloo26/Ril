@@ -93,7 +93,7 @@ use std/testing::assert
             let mut q = [41, 99]
             let head = Array::pop_front(mut q) ?? 0
             let result = with {
-                ctl Ask::value = \k -> k(head + 1)
+                ctl Ask::value = \k -> Ctl::resume(k, head + 1)
                 Ask::value()
             }
             assert(result == 42 && q == [99])

@@ -198,19 +198,7 @@ impl<'p> Analyzer<'p> {
                             && aliases.contains_key(&root.region.source)
                 })
             });
-        let mut consume_oneshot_target = false;
         if let Some(target) = &target {
-            if sig.is_some_and(|sig| sig.is_ctl) {
-                if matches!(callee.value, Expr::Member { .. } | Expr::Index { .. }) {
-                    self.error(
-                        Code::E0548,
-                        callee.span,
-                        "ctl continuation cannot be invoked through a projected path",
-                    );
-                } else {
-                    consume_oneshot_target = true;
-                }
-            }
             let requires_writer = sig.is_some_and(|sig| sig.has_writable_up());
             if requires_writer && target.invocations.is_empty() {
                 self.mutate(ctx, ledger, target, callee.span);
@@ -293,12 +281,27 @@ impl<'p> Analyzer<'p> {
                 environment: None,
             },
         );
+        let is_resume_ctl = id.and_then(|id| self.program.hir.intrinsic(id))
+            == Some(lang_hir::Intrinsic::ResumeCtl);
+        let downgrade_sig = if is_resume_ctl {
+            args.first().and_then(|k_arg| {
+                self.program
+                    .extract_ctl_callable(self.ty(self.ast(ctx.file).expr(k_arg.value).span))
+            })
+        } else {
+            sig
+        };
+        let downgrade_target = if is_resume_ctl {
+            values.first().map(|(_, _, v)| v)
+        } else {
+            target.as_ref()
+        };
         self.check_unhandled_effect_downgrades(
             ctx,
             ledger,
             DowngradeCheckCtx {
-                sig,
-                target: target.as_ref(),
+                sig: downgrade_sig,
+                target: downgrade_target,
                 id,
                 callee_expr: &callee.value,
                 values: &values,
@@ -360,10 +363,6 @@ impl<'p> Analyzer<'p> {
                 callee.span,
                 "argument handoff ended the callable path",
             );
-            if consume_oneshot_target {
-                let mut consumed = target.clone();
-                self.consume_linear(ctx, ledger, &mut consumed);
-            }
         }
         if !all_aliases_known && let (Some(target), Some(signature)) = (&target, sig) {
             self.record_snapshot_invocation(ctx, ledger, target, (&values, &value_spans), span);
@@ -624,12 +623,19 @@ impl<'p> Analyzer<'p> {
             if let Some(given) = given.get_mut(index) {
                 *given = true;
             }
+            let intrinsic = meta.id.and_then(|id| self.program.hir.intrinsic(id));
             let parameter = if packed_tuple {
                 None
+            } else if intrinsic == Some(lang_hir::Intrinsic::ResumeCtl) && index == 1 {
+                args.first()
+                    .and_then(|k_arg| {
+                        self.program
+                            .extract_ctl_callable(self.ty(ast.expr(k_arg.value).span))
+                    })
+                    .and_then(|cb| cb.parameters.first())
             } else {
                 meta.sig.and_then(|sig| sig.parameters.get(index))
             };
-            let intrinsic = meta.id.and_then(|id| self.program.hir.intrinsic(id));
             let value = if matches!(node.value, Expr::Closure { .. }) {
                 if index == 1
                     && matches!(
@@ -1355,7 +1361,7 @@ impl<'p> Analyzer<'p> {
                     self.mutate(ctx, ledger, value, span);
                 }
             }
-            if (sig.result_mode == Mode::Infer || (carries_callable && !sig.is_ctl))
+            if (sig.result_mode == Mode::Infer || carries_callable)
                 && let Some(receiver) = target
                 && !receiver.roots.is_empty()
                 && !self.program.is_value(self.ty(span))

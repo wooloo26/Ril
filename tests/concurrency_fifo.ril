@@ -18,13 +18,13 @@ eff Scheduler {
 
 type Step {
     Done
-    Yielded(ctl() @Io::Console -> new Step)
-    Spawned(.{ child: fn() @Scheduler @Io::Console -> (), cont: ctl() @Io::Console -> new Step })
+    Yielded(Ctl<fn() @Io::Console -> new Step>)
+    Spawned(.{ child: fn() @Scheduler @Io::Console -> (), cont: Ctl<fn() @Io::Console -> new Step> })
 }
 
 type TaskItem {
     Fresh(fn() @Scheduler @Io::Console -> ())
-    Cont(ctl() @Io::Console -> new Step)
+    Cont(Ctl<fn() @Io::Console -> new Step>)
 }
 
 fn step_fresh(work: fn() @Scheduler @Io::Console -> ()) @Io::Console -> new Step {
@@ -57,7 +57,7 @@ fn run_fifo(entry: fn() @Scheduler @Io::Console -> ()) @Io::Console -> () {
         if let Some(item) = Array::pop_front(mut ready) {
             let outcome = match item {
                 TaskItem::Fresh(f) -> step_fresh(f)
-                TaskItem::Cont(k) -> k()
+                TaskItem::Cont(k) -> Ctl::resume(k)
             }
             match outcome {
                 Step::Done -> ()
@@ -101,7 +101,7 @@ fn main() @io -> () {
     with {
         ctl Yield<int>::emit = \v, k -> {
             Array::push(mut out, v)
-            if len(ref out) < 3 { k() } else { Ctl::unwind(k) }
+            if len(ref out) < 3 { Ctl::resume(k) } else { Ctl::unwind(k) }
         }
         defer Io::println("cleanup")
         let _ = Array::map([1, 2, 3, 4, 5], \x -> { Yield<int>::emit(x * 2); x })
@@ -150,14 +150,14 @@ fn main() @io -> () {
     with {
         ctl Outer::emit = \v, k -> {
             Array::push(mut out, v)
-            k()
+            Ctl::resume(k)
         }
         var step = 10
         with {
             ctl Inner::ask = \k -> {
                 let cur = step
                 step += 10
-                k(cur)
+                Ctl::resume(k, cur)
             }
             Outer::emit(Inner::ask())
             Outer::emit(Inner::ask())
@@ -256,7 +256,7 @@ fn main() @io -> () {
     let total = recur 0..100 as i..end, 0 as total {
         if i < end {
             let step = with {
-                ctl Tick::step = \v, k -> k(v)
+                ctl Tick::step = \v, k -> Ctl::resume(k, v)
                 Tick::step(i)
             }
             recur((i + 1)..end, total + step)
@@ -280,7 +280,7 @@ eff Yield {
 
 type Step {
     Done
-    Paused(ctl() @Io::Console -> new Step)
+    Paused(Ctl<fn() @Io::Console -> new Step>)
 }
 
 fn unwind_step(step: Step) @Io::Console -> () {
@@ -329,7 +329,7 @@ fn main() @io -> () {
     if let Some(step1) = Map::remove(mut suspended, 1) {
         match step1 {
             Step::Done -> ()
-            Step::Paused(k) -> unwind_step(k())
+            Step::Paused(k) -> unwind_step(Ctl::resume(k))
         }
     }
     -- Task 2 remains in `suspended` and is unwound by `defer` via `Map::pop_entry`.

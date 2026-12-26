@@ -11,7 +11,7 @@ fn main() -> () {
     with {
         ctl Yield::emit = \v, k -> {
             Array::push(mut out, v)
-            k()
+            Ctl::resume(k)
         }
         recur in(let i, 0..200) {
             Yield::emit(i * 2)

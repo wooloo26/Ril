@@ -33,7 +33,6 @@ use pkg/spans::(Span)
 use pkg/spans
 
 let type CallablePatSpec(.{
-    is_ctl: bool,
     any_params: bool,
     params: [](Mode, TypeId),
     obligations: Obligations,
@@ -122,7 +121,7 @@ pkg fn print_type(id: TypeId) @Fmt -> DocId {
             Context::concat([o, pat, sep, it, rb, st, e, c])
         }
         TypeNode::Callable(sig) -> {
-            let kw = Context::text(if sig.is_ctl { "ctl" } else { "fn" })
+            let kw = Context::text("fn")
             let rest = Decl::print_signature_parts(sig, sp.start)
             Context::group_concat([kw, rest])
         }
@@ -132,7 +131,6 @@ pkg fn print_type(id: TypeId) @Fmt -> DocId {
             result,
         ) -> print_type_fn(any_params, params, result)
         TypeNode::CallablePattern(
-            is_ctl,
             any_params,
             params,
             obligations,
@@ -140,7 +138,6 @@ pkg fn print_type(id: TypeId) @Fmt -> DocId {
             result,
         ) ->
             print_callable_pattern(CallablePatSpec::(.{
-                is_ctl,
                 any_params,
                 params,
                 obligations,
@@ -548,7 +545,7 @@ fn callable_pattern_mode_text(m: Mode) -> str {
 }
 
 fn print_callable_pattern(spec: CallablePatSpec) @Fmt -> DocId {
-    let mut parts: []DocId = [Context::text(if spec.is_ctl { "ctl(" } else { "fn(" })]
+    let mut parts: []DocId = [Context::text("fn(")]
     if spec.any_params {
         Array::push(mut parts, Context::text(".."))
     } else {

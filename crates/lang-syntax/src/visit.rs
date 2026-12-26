@@ -728,7 +728,6 @@ pub fn walk_ty<'ast, V: AstVisitor<'ast> + ?Sized>(v: &mut V, ast: &'ast Ast, id
             v.visit_ty(ast, *result);
         }
         Type::CallablePattern {
-            is_ctl: _,
             any_params: _,
             params,
             obligations,

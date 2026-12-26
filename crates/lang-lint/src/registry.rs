@@ -525,7 +525,7 @@ pub const REDUNDANT_PRELUDE_IMPORT: LintDescriptor = LintDescriptor {
     category: LintCategory::Style,
     default_level: LintLevel::Warn,
     stage: LintStage::Hir,
-    summary: "Bare `use std/<m>` or `use std/set::Set` is redundant because `std/prelude` already re-exports it",
+    summary: "Bare `use std/<m>` or `use std/{set::Set,ctl::Ctl}` is redundant because `std/prelude` already re-exports it",
     fix_safety: Some(FixSafety::Safe),
     tags: UNNECESSARY,
     is_pedantic: false,

@@ -217,7 +217,6 @@ impl Checker<'_> {
         }
         match ty {
             Ty::TypeValue(_) => true,
-            Ty::Callable(c) if c.is_ctl => true,
             Ty::Param(id) => {
                 // A type match can select one type from the declared domain.
                 if let Some(GenericValue::Type(ty)) = env.generics.values.get(&id)
@@ -386,20 +385,26 @@ impl Checker<'_> {
                         self.error(
                             Code::E0406,
                             arg_span,
-                            "Ctl::unwind takes a plain ctl(...) continuation without an access mode",
+                            "Ctl::unwind takes a plain Ctl<...> continuation without an access mode",
                         );
                     }
                     let norm = self.normalize(&first);
-                    if !matches!(&norm, Ty::Callable(c) if c.is_ctl)
+                    if !matches!(&norm, Ty::Adt(adt) if self.hir.is_ctl_type(adt.definition))
                         && !matches!(norm, Ty::Unknown | Ty::Infer(_))
                     {
                         self.error(
                             Code::E0301,
                             arg_span,
-                            "Ctl::unwind requires a ctl(...) continuation",
+                            "Ctl::unwind requires a Ctl<fn(...) -> ...> continuation",
                         );
                     }
                 }
+                self.invalidate_live(
+                    env,
+                    Code::E0533,
+                    span,
+                    crate::NarrowDropCause::OpenStateCall,
+                );
                 Ty::Unit
             }
             Some(Intrinsic::RecoverPanic) => match self.normalize(&first) {

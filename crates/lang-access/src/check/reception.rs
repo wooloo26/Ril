@@ -1440,9 +1440,10 @@ impl Analyzer<'_> {
             .rev()
             .cloned()
             .collect();
+        let pre_defer_consumed = ledger.linear_consumed.clone();
         for action in actions {
             let disarmed = action.auto_disarm.as_ref().is_some_and(|occ| {
-                ledger.linear_consumed.contains(occ) || escaping_linear.contains(occ)
+                pre_defer_consumed.contains(occ) || escaping_linear.contains(occ)
             });
             if disarmed {
                 if !self.checked_defers.contains(&action.span)

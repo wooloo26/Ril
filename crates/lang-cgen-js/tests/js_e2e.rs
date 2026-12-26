@@ -160,7 +160,7 @@ fn main() @io -> () {
             ctl Yield::yield_val = \v, k -> {
                 sum = sum + v
                 if v < 3 {
-                    k(v * 10)
+                    Ctl::resume(k, v * 10)
                 } else {
                     Ctl::unwind(k)
                     sum

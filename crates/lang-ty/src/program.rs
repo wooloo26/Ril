@@ -387,10 +387,19 @@ impl TypedProgram {
                 _ => break,
             }
         }
+        let is_resume_ctl = |callee_id: lang_syntax::syntax::ExprId| -> bool {
+            if let Expr::Path(path) = &ast.expr(callee_id).value
+                && let Some(def_id) = self.hir.resolve(path.span).and_then(|r| r.definition())
+            {
+                self.hir.intrinsic(def_id) == Some(lang_hir::Intrinsic::ResumeCtl)
+            } else {
+                false
+            }
+        };
         let mut arg_modes_and_exprs: Vec<(Mode, lang_syntax::syntax::ExprId)> = Vec::new();
         match &ast.expr(cur).value {
             Expr::Call { callee, args } => {
-                if !matches!(ast.expr(*callee).value, Expr::Path(_)) {
+                if !matches!(ast.expr(*callee).value, Expr::Path(_)) || is_resume_ctl(*callee) {
                     return None;
                 }
                 for a in args {
@@ -405,9 +414,15 @@ impl TypedProgram {
             } => {
                 arg_modes_and_exprs.push((Mode::Plain, *value));
                 match &ast.expr(*target).value {
-                    Expr::Path(_) => {}
+                    Expr::Path(_) => {
+                        if is_resume_ctl(*target) {
+                            return None;
+                        }
+                    }
                     Expr::Call { callee, args } => {
-                        if !matches!(ast.expr(*callee).value, Expr::Path(_)) {
+                        if !matches!(ast.expr(*callee).value, Expr::Path(_))
+                            || is_resume_ctl(*callee)
+                        {
                             return None;
                         }
                         for a in args {
@@ -875,8 +890,52 @@ impl TypedProgram {
         }
     }
 
+    pub fn extract_ctl_callable<'a>(&self, mut ty: &'a Ty) -> Option<&'a Callable> {
+        while let Ty::Refined(base, _) = ty {
+            ty = base;
+        }
+        let Ty::Adt(adt) = ty else {
+            return None;
+        };
+        if !self.hir.is_ctl_type(adt.definition) {
+            return None;
+        }
+        let Some(GenericValue::Type(inner_ty)) = adt.arguments.first() else {
+            return None;
+        };
+        let mut inner: &Ty = inner_ty;
+        while let Ty::Refined(base, _) = inner {
+            inner = base;
+        }
+        match inner {
+            Ty::Callable(cb) => Some(cb.as_ref()),
+            _ => None,
+        }
+    }
+
     pub fn is_ctl_ty(&self, ty: &Ty) -> bool {
-        matches!(self.unwrap_wrapper(ty), Ty::Callable(c) if c.is_ctl)
+        let mut cur = ty.clone();
+        let mut active: Vec<DefinitionId> = Vec::new();
+        loop {
+            if let Ty::Refined(base, _) = cur {
+                cur = *base;
+                continue;
+            }
+            let Ty::Adt(adt) = cur else {
+                return false;
+            };
+            if self.hir.is_ctl_type(adt.definition) {
+                return true;
+            }
+            if adt.kind != AdtKind::Nominal || active.contains(&adt.definition) {
+                return false;
+            }
+            active.push(adt.definition);
+            let Some(inner) = self.nominal_layout(&adt) else {
+                return false;
+            };
+            cur = inner;
+        }
     }
 
     /// Returns `Some(true)` if `ty` is thread-local and cannot safely cross OS thread boundaries
@@ -896,8 +955,7 @@ impl TypedProgram {
             Ty::Refined(base, _) => self.is_thread_local_inner(base, active),
             Ty::TypeValue(_) | Ty::TypeFn { .. } | Ty::Domain(_) | Ty::Literal(_) => Some(false),
             Ty::Callable(sig) => {
-                let tl = sig.is_ctl
-                    || sig.open_state
+                let tl = sig.open_state
                     || sig.state.iter().any(|s| {
                         matches!(
                             s,
@@ -956,7 +1014,8 @@ impl TypedProgram {
                 if unknown { None } else { Some(false) }
             }
             Ty::Adt(adt) => {
-                if self.hir.is_ffi_handle(adt.definition)
+                if self.hir.is_ctl_type(adt.definition)
+                    || self.hir.is_ffi_handle(adt.definition)
                     || self.hir.is_sys_region_token(adt.definition)
                     || (self
                         .hir
@@ -1208,7 +1267,7 @@ impl TypedProgram {
         visited: &mut HashSet<DefinitionId>,
     ) -> bool {
         match ty {
-            Ty::Callable(c) => c.is_ctl,
+            Ty::Callable(_) => false,
             Ty::Adt(adt) => {
                 if adt.is_linear
                     || self.imported.must_consume.contains(&adt.definition)

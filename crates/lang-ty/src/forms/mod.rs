@@ -662,13 +662,6 @@ impl Checker<'_> {
         let forbid_effects = forbid_row.concrete;
         let forbid_all_effects = forbid_all_span.is_some();
         let state = self.state_clauses_from_obligations(env, &signature.obligations);
-        if !named && signature.is_ctl && env.ctx.phase != Phase::Runtime && !env.flags.shadow {
-            self.error(
-                Code::E0810,
-                result_span,
-                "ctl(...) continuation types are prohibited in static evaluation",
-            );
-        }
         if matches!(signature.result_mode, Mode::New | Mode::Ref | Mode::Shared)
             && self.is_linear_root_ty(env, &result)
         {
@@ -697,7 +690,6 @@ impl Checker<'_> {
             );
         }
         let callable = Callable {
-            is_ctl: !named && signature.is_ctl,
             parameters: params,
             result,
             result_mode: signature.result_mode,

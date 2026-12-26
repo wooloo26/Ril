@@ -4,9 +4,10 @@
 -- fallback), and deterministic virtual ring simulation (`Aio::with_sim`).
 -- Compatible with `@no(gc)` and `@no(alloc)` (pre-allocated fixed op table & `Sys::Buffer<U8>`).
 
+use std/ctl
 use std/map
 use std/prim
-use std/prim::(Ctl, Err, I32, I64, None, Ok, Some, U8, U62, U64)
+use std/prim::(Err, I32, I64, None, Ok, Some, U8, U62, U64)
 use std/sys
 use std/time
 
@@ -105,7 +106,7 @@ pub fn with_host<T, @E>(via action: fn() @Aio @E & -> infer T) @io @E -> infer T
         Aio::submit_write = \ref fd, buf -> IoOp::(submit_write_raw(ref fd, buf))
         ctl Aio::wait = \ref op, k -> {
             wait_raw(op._)
-            k()
+            Ctl::resume(k)
         }
         Aio::finish = \op -> {
             let IoOp::(id) = op
@@ -164,7 +165,7 @@ pub fn with_sim<T, @E>(
             if latency_ms > 0 {
                 Time::sleep_ms(latency_ms)
             }
-            k()
+            Ctl::resume(k)
         }
         Aio::finish = ^mut \op -> {
             let IoOp::(id) = op

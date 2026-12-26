@@ -164,6 +164,10 @@ impl Checker<'_> {
         if !active.insert((def_id, param_idx)) {
             return true;
         }
+        if self.hir.is_ctl_type(def_id) && param_idx == 0 {
+            active.remove(&(def_id, param_idx));
+            return true;
+        }
         let def = self.hir.definition(def_id);
         let Some(stmt) = def.stmt else {
             active.remove(&(def_id, param_idx));
@@ -785,8 +789,7 @@ impl Checker<'_> {
                     &b.postconditions,
                     &a.postconditions,
                 )));
-        a.is_ctl == b.is_ctl
-            && a.parameters.len() == b.parameters.len()
+        a.parameters.len() == b.parameters.len()
             && effects_eq
             && a.open_state == b.open_state
             && a.state == b.state
@@ -840,8 +843,7 @@ impl Checker<'_> {
         expected: &Callable,
         allow_via_coercion: bool,
     ) -> bool {
-        if actual.is_ctl != expected.is_ctl || actual.parameters.len() != expected.parameters.len()
-        {
+        if actual.parameters.len() != expected.parameters.len() {
             return false;
         }
         let effects_ok = if !expected.effect_infers.is_empty() {
@@ -1202,6 +1204,19 @@ impl Checker<'_> {
             self.diagnostics.push(diag);
             return false;
         }
+        if let (Some(actual_call), Some(expected_call)) = (
+            self.extract_ctl_callable(&actual),
+            self.extract_ctl_callable(&expected),
+        ) {
+            let mut diag = self.diagnose_callable_mismatch(env, span, &actual_call, &expected_call);
+            diag = diag.with_note(format!(
+                "expected `{}`\n   found `{}`",
+                expected.display(self.hir),
+                actual.display(self.hir)
+            ));
+            self.diagnostics.push(diag);
+            return false;
+        }
         let code = if matches!((&actual, &expected), (Ty::Adt(a), Ty::Adt(b)) if a.definition != b.definition
             && a.kind == AdtKind::Nominal && b.kind == AdtKind::Nominal)
         {
@@ -1314,14 +1329,6 @@ impl Checker<'_> {
                 }
                 return diag;
             }
-        }
-        if actual.is_ctl != expected.is_ctl {
-            let msg = if expected.is_ctl {
-                "expected a linear 'ctl(...)' continuation, found an ordinary 'fn(...)' callable"
-            } else {
-                "expected an ordinary 'fn(...)' callable, found a linear 'ctl(...)' continuation"
-            };
-            return Diagnostic::error(Code::E0534, span, msg);
         }
         if !expected.open_effects && !expected.direct_open_effects {
             let mut missing: Vec<String> = actual

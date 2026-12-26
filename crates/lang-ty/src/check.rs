@@ -1227,8 +1227,7 @@ impl<'a> Checker<'a> {
             | Ty::Literal(_) => Some(false),
             Ty::Refined(base, _) => self.is_thread_local_ty(env, base, active),
             Ty::Callable(sig) => {
-                let tl = sig.is_ctl
-                    || sig.open_state
+                let tl = sig.open_state
                     || sig.state.iter().any(|s| {
                         matches!(
                             s,
@@ -1299,7 +1298,8 @@ impl<'a> Checker<'a> {
                 if unknown { None } else { Some(false) }
             }
             Ty::Adt(adt) => {
-                if self.hir.is_ffi_handle(adt.definition)
+                if self.hir.is_ctl_type(adt.definition)
+                    || self.hir.is_ffi_handle(adt.definition)
                     || self.hir.is_sys_region_token(adt.definition)
                     || (self
                         .hir

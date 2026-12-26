@@ -47,7 +47,7 @@ fn main() -> () {
     let tail_total = with {
         ctl TailAcc::add = \d, k -> {
             tail_state += d
-            k(tail_state)
+            Ctl::resume(k, tail_state)
         }
         run_tail_ctl(100000)
     }
@@ -56,7 +56,7 @@ fn main() -> () {
     with {
         ctl Yield::emit = \v, k -> {
             yield_sum += v
-            k()
+            Ctl::resume(k)
         }
         recur in(let i, 0..2000) {
             Yield::emit(i * 2)

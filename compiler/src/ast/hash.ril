@@ -753,9 +753,8 @@ fn hash_ty(via ast: Ast, mut h: Hasher, id: TypeId) -> () {
             hash_tys(ast, mut h, ps)
             hash_ty(ast, mut h, ret)
         }
-        TypeNode::CallablePattern(is_ctl, any_p, ps, ob, rm, ret) -> {
+        TypeNode::CallablePattern(any_p, ps, ob, rm, ret) -> {
             mix(mut h, 17)
-            mix_bool(mut h, is_ctl)
             mix_bool(mut h, any_p)
             mix(mut h, len(ps))
             recur in(let (m, t), ps) {

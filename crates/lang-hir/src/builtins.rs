@@ -144,6 +144,7 @@ pub const PRIMITIVE_TYPES: &[PrimitiveTypeSpec] = {
         ptype("Meta", "Field", Field, None),
         ptype("Meta", "AttrSpec", AttrSpec, None),
         ptype("Prim", "Set", Set, None),
+        ptype("Ctl", "Ctl", Ctl, None),
         ptype("Prim", "Buffer", SysBuffer, None),
         ptype("Prim", "Len", Len, None),
         ptype("Prim", "Pre", Pre, None),
@@ -196,7 +197,15 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         prim("Prim", "len", Both, Some(Op::Len), Some(Len), NONE),
         prim("Prelude", "clone", Both, Some(Op::Clone), Some(Clone), GC),
         prim(
-            "Prim::Ctl",
+            "Ctl",
+            "resume",
+            Runtime,
+            Some(Op::ResumeCtl),
+            Some(ResumeCtl),
+            NONE,
+        ),
+        prim(
+            "Ctl",
             "unwind",
             Runtime,
             Some(Op::AbortCtl),
@@ -2020,7 +2029,6 @@ pub(super) fn registered_type(
 
 pub(super) fn sub_module(parent: &'static str, sub: &str) -> Option<&'static str> {
     match (parent, sub) {
-        ("Prim", "Ctl") => Some("Prim::Ctl"),
         ("Sys", "Buf") => Some("Sys::Buf"),
         ("Sys", "Arena") => Some("Sys::Arena"),
         ("Sys", "Atomic") => Some("Sys::Atomic"),
@@ -2154,7 +2162,7 @@ mod tests {
 
             if let Some(op) = spec.runtime_op
                 && !op.is_core_rt()
-                && intr != Intrinsic::UnwindCtl
+                && !matches!(intr, Intrinsic::UnwindCtl | Intrinsic::ResumeCtl)
             {
                 assert!(
                     spec.behaviors.contains(BehaviorFlags::MAY_GC),
@@ -2179,6 +2187,7 @@ mod tests {
             }
             Intrinsic::Len
             | Intrinsic::Clone
+            | Intrinsic::ResumeCtl
             | Intrinsic::UnwindCtl
             | Intrinsic::RecoverPanic
             | Intrinsic::TypeName

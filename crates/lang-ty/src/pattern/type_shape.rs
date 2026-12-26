@@ -345,14 +345,13 @@ impl Checker<'_> {
                 format!("type({p}) -> {}", self.type_pattern_shape_key(env, *result))
             }
             Type::CallablePattern {
-                is_ctl,
                 any_params,
                 params,
                 obligations,
                 result_mode,
                 result,
             } => {
-                let kind = if *is_ctl { "ctl" } else { "fn" };
+                let kind = "fn";
                 let p = if *any_params {
                     "..".to_owned()
                 } else {

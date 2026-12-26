@@ -23,12 +23,7 @@ impl Parser<'_> {
                 self.bump();
                 Type::Callable(Box::new(self.signature(false, true, false)?))
             }
-            "fn" if pattern => self.callable_pattern(false)?,
-            "ctl" if !pattern => {
-                self.bump();
-                Type::Callable(Box::new(self.signature(false, true, true)?))
-            }
-            "ctl" if pattern => self.callable_pattern(true)?,
+            "fn" if pattern => self.callable_pattern()?,
             "type" => self.type_fn_type(pattern)?,
             "<" if !pattern => {
                 self.open("<", ">", Layout::List)?;
@@ -238,7 +233,7 @@ impl Parser<'_> {
                     | Kind::DotDot
                     | Kind::DotDotEq
                     | Kind::Arrow
-                    | Kind::Keyword(Kw::Fn | Kw::Ctl | Kw::Type)
+                    | Kind::Keyword(Kw::Fn | Kw::Type)
                     | Kind::Question => {
                         has_type_only = true;
                     }
@@ -441,7 +436,7 @@ impl Parser<'_> {
         }
     }
 
-    pub(super) fn callable_pattern(&mut self, is_ctl: bool) -> Result<Type> {
+    pub(super) fn callable_pattern(&mut self) -> Result<Type> {
         self.bump();
         self.open("(", ")", Layout::List)?;
         self.skip_lines();
@@ -466,7 +461,6 @@ impl Parser<'_> {
         let result_mode = rm_span.map(|_| rm);
         let result = self.type_expr(true)?;
         Ok(Type::CallablePattern {
-            is_ctl,
             any_params,
             params,
             obligations,

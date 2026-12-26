@@ -1576,8 +1576,12 @@ impl Checker<'_> {
                 }
             }
 
-            let has_ctl_ty =
-                |ty: &Ty| any_ty(ty, &mut |part| matches!(part, Ty::Callable(c) if c.is_ctl));
+            let has_ctl_ty = |ty: &Ty| {
+                any_ty(
+                    ty,
+                    &mut |part| matches!(part, Ty::Adt(adt) if self.hir.is_ctl_type(adt.definition)),
+                )
+            };
             let has_any_callable =
                 |ty: &Ty| any_ty(ty, &mut |part| matches!(part, Ty::Callable(_)));
             for (idx, param) in callable.parameters.iter().enumerate() {
@@ -1612,13 +1616,6 @@ impl Checker<'_> {
                         );
                         continue;
                     };
-                    if cb.is_ctl {
-                        self.error(
-                            Code::E0301,
-                            param_span,
-                            "ctl(...) continuations cannot cross a decl FFI boundary",
-                        );
-                    }
                     if cb.open_state || !cb.state.is_empty() {
                         self.error(
                             Code::E0534,
@@ -1668,7 +1665,7 @@ impl Checker<'_> {
                     self.error(
                         Code::E0301,
                         param_span,
-                        "ctl(...) continuations cannot cross a decl FFI boundary",
+                        "Ctl<F> continuations cannot cross a decl FFI boundary",
                     );
                 }
                 if caps.allows_callables
@@ -1733,7 +1730,7 @@ impl Checker<'_> {
                 self.error(
                     Code::E0301,
                     sig.arrow_span,
-                    "ctl(...) continuations cannot be returned from a decl FFI boundary",
+                    "Ctl<F> continuations cannot be returned from a decl FFI boundary",
                 );
             }
         }
@@ -2030,7 +2027,6 @@ impl Checker<'_> {
                 parameter.ty = substitute(&parameter.ty, &bindings);
             }
             let op_result = substitute(&expected.result, &bindings);
-            expected.is_ctl = false;
             expected.open_effects = true;
             expected.open_state = false;
             if !expected.state.contains(&crate::StateClause::Up) {
@@ -2089,8 +2085,7 @@ impl Checker<'_> {
                         })
                         .cloned()
                         .collect();
-                    let k_ty = Ty::Callable(Arc::new(Callable {
-                        is_ctl: true,
+                    let k_ty = self.ctl_adt(Ty::Callable(Arc::new(Callable {
                         parameters: k_params,
                         result: ans.clone(),
                         result_mode: k_result_mode,
@@ -2107,7 +2102,7 @@ impl Checker<'_> {
                         open_state: false,
                         preconditions: k_preconditions,
                         postconditions: Vec::new(),
-                    }));
+                    })));
                     expected.postconditions.clear();
                     expected.parameters.push(crate::Parameter {
                         label: None,
@@ -2227,7 +2222,6 @@ impl Checker<'_> {
                 parameter.ty = substitute(&parameter.ty, &sub_instance.bindings);
             }
             expected.result = substitute(&expected.result, &sub_instance.bindings);
-            expected.is_ctl = false;
             expected.open_effects = true;
             expected.open_state = false;
             if !expected.state.contains(&crate::StateClause::Up) {
@@ -2533,7 +2527,18 @@ impl Checker<'_> {
                     )
                 {
                     let call = self.declare_function(id);
-                    if !callee && self.is_meta_fn(id) {
+                    if !callee
+                        && matches!(
+                            self.hir.intrinsic(id),
+                            Some(lang_hir::Intrinsic::ResumeCtl | lang_hir::Intrinsic::UnwindCtl)
+                        )
+                    {
+                        self.error(
+                            Code::E0534,
+                            span,
+                            "Ctl::resume and Ctl::unwind cannot be used as first-class callables; call directly or wrap in a closure",
+                        );
+                    } else if !callee && self.is_meta_fn(id) {
                         self.error(
                             Code::E0810,
                             span,

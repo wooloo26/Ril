@@ -615,7 +615,7 @@ eff Stop { ctl halt(v: int) -> () }
 eff Step { ctl pause() -> () }
 eff Log { fn record(msg: str) -> () }
 
-type Suspended { Done(int); Paused(ctl() @Fail @Log -> new Suspended) }
+type Suspended { Done(int); Paused(Ctl<fn() @Fail @Log -> new Suspended>) }
 
 fn main() -> () {
     let mut trace: []str = []
@@ -623,7 +623,7 @@ fn main() -> () {
     let summed = with {
         ctl Ask::next = \x, k -> {
             Array::push(mut trace, "ask:{x}")
-            k(x * 10)
+            Ctl::resume(k, x * 10)
         }
         Ask::next(2) + Ask::next(3)
     }
@@ -663,7 +663,7 @@ fn main() -> () {
         }
         match s {
             Suspended::Done(v) -> v
-            Suspended::Paused(k) -> match k() {
+            Suspended::Paused(k) -> match Ctl::resume(k) {
                 Suspended::Done(v) -> v
                 Suspended::Paused(k2) -> { Ctl::unwind(k2); -1 }
             }
@@ -688,7 +688,7 @@ fn pick_both<T>(xs: []T |> NonEmpty) @Rand &return(xs) -> new (T, T) {
 fn main() -> () {
     let pair = with {
         Rand::next_below = \hi -> hi - 1
-        ctl Rand::ask_below = \hi, k -> k(0)
+        ctl Rand::ask_below = \hi, k -> Ctl::resume(k, 0)
         pick_both([10, 20, 30])
     }
     assert(pair == (30, 10))
@@ -992,7 +992,7 @@ fn main() -> () {
 
     -- First-class ctl effect operation
     let mapped = with {
-        ctl Ask::ask = \x, k -> k(x + 1)
+        ctl Ask::ask = \x, k -> Ctl::resume(k, x + 1)
         let f = Ask::ask
         Array::map([10, 20, 30], f)
     }

@@ -48,13 +48,32 @@ impl Analyzer<'_> {
                 }
                 self.publish_at_exit(ctx, ledger, false);
             }
+            Some(Intrinsic::ResumeCtl) => {
+                if let Some(k) = first {
+                    self.invoke_callable_obligations(ctx, ledger, k, span);
+                    ledger.consume_datum_linear(k);
+                }
+                if let Some(arg) = syntax.first()
+                    && let Some(c) = self
+                        .program
+                        .extract_ctl_callable(self.ty(self.ast(ctx.file).expr(arg.value).span))
+                {
+                    self.charge_call_effects(ctx, ledger, c, None, true, span);
+                    if c.result_mode == Mode::New {
+                        return Datum::opaque_new(span);
+                    }
+                }
+                return self.snapshot_value(span);
+            }
             Some(Intrinsic::UnwindCtl) => {
                 if let Some(k) = first {
                     self.link_invocation(ctx, k);
                     ledger.consume_datum_linear(k);
                 }
                 if let Some(arg) = syntax.first()
-                    && let Ty::Callable(c) = self.ty(self.ast(ctx.file).expr(arg.value).span)
+                    && let Some(c) = self
+                        .program
+                        .extract_ctl_callable(self.ty(self.ast(ctx.file).expr(arg.value).span))
                 {
                     for effect in &c.effects {
                         if effect == "io" {

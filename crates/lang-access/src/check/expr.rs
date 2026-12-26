@@ -595,12 +595,15 @@ impl Analyzer<'_> {
     pub(super) fn ty_contains_ctl(program: &TypedProgram, ty: &Ty) -> bool {
         fn walk(program: &TypedProgram, ty: &Ty, seen: &mut BTreeSet<DefinitionId>) -> bool {
             match ty {
-                Ty::Callable(c) => c.is_ctl,
+                Ty::Refined(base, _) => walk(program, base, seen),
                 Ty::Array(item) => walk(program, &item.ty, seen),
                 Ty::Map(k, v) => walk(program, k, seen) || walk(program, &v.ty, seen),
                 Ty::Tuple(items) => items.iter().any(|m| walk(program, &m.ty, seen)),
                 Ty::Record(fields, _) => fields.values().any(|m| walk(program, &m.ty, seen)),
                 Ty::Adt(adt) => {
+                    if program.hir.is_ctl_type(adt.definition) {
+                        return true;
+                    }
                     if adt.arguments.is_empty()
                         && program.adts.non_generic_known.contains(&adt.definition)
                         && !program

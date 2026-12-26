@@ -135,6 +135,7 @@ fn redundant_prelude_import_label(imp: &Import) -> Option<String> {
                 module.value.as_str(),
                 "array"
                     | "bytes"
+                    | "ctl"
                     | "map"
                     | "math"
                     | "meta"
@@ -152,6 +153,12 @@ fn redundant_prelude_import_label(imp: &Import) -> Option<String> {
                 && matches!(items.as_slice(), [(name, None)] if name.value == "Set") =>
         {
             Some("std/set::Set".to_owned())
+        }
+        ImportTarget::Items(items)
+            if module.value == "ctl"
+                && matches!(items.as_slice(), [(name, None)] if name.value == "Ctl") =>
+        {
+            Some("std/ctl::Ctl".to_owned())
         }
         _ => None,
     }

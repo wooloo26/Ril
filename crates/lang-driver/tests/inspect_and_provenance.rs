@@ -189,7 +189,7 @@ fn run(mut items: []int) -> int {
     with {
         ctl Emit::send = \v, k -> {
             total += v
-            if total < 10 { k() } else { Ctl::unwind(k); total }
+            if total < 10 { Ctl::resume(k) } else { Ctl::unwind(k); total }
         }
         let h = pick(ref items) ?? 0
         Array::push(mut items, h)
