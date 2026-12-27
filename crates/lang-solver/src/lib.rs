@@ -31,7 +31,7 @@ impl<T: Copy + Eq + std::hash::Hash + Ord + std::fmt::Debug> RootId for T {}
 
 pub use euf::{EufId, EufTable, EufTerm};
 pub use float_domain::{FloatFacts, FloatWidth};
-pub use graph::{Dbm, ForallFact, preds_entail};
+pub use graph::{Dbm, ForallFact, PostLenBounds, extract_post_len_bounds, preds_entail};
 pub use linexpr::LinExpr;
 pub use path::{PathStep, Place, ProofPlace};
 pub use pred::{Atom, FloatConstraint, KeyConst, ProofAtom, ProofPred};

@@ -11,6 +11,7 @@ use std/prim::(
     Ok,
     Orderable,
     Ordering,
+    PopResult,
     SameLen,
     Some,
     U62,
@@ -23,12 +24,15 @@ fn min_int(a: int, b: int) -> int |> AtMost<a> |> AtMost<b> {
 
 -- Swaps the elements at `i` and `j` in `xs` in place.
 pub fn swap<T>(mut xs: [via; n]T, i |> InBounds<xs>, j |> InBounds<xs>) -> ()
+where -> Prim::Len<xs> == Prim::Len<Prim::Pre<xs>>
 
 -- Reverses the elements of `xs` in place. Supports `[via]T` including linear elements.
 pub fn reverse<T>(mut xs: [via; n]T) -> ()
+where -> Prim::Len<xs> == Prim::Len<Prim::Pre<xs>>
 
 -- Sorts `xs` in ascending order in place (stable O(n log n) sort; `f64` `NaN` sorts last).
 pub fn sort<T: Orderable>(mut xs: [n]T) -> ()
+where -> Prim::Len<xs> == Prim::Len<Prim::Pre<xs>>
 
 -- Reports whether `xs` contains an element equal to `target`.
 pub fn contains<T>(via xs: [via]T, via target: T) -> bool {
@@ -71,20 +75,22 @@ pub fn split_mut<B |> MutSeqTarget, R, @E>(
         mut B |> SplitBase |> LenEq<Prim::Len<xs> - mid>,
     ) @E @no(ctl) & -> infer R,
 ) @E @no(ctl) -> infer R
+where -> Prim::Len<xs> == Prim::Len<Prim::Pre<xs>>
 
 -- Creates a new empty array with pre-allocated capacity for at least `cap` elements.
 pub fn with_capacity<T>(cap |> Nat) @gc -> new []T
 
 -- Appends `item` to the end of `xs` in place.
 pub fn push<T>(mut xs: [via]T, via item: T) @gc -> ()
+where -> Prim::Len<xs> == Prim::Len<Prim::Pre<xs>> + 1
 
 -- Removes and returns the last element of `xs`, or `None` if empty.
 -- Supports destructive extraction from arrays holding must-consume values.
-pub fn pop<T>(mut xs: [via]T) @gc -> new ?T
+pub fn pop<T>(mut xs: [via]T) @gc -> new (?T |> PopResult<xs>)
 
 -- Removes and returns the first element of `xs`, or `None` if empty.
 -- Supports destructive extraction from arrays holding must-consume values.
-pub fn pop_front<T>(mut xs: [via]T) @gc -> new ?T {
+pub fn pop_front<T>(mut xs: [via]T) @gc -> new (?T |> PopResult<xs>) {
     if Prim::len(ref xs) == 0 {
         None
     } else {
@@ -93,7 +99,8 @@ pub fn pop_front<T>(mut xs: [via]T) @gc -> new ?T {
 }
 
 -- Inserts `item` at `index` in `xs`, shifting subsequent elements right.
-pub fn insert<T>(mut xs: [via]T, index |> WithinLen<xs>, via item: T) @gc -> () {
+pub fn insert<T>(mut xs: [via]T, index |> WithinLen<xs>, via item: T) @gc -> ()
+where -> Prim::Len<xs> == Prim::Len<Prim::Pre<xs>> + 1 {
     let end_idx = Prim::len(ref xs)
     push(mut xs, item)
     recur end_idx as i {
@@ -106,7 +113,8 @@ pub fn insert<T>(mut xs: [via]T, index |> WithinLen<xs>, via item: T) @gc -> () 
 
 -- Removes and returns the element at `index` in `xs`, shifting subsequent elements left.
 -- Supports destructive extraction from arrays holding must-consume values.
-pub fn remove<T>(mut xs: [via]T, index |> InBounds<xs>) @gc -> T {
+pub fn remove<T>(mut xs: [via]T, index |> InBounds<xs>) @gc -> T
+where -> Prim::Len<xs> == Prim::Len<Prim::Pre<xs>> - 1 {
     let end_idx = Prim::len(ref xs) - 1
     recur index as i
     where
@@ -146,7 +154,8 @@ pub fn repeat<T>(value: T, n |> Nat) @gc &return(value) -> new []T |> LenEq<n> {
 }
 
 -- Removes every element from `xs` in place.
-pub fn clear<T>(mut xs: [via]T) @gc -> () {
+pub fn clear<T>(mut xs: [via]T) @gc -> ()
+where -> Prim::Len<xs> == 0 {
     recur {
         if let Some(_) = pop(mut xs) {
             recur()
@@ -155,16 +164,20 @@ pub fn clear<T>(mut xs: [via]T) @gc -> () {
 }
 
 -- Shortens `xs` in place so its length is at most `new_len`.
-pub fn truncate<T>(mut xs: [via]T, new_len |> Nat) @gc -> () {
+pub fn truncate<T>(mut xs: [via]T, new_len |> Nat) @gc -> ()
+where -> Prim::Len<xs> <= Prim::Len<Prim::Pre<xs>> {
     let cur = Prim::len(ref xs)
     if new_len < cur {
-        recur in(let _, 0..(cur - new_len)) {
+        recur 0..(cur - new_len) as i
+        where Prim::Len<xs> <= Prim::Len<Prim::Pre<xs>> {
             let _ = pop(mut xs)
+            recur(i + 1)
         }
     }
 }
 
-fn apply_permutation<T>(mut xs: [via]T, ref perm: []int) -> () {
+fn apply_permutation<T>(mut xs: [via]T, ref perm: []int) -> ()
+where -> Prim::Len<xs> == Prim::Len<Prim::Pre<xs>> {
     let n = Prim::len(ref xs)
     let mut done: []bool = repeat(false, n)
     recur 0..n as start {
@@ -189,7 +202,8 @@ fn apply_permutation<T>(mut xs: [via]T, ref perm: []int) -> () {
 }
 
 -- Sorts `xs` in place using comparator `cmp` (stable O(n log n) merge sort).
-pub fn sort_by<T>(mut xs: []T, via cmp: fn(T, T) @& -> Ordering) @gc -> () {
+pub fn sort_by<T>(mut xs: []T, via cmp: fn(T, T) @& -> Ordering) @gc -> ()
+where -> Prim::Len<xs> == Prim::Len<Prim::Pre<xs>> {
     let n = Prim::len(ref xs)
     if n <= 1 {
         return ()
@@ -198,7 +212,8 @@ pub fn sort_by<T>(mut xs: []T, via cmp: fn(T, T) @& -> Ordering) @gc -> () {
     recur in(let i, 0..n) {
         push(mut order, i)
     }
-    recur 1 as width, 0 as left {
+    recur 1 as width, 0 as left
+    where Prim::Len<xs> == Prim::Len<Prim::Pre<xs>> {
         if width < n {
             if in(left, 0..n) {
                 let mid = min_int(left + width, n)
@@ -554,6 +569,9 @@ pub fn pair_mut<T, R>(
     j |> Prim::InBounds<xs>,
     via f: fn(mut T, mut T) @& -> R,
 ) -> R
-where i != j {
+where
+    i != j
+    -> Prim::Len<xs> == Prim::Len<Prim::Pre<xs>>
+{
     f(mut xs[i], mut xs[j])
 }

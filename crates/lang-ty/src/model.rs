@@ -1037,6 +1037,44 @@ impl Callable {
         self.state.iter().any(StateClause::is_up)
     }
 
+    /// Returns `true` if this callable's non-payload postconditions statically assert
+    /// that boolean formal parameter `formal_idx` holds (`where -> cond`).
+    pub fn asserts_param_true(&self, formal_idx: usize) -> bool {
+        if self.postconditions.is_empty() {
+            return false;
+        }
+        let target_param = formal_idx + 1;
+        let pool: Vec<lang_solver::ProofPred<lang_solver::ProofAtom>> = self
+            .postconditions
+            .iter()
+            .filter(|p| !p.is_payload)
+            .filter_map(|p| p.pred.clone())
+            .collect();
+        if pool.is_empty() {
+            return false;
+        }
+        let goal = lang_solver::ProofPred::Bool {
+            atom: lang_solver::ProofAtom::Val(lang_solver::ProofPlace {
+                param_idx: target_param,
+                path: Vec::new(),
+                is_entry: false,
+            }),
+            negated: false,
+        };
+        if lang_solver::preds_entail(&pool, &goal) {
+            return true;
+        }
+        let entry_goal = lang_solver::ProofPred::Bool {
+            atom: lang_solver::ProofAtom::Val(lang_solver::ProofPlace {
+                param_idx: target_param,
+                path: Vec::new(),
+                is_entry: true,
+            }),
+            negated: false,
+        };
+        lang_solver::preds_entail(&pool, &entry_goal)
+    }
+
     pub fn has_writable_up(&self) -> bool {
         self.state.iter().any(StateClause::has_writable_up)
     }

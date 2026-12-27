@@ -45,7 +45,7 @@ impl Checker<'_> {
     }
 
     pub(crate) fn export_ty_refinements(
-        &self,
+        &mut self,
         ty: &Ty,
         subject: &ProofPlace,
         locals: &HashMap<DefinitionId, TfLocal>,
@@ -255,6 +255,40 @@ impl Checker<'_> {
                                 out.push(ExportProof {
                                     pred: None,
                                     fallback: format!("union:{}", ty.display(self.hir)),
+                                    is_payload,
+                                });
+                            }
+                        }
+                        crate::TypeRefinement::NamedGuard {
+                            tf_id,
+                            file,
+                            value_args,
+                            ..
+                        } => {
+                            let mut tf_args = Vec::with_capacity(1 + value_args.len());
+                            tf_args.push(TfLocal::Place(subject.clone()));
+                            let mut all_lowered = true;
+                            for opt in value_args {
+                                if let Some(arg) = opt
+                                    && let Some(val) =
+                                        self.lower_export_arg_ast(*file, *arg, locals)
+                                {
+                                    tf_args.push(val);
+                                } else {
+                                    all_lowered = false;
+                                    break;
+                                }
+                            }
+                            if all_lowered
+                                && let Ok(pred) = self.lower_type_fn_with_tf_args(
+                                    *tf_id,
+                                    &tf_args,
+                                    &mut std::collections::HashSet::new(),
+                                )
+                            {
+                                out.push(ExportProof {
+                                    pred: Some(pred),
+                                    fallback: String::new(),
                                     is_payload,
                                 });
                             }

@@ -331,15 +331,15 @@ impl Checker<'_> {
                         {
                             return Some(Atom::Val(p));
                         }
-                        if let Some(p) = self.project_expr_to_place(env, *e, &pp.path) {
-                            return Some(Atom::Val(p));
-                        }
                         if pp.path.is_empty()
                             && let Some(tag) = self.expr_sum_tag(env.ctx.file, *e)
                         {
                             let t = dbm.fresh_temp();
                             dbm.add_is_tag(t.clone(), tag);
                             return Some(t);
+                        }
+                        if let Some(p) = self.project_expr_to_place(env, *e, &pp.path) {
+                            return Some(Atom::Val(p));
                         }
                         let projected = self.project_expr_path(env, *e, &pp.path)?;
                         self.key_expr_to_atom(env.dbm_ctx(), dbm, projected)
@@ -565,13 +565,23 @@ impl Checker<'_> {
                     return Some(Atom::Len(p));
                 }
                 if let Some(p) = self.project_expr_to_place(env, *e, &pp.path) {
-                    dbm.ensure_atom(Atom::Len(p.clone()));
-                    return Some(Atom::Len(p));
+                    let atom = if pp.is_entry {
+                        Atom::EntryLen(p)
+                    } else {
+                        Atom::Len(p)
+                    };
+                    dbm.ensure_atom(atom.clone());
+                    return Some(atom);
                 }
                 let projected = self.project_expr_path(env, *e, &pp.path)?;
                 if let Some(p) = self.resolve_place(env, projected) {
-                    dbm.ensure_atom(Atom::Len(p.clone()));
-                    return Some(Atom::Len(p));
+                    let atom = if pp.is_entry {
+                        Atom::EntryLen(p)
+                    } else {
+                        Atom::Len(p)
+                    };
+                    dbm.ensure_atom(atom.clone());
+                    return Some(atom);
                 }
                 let t = dbm.fresh_temp();
                 self.constrain_len_expr(env.dbm_ctx(), dbm, &t, projected);

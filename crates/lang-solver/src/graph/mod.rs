@@ -4,7 +4,7 @@ mod lattice;
 mod project;
 pub(crate) mod trail;
 
-pub use entails::preds_entail;
+pub use entails::{PostLenBounds, extract_post_len_bounds, preds_entail};
 
 use std::{
     cmp::Reverse,

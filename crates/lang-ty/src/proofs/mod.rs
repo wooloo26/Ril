@@ -13,6 +13,7 @@ mod refinements;
 mod refinements_subst;
 mod refinements_verify;
 
+pub(crate) use export::{PostKeyEffect, PostLenEffect};
 pub(crate) use obligations::ProofReport;
 
 use lang_hir::DefinitionId;
@@ -70,7 +71,7 @@ pub fn export_proofs_entail(assumptions: &[ExportProof], targets: &[ExportProof]
     true
 }
 
-fn remap_pre_to_post_entry(pred: &ProofPred<ProofAtom>) -> Option<ProofPred<ProofAtom>> {
+pub(super) fn remap_pre_to_post_entry(pred: &ProofPred<ProofAtom>) -> Option<ProofPred<ProofAtom>> {
     pred.map_atoms(&mut |a| {
         Some(match a {
             ProofAtom::Val(pp) => ProofAtom::Val(ProofPlace {
@@ -706,6 +707,7 @@ fn substitute_tf_pred(
             ProofAtom::Val(pp) => match args.get(pp.param_idx)? {
                 TfLocal::Place(base) => {
                     let mut p = base.clone();
+                    p.is_entry |= pp.is_entry;
                     p.path.extend(pp.path.iter().copied());
                     Some(LinExpr::Pos {
                         atom: ProofAtom::Val(p),
@@ -719,6 +721,7 @@ fn substitute_tf_pred(
             ProofAtom::Len(pp) => match args.get(pp.param_idx)? {
                 TfLocal::Place(base) => {
                     let mut p = base.clone();
+                    p.is_entry |= pp.is_entry;
                     p.path.extend(pp.path.iter().copied());
                     Some(LinExpr::Pos {
                         atom: ProofAtom::Len(p),
@@ -747,6 +750,7 @@ fn substitute_tf_pred(
             ProofAtom::Val(pp) => match args.get(pp.param_idx)? {
                 TfLocal::Place(base) | TfLocal::FloatPlace(base) => {
                     let mut p = base.clone();
+                    p.is_entry |= pp.is_entry;
                     p.path.extend(pp.path.iter().copied());
                     Some(ProofAtom::Val(p))
                 }
@@ -757,12 +761,17 @@ fn substitute_tf_pred(
                 TfLocal::Lin(LinExpr::Pos {
                     atom: ProofAtom::Val(p),
                     offset: 0,
-                }) if pp.path.is_empty() => Some(ProofAtom::Val(p.clone())),
+                }) if pp.path.is_empty() => {
+                    let mut p = p.clone();
+                    p.is_entry |= pp.is_entry;
+                    Some(ProofAtom::Val(p))
+                }
                 _ => None,
             },
             ProofAtom::Len(pp) => match args.get(pp.param_idx)? {
                 TfLocal::Place(base) => {
                     let mut p = base.clone();
+                    p.is_entry |= pp.is_entry;
                     p.path.extend(pp.path.iter().copied());
                     Some(ProofAtom::Len(p))
                 }

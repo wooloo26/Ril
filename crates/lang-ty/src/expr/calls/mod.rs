@@ -45,15 +45,7 @@ pub(super) struct CallEffectSite<'a> {
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum CallMutationKind {
     ArrayPush,
-    ArrayInsert,
     ArraySwap,
-    ArrayPopOrRemove,
-    ArrayClear,
-    MapInsert,
-    MapRemove,
-    MapPopEntry,
-    MapClear,
-    LengthPreserving,
     General,
 }
 
@@ -353,39 +345,9 @@ impl Checker<'_> {
                     }
                 }
             }
-            let has_callback_or_effects = !call.effects.is_empty()
-                || call.open_effects
-                || !call.effect_vars.is_empty()
-                || call
-                    .parameters
-                    .iter()
-                    .any(|p| matches!(self.normalize(&p.ty).base_ty(), Ty::Callable(_)));
             let is_non_reentrant_leaf = !is_ctl_resume
-                && !has_callback_or_effects
                 && def_id.is_some_and(|id| {
-                    self.hir.intrinsic(id).is_some_and(|intr| {
-                        matches!(
-                            intr,
-                            lang_hir::Intrinsic::Len
-                                | lang_hir::Intrinsic::ArrayPush
-                                | lang_hir::Intrinsic::ArrayPop
-                                | lang_hir::Intrinsic::ArraySwap
-                                | lang_hir::Intrinsic::ArrayReverse
-                                | lang_hir::Intrinsic::ArraySort
-                                | lang_hir::Intrinsic::MapReplace
-                                | lang_hir::Intrinsic::MapRemove
-                                | lang_hir::Intrinsic::MapPopEntry
-                        )
-                    }) || self.is_array_clear_callee(id)
-                        || self.is_array_stdlib_callee(id, "pop_front")
-                        || self.is_array_stdlib_callee(id, "insert")
-                        || self.is_array_stdlib_callee(id, "remove")
-                        || self.is_array_stdlib_callee(id, "truncate")
-                        || self.is_map_stdlib_callee(id, "insert")
-                        || self.is_map_clear_callee(id)
-                        || self.is_set_stdlib_callee(id, "insert")
-                        || self.is_set_stdlib_callee(id, "remove")
-                        || self.is_set_stdlib_callee(id, "clear")
+                    self.is_non_reentrant_leaf_fn(id, &call, &mut HashSet::new())
                 });
             if !is_non_reentrant_leaf && !env.flow.refinements.unpacked.is_empty() {
                 let defer_refs: HashSet<DefinitionId> = env
@@ -424,6 +386,21 @@ impl Checker<'_> {
 
         // 1. Check static parameter proofs on pre-call DBM (mapped by formal index!).
         self.check_call_preconditions(env, &call, &generics, def_id, &bound.arg_by_formal, span);
+
+        // 1a. For any assertion-like callee (`where -> param0`), record when `arg0` is
+        // already statically proved true in the pre-call DBM so `@no(panic)` analysis
+        // discharges unreachable panic paths generically without hardcoding `assert(true)`.
+        if !env.flags.shadow
+            && call.asserts_param_true(0)
+            && let Some(Some(cond_expr)) = bound.arg_by_formal.first()
+        {
+            let mut negated_env = env.clone();
+            self.relate(&mut negated_env, *cond_expr, false);
+            if negated_env.flow.refinements.dbm.unsat {
+                let cond_span = self.ast(env.ctx.file).expr(*cond_expr).span;
+                self.proofs.proved_conditions.insert(cond_span, true);
+            }
+        }
 
         // 1b. Record call-site disjoint mut array index pairs (`mut xs[i]`, `mut xs[j]` with `i != j`).
         if !env.flags.shadow {
@@ -464,13 +441,7 @@ impl Checker<'_> {
             &bound.arg_by_formal,
             span,
         );
-        if pop_proved_nonempty
-            && !env.flags.shadow
-            && def_id.is_some_and(|id| {
-                self.hir.intrinsic(id) == Some(lang_hir::Intrinsic::ArrayPop)
-                    || self.is_array_stdlib_callee(id, "pop_front")
-            })
-        {
+        if pop_proved_nonempty && !env.flags.shadow {
             env.flow
                 .refinements
                 .call_proofs
@@ -822,6 +793,174 @@ impl Checker<'_> {
             generics,
             def_id,
         }
+    }
+
+    fn is_non_reentrant_leaf_fn(
+        &mut self,
+        def_id: DefinitionId,
+        call: &Callable,
+        visiting: &mut HashSet<DefinitionId>,
+    ) -> bool {
+        if let Some(&cached) = self.proof_scratch.non_reentrant_leaf_cache.get(&def_id) {
+            return cached;
+        }
+        let def = self.hir.definition(def_id);
+        let is_named = matches!(
+            def.kind,
+            DefinitionKind::Function | DefinitionKind::Primitive(_)
+        );
+        let has_callback_or_effects = !call.effects.is_empty()
+            || call.open_effects
+            || !call.effect_vars.is_empty()
+            || !call.effect_infers.is_empty()
+            || call
+                .parameters
+                .iter()
+                .any(|p| matches!(self.normalize(&p.ty).base_ty(), Ty::Callable(_)));
+        let has_aliasing_or_capture = call.open_state
+            || !call
+                .state
+                .iter()
+                .all(|s| matches!(s, crate::StateClause::Return(_)))
+            || call.parameters.iter().any(|p| p.mode == Mode::Shared);
+        if !is_named
+            || has_callback_or_effects
+            || has_aliasing_or_capture
+            || self.hir.decl_info(def_id).is_some()
+            || self.hir.operation_effect(def_id).is_some()
+        {
+            self.proof_scratch
+                .non_reentrant_leaf_cache
+                .insert(def_id, false);
+            return false;
+        }
+        if call.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Panic) {
+            self.proof_scratch
+                .non_reentrant_leaf_cache
+                .insert(def_id, true);
+            return true;
+        }
+        if matches!(def.kind, DefinitionKind::Primitive(_)) {
+            let ok = self.hir.intrinsic(def_id) != Some(lang_hir::Intrinsic::Panic)
+                && self.normalize(&call.result) != Ty::Never;
+            self.proof_scratch
+                .non_reentrant_leaf_cache
+                .insert(def_id, ok);
+            return ok;
+        }
+        if !visiting.insert(def_id) {
+            return false;
+        }
+        let def_file = def.name.span.file;
+        let body = def.stmt.and_then(|stmt| {
+            if let lang_syntax::syntax::StmtKind::Function(fun) =
+                &self.ast(def_file).stmt(stmt).value.kind
+            {
+                fun.body
+            } else {
+                None
+            }
+        });
+        let ok = if let Some(body_id) = body {
+            self.expr_is_non_reentrant_leaf(def_file, body_id, visiting)
+        } else {
+            // Bodyless non-foreign, non-effectful stdlib primitive/imported function:
+            // conservative unless non-panicking (`@no(panic)` already returned true above).
+            false
+        };
+        visiting.remove(&def_id);
+        self.proof_scratch
+            .non_reentrant_leaf_cache
+            .insert(def_id, ok);
+        ok
+    }
+
+    fn expr_is_non_reentrant_leaf(
+        &mut self,
+        file: lang_source::span::FileId,
+        expr_id: ExprId,
+        visiting: &mut HashSet<DefinitionId>,
+    ) -> bool {
+        use lang_syntax::visit::{AstVisitor, WithExprMode, walk_expr};
+
+        struct CallCollector<'a> {
+            checker: &'a Checker<'a>,
+            callees: Vec<Option<DefinitionId>>,
+        }
+
+        impl<'ast> AstVisitor<'ast> for CallCollector<'_> {
+            fn with_expr_mode(&self) -> WithExprMode {
+                WithExprMode::Desugared
+            }
+
+            fn visit_ty(
+                &mut self,
+                _ast: &'ast lang_syntax::syntax::Ast,
+                _id: lang_syntax::syntax::TypeId,
+            ) {
+            }
+
+            fn visit_expr(&mut self, ast: &'ast lang_syntax::syntax::Ast, id: ExprId) {
+                match &ast.expr(id).value {
+                    Expr::Call { callee, .. } => {
+                        let resolved = match &ast.expr(*callee).value {
+                            Expr::Path(p) => self.checker.resolve(p.span),
+                            _ => None,
+                        };
+                        self.callees.push(resolved);
+                        walk_expr(self, ast, id);
+                    }
+                    Expr::Pipeline { value, target, .. } => {
+                        self.visit_expr(ast, *value);
+                        match &ast.expr(*target).value {
+                            Expr::Call { callee, args } => {
+                                let resolved = match &ast.expr(*callee).value {
+                                    Expr::Path(p) => self.checker.resolve(p.span),
+                                    _ => None,
+                                };
+                                self.callees.push(resolved);
+                                for arg in args {
+                                    self.visit_expr(ast, arg.value);
+                                }
+                            }
+                            Expr::Path(p) => {
+                                self.callees.push(self.checker.resolve(p.span));
+                            }
+                            _ => {
+                                self.callees.push(None);
+                                self.visit_expr(ast, *target);
+                            }
+                        }
+                    }
+                    Expr::Closure { .. } | Expr::Meta(_) | Expr::MetaBlock { .. } => {}
+                    _ => walk_expr(self, ast, id),
+                }
+            }
+        }
+
+        let mut collector = CallCollector {
+            checker: self,
+            callees: Vec::new(),
+        };
+        collector.visit_expr(self.ast(file), expr_id);
+        for callee in collector.callees {
+            let Some(cid) = callee else {
+                return false;
+            };
+            if matches!(
+                self.hir.definition(cid).kind,
+                DefinitionKind::Variant(_) | DefinitionKind::Type
+            ) {
+                continue;
+            }
+            let Some(csig) = self.callables.get(&cid).cloned() else {
+                return false;
+            };
+            if !self.is_non_reentrant_leaf_fn(cid, &csig, visiting) {
+                return false;
+            }
+        }
+        true
     }
 
     pub(super) fn emit_missing_meta_prefix_error(&mut self, callee_span: Span, call_span: Span) {

@@ -135,6 +135,12 @@ pub type All<xs: []T, p: type(T) -> bool, T> -> bool
 -- Static predicate that an `Option<T>` value holds `Some(...)`.
 pub type IsSome = \x: Option<T>, T -> IsTag<x, "Some">
 
+-- Static pop postcondition relating an `Option<E>` result to collection `xs` before/after popping:
+-- `None` iff `Len<Pre<xs>> == 0 && Len<xs> == 0`; `Some(_)` iff `Len<Pre<xs>> >= 1 && Len<xs> == Len<Pre<xs>> - 1`.
+pub type PopResult = \res: Option<E>, xs: C, E, C |> LenTarget ->
+    (!IsSome<res> && Len<Pre<xs>> == 0 && Len<xs> == 0) ||
+        (IsSome<res> && Len<Pre<xs>> >= 1 && Len<xs> == Len<Pre<xs>> - 1)
+
 -- Static predicate that a `Result<T, E>` value holds `Ok(...)`.
 pub type IsOk = \x: Result<T, E>, T, E -> IsTag<x, "Ok">
 

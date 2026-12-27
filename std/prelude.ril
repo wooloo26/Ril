@@ -57,6 +57,7 @@ pub use std/prim::(
     Or,
     Orderable,
     Ordering,
+    PopResult,
     Positive,
     PositiveF,
     Pre,

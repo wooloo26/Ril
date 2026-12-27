@@ -15,8 +15,207 @@ use crate::{
 
 use super::{
     CallReturnProof, ExportProof, ProofArgVal, ReturnAtom, ReturnPredExt, TfLocal,
-    ast_arg_to_proof_val,
+    ast_arg_to_proof_val, remap_pre_to_post_entry,
 };
+
+/// Semantic length transition proved by a callable's `where ->` / return postconditions
+/// for a specific `mut` formal parameter `formal_idx`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum PostLenEffect {
+    /// Postcondition proves `Len<p> == Len<Pre<p>>`.
+    PreservesLen,
+    /// Postcondition proves `Len<p> == Len<Pre<p>> + delta` (`delta != 0`).
+    ExactDelta(i128),
+    /// Postcondition proves `Len<p> == c` (e.g., `c == 0` for `clear`).
+    ConstLen(i128),
+    /// Postcondition proves: if `Len<Pre<p>> == 0` then `Len<p> == 0`, and
+    /// if `Len<Pre<p>> >= 1` then `Len<p> == Len<Pre<p>> - 1`.
+    PopWhenNonEmpty { returns_some_when_nonempty: bool },
+    /// Postcondition proves `min_delta <= Len<p> - Len<Pre<p>> <= max_delta`.
+    BoundedDelta {
+        min_delta: Option<i128>,
+        max_delta: Option<i128>,
+    },
+}
+
+impl PostLenEffect {
+    /// Returns `true` when the operation can strictly decrease the container's length
+    /// (qualifying the container for loop-termination ghost-length tracking).
+    pub(crate) fn may_decrease(self) -> bool {
+        match self {
+            Self::PreservesLen => false,
+            Self::ExactDelta(d) => d < 0,
+            Self::ConstLen(c) => c == 0,
+            Self::PopWhenNonEmpty { .. } => true,
+            Self::BoundedDelta { min_delta, .. } => min_delta.is_none_or(|d| d < 0),
+        }
+    }
+}
+
+/// Semantic key-membership transition proved by a callable's `where ->` postconditions
+/// for a specific `mut` container parameter `formal_idx`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum PostKeyEffect {
+    /// Postcondition proves `In<param(key_formal_idx), param(formal_idx)>`.
+    InsertsKey(usize),
+    /// Postcondition proves `!In<param(key_formal_idx), param(formal_idx)>`.
+    RemovesKey(usize),
+}
+
+impl Checker<'_> {
+    /// Infers key insertion or removal membership transitions on `formal_idx` directly from
+    /// `call.postconditions`, with zero stdlib hardcoding.
+    pub(crate) fn analyze_postcondition_key_effect(
+        call: &crate::Callable,
+        formal_idx: usize,
+    ) -> Option<PostKeyEffect> {
+        if call.postconditions.is_empty() {
+            return None;
+        }
+        let target_param = formal_idx + 1;
+        let container_atom = ProofAtom::Val(ProofPlace {
+            param_idx: target_param,
+            path: Vec::new(),
+            is_entry: false,
+        });
+        let pool: Vec<ProofPred<ProofAtom>> = call
+            .postconditions
+            .iter()
+            .filter(|p| !p.is_payload)
+            .filter_map(|p| p.pred.clone())
+            .collect();
+        if pool.is_empty() {
+            return None;
+        }
+        for key_idx in 0..call.parameters.len() {
+            if key_idx == formal_idx {
+                continue;
+            }
+            let key_atom = ProofAtom::Val(ProofPlace {
+                param_idx: key_idx + 1,
+                path: Vec::new(),
+                is_entry: false,
+            });
+            let ins_goal = ProofPred::Contains {
+                container: container_atom.clone(),
+                key: key_atom.clone(),
+                negated: false,
+            };
+            if lang_solver::preds_entail(&pool, &ins_goal) {
+                return Some(PostKeyEffect::InsertsKey(key_idx));
+            }
+            let rem_goal = ProofPred::Contains {
+                container: container_atom.clone(),
+                key: key_atom,
+                negated: true,
+            };
+            if lang_solver::preds_entail(&pool, &rem_goal) {
+                return Some(PostKeyEffect::RemovesKey(key_idx));
+            }
+        }
+        None
+    }
+
+    /// Infers the provable length transition on formal parameter `formal_idx` directly from
+    /// `call.postconditions` (conditioned on `call.preconditions`), with zero stdlib hardcoding.
+    pub(crate) fn analyze_postcondition_len_effect(
+        call: &crate::Callable,
+        formal_idx: usize,
+    ) -> Option<PostLenEffect> {
+        if call.postconditions.is_empty() {
+            return None;
+        }
+        let target_param = formal_idx + 1;
+        let post_len = ProofAtom::Len(ProofPlace {
+            param_idx: target_param,
+            path: Vec::new(),
+            is_entry: false,
+        });
+        let pre_len = ProofAtom::Len(ProofPlace {
+            param_idx: target_param,
+            path: Vec::new(),
+            is_entry: true,
+        });
+        let mentions_target = call.postconditions.iter().any(|p| {
+            !p.is_payload
+                && p.pred.as_ref().is_some_and(|pred| {
+                    pred.any_atom(&mut |a| matches!(a, ProofAtom::Len(pp) if pp.param_idx == target_param && pp.path.is_empty()))
+                })
+        });
+        if !mentions_target {
+            return None;
+        }
+        let mut assumptions =
+            Vec::with_capacity(call.preconditions.len() + call.postconditions.len() + 2);
+        assumptions.push(ProofPred::diff_le(None, Some(post_len.clone()), 0));
+        assumptions.push(ProofPred::diff_le(None, Some(pre_len.clone()), 0));
+        for pre in &call.preconditions {
+            if let Some(ref pred) = pre.pred
+                && let Some(remapped) = remap_pre_to_post_entry(pred)
+            {
+                assumptions.push(remapped);
+            }
+        }
+        for post in &call.postconditions {
+            if !post.is_payload
+                && let Some(ref pred) = post.pred
+            {
+                assumptions.push(pred.clone());
+            }
+        }
+        let bounds = lang_solver::extract_post_len_bounds(&assumptions, &post_len, &pre_len)?;
+        if let (Some(lo), Some(hi)) = (bounds.const_lo, bounds.const_hi)
+            && lo == hi
+        {
+            return Some(PostLenEffect::ConstLen(lo));
+        }
+        if bounds.delta_lo == Some(0) && bounds.delta_hi == Some(0) {
+            return Some(PostLenEffect::PreservesLen);
+        }
+        if let (Some(lo), Some(hi)) = (bounds.delta_lo, bounds.delta_hi)
+            && lo == hi
+        {
+            return Some(PostLenEffect::ExactDelta(lo));
+        }
+        // Check pop-like conditional decrement:
+        //   (Pre >= 1 => Post == Pre - 1) && (Pre == 0 => Post == 0).
+        let mut nonempty_assumptions = assumptions.clone();
+        nonempty_assumptions.push(ProofPred::diff_le(None, Some(pre_len.clone()), -1));
+        let mut empty_assumptions = assumptions.clone();
+        empty_assumptions.push(ProofPred::diff_le(Some(pre_len.clone()), None, 0));
+        if let Some(ne_bounds) =
+            lang_solver::extract_post_len_bounds(&nonempty_assumptions, &post_len, &pre_len)
+            && ne_bounds.delta_lo == Some(-1)
+            && ne_bounds.delta_hi == Some(-1)
+            && let Some(em_bounds) =
+                lang_solver::extract_post_len_bounds(&empty_assumptions, &post_len, &pre_len)
+            && em_bounds.const_lo == Some(0)
+            && em_bounds.const_hi == Some(0)
+        {
+            let some_goal = ProofPred::IsTag {
+                target: ProofAtom::Val(ProofPlace {
+                    param_idx: 0,
+                    path: Vec::new(),
+                    is_entry: false,
+                }),
+                tag: "Some".into(),
+                negated: false,
+            };
+            let returns_some_when_nonempty =
+                lang_solver::preds_entail(&nonempty_assumptions, &some_goal);
+            return Some(PostLenEffect::PopWhenNonEmpty {
+                returns_some_when_nonempty,
+            });
+        }
+        if bounds.delta_lo.is_some() || bounds.delta_hi.is_some() {
+            return Some(PostLenEffect::BoundedDelta {
+                min_delta: bounds.delta_lo,
+                max_delta: bounds.delta_hi,
+            });
+        }
+        None
+    }
+}
 
 impl Checker<'_> {
     /// Collects canonical `.rili` exported parameter and return static proofs for a function.
@@ -1184,7 +1383,9 @@ impl Checker<'_> {
             env.flow
                 .refinements
                 .call_proofs
-                .insert(call_expr, return_proofs);
+                .entry(call_expr)
+                .or_default()
+                .extend(return_proofs);
         }
     }
 

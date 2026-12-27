@@ -755,15 +755,23 @@ impl<'a> Collector<'a> {
                 }
             }
 
-            // 1c. `assert(true, ...)` constant exemption.
+            // 1c. Statically proved assertion exemption (`where -> cond` with proved `cond`).
             let def = self.program.hir.definition(def_id);
-            if def.name.value == "assert"
-                && self.program.hir.is_stdlib_file(def.name.span.file)
+            if self
+                .program
+                .callables
+                .get(&def_id)
+                .is_some_and(|sig| sig.asserts_param_true(0))
                 && let Some(&cond_expr) = args.first()
-                && matches!(
+                && (matches!(
                     &self.ast(ctx.file).expr(cond_expr).value,
                     Expr::Literal(lit) if lit.kind == LiteralKind::Bool && lit.text == "true"
-                )
+                ) || self
+                    .program
+                    .proofs
+                    .proved_conditions
+                    .get(&self.ast(ctx.file).expr(cond_expr).span)
+                    == Some(&true))
             {
                 return;
             }
@@ -1218,8 +1226,11 @@ impl<'a> Collector<'a> {
                 .insert((def_id, call_span));
         }
         let callee_name = display_def_name(&self.program.hir, def_id);
-        let is_assert =
-            def.name.value == "assert" && self.program.hir.is_stdlib_file(def.name.span.file);
+        let is_assert = self
+            .program
+            .callables
+            .get(&def_id)
+            .is_some_and(|sig| sig.asserts_param_true(0));
         let origin = RuleOrigin {
             at: Some(call_span),
             call: Some(callee_name.clone()),

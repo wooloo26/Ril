@@ -1,23 +1,34 @@
 -- Standard Map module: minimal map primitives plus self-hosted Ril operations.
 
-use std/prim::(SameLen, Some)
+use std/prim
+use std/prim::(PopResult, SameLen, Some)
 
 -- Inserts or overwrites the entry for `key` with `value` in `map`.
-pub fn insert<K, V>(mut map: [K: via V], key: K, via value: V) @gc -> () {
+pub fn insert<K, V>(mut map: [K: via V], key: K, via value: V) @gc -> ()
+where
+    -> Prim::In<key, map> && Prim::Len<Prim::Pre<map>> <= Prim::Len<map> &&
+        Prim::Len<map> <= Prim::Len<Prim::Pre<map>> + 1
+{
     let _ = replace(mut map, key, value)
 }
 
 -- Inserts `value` for `key` in `map`, returning the previous value (`Some(old)`) if present.
 -- Supports linear must-consume values without silently dropping overwritten entries.
 pub fn replace<K, V>(mut map: [K: via V], key: K, via value: V) @gc -> new ?V
+where
+    -> Prim::In<key, map> && Prim::Len<Prim::Pre<map>> <= Prim::Len<map> &&
+        Prim::Len<map> <= Prim::Len<Prim::Pre<map>> + 1
 
 -- Removes the entry for `key` from `map` and returns its previous value, or `None` if absent.
 -- Supports destructive extraction from maps holding must-consume values.
 pub fn remove<K, V>(mut map: [K: via V], key: K) @gc -> new ?V
+where
+    -> !Prim::In<key, map> && Prim::Len<Prim::Pre<map>> - 1 <= Prim::Len<map> &&
+        Prim::Len<map> <= Prim::Len<Prim::Pre<map>>
 
 -- Removes and returns the last inserted `(key, value)` entry from `map`, or `None` if empty.
 -- Supports draining maps holding must-consume values in a `recur` loop.
-pub fn pop_entry<K, V>(mut map: [K: via V]) @gc -> new ?(K, V)
+pub fn pop_entry<K, V>(mut map: [K: via V]) @gc -> new (?(K, V) |> PopResult<map>)
 
 -- Returns a new array of all keys in `map` in insertion order.
 -- Supports maps holding must-consume values without copying or projecting entries.
@@ -83,7 +94,8 @@ pub fn merge<K, V>(via base: [K: V], via overrides: [K: V])
 }
 
 -- Removes every entry from `map` in place without allocating an intermediate key array.
-pub fn clear<K, V>(mut map: [K: via V]) @gc -> () {
+pub fn clear<K, V>(mut map: [K: via V]) @gc -> ()
+where -> Prim::Len<map> == 0 {
     recur {
         if let Some(_) = pop_entry(mut map) {
             recur()

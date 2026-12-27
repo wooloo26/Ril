@@ -1,5 +1,6 @@
 -- Standard Set module: ordered set self-hosted over Map.
 
+use std/prim
 use std/prim::(LenEq, None, SameLen, len)
 pub use std/prim::Set
 use std/map
@@ -19,17 +20,26 @@ pub fn from_array<T>(via items: []T) @gc -> new Set<T> {
 }
 
 -- Inserts `value` into `set` in place (no-op if already present).
-pub fn insert<T>(mut set: Set<T>, value: T) @gc -> () {
-    set._[value] = ()
+pub fn insert<T>(mut set: Set<T>, value: T) @gc -> ()
+where
+    -> Prim::In<value, set> && Prim::Len<Prim::Pre<set>> <= Prim::Len<set> &&
+        Prim::Len<set> <= Prim::Len<Prim::Pre<set>> + 1
+{
+    Map::insert(mut set._, value, ())
 }
 
 -- Removes `value` from `set` in place, returning `true` if it was present.
-pub fn remove<T>(mut set: Set<T>, value: T) @gc -> bool {
+pub fn remove<T>(mut set: Set<T>, value: T) @gc -> bool
+where
+    -> !Prim::In<value, set> && Prim::Len<Prim::Pre<set>> - 1 <= Prim::Len<set> &&
+        Prim::Len<set> <= Prim::Len<Prim::Pre<set>>
+{
     Map::remove(mut set._, value) != None
 }
 
 -- Removes every element from `set` in place.
-pub fn clear<T>(mut set: Set<T>) @gc -> () {
+pub fn clear<T>(mut set: Set<T>) @gc -> ()
+where -> Prim::Len<set> == 0 {
     Map::clear(mut set._)
 }
 

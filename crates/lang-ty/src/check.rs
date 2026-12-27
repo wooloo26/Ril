@@ -541,6 +541,7 @@ pub(super) struct ProofScratch {
     pub(super) narrow_errors: HashMap<Span, (Code, Span)>,
     pub(super) pending_closure_param_proofs: Vec<PendingClosureParamProof>,
     pub(super) pending_handler_proofs: Option<PendingHandlerProofs>,
+    pub(super) non_reentrant_leaf_cache: HashMap<DefinitionId, bool>,
 }
 
 pub(super) enum PendingInferCheck {

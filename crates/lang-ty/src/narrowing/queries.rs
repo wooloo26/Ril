@@ -383,31 +383,6 @@ impl Checker<'_> {
         self.is_map_safe_index_in(env.ctx.file, expr)
     }
 
-    pub(crate) fn is_set_stdlib_callee(&self, id: DefinitionId, name: &str) -> bool {
-        let def = self.hir.definition(id);
-        self.hir.is_stdlib_file(def.name.span.file)
-            && self.hir.primitive_module(id) == Some("Set")
-            && def.name.value == name
-    }
-
-    pub(crate) fn is_array_stdlib_callee(&self, id: DefinitionId, name: &str) -> bool {
-        let def = self.hir.definition(id);
-        self.hir.is_stdlib_file(def.name.span.file)
-            && self.hir.primitive_module(id) == Some("Array")
-            && def.name.value == name
-    }
-
-    pub(crate) fn is_map_stdlib_callee(&self, id: DefinitionId, name: &str) -> bool {
-        let def = self.hir.definition(id);
-        self.hir.is_stdlib_file(def.name.span.file)
-            && self.hir.primitive_module(id) == Some("Map")
-            && def.name.value == name
-    }
-
-    pub(crate) fn is_map_clear_callee(&self, id: DefinitionId) -> bool {
-        self.is_map_stdlib_callee(id, "clear")
-    }
-
     pub(crate) fn is_proved_map_index(
         &self,
         env: &mut Env,

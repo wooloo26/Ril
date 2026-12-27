@@ -248,7 +248,9 @@ pub fn value() -> int { 42 }
 -- @file pkg/main.ril
 use std/array
 -- @file std/array.ril
+use std/prim
 pub fn push<T>(mut xs: [via]T, via item: T) @gc -> ()
+where -> Prim::Len<xs> == Prim::Len<Prim::Pre<xs>> + 1
 pub fn bad() -> new []int {
     let mut out: []int = []
     Array::push(mut out, 1)

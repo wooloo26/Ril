@@ -507,8 +507,43 @@ impl Checker<'_> {
                             span,
                             ..
                         } => {
+                            let mut scratch = env.flow.refinements.dbm.clone();
+                            let subject_val = if let Some(call_proofs) =
+                                env.flow.refinements.call_proofs.get(&expr).cloned()
+                            {
+                                let ret_place =
+                                    crate::solver::Place::local(lang_hir::DefinitionId::SYNTHETIC);
+                                scratch.project_out(|a| match a {
+                                    Atom::Val(p)
+                                    | Atom::Len(p)
+                                    | Atom::EntryVal(p)
+                                    | Atom::EntryLen(p) => {
+                                        p.root == lang_hir::DefinitionId::SYNTHETIC
+                                    }
+                                    _ => false,
+                                });
+                                let mut seeded = false;
+                                for cp in &call_proofs {
+                                    if cp.is_payload {
+                                        continue;
+                                    }
+                                    if let Some(pred) =
+                                        super::instantiate_call_return_pred(&cp.pred, &ret_place)
+                                    {
+                                        scratch.assume(&pred);
+                                        seeded = true;
+                                    }
+                                }
+                                if seeded {
+                                    ProofArgVal::Place(ret_place)
+                                } else {
+                                    ProofArgVal::Expr(expr)
+                                }
+                            } else {
+                                ProofArgVal::Expr(expr)
+                            };
                             let mut arg_vals = Vec::with_capacity(1 + value_args.len());
-                            arg_vals.push(ProofArgVal::Expr(expr));
+                            arg_vals.push(subject_val);
                             let mut ok = true;
                             for opt in value_args {
                                 if let Some(v) = self.guard_arg_for_env(env, *file, *opt) {
@@ -519,7 +554,6 @@ impl Checker<'_> {
                                 }
                             }
                             if ok {
-                                let mut scratch = env.flow.refinements.dbm.clone();
                                 self.verify_proof_obligation_with_scratch_code(
                                     env,
                                     &mut scratch,

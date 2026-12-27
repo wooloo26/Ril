@@ -106,53 +106,59 @@ impl Checker<'_> {
             Expr::Path(path) => self.resolve(path.span),
             _ => None,
         };
-        let length_preserving = callee_id.is_some_and(|id| self.is_length_preserving_callee(id));
         let callee_sig = callee_id.and_then(|id| self.callables.get(&id));
         let mut any_shared_arg = false;
-        if !length_preserving {
-            for (arg_idx, &(mode, value)) in args.iter().enumerate() {
-                let param_preserves_len = mode == Mode::Mut
-                    && callee_sig
-                        .and_then(|sig| sig.parameters.get(arg_idx))
-                        .is_some_and(|p| Self::is_exact_array_len_refinement(&p.ty));
-                let arg_span = ast.expr(value).span;
-                let plain_has_live = mode == Mode::Plain
-                    && self.types.get(&arg_span).is_some_and(|t| {
-                        let n = self.normalize(t);
-                        n.contains_live_member_schema()
-                            || matches!(n.erased_base(), Ty::Callable(_))
-                    });
-                if (matches!(mode, Mode::Mut | Mode::Shared) || plain_has_live)
-                    && !param_preserves_len
-                {
-                    if let Some(p) = self.place_in(file, value) {
-                        if self.locals.shared_live.contains(&p.root)
-                            || (!p.path.is_empty() && !self.place_spine_is_exclusive(&p))
+        for (arg_idx, &(mode, value)) in args.iter().enumerate() {
+            let param_preserves_len = mode == Mode::Mut
+                && callee_sig.is_some_and(|sig| {
+                    sig.parameters
+                        .get(arg_idx)
+                        .is_some_and(|p| Self::is_exact_array_len_refinement(&p.ty))
+                        || Self::analyze_postcondition_len_effect(sig, arg_idx)
+                            == Some(crate::proofs::PostLenEffect::PreservesLen)
+                });
+            let arg_span = ast.expr(value).span;
+            let plain_has_live = mode == Mode::Plain
+                && self.types.get(&arg_span).is_some_and(|t| {
+                    let n = self.normalize(t);
+                    n.contains_live_member_schema() || matches!(n.erased_base(), Ty::Callable(_))
+                });
+            if (matches!(mode, Mode::Mut | Mode::Shared) || plain_has_live) && !param_preserves_len
+            {
+                if let Some(p) = self.place_in(file, value) {
+                    if self.locals.shared_live.contains(&p.root)
+                        || (!p.path.is_empty() && !self.place_spine_is_exclusive(&p))
+                    {
+                        out.open_mut.merge(OpenMutation::AnyLive);
+                    }
+                    out.resized_places.insert(p);
+                } else if self.is_indexed_subplace_in(file, value) {
+                    if let Some(root) = self.indexed_root_place_in(file, value) {
+                        if self.locals.shared_live.contains(&root.root)
+                            || (!root.path.is_empty() && !self.place_spine_is_exclusive(&root))
                         {
                             out.open_mut.merge(OpenMutation::AnyLive);
                         }
-                        out.resized_places.insert(p);
-                    } else if self.is_indexed_subplace_in(file, value) {
-                        if let Some(root) = self.indexed_root_place_in(file, value) {
-                            if self.locals.shared_live.contains(&root.root)
-                                || (!root.path.is_empty() && !self.place_spine_is_exclusive(&root))
-                            {
-                                out.open_mut.merge(OpenMutation::AnyLive);
-                            }
-                            out.indexed_places.insert(root);
-                        } else {
-                            out.open_mut.merge(OpenMutation::AnyLive);
-                        }
+                        out.indexed_places.insert(root);
                     } else {
-                        for (_, ref_id) in self.hir.references_within(arg_span) {
-                            out.resized_places.insert(Place::local(ref_id));
-                        }
-                    }
-                    if mode == Mode::Shared {
-                        any_shared_arg = true;
                         out.open_mut.merge(OpenMutation::AnyLive);
                     }
+                } else {
+                    for (_, ref_id) in self.hir.references_within(arg_span) {
+                        out.resized_places.insert(Place::local(ref_id));
+                    }
                 }
+                if mode == Mode::Shared {
+                    any_shared_arg = true;
+                    out.open_mut.merge(OpenMutation::AnyLive);
+                }
+            } else if param_preserves_len && let Some(p) = self.place_in(file, value) {
+                if self.locals.shared_live.contains(&p.root)
+                    || (!p.path.is_empty() && !self.place_spine_is_exclusive(&p))
+                {
+                    out.open_mut.merge(OpenMutation::AnyLive);
+                }
+                out.indexed_places.insert(p);
             }
         }
         let call_open_kind = match &ast.expr(callee).value {
@@ -197,9 +203,7 @@ impl Checker<'_> {
             },
             _ => OpenMutation::AnyLive,
         };
-        if !length_preserving || call_open_kind != OpenMutation::None {
-            out.open_mut.merge(call_open_kind);
-        }
+        out.open_mut.merge(call_open_kind);
         self.collect_loop_mutations_detailed_in(file, callee, out);
         for &(_, value) in &args {
             self.collect_loop_mutations_detailed_in(file, value, out);
@@ -504,11 +508,12 @@ impl Checker<'_> {
         self.writes_place_preserving_len(env, coll_expr, cause_span);
     }
 
-    pub(crate) fn note_array_pop(&mut self, env: &mut Env, expr: ExprId, cause_span: Span) -> bool {
+    pub(crate) fn note_pop_like(&mut self, env: &mut Env, expr: ExprId, cause_span: Span) -> bool {
         self.writes_place_preserving_len(env, expr, cause_span);
         let mut proved_nonempty = false;
         if let Some(coll) = self.resolve_place(env, expr) {
             self.invalidate_shared_aliases(env, &coll, false);
+            let container = Atom::Val(coll.clone());
             let len_atom = Atom::Len(coll.clone());
             let ge1 = env
                 .flow
@@ -539,18 +544,84 @@ impl Checker<'_> {
                         d.add_le(t.clone(), len_atom, 0);
                     }
                 });
+            env.flow
+                .refinements
+                .dbm
+                .invalidate_container_remove(&container, None, false);
         }
         proved_nonempty
     }
 
-    pub(crate) fn note_array_clear(&mut self, env: &mut Env, expr: ExprId, cause_span: Span) {
+    pub(crate) fn note_post_const_len(
+        &mut self,
+        env: &mut Env,
+        expr: ExprId,
+        value: i128,
+        cause_span: Span,
+    ) {
         self.writes_place(env, expr, cause_span);
         if let Some(coll) = self.resolve_place(env, expr) {
+            if value == 0 {
+                env.flow
+                    .refinements
+                    .dbm
+                    .invalidate_container_clear(&Atom::Val(coll.clone()));
+            }
             self.invalidate_shared_aliases(env, &coll, false);
             env.flow
                 .refinements
                 .dbm
-                .add_eq(Atom::Len(coll), Atom::Zero, 0);
+                .add_eq(Atom::Len(coll), Atom::Zero, value);
+        }
+    }
+
+    pub(crate) fn note_post_exact_delta(
+        &mut self,
+        env: &mut Env,
+        expr: ExprId,
+        delta: i128,
+        cause_span: Span,
+    ) {
+        self.writes_place_preserving_len(env, expr, cause_span);
+        if let Some(coll) = self.resolve_place(env, expr) {
+            self.invalidate_shared_aliases(env, &coll, false);
+            let len_atom = Atom::Len(coll);
+            env.flow
+                .refinements
+                .dbm
+                .assign_via_temp(len_atom.clone(), |d, t| {
+                    d.add_le(Atom::Zero, t.clone(), 0);
+                    d.add_eq(t.clone(), len_atom, delta);
+                });
+        }
+    }
+
+    pub(crate) fn note_post_bounded_delta(
+        &mut self,
+        env: &mut Env,
+        expr: ExprId,
+        min_delta: Option<i128>,
+        max_delta: Option<i128>,
+        cause_span: Span,
+    ) {
+        self.writes_place_preserving_len(env, expr, cause_span);
+        if let Some(coll) = self.resolve_place(env, expr) {
+            self.invalidate_shared_aliases(env, &coll, false);
+            let len_atom = Atom::Len(coll);
+            env.flow
+                .refinements
+                .dbm
+                .assign_via_temp(len_atom.clone(), |d, t| {
+                    d.add_le(Atom::Zero, t.clone(), 0);
+                    if let Some(lo) = min_delta
+                        && let Some(neg_lo) = lo.checked_neg()
+                    {
+                        d.add_le(len_atom.clone(), t.clone(), neg_lo);
+                    }
+                    if let Some(hi) = max_delta {
+                        d.add_le(t.clone(), len_atom, hi);
+                    }
+                });
         }
     }
 
@@ -646,104 +717,6 @@ impl Checker<'_> {
         }
     }
 
-    pub(crate) fn note_map_pop_entry(
-        &mut self,
-        env: &mut Env,
-        coll_expr: ExprId,
-        cause_span: Span,
-    ) {
-        self.invalidate_option_writes(env, coll_expr, cause_span);
-        if let Some(coll) = self.resolve_place(env, coll_expr) {
-            let refs = &mut env.flow.refinements;
-            let dbm = &mut refs.dbm;
-            let tables = &mut refs.tables;
-            let container = Atom::Val(coll.clone());
-            dbm.forget_matching(|a| match a {
-                Atom::Val(p) | Atom::Len(p) => {
-                    p.root == coll.root
-                        && p.path.len() > coll.path.len()
-                        && p.path.starts_with(&coll.path)
-                }
-                _ => false,
-            });
-            let len_atom = Atom::Len(coll.clone());
-            let ge1 = dbm.lb(&len_atom).is_some_and(|l| l >= 1);
-            if !ge1 {
-                let (_, pre) = dbm.fresh_pop_pre_len();
-                dbm.add_eq(pre.clone(), len_atom.clone(), 0);
-                std::sync::Arc::make_mut(tables)
-                    .pop_pre_lens
-                    .insert(cause_span, (coll.clone(), pre));
-            }
-            dbm.assign_via_temp(len_atom.clone(), |d, t| {
-                d.add_le(Atom::Zero, t.clone(), 0);
-                if ge1 {
-                    d.add_eq(t.clone(), len_atom, -1);
-                } else {
-                    d.add_le(t.clone(), len_atom, 0);
-                }
-            });
-            dbm.invalidate_container_remove(&container, None, false);
-            self.invalidate_shared_aliases(env, &coll, false);
-        } else {
-            self.writes_place(env, coll_expr, cause_span);
-        }
-    }
-
-    pub(crate) fn note_map_clear(&mut self, env: &mut Env, coll_expr: ExprId, cause_span: Span) {
-        self.writes_place(env, coll_expr, cause_span);
-        if let Some(coll) = self.resolve_place(env, coll_expr) {
-            env.flow
-                .refinements
-                .dbm
-                .invalidate_container_clear(&Atom::Val(coll.clone()));
-            env.flow
-                .refinements
-                .dbm
-                .add_eq(Atom::Len(coll), Atom::Zero, 0);
-        }
-    }
-
-    pub(crate) fn is_length_preserving_callee(&self, id: DefinitionId) -> bool {
-        if matches!(
-            self.hir.intrinsic(id),
-            Some(
-                Intrinsic::ArraySwap
-                    | Intrinsic::ArrayReverse
-                    | Intrinsic::ArraySort
-                    | Intrinsic::ArraySplitMut
-            )
-        ) {
-            return true;
-        }
-        let def = self.hir.definition(id);
-        if !self.hir.is_stdlib_file(def.name.span.file) {
-            return false;
-        }
-        match self.hir.primitive_module(id) {
-            Some("Array" | "Array::NoGc") => matches!(
-                def.name.value.as_str(),
-                "sort" | "sort_by" | "reverse" | "pair_mut" | "split_mut"
-            ),
-            Some("Sys::Buf") => matches!(
-                def.name.value.as_str(),
-                "set" | "fill" | "copy_from" | "copy_within"
-            ),
-            Some("Sys::Endian") => def.name.value.starts_with("write_"),
-            Some("Sys::Fmt") => def.name.value.starts_with("write_"),
-            Some("Sys") => def.name.value == "write_bytes",
-            Some("Sys::Io") => def.name.value.starts_with("read_"),
-            _ => false,
-        }
-    }
-
-    pub(crate) fn is_array_clear_callee(&self, id: DefinitionId) -> bool {
-        let def = self.hir.definition(id);
-        self.hir.is_stdlib_file(def.name.span.file)
-            && self.hir.primitive_module(id) == Some("Array")
-            && def.name.value == "clear"
-    }
-
     pub(crate) fn assign_place(
         &mut self,
         env: &mut Env,
@@ -800,7 +773,7 @@ impl Checker<'_> {
         }
     }
 
-    pub(super) fn is_indexed_subplace(&self, env: &Env, expr: ExprId) -> bool {
+    pub(crate) fn is_indexed_subplace(&self, env: &Env, expr: ExprId) -> bool {
         self.is_indexed_subplace_in(env.ctx.file, expr)
     }
 
@@ -824,7 +797,7 @@ impl Checker<'_> {
         }
     }
 
-    pub(super) fn indexed_root_place(&self, env: &Env, expr: ExprId) -> Option<Place> {
+    pub(crate) fn indexed_root_place(&self, env: &Env, expr: ExprId) -> Option<Place> {
         self.indexed_root_place_in(env.ctx.file, expr)
     }
 

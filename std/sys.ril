@@ -9,8 +9,10 @@ use std/prim::(
     I16,
     I32,
     I64,
+    Len,
     MutByteSeq,
     Ok,
+    Pre,
     U8,
     U16,
     U32,
@@ -107,8 +109,10 @@ pub sub Buf {
         I16,
         I32,
         I64,
+        Len,
         LenEq,
         Ok,
+        Pre,
         U8,
         U16,
         U32,
@@ -235,7 +239,8 @@ pub sub Buf {
     }
 
     -- Writes `val` to element `idx` of `buf`. Returns `true` if `idx` was in bounds.
-    pub fn set<T>(mut buf: Super::Buffer<T>, idx |> Super::U62, val: T) -> bool {
+    pub fn set<T>(mut buf: Super::Buffer<T>, idx |> Super::U62, val: T) -> bool
+    where -> Len<buf> == Len<Pre<buf>> {
         if idx >= len(ref buf) {
             return false
         }
@@ -244,7 +249,8 @@ pub sub Buf {
     }
 
     -- Overwrites every element of `buf` with `val`.
-    pub fn fill<T>(mut buf: Super::Buffer<T>, val: T) -> () {
+    pub fn fill<T>(mut buf: Super::Buffer<T>, val: T) -> ()
+    where -> Len<buf> == Len<Pre<buf>> {
         raw_fill(buf._, val)
     }
 
@@ -256,7 +262,8 @@ pub sub Buf {
         ref src: Super::Buffer<T>,
         src_off |> Super::U62,
         count |> Super::U62,
-    ) -> bool {
+    ) -> bool
+    where -> Len<dst> == Len<Pre<dst>> {
         raw_copy_from(dst._, dst_off, src._, src_off, count)
     }
 
@@ -267,7 +274,8 @@ pub sub Buf {
         src_off |> Super::U62,
         dst_off |> Super::U62,
         count |> Super::U62,
-    ) -> bool {
+    ) -> bool
+    where -> Len<buf> == Len<Pre<buf>> {
         raw_copy_within(buf._, src_off, dst_off, count)
     }
 
@@ -292,7 +300,8 @@ fn write_inner<T |> Meta::FlatTarget, B: MutByteSeq>(
     val: T,
     mut dst: B,
     off |> U62,
-) -> () {
+) -> ()
+where -> Len<dst> == Len<Pre<dst>> {
     let total = len(ref dst)
     meta match <T> {
         <()> -> ()
@@ -412,7 +421,8 @@ pub fn write_bytes<T |> Meta::FlatTarget, B: MutByteSeq>(
     val: T,
     mut dst: B,
     off |> U62,
-) -> new !<U62, FmtErr> {
+) -> new !<U62, FmtErr>
+where -> Len<dst> == Len<Pre<dst>> {
     let total = len(ref dst)
     let sz = meta Meta::size_of(<T>)
     if sz < 0 || off > total {
@@ -722,7 +732,7 @@ pub sub Bits {
 -- Zero-allocation fixed-width big-endian and little-endian readers and writers.
 -- Works uniformly over `bytes`, `[]U8`, `[N]U8`, and `Sys::Buffer<U8>`.
 pub sub Endian {
-    use std/prim::(ByteSeq, Len, MutByteSeq, U16, U32, U64)
+    use std/prim::(ByteSeq, Len, MutByteSeq, Pre, U16, U32, U64)
     use std/numeric
 
     -- Reads a big-endian `U16` at `buf[off..off + 2]`.
@@ -764,19 +774,22 @@ pub sub Endian {
     }
 
     -- Writes a big-endian `U16` into `buf[off..off + 2]`.
-    pub fn write_u16_be<B: MutByteSeq>(mut buf: B, off |> 0..=(Len<buf> - 2), val |> U16) -> () {
+    pub fn write_u16_be<B: MutByteSeq>(mut buf: B, off |> 0..=(Len<buf> - 2), val |> U16) -> ()
+    where -> Len<buf> == Len<Pre<buf>> {
         buf[off] = (val >> 8) & 0xFF
         buf[off + 1] = val & 0xFF
     }
 
     -- Writes a little-endian `U16` into `buf[off..off + 2]`.
-    pub fn write_u16_le<B: MutByteSeq>(mut buf: B, off |> 0..=(Len<buf> - 2), val |> U16) -> () {
+    pub fn write_u16_le<B: MutByteSeq>(mut buf: B, off |> 0..=(Len<buf> - 2), val |> U16) -> ()
+    where -> Len<buf> == Len<Pre<buf>> {
         buf[off] = val & 0xFF
         buf[off + 1] = (val >> 8) & 0xFF
     }
 
     -- Writes a big-endian `U32` into `buf[off..off + 4]`.
-    pub fn write_u32_be<B: MutByteSeq>(mut buf: B, off |> 0..=(Len<buf> - 4), val |> U32) -> () {
+    pub fn write_u32_be<B: MutByteSeq>(mut buf: B, off |> 0..=(Len<buf> - 4), val |> U32) -> ()
+    where -> Len<buf> == Len<Pre<buf>> {
         buf[off] = (val >> 24) & 0xFF
         buf[off + 1] = (val >> 16) & 0xFF
         buf[off + 2] = (val >> 8) & 0xFF
@@ -784,7 +797,8 @@ pub sub Endian {
     }
 
     -- Writes a little-endian `U32` into `buf[off..off + 4]`.
-    pub fn write_u32_le<B: MutByteSeq>(mut buf: B, off |> 0..=(Len<buf> - 4), val |> U32) -> () {
+    pub fn write_u32_le<B: MutByteSeq>(mut buf: B, off |> 0..=(Len<buf> - 4), val |> U32) -> ()
+    where -> Len<buf> == Len<Pre<buf>> {
         buf[off] = val & 0xFF
         buf[off + 1] = (val >> 8) & 0xFF
         buf[off + 2] = (val >> 16) & 0xFF
@@ -792,7 +806,8 @@ pub sub Endian {
     }
 
     -- Writes a big-endian `U64` into `buf[off..off + 8]`.
-    pub fn write_u64_be<B: MutByteSeq>(mut buf: B, off |> 0..=(Len<buf> - 8), val |> U64) -> () {
+    pub fn write_u64_be<B: MutByteSeq>(mut buf: B, off |> 0..=(Len<buf> - 8), val |> U64) -> ()
+    where -> Len<buf> == Len<Pre<buf>> {
         buf[off] = (val >> 56) & 0xFF
         buf[off + 1] = (val >> 48) & 0xFF
         buf[off + 2] = (val >> 40) & 0xFF
@@ -804,7 +819,8 @@ pub sub Endian {
     }
 
     -- Writes a little-endian `U64` into `buf[off..off + 8]`.
-    pub fn write_u64_le<B: MutByteSeq>(mut buf: B, off |> 0..=(Len<buf> - 8), val |> U64) -> () {
+    pub fn write_u64_le<B: MutByteSeq>(mut buf: B, off |> 0..=(Len<buf> - 8), val |> U64) -> ()
+    where -> Len<buf> == Len<Pre<buf>> {
         buf[off] = val & 0xFF
         buf[off + 1] = (val >> 8) & 0xFF
         buf[off + 2] = (val >> 16) & 0xFF
@@ -836,22 +852,26 @@ pub sub Endian {
     }
 
     -- Writes a big-endian IEEE-754 `f32` into `buf[off..off + 4]`.
-    pub fn write_f32_be<B: MutByteSeq>(mut buf: B, off |> 0..=(Len<buf> - 4), val: f32) -> () {
+    pub fn write_f32_be<B: MutByteSeq>(mut buf: B, off |> 0..=(Len<buf> - 4), val: f32) -> ()
+    where -> Len<buf> == Len<Pre<buf>> {
         write_u32_be(mut buf, off, Numeric::f32_to_bits(val))
     }
 
     -- Writes a little-endian IEEE-754 `f32` into `buf[off..off + 4]`.
-    pub fn write_f32_le<B: MutByteSeq>(mut buf: B, off |> 0..=(Len<buf> - 4), val: f32) -> () {
+    pub fn write_f32_le<B: MutByteSeq>(mut buf: B, off |> 0..=(Len<buf> - 4), val: f32) -> ()
+    where -> Len<buf> == Len<Pre<buf>> {
         write_u32_le(mut buf, off, Numeric::f32_to_bits(val))
     }
 
     -- Writes a big-endian IEEE-754 `f64` into `buf[off..off + 8]`.
-    pub fn write_f64_be<B: MutByteSeq>(mut buf: B, off |> 0..=(Len<buf> - 8), val: f64) -> () {
+    pub fn write_f64_be<B: MutByteSeq>(mut buf: B, off |> 0..=(Len<buf> - 8), val: f64) -> ()
+    where -> Len<buf> == Len<Pre<buf>> {
         write_u64_be(mut buf, off, Numeric::f64_to_bits(val))
     }
 
     -- Writes a little-endian IEEE-754 `f64` into `buf[off..off + 8]`.
-    pub fn write_f64_le<B: MutByteSeq>(mut buf: B, off |> 0..=(Len<buf> - 8), val: f64) -> () {
+    pub fn write_f64_le<B: MutByteSeq>(mut buf: B, off |> 0..=(Len<buf> - 8), val: f64) -> ()
+    where -> Len<buf> == Len<Pre<buf>> {
         write_u64_le(mut buf, off, Numeric::f64_to_bits(val))
     }
 }
@@ -859,7 +879,7 @@ pub sub Endian {
 -- Zero-allocation decimal formatting and ASCII parsing helpers.
 -- Works uniformly over `bytes`, `[]U8`, `[N]U8`, and `Sys::Buffer<U8>`.
 pub sub Fmt {
-    use std/prim::(ByteSeq, Err, MutByteSeq, Ok, U32, U64, len)
+    use std/prim::(ByteSeq, Err, Len, MutByteSeq, Ok, Pre, U32, U64, len)
 
     fn count_digits_u32(x |> U32) -> 1..=10 {
         recur x as v, 1 as d
@@ -894,7 +914,8 @@ pub sub Fmt {
     pub fn write_u32<B: MutByteSeq>(
         mut dst: B,
         x |> U32,
-    ) -> new !<Super::U62, Super::FmtErr> {
+    ) -> new !<Super::U62, Super::FmtErr>
+    where -> Len<dst> == Len<Pre<dst>> {
         let cap = len(ref dst)
         if cap == 0 {
             return Err(Super::FmtErr::BufferTooSmall)
@@ -929,7 +950,8 @@ pub sub Fmt {
     pub fn write_u64<B: MutByteSeq>(
         mut dst: B,
         x |> U64,
-    ) -> new !<Super::U62, Super::FmtErr> {
+    ) -> new !<Super::U62, Super::FmtErr>
+    where -> Len<dst> == Len<Pre<dst>> {
         let cap = len(ref dst)
         if cap == 0 {
             return Err(Super::FmtErr::BufferTooSmall)
@@ -1036,7 +1058,7 @@ pub sub Fmt {
 -- Works uniformly over `bytes`, `[]U8`, `[N]U8`, and `Sys::Buffer<U8>`.
 meta(Platform::Targets::(Platform::NATIVE_SYS_TARGETS))
 pub sub Io {
-    use std/prim::(ByteSeq, Err, I32, I64, MutByteSeq, Ok, Positive, U32, U64)
+    use std/prim::(ByteSeq, Err, I32, I64, Len, MutByteSeq, Ok, Positive, Pre, U32, U64)
 
     -- Linear opened OS file descriptor handle (for opened files, sockets, or devices — never stdio).
     -- Must be closed with `Sys::Io::close` (typically via `defer Sys::Io::close(fd)`).
@@ -1084,30 +1106,16 @@ pub sub Io {
         off |> Super::U62,
         count |> Super::U62,
     ) @io -> int |> -2147483648..=4611686018427387903
-    fn raw_read_bytes<B: MutByteSeq>(
-        fd |> I32,
-        mut buf: B,
-        off |> Super::U62,
-        count |> Super::U62,
-    ) @io -> int |> -2147483648..=4611686018427387903
     fn raw_fd_open<B: ByteSeq>(via path: B, flags |> I32, mode |> U32) @io -> I32
     fn raw_fd_close(fd |> I32) @io -> I32
     fn raw_fd_poll(fd |> I32, events |> I32, timeout_ms |> I32) @io -> I32
     fn raw_fd_set_nonblocking(fd |> I32, enabled: bool) @io -> I32
-    fn raw_fd_poll_many(mut fds: []PollFd, timeout_ms |> I32) @io -> I32
     fn raw_fd_ioctl(fd |> I32, request |> U64, arg |> I64) @io -> I64
     fn raw_fd_sync(fd |> I32) @io -> I32
     fn raw_fd_datasync(fd |> I32) @io -> I32
-    fn raw_fd_ioctl_bytes<B: MutByteSeq>(fd |> I32, request |> U64, mut buf: B) @io -> I32
     fn raw_mmap_fd(fd |> I32, offset |> U64, len |> Positive, writable: bool) @io -> I64
     fn raw_munmap(id |> I64) @io -> I32
     fn raw_mmap_len(id |> I64) -> Super::U62
-    fn raw_mmap_read_into<B: MutByteSeq>(
-        id |> I64,
-        off |> Super::U62,
-        mut dst: B,
-        count |> Super::U62,
-    ) @io -> int |> -2147483648..=4611686018427387903
     fn raw_mmap_write_from<B: ByteSeq>(
         mut m: Mmap,
         off |> Super::U62,
@@ -1182,6 +1190,13 @@ pub sub Io {
         if raw >= 0 { Ok(raw) } else { Err(decode_io_err(raw)) }
     }
 
+    fn raw_read_bytes<B: MutByteSeq>(
+        fd |> I32,
+        mut buf: B,
+        off |> Super::U62,
+        count |> Super::U62,
+    ) @io -> int |> -2147483648..=4611686018427387903
+    where -> Len<buf> == Len<Pre<buf>>
     -- Reads up to `count` bytes from an opened `Fd` into `buf[off..]`.
     -- Returns the number of bytes read (`Ok(0)` on EOF) or a structured `Sys::IoErr`.
     pub fn read_fd<B: MutByteSeq>(
@@ -1189,7 +1204,8 @@ pub sub Io {
         mut buf: B,
         off |> Super::U62,
         count |> Super::U62,
-    ) @io -> new !<Super::U62, Super::IoErr> {
+    ) @io -> new !<Super::U62, Super::IoErr>
+    where -> Len<buf> == Len<Pre<buf>> {
         let raw = raw_read_bytes(fd._, mut buf, off, count)
         if raw >= 0 { Ok(raw) } else { Err(decode_io_err(raw)) }
     }
@@ -1208,10 +1224,13 @@ pub sub Io {
         if raw >= 0 { Ok() } else { Err(decode_io_err(raw)) }
     }
 
+    fn raw_fd_poll_many(mut fds: []PollFd, timeout_ms |> I32) @io -> I32
+    where -> Len<fds> == Len<Pre<fds>>
     -- Synchronously polls a slice of `PollFd` entries for up to `timeout_ms` ms
     -- (`0` = immediate check, `-1` = wait indefinitely), updating each entry's `revents` in place
     -- and returning the count of ready descriptors. Works under `@no(gc)`.
-    pub fn poll_fds(mut fds: []PollFd, timeout_ms |> I32) @io -> new !<U32, Super::IoErr> {
+    pub fn poll_fds(mut fds: []PollFd, timeout_ms |> I32) @io -> new !<U32, Super::IoErr>
+    where -> Len<fds> == Len<Pre<fds>> {
         let raw = raw_fd_poll_many(mut fds, timeout_ms)
         if raw >= 0 { Ok(raw) } else { Err(decode_io_err(raw)) }
     }
@@ -1234,13 +1253,16 @@ pub sub Io {
         if raw >= 0 { Ok() } else { Err(decode_io_err(raw)) }
     }
 
+    fn raw_fd_ioctl_bytes<B: MutByteSeq>(fd |> I32, request |> U64, mut buf: B) @io -> I32
+    where -> Len<buf> == Len<Pre<buf>>
     -- Performs a structured-buffer `ioctl(fd, request, buf_ptr)` call on `fd`, allowing the kernel
     -- driver (e.g., `termios`, `V4L2`, `SPI`, `I2C`) to read and mutate `mut buf` in place.
     pub fn ioctl_bytes<B: MutByteSeq>(
         ref fd: Fd,
         request |> U64,
         mut buf: B,
-    ) @io -> new !<I32, Super::IoErr> {
+    ) @io -> new !<I32, Super::IoErr>
+    where -> Len<buf> == Len<Pre<buf>> {
         let raw = raw_fd_ioctl_bytes(fd._, request, mut buf)
         if raw >= 0 { Ok(raw) } else { Err(decode_io_err(raw)) }
     }
@@ -1272,13 +1294,21 @@ pub sub Io {
         raw_mmap_len(m._)
     }
 
+    fn raw_mmap_read_into<B: MutByteSeq>(
+        id |> I64,
+        off |> Super::U62,
+        mut dst: B,
+        count |> Super::U62,
+    ) @io -> int |> -2147483648..=4611686018427387903
+    where -> Len<dst> == Len<Pre<dst>>
     -- Copies `count` volatile bytes from `m[off..]` into `dst[0..count]`.
     pub fn mmap_read_into<B: MutByteSeq>(
         ref m: Mmap,
         off |> Super::U62,
         mut dst: B,
         count |> Super::U62,
-    ) @io -> new !<Super::U62, Super::IoErr> {
+    ) @io -> new !<Super::U62, Super::IoErr>
+    where -> Len<dst> == Len<Pre<dst>> {
         let raw = raw_mmap_read_into(m._, off, mut dst, count)
         if raw >= 0 { Ok(raw) } else { Err(decode_io_err(raw)) }
     }
@@ -1313,7 +1343,8 @@ pub sub Io {
         mut buf: B,
         off |> Super::U62,
         count |> Super::U62,
-    ) @io -> I64 {
+    ) @io -> I64
+    where -> Len<buf> == Len<Pre<buf>> {
         raw_read_bytes(fd, mut buf, off, count)
     }
 }
@@ -1321,12 +1352,13 @@ pub sub Io {
 -- Cryptographically secure host entropy source (`getrandom` / `/dev/urandom` / `crypto.getRandomValues` / `os.urandom`).
 -- Works across Native (GC & `@no(gc)`), hosted C11, JavaScript, and Python; rejected on `--freestanding`.
 pub sub Random {
-    use std/prim::(Err, I32, MutByteSeq, Ok)
+    use std/prim::(Err, I32, Len, MutByteSeq, Ok, Pre)
 
     fn raw_fill<B: MutByteSeq>(mut dst: B) @io -> I32
-
+    where -> Len<dst> == Len<Pre<dst>>
     -- Fills every byte of `dst` with cryptographically secure random bytes from the host OS.
-    pub fn fill<B: MutByteSeq>(mut dst: B) @io -> new !<(), Super::IoErr> {
+    pub fn fill<B: MutByteSeq>(mut dst: B) @io -> new !<(), Super::IoErr>
+    where -> Len<dst> == Len<Pre<dst>> {
         let raw = raw_fill(mut dst)
         if raw >= 0 { Ok() } else { Err(Super::Io::decode_io_err(raw)) }
     }

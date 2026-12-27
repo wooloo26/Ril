@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use lang_hir::{DefinitionId, Intrinsic};
+use lang_hir::DefinitionId;
 use lang_source::{
     diag::{Code, Diagnostic},
     span::{FileId, Span},
@@ -407,16 +407,7 @@ impl Checker<'_> {
             }
         }
 
-        let is_bounds_intrinsic = matches!(
-            self.hir.intrinsic(callee_id),
-            Some(Intrinsic::ArraySwap | Intrinsic::StringAt)
-        ) || self.is_array_stdlib_callee(callee_id, "insert")
-            || self.is_array_stdlib_callee(callee_id, "remove");
-        let failure_code = if is_bounds_intrinsic {
-            Code::E0362
-        } else {
-            Code::E0323
-        };
+        let failure_code = Code::E0323;
         let mut all_ok = true;
         let mut had_static_proof = false;
         for (idx, param) in params.iter().enumerate() {

@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use lang_hir::{DefinitionId, Intrinsic};
+use lang_hir::DefinitionId;
 use lang_syntax::syntax::{self, Expr, ExprId, StmtKind};
 
 use crate::{Ty, check::Checker};
@@ -25,25 +25,25 @@ impl Checker<'_> {
         }
 
         impl PoppedCollector<'_> {
-            fn record_call(
-                &mut self,
-                ast: &syntax::Ast,
-                callee: ExprId,
-                first_arg: Option<ExprId>,
-            ) {
-                if let Expr::Path(p) = &ast.expr(callee).value
-                    && let Some(def_id) = self.checker.resolve(p.span)
-                    && (matches!(
-                        self.checker.hir.intrinsic(def_id),
-                        Some(Intrinsic::ArrayPop | Intrinsic::MapPopEntry | Intrinsic::MapRemove)
-                    ) || self.checker.is_array_stdlib_callee(def_id, "remove")
-                        || self.checker.is_array_stdlib_callee(def_id, "pop_front"))
-                    && let Some(arg0) = first_arg
-                    && let Expr::Path(ap) = &ast.expr(arg0).value
-                    && let Some(root) = self.checker.resolve(ap.span)
-                    && self.seen.insert(root)
-                {
-                    self.out.push(root);
+            fn record_call(&mut self, ast: &syntax::Ast, callee: ExprId, arg_exprs: &[ExprId]) {
+                let Expr::Path(p) = &ast.expr(callee).value else {
+                    return;
+                };
+                let Some(def_id) = self.checker.resolve(p.span) else {
+                    return;
+                };
+                let Some(sig) = self.checker.callables.get(&def_id) else {
+                    return;
+                };
+                for (idx, &arg) in arg_exprs.iter().enumerate() {
+                    if Checker::analyze_postcondition_len_effect(sig, idx)
+                        .is_some_and(crate::proofs::PostLenEffect::may_decrease)
+                        && let Expr::Path(ap) = &ast.expr(arg).value
+                        && let Some(root) = self.checker.resolve(ap.span)
+                        && self.seen.insert(root)
+                    {
+                        self.out.push(root);
+                    }
                 }
             }
         }
@@ -58,21 +58,25 @@ impl Checker<'_> {
             fn visit_expr(&mut self, ast: &'ast syntax::Ast, id: ExprId) {
                 match &ast.expr(id).value {
                     Expr::Call { callee, args } => {
-                        self.record_call(ast, *callee, args.first().map(|a| a.value));
+                        let arg_exprs: Vec<ExprId> = args.iter().map(|a| a.value).collect();
+                        self.record_call(ast, *callee, &arg_exprs);
                         walk_expr(self, ast, id);
                     }
                     Expr::Pipeline { value, target, .. } => {
                         self.visit_expr(ast, *value);
                         match &ast.expr(*target).value {
                             Expr::Call { callee, args } => {
-                                self.record_call(ast, *callee, Some(*value));
+                                let mut arg_exprs = Vec::with_capacity(1 + args.len());
+                                arg_exprs.push(*value);
+                                arg_exprs.extend(args.iter().map(|a| a.value));
+                                self.record_call(ast, *callee, &arg_exprs);
                                 self.visit_expr(ast, *callee);
                                 for arg in args {
                                     self.visit_expr(ast, arg.value);
                                 }
                             }
                             _ => {
-                                self.record_call(ast, *target, Some(*value));
+                                self.record_call(ast, *target, &[*value]);
                                 self.visit_expr(ast, *target);
                             }
                         }

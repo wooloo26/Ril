@@ -673,7 +673,11 @@ impl Checker<'_> {
             lang_hir::DefinitionKind::Variant(parent) => Some(parent),
             _ => None,
         });
-        match (name, ty) {
+        let mut base_ty = ty;
+        while let Ty::Refined(inner, _) = base_ty {
+            base_ty = inner;
+        }
+        match (name, base_ty) {
             (_, Ty::Adt(adt)) if !adt.is_payload_accessible_in(self.hir, env.ctx.scope) => {
                 self.error(Code::E0308, span, "type representation is sealed");
                 Vec::new()
@@ -763,7 +767,11 @@ impl Checker<'_> {
         ty: &Ty,
         span: Span,
     ) -> Vec<Ty> {
-        match ty {
+        let mut base_ty = ty;
+        while let Ty::Refined(inner, _) = base_ty {
+            base_ty = inner;
+        }
+        match base_ty {
             Ty::Adt(adt) if !adt.is_payload_accessible_in(self.hir, env.ctx.scope) => {
                 self.error(Code::E0308, span, "type representation is sealed");
                 Vec::new()

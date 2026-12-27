@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use lang_hir::{DefinitionId, Intrinsic};
+use lang_hir::DefinitionId;
 use lang_syntax::syntax::{self, Expr, ExprId, Mode, Pattern, StmtKind};
 
 use crate::{
@@ -466,91 +466,124 @@ impl Checker<'_> {
             Expr::Path(path) => self.resolve(path.span),
             _ => None,
         };
-        if let Some(id) = callee_id {
-            if self.hir.intrinsic(id) == Some(Intrinsic::ArrayPush)
-                || self.is_array_stdlib_callee(id, "insert")
+        if let Some(id) = callee_id
+            && let Some(sig) = self.callables.get(&id)
+        {
+            let is_pure_local_call = !sig.open_effects
+                && sig.effect_vars.is_empty()
+                && sig.effect_infers.is_empty()
+                && sig.effects.iter().all(|e| e == "io")
+                && !sig.open_state
+                && !sig.has_live_up()
+                && !sig.has_open_effect_or_state_param()
+                && !sig.state.contains(&crate::StateClause::Share)
+                && !args.iter().any(|(m, _)| *m == Mode::Shared);
+            let mut_args: Vec<(usize, ExprId)> = args
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &(m, e))| (m == Mode::Mut).then_some((i, e)))
+                .collect();
+            if is_pure_local_call
+                && !mut_args.is_empty()
+                && mut_args.iter().all(|&(idx, arg_e)| {
+                    self.resolve_place_in(wctx.dctx.file, arg_e).is_some()
+                        && (Self::analyze_postcondition_len_effect(sig, idx).is_some()
+                            || sig
+                                .parameters
+                                .get(idx)
+                                .is_some_and(|p| Self::is_exact_array_len_refinement(&p.ty)))
+                })
             {
-                if let Some(&(Mode::Mut, coll_e)) = args.first()
-                    && let Some(coll) = self.resolve_place_in(wctx.dctx.file, coll_e)
-                {
+                let mut touched_shared = false;
+                for (idx, arg_e) in mut_args {
+                    let Some(coll) = self.resolve_place_in(wctx.dctx.file, arg_e) else {
+                        continue;
+                    };
+                    let effect = Self::analyze_postcondition_len_effect(sig, idx)
+                        .unwrap_or(crate::proofs::PostLenEffect::PreservesLen);
                     let len_a = Atom::Len(coll.clone());
-                    cur.forget_matching(|a| match a {
-                        Atom::Val(p) | Atom::Len(p) => {
-                            p.root == coll.root
-                                && p.path.len() > coll.path.len()
-                                && p.path.starts_with(&coll.path)
+                    match effect {
+                        crate::proofs::PostLenEffect::PreservesLen => {
+                            cur.forget_matching(|a| match a {
+                                Atom::Val(p) => p.extends(&coll),
+                                Atom::Len(p) => {
+                                    p.root == coll.root
+                                        && p.path.len() > coll.path.len()
+                                        && p.path.starts_with(&coll.path)
+                                }
+                                _ => false,
+                            });
                         }
-                        _ => false,
-                    });
-                    cur.assign_via_temp(len_a.clone(), |d, t| {
-                        d.add_eq(t.clone(), len_a, 1);
-                    });
-                    if self.locals.shared_live.contains(&coll.root) {
-                        self.widen_invalidate_non_confined_live(cur, wctx.via_param_defs);
-                    }
-                    return Some(());
-                }
-            } else if self.hir.intrinsic(id) == Some(Intrinsic::ArrayPop)
-                || self.is_array_stdlib_callee(id, "pop_front")
-                || self.is_array_stdlib_callee(id, "remove")
-            {
-                if let Some(&(Mode::Mut, coll_e)) = args.first()
-                    && let Some(coll) = self.resolve_place_in(wctx.dctx.file, coll_e)
-                {
-                    let len_a = Atom::Len(coll.clone());
-                    let ge1 = cur.lb(&len_a).is_some_and(|l| l >= 1);
-                    cur.forget_matching(|a| match a {
-                        Atom::Val(p) | Atom::Len(p) => {
-                            p.root == coll.root
-                                && p.path.len() > coll.path.len()
-                                && p.path.starts_with(&coll.path)
+                        crate::proofs::PostLenEffect::ExactDelta(delta) => {
+                            cur.forget_matching(|a| match a {
+                                Atom::Val(p) | Atom::Len(p) => {
+                                    p.root == coll.root
+                                        && p.path.len() > coll.path.len()
+                                        && p.path.starts_with(&coll.path)
+                                }
+                                _ => false,
+                            });
+                            cur.assign_via_temp(len_a.clone(), |d, t| {
+                                d.add_le(Atom::Zero, t.clone(), 0);
+                                d.add_eq(t.clone(), len_a, delta);
+                            });
                         }
-                        _ => false,
-                    });
-                    cur.assign_via_temp(len_a.clone(), |d, t| {
-                        d.add_le(Atom::Zero, t.clone(), 0);
-                        if ge1 {
-                            d.add_eq(t.clone(), len_a, -1);
-                        } else {
-                            d.add_le(t.clone(), len_a, 0);
+                        crate::proofs::PostLenEffect::ConstLen(c) => {
+                            cur.forget_matching(|a| match a {
+                                Atom::Val(p) | Atom::Len(p) => p.extends(&coll),
+                                _ => false,
+                            });
+                            cur.add_eq(Atom::Len(coll.clone()), Atom::Zero, c);
                         }
-                    });
+                        crate::proofs::PostLenEffect::PopWhenNonEmpty { .. } => {
+                            let ge1 = cur.lb(&len_a).is_some_and(|l| l >= 1);
+                            cur.forget_matching(|a| match a {
+                                Atom::Val(p) | Atom::Len(p) => {
+                                    p.root == coll.root
+                                        && p.path.len() > coll.path.len()
+                                        && p.path.starts_with(&coll.path)
+                                }
+                                _ => false,
+                            });
+                            cur.assign_via_temp(len_a.clone(), |d, t| {
+                                d.add_le(Atom::Zero, t.clone(), 0);
+                                if ge1 {
+                                    d.add_eq(t.clone(), len_a, -1);
+                                } else {
+                                    d.add_le(t.clone(), len_a, 0);
+                                }
+                            });
+                        }
+                        crate::proofs::PostLenEffect::BoundedDelta {
+                            min_delta,
+                            max_delta,
+                        } => {
+                            cur.forget_matching(|a| match a {
+                                Atom::Val(p) | Atom::Len(p) => {
+                                    p.root == coll.root
+                                        && p.path.len() > coll.path.len()
+                                        && p.path.starts_with(&coll.path)
+                                }
+                                _ => false,
+                            });
+                            cur.assign_via_temp(len_a.clone(), |d, t| {
+                                d.add_le(Atom::Zero, t.clone(), 0);
+                                if let Some(lo) = min_delta
+                                    && let Some(neg_lo) = lo.checked_neg()
+                                {
+                                    d.add_le(len_a.clone(), t.clone(), neg_lo);
+                                }
+                                if let Some(hi) = max_delta {
+                                    d.add_le(t.clone(), len_a, hi);
+                                }
+                            });
+                        }
+                    }
                     if self.locals.shared_live.contains(&coll.root) {
-                        self.widen_invalidate_non_confined_live(cur, wctx.via_param_defs);
+                        touched_shared = true;
                     }
-                    return Some(());
                 }
-            } else if self.is_array_clear_callee(id)
-                || self.is_map_clear_callee(id)
-                || self.is_set_stdlib_callee(id, "clear")
-            {
-                if let Some(&(Mode::Mut, coll_e)) = args.first()
-                    && let Some(coll) = self.resolve_place_in(wctx.dctx.file, coll_e)
-                {
-                    cur.forget_matching(|a| match a {
-                        Atom::Val(p) | Atom::Len(p) => p.extends(&coll),
-                        _ => false,
-                    });
-                    cur.add_eq(Atom::Len(coll.clone()), Atom::Zero, 0);
-                    if self.locals.shared_live.contains(&coll.root) {
-                        self.widen_invalidate_non_confined_live(cur, wctx.via_param_defs);
-                    }
-                    return Some(());
-                }
-            } else if self.is_length_preserving_callee(id)
-                && let Some(&(Mode::Mut, coll_e)) = args.first()
-                && let Some(coll) = self.resolve_place_in(wctx.dctx.file, coll_e)
-            {
-                cur.forget_matching(|a| match a {
-                    Atom::Val(p) => p.extends(&coll),
-                    Atom::Len(p) => {
-                        p.root == coll.root
-                            && p.path.len() > coll.path.len()
-                            && p.path.starts_with(&coll.path)
-                    }
-                    _ => false,
-                });
-                if self.locals.shared_live.contains(&coll.root) {
+                if touched_shared {
                     self.widen_invalidate_non_confined_live(cur, wctx.via_param_defs);
                 }
                 return Some(());

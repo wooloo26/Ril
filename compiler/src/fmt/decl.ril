@@ -127,7 +127,14 @@ pkg fn print_signature_parts(
         Some(result_id) -> {
             let sp_node = Arena::ty(Fmt::ast(), result_id)
             match sp_node.value {
-                TypeNode::Refined(inner_base, preds) if len(sig.guards) == 0 -> {
+                TypeNode::Refined(inner_base, preds) if len(sig.guards) == 0 &&
+                    match inner_base {
+                        Some(b) -> match Arena::ty(Fmt::ast(), b).value {
+                            TypeNode::OptionTy(_) | TypeNode::ResultTy(..) -> false
+                            _ -> true
+                        }
+                        None -> true
+                    } -> {
                     let t_start = match inner_base {
                         Some(b) -> Arena::ty(Fmt::ast(), b).span.end
                         None -> sp_node.span.start
@@ -316,11 +323,24 @@ pkg fn print_function(vis: DocId, fun: Function, stmt_span: Span) @Fmt -> DocId 
         }
         None ->
             if has_sig_where {
+                var where_end = 0
+                recur in(let h, fun.helpers) {
+                    let he = Arena::stmt(Fmt::ast(), h).span.end
+                    if he > where_end {
+                        where_end = he
+                    }
+                }
+                recur in(let wp, fun.signature.where_proofs) {
+                    if wp.span.end > where_end {
+                        where_end = wp.span.end
+                    }
+                }
+                let limit = if where_end > 0 { where_end } else { stmt_span.end }
                 Stmt::append_where_clause(
                     mut parts,
                     fun.helpers,
                     fun.signature.where_proofs,
-                    stmt_span.end,
+                    limit,
                 )
             }
     }

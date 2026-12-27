@@ -598,6 +598,15 @@ impl<R: RootId> Dbm<R> {
     }
 }
 
+/// Summary of provable constant and delta bounds on `post_len` relative to `pre_len`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PostLenBounds {
+    pub const_lo: Option<i128>,
+    pub const_hi: Option<i128>,
+    pub delta_lo: Option<i128>,
+    pub delta_hi: Option<i128>,
+}
+
 /// Checks whether a conjunction of `assumptions` semantically entails `target` over difference logic
 pub fn preds_entail(assumptions: &[ProofPred<ProofAtom>], target: &ProofPred<ProofAtom>) -> bool {
     let mapped_assumptions: Vec<ProofPred<Atom<()>>> = assumptions
@@ -609,7 +618,9 @@ pub fn preds_entail(assumptions: &[ProofPred<ProofAtom>], target: &ProofPred<Pro
     };
     let mut dbm: Dbm<()> = Dbm::new();
     let mut queue: Vec<ProofPred<Atom<()>>> = mapped_assumptions;
-    preds_entail_rec(&mut dbm, &mut queue, &mapped_target, 8)
+    visit_pred_leaves(&mut dbm, &mut queue, 8, &mut |leaf| {
+        leaf.entails_mut(&mapped_target)
+    })
 }
 
 fn preds_entail_rec<R: RootId>(
@@ -617,6 +628,77 @@ fn preds_entail_rec<R: RootId>(
     queue: &mut Vec<ProofPred<Atom<R>>>,
     target: &ProofPred<Atom<R>>,
     or_budget: usize,
+) -> bool {
+    visit_pred_leaves(dbm, queue, or_budget, &mut |leaf| leaf.entails_mut(target))
+}
+
+/// Extracts provable lower/upper constant bounds on `post_len` and delta bounds on
+/// `post_len - pre_len` across all satisfiable disjunctive branches of `assumptions`.
+pub fn extract_post_len_bounds(
+    assumptions: &[ProofPred<ProofAtom>],
+    post_len: &ProofAtom,
+    pre_len: &ProofAtom,
+) -> Option<PostLenBounds> {
+    let mapped_assumptions: Vec<ProofPred<Atom<()>>> = assumptions
+        .iter()
+        .filter_map(|p| p.map_atoms(&mut |a| Some(Atom::Proof(a.clone()))))
+        .collect();
+    let post_atom: Atom<()> = Atom::Proof(post_len.clone());
+    let pre_atom: Atom<()> = Atom::Proof(pre_len.clone());
+    let mut dbm: Dbm<()> = Dbm::new();
+    dbm.ensure_atom(post_atom.clone());
+    dbm.ensure_atom(pre_atom.clone());
+    let mut queue: Vec<ProofPred<Atom<()>>> = mapped_assumptions;
+    let mut saw_sat = false;
+    let mut agg = PostLenBounds {
+        const_lo: None,
+        const_hi: None,
+        delta_lo: None,
+        delta_hi: None,
+    };
+    let ok = visit_pred_leaves(&mut dbm, &mut queue, 8, &mut |leaf| {
+        let leaf_const_lo = leaf.lb(&post_atom);
+        let leaf_const_hi = leaf.ub(&post_atom);
+        let leaf_delta_hi = leaf.diff_ub(&post_atom, &pre_atom);
+        let leaf_delta_lo = leaf
+            .diff_ub(&pre_atom, &post_atom)
+            .and_then(|v| v.checked_neg());
+        if !saw_sat {
+            saw_sat = true;
+            agg = PostLenBounds {
+                const_lo: leaf_const_lo,
+                const_hi: leaf_const_hi,
+                delta_lo: leaf_delta_lo,
+                delta_hi: leaf_delta_hi,
+            };
+        } else {
+            agg.const_lo = match (agg.const_lo, leaf_const_lo) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                _ => None,
+            };
+            agg.const_hi = match (agg.const_hi, leaf_const_hi) {
+                (Some(a), Some(b)) => Some(a.max(b)),
+                _ => None,
+            };
+            agg.delta_lo = match (agg.delta_lo, leaf_delta_lo) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                _ => None,
+            };
+            agg.delta_hi = match (agg.delta_hi, leaf_delta_hi) {
+                (Some(a), Some(b)) => Some(a.max(b)),
+                _ => None,
+            };
+        }
+        true
+    });
+    (ok && saw_sat).then_some(agg)
+}
+
+fn visit_pred_leaves<R: RootId>(
+    dbm: &mut Dbm<R>,
+    queue: &mut Vec<ProofPred<Atom<R>>>,
+    or_budget: usize,
+    on_leaf: &mut impl FnMut(&mut Dbm<R>) -> bool,
 ) -> bool {
     if dbm.unsat {
         return true;
@@ -777,15 +859,19 @@ fn preds_entail_rec<R: RootId>(
                     queue.insert(0, ProofPred::Or(items));
                     continue;
                 }
-                return items.into_iter().all(|branch| {
-                    dbm.scope(|branch_dbm| {
+                for branch in items {
+                    let ok = dbm.scope(|branch_dbm| {
                         let mut branch_q = queue.clone();
                         branch_q.push(branch);
-                        preds_entail_rec(branch_dbm, &mut branch_q, target, or_budget - 1)
-                    })
-                });
+                        visit_pred_leaves(branch_dbm, &mut branch_q, or_budget - 1, on_leaf)
+                    });
+                    if !ok {
+                        return false;
+                    }
+                }
+                return true;
             }
         }
     }
-    dbm.entails_mut(target)
+    on_leaf(dbm)
 }

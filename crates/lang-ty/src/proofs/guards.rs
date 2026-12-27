@@ -370,6 +370,12 @@ impl Checker<'_> {
                 .where_proofs
                 .iter()
                 .any(|wp| matches!(wp.kind, syntax::WhereProofKind::Exit(_)))
+            || fun.signature.result.is_some_and(|r| {
+                matches!(
+                    self.ast(env.ctx.file).ty(r).value,
+                    lang_syntax::syntax::Type::Refined(..)
+                )
+            })
         {
             for param in &fun.signature.params {
                 if param.is_meta {

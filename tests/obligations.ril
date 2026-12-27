@@ -870,10 +870,10 @@ fn bad(xs: []int, lo: int, hi: int) -> []int {
     -- ^ E0362
 }
 
--- @case unproved_array_insert_rejected_e0362 compile-fail E0362
+-- @case unproved_array_insert_rejected_e0323 compile-fail E0323
 fn bad(mut xs: []int, idx: int) -> () {
     Array::insert(mut xs, idx, 1)
-    -- ^ E0362
+    -- ^ E0323
 }
 
 -- @case defer_allows_io_println_and_safe_ops compile-pass
@@ -1016,10 +1016,10 @@ type PrivateNz = \n: int -> n != 0
 pub fn leaked(a: int, b |> PrivateNz) -> int { a / b }
 -- ^ E0910
 
--- @case static_proof_bounds_intrinsic_unproved_is_e0362 compile-fail E0362
+-- @case static_proof_bounds_intrinsic_unproved_is_e0323 compile-fail E0323
 fn bad_swap(mut xs: []int, i: int) -> () {
     Array::swap(mut xs, i, 0)
-    -- ^ E0362
+    -- ^ E0323
 }
 
 -- @case proved_map_in_and_direct_indexing compile-pass
@@ -4778,4 +4778,54 @@ fn main() -> () {
         use_tagged()
     }
     let _ = (d, v, t)
+}
+
+-- @case user_postcondition_widening_pop_termination_and_assert_compile_pass compile-pass
+fn push_pair(mut xs: []int, a: int, b: int) @gc -> ()
+where
+    -> Len<xs> == Len<Pre<xs>> + 2
+{
+    Array::push(mut xs, a)
+    Array::push(mut xs, b)
+}
+
+fn custom_pop<T>(mut xs: []T) @gc -> new (?T |> PopResult<xs>) {
+    Array::pop(mut xs)
+}
+
+fn require(cond: bool) -> ()
+where
+    -> cond
+{
+    if !cond {
+        panic("require failed")
+    }
+}
+
+fn drain_custom(mut xs: []int) @gc @no(diverge) -> int {
+    recur 0 as sum {
+        if let Some(v) = custom_pop(mut xs) {
+            recur(sum + v)
+        } else {
+            sum
+        }
+    }
+}
+
+fn proved_user_assert(x |> Positive) @no(panic) -> int {
+    require(x > 0)
+    x
+}
+
+fn use_user_push_pair(n |> Nat) @gc -> int {
+    let mut xs: []int = [1]
+    recur 0..n as i {
+        push_pair(mut xs, i, i + 1)
+        recur(i + 1)
+    }
+    let popped = custom_pop(mut xs)
+    let last = match popped {
+        Some(v) -> v
+    }
+    last + drain_custom(mut xs) + proved_user_assert(1)
 }

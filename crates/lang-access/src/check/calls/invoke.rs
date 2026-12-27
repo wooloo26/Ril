@@ -905,11 +905,7 @@ impl<'p> Analyzer<'p> {
         let mut values: Vec<CallArgument> = Vec::new();
         let mut value_spans = Vec::new();
         let mut choices = Vec::new();
-        let refining_assert = (meta.primitive
-            || meta
-                .def
-                .is_some_and(|def| self.program.hir.is_stdlib_file(def.name.span.file)))
-            && meta.name == "assert"
+        let refining_assert = meta.sig.is_some_and(|sig| sig.asserts_param_true(0))
             && args
                 .get(1)
                 .is_none_or(|arg| matches!(ast.expr(arg.value).value, Expr::Literal(_)));

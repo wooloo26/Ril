@@ -524,14 +524,12 @@ impl Checker<'_> {
             return None;
         };
         let def_id = self.resolve(callee_path.span)?;
-        let name = self.hir.definition(def_id).name.value.as_str();
-        if matches!(
-            (self.hir.primitive_module(def_id), name),
-            (Some("Array"), "pop" | "pop_front") | (Some("Map"), "pop_entry")
-        ) || self.is_array_stdlib_callee(def_id, "pop")
-            || self.is_array_stdlib_callee(def_id, "pop_front")
-            || self.is_map_stdlib_callee(def_id, "pop_entry")
-        {
+        if self.callables.get(&def_id).is_some_and(|sig| {
+            matches!(
+                Self::analyze_postcondition_len_effect(sig, 0),
+                Some(crate::proofs::PostLenEffect::PopWhenNonEmpty { .. })
+            )
+        }) {
             self.resolve_place(env, target_expr)
         } else {
             None

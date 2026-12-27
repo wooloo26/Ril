@@ -436,36 +436,10 @@ impl Checker<'_> {
         let Some(id) = def_id else {
             return CallMutationKind::General;
         };
-        if self.hir.intrinsic(id) == Some(lang_hir::Intrinsic::ArrayPush) {
-            CallMutationKind::ArrayPush
-        } else if self.is_array_stdlib_callee(id, "insert") {
-            CallMutationKind::ArrayInsert
-        } else if self.hir.intrinsic(id) == Some(lang_hir::Intrinsic::ArraySwap) {
-            CallMutationKind::ArraySwap
-        } else if self.hir.intrinsic(id) == Some(lang_hir::Intrinsic::ArrayPop)
-            || self.is_array_stdlib_callee(id, "pop_front")
-            || self.is_array_stdlib_callee(id, "remove")
-        {
-            CallMutationKind::ArrayPopOrRemove
-        } else if self.is_array_clear_callee(id) {
-            CallMutationKind::ArrayClear
-        } else if self.hir.intrinsic(id) == Some(lang_hir::Intrinsic::MapReplace)
-            || self.is_map_stdlib_callee(id, "insert")
-            || self.is_set_stdlib_callee(id, "insert")
-        {
-            CallMutationKind::MapInsert
-        } else if self.hir.intrinsic(id) == Some(lang_hir::Intrinsic::MapRemove)
-            || self.is_set_stdlib_callee(id, "remove")
-        {
-            CallMutationKind::MapRemove
-        } else if self.hir.intrinsic(id) == Some(lang_hir::Intrinsic::MapPopEntry) {
-            CallMutationKind::MapPopEntry
-        } else if self.is_map_clear_callee(id) || self.is_set_stdlib_callee(id, "clear") {
-            CallMutationKind::MapClear
-        } else if self.is_length_preserving_callee(id) {
-            CallMutationKind::LengthPreserving
-        } else {
-            CallMutationKind::General
+        match self.hir.intrinsic(id) {
+            Some(lang_hir::Intrinsic::ArrayPush) => CallMutationKind::ArrayPush,
+            Some(lang_hir::Intrinsic::ArraySwap) => CallMutationKind::ArraySwap,
+            _ => CallMutationKind::General,
         }
     }
 
@@ -633,25 +607,33 @@ impl Checker<'_> {
                     any_shared_arg = true;
                 }
                 let param_preserves_len = argument.mode == Mode::Mut
-                    && (mutation_kind == CallMutationKind::LengthPreserving
-                        || arg_by_formal
-                            .iter()
-                            .enumerate()
-                            .find_map(|(idx, &expr)| {
-                                (expr == Some(argument.value))
-                                    .then(|| call.parameters.get(idx))
-                                    .flatten()
-                            })
-                            .is_some_and(|p| {
-                                Self::is_exact_array_len_refinement(&self.normalize(&p.ty))
-                            }));
+                    && arg_by_formal
+                        .iter()
+                        .enumerate()
+                        .find_map(|(idx, &expr)| (expr == Some(argument.value)).then_some(idx))
+                        .is_some_and(|idx| {
+                            Self::analyze_postcondition_len_effect(call, idx)
+                                == Some(crate::proofs::PostLenEffect::PreservesLen)
+                                || call.parameters.get(idx).is_some_and(|p| {
+                                    Self::is_exact_array_len_refinement(&self.normalize(&p.ty))
+                                })
+                        });
+                let is_indexed_elem_mut =
+                    argument.mode == Mode::Mut && self.is_indexed_subplace(env, argument.value);
                 if param_preserves_len
                     && !is_ctl_transfer
                     && let Some(p) = self.resolve_place(env, argument.value)
                 {
                     preserved_len_places.insert(p);
+                } else if is_indexed_elem_mut
+                    && !is_ctl_transfer
+                    && let Some(root) = self.indexed_root_place(env, argument.value)
+                {
+                    preserved_len_places.insert(root);
                 }
-                if (!matches!(argument.mode, Mode::Plain | Mode::Ref) && !param_preserves_len)
+                if (!matches!(argument.mode, Mode::Plain | Mode::Ref)
+                    && !param_preserves_len
+                    && !is_indexed_elem_mut)
                     || (argument.mode == Mode::Plain && has_live_schema)
                 {
                     if let Some(p) = self.resolve_place(env, argument.value) {
@@ -662,9 +644,44 @@ impl Checker<'_> {
                     }
                 }
             }
+            let mut has_unbounded_writable_up = false;
+            for clause in &call.state {
+                match clause {
+                    crate::StateClause::Up => {
+                        has_unbounded_writable_up = true;
+                    }
+                    crate::StateClause::UpBindings(bindings) => {
+                        for b in bindings {
+                            if b.mode.mode == Mode::Shared {
+                                has_unbounded_writable_up = true;
+                            } else if !b.mode.is_readonly_up() {
+                                for &root in
+                                    env.fn_ctx.param_defs.iter().chain(self.locals.live.iter())
+                                {
+                                    if self.hir.definition(root).name.value == b.name {
+                                        excluded_roots.insert(root);
+                                    }
+                                }
+                            } else if !is_ctl_transfer {
+                                for &root in &env.fn_ctx.param_defs {
+                                    if self.hir.definition(root).name.value == b.name
+                                        && self.locals.exclusive_mut_locals.contains(&root)
+                                        && !self.locals.shared_live.contains(&root)
+                                        && !self.locals.shared_escaped_locals.contains(&root)
+                                    {
+                                        preserved_len_places
+                                            .insert(crate::solver::Place::local(root));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
             let allow_mut_params = !is_ctl_transfer
                 && !call.open_state
-                && !call.has_live_up()
+                && !has_unbounded_writable_up
                 && !call.state.contains(&crate::StateClause::Share)
                 && !any_shared_arg;
             self.invalidate_live_effect_call(
@@ -691,17 +708,15 @@ impl Checker<'_> {
                     && arg_by_formal
                         .iter()
                         .enumerate()
-                        .find_map(|(idx, &expr)| {
-                            (expr == Some(argument.value))
-                                .then(|| call.parameters.get(idx))
-                                .flatten()
-                        })
-                        .is_some_and(|p| {
-                            Self::is_exact_array_len_refinement(&self.normalize(&p.ty))
+                        .find_map(|(idx, &expr)| (expr == Some(argument.value)).then_some(idx))
+                        .is_some_and(|idx| {
+                            Self::analyze_postcondition_len_effect(call, idx)
+                                == Some(crate::proofs::PostLenEffect::PreservesLen)
+                                || call.parameters.get(idx).is_some_and(|p| {
+                                    Self::is_exact_array_len_refinement(&self.normalize(&p.ty))
+                                })
                         });
-                if argument.mode == Mode::Mut
-                    && (mutation_kind == CallMutationKind::LengthPreserving || param_preserves_len)
-                {
+                if argument.mode == Mode::Mut && param_preserves_len {
                     self.writes_place_preserving_len(env, argument.value, span);
                 } else if matches!(argument.mode, Mode::Mut | Mode::Shared) || plain_writable {
                     self.writes_place(env, argument.value, span);
@@ -739,62 +754,70 @@ impl Checker<'_> {
                     );
                 } else if argument.mode == Mode::Mut {
                     let is_first = first_arg == Some(argument.value);
-                    let param_preserves_len = arg_by_formal
+                    let formal_idx = arg_by_formal
                         .iter()
-                        .enumerate()
-                        .find_map(|(idx, &expr)| {
-                            (expr == Some(argument.value))
-                                .then(|| call.parameters.get(idx))
-                                .flatten()
-                        })
+                        .position(|&expr| expr == Some(argument.value));
+                    let param_preserves_len = formal_idx
+                        .and_then(|idx| call.parameters.get(idx))
                         .is_some_and(|p| {
                             Self::is_exact_array_len_refinement(&self.normalize(&p.ty))
                         });
-                    match mutation_kind {
-                        CallMutationKind::ArrayPush => {
-                            self.note_array_push(
-                                env,
-                                argument.value,
-                                if is_first { second_arg } else { None },
-                                span,
-                            );
-                        }
-                        CallMutationKind::ArrayInsert => {
-                            self.note_array_push(env, argument.value, None, span);
-                        }
-                        CallMutationKind::ArraySwap if is_first => {
-                            self.note_array_swap(env, argument.value, second_arg, third_arg, span);
-                        }
-                        CallMutationKind::ArraySwap => {
-                            self.writes_place_preserving_len(env, argument.value, span);
-                        }
-                        CallMutationKind::ArrayPopOrRemove => {
-                            if self.note_array_pop(env, argument.value, span) && is_first {
-                                pop_proved_nonempty = true;
+                    if mutation_kind == CallMutationKind::ArrayPush && is_first {
+                        self.note_array_push(env, argument.value, second_arg, span);
+                    } else if mutation_kind == CallMutationKind::ArraySwap && is_first {
+                        self.note_array_swap(env, argument.value, second_arg, third_arg, span);
+                    } else if let Some(idx) = formal_idx
+                        && let Some(key_eff) = Self::analyze_postcondition_key_effect(call, idx)
+                    {
+                        match key_eff {
+                            crate::proofs::PostKeyEffect::InsertsKey(k_idx) => {
+                                let key_expr = arg_by_formal.get(k_idx).copied().flatten();
+                                self.note_map_insert(env, argument.value, key_expr, span);
+                            }
+                            crate::proofs::PostKeyEffect::RemovesKey(k_idx) => {
+                                let key_expr = arg_by_formal.get(k_idx).copied().flatten();
+                                self.note_map_remove(env, argument.value, key_expr, span);
                             }
                         }
-                        CallMutationKind::ArrayClear => {
-                            self.note_array_clear(env, argument.value, span);
+                    } else if let Some(idx) = formal_idx
+                        && let Some(len_eff) = Self::analyze_postcondition_len_effect(call, idx)
+                    {
+                        match len_eff {
+                            crate::proofs::PostLenEffect::PreservesLen => {
+                                self.writes_place_preserving_len(env, argument.value, span);
+                            }
+                            crate::proofs::PostLenEffect::ExactDelta(delta) => {
+                                self.note_post_exact_delta(env, argument.value, delta, span);
+                            }
+                            crate::proofs::PostLenEffect::ConstLen(c) => {
+                                self.note_post_const_len(env, argument.value, c, span);
+                            }
+                            crate::proofs::PostLenEffect::PopWhenNonEmpty {
+                                returns_some_when_nonempty,
+                            } => {
+                                if self.note_pop_like(env, argument.value, span)
+                                    && returns_some_when_nonempty
+                                {
+                                    pop_proved_nonempty = true;
+                                }
+                            }
+                            crate::proofs::PostLenEffect::BoundedDelta {
+                                min_delta,
+                                max_delta,
+                            } => {
+                                self.note_post_bounded_delta(
+                                    env,
+                                    argument.value,
+                                    min_delta,
+                                    max_delta,
+                                    span,
+                                );
+                            }
                         }
-                        CallMutationKind::MapInsert if is_first => {
-                            self.note_map_insert(env, argument.value, second_arg, span);
-                        }
-                        CallMutationKind::MapRemove if is_first => {
-                            self.note_map_remove(env, argument.value, second_arg, span);
-                        }
-                        CallMutationKind::MapPopEntry if is_first => {
-                            self.note_map_pop_entry(env, argument.value, span);
-                        }
-                        CallMutationKind::MapClear if is_first => {
-                            self.note_map_clear(env, argument.value, span);
-                        }
-                        CallMutationKind::LengthPreserving => {
-                            self.writes_place_preserving_len(env, argument.value, span);
-                        }
-                        _ if param_preserves_len => {
-                            self.writes_place_preserving_len(env, argument.value, span);
-                        }
-                        _ => self.writes_place(env, argument.value, span),
+                    } else if param_preserves_len {
+                        self.writes_place_preserving_len(env, argument.value, span);
+                    } else {
+                        self.writes_place(env, argument.value, span);
                     }
                 } else if argument.mode == Mode::Plain && has_writable_schema {
                     self.writes_place(env, argument.value, span);
