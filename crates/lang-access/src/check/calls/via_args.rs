@@ -419,6 +419,7 @@ impl Analyzer<'_> {
                 if !is_inline_closure
                     && !value.requires_new
                     && let Ty::Callable(cb) = self.ty(span).base_ty()
+                    && !cb.is_linear
                 {
                     let has_live_member = value
                         .members

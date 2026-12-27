@@ -482,8 +482,44 @@ impl Checker<'_> {
         let body_span = self.ast(env.ctx.file).expr(body).span;
         let is_outer_span =
             |s: Span| !(s.file == span.file && s.start >= span.start && s.end <= span.end);
+        let mut outer_must_consume: HashSet<lang_hir::DefinitionId> = HashSet::new();
+        for (_, id) in self.hir.references_within(body_span) {
+            let def = self.hir.definition(id);
+            if def.kind == lang_hir::DefinitionKind::Local
+                && is_outer_span(def.name.span)
+                && let Some(ty) = self.bindings.get(&id).cloned()
+                && self.is_must_consume_ty(&local, &ty)
+            {
+                outer_must_consume.insert(id);
+            }
+        }
+        let mut consumed_linear: HashSet<lang_hir::DefinitionId> = HashSet::new();
+        let mut borrowed_linear: HashSet<lang_hir::DefinitionId> = HashSet::new();
+        if !outer_must_consume.is_empty() {
+            self.collect_closure_linear_uses(
+                &local,
+                body,
+                &outer_must_consume,
+                false,
+                &mut consumed_linear,
+                &mut borrowed_linear,
+            );
+        }
+        let borrowed_linear_only: HashSet<lang_hir::DefinitionId> = borrowed_linear
+            .difference(&consumed_linear)
+            .copied()
+            .collect();
+        let is_linear_closure = !consumed_linear.is_empty();
+        if is_linear_closure && !env.flags.shadow {
+            let mut consumed_vec: Vec<lang_hir::DefinitionId> =
+                consumed_linear.iter().copied().collect();
+            consumed_vec.sort();
+            self.closure_consumed_linear.insert(span, consumed_vec);
+        }
         let is_outer_live = |id: &lang_hir::DefinitionId| {
-            self.locals.live.contains(id) && is_outer_span(self.hir.definition(*id).name.span)
+            self.locals.live.contains(id)
+                && is_outer_span(self.hir.definition(*id).name.span)
+                && !consumed_linear.contains(id)
         };
         let mutates_outer = mv.iter().any(is_outer_live)
             || rc.iter().any(is_outer_live)
@@ -504,6 +540,13 @@ impl Checker<'_> {
             match def.kind {
                 lang_hir::DefinitionKind::Local => {
                     has_any_outer_capture = true;
+                    if consumed_linear.contains(&id) {
+                        continue;
+                    }
+                    if borrowed_linear_only.contains(&id) {
+                        captures_live_outer = true;
+                        continue;
+                    }
                     if self.locals.shared_live.contains(&id)
                         || self.bindings.get(&id).is_some_and(|t| {
                             let n = self.normalize(t);
@@ -538,6 +581,7 @@ impl Checker<'_> {
                 _ => {}
             }
         }
+        let has_borrowed_linear = !borrowed_linear_only.is_empty();
         let explicit_state = self.state_clauses_from_obligations(&mut local, obligations);
         if explicit_state.contains(&crate::StateClause::NoUp)
             && (has_any_outer_capture || mutates_outer)
@@ -559,7 +603,15 @@ impl Checker<'_> {
             }
         } else if expected_call.is_some_and(|sig| sig.is_up_mut() && sig.is_detach()) {
             vec![crate::StateClause::UpMut, crate::StateClause::Detach]
-        } else if expected_call.is_some_and(|sig| sig.is_detach()) {
+        } else if expected_call.is_some_and(|sig| sig.is_up_ref() && sig.is_detach()) {
+            if mutates_outer {
+                vec![crate::StateClause::UpMut, crate::StateClause::Detach]
+            } else if captures_live_outer {
+                vec![crate::StateClause::UpRef, crate::StateClause::Detach]
+            } else {
+                vec![crate::StateClause::Detach]
+            }
+        } else if expected_call.is_some_and(|sig| sig.is_detach()) && !has_borrowed_linear {
             vec![crate::StateClause::Detach]
         } else if expected_call.is_some_and(|sig| sig.is_up_mut()) {
             if mutates_outer {
@@ -575,18 +627,19 @@ impl Checker<'_> {
             } else {
                 vec![crate::StateClause::UpMut]
             }
-        } else if captures_live_outer
-            && expected_call.is_none_or(|sig| {
-                sig.open_state
-                    || sig.state.iter().any(|c| {
-                        matches!(
-                            c,
-                            crate::StateClause::Up
-                                | crate::StateClause::UpMut
-                                | crate::StateClause::UpRef
-                        )
-                    })
-            })
+        } else if has_borrowed_linear
+            || (captures_live_outer
+                && expected_call.is_none_or(|sig| {
+                    sig.open_state
+                        || sig.state.iter().any(|c| {
+                            matches!(
+                                c,
+                                crate::StateClause::Up
+                                    | crate::StateClause::UpMut
+                                    | crate::StateClause::UpRef
+                            )
+                        })
+                }))
         {
             vec![crate::StateClause::UpRef]
         } else {
@@ -598,6 +651,7 @@ impl Checker<'_> {
         };
         if env.ctx.phase == Phase::TypeEval
             && expected_call.is_none()
+            && !is_linear_closure
             && effects.is_empty()
             && effect_vars.is_empty()
             && !open_effects
@@ -623,6 +677,7 @@ impl Checker<'_> {
         let forbid_effects = forbid_row.concrete;
         let forbid_all_effects = forbid_all_span.is_some();
         Ty::Callable(Arc::new(Callable {
+            is_linear: is_linear_closure,
             parameters,
             result,
             result_mode,
@@ -639,6 +694,887 @@ impl Checker<'_> {
             postconditions: closure_postconditions,
             ..unknown_callable()
         }))
+    }
+
+    fn collect_closure_linear_uses(
+        &mut self,
+        env: &Env,
+        expr: ExprId,
+        outer_linear: &HashSet<lang_hir::DefinitionId>,
+        borrowed: bool,
+        consumed: &mut HashSet<lang_hir::DefinitionId>,
+        borrowed_out: &mut HashSet<lang_hir::DefinitionId>,
+    ) {
+        let ast = self.ast(env.ctx.file);
+        let node = ast.expr(expr);
+        let node_span = node.span;
+        let expr_val = node.value.clone();
+        match expr_val {
+            syntax::Expr::Path(path) => {
+                if let Some(id) = self.resolve(path.span)
+                    && outer_linear.contains(&id)
+                {
+                    if borrowed {
+                        borrowed_out.insert(id);
+                    } else {
+                        consumed.insert(id);
+                    }
+                }
+            }
+            syntax::Expr::Unary { value, .. } => {
+                self.collect_closure_linear_uses(
+                    env,
+                    value,
+                    outer_linear,
+                    false,
+                    consumed,
+                    borrowed_out,
+                );
+            }
+            syntax::Expr::Cast { value, .. } => {
+                self.collect_closure_linear_uses(
+                    env,
+                    value,
+                    outer_linear,
+                    borrowed,
+                    consumed,
+                    borrowed_out,
+                );
+            }
+            syntax::Expr::Binary { op, left, right } => {
+                let left_is_place = matches!(
+                    self.ast(env.ctx.file).expr(left).value,
+                    syntax::Expr::Index { .. }
+                        | syntax::Expr::Member { .. }
+                        | syntax::Expr::Raw { .. }
+                );
+                self.collect_closure_linear_uses(
+                    env,
+                    left,
+                    outer_linear,
+                    op.value == "=" && left_is_place,
+                    consumed,
+                    borrowed_out,
+                );
+                self.collect_closure_linear_uses(
+                    env,
+                    right,
+                    outer_linear,
+                    false,
+                    consumed,
+                    borrowed_out,
+                );
+            }
+            syntax::Expr::Pipeline {
+                value,
+                mode,
+                target,
+                ..
+            } => {
+                self.collect_closure_linear_uses(
+                    env,
+                    value,
+                    outer_linear,
+                    matches!(mode, Mode::Ref | Mode::Mut | Mode::Shared),
+                    consumed,
+                    borrowed_out,
+                );
+                self.collect_closure_linear_uses(
+                    env,
+                    target,
+                    outer_linear,
+                    false,
+                    consumed,
+                    borrowed_out,
+                );
+            }
+            syntax::Expr::In { value, target, .. } => {
+                self.collect_closure_linear_uses(
+                    env,
+                    value,
+                    outer_linear,
+                    false,
+                    consumed,
+                    borrowed_out,
+                );
+                match target {
+                    syntax::InTarget::Expr(e) => {
+                        self.collect_closure_linear_uses(
+                            env,
+                            e,
+                            outer_linear,
+                            true,
+                            consumed,
+                            borrowed_out,
+                        );
+                    }
+                    syntax::InTarget::Range { start, end, .. } => {
+                        if let Some(s) = start {
+                            self.collect_closure_linear_uses(
+                                env,
+                                s,
+                                outer_linear,
+                                false,
+                                consumed,
+                                borrowed_out,
+                            );
+                        }
+                        if let Some(e) = end {
+                            self.collect_closure_linear_uses(
+                                env,
+                                e,
+                                outer_linear,
+                                false,
+                                consumed,
+                                borrowed_out,
+                            );
+                        }
+                    }
+                }
+            }
+            syntax::Expr::Derive { base, body, .. } => {
+                self.collect_closure_linear_uses(
+                    env,
+                    base,
+                    outer_linear,
+                    true,
+                    consumed,
+                    borrowed_out,
+                );
+                self.collect_closure_linear_uses(
+                    env,
+                    body,
+                    outer_linear,
+                    false,
+                    consumed,
+                    borrowed_out,
+                );
+            }
+            syntax::Expr::Member { base, member, .. } => {
+                let expr_is_linear = self
+                    .types
+                    .get(&node_span)
+                    .cloned()
+                    .is_some_and(|t| self.is_must_consume_ty(env, &t));
+                self.collect_closure_linear_uses(
+                    env,
+                    base,
+                    outer_linear,
+                    borrowed || !expr_is_linear,
+                    consumed,
+                    borrowed_out,
+                );
+                if let syntax::Member::Computed(key) = member {
+                    self.collect_closure_linear_uses(
+                        env,
+                        key,
+                        outer_linear,
+                        false,
+                        consumed,
+                        borrowed_out,
+                    );
+                }
+            }
+            syntax::Expr::Raw { base, .. } => {
+                let expr_is_linear = self
+                    .types
+                    .get(&node_span)
+                    .cloned()
+                    .is_some_and(|t| self.is_must_consume_ty(env, &t));
+                self.collect_closure_linear_uses(
+                    env,
+                    base,
+                    outer_linear,
+                    borrowed || !expr_is_linear,
+                    consumed,
+                    borrowed_out,
+                );
+            }
+            syntax::Expr::Index { base, index, .. } => {
+                let expr_is_linear = self
+                    .types
+                    .get(&node_span)
+                    .cloned()
+                    .is_some_and(|t| self.is_must_consume_ty(env, &t));
+                self.collect_closure_linear_uses(
+                    env,
+                    base,
+                    outer_linear,
+                    borrowed || !expr_is_linear,
+                    consumed,
+                    borrowed_out,
+                );
+                self.collect_closure_linear_uses(
+                    env,
+                    index,
+                    outer_linear,
+                    false,
+                    consumed,
+                    borrowed_out,
+                );
+            }
+            syntax::Expr::Range { start, end, .. } => {
+                if let Some(s) = start {
+                    self.collect_closure_linear_uses(
+                        env,
+                        s,
+                        outer_linear,
+                        false,
+                        consumed,
+                        borrowed_out,
+                    );
+                }
+                if let Some(e) = end {
+                    self.collect_closure_linear_uses(
+                        env,
+                        e,
+                        outer_linear,
+                        false,
+                        consumed,
+                        borrowed_out,
+                    );
+                }
+            }
+            syntax::Expr::Call { callee, args } => {
+                self.collect_closure_linear_uses(
+                    env,
+                    callee,
+                    outer_linear,
+                    false,
+                    consumed,
+                    borrowed_out,
+                );
+                for arg in args {
+                    self.collect_closure_linear_uses(
+                        env,
+                        arg.value,
+                        outer_linear,
+                        matches!(arg.mode, Mode::Ref | Mode::Mut | Mode::Shared),
+                        consumed,
+                        borrowed_out,
+                    );
+                }
+            }
+            syntax::Expr::Wrap { args, .. } => {
+                for arg in args {
+                    self.collect_closure_linear_uses(
+                        env,
+                        arg.value,
+                        outer_linear,
+                        matches!(arg.mode, Mode::Ref | Mode::Mut | Mode::Shared),
+                        consumed,
+                        borrowed_out,
+                    );
+                }
+            }
+            syntax::Expr::DynamicMember { member, args, .. } => {
+                self.collect_closure_linear_uses(
+                    env,
+                    member,
+                    outer_linear,
+                    false,
+                    consumed,
+                    borrowed_out,
+                );
+                if let Some(args) = args {
+                    for arg in args {
+                        self.collect_closure_linear_uses(
+                            env,
+                            arg.value,
+                            outer_linear,
+                            matches!(arg.mode, Mode::Ref | Mode::Mut | Mode::Shared),
+                            consumed,
+                            borrowed_out,
+                        );
+                    }
+                }
+            }
+            syntax::Expr::Record { fields, spread, .. } => {
+                for field in fields {
+                    let f_bor = matches!(field.storage.mode, Mode::Ref | Mode::Mut | Mode::Shared);
+                    if let Some(val) = field.value {
+                        self.collect_closure_linear_uses(
+                            env,
+                            val,
+                            outer_linear,
+                            f_bor,
+                            consumed,
+                            borrowed_out,
+                        );
+                    } else if let Some(id) = self.resolve(field.name.span)
+                        && outer_linear.contains(&id)
+                    {
+                        if f_bor {
+                            borrowed_out.insert(id);
+                        } else {
+                            consumed.insert(id);
+                        }
+                    }
+                }
+                if let Some(sp) = spread {
+                    self.collect_closure_linear_uses(
+                        env,
+                        sp,
+                        outer_linear,
+                        false,
+                        consumed,
+                        borrowed_out,
+                    );
+                }
+            }
+            syntax::Expr::MappedRecord {
+                iterable,
+                key,
+                value,
+                ..
+            } => {
+                self.collect_closure_linear_uses(
+                    env,
+                    iterable,
+                    outer_linear,
+                    false,
+                    consumed,
+                    borrowed_out,
+                );
+                self.collect_closure_linear_uses(
+                    env,
+                    key,
+                    outer_linear,
+                    false,
+                    consumed,
+                    borrowed_out,
+                );
+                self.collect_closure_linear_uses(
+                    env,
+                    value,
+                    outer_linear,
+                    false,
+                    consumed,
+                    borrowed_out,
+                );
+            }
+            syntax::Expr::Array(items) | syntax::Expr::Tuple(items) => {
+                for item in items {
+                    self.collect_closure_linear_uses(
+                        env,
+                        item,
+                        outer_linear,
+                        false,
+                        consumed,
+                        borrowed_out,
+                    );
+                }
+            }
+            syntax::Expr::Map(entries) => {
+                for (k, v) in entries {
+                    self.collect_closure_linear_uses(
+                        env,
+                        k,
+                        outer_linear,
+                        false,
+                        consumed,
+                        borrowed_out,
+                    );
+                    self.collect_closure_linear_uses(
+                        env,
+                        v,
+                        outer_linear,
+                        false,
+                        consumed,
+                        borrowed_out,
+                    );
+                }
+            }
+            syntax::Expr::ArrayComp {
+                mode,
+                pattern,
+                source,
+                body,
+                ..
+            } => {
+                let pat_span = self.ast(env.ctx.file).pattern(pattern).span;
+                let pat_linear = self
+                    .types
+                    .get(&pat_span)
+                    .cloned()
+                    .is_some_and(|t| self.is_must_consume_ty(env, &t));
+                self.collect_closure_linear_uses(
+                    env,
+                    source,
+                    outer_linear,
+                    matches!(mode, Mode::Ref | Mode::Mut | Mode::Shared) || !pat_linear,
+                    consumed,
+                    borrowed_out,
+                );
+                self.collect_closure_linear_uses(
+                    env,
+                    body,
+                    outer_linear,
+                    false,
+                    consumed,
+                    borrowed_out,
+                );
+            }
+            syntax::Expr::MapComp {
+                mode,
+                pattern,
+                source,
+                key,
+                value,
+                ..
+            } => {
+                let pat_span = self.ast(env.ctx.file).pattern(pattern).span;
+                let pat_linear = self
+                    .types
+                    .get(&pat_span)
+                    .cloned()
+                    .is_some_and(|t| self.is_must_consume_ty(env, &t));
+                self.collect_closure_linear_uses(
+                    env,
+                    source,
+                    outer_linear,
+                    matches!(mode, Mode::Ref | Mode::Mut | Mode::Shared) || !pat_linear,
+                    consumed,
+                    borrowed_out,
+                );
+                self.collect_closure_linear_uses(
+                    env,
+                    key,
+                    outer_linear,
+                    false,
+                    consumed,
+                    borrowed_out,
+                );
+                self.collect_closure_linear_uses(
+                    env,
+                    value,
+                    outer_linear,
+                    false,
+                    consumed,
+                    borrowed_out,
+                );
+            }
+            syntax::Expr::MappedTuple {
+                iterable, value, ..
+            } => {
+                self.collect_closure_linear_uses(
+                    env,
+                    iterable,
+                    outer_linear,
+                    false,
+                    consumed,
+                    borrowed_out,
+                );
+                self.collect_closure_linear_uses(
+                    env,
+                    value,
+                    outer_linear,
+                    false,
+                    consumed,
+                    borrowed_out,
+                );
+            }
+            syntax::Expr::Interpolated(parts) => {
+                for part in parts {
+                    if let syntax::StringPart::Interpolation(e) = part {
+                        self.collect_closure_linear_uses(
+                            env,
+                            e,
+                            outer_linear,
+                            false,
+                            consumed,
+                            borrowed_out,
+                        );
+                    }
+                }
+            }
+            syntax::Expr::If {
+                is_meta,
+                condition,
+                yes,
+                no,
+            } => {
+                if is_meta {
+                    if let Some(&decision) = self.staging.meta_if_decisions.get(&node_span) {
+                        if decision {
+                            self.collect_closure_linear_uses(
+                                env,
+                                yes,
+                                outer_linear,
+                                false,
+                                consumed,
+                                borrowed_out,
+                            );
+                        } else if let Some(no_expr) = no {
+                            self.collect_closure_linear_uses(
+                                env,
+                                no_expr,
+                                outer_linear,
+                                false,
+                                consumed,
+                                borrowed_out,
+                            );
+                        }
+                    }
+                    return;
+                }
+                self.collect_condition_linear_uses(
+                    env,
+                    &condition,
+                    outer_linear,
+                    consumed,
+                    borrowed_out,
+                );
+                self.collect_closure_linear_uses(
+                    env,
+                    yes,
+                    outer_linear,
+                    false,
+                    consumed,
+                    borrowed_out,
+                );
+                if let Some(no_expr) = no {
+                    self.collect_closure_linear_uses(
+                        env,
+                        no_expr,
+                        outer_linear,
+                        false,
+                        consumed,
+                        borrowed_out,
+                    );
+                }
+            }
+            syntax::Expr::Match {
+                is_meta,
+                mode,
+                value,
+                arms,
+            } => {
+                if is_meta {
+                    if let Some(&idx) = self.staging.meta_match_decisions.get(&node_span)
+                        && let Some(arm) = arms.get(idx)
+                    {
+                        self.collect_closure_linear_uses(
+                            env,
+                            arm.body,
+                            outer_linear,
+                            false,
+                            consumed,
+                            borrowed_out,
+                        );
+                    }
+                    return;
+                }
+                self.collect_closure_linear_uses(
+                    env,
+                    value,
+                    outer_linear,
+                    matches!(mode, Mode::Ref | Mode::Mut | Mode::Shared),
+                    consumed,
+                    borrowed_out,
+                );
+                for arm in arms {
+                    if let Some(guard) = &arm.guard {
+                        self.collect_condition_linear_uses(
+                            env,
+                            guard,
+                            outer_linear,
+                            consumed,
+                            borrowed_out,
+                        );
+                    }
+                    self.collect_closure_linear_uses(
+                        env,
+                        arm.body,
+                        outer_linear,
+                        false,
+                        consumed,
+                        borrowed_out,
+                    );
+                }
+            }
+            syntax::Expr::GuardMatch { is_meta, arms } => {
+                if is_meta {
+                    if let Some(&idx) = self.staging.meta_match_decisions.get(&node_span)
+                        && let Some(arm) = arms.get(idx)
+                    {
+                        let body = match arm {
+                            syntax::GuardArm::Wildcard(b)
+                            | syntax::GuardArm::Cond { body: b, .. } => *b,
+                        };
+                        self.collect_closure_linear_uses(
+                            env,
+                            body,
+                            outer_linear,
+                            false,
+                            consumed,
+                            borrowed_out,
+                        );
+                    }
+                    return;
+                }
+                for arm in arms {
+                    match arm {
+                        syntax::GuardArm::Wildcard(b) => {
+                            self.collect_closure_linear_uses(
+                                env,
+                                b,
+                                outer_linear,
+                                false,
+                                consumed,
+                                borrowed_out,
+                            );
+                        }
+                        syntax::GuardArm::Cond { condition, body } => {
+                            self.collect_condition_linear_uses(
+                                env,
+                                &condition,
+                                outer_linear,
+                                consumed,
+                                borrowed_out,
+                            );
+                            self.collect_closure_linear_uses(
+                                env,
+                                body,
+                                outer_linear,
+                                false,
+                                consumed,
+                                borrowed_out,
+                            );
+                        }
+                    }
+                }
+            }
+            syntax::Expr::RecurLoop {
+                inits, body, exit, ..
+            } => {
+                for init in inits {
+                    self.collect_closure_linear_uses(
+                        env,
+                        init.value,
+                        outer_linear,
+                        matches!(init.mode, Mode::Ref | Mode::Mut | Mode::Shared),
+                        consumed,
+                        borrowed_out,
+                    );
+                }
+                self.collect_closure_linear_uses(
+                    env,
+                    body,
+                    outer_linear,
+                    false,
+                    consumed,
+                    borrowed_out,
+                );
+                if let Some(ex) = exit {
+                    self.collect_closure_linear_uses(
+                        env,
+                        ex,
+                        outer_linear,
+                        false,
+                        consumed,
+                        borrowed_out,
+                    );
+                }
+            }
+            syntax::Expr::RecurIn {
+                mode,
+                pattern,
+                source,
+                body,
+                ..
+            } => {
+                let pat_span = self.ast(env.ctx.file).pattern(pattern).span;
+                let pat_linear = self
+                    .types
+                    .get(&pat_span)
+                    .cloned()
+                    .is_some_and(|t| self.is_must_consume_ty(env, &t));
+                self.collect_closure_linear_uses(
+                    env,
+                    source,
+                    outer_linear,
+                    matches!(mode, Mode::Ref | Mode::Mut | Mode::Shared) || !pat_linear,
+                    consumed,
+                    borrowed_out,
+                );
+                self.collect_closure_linear_uses(
+                    env,
+                    body,
+                    outer_linear,
+                    false,
+                    consumed,
+                    borrowed_out,
+                );
+            }
+            syntax::Expr::RecurJump { args } => {
+                for arg in args {
+                    self.collect_closure_linear_uses(
+                        env,
+                        arg.value,
+                        outer_linear,
+                        matches!(arg.mode, Mode::Ref | Mode::Mut | Mode::Shared),
+                        consumed,
+                        borrowed_out,
+                    );
+                }
+            }
+            syntax::Expr::Block {
+                statements,
+                helpers,
+            } => {
+                for stmt_id in statements.into_iter().chain(helpers) {
+                    self.collect_stmt_linear_uses(
+                        env,
+                        stmt_id,
+                        outer_linear,
+                        consumed,
+                        borrowed_out,
+                    );
+                }
+            }
+            syntax::Expr::Closure { body, .. } => {
+                self.collect_closure_linear_uses(
+                    env,
+                    body,
+                    outer_linear,
+                    false,
+                    consumed,
+                    borrowed_out,
+                );
+            }
+            syntax::Expr::Transfer { value: Some(v), .. } => {
+                self.collect_closure_linear_uses(
+                    env,
+                    v,
+                    outer_linear,
+                    false,
+                    consumed,
+                    borrowed_out,
+                );
+            }
+            syntax::Expr::Unit
+            | syntax::Expr::Literal(_)
+            | syntax::Expr::Quote(_)
+            | syntax::Expr::Meta(_)
+            | syntax::Expr::Accessor(_)
+            | syntax::Expr::Transfer { value: None, .. }
+            | syntax::Expr::Hole => {}
+        }
+    }
+
+    fn collect_condition_linear_uses(
+        &mut self,
+        env: &Env,
+        condition: &syntax::Condition,
+        outer_linear: &HashSet<lang_hir::DefinitionId>,
+        consumed: &mut HashSet<lang_hir::DefinitionId>,
+        borrowed_out: &mut HashSet<lang_hir::DefinitionId>,
+    ) {
+        for item in &condition.items {
+            match item {
+                syntax::ConditionItem::Expr(e) => {
+                    self.collect_closure_linear_uses(
+                        env,
+                        *e,
+                        outer_linear,
+                        false,
+                        consumed,
+                        borrowed_out,
+                    );
+                }
+                syntax::ConditionItem::Let { mode, value, .. } => {
+                    self.collect_closure_linear_uses(
+                        env,
+                        *value,
+                        outer_linear,
+                        matches!(mode, Mode::Ref | Mode::Mut | Mode::Shared),
+                        consumed,
+                        borrowed_out,
+                    );
+                }
+            }
+        }
+    }
+
+    fn collect_stmt_linear_uses(
+        &mut self,
+        env: &Env,
+        stmt_id: syntax::StmtId,
+        outer_linear: &HashSet<lang_hir::DefinitionId>,
+        consumed: &mut HashSet<lang_hir::DefinitionId>,
+        borrowed_out: &mut HashSet<lang_hir::DefinitionId>,
+    ) {
+        let kind = self.ast(env.ctx.file).stmt(stmt_id).value.kind.clone();
+        match kind {
+            syntax::StmtKind::Expr(e) | syntax::StmtKind::Defer { body: e, .. } => {
+                self.collect_closure_linear_uses(
+                    env,
+                    e,
+                    outer_linear,
+                    false,
+                    consumed,
+                    borrowed_out,
+                );
+            }
+            syntax::StmtKind::Binding(b) => {
+                if let Some(val) = b.value {
+                    self.collect_closure_linear_uses(
+                        env,
+                        val,
+                        outer_linear,
+                        matches!(b.storage.mode, Mode::Ref | Mode::Mut | Mode::Shared),
+                        consumed,
+                        borrowed_out,
+                    );
+                }
+                if let Some(fb) = b.fallback {
+                    self.collect_closure_linear_uses(
+                        env,
+                        fb,
+                        outer_linear,
+                        false,
+                        consumed,
+                        borrowed_out,
+                    );
+                }
+            }
+            syntax::StmtKind::With(handlers) => {
+                for h in handlers {
+                    self.collect_closure_linear_uses(
+                        env,
+                        h.value,
+                        outer_linear,
+                        matches!(h.mode, Mode::Ref | Mode::Mut | Mode::Shared),
+                        consumed,
+                        borrowed_out,
+                    );
+                }
+            }
+            syntax::StmtKind::WithExpr { desugared, .. } => {
+                self.collect_closure_linear_uses(
+                    env,
+                    desugared,
+                    outer_linear,
+                    false,
+                    consumed,
+                    borrowed_out,
+                );
+            }
+            syntax::StmtKind::Function(f) => {
+                if let Some(body) = f.body {
+                    self.collect_closure_linear_uses(
+                        env,
+                        body,
+                        outer_linear,
+                        false,
+                        consumed,
+                        borrowed_out,
+                    );
+                }
+            }
+            _ => {}
+        }
     }
 
     pub(crate) fn collect_open_callback_effects_seen(

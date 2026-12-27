@@ -844,7 +844,8 @@ impl Checker<'_> {
                     &b.postconditions,
                     &a.postconditions,
                 )));
-        a.parameters.len() == b.parameters.len()
+        a.is_linear == b.is_linear
+            && a.parameters.len() == b.parameters.len()
             && effects_eq
             && a.open_state == b.open_state
             && a.state == b.state
@@ -906,6 +907,9 @@ impl Checker<'_> {
         allow_via_coercion: bool,
     ) -> bool {
         if actual.parameters.len() != expected.parameters.len() {
+            return false;
+        }
+        if actual.is_linear && !expected.is_linear {
             return false;
         }
         let effects_ok = if !expected.effect_infers.is_empty() {
@@ -1320,6 +1324,13 @@ impl Checker<'_> {
                     ),
                 );
             }
+        }
+        if actual.is_linear && !expected.is_linear {
+            return Diagnostic::error(
+                Code::E0625,
+                span,
+                "one-shot 'linear fn' cannot satisfy reusable 'fn' type",
+            );
         }
         if expected.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Ctl)
             && !actual.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Ctl)

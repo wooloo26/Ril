@@ -485,24 +485,66 @@ impl Analyzer<'_> {
                 .collect()
         };
         locals.enter_capture_storage(node.span, &inner.formals, |_| true);
-        if ctx.allow_scoped_linear_capture {
-            for (&decl, slot) in &mut locals.slots {
-                if slot.variable {
-                    continue;
+        let consumed_decls: BTreeSet<Span> = self
+            .program
+            .closure_consumed_linear
+            .get(&node.span)
+            .map(|ids| {
+                ids.iter()
+                    .map(|id| self.program.hir.definition(*id).name.span)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut seeded_linear_occs = Vec::new();
+        let mut need_record_linear = Vec::new();
+        for (&decl, slot) in &mut locals.slots {
+            let outer_ty = self
+                .definition(decl)
+                .and_then(|id| self.program.bindings.get(&id));
+            let Some(ty) = outer_ty else {
+                continue;
+            };
+            if !self.program.is_must_consume(ty) {
+                continue;
+            }
+            if consumed_decls.contains(&decl) {
+                if let Some(outer_slot) = ledger.slots.get(&decl) {
+                    self.check_live(
+                        ctx,
+                        ledger,
+                        &outer_slot.value,
+                        node.span,
+                        "must-consume linear value was already consumed",
+                    );
                 }
-                let is_non_ctl_linear = self
-                    .definition(decl)
-                    .and_then(|id| self.program.bindings.get(&id))
-                    .is_some_and(|ty| {
-                        self.program.is_must_consume(ty) && !Self::ty_contains_ctl(self.program, ty)
-                    });
-                if is_non_ctl_linear {
-                    if slot.value.roots.is_empty() {
-                        slot.value = Datum::source(decl, Access::from_mode(slot.mode), false);
+                let is_call_scoped =
+                    slot.mode == Mode::Ref || slot.value.roots.iter().any(|r| r.call_scoped_access);
+                if !slot.variable && !is_call_scoped {
+                    let occs = slot.value.all_linear();
+                    if occs.is_empty() {
+                        need_record_linear.push((decl, matches!(ty, Ty::Array(_) | Ty::Map(..))));
+                    } else {
+                        seeded_linear_occs.extend(occs);
                     }
-                    slot.value.transform(&mut |origin| {
-                        origin.call_scoped_access = true;
-                    });
+                }
+            } else if !slot.variable && !self.program.is_no_borrow_ty(ty) {
+                if slot.value.roots.is_empty() {
+                    slot.value = Datum::source(decl, Access::from_mode(slot.mode), false);
+                }
+                slot.value.clear_linear();
+                slot.value.transform(&mut |origin| {
+                    origin.call_scoped_access = true;
+                });
+            }
+        }
+        for occ in seeded_linear_occs {
+            locals.linear_obligations.insert(occ);
+        }
+        for (decl, is_coll) in need_record_linear {
+            if let Some(mut slot_val) = locals.slots.get(&decl).map(|s| s.value.clone()) {
+                locals.record_linear(&mut slot_val, decl, is_coll);
+                if let Some(slot) = locals.slots.get_mut(&decl) {
+                    slot.value = slot_val;
                 }
             }
         }
@@ -867,9 +909,9 @@ impl Analyzer<'_> {
                 }
             }
         }
-        for (index, slot) in used
+        for (index, (decl, slot)) in used
             .iter()
-            .filter_map(|span| ledger.slots.get(span))
+            .filter_map(|&span| ledger.slots.get(&span).map(|slot| (span, slot)))
             .enumerate()
         {
             let mut value = ledger.loop_snapshot(&slot.value).into_owned();
@@ -880,6 +922,25 @@ impl Analyzer<'_> {
                     node.span,
                     "closure cannot capture a derive draft",
                 );
+            }
+            let captured_ty = self
+                .definition(decl)
+                .and_then(|id| self.program.bindings.get(&id));
+            let is_must_consume = captured_ty.is_some_and(|ty| self.program.is_must_consume(ty));
+            if consumed_decls.contains(&decl) {
+                value.clear_linear();
+                value.transform(&mut |origin| {
+                    origin.dependencies.clear();
+                    origin.mode = Access::Immutable;
+                });
+            } else if is_must_consume {
+                value.clear_linear();
+                value.transform(&mut |origin| {
+                    if origin.mode == Access::Immutable {
+                        origin.mode = Access::Ref;
+                    }
+                    origin.call_scoped_access = true;
+                });
             }
             if slot.variable {
                 let mut cell = Datum::source(slot.decl, Access::Mut, false);
@@ -894,6 +955,7 @@ impl Analyzer<'_> {
                 .members
                 .insert(Coordinate::Index(index.to_string()), value);
         }
+        let mut consumed_any_linear = false;
         for &decl in &used {
             if ctx.in_function
                 && decl.start < ctx.owner.start
@@ -908,17 +970,25 @@ impl Analyzer<'_> {
                 .definition(decl)
                 .and_then(|id| self.program.bindings.get(&id));
             let is_must_consume = captured_ty.is_some_and(|ty| self.program.is_must_consume(ty));
-            let allow_scoped_linear = ctx.allow_scoped_linear_capture
-                && captured_ty.is_some_and(|ty| !Self::ty_contains_ctl(self.program, ty))
-                && ledger.slots.get(&decl).is_some_and(|slot| !slot.variable);
-            if is_must_consume && !allow_scoped_linear {
-                self.error(
-                    Code::E0625,
-                    node.span,
-                    "closure cannot capture a must-consume value",
-                );
+            if consumed_decls.contains(&decl) {
+                consumed_any_linear = true;
+                if let Some(outer_slot) = ledger.slots.get(&decl).cloned() {
+                    let mut outer_val = outer_slot.value;
+                    self.consume_linear(ctx, ledger, &mut outer_val);
+                }
+            } else if is_must_consume {
+                let is_no_borrow = captured_ty.is_some_and(|ty| self.program.is_no_borrow_ty(ty));
+                let is_var = ledger.slots.get(&decl).is_some_and(|slot| slot.variable);
+                if is_no_borrow || is_var {
+                    self.error(
+                        Code::E0625,
+                        node.span,
+                        "closure cannot capture a non-borrowable or reassignable must-consume value",
+                    );
+                }
             }
-            if ledger.slots.contains_key(&decl)
+            if !consumed_decls.contains(&decl)
+                && ledger.slots.contains_key(&decl)
                 && locals.has_direct_revocation(decl)
                 && !ledger.has_direct_revocation(decl)
             {
@@ -941,6 +1011,12 @@ impl Analyzer<'_> {
                     );
                 }
             }
+        }
+        if consumed_any_linear
+            || !consumed_decls.is_empty()
+            || matches!(self.ty(node.span).base_ty(), Ty::Callable(cb) if cb.is_linear)
+        {
+            ledger.record_linear(&mut closure, node.span, false);
         }
         for rule in self
             .rules
@@ -1001,6 +1077,8 @@ impl Analyzer<'_> {
             closure.invocations.insert(inner.owner, bindings);
         }
         let allows_mut = matches!(self.ty(node.span).base_ty(), Ty::Callable(cb) if cb.is_up_mut());
+        let allows_ref = allows_mut
+            || matches!(self.ty(node.span).base_ty(), Ty::Callable(cb) if cb.is_up_ref());
         if allows_mut {
             self.check_up_mut_callable_datum(&closure, Some(node.span), node.span);
         }
@@ -1016,6 +1094,7 @@ impl Analyzer<'_> {
                 &closure,
                 Some(node.span),
                 super::DetachParamKind::Detach,
+                allows_ref,
                 allows_mut,
                 false,
                 false,

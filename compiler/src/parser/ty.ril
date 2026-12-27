@@ -693,6 +693,12 @@ fn parse_type_atom(pattern: bool) @Parser -> !<TypeNode, Diagnostic> {
     let tok_txt = State::text()
     let k = State::current().kind
     match {
+        tok_txt == "linear" && !pattern && State::next_text() == "fn" -> {
+            let _ = State::bump_span()
+            let _ = State::bump_span()
+            let raw = Decl::parse_signature(false, true)?
+            Ok(TypeNode::Callable(Signature.{ is_linear: true, ..raw }))
+        }
         tok_txt == "fn" && !pattern -> {
             let _ = State::bump_span()
             Ok(TypeNode::Callable(Decl::parse_signature(false, true)?))

@@ -252,6 +252,7 @@ fn check_impl(
         packed_tuple_patterns,
         receptions,
         via_callable_coercions,
+        closure_consumed_linear,
         interrupt_fns,
         locals,
         ..
@@ -287,6 +288,7 @@ fn check_impl(
         rest_pattern_skipped,
         receptions,
         via_callable_coercions,
+        closure_consumed_linear,
         interrupt_fns,
         var_bindings: std::collections::HashSet::new(),
         live_mode_defs: locals.live_mode_defs,
@@ -576,6 +578,7 @@ pub(super) struct Checker<'a> {
     pub(super) rest_pattern_skipped: CowMap<'a, Span, Vec<Ty>>,
     pub(super) receptions: HashMap<Span, Vec<super::reception::Adjustment>>,
     pub(super) via_callable_coercions: HashMap<Span, Vec<Mode>>,
+    pub(super) closure_consumed_linear: HashMap<Span, Vec<DefinitionId>>,
     pub(super) inspection_scopes: HashMap<Span, ScopeId>,
     pub(super) staging: CheckerStagingTables<'a>,
     pub(super) proofs: CheckerProofTables<'a>,
@@ -624,6 +627,7 @@ impl<'a> Checker<'a> {
             rest_pattern_skipped: CowMap::new(),
             receptions: HashMap::new(),
             via_callable_coercions: HashMap::new(),
+            closure_consumed_linear: HashMap::new(),
             inspection_scopes: HashMap::new(),
             staging: CheckerStagingTables::default(),
             proofs: CheckerProofTables::default(),
@@ -825,6 +829,7 @@ impl<'a> Checker<'a> {
             rest_pattern_skipped: CowMap::borrowed(&program.rest_pattern_skipped),
             receptions: HashMap::new(),
             via_callable_coercions: HashMap::new(),
+            closure_consumed_linear: HashMap::new(),
             inspection_scopes: HashMap::new(),
             staging: CheckerStagingTables::borrowed(&program.staging),
             proofs: CheckerProofTables::borrowed(&program.proofs),
@@ -1608,6 +1613,9 @@ impl<'a> Checker<'a> {
             {
                 cur = self.normalize(specialized);
                 continue;
+            }
+            if let Ty::Callable(cb) = &cur {
+                return cb.is_linear;
             }
             let Ty::Adt(adt) = &cur else {
                 return false;

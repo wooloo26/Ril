@@ -550,7 +550,7 @@ impl Checker<'_> {
                 if param.mode == Mode::Via {
                     let is_auto_poly_cb = matches!(
                         ty.erased_base(),
-                        Ty::Callable(cb) if cb.open_state || cb.is_up_mut()
+                        Ty::Callable(cb) if cb.open_state || cb.is_up_mut() || cb.is_up_ref()
                     );
                     if is_auto_poly_cb || is_non_writable || is_linear_root {
                         let span = param.name.as_ref().map_or_else(
@@ -752,6 +752,7 @@ impl Checker<'_> {
             );
         }
         let callable = Callable {
+            is_linear: signature.is_linear,
             parameters: params,
             result,
             result_mode: signature.result_mode,

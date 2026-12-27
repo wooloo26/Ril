@@ -69,12 +69,11 @@ def signatureCases : List (String × Bool × Bool) :=
   let narrowerRoot := { emptySummary with rootReturn := [saved] }
   [("writable_parameter_compile_pass", exact writes writes, true),
    ("mut_param_without_amp_mut_compiles", exact writes writes, true),
-   ("retaining_a_writer_compiles_with_shared_clause", exact retains retains, true),
-   ("retaining_a_contained_writer_requires_its_state_clause",
-      exact { retains with retained := [] } retains, false),
-   ("a_pure_factory_declares_its_immutable_capture", exact factorySummary pureReadSummary, true),
-   ("a_pure_factory_cannot_omit_its_immutable_capture", exact emptySummary pureReadSummary, false),
-   ("an_environment_free_factory_cannot_declare_capture", exact factorySummary emptySummary, false),
+   ("retaining_a_writer_compiles_with_new_containment", exact retains retains, true),
+   ("retaining_a_contained_writer_requires_new_containment",
+      exact { retains with contained := [] } retains, false),
+   ("a_pure_factory_needs_no_capture_clause", exact emptySummary pureReadSummary, true),
+   ("returning_capturing_named_helper_needs_no_capture", exact emptySummary pureReadSummary, true),
    ("a_named_helper_omits_up_for_pure_immutable_local", exact emptySummary pureLocalReadSummary, true),
    ("a_named_helper_must_declare_its_live_capture", exact emptySummary liveReadSummary, false),
    ("a_named_helper_rejects_redundant_up_for_pure_immutable_local",
@@ -83,8 +82,6 @@ def signatureCases : List (String × Bool × Bool) :=
    ("a_module_constant_needs_no_captured_state_clause", exact emptySummary moduleReadSummary, true),
    ("immutable_return_source_omits_contained_dependency",
       exact emptySummary { emptySummary with contained := [parameterCapture] }, true),
-   ("immutable_return_source_accepts_explicit_contained_dependency",
-      exact { emptySummary with contained := [parameterCapture] } { emptySummary with contained := [parameterCapture] }, true),
    ("live_return_source_requires_a_contained_dependency",
       exact emptySummary { emptySummary with contained := [saved] }, false),
    ("exact_io_asserted", exact effects effects, true),
@@ -95,7 +92,15 @@ def signatureCases : List (String × Bool × Bool) :=
    ("a_smaller_published_effect_set_is_compatible", subsumes effects emptySummary, true),
    ("a_larger_published_effect_set_breaks_compatibility", subsumes emptySummary effects, false),
    ("changing_callback_mode_pairs_breaks_compatibility",
-     callbackModeCallsSubsumed callbackModePairs crossedCallbackModePairs, false)]
+     callbackModeCallsSubsumed callbackModePairs crossedCallbackModePairs, false),
+   ("c2_plain_subtypes_ref_live_only_call_site_ok",
+     callableParamModeFits .observe .immutable, true),
+   ("c3_linear_fn_subtyping_and_reflection_ok",
+     CallableLinearity.reusable.fits .linear, true),
+   ("c3_linear_fn_rejected_by_reusable_fn_e0625",
+     CallableLinearity.linear.fits .reusable, false),
+   ("user_detach_with_mut_scope_rejects_linear_e0534",
+     CallableStateSpec.fits ⟨.upRef, false⟩ ⟨.pure, true⟩, false)]
 
 def examples : List (String × Bool) :=
   [("core entry: cyclic graph closure includes exactly both entry objects",
@@ -172,15 +177,15 @@ def examples : List (String × Bool) :=
    ("callable match: template subsumption preserved across call instantiation",
       upperEffectTemplate.subsumes pureTable pureReadTemplate &&
         (instantiate actual upperEffectTemplate).subsumes pureTable (instantiate actual pureReadTemplate)),
-   ("named fn signature: exact signature accepts matching obligations and rejects unexercised &mut/&^mut (E0529)",
+   ("named fn signature: exact signature accepts matching obligations and rejects unexercised mut/^mut (E0529)",
       Summary.exactSignature pureTable writeSummary writeSummary &&
       !Summary.exactSignature pureTable writeSummary emptySummary &&
       !Summary.exactSignature pureTable retainedSummary writeSummary),
    ("named fn signature: retained state cannot hide an unexercised write (E0529)",
       !Summary.exactSignature pureTable { retainedSummary with writes := [liveVar] } retainedSummary),
-   ("named fn signature: pure immutable factory capture still requires &capture (E0510)",
-      !Summary.exactSignature pureTable emptySummary pureReadSummary &&
-      Summary.exactSignature pureTable factorySummary pureReadSummary &&
+   ("named fn signature: pure immutable factory capture needs no &capture while live environment capture requires tracking (E0510)",
+      Summary.exactSignature pureTable emptySummary pureReadSummary &&
+      !Summary.exactSignature pureTable emptySummary { emptySummary with createdEnvironments := [liveVar] } &&
       !Summary.exactSignature pureTable factorySummary emptySummary),
    ("named fn signature: live outer reads require &up (E0510)",
       !Summary.exactSignature pureTable emptySummary liveReadSummary &&
@@ -192,12 +197,22 @@ def examples : List (String × Bool) :=
       Summary.exactSignature pureTable
         { emptySummary with writes := [liveVar, liveVar], effects := [6, 7] }
         { emptySummary with writes := [liveVar], effects := [7, 6, 7] }),
-   ("named fn signature: return and effect rows remain exact for live sources while pure contained sources may omit &return",
+   ("named fn signature: return and effect rows remain exact for live sources while pure contained sources may omit -> new(...)",
       !Summary.exactSignature pureTable emptySummary { emptySummary with rootReturn := [saved] } &&
       !Summary.exactSignature pureTable emptySummary { emptySummary with contained := [saved] } &&
       Summary.exactSignature pureTable emptySummary { emptySummary with contained := [pureConst] } &&
       !Summary.exactSignature pureTable { emptySummary with contained := [pureConst] } emptySummary &&
-      !Summary.exactSignature pureTable emptySummary { emptySummary with effects := [6] })] ++
+      !Summary.exactSignature pureTable emptySummary { emptySummary with effects := [6] }),
+   ("phase 3: Plain <: Ref contravariance and linear fn subtyping",
+      callableParamModeFits .observe .immutable &&
+      !callableParamModeFits .immutable .observe &&
+      !callableParamModeFits .mutable .immutable &&
+      CallableLinearity.reusable.fits .linear &&
+      !CallableLinearity.linear.fits .reusable &&
+      CallableStateSpec.fits ⟨.noUp, false⟩ ⟨.pure, true⟩ &&
+      CallableStateSpec.fits ⟨.upMut, true⟩ ⟨.upMut, true⟩ &&
+      !CallableStateSpec.fits ⟨.upRef, false⟩ ⟨.pure, true⟩ &&
+      !CallableStateSpec.fits ⟨.up, false⟩ ⟨.upMut, false⟩)] ++
   (signatureCases.map fun (name, verdict, expected) => (name, verdict == expected))
 
 theorem examples_all_pass : examples.all Prod.snd = true := by decide +kernel

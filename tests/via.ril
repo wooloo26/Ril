@@ -1555,3 +1555,199 @@ fn bad() @Tick -> int {
     --                  ^ E0524
     len(ys)
 }
+
+-- @case c3_linear_fn_subtyping_and_reflection_ok compile-pass
+use std/meta
+meta Meta::assert(Meta::is_linear(<linear fn() -> int>))
+meta Meta::assert(!Meta::is_linear(<fn() -> int>))
+meta Meta::assert(Meta::is_linear(<Option<linear fn() -> ()>>))
+
+linear type Ticket sub (int)
+fn redeem(t: Ticket) -> int { let Ticket::(n) = t; n }
+fn run_once(f: linear fn() -> int) -> int { f() }
+fn pure_seven() -> int { 7 }
+
+fn ok() -> int {
+    let t = Ticket::(35)
+    let f: linear fn() -> int = \-> redeem(t)
+    let opt: Option<linear fn() -> int> = Some(f)
+    let a = match opt {
+        Some(g) -> run_once(g)
+        None -> 0
+    }
+    let b = run_once(pure_seven)
+    a + b
+}
+
+-- @case c3_linear_fn_rejected_by_reusable_fn_e0625 compile-fail E0625
+linear type Ticket sub (int)
+fn redeem(t: Ticket) -> int { let Ticket::(n) = t; n }
+fn run_any(f: fn() -> int) -> int { f() }
+fn bad() -> int {
+    let t = Ticket::(1)
+    run_any(\-> redeem(t))
+    --      ^ E0625
+}
+
+-- @case c3_linear_fn_unconsumed_rejected_e0625 compile-fail E0625
+linear type Ticket sub (int)
+fn redeem(t: Ticket) -> int { let Ticket::(n) = t; n }
+fn bad() -> () {
+    let t = Ticket::(1)
+    let f = \-> redeem(t)
+    --  ^ E0625
+    ()
+}
+
+-- @case c3_linear_fn_double_call_rejected_e0549 compile-fail E0549
+linear type Ticket sub (int)
+fn redeem(t: Ticket) -> int { let Ticket::(n) = t; n }
+fn bad() -> int {
+    let t = Ticket::(1)
+    let f = \-> redeem(t)
+    let a = f()
+    let b = f()
+    --      ^ E0549
+    a + b
+}
+
+-- @case c3_linear_fn_partial_branch_consumption_rejected_e0625 compile-fail E0625
+linear type Ticket sub (int)
+fn redeem(t: Ticket) -> int { let Ticket::(n) = t; n }
+fn bad(cond: bool) -> int {
+    let t = Ticket::(1)
+    let f = \-> if cond { redeem(t) } else { 0 }
+    --                           ^ E0625
+    f()
+}
+
+-- @case c3_linear_fn_outer_use_after_capture_rejected_e0549 compile-fail E0549
+linear type Ticket sub (int)
+fn redeem(t: Ticket) -> int { let Ticket::(n) = t; n }
+fn bad() -> int {
+    let t = Ticket::(1)
+    let f = \-> redeem(t)
+    let _ = redeem(t)
+    --             ^ E0549
+    f()
+}
+
+-- @case c3_linear_fn_par_join_consumes_portable_handles_ok compile-pass
+use std/par
+linear type Ticket sub (int)
+fn redeem(t: Ticket) -> int { let Ticket::(n) = t; n }
+fn ok() -> int {
+    let t1 = Ticket::(10)
+    let t2 = Ticket::(32)
+    let (a, b) = Par::join(\-> redeem(t1), \-> redeem(t2))
+    a + b
+}
+
+-- @case c3_linear_fn_par_join_double_consume_rejected_e0549 compile-fail E0549
+use std/par
+linear type Ticket sub (int)
+fn redeem(t: Ticket) -> int { let Ticket::(n) = t; n }
+fn bad() -> (int, int) {
+    let t = Ticket::(10)
+    Par::join(\-> redeem(t), \-> redeem(t))
+    --                       ^ E0549
+}
+
+-- @case c3_linear_fn_split_mut_and_mutex_lock_ok compile-pass
+use std/sync
+linear type Ticket sub (int)
+fn redeem(t: Ticket) -> int { let Ticket::(n) = t; n }
+fn ok() @Sync -> int {
+    let mut xs = [1, 2, 3, 4]
+    let t1 = Ticket::(10)
+    let a = Array::split_mut(mut xs, 2, \mut l, mut r -> {
+        l[0] = redeem(t1)
+        r[0] = r[0] + 1
+        l[0] + r[0]
+    })
+    let Ok(m) = Sync::Mutex::create(Cell.{ count: 100 }) else { return a }
+    defer Sync::Mutex::free(m)
+    let t2 = Ticket::(5)
+    let b = Sync::Mutex::lock(ref m, \mut v -> {
+        v.count = v.count + redeem(t2)
+        v.count
+    })
+    a + b
+}
+
+-- @case c3_linear_fn_try_lock_rejects_consuming_linear_e0625 compile-fail E0625
+use std/sync
+linear type Ticket sub (int)
+fn redeem(t: Ticket) -> int { let Ticket::(n) = t; n }
+fn bad() @Sync -> int {
+    let Ok(m) = Sync::Mutex::create([1]) else { return 0 }
+    defer Sync::Mutex::free(m)
+    let t = Ticket::(5)
+    let _ = Sync::Mutex::try_lock(ref m, \mut v -> { v[0] = redeem(t); v[0] })
+    --                                   ^ E0625
+    0
+}
+
+-- @case c3_linear_fn_panic_recover_rejects_consuming_linear_e0625 compile-fail E0625
+use std/panic
+linear type Ticket sub (int)
+fn redeem(t: Ticket) -> int { let Ticket::(n) = t; n }
+fn bad() -> int {
+    let t = Ticket::(5)
+    match Panic::recover(\-> redeem(t)) {
+        --               ^ E0625
+        Ok(v) -> v
+        Err(_) -> 0
+    }
+}
+
+-- @case c3_linear_fn_arena_frame_ok compile-pass
+use std/sys
+linear type Ticket sub (int)
+fn redeem(t: Ticket) -> int { let Ticket::(n) = t; n }
+fn ok() -> int {
+    let Ok(mut arena) = Sys::Arena::create(1024) else { return 0 }
+    defer Sys::Arena::free(arena)
+    let t = Ticket::(5)
+    match Sys::Arena::frame(mut arena, \ref _tok -> redeem(t)) {
+        Ok(v) -> v
+        Err(_) -> 0
+    }
+}
+
+-- @case c3_linear_fn_arena_scoped_rejects_e0625 compile-fail E0625
+use std/sys
+linear type Ticket sub (int)
+fn redeem(t: Ticket) -> int { let Ticket::(n) = t; n }
+fn bad() -> int {
+    let t = Ticket::(5)
+    match Sys::Arena::scoped(1024, \ref _tok -> redeem(t)) {
+        --                         ^ E0625
+        Ok(v) -> v
+        Err(_) -> 0
+    }
+}
+
+-- @case c3_linear_borrow_in_reusable_open_cb_ok compile-pass
+linear type Ticket sub (int)
+fn redeem(t: Ticket) -> int { let Ticket::(n) = t; n }
+fn peek(ref t: Ticket) -> int { t._ }
+fn ok() -> int {
+    let t = Ticket::(7)
+    defer { let _ = redeem(t) }
+    let xs = [1, 2, 3]
+    let ys = Array::map(xs, \x -> x + peek(ref t))
+    Array::fold(ys, 0, \acc, x -> acc + x)
+}
+
+-- @case c3_linear_borrow_revoked_before_call_e0549 compile-fail E0549
+linear type Ticket sub (int)
+fn redeem(t: Ticket) -> int { let Ticket::(n) = t; n }
+fn peek(ref t: Ticket) -> int { t._ }
+fn bad() -> int {
+    let t = Ticket::(7)
+    let ref f = \-> peek(ref t)
+    let _ = redeem(t)
+    f()
+    -- ^ E0549
+}

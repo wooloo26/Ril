@@ -19,6 +19,13 @@ impl Parser<'_> {
             ));
         }
         let ty = match self.text() {
+            "linear" if !pattern && self.next_text() == "fn" => {
+                self.bump();
+                self.bump();
+                let mut sig = self.signature(false, true)?;
+                sig.is_linear = true;
+                Type::Callable(Box::new(sig))
+            }
             "fn" if !pattern => {
                 self.bump();
                 Type::Callable(Box::new(self.signature(false, true)?))

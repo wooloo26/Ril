@@ -401,6 +401,16 @@ impl Checker<'_> {
             }
             Some(Intrinsic::RecoverPanic) => match self.normalize(&first) {
                 Ty::Callable(call) if call.parameters.is_empty() => {
+                    if call.is_linear {
+                        let err_span = args
+                            .first()
+                            .map_or(span, |arg| self.ast(env.ctx.file).expr(arg.value).span);
+                        self.error(
+                            Code::E0625,
+                            err_span,
+                            "one-shot 'linear fn' cannot satisfy reusable 'fn' type",
+                        );
+                    }
                     let has_disallowed_effect = call.open_effects
                         || !call.effect_vars.is_empty()
                         || call.effects.iter().any(|eff| {

@@ -68,7 +68,7 @@ pub fn yield_now() @Conc -> () {
 -- Runs `body` inside a structured-concurrency scope. Every task spawned on `mut s` is
 -- guaranteed to complete or be cancelled (unwinding all armed `defer` cleanup blocks LIFO)
 -- before `Conc::scope` returns, including on `?` early return or panic.
-pub fn scope<T, @E>(body: fn(mut Scope) @Conc @E & -> via T) @Conc @E @gc -> via T {
+pub fn scope<T, @E>(body: linear fn(mut Scope) @Conc @E & -> via T) @Conc @E @gc -> via T {
     let sid = scope_enter_raw()
     defer scope_exit_raw(sid)
     let mut s = Scope::(.{ id: sid })
@@ -101,8 +101,8 @@ pub fn join<A |> Portable, B |> Portable, @E1, @E2>(
 -- Races `first` and `second` concurrently, returning `Winner::First(a)` or `Winner::Second(b)`
 -- as soon as either finishes and immediately cancelling + unwinding the losing branch's `defer`s.
 pub fn race<A |> Portable, B |> Portable, @E1, @E2>(
-    first: fn() @Conc @E1 &detach -> A,
-    second: fn() @Conc @E2 &detach -> B,
+    first: fn() @Conc @E1 &up(ref) &detach -> A,
+    second: fn() @Conc @E2 &up(ref) &detach -> B,
 ) @Conc @E1 @E2 @gc -> Winner<A, B>
 
 -- Races all `tasks` concurrently, returning `(winner_index, value)` for the first task
@@ -116,7 +116,7 @@ pub fn race_any<T |> Portable, @E>(tasks: []TaskFn<T, @E> |> NonEmpty)
 -- `Time::sleep_ms`, `Process::Signal`) and unwinding armed `defer` cleanups LIFO on timeout.
 pub fn timeout<T |> Portable, @E>(
     ms |> U62,
-    action: fn() @Conc @E &detach -> T,
+    action: fn() @Conc @E &up(ref) &detach -> T,
 ) @Conc @Time::Sleep @E @gc -> Time::Timeout<T> {
     match race(action, \-> Time::sleep_ms(ms)) {
         Winner::First(v) -> Time::Timeout::Completed(v)
@@ -137,7 +137,7 @@ pub fn wait_fd(ref fd: Sys::Io::Fd, events |> I32) @Conc @io @gc -> !<U32, Sys::
 -- Offloads a blocking non-`ctl` computation onto the runtime's dedicated blocking thread pool
 -- (or runs cooperatively under `Conc::sim` / `asyncio.to_thread` on Python) without starving
 -- cooperative fibers.
-pub fn blocking<T |> Portable, @E>(work: fn() @E @no(ctl) &detach -> T) @Conc @E @gc -> T
+pub fn blocking<T |> Portable, @E>(work: linear fn() @E @no(ctl) &detach -> T) @Conc @E @gc -> T
 
 -- Lightweight epoch-based cooperative wake notification (`@Conc`) carrying zero payload
 -- values. Composes with `Sync::SharedCell` to build pure-Ril state observers such as `Conc::Watch`.

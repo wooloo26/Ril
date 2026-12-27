@@ -314,6 +314,7 @@ pkg fn parse_signature(
     let result = Ty::parse_refined_type_slot(Some(base))?
     Ok(Signature.{
         is_ctl: false,
+        is_linear: false,
         params,
         params_close_span,
         obligations,

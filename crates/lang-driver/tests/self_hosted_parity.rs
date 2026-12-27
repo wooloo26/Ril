@@ -401,6 +401,7 @@ impl AstHasher {
 
     fn hash_signature(&mut self, ast: &Ast, sig: &Signature) {
         self.mix_bool(sig.is_ctl);
+        self.mix_bool(sig.is_linear);
         self.hash_params(ast, &sig.params);
         self.hash_obligations(ast, &sig.obligations);
         self.mix_mode(sig.result_mode);

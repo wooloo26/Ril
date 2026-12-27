@@ -712,6 +712,9 @@ impl Checker<'_> {
                 cur = self.normalize(specialized);
                 continue;
             }
+            if let Ty::Callable(cb) = &cur {
+                return cb.is_linear;
+            }
             let Ty::Adt(adt) = &cur else {
                 break;
             };

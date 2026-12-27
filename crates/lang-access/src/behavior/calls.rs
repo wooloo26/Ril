@@ -578,127 +578,6 @@ impl<'a> Collector<'a> {
                     Intrinsic::UnwindCtl => {
                         return;
                     }
-                    Intrinsic::ArraySplitMut => {
-                        if let Some(&body_arg) = args.get(2)
-                            && let Some(cb_owner) = self.callable_owner(ctx, body_arg)
-                        {
-                            self.link_all_in_ctx(
-                                cb_owner,
-                                ctx,
-                                RuleOrigin {
-                                    at: Some(call_span),
-                                    call: Some("Array::split_mut".into()),
-                                    cause: None,
-                                    detail: None,
-                                    follow_premise: Some(0),
-                                },
-                            );
-                        }
-                        return;
-                    }
-                    intr @ (Intrinsic::AtomicScoped | Intrinsic::StaticLock) => {
-                        let api_name = if intr == Intrinsic::AtomicScoped {
-                            "Sys::Atomic::scoped"
-                        } else {
-                            "Sys::Static::lock"
-                        };
-                        if let Some(&action_arg) = args.get(1)
-                            && let Some(cb_owner) = self.callable_owner(ctx, action_arg)
-                        {
-                            self.link_all_in_ctx(
-                                cb_owner,
-                                ctx,
-                                RuleOrigin {
-                                    at: Some(call_span),
-                                    call: Some(api_name.into()),
-                                    cause: None,
-                                    detail: None,
-                                    follow_premise: Some(0),
-                                },
-                            );
-                        }
-                        return;
-                    }
-                    Intrinsic::MutexScoped => {
-                        self.seed_in_ctx(
-                            ctx,
-                            BKind::Alloc,
-                            RuleOrigin {
-                                at: Some(call_span),
-                                call: Some("Sync::Mutex::scoped".into()),
-                                cause: Some(WitnessCause::OsAlloc),
-                                detail: Some(
-                                    "Sync::Mutex::scoped allocates an OS mutex box".into(),
-                                ),
-                                follow_premise: None,
-                            },
-                        );
-                        if let Some(&body_arg) = args.get(1)
-                            && let Some(cb_owner) = self.callable_owner(ctx, body_arg)
-                        {
-                            self.link_all_in_ctx(
-                                cb_owner,
-                                ctx,
-                                RuleOrigin {
-                                    at: Some(call_span),
-                                    call: Some("Sync::Mutex::scoped".into()),
-                                    cause: None,
-                                    detail: None,
-                                    follow_premise: Some(0),
-                                },
-                            );
-                        }
-                        return;
-                    }
-                    Intrinsic::MutexLock | Intrinsic::MutexTryLock => {
-                        let cname = if intrinsic == Intrinsic::MutexLock {
-                            "Sync::Mutex::lock"
-                        } else {
-                            "Sync::Mutex::try_lock"
-                        };
-                        if let Some(&body_arg) = args.get(1) {
-                            let body_span = self.ast(ctx.file).expr(body_arg).span;
-                            let cb_owner = self.callable_owner(ctx, body_arg);
-                            let actual_ty = self.program.types.get(&body_span);
-                            if let Some(owner) = cb_owner {
-                                self.link_all_in_ctx(
-                                    owner,
-                                    ctx,
-                                    RuleOrigin {
-                                        at: Some(call_span),
-                                        call: Some(cname.into()),
-                                        cause: None,
-                                        detail: None,
-                                        follow_premise: Some(0),
-                                    },
-                                );
-                            }
-                            for behavior in [
-                                lang_syntax::syntax::ForbiddenBehavior::Block,
-                                lang_syntax::syntax::ForbiddenBehavior::Panic,
-                            ] {
-                                let target = if let Some(owner) = cb_owner {
-                                    super::ForbidTarget::Owner(owner)
-                                } else if matches!(actual_ty, Some(lang_ty::Ty::Callable(c)) if c.forbids_behavior(behavior))
-                                {
-                                    continue;
-                                } else {
-                                    super::ForbidTarget::OpaqueMissing
-                                };
-                                self.forbid_checks.push(super::ForbidCheck {
-                                    span: body_span,
-                                    behavior,
-                                    target,
-                                    message: format!(
-                                        "callable argument does not satisfy `@no({})` required by `{cname}`",
-                                        behavior.as_str()
-                                    ),
-                                    is_coercion: true,
-                                });
-                            }
-                        }
-                        return;
-                    }
                     Intrinsic::AtomicCas => {
                         return;
                     }
@@ -1394,6 +1273,27 @@ impl<'a> Collector<'a> {
             for &cb_idx in &summary.invoked {
                 if let Some(&arg_expr) = args.get(cb_idx) {
                     self.link_callback_arg(ctx, call_span, arg_expr, false);
+                }
+            }
+        } else if matches!(def.kind, DefinitionKind::Primitive(_))
+            && let Some(callee_sig) = self.program.callables.get(&def_id)
+        {
+            for (cb_idx, param) in callee_sig.parameters.iter().enumerate() {
+                if matches!(param.ty.base_ty(), lang_ty::Ty::Callable(_))
+                    && let Some(&arg_expr) = args.get(cb_idx)
+                    && let Some(cb_owner) = self.callable_owner(ctx, arg_expr)
+                {
+                    self.link_all_in_ctx(
+                        cb_owner,
+                        ctx,
+                        RuleOrigin {
+                            at: Some(call_span),
+                            call: Some(callee_name.clone()),
+                            cause: None,
+                            detail: None,
+                            follow_premise: Some(0),
+                        },
+                    );
                 }
             }
         }

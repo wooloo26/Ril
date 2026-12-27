@@ -626,4 +626,14 @@ fn formats_at_ctl_ops_and_handlers_canonically() -> () {
         "}}",
     ])
     Testing::eq(fmt_idempotent(defer_src), defer_src)
+
+    let linear_fn_src = lines([
+        "type Once = linear fn(int) &up(mut) -> int",
+        "",
+        "fn run(f: linear fn() & -> int, opt: Option<linear fn() -> ()>) -> int {{",
+        "    let _ = opt",
+        "    f()",
+        "}}",
+    ])
+    Testing::eq(fmt_idempotent(linear_fn_src), linear_fn_src)
 }

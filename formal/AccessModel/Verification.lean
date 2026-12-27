@@ -275,11 +275,18 @@ structure CallableMatchGuarantees : Prop where
     o ∈ declared.retained → o ∉ actual.retained →
       Summary.exactSignature pureSources declared actual = false
   exactRejectsMissingEnvironment : ∀ (pureSources : List Source) (declared actual : Summary) (o : SourceInstance),
-    o ∈ actual.createdEnvironments → o ∉ declared.createdEnvironments →
+    isPureInstance pureSources o = false → o ∈ actual.createdEnvironments → o ∉ declared.createdEnvironments →
       Summary.exactSignature pureSources declared actual = false
   exactRejectsMissingLiveRead : ∀ (pureSources : List Source) (declared actual : Summary) (o : SourceInstance),
     isPureInstance pureSources o = false → o ∈ actual.namedReads → o ∉ declared.namedReads →
       Summary.exactSignature pureSources declared actual = false
+  paramModeNoWriteForgery : ∀ (actual expected : ParameterMode),
+    callableParamModeFits actual expected = true → actual.access.writes = true →
+      expected.access.writes = true
+  linearCannotSatisfyReusable : CallableLinearity.linear.fits .reusable = false
+  liveBorrowBlocksPlainDetach : ∀ (actual : CallableStateSpec),
+    (actual.level = .upRef ∨ actual.level = .upMut ∨ actual.level = .up) →
+      actual.fits ⟨.pure, true⟩ = false
 
 structure CtlGuarantees : Prop where
   projectedCtlRejected : ∀ (st : CoreCtl.LinearState) targetId,
@@ -361,8 +368,11 @@ theorem verified : Guarantees where
     fun _ _ _ call h => CoreSummary.template_subsumes_instantiate h call,
     fun _ _ _ _ hdecl hnoW => exactSignature_rejects_excess_write hdecl hnoW,
     fun _ _ _ _ hdecl hnoR => exactSignature_rejects_excess_retained hdecl hnoR,
-    fun _ _ _ _ hactual hmissing => exactSignature_rejects_missing_environment hactual hmissing,
-    fun _ _ _ _ hlive hactual hmissing => exactSignature_rejects_missing_live_read hlive hactual hmissing⟩
+    fun _ _ _ _ hlive hactual hmissing => exactSignature_rejects_missing_environment hlive hactual hmissing,
+    fun _ _ _ _ hlive hactual hmissing => exactSignature_rejects_missing_live_read hlive hactual hmissing,
+    fun _ _ h hw => callableParamModeFits_no_write_forgery h hw,
+    linear_cannot_satisfy_reusable,
+    fun _ h => live_borrow_cannot_satisfy_plain_detach h⟩
   effects := ⟨CoreBoundary.handled_effects_exact,
     fun _ _ _ _ => CoreBoundary.outer_environment_blocks_containment,
     fun _ _ _ _ _ _ h hr hi hd => CoreBoundary.complete_fn_op_revokes_call_binding h hr hi hd,

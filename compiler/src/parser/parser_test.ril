@@ -497,3 +497,17 @@ fn parses_at_ctl_and_contextual_ctl_identifier_and_rejects_invalid_forms() -> ()
         Code::E0120,
     )
 }
+
+meta(Testing::Test)
+fn parses_linear_fn_types_and_generic_args() -> () {
+    let src = lines([
+        "type Once = linear fn(int) &up(mut) -> int",
+        "fn run(f: linear fn() & -> int, opt: Option<linear fn() -> ()>) -> int {{",
+        "    let _ = opt",
+        "    f()",
+        "}}",
+        "",
+    ])
+    let ast = parse_ok(53, src, FileKind::Module)
+    Testing::eq(len(Arena::items(ast)), 2)
+}

@@ -385,12 +385,17 @@ theorem sameMembers_iff [DecidableEq α] {left right : List α} :
   · intro h
     exact ⟨fun item hi => (h item).mp hi, fun item hi => (h item).mpr hi⟩
 
-/-- Only live reads require `&up`. Environment creation is checked separately. -/
+/-- Only live reads require `&up`. -/
 def Summary.requiredNamedReads (pureSources : List Source) (summary : Summary) : List SourceInstance :=
   summary.namedReads.filter (fun srcInst => !isPureInstance pureSources srcInst)
 
-/-- Only live contained sources require `&return(...)` on named signatures; deeply
-immutable plain parameters may omit `&return(...)` while remaining in the summary. -/
+/-- Only live environment captures require an explicit state clause; pure immutable
+factories need no `&capture` clause. -/
+def Summary.requiredEnvironments (pureSources : List Source) (summary : Summary) : List SourceInstance :=
+  summary.createdEnvironments.filter (fun srcInst => !isPureInstance pureSources srcInst)
+
+/-- Only live contained sources require `-> new(...)` on named signatures; deeply
+immutable plain parameters may omit `-> new(...)` while remaining in the summary. -/
 def Summary.requiredContained (pureSources : List Source) (summary : Summary) : List SourceInstance :=
   summary.contained.filter (fun srcInst => !isPureInstance pureSources srcInst)
 
@@ -403,7 +408,7 @@ def Summary.exactSignature (pureSources : List Source) (declared actual : Summar
   declared.contained.all (fun item => decide (item ∈ actual.contained)) &&
   sameMembers declared.writes actual.writes &&
   sameMembers declared.retained actual.retained &&
-  sameMembers declared.createdEnvironments actual.createdEnvironments &&
+  sameMembers declared.createdEnvironments (actual.requiredEnvironments pureSources) &&
   sameMembers declared.namedReads (actual.requiredNamedReads pureSources)
 
 structure SummaryExactSignature (pureSources : List Source) (declared actual : Summary) : Prop where
@@ -414,7 +419,7 @@ structure SummaryExactSignature (pureSources : List Source) (declared actual : S
   writes : ∀ srcInst, srcInst ∈ declared.writes ↔ srcInst ∈ actual.writes
   retained : ∀ srcInst, srcInst ∈ declared.retained ↔ srcInst ∈ actual.retained
   createdEnvironments : ∀ srcInst,
-    srcInst ∈ declared.createdEnvironments ↔ srcInst ∈ actual.createdEnvironments
+    srcInst ∈ declared.createdEnvironments ↔ srcInst ∈ actual.requiredEnvironments pureSources
   namedReads : ∀ srcInst,
     srcInst ∈ declared.namedReads ↔ srcInst ∈ actual.requiredNamedReads pureSources
 
@@ -451,13 +456,16 @@ theorem exactSignature_rejects_excess_retained {pureSources : List Source}
 
 theorem exactSignature_rejects_missing_environment {pureSources : List Source}
     {declared actual : Summary} {o : SourceInstance}
+    (hlive : isPureInstance pureSources o = false)
     (hactual : o ∈ actual.createdEnvironments) (hmissing : o ∉ declared.createdEnvironments) :
     Summary.exactSignature pureSources declared actual = false := by
   cases hex : Summary.exactSignature pureSources declared actual with
   | false => rfl
   | true =>
+    have required : o ∈ actual.requiredEnvironments pureSources := by
+      simp [Summary.requiredEnvironments, hlive, hactual]
     exact False.elim (hmissing
-      (((summary_exactSignature_iff.mp hex).createdEnvironments o).mpr hactual))
+      (((summary_exactSignature_iff.mp hex).createdEnvironments o).mpr required))
 
 theorem exactSignature_rejects_missing_live_read {pureSources : List Source}
     {declared actual : Summary} {o : SourceInstance}
@@ -609,5 +617,92 @@ theorem storageFlowsSubsumed_ordered_iff {stepSubsumed : Step → Step → Bool}
             ∀ pair ∈ allowed.zip path, stepSubsumed pair.1 pair.2 = true := by
   simp only [storageFlowsSubsumed, h, Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true,
     Bool.not_eq_true', List.all_eq_true, List.any_eq_true, beq_iff_eq]
+
+/-- Call-site mode subtyping (`Plain <: Ref`) and contravariant callable parameter fitting:
+an expected `ref` parameter accepts unmarked immutable (`plain`) values, while a callable
+taking `ref T` satisfies an expected `fn(T) -> U` target. Live authorities (`mut`, `^mut`,
+`ref`, `new`) never silently coerce to `plain`. -/
+def callableParamModeFits (actual expected : ParameterMode) : Bool :=
+  actual == expected || (actual == .observe && expected == .immutable)
+
+theorem callableParamModeFits_refl (m : ParameterMode) :
+    callableParamModeFits m m = true := by
+  cases m <;> rfl
+
+theorem callableParamModeFits_trans {a b c : ParameterMode}
+    (hab : callableParamModeFits a b = true) (hbc : callableParamModeFits b c = true) :
+    callableParamModeFits a c = true := by
+  cases a <;> cases b <;> cases c <;> simp_all [callableParamModeFits]
+
+theorem callableParamModeFits_no_write_forgery {actual expected : ParameterMode}
+    (h : callableParamModeFits actual expected = true)
+    (hw : actual.access.writes = true) :
+    expected.access.writes = true := by
+  cases actual <;> cases expected <;>
+    simp_all [callableParamModeFits, ParameterMode.access, Access.writes]
+
+/-- One-shot callable linearity (`fn <: linear fn`, while `linear fn </: fn`). -/
+inductive CallableLinearity where
+  | reusable | linear
+  deriving Repr, DecidableEq
+
+def CallableLinearity.fits (actual expected : CallableLinearity) : Bool :=
+  actual == .reusable || expected == .linear
+
+theorem callableLinearity_fits_refl (l : CallableLinearity) :
+    l.fits l = true := by
+  cases l <;> rfl
+
+theorem callableLinearity_fits_trans {a b c : CallableLinearity}
+    (hab : a.fits b = true) (hbc : b.fits c = true) :
+    a.fits c = true := by
+  cases a <;> cases b <;> cases c <;> simp_all [CallableLinearity.fits]
+
+theorem linear_cannot_satisfy_reusable :
+    CallableLinearity.linear.fits .reusable = false := rfl
+
+/-- Minimal 5-level callable capture lattice (`&no(up) < [] < &up(ref) < &up(mut) < &up / &`)
+paired with orthogonal `&detach` thread-isolation qualification. -/
+inductive CaptureLevel where
+  | noUp | pure | upRef | upMut | up
+  deriving Repr, DecidableEq
+
+def CaptureLevel.rank : CaptureLevel → Nat
+  | .noUp => 0
+  | .pure => 1
+  | .upRef => 2
+  | .upMut => 3
+  | .up => 4
+
+structure CallableStateSpec where
+  level : CaptureLevel
+  detach : Bool
+  deriving Repr, DecidableEq
+
+def CallableStateSpec.fits (actual expected : CallableStateSpec) : Bool :=
+  (!expected.detach || actual.level == .noUp || actual.detach) &&
+    decide (actual.level.rank ≤ expected.level.rank)
+
+theorem callableStateSpec_fits_refl (s : CallableStateSpec) :
+    s.fits s = true := by
+  cases s with
+  | mk l d => cases l <;> cases d <;> rfl
+
+theorem callableStateSpec_fits_trans {a b c : CallableStateSpec}
+    (hab : a.fits b = true) (hbc : b.fits c = true) :
+    a.fits c = true := by
+  cases a with
+  | mk la da =>
+    cases b with
+    | mk lb db =>
+      cases c with
+      | mk lc dc =>
+        cases la <;> cases da <;> cases lb <;> cases db <;> cases lc <;> cases dc <;>
+          simp_all [CallableStateSpec.fits, CaptureLevel.rank]
+
+theorem live_borrow_cannot_satisfy_plain_detach {actual : CallableStateSpec}
+    (hlevel : actual.level = .upRef ∨ actual.level = .upMut ∨ actual.level = .up) :
+    actual.fits ⟨.pure, true⟩ = false := by
+  rcases hlevel with h | h | h <;> cases actual <;> simp_all [CallableStateSpec.fits, CaptureLevel.rank]
 
 end AccessModel

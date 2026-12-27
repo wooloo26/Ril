@@ -59,6 +59,10 @@ impl<'p> Analyzer<'p> {
         matches!(ty.base_ty(), Ty::Callable(cb) if cb.is_up_mut())
     }
 
+    pub(in crate::check) fn param_is_up_ref(ty: &Ty) -> bool {
+        matches!(ty.base_ty(), Ty::Callable(cb) if cb.is_up_ref())
+    }
+
     fn has_stateful_outer_handler(&self, ctx: &Context, cb: &Datum) -> bool {
         let handler_is_stateful = |handler_datum: &Datum| {
             handler_datum.contains_live_callable_environment()
@@ -97,6 +101,7 @@ impl<'p> Analyzer<'p> {
         cb: &Datum,
         cb_span: Option<Span>,
         kind: DetachParamKind,
+        allows_ref: bool,
         allows_mut: bool,
         forbid_ctl: bool,
         invoke_obligations: bool,
@@ -111,6 +116,7 @@ impl<'p> Analyzer<'p> {
                     member,
                     elem_span.or(cb_span),
                     DetachParamKind::Detach,
+                    allows_ref,
                     allows_mut,
                     forbid_ctl,
                     invoke_obligations,
@@ -146,12 +152,29 @@ impl<'p> Analyzer<'p> {
         if let Some(span) = cb_span
             && let Some(caps) = self.closure_captures.get(&span).cloned()
         {
+            let consumed_decls: BTreeSet<Span> = self
+                .program
+                .closure_consumed_linear
+                .get(&span)
+                .map(|ids| {
+                    ids.iter()
+                        .map(|id| self.program.hir.definition(*id).name.span)
+                        .collect()
+                })
+                .unwrap_or_default();
             for (decl, mode) in &caps {
-                if !allows_mut && matches!(mode, Mode::Mut | Mode::Shared) {
+                let bad_mode = if allows_mut {
+                    false
+                } else if allows_ref {
+                    matches!(mode, Mode::Mut | Mode::Shared)
+                } else {
+                    matches!(mode, Mode::Ref | Mode::Mut | Mode::Shared)
+                };
+                if bad_mode && !consumed_decls.contains(decl) {
                     self.error(
                         Code::E0523,
                         span,
-                        "detached callable cannot capture mutable or ^mut binding",
+                        "detached callable cannot capture forbidden live binding",
                     );
                 }
                 if let Some(ty) = self
@@ -168,16 +191,23 @@ impl<'p> Analyzer<'p> {
             }
         }
         if !allows_mut {
+            let bad_origin = |mode: Access| {
+                if allows_ref {
+                    matches!(mode, Access::Mut | Access::Shared)
+                } else {
+                    matches!(mode, Access::Ref | Access::Mut | Access::Shared)
+                }
+            };
             if cb
                 .members
                 .values()
                 .flat_map(Datum::origins)
-                .any(|o| matches!(o.mode, Access::Mut | Access::Shared))
+                .any(|o| bad_origin(o.mode))
             {
                 self.error(
                     Code::E0523,
                     err_span,
-                    "detached callable cannot capture live mutable state",
+                    "detached callable cannot capture forbidden live state",
                 );
             }
             if cb
@@ -276,6 +306,7 @@ impl<'p> Analyzer<'p> {
                 continue;
             };
             let is_up_mut = Self::param_is_up_mut(&param.ty);
+            let is_up_ref = Self::param_is_up_ref(&param.ty);
             if is_up_mut {
                 self.check_up_mut_callable_datum(arg_datum, Some(arg_span), call_span);
                 up_mut_args.push((arg_span, arg_datum));
@@ -293,6 +324,7 @@ impl<'p> Analyzer<'p> {
                 arg_datum,
                 Some(arg_span),
                 kind,
+                is_up_ref || is_up_mut,
                 is_up_mut,
                 forbid_ctl,
                 true,
@@ -551,8 +583,10 @@ impl<'p> Analyzer<'p> {
                 Ty::Callable(sig) => Some(sig.as_ref()),
                 _ => None,
             });
-        let target = (id.is_none() || def.is_some_and(|def| def.kind == DefinitionKind::Local))
+        let mut target = (id.is_none() || def.is_some_and(|def| def.kind == DefinitionKind::Local))
             .then(|| self.expr(ctx, ledger, callee_id));
+        let is_linear_callee = sig.is_some_and(|sig| sig.is_linear)
+            || self.program.is_must_consume(self.ty(callee.span));
         let closures = target
             .as_ref()
             .map_or_else(BTreeMap::new, |receiver| self.known_closures(receiver));
@@ -577,7 +611,7 @@ impl<'p> Analyzer<'p> {
                 })
             });
         if let Some(target) = &target {
-            let requires_writer = sig.is_some_and(|sig| sig.has_writable_up());
+            let requires_writer = sig.is_some_and(|sig| sig.has_writable_up()) && !is_linear_callee;
             if requires_writer && target.invocations.is_empty() {
                 self.mutate(ctx, ledger, target, callee.span);
             } else if requires_writer && !target.writers() {
@@ -730,6 +764,9 @@ impl<'p> Analyzer<'p> {
                 &value_spans,
                 (span, ledger),
             );
+        }
+        if is_linear_callee && let Some(target) = &mut target {
+            self.consume_linear(ctx, ledger, target);
         }
         for (&owner, modes) in &closures {
             self.record_snapshot_call(
@@ -1002,86 +1039,7 @@ impl<'p> Analyzer<'p> {
                 meta.sig.and_then(|sig| sig.parameters.get(index))
             };
             let value = if matches!(node.value, Expr::Closure { .. }) {
-                let allow_scoped_linear = !meta.is_constructor
-                    && !matches!(
-                        intrinsic,
-                        Some(lang_hir::Intrinsic::RecoverPanic | lang_hir::Intrinsic::ResumeCtl)
-                    )
-                    && parameter.is_some_and(|p| {
-                        matches!(
-                            p.ty.base_ty(),
-                            Ty::Callable(cb) if !cb.has_shared_param()
-                        )
-                    })
-                    && meta.def.is_some_and(|d| {
-                        matches!(
-                            d.kind,
-                            DefinitionKind::Function | DefinitionKind::Primitive(_)
-                        )
-                    })
-                    && meta.sig.is_some_and(|sig| {
-                        let param_is_detach = parameter.is_some_and(|p| {
-                            matches!(
-                                Self::param_detach_kind(&p.ty),
-                                Some(DetachParamKind::Detach)
-                            )
-                        });
-                        let sig_has_escaping_state = sig.open_state
-                            || sig
-                                .state
-                                .iter()
-                                .any(|s| !matches!(s, lang_ty::StateClause::DetachBindings(_)));
-                        let sibling_may_escape = sig.parameters.iter().enumerate().any(|(i, p)| {
-                            if i == index {
-                                return false;
-                            }
-                            let concrete_arg_ty = args
-                                .iter()
-                                .enumerate()
-                                .find(|(pos, a)| {
-                                    a.name
-                                        .as_ref()
-                                        .and_then(|n| {
-                                            sig.parameters.iter().position(|sp| {
-                                                sp.label.as_deref() == Some(&n.value)
-                                            })
-                                        })
-                                        .unwrap_or(*pos)
-                                        == i
-                                })
-                                .map(|(_, a)| self.ty(ast.expr(a.value).span))
-                                .unwrap_or(&p.ty);
-                            if matches!(p.mode, Mode::Mut | Mode::Shared) {
-                                return param_is_detach
-                                    || crate::check::higher_order::carries_callable(
-                                        self.program,
-                                        concrete_arg_ty,
-                                    );
-                            }
-                            match p.ty.base_ty() {
-                                Ty::Callable(other_cb) => {
-                                    other_cb.parameters.iter().any(|op| {
-                                        crate::check::higher_order::carries_callable(
-                                            self.program,
-                                            &op.ty,
-                                        )
-                                    }) || other_cb.has_shared_param()
-                                }
-                                _ => crate::check::higher_order::carries_callable(
-                                    self.program,
-                                    concrete_arg_ty,
-                                ),
-                            }
-                        });
-                        !sig_has_escaping_state
-                            && !sibling_may_escape
-                            && !crate::check::higher_order::carries_callable(
-                                self.program,
-                                self.ty(call_span),
-                            )
-                    });
                 let mut arg_ctx = ctx.clone();
-                arg_ctx.allow_scoped_linear_capture = allow_scoped_linear;
                 if index == 1
                     && matches!(
                         intrinsic,

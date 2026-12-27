@@ -178,8 +178,10 @@ impl Analyzer<'_> {
         if binding_is_must_consume && mode != Mode::Ref && !is_scoped_linear_borrow {
             let had_linear = !value.all_linear().is_empty();
             let has_bound_dep = value.roots.iter().any(|r| !r.dependencies.is_empty());
-            if had_linear || has_bound_dep {
-                self.consume_linear(ctx, ledger, &mut value);
+            if had_linear || has_bound_dep || (binding_is_linear_root && !binding_is_collection) {
+                if had_linear || has_bound_dep {
+                    self.consume_linear(ctx, ledger, &mut value);
+                }
                 if had_linear || !binding_is_collection {
                     ledger.record_linear(&mut value, name.span, binding_is_collection);
                 }

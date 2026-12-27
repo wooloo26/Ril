@@ -210,6 +210,11 @@ use std/testing::assert
         ),
         (
             "use std/panic\neff Y { fn step() @ctl -> () }\nfn main() -> () { with @ctl Y::step = \\k -> { let _ = Panic::recover(\\-> Ctl::unwind(k)); () }; Y::step() }\n",
+            Stage::Type,
+            Code::E0625,
+        ),
+        (
+            "use std/panic\neff Y { fn step() @ctl -> () }\nfn main() -> () { with @ctl Y::step = \\k -> Ctl::resume(k); let _ = Panic::recover(\\-> Y::step()); () }\n",
             Stage::Access,
             Code::E0608,
         ),

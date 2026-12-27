@@ -318,6 +318,7 @@ pub(super) fn transform(ty: &Ty, f: &mut impl FnMut(&Ty) -> Option<Ty>) -> Ty {
 
 pub(super) fn unknown_callable() -> Callable {
     Callable {
+        is_linear: false,
         parameters: Vec::new(),
         result: Ty::Unknown,
         result_mode: Mode::Plain,

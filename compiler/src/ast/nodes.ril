@@ -157,6 +157,7 @@ pub type WhereProof = .{
 -- Callable signature (`(params) @E &S -> mode T`).
 pub type Signature = .{
     is_ctl: bool,
+    is_linear: bool,
     params: []Parameter,
     params_close_span: Span,
     obligations: Obligations,

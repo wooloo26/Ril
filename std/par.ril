@@ -14,8 +14,8 @@ use std/prim::Positive
 -- available cores, falling back seamlessly to inline execution under deep recursion. If either
 -- branch panics, `Par::join` always waits for its sibling to exit before unwinding.
 pub fn join<A |> Meta::Portable, B |> Meta::Portable, @E1, @E2>(
-    left: fn() @E1 @no(Eff::Suspend) &up(mut) &detach -> via A,
-    right: fn() @E2 @no(Eff::Suspend) &up(mut) &detach -> via B,
+    left: linear fn() @E1 @no(Eff::Suspend) &up(mut) &detach -> via A,
+    right: linear fn() @E2 @no(Eff::Suspend) &up(mut) &detach -> via B,
 ) @E1 @E2 @no(Eff::Suspend) -> (A, B)
 
 -- Returns the number of hardware threads available for parallel execution (`>= 1`).

@@ -2130,6 +2130,7 @@ impl Checker<'_> {
                         Vec::new()
                     };
                     let k_ty = self.ctl_adt(Ty::Callable(Arc::new(Callable {
+                        is_linear: false,
                         parameters: k_params,
                         result: ans.clone(),
                         result_mode: k_result_mode,

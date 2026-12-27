@@ -119,7 +119,11 @@ impl fmt::Display for Display<'_> {
                 write!(f, "{}]", show(&member.ty))
             }
             Ty::Callable(call) => {
-                f.write_str("fn(")?;
+                if call.is_linear {
+                    f.write_str("linear fn(")?;
+                } else {
+                    f.write_str("fn(")?;
+                }
                 for (index, p) in call.parameters.iter().enumerate() {
                     comma(f, index)?;
                     member_mode(

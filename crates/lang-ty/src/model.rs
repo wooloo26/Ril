@@ -1008,7 +1008,10 @@ pub fn nested_type_argument(outer: &Adt, inner: &Adt) -> bool {
 
 impl Parameter {
     pub fn is_open_state_callback(&self) -> bool {
-        matches!(self.ty.erased_base(), Ty::Callable(cb) if cb.open_state || cb.is_up_mut())
+        matches!(
+            self.ty.erased_base(),
+            Ty::Callable(cb) if cb.open_state || cb.is_up_mut() || cb.is_up_ref()
+        )
     }
 
     pub fn is_via_like(&self) -> bool {
@@ -1028,6 +1031,7 @@ impl Parameter {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Callable {
+    pub is_linear: bool,
     pub parameters: Vec<Parameter>,
     pub result: Ty,
     pub result_mode: Mode,

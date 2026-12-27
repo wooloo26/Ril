@@ -472,6 +472,7 @@ pub struct WhereProof {
 #[derive(Clone, Debug)]
 pub struct Signature {
     pub is_ctl: bool,
+    pub is_linear: bool,
     pub ctl_span: Option<Span>,
     pub params: Vec<Parameter>,
     pub params_close_span: Span,

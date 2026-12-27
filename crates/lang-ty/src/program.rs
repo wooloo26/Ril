@@ -273,6 +273,7 @@ pub struct TypedProgram {
     pub rest_pattern_skipped: HashMap<Span, Vec<Ty>>,
     pub receptions: HashMap<Span, Vec<reception::Adjustment>>,
     pub via_callable_coercions: HashMap<Span, Vec<Mode>>,
+    pub closure_consumed_linear: HashMap<Span, Vec<DefinitionId>>,
     pub interrupt_fns: BTreeMap<DefinitionId, String>,
     pub var_bindings: HashSet<DefinitionId>,
     pub live_mode_defs: HashSet<DefinitionId>,
@@ -366,6 +367,7 @@ impl TypedProgram {
             rest_pattern_skipped: HashMap::new(),
             receptions: HashMap::new(),
             via_callable_coercions: HashMap::new(),
+            closure_consumed_linear: HashMap::new(),
             interrupt_fns: BTreeMap::new(),
             var_bindings: HashSet::new(),
             live_mode_defs: HashSet::new(),
@@ -989,6 +991,9 @@ impl TypedProgram {
                 cur = *base;
                 continue;
             }
+            if let Ty::Callable(cb) = &cur {
+                return cb.is_linear;
+            }
             let Ty::Adt(adt) = cur else {
                 return false;
             };
@@ -1260,6 +1265,9 @@ impl TypedProgram {
                 cur = *base;
                 continue;
             }
+            if let Ty::Callable(cb) = &cur {
+                return cb.is_linear;
+            }
             let Ty::Adt(adt) = cur else {
                 break;
             };
@@ -1422,7 +1430,7 @@ impl TypedProgram {
         visited: &mut HashSet<DefinitionId>,
     ) -> bool {
         match ty {
-            Ty::Callable(_) => false,
+            Ty::Callable(cb) => cb.is_linear,
             Ty::Adt(adt) => {
                 if adt.is_linear
                     || self.imported.must_consume.contains(&adt.definition)

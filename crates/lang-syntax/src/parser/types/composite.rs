@@ -503,7 +503,8 @@ impl Parser<'_> {
         // type quotation (`Expr::Quote`) and always parses via expression syntax.
         if !self.at_kind(Kind::Lt) {
             let cp = self.checkpoint();
-            if !matches!(self.current().kind, Kind::Ident(IdentKind::Value))
+            if (!matches!(self.current().kind, Kind::Ident(IdentKind::Value))
+                || (self.text() == "linear" && self.next_text() == "fn"))
                 && let Ok(ty) = self.ty()
                 && !self.is_likely_value_expr_type(ty)
             {

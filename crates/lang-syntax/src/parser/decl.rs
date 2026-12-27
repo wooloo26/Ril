@@ -856,6 +856,7 @@ impl Parser<'_> {
         let where_proofs = Vec::new();
         Ok(Signature {
             is_ctl: false,
+            is_linear: false,
             ctl_span: None,
             params,
             params_close_span,

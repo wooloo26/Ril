@@ -671,7 +671,8 @@ fn try_parse_type_generic_arg() @Parser -> new ?GenericArg {
     }
     let cp = State::checkpoint()
     let cur_k = State::current().kind
-    if cur_k != Kind::Ident(IdentKind::Value) &&
+    if (cur_k != Kind::Ident(IdentKind::Value) ||
+        (State::text() == "linear" && State::next_text() == "fn")) &&
         let Ok(ty) = Ty::parse_ty() &&
         !is_likely_value_expr_type(ty) {
         State::skip_lines()

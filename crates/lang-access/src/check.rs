@@ -185,7 +185,6 @@ struct ContextInner {
     active_region: AllocRegion,
     parent_token_region: Option<AllocRegion>,
     split_slice_region: Option<AllocRegion>,
-    allow_scoped_linear_capture: bool,
 }
 
 type Context = Box<ContextInner>;
@@ -229,7 +228,6 @@ impl ContextInner {
             active_region: AllocRegion::CallerAlloc,
             parent_token_region: None,
             split_slice_region: None,
-            allow_scoped_linear_capture: false,
         })
     }
 

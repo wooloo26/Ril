@@ -24,6 +24,73 @@ impl Analyzer<'_> {
         }
     }
 
+    fn extract_callback_return(
+        &self,
+        ctx: &Context,
+        args: &[(usize, Mode, Datum)],
+        syntax: &[Argument],
+        param_idx: usize,
+        fresh_region: AllocRegion,
+        span: Span,
+    ) -> Datum {
+        let Some((_, _, callback)) = args.iter().find(|(i, _, _)| *i == param_idx) else {
+            return self.snapshot_value(span);
+        };
+        if let Some(arg) = syntax.get(param_idx) {
+            let arg_span = self.ast(ctx.file).expr(arg.value).span;
+            if let Some(modes) = self.closure_modes.get(&arg_span).cloned()
+                && let Some(combined) = modes.returns.into_iter().reduce(Datum::joined)
+            {
+                return combined;
+            }
+        }
+        if callback.result_fresh {
+            Datum::source_in(span, Access::Mut, true, fresh_region)
+        } else {
+            self.snapshot_value(span)
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn forward_scoped_callback_call(
+        &mut self,
+        ctx: &mut Context,
+        ledger: &mut Ledger,
+        sig: Option<&lang_ty::Callable>,
+        args: &[(usize, Mode, Datum)],
+        syntax: &[Argument],
+        param_idx: usize,
+        fresh_region: AllocRegion,
+        api_name: &str,
+        span: Span,
+    ) -> Datum {
+        if let Some((_, _, callback)) = args.iter().find(|(i, _, _)| *i == param_idx) {
+            self.invoke_callable_obligations(ctx, ledger, callback, span);
+            let forbids_ctl = sig
+                .and_then(|s| s.parameters.get(param_idx))
+                .is_none_or(|p| {
+                    matches!(
+                        p.ty.base_ty(),
+                        Ty::Callable(cb) if cb.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Ctl)
+                    )
+                });
+            if forbids_ctl
+                && (callback.uses_ctl_handler
+                    || callback
+                        .latent_operations
+                        .iter()
+                        .any(|op| self.program.hir.is_ctl_operation(op.0)))
+            {
+                self.error(
+                    Code::E0616,
+                    span,
+                    format!("ctl cannot be performed across {api_name}"),
+                );
+            }
+        }
+        self.extract_callback_return(ctx, args, syntax, param_idx, fresh_region, span)
+    }
+
     pub(super) fn primitive(
         &mut self,
         ctx: &mut Context,
@@ -196,54 +263,25 @@ impl Analyzer<'_> {
                 return result;
             }
             Some(Intrinsic::SysArenaInRegion) => {
-                if let Some((_, _, callback)) = args.iter().find(|(i, _, _)| *i == 1) {
-                    self.invoke_callable_obligations(ctx, ledger, callback, span);
-                    if callback.uses_ctl_handler
-                        || callback
-                            .latent_operations
-                            .iter()
-                            .any(|op| self.program.hir.is_ctl_operation(op.0))
-                    {
-                        self.error(
-                            Code::E0616,
-                            span,
-                            "ctl cannot be performed across Sys::Arena::in_region",
-                        );
-                    }
-                    if let Some(action_arg) = syntax.get(1) {
-                        let action_span = self.ast(ctx.file).expr(action_arg.value).span;
-                        if let Some(modes) = self.closure_modes.get(&action_span).cloned()
-                            && let Some(combined) = modes.returns.into_iter().reduce(Datum::joined)
-                        {
-                            return combined;
-                        }
-                    }
-                    if callback.result_fresh {
-                        let target_region = first
-                            .and_then(|t| t.token_region)
-                            .unwrap_or(AllocRegion::CallerAlloc);
-                        return Datum::source_in(span, Access::Mut, true, target_region);
-                    }
-                }
-                return self.snapshot_value(span);
+                let target_region = first
+                    .and_then(|t| t.token_region)
+                    .unwrap_or(AllocRegion::CallerAlloc);
+                return self.forward_scoped_callback_call(
+                    ctx,
+                    ledger,
+                    sig,
+                    args,
+                    syntax,
+                    1,
+                    target_region,
+                    "Sys::Arena::in_region",
+                    span,
+                );
             }
             Some(Intrinsic::ArraySplitMut) => {
                 if let (Some(xs), Some((_, _, callback))) =
                     (first, args.iter().find(|(i, _, _)| *i == 2))
                 {
-                    self.invoke_callable_obligations(ctx, ledger, callback, span);
-                    if callback.uses_ctl_handler
-                        || callback
-                            .latent_operations
-                            .iter()
-                            .any(|op| self.program.hir.is_ctl_operation(op.0))
-                    {
-                        self.error(
-                            Code::E0616,
-                            span,
-                            "ctl cannot be performed across Array::split_mut",
-                        );
-                    }
                     let aliases_xs = callback.members.values().any(|cap| {
                         conflicts(cap, Mode::Ref, xs, Mode::Mut).next().is_some()
                             || cap.origins().any(|co| {
@@ -257,19 +295,18 @@ impl Analyzer<'_> {
                             "cannot access array inside Array::split_mut while it is split",
                         );
                     }
-                    if let Some(body_arg) = syntax.get(2) {
-                        let body_span = self.ast(ctx.file).expr(body_arg.value).span;
-                        if let Some(modes) = self.closure_modes.get(&body_span).cloned()
-                            && let Some(combined) = modes.returns.into_iter().reduce(Datum::joined)
-                        {
-                            return combined;
-                        }
-                    }
-                    if callback.result_fresh {
-                        return Datum::source_in(span, Access::Mut, true, ctx.active_region);
-                    }
                 }
-                return self.snapshot_value(span);
+                return self.forward_scoped_callback_call(
+                    ctx,
+                    ledger,
+                    sig,
+                    args,
+                    syntax,
+                    2,
+                    ctx.active_region,
+                    "Array::split_mut",
+                    span,
+                );
             }
             Some(intr @ (Intrinsic::AtomicScoped | Intrinsic::StaticLock)) => {
                 let api_name = if intr == Intrinsic::AtomicScoped {
@@ -277,61 +314,35 @@ impl Analyzer<'_> {
                 } else {
                     "Sys::Static::lock"
                 };
-                if let Some((_, _, callback)) = args.iter().find(|(i, _, _)| *i == 1) {
-                    self.invoke_callable_obligations(ctx, ledger, callback, span);
-                    if callback.uses_ctl_handler
-                        || callback
-                            .latent_operations
-                            .iter()
-                            .any(|op| self.program.hir.is_ctl_operation(op.0))
-                    {
-                        self.error(
-                            Code::E0616,
-                            span,
-                            format!("ctl cannot be performed across {api_name}"),
-                        );
-                    }
-                    if let Some(action_arg) = syntax.get(1) {
-                        let action_span = self.ast(ctx.file).expr(action_arg.value).span;
-                        if let Some(modes) = self.closure_modes.get(&action_span).cloned()
-                            && let Some(ret_datum) = modes.returns.into_iter().reduce(Datum::joined)
-                        {
-                            return ret_datum;
-                        }
-                    }
-                    if callback.result_fresh {
-                        return Datum::source_in(span, Access::Mut, true, ctx.active_region);
-                    }
-                }
-                return self.snapshot_value(span);
+                return self.forward_scoped_callback_call(
+                    ctx,
+                    ledger,
+                    sig,
+                    args,
+                    syntax,
+                    1,
+                    ctx.active_region,
+                    api_name,
+                    span,
+                );
             }
             Some(Intrinsic::ParJoin) => {
-                let left_arg = args.iter().find(|(i, _, _)| *i == 0).map(|(_, _, d)| d);
-                let right_arg = args.iter().find(|(i, _, _)| *i == 1).map(|(_, _, d)| d);
-                let left_span = syntax
-                    .first()
-                    .map(|a| self.ast(ctx.file).expr(a.value).span);
-                let right_span = syntax.get(1).map(|a| self.ast(ctx.file).expr(a.value).span);
-                let mut left_payload = self.snapshot_value(span);
-                let mut right_payload = self.snapshot_value(span);
-                for (cb_opt, cb_span_opt, payload_slot) in [
-                    (left_arg, left_span, &mut left_payload),
-                    (right_arg, right_span, &mut right_payload),
-                ] {
-                    let Some(cb) = cb_opt else {
-                        continue;
-                    };
-                    if let Some(cb_span) = cb_span_opt {
-                        if let Some(modes) = self.closure_modes.get(&cb_span).cloned()
-                            && let Some(combined) = modes.returns.into_iter().reduce(Datum::joined)
-                        {
-                            *payload_slot = combined;
-                        } else if cb.result_fresh {
-                            *payload_slot =
-                                Datum::source_in(span, Access::Mut, true, AllocRegion::StaticOrGc);
-                        }
-                    }
-                }
+                let left_payload = self.extract_callback_return(
+                    ctx,
+                    args,
+                    syntax,
+                    0,
+                    AllocRegion::StaticOrGc,
+                    span,
+                );
+                let right_payload = self.extract_callback_return(
+                    ctx,
+                    args,
+                    syntax,
+                    1,
+                    AllocRegion::StaticOrGc,
+                    span,
+                );
                 let mut tuple = Datum::source_in(span, Access::Mut, true, ctx.active_region);
                 tuple
                     .members
@@ -354,34 +365,17 @@ impl Analyzer<'_> {
                 | Intrinsic::SharedCellCas),
             ) => {
                 if intr == Intrinsic::MutexScoped {
-                    let mut payload = self.snapshot_value(span);
-                    if let Some((_, _, callback)) = args.iter().find(|(i, _, _)| *i == 1) {
-                        self.invoke_callable_obligations(ctx, ledger, callback, span);
-                        if callback.uses_ctl_handler
-                            || callback
-                                .latent_operations
-                                .iter()
-                                .any(|op| self.program.hir.is_ctl_operation(op.0))
-                        {
-                            self.error(
-                                Code::E0616,
-                                span,
-                                "ctl cannot be performed across Sync::Mutex::scoped",
-                            );
-                        }
-                        if let Some(body_arg) = syntax.get(1) {
-                            let body_span = self.ast(ctx.file).expr(body_arg.value).span;
-                            if let Some(modes) = self.closure_modes.get(&body_span).cloned()
-                                && let Some(ret_datum) =
-                                    modes.returns.into_iter().reduce(Datum::joined)
-                            {
-                                payload = ret_datum;
-                            } else if callback.result_fresh {
-                                payload =
-                                    Datum::source_in(span, Access::Mut, true, ctx.active_region);
-                            }
-                        }
-                    }
+                    let payload = self.forward_scoped_callback_call(
+                        ctx,
+                        ledger,
+                        sig,
+                        args,
+                        syntax,
+                        1,
+                        ctx.active_region,
+                        "Sync::Mutex::scoped",
+                        span,
+                    );
                     let mut res = Datum::source_in(span, Access::Mut, true, ctx.active_region);
                     res.members.insert(Coordinate::Index("0".into()), payload);
                     return res;
@@ -412,22 +406,14 @@ impl Analyzer<'_> {
                 | Intrinsic::ConcBlocking),
             ) => {
                 if intr == Intrinsic::ConcBlocking {
-                    let mut ret_payload = self.snapshot_value(span);
-                    if let Some((_, _, cb)) = args.iter().find(|(i, _, _)| *i == 0)
-                        && let Some(cb_span) = syntax
-                            .first()
-                            .map(|a| self.ast(ctx.file).expr(a.value).span)
-                    {
-                        if let Some(modes) = self.closure_modes.get(&cb_span).cloned()
-                            && let Some(combined) = modes.returns.into_iter().reduce(Datum::joined)
-                        {
-                            ret_payload = combined;
-                        } else if cb.result_fresh {
-                            ret_payload =
-                                Datum::source_in(span, Access::Mut, true, AllocRegion::StaticOrGc);
-                        }
-                    }
-                    return ret_payload;
+                    return self.extract_callback_return(
+                        ctx,
+                        args,
+                        syntax,
+                        0,
+                        AllocRegion::StaticOrGc,
+                        span,
+                    );
                 }
                 if intr == Intrinsic::ConcSpawn {
                     return Datum::default();
@@ -435,32 +421,22 @@ impl Analyzer<'_> {
                 return self.snapshot_value(span);
             }
             Some(intr @ (Intrinsic::MutexLock | Intrinsic::MutexTryLock)) => {
-                let mut payload = self.snapshot_value(span);
-                if let Some((_, _, callback)) = args.iter().find(|(i, _, _)| *i == 1) {
-                    self.invoke_callable_obligations(ctx, ledger, callback, span);
-                    if callback.uses_ctl_handler
-                        || callback
-                            .latent_operations
-                            .iter()
-                            .any(|op| self.program.hir.is_ctl_operation(op.0))
-                    {
-                        self.error(
-                            Code::E0616,
-                            span,
-                            "ctl cannot be performed inside Sync::Mutex::lock",
-                        );
-                    }
-                    if let Some(body_arg) = syntax.get(1) {
-                        let body_span = self.ast(ctx.file).expr(body_arg.value).span;
-                        if let Some(modes) = self.closure_modes.get(&body_span).cloned()
-                            && let Some(combined) = modes.returns.into_iter().reduce(Datum::joined)
-                        {
-                            payload = combined;
-                        } else if callback.result_fresh {
-                            payload = Datum::source_in(span, Access::Mut, true, ctx.active_region);
-                        }
-                    }
-                }
+                let api_name = if intr == Intrinsic::MutexLock {
+                    "Sync::Mutex::lock"
+                } else {
+                    "Sync::Mutex::try_lock"
+                };
+                let payload = self.forward_scoped_callback_call(
+                    ctx,
+                    ledger,
+                    sig,
+                    args,
+                    syntax,
+                    1,
+                    ctx.active_region,
+                    api_name,
+                    span,
+                );
                 if intr == Intrinsic::MutexTryLock {
                     let mut opt = Datum::source_in(span, Access::Mut, true, ctx.active_region);
                     opt.members.insert(Coordinate::Index("0".into()), payload);

@@ -422,6 +422,7 @@ fn hash_where_proofs(via ast: Ast, mut h: Hasher, proofs: []WhereProof) -> () {
 
 fn hash_signature(via ast: Ast, mut h: Hasher, sig: Signature) -> () {
     mix_bool(mut h, sig.is_ctl)
+    mix_bool(mut h, sig.is_linear)
     hash_params(ast, mut h, sig.params)
     hash_obligations(ast, mut h, sig.obligations)
     mix_mode(mut h, sig.result_mode)

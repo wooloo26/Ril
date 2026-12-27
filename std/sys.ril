@@ -482,7 +482,7 @@ pub sub Arena {
     -- lint: allow(explicit_forbid_alloc_gc) -- discharges inner gc/alloc into fixed caller buffer
     pub fn fixed<B: MutByteSeq, T, @E>(
         mut backing: B,
-        action: fn(ref Super::RegionToken) @E @no(ctl) & -> via T,
+        action: linear fn(ref Super::RegionToken) @E @no(ctl) & -> via T,
     ) @E @no(alloc, ctl) -> new !<T, Super::AllocErr>
 
     -- Runs `action` with `arena` installed as the active reusable bump frame, passing a
@@ -492,7 +492,7 @@ pub sub Arena {
     -- lint: allow(explicit_forbid_alloc_gc) -- discharges inner gc into reusable bump arena
     pub fn frame<T, @E>(
         mut arena: Super::Region,
-        action: fn(ref Super::RegionToken) @E @no(ctl) & -> via T,
+        action: linear fn(ref Super::RegionToken) @E @no(ctl) & -> via T,
     ) @E @alloc @no(gc, ctl) -> new !<T, Super::AllocErr>
 
     -- Runs `action` inside a freshly allocated temporary bump arena of `capacity` bytes,
@@ -508,7 +508,7 @@ pub sub Arena {
     -- Temporarily switches the active allocation region inside `action` to `token`.
     pub fn in_region<T, @E>(
         ref token: Super::RegionToken,
-        action: fn() @E @no(ctl) & -> via T,
+        action: linear fn() @E @no(ctl) & -> via T,
     ) @E @no(ctl) -> via T
 }
 
@@ -1448,7 +1448,7 @@ pub sub Atomic {
     -- The scoped linear handle cannot escape `action` (`E0528`). Safe in `@no(alloc)` and `--freestanding`.
     pub fn scoped<T |> AtomicTarget, R, @E>(
         init: T,
-        action: fn(ref Cell<T>) @E @no(ctl) & -> via R,
+        action: linear fn(ref Cell<T>) @E @no(ctl) & -> via R,
     ) @E @no(ctl) -> via R
 
     -- Allocates a must-consume heap-backed `Cell<T>` initialized to `init`.
@@ -1656,7 +1656,7 @@ pub sub Static {
     -- The `mut T` parameter cannot escape `body` (`E0607`).
     pub fn lock<T |> Meta::FlatRecord, R, @E>(
         cell: CriticalCell<T>,
-        body: fn(mut T) @E @no(Eff::Suspend, panic) & -> via R,
+        body: linear fn(mut T) @E @no(Eff::Suspend, panic) & -> via R,
     ) @Sync @E @no(Eff::Suspend) -> via R
 
     -- Atomically snapshots the value stored in `cell` inside a critical section.

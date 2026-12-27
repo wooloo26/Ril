@@ -52,7 +52,7 @@ structure SourceInstance where
 /-- Explanation of a state event. Labels carry no authority. -/
 inductive Mechanism where
   | binding | aggregate | projection | call | higherOrder | returnValue | closure
-  | via | infer | module | opaque | handler | cleanup | resource
+  | via | module | opaque | handler | cleanup | resource
   | clone | derive | handoff
   deriving Repr, DecidableEq
 

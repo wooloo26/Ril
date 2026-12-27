@@ -443,7 +443,7 @@ impl Checker<'_> {
     ) -> bool {
         match self.normalize(ty) {
             Ty::Refined(base, _) => self.is_must_consume_ty_inner(env, &base, visited),
-            Ty::Callable(_) => false,
+            Ty::Callable(cb) => cb.is_linear,
             Ty::Array(member) => self.is_must_consume_ty_inner(env, &member.ty, visited),
             Ty::Map(key, member) => {
                 self.is_must_consume_ty_inner(env, &key, visited)
