@@ -176,7 +176,7 @@ pub sub Watch {
     use std/prim::(Err, Ok, Sync, U62)
     use std/sync as SyncMod
 
-    type Slot<T> = .{ value: T, version |> U62 }
+    type Slot<T> = .{ value: T, version |> U62, closed: bool }
 
     -- Deeply immutable portable publisher handle.
     meta(Meta::Owns<T>)
@@ -196,7 +196,7 @@ pub sub Watch {
 
     -- Creates a new watch initialized with deeply immutable snapshot `init`.
     pub fn create<T |> Super::Portable>(init: T) @gc &detach(init) -> new (Tx<T>, Rx<T>) {
-        let slot: Slot<T> = .{ value: init, version: 0 }
+        let slot: Slot<T> = .{ value: init, version: 0, closed: false }
         let cell = SyncMod::SharedCell::create(slot)
         let notify = Super::Notify::create()
         (Tx::(.{ cell, notify }), Rx::(.{ cell, notify }))
@@ -209,18 +209,25 @@ pub sub Watch {
 
     -- Publishes `value` as the latest snapshot, incrementing the version and waking all waiters.
     pub fn send<T>(tx: Tx<T>, value: T) @Sync @gc &detach(value) -> () {
-        if Super::Notify::epoch(tx._.notify) < 0 {
+        let cur_snap = SyncMod::SharedCell::load(tx._.cell)
+        if cur_snap.closed {
             return ()
         }
-        SyncMod::SharedCell::update(tx._.cell, \cur -> {
-            let next_ver = if cur.version < 4611686018427387903 {
-                cur.version + 1
+        let wrote = SyncMod::SharedCell::update(tx._.cell, \cur -> {
+            if cur.closed {
+                (cur, false)
             } else {
-                cur.version
+                let next_ver = if cur.version < 4611686018427387903 {
+                    cur.version + 1
+                } else {
+                    cur.version
+                }
+                (.{ value, version: next_ver, closed: false }, true)
             }
-            (.{ value, version: next_ver }, ())
         })
-        Super::Notify::notify_all(tx._.notify)
+        if wrote {
+            Super::Notify::notify_all(tx._.notify)
+        }
     }
 
     -- Immediately returns `(current_snapshot, current_version)` without suspending.
@@ -240,7 +247,7 @@ pub sub Watch {
             let snap = SyncMod::SharedCell::load(rx._.cell)
             match {
                 snap.version > since._ -> Ok(snap.value, Version::(snap.version))
-                ep < 0 -> Err(ClosedErr::Closed)
+                snap.closed || ep < 0 -> Err(ClosedErr::Closed)
                 Super::Notify::wait_since(rx._.notify, ep) < 0 -> {
                     let final_snap = SyncMod::SharedCell::load(rx._.cell)
                     if final_snap.version > since._ {
@@ -256,6 +263,9 @@ pub sub Watch {
 
     -- Closes `tx`, waking all fibers waiting in `changed_since`.
     pub fn close<T>(tx: Tx<T>) @Sync @gc -> () {
+        SyncMod::SharedCell::update(tx._.cell, \cur -> {
+            (.{ value: cur.value, version: cur.version, closed: true }, ())
+        })
         Super::Notify::close(tx._.notify)
     }
 }

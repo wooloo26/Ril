@@ -69,85 +69,93 @@ mod imp {
 
     #[repr(C, align(8))]
     pub(crate) struct OsMutex {
-        raw: [u64; 8],
+        raw: core::cell::UnsafeCell<[u64; 8]>,
     }
+
+    // SAFETY: POSIX `pthread_mutex_t` is thread-safe for concurrent lock/unlock across threads.
+    unsafe impl Sync for OsMutex {}
 
     impl OsMutex {
         pub(crate) const fn uninit() -> Self {
-            Self { raw: [0; 8] }
+            Self {
+                raw: core::cell::UnsafeCell::new([0; 8]),
+            }
         }
-        pub(crate) unsafe fn init(&mut self) {
+        pub(crate) unsafe fn init(&self) {
             // SAFETY: 64-byte 8-byte-aligned buffer covers Linux/macOS `pthread_mutex_t`.
             unsafe {
-                let _ =
-                    pthread_mutex_init(self.raw.as_mut_ptr().cast::<c_void>(), core::ptr::null());
+                let _ = pthread_mutex_init(self.raw.get().cast::<c_void>(), core::ptr::null());
             }
         }
         pub(crate) unsafe fn destroy(&mut self) {
-            // SAFETY: initialized mutex.
+            // SAFETY: initialized mutex with exclusive access.
             unsafe {
-                let _ = pthread_mutex_destroy(self.raw.as_mut_ptr().cast::<c_void>());
+                let _ = pthread_mutex_destroy(self.raw.get().cast::<c_void>());
             }
         }
-        pub(crate) unsafe fn lock(&mut self) {
+        pub(crate) unsafe fn lock(&self) {
             // SAFETY: initialized mutex.
             unsafe {
-                let _ = pthread_mutex_lock(self.raw.as_mut_ptr().cast::<c_void>());
+                let _ = pthread_mutex_lock(self.raw.get().cast::<c_void>());
             }
         }
-        pub(crate) unsafe fn try_lock(&mut self) -> bool {
+        pub(crate) unsafe fn try_lock(&self) -> bool {
             // SAFETY: initialized mutex.
-            unsafe { pthread_mutex_trylock(self.raw.as_mut_ptr().cast::<c_void>()) == 0 }
+            unsafe { pthread_mutex_trylock(self.raw.get().cast::<c_void>()) == 0 }
         }
-        pub(crate) unsafe fn unlock(&mut self) {
+        pub(crate) unsafe fn unlock(&self) {
             // SAFETY: caller holds this mutex.
             unsafe {
-                let _ = pthread_mutex_unlock(self.raw.as_mut_ptr().cast::<c_void>());
+                let _ = pthread_mutex_unlock(self.raw.get().cast::<c_void>());
             }
         }
     }
 
     #[repr(C, align(8))]
     pub(crate) struct OsCondvar {
-        raw: [u64; 8],
+        raw: core::cell::UnsafeCell<[u64; 8]>,
     }
+
+    // SAFETY: POSIX `pthread_cond_t` is thread-safe for concurrent wait/signal/broadcast.
+    unsafe impl Sync for OsCondvar {}
 
     impl OsCondvar {
         pub(crate) const fn uninit() -> Self {
-            Self { raw: [0; 8] }
+            Self {
+                raw: core::cell::UnsafeCell::new([0; 8]),
+            }
         }
-        pub(crate) unsafe fn init(&mut self) {
+        pub(crate) unsafe fn init(&self) {
             // SAFETY: 64-byte 8-byte-aligned buffer covers Linux/macOS `pthread_cond_t`.
             unsafe {
-                let _ =
-                    pthread_cond_init(self.raw.as_mut_ptr().cast::<c_void>(), core::ptr::null());
+                let _ = pthread_cond_init(self.raw.get().cast::<c_void>(), core::ptr::null());
             }
         }
         pub(crate) unsafe fn destroy(&mut self) {
-            // SAFETY: initialized condvar.
+            // SAFETY: initialized condvar with exclusive access.
             unsafe {
-                let _ = pthread_cond_destroy(self.raw.as_mut_ptr().cast::<c_void>());
+                let _ = pthread_cond_destroy(self.raw.get().cast::<c_void>());
             }
         }
-        pub(crate) unsafe fn wait(&mut self, mutex: &mut OsMutex) {
+        pub(crate) unsafe fn wait(&self, mutex: &OsMutex) {
             // SAFETY: initialized condvar and locked mutex.
             unsafe {
                 let _ = pthread_cond_wait(
-                    self.raw.as_mut_ptr().cast::<c_void>(),
-                    mutex.raw.as_mut_ptr().cast::<c_void>(),
+                    self.raw.get().cast::<c_void>(),
+                    mutex.raw.get().cast::<c_void>(),
                 );
             }
         }
-        pub(crate) unsafe fn signal(&mut self) {
+        pub(crate) unsafe fn signal(&self) {
             // SAFETY: initialized condvar.
             unsafe {
-                let _ = pthread_cond_signal(self.raw.as_mut_ptr().cast::<c_void>());
+                let _ = pthread_cond_signal(self.raw.get().cast::<c_void>());
             }
         }
-        pub(crate) unsafe fn broadcast(&mut self) {
+        pub(crate) unsafe fn broadcast(&self) {
             // SAFETY: initialized condvar.
             unsafe {
-                let _ = pthread_cond_broadcast(self.raw.as_mut_ptr().cast::<c_void>());
+                let _ = pthread_cond_broadcast(self.raw.get().cast::<c_void>());
             }
         }
     }
@@ -477,7 +485,7 @@ mod imp {
                 self.cv = core::ptr::null_mut();
             }
         }
-        pub(crate) unsafe fn lock(&mut self) {
+        pub(crate) unsafe fn lock(&self) {
             // SAFETY: initialized by `init`.
             let (inner, cv) = unsafe { (&*self.inner, &*self.cv) };
             let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -486,7 +494,7 @@ mod imp {
             }
             *guard = true;
         }
-        pub(crate) unsafe fn try_lock(&mut self) -> bool {
+        pub(crate) unsafe fn try_lock(&self) -> bool {
             // SAFETY: initialized by `init`.
             let inner = unsafe { &*self.inner };
             let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -497,7 +505,7 @@ mod imp {
                 true
             }
         }
-        pub(crate) unsafe fn unlock(&mut self) {
+        pub(crate) unsafe fn unlock(&self) {
             // SAFETY: initialized by `init`.
             let (inner, cv) = unsafe { (&*self.inner, &*self.cv) };
             let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -529,7 +537,7 @@ mod imp {
                 self.cv = core::ptr::null_mut();
             }
         }
-        pub(crate) unsafe fn wait(&mut self, mutex: &mut OsMutex) {
+        pub(crate) unsafe fn wait(&self, mutex: &OsMutex) {
             // SAFETY: initialized by `init` and caller holds `mutex`.
             let (inner, m_cv, self_cv) = unsafe { (&*mutex.inner, &*mutex.cv, &*self.cv) };
             let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -541,13 +549,13 @@ mod imp {
             }
             *guard = true;
         }
-        pub(crate) unsafe fn signal(&mut self) {
+        pub(crate) unsafe fn signal(&self) {
             // SAFETY: initialized by `init`.
             unsafe {
                 (&*self.cv).notify_one();
             }
         }
-        pub(crate) unsafe fn broadcast(&mut self) {
+        pub(crate) unsafe fn broadcast(&self) {
             // SAFETY: initialized by `init`.
             unsafe {
                 (&*self.cv).notify_all();

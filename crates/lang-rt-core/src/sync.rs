@@ -581,23 +581,28 @@ unsafe fn pool_ref() -> &'static ParPool {
 unsafe extern "C" fn par_worker_loop(_arg: *mut c_void) -> *mut c_void {
     loop {
         let task_ptr = unsafe {
-            let pool = pool_mut();
-            pool.mu.lock();
-            while pool.len == 0 {
-                pool.cv.wait(&mut pool.mu);
+            let pool = core::ptr::addr_of_mut!(POOL);
+            (*pool).mu.lock();
+            #[allow(
+                clippy::while_immutable_condition,
+                reason = "condition is mutated by producer threads while condvar wait releases the lock"
+            )]
+            while (*pool).len == 0 {
+                (*pool).cv.wait(&(*pool).mu);
             }
-            let ptr = pool
+            let head = (*pool).head;
+            let ptr = (*pool)
                 .ring
-                .get_mut(pool.head)
+                .get_mut(head)
                 .map_or(core::ptr::null_mut(), |slot| {
                     core::mem::replace(slot, core::ptr::null_mut())
                 });
-            pool.head = (pool.head + 1) % POOL_CAP;
-            pool.len -= 1;
+            (*pool).head = (head + 1) % POOL_CAP;
+            (*pool).len -= 1;
             if !ptr.is_null() {
                 (*ptr).state.store(TASK_CLAIMED, Ordering::Release);
             }
-            pool.mu.unlock();
+            (*pool).mu.unlock();
             ptr
         };
         if task_ptr.is_null() {
@@ -772,7 +777,7 @@ pub unsafe fn par_join_nogc(
                 unsafe {
                     task.done_mu.lock();
                     while task.state.load(Ordering::Acquire) != TASK_DONE {
-                        task.done_cv.wait(&mut task.done_mu);
+                        task.done_cv.wait(&task.done_mu);
                     }
                     task.done_mu.unlock();
                 }
@@ -834,7 +839,6 @@ pub unsafe fn par_join_nogc(
 
 static REGISTRY_LOCK: AtomicBool = AtomicBool::new(false);
 static mut MUTEX_HEAD: *mut MutexBox = core::ptr::null_mut();
-static mut CHAN_HEAD: *mut ChanRing = core::ptr::null_mut();
 
 fn lock_registry() {
     while REGISTRY_LOCK
@@ -863,19 +867,36 @@ pub unsafe fn visit_sync_roots(mut visitor: impl FnMut(u64)) {
             }
             m = mb.reg_next;
         }
-        let mut c = CHAN_HEAD;
-        while !c.is_null() {
-            let ch = &*c;
-            if ch.elem_bytes == 0 && !ch.slots.is_null() && ch.cap > 0 {
-                for i in 0..ch.len {
-                    let idx = (ch.head + i) % ch.cap;
-                    visitor(*ch.slots.add(idx));
-                }
-            }
-            c = ch.reg_next;
-        }
     }
     unlock_registry();
+
+    // Scan live channels via the generational slot table (`CHAN_TABLE` -> `ch.mu`).
+    with_chan_table(|tbl| {
+        if tbl.slots.is_null() {
+            return;
+        }
+        // SAFETY: `tbl.slots` holds `tbl.len` initialized `ChanSlot`s under `CHAN_TABLE` lock.
+        unsafe {
+            for idx in 0..tbl.len {
+                let slot = &*tbl.slots.add(idx);
+                if slot.state != ChanSlotState::Live || slot.ptr.is_null() {
+                    continue;
+                }
+                let ch = &*slot.ptr;
+                ch.mu.lock();
+                {
+                    let inner = &*ch.inner.get();
+                    if inner.elem_bytes == 0 && !inner.slots.is_null() && inner.cap > 0 {
+                        for i in 0..inner.len {
+                            let pos = (inner.head + i) % inner.cap;
+                            visitor(*inner.slots.add(pos));
+                        }
+                    }
+                }
+                ch.mu.unlock();
+            }
+        }
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -1024,14 +1045,44 @@ pub unsafe fn mutex_free(handle: u64) {
 }
 
 // ---------------------------------------------------------------------------
-// `Sync::Channel` (bounded MPMC ring buffer)
+// `Sync::Channel` (bounded MPMC ring buffer with generational handle table)
 // ---------------------------------------------------------------------------
 
-#[repr(C, align(8))]
-struct ChanRing {
-    mu: OsMutex,
-    not_full: OsCondvar,
-    not_empty: OsCondvar,
+const CHAN_SLOT_BITS: u32 = 20;
+const CHAN_MAX_SLOTS: usize = 1usize << CHAN_SLOT_BITS;
+const CHAN_SLOT_MASK: u64 = (1u64 << CHAN_SLOT_BITS) - 1;
+const CHAN_GEN_BITS: u32 = 42;
+const CHAN_GEN_MASK: u64 = (1u64 << CHAN_GEN_BITS) - 1;
+
+#[inline]
+fn encode_chan_handle(slot_idx: usize, generation: u64) -> u64 {
+    let raw =
+        ((generation & CHAN_GEN_MASK) << CHAN_SLOT_BITS) | ((slot_idx as u64) & CHAN_SLOT_MASK);
+    tag_small_int(raw as i64)
+}
+
+#[inline]
+fn decode_chan_handle(handle: u64) -> Option<(usize, u64)> {
+    let raw_i = untag_small_int(handle)?;
+    if raw_i <= 0 {
+        return None;
+    }
+    let raw = raw_i as u64;
+    let slot_idx = (raw & CHAN_SLOT_MASK) as usize;
+    let generation = (raw >> CHAN_SLOT_BITS) & CHAN_GEN_MASK;
+    if generation == 0 {
+        return None;
+    }
+    Some((slot_idx, generation))
+}
+
+#[inline]
+fn bump_chan_gen(generation: u64) -> u64 {
+    let next = (generation + 1) & CHAN_GEN_MASK;
+    if next == 0 { 1 } else { next }
+}
+
+struct ChanInner {
     slots: *mut u64,
     slot_flags: *mut u8,
     storage: *mut u8,
@@ -1042,47 +1093,233 @@ struct ChanRing {
     len: usize,
     tx_closed: bool,
     rx_closed: bool,
-    reg_prev: *mut ChanRing,
-    reg_next: *mut ChanRing,
+}
+
+#[repr(C, align(8))]
+struct ChanRing {
+    mu: OsMutex,
+    not_full: OsCondvar,
+    not_empty: OsCondvar,
+    inner: core::cell::UnsafeCell<ChanInner>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+enum ChanSlotState {
+    Free = 0,
+    Live = 1,
+    Closing = 2,
+}
+
+struct ChanSlot {
+    generation: u64,
+    state: ChanSlotState,
+    in_flight: usize,
+    next_free: usize,
+    ptr: *mut ChanRing,
+}
+
+struct ChanTable {
+    slots: *mut ChanSlot,
+    cap: usize,
+    len: usize,
+    free_head: usize,
+}
+
+// SAFETY: `ChanTable` is only accessed while holding the global `CHAN_TABLE` mutex.
+unsafe impl Send for ChanTable {}
+
+impl ChanTable {
+    const fn new() -> Self {
+        Self {
+            slots: core::ptr::null_mut(),
+            cap: 0,
+            len: 0,
+            free_head: usize::MAX,
+        }
+    }
+
+    fn alloc_slot(&mut self, ptr: *mut ChanRing) -> Option<(usize, u64)> {
+        if self.free_head != usize::MAX {
+            let idx = self.free_head;
+            // SAFETY: `idx < self.len <= self.cap` and `self.slots` is non-null.
+            let slot = unsafe { &mut *self.slots.add(idx) };
+            self.free_head = slot.next_free;
+            slot.state = ChanSlotState::Live;
+            slot.in_flight = 0;
+            slot.next_free = usize::MAX;
+            slot.ptr = ptr;
+            return Some((idx, slot.generation));
+        }
+        if self.len >= CHAN_MAX_SLOTS {
+            return None;
+        }
+        if self.len == self.cap {
+            let new_cap = if self.cap == 0 {
+                16
+            } else {
+                self.cap.saturating_mul(2).min(CHAN_MAX_SLOTS)
+            };
+            if new_cap <= self.cap {
+                return None;
+            }
+            let new_lay = Layout::array::<ChanSlot>(new_cap).ok()?;
+            // SAFETY: `new_cap >= 16`, so `new_lay.size() > 0`.
+            let new_buf = unsafe { alloc(new_lay) }.cast::<ChanSlot>();
+            if new_buf.is_null() {
+                return None;
+            }
+            if !self.slots.is_null() && self.len > 0 {
+                // SAFETY: `new_buf` is newly allocated for `new_cap > self.len` slots.
+                unsafe {
+                    core::ptr::copy_nonoverlapping(self.slots, new_buf, self.len);
+                }
+            }
+            if !self.slots.is_null()
+                && let Ok(old_lay) = Layout::array::<ChanSlot>(self.cap)
+            {
+                // SAFETY: `self.slots` was allocated with `old_lay`.
+                unsafe { dealloc(self.slots.cast::<u8>(), old_lay) };
+            }
+            self.slots = new_buf;
+            self.cap = new_cap;
+        }
+        let idx = self.len;
+        self.len += 1;
+        // SAFETY: `idx < self.cap` and `self.slots` is non-null.
+        unsafe {
+            self.slots.add(idx).write(ChanSlot {
+                generation: 1,
+                state: ChanSlotState::Live,
+                in_flight: 0,
+                next_free: usize::MAX,
+                ptr,
+            });
+        }
+        Some((idx, 1))
+    }
+}
+
+#[cfg(not(all(feature = "no-std", unix)))]
+static CHAN_TABLE: std::sync::Mutex<ChanTable> = std::sync::Mutex::new(ChanTable::new());
+
+#[cfg(not(all(feature = "no-std", unix)))]
+fn with_chan_table<R>(f: impl FnOnce(&mut ChanTable) -> R) -> R {
+    let mut guard = CHAN_TABLE.lock().unwrap_or_else(|e| e.into_inner());
+    f(&mut guard)
+}
+
+#[cfg(all(feature = "no-std", unix))]
+struct NoStdChanTableLock {
+    init_state: core::sync::atomic::AtomicU8,
+    mu: OsMutex,
+    table: core::cell::UnsafeCell<ChanTable>,
+}
+
+#[cfg(all(feature = "no-std", unix))]
+// SAFETY: access to `table` is serialized by `mu` once `init_state == 2`.
+unsafe impl Sync for NoStdChanTableLock {}
+
+#[cfg(all(feature = "no-std", unix))]
+static CHAN_TABLE: NoStdChanTableLock = NoStdChanTableLock {
+    init_state: core::sync::atomic::AtomicU8::new(0),
+    mu: OsMutex::uninit(),
+    table: core::cell::UnsafeCell::new(ChanTable::new()),
+};
+
+#[cfg(all(feature = "no-std", unix))]
+fn with_chan_table<R>(f: impl FnOnce(&mut ChanTable) -> R) -> R {
+    if CHAN_TABLE.init_state.load(Ordering::Acquire) != 2 {
+        if CHAN_TABLE
+            .init_state
+            .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            // SAFETY: single initializer thread runs `pthread_mutex_init` once.
+            unsafe { CHAN_TABLE.mu.init() };
+            CHAN_TABLE.init_state.store(2, Ordering::Release);
+        } else {
+            while CHAN_TABLE.init_state.load(Ordering::Acquire) != 2 {
+                core::hint::spin_loop();
+            }
+        }
+    }
+    // SAFETY: `mu` is initialized and serializes mutable access to `table`.
+    unsafe {
+        CHAN_TABLE.mu.lock();
+        let res = f(&mut *CHAN_TABLE.table.get());
+        CHAN_TABLE.mu.unlock();
+        res
+    }
 }
 
 unsafe fn chan_destroy(ptr: *mut ChanRing) {
-    lock_registry();
-    unsafe {
-        let prev = (*ptr).reg_prev;
-        let next = (*ptr).reg_next;
-        if !prev.is_null() {
-            (*prev).reg_next = next;
-        } else if CHAN_HEAD == ptr {
-            CHAN_HEAD = next;
-        }
-        if !next.is_null() {
-            (*next).reg_prev = prev;
-        }
-    }
-    unlock_registry();
     unsafe {
         (*ptr).not_full.destroy();
         (*ptr).not_empty.destroy();
         (*ptr).mu.destroy();
-        let cap = (*ptr).cap;
-        if !(*ptr).slots.is_null()
+        let inner = &mut *(*ptr).inner.get();
+        let cap = inner.cap;
+        if !inner.slots.is_null()
             && let Ok(lay) = Layout::from_size_align(cap.saturating_mul(8).max(1), 8)
         {
-            dealloc((*ptr).slots.cast::<u8>(), lay);
+            dealloc(inner.slots.cast::<u8>(), lay);
         }
-        if !(*ptr).slot_flags.is_null()
+        if !inner.slot_flags.is_null()
             && let Ok(lay) = Layout::from_size_align(cap.max(1), 1)
         {
-            dealloc((*ptr).slot_flags, lay);
+            dealloc(inner.slot_flags, lay);
         }
-        if (*ptr).elem_bytes > 0
-            && !(*ptr).storage.is_null()
-            && let Ok(lay) = Layout::from_size_align(cap.saturating_mul((*ptr).elem_bytes), 8)
+        if inner.elem_bytes > 0
+            && !inner.storage.is_null()
+            && let Ok(lay) = Layout::from_size_align(cap.saturating_mul(inner.elem_bytes), 8)
         {
-            dealloc((*ptr).storage, lay);
+            dealloc(inner.storage, lay);
         }
         dealloc(ptr.cast::<u8>(), Layout::new::<ChanRing>());
+    }
+}
+
+fn chan_acquire(handle: u64) -> Option<(usize, *const ChanRing)> {
+    let (slot_idx, generation) = decode_chan_handle(handle)?;
+    with_chan_table(|tbl| {
+        if tbl.slots.is_null() || slot_idx >= tbl.len {
+            return None;
+        }
+        // SAFETY: `slot_idx < tbl.len` under `CHAN_TABLE` lock.
+        let slot = unsafe { &mut *tbl.slots.add(slot_idx) };
+        if slot.state != ChanSlotState::Live || slot.generation != generation || slot.ptr.is_null()
+        {
+            return None;
+        }
+        slot.in_flight += 1;
+        Some((slot_idx, slot.ptr as *const ChanRing))
+    })
+}
+
+fn chan_release(slot_idx: usize) {
+    let to_destroy = with_chan_table(|tbl| {
+        if tbl.slots.is_null() || slot_idx >= tbl.len {
+            return core::ptr::null_mut();
+        }
+        // SAFETY: `slot_idx < tbl.len` under `CHAN_TABLE` lock.
+        let slot = unsafe { &mut *tbl.slots.add(slot_idx) };
+        slot.in_flight = slot.in_flight.saturating_sub(1);
+        if slot.state == ChanSlotState::Closing && slot.in_flight == 0 {
+            let ptr = slot.ptr;
+            slot.ptr = core::ptr::null_mut();
+            slot.state = ChanSlotState::Free;
+            slot.generation = bump_chan_gen(slot.generation);
+            slot.next_free = tbl.free_head;
+            tbl.free_head = slot_idx;
+            ptr
+        } else {
+            core::ptr::null_mut()
+        }
+    });
+    if !to_destroy.is_null() {
+        // SAFETY: `in_flight == 0` and slot is now `Free` with bumped generation; no other thread holds `ptr`.
+        unsafe { chan_destroy(to_destroy) };
     }
 }
 
@@ -1162,93 +1399,94 @@ pub unsafe fn chan_new(cap_val: u64, elem_bytes: u64) -> u64 {
             mu: OsMutex::uninit(),
             not_full: OsCondvar::uninit(),
             not_empty: OsCondvar::uninit(),
-            slots,
-            slot_flags,
-            storage,
-            cap,
-            elem_bytes: ebytes,
-            head: 0,
-            tail: 0,
-            len: 0,
-            tx_closed: false,
-            rx_closed: false,
-            reg_prev: core::ptr::null_mut(),
-            reg_next: core::ptr::null_mut(),
+            inner: core::cell::UnsafeCell::new(ChanInner {
+                slots,
+                slot_flags,
+                storage,
+                cap,
+                elem_bytes: ebytes,
+                head: 0,
+                tail: 0,
+                len: 0,
+                tx_closed: false,
+                rx_closed: false,
+            }),
         });
         (*ptr).mu.init();
         (*ptr).not_full.init();
         (*ptr).not_empty.init();
     }
-    lock_registry();
-    unsafe {
-        let old_head = CHAN_HEAD;
-        (*ptr).reg_next = old_head;
-        if !old_head.is_null() {
-            (*old_head).reg_prev = ptr;
-        }
-        CHAN_HEAD = ptr;
-    }
-    unlock_registry();
-    encode_handle(ptr)
+    let Some((slot_idx, generation)) = with_chan_table(|tbl| tbl.alloc_slot(ptr)) else {
+        unsafe { chan_destroy(ptr) };
+        return tag_small_int(0);
+    };
+    encode_chan_handle(slot_idx, generation)
 }
 
 /// Sends `val` into channel `handle`. Returns tagged SmallInt: `0` = Ok, `1` = Full, `2` = Closed.
 pub unsafe fn chan_send(handle: u64, val: u64, mode_flags: u64) -> u64 {
-    let ptr = decode_handle::<ChanRing>(handle);
-    if ptr.is_null() {
+    let Some((slot_idx, ptr)) = chan_acquire(handle) else {
         return tag_small_int(2);
-    }
+    };
     let is_try = (mode_flags & 1) != 0;
     let is_new = (mode_flags & 2) != 0;
-    unsafe {
-        let ch = &mut *ptr;
+    let status = unsafe {
+        let ch = &*ptr;
         ch.mu.lock();
         loop {
-            if ch.rx_closed || ch.tx_closed {
+            let inner = &mut *ch.inner.get();
+            if inner.rx_closed || inner.tx_closed {
                 ch.mu.unlock();
-                return tag_small_int(2);
+                break tag_small_int(2);
             }
-            if ch.len < ch.cap {
-                let tail = ch.tail;
-                let stored = if ch.elem_bytes > 0 {
-                    sret_copy(ch.storage.add(tail * ch.elem_bytes), val)
+            if inner.len < inner.cap {
+                let tail = inner.tail;
+                let stored = if inner.elem_bytes > 0 {
+                    sret_copy(inner.storage.add(tail * inner.elem_bytes), val)
                 } else {
                     val
                 };
-                *ch.slots.add(tail) = stored;
-                *ch.slot_flags.add(tail) = u8::from(is_new);
-                ch.tail = (tail + 1) % ch.cap;
-                ch.len += 1;
+                *inner.slots.add(tail) = stored;
+                *inner.slot_flags.add(tail) = u8::from(is_new);
+                inner.tail = (tail + 1) % inner.cap;
+                inner.len += 1;
                 ch.not_empty.signal();
                 ch.mu.unlock();
-                return tag_small_int(0);
+                break tag_small_int(0);
             }
             if is_try {
                 ch.mu.unlock();
-                return tag_small_int(1);
+                break tag_small_int(1);
             }
-            ch.not_full.wait(&mut ch.mu);
+            // Drop `&mut ChanInner` before sleeping on condvar (zero aliasing UB under Miri).
+            ch.not_full.wait(&ch.mu);
         }
-    }
+    };
+    chan_release(slot_idx);
+    status
 }
 
 /// Receives from channel `handle` into `out_buf`.
 /// Returns `(status_small_int, was_new_flag)`: status `0` = Ok, `1` = Empty, `2` = Closed.
 pub unsafe fn chan_recv_raw(handle: u64, out_buf: u64, mode_flags: u64) -> (u64, bool) {
-    let ptr = decode_handle::<ChanRing>(handle);
-    if ptr.is_null() {
+    let Some((slot_idx, ptr)) = chan_acquire(handle) else {
         return (tag_small_int(2), false);
-    }
+    };
     let is_try = (mode_flags & 1) != 0;
-    unsafe {
-        let ch = &mut *ptr;
+    let res = unsafe {
+        let ch = &*ptr;
         ch.mu.lock();
         loop {
-            if ch.len > 0 {
-                let head = ch.head;
-                let raw_val = *ch.slots.add(head);
-                let was_new = *ch.slot_flags.add(head) != 0;
-                let out_val = if ch.elem_bytes > 0 && out_buf != 0 {
+            let inner = &mut *ch.inner.get();
+            if inner.rx_closed {
+                ch.mu.unlock();
+                break (tag_small_int(2), false);
+            }
+            if inner.len > 0 {
+                let head = inner.head;
+                let raw_val = *inner.slots.add(head);
+                let was_new = *inner.slot_flags.add(head) != 0;
+                let out_val = if inner.elem_bytes > 0 && out_buf != 0 {
                     sret_copy((out_buf as *mut u8).add(8), raw_val)
                 } else {
                     raw_val
@@ -1256,94 +1494,119 @@ pub unsafe fn chan_recv_raw(handle: u64, out_buf: u64, mode_flags: u64) -> (u64,
                 if out_buf != 0 {
                     *(out_buf as *mut u64) = out_val;
                 }
-                ch.head = (head + 1) % ch.cap;
-                ch.len -= 1;
+                inner.head = (head + 1) % inner.cap;
+                inner.len -= 1;
                 ch.not_full.signal();
                 ch.mu.unlock();
-                return (tag_small_int(0), was_new);
+                break (tag_small_int(0), was_new);
             }
-            if ch.tx_closed {
+            if inner.tx_closed {
                 ch.mu.unlock();
-                return (tag_small_int(2), false);
+                break (tag_small_int(2), false);
             }
             if is_try {
                 ch.mu.unlock();
-                return (tag_small_int(1), false);
+                break (tag_small_int(1), false);
             }
-            ch.not_empty.wait(&mut ch.mu);
+            ch.not_empty.wait(&ch.mu);
         }
-    }
+    };
+    chan_release(slot_idx);
+    res
 }
 
 pub unsafe fn chan_close_tx(handle: u64) {
-    let ptr = decode_handle::<ChanRing>(handle);
-    if ptr.is_null() {
+    let Some((slot_idx, ptr)) = chan_acquire(handle) else {
         return;
-    }
-    let should_free = unsafe {
-        let ch = &mut *ptr;
-        ch.mu.lock();
-        ch.tx_closed = true;
-        ch.not_empty.broadcast();
-        let free_now = ch.rx_closed;
-        ch.mu.unlock();
-        free_now
     };
-    if should_free {
-        unsafe { chan_destroy(ptr) };
+    unsafe {
+        let ch = &*ptr;
+        ch.mu.lock();
+        {
+            let inner = &mut *ch.inner.get();
+            inner.tx_closed = true;
+        }
+        ch.not_empty.broadcast();
+        ch.not_full.broadcast();
+        ch.mu.unlock();
     }
+    chan_release(slot_idx);
 }
 
 pub unsafe fn chan_close_rx(handle: u64) {
-    let ptr = decode_handle::<ChanRing>(handle);
+    let Some((slot_idx, generation)) = decode_chan_handle(handle) else {
+        return;
+    };
+    let ptr = with_chan_table(|tbl| {
+        if tbl.slots.is_null() || slot_idx >= tbl.len {
+            return core::ptr::null();
+        }
+        // SAFETY: `slot_idx < tbl.len` under `CHAN_TABLE` lock.
+        let slot = unsafe { &mut *tbl.slots.add(slot_idx) };
+        if slot.state != ChanSlotState::Live || slot.generation != generation || slot.ptr.is_null()
+        {
+            return core::ptr::null();
+        }
+        slot.state = ChanSlotState::Closing;
+        slot.in_flight += 1;
+        slot.ptr as *const ChanRing
+    });
     if ptr.is_null() {
         return;
     }
-    let should_free = unsafe {
-        let ch = &mut *ptr;
+    unsafe {
+        let ch = &*ptr;
         ch.mu.lock();
-        ch.rx_closed = true;
-        ch.len = 0;
-        ch.head = 0;
-        ch.tail = 0;
+        {
+            let inner = &mut *ch.inner.get();
+            inner.rx_closed = true;
+            inner.len = 0;
+            inner.head = 0;
+            inner.tail = 0;
+        }
         ch.not_full.broadcast();
-        let free_now = ch.tx_closed;
+        ch.not_empty.broadcast();
         ch.mu.unlock();
-        free_now
-    };
-    if should_free {
-        unsafe { chan_destroy(ptr) };
     }
+    chan_release(slot_idx);
 }
 
 /// Returns `true` when channel `handle` has free capacity or is closed (used by `lang-rt`
 /// MPMC waiter relay on fiber cancellation).
 pub unsafe fn chan_has_space_or_closed(handle: u64) -> bool {
-    let ptr = decode_handle::<ChanRing>(handle);
-    if ptr.is_null() {
+    let Some((slot_idx, ptr)) = chan_acquire(handle) else {
         return true;
-    }
-    unsafe {
-        let ch = &mut *ptr;
+    };
+    let ready = unsafe {
+        let ch = &*ptr;
         ch.mu.lock();
-        let ready = ch.len < ch.cap || ch.rx_closed || ch.tx_closed;
+        let ready = {
+            let inner = &*ch.inner.get();
+            inner.len < inner.cap || inner.rx_closed || inner.tx_closed
+        };
         ch.mu.unlock();
         ready
-    }
+    };
+    chan_release(slot_idx);
+    ready
 }
 
 /// Returns `true` when channel `handle` has buffered items or tx-closed (used by `lang-rt`
 /// MPMC waiter relay on fiber cancellation).
 pub unsafe fn chan_has_item_or_closed(handle: u64) -> bool {
-    let ptr = decode_handle::<ChanRing>(handle);
-    if ptr.is_null() {
+    let Some((slot_idx, ptr)) = chan_acquire(handle) else {
         return true;
-    }
-    unsafe {
-        let ch = &mut *ptr;
+    };
+    let ready = unsafe {
+        let ch = &*ptr;
         ch.mu.lock();
-        let ready = ch.len > 0 || ch.tx_closed;
+        let ready = {
+            let inner = &*ch.inner.get();
+            inner.len > 0 || inner.tx_closed || inner.rx_closed
+        };
         ch.mu.unlock();
         ready
-    }
+    };
+    chan_release(slot_idx);
+    ready
 }

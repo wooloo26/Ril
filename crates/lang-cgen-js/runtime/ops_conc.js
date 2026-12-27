@@ -725,25 +725,21 @@ registerOps({
     },
     concNotifyWaitSince(rt, handle, since) {
         const n = getConcState(rt).notifies.get(Number(handle));
-        if (!n)
+        if (!n || n.closed)
             return -1n;
         const sinceEp = BigInt(since);
         if (n.epoch > sinceEp)
             return n.epoch;
-        if (n.closed)
-            return -1n;
         const fiber = rt.activeFiber;
         const simCtx = fiberSimCtx(fiber);
         let currentWaiter = null;
         let cancelled = false;
         const promise = (async () => {
             while (true) {
-                if (cancelled || fiber.cancelled)
+                if (cancelled || fiber.cancelled || n.closed)
                     return -1n;
                 if (n.epoch > sinceEp)
                     return n.epoch;
-                if (n.closed)
-                    return -1n;
                 await new Promise((resolve, reject) => {
                     const waiter = { fiber, resolve, reject, cancelled: false };
                     currentWaiter = waiter;
@@ -783,9 +779,12 @@ registerOps({
         };
     },
     concNotifyClose(rt, handle) {
-        const n = getConcState(rt).notifies.get(Number(handle));
+        const id = Number(handle);
+        const notifies = getConcState(rt).notifies;
+        const n = notifies.get(id);
         if (n) {
             n.closed = true;
+            notifies.delete(id);
             wakeAllConcWaiters(n.waiters);
         }
         return $UNIT;

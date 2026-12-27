@@ -805,13 +805,11 @@ def _op_conc_notify_notify_all(rt: _RilRuntime, handle: int) -> Any:
 
 def _op_conc_notify_wait_since(rt: _RilRuntime, handle: int, since: int) -> Any:
     n = _conc_state(rt).notifies.get(int(handle))
-    if n is None:
+    if n is None or n["closed"]:
         return -1
     since_ep = int(since)
     if n["epoch"] > since_ep:
         return int(n["epoch"])
-    if n["closed"]:
-        return -1
     loop = _running_loop()
     if loop is None:
         rt.raise_panic("deadlock in Conc::Notify::wait_since")
@@ -830,10 +828,10 @@ def _op_conc_notify_wait_since(rt: _RilRuntime, handle: int, since: int) -> Any:
                 if cur_fut is not None:
                     await cur_fut
                     cur_fut = None
-                if n["epoch"] > since_ep:
-                    return int(n["epoch"])
                 if n["closed"]:
                     return -1
+                if n["epoch"] > since_ep:
+                    return int(n["epoch"])
                 cur_fut = loop.create_future()
                 n["waiters"].append((fiber, cur_fut))
                 if sim_ctx is not None:
@@ -858,7 +856,7 @@ def _op_conc_notify_wait_since(rt: _RilRuntime, handle: int, since: int) -> Any:
 
 
 def _op_conc_notify_close(rt: _RilRuntime, handle: int) -> Any:
-    n = _conc_state(rt).notifies.get(int(handle))
+    n = _conc_state(rt).notifies.pop(int(handle), None)
     if n is not None:
         n["closed"] = True
         _conc_wake_all_waiters(n["waiters"])

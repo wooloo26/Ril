@@ -104,6 +104,20 @@ static void test_par_join_mutex_and_channel(void) {
     ril_chan_close_tx(&rt, ch);
     ril_chan_close_rx(&rt, ch);
 
+    /* Stale tx handle after close_rx returns Closed (2) cleanly with zero UAF/leak,
+     * and closing rx without close_tx reclaims RilChanRing immediately. */
+    ASSERT_EQ_I64(ril_untag_int(ril_chan_send(&rt, ch, ril_tag_int(44), 1u)), 2);
+    ASSERT_EQ_I64(ril_untag_int(ril_chan_recv(&rt, ch, (uint64_t)(uintptr_t)&out_v, 1u)), 2);
+    ril_chan_close_tx(&rt, ch);
+
+    uint64_t ch2 = ril_chan_new(&rt, ril_tag_int(1), 0u);
+    ASSERT_TRUE(ril_untag_int(ch2) > 0);
+    ASSERT_TRUE(ch2 != ch);
+    ASSERT_EQ_I64(ril_untag_int(ril_chan_send(&rt, ch2, ril_tag_int(99), 1u)), 0);
+    ril_chan_close_rx(&rt, ch2);
+    /* Second send on stale ch2 must see Closed (2) even though close_tx was never called. */
+    ASSERT_EQ_I64(ril_untag_int(ril_chan_send(&rt, ch2, ril_tag_int(100), 1u)), 2);
+
     ril_core_rt_destroy(&rt);
 }
 

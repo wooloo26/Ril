@@ -18,8 +18,6 @@ use crate::{draft::DraftNode, map::RtStr};
 /// Cooperative fiber waiter queues attached to a `lang-rt-core` `Sync::Channel` handle.
 #[derive(Default)]
 pub(crate) struct ChanWaiters {
-    pub(crate) tx_closed: bool,
-    pub(crate) rx_closed: bool,
     pub(crate) send_waiters: VecDeque<u64>,
     pub(crate) recv_waiters: VecDeque<u64>,
 }
@@ -27,7 +25,6 @@ pub(crate) struct ChanWaiters {
 /// Lightweight epoch-based cooperative wake notification (`Conc::Notify`), storing zero GC values.
 pub(crate) struct ConcNotifyData {
     pub(crate) epoch: u64,
-    pub(crate) closed: bool,
     pub(crate) waiters: Vec<u64>,
 }
 

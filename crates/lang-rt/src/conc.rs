@@ -1560,17 +1560,9 @@ pub(crate) fn adaptive_chan_send(
 
     if !in_conc {
         // OS-thread path (`Sync::host`, `Conc::blocking`, or `@no(gc)`): block on `OsCondvar`,
-        // then wake any waiting Pool 1 fiber upon success.
-        let is_live = rt
-            .gc
-            .shared
-            .chan_waiters
-            .lock()
-            .is_ok_and(|chans| chans.contains_key(&handle.0));
-        if !is_live {
-            return Value(closed_tag);
-        }
-        // SAFETY: `handle` is a live `ChanRing`; no `chan_waiters` lock held across OS wait.
+        // then wake any waiting Pool 1 fiber upon success. `CHAN_TABLE` validates the generational
+        // handle atomically and pins `ChanRing` via `in_flight` across the blocking call.
+        // SAFETY: `chan_send` validates the generational handle and never dereferences freed memory.
         let st = unsafe { lang_rt_core::sync::chan_send(handle.0, val.0, mode_flags) };
         if st == ok_tag {
             let wake_tid = rt
@@ -1711,16 +1703,7 @@ pub(crate) unsafe fn adaptive_chan_recv(
 
     if !in_conc {
         // OS-thread path: block on `OsCondvar`, then wake any waiting Pool 1 fiber upon success.
-        let is_live = rt
-            .gc
-            .shared
-            .chan_waiters
-            .lock()
-            .is_ok_and(|chans| chans.contains_key(&handle.0));
-        if !is_live {
-            return Value(closed_tag);
-        }
-        // SAFETY: `handle` is a live `ChanRing`; no `chan_waiters` lock held across OS wait.
+        // SAFETY: `chan_recv_raw` validates the generational handle and pins `ChanRing` via `in_flight`.
         let (st, was_new) =
             unsafe { lang_rt_core::sync::chan_recv_raw(handle.0, out_buf, mode_flags) };
         if st == ok_tag {
@@ -1811,12 +1794,9 @@ pub(crate) fn adaptive_chan_close_tx(rt: &mut Runtime, handle: Value) {
         let Some(entry) = chans.get_mut(&handle.0) else {
             return;
         };
-        entry.tx_closed = true;
-        let drained: Vec<u64> = entry.recv_waiters.drain(..).collect();
-        if entry.rx_closed {
-            chans.remove(&handle.0);
-        }
-        // SAFETY: `handle` is live in `chan_waiters` (removed atomically under lock if destroyed).
+        let mut drained: Vec<u64> = entry.recv_waiters.drain(..).collect();
+        drained.extend(entry.send_waiters.drain(..));
+        // SAFETY: `chan_close_tx` validates the generational handle and broadcasts both condvars.
         unsafe { lang_rt_core::sync::chan_close_tx(handle.0) };
         drained
     };
@@ -1837,16 +1817,16 @@ pub(crate) fn adaptive_chan_close_rx(rt: &mut Runtime, handle: Value) {
         let Ok(mut chans) = rt.gc.shared.chan_waiters.lock() else {
             return;
         };
-        let Some(entry) = chans.get_mut(&handle.0) else {
-            return;
+        let mut drained: Vec<u64> = if let Some(mut entry) = chans.remove(&handle.0) {
+            let mut w: Vec<u64> = entry.send_waiters.drain(..).collect();
+            w.extend(entry.recv_waiters.drain(..));
+            w
+        } else {
+            Vec::new()
         };
-        entry.rx_closed = true;
-        let drained: Vec<u64> = entry.send_waiters.drain(..).collect();
-        if entry.tx_closed {
-            chans.remove(&handle.0);
-        }
-        // SAFETY: `handle` is live in `chan_waiters` (removed atomically under lock if destroyed).
+        // SAFETY: `chan_close_rx` transitions slot `Live -> Closing`, wakes OS waiters, and frees once `in_flight == 0`.
         unsafe { lang_rt_core::sync::chan_close_rx(handle.0) };
+        drained.shrink_to_fit();
         drained
     };
     #[cfg(not(miri))]
@@ -1864,7 +1844,6 @@ pub(crate) fn conc_notify_new(rt: &mut Runtime) -> Value {
             nid,
             crate::gc::ConcNotifyData {
                 epoch: 0,
-                closed: false,
                 waiters: Vec::new(),
             },
         );
@@ -1881,8 +1860,8 @@ pub(crate) fn conc_notify_epoch(rt: &mut Runtime, handle: Value) -> Value {
             return rt.gc.int_i64(-1);
         };
         match notifies.get(&nid) {
-            Some(n) if !n.closed => n.epoch.min(lang_abi::value::SMALL_INT_MAX as u64) as i64,
-            _ => -1,
+            Some(n) => n.epoch.min(lang_abi::value::SMALL_INT_MAX as u64) as i64,
+            None => -1,
         }
     };
     rt.gc.int_i64(val)
@@ -1899,9 +1878,6 @@ pub(crate) fn conc_notify_notify_all(rt: &mut Runtime, handle: Value) {
         let Some(n) = notifies.get_mut(&nid) else {
             return;
         };
-        if n.closed {
-            return;
-        }
         n.epoch = n.epoch.saturating_add(1);
         std::mem::take(&mut n.waiters)
     };
@@ -1926,8 +1902,6 @@ pub(crate) fn conc_notify_wait_since(rt: &mut Runtime, handle: Value, since_val:
             if let Some(n) = notifies.get_mut(&nid) {
                 if n.epoch > since {
                     (0u8, n.epoch)
-                } else if n.closed {
-                    (2u8, 0)
                 } else {
                     #[cfg(not(miri))]
                     if let Some(cur_tid) = rt.conc.current_fiber
@@ -1977,11 +1951,10 @@ pub(crate) fn conc_notify_close(rt: &mut Runtime, handle: Value) {
         let Ok(mut notifies) = rt.gc.shared.conc_notifies.lock() else {
             return;
         };
-        let Some(n) = notifies.get_mut(&nid) else {
+        let Some(n) = notifies.remove(&nid) else {
             return;
         };
-        n.closed = true;
-        std::mem::take(&mut n.waiters)
+        n.waiters
     };
     #[cfg(not(miri))]
     for tid in waiters {

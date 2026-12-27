@@ -726,7 +726,9 @@ registerOps({
         const ch = rt.channels.get(id);
         if (ch) {
             ch.txClosed = true;
-            getConcHooks()?.wakeAllChanWaiters(ch.recvWaiters);
+            const hooks = getConcHooks();
+            hooks?.wakeAllChanWaiters(ch.recvWaiters);
+            hooks?.wakeAllChanWaiters(ch.sendWaiters);
             if (ch.rxClosed && ch.buf.length === 0)
                 rt.channels.delete(id);
         }
@@ -738,9 +740,10 @@ registerOps({
         if (ch) {
             ch.rxClosed = true;
             ch.buf.length = 0;
-            getConcHooks()?.wakeAllChanWaiters(ch.sendWaiters);
-            if (ch.txClosed)
-                rt.channels.delete(id);
+            const hooks = getConcHooks();
+            hooks?.wakeAllChanWaiters(ch.sendWaiters);
+            hooks?.wakeAllChanWaiters(ch.recvWaiters);
+            rt.channels.delete(id);
         }
         return $UNIT;
     },

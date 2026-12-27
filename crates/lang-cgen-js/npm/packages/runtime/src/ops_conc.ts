@@ -798,19 +798,17 @@ registerOps({
   },
   concNotifyWaitSince(rt: RilRuntime, handle: RilValue, since: RilValue): RilValue | AwaitSignal {
     const n = getConcState(rt).notifies.get(Number(handle));
-    if (!n) return -1n;
+    if (!n || n.closed) return -1n;
     const sinceEp = BigInt(since as bigint | number);
     if (n.epoch > sinceEp) return n.epoch;
-    if (n.closed) return -1n;
     const fiber = rt.activeFiber;
     const simCtx = fiberSimCtx(fiber);
     let currentWaiter: JsConcChanWaiter | null = null;
     let cancelled = false;
     const promise = (async (): Promise<bigint> => {
       while (true) {
-        if (cancelled || fiber.cancelled) return -1n;
+        if (cancelled || fiber.cancelled || n.closed) return -1n;
         if (n.epoch > sinceEp) return n.epoch;
-        if (n.closed) return -1n;
         await new Promise<void>((resolve, reject) => {
           const waiter: JsConcChanWaiter = { fiber, resolve, reject, cancelled: false };
           currentWaiter = waiter;
@@ -845,9 +843,12 @@ registerOps({
     };
   },
   concNotifyClose(rt: RilRuntime, handle: RilValue): RilValue {
-    const n = getConcState(rt).notifies.get(Number(handle));
+    const id = Number(handle);
+    const notifies = getConcState(rt).notifies;
+    const n = notifies.get(id);
     if (n) {
       n.closed = true;
+      notifies.delete(id);
       wakeAllConcWaiters(n.waiters);
     }
     return $UNIT;

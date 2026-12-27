@@ -149,6 +149,7 @@ def _op_chan_close_tx(rt: _RilRuntime, handle: int) -> Any:
         hooks = rt._conc_hooks
         if hooks is not None:
             hooks.wake_all_chan_waiters(ch["recv_waiters"])
+            hooks.wake_all_chan_waiters(ch["send_waiters"])
         if ch["rx_closed"] and not ch["buf"]:
             _par_sync_state(rt).channels.pop(cid, None)
     return _UNIT
@@ -156,15 +157,14 @@ def _op_chan_close_tx(rt: _RilRuntime, handle: int) -> Any:
 
 def _op_chan_close_rx(rt: _RilRuntime, handle: int) -> Any:
     cid = int(handle)
-    ch = _par_sync_state(rt).channels.get(cid)
+    ch = _par_sync_state(rt).channels.pop(cid, None)
     if ch is not None:
         ch["rx_closed"] = True
         ch["buf"].clear()
         hooks = rt._conc_hooks
         if hooks is not None:
             hooks.wake_all_chan_waiters(ch["send_waiters"])
-        if ch["tx_closed"]:
-            _par_sync_state(rt).channels.pop(cid, None)
+            hooks.wake_all_chan_waiters(ch["recv_waiters"])
     return _UNIT
 
 

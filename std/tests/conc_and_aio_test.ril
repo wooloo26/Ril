@@ -1058,3 +1058,64 @@ fn test_sys_buf_equal_ieee754_float_records() -> () {
     defer Sys::Buf::free(mn)
     Testing::eq(Sys::Buf::equal(ref mn, ref mn), false)
 }
+
+meta(Testing::Test)
+fn test_channel_stale_tx_close_tx_wake_and_watch_post_close_send() -> () {
+    with Conc::sim(7, 0)
+    -- 1. Dropping/closing rx without close_tx: stale tx copy returns Closed cleanly (no UAF/leak).
+    let tx_stale = {
+        let Ok((tx, rx)) = Sync::Channel::bounded<int>(1) else {
+            panic("bounded")
+        }
+        defer Sync::Channel::close_rx(rx)
+        match Sync::Channel::try_send(tx, 42) {
+            Ok(()) -> ()
+            Err(_) -> panic("try_send 42")
+        }
+        tx
+    }
+    match Sync::Channel::send(tx_stale, 99) {
+        Err(Sync::Channel::SendErr::Closed(v)) -> Testing::eq(v, 99)
+        Ok(()) -> panic("expected Closed on stale tx")
+    }
+    Sync::Channel::close_tx(tx_stale)
+
+    -- 2. Blocked sender on full channel is woken when another tx copy calls close_tx.
+    let Ok((tx2, rx2)) = Sync::Channel::bounded<int>(1) else {
+        panic("bounded 2")
+    }
+    defer Sync::Channel::close_rx(rx2)
+    match Sync::Channel::try_send(tx2, 1) {
+        Ok(()) -> ()
+        Err(_) -> panic("fill tx2")
+    }
+    Conc::scope(\mut s -> {
+        let blocked_sender = Conc::spawn(mut s, \-> {
+            match Sync::Channel::send(tx2, 2) {
+                Err(Sync::Channel::SendErr::Closed(v)) -> v
+                Ok(()) -> -1
+            }
+        })
+        let closer = Conc::spawn(mut s, \-> {
+            Conc::yield_now()
+            Sync::Channel::close_tx(tx2)
+        })
+        Conc::await(closer)
+        Testing::eq(Conc::await(blocked_sender), 2)
+    })
+
+    -- 3. Conc::Watch::send after close does not publish a newer version.
+    let (wtx, wrx) = Conc::Watch::create<int>(10)
+    Conc::Watch::send(wtx, 20)
+    let (v_before, ver_before) = Conc::Watch::latest(wrx)
+    Testing::eq(v_before, 20)
+    Conc::Watch::close(wtx)
+    Conc::Watch::send(wtx, 30)
+    let (v_after, ver_after) = Conc::Watch::latest(wrx)
+    Testing::eq(v_after, 20)
+    Testing::eq(ver_after == ver_before, true)
+    match Conc::Watch::changed_since(wrx, ver_before) {
+        Err(Conc::Watch::ClosedErr::Closed) -> ()
+        Ok(_) -> panic("expected ClosedErr after Watch::close")
+    }
+}

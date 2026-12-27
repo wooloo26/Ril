@@ -317,6 +317,7 @@ pub fn signal_sim<T, @E>(
     }
     let zero_counts = SigCounts.{ int_c: 0, term_c: 0, hup_c: 0, usr1_c: 0, usr2_c: 0 }
     let (tx, rx) = Conc::Watch::create<SigCounts>(zero_counts)
+    defer Conc::Watch::close(tx)
     let mut consumed = SigCounts.{ int_c: 0, term_c: 0, hup_c: 0, usr1_c: 0, usr2_c: 0 }
     Conc::scope(\mut s -> {
         let _ = Conc::spawn(mut s, \-> {
