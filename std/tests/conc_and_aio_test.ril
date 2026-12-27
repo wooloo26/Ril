@@ -386,7 +386,7 @@ fn fill_ascii(mut buf: Sys::Buffer<U8>, text: bytes) -> () {
     }
 }
 
-fn open_path(text: bytes, flags |> I32, mode |> U32) @io -> new !<Sys::Io::Fd, Sys::IoErr> {
+fn open_path(text: bytes, flags |> I32, mode |> U32) @io -> !<Sys::Io::Fd, Sys::IoErr> {
     let n = len(text)
     let Ok(mut path) = Sys::Buf::alloc<U8>(n, 0) else {
         return Err(Sys::IoErr::InvalidInput)
@@ -519,7 +519,7 @@ fn test_ring_with_host_real_file_write_and_read() @io -> () {
     }
 }
 
-fn stacked_mutex_helper() @Sync -> new !<int, Sys::AllocErr> {
+fn stacked_mutex_helper() @Sync -> !<int, Sys::AllocErr> {
     with Sync::Mutex::scoped(10)? as ref m1
     with Sync::Mutex::scoped(32)? as ref m2
     Ok(Sync::Mutex::get(ref m1) + Sync::Mutex::get(ref m2))

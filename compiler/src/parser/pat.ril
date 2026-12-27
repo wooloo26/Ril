@@ -24,19 +24,19 @@ type PatternCtx = .{
     allow_range_bind: bool,
 }
 
-pkg fn parse_pattern(modified: bool) @Parser -> new !<PatternId, Diagnostic> {
+pkg fn parse_pattern(modified: bool) @Parser -> !<PatternId, Diagnostic> {
     parse_pattern_ctx(PatternCtx.{ modified, allow_typed: false, allow_range_bind: false })
 }
 
-pkg fn parse_pattern_for_recur() @Parser -> new !<PatternId, Diagnostic> {
+pkg fn parse_pattern_for_recur() @Parser -> !<PatternId, Diagnostic> {
     parse_pattern_ctx(PatternCtx.{ modified: true, allow_typed: true, allow_range_bind: true })
 }
 
-pkg fn parse_pattern_for_in_let(allow_typed: bool) @Parser -> new !<PatternId, Diagnostic> {
+pkg fn parse_pattern_for_in_let(allow_typed: bool) @Parser -> !<PatternId, Diagnostic> {
     parse_pattern_ctx(PatternCtx.{ modified: false, allow_typed, allow_range_bind: false })
 }
 
-fn parse_pattern_ctx(ctx: PatternCtx) @Parser -> new !<PatternId, Diagnostic> {
+fn parse_pattern_ctx(ctx: PatternCtx) @Parser -> !<PatternId, Diagnostic> {
     State::enter_nested()?
     defer {
         State::exit_nested()
@@ -69,7 +69,7 @@ fn parse_pattern_ctx(ctx: PatternCtx) @Parser -> new !<PatternId, Diagnostic> {
     Ok(Parser::add_pattern(State::join_last(first_span), Pattern::Or(alts)))
 }
 
-fn parse_pattern_atom(modified: bool) @Parser -> new !<PatternId, Diagnostic> {
+fn parse_pattern_atom(modified: bool) @Parser -> !<PatternId, Diagnostic> {
     parse_pattern_atom_ctx(PatternCtx.{ modified, allow_typed: false, allow_range_bind: false })
 }
 
@@ -77,7 +77,7 @@ fn finish_typed_pattern(
     start: Span,
     base: PatternId,
     allow_typed: bool,
-) @Parser -> new !<PatternId, Diagnostic> {
+) @Parser -> !<PatternId, Diagnostic> {
     if allow_typed && State::eat_text(":") {
         State::skip_lines()
         let ty = Ty::parse_ty()?
@@ -99,7 +99,7 @@ fn finish_typed_pattern(
 fn parse_range_pattern(
     start: Span,
     allow_typed: bool,
-) @Parser -> new !<PatternId, Diagnostic> {
+) @Parser -> !<PatternId, Diagnostic> {
     let kind = if State::is_text("..") || State::is_text("..=") {
         let (op_txt, _) = State::bump_text_span()
         State::skip_lines()
@@ -148,7 +148,7 @@ fn is_pattern_storage_start() @Parser -> bool {
     }
 }
 
-fn parse_positional_pattern_item() @Parser -> new !<PatternId, Diagnostic> {
+fn parse_positional_pattern_item() @Parser -> !<PatternId, Diagnostic> {
     if State::is_text("..") && !Lookahead::is_range_pattern() {
         let sp = State::bump_span()
         Ok(Parser::add_pattern(sp, Pattern::Rest(None)))
@@ -157,7 +157,7 @@ fn parse_positional_pattern_item() @Parser -> new !<PatternId, Diagnostic> {
     }
 }
 
-fn parse_pascal_pattern() @Parser -> new !<Pattern, Diagnostic> {
+fn parse_pascal_pattern() @Parser -> !<Pattern, Diagnostic> {
     let path = ParsePath::parse_path(Angle::TypeAngle, false)?
     match {
         State::is_text("::") && State::next_text() == "(" -> {
@@ -250,7 +250,7 @@ fn parse_pascal_pattern() @Parser -> new !<Pattern, Diagnostic> {
     }
 }
 
-fn parse_pattern_atom_ctx(ctx: PatternCtx) @Parser -> new !<PatternId, Diagnostic> {
+fn parse_pattern_atom_ctx(ctx: PatternCtx) @Parser -> !<PatternId, Diagnostic> {
     State::layout()
     let start = State::cur_span()
     if !ctx.allow_range_bind && Lookahead::is_range_pattern() {
@@ -326,7 +326,7 @@ fn parse_pattern_atom_ctx(ctx: PatternCtx) @Parser -> new !<PatternId, Diagnosti
 fn parse_pattern_atom_fallback(
     start: Span,
     allow_range_bind: bool,
-) @Parser -> new !<Pattern, Diagnostic> {
+) @Parser -> !<Pattern, Diagnostic> {
     let k = State::current().kind
     match k {
         Kind::Ident(IdentKind::Pascal) -> parse_pascal_pattern()
@@ -362,7 +362,7 @@ fn parse_pattern_atom_fallback(
     }
 }
 
-fn parse_pattern_literal() @Parser -> new !<Literal, Diagnostic> {
+fn parse_pattern_literal() @Parser -> !<Literal, Diagnostic> {
     let minus = State::eat_text("-")
     let val = ParseExpr::parse_literal()?
     if minus {
@@ -413,7 +413,7 @@ fn parse_record_pattern() @Parser -> new !<Pattern, Diagnostic> {
     Ok(Pattern::RecordPat(fields, rest))
 }
 
-fn pattern_list_var_span(items: []PatternId) @Parser -> new ?Span {
+fn pattern_list_var_span(items: []PatternId) @Parser -> ?Span {
     let n = len(items)
     recur 0..n as i {
         match pattern_var_span(items[i]) {
@@ -425,7 +425,7 @@ fn pattern_list_var_span(items: []PatternId) @Parser -> new ?Span {
     }
 }
 
-pkg fn pattern_var_span(id: PatternId) @Parser -> new ?Span {
+pkg fn pattern_var_span(id: PatternId) @Parser -> ?Span {
     let node = Parser::pattern(id)
     match node.value {
         Pattern::Binding(storage, _) if storage.variable -> Some(storage.keyword_span ?? node.span)
@@ -462,7 +462,7 @@ fn mode_forbidden_in_let(mode: Mode, allow_ref: bool) -> bool {
         (!allow_ref && mode == Mode::Ref)
 }
 
-fn pattern_list_forbidden_mode_span(items: []PatternId, allow_ref: bool) @Parser -> new ?Span {
+fn pattern_list_forbidden_mode_span(items: []PatternId, allow_ref: bool) @Parser -> ?Span {
     recur in(let pid, items) {
         if let Some(sp) = pattern_forbidden_mode_span(pid, allow_ref) {
             return Some(sp)
@@ -471,7 +471,7 @@ fn pattern_list_forbidden_mode_span(items: []PatternId, allow_ref: bool) @Parser
     None
 }
 
-pkg fn pattern_forbidden_mode_span(id: PatternId, allow_ref: bool) @Parser -> new ?Span {
+pkg fn pattern_forbidden_mode_span(id: PatternId, allow_ref: bool) @Parser -> ?Span {
     let node = Parser::pattern(id)
     match node.value {
         Pattern::Binding(storage, _) if mode_forbidden_in_let(storage.mode, allow_ref) ->

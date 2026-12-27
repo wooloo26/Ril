@@ -32,7 +32,7 @@ pub sub StrictSub {
 use std/testing::assert
 use pkg/types::(Token, Port, Mode, Handle, StrictSub)
 
-pub fn make_token(id: int) -> new Token {
+pub fn make_token(id: int) -> Token {
     Token::(.{ id, tag: "ok" })
 }
 
@@ -69,7 +69,8 @@ pub meta fn checks() -> bool {
         && Meta::type_kind(<Mode>) == Meta::TypeKind::Sum
         && Meta::sum_tags(<Mode>) == ["Fast", "Slow"]
         && Meta::type_kind(<StrictSub::Sealed>) == Meta::TypeKind::Nominal
-        && !Meta::is_shared_object(<StrictSub::Sealed>))
+        && !Meta::is_writable(<StrictSub::Sealed>)
+        && !Meta::is_composite(<StrictSub::Sealed>))
 }
 "#
         .to_vec(),
@@ -151,7 +152,7 @@ pub type Mode pkg {
     Slow(int)
 }
 pub type Cursor(.{ data: bytes, sub var pos: int = 0 })
-pub fn make_token(id: int) -> new Token { Token::(.{ id }) }
+pub fn make_token(id: int) -> Token { Token::(.{ id }) }
 pub fn make_cursor(data: bytes) -> new Cursor { Cursor::(.{ data }) }
 "#;
     for bad_main in [
@@ -179,7 +180,7 @@ pub fn make_cursor(data: bytes) -> new Cursor { Cursor::(.{ data }) }
         );
     }
 
-    // Cross-package Meta::type_kind / is_shared_object are scope-invariant,
+    // Cross-package Meta::type_kind / is_writable / is_composite are scope-invariant,
     // and Tier 1 field access (`c.data`, `Cursor.data`, `Cursor::(.{ data, .. })`) passes.
     let mut cross_meta = VirtualPackage::new(Unit::Bin);
     cross_meta.insert(PathBuf::from("dep/types.ril"), dep_src.to_vec());
@@ -191,11 +192,16 @@ use dep/types
 use dep/types::(Token, Mode, Cursor)
 fn main() -> () {
     assert(meta Meta::type_kind(<Token>) == Meta::TypeKind::Nominal)
-    assert(meta Meta::is_shared_object(<Token>))
+    assert(meta !Meta::is_writable(<Token>))
+    assert(meta Meta::is_composite(<Token>))
     assert(meta Meta::type_kind(<Mode>) == Meta::TypeKind::Sum)
-    assert(meta Meta::is_shared_object(<Mode>))
+    assert(meta !Meta::is_writable(<Mode>))
+    assert(meta Meta::is_composite(<Mode>))
+    assert(meta Meta::is_writable(<Cursor>))
+    assert(meta Meta::is_composite(<Cursor>))
     assert(meta Meta::type_kind(<Set<int>>) == Meta::TypeKind::Nominal)
-    assert(meta Meta::is_shared_object(<Set<int>>))
+    assert(meta Meta::is_writable(<Set<int>>))
+    assert(meta Meta::is_composite(<Set<int>>))
     let c = Types::make_cursor(bytes"hi")
     let d: Cursor.data = c.data
     let Cursor::(.{ data, .. }) = c

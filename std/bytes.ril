@@ -84,7 +84,7 @@ pub fn ends_with<A: ByteSeq, B: ByteSeq>(
 pub fn index_of<A: ByteSeq, B: ByteSeq>(
     via data: A,
     via needle: B,
-) -> new ?(U62 |> SliceFitAt<data, needle>) {
+) -> ?(U62 |> SliceFitAt<data, needle>) {
     let n = len(data)
     let m = len(needle)
     if m > n {
@@ -110,7 +110,7 @@ pub fn index_of<A: ByteSeq, B: ByteSeq>(
 pub fn last_index_of<A: ByteSeq, B: ByteSeq>(
     via data: A,
     via needle: B,
-) -> new ?(U62 |> SliceFitAt<data, needle>) {
+) -> ?(U62 |> SliceFitAt<data, needle>) {
     let n = len(data)
     let m = len(needle)
     if m > n {
@@ -165,7 +165,7 @@ pub fn remaining(via c: Cursor) -> int |> Nat {
 }
 
 -- Peeks the byte at `c.pos` without advancing, returning `None` at EOF.
-pub fn peek(via c: Cursor) -> new ?U8 {
+pub fn peek(via c: Cursor) -> ?U8 {
     let data = c.data
     let cur = c.pos
     if cur < len(data) {
@@ -176,7 +176,7 @@ pub fn peek(via c: Cursor) -> new ?U8 {
 }
 
 -- Peeks the byte at `c.pos + offset` without advancing, returning `None` if out of bounds.
-pub fn peek_at(via c: Cursor, offset |> Nat) -> new ?U8 {
+pub fn peek_at(via c: Cursor, offset |> Nat) -> ?U8 {
     let data = c.data
     let n = len(data)
     if offset < n - c.pos {
@@ -192,7 +192,7 @@ pub fn peek_matches(via c: Cursor, prefix: bytes) -> bool {
 }
 
 -- Consumes and returns the byte at `c.pos`, advancing `c.pos` by 1 if not at EOF.
-pub fn next(mut c: Cursor) -> new ?U8 {
+pub fn next(mut c: Cursor) -> ?U8 {
     let data = c.data
     let cur = c.pos
     if cur < len(data) {
@@ -250,7 +250,7 @@ pub fn skip_until_byte(mut c: Cursor, target: int) -> () {
 }
 
 -- Builds `bytes` from an array of byte integers, returning `None` if any element is outside `0..=255`.
-pub fn from_array(via values: []int) @gc -> new ?(bytes |> SameLen<values>)
+pub fn from_array(via values: []int) @gc -> ?(bytes |> SameLen<values>)
 
 -- Copies every byte of `data` into a new `[]int` (`0..=255`).
 pub fn to_array(data: bytes) @gc -> new []int |> SameLen<data> {
@@ -269,7 +269,7 @@ pub fn concat_all(via parts: []bytes) @gc -> bytes
 pub fn slice_utf8(data: bytes, lo: int, hi: int) @gc -> str
 
 -- Returns `Some(rest)` if `data` starts with `prefix`, otherwise `None`.
-pub fn strip_prefix(data: bytes, prefix: bytes) @gc -> new ?bytes {
+pub fn strip_prefix(data: bytes, prefix: bytes) @gc -> ?bytes {
     let m = len(prefix)
     if !starts_with(data, prefix) {
         return None
@@ -278,7 +278,7 @@ pub fn strip_prefix(data: bytes, prefix: bytes) @gc -> new ?bytes {
 }
 
 -- Returns `Some(rest)` if `data` ends with `suffix`, otherwise `None`.
-pub fn strip_suffix(data: bytes, suffix: bytes) @gc -> new ?bytes {
+pub fn strip_suffix(data: bytes, suffix: bytes) @gc -> ?bytes {
     let n = len(data)
     let m = len(suffix)
     if !ends_with(data, suffix) {
@@ -291,7 +291,7 @@ pub fn strip_suffix(data: bytes, suffix: bytes) @gc -> new ?bytes {
 pub fn to_hex(data: bytes) @gc -> str
 
 -- Decodes an even-length hexadecimal string into raw `bytes`, ignoring ASCII whitespace.
-pub fn from_hex(hex: str) @gc -> new ?bytes
+pub fn from_hex(hex: str) @gc -> ?bytes
 
 -- Mutable incremental byte buffer backed by a chunk list (`sub`-sealed).
 pub type Builder sub (.{ mut chunks: []bytes })
@@ -318,7 +318,7 @@ pub fn finish(via b: Builder) @gc -> bytes {
     concat_all(ref b.chunks)
 }
 
--- Mutable byte-stream cursor (`SharedObject`) with a `sub`-sealed mutable offset
+-- Mutable byte-stream cursor (`Writable`) with a `sub`-sealed mutable offset
 -- invariant (`0 <= pos <= Len<data>`) enforced at construction and every mutation.
 pub type Cursor(.{ data: bytes, sub var pos: int = 0 }) |> 0 <= pos && pos <= Len<data>
 
@@ -379,7 +379,7 @@ pub fn take_rest(mut c: Cursor) @gc -> bytes {
 }
 
 -- Consumes and returns exactly `count` bytes from `c`, or `None` if fewer bytes remain.
-pub fn take_exact(mut c: Cursor, count: int) @gc -> new ?bytes {
+pub fn take_exact(mut c: Cursor, count: int) @gc -> ?bytes {
     let start = c.pos
     if count < 0 || start + count > len(c.data) {
         return None

@@ -296,10 +296,10 @@ use js/node as Host {
     fn escape_ref(ref cfg: Config) @io -> ()
     fn probe_escaped_ref() @io -> bool
     fn mut_ok(mut cfg: Config) @io -> ()
-    fn mut_throw(mut cfg: Config) @io -> new !<(), Ffi::Error>
+    fn mut_throw(mut cfg: Config) @io -> !<(), Ffi::Error>
     fn register_shared(^mut cfg: Config) @io &^mut -> ()
     fn write_shared(val: int) @io -> bool
-    fn bad_return() @io -> new !<int, Ffi::Error>
+    fn bad_return() @io -> !<int, Ffi::Error>
     fn escape_cb(cb: fn() &up -> ()) @io -> ()
     fn call_escaped_cb() @io -> bool
     fn async_add(a: int |> 0..=1000, b: int |> 0..=1000) @io @Ffi::Async -> int
@@ -1483,7 +1483,7 @@ type Vec2 = .{ x |> I32, y |> I32 }
 use js as AudioJs {
     fn scale_pcm(mut pcm: Sys::Buffer<f32>, factor: f64) @io -> bool
     fn inspect_frame(ref frame: Sys::Buffer<U8>) @io -> int
-    fn throw_after_write(mut pcm: Sys::Buffer<f32>) @io -> new !<(), Ffi::Error>
+    fn throw_after_write(mut pcm: Sys::Buffer<f32>) @io -> !<(), Ffi::Error>
     fn check_detached_aliases() @io -> bool
     fn touch_i64(mut xs: Sys::Buffer<I64>) @io -> bool
     fn touch_recs(ref recs: Sys::Buffer<Vec2>) @io -> bool

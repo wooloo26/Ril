@@ -18,7 +18,7 @@ pub type TokKind {
     Eof
 }
 
-pub let type Tok(.{
+pub type Tok(.{
     kind: TokKind,
     line: int,
     col: int,
@@ -36,7 +36,7 @@ fn is_ws(b: int) -> bool {
     b == ' ' || b == '\t' || b == '\n' || b == '\r'
 }
 
-fn single_char_tok(b: int) -> new ?TokKind {
+fn single_char_tok(b: int) -> ?TokKind {
     match b {
         '|' -> Some(TokKind::Pipe)
         '*' -> Some(TokKind::Star)
@@ -107,7 +107,7 @@ pub fn tokenize_body(
     start_col: int,
     path: str,
     prod_name: str,
-) -> new !<[]Tok, Diag::Diag> {
+) -> !<[]Tok, Diag::Diag> {
     let data = String::encode_utf8(body)
     let n = len(data)
     let frozen: []Tok = {

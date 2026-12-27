@@ -8,7 +8,7 @@ type DiffOp {
     Insert(str)
 }
 
-let type Hunk(.{ start: int, end: int })
+type Hunk(.{ start: int, end: int })
 
 fn split_rust_lines(text: str) -> new []str {
     if text == "" {
@@ -199,7 +199,7 @@ pub fn unified_diff(label: str, original: str, revised: str) -> str {
     }
     String::finish(ref sb)
 where
-    fn count_range(lo: int, hi: int) &up(ref ops) -> new (int, int) {
+    fn count_range(lo: int, hi: int) &up(ref ops) -> (int, int) {
         var old_c = 0
         var new_c = 0
         recur in(let i, lo..hi) {

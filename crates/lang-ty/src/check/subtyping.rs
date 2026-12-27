@@ -214,7 +214,6 @@ impl Checker<'_> {
             kind,
             rep_vis: decl.rep_vis,
             is_linear: decl.is_linear,
-            is_let: decl.is_let,
             defining_scope: def.scope,
             visibility: def.visibility,
             arguments,

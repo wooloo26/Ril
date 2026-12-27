@@ -32,7 +32,7 @@ fn submit_write_raw(ref fd: Sys::Io::Fd, buf: Sys::Buffer<U8>) @io -> U64
 
 fn wait_raw(op_id |> U64) @io -> ()
 
-fn finish_raw(op_id |> U64) @io -> new (int |> -2147483648..=4611686018427387903, Sys::Buffer<U8>)
+fn finish_raw(op_id |> U64) @io -> (int |> -2147483648..=4611686018427387903, Sys::Buffer<U8>)
 
 fn cancel_raw(op_id |> U64) @io -> ()
 
@@ -41,7 +41,7 @@ pub eff Aio {
     fn submit_read(ref fd: Sys::Io::Fd, buf: Sys::Buffer<U8>) -> IoOp
     fn submit_write(ref fd: Sys::Io::Fd, buf: Sys::Buffer<U8>) -> IoOp
     fn wait(ref op: IoOp) @ctl -> ()
-    fn finish(op: IoOp) -> new !<Completion, FailedOp>
+    fn finish(op: IoOp) -> !<Completion, FailedOp>
     fn cancel_and_reclaim(op: IoOp) -> ()
 }
 
@@ -62,7 +62,7 @@ pub fn wait(ref op: IoOp) @Aio -> () {
 
 -- Synchronously completes `op`, statically disarming `defer(op) Aio::cancel_and_reclaim(op)` and
 -- returning `buf` together with either the byte count or an `IoErr`.
-pub fn finish(op: IoOp) @Aio -> new !<Completion, FailedOp> {
+pub fn finish(op: IoOp) @Aio -> !<Completion, FailedOp> {
     Aio::finish(op)
 }
 

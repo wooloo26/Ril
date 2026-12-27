@@ -116,7 +116,7 @@ pub(super) fn check_too_many_arguments(
             }
             if matches!(param.mode, Mode::Mut | Mode::Shared | Mode::Ref)
                 && param_ty(typed, index, def_id, idx, param)
-                    .is_some_and(|ty| typed.is_shared_object(&ty) == Some(true))
+                    .is_some_and(|ty| typed.is_writable(&ty) == Some(true))
             {
                 live_shared_count += 1;
             }
@@ -128,7 +128,7 @@ pub(super) fn check_too_many_arguments(
         );
         if is_where_helper {
             let help = if live_shared_count >= 2 {
-                "bundle outer live `SharedObject` locals into a single state record and capture `&up(mut state)`, or read outer immutable `let` bindings directly"
+                "bundle outer live `Writable` locals into a single state record and capture `&up(mut state)`, or read outer immutable `let` bindings directly"
             } else {
                 "read outer immutable `let` bindings directly or capture outer live state via `&up(...)`, or group related parameters into a cohesive record"
             };
@@ -148,7 +148,7 @@ pub(super) fn check_too_many_arguments(
         {
             let help = if live_shared_count >= 2 {
                 format!(
-                    "move `{}` into `{caller_name}`'s `where` block with a local `SharedObject` state record captured via `&up(mut state)`, or group live parameters into a state record",
+                    "move `{}` into `{caller_name}`'s `where` block with a local `Writable` state record captured via `&up(mut state)`, or group live parameters into a state record",
                     fun.name.value
                 )
             } else {
@@ -163,7 +163,7 @@ pub(super) fn check_too_many_arguments(
             continue;
         }
         let help = if live_shared_count >= 2 {
-            "group the live `SharedObject` state parameters into a cohesive mutable state record passed as `mut state: State`"
+            "group the live `Writable` state parameters into a cohesive mutable state record passed as `mut state: State`"
         } else if defaulted_count >= 2 {
             "group optional parameters into a record with field defaults (`.{ ... }`)"
         } else {
@@ -215,7 +215,7 @@ pub(super) fn check_shared_param_clusters(
                     let Some(ty) = param_ty(typed, index, def_id, idx, param) else {
                         continue;
                     };
-                    if typed.is_shared_object(&ty) != Some(true) {
+                    if typed.is_writable(&ty) != Some(true) {
                         continue;
                     }
                     // Exempt generic parameters so collection APIs (`Array::*`, `Map::*`) never flag.
@@ -282,14 +282,14 @@ pub(super) fn check_shared_param_clusters(
                     &registry::SHARED_PARAM_CLUSTER,
                     seed.name_span,
                     format!(
-                        "{} sibling functions ({}) repeat the same concrete `SharedObject` parameter cluster ({})",
+                        "{} sibling functions ({}) repeat the same concrete `Writable` parameter cluster ({})",
                         members.len(),
                         fn_names.join(", "),
                         types_list.join(", ")
                     ),
                 )
                 .with_help(
-                    "bundle these repeated `SharedObject` parameters into a cohesive state record (e.g. `type State = .{ ... }`) passed as `mut state: State`",
+                    "bundle these repeated `Writable` parameters into a cohesive state record (e.g. `type State = .{ ... }`) passed as `mut state: State`",
                 );
             for &m in members.iter().skip(1) {
                 if let Some(other) = siblings.get(m) {

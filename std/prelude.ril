@@ -79,8 +79,8 @@ pub use std/set
 pub use std/set::Set
 pub use std/string
 
--- Dual-phase deep copy of a clonable `SharedObject` graph into an isolated `new T`,
--- preserving internal aliases and cycles. Rejects value roots, callables, and graphs
+-- Dual-phase deep copy of a clonable writable graph into an isolated `new T`,
+-- preserving internal aliases and cycles. Rejects non-writable roots, callables, and graphs
 -- containing `Ctl<...>` continuations or confined `derive` drafts.
 --
 -- ```ril
@@ -88,4 +88,4 @@ pub use std/string
 -- let mut copy = clone(base)
 -- Array::push(mut copy, 4) -- base remains [1, 2, 3]
 -- ```
-pub fn clone<T |> Meta::SharedObject>(via value: T) @gc -> new T
+pub fn clone<T |> Meta::Writable>(via value: T) @gc -> new T

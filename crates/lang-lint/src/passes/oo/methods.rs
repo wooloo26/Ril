@@ -180,7 +180,7 @@ pub(super) fn check_parameter_trampoline(
             {
                 let is_live_shared = matches!(param.mode, Mode::Mut | Mode::Shared | Mode::Ref)
                     && param_ty(typed, index, Some(fn_id), idx, param)
-                        .is_some_and(|ty| typed.is_shared_object(&ty) == Some(true));
+                        .is_some_and(|ty| typed.is_writable(&ty) == Some(true));
                 param_map.insert(
                     p_def,
                     ForwardedParam {
@@ -242,7 +242,7 @@ pub(super) fn check_parameter_trampoline(
         }
 
         // Pattern A (Chain `A -> B -> C`): private middleman `B` forwards >= 2 live
-        // SharedObjects verbatim to `C` without reading/using them directly in `B`.
+        // Writable objects verbatim to `C` without reading/using them directly in `B`.
         if vis == Visibility::Private {
             for (&callee_id, fwd_defs) in &callee_forwarded {
                 let passthrough: Vec<&ForwardedParam> = fwd_defs
@@ -259,7 +259,7 @@ pub(super) fn check_parameter_trampoline(
                     ) {
                         "fold this single-caller helper into its caller's `where` block with `&up(mut state)` so shared state does not need to be threaded through intermediate signatures"
                     } else {
-                        "bundle the forwarded `SharedObject` state into a cohesive receiver record passed as `mut state: State`"
+                        "bundle the forwarded `Writable` state into a cohesive receiver record passed as `mut state: State`"
                     };
                     ctx.report(
                         &registry::PARAMETER_TRAMPOLINE,
@@ -277,7 +277,7 @@ pub(super) fn check_parameter_trampoline(
         }
 
         // Pattern B (Fan-out hub `A -> {B1, B2, ...}`): `A` passes the same >= 2 live
-        // SharedObjects verbatim to >= 2 distinct private callees.
+        // Writable objects verbatim to >= 2 distinct private callees.
         if !reported.contains(&fun.name.span) && callee_forwarded.len() >= 2 {
             let mut param_callee_counts: BTreeMap<DefinitionId, usize> = BTreeMap::new();
             for (&callee_id, fwd_defs) in &callee_forwarded {
@@ -312,7 +312,7 @@ pub(super) fn check_parameter_trampoline(
                     ),
                 )
                 .with_help(
-                    "move single-caller helpers into a `where` block with `&up(mut state)` or bundle the shared state into a `SharedObject` receiver record",
+                    "move single-caller helpers into a `where` block with `&up(mut state)` or bundle the shared state into a `Writable` receiver record",
                 );
             }
         }

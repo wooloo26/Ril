@@ -46,16 +46,16 @@ fn generic_clone_domain_survives_separate_compilation() {
         ("library/copy.ril", source.as_slice()),
         ("library/copy.rili", interface.as_slice()),
     ] {
-        for (ty, expected) in [
-            ("[]int", None),
-            ("int", Some(lang_source::diag::Code::E0306)),
+        for (ty, ret, expected) in [
+            ("[]int", "new []int", None),
+            ("int", "int", Some(lang_source::diag::Code::E0306)),
         ] {
             let mut client = VirtualPackage::new(Unit::Lib);
             client.insert(mount.into(), bytes.to_vec());
             client.insert(
                 client.entry.clone(),
                 format!(
-                    "use library/copy\nfn run(value: {ty}) -> new {ty} {{ Copy::duplicate(value) }}"
+                    "use library/copy\nfn run(value: {ty}) -> {ret} {{ Copy::duplicate(value) }}"
                 )
                 .into_bytes(),
             );
@@ -773,17 +773,17 @@ fn opaque_new_and_omitted_plain_return_sources_survive_separate_compilation() {
     use lang_source::diag::Code;
 
     let source = br#"
-pub let type Boxed(.{ items: []int })
-pub type Wrap = .{ items: []int }
+pub type Boxed(.{ items: []int })
+pub type Wrap = .{ var tag: int, items: []int }
 let global_items = [1, 2, 3]
 pub fn wrap_global() -> new Wrap {
-    Wrap.{ items: global_items }
+    Wrap.{ var tag: 0, items: global_items }
 }
 pub fn wrap_plain(xs: []int) -> new Wrap {
-    Wrap.{ items: xs }
+    Wrap.{ var tag: 0, items: xs }
 }
-pub fn wrap_let_type(b: Boxed) -> new Wrap {
-    Wrap.{ items: b.items }
+pub fn wrap_plain_nominal(b: Boxed) -> new Wrap {
+    Wrap.{ var tag: 0, items: b.items }
 }
 "#;
     let mut provider = VirtualPackage::new(Unit::Lib);
@@ -812,8 +812,8 @@ pub fn wrap_let_type(b: Boxed) -> new Wrap {
             ("global", "Opaque::wrap_global()"),
             ("plain", "Opaque::wrap_plain([1, 2])"),
             (
-                "let_type",
-                "Opaque::wrap_let_type(Opaque::Boxed::(.{ items: [1, 2] }))",
+                "plain_nominal",
+                "Opaque::wrap_plain_nominal(Opaque::Boxed::(.{ items: [1, 2] }))",
             ),
         ] {
             let mut client = VirtualPackage::new(Unit::Lib);
@@ -821,7 +821,7 @@ pub fn wrap_let_type(b: Boxed) -> new Wrap {
             client.insert(
                 client.entry.clone(),
                 format!(
-                    "use library/opaque\nfn bad() -> int {{\n    let mut w: .{{ mut items: []int }} = {call}\n    Array::push(mut w.items, 9)\n    w.items[0]\n}}\n"
+                    "use library/opaque\nfn bad() -> int {{\n    let mut w: .{{ var tag: int, mut items: []int }} = {call}\n    Array::push(mut w.items, 9)\n    w.items[0]\n}}\n"
                 )
                 .into_bytes(),
             );

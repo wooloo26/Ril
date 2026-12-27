@@ -617,7 +617,7 @@ pub fn forward_items(base: Pair, edit: EditItems) -> Pair {
 pub fn forwarder() -> fn(Pair, Update) -> Pair {
     \base: Pair, edit: Update -> derive(base, draft) { edit(mut draft.left) }
 }
-pub fn updater(first: Action) &capture &return(first) -> new Update {
+pub fn updater(first: Action) &capture &return(first) -> Update {
     \mut left: []Action -> { Array::push(mut left, first); Array::push(mut left, freeze) }
 }
 pub fn finished() -> Pair {
@@ -647,7 +647,7 @@ pub fn forward_state(base: []int, mut edit: StateUpdate) -> []int {
         forwarding.entry.clone(),
         br#"
 use library/updates
-pub fn updater(first: Updates::Action) &capture &return(first) -> new Updates::Update {
+pub fn updater(first: Updates::Action) &capture &return(first) -> Updates::Update {
     Updates::updater(first)
 }
 pub fn forward(base: Updates::Pair, edit: Updates::Update) -> Updates::Pair {
@@ -939,7 +939,7 @@ fn bad(f: fn() -> int) -> int { DetachIface::run_detach(f) }
             br#"
 use library/detach_iface
 use std/sys
-fn bad() @io -> new !<(), Sys::AllocErr> {
+fn bad() @io -> !<(), Sys::AllocErr> {
     let Ok(mut arena) = Sys::Arena::create(4096) else { Sys::exit(12) }
     defer Sys::Arena::free(arena)
     with Sys::Arena::frame(mut arena)

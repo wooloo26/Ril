@@ -423,19 +423,19 @@ impl Checker<'_> {
                 ty
             }
             "?" => self.propagate(env, ty, op.span),
-            "ref" | "^mut" if self.is_value_ty(env, &ty) => {
+            "ref" | "^mut"
+                if !matches!(
+                    self.ast(env.ctx.file).expr(value).value,
+                    syntax::Expr::Closure { .. }
+                ) && self.is_non_writable_ty(env, &ty)
+                    && !(op.value == "ref"
+                        && self.is_must_consume_ty(env, &ty)
+                        && !self.is_no_borrow_ty(env, &ty)) =>
+            {
                 self.error(
                     Code::E0402,
                     op.span,
-                    "value types do not have live access modes",
-                );
-                ty
-            }
-            "^mut" if self.is_let_type_ty(env, &ty) => {
-                self.error(
-                    Code::E0402,
-                    op.span,
-                    "let type cannot carry shared ^mut access",
+                    "non-writable types do not have live access modes",
                 );
                 ty
             }

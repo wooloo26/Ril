@@ -404,12 +404,12 @@ pub fn store(mut shelf: Shelf, ^mut value: Cell, choose_first: bool) &^mut -> ()
 
 -- @case alias_call_forwards_a_via_member_reception compile-fail E0520
 fn change(via value: Cell) -> () { value.count += 1 }
-fn relay(mut shelf: .{ via item: Cell }) -> () {
+fn relay(mut shelf: .{ var tag: int, via item: Cell }) -> () {
     let write = change
     write(shelf.item)
 }
 fn invalid() -> () {
-    let mut shelf = .{ item: Cell.{ count: 42 } }
+    let mut shelf = .{ var tag: 0, item: Cell.{ count: 42 } }
     relay(mut shelf)
     -- ^ E0520
 }
@@ -426,7 +426,7 @@ pub fn store(mut shelf: Shelf, ^mut value: Cell, n: int) &^mut -> () {
 
 -- @case propagation_can_exit_before_a_storage_update compile-pass
 pub type Shelf = .{ var ^mut item: Cell }
-pub fn store(mut shelf: Shelf, ^mut value: Cell, status: !<(), str>) &^mut -> new !<(), str> {
+pub fn store(mut shelf: Shelf, ^mut value: Cell, status: !<(), str>) &^mut -> !<(), str> {
     status?
     shelf.item = ^mut value
     Ok()
@@ -797,8 +797,8 @@ fn run() -> int {
 }
 
 -- @case anonymous_callable_binds_its_own_via_member compile-pass
-fn run(ref holder: .{ child: Cell }) -> int {
-    let read = \ref item: .{ via child: Cell } -> { let via local = item.child; local.count }
+fn run(ref holder: .{ var tag: int, child: Cell }) -> int {
+    let read = \ref item: .{ var tag: int, via child: Cell } -> { let via local = item.child; local.count }
     read(ref holder)
 }
 
@@ -812,8 +812,8 @@ fn invalid() -> () {
 
 -- @case local_composite_via_closure_rejects_read_only_input compile-fail E0520
 fn invalid() -> () {
-    let change = \mut holder: .{ via child: Cell } -> { holder.child.count += 1 }
-    let mut holder = .{ child: Cell.{ count: 42 } }
+    let change = \mut holder: .{ var tag: int, via child: Cell } -> { holder.child.count += 1 }
+    let mut holder = .{ var tag: 0, child: Cell.{ count: 42 } }
     change(mut holder)
     -- ^ E0520
 }
@@ -1032,16 +1032,16 @@ fn invalid(ref item: Cell, mut shelf: Shelf) -> () {
 }
 
 -- @case record_member_via_can_be_bound_and_forwarded compile-pass
-fn select(ref holder: .{ via child: Cell }) -> infer Cell {
+fn select(ref holder: .{ var tag: int, via child: Cell }) -> infer Cell {
     let via child = holder.child
     child
 }
-pub fn select_again(ref holder: .{ via child: Cell }) -> infer Cell {
+pub fn select_again(ref holder: .{ var tag: int, via child: Cell }) -> infer Cell {
     let via child = select(ref holder)
     child
 }
 fn inspect() -> int {
-    let holder = .{ child: Cell.{ count: 42 } }
+    let holder = .{ var tag: 0, child: Cell.{ count: 42 } }
     let selected = select_again(ref holder)
     selected.count
 }
@@ -1059,9 +1059,9 @@ fn invalid(ref holder: .{ ref child: Cell }) -> int {
 }
 
 -- @case record_member_via_write_rejects_immutable_schema compile-fail E0520
-fn change(mut holder: .{ via child: Cell }) -> () { holder.child.count += 1 }
+fn change(mut holder: .{ var tag: int, via child: Cell }) -> () { holder.child.count += 1 }
 fn invalid() -> () {
-    let mut holder = .{ child: Cell.{ count: 42 } }
+    let mut holder = .{ var tag: 0, child: Cell.{ count: 42 } }
     change(mut holder)
     -- ^ E0520
 }
@@ -1077,10 +1077,10 @@ fn run() -> int {
 }
 
 -- @case forwarding_records_propagates_member_write_requirements compile-fail E0520
-fn change(mut holder: .{ via child: Cell }) -> () { holder.child.count += 1 }
-fn forward(mut holder: .{ via child: Cell }) -> () { change(mut holder) }
+fn change(mut holder: .{ var tag: int, via child: Cell }) -> () { holder.child.count += 1 }
+fn forward(mut holder: .{ var tag: int, via child: Cell }) -> () { change(mut holder) }
 fn invalid() -> () {
-    let mut holder = .{ child: Cell.{ count: 42 } }
+    let mut holder = .{ var tag: 0, child: Cell.{ count: 42 } }
     forward(mut holder)
     -- ^ E0520
 }
@@ -1098,18 +1098,18 @@ fn invalid() -> () {
 
 -- @case forwarding_a_member_to_a_root_via_writer_restricts_its_schema compile-fail E0520
 fn change(via child: Cell) -> () { child.count += 1 }
-fn forward(mut holder: .{ via child: Cell }) -> () { change(holder.child) }
+fn forward(mut holder: .{ var tag: int, via child: Cell }) -> () { change(holder.child) }
 fn invalid() -> () {
-    let mut holder = .{ child: Cell.{ count: 42 } }
+    let mut holder = .{ var tag: 0, child: Cell.{ count: 42 } }
     forward(mut holder)
     -- ^ E0520
 }
 
 -- @case explicit_mut_reception_restricts_the_member_schema compile-fail E0520
 fn change(mut child: Cell) -> () { child.count += 1 }
-fn forward(mut holder: .{ via child: Cell }) -> () { change(mut holder.child) }
+fn forward(mut holder: .{ var tag: int, via child: Cell }) -> () { change(mut holder.child) }
 fn invalid() -> () {
-    let mut holder = .{ child: Cell.{ count: 42 } }
+    let mut holder = .{ var tag: 0, child: Cell.{ count: 42 } }
     forward(mut holder)
     -- ^ E0520
 }
@@ -1354,7 +1354,7 @@ pub type Token sub (int)
 pub fn make(x: int) -> Token { Token::(x) }
 -- @revision
 pub type Token sub (.{ id: int })
-pub fn make(x: int) -> new Token { Token::(.{ id: x }) }
+pub fn make(x: int) -> Token { Token::(.{ id: x }) }
 
 -- @case opaque_value_to_value_preserves_compatibility compat-pass
 -- @baseline

@@ -10,7 +10,7 @@ use std/process
 use std/time
 use pkg/common
 
-let type BenchResult(.{
+type BenchResult(.{
     name: str,
     suite: str,
     compile_ms: f64,
@@ -21,7 +21,7 @@ let type BenchResult(.{
     gc: ?Common::GcReport,
 })
 
-let type BenchCfg(.{
+type BenchCfg(.{
     ril_bin: str,
     build_flags: []str,
     tmp_root: str,
@@ -53,7 +53,7 @@ fn format_gc_suffix(gc: ?Common::GcReport) -> str {
 fn run_one(
     cfg: BenchCfg,
     entry: Common::BenchEntry,
-) @Fs::Read @Time::Clock @Process::Runner -> new !<BenchResult, str> {
+) @Fs::Read @Time::Clock @Process::Runner -> !<BenchResult, str> {
     let exe = Path::join(cfg.tmp_root, "{entry.suite}_{entry.stem}.bin")
     let flags = Common::build_flags_for_suite(cfg.build_flags, entry.suite)
     let compile_ms = Common::build_ril_bench(cfg.ril_bin, flags, entry.path, exe)?

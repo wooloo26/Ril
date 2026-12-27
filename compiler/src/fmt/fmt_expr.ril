@@ -36,12 +36,12 @@ type PipeStepKind {
     DeriveStep(Name, ExprId)
 }
 
-let type PipeStep(.{
+type PipeStep(.{
     kind: PipeStepKind,
     pipe_span: Span,
 })
 
-let type MappedRecSpec(.{
+type MappedRecSpec(.{
     name: ?Path,
     storage: Storage,
     pattern: PatternId,

@@ -46,6 +46,14 @@ impl Datum {
         datum
     }
 
+    pub(crate) fn immutable_alloc(span: Span, region: AllocRegion) -> Self {
+        let mut datum = Self::source_in(span, Access::Immutable, false, region);
+        for root in &mut datum.roots {
+            root.region = Region::allocation(span);
+        }
+        datum
+    }
+
     pub(crate) fn opaque_new(span: Span) -> Self {
         let mut datum = Self::source(span, Access::Mut, true);
         for root in &mut datum.roots {
@@ -152,12 +160,32 @@ impl Datum {
         }
     }
 
+    pub(crate) fn promote_trivially_fresh(&mut self) {
+        if !self.trivially_fresh {
+            return;
+        }
+        self.trivially_fresh = false;
+        self.requires_new = true;
+        for root in &mut self.roots {
+            root.fix_mode(Access::Mut);
+            root.new = true;
+        }
+        for member in self.members.values_mut() {
+            member.promote_trivially_fresh();
+        }
+    }
+
     pub(crate) fn joined(mut self, mut other: Self) -> Self {
         if self.ptr_eq(&other) {
             return self;
         }
         let self_empty = self.roots.is_empty() && self.members.is_empty();
         let other_empty = other.roots.is_empty() && other.members.is_empty();
+        if self.trivially_fresh && other.requires_new {
+            self.promote_trivially_fresh();
+        } else if other.trivially_fresh && self.requires_new {
+            other.promote_trivially_fresh();
+        }
         if self.requires_new
             && !other.requires_new
             && !other.roots.is_empty()
@@ -239,6 +267,11 @@ impl Datum {
             (true, false) => other.requires_new,
             (false, true) => this.requires_new,
             _ => this.requires_new && other.requires_new,
+        };
+        this.trivially_fresh = match (self_empty, other_empty) {
+            (true, false) => other.trivially_fresh,
+            (false, true) => this.trivially_fresh,
+            _ => this.trivially_fresh && other.trivially_fresh,
         };
         this.latent_effects.append(&mut other.latent_effects);
         this.latent_operations.append(&mut other.latent_operations);
@@ -382,6 +415,7 @@ impl Datum {
             .collect();
         let mut member = Self::from_inner(DatumInner {
             requires_new: self.requires_new && roots.iter().all(|root| root.new),
+            trivially_fresh: self.trivially_fresh && !self.requires_new,
             roots,
             ..DatumInner::default()
         });
@@ -398,13 +432,16 @@ impl Datum {
         }
         if self.roots.iter().all(|root| !root.mode.writes()) {
             if self.roots.iter().all(|root| root.mode == Access::Immutable) {
+                let keep_trivially_fresh = self.trivially_fresh && member.trivially_fresh;
                 member.freeze();
+                member.trivially_fresh = keep_trivially_fresh;
             } else {
                 member.transform(&mut |origin| {
                     origin.fix_mode(Access::Ref.project(origin.mode));
                     origin.new = false;
                 });
                 member.requires_new = false;
+                member.trivially_fresh = false;
             }
         }
     }

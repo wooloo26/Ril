@@ -210,6 +210,10 @@ impl Region {
         matches!(member, Coordinate::ArrayTail(_)).then_some(parent)
     }
 
+    pub(crate) fn is_allocation(&self) -> bool {
+        self.instance != RegionInstance::Source
+    }
+
     pub(crate) fn allocation_root(&self) -> Self {
         let mut root = self.clone();
         root.selection.clear();
@@ -506,6 +510,7 @@ pub(super) struct DatumInner {
     pub(super) results: BTreeSet<ResultReference>,
     pub(super) linear: BTreeSet<LinearOccurrence>,
     pub requires_new: bool,
+    pub trivially_fresh: bool,
     pub latent_effects: BTreeSet<String>,
     pub latent_operations: BTreeSet<(lang_hir::DefinitionId, String)>,
     pub latent_effect_vars: BTreeSet<lang_hir::DefinitionId>,

@@ -658,25 +658,15 @@ impl Checker<'_> {
                     "no-borrow member cannot carry live access",
                 );
             } else if matches!(mode.mode, Mode::Mut | Mode::Shared | Mode::Ref)
-                && self.is_value_ty(env, &typed)
+                && self.is_non_writable_ty(env, &typed)
             {
                 self.error(
                     Code::E0402,
                     span,
-                    "value-type members cannot carry live access",
+                    "non-writable members cannot carry live access",
                 );
-            } else if matches!(mode.mode, Mode::Mut | Mode::Shared)
-                && self.is_let_type_ty(env, &typed)
-            {
-                self.error(
-                    Code::E0402,
-                    span,
-                    "let type members cannot carry mutable or shared ^mut access",
-                );
-            } else if mode.mode == Mode::Via && self.is_let_type_ty(env, &typed) {
-                self.error(Code::E0550, span, "via is invalid on a let type member");
-            } else if mode.mode == Mode::Via && self.is_value_only_ty(env, &typed) {
-                self.error(Code::E0550, span, "via is redundant on a value-type member");
+            } else if mode.mode == Mode::Via && self.is_non_writable_ty(env, &typed) {
+                self.error(Code::E0550, span, "via is invalid on a non-writable member");
             }
         }
         Member { mode, ty: typed }
@@ -1164,7 +1154,6 @@ impl Checker<'_> {
             kind,
             rep_vis: decl.rep_vis,
             is_linear: decl.is_linear,
-            is_let: decl.is_let,
             defining_scope: def.scope,
             visibility: def.visibility,
             arguments,
@@ -1186,7 +1175,6 @@ impl Checker<'_> {
             kind: AdtKind::Sum,
             rep_vis: lang_syntax::syntax::RepVisibility::Transparent,
             is_linear: false,
-            is_let: false,
             defining_scope: def.scope,
             visibility: def.visibility,
             arguments,
@@ -1249,17 +1237,28 @@ impl Checker<'_> {
             if let Variant::Constructor { name, payload, .. } = variant
                 && name.value == def.name.value
             {
-                let param_mode = if decl.is_let { Mode::Plain } else { Mode::Via };
-                let result_mode = if decl.is_let { Mode::Plain } else { Mode::New };
+                let result_mode = if self.is_non_writable_ty(env, &adt) {
+                    Mode::Plain
+                } else {
+                    Mode::New
+                };
                 return if let Some(payload) = payload {
                     let params = payload
                         .iter()
-                        .map(|&ty| Parameter {
-                            label: None,
-                            ty: self.type_expr(&mut local, ty),
-                            mode: param_mode,
-                            optional: false,
-                            is_meta: false,
+                        .map(|&ty| {
+                            let param_ty = self.type_expr(&mut local, ty);
+                            let param_mode = if self.is_non_writable_ty(&local, &param_ty) {
+                                Mode::Plain
+                            } else {
+                                Mode::Via
+                            };
+                            Parameter {
+                                label: None,
+                                ty: param_ty,
+                                mode: param_mode,
+                                optional: false,
+                                is_meta: false,
+                            }
                         })
                         .collect();
                     Ty::Callable(Arc::new(Callable {

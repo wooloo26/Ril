@@ -668,7 +668,7 @@ use std/testing::assert
 
 type Pair = .{ a |> U32, b |> U32 }
 
-fn make_pair() @io -> new !<Pair, Sys::AllocErr> {
+fn make_pair() @io -> !<Pair, Sys::AllocErr> {
     let Ok(mut arena) = Sys::Arena::create(256) else { Sys::exit(12) }
     defer Sys::Arena::free(arena)
     with Sys::Arena::frame(mut arena)
@@ -1032,11 +1032,11 @@ use std/sys
 
 use c as Host {
     fn sum_bytes(ref buf: Sys::Buffer<U8>) @no(all) -> U32
-    fn checked_score(mode |> U32) @no(io, panic, abort, diverge) -> new !<0..=100, Ffi::Fault>
-    fn mutate_buf(mut buf: Sys::Buffer<U8>, fail: bool) @no(io, panic, abort, diverge) -> new !<(), Ffi::Fault>
+    fn checked_score(mode |> U32) @no(io, panic, abort, diverge) -> !<0..=100, Ffi::Fault>
+    fn mutate_buf(mut buf: Sys::Buffer<U8>, fail: bool) @no(io, panic, abort, diverge) -> !<(), Ffi::Fault>
     fn open_box(val |> I32) @io @no(panic, abort, diverge) -> new !<Ffi::Handle, Ffi::Fault>
-    fn read_box(ref h: Ffi::Handle) @io @no(panic, abort, diverge) -> new !<I32, Ffi::Fault>
-    fn close_box(ref h: Ffi::Handle) @io @no(panic, abort, diverge) -> new !<(), Ffi::Fault>
+    fn read_box(ref h: Ffi::Handle) @io @no(panic, abort, diverge) -> !<I32, Ffi::Fault>
+    fn close_box(ref h: Ffi::Handle) @io @no(panic, abort, diverge) -> !<(), Ffi::Fault>
 }
 
 fn bit(ok: bool, v |> U16) @no(gc, panic, abort, diverge) -> U16 {
@@ -1449,16 +1449,16 @@ use std/sys
 
 type Point = .{ x: int |> U32, y: int |> U32, w: f64 }
 
-fn make_pair(a |> U32, b |> U8) -> new (int |> U32, int |> U8) {
+fn make_pair(a |> U32, b |> U8) -> (int |> U32, int |> U8) {
     let next = if a < 100000 { a + 1 } else { a }
     (next, b)
 }
 
-fn maybe_double(v |> U32) -> new ?(int |> U32) {
+fn maybe_double(v |> U32) -> ?(int |> U32) {
     if v < 1000 { Some(v * 2) } else { None }
 }
 
-fn parse_point(ok: bool, x |> U32, y |> U32) -> new !<Point, int |> U8> {
+fn parse_point(ok: bool, x |> U32, y |> U32) -> !<Point, int |> U8> {
     if ok {
         Ok(.{ x, y, w: 2.5 })
     } else {
@@ -1466,7 +1466,7 @@ fn parse_point(ok: bool, x |> U32, y |> U32) -> new !<Point, int |> U8> {
     }
 }
 
-fn nested_pt(ok: bool, x |> U32, y |> U32) -> new ?Point {
+fn nested_pt(ok: bool, x |> U32, y |> U32) -> ?Point {
     if ok {
         Some(.{ x, y, w: 1.5 })
     } else {
@@ -1586,11 +1586,11 @@ use std/io
 
 type Point = .{ x: int |> U32, y: int |> U32, w: f64 }
 
-fn make_pt(x |> U32, y |> U32) @no(gc) -> new Point {
+fn make_pt(x |> U32, y |> U32) @no(gc) -> Point {
     .{ x, y, w: 3.5 }
 }
 
-fn opt_pt(ok: bool) @no(gc) -> new ?Point {
+fn opt_pt(ok: bool) @no(gc) -> ?Point {
     if ok { Some(make_pt(7, 8)) } else { None }
 }
 
@@ -1633,7 +1633,7 @@ use std/sys
 type Point = .{ x: int |> U32, y: int |> U32 }
 
 eff Lookup {
-    fn find(k |> U32) -> new ?(int |> U32)
+    fn find(k |> U32) -> ?(int |> U32)
 }
 
 fn make_adder(base |> U32) &capture -> fn(int |> U32) @no(gc) -> U32 {
@@ -1648,7 +1648,7 @@ fn pick(flag: bool, a |> U32, b |> U32) &capture -> fn(int |> U32) @no(gc) -> U3
     }
 }
 
-fn make_point_fn(x |> U32) &capture -> fn(int |> U32) @no(gc) -> new Point {
+fn make_point_fn(x |> U32) &capture -> fn(int |> U32) @no(gc) -> Point {
     \y -> .{ x, y }
 }
 
@@ -2271,7 +2271,7 @@ type Shape {
     Rect(f64, f64)
 }
 
-fn make_shape(kind |> U8) -> new Shape {
+fn make_shape(kind |> U8) -> Shape {
     match kind {
         0 -> Shape::Dot
         1 -> Shape::Circle(3.0)
@@ -2530,7 +2530,7 @@ fn outer_helper(n |> U32, mut log: Log) @no(panic, abort, diverge) -> U32 {
     push_many(n, mut log)
 }
 
-fn run_fixed_ok() @no(Eff::Unbounded) -> new !<U32, Sys::AllocErr> {
+fn run_fixed_ok() @no(Eff::Unbounded) -> !<U32, Sys::AllocErr> {
     let mut backing: [512]U8 = [in(let _, 0..512) -> 0]
     let mut log: Log = Log.{ a: 0, b: 0, c: 0, d: 0 }
     with Sys::Arena::fixed(mut backing)
@@ -2538,14 +2538,14 @@ fn run_fixed_ok() @no(Eff::Unbounded) -> new !<U32, Sys::AllocErr> {
     if log.a == 1 && log.b == 2 && log.c == 3 && v == 15 { v } else { 0 }
 }
 
-fn run_fixed_oom(mut log: Log) @no(Eff::Unbounded) -> new !<U32, Sys::AllocErr> {
+fn run_fixed_oom(mut log: Log) @no(Eff::Unbounded) -> !<U32, Sys::AllocErr> {
     let mut backing: [64]U8 = [in(let _, 0..64) -> 0]
     with Sys::Arena::fixed(mut backing)
     defer { log.d = 4 }
     outer_helper(64, mut log)
 }
 
-fn run_dual_arena() @no(gc, panic, abort, diverge) -> new !<U32, Sys::AllocErr> {
+fn run_dual_arena() @no(gc, panic, abort, diverge) -> !<U32, Sys::AllocErr> {
     with Sys::Arena::scoped(4096)
     let mut out_pts: []Pt = Array::with_capacity(8)
     let inner_res: !<Nat, Sys::AllocErr> = {
@@ -2740,7 +2740,7 @@ use std/sys
 
 type Holder = .{ items: []U32 }
 
-fn wrap_items(items: []U32) -> new Holder {
+fn wrap_items(items: []U32) -> Holder {
     .{ items }
 }
 
@@ -2786,7 +2786,7 @@ fn main() -> () {
             r#"
 use std/sys
 
-fn bad() -> new !<Sys::RegionToken, Sys::AllocErr> {
+fn bad() -> !<Sys::RegionToken, Sys::AllocErr> {
     with Sys::Arena::scoped(1024) as ref outer
     outer
 }
@@ -2805,7 +2805,7 @@ fn main() -> () {
             r#"
 use std/sys
 
-fn bad() @no(alloc) -> new !<U32, Sys::AllocErr> {
+fn bad() @no(alloc) -> !<U32, Sys::AllocErr> {
     with Sys::Arena::scoped(256)
     42
 }
@@ -2867,7 +2867,7 @@ use std/ffi
 type ResTag
 
 use c as Host {
-    fn open_res() @io @no(panic, abort, diverge) -> new !<Ffi::OwnedHandle<ResTag>, Ffi::Fault>
+    fn open_res() @io @no(panic, abort, diverge) -> !<Ffi::OwnedHandle<ResTag>, Ffi::Fault>
 }
 
 fn main() @io -> () {
@@ -2887,7 +2887,7 @@ use std/ffi
 type ResTag
 
 use c as Host {
-    fn open_res() @io @no(panic, abort, diverge) -> new !<Ffi::OwnedHandle<ResTag>, Ffi::Fault>
+    fn open_res() @io @no(panic, abort, diverge) -> !<Ffi::OwnedHandle<ResTag>, Ffi::Fault>
     fn close_res(h: Ffi::OwnedHandle<ResTag>) @io @no(panic, abort, diverge) -> ()
 }
 

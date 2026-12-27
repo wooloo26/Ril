@@ -326,7 +326,11 @@ impl Analyzer<'_> {
                     .any(|origin| origin.draft.is_some())
                 {
                     self.error(Code::E0607, span, "draft cannot satisfy a new parameter");
-                } else if !value.requires_new {
+                } else if !value.requires_new
+                    && !value.trivially_fresh
+                    && !(self.program.is_writable(self.ty(span)) == Some(false)
+                        && !self.program.is_must_consume(self.ty(span)))
+                {
                     let mut diag = Diagnostic::error(
                         Code::E0548,
                         span,

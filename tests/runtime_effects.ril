@@ -57,7 +57,7 @@ fn main() -> () {
 -- @expect-stdout first
 use std/io
 type Resource sub (.{ message: str })
-fn acquire(message: str) -> new Resource { Resource::(.{ message }) }
+fn acquire(message: str) -> Resource { Resource::(.{ message }) }
 fn close(resource: Resource) @Io::Console -> () { Io::println(resource.message) }
 fn main() @io -> () {
     with Io::host
@@ -229,7 +229,7 @@ fn main() @io -> () {
 }
 
 -- @case derive_receives_via_snapshots_through_projections_and_callbacks run-pass backend=both
-type Cell = .{ count: int }
+type Cell = .{ var count: int }
 fn forward(
     action: fn(via .{ via item: Cell, var stamp: int }) -> Cell,
     via box: .{ via item: Cell, var stamp: int },
@@ -286,8 +286,8 @@ fn main() @io -> () {
 use std/io
 type Basic { First }
 type Extended { ..Basic; Second }
-fn first() -> new !<int, Basic> { Err(Basic::First) }
-fn second() -> new !<int, Extended> { Ok(3) }
+fn first() -> !<int, Basic> { Err(Basic::First) }
+fn second() -> !<int, Extended> { Ok(3) }
 fn main() @io -> () {
     with Io::host
     let sum = \-> {
@@ -407,7 +407,7 @@ fn main() -> () {
 
 -- @case isolated_closure_in_new_return_handles_its_own_panic run-pass backend=both
 use std/panic
-fn protected(values: []int) -> new !<int, Panic::Error> {
+fn protected(values: []int) -> !<int, Panic::Error> {
     Panic::recover \-> {
         match values?[1] {
             Some(v) -> v
@@ -625,7 +625,7 @@ eff Stop { fn halt(v: int) @ctl -> () }
 eff Step { fn pause() @ctl -> () }
 eff Log { fn record(msg: str) -> () }
 
-type Suspended { Done(int); Paused(Ctl<fn() @Fail @Log -> new Suspended>) }
+type Suspended { Done(int); Paused(Ctl<fn() @Fail @Log -> Suspended>) }
 
 fn main() -> () {
     let mut trace: []str = []
@@ -691,7 +691,7 @@ eff Rand {
     fn ask_below(hi |> Positive) @ctl -> int |> Below<hi>
 }
 
-fn pick_both<T>(xs: []T |> NonEmpty) @Rand &return(xs) -> new (T, T) {
+fn pick_both<T>(xs: []T |> NonEmpty) @Rand &return(xs) -> (T, T) {
     let i = Rand::next_below(len(xs))
     let j = Rand::ask_below(len(xs))
     (xs[i], xs[j])
@@ -773,7 +773,7 @@ fn main() -> () {
 
 -- @case spread_effect_discharged_on_callable_with_new_return_and_shared_handlers run-pass backend=both
 eff BoxOps {
-    fn make_pair(a: int, b: int) -> new (int, int)
+    fn make_pair(a: int, b: int) -> (int, int)
 }
 
 eff Counter {
@@ -842,7 +842,7 @@ fn early_return(flag: bool) -> int {
     Alpha::get_a() + Beta::get_b()
 }
 
-fn early_prop(flag: bool) -> new !<int, str> {
+fn early_prop(flag: bool) -> !<int, str> {
     with with_combined(30)
     let x = if flag { Err("stop") } else { Ok(Alpha::get_a()) }?
     Ok(x + Beta::get_b())
@@ -878,7 +878,7 @@ fn maybe_update(user: User, fallback: User, abort: bool, mut log: []int) -> User
     }
 }
 
-fn prop_update(user: User, fail: bool, mut log: []int) -> new !<User, str> {
+fn prop_update(user: User, fail: bool, mut log: []int) -> !<User, str> {
     let next = derive(user, u) {
         defer Array::push(mut log, 2)
         u.age = 777

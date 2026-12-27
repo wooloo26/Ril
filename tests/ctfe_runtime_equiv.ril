@@ -129,7 +129,7 @@ meta fn transform_m(p: Point, dx: int) -> (int, int) {
     (moved.x + p.x, moved.y - p.y)
 }
 
-fn transform_r(p: Point, dx: int) -> new (int, int) {
+fn transform_r(p: Point, dx: int) -> (int, int) {
     let moved = p |> derive(d) {
         d.x += dx
         d.y *= 2
@@ -251,7 +251,7 @@ meta fn checked_div_m(a: int, b: int) -> !<int, str> {
     }
 }
 
-fn checked_div_r(a: int, b: int) -> new !<int, str> {
+fn checked_div_r(a: int, b: int) -> !<int, str> {
     if b == 0 {
         Err("zero")
     } else {
@@ -268,7 +268,7 @@ meta fn run_all_m(n: int) -> (int, str, bool) {
     (eval_expr_m(tree), classify_m(n), ok)
 }
 
-fn run_all_r(n: int) -> new (int, str, bool) {
+fn run_all_r(n: int) -> (int, str, bool) {
     let tree = Expr::Add(Expr::Lit(n), Expr::Neg(Expr::Lit(3)))
     let ok = match checked_div_r(n, 2) {
         Ok(v) -> v > 0

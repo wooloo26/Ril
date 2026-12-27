@@ -540,15 +540,13 @@ impl Checker<'_> {
                 let is_no_borrow = self.is_no_borrow_ty(env, &ty);
                 let is_linear_root = self.is_linear_root_ty(env, &ty);
                 let is_user_linear = is_linear_root && !is_no_borrow;
-                let is_let_type = matches!(
-                    param.mode,
-                    Mode::Mut | Mode::Shared | Mode::New | Mode::Via
-                ) && self.is_let_type_ty(env, &ty);
+                let is_non_writable = self.is_non_writable_ty(env, &ty);
+                let is_borrowable_must_consume =
+                    param.mode == Mode::Ref && self.is_must_consume_ty(env, &ty) && !is_no_borrow;
                 if matches!(param.mode, Mode::Ref | Mode::Mut | Mode::Shared)
                     && (is_no_borrow
                         || (is_user_linear && param.mode == Mode::Shared)
-                        || (!is_user_linear && self.is_value_ty(env, &ty))
-                        || (is_let_type && matches!(param.mode, Mode::Mut | Mode::Shared)))
+                        || (!is_user_linear && !is_borrowable_must_consume && is_non_writable))
                 {
                     let span = param.name.as_ref().map_or(result_span, |name| name.span);
                     self.error(
@@ -558,29 +556,28 @@ impl Checker<'_> {
                             "non-borrowable linear type cannot carry an access mode"
                         } else if is_user_linear {
                             "linear type cannot carry shared ^mut access"
-                        } else if is_let_type {
-                            "let type parameter cannot carry mutable or shared ^mut access"
                         } else {
-                            "value-type parameter cannot carry live access"
+                            "non-writable type parameter cannot carry live access"
                         },
                     );
                 }
-                if param.mode == Mode::New && (is_linear_root || is_let_type) {
+                if param.mode == Mode::New && (is_linear_root || is_non_writable) {
                     let span = param.name.as_ref().map_or(result_span, |name| name.span);
                     self.error(
                         Code::E0411,
                         span,
                         if is_no_borrow {
                             "non-borrowable linear type does not use new mode"
-                        } else if is_let_type {
-                            "let type does not use new mode"
-                        } else {
+                        } else if is_linear_root {
                             "linear type does not use new mode"
+                        } else {
+                            "non-writable type does not use new mode"
                         },
                     );
                 }
                 if param.mode == Mode::Via
-                    && (self.is_value_only_ty(env, &ty) || is_linear_root || is_let_type)
+                    && ((is_non_writable && !matches!(ty.erased_base(), Ty::Callable(_)))
+                        || is_linear_root)
                 {
                     let span = param.name.as_ref().map_or_else(
                         || {
@@ -597,10 +594,8 @@ impl Checker<'_> {
                             "via is invalid on a non-borrowable linear parameter"
                         } else if is_user_linear {
                             "via is invalid on a linear parameter"
-                        } else if is_let_type {
-                            "via is invalid on a let type parameter"
                         } else {
-                            "via is redundant on a value-type parameter"
+                            "via is invalid on a non-writable parameter"
                         },
                     );
                 }
@@ -781,13 +776,13 @@ impl Checker<'_> {
                 result_span,
                 "linear type cannot carry a return access mode",
             );
-        } else if matches!(signature.result_mode, Mode::New | Mode::Shared)
-            && self.is_let_type_ty(env, &result)
+        } else if matches!(signature.result_mode, Mode::New | Mode::Ref | Mode::Shared)
+            && self.is_non_writable_ty(env, &result)
         {
             self.error(
                 Code::E0546,
                 result_span,
-                "let type cannot carry a new or ^mut return mode",
+                "non-writable type cannot carry a live or new return mode",
             );
         }
         let open_effects = signature.obligations.open_effects || effect_row.open;

@@ -11,13 +11,13 @@ use std/process
 use std/time
 use pkg/common
 
-let type ToolAvailability(.{
+type ToolAvailability(.{
     has_gcc: bool,
     has_rustc: bool,
     has_python: bool,
 })
 
-let type CompareCfg(.{
+type CompareCfg(.{
     root: str,
     ril_bin: str,
     build_flags: []str,
@@ -29,7 +29,7 @@ let type CompareCfg(.{
     tools: ToolAvailability,
 })
 
-pkg let type CompareRecord(.{
+pkg type CompareRecord(.{
     name: str,
     suite: str,
     compile_ms: f64,
@@ -64,7 +64,7 @@ fn detect_tools(ril_only: bool) @Process::Runner -> ToolAvailability {
     })
 }
 
-let type RefSpec(.{
+type RefSpec(.{
     available: bool,
     src: str,
     exe: str,
@@ -77,7 +77,7 @@ fn run_compiled_ref(
     cfg: CompareCfg,
     spec: RefSpec,
     name: str,
-) @Fs::Read @Time::Clock @Process::Runner -> new !<?f64, str> {
+) @Fs::Read @Time::Clock @Process::Runner -> !<?f64, str> {
     if !spec.available || !Fs::is_file(spec.src) {
         return Ok(None)
     }
@@ -94,7 +94,7 @@ fn run_c_ref(
     cfg: CompareCfg,
     name: str,
     compare_dir: str,
-) @Fs::Read @Time::Clock @Process::Runner -> new !<?f64, str> {
+) @Fs::Read @Time::Clock @Process::Runner -> !<?f64, str> {
     let src = Path::join(Path::join(compare_dir, "c"), "{name}.c")
     let exe = Path::join(cfg.tmp_root, "{name}_c")
     run_compiled_ref(
@@ -115,7 +115,7 @@ fn run_rust_ref(
     cfg: CompareCfg,
     name: str,
     compare_dir: str,
-) @Fs::Read @Time::Clock @Process::Runner -> new !<?f64, str> {
+) @Fs::Read @Time::Clock @Process::Runner -> !<?f64, str> {
     let src = Path::join(Path::join(compare_dir, "rust"), "{name}.rs")
     let exe = Path::join(cfg.tmp_root, "{name}_rs")
     run_compiled_ref(
@@ -136,7 +136,7 @@ fn run_python_ref(
     cfg: CompareCfg,
     name: str,
     compare_dir: str,
-) @Fs::Read @Time::Clock @Process::Runner -> new !<?f64, str> {
+) @Fs::Read @Time::Clock @Process::Runner -> !<?f64, str> {
     let py_src = Path::join(Path::join(compare_dir, "python"), "{name}.py")
     if !cfg.tools.has_python || !Fs::is_file(py_src) {
         return Ok(None)
@@ -154,7 +154,7 @@ fn run_python_ref(
 fn run_ril_c_target(
     cfg: CompareCfg,
     entry: Common::BenchEntry,
-) @Fs::Read @Time::Clock @Process::Runner -> new !<(?f64, ?f64), str> {
+) @Fs::Read @Time::Clock @Process::Runner -> !<(?f64, ?f64), str> {
     if entry.suite != "nogc" || !cfg.tools.has_gcc {
         return Ok(None, None)
     }
@@ -169,7 +169,7 @@ fn run_ril_c_target(
 fn run_compare_one(
     cfg: CompareCfg,
     entry: Common::BenchEntry,
-) @Fs::Read @Time::Clock @Process::Runner -> new !<CompareRecord, str> {
+) @Fs::Read @Time::Clock @Process::Runner -> !<CompareRecord, str> {
     let ril_exe = Path::join(cfg.tmp_root, "{entry.suite}_{entry.stem}_ril")
     let flags = Common::build_flags_for_suite(cfg.build_flags, entry.suite)
     let compile_ms = Common::build_ril_bench(cfg.ril_bin, flags, entry.path, ril_exe)?

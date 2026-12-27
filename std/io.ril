@@ -9,11 +9,11 @@ fn print_raw(text: str) @io -> ()
 
 fn eprint_raw(text: str) @io -> ()
 
-fn read_stdin_bytes_raw() @io -> new !<bytes, str>
+fn read_stdin_bytes_raw() @io -> !<bytes, str>
 
-fn read_stdin_line_raw() @io -> new !<?str, str>
+fn read_stdin_line_raw() @io -> !<?str, str>
 
-fn read_stdin_exact_raw(count: int) @io -> new !<bytes, str>
+fn read_stdin_exact_raw(count: int) @io -> !<bytes, str>
 
 -- Console output capability effect for stdout and stderr (available on all targets).
 pub eff Output {
@@ -23,9 +23,9 @@ pub eff Output {
 
 -- Console input capability effect for synchronous stdin reading.
 pub eff Input {
-    fn read_stdin_bytes() -> new !<bytes, str>
-    fn read_stdin_line() -> new !<?str, str>
-    fn read_stdin_exact(count: int) -> new !<bytes, str>
+    fn read_stdin_bytes() -> !<bytes, str>
+    fn read_stdin_line() -> !<?str, str>
+    fn read_stdin_exact(count: int) -> !<bytes, str>
 }
 
 -- Composite console I/O capability effect for stdout, stderr, and stdin.
@@ -54,12 +54,12 @@ pub fn eprintln(text: str) @Output @gc -> () {
 }
 
 -- Reads all remaining bytes from standard input until EOF (`@Io::Input`).
-pub fn read_stdin_bytes() @Input -> new !<bytes, str> {
+pub fn read_stdin_bytes() @Input -> !<bytes, str> {
     Input::read_stdin_bytes()
 }
 
 -- Reads all remaining UTF-8 text from standard input until EOF (`@Io::Input`).
-pub fn read_stdin() @Input @gc -> new !<str, str> {
+pub fn read_stdin() @Input @gc -> !<str, str> {
     let raw = Input::read_stdin_bytes()?
     match String::decode_utf8(raw) {
         Some(text) -> Ok(text)
@@ -69,25 +69,25 @@ pub fn read_stdin() @Input @gc -> new !<str, str> {
 
 -- Reads a single UTF-8 line (including trailing `\n` when present) from standard input,
 -- returning `Ok(None)` at EOF (`@Io::Input`).
-pub fn read_stdin_line() @Input -> new !<?str, str> {
+pub fn read_stdin_line() @Input -> !<?str, str> {
     Input::read_stdin_line()
 }
 
 -- Reads exactly `count` bytes from standard input, returning `Err` on negative count or EOF (`@Io::Input`).
-pub fn read_stdin_exact(count: int) @Input -> new !<bytes, str> {
+pub fn read_stdin_exact(count: int) @Input -> !<bytes, str> {
     Input::read_stdin_exact(count)
 }
 
 -- Captured output returned by `Io::capture`, `Io::captured`, and `Io::captured_stdin`.
-pub let type Captured(.{ stdout: str, stderr: str })
+pub type Captured(.{ stdout: str, stderr: str })
 
 -- Stateful in-memory handler record for `Io::Console` with captured output access.
 pub type ConsoleCapture = .{
     fn print(text: str) &up(^mut) -> (),
     fn eprint(text: str) &up(^mut) -> (),
-    fn read_stdin_bytes() &up(^mut) -> new !<bytes, str>,
-    fn read_stdin_line() &up(^mut) -> new !<?str, str>,
-    fn read_stdin_exact(count: int) &up(^mut) -> new !<bytes, str>,
+    fn read_stdin_bytes() &up(^mut) -> !<bytes, str>,
+    fn read_stdin_line() &up(^mut) -> !<?str, str>,
+    fn read_stdin_exact(count: int) &up(^mut) -> !<bytes, str>,
     fn finish() &up(ref) -> Captured,
 }
 
@@ -105,11 +105,11 @@ pub fn capture(stdin_data: bytes) @gc &capture -> new ConsoleCapture {
         finish: ref do_finish,
     }
 where
-    fn do_read_all() &up(mut cursor) -> new !<bytes, str> {
+    fn do_read_all() &up(mut cursor) -> !<bytes, str> {
         Ok(Bytes::take_rest(mut cursor))
     }
 
-    fn do_read_line() &up(mut cursor) -> new !<?str, str> {
+    fn do_read_line() &up(mut cursor) -> !<?str, str> {
         if Bytes::is_eof(ref cursor) {
             return Ok(None)
         }
@@ -126,7 +126,7 @@ where
         }
     }
 
-    fn do_read_exact(count: int) &up(mut cursor) -> new !<bytes, str> {
+    fn do_read_exact(count: int) &up(mut cursor) -> !<bytes, str> {
         match Bytes::take_exact(mut cursor, count) {
             Some(chunk) -> Ok(chunk)
             None -> Err("unexpected EOF")
@@ -161,7 +161,7 @@ pub fn host<T, @E>(via action: fn() @Console @E & -> infer T) @io @E -> infer T 
 }
 
 -- Executes `action` with `Io::Console` captured into in-memory strings and empty stdin (no `@io`).
-pub fn captured<T, @E>(via action: fn() @Console @E & -> T) @E @gc -> new (T, Captured) {
+pub fn captured<T, @E>(via action: fn() @Console @E & -> T) @E @gc -> (T, Captured) {
     captured_stdin(bytes"", action)
 }
 
@@ -169,7 +169,7 @@ pub fn captured<T, @E>(via action: fn() @Console @E & -> T) @E @gc -> new (T, Ca
 pub fn captured_stdin<T, @E>(
     stdin_data: bytes,
     via action: fn() @Console @E & -> T,
-) @E @gc -> new (T, Captured) {
+) @E @gc -> (T, Captured) {
     let mut cap = capture(stdin_data)
     let res = {
         with Console = mut cap

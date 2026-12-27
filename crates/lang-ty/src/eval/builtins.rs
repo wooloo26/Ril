@@ -574,9 +574,16 @@ impl Checker<'_> {
                 };
                 Ok(Value::Tag(tag.into(), Vec::new()))
             }
-            (ReflectIsSharedObject, [Value::Type(ty)]) => {
+            (ReflectIsWritable, [Value::Type(ty)]) => {
                 let target = self.normalize(ty);
-                match self.is_shared_object_ty(env, &target) {
+                match self.is_writable_ty(env, &target) {
+                    Some(v) => Ok(Value::Bool(v)),
+                    None => Err(Signal::Dependent(span)),
+                }
+            }
+            (ReflectIsComposite, [Value::Type(ty)]) => {
+                let target = self.normalize(ty);
+                match self.is_composite_ty(env, &target) {
                     Some(v) => Ok(Value::Bool(v)),
                     None => Err(Signal::Dependent(span)),
                 }

@@ -7,7 +7,7 @@ use std/path
 use std/process
 use std/time
 
-pkg let type GcReport(.{
+pkg type GcReport(.{
     allocs: int = 0,
     gc_cycles: int = 0,
     gc_pause_ms: f64 = 0.0,
@@ -16,7 +16,7 @@ pkg let type GcReport(.{
     peak_slots: int = 0,
 })
 
-pkg let type SampleStats(.{
+pkg type SampleStats(.{
     median_ms: f64,
     min_ms: f64,
     p95_ms: f64,
@@ -35,7 +35,7 @@ pkg fn fmt_fixed_safe(v: f64, decimals |> 0..=12) -> str {
     }
 }
 
-pkg fn parse_gc_stats(stderr_text: str) -> new ?GcReport {
+pkg fn parse_gc_stats(stderr_text: str) -> ?GcReport {
     recur in(let line, String::lines(stderr_text)) {
         if let Some(rest) = String::strip_prefix(line, "RIL_GC_STATS ") &&
             let Ok(report) = Json::decode<GcReport>(rest) {
@@ -97,7 +97,7 @@ pkg fn run_timed_cmd(
     warmup: int,
     runs: int,
     label: str,
-) @Time::Clock @Process::Runner -> new !<SampleStats, str> {
+) @Time::Clock @Process::Runner -> !<SampleStats, str> {
     let warmup_count = if warmup < 0 { 0 } else { warmup }
     recur in(let _, 0..warmup_count) {
         let warm_out = Process::run_args(program, args)?
@@ -123,7 +123,7 @@ pkg fn run_timed_cmd(
     Ok(stats)
 }
 
-pkg fn collect_gc_stats(exe: str, label: str) @Process::Runner -> new !<?GcReport, str> {
+pkg fn collect_gc_stats(exe: str, label: str) @Process::Runner -> !<?GcReport, str> {
     let stats_cmd = Process::Command::(.{ program: exe, env: ["RIL_GC_STATS": "1"] })
     let stats_out = Process::run(stats_cmd)?
     if !Process::is_ok(stats_out) {
@@ -138,7 +138,7 @@ pkg fn build_ril_bench(
     build_flags: []str,
     bench_file: str,
     exe: str,
-) @Time::Clock @Process::Runner -> new !<f64, str> {
+) @Time::Clock @Process::Runner -> !<f64, str> {
     let frozen_args: []str = {
         let mut args: []str = ["build"]
         Array::extend(mut args, build_flags |> Array::filter(\flag -> flag != ""))
@@ -171,7 +171,7 @@ pkg fn resolve_compiler(root: str, cli_opt: ?str) @Env::Environment @Fs::Read ->
     Path::join(root, "target/debug/ril")
 }
 
-pkg let type BenchEntry(.{
+pkg type BenchEntry(.{
     suite: str,
     stem: str,
     key: str,
@@ -194,7 +194,7 @@ pkg fn binary_size_kb(exe: str) @Fs::Read -> f64 {
     }
 }
 
-pkg fn lookup_baseline(baseline: [str: (f64, f64)], key: str, stem: str) -> new ?(f64, f64) {
+pkg fn lookup_baseline(baseline: [str: (f64, f64)], key: str, stem: str) -> ?(f64, f64) {
     match baseline?[key] {
         Some(v) -> Some(v)
         None -> baseline?[stem]
@@ -264,7 +264,7 @@ pkg fn discover_benches(
     }
 }
 
-pkg fn write_json_file(path: str, payload: str) @Fs::Write -> new !<(), str> {
+pkg fn write_json_file(path: str, payload: str) @Fs::Write -> !<(), str> {
     if let Some(parent) = Path::parent(path) && parent != "" && parent != "." {
         Fs::create_dir_all(parent)?
     }

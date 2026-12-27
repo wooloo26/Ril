@@ -817,7 +817,7 @@ impl Checker<'_> {
             return false;
         }
         let base = self.normalize(rep).erased_base();
-        if self.is_shared_object_ty(env, &base) != Some(true) {
+        if self.is_composite_ty(env, &base) != Some(true) {
             return false;
         }
         if decl.rep_vis == syntax::RepVisibility::Sub {
@@ -830,7 +830,7 @@ impl Checker<'_> {
             for (fname, member) in fields {
                 let needs_sub = member.mode.variable
                     || self.contains_live_member_schema_deep(env, &member.ty, &mut HashSet::new())
-                    || self.is_shared_object_ty(env, &member.ty) == Some(true);
+                    || self.is_writable_ty(env, &member.ty) == Some(true);
                 if needs_sub && fvis_map.get(&fname) != Some(&syntax::RepVisibility::Sub) {
                     return false;
                 }

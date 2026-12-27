@@ -23,7 +23,7 @@ fn escape_diag_msg(msg: str) -> str {
     msg |> String::replace("\n", "\\n") |> String::replace("\t", "\\t")
 }
 
-fn collect_ril_files(root: str, mut out: []str) @Fs::Read -> new !<(), str> {
+fn collect_ril_files(root: str, mut out: []str) @Fs::Read -> !<(), str> {
     let walked = Fs::walk(
         root,
         \name -> name == ".git" || name == "target" || name == "node_modules",
@@ -51,7 +51,7 @@ fn collect_sorted_ril_files(via paths: []str) @Fs::Read @Io::Console -> new !<[]
     Ok(files)
 }
 
-fn read_source_simple(file_path: str) @Fs::Read @Io::Console -> new !<Spans::SourceFile, int> {
+fn read_source_simple(file_path: str) @Fs::Read @Io::Console -> !<Spans::SourceFile, int> {
     let Ok(raw) = Fs::read_bytes(file_path) else {
         Io::eprintln("error: failed to read {file_path}")
         return Err(2)
@@ -220,7 +220,7 @@ fn check_single_parse_file(f: str) @Fs::Read @Io::Console -> bool {
     }
 }
 
-fn parse_fmt_kind(name: str) -> new ?FileKind {
+fn parse_fmt_kind(name: str) -> ?FileKind {
     match name {
         "module" -> Some(FileKind::Module)
         "interface" -> Some(FileKind::Interface)
@@ -242,7 +242,7 @@ fn format_source_by_kind(
     src: Spans::SourceFile,
     kind_name: str,
     diag_exit: int,
-) @Io::Console -> new !<str, int> {
+) @Io::Console -> !<str, int> {
     let formatted = if kind_name == "auto" {
         Fmt::format_source_auto(src)
     } else {

@@ -50,7 +50,7 @@ eff Log {
 
 use std/io
 
-type Res sub (.{ id: int })
+type Res sub (.{ var id: int })
 
 fn close_res(ref r: Res) @Log -> () {
     Log::emit("{Log::tag()}:{r.id}")
@@ -325,7 +325,7 @@ fn find_with_abort_ctl(limit: int, xs: []int, mut log: []str) -> int {
     -1
 }
 
-fn derive_with_specialized_ctl_and_abort(base: Cell) -> new (int, int) {
+fn derive_with_specialized_ctl_and_abort(base: Cell) -> (int, int) {
     let updated = derive(base, d) {
         d.val = {
             with @ctl Stop::halt = \v -> v

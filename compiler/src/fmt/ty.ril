@@ -33,7 +33,7 @@ use pkg/fmt/tokens
 use pkg/spans::(Span)
 use pkg/spans
 
-let type CallablePatSpec(.{
+type CallablePatSpec(.{
     any_params: bool,
     params: [](Mode, TypeId),
     obligations: Obligations,

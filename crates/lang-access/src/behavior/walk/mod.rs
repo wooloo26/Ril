@@ -807,11 +807,11 @@ impl<'a> Collector<'a> {
                         };
                     params_non_flat || ret_non_flat
                 });
-                let returns_shared_obj = call
-                    .is_some_and(|call| self.program.is_shared_object(&call.result) == Some(true));
+                let returns_composite =
+                    call.is_some_and(|call| self.program.is_composite(&call.result) == Some(true));
                 if needs_gc_marshal {
                     self.seed(owner, BKind::Gc, mk_origin());
-                } else if returns_shared_obj {
+                } else if returns_composite {
                     self.seed(owner, BKind::GcAlloc, mk_origin());
                 }
                 return;

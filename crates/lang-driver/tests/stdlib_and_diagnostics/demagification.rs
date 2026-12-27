@@ -237,22 +237,32 @@ use std/testing::assert
             Code::E0832,
         ),
         (
-            "sub Secret { pub type Hook sub (fn() -> ()) }\nfn f<T |> Meta::SharedObject>(x: T) -> T { x }\nfn g(h: Secret::Hook) -> Secret::Hook { f(h) }\nfn main() -> () {}\n",
+            "sub Secret { pub type Hook sub (fn() -> ()) }\nfn f<T |> Meta::Writable>(x: T) -> T { x }\nfn g(h: Secret::Hook) -> Secret::Hook { f(h) }\nfn main() -> () {}\n",
             Stage::Type,
             Code::E0301,
         ),
         (
-            "type Marker\nfn f<T |> Meta::SharedObject>(x: T) -> T { x }\nfn main() -> () { let _ = f(Marker) }\n",
+            "type Marker\nfn f<T |> Meta::Writable>(x: T) -> T { x }\nfn main() -> () { let _ = f(Marker) }\n",
             Stage::Type,
             Code::E0301,
         ),
         (
-            "type UserId(int)\nfn f<T |> Meta::SharedObject>(x: T) -> T { x }\nfn main() -> () { let _ = f(UserId::(1)) }\n",
+            "type UserId(int)\nfn f<T |> Meta::Writable>(x: T) -> T { x }\nfn main() -> () { let _ = f(UserId::(1)) }\n",
             Stage::Type,
             Code::E0301,
         ),
         (
-            "use std/panic\nfn f<T |> Meta::SharedObject>(x: T) -> T { x }\nfn g(r: Panic::Report) -> Panic::Report { f(r) }\nfn main() -> () {}\n",
+            "use std/panic\nfn f<T |> Meta::Writable>(x: T) -> T { x }\nfn g(r: Panic::Report) -> Panic::Report { f(r) }\nfn main() -> () {}\n",
+            Stage::Type,
+            Code::E0301,
+        ),
+        (
+            "type PlainRec(.{ x: int })\nfn f<T |> Meta::Writable>(x: T) -> T { x }\nfn main() -> () { let _ = f(PlainRec::(.{ x: 1 })) }\n",
+            Stage::Type,
+            Code::E0301,
+        ),
+        (
+            "type UserId(int)\nfn f<T |> Meta::Composite>(x: T) -> T { x }\nfn main() -> () { let _ = f(UserId::(1)) }\n",
             Stage::Type,
             Code::E0301,
         ),
@@ -282,7 +292,8 @@ use std/testing::assert
         type Node(.{ val: int, next: ?Node })
         type LocalRec sub (.{ host: str })
         sub Secret {
-            pub type HiddenShared sub (.{ n: int })
+            pub type HiddenWritable sub (.{ var n: int })
+            pub type HiddenComposite sub (.{ n: int })
             pub type HiddenValue sub (int)
             pub type Hook sub (fn() -> ())
             pub linear type Ticket sub (int)
@@ -290,13 +301,15 @@ use std/testing::assert
         type Shape { Circle(f64); Rect(f64, f64); Origin }
 
         fn unwrap_box<T>(b: Box<T>) -> Box<T>._ { b._ }
-        fn check_shared<T |> Meta::SharedObject>(x: T) -> T { x }
+        fn check_writable<T |> Meta::Writable>(x: T) -> T { x }
+        fn check_composite<T |> Meta::Composite>(x: T) -> T { x }
         fn check_len<T |> LenTarget>(via x: T) -> int { len(x) }
         fn generic_kind<T>(x: Option<T>) -> int {
             let _ = x
             meta assert(Meta::type_kind(<Option<T>>) == Meta::TypeKind::Sum)
             meta assert(Meta::type_kind(<Set<T>>) == Meta::TypeKind::Nominal)
-            meta assert(Meta::is_shared_object(<Set<T>>))
+            meta assert(Meta::is_writable(<Set<T>>))
+            meta assert(Meta::is_composite(<Set<T>>))
             meta if <T> == <str> {
                 meta Meta::compile_error("unreachable str branch")
             } else {
@@ -334,7 +347,7 @@ use std/testing::assert
         meta let _ = Meta::assert(<InspectNominal<UserId>> == <(UserId, int)>)
         meta let _ = Meta::assert(<InspectNominal<Marker>> == <(Marker, ())>)
         meta let _ = Meta::assert(<InspectNominal<LocalRec>> == <(LocalRec, .{ host: str })>)
-        meta let _ = Meta::assert(<InspectNominal<Secret::HiddenShared>> == <never>)
+        meta let _ = Meta::assert(<InspectNominal<Secret::HiddenWritable>> == <never>)
 
         -- Sum type patterns: <_::{ .. }>, <let S::{ ... }>, exact & partial
         type IsSum = \T -> match <T> {
@@ -367,14 +380,16 @@ use std/testing::assert
         meta let _ = Meta::assert(Meta::type_kind(<Option<int>>) == Meta::TypeKind::Sum)
         meta let _ = Meta::assert(Meta::type_kind(<UserId>) == Meta::TypeKind::Nominal)
         meta let _ = Meta::assert(Meta::type_kind(<LocalRec>) == Meta::TypeKind::Nominal)
-        meta let _ = Meta::assert(Meta::type_kind(<Secret::HiddenShared>) == Meta::TypeKind::Nominal)
+        meta let _ = Meta::assert(Meta::type_kind(<Secret::HiddenWritable>) == Meta::TypeKind::Nominal)
+        meta let _ = Meta::assert(Meta::type_kind(<Secret::HiddenComposite>) == Meta::TypeKind::Nominal)
         meta let _ = Meta::assert(Meta::type_kind(<Secret::HiddenValue>) == Meta::TypeKind::Nominal)
         meta let _ = Meta::assert(Meta::type_kind(<Secret::Hook>) == Meta::TypeKind::Nominal)
         meta let _ = Meta::assert(Meta::type_kind(<fn(int) -> int>) == Meta::TypeKind::Fn)
         meta let _ = Meta::assert(Meta::type_kind(<Type<int>>) == Meta::TypeKind::Meta)
 
-        meta let _ = Meta::assert(Meta::is_shared_object(<Secret::HiddenShared>) && !Meta::is_shared_object(<Secret::HiddenValue>))
-        meta let _ = Meta::assert(!Meta::is_shared_object(<Secret::Hook>))
+        meta let _ = Meta::assert(Meta::is_writable(<Secret::HiddenWritable>) && !Meta::is_writable(<Secret::HiddenComposite>) && !Meta::is_writable(<Secret::HiddenValue>))
+        meta let _ = Meta::assert(Meta::is_composite(<Secret::HiddenWritable>) && Meta::is_composite(<Secret::HiddenComposite>) && !Meta::is_composite(<Secret::HiddenValue>))
+        meta let _ = Meta::assert(!Meta::is_writable(<Secret::Hook>) && !Meta::is_composite(<Secret::Hook>))
         meta let _ = Meta::assert(Meta::is_linear(<Secret::Ticket>) && !Meta::is_linear(<UserId>))
 
         -- Generalized Derived<T> receiver for third-party sealed container
@@ -401,10 +416,10 @@ use std/testing::assert
             let _: Meta::FieldKey<(int, str)> = 0
             let _: Meta::FieldKey<()> = 0
 
-            -- Meta::SharedObject accepts recursive nominals and shared-backed opaques
-            let node = check_shared(Node::(.{ val: 1, next: None }))
+            -- Meta::Composite accepts recursive plain nominals; Meta::Writable accepts writable containers
+            let node = check_composite(Node::(.{ val: 1, next: None }))
             assert(node._.val == 1)
-            let s = check_shared(Set::from_array([1, 2]))
+            let s = check_writable(Set::from_array([1, 2]))
             assert(check_len(s) == 2)
             let updated = [1, 2] |> derive(d) {
                 assert(len(ref d) == 2)

@@ -285,7 +285,7 @@ fn take_no_up(f: fn(int) &no(up) -> int) -> int { f(1) }
 fn take_detach_mut(
     a: fn() &detach(mut) -> int,
     b: fn() &detach(mut) -> int,
-) -> new (int, int) {
+) -> (int, int) {
     (a(), b())
 }
 fn user_send<T>(x: T) &detach(x) -> () { let _ = x }
@@ -403,7 +403,7 @@ fn bad(work: fn() &detach(mut) -> int) -> int {
 -- @case user_detach_value_rejects_local_arena_e0607 compile-fail E0607
 use std/sys
 fn user_send<T>(x: T) &detach(x) -> () { let _ = x }
-fn bad() @io -> new !<(), Sys::AllocErr> {
+fn bad() @io -> !<(), Sys::AllocErr> {
     let Ok(mut arena) = Sys::Arena::create(4096) else {
         Sys::exit(12)
     }

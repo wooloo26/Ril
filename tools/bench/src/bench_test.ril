@@ -104,7 +104,7 @@ fn test_compare_end_to_end_with_fakes() -> () {
     let arr = Testing::some(Json::get_as<[]Json::Value>(parsed, "benchmarks"))
     Testing::eq(len(arr), 1)
 where
-    fn fake_run(cmd: Process::Command) -> new !<Process::Output, str> {
+    fn fake_run(cmd: Process::Command) -> !<Process::Output, str> {
         if cmd.env?["RIL_GC_STATS"] == Some("1") {
             let stats_line = #"RIL_GC_STATS {"allocs": 100, "gc_cycles": 1, "gc_pause_ms": 0.25, "gc_max_pause_ms": 0.25, "peak_live": 20, "peak_slots": 4}"#
             Ok(Process::Output::(.{
@@ -164,7 +164,7 @@ fn test_compare_missing_compilers_and_ril_only() -> () {
     Testing::assert(!Array::contains(ref invoked, "rustc"))
     Testing::assert(!Array::contains(ref invoked, "python3"))
 where
-    fn fake_run(cmd: Process::Command) &up(mut invoked) -> new !<Process::Output, str> {
+    fn fake_run(cmd: Process::Command) &up(mut invoked) -> !<Process::Output, str> {
         Array::push(mut invoked, cmd.program)
         if cmd.program == "gcc" || cmd.program == "rustc" {
             Err("not found")
@@ -228,7 +228,7 @@ fn test_bench_cli_end_to_end_with_fakes() -> () {
     let arr = Testing::some(Json::as_array(parsed))
     Testing::eq(len(arr), 1)
 where
-    fn fake_run(cmd: Process::Command) -> new !<Process::Output, str> {
+    fn fake_run(cmd: Process::Command) -> !<Process::Output, str> {
         if cmd.env?["RIL_GC_STATS"] == Some("1") {
             let stats_line = #"RIL_GC_STATS {"allocs": 50, "gc_cycles": 1, "gc_pause_ms": 0.10, "gc_max_pause_ms": 0.10, "peak_live": 10, "peak_slots": 2}"#
             Ok(Process::Output::(.{

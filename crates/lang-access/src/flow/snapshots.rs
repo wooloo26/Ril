@@ -457,6 +457,7 @@ impl Datum {
         *self = Self::from_inner(DatumInner {
             roots: roots.into_iter().collect(),
             requires_new: self.requires_new,
+            trivially_fresh: self.trivially_fresh,
             live_callable_state,
             token_region: self.token_region,
             ..DatumInner::default()
@@ -615,6 +616,7 @@ impl Datum {
             }
         }
         self.requires_new = false;
+        self.trivially_fresh = false;
     }
 
     pub(crate) fn has_array_layout(&self) -> bool {

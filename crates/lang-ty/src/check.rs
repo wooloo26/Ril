@@ -334,6 +334,7 @@ pub(super) struct RecursionGuards<'a> {
     pub(super) resolving: HashSet<DefinitionId>,
     pub(super) rep_active: Vec<Arc<super::Adt>>,
     pub(super) must_consume_active: Vec<Arc<super::Adt>>,
+    pub(super) writable_active: Vec<Arc<super::Adt>>,
     checked: HashSet<DefinitionId>,
     checked_base: Option<&'a BTreeMap<DefinitionId, Arc<Callable>>>,
     pub(super) schemes: HashSet<DefinitionId>,
@@ -1151,14 +1152,232 @@ impl<'a> Checker<'a> {
         MemberMode { variable, mode }
     }
 
-    pub(super) fn is_shared_object_ty(&mut self, env: &Env, ty: &Ty) -> Option<bool> {
+    pub(crate) fn is_writable_ty(&mut self, env: &Env, ty: &Ty) -> Option<bool> {
         let target = self.normalize(ty);
         match &target {
-            Ty::Literal(_) => Some(false),
-            Ty::Refined(base, _) => self.is_shared_object_ty(env, base),
-            Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => None,
-            Ty::Record(..) | Ty::Tuple(_) | Ty::Array(_) | Ty::Map(..) => Some(true),
-            Ty::Unit
+            Ty::Literal(_)
+            | Ty::Unit
+            | Ty::Bool
+            | Ty::Int
+            | Ty::F32
+            | Ty::F64
+            | Ty::Str
+            | Ty::Bytes
+            | Ty::Never
+            | Ty::TypeFn { .. }
+            | Ty::TypeValue(_)
+            | Ty::Entity(_) => Some(false),
+            Ty::Refined(base, _) => self.is_writable_ty(env, base),
+            Ty::Param(id) => {
+                if let Some(GenericValue::Type(specialized)) = env.generics.values.get(id).cloned()
+                    && specialized != target
+                {
+                    return self.is_writable_ty(env, &specialized);
+                }
+                if let Some(dom) = env.generics.domains.get(id).cloned()
+                    && let Some((head, rest)) = dom.split_first()
+                {
+                    let first = self.is_writable_ty(env, head)?;
+                    for m in rest {
+                        if self.is_writable_ty(env, m)? != first {
+                            return None;
+                        }
+                    }
+                    return Some(first);
+                }
+                None
+            }
+            Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => None,
+            Ty::Domain(members) => {
+                let (head, rest) = members.split_first()?;
+                let first = self.is_writable_ty(env, head)?;
+                for m in rest {
+                    if self.is_writable_ty(env, m)? != first {
+                        return None;
+                    }
+                }
+                Some(first)
+            }
+            Ty::Array(_) | Ty::Map(..) => Some(true),
+            Ty::Tuple(items) => Some(items.iter().any(|m| m.mode != MemberMode::PLAIN)),
+            Ty::Record(fields, open) => {
+                Some(*open || fields.values().any(|m| m.mode != MemberMode::PLAIN))
+            }
+            Ty::Callable(sig) => Some(
+                sig.open_state
+                    || sig.state.iter().any(|clause| {
+                        clause.is_up()
+                            || matches!(
+                                clause,
+                                crate::StateClause::Capture
+                                    | crate::StateClause::Share
+                                    | crate::StateClause::DetachMut
+                            )
+                    }),
+            ),
+            Ty::Adt(adt) => match adt.kind {
+                super::AdtKind::Sum => {
+                    if crate::program::is_pure_tag_sum_def(
+                        self.hir,
+                        &self.imported.type_meta,
+                        adt.definition,
+                    ) {
+                        return Some(false);
+                    }
+                    if self
+                        .guards
+                        .rep_active
+                        .iter()
+                        .any(|outer| outer.definition == adt.definition)
+                    {
+                        return None;
+                    }
+                    if self
+                        .guards
+                        .writable_active
+                        .iter()
+                        .rev()
+                        .find(|outer| outer.definition == adt.definition)
+                        .is_some_and(|outer| !crate::nested_type_argument(outer, adt))
+                    {
+                        return Some(false);
+                    }
+                    self.guards.writable_active.push(Arc::clone(adt));
+                    let variants = self.sum_variants(adt);
+                    let res = if !variants.is_empty() {
+                        let mut saw_unknown = false;
+                        let mut found_true = false;
+                        'outer: for payloads in variants.values() {
+                            for payload in payloads {
+                                match self.is_writable_ty(env, payload) {
+                                    Some(true) => {
+                                        found_true = true;
+                                        break 'outer;
+                                    }
+                                    None => saw_unknown = true,
+                                    Some(false) => {}
+                                }
+                            }
+                        }
+                        if found_true {
+                            Some(true)
+                        } else if saw_unknown {
+                            None
+                        } else {
+                            Some(false)
+                        }
+                    } else if let Some(meta) = self.imported.type_meta.get(&adt.definition).cloned()
+                    {
+                        match meta.writable {
+                            Some(crate::WritableKind::No) => Some(false),
+                            Some(crate::WritableKind::Yes) => Some(true),
+                            Some(crate::WritableKind::AnyOf(indices)) => {
+                                let mut saw_unknown = false;
+                                let mut found_true = false;
+                                for idx in indices {
+                                    match adt.arguments.get(idx).cloned() {
+                                        Some(GenericValue::Type(arg)) => {
+                                            match self.is_writable_ty(env, &arg) {
+                                                Some(true) => {
+                                                    found_true = true;
+                                                    break;
+                                                }
+                                                None => saw_unknown = true,
+                                                Some(false) => {}
+                                            }
+                                        }
+                                        _ => saw_unknown = true,
+                                    }
+                                }
+                                if found_true {
+                                    Some(true)
+                                } else if saw_unknown {
+                                    None
+                                } else {
+                                    Some(false)
+                                }
+                            }
+                            None => None,
+                        }
+                    } else {
+                        None
+                    };
+                    self.guards.writable_active.pop();
+                    res
+                }
+                super::AdtKind::Nominal => {
+                    if self.hir.unit_constructor(adt.definition) {
+                        return Some(false);
+                    }
+                    if self
+                        .guards
+                        .rep_active
+                        .iter()
+                        .any(|outer| outer.definition == adt.definition)
+                    {
+                        return None;
+                    }
+                    if self
+                        .guards
+                        .writable_active
+                        .iter()
+                        .rev()
+                        .find(|outer| outer.definition == adt.definition)
+                        .is_some_and(|outer| !crate::nested_type_argument(outer, adt))
+                    {
+                        return Some(false);
+                    }
+                    self.guards.writable_active.push(Arc::clone(adt));
+                    let res = if let Some(rep) = self.representation(env, adt) {
+                        self.is_writable_ty(env, &rep)
+                    } else if let Some(meta) = self.imported.type_meta.get(&adt.definition).cloned()
+                    {
+                        match meta.writable {
+                            Some(crate::WritableKind::No) => Some(false),
+                            Some(crate::WritableKind::Yes) => Some(true),
+                            Some(crate::WritableKind::AnyOf(indices)) => {
+                                let mut saw_unknown = false;
+                                let mut found_true = false;
+                                for idx in indices {
+                                    match adt.arguments.get(idx).cloned() {
+                                        Some(GenericValue::Type(arg)) => {
+                                            match self.is_writable_ty(env, &arg) {
+                                                Some(true) => {
+                                                    found_true = true;
+                                                    break;
+                                                }
+                                                None => saw_unknown = true,
+                                                Some(false) => {}
+                                            }
+                                        }
+                                        _ => saw_unknown = true,
+                                    }
+                                }
+                                if found_true {
+                                    Some(true)
+                                } else if saw_unknown {
+                                    None
+                                } else {
+                                    Some(false)
+                                }
+                            }
+                            None => None,
+                        }
+                    } else {
+                        None
+                    };
+                    self.guards.writable_active.pop();
+                    res
+                }
+            },
+        }
+    }
+
+    pub(crate) fn is_composite_ty(&mut self, env: &Env, ty: &Ty) -> Option<bool> {
+        let target = self.normalize(ty);
+        match &target {
+            Ty::Literal(_)
+            | Ty::Unit
             | Ty::Bool
             | Ty::Int
             | Ty::F32
@@ -1169,8 +1388,40 @@ impl<'a> Checker<'a> {
             | Ty::Callable(_)
             | Ty::TypeFn { .. }
             | Ty::TypeValue(_)
-            | Ty::Entity(_)
-            | Ty::Domain(_) => Some(false),
+            | Ty::Entity(_) => Some(false),
+            Ty::Refined(base, _) => self.is_composite_ty(env, base),
+            Ty::Param(id) => {
+                if let Some(GenericValue::Type(specialized)) = env.generics.values.get(id).cloned()
+                    && specialized != target
+                {
+                    return self.is_composite_ty(env, &specialized);
+                }
+                if let Some(dom) = env.generics.domains.get(id).cloned()
+                    && let Some((head, rest)) = dom.split_first()
+                {
+                    let first = self.is_composite_ty(env, head)?;
+                    for m in rest {
+                        if self.is_composite_ty(env, m)? != first {
+                            return None;
+                        }
+                    }
+                    return Some(first);
+                }
+                None
+            }
+            Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => None,
+            Ty::Domain(members) => {
+                let (head, rest) = members.split_first()?;
+                let first = self.is_composite_ty(env, head)?;
+                for m in rest {
+                    if self.is_composite_ty(env, m)? != first {
+                        return None;
+                    }
+                }
+                Some(first)
+            }
+            Ty::Record(..) | Ty::Array(_) | Ty::Map(..) => Some(true),
+            Ty::Tuple(items) => Some(!items.is_empty()),
             Ty::Adt(adt) => match adt.kind {
                 super::AdtKind::Sum => Some(!crate::program::is_pure_tag_sum_def(
                     self.hir,
@@ -1181,9 +1432,10 @@ impl<'a> Checker<'a> {
                     let underlying = self.unwrap_wrapper(env, &target);
                     match &underlying {
                         Ty::Literal(_) => Some(false),
-                        Ty::Refined(base, _) => self.is_shared_object_ty(env, base),
+                        Ty::Refined(base, _) => self.is_composite_ty(env, base),
                         Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => None,
-                        Ty::Record(..) | Ty::Tuple(_) | Ty::Array(_) | Ty::Map(..) => Some(true),
+                        Ty::Record(..) | Ty::Array(_) | Ty::Map(..) => Some(true),
+                        Ty::Tuple(items) => Some(!items.is_empty()),
                         Ty::Adt(inner) if inner.kind == super::AdtKind::Sum => {
                             Some(!crate::program::is_pure_tag_sum_def(
                                 self.hir,
@@ -1193,14 +1445,14 @@ impl<'a> Checker<'a> {
                         }
                         Ty::Adt(inner) => {
                             if let Some(meta) = self.imported.type_meta.get(&inner.definition) {
-                                match meta.shared_object {
-                                    Some(crate::SharedObjectKind::Value) => Some(false),
-                                    Some(crate::SharedObjectKind::Shared) => Some(true),
-                                    Some(crate::SharedObjectKind::Param(idx)) => {
+                                match meta.composite {
+                                    Some(crate::CompositeKind::No) => Some(false),
+                                    Some(crate::CompositeKind::Yes) => Some(true),
+                                    Some(crate::CompositeKind::Param(idx)) => {
                                         match inner.arguments.get(idx) {
                                             Some(GenericValue::Type(arg)) => {
                                                 let arg = arg.clone();
-                                                self.is_shared_object_ty(env, &arg)
+                                                self.is_composite_ty(env, &arg)
                                             }
                                             _ => None,
                                         }

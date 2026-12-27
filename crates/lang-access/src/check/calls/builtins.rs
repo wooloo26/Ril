@@ -432,7 +432,7 @@ impl Analyzer<'_> {
                 if intr == Intrinsic::ConcSpawn {
                     return Datum::default();
                 }
-                return Datum::source_in(span, Access::Mut, true, AllocRegion::StaticOrGc);
+                return self.snapshot_value(span);
             }
             Some(intr @ (Intrinsic::MutexLock | Intrinsic::MutexTryLock)) => {
                 let mut payload = self.snapshot_value(span);

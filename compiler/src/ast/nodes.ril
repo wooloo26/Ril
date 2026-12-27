@@ -17,7 +17,7 @@ use pkg/ast/ids::(
 use pkg/spans::(Span)
 
 -- Qualified path `A::B<T>::c` (nominal record to break `Path -> Segment -> GenericArg -> Storage -> Path` alias cycles).
-pub let type Path(.{
+pub type Path(.{
     segments: []Segment,
     span: Span,
 })
@@ -28,7 +28,7 @@ pub fn make_path(segments: []Segment, span: Span) -> Path {
 }
 
 -- Single path segment with optional generic arguments.
-pub let type Segment(.{
+pub type Segment(.{
     name: Name,
     arguments: []GenericArg,
 })
@@ -55,7 +55,7 @@ pub type GenericParam = .{
 }
 
 -- Storage / binding mode descriptor.
-pub let type Storage(.{
+pub type Storage(.{
     variable: bool = false,
     mode: Mode = Mode::Plain,
     slot_path: ?Path = None,
@@ -103,7 +103,7 @@ pub type Parameter = .{
 }
 
 -- Effect and state obligation clauses on a callable signature.
-pub let type Obligations(.{
+pub type Obligations(.{
     effects: []Path = [],
     effect_spans: []Span = [],
     open_effects: bool = false,
@@ -169,7 +169,7 @@ pub type Signature = .{
 }
 
 -- `where` invariants and helper declarations attached to a `recur` loop.
-pub let type LoopSpec(.{
+pub type LoopSpec(.{
     invariants: []WhereProof = [],
     helpers: []StmtId = [],
 })
@@ -195,7 +195,6 @@ pub type TypeDecl = .{
     kind: TypeKind,
     rep_vis: RepVisibility,
     is_linear: bool,
-    is_let: bool,
     generics: []GenericParam,
     definition: TypeDefinition,
 }

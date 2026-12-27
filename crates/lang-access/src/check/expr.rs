@@ -382,7 +382,7 @@ impl Analyzer<'_> {
                 {
                     self.mutate(ctx, ledger, &value, span);
                 }
-                self.finalize_let_type_projection(&value, value.clone(), self.ty(span), span)
+                self.finalize_immutable_projection(&value, value.clone(), self.ty(span), span)
             }
             Expr::Member { base, member, .. } => {
                 let value = self.expr(ctx, ledger, *base);
@@ -621,13 +621,33 @@ impl Analyzer<'_> {
                 matches!(self.ty(span), Ty::Array(_) | Ty::Map(..)),
             );
         }
-        if self.program.is_value(self.ty(span))
-            && !self.program.is_must_consume(self.ty(span))
+        let expr_ty = self.ty(span);
+        if self.program.is_value(expr_ty)
+            && !self.program.is_must_consume(expr_ty)
             && value.token_region.is_none()
         {
             value.roots.clear();
             value.members.clear();
             value.requires_new = false;
+            value.trivially_fresh = false;
+        } else if self.program.is_writable(expr_ty) == Some(false)
+            && !self.program.is_must_consume(expr_ty)
+            && value.token_region.is_none()
+            && !(matches!(expr_ty.erased_base(), Ty::Callable(_))
+                && (value.creates_environment()
+                    || value.live_callable_state
+                    || value.origins().any(|o| o.mode != Access::Immutable)))
+        {
+            value.requires_new = false;
+            value.trivially_fresh = false;
+            if !matches!(expr_ty.erased_base(), Ty::Callable(_))
+                && !value.origins().any(|origin| origin.draft.is_some())
+            {
+                for root in &mut value.roots {
+                    root.new = false;
+                    root.fix_mode(Access::Immutable);
+                }
+            }
         }
         if matches!(
             node.value,
@@ -799,10 +819,12 @@ impl Analyzer<'_> {
         {
             let mut value = if self.program.is_value(self.ty(span)) {
                 Datum::default()
-            } else if self.program.is_let_type(self.ty(span)) {
-                Datum::source_in(span, Access::Immutable, false, ctx.active_region)
+            } else if self.program.is_writable(self.ty(span)) == Some(false) {
+                Datum::immutable_alloc(span, ctx.active_region)
             } else {
-                Datum::source_in(span, Access::Mut, true, ctx.active_region)
+                let mut d = Datum::immutable_alloc(span, ctx.active_region);
+                d.trivially_fresh = true;
+                d
             };
             value.set_variant(&definition.name.value);
             value
@@ -907,7 +929,12 @@ impl Analyzer<'_> {
         span: Span,
     ) -> Datum {
         let ast = self.ast(ctx.file);
-        let mut record = Datum::source_in(span, Access::Mut, true, ctx.active_region);
+        let writable = self.program.is_writable(self.ty(span)) != Some(false);
+        let mut record = if writable {
+            Datum::source_in(span, Access::Mut, true, ctx.active_region)
+        } else {
+            Datum::immutable_alloc(span, ctx.active_region)
+        };
         let mut local_ledger = Box::new(ledger.clone());
         let prior: BTreeSet<_> = local_ledger.slots.keys().copied().collect();
         let plain = lang_syntax::syntax::Storage::default();
@@ -951,7 +978,12 @@ impl Analyzer<'_> {
             return Datum::default();
         }
         let ast = self.ast(ctx.file);
-        let mut tuple = Datum::source_in(span, Access::Mut, true, ctx.active_region);
+        let writable = self.program.is_writable(self.ty(span)) != Some(false);
+        let mut tuple = if writable {
+            Datum::source_in(span, Access::Mut, true, ctx.active_region)
+        } else {
+            Datum::immutable_alloc(span, ctx.active_region)
+        };
         let mut local_ledger = Box::new(ledger.clone());
         let prior: BTreeSet<_> = local_ledger.slots.keys().copied().collect();
         let plain = lang_syntax::syntax::Storage::default();
@@ -985,19 +1017,39 @@ impl Analyzer<'_> {
         span: Span,
     ) -> Datum {
         let ast = self.ast(ctx.file);
-        let mut result = Datum::source_in(span, Access::Mut, true, ctx.active_region);
+        let mut eval_spans = Vec::new();
+        let mut eval_modes = Vec::new();
+        let mut evaluated = Vec::new();
         if let Some(args) = args {
             for (i, arg) in args.iter().enumerate() {
                 let arg_span = ast.expr(arg.value).span;
                 let mut datum = self.expr(ctx, ledger, arg.value);
+                let was_fresh = datum.requires_new;
                 if self.program.is_must_consume(self.ty(arg_span)) {
                     self.consume_linear(ctx, ledger, &mut datum);
                 }
                 let datum = self.receive_member(ctx, ledger, datum, Access::Immutable, arg_span);
-                result
-                    .members
-                    .insert(Coordinate::Index(i.to_string()), datum);
+                eval_spans.push(arg_span);
+                eval_modes.push((arg.mode, was_fresh));
+                evaluated.push((Coordinate::Index(i.to_string()), datum));
             }
+        }
+        let arg_refs: Vec<(Mode, &Datum, bool)> = eval_modes
+            .iter()
+            .zip(&evaluated)
+            .map(|(&(m, f), (_, d))| (m, d, f))
+            .collect();
+        let (req_new, triv_fresh) =
+            self.sum_variant_freshness(self.ty(span), &eval_spans, &arg_refs, false);
+        let mut result = if req_new {
+            Datum::source_in(span, Access::Mut, true, ctx.active_region)
+        } else {
+            let mut d = Datum::immutable_alloc(span, ctx.active_region);
+            d.trivially_fresh = triv_fresh;
+            d
+        };
+        for (coord, datum) in evaluated {
+            result.members.insert(coord, datum);
         }
         result
     }
@@ -1090,7 +1142,12 @@ impl Analyzer<'_> {
         span: Span,
     ) -> Datum {
         let ast = self.ast(ctx.file);
-        let mut record = Datum::source_in(span, Access::Mut, true, ctx.active_region);
+        let writable = self.program.is_writable(self.ty(span)) != Some(false);
+        let mut record = if writable {
+            Datum::source_in(span, Access::Mut, true, ctx.active_region)
+        } else {
+            Datum::immutable_alloc(span, ctx.active_region)
+        };
         let mut explicit_names = std::collections::HashSet::new();
         for field in fields {
             explicit_names.insert(field.name.value.as_str());
@@ -1107,7 +1164,14 @@ impl Analyzer<'_> {
                 self.consume_linear(ctx, ledger, &mut value);
             }
             let access = self.member_schema(span, &coordinate).0;
-            let value = self.receive_member(ctx, ledger, value, access, field_span);
+            let mut value = self.receive_member(ctx, ledger, value, access, field_span);
+            if !writable
+                && (value.requires_new
+                    || (self.program.is_must_consume(self.ty(field_span))
+                        && value.roots.iter().all(|r| r.new)))
+            {
+                value.freeze();
+            }
             record.members.insert(coordinate, value);
         }
         if let Some(spread_id) = spread {
@@ -1140,7 +1204,10 @@ impl Analyzer<'_> {
                         child.requires_new = true;
                     }
                     let access = self.member_schema(span, &coordinate).0;
-                    let child = self.receive_member(ctx, ledger, child, access, spread_span);
+                    let mut child = self.receive_member(ctx, ledger, child, access, spread_span);
+                    if !writable && child.requires_new {
+                        child.freeze();
+                    }
                     record.members.insert(coordinate, child);
                 }
                 if base_is_linear && !any_linear_overwritten {
@@ -1160,7 +1227,12 @@ impl Analyzer<'_> {
         span: Span,
     ) -> Datum {
         let ast = self.ast(ctx.file);
-        let mut sequence = Datum::source_in(span, Access::Mut, true, ctx.active_region);
+        let writable = self.program.is_writable(self.ty(span)) != Some(false);
+        let mut sequence = if writable {
+            Datum::source_in(span, Access::Mut, true, ctx.active_region)
+        } else {
+            Datum::immutable_alloc(span, ctx.active_region)
+        };
         if let Ty::Array(member) = self.ty(span) {
             if higher_order::carries_callable(self.program, &member.ty) {
                 ledger.record_array_length(span, items.len());
@@ -1177,7 +1249,14 @@ impl Analyzer<'_> {
                 self.consume_linear(ctx, ledger, &mut value);
             }
             let access = self.member_schema(span, &coordinate).0;
-            let value = self.receive_member(ctx, ledger, value, access, item_span);
+            let mut value = self.receive_member(ctx, ledger, value, access, item_span);
+            if !writable
+                && (value.requires_new
+                    || (self.program.is_must_consume(self.ty(item_span))
+                        && value.roots.iter().all(|r| r.new)))
+            {
+                value.freeze();
+            }
             sequence.members.insert(coordinate, value);
         }
         sequence

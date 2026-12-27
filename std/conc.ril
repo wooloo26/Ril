@@ -91,7 +91,7 @@ pub fn await<T>(task: Task<T>) @Conc @gc -> T
 pub fn join<A |> Portable, B |> Portable, @E1, @E2>(
     via left: fn() @Conc @E1 &detach -> infer A,
     via right: fn() @Conc @E2 &detach -> infer B,
-) @Conc @E1 @E2 @gc -> new (A, B) {
+) @Conc @E1 @E2 @gc -> (A, B) {
     with scope() as mut s
     let t1 = spawn(mut s, left)
     let t2 = spawn(mut s, right)
@@ -103,13 +103,13 @@ pub fn join<A |> Portable, B |> Portable, @E1, @E2>(
 pub fn race<A |> Portable, B |> Portable, @E1, @E2>(
     via first: fn() @Conc @E1 &detach -> infer A,
     via second: fn() @Conc @E2 &detach -> infer B,
-) @Conc @E1 @E2 @gc -> new Winner<A, B>
+) @Conc @E1 @E2 @gc -> Winner<A, B>
 
 -- Races all `tasks` concurrently, returning `(winner_index, value)` for the first task
 -- to finish and immediately cancelling + unwinding all remaining sibling tasks LIFO.
 pub fn race_any<T |> Portable, @E>(tasks: []TaskFn<T, @E> |> NonEmpty)
     @Conc @E @gc
-    -> new (int |> InBounds<tasks>, T)
+    -> (int |> InBounds<tasks>, T)
 
 -- Runs `action` with a cooperative deadline of `ms` milliseconds, cancelling any suspended
 -- `@Conc` operation (`Net`, `Aio`, `Sync::Channel`, `Conc::Watch`, `Conc::Notify`, `Conc::wait_fd`,
@@ -117,7 +117,7 @@ pub fn race_any<T |> Portable, @E>(tasks: []TaskFn<T, @E> |> NonEmpty)
 pub fn timeout<T |> Portable, @E>(
     ms |> U62,
     via action: fn() @Conc @E &detach -> infer T,
-) @Conc @Time::Sleep @E @gc -> new Time::Timeout<T> {
+) @Conc @Time::Sleep @E @gc -> Time::Timeout<T> {
     match race(action, \-> Time::sleep_ms(ms)) {
         Winner::First(v) -> Time::Timeout::Completed(v)
         Winner::Second() -> Time::Timeout::TimedOut
@@ -129,7 +129,7 @@ pub fn timeout<T |> Portable, @E>(
 -- Cancellable via `Conc::timeout`, `Conc::race`, `Conc::race_any`, and `Conc::scope`.
 -- lint: allow(mixed_ambient_io_and_capability) -- bridges OS fd polling onto the `@Conc` reactor
 meta(Platform::Targets::(Platform::NATIVE_SYS_TARGETS))
-pub fn wait_fd(ref fd: Sys::Io::Fd, events |> I32) @Conc @io @gc -> new !<U32, Sys::IoErr> {
+pub fn wait_fd(ref fd: Sys::Io::Fd, events |> I32) @Conc @io @gc -> !<U32, Sys::IoErr> {
     let raw = wait_fd_raw(Sys::Io::fd_raw(ref fd), events)
     if raw >= 0 { Ok(raw) } else { Err(Sys::Io::decode_io_err(raw)) }
 }
@@ -201,7 +201,7 @@ pub sub Watch {
     }
 
     -- Creates a new watch initialized with deeply immutable snapshot `init`.
-    pub fn create<T |> Super::Portable>(init: T) @gc &detach(init) -> new (Tx<T>, Rx<T>) {
+    pub fn create<T |> Super::Portable>(init: T) @gc &detach(init) -> (Tx<T>, Rx<T>) {
         let slot: Slot<T> = .{ value: init, version: 0, closed: false }
         let cell = SyncMod::SharedCell::create(slot)
         let notify = Super::Notify::create()
@@ -237,7 +237,7 @@ pub sub Watch {
     }
 
     -- Immediately returns `(current_snapshot, current_version)` without suspending.
-    pub fn latest<T>(rx: Rx<T>) @Sync @gc -> new (T, Version) {
+    pub fn latest<T>(rx: Rx<T>) @Sync @gc -> (T, Version) {
         let snap = SyncMod::SharedCell::load(rx._.cell)
         (snap.value, Version::(snap.version))
     }
@@ -247,7 +247,7 @@ pub sub Watch {
     pub fn changed_since<T>(
         rx: Rx<T>,
         since: Version,
-    ) @Super::Conc @Sync @gc -> new !<(T, Version), ClosedErr> {
+    ) @Super::Conc @Sync @gc -> !<(T, Version), ClosedErr> {
         recur @diverge {
             let ep = Super::Notify::epoch(rx._.notify)
             let snap = SyncMod::SharedCell::load(rx._.cell)

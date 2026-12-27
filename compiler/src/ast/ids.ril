@@ -15,7 +15,7 @@ pub type PatternId(int)
 pub type StmtId(int)
 
 -- Generic value paired with its source span (nominal record so `Spanned<Expr>` and `Spanned<str>` never alias-cycle).
-pub let type Spanned<T>(.{
+pub type Spanned<T>(.{
     value: T,
     span: Span,
 })
@@ -77,7 +77,7 @@ pub type LiteralKind {
 }
 
 -- Literal AST payload.
-pub let type Literal(.{
+pub type Literal(.{
     kind: LiteralKind,
     text: str,
 })
@@ -98,7 +98,7 @@ pub fn rep_is_sealed(vis: RepVisibility) -> bool {
 }
 
 -- Returns the keyword spelling of `vis`, or `None` for transparent.
-pub fn rep_as_str(vis: RepVisibility) -> new ?str {
+pub fn rep_as_str(vis: RepVisibility) -> ?str {
     match vis {
         RepVisibility::Transparent -> None
         RepVisibility::Package -> Some("pkg")
@@ -107,7 +107,7 @@ pub fn rep_as_str(vis: RepVisibility) -> new ?str {
 }
 
 -- Returns the keyword spelling of `mode`, or `None` for `Mode::Plain`.
-pub fn mode_as_str(mode: Mode) -> new ?str {
+pub fn mode_as_str(mode: Mode) -> ?str {
     match mode {
         Mode::Plain -> None
         Mode::Ref -> Some("ref")

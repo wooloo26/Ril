@@ -14,7 +14,7 @@ use std/sys
 use std/time
 
 -- Structured command configuration passed to `Process::run` and `Process::spawn`.
-pub let type Command(.{
+pub type Command(.{
     program: str,
     args: []str = [],
     cwd: ?str = None,
@@ -25,7 +25,7 @@ pub let type Command(.{
 })
 
 -- Captured result of a completed subprocess.
-pub let type Output(.{
+pub type Output(.{
     status: int,
     signal: ?int,
     timed_out: bool,
@@ -41,7 +41,7 @@ fn run_raw(
     clear_env: bool,
     stdin: bytes,
     timeout_ms: ?int,
-) @io -> new !<(int, ?int, bool, bytes, bytes), str>
+) @io -> !<(int, ?int, bool, bytes, bytes), str>
 
 -- Unwinds active `defer` cleanups LIFO and exits the process with status `code` (`@io`).
 meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
@@ -54,13 +54,13 @@ fn spawn_raw(
     env: [str: str],
     clear_env: bool,
     stdin: bytes,
-) @io -> new !<int, str>
+) @io -> !<int, str>
 
-fn wait_raw(handle: int, timeout_ms: ?int) @io -> new !<(int, ?int, bool, bytes, bytes), str>
+fn wait_raw(handle: int, timeout_ms: ?int) @io -> !<(int, ?int, bool, bytes, bytes), str>
 
-fn try_wait_raw(handle: int) @io -> new !<?(int, ?int, bool, bytes, bytes), str>
+fn try_wait_raw(handle: int) @io -> !<?(int, ?int, bool, bytes, bytes), str>
 
-fn kill_raw(handle: int) @io -> new !<(), str>
+fn kill_raw(handle: int) @io -> !<(), str>
 
 fn spawn_piped_raw(
     program: str,
@@ -69,7 +69,7 @@ fn spawn_piped_raw(
     env: [str: str],
     clear_env: bool,
     pipe_flags |> I32,
-) @io -> new !<(int, ?I32, ?I32, ?I32), str>
+) @io -> !<(int, ?I32, ?I32, ?I32), str>
 
 fn exec_raw(
     program: str,
@@ -77,7 +77,7 @@ fn exec_raw(
     cwd: ?str,
     env: [str: str],
     clear_env: bool,
-) @io -> new !<never, str>
+) @io -> !<never, str>
 
 fn signal_host_enter_raw() @io -> I32
 
@@ -91,7 +91,7 @@ fn decode_output(raw: (int, ?int, bool, bytes, bytes)) -> Output {
     Output::(.{ status, signal, timed_out, stdout, stderr })
 }
 
-fn run_host(cmd: Command) @io -> new !<Output, str> {
+fn run_host(cmd: Command) @io -> !<Output, str> {
     let raw = run_raw(
         cmd.program,
         cmd.args,
@@ -106,16 +106,16 @@ fn run_host(cmd: Command) @io -> new !<Output, str> {
 
 -- Subprocess execution capability effect.
 pub eff Runner {
-    fn run(cmd: Command) -> new !<Output, str>
+    fn run(cmd: Command) -> !<Output, str>
 }
 
 -- Spawns `cmd`, waits for completion (or `timeout_ms`), and returns captured `Output` (`@Process::Runner`).
-pub fn run(cmd: Command) @Runner -> new !<Output, str> {
+pub fn run(cmd: Command) @Runner -> !<Output, str> {
     Runner::run(cmd)
 }
 
 -- Convenience helper running `program` with `args` and default environment (`@Process::Runner`).
-pub fn run_args(program: str, args: []str) @Runner @gc -> new !<Output, str> {
+pub fn run_args(program: str, args: []str) @Runner @gc -> !<Output, str> {
     Runner::run(Command::(.{ program, args }))
 }
 
@@ -140,7 +140,7 @@ pub linear type Child sub (int)
 
 -- Spawns `cmd` asynchronously and returns a linear `Child` handle (`@io`).
 meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
-pub fn spawn(cmd: Command) @io @gc -> new !<Child, str> {
+pub fn spawn(cmd: Command) @io @gc -> !<Child, str> {
     let id = spawn_raw(
         cmd.program,
         cmd.args,
@@ -154,7 +154,7 @@ pub fn spawn(cmd: Command) @io @gc -> new !<Child, str> {
 
 -- Consumes `child` and waits for it to finish (with optional `timeout_ms`) (`@io`).
 meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
-pub fn wait(child: Child, timeout_ms: ?int = None) @io @gc -> new !<Output, str> {
+pub fn wait(child: Child, timeout_ms: ?int = None) @io @gc -> !<Output, str> {
     let Child::(id) = child
     let raw = wait_raw(id, timeout_ms)?
     Ok(decode_output(raw))
@@ -163,7 +163,7 @@ pub fn wait(child: Child, timeout_ms: ?int = None) @io @gc -> new !<Output, str>
 -- Non-blocking poll on `child`: returns `Some(Output)` if exited, or `None` if still running.
 -- Borrows `ref child`; the linear handle remains open and must still be consumed via `wait`, `kill`, or `cleanup`.
 meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
-pub fn try_wait(ref child: Child) @io @gc -> new !<?Output, str> {
+pub fn try_wait(ref child: Child) @io @gc -> !<?Output, str> {
     match try_wait_raw(child._)? {
         Some(raw) -> Ok(Some(decode_output(raw)))
         None -> Ok(None)
@@ -172,7 +172,7 @@ pub fn try_wait(ref child: Child) @io @gc -> new !<?Output, str> {
 
 -- Consumes `child`, forcibly killing and reaping it if still running (`@io`).
 meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
-pub fn kill(child: Child) @io @gc -> new !<(), str> {
+pub fn kill(child: Child) @io @gc -> !<(), str> {
     let Child::(id) = child
     kill_raw(id)
 }
@@ -201,7 +201,7 @@ pub fn spawn_piped(
     pipe_stdin: bool = false,
     pipe_stdout: bool = true,
     pipe_stderr: bool = false,
-) @io @gc -> new !<PipedChild, str> {
+) @io @gc -> !<PipedChild, str> {
     let f_in = if pipe_stdin { 1 } else { 0 }
     let f_out = if pipe_stdout { 2 } else { 0 }
     let f_err = if pipe_stderr { 4 } else { 0 }
@@ -237,7 +237,7 @@ pub fn spawn_piped(
 -- returns `Err(msg)` if spawning fails or on platforms without `exec`. Call at an outer boundary
 -- after critical `defer` cleanups and flushes have completed.
 meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
-pub fn exec(cmd: Command) @io @gc -> new !<never, str> {
+pub fn exec(cmd: Command) @io @gc -> !<never, str> {
     exec_raw(cmd.program, cmd.args, cmd.cwd, cmd.env, cmd.clear_env)
 }
 

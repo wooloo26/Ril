@@ -92,7 +92,7 @@ pub fn join_all(via segments: []str) @gc -> str {
 }
 
 -- Returns the parent directory of `path`, or `None` when at a root or bare name.
-pub fn parent(path: str) @gc -> new ?str {
+pub fn parent(path: str) @gc -> ?str {
     let p = normalize(path)
     if p == "/" || p == "." {
         return None
@@ -110,7 +110,7 @@ pub fn parent(path: str) @gc -> new ?str {
 }
 
 -- Returns the final path component of `path`, or `None` for root paths.
-pub fn file_name(path: str) @gc -> new ?str {
+pub fn file_name(path: str) @gc -> ?str {
     let p = normalize(path)
     if p == "/" || p == "." || p == ".." {
         return None
@@ -127,7 +127,7 @@ pub fn file_name(path: str) @gc -> new ?str {
     }
 }
 
-fn split_name_ext(name: str) -> new (str, ?str) {
+fn split_name_ext(name: str) -> (str, ?str) {
     match String::split_last_once(name, ".") {
         Some(stem, ext) if stem != "" && ext != "" -> (stem, Some(ext))
         _ -> (name, None)
@@ -135,7 +135,7 @@ fn split_name_ext(name: str) -> new (str, ?str) {
 }
 
 -- Returns the extension of `path` (without leading `.`), or `None`.
-pub fn extension(path: str) @gc -> new ?str {
+pub fn extension(path: str) @gc -> ?str {
     let name = file_name(path)?
     match split_name_ext(name) {
         (_, Some(ext)) -> Some(ext)
@@ -144,7 +144,7 @@ pub fn extension(path: str) @gc -> new ?str {
 }
 
 -- Returns the final component of `path` without its extension, or `None`.
-pub fn file_stem(path: str) @gc -> new ?str {
+pub fn file_stem(path: str) @gc -> ?str {
     let name = file_name(path)?
     let (stem, _) = split_name_ext(name)
     Some(stem)
@@ -163,7 +163,7 @@ pub fn with_extension(path: str, ext: str) @gc -> str {
 }
 
 -- Strips leading `base` prefix from `path` if present, returning a POSIX relative path.
-pub fn relative_to(path: str, base: str) @gc -> new ?str {
+pub fn relative_to(path: str, base: str) @gc -> ?str {
     let p = normalize(path)
     let b = normalize(base)
     if p == b {

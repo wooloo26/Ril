@@ -5,7 +5,7 @@ use std/path
 use pkg/diag
 use pkg/markdown_inline
 
-pub let type Document(.{
+pub type Document(.{
     path: str,
     anchors: Set<str>,
     links: []MarkdownInline::Link,
@@ -31,7 +31,7 @@ type ParseScratch = .{
     var mut fence_body: String::Builder,
 }
 
-fn detect_fence_line(tdata: bytes) -> new FenceLine {
+fn detect_fence_line(tdata: bytes) -> FenceLine {
     let tlen = len(tdata)
     if tlen < 3 || (tdata[0] != '`' && tdata[0] != '~') {
         return FenceLine.{ is_fence: false, ch: 0, run: 0, info: "" }

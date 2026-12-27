@@ -205,7 +205,7 @@ impl Checker<'_> {
                     let allow_immutable_linear_ref = param.mode == Mode::Ref
                         && self.is_linear_root_ty(&env, &param.ty)
                         && !self.is_no_borrow_ty(&env, &param.ty)
-                        && self.is_shared_object_ty(&env, &param.ty) == Some(false);
+                        && self.is_non_writable_ty(&env, &param.ty);
                     if matches!(param.mode, Mode::Mut)
                         || (param.mode == Mode::Ref && !allow_immutable_linear_ref)
                     {
@@ -1108,8 +1108,7 @@ impl Checker<'_> {
                             && ((storage.mode == Mode::Mut && !storage.variable)
                                 || (storage.variable
                                     && storage.mode == Mode::Plain
-                                    && (self.is_value_ty(local, &norm_inferred)
-                                        || self.is_let_type_ty(local, &norm_inferred))));
+                                    && self.is_non_writable_ty(local, &norm_inferred)));
                         if is_confined {
                             self.locals.confined_locals.insert(id);
                         }
@@ -1283,39 +1282,6 @@ impl Checker<'_> {
                                     "sealed type wrapping a must-consume payload must be declared 'linear type'",
                                 );
                             }
-                            if decl.is_let {
-                                if self.contains_live_member_schema_deep(
-                                    &local,
-                                    &representation,
-                                    &mut HashSet::new(),
-                                ) {
-                                    self.error(
-                                        Code::E0356,
-                                        decl.name.span,
-                                        "let type cannot contain var fields or live member access modes",
-                                    );
-                                }
-                                if self.contains_ffi_handle(
-                                    &local,
-                                    &representation,
-                                    &mut HashSet::new(),
-                                ) {
-                                    self.error(
-                                        Code::E0356,
-                                        decl.name.span,
-                                        "let type cannot wrap or contain Ffi::Handle",
-                                    );
-                                }
-                                if self.is_shared_object_ty(&local, &representation) == Some(false)
-                                    || self.is_value_only_ty(&local, &representation)
-                                {
-                                    self.error(
-                                        Code::E0356,
-                                        decl.name.span,
-                                        "let type requires a shared-object representation; value types and callables are already deeply immutable",
-                                    );
-                                }
-                            }
                             if matches!(representation.erased_base(), Ty::Record(..)) {
                                 self.adts.record_adts.insert(id);
                             }
@@ -1371,33 +1337,6 @@ impl Checker<'_> {
                                 .collect();
                             if let Ty::Adt(adt) = self.adt(id, decl, args) {
                                 let variants = self.sum_variants(&adt);
-                                if decl.is_let {
-                                    let has_live = variants.values().flatten().any(|payload| {
-                                        self.contains_live_member_schema_deep(
-                                            &local,
-                                            payload,
-                                            &mut HashSet::new(),
-                                        )
-                                    });
-                                    if has_live {
-                                        self.error(
-                                            Code::E0356,
-                                            decl.name.span,
-                                            "let type sum cannot contain var fields or live member access modes",
-                                        );
-                                    }
-                                    if crate::program::is_pure_tag_sum_def(
-                                        self.hir,
-                                        &self.imported.type_meta,
-                                        id,
-                                    ) {
-                                        self.error(
-                                            Code::E0356,
-                                            decl.name.span,
-                                            "pure-tag sum is already a value type and does not need 'let type'",
-                                        );
-                                    }
-                                }
                                 let is_dependent = !decl.generics.is_empty()
                                     && (variants.values().flatten().any(|payload| {
                                         any_ty(payload, &mut |t| matches!(t, Ty::Unknown))
@@ -2061,50 +2000,6 @@ impl Checker<'_> {
         }
     }
 
-    pub(crate) fn contains_ffi_handle(
-        &mut self,
-        env: &Env,
-        ty: &Ty,
-        seen: &mut HashSet<DefinitionId>,
-    ) -> bool {
-        let ty = self.normalize(ty);
-        match ty {
-            Ty::Refined(base, _) => self.contains_ffi_handle(env, &base, seen),
-            Ty::Array(item) => self.contains_ffi_handle(env, &item.ty, seen),
-            Ty::Tuple(items) => items
-                .iter()
-                .any(|item| self.contains_ffi_handle(env, &item.ty, seen)),
-            Ty::Record(fields, _) => fields
-                .values()
-                .any(|f| self.contains_ffi_handle(env, &f.ty, seen)),
-            Ty::Map(k, v) => {
-                self.contains_ffi_handle(env, &k, seen)
-                    || self.contains_ffi_handle(env, &v.ty, seen)
-            }
-            Ty::Adt(adt) => {
-                if self.hir.is_ffi_handle(adt.definition) {
-                    return true;
-                }
-                if !seen.insert(adt.definition) {
-                    return false;
-                }
-                let result = match adt.kind {
-                    AdtKind::Sum => self
-                        .sum_variants(&adt)
-                        .values()
-                        .flatten()
-                        .any(|p| self.contains_ffi_handle(env, p, seen)),
-                    AdtKind::Nominal => self
-                        .representation(env, &adt)
-                        .is_some_and(|rep| self.contains_ffi_handle(env, &rep, seen)),
-                };
-                seen.remove(&adt.definition);
-                result
-            }
-            _ => false,
-        }
-    }
-
     #[inline(never)]
     fn check_defer_stmt(&mut self, env: &mut Env, expr: syntax::ExprId) {
         // Deferred cleanup executes at block/unwind exit after subsequent mutations;
@@ -2203,9 +2098,7 @@ impl Checker<'_> {
                         }]
                     };
                     let norm_ans = self.normalize(&ans);
-                    let k_result_mode = if self.is_value_ty(env, &norm_ans)
-                        || self.is_let_type_ty(env, &norm_ans)
-                    {
+                    let k_result_mode = if self.is_non_writable_ty(env, &norm_ans) {
                         Mode::Plain
                     } else {
                         Mode::New

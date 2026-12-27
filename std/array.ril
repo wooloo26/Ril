@@ -86,7 +86,7 @@ pub fn pop<T>(mut xs: [via]T) @gc -> new ?T |> PopResult<xs>
 
 -- Removes and returns the first element of `xs`, or `None` if empty.
 -- Supports destructive extraction from arrays holding must-consume values.
-pub fn pop_front<T>(mut xs: [via]T) @gc -> new ?T |> PopResult<xs> {
+pub fn pop_front<T>(mut xs: [via]T) @gc -> ?T |> PopResult<xs> {
     if Prim::len(ref xs) == 0 {
         None
     } else {
@@ -130,12 +130,12 @@ where -> Prim::Len<xs> == Prim::Len<Prim::Pre<xs>> - 1 {
 }
 
 -- Returns the first element of `xs`, or `None` if empty.
-pub fn first<T>(via xs: []T) @gc &return(xs) -> new ?T {
+pub fn first<T>(via xs: []T) @gc -> ?T {
     xs?[0]
 }
 
 -- Returns the last element of `xs`, or `None` if empty.
-pub fn last<T>(via xs: []T) &return(xs) -> new ?T {
+pub fn last<T>(via xs: []T) -> ?T {
     let n = Prim::len(xs)
     if n == 0 {
         None
@@ -268,7 +268,7 @@ where
 }
 
 -- Returns the 0-based index of the first element equal to `target`, or `None`.
-pub fn index_of<T>(via xs: [via]T, via target: T) -> new ?(U62 |> InBounds<xs>) {
+pub fn index_of<T>(via xs: [via]T, via target: T) -> ?(U62 |> InBounds<xs>) {
     recur 0..Prim::len(xs) as i {
         if xs[i] == target {
             Some(i)
@@ -283,7 +283,7 @@ pub fn index_of<T>(via xs: [via]T, via target: T) -> new ?(U62 |> InBounds<xs>) 
 -- Binary searches sorted `xs` using `cmp(elem)` (`Ordering::Less` when `elem < target`).
 -- Returns `Ok(index)` on match or `Err(insert_pos)` where a matching element would be inserted.
 pub fn binary_search_by<T>(via xs: []T, via cmp: fn(T) @& -> Ordering)
-    -> new !<U62 |> InBounds<xs>, U62> {
+    -> !<U62 |> InBounds<xs>, U62> {
     let n = Prim::len(xs)
     recur 0..n as lo..hi {
         match {
@@ -361,8 +361,7 @@ pub fn try_map<T, U, E>(via xs: []T, via f: fn(T) @& -> !<U, E>) @gc -> new !<[]
 }
 
 -- Reduces `xs` from left to right starting at `init`, stopping at the first `Err(e)`.
-pub fn try_fold<T, Acc, E>(via xs: []T, init: Acc, via f: fn(Acc, T) @& -> !<Acc, E>)
-    -> new !<Acc, E> {
+pub fn try_fold<T, Acc, E>(via xs: []T, init: Acc, via f: fn(Acc, T) @& -> !<Acc, E>) -> !<Acc, E> {
     recur 0..Prim::len(xs) as i, init as acc {
         let next = f(acc, xs[i])?
         recur(i + 1, next)
@@ -475,7 +474,7 @@ pub fn all<T>(via xs: []T, via pred: fn(T) @& -> bool) -> bool {
 }
 
 -- Returns the first element of `xs` for which `pred` returns `true`, or `None`.
-pub fn find<T>(via xs: []T, via pred: fn(T) @& -> bool) &return(xs) -> new ?T {
+pub fn find<T>(via xs: []T, via pred: fn(T) @& -> bool) -> ?T {
     recur 0..Prim::len(xs) as i {
         let x = xs[i]
         if pred(x) {
@@ -489,7 +488,7 @@ pub fn find<T>(via xs: []T, via pred: fn(T) @& -> bool) &return(xs) -> new ?T {
 }
 
 -- Returns the index of the first element of `xs` for which `pred` returns `true`, or `None`.
-pub fn find_index<T>(via xs: []T, via pred: fn(T) @& -> bool) -> new ?(U62 |> InBounds<xs>) {
+pub fn find_index<T>(via xs: []T, via pred: fn(T) @& -> bool) -> ?(U62 |> InBounds<xs>) {
     recur 0..Prim::len(xs) as i {
         if pred(xs[i]) {
             Some(i)
@@ -520,7 +519,7 @@ pub fn each<T>(via xs: []T, via f: fn(T) @& -> ()) -> () {
 }
 
 -- Calls `f(x)` for each element of `xs` in order, stopping at the first `Err(e)`.
-pub fn try_each<T, E>(via xs: []T, via f: fn(T) @& -> !<(), E>) -> new !<(), E> {
+pub fn try_each<T, E>(via xs: []T, via f: fn(T) @& -> !<(), E>) -> !<(), E> {
     recur 0..Prim::len(xs) as i {
         match f(xs[i]) {
             Ok() -> recur(i + 1)
@@ -544,7 +543,7 @@ pub fn build<T>(n |> Prim::Nat, via f: fn(0..n) @& -> T) @gc -> new [n]T {
 }
 
 -- Splits `xs` into `(matching, rest)` preserving element order in each partition.
-pub fn partition<T>(via xs: []T, via pred: fn(T) @& -> bool) @gc -> new ([]T, []T) {
+pub fn partition<T>(via xs: []T, via pred: fn(T) @& -> bool) @gc -> ([]T, []T) {
     let mut yes: []T = []
     let mut no: []T = []
     recur in(let x, xs) {

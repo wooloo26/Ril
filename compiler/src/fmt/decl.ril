@@ -32,7 +32,7 @@ use pkg/fmt/ty
 use pkg/spans
 use pkg/spans::(Span)
 
-pkg let type EffectSpec(.{
+pkg type EffectSpec(.{
     name: Name,
     rep_vis: RepVisibility,
     is_ctl: bool,
@@ -323,9 +323,6 @@ pkg fn print_type_decl(vis: DocId, td: TypeDecl, stmt_span: Span) @Fmt -> DocId 
     var mut parts: []DocId = [vis]
     if td.is_linear {
         Array::push(mut parts, Context::text("linear "))
-    }
-    if td.is_let {
-        Array::push(mut parts, Context::text("let "))
     }
     Array::push(mut parts, Context::text("type "))
     Array::push(mut parts, Context::text(td.name.value))
@@ -823,7 +820,7 @@ pkg fn print_sub(
     Context::concat(ref parts)
 }
 
-pkg let type DeclSpec(.{
+pkg type DeclSpec(.{
     name: Name,
     target: []Name,
     module_override: ?(str, Span),

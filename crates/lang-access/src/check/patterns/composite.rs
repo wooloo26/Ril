@@ -62,7 +62,7 @@ impl Analyzer<'_> {
             }
             let item_storage = if site == BindingSite::ScopedPattern
                 && matches!(storage.mode, Mode::Ref | Mode::Mut)
-                && (self.program.is_value(item_ty) || self.program.is_let_type(item_ty))
+                && self.program.is_writable(item_ty) == Some(false)
                 && !self.program.is_must_consume(item_ty)
             {
                 Storage::default()
@@ -249,7 +249,7 @@ impl Analyzer<'_> {
                             );
                         }
                     }
-                    let value = self.finalize_let_type_projection(
+                    let value = self.finalize_immutable_projection(
                         &value,
                         value.clone(),
                         self.ty(inner_span),
@@ -628,7 +628,7 @@ impl Analyzer<'_> {
             if received.mode == Mode::Plain {
                 let downgrade_inherited_ref = site == BindingSite::ScopedPattern
                     && matches!(storage.mode, Mode::Ref | Mode::Mut)
-                    && (self.program.is_value(field_ty) || self.program.is_let_type(field_ty))
+                    && self.program.is_writable(field_ty) == Some(false)
                     && !self.program.is_must_consume(field_ty);
                 if !downgrade_inherited_ref {
                     received.mode = storage.mode;

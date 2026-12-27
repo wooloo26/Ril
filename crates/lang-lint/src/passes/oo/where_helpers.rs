@@ -779,7 +779,7 @@ pub(super) fn check_bundle_up_captures(
                     ),
                 )
                 .with_help(
-                    "bundle these mutable locals into a local `SharedObject` state record (`let mut state = .{ ... }`) and capture `&up(mut state)`",
+                    "bundle these mutable locals into a local `Writable` state record (`let mut state = .{ ... }`) and capture `&up(mut state)`",
                 );
             }
             per_helper.push((fun, writable_ups));
@@ -825,7 +825,7 @@ pub(super) fn check_bundle_up_captures(
                     ),
                 )
                 .with_help(
-                    "group the shared mutable locals into one `SharedObject` state record (`let mut state = .{ ... }`) and capture `&up(mut state)` across the `where` helpers",
+                    "group the shared mutable locals into one `Writable` state record (`let mut state = .{ ... }`) and capture `&up(mut state)` across the `where` helpers",
                 );
             }
         }

@@ -5,7 +5,7 @@
 type A = .{ x: int, y: str }
 type B = .{ y: str, x: int }
 fn equal(a: A, b: B) -> bool { a == b }
-fn build() -> new A { .{ y: "text", x: 1 } }
+fn build() -> A { .{ y: "text", x: 1 } }
 
 -- @case local_unification_and_generic_domains compile-pass
 use std/testing::assert
@@ -291,7 +291,7 @@ fn duplicate(ref value: Message) -> new Message {
 }
 
 -- @case clone_accepts_nested_ordinary_payloads compile-pass
-type Box<T>(.{ item: T })
+type Box<T>(.{ var item: T })
 type Message { Empty; Full(Box<Box<int>>) }
 fn duplicate(value: Message) -> new Message { clone(value) }
 
@@ -484,7 +484,7 @@ fn bad() -> new Color {
 -- @case same_module_sums_may_share_variant_names compile-pass
 type Left { Empty; Val(int) }
 type Right { Empty; Val(str) }
-fn both() -> new (Left, Right) {
+fn both() -> (Left, Right) {
     (Left::Empty, Right::Empty)
 }
 
@@ -614,7 +614,8 @@ pub fn bad_non_tuple() -> new !<int, str> {
     -- ^ E0314
 }
 
--- @case pure_tag_sum_is_value_and_empty_payload_stays_shared compile-pass unit=lib
+-- @case pure_tag_sum_and_writable_composite_meta compile-pass unit=lib
+use std/ffi
 pub type Color {
     Red
     Green
@@ -624,10 +625,47 @@ pub type MaybeUnit {
     Absent
     Present()
 }
+pub type UserId(int)
+pub type Marker
+pub type Span(.{ start: int, end: int })
+pub type LiveBox(.{ var count: int })
+pub type TagOrArr {
+    Empty
+    Items([]int)
+}
 pub fn check_meta() -> bool {
-    let c_shared = meta Meta::is_shared_object(<Color>)
-    let m_shared = meta Meta::is_shared_object(<MaybeUnit>)
-    !c_shared && m_shared
+    let w_color = meta Meta::is_writable(<Color>)
+    let w_maybe_unit = meta Meta::is_writable(<MaybeUnit>)
+    let w_user = meta Meta::is_writable(<UserId>)
+    let w_marker = meta Meta::is_writable(<Marker>)
+    let w_span = meta Meta::is_writable(<Span>)
+    let w_tup = meta Meta::is_writable(<(int, []int)>)
+    let w_pure_fn = meta Meta::is_writable(<fn() -> int>)
+    let w_opt_int = meta Meta::is_writable(<?int>)
+    let w_res_int = meta Meta::is_writable(<!<int, str>>)
+
+    let w_live_box = meta Meta::is_writable(<LiveBox>)
+    let w_arr = meta Meta::is_writable(<[]int>)
+    let w_up_fn = meta Meta::is_writable(<fn() &up -> int>)
+    let w_opt_arr = meta Meta::is_writable(<?[]int>)
+    let w_tag_arr = meta Meta::is_writable(<TagOrArr>)
+    let w_ffi = meta Meta::is_writable(<Ffi::Handle>)
+
+    let c_int = meta Meta::is_composite(<int>)
+    let c_color = meta Meta::is_composite(<Color>)
+    let c_user = meta Meta::is_composite(<UserId>)
+    let c_marker = meta Meta::is_composite(<Marker>)
+    let c_pure_fn = meta Meta::is_composite(<fn() -> int>)
+    let c_span = meta Meta::is_composite(<Span>)
+    let c_maybe_unit = meta Meta::is_composite(<MaybeUnit>)
+    let c_tup = meta Meta::is_composite(<(int, int)>)
+    let c_live_box = meta Meta::is_composite(<LiveBox>)
+
+    !w_color && !w_maybe_unit && !w_user && !w_marker && !w_span && !w_tup && !w_pure_fn &&
+        !w_opt_int && !w_res_int &&
+        w_live_box && w_arr && w_up_fn && w_opt_arr && w_tag_arr && w_ffi &&
+        !c_int && !c_color && !c_user && !c_marker && !c_pure_fn &&
+        c_span && c_maybe_unit && c_tup && c_live_box
 }
 pub fn pick(flag: bool) -> Color {
     if flag { Color::Red } else { Color::Blue }
@@ -653,23 +691,11 @@ pub fn bad(mut c: Color) -> Color {
     c
 }
 
--- @case let_type_forbids_alias compile-fail E0120 unit=lib
-pub let type Bad = .{ x: int }
-
--- @case let_type_forbids_unit compile-fail E0120 unit=lib
-pub let type Tag
-
--- @case let_type_forbids_var_field compile-fail E0356 unit=lib
-pub let type Bad(.{ var x: int })
-
--- @case let_type_forbids_value_payload compile-fail E0356 unit=lib
-pub let type Bad(int)
-
--- @case let_type_forbids_pure_tag_sum compile-fail E0356 unit=lib
-pub let type Bad { A; B }
-
--- @case let_type_forbids_root_clone_and_allows_array_clone compile-fail E0301 unit=lib
+-- @case let_type_modifier_rejected compile-fail E0113 unit=lib
 pub let type Span(.{ start: int, end: int })
+
+-- @case non_writable_forbids_root_clone_and_allows_array_clone compile-fail E0301 unit=lib
+pub type Span(.{ start: int, end: int })
 pub fn ok_arr(xs: []Span) -> new []Span {
     clone(xs)
 }
@@ -678,29 +704,74 @@ pub fn bad_root(s: Span) -> Span {
     -- ^ E0301
 }
 
--- @case let_type_forbids_concrete_via_param compile-fail E0550 unit=lib
-pub let type Span(.{ start: int, end: int })
+-- @case non_writable_forbids_concrete_via_param compile-fail E0550 unit=lib
+pub type Span(.{ start: int, end: int })
 pub fn bad(via s: Span) -> int {
     --     ^ E0550
     s.start
 }
 
--- @case let_type_forbids_mut_param compile-fail E0401 unit=lib
-pub let type Span(.{ start: int, end: int })
+-- @case non_writable_forbids_mut_param compile-fail E0401 unit=lib
+pub type Span(.{ start: int, end: int })
 pub fn bad(mut s: Span) -> int {
     --     ^ E0401
     s.start
 }
 
--- @case let_type_forbids_new_return compile-fail E0546 unit=lib
-pub let type Span(.{ start: int, end: int })
+-- @case non_writable_forbids_new_return compile-fail E0546 unit=lib
+pub type Span(.{ start: int, end: int })
 pub fn bad() -> new Span {
     Span::(.{ start: 0, end: 1 })
 }
 
--- @case let_type_derive_broken_invariant_rechecked compile-fail E0323 unit=lib
+-- @case non_composite_user_id_rejects_derive compile-fail E0536 unit=lib
+pub type UserId(int)
+pub fn bad(u: UserId) -> UserId {
+    derive(u, d) { let _ = d }
+}
+
+-- @case non_composite_pure_tag_rejects_derive compile-fail E0536 unit=lib
+pub type Color { Red; Green }
+pub fn bad(c: Color) -> Color {
+    derive(c, d) { let _ = d }
+}
+
+-- @case opaque_composite_rejects_derive compile-fail E0536 unit=lib
+meta(Meta::Opaque)
+pub type Secret(.{ var count: int })
+pub fn bad(s: Secret) -> Secret {
+    derive(s, d) { d.count += 1 }
+}
+
+-- @case trivially_fresh_sum_joins_plain_and_new compile-pass unit=lib
+pub fn plain_opt(flag: bool, existing: []int) -> ?[]int {
+    if flag { Some(existing) } else { None }
+}
+pub fn fresh_opt(flag: bool) -> new ?[]int {
+    if flag { Some([1, 2]) } else { None }
+}
+pub fn only_none() -> new ?[]int { None }
+pub fn only_none_plain() -> ?[]int { None }
+pub fn plain_res(flag: bool, existing: []int) -> !<[]int, str> {
+    if flag { Ok(existing) } else { Err("nope") }
+}
+pub fn fresh_res(flag: bool) -> new !<[]int, str> {
+    if flag { Ok([1, 2]) } else { Err("nope") }
+}
+
+-- @case generic_new_strips_non_writable compile-pass unit=lib
+pub type Span(.{ start: int, end: int })
+pub fn id<T>(new x: T) -> new T { x }
+pub fn use_id(s: Span) -> (int, Span, []int) {
+    let n = id(42)
+    let s2 = id(s)
+    let xs = id([1, 2])
+    (n, s2, xs)
+}
+
+-- @case plain_nominal_derive_broken_invariant_rechecked compile-fail E0323 unit=lib
 pub type ValidSpan = \s: .{ start: int, end: int } -> s.start <= s.end
-pub let type Span(.{ start: int, end: int }) |> ValidSpan
+pub type Span(.{ start: int, end: int }) |> ValidSpan
 pub fn bad(s: Span) -> Span {
     derive(s, d) {
     -- ^ E0323
@@ -709,9 +780,9 @@ pub fn bad(s: Span) -> Span {
     }
 }
 
--- @case let_type_derive_early_return_aborts_draft compile-pass unit=lib
+-- @case plain_nominal_derive_early_return_aborts_draft compile-pass unit=lib
 pub type ValidSpan = \s: .{ start: int, end: int } -> s.start <= s.end
-pub let type Span(.{ start: int, end: int }) |> ValidSpan
+pub type Span(.{ start: int, end: int }) |> ValidSpan
 pub fn abort_early(s: Span, flag: bool) -> Span {
     derive(s, d) {
         d.start = 10

@@ -263,19 +263,11 @@ impl Checker<'_> {
                             if slot_mode == Mode::Shared {
                                 self.locals.shared_live.insert(d);
                             }
-                            if self.is_value_ty(env, &norm_ann) {
+                            if self.is_non_writable_ty(env, &norm_ann) {
                                 self.error(
                                     Code::E0410,
                                     self.ast(env.ctx.file).pattern(*inner).span,
-                                    "access modes require a shared object type",
-                                );
-                            } else if matches!(slot_mode, Mode::Mut | Mode::Shared | Mode::Via)
-                                && self.is_let_type_ty(env, &norm_ann)
-                            {
-                                self.error(
-                                    Code::E0410,
-                                    self.ast(env.ctx.file).pattern(*inner).span,
-                                    "let type cannot carry mut, ^mut, or via access mode",
+                                    "access modes require a writable type",
                                 );
                             }
                         }
@@ -325,19 +317,11 @@ impl Checker<'_> {
                             if slot_mode == Mode::Shared {
                                 self.locals.shared_live.insert(d);
                             }
-                            if self.is_value_ty(env, &state_ty) {
+                            if self.is_non_writable_ty(env, &state_ty) {
                                 self.error(
                                     Code::E0410,
                                     pat_node.span,
-                                    "access modes require a shared object type",
-                                );
-                            } else if matches!(slot_mode, Mode::Mut | Mode::Shared | Mode::Via)
-                                && self.is_let_type_ty(env, &state_ty)
-                            {
-                                self.error(
-                                    Code::E0410,
-                                    pat_node.span,
-                                    "let type cannot carry mut, ^mut, or via access mode",
+                                    "access modes require a writable type",
                                 );
                             }
                         }
@@ -878,20 +862,12 @@ impl Checker<'_> {
                     && let Some(def) = self.resolve(name.span)
                     && let Some(bty) = self.bindings.get(&def).cloned()
                 {
-                    if self.is_value_ty(env, &bty) {
+                    if self.is_non_writable_ty(env, &bty) {
                         if explicit_ref {
                             self.error(
                                 Code::E0410,
                                 storage.mode_span.unwrap_or(name.span),
-                                "access modes require a shared object type",
-                            );
-                        }
-                    } else if self.is_let_type_ty(env, &bty) {
-                        if explicit_ref {
-                            self.error(
-                                Code::E0410,
-                                storage.mode_span.unwrap_or(name.span),
-                                "let type cannot carry ref access mode",
+                                "access modes require a writable type",
                             );
                         }
                     } else {
@@ -939,20 +915,12 @@ impl Checker<'_> {
                         && let Some(bty) = self.bindings.get(&def).cloned()
                     {
                         let explicit_ref = field.storage.mode == Mode::Ref;
-                        if self.is_value_ty(env, &bty) {
+                        if self.is_non_writable_ty(env, &bty) {
                             if explicit_ref {
                                 self.error(
                                     Code::E0410,
                                     field.storage.mode_span.unwrap_or(field.name.span),
-                                    "access modes require a shared object type",
-                                );
-                            }
-                        } else if self.is_let_type_ty(env, &bty) {
-                            if explicit_ref {
-                                self.error(
-                                    Code::E0410,
-                                    field.storage.mode_span.unwrap_or(field.name.span),
-                                    "let type cannot carry ref access mode",
+                                    "access modes require a writable type",
                                 );
                             }
                         } else {
@@ -1004,20 +972,12 @@ impl Checker<'_> {
             }
             _ => norm_elem.clone(),
         };
-        if mode == Mode::Ref {
-            if self.is_value_ty(env, &effective_ty) {
-                self.error(
-                    Code::E0410,
-                    mode_span.unwrap_or(pat_span),
-                    "access modes require a shared object type",
-                );
-            } else if self.is_let_type_ty(env, &effective_ty) {
-                self.error(
-                    Code::E0410,
-                    mode_span.unwrap_or(pat_span),
-                    "let type cannot carry ref access mode",
-                );
-            }
+        if mode == Mode::Ref && self.is_non_writable_ty(env, &effective_ty) {
+            self.error(
+                Code::E0410,
+                mode_span.unwrap_or(pat_span),
+                "access modes require a writable type",
+            );
         }
         if !matches!(effective_ty, Ty::Unknown | Ty::Never) {
             let shape = self.pattern_shape(env, inner_pat, &effective_ty);

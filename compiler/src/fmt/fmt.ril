@@ -12,7 +12,7 @@ use pkg/parser/cursor::(FileKind)
 use pkg/spans::(SourceFile)
 
 -- Formats `source` canonically with an explicit `FileKind`, refusing files with lex/parse errors.
-pub fn format_source(source: SourceFile, kind: FileKind) -> new !<str, []Diagnostic> {
+pub fn format_source(source: SourceFile, kind: FileKind) -> !<str, []Diagnostic> {
     let lexed = Lexer::lex_with_recovery(source)
     format_source_with_lex(source, kind, lexed)
 }
@@ -22,7 +22,7 @@ pub fn format_source_with_lex(
     source: SourceFile,
     kind: FileKind,
     lexed: LexOutput,
-) -> new !<str, []Diagnostic> {
+) -> !<str, []Diagnostic> {
     if len(lexed.diagnostics) > 0 {
         return Err(lexed.diagnostics)
     }
@@ -39,7 +39,7 @@ pub fn format_source_with_lex(
 }
 
 -- Formats `source` while inferring `FileKind` from its top-level token stream.
-pub fn format_source_auto(source: SourceFile) -> new !<str, []Diagnostic> {
+pub fn format_source_auto(source: SourceFile) -> !<str, []Diagnostic> {
     let lexed = Lexer::lex_with_recovery(source)
     if len(lexed.diagnostics) > 0 {
         return Err(lexed.diagnostics)

@@ -36,7 +36,7 @@ fn pure_effect_mocks_run_without_io() -> () {
 }
 
 meta(Test, tag("effects"))
-fn pure_in_memory_fs_mock_reads_writes_and_lists() -> new !<(), str> {
+fn pure_in_memory_fs_mock_reads_writes_and_lists() -> !<(), str> {
     let initial: [str: bytes] = [
         "/app/a.txt": bytes"alpha",
         "/app/sub/b.txt": bytes"beta",
@@ -56,7 +56,7 @@ fn pure_in_memory_fs_mock_reads_writes_and_lists() -> new !<(), str> {
 }
 
 meta(Test, tag("effects"))
-fn direct_record_handler_constructors_compose_without_nesting() -> new !<(), str> {
+fn direct_record_handler_constructors_compose_without_nesting() -> !<(), str> {
     let vars: [str: str] = ["TEST_USER": "grace"]
     let initial: [str: bytes] = ["/cfg/name.txt": bytes"ril"]
     let mut cap = Io::capture(bytes"")
@@ -145,7 +145,7 @@ fn skipped_test_is_not_run_by_default() -> () {
 }
 
 meta(Test, tag("os"))
-fn temp_dir_and_process_io_integration() @io -> new !<(), str> {
+fn temp_dir_and_process_io_integration() @io -> !<(), str> {
     let td = Fs::temp_dir("std_fs_test_")?
     defer Fs::cleanup_temp_dir(td)
     let root = Fs::temp_dir_path(ref td)
@@ -170,7 +170,7 @@ fn temp_dir_and_process_io_integration() @io -> new !<(), str> {
 }
 
 meta(Test, tag("effects"))
-fn fs_atomic_ota_symlinks_and_seeded_entropy_pure() -> new !<(), str> {
+fn fs_atomic_ota_symlinks_and_seeded_entropy_pure() -> !<(), str> {
     -- 1. Pure in-memory atomic OTA: write_atomic, symlink, atomic symlink swap, set_executable.
     let (read_after_swap, final_files) = Fs::memory([:]) \-> {
         Fs::write_atomic("/ota/v1/bin", bytes"v1_payload")?
@@ -208,7 +208,7 @@ fn fs_atomic_ota_symlinks_and_seeded_entropy_pure() -> new !<(), str> {
 }
 
 meta(Test, tag("os"))
-fn host_ota_fs_mmap_ioctl_bytes_and_csprng() @io -> new !<(), str> {
+fn host_ota_fs_mmap_ioctl_bytes_and_csprng() @io -> !<(), str> {
     let td = Fs::temp_dir("ril_b2_ota_")?
     defer Fs::cleanup_temp_dir(td)
     let root = Fs::temp_dir_path(ref td)

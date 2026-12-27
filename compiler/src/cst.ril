@@ -13,7 +13,7 @@ pub type CstElement {
 }
 
 -- Lossless concrete syntax representation of a Ril source file.
-pub let type CstFile(.{
+pub type CstFile(.{
     elements: []CstElement,
     diagnostics: []Diagnostic,
 })

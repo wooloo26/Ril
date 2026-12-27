@@ -614,7 +614,7 @@ fn pedantic_oo_lints_cover_bundle_up_trampoline_and_shared_cluster() -> Result<(
         "fn value_wrapper(a: int, b: int, c: int) -> int { value_leaf(a, b, c) }\n",
         "pub fn use_value_wrapper() -> int { value_wrapper(1, 2, 3) }\n",
     );
-    // `bundle_up_captures` and `parameter_trampoline` (live SharedObject forwarding) fire by default;
+    // `bundle_up_captures` and `parameter_trampoline` (live Writable forwarding) fire by default;
     // plain value-only wrappers are exempt; `shared_param_cluster` remains pedantic.
     let default_report = run(src, &LintConfig::default())?;
     for rule in ["bundle_up_captures", "parameter_trampoline"] {
@@ -664,7 +664,7 @@ fn too_many_arguments_exempts_record_constructors_and_tailors_live_state_help() 
 {
     let src = concat!(
         "pub type BigRec = .{ a: int, b: int, c: int, d: int, e: int, f: int }\n",
-        "pub fn make_rec(a: int, b: int, c: int, d: int, e: int, f: int) -> new BigRec {\n",
+        "pub fn make_rec(a: int, b: int, c: int, d: int, e: int, f: int) -> BigRec {\n",
         "    BigRec.{ a, b, c, d, e, f }\n",
         "}\n",
         "pub fn mutate_many(\n",
@@ -693,8 +693,8 @@ fn too_many_arguments_exempts_record_constructors_and_tailors_live_state_help() 
     );
     assert!(
         hits[0].message.contains("`mutate_many`")
-            && hits[0].help.iter().any(|h| h.contains("SharedObject")),
-        "expected tailored SharedObject state record help, got: {hits:?}"
+            && hits[0].help.iter().any(|h| h.contains("Writable")),
+        "expected tailored Writable state record help, got: {hits:?}"
     );
     Ok(())
 }

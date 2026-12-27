@@ -40,14 +40,14 @@ pub type DeclContext {
 }
 
 -- Open delimiter stack frame.
-pub let type Delimiter(.{
+pub type Delimiter(.{
     close: str,
     opening: Span,
     layout: Layout,
 })
 
 -- Context flags governing expression parsing.
-pub let type ExprContext(.{
+pub type ExprContext(.{
     angle: bool = false,
     stop_at_as: bool = false,
     allow_range: bool = false,
@@ -63,7 +63,7 @@ pub fn default_expr_ctx() -> ExprContext {
 }
 
 -- Saved parser snapshot for speculative rollback.
-pub let type AstCheckpoint(.{
+pub type AstCheckpoint(.{
     pos: int,
     last: Span,
     delimiters: int,
@@ -88,7 +88,7 @@ pub eff Parser {
     fn recover() -> bool
     fn depth() -> int
     fn delimiters_len() -> int
-    fn top_delimiter() -> new ?Delimiter
+    fn top_delimiter() -> ?Delimiter
     fn expr(id: ExprId) -> Spanned<Expr>
     fn ty(id: TypeId) -> Spanned<TypeNode>
     fn pattern(id: PatternId) -> Spanned<Pattern>
@@ -123,7 +123,7 @@ pub type ParserHandle = .{
     fn recover() &up(ref) -> bool,
     fn depth() &up(ref) -> int,
     fn delimiters_len() &up(ref) -> int,
-    fn top_delimiter() &up(ref) -> new ?Delimiter,
+    fn top_delimiter() &up(ref) -> ?Delimiter,
     fn expr(id: ExprId) &up(ref) -> Spanned<Expr>,
     fn ty(id: TypeId) &up(ref) -> Spanned<TypeNode>,
     fn pattern(id: PatternId) &up(ref) -> Spanned<Pattern>,
@@ -147,7 +147,7 @@ pub type ParserHandle = .{
     fn add_group(span: Span, inner: ExprId) &up(^mut) -> ExprId,
     fn mark_synthetic(id: ExprId) &up(^mut) -> (),
     fn extend_items(ref items: []StmtId) &up(^mut) -> (),
-    fn finish() &up(ref) -> new ParseOutput,
+    fn finish() &up(ref) -> ParseOutput,
 }
 
 fn pop_to_len<T>(mut xs: []T, target: int) -> () {
@@ -230,7 +230,7 @@ where
         mut diagnostics: []Diagnostic,
     }
 
-    fn get_top_delimiter() &up(ref st) -> new ?Delimiter {
+    fn get_top_delimiter() &up(ref st) -> ?Delimiter {
         let n = len(ref st.delimiters)
         if n > 0 { Some(st.delimiters[n - 1]) } else { None }
     }
@@ -263,7 +263,7 @@ where
         st.recover = cp.recover
     }
 
-    fn do_finish() &up(ref st) -> new ParseOutput {
+    fn do_finish() &up(ref st) -> ParseOutput {
         ParseOutput.{
             ast: Arena::snapshot(ref st.ast),
             diagnostics: st.diagnostics[0..len(ref st.diagnostics)],
@@ -307,7 +307,7 @@ pub fn skip_newlines_from(idx: int) @Parser -> int |> Nat {
 }
 
 -- Returns the token at absolute index `idx`, or `None`.
-pub fn token_at(idx: int) @Parser -> new ?Token {
+pub fn token_at(idx: int) @Parser -> ?Token {
     let toks = Parser::tokens()
     if in(idx, 0..len(toks)) {
         Some(toks[idx])
@@ -334,7 +334,7 @@ pub fn current() @Parser -> Token {
 }
 
 -- Returns the token at `pos + offset`, or `None`.
-pub fn peek_token(offset: int) @Parser -> new ?Token {
+pub fn peek_token(offset: int) @Parser -> ?Token {
     let toks = Parser::tokens()
     let idx = Parser::pos() + offset
     if in(idx, 0..len(toks)) {
@@ -345,7 +345,7 @@ pub fn peek_token(offset: int) @Parser -> new ?Token {
 }
 
 -- Returns the token kind at `pos + offset`, or `None`.
-pkg fn peek_kind(offset: int) @Parser -> new ?Kind {
+pkg fn peek_kind(offset: int) @Parser -> ?Kind {
     peek_token(offset)?.kind
 }
 
@@ -428,7 +428,7 @@ pub fn bump_span() @Parser -> Span {
 }
 
 -- Consumes the current token (stopping at `Eof`) and returns its text and `Span`.
-pub fn bump_text_span() @Parser -> new (str, Span) {
+pub fn bump_text_span() @Parser -> (str, Span) {
     let sp = bump_span()
     (Spans::slice_span(Parser::source(), sp), sp)
 }
@@ -465,7 +465,7 @@ pub fn eat_text(want: str) @Parser -> bool {
 }
 
 -- Consumes tight pair `(a, b)` and returns its joined span.
-pub fn eat_glue(a: Kind, b: Kind) @Parser -> new ?Span {
+pub fn eat_glue(a: Kind, b: Kind) @Parser -> ?Span {
     if at_glue(a, b) {
         Some(bump_tokens(2))
     } else {
@@ -474,7 +474,7 @@ pub fn eat_glue(a: Kind, b: Kind) @Parser -> new ?Span {
 }
 
 -- Consumes `^mut` and returns its joined span.
-pub fn eat_shared_mut() @Parser -> new ?Span {
+pub fn eat_shared_mut() @Parser -> ?Span {
     eat_glue(Kind::Caret, Kind::Keyword(Kw::Mut))
 }
 
@@ -534,7 +534,7 @@ pub fn separators() @Parser -> bool {
 }
 
 -- Peeks a binary operator (handling glued multi-token ops `<<=`, `>>=`, `<<`, `>>`, `<=`, `>=`, `??`).
-pub fn peek_binary_op() @Parser -> new ?(str, int) {
+pub fn peek_binary_op() @Parser -> ?(str, int) {
     match {
         at_glue3(Kind::Lt, Kind::Lt, Kind::Eq) -> return Some("<<=", 3)
         at_glue3(Kind::Gt, Kind::Gt, Kind::Eq) -> return Some(">>=", 3)
@@ -604,7 +604,7 @@ pub fn unexpected(message: str) @Parser -> Diagnostic {
 }
 
 -- Requires the current token to have exact text `want`, emitting `E0124` for missing `->`/`=`/`:`.
-pub fn require_text(want: str) @Parser -> new !<Span, Diagnostic> {
+pub fn require_text(want: str) @Parser -> !<Span, Diagnostic> {
     if is_text(want) {
         return Ok(bump_span())
     }
@@ -621,14 +621,14 @@ pub fn open_delim(
     open_txt: str,
     close_txt: str,
     lay: Layout,
-) @Parser -> new !<Span, Diagnostic> {
+) @Parser -> !<Span, Diagnostic> {
     let opening = require_text(open_txt)?
     Parser::push_delimiter(Delimiter::(.{ close: close_txt, opening, layout: lay }))
     Ok(opening)
 }
 
 -- Opens a glued `!<` result type angle delimiter.
-pub fn open_result_angle() @Parser -> new !<Span, Diagnostic> {
+pub fn open_result_angle() @Parser -> !<Span, Diagnostic> {
     let Some(opening) = eat_glue(Kind::Bang, Kind::Lt) else {
         return Err(unexpected("expected \"!<\""))
     }
@@ -646,7 +646,7 @@ pub fn at_end(close_txt: str) @Parser -> bool {
 }
 
 -- Closes a balanced delimiter and pops it from the delimiter stack.
-pub fn close_delim(close_txt: str) @Parser -> new !<(), Diagnostic> {
+pub fn close_delim(close_txt: str) @Parser -> !<(), Diagnostic> {
     let _ = require_text(close_txt)?
     let n = Parser::delimiters_len()
     if n > 0 {
@@ -678,7 +678,7 @@ pub fn parse_list<T>(
 }
 
 -- Enforces the 96-level recursion nesting limit; pair with `defer { State::exit_nested() }`.
-pub fn enter_nested() @Parser -> new !<(), Diagnostic> {
+pub fn enter_nested() @Parser -> !<(), Diagnostic> {
     let d = Parser::depth()
     if d == 96 {
         return Err(unexpected("source nesting exceeds the parser limit"))
@@ -698,7 +698,7 @@ pub fn owned_name_from_span(sp: Span) @Parser -> Name {
 }
 
 -- Parses an identifier optionally constrained to `role` and/or `_`.
-pub fn parse_name(role: ?Word, wildcard: bool) @Parser -> new !<Name, Diagnostic> {
+pub fn parse_name(role: ?Word, wildcard: bool) @Parser -> !<Name, Diagnostic> {
     let tok = current()
     let tok_sp = tok.span
     if tok.kind == Kind::Bool {
@@ -799,7 +799,7 @@ fn mode_in_list(m: Mode, allowed: []Mode) -> bool {
 }
 
 -- Parses an optional access mode in `allowed`, returning `(mode, span)`.
-pub fn parse_mode_spanned(allowed: []Mode) @Parser -> new (Mode, ?Span) {
+pub fn parse_mode_spanned(allowed: []Mode) @Parser -> (Mode, ?Span) {
     if at_shared_mut() {
         if mode_in_list(Mode::Shared, allowed) {
             return (Mode::Shared, eat_shared_mut())

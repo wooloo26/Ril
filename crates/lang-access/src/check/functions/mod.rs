@@ -306,14 +306,14 @@ impl Analyzer<'_> {
             self.binding_scopes.insert(span, ctx.scope);
             if param.mode == Mode::Via {
                 ctx.via.insert(span);
-                if self.program.is_value(&param.ty)
+                if (self.program.is_writable(&param.ty) == Some(false)
+                    && !matches!(param.ty.erased_base(), Ty::Callable(_)))
                     || self.program.is_linear_root(&param.ty)
-                    || self.program.is_let_type(&param.ty)
                 {
                     self.error(
                         Code::E0550,
                         span,
-                        "via is invalid on a value-type, linear, or let type parameter",
+                        "via is invalid on a non-writable or linear parameter",
                     );
                 }
             }
@@ -334,14 +334,13 @@ impl Analyzer<'_> {
                 }
             }
             if param.mode == Mode::New
-                && (self.program.is_value(&param.ty)
-                    || self.program.is_linear_root(&param.ty)
-                    || self.program.is_let_type(&param.ty))
+                && (self.program.is_writable(&param.ty) == Some(false)
+                    || self.program.is_linear_root(&param.ty))
             {
                 self.error(
                     Code::E0411,
                     span,
-                    "new parameter requires a non-linear shared object",
+                    "new parameter requires a non-linear writable type",
                 );
             }
             if param.mode == Mode::New {
@@ -521,7 +520,7 @@ impl Analyzer<'_> {
                         Mode::Infer => origin.mode,
                         _ => return,
                     }
-                } else if !origin.new && ctx.expected != Mode::Plain {
+                } else if !origin.new {
                     origin.mode
                 } else {
                     return;
@@ -629,9 +628,10 @@ impl Analyzer<'_> {
                 || ctx.return_values.iter().all(|d| {
                     d.members.is_empty()
                         || d.size() > 8
-                        || d.members
-                            .values()
-                            .all(|m| m.origins().any(|o| !o.new || o.opaque_new))
+                        || d.members.values().all(|m| {
+                            (m.roots.is_empty() && m.members.is_empty())
+                                || m.origins().any(|o| !o.new || o.opaque_new)
+                        })
                 })
             {
                 let mut compact = Datum::opaque_new(ctx.owner);

@@ -3,13 +3,13 @@
 use pkg/diag
 use pkg/ebnf_lexer
 
-let type RefUse(.{
+type RefUse(.{
     name: str,
     line: int,
     col: int,
 })
 
-let type Production(.{
+type Production(.{
     name: str,
     path: str,
     line: int,
@@ -28,7 +28,7 @@ fn validate_tokens(
     toks: []EbnfLexer::Tok,
     path: str,
     prod_name: str,
-) -> new !<[]RefUse, Diag::Diag> {
+) -> !<[]RefUse, Diag::Diag> {
     let n = len(toks)
     let mut closers: []Closer = []
     let frozen: []RefUse = {
@@ -105,7 +105,7 @@ where
         label: str,
         expect_atom: bool,
         tok: EbnfLexer::Tok,
-    ) &up(mut closers) -> new !<(), Diag::Diag> {
+    ) &up(mut closers) -> !<(), Diag::Diag> {
         if expect_atom || Array::pop(mut closers) != Some(expected) {
             return Err(ebnf_err(tok, "unexpected {label}"))
         }
@@ -114,7 +114,7 @@ where
 }
 
 -- Matches a production header `Name ::= ...` at the start of a line.
-fn match_production_header(line: str) -> new ?(str, str, int) {
+fn match_production_header(line: str) -> ?(str, str, int) {
     let mut c = Bytes::cursor_str(line)
     let Some(first) = Bytes::peek(ref c) else {
         return None

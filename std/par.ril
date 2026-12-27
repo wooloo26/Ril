@@ -16,7 +16,7 @@ use std/prim::Positive
 pub fn join<A |> Meta::Portable, B |> Meta::Portable, @E1, @E2>(
     via left: fn() @E1 @no(Eff::Suspend) &detach(mut) -> infer A,
     via right: fn() @E2 @no(Eff::Suspend) &detach(mut) -> infer B,
-) @E1 @E2 @no(Eff::Suspend) -> new (A, B)
+) @E1 @E2 @no(Eff::Suspend) -> (A, B)
 
 -- Returns the number of hardware threads available for parallel execution (`>= 1`).
 pub fn available_parallelism() @io @no(Eff::Suspend) -> Positive

@@ -11,7 +11,7 @@ use pkg/token
 use pkg/token::(IdentKind, Kind, Kw, Prim, Token, Trivia, TriviaKind)
 
 -- Complete lexing result with tokens, trivia, and accumulated diagnostics.
-pub let type LexOutput(.{
+pub type LexOutput(.{
     tokens: []Token,
     trivia: []Trivia,
     diagnostics: []Diagnostic,
@@ -80,7 +80,7 @@ fn mode_tag(ref st: LexerState) @no(gc) -> int {
     }
 }
 
-fn top_mode(ref st: LexerState) -> new ?LexMode {
+fn top_mode(ref st: LexerState) -> ?LexMode {
     let n = len(ref st.modes)
     if n > 0 {
         match st.modes[n - 1] {
@@ -763,7 +763,7 @@ where
     }
 }
 
-fn word_tag_to_kind(tag: int) -> new Kind {
+fn word_tag_to_kind(tag: int) -> Kind {
     match tag {
         0 -> Kind::Keyword(Kw::As)
         2 -> Kind::Keyword(Kw::Defer)
@@ -972,7 +972,7 @@ fn try_multi_char(mut st: LexerState, start: int, cp: int) -> bool {
     }
 }
 
-fn single_char_kind(cp: int) -> new Kind {
+fn single_char_kind(cp: int) -> Kind {
     match cp {
         '(' -> Kind::LeftParen
         ')' -> Kind::RightParen
@@ -1187,7 +1187,7 @@ pub fn lex_with_recovery(source: SourceFile) -> LexOutput {
 }
 
 -- Lexes `source`, returning the first diagnostic on lexical failure.
-pub fn lex(source: SourceFile) -> new !<[]Token, Diagnostic> {
+pub fn lex(source: SourceFile) -> !<[]Token, Diagnostic> {
     let out = lex_with_recovery(source)
     if len(out.diagnostics) > 0 {
         Err(out.diagnostics[0])

@@ -13,7 +13,7 @@ use std/testing::assert
         type Config(.{ host: str = "localhost", port: int = 8080 })
         meta let DEFAULT_CFG = Config::(.{ port: 9000 })
 
-        fn shared_only<T |> Meta::SharedObject>(v: T) -> T { v }
+        fn writable_only<T |> Meta::Writable>(v: T) -> T { v }
 
         fn narrow_and(x: ?int) -> bool { x != None && x > 5 }
         fn narrow_or(x: ?int) -> bool { x == None || x > 5 }
@@ -34,7 +34,7 @@ use std/testing::assert
 
             -- Prelude static checks & helpers
             assert(UserId::(4)._ == 4)
-            assert(shared_only([1, 2]) == [1, 2])
+            assert(writable_only([1, 2]) == [1, 2])
             assert(len("abc") == 3)
 
             -- Static record defaults evaluated
@@ -73,7 +73,7 @@ use std/testing::assert
             Code::E0340,
         ),
         (
-            "fn f<T |> Meta::SharedObject>(x: T) -> T { x }\nfn main() -> () { let _ = f(1) }\n",
+            "fn f<T |> Meta::Writable>(x: T) -> T { x }\nfn main() -> () { let _ = f(1) }\n",
             Code::E0301,
         ),
         ("fn main() -> () { let _ = 1._ }\n", Code::E0301),
@@ -301,9 +301,9 @@ use std/testing::assert
             assert(meta Meta::type_kind(<(int, str)>) == Meta::TypeKind::Tuple)
             assert(meta Meta::type_kind(<Shape>) == Meta::TypeKind::Sum)
             assert(meta Meta::type_kind(<Set<int>>) == Meta::TypeKind::Nominal)
-            assert(meta Meta::is_shared_object(<Set<int>>))
+            assert(meta Meta::is_writable(<Set<int>>))
             assert(meta Meta::type_kind(<Panic::Report>) == Meta::TypeKind::Nominal)
-            assert(!meta Meta::is_shared_object(<Panic::Report>))
+            assert(!meta Meta::is_writable(<Panic::Report>))
             assert(meta Meta::type_kind(<Type<int>>) == Meta::TypeKind::Meta)
             assert(meta Meta::has_default(<Config>, "host"))
             assert(!meta Meta::has_default(<Config>, "port"))

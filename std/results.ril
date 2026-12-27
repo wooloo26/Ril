@@ -10,7 +10,7 @@ use std/prim::(Err, None, Ok, Some)
 -- let r: !<int, str> = Ok(21) |> Results::map(\n -> n * 2)
 -- Testing::assert(r == Ok(42))
 -- ```
-pub fn map<T, U, E>(via res: !<T, E>, via f: fn(T) @& -> U) &return(res) -> new !<U, E> {
+pub fn map<T, U, E>(via res: !<T, E>, via f: fn(T) @& -> U) -> !<U, E> {
     match res {
         Ok(v) -> Ok(f(v))
         Err(e) -> Err(e)
@@ -18,7 +18,7 @@ pub fn map<T, U, E>(via res: !<T, E>, via f: fn(T) @& -> U) &return(res) -> new 
 }
 
 -- Applies `f` to the `Err` payload of `res`, leaving `Ok` unchanged.
-pub fn map_err<T, E, F>(via res: !<T, E>, via f: fn(E) @& -> F) &return(res) -> new !<T, F> {
+pub fn map_err<T, E, F>(via res: !<T, E>, via f: fn(E) @& -> F) -> !<T, F> {
     match res {
         Ok(v) -> Ok(v)
         Err(e) -> Err(f(e))
@@ -26,29 +26,23 @@ pub fn map_err<T, E, F>(via res: !<T, E>, via f: fn(E) @& -> F) &return(res) -> 
 }
 
 -- Chains a fallible computation `f` onto the `Ok` payload of `res`.
-pub fn and_then<T, U, E>(via res: !<T, E>, via f: fn(T) @& -> !<U, E>) &return(res) -> new !<U, E> {
+pub fn and_then<T, U, E>(via res: !<T, E>, via f: fn(T) @& -> !<U, E>) -> !<U, E> {
     match res {
-        Ok(v) -> match f(v) {
-            Ok(u) -> Ok(u)
-            Err(e) -> Err(e)
-        }
+        Ok(v) -> f(v)
         Err(e) -> Err(e)
     }
 }
 
 -- Recovers from `Err(e)` by invoking `f(e)`, leaving `Ok` unchanged.
-pub fn or_else<T, E, F>(via res: !<T, E>, via f: fn(E) @& -> !<T, F>) &return(res) -> new !<T, F> {
+pub fn or_else<T, E, F>(via res: !<T, E>, via f: fn(E) @& -> !<T, F>) -> !<T, F> {
     match res {
         Ok(v) -> Ok(v)
-        Err(e) -> match f(e) {
-            Ok(v) -> Ok(v)
-            Err(e2) -> Err(e2)
-        }
+        Err(e) -> f(e)
     }
 }
 
 -- Converts `Ok(v)` into `Some(v)` and discards `Err(_)` as `None`.
-pub fn ok<T, E>(via res: !<T, E>) &return(res) -> new ?T {
+pub fn ok<T, E>(via res: !<T, E>) -> ?T {
     match res {
         Ok(v) -> Some(v)
         Err(_) -> None
@@ -56,7 +50,7 @@ pub fn ok<T, E>(via res: !<T, E>) &return(res) -> new ?T {
 }
 
 -- Converts `Err(e)` into `Some(e)` and discards `Ok(_)` as `None`.
-pub fn err<T, E>(via res: !<T, E>) &return(res) -> new ?E {
+pub fn err<T, E>(via res: !<T, E>) -> ?E {
     match res {
         Ok(_) -> None
         Err(e) -> Some(e)
@@ -97,23 +91,26 @@ pub fn unwrap_or_else<T, E>(via res: !<T, E>, via f: fn(E) @& -> T) &return(res)
 
 -- Collects an array of fallible results into `Ok(values)`, or returns the first `Err(e)`,
 -- inspecting every element to satisfy `E0720`.
-pub fn collect<T, E>(via xs: []!<T, E>) @gc &return(xs) -> new !<[]T, E> {
-    let mut out: []T = []
-    var first_err: ?E = None
-    recur in(let res, xs) {
-        match res {
-            Ok(v) ->
-                if first_err == None {
-                    Array::push(mut out, v)
-                }
-            Err(e) ->
-                if first_err == None {
-                    first_err = Some(e)
-                }
+pub fn collect<T, E>(via xs: []!<T, E>) @gc -> !<[]T, E> {
+    let values = {
+        let mut out: []T = []
+        var first_err: ?E = None
+        recur in(let res, xs) {
+            match res {
+                Ok(v) ->
+                    if first_err == None {
+                        Array::push(mut out, v)
+                    }
+                Err(e) ->
+                    if first_err == None {
+                        first_err = Some(e)
+                    }
+            }
         }
+        if let Some(e) = first_err {
+            return Err(e)
+        }
+        out
     }
-    if let Some(e) = first_err {
-        return Err(e)
-    }
-    Ok(out)
+    Ok(values)
 }

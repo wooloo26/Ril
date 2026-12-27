@@ -18,7 +18,7 @@ type Inst {
 }
 
 -- Compiled linear-time NFA regular expression (`O(N * M)` matching, immune to catastrophic backtracking).
-pub let type Regex sub (.{
+pub type Regex sub (.{
     insts: []Inst,
     ignore_case: bool,
 })
@@ -87,7 +87,7 @@ fn escape_node(esc: int) -> new Node {
     }
 }
 
-fn parse_class(pat: bytes, start: int) -> new !<(Node, int), str> {
+fn parse_class(pat: bytes, start: int) -> !<(Node, int), str> {
     let n = len(pat)
     let neg = in(start + 1, 0..n) && pat[start + 1] == '^'
     let init_pos = if neg { start + 2 } else { start + 1 }
@@ -169,7 +169,7 @@ fn finish_alts(mut nodes: []Node, alts: []int) -> int {
     }
 }
 
-fn parse_pattern(pat: bytes) -> new !<([]Node, int), str> {
+fn parse_pattern(pat: bytes) -> !<([]Node, int), str> {
     let mut nodes: []Node = []
     let mut alt_stack: [][]int = []
     let mut seq_stack: [][]int = []
@@ -398,7 +398,7 @@ where
 }
 
 -- Compiles `pattern` into a linear-time NFA `Regex`.
-pub fn compile(pattern: str, ignore_case: bool = false) @gc -> new !<Regex, str> {
+pub fn compile(pattern: str, ignore_case: bool = false) @gc -> !<Regex, str> {
     let pat = String::encode_utf8(pattern)
     let (nodes, root) = parse_pattern(pat)?
     let insts = emit_all(nodes, root)

@@ -23,7 +23,7 @@ fn run_parse(
     tokens: []Token,
     kind: FileKind,
     recover: bool,
-) -> new ParseOutput {
+) -> ParseOutput {
     let context = if kind == FileKind::Snippet {
         DeclContext::Snippet
     } else {
@@ -47,7 +47,7 @@ fn run_parse(
 }
 
 -- Parses a tokenized source file strictly, returning the first syntax error on failure.
-pub fn parse(source: SourceFile, tokens: []Token, kind: FileKind) -> new !<Ast, Diagnostic> {
+pub fn parse(source: SourceFile, tokens: []Token, kind: FileKind) -> !<Ast, Diagnostic> {
     let out = run_parse(source, tokens, kind, false)
     if len(out.diagnostics) > 0 {
         Err(out.diagnostics[0])
@@ -61,6 +61,6 @@ pub fn parse_with_recovery(
     source: SourceFile,
     tokens: []Token,
     kind: FileKind,
-) -> new ParseOutput {
+) -> ParseOutput {
     run_parse(source, tokens, kind, true)
 }

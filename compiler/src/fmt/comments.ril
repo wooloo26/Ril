@@ -11,7 +11,7 @@ use pkg/spans
 use pkg/token::(Kind, Token, Trivia, TriviaKind)
 
 -- Deeply immutable `--` line comment with precomputed line and blank-line metadata.
-pub let type Comment(.{
+pub type Comment(.{
     span: Span,
     text: str,
     line: int,
@@ -173,7 +173,7 @@ where
 }
 
 -- Peeks at the next unconsumed comment without advancing the cursor.
-pub fn peek(ref store: CommentStore) -> new ?Comment {
+pub fn peek(ref store: CommentStore) -> ?Comment {
     let idx = store._.cursor
     if in(idx, 0..len(ref store._.comments)) {
         Some(store._.comments[idx])
@@ -205,7 +205,7 @@ pub fn emit_leading(
     mut arena: DocArena,
     before_byte: int,
     allow_initial_blank: bool,
-) -> new (DocId, bool) {
+) -> (DocId, bool) {
     let mut parts: []DocId = []
     var count = 0
     var last_blank_after = false
@@ -246,7 +246,7 @@ fn finish_leading(
     ref parts: []DocId,
     count: int,
     last_blank_after: bool,
-) -> new (DocId, bool) {
+) -> (DocId, bool) {
     if count == 0 {
         return (Docs::EMPTY, false)
     }
@@ -268,7 +268,7 @@ pub fn emit_trailing_on_line(
     mut arena: DocArena,
     node_end_line: int,
     limit_byte: int,
-) -> new ?DocId {
+) -> ?DocId {
     let Some(c) = peek(ref store) else {
         return None
     }
@@ -288,7 +288,7 @@ pub fn take_trailing_directive_on_line(
     mut store: CommentStore,
     node_end_line: int,
     limit_byte: int,
-) -> new ?Comment {
+) -> ?Comment {
     let Some(c) = peek(ref store) else {
         return None
     }
@@ -306,7 +306,7 @@ pub fn emit_dangling(
     mut arena: DocArena,
     before_byte: int,
     has_preceding_items: bool,
-) -> new (DocId, bool) {
+) -> (DocId, bool) {
     let mut parts: []DocId = []
     var count = 0
     let comments = store._.comments

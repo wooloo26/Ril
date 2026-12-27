@@ -299,7 +299,7 @@ fn lsp_prelude_definitions_jump_to_std_prelude_ril() -> Result<(), String> {
     let source = concat!(
         "use std/panic\n",
         "type Rec(.{ a: int })\n",
-        "type S = Rec |> Meta::SharedObject\n",
+        "type S = Rec |> Meta::Composite\n",
         "fn check<T |> LenTarget>(via t: T, x: Option<int>, y: Result<int, Panic::Error>) -> int {\n",
         "    let _ = len(t)\n",
         "    let fallback = match y {\n",
@@ -325,7 +325,7 @@ fn lsp_prelude_definitions_jump_to_std_prelude_ril() -> Result<(), String> {
     let (res_line, res_col) = locate("Result")?;
     let (panic_line, panic_col) = locate("Error")?;
     let (len_line, len_col) = locate("len(")?;
-    let (so_line, so_col) = locate("SharedObject")?;
+    let (so_line, so_col) = locate("Composite")?;
     let (lt_line, lt_col) = locate("LenTarget")?;
 
     let mut input = Vec::new();
@@ -395,7 +395,7 @@ fn lsp_prelude_definitions_jump_to_std_prelude_ril() -> Result<(), String> {
         (3, "Result", "std/prim.ril"),
         (4, "Panic::Error", "std/panic.ril"),
         (5, "len", "std/prim.ril"),
-        (6, "SharedObject", "std/meta.ril"),
+        (6, "Composite", "std/meta.ril"),
         (7, "LenTarget", "std/prim.ril"),
     ] {
         let uri = frames

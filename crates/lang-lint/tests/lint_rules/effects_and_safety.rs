@@ -565,7 +565,7 @@ fn known_factory_record_fields_are_total_while_var_slots_and_fields_stay_conserv
         "fn read_one() -> int { 1 }\n",
         "fn read_two() -> int { 2 }\n",
         "\n",
-        "fn make_handle() -> new Handle {\n",
+        "fn make_handle() -> Handle {\n",
         "    Handle.{ read: read_one }\n",
         "}\n",
         "\n",
@@ -609,7 +609,7 @@ fn explicit_alloc_gc_and_forbid_justification_lints() -> Result<(), String> {
         "use std/sys\n",
         "pub fn is_zero(n: int) -> bool { n == 0 }\n",
         "pub fn gc_wrap(x: int) -> new []int { [x] }\n",
-        "pub fn os_buf() -> new !<Sys::Buffer<U8>, Sys::AllocErr> { Sys::Buf::alloc<U8>(8, 0) }\n",
+        "pub fn os_buf() -> !<Sys::Buffer<U8>, Sys::AllocErr> { Sys::Buf::alloc<U8>(8, 0) }\n",
         "pub fn poly_hof<@E>(via f: fn() @E -> int) @E -> int { f() }\n",
     );
 
@@ -642,7 +642,7 @@ fn explicit_alloc_gc_and_forbid_justification_lints() -> Result<(), String> {
     );
     let fixed = crate::apply_safe_fixes(mixed, &report);
     assert!(fixed.contains("pub fn gc_wrap(x: int) @gc -> new []int"));
-    assert!(fixed.contains("pub fn os_buf() @alloc -> new !<Sys::Buffer<U8>, Sys::AllocErr>"));
+    assert!(fixed.contains("pub fn os_buf() @alloc -> !<Sys::Buffer<U8>, Sys::AllocErr>"));
     let clean_report = run(&fixed, &cfg)?;
     assert!(
         clean_report

@@ -313,12 +313,12 @@ use std/sys
 
 use c as Host {
     fn sum_bytes(ref buf: Sys::Buffer<U8>) @no(all) -> U32
-    fn checked_score(mode |> U32) @no(io, panic, abort, diverge) -> new !<0..=100, Ffi::Fault>
-    fn checked_float(bad: bool) @no(io, panic, abort, diverge) -> new !<f64 |> Finite, Ffi::Fault>
-    fn mutate_buf(mut buf: Sys::Buffer<U8>, fail: bool) @no(io, panic, abort, diverge) -> new !<(), Ffi::Fault>
+    fn checked_score(mode |> U32) @no(io, panic, abort, diverge) -> !<0..=100, Ffi::Fault>
+    fn checked_float(bad: bool) @no(io, panic, abort, diverge) -> !<f64 |> Finite, Ffi::Fault>
+    fn mutate_buf(mut buf: Sys::Buffer<U8>, fail: bool) @no(io, panic, abort, diverge) -> !<(), Ffi::Fault>
     fn open_box(val |> I32) @io @no(panic, abort, diverge) -> new !<Ffi::Handle, Ffi::Fault>
-    fn read_box(ref h: Ffi::Handle) @io @no(panic, abort, diverge) -> new !<I32, Ffi::Fault>
-    fn close_box(ref h: Ffi::Handle) @io @no(panic, abort, diverge) -> new !<(), Ffi::Fault>
+    fn read_box(ref h: Ffi::Handle) @io @no(panic, abort, diverge) -> !<I32, Ffi::Fault>
+    fn close_box(ref h: Ffi::Handle) @io @no(panic, abort, diverge) -> !<(), Ffi::Fault>
     fn forged_handle() @no(io, panic, abort, diverge) -> new !<Ffi::Handle, Ffi::Fault>
 }
 
@@ -648,7 +648,7 @@ fn c_target_sys_buf_flat_record_ring_buffer() -> Result<(), String> {
     let source = r#"
 use std/sys
 
-let type ImuSample(.{ ax: f64, ay: f64, az: f64, ts |> U62 })
+type ImuSample(.{ ax: f64, ay: f64, az: f64, ts |> U62 })
 
 fn push_imu(
     mut ring: Sys::Buffer<ImuSample>,
@@ -980,7 +980,7 @@ pub fn motor_ticks(ref ctrl: MotorCtrl) @no(gc, panic, abort, diverge) -> U32 {
     if t >= 0 && t <= 4294967295 { t } else { 0 }
 }
 
-pub fn parse_crc_frame(ref buf: Sys::Buffer<U8>) -> new !<Vec2, Ffi::Fault> {
+pub fn parse_crc_frame(ref buf: Sys::Buffer<U8>) -> !<Vec2, Ffi::Fault> {
     let n = len(buf)
     if n < 4 {
         return Err(Ffi::Fault::LengthMismatch)
@@ -996,7 +996,7 @@ pub fn scale_inplace(mut samples: Sys::Buffer<f64>, gain: f64) @no(gc, panic, ab
     }
 }
 
-pub fn maybe_positive(x |> I32) -> new ?I32 {
+pub fn maybe_positive(x |> I32) -> ?I32 {
     if x > 0 { Some(x) } else { None }
 }
 "#;
@@ -1253,8 +1253,8 @@ type SensorEvent {
 }
 
 use c as NativeBridge {
-    fn greet(name: str) @io -> new !<str, Ffi::Fault>
-    fn bad_utf8() @io -> new !<str, Ffi::Fault>
+    fn greet(name: str) @io -> !<str, Ffi::Fault>
+    fn bad_utf8() @io -> !<str, Ffi::Fault>
     fn xor_bytes(data: bytes) @io -> bytes
     fn bump_slice(mut xs: []I32, delta |> I32) @io -> ()
     fn transform_event(ev: SensorEvent) @io -> SensorEvent
@@ -1859,7 +1859,7 @@ use std/sys
 type Point = .{ x: int |> U32, y: int |> U32, w: f64 }
 
 eff Lookup {
-    fn find(k |> U32) -> new ?Point
+    fn find(k |> U32) -> ?Point
 }
 
 fn make_adder(base |> U32) &capture -> fn(int |> U32) @no(gc) -> U32 {
@@ -2422,7 +2422,7 @@ fn c_target_f32_vertex_layout_buffer_math_and_c11_abi_parity() -> Result<(), Str
 use std/sys
 
 meta(Sys::Layout::(.{ c: true, align: 16 }))
-pub let type Vertex(.{ pos: [3]f32, pad: f32, uv: [2]f32 })
+pub type Vertex(.{ pos: [3]f32, pad: f32, uv: [2]f32 })
 
 meta let VERTEX_SIZE: int = Meta::size_of(<Vertex>)
 meta let VERTEX_ALIGN: int = Meta::align_of(<Vertex>)
@@ -2591,11 +2591,11 @@ fn c_target_single_linear_defer_auto_disarm_and_no_alloc_lattice() -> Result<(),
 @no(gc)
 use std/sys
 
-fn maybe_init(fail: bool) -> new !<(), U8> {
+fn maybe_init(fail: bool) -> !<(), U8> {
     if fail { Err(1) } else { Ok() }
 }
 
-fn open_buf(fill |> U8, fail: bool) @io -> new !<Sys::Buffer<U8>, U8> {
+fn open_buf(fill |> U8, fail: bool) @io -> !<Sys::Buffer<U8>, U8> {
     let Ok(mut b) = Sys::Buf::alloc<U8>(4, fill) else { Sys::exit(12) }
     defer(b) Sys::Buf::free(b)
     maybe_init(fail)?
@@ -2769,7 +2769,7 @@ fn probe_oom() @no(Eff::Unbounded) -> U32 {
     }
 }
 
-fn probe_dual() @no(gc) -> new !<U32, Sys::AllocErr> {
+fn probe_dual() @no(gc) -> !<U32, Sys::AllocErr> {
     with Sys::Arena::scoped(2048)
     let mut keep: []U32 = Array::with_capacity(4)
     let inner_res = {
@@ -2865,7 +2865,7 @@ use std/sys
 type CounterTag
 
 use c as Host {
-    fn open_counter(init |> U32) @io @no(panic, abort, diverge) -> new !<Ffi::OwnedHandle<CounterTag>, Ffi::Fault>
+    fn open_counter(init |> U32) @io @no(panic, abort, diverge) -> !<Ffi::OwnedHandle<CounterTag>, Ffi::Fault>
     fn read_counter(ref h: Ffi::OwnedHandle<CounterTag>) @io @no(panic, abort, diverge) -> U32
     fn close_counter(h: Ffi::OwnedHandle<CounterTag>) @io @no(panic, abort, diverge) -> ()
     fn apply_pair(a |> U32, b |> U32, f: fn(U32, U32) @no(Eff::Managed) &no(up) -> U32) @no(io, Eff::Managed) -> U32
@@ -2995,7 +2995,7 @@ use std/ffi
 use std/sys
 
 meta(Ffi::Symbol::("custom_c_sum"))
-pub fn sum_words(ref xs: []U32) @no(io, panic, abort, diverge) -> new !<U32, Ffi::Fault> {
+pub fn sum_words(ref xs: []U32) @no(io, panic, abort, diverge) -> !<U32, Ffi::Fault> {
     let n = len(ref xs)
     let s = recur 0..n as i, 0 as acc
     where 0 <= acc && acc <= 0xFFFFFFFF {

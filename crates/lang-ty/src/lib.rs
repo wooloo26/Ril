@@ -35,9 +35,9 @@ pub(crate) use display::mode_name;
 pub use layout::{MAX_FLAT_SRET_BYTES, TypeLayout};
 pub use lowering_plan::{LoweringPlan, MemPolicyHint};
 pub use model::{
-    Adt, AdtKind, BoolSingletonPred, BoundExpr, Callable, EffectRow, FlatLayoutMeta, FloatBound,
-    GenericValue, ImportedTypeMeta, Member, MemberMode, Parameter, ProofAstArg, RefinementAtom,
-    SharedObjectKind, StateBinding, StateClause, Ty, TypeRefinement, ValueUnionMember,
+    Adt, AdtKind, BoolSingletonPred, BoundExpr, Callable, CompositeKind, EffectRow, FlatLayoutMeta,
+    FloatBound, GenericValue, ImportedTypeMeta, Member, MemberMode, Parameter, ProofAstArg,
+    RefinementAtom, StateBinding, StateClause, Ty, TypeRefinement, ValueUnionMember, WritableKind,
     nested_type_argument,
 };
 pub use pattern::text_slice_fragment;

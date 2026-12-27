@@ -32,7 +32,7 @@ fn extract_std_imports(text: str) -> new []str {
         )
 }
 
-fn find_cycle(graph: [str: []str], names: []str) -> new ?str {
+fn find_cycle(graph: [str: []str], names: []str) -> ?str {
     with @ctl Cycle::found = \edge -> Some(edge)
     let mut visiting: Set<str> = Set::empty()
     let mut visited: Set<str> = Set::empty()

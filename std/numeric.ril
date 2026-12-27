@@ -76,15 +76,15 @@ pub fn clamp(x: int, lo: int, hi |> AtLeast<lo>) -> int |> Between<lo, hi> {
 }
 
 -- Truncates finite `x` toward zero into `Some(int)`, returning `None` for `NaN` or `±inf`.
-pub fn to_int_trunc<F: Float>(x: F) @gc -> new ?int
+pub fn to_int_trunc<F: Float>(x: F) @gc -> ?int
 
 -- Parses a finite base-10 / scientific `f32` or `f64` literal without surrounding whitespace.
 -- Returns `None` for invalid syntax, whitespace, overflow outside `F`, `NaN`, or `±inf`.
-pub fn parse_float<F: Float>(text: str) @gc -> new ?(F |> Finite)
+pub fn parse_float<F: Float>(text: str) @gc -> ?(F |> Finite)
 
 -- Converts finite integer-valued `x` into `Some(int)`, returning `None` when `x` is
 -- non-finite or has a nonzero fractional part.
-pub fn to_int_exact<F: Float>(x: F) @gc -> new ?int {
+pub fn to_int_exact<F: Float>(x: F) @gc -> ?int {
     if let Some(n) = to_int_trunc(x) {
         if to_float<F>(n) == x {
             Some(n)
@@ -97,7 +97,7 @@ pub fn to_int_exact<F: Float>(x: F) @gc -> new ?int {
 }
 
 -- Parses a signed arbitrary-precision `int` in base `radix` (`2..=36`) without surrounding whitespace.
-pub fn parse_int_radix(text: str, radix |> 2..=36) @gc -> new ?int
+pub fn parse_int_radix(text: str, radix |> 2..=36) @gc -> ?int
 
 -- Parses a signed base-10 arbitrary-precision `int` without surrounding whitespace.
 --
@@ -106,7 +106,7 @@ pub fn parse_int_radix(text: str, radix |> 2..=36) @gc -> new ?int
 -- Testing::assert(Numeric::parse_int("-42") == Some(-42))
 -- Testing::assert(Numeric::parse_int("abc") == None)
 -- ```
-pub fn parse_int(text: str) @gc -> new ?int {
+pub fn parse_int(text: str) @gc -> ?int {
     parse_int_radix(text, 10)
 }
 

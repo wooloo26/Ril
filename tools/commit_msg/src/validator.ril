@@ -88,7 +88,7 @@ where
 
 -- Validates a Git commit message against repository rules:
 -- uppercase ASCII first non-blank line, and no colons (`:`).
-pkg fn validate(raw: str, strip_comments: bool) -> new !<(), str> {
+pkg fn validate(raw: str, strip_comments: bool) -> !<(), str> {
     match validate_bytes(String::encode_utf8(raw), strip_comments) {
         0 -> Ok()
         1 -> Err("Start the commit message with an uppercase ASCII letter.")

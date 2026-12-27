@@ -561,6 +561,7 @@ impl Ty {
             Self::Unit
             | Self::Bool
             | Self::Int
+            | Self::F32
             | Self::F64
             | Self::Str
             | Self::Bytes
@@ -677,7 +678,6 @@ pub struct Adt {
     pub kind: AdtKind,
     pub rep_vis: lang_syntax::syntax::RepVisibility,
     pub is_linear: bool,
-    pub is_let: bool,
     pub defining_scope: ScopeId,
     pub visibility: Visibility,
     pub arguments: Vec<GenericValue>,
@@ -707,10 +707,17 @@ pub enum AdtKind {
     Sum,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum WritableKind {
+    No,
+    Yes,
+    AnyOf(Vec<usize>),
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
-pub enum SharedObjectKind {
-    Value,
-    Shared,
+pub enum CompositeKind {
+    No,
+    Yes,
     Param(usize),
 }
 
@@ -728,7 +735,9 @@ pub enum FlatLayoutMeta {
 #[derive(Clone, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ImportedTypeMeta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub shared_object: Option<SharedObjectKind>,
+    pub writable: Option<WritableKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub composite: Option<CompositeKind>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub has_sealed_fields: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -742,11 +751,7 @@ pub struct ImportedTypeMeta {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub has_live_members: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub is_let_type: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub let_type_param: Option<usize>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub pure_data_let_type: bool,
+    pub pure_data: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flat_layout: Option<FlatLayoutMeta>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

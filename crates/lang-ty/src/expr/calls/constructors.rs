@@ -453,7 +453,7 @@ impl Checker<'_> {
                 "type with static invariant cannot be instantiated with mutable, var, ref, or live member storage",
             );
         }
-        let is_let_target = self.is_let_type_ty(env, &ty);
+        let is_non_writable_target = self.is_non_writable_ty(env, &ty);
         let rep_base = rep.as_ref().map(|r| self.normalize(r).base_ty().clone());
         if let Some(Ty::Record(required, open)) = rep_base {
             if args.len() != 1 {
@@ -474,7 +474,7 @@ impl Checker<'_> {
                     "positional constructor does not accept named arguments",
                 );
             }
-            let record_mode_ok = if is_let_target {
+            let record_mode_ok = if is_non_writable_target {
                 arg.mode == Mode::Plain
             } else {
                 matches!(arg.mode, Mode::Plain | Mode::Ref | Mode::Shared)
@@ -532,7 +532,7 @@ impl Checker<'_> {
                     "positional constructor does not accept named arguments",
                 );
             }
-            let tuple_mode_ok = if is_let_target {
+            let tuple_mode_ok = if is_non_writable_target {
                 arg.mode == Mode::Plain
             } else {
                 matches!(arg.mode, Mode::Plain | Mode::Ref | Mode::Shared)
@@ -577,7 +577,7 @@ impl Checker<'_> {
                     "positional constructor does not accept named arguments",
                 );
             }
-            let allowed_mode = if single && !is_let_target {
+            let allowed_mode = if single && !is_non_writable_target {
                 matches!(arg.mode, Mode::Plain | Mode::Ref | Mode::Shared | Mode::New)
             } else {
                 arg.mode == Mode::Plain
@@ -596,13 +596,13 @@ impl Checker<'_> {
                 let is_no_borrow = self.is_no_borrow_ty(env, &arg_ty);
                 let is_linear_root = self.is_linear_root_ty(env, &arg_ty);
                 let is_user_linear = is_linear_root && !is_no_borrow;
-                let is_let_arg = self.is_let_type_ty(env, &arg_ty);
+                let is_non_writable_arg = self.is_non_writable_ty(env, &arg_ty);
                 if arg.mode == Mode::New {
-                    if is_let_arg {
+                    if is_non_writable_arg {
                         self.error(
                             Code::E0406,
                             arg_span,
-                            "let type argument does not use new mode",
+                            "non-writable argument does not use new mode",
                         );
                     }
                 } else if is_no_borrow {
@@ -617,17 +617,11 @@ impl Checker<'_> {
                         arg_span,
                         "linear type cannot carry shared ^mut authority",
                     );
-                } else if !is_user_linear && self.is_value_ty(env, &arg_ty) {
+                } else if !is_user_linear && is_non_writable_arg {
                     self.error(
                         Code::E0401,
                         arg_span,
-                        "value-type argument cannot carry live authority",
-                    );
-                } else if matches!(arg.mode, Mode::Mut | Mode::Shared) && is_let_arg {
-                    self.error(
-                        Code::E0401,
-                        arg_span,
-                        "let type argument cannot carry mutable or shared ^mut authority",
+                        "non-writable argument cannot carry live authority",
                     );
                 }
             }

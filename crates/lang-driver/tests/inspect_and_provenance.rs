@@ -87,7 +87,7 @@ fn caller_panics(xs: []int) -> int {
     read_head(xs)
 }
 
-fn sealed_panic(xs: []int) -> new !<int, Panic::Error> {
+fn sealed_panic(xs: []int) -> !<int, Panic::Error> {
     Panic::recover(\-> read_head(xs))
 }
 

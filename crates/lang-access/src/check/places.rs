@@ -532,14 +532,14 @@ impl<'a> Analyzer<'a> {
         self.project_observed(ctx, ledger, value, (coordinate, mode, span))
     }
 
-    pub(super) fn finalize_let_type_projection(
+    pub(super) fn finalize_immutable_projection(
         &self,
         base: &Datum,
         mut projected: Datum,
         projected_ty: &Ty,
         span: Span,
     ) -> Datum {
-        if !self.program.is_let_type(projected_ty) {
+        if self.program.is_writable(projected_ty) != Some(false) {
             return projected;
         }
         let is_draft_or_confined = base.origins().any(|origin| origin.draft.is_some())
@@ -547,7 +547,10 @@ impl<'a> Analyzer<'a> {
         if is_draft_or_confined {
             return projected;
         }
-        if self.program.is_detachable_let_type(projected_ty) {
+        if self.program.is_detachable_immutable(projected_ty)
+            && projected.all_linear().is_empty()
+            && projected.results().is_empty()
+        {
             let mut detached = Datum::source(span, Access::Immutable, false);
             if let Some(variant) = projected.known_variant() {
                 detached.set_variant(variant);
@@ -555,6 +558,7 @@ impl<'a> Analyzer<'a> {
             return detached;
         }
         projected.requires_new = false;
+        projected.trivially_fresh = false;
         projected.transform(&mut |origin| {
             origin.new = false;
             origin.mode = Access::Immutable;
@@ -584,11 +588,15 @@ impl<'a> Analyzer<'a> {
         let mut selected = ledger.project_schema(base, coordinate.clone(), mode);
         let is_draft_or_confined = base.origins().any(|origin| origin.draft.is_some())
             || selected.origins().any(|origin| origin.draft.is_some());
-        if self.program.is_let_type(projected_ty) && !is_draft_or_confined {
-            if self.program.is_detachable_let_type(projected_ty) {
-                return self.finalize_let_type_projection(base, selected, projected_ty, span);
+        if self.program.is_writable(projected_ty) == Some(false)
+            && !matches!(projected_ty.erased_base(), Ty::Callable(_))
+            && !is_draft_or_confined
+        {
+            if self.program.is_detachable_immutable(projected_ty) {
+                return self.finalize_immutable_projection(base, selected, projected_ty, span);
             }
             selected.requires_new = false;
+            selected.trivially_fresh = false;
             selected.transform(&mut |origin| {
                 origin.new = false;
                 origin.mode = Access::Immutable;
@@ -654,7 +662,7 @@ impl<'a> Analyzer<'a> {
         }
         if self.program.is_value(&element.ty)
             || length == Some(0)
-            || (self.program.is_detachable_let_type(&element.ty)
+            || (self.program.is_detachable_immutable(&element.ty)
                 && !array.origins().any(|origin| origin.draft.is_some()))
         {
             return slice;

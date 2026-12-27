@@ -9,7 +9,7 @@ type Tree {
 }
 
 -- lint: allow(may_abort) -- recursive binary tree benchmark bounded by max_depth = 15
-fn make_tree(depth: int) -> new Tree {
+fn make_tree(depth: int) -> Tree {
     if depth <= 0 {
         Tree::Leaf
     } else {

@@ -283,7 +283,7 @@ impl<'program> Analyzer<'program> {
             Self::clear_prunable_value_datum(stored);
         } else if target_tys
             .iter()
-            .all(|t| self.program.is_detachable_let_type(t))
+            .all(|t| self.program.is_detachable_immutable(t))
         {
             let mut detached = Datum::source(
                 Span::new(lang_source::span::FileId::BUILTIN, 0, 0),
@@ -309,7 +309,7 @@ impl<'program> Analyzer<'program> {
             Self::clear_prunable_value_datum(datum);
             return;
         }
-        if self.program.is_detachable_let_type(ty) {
+        if self.program.is_detachable_immutable(ty) {
             let mut detached = Datum::source(
                 Span::new(lang_source::span::FileId::BUILTIN, 0, 0),
                 Access::Immutable,
@@ -393,7 +393,7 @@ impl<'program> Analyzer<'program> {
                             Self::clear_prunable_value_datum(member);
                         } else if matching
                             .iter()
-                            .all(|t| self.program.is_detachable_let_type(t))
+                            .all(|t| self.program.is_detachable_immutable(t))
                             && !member.origins().any(|origin| origin.draft.is_some())
                         {
                             let mut detached = Datum::source(

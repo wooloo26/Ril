@@ -85,14 +85,14 @@ pub fn elapsed_ns(since_ns |> U62) @Clock -> U62 {
 --     Testing::assert(value == 42 && dt >= 0)
 -- }
 -- ```
-pub fn measure_ms<T>(via action: fn() @& -> T) @Clock -> new (T, U62) {
+pub fn measure_ms<T>(via action: fn() @& -> T) @Clock -> (T, U62) {
     let start = Clock::now_ms()
     let out = action()
     (out, elapsed_ms(start))
 }
 
 -- Executes `action` and returns `(result, elapsed_ns)` (`@Time::Clock`).
-pub fn measure_ns<T>(via action: fn() @& -> T) @Clock -> new (T, U62) {
+pub fn measure_ns<T>(via action: fn() @& -> T) @Clock -> (T, U62) {
     let start = Clock::now_ns()
     let out = action()
     (out, elapsed_ns(start))

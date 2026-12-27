@@ -48,7 +48,7 @@ pub type Code {
 }
 
 -- A syntax diagnostic with code, primary span, and message.
-pub let type Diagnostic(.{
+pub type Diagnostic(.{
     code: Code,
     span: Span,
     message: str,

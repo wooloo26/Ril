@@ -14,7 +14,7 @@ use lang_syntax::{
     },
 };
 use lang_ty::{
-    FlatLayoutMeta, ImportedTypeMeta, SharedObjectKind, Ty, TypedProgram,
+    CompositeKind, FlatLayoutMeta, ImportedTypeMeta, Ty, TypedProgram, WritableKind,
     proofs::{ExportProof, export_proofs_entail},
 };
 use serde::{Deserialize, Serialize};
@@ -284,7 +284,6 @@ impl Interface {
                                 kind: adt_kind,
                                 rep_vis: decl.rep_vis,
                                 is_linear: decl.is_linear,
-                                is_let: decl.is_let,
                                 defining_scope: def.scope,
                                 visibility: def.visibility,
                                 arguments: self_args,
@@ -312,48 +311,82 @@ impl Interface {
                             } else {
                                 Vec::new()
                             };
-                            let shared_kind = match &decl.definition {
+                            let composite_kind = match &decl.definition {
                                 TypeDefinition::Sum(_) => {
                                     if program.is_pure_tag_sum(id) {
-                                        Some(SharedObjectKind::Value)
+                                        Some(CompositeKind::No)
                                     } else {
-                                        Some(SharedObjectKind::Shared)
+                                        Some(CompositeKind::Yes)
                                     }
                                 }
                                 TypeDefinition::Data(_) => {
                                     let unwrapped = program.unwrap_wrapper(&self_ty);
-                                    if unwrapped.is_primitive_value()
-                                        || matches!(
-                                            unwrapped.erased_base(),
-                                            lang_ty::Ty::Adt(ref inner)
-                                                if inner.kind == lang_ty::AdtKind::Sum
-                                                    && !inner.is_linear
-                                                    && program.is_pure_tag_sum(inner.definition)
-                                        )
-                                    {
-                                        Some(SharedObjectKind::Value)
-                                    } else if let lang_ty::Ty::Param(pid) = unwrapped
+                                    if let lang_ty::Ty::Param(pid) = unwrapped.erased_base()
                                         && let Some(idx) =
                                             param_ids.iter().position(|p| *p == Some(pid))
                                     {
-                                        Some(SharedObjectKind::Param(idx))
+                                        Some(CompositeKind::Param(idx))
                                     } else {
-                                        Some(SharedObjectKind::Shared)
+                                        match program.is_composite(&self_ty) {
+                                            Some(true) => Some(CompositeKind::Yes),
+                                            Some(false) => Some(CompositeKind::No),
+                                            None => None,
+                                        }
                                     }
                                 }
-                                TypeDefinition::Unit => Some(SharedObjectKind::Value),
+                                TypeDefinition::Unit => Some(CompositeKind::No),
                                 TypeDefinition::Sealed
                                 | TypeDefinition::Function(..)
                                 | TypeDefinition::BuiltinFunction(..) => None,
                             };
-                            let is_let_type = program.is_let_type(&self_ty);
-                            let let_type_param = if !is_let_type
-                                && matches!(decl.definition, TypeDefinition::Data(_))
-                                && let lang_ty::Ty::Param(pid) = program.unwrap_wrapper(&self_ty)
-                            {
-                                param_ids.iter().position(|p| *p == Some(pid))
-                            } else {
-                                None
+                            let writable_kind = match &decl.definition {
+                                TypeDefinition::Data(_) | TypeDefinition::Sum(_) => {
+                                    match program.is_writable(&self_ty) {
+                                        Some(true) => Some(WritableKind::Yes),
+                                        Some(false) => Some(WritableKind::No),
+                                        None => {
+                                            let writable_probe =
+                                                lang_ty::Ty::Array(Box::new(lang_ty::Member {
+                                                    mode: lang_ty::MemberMode::PLAIN,
+                                                    ty: lang_ty::Ty::Int,
+                                                }));
+                                            let mut indices = Vec::new();
+                                            for (idx, opt_pid) in param_ids.iter().enumerate() {
+                                                if opt_pid.is_none() {
+                                                    continue;
+                                                }
+                                                let probe_args: Vec<_> = param_ids
+                                                    .iter()
+                                                    .enumerate()
+                                                    .map(|(j, _)| {
+                                                        lang_ty::GenericValue::Type(if j == idx {
+                                                            writable_probe.clone()
+                                                        } else {
+                                                            lang_ty::Ty::Int
+                                                        })
+                                                    })
+                                                    .collect();
+                                                let mut probe_adt = self_adt.clone();
+                                                probe_adt.arguments = probe_args;
+                                                let probe_ty = lang_ty::Ty::Adt(
+                                                    std::sync::Arc::new(probe_adt),
+                                                );
+                                                if program.is_writable(&probe_ty) == Some(true) {
+                                                    indices.push(idx);
+                                                }
+                                            }
+                                            if indices.is_empty() {
+                                                Some(WritableKind::No)
+                                            } else {
+                                                Some(WritableKind::AnyOf(indices))
+                                            }
+                                        }
+                                    }
+                                }
+                                TypeDefinition::Unit => Some(WritableKind::No),
+                                TypeDefinition::Sealed
+                                | TypeDefinition::Function(..)
+                                | TypeDefinition::BuiltinFunction(..) => None,
                             };
                             let flat_layout = match program.flat_layout_info(&self_ty) {
                                 Some(Some((size, align))) => Some(FlatLayoutMeta::Fixed {
@@ -401,16 +434,15 @@ impl Interface {
                                 || port_attrs.opaque
                                 || port_attrs.no_borrow)
                                 .then(|| ImportedTypeMeta {
-                                    shared_object: shared_kind,
+                                    writable: writable_kind.clone(),
+                                    composite: composite_kind,
                                     has_sealed_fields,
                                     key_eligible: compute_key_eligible(program, &self_ty),
                                     equatable: compute_equatable(program, &self_ty),
                                     clonable: compute_clonable(program, &self_ty),
                                     meta_exportable: compute_meta_exportable(program, &self_ty),
                                     has_live_members: compute_has_live_members(program, &self_ty),
-                                    is_let_type,
-                                    let_type_param,
-                                    pure_data_let_type: program.is_pure_data_for_export(&self_ty),
+                                    pure_data: program.is_pure_data_for_export(&self_ty),
                                     flat_layout,
                                     thread_local,
                                     owns_params,
@@ -420,16 +452,24 @@ impl Interface {
                                     covariant_params,
                                 });
                             let body = if is_sealed_payload {
-                                let base = match (&decl.definition, shared_kind) {
-                                    (TypeDefinition::Sum(_), Some(SharedObjectKind::Value)) => {
+                                let base = match (&decl.definition, &writable_kind, composite_kind)
+                                {
+                                    (TypeDefinition::Sum(_), _, Some(CompositeKind::No)) => {
                                         "sealed value sum".into()
                                     }
-                                    (TypeDefinition::Sum(_), _) => "sealed sum".into(),
-                                    (_, Some(SharedObjectKind::Value)) => "sealed value".into(),
-                                    (_, Some(SharedObjectKind::Param(idx))) => {
+                                    (TypeDefinition::Sum(_), Some(WritableKind::Yes), _) => {
+                                        "sealed writable sum".into()
+                                    }
+                                    (TypeDefinition::Sum(_), _, _) => "sealed sum".into(),
+                                    (_, Some(WritableKind::Yes), _) => "sealed writable".into(),
+                                    (_, Some(WritableKind::AnyOf(idxs)), _) => {
+                                        format!("sealed writable({idxs:?})")
+                                    }
+                                    (_, _, Some(CompositeKind::No)) => "sealed value".into(),
+                                    (_, _, Some(CompositeKind::Param(idx))) => {
                                         format!("sealed param({idx})")
                                     }
-                                    (_, Some(SharedObjectKind::Shared)) => "sealed shared".into(),
+                                    (_, _, Some(CompositeKind::Yes)) => "sealed composite".into(),
                                     _ => "sealed".into(),
                                 };
                                 if is_must_consume {
@@ -527,9 +567,8 @@ impl Interface {
                                     .cloned()
                                     .unwrap_or_default()
                             };
-                            let let_prefix = if decl.is_let { "let " } else { "" };
                             (
-                                format!("{let_prefix}{:?} {body}", decl.kind),
+                                format!("{:?} {body}", decl.kind),
                                 parameters,
                                 is_must_consume,
                                 mc_params,

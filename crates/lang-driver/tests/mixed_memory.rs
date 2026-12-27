@@ -60,7 +60,7 @@ type Choice {
 }
 type Outer = .{ inner: Inner, tag: Choice, n |> U32 }
 
-fn build_outer(i |> U32) @no(gc) -> new Outer {
+fn build_outer(i |> U32) @no(gc) -> Outer {
     let fx = Numeric::to_float<f64>(i) + 0.25
     let fy = Numeric::to_float<f64>(i) * 2.0 + 0.5
     let tag = if i % 2 == 0 {
@@ -103,7 +103,7 @@ fn mixed_gc_calls_nogc_boxed_f64_option_and_tuple_clone_under_gc_stress() -> Res
 use std/io
 use std/testing::assert
 
-fn maybe_f64(flag: bool, bits |> U64) @no(gc) -> new ?f64 {
+fn maybe_f64(flag: bool, bits |> U64) @no(gc) -> ?f64 {
     if flag {
         Some(Numeric::f64_from_bits(bits))
     } else {
@@ -111,7 +111,7 @@ fn maybe_f64(flag: bool, bits |> U64) @no(gc) -> new ?f64 {
     }
 }
 
-fn pair_f64(a: f64, b: f64) @no(gc) -> new (f64, f64) {
+fn pair_f64(a: f64, b: f64) @no(gc) -> (f64, f64) {
     (a, b)
 }
 
@@ -124,10 +124,10 @@ fn main() @io -> () {
     recur in(let i, 0..40) {
         let bits = if i % 2 == 0 { ptr_like_bits } else { neg_zero_bits }
         let opt = maybe_f64(i % 3 != 0, bits)
-        let cloned_opt = clone(opt)
+        let cloned_opt = clone([opt])[0]
         Array::push(mut opts, cloned_opt)
         let p = pair_f64(Numeric::f64_from_bits(bits), Numeric::to_float<f64>(i) + 0.125)
-        let cloned_p = clone(p)
+        let cloned_p = clone([p])[0]
         Array::push(mut pairs, cloned_p)
     }
     assert(len(ref opts) == 40 && len(ref pairs) == 40)
@@ -198,7 +198,7 @@ use std/testing::assert
 
 type Summary = .{ first_x: f64, mid_y: f64, last_opt: ?f64, total: f64 }
 
-fn compute_in_arena() @no(gc) -> new !<Summary, Sys::AllocErr> {
+fn compute_in_arena() @no(gc) -> !<Summary, Sys::AllocErr> {
     with Sys::Arena::scoped(65536)
     let mut pairs: [](f64, f64) = Array::with_capacity(32)
     let mut opts: []?f64 = Array::with_capacity(32)
@@ -261,7 +261,7 @@ use std/testing::assert
 type Pair = .{ k |> U32, v: f64 }
 type NestedOut = .{ p: Pair, alt: ?f64, sum_u32 |> U32, sum_f64: f64 }
 
-fn nested_evac() @no(gc) -> new !<NestedOut, Sys::AllocErr> {
+fn nested_evac() @no(gc) -> !<NestedOut, Sys::AllocErr> {
     with Sys::Arena::scoped(131072)
     let mut outer_ints: []U32 = Array::with_capacity(8)
     let mut outer_floats: []f64 = Array::with_capacity(8)
@@ -402,7 +402,7 @@ use std/testing::assert
 type Inner = .{ a: f64, b: f64 }
 type State = .{ inner: Inner, step |> U32 }
 
-fn advance(s: State) @no(gc) -> new State {
+fn advance(s: State) @no(gc) -> State {
     let next = if s.step < 100000 { s.step + 1 } else { s.step }
     .{ inner: .{ a: s.inner.a + 1.0, b: s.inner.b + 2.0 }, step: next }
 }
@@ -447,11 +447,11 @@ use std/testing::assert
 
 type Pair = .{ id |> U32, score: f64 }
 
-fn make_pair(id |> U32, scale: f64) @no(gc) -> new Pair {
+fn make_pair(id |> U32, scale: f64) @no(gc) -> Pair {
     .{ id, score: Numeric::to_float<f64>(id) * scale + 0.5 }
 }
 
-fn par_in_arena(base |> U32) @no(gc) -> new !<Pair, Sys::AllocErr> {
+fn par_in_arena(base |> U32) @no(gc) -> !<Pair, Sys::AllocErr> {
     with Sys::Arena::scoped(32768)
     let (l, r) = Par::join(
         \-> make_pair(base, 2.0),
@@ -501,7 +501,7 @@ use std/testing::assert
 
 type Point = .{ x |> U32, y |> U32, w: f64 }
 
-fn make_builder(x |> U32, w: f64) @no(gc) &capture -> fn(int |> U32) @no(gc) -> new Point {
+fn make_builder(x |> U32, w: f64) @no(gc) &capture -> fn(int |> U32) @no(gc) -> Point {
     \y -> .{ x, y, w: w + Numeric::to_float<f64>(y) }
 }
 
@@ -547,7 +547,7 @@ fn scaled_check(v |> U32) @Scale @Bail @no(gc) -> U32 {
     if v <= 1000 && f <= 1000 { v * f } else { 0 }
 }
 
-fn run_nogc_effects(v |> U32) @no(gc) -> new (int |> U32, int |> U8) {
+fn run_nogc_effects(v |> U32) @no(gc) -> (int |> U32, int |> U8) {
     let mut trace: [1]U8 = [0]
     let res = {
         with Scale::factor = \-> 7

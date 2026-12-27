@@ -328,7 +328,7 @@ fn bad() -> () {
 }
 
 -- @case record_rest_ignores_fallible_result_rejected compile-fail E0720 stage=access
-fn make_res() -> new !<int, str> { Ok(1) }
+fn make_res() -> !<int, str> { Ok(1) }
 fn bad() -> int {
     let rec = .{ a: 1, res: make_res() }
     let .{ a, .. } = rec
@@ -336,7 +336,7 @@ fn bad() -> int {
 }
 
 -- @case record_rest_named_transfers_fallible_result compile-pass stage=access
-fn make_res() -> new !<int, str> { Ok(1) }
+fn make_res() -> !<int, str> { Ok(1) }
 fn good() -> int {
     let rec = .{ a: 1, res: make_res() }
     let .{ a, ..rest } = rec
@@ -424,7 +424,7 @@ fn bad(b: Box) -> int {
 }
 
 -- @case positional_rest_fallible_skip_rejected compile-fail E0720 stage=access
-fn make_res() -> new !<int, str> { Ok(1) }
+fn make_res() -> !<int, str> { Ok(1) }
 fn bad() -> int {
     let pair = (make_res(), 42)
     let (.., n) = pair
@@ -443,9 +443,10 @@ fn bad(t: Tok) -> int {
 
 -- @case positional_rest_mut_suffix_slot_rejected compile-fail E0551 stage=access
 type Counter = .{ var n: int }
-fn bump(mut t: (int, int, Counter)) -> int {
+type Triple { Pack(int, int, Counter) }
+fn bump(mut t: Triple) -> int {
     match mut t {
-        (.., mut c) -> {
+        Triple::Pack(.., mut c) -> {
             c.n += 1
             c.n
         }
@@ -454,9 +455,10 @@ fn bump(mut t: (int, int, Counter)) -> int {
 
 -- @case positional_rest_via_suffix_slot_works compile-pass stage=access
 type Counter = .{ var n: int }
-fn peek_last(via t: (int, int, Counter)) -> int {
+type Triple { Pack(int, int, Counter) }
+fn peek_last(via t: Triple) -> int {
     match t {
-        (.., c) -> c.n
+        Triple::Pack(.., c) -> c.n
     }
 }
 

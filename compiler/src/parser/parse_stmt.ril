@@ -38,7 +38,7 @@ pkg fn is_fatal_recovery_diag(diag: Diagnostic) -> bool {
     diag.code == Code::E0122 || diag.code == Code::E0123
 }
 
-pkg fn parse_statement_nested(context: DeclContext) @Parser -> new !<StmtId, Diagnostic> {
+pkg fn parse_statement_nested(context: DeclContext) @Parser -> !<StmtId, Diagnostic> {
     State::enter_nested()?
     defer {
         State::exit_nested()
@@ -57,7 +57,7 @@ fn check_module_forbid_order(
     stmt: StmtId,
     start: Span,
     saw_module_decl: bool,
-) @Parser -> new !<bool, Diagnostic> {
+) @Parser -> !<bool, Diagnostic> {
     match Parser::stmt(stmt).value.kind {
         StmtKind::Import(_) | StmtKind::Error -> Ok(saw_module_decl)
         StmtKind::ModuleForbids(_) -> {
@@ -178,7 +178,7 @@ fn is_local_decl_context(context: DeclContext) -> bool {
     }
 }
 
-fn parse_statement(context: DeclContext) @Parser -> new !<StmtId, Diagnostic> {
+fn parse_statement(context: DeclContext) @Parser -> !<StmtId, Diagnostic> {
     let start = State::cur_span()
     let attrs = match context {
         DeclContext::Block -> []
@@ -205,36 +205,7 @@ fn parse_statement(context: DeclContext) @Parser -> new !<StmtId, Diagnostic> {
     let next_t = State::next_text()
     let is_meta = State::is_text("meta") && (next_t == "let" || next_t == "fn")
     if is_meta {
-        if next_t == "let" &&
-            match State::peek_token(2) {
-                Some(t) -> t.kind == Kind::Keyword(Kw::TypeKw)
-                None -> false
-            } {
-            return Err(Diag::error(
-                Code::E0120,
-                start,
-                "meta modifier cannot be applied to a let type declaration",
-            ))
-        }
         let _ = State::bump_span()
-    }
-    let combined_let_linear = match State::peek_token(2) {
-        Some(t) ->
-            t.kind == Kind::Keyword(Kw::TypeKw) &&
-                ((State::at_kind(Kind::Keyword(Kw::Let)) && State::next_text() == "linear") ||
-                    (State::text() == "linear" &&
-                        match State::peek_token(1) {
-                            Some(t1) -> t1.kind == Kind::Keyword(Kw::Let)
-                            None -> false
-                        }))
-        None -> false
-    }
-    if combined_let_linear {
-        return Err(Diag::error(
-            Code::E0120,
-            start,
-            "cannot combine 'let' and 'linear' on a type declaration",
-        ))
     }
     let type_mod = Token::contextual_type_modifier_at(
         Parser::tokens(),
@@ -242,9 +213,8 @@ fn parse_statement(context: DeclContext) @Parser -> new !<StmtId, Diagnostic> {
         Parser::pos(),
     )
     let is_linear_type = type_mod == Some(ContextualTypeModifier::Linear)
-    let is_let_type = type_mod == Some(ContextualTypeModifier::Let)
     let cur_t = State::text()
-    let is_type_decl = cur_t == "type" || is_linear_type || is_let_type
+    let is_type_decl = cur_t == "type" || is_linear_type
     let is_decl = cur_t == "fn" || cur_t == "eff" || cur_t == "sub" || is_type_decl
     if context == DeclContext::Block && is_decl {
         return Err(Diag::error(
@@ -280,14 +250,10 @@ fn parse_statement(context: DeclContext) @Parser -> new !<StmtId, Diagnostic> {
             }
             StmtKind::Function(Decl::parse_function(is_meta, false)?)
         }
-        cur_t == "type" -> StmtKind::TypeDeclStmt(Decl::parse_type_decl(false, false)?)
+        cur_t == "type" -> StmtKind::TypeDeclStmt(Decl::parse_type_decl(false)?)
         cur_t == "linear" && is_linear_type -> {
             let _ = State::bump_span()
-            StmtKind::TypeDeclStmt(Decl::parse_type_decl(true, false)?)
-        }
-        cur_t == "let" && is_let_type -> {
-            let _ = State::bump_span()
-            StmtKind::TypeDeclStmt(Decl::parse_type_decl(false, true)?)
+            StmtKind::TypeDeclStmt(Decl::parse_type_decl(true)?)
         }
         cur_t == "sub" -> {
             let _ = State::bump_span()
@@ -650,7 +616,7 @@ fn parse_with_group() @Parser -> new !<[]Handler, Diagnostic> {
     Ok(handlers)
 }
 
-pkg fn parse_handler() @Parser -> new !<Handler, Diagnostic> {
+pkg fn parse_handler() @Parser -> !<Handler, Diagnostic> {
     let is_ctl = if State::eat_text("@") {
         let at_span = State::last_span()
         let cur = State::current()

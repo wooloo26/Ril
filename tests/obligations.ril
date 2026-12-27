@@ -71,7 +71,7 @@ fn use_number() -> () { use number = 0 }
 
 -- @case synchronous_cleanup compile-pass
 use std/io
-type Handle sub (.{ id: int })
+type Handle sub (.{ var id: int })
 fn close(ref _resource: Handle) @Io::Console -> () { Io::println("closed") }
 fn acquire() -> new Handle { Handle::(.{ id: 42 }) }
 fn scoped() @Io::Console -> int {
@@ -81,7 +81,7 @@ fn scoped() @Io::Console -> int {
 }
 
 -- @case synchronous_cleanup_may_diverge compile-pass
-type Handle sub (.{ id: int })
+type Handle sub (.{ var id: int })
 fn close(ref _resource: Handle) -> () { recur @diverge { recur() } }
 fn scoped() -> () {
     let handle = Handle::(.{ id: 1 })
@@ -91,7 +91,7 @@ fn scoped() -> () {
 -- @case a_cleanup_handler_write_exercises_mut_parameter compile-pass
 type Cell = .{ var count: int }
 eff Finalize { fn record(id: int) -> () }
-type Handle sub (.{ id: int })
+type Handle sub (.{ var id: int })
 fn close(ref resource: Handle) @Finalize -> () { Finalize::record(resource.id) }
 fn scoped(mut target: Cell) -> () {
     with Finalize::record = \id: int -> { target.count += id }
@@ -111,7 +111,7 @@ fn scoped() -> new ?Handle {
 
 -- @case cleanup_cannot_perform_unhandled_ctl compile-fail E0616
 eff Yield { fn step() @ctl -> () }
-type Handle sub (.{ id: int })
+type Handle sub (.{ var id: int })
 fn close(ref _resource: Handle) @Yield -> () { Yield::step() }
 fn acquire() -> new Handle { Handle::(.{ id: 42 }) }
 fn scoped() @Yield -> int {
@@ -156,10 +156,10 @@ fn run() -> () {
 }
 
 -- @case inspected_result_stays_inspected_at_loop_join compile-pass
-fn value(ok: bool) -> new !<int, str> {
+fn value(ok: bool) -> !<int, str> {
     if ok { Ok(1) } else { Err("failure") }
 }
-fn total(ok: bool) -> new !<int, str> {
+fn total(ok: bool) -> !<int, str> {
     let acc = recur 0..3 as i..end, 0 as acc {
         if i < end {
             recur((i + 1)..end, acc + value(ok)?)
@@ -259,7 +259,7 @@ fn read() -> int {
 
 -- @case defer_requires_covering_handler_before_defer compile-fail E0612
 eff Notify { fn stop() -> () }
-type Handle sub (.{ id: int })
+type Handle sub (.{ var id: int })
 fn close(ref _resource: Handle) @Notify -> () { Notify::stop() }
 fn acquire() -> new Handle { Handle::(.{ id: 42 }) }
 fn read() -> int {
@@ -309,7 +309,7 @@ fn read() -> int {
 }
 
 -- @case derive_rejects_joint_live_root_and_member_modes compile-fail E0520
-type Cell = .{ count: int }
+type Cell = .{ var count: int }
 fn update(via box: .{ via item: Cell, var stamp: int }) -> Cell {
     derive(box.item, draft) { draft.count += 1 }
 }
@@ -568,7 +568,7 @@ type Cell = .{ var count: int }
 type Shelf = .{ ^mut item: Cell }
 type Out { Frozen(Shelf); Count(int) }
 type Action = fn(new Shelf) -> new Out
-type Holder = .{ action: Action, stamp: int }
+type Holder = .{ var action: Action, var stamp: int }
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 fn run() -> int {
     let mut live = Cell.{ count: 1 }
@@ -673,7 +673,7 @@ type Cell = .{ var count: int }
 type Shelf = .{ ^mut item: Cell }
 type Out { Frozen(Shelf); Count(int) }
 type Action = fn(new Shelf) -> new Out
-type Holder = .{ action: Action, stamp: int }
+type Holder = .{ var action: Action, var stamp: int }
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
 fn edit(base: Holder, flag: bool) -> Holder {
@@ -939,7 +939,7 @@ fn insert_sorted(mut xs: []int, value: int) -> () {
 }
 
 -- @case static_proof_fallible_return_and_binary_search compile-pass
-fn binary_search(xs: []int, target: int) -> new ?(int |> InBounds<xs>) {
+fn binary_search(xs: []int, target: int) -> ?(int |> InBounds<xs>) {
     recur 0..len(xs) as lo..hi {
         if lo < hi {
             let mid = lo + (hi - lo) / 2
@@ -1342,7 +1342,7 @@ type Pair(int, int) |> Ordered
 type NonEmptyList<T>([]T) |> NonEmpty
 type NonZeroId sub (int) |> NonZero
 
-fn make_nz(x: int) -> new ?NonZeroId {
+fn make_nz(x: int) -> ?NonZeroId {
     if x != 0 { Some(NonZeroId::(x)) } else { None }
 }
 
@@ -1772,7 +1772,7 @@ fn bad() -> int {
 -- @case return_proof_with_member_arg_compile_pass compile-pass
 type Bounds = .{ hi: int }
 type Below = \x: int, hi: int -> 0 <= x && x < hi
-fn pick(b: Bounds) -> new ?(int |> Below<b.hi>) {
+fn pick(b: Bounds) -> ?(int |> Below<b.hi>) {
     if b.hi > 0 { Some(0) } else { None }
 }
 fn caller(xs: []int) -> int {
@@ -1845,7 +1845,7 @@ type Below = \x: int, hi: int -> 0 <= x && x < hi
 type BoundedPos = \n |> Positive, hi: int -> n <= hi
 type Chunk<cap |> Positive = 64> = .{ size: int }
 
-fn make_span(lo |> Below<hi>, hi: Positive) -> new Span |> NonEmptySpan {
+fn make_span(lo |> Below<hi>, hi: Positive) -> Span |> NonEmptySpan {
     Span.{ lo, hi }
 }
 fn keep_pos(x |> BoundedPos<10>) -> int |> BoundedPos<10> { x }
@@ -2448,7 +2448,7 @@ fn bad_let_else_refinement(raw: int) -> int {
 }
 
 -- @case phase3_recur_binary_search_and_k_recur_range_compile_pass compile-pass
-fn binary_search(xs: [n]int, target: int) -> new ?(0..n) {
+fn binary_search(xs: [n]int, target: int) -> ?(0..n) {
     recur 0..len(xs) as lo..hi {
         if lo >= hi {
             return None
@@ -2565,7 +2565,7 @@ fn build_doubled(xs: []int) -> new []int |> SameLen<xs> {
     out
 }
 
-fn find_first_pos(xs: []int) -> new ?(0..Len<xs>) {
+fn find_first_pos(xs: []int) -> ?(0..Len<xs>) {
     recur 0..len(xs) as i {
         if xs[i] > 0 {
             Some(i)
@@ -2622,7 +2622,7 @@ fn bad_single_cursor_backward() -> () {
 }
 
 -- @case recur_named_partial_and_wildcard_compile_pass compile-pass
-fn binary_named(xs: [n]int, target: int) -> new ?(0..n) {
+fn binary_named(xs: [n]int, target: int) -> ?(0..n) {
     recur 0..len(xs) as lo..hi {
         if lo >= hi {
             return None
@@ -3383,7 +3383,7 @@ where
     }
 }
 
-fn make_some(v: int) -> new ?int |> IsSome {
+fn make_some(v: int) -> ?int |> IsSome {
     Some(v)
 }
 
@@ -3689,7 +3689,7 @@ fn slice_sum(s: Slice<int>) -> int {
     }
 }
 
-fn make_slice() -> new Slice<int> {
+fn make_slice() -> Slice<int> {
     Slice<int>.{ hi: 3, lo: 1, data: [10, 20, 30, 40] }
 }
 
@@ -3742,11 +3742,11 @@ where
     type Raw(.{ rows: int, cols: int, data: []f64 })
 }
 
-fn zeros(r |> Nat, c |> Nat) -> new Matrix<r, c> {
+fn zeros(r |> Nat, c |> Nat) -> Matrix<r, c> {
     Matrix::(.{ rows: r, cols: c, data: Array::repeat(0.0, r * c) })
 }
 
-fn matmul(a: Matrix<m, k>, b: Matrix<k, n>) -> new Matrix<m, n> {
+fn matmul(a: Matrix<m, k>, b: Matrix<k, n>) -> Matrix<m, n> {
     let mut out = Array::repeat(0.0, a.rows * b.cols)
     recur 0..a.rows as i {
         recur 0..b.cols as j {
@@ -4307,7 +4307,7 @@ fn bad() @no(gc) -> int |> U32 {
 }
 
 -- @case meta_is_flat_and_size_of_work compile-pass
-let type Pair(.{ a: int |> U32, b: int |> U32 })
+type Pair(.{ a: int |> U32, b: int |> U32 })
 meta let _ = Meta::assert(Meta::is_flat(<U8>))
 meta let _ = Meta::assert(Meta::is_flat(<Pair>))
 meta let _ = Meta::assert(Meta::is_flat(<[4]U8>))
@@ -4770,7 +4770,7 @@ eff Tag { fn tag() -> str }
 eff TaggedBox<T> = Box<T> + Tag
 
 fn use_diamond() @Diamond -> int { A::a() + X::x() + Y::y() }
-fn use_tagged() @TaggedBox<int> -> new (int, str) { (Box<int>::get(), Tag::tag()) }
+fn use_tagged() @TaggedBox<int> -> (int, str) { (Box<int>::get(), Tag::tag()) }
 
 fn main() -> () {
     let d = {

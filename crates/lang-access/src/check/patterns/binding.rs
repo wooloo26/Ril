@@ -71,7 +71,7 @@ impl Analyzer<'_> {
                     self.check_exclusive_reception(&value, name.span);
                 }
             }
-            Mode::Mut if !value.requires_new && !value.writers() => {
+            Mode::Mut if !value.requires_new && !value.trivially_fresh && !value.writers() => {
                 if !binding_is_user_linear {
                     self.error(
                         Code::E0520,
@@ -110,28 +110,30 @@ impl Analyzer<'_> {
             _ => {}
         }
         if let Some(ty) = binding_ty {
-            if self.program.is_value(ty)
+            let is_live_closure = matches!(ty.erased_base(), Ty::Callable(_))
+                && (value.creates_environment()
+                    || value.live_callable_state
+                    || value.origins().any(|o| o.mode != Access::Immutable));
+            let is_draft = value.origins().any(|o| o.draft.is_some());
+            let is_non_writable =
+                self.program.is_writable(ty) == Some(false) && !is_live_closure && !is_draft;
+            let is_borrowable_linear =
+                binding_is_must_consume && !binding_is_no_borrow && mode == Mode::Ref;
+            if is_non_writable
                 && !binding_is_user_linear
+                && !is_borrowable_linear
                 && matches!(mode, Mode::Mut | Mode::Shared | Mode::Ref)
             {
                 self.error(
                     Code::E0402,
                     name.span,
-                    "value-type binding cannot carry live access",
+                    "non-writable binding cannot carry live access",
                 );
-            } else if self.program.is_let_type(ty)
-                && matches!(mode, Mode::Mut | Mode::Shared | Mode::Ref)
-            {
-                self.error(
-                    Code::E0402,
-                    name.span,
-                    "let type binding cannot carry ref, mut, or ^mut access",
-                );
-            } else if self.program.is_let_type(ty) && mode == Mode::Via {
+            } else if is_non_writable && !binding_is_user_linear && mode == Mode::Via {
                 self.error(
                     Code::E0550,
                     name.span,
-                    "via is invalid on a let type binding",
+                    "via is invalid on a non-writable binding",
                 );
             } else if binding_is_no_borrow && variable {
                 self.error(
@@ -205,7 +207,13 @@ impl Analyzer<'_> {
             value.forget_collection_layout();
         }
         if binding_is_must_consume && value.roots.is_empty() {
-            let mut source = Datum::source(name.span, access, true);
+            let mut source = if mode == Mode::Plain
+                && binding_ty.is_some_and(|ty| self.program.is_writable(ty) == Some(false))
+            {
+                Datum::immutable_alloc(name.span, AllocRegion::StaticOrGc)
+            } else {
+                Datum::source(name.span, access, true)
+            };
             source.linear = value.into_inner().linear;
             value = source;
         }

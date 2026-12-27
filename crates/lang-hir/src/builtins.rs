@@ -898,10 +898,18 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Meta",
-            "is_shared_object",
+            "is_writable",
             Static,
             None,
-            Some(ReflectIsSharedObject),
+            Some(ReflectIsWritable),
+            NONE,
+        ),
+        prim(
+            "Meta",
+            "is_composite",
+            Static,
+            None,
+            Some(ReflectIsComposite),
             NONE,
         ),
         prim(
@@ -2482,7 +2490,8 @@ mod tests {
             | Intrinsic::MetaEmbedStr
             | Intrinsic::MetaEmbedBytes
             | Intrinsic::ReflectTypeKind
-            | Intrinsic::ReflectIsSharedObject
+            | Intrinsic::ReflectIsWritable
+            | Intrinsic::ReflectIsComposite
             | Intrinsic::ReflectIsLinear
             | Intrinsic::ReflectIsFlat
             | Intrinsic::ReflectSizeOf

@@ -7,14 +7,14 @@ use std/set
 use std/string
 
 -- Specification of known boolean flags and value-taking options.
-pub let type Spec(.{
+pub type Spec(.{
     flags: []str = [],
     options: []str = [],
     multi_options: []str = [],
 })
 
 -- Parsed command-line arguments returned by `Cli::parse`.
-pub let type Parsed(.{
+pub type Parsed(.{
     flags: Set<str>,
     options: [str: str],
     multi: [str: []str],
@@ -27,7 +27,7 @@ pub fn has_flag(p: Parsed, name: str) -> bool {
 }
 
 -- Returns the single value for option `name`, or `None`.
-pub fn get_opt(p: Parsed, name: str) @gc -> new ?str {
+pub fn get_opt(p: Parsed, name: str) @gc -> ?str {
     p.options?[name]
 }
 
@@ -47,7 +47,7 @@ type ParseState = .{
 }
 
 -- Parses `argv` (excluding program name `argv[0]`) according to `spec`.
-pub fn parse(argv: []str, spec: Spec) @gc -> new !<Parsed, str> {
+pub fn parse(argv: []str, spec: Spec) @gc -> !<Parsed, str> {
     let flag_set = Set::from_array(spec.flags)
     let opt_set = Set::from_array(spec.options)
     let multi_set = Set::from_array(spec.multi_options)
@@ -90,7 +90,7 @@ pub fn parse(argv: []str, spec: Spec) @gc -> new !<Parsed, str> {
 
         state
     where
-        fn parse_long_opt(i |> Nat, long_body: str) &up(mut state) -> new !<bool, str> {
+        fn parse_long_opt(i |> Nat, long_body: str) &up(mut state) -> !<bool, str> {
             let (name, inline_val) = match String::split_once(long_body, "=") {
                 Some(k, v) -> (k, Some(v))
                 None -> (long_body, None)
@@ -137,7 +137,7 @@ pub fn parse(argv: []str, spec: Spec) @gc -> new !<Parsed, str> {
             Err("unknown option '--{name}'")
         }
 
-        fn parse_short_opt(i |> Nat, tok: str) &up(mut state) -> new !<bool, str> {
+        fn parse_short_opt(i |> Nat, tok: str) &up(mut state) -> !<bool, str> {
             let short = String::strip_prefix(tok, "-") ?? ""
             if in(short, flag_set) {
                 Set::insert(mut state.flags, short)

@@ -103,7 +103,7 @@ fn check_keyof_alias() -> bool {
 -- @case user_must_inspect_enforces_e0720 compile-fail E0720 stage=access
 meta(Meta::MustInspect)
 type WriteOutcome { Complete(int); Partial(int); WouldBlock }
-fn write_chunk() -> new WriteOutcome { WriteOutcome::Complete(4) }
+fn write_chunk() -> WriteOutcome { WriteOutcome::Complete(4) }
 fn bad() -> () {
     write_chunk()
     -- ^ E0720
@@ -113,7 +113,7 @@ fn bad() -> () {
 -- @case user_must_inspect_satisfied compile-pass stage=access
 meta(Meta::MustInspect)
 type WriteOutcome { Complete(int); Partial(int); WouldBlock }
-fn write_chunk() -> new WriteOutcome { WriteOutcome::Complete(4) }
+fn write_chunk() -> WriteOutcome { WriteOutcome::Complete(4) }
 fn ok() -> bool {
     let w = write_chunk()
     w == WriteOutcome::WouldBlock
@@ -472,7 +472,7 @@ type BoxedPort = (int |> Between<1, 65535>) |> Box
 meta let _ = Meta::assert(<Patch> == <.{ var title: str, mut rows: []int }>)
 meta let _ = Meta::assert(<PatchKey> == <str>)
 meta let _ = Meta::assert(<CheckedModel> == <Model>)
-fn make_box(p |> Between<1, 65535>) -> new BoxedPort {
+fn make_box(p |> Between<1, 65535>) -> BoxedPort {
     .{ value: p }
 }
 fn read_piped<T: .{ .. }>(via item: T, meta key: T |> Meta::FieldKey |> Meta::KeyOf<T>) -> infer T.[key] {
@@ -839,11 +839,11 @@ fn main() -> () {
 -- @case value_level_mapped_record_and_alias_construction run-pass
 type Point = .{ x: int, y: int }
 
-fn make_zero_point() -> new Point {
+fn make_zero_point() -> Point {
     Point.{ in(let f, Meta::fields(<Point>)) -> (f.key): if f.key == "x" { 10 } else { 20 } }
 }
 
-fn make_anon_mapped() -> new .{ a: str, b: str } {
+fn make_anon_mapped() -> .{ a: str, b: str } {
     .{ in(let k, ["a", "b"]) -> (k): "val:{k}" }
 }
 
@@ -864,7 +864,7 @@ meta let _ = Meta::assert(<Empty> == <()>)
 meta let _ = Meta::assert(<Mirrored<(int, str)>> == <(int, str)>)
 meta let _ = Meta::assert(<Mirrored<()>> == <()>)
 
-fn make_triple(base: int) -> new Triple {
+fn make_triple(base: int) -> Triple {
     (in(let i, 0..3) -> base + i)
 }
 

@@ -18,16 +18,16 @@ eff Scheduler {
 
 type Step {
     Done
-    Yielded(Ctl<fn() @Io::Console -> new Step>)
-    Spawned(.{ child: fn() @Scheduler @Io::Console -> (), cont: Ctl<fn() @Io::Console -> new Step> })
+    Yielded(Ctl<fn() @Io::Console -> Step>)
+    Spawned(.{ child: fn() @Scheduler @Io::Console -> (), cont: Ctl<fn() @Io::Console -> Step> })
 }
 
 type TaskItem {
     Fresh(fn() @Scheduler @Io::Console -> ())
-    Cont(Ctl<fn() @Io::Console -> new Step>)
+    Cont(Ctl<fn() @Io::Console -> Step>)
 }
 
-fn step_fresh(work: fn() @Scheduler @Io::Console -> ()) @Io::Console -> new Step {
+fn step_fresh(work: fn() @Scheduler @Io::Console -> ()) @Io::Console -> Step {
     with {
         @ctl Scheduler::yield_now = \k -> Step::Yielded(k)
         @ctl Scheduler::spawn = \child, k -> Step::Spawned(.{
@@ -279,7 +279,7 @@ eff Yield {
 
 type Step {
     Done
-    Paused(Ctl<fn() @Io::Console -> new Step>)
+    Paused(Ctl<fn() @Io::Console -> Step>)
 }
 
 fn unwind_step(step: Step) @Io::Console -> () {
@@ -289,7 +289,7 @@ fn unwind_step(step: Step) @Io::Console -> () {
     }
 }
 
-fn start(work: fn() @Yield @Io::Console -> ()) @Io::Console -> new Step {
+fn start(work: fn() @Yield @Io::Console -> ()) @Io::Console -> Step {
     with @ctl Yield::pause = \k -> Step::Paused(k)
     work()
     Step::Done

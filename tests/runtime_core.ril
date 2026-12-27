@@ -404,9 +404,9 @@ fn main() -> () {
 -- @case nominal_raw_preserves_record_payloads run-pass backend=both
 type Packet<T>(.{ payload: T })
 type Parcel<T>(T)
-fn get() -> new !<int, str> { Ok(42) }
-fn packet() -> new Packet<!<int, str>> { Packet::(.{ payload: get() }) }
-fn parcel() -> new Parcel<!<int, str>> { Parcel::(get()) }
+fn get() -> !<int, str> { Ok(42) }
+fn packet() -> Packet<!<int, str>> { Packet::(.{ payload: get() }) }
+fn parcel() -> Parcel<!<int, str>> { Parcel::(get()) }
 fn main() -> () {
     assert(packet()._.payload == Ok(42))
     assert(parcel()._ == Ok(42))
@@ -853,7 +853,7 @@ fn main() -> () {
 
 -- @case bin_exit_status_return run-pass backend=both
 -- @expect-exit 1
-fn main() -> new !<(), str> { Err("message on stderr") }
+fn main() -> !<(), str> { Err("message on stderr") }
 
 -- @case unicode_and_index run-pass backend=both
 -- @expect-stdout 2:β
@@ -908,7 +908,7 @@ fn main() @io -> () {
 }
 
 -- @case generic_clone_copies_a_specialized_shared_object run-pass backend=both
-type Counter = .{ count: int }
+type Counter = .{ var count: int }
 fn duplicate<T: Counter | []int>(value: T) -> new T { clone(value) }
 fn count<T: Counter | int>(value: T) -> int {
     meta match <T> {
@@ -956,8 +956,8 @@ type Read = fn() -> int
 fn count() -> int { 42 }
 fn main() -> () {
     let captured = Counter.{ count: count() }
-    let holder = .{ item: captured, read: \-> captured.count }
-    let mut copied: .{ mut item: Counter, read: Read } = clone(holder)
+    let holder = .{ var tag: 0, item: captured, read: \-> captured.count }
+    let mut copied: .{ var tag: int, mut item: Counter, read: Read } = clone(holder)
     copied.item.count += 1
     assert(copied.item.count == 43)
     assert(copied.read() == 42 && holder.read() == 42 && holder.item.count == 42)
@@ -1004,7 +1004,7 @@ type Span = .{ low: int, high: int }
 type NonEmptySpan = \s: Span -> s.low < s.high
 type Below = \x: int, hi: int -> x < hi
 
-fn create(low |> Below<high>, high: int) -> new Span |> NonEmptySpan {
+fn create(low |> Below<high>, high: int) -> Span |> NonEmptySpan {
     Span.{ low, high }
 }
 
@@ -1110,7 +1110,7 @@ fn main() -> () {
 -- @case contextual_opaque_constructor_instantiates_generic_type run-pass backend=both
 type Open
 type Resource<Flag> sub (.{ value: int })
-fn make() -> new Resource<Open> { Resource::(.{ value: 42 }) }
+fn make() -> Resource<Open> { Resource::(.{ value: 42 }) }
 fn main() -> () { assert(make().value == 42) }
 
 -- @case draft_nominal_raw_projects_into_working_copy run-pass backend=both
@@ -1192,7 +1192,7 @@ fn main() -> () {
 pub type Token sub (int)
 pub type Packet sub { Hidden(int) }
 pub fn token(value: int) -> Token { Token::(value) }
-pub fn packet() -> new Packet { Packet::Hidden(72) }
+pub fn packet() -> Packet { Packet::Hidden(72) }
 pub fn inside() -> str { String::repr(token(42)) }
 -- @file pkg/main.ril
 use std/io
@@ -1389,7 +1389,7 @@ type UserId(int)
 type Point(int, int)
 type User(.{ id: int, name: str = "anon" })
 type AliasRec = .{ tag: str, count: int }
-type Token sub (.{ code: int })
+type Token sub (.{ var code: int })
 fn drop_token(ref _t: Token) -> () {}
 fn main() -> () {
     let u1 = User::(.{ id: 1 })
@@ -1526,7 +1526,7 @@ sub Net {
     }
 }
 
-fn run_file() -> new !<int, str> {
+fn run_file() -> !<int, str> {
     let mut f = Resources::open("demo.txt")?
     Resources::write(mut f, 10)
     Resources::write(mut f, 5)
@@ -1669,7 +1669,7 @@ fn main() -> () {
 }
 
 -- @case prelude_options_and_results_combinators run-pass backend=both
-fn parse_even(s: str) -> new ?int {
+fn parse_even(s: str) -> ?int {
     Numeric::parse_int(s) |> Options::filter(\n -> n % 2 == 0)
 }
 
@@ -1929,7 +1929,7 @@ meta fn meta_sum(n: int) -> int {
     }
 }
 
-fn binary_search(xs: [n]int, target: int) -> new ?(0..n) {
+fn binary_search(xs: [n]int, target: int) -> ?(0..n) {
     recur 0..len(xs) as lo..hi {
         if lo >= hi {
             return None
@@ -2473,7 +2473,7 @@ fn main() -> () {
 -- @case main_result_err_prints_stderr_and_exits_1 run-pass backend=both
 -- @expect-exit 1
 -- @expect-stderr "boom from main"
-fn main() -> new !<(), str> {
+fn main() -> !<(), str> {
     Err("boom from main")
 }
 
@@ -2496,11 +2496,11 @@ where
 }
 
 -- @case single_param_variant_tuple_shorthand_runtime_and_meta run-pass backend=both
-fn make_pair(a: int, b: str) -> new !<(int, str), str> {
+fn make_pair(a: int, b: str) -> !<(int, str), str> {
     Ok(a, b)
 }
 
-fn make_with_empty(n: int) -> new !<(int, []str), str> {
+fn make_with_empty(n: int) -> !<(int, []str), str> {
     Ok(n, [])
 }
 
@@ -2549,17 +2549,17 @@ fn main() -> () {
     assert(m == 215)
 }
 
--- @case let_type_and_pure_tag_sum_runtime run-pass
+-- @case plain_nominal_and_pure_tag_sum_runtime run-pass
 type Color {
     Red
     Green
     Blue
 }
 
-let type Pos(.{ line: int, col: int })
-let type Span(.{ lo: Pos, hi: Pos })
-let type Config(.{ items: []int, span: Span })
-let type Tok {
+type Pos(.{ line: int, col: int })
+type Span(.{ lo: Pos, hi: Pos })
+type Config(.{ items: []int, span: Span })
+type Tok {
     Eof
     Word(str, Span)
 }
@@ -2596,8 +2596,10 @@ fn with_ctl_span(bail: bool) -> Span {
 fn main() -> () {
     assert(pick_color(0) == Color::Red)
     assert(pick_color(2) == Color::Blue)
-    assert(!(meta Meta::is_shared_object(<Color>)))
-    assert(meta Meta::is_shared_object(<Span>))
+    assert(!(meta Meta::is_writable(<Color>)))
+    assert(!(meta Meta::is_composite(<Color>)))
+    assert(!(meta Meta::is_writable(<Span>)))
+    assert(meta Meta::is_composite(<Span>))
 
     let s = Span::(.{ lo: Pos::(.{ line: 1, col: 1 }), hi: Pos::(.{ line: 1, col: 5 }) })
     let s_spread = Span::(.{ hi: Pos::(.{ line: 2, col: 9 }), ..s })
@@ -2734,7 +2736,7 @@ fn main() -> () {
 }
 
 -- @case derive_where_helpers_and_var_capture_runtime run-pass
-let type Counter(.{ total: int, log: []int })
+type Counter(.{ total: int, log: []int })
 
 fn run_derive(base: Counter) -> Counter {
     var bonus = 1
@@ -3012,10 +3014,10 @@ fn inspect_groups(groups: [str: []int]) -> int {
     recur in(let (k, ref vals), groups) {
         total += len(k) + len(ref vals)
     }
-    recur in(let ref (_, vals), groups) {
+    recur in(let (_, ref vals), groups) {
         total += len(ref vals)
     }
-    recur in(let ref entry, groups) {
+    recur in(let entry, groups) {
         total += len(entry.0)
     }
     total
@@ -3055,7 +3057,7 @@ type Shape {
 
 type Boxed = .{ x: int, y: int }
 
-fn read_opt_field<T |> Meta::RecordTarget>(opt: ?T, meta key: str |> Meta::KeyOf<T>) -> new ?T.[key] {
+fn read_opt_field<T |> Meta::RecordTarget>(opt: ?T, meta key: str |> Meta::KeyOf<T>) -> ?T.[key] {
     opt?.[key]
 }
 

@@ -301,6 +301,8 @@ impl Checker<'_> {
             let is_no_borrow = self.is_no_borrow_ty(env, &arg_ty);
             let is_linear_root = self.is_linear_root_ty(env, &arg_ty);
             let is_user_linear = is_linear_root && !is_no_borrow;
+            let is_borrowable_must_consume =
+                arg.mode == Mode::Ref && self.is_must_consume_ty(env, &arg_ty) && !is_no_borrow;
             if is_no_borrow {
                 self.error(
                     Code::E0401,
@@ -313,19 +315,14 @@ impl Checker<'_> {
                     arg_span,
                     "linear type cannot carry shared ^mut authority",
                 );
-            } else if !is_user_linear && self.is_value_ty(env, &arg_ty) {
-                self.error(
-                    Code::E0401,
-                    arg_span,
-                    "value-type argument cannot carry live authority",
-                );
-            } else if matches!(arg.mode, Mode::Mut | Mode::Shared)
-                && self.is_let_type_ty(env, &arg_ty)
+            } else if !is_user_linear
+                && !is_borrowable_must_consume
+                && self.is_non_writable_ty(env, &arg_ty)
             {
                 self.error(
                     Code::E0401,
                     arg_span,
-                    "let type argument cannot carry mutable or shared ^mut authority",
+                    "non-writable argument cannot carry live authority",
                 );
             }
         }
@@ -949,12 +946,13 @@ impl Checker<'_> {
                             arg_span,
                             "no-borrow value cannot carry live authority",
                         );
-                    } else if self.is_value_ty(env, &first) && !self.is_must_consume_ty(env, &first)
+                    } else if self.is_non_writable_ty(env, &first)
+                        && !self.is_must_consume_ty(env, &first)
                     {
                         self.error(
                             Code::E0401,
                             arg_span,
-                            "value-type argument cannot carry live authority",
+                            "non-writable argument cannot carry live authority",
                         );
                     } else if arg.mode != Mode::Ref {
                         self.error(

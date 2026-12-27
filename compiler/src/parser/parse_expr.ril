@@ -34,7 +34,7 @@ use pkg/spans
 use pkg/token
 use pkg/token::(IdentKind, Kind, Kw, Word)
 
-pkg fn member_span(via member: Member, fallback: Span) -> Span {
+pkg fn member_span(member: Member, fallback: Span) -> Span {
     match member {
         Member::Name(n) | Member::Index(n) -> n.span
         Member::Computed(_) -> fallback
@@ -53,7 +53,7 @@ meta let PREC_RANGE: int = 7
 
 meta let PREC_UNARY: int = 14
 
-fn precedence(op: str) -> new ?(int, Assoc) {
+fn precedence(op: str) -> ?(int, Assoc) {
     match op {
         "*" | "/" | "%" -> Some(13, Assoc::Left)
         "+" | "-" -> Some(12, Assoc::Left)
@@ -95,11 +95,11 @@ fn is_static_forbidden_op(op: str) -> bool {
     }
 }
 
-pkg fn parse_expr() @Parser -> new !<ExprId, Diagnostic> {
+pkg fn parse_expr() @Parser -> !<ExprId, Diagnostic> {
     parse_expression(1, State::default_expr_ctx())
 }
 
-pkg fn parse_type_static_expr() @Parser -> new !<ExprId, Diagnostic> {
+pkg fn parse_type_static_expr() @Parser -> !<ExprId, Diagnostic> {
     let angle = match Parser::top_delimiter() {
         Some(d) -> d.close == ">"
         None -> false
@@ -107,7 +107,7 @@ pkg fn parse_type_static_expr() @Parser -> new !<ExprId, Diagnostic> {
     parse_expression(3, ExprContext::(.{ angle, static_only: true }))
 }
 
-pkg fn parse_type_static_expr_allow_piped_in() @Parser -> new !<ExprId, Diagnostic> {
+pkg fn parse_type_static_expr_allow_piped_in() @Parser -> !<ExprId, Diagnostic> {
     let angle = match Parser::top_delimiter() {
         Some(d) -> d.close == ">"
         None -> false
@@ -115,11 +115,11 @@ pkg fn parse_type_static_expr_allow_piped_in() @Parser -> new !<ExprId, Diagnost
     parse_expression(3, ExprContext::(.{ angle, static_only: true, allow_piped_in: true }))
 }
 
-pkg fn parse_range_bound_expr() @Parser -> new !<ExprId, Diagnostic> {
+pkg fn parse_range_bound_expr() @Parser -> !<ExprId, Diagnostic> {
     parse_expression(9, ExprContext::(.{ static_only: true }))
 }
 
-pkg fn parse_static_unary() @Parser -> new !<ExprId, Diagnostic> {
+pkg fn parse_static_unary() @Parser -> !<ExprId, Diagnostic> {
     State::enter_nested()?
     defer {
         State::exit_nested()
@@ -127,7 +127,7 @@ pkg fn parse_static_unary() @Parser -> new !<ExprId, Diagnostic> {
     parse_prefix(ExprContext::(.{ static_only: true }))
 }
 
-pkg fn parse_expression(min: int, context: ExprContext) @Parser -> new !<ExprId, Diagnostic> {
+pkg fn parse_expression(min: int, context: ExprContext) @Parser -> !<ExprId, Diagnostic> {
     State::enter_nested()?
     defer {
         State::exit_nested()
@@ -135,7 +135,7 @@ pkg fn parse_expression(min: int, context: ExprContext) @Parser -> new !<ExprId,
     parse_expr_inner(min, context)
 }
 
-fn parse_expr_inner(min: int, context: ExprContext) @Parser -> new !<ExprId, Diagnostic> {
+fn parse_expr_inner(min: int, context: ExprContext) @Parser -> !<ExprId, Diagnostic> {
     State::layout()
     let left = parse_prefix(context)?
     parse_expr_tail(left, min, context)
@@ -145,7 +145,7 @@ pkg fn parse_expr_tail(
     init_left: ExprId,
     min: int,
     context: ExprContext,
-) @Parser -> new !<ExprId, Diagnostic> {
+) @Parser -> !<ExprId, Diagnostic> {
     var left = init_left
     var previous_nonassoc: ?int = None
     recur @diverge {
@@ -260,7 +260,7 @@ fn eat_tight_propagate() @Parser -> bool {
     }
 }
 
-fn parse_prefix(context: ExprContext) @Parser -> new !<ExprId, Diagnostic> {
+fn parse_prefix(context: ExprContext) @Parser -> !<ExprId, Diagnostic> {
     let next_is_if_or_match = match State::peek_token(1) {
         Some(t) -> t.kind == Kind::Keyword(Kw::If) || t.kind == Kind::Keyword(Kw::Match)
         None -> false
@@ -317,7 +317,7 @@ fn parse_postfix(
     init_value: ExprId,
     propagate: bool,
     context: ExprContext,
-) @Parser -> new !<ExprId, Diagnostic> {
+) @Parser -> !<ExprId, Diagnostic> {
     var value = init_value
     recur @diverge {
         if !context.static_only {
@@ -434,7 +434,7 @@ pkg fn has_word_before_colon() @Parser -> bool {
     has_word && next_colon
 }
 
-fn parse_argument() @Parser -> new !<Argument, Diagnostic> {
+fn parse_argument() @Parser -> !<Argument, Diagnostic> {
     let name = if has_word_before_colon() {
         let n = State::parse_name(Some(Word::Value), false)?
         State::require_text(":")?
@@ -462,7 +462,7 @@ fn all_ascii_digits(s: str) -> bool {
     }
 }
 
-pkg fn parse_members(type_member: bool) @Parser -> new !<(Member, ?Member), Diagnostic> {
+pkg fn parse_members(type_member: bool) @Parser -> !<(Member, ?Member), Diagnostic> {
     if State::at_kind(Kind::LeftBracket) {
         let _ = State::open_delim("[", "]", Layout::List)?
         let expr = parse_expr()?
@@ -523,7 +523,7 @@ pkg fn is_literal_kind(k: Kind) -> bool {
     }
 }
 
-fn parse_atom(context: ExprContext) @Parser -> new !<ExprId, Diagnostic> {
+fn parse_atom(context: ExprContext) @Parser -> !<ExprId, Diagnostic> {
     let start = State::cur_span()
     if context.static_only {
         let k = State::current().kind
@@ -659,7 +659,7 @@ fn has_top_level_quote_dynamic_member() @Parser -> bool {
     }
 }
 
-fn parse_quote_target() @Parser -> new !<QuoteTarget, Diagnostic> {
+fn parse_quote_target() @Parser -> !<QuoteTarget, Diagnostic> {
     State::skip_lines()
     if State::eat_text("@") {
         let path = ParsePath::parse_path(Angle::TypeAngle, false)?
@@ -719,7 +719,7 @@ fn parse_quote_target() @Parser -> new !<QuoteTarget, Diagnostic> {
     Ok(QuoteTarget::TypeTarget(Ty::parse_type_expr(false)?))
 }
 
-fn parse_atom_fallback() @Parser -> new !<Expr, Diagnostic> {
+fn parse_atom_fallback() @Parser -> !<Expr, Diagnostic> {
     let k = State::current().kind
     match k {
         _ if is_literal_kind(k) -> Ok(Expr::LiteralExpr(parse_literal()?))
@@ -833,7 +833,7 @@ fn parse_in_expr_piped(value: ExprId, pipe_span: Span) @Parser -> new !<Expr, Di
     Ok(Expr::InExpr(value, target, Some(pipe_span)))
 }
 
-fn parse_derive_draft_name(message: str) @Parser -> new !<Name, Diagnostic> {
+fn parse_derive_draft_name(message: str) @Parser -> !<Name, Diagnostic> {
     let ck = State::current().kind
     if ck == Kind::Ident(IdentKind::Value) || ck == Kind::Ident(IdentKind::Wildcard) {
         let (txt, sp) = State::bump_text_span()
@@ -922,7 +922,7 @@ fn parse_derive_expr_piped(
     Ok(Expr::DeriveExpr(base, draft, body, false, Some(pipe_span)))
 }
 
-pkg fn parse_in_target() @Parser -> new !<InTarget, Diagnostic> {
+pkg fn parse_in_target() @Parser -> !<InTarget, Diagnostic> {
     if State::is_text("..") || State::is_text("..=") {
         let (op_txt, op_sp) = State::bump_text_span()
         let inclusive = op_txt == "..="
@@ -950,7 +950,7 @@ pkg fn parse_in_target() @Parser -> new !<InTarget, Diagnostic> {
 
 pkg fn parse_in_let_clause(allow_mode: bool)
     @Parser
-    -> new !<(Mode, ?Span, PatternId, ExprId), Diagnostic> {
+    -> !<(Mode, ?Span, PatternId, ExprId), Diagnostic> {
     State::require_text("in")?
     if !State::tight_text("(") {
         return Err(Diag::error(
@@ -1057,7 +1057,7 @@ fn parse_record_or_mapped(name: ?Path) @Parser -> new !<Expr, Diagnostic> {
     Ok(Expr::Record(name, fields, spread))
 }
 
-fn parse_collection() @Parser -> new !<ExprId, Diagnostic> {
+fn parse_collection() @Parser -> !<ExprId, Diagnostic> {
     let start = State::open_delim("[", "]", Layout::List)?
     State::skip_lines()
     let expr = match {
@@ -1145,7 +1145,7 @@ fn parse_accessor_steps() @Parser -> new !<[](bool, AccessorStep), Diagnostic> {
     Ok(path)
 }
 
-fn parse_closure(context: ExprContext) @Parser -> new !<ExprId, Diagnostic> {
+fn parse_closure(context: ExprContext) @Parser -> !<ExprId, Diagnostic> {
     State::enter_nested()?
     defer {
         State::exit_nested()
@@ -1177,7 +1177,7 @@ fn parse_closure(context: ExprContext) @Parser -> new !<ExprId, Diagnostic> {
     Ok(Parser::add_expr(State::join_last(start), expr))
 }
 
-pkg fn parse_literal() @Parser -> new !<Literal, Diagnostic> {
+pkg fn parse_literal() @Parser -> !<Literal, Diagnostic> {
     let kind = match State::current().kind {
         Kind::Int -> LiteralKind::Int
         Kind::Char -> LiteralKind::Char
@@ -1192,7 +1192,7 @@ pkg fn parse_literal() @Parser -> new !<Literal, Diagnostic> {
     Ok(Literal::(.{ kind, text: txt }))
 }
 
-pkg fn parse_string() @Parser -> new !<ExprId, Diagnostic> {
+pkg fn parse_string() @Parser -> !<ExprId, Diagnostic> {
     let start = State::bump_span()
     var interpolated = false
     let parts = {
@@ -1273,7 +1273,7 @@ fn parse_pipe_rhs(
     Ok(Expr::Pipeline(left, op_sp, mode, mode_span, target, propagate))
 }
 
-fn parse_index_inner_expr(static_only: bool) @Parser -> new !<ExprId, Diagnostic> {
+fn parse_index_inner_expr(static_only: bool) @Parser -> !<ExprId, Diagnostic> {
     if static_only {
         return parse_type_static_expr()
     }

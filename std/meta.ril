@@ -71,8 +71,13 @@ pub type TypeKind {
 -- Returns the coarse compile-time `TypeKind` classification of `target` (scope-invariant).
 pub meta fn type_kind<T>(target: Type<T>) -> TypeKind
 
--- Reports whether `target` is a GC-managed `SharedObject` (scope-invariant).
-pub meta fn is_shared_object<T>(target: Type<T>) -> bool
+-- Reports whether `target` is structurally writable (mutable collection, open or live-field
+-- record, live-slot tuple, capturing/open callable, writable-payload sum, or nominal over one).
+pub meta fn is_writable<T>(target: Type<T>) -> bool
+
+-- Reports whether `target` is a composite data structure eligible for `derive` (records,
+-- nonempty tuples, collections, payload sums, and nominals wrapping them).
+pub meta fn is_composite<T>(target: Type<T>) -> bool
 
 -- Reports whether `target` is must-consume linear (scope-invariant).
 pub meta fn is_linear<T>(target: Type<T>) -> bool
@@ -81,7 +86,7 @@ pub meta fn is_linear<T>(target: Type<T>) -> bool
 pub meta fn is_flat<T>(target: Type<T>) -> bool
 
 -- Static check accepting zero-GC flat layout types (value scalars, pure-tag sums,
--- non-recursive flat `let type`s, constant-length flat arrays, and concrete flat
+-- non-recursive flat records, constant-length flat arrays, and concrete flat
 -- `Option`/`Result` types).
 pub type FlatTarget = \T -> is_flat(<T>)
 
@@ -102,10 +107,13 @@ pub meta fn offset_of<T |> FlatRecord>(
     meta key: str |> KeyOf<T>,
 ) -> int |> Nat
 
--- Static check accepting GC-managed shared-object data types (records, nonempty tuples,
--- arrays, maps, sums, and nominal wrappers over them).
--- Rejects value types, callables, and static meta types.
-pub type SharedObject = \T -> is_shared_object(<T>)
+-- Static check accepting structurally writable types (mutable collections, live/open records,
+-- live tuples, capturing/open callables, writable-payload sums, and nominals over them).
+pub type Writable = \T -> is_writable(<T>)
+
+-- Static check accepting composite data types (records, nonempty tuples, arrays, maps,
+-- payload sums, and nominals over them).
+pub type Composite = \T -> is_composite(<T>)
 
 -- Reports whether `target` is thread-local and cannot safely cross OS thread boundaries
 -- (for example `Sys::Region`, `Sys::RegionToken`, `Ffi::Handle`, `Ctl<...>`, `^mut` graphs,
@@ -141,7 +149,7 @@ pub type TupleTarget = \T -> match <T> {
     _ -> false
 }
 
--- Static check accepting nonempty tuples (SharedObject, arity >= 2) or fully accessible wrappers over them.
+-- Static check accepting nonempty tuples (arity >= 2) or fully accessible wrappers over them.
 pub type NonEmptyTupleTarget = \T -> match <T> {
     <(..)> -> true
     <_::(let Payload)> -> NonEmptyTupleTarget<Payload>

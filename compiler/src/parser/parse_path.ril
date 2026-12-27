@@ -20,7 +20,7 @@ use pkg/token::(IdentKind, Kind, Kw, Word)
 pkg fn parse_path(
     angle: Angle,
     primitive: bool,
-) @Parser -> new !<Path, Diagnostic> {
+) @Parser -> !<Path, Diagnostic> {
     let start = State::cur_span()
     let segments = {
         let mut segments: []Segment = []
@@ -79,7 +79,7 @@ pkg fn parse_path(
     Ok(Nodes::make_path(segments, State::join_last(start)))
 }
 
-pkg fn parse_storage(allow_paths: bool) @Parser -> new !<Storage, Diagnostic> {
+pkg fn parse_storage(allow_paths: bool) @Parser -> !<Storage, Diagnostic> {
     let let_span = if State::eat_kind(Kind::Keyword(Kw::Let)) {
         Some(State::last_span())
     } else {
@@ -161,7 +161,7 @@ fn is_mapped_storage_stop(idx: int) @Parser -> bool {
     }
 }
 
-pkg fn parse_mapped_record_storage() @Parser -> new !<Storage, Diagnostic> {
+pkg fn parse_mapped_record_storage() @Parser -> !<Storage, Diagnostic> {
     let (has_slot_kw, variable, keyword_span) = match {
         State::eat_kind(Kind::Keyword(Kw::Var)) -> (true, true, Some(State::last_span()))
         State::eat_kind(Kind::Keyword(Kw::Let)) -> (true, false, Some(State::last_span()))
@@ -207,7 +207,7 @@ where
         slot_expr: ?ExprId,
         access_expr: ?ExprId,
         mode_span: ?Span,
-    ) -> new !<Storage, Diagnostic> {
+    ) -> !<Storage, Diagnostic> {
         Ok(Storage::(.{
             variable,
             mode,
@@ -223,7 +223,7 @@ where
     }
 }
 
-pkg fn parse_mapped_field_storage() @Parser -> new !<Storage, Diagnostic> {
+pkg fn parse_mapped_field_storage() @Parser -> !<Storage, Diagnostic> {
     let let_span = if State::eat_kind(Kind::Keyword(Kw::Let)) {
         Some(State::last_span())
     } else {
@@ -280,7 +280,7 @@ pkg fn parse_mapped_field_storage() @Parser -> new !<Storage, Diagnostic> {
     }))
 }
 
-fn parse_mapped_mode_expr() @Parser -> new !<ExprId, Diagnostic> {
+fn parse_mapped_mode_expr() @Parser -> !<ExprId, Diagnostic> {
     let start = State::cur_span()
     let path = parse_path(Angle::ExprAngle, false)?
     var node = Parser::add_expr(State::join_last(start), Expr::PathExpr(path))
@@ -336,7 +336,7 @@ fn is_type_storage_path_stop(k: Kind) -> bool {
     }
 }
 
-fn parse_let_storage_path() @Parser -> new ??Path {
+fn parse_let_storage_path() @Parser -> ??Path {
     if State::eat_text("_") {
         return Some(None)
     }
@@ -389,7 +389,7 @@ pkg fn parse_type_storage(
     pattern: bool,
     record: bool,
     allow_bracket_mode: bool,
-) @Parser -> new !<Storage, Diagnostic> {
+) @Parser -> !<Storage, Diagnostic> {
     if pattern && State::is_text("let") {
         return Ok(parse_pattern_let_storage(record, allow_bracket_mode))
     }
@@ -444,7 +444,7 @@ pkg fn parse_type_storage(
     }))
 }
 
-pkg fn parse_type_pattern_path() @Parser -> new !<Path, Diagnostic> {
+pkg fn parse_type_pattern_path() @Parser -> !<Path, Diagnostic> {
     let start = State::cur_span()
     let segments = {
         let mut segments: []Segment = []
@@ -501,26 +501,34 @@ fn is_generic_mode_start() @Parser -> bool {
     }
 }
 
-fn parse_generic_arg() @Parser -> new !<GenericArg, Diagnostic> {
-    if State::is_text("@") {
-        let start = State::cur_span()
+fn parse_effect_generic_arg() @Parser -> !<GenericArg, Diagnostic> {
+    let start = State::cur_span()
+    let paths = {
         let mut paths: []Path = []
         recur @diverge {
-            if !State::eat_text("@") {
-                return Ok(GenericArg::EffectArg(paths, State::join_last(start)))
-            }
-            if State::is_text("(") && State::current().tight_left {
-                let _ = State::open_delim("(", ")", Layout::List)?
-                State::close_delim(")")?
-                return Ok(GenericArg::EffectArg(paths, State::join_last(start)))
-            }
-            Array::push(mut paths, parse_path(Angle::TypeAngle, true)?)
-            State::skip_lines()
-            if State::is_text("@") {
-                recur()
+            match {
+                !State::eat_text("@") -> ()
+                State::is_text("(") && State::current().tight_left -> {
+                    let _ = State::open_delim("(", ")", Layout::List)?
+                    State::close_delim(")")?
+                }
+                _ -> {
+                    Array::push(mut paths, parse_path(Angle::TypeAngle, true)?)
+                    State::skip_lines()
+                    if State::is_text("@") {
+                        recur()
+                    }
+                }
             }
         }
-        return Ok(GenericArg::EffectArg(paths, State::join_last(start)))
+        paths
+    }
+    Ok(GenericArg::EffectArg(paths, State::join_last(start)))
+}
+
+fn parse_generic_arg() @Parser -> !<GenericArg, Diagnostic> {
+    if State::is_text("@") {
+        return parse_effect_generic_arg()
     }
     if is_generic_mode_start() {
         return Ok(GenericArg::ModeArg(parse_storage(false)?))
@@ -593,7 +601,7 @@ pkg fn parse_generics() @Parser -> new !<[]GenericParam, Diagnostic> {
     State::parse_list(">", parse_generic_param)
 }
 
-pkg fn parse_generic_param() @Parser -> new !<GenericParam, Diagnostic> {
+pkg fn parse_generic_param() @Parser -> !<GenericParam, Diagnostic> {
     if State::eat_text("@") {
         let name = State::parse_name(Some(Word::Pascal), false)?
         let default = if State::eat_text("=") {

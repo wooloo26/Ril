@@ -1197,16 +1197,16 @@ pub fn sha256<B: ByteSeq>(via data: B) @gc -> bytes {
 -- Cryptographic randomness capability effect. Bridge to the OS CSPRNG via
 -- `Crypto::host_entropy` or to a deterministic test PRNG via `Crypto::seeded_entropy`.
 pub eff Entropy {
-    fn random_bytes(n |> U62) -> new !<bytes, str>
+    fn random_bytes(n |> U62) -> !<bytes, str>
 }
 
 -- Generates `n` cryptographically random bytes from the active `Entropy` capability.
-pub fn random_bytes(n |> U62) @Entropy -> new !<bytes, str> {
+pub fn random_bytes(n |> U62) @Entropy -> !<bytes, str> {
     Entropy::random_bytes(n)
 }
 
 -- Generates a random unsigned 64-bit integer from the active `Entropy` capability.
-pub fn random_u64() @Entropy @gc -> new !<U64, str> {
+pub fn random_u64() @Entropy @gc -> !<U64, str> {
     let raw = Entropy::random_bytes(8)?
     if len(raw) < 8 {
         return Err("entropy source returned fewer than 8 bytes")
@@ -1226,7 +1226,7 @@ pub fn host_entropy<T, @E>(via action: fn() @Entropy @E & -> infer T) @io @E -> 
     action()
 }
 
-fn splitmix64_next(state |> U64) -> new (U64, U64) {
+fn splitmix64_next(state |> U64) -> (U64, U64) {
     let next = wrapping_add_u64(state, 0x9e3779b97f4a7c15)
     let z1 = wrapping_mul_u64(next ^ (next >> 30), 0xbf58476d1ce4e5b9)
     let z2 = wrapping_mul_u64(z1 ^ (z1 >> 27), 0x94d049bb133111eb)

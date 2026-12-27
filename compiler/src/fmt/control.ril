@@ -32,7 +32,7 @@ use pkg/fmt/ty
 use pkg/spans::(Span)
 use pkg/spans
 
-pkg let type MatchSpec(.{
+pkg type MatchSpec(.{
     is_meta: bool,
     mode: Mode,
     value: ExprId,

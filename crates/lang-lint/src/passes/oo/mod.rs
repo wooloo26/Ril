@@ -1,5 +1,5 @@
 //! Typed OO-ergonomics & structural lint pass:
-//! - `too_many_arguments` (default `Warn`, upgraded with `SharedObject`/default/constructor awareness)
+//! - `too_many_arguments` (default `Warn`, upgraded with `Writable`/default/constructor awareness)
 //! - `redundant_where_param` (default `Warn`, `FixSafety::Assist` for same-name immutable `let`)
 //! - `bundle_up_captures` (pedantic / `Allow`)
 //! - `parameter_trampoline` (pedantic / `Allow`)

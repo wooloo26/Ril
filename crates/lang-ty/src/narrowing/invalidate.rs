@@ -859,9 +859,7 @@ impl Checker<'_> {
         };
         if let Some(fields) = fields {
             for (name, member) in fields {
-                if !member.mode.variable
-                    && (self.is_value_ty(env, &member.ty) || self.is_let_type_ty(env, &member.ty))
-                {
+                if !member.mode.variable && self.is_non_writable_ty(env, &member.ty) {
                     out.insert(name);
                 }
             }
@@ -976,14 +974,39 @@ impl Checker<'_> {
         self.adts.nominal_layouts.get(&adt.definition).cloned()
     }
 
-    fn is_readonly_let_type(&self, adt: &crate::Adt) -> bool {
-        let def = self.hir.definition(adt.definition);
-        if let Some(stmt) = def.stmt
-            && let StmtKind::Type(decl) = &self.ast(def.name.span.file).stmt(stmt).value.kind
-        {
-            return decl.is_let;
+    fn is_readonly_non_writable(&self, adt: &crate::Adt) -> bool {
+        if adt.is_linear {
+            return false;
         }
-        false
+        match adt.kind {
+            crate::AdtKind::Nominal => {
+                if self.hir.unit_constructor(adt.definition) {
+                    return true;
+                }
+                if let Some(rep) = self.readonly_nominal_rep(adt) {
+                    let base = rep.erased_base();
+                    match base {
+                        Ty::Record(fields, open) => {
+                            !open && fields.values().all(|m| m.mode == crate::MemberMode::PLAIN)
+                        }
+                        Ty::Tuple(items) => {
+                            items.iter().all(|m| m.mode == crate::MemberMode::PLAIN)
+                        }
+                        _ => base.is_primitive_value(),
+                    }
+                } else {
+                    self.imported
+                        .type_meta
+                        .get(&adt.definition)
+                        .is_some_and(|m| matches!(m.writable, Some(crate::WritableKind::No)))
+                }
+            }
+            crate::AdtKind::Sum => self
+                .imported
+                .type_meta
+                .get(&adt.definition)
+                .is_some_and(|m| matches!(m.writable, Some(crate::WritableKind::No))),
+        }
     }
 
     /// Walks `place.path` from `place.root`'s declared type and returns the leaf type iff
@@ -1120,7 +1143,7 @@ impl Checker<'_> {
                         _ => false,
                     });
                 }
-                if self.is_readonly_let_type(&adt) {
+                if self.is_readonly_non_writable(&adt) {
                     return true;
                 }
                 if !seen.insert(adt.definition) {

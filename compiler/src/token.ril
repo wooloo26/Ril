@@ -134,10 +134,9 @@ pub type Kind {
     Eof
 }
 
--- Contextual modifier introducing a `type` declaration (`linear type` or `let type`).
+-- Contextual modifier introducing a `type` declaration (`linear type`).
 pub type ContextualTypeModifier {
     Linear
-    Let
 }
 
 -- Multi-token sigil-prefixed modifiers (`^mut`, `&^mut`, `&capture`, `&up`, `&return`, `@io`, `@&`).
@@ -155,7 +154,7 @@ pub type SigilModifier {
 }
 
 -- A single semantic token with its byte span and tight-left adjacency flag.
-pub let type Token(.{
+pub type Token(.{
     kind: Kind,
     span: Span,
     tight_left: bool,
@@ -168,7 +167,7 @@ pub type TriviaKind {
 }
 
 -- A single non-semantic trivia item.
-pub let type Trivia(.{
+pub type Trivia(.{
     kind: TriviaKind,
     span: Span,
 })
@@ -183,7 +182,7 @@ pub fn ident_as_word(ident: IdentKind) -> Word {
 }
 
 -- Parses a reserved keyword string.
-pub fn kw_parse(word: str) -> new ?Kw {
+pub fn kw_parse(word: str) -> ?Kw {
     match word {
         "as" -> Some(Kw::As)
         "defer" -> Some(Kw::Defer)
@@ -258,7 +257,7 @@ pub fn kw_semantic_role(kw: Kw) -> KwSemanticRole {
 }
 
 -- Parses a primitive type keyword string.
-pub fn prim_parse(word: str) -> new ?Prim {
+pub fn prim_parse(word: str) -> ?Prim {
     match word {
         "bool" -> Some(Prim::Bool)
         "int" -> Some(Prim::Int)
@@ -301,7 +300,7 @@ fn is_ascii_ident_char(b: int) -> bool {
 }
 
 -- Classifies a lexical word into its `Word` category (or `None` for booleans / malformed words).
-pub fn word_kind(word: str) -> new ?Word {
+pub fn word_kind(word: str) -> ?Word {
     if word == "true" || word == "false" {
         return None
     }
@@ -411,7 +410,7 @@ pub fn is_canonical_word(word: str, kind: Word) -> bool {
 }
 
 -- Returns the `Word` category of a token `kind`, if it is a word token.
-pub fn kind_word(kind: Kind) -> new ?Word {
+pub fn kind_word(kind: Kind) -> ?Word {
     match kind {
         Kind::Keyword(_) -> Some(Word::Keyword)
         Kind::Primitive(_) -> Some(Word::Primitive)
@@ -425,12 +424,12 @@ pub fn token_text(source: SourceFile, tok: Token) -> str {
     Spans::slice_span(source, tok.span)
 }
 
--- Classifies a contextual `linear` or `let` modifier introducing a `type` declaration at `idx`.
+-- Classifies a contextual `linear` modifier introducing a `type` declaration at `idx`.
 pub fn contextual_type_modifier_at(
     via tokens: []Token,
     source: SourceFile,
     idx: int,
-) -> new ?ContextualTypeModifier {
+) -> ?ContextualTypeModifier {
     let n = len(tokens)
     if !in(idx, 0..n) || idx + 1 >= n {
         return None
@@ -442,9 +441,6 @@ pub fn contextual_type_modifier_at(
     if tok.kind == Kind::Ident(IdentKind::Value) && token_text(source, tok) == "linear" {
         return Some(ContextualTypeModifier::Linear)
     }
-    if tok.kind == Kind::Keyword(Kw::Let) {
-        return Some(ContextualTypeModifier::Let)
-    }
     None
 }
 
@@ -452,7 +448,7 @@ fn amp_sigil_modifier_at(
     via tokens: []Token,
     source: SourceFile,
     idx: int,
-) -> new ?(SigilModifier, int) {
+) -> ?(SigilModifier, int) {
     let n = len(tokens)
     if !in(idx, 0..n) || idx + 1 >= n {
         return None
@@ -485,7 +481,7 @@ pub fn sigil_modifier_at(
     via tokens: []Token,
     source: SourceFile,
     idx: int,
-) -> new ?(SigilModifier, int) {
+) -> ?(SigilModifier, int) {
     let n = len(tokens)
     if !in(idx, 0..n) || idx + 1 >= n {
         return None

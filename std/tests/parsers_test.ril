@@ -18,7 +18,7 @@ type JsonMode {
 
 type JsonUserId(int)
 
-let type JsonUser(.{
+type JsonUser(.{
     id: JsonUserId,
     meta(Json::Rename("display-name"), Json::Alias("name"))
     display_name: str,
@@ -30,19 +30,19 @@ let type JsonUser(.{
     local_cache: str = "init",
 })
 
-let type JsonPatchDemo(.{
+type JsonPatchDemo(.{
     nickname: Json::Patch<str>,
     bio: Json::Patch<str>,
 })
 
-let type JsonEnvelope(.{
+type JsonEnvelope(.{
     kind: str,
     payload: Json::Value,
 })
 
 -- Compile-time reflection check verifying all 7 `Json::Value` variants remain covered.
 meta(Test, tag("json"))
-fn json_roundtrip_escapes_and_errors() -> new !<(), str> {
+fn json_roundtrip_escapes_and_errors() -> !<(), str> {
     eq(meta len(Meta::sum_tags(<Json::Value>)), 7)
     let src = "{{\"name\":\"ril\\nlang\",\"nums\":[1,2,3],\"pi\":3.5,\"ok\":true,\"nil\":null,\"nested\":{{\"k\":\"\\u0041\"}}}}"
     let val = Json::parse(src)?
@@ -85,7 +85,7 @@ fn json_roundtrip_escapes_and_errors() -> new !<(), str> {
 }
 
 meta(Test, tag("json"))
-fn json_typed_encode_decode_records_sums_and_patch() -> new !<(), str> {
+fn json_typed_encode_decode_records_sums_and_patch() -> !<(), str> {
     -- Nominal record with Rename, Alias, Skip, default values, ?T, newtype, f64 int promotion, and pure-tag sum.
     let raw = "{{\"id\":7,\"name\":\"Ada\",\"score\":10,\"bio\":null}}"
     let u = Json::decode<JsonUser>(raw)?
@@ -179,7 +179,7 @@ fn json_typed_encode_decode_records_sums_and_patch() -> new !<(), str> {
 }
 
 meta(Test, tag("toml"))
-fn toml_tables_arrays_and_errors() -> new !<(), str> {
+fn toml_tables_arrays_and_errors() -> !<(), str> {
     let src = String::join(
         [
             "# Comment line",
@@ -245,7 +245,7 @@ fn toml_tables_arrays_and_errors() -> new !<(), str> {
 }
 
 meta(Test, tag("regex"))
-fn regex_matching_classes_flags_and_errors() -> new !<(), str> {
+fn regex_matching_classes_flags_and_errors() -> !<(), str> {
     let re_id = Regex::compile("^[a-z]+-[0-9]+$")?
     eq(Regex::is_match(re_id, "ril-2026"), true)
     eq(Regex::is_match(re_id, "RIL-2026"), false)

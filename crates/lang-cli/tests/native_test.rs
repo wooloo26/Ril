@@ -325,7 +325,7 @@ fn err_return_and_unexpected_panic_report_failures_with_exit_code_1() {
 use std/testing::(Test, eq)
 
 meta(Test)
-fn returns_err() -> new !<(), str> {
+fn returns_err() -> !<(), str> {
     Err("custom error message")
 }
 

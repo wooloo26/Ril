@@ -50,7 +50,7 @@ pub type FmtErr {
 }
 
 -- Structured flat error for low-level file-descriptor I/O.
-pub let type IoErr {
+pub type IoErr {
     -- Path or file does not exist.
     NotFound
     -- Operation lacked sufficient OS permissions.
@@ -215,7 +215,7 @@ pub sub Buf {
     pub fn alloc<T |> ElemTarget>(
         n |> Super::U62,
         init: T,
-    ) @alloc -> new !<Super::Buffer<T> |> LenEq<n>, Super::AllocErr> {
+    ) @alloc -> !<Super::Buffer<T> |> LenEq<n>, Super::AllocErr> {
         let h = raw_alloc(n, init)
         if h == 0 {
             return Err(Super::AllocErr::OutOfMemory)
@@ -412,7 +412,7 @@ pub fn write_bytes<T |> Meta::FlatTarget, B: MutByteSeq>(
     val: T,
     mut dst: B,
     off |> U62,
-) -> new !<U62, FmtErr>
+) -> !<U62, FmtErr>
 where -> Len<dst> == Len<Pre<dst>> {
     let total = len(ref dst)
     let sz = meta Meta::size_of(<T>)
@@ -448,7 +448,7 @@ pub sub Arena {
     fn raw_free(handle |> I64) -> ()
 
     -- Allocates a zero-GC bump arena with `capacity` bytes of backing storage.
-    pub fn create(capacity |> Super::U62) @alloc -> new !<Super::Region, Super::AllocErr> {
+    pub fn create(capacity |> Super::U62) @alloc -> !<Super::Region, Super::AllocErr> {
         if capacity == 0 {
             return Err(Super::AllocErr::ZeroLength)
         }
@@ -905,7 +905,7 @@ pub sub Fmt {
     pub fn write_u32<B: MutByteSeq>(
         mut dst: B,
         x |> U32,
-    ) -> new !<Super::U62, Super::FmtErr>
+    ) -> !<Super::U62, Super::FmtErr>
     where -> Len<dst> == Len<Pre<dst>> {
         let cap = len(ref dst)
         if cap == 0 {
@@ -941,7 +941,7 @@ pub sub Fmt {
     pub fn write_u64<B: MutByteSeq>(
         mut dst: B,
         x |> U64,
-    ) -> new !<Super::U62, Super::FmtErr>
+    ) -> !<Super::U62, Super::FmtErr>
     where -> Len<dst> == Len<Pre<dst>> {
         let cap = len(ref dst)
         if cap == 0 {
@@ -977,7 +977,7 @@ pub sub Fmt {
         via buf: B,
         off |> Super::U62,
         count |> Super::U62,
-    ) -> new !<U32, Super::FmtErr> {
+    ) -> !<U32, Super::FmtErr> {
         let total = len(buf)
         if count == 0 || off >= total || count > total - off {
             return Err(Super::FmtErr::InvalidNumber)
@@ -1013,7 +1013,7 @@ pub sub Fmt {
         via buf: B,
         off |> Super::U62,
         count |> Super::U62,
-    ) -> new !<Super::U62, Super::FmtErr> {
+    ) -> !<Super::U62, Super::FmtErr> {
         let total = len(buf)
         if count == 0 || off >= total || count > total - off {
             return Err(Super::FmtErr::InvalidNumber)
@@ -1153,7 +1153,7 @@ pub sub Io {
         via path: B,
         flags |> I32,
         mode |> U32,
-    ) @io -> new !<Fd, Super::IoErr> {
+    ) @io -> !<Fd, Super::IoErr> {
         let raw = raw_fd_open(path, flags, mode)
         if raw >= 0 { Ok(Fd::(raw)) } else { Err(decode_io_err(raw)) }
     }
@@ -1176,7 +1176,7 @@ pub sub Io {
         via buf: B,
         off |> Super::U62,
         count |> Super::U62,
-    ) @io -> new !<Super::U62, Super::IoErr> {
+    ) @io -> !<Super::U62, Super::IoErr> {
         let raw = raw_write_bytes(fd._, buf, off, count)
         if raw >= 0 { Ok(raw) } else { Err(decode_io_err(raw)) }
     }
@@ -1195,7 +1195,7 @@ pub sub Io {
         mut buf: B,
         off |> Super::U62,
         count |> Super::U62,
-    ) @io -> new !<Super::U62, Super::IoErr>
+    ) @io -> !<Super::U62, Super::IoErr>
     where -> Len<buf> == Len<Pre<buf>> {
         let raw = raw_read_bytes(fd._, mut buf, off, count)
         if raw >= 0 { Ok(raw) } else { Err(decode_io_err(raw)) }
@@ -1204,13 +1204,13 @@ pub sub Io {
     -- Polls `fd` for readiness matching `events` (`POLLIN` / `POLLOUT`) up to `timeout_ms` ms
     -- (`0` = immediate non-blocking check, `-1` = wait indefinitely).
     -- Returns the ready revents bitmask (`U32`) or a structured `Sys::IoErr`.
-    pub fn poll_fd(ref fd: Fd, events |> I32, timeout_ms |> I32) @io -> new !<U32, Super::IoErr> {
+    pub fn poll_fd(ref fd: Fd, events |> I32, timeout_ms |> I32) @io -> !<U32, Super::IoErr> {
         let raw = raw_fd_poll(fd._, events, timeout_ms)
         if raw >= 0 { Ok(raw) } else { Err(decode_io_err(raw)) }
     }
 
     -- Enables or disables `O_NONBLOCK` on an opened `Fd`.
-    pub fn set_nonblocking(ref fd: Fd, enabled: bool) @io -> new !<(), Super::IoErr> {
+    pub fn set_nonblocking(ref fd: Fd, enabled: bool) @io -> !<(), Super::IoErr> {
         let raw = raw_fd_set_nonblocking(fd._, enabled)
         if raw >= 0 { Ok() } else { Err(decode_io_err(raw)) }
     }
@@ -1220,7 +1220,7 @@ pub sub Io {
     -- Synchronously polls a slice of `PollFd` entries for up to `timeout_ms` ms
     -- (`0` = immediate check, `-1` = wait indefinitely), updating each entry's `revents` in place
     -- and returning the count of ready descriptors. Works under `@no(gc)`.
-    pub fn poll_fds(mut fds: []PollFd, timeout_ms |> I32) @io -> new !<U32, Super::IoErr>
+    pub fn poll_fds(mut fds: []PollFd, timeout_ms |> I32) @io -> !<U32, Super::IoErr>
     where -> Len<fds> == Len<Pre<fds>> {
         let raw = raw_fd_poll_many(mut fds, timeout_ms)
         if raw >= 0 { Ok(raw) } else { Err(decode_io_err(raw)) }
@@ -1233,13 +1233,13 @@ pub sub Io {
     }
 
     -- Flushes all buffered data and metadata for `fd` to durable storage (`fsync(2)`).
-    pub fn sync_fd(ref fd: Fd) @io -> new !<(), Super::IoErr> {
+    pub fn sync_fd(ref fd: Fd) @io -> !<(), Super::IoErr> {
         let raw = raw_fd_sync(fd._)
         if raw >= 0 { Ok() } else { Err(decode_io_err(raw)) }
     }
 
     -- Flushes buffered data for `fd` to durable storage (`fdatasync(2)`, falling back to `fsync` on macOS).
-    pub fn datasync_fd(ref fd: Fd) @io -> new !<(), Super::IoErr> {
+    pub fn datasync_fd(ref fd: Fd) @io -> !<(), Super::IoErr> {
         let raw = raw_fd_datasync(fd._)
         if raw >= 0 { Ok() } else { Err(decode_io_err(raw)) }
     }
@@ -1252,7 +1252,7 @@ pub sub Io {
         ref fd: Fd,
         request |> U64,
         mut buf: B,
-    ) @io -> new !<I32, Super::IoErr>
+    ) @io -> !<I32, Super::IoErr>
     where -> Len<buf> == Len<Pre<buf>> {
         let raw = raw_fd_ioctl_bytes(fd._, request, mut buf)
         if raw >= 0 { Ok(raw) } else { Err(decode_io_err(raw)) }
@@ -1265,7 +1265,7 @@ pub sub Io {
         offset |> U64,
         len |> Positive,
         writable: bool = false,
-    ) @io -> new !<Mmap, Super::IoErr> {
+    ) @io -> !<Mmap, Super::IoErr> {
         let raw = raw_mmap_fd(fd._, offset, len, writable)
         match {
             raw > 0 -> Ok(Mmap::(raw))
@@ -1298,7 +1298,7 @@ pub sub Io {
         off |> Super::U62,
         mut dst: B,
         count |> Super::U62,
-    ) @io -> new !<Super::U62, Super::IoErr>
+    ) @io -> !<Super::U62, Super::IoErr>
     where -> Len<dst> == Len<Pre<dst>> {
         let raw = raw_mmap_read_into(m._, off, mut dst, count)
         if raw >= 0 { Ok(raw) } else { Err(decode_io_err(raw)) }
@@ -1311,7 +1311,7 @@ pub sub Io {
         off |> Super::U62,
         via src: B,
         count |> Super::U62,
-    ) @io -> new !<Super::U62, Super::IoErr> {
+    ) @io -> !<Super::U62, Super::IoErr> {
         let raw = raw_mmap_write_from(mut m, off, src, count)
         if raw >= 0 { Ok(raw) } else { Err(decode_io_err(raw)) }
     }
@@ -1348,7 +1348,7 @@ pub sub Random {
     fn raw_fill<B: MutByteSeq>(mut dst: B) @io -> I32
     where -> Len<dst> == Len<Pre<dst>>
     -- Fills every byte of `dst` with cryptographically secure random bytes from the host OS.
-    pub fn fill<B: MutByteSeq>(mut dst: B) @io -> new !<(), Super::IoErr>
+    pub fn fill<B: MutByteSeq>(mut dst: B) @io -> !<(), Super::IoErr>
     where -> Len<dst> == Len<Pre<dst>> {
         let raw = raw_fill(mut dst)
         if raw >= 0 { Ok() } else { Err(Super::Io::decode_io_err(raw)) }
@@ -1454,7 +1454,7 @@ pub sub Atomic {
     -- Allocates a must-consume heap-backed `Cell<T>` initialized to `init`.
     pub fn create<T |> AtomicTarget>(init: T)
         @alloc @no(Eff::Suspend)
-        -> new !<Cell<T>, Super::AllocErr> {
+        -> !<Cell<T>, Super::AllocErr> {
         let h = raw_alloc<T>(init)
         if h == 0 {
             Err(Super::AllocErr::OutOfMemory)
@@ -1674,7 +1674,7 @@ pub sub Static {
     fn ring_pop_raw(ring: IrqRing) @Sync @no(Eff::Suspend) -> -1..=255
 
     -- Pops the oldest byte from `ring` inside an IRQ-safe critical section (`None` if empty).
-    pub fn ring_pop(ring: IrqRing) @Sync @no(Eff::Suspend) -> new ?U8 {
+    pub fn ring_pop(ring: IrqRing) @Sync @no(Eff::Suspend) -> ?U8 {
         let raw = ring_pop_raw(ring)
         if raw >= 0 { Some(raw) } else { None }
     }

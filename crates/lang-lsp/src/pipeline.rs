@@ -592,7 +592,7 @@ fn collect_pipe_candidates(
 
     if typed_mode.is_none()
         && qualifier_filter.is_none()
-        && satisfies_known_guard("SharedObject", lhs_ty, typed)
+        && satisfies_known_guard("Composite", lhs_ty, typed)
         && (prefix.is_empty() || "derive".contains(&prefix.to_ascii_lowercase()))
     {
         let snippet = if is_dot_postfix {
@@ -611,7 +611,7 @@ fn collect_pipe_candidates(
             "detail": format!("-> {}", lhs_ty.display(hir)),
             "documentation": {
                 "kind": "markdown",
-                "value": "Copy-on-write functional update block for a `SharedObject` snapshot."
+                "value": "Copy-on-write functional update block for a `Composite` snapshot."
             },
             "filterText": "derive",
             "sortText": format!("0_{:04}_derive", items.len()),
@@ -1141,7 +1141,8 @@ fn satisfies_known_guard(guard: &str, ty: &Ty, typed: &TypedProgram) -> bool {
             Ty::Str | Ty::Bytes | Ty::Array(_) | Ty::Map(_, _) => true,
             _ => ty.is_set(hir),
         },
-        "SharedObject" => !typed.is_value(ty) && !matches!(ty, Ty::TypeValue(_) | Ty::Entity(_)),
+        "Writable" => typed.is_writable(ty) == Some(true),
+        "Composite" => typed.is_composite(ty) == Some(true),
         _ => true,
     }
 }

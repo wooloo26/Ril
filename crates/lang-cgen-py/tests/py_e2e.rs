@@ -164,9 +164,9 @@ use std/io
 
 use py as PyAudio {
     fn async_echo(data: bytes) @io @Ffi::Async -> bytes
-    fn bool_trap() @io -> new !<int, Ffi::Error>
-    fn surrogate_trap() @io -> new !<str, Ffi::Error>
-    fn mutate_then_throw(mut xs: []int) @io -> new !<(), Ffi::Error>
+    fn bool_trap() @io -> !<int, Ffi::Error>
+    fn surrogate_trap() @io -> !<str, Ffi::Error>
+    fn mutate_then_throw(mut xs: []int) @io -> !<(), Ffi::Error>
     fn mutate_ok(mut xs: []int) @io -> ()
 }
 
@@ -1238,7 +1238,7 @@ type Vec2 = .{ x |> I32, y |> I32 }
 use py as AudioPy {
     fn scale_pcm(mut pcm: Sys::Buffer<f32>, factor: f64) @io -> bool
     fn inspect_frame(ref frame: Sys::Buffer<U8>) @io -> int
-    fn throw_after_write(mut pcm: Sys::Buffer<f32>) @io -> new !<(), Ffi::Error>
+    fn throw_after_write(mut pcm: Sys::Buffer<f32>) @io -> !<(), Ffi::Error>
     fn check_released_aliases() @io -> bool
     fn touch_i64(mut xs: Sys::Buffer<I64>) @io -> bool
     fn touch_recs(ref recs: Sys::Buffer<Vec2>) @io -> bool

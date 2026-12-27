@@ -73,7 +73,7 @@ impl<'a> Collector<'a> {
                         ctx,
                         span,
                         WitnessCause::GcAlloc,
-                        "`derive` on non-flat or >512B SharedObject allocates on the GC heap",
+                        "`derive` on non-flat or >512B composite allocates on the GC heap",
                     );
                 }
             }

@@ -7,19 +7,19 @@ use pkg/token
 use pkg/token::(IdentKind, Kind, Kw)
 
 -- Depth-0 prescan result inside `[...]` type brackets.
-pkg let type BracketScan(.{
+pkg type BracketScan(.{
     has_colon: bool = false,
     has_semi: bool = false,
 })
 
 -- Depth-0 prescan result inside `(...)` type parentheses.
-pkg let type ParenScan(.{
+pkg type ParenScan(.{
     has_comma: bool,
     has_expr_op: bool,
     has_type_only: bool,
 })
 
-fn kind_at(idx: int) @Parser -> new ?Kind {
+fn kind_at(idx: int) @Parser -> ?Kind {
     State::token_at(idx)?.kind
 }
 
@@ -328,25 +328,13 @@ pkg fn is_where_proof_start() @Parser -> bool {
         | Kind::Bytes
         | Kind::RawBytes
         | Kind::Ident(IdentKind::Pascal) -> true
-        Kind::Ident(IdentKind::Value) -> {
-            if Token::contextual_type_modifier_at(
+        Kind::Ident(IdentKind::Value) ->
+            Token::contextual_type_modifier_at(
                 Parser::tokens(),
                 Parser::source(),
                 Parser::pos(),
-            ) !=
-                None {
-                return false
-            }
-            let cur_txt = State::text()
-            if cur_txt == "linear" {
-                let is_let_type = kind_at(Parser::pos() + 1) == Some(Kind::Keyword(Kw::Let)) &&
-                    kind_at(Parser::pos() + 2) == Some(Kind::Keyword(Kw::TypeKw))
-                if is_let_type {
-                    return false
-                }
-            }
-            true
-        }
+            ) ==
+                None
         _ -> false
     }
 }

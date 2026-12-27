@@ -8,7 +8,7 @@ use std/testing
 type Schema(str)
 
 meta(Schema::("service.config.v1"))
-let type ServiceConfig(.{
+type ServiceConfig(.{
     name: str,
     port: int = 8080,
     tls: bool = true,
@@ -57,7 +57,7 @@ fn decode_field<T>(val: Json::Value, field: str) -> new !<T, str> {
     }
 }
 
-fn config_to_json(cfg: ServiceConfig) -> new Json::Value {
+fn config_to_json(cfg: ServiceConfig) -> Json::Value {
     Json::object(.{
         name: cfg.name,
         port: cfg.port,
@@ -66,7 +66,7 @@ fn config_to_json(cfg: ServiceConfig) -> new Json::Value {
     })
 }
 
-fn config_from_json(val: Json::Value) -> new !<ServiceConfig, str> {
+fn config_from_json(val: Json::Value) -> !<ServiceConfig, str> {
     let raw = .{ in(let f, Meta::fields(<ServiceConfig>)) -> (f.key): match Json::get(val, f.key) {
         Some(field_val) -> decode_field<ServiceConfig.[f.key]>(field_val, f.key)?
         None ->

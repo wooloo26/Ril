@@ -348,7 +348,7 @@ impl Analyzer<'_> {
                         "cannot unwrap a must-consume payload through ref or mut access",
                     );
                 }
-                self.finalize_let_type_projection(&value, value.clone(), step_out_ty, step.span)
+                self.finalize_immutable_projection(&value, value.clone(), step_out_ty, step.span)
             } else {
                 lang_source::ice!("unexpected navigation coordinate");
             };
@@ -360,6 +360,10 @@ impl Analyzer<'_> {
         ctx.reachable &= !ledger.no_continuation;
         if ty.is_option(&self.program.hir) {
             value
+        } else if self.program.is_writable(self.ty(span)) == Some(false) || !value.requires_new {
+            let mut option = Datum::source(span, Access::Immutable, false);
+            option.members.insert(payload, value);
+            option
         } else {
             let mut option = Datum::source(span, Access::Mut, true);
             option.members.insert(payload, value);

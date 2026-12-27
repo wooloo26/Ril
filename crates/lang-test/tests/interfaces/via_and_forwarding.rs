@@ -285,16 +285,17 @@ fn compound_result_obligations_survive_an_interface_only_boundary() {
     use lang_source::diag::Code;
 
     let provider_source = br#"
-fn get(value: int) -> new !<int, str> { Ok(value) }
+fn get(value: int) -> !<int, str> { Ok(value) }
 pub type Packet<T>(.{ payload: T })
-pub fn packet() -> new Packet<!<int, str>> { Packet::(.{ payload: get(1) }) }
+pub fn packet() -> Packet<!<int, str>> { Packet::(.{ payload: get(1) }) }
 pub fn batch() -> new []!<int, str> { [get(1), get(2)] }
 pub fn varying_batch(flag: bool) -> new []!<int, str> {
     if flag { [get(1), Err("failed")] } else { [] }
 }
 pub fn lookup_table() -> new [str: !<int, str>] { ["first": get(1), "second": get(2)] }
 pub type Key = .{ id: int }
-pub fn first_key(table: [Key: int]) &return(table) -> new ?Key {
+pub fn all_keys(table: [[]int: int]) &return(table) -> new [][]int { Map::keys(table) }
+pub fn first_key(table: [Key: int]) -> ?Key {
     let ks = Map::keys(table)
     if len(ks) > 0 { Some(ks[0]) } else { None }
 }
@@ -302,11 +303,11 @@ pub fn snapshot_batch() -> []!<int, str> {
     let snapshot = [get(1), get(2)]
     snapshot
 }
-pub fn wrapped(flag: bool) -> new ?!<int, str> {
+pub fn wrapped(flag: bool) -> ?!<int, str> {
     if flag { Some(get(1)) } else { None }
 }
-pub fn pair() -> new (!<int, str>, !<int, str>) { (get(1), get(2)) }
-pub fn aliases() -> new (!<int, str>, !<int, str>) {
+pub fn pair() -> (!<int, str>, !<int, str>) { (get(1), get(2)) }
+pub fn aliases() -> (!<int, str>, !<int, str>) {
     let shared = get(1)
     (shared, shared)
 }
@@ -688,14 +689,14 @@ pub fn read_extended() @Extended -> int { Extra::record(); Meter::read() }
 pub eff SealedTok sub
 pub fn use_sealed(via cb: fn() @SealedTok -> int) @SealedTok -> int { cb() }
 pub type Handle sub (.{ id: int })
-pub fn open() -> new Handle { Handle::(.{ id: 1 }) }
+pub fn open() -> Handle { Handle::(.{ id: 1 }) }
 pub fn close(_handle: Handle) @Meter -> () { let _ = Meter::read() }
 pub fn apply(via action: fn(via Cell) @& -> infer Cell, via cell: Cell) -> infer Cell { action(cell) }
 pub fn observe_after(via action: fn(via Cell) @& -> int, via cell: Cell) -> int {
     let result = action(cell)
     result + cell.count
 }
-pub fn change_member(mut shelf: .{ via item: Cell }) -> () { shelf.item.count += 1 }
+pub fn change_member(mut shelf: .{ var tag: int, via item: Cell }) -> () { shelf.item.count += 1 }
 "#
         .to_vec(),
     );
@@ -841,9 +842,9 @@ fn invalid(ref cell: Store::Cell) -> int { Store::apply(change, ref cell).count 
         ),
         (
             r#"
-fn relay(mut shelf: .{ via item: Store::Cell }) -> () { Store::change_member(mut shelf) }
+fn relay(mut shelf: .{ var tag: int, via item: Store::Cell }) -> () { Store::change_member(mut shelf) }
 fn invalid() -> () {
-    let mut shelf = .{ item: Store::Cell.{ count: 42 } }
+    let mut shelf = .{ var tag: 0, item: Store::Cell.{ count: 42 } }
     relay(mut shelf)
 }
 "#,
@@ -879,7 +880,7 @@ fn wide_via_domains_share_summaries_and_suffixes() {
     package.insert(
         package.entry.clone(),
         br#"
-pub type Item = .{ count: int }
+pub type Item = .{ var count: int }
 pub fn total(via a: Item, via b: Item, via c: Item, via d: Item, via e: Item,
              via f: Item, via g: Item, via h: Item, via i: Item) -> int {
     a.count + b.count + c.count + d.count + e.count + f.count + g.count + h.count + i.count

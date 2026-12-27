@@ -167,7 +167,7 @@ impl Analyzer<'_> {
         up_captures.sort_by(|a, b| a.name.cmp(&b.name));
 
         let return_mode = if fun.returned_new
-            && !self.program.is_value(&fun.declared.result)
+            && self.program.is_writable(&fun.declared.result) != Some(false)
             && !self.program.is_must_consume(&fun.declared.result)
         {
             Some(crate::InferredReturnMode::New)

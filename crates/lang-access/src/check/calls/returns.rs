@@ -65,6 +65,7 @@ impl Analyzer<'_> {
                     let mut d = Datum::default();
                     d.roots.push(origin.clone());
                     d.requires_new = template.requires_new;
+                    d.trivially_fresh = template.trivially_fresh;
                     return Some(d);
                 }
                 if let Some(result) = origin.callback_result
@@ -175,7 +176,10 @@ impl Analyzer<'_> {
                 } else {
                     let mut mapped = origin.clone();
                     mapped.branches.clear();
-                    if mapped.new || mapped.return_allocation.is_some() {
+                    if mapped.new
+                        || mapped.return_allocation.is_some()
+                        || mapped.region.is_allocation()
+                    {
                         mapped.region = if let Some(identity) = mapped.return_allocation.take() {
                             Region::returned(entry.span, identity)
                         } else {
@@ -191,6 +195,7 @@ impl Analyzer<'_> {
                     let mut d = Datum::default();
                     d.roots.push(mapped);
                     d.requires_new = template.requires_new;
+                    d.trivially_fresh = template.trivially_fresh;
                     Some(d)
                 }
             })

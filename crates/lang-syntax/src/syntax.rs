@@ -517,7 +517,6 @@ pub struct TypeDecl {
     pub kind: TypeKind,
     pub rep_vis: RepVisibility,
     pub is_linear: bool,
-    pub is_let: bool,
     pub generics: Vec<GenericParam>,
     pub definition: TypeDefinition,
     /// Span covering the representation body (`(...)` for nominal data types, `[sub|pkg] { ... }` for sum types).

@@ -1,6 +1,6 @@
 -- Pure-Ril specification, diagnostic code table, and stdlib doc-comment auditor.
 
-pub let type SpecReport(.{
+pub type SpecReport(.{
     codes: []str,
     code_fences: int,
     ebnf_fences: int,
@@ -12,7 +12,7 @@ fn is_digit(b: int) -> bool {
 }
 
 -- Extracts an `E0xxx` diagnostic code starting at byte index `pos` if present.
-pub fn code_at(data: bytes, pos: int) -> new ?str {
+pub fn code_at(data: bytes, pos: int) -> ?str {
     let n = len(data)
     if pos < 0 || pos + 5 > n {
         return None

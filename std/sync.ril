@@ -33,7 +33,7 @@ pub sub Mutex {
     -- and `init` to originate from static, GC, or owned-heap storage (`E0607` on local arena values).
     pub fn create<T |> Super::Portable>(init: T)
         @alloc @no(Eff::Suspend) &detach(init)
-        -> new !<Lock<T>, AllocErr>
+        -> !<Lock<T>, AllocErr>
 
     -- Runs `body` with a scoped `ref Lock<T>` initialized to `init`, automatically freeing the mutex on exit.
     pub fn scoped<T |> Super::Portable, R, @E>(
@@ -43,14 +43,14 @@ pub sub Mutex {
 
     -- Acquires `m`, invokes `body(mut guarded)` inside a panic-free, non-suspending critical
     -- section, releases `m`, and returns `body`'s result.
-    pub fn lock<T |> Meta::SharedObject, R, @E>(
+    pub fn lock<T |> Meta::Writable, R, @E>(
         ref m: Lock<T>,
         via body: fn(mut T) @E @no(Eff::Suspend, panic) & -> infer R,
     ) @Sync @E @no(Eff::Suspend) -> infer R
 
     -- Attempts to acquire `m` without blocking. Returns `Some(result)` if acquired,
     -- or `None` if another thread currently holds `m`.
-    pub fn try_lock<T |> Meta::SharedObject, R, @E>(
+    pub fn try_lock<T |> Meta::Writable, R, @E>(
         ref m: Lock<T>,
         via body: fn(mut T) @E @no(Eff::Suspend, panic) & -> infer R,
     ) @Sync @E @no(Eff::Suspend) -> new ?R
@@ -107,7 +107,7 @@ pub sub Channel {
     -- Creates a bounded channel with buffer capacity `cap >= 1`.
     pub fn bounded<T |> Super::Portable>(cap |> Positive)
         @alloc @no(Eff::Suspend)
-        -> new !<(Tx<T>, Rx<T>), AllocErr>
+        -> !<(Tx<T>, Rx<T>), AllocErr>
 
     -- Sends `value` into `tx`, blocking if the channel buffer is full.
     pub fn send<T>(tx: Tx<T>, value: T) @Sync @no(ctl) &detach(value) -> new !<(), SendErr<T>>
@@ -171,7 +171,7 @@ pub sub SharedCell {
 
     -- Atomically transforms the snapshot via a CAS-retry loop. Typically constructs the new
     -- snapshot via `derive(cur, d) { ... }`. If `body` panics, the cell remains unchanged.
-    pub fn update<T |> Meta::SharedObject, R, @E>(
+    pub fn update<T |> Meta::Composite, R, @E>(
         cell: Cell<T>,
         via body: fn(T) @E @no(ctl) & -> (T, R),
     ) @Sync @E @gc @no(ctl) -> R {

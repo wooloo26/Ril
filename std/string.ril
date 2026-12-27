@@ -31,13 +31,13 @@ pub fn scalars(text: str) @gc -> new []int
 
 -- Builds a `str` from an array of Unicode scalar code points, returning `None` if any
 -- entry is not a valid Unicode scalar value (`0..=0x10FFFF` excluding surrogates).
-pub fn from_scalars(via values: []int) @gc -> new ?str
+pub fn from_scalars(via values: []int) @gc -> ?str
 
 -- Encodes `text` into its UTF-8 `bytes` representation.
 pub fn encode_utf8(text: str) @gc -> bytes
 
 -- Decodes UTF-8 `data` into `Some(str)`, returning `None` if `data` is not valid UTF-8.
-pub fn decode_utf8(data: bytes) @gc -> new ?str
+pub fn decode_utf8(data: bytes) @gc -> ?str
 
 -- Concatenates all strings in `parts` in a single allocation.
 pub fn concat_all(via parts: []str) @gc -> str
@@ -72,7 +72,7 @@ pub fn finish(via b: Builder) @gc -> str {
 }
 
 -- Builds a 1-scalar `str` from a Unicode scalar code point, or `None` if invalid.
-pub fn from_scalar(ch: int) @gc -> new ?str {
+pub fn from_scalar(ch: int) @gc -> ?str {
     from_scalars([ch])
 }
 
@@ -117,7 +117,7 @@ pub fn join(via parts: []str, separator: str) @gc -> str
 pub fn split(text: str, separator: str) @gc -> new []str |> NonEmpty
 
 -- Splits `text` on the first occurrence of `separator`, returning `(before, after)` or `None`.
-pub fn split_once(text: str, separator: str) @gc -> new ?(str, str) {
+pub fn split_once(text: str, separator: str) @gc -> ?(str, str) {
     match index_of(text, separator) {
         Some(pos) -> Some(text[..pos], text[pos + len(separator)..])
         None -> None
@@ -125,7 +125,7 @@ pub fn split_once(text: str, separator: str) @gc -> new ?(str, str) {
 }
 
 -- Splits `text` on the last occurrence of `separator`, returning `(before, after)` or `None`.
-pub fn split_last_once(text: str, separator: str) @gc -> new ?(str, str) {
+pub fn split_last_once(text: str, separator: str) @gc -> ?(str, str) {
     match last_index_of(text, separator) {
         Some(pos) -> Some(text[..pos], text[pos + len(separator)..])
         None -> None
@@ -173,16 +173,16 @@ pub type SliceFitAt = \idx: int, text: str, needle: str ->
     0 <= idx && idx + Len<needle> <= Len<text>
 
 -- Returns the 0-based scalar index of the first occurrence of `needle` in `text`, or `None`.
-pub fn index_of(text: str, needle: str) @gc -> new ?(int |> SliceFitAt<text, needle>)
+pub fn index_of(text: str, needle: str) @gc -> ?(int |> SliceFitAt<text, needle>)
 
 -- Returns the 0-based scalar index of the last occurrence of `needle` in `text`, or `None`.
-pub fn last_index_of(text: str, needle: str) @gc -> new ?(int |> SliceFitAt<text, needle>)
+pub fn last_index_of(text: str, needle: str) @gc -> ?(int |> SliceFitAt<text, needle>)
 
 -- Reports whether `needle` occurs anywhere inside `text`.
 pub fn contains(text: str, needle: str) @gc -> bool |> ImpliesAtLeastLen<text, needle>
 
 -- Returns `Some(rest)` if `text` starts with `prefix`, otherwise `None`.
-pub fn strip_prefix(text: str, prefix: str) @gc -> new ?str {
+pub fn strip_prefix(text: str, prefix: str) @gc -> ?str {
     if !starts_with(text, prefix) {
         return None
     }
@@ -190,7 +190,7 @@ pub fn strip_prefix(text: str, prefix: str) @gc -> new ?str {
 }
 
 -- Returns `Some(rest)` if `text` ends with `suffix`, otherwise `None`.
-pub fn strip_suffix(text: str, suffix: str) @gc -> new ?str {
+pub fn strip_suffix(text: str, suffix: str) @gc -> ?str {
     if !ends_with(text, suffix) {
         return None
     }

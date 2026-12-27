@@ -388,6 +388,44 @@ impl<'p> Analyzer<'p> {
         }
     }
 
+    pub(in crate::check) fn sum_variant_freshness(
+        &self,
+        sum_ty: &Ty,
+        arg_spans: &[Span],
+        args: &[(Mode, &Datum, bool)],
+        packed_tuple: bool,
+    ) -> (bool, bool) {
+        if self.program.is_writable(sum_ty) == Some(false) {
+            return (false, false);
+        }
+        if packed_tuple {
+            return (false, true);
+        }
+        let all_payloads_non_writable = arg_spans
+            .iter()
+            .all(|&s| self.program.is_writable(self.ty(s)) == Some(false));
+        if all_payloads_non_writable {
+            return (false, true);
+        }
+        let any_writable_fresh = args
+            .iter()
+            .zip(arg_spans)
+            .any(|(&(mode, d, was_fresh), &s)| {
+                self.program.is_writable(self.ty(s)) != Some(false)
+                    && (mode != Mode::Plain || d.requires_new || was_fresh)
+            });
+        if any_writable_fresh {
+            return (true, false);
+        }
+        let all_trivially_fresh = args.iter().zip(arg_spans).all(|(&(_, d, _), &s)| {
+            self.program.is_writable(self.ty(s)) == Some(false) || d.trivially_fresh
+        });
+        if all_trivially_fresh {
+            return (false, true);
+        }
+        (false, false)
+    }
+
     pub(in crate::check) fn wrap(
         &mut self,
         ctx: &mut Context,
@@ -398,7 +436,7 @@ impl<'p> Analyzer<'p> {
     ) -> Datum {
         let ast = self.ast(ctx.file);
         let target_ty = self.ty(span).clone();
-        let is_let_target = self.program.is_let_type(&target_ty);
+        let is_non_writable_target = self.program.is_writable(&target_ty) == Some(false);
         match args {
             [] => Datum::default(),
             [arg] => {
@@ -408,7 +446,7 @@ impl<'p> Analyzer<'p> {
                 } else {
                     self.expr(ctx, ledger, arg.value)
                 };
-                let mut value = if is_let_target {
+                let mut value = if is_non_writable_target {
                     let mut val =
                         self.prepare_argument(ctx, ledger, arg, value, node.span, Mode::Plain);
                     for conflict in ledger.hold_conflicts(&val, Mode::Plain) {
@@ -421,6 +459,7 @@ impl<'p> Analyzer<'p> {
                         );
                     }
                     val.requires_new = false;
+                    val.trivially_fresh = false;
                     val.transform(&mut |origin| {
                         origin.new = false;
                         origin.mode = Access::Immutable;
@@ -454,15 +493,19 @@ impl<'p> Analyzer<'p> {
                     self.consume_linear(ctx, ledger, &mut value);
                 }
                 if value.roots.is_empty() && self.program.is_must_consume(self.ty(span)) {
-                    let mut source = Datum::source(span, Access::Mut, true);
+                    let mut source = if is_non_writable_target {
+                        Datum::immutable_alloc(span, ctx.active_region)
+                    } else {
+                        Datum::source(span, Access::Mut, true)
+                    };
                     source.linear = value.into_inner().linear;
                     value = source;
                 }
                 value
             }
             many => {
-                let mut tuple = if is_let_target {
-                    Datum::source(span, Access::Immutable, false)
+                let mut tuple = if is_non_writable_target {
+                    Datum::immutable_alloc(span, ctx.active_region)
                 } else {
                     Datum::source(span, Access::Mut, true)
                 };
@@ -575,6 +618,7 @@ impl<'p> Analyzer<'p> {
         let EvaluatedCallArgs {
             mut values,
             value_spans,
+            arg_fresh,
             choices,
         } = self.evaluate_call_arguments(
             ctx,
@@ -727,23 +771,34 @@ impl<'p> Analyzer<'p> {
                 }
             }
         }
-        if let Some(fields) = fields {
-            let is_let_target = self.program.is_let_type(self.ty(span));
+        if let Some(mut fields) = fields {
+            let arg_refs: Vec<(Mode, &Datum, bool)> = fields
+                .iter()
+                .zip(&arg_fresh)
+                .map(|((_, m, d), &f)| (*m, d, f))
+                .collect();
+            let (req_new, triv_fresh) =
+                self.sum_variant_freshness(self.ty(span), &value_spans, &arg_refs, packed_tuple);
+            if self.program.is_writable(self.ty(span)) == Some(false) {
+                for ((_, _, d), &arg_span) in fields.iter_mut().zip(&value_spans) {
+                    if d.requires_new
+                        || (self.program.is_must_consume(self.ty(arg_span))
+                            && d.roots.iter().all(|r| r.new))
+                    {
+                        d.freeze();
+                    }
+                }
+            }
             let fields = if packed_tuple {
-                let tuple = constructor(span, fields, is_let_target);
-                vec![(
-                    0,
-                    if is_let_target {
-                        Mode::Plain
-                    } else {
-                        Mode::New
-                    },
-                    tuple,
-                )]
+                let tuple = constructor(span, fields, true);
+                vec![(0, Mode::Plain, tuple)]
             } else {
                 fields
             };
-            let mut result = constructor(span, fields, is_let_target);
+            let mut result = constructor(span, fields, !req_new);
+            if !req_new {
+                result.trivially_fresh = triv_fresh;
+            }
             for root in &mut result.roots {
                 root.alloc_region = ctx.active_region;
             }
@@ -904,6 +959,7 @@ impl<'p> Analyzer<'p> {
         ];
         let mut values: Vec<CallArgument> = Vec::new();
         let mut value_spans = Vec::new();
+        let mut arg_fresh = Vec::new();
         let mut choices = Vec::new();
         let refining_assert = meta.sig.is_some_and(|sig| sig.asserts_param_true(0))
             && args
@@ -1114,6 +1170,7 @@ impl<'p> Analyzer<'p> {
             } else {
                 parameter.map_or(arg.mode, |p| p.mode)
             };
+            let was_fresh = value.requires_new;
             let mut value = self.prepare_argument(ctx, ledger, arg, value, node.span, mode);
             // Packing preserves inspection in the payload; passing a must-consume value
             // by value (plain/new/via) consumes its linear binding (constructors mint a new
@@ -1151,10 +1208,12 @@ impl<'p> Analyzer<'p> {
             }
             values.push((index, mode, value));
             value_spans.push(node.span);
+            arg_fresh.push(was_fresh);
         }
         EvaluatedCallArgs {
             values,
             value_spans,
+            arg_fresh,
             choices,
         }
     }
@@ -1791,5 +1850,6 @@ struct CallTargetMeta<'a> {
 struct EvaluatedCallArgs {
     values: Vec<(usize, Mode, Datum)>,
     value_spans: Vec<Span>,
+    arg_fresh: Vec<bool>,
     choices: Vec<(usize, Input, Span)>,
 }

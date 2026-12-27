@@ -59,7 +59,7 @@ fn cli_runner_executes_purely_with_memory_fs_and_fake_env() -> () {
     eq(usage_code, 2)
     contains(usage_io.stderr, "Usage")
 where
-    fn run_case(args: []str) -> new (int, Io::Captured) {
+    fn run_case(args: []str) -> (int, Io::Captured) {
         let mut cap = Io::capture(bytes"")
         let code = {
             with {

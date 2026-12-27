@@ -187,7 +187,7 @@ use std/testing::assert
 
         fn check_set_sig(s: Set<int>) -> int { len(s) }
 
-        fn main() @io -> new Result<(), str> {
+        fn main() @io -> Result<(), str> {
             with Io::host
             let opt: Option<int> = Option::Some(42)
             assert(opt == Some(42))

@@ -142,20 +142,8 @@ impl Checker<'_> {
             );
             return;
         }
-        if self.is_value_ty(env, &ty) {
-            self.error(
-                Code::E0536,
-                span,
-                "derive requires a shared-object snapshot",
-            );
-            return;
-        }
-        if self.is_shared_object_ty(env, &ty) == Some(false) {
-            self.error(
-                Code::E0536,
-                span,
-                "derive requires a shared-object snapshot",
-            );
+        if self.is_composite_ty(env, &ty) == Some(false) {
+            self.error(Code::E0536, span, "derive requires a composite snapshot");
             return;
         }
         let mut active: Vec<Arc<Adt>> = Vec::new();
@@ -210,12 +198,7 @@ impl Checker<'_> {
 
     fn nonclonable(&mut self, env: &Env, ty: &Ty, root: bool, proof: &mut CloneProof) -> bool {
         let ty = self.normalize(ty);
-        if root
-            && (ty.is_primitive_value()
-                || matches!(ty, Ty::Callable(_))
-                || self.is_value_ty(env, &ty)
-                || self.is_let_type_ty(env, &ty))
-        {
+        if root && (matches!(ty, Ty::Callable(_)) || self.is_non_writable_ty(env, &ty)) {
             return true;
         }
         match ty {
@@ -273,11 +256,8 @@ impl Checker<'_> {
                         if let Some(ty) = self.representation(env, &adt) {
                             self.nonclonable(env, &ty, root, proof)
                         } else if let Some(meta) = self.imported.type_meta.get(&adt.definition) {
-                            let root_bad = root
-                                && matches!(
-                                    meta.shared_object,
-                                    Some(crate::SharedObjectKind::Value)
-                                );
+                            let root_bad =
+                                root && matches!(meta.writable, Some(crate::WritableKind::No));
                             root_bad || !meta.clonable
                         } else {
                             false
@@ -348,11 +328,12 @@ impl Checker<'_> {
                     && arg.mode != Mode::Plain
                 {
                     let arg_span = self.ast(env.ctx.file).expr(arg.value).span;
-                    if self.is_value_ty(env, &first) && !self.is_linear_root_ty(env, &first) {
+                    if self.is_non_writable_ty(env, &first) && !self.is_linear_root_ty(env, &first)
+                    {
                         self.error(
                             Code::E0401,
                             arg_span,
-                            "value-type argument cannot carry live authority",
+                            "non-writable argument cannot carry live authority",
                         );
                     } else if arg.mode != Mode::Ref {
                         self.error(Code::E0406, arg_span, "len accepts plain or ref access");

@@ -1,6 +1,6 @@
 -- Inline Markdown scanning helpers: heading slugifier, HTML anchors, and link extraction.
 
-pub let type Link(.{
+pub type Link(.{
     target: str,
     line: int,
 })
@@ -16,7 +16,7 @@ fn find_byte(data: bytes, start: int, target: int) -> int {
     }
 }
 
-pub fn count_byte_run(data: bytes, start: int, target: int) -> new (int, int) {
+pub fn count_byte_run(data: bytes, start: int, target: int) -> (int, int) {
     let n = len(data)
     recur start..n as cur..hi, 0 as count {
         if in(cur, 0..hi) && data[cur] == target {
@@ -147,7 +147,7 @@ fn skip_inline_code(data: bytes, start: int) -> int {
     }
 }
 
-fn scan_link_target(data: bytes, start_pos: int) -> new (int, str) {
+fn scan_link_target(data: bytes, start_pos: int) -> (int, str) {
     let n = len(data)
     let start = recur start_pos..n as cur..hi {
         if in(cur, 0..hi) && (data[cur] == ' ' || data[cur] == '\t') {

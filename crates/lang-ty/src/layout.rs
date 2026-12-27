@@ -378,9 +378,6 @@ impl TypedProgram {
                         if self.hir.unit_constructor(adt.definition) {
                             return true;
                         }
-                        if adt.is_let {
-                            return false;
-                        }
                         if let Some(rep) = self.nominal_layout(adt) {
                             active.push(adt.definition);
                             let ok = self.is_immediate_nogc_scalar_inner(&rep, active);

@@ -9,8 +9,9 @@ use lang_source::span::Span;
 use lang_syntax::syntax::{Mode, RepVisibility, StmtKind, Type, TypeDefinition, TypeKind, Variant};
 
 use crate::{
-    Adt, AdtKind, Callable, GenericValue, ImportedTypeMeta, MemberMode, Parameter,
-    SharedObjectKind, Ty, Value, check, effects, nested_type_argument, proofs, reception, staging,
+    Adt, AdtKind, Callable, CompositeKind, GenericValue, ImportedTypeMeta, MemberMode, Parameter,
+    StateClause, Ty, Value, WritableKind, check, effects, nested_type_argument, proofs, reception,
+    staging,
 };
 
 pub(crate) fn is_pure_tag_sum_def(
@@ -28,7 +29,7 @@ pub(crate) fn is_pure_tag_sum_def(
         let Some(stmt) = def.stmt else {
             return imported_meta
                 .get(&id)
-                .is_some_and(|meta| meta.shared_object == Some(SharedObjectKind::Value));
+                .is_some_and(|meta| meta.composite == Some(CompositeKind::No));
         };
         let ast = &hir.file(def.name.span.file).ast;
         let StmtKind::Type(decl) = &ast.stmt(stmt).value.kind else {
@@ -55,7 +56,7 @@ pub(crate) fn is_pure_tag_sum_def(
         if variants.is_empty() {
             return imported_meta
                 .get(&id)
-                .is_some_and(|meta| meta.shared_object == Some(SharedObjectKind::Value));
+                .is_some_and(|meta| meta.composite == Some(CompositeKind::No));
         }
         if !active.insert(id) {
             return false;
@@ -518,10 +519,10 @@ impl TypedProgram {
                 && self.nominal_layout(&adt).is_none()
                 && let Some(meta) = self.imported.type_meta.get(&adt.definition)
             {
-                return match meta.shared_object {
-                    Some(SharedObjectKind::Value) => true,
-                    Some(SharedObjectKind::Shared) => false,
-                    Some(SharedObjectKind::Param(idx)) => matches!(
+                return match meta.composite {
+                    Some(CompositeKind::No) => matches!(meta.writable, Some(WritableKind::No)),
+                    Some(CompositeKind::Yes) => false,
+                    Some(CompositeKind::Param(idx)) => matches!(
                         adt.arguments.get(idx),
                         Some(GenericValue::Type(arg)) if self.is_value(arg)
                     ),
@@ -532,7 +533,190 @@ impl TypedProgram {
         false
     }
 
-    pub fn is_let_type(&self, ty: &Ty) -> bool {
+    /// Reports whether `ty` is structurally writable: a mutable collection (`[]U`, `[K: V]`,
+    /// `Set<U>`), an open or live-field record, a live-slot tuple, a capturing/open callable,
+    /// a sum with any writable variant payload, or a nominal wrapping a writable representation.
+    pub fn is_writable(&self, ty: &Ty) -> Option<bool> {
+        self.is_writable_inner(ty, &mut Vec::new())
+    }
+
+    fn is_writable_inner(&self, ty: &Ty, active: &mut Vec<Arc<Adt>>) -> Option<bool> {
+        match ty {
+            Ty::Refined(base, _) => self.is_writable_inner(base, active),
+            Ty::Literal(_)
+            | Ty::Unit
+            | Ty::Bool
+            | Ty::Int
+            | Ty::F32
+            | Ty::F64
+            | Ty::Str
+            | Ty::Bytes
+            | Ty::Never
+            | Ty::TypeFn { .. }
+            | Ty::TypeValue(_)
+            | Ty::Entity(_) => Some(false),
+            Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => None,
+            Ty::Domain(members) => {
+                let (head, rest) = members.split_first()?;
+                let first = self.is_writable_inner(head, active)?;
+                for m in rest {
+                    if self.is_writable_inner(m, active)? != first {
+                        return None;
+                    }
+                }
+                Some(first)
+            }
+            Ty::Array(_) | Ty::Map(..) => Some(true),
+            Ty::Tuple(items) => Some(items.iter().any(|m| m.mode != MemberMode::PLAIN)),
+            Ty::Record(fields, open) => {
+                Some(*open || fields.values().any(|m| m.mode != MemberMode::PLAIN))
+            }
+            Ty::Callable(sig) => Some(
+                sig.open_state
+                    || sig.state.iter().any(|clause| {
+                        clause.is_up()
+                            || matches!(
+                                clause,
+                                StateClause::Capture | StateClause::Share | StateClause::DetachMut
+                            )
+                    }),
+            ),
+            Ty::Adt(adt) => match adt.kind {
+                AdtKind::Sum => {
+                    if self.is_pure_tag_sum(adt.definition) {
+                        return Some(false);
+                    }
+                    if active
+                        .iter()
+                        .rev()
+                        .find(|outer| outer.definition == adt.definition)
+                        .is_some_and(|outer| !nested_type_argument(outer, adt))
+                    {
+                        return Some(false);
+                    }
+                    active.push(Arc::clone(adt));
+                    let res = if let Some(variants) = self.sum_variants_ref(adt)
+                        && !variants.is_empty()
+                    {
+                        let mut saw_unknown = false;
+                        let mut found_true = false;
+                        'outer: for payloads in variants.values() {
+                            for payload in payloads {
+                                match self.is_writable_inner(payload, active) {
+                                    Some(true) => {
+                                        found_true = true;
+                                        break 'outer;
+                                    }
+                                    None => saw_unknown = true,
+                                    Some(false) => {}
+                                }
+                            }
+                        }
+                        if found_true {
+                            Some(true)
+                        } else if saw_unknown {
+                            None
+                        } else {
+                            Some(false)
+                        }
+                    } else if let Some(meta) = self.imported.type_meta.get(&adt.definition) {
+                        match &meta.writable {
+                            Some(WritableKind::No) => Some(false),
+                            Some(WritableKind::Yes) => Some(true),
+                            Some(WritableKind::AnyOf(indices)) => {
+                                let mut saw_unknown = false;
+                                let mut found_true = false;
+                                for &idx in indices {
+                                    match adt.arguments.get(idx) {
+                                        Some(GenericValue::Type(arg)) => {
+                                            match self.is_writable_inner(arg, active) {
+                                                Some(true) => {
+                                                    found_true = true;
+                                                    break;
+                                                }
+                                                None => saw_unknown = true,
+                                                Some(false) => {}
+                                            }
+                                        }
+                                        _ => saw_unknown = true,
+                                    }
+                                }
+                                if found_true {
+                                    Some(true)
+                                } else if saw_unknown {
+                                    None
+                                } else {
+                                    Some(false)
+                                }
+                            }
+                            None => None,
+                        }
+                    } else {
+                        None
+                    };
+                    active.pop();
+                    res
+                }
+                AdtKind::Nominal => {
+                    if self.hir.unit_constructor(adt.definition) {
+                        return Some(false);
+                    }
+                    if active
+                        .iter()
+                        .rev()
+                        .find(|outer| outer.definition == adt.definition)
+                        .is_some_and(|outer| !nested_type_argument(outer, adt))
+                    {
+                        return Some(false);
+                    }
+                    active.push(Arc::clone(adt));
+                    let res = if let Some(rep) = self.nominal_layout_ref(adt) {
+                        self.is_writable_inner(&rep, active)
+                    } else if let Some(meta) = self.imported.type_meta.get(&adt.definition) {
+                        match &meta.writable {
+                            Some(WritableKind::No) => Some(false),
+                            Some(WritableKind::Yes) => Some(true),
+                            Some(WritableKind::AnyOf(indices)) => {
+                                let mut saw_unknown = false;
+                                let mut found_true = false;
+                                for &idx in indices {
+                                    match adt.arguments.get(idx) {
+                                        Some(GenericValue::Type(arg)) => {
+                                            match self.is_writable_inner(arg, active) {
+                                                Some(true) => {
+                                                    found_true = true;
+                                                    break;
+                                                }
+                                                None => saw_unknown = true,
+                                                Some(false) => {}
+                                            }
+                                        }
+                                        _ => saw_unknown = true,
+                                    }
+                                }
+                                if found_true {
+                                    Some(true)
+                                } else if saw_unknown {
+                                    None
+                                } else {
+                                    Some(false)
+                                }
+                            }
+                            None => None,
+                        }
+                    } else {
+                        None
+                    };
+                    active.pop();
+                    res
+                }
+            },
+        }
+    }
+
+    /// Reports whether `ty` is a composite data structure (records, nonempty tuples, arrays,
+    /// maps, payload sums, and nominals wrapping them). Governs `derive`.
+    pub fn is_composite(&self, ty: &Ty) -> Option<bool> {
         let mut cur = ty.clone();
         let mut active: Vec<Arc<Adt>> = Vec::new();
         loop {
@@ -540,81 +724,69 @@ impl TypedProgram {
                 Ty::Refined(base, _) => {
                     cur = (**base).clone();
                 }
-                Ty::Adt(adt) => {
-                    if adt.is_let {
-                        return true;
-                    }
-                    match adt.kind {
-                        AdtKind::Sum => {
-                            return self
-                                .imported
-                                .type_meta
-                                .get(&adt.definition)
-                                .is_some_and(|meta| meta.is_let_type);
-                        }
-                        AdtKind::Nominal => {
-                            if self.hir.unit_constructor(adt.definition) {
-                                return false;
-                            }
-                            let def = self.hir.definition(adt.definition);
-                            if let Some(stmt) = def.stmt
-                                && let StmtKind::Type(decl) =
-                                    &self.hir.file(def.name.span.file).ast.stmt(stmt).value.kind
-                            {
-                                if decl.is_let {
-                                    return true;
-                                }
-                                match &decl.definition {
-                                    TypeDefinition::Data(ty_id) => {
-                                        let ast = &self.hir.file(def.name.span.file).ast;
-                                        let peeled =
-                                            lang_hir::Program::peel_refined_ty(ast, *ty_id);
-                                        if !matches!(ast.ty(peeled).value, Type::Named(_)) {
-                                            return false;
-                                        }
-                                    }
-                                    TypeDefinition::Unit | TypeDefinition::Sum(_) => return false,
-                                    TypeDefinition::Sealed
-                                    | TypeDefinition::Function(..)
-                                    | TypeDefinition::BuiltinFunction(..) => {}
-                                }
-                            }
-                            if active
-                                .iter()
-                                .rev()
-                                .find(|outer| outer.definition == adt.definition)
-                                .is_some_and(|outer| !nested_type_argument(outer, adt))
-                            {
-                                return false;
-                            }
-                            active.push(Arc::clone(adt));
-                            if let Some(rep) = self.nominal_layout(adt) {
-                                cur = rep;
-                            } else if let Some(meta) = self.imported.type_meta.get(&adt.definition)
-                            {
-                                if meta.is_let_type {
-                                    return true;
-                                }
-                                if let Some(idx) = meta.let_type_param {
-                                    return matches!(
-                                        adt.arguments.get(idx),
-                                        Some(GenericValue::Type(arg)) if self.is_let_type(arg)
-                                    );
-                                }
-                                return false;
-                            } else {
-                                return false;
-                            }
+                Ty::Literal(_)
+                | Ty::Unit
+                | Ty::Bool
+                | Ty::Int
+                | Ty::F32
+                | Ty::F64
+                | Ty::Str
+                | Ty::Bytes
+                | Ty::Never
+                | Ty::Callable(_)
+                | Ty::TypeFn { .. }
+                | Ty::TypeValue(_)
+                | Ty::Entity(_) => return Some(false),
+                Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => return None,
+                Ty::Domain(members) => {
+                    let (head, rest) = members.split_first()?;
+                    let first = self.is_composite(head)?;
+                    for m in rest {
+                        if self.is_composite(m)? != first {
+                            return None;
                         }
                     }
+                    return Some(first);
                 }
-                _ => return false,
+                Ty::Record(..) | Ty::Array(_) | Ty::Map(..) => return Some(true),
+                Ty::Tuple(items) => return Some(!items.is_empty()),
+                Ty::Adt(adt) => match adt.kind {
+                    AdtKind::Sum => return Some(!self.is_pure_tag_sum(adt.definition)),
+                    AdtKind::Nominal => {
+                        if self.hir.unit_constructor(adt.definition) {
+                            return Some(false);
+                        }
+                        if active
+                            .iter()
+                            .rev()
+                            .find(|outer| outer.definition == adt.definition)
+                            .is_some_and(|outer| !nested_type_argument(outer, adt))
+                        {
+                            return None;
+                        }
+                        active.push(Arc::clone(adt));
+                        if let Some(rep) = self.nominal_layout(adt) {
+                            cur = rep;
+                        } else {
+                            let meta = self.imported.type_meta.get(&adt.definition)?;
+                            return match meta.composite {
+                                Some(CompositeKind::No) => Some(false),
+                                Some(CompositeKind::Yes) => Some(true),
+                                Some(CompositeKind::Param(idx)) => match adt.arguments.get(idx) {
+                                    Some(GenericValue::Type(arg)) => self.is_composite(arg),
+                                    _ => None,
+                                },
+                                None => None,
+                            };
+                        }
+                    }
+                },
             }
         }
     }
 
-    pub fn is_detachable_let_type(&self, ty: &Ty) -> bool {
-        self.is_let_type(ty)
+    pub fn is_detachable_immutable(&self, ty: &Ty) -> bool {
+        self.is_writable(ty) == Some(false)
             && self.is_pure_data_inner(ty, false, &mut Vec::new(), &mut HashSet::new())
     }
 
@@ -673,7 +845,7 @@ impl TypedProgram {
                 if adt.is_linear
                     || self.imported.must_consume.contains(&adt.definition)
                     || self.adts.sum_must_consume.contains(&adt.definition)
-                    || ty.is_result(&self.hir)
+                    || self.is_must_inspect_def(adt.definition)
                 {
                     return false;
                 }
@@ -689,7 +861,7 @@ impl TypedProgram {
                     return true;
                 }
                 if let Some(meta) = self.imported.type_meta.get(&adt.definition) {
-                    if !meta.pure_data_let_type {
+                    if !meta.pure_data {
                         return false;
                     }
                     let args_ok = adt.arguments.iter().all(|arg| match arg {
@@ -735,69 +907,6 @@ impl TypedProgram {
                 };
                 active.pop();
                 res
-            }
-        }
-    }
-
-    pub fn is_shared_object(&self, ty: &Ty) -> Option<bool> {
-        let mut cur = ty.clone();
-        let mut active: Vec<Arc<Adt>> = Vec::new();
-        loop {
-            match &cur {
-                Ty::Refined(base, _) => {
-                    cur = (**base).clone();
-                }
-                Ty::Literal(_)
-                | Ty::Unit
-                | Ty::Bool
-                | Ty::Int
-                | Ty::F32
-                | Ty::F64
-                | Ty::Str
-                | Ty::Bytes
-                | Ty::Never
-                | Ty::Callable(_)
-                | Ty::TypeFn { .. }
-                | Ty::TypeValue(_)
-                | Ty::Entity(_) => return Some(false),
-                Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown | Ty::Domain(_) => {
-                    return None;
-                }
-                Ty::Record(..) | Ty::Array(_) | Ty::Map(..) => return Some(true),
-                Ty::Tuple(items) => return Some(!items.is_empty()),
-                Ty::Adt(adt) => match adt.kind {
-                    AdtKind::Sum => return Some(!self.is_pure_tag_sum(adt.definition)),
-                    AdtKind::Nominal => {
-                        if self.hir.unit_constructor(adt.definition) {
-                            return Some(false);
-                        }
-                        if active
-                            .iter()
-                            .rev()
-                            .find(|outer| outer.definition == adt.definition)
-                            .is_some_and(|outer| !nested_type_argument(outer, adt))
-                        {
-                            return None;
-                        }
-                        active.push(Arc::clone(adt));
-                        if let Some(rep) = self.nominal_layout(adt) {
-                            cur = rep;
-                        } else {
-                            let meta = self.imported.type_meta.get(&adt.definition)?;
-                            return match meta.shared_object {
-                                Some(SharedObjectKind::Value) => Some(false),
-                                Some(SharedObjectKind::Shared) => Some(true),
-                                Some(SharedObjectKind::Param(idx)) => {
-                                    match adt.arguments.get(idx) {
-                                        Some(GenericValue::Type(arg)) => self.is_shared_object(arg),
-                                        _ => None,
-                                    }
-                                }
-                                None => None,
-                            };
-                        }
-                    }
-                },
             }
         }
     }
@@ -1461,9 +1570,9 @@ impl TypedProgram {
     }
 
     pub fn parameter_callable_mode(&self, param: &Parameter) -> Mode {
-        let is_value = self.is_value(&param.ty)
+        let non_writable = self.is_writable(&param.ty) == Some(false)
             && !(self.is_linear_root(&param.ty) && !self.is_no_borrow_ty(&param.ty));
-        param.callable_mode_with(is_value)
+        param.callable_mode_with(non_writable)
     }
 
     pub fn nominal_layout_ref(&self, adt: &Adt) -> Option<Cow<'_, Ty>> {
@@ -1540,14 +1649,14 @@ impl TypedProgram {
             .collect();
         candidates.sort_unstable();
         candidates.dedup();
-        let non_generic: Vec<(DefinitionId, bool, bool)> = candidates
+        let non_generic: Vec<(DefinitionId, bool)> = candidates
             .into_iter()
             .filter_map(|id| {
                 let def = self.hir.definition(id);
                 let stmt = def.stmt?;
                 match &self.hir.file(def.name.span.file).ast.stmt(stmt).value.kind {
                     lang_syntax::syntax::StmtKind::Type(decl) if decl.generics.is_empty() => {
-                        Some((id, decl.is_linear, decl.is_let))
+                        Some((id, decl.is_linear))
                     }
                     _ => None,
                 }
@@ -1556,7 +1665,7 @@ impl TypedProgram {
         let mut must_consume = HashSet::new();
         let mut may_carry_result = HashSet::new();
         let mut carries_callable = HashSet::new();
-        for &(id, is_linear, is_let) in &non_generic {
+        for &(id, is_linear) in &non_generic {
             let dummy = Adt {
                 definition: id,
                 kind: if self.adts.nominal_layouts.contains_key(&id) {
@@ -1566,7 +1675,6 @@ impl TypedProgram {
                 },
                 rep_vis: RepVisibility::Transparent,
                 is_linear,
-                is_let,
                 defining_scope: self.hir.definition(id).scope,
                 visibility: lang_syntax::syntax::Visibility::Public,
                 arguments: Vec::new(),
@@ -1585,7 +1693,7 @@ impl TypedProgram {
         self.adts.non_generic_must_consume = must_consume;
         self.adts.non_generic_may_carry_result = may_carry_result;
         self.adts.non_generic_carries_callable = carries_callable;
-        self.adts.non_generic_known = non_generic.into_iter().map(|(id, _, _)| id).collect();
+        self.adts.non_generic_known = non_generic.into_iter().map(|(id, _)| id).collect();
     }
 
     fn ty_may_carry_result_any_scope(&self, ty: &Ty, visited: &mut HashSet<DefinitionId>) -> bool {

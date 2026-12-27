@@ -497,7 +497,6 @@ impl AstHasher {
                 self.mix_type_kind(td.kind);
                 self.mix_rep_vis(td.rep_vis);
                 self.mix_bool(td.is_linear);
-                self.mix_bool(td.is_let);
                 self.hash_generic_params(ast, &td.generics);
                 match &td.definition {
                     TypeDefinition::Data(t) => {

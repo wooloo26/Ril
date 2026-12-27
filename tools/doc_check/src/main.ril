@@ -41,7 +41,7 @@ fn find_root(start: str) @Fs::Read -> str {
     }
 }
 
-fn load_doc_check_config(root: str) @Fs::Read -> new !<(Set<str>, Set<str>, Set<str>), str> {
+fn load_doc_check_config(root: str) @Fs::Read -> !<(Set<str>, Set<str>, Set<str>), str> {
     let cfg_path = Path::join(root, "doc/doc_check.toml")
     let text = match Fs::read_text(cfg_path) {
         Ok(t) -> t
@@ -70,7 +70,7 @@ fn add_unique_path(path: str, mut seen: Set<str>, mut out: []str) @Fs::Read -> (
     }
 }
 
-fn collect_markdown_files(inputs: []str) @Fs::Read -> new !<[]str, str> {
+fn collect_markdown_files(inputs: []str) @Fs::Read -> !<[]str, str> {
     let mut seen: Set<str> = Set::empty<str>()
     let frozen: []str = {
         let mut out: []str = []

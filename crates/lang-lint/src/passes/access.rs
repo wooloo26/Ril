@@ -669,7 +669,7 @@ fn walk_expr(
                 ctx.report(
                     &registry::CLONE_IN_LOOP,
                     span,
-                    "`clone(...)` inside a loop deep-copies the entire `SharedObject` graph every iteration",
+                    "`clone(...)` inside a loop deep-copies the entire `Writable` graph every iteration",
                 )
                 .with_help("hoist invariant clones outside the loop or share immutable snapshots");
             }

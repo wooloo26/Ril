@@ -233,7 +233,7 @@ fn constructor(
     immutable: bool,
 ) -> Datum {
     let mut result = if immutable {
-        Datum::source(span, Access::Immutable, false)
+        Datum::immutable_alloc(span, AllocRegion::StaticOrGc)
     } else {
         Datum::source(span, Access::Mut, true)
     };

@@ -883,6 +883,7 @@ impl Ledger {
             let fallback = Datum::from_inner(DatumInner {
                 roots: missing,
                 requires_new: base.requires_new,
+                trivially_fresh: base.trivially_fresh,
                 capture_paths: base.capture_paths.clone(),
                 ..DatumInner::default()
             });
