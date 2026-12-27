@@ -367,6 +367,28 @@ impl AstHasher {
                 self.mix_bool(*inclusive);
                 self.mix_span(*span);
             }
+            RefinementPred::In { target, span } => {
+                self.mix(5);
+                match target {
+                    InTarget::Range {
+                        start,
+                        end,
+                        inclusive,
+                        span: rspan,
+                    } => {
+                        self.mix(1);
+                        self.hash_opt_expr(ast, *start);
+                        self.hash_opt_expr(ast, *end);
+                        self.mix_bool(*inclusive);
+                        self.mix_span(*rspan);
+                    }
+                    InTarget::Expr(e) => {
+                        self.mix(2);
+                        self.hash_expr(ast, *e);
+                    }
+                }
+                self.mix_span(*span);
+            }
         }
     }
 

@@ -420,7 +420,7 @@ fn redundant_checked_access_and_fallback_use_proved_checked_ops_without_duplicat
         "pub fn check_ops(\n",
         "    xs: []int |> NonEmpty,\n",
         "    m: [str: int],\n",
-        "    k |> In<m>,\n",
+        "    k |> in(m),\n",
         "    i: int,\n",
         "    u: str,\n",
         ") -> (int, int, ?int, int, int) {\n",

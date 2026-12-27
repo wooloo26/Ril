@@ -1148,6 +1148,21 @@ impl Checker<'_> {
                         crate::TypeRefinement::SingletonExpr(b) => {
                             crate::TypeRefinement::SingletonExpr(Self::alpha_rename_bound(b, map))
                         }
+                        crate::TypeRefinement::Pred(pred) => {
+                            let mapped = pred
+                                .map_atoms(&mut |a| {
+                                    Some(match a {
+                                        crate::RefinementAtom::Bound(b) => {
+                                            crate::RefinementAtom::Bound(Self::alpha_rename_bound(
+                                                b, map,
+                                            ))
+                                        }
+                                        other => other.clone(),
+                                    })
+                                })
+                                .unwrap_or_else(|| pred.clone());
+                            crate::TypeRefinement::Pred(mapped)
+                        }
                         other => other.clone(),
                     })
                     .collect(),

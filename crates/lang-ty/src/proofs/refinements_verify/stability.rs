@@ -50,6 +50,26 @@ impl Checker<'_> {
         }
     }
 
+    fn strip_top_non_len_named_guards(&self, ty: &Ty) -> Ty {
+        match ty {
+            Ty::Refined(base, refs) => {
+                let kept: Vec<_> = refs
+                    .iter()
+                    .filter(|r| match r {
+                        crate::TypeRefinement::NamedGuard { tf_id, .. } => {
+                            let def = self.hir.definition(*tf_id);
+                            def.name.value == "LenEq" && self.hir.is_stdlib_file(def.name.span.file)
+                        }
+                        _ => true,
+                    })
+                    .cloned()
+                    .collect();
+                Ty::with_refinements(self.strip_top_non_len_named_guards(base), kept)
+            }
+            other => other.clone(),
+        }
+    }
+
     pub(crate) fn violates_mutable_refinement_invariance(
         &mut self,
         env: &Env,
@@ -57,8 +77,8 @@ impl Checker<'_> {
         expected: &Ty,
         mode: lang_syntax::syntax::Mode,
     ) -> bool {
-        let a = self.normalize(actual);
-        let b = self.normalize(expected);
+        let a = self.strip_top_non_len_named_guards(&self.normalize(actual));
+        let b = self.strip_top_non_len_named_guards(&self.normalize(expected));
         let a_has = Self::ty_contains_refinement(&a);
         let b_has = Self::ty_contains_refinement(&b);
         if !a_has && !b_has {
@@ -332,19 +352,26 @@ impl Checker<'_> {
             return;
         }
         let mut scratch = env.flow.refinements.dbm.clone();
-        let subject_place = if let Some(p) = self.resolve_place(env, expr) {
-            p
+        let goal = if let Some(p) = self.resolve_place(env, expr) {
+            self.instantiate_refinement_pred_on_place(env.dbm_ctx(), &mut scratch, &p, pred)
+        } else if matches!(pred, ProofPred::Contains { .. })
+            && let Some(key_atom) = self.key_expr_to_atom(env.dbm_ctx(), &mut scratch, expr)
+        {
+            let synth = crate::solver::Place::local(DefinitionId::SYNTHETIC);
+            self.seed_synthetic_subject(env, &mut scratch, &synth, expr);
+            pred.map_atoms(&mut |a| match a {
+                crate::RefinementAtom::SelfVal(steps) if steps.is_empty() => Some(key_atom.clone()),
+                other => {
+                    self.refinement_atom_to_dbm_atom(env.dbm_ctx(), &mut scratch, &synth, other)
+                }
+            })
         } else {
             let synth = crate::solver::Place::local(DefinitionId::SYNTHETIC);
             self.seed_synthetic_subject(env, &mut scratch, &synth, expr);
-            synth
+            self.instantiate_refinement_pred_on_place(env.dbm_ctx(), &mut scratch, &synth, pred)
         };
-        if let Some(goal) = self.instantiate_refinement_pred_on_place(
-            env.dbm_ctx(),
-            &mut scratch,
-            &subject_place,
-            pred,
-        ) && !scratch.entails(&goal)
+        if let Some(goal) = goal
+            && !scratch.entails(&goal)
         {
             let mut diag = Diagnostic::error(failure_code, report_span, msg_prefix.to_owned());
             self.attach_proof_failure_notes(&mut diag, &scratch, &goal);

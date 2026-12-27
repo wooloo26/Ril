@@ -347,7 +347,7 @@ impl Checker<'_> {
                                 "map key is not statically proved present",
                             )
                             .with_help(
-                                "require `|> In<m>`, check with `if in(k, m)` / `if m?[k] != None`, or use checked indexing `m?[k]`",
+                                "require `|> in(m)`, check with `if in(k, m)` / `if m?[k] != None`, or use checked indexing `m?[k]`",
                             ),
                         );
                     }

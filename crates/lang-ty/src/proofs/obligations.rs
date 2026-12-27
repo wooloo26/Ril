@@ -373,8 +373,7 @@ impl Checker<'_> {
             return true;
         }
         if matches!(decl.definition, TypeDefinition::BuiltinFunction(_, _)) {
-            let Some(intrinsic @ (Intrinsic::KeyIn | Intrinsic::IsTag)) = self.hir.intrinsic(tf_id)
-            else {
+            let Some(intrinsic @ Intrinsic::IsTag) = self.hir.intrinsic(tf_id) else {
                 return true;
             };
             return match self.eval_primitive(env, intrinsic, const_values, report_span) {

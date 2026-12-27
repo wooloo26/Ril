@@ -853,6 +853,9 @@ impl Checker<'_> {
                                         )
                                     })
                                 }
+                                Some(syntax::RefinementPred::In { target, .. }) => {
+                                    self.infer_in_pred_base_ty(local, target)
+                                }
                                 _ => None,
                             };
                             Some(inferred_base)

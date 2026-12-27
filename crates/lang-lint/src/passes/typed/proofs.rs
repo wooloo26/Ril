@@ -388,7 +388,7 @@ fn check_between_guard(
         ) else {
             return;
         };
-        format!("In<{x_txt}, {lo_txt}..={hi_txt}>")
+        format!("in({x_txt}, {lo_txt}..={hi_txt})")
     } else {
         let [
             lang_syntax::syntax::GenericArg::Value(lo_id),
@@ -1075,6 +1075,59 @@ pub(super) fn check_proof_placement(
                 let Some(this_def) = typed.hir.def_by_name_span(name.span) else {
                     continue;
                 };
+                if let Some(ty_id) = param.ty
+                    && let lang_syntax::syntax::Type::Refined(_, preds) = &ast.ty(ty_id).value
+                {
+                    for pred in preds {
+                        if let RefinementPred::In { target, span } = pred {
+                            let refs_other = match target {
+                                InTarget::Expr(expr_id) => expr_references_other_param(
+                                    ast,
+                                    typed,
+                                    *expr_id,
+                                    &param_defs,
+                                    this_def,
+                                ),
+                                InTarget::Range { start, end, .. } => {
+                                    start.is_some_and(|e| {
+                                        expr_references_other_param(
+                                            ast,
+                                            typed,
+                                            e,
+                                            &param_defs,
+                                            this_def,
+                                        )
+                                    }) || end.is_some_and(|e| {
+                                        expr_references_other_param(
+                                            ast,
+                                            typed,
+                                            e,
+                                            &param_defs,
+                                            this_def,
+                                        )
+                                    })
+                                }
+                            };
+                            if refs_other {
+                                let target_span = match target {
+                                    InTarget::Expr(e) => ast.expr(*e).span,
+                                    InTarget::Range { span: rspan, .. } => *rspan,
+                                };
+                                let target_txt =
+                                    src.get(target_span.start..target_span.end).unwrap_or("...");
+                                let suggested = format!("in({}, {target_txt})", name.value);
+                                ctx.report(
+                                    &registry::PROOF_PLACEMENT,
+                                    *span,
+                                    format!(
+                                        "multi-parameter proof on `{}` belongs in `where` under `proof_placement = \"where_multi\"`; write `where {suggested}`",
+                                        name.value
+                                    ),
+                                );
+                            }
+                        }
+                    }
+                }
                 for guard in ast.refined_named_guards_opt(param.ty) {
                     let Some(last_seg) = guard.segments.last() else {
                         continue;

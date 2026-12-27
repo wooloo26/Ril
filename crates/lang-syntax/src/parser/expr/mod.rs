@@ -17,6 +17,7 @@ pub(in crate::parser) struct ExprContext {
     pub in_range: bool,
     pub slice: bool,
     pub static_only: bool,
+    pub allow_piped_in: bool,
 }
 
 pub(in crate::parser) fn member_span(member: &Member, fallback: Span) -> Span {
@@ -79,6 +80,34 @@ impl Parser<'_> {
         )
     }
 
+    /// Static expression grammar that also accepts piped `x |> in(target)` (used in `where`
+    /// predicates and parenthesized static expressions where no outer type `|>` chain exists).
+    pub(in crate::parser) fn type_static_expr_allow_piped_in(&mut self) -> Result<ExprId> {
+        let angle = self.delimiters.last().is_some_and(|d| d.close == ">");
+        self.expression(
+            3,
+            ExprContext {
+                angle,
+                static_only: true,
+                allow_piped_in: true,
+                ..ExprContext::default()
+            },
+        )
+    }
+
+    fn peek_pipe_gt_is_in(&self) -> bool {
+        let mut look = self.lookahead();
+        if look.kind() != Some(Kind::PipeGt) {
+            return false;
+        }
+        look.advance();
+        look.skip_newlines();
+        look.kind() == Some(Kind::Keyword(Kw::In))
+            && look
+                .peek(1)
+                .is_some_and(|t| t.kind == Kind::LParen && t.tight_left)
+    }
+
     pub(in crate::parser) fn range_bound_expr(&mut self) -> Result<ExprId> {
         self.expression(
             9,
@@ -112,7 +141,12 @@ impl Parser<'_> {
         self.expr_tail(left, min, context)
     }
 
-    fn expr_tail(&mut self, mut left: ExprId, min: u8, context: ExprContext) -> Result<ExprId> {
+    pub(in crate::parser) fn expr_tail(
+        &mut self,
+        mut left: ExprId,
+        min: u8,
+        context: ExprContext,
+    ) -> Result<ExprId> {
         let mut previous_nonassoc = None;
         loop {
             if !context.static_only {
@@ -133,11 +167,10 @@ impl Parser<'_> {
                 break;
             };
             if context.static_only
-                && matches!(
+                && (matches!(
                     op_str,
                     "|" | ".."
                         | "..="
-                        | "|>"
                         | "as"
                         | "??"
                         | "="
@@ -151,7 +184,7 @@ impl Parser<'_> {
                         | "^="
                         | "<<="
                         | ">>="
-                )
+                ) || (op_str == "|>" && !(context.allow_piped_in && self.peek_pipe_gt_is_in())))
             {
                 break;
             }

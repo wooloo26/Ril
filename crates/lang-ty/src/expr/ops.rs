@@ -964,6 +964,27 @@ impl Checker<'_> {
                             );
                         }
                     }
+                    Ty::TypeFn { params, result }
+                        if env.ctx.phase == Phase::TypeEval
+                            && matches!(result.as_ref(), Ty::Bool)
+                            && params.len() == 1 =>
+                    {
+                        if let Some(p0) = params.first() {
+                            self.expect(env, value, p0);
+                        }
+                    }
+                    Ty::Callable(cb)
+                        if env.ctx.phase == Phase::TypeEval
+                            && matches!(cb.result, Ty::Bool)
+                            && cb.parameters.len() == 1 =>
+                    {
+                        if let Some(p0) = cb.parameters.first() {
+                            self.expect(env, value, &p0.ty);
+                        }
+                    }
+                    Ty::Param(_) if env.ctx.phase == Phase::TypeEval => {
+                        let _ = self.expr(env, value, None);
+                    }
                     Ty::Unknown | Ty::Never => {
                         let _ = self.expr(env, value, None);
                     }

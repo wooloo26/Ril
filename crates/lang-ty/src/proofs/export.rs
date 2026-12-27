@@ -1502,7 +1502,9 @@ impl Checker<'_> {
                 syntax::RefinementPred::Expr(expr) => {
                     self.verify_expr_predicate(env, *expr, report_span, wp.span, msg_prefix);
                 }
-                syntax::RefinementPred::Range { .. } | syntax::RefinementPred::Lambda { .. } => {}
+                syntax::RefinementPred::Range { .. }
+                | syntax::RefinementPred::Lambda { .. }
+                | syntax::RefinementPred::In { .. } => {}
             }
         }
     }
@@ -1547,7 +1549,9 @@ impl Checker<'_> {
                         *dbm = scratch;
                     }
                 }
-                syntax::RefinementPred::Range { .. } | syntax::RefinementPred::Lambda { .. } => {}
+                syntax::RefinementPred::Range { .. }
+                | syntax::RefinementPred::Lambda { .. }
+                | syntax::RefinementPred::In { .. } => {}
             }
         }
     }

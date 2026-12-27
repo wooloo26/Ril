@@ -9,6 +9,7 @@ use pkg/ast/nodes::(
     ArrayLen,
     Expr,
     FieldTail,
+    InTarget,
     Obligations,
     Path,
     RefinementPred,
@@ -53,7 +54,7 @@ pkg fn parse_refined_type_slot(base: ?TypeId) @Parser -> new !<?TypeId, Diagnost
         recur @diverge {
             if State::eat_text("|>") {
                 State::skip_lines()
-                Array::push(mut preds, parse_refinement_pred()?)
+                Array::push(mut preds, parse_refinement_pred(true)?)
                 State::layout()
                 State::continue_lines(\idx -> State::is_token_kind_at(idx, Kind::PipeGt))
                 recur()
@@ -84,7 +85,7 @@ pkg fn parse_guard_only_type() @Parser -> new !<TypeId, Diagnostic> {
         recur @diverge {
             if State::eat_text("|>") {
                 State::skip_lines()
-                Array::push(mut preds, parse_refinement_pred()?)
+                Array::push(mut preds, parse_refinement_pred(true)?)
                 State::layout()
                 State::continue_lines(\idx -> State::is_token_kind_at(idx, Kind::PipeGt))
                 recur()
@@ -119,7 +120,7 @@ fn parse_type_refinement(pattern: bool) @Parser -> new !<TypeId, Diagnostic> {
         recur @diverge {
             if State::eat_text("|>") {
                 State::skip_lines()
-                Array::push(mut preds, parse_refinement_pred()?)
+                Array::push(mut preds, parse_refinement_pred(true)?)
                 State::layout()
                 State::continue_lines(\idx -> State::is_token_kind_at(idx, Kind::PipeGt))
                 recur()
@@ -133,8 +134,52 @@ fn parse_type_refinement(pattern: bool) @Parser -> new !<TypeId, Diagnostic> {
     ))
 }
 
-pkg fn parse_refinement_pred() @Parser -> new !<RefinementPred, Diagnostic> {
+pkg fn parse_refinement_pred(piped_subject: bool) @Parser -> new !<RefinementPred, Diagnostic> {
     let start = State::cur_span()
+    if piped_subject &&
+        State::is_text("in") &&
+        let Some(next) = State::peek_token(1) &&
+        next.kind == Kind::LeftParen &&
+        next.tight_left {
+        let _ = State::bump_span()
+        let _ = State::open_delim("(", ")", Layout::List)?
+        State::skip_lines()
+        let first = ParseExpr::parse_in_target()?
+        State::skip_lines()
+        if State::eat_text(",") {
+            let value = match first {
+                InTarget::ExprTarget(v) -> v
+                InTarget::RangeTarget(.., rspan) ->
+                    return Err(Diag::error(
+                        Code::E0120,
+                        rspan,
+                        "first argument to 'in(value, target)' cannot be a range",
+                    ))
+            }
+            State::skip_lines()
+            let target = ParseExpr::parse_in_target()?
+            State::skip_lines()
+            let _ = State::eat_text(",")
+            State::skip_lines()
+            State::close_delim(")")?
+            let in_expr = Parser::add_expr(
+                State::join_last(start),
+                Expr::InExpr(value, target, None),
+            )
+            let angle = match Parser::top_delimiter() {
+                Some(d) -> d.close == ">"
+                None -> false
+            }
+            let expr = ParseExpr::parse_expr_tail(
+                in_expr,
+                3,
+                ExprContext::(.{ angle, static_only: true }),
+            )?
+            return Ok(RefinementPred::ExprPred(expr))
+        }
+        State::close_delim(")")?
+        return Ok(RefinementPred::InPred(first, State::join_last(start)))
+    }
     if State::is_text("..") || State::is_text("..=") {
         let (op_txt, _) = State::bump_text_span()
         let inclusive = op_txt == "..="
@@ -193,13 +238,17 @@ pkg fn parse_refinement_pred() @Parser -> new !<RefinementPred, Diagnostic> {
                 ))
             }
             State::skip_lines()
-            let body = ParseExpr::parse_type_static_expr()?
+            let body = ParseExpr::parse_type_static_expr_allow_piped_in()?
             State::skip_lines()
             State::close_delim(")")?
             return Ok(RefinementPred::Lambda(param, body, State::join_last(start)))
         }
     }
-    let lhs = ParseExpr::parse_type_static_expr()?
+    let lhs = if piped_subject {
+        ParseExpr::parse_type_static_expr()?
+    } else {
+        ParseExpr::parse_type_static_expr_allow_piped_in()?
+    }
     if State::is_text("..") || State::is_text("..=") {
         if !is_valid_range_bound_expr(lhs) {
             return Err(Diag::error(
@@ -788,7 +837,7 @@ fn parse_paren_type_or_static_expr(pattern: bool) @Parser -> new !<TypeNode, Dia
     }
     let scan = Lookahead::prescan_paren_type(pattern)
     if !pattern && !scan.has_comma && scan.has_expr_op && !scan.has_type_only {
-        let expr = ParseExpr::parse_type_static_expr()?
+        let expr = ParseExpr::parse_type_static_expr_allow_piped_in()?
         State::skip_lines()
         State::close_delim(")")?
         return Ok(TypeNode::StaticExpr(expr))

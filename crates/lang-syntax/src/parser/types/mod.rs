@@ -32,7 +32,7 @@ impl Parser<'_> {
             let mut preds = Vec::new();
             while p.eat("|>") {
                 p.skip_lines();
-                preds.push(p.refinement_pred()?);
+                preds.push(p.refinement_pred(true)?);
                 p.layout();
                 p.continue_lines(|rest| rest.first().is_some_and(|t| t.kind == Kind::PipeGt));
             }
@@ -53,7 +53,7 @@ impl Parser<'_> {
             let mut preds = Vec::new();
             while p.eat("|>") {
                 p.skip_lines();
-                preds.push(p.refinement_pred()?);
+                preds.push(p.refinement_pred(true)?);
                 p.layout();
                 p.continue_lines(|rest| rest.first().is_some_and(|t| t.kind == Kind::PipeGt));
             }
@@ -113,7 +113,7 @@ impl Parser<'_> {
         let mut preds = Vec::new();
         while self.eat("|>") {
             self.skip_lines();
-            preds.push(self.refinement_pred()?);
+            preds.push(self.refinement_pred(true)?);
             self.layout();
             self.continue_lines(|rest| rest.first().is_some_and(|t| t.kind == Kind::PipeGt));
         }
@@ -122,8 +122,66 @@ impl Parser<'_> {
             .add_ty(start.join(self.last), Type::Refined(Some(base), preds)))
     }
 
-    pub(in crate::parser) fn refinement_pred(&mut self) -> Result<RefinementPred> {
+    pub(in crate::parser) fn refinement_pred(
+        &mut self,
+        piped_subject: bool,
+    ) -> Result<RefinementPred> {
         let start = self.current().span;
+        if piped_subject
+            && self.is("in")
+            && self
+                .peek_token(1)
+                .is_some_and(|t| t.kind == Kind::LParen && t.tight_left)
+        {
+            self.bump();
+            self.open("(", ")", Layout::List)?;
+            self.skip_lines();
+            let first = self.parse_in_target()?;
+            self.skip_lines();
+            if self.eat(",") {
+                let crate::syntax::InTarget::Expr(value) = first else {
+                    let err_span = match first {
+                        crate::syntax::InTarget::Range { span, .. } => span,
+                        crate::syntax::InTarget::Expr(e) => self.ast.expr(e).span,
+                    };
+                    return Err(self.error(
+                        Code::E0120,
+                        err_span,
+                        "first argument to 'in(value, target)' cannot be a range",
+                    ));
+                };
+                self.skip_lines();
+                let target = self.parse_in_target()?;
+                self.skip_lines();
+                let _ = self.eat(",");
+                self.skip_lines();
+                self.close(")")?;
+                let in_expr = self.ast.add_expr(
+                    start.join(self.last),
+                    Expr::In {
+                        value,
+                        target,
+                        pipe_span: None,
+                    },
+                );
+                let angle = self.delimiters.last().is_some_and(|d| d.close == ">");
+                let expr = self.expr_tail(
+                    in_expr,
+                    3,
+                    super::expr::ExprContext {
+                        angle,
+                        static_only: true,
+                        ..super::expr::ExprContext::default()
+                    },
+                )?;
+                return Ok(RefinementPred::Expr(expr));
+            }
+            self.close(")")?;
+            return Ok(RefinementPred::In {
+                target: first,
+                span: start.join(self.last),
+            });
+        }
         if self.is("..") || self.is("..=") {
             let inclusive = self.bump().text(self.file) == "..=";
             if !inclusive && (self.current().kind == Kind::Newline || !self.starts_range_bound()) {
@@ -185,7 +243,7 @@ impl Parser<'_> {
                     ));
                 }
                 self.skip_lines();
-                let body = self.type_static_expr()?;
+                let body = self.type_static_expr_allow_piped_in()?;
                 self.skip_lines();
                 self.close(")")?;
                 return Ok(RefinementPred::Lambda {
@@ -195,7 +253,11 @@ impl Parser<'_> {
                 });
             }
         }
-        let lhs = self.type_static_expr()?;
+        let lhs = if piped_subject {
+            self.type_static_expr()?
+        } else {
+            self.type_static_expr_allow_piped_in()?
+        };
         if self.is("..") || self.is("..=") {
             if !self.is_valid_range_bound_expr(lhs) {
                 return Err(self.error(

@@ -468,6 +468,22 @@ fn walk_type(
                     lang_syntax::syntax::RefinementPred::Named(path) => {
                         check_predicate_path_args(ctx, file_id, ast, src, path);
                     }
+                    lang_syntax::syntax::RefinementPred::In {
+                        target: lang_syntax::syntax::InTarget::Expr(expr_id),
+                        ..
+                    } => {
+                        check_quote_expr_in_type_pos(ctx, file_id, ast, src, *expr_id);
+                        if matches!(ast.expr(*expr_id).value, Expr::Closure { .. })
+                            && ctx.may_fire(&registry::REDUNDANT_INLINE_PREDICATE)
+                        {
+                            ctx.report(
+                                &registry::REDUNDANT_INLINE_PREDICATE,
+                                ast.expr(*expr_id).span,
+                                "inline anonymous lambda predicate inside static proof reduces readability and reuse",
+                            )
+                            .with_help("extract a named `type Pred = \\... -> ...` predicate or use a direct range");
+                        }
+                    }
                     _ => {
                         check_refinement_pred_parens(
                             ctx,
@@ -1299,7 +1315,8 @@ fn check_refinement_pred_parens(
             .with_fix(fix);
         }
         lang_syntax::syntax::RefinementPred::Named(_)
-        | lang_syntax::syntax::RefinementPred::Range { .. } => {}
+        | lang_syntax::syntax::RefinementPred::Range { .. }
+        | lang_syntax::syntax::RefinementPred::In { .. } => {}
     }
 }
 

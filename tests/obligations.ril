@@ -1023,7 +1023,7 @@ fn bad_swap(mut xs: []int, i: int) -> () {
 }
 
 -- @case proved_map_in_and_direct_indexing compile-pass
-fn lookup_proved(m: [str: int], k: str |> In<m>) -> int {
+fn lookup_proved(m: [str: int], k: str |> in(m)) -> int {
     m[k]
 }
 
@@ -1060,7 +1060,7 @@ fn mutate_proved_map(mut m: [str: int], k: str) -> int {
     }
 }
 
-fn set_in_proof(s: Set<str>, x: str |> In<s>) -> bool {
+fn set_in_proof(s: Set<str>, x: str |> in(s)) -> bool {
     in(x, s)
 }
 
@@ -1105,7 +1105,7 @@ fn bad_pop(mut m: [str: int]) -> int {
 }
 
 -- @case set_remove_invalidates_in_proof compile-fail E0323
-fn need_in(s: Set<str>, x: str |> In<s>) -> bool { in(x, s) }
+fn need_in(s: Set<str>, x: str |> in(s)) -> bool { in(x, s) }
 fn bad_set(mut s: Set<str>, x: str) -> bool {
     Set::insert(mut s, x)
     let _ = Set::remove(mut s, x)
@@ -1143,7 +1143,7 @@ fn sign_block_tail(x: int) -> int {
 fn irrefutable_nonempty_and_in(
     xs: []int |> NonEmpty,
     m: [str: int],
-    k |> In<m>,
+    k |> in(m),
 ) -> int {
     let [head, ..] = xs
     let v = m[k]
@@ -1184,7 +1184,7 @@ fn is_pos_strict(x: int) -> bool |> ImpliesPos<x> {
 
 fn ensure_key(mut m: [str: int], k: str) -> ()
 where
-    -> In<k, m>
+    -> in(k, m)
 {
     if !in(k, m) {
         m[k] = 0
@@ -1495,7 +1495,7 @@ fn bad() -> int {
 type InRangeFlag = \ok: bool, x: int, lo: int, hi: int -> ok == (x >= lo && x <= hi)
 
 fn get_explicit(xs: []int, i |> InBounds<xs, []int>) -> int { xs[i] }
-fn lookup_explicit(m: [str: int], k |> In<m, [str: int]>) -> int { m[k] }
+fn lookup_explicit(m: [str: int], k |> in(m)) -> int { m[k] }
 fn in_range_cmp(x: int, lo: int, hi: int) -> bool |> InRangeFlag<x, lo, hi> {
     x >= lo && x <= hi
 }
@@ -1657,7 +1657,7 @@ fn bad<@E>(_cb: fn() @E -> ()) @E -> () {}
 
 -- @case nested_bool_proof_tf_composition_compile_pass compile-pass
 type PosAtMost = \n: int, hi: int -> Positive<n> && n <= hi
-type Absent = \k: str, m: [str: int] -> !In<k, m>
+type Absent = \k: str, m: [str: int] -> !in(k, m)
 type MatchPos = \n: int -> match Positive<n> { true -> n <= 10; false -> false }
 
 fn take_pos_at_most(x |> PosAtMost<10>) -> int { 100 / x }
@@ -1974,10 +1974,10 @@ fn ok() -> fn(mut []int) -> () { push_one }
 eff Store {
     fn ensure(mut m: [str: int], k: str) -> ()
     where
-        -> In<k, m>
+        -> in(k, m)
     fn fetch(m: [str: int], k: str) -> int
     where
-        In<k, m>
+        k |> in(m)
 }
 fn use_store(mut m: [str: int], k: str) @Store -> int {
     Store::ensure(mut m, k)
@@ -2000,7 +2000,7 @@ fn run_store() -> int {
 -- @case where_exit_proof_unit_and_typed_and_pipe_compile_pass compile-pass
 fn ensure_key(mut m: [str: int], k: str) -> ()
 where
-    -> In<k, m>
+    -> in(k, m)
 {
     if !in(k, m) {
         m[k] = 0
@@ -2037,7 +2037,7 @@ fn use_where_exits() -> int {
 -- @case where_exit_proof_unproved_is_e0323 compile-fail E0323
 fn bad_ensure(mut m: [str: int], k: str) -> ()
 where
-    -> In<k, m>
+    -> in(k, m)
 {
     -- ^ E0323
     let _ = (ref m, k)
@@ -2047,7 +2047,7 @@ where
 eff KvStore {
     fn ensure(mut m: [str: int], k: str) -> ()
     where
-        -> In<k, m>
+        -> in(k, m)
 }
 fn use_kv(mut m: [str: int], k: str) @KvStore -> int {
     KvStore::ensure(mut m, k)
@@ -2066,7 +2066,7 @@ fn run_kv() -> int {
 -- @case where_exit_proof_on_callable_return_and_where_helpers_compile_pass compile-pass
 fn make_noop_and_seed(mut m: [str: int], k: str) -> fn() -> int
 where
-    -> In<k, m>
+    -> in(k, m)
     fn one() -> int { 1 }
 {
     m[k] = one()
@@ -2891,18 +2891,18 @@ fn bad_div_in_else(a: int, opt: ?int) -> int {
 -- @case in_and_dynamic_range_proofs_and_static_duality compile-pass
 fn need_finite(x: f64 |> Finite) -> f64 { x }
 
-fn get_via_in_guard(xs: []int, i |> In<0..Len<xs>>) -> int {
+fn get_via_in_guard(xs: []int, i |> in(0..Len<xs>)) -> int {
     xs[i]
 }
 
 fn get_via_in_where(xs: []int, i: int) -> int
 where
-    In<i, 0..Len<xs>>
+    in(i, 0..Len<xs>)
 {
     xs[i]
 }
 
-fn unit_float_is_finite(x |> In<0.0..=1.0>) -> f64 |> Finite {
+fn unit_float_is_finite(x |> in(0.0..=1.0)) -> f64 |> Finite {
     x
 }
 
@@ -2962,7 +2962,7 @@ fn bad_impure(x: int) @Tick -> int {
 -- @case higher_order_typefn_selfhosted_in_and_combinators_compile_pass compile-pass
 type Small = \n: int -> n < 100
 type Large = \n: int -> n >= 100
-type InRange = \x: int, p: type(int) -> bool -> In<x, p>
+type InRange = \x: int, p: type(int) -> bool -> in(x, p)
 
 type ExtractElem = \Target -> match <Target> {
     <type(let Elem) -> bool> -> <Elem>
@@ -2970,10 +2970,10 @@ type ExtractElem = \Target -> match <Target> {
 }
 
 fn check_in_named_and_range(
-    a |> In<Nat>,
-    b |> In<Positive>,
-    c |> In<Small>,
-    d |> In<0..10>,
+    a |> in(Nat),
+    b |> in(Positive),
+    c |> in(Small),
+    d |> in(0..10),
     e |> Not<0..10>,
     f |> And<Positive, Small>,
     g |> Or<Small, Large>,
@@ -3005,7 +3005,7 @@ fn map_and_set_in_narrowing(m: [str: int], s: Set<str>, k: str) -> int {
         m[k]
     }
     let _ = if in(k, s) {
-        let _: str |> In<s> = k
+        let _: str |> in(s) = k
         1
     } else {
         0
@@ -3022,15 +3022,15 @@ fn bad_const() -> int {
 
 -- @case higher_order_in_named_predicate_violation_e0323 compile-fail E0323
 type Small = \n: int -> n < 10
-fn need_small(x |> In<Small>) -> int { x }
+fn need_small(x |> in(Small)) -> int { x }
 fn bad_small() -> int {
     need_small(20)
     --         ^ E0323
 }
 
 -- @case higher_order_in_invalid_target_e0301 compile-fail E0301
-fn bad_target(x: int |> In<42>) -> int {
-    --                  ^ E0301
+fn bad_target(x: int |> in(42)) -> int {
+    --                     ^ E0301
     x
 }
 
@@ -3213,7 +3213,7 @@ fn test_disjunction(x: int, a: int, b: int) -> int {
 }
 fn test_inline_pred_and_const_range(
     p |> ValidPort,
-    pos: int |> In<(\n: int -> n > 0)>,
+    pos: int |> in(\n: int -> n > 0),
     pair: (int, int) |> PairPos,
 ) -> int {
     let q1 = 100 / p

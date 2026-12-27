@@ -431,8 +431,25 @@ fn is_paren_expr_op_kind(k: Kind) -> bool {
         | Kind::BangEq
         | Kind::AmpAmp
         | Kind::PipePipe
-        | Kind::Tilde -> true
+        | Kind::Tilde
+        | Kind::Keyword(Kw::In) -> true
         _ -> false
+    }
+}
+
+pkg fn peek_pipe_gt_is_in() @Parser -> bool {
+    let pos = Parser::pos()
+    if kind_at(pos) != Some(Kind::PipeGt) {
+        return false
+    }
+    let after = State::skip_newlines_from(pos + 1)
+    if kind_at(after) != Some(Kind::Keyword(Kw::In)) {
+        return false
+    }
+    let toks = Parser::tokens()
+    match toks?[after + 1] {
+        Some(t) -> t.kind == Kind::LeftParen && t.tight_left
+        None -> false
     }
 }
 

@@ -294,6 +294,17 @@ impl Walk<'_> {
                     self.expr(*e);
                 }
             }
+            lang_syntax::syntax::RefinementPred::In { target, .. } => match target {
+                lang_syntax::syntax::InTarget::Range { start, end, .. } => {
+                    if let Some(s) = start {
+                        self.expr(*s);
+                    }
+                    if let Some(e) = end {
+                        self.expr(*e);
+                    }
+                }
+                lang_syntax::syntax::InTarget::Expr(e) => self.expr(*e),
+            },
         }
     }
 

@@ -20,6 +20,17 @@ impl Checker<'_> {
         if let Some(p) = self.resolve_place(env, expr) {
             return Some(crate::BoundExpr::Place(p, 0));
         }
+        if let lang_syntax::syntax::Expr::Call { callee, args } =
+            &self.ast(env.ctx.file).expr(expr).value
+            && let lang_syntax::syntax::Expr::Path(path) =
+                &self.ast(env.ctx.file).expr(*callee).value
+            && let Some(id) = self.resolve(path.span)
+            && self.hir.intrinsic(id) == Some(lang_hir::Intrinsic::Clone)
+            && let [arg] = args.as_slice()
+            && let Some(p) = self.resolve_place(env, arg.value)
+        {
+            return Some(crate::BoundExpr::Place(p, 0));
+        }
         Some(crate::BoundExpr::Expr(env.ctx.file, expr))
     }
 

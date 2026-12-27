@@ -8,7 +8,6 @@ use super::{Budget, Eval, Frame, Phase, Signal, defect, integer, none, nonstatic
 use crate::{
     Adt, AdtKind, Ty, Value,
     check::{Checker, Env},
-    value::ieee_equal,
 };
 
 pub(super) fn eval_text(intrinsic: Intrinsic, args: &[Value], span: Span) -> Option<Eval> {
@@ -518,9 +517,6 @@ impl Checker<'_> {
             }),
             (Panic, _) => Err(defect(span, "static evaluation panicked")),
             (Pre, [_]) => Ok(args.pop().unwrap_or(Value::Unit)),
-            (KeyIn, [key, Value::Map(entries)]) => Ok(Value::Bool(
-                entries.iter().any(|(stored, _)| ieee_equal(stored, key)),
-            )),
             (IsTag, [Value::Tag(actual, _), Value::Str(expected)]) => {
                 Ok(Value::Bool(actual == expected))
             }

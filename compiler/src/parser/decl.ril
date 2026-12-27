@@ -158,7 +158,7 @@ fn parse_signature_where_proof(operation: bool) @Parser -> new !<WhereProof, Dia
             ))
         }
     }
-    let pred = Ty::parse_refinement_pred()?
+    let pred = Ty::parse_refinement_pred(false)?
     let kind = if is_exit {
         WhereProofKind::Exit(pred)
     } else {

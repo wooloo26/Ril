@@ -310,32 +310,19 @@ impl Checker<'_> {
                 }
             }
             Expr::Path(_) => {
-                if let Some((_, intr, val_args)) = self.erased_type_fn_call(dctx.file, test) {
-                    if intr == Intrinsic::KeyIn
-                        && let [k_arg, c_arg] = val_args.as_slice()
-                        && let Some(c_place) = self.resolve_place_in(dctx.file, *c_arg)
-                        && let Some(k_atom) = self.key_expr_to_atom(dctx, dbm, *k_arg)
-                    {
-                        if truth {
-                            dbm.add_contains(Atom::Val(c_place), k_atom);
-                        } else {
-                            dbm.add_not_contains(Atom::Val(c_place), k_atom);
-                        }
-                        return;
+                if let Some((_, intr, val_args)) = self.erased_type_fn_call(dctx.file, test)
+                    && intr == Intrinsic::IsTag
+                    && let [x_arg, tag_arg] = val_args.as_slice()
+                    && let Some(x_place) = self.resolve_place_in(dctx.file, *x_arg)
+                    && let Some(Atom::KeyConst(KeyConst::Str(tag))) =
+                        self.key_expr_to_atom(dctx, dbm, *tag_arg)
+                {
+                    if truth {
+                        dbm.add_is_tag(Atom::Val(x_place), tag);
+                    } else {
+                        dbm.add_not_tag(Atom::Val(x_place), tag);
                     }
-                    if intr == Intrinsic::IsTag
-                        && let [x_arg, tag_arg] = val_args.as_slice()
-                        && let Some(x_place) = self.resolve_place_in(dctx.file, *x_arg)
-                        && let Some(Atom::KeyConst(KeyConst::Str(tag))) =
-                            self.key_expr_to_atom(dctx, dbm, *tag_arg)
-                    {
-                        if truth {
-                            dbm.add_is_tag(Atom::Val(x_place), tag);
-                        } else {
-                            dbm.add_not_tag(Atom::Val(x_place), tag);
-                        }
-                        return;
-                    }
+                    return;
                 }
                 let span = ast.expr(test).span;
                 let is_bool = self
@@ -442,29 +429,16 @@ impl Checker<'_> {
                 }
                 if let Expr::Path(path) = &ast.expr(*callee).value
                     && let Some(id) = self.resolve(path.span)
+                    && self.hir.intrinsic(id) == Some(Intrinsic::IsTag)
+                    && let [x_arg, tag_arg] = args.as_slice()
+                    && let Some(x_place) = self.resolve_place_in(dctx.file, x_arg.value)
+                    && let Some(Atom::KeyConst(KeyConst::Str(tag))) =
+                        self.key_expr_to_atom(dctx, dbm, tag_arg.value)
                 {
-                    if self.hir.intrinsic(id) == Some(Intrinsic::KeyIn)
-                        && let [k_arg, c_arg] = args.as_slice()
-                        && let Some(c_place) = self.resolve_place_in(dctx.file, c_arg.value)
-                        && let Some(k_atom) = self.key_expr_to_atom(dctx, dbm, k_arg.value)
-                    {
-                        if truth {
-                            dbm.add_contains(Atom::Val(c_place), k_atom);
-                        } else {
-                            dbm.add_not_contains(Atom::Val(c_place), k_atom);
-                        }
-                    }
-                    if self.hir.intrinsic(id) == Some(Intrinsic::IsTag)
-                        && let [x_arg, tag_arg] = args.as_slice()
-                        && let Some(x_place) = self.resolve_place_in(dctx.file, x_arg.value)
-                        && let Some(Atom::KeyConst(KeyConst::Str(tag))) =
-                            self.key_expr_to_atom(dctx, dbm, tag_arg.value)
-                    {
-                        if truth {
-                            dbm.add_is_tag(Atom::Val(x_place), tag);
-                        } else {
-                            dbm.add_not_tag(Atom::Val(x_place), tag);
-                        }
+                    if truth {
+                        dbm.add_is_tag(Atom::Val(x_place), tag);
+                    } else {
+                        dbm.add_not_tag(Atom::Val(x_place), tag);
                     }
                 }
             }

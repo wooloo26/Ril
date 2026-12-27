@@ -67,7 +67,6 @@ pub enum Intrinsic {
     MetaDispatch,
     CompileError,
     MetaAssert,
-    KeyIn,
     IsTag,
     All,
     Pre,
@@ -412,7 +411,6 @@ pub enum StdType {
     PanicError,
     Len,
     Pre,
-    KeyIn,
     IsTag,
     All,
     FfiHandle,
@@ -908,7 +906,6 @@ impl Program {
         match self.std_type(id)? {
             StdType::Len => Some(Intrinsic::ProofLen),
             StdType::Pre => Some(Intrinsic::Pre),
-            StdType::KeyIn => Some(Intrinsic::KeyIn),
             StdType::IsTag => Some(Intrinsic::IsTag),
             StdType::All => Some(Intrinsic::All),
             _ => None,
@@ -1498,7 +1495,8 @@ impl Program {
                 }
                 lang_syntax::syntax::RefinementPred::Expr(_)
                 | lang_syntax::syntax::RefinementPred::Lambda { .. }
-                | lang_syntax::syntax::RefinementPred::Range { .. } => true,
+                | lang_syntax::syntax::RefinementPred::Range { .. }
+                | lang_syntax::syntax::RefinementPred::In { .. } => true,
             },
             lang_syntax::syntax::WhereProofKind::Exit(_)
             | lang_syntax::syntax::WhereProofKind::Recur(_) => false,

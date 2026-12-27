@@ -157,7 +157,9 @@ impl Checker<'_> {
                         "function exit does not satisfy where predicate",
                     );
                 }
-                syntax::RefinementPred::Range { .. } | syntax::RefinementPred::Lambda { .. } => {}
+                syntax::RefinementPred::Range { .. }
+                | syntax::RefinementPred::Lambda { .. }
+                | syntax::RefinementPred::In { .. } => {}
             }
         }
     }

@@ -12,6 +12,7 @@ use pkg/ast/nodes::(
     FieldTail,
     GenericArg,
     GenericParam,
+    InTarget,
     Obligations,
     Path,
     RefinementPred,
@@ -263,6 +264,7 @@ pkg fn refinement_pred_span(pred: RefinementPred) @Fmt -> Span {
         RefinementPred::ExprPred(expr) -> Arena::expr(Fmt::ast(), expr).span
         RefinementPred::Lambda(.., sp) -> sp
         RefinementPred::RangePred(.., sp) -> sp
+        RefinementPred::InPred(.., sp) -> sp
     }
 }
 
@@ -285,6 +287,17 @@ pkg fn print_refinement_pred(pred: RefinementPred) @Fmt -> DocId {
             inclusive,
             _,
         ) -> FmtExpr::print_type_range_parts(start, end, inclusive)
+        RefinementPred::InPred(target, sp) -> {
+            let prefix = Context::text("in")
+            let target_span = match target {
+                InTarget::RangeTarget(.., rsp) -> rsp
+                InTarget::ExprTarget(e) -> Arena::expr(Fmt::ast(), e).span
+            }
+            let target_doc = FmtExpr::print_in_target(target)
+            let items: []SpannedDoc = [SpannedDoc::(.{ span: target_span, doc: target_doc })]
+            let list = Context::delimited_list("(", ")", ref items, (sp.start + 2, sp.end))
+            Context::concat([prefix, list])
+        }
     }
 }
 

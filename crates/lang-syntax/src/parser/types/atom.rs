@@ -246,7 +246,8 @@ impl Parser<'_> {
                     | Kind::BangEq
                     | Kind::AmpAmp
                     | Kind::PipePipe
-                    | Kind::Tilde => {
+                    | Kind::Tilde
+                    | Kind::Keyword(Kw::In) => {
                         has_expr_op = true;
                     }
                     Kind::Caret if !look.at_glue(Kind::Caret, Kind::Keyword(Kw::Mut)) => {
@@ -340,7 +341,7 @@ impl Parser<'_> {
             look.advance();
         }
         if !pattern && !has_comma && has_expr_op && !has_type_only {
-            let expr = self.type_static_expr()?;
+            let expr = self.type_static_expr_allow_piped_in()?;
             self.skip_lines();
             self.close(")")?;
             return Ok(Type::StaticExpr(expr));

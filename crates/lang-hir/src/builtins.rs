@@ -153,7 +153,6 @@ pub const PRIMITIVE_TYPES: &[PrimitiveTypeSpec] = {
         ptype("Prim", "Buffer", SysBuffer, None),
         ptype("Prim", "Len", Len, None),
         ptype("Prim", "Pre", Pre, None),
-        ptype("Prim", "KeyIn", KeyIn, None),
         ptype("Prim", "IsTag", IsTag, None),
         ptype("Prim", "All", All, None),
         ptype("Ffi", "Handle", FfiHandle, None),
@@ -2400,11 +2399,7 @@ mod tests {
 
         // Exhaustive check ensuring every non-proof Intrinsic variant is registered in PRIMITIVE_FNS.
         let check_all = |intr: Intrinsic| match intr {
-            Intrinsic::KeyIn
-            | Intrinsic::IsTag
-            | Intrinsic::All
-            | Intrinsic::Pre
-            | Intrinsic::ProofLen => {
+            Intrinsic::IsTag | Intrinsic::All | Intrinsic::Pre | Intrinsic::ProofLen => {
                 assert!(
                     primitive_spec_by_intrinsic(intr).is_none(),
                     "proof type primitive {intr:?} should not be in PRIMITIVE_FNS"
@@ -2699,7 +2694,6 @@ mod tests {
             check_all(intr);
         }
         for proof in [
-            Intrinsic::KeyIn,
             Intrinsic::IsTag,
             Intrinsic::All,
             Intrinsic::Pre,

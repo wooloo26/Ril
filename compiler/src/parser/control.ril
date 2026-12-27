@@ -451,7 +451,7 @@ fn parse_loop_spec() @Parser -> new !<LoopSpec, Diagnostic> {
                     ))
                     Lookahead::is_where_proof_start() -> {
                         let start = State::cur_span()
-                        let pred = Ty::parse_refinement_pred()?
+                        let pred = Ty::parse_refinement_pred(false)?
                         Array::push(
                             mut invariants,
                             WhereProof.{

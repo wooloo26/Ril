@@ -1042,6 +1042,17 @@ pub fn walk_refinement_pred<'ast, V: AstVisitor<'ast> + ?Sized>(
                 v.visit_expr(ast, *end);
             }
         }
+        RefinementPred::In { target, .. } => match target {
+            crate::syntax::InTarget::Range { start, end, .. } => {
+                if let Some(start) = start {
+                    v.visit_expr(ast, *start);
+                }
+                if let Some(end) = end {
+                    v.visit_expr(ast, *end);
+                }
+            }
+            crate::syntax::InTarget::Expr(expr) => v.visit_expr(ast, *expr),
+        },
     }
 }
 

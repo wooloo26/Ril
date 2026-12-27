@@ -433,13 +433,17 @@ pub enum RefinementPred {
         inclusive: bool,
         span: Span,
     },
+    In {
+        target: InTarget,
+        span: Span,
+    },
 }
 
 impl RefinementPred {
     pub fn as_path(&self) -> Option<&Path> {
         match self {
             Self::Named(path) => Some(path),
-            Self::Expr(_) | Self::Lambda { .. } | Self::Range { .. } => None,
+            Self::Expr(_) | Self::Lambda { .. } | Self::Range { .. } | Self::In { .. } => None,
         }
     }
 
@@ -447,7 +451,7 @@ impl RefinementPred {
         match self {
             Self::Named(path) => path.span,
             Self::Expr(expr) => ast.expr(*expr).span,
-            Self::Lambda { span, .. } | Self::Range { span, .. } => *span,
+            Self::Lambda { span, .. } | Self::Range { span, .. } | Self::In { span, .. } => *span,
         }
     }
 }

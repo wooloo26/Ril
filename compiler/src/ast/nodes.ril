@@ -132,6 +132,7 @@ pub type RefinementPred {
     ExprPred(ExprId)
     Lambda(Name, ExprId, Span)
     RangePred(?ExprId, ?ExprId, bool, Span)
+    InPred(InTarget, Span)
 }
 
 -- Length expression or pattern inside `[len]T`.

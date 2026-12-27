@@ -330,6 +330,52 @@ impl Checker<'_> {
                                 is_payload,
                             });
                         }
+                        crate::TypeRefinement::Pred(pred) => {
+                            let mapped = pred.map_atoms(&mut |a| match a {
+                                crate::RefinementAtom::SelfVal(steps) => {
+                                    let mut full = subject.clone();
+                                    full.path.extend(steps.iter().copied());
+                                    Some(ProofAtom::Val(full))
+                                }
+                                crate::RefinementAtom::SelfLen(steps) => {
+                                    let mut full = subject.clone();
+                                    full.path.extend(steps.iter().copied());
+                                    Some(ProofAtom::Len(full))
+                                }
+                                crate::RefinementAtom::Const(kc) => {
+                                    Some(ProofAtom::Const(kc.clone()))
+                                }
+                                crate::RefinementAtom::Bound(b) => match b {
+                                    crate::BoundExpr::Place(p, 0) => {
+                                        let TfLocal::Place(pp) = locals.get(&p.root)? else {
+                                            return None;
+                                        };
+                                        let mut full = pp.clone();
+                                        full.path.extend(p.path.iter().copied());
+                                        Some(ProofAtom::Val(full))
+                                    }
+                                    crate::BoundExpr::Len(p, 0) => {
+                                        let TfLocal::Place(pp) = locals.get(&p.root)? else {
+                                            return None;
+                                        };
+                                        let mut full = pp.clone();
+                                        full.path.extend(p.path.iter().copied());
+                                        Some(ProofAtom::Len(full))
+                                    }
+                                    crate::BoundExpr::Const(c) => {
+                                        Some(ProofAtom::Const(KeyConst::Int(*c)))
+                                    }
+                                    _ => None,
+                                },
+                            });
+                            if let Some(p) = mapped {
+                                out.push(ExportProof {
+                                    pred: Some(p),
+                                    fallback: String::new(),
+                                    is_payload,
+                                });
+                            }
+                        }
                         _ => {}
                     }
                 }

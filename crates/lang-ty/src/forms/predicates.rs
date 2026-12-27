@@ -52,6 +52,13 @@ impl Checker<'_> {
                     "refinement lambda requires a subject type (write 'T |> \\x -> ...')",
                 );
             }
+            syntax::RefinementPred::In { span, .. } => {
+                self.error(
+                    Code::E0306,
+                    *span,
+                    "'in(target)' requires a subject value (write 'in(x, target)' or 'x |> in(target)')",
+                );
+            }
         }
     }
 

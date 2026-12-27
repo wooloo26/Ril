@@ -6,7 +6,7 @@ use std/prim::(PopResult, SameLen, Some)
 -- Inserts or overwrites the entry for `key` with `value` in `map`.
 pub fn insert<K, V>(mut map: [K: via V], key: K, via value: V) @gc -> ()
 where
-    -> Prim::In<key, map> && Prim::Len<Prim::Pre<map>> <= Prim::Len<map> &&
+    -> in(key, map) && Prim::Len<Prim::Pre<map>> <= Prim::Len<map> &&
         Prim::Len<map> <= Prim::Len<Prim::Pre<map>> + 1
 {
     let _ = replace(mut map, key, value)
@@ -16,14 +16,14 @@ where
 -- Supports linear must-consume values without silently dropping overwritten entries.
 pub fn replace<K, V>(mut map: [K: via V], key: K, via value: V) @gc -> new ?V
 where
-    -> Prim::In<key, map> && Prim::Len<Prim::Pre<map>> <= Prim::Len<map> &&
+    -> in(key, map) && Prim::Len<Prim::Pre<map>> <= Prim::Len<map> &&
         Prim::Len<map> <= Prim::Len<Prim::Pre<map>> + 1
 
 -- Removes the entry for `key` from `map` and returns its previous value, or `None` if absent.
 -- Supports destructive extraction from maps holding must-consume values.
 pub fn remove<K, V>(mut map: [K: via V], key: K) @gc -> new ?V
 where
-    -> !Prim::In<key, map> && Prim::Len<Prim::Pre<map>> - 1 <= Prim::Len<map> &&
+    -> !in(key, map) && Prim::Len<Prim::Pre<map>> - 1 <= Prim::Len<map> &&
         Prim::Len<map> <= Prim::Len<Prim::Pre<map>>
 
 -- Removes and returns the last inserted `(key, value)` entry from `map`, or `None` if empty.

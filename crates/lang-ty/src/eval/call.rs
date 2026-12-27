@@ -1073,7 +1073,7 @@ impl Checker<'_> {
         }
     }
 
-    fn eval_static_callable(
+    pub(super) fn eval_static_callable(
         &mut self,
         env: &Env,
         callable: crate::value::StaticCallable,

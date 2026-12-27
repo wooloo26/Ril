@@ -863,6 +863,58 @@ impl Checker<'_> {
                                 parts.push(p);
                             }
                         }
+                        syntax::RefinementPred::In { target, .. } => match target {
+                            syntax::InTarget::Range {
+                                start,
+                                end,
+                                inclusive,
+                                ..
+                            } => {
+                                let subj = ProofAtom::Val(ProofPlace {
+                                    param_idx: 0,
+                                    path: Vec::new(),
+                                    is_entry: false,
+                                });
+                                if let Some(lo_e) = start
+                                    && let Some(lo_c) = self
+                                        .eval_const_int_bound(file, *lo_e)
+                                        .and_then(|n| n.to_i128())
+                                {
+                                    parts.push(ProofPred::DiffLe {
+                                        lhs: None,
+                                        rhs: Some(subj.clone()),
+                                        bound: -lo_c,
+                                    });
+                                }
+                                if let Some(hi_e) = end
+                                    && let Some(hi_c) = self
+                                        .eval_const_int_bound(file, *hi_e)
+                                        .and_then(|n| n.to_i128())
+                                {
+                                    parts.push(ProofPred::DiffLe {
+                                        lhs: Some(subj),
+                                        rhs: None,
+                                        bound: if *inclusive { hi_c } else { hi_c - 1 },
+                                    });
+                                }
+                            }
+                            syntax::InTarget::Expr(target_expr) => {
+                                if let Expr::Path(tpath) = &self.ast(file).expr(*target_expr).value
+                                    && let Some(sub_id) = self.hir.resolve_static_proof_guard(tpath)
+                                    && let Ok(sub_pred) = self.lower_type_fn_with_tf_args(
+                                        sub_id,
+                                        &[TfLocal::Place(ProofPlace {
+                                            param_idx: 0,
+                                            path: Vec::new(),
+                                            is_entry: false,
+                                        })],
+                                        stack,
+                                    )
+                                {
+                                    parts.push(sub_pred);
+                                }
+                            }
+                        },
                     }
                 }
                 return Ok(LoweredTypeFn {
@@ -870,32 +922,10 @@ impl Checker<'_> {
                     value_param_count: 1,
                 });
             }
-            if let TypeDefinition::BuiltinFunction(params, _) = &decl.definition {
-                let param_count = params.iter().filter(|p| !p.bound.is_empty()).count();
-                let pred = match self.hir.intrinsic(tf_id) {
-                    Some(Intrinsic::KeyIn) if param_count >= 2 => ProofPred::Contains {
-                        container: ProofAtom::Val(ProofPlace {
-                            param_idx: 1,
-                            path: Vec::new(),
-                            is_entry: false,
-                        }),
-                        key: ProofAtom::Val(ProofPlace {
-                            param_idx: 0,
-                            path: Vec::new(),
-                            is_entry: false,
-                        }),
-                        negated: false,
-                    },
-                    _ => {
-                        return Err(LowerError {
-                            span,
-                            reason: "builtin type function is not a boolean proof predicate",
-                        });
-                    }
-                };
-                return Ok(LoweredTypeFn {
-                    value_param_count: param_count,
-                    pred,
+            if let TypeDefinition::BuiltinFunction(..) = &decl.definition {
+                return Err(LowerError {
+                    span,
+                    reason: "builtin type function is not a boolean proof predicate",
                 });
             }
             let TypeDefinition::Function(params, body) = &decl.definition else {

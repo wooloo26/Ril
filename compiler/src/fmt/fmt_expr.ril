@@ -429,7 +429,7 @@ fn print_binary(op: Name, left: ExprId, right: ExprId) @Fmt -> DocId {
     Context::group_concat([l, sp_before, o, tail])
 }
 
-fn print_in_target(target: InTarget) @Fmt -> DocId {
+pkg fn print_in_target(target: InTarget) @Fmt -> DocId {
     match target {
         InTarget::RangeTarget(
             start,

@@ -142,30 +142,18 @@ impl Checker<'_> {
                             ProofPred::False
                         });
                     }
-                    if let Some((_, intr, val_args)) = self.erased_type_fn_call(file, expr) {
-                        if intr == Intrinsic::KeyIn
-                            && let [k_arg, c_arg] = val_args.as_slice()
-                            && let Some(c_place) = self.lower_tf_place(file, *c_arg, locals)
-                            && let Some(k_atom) = self.lower_tf_key_atom(file, *k_arg, locals)
-                        {
-                            return Ok(ProofPred::Contains {
-                                container: ProofAtom::Val(c_place),
-                                key: k_atom,
-                                negated: false,
-                            });
-                        }
-                        if intr == Intrinsic::IsTag
-                            && let [x_arg, tag_arg] = val_args.as_slice()
-                            && let Some(x_place) = self.lower_tf_place(file, *x_arg, locals)
-                            && let Some(ProofAtom::Const(KeyConst::Str(tag))) =
-                                self.lower_tf_key_atom(file, *tag_arg, locals)
-                        {
-                            return Ok(ProofPred::IsTag {
-                                target: ProofAtom::Val(x_place),
-                                tag,
-                                negated: false,
-                            });
-                        }
+                    if let Some((_, intr, val_args)) = self.erased_type_fn_call(file, expr)
+                        && intr == Intrinsic::IsTag
+                        && let [x_arg, tag_arg] = val_args.as_slice()
+                        && let Some(x_place) = self.lower_tf_place(file, *x_arg, locals)
+                        && let Some(ProofAtom::Const(KeyConst::Str(tag))) =
+                            self.lower_tf_key_atom(file, *tag_arg, locals)
+                    {
+                        return Ok(ProofPred::IsTag {
+                            target: ProofAtom::Val(x_place),
+                            tag,
+                            negated: false,
+                        });
                     }
                     if self.hir.definition(id).kind == lang_hir::DefinitionKind::Type
                         && let Some(stmt) = self.hir.definition(id).stmt
@@ -588,6 +576,109 @@ impl Checker<'_> {
                     })
                 }
                 syntax::InTarget::Expr(target_expr) => {
+                    let target_val = self.ast(file).expr(*target_expr).value.clone();
+                    if let Expr::Path(tpath) = &target_val
+                        && let Some(tid) = self.resolve(tpath.span)
+                    {
+                        match locals.get(&tid).cloned() {
+                            Some(TfLocal::Range {
+                                lo,
+                                hi,
+                                inclusive,
+                                is_float,
+                            }) => {
+                                let Some(subj) = self.lower_tf_generic_arg(
+                                    file,
+                                    &syntax::GenericArg::Value(*value),
+                                    locals,
+                                    type_bindings,
+                                    stack,
+                                )?
+                                else {
+                                    return Err(LowerError {
+                                        span,
+                                        reason: "range argument is outside the decidable proof fragment",
+                                    });
+                                };
+                                return lower_range_pred(
+                                    &subj,
+                                    lo.as_deref(),
+                                    hi.as_deref(),
+                                    inclusive,
+                                    is_float,
+                                    span,
+                                );
+                            }
+                            Some(TfLocal::TypeFnRef(pred_tf_id)) => {
+                                let mut call_args = Vec::with_capacity(1);
+                                if let Some(val) = self.lower_tf_generic_arg(
+                                    file,
+                                    &syntax::GenericArg::Value(*value),
+                                    locals,
+                                    type_bindings,
+                                    stack,
+                                )? {
+                                    call_args.push(val);
+                                }
+                                return self
+                                    .lower_type_fn_with_tf_args(pred_tf_id, &call_args, stack);
+                            }
+                            Some(TfLocal::Closure(cfile, cexpr)) => {
+                                let mut call_args = Vec::with_capacity(1);
+                                if let Some(val) = self.lower_tf_generic_arg(
+                                    file,
+                                    &syntax::GenericArg::Value(*value),
+                                    locals,
+                                    type_bindings,
+                                    stack,
+                                )? {
+                                    call_args.push(val);
+                                }
+                                return self.lower_tf_closure_call(
+                                    cfile,
+                                    cexpr,
+                                    &call_args,
+                                    type_bindings,
+                                    stack,
+                                    span,
+                                );
+                            }
+                            _ => {}
+                        }
+                        if let Some(pred_tf_id) = self.hir.resolve_static_proof_guard(tpath) {
+                            let mut call_args = Vec::with_capacity(1);
+                            if let Some(val) = self.lower_tf_generic_arg(
+                                file,
+                                &syntax::GenericArg::Value(*value),
+                                locals,
+                                type_bindings,
+                                stack,
+                            )? {
+                                call_args.push(val);
+                            }
+                            return self.lower_type_fn_with_tf_args(pred_tf_id, &call_args, stack);
+                        }
+                    }
+                    if matches!(target_val, Expr::Closure { .. }) {
+                        let mut call_args = Vec::with_capacity(1);
+                        if let Some(val) = self.lower_tf_generic_arg(
+                            file,
+                            &syntax::GenericArg::Value(*value),
+                            locals,
+                            type_bindings,
+                            stack,
+                        )? {
+                            call_args.push(val);
+                        }
+                        return self.lower_tf_closure_call(
+                            file,
+                            *target_expr,
+                            &call_args,
+                            type_bindings,
+                            stack,
+                            span,
+                        );
+                    }
                     if let Some(c_place) = self.lower_tf_place(file, *target_expr, locals)
                         && let Some(k_atom) = self.lower_tf_key_atom(file, *value, locals)
                     {
@@ -613,30 +704,17 @@ impl Checker<'_> {
                 }
                 if let Expr::Path(path) = &self.ast(file).expr(*callee).value
                     && let Some(id) = self.resolve(path.span)
+                    && self.hir.intrinsic(id) == Some(Intrinsic::IsTag)
+                    && let [x_arg, tag_arg] = args.as_slice()
+                    && let Some(x_place) = self.lower_tf_place(file, x_arg.value, locals)
+                    && let Some(ProofAtom::Const(KeyConst::Str(tag))) =
+                        self.lower_tf_key_atom(file, tag_arg.value, locals)
                 {
-                    if self.hir.intrinsic(id) == Some(Intrinsic::KeyIn)
-                        && let [k_arg, c_arg] = args.as_slice()
-                        && let Some(c_place) = self.lower_tf_place(file, c_arg.value, locals)
-                        && let Some(k_atom) = self.lower_tf_key_atom(file, k_arg.value, locals)
-                    {
-                        return Ok(ProofPred::Contains {
-                            container: ProofAtom::Val(c_place),
-                            key: k_atom,
-                            negated: false,
-                        });
-                    }
-                    if self.hir.intrinsic(id) == Some(Intrinsic::IsTag)
-                        && let [x_arg, tag_arg] = args.as_slice()
-                        && let Some(x_place) = self.lower_tf_place(file, x_arg.value, locals)
-                        && let Some(ProofAtom::Const(KeyConst::Str(tag))) =
-                            self.lower_tf_key_atom(file, tag_arg.value, locals)
-                    {
-                        return Ok(ProofPred::IsTag {
-                            target: ProofAtom::Val(x_place),
-                            tag,
-                            negated: false,
-                        });
-                    }
+                    return Ok(ProofPred::IsTag {
+                        target: ProofAtom::Val(x_place),
+                        tag,
+                        negated: false,
+                    });
                 }
                 Err(LowerError {
                     span,
@@ -704,7 +782,7 @@ impl Checker<'_> {
         let intr = self.hir.intrinsic(id)?;
         if !matches!(
             intr,
-            Intrinsic::ProofLen | Intrinsic::Pre | Intrinsic::KeyIn | Intrinsic::IsTag
+            Intrinsic::ProofLen | Intrinsic::Pre | Intrinsic::IsTag
         ) {
             return None;
         }

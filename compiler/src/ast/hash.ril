@@ -389,6 +389,23 @@ fn hash_refinement_pred(via ast: Ast, mut h: Hasher, pred: RefinementPred) -> ()
             mix_bool(mut h, inc)
             mix_span(mut h, sp)
         }
+        RefinementPred::InPred(target, sp) -> {
+            mix(mut h, 5)
+            match target {
+                InTarget::RangeTarget(lo, hi, inc, rsp) -> {
+                    mix(mut h, 1)
+                    hash_opt_expr(ast, mut h, lo)
+                    hash_opt_expr(ast, mut h, hi)
+                    mix_bool(mut h, inc)
+                    mix_span(mut h, rsp)
+                }
+                InTarget::ExprTarget(e) -> {
+                    mix(mut h, 2)
+                    hash_expr(ast, mut h, e)
+                }
+            }
+            mix_span(mut h, sp)
+        }
     }
 }
 

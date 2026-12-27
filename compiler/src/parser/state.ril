@@ -54,6 +54,7 @@ pub let type ExprContext(.{
     in_range: bool = false,
     slice: bool = false,
     static_only: bool = false,
+    allow_piped_in: bool = false,
 })
 
 -- Default expression context.

@@ -657,7 +657,7 @@ impl Parser<'_> {
                     ));
                 } else if self.is_where_proof_start() {
                     let start = self.current().span;
-                    let pred = self.refinement_pred()?;
+                    let pred = self.refinement_pred(false)?;
                     let span = start.join(self.last);
                     spec.invariants.push(WhereProof {
                         kind: crate::syntax::WhereProofKind::Entry(pred),
@@ -788,7 +788,7 @@ impl Parser<'_> {
                             ));
                         }
                     }
-                    let pred = self.refinement_pred()?;
+                    let pred = self.refinement_pred(false)?;
                     if is_exit {
                         crate::syntax::WhereProofKind::Exit(pred)
                     } else {

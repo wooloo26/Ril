@@ -219,6 +219,12 @@ impl Checker<'_> {
                     (key, Value::Map(entries)) => Ok(Value::Bool(
                         entries.iter().any(|(k, _)| ieee_equal(k, &key)),
                     )),
+                    (val, rhs @ (Value::Range { .. } | Value::TypeFnRef(_))) => {
+                        self.apply_static_type_fn_value(env, &rhs, &[val], span, fuel)
+                    }
+                    (val, Value::Closure(callable)) => {
+                        self.eval_static_callable(env, *callable, vec![val], span, fuel)
+                    }
                     _ => Err(defect(span, "invalid target in static 'in(...)'")),
                 }
             }

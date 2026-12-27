@@ -589,7 +589,7 @@ pub fn accept(x |> 1..=10) -> 0..=20 { x }
 fn higher_order_in_and_combinator_proofs_roundtrip_via_rili() -> Result<(), String> {
     let lib = lib_package(
         r#"
-pub fn bounded(n: int, x |> In<0..n>) -> int |> In<Nat> { x }
+pub fn bounded(n: int, x |> in(0..n)) -> int |> in(Nat) { x }
 pub fn outside(x |> Not<0..10>) -> int { x }
 "#,
     );

@@ -77,7 +77,6 @@ fn is_static_forbidden_op(op: str) -> bool {
         | "|"
         | ".."
         | "..="
-        | "|>"
         | "as"
         | "??"
         | "="
@@ -105,6 +104,14 @@ pkg fn parse_type_static_expr() @Parser -> new !<ExprId, Diagnostic> {
         None -> false
     }
     parse_expression(3, ExprContext::(.{ angle, static_only: true }))
+}
+
+pkg fn parse_type_static_expr_allow_piped_in() @Parser -> new !<ExprId, Diagnostic> {
+    let angle = match Parser::top_delimiter() {
+        Some(d) -> d.close == ">"
+        None -> false
+    }
+    parse_expression(3, ExprContext::(.{ angle, static_only: true, allow_piped_in: true }))
 }
 
 pkg fn parse_range_bound_expr() @Parser -> new !<ExprId, Diagnostic> {
@@ -156,7 +163,9 @@ pkg fn parse_expr_tail(
         let Some(op_str, op_count) = State::peek_binary_op() else {
             return Ok(left)
         }
-        if context.static_only && is_static_forbidden_op(op_str) {
+        if context.static_only &&
+            (is_static_forbidden_op(op_str) ||
+                (op_str == "|>" && !(context.allow_piped_in && Lookahead::peek_pipe_gt_is_in()))) {
             return Ok(left)
         }
         let Some(power, assoc) = precedence(op_str) else {
@@ -545,7 +554,7 @@ fn parse_atom(context: ExprContext) @Parser -> new !<ExprId, Diagnostic> {
                     State::close_delim(")")?
                     Expr::Unit
                 } else {
-                    let inner = parse_type_static_expr()?
+                    let inner = parse_type_static_expr_allow_piped_in()?
                     State::skip_lines()
                     State::close_delim(")")?
                     return Ok(Parser::add_group(State::join_last(start), inner))
@@ -848,7 +857,7 @@ fn parse_derive_expr_piped(
     Ok(Expr::DeriveExpr(base, draft, body, false, Some(pipe_span)))
 }
 
-fn parse_in_target() @Parser -> new !<InTarget, Diagnostic> {
+pkg fn parse_in_target() @Parser -> new !<InTarget, Diagnostic> {
     if State::is_text("..") || State::is_text("..=") {
         let (op_txt, op_sp) = State::bump_text_span()
         let inclusive = op_txt == "..="

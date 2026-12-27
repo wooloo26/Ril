@@ -22,7 +22,7 @@ pub fn from_array<T>(via items: []T) @gc -> new Set<T> {
 -- Inserts `value` into `set` in place (no-op if already present).
 pub fn insert<T>(mut set: Set<T>, value: T) @gc -> ()
 where
-    -> Prim::In<value, set> && Prim::Len<Prim::Pre<set>> <= Prim::Len<set> &&
+    -> in(value, set) && Prim::Len<Prim::Pre<set>> <= Prim::Len<set> &&
         Prim::Len<set> <= Prim::Len<Prim::Pre<set>> + 1
 {
     Map::insert(mut set._, value, ())
@@ -31,7 +31,7 @@ where
 -- Removes `value` from `set` in place, returning `true` if it was present.
 pub fn remove<T>(mut set: Set<T>, value: T) @gc -> bool
 where
-    -> !Prim::In<value, set> && Prim::Len<Prim::Pre<set>> - 1 <= Prim::Len<set> &&
+    -> !in(value, set) && Prim::Len<Prim::Pre<set>> - 1 <= Prim::Len<set> &&
         Prim::Len<set> <= Prim::Len<Prim::Pre<set>>
 {
     Map::remove(mut set._, value) != None

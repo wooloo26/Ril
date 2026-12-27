@@ -20,7 +20,7 @@ impl Parser<'_> {
                         self.close(")")?;
                         Expr::Unit
                     } else {
-                        let inner = self.type_static_expr()?;
+                        let inner = self.type_static_expr_allow_piped_in()?;
                         self.skip_lines();
                         self.close(")")?;
                         return Ok(self.ast.add_group(start.join(self.last), inner));
@@ -521,7 +521,7 @@ impl Parser<'_> {
         })
     }
 
-    pub(super) fn parse_in_target(&mut self) -> Result<InTarget> {
+    pub(in crate::parser) fn parse_in_target(&mut self) -> Result<InTarget> {
         if matches!(self.text(), ".." | "..=") {
             let op_tok = self.bump();
             let inclusive = op_tok.text(self.file) == "..=";

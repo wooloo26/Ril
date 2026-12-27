@@ -108,21 +108,11 @@ pub type LenTarget = \T -> match <T> {
     _ -> false
 }
 
--- Static type function extracting the key/element type of a map or `Set<T>`.
-pub type KeyType = \C -> match <C> {
-    <[let Key: _]> -> <Key>
-    <Set<let Elem>> -> <Elem>
-    _ -> <never>
-}
-
 -- Erased static-layer symbolic length of a string, bytes, array, map, or `Set<T>`.
 pub type Len<xs: T, T |> LenTarget> -> int
 
 -- Erased static-layer operator referring to a parameter's call-entry state in postconditions.
 pub type Pre<x: T, T> -> T
-
--- Erased static-layer membership primitive asserting `key` is a present member of map or `Set<T>` `c`.
-pkg type KeyIn<key: C |> KeyType, c: C, C> -> bool
 
 -- Erased static-layer sum-type tag predicate asserting `x` currently holds constructor tag `tag`.
 pub type IsTag<x: T, tag: str, T> -> bool
@@ -142,23 +132,6 @@ pub type PopResult = \res: Option<E>, xs: C, E, C |> LenTarget ->
 -- Static predicate that a `Result<T, E>` value holds `Ok(...)`.
 pub type IsOk = \x: Result<T, E>, T, E -> IsTag<x, "Ok">
 
--- Static type function extracting the element or key type of an `In` target:
--- unary predicate type function (`type(Elem) -> bool`), range, map, or `Set<T>`.
-pub type InElem = \Target -> match <Target> {
-    <type(let Elem) -> bool> -> <Elem>
-    <[let Key: _]> -> <Key>
-    <Set<let Elem>> -> <Elem>
-    _ -> <never>
-}
-
--- Erased static-layer membership predicate accepting any unary predicate type function
--- (including static ranges `lo..hi` / `lo..=hi` and named predicates like `Nat` or `Even`),
--- or a map / `Set<T>` container.
-pub type In = \x: Target |> InElem, target: Target, Target -> match <Target> {
-    <type(_) -> bool> -> target<x>
-    _ -> KeyIn<x, target>
-}
-
 -- Higher-order static predicate negation: holds iff `!p<x>`.
 pub type Not = \x: T, p: type(T) -> bool, T -> !p<x>
 
@@ -171,8 +144,8 @@ pub type Or = \x: T, p: type(T) -> bool, q: type(T) -> bool, T -> p<x> || q<x>
 -- Logical implication static predicate: holds iff `!p || q` (`p` implies `q`).
 pub type Implies = \p: bool, q: bool -> !p || q
 
--- Bi-conditional membership postcondition on a `bool` result: `ok == KeyIn<k, c>`.
-pub type IffIn = \ok: bool, k: C |> KeyType, c: C, C -> if ok { KeyIn<k, c> } else { !KeyIn<k, c> }
+-- Bi-conditional membership postcondition on a `bool` result: `ok == in(k, c)`.
+pub type IffIn = \ok: bool, k: K, c: C, K, C -> if ok { in(k, c) } else { !in(k, c) }
 
 -- Static predicate that `n != 0`.
 pub type NonZero = \n: int -> n != 0
@@ -224,7 +197,7 @@ pub type AtLeast = \n: int, lo: int -> n >= lo
 pub type AtMost = \n: int, hi: int -> n <= hi
 
 -- Static predicate that `lo <= n && n <= hi`.
-pub type Between = \n: int, lo: int, hi: int -> In<n, lo..=hi>
+pub type Between = \n: int, lo: int, hi: int -> in(n, lo..=hi)
 
 -- Static predicate that `Len<xs> > 0`.
 pub type NonEmpty = \xs: T, T |> LenTarget -> Len<xs> > 0
@@ -236,10 +209,10 @@ pub type LenEq = \xs: T, n: int, T |> LenTarget -> Len<xs> == n
 pub type SameLen = \xs: A, ys: B, A |> LenTarget, B |> LenTarget -> Len<xs> == Len<ys>
 
 -- Static predicate that `0 <= i && i < Len<xs>`.
-pub type InBounds = \i: int, xs: T, T |> LenTarget -> In<i, 0..Len<xs>>
+pub type InBounds = \i: int, xs: T, T |> LenTarget -> in(i, 0..Len<xs>)
 
 -- Static predicate that `0 <= i && i <= Len<xs>`.
-pub type WithinLen = \i: int, xs: T, T |> LenTarget -> In<i, 0..=Len<xs>>
+pub type WithinLen = \i: int, xs: T, T |> LenTarget -> in(i, 0..=Len<xs>)
 
 -- Static predicate that `x` is not IEEE-754 NaN (`x == x`).
 pub type NonNaN = \x: Float -> x == x
@@ -263,7 +236,7 @@ pub type PositiveF = \x: Float -> Finite<x> && x > 0.0
 pub type NonNegF = \x: Float -> Finite<x> && x >= 0.0
 
 -- Static predicate that `x` is finite and satisfies `lo <= x && x <= hi`.
-pub type BetweenF = \x: F, lo: F, hi: F, F: Float -> In<x, lo..=hi>
+pub type BetweenF = \x: F, lo: F, hi: F, F: Float -> in(x, lo..=hi)
 
 -- Static predicate that `x` is finite and in the unit interval `[0.0, 1.0]`.
 pub type UnitInterval = \x: Float -> Finite<x> && 0.0 <= x && x <= 1.0

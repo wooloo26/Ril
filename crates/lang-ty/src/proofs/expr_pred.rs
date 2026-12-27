@@ -240,6 +240,16 @@ impl Checker<'_> {
                     None
                 }
                 syntax::InTarget::Expr(target_expr) => {
+                    if let Expr::Path(tpath) = &self.ast(dctx.file).expr(*target_expr).value
+                        && let Some(pred_tf_id) = self.hir.resolve_static_proof_guard(tpath)
+                    {
+                        let arg_vals = vec![super::ProofArgVal::Expr(*value)];
+                        if let Ok(Some(pred)) =
+                            self.lower_and_instantiate_proof(env, dbm, pred_tf_id, &arg_vals)
+                        {
+                            return Some(pred);
+                        }
+                    }
                     let c_place = self.resolve_place_in(dctx.file, *target_expr)?;
                     let k_atom = self.key_expr_to_atom(dctx, dbm, *value)?;
                     Some(ProofPred::Contains {
@@ -270,58 +280,33 @@ impl Checker<'_> {
                 }
                 if let Expr::Path(path) = &self.ast(dctx.file).expr(*callee).value
                     && let Some(id) = self.resolve(path.span)
+                    && self.hir.intrinsic(id) == Some(Intrinsic::IsTag)
+                    && let [x_arg, tag_arg] = args.as_slice()
+                    && let Some(x_place) = self.resolve_place_in(dctx.file, x_arg.value)
+                    && let Some(Atom::KeyConst(KeyConst::Str(tag))) =
+                        self.key_expr_to_atom(dctx, dbm, tag_arg.value)
                 {
-                    if self.hir.intrinsic(id) == Some(Intrinsic::KeyIn)
-                        && let [k_arg, c_arg] = args.as_slice()
-                        && let Some(c_place) = self.resolve_place_in(dctx.file, c_arg.value)
-                        && let Some(k_atom) = self.key_expr_to_atom(dctx, dbm, k_arg.value)
-                    {
-                        return Some(ProofPred::Contains {
-                            container: Atom::Val(c_place),
-                            key: k_atom,
-                            negated: false,
-                        });
-                    }
-                    if self.hir.intrinsic(id) == Some(Intrinsic::IsTag)
-                        && let [x_arg, tag_arg] = args.as_slice()
-                        && let Some(x_place) = self.resolve_place_in(dctx.file, x_arg.value)
-                        && let Some(Atom::KeyConst(KeyConst::Str(tag))) =
-                            self.key_expr_to_atom(dctx, dbm, tag_arg.value)
-                    {
-                        return Some(ProofPred::IsTag {
-                            target: Atom::Val(x_place),
-                            tag,
-                            negated: false,
-                        });
-                    }
+                    return Some(ProofPred::IsTag {
+                        target: Atom::Val(x_place),
+                        tag,
+                        negated: false,
+                    });
                 }
                 None
             }
             Expr::Path(path) => {
-                if let Some((_, intr, val_args)) = self.erased_type_fn_call(dctx.file, expr) {
-                    if intr == Intrinsic::KeyIn
-                        && let [k_arg, c_arg] = val_args.as_slice()
-                        && let Some(c_place) = self.resolve_place_in(dctx.file, *c_arg)
-                        && let Some(k_atom) = self.key_expr_to_atom(dctx, dbm, *k_arg)
-                    {
-                        return Some(ProofPred::Contains {
-                            container: Atom::Val(c_place),
-                            key: k_atom,
-                            negated: false,
-                        });
-                    }
-                    if intr == Intrinsic::IsTag
-                        && let [x_arg, tag_arg] = val_args.as_slice()
-                        && let Some(x_place) = self.resolve_place_in(dctx.file, *x_arg)
-                        && let Some(Atom::KeyConst(KeyConst::Str(tag))) =
-                            self.key_expr_to_atom(dctx, dbm, *tag_arg)
-                    {
-                        return Some(ProofPred::IsTag {
-                            target: Atom::Val(x_place),
-                            tag,
-                            negated: false,
-                        });
-                    }
+                if let Some((_, intr, val_args)) = self.erased_type_fn_call(dctx.file, expr)
+                    && intr == Intrinsic::IsTag
+                    && let [x_arg, tag_arg] = val_args.as_slice()
+                    && let Some(x_place) = self.resolve_place_in(dctx.file, *x_arg)
+                    && let Some(Atom::KeyConst(KeyConst::Str(tag))) =
+                        self.key_expr_to_atom(dctx, dbm, *tag_arg)
+                {
+                    return Some(ProofPred::IsTag {
+                        target: Atom::Val(x_place),
+                        tag,
+                        negated: false,
+                    });
                 }
                 if let Some((tf_id, args)) = self.extract_where_proof(path) {
                     let arg_vals: Vec<super::ProofArgVal> =
@@ -611,6 +596,92 @@ impl Checker<'_> {
                 )?;
                 Some(inner.negate())
             }
+            Expr::In { value, target, .. } => match target {
+                syntax::InTarget::Range {
+                    start,
+                    end,
+                    inclusive,
+                    ..
+                } => {
+                    let v_lin = self.lower_callee_lin(
+                        env,
+                        dbm,
+                        def_file,
+                        *value,
+                        formal_to_caller,
+                        bound_subst,
+                    )?;
+                    let mut parts = Vec::new();
+                    if let Some(lo) = start {
+                        let lo_lin = self.lower_callee_lin(
+                            env,
+                            dbm,
+                            def_file,
+                            *lo,
+                            formal_to_caller,
+                            bound_subst,
+                        )?;
+                        parts.push(LinExpr::compare(">=", v_lin.clone(), lo_lin)?);
+                    }
+                    if let Some(hi) = end {
+                        let hi_lin = self.lower_callee_lin(
+                            env,
+                            dbm,
+                            def_file,
+                            *hi,
+                            formal_to_caller,
+                            bound_subst,
+                        )?;
+                        let op = if *inclusive { "<=" } else { "<" };
+                        parts.push(LinExpr::compare(op, v_lin, hi_lin)?);
+                    }
+                    if parts.is_empty() {
+                        None
+                    } else {
+                        Some(ProofPred::and(parts))
+                    }
+                }
+                syntax::InTarget::Expr(target_expr) => {
+                    let c_place =
+                        self.callee_place_to_caller(env, def_file, *target_expr, formal_to_caller)?;
+                    let k_atom = match &ast.expr(*value).value {
+                        Expr::Path(path) => {
+                            let id = self.resolve(path.span)?;
+                            if let Some(&caller_e) = formal_to_caller.get(&id) {
+                                self.key_expr_to_atom(env.dbm_ctx(), dbm, caller_e)?
+                            } else {
+                                self.key_expr_to_atom(
+                                    crate::env::DbmCtx {
+                                        file: def_file,
+                                        ..env.dbm_ctx()
+                                    },
+                                    dbm,
+                                    *value,
+                                )?
+                            }
+                        }
+                        Expr::Literal(_) => self.key_expr_to_atom(
+                            crate::env::DbmCtx {
+                                file: def_file,
+                                ..env.dbm_ctx()
+                            },
+                            dbm,
+                            *value,
+                        )?,
+                        _ => Atom::Val(self.callee_place_to_caller(
+                            env,
+                            def_file,
+                            *value,
+                            formal_to_caller,
+                        )?),
+                    };
+                    Some(ProofPred::Contains {
+                        container: Atom::Val(c_place),
+                        key: k_atom,
+                        negated: false,
+                    })
+                }
+            },
             _ => None,
         }
     }
@@ -731,7 +802,18 @@ impl Checker<'_> {
             Expr::Path(path) => {
                 let id = self.resolve(path.span)?;
                 let &caller_e = formal_to_caller.get(&id)?;
-                self.resolve_place(env, caller_e)
+                if let Some(p) = self.resolve_place(env, caller_e) {
+                    return Some(p);
+                }
+                if let Expr::Call { callee, args } = &self.ast(env.ctx.file).expr(caller_e).value
+                    && let Expr::Path(cpath) = &self.ast(env.ctx.file).expr(*callee).value
+                    && let Some(cid) = self.resolve(cpath.span)
+                    && self.hir.intrinsic(cid) == Some(Intrinsic::Clone)
+                    && let [arg] = args.as_slice()
+                {
+                    return self.resolve_place(env, arg.value);
+                }
+                None
             }
             Expr::Member {
                 base,

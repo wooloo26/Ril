@@ -214,6 +214,76 @@ impl Checker<'_> {
                                 );
                             }
                         }
+                        crate::TypeRefinement::Pred(pred) => {
+                            let mut check_scratch = scratch.clone();
+                            let dctx = env.dbm_ctx();
+                            let goal = pred.map_atoms(&mut |a| match a {
+                                crate::RefinementAtom::SelfVal(steps) if steps.is_empty() => {
+                                    Some(atom.clone())
+                                }
+                                crate::RefinementAtom::SelfVal(steps) => {
+                                    if let Atom::Val(p) = &atom {
+                                        let mut sub = p.clone();
+                                        sub.path.extend(steps.iter().copied());
+                                        let sub_a = Atom::Val(sub);
+                                        check_scratch.ensure_atom(sub_a.clone());
+                                        Some(sub_a)
+                                    } else {
+                                        None
+                                    }
+                                }
+                                crate::RefinementAtom::SelfLen(steps) => {
+                                    if let Atom::Val(p) = &atom {
+                                        let mut sub = p.clone();
+                                        sub.path.extend(steps.iter().copied());
+                                        let sub_a = Atom::Len(sub);
+                                        check_scratch.ensure_atom(sub_a.clone());
+                                        Some(sub_a)
+                                    } else {
+                                        None
+                                    }
+                                }
+                                crate::RefinementAtom::Const(kc) => {
+                                    Some(Atom::KeyConst(kc.clone()))
+                                }
+                                crate::RefinementAtom::Bound(b) => {
+                                    let lin =
+                                        self.bound_expr_to_lin(dctx, &mut check_scratch, b)?;
+                                    match lin {
+                                        LinExpr::Const(0) => Some(Atom::Zero),
+                                        LinExpr::Const(c) => {
+                                            let t = check_scratch.fresh_temp();
+                                            check_scratch.add_eq(t.clone(), Atom::Zero, c);
+                                            Some(t)
+                                        }
+                                        LinExpr::Pos {
+                                            atom: ba,
+                                            offset: 0,
+                                        } => {
+                                            check_scratch.ensure_atom(ba.clone());
+                                            Some(ba)
+                                        }
+                                        LinExpr::Pos { atom: ba, offset } => {
+                                            let t = check_scratch.fresh_temp();
+                                            check_scratch.add_eq(t.clone(), ba, offset);
+                                            Some(t)
+                                        }
+                                        _ => None,
+                                    }
+                                }
+                            });
+                            if let Some(goal) = goal
+                                && !check_scratch.entails(&goal)
+                            {
+                                let mut diag = Diagnostic::error(
+                                    failure_code,
+                                    report_span,
+                                    format!("{msg_prefix} '{}'", norm.display(self.hir)),
+                                );
+                                self.attach_proof_failure_notes(&mut diag, &check_scratch, &goal);
+                                self.diagnostics.push(diag);
+                            }
+                        }
                         _ => {}
                     }
                 }

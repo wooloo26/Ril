@@ -465,7 +465,7 @@ fn anti_pattern_static_type_and_refinement_lints() -> Result<(), String> {
         "pub type OkSecondOrder = \\x: int, f: type(type(int) -> bool) -> bool, p: type(int) -> bool -> f<p> && p<x>\n",
         "pub type TooDeep = \\g: type(type(type(int) -> bool) -> bool) -> bool -> true\n",
         "pub fn bad_inline_and_chain(\n",
-        "    a: int |> In<(\\n: int -> n > 0)>,\n",
+        "    a: int |> in(\\n: int -> n > 0),\n",
         "    b: int |> P1 |> P2 |> P3 |> P4,\n",
         "    c: int |> P1 |> P2 |> P3,\n",
         ") -> int {\n",
