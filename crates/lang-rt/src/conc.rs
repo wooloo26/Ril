@@ -1459,7 +1459,7 @@ unsafe fn race_closures(rt: &mut Runtime, closures: &[Value], out_slot: u64) -> 
     #[cfg(miri)]
     {
         let first_clo = closures[0];
-        let val = unsafe { invoke_closure0(rt as *mut Runtime, first_clo) };
+        let val = unsafe { invoke_closure0(std::ptr::from_mut(rt), first_clo) };
         if out_slot != 0 {
             unsafe { *(out_slot as *mut u64) = val.0 };
         }
@@ -2036,6 +2036,6 @@ pub(crate) fn conc_blocking(rt: &mut Runtime, work_clo: Value) -> Value {
     }
     #[cfg(miri)]
     {
-        unsafe { invoke_closure0(rt as *mut Runtime, work_clo) }
+        unsafe { invoke_closure0(std::ptr::from_mut(rt), work_clo) }
     }
 }

@@ -1610,3 +1610,104 @@ pub unsafe fn chan_has_item_or_closed(handle: u64) -> bool {
     chan_release(slot_idx);
     ready
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lang_abi::value::SMALL_INT_MAX;
+
+    #[test]
+    fn channel_generational_handles_reclaim_on_close_rx_and_reject_stale_tx_under_miri() {
+        let cap = tag_small_int(2);
+        let h1 = unsafe { chan_new(cap, 0) };
+        assert_ne!(h1, 0);
+        let raw1 = untag_small_int(h1).expect("channel handle must be SmallInt");
+        assert!(((1i64 << CHAN_SLOT_BITS)..=SMALL_INT_MAX).contains(&raw1));
+
+        let v1 = tag_small_int(42);
+        let v2 = tag_small_int(99);
+        assert_eq!(
+            untag_small_int(unsafe { chan_send(h1, v1, 1) }),
+            Some(0),
+            "first try_send must succeed"
+        );
+        assert_eq!(
+            untag_small_int(unsafe { chan_send(h1, v2, 1) }),
+            Some(0),
+            "second try_send must succeed"
+        );
+        assert_eq!(
+            untag_small_int(unsafe { chan_send(h1, v1, 1) }),
+            Some(1),
+            "third try_send on full buffer must return Full (1)"
+        );
+
+        let mut seen = [0u64; 4];
+        let mut seen_len = 0usize;
+        unsafe {
+            visit_sync_roots(|v| {
+                if seen_len < seen.len() {
+                    seen[seen_len] = v;
+                    seen_len += 1;
+                }
+            });
+        }
+        assert!(seen[..seen_len].contains(&v1));
+        assert!(seen[..seen_len].contains(&v2));
+
+        let mut out = 0u64;
+        assert_eq!(
+            untag_small_int(unsafe { chan_recv_raw(h1, (&raw mut out) as u64, 1) }.0),
+            Some(0)
+        );
+        assert_eq!(out, v1);
+
+        // Close Rx WITHOUT calling close_tx: must reclaim ChanRing cleanly (no leak)
+        // and reject stale Tx operations safely without UAF.
+        unsafe { chan_close_rx(h1) };
+        assert_eq!(
+            untag_small_int(unsafe { chan_send(h1, v2, 1) }),
+            Some(2),
+            "stale Tx try_send after close_rx must report Closed (2)"
+        );
+        assert_eq!(
+            untag_small_int(unsafe { chan_send(h1, v2, 0) }),
+            Some(2),
+            "stale Tx blocking send after close_rx must report Closed (2)"
+        );
+
+        // Allocate a fresh channel: reuses the freed slot with a bumped generation,
+        // so stale handle `h1` must NOT alias `h2`.
+        let h2 = unsafe { chan_new(cap, 0) };
+        assert_ne!(h1, h2);
+        let raw2 = untag_small_int(h2).expect("reused handle must be SmallInt");
+        assert_eq!(
+            (raw1 as u64) & CHAN_SLOT_MASK,
+            (raw2 as u64) & CHAN_SLOT_MASK
+        );
+        assert_eq!(
+            untag_small_int(unsafe { chan_send(h1, v1, 1) }),
+            Some(2),
+            "stale handle must stay rejected even after slot reuse"
+        );
+        assert_eq!(untag_small_int(unsafe { chan_send(h2, v2, 1) }), Some(0));
+        unsafe { chan_close_tx(h2) };
+        assert_eq!(
+            untag_small_int(unsafe { chan_send(h2, v1, 1) }),
+            Some(2),
+            "try_send after close_tx must report Closed (2)"
+        );
+        let mut out2 = 0u64;
+        assert_eq!(
+            untag_small_int(unsafe { chan_recv_raw(h2, (&raw mut out2) as u64, 1) }.0),
+            Some(0)
+        );
+        assert_eq!(out2, v2);
+        assert_eq!(
+            untag_small_int(unsafe { chan_recv_raw(h2, (&raw mut out2) as u64, 1) }.0),
+            Some(2),
+            "try_recv on drained tx-closed channel must report Closed (2)"
+        );
+        unsafe { chan_close_rx(h2) };
+    }
+}
