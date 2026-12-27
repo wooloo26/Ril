@@ -1080,11 +1080,42 @@ pub fn walk_match_arm<'ast, V: AstVisitor<'ast> + ?Sized>(
     ast: &'ast Ast,
     arm: &'ast MatchArm,
 ) {
-    v.visit_pattern(ast, arm.pattern);
-    if let Some(guard) = &arm.guard {
-        v.visit_condition(ast, guard);
+    match arm {
+        MatchArm::Case {
+            pattern,
+            guard,
+            body,
+        } => {
+            v.visit_pattern(ast, *pattern);
+            if let Some(guard) = guard {
+                v.visit_condition(ast, guard);
+            }
+            v.visit_expr(ast, *body);
+        }
+        MatchArm::MetaRecur {
+            pattern,
+            source,
+            arms,
+            ..
+        } => {
+            v.visit_expr(ast, *source);
+            v.visit_pattern(ast, *pattern);
+            for inner in arms {
+                v.visit_match_arm(ast, inner);
+            }
+        }
+        MatchArm::MetaIf {
+            condition, yes, no, ..
+        } => {
+            v.visit_condition(ast, condition);
+            for inner in yes {
+                v.visit_match_arm(ast, inner);
+            }
+            for inner in no {
+                v.visit_match_arm(ast, inner);
+            }
+        }
     }
-    v.visit_expr(ast, arm.body);
 }
 
 pub fn walk_guard_arm<'ast, V: AstVisitor<'ast> + ?Sized>(

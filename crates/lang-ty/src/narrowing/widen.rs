@@ -318,19 +318,34 @@ impl Checker<'_> {
                     return Some(());
                 }
                 let mut joined: Option<Dbm> = None;
+                let mut ok = true;
                 for arm in arms {
-                    let mut arm_dbm = cur.clone();
-                    if let Some(guard) = &arm.guard
-                        && let Some(cond) = guard.as_single_expr()
-                    {
-                        self.widen_step_expr(wctx, &mut arm_dbm, cond, st)?;
-                        self.relate_proofs_in_dbm(wctx.dctx, &mut arm_dbm, cond, true);
-                    }
-                    self.widen_step_expr(wctx, &mut arm_dbm, arm.body, st)?;
-                    joined = Some(match joined {
-                        None => arm_dbm,
-                        Some(acc) => Dbm::join(&acc, &arm_dbm),
+                    arm.for_each_case(&mut |_, guard, body| {
+                        if !ok {
+                            return;
+                        }
+                        let mut arm_dbm = cur.clone();
+                        if let Some(guard) = guard
+                            && let Some(cond) = guard.as_single_expr()
+                        {
+                            if self.widen_step_expr(wctx, &mut arm_dbm, cond, st).is_none() {
+                                ok = false;
+                                return;
+                            }
+                            self.relate_proofs_in_dbm(wctx.dctx, &mut arm_dbm, cond, true);
+                        }
+                        if self.widen_step_expr(wctx, &mut arm_dbm, body, st).is_none() {
+                            ok = false;
+                            return;
+                        }
+                        joined = Some(match joined.take() {
+                            None => arm_dbm,
+                            Some(acc) => Dbm::join(&acc, &arm_dbm),
+                        });
                     });
+                    if !ok {
+                        return None;
+                    }
                 }
                 *cur = joined.unwrap_or_else(Dbm::unsat_state);
                 Some(())

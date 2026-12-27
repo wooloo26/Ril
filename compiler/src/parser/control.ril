@@ -36,9 +36,16 @@ use pkg/spans
 use pkg/token
 use pkg/token::(IdentKind, Kind, Kw, Word)
 
-pkg fn parse_recur_expr() @Parser -> !<Expr, Diagnostic> {
-    let start = State::bump_span()
+pkg fn parse_recur_expr(is_meta: bool, start: Span) @Parser -> !<Expr, Diagnostic> {
+    let _ = State::bump_span()
     if State::tight_text("(") {
+        if is_meta {
+            return Err(Diag::error(
+                Code::E0120,
+                start,
+                "'meta recur' is a compile-time unrolling loop, not a 'recur(...)' jump",
+            ))
+        }
         let _ = State::open_delim("(", ")", Layout::List)?
         let args = State::parse_list(")", \-> {
             let name = if ParseExpr::has_word_before_colon() {
@@ -57,6 +64,59 @@ pkg fn parse_recur_expr() @Parser -> !<Expr, Diagnostic> {
             Ok(RecurArg.{ name, mode, mode_span, value: val })
         })?
         return Ok(Expr::RecurJump(args))
+    }
+    if is_meta {
+        State::skip_lines()
+        if State::at_kind(Kind::At) {
+            return Err(Diag::error(
+                Code::E0120,
+                State::cur_span(),
+                "'@diverge' is not allowed on 'meta recur'",
+            ))
+        }
+        if !Lookahead::at_in_gen_clause() {
+            return Err(Diag::error(
+                Code::E0120,
+                State::cur_span(),
+                "'meta recur' requires a single compile-time iterator 'in(source) as pat'",
+            ))
+        }
+        let (mode, mode_span, pat, source) = ParseExpr::parse_in_gen_clause(false)?
+        State::skip_lines()
+        if State::is_text(",") {
+            return Err(Diag::error(
+                Code::E0120,
+                State::cur_span(),
+                "'meta recur' accepts a single 'in(source) as pat' iterator",
+            ))
+        }
+        if State::is_text("where") {
+            return Err(Diag::error(
+                Code::E0120,
+                State::cur_span(),
+                "'where' loop clauses are not allowed on 'meta recur'",
+            ))
+        }
+        let body = parse_block()?
+        State::continue_lines(\idx -> State::is_token_kind_at(idx, Kind::Keyword(Kw::Else)))
+        if State::is_text("else") {
+            return Err(Diag::error(
+                Code::E0120,
+                State::cur_span(),
+                "'else' exit block is not allowed on 'meta recur'",
+            ))
+        }
+        let meta_inits = [
+            RecurInit.{
+                is_iter: true,
+                value: source,
+                mode,
+                mode_span,
+                pattern: pat,
+            },
+        ]
+        let meta_spec = LoopSpec::(.{ invariants: [], helpers: [] })
+        return Ok(Expr::RecurLoop(true, false, meta_inits, meta_spec, body, None))
     }
     var allow_diverge = false
     if State::at_kind(Kind::At) {
@@ -150,7 +210,7 @@ pkg fn parse_recur_expr() @Parser -> !<Expr, Diagnostic> {
     } else {
         None
     }
-    Ok(Expr::RecurLoop(allow_diverge, inits, spec, body, exit))
+    Ok(Expr::RecurLoop(false, allow_diverge, inits, spec, body, exit))
 }
 
 pkg fn parse_if_expr(is_meta: bool) @Parser -> new !<Expr, Diagnostic> {
@@ -175,7 +235,7 @@ pkg fn parse_if_expr(is_meta: bool) @Parser -> new !<Expr, Diagnostic> {
     Ok(Expr::IfExpr(is_meta, cond, yes, no))
 }
 
-pkg fn parse_match_expr(is_meta: bool) @Parser -> new !<Expr, Diagnostic> {
+pkg fn parse_match_expr(is_meta: bool) @Parser -> !<Expr, Diagnostic> {
     let _ = State::bump_span()
     State::skip_lines()
     if State::is_text("{{") {
@@ -184,11 +244,69 @@ pkg fn parse_match_expr(is_meta: bool) @Parser -> new !<Expr, Diagnostic> {
     let mode = State::parse_mode(State::storage_modes())
     let value = ParseExpr::parse_expr()?
     State::skip_lines()
+    let arms = parse_match_arms_block()?
+    Ok(Expr::MatchExpr(is_meta, mode, value, arms))
+}
+
+fn parse_match_arms_block() @Parser -> new !<[]MatchArm, Diagnostic> {
     let _ = State::open_delim("{{", "}}", Layout::Block)?
     let _ = State::separators()
     let mut arms: []MatchArm = []
     recur @diverge {
         if !State::is_text("}}") {
+            Array::push(mut arms, parse_match_arm()?)
+            if State::separators() {
+                recur()
+            }
+        }
+    }
+    State::close_delim("}}")?
+    Ok(arms)
+}
+
+fn parse_match_arm() @Parser -> !<MatchArm, Diagnostic> {
+    match {
+        State::is_text("meta") && State::next_text() == "recur" -> {
+            let start = State::cur_span()
+            let _ = State::bump_span()
+            let _ = State::bump_span()
+            State::skip_lines()
+            if !Lookahead::at_in_gen_clause() {
+                return Err(Diag::error(
+                    Code::E0120,
+                    State::cur_span(),
+                    "'meta recur' inside 'match' requires 'in(source) as pat'",
+                ))
+            }
+            let (.., pat, source) = ParseExpr::parse_in_gen_clause(false)?
+            State::skip_lines()
+            let inner = parse_match_arms_block()?
+            Ok(MatchArm::MetaRecur(pat, source, inner, State::join_last(start)))
+        }
+        State::is_text("meta") && State::next_text() == "if" -> {
+            let start = State::cur_span()
+            let _ = State::bump_span()
+            let _ = State::bump_span()
+            let cond = parse_condition()?
+            State::skip_lines()
+            let yes = parse_match_arms_block()?
+            State::continue_lines(\idx -> State::is_token_kind_at(idx, Kind::Keyword(Kw::Else)))
+            let no: []MatchArm = if State::eat_text("else") {
+                State::skip_lines()
+                if State::is_text("if") || (State::is_text("meta") && State::next_text() == "if") {
+                    return Err(Diag::error(
+                        Code::E0120,
+                        State::cur_span(),
+                        "'else if' is not supported; use nested 'else {{ meta if ... }}'",
+                    ))
+                }
+                parse_match_arms_block()?
+            } else {
+                []
+            }
+            Ok(MatchArm::MetaIf(cond, yes, no, State::join_last(start)))
+        }
+        _ -> {
             if State::eat_text("|") {
                 State::skip_lines()
             }
@@ -202,42 +320,40 @@ pkg fn parse_match_expr(is_meta: bool) @Parser -> new !<Expr, Diagnostic> {
             State::require_text("->")?
             State::skip_lines()
             let body = ParseExpr::parse_expr()?
-            Array::push(mut arms, MatchArm.{ pattern: pat, guard, body })
-            if State::separators() {
-                recur()
-            }
+            Ok(MatchArm::Case(pat, guard, body))
         }
     }
-    State::close_delim("}}")?
-    Ok(Expr::MatchExpr(is_meta, mode, value, arms))
 }
 
-fn parse_guard_match_expr(is_meta: bool) @Parser -> new !<Expr, Diagnostic> {
+fn parse_guard_match_expr(is_meta: bool) @Parser -> !<Expr, Diagnostic> {
     let _ = State::open_delim("{{", "}}", Layout::Block)?
     let _ = State::separators()
-    let mut arms: []GuardArm = []
-    recur @diverge {
-        if !State::is_text("}}") {
-            let arm = if State::eat_text("_") {
-                State::continue_lines(\idx -> State::is_token_kind_at(idx, Kind::Arrow))
-                State::require_text("->")?
-                State::skip_lines()
-                GuardArm::Wildcard(ParseExpr::parse_expr()?)
-            } else {
-                let cond = parse_condition()?
-                State::continue_lines(\idx -> State::is_token_kind_at(idx, Kind::Arrow))
-                State::require_text("->")?
-                State::skip_lines()
-                GuardArm::Cond(cond, ParseExpr::parse_expr()?)
-            }
-            Array::push(mut arms, arm)
-            if State::separators() {
-                recur()
+    let frozen = {
+        let mut arms: []GuardArm = []
+        recur @diverge {
+            if !State::is_text("}}") {
+                let arm = if State::eat_text("_") {
+                    State::continue_lines(\idx -> State::is_token_kind_at(idx, Kind::Arrow))
+                    State::require_text("->")?
+                    State::skip_lines()
+                    GuardArm::Wildcard(ParseExpr::parse_expr()?)
+                } else {
+                    let cond = parse_condition()?
+                    State::continue_lines(\idx -> State::is_token_kind_at(idx, Kind::Arrow))
+                    State::require_text("->")?
+                    State::skip_lines()
+                    GuardArm::Cond(cond, ParseExpr::parse_expr()?)
+                }
+                Array::push(mut arms, arm)
+                if State::separators() {
+                    recur()
+                }
             }
         }
+        arms
     }
     State::close_delim("}}")?
-    Ok(Expr::GuardMatch(is_meta, arms))
+    Ok(Expr::GuardMatch(is_meta, frozen))
 }
 
 fn parse_condition() @Parser -> !<Condition, Diagnostic> {

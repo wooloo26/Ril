@@ -174,10 +174,7 @@ impl<'a> Builder<'_, 'a> {
                 if !self.span_free_of(tir.expr(*value).span, k_id) || arms.is_empty() {
                     return false;
                 }
-                arms.iter().all(|arm| {
-                    arm.guard_span.is_none_or(|g| self.span_free_of(g, k_id))
-                        && self.expr_is_strictly_tail_resumptive(arm.body, k_id)
-                })
+                self.match_arms_strictly_tail_resumptive(arms, k_id)
             }
             TirExpr::GuardMatch { arms, .. } => {
                 if arms.is_empty() {
@@ -197,6 +194,32 @@ impl<'a> Builder<'_, 'a> {
             }
             _ => false,
         }
+    }
+
+    fn match_arms_strictly_tail_resumptive(
+        &self,
+        arms: &[TirMatchArm],
+        k_id: DefinitionId,
+    ) -> bool {
+        !arms.is_empty()
+            && arms.iter().all(|arm| match arm {
+                TirMatchArm::Case {
+                    guard_span, body, ..
+                } => {
+                    guard_span.is_none_or(|s| self.span_free_of(s, k_id))
+                        && self.expr_is_strictly_tail_resumptive(*body, k_id)
+                }
+                TirMatchArm::MetaRecur { arms, .. } => {
+                    self.match_arms_strictly_tail_resumptive(arms, k_id)
+                }
+                TirMatchArm::MetaIf {
+                    cond_span, yes, no, ..
+                } => {
+                    self.span_free_of(*cond_span, k_id)
+                        && (yes.is_empty() || self.match_arms_strictly_tail_resumptive(yes, k_id))
+                        && (no.is_empty() || self.match_arms_strictly_tail_resumptive(no, k_id))
+                }
+            })
     }
 
     pub(super) fn lower_with_ctl(

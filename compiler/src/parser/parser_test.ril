@@ -240,11 +240,11 @@ fn parses_recur_diverge_modifier() -> () {
         Testing::fail("expected Expr stmt")
         return ()
     }
-    let Expr::RecurLoop(allow_diverge, ..) = Arena::expr(ast, loop_id).value else {
+    let Expr::RecurLoop(is_meta, allow_diverge, ..) = Arena::expr(ast, loop_id).value else {
         Testing::fail("expected RecurLoop")
         return ()
     }
-    Testing::assert(allow_diverge)
+    Testing::assert(!is_meta && allow_diverge)
 }
 
 meta(Testing::Test)
@@ -551,6 +551,41 @@ fn parses_data_first_in_gen_and_merged_recur_in() -> () {
         parse_err_code(
             56,
             "fn f(xs: []int) -> () {{ recur in(xs) as mut x {{ () }} }}\n",
+            FileKind::Module,
+        ),
+        Code::E0120,
+    )
+}
+
+meta(Testing::Test)
+fn parses_meta_recur_in_blocks_and_match() -> () {
+    let src = lines([
+        "fn demo<T>(v: T) -> str {{",
+        "    meta recur in(Meta::fields(<T>)) as f {{",
+        "        let _ = f.key",
+        "    }}",
+        "    match v {{",
+        "        meta recur in(Meta::sum_cases(<T>)) as c {{",
+        "            meta if c.arity == 0 {{",
+        "                T::[c.tag] -> c.tag",
+        "            }} else {{",
+        "                T::[c.tag](_) -> c.tag",
+        "            }}",
+        "        }}",
+        "    }}",
+        "}}",
+        "",
+    ])
+    let ast = parse_ok(57, src, FileKind::Module)
+    Testing::eq(len(Arena::items(ast)), 1)
+    Testing::eq(
+        parse_err_code(58, "fn f() -> () {{ meta recur 0 as i {{ () }} }}\n", FileKind::Module),
+        Code::E0120,
+    )
+    Testing::eq(
+        parse_err_code(
+            59,
+            "fn f() -> () {{ meta recur in(0..2) as i {{ () }} else {{ () }} }}\n",
             FileKind::Module,
         ),
         Code::E0120,

@@ -333,7 +333,7 @@ impl Checker<'_> {
             concrete.flags.require_concrete_types = true;
             match self.evaluate_static(&concrete, test) {
                 Ok(Value::Bool(taken)) => {
-                    self.staging.meta_if_decisions.insert(span, taken);
+                    self.staging.record_meta_if(span, taken);
                     return if taken {
                         self.assumption(&mut yes_env, condition, true);
                         let ty = self.expr(&mut yes_env, yes, expected);
@@ -400,7 +400,7 @@ impl Checker<'_> {
                         }
                         yes_env.generics_mut().values = concrete.generics.values.clone();
                     }
-                    self.staging.meta_if_decisions.insert(span, taken);
+                    self.staging.record_meta_if(span, taken);
                     return if taken {
                         let ty = self.expr(&mut yes_env, yes, expected);
                         env.merge_effects_from(&yes_env);
@@ -475,7 +475,7 @@ impl Checker<'_> {
             for (idx, arm) in arms.iter().enumerate() {
                 match arm {
                     syntax::GuardArm::Wildcard(body) => {
-                        self.staging.meta_match_decisions.insert(span, idx);
+                        self.staging.record_meta_match(span, idx);
                         let mut arm_env = remaining;
                         arm_env.flags.checking_fn_tail = check_tail;
                         let ty = self.expr(&mut arm_env, *body, expected);
@@ -509,7 +509,7 @@ impl Checker<'_> {
                             &mut bindings,
                         ) {
                             Ok(true) => {
-                                self.staging.meta_match_decisions.insert(span, idx);
+                                self.staging.record_meta_match(span, idx);
                                 let mut arm_env = remaining;
                                 arm_env.generics_mut().values = concrete.generics.values.clone();
                                 arm_env.flow.refinements = cond_env.flow.refinements;

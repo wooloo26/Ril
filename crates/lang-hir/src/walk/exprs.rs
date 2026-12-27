@@ -256,12 +256,25 @@ impl Walk<'_> {
                 }
             }
             Expr::RecurLoop {
+                is_meta,
                 inits,
                 spec,
                 body,
                 exit,
                 ..
             } => {
+                if *is_meta {
+                    for init in inits {
+                        self.expr(init.value);
+                    }
+                    self.frames.push(Frame::default());
+                    for init in inits {
+                        self.bind_pattern(init.pattern, false);
+                    }
+                    self.expr(*body);
+                    self.frames.pop();
+                    return;
+                }
                 for init in inits {
                     self.expr(init.value);
                 }
@@ -376,15 +389,7 @@ impl Walk<'_> {
             }
             Expr::Match { arms, value, .. } => {
                 self.expr(*value);
-                for arm in arms {
-                    self.frames.push(Frame::default());
-                    self.bind_pattern(arm.pattern, false);
-                    if let Some(guard) = &arm.guard {
-                        self.condition_items(guard);
-                    }
-                    self.expr(arm.body);
-                    self.frames.pop();
-                }
+                self.walk_match_arms(arms);
             }
             Expr::GuardMatch { arms, .. } => {
                 for arm in arms {
@@ -536,14 +541,22 @@ impl Walk<'_> {
                             self.visit_non_tail(ast, arg.value);
                         }
                     }
-                    Expr::RecurLoop { inits, exit, .. } => {
+                    Expr::RecurLoop {
+                        is_meta,
+                        inits,
+                        body,
+                        exit,
+                        ..
+                    } => {
                         for init in inits {
                             self.visit_non_tail(ast, init.value);
                         }
-                        if let Some(exit) = exit {
+                        if *is_meta {
+                            self.visit_non_tail(ast, *body);
+                        } else if let Some(exit) = exit {
                             self.visit_with_tail(ast, *exit, tail);
                         }
-                        // Inner `RecurLoop` validates its own body.
+                        // Inner runtime `RecurLoop` validates its own body.
                     }
                     Expr::Block {
                         statements,
@@ -563,12 +576,7 @@ impl Walk<'_> {
                     }
                     Expr::Match { value, arms, .. } => {
                         self.visit_non_tail(ast, *value);
-                        for arm in arms {
-                            if let Some(g) = &arm.guard {
-                                self.visit_condition_non_tail(ast, g);
-                            }
-                            self.visit_with_tail(ast, arm.body, tail);
-                        }
+                        self.visit_match_arms_tail(ast, arms, tail);
                     }
                     Expr::GuardMatch { arms, .. } => {
                         for arm in arms {
@@ -615,6 +623,35 @@ impl Walk<'_> {
                 }
             }
 
+            fn visit_match_arms_tail(
+                &mut self,
+                ast: &Ast,
+                arms: &[lang_syntax::syntax::MatchArm],
+                tail: bool,
+            ) {
+                for arm in arms {
+                    match arm {
+                        lang_syntax::syntax::MatchArm::Case { guard, body, .. } => {
+                            if let Some(g) = guard {
+                                self.visit_condition_non_tail(ast, g);
+                            }
+                            self.visit_with_tail(ast, *body, tail);
+                        }
+                        lang_syntax::syntax::MatchArm::MetaRecur { source, arms, .. } => {
+                            self.visit_non_tail(ast, *source);
+                            self.visit_match_arms_tail(ast, arms, tail);
+                        }
+                        lang_syntax::syntax::MatchArm::MetaIf {
+                            condition, yes, no, ..
+                        } => {
+                            self.visit_condition_non_tail(ast, condition);
+                            self.visit_match_arms_tail(ast, yes, tail);
+                            self.visit_match_arms_tail(ast, no, tail);
+                        }
+                    }
+                }
+            }
+
             fn visit_helpers_non_tail(&mut self, ast: &Ast, helpers: &[StmtId]) {
                 for &helper in helpers {
                     if let StmtKind::Binding(binding) = &ast.stmt(helper).value.kind {
@@ -634,6 +671,47 @@ impl Walk<'_> {
             in_tail,
         };
         checker.visit_expr(self.ast, id);
+    }
+
+    fn walk_match_arms(&mut self, arms: &[lang_syntax::syntax::MatchArm]) {
+        for arm in arms {
+            match arm {
+                lang_syntax::syntax::MatchArm::Case {
+                    pattern,
+                    guard,
+                    body,
+                } => {
+                    self.frames.push(Frame::default());
+                    self.bind_pattern(*pattern, false);
+                    if let Some(guard) = guard {
+                        self.condition_items(guard);
+                    }
+                    self.expr(*body);
+                    self.frames.pop();
+                }
+                lang_syntax::syntax::MatchArm::MetaRecur {
+                    pattern,
+                    source,
+                    arms,
+                    ..
+                } => {
+                    self.expr(*source);
+                    self.frames.push(Frame::default());
+                    self.bind_pattern(*pattern, false);
+                    self.walk_match_arms(arms);
+                    self.frames.pop();
+                }
+                lang_syntax::syntax::MatchArm::MetaIf {
+                    condition, yes, no, ..
+                } => {
+                    self.frames.push(Frame::default());
+                    self.condition_items(condition);
+                    self.walk_match_arms(yes);
+                    self.frames.pop();
+                    self.walk_match_arms(no);
+                }
+            }
+        }
     }
 
     pub(super) fn condition_items(&mut self, condition: &Condition) {

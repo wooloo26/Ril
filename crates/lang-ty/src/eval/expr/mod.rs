@@ -8,7 +8,7 @@ use lang_syntax::syntax::{
     self, Argument, Condition, Expr, ExprId, StmtKind, StringPart, Transfer,
 };
 
-use super::{Budget, Eval, Frame, Signal, defect, none, nonstatic, optional_payload};
+use super::{Budget, Eval, Frame, Place, Signal, defect, none, nonstatic, optional_payload};
 use crate::{
     GenericValue, Ty, Value, arithmetic,
     check::{Checker, Env},
@@ -130,7 +130,11 @@ impl Checker<'_> {
                         );
                         let represented = self.type_expr(&mut quoted, *ty);
                         if env.flags.require_concrete_types
-                            && represented.has_unresolved_static_type()
+                            && (represented.has_unresolved_static_type()
+                                || (env.flags.checking_mapped_dependent
+                                    && crate::check::any_ty(&represented, &mut |t| {
+                                        matches!(t, Ty::Unknown)
+                                    })))
                         {
                             return Err(Signal::Dependent(span));
                         }
@@ -320,7 +324,11 @@ impl Checker<'_> {
                 }
             }
             Expr::RecurLoop {
-                inits, body, exit, ..
+                is_meta,
+                inits,
+                body,
+                exit,
+                ..
             } => {
                 #[derive(Clone)]
                 enum SlotState {
@@ -492,6 +500,9 @@ impl Checker<'_> {
                                 slots.locals = saved_locals;
                                 return Err(defect(span, "iterator index out of bounds"));
                             };
+                            if *is_meta {
+                                self.map_static_bindings(&mut iter_env, init.pattern, &item);
+                            }
                             if !self.bind_pattern_value(
                                 &mut iter_env,
                                 slots,
@@ -632,19 +643,10 @@ impl Checker<'_> {
                 value, arms, mode, ..
             } => {
                 let mut subject = self.pattern_subject(env, slots, *value, fuel)?;
-                for arm in arms {
-                    let mut local = env.clone();
-                    if self.bind_pattern_value(&mut local, slots, arm.pattern, &subject, *mode)? {
-                        if let Some(guard) = &arm.guard
-                            && !self.eval_condition(&mut local, slots, guard, fuel)?
-                        {
-                            if let Some(place) = &subject.1 {
-                                subject.0 = place.slot(slots, false)?.clone();
-                            }
-                            continue;
-                        }
-                        return self.evaluate(&mut local, slots, arm.body, fuel);
-                    }
+                if let Some(found) =
+                    self.eval_match_arms(env, slots, arms, &mut subject, *mode, fuel)?
+                {
+                    return Ok(found);
                 }
                 Err(defect(span, "non-exhaustive static match"))
             }
@@ -1170,5 +1172,84 @@ impl Checker<'_> {
             return self.apply_static_type_fn_value(env, &base, &arg_vals, path.span, fuel);
         }
         Ok(base)
+    }
+
+    fn eval_match_arms(
+        &mut self,
+        env: &mut Env,
+        slots: &mut Frame,
+        arms: &[lang_syntax::syntax::MatchArm],
+        subject: &mut (Value, Option<Place>),
+        mode: lang_syntax::syntax::Mode,
+        fuel: &mut Budget,
+    ) -> Result<Option<Value>, Signal> {
+        use lang_syntax::syntax::MatchArm;
+        for arm in arms {
+            match arm {
+                MatchArm::Case {
+                    pattern,
+                    guard,
+                    body,
+                } => {
+                    let mut local = env.clone();
+                    if self.bind_pattern_value(&mut local, slots, *pattern, subject, mode)? {
+                        if let Some(guard) = guard
+                            && !self.eval_condition(&mut local, slots, guard, fuel)?
+                        {
+                            if let Some(place) = &subject.1 {
+                                subject.0 = place.slot(slots, false)?.clone();
+                            }
+                            continue;
+                        }
+                        return self.evaluate(&mut local, slots, *body, fuel).map(Some);
+                    }
+                }
+                MatchArm::MetaRecur {
+                    pattern,
+                    source,
+                    arms: inner,
+                    span,
+                } => {
+                    let items = self.eval_in_source_items(env, slots, *source, fuel)?;
+                    let outer_keys: std::collections::HashSet<_> =
+                        slots.locals.keys().copied().collect();
+                    for item in items {
+                        fuel.step(*span)?;
+                        let mut iter_env = env.clone();
+                        self.map_static_bindings(&mut iter_env, *pattern, &item);
+                        if !self.bind_pattern_value(
+                            &mut iter_env,
+                            slots,
+                            *pattern,
+                            &(item, None),
+                            lang_syntax::syntax::Mode::Plain,
+                        )? {
+                            slots.locals.retain(|k, _| outer_keys.contains(k));
+                            return Err(defect(*span, "irrefutable 'meta recur' pattern failed"));
+                        }
+                        let outcome =
+                            self.eval_match_arms(&mut iter_env, slots, inner, subject, mode, fuel);
+                        slots.locals.retain(|k, _| outer_keys.contains(k));
+                        if let Some(found) = outcome? {
+                            return Ok(Some(found));
+                        }
+                    }
+                }
+                MatchArm::MetaIf {
+                    condition, yes, no, ..
+                } => {
+                    let mut cond_env = env.clone();
+                    let taken = self.eval_condition(&mut cond_env, slots, condition, fuel)?;
+                    let branch = if taken { yes } else { no };
+                    let branch_env = if taken { &mut cond_env } else { &mut *env };
+                    if let Some(found) =
+                        self.eval_match_arms(branch_env, slots, branch, subject, mode, fuel)?
+                    {
+                        return Ok(Some(found));
+                    }
+                }
+            }
+        }
+        Ok(None)
     }
 }

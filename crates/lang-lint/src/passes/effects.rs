@@ -246,7 +246,9 @@ fn walk_expr_for_nested_decls(
         }
         Expr::Match { arms, .. } => {
             for arm in arms {
-                walk_expr_for_nested_decls(ctx, env, arm.body, inherited_tag, ctl_handlers);
+                arm.for_each_case(&mut |_, _, body| {
+                    walk_expr_for_nested_decls(ctx, env, body, inherited_tag, ctl_handlers);
+                });
             }
         }
         Expr::GuardMatch { arms, .. } => {
@@ -761,7 +763,9 @@ fn count_computation_nodes(ast: &Ast, expr_id: ExprId, has_recur: &mut bool, bra
             *branches += 1;
             count_computation_nodes(ast, *value, has_recur, branches);
             for arm in arms {
-                count_computation_nodes(ast, arm.body, has_recur, branches);
+                arm.for_each_case(&mut |_, _, body| {
+                    count_computation_nodes(ast, body, has_recur, branches);
+                });
             }
         }
         Expr::GuardMatch { arms, .. } => {
@@ -908,17 +912,7 @@ fn collect_ctl_handlers_expr(
         Expr::Match { value, arms, .. } => {
             collect_ctl_handlers_expr(typed, ast, *value, out);
             for arm in arms {
-                if let Some(g) = &arm.guard {
-                    for item in &g.items {
-                        match item {
-                            lang_syntax::syntax::ConditionItem::Expr(e)
-                            | lang_syntax::syntax::ConditionItem::Let { value: e, .. } => {
-                                collect_ctl_handlers_expr(typed, ast, *e, out);
-                            }
-                        }
-                    }
-                }
-                collect_ctl_handlers_expr(typed, ast, arm.body, out);
+                arm.for_each_expr(&mut |e| collect_ctl_handlers_expr(typed, ast, e, out));
             }
         }
         Expr::GuardMatch { arms, .. } => {
@@ -1114,14 +1108,34 @@ fn expr_is_strictly_tail_resumptive(
                 && expr_is_strictly_tail_resumptive(typed, ast, *no, k_id)
         }
         Expr::Match { value, arms, .. } => {
+            fn arms_tail_resumptive(
+                typed: &TypedProgram,
+                ast: &Ast,
+                arms: &[lang_syntax::syntax::MatchArm],
+                k_id: DefinitionId,
+            ) -> bool {
+                !arms.is_empty()
+                    && arms.iter().all(|arm| match arm {
+                        lang_syntax::syntax::MatchArm::Case { guard, body, .. } => {
+                            guard
+                                .as_ref()
+                                .is_none_or(|g| span_free_of(typed, g.span, k_id))
+                                && expr_is_strictly_tail_resumptive(typed, ast, *body, k_id)
+                        }
+                        lang_syntax::syntax::MatchArm::MetaRecur { arms, .. } => {
+                            arms_tail_resumptive(typed, ast, arms, k_id)
+                        }
+                        lang_syntax::syntax::MatchArm::MetaIf {
+                            condition, yes, no, ..
+                        } => {
+                            span_free_of(typed, condition.span, k_id)
+                                && (yes.is_empty() || arms_tail_resumptive(typed, ast, yes, k_id))
+                                && (no.is_empty() || arms_tail_resumptive(typed, ast, no, k_id))
+                        }
+                    })
+            }
             span_free_of(typed, ast.expr(*value).span, k_id)
-                && !arms.is_empty()
-                && arms.iter().all(|arm| {
-                    arm.guard
-                        .as_ref()
-                        .is_none_or(|g| span_free_of(typed, g.span, k_id))
-                        && expr_is_strictly_tail_resumptive(typed, ast, arm.body, k_id)
-                })
+                && arms_tail_resumptive(typed, ast, arms, k_id)
         }
         Expr::GuardMatch { arms, .. } => {
             !arms.is_empty()

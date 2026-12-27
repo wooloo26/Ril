@@ -246,12 +246,13 @@ pkg fn print_expr(id: ExprId) @Fmt -> DocId {
             no,
         ) -> Control::print_if(is_meta, condition, yes, no)
         Expr::RecurLoop(
+            is_meta,
             allow_diverge,
             inits,
             spec,
             body,
             exit,
-        ) -> Control::print_recur_loop(allow_diverge, inits, spec, (body, exit))
+        ) -> Control::print_recur_loop(is_meta, allow_diverge, inits, spec, (body, exit))
         Expr::RecurJump(args) -> Control::print_recur_jump(args, sp)
         Expr::MatchExpr(
             is_meta,

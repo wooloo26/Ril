@@ -292,16 +292,9 @@ pub(super) fn contains_control_transfer(ast: &Ast, id: ExprId) -> bool {
         }
         Expr::Match { value, arms, .. } => {
             contains_control_transfer(ast, *value)
-                || arms.iter().any(|a| {
-                    a.guard.as_ref().is_some_and(|g| {
-                        g.items.iter().any(|item| match item {
-                            lang_syntax::syntax::ConditionItem::Expr(e)
-                            | lang_syntax::syntax::ConditionItem::Let { value: e, .. } => {
-                                contains_control_transfer(ast, *e)
-                            }
-                        })
-                    }) || contains_control_transfer(ast, a.body)
-                })
+                || arms
+                    .iter()
+                    .any(|a| a.any_expr(&mut |e| contains_control_transfer(ast, e)))
         }
         Expr::GuardMatch { arms, .. } => arms.iter().any(|a| match a {
             lang_syntax::syntax::GuardArm::Cond { condition, body } => {

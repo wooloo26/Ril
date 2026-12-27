@@ -691,44 +691,68 @@ fn walk_expr(
             }
         }
         Expr::Match {
-            is_meta: false,
-            mode: Mode::Plain,
+            is_meta,
+            mode,
             value,
             arms,
         } => {
-            if !in_new_fn && ctx.may_fire(&registry::IDENTITY_MATCH) {
+            if !*is_meta
+                && *mode == Mode::Plain
+                && !in_new_fn
+                && ctx.may_fire(&registry::IDENTITY_MATCH)
+            {
                 check_identity_match(ctx, typed, ast, span, *value, arms);
             }
             walk_expr(ctx, env, *value, in_loop, false);
-            for arm in arms {
-                if let Some(g) = &arm.guard {
-                    for item in &g.items {
-                        match item {
-                            lang_syntax::syntax::ConditionItem::Expr(c)
-                            | lang_syntax::syntax::ConditionItem::Let { value: c, .. } => {
-                                walk_expr(ctx, env, *c, in_loop, false);
+            fn walk_match_arms(
+                ctx: &mut LintContext<'_>,
+                env: AccessEnv<'_>,
+                arms: &[lang_syntax::syntax::MatchArm],
+                in_loop: bool,
+                in_new_fn: bool,
+            ) {
+                for arm in arms {
+                    match arm {
+                        lang_syntax::syntax::MatchArm::Case { guard, body, .. } => {
+                            if let Some(g) = guard {
+                                for item in &g.items {
+                                    match item {
+                                        lang_syntax::syntax::ConditionItem::Expr(c)
+                                        | lang_syntax::syntax::ConditionItem::Let {
+                                            value: c,
+                                            ..
+                                        } => {
+                                            walk_expr(ctx, env, *c, in_loop, false);
+                                        }
+                                    }
+                                }
                             }
+                            walk_expr(ctx, env, *body, in_loop, in_new_fn);
+                        }
+                        lang_syntax::syntax::MatchArm::MetaRecur { source, arms, .. } => {
+                            walk_expr(ctx, env, *source, in_loop, false);
+                            walk_match_arms(ctx, env, arms, in_loop, in_new_fn);
+                        }
+                        lang_syntax::syntax::MatchArm::MetaIf {
+                            condition, yes, no, ..
+                        } => {
+                            for item in &condition.items {
+                                match item {
+                                    lang_syntax::syntax::ConditionItem::Expr(c)
+                                    | lang_syntax::syntax::ConditionItem::Let {
+                                        value: c, ..
+                                    } => {
+                                        walk_expr(ctx, env, *c, in_loop, false);
+                                    }
+                                }
+                            }
+                            walk_match_arms(ctx, env, yes, in_loop, in_new_fn);
+                            walk_match_arms(ctx, env, no, in_loop, in_new_fn);
                         }
                     }
                 }
-                walk_expr(ctx, env, arm.body, in_loop, in_new_fn);
             }
-        }
-        Expr::Match { value, arms, .. } => {
-            walk_expr(ctx, env, *value, in_loop, false);
-            for arm in arms {
-                if let Some(g) = &arm.guard {
-                    for item in &g.items {
-                        match item {
-                            lang_syntax::syntax::ConditionItem::Expr(c)
-                            | lang_syntax::syntax::ConditionItem::Let { value: c, .. } => {
-                                walk_expr(ctx, env, *c, in_loop, false);
-                            }
-                        }
-                    }
-                }
-                walk_expr(ctx, env, arm.body, in_loop, in_new_fn);
-            }
+            walk_match_arms(ctx, env, arms, in_loop, in_new_fn);
         }
         Expr::GuardMatch { arms, .. } => {
             for arm in arms {
@@ -819,16 +843,16 @@ fn check_identity_match(
     arms: &[lang_syntax::syntax::MatchArm],
 ) {
     use lang_syntax::syntax::Pattern;
-    if arms.len() != 2 || arms.iter().any(|a| a.guard.is_some()) {
+    if arms.len() != 2 {
         return;
     }
+    let (Some((a0_pat, None, a0_body)), Some((a1_pat, None, a1_body))) = (
+        arms.first().and_then(|a| a.as_case()),
+        arms.get(1).and_then(|a| a.as_case()),
+    ) else {
+        return;
+    };
     let scr_ty = typed.types.get(&ast.expr(scrutinee).span);
-    let Some((a0, a1)) = (arms.first(), arms.get(1)).into() else {
-        return;
-    };
-    let (Some(a0), Some(a1)) = (a0, a1) else {
-        return;
-    };
     let is_ctor_unit = |pat_id: lang_syntax::syntax::PatternId, ctor: &str| {
         matches!(
             &ast.pattern(pat_id).value,
@@ -865,17 +889,15 @@ fn check_identity_match(
             })
     };
     let is_opt_id = scr_ty.is_some_and(|t| t.is_option(&typed.hir))
-        && ((is_ctor_rebind(a0.pattern, a0.body, "Some")
-            && is_ctor_unit(a1.pattern, "None")
-            && is_path(a1.body, "None"))
-            || (is_ctor_unit(a0.pattern, "None")
-                && is_path(a0.body, "None")
-                && is_ctor_rebind(a1.pattern, a1.body, "Some")));
+        && ((is_ctor_rebind(a0_pat, a0_body, "Some")
+            && is_ctor_unit(a1_pat, "None")
+            && is_path(a1_body, "None"))
+            || (is_ctor_unit(a0_pat, "None")
+                && is_path(a0_body, "None")
+                && is_ctor_rebind(a1_pat, a1_body, "Some")));
     let is_res_id = scr_ty.is_some_and(|t| t.is_result(&typed.hir))
-        && ((is_ctor_rebind(a0.pattern, a0.body, "Ok")
-            && is_ctor_rebind(a1.pattern, a1.body, "Err"))
-            || (is_ctor_rebind(a0.pattern, a0.body, "Err")
-                && is_ctor_rebind(a1.pattern, a1.body, "Ok")));
+        && ((is_ctor_rebind(a0_pat, a0_body, "Ok") && is_ctor_rebind(a1_pat, a1_body, "Err"))
+            || (is_ctor_rebind(a0_pat, a0_body, "Err") && is_ctor_rebind(a1_pat, a1_body, "Ok")));
     if is_opt_id || is_res_id {
         ctx.report(
             &registry::IDENTITY_MATCH,

@@ -887,7 +887,6 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             NONE,
         ),
         prim("Meta", "sum_cases", Static, None, Some(SumCases), NONE),
-        prim("Meta", "dispatch", Both, None, Some(MetaDispatch), NONE),
         prim(
             "Meta",
             "type_kind",
@@ -2391,7 +2390,6 @@ mod tests {
             | Intrinsic::TypeName
             | Intrinsic::Fields
             | Intrinsic::SumCases
-            | Intrinsic::MetaDispatch
             | Intrinsic::CompileError
             | Intrinsic::MetaAssert
             | Intrinsic::Panic

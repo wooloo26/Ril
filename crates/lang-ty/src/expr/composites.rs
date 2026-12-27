@@ -1141,7 +1141,7 @@ impl Checker<'_> {
         Ty::Tuple(members)
     }
 
-    fn pattern_binding_defs(
+    pub(crate) fn pattern_binding_defs(
         &self,
         file: lang_source::span::FileId,
         pat_id: syntax::PatternId,

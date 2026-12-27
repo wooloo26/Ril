@@ -415,13 +415,15 @@ impl GenericLinearityWalker<'_> {
                 merge_read_sum(&mut reads, self.walk_expr(*value));
                 let mut arm_reads = BTreeMap::new();
                 for arm in arms {
-                    self.walk_pattern(arm.pattern);
-                    let mut one = BTreeMap::new();
-                    if let Some(g) = &arm.guard {
-                        self.walk_condition(g, &mut one);
-                    }
-                    merge_read_sum(&mut one, self.walk_expr(arm.body));
-                    merge_read_max(&mut arm_reads, one);
+                    arm.for_each_case(&mut |pat, guard, body| {
+                        self.walk_pattern(pat);
+                        let mut one = BTreeMap::new();
+                        if let Some(g) = guard {
+                            self.walk_condition(g, &mut one);
+                        }
+                        merge_read_sum(&mut one, self.walk_expr(body));
+                        merge_read_max(&mut arm_reads, one);
+                    });
                 }
                 merge_read_sum(&mut reads, arm_reads);
             }

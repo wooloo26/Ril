@@ -8,7 +8,7 @@ use lang_source::{
 use lang_syntax::syntax::{self, Condition, ExprId, MatchArm, PatternId};
 
 use super::{
-    AdtKind, GenericValue, Ty, TypedProgram, Value,
+    GenericValue, Ty, TypedProgram, Value,
     check::{Checker, Env, Phase, StagingEnv},
     eval::Signal,
 };
@@ -67,6 +67,7 @@ pub(super) struct StaticFold {
 pub(super) enum MappedKind {
     Record { key: ExprId },
     Tuple,
+    MetaRecur,
 }
 
 pub(super) struct StaticMapped {
@@ -89,12 +90,14 @@ pub(super) struct StaticGenericWrap {
     pub span: Span,
 }
 
-pub(super) struct StaticSumDispatch {
+pub(super) struct StaticMatchRecur {
     pub caller: StagingEnv,
-    pub subject: ExprId,
-    pub case_param: syntax::Parameter,
-    pub payload_param: syntax::Parameter,
-    pub body: ExprId,
+    pub iterable: ExprId,
+    pub pattern: PatternId,
+    pub arms: Vec<MatchArm>,
+    pub value: ExprId,
+    pub match_mode: syntax::Mode,
+    pub match_span: Span,
 }
 
 #[derive(Default)]
@@ -129,7 +132,7 @@ enum Site<'a> {
     Mapped(&'a StaticMapped),
     DynamicMember(&'a StaticDynamicMember),
     GenericWrap(&'a StaticGenericWrap),
-    SumDispatch(&'a StaticSumDispatch),
+    MatchRecur(&'a StaticMatchRecur),
 }
 
 impl Site<'_> {
@@ -142,7 +145,7 @@ impl Site<'_> {
             Self::Mapped(plan) => &plan.caller,
             Self::DynamicMember(plan) => &plan.caller,
             Self::GenericWrap(plan) => &plan.caller,
-            Self::SumDispatch(plan) => &plan.caller,
+            Self::MatchRecur(plan) => &plan.caller,
         }
     }
 }
@@ -341,7 +344,21 @@ impl TypedProgram {
                     }
                     return Ok(items);
                 }
+                MappedKind::MetaRecur => {
+                    let caller = realize_override(&plan.caller, statics, types);
+                    let mut checker = self.static_checker();
+                    return checker
+                        .eval_static_iterable_raw(&caller, plan.iterable, span)
+                        .map_err(|failure| failure.diagnostic(span));
+                }
             }
+        }
+        if let Some(plan) = self.staging.static_match_recurs.get(&span) {
+            let caller = realize_override(&plan.caller, statics, types);
+            let mut checker = self.static_checker();
+            return checker
+                .eval_static_iterable_raw(&caller, plan.iterable, span)
+                .map_err(|failure| failure.diagnostic(span));
         }
         if let Some(items) = self.staging.concrete_mapped.get(&span) {
             return Ok(items.clone());
@@ -509,6 +526,10 @@ impl TypedProgram {
                 let raw = checker.expr(&mut env, plan.body, None);
                 checker.finalize(&raw)
             }
+            MappedKind::MetaRecur => {
+                let raw = checker.expect(&mut env, plan.body, &Ty::Unit);
+                checker.finalize(&raw)
+            }
         };
         let raw_generic_args = checker.generic_arguments.take_local();
         let type_arguments = raw_generic_args
@@ -547,126 +568,46 @@ impl TypedProgram {
         }
     }
 
-    pub fn eval_sum_dispatch_cases(
+    pub fn specialize_match_recur_item(
         &self,
         span: Span,
-        statics: &BTreeMap<DefinitionId, Value>,
-        types: &BTreeMap<DefinitionId, Ty>,
-    ) -> Result<Vec<(String, usize)>, Diagnostic> {
-        if let Some(plan) = self.staging.static_sum_dispatches.get(&span) {
-            let caller = realize_override(&plan.caller, statics, types);
-            let mut checker = self.static_checker();
-            let subj_span = checker.ast(caller.ctx.file).expr(plan.subject).span;
-            let raw_ty = self
-                .types
-                .get(&subj_span)
-                .cloned()
-                .map(|t| t.specialize(types))
-                .unwrap_or(Ty::Unknown);
-            let norm = checker.normalize(&raw_ty).erased_base();
-            return match norm {
-                Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => Err(
-                    Diagnostic::error(Code::E0814, span, "unresolved sum type in Meta::dispatch"),
-                ),
-                Ty::Adt(adt) => {
-                    if adt.kind != AdtKind::Sum {
-                        return Err(Diagnostic::error(
-                            Code::E0301,
-                            span,
-                            "Meta::dispatch requires a sum type",
-                        ));
-                    }
-                    if !checker.is_fully_accessible_in(&adt, caller.effective_scope()) {
-                        return Err(Diagnostic::error(
-                            Code::E0308,
-                            span,
-                            "sum representation is sealed",
-                        ));
-                    }
-                    Ok(checker
-                        .sum_variants(&adt)
-                        .into_iter()
-                        .map(|(tag, payload)| (tag, payload.len()))
-                        .collect())
-                }
-                _ => Err(Diagnostic::error(
-                    Code::E0301,
-                    span,
-                    "Meta::dispatch requires a sum type",
-                )),
-            };
-        }
-        if let Some(cases) = self.staging.concrete_sum_dispatches.get(&span) {
-            return Ok(cases.clone());
-        }
-        Err(Diagnostic::error(
-            Code::E0814,
-            span,
-            "unresolved Meta::dispatch site",
-        ))
-    }
-
-    pub fn specialize_sum_dispatch_case(
-        &self,
-        span: Span,
-        tag: &str,
-        arity: usize,
+        item: &Value,
         statics: &BTreeMap<DefinitionId, Value>,
         types: &BTreeMap<DefinitionId, Ty>,
     ) -> Result<MappedIterationOverlay, Diagnostic> {
-        let Some(plan) = self.staging.static_sum_dispatches.get(&span) else {
+        let Some(plan) = self.staging.static_match_recurs.get(&span) else {
             return Ok(MappedIterationOverlay::default());
         };
         let mut env = realize_override(&plan.caller, statics, types);
         let mut checker = self.static_checker();
-        let subj_span = checker.ast(env.ctx.file).expr(plan.subject).span;
+        let mut bound = HashMap::new();
+        let _ = checker.value_pattern(&mut env, plan.pattern, item, &mut bound);
+        for (&def_id, val) in &bound {
+            env.generics_mut()
+                .values
+                .insert(def_id, GenericValue::Data(val.clone()));
+            let val_ty = Ty::literal_base(val);
+            if val_ty != Ty::Unknown {
+                checker.bindings.insert(def_id, val_ty);
+            }
+            checker.staging.meta_parameters.insert(def_id);
+        }
+        let val_span = checker.ast(env.ctx.file).expr(plan.value).span;
         let raw_ty = self
             .types
-            .get(&subj_span)
+            .get(&val_span)
             .cloned()
             .map(|t| t.specialize(types))
             .unwrap_or(Ty::Unknown);
-        let norm = checker.normalize(&raw_ty).erased_base();
-        let payload_ty = if let Ty::Adt(adt) = &norm {
-            let variants = checker.sum_variants(adt);
-            variants
-                .get(tag)
-                .map(|ps| match ps.as_slice() {
-                    [] => Ty::Unit,
-                    [one] => one.clone(),
-                    many => Ty::Tuple(many.iter().cloned().map(super::Member::plain).collect()),
-                })
-                .unwrap_or(Ty::Unknown)
-        } else {
-            Ty::Unknown
-        };
-        let case_ty = Ty::Record(
-            BTreeMap::from([
-                ("arity".into(), super::Member::plain(Ty::Int)),
-                ("tag".into(), super::Member::plain(Ty::Str)),
-            ]),
-            false,
+        let input_ty = checker.normalize(&raw_ty);
+        checker.check_match_arms_for_staging(
+            &mut env,
+            &plan.arms,
+            plan.match_mode,
+            plan.value,
+            &input_ty,
+            plan.match_span,
         );
-        let case_val = Value::Record(BTreeMap::from([
-            ("arity".into(), Value::Int(arity.into())),
-            ("tag".into(), Value::Str(tag.to_owned())),
-        ]));
-        let before_generics = env.generics.clone();
-        checker.bind_dispatch_param(&mut env, &plan.case_param, &case_ty, Some(&case_val));
-        checker.bind_dispatch_param(&mut env, &plan.payload_param, &payload_ty, None);
-        let bound: BTreeMap<DefinitionId, Value> = env
-            .generics
-            .values
-            .iter()
-            .filter_map(|(&k, v)| match v {
-                GenericValue::Data(val) if !before_generics.values.contains_key(&k) => {
-                    Some((k, val.clone()))
-                }
-                _ => None,
-            })
-            .collect();
-        env.frame.recur_frame = None;
-        let _ = checker.expr(&mut env, plan.body, None);
         if let Some(err) = std::mem::take(&mut checker.diagnostics)
             .into_iter()
             .find(|d| d.severity == lang_source::diag::Severity::Error)
@@ -704,7 +645,7 @@ impl TypedProgram {
             packed_tuple_payloads: checker.packed_tuple_payloads.into_local(),
             packed_tuple_patterns: checker.packed_tuple_patterns.into_local(),
             rest_pattern_skipped,
-            bound_statics: bound,
+            bound_statics: bound.into_iter().collect(),
             static_values: checker.staging.static_values.into_local(),
             body_ty: None,
         })
@@ -818,11 +759,11 @@ impl TypedProgram {
             .static_generic_wraps
             .iter()
             .map(|(&span, plan)| (span, Site::GenericWrap(plan)));
-        let sum_dispatches = self
+        let match_recurs = self
             .staging
-            .static_sum_dispatches
+            .static_match_recurs
             .iter()
-            .map(|(&span, plan)| (span, Site::SumDispatch(plan)));
+            .map(|(&span, plan)| (span, Site::MatchRecur(plan)));
         for (span, site) in calls
             .chain(folds)
             .chain(conds)
@@ -830,7 +771,7 @@ impl TypedProgram {
             .chain(mapped)
             .chain(dyn_members)
             .chain(generic_wraps)
-            .chain(sum_dispatches)
+            .chain(match_recurs)
         {
             sites
                 .entry(site.caller().staging_owner)
@@ -978,19 +919,18 @@ impl TypedProgram {
                             Ok(())
                         }
                     }
-                    Site::SumDispatch(_) => {
-                        match self.eval_sum_dispatch_cases(
+                    Site::MatchRecur(_) => {
+                        match self.eval_mapped_items(
                             span,
                             &site_context.values,
                             &site_context.types,
                         ) {
-                            Ok(cases) => {
+                            Ok(items) => {
                                 let mut outcome = Ok(());
-                                for (tag, arity) in cases {
-                                    if let Err(diag) = self.specialize_sum_dispatch_case(
+                                for item in &items {
+                                    if let Err(diag) = self.specialize_match_recur_item(
                                         span,
-                                        &tag,
-                                        arity,
+                                        item,
                                         &site_context.values,
                                         &site_context.types,
                                     ) && diag.code != Some(Code::E0814)
@@ -1125,7 +1065,10 @@ impl Checker<'_> {
                 expression,
                 arms: arms
                     .iter()
-                    .map(|arm| (arm.pattern, arm.guard.clone()))
+                    .filter_map(|arm| {
+                        arm.as_case()
+                            .map(|(pattern, guard, _)| (pattern, guard.cloned()))
+                    })
                     .collect(),
             },
         );

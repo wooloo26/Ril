@@ -481,28 +481,37 @@ pub(in crate::passes::typed) fn walk_expr(
             }
         }
         Expr::RecurLoop {
+            is_meta,
             inits,
             spec,
             body,
             exit,
             ..
         } => {
-            super::recur::check_recur_lints(ctx, env, clean_flags.file_path, expr_id);
+            if !*is_meta {
+                super::recur::check_recur_lints(ctx, env, clean_flags.file_path, expr_id);
+            }
             for init in inits {
                 walk_pattern(ctx, env, init.pattern);
                 walk_expr(ctx, env, init.value, clean_flags);
             }
-            let loop_flags = WalkFlags {
-                in_loop: true,
-                in_recur_body_direct: true,
-                ..clean_flags
+            let loop_flags = if *is_meta {
+                clean_flags
+            } else {
+                WalkFlags {
+                    in_loop: true,
+                    in_recur_body_direct: true,
+                    ..clean_flags
+                }
             };
             for &h in &spec.helpers {
                 super::walk_stmt(ctx, env, h, clean_flags.reset_fn());
             }
             walk_expr(ctx, env, *body, loop_flags);
-            super::recur::check_recur_string_accum(ctx, typed, ast, src, span, inits, *body);
-            super::recur::check_recur_array_concat(ctx, typed, ast, src, inits, *body);
+            if !*is_meta {
+                super::recur::check_recur_string_accum(ctx, typed, ast, src, span, inits, *body);
+                super::recur::check_recur_array_concat(ctx, typed, ast, src, inits, *body);
+            }
             if let Some(exit) = exit {
                 walk_expr(ctx, env, *exit, clean_flags);
             }
@@ -560,23 +569,74 @@ pub(in crate::passes::typed) fn walk_expr(
                 );
             }
             walk_expr(ctx, env, *value, clean_flags);
-            for arm in arms {
-                walk_pattern(ctx, env, arm.pattern);
-                if let Some(g) = &arm.guard {
-                    for item in &g.items {
-                        match item {
-                            lang_syntax::syntax::ConditionItem::Expr(c) => {
-                                walk_expr(ctx, env, *c, clean_flags);
+            fn walk_match_arms(
+                ctx: &mut LintContext<'_>,
+                env: TypedEnv<'_>,
+                arms: &[lang_syntax::syntax::MatchArm],
+                clean_flags: WalkFlags<'_>,
+            ) {
+                for arm in arms {
+                    match arm {
+                        lang_syntax::syntax::MatchArm::Case {
+                            pattern,
+                            guard,
+                            body,
+                        } => {
+                            walk_pattern(ctx, env, *pattern);
+                            if let Some(g) = guard {
+                                for item in &g.items {
+                                    match item {
+                                        lang_syntax::syntax::ConditionItem::Expr(c) => {
+                                            walk_expr(ctx, env, *c, clean_flags);
+                                        }
+                                        lang_syntax::syntax::ConditionItem::Let {
+                                            pattern,
+                                            value,
+                                            ..
+                                        } => {
+                                            walk_pattern(ctx, env, *pattern);
+                                            walk_expr(ctx, env, *value, clean_flags);
+                                        }
+                                    }
+                                }
                             }
-                            lang_syntax::syntax::ConditionItem::Let { pattern, value, .. } => {
-                                walk_pattern(ctx, env, *pattern);
-                                walk_expr(ctx, env, *value, clean_flags);
+                            walk_expr(ctx, env, *body, clean_flags);
+                        }
+                        lang_syntax::syntax::MatchArm::MetaRecur {
+                            pattern,
+                            source,
+                            arms,
+                            ..
+                        } => {
+                            walk_expr(ctx, env, *source, clean_flags);
+                            walk_pattern(ctx, env, *pattern);
+                            walk_match_arms(ctx, env, arms, clean_flags);
+                        }
+                        lang_syntax::syntax::MatchArm::MetaIf {
+                            condition, yes, no, ..
+                        } => {
+                            for item in &condition.items {
+                                match item {
+                                    lang_syntax::syntax::ConditionItem::Expr(c) => {
+                                        walk_expr(ctx, env, *c, clean_flags);
+                                    }
+                                    lang_syntax::syntax::ConditionItem::Let {
+                                        pattern,
+                                        value,
+                                        ..
+                                    } => {
+                                        walk_pattern(ctx, env, *pattern);
+                                        walk_expr(ctx, env, *value, clean_flags);
+                                    }
+                                }
                             }
+                            walk_match_arms(ctx, env, yes, clean_flags);
+                            walk_match_arms(ctx, env, no, clean_flags);
                         }
                     }
                 }
-                walk_expr(ctx, env, arm.body, clean_flags);
             }
+            walk_match_arms(ctx, env, arms, clean_flags);
         }
         Expr::GuardMatch { arms, .. } => {
             for arm in arms {

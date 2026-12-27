@@ -180,9 +180,6 @@ impl Checker<'_> {
                 DefinitionKind::Primitive(_) => {
                     use lang_hir::Intrinsic;
                     match self.hir.intrinsic(id) {
-                        Some(Intrinsic::MetaDispatch) => {
-                            self.eval_meta_dispatch(env, slots, args, span, fuel)
-                        }
                         Some(intrinsic @ (Intrinsic::MetaEmbedStr | Intrinsic::MetaEmbedBytes)) => {
                             let [path_arg] = args else {
                                 return Err(nonstatic(span));
@@ -540,85 +537,6 @@ impl Checker<'_> {
         match result {
             Ok(_) => updated.ok_or_else(|| nonstatic(span)),
             Err(signal) => Err(signal),
-        }
-    }
-
-    #[inline(never)]
-    fn eval_meta_dispatch(
-        &mut self,
-        env: &mut Env,
-        slots: &mut Frame,
-        args: &[Argument],
-        span: Span,
-        fuel: &mut Budget,
-    ) -> Eval {
-        let [value_arg, handler_arg] = args else {
-            return Err(nonstatic(span));
-        };
-        let subject = self.evaluate(env, slots, value_arg.value, fuel)?;
-        let Value::Tag(tag, values) = subject else {
-            return Err(Signal::Error(
-                Code::E0301,
-                span,
-                "Meta::dispatch requires a sum value",
-            ));
-        };
-        let (params, body) = match &self.ast(env.ctx.file).expr(handler_arg.value).value {
-            Expr::Closure { params, body, .. } => (params.clone(), *body),
-            _ => return Err(nonstatic(span)),
-        };
-        let [case_param, payload_param] = params.as_slice() else {
-            return Err(nonstatic(span));
-        };
-        fuel.step(span)?;
-        let arity = values.len();
-        let case_val = Value::Record(std::collections::BTreeMap::from([
-            ("arity".into(), Value::Int(arity.into())),
-            ("tag".into(), Value::Str(tag)),
-        ]));
-        let payload_val = match values.len() {
-            0 => Value::Unit,
-            1 => values.into_iter().next().unwrap_or(Value::Unit),
-            _ => Value::Tuple(values),
-        };
-        let mut local = env.clone();
-        let saved_locals = slots.locals.clone();
-        if let Some(pat) = case_param.pattern {
-            self.map_static_bindings(&mut local, pat, &case_val);
-            let _ = self.bind_pattern_value(
-                &mut local,
-                slots,
-                pat,
-                &(case_val, None),
-                syntax::Mode::Plain,
-            )?;
-        } else if let Some(name) = &case_param.name
-            && let Some(id) = self.resolve(name.span)
-        {
-            local
-                .generics_mut()
-                .values
-                .insert(id, GenericValue::Data(case_val.clone()));
-            slots.locals.insert(id, case_val);
-        }
-        if let Some(pat) = payload_param.pattern {
-            let _ = self.bind_pattern_value(
-                &mut local,
-                slots,
-                pat,
-                &(payload_val, None),
-                syntax::Mode::Plain,
-            )?;
-        } else if let Some(name) = &payload_param.name
-            && let Some(id) = self.resolve(name.span)
-        {
-            slots.locals.insert(id, payload_val);
-        }
-        let outcome = self.evaluate(&mut local, slots, body, fuel);
-        slots.locals = saved_locals;
-        match outcome {
-            Ok(v) | Err(Signal::Return(v)) => Ok(v),
-            Err(sig) => Err(sig),
         }
     }
 

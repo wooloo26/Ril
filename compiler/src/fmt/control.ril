@@ -143,13 +143,18 @@ pkg fn print_if(
 }
 
 pkg fn print_recur_loop(
+    is_meta: bool,
     allow_diverge: bool,
     via inits: []RecurInit,
     spec: LoopSpec,
     body_exit: (ExprId, ?ExprId),
 ) @Fmt -> DocId {
     let (body, exit) = body_exit
-    let mut parts: []DocId = [Context::text("recur")]
+    let mut parts: []DocId = if is_meta {
+        [Context::text("meta recur")]
+    } else {
+        [Context::text("recur")]
+    }
     if allow_diverge {
         Array::push(mut parts, Context::text(" @diverge"))
     }
@@ -268,42 +273,45 @@ pkg fn print_match(spec: MatchSpec) @Fmt -> DocId {
     }
     let open_start = Arena::expr(Fmt::ast(), spec.value).span.end
     Array::push(mut parts, FmtExpr::print_expr(spec.value))
+    Array::push(mut parts, print_match_arms_block(spec.arms, open_start, spec.sp.end))
+    Context::concat(ref parts)
+}
 
-    let na = len(spec.arms)
-    if na == 0 && !Fmt::has_comment_in(open_start, spec.sp.end) {
-        Array::push(mut parts, Context::text(" {{}}"))
-        return Context::concat(ref parts)
+fn match_arm_span(arm: MatchArm) @Fmt -> Span {
+    match arm {
+        MatchArm::Case(pat, _, body) ->
+            Spans::join(
+                Arena::pattern(Fmt::ast(), pat).span,
+                Arena::expr(Fmt::ast(), body).span,
+            )
+        MatchArm::MetaRecur(.., sp) | MatchArm::MetaIf(.., sp) -> sp
+    }
+}
+
+fn print_match_arms_block(arms: []MatchArm, open_start: int, block_end: int) @Fmt -> DocId {
+    let na = len(arms)
+    if na == 0 && !Fmt::has_comment_in(open_start, block_end) {
+        return Context::text(" {{}}")
     }
     let mut inner: []DocId = []
     var prev_end: ?int = None
     recur in(0..na) as idx {
-        let arm = spec.arms[idx]
-        let arm_span = Spans::join(
-            Arena::pattern(Fmt::ast(), arm.pattern).span,
-            Arena::expr(Fmt::ast(), arm.body).span,
-        )
+        let arm = arms[idx]
+        let arm_span = match_arm_span(arm)
         let next_lim = if idx + 1 < na {
-            let na_arm = spec.arms[idx + 1]
-            Spans::join(
-                Arena::pattern(Fmt::ast(), na_arm.pattern).span,
-                Arena::expr(Fmt::ast(), na_arm.body).span,
-            ).start
+            match_arm_span(arms[idx + 1]).start
         } else {
-            spec.sp.end
+            block_end
         }
         Context::push_braced_entry_prefix(mut inner, arm_span.start, prev_end)
         Array::push(mut inner, print_match_arm(arm))
         let end_line = Context::end_line_of(arm_span)
-        if let Some(trailing) = Fmt::emit_trailing_on_line(
-            end_line,
-            next_lim,
-        ) {
+        if let Some(trailing) = Fmt::emit_trailing_on_line(end_line, next_lim) {
             Array::push(mut inner, trailing)
         }
         prev_end = Some(arm_span.end)
     }
-    Array::push(mut parts, Context::finish_braced_block(mut inner, spec.sp.end, na > 0))
-    Context::concat(ref parts)
+    Context::finish_braced_block(mut inner, block_end, na > 0)
 }
 
 pkg fn print_guard_match(
@@ -469,27 +477,56 @@ fn print_condition(cond: Condition) @Fmt -> DocId {
 }
 
 fn print_match_arm(arm: MatchArm) @Fmt -> DocId {
-    let mut arm_parts: []DocId = [Pat::print_match_arm_pattern(arm.pattern)]
-    if let Some(g) = arm.guard {
-        Array::push(mut arm_parts, Context::text(" if "))
-        Array::push(mut arm_parts, print_condition(g))
-    }
-    let arrow = Context::text(" ->")
-    let body_is_block = match Arena::expr(Fmt::ast(), arm.body).value {
-        Expr::Block(..) | Expr::MatchExpr(..) | Expr::DeriveExpr(.., None) -> true
-        _ -> false
-    }
-    let body_doc = FmtExpr::print_expr(arm.body)
-    if body_is_block {
-        Array::push(mut arm_parts, arrow)
-        Array::push(mut arm_parts, Context::text(" "))
-        Array::push(mut arm_parts, body_doc)
-        Context::concat(ref arm_parts)
-    } else {
-        let l = Context::line()
-        let tail = Context::indent_concat([l, body_doc])
-        Array::push(mut arm_parts, Context::group_concat([arrow, tail]))
-        Context::concat(ref arm_parts)
+    match arm {
+        MatchArm::Case(pattern, guard, body) -> {
+            let mut arm_parts: []DocId = [Pat::print_match_arm_pattern(pattern)]
+            if let Some(g) = guard {
+                Array::push(mut arm_parts, Context::text(" if "))
+                Array::push(mut arm_parts, print_condition(g))
+            }
+            let arrow = Context::text(" ->")
+            let body_is_block = match Arena::expr(Fmt::ast(), body).value {
+                Expr::Block(..) | Expr::MatchExpr(..) | Expr::DeriveExpr(.., None) -> true
+                _ -> false
+            }
+            let body_doc = FmtExpr::print_expr(body)
+            if body_is_block {
+                Array::push(mut arm_parts, arrow)
+                Array::push(mut arm_parts, Context::text(" "))
+                Array::push(mut arm_parts, body_doc)
+                Context::concat(ref arm_parts)
+            } else {
+                let l = Context::line()
+                let tail = Context::indent_concat([l, body_doc])
+                Array::push(mut arm_parts, Context::group_concat([arrow, tail]))
+                Context::concat(ref arm_parts)
+            }
+        }
+        MatchArm::MetaRecur(pattern, source, inner, sp) -> {
+            let pat_end = Arena::pattern(Fmt::ast(), pattern).span.end
+            let mut parts: []DocId = [
+                Context::text("meta recur in("),
+                FmtExpr::print_expr(source),
+                Context::text(") as "),
+                Pat::print_pattern(pattern),
+            ]
+            Array::push(mut parts, print_match_arms_block(inner, pat_end, sp.end))
+            Context::concat(ref parts)
+        }
+        MatchArm::MetaIf(cond, yes, no, sp) -> {
+            let mut parts: []DocId = [Context::text("meta if "), print_condition(cond)]
+            let yes_end = if len(no) > 0 {
+                match_arm_span(no[0]).start
+            } else {
+                sp.end
+            }
+            Array::push(mut parts, print_match_arms_block(yes, cond.span.end, yes_end))
+            if len(no) > 0 {
+                Array::push(mut parts, Context::text(" else"))
+                Array::push(mut parts, print_match_arms_block(no, yes_end, sp.end))
+            }
+            Context::concat(ref parts)
+        }
     }
 }
 

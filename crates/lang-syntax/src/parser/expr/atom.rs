@@ -1,12 +1,12 @@
 use crate::{
     lexer::{IdentKind, Kind, Kw, Word},
-    syntax::{Expr, ExprId, InTarget, QuoteTarget, RecurArg, RecurInit, Transfer},
+    syntax::{Expr, ExprId, InTarget, QuoteTarget, Transfer},
 };
 use lang_source::diag::Code;
 
 use super::super::{Angle, Layout, Parser, Result};
 
-use super::{ARGUMENT, ExprContext, RANGE};
+use super::{ExprContext, RANGE};
 
 impl Parser<'_> {
     pub(in crate::parser) fn atom(&mut self, context: ExprContext) -> Result<ExprId> {
@@ -61,153 +61,14 @@ impl Parser<'_> {
                 self.bump();
                 self.match_expr(true)?
             }
+            "meta" if self.next_text() == "recur" => {
+                self.bump();
+                self.recur_expr(true, start)?
+            }
             "if" => self.if_expr(false, context)?,
             "in" => self.in_expr()?,
             "derive" => self.derive_expr()?,
-            "recur" => {
-                self.bump();
-                if self.tight("(") {
-                    self.open("(", ")", Layout::List)?;
-                    let args = self.list(")", |p| {
-                        let name = if p.current().kind.word().is_some()
-                            && p.peek_token(1).is_some_and(|t| t.kind == Kind::Colon)
-                        {
-                            let name = p.name(Some(Word::Value), false)?;
-                            p.require(":")?;
-                            p.skip_lines();
-                            Some(name)
-                        } else {
-                            None
-                        };
-                        let (mode, mode_span) = p.mode_spanned(ARGUMENT);
-                        let value = p.expression(
-                            1,
-                            ExprContext {
-                                allow_range: true,
-                                ..ExprContext::default()
-                            },
-                        )?;
-                        Ok(RecurArg {
-                            name,
-                            mode,
-                            mode_span,
-                            value,
-                        })
-                    })?;
-                    Expr::RecurJump { args }
-                } else {
-                    let mut allow_diverge = false;
-                    if self.current().kind == Kind::At {
-                        let is_tight_diverge = self.peek_token(1).is_some_and(|t| {
-                            t.tight_left
-                                && t.kind == Kind::Ident(IdentKind::Value)
-                                && self.next_text() == "diverge"
-                        });
-                        if !is_tight_diverge {
-                            return Err(self.error(
-                                Code::E0120,
-                                self.current().span,
-                                "expected '@diverge' after 'recur'",
-                            ));
-                        }
-                        self.bump();
-                        self.bump();
-                        allow_diverge = true;
-                        if self.tight("(") {
-                            return Err(self.error(
-                                Code::E0120,
-                                self.current().span,
-                                "'@diverge' is only allowed on a 'recur' loop header, not a 'recur(...)' jump",
-                            ));
-                        }
-                    }
-                    self.skip_lines();
-                    let mut inits = Vec::new();
-                    if !self.is("{") && !self.is("where") {
-                        loop {
-                            if self.at_in_gen_clause() {
-                                let (mode, mode_span, pattern, source) =
-                                    self.parse_in_gen_clause(true)?;
-                                inits.push(RecurInit {
-                                    is_iter: true,
-                                    value: source,
-                                    mode,
-                                    mode_span,
-                                    pattern,
-                                });
-                            } else {
-                                let started_with_paren = self.is("(");
-                                let (mode, mode_span) = self.mode_spanned(ARGUMENT);
-                                let value = self.expression(
-                                    1,
-                                    ExprContext {
-                                        stop_at_as: true,
-                                        allow_range: true,
-                                        ..ExprContext::default()
-                                    },
-                                )?;
-                                if !self.is("as") && started_with_paren && inits.is_empty() {
-                                    return Err(self.error(
-                                        Code::E0124,
-                                        self.current().span,
-                                        "missing 'as' in recur initializer (recur jump requires tight 'recur(...)')",
-                                    ));
-                                }
-                                self.require("as")?;
-                                self.skip_lines();
-                                let pattern = self.pattern_for_recur()?;
-                                if let Some(var_span) = Self::pattern_var_span(&self.ast, pattern) {
-                                    return Err(self.error(
-                                        Code::E0120,
-                                        var_span,
-                                        "'var' is not allowed on recur state bindings; update state via recur(...)",
-                                    ));
-                                }
-                                inits.push(RecurInit {
-                                    is_iter: false,
-                                    value,
-                                    mode,
-                                    mode_span,
-                                    pattern,
-                                });
-                            }
-                            if !self.eat(",") {
-                                break;
-                            }
-                            self.skip_lines();
-                            if self.is("{") || self.is("where") {
-                                break;
-                            }
-                        }
-                    }
-                    if allow_diverge && inits.iter().any(|init| init.is_iter) {
-                        return Err(self.error(
-                            Code::E0120,
-                            start,
-                            "'@diverge' is not allowed on 'recur' with 'in(...)' iterators because iteration is guaranteed to terminate",
-                        ));
-                    }
-                    let spec = self.loop_spec()?;
-                    let body = self.block()?;
-                    self.continue_lines(|rest| {
-                        rest.first()
-                            .is_some_and(|t| t.kind == Kind::Keyword(Kw::Else))
-                    });
-                    let exit = if self.eat("else") {
-                        self.skip_lines();
-                        Some(self.block()?)
-                    } else {
-                        None
-                    };
-                    Expr::RecurLoop {
-                        allow_diverge,
-                        inits,
-                        spec,
-                        body,
-                        exit,
-                    }
-                }
-            }
+            "recur" => self.recur_expr(false, start)?,
             "match" => self.match_expr(false)?,
             "with" => {
                 return Err(self.error(

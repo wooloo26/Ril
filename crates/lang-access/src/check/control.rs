@@ -25,7 +25,7 @@ impl Analyzer<'_> {
         if mode == Mode::Via
             && !arms
                 .iter()
-                .any(|arm| Self::pattern_has_binding(ast, arm.pattern))
+                .any(|arm| arm.any_case(&mut |pat, _, _| Self::pattern_has_binding(ast, pat)))
         {
             if ctx.via.is_empty() && !ctx.member_via {
                 self.error(Code::E0412, span, "match via requires a mode template");
@@ -41,118 +41,283 @@ impl Analyzer<'_> {
         let mut missed = Some(BTreeSet::new());
         let mut alternatives = Vec::new();
         let mut output = None;
-        for (index, arm) in arms.iter().enumerate() {
-            let Some(prefix) = missed else { break };
-            let tests = self
-                .pattern_tests(ctx, &before, arm.pattern, value)
-                .after(&prefix);
-            missed = tests.missed;
-            let Some(inspected) = tests.matched else {
-                continue;
-            };
-            let mut inside = before.clone();
-            inside.mark_inspected(inspected);
-            inside.take_choice(span, index);
-            let mut local_ctx = ctx.clone();
-            local_ctx.scope = ast.pattern(arm.pattern).span.join(ast.expr(arm.body).span);
-            let storage = Storage {
+        let mut choice_idx = 0usize;
+        self.match_value_arms(
+            ctx,
+            &before,
+            value,
+            MatchSpec {
                 mode,
-                ..Storage::default()
-            };
-            self.bind(
-                &local_ctx,
-                &mut inside,
-                arm.pattern,
-                &storage,
-                value.clone(),
-                BindingSite::ScopedPattern,
-            );
-            if let Some(guard) = &arm.guard {
-                let consumed_before = inside.linear_consumed.len();
-                let pre_guard_linear: std::collections::BTreeSet<_> =
-                    inside.pending_linear().cloned().collect();
-                let mut guard_takes_arm = true;
-                let mut guard_always_true = true;
-                for item in &guard.items {
-                    match item {
-                        lang_syntax::syntax::ConditionItem::Expr(expr) => {
-                            self.expr(&mut local_ctx, &mut inside, *expr);
-                            if inside.linear_consumed.len() > consumed_before {
-                                self.error(
-                                    Code::E0548,
-                                    ast.expr(*expr).span,
-                                    "match guard cannot consume a must-consume value",
-                                );
-                            }
-                            let truth = self.literal_bool(&local_ctx, *expr);
-                            if truth != Some(true) {
-                                guard_always_true = false;
-                                if !inside.no_continuation {
-                                    self.check_linear(&inside, &pre_guard_linear);
-                                }
-                            }
-                            if truth == Some(false) {
-                                guard_takes_arm = false;
-                                break;
-                            }
-                        }
-                        lang_syntax::syntax::ConditionItem::Let {
-                            mode,
-                            pattern,
-                            value,
-                            ..
-                        } => {
-                            guard_always_true = false;
-                            let val = self.expr(&mut local_ctx, &mut inside, *value);
-                            if inside.linear_consumed.len() > consumed_before {
-                                self.error(
-                                    Code::E0548,
-                                    ast.expr(*value).span,
-                                    "match guard cannot consume a must-consume value",
-                                );
-                            }
-                            if !inside.no_continuation {
-                                self.check_linear(&inside, &pre_guard_linear);
-                            }
-                            self.check_via_pattern(&local_ctx, *pattern, *mode);
-                            if !self.bind_on_match(
-                                &local_ctx,
-                                &mut inside,
-                                *pattern,
-                                &Storage {
-                                    mode: *mode,
-                                    ..Storage::default()
-                                },
-                                &val,
-                                BindingSite::ScopedPattern,
-                            ) {
-                                guard_takes_arm = false;
-                                break;
-                            }
-                        }
-                    }
-                }
-                if !guard_always_true && !inside.no_continuation {
-                    missed = results::alternatives(missed, Some(inside.inspected.clone()));
-                }
-                if !guard_takes_arm {
-                    continue;
-                }
-            }
-            self.consume_dbm_drained_containers(&mut inside, ast.expr(arm.body).span);
-            let body = self.eval_expr_or_exit(&mut local_ctx, &mut inside, arm.body, exit);
-            let prior = ctx.return_values.len();
-            ctx.return_values
-                .extend(local_ctx.return_values.into_iter().skip(prior));
-            if self.ty(ast.expr(arm.body).span) != &Ty::Never && !inside.no_continuation {
-                output = Some(
-                    output.map_or_else(|| body.clone(), |value: Datum| value.joined(body.clone())),
-                );
-                alternatives.push(inside);
-            }
-        }
+                arms,
+                span,
+                exit,
+            },
+            &mut missed,
+            &mut alternatives,
+            &mut output,
+            &mut choice_idx,
+        );
         ledger.merge(&before, &alternatives);
         output.unwrap_or_default()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn match_value_arms(
+        &mut self,
+        ctx: &mut Context,
+        before: &Ledger,
+        value: &Datum,
+        spec: MatchSpec<'_>,
+        missed: &mut Option<BTreeSet<ResultOccurrence>>,
+        alternatives: &mut Vec<Ledger>,
+        output: &mut Option<Datum>,
+        choice_idx: &mut usize,
+    ) {
+        let MatchSpec {
+            mode,
+            arms,
+            span,
+            exit,
+        } = spec;
+        let ast = self.ast(ctx.file);
+        for arm in arms {
+            match arm {
+                MatchArm::MetaRecur {
+                    pattern,
+                    arms: inner,
+                    span: mr_span,
+                    ..
+                } => {
+                    if self
+                        .program
+                        .staging
+                        .concrete_mapped
+                        .get(mr_span)
+                        .is_some_and(Vec::is_empty)
+                    {
+                        continue;
+                    }
+                    let mut scoped_before = before.clone();
+                    self.bind(
+                        ctx,
+                        &mut scoped_before,
+                        *pattern,
+                        &Storage::default(),
+                        Datum::default(),
+                        BindingSite::ScopedPattern,
+                    );
+                    let prior_alts = alternatives.len();
+                    self.match_value_arms(
+                        ctx,
+                        &scoped_before,
+                        value,
+                        MatchSpec {
+                            mode,
+                            arms: inner,
+                            span,
+                            exit,
+                        },
+                        missed,
+                        alternatives,
+                        output,
+                        choice_idx,
+                    );
+                    for alt in alternatives.iter_mut().skip(prior_alts) {
+                        alt.slots.retain(|id, _| before.slots.contains_key(id));
+                    }
+                }
+                MatchArm::MetaIf {
+                    yes,
+                    no,
+                    span: mi_span,
+                    ..
+                } => match self.program.staging.meta_if_decisions.get(mi_span).copied() {
+                    Some(true) => self.match_value_arms(
+                        ctx,
+                        before,
+                        value,
+                        MatchSpec {
+                            mode,
+                            arms: yes,
+                            span,
+                            exit,
+                        },
+                        missed,
+                        alternatives,
+                        output,
+                        choice_idx,
+                    ),
+                    Some(false) => self.match_value_arms(
+                        ctx,
+                        before,
+                        value,
+                        MatchSpec {
+                            mode,
+                            arms: no,
+                            span,
+                            exit,
+                        },
+                        missed,
+                        alternatives,
+                        output,
+                        choice_idx,
+                    ),
+                    None => {
+                        self.match_value_arms(
+                            ctx,
+                            before,
+                            value,
+                            MatchSpec {
+                                mode,
+                                arms: yes,
+                                span,
+                                exit,
+                            },
+                            missed,
+                            alternatives,
+                            output,
+                            choice_idx,
+                        );
+                        self.match_value_arms(
+                            ctx,
+                            before,
+                            value,
+                            MatchSpec {
+                                mode,
+                                arms: no,
+                                span,
+                                exit,
+                            },
+                            missed,
+                            alternatives,
+                            output,
+                            choice_idx,
+                        );
+                    }
+                },
+                MatchArm::Case {
+                    pattern,
+                    guard,
+                    body: arm_body,
+                } => {
+                    let index = *choice_idx;
+                    *choice_idx += 1;
+                    let Some(prefix) = missed.clone() else { break };
+                    let tests = self
+                        .pattern_tests(ctx, before, *pattern, value)
+                        .after(&prefix);
+                    *missed = tests.missed;
+                    let Some(inspected) = tests.matched else {
+                        continue;
+                    };
+                    let mut inside = before.clone();
+                    inside.mark_inspected(inspected);
+                    inside.take_choice(span, index);
+                    let mut local_ctx = ctx.clone();
+                    local_ctx.scope = ast.pattern(*pattern).span.join(ast.expr(*arm_body).span);
+                    let storage = Storage {
+                        mode,
+                        ..Storage::default()
+                    };
+                    self.bind(
+                        &local_ctx,
+                        &mut inside,
+                        *pattern,
+                        &storage,
+                        value.clone(),
+                        BindingSite::ScopedPattern,
+                    );
+                    if let Some(guard) = guard {
+                        let consumed_before = inside.linear_consumed.len();
+                        let pre_guard_linear: std::collections::BTreeSet<_> =
+                            inside.pending_linear().cloned().collect();
+                        let mut guard_takes_arm = true;
+                        let mut guard_always_true = true;
+                        for item in &guard.items {
+                            match item {
+                                lang_syntax::syntax::ConditionItem::Expr(expr) => {
+                                    self.expr(&mut local_ctx, &mut inside, *expr);
+                                    if inside.linear_consumed.len() > consumed_before {
+                                        self.error(
+                                            Code::E0548,
+                                            ast.expr(*expr).span,
+                                            "match guard cannot consume a must-consume value",
+                                        );
+                                    }
+                                    let truth = self.literal_bool(&local_ctx, *expr);
+                                    if truth != Some(true) {
+                                        guard_always_true = false;
+                                        if !inside.no_continuation {
+                                            self.check_linear(&inside, &pre_guard_linear);
+                                        }
+                                    }
+                                    if truth == Some(false) {
+                                        guard_takes_arm = false;
+                                        break;
+                                    }
+                                }
+                                lang_syntax::syntax::ConditionItem::Let {
+                                    mode,
+                                    pattern,
+                                    value,
+                                    ..
+                                } => {
+                                    guard_always_true = false;
+                                    let val = self.expr(&mut local_ctx, &mut inside, *value);
+                                    if inside.linear_consumed.len() > consumed_before {
+                                        self.error(
+                                            Code::E0548,
+                                            ast.expr(*value).span,
+                                            "match guard cannot consume a must-consume value",
+                                        );
+                                    }
+                                    if !inside.no_continuation {
+                                        self.check_linear(&inside, &pre_guard_linear);
+                                    }
+                                    self.check_via_pattern(&local_ctx, *pattern, *mode);
+                                    if !self.bind_on_match(
+                                        &local_ctx,
+                                        &mut inside,
+                                        *pattern,
+                                        &Storage {
+                                            mode: *mode,
+                                            ..Storage::default()
+                                        },
+                                        &val,
+                                        BindingSite::ScopedPattern,
+                                    ) {
+                                        guard_takes_arm = false;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        if !guard_always_true && !inside.no_continuation {
+                            *missed = results::alternatives(
+                                missed.clone(),
+                                Some(inside.inspected.clone()),
+                            );
+                        }
+                        if !guard_takes_arm {
+                            continue;
+                        }
+                    }
+                    self.consume_dbm_drained_containers(&mut inside, ast.expr(*arm_body).span);
+                    let body = self.eval_expr_or_exit(&mut local_ctx, &mut inside, *arm_body, exit);
+                    let prior = ctx.return_values.len();
+                    ctx.return_values
+                        .extend(local_ctx.return_values.into_iter().skip(prior));
+                    if self.ty(ast.expr(*arm_body).span) != &Ty::Never && !inside.no_continuation {
+                        *output = Some(
+                            output
+                                .take()
+                                .map_or_else(|| body.clone(), |v: Datum| v.joined(body.clone())),
+                        );
+                        alternatives.push(inside);
+                    }
+                }
+            }
+        }
     }
 
     pub(super) fn condition(

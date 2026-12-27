@@ -837,45 +837,99 @@ fn walk_expr(ctx: &mut LintContext<'_>, env: SyntaxEnv<'_>, expr_id: ExprId, nes
             }
         }
         Expr::Match { value, arms, .. } => {
-            let next_nesting = nesting + 1;
-            check_redundant_parens_on(ctx, file_id, ast, src, *value, "match scrutinee");
-            walk_expr(ctx, env, *value, nesting);
-            for arm in arms {
-                walk_pattern(ctx, file_id, ast, src, arm.pattern);
-                if ctx.may_fire(&registry::LARGE_MATCH_ARM) {
-                    let body_span = ast.expr(arm.body).span;
-                    let arm_lines = src
-                        .get(body_span.start..body_span.end)
-                        .map_or(0, |s| s.lines().count());
-                    if arm_lines > ctx.config.options.max_match_arm_lines {
-                        ctx.report(
-                            &registry::LARGE_MATCH_ARM,
-                            ast.pattern(arm.pattern).span.join(body_span),
-                            format!(
-                                "match arm spans {arm_lines} lines (max configured: {})",
-                                ctx.config.options.max_match_arm_lines
-                            ),
-                        )
-                        .with_help(
-                            "extract arm body into a `where` helper: `Pat(x) -> handle_pat(x)`",
-                        );
-                    }
-                }
-                if let Some(g) = &arm.guard {
-                    for item in &g.items {
-                        match item {
-                            lang_syntax::syntax::ConditionItem::Expr(c) => {
-                                walk_expr(ctx, env, *c, next_nesting);
+            fn walk_match_arms(
+                ctx: &mut LintContext<'_>,
+                env: SyntaxEnv<'_>,
+                arms: &[lang_syntax::syntax::MatchArm],
+                next_nesting: usize,
+            ) {
+                let SyntaxEnv {
+                    file_id, ast, src, ..
+                } = env;
+                for arm in arms {
+                    match arm {
+                        lang_syntax::syntax::MatchArm::Case {
+                            pattern,
+                            guard,
+                            body,
+                        } => {
+                            walk_pattern(ctx, file_id, ast, src, *pattern);
+                            if ctx.may_fire(&registry::LARGE_MATCH_ARM) {
+                                let body_span = ast.expr(*body).span;
+                                let arm_lines = src
+                                    .get(body_span.start..body_span.end)
+                                    .map_or(0, |s| s.lines().count());
+                                if arm_lines > ctx.config.options.max_match_arm_lines {
+                                    ctx.report(
+                                        &registry::LARGE_MATCH_ARM,
+                                        ast.pattern(*pattern).span.join(body_span),
+                                        format!(
+                                            "match arm spans {arm_lines} lines (max configured: {})",
+                                            ctx.config.options.max_match_arm_lines
+                                        ),
+                                    )
+                                    .with_help(
+                                        "extract arm body into a `where` helper: `Pat(x) -> handle_pat(x)`",
+                                    );
+                                }
                             }
-                            lang_syntax::syntax::ConditionItem::Let { pattern, value, .. } => {
-                                walk_expr(ctx, env, *value, next_nesting);
-                                walk_pattern(ctx, file_id, ast, src, *pattern);
+                            if let Some(g) = guard {
+                                for item in &g.items {
+                                    match item {
+                                        lang_syntax::syntax::ConditionItem::Expr(c) => {
+                                            walk_expr(ctx, env, *c, next_nesting);
+                                        }
+                                        lang_syntax::syntax::ConditionItem::Let {
+                                            pattern,
+                                            value,
+                                            ..
+                                        } => {
+                                            walk_expr(ctx, env, *value, next_nesting);
+                                            walk_pattern(ctx, file_id, ast, src, *pattern);
+                                        }
+                                    }
+                                }
                             }
+                            walk_expr(ctx, env, *body, next_nesting);
+                        }
+                        lang_syntax::syntax::MatchArm::MetaRecur {
+                            pattern,
+                            source,
+                            arms,
+                            ..
+                        } => {
+                            walk_expr(ctx, env, *source, next_nesting);
+                            walk_pattern(ctx, file_id, ast, src, *pattern);
+                            walk_match_arms(ctx, env, arms, next_nesting);
+                        }
+                        lang_syntax::syntax::MatchArm::MetaIf {
+                            condition, yes, no, ..
+                        } => {
+                            for item in &condition.items {
+                                match item {
+                                    lang_syntax::syntax::ConditionItem::Expr(c) => {
+                                        walk_expr(ctx, env, *c, next_nesting);
+                                    }
+                                    lang_syntax::syntax::ConditionItem::Let {
+                                        pattern,
+                                        value,
+                                        ..
+                                    } => {
+                                        walk_expr(ctx, env, *value, next_nesting);
+                                        walk_pattern(ctx, file_id, ast, src, *pattern);
+                                    }
+                                }
+                            }
+                            walk_match_arms(ctx, env, yes, next_nesting);
+                            walk_match_arms(ctx, env, no, next_nesting);
                         }
                     }
                 }
-                walk_expr(ctx, env, arm.body, next_nesting);
             }
+            let next_nesting = nesting + 1;
+            check_redundant_parens_on(ctx, file_id, ast, src, *value, "match scrutinee");
+            walk_expr(ctx, env, *value, nesting);
+            walk_match_arms(ctx, env, arms, next_nesting);
         }
         Expr::GuardMatch { arms, .. } => {
             let next_nesting = nesting + 1;

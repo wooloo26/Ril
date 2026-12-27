@@ -120,10 +120,7 @@ impl TypedProgram {
             Expr::Match { value, arms, .. } => {
                 self.scan_expr_for_stack_arrays(file, *value, out);
                 for arm in arms {
-                    if let Some(g) = &arm.guard {
-                        self.scan_condition_for_stack_arrays(file, g, out);
-                    }
-                    self.scan_expr_for_stack_arrays(file, arm.body, out);
+                    arm.for_each_expr(&mut |e| self.scan_expr_for_stack_arrays(file, e, out));
                 }
             }
             Expr::GuardMatch { arms, .. } => {
@@ -629,14 +626,18 @@ impl TypedProgram {
                     return false;
                 }
                 arms.iter().all(|arm| {
-                    arm.guard.as_ref().is_none_or(|cond| {
-                        cond.items.iter().all(|item| {
-                            let e = match item {
-                                ConditionItem::Expr(e) | ConditionItem::Let { value: e, .. } => *e,
-                            };
-                            self.expr_stays_local(ast, e, aliases, true)
-                        })
-                    }) && self.expr_stays_local(ast, arm.body, aliases, value_escapes)
+                    !arm.any_case(&mut |_, guard, body| {
+                        let guard_bad = guard.is_some_and(|cond| {
+                            cond.items.iter().any(|item| {
+                                let e = match item {
+                                    ConditionItem::Expr(e)
+                                    | ConditionItem::Let { value: e, .. } => *e,
+                                };
+                                !self.expr_stays_local(ast, e, aliases, true)
+                            })
+                        });
+                        guard_bad || !self.expr_stays_local(ast, body, aliases, value_escapes)
+                    })
                 })
             }
             Expr::GuardMatch { arms, .. } => arms.iter().all(|arm| match arm {

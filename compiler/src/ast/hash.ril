@@ -36,6 +36,7 @@ use pkg/ast/nodes::(
     Handler,
     ImportTarget,
     InTarget,
+    MatchArm,
     Member,
     Obligations,
     Parameter,
@@ -461,6 +462,40 @@ fn hash_member(via ast: Ast, mut h: Hasher, m: Member) -> () {
         Member::Computed(e) -> {
             mix(mut h, 3)
             hash_expr(ast, mut h, e)
+        }
+    }
+}
+
+fn hash_match_arms(via ast: Ast, mut h: Hasher, arms: []MatchArm) -> () {
+    mix(mut h, len(arms))
+    recur in(arms) as arm {
+        match arm {
+            MatchArm::Case(pat, guard, body) -> {
+                mix(mut h, 1)
+                hash_pat(ast, mut h, pat)
+                match guard {
+                    Some(c) -> {
+                        mix(mut h, 1)
+                        hash_condition(ast, mut h, c)
+                    }
+                    None -> mix(mut h, 0)
+                }
+                hash_expr(ast, mut h, body)
+            }
+            MatchArm::MetaRecur(pat, source, inner, sp) -> {
+                mix(mut h, 2)
+                mix_span(mut h, sp)
+                hash_pat(ast, mut h, pat)
+                hash_expr(ast, mut h, source)
+                hash_match_arms(ast, mut h, inner)
+            }
+            MatchArm::MetaIf(cond, yes, no, sp) -> {
+                mix(mut h, 3)
+                mix_span(mut h, sp)
+                hash_condition(ast, mut h, cond)
+                hash_match_arms(ast, mut h, yes)
+                hash_match_arms(ast, mut h, no)
+            }
         }
     }
 }
@@ -1086,8 +1121,9 @@ fn hash_expr(via ast: Ast, mut h: Hasher, id: ExprId) -> () {
             hash_expr(ast, mut h, yes)
             hash_opt_expr(ast, mut h, no)
         }
-        Expr::RecurLoop(allow_div, inits, spec, body, exit) -> {
+        Expr::RecurLoop(is_meta, allow_div, inits, spec, body, exit) -> {
             mix(mut h, 30)
+            mix_bool(mut h, is_meta)
             mix_bool(mut h, allow_div)
             mix(mut h, len(inits))
             recur in(inits) as init {
@@ -1115,18 +1151,7 @@ fn hash_expr(via ast: Ast, mut h: Hasher, id: ExprId) -> () {
             mix_bool(mut h, is_meta)
             mix_mode(mut h, m)
             hash_expr(ast, mut h, val)
-            mix(mut h, len(arms))
-            recur in(arms) as arm {
-                hash_pat(ast, mut h, arm.pattern)
-                match arm.guard {
-                    Some(c) -> {
-                        mix(mut h, 1)
-                        hash_condition(ast, mut h, c)
-                    }
-                    None -> mix(mut h, 0)
-                }
-                hash_expr(ast, mut h, arm.body)
-            }
+            hash_match_arms(ast, mut h, arms)
         }
         Expr::GuardMatch(is_meta, arms) -> {
             mix(mut h, 33)

@@ -241,11 +241,6 @@ pub meta fn sum_tags<T |> SumTarget>(target: Type<T>) -> []str {
 -- ```
 pub meta fn sum_cases<T |> SumTarget>(target: Type<T>) -> []SumCase
 
--- Dispatches over every case of an accessible sum value `value` using an inline handler
--- `\meta c, payload -> ...`, specializing each case statically with `c: SumCase` and
--- `payload: T.[c.tag]`.
-pub fn dispatch<T |> SumTarget, H, R>(value: T, handler: H) -> R
-
 -- Static value check verifying that `tag` is a declared case tag of sum type `T` (`E0323`).
 pub type SumTagOf = \tag: str, T |> SumTarget -> str_contains(sum_tags(<T>), tag)
 

@@ -208,12 +208,13 @@ pub(in crate::passes::typed) fn check_recur_lints(
                 if *is_meta
                     && let Some(&chosen) = typed.staging.meta_match_decisions.get(&node.span)
                     && let Some(arm) = arms.get(chosen)
+                    && let Some((_, _, body)) = arm.as_case()
                 {
-                    collect_jumps(typed, ast, arm.body, out);
+                    collect_jumps(typed, ast, body, out);
                     return;
                 }
                 for arm in arms {
-                    collect_jumps(typed, ast, arm.body, out);
+                    arm.for_each_case(&mut |_, _, body| collect_jumps(typed, ast, body, out));
                 }
             }
             Expr::GuardMatch { is_meta, arms, .. } => {
@@ -474,32 +475,36 @@ pub(in crate::passes::typed) fn check_recur_lints(
                     arms,
                     ..
                 } => {
-                    let any_recurs = arms
-                        .iter()
-                        .any(|a| typed.types.get(&ast.expr(a.body).span) == Some(&Ty::Never));
+                    let any_recurs = arms.iter().any(|a| {
+                        a.any_case(&mut |_, _, body| {
+                            typed.types.get(&ast.expr(body).span) == Some(&Ty::Never)
+                        })
+                    });
                     if any_recurs {
                         for arm in arms {
-                            let arm_tail = tail_expr(ast, arm.body);
-                            if matches!(
-                                ast.expr(arm_tail).value,
-                                Expr::If { is_meta: false, .. }
-                                    | Expr::Match { is_meta: false, .. }
-                                    | Expr::GuardMatch { is_meta: false, .. }
-                            ) {
-                                check_unit_branches(ctx, typed, ast, arm.body, false);
-                                continue;
-                            }
-                            let arm_span = ast.expr(arm.body).span;
-                            if typed.types.get(&arm_span) == Some(&Ty::Unit)
-                                && !is_explicit_unit_or_empty(ast, arm.body)
-                            {
-                                ctx.report(
-                                    &registry::MISSING_RECUR_IN_UNIT_BRANCH,
-                                    arm_span,
-                                    "match arm in `()`-typed `recur` loop does not call `recur(...)` and silently exits",
-                                )
-                                .with_help("add `recur(...)` to continue looping or end with explicit `()` to mark an intentional exit");
-                            }
+                            arm.for_each_case(&mut |_, _, body| {
+                                let arm_tail = tail_expr(ast, body);
+                                if matches!(
+                                    ast.expr(arm_tail).value,
+                                    Expr::If { is_meta: false, .. }
+                                        | Expr::Match { is_meta: false, .. }
+                                        | Expr::GuardMatch { is_meta: false, .. }
+                                ) {
+                                    check_unit_branches(ctx, typed, ast, body, false);
+                                    return;
+                                }
+                                let arm_span = ast.expr(body).span;
+                                if typed.types.get(&arm_span) == Some(&Ty::Unit)
+                                    && !is_explicit_unit_or_empty(ast, body)
+                                {
+                                    ctx.report(
+                                        &registry::MISSING_RECUR_IN_UNIT_BRANCH,
+                                        arm_span,
+                                        "match arm in `()`-typed `recur` loop does not call `recur(...)` and silently exits",
+                                    )
+                                    .with_help("add `recur(...)` to continue looping or end with explicit `()` to mark an intentional exit");
+                                }
+                            });
                         }
                     }
                 }

@@ -52,7 +52,7 @@ impl Checker<'_> {
                     || self.expr_needs_tf_specialization(file, *value)
                     || arms
                         .iter()
-                        .any(|a| self.expr_needs_tf_specialization(file, a.body))
+                        .any(|a| a.any_expr(&mut |e| self.expr_needs_tf_specialization(file, e)))
             }
             Expr::Path(path) => {
                 if path

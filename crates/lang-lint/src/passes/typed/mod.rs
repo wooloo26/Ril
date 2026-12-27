@@ -252,12 +252,13 @@ pub(super) fn walk_stmt(
                     arms,
                 } = &ast.expr(*val_id).value
                 && arms.len() == 2
-                && let (Some(a0), Some(a1)) = (arms.first(), arms.get(1))
-                && a0.guard.is_none()
-                && a1.guard.is_none()
-                && is_let_else_fallback_arm_pattern(ast, a1.pattern)
-                && typed.types.get(&ast.expr(a1.body).span) == Some(&Ty::Never)
-                && let Expr::Path(p) = &ast.expr(unwrap_single_block_expr(ast, a0.body)).value
+                && let (Some((a0_pat, None, a0_body)), Some((a1_pat, None, a1_body))) = (
+                    arms.first().and_then(|a| a.as_case()),
+                    arms.get(1).and_then(|a| a.as_case()),
+                )
+                && is_let_else_fallback_arm_pattern(ast, a1_pat)
+                && typed.types.get(&ast.expr(a1_body).span) == Some(&Ty::Never)
+                && let Expr::Path(p) = &ast.expr(unwrap_single_block_expr(ast, a0_body)).value
                 && p.segments.len() == 1
                 && classify_manual_question_mark(
                     typed,
@@ -280,22 +281,22 @@ pub(super) fn walk_stmt(
                     && let Some(scrut_txt) =
                         src.get(ast.expr(*scrutinee).span.start..ast.expr(*scrutinee).span.end)
                     && let Some(else_txt) =
-                        src.get(ast.expr(a1.body).span.start..ast.expr(a1.body).span.end)
-                    && let Some(pat_txt) = src
-                        .get(ast.pattern(a0.pattern).span.start..ast.pattern(a0.pattern).span.end)
-                    && let Pattern::Constructor(_, Some(pat_args)) = &ast.pattern(a0.pattern).value
+                        src.get(ast.expr(a1_body).span.start..ast.expr(a1_body).span.end)
+                    && let Some(pat_txt) =
+                        src.get(ast.pattern(a0_pat).span.start..ast.pattern(a0_pat).span.end)
+                    && let Pattern::Constructor(_, Some(pat_args)) = &ast.pattern(a0_pat).value
                     && pat_args.len() == 1
                     && let Some(&arg_pat) = pat_args.first()
                     && let Pattern::Binding(_, inner_bind) = &ast.pattern(arg_pat).value
                     && inner_bind.value == ret_name
                 {
-                    let pat_span = ast.pattern(a0.pattern).span;
+                    let pat_span = ast.pattern(a0_pat).span;
                     let rel_start = inner_bind.span.start.saturating_sub(pat_span.start);
                     let rel_end = inner_bind.span.end.saturating_sub(pat_span.start);
                     if rel_end <= pat_txt.len() {
                         let mut rewritten_pat = pat_txt.to_owned();
                         rewritten_pat.replace_range(rel_start..rel_end, &bind_name.value);
-                        let else_block = if matches!(ast.expr(a1.body).value, Expr::Block { .. }) {
+                        let else_block = if matches!(ast.expr(a1_body).value, Expr::Block { .. }) {
                             else_txt.trim().to_owned()
                         } else {
                             format!("{{ {} }}", else_txt.trim())

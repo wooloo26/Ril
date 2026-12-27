@@ -758,10 +758,136 @@ pub enum StringPart {
 }
 
 #[derive(Clone, Debug)]
-pub struct MatchArm {
-    pub pattern: PatternId,
-    pub guard: Option<Condition>,
-    pub body: ExprId,
+pub enum MatchArm {
+    Case {
+        pattern: PatternId,
+        guard: Option<Condition>,
+        body: ExprId,
+    },
+    MetaRecur {
+        pattern: PatternId,
+        source: ExprId,
+        arms: Vec<MatchArm>,
+        span: Span,
+    },
+    MetaIf {
+        condition: Condition,
+        yes: Vec<MatchArm>,
+        no: Vec<MatchArm>,
+        span: Span,
+    },
+}
+
+impl MatchArm {
+    pub fn as_case(&self) -> Option<(PatternId, Option<&Condition>, ExprId)> {
+        match self {
+            Self::Case {
+                pattern,
+                guard,
+                body,
+            } => Some((*pattern, guard.as_ref(), *body)),
+            _ => None,
+        }
+    }
+
+    pub fn for_each_case(&self, f: &mut impl FnMut(PatternId, Option<&Condition>, ExprId)) {
+        match self {
+            Self::Case {
+                pattern,
+                guard,
+                body,
+            } => f(*pattern, guard.as_ref(), *body),
+            Self::MetaRecur { arms, .. } => {
+                for arm in arms {
+                    arm.for_each_case(f);
+                }
+            }
+            Self::MetaIf { yes, no, .. } => {
+                for arm in yes {
+                    arm.for_each_case(f);
+                }
+                for arm in no {
+                    arm.for_each_case(f);
+                }
+            }
+        }
+    }
+
+    pub fn for_each_expr(&self, f: &mut impl FnMut(ExprId)) {
+        match self {
+            Self::Case { guard, body, .. } => {
+                if let Some(cond) = guard {
+                    for item in &cond.items {
+                        match item {
+                            ConditionItem::Expr(e) | ConditionItem::Let { value: e, .. } => f(*e),
+                        }
+                    }
+                }
+                f(*body);
+            }
+            Self::MetaRecur { source, arms, .. } => {
+                f(*source);
+                for arm in arms {
+                    arm.for_each_expr(f);
+                }
+            }
+            Self::MetaIf {
+                condition, yes, no, ..
+            } => {
+                for item in &condition.items {
+                    match item {
+                        ConditionItem::Expr(e) | ConditionItem::Let { value: e, .. } => f(*e),
+                    }
+                }
+                for arm in yes {
+                    arm.for_each_expr(f);
+                }
+                for arm in no {
+                    arm.for_each_expr(f);
+                }
+            }
+        }
+    }
+
+    pub fn any_case(
+        &self,
+        f: &mut impl FnMut(PatternId, Option<&Condition>, ExprId) -> bool,
+    ) -> bool {
+        match self {
+            Self::Case {
+                pattern,
+                guard,
+                body,
+            } => f(*pattern, guard.as_ref(), *body),
+            Self::MetaRecur { arms, .. } => arms.iter().any(|a| a.any_case(f)),
+            Self::MetaIf { yes, no, .. } => {
+                yes.iter().any(|a| a.any_case(f)) || no.iter().any(|a| a.any_case(f))
+            }
+        }
+    }
+
+    pub fn any_expr(&self, f: &mut impl FnMut(ExprId) -> bool) -> bool {
+        match self {
+            Self::Case { guard, body, .. } => {
+                guard.as_ref().is_some_and(|cond| {
+                    cond.items.iter().any(|item| match item {
+                        ConditionItem::Expr(e) | ConditionItem::Let { value: e, .. } => f(*e),
+                    })
+                }) || f(*body)
+            }
+            Self::MetaRecur { source, arms, .. } => {
+                f(*source) || arms.iter().any(|a| a.any_expr(f))
+            }
+            Self::MetaIf {
+                condition, yes, no, ..
+            } => {
+                condition.items.iter().any(|item| match item {
+                    ConditionItem::Expr(e) | ConditionItem::Let { value: e, .. } => f(*e),
+                }) || yes.iter().any(|a| a.any_expr(f))
+                    || no.iter().any(|a| a.any_expr(f))
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -957,6 +1083,7 @@ pub enum Expr {
         no: Option<ExprId>,
     },
     RecurLoop {
+        is_meta: bool,
         allow_diverge: bool,
         inits: Vec<RecurInit>,
         spec: LoopSpec,

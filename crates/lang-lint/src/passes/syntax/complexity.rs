@@ -67,17 +67,7 @@ pub(super) fn check_deep_nesting_expr(
                 return;
             }
             for arm in arms {
-                if let Some(g) = &arm.guard {
-                    for item in &g.items {
-                        match item {
-                            lang_syntax::syntax::ConditionItem::Expr(e)
-                            | lang_syntax::syntax::ConditionItem::Let { value: e, .. } => {
-                                check_deep_nesting_expr(ctx, ast, *e, next, stack);
-                            }
-                        }
-                    }
-                }
-                check_deep_nesting_expr(ctx, ast, arm.body, next, stack);
+                arm.for_each_expr(&mut |e| check_deep_nesting_expr(ctx, ast, e, next, stack));
             }
             stack.pop();
         }
@@ -230,11 +220,15 @@ fn peak_nesting_depth(ast: &Ast, expr_id: ExprId, current: usize) -> usize {
             let ex = exit.map_or(current + 1, |e| peak_nesting_depth(ast, e, current + 1));
             b.max(ex)
         }
-        Expr::Match { arms, .. } => arms
-            .iter()
-            .map(|a| peak_nesting_depth(ast, a.body, current + 1))
-            .max()
-            .unwrap_or(current + 1),
+        Expr::Match { arms, .. } => {
+            let mut max_d = current + 1;
+            for arm in arms {
+                arm.for_each_case(&mut |_, _, body| {
+                    max_d = max_d.max(peak_nesting_depth(ast, body, current + 1));
+                });
+            }
+            max_d
+        }
         Expr::GuardMatch { arms, .. } => arms
             .iter()
             .map(|a| match a {
@@ -422,15 +416,17 @@ fn collect_cognitive(
             *total += cost;
             hotspots.push((line_number_at(src, node.span.start), cost, "match"));
             for arm in arms {
-                if let Some(g) = &arm.guard {
-                    *total += 1;
-                    for item in &g.items {
-                        if let lang_syntax::syntax::ConditionItem::Expr(e) = item {
-                            collect_logical_transitions(ast, src, *e, None, total, hotspots);
+                arm.for_each_case(&mut |_, guard, body| {
+                    if let Some(g) = guard {
+                        *total += 1;
+                        for item in &g.items {
+                            if let lang_syntax::syntax::ConditionItem::Expr(e) = item {
+                                collect_logical_transitions(ast, src, *e, None, total, hotspots);
+                            }
                         }
                     }
-                }
-                collect_cognitive(ast, src, arm.body, nesting + 1, total, hotspots);
+                    collect_cognitive(ast, src, body, nesting + 1, total, hotspots);
+                });
             }
         }
         Expr::GuardMatch { arms, .. } => {

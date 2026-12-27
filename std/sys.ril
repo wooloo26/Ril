@@ -158,7 +158,7 @@ pub sub Buf {
                             false
                         } else {
                             var ok = true
-                            let _ = .{ in(Meta::fields<T>(<T>)) as f -> (f.key): {
+                            meta recur in(Meta::fields<T>(<T>)) as f {
                                 meta match <T.[f.key]> {
                                     <let F> -> {
                                         let f_ok = Meta::is_flat<F>(<F>) &&
@@ -168,13 +168,10 @@ pub sub Buf {
                                                     <F> == <Super::U62>)) ||
                                                 is_pure_tag_sum<F>() ||
                                                 <F> == <()>)
-                                        if !f_ok {
-                                            ok = false
-                                        }
+                                        ok = ok && f_ok
                                     }
                                 }
-                                ()
-                            } }
+                            }
                             ok
                         }
                     }
@@ -352,30 +349,24 @@ where -> Len<dst> == Len<Pre<dst>> {
             if 8 <= total && off <= total - 8 {
                 Endian::write_f64_le(mut dst, off, val)
             }
-        <_::(.{ .. })> -> {
-            let _ = .{ in(Meta::fields(<T>)) as f -> (f.key): {
+        <_::(.{ .. })> ->
+            meta recur in(Meta::fields(<T>)) as f {
                 let foff = meta Meta::offset_of(<T>, f.key)
                 if in(foff, 0..=total) && off <= total - foff {
                     -- lint: allow(may_abort) -- bounded by finite compile-time type nesting depth
                     -- lint: allow(may_diverge) -- bounded by finite compile-time type nesting depth
                     write_inner<T._.[f.key], B>(val._.[f.key], mut dst, off + foff)
                 }
-                ()
-            } }
-            ()
-        }
-        <.{ .. }> -> {
-            let _ = .{ in(Meta::fields(<T>)) as f -> (f.key): {
+            }
+        <.{ .. }> ->
+            meta recur in(Meta::fields(<T>)) as f {
                 let foff = meta Meta::offset_of(<T>, f.key)
                 if in(foff, 0..=total) && off <= total - foff {
                     -- lint: allow(may_abort) -- bounded by finite compile-time type nesting depth
                     -- lint: allow(may_diverge) -- bounded by finite compile-time type nesting depth
                     write_inner<T.[f.key], B>(val.[f.key], mut dst, off + foff)
                 }
-                ()
-            } }
-            ()
-        }
+            }
         <_::(let Payload)> -> {
             -- lint: allow(may_abort) -- bounded by finite compile-time type nesting depth
             -- lint: allow(may_diverge) -- bounded by finite compile-time type nesting depth

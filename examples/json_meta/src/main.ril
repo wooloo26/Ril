@@ -93,7 +93,11 @@ fn rewrap_nominal<T>(x: T) -> T {
 }
 
 fn describe_mode<T |> Meta::SumTarget>(m: T) -> str {
-    m |> Meta::dispatch \meta c, _payload -> "{c.tag}/{c.arity}"
+    match m {
+        meta recur in(Meta::sum_cases(<T>)) as c {
+            T::[c.tag](_) -> "{c.tag}/{c.arity}"
+        }
+    }
 }
 
 -- lint: allow(unhandled_panic_in_main) -- example self-verification assertions

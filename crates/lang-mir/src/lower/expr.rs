@@ -292,6 +292,35 @@ impl<'a> Builder<'_, 'a> {
                 ..
             } => self.conditional(*is_meta, cond, *yes, *no, span),
             TirExpr::RecurLoop { inits, body, exit } => self.recur_loop(inits, *body, *exit),
+            TirExpr::MetaRecur { body } => {
+                let items =
+                    self.global
+                        .typed
+                        .eval_mapped_items(span, &self.statics, &self.types)?;
+                for item in items {
+                    if self.current.is_none() {
+                        break;
+                    }
+                    let overlay = self.global.typed.specialize_mapped_iteration(
+                        span,
+                        &item,
+                        &self.statics,
+                        &self.types,
+                    );
+                    let old_statics = self.statics.clone();
+                    self.statics.extend(overlay.bound_statics.clone());
+                    self.overlays.push(overlay);
+                    let lowered = self.expr(*body);
+                    self.overlays.pop();
+                    self.statics = old_statics;
+                    let _ = lowered?;
+                }
+                if self.current.is_some() {
+                    Ok(self.unit())
+                } else {
+                    Ok(self.register())
+                }
+            }
             TirExpr::RecurJump { args } => {
                 self.recur_jump(args, span)?;
                 Ok(self.register())

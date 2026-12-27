@@ -96,14 +96,20 @@ impl Checker<'_> {
                 {
                     let actual_ty = self.resolve_tf_quoted_ty(file, quoted_ty, type_bindings);
                     for arm in &arms {
-                        if arm.guard.is_some() {
+                        let Some((arm_pat, arm_guard, arm_body)) = arm.as_case() else {
+                            return Err(LowerError {
+                                span,
+                                reason: "meta match arm is outside the decidable proof fragment",
+                            });
+                        };
+                        if arm_guard.is_some() {
                             return Err(LowerError {
                                 span,
                                 reason: "guarded match arm is outside the decidable proof fragment",
                             });
                         }
                         let mut arm_types = type_bindings.clone();
-                        let matched = match &self.ast(file).pattern(arm.pattern).value.clone() {
+                        let matched = match &self.ast(file).pattern(arm_pat).value.clone() {
                             Pattern::Wildcard => true,
                             Pattern::Binding(_, name) => {
                                 if let Some(bid) = self.resolve(name.span) {
@@ -121,7 +127,7 @@ impl Checker<'_> {
                         };
                         if matched {
                             return self.lower_tf_body_with_types(
-                                file, arm.body, locals, &arm_types, stack,
+                                file, arm_body, locals, &arm_types, stack,
                             );
                         }
                     }
@@ -137,7 +143,13 @@ impl Checker<'_> {
                     let mut true_branch = None;
                     let mut false_branch = None;
                     for arm in &arms {
-                        if arm.guard.is_some() {
+                        let Some((arm_pat, arm_guard, arm_body)) = arm.as_case() else {
+                            return Err(LowerError {
+                                span,
+                                reason: "meta match arm is outside the decidable proof fragment",
+                            });
+                        };
+                        if arm_guard.is_some() {
                             return Err(LowerError {
                                 span,
                                 reason: "guarded match arm is outside the decidable proof fragment",
@@ -145,12 +157,12 @@ impl Checker<'_> {
                         }
                         let body_p = self.lower_tf_body_with_types(
                             file,
-                            arm.body,
+                            arm_body,
                             locals,
                             type_bindings,
                             stack,
                         )?;
-                        match &self.ast(file).pattern(arm.pattern).value {
+                        match &self.ast(file).pattern(arm_pat).value {
                             Pattern::Literal(lit) => match crate::literal(lit) {
                                 Ok(Value::Bool(true)) => {
                                     true_branch.get_or_insert(body_p);
@@ -186,17 +198,22 @@ impl Checker<'_> {
                     let mut prior_neg = Vec::new();
                     let mut disj = Vec::new();
                     for arm in &arms {
-                        if arm.guard.is_some() {
+                        let Some((arm_pat, arm_guard, arm_body)) = arm.as_case() else {
+                            return Err(LowerError {
+                                span,
+                                reason: "meta match arm is outside the decidable proof fragment",
+                            });
+                        };
+                        if arm_guard.is_some() {
                             return Err(LowerError {
                                 span,
                                 reason: "guarded match arm is outside the decidable proof fragment",
                             });
                         }
-                        let pat_pred =
-                            self.lower_tf_int_pattern(file, arm.pattern, &lin, locals)?;
+                        let pat_pred = self.lower_tf_int_pattern(file, arm_pat, &lin, locals)?;
                         let body_p = self.lower_tf_body_with_types(
                             file,
-                            arm.body,
+                            arm_body,
                             locals,
                             type_bindings,
                             stack,

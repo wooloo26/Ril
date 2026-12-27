@@ -261,11 +261,13 @@ fn eat_tight_propagate() @Parser -> bool {
 }
 
 fn parse_prefix(context: ExprContext) @Parser -> !<ExprId, Diagnostic> {
-    let next_is_if_or_match = match State::peek_token(1) {
-        Some(t) -> t.kind == Kind::Keyword(Kw::If) || t.kind == Kind::Keyword(Kw::Match)
+    let next_is_meta_ctrl = match State::peek_token(1) {
+        Some(t) ->
+            t.kind == Kind::Keyword(Kw::If) || t.kind == Kind::Keyword(Kw::Match) ||
+                t.kind == Kind::Keyword(Kw::Recur)
         None -> false
     }
-    if !context.static_only && State::at_kind(Kind::Keyword(Kw::Meta)) && !next_is_if_or_match {
+    if !context.static_only && State::at_kind(Kind::Keyword(Kw::Meta)) && !next_is_meta_ctrl {
         let tok_sp = State::bump_span()
         State::skip_lines()
         let value = parse_expression(PREC_UNARY, context)?
@@ -569,10 +571,14 @@ fn parse_atom(context: ExprContext) @Parser -> !<ExprId, Diagnostic> {
             let _ = State::bump_span()
             Control::parse_match_expr(true)?
         }
+        tok_txt == "meta" && State::next_text() == "recur" -> {
+            let _ = State::bump_span()
+            Control::parse_recur_expr(true, start)?
+        }
         tok_txt == "if" -> Control::parse_if_expr(false)?
         tok_txt == "in" -> parse_in_expr()?
         tok_txt == "derive" -> parse_derive_expr()?
-        tok_txt == "recur" -> Control::parse_recur_expr()?
+        tok_txt == "recur" -> Control::parse_recur_expr(false, start)?
         tok_txt == "match" -> Control::parse_match_expr(false)?
         tok_txt == "with" -> return Err(Diag::error(
             Code::E0120,

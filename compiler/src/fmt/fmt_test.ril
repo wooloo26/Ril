@@ -658,4 +658,22 @@ fn formats_at_ctl_ops_and_handlers_canonically() -> () {
         "}}",
     ])
     Testing::eq(fmt_idempotent(merged_recur_src), merged_recur_src)
+
+    let meta_recur_src = lines([
+        "fn demo<T>(v: T) -> str {{",
+        "    meta recur in(Meta::fields(<T>)) as f {{",
+        "        let _ = f.key",
+        "    }}",
+        "    match v {{",
+        "        meta recur in(Meta::sum_cases(<T>)) as c {{",
+        "            meta if c.arity == 0 {{",
+        "                T::[c.tag] -> c.tag",
+        "            }} else {{",
+        "                T::[c.tag](_) -> c.tag",
+        "            }}",
+        "        }}",
+        "    }}",
+        "}}",
+    ])
+    Testing::eq(fmt_idempotent(meta_recur_src), meta_recur_src)
 }

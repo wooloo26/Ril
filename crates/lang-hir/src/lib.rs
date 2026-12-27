@@ -69,7 +69,6 @@ pub enum Intrinsic {
     TypeName,
     Fields,
     SumCases,
-    MetaDispatch,
     CompileError,
     MetaAssert,
     IsTag,
@@ -380,10 +379,7 @@ impl Intrinsic {
     /// are typechecked directly via `declare_function()`.
     pub const fn uses_declared_signature(self) -> bool {
         use Intrinsic::*;
-        !matches!(
-            self,
-            Len | Clone | MetaDispatch | ResumeCtl | UnwindCtl | RecoverPanic
-        )
+        !matches!(self, Len | Clone | ResumeCtl | UnwindCtl | RecoverPanic)
     }
 }
 

@@ -18,7 +18,7 @@ impl Checker<'_> {
         env: &mut Env,
         inits: &[syntax::RecurInit],
         spec: &syntax::LoopSpec,
-        (allow_diverge, body, exit): (bool, ExprId, Option<ExprId>),
+        (is_meta, allow_diverge, body, exit): (bool, bool, ExprId, Option<ExprId>),
         ctx: &mut super::ExprCheckCtx<'_>,
     ) -> Ty {
         let super::ExprCheckCtx {
@@ -27,6 +27,9 @@ impl Checker<'_> {
             check_tail,
             ref mut tail_checked_inside,
         } = *ctx;
+        if is_meta {
+            return self.check_meta_recur(env, inits, body, span);
+        }
         if allow_diverge && env.ctx.phase == crate::env::Phase::TypeEval {
             self.error(
                 Code::E0810,
@@ -1324,6 +1327,74 @@ impl Checker<'_> {
                 ty: val_ty,
             }),
         )
+    }
+
+    #[inline(never)]
+    fn check_meta_recur(
+        &mut self,
+        env: &mut Env,
+        inits: &[syntax::RecurInit],
+        body: ExprId,
+        span: Span,
+    ) -> Ty {
+        let Some(init) = inits.first() else {
+            return Ty::Unit;
+        };
+        if !env.flags.shadow {
+            self.staging.static_mapped.insert(
+                span,
+                crate::staging::StaticMapped {
+                    caller: crate::env::StagingEnv::from_env(env),
+                    iterable: init.value,
+                    pattern: init.pattern,
+                    body,
+                    kind: crate::staging::MappedKind::MetaRecur,
+                },
+            );
+        }
+        let elem_ty = self.infer_iterable_element_ty(env, init.value);
+        match self.eval_static_iterable_raw(env, init.value, span) {
+            Ok(items) => {
+                if !env.flags.shadow {
+                    self.staging.concrete_mapped.insert(span, items.clone());
+                }
+                if items.is_empty() {
+                    self.proofs.proved_terminating_loops.insert(span);
+                    return Ty::Unit;
+                }
+                if items.len() > 1 {
+                    self.invalidate_loop_mutations(env, body);
+                }
+                let defs = self.pattern_binding_defs(env.ctx.file, init.pattern);
+                for &def_id in &defs {
+                    self.staging.meta_parameters.insert(def_id);
+                }
+                for item in items {
+                    let mut local = env.clone();
+                    self.pattern(&mut local, init.pattern, &elem_ty);
+                    self.map_static_bindings(&mut local, init.pattern, &item);
+                    let _ = self.expect(&mut local, body, &Ty::Unit);
+                    env.merge_effects_from(&local);
+                }
+                self.invalidate_loop_mutations(env, body);
+            }
+            Err(crate::eval::Signal::Dependent(_)) => {
+                self.invalidate_loop_mutations(env, body);
+                let mut local = env.clone();
+                local.flags.checking_mapped_dependent = true;
+                self.pattern(&mut local, init.pattern, &elem_ty);
+                for def_id in self.pattern_binding_defs(env.ctx.file, init.pattern) {
+                    self.staging.meta_parameters.insert(def_id);
+                }
+                let _ = self.expect(&mut local, body, &Ty::Unit);
+                env.merge_effects_from(&local);
+            }
+            Err(failure) => {
+                self.diagnostics.push(failure.diagnostic(span));
+            }
+        }
+        self.proofs.proved_terminating_loops.insert(span);
+        Ty::Unit
     }
 }
 

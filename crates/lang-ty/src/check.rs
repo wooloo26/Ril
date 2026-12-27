@@ -379,10 +379,11 @@ pub(super) struct CheckerStagingTables<'a> {
     pub(super) concrete_dynamic_tags: HashMap<Span, String>,
     pub(super) concrete_dynamic_targets: HashMap<Span, DefinitionId>,
     pub(super) static_generic_wraps: HashMap<Span, super::staging::StaticGenericWrap>,
-    pub(super) static_sum_dispatches: HashMap<Span, super::staging::StaticSumDispatch>,
-    pub(super) concrete_sum_dispatches: HashMap<Span, Vec<(String, usize)>>,
+    pub(super) static_match_recurs: HashMap<Span, super::staging::StaticMatchRecur>,
     pub(super) meta_if_decisions: HashMap<Span, bool>,
+    pub(super) meta_if_conflicts: HashSet<Span>,
     pub(super) meta_match_decisions: HashMap<Span, usize>,
+    pub(super) meta_match_conflicts: HashSet<Span>,
     pub(super) meta_match_bindings: HashMap<Span, BTreeMap<DefinitionId, Ty>>,
     pub(super) unreachable_match_arms: Vec<Span>,
     pub(super) meta_parameters: CowSet<'a, DefinitionId>,
@@ -391,6 +392,39 @@ pub(super) struct CheckerStagingTables<'a> {
 }
 
 impl<'a> CheckerStagingTables<'a> {
+    pub(super) fn record_meta_if(&mut self, span: Span, taken: bool) {
+        if self.meta_if_conflicts.contains(&span) {
+            return;
+        }
+        match self.meta_if_decisions.get(&span) {
+            Some(&prev) if prev != taken => {
+                self.meta_if_decisions.remove(&span);
+                self.meta_if_conflicts.insert(span);
+            }
+            Some(_) => {}
+            None => {
+                self.meta_if_decisions.insert(span, taken);
+            }
+        }
+    }
+
+    pub(super) fn record_meta_match(&mut self, span: Span, index: usize) {
+        if self.meta_match_conflicts.contains(&span) {
+            return;
+        }
+        match self.meta_match_decisions.get(&span) {
+            Some(&prev) if prev != index => {
+                self.meta_match_decisions.remove(&span);
+                self.meta_match_bindings.remove(&span);
+                self.meta_match_conflicts.insert(span);
+            }
+            Some(_) => {}
+            None => {
+                self.meta_match_decisions.insert(span, index);
+            }
+        }
+    }
+
     fn borrowed(src: &'a StagingTables) -> Self {
         Self {
             static_values: CowMap::borrowed(&src.static_values),
@@ -413,8 +447,7 @@ impl<'a> CheckerStagingTables<'a> {
             concrete_dynamic_tags: self.concrete_dynamic_tags,
             concrete_dynamic_targets: self.concrete_dynamic_targets,
             static_generic_wraps: self.static_generic_wraps,
-            static_sum_dispatches: self.static_sum_dispatches,
-            concrete_sum_dispatches: self.concrete_sum_dispatches,
+            static_match_recurs: self.static_match_recurs,
             meta_if_decisions: self.meta_if_decisions,
             meta_match_decisions: self.meta_match_decisions,
             meta_match_bindings: self.meta_match_bindings,

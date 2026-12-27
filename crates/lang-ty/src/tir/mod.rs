@@ -190,11 +190,23 @@ pub enum TirCondItem {
 }
 
 #[derive(Clone, Debug)]
-pub struct TirMatchArm {
-    pub pattern: TirPatId,
-    pub guard: Option<Vec<TirCondItem>>,
-    pub guard_span: Option<Span>,
-    pub body: TirExprId,
+pub enum TirMatchArm {
+    Case {
+        pattern: TirPatId,
+        guard: Option<Vec<TirCondItem>>,
+        guard_span: Option<Span>,
+        body: TirExprId,
+    },
+    MetaRecur {
+        span: Span,
+        arms: Vec<TirMatchArm>,
+    },
+    MetaIf {
+        span: Span,
+        cond_span: Span,
+        yes: Vec<TirMatchArm>,
+        no: Vec<TirMatchArm>,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -301,6 +313,9 @@ pub enum TirExpr {
         inits: Vec<TirRecurInit>,
         body: TirExprId,
         exit: Option<TirExprId>,
+    },
+    MetaRecur {
+        body: TirExprId,
     },
     RecurJump {
         args: Vec<TirRecurArg>,

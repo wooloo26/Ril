@@ -1241,9 +1241,9 @@ impl Checker<'_> {
                 self.expr_returns_quote(file, *yes)
                     || no.is_some_and(|e| self.expr_returns_quote(file, e))
             }
-            syntax::Expr::Match { arms, .. } => {
-                arms.iter().any(|a| self.expr_returns_quote(file, a.body))
-            }
+            syntax::Expr::Match { arms, .. } => arms
+                .iter()
+                .any(|a| a.any_case(&mut |_, _, b| self.expr_returns_quote(file, b))),
             syntax::Expr::GuardMatch { arms, .. } => arms.iter().any(|a| match a {
                 syntax::GuardArm::Wildcard(b) | syntax::GuardArm::Cond { body: b, .. } => {
                     self.expr_returns_quote(file, *b)

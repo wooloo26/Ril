@@ -447,15 +447,17 @@ impl<'a> Collector<'a> {
                     return false;
                 }
                 arms.iter().all(|arm| {
-                    let guard_free = arm.guard.as_ref().is_none_or(|g| {
-                        g.items.iter().all(|item| match item {
-                            lang_syntax::syntax::ConditionItem::Expr(e)
-                            | lang_syntax::syntax::ConditionItem::Let { value: e, .. } => {
-                                self.span_free_of_def(ast.expr(*e).span, k_id)
-                            }
-                        })
-                    });
-                    guard_free && self.expr_is_strictly_tail_resumptive_ast(file, arm.body, k_id)
+                    !arm.any_case(&mut |_, guard, body| {
+                        let guard_free = guard.is_none_or(|g| {
+                            g.items.iter().all(|item| match item {
+                                lang_syntax::syntax::ConditionItem::Expr(e)
+                                | lang_syntax::syntax::ConditionItem::Let { value: e, .. } => {
+                                    self.span_free_of_def(ast.expr(*e).span, k_id)
+                                }
+                            })
+                        });
+                        !(guard_free && self.expr_is_strictly_tail_resumptive_ast(file, body, k_id))
+                    })
                 })
             }
             Expr::GuardMatch { arms, .. } => {
@@ -711,12 +713,9 @@ pub(super) fn expr_contains_transfer(ast: &Ast, expr_id: ExprId) -> bool {
         Expr::RecurJump { args } => args.iter().any(|a| expr_contains_transfer(ast, a.value)),
         Expr::Match { value, arms, .. } => {
             expr_contains_transfer(ast, *value)
-                || arms.iter().any(|arm| {
-                    arm.guard
-                        .as_ref()
-                        .is_some_and(|g| condition_contains_transfer(ast, g))
-                        || expr_contains_transfer(ast, arm.body)
-                })
+                || arms
+                    .iter()
+                    .any(|arm| arm.any_expr(&mut |e| expr_contains_transfer(ast, e)))
         }
         Expr::GuardMatch { arms, .. } => arms.iter().any(|arm| match arm {
             lang_syntax::syntax::GuardArm::Wildcard(b) => expr_contains_transfer(ast, *b),

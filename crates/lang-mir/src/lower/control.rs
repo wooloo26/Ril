@@ -229,14 +229,19 @@ impl Builder<'_, '_> {
                         .map(|(idx, bound, val)| (idx, bound, Some(val)))
                 });
             if let Some((index, bound_types, folded_value)) = chosen
-                && let Some(arm) = arms.get(index)
+                && let Some(TirMatchArm::Case {
+                    pattern,
+                    guard,
+                    body,
+                    ..
+                }) = arms.get(index)
             {
                 let old_types = self.types.clone();
                 self.types.extend(bound_types);
                 let val_node = self.tir().expr(value);
                 let is_type_value = matches!(val_node.ty, Some(Ty::TypeValue(_)));
                 let result = if is_type_value {
-                    self.expr(arm.body)
+                    self.expr(*body)
                 } else {
                     let evaluated = if let Some(val) = folded_value {
                         self.constant(&val, val_node.span)?
@@ -244,8 +249,8 @@ impl Builder<'_, '_> {
                         self.expr(value)?
                     };
                     let prior = self.locals.clone();
-                    self.bind(arm.pattern, evaluated)?;
-                    if let Some(guard) = &arm.guard {
+                    self.bind(*pattern, evaluated)?;
+                    if let Some(guard) = guard {
                         for item in guard {
                             if let TirCondItem::Let { pattern, value, .. } = item {
                                 let val = self.expr(*value)?;
@@ -253,7 +258,7 @@ impl Builder<'_, '_> {
                             }
                         }
                     }
-                    let res = self.expr(arm.body);
+                    let res = self.expr(*body);
                     self.locals.retain(|name, _| prior.contains_key(name));
                     res
                 };
@@ -273,40 +278,15 @@ impl Builder<'_, '_> {
         let end = self.block(names.len() + 1);
         let mut active = false;
         let mut reaching_scopes = Vec::new();
-        for arm in arms {
-            let success = self.block(0);
-            let pat_fail = self.block(0);
-            let failure = self.block(names.len());
-            let before_arm_locals = self.locals.clone();
-            self.test_pattern(arm.pattern, value, success, pat_fail)?;
-            self.current = Some(pat_fail);
-            let pat_fail_args: Vec<_> = names
-                .iter()
-                .filter_map(|id| before_arm_locals.get(id).copied())
-                .collect();
-            self.terminate(Terminator::Jump(failure, pat_fail_args));
-            self.locals = before_arm_locals;
-            self.current = Some(success);
-            self.bind(arm.pattern, value)?;
-            if let Some(guard) = &arm.guard {
-                let passed = self.block(0);
-                self.lower_condition_chain(guard, &names, passed, failure)?;
-            }
-            if self.current.is_some() {
-                let result = self.expr(arm.body)?;
-                active |= self.current.is_some();
-                if self.current.is_some() {
-                    reaching_scopes.push(self.scopes.clone());
-                    self.join_with(end, &names, result);
-                }
-            }
-            self.locals.clear();
-            for (id, param) in names.iter().copied().zip(self.params(failure)) {
-                self.locals.insert(id, param);
-            }
-            self.scopes.clone_from(&scopes);
-            self.current = Some(failure);
-        }
+        self.lower_match_arms(
+            arms,
+            value,
+            &names,
+            &scopes,
+            end,
+            &mut active,
+            &mut reaching_scopes,
+        )?;
         let message = self.string("non-exhaustive match reached");
         self.runtime(RuntimeOp::Panic, vec![message]);
         self.terminate(Terminator::Unreachable);
@@ -320,6 +300,119 @@ impl Builder<'_, '_> {
         } else {
             Ok(self.register())
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn lower_match_arms(
+        &mut self,
+        arms: &[TirMatchArm],
+        value: Register,
+        names: &[DefinitionId],
+        scopes: &[ScopeAction],
+        end: BlockId,
+        active: &mut bool,
+        reaching_scopes: &mut Vec<Vec<ScopeAction>>,
+    ) -> Result<()> {
+        for arm in arms {
+            match arm {
+                TirMatchArm::Case {
+                    pattern,
+                    guard,
+                    body,
+                    ..
+                } => {
+                    let success = self.block(0);
+                    let pat_fail = self.block(0);
+                    let failure = self.block(names.len());
+                    let before_arm_locals = self.locals.clone();
+                    self.test_pattern(*pattern, value, success, pat_fail)?;
+                    self.current = Some(pat_fail);
+                    let pat_fail_args: Vec<_> = names
+                        .iter()
+                        .filter_map(|id| before_arm_locals.get(id).copied())
+                        .collect();
+                    self.terminate(Terminator::Jump(failure, pat_fail_args));
+                    self.locals = before_arm_locals;
+                    self.current = Some(success);
+                    self.bind(*pattern, value)?;
+                    if let Some(guard) = guard {
+                        let passed = self.block(0);
+                        self.lower_condition_chain(guard, names, passed, failure)?;
+                    }
+                    if self.current.is_some() {
+                        let result = self.expr(*body)?;
+                        *active |= self.current.is_some();
+                        if self.current.is_some() {
+                            reaching_scopes.push(self.scopes.clone());
+                            self.join_with(end, names, result);
+                        }
+                    }
+                    self.locals.clear();
+                    for (id, param) in names.iter().copied().zip(self.params(failure)) {
+                        self.locals.insert(id, param);
+                    }
+                    self.scopes = scopes.to_vec();
+                    self.current = Some(failure);
+                }
+                TirMatchArm::MetaIf {
+                    span,
+                    cond_span,
+                    yes,
+                    no,
+                } => {
+                    let taken = self
+                        .lookup_meta_if(*span)
+                        .or_else(|| {
+                            self.global.typed.static_condition(
+                                *cond_span,
+                                &self.statics,
+                                &self.types,
+                            )
+                        })
+                        .ok_or_else(|| self.unsupported(*span, "unresolved meta if in match"))?;
+                    let branch = if taken { yes } else { no };
+                    self.lower_match_arms(
+                        branch,
+                        value,
+                        names,
+                        scopes,
+                        end,
+                        active,
+                        reaching_scopes,
+                    )?;
+                }
+                TirMatchArm::MetaRecur { span, arms: inner } => {
+                    let items =
+                        self.global
+                            .typed
+                            .eval_mapped_items(*span, &self.statics, &self.types)?;
+                    for item in items {
+                        let overlay = self.global.typed.specialize_match_recur_item(
+                            *span,
+                            &item,
+                            &self.statics,
+                            &self.types,
+                        )?;
+                        let old_statics = self.statics.clone();
+                        self.statics.extend(overlay.bound_statics.clone());
+                        self.overlays.push(overlay);
+                        let res = self.lower_match_arms(
+                            inner,
+                            value,
+                            names,
+                            scopes,
+                            end,
+                            active,
+                            reaching_scopes,
+                        );
+                        self.overlays.pop();
+                        self.statics = old_statics;
+                        res?;
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn guard_match(

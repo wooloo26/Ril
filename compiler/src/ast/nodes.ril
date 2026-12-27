@@ -343,10 +343,10 @@ pub type StringPart {
 }
 
 -- Arm of a value `match` expression.
-pub type MatchArm = .{
-    pattern: PatternId,
-    guard: ?Condition,
-    body: ExprId,
+pub type MatchArm {
+    Case(PatternId, ?Condition, ExprId)
+    MetaRecur(PatternId, ExprId, []MatchArm, Span)
+    MetaIf(Condition, []MatchArm, []MatchArm, Span)
 }
 
 -- Arm of a guard `match { ... }` expression.
@@ -428,7 +428,7 @@ pub type Expr {
     Quote(QuoteTarget)
     MetaExpr(ExprId)
     IfExpr(bool, Condition, ExprId, ?ExprId)
-    RecurLoop(bool, []RecurInit, LoopSpec, ExprId, ?ExprId)
+    RecurLoop(bool, bool, []RecurInit, LoopSpec, ExprId, ?ExprId)
     RecurJump([]RecurArg)
     MatchExpr(bool, Mode, ExprId, []MatchArm)
     GuardMatch(bool, []GuardArm)

@@ -444,24 +444,63 @@ impl UsageScan {
                     self.src_maybe_mutated = true;
                 }
                 self.visit_expr(typed, ast, *value, !matches!(mode, Mode::Plain));
-                for arm in arms {
-                    if let Some(g) = &arm.guard {
-                        for item in &g.items {
-                            match item {
-                                ConditionItem::Expr(c) => self.visit_expr(typed, ast, *c, false),
-                                ConditionItem::Let { pattern, value, .. } => {
-                                    self.visit_expr(
-                                        typed,
-                                        ast,
-                                        *value,
-                                        pattern_binds_non_plain(ast, *pattern),
-                                    );
+                fn visit_arms(
+                    v: &mut UsageScan,
+                    typed: &TypedProgram,
+                    ast: &Ast,
+                    arms: &[lang_syntax::syntax::MatchArm],
+                ) {
+                    for arm in arms {
+                        match arm {
+                            lang_syntax::syntax::MatchArm::Case { guard, body, .. } => {
+                                if let Some(g) = guard {
+                                    for item in &g.items {
+                                        match item {
+                                            ConditionItem::Expr(c) => {
+                                                v.visit_expr(typed, ast, *c, false);
+                                            }
+                                            ConditionItem::Let { pattern, value, .. } => {
+                                                v.visit_expr(
+                                                    typed,
+                                                    ast,
+                                                    *value,
+                                                    pattern_binds_non_plain(ast, *pattern),
+                                                );
+                                            }
+                                        }
+                                    }
                                 }
+                                v.visit_expr(typed, ast, *body, false);
+                            }
+                            lang_syntax::syntax::MatchArm::MetaRecur { source, arms, .. } => {
+                                v.visit_expr(typed, ast, *source, false);
+                                visit_arms(v, typed, ast, arms);
+                            }
+                            lang_syntax::syntax::MatchArm::MetaIf {
+                                condition, yes, no, ..
+                            } => {
+                                for item in &condition.items {
+                                    match item {
+                                        ConditionItem::Expr(c) => {
+                                            v.visit_expr(typed, ast, *c, false);
+                                        }
+                                        ConditionItem::Let { pattern, value, .. } => {
+                                            v.visit_expr(
+                                                typed,
+                                                ast,
+                                                *value,
+                                                pattern_binds_non_plain(ast, *pattern),
+                                            );
+                                        }
+                                    }
+                                }
+                                visit_arms(v, typed, ast, yes);
+                                visit_arms(v, typed, ast, no);
                             }
                         }
                     }
-                    self.visit_expr(typed, ast, arm.body, false);
                 }
+                visit_arms(self, typed, ast, arms);
             }
             Expr::GuardMatch { arms, .. } => {
                 for arm in arms {

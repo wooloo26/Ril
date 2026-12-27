@@ -598,12 +598,26 @@ impl<'a> Collector<'a> {
                 }
             }
             Expr::RecurLoop {
+                is_meta,
                 allow_diverge,
                 inits,
                 spec,
                 body,
                 exit,
             } => {
+                if *is_meta {
+                    if self
+                        .program
+                        .staging
+                        .concrete_mapped
+                        .get(&span)
+                        .is_some_and(Vec::is_empty)
+                    {
+                        return;
+                    }
+                    self.walk_expr(ctx, *body, all_fns);
+                    return;
+                }
                 for init in inits {
                     self.walk_expr(ctx, init.value, all_fns);
                 }
@@ -698,18 +712,13 @@ impl<'a> Collector<'a> {
                 if *is_meta
                     && let Some(&chosen) = self.program.staging.meta_match_decisions.get(&span)
                     && let Some(arm) = arms.get(chosen)
+                    && let Some((_, _, body)) = arm.as_case()
                 {
-                    self.walk_expr(ctx, arm.body, all_fns);
+                    self.walk_expr(ctx, body, all_fns);
                     return;
                 }
                 self.walk_expr(ctx, *value, all_fns);
-                for arm in arms {
-                    self.walk_pattern_exprs(ctx, arm.pattern, all_fns);
-                    if let Some(guard) = &arm.guard {
-                        self.walk_condition(ctx, guard, all_fns);
-                    }
-                    self.walk_expr(ctx, arm.body, all_fns);
-                }
+                self.walk_match_arms(ctx, arms, all_fns);
             }
             Expr::GuardMatch { is_meta, arms } => {
                 if *is_meta
@@ -801,6 +810,52 @@ impl<'a> Collector<'a> {
                         WitnessCause::GcAlloc,
                         "mapped composite allocates on the GC heap",
                     );
+                }
+            }
+        }
+    }
+
+    fn walk_match_arms(
+        &mut self,
+        ctx: &mut WalkCtx,
+        arms: &[lang_syntax::syntax::MatchArm],
+        all_fns: &mut Vec<DefinitionId>,
+    ) {
+        use lang_syntax::syntax::MatchArm;
+        for arm in arms {
+            match arm {
+                MatchArm::Case {
+                    pattern,
+                    guard,
+                    body,
+                } => {
+                    self.walk_pattern_exprs(ctx, *pattern, all_fns);
+                    if let Some(guard) = guard {
+                        self.walk_condition(ctx, guard, all_fns);
+                    }
+                    self.walk_expr(ctx, *body, all_fns);
+                }
+                MatchArm::MetaRecur { arms, span, .. } => {
+                    if self
+                        .program
+                        .staging
+                        .concrete_mapped
+                        .get(span)
+                        .is_some_and(Vec::is_empty)
+                    {
+                        continue;
+                    }
+                    self.walk_match_arms(ctx, arms, all_fns);
+                }
+                MatchArm::MetaIf { yes, no, span, .. } => {
+                    match self.program.staging.meta_if_decisions.get(span).copied() {
+                        Some(true) => self.walk_match_arms(ctx, yes, all_fns),
+                        Some(false) => self.walk_match_arms(ctx, no, all_fns),
+                        None => {
+                            self.walk_match_arms(ctx, yes, all_fns);
+                            self.walk_match_arms(ctx, no, all_fns);
+                        }
+                    }
                 }
             }
         }

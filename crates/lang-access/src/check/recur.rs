@@ -418,16 +418,9 @@ impl Analyzer<'_> {
                 }
                 Expr::Match { value, arms, .. } => {
                     expr_has_transfer_or_recur(ast, *value)
-                        || arms.iter().any(|arm| {
-                            arm.guard.as_ref().is_some_and(|g| {
-                                g.items.iter().any(|item| match item {
-                                    lang_syntax::syntax::ConditionItem::Expr(e)
-                                    | lang_syntax::syntax::ConditionItem::Let {
-                                        value: e, ..
-                                    } => expr_has_transfer_or_recur(ast, *e),
-                                })
-                            }) || expr_has_transfer_or_recur(ast, arm.body)
-                        })
+                        || arms
+                            .iter()
+                            .any(|arm| arm.any_expr(&mut |e| expr_has_transfer_or_recur(ast, e)))
                 }
                 Expr::GuardMatch { .. } => true,
                 Expr::Call { callee, args } => {
@@ -616,15 +609,119 @@ impl Analyzer<'_> {
     }
 
     #[inline(never)]
-    pub(super) fn check_recur_loop(
+    fn check_meta_recur_access(
         &mut self,
         ctx: &mut Context,
         ledger: &mut Ledger,
         inits: &[lang_syntax::syntax::RecurInit],
         body: ExprId,
+        span: Span,
+    ) -> Datum {
+        let Some(init) = inits.first() else {
+            return Datum::default();
+        };
+        if let Some(items) = self.program.staging.concrete_mapped.get(&span) {
+            if items.is_empty() {
+                return Datum::default();
+            }
+            if items.len() == 1 {
+                let mut local_ledger = Box::new(ledger.clone());
+                let prior: BTreeSet<_> = local_ledger.slots.keys().copied().collect();
+                let plain = lang_syntax::syntax::Storage::default();
+                self.bind(
+                    ctx,
+                    &mut local_ledger,
+                    init.pattern,
+                    &plain,
+                    Datum::default(),
+                    BindingSite::ScopedPattern,
+                );
+                let _ = self.expr(ctx, &mut local_ledger, body);
+                local_ledger.slots.retain(|id, _| prior.contains(id));
+                *ledger = *local_ledger;
+                return Datum::default();
+            }
+        }
+        let ast = self.ast(ctx.file);
+        let body_span = ast.expr(body).span;
+        let entry = Box::new(ledger.clone());
+        let scope = ctx.scope;
+        let program = self.program;
+        let local_data = |s: Span| {
+            s.file == scope.file
+                && s.start >= scope.start
+                && s.end <= scope.end
+                && program.types.get(&s).is_some_and(|ty| {
+                    !matches!(
+                        ty,
+                        Ty::Callable(_) | Ty::Unknown | Ty::Param(_) | Ty::Infer(_)
+                    )
+                })
+        };
+        let max_passes = 64 + entry.slots.len();
+        let mut head = Box::new((*entry).clone());
+        head.take_choice(span, 0);
+        let mut last_body_exit: Option<Ledger> = None;
+        for _ in 1..=max_passes {
+            let mut inside = Box::new((*head).clone());
+            let mut local = Box::new(ctx.clone());
+            local.scope = body_span;
+            self.bind(
+                &local,
+                &mut inside,
+                init.pattern,
+                &lang_syntax::syntax::Storage::default(),
+                Datum::default(),
+                BindingSite::ScopedPattern,
+            );
+            if local.reachable {
+                let _ = self.expr(&mut local, &mut inside, body);
+            }
+            let ret_start = ctx.return_values.len();
+            ctx.return_values
+                .extend(local.return_values.drain(ret_start..));
+            if local.reachable && !inside.no_continuation {
+                last_body_exit = Some((*inside).clone());
+                let mut backedge = *inside;
+                let mut extra = [];
+                backedge.loop_backedge_with_datums(
+                    span, body_span, &entry, local_data, true, &mut extra,
+                );
+                backedge.take_choice(span, 1);
+                let mut next_head = (*entry).clone();
+                next_head.merge(&entry, &[(*head).clone(), backedge]);
+                if next_head == *head {
+                    break;
+                }
+                *head = next_head;
+            } else {
+                break;
+            }
+        }
+        if let Some(mut exit_ledger) = last_body_exit {
+            exit_ledger
+                .slots
+                .retain(|id, _| entry.slots.contains_key(id));
+            ledger.merge(&entry, &[(*entry).clone(), exit_ledger]);
+        }
+        Datum::default()
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn check_recur_loop(
+        &mut self,
+        ctx: &mut Context,
+        ledger: &mut Ledger,
+        is_meta: bool,
+        inits: &[lang_syntax::syntax::RecurInit],
+        body: ExprId,
         exit: Option<ExprId>,
         span: Span,
     ) -> Datum {
+        if is_meta {
+            return self.check_meta_recur_access(ctx, ledger, inits, body, span);
+        }
         let ast = self.ast(ctx.file);
         let prior_holds = ledger.holds.len();
         let mut state_inits: Vec<&lang_syntax::syntax::RecurInit> = Vec::with_capacity(inits.len());

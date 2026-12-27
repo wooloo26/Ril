@@ -148,15 +148,69 @@ fn collect_where_helper_groups_expr(
             }
         }
         Expr::Match { value, arms, .. } => {
-            collect_where_helper_groups_expr(index, ast, *value, visible_locals, out);
-            for arm in arms {
-                let mut arm_locals = visible_locals.clone();
-                collect_pattern_def_ids(index, ast, arm.pattern, &mut arm_locals);
-                if let Some(g) = &arm.guard {
-                    collect_where_helper_groups_cond(index, ast, g, &mut arm_locals, out);
+            fn collect_match_arms(
+                index: &FileIndex,
+                ast: &Ast,
+                arms: &[lang_syntax::syntax::MatchArm],
+                visible_locals: &BTreeSet<DefinitionId>,
+                out: &mut Vec<(Span, Vec<StmtId>, BTreeSet<DefinitionId>)>,
+            ) {
+                for arm in arms {
+                    match arm {
+                        lang_syntax::syntax::MatchArm::Case {
+                            pattern,
+                            guard,
+                            body,
+                        } => {
+                            let mut arm_locals = visible_locals.clone();
+                            collect_pattern_def_ids(index, ast, *pattern, &mut arm_locals);
+                            if let Some(g) = guard {
+                                collect_where_helper_groups_cond(
+                                    index,
+                                    ast,
+                                    g,
+                                    &mut arm_locals,
+                                    out,
+                                );
+                            }
+                            collect_where_helper_groups_expr(index, ast, *body, &arm_locals, out);
+                        }
+                        lang_syntax::syntax::MatchArm::MetaRecur {
+                            pattern,
+                            source,
+                            arms,
+                            ..
+                        } => {
+                            collect_where_helper_groups_expr(
+                                index,
+                                ast,
+                                *source,
+                                visible_locals,
+                                out,
+                            );
+                            let mut loop_locals = visible_locals.clone();
+                            collect_pattern_def_ids(index, ast, *pattern, &mut loop_locals);
+                            collect_match_arms(index, ast, arms, &loop_locals, out);
+                        }
+                        lang_syntax::syntax::MatchArm::MetaIf {
+                            condition, yes, no, ..
+                        } => {
+                            let mut yes_locals = visible_locals.clone();
+                            collect_where_helper_groups_cond(
+                                index,
+                                ast,
+                                condition,
+                                &mut yes_locals,
+                                out,
+                            );
+                            collect_match_arms(index, ast, yes, &yes_locals, out);
+                            collect_match_arms(index, ast, no, visible_locals, out);
+                        }
+                    }
                 }
-                collect_where_helper_groups_expr(index, ast, arm.body, &arm_locals, out);
             }
+            collect_where_helper_groups_expr(index, ast, *value, visible_locals, out);
+            collect_match_arms(index, ast, arms, visible_locals, out);
         }
         Expr::RecurLoop {
             inits,

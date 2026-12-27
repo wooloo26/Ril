@@ -337,6 +337,34 @@ fn collect_pruned_meta_spans(typed: &TypedProgram) -> BTreeMap<FileId, Vec<Span>
     for file_id in files_needed {
         let file = typed.hir.file(file_id);
         let entry = out.entry(file_id).or_default();
+        fn collect_pruned_match_arms(
+            typed: &TypedProgram,
+            ast: &lang_syntax::syntax::Ast,
+            arms: &[lang_syntax::syntax::MatchArm],
+            entry: &mut Vec<Span>,
+        ) {
+            for arm in arms {
+                match arm {
+                    lang_syntax::syntax::MatchArm::Case { .. } => {}
+                    lang_syntax::syntax::MatchArm::MetaRecur { arms, .. } => {
+                        collect_pruned_match_arms(typed, ast, arms, entry);
+                    }
+                    lang_syntax::syntax::MatchArm::MetaIf { yes, no, span, .. } => {
+                        if let Some(&taken_yes) = typed.staging.meta_if_decisions.get(span) {
+                            let pruned = if taken_yes { no } else { yes };
+                            for pa in pruned {
+                                pa.for_each_expr(&mut |e| entry.push(ast.expr(e).span));
+                            }
+                            let taken = if taken_yes { yes } else { no };
+                            collect_pruned_match_arms(typed, ast, taken, entry);
+                        } else {
+                            collect_pruned_match_arms(typed, ast, yes, entry);
+                            collect_pruned_match_arms(typed, ast, no, entry);
+                        }
+                    }
+                }
+            }
+        }
         for node in file.ast.expressions() {
             if let Some(&taken_yes) = typed.staging.meta_if_decisions.get(&node.span)
                 && let lang_syntax::syntax::Expr::If { yes, no, .. } = node.value
@@ -350,12 +378,17 @@ fn collect_pruned_meta_spans(typed: &TypedProgram) -> BTreeMap<FileId, Vec<Span>
                     entry.push(ps);
                 }
             }
+            if let lang_syntax::syntax::Expr::Match { arms, .. } = &node.value {
+                collect_pruned_match_arms(typed, &file.ast, arms, entry);
+            }
             if let Some(&taken_idx) = typed.staging.meta_match_decisions.get(&node.span) {
                 match &node.value {
                     lang_syntax::syntax::Expr::Match { arms, .. } => {
                         for (idx, arm) in arms.iter().enumerate() {
-                            if idx != taken_idx {
-                                entry.push(file.ast.expr(arm.body).span);
+                            if idx != taken_idx
+                                && let Some((_, _, body)) = arm.as_case()
+                            {
+                                entry.push(file.ast.expr(body).span);
                             }
                         }
                     }

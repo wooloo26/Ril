@@ -13,7 +13,7 @@ use lang_syntax::{
     syntax::{
         AccessorStep, Argument, ArrayLen, Ast, Condition, ConditionItem, Expr, ExprId, FieldTail,
         GenericArg, GenericParam, GuardArm, Handler, ImportTarget, InTarget, Literal, LiteralKind,
-        Member, Mode, Name, Obligations, Parameter, Path as AstPath, Pattern, PatternId,
+        MatchArm, Member, Mode, Name, Obligations, Parameter, Path as AstPath, Pattern, PatternId,
         QuoteTarget, RecordRest, RefinementPred, RepVisibility, Signature, StateKind, StmtId,
         StmtKind, Storage, StringPart, Transfer, Type, TypeDefinition, TypeField, TypeId, TypeKind,
         Variant, Visibility, WhereProof, WhereProofKind,
@@ -1162,6 +1162,7 @@ impl AstHasher {
                 self.hash_opt_expr(ast, *no);
             }
             Expr::RecurLoop {
+                is_meta,
                 allow_diverge,
                 inits,
                 spec,
@@ -1169,6 +1170,7 @@ impl AstHasher {
                 exit,
             } => {
                 self.mix(30);
+                self.mix_bool(*is_meta);
                 self.mix_bool(*allow_diverge);
                 self.mix(inits.len());
                 for init in inits {
@@ -1201,18 +1203,7 @@ impl AstHasher {
                 self.mix_bool(*is_meta);
                 self.mix_mode(*mode);
                 self.hash_expr(ast, *value);
-                self.mix(arms.len());
-                for arm in arms {
-                    self.hash_pat(ast, arm.pattern);
-                    match &arm.guard {
-                        Some(c) => {
-                            self.mix(1);
-                            self.hash_condition(ast, c);
-                        }
-                        None => self.mix(0),
-                    }
-                    self.hash_expr(ast, arm.body);
-                }
+                self.hash_match_arms(ast, arms);
             }
             Expr::GuardMatch { is_meta, arms } => {
                 self.mix(33);
@@ -1291,6 +1282,54 @@ impl AstHasher {
                 self.hash_expr(ast, *source);
                 self.hash_expr(ast, *key);
                 self.hash_expr(ast, *value);
+            }
+        }
+    }
+
+    fn hash_match_arms(&mut self, ast: &Ast, arms: &[MatchArm]) {
+        self.mix(arms.len());
+        for arm in arms {
+            match arm {
+                MatchArm::Case {
+                    pattern,
+                    guard,
+                    body,
+                } => {
+                    self.mix(1);
+                    self.hash_pat(ast, *pattern);
+                    match guard {
+                        Some(c) => {
+                            self.mix(1);
+                            self.hash_condition(ast, c);
+                        }
+                        None => self.mix(0),
+                    }
+                    self.hash_expr(ast, *body);
+                }
+                MatchArm::MetaRecur {
+                    pattern,
+                    source,
+                    arms,
+                    span,
+                } => {
+                    self.mix(2);
+                    self.mix_span(*span);
+                    self.hash_pat(ast, *pattern);
+                    self.hash_expr(ast, *source);
+                    self.hash_match_arms(ast, arms);
+                }
+                MatchArm::MetaIf {
+                    condition,
+                    yes,
+                    no,
+                    span,
+                } => {
+                    self.mix(3);
+                    self.mix_span(*span);
+                    self.hash_condition(ast, condition);
+                    self.hash_match_arms(ast, yes);
+                    self.hash_match_arms(ast, no);
+                }
             }
         }
     }

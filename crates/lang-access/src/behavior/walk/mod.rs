@@ -962,7 +962,9 @@ impl<'a> Collector<'a> {
             }
             Expr::Match { arms, .. } => {
                 for arm in &arms {
-                    self.check_callable_coercion(ctx, arm.body, expected_ty, context);
+                    arm.for_each_case(&mut |_, _, body| {
+                        self.check_callable_coercion(ctx, body, expected_ty, context);
+                    });
                 }
                 return;
             }

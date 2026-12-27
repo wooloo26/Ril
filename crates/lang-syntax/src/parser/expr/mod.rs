@@ -328,7 +328,7 @@ impl Parser<'_> {
             && self.at_kind(Kind::Keyword(Kw::Meta))
             && !matches!(
                 self.peek_token(1).map(|t| t.kind),
-                Some(Kind::Keyword(Kw::If | Kw::Match))
+                Some(Kind::Keyword(Kw::If | Kw::Match | Kw::Recur))
             )
         {
             let token = self.bump();

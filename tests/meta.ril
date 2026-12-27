@@ -930,7 +930,7 @@ fn trigger() -> Port {
     bad_wrap<Port>(0)
 }
 
--- @case sum_dynamic_construct_sum_cases_and_meta_dispatch run-pass
+-- @case sum_dynamic_construct_sum_cases_and_match_meta_recur run-pass
 type Shape {
     Origin
     Circle(f64)
@@ -948,38 +948,59 @@ meta let _ = Meta::assert(CASES[1].tag == "Origin" && CASES[1].arity == 0)
 meta let _ = Meta::assert(CASES[2].tag == "Rect" && CASES[2].arity == 2)
 
 meta fn static_describe(s: Shape) -> str {
-    s |> Meta::dispatch \meta c, _p -> "{c.tag}:{c.arity}"
+    match s {
+        meta recur in(Meta::sum_cases(<Shape>)) as c {
+            Shape::[c.tag](_) -> "{c.tag}:{c.arity}"
+        }
+    }
 }
 
 meta let _ = Meta::assert(static_describe(Shape::Origin) == "Origin:0")
 meta let _ = Meta::assert(static_describe(Shape::Rect(1.0, 2.0)) == "Rect:2")
 
 fn describe_shape(s: Shape) -> str {
-    s |> Meta::dispatch \meta c, payload -> {
-        meta if c.arity == 0 {
-            return "{c.tag}:unit"
-        } else {
-            meta if c.arity == 1 {
-                "{c.tag}:1"
+    match s {
+        meta recur in(Meta::sum_cases(<Shape>)) as c {
+            meta if c.arity == 0 {
+                Shape::[c.tag] -> return "{c.tag}:unit"
             } else {
-                let (w, h) = payload
-                "{c.tag}:{w}x{h}"
+                Shape::[c.tag](payload) ->
+                    meta if c.arity == 1 {
+                        "{c.tag}:1"
+                    } else {
+                        let (w, h) = payload
+                        "{c.tag}:{w}x{h}"
+                    }
             }
         }
     }
 }
 
 fn tag_of<T |> Meta::SumTarget>(val: T) -> str {
-    val |> Meta::dispatch \meta c, _payload -> "{c.tag}({c.arity})"
+    match val {
+        meta recur in(Meta::sum_cases(<T>)) as c {
+            T::[c.tag](_) -> "{c.tag}({c.arity})"
+        }
+    }
 }
 
 fn push_tag<T |> Meta::SumTarget>(val: T, mut out: []str) -> () {
-    Meta::dispatch(
-        val,
-        \meta c, _payload -> {
-            Array::push(mut out, c.tag)
-        },
-    )
+    match val {
+        meta recur in(Meta::sum_cases(<T>)) as c {
+            T::[c.tag](_) -> Array::push(mut out, c.tag)
+        }
+    }
+}
+
+fn mixed_manual_and_meta_recur(s: Shape) -> str {
+    match s {
+        Shape::Origin -> "origin!"
+        meta recur in(Meta::sum_cases(<Shape>)) as c {
+            meta if c.tag != "Origin" {
+                Shape::[c.tag](_) -> "other:{c.tag}"
+            }
+        }
+    }
 }
 
 fn main() -> () {
@@ -995,19 +1016,26 @@ fn main() -> () {
     assert(tag_of(c) == "Circle(1)")
     assert(tag_of(r1) == "Rect(2)")
     assert(tag_of(Solo::Only(9)) == "Only(1)")
+    assert(mixed_manual_and_meta_recur(o) == "origin!")
+    assert(mixed_manual_and_meta_recur(c) == "other:Circle")
+    assert(mixed_manual_and_meta_recur(r1) == "other:Rect")
     let mut tags: []str = []
     push_tag(o, mut tags)
     push_tag(r1, mut tags)
     assert(tags == ["Origin", "Rect"])
 }
 
--- @case meta_dispatch_rejects_non_sum_e0301 compile-fail E0301
+-- @case match_meta_recur_rejects_non_sum_e0301 compile-fail E0301
 fn bad(x: int) -> str {
-    Meta::dispatch(x, \meta c, _p -> c.tag)
-    -- ^ E0301
+    match x {
+        meta recur in(Meta::sum_cases(<int>)) as c {
+            --        ^ E0301
+            _ -> c.tag
+        }
+    }
 }
 
--- @case meta_dispatch_rejects_sealed_opaque_sum_e0308 compile-fail E0308
+-- @case match_meta_recur_rejects_sealed_opaque_sum_e0308 compile-fail E0308
 sub Secret {
     pub type Hidden sub {
         A
@@ -1019,19 +1047,30 @@ sub Secret {
 
 fn bad() -> str {
     let h = Secret::make()
-    Meta::dispatch(h, \meta c, _p -> c.tag)
-    -- ^ E0308
+    match h {
+        meta recur in(Meta::sum_cases(<Secret::Hidden>)) as c {
+            --        ^ E0308
+            Secret::Hidden::[c.tag](_) -> c.tag
+        }
+    }
 }
 
--- @case meta_dispatch_rejects_non_inline_handler_e0301 compile-fail E0301
+-- @case match_meta_recur_non_exhaustive_e0303 compile-fail E0303
 type Color {
     Red
     Blue
+    Green
 }
 
-fn bad(c: Color, f: fn(int) -> str) -> str {
-    Meta::dispatch(c, f)
-    --                ^ E0301
+fn bad(c: Color) -> str {
+    match c {
+        -- ^ E0303
+        meta recur in(Meta::sum_cases(<Color>)) as k {
+            meta if k.tag != "Green" {
+                Color::[k.tag] -> k.tag
+            }
+        }
+    }
 }
 
 -- @case resource_embedding_str_bytes_len_proof_and_static_parsing run-pass
@@ -1569,4 +1608,156 @@ fn inspect<T |> HasInnerRecord>(x: T) -> () {
 fn bad(s: Vault::Secret) -> () {
     inspect(s)
     -- ^ E0308
+}
+
+-- @case meta_recur_block_unrolling_and_ctfe run-pass
+type Point = .{ x: int, y: int, label: str }
+
+meta fn count_int_fields<T>() -> int {
+    var n = 0
+    meta recur in(Meta::fields(<T>)) as f {
+        meta if <T.[f.key]> == <int> {
+            n = n + 1
+        }
+    }
+    n
+}
+
+meta let INT_FIELDS = count_int_fields<Point>()
+meta let _ = Meta::assert(INT_FIELDS == 2)
+
+fn sum_ints<T |> Meta::RecordTarget>(rec: T) -> int {
+    var acc = 0
+    meta recur in(Meta::fields(<T>)) as f {
+        meta if <T.[f.key]> == <int> {
+            acc = acc + rec.[f.key]
+        }
+    }
+    acc
+}
+
+fn collect_range() -> new []int {
+    let mut out: []int = []
+    meta recur in(0..4) as i {
+        Array::push(mut out, i * 10)
+    }
+    out
+}
+
+fn main() -> () {
+    let p: Point = .{ x: 7, y: 13, label: "ok" }
+    assert(sum_ints(p) == 20)
+    assert(collect_range() == [0, 10, 20, 30])
+}
+
+-- @case match_meta_recur_linear_payload_consumed_ok run-pass
+linear type Ticket(int)
+
+type Job {
+    Empty
+    WithTicket(Ticket)
+}
+
+fn finish(t: Ticket) -> int {
+    let Ticket::(id) = t
+    id
+}
+
+fn consume_job(j: Job) -> int {
+    match j {
+        meta recur in(Meta::sum_cases(<Job>)) as c {
+            meta if c.arity == 0 {
+                Job::[c.tag] -> 0
+            } else {
+                Job::[c.tag](t) -> finish(t)
+            }
+        }
+    }
+}
+
+fn main() -> () {
+    assert(consume_job(Job::Empty) == 0)
+    assert(consume_job(Job::WithTicket(Ticket::(99))) == 99)
+}
+
+-- @case match_meta_recur_linear_payload_dropped_e0625 compile-fail E0625 stage=access
+linear type Ticket(int)
+
+type Job {
+    Empty
+    WithTicket(Ticket)
+}
+
+fn leak(j: Job) -> int {
+    match j {
+        meta recur in(Meta::sum_cases(<Job>)) as c {
+            Job::[c.tag](_t) -> c.arity
+            --           ^ E0625
+        }
+    }
+}
+
+-- @case match_meta_recur_ref_and_derive_modes run-pass
+type Boxed = .{ var n: int }
+
+type Cell {
+    Empty
+    One(Boxed)
+    Two(Boxed, Boxed)
+}
+
+fn read_cell(ref c: Cell) -> int {
+    match ref c {
+        meta recur in(Meta::sum_cases(<Cell>)) as k {
+            meta if k.arity == 0 {
+                Cell::[k.tag] -> 0
+            } else {
+                meta if k.arity == 1 {
+                    Cell::[k.tag](b) -> b.n
+                } else {
+                    Cell::[k.tag]((a, b)) -> a.n + b.n
+                }
+            }
+        }
+    }
+}
+
+fn bump_cell(c: Cell) -> Cell {
+    c |> derive(d) {
+        match mut d {
+            meta recur in(Meta::sum_cases(<Cell>)) as k {
+                meta if k.arity == 0 {
+                    Cell::[k.tag] -> ()
+                } else {
+                    meta if k.arity == 1 {
+                        Cell::[k.tag](b) -> b.n = b.n + 10
+                    } else {
+                        Cell::[k.tag]((a, b)) -> {
+                            a.n = a.n + 1
+                            b.n = b.n + 2
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn main() -> () {
+    let a = Cell::One(Boxed.{ n: 5 })
+    assert(read_cell(a) == 5)
+    let a2 = bump_cell(a)
+    assert(a2 == Cell::One(Boxed.{ n: 15 }))
+    let b = Cell::Two(Boxed.{ n: 10 }, Boxed.{ n: 20 })
+    assert(read_cell(b) == 30)
+    let b2 = bump_cell(b)
+    assert(b2 == Cell::Two(Boxed.{ n: 11 }, Boxed.{ n: 22 }))
+}
+
+-- @case meta_recur_rejects_state_init_e0120 compile-fail E0120
+fn bad() -> () {
+    meta recur 0 as i {
+        --     ^ E0120
+        let _ = i
+    }
 }

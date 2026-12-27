@@ -828,7 +828,18 @@ impl<'a> TirLowerer<'a> {
                 no: no.map(|n| self.lower_expr(file, n)),
             },
             Expr::RecurLoop {
-                inits, body, exit, ..
+                is_meta: true,
+                body,
+                ..
+            } => TirExpr::MetaRecur {
+                body: self.lower_expr(file, *body),
+            },
+            Expr::RecurLoop {
+                is_meta: false,
+                inits,
+                body,
+                exit,
+                ..
             } => TirExpr::RecurLoop {
                 inits: inits
                     .iter()
@@ -860,15 +871,7 @@ impl<'a> TirLowerer<'a> {
                 is_meta: *is_meta,
                 mode: *mode,
                 value: self.lower_expr(file, *value),
-                arms: arms
-                    .iter()
-                    .map(|arm: &MatchArm| TirMatchArm {
-                        pattern: self.lower_pat(file, arm.pattern),
-                        guard: arm.guard.as_ref().map(|g| self.lower_cond(file, g)),
-                        guard_span: arm.guard.as_ref().map(|g| g.span),
-                        body: self.lower_expr(file, arm.body),
-                    })
-                    .collect(),
+                arms: self.lower_match_arms(file, arms),
             },
             Expr::GuardMatch { is_meta, arms } => TirExpr::GuardMatch {
                 is_meta: *is_meta,
@@ -1035,6 +1038,38 @@ impl<'a> TirLowerer<'a> {
         });
         self.lowered_exprs.insert((file, id), tid);
         tid
+    }
+
+    fn lower_match_arms(&mut self, file: FileId, arms: &[MatchArm]) -> Vec<TirMatchArm> {
+        arms.iter()
+            .map(|arm| match arm {
+                MatchArm::Case {
+                    pattern,
+                    guard,
+                    body,
+                } => TirMatchArm::Case {
+                    pattern: self.lower_pat(file, *pattern),
+                    guard: guard.as_ref().map(|g| self.lower_cond(file, g)),
+                    guard_span: guard.as_ref().map(|g| g.span),
+                    body: self.lower_expr(file, *body),
+                },
+                MatchArm::MetaRecur { arms, span, .. } => TirMatchArm::MetaRecur {
+                    span: *span,
+                    arms: self.lower_match_arms(file, arms),
+                },
+                MatchArm::MetaIf {
+                    condition,
+                    yes,
+                    no,
+                    span,
+                } => TirMatchArm::MetaIf {
+                    span: *span,
+                    cond_span: condition.span,
+                    yes: self.lower_match_arms(file, yes),
+                    no: self.lower_match_arms(file, no),
+                },
+            })
+            .collect()
     }
 
     fn lower_record_fields(

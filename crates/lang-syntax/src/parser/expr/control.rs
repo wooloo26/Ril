@@ -42,6 +42,221 @@ impl Parser<'_> {
         })
     }
 
+    pub(super) fn recur_expr(
+        &mut self,
+        is_meta: bool,
+        start: lang_source::span::Span,
+    ) -> Result<Expr> {
+        use crate::syntax::{LoopSpec, RecurArg, RecurInit};
+        self.bump();
+        if self.tight("(") {
+            if is_meta {
+                return Err(self.error(
+                    Code::E0120,
+                    start,
+                    "'meta recur' is a compile-time unrolling loop, not a 'recur(...)' jump",
+                ));
+            }
+            self.open("(", ")", Layout::List)?;
+            let args = self.list(")", |p| {
+                let name = if p.current().kind.word().is_some()
+                    && p.peek_token(1).is_some_and(|t| t.kind == Kind::Colon)
+                {
+                    let name = p.name(Some(Word::Value), false)?;
+                    p.require(":")?;
+                    p.skip_lines();
+                    Some(name)
+                } else {
+                    None
+                };
+                let (mode, mode_span) = p.mode_spanned(super::ARGUMENT);
+                let value = p.expression(
+                    1,
+                    ExprContext {
+                        allow_range: true,
+                        ..ExprContext::default()
+                    },
+                )?;
+                Ok(RecurArg {
+                    name,
+                    mode,
+                    mode_span,
+                    value,
+                })
+            })?;
+            return Ok(Expr::RecurJump { args });
+        }
+        if is_meta {
+            self.skip_lines();
+            if self.current().kind == Kind::At {
+                return Err(self.error(
+                    Code::E0120,
+                    self.current().span,
+                    "'@diverge' is not allowed on 'meta recur'",
+                ));
+            }
+            if !self.at_in_gen_clause() {
+                return Err(self.error(
+                    Code::E0120,
+                    self.current().span,
+                    "'meta recur' requires a single compile-time iterator 'in(source) as pat'",
+                ));
+            }
+            let (mode, mode_span, pattern, source) = self.parse_in_gen_clause(false)?;
+            self.skip_lines();
+            if self.is(",") {
+                return Err(self.error(
+                    Code::E0120,
+                    self.current().span,
+                    "'meta recur' accepts a single 'in(source) as pat' iterator",
+                ));
+            }
+            if self.is("where") {
+                return Err(self.error(
+                    Code::E0120,
+                    self.current().span,
+                    "'where' loop clauses are not allowed on 'meta recur'",
+                ));
+            }
+            let body = self.block()?;
+            self.continue_lines(|rest| {
+                rest.first()
+                    .is_some_and(|t| t.kind == Kind::Keyword(Kw::Else))
+            });
+            if self.is("else") {
+                return Err(self.error(
+                    Code::E0120,
+                    self.current().span,
+                    "'else' exit block is not allowed on 'meta recur'",
+                ));
+            }
+            return Ok(Expr::RecurLoop {
+                is_meta: true,
+                allow_diverge: false,
+                inits: vec![RecurInit {
+                    is_iter: true,
+                    value: source,
+                    mode,
+                    mode_span,
+                    pattern,
+                }],
+                spec: LoopSpec::default(),
+                body,
+                exit: None,
+            });
+        }
+        let mut allow_diverge = false;
+        if self.current().kind == Kind::At {
+            let is_tight_diverge = self.peek_token(1).is_some_and(|t| {
+                t.tight_left
+                    && t.kind == Kind::Ident(IdentKind::Value)
+                    && self.next_text() == "diverge"
+            });
+            if !is_tight_diverge {
+                return Err(self.error(
+                    Code::E0120,
+                    self.current().span,
+                    "expected '@diverge' after 'recur'",
+                ));
+            }
+            self.bump();
+            self.bump();
+            allow_diverge = true;
+            if self.tight("(") {
+                return Err(self.error(
+                    Code::E0120,
+                    self.current().span,
+                    "'@diverge' is only allowed on a 'recur' loop header, not a 'recur(...)' jump",
+                ));
+            }
+        }
+        self.skip_lines();
+        let mut inits = Vec::new();
+        if !self.is("{") && !self.is("where") {
+            loop {
+                if self.at_in_gen_clause() {
+                    let (mode, mode_span, pattern, source) = self.parse_in_gen_clause(true)?;
+                    inits.push(RecurInit {
+                        is_iter: true,
+                        value: source,
+                        mode,
+                        mode_span,
+                        pattern,
+                    });
+                } else {
+                    let started_with_paren = self.is("(");
+                    let (mode, mode_span) = self.mode_spanned(super::ARGUMENT);
+                    let value = self.expression(
+                        1,
+                        ExprContext {
+                            stop_at_as: true,
+                            allow_range: true,
+                            ..ExprContext::default()
+                        },
+                    )?;
+                    if !self.is("as") && started_with_paren && inits.is_empty() {
+                        return Err(self.error(
+                            Code::E0124,
+                            self.current().span,
+                            "missing 'as' in recur initializer (recur jump requires tight 'recur(...)')",
+                        ));
+                    }
+                    self.require("as")?;
+                    self.skip_lines();
+                    let pattern = self.pattern_for_recur()?;
+                    if let Some(var_span) = Self::pattern_var_span(&self.ast, pattern) {
+                        return Err(self.error(
+                            Code::E0120,
+                            var_span,
+                            "'var' is not allowed on recur state bindings; update state via recur(...)",
+                        ));
+                    }
+                    inits.push(RecurInit {
+                        is_iter: false,
+                        value,
+                        mode,
+                        mode_span,
+                        pattern,
+                    });
+                }
+                if !self.eat(",") {
+                    break;
+                }
+                self.skip_lines();
+                if self.is("{") || self.is("where") {
+                    break;
+                }
+            }
+        }
+        if allow_diverge && inits.iter().any(|init| init.is_iter) {
+            return Err(self.error(
+                Code::E0120,
+                start,
+                "'@diverge' is not allowed on 'recur' with 'in(...)' iterators because iteration is guaranteed to terminate",
+            ));
+        }
+        let spec = self.loop_spec()?;
+        let body = self.block()?;
+        self.continue_lines(|rest| {
+            rest.first()
+                .is_some_and(|t| t.kind == Kind::Keyword(Kw::Else))
+        });
+        let exit = if self.eat("else") {
+            self.skip_lines();
+            Some(self.block()?)
+        } else {
+            None
+        };
+        Ok(Expr::RecurLoop {
+            is_meta: false,
+            allow_diverge,
+            inits,
+            spec,
+            body,
+            exit,
+        })
+    }
+
     pub(super) fn match_expr(&mut self, is_meta: bool) -> Result<Expr> {
         self.bump();
         self.skip_lines();
@@ -51,38 +266,96 @@ impl Parser<'_> {
         let mode = self.mode(&[Mode::Ref, Mode::Mut, Mode::Shared, Mode::Via]);
         let value = self.expr()?;
         self.skip_lines();
-        self.open("{", "}", Layout::Block)?;
-        self.separators();
-        let mut arms = Vec::new();
-        while !self.is("}") {
-            if self.eat("|") {
-                self.skip_lines();
-            }
-            let pattern = self.pattern(true)?;
-            let guard = if self.eat("if") {
-                Some(self.condition()?)
-            } else {
-                None
-            };
-            self.continue_lines(|rest| rest.first().is_some_and(|t| t.kind == Kind::Arrow));
-            self.require("->")?;
-            self.skip_lines();
-            arms.push(MatchArm {
-                pattern,
-                guard,
-                body: self.expr()?,
-            });
-            if !self.separators() {
-                break;
-            }
-        }
-        self.close("}")?;
+        let arms = self.parse_match_arms_block()?;
         Ok(Expr::Match {
             is_meta,
             mode,
             value,
             arms,
         })
+    }
+
+    fn parse_match_arms_block(&mut self) -> Result<Vec<MatchArm>> {
+        self.open("{", "}", Layout::Block)?;
+        self.separators();
+        let mut arms = Vec::new();
+        while !self.is("}") {
+            if self.is("meta") && self.next_text() == "recur" {
+                let start = self.current().span;
+                self.bump();
+                self.bump();
+                self.skip_lines();
+                if !self.at_in_gen_clause() {
+                    return Err(self.error(
+                        Code::E0120,
+                        self.current().span,
+                        "'meta recur' inside 'match' requires 'in(source) as pat'",
+                    ));
+                }
+                let (_, _, pattern, source) = self.parse_in_gen_clause(false)?;
+                self.skip_lines();
+                let inner = self.parse_match_arms_block()?;
+                arms.push(MatchArm::MetaRecur {
+                    pattern,
+                    source,
+                    arms: inner,
+                    span: start.join(self.last),
+                });
+            } else if self.is("meta") && self.next_text() == "if" {
+                let start = self.current().span;
+                self.bump();
+                self.bump();
+                let condition = self.condition()?;
+                self.skip_lines();
+                let yes = self.parse_match_arms_block()?;
+                self.continue_lines(|rest| {
+                    rest.first()
+                        .is_some_and(|t| t.kind == Kind::Keyword(Kw::Else))
+                });
+                let no = if self.eat("else") {
+                    self.skip_lines();
+                    if self.is("if") || (self.is("meta") && self.next_text() == "if") {
+                        return Err(self.error(
+                            Code::E0120,
+                            self.current().span,
+                            "'else if' is not supported; use nested 'else { meta if ... }'",
+                        ));
+                    }
+                    self.parse_match_arms_block()?
+                } else {
+                    Vec::new()
+                };
+                arms.push(MatchArm::MetaIf {
+                    condition,
+                    yes,
+                    no,
+                    span: start.join(self.last),
+                });
+            } else {
+                if self.eat("|") {
+                    self.skip_lines();
+                }
+                let pattern = self.pattern(true)?;
+                let guard = if self.eat("if") {
+                    Some(self.condition()?)
+                } else {
+                    None
+                };
+                self.continue_lines(|rest| rest.first().is_some_and(|t| t.kind == Kind::Arrow));
+                self.require("->")?;
+                self.skip_lines();
+                arms.push(MatchArm::Case {
+                    pattern,
+                    guard,
+                    body: self.expr()?,
+                });
+            }
+            if !self.separators() {
+                break;
+            }
+        }
+        self.close("}")?;
+        Ok(arms)
     }
 
     pub(super) fn guard_match_expr(&mut self, is_meta: bool) -> Result<Expr> {

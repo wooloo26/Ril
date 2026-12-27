@@ -419,12 +419,19 @@ impl Checker<'_> {
                 no,
             } => self.check_if(env, *is_meta, condition, *yes, *no, &mut ctx),
             Expr::RecurLoop {
+                is_meta,
                 allow_diverge,
                 inits,
                 spec,
                 body,
                 exit,
-            } => self.check_recur_loop(env, inits, spec, (*allow_diverge, *body, *exit), &mut ctx),
+            } => self.check_recur_loop(
+                env,
+                inits,
+                spec,
+                (*is_meta, *allow_diverge, *body, *exit),
+                &mut ctx,
+            ),
             Expr::RecurJump { args } => {
                 if check_tail {
                     ctx.tail_checked_inside = true;
@@ -824,17 +831,24 @@ impl Checker<'_> {
                 let mut hull: Option<(i128, i128)> = None;
                 let mut complete = true;
                 for arm in arms {
-                    let bsp = ast.expr(arm.body).span;
-                    if self.types.get(&bsp).is_some_and(|t| matches!(t, Ty::Never)) {
-                        continue;
-                    }
-                    if let Some(&(bl, bh)) = self.proofs.expr_int_bounds.get(&bsp) {
-                        hull = Some(match hull {
-                            Some((hl, hh)) => (hl.min(bl), hh.max(bh)),
-                            None => (bl, bh),
-                        });
-                    } else {
-                        complete = false;
+                    arm.for_each_case(&mut |_, _, body| {
+                        if !complete {
+                            return;
+                        }
+                        let bsp = ast.expr(body).span;
+                        if self.types.get(&bsp).is_some_and(|t| matches!(t, Ty::Never)) {
+                            return;
+                        }
+                        if let Some(&(bl, bh)) = self.proofs.expr_int_bounds.get(&bsp) {
+                            hull = Some(match hull {
+                                Some((hl, hh)) => (hl.min(bl), hh.max(bh)),
+                                None => (bl, bh),
+                            });
+                        } else {
+                            complete = false;
+                        }
+                    });
+                    if !complete {
                         break;
                     }
                 }

@@ -25,7 +25,7 @@ impl Checker<'_> {
             ..
         } = ctx;
         let normalized_input = self.normalize(input);
-        if is_meta {
+        if is_meta && arms.iter().all(|a| matches!(a, MatchArm::Case { .. })) {
             let mut concrete = env.clone();
             concrete.ctx.phase = if env.ctx.phase == crate::check::Phase::Runtime {
                 crate::check::Phase::MetaValue
@@ -41,9 +41,12 @@ impl Checker<'_> {
                     }
                     let mut dependent = false;
                     for (index, arm) in arms.iter().enumerate() {
+                        let Some((arm_pattern, arm_guard, arm_body)) = arm.as_case() else {
+                            continue;
+                        };
                         let mut local = env.clone();
                         let mut bindings = Default::default();
-                        match self.value_pattern(&mut local, arm.pattern, &val, &mut bindings) {
+                        match self.value_pattern(&mut local, arm_pattern, &val, &mut bindings) {
                             Ok(true) => {}
                             Ok(false) => continue,
                             Err(crate::eval::Signal::Dependent(_)) => {
@@ -52,12 +55,12 @@ impl Checker<'_> {
                             }
                             Err(failure) => {
                                 let diag = failure
-                                    .diagnostic(self.ast(env.ctx.file).pattern(arm.pattern).span);
+                                    .diagnostic(self.ast(env.ctx.file).pattern(arm_pattern).span);
                                 self.diagnostics.push(diag);
                                 return Ty::Unknown;
                             }
                         }
-                        if let Some(guard) = &arm.guard {
+                        if let Some(guard) = arm_guard {
                             let mut guard_eval = local.clone();
                             guard_eval.ctx.phase = if env.ctx.phase == crate::check::Phase::Runtime
                             {
@@ -86,7 +89,7 @@ impl Checker<'_> {
                                 }
                             }
                         }
-                        self.staging.meta_match_decisions.insert(span, index);
+                        self.staging.record_meta_match(span, index);
                         let bound_types: std::collections::BTreeMap<_, _> = local
                             .generics
                             .values
@@ -100,18 +103,20 @@ impl Checker<'_> {
                                 _ => None,
                             })
                             .collect();
-                        if !bound_types.is_empty() {
+                        if !bound_types.is_empty()
+                            && !self.staging.meta_match_conflicts.contains(&span)
+                        {
                             self.staging.meta_match_bindings.insert(span, bound_types);
                         }
-                        self.pattern(&mut local, arm.pattern, input);
-                        self.refine_type_arm(&mut local, arm.pattern, input, &HashSet::new());
-                        if let Some(guard) = &arm.guard {
+                        self.pattern(&mut local, arm_pattern, input);
+                        self.refine_type_arm(&mut local, arm_pattern, input, &HashSet::new());
+                        if let Some(guard) = arm_guard {
                             let mut guard_env = local.clone();
                             guard_env.ctx.phase = crate::check::Phase::MetaValue;
                             if env.ctx.phase == crate::check::Phase::Runtime {
                                 let arm_span = self
                                     .ast(env.ctx.file)
-                                    .pattern(arm.pattern)
+                                    .pattern(arm_pattern)
                                     .span
                                     .join(guard.span);
                                 guard_env.flags.static_boundary = Some(arm_span);
@@ -123,12 +128,16 @@ impl Checker<'_> {
                         if check_tail {
                             local.flags.checking_fn_tail = true;
                         }
-                        let found = self.expr(&mut local, arm.body, expected);
+                        let found = self.expr(&mut local, arm_body, expected);
                         env.merge_effects_from(&local);
                         return found;
                     }
                     // No arm matched (unless a dependent pattern/guard broke out above).
-                    if !dependent && !arms.iter().any(|a| a.guard.is_some()) {
+                    if !dependent
+                        && !arms
+                            .iter()
+                            .any(|a| a.as_case().is_some_and(|(_, g, _)| g.is_some()))
+                    {
                         self.error(
                             Code::E0303,
                             span,
@@ -143,10 +152,10 @@ impl Checker<'_> {
                     self.diagnostics.push(diag);
                 }
             }
-        } else if env.ctx.phase == crate::check::Phase::Runtime {
+        } else if !is_meta && env.ctx.phase == crate::check::Phase::Runtime {
             let has_type_pat = arms
                 .iter()
-                .any(|arm| self.pattern_contains_type(env, arm.pattern));
+                .any(|arm| arm.any_case(&mut |pat, _, _| self.pattern_contains_type(env, pat)));
             if matches!(normalized_input, Ty::TypeValue(_)) || has_type_pat {
                 self.error(
                     Code::E0816,
@@ -156,101 +165,39 @@ impl Checker<'_> {
             }
         }
 
-        let mut prior = Vec::new();
-        let mut covered = HashSet::new();
-        let mut result = Ty::Never;
-        let staged = is_meta && self.stage_match(env, span, value, arms);
-        let mut remaining_env = env.clone();
-        let mut merged_dbm: Option<crate::narrowing::CowDbm> = None;
-        let mut merged_unpacked: HashSet<crate::solver::Place> = HashSet::new();
-        for (index, arm) in arms.iter().enumerate() {
-            let mut local = remaining_env.clone();
-            if staged {
-                local
-                    .frame
-                    .staging_gates
-                    .push(crate::staging::StaticGate::Match {
-                        span,
-                        expected: index,
-                    });
-            }
-            self.pattern(&mut local, arm.pattern, input);
-            self.mark_pattern_live_mode(&local, arm.pattern, match_mode);
-            self.seed_pattern_proofs(&mut local, arm.pattern, value);
-            self.record_structural_subterms(&mut local, arm.pattern, value);
-            if is_meta || env.ctx.phase != crate::check::Phase::Runtime {
-                self.refine_type_arm(&mut local, arm.pattern, input, &covered);
-            }
-            let (_, pattern_tags) = self.pattern_tags(env, arm.pattern, input);
-            let shape = self.pattern_shape(env, arm.pattern, input);
-            if !self.useful(env, &prior, shape.clone(), input) && !env.flags.shadow {
-                self.staging
-                    .unreachable_match_arms
-                    .push(self.ast(env.ctx.file).pattern(arm.pattern).span);
-            }
-            if let Some(guard) = &arm.guard {
-                if is_meta {
-                    let mut guard_env = local.clone();
-                    guard_env.ctx.phase = crate::check::Phase::MetaValue;
-                    if env.ctx.phase == crate::check::Phase::Runtime {
-                        let arm_span = self
-                            .ast(env.ctx.file)
-                            .pattern(arm.pattern)
-                            .span
-                            .join(guard.span);
-                        guard_env.flags.static_boundary = Some(arm_span);
-                    }
-                    let _ = self.check_condition_chain(&local, &mut guard_env, guard, false);
-                    local.flow.refinements = guard_env.flow.refinements;
-                } else {
-                    let base = local.clone();
-                    let _ = self.check_condition_chain(&base, &mut local, guard, false);
-                }
-            } else {
-                covered.extend(pattern_tags);
-                prior.push(shape);
-                self.negate_pattern_proofs(&mut remaining_env, arm.pattern, value);
-            }
-            if !matches!(
-                self.ast(env.ctx.file).pattern(arm.pattern).value,
-                Pattern::Or(_)
-            ) {
-                self.apply_pop_branch_proof(&mut local, arm.pattern, value, true);
-            }
-            self.record_drained_containers(
-                &local.flow.refinements.dbm,
-                self.ast(env.ctx.file).expr(arm.body).span,
-            );
-            if check_tail {
-                local.flags.checking_fn_tail = true;
-            }
-            let mut found = self.expr(&mut local, arm.body, expected);
-            if is_meta || env.ctx.phase != crate::check::Phase::Runtime {
-                if let Some(exp) = expected {
-                    found = self.reabstract_refined_ty(env, &local, &found, exp);
-                } else if result != Ty::Never {
-                    found = self.reabstract_refined_ty(env, &local, &found, &result);
-                }
-            }
-            env.merge_effects_from(&local);
-            if found != Ty::Never {
-                merged_unpacked.extend(local.flow.refinements.tables.unpacked.iter().cloned());
-                merged_dbm = Some(match merged_dbm {
-                    None => local.flow.refinements.dbm,
-                    Some(cur) => crate::narrowing::CowDbm::join(&cur, &local.flow.refinements.dbm),
-                });
-            }
-            result = self.join(env, span, result, found);
-        }
+        let staged = is_meta
+            && arms.iter().all(|a| matches!(a, MatchArm::Case { .. }))
+            && self.stage_match(env, span, value, arms);
+        let mut state = MatchCheckState {
+            prior: Vec::new(),
+            covered: HashSet::new(),
+            result: Ty::Never,
+            remaining_env: env.clone(),
+            merged_dbm: None,
+            merged_unpacked: HashSet::new(),
+            saw_dependent_meta_arms: false,
+            saw_meta_arm_error: false,
+        };
+        let arm_ctx = MatchArmCheckCtx {
+            is_meta,
+            match_mode,
+            value,
+            input,
+            expected,
+            span,
+            check_tail,
+            staged,
+        };
+        self.check_match_arms_list(env, &arm_ctx, arms, &mut state);
         let value_span = self.ast(env.ctx.file).expr(value).span;
         if let Some((_, pre)) = env.flow.refinements.pop_pre_lens.remove(&value_span)
-            && let Some(dbm) = merged_dbm.as_mut()
+            && let Some(dbm) = state.merged_dbm.as_mut()
         {
             dbm.project_out(|a| *a == pre);
         }
-        if let Some(dbm) = merged_dbm {
+        if let Some(dbm) = state.merged_dbm {
             env.flow.refinements.dbm = dbm;
-            env.flow.refinements.unpacked = merged_unpacked;
+            env.flow.refinements.unpacked = state.merged_unpacked;
         }
         let is_ext_extensible = matches!(
             input,
@@ -258,9 +205,11 @@ impl Checker<'_> {
                 && self.match_domain(env, input).is_none()
         );
         let dbm_exhaustive =
-            !is_meta && remaining_env.flow.refinements.dbm.unsat && !is_ext_extensible;
+            !is_meta && state.remaining_env.flow.refinements.dbm.unsat && !is_ext_extensible;
         if !dbm_exhaustive
-            && self.useful(env, &prior, crate::coverage::Shape::Any, input)
+            && !state.saw_dependent_meta_arms
+            && !state.saw_meta_arm_error
+            && self.useful(env, &state.prior, crate::coverage::Shape::Any, input)
             && !matches!(input, Ty::Unknown | Ty::Never | Ty::Infer(_))
         {
             self.error(
@@ -269,7 +218,341 @@ impl Checker<'_> {
                 "match does not cover every possible value",
             );
         }
-        result
+        state.result
+    }
+
+    pub(crate) fn check_match_arms_for_staging(
+        &mut self,
+        env: &mut Env,
+        arms: &[MatchArm],
+        match_mode: lang_syntax::syntax::Mode,
+        value: ExprId,
+        input: &Ty,
+        match_span: Span,
+    ) {
+        let mut state = MatchCheckState {
+            prior: Vec::new(),
+            covered: HashSet::new(),
+            result: Ty::Never,
+            remaining_env: env.clone(),
+            merged_dbm: None,
+            merged_unpacked: HashSet::new(),
+            saw_dependent_meta_arms: false,
+            saw_meta_arm_error: false,
+        };
+        let arm_ctx = MatchArmCheckCtx {
+            is_meta: false,
+            match_mode,
+            value,
+            input,
+            expected: None,
+            span: match_span,
+            check_tail: false,
+            staged: false,
+        };
+        self.check_match_arms_list(env, &arm_ctx, arms, &mut state);
+    }
+
+    fn check_match_arms_list(
+        &mut self,
+        env: &mut Env,
+        arm_ctx: &MatchArmCheckCtx<'_>,
+        arms: &[MatchArm],
+        state: &mut MatchCheckState,
+    ) {
+        let MatchArmCheckCtx {
+            is_meta,
+            match_mode,
+            value,
+            input,
+            expected,
+            span,
+            check_tail,
+            staged,
+        } = *arm_ctx;
+        for (index, arm) in arms.iter().enumerate() {
+            match arm {
+                MatchArm::Case {
+                    pattern,
+                    guard,
+                    body,
+                } => {
+                    let mut local = state.remaining_env.clone();
+                    if staged {
+                        local
+                            .frame
+                            .staging_gates
+                            .push(crate::staging::StaticGate::Match {
+                                span,
+                                expected: index,
+                            });
+                    }
+                    self.pattern(&mut local, *pattern, input);
+                    self.mark_pattern_live_mode(&local, *pattern, match_mode);
+                    self.seed_pattern_proofs(&mut local, *pattern, value);
+                    self.record_structural_subterms(&mut local, *pattern, value);
+                    if is_meta || env.ctx.phase != crate::check::Phase::Runtime {
+                        self.refine_type_arm(&mut local, *pattern, input, &state.covered);
+                    }
+                    let (_, pattern_tags) = self.pattern_tags(env, *pattern, input);
+                    let shape = self.pattern_shape(env, *pattern, input);
+                    if !self.useful(env, &state.prior, shape.clone(), input)
+                        && !env.flags.shadow
+                        && !state.saw_dependent_meta_arms
+                    {
+                        self.staging
+                            .unreachable_match_arms
+                            .push(self.ast(env.ctx.file).pattern(*pattern).span);
+                    }
+                    if let Some(guard) = guard {
+                        if is_meta {
+                            let mut guard_env = local.clone();
+                            guard_env.ctx.phase = crate::check::Phase::MetaValue;
+                            if env.ctx.phase == crate::check::Phase::Runtime {
+                                let arm_span = self
+                                    .ast(env.ctx.file)
+                                    .pattern(*pattern)
+                                    .span
+                                    .join(guard.span);
+                                guard_env.flags.static_boundary = Some(arm_span);
+                            }
+                            let _ =
+                                self.check_condition_chain(&local, &mut guard_env, guard, false);
+                            local.flow.refinements = guard_env.flow.refinements;
+                        } else {
+                            let base = local.clone();
+                            let _ = self.check_condition_chain(&base, &mut local, guard, false);
+                        }
+                    } else {
+                        state.covered.extend(pattern_tags);
+                        state.prior.push(shape);
+                        self.negate_pattern_proofs(&mut state.remaining_env, *pattern, value);
+                    }
+                    if !matches!(
+                        self.ast(env.ctx.file).pattern(*pattern).value,
+                        Pattern::Or(_)
+                    ) {
+                        self.apply_pop_branch_proof(&mut local, *pattern, value, true);
+                    }
+                    self.record_drained_containers(
+                        &local.flow.refinements.dbm,
+                        self.ast(env.ctx.file).expr(*body).span,
+                    );
+                    if check_tail {
+                        local.flags.checking_fn_tail = true;
+                    }
+                    let mut found = self.expr(&mut local, *body, expected);
+                    if is_meta || env.ctx.phase != crate::check::Phase::Runtime {
+                        if let Some(exp) = expected {
+                            found = self.reabstract_refined_ty(env, &local, &found, exp);
+                        } else if state.result != Ty::Never {
+                            found = self.reabstract_refined_ty(env, &local, &found, &state.result);
+                        }
+                    }
+                    env.merge_effects_from(&local);
+                    if found != Ty::Never {
+                        state
+                            .merged_unpacked
+                            .extend(local.flow.refinements.tables.unpacked.iter().cloned());
+                        state.merged_dbm = Some(match state.merged_dbm.take() {
+                            None => local.flow.refinements.dbm,
+                            Some(cur) => {
+                                crate::narrowing::CowDbm::join(&cur, &local.flow.refinements.dbm)
+                            }
+                        });
+                    }
+                    state.result = self.join(env, span, state.result.clone(), found);
+                }
+                MatchArm::MetaRecur {
+                    pattern,
+                    source,
+                    arms: inner_arms,
+                    span: mr_span,
+                } => {
+                    if !env.flags.shadow {
+                        self.staging.static_match_recurs.insert(
+                            *mr_span,
+                            crate::staging::StaticMatchRecur {
+                                caller: crate::env::StagingEnv::from_env(env),
+                                iterable: *source,
+                                pattern: *pattern,
+                                arms: inner_arms.clone(),
+                                value,
+                                match_mode,
+                                match_span: span,
+                            },
+                        );
+                    }
+                    let elem_ty = self.infer_iterable_element_ty(env, *source);
+                    let defs = self.pattern_binding_defs(env.ctx.file, *pattern);
+                    for &def_id in &defs {
+                        self.staging.meta_parameters.insert(def_id);
+                    }
+                    match self.eval_static_iterable_raw(env, *source, *mr_span) {
+                        Ok(items) => {
+                            if !env.flags.shadow {
+                                self.staging.concrete_mapped.insert(*mr_span, items.clone());
+                            }
+                            let mut linear_pat_types: std::collections::HashMap<Span, Ty> =
+                                std::collections::HashMap::new();
+                            let mut linear_bindings: std::collections::HashMap<
+                                lang_hir::DefinitionId,
+                                Ty,
+                            > = std::collections::HashMap::new();
+                            let multi_or_empty = items.len() != 1;
+                            for item in items {
+                                let saved_remaining_generics = state.remaining_env.generics.clone();
+                                let mut iter_env = env.clone();
+                                self.pattern(&mut iter_env, *pattern, &elem_ty);
+                                self.map_static_bindings(&mut iter_env, *pattern, &item);
+                                state.remaining_env.generics = iter_env.generics.clone();
+                                self.check_match_arms_list(
+                                    &mut iter_env,
+                                    arm_ctx,
+                                    inner_arms,
+                                    state,
+                                );
+                                env.merge_effects_from(&iter_env);
+                                state.remaining_env.generics = saved_remaining_generics;
+                                for arm_in in inner_arms {
+                                    arm_in.for_each_case(&mut |pat, _, _| {
+                                        for pat_def in self.pattern_binding_defs(env.ctx.file, pat)
+                                        {
+                                            if let Some(bty) = self.bindings.get(&pat_def).cloned()
+                                                && self.is_must_consume_ty(env, &bty)
+                                            {
+                                                linear_bindings.entry(pat_def).or_insert(bty);
+                                            }
+                                            let def_span = self.hir.definition(pat_def).name.span;
+                                            if let Some(pty) = self.types.get(&def_span).cloned()
+                                                && self.is_must_consume_ty(env, &pty)
+                                            {
+                                                linear_pat_types.entry(def_span).or_insert(pty);
+                                            }
+                                        }
+                                    });
+                                }
+                            }
+                            if multi_or_empty {
+                                let ast_for_clear = self.ast(env.ctx.file);
+                                for arm_in in inner_arms {
+                                    arm_in.for_each_case(&mut |pat, _, _| {
+                                        let pat_span = ast_for_clear.pattern(pat).span;
+                                        self.staging.concrete_dynamic_tags.remove(&pat_span);
+                                    });
+                                }
+                            }
+                            for (def_id, ty) in linear_bindings {
+                                self.bindings.insert(def_id, ty);
+                            }
+                            for (sp, ty) in linear_pat_types {
+                                self.types.insert(sp, ty);
+                            }
+                        }
+                        Err(crate::eval::Signal::Dependent(_)) => {
+                            state.saw_dependent_meta_arms = true;
+                            let saved_remaining = state.remaining_env.clone();
+                            let mut dep_env = env.clone();
+                            dep_env.flags.checking_mapped_dependent = true;
+                            self.pattern(&mut dep_env, *pattern, &elem_ty);
+                            state.remaining_env.flags.checking_mapped_dependent = true;
+                            self.check_match_arms_list(&mut dep_env, arm_ctx, inner_arms, state);
+                            env.merge_effects_from(&dep_env);
+                            state.remaining_env = saved_remaining;
+                        }
+                        Err(failure) => {
+                            state.saw_meta_arm_error = true;
+                            self.diagnostics.push(failure.diagnostic(*mr_span));
+                        }
+                    }
+                }
+                MatchArm::MetaIf {
+                    condition,
+                    yes,
+                    no,
+                    span: mi_span,
+                } => {
+                    let mut cond_env = env.clone();
+                    cond_env.ctx.phase = if env.ctx.phase == crate::check::Phase::Runtime {
+                        crate::check::Phase::MetaValue
+                    } else {
+                        env.ctx.phase
+                    };
+                    if env.ctx.phase == crate::check::Phase::Runtime {
+                        cond_env.flags.static_boundary = Some(condition.span);
+                    }
+                    let eval_outcome = if let Some(test) = condition.as_single_expr() {
+                        self.condition(&mut cond_env, condition);
+                        let mut concrete = cond_env.clone();
+                        concrete.flags.require_concrete_types = true;
+                        match self.evaluate_static(&concrete, test) {
+                            Ok(Value::Bool(b)) => Ok(b),
+                            Ok(_) => {
+                                state.saw_meta_arm_error = true;
+                                continue;
+                            }
+                            Err(sig) => Err(sig),
+                        }
+                    } else {
+                        let _ = self.check_condition_chain(env, &mut cond_env, condition, false);
+                        let mut concrete = env.clone();
+                        concrete.ctx.phase = cond_env.ctx.phase;
+                        concrete.flags.require_concrete_types = true;
+                        let mut bindings = Default::default();
+                        self.evaluate_condition_with_bindings(
+                            &mut concrete,
+                            condition,
+                            &mut bindings,
+                        )
+                        .inspect(|&taken| {
+                            if taken {
+                                cond_env.generics_mut().values = concrete.generics.values.clone();
+                            }
+                        })
+                    };
+                    match eval_outcome {
+                        Ok(taken) => {
+                            self.staging.record_meta_if(*mi_span, taken);
+                            if taken {
+                                let saved_gen = state.remaining_env.generics.clone();
+                                let mut yes_env = env.clone();
+                                yes_env.generics = cond_env.generics.clone();
+                                state.remaining_env.generics = cond_env.generics;
+                                self.check_match_arms_list(&mut yes_env, arm_ctx, yes, state);
+                                env.merge_effects_from(&yes_env);
+                                state.remaining_env.generics = saved_gen;
+                            } else {
+                                self.check_match_arms_list(env, arm_ctx, no, state);
+                            }
+                        }
+                        Err(crate::eval::Signal::Dependent(_)) => {
+                            if let Some(test) = condition.as_single_expr() {
+                                let _ = self.stage_condition(&cond_env, test, true);
+                            }
+                            state.saw_dependent_meta_arms = true;
+                            let saved_remaining = state.remaining_env.clone();
+                            let mut yes_env = env.clone();
+                            yes_env.flags.checking_mapped_dependent = true;
+                            yes_env.generics = cond_env.generics;
+                            state.remaining_env.flags.checking_mapped_dependent = true;
+                            self.check_match_arms_list(&mut yes_env, arm_ctx, yes, state);
+                            env.merge_effects_from(&yes_env);
+                            state.remaining_env = saved_remaining.clone();
+                            let mut no_env = env.clone();
+                            no_env.flags.checking_mapped_dependent = true;
+                            state.remaining_env.flags.checking_mapped_dependent = true;
+                            self.check_match_arms_list(&mut no_env, arm_ctx, no, state);
+                            env.merge_effects_from(&no_env);
+                            state.remaining_env = saved_remaining;
+                        }
+                        Err(failure) => {
+                            state.saw_meta_arm_error = true;
+                            self.diagnostics.push(failure.diagnostic(condition.span));
+                        }
+                    }
+                }
+            }
+        }
     }
 
     pub(super) fn pattern_contains_type(&self, env: &Env, pattern: PatternId) -> bool {
@@ -470,4 +753,26 @@ impl Checker<'_> {
             _ => false,
         }
     }
+}
+
+struct MatchArmCheckCtx<'a> {
+    is_meta: bool,
+    match_mode: lang_syntax::syntax::Mode,
+    value: ExprId,
+    input: &'a Ty,
+    expected: Option<&'a Ty>,
+    span: Span,
+    check_tail: bool,
+    staged: bool,
+}
+
+struct MatchCheckState {
+    prior: Vec<crate::coverage::Shape>,
+    covered: HashSet<String>,
+    result: Ty,
+    remaining_env: Env,
+    merged_dbm: Option<crate::narrowing::CowDbm>,
+    merged_unpacked: HashSet<crate::solver::Place>,
+    saw_dependent_meta_arms: bool,
+    saw_meta_arm_error: bool,
 }

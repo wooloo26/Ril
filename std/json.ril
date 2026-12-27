@@ -609,6 +609,38 @@ fn lookup_field(obj: [str: Value], wire_key: str, aliases: []str) -> ?Value {
     None
 }
 
+-- lint: allow(may_abort) -- type-directed recursion bounded by finite runtime value depth
+-- lint: allow(may_diverge) -- type-directed recursion over arbitrary generic FieldTy
+fn encode_record_field<FieldTy>(
+    mut obj: [str: Value],
+    wire_key: str,
+    fval: FieldTy,
+    field_omit: bool,
+    child_omit: bool,
+) -> () {
+    meta match <FieldTy> {
+        <Patch<let U>> -> {
+            let pv: Patch<U> = fval
+            match pv {
+                Patch::Absent -> ()
+                Patch::Null -> obj[wire_key] = Null
+                Patch::Set(inner) -> obj[wire_key] = from<U>(inner, omit_none: child_omit)
+            }
+        }
+        <?let U> -> {
+            let ov: ?U = fval
+            match ov {
+                Some(inner) -> obj[wire_key] = from<U>(inner, omit_none: child_omit)
+                None ->
+                    if !field_omit {
+                        obj[wire_key] = Null
+                    }
+            }
+        }
+        _ -> obj[wire_key] = from<FieldTy>(fval, omit_none: child_omit)
+    }
+}
+
 -- Converts any supported Ril value into a dynamic `Json::Value` tree.
 -- lint: allow(may_abort) -- type-directed recursion bounded by finite runtime value depth
 -- lint: allow(may_diverge) -- type-directed recursion over arbitrary generic T (may contain cyclic graphs)
@@ -661,9 +693,9 @@ pub fn from<T>(val: T, omit_none: bool = false) @gc -> Value {
         <(..)> -> {
             let frozen = {
                 let mut items: []Value = []
-                let _ = (in(0..Meta::tuple_len(<T>)) as i -> {
+                meta recur in(0..Meta::tuple_len(<T>)) as i {
                     StdArray::push(mut items, from<T.[i]>(val.[i], omit_none: omit_none))
-                })
+                }
                 items
             }
             Array(frozen)
@@ -672,7 +704,7 @@ pub fn from<T>(val: T, omit_none: bool = false) @gc -> Value {
             let type_omit = omit_none || meta attr_has_omit_none(Meta::attrs(<T>, <Attr>))
             let frozen = {
                 let mut obj: [str: Value] = [:]
-                let _ = .{ in(Meta::fields(<T>)) as f -> (f.key): {
+                meta recur in(Meta::fields(<T>)) as f {
                     meta if !attr_has_skip(Meta::member_attrs(<T>, f.key, <Attr>)) {
                         let wire_key = meta attr_rename(
                             Meta::member_attrs(<T>, f.key, <Attr>),
@@ -680,32 +712,15 @@ pub fn from<T>(val: T, omit_none: bool = false) @gc -> Value {
                         )
                         let field_omit = type_omit ||
                             meta attr_has_omit_none(Meta::member_attrs(<T>, f.key, <Attr>))
-                        let fval = val.[f.key]
-                        meta match <T.[f.key]> {
-                            <Patch<let U>> -> {
-                                let pv: Patch<U> = fval
-                                match pv {
-                                    Patch::Absent -> ()
-                                    Patch::Null -> obj[wire_key] = Null
-                                    Patch::Set(inner) ->
-                                        obj[wire_key] = from<U>(inner, omit_none: type_omit)
-                                }
-                            }
-                            <?let U> -> {
-                                let ov: ?U = fval
-                                match ov {
-                                    Some(inner) ->
-                                        obj[wire_key] = from<U>(inner, omit_none: type_omit)
-                                    None ->
-                                        if !field_omit {
-                                            obj[wire_key] = Null
-                                        }
-                                }
-                            }
-                            _ -> obj[wire_key] = from<T.[f.key]>(fval, omit_none: type_omit)
-                        }
+                        encode_record_field<T.[f.key]>(
+                            mut obj,
+                            wire_key,
+                            val.[f.key],
+                            field_omit,
+                            type_omit,
+                        )
                     }
-                } }
+                }
                 obj
             }
             Object(frozen)
@@ -713,31 +728,15 @@ pub fn from<T>(val: T, omit_none: bool = false) @gc -> Value {
         <.{ .. }> -> {
             let frozen = {
                 let mut obj: [str: Value] = [:]
-                let _ = .{ in(Meta::fields(<T>)) as f -> (f.key): {
-                    let fval = val.[f.key]
-                    meta match <T.[f.key]> {
-                        <Patch<let U>> -> {
-                            let pv: Patch<U> = fval
-                            match pv {
-                                Patch::Absent -> ()
-                                Patch::Null -> obj[f.key] = Null
-                                Patch::Set(inner) ->
-                                    obj[f.key] = from<U>(inner, omit_none: omit_none)
-                            }
-                        }
-                        <?let U> -> {
-                            let ov: ?U = fval
-                            match ov {
-                                Some(inner) -> obj[f.key] = from<U>(inner, omit_none: omit_none)
-                                None ->
-                                    if !omit_none {
-                                        obj[f.key] = Null
-                                    }
-                            }
-                        }
-                        _ -> obj[f.key] = from<T.[f.key]>(fval, omit_none: omit_none)
-                    }
-                } }
+                meta recur in(Meta::fields(<T>)) as f {
+                    encode_record_field<T.[f.key]>(
+                        mut obj,
+                        f.key,
+                        val.[f.key],
+                        omit_none,
+                        omit_none,
+                    )
+                }
                 obj
             }
             Object(frozen)
@@ -746,10 +745,13 @@ pub fn from<T>(val: T, omit_none: bool = false) @gc -> Value {
             let inner: Inner = val._
             from<Inner>(inner, omit_none: omit_none)
         }
-        <_::{ .. }> ->
-            val
-                |> Meta::dispatch \meta c, payload -> {
-                    let wire_tag = meta attr_rename(Meta::member_attrs(<T>, c.tag, <Attr>), c.tag)
+        <_::{ .. }> -> match val {
+            meta recur in(Meta::sum_cases(<T>)) as c {
+                T::[c.tag](payload) -> {
+                    let wire_tag = meta attr_rename(
+                        Meta::member_attrs(<T>, c.tag, <Attr>),
+                        c.tag,
+                    )
                     meta if c.arity == 0 {
                         Str(wire_tag)
                     } else {
@@ -757,6 +759,8 @@ pub fn from<T>(val: T, omit_none: bool = false) @gc -> Value {
                         Object(obj)
                     }
                 }
+            }
+        }
         _ -> meta Meta::compile_error("Json::from does not support this type")
     }
 }
@@ -1018,7 +1022,7 @@ fn from_value_at<T>(val: Value, path: str, strict: bool) -> !<T, str> {
             return Ok(T::(inner))
         }
         <_::{ .. }> -> {
-            let _ = .{ in(Meta::sum_cases(<T>)) as c -> ("k_{c.tag}"): {
+            meta recur in(Meta::sum_cases(<T>)) as c {
                 let wire_tag = meta attr_rename(Meta::member_attrs(<T>, c.tag, <Attr>), c.tag)
                 meta if c.arity == 0 {
                     if let Str(s) = val && s == wire_tag {
@@ -1033,7 +1037,7 @@ fn from_value_at<T>(val: Value, path: str, strict: bool) -> !<T, str> {
                         return wrap_sum_payload<T, T.[c.tag]>(c.tag, c.arity, payload, field_path)
                     }
                 }
-            } }
+            }
             Err("{path}: unrecognized sum variant (got {kind_name(val)})")
         }
         _ -> meta Meta::compile_error("Json::from_value does not support this type")

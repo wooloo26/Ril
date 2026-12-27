@@ -1443,10 +1443,7 @@ impl Checker<'_> {
             Expr::Match { value, arms, .. } => {
                 self.var_only_nonneg_literal_adds(env, *value, target)
                     && arms.iter().all(|arm| {
-                        arm.guard
-                            .as_ref()
-                            .is_none_or(|g| self.cond_only_nonneg_literal_adds(env, g, target))
-                            && self.var_only_nonneg_literal_adds(env, arm.body, target)
+                        !arm.any_expr(&mut |e| !self.var_only_nonneg_literal_adds(env, e, target))
                     })
             }
             Expr::GuardMatch { arms, .. } => arms.iter().all(|arm| match arm {

@@ -1033,47 +1033,119 @@ fn walk_expr(
             }
         }
         Expr::Match { value, arms, .. } => {
-            walk_expr(ctx, env, *value, referenced_defs, outer_live);
-            for arm in arms {
-                let mut arm_live = outer_live.clone();
-                check_pattern_binders(
-                    ctx,
-                    env,
-                    arm.pattern,
-                    true,
-                    false,
-                    referenced_defs,
-                    &mut arm_live,
-                );
-                if let Some(g) = &arm.guard {
-                    for item in &g.items {
-                        match item {
-                            lang_syntax::syntax::ConditionItem::Expr(c) => {
-                                walk_expr(ctx, env, *c, referenced_defs, &arm_live);
+            fn walk_match_arms(
+                ctx: &mut LintContext<'_>,
+                env: HirEnv<'_>,
+                arms: &[lang_syntax::syntax::MatchArm],
+                referenced_defs: &BTreeSet<DefinitionId>,
+                outer_live: &BTreeMap<String, Span>,
+            ) {
+                for arm in arms {
+                    match arm {
+                        lang_syntax::syntax::MatchArm::Case {
+                            pattern,
+                            guard,
+                            body,
+                        } => {
+                            let mut arm_live = outer_live.clone();
+                            check_pattern_binders(
+                                ctx,
+                                env,
+                                *pattern,
+                                true,
+                                false,
+                                referenced_defs,
+                                &mut arm_live,
+                            );
+                            if let Some(g) = guard {
+                                for item in &g.items {
+                                    match item {
+                                        lang_syntax::syntax::ConditionItem::Expr(c) => {
+                                            walk_expr(ctx, env, *c, referenced_defs, &arm_live);
+                                        }
+                                        lang_syntax::syntax::ConditionItem::Let {
+                                            mode,
+                                            pattern,
+                                            value,
+                                            ..
+                                        } => {
+                                            walk_expr(ctx, env, *value, referenced_defs, &arm_live);
+                                            let is_live = matches!(
+                                                mode,
+                                                Mode::Mut | Mode::Shared | Mode::Ref
+                                            );
+                                            check_pattern_binders(
+                                                ctx,
+                                                env,
+                                                *pattern,
+                                                !is_live,
+                                                is_live,
+                                                referenced_defs,
+                                                &mut arm_live,
+                                            );
+                                        }
+                                    }
+                                }
                             }
-                            lang_syntax::syntax::ConditionItem::Let {
-                                mode,
-                                pattern,
-                                value,
-                                ..
-                            } => {
-                                walk_expr(ctx, env, *value, referenced_defs, &arm_live);
-                                let is_live = matches!(mode, Mode::Mut | Mode::Shared | Mode::Ref);
-                                check_pattern_binders(
-                                    ctx,
-                                    env,
-                                    *pattern,
-                                    !is_live,
-                                    is_live,
-                                    referenced_defs,
-                                    &mut arm_live,
-                                );
+                            walk_expr(ctx, env, *body, referenced_defs, &arm_live);
+                        }
+                        lang_syntax::syntax::MatchArm::MetaRecur {
+                            pattern,
+                            source,
+                            arms,
+                            ..
+                        } => {
+                            walk_expr(ctx, env, *source, referenced_defs, outer_live);
+                            let mut loop_live = outer_live.clone();
+                            check_pattern_binders(
+                                ctx,
+                                env,
+                                *pattern,
+                                true,
+                                false,
+                                referenced_defs,
+                                &mut loop_live,
+                            );
+                            walk_match_arms(ctx, env, arms, referenced_defs, &loop_live);
+                        }
+                        lang_syntax::syntax::MatchArm::MetaIf {
+                            condition, yes, no, ..
+                        } => {
+                            let mut yes_live = outer_live.clone();
+                            for item in &condition.items {
+                                match item {
+                                    lang_syntax::syntax::ConditionItem::Expr(c) => {
+                                        walk_expr(ctx, env, *c, referenced_defs, &yes_live);
+                                    }
+                                    lang_syntax::syntax::ConditionItem::Let {
+                                        mode,
+                                        pattern,
+                                        value,
+                                        ..
+                                    } => {
+                                        walk_expr(ctx, env, *value, referenced_defs, &yes_live);
+                                        let is_live =
+                                            matches!(mode, Mode::Mut | Mode::Shared | Mode::Ref);
+                                        check_pattern_binders(
+                                            ctx,
+                                            env,
+                                            *pattern,
+                                            !is_live,
+                                            is_live,
+                                            referenced_defs,
+                                            &mut yes_live,
+                                        );
+                                    }
+                                }
                             }
+                            walk_match_arms(ctx, env, yes, referenced_defs, &yes_live);
+                            walk_match_arms(ctx, env, no, referenced_defs, outer_live);
                         }
                     }
                 }
-                walk_expr(ctx, env, arm.body, referenced_defs, &arm_live);
             }
+            walk_expr(ctx, env, *value, referenced_defs, outer_live);
+            walk_match_arms(ctx, env, arms, referenced_defs, outer_live);
         }
         Expr::GuardMatch { arms, .. } => {
             for arm in arms {

@@ -1253,10 +1253,11 @@ impl Checker<'_> {
                 if is_meta {
                     if let Some(&idx) = self.staging.meta_match_decisions.get(&node_span)
                         && let Some(arm) = arms.get(idx)
+                        && let Some((_, _, body)) = arm.as_case()
                     {
                         self.collect_closure_linear_uses(
                             env,
-                            arm.body,
+                            body,
                             outer_linear,
                             false,
                             consumed,
@@ -1273,24 +1274,26 @@ impl Checker<'_> {
                     consumed,
                     borrowed_out,
                 );
-                for arm in arms {
-                    if let Some(guard) = &arm.guard {
-                        self.collect_condition_linear_uses(
+                for arm in &arms {
+                    arm.for_each_case(&mut |_, guard, body| {
+                        if let Some(guard) = guard {
+                            self.collect_condition_linear_uses(
+                                env,
+                                guard,
+                                outer_linear,
+                                consumed,
+                                borrowed_out,
+                            );
+                        }
+                        self.collect_closure_linear_uses(
                             env,
-                            guard,
+                            body,
                             outer_linear,
+                            false,
                             consumed,
                             borrowed_out,
                         );
-                    }
-                    self.collect_closure_linear_uses(
-                        env,
-                        arm.body,
-                        outer_linear,
-                        false,
-                        consumed,
-                        borrowed_out,
-                    );
+                    });
                 }
             }
             syntax::Expr::GuardMatch { is_meta, arms } => {
