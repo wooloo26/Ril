@@ -7,7 +7,9 @@ use @no(gc, panic, abort, diverge)
 use std/sys
 
 fn main() @io -> () {
-    let mut is_prime = Sys::Buf::alloc_or_exit<U8>(200000, 1)
+    let Ok(mut is_prime) = Sys::Buf::alloc<U8>(200000, 1) else {
+        Sys::exit(12)
+    }
     defer Sys::Buf::free(is_prime)
     is_prime[0] = 0
     is_prime[1] = 0

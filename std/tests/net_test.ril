@@ -376,7 +376,9 @@ fn test_net_host_unix_tcp_options_and_into_fd() @io -> () {
         Time::Timeout::Completed(Ok(r)) -> r
         _ -> panic("expected ts_fd POLLIN")
     }
-    let mut tbuf = Sys::Buf::alloc_or_exit<U8>(8, 0)
+    let Ok(mut tbuf) = Sys::Buf::alloc<U8>(8, 0) else {
+        panic("alloc tbuf failed")
+    }
     defer Sys::Buf::free(tbuf)
     let tn = match Sys::Io::read_fd(ref ts_fd, mut tbuf, 0, 5) {
         Ok(n) -> n
@@ -421,7 +423,9 @@ fn test_net_host_unix_tcp_options_and_into_fd() @io -> () {
         Time::Timeout::Completed(Ok(r)) -> r
         _ -> panic("expected us_fd POLLIN")
     }
-    let mut ubuf = Sys::Buf::alloc_or_exit<U8>(16, 0)
+    let Ok(mut ubuf) = Sys::Buf::alloc<U8>(16, 0) else {
+        panic("alloc ubuf failed")
+    }
     defer Sys::Buf::free(ubuf)
     let un = match Sys::Io::read_fd(ref us_fd, mut ubuf, 0, 8) {
         Ok(n) -> n

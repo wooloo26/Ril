@@ -19,7 +19,7 @@ fn compute(a |> U32, b |> U32) @no(gc, panic, abort, diverge) -> int |> U32 {
 }
 
 fn main() @io @no(gc, panic, abort, diverge) -> () {
-    let mut buf = Sys::Buf::alloc_or_exit<U8>(16, 0)
+    let Ok(mut buf) = Sys::Buf::alloc<U8>(16, 0) else { Sys::exit(12) }
     defer Sys::Buf::free(buf)
 
     let val = compute(10, 5)
@@ -256,7 +256,7 @@ fn sum_proved(n |> 1..=16, ref xs: [n]U32) @no(gc, panic, abort, diverge) -> U32
 }
 
 fn main() @io @no(gc, panic, abort, diverge) -> () {
-    let mut b_i8 = Sys::Buf::alloc_or_exit<I8>(4, -7)
+    let Ok(mut b_i8) = Sys::Buf::alloc<I8>(4, -7) else { Sys::exit(12) }
     defer Sys::Buf::free(b_i8)
     let _ = Sys::Buf::set(mut b_i8, 1, 127)
     let _ = Sys::Buf::set(mut b_i8, 2, -128)
@@ -264,13 +264,13 @@ fn main() @io @no(gc, panic, abort, diverge) -> () {
     let v_i8_1 = b_i8[1]
     let v_i8_2 = b_i8[2]
 
-    let mut b_i32 = Sys::Buf::alloc_or_exit<I32>(2, -100000)
+    let Ok(mut b_i32) = Sys::Buf::alloc<I32>(2, -100000) else { Sys::exit(12) }
     defer Sys::Buf::free(b_i32)
     let _ = Sys::Buf::set(mut b_i32, 1, 500000)
     let v_i32_0 = b_i32[0]
     let v_i32_1 = b_i32[1]
 
-    let mut b_u8 = Sys::Buf::alloc_or_exit<U8>(16, 0)
+    let Ok(mut b_u8) = Sys::Buf::alloc<U8>(16, 0) else { Sys::exit(12) }
     defer Sys::Buf::free(b_u8)
 
     let arr: [3]U32 = [10, 20, 30]
@@ -351,7 +351,7 @@ fn compute_stack_and_arena() @io @no(gc, panic, abort, diverge) -> U32 {
     let snap = ys
 
     -- Dynamic allocation helper (`make_grid` -> `Array::repeat`) monomorphized into active arena!
-    let mut arena = Sys::Arena::create_or_exit(1024)
+    let Ok(mut arena) = Sys::Arena::create(1024) else { Sys::exit(12) }
     defer Sys::Arena::free(arena)
     let grid_res = {
         with Sys::Arena::frame(mut arena)
@@ -379,7 +379,7 @@ fn compute_stack_and_arena() @io @no(gc, panic, abort, diverge) -> U32 {
 }
 
 fn main() @io @no(gc, panic, abort, diverge) -> () {
-    let mut out = Sys::Buf::alloc_or_exit<U8>(16, 0)
+    let Ok(mut out) = Sys::Buf::alloc<U8>(16, 0) else { Sys::exit(12) }
     defer Sys::Buf::free(out)
     let res = compute_stack_and_arena()
     match Sys::Fmt::write_u32(mut out, res) {
@@ -474,7 +474,7 @@ type Pt = .{ x |> U32, y |> U32 }
 
 fn run_arena() @io @no(gc, panic, abort, diverge) -> U32 {
     -- Small initial capacity (128 bytes) forces overflow chunk allocation and cleanup on rewind.
-    let mut outer = Sys::Arena::create_or_exit(128)
+    let Ok(mut outer) = Sys::Arena::create(128) else { Sys::exit(12) }
     defer Sys::Arena::free(outer)
 
     let total_res: !<U32, Sys::AllocErr> = {
@@ -485,7 +485,7 @@ fn run_arena() @io @no(gc, panic, abort, diverge) -> U32 {
             recur(i + 1)
         }
         -- Nested arena returning a flat composite evacuated into `outer` before `inner` rewinds.
-        let mut inner = Sys::Arena::create_or_exit(128)
+        let Ok(mut inner) = Sys::Arena::create(128) else { Sys::exit(12) }
         defer Sys::Arena::free(inner)
         let pt_res = {
             with Sys::Arena::frame(mut inner)
@@ -532,7 +532,7 @@ fn run_arena() @io @no(gc, panic, abort, diverge) -> U32 {
 }
 
 fn main() @io @no(gc, panic, abort, diverge) -> () {
-    let mut out = Sys::Buf::alloc_or_exit<U8>(16, 0)
+    let Ok(mut out) = Sys::Buf::alloc<U8>(16, 0) else { Sys::exit(12) }
     defer Sys::Buf::free(out)
     let res = run_arena()
     match Sys::Fmt::write_u32(mut out, res) {
@@ -596,7 +596,7 @@ fn arena_scope_rejects_escape_e0607_and_ctl() {
 use std/sys
 
 fn bad_escape() @io -> () {
-    let mut arena = Sys::Arena::create_or_exit(1024)
+    let Ok(mut arena) = Sys::Arena::create(1024) else { Sys::exit(12) }
     defer Sys::Arena::free(arena)
     var leaked: []U32 = []
     let res = {
@@ -634,7 +634,7 @@ eff Abort {
 }
 
 fn bad_ctl() @io @Abort -> () {
-    let mut arena = Sys::Arena::create_or_exit(1024)
+    let Ok(mut arena) = Sys::Arena::create(1024) else { Sys::exit(12) }
     defer Sys::Arena::free(arena)
     let res = {
         with Sys::Arena::frame(mut arena)
@@ -669,7 +669,7 @@ use std/testing::assert
 type Pair = .{ a |> U32, b |> U32 }
 
 fn make_pair() @io -> new !<Pair, Sys::AllocErr> {
-    let mut arena = Sys::Arena::create_or_exit(256)
+    let Ok(mut arena) = Sys::Arena::create(256) else { Sys::exit(12) }
     defer Sys::Arena::free(arena)
     with Sys::Arena::frame(mut arena)
     let mut scratch: []U32 = []
@@ -733,7 +733,7 @@ fn read_pair_field(
 }
 
 fn check_f64_buf() @io @no(gc, panic, abort, diverge) -> int |> I32 {
-    let mut b = Sys::Buf::alloc_or_exit<f64>(4, 1.5)
+    let Ok(mut b) = Sys::Buf::alloc<f64>(4, 1.5) else { Sys::exit(12) }
     defer Sys::Buf::free(b)
     -- Proved bounds via LenEq<4> postcondition + direct indexing!
     b[0] = 2.25
@@ -743,7 +743,7 @@ fn check_f64_buf() @io @no(gc, panic, abort, diverge) -> int |> I32 {
     if sum0 < 7.4 || sum0 > 7.6 {
         return 1
     }
-    let mut b2 = Sys::Buf::alloc_or_exit<f64>(4, 0.0)
+    let Ok(mut b2) = Sys::Buf::alloc<f64>(4, 0.0) else { Sys::exit(12) }
     defer Sys::Buf::free(b2)
     if !Sys::Buf::copy_from(mut b2, 0, ref b, 0, 4) {
         return 2
@@ -776,28 +776,28 @@ fn check_f64_buf() @io @no(gc, panic, abort, diverge) -> int |> I32 {
         return 9
     }
     -- Flat record with f64 fields in `@no(gc)` AOT: IEEE-754 (+0.0 == -0.0, NaN != NaN)
-    let zero_pos = Sys::Buf::alloc_or_exit<.{ x: f64, y: f64 }>(1, .{ x: 0.0, y: 1.0 })
+    let Ok(zero_pos) = Sys::Buf::alloc<.{ x: f64, y: f64 }>(1, .{ x: 0.0, y: 1.0 }) else { Sys::exit(12) }
     defer Sys::Buf::free(zero_pos)
-    let zero_neg = Sys::Buf::alloc_or_exit<.{ x: f64, y: f64 }>(1, .{ x: -0.0, y: 1.0 })
+    let Ok(zero_neg) = Sys::Buf::alloc<.{ x: f64, y: f64 }>(1, .{ x: -0.0, y: 1.0 }) else { Sys::exit(12) }
     defer Sys::Buf::free(zero_neg)
     if !Sys::Buf::equal(ref zero_pos, ref zero_neg) {
         return 10
     }
     let nan_v = 0.0 / 0.0
-    let nan_buf = Sys::Buf::alloc_or_exit<.{ x: f64, y: f64 }>(1, .{ x: nan_v, y: 1.0 })
+    let Ok(nan_buf) = Sys::Buf::alloc<.{ x: f64, y: f64 }>(1, .{ x: nan_v, y: 1.0 }) else { Sys::exit(12) }
     defer Sys::Buf::free(nan_buf)
     if Sys::Buf::equal(ref nan_buf, ref nan_buf) {
         return 11
     }
     -- Computed meta field projection `buf[0].(k)` in `@no(gc)` AOT (zero GC allocation).
-    let pair_buf = Sys::Buf::alloc_or_exit<PairF64>(1, .{ x: 2.5, y: 7.25 })
+    let Ok(pair_buf) = Sys::Buf::alloc<PairF64>(1, .{ x: 2.5, y: 7.25 }) else { Sys::exit(12) }
     defer Sys::Buf::free(pair_buf)
     let py = read_pair_field(ref pair_buf, "y")
     if py < 7.2 || py > 7.3 {
         return 12
     }
     -- Nominal scalars (`Score(sub f64)`, `ByteTag(sub U8)`, `WordId(sub U64)`) in `@no(gc)` AOT.
-    let mut sb = Sys::Buf::alloc_or_exit<Score>(2, Score::(1.25))
+    let Ok(mut sb) = Sys::Buf::alloc<Score>(2, Score::(1.25)) else { Sys::exit(12) }
     defer Sys::Buf::free(sb)
     sb[1] = Score::(3.5)
     if sb[1]._ < 3.4 || sb[1]._ > 3.6 {
@@ -810,13 +810,13 @@ fn check_f64_buf() @io @no(gc, panic, abort, diverge) -> int |> I32 {
     if stail < 4.4 || stail > 4.6 {
         return 15
     }
-    let mut bb = Sys::Buf::alloc_or_exit<ByteTag>(2, ByteTag::(42))
+    let Ok(mut bb) = Sys::Buf::alloc<ByteTag>(2, ByteTag::(42)) else { Sys::exit(12) }
     defer Sys::Buf::free(bb)
     bb[0] = ByteTag::(200)
     if bb[0]._ != 200 || bb[1]._ != 42 {
         return 16
     }
-    let mut wb = Sys::Buf::alloc_or_exit<WordId>(1, WordId::(1000000000000))
+    let Ok(mut wb) = Sys::Buf::alloc<WordId>(1, WordId::(1000000000000)) else { Sys::exit(12) }
     defer Sys::Buf::free(wb)
     Sys::Buf::fill(mut wb, WordId::(9000000000000))
     if wb[0]._ != 9000000000000 {
@@ -853,7 +853,7 @@ fn check_bits_and_endian() @io @no(gc, panic, abort, diverge) -> int |> I32 {
     if Sys::Bits::insert_u32(0xABCD1234, 0xFF, 8, 8) != 0xABCDFF34 {
         return 18
     }
-    let mut raw = Sys::Buf::alloc_or_exit<U8>(8, 0)
+    let Ok(mut raw) = Sys::Buf::alloc<U8>(8, 0) else { Sys::exit(12) }
     defer Sys::Buf::free(raw)
     Sys::Endian::write_u16_be(mut raw, 0, 0xCAFE)
     Sys::Endian::write_u32_le(mut raw, 2, 0xDEADBEEF)
@@ -941,7 +941,7 @@ type MaybeU8 {{
 }}
 
 fn main() @io -> () {{
-    let b = Sys::Buf::alloc_or_exit<{ty_arg}>(4, {init_val})
+    let Ok(b) = Sys::Buf::alloc<{ty_arg}>(4, {init_val}) else {{ Sys::exit(12) }}
     Sys::Buf::free(b)
 }}
 "#
@@ -1044,7 +1044,7 @@ fn bit(ok: bool, v |> U16) @no(gc, panic, abort, diverge) -> U16 {
 }
 
 fn emit_u32(v |> U32) @io @no(gc, panic, abort, diverge) -> () {
-    let mut b = Sys::Buf::alloc_or_exit<U8>(32, 0)
+    let Ok(mut b) = Sys::Buf::alloc<U8>(32, 0) else { Sys::exit(12) }
     defer Sys::Buf::free(b)
     match Sys::Fmt::write_u32(mut b, v) {
         Ok(n) -> {
@@ -1056,12 +1056,12 @@ fn emit_u32(v |> U32) @io @no(gc, panic, abort, diverge) -> () {
 }
 
 fn main() @io @no(gc) -> () {
-    let mut arena = Sys::Arena::create_or_exit(4096)
+    let Ok(mut arena) = Sys::Arena::create(4096) else { Sys::exit(12) }
     defer Sys::Arena::free(arena)
 
     let res = {
         with Sys::Arena::frame(mut arena)
-        let mut buf = Sys::Buf::alloc_or_exit<U8>(4, 10)
+        let Ok(mut buf) = Sys::Buf::alloc<U8>(4, 10) else { Sys::exit(12) }
         defer Sys::Buf::free(buf)
         let b1 = bit(Host::sum_bytes(ref buf) == 40, 1)
         let b2 = bit(match Host::checked_score(0) {
@@ -1263,10 +1263,10 @@ fn main() @io @no(gc, panic, abort, diverge) -> () {
     let d = meta tag_of<int>()
     let e = meta tag_of<U32>()
     let f = meta tag_of<f64>()
-    let buf = Sys::Buf::alloc_or_exit<U8>(4, 7)
+    let Ok(buf) = Sys::Buf::alloc<U8>(4, 7) else { Sys::exit(12) }
     defer Sys::Buf::free(buf)
     let total = a + b * 10 + c * 100 + d * 1000 + e * 10000 + f * 100000 + check_len(ref buf)
-    let mut out = Sys::Buf::alloc_or_exit<U8>(16, 0)
+    let Ok(mut out) = Sys::Buf::alloc<U8>(16, 0) else { Sys::exit(12) }
     defer Sys::Buf::free(out)
     if 0 <= total && total <= 4294967295 {
         match Sys::Fmt::write_u32(mut out, total) {
@@ -1340,13 +1340,13 @@ fn pick_code(flag: bool, a |> U8, b |> I8) -> int {
 }
 
 fn main() @io -> () {
-    let mut buf = Sys::Buf::alloc_or_exit<U8>(4, 0)
+    let Ok(mut buf) = Sys::Buf::alloc<U8>(4, 0) else { Sys::exit(12) }
     defer Sys::Buf::free(buf)
     buf[0] = 'R'
     buf[1] = 'I'
     let matched = check_prefix(ref buf, 4, 0)
     let code = pick_code(matched, 40, -10)
-    let mut out = Sys::Buf::alloc_or_exit<U8>(16, 0)
+    let Ok(mut out) = Sys::Buf::alloc<U8>(16, 0) else { Sys::exit(12) }
     defer Sys::Buf::free(out)
     if in(code, 0..=4294967295) {
         match Sys::Fmt::write_u32(mut out, code) {
@@ -1491,7 +1491,7 @@ fn swap_points(p1: Point, p2: Point, steps |> U8) -> Point {
 }
 
 fn emit_u32(v |> U32) @io -> () {
-    let mut b = Sys::Buf::alloc_or_exit<U8>(32, 0)
+    let Ok(mut b) = Sys::Buf::alloc<U8>(32, 0) else { Sys::exit(12) }
     defer Sys::Buf::free(b)
     match Sys::Fmt::write_u32(mut b, v) {
         Ok(n) -> {
@@ -1669,7 +1669,7 @@ fn lookup_sum(k |> U32) @Lookup -> U32 {
 }
 
 fn emit_u32(v |> U32) @io -> () {
-    let mut b = Sys::Buf::alloc_or_exit<U8>(32, 0)
+    let Ok(mut b) = Sys::Buf::alloc<U8>(32, 0) else { Sys::exit(12) }
     defer Sys::Buf::free(b)
     match Sys::Fmt::write_u32(mut b, v) {
         Ok(n) -> {
@@ -1801,7 +1801,7 @@ fn check_val(v |> U8) @Bail -> () {
 
 fn run_case(v |> U8, mut trace: Sys::Buffer<U8>) @io -> U8 {
     with @ctl Bail::fail = \code -> code
-    let scratch = Sys::Buf::alloc_or_exit<U8>(4, 0)
+    let Ok(scratch) = Sys::Buf::alloc<U8>(4, 0) else { Sys::exit(12) }
     defer Sys::Buf::free(scratch)
     defer {
         if len(ref trace) >= 2 {
@@ -1818,7 +1818,7 @@ fn run_case(v |> U8, mut trace: Sys::Buffer<U8>) @io -> U8 {
 }
 
 fn emit_u32(v |> U32) @io -> () {
-    let mut b = Sys::Buf::alloc_or_exit<U8>(32, 0)
+    let Ok(mut b) = Sys::Buf::alloc<U8>(32, 0) else { Sys::exit(12) }
     defer Sys::Buf::free(b)
     match Sys::Fmt::write_u32(mut b, v) {
         Ok(n) -> {
@@ -1830,11 +1830,11 @@ fn emit_u32(v |> U32) @io -> () {
 }
 
 fn main() @io -> () {
-    let mut tr1 = Sys::Buf::alloc_or_exit<U8>(2, 0)
+    let Ok(mut tr1) = Sys::Buf::alloc<U8>(2, 0) else { Sys::exit(12) }
     defer Sys::Buf::free(tr1)
     let r1 = run_case(77, mut tr1)
 
-    let mut tr2 = Sys::Buf::alloc_or_exit<U8>(2, 0)
+    let Ok(mut tr2) = Sys::Buf::alloc<U8>(2, 0) else { Sys::exit(12) }
     defer Sys::Buf::free(tr2)
     let r2 = run_case(12, mut tr2)
 
@@ -2131,7 +2131,7 @@ fn use_no_syntax_and_manifest_no_unification() -> Result<(), String> {
 use std/sys
 
 fn main() @io -> () {
-    let mut buf = Sys::Buf::alloc_or_exit<U8>(6, 0)
+    let Ok(mut buf) = Sys::Buf::alloc<U8>(6, 0) else { Sys::exit(12) }
     defer Sys::Buf::free(buf)
     buf[0] = 97
     buf[1] = 98
@@ -2300,7 +2300,7 @@ fn main() @io -> () {
     }
 
     -- n == 0 Sys::Buffer<U64> and Sys::Buffer<I64> + resize 0 -> 2 -> 0
-    let mut b64 = Sys::Buf::alloc_or_exit<U64>(0, 0)
+    let Ok(mut b64) = Sys::Buf::alloc<U64>(0, 0) else { Sys::exit(12) }
     defer Sys::Buf::free(b64)
     if len(ref b64) != 0 {
         Sys::exit(3)
@@ -2319,7 +2319,7 @@ fn main() @io -> () {
         Sys::exit(7)
     }
 
-    let bi64 = Sys::Buf::alloc_or_exit<I64>(1, -9223372036854775808)
+    let Ok(bi64) = Sys::Buf::alloc<I64>(1, -9223372036854775808) else { Sys::exit(12) }
     defer Sys::Buf::free(bi64)
     if bi64[0] != -9223372036854775808 {
         Sys::exit(8)
@@ -2362,7 +2362,7 @@ fn main() @io -> () {
     let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, bytes"OK:", 0, 3)
     let arr_out: [2]U8 = ['1', 'B']
     let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, ref arr_out, 0, 2)
-    let b_nl = Sys::Buf::alloc_or_exit<U8>(1, 10)
+    let Ok(b_nl) = Sys::Buf::alloc<U8>(1, 10) else { Sys::exit(12) }
     defer Sys::Buf::free(b_nl)
     let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, ref b_nl, 0, 1)
 }
@@ -2456,13 +2456,13 @@ fn main() @io @no(gc, panic, abort, diverge) -> () {
     let mut arr: [4]f32 = [0.0, 2.5, 3.5, 9.0]
     arr[0] = 1.0
     let s = Math::sqrt(arr[0] + arr[1] + arr[2] + arr[3])
-    let mut buf = Sys::Buf::alloc_or_exit<f32>(2, 1.5)
+    let Ok(mut buf) = Sys::Buf::alloc<f32>(2, 1.5) else { Sys::exit(12) }
     defer Sys::Buf::free(buf)
     buf[1] = s
     let sum = buf[0] + buf[1]
     -- 1.5 + 4.0 = 5.5 -> IEEE-754 f32 bits 0x40B00000 = 1085276160
     let bits = Numeric::f32_to_bits(sum)
-    let mut out = Sys::Buf::alloc_or_exit<U8>(16, 0)
+    let Ok(mut out) = Sys::Buf::alloc<U8>(16, 0) else { Sys::exit(12) }
     defer Sys::Buf::free(out)
     match Sys::Fmt::write_u32(mut out, bits) {
         Ok(n) -> {
@@ -2582,7 +2582,7 @@ fn main() @io @no(gc, panic, abort, diverge) -> () {
     }
     -- a=15, b=100, c=50+51=101 -> sum = 216
     let total = if a <= 1000 && b <= 1000 && c <= 1000 { a + b + c } else { 0 }
-    let mut out = Sys::Buf::alloc_or_exit<U8>(16, 0)
+    let Ok(mut out) = Sys::Buf::alloc<U8>(16, 0) else { Sys::exit(12) }
     defer Sys::Buf::free(out)
     match Sys::Fmt::write_u32(mut out, total) {
         Ok(n) -> {
@@ -3223,7 +3223,7 @@ fn main() @io @no(gc) -> () {
 
     let cpus = Par::available_parallelism()
     let cpus_ok = if cpus >= 1 { 1 } else { 0 }
-    let mut sbuf = Sys::Buf::alloc_or_exit<U32>(128, 0)
+    let Ok(mut sbuf) = Sys::Buf::alloc<U32>(128, 0) else { Sys::exit(12) }
     defer Sys::Buf::free(sbuf)
     recur 0..128 as i {
         sbuf[i] = i + 1
@@ -3466,7 +3466,7 @@ fn main() -> () {
             r#"
 use std/sys
 fn main() @io -> () {
-    let mut buf = Sys::Buf::alloc_or_exit<U32>(4, 1)
+    let Ok(mut buf) = Sys::Buf::alloc<U32>(4, 1) else { Sys::exit(12) }
     defer Sys::Buf::free(buf)
     Array::split_mut(mut buf, 2, \mut left, mut right -> {
         let _ = Sys::Buf::resize(mut left, 8, 0)
@@ -3482,7 +3482,7 @@ fn main() @io -> () {
             r#"
 use std/sys
 fn main() @io -> () {
-    let mut buf = Sys::Buf::alloc_or_exit<U32>(4, 1)
+    let Ok(mut buf) = Sys::Buf::alloc<U32>(4, 1) else { Sys::exit(12) }
     defer Sys::Buf::free(buf)
     Array::split_mut(mut buf, 2, \mut left, mut right -> {
         Sys::Buf::free(left)

@@ -388,7 +388,9 @@ fn fill_ascii(mut buf: Sys::Buffer<U8>, text: bytes) -> () {
 
 fn open_path(text: bytes, flags |> I32, mode |> U32) @io -> new !<Sys::Io::Fd, Sys::IoErr> {
     let n = len(text)
-    let mut path = Sys::Buf::alloc_or_exit<U8>(n, 0)
+    let Ok(mut path) = Sys::Buf::alloc<U8>(n, 0) else {
+        return Err(Sys::IoErr::InvalidInput)
+    }
     defer Sys::Buf::free(path)
     fill_ascii(mut path, text)
     Sys::Io::open(ref path, flags, mode)
@@ -406,7 +408,9 @@ fn test_ring_with_sim_normal_and_timeout_cancel_zero_leak() @io -> () {
             Err(_) -> panic("failed to open /dev/null")
         }
         defer Sys::Io::close(fd)
-        let buf = Sys::Buf::alloc_or_exit<U8>(16, 0)
+        let Ok(buf) = Sys::Buf::alloc<U8>(16, 0) else {
+            panic("alloc buf failed")
+        }
         let op = Aio::submit_read(ref fd, buf)
         defer(op) Aio::cancel_and_reclaim(op)
         Aio::wait(ref op)
@@ -434,7 +438,9 @@ fn test_ring_with_sim_normal_and_timeout_cancel_zero_leak() @io -> () {
             Err(_) -> panic("failed to open /dev/null")
         }
         defer Sys::Io::close(fd2)
-        let buf2 = Sys::Buf::alloc_or_exit<U8>(16, 0)
+        let Ok(buf2) = Sys::Buf::alloc<U8>(16, 0) else {
+            panic("alloc buf2 failed")
+        }
         let op2 = Aio::submit_read(ref fd2, buf2)
         defer(op2) Aio::cancel_and_reclaim(op2)
         Aio::wait(ref op2)
@@ -467,7 +473,9 @@ fn test_ring_with_host_real_file_write_and_read() @io -> () {
             Err(_) -> panic("open write failed")
         }
         defer Sys::Io::close(wfd)
-        let mut wbuf = Sys::Buf::alloc_or_exit<U8>(8, 0)
+        let Ok(mut wbuf) = Sys::Buf::alloc<U8>(8, 0) else {
+            panic("alloc wbuf failed")
+        }
         fill_ascii(mut wbuf, bytes"RING_OK!")
         let wop = Aio::submit_write(ref wfd, wbuf)
         defer(wop) Aio::cancel_and_reclaim(wop)
@@ -490,7 +498,9 @@ fn test_ring_with_host_real_file_write_and_read() @io -> () {
             Err(_) -> panic("open read failed")
         }
         defer Sys::Io::close(rfd)
-        let rbuf = Sys::Buf::alloc_or_exit<U8>(8, 0)
+        let Ok(rbuf) = Sys::Buf::alloc<U8>(8, 0) else {
+            panic("alloc rbuf failed")
+        }
         let rop = Aio::submit_read(ref rfd, rbuf)
         defer(rop) Aio::cancel_and_reclaim(rop)
         Aio::wait(ref rop)
@@ -621,7 +631,9 @@ fn test_ring_with_host_cooperative_in_conc() @io -> () {
         Err(_) -> panic("open write failed")
     }
     defer Sys::Io::close(wfd)
-    let mut wbuf = Sys::Buf::alloc_or_exit<U8>(6, 0)
+    let Ok(mut wbuf) = Sys::Buf::alloc<U8>(6, 0) else {
+        panic("alloc wbuf failed")
+    }
     fill_ascii(mut wbuf, bytes"COOP!!")
     let wop = Aio::submit_write(ref wfd, wbuf)
     defer(wop) Aio::cancel_and_reclaim(wop)
@@ -892,7 +904,9 @@ fn test_piped_child_wait_fd_poll_fds_and_host_signal() @io -> () {
         panic("missing pfds[0]")
     }
 
-    let mut rbuf = Sys::Buf::alloc_or_exit<U8>(32, 0)
+    let Ok(mut rbuf) = Sys::Buf::alloc<U8>(32, 0) else {
+        panic("alloc rbuf failed")
+    }
     defer Sys::Buf::free(rbuf)
     let got_n = match Sys::Io::read_fd(ref out_fd, mut rbuf, 0, 32) {
         Ok(n) -> n

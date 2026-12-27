@@ -299,7 +299,9 @@ fn host_ota_fs_mmap_ioctl_bytes_and_csprng() @io -> new !<(), str> {
         Ok() -> ()
         Err(_) -> return Err("Sys::Random::fill fixed failed")
     }
-    let mut r_buf = Sys::Buf::alloc_or_exit<U8>(32, 0)
+    let Ok(mut r_buf) = Sys::Buf::alloc<U8>(32, 0) else {
+        return Err("Sys::Buf::alloc failed")
+    }
     defer Sys::Buf::free(r_buf)
     match Sys::Random::fill(mut r_buf) {
         Ok() -> ()

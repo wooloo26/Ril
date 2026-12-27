@@ -34,7 +34,9 @@ fn run_batch(mut arena: Sys::Region) -> new !<U32, Sys::AllocErr> {
 }
 
 fn main() @io -> () {
-    let mut arena = Sys::Arena::create_or_exit(65536)
+    let Ok(mut arena) = Sys::Arena::create(65536) else {
+        Sys::exit(12)
+    }
     defer Sys::Arena::free(arena)
 
     let total = recur 0..100 as r, 0 as acc

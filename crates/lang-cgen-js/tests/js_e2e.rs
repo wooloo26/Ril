@@ -873,7 +873,7 @@ fn sum_seq<B: Seq<U32>>(ref xs: B) -> int {
 
 fn main() @io -> () {
     with Io::host()
-    let mut buf = Sys::Buf::alloc_or_exit<U32>(8, 0)
+    let Ok(mut buf) = Sys::Buf::alloc<U32>(8, 0) else { return () }
     defer Sys::Buf::free(buf)
     recur 0..8 as i {
         buf[i] = i + 1
@@ -884,7 +884,7 @@ fn main() @io -> () {
     let resized = Sys::Buf::resize(mut buf, 10, 5)
     let s2 = sum_seq(ref buf)
 
-    let mut pts = Sys::Buf::alloc_or_exit<Point>(4, Point.{ x: 1, y: 2 })
+    let Ok(mut pts) = Sys::Buf::alloc<Point>(4, Point.{ x: 1, y: 2 }) else { return () }
     defer Sys::Buf::free(pts)
     {
         with Array::split_mut(mut pts, 2) as mut l, mut r

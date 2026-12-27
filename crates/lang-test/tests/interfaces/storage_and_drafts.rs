@@ -940,7 +940,7 @@ fn bad(f: fn() -> int) -> int { DetachIface::run_detach(f) }
 use library/detach_iface
 use std/sys
 fn bad() @io -> new !<(), Sys::AllocErr> {
-    let mut arena = Sys::Arena::create_or_exit(4096)
+    let Ok(mut arena) = Sys::Arena::create(4096) else { Sys::exit(12) }
     defer Sys::Arena::free(arena)
     with Sys::Arena::frame(mut arena)
     let local_arr = [1, 2, 3]

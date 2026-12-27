@@ -382,7 +382,9 @@ sub Kernel {
 
         let code = {
             with @ctl Bail::fail = \c -> c
-            let mut buf = Sys::Buf::alloc_or_exit<U8>(16, 0)
+            let Ok(mut buf) = Sys::Buf::alloc<U8>(16, 0) else {
+                Bail::fail(12)
+            }
             defer Sys::Buf::free(buf)
             if moved.x > 20 {
                 Bail::fail(1)

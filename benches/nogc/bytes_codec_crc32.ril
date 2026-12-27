@@ -39,7 +39,9 @@ fn crc32_read_round(
 }
 
 fn main() @io -> () {
-    let mut buf = Sys::Buf::alloc_or_exit<U8>(1024, 0)
+    let Ok(mut buf) = Sys::Buf::alloc<U8>(1024, 0) else {
+        Sys::exit(12)
+    }
     defer Sys::Buf::free(buf)
 
     let crc = recur 0..1000 as round, 0xFFFFFFFF as c0

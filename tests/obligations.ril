@@ -4401,13 +4401,17 @@ fn main() @io -> () { run_no_io(loud) }
 use std/sys
 
 fn ok_nogc() @no(gc) -> U8 {
-    let mut b = Sys::Buf::alloc_or_exit<U8>(4, 7)
+    let Ok(mut b) = Sys::Buf::alloc<U8>(4, 7) else {
+        return 0
+    }
     defer Sys::Buf::free(b)
     b[0]
 }
 
 fn bad_noalloc() @no(alloc) -> U8 {
-    let mut b = Sys::Buf::alloc_or_exit<U8>(4, 7)
+    let Ok(mut b) = Sys::Buf::alloc<U8>(4, 7) else {
+        return 0
+    }
     defer Sys::Buf::free(b)
     b[0]
 }
@@ -4445,7 +4449,9 @@ fn bad() @io @no(Eff::Suspend) -> () {
 use std/eff
 use std/sys
 fn bad() @no(Eff::Unbounded) -> () {
-    let b = Sys::Buf::alloc_or_exit<U8>(4, 0)
+    let Ok(b) = Sys::Buf::alloc<U8>(4, 0) else {
+        return ()
+    }
     Sys::Buf::free(b)
 }
 

@@ -228,19 +228,6 @@ pub sub Buf {
         Ok(raw_from_handle(h, n))
     }
 
-    -- Allocates a zero-GC heap buffer of `n` elements initialized to `init`,
-    -- exiting with status `12` (`ENOMEM`) if the host allocator returns null.
-    pub fn alloc_or_exit<T |> ElemTarget>(
-        n |> Super::U62,
-        init: T,
-    ) @io @alloc -> Super::Buffer<T> |> LenEq<n> {
-        let h = raw_alloc(n, init)
-        if h == 0 {
-            Super::exit(12)
-        }
-        raw_from_handle(h, n)
-    }
-
     -- Consumes and frees `buf`, returning its backing memory to the host allocator.
     pub fn free<T>(buf: Super::Buffer<T>) -> () {
         let Super::Buffer::(h) = buf
@@ -452,15 +439,15 @@ pub fn write_bytes<T |> Meta::FlatTarget, B: MutByteSeq>(
 
 -- Manual non-GC bump arena boundaries and dual-region switching.
 pub sub Arena {
-    use std/prim::(Err, I64, MutByteSeq, Nat, Ok, Positive)
+    use std/prim::(Err, I64, MutByteSeq, Nat, Ok)
 
-    fn raw_new(size: int) -> I64
+    fn raw_new(size |> Super::U62) -> I64
     fn raw_used(handle |> I64) -> Nat
     fn raw_cap(handle |> I64) -> Nat
     fn raw_free(handle |> I64) -> ()
 
     -- Allocates a zero-GC bump arena with `capacity` bytes of backing storage.
-    pub fn create(capacity |> Nat) @alloc -> new !<Super::Region, Super::AllocErr> {
+    pub fn create(capacity |> Super::U62) @alloc -> new !<Super::Region, Super::AllocErr> {
         if capacity == 0 {
             return Err(Super::AllocErr::ZeroLength)
         }
@@ -469,15 +456,6 @@ pub sub Arena {
             return Err(Super::AllocErr::OutOfMemory)
         }
         Ok(Super::Region::(h))
-    }
-
-    -- Allocates a zero-GC bump arena with `capacity > 0` bytes, exiting with status `12` on OOM.
-    pub fn create_or_exit(capacity |> Positive) @io @alloc -> Super::Region {
-        let h = raw_new(capacity)
-        if h == 0 {
-            Super::exit(12)
-        }
-        Super::Region::(h)
     }
 
     -- Returns the number of bytes currently used in `arena`.

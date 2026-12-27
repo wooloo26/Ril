@@ -5121,7 +5121,9 @@ fn bad(mut log: []int) -> Handle {
 -- @case empty_sys_buffer_not_silently_drained_e0625 compile-fail E0625
 use std/sys
 fn bad() -> () {
-    let b = Sys::Buf::alloc_or_exit<U8>(0, 0)
+    let Ok(b) = Sys::Buf::alloc<U8>(0, 0) else {
+        return ()
+    }
     if len(ref b) == 0 {
         return ()
     }
@@ -5225,7 +5227,9 @@ use std/sync
 use std/sys
 
 fn bad() @io -> new !<int, Sys::AllocErr> {
-    let mut arena = Sys::Arena::create_or_exit(4096)
+    let Ok(mut arena) = Sys::Arena::create(4096) else {
+        Sys::exit(12)
+    }
     defer Sys::Arena::free(arena)
     with Sys::Arena::frame(mut arena)
     let local_arr = [1, 2, 3]
@@ -5245,7 +5249,9 @@ use std/aio
 use std/sys
 
 fn bad(ref fd: Sys::Io::Fd) @Aio::Aio @io -> () {
-    let buf = Sys::Buf::alloc_or_exit<U8>(8, 0)
+    let Ok(buf) = Sys::Buf::alloc<U8>(8, 0) else {
+        Sys::exit(12)
+    }
     let op = Aio::submit_read(ref fd, buf)
     Aio::wait(ref op)
 }
