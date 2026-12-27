@@ -324,6 +324,8 @@ fn c_op_is_nounwind(op: RuntimeOp) -> bool {
                 | RuntimeOp::RecordSet
                 | RuntimeOp::RecordGetF64
                 | RuntimeOp::RecordSetF64
+                | RuntimeOp::ChanSend
+                | RuntimeOp::ChanRecv
         )
 }
 

@@ -90,61 +90,81 @@ def _op_chan_new(rt: _RilRuntime, cap: int, _elem_bytes: int) -> int:
         "buf": [],
         "tx_closed": False,
         "rx_closed": False,
+        "send_waiters": [],
+        "recv_waiters": [],
     }
     return hid
 
 
-def _op_chan_send(rt: _RilRuntime, handle: int, val: Any, mode_flags: int) -> int:
+def _op_chan_send(rt: _RilRuntime, handle: int, val: Any, mode_flags: int) -> Any:
     ch = _par_sync_state(rt).channels.get(int(handle))
     if ch is None or ch["rx_closed"] or ch["tx_closed"]:
         return 2
     is_try = (int(mode_flags) & 1) != 0
     is_new = (int(mode_flags) & 2) != 0
+    hooks = rt._conc_hooks
     if len(ch["buf"]) < ch["cap"]:
         ch["buf"].append((val, is_new))
+        if hooks is not None:
+            hooks.wake_one_chan_waiter(ch["recv_waiters"])
         return 0
     if is_try:
         return 1
+    if hooks is not None:
+        return hooks.wait_chan_send(rt, ch, val, is_new)
     rt.raise_panic("Channel::send blocked on full channel in single-threaded Python runtime")
     return 2
 
 
-def _op_chan_recv(rt: _RilRuntime, handle: int, out_buf: list[Any], mode_flags: int) -> int:
+def _op_chan_recv(rt: _RilRuntime, handle: int, out_buf: list[Any], mode_flags: int) -> Any:
     ch = _par_sync_state(rt).channels.get(int(handle))
     if ch is None:
         return 2
     is_try = (int(mode_flags) & 1) != 0
     is_recv_new = (int(mode_flags) & 2) != 0
+    hooks = rt._conc_hooks
     if ch["buf"]:
         val, was_new = ch["buf"].pop(0)
         if is_recv_new and not was_new:
             val = _clone(rt, val)
         out_buf[0] = val
+        if hooks is not None:
+            hooks.wake_one_chan_waiter(ch["send_waiters"])
         return 0
     if ch["tx_closed"]:
         return 2
     if is_try:
         return 1
+    if hooks is not None:
+        return hooks.wait_chan_recv(rt, ch, out_buf, is_recv_new)
     rt.raise_panic("Channel::recv blocked on empty channel in single-threaded Python runtime")
     return 2
 
 
 def _op_chan_close_tx(rt: _RilRuntime, handle: int) -> Any:
-    ch = _par_sync_state(rt).channels.get(int(handle))
+    cid = int(handle)
+    ch = _par_sync_state(rt).channels.get(cid)
     if ch is not None:
         ch["tx_closed"] = True
-        if ch["rx_closed"]:
-            _par_sync_state(rt).channels.pop(int(handle), None)
+        hooks = rt._conc_hooks
+        if hooks is not None:
+            hooks.wake_all_chan_waiters(ch["recv_waiters"])
+        if ch["rx_closed"] and not ch["buf"]:
+            _par_sync_state(rt).channels.pop(cid, None)
     return _UNIT
 
 
 def _op_chan_close_rx(rt: _RilRuntime, handle: int) -> Any:
-    ch = _par_sync_state(rt).channels.get(int(handle))
+    cid = int(handle)
+    ch = _par_sync_state(rt).channels.get(cid)
     if ch is not None:
         ch["rx_closed"] = True
         ch["buf"].clear()
+        hooks = rt._conc_hooks
+        if hooks is not None:
+            hooks.wake_all_chan_waiters(ch["send_waiters"])
         if ch["tx_closed"]:
-            _par_sync_state(rt).channels.pop(int(handle), None)
+            _par_sync_state(rt).channels.pop(cid, None)
     return _UNIT
 
 

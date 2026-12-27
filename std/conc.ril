@@ -8,7 +8,7 @@ use std/ctl
 use std/meta
 use std/platform
 pub use std/meta::Portable
-use std/prim::(Err, I32, I64, InBounds, NonEmpty, Ok, Positive, Sync, U32, U62, U64)
+use std/prim::(Err, I32, I64, InBounds, NonEmpty, Ok, Sync, U32, U62, U64)
 use std/sync as SyncMod
 pub use std/sync::SharedCell
 use std/sys
@@ -112,8 +112,8 @@ pub fn race_any<T |> Portable, @E>(tasks: []TaskFn<T, @E> |> NonEmpty)
     -> new (int |> InBounds<tasks>, T)
 
 -- Runs `action` with a cooperative deadline of `ms` milliseconds, cancelling any suspended
--- `@Conc` operation (`Net`, `Aio`, `Conc::Channel`, `Conc::Watch`, `Conc::wait_fd`, `Time::sleep_ms`,
--- `Process::Signal`) and unwinding armed `defer` cleanups LIFO on timeout.
+-- `@Conc` operation (`Net`, `Aio`, `Sync::Channel`, `Conc::Watch`, `Conc::Notify`, `Conc::wait_fd`,
+-- `Time::sleep_ms`, `Process::Signal`) and unwinding armed `defer` cleanups LIFO on timeout.
 pub fn timeout<T |> Portable, @E>(
     ms |> U62,
     via action: fn() @Conc @E &detach -> infer T,
@@ -141,97 +141,50 @@ pub fn blocking<T |> Portable, @E>(via work: fn() @E @no(ctl) &detach -> infer T
     @Conc @E @gc
     -> infer T
 
--- Fiber-suspending bounded MPSC/MPMC channel with backpressure and cancellation safety.
--- Suspending `send`/`recv` park the calling fiber cooperatively (`@Conc`) rather than blocking
--- OS threads, while `try_send`/`try_recv`/`close_tx`/`close_rx` are non-suspending (`defer`-safe).
-pub sub Channel {
-    use std/meta
-    use std/prim::(I64, Positive, Sync)
+-- Lightweight epoch-based cooperative wake notification (`@Conc`) carrying zero payload
+-- values. Composes with `Sync::SharedCell` to build pure-Ril state observers such as `Conc::Watch`.
+pub sub Notify {
+    use std/prim::(I64, Sync)
 
-    -- Deeply immutable portable sender handle, freely shared across fibers via plain `let`.
-    meta(Meta::Owns<T>)
-    pub type Tx<T>(pkg I64)
+    -- Deeply immutable portable notification handle.
+    pub type Handle(pkg I64)
 
-    -- Must-consume portable receiver handle (`defer Conc::Channel::close_rx(rx)`).
-    meta(Meta::Owns<T>)
-    pub linear type Rx<T>(pkg I64)
+    -- Allocates a new notification primitive initialized at epoch `0`.
+    pub fn create() @gc -> Handle
 
-    -- Error returned when sending into a closed channel, returning the unsent payload `T`.
-    pub type SendErr<T> {
-        Closed(T)
-    }
+    -- Returns the current epoch (`>= 0`), or `-1` if `n` has been closed.
+    pub fn epoch(n: Handle) @Sync @gc -> I64
 
-    -- Error returned by non-blocking `try_send` / `try_send_new`.
-    pub type TrySendErr<T> {
-        Full(T)
-        Closed(T)
-    }
+    -- Increments the epoch and wakes all fibers waiting in `wait_since`.
+    pub fn notify_all(n: Handle) @Sync @gc -> ()
 
-    -- Error returned when receiving from an empty, closed channel.
-    pub type RecvErr {
-        Closed
-    }
+    -- Cooperatively suspends until `n`'s epoch exceeds `since`, returning the new epoch
+    -- (`>= 1`) or `-1` if `n` is closed before advancing past `since`.
+    pub fn wait_since(n: Handle, since: I64) @Super::Conc @Sync @gc -> I64
 
-    -- Error returned by non-blocking `try_recv`.
-    pub type TryRecvErr {
-        Empty
-        Closed
-    }
-
-    -- Creates a bounded cooperative channel with capacity `cap >= 1`.
-    pub fn bounded<T |> Super::Portable>(cap |> Positive) @gc -> new (Tx<T>, Rx<T>)
-
-    -- Cooperatively sends `value` into `tx`, suspending the current fiber if the buffer is full.
-    pub fn send<T>(tx: Tx<T>, value: T)
-        @Super::Conc @Sync @gc &detach(value)
-        -> new !<(), SendErr<T>>
-
-    -- Cooperatively sends an isolated `new` value into `tx`, suspending if the buffer is full.
-    pub fn send_new<T>(
-        tx: Tx<T>,
-        new value: T,
-    ) @Super::Conc @Sync @gc &detach(value) -> new !<(), SendErr<T>>
-
-    -- Attempts to send `value` into `tx` without suspending.
-    pub fn try_send<T>(tx: Tx<T>, value: T) @Sync @gc &detach(value) -> new !<(), TrySendErr<T>>
-
-    -- Attempts to send an isolated `new` value into `tx` without suspending.
-    pub fn try_send_new<T>(
-        tx: Tx<T>,
-        new value: T,
-    ) @Sync @gc &detach(value) -> new !<(), TrySendErr<T>>
-
-    -- Cooperatively receives the next value from `rx`, suspending until an item arrives or closes.
-    pub fn recv<T>(ref rx: Rx<T>) @Super::Conc @Sync @gc -> new !<T, RecvErr>
-
-    -- Cooperatively receives the next isolated `new` value from `rx`.
-    pub fn recv_new<T>(ref rx: Rx<T>) @Super::Conc @Sync @gc -> new !<T, RecvErr>
-
-    -- Attempts to receive the next value from `rx` without suspending.
-    pub fn try_recv<T>(ref rx: Rx<T>) @Sync @gc -> new !<T, TryRecvErr>
-
-    -- Closes the sending side `tx`, waking all suspended receivers.
-    pub fn close_tx<T>(tx: Tx<T>) @Sync -> ()
-
-    -- Closes and consumes the receiving side `rx`, waking all suspended senders (`defer`-safe).
-    pub fn close_rx<T>(rx: Rx<T>) @Sync -> ()
+    -- Marks `n` closed and wakes all fibers waiting in `wait_since`.
+    pub fn close(n: Handle) @Sync @gc -> ()
 }
 
 -- Latest-snapshot cooperative state slot (`@Conc`). Holds the most recent deeply immutable
--- value paired with a monotonically increasing `Version` token; multiple readers observe
--- zero-copy snapshots via `latest` and wait for newer versions via `changed_since` without
--- lagging or hidden cursor mutation.
+-- value paired with a monotonically increasing `Version` token in a lock-free `Sync::SharedCell`,
+-- paired with an epoch-based `Conc::Notify` wake primitive. Multiple readers observe zero-copy
+-- snapshots via `latest` and wait for newer versions via `changed_since` without lagging or
+-- hidden cursor mutation.
 pub sub Watch {
     use std/meta
-    use std/prim::(I64, Sync, U62)
+    use std/prim::(Err, Ok, Sync, U62)
+    use std/sync as SyncMod
+
+    type Slot<T> = .{ value: T, version |> U62 }
 
     -- Deeply immutable portable publisher handle.
     meta(Meta::Owns<T>)
-    pub type Tx<T>(pkg I64)
+    pub type Tx<T>(sub .{ cell: SyncMod::SharedCell::Cell<Slot<T>>, notify: Super::Notify::Handle })
 
     -- Deeply immutable stateless observer handle (freely shared via plain `let`).
     meta(Meta::Owns<T>)
-    pub type Rx<T>(pkg I64)
+    pub type Rx<T>(sub .{ cell: SyncMod::SharedCell::Cell<Slot<T>>, notify: Super::Notify::Handle })
 
     -- Monotonically increasing snapshot version token returned by `latest` and `changed_since`.
     pub type Version(sub U62)
@@ -242,7 +195,12 @@ pub sub Watch {
     }
 
     -- Creates a new watch initialized with deeply immutable snapshot `init`.
-    pub fn create<T |> Super::Portable>(init: T) @gc &detach(init) -> new (Tx<T>, Rx<T>)
+    pub fn create<T |> Super::Portable>(init: T) @gc &detach(init) -> new (Tx<T>, Rx<T>) {
+        let slot: Slot<T> = .{ value: init, version: 0 }
+        let cell = SyncMod::SharedCell::create(slot)
+        let notify = Super::Notify::create()
+        (Tx::(.{ cell, notify }), Rx::(.{ cell, notify }))
+    }
 
     -- Creates an additional stateless observer handle subscribed to `tx`.
     pub fn subscribe<T>(tx: Tx<T>) -> Rx<T> {
@@ -250,20 +208,56 @@ pub sub Watch {
     }
 
     -- Publishes `value` as the latest snapshot, incrementing the version and waking all waiters.
-    pub fn send<T>(tx: Tx<T>, value: T) @Sync @gc &detach(value) -> ()
+    pub fn send<T>(tx: Tx<T>, value: T) @Sync @gc &detach(value) -> () {
+        if Super::Notify::epoch(tx._.notify) < 0 {
+            return ()
+        }
+        SyncMod::SharedCell::update(tx._.cell, \cur -> {
+            let next_ver = if cur.version < 4611686018427387903 {
+                cur.version + 1
+            } else {
+                cur.version
+            }
+            (.{ value, version: next_ver }, ())
+        })
+        Super::Notify::notify_all(tx._.notify)
+    }
 
     -- Immediately returns `(current_snapshot, current_version)` without suspending.
-    pub fn latest<T>(rx: Rx<T>) @Sync @gc -> new (T, Version)
+    pub fn latest<T>(rx: Rx<T>) @Sync @gc -> new (T, Version) {
+        let snap = SyncMod::SharedCell::load(rx._.cell)
+        (snap.value, Version::(snap.version))
+    }
 
     -- Cooperatively suspends until a version strictly greater than `since` is published,
     -- returning `Ok(snapshot, next_version)` or `Err(ClosedErr::Closed)` once closed.
     pub fn changed_since<T>(
         rx: Rx<T>,
         since: Version,
-    ) @Super::Conc @Sync @gc -> new !<(T, Version), ClosedErr>
+    ) @Super::Conc @Sync @gc -> new !<(T, Version), ClosedErr> {
+        recur @diverge {
+            let ep = Super::Notify::epoch(rx._.notify)
+            let snap = SyncMod::SharedCell::load(rx._.cell)
+            match {
+                snap.version > since._ -> Ok(snap.value, Version::(snap.version))
+                ep < 0 -> Err(ClosedErr::Closed)
+                Super::Notify::wait_since(rx._.notify, ep) < 0 -> {
+                    let final_snap = SyncMod::SharedCell::load(rx._.cell)
+                    if final_snap.version > since._ {
+                        Ok(final_snap.value, Version::(final_snap.version))
+                    } else {
+                        Err(ClosedErr::Closed)
+                    }
+                }
+                _ -> recur()
+            }
+        }
+    }
 
     -- Closes `tx`, waking all fibers waiting in `changed_since`.
-    pub fn close<T>(tx: Tx<T>) @Sync -> ()
+    pub fn close<T>(tx: Tx<T>) @Sync @gc -> () {
+        Super::Notify::close(tx._.notify)
+    }
 }
 
 -- Runs `action` under the host M:N concurrency runtime (`@Conc` + `@Time::Timer` + `@Sync`),

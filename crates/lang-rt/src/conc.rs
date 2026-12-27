@@ -55,9 +55,9 @@ enum FiberYield {
     Join(u64),
     JoinAny(Vec<u64>),
     WaitBlocking(u64),
-    WaitConcChanSend(u64),
-    WaitConcChanRecv(u64),
-    WaitConcWatch(u64),
+    WaitChanSend(u64),
+    WaitChanRecv(u64),
+    WaitConcNotify(u64),
 }
 
 #[cfg(not(miri))]
@@ -75,9 +75,9 @@ enum FiberStatus {
     WaitingJoin,
     WaitingRace,
     WaitingBlocking,
-    WaitingConcChanSend(u64),
-    WaitingConcChanRecv(u64),
-    WaitingConcWatch(u64),
+    WaitingChanSend(u64),
+    WaitingChanRecv(u64),
+    WaitingConcNotify(u64),
     Completed(Value),
     Panicked(String),
     Cancelled,
@@ -681,9 +681,9 @@ fn wake_conc_fiber(rt: &mut Runtime, wid: u64, woken_chan_hint: Option<(u64, boo
     if let Some(wf) = rt.conc.fibers.get_mut(&wid) {
         if matches!(
             wf.status,
-            FiberStatus::WaitingConcChanSend(_)
-                | FiberStatus::WaitingConcChanRecv(_)
-                | FiberStatus::WaitingConcWatch(_)
+            FiberStatus::WaitingChanSend(_)
+                | FiberStatus::WaitingChanRecv(_)
+                | FiberStatus::WaitingConcNotify(_)
         ) {
             wf.status = FiberStatus::Ready;
             wf.woken_chan = woken_chan_hint;
@@ -721,9 +721,9 @@ fn drain_external_wakes(rt: &mut Runtime) -> bool {
         if let Some(wf) = rt.conc.fibers.get_mut(&wid)
             && matches!(
                 wf.status,
-                FiberStatus::WaitingConcChanSend(_)
-                    | FiberStatus::WaitingConcChanRecv(_)
-                    | FiberStatus::WaitingConcWatch(_)
+                FiberStatus::WaitingChanSend(_)
+                    | FiberStatus::WaitingChanRecv(_)
+                    | FiberStatus::WaitingConcNotify(_)
             )
         {
             wf.status = FiberStatus::Ready;
@@ -859,16 +859,16 @@ fn step_fiber(rt: &mut Runtime, tid: u64, resume_msg: FiberResume) {
                     entry.status = FiberStatus::WaitingBlocking;
                     rt.conc.fibers.insert(tid, entry);
                 }
-                FiberYield::WaitConcChanSend(cid) => {
-                    entry.status = FiberStatus::WaitingConcChanSend(cid);
+                FiberYield::WaitChanSend(cid) => {
+                    entry.status = FiberStatus::WaitingChanSend(cid);
                     rt.conc.fibers.insert(tid, entry);
                 }
-                FiberYield::WaitConcChanRecv(cid) => {
-                    entry.status = FiberStatus::WaitingConcChanRecv(cid);
+                FiberYield::WaitChanRecv(cid) => {
+                    entry.status = FiberStatus::WaitingChanRecv(cid);
                     rt.conc.fibers.insert(tid, entry);
                 }
-                FiberYield::WaitConcWatch(wid) => {
-                    entry.status = FiberStatus::WaitingConcWatch(wid);
+                FiberYield::WaitConcNotify(nid) => {
+                    entry.status = FiberStatus::WaitingConcNotify(nid);
                     rt.conc.fibers.insert(tid, entry);
                 }
             }
@@ -905,31 +905,35 @@ fn step_fiber(rt: &mut Runtime, tid: u64, resume_msg: FiberResume) {
 }
 
 #[cfg(not(miri))]
+#[allow(
+    unsafe_code,
+    reason = "queries live ChanRing readiness under chan_waiters lock for MPMC waiter relay"
+)]
 fn cancel_fiber(rt: &mut Runtime, tid: u64) {
     // Scrub from ready queue and fd waiters first.
     rt.conc.ready.retain(|&id| id != tid);
     rt.conc.fd_waiters.retain(|&(id, _, _)| id != tid);
 
-    // Scrub from Conc::Channel / Conc::Watch waiter lists and relay any pending woken_chan token
+    // Scrub from Sync::Channel / Conc::Notify waiter lists and relay any pending woken_chan token
     // so cancelling a woken waiter never drops a wakeup for remaining MPMC waiters.
-    let (chan_scrub, watch_scrub, relay_token) = match rt.conc.fibers.get_mut(&tid) {
+    let (chan_scrub, notify_scrub, relay_token) = match rt.conc.fibers.get_mut(&tid) {
         Some(e) => {
             let cs = match e.status {
-                FiberStatus::WaitingConcChanSend(cid) => Some((cid, true)),
-                FiberStatus::WaitingConcChanRecv(cid) => Some((cid, false)),
+                FiberStatus::WaitingChanSend(cid) => Some((cid, true)),
+                FiberStatus::WaitingChanRecv(cid) => Some((cid, false)),
                 _ => None,
             };
-            let ws = match e.status {
-                FiberStatus::WaitingConcWatch(wid) => Some(wid),
+            let ns = match e.status {
+                FiberStatus::WaitingConcNotify(nid) => Some(nid),
                 _ => None,
             };
             let rt_tok = e.woken_chan.take();
-            (cs, ws, rt_tok)
+            (cs, ns, rt_tok)
         }
         None => (None, None, None),
     };
     if let Some((cid, is_send)) = chan_scrub
-        && let Ok(mut chans) = rt.gc.shared.conc_chans.lock()
+        && let Ok(mut chans) = rt.gc.shared.chan_waiters.lock()
         && let Some(ch) = chans.get_mut(&cid)
     {
         if is_send {
@@ -938,26 +942,30 @@ fn cancel_fiber(rt: &mut Runtime, tid: u64) {
             ch.recv_waiters.retain(|&id| id != tid);
         }
     }
-    if let Some(wid) = watch_scrub
-        && let Ok(mut watches) = rt.gc.shared.conc_watches.lock()
-        && let Some(w) = watches.get_mut(&wid)
+    if let Some(nid) = notify_scrub
+        && let Ok(mut notifies) = rt.gc.shared.conc_notifies.lock()
+        && let Some(n) = notifies.get_mut(&nid)
     {
-        w.waiters.retain(|&id| id != tid);
+        n.waiters.retain(|&id| id != tid);
     }
     if let Some((cid, is_send)) = relay_token {
-        let next_wid = if let Ok(mut chans) = rt.gc.shared.conc_chans.lock()
+        let next_wid = if let Ok(mut chans) = rt.gc.shared.chan_waiters.lock()
             && let Some(ch) = chans.get_mut(&cid)
         {
             if is_send {
-                if ch.buf.len() < ch.cap || ch.rx_closed || ch.tx_closed {
+                // SAFETY: `cid` is still present in `chan_waiters`, so `ChanRing` is live.
+                if unsafe { lang_rt_core::sync::chan_has_space_or_closed(cid) } {
                     ch.send_waiters.pop_front()
                 } else {
                     None
                 }
-            } else if !ch.buf.is_empty() || ch.tx_closed {
-                ch.recv_waiters.pop_front()
             } else {
-                None
+                // SAFETY: `cid` is still present in `chan_waiters`, so `ChanRing` is live.
+                if unsafe { lang_rt_core::sync::chan_has_item_or_closed(cid) } {
+                    ch.recv_waiters.pop_front()
+                } else {
+                    None
+                }
             }
         } else {
             None
@@ -1223,7 +1231,9 @@ fn drive_scheduler_step_inner(
             rev,
         );
     }
-    if !rt.conc.blocking_waiters.is_empty() {
+    if !rt.conc.blocking_waiters.is_empty()
+        || rt.gc.shared.active_workers.load(Ordering::Acquire) > 0
+    {
         std::thread::sleep(Duration::from_millis(wait_ms.clamp(1, 5) as u64));
         let _ = drain_external_wakes(rt);
         let _ = poll_blocking_waiters(rt);
@@ -1488,261 +1498,326 @@ pub(crate) unsafe fn conc_race_any(rt: &mut Runtime, tasks_arr: Value, out_slot:
 }
 
 // ---------------------------------------------------------------------------
-// Cooperative M:N Channels (`Conc::Channel`) & Latest-Snapshot Watches (`Conc::Watch`)
+// Adaptive Unified `Sync::Channel` & Epoch-Based `Conc::Notify`
 // ---------------------------------------------------------------------------
 
-pub(crate) fn conc_chan_new(rt: &mut Runtime, cap_val: Value) -> Value {
-    let cap = cap_val.small_int().unwrap_or(1).max(1) as usize;
-    let cid = rt.gc.shared.fresh_conc_obj_id();
-    if let Ok(mut chans) = rt.gc.shared.conc_chans.lock() {
-        chans.insert(
-            cid,
-            crate::gc::ConcChanData {
-                cap,
-                buf: VecDeque::with_capacity(cap.min(64)),
-                tx_closed: false,
-                rx_closed: false,
-                send_waiters: VecDeque::new(),
-                recv_waiters: VecDeque::new(),
-            },
-        );
-    }
-    rt.gc.int_i64(cid as i64)
-}
-
-pub(crate) fn conc_chan_try_send(
-    rt: &mut Runtime,
-    handle: Value,
-    val: Value,
-    mode_flags: u64,
-) -> Value {
-    let Some(cid) = handle.small_int().map(|v| v as u64) else {
-        return rt.gc.int_i64(2);
-    };
-    let is_new = (mode_flags & 1) != 0;
-    let (status, wake_tid) = {
-        let Ok(mut chans) = rt.gc.shared.conc_chans.lock() else {
-            return rt.gc.int_i64(2);
-        };
-        if let Some(ch) = chans.get_mut(&cid) {
-            if ch.rx_closed || ch.tx_closed {
-                (2i64, None)
-            } else if ch.buf.len() < ch.cap {
-                ch.buf.push_back((val, is_new));
-                (0i64, ch.recv_waiters.pop_front())
-            } else {
-                (1i64, None)
-            }
-        } else {
-            (2i64, None)
-        }
-    };
-    #[cfg(not(miri))]
-    if let Some(wid) = wake_tid {
-        wake_conc_fiber(rt, wid, Some((cid, false)));
-    }
-    #[cfg(miri)]
-    let _ = wake_tid;
-    rt.gc.int_i64(status)
-}
-
-pub(crate) fn conc_chan_send(
-    rt: &mut Runtime,
-    handle: Value,
-    val: Value,
-    mode_flags: u64,
-) -> Value {
-    let Some(cid) = handle.small_int().map(|v| v as u64) else {
-        return rt.gc.int_i64(2);
-    };
-    let is_new = (mode_flags & 1) != 0;
-    loop {
-        let step = {
-            let Ok(mut chans) = rt.gc.shared.conc_chans.lock() else {
-                return rt.gc.int_i64(2);
-            };
-            if let Some(ch) = chans.get_mut(&cid) {
-                if ch.rx_closed || ch.tx_closed {
-                    (2u8, None)
-                } else if ch.buf.len() < ch.cap {
-                    ch.buf.push_back((val, is_new));
-                    (0u8, ch.recv_waiters.pop_front())
-                } else {
-                    #[cfg(not(miri))]
-                    if let Some(cur_tid) = rt.conc.current_fiber {
-                        ch.send_waiters.push_back(cur_tid);
-                    }
-                    (1u8, None)
-                }
-            } else {
-                (2u8, None)
-            }
-        };
-        match step {
-            (0, wake_tid) => {
-                #[cfg(not(miri))]
-                if let Some(wid) = wake_tid {
-                    wake_conc_fiber(rt, wid, Some((cid, false)));
-                }
-                #[cfg(miri)]
-                let _ = wake_tid;
-                return rt.gc.int_i64(0);
-            }
-            (2, _) => return rt.gc.int_i64(2),
-            _ => {
-                #[cfg(not(miri))]
-                {
-                    if in_fiber() {
-                        if suspend_current(rt, FiberYield::WaitConcChanSend(cid)) {
-                            return rt.gc.int_i64(2);
-                        }
-                    } else if !drive_scheduler_step(rt, None) {
-                        rt.raise("deadlock in Conc::Channel::send");
-                        return rt.gc.int_i64(2);
-                    }
-                }
-                #[cfg(miri)]
-                {
-                    rt.raise("deadlock in Conc::Channel::send");
-                    return rt.gc.int_i64(2);
-                }
-            }
-        }
-    }
-}
-
-#[allow(unsafe_code, reason = "writes received value word into caller out_buf")]
-pub(crate) unsafe fn conc_chan_try_recv(rt: &mut Runtime, handle: Value, out_buf: u64) -> Value {
-    let Some(cid) = handle.small_int().map(|v| v as u64) else {
-        return rt.gc.int_i64(2);
-    };
-    let (status, received, wake_tid) = {
-        let Ok(mut chans) = rt.gc.shared.conc_chans.lock() else {
-            return rt.gc.int_i64(2);
-        };
-        if let Some(ch) = chans.get_mut(&cid) {
-            if let Some((val, _was_new)) = ch.buf.pop_front() {
-                let w = ch.send_waiters.pop_front();
-                (0i64, Some(val), w)
-            } else if ch.tx_closed {
-                (2i64, None, None)
-            } else {
-                (1i64, None, None)
-            }
-        } else {
-            (2i64, None, None)
-        }
-    };
-    #[cfg(not(miri))]
-    if let Some(wid) = wake_tid {
-        wake_conc_fiber(rt, wid, Some((cid, true)));
-    }
-    #[cfg(miri)]
-    let _ = wake_tid;
-    if let Some(val) = received
-        && out_buf != 0
+#[allow(
+    unsafe_code,
+    reason = "delegates channel allocation to lang-rt-core ChanRing and registers fiber waiter queues"
+)]
+pub(crate) fn adaptive_chan_new(rt: &mut Runtime, cap: Value, elem_bytes: u64) -> Value {
+    // SAFETY: allocates bounded channel ring buffer.
+    let h = unsafe { lang_rt_core::sync::chan_new(cap.0, elem_bytes) };
+    let zero_tag = rt.gc.int_i64(0).0;
+    if h != zero_tag
+        && let Ok(mut chans) = rt.gc.shared.chan_waiters.lock()
     {
-        // SAFETY: `out_buf` is a valid 8-byte stack slot.
-        unsafe { *(out_buf as *mut u64) = val.0 };
+        chans.insert(h, crate::gc::ChanWaiters::default());
     }
-    rt.gc.int_i64(status)
+    Value(h)
 }
 
-#[allow(unsafe_code, reason = "writes received value word into caller out_buf")]
-pub(crate) unsafe fn conc_chan_recv(
+#[allow(
+    unsafe_code,
+    reason = "adapts Sync::Channel::send between cooperative Pool 1 fibers and OS threads"
+)]
+pub(crate) fn adaptive_chan_send(
+    rt: &mut Runtime,
+    handle: Value,
+    val: Value,
+    mode_flags: u64,
+) -> Value {
+    let ok_tag = rt.gc.int_i64(0).0;
+    let closed_tag = rt.gc.int_i64(2).0;
+    let is_try = (mode_flags & 1) != 0;
+    let in_conc = !matches!(rt.conc.mode, SchedulerMode::Idle);
+
+    if is_try {
+        let (st, wake_tid) = {
+            let Ok(mut chans) = rt.gc.shared.chan_waiters.lock() else {
+                return Value(closed_tag);
+            };
+            let Some(entry) = chans.get_mut(&handle.0) else {
+                return Value(closed_tag);
+            };
+            // SAFETY: `handle` is live in `chan_waiters` and `is_try` never blocks.
+            let st = unsafe { lang_rt_core::sync::chan_send(handle.0, val.0, mode_flags) };
+            let w = if st == ok_tag {
+                entry.recv_waiters.pop_front()
+            } else {
+                None
+            };
+            (st, w)
+        };
+        #[cfg(not(miri))]
+        if let Some(wid) = wake_tid {
+            wake_conc_fiber(rt, wid, Some((handle.0, false)));
+        }
+        #[cfg(miri)]
+        let _ = wake_tid;
+        return Value(st);
+    }
+
+    if !in_conc {
+        // OS-thread path (`Sync::host`, `Conc::blocking`, or `@no(gc)`): block on `OsCondvar`,
+        // then wake any waiting Pool 1 fiber upon success.
+        let is_live = rt
+            .gc
+            .shared
+            .chan_waiters
+            .lock()
+            .is_ok_and(|chans| chans.contains_key(&handle.0));
+        if !is_live {
+            return Value(closed_tag);
+        }
+        // SAFETY: `handle` is a live `ChanRing`; no `chan_waiters` lock held across OS wait.
+        let st = unsafe { lang_rt_core::sync::chan_send(handle.0, val.0, mode_flags) };
+        if st == ok_tag {
+            let wake_tid = rt
+                .gc
+                .shared
+                .chan_waiters
+                .lock()
+                .ok()
+                .and_then(|mut chans| chans.get_mut(&handle.0)?.recv_waiters.pop_front());
+            #[cfg(not(miri))]
+            if let Some(wid) = wake_tid {
+                wake_conc_fiber(rt, wid, Some((handle.0, false)));
+            }
+            #[cfg(miri)]
+            let _ = wake_tid;
+        }
+        return Value(st);
+    }
+
+    // Cooperative `@Conc` path (`Conc::host` or `Conc::sim`): non-blocking probe under
+    // `chan_waiters`, cooperatively suspending the fiber on backpressure.
+    loop {
+        let (st, wake_tid) = {
+            let Ok(mut chans) = rt.gc.shared.chan_waiters.lock() else {
+                return Value(closed_tag);
+            };
+            let Some(entry) = chans.get_mut(&handle.0) else {
+                return Value(closed_tag);
+            };
+            // SAFETY: `handle` is live in `chan_waiters` and `mode_flags | 1` never blocks.
+            let st = unsafe { lang_rt_core::sync::chan_send(handle.0, val.0, mode_flags | 1) };
+            if st == ok_tag {
+                (st, entry.recv_waiters.pop_front())
+            } else if st == closed_tag {
+                (st, None)
+            } else {
+                #[cfg(not(miri))]
+                if let Some(cur_tid) = rt.conc.current_fiber {
+                    entry.send_waiters.push_back(cur_tid);
+                }
+                (st, None)
+            }
+        };
+        if st == ok_tag {
+            #[cfg(not(miri))]
+            if let Some(wid) = wake_tid {
+                wake_conc_fiber(rt, wid, Some((handle.0, false)));
+            }
+            #[cfg(miri)]
+            let _ = wake_tid;
+            return Value(st);
+        }
+        if st == closed_tag {
+            return Value(st);
+        }
+        #[cfg(not(miri))]
+        {
+            if in_fiber() {
+                if suspend_current(rt, FiberYield::WaitChanSend(handle.0)) {
+                    return Value(closed_tag);
+                }
+            } else if !drive_scheduler_step(rt, None) {
+                rt.raise("deadlock in Sync::Channel::send");
+                return Value(closed_tag);
+            }
+        }
+        #[cfg(miri)]
+        {
+            rt.raise("deadlock in Sync::Channel::send");
+            return Value(closed_tag);
+        }
+    }
+}
+
+#[allow(
+    unsafe_code,
+    reason = "adapts Sync::Channel::recv between cooperative Pool 1 fibers and OS threads"
+)]
+pub(crate) unsafe fn adaptive_chan_recv(
     rt: &mut Runtime,
     handle: Value,
     out_buf: u64,
     mode_flags: u64,
 ) -> Value {
-    let Some(cid) = handle.small_int().map(|v| v as u64) else {
-        return rt.gc.int_i64(2);
+    let ok_tag = rt.gc.int_i64(0).0;
+    let closed_tag = rt.gc.int_i64(2).0;
+    let is_try = (mode_flags & 1) != 0;
+    let is_recv_new = (mode_flags & 2) != 0;
+    let in_conc = !matches!(rt.conc.mode, SchedulerMode::Idle);
+
+    let finish_recv = |rt: &mut Runtime, was_new: bool| {
+        if is_recv_new && !was_new && out_buf != 0 {
+            // Mix of `Channel::send(shared_gc_obj)` + `Channel::recv_new()`: deep-clone GC
+            // payload to uphold `new T` isolation while keeping the source pinned across GC.
+            // SAFETY: `out_buf` holds the received value word.
+            let raw = unsafe { *(out_buf as *const u64) };
+            let val = Value(raw);
+            if !val.is_immediate() && !rt.gc.is_non_gc(val) {
+                rt.gc.pin(val);
+                if let Ok(cloned) = rt.gc.clone_graph(val) {
+                    // SAFETY: overwrite `out_buf` with isolated GC clone.
+                    unsafe { *(out_buf as *mut u64) = cloned.0 };
+                }
+                rt.gc.unpin(val);
+            }
+        }
     };
-    let is_recv_new = (mode_flags & 1) != 0;
-    loop {
-        let step = {
-            let Ok(mut chans) = rt.gc.shared.conc_chans.lock() else {
-                return rt.gc.int_i64(2);
+
+    if is_try {
+        let (st, was_new, wake_tid) = {
+            let Ok(mut chans) = rt.gc.shared.chan_waiters.lock() else {
+                return Value(closed_tag);
             };
-            if let Some(ch) = chans.get_mut(&cid) {
-                if let Some((val, was_new)) = ch.buf.pop_front() {
-                    let w = ch.send_waiters.pop_front();
-                    (0u8, Some((val, was_new)), w)
-                } else if ch.tx_closed {
-                    (2u8, None, None)
-                } else {
-                    #[cfg(not(miri))]
-                    if let Some(cur_tid) = rt.conc.current_fiber {
-                        ch.recv_waiters.push_back(cur_tid);
-                    }
-                    (1u8, None, None)
-                }
+            let Some(entry) = chans.get_mut(&handle.0) else {
+                return Value(closed_tag);
+            };
+            // SAFETY: `handle` is live in `chan_waiters` and `is_try` never blocks.
+            let (st, was_new) =
+                unsafe { lang_rt_core::sync::chan_recv_raw(handle.0, out_buf, mode_flags) };
+            let w = if st == ok_tag {
+                entry.send_waiters.pop_front()
             } else {
-                (2u8, None, None)
+                None
+            };
+            (st, was_new, w)
+        };
+        if st == ok_tag {
+            #[cfg(not(miri))]
+            if let Some(wid) = wake_tid {
+                wake_conc_fiber(rt, wid, Some((handle.0, true)));
+            }
+            #[cfg(miri)]
+            let _ = wake_tid;
+            finish_recv(rt, was_new);
+        }
+        return Value(st);
+    }
+
+    if !in_conc {
+        // OS-thread path: block on `OsCondvar`, then wake any waiting Pool 1 fiber upon success.
+        let is_live = rt
+            .gc
+            .shared
+            .chan_waiters
+            .lock()
+            .is_ok_and(|chans| chans.contains_key(&handle.0));
+        if !is_live {
+            return Value(closed_tag);
+        }
+        // SAFETY: `handle` is a live `ChanRing`; no `chan_waiters` lock held across OS wait.
+        let (st, was_new) =
+            unsafe { lang_rt_core::sync::chan_recv_raw(handle.0, out_buf, mode_flags) };
+        if st == ok_tag {
+            let wake_tid = rt
+                .gc
+                .shared
+                .chan_waiters
+                .lock()
+                .ok()
+                .and_then(|mut chans| chans.get_mut(&handle.0)?.send_waiters.pop_front());
+            #[cfg(not(miri))]
+            if let Some(wid) = wake_tid {
+                wake_conc_fiber(rt, wid, Some((handle.0, true)));
+            }
+            #[cfg(miri)]
+            let _ = wake_tid;
+            finish_recv(rt, was_new);
+        }
+        return Value(st);
+    }
+
+    // Cooperative `@Conc` path: non-blocking probe under `chan_waiters`, cooperatively
+    // suspending the fiber when empty.
+    loop {
+        let (st, was_new, wake_tid) = {
+            let Ok(mut chans) = rt.gc.shared.chan_waiters.lock() else {
+                return Value(closed_tag);
+            };
+            let Some(entry) = chans.get_mut(&handle.0) else {
+                return Value(closed_tag);
+            };
+            // SAFETY: `handle` is live in `chan_waiters` and `mode_flags | 1` never blocks.
+            let (st, was_new) =
+                unsafe { lang_rt_core::sync::chan_recv_raw(handle.0, out_buf, mode_flags | 1) };
+            if st == ok_tag {
+                (st, was_new, entry.send_waiters.pop_front())
+            } else if st == closed_tag {
+                (st, false, None)
+            } else {
+                #[cfg(not(miri))]
+                if let Some(cur_tid) = rt.conc.current_fiber {
+                    entry.recv_waiters.push_back(cur_tid);
+                }
+                (st, false, None)
             }
         };
-        match step {
-            (0, Some((mut val, was_new)), wake_tid) => {
-                #[cfg(not(miri))]
-                if let Some(wid) = wake_tid {
-                    wake_conc_fiber(rt, wid, Some((cid, true)));
-                }
-                #[cfg(miri)]
-                let _ = wake_tid;
-                if is_recv_new && !was_new && !val.is_immediate() && !rt.gc.is_non_gc(val) {
-                    rt.gc.pin(val);
-                    if let Ok(cloned) = rt.gc.clone_graph(val) {
-                        rt.gc.unpin(val);
-                        val = cloned;
-                    } else {
-                        rt.gc.unpin(val);
-                    }
-                }
-                if out_buf != 0 {
-                    // SAFETY: `out_buf` is a valid 8-byte stack slot.
-                    unsafe { *(out_buf as *mut u64) = val.0 };
-                }
-                return rt.gc.int_i64(0);
+        if st == ok_tag {
+            #[cfg(not(miri))]
+            if let Some(wid) = wake_tid {
+                wake_conc_fiber(rt, wid, Some((handle.0, true)));
             }
-            (2, _, _) => return rt.gc.int_i64(2),
-            _ => {
-                #[cfg(not(miri))]
-                {
-                    if in_fiber() {
-                        if suspend_current(rt, FiberYield::WaitConcChanRecv(cid)) {
-                            return rt.gc.int_i64(2);
-                        }
-                    } else if !drive_scheduler_step(rt, None) {
-                        rt.raise("deadlock in Conc::Channel::recv");
-                        return rt.gc.int_i64(2);
-                    }
+            #[cfg(miri)]
+            let _ = wake_tid;
+            finish_recv(rt, was_new);
+            return Value(st);
+        }
+        if st == closed_tag {
+            return Value(st);
+        }
+        #[cfg(not(miri))]
+        {
+            if in_fiber() {
+                if suspend_current(rt, FiberYield::WaitChanRecv(handle.0)) {
+                    return Value(closed_tag);
                 }
-                #[cfg(miri)]
-                {
-                    rt.raise("deadlock in Conc::Channel::recv");
-                    return rt.gc.int_i64(2);
-                }
+            } else if !drive_scheduler_step(rt, None) {
+                rt.raise("deadlock in Sync::Channel::recv");
+                return Value(closed_tag);
             }
+        }
+        #[cfg(miri)]
+        {
+            rt.raise("deadlock in Sync::Channel::recv");
+            return Value(closed_tag);
         }
     }
 }
 
-pub(crate) fn conc_chan_close_tx(rt: &mut Runtime, handle: Value) {
-    let Some(cid) = handle.small_int().map(|v| v as u64) else {
-        return;
-    };
+#[allow(
+    unsafe_code,
+    reason = "synchronizes ChanRing tx close with cooperative fiber waiter cleanup"
+)]
+pub(crate) fn adaptive_chan_close_tx(rt: &mut Runtime, handle: Value) {
     let waiters: Vec<u64> = {
-        let Ok(mut chans) = rt.gc.shared.conc_chans.lock() else {
+        let Ok(mut chans) = rt.gc.shared.chan_waiters.lock() else {
             return;
         };
-        let Some(ch) = chans.get_mut(&cid) else {
+        let Some(entry) = chans.get_mut(&handle.0) else {
             return;
         };
-        ch.tx_closed = true;
-        let drained: Vec<u64> = ch.recv_waiters.drain(..).collect();
-        if ch.rx_closed && ch.buf.is_empty() {
-            chans.remove(&cid);
+        entry.tx_closed = true;
+        let drained: Vec<u64> = entry.recv_waiters.drain(..).collect();
+        if entry.rx_closed {
+            chans.remove(&handle.0);
         }
+        // SAFETY: `handle` is live in `chan_waiters` (removed atomically under lock if destroyed).
+        unsafe { lang_rt_core::sync::chan_close_tx(handle.0) };
         drained
     };
     #[cfg(not(miri))]
@@ -1753,23 +1828,25 @@ pub(crate) fn conc_chan_close_tx(rt: &mut Runtime, handle: Value) {
     let _ = waiters;
 }
 
-pub(crate) fn conc_chan_close_rx(rt: &mut Runtime, handle: Value) {
-    let Some(cid) = handle.small_int().map(|v| v as u64) else {
-        return;
-    };
+#[allow(
+    unsafe_code,
+    reason = "synchronizes ChanRing rx close with cooperative fiber waiter cleanup"
+)]
+pub(crate) fn adaptive_chan_close_rx(rt: &mut Runtime, handle: Value) {
     let waiters: Vec<u64> = {
-        let Ok(mut chans) = rt.gc.shared.conc_chans.lock() else {
+        let Ok(mut chans) = rt.gc.shared.chan_waiters.lock() else {
             return;
         };
-        let Some(ch) = chans.get_mut(&cid) else {
+        let Some(entry) = chans.get_mut(&handle.0) else {
             return;
         };
-        ch.rx_closed = true;
-        ch.buf.clear();
-        let drained: Vec<u64> = ch.send_waiters.drain(..).collect();
-        if ch.tx_closed {
-            chans.remove(&cid);
+        entry.rx_closed = true;
+        let drained: Vec<u64> = entry.send_waiters.drain(..).collect();
+        if entry.tx_closed {
+            chans.remove(&handle.0);
         }
+        // SAFETY: `handle` is live in `chan_waiters` (removed atomically under lock if destroyed).
+        unsafe { lang_rt_core::sync::chan_close_rx(handle.0) };
         drained
     };
     #[cfg(not(miri))]
@@ -1780,39 +1857,53 @@ pub(crate) fn conc_chan_close_rx(rt: &mut Runtime, handle: Value) {
     let _ = waiters;
 }
 
-pub(crate) fn conc_watch_new(rt: &mut Runtime, init: Value) -> Value {
-    let wid = rt.gc.shared.fresh_conc_obj_id();
-    if let Ok(mut watches) = rt.gc.shared.conc_watches.lock() {
-        watches.insert(
-            wid,
-            crate::gc::ConcWatchData {
-                val: init,
-                version: 0,
+pub(crate) fn conc_notify_new(rt: &mut Runtime) -> Value {
+    let nid = rt.gc.shared.fresh_conc_obj_id();
+    if let Ok(mut notifies) = rt.gc.shared.conc_notifies.lock() {
+        notifies.insert(
+            nid,
+            crate::gc::ConcNotifyData {
+                epoch: 0,
                 closed: false,
                 waiters: Vec::new(),
             },
         );
     }
-    rt.gc.int_i64(wid as i64)
+    rt.gc.int_i64(nid as i64)
 }
 
-pub(crate) fn conc_watch_send(rt: &mut Runtime, handle: Value, val: Value) {
-    let Some(wid) = handle.small_int().map(|v| v as u64) else {
+pub(crate) fn conc_notify_epoch(rt: &mut Runtime, handle: Value) -> Value {
+    let Some(nid) = handle.small_int().map(|v| v as u64) else {
+        return rt.gc.int_i64(-1);
+    };
+    let val = {
+        let Ok(notifies) = rt.gc.shared.conc_notifies.lock() else {
+            return rt.gc.int_i64(-1);
+        };
+        match notifies.get(&nid) {
+            Some(n) if !n.closed => n.epoch.min(lang_abi::value::SMALL_INT_MAX as u64) as i64,
+            _ => -1,
+        }
+    };
+    rt.gc.int_i64(val)
+}
+
+pub(crate) fn conc_notify_notify_all(rt: &mut Runtime, handle: Value) {
+    let Some(nid) = handle.small_int().map(|v| v as u64) else {
         return;
     };
     let waiters: Vec<u64> = {
-        let Ok(mut watches) = rt.gc.shared.conc_watches.lock() else {
+        let Ok(mut notifies) = rt.gc.shared.conc_notifies.lock() else {
             return;
         };
-        let Some(w) = watches.get_mut(&wid) else {
+        let Some(n) = notifies.get_mut(&nid) else {
             return;
         };
-        if w.closed {
+        if n.closed {
             return;
         }
-        w.val = val;
-        w.version = w.version.saturating_add(1);
-        std::mem::take(&mut w.waiters)
+        n.epoch = n.epoch.saturating_add(1);
+        std::mem::take(&mut n.waiters)
     };
     #[cfg(not(miri))]
     for tid in waiters {
@@ -1822,93 +1913,55 @@ pub(crate) fn conc_watch_send(rt: &mut Runtime, handle: Value, val: Value) {
     let _ = waiters;
 }
 
-#[allow(
-    unsafe_code,
-    reason = "writes latest snapshot value into caller out_slot"
-)]
-pub(crate) unsafe fn conc_watch_latest(rt: &mut Runtime, handle: Value, out_slot: u64) -> Value {
-    let Some(wid) = handle.small_int().map(|v| v as u64) else {
-        return rt.gc.int_i64(0);
-    };
-    let (val, ver) = {
-        let Ok(watches) = rt.gc.shared.conc_watches.lock() else {
-            return rt.gc.int_i64(0);
-        };
-        match watches.get(&wid) {
-            Some(w) => (w.val, w.version),
-            None => (Value::UNIT, 0),
-        }
-    };
-    if out_slot != 0 {
-        // SAFETY: `out_slot` is a valid 8-byte stack slot.
-        unsafe { *(out_slot as *mut u64) = val.0 };
-    }
-    let clamped = ver.min(lang_abi::value::SMALL_INT_MAX as u64) as i64;
-    rt.gc.int_i64(clamped)
-}
-
-#[allow(
-    unsafe_code,
-    reason = "writes updated snapshot value into caller out_slot"
-)]
-pub(crate) unsafe fn conc_watch_changed(
-    rt: &mut Runtime,
-    handle: Value,
-    since_val: Value,
-    out_slot: u64,
-) -> Value {
-    let Some(wid) = handle.small_int().map(|v| v as u64) else {
+pub(crate) fn conc_notify_wait_since(rt: &mut Runtime, handle: Value, since_val: Value) -> Value {
+    let Some(nid) = handle.small_int().map(|v| v as u64) else {
         return rt.gc.int_i64(-1);
     };
     let since = since_val.small_int().unwrap_or(0).max(0) as u64;
     loop {
         let step = {
-            let Ok(mut watches) = rt.gc.shared.conc_watches.lock() else {
+            let Ok(mut notifies) = rt.gc.shared.conc_notifies.lock() else {
                 return rt.gc.int_i64(-1);
             };
-            if let Some(w) = watches.get_mut(&wid) {
-                if w.version > since {
-                    (0u8, w.val, w.version)
-                } else if w.closed {
-                    (2u8, Value::UNIT, 0)
+            if let Some(n) = notifies.get_mut(&nid) {
+                if n.epoch > since {
+                    (0u8, n.epoch)
+                } else if n.closed {
+                    (2u8, 0)
                 } else {
                     #[cfg(not(miri))]
                     if let Some(cur_tid) = rt.conc.current_fiber
-                        && !w.waiters.contains(&cur_tid)
+                        && !n.waiters.contains(&cur_tid)
                     {
-                        w.waiters.push(cur_tid);
+                        n.waiters.push(cur_tid);
                     }
-                    (1u8, Value::UNIT, 0)
+                    (1u8, 0)
                 }
             } else {
-                (2u8, Value::UNIT, 0)
+                (2u8, 0)
             }
         };
         match step {
-            (0, val, ver) => {
-                if out_slot != 0 {
-                    // SAFETY: `out_slot` is a valid 8-byte stack slot.
-                    unsafe { *(out_slot as *mut u64) = val.0 };
-                }
-                let clamped = ver.min(lang_abi::value::SMALL_INT_MAX as u64) as i64;
+            (0, ep) => {
+                let clamped = ep.min(lang_abi::value::SMALL_INT_MAX as u64) as i64;
                 return rt.gc.int_i64(clamped);
             }
-            (2, _, _) => return rt.gc.int_i64(-1),
+            (2, _) => return rt.gc.int_i64(-1),
             _ => {
                 #[cfg(not(miri))]
                 {
                     if in_fiber() {
-                        if suspend_current(rt, FiberYield::WaitConcWatch(wid)) {
+                        if suspend_current(rt, FiberYield::WaitConcNotify(nid)) {
                             return rt.gc.int_i64(-1);
                         }
                     } else if !drive_scheduler_step(rt, None) {
-                        rt.raise("deadlock in Conc::Watch::changed_since");
+                        rt.raise("deadlock in Conc::Notify::wait_since");
                         return rt.gc.int_i64(-1);
                     }
                 }
                 #[cfg(miri)]
                 {
-                    rt.raise("deadlock in Conc::Watch::changed_since");
+                    rt.raise("deadlock in Conc::Notify::wait_since");
                     return rt.gc.int_i64(-1);
                 }
             }
@@ -1916,19 +1969,19 @@ pub(crate) unsafe fn conc_watch_changed(
     }
 }
 
-pub(crate) fn conc_watch_close(rt: &mut Runtime, handle: Value) {
-    let Some(wid) = handle.small_int().map(|v| v as u64) else {
+pub(crate) fn conc_notify_close(rt: &mut Runtime, handle: Value) {
+    let Some(nid) = handle.small_int().map(|v| v as u64) else {
         return;
     };
     let waiters: Vec<u64> = {
-        let Ok(mut watches) = rt.gc.shared.conc_watches.lock() else {
+        let Ok(mut notifies) = rt.gc.shared.conc_notifies.lock() else {
             return;
         };
-        let Some(w) = watches.get_mut(&wid) else {
+        let Some(n) = notifies.get_mut(&nid) else {
             return;
         };
-        w.closed = true;
-        std::mem::take(&mut w.waiters)
+        n.closed = true;
+        std::mem::take(&mut n.waiters)
     };
     #[cfg(not(miri))]
     for tid in waiters {

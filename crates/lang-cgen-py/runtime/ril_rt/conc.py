@@ -71,8 +71,7 @@ class _ConcState:
     saved_modes: list[dict[str, Any]] = field(default_factory=list)
     scopes: dict[int, list[int]] = field(default_factory=dict)
     tasks: dict[int, dict[str, Any]] = field(default_factory=dict)
-    chans: dict[int, dict[str, Any]] = field(default_factory=dict)
-    watches: dict[int, dict[str, Any]] = field(default_factory=dict)
+    notifies: dict[int, dict[str, Any]] = field(default_factory=dict)
     next_id: int = 1
     sig_refcount: int = 0
     sig_next_token: int = 1
@@ -98,6 +97,20 @@ class _ConcHooksImpl:
 
     def mark_parked_or_done(self, fiber: _FiberState, loop: Any) -> None:
         _sim_mark_parked_or_done(fiber, loop)
+
+    def wake_one_chan_waiter(self, waiters: list[Any]) -> None:
+        _conc_wake_one_waiter(waiters)
+
+    def wake_all_chan_waiters(self, waiters: list[Any]) -> None:
+        _conc_wake_all_waiters(waiters)
+
+    def wait_chan_send(self, rt: _RilRuntime, ch: dict[str, Any], val: Any, is_new: bool) -> Any:
+        return _conc_wait_chan_send(rt, ch, val, is_new)
+
+    def wait_chan_recv(
+        self, rt: _RilRuntime, ch: dict[str, Any], out_buf: list[Any], is_recv_new: bool
+    ) -> Any:
+        return _conc_wait_chan_recv(rt, ch, out_buf, is_recv_new)
 
 
 _CONC_HOOKS_INSTANCE = _ConcHooksImpl()
@@ -665,44 +678,10 @@ def _conc_wake_all_waiters(waiters: list[tuple[_FiberState, asyncio.Future[Any]]
         w_fut.set_result(None)
 
 
-def _op_conc_chan_new(rt: _RilRuntime, cap: int) -> int:
-    c = max(1, int(cap))
-    cid = _conc_state(rt).next_id
-    _conc_state(rt).next_id += 1
-    _conc_state(rt).chans[cid] = {
-        "cap": c,
-        "buf": [],
-        "tx_closed": False,
-        "rx_closed": False,
-        "send_waiters": [],
-        "recv_waiters": [],
-    }
-    return cid
-
-
-def _op_conc_chan_try_send(rt: _RilRuntime, handle: int, val: Any, mode_flags: int) -> int:
-    ch = _conc_state(rt).chans.get(int(handle))
-    if ch is None or ch["rx_closed"] or ch["tx_closed"]:
-        return 2
-    if len(ch["buf"]) < ch["cap"]:
-        ch["buf"].append((val, (int(mode_flags) & 1) != 0))
-        _conc_wake_one_waiter(ch["recv_waiters"])
-        return 0
-    return 1
-
-
-def _op_conc_chan_send(rt: _RilRuntime, handle: int, val: Any, mode_flags: int) -> Any:
-    ch = _conc_state(rt).chans.get(int(handle))
-    if ch is None or ch["rx_closed"] or ch["tx_closed"]:
-        return 2
-    is_new = (int(mode_flags) & 1) != 0
-    if len(ch["buf"]) < ch["cap"]:
-        ch["buf"].append((val, is_new))
-        _conc_wake_one_waiter(ch["recv_waiters"])
-        return 0
+def _conc_wait_chan_send(rt: _RilRuntime, ch: dict[str, Any], val: Any, is_new: bool) -> Any:
     loop = _running_loop()
     if loop is None:
-        rt.raise_panic("deadlock in Conc::Channel::send")
+        rt.raise_panic("Channel::send blocked on full channel in single-threaded Python runtime")
         return 2
     fiber = rt.fiber
     sim_ctx = fiber.sim_ctx
@@ -749,33 +728,12 @@ def _op_conc_chan_send(rt: _RilRuntime, handle: int, val: Any, mode_flags: int) 
     return _wait_send()
 
 
-def _op_conc_chan_try_recv(rt: _RilRuntime, handle: int, out_buf: list[Any]) -> int:
-    ch = _conc_state(rt).chans.get(int(handle))
-    if ch is None:
-        return 2
-    if ch["buf"]:
-        val, _ = ch["buf"].pop(0)
-        out_buf[0] = val
-        _conc_wake_one_waiter(ch["send_waiters"])
-        return 0
-    return 2 if ch["tx_closed"] else 1
-
-
-def _op_conc_chan_recv(rt: _RilRuntime, handle: int, out_buf: list[Any], mode_flags: int) -> Any:
-    ch = _conc_state(rt).chans.get(int(handle))
-    if ch is None:
-        return 2
-    is_recv_new = (int(mode_flags) & 1) != 0
-    if ch["buf"]:
-        val, was_new = ch["buf"].pop(0)
-        out_buf[0] = _clone(rt, val) if (is_recv_new and not was_new) else val
-        _conc_wake_one_waiter(ch["send_waiters"])
-        return 0
-    if ch["tx_closed"]:
-        return 2
+def _conc_wait_chan_recv(
+    rt: _RilRuntime, ch: dict[str, Any], out_buf: list[Any], is_recv_new: bool
+) -> Any:
     loop = _running_loop()
     if loop is None:
-        rt.raise_panic("deadlock in Conc::Channel::recv")
+        rt.raise_panic("Channel::recv blocked on empty channel in single-threaded Python runtime")
         return 2
     fiber = rt.fiber
     sim_ctx = fiber.sim_ctx
@@ -823,89 +781,61 @@ def _op_conc_chan_recv(rt: _RilRuntime, handle: int, out_buf: list[Any], mode_fl
     return _wait_recv()
 
 
-def _op_conc_chan_close_tx(rt: _RilRuntime, handle: int) -> Any:
-    cid = int(handle)
-    ch = _conc_state(rt).chans.get(cid)
-    if ch is not None:
-        ch["tx_closed"] = True
-        _conc_wake_all_waiters(ch["recv_waiters"])
-        if ch["rx_closed"] and not ch["buf"]:
-            _conc_state(rt).chans.pop(cid, None)
-    return _UNIT
-
-
-def _op_conc_chan_close_rx(rt: _RilRuntime, handle: int) -> Any:
-    cid = int(handle)
-    ch = _conc_state(rt).chans.get(cid)
-    if ch is not None:
-        ch["rx_closed"] = True
-        ch["buf"].clear()
-        _conc_wake_all_waiters(ch["send_waiters"])
-        if ch["tx_closed"]:
-            _conc_state(rt).chans.pop(cid, None)
-    return _UNIT
-
-
-def _op_conc_watch_new(rt: _RilRuntime, init_val: Any) -> int:
-    wid = _conc_state(rt).next_id
+def _op_conc_notify_new(rt: _RilRuntime) -> int:
+    nid = _conc_state(rt).next_id
     _conc_state(rt).next_id += 1
-    _conc_state(rt).watches[wid] = {"val": init_val, "ver": 0, "closed": False, "waiters": []}
-    return wid
+    _conc_state(rt).notifies[nid] = {"epoch": 0, "closed": False, "waiters": []}
+    return nid
 
 
-def _op_conc_watch_send(rt: _RilRuntime, handle: int, val: Any) -> Any:
-    w = _conc_state(rt).watches.get(int(handle))
-    if w is not None and not w["closed"]:
-        w["val"] = val
-        w["ver"] += 1
-        _conc_wake_all_waiters(w["waiters"])
+def _op_conc_notify_epoch(rt: _RilRuntime, handle: int) -> int:
+    n = _conc_state(rt).notifies.get(int(handle))
+    if n is None or n["closed"]:
+        return -1
+    return int(n["epoch"])
+
+
+def _op_conc_notify_notify_all(rt: _RilRuntime, handle: int) -> Any:
+    n = _conc_state(rt).notifies.get(int(handle))
+    if n is not None and not n["closed"]:
+        n["epoch"] += 1
+        _conc_wake_all_waiters(n["waiters"])
     return _UNIT
 
 
-def _op_conc_watch_latest(rt: _RilRuntime, handle: int, out_slot: list[Any]) -> int:
-    w = _conc_state(rt).watches.get(int(handle))
-    if w is None:
-        out_slot[0] = _UNIT
-        return 0
-    out_slot[0] = w["val"]
-    return int(w["ver"])
-
-
-def _op_conc_watch_changed(rt: _RilRuntime, handle: int, since: int, out_slot: list[Any]) -> Any:
-    w = _conc_state(rt).watches.get(int(handle))
-    if w is None:
+def _op_conc_notify_wait_since(rt: _RilRuntime, handle: int, since: int) -> Any:
+    n = _conc_state(rt).notifies.get(int(handle))
+    if n is None:
         return -1
-    since_ver = int(since)
-    if w["ver"] > since_ver:
-        out_slot[0] = w["val"]
-        return int(w["ver"])
-    if w["closed"]:
+    since_ep = int(since)
+    if n["epoch"] > since_ep:
+        return int(n["epoch"])
+    if n["closed"]:
         return -1
     loop = _running_loop()
     if loop is None:
-        rt.raise_panic("deadlock in Conc::Watch::changed_since")
+        rt.raise_panic("deadlock in Conc::Notify::wait_since")
         return -1
     fiber = rt.fiber
     sim_ctx = fiber.sim_ctx
     first_fut: asyncio.Future[Any] = loop.create_future()
-    w["waiters"].append((fiber, first_fut))
+    n["waiters"].append((fiber, first_fut))
     if sim_ctx is not None:
         sim_ctx.waiters[fiber] = first_fut
 
-    async def _wait_watch() -> int:
+    async def _wait_notify() -> int:
         cur_fut: asyncio.Future[Any] | None = first_fut
         try:
             while True:
                 if cur_fut is not None:
                     await cur_fut
                     cur_fut = None
-                if w["ver"] > since_ver:
-                    out_slot[0] = w["val"]
-                    return int(w["ver"])
-                if w["closed"]:
+                if n["epoch"] > since_ep:
+                    return int(n["epoch"])
+                if n["closed"]:
                     return -1
                 cur_fut = loop.create_future()
-                w["waiters"].append((fiber, cur_fut))
+                n["waiters"].append((fiber, cur_fut))
                 if sim_ctx is not None:
                     sim_ctx.waiters[fiber] = cur_fut
                 _sim_mark_parked_or_done(fiber, loop)
@@ -913,7 +843,7 @@ def _op_conc_watch_changed(rt: _RilRuntime, handle: int, since: int, out_slot: l
             if sim_ctx is not None:
                 sim_ctx.waiters.pop(fiber, None)
             if cur_fut is not None:
-                w["waiters"] = [x for x in w["waiters"] if x[1] is not cur_fut]
+                n["waiters"] = [x for x in n["waiters"] if x[1] is not cur_fut]
             raise
         except RilAbortError as exc:
             if sim_ctx is not None:
@@ -924,14 +854,14 @@ def _op_conc_watch_changed(rt: _RilRuntime, handle: int, since: int, out_slot: l
             rt.raise_panic(msg)
             return -1
 
-    return _wait_watch()
+    return _wait_notify()
 
 
-def _op_conc_watch_close(rt: _RilRuntime, handle: int) -> Any:
-    w = _conc_state(rt).watches.get(int(handle))
-    if w is not None:
-        w["closed"] = True
-        _conc_wake_all_waiters(w["waiters"])
+def _op_conc_notify_close(rt: _RilRuntime, handle: int) -> Any:
+    n = _conc_state(rt).notifies.get(int(handle))
+    if n is not None:
+        n["closed"] = True
+        _conc_wake_all_waiters(n["waiters"])
     return _UNIT
 
 
@@ -1083,18 +1013,11 @@ _register_ops(
     conc_join=_op_conc_join,
     conc_race=_op_conc_race,
     conc_race_any=_op_conc_race_any,
-    conc_chan_new=_op_conc_chan_new,
-    conc_chan_try_send=_op_conc_chan_try_send,
-    conc_chan_send=_op_conc_chan_send,
-    conc_chan_try_recv=_op_conc_chan_try_recv,
-    conc_chan_recv=_op_conc_chan_recv,
-    conc_chan_close_tx=_op_conc_chan_close_tx,
-    conc_chan_close_rx=_op_conc_chan_close_rx,
-    conc_watch_new=_op_conc_watch_new,
-    conc_watch_send=_op_conc_watch_send,
-    conc_watch_latest=_op_conc_watch_latest,
-    conc_watch_changed=_op_conc_watch_changed,
-    conc_watch_close=_op_conc_watch_close,
+    conc_notify_new=_op_conc_notify_new,
+    conc_notify_epoch=_op_conc_notify_epoch,
+    conc_notify_notify_all=_op_conc_notify_notify_all,
+    conc_notify_wait_since=_op_conc_notify_wait_since,
+    conc_notify_close=_op_conc_notify_close,
     proc_signal_enter=_op_proc_signal_enter,
     proc_signal_wait=_op_proc_signal_wait,
     proc_signal_exit=_op_proc_signal_exit,

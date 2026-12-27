@@ -1315,3 +1315,35 @@ pub unsafe fn chan_close_rx(handle: u64) {
         unsafe { chan_destroy(ptr) };
     }
 }
+
+/// Returns `true` when channel `handle` has free capacity or is closed (used by `lang-rt`
+/// MPMC waiter relay on fiber cancellation).
+pub unsafe fn chan_has_space_or_closed(handle: u64) -> bool {
+    let ptr = decode_handle::<ChanRing>(handle);
+    if ptr.is_null() {
+        return true;
+    }
+    unsafe {
+        let ch = &mut *ptr;
+        ch.mu.lock();
+        let ready = ch.len < ch.cap || ch.rx_closed || ch.tx_closed;
+        ch.mu.unlock();
+        ready
+    }
+}
+
+/// Returns `true` when channel `handle` has buffered items or tx-closed (used by `lang-rt`
+/// MPMC waiter relay on fiber cancellation).
+pub unsafe fn chan_has_item_or_closed(handle: u64) -> bool {
+    let ptr = decode_handle::<ChanRing>(handle);
+    if ptr.is_null() {
+        return true;
+    }
+    unsafe {
+        let ch = &mut *ptr;
+        ch.mu.lock();
+        let ready = ch.len > 0 || ch.tx_closed;
+        ch.mu.unlock();
+        ready
+    }
+}

@@ -65,7 +65,9 @@ pub sub Mutex {
     pub fn free<T>(m: Lock<T>) @Sync @no(Eff::Suspend) -> ()
 }
 
--- Bounded MPSC/MPMC message-passing channel with backpressure and strict `new` transfer.
+-- Adaptive bounded MPSC/MPMC message-passing channel with backpressure and strict `new` transfer.
+-- Blocks OS threads under `Sync::host` / `@no(gc)` / `Conc::blocking` and cooperatively suspends
+-- fibers under `Conc::host` / `Conc::sim`, enabling seamless cross-pool communication on one type.
 -- When `T` is must-consume (`linear`), `Channel::Rx<T>` automatically becomes must-consume.
 pub sub Channel {
     use std/eff

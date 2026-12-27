@@ -901,6 +901,8 @@ impl<'a> Builder<'_, 'a> {
                 | RuntimeOp::ConcScopeExit
                 | RuntimeOp::ConcSleepMs
                 | RuntimeOp::ConcYield
+                | RuntimeOp::ConcNotifyNotifyAll
+                | RuntimeOp::ConcNotifyClose
                 | RuntimeOp::AioWait
                 | RuntimeOp::AioCancel => MirTy::Unit,
                 RuntimeOp::ArenaTakeOom
@@ -988,14 +990,9 @@ impl<'a> Builder<'_, 'a> {
                 | RuntimeOp::ConcRace
                 | RuntimeOp::ConcRaceAny
                 | RuntimeOp::ConcWaitFd
-                | RuntimeOp::ConcChanNew
-                | RuntimeOp::ConcChanSend
-                | RuntimeOp::ConcChanTrySend
-                | RuntimeOp::ConcChanRecv
-                | RuntimeOp::ConcChanTryRecv
-                | RuntimeOp::ConcWatchNew
-                | RuntimeOp::ConcWatchLatest
-                | RuntimeOp::ConcWatchChanged
+                | RuntimeOp::ConcNotifyNew
+                | RuntimeOp::ConcNotifyEpoch
+                | RuntimeOp::ConcNotifyWaitSince
                 | RuntimeOp::ProcSignalEnter
                 | RuntimeOp::AioSubmitRead
                 | RuntimeOp::AioSubmitWrite

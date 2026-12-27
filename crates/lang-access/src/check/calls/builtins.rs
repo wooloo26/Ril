@@ -349,12 +349,6 @@ impl Analyzer<'_> {
                 | Intrinsic::ChanSendNew
                 | Intrinsic::ChanTrySend
                 | Intrinsic::ChanTrySendNew
-                | Intrinsic::ConcChanSend
-                | Intrinsic::ConcChanSendNew
-                | Intrinsic::ConcChanTrySend
-                | Intrinsic::ConcChanTrySendNew
-                | Intrinsic::ConcWatchCreate
-                | Intrinsic::ConcWatchSend
                 | Intrinsic::SharedCellCreate
                 | Intrinsic::SharedCellStore
                 | Intrinsic::SharedCellCas),
@@ -400,26 +394,12 @@ impl Analyzer<'_> {
                     );
                     return res;
                 }
-                if intr == Intrinsic::ConcWatchCreate {
-                    let mut pair =
-                        Datum::source_in(span, Access::Mut, true, AllocRegion::StaticOrGc);
-                    pair.members.insert(
-                        Coordinate::Index("0".into()),
-                        Datum::source_in(span, Access::Immutable, false, AllocRegion::StaticOrGc),
-                    );
-                    pair.members.insert(
-                        Coordinate::Index("1".into()),
-                        Datum::source_in(span, Access::Immutable, false, AllocRegion::StaticOrGc),
-                    );
-                    return pair;
-                }
                 if matches!(
                     intr,
                     Intrinsic::MutexSet
                         | Intrinsic::SharedCellCreate
                         | Intrinsic::SharedCellStore
                         | Intrinsic::SharedCellCas
-                        | Intrinsic::ConcWatchSend
                 ) {
                     return Datum::default();
                 }
@@ -497,38 +477,20 @@ impl Analyzer<'_> {
                 );
                 pair.members.insert(
                     Coordinate::Index("1".into()),
-                    Datum::source_in(span, Access::Mut, true, AllocRegion::OwnedHeap),
+                    Datum::source_in(span, Access::Immutable, false, AllocRegion::OwnedHeap),
                 );
                 res.members.insert(Coordinate::Index("0".into()), pair);
                 return res;
             }
-            Some(Intrinsic::ConcChanBounded) => {
-                let mut pair = Datum::source_in(span, Access::Mut, true, AllocRegion::StaticOrGc);
-                pair.members.insert(
-                    Coordinate::Index("0".into()),
-                    Datum::source_in(span, Access::Immutable, false, AllocRegion::StaticOrGc),
-                );
-                pair.members.insert(
-                    Coordinate::Index("1".into()),
-                    Datum::source_in(span, Access::Immutable, false, AllocRegion::StaticOrGc),
-                );
-                return pair;
-            }
             Some(
-                intr @ (Intrinsic::ChanRecv
-                | Intrinsic::ChanRecvNew
-                | Intrinsic::ChanTryRecv
-                | Intrinsic::ConcChanRecv
-                | Intrinsic::ConcChanRecvNew
-                | Intrinsic::ConcChanTryRecv),
+                intr @ (Intrinsic::ChanRecv | Intrinsic::ChanRecvNew | Intrinsic::ChanTryRecv),
             ) => {
                 let ok_ty = self
                     .ty(span)
                     .as_result(&self.program.hir)
                     .map(|(ok, _)| ok.clone())
                     .unwrap_or(Ty::Unknown);
-                let payload = if matches!(intr, Intrinsic::ChanRecvNew | Intrinsic::ConcChanRecvNew)
-                {
+                let payload = if intr == Intrinsic::ChanRecvNew {
                     Datum::source_in(span, Access::Mut, true, AllocRegion::StaticOrGc)
                 } else if self.program.is_linear_root(&ok_ty) {
                     Datum::source_in(span, Access::Mut, true, AllocRegion::OwnedHeap)
@@ -538,9 +500,6 @@ impl Analyzer<'_> {
                 let mut res = Datum::source_in(span, Access::Mut, true, ctx.active_region);
                 res.members.insert(Coordinate::Index("0".into()), payload);
                 return res;
-            }
-            Some(Intrinsic::ConcWatchLatest | Intrinsic::ConcWatchChanged) => {
-                return Datum::source_in(span, Access::Mut, true, AllocRegion::StaticOrGc);
             }
             Some(Intrinsic::ArrayWithCapacity) => {
                 return Datum::source_in(span, Access::Mut, true, ctx.active_region);

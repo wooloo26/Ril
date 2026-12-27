@@ -1280,16 +1280,16 @@ fn push_ev(cell: Sync::SharedCell::Cell<Log>, v: int) @Sync -> () {
 
 fn main() @io -> () {
     let res = Conc::sim(2026, 0, \-> {
-        let (tx, rx) = Conc::Channel::bounded<int>(1)
-        defer Conc::Channel::close_rx(rx)
+        let Ok((tx, rx)) = Sync::Channel::bounded<int>(1) else { panic("oom") }
+        defer Sync::Channel::close_rx(rx)
         let chan_sum = Conc::scope(\mut s -> {
             let p = Conc::spawn(mut s, \-> {
-                match Conc::Channel::send(tx, 10) { Ok(()) -> (); Err(_) -> () }
-                match Conc::Channel::send(tx, 25) { Ok(()) -> (); Err(_) -> () }
-                Conc::Channel::close_tx(tx)
+                match Sync::Channel::send(tx, 10) { Ok(()) -> (); Err(_) -> () }
+                match Sync::Channel::send(tx, 25) { Ok(()) -> (); Err(_) -> () }
+                Sync::Channel::close_tx(tx)
             })
-            let a = match Conc::Channel::recv(ref rx) { Ok(v) -> v; Err(_) -> 0 }
-            let b = match Conc::Channel::recv(ref rx) { Ok(v) -> v; Err(_) -> 0 }
+            let a = match Sync::Channel::recv(ref rx) { Ok(v) -> v; Err(_) -> 0 }
+            let b = match Sync::Channel::recv(ref rx) { Ok(v) -> v; Err(_) -> 0 }
             Conc::await(p)
             a + b
         })

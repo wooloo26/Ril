@@ -1921,124 +1921,44 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim("Conc", "blocking", Runtime, None, Some(ConcBlocking), GC),
         prim(
-            "Conc::Channel",
-            "bounded",
-            Runtime,
-            None,
-            Some(ConcChanBounded),
-            GC,
-        ),
-        prim(
-            "Conc::Channel",
-            "send",
-            Runtime,
-            None,
-            Some(ConcChanSend),
-            GC,
-        ),
-        prim(
-            "Conc::Channel",
-            "send_new",
-            Runtime,
-            None,
-            Some(ConcChanSendNew),
-            GC,
-        ),
-        prim(
-            "Conc::Channel",
-            "try_send",
-            Runtime,
-            None,
-            Some(ConcChanTrySend),
-            GC,
-        ),
-        prim(
-            "Conc::Channel",
-            "try_send_new",
-            Runtime,
-            None,
-            Some(ConcChanTrySendNew),
-            GC,
-        ),
-        prim(
-            "Conc::Channel",
-            "recv",
-            Runtime,
-            None,
-            Some(ConcChanRecv),
-            GC,
-        ),
-        prim(
-            "Conc::Channel",
-            "recv_new",
-            Runtime,
-            None,
-            Some(ConcChanRecvNew),
-            GC,
-        ),
-        prim(
-            "Conc::Channel",
-            "try_recv",
-            Runtime,
-            None,
-            Some(ConcChanTryRecv),
-            GC,
-        ),
-        prim(
-            "Conc::Channel",
-            "close_tx",
-            Runtime,
-            None,
-            Some(ConcChanCloseTx),
-            NONE,
-        ),
-        prim(
-            "Conc::Channel",
-            "close_rx",
-            Runtime,
-            None,
-            Some(ConcChanCloseRx),
-            NONE,
-        ),
-        prim(
-            "Conc::Watch",
+            "Conc::Notify",
             "create",
             Runtime,
-            None,
-            Some(ConcWatchCreate),
+            Some(Op::ConcNotifyNew),
+            Some(ConcNotifyCreate),
             GC,
         ),
         prim(
-            "Conc::Watch",
-            "send",
+            "Conc::Notify",
+            "epoch",
             Runtime,
-            None,
-            Some(ConcWatchSend),
+            Some(Op::ConcNotifyEpoch),
+            Some(ConcNotifyEpoch),
             GC,
         ),
         prim(
-            "Conc::Watch",
-            "latest",
+            "Conc::Notify",
+            "notify_all",
             Runtime,
-            None,
-            Some(ConcWatchLatest),
+            Some(Op::ConcNotifyNotifyAll),
+            Some(ConcNotifyNotifyAll),
             GC,
         ),
         prim(
-            "Conc::Watch",
-            "changed_since",
+            "Conc::Notify",
+            "wait_since",
             Runtime,
-            None,
-            Some(ConcWatchChanged),
+            Some(Op::ConcNotifyWaitSince),
+            Some(ConcNotifyWaitSince),
             GC,
         ),
         prim(
-            "Conc::Watch",
+            "Conc::Notify",
             "close",
             Runtime,
-            None,
-            Some(ConcWatchClose),
-            NONE,
+            Some(Op::ConcNotifyClose),
+            Some(ConcNotifyClose),
+            GC,
         ),
         prim(
             "Conc",
@@ -2360,8 +2280,7 @@ pub(super) fn sub_module(parent: &'static str, sub: &str) -> Option<&'static str
         ("Sync", "Mutex") => Some("Sync::Mutex"),
         ("Sync", "Channel") => Some("Sync::Channel"),
         ("Sync", "SharedCell") => Some("Sync::SharedCell"),
-        ("Conc", "Channel") => Some("Conc::Channel"),
-        ("Conc", "Watch") => Some("Conc::Watch"),
+        ("Conc", "Notify") => Some("Conc::Notify"),
         _ => None,
     }
 }
@@ -2736,21 +2655,11 @@ mod tests {
             | Intrinsic::ConcRaceAny
             | Intrinsic::ConcWaitFd
             | Intrinsic::ConcBlocking
-            | Intrinsic::ConcChanBounded
-            | Intrinsic::ConcChanSend
-            | Intrinsic::ConcChanSendNew
-            | Intrinsic::ConcChanTrySend
-            | Intrinsic::ConcChanTrySendNew
-            | Intrinsic::ConcChanRecv
-            | Intrinsic::ConcChanRecvNew
-            | Intrinsic::ConcChanTryRecv
-            | Intrinsic::ConcChanCloseTx
-            | Intrinsic::ConcChanCloseRx
-            | Intrinsic::ConcWatchCreate
-            | Intrinsic::ConcWatchSend
-            | Intrinsic::ConcWatchLatest
-            | Intrinsic::ConcWatchChanged
-            | Intrinsic::ConcWatchClose
+            | Intrinsic::ConcNotifyCreate
+            | Intrinsic::ConcNotifyEpoch
+            | Intrinsic::ConcNotifyNotifyAll
+            | Intrinsic::ConcNotifyWaitSince
+            | Intrinsic::ConcNotifyClose
             | Intrinsic::ProcSpawnPiped
             | Intrinsic::ProcExec
             | Intrinsic::ProcSignalEnter

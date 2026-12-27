@@ -938,43 +938,21 @@ crate::__define_runtime_functions! {
         // SAFETY: `handle` came from `lrt_mutex_new`.
         unsafe { lang_rt_core::sync::mutex_free(handle.0) };
     }
-    fn lrt_chan_new(_rt, cap: Value, elem_bytes: u64) -> Value {
-        // SAFETY: allocates bounded channel ring buffer.
-        Value(unsafe { lang_rt_core::sync::chan_new(cap.0, elem_bytes) })
+    fn lrt_chan_new(rt, cap: Value, elem_bytes: u64) -> Value {
+        crate::conc::adaptive_chan_new(rt, cap, elem_bytes)
     }
-    fn lrt_chan_send(_rt, handle: Value, val: Value, mode_flags: u64) -> Value {
-        // SAFETY: `handle` came from `lrt_chan_new`.
-        Value(unsafe { lang_rt_core::sync::chan_send(handle.0, val.0, mode_flags) })
+    fn lrt_chan_send(rt, handle: Value, val: Value, mode_flags: u64) -> Value {
+        crate::conc::adaptive_chan_send(rt, handle, val, mode_flags)
     }
     fn lrt_chan_recv(rt, handle: Value, out_buf: u64, mode_flags: u64) -> Value {
-        // SAFETY: `handle` came from `lrt_chan_new` and `out_buf` is valid.
-        let (status, was_new) = unsafe { lang_rt_core::sync::chan_recv_raw(handle.0, out_buf, mode_flags) };
-        let is_recv_new = (mode_flags & 2) != 0;
-        if status == 1 && is_recv_new && !was_new && out_buf != 0 {
-            // Mix of `Channel::send(shared_gc_obj)` + `Channel::recv_new()`: deep-clone GC
-            // payload to uphold `new T` isolation without breaking memory safety.
-            // SAFETY: `out_buf` holds the received value word.
-            let raw = unsafe { *(out_buf as *const u64) };
-            if raw != 0 && (raw & 7) == 0 {
-                // SAFETY: aligned non-null pointer has valid header.
-                let flags = unsafe { *(raw as *const u8).add(lang_abi::layout::HDR_FLAGS_OFF) };
-                if (flags & lang_abi::heap::FLAG_UNMANAGED) == 0
-                    && let Ok(cloned) = rt.gc.clone_graph(Value(raw))
-                {
-                    // SAFETY: overwrite `out_buf` with isolated GC clone.
-                    unsafe { *(out_buf as *mut u64) = cloned.0 };
-                }
-            }
-        }
-        Value(status)
+        // SAFETY: `handle` came from `lrt_chan_new` and `out_buf` is a valid stack slot.
+        unsafe { crate::conc::adaptive_chan_recv(rt, handle, out_buf, mode_flags) }
     }
-    fn lrt_chan_close_tx(_rt, handle: Value) {
-        // SAFETY: `handle` came from `lrt_chan_new`.
-        unsafe { lang_rt_core::sync::chan_close_tx(handle.0) };
+    fn lrt_chan_close_tx(rt, handle: Value) {
+        crate::conc::adaptive_chan_close_tx(rt, handle);
     }
-    fn lrt_chan_close_rx(_rt, handle: Value) {
-        // SAFETY: `handle` came from `lrt_chan_new`.
-        unsafe { lang_rt_core::sync::chan_close_rx(handle.0) };
+    fn lrt_chan_close_rx(rt, handle: Value) {
+        crate::conc::adaptive_chan_close_rx(rt, handle);
     }
     fn lrt_shared_cell_new(rt, init: Value) -> Value {
         Value(rt.gc.shared.create_cell(init))
@@ -1041,45 +1019,20 @@ crate::__define_runtime_functions! {
     fn lrt_conc_blocking(rt, work_clo: Value) -> Value {
         crate::conc::conc_blocking(rt, work_clo)
     }
-    fn lrt_conc_chan_new(rt, cap: Value) -> Value {
-        crate::conc::conc_chan_new(rt, cap)
+    fn lrt_conc_notify_new(rt) -> Value {
+        crate::conc::conc_notify_new(rt)
     }
-    fn lrt_conc_chan_send(rt, handle: Value, val: Value, mode_flags: u64) -> Value {
-        crate::conc::conc_chan_send(rt, handle, val, mode_flags)
+    fn lrt_conc_notify_epoch(rt, handle: Value) -> Value {
+        crate::conc::conc_notify_epoch(rt, handle)
     }
-    fn lrt_conc_chan_try_send(rt, handle: Value, val: Value, mode_flags: u64) -> Value {
-        crate::conc::conc_chan_try_send(rt, handle, val, mode_flags)
+    fn lrt_conc_notify_notify_all(rt, handle: Value) {
+        crate::conc::conc_notify_notify_all(rt, handle);
     }
-    fn lrt_conc_chan_recv(rt, handle: Value, out_buf: u64, mode_flags: u64) -> Value {
-        // SAFETY: `out_buf` is a valid 8-byte stack slot.
-        unsafe { crate::conc::conc_chan_recv(rt, handle, out_buf, mode_flags) }
+    fn lrt_conc_notify_wait_since(rt, handle: Value, since: Value) -> Value {
+        crate::conc::conc_notify_wait_since(rt, handle, since)
     }
-    fn lrt_conc_chan_try_recv(rt, handle: Value, out_buf: u64) -> Value {
-        // SAFETY: `out_buf` is a valid 8-byte stack slot.
-        unsafe { crate::conc::conc_chan_try_recv(rt, handle, out_buf) }
-    }
-    fn lrt_conc_chan_close_tx(rt, handle: Value) {
-        crate::conc::conc_chan_close_tx(rt, handle);
-    }
-    fn lrt_conc_chan_close_rx(rt, handle: Value) {
-        crate::conc::conc_chan_close_rx(rt, handle);
-    }
-    fn lrt_conc_watch_new(rt, init: Value) -> Value {
-        crate::conc::conc_watch_new(rt, init)
-    }
-    fn lrt_conc_watch_send(rt, handle: Value, val: Value) {
-        crate::conc::conc_watch_send(rt, handle, val);
-    }
-    fn lrt_conc_watch_latest(rt, handle: Value, out_slot: u64) -> Value {
-        // SAFETY: `out_slot` is a valid 8-byte stack slot.
-        unsafe { crate::conc::conc_watch_latest(rt, handle, out_slot) }
-    }
-    fn lrt_conc_watch_changed(rt, handle: Value, since: Value, out_slot: u64) -> Value {
-        // SAFETY: `out_slot` is a valid 8-byte stack slot.
-        unsafe { crate::conc::conc_watch_changed(rt, handle, since, out_slot) }
-    }
-    fn lrt_conc_watch_close(rt, handle: Value) {
-        crate::conc::conc_watch_close(rt, handle);
+    fn lrt_conc_notify_close(rt, handle: Value) {
+        crate::conc::conc_notify_close(rt, handle);
     }
     fn lrt_aio_submit_read(_rt, fd: Value, buf: Value) -> Value {
         Value(lang_rt_core::aio::aio_submit_read(fd.0, buf.0))

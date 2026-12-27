@@ -1,4 +1,4 @@
-// @ril/runtime/ops_conc — Structured fiber concurrency, deterministic sim scheduler, channels & watch.
+// @ril/runtime/ops_conc — Structured fiber concurrency, deterministic sim scheduler, adaptive channels & notify.
 
 import {
   $clone,
@@ -14,6 +14,7 @@ import {
   cancelFiber,
   cloneFiberHandlers,
   createFiber,
+  type RilChannelEntry,
   type RilFiber,
   type RilRuntime,
   registerConcHooks,
@@ -73,18 +74,8 @@ interface JsConcChanWaiter {
   cancelled: boolean;
 }
 
-interface JsConcChan {
-  readonly cap: number;
-  readonly buf: [RilValue, boolean][];
-  txClosed: boolean;
-  rxClosed: boolean;
-  readonly sendWaiters: JsConcChanWaiter[];
-  readonly recvWaiters: JsConcChanWaiter[];
-}
-
-interface JsConcWatch {
-  val: RilValue;
-  version: bigint;
+interface JsConcNotify {
+  epoch: bigint;
   closed: boolean;
   readonly waiters: JsConcChanWaiter[];
 }
@@ -94,8 +85,7 @@ interface JsConcState {
   readonly savedModes: JsConcMode[];
   readonly scopes: Map<number, number[]>;
   readonly tasks: Map<number, JsConcTask>;
-  readonly chans: Map<number, JsConcChan>;
-  readonly watches: Map<number, JsConcWatch>;
+  readonly notifies: Map<number, JsConcNotify>;
   nextId: number;
 }
 
@@ -127,8 +117,7 @@ function createConcState(): JsConcState {
     savedModes: [],
     scopes: new Map(),
     tasks: new Map(),
-    chans: new Map(),
-    watches: new Map(),
+    notifies: new Map(),
     nextId: 1,
   };
 }
@@ -255,6 +244,135 @@ registerConcHooks({
   },
   onFiberParkedOrDone(fiber: RilFiber): void {
     simMarkParkedOrDone(fiber);
+  },
+  wakeOneChanWaiter(list: unknown[]): void {
+    wakeOneConcWaiter(list as JsConcChanWaiter[]);
+  },
+  wakeAllChanWaiters(list: unknown[]): void {
+    wakeAllConcWaiters(list as JsConcChanWaiter[]);
+  },
+  waitChanSend(
+    rt: RilRuntime,
+    ch: RilChannelEntry,
+    val: RilValue,
+    isNew: boolean,
+  ): RilValue | AwaitSignal {
+    if (getConcState(rt).mode.kind === "idle") {
+      rt.raise("Channel::send blocked on full channel in single-threaded JS runtime");
+      return 2n;
+    }
+    const sendWaiters = ch.sendWaiters as JsConcChanWaiter[];
+    const recvWaiters = ch.recvWaiters as JsConcChanWaiter[];
+    const fiber = rt.activeFiber;
+    const simCtx = fiberSimCtx(fiber);
+    let currentWaiter: JsConcChanWaiter | null = null;
+    let cancelled = false;
+    const promise = (async (): Promise<bigint> => {
+      while (true) {
+        if (cancelled || fiber.cancelled) return 2n;
+        if (ch.rxClosed || ch.txClosed) return 2n;
+        if (ch.buf.length < ch.cap) {
+          ch.buf.push([val, isNew]);
+          wakeOneConcWaiter(recvWaiters);
+          return 0n;
+        }
+        await new Promise<void>((resolve, reject) => {
+          const w: JsConcChanWaiter = { fiber, resolve, reject, cancelled: false };
+          currentWaiter = w;
+          sendWaiters.push(w);
+          if (simCtx) simCtx.waiters.set(fiber, reject);
+        });
+        currentWaiter = null;
+      }
+    })();
+    return {
+      $rilAwait: true,
+      promise,
+      onResolve: (raw: unknown): RilValue => {
+        if (simCtx) simCtx.waiters.delete(fiber);
+        return raw as bigint;
+      },
+      onReject: (err: unknown): RilValue => {
+        if (simCtx) simCtx.waiters.delete(fiber);
+        rt.raise(err instanceof Error ? err.message : String(err));
+        return 2n;
+      },
+      cancel: (): void => {
+        cancelled = true;
+        if (simCtx) simCtx.waiters.delete(fiber);
+        if (currentWaiter) {
+          currentWaiter.cancelled = true;
+          const idx = sendWaiters.indexOf(currentWaiter);
+          if (idx >= 0) sendWaiters.splice(idx, 1);
+          currentWaiter = null;
+        }
+        if (ch.buf.length < ch.cap || ch.rxClosed || ch.txClosed) {
+          wakeOneConcWaiter(sendWaiters);
+        }
+      },
+    };
+  },
+  waitChanRecv(
+    rt: RilRuntime,
+    ch: RilChannelEntry,
+    outBuf: RilValue[],
+    isRecvNew: boolean,
+  ): RilValue | AwaitSignal {
+    if (getConcState(rt).mode.kind === "idle") {
+      rt.raise("Channel::recv blocked on empty channel in single-threaded JS runtime");
+      return 2n;
+    }
+    const sendWaiters = ch.sendWaiters as JsConcChanWaiter[];
+    const recvWaiters = ch.recvWaiters as JsConcChanWaiter[];
+    const fiber = rt.activeFiber;
+    const simCtx = fiberSimCtx(fiber);
+    let currentWaiter: JsConcChanWaiter | null = null;
+    let cancelled = false;
+    const promise = (async (): Promise<bigint> => {
+      while (true) {
+        if (cancelled || fiber.cancelled) return 2n;
+        if (ch.buf.length > 0) {
+          const [rawVal, wasNew] = ch.buf.shift()!;
+          outBuf[0] = isRecvNew && !wasNew ? $clone(rt, rawVal) : rawVal;
+          wakeOneConcWaiter(sendWaiters);
+          return 0n;
+        }
+        if (ch.txClosed) return 2n;
+        await new Promise<void>((resolve, reject) => {
+          const w: JsConcChanWaiter = { fiber, resolve, reject, cancelled: false };
+          currentWaiter = w;
+          recvWaiters.push(w);
+          if (simCtx) simCtx.waiters.set(fiber, reject);
+        });
+        currentWaiter = null;
+      }
+    })();
+    return {
+      $rilAwait: true,
+      promise,
+      onResolve: (raw: unknown): RilValue => {
+        if (simCtx) simCtx.waiters.delete(fiber);
+        return raw as bigint;
+      },
+      onReject: (err: unknown): RilValue => {
+        if (simCtx) simCtx.waiters.delete(fiber);
+        rt.raise(err instanceof Error ? err.message : String(err));
+        return 2n;
+      },
+      cancel: (): void => {
+        cancelled = true;
+        if (simCtx) simCtx.waiters.delete(fiber);
+        if (currentWaiter) {
+          currentWaiter.cancelled = true;
+          const idx = recvWaiters.indexOf(currentWaiter);
+          if (idx >= 0) recvWaiters.splice(idx, 1);
+          currentWaiter = null;
+        }
+        if (ch.buf.length > 0 || ch.txClosed) {
+          wakeOneConcWaiter(recvWaiters);
+        }
+      },
+    };
   },
 });
 
@@ -660,227 +778,30 @@ registerOps({
       },
     };
   },
-  concChanNew(rt: RilRuntime, cap: RilValue): bigint {
-    const c = Math.max(1, Number(cap));
+  concNotifyNew(rt: RilRuntime): bigint {
     const id = getConcState(rt).nextId++;
-    getConcState(rt).chans.set(id, {
-      cap: c,
-      buf: [],
-      txClosed: false,
-      rxClosed: false,
-      sendWaiters: [],
-      recvWaiters: [],
-    });
+    getConcState(rt).notifies.set(id, { epoch: 0n, closed: false, waiters: [] });
     return BigInt(id);
   },
-  concChanTrySend(rt: RilRuntime, handle: RilValue, val: RilValue, modeFlags: RilValue): bigint {
-    const ch = getConcState(rt).chans.get(Number(handle));
-    if (!ch || ch.rxClosed || ch.txClosed) return 2n;
-    if (ch.buf.length < ch.cap) {
-      ch.buf.push([val, (Number(modeFlags) & 1) !== 0]);
-      wakeOneConcWaiter(ch.recvWaiters);
-      return 0n;
-    }
-    return 1n;
+  concNotifyEpoch(rt: RilRuntime, handle: RilValue): bigint {
+    const n = getConcState(rt).notifies.get(Number(handle));
+    if (!n || n.closed) return -1n;
+    return n.epoch;
   },
-  concChanSend(
-    rt: RilRuntime,
-    handle: RilValue,
-    val: RilValue,
-    modeFlags: RilValue,
-  ): RilValue | AwaitSignal {
-    const ch = getConcState(rt).chans.get(Number(handle));
-    if (!ch || ch.rxClosed || ch.txClosed) return 2n;
-    const isNew = (Number(modeFlags) & 1) !== 0;
-    if (ch.buf.length < ch.cap) {
-      ch.buf.push([val, isNew]);
-      wakeOneConcWaiter(ch.recvWaiters);
-      return 0n;
-    }
-    const fiber = rt.activeFiber;
-    const simCtx = fiberSimCtx(fiber);
-    let currentWaiter: JsConcChanWaiter | null = null;
-    let cancelled = false;
-    const promise = (async (): Promise<bigint> => {
-      while (true) {
-        if (cancelled || fiber.cancelled) return 2n;
-        if (ch.rxClosed || ch.txClosed) return 2n;
-        if (ch.buf.length < ch.cap) {
-          ch.buf.push([val, isNew]);
-          wakeOneConcWaiter(ch.recvWaiters);
-          return 0n;
-        }
-        await new Promise<void>((resolve, reject) => {
-          const w: JsConcChanWaiter = { fiber, resolve, reject, cancelled: false };
-          currentWaiter = w;
-          ch.sendWaiters.push(w);
-          if (simCtx) simCtx.waiters.set(fiber, reject);
-        });
-        currentWaiter = null;
-      }
-    })();
-    return {
-      $rilAwait: true,
-      promise,
-      onResolve: (raw: unknown): RilValue => {
-        if (simCtx) simCtx.waiters.delete(fiber);
-        return raw as bigint;
-      },
-      onReject: (err: unknown): RilValue => {
-        if (simCtx) simCtx.waiters.delete(fiber);
-        rt.raise(err instanceof Error ? err.message : String(err));
-        return 2n;
-      },
-      cancel: (): void => {
-        cancelled = true;
-        if (simCtx) simCtx.waiters.delete(fiber);
-        if (currentWaiter) {
-          currentWaiter.cancelled = true;
-          const idx = ch.sendWaiters.indexOf(currentWaiter);
-          if (idx >= 0) ch.sendWaiters.splice(idx, 1);
-          currentWaiter = null;
-        }
-        if (ch.buf.length < ch.cap || ch.rxClosed || ch.txClosed) {
-          wakeOneConcWaiter(ch.sendWaiters);
-        }
-      },
-    };
-  },
-  concChanTryRecv(rt: RilRuntime, handle: RilValue, outBuf: RilValue[]): bigint {
-    const ch = getConcState(rt).chans.get(Number(handle));
-    if (!ch) return 2n;
-    if (ch.buf.length > 0) {
-      const [val] = ch.buf.shift()!;
-      outBuf[0] = val;
-      wakeOneConcWaiter(ch.sendWaiters);
-      return 0n;
-    }
-    return ch.txClosed ? 2n : 1n;
-  },
-  concChanRecv(
-    rt: RilRuntime,
-    handle: RilValue,
-    outBuf: RilValue[],
-    modeFlags: RilValue,
-  ): RilValue | AwaitSignal {
-    const ch = getConcState(rt).chans.get(Number(handle));
-    if (!ch) return 2n;
-    const isRecvNew = (Number(modeFlags) & 1) !== 0;
-    if (ch.buf.length > 0) {
-      const [rawVal, wasNew] = ch.buf.shift()!;
-      outBuf[0] = isRecvNew && !wasNew ? $clone(rt, rawVal) : rawVal;
-      wakeOneConcWaiter(ch.sendWaiters);
-      return 0n;
-    }
-    if (ch.txClosed) return 2n;
-    const fiber = rt.activeFiber;
-    const simCtx = fiberSimCtx(fiber);
-    let currentWaiter: JsConcChanWaiter | null = null;
-    let cancelled = false;
-    const promise = (async (): Promise<bigint> => {
-      while (true) {
-        if (cancelled || fiber.cancelled) return 2n;
-        if (ch.buf.length > 0) {
-          const [rawVal, wasNew] = ch.buf.shift()!;
-          outBuf[0] = isRecvNew && !wasNew ? $clone(rt, rawVal) : rawVal;
-          wakeOneConcWaiter(ch.sendWaiters);
-          return 0n;
-        }
-        if (ch.txClosed) return 2n;
-        await new Promise<void>((resolve, reject) => {
-          const w: JsConcChanWaiter = { fiber, resolve, reject, cancelled: false };
-          currentWaiter = w;
-          ch.recvWaiters.push(w);
-          if (simCtx) simCtx.waiters.set(fiber, reject);
-        });
-        currentWaiter = null;
-      }
-    })();
-    return {
-      $rilAwait: true,
-      promise,
-      onResolve: (raw: unknown): RilValue => {
-        if (simCtx) simCtx.waiters.delete(fiber);
-        return raw as bigint;
-      },
-      onReject: (err: unknown): RilValue => {
-        if (simCtx) simCtx.waiters.delete(fiber);
-        rt.raise(err instanceof Error ? err.message : String(err));
-        return 2n;
-      },
-      cancel: (): void => {
-        cancelled = true;
-        if (simCtx) simCtx.waiters.delete(fiber);
-        if (currentWaiter) {
-          currentWaiter.cancelled = true;
-          const idx = ch.recvWaiters.indexOf(currentWaiter);
-          if (idx >= 0) ch.recvWaiters.splice(idx, 1);
-          currentWaiter = null;
-        }
-        if (ch.buf.length > 0 || ch.txClosed) {
-          wakeOneConcWaiter(ch.recvWaiters);
-        }
-      },
-    };
-  },
-  concChanCloseTx(rt: RilRuntime, handle: RilValue): RilValue {
-    const id = Number(handle);
-    const ch = getConcState(rt).chans.get(id);
-    if (ch) {
-      ch.txClosed = true;
-      wakeAllConcWaiters(ch.recvWaiters);
-      if (ch.rxClosed && ch.buf.length === 0) getConcState(rt).chans.delete(id);
+  concNotifyNotifyAll(rt: RilRuntime, handle: RilValue): RilValue {
+    const n = getConcState(rt).notifies.get(Number(handle));
+    if (n && !n.closed) {
+      n.epoch += 1n;
+      wakeAllConcWaiters(n.waiters);
     }
     return $UNIT;
   },
-  concChanCloseRx(rt: RilRuntime, handle: RilValue): RilValue {
-    const id = Number(handle);
-    const ch = getConcState(rt).chans.get(id);
-    if (ch) {
-      ch.rxClosed = true;
-      ch.buf.length = 0;
-      wakeAllConcWaiters(ch.sendWaiters);
-      if (ch.txClosed) getConcState(rt).chans.delete(id);
-    }
-    return $UNIT;
-  },
-  concWatchNew(rt: RilRuntime, init: RilValue): bigint {
-    const id = getConcState(rt).nextId++;
-    getConcState(rt).watches.set(id, { val: init, version: 0n, closed: false, waiters: [] });
-    return BigInt(id);
-  },
-  concWatchSend(rt: RilRuntime, handle: RilValue, val: RilValue): RilValue {
-    const w = getConcState(rt).watches.get(Number(handle));
-    if (w && !w.closed) {
-      w.val = val;
-      w.version += 1n;
-      wakeAllConcWaiters(w.waiters);
-    }
-    return $UNIT;
-  },
-  concWatchLatest(rt: RilRuntime, handle: RilValue, outSlot: RilValue[]): bigint {
-    const w = getConcState(rt).watches.get(Number(handle));
-    if (!w) {
-      outSlot[0] = $UNIT;
-      return 0n;
-    }
-    outSlot[0] = w.val;
-    return w.version;
-  },
-  concWatchChanged(
-    rt: RilRuntime,
-    handle: RilValue,
-    since: RilValue,
-    outSlot: RilValue[],
-  ): RilValue | AwaitSignal {
-    const w = getConcState(rt).watches.get(Number(handle));
-    if (!w) return -1n;
-    const sinceVer = BigInt(since as bigint | number);
-    if (w.version > sinceVer) {
-      outSlot[0] = w.val;
-      return w.version;
-    }
-    if (w.closed) return -1n;
+  concNotifyWaitSince(rt: RilRuntime, handle: RilValue, since: RilValue): RilValue | AwaitSignal {
+    const n = getConcState(rt).notifies.get(Number(handle));
+    if (!n) return -1n;
+    const sinceEp = BigInt(since as bigint | number);
+    if (n.epoch > sinceEp) return n.epoch;
+    if (n.closed) return -1n;
     const fiber = rt.activeFiber;
     const simCtx = fiberSimCtx(fiber);
     let currentWaiter: JsConcChanWaiter | null = null;
@@ -888,15 +809,12 @@ registerOps({
     const promise = (async (): Promise<bigint> => {
       while (true) {
         if (cancelled || fiber.cancelled) return -1n;
-        if (w.version > sinceVer) {
-          outSlot[0] = w.val;
-          return w.version;
-        }
-        if (w.closed) return -1n;
+        if (n.epoch > sinceEp) return n.epoch;
+        if (n.closed) return -1n;
         await new Promise<void>((resolve, reject) => {
           const waiter: JsConcChanWaiter = { fiber, resolve, reject, cancelled: false };
           currentWaiter = waiter;
-          w.waiters.push(waiter);
+          n.waiters.push(waiter);
           if (simCtx) simCtx.waiters.set(fiber, reject);
         });
         currentWaiter = null;
@@ -919,18 +837,18 @@ registerOps({
         if (simCtx) simCtx.waiters.delete(fiber);
         if (currentWaiter) {
           currentWaiter.cancelled = true;
-          const idx = w.waiters.indexOf(currentWaiter);
-          if (idx >= 0) w.waiters.splice(idx, 1);
+          const idx = n.waiters.indexOf(currentWaiter);
+          if (idx >= 0) n.waiters.splice(idx, 1);
           currentWaiter = null;
         }
       },
     };
   },
-  concWatchClose(rt: RilRuntime, handle: RilValue): RilValue {
-    const w = getConcState(rt).watches.get(Number(handle));
-    if (w) {
-      w.closed = true;
-      wakeAllConcWaiters(w.waiters);
+  concNotifyClose(rt: RilRuntime, handle: RilValue): RilValue {
+    const n = getConcState(rt).notifies.get(Number(handle));
+    if (n) {
+      n.closed = true;
+      wakeAllConcWaiters(n.waiters);
     }
     return $UNIT;
   },

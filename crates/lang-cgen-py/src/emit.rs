@@ -868,14 +868,14 @@ fn emit_trampoline_runtime_cmd(op: RuntimeOp, args: &[Register], cleanup: bool) 
         RuntimeOp::ConcRaceAny => {
             format!("(_OP_FOREIGN, _Ops.conc_race_any, [{a0}, {a1}], {cl})")
         }
-        RuntimeOp::ConcChanSend => {
-            format!("(_OP_FOREIGN, _Ops.conc_chan_send, [{a0}, {a1}, {a2}], {cl})")
+        RuntimeOp::ChanSend => {
+            format!("(_OP_FOREIGN, _Ops.chan_send, [{a0}, {a1}, {a2}], {cl})")
         }
-        RuntimeOp::ConcChanRecv => {
-            format!("(_OP_FOREIGN, _Ops.conc_chan_recv, [{a0}, {a1}, {a2}], {cl})")
+        RuntimeOp::ChanRecv => {
+            format!("(_OP_FOREIGN, _Ops.chan_recv, [{a0}, {a1}, {a2}], {cl})")
         }
-        RuntimeOp::ConcWatchChanged => {
-            format!("(_OP_FOREIGN, _Ops.conc_watch_changed, [{a0}, {a1}, {a2}], {cl})")
+        RuntimeOp::ConcNotifyWaitSince => {
+            format!("(_OP_FOREIGN, _Ops.conc_notify_wait_since, [{a0}, {a1}], {cl})")
         }
         RuntimeOp::ConcBlocking => {
             format!("(_OP_FOREIGN, _Ops.conc_blocking, [{a0}], {cl})")
@@ -1321,18 +1321,11 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         RuntimeOp::ConcRace => format!("_Ops.conc_race(_rt, {a0}, {a1}, {a2})"),
         RuntimeOp::ConcRaceAny => format!("_Ops.conc_race_any(_rt, {a0}, {a1})"),
         RuntimeOp::ConcBlocking => format!("_Ops.conc_blocking(_rt, {a0})"),
-        RuntimeOp::ConcChanNew => format!("_Ops.conc_chan_new(_rt, {a0})"),
-        RuntimeOp::ConcChanSend => format!("_Ops.conc_chan_send(_rt, {a0}, {a1}, {a2})"),
-        RuntimeOp::ConcChanTrySend => format!("_Ops.conc_chan_try_send(_rt, {a0}, {a1}, {a2})"),
-        RuntimeOp::ConcChanRecv => format!("_Ops.conc_chan_recv(_rt, {a0}, {a1}, {a2})"),
-        RuntimeOp::ConcChanTryRecv => format!("_Ops.conc_chan_try_recv(_rt, {a0}, {a1})"),
-        RuntimeOp::ConcChanCloseTx => format!("_Ops.conc_chan_close_tx(_rt, {a0})"),
-        RuntimeOp::ConcChanCloseRx => format!("_Ops.conc_chan_close_rx(_rt, {a0})"),
-        RuntimeOp::ConcWatchNew => format!("_Ops.conc_watch_new(_rt, {a0})"),
-        RuntimeOp::ConcWatchSend => format!("_Ops.conc_watch_send(_rt, {a0}, {a1})"),
-        RuntimeOp::ConcWatchLatest => format!("_Ops.conc_watch_latest(_rt, {a0}, {a1})"),
-        RuntimeOp::ConcWatchChanged => format!("_Ops.conc_watch_changed(_rt, {a0}, {a1}, {a2})"),
-        RuntimeOp::ConcWatchClose => format!("_Ops.conc_watch_close(_rt, {a0})"),
+        RuntimeOp::ConcNotifyNew => "_Ops.conc_notify_new(_rt)".to_owned(),
+        RuntimeOp::ConcNotifyEpoch => format!("_Ops.conc_notify_epoch(_rt, {a0})"),
+        RuntimeOp::ConcNotifyNotifyAll => format!("_Ops.conc_notify_notify_all(_rt, {a0})"),
+        RuntimeOp::ConcNotifyWaitSince => format!("_Ops.conc_notify_wait_since(_rt, {a0}, {a1})"),
+        RuntimeOp::ConcNotifyClose => format!("_Ops.conc_notify_close(_rt, {a0})"),
         RuntimeOp::AioSubmitRead
         | RuntimeOp::AioSubmitWrite
         | RuntimeOp::AioWait

@@ -17,6 +17,8 @@ import {
 } from "./values.ts";
 import {
   $ops,
+  type AwaitSignal,
+  getConcHooks,
   type JsArena,
   type RilRuntime,
   type RilSysBufEntry,
@@ -712,10 +714,22 @@ registerOps({
     const c = Number(cap);
     if (c <= 0) return 0n;
     const id = rt.nextSyncId++;
-    rt.channels.set(id, { cap: c, buf: [], txClosed: false, rxClosed: false });
+    rt.channels.set(id, {
+      cap: c,
+      buf: [],
+      txClosed: false,
+      rxClosed: false,
+      sendWaiters: [],
+      recvWaiters: [],
+    });
     return BigInt(id);
   },
-  chanSend(rt: RilRuntime, handle: RilValue, val: RilValue, modeFlags: RilValue): bigint {
+  chanSend(
+    rt: RilRuntime,
+    handle: RilValue,
+    val: RilValue,
+    modeFlags: RilValue,
+  ): RilValue | AwaitSignal {
     const ch = rt.channels.get(Number(handle));
     if (!ch || ch.rxClosed || ch.txClosed) return 2n;
     const flags = Number(modeFlags);
@@ -723,13 +737,21 @@ registerOps({
     const isNew = (flags & 2) !== 0;
     if (ch.buf.length < ch.cap) {
       ch.buf.push([val, isNew]);
+      getConcHooks()?.wakeOneChanWaiter(ch.recvWaiters);
       return 0n;
     }
     if (isTry) return 1n;
+    const hooks = getConcHooks();
+    if (hooks) return hooks.waitChanSend(rt, ch, val, isNew);
     rt.raise("Channel::send blocked on full channel in single-threaded JS runtime");
     return 2n;
   },
-  chanRecv(rt: RilRuntime, handle: RilValue, outBuf: RilValue[], modeFlags: RilValue): bigint {
+  chanRecv(
+    rt: RilRuntime,
+    handle: RilValue,
+    outBuf: RilValue[],
+    modeFlags: RilValue,
+  ): RilValue | AwaitSignal {
     const ch = rt.channels.get(Number(handle));
     if (!ch) return 2n;
     const flags = Number(modeFlags);
@@ -738,27 +760,34 @@ registerOps({
     if (ch.buf.length > 0) {
       const [rawVal, wasNew] = ch.buf.shift()!;
       outBuf[0] = isRecvNew && !wasNew ? $clone(rt, rawVal) : rawVal;
+      getConcHooks()?.wakeOneChanWaiter(ch.sendWaiters);
       return 0n;
     }
     if (ch.txClosed) return 2n;
     if (isTry) return 1n;
+    const hooks = getConcHooks();
+    if (hooks) return hooks.waitChanRecv(rt, ch, outBuf, isRecvNew);
     rt.raise("Channel::recv blocked on empty channel in single-threaded JS runtime");
     return 2n;
   },
   chanCloseTx(rt: RilRuntime, handle: RilValue): RilValue {
-    const ch = rt.channels.get(Number(handle));
+    const id = Number(handle);
+    const ch = rt.channels.get(id);
     if (ch) {
       ch.txClosed = true;
-      if (ch.rxClosed) rt.channels.delete(Number(handle));
+      getConcHooks()?.wakeAllChanWaiters(ch.recvWaiters);
+      if (ch.rxClosed && ch.buf.length === 0) rt.channels.delete(id);
     }
     return $UNIT;
   },
   chanCloseRx(rt: RilRuntime, handle: RilValue): RilValue {
-    const ch = rt.channels.get(Number(handle));
+    const id = Number(handle);
+    const ch = rt.channels.get(id);
     if (ch) {
       ch.rxClosed = true;
       ch.buf.length = 0;
-      if (ch.txClosed) rt.channels.delete(Number(handle));
+      getConcHooks()?.wakeAllChanWaiters(ch.sendWaiters);
+      if (ch.txClosed) rt.channels.delete(id);
     }
     return $UNIT;
   },

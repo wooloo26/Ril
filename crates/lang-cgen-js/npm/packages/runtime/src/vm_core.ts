@@ -353,10 +353,33 @@ export function createFiber(): RilFiber {
   };
 }
 
+export interface RilChannelEntry {
+  readonly cap: number;
+  readonly buf: [RilValue, boolean][];
+  txClosed: boolean;
+  rxClosed: boolean;
+  readonly sendWaiters: unknown[];
+  readonly recvWaiters: unknown[];
+}
+
 export interface ConcHooks {
   onFiberCancel(fiber: RilFiber): void;
   onFiberRunnable(fiber: RilFiber): void;
   onFiberParkedOrDone(fiber: RilFiber): void;
+  wakeOneChanWaiter(list: unknown[]): void;
+  wakeAllChanWaiters(list: unknown[]): void;
+  waitChanSend(
+    rt: RilRuntime,
+    ch: RilChannelEntry,
+    val: RilValue,
+    isNew: boolean,
+  ): RilValue | AwaitSignal;
+  waitChanRecv(
+    rt: RilRuntime,
+    ch: RilChannelEntry,
+    outBuf: RilValue[],
+    isRecvNew: boolean,
+  ): RilValue | AwaitSignal;
 }
 
 export type ArenaChargeHook = (rt: RilRuntime, arr: RilArray) => boolean;
@@ -366,6 +389,10 @@ let arenaChargeHook: ArenaChargeHook | null = null;
 
 export function registerConcHooks(hooks: ConcHooks): void {
   concHooks = hooks;
+}
+
+export function getConcHooks(): ConcHooks | null {
+  return concHooks;
 }
 
 export function registerArenaChargeHook(hook: ArenaChargeHook): void {
@@ -439,10 +466,7 @@ export interface RilRuntime extends RilRuntimeBase {
   readonly atomics: Map<number, bigint>;
   readonly sysBufs: Map<number, RilSysBufEntry>;
   readonly mutexes: Map<number, { val: RilValue; locked: boolean }>;
-  readonly channels: Map<
-    number,
-    { cap: number; buf: [RilValue, boolean][]; txClosed: boolean; rxClosed: boolean }
-  >;
+  readonly channels: Map<number, RilChannelEntry>;
   readonly sharedCells: Map<number, RilValue>;
   nextSyncId: number;
   raise(message: string): void;
@@ -1260,8 +1284,18 @@ export interface RilRuntimeOps {
   mutexSet(rt: RilRuntime, handle: RilValue, val: RilValue): RilValue;
   mutexFree(rt: RilRuntime, handle: RilValue): RilValue;
   chanNew(rt: RilRuntime, cap: RilValue, elemBytes: RilValue): bigint;
-  chanSend(rt: RilRuntime, handle: RilValue, val: RilValue, modeFlags: RilValue): bigint;
-  chanRecv(rt: RilRuntime, handle: RilValue, outBuf: RilValue[], modeFlags: RilValue): bigint;
+  chanSend(
+    rt: RilRuntime,
+    handle: RilValue,
+    val: RilValue,
+    modeFlags: RilValue,
+  ): RilValue | AwaitSignal;
+  chanRecv(
+    rt: RilRuntime,
+    handle: RilValue,
+    outBuf: RilValue[],
+    modeFlags: RilValue,
+  ): RilValue | AwaitSignal;
   chanCloseTx(rt: RilRuntime, handle: RilValue): RilValue;
   chanCloseRx(rt: RilRuntime, handle: RilValue): RilValue;
   sharedCellNew(rt: RilRuntime, init: RilValue): bigint;
@@ -1288,33 +1322,11 @@ export interface RilRuntimeOps {
   ): RilValue | AwaitSignal;
   concRaceAny(rt: RilRuntime, tasksArr: RilValue, outSlot: RilValue[]): RilValue | AwaitSignal;
   concBlocking(rt: RilRuntime, workClo: RilValue): RilValue | AwaitSignal;
-  concChanNew(rt: RilRuntime, cap: RilValue): bigint;
-  concChanSend(
-    rt: RilRuntime,
-    handle: RilValue,
-    val: RilValue,
-    modeFlags: RilValue,
-  ): RilValue | AwaitSignal;
-  concChanTrySend(rt: RilRuntime, handle: RilValue, val: RilValue, modeFlags: RilValue): bigint;
-  concChanRecv(
-    rt: RilRuntime,
-    handle: RilValue,
-    outBuf: RilValue[],
-    modeFlags: RilValue,
-  ): RilValue | AwaitSignal;
-  concChanTryRecv(rt: RilRuntime, handle: RilValue, outBuf: RilValue[]): bigint;
-  concChanCloseTx(rt: RilRuntime, handle: RilValue): RilValue;
-  concChanCloseRx(rt: RilRuntime, handle: RilValue): RilValue;
-  concWatchNew(rt: RilRuntime, init: RilValue): bigint;
-  concWatchSend(rt: RilRuntime, handle: RilValue, val: RilValue): RilValue;
-  concWatchLatest(rt: RilRuntime, handle: RilValue, outSlot: RilValue[]): bigint;
-  concWatchChanged(
-    rt: RilRuntime,
-    handle: RilValue,
-    since: RilValue,
-    outSlot: RilValue[],
-  ): RilValue | AwaitSignal;
-  concWatchClose(rt: RilRuntime, handle: RilValue): RilValue;
+  concNotifyNew(rt: RilRuntime): bigint;
+  concNotifyEpoch(rt: RilRuntime, handle: RilValue): bigint;
+  concNotifyNotifyAll(rt: RilRuntime, handle: RilValue): RilValue;
+  concNotifyWaitSince(rt: RilRuntime, handle: RilValue, since: RilValue): RilValue | AwaitSignal;
+  concNotifyClose(rt: RilRuntime, handle: RilValue): RilValue;
   sysBufAlloc(
     rt: RilRuntime,
     count: RilValue,

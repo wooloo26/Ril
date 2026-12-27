@@ -57,6 +57,9 @@ let arenaChargeHook = null;
 export function registerConcHooks(hooks) {
     concHooks = hooks;
 }
+export function getConcHooks() {
+    return concHooks;
+}
 export function registerArenaChargeHook(hook) {
     arenaChargeHook = hook;
 }

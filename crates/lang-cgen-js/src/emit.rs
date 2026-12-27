@@ -1091,19 +1091,19 @@ fn emit_trampoline_runtime_cmd(op: RuntimeOp, args: &[Register], cleanup: bool) 
                 "{{ op: OP_FOREIGN, invoke: (rt, ts, o) => $ops.concRaceAny(rt, ts, o), args: [{a0}, {a1}], cleanup: {cl} }}"
             )
         }
-        RuntimeOp::ConcChanSend => {
+        RuntimeOp::ChanSend => {
             format!(
-                "{{ op: OP_FOREIGN, invoke: (rt, h, v, f) => $ops.concChanSend(rt, h, v, f), args: [{a0}, {a1}, {a2}], cleanup: {cl} }}"
+                "{{ op: OP_FOREIGN, invoke: (rt, h, v, f) => $ops.chanSend(rt, h, v, f), args: [{a0}, {a1}, {a2}], cleanup: {cl} }}"
             )
         }
-        RuntimeOp::ConcChanRecv => {
+        RuntimeOp::ChanRecv => {
             format!(
-                "{{ op: OP_FOREIGN, invoke: (rt, h, o, f) => $ops.concChanRecv(rt, h, o, f), args: [{a0}, {a1}, {a2}], cleanup: {cl} }}"
+                "{{ op: OP_FOREIGN, invoke: (rt, h, o, f) => $ops.chanRecv(rt, h, o, f), args: [{a0}, {a1}, {a2}], cleanup: {cl} }}"
             )
         }
-        RuntimeOp::ConcWatchChanged => {
+        RuntimeOp::ConcNotifyWaitSince => {
             format!(
-                "{{ op: OP_FOREIGN, invoke: (rt, h, s, o) => $ops.concWatchChanged(rt, h, s, o), args: [{a0}, {a1}, {a2}], cleanup: {cl} }}"
+                "{{ op: OP_FOREIGN, invoke: (rt, h, s) => $ops.concNotifyWaitSince(rt, h, s), args: [{a0}, {a1}], cleanup: {cl} }}"
             )
         }
         RuntimeOp::ConcBlocking => {
@@ -1590,18 +1590,11 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         RuntimeOp::ConcRace => format!("$ops.concRace($rt, {a0}, {a1}, {a2})"),
         RuntimeOp::ConcRaceAny => format!("$ops.concRaceAny($rt, {a0}, {a1})"),
         RuntimeOp::ConcBlocking => format!("$ops.concBlocking($rt, {a0})"),
-        RuntimeOp::ConcChanNew => format!("$ops.concChanNew($rt, {a0})"),
-        RuntimeOp::ConcChanSend => format!("$ops.concChanSend($rt, {a0}, {a1}, {a2})"),
-        RuntimeOp::ConcChanTrySend => format!("$ops.concChanTrySend($rt, {a0}, {a1}, {a2})"),
-        RuntimeOp::ConcChanRecv => format!("$ops.concChanRecv($rt, {a0}, {a1}, {a2})"),
-        RuntimeOp::ConcChanTryRecv => format!("$ops.concChanTryRecv($rt, {a0}, {a1})"),
-        RuntimeOp::ConcChanCloseTx => format!("$ops.concChanCloseTx($rt, {a0})"),
-        RuntimeOp::ConcChanCloseRx => format!("$ops.concChanCloseRx($rt, {a0})"),
-        RuntimeOp::ConcWatchNew => format!("$ops.concWatchNew($rt, {a0})"),
-        RuntimeOp::ConcWatchSend => format!("$ops.concWatchSend($rt, {a0}, {a1})"),
-        RuntimeOp::ConcWatchLatest => format!("$ops.concWatchLatest($rt, {a0}, {a1})"),
-        RuntimeOp::ConcWatchChanged => format!("$ops.concWatchChanged($rt, {a0}, {a1}, {a2})"),
-        RuntimeOp::ConcWatchClose => format!("$ops.concWatchClose($rt, {a0})"),
+        RuntimeOp::ConcNotifyNew => "$ops.concNotifyNew($rt)".to_owned(),
+        RuntimeOp::ConcNotifyEpoch => format!("$ops.concNotifyEpoch($rt, {a0})"),
+        RuntimeOp::ConcNotifyNotifyAll => format!("$ops.concNotifyNotifyAll($rt, {a0})"),
+        RuntimeOp::ConcNotifyWaitSince => format!("$ops.concNotifyWaitSince($rt, {a0}, {a1})"),
+        RuntimeOp::ConcNotifyClose => format!("$ops.concNotifyClose($rt, {a0})"),
         RuntimeOp::AioSubmitRead
         | RuntimeOp::AioSubmitWrite
         | RuntimeOp::AioWait

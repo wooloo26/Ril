@@ -387,15 +387,6 @@ impl GcRuntime {
                 }
             }
         });
-        self.shared.visit_conc_roots(|v| {
-            if let Some(p) = v.as_ptr() {
-                // SAFETY: `v` is a live GC value stored in a `Conc::Channel` or `Conc::Watch`.
-                let flags = unsafe { std::ptr::read(&raw const (*p).flags) };
-                if (flags & FLAG_YOUNG) != 0 {
-                    pending.push(p);
-                }
-            }
-        });
         let frame_start = pending.len();
         Self::push_stack_frames(self.top_frame, &mut pending);
         for &suspended in self.suspended_top_frames.values() {
@@ -549,11 +540,6 @@ impl GcRuntime {
             });
         }
         self.shared.visit_cell_roots(|v| {
-            if let Some(p) = v.as_ptr() {
-                pending.push(p);
-            }
-        });
-        self.shared.visit_conc_roots(|v| {
             if let Some(p) = v.as_ptr() {
                 pending.push(p);
             }
