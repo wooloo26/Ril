@@ -925,8 +925,16 @@ impl Checker<'_> {
                 } else {
                     return Err(nonstatic(span));
                 };
-                if param.is_meta && !param.guards.is_empty() {
-                    guards.push((&param.guards, input.clone()));
+                if param.is_meta {
+                    let param_guards: Vec<syntax::Path> = self
+                        .ast(local.ctx.file)
+                        .refined_named_guards_opt(param.ty)
+                        .into_iter()
+                        .cloned()
+                        .collect();
+                    if !param_guards.is_empty() {
+                        guards.push((param_guards, input.clone()));
+                    }
                 }
                 if let Some(id) = param.name.as_ref().and_then(|name| self.resolve(name.span)) {
                     if param.mode == syntax::Mode::Mut
@@ -945,7 +953,7 @@ impl Checker<'_> {
                         .map(|(&id, value)| (id, GenericValue::Data(value.clone()))),
                 );
                 for (checks, input) in guards {
-                    self.check_meta_input(&mut local, checks, &input, span);
+                    self.check_meta_input(&mut local, &checks, &input, span);
                 }
             }
             let outcome = match self.evaluate(&mut local, &mut slots, body, fuel) {

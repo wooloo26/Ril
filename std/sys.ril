@@ -215,7 +215,7 @@ pub sub Buf {
     pub fn alloc<T |> ElemTarget>(
         n |> Super::U62,
         init: T,
-    ) @alloc -> new !<Super::Buffer<T>, Super::AllocErr> |> LenEq<n> {
+    ) @alloc -> new !<Super::Buffer<T> |> LenEq<n>, Super::AllocErr> {
         let h = raw_alloc(n, init)
         if h == 0 {
             return Err(Super::AllocErr::OutOfMemory)

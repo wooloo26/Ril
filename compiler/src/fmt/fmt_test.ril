@@ -514,13 +514,13 @@ fn in_let_typed_and_field_ref_roundtrip() -> () {
 meta(Testing::Test)
 fn unified_return_guard_pipe_wrapping_and_signature_priority() -> () {
     let ret_inline_guard = lines([
-        "pub fn foo_bar_baz(xs: []int, a: int, b: int, c: int, d: int, e: int) -> new !<int, int> |> InBounds<xs> {{",
+        "pub fn foo_bar_baz(xs: []int, a: int, b: int, c: int, d: int, e: int) -> new !<int |> InBounds<xs>, int> {{",
         "    Ok(0)",
         "}}",
     ])
     let expected_ret_inline = lines([
         "pub fn foo_bar_baz(xs: []int, a: int, b: int, c: int, d: int, e: int)",
-        "    -> new !<int, int> |> InBounds<xs> {{",
+        "    -> new !<int |> InBounds<xs>, int> {{",
         "    Ok(0)",
         "}}",
     ])

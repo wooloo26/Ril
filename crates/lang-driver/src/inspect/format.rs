@@ -68,7 +68,7 @@ pub fn format_expanded_signature(
         if let Some((file, fun)) = ast_fun
             && let Some(ast_param) = fun.signature.params.get(i)
         {
-            for guard in &ast_param.guards {
+            for guard in file.ast.refined_named_guards_opt(ast_param.ty) {
                 if let Some(text) = compact_span_source(file, guard.span) {
                     out.push_str(" |> ");
                     out.push_str(&text);
@@ -151,7 +151,7 @@ pub fn format_expanded_signature(
     }
     out.push_str(&callable.result.display(&typed.hir).to_string());
     if let Some((file, fun)) = ast_fun {
-        for guard in &fun.signature.guards {
+        for guard in file.ast.refined_named_guards_opt(fun.signature.result) {
             if let Some(text) = compact_span_source(file, guard.span) {
                 out.push_str(" |> ");
                 out.push_str(&text);

@@ -147,15 +147,12 @@ impl Checker<'_> {
         if ret_proofs.is_empty() && exit_where_proofs.is_empty() {
             return;
         }
-        let op_call = self.declare_function(proof_ctx.op_id);
-        let norm_ret = self.normalize(&op_call.result);
-        let is_fallible = norm_ret.is_option(self.hir) || norm_ret.is_result(self.hir);
         let mut exit_env = env.clone();
         let defers = exit_env.frame.active_defers.clone();
         for defer_expr in defers {
             self.invalidate_loop_mutations(&mut exit_env, defer_expr);
         }
-        for (tf_id, extra, guard_span) in ret_proofs {
+        for (tf_id, extra, guard_span, is_payload) in ret_proofs {
             let mentions_p0 = if self.tf_needs_call_specialization(tf_id) {
                 true
             } else {
@@ -163,7 +160,7 @@ impl Checker<'_> {
                     .ok()
                     .is_none_or(|l| l.pred.mentions_param0())
             };
-            let subject_expr = if is_fallible && mentions_p0 {
+            let subject_expr = if is_payload && mentions_p0 {
                 match self.extract_fallible_return_payload(&exit_env, value_expr) {
                     FalliblePayload::Vacuous => continue,
                     FalliblePayload::Payload(inner) => inner,

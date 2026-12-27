@@ -145,7 +145,6 @@ impl Checker<'_> {
         local.fn_ctx_mut().current_fn = None;
         local.fn_ctx_mut().inferred_return = None;
         local.fn_ctx_mut().return_scope = Some(self.ast(env.ctx.file).expr(body).span);
-        local.fn_ctx_mut().return_proofs.clear();
         local.fn_ctx_mut().exit_where_proofs.clear();
         local.fn_ctx_mut().active_handler_return_proofs = None;
         let pending_cb_proofs =
@@ -155,7 +154,7 @@ impl Checker<'_> {
         local.frame.active_defers.clear();
         let mut parameters = Vec::new();
         let mut closure_param_ids: Vec<Option<lang_hir::DefinitionId>> = Vec::new();
-        let mut closure_explicit_guards: Vec<(usize, syntax::Path)> = Vec::new();
+        let mut closure_has_explicit_refinement = false;
         if params.is_empty()
             && self.ast(env.ctx.file).is_synthetic_span(span)
             && let Some(exp) = expected_call
@@ -188,9 +187,11 @@ impl Checker<'_> {
             }
             let expected_param = expected_call.and_then(|sig| sig.parameters.get(index));
             let ty = if let Some(ty) = item.ty {
-                self.type_expr(&mut local, ty)
-            } else if let Some(first_guard) = item.guards.first() {
-                self.guard_return(&local, first_guard)
+                let resolved = self.type_expr(&mut local, ty);
+                if Self::ty_contains_refinement(&resolved) {
+                    closure_has_explicit_refinement = true;
+                }
+                resolved
             } else if let Some(param) = expected_param {
                 param.ty.clone()
             } else if let Some(tf_param_ty) = expected_tf.and_then(|(ps, _)| ps.get(index)) {
@@ -198,9 +199,6 @@ impl Checker<'_> {
             } else {
                 self.fresh()
             };
-            for guard in &item.guards {
-                closure_explicit_guards.push((index, guard.clone()));
-            }
             if let Some(pattern) = item.pattern {
                 self.pattern(&mut local, pattern, &ty);
                 let mut ids = Vec::new();
@@ -343,9 +341,10 @@ impl Checker<'_> {
         if parameters.iter().any(|param| param.ty.has_via_members()) {
             local.flags.mode_scope = Some(true);
         }
-        // Check & seed explicit closure parameter proofs and collect them into `closure_preconditions`.
+        // Export explicit closure parameter refinements into `closure_preconditions`
+        // (and seed expected callable preconditions when closure params are unrefined).
         let mut closure_preconditions = Vec::new();
-        if !closure_explicit_guards.is_empty() {
+        if closure_has_explicit_refinement {
             let mut param_locals = std::collections::HashMap::new();
             for (idx, opt_id) in closure_param_ids.iter().enumerate() {
                 if let Some(pid) = opt_id {
@@ -359,42 +358,21 @@ impl Checker<'_> {
                     );
                 }
             }
-            for (idx, guard) in &closure_explicit_guards {
-                if let Some(param) = parameters.get(*idx) {
-                    let norm_ty = self.normalize(&param.ty);
-                    self.check_guard(&mut local, guard, &norm_ty);
+            for (idx, (item, param)) in params.iter().zip(&parameters).enumerate() {
+                if item.ty.is_some() && Self::ty_contains_refinement(&param.ty) {
+                    let subject_place = crate::solver::ProofPlace {
+                        param_idx: idx,
+                        path: Vec::new(),
+                        is_entry: false,
+                    };
+                    self.export_ty_refinements(
+                        &param.ty,
+                        &subject_place,
+                        &param_locals,
+                        false,
+                        &mut closure_preconditions,
+                    );
                 }
-                if let Some((tf_id, extra)) = self.extract_static_proof_guard(guard)
-                    && let Some(Some(pid)) = closure_param_ids.get(*idx)
-                {
-                    let mut scratch = local.flow.refinements.dbm.clone();
-                    let mut arg_vals = Vec::with_capacity(1 + extra.len());
-                    arg_vals.push(crate::proofs::ProofArgVal::Place(
-                        crate::solver::Place::local(*pid),
-                    ));
-                    for opt in extra {
-                        arg_vals.push(crate::proofs::ast_arg_to_proof_val(opt));
-                    }
-                    if let Ok(Some(pred)) =
-                        self.lower_and_instantiate_proof(&local, &mut scratch, tf_id, &arg_vals)
-                    {
-                        scratch.assume(&pred);
-                        scratch.forget_temps();
-                        local.flow.refinements.dbm = scratch;
-                    }
-                }
-                let subject = crate::proofs::TfLocal::Place(crate::solver::ProofPlace {
-                    param_idx: *idx,
-                    path: Vec::new(),
-                    is_entry: false,
-                });
-                closure_preconditions.push(self.export_single_guard(
-                    env.ctx.file,
-                    guard,
-                    subject,
-                    &param_locals,
-                    false,
-                ));
             }
         } else if let Some(exp_call) = expected_call {
             self.seed_closure_expected_preconditions(&mut local, exp_call, &closure_param_ids);

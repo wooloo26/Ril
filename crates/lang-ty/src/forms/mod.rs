@@ -125,8 +125,15 @@ impl Checker<'_> {
         env.flags.allow_open_record = true;
         env.flags.allow_domain = true;
         let mut flat = Vec::new();
+        let mut had_domain = false;
         for &ty_id in bound {
-            let ty = self.type_expr(env, ty_id);
+            let effective_id = match &self.ast(env.ctx.file).ty(ty_id).value {
+                Type::Refined(Some(base), _) => *base,
+                Type::Refined(None, _) => continue,
+                _ => ty_id,
+            };
+            had_domain = true;
+            let ty = self.type_expr(env, effective_id);
             let norm = self.normalize(&ty);
             match norm {
                 Ty::Domain(members) => {
@@ -146,7 +153,7 @@ impl Checker<'_> {
         }
         env.flags.allow_open_record = prev_open;
         env.flags.allow_domain = prev_domain;
-        Some(flat)
+        had_domain.then_some(flat)
     }
 
     pub(crate) fn check_domain_bound(
@@ -310,42 +317,15 @@ impl Checker<'_> {
             }
         }
         // Pass 2: resolve value parameter types (explicit `: Type` or omitted base type from leading `|> Proof`).
-        let mut unresolved = Vec::new();
         for param in params {
             if !is_value_generic_param(param) {
                 continue;
             }
-            if !param.bound.is_empty() {
+            let ty = if !param.bound.is_empty() {
                 let allow_dom =
                     env.flags.checking_type_template || env.ctx.phase == Phase::TypeEval;
-                let base = self
-                    .resolve_value_param_bound_ty(env, &param.bound, allow_dom)
-                    .unwrap_or(Ty::Unknown);
-                let (ty, _) = self.apply_type_pipe_guards(env, base, &param.guards);
-                if let Some(id) = self.resolve(param.name.span) {
-                    if allow_dom && let Ty::Domain(members) = self.normalize(&ty) {
-                        env.generics_mut().domains.insert(id, members);
-                        self.bindings.insert(id, Ty::Param(id));
-                    } else {
-                        self.bindings.insert(id, ty);
-                    }
-                }
-            } else {
-                unresolved.push(param);
-            }
-        }
-        for param in unresolved {
-            let ty = if let Some(guard) = param.guards.first() {
-                if let Some(inferred) = self.value_generic_param_type(env, param) {
-                    inferred
-                } else {
-                    self.error(
-                        Code::E0344,
-                        guard.span,
-                        "first static proof does not uniquely determine the value parameter type; write the explicit type before '|>'",
-                    );
-                    Ty::Unknown
-                }
+                self.resolve_value_param_bound_ty(env, &param.bound, allow_dom)
+                    .unwrap_or(Ty::Unknown)
             } else {
                 self.error(
                     Code::E0544,
@@ -355,7 +335,14 @@ impl Checker<'_> {
                 Ty::Unknown
             };
             if let Some(id) = self.resolve(param.name.span) {
-                self.bindings.insert(id, ty);
+                let allow_dom =
+                    env.flags.checking_type_template || env.ctx.phase == Phase::TypeEval;
+                if allow_dom && let Ty::Domain(members) = self.normalize(&ty) {
+                    env.generics_mut().domains.insert(id, members);
+                    self.bindings.insert(id, Ty::Param(id));
+                } else {
+                    self.bindings.insert(id, ty);
+                }
             }
         }
     }
@@ -441,16 +428,28 @@ impl Checker<'_> {
         let allow_detach_mut = std::mem::replace(&mut env.flags.allow_detach_mut, false);
         // Read the complete signature before deciding which mode parameters
         // are in scope for a nested callable type.
-        // 2-pass parameter resolution so proof-guarded parameters (e.g., `k |> In<m>` or
-        // `i |> InBounds<xs>`) can reference sibling parameters even when declared earlier.
+        // 3-pass parameter resolution so proof-guarded parameters (e.g., `k |> In<m>` or
+        // `i: int |> InBounds<xs>`) can reference sibling parameters even when declared earlier.
         let enclosing = env.flags.mode_scope.take();
         let mut resolved_tys: Vec<Option<Ty>> = vec![None; signature.params.len()];
+        let mut deferred_refined: Vec<(usize, syntax::TypeId, Ty)> = Vec::new();
         let mut saved_bindings: Vec<(DefinitionId, Option<Ty>)> = Vec::new();
+        let mut bind_param = |this: &mut Self, param: &syntax::Parameter, ty: &Ty| {
+            if let Some(name) = &param.name
+                && let Some(pid) = this.resolve(name.span)
+            {
+                let prev = this.bindings.insert(pid, ty.clone());
+                if !saved_bindings.iter().any(|(id, _)| *id == pid) {
+                    saved_bindings.push((pid, prev));
+                }
+            }
+        };
         for param in &signature.params {
             if param.is_meta {
                 self.declare_meta_key(env, param);
             }
         }
+        // Pass 1: resolve unrefined types and base types of `Type::Refined(Some(base), _)`.
         for (idx, param) in signature.params.iter().enumerate() {
             if let Some(ty_id) = param.ty {
                 if param.name.is_some() {
@@ -460,51 +459,57 @@ impl Checker<'_> {
                 let prev_detach_mut = env.flags.allow_detach_mut;
                 env.flags.allow_open_record = named;
                 env.flags.allow_detach_mut = named;
-                let base_resolved = self.type_expr(env, ty_id);
-                let (mut resolved, consumed) =
-                    self.apply_type_pipe_guards(env, base_resolved, &param.guards);
-                if !named && matches!(param.mode, Mode::Mut | Mode::Shared) {
-                    for guard in param.guards.get(consumed..).unwrap_or(&[]) {
-                        if let Some(tf_id) = self.hir.resolve_static_proof_guard(guard) {
-                            let angle_args = guard
-                                .segments
-                                .last()
-                                .map(|s| s.arguments.as_slice())
-                                .unwrap_or(&[]);
-                            let value_args = self
-                                .extract_static_proof_angle_args(env.ctx.file, tf_id, angle_args)
-                                .unwrap_or_default();
-                            resolved = Ty::with_refinement(
-                                resolved,
-                                crate::TypeRefinement::NamedGuard {
-                                    tf_id,
-                                    file: env.ctx.file,
-                                    value_args,
-                                    span: guard.span,
-                                },
-                            );
+                let kind = self.ast(env.ctx.file).ty(ty_id).value.clone();
+                match kind {
+                    Type::Refined(Some(base_id), _) => {
+                        let base_resolved = self.type_expr(env, base_id);
+                        bind_param(self, param, &base_resolved);
+                        deferred_refined.push((idx, ty_id, base_resolved));
+                    }
+                    Type::Refined(None, _) => {}
+                    _ => {
+                        let resolved = self.type_expr(env, ty_id);
+                        bind_param(self, param, &resolved);
+                        if let Some(slot) = resolved_tys.get_mut(idx) {
+                            *slot = Some(resolved);
                         }
                     }
                 }
                 env.flags.allow_open_record = prev_open;
                 env.flags.allow_detach_mut = prev_detach_mut;
-                if let Some(name) = &param.name
-                    && let Some(pid) = self.resolve(name.span)
-                {
-                    let prev = self.bindings.insert(pid, resolved.clone());
-                    saved_bindings.push((pid, prev));
-                }
-                if let Some(slot) = resolved_tys.get_mut(idx) {
-                    *slot = Some(resolved);
-                }
             }
         }
+        // Pass 2: finish `Type::Refined(Some(base), preds)` now that all sibling base types are bound.
+        for (idx, ty_id, base_resolved) in deferred_refined {
+            let Some(param) = signature.params.get(idx) else {
+                continue;
+            };
+            let prev_open = env.flags.allow_open_record;
+            let prev_detach_mut = env.flags.allow_detach_mut;
+            env.flags.allow_open_record = named;
+            env.flags.allow_detach_mut = named;
+            let resolved = self.resolve_refined_type_with_base(env, ty_id, base_resolved);
+            env.flags.allow_open_record = prev_open;
+            env.flags.allow_detach_mut = prev_detach_mut;
+            bind_param(self, param, &resolved);
+            if let Some(slot) = resolved_tys.get_mut(idx) {
+                *slot = Some(resolved);
+            }
+        }
+        // Pass 3: resolve guard-only `Type::Refined(None, preds)` and unannotated closure params.
         for (idx, param) in signature.params.iter().enumerate() {
             if resolved_tys.get(idx).and_then(Option::as_ref).is_some() {
                 continue;
             }
-            let resolved = if let Some(guard) = param.guards.first() {
-                self.guard_parameter(env, guard)
+            let resolved = if let Some(ty_id) = param.ty {
+                let prev_open = env.flags.allow_open_record;
+                let prev_detach_mut = env.flags.allow_detach_mut;
+                env.flags.allow_open_record = named;
+                env.flags.allow_detach_mut = named;
+                let res = self.type_expr(env, ty_id);
+                env.flags.allow_open_record = prev_open;
+                env.flags.allow_detach_mut = prev_detach_mut;
+                res
             } else {
                 if named && let Some(name) = &param.name {
                     self.error(
@@ -515,25 +520,14 @@ impl Checker<'_> {
                 }
                 self.fresh()
             };
-            if let Some(name) = &param.name
-                && let Some(pid) = self.resolve(name.span)
-            {
-                let prev = self.bindings.insert(pid, resolved.clone());
-                saved_bindings.push((pid, prev));
-            }
+            bind_param(self, param, &resolved);
             if let Some(slot) = resolved_tys.get_mut(idx) {
                 *slot = Some(resolved);
             }
         }
-        let result_span = signature.result.map_or_else(
-            || {
-                signature
-                    .guards
-                    .first()
-                    .map_or(signature.arrow_span, |g| g.span)
-            },
-            |ty| self.ast(env.ctx.file).ty(ty).span,
-        );
+        let result_span = signature.result.map_or(signature.arrow_span, |ty| {
+            self.ast(env.ctx.file).ty(ty).span
+        });
         let params: Vec<_> = signature
             .params
             .iter()
@@ -653,45 +647,26 @@ impl Checker<'_> {
                 }
             })
             .collect();
-        let (result, ret_consumed) = match signature.result {
-            Some(ty) => {
-                let base = self.type_expr(env, ty);
-                self.apply_type_pipe_guards(env, base, &signature.guards)
+        let result = match signature.result {
+            Some(ty) => self.type_expr(env, ty),
+            None => {
+                self.error(
+                    Code::E0544,
+                    signature.arrow_span,
+                    "return type requires a type or leading static proof",
+                );
+                Ty::Unknown
             }
-            None => (
-                if let Some(guard) = signature.guards.first() {
-                    self.guard_return(env, guard)
-                } else {
-                    self.error(
-                        Code::E0544,
-                        signature.arrow_span,
-                        "return type requires a type or leading static proof",
-                    );
-                    Ty::Unknown
-                },
-                0,
-            ),
         };
         if !named {
-            let result_norm = self.normalize(&result);
-            let check_subject = if let Ty::Adt(adt) = &result_norm
-                && (result_norm.is_option(self.hir) || result_norm.is_result(self.hir))
-                && let Some(crate::GenericValue::Type(inner)) = adt.arguments.first()
-            {
-                inner.clone()
-            } else {
-                result_norm
-            };
-            for guard in signature.guards.get(ret_consumed..).unwrap_or(&[]) {
-                self.check_guard(env, guard, &check_subject);
-            }
             for wp in &signature.where_proofs {
                 self.check_where_proof_item(env, wp);
             }
             self.validate_implicit_indices(env, env.ctx.file, signature);
         }
+        let param_tys: Vec<Ty> = params.iter().map(|p| p.ty.clone()).collect();
         let (preconditions, postconditions) =
-            self.export_signature_proofs(env.ctx.file, signature, &result);
+            self.export_signature_proofs(env.ctx.file, signature, &param_tys, &result);
         for (pid, prev) in saved_bindings.into_iter().rev() {
             if let Some(old) = prev {
                 self.bindings.insert(pid, old);

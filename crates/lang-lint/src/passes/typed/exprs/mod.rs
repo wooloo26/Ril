@@ -639,7 +639,6 @@ pub(in crate::passes::typed) fn walk_expr(
                 && p.ty.is_none()
                 && p.default.is_none()
                 && !p.is_meta
-                && p.guards.is_empty()
                 && let Some(p_name) = &p.name
                 && ctx.may_fire(&registry::PREFER_ACCESSOR_SHORTHAND)
                 && let Some(chain) = extract_accessor_chain(ast, *body, &p_name.value)
@@ -670,7 +669,6 @@ pub(in crate::passes::typed) fn walk_expr(
                         && p.ty.is_none()
                         && p.default.is_none()
                         && !p.is_meta
-                        && p.guards.is_empty()
                         && p.name.is_some()
                 })
                 && let Expr::Call { callee, args } = &ast.expr(*body).value

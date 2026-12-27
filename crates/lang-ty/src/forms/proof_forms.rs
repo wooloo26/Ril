@@ -106,10 +106,7 @@ impl Checker<'_> {
                     mode,
                     StyleAArgMode::StaticProof { allow_defer: true } | StyleAArgMode::InlineExpr
                 );
-                if allow_defer
-                    && param_ty == Ty::Unknown
-                    && (!param.bound.is_empty() || !param.guards.is_empty())
-                {
+                if allow_defer && param_ty == Ty::Unknown && !param.bound.is_empty() {
                     return Some(*arg_expr);
                 }
                 match mode {
@@ -261,33 +258,6 @@ impl Checker<'_> {
             }
         }
     }
-    pub(crate) fn check_guard(&mut self, env: &mut Env, guard: &syntax::Path, subject: &Ty) {
-        if let Some(id) = self.hir.resolve_static_proof_guard(guard) {
-            self.check_static_proof_guard(env, guard, id, subject);
-        } else {
-            self.error(
-                Code::E0306,
-                guard.span,
-                "static proof guard must be a proof type function",
-            );
-        }
-    }
-
-    pub(crate) fn check_static_proof_guard(
-        &mut self,
-        env: &mut Env,
-        guard: &syntax::Path,
-        id: DefinitionId,
-        subject: &Ty,
-    ) {
-        let angle_args: Vec<GenericArg> = guard
-            .segments
-            .last()
-            .map(|s| s.arguments.clone())
-            .unwrap_or_default();
-        self.check_static_proof_args(env, id, &angle_args, guard.span, subject);
-    }
-
     fn validate_static_proof_arg_expr(
         &mut self,
         file: lang_source::span::FileId,
@@ -536,8 +506,7 @@ impl Checker<'_> {
         let subject_param_ty = self
             .value_generic_param_type(&mut state.tf_env, subject_param)
             .unwrap_or(Ty::Unknown);
-        let subject_deferred = subject_param_ty == Ty::Unknown
-            && (!subject_param.bound.is_empty() || !subject_param.guards.is_empty());
+        let subject_deferred = subject_param_ty == Ty::Unknown && !subject_param.bound.is_empty();
         if !subject_deferred {
             let expected_subject = crate::check::substitute(&subject_param_ty, &state.subst);
             self.require(env, span, subject, &expected_subject);
@@ -1131,37 +1100,6 @@ impl Checker<'_> {
         }
     }
 
-    pub(crate) fn apply_type_pipe_guards(
-        &mut self,
-        env: &mut Env,
-        mut cur: Ty,
-        guards: &[syntax::Path],
-    ) -> (Ty, usize) {
-        let mut consumed = 0usize;
-        for path in guards {
-            let Some(tf_id) = self.resolve(path.span) else {
-                break;
-            };
-            if self.hir.definition(tf_id).kind != lang_hir::DefinitionKind::Type {
-                break;
-            }
-            if self.is_type_transformer(tf_id) {
-                cur = self.apply_type_transformer_pipe(env, tf_id, path, cur);
-                consumed += 1;
-            } else if self.is_type_guard(tf_id) {
-                if !matches!(cur, Ty::Param(_) | Ty::Infer(_) | Ty::Unknown)
-                    && !cur.has_unresolved_static_type()
-                {
-                    self.apply_static_check(env, path, &GenericValue::Type(cur.clone()), path.span);
-                }
-                consumed += 1;
-            } else {
-                break;
-            }
-        }
-        (cur, consumed)
-    }
-
     pub(crate) fn count_leading_type_pipe_guards(&self, guards: &[syntax::Path]) -> usize {
         let mut consumed = 0usize;
         for path in guards {
@@ -1402,23 +1340,9 @@ impl Checker<'_> {
     ) -> Option<Ty> {
         if !param.bound.is_empty() {
             let allow_dom = env.ctx.phase == Phase::TypeEval || env.flags.checking_type_template;
-            let base = self.resolve_value_param_bound_ty(env, &param.bound, allow_dom)?;
-            let prev = env.flags.allow_domain;
-            if allow_dom {
-                env.flags.allow_domain = true;
-            }
-            let (resolved, _) = self.apply_type_pipe_guards(env, base, &param.guards);
-            env.flags.allow_domain = prev;
-            return Some(resolved);
+            return self.resolve_value_param_bound_ty(env, &param.bound, allow_dom);
         }
-        let guard = param.guards.first()?;
-        let id = self.hir.resolve_static_proof_guard(guard)?;
-        let angle_args: Vec<GenericArg> = guard
-            .segments
-            .last()
-            .map(|s| s.arguments.clone())
-            .unwrap_or_default();
-        self.static_proof_subject_type(env, id, &angle_args, guard.span)
+        None
     }
 
     pub(super) fn guard_parameter(&mut self, env: &Env, guard: &syntax::Path) -> Ty {
@@ -1438,27 +1362,6 @@ impl Checker<'_> {
             Code::E0344,
             node_span,
             "first static proof does not uniquely determine the parameter type; write the explicit type before '|>'",
-        );
-        Ty::Unknown
-    }
-
-    pub(crate) fn guard_return(&mut self, env: &Env, guard: &syntax::Path) -> Ty {
-        let node_span = guard.span;
-        if let Some(id) = self.hir.resolve_static_proof_guard(guard) {
-            let angle_args: Vec<GenericArg> = guard
-                .segments
-                .last()
-                .map(|s| s.arguments.clone())
-                .unwrap_or_default();
-            if let Some(inferred) = self.static_proof_subject_type(env, id, &angle_args, node_span)
-            {
-                return inferred;
-            }
-        }
-        self.error(
-            Code::E0344,
-            node_span,
-            "first static proof does not uniquely determine the return type; write the explicit type before '|>'",
         );
         Ty::Unknown
     }

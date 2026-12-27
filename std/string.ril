@@ -173,10 +173,10 @@ pub type SliceFitAt = \idx: int, text: str, needle: str ->
     0 <= idx && idx + Len<needle> <= Len<text>
 
 -- Returns the 0-based scalar index of the first occurrence of `needle` in `text`, or `None`.
-pub fn index_of(text: str, needle: str) @gc -> new ?int |> SliceFitAt<text, needle>
+pub fn index_of(text: str, needle: str) @gc -> new ?(int |> SliceFitAt<text, needle>)
 
 -- Returns the 0-based scalar index of the last occurrence of `needle` in `text`, or `None`.
-pub fn last_index_of(text: str, needle: str) @gc -> new ?int |> SliceFitAt<text, needle>
+pub fn last_index_of(text: str, needle: str) @gc -> new ?(int |> SliceFitAt<text, needle>)
 
 -- Reports whether `needle` occurs anywhere inside `text`.
 pub fn contains(text: str, needle: str) @gc -> bool |> ImpliesAtLeastLen<text, needle>

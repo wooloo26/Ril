@@ -99,7 +99,7 @@ impl Analyzer<'_> {
             .filter_map(|name| self.declaration(name.span))
             .collect();
         ctx.declared_contained = self.declared_sources(&fun.signature);
-        ctx.return_guards = fun.signature.guards.clone();
+        ctx.return_ty = fun.signature.result;
         let mut capture_modes = BTreeMap::new();
         let mut capture_decls = BTreeMap::new();
         let mut invalid_captures = BTreeSet::new();
@@ -789,12 +789,29 @@ impl Analyzer<'_> {
         &mut self,
         ctx: &Context,
         ledger: &Ledger,
-        guards: &[lang_syntax::syntax::Path],
+        return_ty: lang_syntax::syntax::TypeId,
     ) {
         if !ctx.runtime || ctx.probing_defer || !ctx.reachable {
             return;
         }
-        for guard in guards {
+        let ast = self.ast(ctx.file);
+        let mut guards: Vec<lang_syntax::syntax::Path> = ast
+            .refined_named_guards(return_ty)
+            .into_iter()
+            .cloned()
+            .collect();
+        let peeled = lang_hir::Program::peel_refined_ty(ast, return_ty);
+        match &ast.ty(peeled).value {
+            lang_syntax::syntax::Type::Option(inner) => {
+                guards.extend(ast.refined_named_guards(*inner).into_iter().cloned());
+            }
+            lang_syntax::syntax::Type::Result(ok, err) => {
+                guards.extend(ast.refined_named_guards(*ok).into_iter().cloned());
+                guards.extend(ast.refined_named_guards(*err).into_iter().cloned());
+            }
+            _ => {}
+        }
+        for guard in &guards {
             if self.program.hir.resolve_static_proof_guard(guard).is_none() {
                 continue;
             }

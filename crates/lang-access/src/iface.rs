@@ -461,7 +461,16 @@ impl Interface {
                                             type_shape(program, ast, *ty)
                                         }
                                     }
-                                    TypeDefinition::Data(ty) => type_shape(program, ast, *ty),
+                                    TypeDefinition::Data(ty) => {
+                                        let shape_ty = if decl.kind
+                                            == lang_syntax::syntax::TypeKind::Nominal
+                                        {
+                                            lang_hir::Program::peel_refined_ty(ast, *ty)
+                                        } else {
+                                            *ty
+                                        };
+                                        type_shape(program, ast, shape_ty)
+                                    }
                                     TypeDefinition::Unit => "unit".into(),
                                     TypeDefinition::Sealed => "sealed".into(),
                                     TypeDefinition::Function(_, body) => format!(
@@ -1116,9 +1125,9 @@ fn generics(program: &TypedProgram, ast: &Ast, params: &[GenericParam]) -> Vec<G
                 name: param.name.value.clone(),
                 is_effect: param.is_effect,
                 bounds,
-                guards: param
-                    .guards
-                    .iter()
+                guards: ast
+                    .generic_param_named_guards(param)
+                    .into_iter()
                     .map(|guard| path_shape(program, guard))
                     .collect(),
                 default,

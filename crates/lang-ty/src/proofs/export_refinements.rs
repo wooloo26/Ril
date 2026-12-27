@@ -52,7 +52,15 @@ impl Checker<'_> {
         is_payload: bool,
         out: &mut Vec<ExportProof>,
     ) {
-        match self.normalize(ty) {
+        let norm = self.normalize(ty);
+        match norm {
+            Ty::Adt(ref adt)
+                if !is_payload && (norm.is_option(self.hir) || norm.is_result(self.hir)) =>
+            {
+                if let Some(crate::GenericValue::Type(inner)) = adt.arguments.first() {
+                    self.export_ty_refinements(inner, subject, locals, true, out);
+                }
+            }
             Ty::Literal(Value::Int(n)) => {
                 if let Some(c) = n.to_i128() {
                     out.push(ExportProof {
@@ -263,7 +271,7 @@ impl Checker<'_> {
                             tf_id,
                             file,
                             value_args,
-                            ..
+                            span,
                         } => {
                             let mut tf_args = Vec::with_capacity(1 + value_args.len());
                             tf_args.push(TfLocal::Place(subject.clone()));
@@ -291,7 +299,36 @@ impl Checker<'_> {
                                     fallback: String::new(),
                                     is_payload,
                                 });
+                            } else {
+                                let head = self.hir.export_name(*tf_id);
+                                let tokens: Vec<_> =
+                                    self.hir.file(*file).token_text(*span).collect();
+                                out.push(ExportProof {
+                                    pred: None,
+                                    fallback: format!("{head}:{}", tokens.join(" ")),
+                                    is_payload,
+                                });
                             }
+                        }
+                        crate::TypeRefinement::ExprGuard { file, expr, .. } => {
+                            let pred = self
+                                .lower_tf_bool(
+                                    *file,
+                                    *expr,
+                                    locals,
+                                    &mut std::collections::HashSet::new(),
+                                )
+                                .ok();
+                            let fallback = if pred.is_none() {
+                                self.ast_expr_fingerprint(*file, *expr)
+                            } else {
+                                String::new()
+                            };
+                            out.push(ExportProof {
+                                pred,
+                                fallback,
+                                is_payload,
+                            });
                         }
                         _ => {}
                     }

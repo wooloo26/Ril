@@ -84,7 +84,7 @@ pub fn ends_with<A: ByteSeq, B: ByteSeq>(
 pub fn index_of<A: ByteSeq, B: ByteSeq>(
     via data: A,
     via needle: B,
-) -> new ?U62 |> SliceFitAt<data, needle> {
+) -> new ?(U62 |> SliceFitAt<data, needle>) {
     let n = len(data)
     let m = len(needle)
     if m > n {
@@ -110,7 +110,7 @@ pub fn index_of<A: ByteSeq, B: ByteSeq>(
 pub fn last_index_of<A: ByteSeq, B: ByteSeq>(
     via data: A,
     via needle: B,
-) -> new ?U62 |> SliceFitAt<data, needle> {
+) -> new ?(U62 |> SliceFitAt<data, needle>) {
     let n = len(data)
     let m = len(needle)
     if m > n {
@@ -250,7 +250,7 @@ pub fn skip_until_byte(mut c: Cursor, target: int) -> () {
 }
 
 -- Builds `bytes` from an array of byte integers, returning `None` if any element is outside `0..=255`.
-pub fn from_array(via values: []int) @gc -> new ?bytes |> SameLen<values>
+pub fn from_array(via values: []int) @gc -> new ?(bytes |> SameLen<values>)
 
 -- Copies every byte of `data` into a new `[]int` (`0..=255`).
 pub fn to_array(data: bytes) @gc -> new []int |> SameLen<data> {
@@ -320,7 +320,7 @@ pub fn finish(via b: Builder) @gc -> bytes {
 
 -- Mutable byte-stream cursor (`SharedObject`) with a `sub`-sealed mutable offset
 -- invariant (`0 <= pos <= Len<data>`) enforced at construction and every mutation.
-pub type Cursor(.{ data: bytes, sub var pos: int = 0 } |> 0 <= pos && pos <= Len<data>)
+pub type Cursor(.{ data: bytes, sub var pos: int = 0 }) |> 0 <= pos && pos <= Len<data>
 
 -- Creates a new `Bytes::Cursor` positioned at byte offset `0` of `data`.
 pub fn cursor(data: bytes) @gc -> new Cursor {

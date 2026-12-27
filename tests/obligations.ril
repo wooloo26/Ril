@@ -936,7 +936,7 @@ fn insert_sorted(mut xs: []int, value: int) -> () {
 }
 
 -- @case static_proof_fallible_return_and_binary_search compile-pass
-fn binary_search(xs: []int, target: int) -> new ?int |> InBounds<xs> {
+fn binary_search(xs: []int, target: int) -> new ?(int |> InBounds<xs>) {
     recur 0..len(xs) as lo..hi {
         if lo < hi {
             let mid = lo + (hi - lo) / 2
@@ -1769,7 +1769,7 @@ fn bad() -> int {
 -- @case return_proof_with_member_arg_compile_pass compile-pass
 type Bounds = .{ hi: int }
 type Below = \x: int, hi: int -> 0 <= x && x < hi
-fn pick(b: Bounds) -> new ?int |> Below<b.hi> {
+fn pick(b: Bounds) -> new ?(int |> Below<b.hi>) {
     if b.hi > 0 { Some(0) } else { None }
 }
 fn caller(xs: []int) -> int {
@@ -3378,7 +3378,7 @@ where
     }
 }
 
-fn make_some(v: int) -> new (?int |> IsSome) {
+fn make_some(v: int) -> new ?int |> IsSome {
     Some(v)
 }
 
@@ -4789,7 +4789,7 @@ where
     Array::push(mut xs, b)
 }
 
-fn custom_pop<T>(mut xs: []T) @gc -> new (?T |> PopResult<xs>) {
+fn custom_pop<T>(mut xs: []T) @gc -> new ?T |> PopResult<xs> {
     Array::pop(mut xs)
 }
 

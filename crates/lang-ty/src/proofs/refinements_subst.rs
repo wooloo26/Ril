@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 
 use lang_hir::DefinitionId;
-use lang_source::span::FileId;
 use lang_syntax::syntax::ExprId;
 use num_traits::ToPrimitive;
 
@@ -250,6 +249,57 @@ impl Checker<'_> {
                     .collect();
                 Ty::Refined(Box::new(new_base), new_refs)
             }
+            Ty::Adt(adt) => {
+                let new_args = adt
+                    .arguments
+                    .iter()
+                    .map(|arg| match arg {
+                        crate::GenericValue::Type(t) => {
+                            crate::GenericValue::Type(self.substitute_ty_bounds(t, subst))
+                        }
+                        other => other.clone(),
+                    })
+                    .collect();
+                Ty::Adt(std::sync::Arc::new(crate::Adt {
+                    arguments: new_args,
+                    ..(*adt).clone()
+                }))
+            }
+            Ty::Tuple(items) => Ty::Tuple(
+                items
+                    .into_iter()
+                    .map(|m| crate::Member {
+                        ty: self.substitute_ty_bounds(&m.ty, subst),
+                        mode: m.mode,
+                    })
+                    .collect(),
+            ),
+            Ty::Record(fields, open) => Ty::Record(
+                fields
+                    .into_iter()
+                    .map(|(k, m)| {
+                        (
+                            k,
+                            crate::Member {
+                                ty: self.substitute_ty_bounds(&m.ty, subst),
+                                mode: m.mode,
+                            },
+                        )
+                    })
+                    .collect(),
+                open,
+            ),
+            Ty::Array(m) => Ty::Array(Box::new(crate::Member {
+                ty: self.substitute_ty_bounds(&m.ty, subst),
+                mode: m.mode,
+            })),
+            Ty::Map(k, v) => Ty::Map(
+                Box::new(self.substitute_ty_bounds(&k, subst)),
+                Box::new(crate::Member {
+                    ty: self.substitute_ty_bounds(&v.ty, subst),
+                    mode: v.mode,
+                }),
+            ),
             other => other,
         }
     }
@@ -286,33 +336,52 @@ impl Checker<'_> {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn collect_return_ty_call_proofs(
         &mut self,
         env: &mut Env,
-        _def_file: FileId,
+        generics: &HashMap<DefinitionId, crate::GenericValue>,
         ret_ty: &Ty,
         formal_to_caller: &HashMap<DefinitionId, ExprId>,
         bound_subst: &HashMap<DefinitionId, crate::BoundExpr>,
+        is_payload: bool,
         out: &mut Vec<CallReturnProof>,
     ) {
         let subst_ret = self.substitute_ty_bounds(ret_ty, bound_subst);
         match &subst_ret {
+            Ty::Adt(adt)
+                if !is_payload
+                    && (subst_ret.is_option(self.hir) || subst_ret.is_result(self.hir)) =>
+            {
+                if let Some(crate::GenericValue::Type(inner)) = adt.arguments.first() {
+                    self.collect_return_ty_call_proofs(
+                        env,
+                        generics,
+                        inner,
+                        formal_to_caller,
+                        bound_subst,
+                        true,
+                        out,
+                    );
+                }
+            }
             Ty::Literal(Value::Int(n)) => {
                 if let Some(c) = n.to_i128() {
                     out.push(CallReturnProof {
                         pred: ProofPred::diff_eq(Some(ReturnAtom::SubjectVal(Vec::new())), None, c),
-                        is_payload: false,
+                        is_payload,
                     });
                 }
             }
             Ty::Refined(base, refs) => {
-                if matches!(base.as_ref(), Ty::Refined(..) | Ty::Literal(_)) {
+                if Self::ty_contains_refinement(base) {
                     self.collect_return_ty_call_proofs(
                         env,
-                        _def_file,
+                        generics,
                         base,
                         formal_to_caller,
                         bound_subst,
+                        is_payload,
                         out,
                     );
                 }
@@ -325,6 +394,7 @@ impl Checker<'_> {
                     offset: 0,
                 };
                 let mut scratch = env.flow.refinements.dbm.clone();
+                let base_is_float = matches!(base.erased_base(), Ty::F32 | Ty::F64);
                 for r in refs {
                     match r {
                         crate::TypeRefinement::IntRange { lo, hi, inclusive } => {
@@ -350,7 +420,7 @@ impl Checker<'_> {
                             if !parts.is_empty() {
                                 out.push(CallReturnProof {
                                     pred: ProofPred::and(parts),
-                                    is_payload: false,
+                                    is_payload,
                                 });
                             }
                         }
@@ -400,7 +470,7 @@ impl Checker<'_> {
                             if !parts.is_empty() {
                                 out.push(CallReturnProof {
                                     pred: ProofPred::and(parts),
-                                    is_payload: false,
+                                    is_payload,
                                 });
                             }
                         }
@@ -427,7 +497,7 @@ impl Checker<'_> {
                             if !parts.is_empty() {
                                 out.push(CallReturnProof {
                                     pred: ProofPred::and(parts),
-                                    is_payload: false,
+                                    is_payload,
                                 });
                             }
                         }
@@ -438,7 +508,7 @@ impl Checker<'_> {
                             {
                                 out.push(CallReturnProof {
                                     pred: p,
-                                    is_payload: false,
+                                    is_payload,
                                 });
                             }
                         }
@@ -532,8 +602,258 @@ impl Checker<'_> {
                                 ]);
                                 out.push(CallReturnProof {
                                     pred: iff,
-                                    is_payload: false,
+                                    is_payload,
                                 });
+                            }
+                        }
+                        crate::TypeRefinement::NamedGuard {
+                            tf_id,
+                            file,
+                            value_args,
+                            ..
+                        } => {
+                            let mut extra_resolved: Vec<Option<CallerArgRef>> = Vec::new();
+                            let mut tf_args: Vec<super::TfLocal> =
+                                Vec::with_capacity(1 + value_args.len());
+                            let subj_place = crate::solver::ProofPlace {
+                                param_idx: 0,
+                                path: Vec::new(),
+                                is_entry: false,
+                            };
+                            tf_args.push(if base_is_float {
+                                super::TfLocal::FloatPlace(subj_place)
+                            } else {
+                                super::TfLocal::Place(subj_place)
+                            });
+                            for opt in value_args {
+                                match opt {
+                                    Some(crate::ProofAstArg::ConstDef(cid)) => {
+                                        let resolved = self.static_constant_value(*cid).and_then(
+                                            |v| match v {
+                                                crate::Value::Int(n) => {
+                                                    num_traits::ToPrimitive::to_i128(n)
+                                                        .map(CallerArgRef::Const)
+                                                }
+                                                crate::Value::Bool(b) => {
+                                                    Some(CallerArgRef::KeyConst(KeyConst::Bool(*b)))
+                                                }
+                                                crate::Value::Str(s) => {
+                                                    Some(CallerArgRef::KeyConst(KeyConst::Str(
+                                                        s.as_str().into(),
+                                                    )))
+                                                }
+                                                crate::Value::F64(f) => {
+                                                    Some(CallerArgRef::KeyConst(KeyConst::F64(*f)))
+                                                }
+                                                _ => None,
+                                            },
+                                        );
+                                        let slot = 1 + extra_resolved.len();
+                                        extra_resolved.push(resolved);
+                                        tf_args.push(super::TfLocal::Place(
+                                            crate::solver::ProofPlace {
+                                                param_idx: slot,
+                                                path: Vec::new(),
+                                                is_entry: false,
+                                            },
+                                        ));
+                                    }
+                                    Some(crate::ProofAstArg::TypeFnRef(pred_id)) => {
+                                        tf_args.push(super::TfLocal::TypeFnRef(*pred_id));
+                                    }
+                                    Some(crate::ProofAstArg::Type(tfile, ty_id)) => {
+                                        tf_args.push(super::TfLocal::Type(
+                                            self.resolve_callee_proof_ty(*tfile, *ty_id, generics),
+                                        ));
+                                    }
+                                    Some(crate::ProofAstArg::Expr(e))
+                                        if matches!(
+                                            self.ast(*file).expr(*e).value,
+                                            lang_syntax::syntax::Expr::Closure { .. }
+                                        ) =>
+                                    {
+                                        tf_args.push(super::TfLocal::Closure(*file, *e));
+                                    }
+                                    Some(crate::ProofAstArg::Range {
+                                        lo: start,
+                                        hi: end,
+                                        inclusive,
+                                    }) => {
+                                        let is_float = base_is_float
+                                            || (*start).into_iter().chain(*end).any(|b| {
+                                                self.types
+                                                    .get(&self.ast(*file).expr(b).span)
+                                                    .is_some_and(|t| {
+                                                        matches!(t.erased_base(), Ty::F32 | Ty::F64)
+                                                    })
+                                            });
+                                        let lo_tf = start.map(|lo_e| {
+                                            let resolved = self
+                                                .resolve_callee_guard_arg_for_return(
+                                                    env,
+                                                    *file,
+                                                    lo_e,
+                                                    formal_to_caller,
+                                                );
+                                            let slot = 1 + extra_resolved.len();
+                                            extra_resolved.push(resolved);
+                                            let place = crate::solver::ProofPlace {
+                                                param_idx: slot,
+                                                path: Vec::new(),
+                                                is_entry: false,
+                                            };
+                                            Box::new(if is_float {
+                                                super::TfLocal::FloatPlace(place)
+                                            } else {
+                                                super::TfLocal::Place(place)
+                                            })
+                                        });
+                                        let hi_tf = end.map(|hi_e| {
+                                            let resolved = self
+                                                .resolve_callee_guard_arg_for_return(
+                                                    env,
+                                                    *file,
+                                                    hi_e,
+                                                    formal_to_caller,
+                                                );
+                                            let slot = 1 + extra_resolved.len();
+                                            extra_resolved.push(resolved);
+                                            let place = crate::solver::ProofPlace {
+                                                param_idx: slot,
+                                                path: Vec::new(),
+                                                is_entry: false,
+                                            };
+                                            Box::new(if is_float {
+                                                super::TfLocal::FloatPlace(place)
+                                            } else {
+                                                super::TfLocal::Place(place)
+                                            })
+                                        });
+                                        tf_args.push(super::TfLocal::Range {
+                                            lo: lo_tf,
+                                            hi: hi_tf,
+                                            inclusive: *inclusive,
+                                            is_float,
+                                        });
+                                    }
+                                    Some(crate::ProofAstArg::Expr(e))
+                                        if let lang_syntax::syntax::Expr::Range {
+                                            start,
+                                            end,
+                                            inclusive,
+                                        } = self.ast(*file).expr(*e).value =>
+                                    {
+                                        let is_float = base_is_float
+                                            || start.into_iter().chain(end).any(|b| {
+                                                self.types
+                                                    .get(&self.ast(*file).expr(b).span)
+                                                    .is_some_and(|t| {
+                                                        matches!(t.erased_base(), Ty::F32 | Ty::F64)
+                                                    })
+                                            });
+                                        let lo_tf = start.map(|lo_e| {
+                                            let resolved = self
+                                                .resolve_callee_guard_arg_for_return(
+                                                    env,
+                                                    *file,
+                                                    lo_e,
+                                                    formal_to_caller,
+                                                );
+                                            let slot = 1 + extra_resolved.len();
+                                            extra_resolved.push(resolved);
+                                            let place = crate::solver::ProofPlace {
+                                                param_idx: slot,
+                                                path: Vec::new(),
+                                                is_entry: false,
+                                            };
+                                            Box::new(if is_float {
+                                                super::TfLocal::FloatPlace(place)
+                                            } else {
+                                                super::TfLocal::Place(place)
+                                            })
+                                        });
+                                        let hi_tf = end.map(|hi_e| {
+                                            let resolved = self
+                                                .resolve_callee_guard_arg_for_return(
+                                                    env,
+                                                    *file,
+                                                    hi_e,
+                                                    formal_to_caller,
+                                                );
+                                            let slot = 1 + extra_resolved.len();
+                                            extra_resolved.push(resolved);
+                                            let place = crate::solver::ProofPlace {
+                                                param_idx: slot,
+                                                path: Vec::new(),
+                                                is_entry: false,
+                                            };
+                                            Box::new(if is_float {
+                                                super::TfLocal::FloatPlace(place)
+                                            } else {
+                                                super::TfLocal::Place(place)
+                                            })
+                                        });
+                                        tf_args.push(super::TfLocal::Range {
+                                            lo: lo_tf,
+                                            hi: hi_tf,
+                                            inclusive,
+                                            is_float,
+                                        });
+                                    }
+                                    Some(crate::ProofAstArg::Expr(e)) => {
+                                        let resolved = self.resolve_callee_guard_arg_for_return(
+                                            env,
+                                            *file,
+                                            *e,
+                                            formal_to_caller,
+                                        );
+                                        let slot = 1 + extra_resolved.len();
+                                        extra_resolved.push(resolved);
+                                        tf_args.push(super::TfLocal::Place(
+                                            crate::solver::ProofPlace {
+                                                param_idx: slot,
+                                                path: Vec::new(),
+                                                is_entry: false,
+                                            },
+                                        ));
+                                    }
+                                    None => {
+                                        let slot = 1 + extra_resolved.len();
+                                        extra_resolved.push(None);
+                                        tf_args.push(super::TfLocal::Place(
+                                            crate::solver::ProofPlace {
+                                                param_idx: slot,
+                                                path: Vec::new(),
+                                                is_entry: false,
+                                            },
+                                        ));
+                                    }
+                                }
+                            }
+                            if let Ok(lowered_pred) = self.lower_type_fn_with_tf_args(
+                                *tf_id,
+                                &tf_args,
+                                &mut std::collections::HashSet::new(),
+                            ) && let Some(pred) = super::instantiate_return_proof_pred(
+                                &mut env.flow.refinements.dbm,
+                                &lowered_pred,
+                                &extra_resolved,
+                            ) {
+                                use super::ReturnPredExt;
+                                if !pred.mentions_subject() {
+                                    if !is_payload
+                                        && let Some(caller_pred) =
+                                            pred.map_atoms(&mut |ra| match ra {
+                                                ReturnAtom::Caller(a) => Some(a.clone()),
+                                                _ => None,
+                                            })
+                                    {
+                                        env.flow.refinements.dbm.assume(&caller_pred);
+                                        env.flow.refinements.dbm.forget_temps();
+                                    }
+                                } else {
+                                    out.push(CallReturnProof { pred, is_payload });
+                                }
                             }
                         }
                         crate::TypeRefinement::Pred(pred) => {
@@ -572,7 +892,7 @@ impl Checker<'_> {
                             if let Some(p) = mapped {
                                 out.push(CallReturnProof {
                                     pred: p,
-                                    is_payload: false,
+                                    is_payload,
                                 });
                             }
                         }

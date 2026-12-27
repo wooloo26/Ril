@@ -637,7 +637,6 @@ impl Checker<'_> {
                 local.frame.recur_frame = None;
                 local.flags.checking_fn_tail = false;
                 local.frame.active_defers.clear();
-                local.fn_ctx_mut().return_proofs.clear();
                 local.fn_ctx_mut().exit_where_proofs.clear();
 
                 let case_val = Value::Record(BTreeMap::from([
@@ -691,7 +690,6 @@ impl Checker<'_> {
             local.frame.recur_frame = None;
             local.flags.checking_fn_tail = false;
             local.frame.active_defers.clear();
-            local.fn_ctx_mut().return_proofs.clear();
             local.fn_ctx_mut().exit_where_proofs.clear();
 
             self.bind_dispatch_param(&mut local, case_param, &case_ty, None);

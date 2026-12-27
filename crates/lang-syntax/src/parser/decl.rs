@@ -899,7 +899,7 @@ impl Parser<'_> {
             ));
         }
         let base = self.type_union(false)?;
-        let (result, guards) = self.parse_guarded_type_slot(Some(base))?;
+        let result = self.parse_refined_type_slot(Some(base))?;
         let where_proofs = Vec::new();
         Ok(Signature {
             is_ctl: false,
@@ -912,7 +912,6 @@ impl Parser<'_> {
             result_mode_span,
             result_sources,
             result,
-            guards,
             where_proofs,
         })
     }
@@ -945,11 +944,11 @@ impl Parser<'_> {
         } else {
             None
         };
-        let (ty, guards) = if (types_only && name.is_none() && !self.is("|>")) || self.eat(":") {
+        let ty = if (types_only && name.is_none() && !self.is("|>")) || self.eat(":") {
             let base = self.type_union(false)?;
-            self.parse_guarded_type_slot(Some(base))?
+            self.parse_refined_type_slot(Some(base))?
         } else if self.is("|>") {
-            self.parse_guarded_type_slot(None)?
+            self.parse_refined_type_slot(None)?
         } else if named
             && matches!(
                 self.current().kind,
@@ -957,9 +956,9 @@ impl Parser<'_> {
             )
         {
             self.require(":")?;
-            self.parse_guarded_type_slot(None)?
+            self.parse_refined_type_slot(None)?
         } else {
-            self.parse_guarded_type_slot(None)?
+            self.parse_refined_type_slot(None)?
         };
         let default = if !types_only && self.eat("=") {
             Some(self.expr()?)
@@ -973,7 +972,6 @@ impl Parser<'_> {
             mode,
             mode_span,
             ty,
-            guards,
             default,
         })
     }
@@ -1161,10 +1159,7 @@ impl Parser<'_> {
         self.require("type")?;
         let name = self.name(Some(Word::Pascal), false)?;
         let mut generics = self.generics()?;
-        let (kind, rep_vis, definition, guards, body_span) = if !is_linear
-            && !is_let
-            && self.eat("->")
-        {
+        let (kind, rep_vis, definition, body_span) = if !is_linear && !is_let && self.eat("->") {
             self.skip_lines();
             let ret = self.ty()?;
             let params = std::mem::take(&mut generics);
@@ -1172,7 +1167,6 @@ impl Parser<'_> {
                 TypeKind::Alias,
                 crate::syntax::RepVisibility::Transparent,
                 TypeDefinition::BuiltinFunction(params, ret),
-                Vec::new(),
                 None,
             )
         } else if (is_linear || is_let) && self.is("->") {
@@ -1217,7 +1211,6 @@ impl Parser<'_> {
                         .value
                         .starts_with(|c: char| c.is_ascii_lowercase())
                         && param.bound.is_empty()
-                        && param.guards.is_empty()
                     {
                         return Err(self.error(
                             Code::E0544,
@@ -1258,7 +1251,6 @@ impl Parser<'_> {
                 TypeKind::Alias,
                 crate::syntax::RepVisibility::Transparent,
                 definition,
-                Vec::new(),
                 None,
             )
         } else if self.is("{") || matches!(self.text(), "sub" | "pkg") {
@@ -1324,7 +1316,6 @@ impl Parser<'_> {
                     TypeKind::Alias,
                     rep_vis,
                     TypeDefinition::Sum(variants),
-                    Vec::new(),
                     Some(sum_body_span),
                 )
             } else if self.is("(") {
@@ -1346,7 +1337,6 @@ impl Parser<'_> {
                             TypeKind::Nominal,
                             rep_vis,
                             TypeDefinition::Sealed,
-                            Vec::new(),
                             Some(full_span),
                         )
                     }
@@ -1399,7 +1389,6 @@ impl Parser<'_> {
                 TypeKind::Nominal,
                 crate::syntax::RepVisibility::Transparent,
                 TypeDefinition::Unit,
-                Vec::new(),
                 None,
             )
         } else {
@@ -1417,12 +1406,10 @@ impl Parser<'_> {
             is_let,
             generics,
             definition,
-            guards,
             body_span,
         })
     }
 
-    #[allow(clippy::type_complexity)]
     fn parse_nominal_payload(
         &mut self,
         body_start: lang_source::span::Span,
@@ -1432,7 +1419,6 @@ impl Parser<'_> {
         TypeKind,
         crate::syntax::RepVisibility,
         TypeDefinition,
-        Vec<crate::syntax::Path>,
         Option<lang_source::span::Span>,
     )> {
         let opening = self.open("(", ")", Layout::List)?;
@@ -1531,14 +1517,11 @@ impl Parser<'_> {
             ));
         }
         let pipe_span = self.is("|>").then(|| self.current().span);
-        let (refined_ty, guards) = self.parse_guarded_type_slot(Some(ty))?;
-        let ty = refined_ty.unwrap_or(ty);
-        if is_linear && (pipe_span.is_some() || !guards.is_empty()) {
+        let ty = self.parse_refined_type_slot(Some(ty))?.unwrap_or(ty);
+        if is_linear && let Some(span) = pipe_span {
             return Err(self.error(
                 Code::E0120,
-                pipe_span
-                    .or_else(|| guards.first().map(|g| g.span))
-                    .unwrap_or(self.last),
+                span,
                 "linear types cannot carry static invariants",
             ));
         }
@@ -1547,7 +1530,6 @@ impl Parser<'_> {
             TypeKind::Nominal,
             rep_vis,
             TypeDefinition::Data(ty),
-            guards,
             Some(full_body_span),
         ))
     }
@@ -2054,18 +2036,18 @@ impl Parser<'_> {
         } else {
             self.pattern(false)?
         };
-        let (mut ty, mut guards, guard_pipe_span) = if self.eat(":") {
+        let (ty, guard_pipe_span) = if self.eat(":") {
             self.skip_lines();
             let base = self.type_union(false)?;
             let pipe_span = self.is("|>").then(|| self.current().span);
-            let (ty, guards) = self.parse_guarded_type_slot(Some(base))?;
-            (ty, guards, pipe_span)
+            let ty = self.parse_refined_type_slot(Some(base))?;
+            (ty, pipe_span)
         } else {
             let pipe_span = self.is("|>").then(|| self.current().span);
-            let (ty, guards) = self.parse_guarded_type_slot(None)?;
-            (ty, guards, pipe_span)
+            let ty = self.parse_refined_type_slot(None)?;
+            (ty, pipe_span)
         };
-        if let Some(first_span) = guards.first().map(|g| g.span).or(guard_pipe_span)
+        if let Some(first_span) = guard_pipe_span
             && (variable || mode != Mode::Plain)
         {
             return Err(self.error(
@@ -2096,23 +2078,6 @@ impl Parser<'_> {
                     "else fallback is only permitted on let bindings",
                 ));
             }
-            if !guards.is_empty() {
-                let first_span = guards.first().map(|g| g.span).unwrap_or(self.last);
-                let end_span = guards.last().map(|g| g.span).unwrap_or(first_span);
-                let preds = guards
-                    .drain(..)
-                    .map(crate::syntax::RefinementPred::Named)
-                    .collect();
-                let (span, base_opt) = if let Some(base_ty) = ty {
-                    (self.ast.ty(base_ty).span.join(end_span), Some(base_ty))
-                } else {
-                    (first_span.join(end_span), None)
-                };
-                ty = Some(
-                    self.ast
-                        .add_ty(span, crate::syntax::Type::Refined(base_opt, preds)),
-                );
-            }
             self.skip_lines();
             Some(self.block()?)
         } else {
@@ -2128,7 +2093,6 @@ impl Parser<'_> {
             },
             pattern,
             ty,
-            guards,
             value,
             fallback,
             is_meta,

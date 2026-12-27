@@ -857,13 +857,11 @@ impl Parser<'_> {
                 name,
                 is_effect: true,
                 bound: Vec::new(),
-                guards: Vec::new(),
                 default,
             });
         }
         let name = self.name(None, false)?;
         let mut bound = Vec::new();
-        let mut guards = Vec::new();
         if self.eat(":") {
             if matches!(self.text(), "@" | "&") {
                 return Err(self.error(
@@ -882,17 +880,21 @@ impl Parser<'_> {
             }
         }
         if self.is("|>") {
-            let base = (bound.len() == 1).then(|| bound.first().copied()).flatten();
-            let (refined, parsed_guards) = self.parse_guarded_type_slot(base)?;
-            guards = parsed_guards;
-            if let Some(ref_ty) = refined {
-                if bound.len() == 1
-                    && let Some(slot) = bound.first_mut()
-                {
-                    *slot = ref_ty;
-                } else if bound.is_empty() {
-                    bound.push(ref_ty);
-                }
+            let base = if bound.len() > 1
+                && let (Some(&first), Some(&last)) = (bound.first(), bound.last())
+            {
+                let first_span = self.ast.ty(first).span;
+                let last_span = self.ast.ty(last).span;
+                let members = std::mem::take(&mut bound);
+                Some(
+                    self.ast
+                        .add_ty(first_span.join(last_span), Type::TypeSet(members)),
+                )
+            } else {
+                bound.pop()
+            };
+            if let Some(ref_ty) = self.parse_refined_type_slot(base)? {
+                bound.push(ref_ty);
             }
         }
         let default = if self.eat("=") {
@@ -904,7 +906,6 @@ impl Parser<'_> {
             name,
             is_effect: false,
             bound,
-            guards,
             default,
         })
     }

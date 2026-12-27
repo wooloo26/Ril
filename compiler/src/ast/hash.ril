@@ -316,7 +316,6 @@ fn hash_generic_params(via ast: Ast, mut h: Hasher, params: []GenericParam) -> (
         mix_name(mut h, gp.name)
         mix_bool(mut h, gp.is_effect)
         hash_tys(ast, mut h, gp.bound)
-        hash_paths(ast, mut h, gp.guards)
         match gp.default {
             Some(d) -> {
                 mix(mut h, 1)
@@ -344,7 +343,6 @@ fn hash_params(via ast: Ast, mut h: Hasher, params: []Parameter) -> () {
         mix_bool(mut h, p.is_meta)
         mix_mode(mut h, p.mode)
         hash_opt_ty(ast, mut h, p.ty)
-        hash_paths(ast, mut h, p.guards)
         hash_opt_expr(ast, mut h, p.default)
     }
 }
@@ -426,7 +424,6 @@ fn hash_signature(via ast: Ast, mut h: Hasher, sig: Signature) -> () {
         mix_name(mut h, src)
     }
     hash_opt_ty(ast, mut h, sig.result)
-    hash_paths(ast, mut h, sig.guards)
     hash_where_proofs(ast, mut h, sig.where_proofs)
 }
 
@@ -555,7 +552,6 @@ fn hash_stmt(via ast: Ast, mut h: Hasher, id: StmtId) -> () {
                 TypeDefinition::Unit -> mix(mut h, 5)
                 TypeDefinition::Sealed -> mix(mut h, 6)
             }
-            hash_paths(ast, mut h, td.guards)
         }
         StmtKind::Effect(name, rep_vis, is_ctl, generics, ops) -> {
             mix(mut h, 3)
@@ -649,7 +645,6 @@ fn hash_stmt(via ast: Ast, mut h: Hasher, id: StmtId) -> () {
             hash_storage(ast, mut h, b.storage)
             hash_pat(ast, mut h, b.pattern)
             hash_opt_ty(ast, mut h, b.ty)
-            hash_paths(ast, mut h, b.guards)
             hash_opt_expr(ast, mut h, b.value)
             hash_opt_expr(ast, mut h, b.fallback)
             mix_bool(mut h, b.is_meta)

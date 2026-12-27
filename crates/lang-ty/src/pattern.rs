@@ -41,7 +41,15 @@ impl Checker<'_> {
         let normalized = self.normalize(input);
         self.types.insert(node.span, normalized.clone());
         match &node.value {
-            Pattern::Binding(_, name) | Pattern::Rest(Some(name)) => {
+            Pattern::Binding(own, name) => {
+                let bound_ty = if own.mode == Mode::Mut || own.variable {
+                    Self::strip_top_flow_guards(&normalized)
+                } else {
+                    normalized
+                };
+                self.define_name(name, bound_ty);
+            }
+            Pattern::Rest(Some(name)) => {
                 self.define_name(name, normalized);
             }
             Pattern::Unit => {
@@ -210,7 +218,7 @@ impl Checker<'_> {
                 let element = if *text {
                     self.require(env, node.span, &normalized, &Ty::Str);
                     Ty::Str
-                } else if let Ty::Array(element) = &normalized {
+                } else if let Ty::Array(element) = normalized.base_ty() {
                     element.ty.clone()
                 } else if matches!(normalized, Ty::Infer(_) | Ty::Unknown) {
                     self.fresh()
@@ -508,7 +516,7 @@ impl Checker<'_> {
                     },
                     _ => None,
                 };
-                if let Ty::Adt(adt) = &normalized
+                if let Ty::Adt(adt) = normalized.base_ty()
                     && adt.kind == AdtKind::Nominal
                     && !self.is_fully_accessible_in(adt, env.ctx.scope)
                 {
@@ -582,7 +590,7 @@ impl Checker<'_> {
                 }
             }
             Pattern::Record { fields, rest } => {
-                if let Ty::Record(known, open) = normalized {
+                if let Ty::Record(known, open) = normalized.base_ty().clone() {
                     let mut seen_fields = HashSet::new();
                     for field in fields {
                         if !seen_fields.insert(field.name.value.as_str()) {

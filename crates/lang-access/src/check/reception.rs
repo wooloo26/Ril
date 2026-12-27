@@ -1108,9 +1108,8 @@ impl Analyzer<'_> {
         if !ctx.runtime || ctx.probing_defer {
             return;
         }
-        if !ctx.return_guards.is_empty() {
-            let guards = ctx.return_guards.clone();
-            self.check_return_static_proof_liveness(ctx, ledger, &guards);
+        if let Some(return_ty) = ctx.return_ty {
+            self.check_return_static_proof_liveness(ctx, ledger, return_ty);
         }
         self.storage_exit(ctx, ledger);
         if value.creates_environment() {

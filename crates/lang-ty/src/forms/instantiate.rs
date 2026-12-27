@@ -168,7 +168,12 @@ impl Checker<'_> {
         let subj = RefinementAtom::Bound(bound.clone());
         let def_file = param.name.span.file;
         let ast = self.ast(def_file);
-        for guard in &param.guards {
+        let param_guards: Vec<syntax::Path> = ast
+            .generic_param_named_guards(param)
+            .into_iter()
+            .cloned()
+            .collect();
+        for guard in &param_guards {
             if let Some(tf_id) = self.hir.resolve_static_proof_guard(guard) {
                 let gdef = self.hir.definition(tf_id);
                 if let Some(stmt) = gdef.stmt
@@ -993,12 +998,24 @@ impl Checker<'_> {
         {
             return;
         }
-        let skip = if !parameter.bound.is_empty() && matches!(value, GenericValue::Data(_)) {
-            self.count_leading_type_pipe_guards(&parameter.guards)
+        let param_guards: Vec<syntax::Path> = self
+            .ast(parameter.name.span.file)
+            .generic_param_named_guards(parameter)
+            .into_iter()
+            .cloned()
+            .collect();
+        let has_explicit_base = parameter.bound.iter().any(|&b| {
+            !matches!(
+                self.ast(parameter.name.span.file).ty(b).value,
+                syntax::Type::Refined(None, _)
+            )
+        });
+        let skip = if has_explicit_base && matches!(value, GenericValue::Data(_)) {
+            self.count_leading_type_pipe_guards(&param_guards)
         } else {
             0
         };
-        for check in parameter.guards.get(skip..).unwrap_or(&[]) {
+        for check in param_guards.get(skip..).unwrap_or(&[]) {
             self.apply_static_check(env, check, &value, span);
         }
     }
@@ -1085,9 +1102,15 @@ impl Checker<'_> {
             {
                 aliases.insert(id, source);
             }
+            let param_guards: Vec<syntax::Path> = self
+                .ast(local.ctx.file)
+                .refined_named_guards_opt(parameter.ty)
+                .into_iter()
+                .cloned()
+                .collect();
             bindings.push(StaticBinding {
                 name,
-                guards: parameter.guards.clone(),
+                guards: param_guards,
                 input,
             });
         }

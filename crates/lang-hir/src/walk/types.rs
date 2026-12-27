@@ -166,7 +166,10 @@ impl Walk<'_> {
                     self.ty(*b);
                 }
                 if let Some(b) = base
-                    && let Type::Record { fields, .. } = &self.ast.ty(*b).value
+                    && let Type::Record { fields, .. } = &self
+                        .ast
+                        .ty(crate::Program::peel_refined_ty(self.ast, *b))
+                        .value
                     && !preds.is_empty()
                 {
                     self.frames.push(Frame {

@@ -61,7 +61,6 @@ pub(super) fn walk_stmt(
                 for &b in &g.bound {
                     walk_type(ctx, file_id, ast, src, b, true);
                 }
-                check_guard_paths(ctx, file_id, ast, src, g.name.span, &g.guards);
             }
             for p in &fun.signature.params {
                 if let Some(name) = &p.name
@@ -72,11 +71,6 @@ pub(super) fn walk_stmt(
                 if let Some(ty) = p.ty {
                     walk_type(ctx, file_id, ast, src, ty, false);
                 }
-                let guard_span =
-                    p.ty.map(|t| ast.ty(t).span)
-                        .or_else(|| p.name.as_ref().map(|n| n.span))
-                        .unwrap_or(span);
-                check_guard_paths(ctx, file_id, ast, src, guard_span, &p.guards);
                 if let Some(def) = p.default {
                     walk_expr(ctx, env, def, nesting);
                 }
@@ -84,19 +78,6 @@ pub(super) fn walk_stmt(
             if let Some(res) = fun.signature.result {
                 walk_type(ctx, file_id, ast, src, res, false);
             }
-            let res_guard_span = fun
-                .signature
-                .result
-                .map(|r| ast.ty(r).span)
-                .unwrap_or(fun.signature.arrow_span);
-            check_guard_paths(
-                ctx,
-                file_id,
-                ast,
-                src,
-                res_guard_span,
-                &fun.signature.guards,
-            );
             check_where_proof_parens(ctx, file_id, ast, src, &fun.signature.where_proofs);
             for &h in &fun.helpers {
                 walk_stmt(ctx, env, h, false, nesting);
@@ -148,9 +129,7 @@ pub(super) fn walk_stmt(
                 for &b in &g.bound {
                     walk_type(ctx, file_id, ast, src, b, true);
                 }
-                check_guard_paths(ctx, file_id, ast, src, g.name.span, &g.guards);
             }
-            check_guard_paths(ctx, file_id, ast, src, decl.name.span, &decl.guards);
             match &decl.definition {
                 lang_syntax::syntax::TypeDefinition::Data(t) => {
                     if decl.kind != lang_syntax::syntax::TypeKind::Alias
@@ -173,7 +152,6 @@ pub(super) fn walk_stmt(
                         for &b in &g.bound {
                             walk_type(ctx, file_id, ast, src, b, false);
                         }
-                        check_guard_paths(ctx, file_id, ast, src, g.name.span, &g.guards);
                     }
                     walk_expr(ctx, env, *e, 0);
                 }
@@ -249,7 +227,6 @@ pub(super) fn walk_stmt(
             let lang_syntax::syntax::Binding {
                 pattern,
                 ty,
-                guards,
                 value,
                 fallback,
                 is_meta,
@@ -269,7 +246,6 @@ pub(super) fn walk_stmt(
             if let Some(t) = ty {
                 walk_type(ctx, file_id, ast, src, *t, false);
             }
-            check_guard_paths(ctx, file_id, ast, src, span, guards);
             if let Some(v) = value {
                 walk_expr(ctx, env, *v, nesting);
             }
@@ -449,12 +425,10 @@ fn walk_type(
                 if let Some(t) = p.ty {
                     walk_type(ctx, file_id, ast, src, t, false);
                 }
-                check_guard_paths(ctx, file_id, ast, src, span, &p.guards);
             }
             if let Some(res) = sig.result {
                 walk_type(ctx, file_id, ast, src, res, in_angle);
             }
-            check_guard_paths(ctx, file_id, ast, src, span, &sig.guards);
         }
         Type::TypeFn { params, result, .. } => {
             if ctx.may_fire(&registry::EXCESSIVE_HIGHER_ORDER_TYPE_FN)
@@ -606,34 +580,6 @@ fn check_predicate_path_args(
                 GenericArg::Effect(..) | GenericArg::Mode(_) => {}
             }
         }
-    }
-}
-
-fn check_guard_paths(
-    ctx: &mut LintContext<'_>,
-    file_id: FileId,
-    ast: &Ast,
-    src: &str,
-    fallback_span: Span,
-    guards: &[lang_syntax::syntax::Path],
-) {
-    if guards.len() > 3 && ctx.may_fire(&registry::COMPLEX_REFINEMENT_CHAIN) {
-        let chain_span = guards
-            .first()
-            .zip(guards.last())
-            .map_or(fallback_span, |(first, last)| first.span.join(last.span));
-        ctx.report(
-            &registry::COMPLEX_REFINEMENT_CHAIN,
-            chain_span,
-            format!(
-                "refinement chain stacks {} `|>` predicates on a single slot",
-                guards.len()
-            ),
-        )
-        .with_help("extract a named semantic `type` alias or predicate for readability");
-    }
-    for path in guards {
-        check_predicate_path_args(ctx, file_id, ast, src, path);
     }
 }
 

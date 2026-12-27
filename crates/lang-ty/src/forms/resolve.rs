@@ -886,7 +886,7 @@ impl Checker<'_> {
             let value_param_count = match &decl.definition {
                 TypeDefinition::Function(ps, _) | TypeDefinition::BuiltinFunction(ps, _) => ps
                     .iter()
-                    .filter(|p| !p.bound.is_empty() || !p.guards.is_empty())
+                    .filter(|p| super::is_value_generic_param(p))
                     .count(),
                 _ => 0,
             };
@@ -1806,6 +1806,21 @@ impl Checker<'_> {
         BoolSingletonPred::Named { tf_id, value_args }
     }
 
+    pub(crate) fn resolve_refined_type_with_base(
+        &mut self,
+        env: &mut Env,
+        ty_id: TypeId,
+        base_ty: Ty,
+    ) -> Ty {
+        let node = self.ast(env.ctx.file).ty(ty_id).clone();
+        let Type::Refined(base_id, preds) = node.value else {
+            return base_ty;
+        };
+        let ty = self.resolve_refined_type_inner(env, base_id, base_ty, &preds);
+        self.types.insert(node.span, ty.clone());
+        ty
+    }
+
     #[inline(never)]
     fn resolve_refined_type(
         &mut self,
@@ -1845,6 +1860,17 @@ impl Checker<'_> {
         } else {
             Ty::Unknown
         };
+        self.resolve_refined_type_inner(env, base_id, base_ty, preds)
+    }
+
+    #[inline(never)]
+    fn resolve_refined_type_inner(
+        &mut self,
+        env: &mut Env,
+        base_id: Option<TypeId>,
+        base_ty: Ty,
+        preds: &[syntax::RefinementPred],
+    ) -> Ty {
         let mut cur = base_ty;
         let mut has_value_refinement = false;
         for pred in preds {
@@ -1915,7 +1941,9 @@ impl Checker<'_> {
                             .last()
                             .map(|s| s.arguments.as_slice())
                             .unwrap_or(&[]);
-                        self.check_static_proof_args(env, tf_id, angle_args, path.span, &cur);
+                        if !matches!(self.normalize(&cur), Ty::Unknown | Ty::Infer(_)) {
+                            self.check_static_proof_args(env, tf_id, angle_args, path.span, &cur);
+                        }
                         let value_args = self
                             .extract_static_proof_angle_args(env.ctx.file, tf_id, angle_args)
                             .unwrap_or_default();

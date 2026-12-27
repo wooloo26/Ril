@@ -367,7 +367,9 @@ pub(super) fn check_redundant_where_params(
                 if param.is_meta
                     || param.mode == Mode::Via
                     || param.default.is_some()
-                    || !param.guards.is_empty()
+                    || param
+                        .ty
+                        .is_some_and(|t| !ast.refined_named_guards(t).is_empty())
                 {
                     continue;
                 }

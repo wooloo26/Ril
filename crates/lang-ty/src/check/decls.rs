@@ -495,25 +495,11 @@ impl Checker<'_> {
             let mut helper_env = env.clone();
             self.statement(&mut helper_env, helper, false);
         }
-        for (index, (p, ty)) in fun
-            .signature
-            .params
-            .iter()
-            .zip(&call.parameters)
-            .enumerate()
-        {
-            if !p.is_meta {
-                let skip = if p.ty.is_some() {
-                    self.count_leading_type_pipe_guards(&p.guards)
-                } else {
-                    0
-                };
-                for guard in p.guards.get(skip..).unwrap_or(&[]) {
-                    self.check_guard(&mut local, guard, &ty.ty);
-                }
-                if let Some(default) = p.default {
-                    self.check_default_param_proofs(&mut local, fun, index, default);
-                }
+        for (index, p) in fun.signature.params.iter().enumerate() {
+            if !p.is_meta
+                && let Some(default) = p.default
+            {
+                self.check_default_param_proofs(&mut local, fun, index, default);
             }
         }
         self.seed_fn_param_proofs(&mut local, fun);
@@ -552,27 +538,7 @@ impl Checker<'_> {
                 }
             }
         }
-        let normalized = self.normalize(&call.result);
-        let return_subject = if let Some(inner) = normalized.as_option(self.hir) {
-            inner.clone()
-        } else if let Some((ok, _)) = normalized.as_result(self.hir) {
-            ok.clone()
-        } else {
-            normalized
-        };
-        local.fn_ctx_mut().return_proofs.clear();
         local.fn_ctx_mut().exit_where_proofs.clear();
-        let ret_skip = if fun.signature.result.is_some() {
-            self.count_leading_type_pipe_guards(&fun.signature.guards)
-        } else {
-            0
-        };
-        for guard in fun.signature.guards.get(ret_skip..).unwrap_or(&[]) {
-            self.check_guard(&mut local, guard, &return_subject);
-            if self.hir.resolve_static_proof_guard(guard).is_some() {
-                local.fn_ctx_mut().return_proofs.push(guard.clone());
-            }
-        }
         for wp in &fun.signature.where_proofs {
             self.check_where_proof_item(&mut local, wp);
             if let syntax::WhereProofKind::Exit(pred) = &wp.kind {
@@ -632,15 +598,10 @@ impl Checker<'_> {
                     }
                 }
             }
-            let result_has_refinement = matches!(
-                self.normalize(&call.result),
-                Ty::Refined(_, _) | Ty::Literal(_)
-            );
-            local.flags.checking_fn_tail = !local.fn_ctx.return_proofs.is_empty()
-                || !local.fn_ctx.exit_where_proofs.is_empty()
-                || result_has_refinement;
-            let body_expected = self.refine_expected_with_return_proofs(&local, &call.result);
-            self.expect(&mut local, body, &body_expected);
+            let result_has_refinement = Self::ty_contains_refinement(&self.normalize(&call.result));
+            local.flags.checking_fn_tail =
+                !local.fn_ctx.exit_where_proofs.is_empty() || result_has_refinement;
+            self.expect(&mut local, body, &call.result);
             local.flags.checking_fn_tail = false;
             if !local.flow.refinements.unpacked.is_empty() && !local.flags.shadow {
                 let mut exit_env = local.clone();
@@ -663,37 +624,6 @@ impl Checker<'_> {
             self.locals.captured_locals = prev_captured;
             self.locals.shared_escaped_locals = prev_shared_escaped;
         }
-    }
-
-    pub(crate) fn refine_expected_with_return_proofs(&mut self, env: &Env, base: &Ty) -> Ty {
-        let norm_base = self.normalize(base);
-        if Self::ty_contains_refinement(&norm_base) || env.fn_ctx.return_proofs.is_empty() {
-            return base.clone();
-        }
-        if !matches!(norm_base, Ty::Int | Ty::F32 | Ty::F64) {
-            return base.clone();
-        }
-        for guard in &env.fn_ctx.return_proofs {
-            if let Some(id) = self.hir.resolve_static_proof_guard(guard) {
-                let def = self.hir.definition(id);
-                let def_file = def.name.span.file;
-                if let Some(stmt) = def.stmt
-                    && let StmtKind::Type(decl) = &self.ast(def_file).stmt(stmt).value.kind
-                    && let TypeDefinition::Data(ty_id) = &decl.definition
-                    && decl.kind == syntax::TypeKind::Alias
-                    && self.hir.is_refinement_alias_ty(def_file, *ty_id)
-                {
-                    let mut alias_env = Env::new(def_file, def.scope);
-                    let resolved = self.type_expr(&mut alias_env, *ty_id);
-                    if resolved.erased_base() == norm_base
-                        && Self::ty_contains_refinement(&resolved)
-                    {
-                        return resolved;
-                    }
-                }
-            }
-        }
-        base.clone()
     }
 
     fn collect_captured_locals(
@@ -879,7 +809,6 @@ impl Checker<'_> {
                 let syntax::Binding {
                     pattern,
                     ty,
-                    guards,
                     value,
                     fallback,
                     is_meta,
@@ -896,46 +825,78 @@ impl Checker<'_> {
                 } else {
                     &mut *env
                 };
-                let (expect, guard_skip) = if let Some(ty) = ty {
+                let mut deferred_guard_only_ty: Option<syntax::TypeId> = None;
+                let expect = if let Some(ty) = ty {
                     self.reject_colon_refinement(local, *ty);
-                    let base_resolved = self.type_expr(local, *ty);
-                    let (resolved, consumed) =
-                        self.apply_type_pipe_guards(local, base_resolved, guards);
-                    if !local.flags.shadow {
-                        self.check_stable_refinements(
-                            &resolved,
-                            self.ast(local.ctx.file).ty(*ty).span,
-                        );
+                    let guard_only = match &self.ast(local.ctx.file).ty(*ty).value {
+                        syntax::Type::Refined(None, preds) if value.is_some() => {
+                            let inferred_base = match preds.first() {
+                                Some(syntax::RefinementPred::Range { start, end, .. }) => {
+                                    if self.range_endpoints_are_f64(local, *start, *end) {
+                                        Some(Ty::F64)
+                                    } else {
+                                        Some(Ty::Int)
+                                    }
+                                }
+                                Some(syntax::RefinementPred::Named(path)) => {
+                                    self.hir.resolve_static_proof_guard(path).and_then(|id| {
+                                        let angle_args: Vec<_> = path
+                                            .segments
+                                            .last()
+                                            .map(|s| s.arguments.clone())
+                                            .unwrap_or_default();
+                                        self.static_proof_subject_type(
+                                            local,
+                                            id,
+                                            &angle_args,
+                                            path.span,
+                                        )
+                                    })
+                                }
+                                _ => None,
+                            };
+                            Some(inferred_base)
+                        }
+                        _ => None,
+                    };
+                    match guard_only {
+                        Some(Some(base_ty)) => {
+                            let resolved = self.resolve_refined_type_with_base(local, *ty, base_ty);
+                            if !local.flags.shadow {
+                                self.check_stable_refinements(
+                                    &resolved,
+                                    self.ast(local.ctx.file).ty(*ty).span,
+                                );
+                            }
+                            Some(resolved)
+                        }
+                        Some(None) => {
+                            deferred_guard_only_ty = Some(*ty);
+                            None
+                        }
+                        None => {
+                            let resolved = self.type_expr(local, *ty);
+                            if !local.flags.shadow {
+                                self.check_stable_refinements(
+                                    &resolved,
+                                    self.ast(local.ctx.file).ty(*ty).span,
+                                );
+                            }
+                            Some(resolved)
+                        }
                     }
-                    (Some(resolved), consumed)
-                } else if let Some(first_guard) = guards.first()
-                    && let Some(tf_id) = self.hir.resolve_static_proof_guard(first_guard)
-                {
-                    let angle_args: Vec<syntax::GenericArg> = first_guard
-                        .segments
-                        .last()
-                        .map(|s| s.arguments.clone())
-                        .unwrap_or_default();
-                    (
-                        self.static_proof_subject_type(local, tf_id, &angle_args, first_guard.span),
-                        0,
-                    )
                 } else {
-                    (None, 0)
+                    None
                 };
-                let value_guards = guards.get(guard_skip..).unwrap_or(&[]);
-                let has_static_refinement = !value_guards.is_empty()
-                    || ty.is_some_and(|ty_id| {
-                        matches!(
-                            self.ast(local.ctx.file).ty(ty_id).value,
-                            syntax::Type::Refined(..)
-                        )
-                    });
+                let has_static_refinement = ty.is_some_and(|ty_id| {
+                    matches!(
+                        self.ast(local.ctx.file).ty(ty_id).value,
+                        syntax::Type::Refined(..)
+                    )
+                });
                 if fallback.is_some() && has_static_refinement {
-                    let diag_span = value_guards
-                        .first()
-                        .map(|g| g.span)
-                        .or_else(|| ty.map(|ty_id| self.ast(local.ctx.file).ty(ty_id).span))
+                    let diag_span = ty
+                        .map(|ty_id| self.ast(local.ctx.file).ty(ty_id).span)
                         .unwrap_or(node.span);
                     self.error(
                         Code::E0810,
@@ -957,12 +918,13 @@ impl Checker<'_> {
                 if is_top_const_binding && let Some(expr) = value {
                     self.allowed_static_init_expr = Some((local.ctx.file, *expr));
                 }
+                let mut expect = expect;
                 let inferred = match (value, &expect) {
                     (Some(expr), Some(ty)) => {
                         let res = self.receive(local, *expr, ty);
                         if !local.flags.shadow
                             && fallback.is_none()
-                            && matches!(self.normalize(ty), Ty::Refined(..) | Ty::Literal(_))
+                            && Self::ty_contains_refinement(&self.normalize(ty))
                         {
                             let expr_span = self.ast(local.ctx.file).expr(*expr).span;
                             self.verify_ty_refinements(
@@ -975,7 +937,33 @@ impl Checker<'_> {
                         }
                         res
                     }
-                    (Some(expr), None) => self.expr(local, *expr, None),
+                    (Some(expr), None) => {
+                        let res = self.expr(local, *expr, None);
+                        if let Some(ty_id) = deferred_guard_only_ty {
+                            let resolved =
+                                self.resolve_refined_type_with_base(local, ty_id, res.clone());
+                            if !local.flags.shadow {
+                                self.check_stable_refinements(
+                                    &resolved,
+                                    self.ast(local.ctx.file).ty(ty_id).span,
+                                );
+                                if fallback.is_none()
+                                    && Self::ty_contains_refinement(&self.normalize(&resolved))
+                                {
+                                    let expr_span = self.ast(local.ctx.file).expr(*expr).span;
+                                    self.verify_ty_refinements(
+                                        local,
+                                        *expr,
+                                        &resolved,
+                                        expr_span,
+                                        "binding value does not satisfy refined type",
+                                    );
+                                }
+                            }
+                            expect = Some(resolved);
+                        }
+                        res
+                    }
                     (None, Some(ty)) => ty.clone(),
                     (None, None) => Ty::Unknown,
                 };
@@ -1000,15 +988,6 @@ impl Checker<'_> {
                     }
                 }
                 let inferred = expect.unwrap_or(inferred);
-                if !value_guards.is_empty() {
-                    let guards_owned = value_guards.to_vec();
-                    for guard in &guards_owned {
-                        self.check_guard(local, guard, &inferred);
-                    }
-                    if let Some(val_expr) = value {
-                        self.verify_binding_proofs(local, &guards_owned, *val_expr);
-                    }
-                }
                 if fallback.is_none()
                     && !matches!(
                         self.ast(local.ctx.file).pattern(*pattern).value,
@@ -1062,12 +1041,13 @@ impl Checker<'_> {
                 {
                     meta_binding_val = Some((id, val));
                 }
-                self.pattern(local, *pattern, &inferred);
+                let pat_ty = if (storage.mode == Mode::Mut || storage.variable) && ty.is_none() {
+                    Self::strip_top_flow_guards(&inferred)
+                } else {
+                    inferred.clone()
+                };
+                self.pattern(local, *pattern, &pat_ty);
                 self.seed_binding_proofs(local, *pattern, *value, storage.variable);
-                if !value_guards.is_empty() {
-                    let guards_owned = value_guards.to_vec();
-                    self.seed_binding_guard_proofs(local, *pattern, &guards_owned);
-                }
                 let norm_inferred = self.normalize(&inferred);
                 let force_live = storage.variable
                     || storage.mode != Mode::Plain
@@ -1327,7 +1307,7 @@ impl Checker<'_> {
                                 self.normalize(&representation),
                                 Ty::Refined(..) | Ty::Literal(_)
                             );
-                            if !decl.guards.is_empty() || rep_has_refinement {
+                            if rep_has_refinement {
                                 let has_live = self.contains_live_member_schema_deep(
                                     &local,
                                     &representation,
@@ -1346,23 +1326,6 @@ impl Checker<'_> {
                                             Code::E0356,
                                             decl.name.span,
                                             "type with static invariant cannot contain mutable, var, ref, or live member storage unless mutable fields are 'sub'-sealed without 'ref' or '^mut' members",
-                                        );
-                                    }
-                                }
-                                for guard in &decl.guards {
-                                    if let Some(tf_id) = self.hir.resolve_static_proof_guard(guard)
-                                    {
-                                        self.check_static_proof_guard(
-                                            &mut local,
-                                            guard,
-                                            tf_id,
-                                            &representation,
-                                        );
-                                    } else {
-                                        self.error(
-                                            Code::E0306,
-                                            guard.span,
-                                            "type invariant must be a static proof type function",
                                         );
                                     }
                                 }

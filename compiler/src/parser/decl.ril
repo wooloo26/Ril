@@ -286,7 +286,7 @@ pkg fn parse_signature(
         ))
     }
     let base = Ty::parse_type_union(false)?
-    let (result, guards) = Ty::parse_guarded_type_slot(Some(base))?
+    let result = Ty::parse_refined_type_slot(Some(base))?
     Ok(Signature.{
         is_ctl: false,
         params,
@@ -297,7 +297,6 @@ pkg fn parse_signature(
         result_mode_span,
         result_sources,
         result,
-        guards,
         where_proofs: [],
     })
 }
@@ -340,24 +339,24 @@ pkg fn parse_parameter(named: bool, types_only: bool) @Parser -> new !<Parameter
         Kind::Primitive(_) | Kind::Ident(IdentKind::Pascal) -> true
         _ -> false
     }
-    let (ty, guards) = match {
+    let ty = match {
         (types_only && name == None && !State::is_text("|>")) || State::eat_text(":") -> {
             let base = Ty::parse_type_union(false)?
-            Ty::parse_guarded_type_slot(Some(base))?
+            Ty::parse_refined_type_slot(Some(base))?
         }
-        State::is_text("|>") -> Ty::parse_guarded_type_slot(None)?
+        State::is_text("|>") -> Ty::parse_refined_type_slot(None)?
         named && is_prim_or_pascal -> {
             State::require_text(":")?
-            Ty::parse_guarded_type_slot(None)?
+            Ty::parse_refined_type_slot(None)?
         }
-        _ -> Ty::parse_guarded_type_slot(None)?
+        _ -> Ty::parse_refined_type_slot(None)?
     }
     let default = if !types_only && State::eat_text("=") {
         Some(ParseExpr::parse_expr()?)
     } else {
         None
     }
-    Ok(Parameter.{ name, pattern: pat, is_meta, mode, mode_span, ty, guards, default })
+    Ok(Parameter.{ name, pattern: pat, is_meta, mode, mode_span, ty, default })
 }
 
 pkg fn parse_obligations(allow_method_up: bool = false) @Parser -> new !<Obligations, Diagnostic> {
@@ -564,11 +563,10 @@ pkg fn parse_type_decl(is_linear: bool, is_let: bool) @Parser -> new !<TypeDecl,
     let name = State::parse_name(Some(Word::Pascal), false)?
     var generics = ParsePath::parse_generics()?
     let cur_t = State::text()
-    let (kind, rep_vis, definition, guards): (
+    let (kind, rep_vis, definition): (
         TypeKind,
         RepVisibility,
         TypeDefinition,
-        []Path,
     ) = match {
         !is_linear && !is_let && State::eat_text("->") -> {
             State::skip_lines()
@@ -579,7 +577,6 @@ pkg fn parse_type_decl(is_linear: bool, is_let: bool) @Parser -> new !<TypeDecl,
                 TypeKind::Alias,
                 RepVisibility::Transparent,
                 TypeDefinition::BuiltinFunction(params, ret),
-                [],
             )
         }
         (is_linear || is_let) && State::is_text("->") -> return Err(Diag::error(
@@ -618,8 +615,7 @@ pkg fn parse_type_decl(is_linear: bool, is_let: bool) @Parser -> new !<TypeDecl,
                 let mut params: []GenericParam = []
                 recur @diverge {
                     let param = ParsePath::parse_generic_param()?
-                    if starts_with_ascii_lower(param.name.value) && len(param.bound) == 0 &&
-                        len(param.guards) == 0 {
+                    if starts_with_ascii_lower(param.name.value) && len(param.bound) == 0 {
                         return Err(Diag::error(
                             Code::E0544,
                             param.name.span,
@@ -656,7 +652,7 @@ pkg fn parse_type_decl(is_linear: bool, is_let: bool) @Parser -> new !<TypeDecl,
                 }
                 d
             }
-            (TypeKind::Alias, RepVisibility::Transparent, def, [])
+            (TypeKind::Alias, RepVisibility::Transparent, def)
         }
         cur_t == "{{" || cur_t == "sub" || cur_t == "pkg" -> {
             let body_start = State::cur_span()
@@ -678,7 +674,7 @@ pkg fn parse_type_decl(is_linear: bool, is_let: bool) @Parser -> new !<TypeDecl,
                             "sum types cannot carry static invariants",
                         ))
                     }
-                    (TypeKind::Alias, rv, TypeDefinition::Sum(variants), [])
+                    (TypeKind::Alias, rv, TypeDefinition::Sum(variants))
                 }
                 after_t == "(" -> parse_nominal_type_payload(rv, is_linear)?
                 State::at_kind(Kind::Newline) || State::at_kind(Kind::Eof) || after_t == ";" ||
@@ -692,7 +688,7 @@ pkg fn parse_type_decl(is_linear: bool, is_let: bool) @Parser -> new !<TypeDecl,
                                     "bodyless sealed 'sub' type declarations are only permitted in interface files",
                                 ))
                             }
-                            (TypeKind::Nominal, rv, TypeDefinition::Sealed, [])
+                            (TypeKind::Nominal, rv, TypeDefinition::Sealed)
                         }
                         RepVisibility::Package ->
                             return Err(Diag::error(
@@ -700,8 +696,7 @@ pkg fn parse_type_decl(is_linear: bool, is_let: bool) @Parser -> new !<TypeDecl,
                                 body_start,
                                 "bodyless sealed type must use 'sub', not 'pkg'",
                             ))
-                        RepVisibility::Transparent ->
-                            (TypeKind::Nominal, rv, TypeDefinition::Unit, [])
+                        RepVisibility::Transparent -> (TypeKind::Nominal, rv, TypeDefinition::Unit)
                     }
                 }
                 State::is_text("|>") -> return Err(Diag::error(
@@ -731,7 +726,7 @@ pkg fn parse_type_decl(is_linear: bool, is_let: bool) @Parser -> new !<TypeDecl,
                     "unit nominal type is already a value type; omit 'let'",
                 ))
             }
-            (TypeKind::Nominal, RepVisibility::Transparent, TypeDefinition::Unit, [])
+            (TypeKind::Nominal, RepVisibility::Transparent, TypeDefinition::Unit)
         }
         _ -> return Err(Diag::error(
             Code::E0120,
@@ -739,12 +734,12 @@ pkg fn parse_type_decl(is_linear: bool, is_let: bool) @Parser -> new !<TypeDecl,
             "nominal representations require tight parentheses, e.g. 'type Name(Underlying)' or 'type Name(.{{ ... }})'",
         ))
     }
-    Ok(TypeDecl.{ name, kind, rep_vis, is_linear, is_let, generics, definition, guards })
+    Ok(TypeDecl.{ name, kind, rep_vis, is_linear, is_let, generics, definition })
 }
 
 fn parse_nominal_type_payload(rv: RepVisibility, is_linear: bool)
     @Parser
-    -> new !<(TypeKind, RepVisibility, TypeDefinition, []Path), Diagnostic> {
+    -> new !<(TypeKind, RepVisibility, TypeDefinition), Diagnostic> {
     let opening = State::open_delim("(", ")", Layout::List)?
     State::skip_lines()
     if State::is_text("sub") || State::is_text("pkg") {
@@ -831,13 +826,12 @@ fn parse_nominal_type_payload(rv: RepVisibility, is_linear: bool)
         ))
     }
     let pipe_span = if State::is_text("|>") { Some(State::cur_span()) } else { None }
-    let (refined_ty, guards) = Ty::parse_guarded_type_slot(Some(ty))?
+    let refined_ty = Ty::parse_refined_type_slot(Some(ty))?
     let final_ty = refined_ty ?? ty
-    if is_linear && (pipe_span != None || len(guards) > 0) {
-        let err_sp = pipe_span ?? if len(guards) > 0 { guards[0].span } else { State::last_span() }
+    if is_linear && let Some(err_sp) = pipe_span {
         return Err(Diag::error(Code::E0120, err_sp, "linear types cannot carry static invariants"))
     }
-    Ok(TypeKind::Nominal, rv, TypeDefinition::Data(final_ty), guards)
+    Ok(TypeKind::Nominal, rv, TypeDefinition::Data(final_ty))
 }
 
 fn parse_data_type_definition() @Parser -> new !<TypeDefinition, Diagnostic> {

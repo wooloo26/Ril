@@ -123,7 +123,6 @@ pub(super) struct FnCtx {
     pub(super) expected_return: Option<Ty>,
     pub(super) inferred_return: Option<usize>,
     pub(super) return_scope: Option<Span>,
-    pub(super) return_proofs: Vec<syntax::Path>,
     pub(super) exit_where_proofs: Vec<syntax::RefinementPred>,
     pub(super) active_handler_return_proofs: Option<CtlResumeProof>,
     pub(super) ctl_resume_proofs: HashMap<DefinitionId, CtlResumeProof>,

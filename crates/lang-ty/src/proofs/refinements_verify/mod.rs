@@ -507,6 +507,173 @@ impl Checker<'_> {
                             span,
                             ..
                         } => {
+                            let lowered_opt = if !self.tf_needs_call_specialization(*tf_id) {
+                                self.lower_type_fn(*tf_id).ok()
+                            } else {
+                                None
+                            };
+                            // Case 1: Subject-independent unconditional postcondition (e.g. `Always<cond>`).
+                            if let Some(ref lowered) = lowered_opt
+                                && !lowered.pred.mentions_param0()
+                            {
+                                let mut arg_vals = Vec::with_capacity(1 + value_args.len());
+                                arg_vals.push(ProofArgVal::Const(0));
+                                let mut ok = true;
+                                for opt in value_args {
+                                    if let Some(v) = self.guard_arg_for_env(env, *file, *opt) {
+                                        arg_vals.push(v);
+                                    } else {
+                                        ok = false;
+                                        break;
+                                    }
+                                }
+                                if ok {
+                                    let mut scratch = env.flow.refinements.dbm.clone();
+                                    let entailed = self
+                                        .instantiate_proof_pred(
+                                            env,
+                                            &mut scratch,
+                                            &lowered.pred,
+                                            &arg_vals,
+                                        )
+                                        .is_some_and(|goal| scratch.entails(&goal));
+                                    if !entailed {
+                                        let tf_name = self.hir.definition(*tf_id).name.value.clone();
+                                        let mut diag = Diagnostic::error(
+                                            failure_code,
+                                            report_span,
+                                            format!("{msg_prefix} '{tf_name}'"),
+                                        );
+                                        if !self.hir.is_stdlib_file(span.file) {
+                                            diag = diag.with_label(
+                                                *span,
+                                                "required by this static proof",
+                                            );
+                                        }
+                                        self.diagnostics.push(diag);
+                                    }
+                                }
+                                continue;
+                            }
+                            // Case 2: Boolean-subject proof (e.g. `IffIn`, `IffFinite`, `IffNaN`, `ImpliesAtLeastLen`).
+                            if let Some(ref lowered) = lowered_opt
+                                && lowered.pred.mentions_param0_as_bool()
+                            {
+                                let goal_true = lowered.pred.subst_param0_bool(true);
+                                let goal_false = lowered.pred.subst_param0_bool(false);
+                                let mut arg_vals = Vec::with_capacity(1 + value_args.len());
+                                arg_vals.push(ProofArgVal::Const(0));
+                                let mut ok = true;
+                                for opt in value_args {
+                                    if let Some(v) = self.guard_arg_for_env(env, *file, *opt) {
+                                        arg_vals.push(v);
+                                    } else {
+                                        ok = false;
+                                        break;
+                                    }
+                                }
+                                if ok {
+                                    let tf_name = self.hir.definition(*tf_id).name.value.clone();
+                                    if goal_true != ProofPred::True {
+                                        let mut true_env = env.clone();
+                                        self.relate(&mut true_env, expr, true);
+                                        let mut true_scratch = true_env.flow.refinements.dbm.clone();
+                                        let direct_true_ok = self
+                                            .instantiate_proof_pred(
+                                                &true_env,
+                                                &mut true_scratch,
+                                                &goal_true,
+                                                &arg_vals,
+                                            )
+                                            .is_some_and(|p| true_scratch.entails(&p));
+                                        let true_ok = if direct_true_ok {
+                                            true
+                                        } else {
+                                            let mut cp_scratch = env.flow.refinements.dbm.clone();
+                                            if let Some(inst_ret) =
+                                                self.lower_expr_to_pred(env, &mut cp_scratch, expr)
+                                                && let Some(inst_true) = self.instantiate_proof_pred(
+                                                    env,
+                                                    &mut cp_scratch,
+                                                    &goal_true,
+                                                    &arg_vals,
+                                                )
+                                            {
+                                                cp_scratch.entails_under(&inst_ret, &inst_true)
+                                            } else {
+                                                false
+                                            }
+                                        };
+                                        if !true_ok {
+                                            let mut diag = Diagnostic::error(
+                                                failure_code,
+                                                report_span,
+                                                format!(
+                                                    "true return path does not satisfy static proof '{tf_name}'"
+                                                ),
+                                            );
+                                            if !self.hir.is_stdlib_file(span.file) {
+                                                diag = diag.with_label(
+                                                    *span,
+                                                    "required by this static proof",
+                                                );
+                                            }
+                                            self.diagnostics.push(diag);
+                                        }
+                                    }
+                                    if goal_false != ProofPred::True {
+                                        let mut false_env = env.clone();
+                                        self.relate(&mut false_env, expr, false);
+                                        let mut false_scratch =
+                                            false_env.flow.refinements.dbm.clone();
+                                        let direct_false_ok = self
+                                            .instantiate_proof_pred(
+                                                &false_env,
+                                                &mut false_scratch,
+                                                &goal_false,
+                                                &arg_vals,
+                                            )
+                                            .is_some_and(|p| false_scratch.entails(&p));
+                                        let false_ok = if direct_false_ok {
+                                            true
+                                        } else {
+                                            let mut cp_scratch = env.flow.refinements.dbm.clone();
+                                            if let Some(inst_ret) =
+                                                self.lower_expr_to_pred(env, &mut cp_scratch, expr)
+                                                && let Some(inst_false) = self
+                                                    .instantiate_proof_pred(
+                                                        env,
+                                                        &mut cp_scratch,
+                                                        &goal_false,
+                                                        &arg_vals,
+                                                    )
+                                            {
+                                                cp_scratch
+                                                    .entails_under(&inst_false.negate(), &inst_ret)
+                                            } else {
+                                                false
+                                            }
+                                        };
+                                        if !false_ok {
+                                            let mut diag = Diagnostic::error(
+                                                failure_code,
+                                                report_span,
+                                                format!(
+                                                    "false return path does not satisfy static proof '{tf_name}'"
+                                                ),
+                                            );
+                                            if !self.hir.is_stdlib_file(span.file) {
+                                                diag = diag.with_label(
+                                                    *span,
+                                                    "required by this static proof",
+                                                );
+                                            }
+                                            self.diagnostics.push(diag);
+                                        }
+                                    }
+                                }
+                                continue;
+                            }
                             let mut scratch = env.flow.refinements.dbm.clone();
                             let subject_val = if let Some(call_proofs) =
                                 env.flow.refinements.call_proofs.get(&expr).cloned()
@@ -744,6 +911,15 @@ impl Checker<'_> {
                 }) =>
             {
                 let expr_span = self.ast(env.ctx.file).expr(expr).span;
+                // `None` vacuously satisfies any `Option` payload refinement.
+                if norm.is_option(self.hir)
+                    && let Expr::Path(path) = &self.ast(env.ctx.file).expr(expr).value
+                    && let Some(vid) = self.resolve(path.span)
+                    && let lang_hir::DefinitionKind::Variant(_) = self.hir.definition(vid).kind
+                    && self.hir.definition(vid).name.value == "None"
+                {
+                    return;
+                }
                 // Direct `Some(e)` / `Ok(e)` / `Err(e)` constructor calls: verify payload expr directly.
                 if let Expr::Call { callee, args } = self.ast(env.ctx.file).expr(expr).value.clone()
                     && let Expr::Path(path) = &self.ast(env.ctx.file).expr(callee).value
@@ -787,10 +963,17 @@ impl Checker<'_> {
                     && let Ty::Adt(actual_adt) = self.normalize(&actual_ty)
                     && actual_adt.definition == expected_adt.definition
                 {
-                    for (a_arg, e_arg) in actual_adt
+                    let is_fallible = norm.is_option(self.hir) || norm.is_result(self.hir);
+                    let call_proofs = if is_fallible {
+                        env.flow.refinements.call_proofs.get(&expr).cloned()
+                    } else {
+                        None
+                    };
+                    for (idx, (a_arg, e_arg)) in actual_adt
                         .arguments
                         .iter()
                         .zip(&expected_adt.arguments)
+                        .enumerate()
                     {
                         if let (
                             crate::GenericValue::Type(at),
@@ -798,14 +981,65 @@ impl Checker<'_> {
                         ) = (a_arg, e_arg)
                             && Self::ty_contains_refinement(et)
                         {
-                            self.verify_ty_refinement_subsumption(
-                                env,
-                                at,
-                                et,
-                                report_span,
-                                msg_prefix,
-                                failure_code,
-                            );
+                            if idx == 0
+                                && is_fallible
+                                && let Some(ref cps) = call_proofs
+                                && cps.iter().any(|cp| cp.is_payload)
+                            {
+                                let norm_actual = self.normalize(at);
+                                let norm_expected = self.normalize(et);
+                                if !self.equiv(env, &norm_actual, &norm_expected)
+                                    && norm_actual != Ty::Never
+                                {
+                                    let mut scratch = env.flow.refinements.dbm.clone();
+                                    let sym = scratch.fresh_temp();
+                                    self.constrain_atom_from_ty(
+                                        env.dbm_ctx(),
+                                        &mut scratch,
+                                        &sym,
+                                        &norm_actual,
+                                    );
+                                    for cp in cps {
+                                        if !cp.is_payload {
+                                            continue;
+                                        }
+                                        if let Some(pred) = cp.pred.map_atoms(&mut |ra| match ra {
+                                            super::ReturnAtom::SubjectVal(p) if p.is_empty() => {
+                                                Some(sym.clone())
+                                            }
+                                            super::ReturnAtom::SubjectLen(p) if p.is_empty() => {
+                                                Some(sym.clone())
+                                            }
+                                            super::ReturnAtom::Caller(a) => Some(a.clone()),
+                                            _ => None,
+                                        }) {
+                                            scratch.assume(&pred);
+                                        }
+                                    }
+                                    self.verify_ty_refinements_on_atom(
+                                        env,
+                                        &scratch,
+                                        sym,
+                                        Some(&norm_actual),
+                                        &norm_expected,
+                                        super::ProofReport {
+                                            report_span,
+                                            guard_span: report_span,
+                                            msg_prefix,
+                                            failure_code,
+                                        },
+                                    );
+                                }
+                            } else {
+                                self.verify_ty_refinement_subsumption(
+                                    env,
+                                    at,
+                                    et,
+                                    report_span,
+                                    msg_prefix,
+                                    failure_code,
+                                );
+                            }
                         }
                     }
                 }

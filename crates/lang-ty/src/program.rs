@@ -380,11 +380,22 @@ impl TypedProgram {
             return false;
         };
         let ast = &self.hir.file(def.name.span.file).ast;
-        let has_guards = matches!(
+        let has_ast_invariant = matches!(
             &ast.stmt(stmt).value.kind,
-            lang_syntax::syntax::StmtKind::Type(decl) if !decl.guards.is_empty()
+            lang_syntax::syntax::StmtKind::Type(decl)
+                if matches!(
+                    decl.definition,
+                    lang_syntax::syntax::TypeDefinition::Data(ty_id)
+                        if matches!(
+                            ast.ty(ty_id).value,
+                            lang_syntax::syntax::Type::Refined(..)
+                                | lang_syntax::syntax::Type::Range { .. }
+                                | lang_syntax::syntax::Type::Literal(_)
+                                | lang_syntax::syntax::Type::TypeSet(_)
+                        )
+                )
         );
-        has_guards
+        has_ast_invariant
             || self
                 .adts
                 .nominal_layouts
@@ -1133,7 +1144,14 @@ impl TypedProgram {
         }
         let mut cur = ty.clone();
         let mut active: Vec<Arc<Adt>> = Vec::new();
-        while let Ty::Adt(adt) = &cur {
+        loop {
+            if let Ty::Refined(base, _) = cur {
+                cur = *base;
+                continue;
+            }
+            let Ty::Adt(adt) = cur else {
+                break;
+            };
             if adt.is_linear || self.imported.must_consume.contains(&adt.definition) {
                 return true;
             }
@@ -1144,15 +1162,15 @@ impl TypedProgram {
                 .iter()
                 .rev()
                 .find(|outer| outer.definition == adt.definition)
-                .is_some_and(|outer| !nested_type_argument(outer, adt))
+                .is_some_and(|outer| !nested_type_argument(outer, &adt))
             {
                 break;
             }
-            active.push(Arc::clone(adt));
+            active.push(Arc::clone(&adt));
             if self.hir.unit_constructor(adt.definition) {
                 return false;
             }
-            let Some(rep) = self.nominal_layout(adt) else {
+            let Some(rep) = self.nominal_layout(&adt) else {
                 break;
             };
             cur = rep;
@@ -1174,6 +1192,7 @@ impl TypedProgram {
             Ty::Param(id) => {
                 out.insert(*id);
             }
+            Ty::Refined(base, _) => self.collect_type_params_inner(base, out, seen),
             Ty::Array(item) => self.collect_type_params_inner(&item.ty, out, seen),
             Ty::Map(k, v) => {
                 self.collect_type_params_inner(k, out, seen);
@@ -1228,6 +1247,7 @@ impl TypedProgram {
         ) -> bool {
             match ty {
                 Ty::Param(id) => *id == target,
+                Ty::Refined(base, _) => walk(program, base, target, active, visited),
                 Ty::Callable(_) => false,
                 Ty::Array(item) => walk(program, &item.ty, target, active, visited),
                 Ty::Map(k, v) => {

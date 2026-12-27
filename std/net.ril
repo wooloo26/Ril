@@ -56,7 +56,7 @@ pub fn err_message(err: Error) @gc -> str {
 }
 
 -- IP/hostname and TCP/UDP port address.
-pub let type SocketAddr(.{ host: str, port: int } |> 0 <= port && port <= 65535)
+pub let type SocketAddr(.{ host: str, port: int }) |> 0 <= port && port <= 65535
 
 -- Received UDP datagram payload paired with the sender's `SocketAddr`.
 pub let type UdpPacket(.{ data: bytes, from: SocketAddr })

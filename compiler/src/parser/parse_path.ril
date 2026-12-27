@@ -624,13 +624,11 @@ pkg fn parse_generic_param() @Parser -> new !<GenericParam, Diagnostic> {
             name,
             is_effect: true,
             bound: [],
-            guards: [],
             default,
         })
     }
     let name = State::parse_name(None, false)?
     let mut bound: []TypeId = []
-    var guards: []Path = []
     if State::eat_text(":") {
         let cur_t = State::text()
         if cur_t == "@" || cur_t == "&" {
@@ -650,18 +648,20 @@ pkg fn parse_generic_param() @Parser -> new !<GenericParam, Diagnostic> {
         }
     }
     if State::is_text("|>") {
-        let base = if len(ref bound) == 1 { Some(bound[0]) } else { None }
-        let (refined, parsed_guards) = Ty::parse_guarded_type_slot(base)?
-        guards = parsed_guards
-        if let Some(ref_ty) = refined {
-            let nb = len(ref bound)
-            match {
-                nb == 1 -> {
-                    bound[0] = ref_ty
-                }
-                nb == 0 -> Array::push(mut bound, ref_ty)
-                _ -> ()
+        let nb = len(ref bound)
+        let base: ?TypeId = match {
+            nb > 1 -> {
+                let first_sp = Parser::ty(bound[0]).span
+                let last_sp = Parser::ty(bound[nb - 1]).span
+                let members = clone(ref bound)
+                Array::clear(mut bound)
+                Some(Parser::add_ty(Spans::join(first_sp, last_sp), TypeNode::TypeSet(members)))
             }
+            nb == 1 -> Array::pop(mut bound)
+            _ -> None
+        }
+        if let Some(ref_ty) = Ty::parse_refined_type_slot(base)? {
+            Array::push(mut bound, ref_ty)
         }
     }
     let default = if State::eat_text("=") {
@@ -669,7 +669,7 @@ pkg fn parse_generic_param() @Parser -> new !<GenericParam, Diagnostic> {
     } else {
         None
     }
-    Ok(GenericParam.{ name, is_effect: false, bound, guards, default })
+    Ok(GenericParam.{ name, is_effect: false, bound, default })
 }
 
 fn at_generic_arg_delim() @Parser -> bool {

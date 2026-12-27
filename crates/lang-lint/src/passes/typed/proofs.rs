@@ -52,10 +52,17 @@ fn static_proof_uniquely_determines_subject(typed: &TypedProgram, tf_id: Definit
         return false;
     };
     if subject.bound.is_empty() {
-        return subject
-            .guards
+        return false;
+    }
+    if let [only] = subject.bound.as_slice()
+        && let Type::Refined(None, preds) = &file.ast.ty(*only).value
+    {
+        return preds
             .first()
-            .and_then(|g| typed.hir.resolve_static_proof_guard(g))
+            .and_then(|pred| match pred {
+                RefinementPred::Named(g) => typed.hir.resolve_static_proof_guard(g),
+                _ => None,
+            })
             .is_some_and(|inner| {
                 inner != tf_id && static_proof_uniquely_determines_subject(typed, inner)
             });
@@ -422,14 +429,10 @@ fn check_between_guard(
     });
 }
 
-fn leading_named_guard_for_slot<'a>(
-    ast: &'a Ast,
+fn leading_named_guard_for_slot(
+    ast: &Ast,
     ty: Option<TypeId>,
-    guards: &'a [lang_syntax::syntax::Path],
-) -> Option<(TypeId, &'a lang_syntax::syntax::Path)> {
-    if let (Some(ty_id), Some(first_guard)) = (ty, guards.first()) {
-        return Some((ty_id, first_guard));
-    }
+) -> Option<(TypeId, &lang_syntax::syntax::Path)> {
     if let Some(ty_id) = ty
         && let Type::Refined(Some(base_id), preds) = &ast.ty(ty_id).value
         && let Some(RefinementPred::Named(first_guard)) = preds.first()
@@ -531,32 +534,6 @@ pub(super) fn check_type_level_proof_lints(ctx: &mut LintContext<'_>, env: Typed
                         if self.want_redundant {
                             check_redundant_param_proof_base_types(self.ctx, self.env, &sig.params);
                         }
-                        if self.want_between {
-                            for p in &sig.params {
-                                for g in &p.guards {
-                                    check_between_guard(
-                                        self.ctx,
-                                        self.env.typed,
-                                        self.env.file_id,
-                                        ast,
-                                        self.env.src,
-                                        g,
-                                        false,
-                                    );
-                                }
-                            }
-                            for g in &sig.guards {
-                                check_between_guard(
-                                    self.ctx,
-                                    self.env.typed,
-                                    self.env.file_id,
-                                    ast,
-                                    self.env.src,
-                                    g,
-                                    false,
-                                );
-                            }
-                        }
                     }
                     Type::Record { fields, .. } if self.want_redundant => {
                         for f in fields {
@@ -564,7 +541,7 @@ pub(super) fn check_type_level_proof_lints(ctx: &mut LintContext<'_>, env: Typed
                                 continue;
                             }
                             if let Some((base_id, first_guard)) =
-                                leading_named_guard_for_slot(ast, Some(f.ty), &[])
+                                leading_named_guard_for_slot(ast, Some(f.ty))
                                 && is_plain_unrefined_base_type(self.env.typed, ast, base_id)
                                 && let Some(tf_id) =
                                     self.env.typed.hir.resolve_static_proof_guard(first_guard)
@@ -648,8 +625,7 @@ pub(super) fn check_type_level_proof_lints(ctx: &mut LintContext<'_>, env: Typed
             if self.want_redundant
                 && !self.ctx.is_in_pruned_meta_branch(node.span)
                 && let Pattern::Typed { pattern: inner, ty } = &node.value
-                && let Some((base_id, first_guard)) =
-                    leading_named_guard_for_slot(ast, Some(*ty), &[])
+                && let Some((base_id, first_guard)) = leading_named_guard_for_slot(ast, Some(*ty))
                 && is_plain_unrefined_base_type(self.env.typed, ast, base_id)
                 && let Some(tf_id) = self.env.typed.hir.resolve_static_proof_guard(first_guard)
                 && static_proof_uniquely_determines_subject(self.env.typed, tf_id)
@@ -738,9 +714,7 @@ fn check_redundant_param_proof_base_types(
         src,
     } = env;
     for param in params {
-        let Some((base_id, first_guard)) =
-            leading_named_guard_for_slot(ast, param.ty, &param.guards)
-        else {
+        let Some((base_id, first_guard)) = leading_named_guard_for_slot(ast, param.ty) else {
             continue;
         };
         if !is_plain_unrefined_base_type(typed, ast, base_id) {
@@ -822,12 +796,7 @@ pub(super) fn check_redundant_proof_base_types(
     env: TypedEnv<'_>,
     fun: &Function,
 ) {
-    let TypedEnv {
-        typed,
-        file_id,
-        ast,
-        src,
-    } = env;
+    let TypedEnv { typed, file_id, .. } = env;
     if ctx.may_fire(&registry::PREFER_RANGE_TYPE_OVER_BETWEEN) {
         let file_path = typed
             .hir
@@ -836,14 +805,6 @@ pub(super) fn check_redundant_proof_base_types(
             .to_string_lossy()
             .replace('\\', "/");
         if !file_path.ends_with("std/prim.ril") {
-            for param in &fun.signature.params {
-                for guard in &param.guards {
-                    check_between_guard(ctx, typed, file_id, ast, src, guard, false);
-                }
-            }
-            for guard in &fun.signature.guards {
-                check_between_guard(ctx, typed, file_id, ast, src, guard, false);
-            }
             check_between_in_where_proofs(ctx, env, &fun.signature.where_proofs);
         }
     }
@@ -859,7 +820,6 @@ pub(super) fn check_redundant_binding_proof_base_type(
     env: TypedEnv<'_>,
     pattern: lang_syntax::syntax::PatternId,
     ty: Option<lang_syntax::syntax::TypeId>,
-    guards: &[lang_syntax::syntax::Path],
 ) {
     let TypedEnv {
         typed,
@@ -867,23 +827,10 @@ pub(super) fn check_redundant_binding_proof_base_type(
         ast,
         src,
     } = env;
-    if ctx.may_fire(&registry::PREFER_RANGE_TYPE_OVER_BETWEEN) {
-        let file_path = typed
-            .hir
-            .file(file_id)
-            .path
-            .to_string_lossy()
-            .replace('\\', "/");
-        if !file_path.ends_with("std/prim.ril") {
-            for guard in guards {
-                check_between_guard(ctx, typed, file_id, ast, src, guard, false);
-            }
-        }
-    }
     if !ctx.may_fire(&registry::REDUNDANT_PROOF_BASE_TYPE) {
         return;
     }
-    let Some((base_id, first_guard)) = leading_named_guard_for_slot(ast, ty, guards) else {
+    let Some((base_id, first_guard)) = leading_named_guard_for_slot(ast, ty) else {
         return;
     };
     if !is_plain_unrefined_base_type(typed, ast, base_id) {
@@ -956,7 +903,7 @@ pub(super) fn check_redundant_generic_proof_base_types(
             continue;
         }
         let Some((base_id, first_guard)) =
-            leading_named_guard_for_slot(ast, param.bound.first().copied(), &param.guards)
+            leading_named_guard_for_slot(ast, param.bound.first().copied())
         else {
             continue;
         };
@@ -1128,7 +1075,7 @@ pub(super) fn check_proof_placement(
                 let Some(this_def) = typed.hir.def_by_name_span(name.span) else {
                     continue;
                 };
-                for guard in &param.guards {
+                for guard in ast.refined_named_guards_opt(param.ty) {
                     let Some(last_seg) = guard.segments.last() else {
                         continue;
                     };
@@ -1691,7 +1638,11 @@ pub(super) fn check_redundant_type_fn_generic(
     let body_span = ast.expr(body).span;
 
     for tp in type_params {
-        if tp.is_effect || !tp.guards.is_empty() || tp.default.is_some() || tp.bound.is_empty() {
+        if tp.is_effect
+            || !ast.generic_param_named_guards(tp).is_empty()
+            || tp.default.is_some()
+            || tp.bound.is_empty()
+        {
             continue;
         }
         let is_domain = tp.bound.len() > 1
@@ -1713,9 +1664,6 @@ pub(super) fn check_redundant_type_fn_generic(
         for p in params {
             for &b in &p.bound {
                 collect_refs_in_span(typed, ast.ty(b).span, tp_def_id, &mut refs);
-            }
-            for g in &p.guards {
-                collect_refs_in_span(typed, g.span, tp_def_id, &mut refs);
             }
             if let Some(d) = &p.default {
                 let d_span = match d {

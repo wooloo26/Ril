@@ -151,6 +151,36 @@ impl Ast {
         self.types.iter()
     }
 
+    pub fn refined_named_guards(&self, ty: TypeId) -> Vec<&Path> {
+        fn collect<'a>(ast: &'a Ast, ty: TypeId, out: &mut Vec<&'a Path>) {
+            if let Type::Refined(base, preds) = &ast.ty(ty).value {
+                if let Some(b) = base {
+                    collect(ast, *b, out);
+                }
+                for pred in preds {
+                    if let RefinementPred::Named(path) = pred {
+                        out.push(path);
+                    }
+                }
+            }
+        }
+        let mut out = Vec::new();
+        collect(self, ty, &mut out);
+        out
+    }
+
+    pub fn refined_named_guards_opt(&self, ty: Option<TypeId>) -> Vec<&Path> {
+        ty.map_or_else(Vec::new, |id| self.refined_named_guards(id))
+    }
+
+    pub fn generic_param_named_guards(&self, param: &GenericParam) -> Vec<&Path> {
+        let mut out = Vec::new();
+        for &b in &param.bound {
+            out.extend(self.refined_named_guards(b));
+        }
+        out
+    }
+
     pub fn slice_parts<'a>(
         &self,
         items: &'a [PatternId],
@@ -217,7 +247,6 @@ pub struct GenericParam {
     pub name: Name,
     pub is_effect: bool,
     pub bound: Vec<TypeId>,
-    pub guards: Vec<Path>,
     pub default: Option<GenericArg>,
 }
 
@@ -321,7 +350,6 @@ pub struct Parameter {
     pub mode: Mode,
     pub mode_span: Option<Span>,
     pub ty: Option<TypeId>,
-    pub guards: Vec<Path>,
     pub default: Option<ExprId>,
 }
 
@@ -461,7 +489,6 @@ pub struct Signature {
     pub result_mode_span: Option<Span>,
     pub result_sources: Vec<Name>,
     pub result: Option<TypeId>,
-    pub guards: Vec<Path>,
     pub where_proofs: Vec<WhereProof>,
 }
 
@@ -496,7 +523,6 @@ pub struct TypeDecl {
     pub is_let: bool,
     pub generics: Vec<GenericParam>,
     pub definition: TypeDefinition,
-    pub guards: Vec<Path>,
     /// Span covering the representation body (`(...)` for nominal data types, `[sub|pkg] { ... }` for sum types).
     pub body_span: Option<Span>,
 }
@@ -570,7 +596,6 @@ pub struct Binding {
     pub storage: Storage,
     pub pattern: PatternId,
     pub ty: Option<TypeId>,
-    pub guards: Vec<Path>,
     pub value: Option<ExprId>,
     pub fallback: Option<ExprId>,
     pub is_meta: bool,

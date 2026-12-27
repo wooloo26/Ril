@@ -129,11 +129,11 @@ pub(super) fn fn_is_meta_or_has_proofs(
             fun.is_meta
                 || fun.signature.is_ctl
                 || !fun.signature.where_proofs.is_empty()
-                || fun
-                    .signature
-                    .params
-                    .iter()
-                    .any(|p| !p.guards.is_empty() || p.default.is_some())
+                || fun.signature.params.iter().any(|p| {
+                    p.default.is_some()
+                        || p.ty
+                            .is_some_and(|t| !ast.refined_named_guards(t).is_empty())
+                })
         }
         _ => true,
     }

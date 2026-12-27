@@ -29,6 +29,27 @@ impl Checker<'_> {
         )
     }
 
+    pub(crate) fn strip_top_flow_guards(ty: &Ty) -> Ty {
+        match ty {
+            Ty::Refined(base, refs) => {
+                let kept: Vec<_> = refs
+                    .iter()
+                    .filter(|r| {
+                        !matches!(
+                            r,
+                            crate::TypeRefinement::NamedGuard { .. }
+                                | crate::TypeRefinement::ExprGuard { .. }
+                                | crate::TypeRefinement::Pred(_)
+                        )
+                    })
+                    .cloned()
+                    .collect();
+                Ty::with_refinements(Self::strip_top_flow_guards(base), kept)
+            }
+            other => other.clone(),
+        }
+    }
+
     pub(crate) fn violates_mutable_refinement_invariance(
         &mut self,
         env: &Env,

@@ -186,13 +186,12 @@ pub(super) fn walk_stmt(
             let lang_syntax::syntax::Binding {
                 pattern,
                 ty,
-                guards,
                 fallback,
                 ..
             } = binding.as_ref();
             let val_id = &val_id;
             exprs::walk_pattern(ctx, env, *pattern);
-            proofs::check_redundant_binding_proof_base_type(ctx, env, *pattern, *ty, guards);
+            proofs::check_redundant_binding_proof_base_type(ctx, env, *pattern, *ty);
             // `zero_binding_let`: non-wildcard irrefutable `let` pattern that introduces no names
             // (exempting unit must-consume linear types consumed by pattern, e.g. `let Token = ...`).
             if fallback.is_none()
@@ -274,8 +273,7 @@ pub(super) fn walk_stmt(
                     spanned.span,
                     "`let x = match ...` with a diverging fallback arm can use `let ... else`",
                 );
-                if guards.is_empty()
-                    && ty.is_none()
+                if ty.is_none()
                     && let Some(stmt_src) = src.get(spanned.span.start..spanned.span.end)
                     && !stmt_src.contains("--")
                     && let Some(ret_name) = p.segments.first().map(|s| s.name.value.as_str())

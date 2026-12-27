@@ -82,11 +82,11 @@ where -> Prim::Len<xs> == Prim::Len<Prim::Pre<xs>> + 1
 
 -- Removes and returns the last element of `xs`, or `None` if empty.
 -- Supports destructive extraction from arrays holding must-consume values.
-pub fn pop<T>(mut xs: [via]T) @gc -> new (?T |> PopResult<xs>)
+pub fn pop<T>(mut xs: [via]T) @gc -> new ?T |> PopResult<xs>
 
 -- Removes and returns the first element of `xs`, or `None` if empty.
 -- Supports destructive extraction from arrays holding must-consume values.
-pub fn pop_front<T>(mut xs: [via]T) @gc -> new (?T |> PopResult<xs>) {
+pub fn pop_front<T>(mut xs: [via]T) @gc -> new ?T |> PopResult<xs> {
     if Prim::len(ref xs) == 0 {
         None
     } else {
@@ -268,7 +268,7 @@ where
 }
 
 -- Returns the 0-based index of the first element equal to `target`, or `None`.
-pub fn index_of<T>(via xs: [via]T, via target: T) -> new ?U62 |> InBounds<xs> {
+pub fn index_of<T>(via xs: [via]T, via target: T) -> new ?(U62 |> InBounds<xs>) {
     recur 0..Prim::len(xs) as i {
         if xs[i] == target {
             Some(i)
@@ -283,7 +283,7 @@ pub fn index_of<T>(via xs: [via]T, via target: T) -> new ?U62 |> InBounds<xs> {
 -- Binary searches sorted `xs` using `cmp(elem)` (`Ordering::Less` when `elem < target`).
 -- Returns `Ok(index)` on match or `Err(insert_pos)` where a matching element would be inserted.
 pub fn binary_search_by<T>(via xs: []T, via cmp: fn(T) @& -> Ordering)
-    -> new !<U62, U62> |> InBounds<xs> {
+    -> new !<U62 |> InBounds<xs>, U62> {
     let n = Prim::len(xs)
     recur 0..n as lo..hi {
         match {
@@ -489,7 +489,7 @@ pub fn find<T>(via xs: []T, via pred: fn(T) @& -> bool) &return(xs) -> new ?T {
 }
 
 -- Returns the index of the first element of `xs` for which `pred` returns `true`, or `None`.
-pub fn find_index<T>(via xs: []T, via pred: fn(T) @& -> bool) -> new ?U62 |> InBounds<xs> {
+pub fn find_index<T>(via xs: []T, via pred: fn(T) @& -> bool) -> new ?(U62 |> InBounds<xs>) {
     recur 0..Prim::len(xs) as i {
         if pred(xs[i]) {
             Some(i)

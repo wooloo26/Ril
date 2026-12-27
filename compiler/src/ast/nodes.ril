@@ -53,7 +53,6 @@ pub type GenericParam = .{
     name: Name,
     is_effect: bool,
     bound: []TypeId,
-    guards: []Path,
     default: ?GenericArg,
 }
 
@@ -102,7 +101,6 @@ pub type Parameter = .{
     mode: Mode,
     mode_span: ?Span,
     ty: ?TypeId,
-    guards: []Path,
     default: ?ExprId,
 }
 
@@ -168,7 +166,6 @@ pub type Signature = .{
     result_mode_span: ?Span,
     result_sources: []Name,
     result: ?TypeId,
-    guards: []Path,
     where_proofs: []WhereProof,
 }
 
@@ -202,7 +199,6 @@ pub type TypeDecl = .{
     is_let: bool,
     generics: []GenericParam,
     definition: TypeDefinition,
-    guards: []Path,
 }
 
 -- Right-hand side of a `type` declaration.
@@ -264,7 +260,6 @@ pub type Binding = .{
     storage: Storage,
     pattern: PatternId,
     ty: ?TypeId,
-    guards: []Path,
     value: ?ExprId,
     fallback: ?ExprId,
     is_meta: bool,

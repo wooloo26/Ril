@@ -15,19 +15,18 @@ impl Parser<'_> {
         self.type_expr(false)
     }
 
-    /// Parses trailing `|> RefinementPred` clauses on a slot that accepts both `Type::Refined`
-    /// and `guards: Vec<Path>` (parameters, return types, `let` bindings, nominal/opaque types).
-    /// Pure `|> Path` chains on an unrefined base remain in `guards`; any chain containing an
-    /// inline `(expr)` or range `lo..hi` predicate folds into `Type::Refined` in exact order.
-    pub(in crate::parser) fn parse_guarded_type_slot(
+    /// Parses trailing `|> RefinementPred` clauses on a type slot (parameters, return types,
+    /// `let` bindings, generic parameters, and nominal types), folding all predicates into
+    /// `Type::Refined(base, preds)` in exact source order.
+    pub(in crate::parser) fn parse_refined_type_slot(
         &mut self,
         base: Option<TypeId>,
-    ) -> Result<(Option<TypeId>, Vec<crate::syntax::Path>)> {
+    ) -> Result<Option<TypeId>> {
         self.nested(|p| {
             p.layout();
             p.continue_lines(|rest| rest.first().is_some_and(|t| t.kind == Kind::PipeGt));
             if !p.is("|>") {
-                return Ok((base, Vec::new()));
+                return Ok(base);
             }
             let first_pipe_span = p.current().span;
             let mut preds = Vec::new();
@@ -37,32 +36,11 @@ impl Parser<'_> {
                 p.layout();
                 p.continue_lines(|rest| rest.first().is_some_and(|t| t.kind == Kind::PipeGt));
             }
-            let all_named = preds
-                .iter()
-                .all(|pred| matches!(pred, RefinementPred::Named(_)));
-            let base_is_refined =
-                base.is_some_and(|id| matches!(p.ast.ty(id).value, Type::Refined(..)));
-            if all_named && !base_is_refined {
-                let paths = preds
-                    .into_iter()
-                    .filter_map(|pred| match pred {
-                        RefinementPred::Named(path) => Some(path),
-                        _ => None,
-                    })
-                    .collect();
-                return Ok((base, paths));
-            }
-            let (final_base, mut merged) = match base {
-                Some(id) => (Some(id), Vec::new()),
-                None => (None, Vec::new()),
-            };
-            merged.extend(preds);
             let span = base
                 .map(|id| p.ast.ty(id).span)
                 .unwrap_or(first_pipe_span)
                 .join(p.last);
-            let refined = p.ast.add_ty(span, Type::Refined(final_base, merged));
-            Ok((Some(refined), Vec::new()))
+            Ok(Some(p.ast.add_ty(span, Type::Refined(base, preds))))
         })
     }
 

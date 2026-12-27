@@ -80,7 +80,7 @@ pub fn to_int_trunc<F: Float>(x: F) @gc -> new ?int
 
 -- Parses a finite base-10 / scientific `f32` or `f64` literal without surrounding whitespace.
 -- Returns `None` for invalid syntax, whitespace, overflow outside `F`, `NaN`, or `±inf`.
-pub fn parse_float<F: Float>(text: str) @gc -> new ?F |> Finite
+pub fn parse_float<F: Float>(text: str) @gc -> new ?(F |> Finite)
 
 -- Converts finite integer-valued `x` into `Some(int)`, returning `None` when `x` is
 -- non-finite or has a nonzero fractional part.

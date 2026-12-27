@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use lang_hir::{DefinitionId, Intrinsic};
 use lang_source::span::{FileId, Span};
-use lang_syntax::syntax::{self, Expr, ExprId, Member, Pattern, StmtKind, Type, TypeDefinition};
+use lang_syntax::syntax::{self, Expr, ExprId, Member, StmtKind, Type, TypeDefinition};
 use num_traits::ToPrimitive;
 
 use crate::{
@@ -257,22 +257,22 @@ impl Checker<'_> {
         param: &syntax::Parameter,
     ) -> Vec<(DefinitionId, Vec<Option<ProofAstArg>>, Span)> {
         let mut out = Vec::new();
-        let skip = if param.ty.is_some() {
-            self.count_leading_type_pipe_guards(&param.guards)
-        } else {
-            0
-        };
-        for guard in param.guards.get(skip..).unwrap_or(&[]) {
-            if let Some((tf_id, extra)) = self.extract_static_proof_guard(guard)
-                && !self.is_type_transformer_readonly(tf_id)
-                && !self.is_type_guard_readonly(tf_id)
-            {
-                out.push((tf_id, extra, guard.span));
-            }
+        if let Some(ty_id) = param.ty {
+            self.collect_refined_static_proofs(file, ty_id, &mut out);
         }
-        if let Some(ty_id) = param.ty
-            && let Type::Refined(_, preds) = &self.ast(file).ty(ty_id).value
-        {
+        out
+    }
+
+    fn collect_refined_static_proofs(
+        &self,
+        file: FileId,
+        ty_id: syntax::TypeId,
+        out: &mut Vec<(DefinitionId, Vec<Option<ProofAstArg>>, Span)>,
+    ) {
+        if let Type::Refined(base, preds) = &self.ast(file).ty(ty_id).value {
+            if let Some(b) = base {
+                self.collect_refined_static_proofs(file, *b, out);
+            }
             for pred in preds {
                 if let syntax::RefinementPred::Named(guard) = pred
                     && let Some((tf_id, extra)) = self.extract_static_proof_guard(guard)
@@ -285,41 +285,33 @@ impl Checker<'_> {
                 }
             }
         }
-        out
     }
 
     pub(super) fn return_static_proofs(
         &self,
         file: FileId,
         sig: &syntax::Signature,
-    ) -> Vec<(DefinitionId, Vec<Option<ProofAstArg>>, Span)> {
+    ) -> Vec<(DefinitionId, Vec<Option<ProofAstArg>>, Span, bool)> {
         let mut out = Vec::new();
-        let skip = if sig.result.is_some() {
-            self.count_leading_type_pipe_guards(&sig.guards)
-        } else {
-            0
+        let Some(res_ty) = sig.result else {
+            return out;
         };
-        for guard in sig.guards.get(skip..).unwrap_or(&[]) {
-            if let Some((tf_id, extra)) = self.extract_static_proof_guard(guard)
-                && !self.is_type_transformer_readonly(tf_id)
-                && !self.is_type_guard_readonly(tf_id)
-            {
-                out.push((tf_id, extra, guard.span));
-            }
+        let mut outer = Vec::new();
+        self.collect_refined_static_proofs(file, res_ty, &mut outer);
+        for (tf_id, extra, span) in outer {
+            out.push((tf_id, extra, span, false));
         }
-        if let Some(res_ty) = sig.result
-            && let syntax::Type::Refined(_, preds) = &self.ast(file).ty(res_ty).value
-        {
-            for pred in preds {
-                if let syntax::RefinementPred::Named(guard) = pred
-                    && let Some((tf_id, extra)) = self.extract_static_proof_guard(guard)
-                {
-                    if self.is_type_transformer_readonly(tf_id) {
-                        out.clear();
-                    } else if !self.is_type_guard_readonly(tf_id) {
-                        out.push((tf_id, extra, guard.span));
-                    }
-                }
+        let peeled = lang_hir::Program::peel_refined_ty(self.ast(file), res_ty);
+        let payload_ty = match &self.ast(file).ty(peeled).value {
+            Type::Option(inner) => Some(*inner),
+            Type::Result(ok, _) => Some(*ok),
+            _ => None,
+        };
+        if let Some(p_ty) = payload_ty {
+            let mut inner = Vec::new();
+            self.collect_refined_static_proofs(file, p_ty, &mut inner);
+            for (tf_id, extra, span) in inner {
+                out.push((tf_id, extra, span, true));
             }
         }
         out
@@ -371,17 +363,13 @@ impl Checker<'_> {
         // Seed call-entry ghost atoms (`EntryVal` / `EntryLen`) for parameters (and any `Pre<p.f...>`
         // sub-places referenced by exit `where` specs) so postconditions can relate exit state to
         // call-entry state at zero runtime cost.
-        if !fun.signature.guards.is_empty()
-            || fun
-                .signature
-                .where_proofs
-                .iter()
-                .any(|wp| matches!(wp.kind, syntax::WhereProofKind::Exit(_)))
+        if fun
+            .signature
+            .where_proofs
+            .iter()
+            .any(|wp| matches!(wp.kind, syntax::WhereProofKind::Exit(_)))
             || fun.signature.result.is_some_and(|r| {
-                matches!(
-                    self.ast(env.ctx.file).ty(r).value,
-                    lang_syntax::syntax::Type::Refined(..)
-                )
+                lang_hir::Program::ty_has_static_refinement(self.ast(env.ctx.file), r)
             })
         {
             for param in &fun.signature.params {
@@ -462,68 +450,6 @@ impl Checker<'_> {
                 }
             }
             _ => {}
-        }
-    }
-
-    pub(crate) fn verify_binding_proofs(
-        &mut self,
-        env: &mut Env,
-        guards: &[syntax::Path],
-        value_expr: ExprId,
-    ) {
-        if env.flags.shadow {
-            return;
-        }
-        let val_span = self.ast(env.ctx.file).expr(value_expr).span;
-        for guard in guards {
-            let Some((tf_id, extra)) = self.extract_static_proof_guard(guard) else {
-                continue;
-            };
-            let mut arg_vals = Vec::with_capacity(1 + extra.len());
-            arg_vals.push(ProofArgVal::Expr(value_expr));
-            for opt in extra {
-                arg_vals.push(ast_arg_to_proof_val(opt));
-            }
-            self.verify_proof_obligation(
-                env,
-                tf_id,
-                &arg_vals,
-                val_span,
-                guard.span,
-                "binding value does not satisfy static proof",
-            );
-        }
-    }
-
-    pub(crate) fn seed_binding_guard_proofs(
-        &mut self,
-        env: &mut Env,
-        pattern: syntax::PatternId,
-        guards: &[syntax::Path],
-    ) {
-        let Pattern::Binding(_, name) = &self.ast(env.ctx.file).pattern(pattern).value else {
-            return;
-        };
-        let Some(local_id) = self.resolve(name.span) else {
-            return;
-        };
-        for guard in guards {
-            let Some((tf_id, extra)) = self.extract_static_proof_guard(guard) else {
-                continue;
-            };
-            let mut arg_vals = Vec::with_capacity(1 + extra.len());
-            arg_vals.push(ProofArgVal::Place(Place::local(local_id)));
-            for opt in extra {
-                arg_vals.push(ast_arg_to_proof_val(opt));
-            }
-            let mut scratch = env.flow.refinements.dbm.clone();
-            if let Ok(Some(pred)) =
-                self.lower_and_instantiate_proof(env, &mut scratch, tf_id, &arg_vals)
-            {
-                scratch.assume(&pred);
-                scratch.forget_temps();
-                env.flow.refinements.dbm = scratch;
-            }
         }
     }
 

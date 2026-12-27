@@ -37,7 +37,7 @@ pkg fn parse_ty() @Parser -> new !<TypeId, Diagnostic> {
     parse_type_expr(false)
 }
 
-pkg fn parse_guarded_type_slot(base: ?TypeId) @Parser -> new !<(?TypeId, []Path), Diagnostic> {
+pkg fn parse_refined_type_slot(base: ?TypeId) @Parser -> new !<?TypeId, Diagnostic> {
     State::enter_nested()?
     defer {
         State::exit_nested()
@@ -45,46 +45,21 @@ pkg fn parse_guarded_type_slot(base: ?TypeId) @Parser -> new !<(?TypeId, []Path)
     State::layout()
     State::continue_lines(\idx -> State::is_token_kind_at(idx, Kind::PipeGt))
     if !State::is_text("|>") {
-        return Ok(base, [])
+        return Ok(base)
     }
     let first_pipe_span = State::cur_span()
-    var all_named = true
     let preds = {
         let mut preds: []RefinementPred = []
         recur @diverge {
             if State::eat_text("|>") {
                 State::skip_lines()
-                let pred = parse_refinement_pred()?
-                match pred {
-                    RefinementPred::Named(_) -> ()
-                    _ -> {
-                        all_named = false
-                    }
-                }
-                Array::push(mut preds, pred)
+                Array::push(mut preds, parse_refinement_pred()?)
                 State::layout()
                 State::continue_lines(\idx -> State::is_token_kind_at(idx, Kind::PipeGt))
                 recur()
             }
         }
         preds
-    }
-    let base_is_refined = match base {
-        Some(id) -> match Parser::ty(id).value {
-            TypeNode::Refined(..) -> true
-            _ -> false
-        }
-        None -> false
-    }
-    if all_named && !base_is_refined {
-        let mut paths: []Path = []
-        recur in(let pred, preds) {
-            match pred {
-                RefinementPred::Named(path) -> Array::push(mut paths, path)
-                _ -> ()
-            }
-        }
-        return Ok(base, paths)
     }
     let start = match base {
         Some(id) -> Parser::ty(id).span
@@ -94,7 +69,7 @@ pkg fn parse_guarded_type_slot(base: ?TypeId) @Parser -> new !<(?TypeId, []Path)
         State::join_last(start),
         TypeNode::Refined(base, preds),
     )
-    Ok(Some(refined), [])
+    Ok(Some(refined))
 }
 
 pkg fn parse_guard_only_type() @Parser -> new !<TypeId, Diagnostic> {

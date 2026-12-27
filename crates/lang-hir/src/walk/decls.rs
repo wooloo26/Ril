@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use lang_source::diag::Code;
 use lang_syntax::syntax::{
     Expr, Function, GenericParam, Name, Obligations, Parameter, Path, RepVisibility, Signature,
-    StmtId, StmtKind, Storage, Type, TypeDefinition, Variant, Visibility,
+    StmtId, StmtKind, Storage, TypeDefinition, Variant, Visibility,
 };
 
 use super::{Frame, SignatureBarrier, Walk};
@@ -42,37 +42,6 @@ impl Walk<'_> {
                             }
                         }
                         self.ty(*ty);
-                        let record_fields = match &self.ast.ty(*ty).value {
-                            Type::Record { fields, .. } => Some(fields.as_slice()),
-                            Type::Refined(Some(base), _) => match &self.ast.ty(*base).value {
-                                Type::Record { fields, .. } => Some(fields.as_slice()),
-                                _ => None,
-                            },
-                            _ => None,
-                        };
-                        if let Some(fields) = record_fields
-                            && !decl.guards.is_empty()
-                        {
-                            self.frames.push(Frame {
-                                synthetic_labels: true,
-                                ..Frame::default()
-                            });
-                            for field in fields {
-                                let id =
-                                    self.declare(&field.name, DefinitionKind::Local, None, false);
-                                if let Some(frame) = self.frames.last_mut() {
-                                    frame.bound.insert(field.name.value.clone(), id);
-                                }
-                            }
-                            for guard in &decl.guards {
-                                self.guard_path(guard);
-                            }
-                            self.frames.pop();
-                        } else {
-                            for guard in &decl.guards {
-                                self.guard_path(guard);
-                            }
-                        }
                     }
                     TypeDefinition::Sum(variants) => {
                         match decl.rep_vis {
@@ -191,9 +160,6 @@ impl Walk<'_> {
             StmtKind::Binding(binding) => {
                 if let Some(ty) = binding.ty {
                     self.ty(ty);
-                }
-                for guard in &binding.guards {
-                    self.guard_path(guard);
                 }
                 self.exposure = Visibility::Private;
                 if let Some(value) = binding.value {
@@ -343,9 +309,6 @@ impl Walk<'_> {
         if let Some(result) = signature.result {
             self.ty(result);
         }
-        for guard in &signature.guards {
-            self.guard_path(guard);
-        }
         self.in_type_expr = false;
         for wp in &signature.where_proofs {
             match &wp.kind {
@@ -371,9 +334,6 @@ impl Walk<'_> {
         if let Some(ty) = parameter.ty {
             self.ty(ty);
         }
-        for guard in &parameter.guards {
-            self.guard_path(guard);
-        }
         if let Some(value) = parameter.default {
             let prev_in_ty = std::mem::replace(&mut self.in_type_expr, false);
             self.expr(value);
@@ -391,9 +351,6 @@ impl Walk<'_> {
         for param in parameters {
             for &bound in &param.bound {
                 self.ty(bound);
-            }
-            for guard in &param.guards {
-                self.guard_path(guard);
             }
             if let Some(default) = &param.default {
                 let expects_value = param

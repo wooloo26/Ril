@@ -1445,7 +1445,7 @@ impl Program {
         }
     }
 
-    fn ty_has_static_refinement(
+    pub fn ty_has_static_refinement(
         ast: &lang_syntax::syntax::Ast,
         ty: lang_syntax::syntax::TypeId,
     ) -> bool {
@@ -1489,12 +1489,8 @@ impl Program {
         };
         fun.signature.params.iter().any(|p| {
             !p.is_meta
-                && (p
-                    .guards
-                    .iter()
-                    .any(|g| self.resolve_static_proof_guard(g).is_some())
-                    || p.ty
-                        .is_some_and(|ty| Self::ty_has_static_refinement(ast, ty)))
+                && p.ty
+                    .is_some_and(|ty| Self::ty_has_static_refinement(ast, ty))
         }) || fun.signature.where_proofs.iter().any(|wp| match &wp.kind {
             lang_syntax::syntax::WhereProofKind::Entry(pred) => match pred {
                 lang_syntax::syntax::RefinementPred::Named(p) => {

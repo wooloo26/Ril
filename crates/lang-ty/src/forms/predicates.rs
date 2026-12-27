@@ -129,15 +129,9 @@ impl Checker<'_> {
             if let Some(ty) = p.ty {
                 count_span(self.ast(file).ty(ty).span);
             }
-            for g in &p.guards {
-                count_span(g.span);
-            }
         }
         if let Some(ret) = sig.result {
             count_span(self.ast(file).ty(ret).span);
-        }
-        for g in &sig.guards {
-            count_span(g.span);
         }
         for wp in &sig.where_proofs {
             count_span(wp.span);

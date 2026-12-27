@@ -264,9 +264,6 @@ pub fn walk_signature<'ast, V: AstVisitor<'ast> + ?Sized>(
     if let Some(result) = sig.result {
         v.visit_ty(ast, result);
     }
-    for guard in &sig.guards {
-        v.visit_path(ast, guard);
-    }
     for proof in &sig.where_proofs {
         v.visit_where_proof(ast, proof);
     }
@@ -317,9 +314,6 @@ pub fn walk_type_decl<'ast, V: AstVisitor<'ast> + ?Sized>(
         }
         TypeDefinition::Unit | TypeDefinition::Sealed => {}
     }
-    for guard in &decl.guards {
-        v.visit_path(ast, guard);
-    }
 }
 
 pub fn walk_binding<'ast, V: AstVisitor<'ast> + ?Sized>(
@@ -331,9 +325,6 @@ pub fn walk_binding<'ast, V: AstVisitor<'ast> + ?Sized>(
     v.visit_pattern(ast, binding.pattern);
     if let Some(ty) = binding.ty {
         v.visit_ty(ast, ty);
-    }
-    for guard in &binding.guards {
-        v.visit_path(ast, guard);
     }
     if let Some(value) = binding.value {
         v.visit_expr(ast, value);
@@ -906,9 +897,6 @@ pub fn walk_generic_param<'ast, V: AstVisitor<'ast> + ?Sized>(
     for &ty in &param.bound {
         v.visit_ty(ast, ty);
     }
-    for guard in &param.guards {
-        v.visit_path(ast, guard);
-    }
     if let Some(default) = &param.default {
         v.visit_generic_arg(ast, default);
     }
@@ -945,9 +933,6 @@ pub fn walk_parameter<'ast, V: AstVisitor<'ast> + ?Sized>(
     }
     if let Some(ty) = param.ty {
         v.visit_ty(ast, ty);
-    }
-    for guard in &param.guards {
-        v.visit_path(ast, guard);
     }
     if let Some(default) = param.default {
         v.visit_expr(ast, default);

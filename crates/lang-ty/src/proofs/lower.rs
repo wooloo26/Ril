@@ -552,12 +552,21 @@ impl Checker<'_> {
 
             let mut conjuncts = Vec::new();
             for (idx, vp) in value_params.iter().enumerate() {
-                let skip = if !vp.bound.is_empty() {
-                    self.count_leading_type_pipe_guards(&vp.guards)
+                let vp_guards: Vec<syntax::Path> = self
+                    .ast(file)
+                    .generic_param_named_guards(vp)
+                    .into_iter()
+                    .cloned()
+                    .collect();
+                let has_explicit_base = vp.bound.iter().any(|&b| {
+                    !matches!(self.ast(file).ty(b).value, syntax::Type::Refined(None, _))
+                });
+                let skip = if has_explicit_base {
+                    self.count_leading_type_pipe_guards(&vp_guards)
                 } else {
                     0
                 };
-                for guard_path in vp.guards.get(skip..).unwrap_or(&[]) {
+                for guard_path in vp_guards.get(skip..).unwrap_or(&[]) {
                     if let Some(sub_id) = self.resolve(guard_path.span)
                         && let Some(subj_local) = tf_args.get(idx)
                     {
@@ -951,12 +960,21 @@ impl Checker<'_> {
             let empty_types = HashMap::new();
             let mut conjuncts = Vec::new();
             for (idx, vp) in value_params.iter().enumerate() {
-                let skip = if !vp.bound.is_empty() {
-                    self.count_leading_type_pipe_guards(&vp.guards)
+                let vp_guards: Vec<syntax::Path> = self
+                    .ast(file)
+                    .generic_param_named_guards(vp)
+                    .into_iter()
+                    .cloned()
+                    .collect();
+                let has_explicit_base = vp.bound.iter().any(|&b| {
+                    !matches!(self.ast(file).ty(b).value, syntax::Type::Refined(None, _))
+                });
+                let skip = if has_explicit_base {
+                    self.count_leading_type_pipe_guards(&vp_guards)
                 } else {
                     0
                 };
-                for guard_path in vp.guards.get(skip..).unwrap_or(&[]) {
+                for guard_path in vp_guards.get(skip..).unwrap_or(&[]) {
                     if let Some(sub_id) = self.resolve(guard_path.span) {
                         let mut extra_places: Vec<TfLocal> = Vec::new();
                         extra_places.push(TfLocal::Place(ProofPlace {

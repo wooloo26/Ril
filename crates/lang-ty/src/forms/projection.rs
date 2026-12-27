@@ -180,13 +180,6 @@ impl Checker<'_> {
             return;
         };
         self.staging.meta_parameters.insert(key);
-        for guard in &parameter.guards {
-            if let Some(owner) = self.resolve_key_guard_owner(env, guard, true, &mut HashSet::new())
-            {
-                env.generics_mut().meta_keys.insert(key, owner);
-                return;
-            }
-        }
         if let Some(ty_id) = parameter.ty
             && let Some(owner) =
                 self.resolve_key_guard_owner_in_type(env, ty_id, &mut HashSet::new())

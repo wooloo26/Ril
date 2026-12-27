@@ -109,10 +109,7 @@ impl Checker<'_> {
                         };
                         re_env.generics_mut().values.insert(k, norm_v);
                     }
-                    let base_ty = self.type_expr(&mut re_env, fp_ty);
-                    let (resolved, _) =
-                        self.apply_type_pipe_guards(&mut re_env, base_ty, &fp.guards);
-                    param_ty = resolved;
+                    param_ty = self.type_expr(&mut re_env, fp_ty);
                 }
             }
             if !meta_param_values.is_empty()

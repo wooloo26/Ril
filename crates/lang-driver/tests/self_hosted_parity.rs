@@ -291,7 +291,6 @@ impl AstHasher {
             self.mix_name(&gp.name);
             self.mix_bool(gp.is_effect);
             self.hash_tys(ast, &gp.bound);
-            self.hash_paths(ast, &gp.guards);
             match &gp.default {
                 Some(d) => {
                     self.mix(1);
@@ -319,7 +318,6 @@ impl AstHasher {
             self.mix_bool(p.is_meta);
             self.mix_mode(p.mode);
             self.hash_opt_ty(ast, p.ty);
-            self.hash_paths(ast, &p.guards);
             self.hash_opt_expr(ast, p.default);
         }
     }
@@ -403,7 +401,6 @@ impl AstHasher {
             self.mix_name(src);
         }
         self.hash_opt_ty(ast, sig.result);
-        self.hash_paths(ast, &sig.guards);
         self.hash_where_proofs(ast, &sig.where_proofs);
     }
 
@@ -536,7 +533,6 @@ impl AstHasher {
                     TypeDefinition::Unit => self.mix(5),
                     TypeDefinition::Sealed => self.mix(6),
                 }
-                self.hash_paths(ast, &td.guards);
             }
             StmtKind::Effect {
                 name,
@@ -618,7 +614,6 @@ impl AstHasher {
                 self.hash_storage(ast, &b.storage);
                 self.hash_pat(ast, b.pattern);
                 self.hash_opt_ty(ast, b.ty);
-                self.hash_paths(ast, &b.guards);
                 self.hash_opt_expr(ast, b.value);
                 self.hash_opt_expr(ast, b.fallback);
                 self.mix_bool(b.is_meta);

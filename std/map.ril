@@ -28,7 +28,7 @@ where
 
 -- Removes and returns the last inserted `(key, value)` entry from `map`, or `None` if empty.
 -- Supports draining maps holding must-consume values in a `recur` loop.
-pub fn pop_entry<K, V>(mut map: [K: via V]) @gc -> new (?(K, V) |> PopResult<map>)
+pub fn pop_entry<K, V>(mut map: [K: via V]) @gc -> new ?(K, V) |> PopResult<map>
 
 -- Returns a new array of all keys in `map` in insertion order.
 -- Supports maps holding must-consume values without copying or projecting entries.

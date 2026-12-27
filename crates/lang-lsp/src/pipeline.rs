@@ -787,7 +787,11 @@ fn format_pipe_signature(
                 if let Some((file, fun)) = ast_fun
                     && let Some(ast_param) = fun.signature.params.get(i)
                 {
-                    append_guards_str(&mut display, file, &ast_param.guards);
+                    append_guards_str(
+                        &mut display,
+                        file,
+                        &file.ast.refined_named_guards_opt(ast_param.ty),
+                    );
                 }
                 ParamBrief {
                     snippet_placeholder: placeholder,
@@ -799,7 +803,11 @@ fn format_pipe_signature(
         let ret_mode = mode_prefix_str(callable.result_mode);
         let mut ret_display = format!("{ret_mode}{}", ret_ty.display(&typed.hir));
         if let Some((file, fun)) = ast_fun {
-            append_guards_str(&mut ret_display, file, &fun.signature.guards);
+            append_guards_str(
+                &mut ret_display,
+                file,
+                &file.ast.refined_named_guards_opt(fun.signature.result),
+            );
         }
         let full_sig = lang_driver::inspect::format_expanded_signature(typed, None, cand.def_id)
             .map(|sig| {
@@ -836,18 +844,19 @@ fn format_pipe_signature(
                     .as_ref()
                     .map_or_else(|| format!("arg{}", i + 2), |n| n.value.clone());
                 let mode_str = mode_prefix_str(p.mode);
-                let mut display = if let Some(t) = p.ty {
+                let display = if let Some(t) = p.ty {
                     let ty_text = file
                         .source_text()
                         .get(file.ast.ty(t).span.start..file.ast.ty(t).span.end)
                         .unwrap_or("_");
-                    format!("{mode_str}{name}: {ty_text}")
-                } else if !p.guards.is_empty() {
-                    format!("{mode_str}{name}")
+                    if matches!(file.ast.ty(t).value, AstType::Refined(None, _)) {
+                        format!("{mode_str}{name} {ty_text}")
+                    } else {
+                        format!("{mode_str}{name}: {ty_text}")
+                    }
                 } else {
                     format!("{mode_str}{name}: _")
                 };
-                append_guards_str(&mut display, file, &p.guards);
                 ParamBrief {
                     snippet_placeholder: if mode_str.is_empty() {
                         name.clone()
@@ -858,7 +867,7 @@ fn format_pipe_signature(
                 }
             })
             .collect();
-        let mut ret_display = if let Some(res) = fun.signature.result {
+        let ret_display = if let Some(res) = fun.signature.result {
             let ret_span = file.ast.ty(res).span;
             let ret_text = file
                 .source_text()
@@ -868,7 +877,6 @@ fn format_pipe_signature(
         } else {
             mode_prefix_str(fun.signature.result_mode).to_owned()
         };
-        append_guards_str(&mut ret_display, file, &fun.signature.guards);
         let ret_display = ret_display.trim_start().to_owned();
         let stmt_span = def
             .stmt
@@ -892,7 +900,7 @@ fn format_pipe_signature(
 fn append_guards_str(
     out: &mut String,
     file: &lang_hir::File,
-    guards: &[lang_syntax::syntax::Path],
+    guards: &[&lang_syntax::syntax::Path],
 ) {
     for guard in guards {
         let span = guard.span;
@@ -968,15 +976,24 @@ fn check_generic_bounds_for_subst(
         let Some(actual) = subst.get(&gp_id) else {
             continue;
         };
-        if !gp.bound.is_empty() {
-            let ok = gp.bound.iter().any(|&b_id| {
+        let domain_bounds: Vec<lang_syntax::syntax::TypeId> = gp
+            .bound
+            .iter()
+            .filter_map(|&b_id| match &file.ast.ty(b_id).value {
+                AstType::Refined(Some(base), _) => Some(*base),
+                AstType::Refined(None, _) => None,
+                _ => Some(b_id),
+            })
+            .collect();
+        if !domain_bounds.is_empty() {
+            let ok = domain_bounds.iter().any(|&b_id| {
                 ast_type_matches_concrete(file, &file.ast.ty(b_id).value, actual, &typed.hir)
             });
             if !ok {
                 return false;
             }
         }
-        for guard in &gp.guards {
+        for guard in file.ast.generic_param_named_guards(gp) {
             let guard_name = guard.segments.last().map_or("", |s| s.name.value.as_str());
             if !satisfies_known_guard(guard_name, actual, typed) {
                 return false;
@@ -999,8 +1016,17 @@ fn match_ast_first_param(
             let name = seg.name.value.as_str();
             // Check if `name` is one of `fun.generics`.
             if let Some(gp) = fun.generics.iter().find(|g| g.name.value == name) {
-                if !gp.bound.is_empty() {
-                    let ok = gp.bound.iter().any(|&b_id| {
+                let domain_bounds: Vec<lang_syntax::syntax::TypeId> = gp
+                    .bound
+                    .iter()
+                    .filter_map(|&b_id| match &file.ast.ty(b_id).value {
+                        AstType::Refined(Some(base), _) => Some(*base),
+                        AstType::Refined(None, _) => None,
+                        _ => Some(b_id),
+                    })
+                    .collect();
+                if !domain_bounds.is_empty() {
+                    let ok = domain_bounds.iter().any(|&b_id| {
                         ast_type_matches_concrete(
                             file,
                             &file.ast.ty(b_id).value,
@@ -1010,8 +1036,9 @@ fn match_ast_first_param(
                     });
                     return ok.then_some(70);
                 }
-                if !gp.guards.is_empty() {
-                    let ok = gp.guards.iter().all(|g| {
+                let gp_guards = file.ast.generic_param_named_guards(gp);
+                if !gp_guards.is_empty() {
+                    let ok = gp_guards.iter().all(|g| {
                         let gname = g.segments.last().map_or("", |s| s.name.value.as_str());
                         satisfies_known_guard(gname, lhs_ty, typed)
                     });
@@ -1272,7 +1299,11 @@ pub(crate) fn callable_params_for_sig_help(
                 if let Some((file, fun)) = ast_fun
                     && let Some(ast_param) = fun.signature.params.get(i)
                 {
-                    append_guards_str(&mut s, file, &ast_param.guards);
+                    append_guards_str(
+                        &mut s,
+                        file,
+                        &file.ast.refined_named_guards_opt(ast_param.ty),
+                    );
                 }
                 s
             })
@@ -1283,7 +1314,11 @@ pub(crate) fn callable_params_for_sig_help(
             callable.result.display(&typed.hir)
         );
         if let Some((file, fun)) = ast_fun {
-            append_guards_str(&mut ret, file, &fun.signature.guards);
+            append_guards_str(
+                &mut ret,
+                file,
+                &file.ast.refined_named_guards_opt(fun.signature.result),
+            );
         }
         let label = lang_driver::inspect::format_expanded_signature(typed, None, def_id)
             .unwrap_or_else(|| {
@@ -1309,22 +1344,22 @@ pub(crate) fn callable_params_for_sig_help(
                 .name
                 .as_ref()
                 .map_or_else(|| format!("arg{}", i + 1), |n| n.value.clone());
-            let mut s = if let Some(t) = p.ty {
+            if let Some(t) = p.ty {
                 let ty_text = file
                     .source_text()
                     .get(file.ast.ty(t).span.start..file.ast.ty(t).span.end)
                     .unwrap_or("_");
-                format!("{mode}{name}: {ty_text}")
-            } else if !p.guards.is_empty() {
-                format!("{mode}{name}")
+                if matches!(file.ast.ty(t).value, AstType::Refined(None, _)) {
+                    format!("{mode}{name} {ty_text}")
+                } else {
+                    format!("{mode}{name}: {ty_text}")
+                }
             } else {
                 format!("{mode}{name}: _")
-            };
-            append_guards_str(&mut s, file, &p.guards);
-            s
+            }
         })
         .collect();
-    let mut ret = if let Some(res) = fun.signature.result {
+    let ret = if let Some(res) = fun.signature.result {
         let ret_span = file.ast.ty(res).span;
         let ret_text = file
             .source_text()
@@ -1334,7 +1369,6 @@ pub(crate) fn callable_params_for_sig_help(
     } else {
         mode_prefix_str(fun.signature.result_mode).to_owned()
     };
-    append_guards_str(&mut ret, file, &fun.signature.guards);
     let ret = ret.trim_start().to_owned();
     let label = format!("fn {}({}) -> {ret}", def.name.value, params.join(", "));
     Some((label, params, ret))

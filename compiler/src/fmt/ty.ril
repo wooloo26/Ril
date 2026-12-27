@@ -242,10 +242,6 @@ pkg fn print_generic_params(
                 Array::push(mut parts, print_type(g.bound[bi]))
             }
         }
-        recur in(let guard, g.guards) {
-            Array::push(mut parts, Context::text(" |> "))
-            Array::push(mut parts, print_path(guard))
-        }
         if let Some(def) = g.default {
             Array::push(mut parts, Context::text(" = "))
             Array::push(mut parts, print_generic_arg(def))

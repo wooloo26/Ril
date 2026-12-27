@@ -223,6 +223,7 @@ impl Checker<'_> {
         &mut self,
         file: FileId,
         signature: &syntax::Signature,
+        param_tys: &[Ty],
         result_ty: &Ty,
     ) -> (Vec<ExportProof>, Vec<ExportProof>) {
         let mut param_locals: HashMap<DefinitionId, TfLocal> = HashMap::new();
@@ -271,38 +272,24 @@ impl Checker<'_> {
         }
 
         let mut param_proofs = Vec::new();
-        let resolved_params = signature
-            .params
-            .iter()
-            .map(|p| {
-                p.name
-                    .as_ref()
-                    .and_then(|n| self.resolve(n.span))
-                    .and_then(|id| self.bindings.get(&id).cloned())
-            })
-            .collect::<Vec<_>>();
-        for (idx, param) in signature.params.iter().enumerate() {
+        for idx in 0..signature.params.len() {
             let subject_place = ProofPlace {
                 param_idx: idx,
                 path: Vec::new(),
                 is_entry: false,
             };
-            let subject = TfLocal::Place(subject_place.clone());
-            for guard in &param.guards {
-                if self.hir.resolve_static_proof_guard(guard).is_none() {
-                    continue;
-                }
-                param_proofs.push(self.export_single_guard(
-                    file,
-                    guard,
-                    subject.clone(),
-                    &param_locals,
-                    false,
-                ));
-            }
-            if let Some(Some(pty)) = resolved_params.get(idx) {
+            let pty = param_tys.get(idx).cloned().or_else(|| {
+                signature
+                    .params
+                    .get(idx)
+                    .and_then(|p| p.name.as_ref())
+                    .and_then(|n| self.resolve(n.span))
+                    .and_then(|id| self.bindings.get(&id).cloned())
+            });
+            if let Some(pty) = pty {
+                let norm_pty = self.normalize(&pty);
                 self.export_ty_refinements(
-                    pty,
+                    &norm_pty,
                     &subject_place,
                     &param_locals,
                     false,
@@ -340,34 +327,12 @@ impl Checker<'_> {
         }
 
         let norm_res = self.normalize(result_ty);
-        let is_fallible_return = norm_res.is_option(self.hir)
-            || norm_res.is_result(self.hir)
-            || signature.result.is_some_and(|res| {
-                matches!(
-                    &self.ast(file).ty(res).value,
-                    Type::Option(_) | Type::Result(_, _)
-                )
-            });
-
         let mut return_proofs = Vec::new();
         let ret_place = ProofPlace {
             param_idx: 0,
             path: Vec::new(),
             is_entry: false,
         };
-        let ret_subject = TfLocal::Place(ret_place.clone());
-        for guard in &signature.guards {
-            if self.hir.resolve_static_proof_guard(guard).is_none() {
-                continue;
-            }
-            return_proofs.push(self.export_single_guard(
-                file,
-                guard,
-                ret_subject.clone(),
-                &return_locals,
-                is_fallible_return,
-            ));
-        }
         self.export_ty_refinements(
             &norm_res,
             &ret_place,
@@ -411,13 +376,18 @@ impl Checker<'_> {
         fn_id: DefinitionId,
         fun: &syntax::Function,
     ) {
-        let result_ty = self
+        let (param_tys, result_ty) = self
             .callables
             .get(&fn_id)
-            .map(|c| c.result.clone())
-            .unwrap_or(Ty::Unknown);
+            .map(|c| {
+                (
+                    c.parameters.iter().map(|p| p.ty.clone()).collect(),
+                    c.result.clone(),
+                )
+            })
+            .unwrap_or_else(|| (Vec::new(), Ty::Unknown));
         let (param_proofs, return_proofs) =
-            self.export_signature_proofs(file, &fun.signature, &result_ty);
+            self.export_signature_proofs(file, &fun.signature, &param_tys, &result_ty);
         if !param_proofs.is_empty() {
             self.proofs
                 .exported_param_proofs
@@ -432,9 +402,9 @@ impl Checker<'_> {
 
     pub(crate) fn collect_type_invariant_exports(
         &mut self,
-        file: FileId,
+        _file: FileId,
         type_id: DefinitionId,
-        decl: &syntax::TypeDecl,
+        _decl: &syntax::TypeDecl,
     ) {
         let mut proofs = Vec::new();
         let empty = HashMap::new();
@@ -443,13 +413,6 @@ impl Checker<'_> {
             path: Vec::new(),
             is_entry: false,
         };
-        for guard in &decl.guards {
-            if self.hir.resolve_static_proof_guard(guard).is_none() {
-                continue;
-            }
-            let subject = TfLocal::Place(subject_place.clone());
-            proofs.push(self.export_single_guard(file, guard, subject, &empty, false));
-        }
         if let Some(rep) = self.adts.nominal_layouts.get(&type_id).cloned() {
             self.export_ty_refinements(&rep, &subject_place, &empty, false, &mut proofs);
         }
@@ -524,99 +487,148 @@ impl Checker<'_> {
                     }
                 }
             });
-        } else if let ProofArgVal::Expr(expr_id) = subject
-            && let Some(rep) = self.representation(env, adt)
-            && matches!(self.normalize(&rep), Ty::Refined(..) | Ty::Literal(_))
-        {
-            self.verify_ty_refinements(env, expr_id, &rep, report_span, msg_prefix);
-        } else if let ProofArgVal::Place(ref place) = subject
-            && let Some(rep) = self.representation(env, adt)
-            && let Ty::Refined(_, refs) = self.normalize(&rep)
-        {
-            for r in refs {
-                if let crate::TypeRefinement::NamedGuard { tf_id, span, .. } = r {
-                    let mut inner_place = place.clone();
-                    inner_place.path.push(PathStep::Inner);
-                    let ok = env.with_dbm_scope(|env, scratch| {
-                        self.verify_proof_obligation_with_scratch_code(
-                            env,
-                            scratch,
-                            tf_id,
-                            &[ProofArgVal::Place(inner_place)],
-                            super::ProofReport {
+        }
+        if let Some(rep) = self.representation(env, adt) {
+            let norm_rep = self.normalize(&rep);
+            let prev_diags = self.diagnostics.len();
+            match &subject {
+                ProofArgVal::Expr(expr_id) => {
+                    if let Ty::Refined(base, refs) = &norm_rep {
+                        let filtered = if record_expr_guards.is_empty() {
+                            norm_rep.clone()
+                        } else {
+                            let non_expr: Vec<_> = refs
+                                .iter()
+                                .filter(|r| !matches!(r, crate::TypeRefinement::ExprGuard { .. }))
+                                .cloned()
+                                .collect();
+                            Ty::with_refinements((**base).clone(), non_expr)
+                        };
+                        if matches!(filtered, Ty::Refined(..) | Ty::Literal(_)) {
+                            self.verify_ty_refinements(
+                                env,
+                                *expr_id,
+                                &filtered,
                                 report_span,
-                                guard_span: span,
                                 msg_prefix,
-                                failure_code: Code::E0323,
-                            },
-                        )
-                    });
-                    if !ok {
-                        all_ok = false;
+                            );
+                        }
+                    } else if matches!(norm_rep, Ty::Literal(_)) {
+                        self.verify_ty_refinements(
+                            env,
+                            *expr_id,
+                            &norm_rep,
+                            report_span,
+                            msg_prefix,
+                        );
                     }
                 }
-            }
-        }
-        let def = self.hir.definition(adt.definition);
-        let Some(stmt) = def.stmt else { return };
-        let def_file = def.name.span.file;
-        let StmtKind::Type(decl) = &self.ast(def_file).stmt(stmt).value.kind else {
-            return;
-        };
-        if decl.guards.is_empty() {
-            if all_ok {
-                self.proofs.proved_ops.insert(report_span);
-            }
-            return;
-        }
-        let guards = decl.guards.clone();
-        let empty_formals = HashMap::new();
-        for guard in guards {
-            let Some((tf_id, extra)) = self.extract_static_proof_guard(&guard) else {
-                continue;
-            };
-            let guard_span = guard.span;
-            let mut scratch = env.flow.refinements.dbm.clone();
-            let mut arg_vals = Vec::with_capacity(1 + extra.len());
-            arg_vals.push(subject.clone());
-            let mut extra_ok = true;
-            for opt in extra {
-                let Some(guard_arg_expr) = opt else {
-                    arg_vals.push(ProofArgVal::Const(0));
-                    continue;
-                };
-                match self.eval_callee_guard_arg(env, def_file, guard_arg_expr, &empty_formals) {
-                    Some(val) => arg_vals.push(val),
-                    None => {
-                        extra_ok = false;
-                        break;
+                ProofArgVal::TupleExprs(_) => {
+                    if let Ty::Refined(_, refs) = norm_rep {
+                        for r in refs {
+                            if let crate::TypeRefinement::NamedGuard {
+                                tf_id,
+                                file,
+                                value_args,
+                                span,
+                            } = r
+                            {
+                                let mut arg_vals = Vec::with_capacity(1 + value_args.len());
+                                arg_vals.push(subject.clone());
+                                let mut extra_ok = true;
+                                for opt in value_args {
+                                    if let Some(v) = self.guard_arg_for_env(env, file, opt) {
+                                        arg_vals.push(v);
+                                    } else {
+                                        extra_ok = false;
+                                        break;
+                                    }
+                                }
+                                if extra_ok {
+                                    let ok = env.with_dbm_scope(|env, scratch| {
+                                        self.verify_proof_obligation_with_scratch_code(
+                                            env,
+                                            scratch,
+                                            tf_id,
+                                            &arg_vals,
+                                            super::ProofReport {
+                                                report_span,
+                                                guard_span: span,
+                                                msg_prefix,
+                                                failure_code: Code::E0323,
+                                            },
+                                        )
+                                    });
+                                    if !ok {
+                                        all_ok = false;
+                                    }
+                                } else {
+                                    all_ok = false;
+                                }
+                            }
+                        }
                     }
                 }
+                ProofArgVal::Place(place) => {
+                    if let Ty::Refined(base, refs) = norm_rep {
+                        let is_composite = matches!(
+                            self.normalize(&base).erased_base(),
+                            Ty::Record(..) | Ty::Tuple(_)
+                        );
+                        let target_place = if is_composite {
+                            place.clone()
+                        } else {
+                            let mut inner_place = place.clone();
+                            inner_place.path.push(PathStep::Inner);
+                            inner_place
+                        };
+                        for r in refs {
+                            if let crate::TypeRefinement::NamedGuard {
+                                tf_id,
+                                file,
+                                value_args,
+                                span,
+                            } = r
+                            {
+                                let mut arg_vals = Vec::with_capacity(1 + value_args.len());
+                                arg_vals.push(ProofArgVal::Place(target_place.clone()));
+                                let mut extra_ok = true;
+                                for opt in value_args {
+                                    if let Some(v) = self.guard_arg_for_env(env, file, opt) {
+                                        arg_vals.push(v);
+                                    } else {
+                                        extra_ok = false;
+                                        break;
+                                    }
+                                }
+                                if extra_ok {
+                                    let ok = env.with_dbm_scope(|env, scratch| {
+                                        self.verify_proof_obligation_with_scratch_code(
+                                            env,
+                                            scratch,
+                                            tf_id,
+                                            &arg_vals,
+                                            super::ProofReport {
+                                                report_span,
+                                                guard_span: span,
+                                                msg_prefix,
+                                                failure_code: Code::E0323,
+                                            },
+                                        )
+                                    });
+                                    if !ok {
+                                        all_ok = false;
+                                    }
+                                } else {
+                                    all_ok = false;
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
             }
-            if !extra_ok {
-                all_ok = false;
-                let diag = Diagnostic::error(
-                    Code::E0323,
-                    report_span,
-                    format!("{msg_prefix} '{}'", self.hir.definition(tf_id).name.value),
-                )
-                .with_label(guard_span, "required by this type invariant");
-                self.diagnostics.push(diag);
-                continue;
-            }
-            let ok = self.verify_proof_obligation_with_scratch_code(
-                env,
-                &mut scratch,
-                tf_id,
-                &arg_vals,
-                super::ProofReport {
-                    report_span,
-                    guard_span,
-                    msg_prefix,
-                    failure_code: Code::E0323,
-                },
-            );
-            if !ok {
+            if self.diagnostics.len() > prev_diags {
                 all_ok = false;
             }
         }
@@ -1027,65 +1039,26 @@ impl Checker<'_> {
                             }
                         }
                     }
-                    let def = self.hir.definition(adt.definition);
-                    if let Some(stmt) = def.stmt {
-                        let def_file = def.name.span.file;
-                        let guards = match &self.ast(def_file).stmt(stmt).value.kind {
-                            StmtKind::Type(decl) => decl.guards.clone(),
-                            _ => Vec::new(),
-                        };
-                        let empty_formals = HashMap::new();
-                        for guard in guards {
-                            let Some((tf_id, extra)) = self.extract_static_proof_guard(&guard)
-                            else {
-                                continue;
-                            };
-                            for target in &targets {
-                                if env.flow.refinements.dbm.atom_count() >= 56 {
-                                    break;
-                                }
-                                let mut scratch = env.flow.refinements.dbm.clone();
-                                let mut arg_vals = Vec::with_capacity(1 + extra.len());
-                                arg_vals.push(ProofArgVal::Place(target.clone()));
-                                let mut ok = true;
-                                for opt in &extra {
-                                    if let Some(e) = opt {
-                                        if let Some(v) = self.eval_callee_guard_arg(
-                                            env,
-                                            def_file,
-                                            *e,
-                                            &empty_formals,
-                                        ) {
-                                            arg_vals.push(v);
-                                        } else {
-                                            ok = false;
-                                            break;
-                                        }
-                                    } else {
-                                        arg_vals.push(ProofArgVal::Const(0));
-                                    }
-                                }
-                                if ok
-                                    && let Ok(Some(pred)) = self.lower_and_instantiate_proof(
-                                        env,
-                                        &mut scratch,
-                                        tf_id,
-                                        &arg_vals,
-                                    )
-                                {
-                                    scratch.assume(&pred);
-                                    scratch.forget_temps();
-                                    env.flow.refinements.dbm = scratch;
-                                }
-                            }
-                        }
-                    }
                 }
                 if let Some(rep_ty) = rep
                     && seen.insert(adt.definition)
                 {
                     let rep_norm = self.normalize(&rep_ty);
-                    match &rep_norm {
+                    let rep_base = if let Ty::Refined(ref base, _) = rep_norm {
+                        let base_norm = self.normalize(base);
+                        let is_composite_rep =
+                            matches!(base_norm.erased_base(), Ty::Record(..) | Ty::Tuple(_));
+                        if is_composite_rep {
+                            self.seed_ty_refinements(env, place, &rep_norm);
+                        }
+                        let mut sub = place.clone();
+                        sub.path.push(PathStep::Inner);
+                        self.seed_ty_refinements(env, &sub, &rep_norm);
+                        base_norm
+                    } else {
+                        rep_norm.clone()
+                    };
+                    match &rep_base {
                         Ty::Record(fields, _) => {
                             for (fname, m) in fields {
                                 let mut sub = place.clone();
@@ -1103,12 +1076,12 @@ impl Checker<'_> {
                         Ty::Adt(_) => {
                             let mut sub = place.clone();
                             sub.path.push(PathStep::Inner);
-                            self.seed_type_invariants_rec(env, &sub, &rep_norm, depth + 1, seen);
+                            self.seed_type_invariants_rec(env, &sub, &rep_base, depth + 1, seen);
                         }
-                        Ty::Refined(..) | Ty::Literal(_) => {
+                        Ty::Literal(_) => {
                             let mut sub = place.clone();
                             sub.path.push(PathStep::Inner);
-                            self.seed_ty_refinements(env, &sub, &rep_norm);
+                            self.seed_ty_refinements(env, &sub, &rep_base);
                         }
                         _ => {}
                     }
@@ -1141,57 +1114,10 @@ impl Checker<'_> {
         }
     }
 
-    fn ast_expr_fingerprint(&self, file: FileId, expr: ExprId) -> String {
+    pub(super) fn ast_expr_fingerprint(&self, file: FileId, expr: ExprId) -> String {
         let span = self.ast(file).expr(expr).span;
         let tokens: Vec<_> = self.hir.file(file).token_text(span).collect();
         tokens.join(" ")
-    }
-
-    pub(crate) fn export_single_guard(
-        &mut self,
-        file: FileId,
-        guard: &syntax::Path,
-        subject: TfLocal,
-        locals: &HashMap<DefinitionId, TfLocal>,
-        is_fallible_return: bool,
-    ) -> ExportProof {
-        if let Some((tf_id, extra)) = self.extract_static_proof_guard(guard) {
-            let mut tf_args = Vec::with_capacity(1 + extra.len());
-            tf_args.push(subject);
-            let mut all_lowered = true;
-            for opt in extra {
-                if let Some(arg) = opt
-                    && let Some(val) = self.lower_export_arg_ast(file, arg, locals)
-                {
-                    tf_args.push(val);
-                } else {
-                    all_lowered = false;
-                    break;
-                }
-            }
-            if all_lowered
-                && let Ok(pred) =
-                    self.lower_type_fn_with_tf_args(tf_id, &tf_args, &mut HashSet::new())
-            {
-                let is_payload = is_fallible_return && pred.mentions_param0();
-                return ExportProof {
-                    pred: Some(pred),
-                    fallback: String::new(),
-                    is_payload,
-                };
-            }
-        }
-        let span = guard.span;
-        let head = self
-            .extract_static_proof_guard(guard)
-            .map(|(tf_id, _)| self.hir.export_name(tf_id))
-            .unwrap_or_default();
-        let tokens: Vec<_> = self.hir.file(file).token_text(span).collect();
-        ExportProof {
-            pred: None,
-            fallback: format!("{head}:{}", tokens.join(" ")),
-            is_payload: is_fallible_return,
-        }
     }
 
     pub(super) fn export_where_proof(

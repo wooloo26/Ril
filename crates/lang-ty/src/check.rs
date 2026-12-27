@@ -2237,20 +2237,17 @@ impl<'a> Checker<'a> {
         };
         let ast = self.ast(def.name.span.file);
         let has_ast_invariant = match &ast.stmt(stmt).value.kind {
-            syntax::StmtKind::Type(decl) => {
-                !decl.guards.is_empty()
-                    || matches!(
-                        decl.definition,
-                        syntax::TypeDefinition::Data(ty_id)
-                            if matches!(
-                                ast.ty(ty_id).value,
-                                syntax::Type::Refined(..)
-                                    | syntax::Type::Range { .. }
-                                    | syntax::Type::Literal(_)
-                                    | syntax::Type::TypeSet(_)
-                            )
+            syntax::StmtKind::Type(decl) => matches!(
+                decl.definition,
+                syntax::TypeDefinition::Data(ty_id)
+                    if matches!(
+                        ast.ty(ty_id).value,
+                        syntax::Type::Refined(..)
+                            | syntax::Type::Range { .. }
+                            | syntax::Type::Literal(_)
+                            | syntax::Type::TypeSet(_)
                     )
-            }
+            ),
             _ => false,
         };
         has_ast_invariant
