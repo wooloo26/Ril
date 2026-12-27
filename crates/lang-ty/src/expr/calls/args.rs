@@ -96,7 +96,7 @@ impl Checker<'_> {
                     re_env.ctx.caller_scope = Some(env.effective_scope());
                     re_env.ctx.error_span = Some(arg_span);
                     re_env.flags.shadow = env.flags.shadow;
-                    if fun.signature.params.iter().any(|p| p.mode == Mode::Via) {
+                    if call.has_via_inputs() {
                         re_env.flags.mode_scope = Some(true);
                     }
                     re_env.generics_mut().domains = env.generics.domains.clone();
@@ -142,7 +142,7 @@ impl Checker<'_> {
                     );
                 }
             }
-            let effective_mode = if parameter.mode == Mode::Via {
+            let effective_mode = if parameter.is_via_like() {
                 arg.mode
             } else {
                 parameter.mode
@@ -288,60 +288,223 @@ impl Checker<'_> {
         }
     }
 
-    pub(super) fn check_call_arg_mode(
+    fn member_field_mode(&mut self, env: &Env, base_ty: &Ty, field: &str) -> Option<Mode> {
+        let norm = self.normalize(base_ty);
+        match norm.base_ty() {
+            Ty::Record(fields, _) => fields.get(field).map(|m| m.mode.mode),
+            Ty::Tuple(items) => field
+                .parse::<usize>()
+                .ok()
+                .and_then(|idx| items.get(idx))
+                .map(|m| m.mode.mode),
+            Ty::Adt(adt) if adt.kind == crate::AdtKind::Nominal => {
+                let rep = self.representation(env, adt)?;
+                self.member_field_mode(env, &rep, field)
+            }
+            _ => None,
+        }
+    }
+
+    fn is_draft_rooted_expr(&self, env: &Env, expr_id: ExprId) -> bool {
+        if self.active_draft_ty(env, expr_id).is_some() {
+            return true;
+        }
+        match &self.ast(env.ctx.file).expr(expr_id).value {
+            Expr::Member {
+                base, safe: false, ..
+            }
+            | Expr::Raw { base, safe: false } => self.is_draft_rooted_expr(env, *base),
+            Expr::Index {
+                base,
+                index,
+                safe: false,
+            } => {
+                !matches!(
+                    self.ast(env.ctx.file).expr(*index).value,
+                    Expr::Range { .. }
+                ) && self.is_draft_rooted_expr(env, *base)
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn arg_requires_call_site_ref(
+        &mut self,
+        env: &Env,
+        expr_id: ExprId,
+        arg_ty: &Ty,
+    ) -> bool {
+        let is_borrowable_linear =
+            self.is_must_consume_ty(env, arg_ty) && !self.is_no_borrow_ty(env, arg_ty);
+        if self.is_non_writable_ty(env, arg_ty) && !is_borrowable_linear {
+            return false;
+        }
+        if self.is_draft_rooted_expr(env, expr_id) {
+            return true;
+        }
+        let expr_val = self.ast(env.ctx.file).expr(expr_id).value.clone();
+        match &expr_val {
+            Expr::Path(path) => {
+                let Some(id) = self.resolve(path.span) else {
+                    return false;
+                };
+                match self.hir.definition(id).kind {
+                    DefinitionKind::Local => {
+                        self.locals.live_mode_defs.contains(&id) || is_borrowable_linear
+                    }
+                    DefinitionKind::Function => {
+                        matches!(
+                            self.normalize(arg_ty).base_ty(),
+                            Ty::Callable(cb) if cb.has_live_up()
+                        )
+                    }
+                    _ => false,
+                }
+            }
+            Expr::Raw { base, safe: false } => {
+                let base_span = self.ast(env.ctx.file).expr(*base).span;
+                let base_ty = self.types.get(&base_span).cloned().unwrap_or(Ty::Unknown);
+                self.arg_requires_call_site_ref(env, *base, &base_ty)
+            }
+            Expr::Member {
+                base,
+                member,
+                safe: false,
+            } => {
+                let base_span = self.ast(env.ctx.file).expr(*base).span;
+                let base_ty = self.types.get(&base_span).cloned().unwrap_or(Ty::Unknown);
+                let field_mode = match member {
+                    lang_syntax::syntax::Member::Name(n)
+                    | lang_syntax::syntax::Member::Index(n) => {
+                        self.member_field_mode(env, &base_ty, &n.value)
+                    }
+                    lang_syntax::syntax::Member::Computed(_) => None,
+                };
+                if matches!(field_mode, Some(Mode::Ref | Mode::Shared)) {
+                    return true;
+                }
+                if field_mode == Some(Mode::Plain) && !is_borrowable_linear {
+                    return false;
+                }
+                self.arg_requires_call_site_ref(env, *base, &base_ty)
+            }
+            Expr::Index {
+                base,
+                index,
+                safe: false,
+            } => {
+                if matches!(
+                    self.ast(env.ctx.file).expr(*index).value,
+                    Expr::Range { .. }
+                ) {
+                    return false;
+                }
+                let base_span = self.ast(env.ctx.file).expr(*base).span;
+                let base_ty = self.types.get(&base_span).cloned().unwrap_or(Ty::Unknown);
+                let elem_mode = match self.normalize(&base_ty).base_ty() {
+                    Ty::Array(m) | Ty::Map(_, m) => Some(m.mode.mode),
+                    _ => None,
+                };
+                if matches!(elem_mode, Some(Mode::Ref | Mode::Shared)) {
+                    return true;
+                }
+                if elem_mode == Some(Mode::Plain) && !is_borrowable_linear {
+                    return false;
+                }
+                self.arg_requires_call_site_ref(env, *base, &base_ty)
+            }
+            _ => false,
+        }
+    }
+
+    pub(in crate::expr) fn check_call_arg_mode(
         &mut self,
         env: &Env,
         arg: &Argument,
         parameter: &crate::Parameter,
         arg_span: Span,
     ) {
-        if matches!(arg.mode, Mode::Mut | Mode::Shared | Mode::Ref)
-            && let Some(arg_ty) = self.types.get(&arg_span).cloned()
-        {
-            let is_no_borrow = self.is_no_borrow_ty(env, &arg_ty);
-            let is_linear_root = self.is_linear_root_ty(env, &arg_ty);
+        let arg_ty_opt = self.types.get(&arg_span).cloned();
+        let mut emitted_non_writable_e0401 = false;
+        if let Some(arg_ty) = &arg_ty_opt {
+            let is_no_borrow = self.is_no_borrow_ty(env, arg_ty);
+            let is_linear_root = self.is_linear_root_ty(env, arg_ty);
             let is_user_linear = is_linear_root && !is_no_borrow;
             let is_borrowable_must_consume =
-                arg.mode == Mode::Ref && self.is_must_consume_ty(env, &arg_ty) && !is_no_borrow;
-            if is_no_borrow {
+                arg.mode == Mode::Ref && self.is_must_consume_ty(env, arg_ty) && !is_no_borrow;
+            let is_live_callable_ref = arg.mode == Mode::Ref
+                && matches!(self.normalize(arg_ty).base_ty(), Ty::Callable(cb) if cb.has_live_up());
+            if !parameter.is_meta
+                && parameter.mode == Mode::Ref
+                && arg.mode == Mode::Plain
+                && is_no_borrow
+            {
                 self.error(
                     Code::E0401,
                     arg_span,
                     "non-borrowable linear type cannot carry live authority",
                 );
-            } else if is_user_linear && arg.mode == Mode::Shared {
-                self.error(
-                    Code::E0401,
-                    arg_span,
-                    "linear type cannot carry shared ^mut authority",
-                );
-            } else if !is_user_linear
-                && !is_borrowable_must_consume
-                && self.is_non_writable_ty(env, &arg_ty)
-            {
-                self.error(
-                    Code::E0401,
-                    arg_span,
-                    "non-writable argument cannot carry live authority",
-                );
+                emitted_non_writable_e0401 = true;
+            } else if matches!(arg.mode, Mode::Mut | Mode::Shared | Mode::Ref) {
+                if is_no_borrow {
+                    self.error(
+                        Code::E0401,
+                        arg_span,
+                        "non-borrowable linear type cannot carry live authority",
+                    );
+                    emitted_non_writable_e0401 = true;
+                } else if is_user_linear && arg.mode == Mode::Shared {
+                    self.error(
+                        Code::E0401,
+                        arg_span,
+                        "linear type cannot carry shared ^mut authority",
+                    );
+                    emitted_non_writable_e0401 = true;
+                } else if !is_user_linear
+                    && !is_borrowable_must_consume
+                    && !is_live_callable_ref
+                    && self.is_non_writable_ty(env, arg_ty)
+                {
+                    self.error(
+                        Code::E0401,
+                        arg_span,
+                        "non-writable argument cannot carry live authority",
+                    );
+                    emitted_non_writable_e0401 = true;
+                }
             }
         }
         let expected_arg_mode = if parameter.mode == Mode::New {
             Mode::Plain
+        } else if parameter.mode == Mode::Ref {
+            let needs_ref = arg_ty_opt
+                .as_ref()
+                .is_some_and(|ty| self.arg_requires_call_site_ref(env, arg.value, ty));
+            if needs_ref { Mode::Ref } else { Mode::Plain }
         } else {
             parameter.mode
         };
-        if !parameter.is_meta && parameter.mode != Mode::Via && expected_arg_mode != arg.mode {
+        if !parameter.is_meta
+            && !parameter.is_via_like()
+            && expected_arg_mode != arg.mode
+            && !(emitted_non_writable_e0401
+                && arg.mode == Mode::Ref
+                && expected_arg_mode == Mode::Plain)
+        {
             let code = if arg.mode == Mode::Plain {
                 Code::E0405
             } else {
                 Code::E0406
             };
-            let mut diag = lang_source::diag::Diagnostic::error(
-                code,
-                arg_span,
-                "required explicit argument mode does not match",
-            );
+            let msg = if parameter.mode == Mode::Ref
+                && arg.mode == Mode::Ref
+                && expected_arg_mode == Mode::Plain
+            {
+                "redundant 'ref' on immutable or temporary argument"
+            } else {
+                "required explicit argument mode does not match"
+            };
+            let mut diag = lang_source::diag::Diagnostic::error(code, arg_span, msg);
             let mode_fix = if arg.mode == Mode::Plain {
                 expected_arg_mode.as_str().map(|mode_str| {
                     let (edit_span, replacement) = if let Some(pipe_span) = arg.pipe_span {
@@ -557,6 +720,7 @@ impl Checker<'_> {
     pub(super) fn apply_call_invalidation(
         &mut self,
         env: &mut Env,
+        callee_def_id: Option<DefinitionId>,
         call: &Callable,
         mutation_kind: CallMutationKind,
         is_ctl_transfer: bool,
@@ -673,9 +837,13 @@ impl Checker<'_> {
                     _ => {}
                 }
             }
+            let callee_is_formal_cb = callee_def_id.is_some_and(|id| {
+                env.fn_ctx.param_defs.contains(&id)
+                    && self.locals.formal_callback_params.contains(&id)
+            });
             let allow_mut_params = !is_ctl_transfer
-                && !call.open_state
-                && !has_unbounded_writable_up
+                && (!call.open_state || callee_is_formal_cb)
+                && (!has_unbounded_writable_up || callee_is_formal_cb)
                 && !call.has_shared_param()
                 && !any_shared_arg;
             self.invalidate_live_effect_call(

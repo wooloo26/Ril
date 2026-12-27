@@ -274,7 +274,7 @@ fn main() @io @no(gc, panic, abort, diverge) -> () {
     defer Sys::Buf::free(b_u8)
 
     let arr: [3]U32 = [10, 20, 30]
-    let arr_sum = sum_proved(3, ref arr)
+    let arr_sum = sum_proved(3, arr)
 
     let total: int = arr_sum + (v_i8_1 + v_i8_2 - v_i8_0) + (v_i32_1 + v_i32_0)
     if total >= 0 && total <= 0xFFFFFFFF {
@@ -356,7 +356,7 @@ fn compute_stack_and_arena() @io @no(gc, panic, abort, diverge) -> U32 {
     let grid_res = {
         with Sys::Arena::frame(mut arena)
         let g = make_grid(4)
-        if len(ref g) == 4 { g[0] } else { 0 }
+        if len(g) == 4 { g[0] } else { 0 }
     }
     let grid_val: int |> U32 = match grid_res {
         Ok(v) -> v
@@ -608,7 +608,7 @@ fn bad_escape() @io -> () {
         Ok(()) -> ()
         Err(_) -> ()
     }
-    let _ = len(ref leaked)
+    let _ = len(leaked)
 }
 
 fn main() @io -> () { bad_escape() }
@@ -1084,16 +1084,16 @@ fn main() @io @no(gc) -> () {
         }, 16)
         let b_handle = match Host::open_box(77) {
             Ok(h) -> {
-                let h1 = bit(Ffi::same_handle(ref h, ref h), 32)
-                let h2 = bit(match Host::read_box(ref h) {
+                let h1 = bit(Ffi::same_handle(h, h), 32)
+                let h2 = bit(match Host::read_box(h) {
                     Ok(v) -> v == 77
                     Err(_) -> false
                 }, 64)
-                let h_close = bit(match Host::close_box(ref h) {
+                let h_close = bit(match Host::close_box(h) {
                     Ok(()) -> true
                     Err(_) -> false
                 }, 0)
-                let h3 = bit(match Host::read_box(ref h) {
+                let h3 = bit(match Host::read_box(h) {
                     Err(Ffi::Fault::InvalidHandle) -> true
                     _ -> false
                 }, 128)
@@ -1315,7 +1315,7 @@ use std/sys
 meta let STEP: int = 2
 
 fn check_prefix(ref buf: Sys::Buffer<U8>, n |> U62, pos |> 0..n) -> bool
-where n <= len(buf) {
+where n <= len(ref buf) {
     let needle = bytes"RI"
     let m = len(needle)
     if n - pos < m {
@@ -2152,13 +2152,13 @@ fn main() @io -> () {
     let pat_ac: [2]U8 = [97, 99]
     let pat_zz: [2]U8 = [122, 122]
 
-    let ok1 = Bytes::starts_with(ref buf, ref pat_ab)
-    let ok2 = Bytes::ends_with(ref buf, ref pat_ac)
-    let ok3 = Bytes::matches_at(ref buf, 2, ref pat_ab)
-    let ok4 = Bytes::contains(ref buf, ref pat_ba) && !Bytes::contains(ref buf, ref pat_zz)
-    let idx1 = Bytes::index_of(ref buf, ref pat_ba) ?? 99
-    let idx2 = Bytes::last_index_of(ref buf, ref pat_ba) ?? 99
-    let idx3 = Bytes::index_of(ref buf, ref pat_zz) ?? 77
+    let ok1 = Bytes::starts_with(ref buf, pat_ab)
+    let ok2 = Bytes::ends_with(ref buf, pat_ac)
+    let ok3 = Bytes::matches_at(ref buf, 2, pat_ab)
+    let ok4 = Bytes::contains(ref buf, pat_ba) && !Bytes::contains(ref buf, pat_zz)
+    let idx1 = Bytes::index_of(ref buf, pat_ba) ?? 99
+    let idx2 = Bytes::last_index_of(ref buf, pat_ba) ?? 99
+    let idx3 = Bytes::index_of(ref buf, pat_zz) ?? 77
     if !ok1 || !ok2 || !ok3 || !ok4 || idx1 != 1 || idx2 != 3 || idx3 != 77 {
         Sys::exit(1)
     }
@@ -2369,7 +2369,7 @@ fn main() @io -> () {
     -- Polymorphic Sys::Io::write_bytes over bytes, [N]U8, and Sys::Buffer<U8>
     let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, bytes"OK:", 0, 3)
     let arr_out: [2]U8 = ['1', 'B']
-    let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, ref arr_out, 0, 2)
+    let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, arr_out, 0, 2)
     let Ok(b_nl) = Sys::Buf::alloc<U8>(1, 10) else { Sys::exit(12) }
     defer Sys::Buf::free(b_nl)
     let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, ref b_nl, 0, 1)
@@ -2431,9 +2431,9 @@ fn main() @io -> () {
     let bs = sorted_u8()
     let is = sorted_i16()
     let us = sorted_u32()
-    let s_u8 = sum_ints(ref bs)
-    let s_i16 = sum_ints(ref is)
-    let s_u32 = sum_ints(ref us)
+    let s_u8 = sum_ints(bs)
+    let s_i16 = sum_ints(is)
+    let s_u32 = sum_ints(us)
     let eq_ok = bs == [10, 50, 200] && us == [5, 42, 100000]
     Io::host(\-> {
         Io::println("{s_u8}|{s_i16}|{s_u32}|{eq_ok}")
@@ -2663,7 +2663,7 @@ fn main() @io -> () {
         Err(_) -> []
     }
     let oom_ok = gc_fixed_oom()
-    Io::host(\-> Io::println("{len(ref xs)}:{xs == [11, 21, 31]}:{oom_ok}"))
+    Io::host(\-> Io::println("{len(xs)}:{xs == [11, 21, 31]}:{oom_ok}"))
 }
 "#;
     let mut gc_pkg = VirtualPackage::new(Unit::Bin);

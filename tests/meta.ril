@@ -236,7 +236,7 @@ meta fn evaluate() -> int {
     let mut values = [(1, "key"): 10]
     values[{ order = order * 10 + 1; (1, "key") }] = { order = order * 10 + 2; 30 }
     Meta::assert(values?[(1, "key")] == Some(30))
-    Meta::assert(len(values) == 1)
+    Meta::assert(len(ref values) == 1)
     order
 }
 meta let _ = Meta::assert(evaluate() == 12)

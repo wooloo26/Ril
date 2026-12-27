@@ -195,6 +195,8 @@ impl Checker<'_> {
                         } else {
                             OpenMutation::None
                         }
+                    } else if !any_shared_arg && self.locals.formal_callback_params.contains(&id) {
+                        OpenMutation::EffectOnly
                     } else {
                         OpenMutation::AnyLive
                     }

@@ -10,7 +10,7 @@ use std/prim::(Err, None, Ok, Some)
 -- let r: !<int, str> = Ok(21) |> Results::map(\n -> n * 2)
 -- Testing::assert(r == Ok(42))
 -- ```
-pub fn map<T, U, E>(via res: !<T, E>, via f: fn(T) @& -> U) -> !<U, E> {
+pub fn map<T, U, E>(via res: !<T, E>, f: fn(T) @& -> U) -> !<U, E> {
     match res {
         Ok(v) -> Ok(f(v))
         Err(e) -> Err(e)
@@ -18,7 +18,7 @@ pub fn map<T, U, E>(via res: !<T, E>, via f: fn(T) @& -> U) -> !<U, E> {
 }
 
 -- Applies `f` to the `Err` payload of `res`, leaving `Ok` unchanged.
-pub fn map_err<T, E, F>(via res: !<T, E>, via f: fn(E) @& -> F) -> !<T, F> {
+pub fn map_err<T, E, F>(via res: !<T, E>, f: fn(E) @& -> F) -> !<T, F> {
     match res {
         Ok(v) -> Ok(v)
         Err(e) -> Err(f(e))
@@ -26,7 +26,7 @@ pub fn map_err<T, E, F>(via res: !<T, E>, via f: fn(E) @& -> F) -> !<T, F> {
 }
 
 -- Chains a fallible computation `f` onto the `Ok` payload of `res`.
-pub fn and_then<T, U, E>(via res: !<T, E>, via f: fn(T) @& -> !<U, E>) -> !<U, E> {
+pub fn and_then<T, U, E>(via res: !<T, E>, f: fn(T) @& -> !<U, E>) -> !<U, E> {
     match res {
         Ok(v) -> f(v)
         Err(e) -> Err(e)
@@ -34,7 +34,7 @@ pub fn and_then<T, U, E>(via res: !<T, E>, via f: fn(T) @& -> !<U, E>) -> !<U, E
 }
 
 -- Recovers from `Err(e)` by invoking `f(e)`, leaving `Ok` unchanged.
-pub fn or_else<T, E, F>(via res: !<T, E>, via f: fn(E) @& -> !<T, F>) -> !<T, F> {
+pub fn or_else<T, E, F>(via res: !<T, E>, f: fn(E) @& -> !<T, F>) -> !<T, F> {
     match res {
         Ok(v) -> Ok(v)
         Err(e) -> f(e)
@@ -82,7 +82,7 @@ pub fn ignore<E>(via res: !<(), E>) -> () {
 }
 
 -- Returns the `Ok` payload of `res`, or lazily computes `f(e)` when `res` is `Err(e)`.
-pub fn unwrap_or_else<T, E>(via res: !<T, E>, via f: fn(E) @& -> T) -> via T {
+pub fn unwrap_or_else<T, E>(via res: !<T, E>, f: fn(E) @& -> T) -> via T {
     match res {
         Ok(v) -> v
         Err(e) -> f(e)

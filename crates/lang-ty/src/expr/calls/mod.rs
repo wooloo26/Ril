@@ -428,6 +428,7 @@ impl Checker<'_> {
                 .is_some_and(|id| self.hir.intrinsic(id) == Some(lang_hir::Intrinsic::UnwindCtl));
         let pop_proved_nonempty = self.apply_call_invalidation(
             env,
+            def_id,
             &call,
             mutation_kind,
             is_ctl_transfer,

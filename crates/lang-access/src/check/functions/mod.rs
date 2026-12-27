@@ -66,8 +66,9 @@ impl Analyzer<'_> {
             .signature
             .params
             .iter()
-            .filter(|p| p.mode == Mode::Plain)
-            .filter_map(|p| p.name.as_ref().map(|name| name.span))
+            .zip(&callable.parameters)
+            .filter(|(_, p)| p.mode == Mode::Plain && !p.is_open_state_callback())
+            .filter_map(|(p, _)| p.name.as_ref().map(|name| name.span))
             .collect();
         ctx.returns = fun
             .signature
@@ -281,18 +282,19 @@ impl Analyzer<'_> {
         for (ast_param, param) in fun.signature.params.iter().zip(&callable.parameters) {
             let span = ast_param.name.as_ref().map_or(ctx.owner, |name| name.span);
             self.binding_scopes.insert(span, ctx.scope);
-            if param.mode == Mode::Via {
+            let param_via = param.is_via_like();
+            if param_via {
                 ctx.via.insert(span);
-                if (self.program.is_writable(&param.ty) == Some(false)
-                    && !matches!(param.ty.erased_base(), Ty::Callable(_)))
-                    || self.program.is_linear_root(&param.ty)
-                {
-                    self.error(
-                        Code::E0550,
-                        span,
-                        "via is invalid on a non-writable or linear parameter",
-                    );
-                }
+            }
+            if param.mode == Mode::Via
+                && (self.program.is_writable(&param.ty) == Some(false)
+                    || self.program.is_linear_root(&param.ty))
+            {
+                self.error(
+                    Code::E0550,
+                    span,
+                    "via is invalid on a non-writable or linear parameter",
+                );
             }
             if param.mode == Mode::Via || param.ty.has_via_members() {
                 let used = ast_param
@@ -327,6 +329,7 @@ impl Analyzer<'_> {
                 param.ty.erased_base(),
                 Ty::Adt(adt) if self.program.hir.is_sys_region_token(adt.definition)
             );
+            let effective_param_mode = if param_via { Mode::Via } else { param.mode };
             let mut value = if self.program.is_value(&param.ty)
                 && !self.program.is_must_consume(&param.ty)
                 && !is_region_token
@@ -340,18 +343,18 @@ impl Analyzer<'_> {
                 };
                 let mut datum = Datum::source_in(
                     span,
-                    Access::from_mode(param.mode),
-                    param.mode == Mode::New,
+                    Access::from_mode(effective_param_mode),
+                    effective_param_mode == Mode::New,
                     alloc_reg,
                 );
-                if param.mode == Mode::New {
+                if effective_param_mode == Mode::New {
                     datum.requires_new = false;
                 }
                 datum
             };
             value.transform(&mut |origin| {
                 origin.dependencies.insert(span.into());
-                origin.enter_formal(ctx.owner, param.mode);
+                origin.enter_formal(ctx.owner, effective_param_mode);
             });
             value = results::receive_results(
                 self.program,
@@ -361,7 +364,7 @@ impl Analyzer<'_> {
                 value,
                 span,
             );
-            if matches!(param.mode, Mode::Plain | Mode::New)
+            if matches!(effective_param_mode, Mode::Plain | Mode::New)
                 && self.program.is_must_consume(&param.ty)
             {
                 ledger.record_linear(
@@ -375,7 +378,7 @@ impl Analyzer<'_> {
                 Slot {
                     decl: span,
                     variable: false,
-                    mode: param.mode,
+                    mode: effective_param_mode,
                     value,
                 },
             );

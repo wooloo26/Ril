@@ -547,29 +547,34 @@ impl Checker<'_> {
                         },
                     );
                 }
-                if param.mode == Mode::Via
-                    && ((is_non_writable && !matches!(ty.erased_base(), Ty::Callable(_)))
-                        || is_linear_root)
-                {
-                    let span = param.name.as_ref().map_or_else(
-                        || {
-                            param
-                                .ty
-                                .map_or(result_span, |ty| self.ast(env.ctx.file).ty(ty).span)
-                        },
-                        |name| name.span,
+                if param.mode == Mode::Via {
+                    let is_auto_poly_cb = matches!(
+                        ty.erased_base(),
+                        Ty::Callable(cb) if cb.open_state || cb.is_up_mut()
                     );
-                    self.error(
-                        Code::E0550,
-                        span,
-                        if is_no_borrow {
-                            "via is invalid on a non-borrowable linear parameter"
-                        } else if is_user_linear {
-                            "via is invalid on a linear parameter"
-                        } else {
-                            "via is invalid on a non-writable parameter"
-                        },
-                    );
+                    if is_auto_poly_cb || is_non_writable || is_linear_root {
+                        let span = param.name.as_ref().map_or_else(
+                            || {
+                                param
+                                    .ty
+                                    .map_or(result_span, |ty| self.ast(env.ctx.file).ty(ty).span)
+                            },
+                            |name| name.span,
+                        );
+                        self.error(
+                            Code::E0550,
+                            span,
+                            if is_auto_poly_cb {
+                                "open '&' or '&up(mut)' callback parameter is already mode-polymorphic; omit 'via'"
+                            } else if is_no_borrow {
+                                "via is invalid on a non-borrowable linear parameter"
+                            } else if is_user_linear {
+                                "via is invalid on a linear parameter"
+                            } else {
+                                "via is invalid on a non-writable parameter"
+                            },
+                        );
+                    }
                 }
                 if named && ty.contains_type_fn() && env.ctx.phase != Phase::TypeEval {
                     let span = param.name.as_ref().map_or(result_span, |name| name.span);

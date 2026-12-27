@@ -330,6 +330,11 @@ impl Checker<'_> {
             } else {
                 item.mode
             };
+            if mode != Mode::Plain
+                && let Some(Some(pid)) = closure_param_ids.last()
+            {
+                self.locals.live_mode_defs.insert(*pid);
+            }
             parameters.push(Parameter {
                 label: item.name.as_ref().map(|name| name.value.clone()),
                 mode,
@@ -338,7 +343,10 @@ impl Checker<'_> {
                 is_meta: item.is_meta,
             });
         }
-        if parameters.iter().any(|param| param.ty.has_via_members()) {
+        if parameters
+            .iter()
+            .any(|param| param.is_via_like() || param.ty.has_via_members())
+        {
             local.flags.mode_scope = Some(true);
         }
         // Export explicit closure parameter refinements into `closure_preconditions`
@@ -486,6 +494,8 @@ impl Checker<'_> {
                     .into_iter()
                     .any(|(_, id)| is_outer_live(&id)));
         let mut has_any_outer_capture = false;
+        let mut captures_shared_outer = false;
+        let mut captures_live_outer = false;
         for (_, id) in self.hir.references_within(body_span) {
             let def = self.hir.definition(id);
             if !is_outer_span(def.name.span) {
@@ -494,9 +504,36 @@ impl Checker<'_> {
             match def.kind {
                 lang_hir::DefinitionKind::Local => {
                     has_any_outer_capture = true;
+                    if self.locals.shared_live.contains(&id)
+                        || self.bindings.get(&id).is_some_and(|t| {
+                            let n = self.normalize(t);
+                            n.contains_shared_member_schema()
+                                || matches!(n.base_ty(), Ty::Callable(cb) if cb.capture_level() >= 4)
+                        })
+                    {
+                        captures_shared_outer = true;
+                        captures_live_outer = true;
+                    } else if self.locals.live_mode_defs.contains(&id)
+                        || self.bindings.get(&id).is_some_and(|t| {
+                            let n = self.normalize(t);
+                            matches!(n.base_ty(), Ty::Callable(cb) if cb.has_live_up())
+                        })
+                    {
+                        captures_live_outer = true;
+                    }
                 }
                 lang_hir::DefinitionKind::Function if !self.is_zero_capture_fn(id) => {
                     has_any_outer_capture = true;
+                    if self
+                        .callables
+                        .get(&id)
+                        .is_some_and(|cb| cb.capture_level() >= 4)
+                    {
+                        captures_shared_outer = true;
+                        captures_live_outer = true;
+                    } else if self.callables.get(&id).is_some_and(|cb| cb.has_live_up()) {
+                        captures_live_outer = true;
+                    }
                 }
                 _ => {}
             }
@@ -527,11 +564,31 @@ impl Checker<'_> {
         } else if expected_call.is_some_and(|sig| sig.is_up_mut()) {
             if mutates_outer {
                 vec![crate::StateClause::UpMut]
+            } else if captures_live_outer {
+                vec![crate::StateClause::UpRef]
             } else {
                 Vec::new()
             }
         } else if mutates_outer {
-            vec![crate::StateClause::Up]
+            if captures_shared_outer {
+                vec![crate::StateClause::Up]
+            } else {
+                vec![crate::StateClause::UpMut]
+            }
+        } else if captures_live_outer
+            && expected_call.is_none_or(|sig| {
+                sig.open_state
+                    || sig.state.iter().any(|c| {
+                        matches!(
+                            c,
+                            crate::StateClause::Up
+                                | crate::StateClause::UpMut
+                                | crate::StateClause::UpRef
+                        )
+                    })
+            })
+        {
+            vec![crate::StateClause::UpRef]
         } else {
             Vec::new()
         };

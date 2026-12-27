@@ -73,10 +73,10 @@ fn fail_header(op: str, msg: str) -> str {
 }
 
 -- Fails with a formatted comparison (or unified diff if multiline) when `actual != expected`.
-pub fn eq<T>(via actual: T, via expected: T, msg: str = "") @gc -> () {
+pub fn eq<T>(ref actual: T, ref expected: T, msg: str = "") @gc -> () {
     if actual != expected {
-        let a = String::repr(actual)
-        let e = String::repr(expected)
+        let a = String::repr(ref actual)
+        let e = String::repr(ref expected)
         let header = fail_header("eq", msg)
         if String::contains(a, "\n") || String::contains(e, "\n") {
             let d = Diff::unified(e, a, "expected", "actual")
@@ -87,9 +87,9 @@ pub fn eq<T>(via actual: T, via expected: T, msg: str = "") @gc -> () {
 }
 
 -- Fails when `actual == unexpected`.
-pub fn ne<T>(via actual: T, via unexpected: T, msg: str = "") @gc -> () {
+pub fn ne<T>(ref actual: T, ref unexpected: T, msg: str = "") @gc -> () {
     if actual == unexpected {
-        let a = String::repr(actual)
+        let a = String::repr(ref actual)
         let header = fail_header("ne", msg)
         panic("{header}: both values equal {a}")
     }
@@ -151,7 +151,7 @@ pub fn some<T>(via opt: ?T, msg: str = "") @gc -> via T {
 }
 
 -- Fails the test if `opt` is `Some(value)`.
-pub fn none<T>(via opt: ?T, msg: str = "") @gc -> () {
+pub fn none<T>(ref opt: ?T, msg: str = "") @gc -> () {
     if let Some(v) = opt {
         let detail = String::repr(v)
         let header = fail_header("none", msg)
@@ -180,10 +180,10 @@ pub eff Check {
 }
 
 -- Records an equality check under `Testing::Check` without aborting remaining rows.
-pub fn check_eq<T>(via actual: T, via expected: T, label: str = "") @Check @gc -> () {
+pub fn check_eq<T>(ref actual: T, ref expected: T, label: str = "") @Check @gc -> () {
     if actual != expected {
-        let a = String::repr(actual)
-        let e = String::repr(expected)
+        let a = String::repr(ref actual)
+        let e = String::repr(ref expected)
         let prefix = if label == "" { "check_eq" } else { label }
         Check::record(false, "{prefix}: expected {e}, got {a}")
     } else {
@@ -192,7 +192,7 @@ pub fn check_eq<T>(via actual: T, via expected: T, label: str = "") @Check @gc -
 }
 
 -- Runs `body`, collecting all `Testing::Check` failures and panicking once with a summary.
-pub fn collect_checks<@E>(via body: fn() @Check @E & -> ()) @E @gc -> () {
+pub fn collect_checks<@E>(body: fn() @Check @E & -> ()) @E @gc -> () {
     let mut failures: []str = []
     {
         with Check::record = \passed, msg -> {

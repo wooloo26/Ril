@@ -59,7 +59,7 @@ pub fn items(via ast: Ast) -> new []StmtId {
 
 -- Appends top-level statement IDs to `ast`.
 pub fn extend_items(mut ast: Ast, via ids: []StmtId) -> () {
-    Array::extend(mut ast._.items, ids)
+    Array::extend(mut ast._.items, ref ids)
 }
 
 -- Returns the total number of allocated expression nodes in `ast`.

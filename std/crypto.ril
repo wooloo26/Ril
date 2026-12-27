@@ -28,8 +28,8 @@ fn crc16_byte(crc |> U16, b |> U8) -> U16 {
 
 -- Computes CRC-16/CCITT-FALSE (polynomial `0x1021`, default seed `0xFFFF`).
 -- Suitable for framing/UART integrity checks (`crc16_ccitt(bytes"123456789") == 0x29B1`).
-pub fn crc16_ccitt<B: ByteSeq>(via data: B, init |> U16 = 0xFFFF) -> U16 {
-    let n = len(data)
+pub fn crc16_ccitt<B: ByteSeq>(ref data: B, init |> U16 = 0xFFFF) -> U16 {
+    let n = len(ref data)
     recur 0..n as i, init as crc
     where 0 <= crc && crc <= 0xFFFF {
         recur(i + 1, crc16_byte(crc, data[i]))
@@ -51,8 +51,8 @@ fn crc32_byte(crc |> U32, b |> U8) -> U32 {
 
 -- Computes standard IEEE 802.3 CRC-32 (reflected polynomial `0xEDB88320`, default seed `0`).
 -- (`crc32(bytes"123456789") == 0xCBF43926`).
-pub fn crc32<B: ByteSeq>(via data: B, init |> U32 = 0) -> U32 {
-    let n = len(data)
+pub fn crc32<B: ByteSeq>(ref data: B, init |> U32 = 0) -> U32 {
+    let n = len(ref data)
     let seed = init ^ 0xFFFFFFFF
     recur 0..n as i, seed as crc
     where 0 <= crc && crc <= 0xFFFFFFFF {
@@ -63,9 +63,9 @@ pub fn crc32<B: ByteSeq>(via data: B, init |> U32 = 0) -> U32 {
 }
 
 -- Compares two byte sequences in constant time over equal lengths without early exit.
-pub fn constant_time_eq<A: ByteSeq, B: ByteSeq>(via a: A, via b: B) -> bool {
-    let n = len(a)
-    if n != len(b) {
+pub fn constant_time_eq<A: ByteSeq, B: ByteSeq>(ref a: A, ref b: B) -> bool {
+    let n = len(ref a)
+    if n != len(ref b) {
         return false
     }
     let diff = recur 0..n as i, 0 as acc
@@ -209,8 +209,8 @@ fn sha256_compress(mut h: [8]U32, ref block: [64]U8) -> () {
     }
 }
 
-fn sha256_absorb<B: ByteSeq>(via data: B, mut h: [8]U32, mut block: [64]U8) -> 0..64 {
-    let n = len(data)
+fn sha256_absorb<B: ByteSeq>(ref data: B, mut h: [8]U32, mut block: [64]U8) -> 0..64 {
+    let n = len(ref data)
     recur 0..n as i, 0 as pos
     where 0 <= pos && pos < 64 {
         block[pos] = data[i]
@@ -227,7 +227,7 @@ fn sha256_absorb<B: ByteSeq>(via data: B, mut h: [8]U32, mut block: [64]U8) -> 0
 
 -- Computes the 32-byte SHA-256 digest of `data` directly into `out[0..32]` with zero GC allocation.
 pub fn sha256_into<B: ByteSeq, D: MutByteSeq>(
-    via data: B,
+    ref data: B,
     mut out: D,
 ) -> ()
 where
@@ -245,8 +245,8 @@ where
         0x5be0cd19,
     ]
     let mut block: [64]U8 = [in(let _, 0..64) -> 0]
-    let n = len(data)
-    let rem = sha256_absorb(data, mut h, mut block)
+    let n = len(ref data)
+    let rem = sha256_absorb(ref data, mut h, mut block)
 
     block[rem] = 0x80
     let pad_start = rem + 1
@@ -430,9 +430,9 @@ fn sha512_compress(mut h: [8]U64, ref block: [128]U8) -> () {
 
 -- Streams `sig[0..32] || pubkey[0..32] || msg` into SHA-512 with zero heap allocation.
 fn sha512_ed25519_hash<P: ByteSeq, M: ByteSeq, S: ByteSeq>(
-    via sig: S,
-    via pubkey: P,
-    via msg: M,
+    ref sig: S,
+    ref pubkey: P,
+    ref msg: M,
     mut out: [64]U8,
 ) -> ()
 where
@@ -456,7 +456,7 @@ where
     recur in(let i, 0..32) {
         block[32 + i] = pubkey[i]
     }
-    let n = len(msg)
+    let n = len(ref msg)
     let rem = recur 0..n as i, 64 as pos
     where 0 <= pos && pos < 128 {
         block[pos] = msg[i]
@@ -706,7 +706,7 @@ fn fe_par(ref a: [16]FeLimb) -> 0..=1 {
     d[0] & 1
 }
 
-fn fe_unpack<B: ByteSeq>(mut o: [16]FeLimb, via n: B) -> ()
+fn fe_unpack<B: ByteSeq>(mut o: [16]FeLimb, ref n: B) -> ()
 where Len<n> == 32 {
     recur in(let i, 0..15) {
         o[i] = n[2 * i] + (n[2 * i + 1] << 8)
@@ -856,20 +856,20 @@ fn pt_add(mut p: [64]FeLimb, ref q: [64]FeLimb) -> () {
     fe_const_d2(mut d2)
 
     fe_sub(mut a, ref py, ref px)
-    fe_sub(mut t, ref qy, ref qx)
+    fe_sub(mut t, qy, qx)
     fe_mul(mut b, ref a, ref t)
     fe_copy(mut a, ref b)
 
     fe_add(mut b, ref px, ref py)
-    fe_add(mut t, ref qx, ref qy)
+    fe_add(mut t, qx, qy)
     fe_mul(mut c, ref b, ref t)
     fe_copy(mut b, ref c)
 
-    fe_mul(mut c, ref pt, ref qt)
+    fe_mul(mut c, ref pt, qt)
     fe_mul(mut t, ref c, ref d2)
     fe_copy(mut c, ref t)
 
-    fe_mul(mut d, ref pz, ref qz)
+    fe_mul(mut d, ref pz, qz)
     fe_add(mut t, ref d, ref d)
     fe_copy(mut d, ref t)
 
@@ -893,7 +893,7 @@ fn pt_add(mut p: [64]FeLimb, ref q: [64]FeLimb) -> () {
 
 fn pt_double(mut p: [64]FeLimb) -> () {
     let q: [64]FeLimb = [in(let i, 0..64) -> p[i]]
-    pt_add(mut p, ref q)
+    pt_add(mut p, q)
 }
 
 fn pt_scalarmult(mut out: [64]FeLimb, ref base: [64]FeLimb, ref scalar: [32]U8) -> () {
@@ -930,7 +930,7 @@ fn pt_pack(mut r: [32]U8, ref p: [64]FeLimb) -> () {
     r[31] = (r[31] ^ (parity << 7)) & 0xFF
 }
 
-fn pt_unpack_neg<B: ByteSeq>(mut out: [64]FeLimb, via pk: B) -> bool
+fn pt_unpack_neg<B: ByteSeq>(mut out: [64]FeLimb, ref pk: B) -> bool
 where Len<pk> == 32 {
     let zero: [16]FeLimb = [in(let _, 0..16) -> 0]
     let mut one: [16]FeLimb = [in(let _, 0..16) -> 0]
@@ -941,7 +941,7 @@ where Len<pk> == 32 {
     fe_const_sqrt_m1(mut sqrt_m1)
 
     let mut py: [16]FeLimb = [in(let _, 0..16) -> 0]
-    fe_unpack(mut py, pk)
+    fe_unpack(mut py, ref pk)
 
     let mut num: [16]FeLimb = [in(let _, 0..16) -> 0]
     let mut den: [16]FeLimb = [in(let _, 0..16) -> 0]
@@ -994,7 +994,7 @@ where Len<pk> == 32 {
 
     let expected_sign = (pk[31] >> 7) & 1
     if fe_par(ref px) == expected_sign {
-        fe_sub(mut t, ref zero, ref px)
+        fe_sub(mut t, zero, ref px)
         fe_copy(mut px, ref t)
     }
     fe_mul(mut pt, ref px, ref py)
@@ -1029,7 +1029,7 @@ fn ed25519_order_byte(idx |> 0..32) -> U8 {
 }
 
 -- Checks canonical RFC 8032 scalar bound `S < L` on `sig[32..64]`.
-fn scalar_s_is_canonical<S: ByteSeq>(via sig: S) -> bool
+fn scalar_s_is_canonical<S: ByteSeq>(ref sig: S) -> bool
 where Len<sig> == 64 {
     recur in(let step, 0..32) {
         let i = 31 - step
@@ -1130,25 +1130,25 @@ fn reduce_mod_l(ref hash: [64]U8, mut out: [32]U8) -> () {
 -- Verifies an RFC 8032 Ed25519 signature over `msg` using 32-byte `pubkey` and 64-byte `sig`.
 -- Enforces canonical scalar `S < L` and runs completely zero-GC (`@no(gc)`).
 pub fn ed25519_verify<P: ByteSeq, M: ByteSeq, S: ByteSeq>(
-    via pubkey: P,
-    via msg: M,
-    via sig: S,
+    ref pubkey: P,
+    ref msg: M,
+    ref sig: S,
 ) -> bool
 where
     Len<pubkey> == 32
     Len<sig> == 64
 {
-    if !scalar_s_is_canonical(sig) {
+    if !scalar_s_is_canonical(ref sig) {
         return false
     }
 
     let mut neg_a: [64]FeLimb = [in(let _, 0..64) -> 0]
-    if !pt_unpack_neg(mut neg_a, pubkey) {
+    if !pt_unpack_neg(mut neg_a, ref pubkey) {
         return false
     }
 
     let mut h_raw: [64]U8 = [in(let _, 0..64) -> 0]
-    sha512_ed25519_hash(sig, pubkey, msg, mut h_raw)
+    sha512_ed25519_hash(ref sig, ref pubkey, ref msg, mut h_raw)
 
     let mut h_scalar: [32]U8 = [in(let _, 0..32) -> 0]
     reduce_mod_l(ref h_raw, mut h_scalar)
@@ -1173,20 +1173,20 @@ where
     let mut p: [64]FeLimb = [in(let _, 0..64) -> 0]
     let mut q: [64]FeLimb = [in(let _, 0..64) -> 0]
     pt_scalarmult(mut p, ref neg_a, ref h_scalar)
-    pt_scalarmult(mut q, ref base_pt, ref s_scalar)
+    pt_scalarmult(mut q, ref base_pt, s_scalar)
     pt_add(mut p, ref q)
 
     let mut check_r: [32]U8 = [in(let _, 0..32) -> 0]
     pt_pack(mut check_r, ref p)
 
     let sig_r: [32]U8 = [in(let i, 0..32) -> sig[i]]
-    constant_time_eq(ref check_r, ref sig_r)
+    constant_time_eq(ref check_r, sig_r)
 }
 
 -- Computes the 32-byte SHA-256 digest of `data` and returns it as `bytes`.
-pub fn sha256<B: ByteSeq>(via data: B) @gc -> bytes {
+pub fn sha256<B: ByteSeq>(ref data: B) @gc -> bytes {
     let mut out: [32]U8 = [in(let _, 0..32) -> 0]
-    sha256_into(data, mut out)
+    sha256_into(ref data, mut out)
     Bytes::from_array(ref out) ?? bytes""
 }
 
@@ -1215,7 +1215,7 @@ pub fn random_u64() @Entropy @gc -> !<U64, str> {
 }
 
 -- Executes `action` with `Crypto::Entropy` bridged to the OS CSPRNG (`Sys::Random::fill`, `@io`).
-pub fn host_entropy<T, @E>(via action: fn() @Entropy @E & -> via T) @io @E -> via T {
+pub fn host_entropy<T, @E>(action: fn() @Entropy @E & -> via T) @io @E -> via T {
     with Entropy::random_bytes = \n -> {
         let mut buf: []U8 = [in(let _, 0..n) -> 0]
         match Sys::Random::fill(mut buf) {
@@ -1240,7 +1240,7 @@ type SeededPrngState = .{ var s |> U64 }
 -- Intended for reproducible tests and simulation, never for production cryptographic keys.
 pub fn seeded_entropy<T, @E>(
     seed |> U64,
-    via action: fn() @Entropy @E & -> via T,
+    action: fn() @Entropy @E & -> via T,
 ) @E -> via T {
     let mut st = SeededPrngState.{ s: seed }
     with Entropy::random_bytes = \n -> {

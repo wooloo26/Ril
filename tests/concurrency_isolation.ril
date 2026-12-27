@@ -283,8 +283,8 @@ fn take_plain(f: fn(int) -> int) -> int { f(1) }
 fn take_detach(f: fn(int) &detach -> int) -> int { f(1) }
 fn take_no_up(f: fn(int) &no(up) -> int) -> int { f(1) }
 fn take_up_mut_detach(
-    via a: fn() &up(mut) &detach -> int,
-    via b: fn() &up(mut) &detach -> int,
+    a: fn() &up(mut) &detach -> int,
+    b: fn() &up(mut) &detach -> int,
 ) -> (int, int) {
     (a(), b())
 }
@@ -392,8 +392,8 @@ fn bad() -> int {
 }
 
 -- @case user_up_mut_detach_rejects_aliased_param_e0523 compile-fail E0523
-fn user_par(via a: fn() &up(mut) &detach -> int, via b: fn() &up(mut) &detach -> int) -> int { a() + b() }
-fn bad(via work: fn() &up(mut) &detach -> int) -> int {
+fn user_par(a: fn() &up(mut) &detach -> int, b: fn() &up(mut) &detach -> int) -> int { a() + b() }
+fn bad(work: fn() &up(mut) &detach -> int) -> int {
     user_par(work, work)
     -- ^ E0523
 }
@@ -432,7 +432,7 @@ fn ok() -> new []int {
 linear type Handle sub (int)
 fn close_h(h: Handle) -> () { let Handle::(_) = h }
 fn read_h(ref h: Handle) -> int { h._ }
-fn with_counter<T>(mut c: .{ var n: int }, via body: fn() -> T) -> T {
+fn with_counter<T>(mut c: .{ var n: int }, body: fn() & -> T) -> T {
     c.n += 1
     body()
 }

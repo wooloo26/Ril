@@ -457,7 +457,7 @@ type Transform = fn(via Cell) @& -> via Cell
 fn accept(callback: Transform) -> () {}
 
 -- @case higher_order_mode_family_rejects_a_fixed_writer compile-fail E0520
-fn use_snapshot(via action: fn(via Cell) @& -> ()) -> () {
+fn use_snapshot(action: fn(via Cell) @& -> ()) -> () {
     let snapshot = Cell.{ count: 41 }
     action(snapshot)
 }
@@ -475,7 +475,7 @@ fn invalid() -> () {
 }
 
 -- @case concrete_callback_subsumption_at_hof_call_site compile-pass
-fn apply(via action: fn(via Cell) @& -> int, via cell: Cell) -> int { action(cell) }
+fn apply(action: fn(via Cell) @& -> int, via cell: Cell) -> int { action(cell) }
 fn read_plain(cell: Cell) -> int { cell.count }
 fn read_ref(ref cell: Cell) -> int { cell.count }
 fn bump_mut(mut cell: Cell) -> int {
@@ -493,7 +493,7 @@ fn ok() -> int {
 }
 
 -- @case concrete_plain_callback_rejects_live_mut_at_hof_call_site compile-fail E0520
-fn apply(via action: fn(via Cell) @& -> int, via cell: Cell) -> int { action(cell) }
+fn apply(action: fn(via Cell) @& -> int, via cell: Cell) -> int { action(cell) }
 fn read_plain(cell: Cell) -> int { cell.count }
 fn bad() -> int {
     let mut c = Cell.{ count: 1 }
@@ -502,10 +502,19 @@ fn bad() -> int {
 }
 
 -- @case via_non_shared_length_preservation_rejects_shared_array compile-fail E0520
+fn map_via(via xs: []int, f: fn(int) @& -> int) -> new []int {
+    let mut out: []int = []
+    recur 0..len(ref xs) as i {
+        Array::push(mut out, f(xs[i]))
+        recur(i + 1)
+    } else {
+        out
+    }
+}
 fn bad() -> []int {
     let mut xs = [1, 2, 3]
     let ^mut alias = xs
-    Array::map(^mut xs, \x -> {
+    map_via(^mut xs, \x -> {
         Array::clear(mut alias)
         x + 1
     })
@@ -522,7 +531,7 @@ fn ok() -> int {
 }
 
 -- @case higher_order_callback_requires_a_writable_forwarded_argument compile-fail E0520
-fn apply(via action: fn(via Cell) @& -> int, via cell: Cell) -> int { action(cell) }
+fn apply(action: fn(via Cell) @& -> int, via cell: Cell) -> int { action(cell) }
 fn change(via cell: Cell) -> int { cell.count += 1; cell.count }
 fn invalid() -> int {
     let snapshot = Cell.{ count: 41 }
@@ -645,8 +654,8 @@ pub fn apply(action: fn(via Cell, via Cell) -> (), flag: bool) -> int {
 }
 
 -- @case higher_order_writable_and_plain_instantiations_are_independent compile-pass
-fn apply(via action: fn(via Cell) @& -> int, via cell: Cell) -> int { action(cell) }
-fn relay(via action: fn(via Cell) @& -> int, via cell: Cell) -> int { apply(action, cell) }
+fn apply(action: fn(via Cell) @& -> int, via cell: Cell) -> int { action(cell) }
+fn relay(action: fn(via Cell) @& -> int, via cell: Cell) -> int { apply(action, cell) }
 fn change(via cell: Cell) -> int { cell.count += 1; cell.count }
 fn read(via cell: Cell) -> int { cell.count }
 fn run() -> int {
@@ -656,7 +665,7 @@ fn run() -> int {
 }
 
 -- @case higher_order_argument_demands_survive_recursion_and_named_values compile-fail E0520
-fn apply(via action: fn(via Cell) @& -> int, via cell: Cell, again: bool) -> int {
+fn apply(action: fn(via Cell) @& -> int, via cell: Cell, again: bool) -> int {
     if again { apply(action, cell, false) } else { action(cell) }
 }
 fn change(via cell: Cell) -> int { cell.count += 1; cell.count }
@@ -668,7 +677,7 @@ fn invalid() -> int {
 }
 
 -- @case callback_handoffs_from_separate_calls_do_not_revoke_a_readers_path compile-pass
-fn apply(via action: fn(via Cell) @& -> int, via cell: Cell) -> int { action(cell) }
+fn apply(action: fn(via Cell) @& -> int, via cell: Cell) -> int { action(cell) }
 fn bump(via cell: Cell) -> int {
     cell.count += 1
     cell.count
@@ -682,7 +691,7 @@ fn sum(via cell: Cell) -> int {
 fn run() -> int { sum(Cell.{ count: 10 }) }
 
 -- @case consuming_callback_may_return_the_new_path compile-pass
-fn apply(via action: fn(via Cell) @& -> via Cell, via cell: Cell) -> via Cell {
+fn apply(action: fn(via Cell) @& -> via Cell, via cell: Cell) -> via Cell {
     let via value = action(cell)
     assert(value.count == 41)
     value
@@ -696,16 +705,16 @@ fn run() -> int {
 
 -- @case dropping_the_preservation_requirement_is_compatible compat-pass
 -- @baseline
-pub fn apply(via action: fn(via Cell) @& -> int, via cell: Cell) -> int {
+pub fn apply(action: fn(via Cell) @& -> int, via cell: Cell) -> int {
     let result = action(cell)
     result + cell.count
 }
 -- @revision
-pub fn apply(via action: fn(via Cell) @& -> int, via cell: Cell) -> int { action(cell) }
+pub fn apply(action: fn(via Cell) @& -> int, via cell: Cell) -> int { action(cell) }
 
 -- @case higher_order_inferred_return_cannot_freeze_a_call_scoped_mut_argument compile-fail E0535
 fn through(via cell: Cell) -> via Cell { cell }
-fn apply(via action: fn(via Cell) @& -> via Cell, via cell: Cell) -> via Cell {
+fn apply(action: fn(via Cell) @& -> via Cell, via cell: Cell) -> via Cell {
     let via value = action(cell)
     through(value)
 }
@@ -717,7 +726,7 @@ fn invalid(ref cell: Cell) -> int {
 }
 
 -- @case higher_order_return_distinguishes_reference_snapshot_and_new_arguments compile-pass
-fn apply(via action: fn(via Cell) @& -> via Cell, via cell: Cell) -> via Cell { action(cell) }
+fn apply(action: fn(via Cell) @& -> via Cell, via cell: Cell) -> via Cell { action(cell) }
 fn identity(via cell: Cell) -> via Cell { cell }
 fn run() -> int {
     let plain = Cell.{ count: 1 }
@@ -732,7 +741,7 @@ fn run() -> int {
 }
 
 -- @case higher_order_return_cannot_recover_new_qualification_after_attenuation compile-fail E0520
-fn observe(via action: fn() @& -> via Cell) -> via Cell { ref action() }
+fn observe(action: fn() @& -> via Cell) -> via Cell { ref action() }
 fn invalid() -> int {
     let mut view = observe(\-> Cell.{ count: 41 })
     -- ^ E0520
@@ -742,30 +751,30 @@ fn invalid() -> int {
 
 -- @case adding_a_higher_order_mode_requirement_breaks_compatibility compat-fail E0552
 -- @baseline
-pub fn apply(via action: fn(via Cell) @& -> int, via cell: Cell) -> int {
+pub fn apply(action: fn(via Cell) @& -> int, via cell: Cell) -> int {
     let _ = action(Cell.{ count: 0 })
     cell.count
 }
 -- @revision
-pub fn apply(via action: fn(via Cell) @& -> int, via cell: Cell) -> int { action(cell) }
+pub fn apply(action: fn(via Cell) @& -> int, via cell: Cell) -> int { action(cell) }
 -- ^ E0552
 
 -- @case forwarding_preserves_higher_order_mode_requirements compat-pass
 -- @baseline
-pub fn apply(via action: fn(via Cell) @& -> int, via cell: Cell) -> int { action(cell) }
+pub fn apply(action: fn(via Cell) @& -> int, via cell: Cell) -> int { action(cell) }
 -- @revision
-fn relay(via action: fn(via Cell) @& -> int, via cell: Cell) -> int { action(cell) }
-pub fn apply(via action: fn(via Cell) @& -> int, via cell: Cell) -> int { relay(action, cell) }
+fn relay(action: fn(via Cell) @& -> int, via cell: Cell) -> int { action(cell) }
+pub fn apply(action: fn(via Cell) @& -> int, via cell: Cell) -> int { relay(action, cell) }
 
 -- @case changing_callback_result_source_breaks_compatibility compat-fail E0552
 -- @baseline
-pub fn pick(via action: fn(via Cell) @& -> via Cell, via a: Cell, via b: Cell) -> via Cell {
+pub fn pick(action: fn(via Cell) @& -> via Cell, via a: Cell, via b: Cell) -> via Cell {
     let via left = action(a)
     let via right = action(b)
     left
 }
 -- @revision
-pub fn pick(via action: fn(via Cell) @& -> via Cell, via a: Cell, via b: Cell) -> via Cell {
+pub fn pick(action: fn(via Cell) @& -> via Cell, via a: Cell, via b: Cell) -> via Cell {
 -- ^ E0552
     let via left = action(a)
     let via right = action(b)
@@ -774,17 +783,17 @@ pub fn pick(via action: fn(via Cell) @& -> via Cell, via a: Cell, via b: Cell) -
 
 -- @case forwarding_preserves_callback_result_sources compat-pass
 -- @baseline
-pub fn apply(via action: fn(via Cell) @& -> via Cell, via cell: Cell) -> via Cell {
+pub fn apply(action: fn(via Cell) @& -> via Cell, via cell: Cell) -> via Cell {
     action(cell)
 }
 -- @revision
-fn relay(via action: fn(via Cell) @& -> via Cell, via cell: Cell) -> via Cell { action(cell) }
-pub fn apply(via action: fn(via Cell) @& -> via Cell, via cell: Cell) -> via Cell {
+fn relay(action: fn(via Cell) @& -> via Cell, via cell: Cell) -> via Cell { action(cell) }
+pub fn apply(action: fn(via Cell) @& -> via Cell, via cell: Cell) -> via Cell {
     relay(action, cell)
 }
 
 -- @case higher_order_infer_can_use_an_enclosing_mode_input compile-pass
-fn accept(via callback: fn() @& -> via Cell) -> int { callback().count }
+fn accept(callback: fn() @& -> via Cell) -> int { callback().count }
 
 -- @case higher_order_mode_template_rejects_a_value_type_input compile-fail E0550
 type Invalid = fn(via int) -> via int
@@ -1042,7 +1051,7 @@ pub fn select_again(ref holder: .{ var tag: int, via child: Cell }) -> via Cell 
 }
 fn inspect() -> int {
     let holder = .{ var tag: 0, child: Cell.{ count: 42 } }
-    let selected = select_again(ref holder)
+    let selected = select_again(holder)
     selected.count
 }
 
@@ -1413,4 +1422,136 @@ fn take(fs: []fn(Cell) -> int) -> int { len(fs) }
 fn bad(fs: []fn(via Cell) -> int) -> int {
     take(fs)
     --   ^ E0301
+}
+
+-- @case c2_plain_subtypes_ref_live_only_call_site_ok compile-pass
+linear type Handle sub (int)
+fn close_h(h: Handle) -> () { let Handle::(_) = h }
+fn read_h(ref h: Handle) -> int { h._ }
+fn read_cell(ref c: Cell) -> int { c.count }
+fn read_generic<T>(ref x: T) -> () { let _ = x }
+fn ok(ref r: Cell, via v: Cell) -> int {
+    let imm = Cell.{ count: 10 }
+    let mut m = Cell.{ count: 20 }
+    m.count += 1
+    let mut s_base = Cell.{ count: 30 }
+    let ^mut s = s_base
+    s.count += 1
+    let h = Handle::(5)
+    defer close_h(h)
+    read_generic(42)
+    read_generic("hi")
+    let a = read_cell(imm) + read_cell(Cell.{ count: 1 })
+    let b = read_cell(ref m) + read_cell(ref r) + read_cell(ref s) + read_cell(ref v)
+    let c = len("abc") + len([1, 2]) + read_h(ref h)
+    let mapped = Array::map([imm], read_cell)
+    a + b + c + len(mapped)
+}
+
+-- @case c2_live_arg_missing_ref_e0405 compile-fail E0405
+fn read_cell(ref c: Cell) -> int { c.count }
+fn bad() -> int {
+    let mut c = Cell.{ count: 1 }
+    c.count += 1
+    read_cell(c)
+    --        ^ E0405
+}
+
+-- @case c2_live_arg_missing_ref_on_len_e0405 compile-fail E0405
+fn bad() -> int {
+    let mut xs = [1, 2]
+    Array::push(mut xs, 3)
+    len(xs)
+    --  ^ E0405
+}
+
+-- @case c2_immutable_arg_redundant_ref_e0406 compile-fail E0406
+fn read_cell(ref c: Cell) -> int { c.count }
+fn bad() -> int {
+    let c = Cell.{ count: 1 }
+    read_cell(ref c)
+    --            ^ E0406
+}
+
+-- @case c2_temp_literal_redundant_ref_e0406 compile-fail E0406
+fn bad() -> int {
+    len(ref [1, 2])
+    --      ^ E0406
+}
+
+-- @case c2_redundant_via_on_open_callback_e0550 compile-fail E0550
+fn bad(via f: fn() & -> int) -> int { f() }
+--     ^ E0550
+
+-- @case c2_redundant_via_on_up_mut_callback_e0550 compile-fail E0550
+fn bad(via f: fn() &up(mut) -> int) -> int { f() }
+--     ^ E0550
+
+-- @case c2_via_on_pure_callback_e0550 compile-fail E0550
+fn bad(via f: fn(int) -> int) -> int { f(1) }
+--     ^ E0550
+
+-- @case c2_named_writable_callable_requires_mut_at_open_cb_e0520 compile-fail E0520
+fn run_open(f: fn() & -> int) -> int { f() }
+fn bad() -> int {
+    let mut c = Cell.{ count: 0 }
+    let mut bump = \-> { c.count += 1; c.count }
+    run_open(bump)
+    --       ^ E0520
+}
+
+-- @case c2_named_writable_callable_rejects_ref_at_open_cb_e0520 compile-fail E0520
+fn run_open(f: fn() & -> int) -> int { f() }
+fn bad() -> int {
+    let mut c = Cell.{ count: 0 }
+    let mut bump = \-> { c.count += 1; c.count }
+    run_open(ref bump)
+    --           ^ E0520
+}
+
+-- @case c2_named_readonly_callable_requires_ref_at_open_cb_e0535 compile-fail E0535
+fn run_open(f: fn() & -> int) -> int { f() }
+fn bad() -> int {
+    let mut c = Cell.{ count: 4 }
+    let ref peek = \-> c.count
+    let v = run_open(peek)
+    --               ^ E0535
+    c.count += 1
+    v + c.count
+}
+
+-- @case c2_named_callable_authority_precision_ok compile-pass
+fn run_open(f: fn() & -> int) -> int { f() }
+fn run_up_mut(f: fn() &up(mut) -> int) -> int { f() }
+fn pure_one() -> int { 1 }
+fn ok() -> int {
+    let mut c = Cell.{ count: 10 }
+    let a = run_open(pure_one)
+    let b = run_open(\-> { c.count += 1; c.count })
+    let mut bump = \-> { c.count += 2; c.count }
+    let d = run_open(mut bump) + run_up_mut(mut bump)
+    let ref peek = \-> c.count
+    let e = run_open(ref peek)
+    a + b + d + e
+}
+
+-- @case c2_shared_array_pure_map_ok compile-pass
+fn ok() -> int {
+    let mut xs = [1, 2, 3]
+    let ^mut alias = xs
+    let ys = Array::map(ref xs, \x -> x + 1)
+    let total = Array::fold(ref alias, 0, \acc, x -> acc + x)
+    Array::push(mut alias, 4)
+    total + len(ys) + len(ref xs)
+}
+
+-- @case c2_shared_array_effectful_map_rejected_e0524 compile-fail E0524
+eff Tick { fn step() -> () }
+fn bad() @Tick -> int {
+    let mut xs = [1, 2, 3]
+    let ^mut alias = xs
+    Array::push(mut alias, 4)
+    let ys = Array::map(ref xs, \x -> { Tick::step(); x + 1 })
+    --                  ^ E0524
+    len(ys)
 }

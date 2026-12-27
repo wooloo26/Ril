@@ -141,7 +141,7 @@ fn broken() -> int {
 
 -- @case open_state_call_invalidates_live_fact compile-fail E0533
 type Box = .{ var item: ?int }
-fn broken(mut box: Box, hook: fn() & -> ()) -> int {
+fn broken(^mut box: Box, hook: fn() & -> ()) -> int {
     if box.item == None { return 0 }
     hook()
     box.item + 1

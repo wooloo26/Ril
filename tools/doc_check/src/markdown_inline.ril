@@ -63,7 +63,7 @@ pub fn strip_heading_inline(text: str) -> str {
         String::push(mut b, Bytes::slice_utf8(data, i, i + 1))
         recur(i + 1)
     } else {
-        String::finish(mut b)
+        String::finish(ref b)
     }
 }
 
@@ -82,7 +82,7 @@ pub fn heading_anchor(raw_heading: str, mut used: Set<str>) -> str {
             _ -> ()
         }
     }
-    let base = String::finish(mut b)
+    let base = String::finish(ref b)
     let limit = len(ref used) + 1
     let anchor = recur 0..=limit as suffix, base as cand {
         if in(cand, ref used) {
@@ -224,7 +224,7 @@ pub fn percent_decode(s: str) -> str {
             recur((i + 1)..end_n)
         }
     }
-    String::finish(mut b)
+    String::finish(ref b)
 }
 
 pub fn has_url_scheme(target: str) -> bool {

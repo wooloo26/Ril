@@ -268,11 +268,14 @@ pub(crate) fn pipeline_completions(
         "end": { "line": end_line, "character": end_col }
     });
 
+    let lhs_is_live = lhs_needs_ref(&typed, file_id, ctx.lhs_start, ctx.lhs_end, &lhs_ty);
+
     collect_pipe_candidates(
         &typed,
         file_id,
         text,
         &lhs_ty,
+        lhs_is_live,
         ctx.typed_mode,
         ctx.qualifier.as_deref(),
         &ctx.prefix,
@@ -290,6 +293,8 @@ pub(crate) fn dot_to_pipe_completions(
     file_id: FileId,
     text: &str,
     lhs_ty: &Ty,
+    lhs_start: usize,
+    lhs_end: usize,
     dot_start: usize,
     cursor_offset: usize,
     prefix: &str,
@@ -301,11 +306,13 @@ pub(crate) fn dot_to_pipe_completions(
         "start": { "line": start_line, "character": start_col },
         "end": { "line": end_line, "character": end_col }
     });
+    let lhs_is_live = lhs_needs_ref(typed, file_id, lhs_start, lhs_end, lhs_ty);
     collect_pipe_candidates(
         typed,
         file_id,
         text,
         lhs_ty,
+        lhs_is_live,
         None,
         None,
         prefix,
@@ -313,6 +320,23 @@ pub(crate) fn dot_to_pipe_completions(
         true,
         allow_auto_import,
     )
+}
+
+fn lhs_needs_ref(
+    typed: &TypedProgram,
+    file_id: FileId,
+    lhs_start: usize,
+    lhs_end: usize,
+    lhs_ty: &Ty,
+) -> bool {
+    if typed.is_must_consume(lhs_ty) {
+        return true;
+    }
+    let span = lang_source::span::Span::new(file_id, lhs_start, lhs_end);
+    typed
+        .hir
+        .references_within(span)
+        .any(|(ref_span, id)| ref_span == span && typed.live_mode_defs.contains(&id))
 }
 
 pub(crate) fn resolve_lhs_type(
@@ -410,6 +434,7 @@ fn collect_pipe_candidates(
     file_id: FileId,
     source_text: &str,
     lhs_ty: &Ty,
+    lhs_is_live: bool,
     typed_mode: Option<Mode>,
     qualifier_filter: Option<&str>,
     prefix: &str,
@@ -582,6 +607,7 @@ fn collect_pipe_candidates(
                 typed,
                 &cand,
                 rank,
+                lhs_is_live,
                 typed_mode,
                 replace_range,
                 is_dot_postfix,
@@ -641,10 +667,12 @@ fn derive_module_alias(import_path: &str) -> Option<String> {
     (!out.is_empty()).then_some(out)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_pipe_completion_item(
     typed: &TypedProgram,
     cand: &PipeCandidate,
     rank: usize,
+    lhs_is_live: bool,
     typed_mode: Option<Mode>,
     replace_range: &Value,
     is_dot_postfix: bool,
@@ -654,7 +682,7 @@ fn build_pipe_completion_item(
     let mode_prefix = if typed_mode.is_none() {
         match cand.first_mode {
             Mode::Mut => "mut ",
-            Mode::Ref => "ref ",
+            Mode::Ref if lhs_is_live => "ref ",
             Mode::Shared => "^mut ",
             _ => "",
         }

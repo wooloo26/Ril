@@ -418,10 +418,13 @@ impl TypedProgram {
             .any(|(_, def_id)| aliases.contains(&def_id))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn call_arg_safe_for_stack_array(
         &self,
         ast: &Ast,
         callee_expr: ExprId,
+        arg_index: usize,
+        arg_name: Option<&str>,
         arg_mode: Mode,
         arg_expr: ExprId,
         aliases: &HashSet<DefinitionId>,
@@ -484,7 +487,15 @@ impl TypedProgram {
         if retains_or_returns {
             return false;
         }
-        if is_ref_or_mut {
+        let param_is_ref_or_via = arg_name
+            .and_then(|name| {
+                sig.parameters
+                    .iter()
+                    .find(|p| p.label.as_deref() == Some(name))
+            })
+            .or_else(|| sig.parameters.get(arg_index))
+            .is_some_and(|p| matches!(p.mode, Mode::Ref | Mode::Via));
+        if is_ref_or_mut || param_is_ref_or_via {
             return sig.result_mode != Mode::Ref && sig.result_mode != Mode::Shared;
         }
         !sig.open_state
@@ -551,39 +562,53 @@ impl TypedProgram {
                 if !self.expr_stays_local(ast, *callee, aliases, true) {
                     return false;
                 }
-                for arg in args {
-                    if !self
-                        .call_arg_safe_for_stack_array(ast, *callee, arg.mode, arg.value, aliases)
-                    {
+                for (arg_index, arg) in args.iter().enumerate() {
+                    if !self.call_arg_safe_for_stack_array(
+                        ast,
+                        *callee,
+                        arg_index,
+                        arg.name.as_ref().map(|n| n.value.as_str()),
+                        arg.mode,
+                        arg.value,
+                        aliases,
+                    ) {
                         return false;
                     }
                 }
                 true
             }
-            Expr::Pipeline { value, target, .. } => match &ast.expr(*target).value {
+            Expr::Pipeline {
+                value,
+                mode,
+                target,
+                ..
+            } => match &ast.expr(*target).value {
                 Expr::Call { callee, args } => {
                     if !self.expr_stays_local(ast, *callee, aliases, true) {
                         return false;
                     }
                     if !self.call_arg_safe_for_stack_array(
-                        ast,
-                        *callee,
-                        Mode::Plain,
-                        *value,
-                        aliases,
+                        ast, *callee, 0, None, *mode, *value, aliases,
                     ) {
                         return false;
                     }
-                    for arg in args {
+                    for (idx, arg) in args.iter().enumerate() {
                         if !self.call_arg_safe_for_stack_array(
-                            ast, *callee, arg.mode, arg.value, aliases,
+                            ast,
+                            *callee,
+                            idx + 1,
+                            arg.name.as_ref().map(|n| n.value.as_str()),
+                            arg.mode,
+                            arg.value,
+                            aliases,
                         ) {
                             return false;
                         }
                     }
                     true
                 }
-                _ => self.call_arg_safe_for_stack_array(ast, *target, Mode::Plain, *value, aliases),
+                _ => self
+                    .call_arg_safe_for_stack_array(ast, *target, 0, None, *mode, *value, aliases),
             },
             Expr::Block { statements, .. } => {
                 let mut inner_aliases = aliases.clone();

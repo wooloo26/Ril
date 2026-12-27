@@ -13,9 +13,15 @@ impl Checker<'_> {
     pub(crate) fn condition(&mut self, env: &mut Env, condition: &Condition) {
         for item in &condition.items {
             match item {
-                syntax::ConditionItem::Let { pattern, value, .. } => {
+                syntax::ConditionItem::Let {
+                    mode,
+                    pattern,
+                    value,
+                    ..
+                } => {
                     let ty = self.expr(env, *value, None);
                     self.pattern(env, *pattern, &ty);
+                    self.mark_pattern_live_mode(env, *pattern, *mode);
                 }
                 syntax::ConditionItem::Expr(value) => {
                     let ty = self.expr(env, *value, Some(&Ty::Bool));
@@ -71,12 +77,18 @@ impl Checker<'_> {
                     }
                     return no_env;
                 }
-                syntax::ConditionItem::Let { pattern, value, .. } => {
+                syntax::ConditionItem::Let {
+                    mode,
+                    pattern,
+                    value,
+                    ..
+                } => {
                     let ty = self.expr(yes_env, *value, None);
                     let mut no_env = base_env.clone();
                     no_env.flow.refinements = yes_env.flow.refinements.clone();
                     no_env.merge_effects_from(yes_env);
                     self.pattern(yes_env, *pattern, &ty);
+                    self.mark_pattern_live_mode(yes_env, *pattern, *mode);
                     if yes_env.ctx.phase != Phase::Runtime {
                         self.refine_type_arm(yes_env, *pattern, &ty, &HashSet::new());
                     }
@@ -121,7 +133,12 @@ impl Checker<'_> {
                     });
                     self.relate(yes_env, *expr, true);
                 }
-                syntax::ConditionItem::Let { pattern, value, .. } => {
+                syntax::ConditionItem::Let {
+                    mode,
+                    pattern,
+                    value,
+                    ..
+                } => {
                     let ty = self.expr(yes_env, *value, None);
                     let mut fail_env = yes_env.clone();
                     self.assumption_item(&mut fail_env, item, false);
@@ -131,6 +148,7 @@ impl Checker<'_> {
                         Some(cur) => self.merge_refinement_states(&cur, &fail_env.flow.refinements),
                     });
                     self.pattern(yes_env, *pattern, &ty);
+                    self.mark_pattern_live_mode(yes_env, *pattern, *mode);
                     if yes_env.ctx.phase != Phase::Runtime {
                         self.refine_type_arm(yes_env, *pattern, &ty, &HashSet::new());
                     }

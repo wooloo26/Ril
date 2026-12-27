@@ -442,6 +442,7 @@ impl Checker<'_> {
         visited: &mut HashSet<DefinitionId>,
     ) -> bool {
         match self.normalize(ty) {
+            Ty::Refined(base, _) => self.is_must_consume_ty_inner(env, &base, visited),
             Ty::Callable(_) => false,
             Ty::Array(member) => self.is_must_consume_ty_inner(env, &member.ty, visited),
             Ty::Map(key, member) => {

@@ -58,7 +58,7 @@ fn close_res(ref r: Res) @Log -> () {
 
 fn work(fail: bool) @Log -> () {
     let r = Res::(.{ id: 7 })
-    defer close_res(ref r)
+    defer close_res(r)
     with Log::tag = \-> "inner"
     Log::emit(Log::tag())
     if fail {

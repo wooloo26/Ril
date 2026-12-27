@@ -497,7 +497,7 @@ fn build(^mut tail: Link, count: int) -> new(^mut tail) Link {
     head.value += 1
     Link::(.{ value: 0, next: Some(^mut head) })
 }
-fn forward(via action: fn(via Link) @& -> via Link, ^mut tail: Link, count: int) -> via Link {
+fn forward(action: fn(via Link) @& -> via Link, ^mut tail: Link, count: int) -> via Link {
     action(build(^mut tail, count))
 }
 fn identity(via chain: Link) -> via Link { chain }
@@ -578,8 +578,8 @@ fn main() -> () {
 
 -- @case higher_order_via_callbacks_accept_different_modes_at_each_call run-pass backend=both
 type Cell = .{ var count: int }
-fn apply(via action: fn(via Cell) @& -> int, via cell: Cell) -> int { action(cell) }
-fn relay(via action: fn(via Cell) @& -> int, via cell: Cell) -> int { apply(action, cell) }
+fn apply(action: fn(via Cell) @& -> int, via cell: Cell) -> int { action(cell) }
+fn relay(action: fn(via Cell) @& -> int, via cell: Cell) -> int { apply(action, cell) }
 fn change(via cell: Cell) -> int { cell.count += 1; cell.count }
 fn read(via cell: Cell) -> int { cell.count }
 fn main() -> () {
@@ -592,9 +592,9 @@ fn main() -> () {
 
 -- @case higher_order_inferred_results_preserve_live_and_new_qualified_values run-pass backend=both
 type Cell = .{ var count: int }
-fn apply(via action: fn(via Cell) @& -> via Cell, via cell: Cell) -> via Cell { action(cell) }
-fn relay(via action: fn(via Cell) @& -> via Cell, via cell: Cell) -> via Cell { apply(action, cell) }
-fn make(via action: fn() @& -> via Cell) -> via Cell { action() }
+fn apply(action: fn(via Cell) @& -> via Cell, via cell: Cell) -> via Cell { action(cell) }
+fn relay(action: fn(via Cell) @& -> via Cell, via cell: Cell) -> via Cell { apply(action, cell) }
+fn make(action: fn() @& -> via Cell) -> via Cell { action() }
 fn main() -> () {
     let identity = \via value: Cell -> value
     let mut original = make(\-> Cell.{ count: 40 })
@@ -608,7 +608,7 @@ fn main() -> () {
 
 -- @case higher_order_callbacks_keep_the_returned_handoff_path_live run-pass backend=both
 type Cell = .{ var count: int }
-fn apply(via action: fn(via Cell) @& -> via Cell, via cell: Cell) -> via Cell {
+fn apply(action: fn(via Cell) @& -> via Cell, via cell: Cell) -> via Cell {
     let via result = action(cell)
     assert(result.count == 41)
     result
@@ -1406,7 +1406,7 @@ fn main() -> () {
     let alias = AliasRec.{ tag: "ok", count: 5 }
     let .{ tag, count } = alias
     let tok = Token::(.{ code: 9 })
-    defer drop_token(ref tok)
+    defer drop_token(tok)
     let matched = match u2 {
         User::(.{ id: 2, name }) -> name
         _ -> ""

@@ -209,6 +209,20 @@ impl Analyzer<'_> {
             owner,
             obligation: Obligation::Invoke(formal),
         };
+        if via
+            && mode != Mode::Via
+            && !Access::from_mode(mode).writes()
+            && matches!(self.ty(span).base_ty(), Ty::Callable(cb) if cb.has_writable_up())
+        {
+            self.deferred_errors.push((
+                vec![invocation.clone()],
+                Diagnostic::error(
+                    Code::E0520,
+                    span,
+                    "invoking a writable callable requires 'mut' or '^mut' authority",
+                ),
+            ));
+        }
         self.link_invocation_if(ctx, value, Some(&invocation));
         if ctx.reachable && !ctx.probing_defer {
             if formal_open_effects {
@@ -397,10 +411,39 @@ impl Analyzer<'_> {
                 }
                 value.requires_new = false;
             }
-            Mode::Plain
-                if matches!(self.ty(span), Ty::Callable(_))
-                    || self.program.is_must_consume(self.ty(span)) =>
-            {
+            Mode::Plain if matches!(self.ty(span).base_ty(), Ty::Callable(_)) => {
+                let is_inline_closure = matches!(
+                    self.ast(ctx.file).expr(arg.value).value,
+                    Expr::Closure { .. }
+                );
+                if !is_inline_closure
+                    && !value.requires_new
+                    && let Ty::Callable(cb) = self.ty(span).base_ty()
+                {
+                    let has_live_member = value
+                        .members
+                        .values()
+                        .flat_map(Datum::origins)
+                        .any(|o| o.mode != Access::Immutable);
+                    if cb.has_writable_up() {
+                        self.error(
+                            Code::E0520,
+                            span,
+                            "writable callable requires 'mut' or '^mut' authority at call site",
+                        );
+                    } else if cb.has_live_up() || has_live_member {
+                        self.error(
+                            Code::E0535,
+                            span,
+                            "live callable requires 'ref' at call site",
+                        );
+                    }
+                }
+                for root in &mut value.roots {
+                    root.inherits_mode = false;
+                }
+            }
+            Mode::Plain if self.program.is_must_consume(self.ty(span)) => {
                 for root in &mut value.roots {
                     root.inherits_mode = false;
                 }

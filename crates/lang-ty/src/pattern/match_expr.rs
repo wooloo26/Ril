@@ -13,6 +13,7 @@ impl Checker<'_> {
         &mut self,
         env: &mut Env,
         is_meta: bool,
+        match_mode: lang_syntax::syntax::Mode,
         arms: &[MatchArm],
         (value, input): (ExprId, &Ty),
         ctx: crate::expr::ExprCheckCtx<'_>,
@@ -174,6 +175,7 @@ impl Checker<'_> {
                     });
             }
             self.pattern(&mut local, arm.pattern, input);
+            self.mark_pattern_live_mode(&local, arm.pattern, match_mode);
             self.seed_pattern_proofs(&mut local, arm.pattern, value);
             self.record_structural_subterms(&mut local, arm.pattern, value);
             if is_meta || env.ctx.phase != crate::check::Phase::Runtime {

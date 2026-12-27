@@ -260,6 +260,7 @@ impl Checker<'_> {
                     if let Some(d) = simple_def {
                         if matches!(slot_mode, Mode::Mut | Mode::Ref | Mode::Shared | Mode::Via) {
                             self.locals.live.insert(d);
+                            self.locals.live_mode_defs.insert(d);
                             if slot_mode == Mode::Shared {
                                 self.locals.shared_live.insert(d);
                             }
@@ -314,6 +315,7 @@ impl Checker<'_> {
                     if let Some(d) = simple_def {
                         if matches!(slot_mode, Mode::Mut | Mode::Ref | Mode::Shared | Mode::Via) {
                             self.locals.live.insert(d);
+                            self.locals.live_mode_defs.insert(d);
                             if slot_mode == Mode::Shared {
                                 self.locals.shared_live.insert(d);
                             }
@@ -872,6 +874,7 @@ impl Checker<'_> {
                         }
                     } else {
                         self.locals.live.insert(def);
+                        self.locals.live_mode_defs.insert(def);
                     }
                 }
             }
@@ -925,6 +928,7 @@ impl Checker<'_> {
                             }
                         } else {
                             self.locals.live.insert(def);
+                            self.locals.live_mode_defs.insert(def);
                         }
                     }
                 }

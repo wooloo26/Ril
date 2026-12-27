@@ -62,7 +62,7 @@ pkg fn print_meta_attrs(
 ) @Fmt -> DocId {
     let groups = Tokens::meta_attr_groups(Fmt::tokens(), Fmt::ast(), stmt_start, limit_end, attrs)
     let mut parts: []DocId = []
-    recur in(let idx, 0..len(ref groups)) {
+    recur in(let idx, 0..len(groups)) {
         let g = groups[idx]
         if idx > 0 {
             Array::push(mut parts, Context::hard_line())
@@ -219,7 +219,7 @@ fn print_return_mode(
 ) @Fmt -> DocId {
     match mode {
         Mode::New ->
-            if len(contained) == 0 {
+            if len(ref contained) == 0 {
                 Context::text("new")
             } else {
                 let mut items: []SpannedDoc = []
@@ -241,7 +241,7 @@ fn print_return_mode(
         Mode::Ref | Mode::Shared -> {
             let kw = if mode == Mode::Ref { "ref(" } else { "^mut(" }
             let mut parts: []DocId = [Context::text(kw)]
-            recur in(let i, 0..len(sources)) {
+            recur in(let i, 0..len(ref sources)) {
                 if i > 0 {
                     Array::push(mut parts, Context::text(" | "))
                 }
@@ -520,7 +520,7 @@ fn print_type_function_def(
     let mut parts: []DocId = []
     Array::extend(mut parts, ref prefix_parts)
     Array::push(mut parts, Context::text(" = \\"))
-    recur in(let i, 0..len(params)) {
+    recur in(let i, 0..len(ref params)) {
         if i > 0 {
             Array::push(mut parts, Context::text(", "))
         }
@@ -638,7 +638,7 @@ fn print_sum_variants_block(
     close_byte: int,
     via variants: []Variant,
 ) @Fmt -> DocId {
-    let nv = len(variants)
+    let nv = len(ref variants)
     if nv == 0 && !Fmt::has_comment_in(open_search_start, close_byte) {
         return Context::text(" {{}}")
     }
@@ -771,7 +771,7 @@ pkg fn print_effect_alias(
         Context::text("eff "),
         Context::text(name.value),
     ]
-    if len(generics) > 0 {
+    if len(ref generics) > 0 {
         let gen_limit = Tokens::find_angle_close(
             Fmt::tokens(),
             name.span.end,
@@ -784,9 +784,9 @@ pkg fn print_effect_alias(
         )
     }
     match {
-        len(items) >= 2 -> {
+        len(ref items) >= 2 -> {
             let mut sum_parts: []DocId = [Context::line()]
-            recur in(let i, 0..len(items)) {
+            recur in(let i, 0..len(ref items)) {
                 if i > 0 {
                     Array::push(mut sum_parts, Context::line())
                     Array::push(mut sum_parts, Context::text("+ "))
@@ -797,7 +797,7 @@ pkg fn print_effect_alias(
             Array::push(mut parts, Context::text(" ="))
             Array::push(mut parts, Context::group(rhs))
         }
-        len(items) == 1 -> {
+        len(ref items) == 1 -> {
             Array::push(mut parts, Context::text(" = "))
             Array::push(mut parts, Ty::print_path(items[0]))
         }
@@ -818,7 +818,7 @@ pkg fn print_sub(
         Context::text("sub "),
         Context::text(name.value),
     ]
-    if len(forbids) > 0 {
+    if len(ref forbids) > 0 {
         Array::push(mut parts, Context::text(" "))
         Array::push(mut parts, Ty::print_forbids(forbids))
     }
@@ -832,7 +832,7 @@ pkg fn print_sub(
         Some(_, c) -> c
         None -> stmt_span.end
     }
-    let ni = len(items)
+    let ni = len(ref items)
     if ni == 0 && !Fmt::has_comment_in(header_end, close_byte) {
         Array::push(mut parts, Context::text(" {{}}"))
         return Context::concat(ref parts)

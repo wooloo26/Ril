@@ -11,7 +11,7 @@ pub fn empty<T>() @gc -> new Set<T> |> LenEq<0> {
 }
 
 -- Builds a new `Set<T>` from `items`, deduplicating and preserving first-seen order.
-pub fn from_array<T>(via items: []T) @gc -> new Set<T> {
+pub fn from_array<T>(ref items: []T) @gc -> new Set<T> {
     let mut m: [T: ()] = [:]
     recur in(let item, items) {
         m[item] = ()
@@ -44,12 +44,12 @@ where -> Prim::Len<set> == 0 {
 }
 
 -- Returns a new array containing all elements of `set` in insertion order.
-pub fn to_array<T>(via set: Set<T>) @gc -> new(set) []T |> SameLen<set> {
-    Map::keys(set._)
+pub fn to_array<T>(ref set: Set<T>) @gc -> new(set) []T |> SameLen<set> {
+    Map::keys(ref set._)
 }
 
 -- Returns a new `Set<T>` containing all elements present in either `a` or `b`.
-pub fn union<T>(via a: Set<T>, via b: Set<T>) @gc -> new Set<T> {
+pub fn union<T>(ref a: Set<T>, ref b: Set<T>) @gc -> new Set<T> {
     let mut m: [T: ()] = [:]
     recur in(let k, a) {
         m[k] = ()
@@ -61,7 +61,7 @@ pub fn union<T>(via a: Set<T>, via b: Set<T>) @gc -> new Set<T> {
 }
 
 -- Returns a new `Set<T>` containing all elements present in both `a` and `b`.
-pub fn intersection<T>(via a: Set<T>, via b: Set<T>) @gc -> new Set<T> {
+pub fn intersection<T>(ref a: Set<T>, ref b: Set<T>) @gc -> new Set<T> {
     let mut m: [T: ()] = [:]
     recur in(let k, a) {
         if in(k, b) {
@@ -72,7 +72,7 @@ pub fn intersection<T>(via a: Set<T>, via b: Set<T>) @gc -> new Set<T> {
 }
 
 -- Returns a new `Set<T>` containing all elements in `a` that are not in `b`.
-pub fn difference<T>(via a: Set<T>, via b: Set<T>) @gc -> new Set<T> {
+pub fn difference<T>(ref a: Set<T>, ref b: Set<T>) @gc -> new Set<T> {
     let mut m: [T: ()] = [:]
     recur in(let k, a) {
         if !in(k, b) {
@@ -83,7 +83,7 @@ pub fn difference<T>(via a: Set<T>, via b: Set<T>) @gc -> new Set<T> {
 }
 
 -- Returns a new `Set<T>` containing elements present in exactly one of `a` or `b`.
-pub fn symmetric_difference<T>(via a: Set<T>, via b: Set<T>) @gc -> new Set<T> {
+pub fn symmetric_difference<T>(ref a: Set<T>, ref b: Set<T>) @gc -> new Set<T> {
     let mut m: [T: ()] = [:]
     recur in(let k, a) {
         if !in(k, b) {
@@ -99,8 +99,8 @@ pub fn symmetric_difference<T>(via a: Set<T>, via b: Set<T>) @gc -> new Set<T> {
 }
 
 -- Reports whether every element of `a` is contained in `b`.
-pub fn is_subset<T>(via a: Set<T>, via b: Set<T>) -> bool {
-    if len(a) > len(b) {
+pub fn is_subset<T>(ref a: Set<T>, ref b: Set<T>) -> bool {
+    if len(ref a) > len(ref b) {
         return false
     }
     recur in(let k, a) {
@@ -111,7 +111,7 @@ pub fn is_subset<T>(via a: Set<T>, via b: Set<T>) -> bool {
     true
 }
 
-fn none_in<T>(via small: Set<T>, via big: Set<T>) -> bool {
+fn none_in<T>(ref small: Set<T>, ref big: Set<T>) -> bool {
     recur in(let k, small) {
         if in(k, big) {
             return false
@@ -121,16 +121,16 @@ fn none_in<T>(via small: Set<T>, via big: Set<T>) -> bool {
 }
 
 -- Reports whether `a` and `b` share no elements.
-pub fn is_disjoint<T>(via a: Set<T>, via b: Set<T>) -> bool {
-    if len(a) <= len(b) {
-        none_in(a, b)
+pub fn is_disjoint<T>(ref a: Set<T>, ref b: Set<T>) -> bool {
+    if len(ref a) <= len(ref b) {
+        none_in(ref a, ref b)
     } else {
-        none_in(b, a)
+        none_in(ref b, ref a)
     }
 }
 
 -- Returns a new `Set<T>` containing only elements for which `pred` returns `true`.
-pub fn filter<T>(via set: Set<T>, via pred: fn(T) @& -> bool) @gc -> new Set<T> {
+pub fn filter<T>(ref set: Set<T>, pred: fn(T) @& -> bool) @gc -> new Set<T> {
     let mut m: [T: ()] = [:]
     recur in(let x, set) {
         if pred(x) {
@@ -141,7 +141,7 @@ pub fn filter<T>(via set: Set<T>, via pred: fn(T) @& -> bool) @gc -> new Set<T> 
 }
 
 -- Returns a new `Set<U>` formed by applying `f` to each element of `set`.
-pub fn map<T, U>(via set: Set<T>, via f: fn(T) @& -> U) @gc -> new Set<U> {
+pub fn map<T, U>(ref set: Set<T>, f: fn(T) @& -> U) @gc -> new Set<U> {
     let mut m: [U: ()] = [:]
     recur in(let x, set) {
         m[f(x)] = ()
@@ -150,7 +150,7 @@ pub fn map<T, U>(via set: Set<T>, via f: fn(T) @& -> U) @gc -> new Set<U> {
 }
 
 -- Reports whether `pred` returns `true` for at least one element of `set`.
-pub fn any<T>(via set: Set<T>, via pred: fn(T) @& -> bool) -> bool {
+pub fn any<T>(ref set: Set<T>, pred: fn(T) @& -> bool) -> bool {
     recur in(let x, set) {
         if pred(x) {
             return true
@@ -160,7 +160,7 @@ pub fn any<T>(via set: Set<T>, via pred: fn(T) @& -> bool) -> bool {
 }
 
 -- Reports whether `pred` returns `true` for every element of `set`.
-pub fn all<T>(via set: Set<T>, via pred: fn(T) @& -> bool) -> bool {
+pub fn all<T>(ref set: Set<T>, pred: fn(T) @& -> bool) -> bool {
     recur in(let x, set) {
         if !pred(x) {
             return false
@@ -170,7 +170,7 @@ pub fn all<T>(via set: Set<T>, via pred: fn(T) @& -> bool) -> bool {
 }
 
 -- Calls `f` for each element of `set` in insertion order.
-pub fn each<T>(via set: Set<T>, via f: fn(T) @& -> ()) -> () {
+pub fn each<T>(ref set: Set<T>, f: fn(T) @& -> ()) -> () {
     recur in(let x, set) {
         f(x)
     }

@@ -36,7 +36,7 @@ type WhereEntry {
 pkg fn print_stmt_list(via stmts: []StmtId, container_end: int) @Fmt -> DocId {
     let mut parts: []DocId = []
     var prev_end: ?int = None
-    let n = len(stmts)
+    let n = len(ref stmts)
 
     recur in(let idx, 0..n) {
         let stmt_id = stmts[idx]
@@ -113,7 +113,7 @@ pkg fn append_where_clause(
     end_limit: int,
     inline_brace_sep: bool = false,
 ) @Fmt -> () {
-    if len(helpers) == 0 && len(proofs) == 0 {
+    if len(ref helpers) == 0 && len(ref proofs) == 0 {
         return ()
     }
     let mut entries: []WhereEntry = []
@@ -218,7 +218,7 @@ pkg fn append_where_helpers(
     helpers_start: int,
     container_end: int,
 ) @Fmt -> () {
-    if len(helpers) == 0 {
+    if len(ref helpers) == 0 {
         return ()
     }
     let where_kw_limit = Tokens::prev_where_keyword_start(Fmt::tokens(), helpers_start)
@@ -434,7 +434,7 @@ fn print_binding(vis: DocId, binding: Binding) @Fmt -> DocId {
 }
 
 fn print_with_stmt(via handlers: []Handler, sp: Span) @Fmt -> DocId {
-    let nhand = len(handlers)
+    let nhand = len(ref handlers)
     if nhand == 1 {
         let h = handlers[0]
         let hsp = Spans::join(h.operation.span, Arena::expr(Fmt::ast(), h.value).span)

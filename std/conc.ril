@@ -68,7 +68,7 @@ pub fn yield_now() @Conc -> () {
 -- Runs `body` inside a structured-concurrency scope. Every task spawned on `mut s` is
 -- guaranteed to complete or be cancelled (unwinding all armed `defer` cleanup blocks LIFO)
 -- before `Conc::scope` returns, including on `?` early return or panic.
-pub fn scope<T, @E>(via body: fn(mut Scope) @Conc @E & -> via T) @Conc @E @gc -> via T {
+pub fn scope<T, @E>(body: fn(mut Scope) @Conc @E & -> via T) @Conc @E @gc -> via T {
     let sid = scope_enter_raw()
     defer scope_exit_raw(sid)
     let mut s = Scope::(.{ id: sid })
@@ -79,7 +79,7 @@ pub fn scope<T, @E>(via body: fn(mut Scope) @Conc @E & -> via T) @Conc @E @gc ->
 -- with static/GC provenance (`E0523`/`E0607` on mutable or local-arena captures).
 pub fn spawn<T |> Portable, @E>(
     mut s: Scope,
-    via task: fn() @Conc @E &detach -> via T,
+    task: fn() @Conc @E &detach -> T,
 ) @Conc @E @gc -> Task<T>
 
 -- Cooperatively suspends until `task` completes and returns its result (propagating panics).
@@ -89,8 +89,8 @@ pub fn await<T>(task: Task<T>) @Conc @gc -> T
 -- finish and returning `(left_result, right_result)`. If either branch panics, the sibling
 -- is cancelled and unwound LIFO before propagating the panic.
 pub fn join<A |> Portable, B |> Portable, @E1, @E2>(
-    via left: fn() @Conc @E1 &detach -> via A,
-    via right: fn() @Conc @E2 &detach -> via B,
+    left: fn() @Conc @E1 &detach -> A,
+    right: fn() @Conc @E2 &detach -> B,
 ) @Conc @E1 @E2 @gc -> (A, B) {
     with scope() as mut s
     let t1 = spawn(mut s, left)
@@ -101,8 +101,8 @@ pub fn join<A |> Portable, B |> Portable, @E1, @E2>(
 -- Races `first` and `second` concurrently, returning `Winner::First(a)` or `Winner::Second(b)`
 -- as soon as either finishes and immediately cancelling + unwinding the losing branch's `defer`s.
 pub fn race<A |> Portable, B |> Portable, @E1, @E2>(
-    via first: fn() @Conc @E1 &detach -> via A,
-    via second: fn() @Conc @E2 &detach -> via B,
+    first: fn() @Conc @E1 &detach -> A,
+    second: fn() @Conc @E2 &detach -> B,
 ) @Conc @E1 @E2 @gc -> Winner<A, B>
 
 -- Races all `tasks` concurrently, returning `(winner_index, value)` for the first task
@@ -116,7 +116,7 @@ pub fn race_any<T |> Portable, @E>(tasks: []TaskFn<T, @E> |> NonEmpty)
 -- `Time::sleep_ms`, `Process::Signal`) and unwinding armed `defer` cleanups LIFO on timeout.
 pub fn timeout<T |> Portable, @E>(
     ms |> U62,
-    via action: fn() @Conc @E &detach -> via T,
+    action: fn() @Conc @E &detach -> T,
 ) @Conc @Time::Sleep @E @gc -> Time::Timeout<T> {
     match race(action, \-> Time::sleep_ms(ms)) {
         Winner::First(v) -> Time::Timeout::Completed(v)
@@ -137,9 +137,7 @@ pub fn wait_fd(ref fd: Sys::Io::Fd, events |> I32) @Conc @io @gc -> !<U32, Sys::
 -- Offloads a blocking non-`ctl` computation onto the runtime's dedicated blocking thread pool
 -- (or runs cooperatively under `Conc::sim` / `asyncio.to_thread` on Python) without starving
 -- cooperative fibers.
-pub fn blocking<T |> Portable, @E>(via work: fn() @E @no(ctl) &detach -> via T)
-    @Conc @E @gc
-    -> via T
+pub fn blocking<T |> Portable, @E>(work: fn() @E @no(ctl) &detach -> T) @Conc @E @gc -> T
 
 -- Lightweight epoch-based cooperative wake notification (`@Conc`) carrying zero payload
 -- values. Composes with `Sync::SharedCell` to build pure-Ril state observers such as `Conc::Watch`.
@@ -279,7 +277,7 @@ pub sub Watch {
 -- Runs `action` under the host M:N concurrency runtime (`@Conc` + `@Time::Timer` + `@Sync`),
 -- bridging fibers, timers, non-blocking OS socket/fd readiness, channels, watches, and the
 -- dedicated blocking pool to `@io`.
-pub fn host<T, @E>(via action: fn() @Conc @Time::Timer @Sync @E & -> via T) @io @E @gc -> via T {
+pub fn host<T, @E>(action: fn() @Conc @Time::Timer @Sync @E & -> via T) @io @E @gc -> via T {
     with SyncMod::host
     let prev = host_enter_raw()
     defer host_exit_raw(prev)
@@ -307,7 +305,7 @@ pub fn host<T, @E>(via action: fn() @Conc @Time::Timer @Sync @E & -> via T) @io 
 pub fn sim<T, @E>(
     seed |> U64 = 1,
     start_ms |> U62 = 0,
-    via action: fn() @Conc @Time::Timer @Sync @E & -> via T,
+    action: fn() @Conc @Time::Timer @Sync @E & -> via T,
 ) @E @gc -> via T {
     with Sync = .{}
     let prev = sim_enter_raw(seed, start_ms)

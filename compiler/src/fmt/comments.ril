@@ -175,7 +175,7 @@ where
 -- Peeks at the next unconsumed comment without advancing the cursor.
 pub fn peek(ref store: CommentStore) -> ?Comment {
     let idx = store._.cursor
-    if in(idx, 0..len(ref store._.comments)) {
+    if in(idx, 0..len(store._.comments)) {
         Some(store._.comments[idx])
     } else {
         None
@@ -184,7 +184,7 @@ pub fn peek(ref store: CommentStore) -> ?Comment {
 
 -- Returns true if any unconsumed comment starts in `[start_byte, end_byte)`.
 pub fn has_comment_in(ref store: CommentStore, start_byte: int, end_byte: int) -> bool {
-    let n = len(ref store._.comments)
+    let n = len(store._.comments)
     let cur = if store._.cursor < 0 { 0 } else { store._.cursor }
     recur cur..n as i {
         let c = store._.comments[i]
@@ -342,5 +342,5 @@ pub fn emit_dangling(
 
 -- Returns true if every comment in the input stream has been emitted.
 pub fn is_exhausted(ref store: CommentStore) -> bool {
-    store._.cursor == len(ref store._.comments)
+    store._.cursor == len(store._.comments)
 }

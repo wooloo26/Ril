@@ -253,6 +253,7 @@ fn check_impl(
         receptions,
         via_callable_coercions,
         interrupt_fns,
+        locals,
         ..
     } = ck;
     let callables = callables.into_owned();
@@ -288,6 +289,7 @@ fn check_impl(
         via_callable_coercions,
         interrupt_fns,
         var_bindings: std::collections::HashSet::new(),
+        live_mode_defs: locals.live_mode_defs,
         boxed_var_captures: std::collections::BTreeSet::new(),
         inspection_scopes,
         staging,
@@ -321,6 +323,8 @@ pub(super) struct InferState {
 #[derive(Default)]
 pub(super) struct LocalAuthoritySets {
     pub(super) live: HashSet<DefinitionId>,
+    pub(super) live_mode_defs: HashSet<DefinitionId>,
+    pub(super) formal_callback_params: HashSet<DefinitionId>,
     pub(super) confined_locals: HashSet<DefinitionId>,
     pub(super) unaliased_ref_params: HashSet<DefinitionId>,
     pub(super) exclusive_mut_locals: HashSet<DefinitionId>,

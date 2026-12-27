@@ -184,9 +184,9 @@ fn main() @io -> () {
         },
     )
 
-    Array::each(ref all_diags, \d -> Io::println(render_diag(d, root)))
+    Array::each(all_diags, \d -> Io::println(render_diag(d, root)))
 
-    let err_count = len(ref all_diags)
+    let err_count = len(all_diags)
     Io::println(
         "Checked {len(selected)} Markdown files and {ebnf_count} EBNF blocks; {err_count} errors.",
     )

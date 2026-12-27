@@ -18,8 +18,8 @@ fn crc16_and_crc32_match_standard_check_values() -> () {
 
     -- Polymorphic `ByteSeq` works over `[N]U8` and `Sys::Buffer<U8>` too.
     let arr: [9]U8 = [49, 50, 51, 52, 53, 54, 55, 56, 57]
-    Testing::eq(Crypto::crc16_ccitt(ref arr), 0x29B1)
-    Testing::eq(Crypto::crc32(ref arr), 0xCBF43926)
+    Testing::eq(Crypto::crc16_ccitt(arr), 0x29B1)
+    Testing::eq(Crypto::crc32(arr), 0xCBF43926)
 }
 
 meta(Testing::Test)
@@ -51,9 +51,9 @@ fn sha256_matches_nist_test_vectors() -> () {
     -- Zero-GC `sha256_into` directly into `Sys::Buffer<U8>`.
     if let Ok(mut out) = Sys::Buf::alloc<U8>(32, 0) {
         defer Sys::Buf::free(out)
-        Testing::assert(len(out) == 32)
+        Testing::assert(len(ref out) == 32)
         Crypto::sha256_into(bytes"abc", mut out)
-        Testing::assert(len(out) == 32)
+        Testing::assert(len(ref out) == 32)
         Testing::eq<int>(out[0], 0xba)
         Testing::eq<int>(out[1], 0x78)
         Testing::eq<int>(out[31], 0xad)

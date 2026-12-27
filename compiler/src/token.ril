@@ -426,7 +426,7 @@ pub fn contextual_type_modifier_at(
     source: SourceFile,
     idx: int,
 ) -> ?ContextualTypeModifier {
-    let n = len(tokens)
+    let n = len(ref tokens)
     if !in(idx, 0..n) || idx + 1 >= n {
         return None
     }
@@ -445,7 +445,7 @@ fn amp_sigil_modifier_at(
     source: SourceFile,
     idx: int,
 ) -> ?(SigilModifier, int) {
-    let n = len(tokens)
+    let n = len(ref tokens)
     if !in(idx, 0..n) || idx + 1 >= n {
         return None
     }
@@ -470,7 +470,7 @@ pub fn sigil_modifier_at(
     source: SourceFile,
     idx: int,
 ) -> ?(SigilModifier, int) {
-    let n = len(tokens)
+    let n = len(ref tokens)
     if !in(idx, 0..n) || idx + 1 >= n {
         return None
     }

@@ -447,13 +447,13 @@ pub fn publish(mut pair: Pair, ^mut tail: Node, count: int) -> () {
     pair.left = ^mut head
     pair.right = ^mut head
 }
-pub fn through(via action: fn(via Node) @& -> via Node, ^mut tail: Node, count: int) -> via Node {
+pub fn through(action: fn(via Node) @& -> via Node, ^mut tail: Node, count: int) -> via Node {
     action(build(^mut tail, count))
 }
-pub fn relay(via action: fn(via Node) @& -> via Node, ^mut tail: Node, count: int) -> via Node {
+pub fn relay(action: fn(via Node) @& -> via Node, ^mut tail: Node, count: int) -> via Node {
     through(action, ^mut tail, count)
 }
-pub fn choose(via action: fn(via Node) @& -> via Node, ^mut tail: Node, count: int, first: bool) -> via Node {
+pub fn choose(action: fn(via Node) @& -> via Node, ^mut tail: Node, count: int, first: bool) -> via Node {
     if first { action(build(^mut tail, count)) } else { action(build(^mut tail, count)) }
 }
 "#;
@@ -687,12 +687,12 @@ pub eff Extra { fn record() -> () }
 pub eff Extended = Meter + Extra
 pub fn read_extended() @Extended -> int { Extra::record(); Meter::read() }
 pub eff SealedTok sub
-pub fn use_sealed(via cb: fn() @SealedTok -> int) @SealedTok -> int { cb() }
+pub fn use_sealed(cb: fn() @SealedTok -> int) @SealedTok -> int { cb() }
 pub type Handle sub (.{ id: int })
 pub fn open() -> Handle { Handle::(.{ id: 1 }) }
 pub fn close(_handle: Handle) @Meter -> () { let _ = Meter::read() }
-pub fn apply(via action: fn(via Cell) @& -> via Cell, via cell: Cell) -> via Cell { action(cell) }
-pub fn observe_after(via action: fn(via Cell) @& -> int, via cell: Cell) -> int {
+pub fn apply(action: fn(via Cell) @& -> via Cell, via cell: Cell) -> via Cell { action(cell) }
+pub fn observe_after(action: fn(via Cell) @& -> int, via cell: Cell) -> int {
     let result = action(cell)
     result + cell.count
 }
@@ -815,7 +815,7 @@ fn read() -> int {
         ),
         (
             r#"
-fn relay(via action: fn(via Store::Cell) @& -> via Store::Cell, via cell: Store::Cell) -> via Store::Cell {
+fn relay(action: fn(via Store::Cell) @& -> via Store::Cell, via cell: Store::Cell) -> via Store::Cell {
     Store::apply(action, cell)
 }
 fn run() -> int {

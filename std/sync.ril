@@ -11,7 +11,7 @@ pub use std/prim::Sync
 fn sync_fence_raw() @io @no(Eff::Suspend) -> ()
 
 -- Bridges the `@Sync` synchronization capability effect to ambient host `@io`.
-pub fn host<T, @E>(via action: fn() @Sync @E & -> via T) @io @E -> via T {
+pub fn host<T, @E>(action: fn() @Sync @E & -> via T) @io @E -> via T {
     sync_fence_raw()
     with Sync = .{}
     action()
@@ -38,21 +38,21 @@ pub sub Mutex {
     -- Runs `body` with a scoped `ref Lock<T>` initialized to `init`, automatically freeing the mutex on exit.
     pub fn scoped<T |> Super::Portable, R, @E>(
         init: T,
-        via body: fn(ref Lock<T>) @E @no(ctl) & -> via R,
+        body: fn(ref Lock<T>) @E @no(ctl) & -> via R,
     ) @E @alloc @no(ctl) &detach(init) -> new !<R, AllocErr>
 
     -- Acquires `m`, invokes `body(mut guarded)` inside a panic-free, non-suspending critical
     -- section, releases `m`, and returns `body`'s result.
     pub fn lock<T |> Meta::Writable, R, @E>(
         ref m: Lock<T>,
-        via body: fn(mut T) @E @no(Eff::Suspend, panic) & -> via R,
+        body: fn(mut T) @E @no(Eff::Suspend, panic) & -> via R,
     ) @Sync @E @no(Eff::Suspend) -> via R
 
     -- Attempts to acquire `m` without blocking. Returns `Some(result)` if acquired,
     -- or `None` if another thread currently holds `m`.
     pub fn try_lock<T |> Meta::Writable, R, @E>(
         ref m: Lock<T>,
-        via body: fn(mut T) @E @no(Eff::Suspend, panic) & -> via R,
+        body: fn(mut T) @E @no(Eff::Suspend, panic) & -> via R,
     ) @Sync @E @no(Eff::Suspend) -> new ?R
 
     -- Acquires `m`, copies out a value-typed or immutable snapshot, and releases `m`.
@@ -173,7 +173,7 @@ pub sub SharedCell {
     -- snapshot via `derive(cur, d) { ... }`. If `body` panics, the cell remains unchanged.
     pub fn update<T |> Meta::Composite, R, @E>(
         cell: Cell<T>,
-        via body: fn(T) @E @no(ctl) & -> (T, R),
+        body: fn(T) @E @no(ctl) & -> (T, R),
     ) @Sync @E @gc @no(ctl) -> R {
         recur @diverge {
             let cur = load(cell)

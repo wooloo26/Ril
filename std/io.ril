@@ -143,7 +143,7 @@ where
 
 -- Executes `action` with `Io::Output` bridged to host stdout and stderr (`@io`).
 -- Available on all targets including `js/browser`.
-pub fn output_host<T, @E>(via action: fn() @Output @E & -> via T) @io @E -> via T {
+pub fn output_host<T, @E>(action: fn() @Output @E & -> via T) @io @E -> via T {
     with Output::print = print_raw
     with Output::eprint = eprint_raw
     action()
@@ -151,7 +151,7 @@ pub fn output_host<T, @E>(via action: fn() @Output @E & -> via T) @io @E -> via 
 
 -- Executes `action` with `Io::Console` bridged to host stdout, stderr, and stdin (`@io`).
 meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
-pub fn host<T, @E>(via action: fn() @Console @E & -> via T) @io @E -> via T {
+pub fn host<T, @E>(action: fn() @Console @E & -> via T) @io @E -> via T {
     with Output::print = print_raw
     with Output::eprint = eprint_raw
     with Input::read_stdin_bytes = read_stdin_bytes_raw
@@ -161,14 +161,14 @@ pub fn host<T, @E>(via action: fn() @Console @E & -> via T) @io @E -> via T {
 }
 
 -- Executes `action` with `Io::Console` captured into in-memory strings and empty stdin (no `@io`).
-pub fn captured<T, @E>(via action: fn() @Console @E & -> T) @E @gc -> (T, Captured) {
+pub fn captured<T, @E>(action: fn() @Console @E & -> T) @E @gc -> (T, Captured) {
     captured_stdin(bytes"", action)
 }
 
 -- Executes `action` with `Io::Console` captured into in-memory strings and fixed `stdin_data` (no `@io`).
 pub fn captured_stdin<T, @E>(
     stdin_data: bytes,
-    via action: fn() @Console @E & -> T,
+    action: fn() @Console @E & -> T,
 ) @E @gc -> (T, Captured) {
     let mut cap = capture(stdin_data)
     let res = {

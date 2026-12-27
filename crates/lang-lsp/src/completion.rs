@@ -424,6 +424,8 @@ fn try_member_completion(
             file_id,
             text,
             &receiver_ty,
+            lhs_start,
+            lhs_end,
             dot_start,
             offset,
             prefix,

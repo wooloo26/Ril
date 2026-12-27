@@ -1007,8 +1007,18 @@ pub fn nested_type_argument(outer: &Adt, inner: &Adt) -> bool {
 }
 
 impl Parameter {
+    pub fn is_open_state_callback(&self) -> bool {
+        matches!(self.ty.erased_base(), Ty::Callable(cb) if cb.open_state || cb.is_up_mut())
+    }
+
+    pub fn is_via_like(&self) -> bool {
+        self.mode == Mode::Via || (self.mode == Mode::Plain && self.is_open_state_callback())
+    }
+
     pub(crate) fn callable_mode_with(&self, is_value: bool) -> Mode {
-        if self.mode == Mode::Via && is_value {
+        if self.is_via_like() && !is_value {
+            Mode::Via
+        } else if self.mode == Mode::Via && is_value {
             Mode::Plain
         } else {
             self.mode
@@ -1040,7 +1050,7 @@ impl Callable {
     pub(crate) fn has_via_inputs(&self) -> bool {
         self.parameters
             .iter()
-            .any(|param| param.mode == Mode::Via || param.ty.has_via_members())
+            .any(|param| param.is_via_like() || param.ty.has_via_members())
     }
 
     pub fn has_open_effect_param(&self) -> bool {

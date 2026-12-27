@@ -151,8 +151,8 @@ pub fn unified_diff(label: str, original: str, revised: str) -> str {
     }
     let old = split_rust_lines(original)
     let rev = split_rust_lines(revised)
-    let olen = len(ref old)
-    let nlen = len(ref rev)
+    let olen = len(old)
+    let nlen = len(rev)
     let min_len = if olen < nlen { olen } else { nlen }
 
     let prefix = recur 0..min_len as i {
@@ -178,9 +178,9 @@ pub fn unified_diff(label: str, original: str, revised: str) -> str {
             Array::push(mut ops, DiffOp::Equal(old[i]))
         }
     }
-    let old_mid = slice_str_range(ref old, prefix, olen - suffix)
-    let new_mid = slice_str_range(ref rev, prefix, nlen - suffix)
-    push_lcs_ops(mut ops, ref old_mid, ref new_mid)
+    let old_mid = slice_str_range(old, prefix, olen - suffix)
+    let new_mid = slice_str_range(rev, prefix, nlen - suffix)
+    push_lcs_ops(mut ops, old_mid, new_mid)
     let tail_start = olen - suffix
     recur in(let i, tail_start..olen) {
         if in(i, 0..olen) {
@@ -189,7 +189,7 @@ pub fn unified_diff(label: str, original: str, revised: str) -> str {
     }
 
     let hunks = collect_hunks(ref ops, 3)
-    if len(ref hunks) == 0 {
+    if len(hunks) == 0 {
         return ""
     }
     let mut sb = String::builder()

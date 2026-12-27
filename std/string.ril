@@ -18,7 +18,7 @@ use std/prim::(
 -- ```ril
 -- let s = String::repr(.{ id: 1, tags: ["a", "b"] })
 -- ```
-pub fn repr<T>(via value: T) @gc -> str
+pub fn repr<T>(ref value: T) @gc -> str
 
 -- Maximum valid Unicode scalar code point (`U+10FFFF`).
 pub meta let MAX_SCALAR: int = 0x10FFFF
@@ -31,7 +31,7 @@ pub fn scalars(text: str) @gc -> new []int
 
 -- Builds a `str` from an array of Unicode scalar code points, returning `None` if any
 -- entry is not a valid Unicode scalar value (`0..=0x10FFFF` excluding surrogates).
-pub fn from_scalars(via values: []int) @gc -> ?str
+pub fn from_scalars(ref values: []int) @gc -> ?str
 
 -- Encodes `text` into its UTF-8 `bytes` representation.
 pub fn encode_utf8(text: str) @gc -> bytes
@@ -40,7 +40,7 @@ pub fn encode_utf8(text: str) @gc -> bytes
 pub fn decode_utf8(data: bytes) @gc -> ?str
 
 -- Concatenates all strings in `parts` in a single allocation.
-pub fn concat_all(via parts: []str) @gc -> str
+pub fn concat_all(ref parts: []str) @gc -> str
 
 -- Concatenates `a` and `b` into a single `str`.
 pub fn concat(a: str, b: str) @gc -> str {
@@ -67,7 +67,7 @@ pub fn push_line(mut b: Builder, line: str) @gc -> () {
 }
 
 -- Materializes all pushed chunks in `b` into a single `str`.
-pub fn finish(via b: Builder) @gc -> str {
+pub fn finish(ref b: Builder) @gc -> str {
     concat_all(ref b.chunks)
 }
 
@@ -111,7 +111,7 @@ pub fn cmp(a: str, b: str) -> Ordering {
 }
 
 -- Concatenates `parts` into a single `str` separated by `separator`.
-pub fn join(via parts: []str, separator: str) @gc -> str
+pub fn join(ref parts: []str, separator: str) @gc -> str
 
 -- Splits `text` on every non-overlapping occurrence of `separator`.
 pub fn split(text: str, separator: str) @gc -> new []str |> NonEmpty

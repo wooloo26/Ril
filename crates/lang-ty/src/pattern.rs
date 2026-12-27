@@ -35,6 +35,24 @@ use super::{
 };
 
 impl Checker<'_> {
+    pub(crate) fn mark_pattern_live_mode(&mut self, env: &Env, pattern: PatternId, mode: Mode) {
+        if mode == Mode::Plain {
+            return;
+        }
+        let mut defs = Vec::new();
+        self.collect_pattern_defs(env, pattern, &mut defs);
+        for id in defs {
+            if self
+                .bindings
+                .get(&id)
+                .cloned()
+                .is_some_and(|ty| !self.is_non_writable_ty(env, &ty))
+            {
+                self.locals.live_mode_defs.insert(id);
+            }
+        }
+    }
+
     pub(super) fn pattern(&mut self, env: &mut Env, id: PatternId, input: &Ty) {
         let ast = self.ast(env.ctx.file);
         let node = ast.pattern(id);
@@ -48,6 +66,11 @@ impl Checker<'_> {
                     normalized
                 };
                 self.define_name(name, bound_ty);
+                if own.mode != Mode::Plain
+                    && let Some(id) = self.resolve(name.span)
+                {
+                    self.locals.live_mode_defs.insert(id);
+                }
             }
             Pattern::Rest(Some(name)) => {
                 self.define_name(name, normalized);
@@ -626,6 +649,11 @@ impl Checker<'_> {
                             self.pattern(env, pattern, ty);
                         } else {
                             self.define_name(&field.name, ty.clone());
+                            if field.storage.mode != Mode::Plain
+                                && let Some(id) = self.resolve(field.name.span)
+                            {
+                                self.locals.live_mode_defs.insert(id);
+                            }
                         }
                     }
                     if let Some(rest_name) = rest.binding() {

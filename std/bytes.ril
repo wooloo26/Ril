@@ -38,12 +38,12 @@ pub fn cmp(a: bytes, b: bytes) -> Ordering {
 
 -- Reports whether `needle` matches `data` starting at byte offset `offset`.
 pub fn matches_at<A: ByteSeq, B: ByteSeq>(
-    via data: A,
+    ref data: A,
     offset: int,
-    via needle: B,
+    ref needle: B,
 ) -> bool |> ImpliesSliceFit<data, offset, needle> {
-    let n = len(data)
-    let m = len(needle)
+    let n = len(ref data)
+    let m = len(ref needle)
     if !in(offset, 0..=n) || m > n - offset {
         return false
     }
@@ -60,45 +60,45 @@ pub fn matches_at<A: ByteSeq, B: ByteSeq>(
 
 -- Reports whether `data` begins with `prefix`.
 pub fn starts_with<A: ByteSeq, B: ByteSeq>(
-    via data: A,
-    via prefix: B,
+    ref data: A,
+    ref prefix: B,
 ) -> bool |> ImpliesAtLeastLen<data, prefix> {
-    if len(prefix) > len(data) {
+    if len(ref prefix) > len(ref data) {
         return false
     }
-    matches_at(data, 0, prefix)
+    matches_at(ref data, 0, ref prefix)
 }
 
 -- Reports whether `data` ends with `suffix`.
 pub fn ends_with<A: ByteSeq, B: ByteSeq>(
-    via data: A,
-    via suffix: B,
+    ref data: A,
+    ref suffix: B,
 ) -> bool |> ImpliesAtLeastLen<data, suffix> {
-    if len(suffix) > len(data) {
+    if len(ref suffix) > len(ref data) {
         return false
     }
-    matches_at(data, len(data) - len(suffix), suffix)
+    matches_at(ref data, len(ref data) - len(ref suffix), ref suffix)
 }
 
 -- Returns the 0-based byte index of the first occurrence of `needle` in `data`, or `None`.
 pub fn index_of<A: ByteSeq, B: ByteSeq>(
-    via data: A,
-    via needle: B,
+    ref data: A,
+    ref needle: B,
 ) -> ?(U62 |> SliceFitAt<data, needle>) {
-    let n = len(data)
-    let m = len(needle)
+    let n = len(ref data)
+    let m = len(ref needle)
     if m > n {
         return None
     }
     let limit = n - m
     recur 0..limit as i {
-        if matches_at(data, i, needle) {
+        if matches_at(ref data, i, ref needle) {
             Some(i)
         } else {
             recur(i + 1)
         }
     } else {
-        if matches_at(data, limit, needle) {
+        if matches_at(ref data, limit, ref needle) {
             Some(limit)
         } else {
             None
@@ -108,11 +108,11 @@ pub fn index_of<A: ByteSeq, B: ByteSeq>(
 
 -- Returns the 0-based byte index of the last occurrence of `needle` in `data`, or `None`.
 pub fn last_index_of<A: ByteSeq, B: ByteSeq>(
-    via data: A,
-    via needle: B,
+    ref data: A,
+    ref needle: B,
 ) -> ?(U62 |> SliceFitAt<data, needle>) {
-    let n = len(data)
-    let m = len(needle)
+    let n = len(ref data)
+    let m = len(ref needle)
     if m > n {
         return None
     }
@@ -123,7 +123,7 @@ pub fn last_index_of<A: ByteSeq, B: ByteSeq>(
         recur(i)
     {
         match {
-            matches_at(data, i, needle) -> Some(i)
+            matches_at(ref data, i, ref needle) -> Some(i)
             i == 0 -> None
             _ -> recur(i - 1)
         }
@@ -132,20 +132,20 @@ pub fn last_index_of<A: ByteSeq, B: ByteSeq>(
 
 -- Reports whether `needle` occurs anywhere inside `data`.
 pub fn contains<A: ByteSeq, B: ByteSeq>(
-    via data: A,
-    via needle: B,
+    ref data: A,
+    ref needle: B,
 ) -> bool |> ImpliesAtLeastLen<data, needle> {
-    if len(needle) > len(data) {
+    if len(ref needle) > len(ref data) {
         return false
     }
-    match index_of(data, needle) {
+    match index_of(ref data, ref needle) {
         Some(_) -> true
         None -> false
     }
 }
 
 -- Returns the current byte offset of `c` (`0 <= pos <= Len<c.data>`).
-pub fn pos(via c: Cursor) -> int |> WithinLen<c.data> {
+pub fn pos(ref c: Cursor) -> int |> WithinLen<c.data> {
     c.pos
 }
 
@@ -155,17 +155,17 @@ pub fn set_pos(mut c: Cursor, offset |> WithinLen<c.data>) -> () {
 }
 
 -- Reports whether `c` has reached or passed the end of its underlying byte buffer.
-pub fn is_eof(via c: Cursor) -> bool {
+pub fn is_eof(ref c: Cursor) -> bool {
     c.pos >= len(c.data)
 }
 
 -- Returns the number of unread bytes remaining in `c` (`>= 0`).
-pub fn remaining(via c: Cursor) -> int |> Nat {
+pub fn remaining(ref c: Cursor) -> int |> Nat {
     len(c.data) - c.pos
 }
 
 -- Peeks the byte at `c.pos` without advancing, returning `None` at EOF.
-pub fn peek(via c: Cursor) -> ?U8 {
+pub fn peek(ref c: Cursor) -> ?U8 {
     let data = c.data
     let cur = c.pos
     if cur < len(data) {
@@ -176,7 +176,7 @@ pub fn peek(via c: Cursor) -> ?U8 {
 }
 
 -- Peeks the byte at `c.pos + offset` without advancing, returning `None` if out of bounds.
-pub fn peek_at(via c: Cursor, offset |> Nat) -> ?U8 {
+pub fn peek_at(ref c: Cursor, offset |> Nat) -> ?U8 {
     let data = c.data
     let n = len(data)
     if offset < n - c.pos {
@@ -187,7 +187,7 @@ pub fn peek_at(via c: Cursor, offset |> Nat) -> ?U8 {
 }
 
 -- Reports whether `c.data` matches `prefix` starting at `c.pos`.
-pub fn peek_matches(via c: Cursor, prefix: bytes) -> bool {
+pub fn peek_matches(ref c: Cursor, prefix: bytes) -> bool {
     matches_at(c.data, c.pos, prefix)
 }
 
@@ -250,7 +250,7 @@ pub fn skip_until_byte(mut c: Cursor, target: int) -> () {
 }
 
 -- Builds `bytes` from an array of byte integers, returning `None` if any element is outside `0..=255`.
-pub fn from_array(via values: []int) @gc -> ?(bytes |> SameLen<values>)
+pub fn from_array(ref values: []int) @gc -> ?(bytes |> SameLen<values>)
 
 -- Copies every byte of `data` into a new `[]int` (`0..=255`).
 pub fn to_array(data: bytes) @gc -> new []int |> SameLen<data> {
@@ -263,7 +263,7 @@ pub fn concat(a: bytes, b: bytes) @gc -> bytes {
 }
 
 -- Concatenates all byte chunks in `parts` into a single `bytes` value.
-pub fn concat_all(via parts: []bytes) @gc -> bytes
+pub fn concat_all(ref parts: []bytes) @gc -> bytes
 
 -- Decodes the byte slice `data?[lo..hi]` as UTF-8, returning `""` if out of bounds or invalid UTF-8.
 pub fn slice_utf8(data: bytes, lo: int, hi: int) @gc -> str
@@ -314,7 +314,7 @@ pub fn push_byte(mut b: Builder, byte |> 0..=255) @gc -> () {
 }
 
 -- Materializes all pushed chunks in `b` into a single `bytes` value.
-pub fn finish(via b: Builder) @gc -> bytes {
+pub fn finish(ref b: Builder) @gc -> bytes {
     concat_all(ref b.chunks)
 }
 
@@ -333,17 +333,17 @@ pub fn cursor_str(text: str) @gc -> new Cursor {
 }
 
 -- Decodes the UTF-8 slice `c.data[start..c.pos]` (or `""` if out of bounds or invalid UTF-8).
-pub fn slice_from(via c: Cursor, start: int) @gc -> str {
+pub fn slice_from(ref c: Cursor, start: int) @gc -> str {
     slice_utf8(c.data, start, c.pos)
 }
 
 -- Returns the raw byte slice `c.data[start..c.pos]` (or empty `bytes` if out of bounds).
-pub fn slice_bytes_from(via c: Cursor, start: int) @gc -> bytes {
+pub fn slice_bytes_from(ref c: Cursor, start: int) @gc -> bytes {
     c.data?[start..c.pos] ?? bytes""
 }
 
 -- Advances `c.pos` past all consecutive bytes satisfying `pred`.
-pub fn skip_while(mut c: Cursor, via pred: fn(int) @& -> bool) -> () {
+pub fn skip_while(mut c: Cursor, pred: fn(int) @& -> bool) -> () {
     let data = c.data
     let n = len(data)
     recur c.pos as cur
@@ -357,7 +357,7 @@ pub fn skip_while(mut c: Cursor, via pred: fn(int) @& -> bool) -> () {
 }
 
 -- Advances `c.pos` past all consecutive bytes satisfying `pred` and decodes the consumed UTF-8 slice.
-pub fn take_while_utf8(mut c: Cursor, via pred: fn(int) @& -> bool) @gc -> str {
+pub fn take_while_utf8(mut c: Cursor, pred: fn(int) @& -> bool) @gc -> str {
     let start = c.pos
     skip_while(mut c, pred)
     slice_utf8(c.data, start, c.pos)

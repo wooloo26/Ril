@@ -56,7 +56,7 @@ fn c_target_forbids_gc_runtime_and_gc_allocations() {
     let source = r#"
 fn main() -> () {
     let xs = [1, 2, 3]
-    let _ = len(ref xs)
+    let _ = len(xs)
 }
 "#;
     let mut pkg = VirtualPackage::new(Unit::Bin);
@@ -384,16 +384,16 @@ fn main() @io @no(gc) -> () {
         -- 5. Generation-checked Ffi::Handle lifecycle & forged handle rejection
         let b_handle = match Host::open_box(123) {
             Ok(h) -> {
-                let h1 = bit(Ffi::same_handle(ref h, ref h), 256)
-                let h2 = bit(match Host::read_box(ref h) {
+                let h1 = bit(Ffi::same_handle(h, h), 256)
+                let h2 = bit(match Host::read_box(h) {
                     Ok(v) -> v == 123
                     Err(_) -> false
                 }, 512)
-                let h_close = bit(match Host::close_box(ref h) {
+                let h_close = bit(match Host::close_box(h) {
                     Ok(()) -> true
                     Err(_) -> false
                 }, 0)
-                let h3 = bit(match Host::read_box(ref h) {
+                let h3 = bit(match Host::read_box(h) {
                     Err(Ffi::Fault::InvalidHandle) -> true
                     _ -> false
                 }, 1024)
@@ -658,12 +658,12 @@ fn push_imu(
     az: f64,
     ts |> U62,
 ) @no(gc, panic, abort, diverge) -> ()
-    where idx < len(ring) {
+    where idx < len(ref ring) {
     ring[idx] = ImuSample::(.{ ax: ax, ay: ay, az: az, ts: ts })
 }
 
 fn read_sum(ref ring: Sys::Buffer<ImuSample>) @no(gc, panic, abort, diverge) -> U32 {
-    let n = len(ring)
+    let n = len(ref ring)
     recur 0..n as i, 0 as total
     where 0 <= total && total <= 1000000 {
         let ts = ring[i]._.ts
@@ -695,7 +695,7 @@ fn main() @io @no(gc, panic, abort, diverge) -> () {
         push_imu(mut ring, 2, 2.0, 2.0, 2.0, 300)
 
         -- Copy slot 0 into slot 3 via full-record arena read + write.
-        let copy_ok = if len(ring) >= 4 {
+        let copy_ok = if len(ref ring) >= 4 {
             let s0 = ring[0]
             ring[3] = s0
             ring[3]._.ts == 100
@@ -759,12 +759,12 @@ use std/sys
 
 fn main() @io @no(gc, panic, abort, diverge) -> () {
     let check: [9]U8 = [49, 50, 51, 52, 53, 54, 55, 56, 57]
-    let crc16_ok = Crypto::crc16_ccitt(ref check) == 0x29B1
-    let crc32_ok = Crypto::crc32(ref check) == 0xCBF43926
+    let crc16_ok = Crypto::crc16_ccitt(check) == 0x29B1
+    let crc32_ok = Crypto::crc32(check) == 0xCBF43926
 
     let abc: [3]U8 = [97, 98, 99]
     let mut digest: [32]U8 = [in(let _, 0..32) -> 0]
-    Crypto::sha256_into(ref abc, mut digest)
+    Crypto::sha256_into(abc, mut digest)
     let sha_ok = digest[0] == 0xba && digest[1] == 0x78 && digest[31] == 0xad
 
     -- RFC 8032 Section 7.1 TEST 2 (1-byte message 0x72)
@@ -785,8 +785,8 @@ fn main() @io @no(gc, panic, abort, diverge) -> () {
         0xb0, 0x0d, 0x29, 0x16, 0x12, 0xbb, 0x0c, 0x00,
     ]
     let msg2: [1]U8 = [0x72]
-    let ed_ok = Crypto::ed25519_verify(ref pk2, ref msg2, ref sig2)
-    let ed_bad = !Crypto::ed25519_verify(ref pk2, ref abc, ref sig2)
+    let ed_ok = Crypto::ed25519_verify(pk2, msg2, sig2)
+    let ed_bad = !Crypto::ed25519_verify(pk2, abc, sig2)
 
     let s0 |> 0..=1 = if crc16_ok { 1 } else { 0 }
     let s1 |> 0..=2 = if crc32_ok { 2 } else { 0 }
@@ -842,7 +842,7 @@ use std/math
 
 pub fn frame_crc16(b0 |> U8, b1 |> U8, b2 |> U8, b3 |> U8) @no(gc, panic, abort, diverge) -> U16 {
     let frame: [4]U8 = [b0, b1, b2, b3]
-    Crypto::crc16_ccitt(ref frame)
+    Crypto::crc16_ccitt(frame)
 }
 
 pub fn mcu_hypot(x: f64, y: f64) @no(gc, panic, abort, diverge) -> f64 {
@@ -981,7 +981,7 @@ pub fn motor_ticks(ref ctrl: MotorCtrl) @no(gc, panic, abort, diverge) -> U32 {
 }
 
 pub fn parse_crc_frame(ref buf: Sys::Buffer<U8>) -> !<Vec2, Ffi::Fault> {
-    let n = len(buf)
+    let n = len(ref buf)
     if n < 4 {
         return Err(Ffi::Fault::LengthMismatch)
     }
@@ -990,7 +990,7 @@ pub fn parse_crc_frame(ref buf: Sys::Buffer<U8>) -> !<Vec2, Ffi::Fault> {
 }
 
 pub fn scale_inplace(mut samples: Sys::Buffer<f64>, gain: f64) @no(gc, panic, abort, diverge) -> () {
-    let n = len(samples)
+    let n = len(ref samples)
     recur in(let i, 0..n) {
         samples[i] = samples[i] * gain
     }
@@ -1156,7 +1156,7 @@ fn main() @io -> () {
     let digit = out % 10
     if digit >= 0 && digit <= 9 {
         let one: [1]U8 = [48 + digit]
-        let _ = Sys::Io::write_bytes(1, ref one, 0, 1)
+        let _ = Sys::Io::write_bytes(1, one, 0, 1)
     }
 }
 "#;
@@ -1286,7 +1286,7 @@ fn main() @io -> () {
         let frame_crc = NativeBridge::feed_frame(
             \ref buf -> Crypto::crc16_ccitt(ref buf),
             \mut buf -> {
-                let n = len(buf)
+                let n = len(ref buf)
                 recur in(let i, 0..n) {
                     let b = buf[i]
                     if b < 255 {
@@ -2283,7 +2283,7 @@ pub fn verify_write_bytes_zero_padding() -> U32 {
 }
 
 pub fn sum_u64_slice(ref xs: Sys::Buffer<U64>) -> U64 {
-    let n = len(xs)
+    let n = len(ref xs)
     recur 0..n as i, 0 as acc |> U64 {
         recur(i + 1, Sys::Bits::wrapping_add_u64(acc, xs[i]))
     } else {
@@ -2292,7 +2292,7 @@ pub fn sum_u64_slice(ref xs: Sys::Buffer<U64>) -> U64 {
 }
 
 pub fn first_i64_or_zero(ref xs: Sys::Buffer<I64>) -> I64 {
-    if len(xs) > 0 { xs[0] } else { 0 }
+    if len(ref xs) > 0 { xs[0] } else { 0 }
 }
 "#;
     let mut pkg = VirtualPackage::new(Unit::Lib);

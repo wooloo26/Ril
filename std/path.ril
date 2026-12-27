@@ -83,8 +83,8 @@ pub fn join(base: str, child: str) @gc -> str {
 }
 
 -- Joins an array of path segments from left to right.
-pub fn join_all(via segments: []str) @gc -> str {
-    recur 0..len(segments) as i, "" as acc {
+pub fn join_all(ref segments: []str) @gc -> str {
+    recur 0..len(ref segments) as i, "" as acc {
         recur(i + 1, join(acc, segments[i]))
     } else {
         acc

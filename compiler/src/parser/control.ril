@@ -477,7 +477,7 @@ pkg fn parse_recur_measure() @Parser -> !<WhereProof, Diagnostic> {
     let _ = State::open_delim("(", ")", Layout::List)?
     let measures = State::parse_list(")", ParseExpr::parse_type_static_expr)?
     let span = State::join_last(start)
-    if len(ref measures) == 0 {
+    if len(measures) == 0 {
         return Err(Diag::error(
             Code::E0120,
             span,

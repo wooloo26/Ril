@@ -301,7 +301,7 @@ fn lsp_prelude_definitions_jump_to_std_prelude_ril() -> Result<(), String> {
         "type Rec(.{ a: int })\n",
         "type S = Rec |> Meta::Composite\n",
         "fn check<T |> LenTarget>(via t: T, x: Option<int>, y: Result<int, Panic::Error>) -> int {\n",
-        "    let _ = len(t)\n",
+        "    let _ = len(ref t)\n",
         "    let fallback = match y {\n",
         "        Ok(n) -> n\n",
         "        Err(_) -> 0\n",

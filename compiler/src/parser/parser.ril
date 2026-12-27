@@ -41,7 +41,7 @@ fn run_parse(
         }
     }
     if let Some(items) = parsed_items {
-        handle.extend_items(ref items)
+        handle.extend_items(items)
     }
     handle.finish()
 }

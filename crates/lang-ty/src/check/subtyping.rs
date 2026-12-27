@@ -1185,6 +1185,7 @@ impl Checker<'_> {
 
     fn callable_param_mode_fits(env: &Env, am: Mode, bm: Mode, allow_via_coercion: bool) -> bool {
         am == bm
+            || (am == Mode::Ref && bm == Mode::Plain)
             || (env.flags.allow_concrete_via_callback
                 && bm == Mode::Via
                 && matches!(

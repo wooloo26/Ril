@@ -415,10 +415,18 @@ impl Checker<'_> {
                     self.declare_meta_key(&mut local, p);
                 }
                 let param_norm = self.normalize(&ty.ty);
+                if matches!(param_norm.base_ty(), Ty::Callable(cb) if !cb.has_shared_param())
+                    && let Some(param_id) = self.resolve(name.span)
+                {
+                    self.locals.formal_callback_params.insert(param_id);
+                }
                 if (p.mode != Mode::Plain || param_norm.contains_live_member_schema())
                     && let Some(param_id) = self.resolve(name.span)
                 {
                     self.locals.live.insert(param_id);
+                    if p.mode != Mode::Plain {
+                        self.locals.live_mode_defs.insert(param_id);
+                    }
                     if p.mode == Mode::Shared
                         || self.locals.shared_escaped_locals.contains(&param_id)
                     {
@@ -1096,6 +1104,9 @@ impl Checker<'_> {
                             .is_some_and(|t| self.normalize(&t).contains_live_member_schema());
                     if bound_live {
                         self.locals.live.insert(id);
+                        if storage.mode != Mode::Plain {
+                            self.locals.live_mode_defs.insert(id);
+                        }
                         let shared_escaped = self.locals.shared_escaped_locals.contains(&id);
                         if storage.mode == Mode::Shared || shared_escaped {
                             self.locals.shared_live.insert(id);

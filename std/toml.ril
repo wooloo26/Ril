@@ -565,7 +565,7 @@ pub fn parse(text: str) @gc -> !<[str: Value], str> {
 }
 
 -- Helper extracting a `str` field from a TOML table.
-pub fn get_str(via tbl: [str: Value], key: str) @gc -> ?str {
+pub fn get_str(ref tbl: [str: Value], key: str) @gc -> ?str {
     match tbl?[key] {
         Some(Value::Str(s)) -> Some(s)
         _ -> None
@@ -573,7 +573,7 @@ pub fn get_str(via tbl: [str: Value], key: str) @gc -> ?str {
 }
 
 -- Helper extracting an `int` field from a TOML table.
-pub fn get_int(via tbl: [str: Value], key: str) @gc -> ?int {
+pub fn get_int(ref tbl: [str: Value], key: str) @gc -> ?int {
     match tbl?[key] {
         Some(Value::Int(n)) -> Some(n)
         _ -> None
@@ -581,7 +581,7 @@ pub fn get_int(via tbl: [str: Value], key: str) @gc -> ?int {
 }
 
 -- Helper extracting an `f64` field from a TOML table (or promoting an `int`).
-pub fn get_float(via tbl: [str: Value], key: str) @gc -> ?f64 {
+pub fn get_float(ref tbl: [str: Value], key: str) @gc -> ?f64 {
     match tbl?[key] {
         Some(Value::Float(f)) -> Some(f)
         Some(Value::Int(n)) -> Some(Numeric::to_float(n))
@@ -590,7 +590,7 @@ pub fn get_float(via tbl: [str: Value], key: str) @gc -> ?f64 {
 }
 
 -- Helper extracting a `bool` field from a TOML table.
-pub fn get_bool(via tbl: [str: Value], key: str) @gc -> ?bool {
+pub fn get_bool(ref tbl: [str: Value], key: str) @gc -> ?bool {
     match tbl?[key] {
         Some(Value::Bool(v)) -> Some(v)
         _ -> None
@@ -598,7 +598,7 @@ pub fn get_bool(via tbl: [str: Value], key: str) @gc -> ?bool {
 }
 
 -- Helper extracting a raw `[]Value` array from a TOML table.
-pub fn get_array(via tbl: [str: Value], key: str) @gc -> ?[]Value {
+pub fn get_array(ref tbl: [str: Value], key: str) @gc -> ?[]Value {
     match tbl?[key] {
         Some(Value::Array(items)) -> Some(items)
         _ -> None
@@ -606,7 +606,7 @@ pub fn get_array(via tbl: [str: Value], key: str) @gc -> ?[]Value {
 }
 
 -- Helper extracting a nested `[str: Value]` subtable from a TOML table.
-pub fn get_table(via tbl: [str: Value], key: str) @gc -> ?[str: Value] {
+pub fn get_table(ref tbl: [str: Value], key: str) @gc -> ?[str: Value] {
     match tbl?[key] {
         Some(Value::Table(sub_t)) -> Some(sub_t)
         _ -> None
@@ -614,7 +614,7 @@ pub fn get_table(via tbl: [str: Value], key: str) @gc -> ?[str: Value] {
 }
 
 -- Helper extracting a `[]str` array from a TOML table.
-pub fn get_str_array(via tbl: [str: Value], key: str) @gc -> new ?[]str {
+pub fn get_str_array(ref tbl: [str: Value], key: str) @gc -> new ?[]str {
     match tbl?[key] {
         Some(Value::Array(items)) -> {
             let mut out: []str = []
@@ -631,7 +631,7 @@ pub fn get_str_array(via tbl: [str: Value], key: str) @gc -> new ?[]str {
 }
 
 -- Helper extracting an array of TOML tables (`[[section]]`).
-pub fn get_table_array(via tbl: [str: Value], key: str) @gc -> new(tbl) ?[][str: Value] {
+pub fn get_table_array(ref tbl: [str: Value], key: str) @gc -> new(tbl) ?[][str: Value] {
     match tbl?[key] {
         Some(Value::Array(items)) -> {
             let mut out: [][str: Value] = []

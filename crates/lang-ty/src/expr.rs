@@ -446,6 +446,7 @@ impl Checker<'_> {
             }
             Expr::Match {
                 is_meta,
+                mode,
                 value,
                 arms,
                 ..
@@ -464,7 +465,7 @@ impl Checker<'_> {
                 if check_tail {
                     ctx.tail_checked_inside = true;
                 }
-                self.check_match(env, *is_meta, arms, (*value, &input), ctx)
+                self.check_match(env, *is_meta, *mode, arms, (*value, &input), ctx)
             }
             Expr::GuardMatch { is_meta, arms } => {
                 if check_tail {

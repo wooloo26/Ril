@@ -274,7 +274,7 @@ pub fn wait_signal(sig: Sig) @Signal -> () {
 -- integrated into the `@Conc` reactor (works on Native, Node, and Python). Pair with `Conc::race`
 -- to cancel running tasks and unwind all `defer` cleanups LIFO on `SIGTERM`/`SIGINT`.
 meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
-pub fn signal_host<T, @E>(via action: fn() @Signal @E & -> via T) @Conc @io @E @gc -> via T {
+pub fn signal_host<T, @E>(action: fn() @Signal @E & -> via T) @Conc @io @E @gc -> via T {
     let tok = signal_host_enter_raw()
     defer signal_host_exit_raw(tok)
     with @ctl Signal::wait = \sig, k -> {
@@ -290,7 +290,7 @@ pub fn signal_host<T, @E>(via action: fn() @Signal @E & -> via T) @Conc @io @E @
 -- under `Conc::sim`, buffering pre-arrived deliveries until consumed by `wait_signal`.
 pub fn signal_sim<T, @E>(
     script: [](U62, Sig),
-    via action: fn() @Signal @E & -> via T,
+    action: fn() @Signal @E & -> via T,
 ) @Conc @Time::Sleep @Sync @E @gc -> via T {
     let sorted: [](U62, Sig) = {
         let mut arr: [](U62, Sig) = []
@@ -340,13 +340,13 @@ pub fn signal_sim<T, @E>(
         with @ctl Signal::wait = \sig, k -> {
             defer(k) Ctl::unwind(k)
             let (cur_counts, start_ver) = Conc::Watch::latest(rx)
-            if get_count(ref cur_counts, sig) > get_count(ref consumed, sig) {
+            if get_count(cur_counts, sig) > get_count(ref consumed, sig) {
                 bump_count(mut consumed, sig)
             } else {
                 recur @diverge start_ver as ver {
                     match Conc::Watch::changed_since(rx, ver) {
                         Ok(counts, next_ver) -> {
-                            if get_count(ref counts, sig) > get_count(ref consumed, sig) {
+                            if get_count(counts, sig) > get_count(ref consumed, sig) {
                                 bump_count(mut consumed, sig)
                             } else {
                                 recur(next_ver)
@@ -392,15 +392,15 @@ where
 
 -- Executes `action` with `Process::Runner` bridged to host subprocess execution (`@io`).
 meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
-pub fn host<T, @E>(via action: fn() @Runner @E & -> via T) @io @E -> via T {
+pub fn host<T, @E>(action: fn() @Runner @E & -> via T) @io @E -> via T {
     with Runner::run = run_host
     action()
 }
 
 -- Executes `action` with `Process::Runner` handled by deterministic fake `handler` (no `@io`).
 pub fn fake<T, @E>(
-    via handler: fn(Command) @ @no(ctl) & -> !<Output, str>,
-    via action: fn() @Runner @E & -> via T,
+    handler: fn(Command) @ @no(ctl) & -> !<Output, str>,
+    action: fn() @Runner @E & -> via T,
 ) @E -> via T {
     with Runner::run = \cmd -> {
         let out = handler(cmd)?

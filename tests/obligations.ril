@@ -76,7 +76,7 @@ fn close(ref _resource: Handle) @Io::Console -> () { Io::println("closed") }
 fn acquire() -> new Handle { Handle::(.{ id: 42 }) }
 fn scoped() @Io::Console -> int {
     let handle = acquire()
-    defer close(ref handle)
+    defer close(handle)
     handle.id
 }
 
@@ -85,7 +85,7 @@ type Handle sub (.{ var id: int })
 fn close(ref _resource: Handle) -> () { recur @diverge { recur() } }
 fn scoped() -> () {
     let handle = Handle::(.{ id: 1 })
-    defer close(ref handle)
+    defer close(handle)
 }
 
 -- @case a_cleanup_handler_write_exercises_mut_parameter compile-pass
@@ -96,7 +96,7 @@ fn close(ref resource: Handle) @Finalize -> () { Finalize::record(resource.id) }
 fn scoped(mut target: Cell) -> () {
     with Finalize::record = \id: int -> { target.count += id }
     let handle = Handle::(.{ id: 1 })
-    defer close(ref handle)
+    defer close(handle)
 }
 
 -- @case defer_blocks_exit_constructor_promotion_while_referenced compile-fail E0535
@@ -116,7 +116,7 @@ fn close(ref _resource: Handle) @Yield -> () { Yield::step() }
 fn acquire() -> new Handle { Handle::(.{ id: 42 }) }
 fn scoped() @Yield -> int {
     let handle = acquire()
-    defer close(ref handle)
+    defer close(handle)
     -- ^ E0616
     handle.id
 }
@@ -264,7 +264,7 @@ fn close(ref _resource: Handle) @Notify -> () { Notify::stop() }
 fn acquire() -> new Handle { Handle::(.{ id: 42 }) }
 fn read() -> int {
     let handle = acquire()
-    defer close(ref handle)
+    defer close(handle)
     with Notify::stop = \-> ()
     handle.id
 }
@@ -443,7 +443,7 @@ type Handle sub (.{ var id: int })
 fn close(ref _handle: Handle) -> () {}
 fn work() -> () {
     let handle = Handle::(.{ id: 42 })
-    defer close(ref handle)
+    defer close(handle)
     handle.id = 43
     -- ^ E0520
 }
@@ -1270,7 +1270,7 @@ fn call_take_with_nonempty(xs: []int) -> int {
 -- @case hof_callback_static_proof_compile_pass compile-pass
 fn map_indexed<T, R>(
     xs: []T,
-    via f: fn(i |> InBounds<xs>, x: T) @& -> R,
+    f: fn(i |> InBounds<xs>, x: T) @& -> R,
 ) -> new []R |> SameLen<xs> {
     let mut out: []R = []
     recur 0..len(xs) as i..end
@@ -2430,7 +2430,7 @@ fn valid_slice(ref xs: [n]int, lo: int, hi: int) -> (0 <= lo && lo <= hi && hi <
 }
 
 fn take_slice(xs: []int, lo: int, hi: int) -> new []int {
-    if valid_slice(ref xs, lo, hi) {
+    if valid_slice(xs, lo, hi) {
         xs[lo..hi]
     } else {
         []
@@ -4200,7 +4200,7 @@ fn pure_fast(a |> U32, b |> U32) @no(all) -> U32 {
     (a + b) & 0xFFFFFFFF
 }
 
-fn no_risky(via f: fn() @ @no(Risky) -> ()) @no(Risky) -> () {
+fn no_risky(f: fn() @ @no(Risky) -> ()) @no(Risky) -> () {
     f()
 }
 
@@ -4267,7 +4267,7 @@ fn bad() -> () {
 }
 
 -- @case no_gc_forwarded_callback_hole_closed_e0628 compile-fail E0628
-fn apply(via f: fn() -> int) -> int { f() }
+fn apply(f: fn() -> int) -> int { f() }
 fn bad(cb: fn() -> int) @no(gc) -> int { apply(cb) }
 
 -- @case forbid_behavior_gc_rejects_heap_alloc_e0628 compile-fail E0628

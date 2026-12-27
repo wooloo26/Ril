@@ -610,7 +610,7 @@ fn explicit_alloc_gc_and_forbid_justification_lints() -> Result<(), String> {
         "pub fn is_zero(n: int) -> bool { n == 0 }\n",
         "pub fn gc_wrap(x: int) -> new []int { [x] }\n",
         "pub fn os_buf() -> !<Sys::Buffer<U8>, Sys::AllocErr> { Sys::Buf::alloc<U8>(8, 0) }\n",
-        "pub fn poly_hof<@E>(via f: fn() @E -> int) @E -> int { f() }\n",
+        "pub fn poly_hof<@E>(f: fn() @E -> int) @E -> int { f() }\n",
     );
 
     // 1. Default config (`explicit_alloc_gc = allow`): stays silent on normal user libraries.

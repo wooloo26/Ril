@@ -22,13 +22,19 @@ pub(super) struct PublishedValue<'a> {
     pub(super) constructs: bool,
 }
 
-fn imported_parameters(function: &Function) -> (Vec<Option<Span>>, BTreeSet<Span>) {
+fn imported_parameters(
+    function: &Function,
+    signature: Option<&Callable>,
+) -> (Vec<Option<Span>>, BTreeSet<Span>) {
     let mut formals = Vec::new();
     let mut via = BTreeSet::new();
-    for parameter in &function.signature.params {
+    for (index, parameter) in function.signature.params.iter().enumerate() {
         let span = parameter.name.as_ref().map(|name| name.span);
         formals.push(span);
-        if parameter.mode == Mode::Via {
+        let is_via = signature
+            .and_then(|sig| sig.parameters.get(index))
+            .map_or(parameter.mode == Mode::Via, lang_ty::Parameter::is_via_like);
+        if is_via {
             via.extend(span);
         }
     }
@@ -48,8 +54,12 @@ impl<'program> Analyzer<'program> {
                 .iter()
                 .map(|param| param.name.as_ref().map(|name| name.span))
                 .collect();
+            let signature = self.program.callables.get(&id);
             let mut via_axis = 0;
             for (index, param) in fun.signature.params.iter().enumerate() {
+                let is_via = signature
+                    .and_then(|sig| sig.parameters.get(index))
+                    .map_or(param.mode == Mode::Via, lang_ty::Parameter::is_via_like);
                 if let Some(formal) = formals.get(index).copied().flatten() {
                     for (selected, obligation) in [
                         (
@@ -72,7 +82,7 @@ impl<'program> Analyzer<'program> {
                             });
                         }
                     }
-                    if param.mode == Mode::Via
+                    if is_via
                         && !export.domain.is_empty()
                         && export
                             .domain
@@ -87,7 +97,7 @@ impl<'program> Analyzer<'program> {
                         });
                     }
                 }
-                if param.mode == Mode::Via {
+                if is_via {
                     via_axis += 1;
                 }
             }
@@ -130,7 +140,7 @@ impl<'program> Analyzer<'program> {
         export: &Export,
         (arguments, spans, span, invocation): (&[CallArgument], &[Span], Span, &[InvocationSite]),
     ) -> Datum {
-        let (formals, via) = imported_parameters(function);
+        let (formals, via) = imported_parameters(function, signature);
         let frozen = ledger.clone();
         let entry = CallEntry {
             arguments,
@@ -373,7 +383,7 @@ impl<'program> Analyzer<'program> {
         let function = self.function_syntax(id)?;
         let signature = self.program.callables.get(&id)?.as_ref();
         let export = self.imports.functions.get(&id)?;
-        let (formals, via) = imported_parameters(function);
+        let (formals, via) = imported_parameters(function, Some(signature));
         let summary = if export.domain.is_empty() {
             &export.summary
         } else {
@@ -448,7 +458,7 @@ impl<'program> Analyzer<'program> {
         export: &Export,
         entry: &CallEntry<'_>,
     ) -> Option<Datum> {
-        let (formals, via) = imported_parameters(function);
+        let (formals, via) = imported_parameters(function, Some(signature));
         let summary = if export.domain.is_empty() {
             &export.summary
         } else {
@@ -571,7 +581,7 @@ impl<'program> Analyzer<'program> {
     ) -> Option<&'a Summary> {
         let mut actual = Vec::new();
         for (index, formal) in signature.parameters.iter().enumerate() {
-            if formal.mode == Mode::Via {
+            if formal.is_via_like() {
                 let (_, mode, _) = entry
                     .arguments
                     .iter()

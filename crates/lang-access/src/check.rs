@@ -843,6 +843,18 @@ fn analyze_with_mode_inner(
                     span,
                     "via application requires a writable source",
                 );
+            } else if summary.invoked.contains(&index)
+                && matches!(mode, Input::Plain | Input::Ref)
+                && matches!(
+                    analyzer.ty(span).base_ty(),
+                    Ty::Callable(cb) if cb.has_writable_up()
+                )
+            {
+                analyzer.error(
+                    Code::E0520,
+                    span,
+                    "invoking a writable callable requires 'mut' or '^mut' authority",
+                );
             }
         }
     }

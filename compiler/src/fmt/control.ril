@@ -156,7 +156,7 @@ pkg fn print_recur_loop(
     let body_start = Arena::expr(Fmt::ast(), body).span.start
     let has_where = len(spec.helpers) > 0 || len(spec.invariants) > 0
     match {
-        len(inits) == 1 -> {
+        len(ref inits) == 1 -> {
             Array::push(mut parts, Context::text(" "))
             let init = inits[0]
             if let Some(m) = Ids::mode_as_str(init.mode) {
@@ -167,9 +167,9 @@ pkg fn print_recur_loop(
             Array::push(mut parts, Context::text(" as "))
             Array::push(mut parts, Pat::print_pattern(init.pattern))
         }
-        len(inits) > 1 -> {
+        len(ref inits) > 1 -> {
             let mut init_parts: []DocId = [Context::line()]
-            recur in(let idx, 0..len(inits)) {
+            recur in(let idx, 0..len(ref inits)) {
                 let init = inits[idx]
                 if let Some(m) = Ids::mode_as_str(init.mode) {
                     Array::push(mut init_parts, Context::text(m))
@@ -178,14 +178,14 @@ pkg fn print_recur_loop(
                 Array::push(mut init_parts, FmtExpr::print_expr(init.value))
                 Array::push(mut init_parts, Context::text(" as "))
                 Array::push(mut init_parts, Pat::print_pattern(init.pattern))
-                if idx + 1 < len(inits) {
+                if idx + 1 < len(ref inits) {
                     Array::push(mut init_parts, Context::text(","))
                     Array::push(mut init_parts, Context::line())
                 } else {
                     Array::push(mut init_parts, Context::if_break(Context::text(","), Docs::EMPTY))
                 }
             }
-            let last_end = Arena::pattern(Fmt::ast(), inits[len(inits) - 1].pattern).span.end
+            let last_end = Arena::pattern(Fmt::ast(), inits[len(ref inits) - 1].pattern).span.end
             let has_body_comment = Fmt::has_comment_in(last_end, body_start)
             let indented = Context::indent(Context::concat(ref init_parts))
             let header_doc = if has_where || has_body_comment {
@@ -206,7 +206,7 @@ pkg fn print_recur_loop(
                 Array::push(mut parts, Context::hard_line())
                 Array::push(mut parts, leading_body)
             }
-            len(inits) <= 1 -> Array::push(mut parts, Context::text(" "))
+            len(ref inits) <= 1 -> Array::push(mut parts, Context::text(" "))
             _ -> ()
         }
     }
@@ -341,7 +341,7 @@ pkg fn print_guard_match(
     if is_meta {
         Array::push(mut parts, Context::text("meta "))
     }
-    let na = len(arms)
+    let na = len(ref arms)
     if na == 0 && !Fmt::has_comment_in(sp.start, sp.end) {
         Array::push(mut parts, Context::text("match {{}}"))
         return Context::concat(ref parts)
@@ -409,7 +409,7 @@ pkg fn print_closure(
     body: ExprId,
 ) @Fmt -> DocId {
     let mut parts: []DocId = [Context::text("\\")]
-    let np = len(params)
+    let np = len(ref params)
     recur in(let i, 0..np) {
         if i > 0 {
             Array::push(mut parts, Context::text(", "))

@@ -1056,7 +1056,7 @@ fn parse_decl_function() @Parser -> !<Function, Diagnostic> {
         ))
     }
     let generics = ParsePath::parse_generics()?
-    if len(ref generics) > 0 {
+    if len(generics) > 0 {
         return Err(Diag::error(
             Code::E0120,
             name.span,

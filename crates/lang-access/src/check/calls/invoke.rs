@@ -11,6 +11,7 @@ struct DowngradeCheckCtx<'a> {
     callee_expr: &'a Expr,
     values: &'a [(usize, Mode, Datum)],
     value_spans: &'a [Span],
+    arg_was_shared: &'a [bool],
     span: Span,
 }
 
@@ -619,6 +620,7 @@ impl<'p> Analyzer<'p> {
             mut values,
             value_spans,
             arg_fresh,
+            arg_was_shared,
             choices,
         } = self.evaluate_call_arguments(
             ctx,
@@ -684,6 +686,7 @@ impl<'p> Analyzer<'p> {
                 callee_expr: &callee.value,
                 values: &values,
                 value_spans: &value_spans,
+                arg_was_shared: &arg_was_shared,
                 span,
             },
         );
@@ -960,6 +963,7 @@ impl<'p> Analyzer<'p> {
         let mut values: Vec<CallArgument> = Vec::new();
         let mut value_spans = Vec::new();
         let mut arg_fresh = Vec::new();
+        let mut arg_was_shared = Vec::new();
         let mut choices = Vec::new();
         let refining_assert = meta.sig.is_some_and(|sig| sig.asserts_param_true(0))
             && args
@@ -1127,7 +1131,7 @@ impl<'p> Analyzer<'p> {
             } else {
                 self.expr(ctx, ledger, arg.value)
             };
-            let inferred = parameter.is_some_and(|p| p.mode == Mode::Via);
+            let inferred = parameter.is_some_and(lang_ty::Parameter::is_via_like);
             let mode = if inferred {
                 let mode = match arg.mode {
                     Mode::Plain if value.requires_new => Mode::New,
@@ -1165,6 +1169,17 @@ impl<'p> Analyzer<'p> {
                 parameter.map_or(arg.mode, |p| p.mode)
             };
             let was_fresh = value.requires_new;
+            let was_shared = ledger.snapshot(&value).roots.iter().any(|root| {
+                root.mode == Access::Shared
+                    || ledger.slots.values().any(|slot| {
+                        slot.mode == Mode::Shared
+                            && slot
+                                .value
+                                .roots
+                                .iter()
+                                .any(|sroot| sroot.region.overlaps(&root.region))
+                    })
+            });
             let mut value = self.prepare_argument(ctx, ledger, arg, value, node.span, mode);
             // Packing preserves inspection in the payload; passing a must-consume value
             // by value (plain/new/via) consumes its linear binding (constructors mint a new
@@ -1203,12 +1218,67 @@ impl<'p> Analyzer<'p> {
             values.push((index, mode, value));
             value_spans.push(node.span);
             arg_fresh.push(was_fresh);
+            arg_was_shared.push(was_shared);
         }
         EvaluatedCallArgs {
             values,
             value_spans,
             arg_fresh,
+            arg_was_shared,
             choices,
+        }
+    }
+
+    fn ty_may_perform_unhandled_effect(
+        &self,
+        ty: &lang_ty::Ty,
+        has_unhandled: &impl Fn(&str) -> bool,
+        seen: &mut BTreeSet<lang_hir::DefinitionId>,
+    ) -> bool {
+        match ty.base_ty() {
+            lang_ty::Ty::Unknown | lang_ty::Ty::Infer(_) => true,
+            lang_ty::Ty::Callable(cb) => {
+                cb.open_effects
+                    || !cb.effect_vars.is_empty()
+                    || cb.effects.iter().any(|eff| has_unhandled(eff))
+                    || cb
+                        .parameters
+                        .iter()
+                        .any(|p| self.ty_may_perform_unhandled_effect(&p.ty, has_unhandled, seen))
+            }
+            lang_ty::Ty::Array(m) => {
+                self.ty_may_perform_unhandled_effect(&m.ty, has_unhandled, seen)
+            }
+            lang_ty::Ty::Map(k, v) => {
+                self.ty_may_perform_unhandled_effect(k, has_unhandled, seen)
+                    || self.ty_may_perform_unhandled_effect(&v.ty, has_unhandled, seen)
+            }
+            lang_ty::Ty::Tuple(items) => items
+                .iter()
+                .any(|m| self.ty_may_perform_unhandled_effect(&m.ty, has_unhandled, seen)),
+            lang_ty::Ty::Record(fields, _) => fields
+                .values()
+                .any(|m| self.ty_may_perform_unhandled_effect(&m.ty, has_unhandled, seen)),
+            lang_ty::Ty::Domain(items) => items
+                .iter()
+                .any(|t| self.ty_may_perform_unhandled_effect(t, has_unhandled, seen)),
+            lang_ty::Ty::Adt(adt) => {
+                if !seen.insert(adt.definition) {
+                    return false;
+                }
+                adt.arguments.iter().any(|arg| match arg {
+                    lang_ty::GenericValue::Type(t) => {
+                        self.ty_may_perform_unhandled_effect(t, has_unhandled, seen)
+                    }
+                    lang_ty::GenericValue::Effects(row) => {
+                        row.open
+                            || !row.vars.is_empty()
+                            || row.concrete.iter().any(|eff| has_unhandled(eff))
+                    }
+                    _ => false,
+                })
+            }
+            _ => false,
         }
     }
 
@@ -1225,6 +1295,7 @@ impl<'p> Analyzer<'p> {
             callee_expr,
             values,
             value_spans,
+            arg_was_shared,
             span,
         } = info;
         let has_unhandled = |eff: &str| {
@@ -1234,20 +1305,49 @@ impl<'p> Analyzer<'p> {
                     .iter()
                     .any(|op| !ctx.handlers.contains_key(op))
         };
+        let open_cb_param_has_unhandled_effect = sig.is_some_and(|sig| {
+            sig.parameters.iter().enumerate().any(|(param_idx, p)| {
+                if !p.ty.contains_any_open_effect_callable() {
+                    return false;
+                }
+                let matched: Vec<_> = values
+                    .iter()
+                    .zip(value_spans)
+                    .filter(|((idx, _, _), _)| *idx == param_idx)
+                    .collect();
+                if matched.is_empty() {
+                    return true;
+                }
+                matched.into_iter().any(|((_, _, arg_datum), &arg_span)| {
+                    arg_datum
+                        .latent_effects
+                        .iter()
+                        .any(|eff| has_unhandled(eff))
+                        || arg_datum.latent_operations.iter().any(|(op_id, eff)| {
+                            !ctx.handlers.contains_key(&crate::check::Operation {
+                                id: *op_id,
+                                effect: eff.clone(),
+                            })
+                        })
+                        || self.ty_may_perform_unhandled_effect(
+                            self.ty(arg_span),
+                            &has_unhandled,
+                            &mut BTreeSet::new(),
+                        )
+                })
+            })
+        });
         let may_perform_unhandled_effect = sig.is_some_and(|sig| {
             sig.open_effects
                 || !sig.effect_vars.is_empty()
                 || sig.effects.iter().any(|eff| has_unhandled(eff))
-                || sig
-                    .parameters
-                    .iter()
-                    .any(|p| p.ty.contains_any_open_effect_callable())
-        }) || self
-            .program
-            .effects
-            .effect_applications
-            .get(&span)
-            .is_some_and(|effects| effects.iter().any(|eff| has_unhandled(eff)))
+        }) || open_cb_param_has_unhandled_effect
+            || self
+                .program
+                .effects
+                .effect_applications
+                .get(&span)
+                .is_some_and(|effects| effects.iter().any(|eff| has_unhandled(eff)))
             || self
                 .program
                 .effects
@@ -1273,14 +1373,16 @@ impl<'p> Analyzer<'p> {
                 }
             });
         if may_perform_unhandled_effect && ctx.reachable && !ctx.probing_defer {
-            for ((_, mode, value), &argument_span) in values.iter().zip(value_spans) {
+            for (((_, mode, value), &argument_span), &was_shared) in
+                values.iter().zip(value_spans).zip(arg_was_shared)
+            {
                 if matches!(mode, Mode::Mut | Mode::Ref) {
                     let code = if *mode == Mode::Mut {
                         Code::E0523
                     } else {
                         Code::E0524
                     };
-                    if value.roots.iter().any(|root| root.mode == Access::Shared) {
+                    if was_shared || value.roots.iter().any(|root| root.mode == Access::Shared) {
                         self.error(
                             code,
                             argument_span,
@@ -1845,5 +1947,6 @@ struct EvaluatedCallArgs {
     values: Vec<(usize, Mode, Datum)>,
     value_spans: Vec<Span>,
     arg_fresh: Vec<bool>,
+    arg_was_shared: Vec<bool>,
     choices: Vec<(usize, Input, Span)>,
 }

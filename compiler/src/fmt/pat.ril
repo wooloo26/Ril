@@ -48,12 +48,12 @@ pkg fn print_pattern(id: PatternId) @Fmt -> DocId {
         }
         Pattern::TuplePat(items) -> {
             let docs = print_pattern_items(items)
-            Context::delimited_list("(", ")", ref docs, (sp.start, sp.end), false)
+            Context::delimited_list("(", ")", docs, (sp.start, sp.end), false)
         }
         Pattern::Slice(text, elements) -> {
             let open = if text { "str[" } else { "[" }
             let docs = print_pattern_items(elements)
-            Context::delimited_list(open, "]", ref docs, (sp.start, sp.end))
+            Context::delimited_list(open, "]", docs, (sp.start, sp.end))
         }
         Pattern::Rest(name) -> match name {
             Some(n) -> {
@@ -76,7 +76,7 @@ pkg fn print_pattern(id: PatternId) @Fmt -> DocId {
                         Context::concat([p, l, inner, r])
                     } else {
                         let docs = print_pattern_items(args)
-                        let list = Context::delimited_list("(", ")", ref docs, (p_end, sp.end))
+                        let list = Context::delimited_list("(", ")", docs, (p_end, sp.end))
                         Context::concat([p, list])
                     }
                 None -> p
@@ -109,7 +109,7 @@ pkg fn print_pattern(id: PatternId) @Fmt -> DocId {
                 Context::concat([p, col, l, inner, r])
             } else {
                 let docs = print_pattern_items(args)
-                let list = Context::delimited_list("(", ")", ref docs, (p_end, sp.end))
+                let list = Context::delimited_list("(", ")", docs, (p_end, sp.end))
                 Context::concat([p, col, list])
             }
         }

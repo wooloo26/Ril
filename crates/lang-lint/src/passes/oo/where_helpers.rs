@@ -381,9 +381,10 @@ pub(super) fn check_redundant_where_params(
                 let Some(param_def_id) = index.def_at(param_name.span) else {
                     continue;
                 };
-                if param_ty(typed, index, Some(helper_def_id), p_idx, param)
-                    .is_some_and(|ty| typed.is_must_consume(&ty))
-                {
+                if param_ty(typed, index, Some(helper_def_id), p_idx, param).is_some_and(|ty| {
+                    typed.is_must_consume(&ty)
+                        || matches!(ty.base_ty(), lang_ty::Ty::Callable(cb) if cb.open_state || cb.is_up_mut())
+                }) {
                     continue;
                 }
 

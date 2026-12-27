@@ -303,7 +303,7 @@ use std/testing::assert
         fn unwrap_box<T>(b: Box<T>) -> Box<T>._ { b._ }
         fn check_writable<T |> Meta::Writable>(x: T) -> T { x }
         fn check_composite<T |> Meta::Composite>(x: T) -> T { x }
-        fn check_len<T |> LenTarget>(via x: T) -> int { len(x) }
+        fn check_len<T |> LenTarget>(via x: T) -> int { len(ref x) }
         fn generic_kind<T>(x: Option<T>) -> int {
             let _ = x
             meta assert(Meta::type_kind(<Option<T>>) == Meta::TypeKind::Sum)
@@ -400,7 +400,7 @@ use std/testing::assert
                 Array::push(mut q._, item)
             }
             pub fn size<T>(via q: Queue<T>) -> int {
-                len(q._)
+                len(ref q._)
             }
         }
 

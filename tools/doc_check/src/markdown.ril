@@ -120,7 +120,7 @@ pub fn parse_document(path: str, text: str) -> Document {
                         true
                     }
                     fl.ch == sc.fence_char && fl.run >= sc.fence_len && fl.info == "" -> {
-                        let content = String::finish(mut sc.fence_body)
+                        let content = String::finish(ref sc.fence_body)
                         let sections = Array::map(ref sc.sections, \.1)
                         Array::push(
                             mut doc.blocks,

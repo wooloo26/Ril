@@ -482,7 +482,7 @@ pub sub Arena {
     -- lint: allow(explicit_forbid_alloc_gc) -- discharges inner gc/alloc into fixed caller buffer
     pub fn fixed<B: MutByteSeq, T, @E>(
         mut backing: B,
-        via action: fn(ref Super::RegionToken) @E @no(ctl) & -> via T,
+        action: fn(ref Super::RegionToken) @E @no(ctl) & -> via T,
     ) @E @no(alloc, ctl) -> new !<T, Super::AllocErr>
 
     -- Runs `action` with `arena` installed as the active reusable bump frame, passing a
@@ -492,7 +492,7 @@ pub sub Arena {
     -- lint: allow(explicit_forbid_alloc_gc) -- discharges inner gc into reusable bump arena
     pub fn frame<T, @E>(
         mut arena: Super::Region,
-        via action: fn(ref Super::RegionToken) @E @no(ctl) & -> via T,
+        action: fn(ref Super::RegionToken) @E @no(ctl) & -> via T,
     ) @E @alloc @no(gc, ctl) -> new !<T, Super::AllocErr>
 
     -- Runs `action` inside a freshly allocated temporary bump arena of `capacity` bytes,
@@ -502,13 +502,13 @@ pub sub Arena {
     -- lint: allow(explicit_forbid_alloc_gc) -- discharges inner gc into temporary bump arena
     pub fn scoped<T, @E>(
         capacity |> Nat,
-        via action: fn(ref Super::RegionToken) @E @no(ctl) & -> via T,
+        action: fn(ref Super::RegionToken) @E @no(ctl) & -> via T,
     ) @E @alloc @no(gc, ctl) -> new !<T, Super::AllocErr>
 
     -- Temporarily switches the active allocation region inside `action` to `token`.
     pub fn in_region<T, @E>(
         ref token: Super::RegionToken,
-        via action: fn() @E @no(ctl) & -> via T,
+        action: fn() @E @no(ctl) & -> via T,
     ) @E @no(ctl) -> via T
 }
 
@@ -727,27 +727,27 @@ pub sub Endian {
     use std/numeric
 
     -- Reads a big-endian `U16` at `buf[off..off + 2]`.
-    pub fn read_u16_be<B: ByteSeq>(via buf: B, off |> 0..=(Len<buf> - 2)) -> U16 {
+    pub fn read_u16_be<B: ByteSeq>(ref buf: B, off |> 0..=(Len<buf> - 2)) -> U16 {
         (buf[off] << 8) | buf[off + 1]
     }
 
     -- Reads a little-endian `U16` at `buf[off..off + 2]`.
-    pub fn read_u16_le<B: ByteSeq>(via buf: B, off |> 0..=(Len<buf> - 2)) -> U16 {
+    pub fn read_u16_le<B: ByteSeq>(ref buf: B, off |> 0..=(Len<buf> - 2)) -> U16 {
         buf[off] | (buf[off + 1] << 8)
     }
 
     -- Reads a big-endian `U32` at `buf[off..off + 4]`.
-    pub fn read_u32_be<B: ByteSeq>(via buf: B, off |> 0..=(Len<buf> - 4)) -> U32 {
+    pub fn read_u32_be<B: ByteSeq>(ref buf: B, off |> 0..=(Len<buf> - 4)) -> U32 {
         (buf[off] << 24) | (buf[off + 1] << 16) | (buf[off + 2] << 8) | buf[off + 3]
     }
 
     -- Reads a little-endian `U32` at `buf[off..off + 4]`.
-    pub fn read_u32_le<B: ByteSeq>(via buf: B, off |> 0..=(Len<buf> - 4)) -> U32 {
+    pub fn read_u32_le<B: ByteSeq>(ref buf: B, off |> 0..=(Len<buf> - 4)) -> U32 {
         buf[off] | (buf[off + 1] << 8) | (buf[off + 2] << 16) | (buf[off + 3] << 24)
     }
 
     -- Reads a big-endian `U64` at `buf[off..off + 8]`.
-    pub fn read_u64_be<B: ByteSeq>(via buf: B, off |> 0..=(Len<buf> - 8)) -> U64 {
+    pub fn read_u64_be<B: ByteSeq>(ref buf: B, off |> 0..=(Len<buf> - 8)) -> U64 {
         (buf[off] << 56) | (buf[off + 1] << 48) | (buf[off + 2] << 40) | (buf[off + 3] << 32) |
             (buf[off + 4] << 24) |
             (buf[off + 5] << 16) |
@@ -756,7 +756,7 @@ pub sub Endian {
     }
 
     -- Reads a little-endian `U64` at `buf[off..off + 8]`.
-    pub fn read_u64_le<B: ByteSeq>(via buf: B, off |> 0..=(Len<buf> - 8)) -> U64 {
+    pub fn read_u64_le<B: ByteSeq>(ref buf: B, off |> 0..=(Len<buf> - 8)) -> U64 {
         buf[off] | (buf[off + 1] << 8) | (buf[off + 2] << 16) | (buf[off + 3] << 24) |
             (buf[off + 4] << 32) |
             (buf[off + 5] << 40) |
@@ -823,23 +823,23 @@ pub sub Endian {
     }
 
     -- Reads a big-endian IEEE-754 `f32` at `buf[off..off + 4]`.
-    pub fn read_f32_be<B: ByteSeq>(via buf: B, off |> 0..=(Len<buf> - 4)) -> f32 {
-        Numeric::f32_from_bits(read_u32_be(buf, off))
+    pub fn read_f32_be<B: ByteSeq>(ref buf: B, off |> 0..=(Len<buf> - 4)) -> f32 {
+        Numeric::f32_from_bits(read_u32_be(ref buf, off))
     }
 
     -- Reads a little-endian IEEE-754 `f32` at `buf[off..off + 4]`.
-    pub fn read_f32_le<B: ByteSeq>(via buf: B, off |> 0..=(Len<buf> - 4)) -> f32 {
-        Numeric::f32_from_bits(read_u32_le(buf, off))
+    pub fn read_f32_le<B: ByteSeq>(ref buf: B, off |> 0..=(Len<buf> - 4)) -> f32 {
+        Numeric::f32_from_bits(read_u32_le(ref buf, off))
     }
 
     -- Reads a big-endian IEEE-754 `f64` at `buf[off..off + 8]`.
-    pub fn read_f64_be<B: ByteSeq>(via buf: B, off |> 0..=(Len<buf> - 8)) -> f64 {
-        Numeric::f64_from_bits(read_u64_be(buf, off))
+    pub fn read_f64_be<B: ByteSeq>(ref buf: B, off |> 0..=(Len<buf> - 8)) -> f64 {
+        Numeric::f64_from_bits(read_u64_be(ref buf, off))
     }
 
     -- Reads a little-endian IEEE-754 `f64` at `buf[off..off + 8]`.
-    pub fn read_f64_le<B: ByteSeq>(via buf: B, off |> 0..=(Len<buf> - 8)) -> f64 {
-        Numeric::f64_from_bits(read_u64_le(buf, off))
+    pub fn read_f64_le<B: ByteSeq>(ref buf: B, off |> 0..=(Len<buf> - 8)) -> f64 {
+        Numeric::f64_from_bits(read_u64_le(ref buf, off))
     }
 
     -- Writes a big-endian IEEE-754 `f32` into `buf[off..off + 4]`.
@@ -974,11 +974,11 @@ pub sub Fmt {
 
     -- Parses an unsigned base-10 ASCII `U32` from `buf[off..off + count]`.
     pub fn parse_u32<B: ByteSeq>(
-        via buf: B,
+        ref buf: B,
         off |> Super::U62,
         count |> Super::U62,
     ) -> !<U32, Super::FmtErr> {
-        let total = len(buf)
+        let total = len(ref buf)
         if count == 0 || off >= total || count > total - off {
             return Err(Super::FmtErr::InvalidNumber)
         }
@@ -1010,11 +1010,11 @@ pub sub Fmt {
 
     -- Parses an unsigned base-10 ASCII `U62` from `buf[off..off + count]`.
     pub fn parse_u62<B: ByteSeq>(
-        via buf: B,
+        ref buf: B,
         off |> Super::U62,
         count |> Super::U62,
     ) -> !<Super::U62, Super::FmtErr> {
-        let total = len(buf)
+        let total = len(ref buf)
         if count == 0 || off >= total || count > total - off {
             return Err(Super::FmtErr::InvalidNumber)
         }
@@ -1093,11 +1093,11 @@ pub sub Io {
 
     fn raw_write_bytes<B: ByteSeq>(
         fd |> I32,
-        via buf: B,
+        ref buf: B,
         off |> Super::U62,
         count |> Super::U62,
     ) @io -> int |> -2147483648..=4611686018427387903
-    fn raw_fd_open<B: ByteSeq>(via path: B, flags |> I32, mode |> U32) @io -> I32
+    fn raw_fd_open<B: ByteSeq>(ref path: B, flags |> I32, mode |> U32) @io -> I32
     fn raw_fd_close(fd |> I32) @io -> I32
     fn raw_fd_poll(fd |> I32, events |> I32, timeout_ms |> I32) @io -> I32
     fn raw_fd_set_nonblocking(fd |> I32, enabled: bool) @io -> I32
@@ -1110,7 +1110,7 @@ pub sub Io {
     fn raw_mmap_write_from<B: ByteSeq>(
         mut m: Mmap,
         off |> Super::U62,
-        via src: B,
+        ref src: B,
         count |> Super::U62,
     ) @io -> int |> -2147483648..=4611686018427387903
 
@@ -1150,11 +1150,11 @@ pub sub Io {
     -- Opens a file or device path stored in `path` (UTF-8 bytes; no NUL terminator required).
     -- Returns a must-consume linear `Fd` on success or a structured `Sys::IoErr`.
     pub fn open<B: ByteSeq>(
-        via path: B,
+        ref path: B,
         flags |> I32,
         mode |> U32,
     ) @io -> !<Fd, Super::IoErr> {
-        let raw = raw_fd_open(path, flags, mode)
+        let raw = raw_fd_open(ref path, flags, mode)
         if raw >= 0 { Ok(Fd::(raw)) } else { Err(decode_io_err(raw)) }
     }
 
@@ -1173,11 +1173,11 @@ pub sub Io {
     -- Returns the number of bytes written (`U62`) or a structured `Sys::IoErr`.
     pub fn write_fd<B: ByteSeq>(
         ref fd: Fd,
-        via buf: B,
+        ref buf: B,
         off |> Super::U62,
         count |> Super::U62,
     ) @io -> !<Super::U62, Super::IoErr> {
-        let raw = raw_write_bytes(fd._, buf, off, count)
+        let raw = raw_write_bytes(fd._, ref buf, off, count)
         if raw >= 0 { Ok(raw) } else { Err(decode_io_err(raw)) }
     }
 
@@ -1309,10 +1309,10 @@ pub sub Io {
     pub fn mmap_write_from<B: ByteSeq>(
         mut m: Mmap,
         off |> Super::U62,
-        via src: B,
+        ref src: B,
         count |> Super::U62,
     ) @io -> !<Super::U62, Super::IoErr> {
-        let raw = raw_mmap_write_from(mut m, off, src, count)
+        let raw = raw_mmap_write_from(mut m, off, ref src, count)
         if raw >= 0 { Ok(raw) } else { Err(decode_io_err(raw)) }
     }
 
@@ -1320,11 +1320,11 @@ pub sub Io {
     -- Returns the number of bytes written (`>= 0`) or a negative OS error code.
     pub fn write_bytes<B: ByteSeq>(
         fd |> I32,
-        via buf: B,
+        ref buf: B,
         off |> Super::U62,
         count |> Super::U62,
     ) @io -> I64 {
-        raw_write_bytes(fd, buf, off, count)
+        raw_write_bytes(fd, ref buf, off, count)
     }
 
     -- Reads up to `count` bytes from raw fd `fd` (`0` = stdin) into `buf[off..]`.
@@ -1448,7 +1448,7 @@ pub sub Atomic {
     -- The scoped linear handle cannot escape `action` (`E0528`). Safe in `@no(alloc)` and `--freestanding`.
     pub fn scoped<T |> AtomicTarget, R, @E>(
         init: T,
-        via action: fn(ref Cell<T>) @E @no(ctl) & -> via R,
+        action: fn(ref Cell<T>) @E @no(ctl) & -> via R,
     ) @E @no(ctl) -> via R
 
     -- Allocates a must-consume heap-backed `Cell<T>` initialized to `init`.
@@ -1656,7 +1656,7 @@ pub sub Static {
     -- The `mut T` parameter cannot escape `body` (`E0607`).
     pub fn lock<T |> Meta::FlatRecord, R, @E>(
         cell: CriticalCell<T>,
-        via body: fn(mut T) @E @no(Eff::Suspend, panic) & -> via R,
+        body: fn(mut T) @E @no(Eff::Suspend, panic) & -> via R,
     ) @Sync @E @no(Eff::Suspend) -> via R
 
     -- Atomically snapshots the value stored in `cell` inside a critical section.

@@ -136,7 +136,7 @@ pkg fn print_expr(id: ExprId) @Fmt -> DocId {
                 Context::concat([p, col, l, inner, r])
             } else {
                 let items = print_arg_items(args)
-                let list = Context::delimited_list("(", ")", ref items, (p_end, sp.end))
+                let list = Context::delimited_list("(", ")", items, (p_end, sp.end))
                 Context::concat([p, col, list])
             }
         }
@@ -164,7 +164,7 @@ pkg fn print_expr(id: ExprId) @Fmt -> DocId {
             }))
         Expr::ArrayExpr(items) -> {
             let docs = print_expr_items(items)
-            Context::delimited_list("[", "]", ref docs, (sp.start, sp.end))
+            Context::delimited_list("[", "]", docs, (sp.start, sp.end))
         }
         Expr::ArrayComp(mode, _, pattern, source, body) -> {
             let mut parts: []DocId = [Context::text("[in(let ")]
@@ -198,7 +198,7 @@ pkg fn print_expr(id: ExprId) @Fmt -> DocId {
         }
         Expr::TupleExpr(items) -> {
             let docs = print_expr_items(items)
-            Context::delimited_list("(", ")", ref docs, (sp.start, sp.end))
+            Context::delimited_list("(", ")", docs, (sp.start, sp.end))
         }
         Expr::MappedTuple(pattern, iterable, value) -> {
             let o = Context::text("(in(let ")
@@ -460,7 +460,7 @@ fn print_in_expr(value: ExprId, target: InTarget, sp: Span) @Fmt -> DocId {
         SpannedDoc::(.{ span: val_sp, doc: val_doc }),
         SpannedDoc::(.{ span: target_span, doc: target_doc }),
     ]
-    let list = Context::delimited_list("(", ")", ref items, (sp.start + 2, sp.end))
+    let list = Context::delimited_list("(", ")", items, (sp.start + 2, sp.end))
     Context::concat([prefix, list])
 }
 
@@ -479,7 +479,7 @@ fn print_derive_expr(
         SpannedDoc::(.{ span: base_sp, doc: base_doc }),
         SpannedDoc::(.{ span: draft.span, doc: draft_doc }),
     ]
-    let list = Context::delimited_list("(", ")", ref items, (sp.start + 6, body_sp.start))
+    let list = Context::delimited_list("(", ")", items, (sp.start + 6, body_sp.start))
     let sp_doc = Context::text(" ")
     let body_doc = print_expr(body)
     Context::concat([prefix, list, sp_doc, body_doc])
@@ -499,7 +499,7 @@ fn print_dynamic_member(
         Some(arg_list) -> {
             let items = print_arg_items(arg_list)
             let m_end = Arena::expr(Fmt::ast(), member).span.end
-            let list = Context::delimited_list("(", ")", ref items, (m_end, sp.end))
+            let list = Context::delimited_list("(", ")", items, (m_end, sp.end))
             Context::concat([p, lb, m, rb, list])
         }
         None -> Context::concat([p, lb, m, rb])
@@ -579,7 +579,7 @@ fn print_arg_items(via args: []Argument) @Fmt -> new []SpannedDoc {
 }
 
 fn print_map_expr(via entries: [](ExprId, ExprId), sp: Span) @Fmt -> DocId {
-    if len(entries) == 0 && !Fmt::has_comment_in(sp.start, sp.end) {
+    if len(ref entries) == 0 && !Fmt::has_comment_in(sp.start, sp.end) {
         return Context::text("[:]")
     }
     let mut docs: []SpannedDoc = []
@@ -791,7 +791,7 @@ fn print_call(callee: ExprId, args: []Argument, sp: Span) @Fmt -> DocId {
     }
 
     let items = print_arg_items(args)
-    let args_doc = Context::delimited_list("(", ")", ref items, (callee_span.end, sp.end))
+    let args_doc = Context::delimited_list("(", ")", items, (callee_span.end, sp.end))
     Context::concat([callee_doc, args_doc])
 }
 

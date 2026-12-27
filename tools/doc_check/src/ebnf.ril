@@ -151,7 +151,7 @@ fn parse_block(block: Diag::CodeBlock, mut prods: []Production) @Diag::Report ->
         match match_production_header(line) {
             Some(name, rest, start_col) -> {
                 if active {
-                    let body = String::finish(mut cur_body)
+                    let body = String::finish(ref cur_body)
                     finish_production(body, cur_line, cur_col, cur_name)
                 }
                 cur_body = String::builder()
@@ -192,7 +192,7 @@ fn parse_block(block: Diag::CodeBlock, mut prods: []Production) @Diag::Report ->
     }
 
     if active {
-        let body = String::finish(mut cur_body)
+        let body = String::finish(ref cur_body)
         finish_production(body, cur_line, cur_col, cur_name)
     }
 where

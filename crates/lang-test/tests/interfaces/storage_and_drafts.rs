@@ -852,7 +852,7 @@ fn detach_and_no_up_state_clauses_survive_separate_compilation() {
     let source = br#"
 pub fn run_noup(f: fn(int) &no(up) -> int) -> int { f(1) }
 pub fn run_detach(f: fn() &detach -> int) -> int { f() }
-pub fn run_par(via a: fn() &up(mut) &detach -> int, via b: fn() &up(mut) &detach -> int) -> int { a() + b() }
+pub fn run_par(a: fn() &up(mut) &detach -> int, b: fn() &up(mut) &detach -> int) -> int { a() + b() }
 pub fn send_detached<T>(x: T) &detach(x) -> () { let _ = x }
 "#;
     let mut provider = VirtualPackage::new(Unit::Lib);
@@ -898,7 +898,7 @@ pub fn send_detached<T>(x: T) &detach(x) -> () { let _ = x }
         br#"
 pub fn run_noup(f: fn(int) &no(up) -> int) -> int { f(1) }
 pub fn run_detach(f: fn() &detach -> int) -> int { f() }
-pub fn run_par(via a: fn() &up(mut) &detach -> int, via b: fn() &up(mut) &detach -> int) -> int { a() + b() }
+pub fn run_par(a: fn() &up(mut) &detach -> int, b: fn() &up(mut) &detach -> int) -> int { a() + b() }
 pub fn send_detached<T>(x: T) -> () { let _ = x }
 "#
         .to_vec(),

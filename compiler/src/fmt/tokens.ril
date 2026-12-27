@@ -400,7 +400,7 @@ pub fn has_empty_parens_before_trailing_closure(
 }
 
 fn slice_expr_ids(via xs: []ExprId, start: int, end: int) -> new []ExprId {
-    let n = len(xs)
+    let n = len(ref xs)
     let lo = if start < 0 { 0 } else { start }
     let hi = if end > n { n } else { end }
     if lo < hi { xs[lo..hi] } else { [] }
@@ -408,13 +408,13 @@ fn slice_expr_ids(via xs: []ExprId, start: int, end: int) -> new []ExprId {
 
 fn scan_attr_end(via ast: Ast, via attrs: []ExprId, start_cur: int, group_end: int) -> int {
     let ac_start = if start_cur >= 0 { start_cur } else { 0 }
-    recur ac_start..len(attrs) as ac {
-        if in(ac, 0..len(attrs)) && Arena::expr(ast, attrs[ac]).span.end <= group_end {
+    recur ac_start..len(ref attrs) as ac {
+        if in(ac, 0..len(ref attrs)) && Arena::expr(ast, attrs[ac]).span.end <= group_end {
             recur(ac + 1)
         }
         ac
     } else {
-        len(attrs)
+        len(ref attrs)
     }
 }
 

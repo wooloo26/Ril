@@ -59,6 +59,7 @@ impl Checker<'_> {
             self.bindings.insert(id, base_ty.clone());
             self.types.insert(draft.span, base_ty.clone());
             self.locals.live.insert(id);
+            self.locals.live_mode_defs.insert(id);
             self.locals.exclusive_mut_locals.insert(id);
             if !self.locals.captured_locals.contains(&id) {
                 self.locals.confined_locals.insert(id);
@@ -324,20 +325,16 @@ impl Checker<'_> {
         }
         match intrinsic {
             Some(Intrinsic::Len) => {
-                if let Some(arg) = args.first()
-                    && arg.mode != Mode::Plain
-                {
+                if let Some(arg) = args.first() {
                     let arg_span = self.ast(env.ctx.file).expr(arg.value).span;
-                    if self.is_non_writable_ty(env, &first) && !self.is_linear_root_ty(env, &first)
-                    {
-                        self.error(
-                            Code::E0401,
-                            arg_span,
-                            "non-writable argument cannot carry live authority",
-                        );
-                    } else if arg.mode != Mode::Ref {
-                        self.error(Code::E0406, arg_span, "len accepts plain or ref access");
-                    }
+                    let ref_param = crate::Parameter {
+                        label: None,
+                        mode: Mode::Ref,
+                        ty: first.clone(),
+                        optional: false,
+                        is_meta: false,
+                    };
+                    self.check_call_arg_mode(env, arg, &ref_param, arg_span);
                 }
                 let len_target = first.erased_base();
                 let is_sys_buf = matches!(
@@ -359,6 +356,17 @@ impl Checker<'_> {
                 Ty::Int
             }
             Some(Intrinsic::Clone) => {
+                if let Some(arg) = args.first() {
+                    let arg_span = self.ast(env.ctx.file).expr(arg.value).span;
+                    let ref_param = crate::Parameter {
+                        label: None,
+                        mode: Mode::Ref,
+                        ty: first.clone(),
+                        optional: false,
+                        is_meta: false,
+                    };
+                    self.check_call_arg_mode(env, arg, &ref_param, arg_span);
+                }
                 self.check_clone(env, &first, span, true);
                 first
             }
