@@ -309,10 +309,19 @@ pkg fn print_forbids(via items: []Path) @Fmt -> DocId {
 
 pkg fn print_obligations(
     ob: Obligations,
-    method_up_mode: Mode = Mode::Plain,
+    skip_method_up: bool = false,
     is_ctl: bool = false,
 ) @Fmt -> DocId {
-    if !is_ctl && ob.open_effects && ob.open_state && len(ob.effects) == 0 && len(ob.state) == 0 &&
+    let has_visible_state = recur 0..len(ob.state) as si {
+        if !(skip_method_up && ob.state[si].kind == StateKind::Environment) {
+            true
+        } else {
+            recur(si + 1)
+        }
+    } else {
+        false
+    }
+    if !is_ctl && ob.open_effects && ob.open_state && len(ob.effects) == 0 && !has_visible_state &&
         len(ob.forbids) == 0 {
         return Context::text("@&")
     }
@@ -335,8 +344,10 @@ pkg fn print_obligations(
         push_spaced(mut parts, Context::text("&"))
     }
     recur in(let clause, ob.state) {
-        let clause_doc = print_state_clause(clause, method_up_mode)
-        push_spaced(mut parts, clause_doc)
+        if !(skip_method_up && clause.kind == StateKind::Environment) {
+            let clause_doc = print_state_clause(clause)
+            push_spaced(mut parts, clause_doc)
+        }
     }
     Context::concat(ref parts)
 }
@@ -452,23 +463,21 @@ fn print_generic_arg(arg: GenericArg) @Fmt -> DocId {
     }
 }
 
-fn print_state_clause(clause: StateClause, method_up_mode: Mode) @Fmt -> DocId {
+fn print_state_clause(clause: StateClause) @Fmt -> DocId {
     match clause.kind {
-        StateKind::Share -> Context::text("&^mut")
-        StateKind::Capture -> Context::text("&capture")
         StateKind::Environment -> {
             if len(clause.bindings) == 0 {
-                return match method_up_mode {
-                    Mode::Mut -> Context::text("&up(mut)")
-                    Mode::Shared -> Context::text("&up(^mut)")
-                    _ -> Context::text("&up")
-                }
+                return Context::text("&up")
             }
             let mut items: []SpannedDoc = []
             recur in(let (storage, path), clause.bindings) {
                 let psp = path.span
-                let d = if len(path.segments) == 0 && storage.mode == Mode::Ref {
-                    Context::text("ref")
+                let d = if len(path.segments) == 0 {
+                    match storage.mode {
+                        Mode::Mut -> Context::text("mut")
+                        Mode::Shared -> Context::text("^mut")
+                        _ -> Context::text("ref")
+                    }
                 } else {
                     let s = print_storage(storage, true)
                     let p = print_path(path)
@@ -484,7 +493,11 @@ fn print_state_clause(clause: StateClause, method_up_mode: Mode) @Fmt -> DocId {
                 false,
             )
         }
-        StateKind::Return -> {
+        StateKind::NoUp -> Context::text("&no(up)")
+        StateKind::Detach -> {
+            if len(clause.bindings) == 0 {
+                return Context::text("&detach")
+            }
             let mut items: []SpannedDoc = []
             recur in(let (storage, path), clause.bindings) {
                 let psp = path.span
@@ -494,31 +507,6 @@ fn print_state_clause(clause: StateClause, method_up_mode: Mode) @Fmt -> DocId {
                     mut items,
                     SpannedDoc::(.{ span: psp, doc: Context::concat([s, p]) }),
                 )
-            }
-            Context::delimited_list(
-                "&return(",
-                ")",
-                ref items,
-                (clause.span.start, clause.span.end),
-                false,
-            )
-        }
-        StateKind::NoUp -> Context::text("&no(up)")
-        StateKind::Detach -> {
-            if len(clause.bindings) == 0 {
-                return Context::text("&detach")
-            }
-            let mut items: []SpannedDoc = []
-            recur in(let (storage, path), clause.bindings) {
-                let psp = path.span
-                let d = if len(path.segments) == 0 && storage.mode == Mode::Mut {
-                    Context::text("mut")
-                } else {
-                    let s = print_storage(storage, true)
-                    let p = print_path(path)
-                    Context::concat([s, p])
-                }
-                Array::push(mut items, SpannedDoc::(.{ span: psp, doc: d }))
             }
             Context::delimited_list(
                 "&detach(",
@@ -574,7 +562,13 @@ fn callable_pattern_mode_text(m: Mode) -> str {
 }
 
 fn print_callable_pattern(spec: CallablePatSpec) @Fmt -> DocId {
-    let mut parts: []DocId = [Context::text("fn(")]
+    let kw = Context::text("fn")
+    let rest = print_callable_pattern_parts(spec, false)
+    Context::concat([kw, rest])
+}
+
+fn print_callable_pattern_parts(spec: CallablePatSpec, skip_method_up: bool) @Fmt -> DocId {
+    let mut parts: []DocId = [Context::text("(")]
     if spec.any_params {
         Array::push(mut parts, Context::text(".."))
     } else {
@@ -591,7 +585,7 @@ fn print_callable_pattern(spec: CallablePatSpec) @Fmt -> DocId {
         }
     }
     Array::push(mut parts, Context::text(")"))
-    let ob_doc = print_obligations(spec.obligations)
+    let ob_doc = print_obligations(spec.obligations, skip_method_up)
     if ob_doc != Docs::EMPTY {
         Array::push(mut parts, Context::text(" "))
         Array::push(mut parts, ob_doc)
@@ -759,16 +753,30 @@ fn print_record_type(
             Array::push(mut fparts, Context::text(" "))
         }
         if f.is_method {
-            if f.storage.variable {
-                Array::push(mut fparts, Context::text("var "))
-            }
+            Array::push(mut fparts, print_storage(f.storage, true))
             Array::push(mut fparts, Context::text("fn "))
             Array::push(mut fparts, Context::text(f.name.value))
-            if let TypeNode::Callable(sig) = Arena::ty(Fmt::ast(), f.ty).value {
-                Array::push(
-                    mut fparts,
-                    Decl::print_signature_parts(sig, f.name.span.end, f.storage.mode),
-                )
+            match Arena::ty(Fmt::ast(), f.ty).value {
+                TypeNode::Callable(sig) ->
+                    Array::push(
+                        mut fparts,
+                        Decl::print_signature_parts(sig, f.name.span.end, true),
+                    )
+                TypeNode::CallablePattern(any_p, params, obligations, rm, res) ->
+                    Array::push(
+                        mut fparts,
+                        print_callable_pattern_parts(
+                            CallablePatSpec::(.{
+                                any_params: any_p,
+                                params,
+                                obligations,
+                                result_mode: rm,
+                                result: res,
+                            }),
+                            true,
+                        ),
+                    )
+                _ -> ()
             }
         } else {
             Array::push(mut fparts, print_storage(f.storage, true))

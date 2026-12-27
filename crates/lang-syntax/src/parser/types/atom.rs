@@ -433,6 +433,10 @@ impl Parser<'_> {
 
     pub(super) fn callable_pattern(&mut self) -> Result<Type> {
         self.bump();
+        self.callable_pattern_after_fn()
+    }
+
+    pub(super) fn callable_pattern_after_fn(&mut self) -> Result<Type> {
         self.open("(", ")", Layout::List)?;
         self.skip_lines();
         let (any_params, params) = if self.eat("..") {
@@ -452,7 +456,7 @@ impl Parser<'_> {
         self.continue_lines(|rest| rest.first().is_some_and(|t| t.kind == Kind::Arrow));
         self.require("->")?;
         self.skip_lines();
-        let (rm, rm_span) = self.mode_spanned(&[Mode::New, Mode::Ref, Mode::Shared]);
+        let (rm, rm_span) = self.mode_spanned(&[Mode::New, Mode::Ref, Mode::Shared, Mode::Via]);
         let result_mode = rm_span.map(|_| rm);
         let result = self.type_expr(true)?;
         Ok(Type::CallablePattern {

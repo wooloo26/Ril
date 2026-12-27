@@ -1203,18 +1203,9 @@ impl<'a> Checker<'a> {
             Ty::Record(fields, open) => {
                 Some(*open || fields.values().any(|m| m.mode != MemberMode::PLAIN))
             }
-            Ty::Callable(sig) => Some(
-                sig.open_state
-                    || sig.state.iter().any(|clause| {
-                        clause.is_up()
-                            || matches!(
-                                clause,
-                                crate::StateClause::Capture
-                                    | crate::StateClause::Share
-                                    | crate::StateClause::DetachMut
-                            )
-                    }),
-            ),
+            Ty::Callable(sig) => {
+                Some(sig.open_state || sig.state.iter().any(crate::StateClause::is_up))
+            }
             Ty::Adt(adt) => match adt.kind {
                 super::AdtKind::Sum => {
                     if crate::program::is_pure_tag_sum_def(
@@ -1682,15 +1673,7 @@ impl<'a> Checker<'a> {
         {
             return false;
         }
-        let has_disallowed_state = callable.state.iter().any(|clause| {
-            matches!(
-                clause,
-                crate::StateClause::Share
-                    | crate::StateClause::Up
-                    | crate::StateClause::UpRef
-                    | crate::StateClause::UpBindings(_)
-            )
-        });
+        let has_disallowed_state = callable.state.iter().any(crate::StateClause::is_up);
         !has_disallowed_state
     }
 

@@ -522,7 +522,7 @@ fn run() -> int {
 
 -- @case coincident_shared_arguments_can_both_be_retained compile-pass
 type SharedPair = .{ ^mut left: Cell, ^mut right: Cell }
-fn retain_pair(^mut left: Cell, ^mut right: Cell) &^mut &return(^mut left, ^mut right) -> new SharedPair {
+fn retain_pair(^mut left: Cell, ^mut right: Cell) -> new(^mut left, ^mut right) SharedPair {
     SharedPair.{ left: ^mut left, right: ^mut right }
 }
 fn run() -> int {
@@ -535,7 +535,7 @@ fn run() -> int {
 -- @case shared_participant_can_yield_a_nested_call_scoped_mut_argument compile-pass
 type SharedPair = .{ ^mut left: Cell, ^mut right: Cell }
 fn edit(mut cell: Cell) -> () { cell.count += 1 }
-fn retain_pair(^mut left: Cell, ^mut right: Cell) &^mut &return(^mut left, ^mut right) -> new SharedPair {
+fn retain_pair(^mut left: Cell, ^mut right: Cell) -> new(^mut left, ^mut right) SharedPair {
     edit(mut left)
     SharedPair.{ left: ^mut left, right: ^mut right }
 }
@@ -630,7 +630,7 @@ fn run() -> int {
 -- @case distinct_shared_formals_do_not_prove_independence_for_a_nested_call compile-fail E0524
 type Pair = .{ ^mut left: Cell, ^mut right: Cell }
 fn edit(mut writer: Cell, ref reader: Cell) -> () { writer.count += reader.count }
-fn retain(^mut left: Cell, ^mut right: Cell) &^mut &return(^mut left, ^mut right) -> new Pair {
+fn retain(^mut left: Cell, ^mut right: Cell) -> new(^mut left, ^mut right) Pair {
     edit(mut left, ref right)
     -- ^ E0524
     Pair.{ left: ^mut left, right: ^mut right }
@@ -795,7 +795,7 @@ pub fn retain(^mut cell: Cell) -> ^mut(cell) Cell { cell }
 -- @case published_shared_pair_retains_both_formals compile-pass unit=lib no-prelude
 pub type Cell = .{ var count: int }
 pub type Pair = .{ ^mut left: Cell, ^mut right: Cell }
-pub fn retain(^mut left: Cell, ^mut right: Cell) &^mut &return(^mut left, ^mut right) -> new Pair {
+pub fn retain(^mut left: Cell, ^mut right: Cell) -> new(^mut left, ^mut right) Pair {
     Pair.{ left: ^mut left, right: ^mut right }
 }
 
@@ -803,7 +803,7 @@ pub fn retain(^mut left: Cell, ^mut right: Cell) &^mut &return(^mut left, ^mut r
 pub type Cell = .{ var count: int }
 pub type Pair = .{ ^mut left: Cell, ^mut right: Cell }
 fn edit(mut cell: Cell) -> () { cell.count += 1 }
-pub fn retain(^mut left: Cell, ^mut right: Cell) &^mut &return(^mut left, ^mut right) -> new Pair {
+pub fn retain(^mut left: Cell, ^mut right: Cell) -> new(^mut left, ^mut right) Pair {
     edit(mut left)
     Pair.{ left: ^mut left, right: ^mut right }
 }
@@ -839,9 +839,8 @@ fn run() -> int {
         -- ^ E0529
 }
 
--- @case returning_capturing_named_helper_requires_capture compile-fail E0510
+-- @case returning_capturing_named_helper_needs_no_capture compile-pass
 fn make(offset: int) -> fn(int) -> int {
--- ^ E0510
     add
     where
         fn add(x: int) -> int { x + offset }
@@ -860,35 +859,36 @@ fn run() -> int {
 let offset = 3
 fn run(number: int) -> int { number + offset }
 
--- @case a_pure_factory_declares_its_immutable_capture compile-pass
-fn make(offset: int) &capture -> fn(int) -> int { \number -> number + offset }
-
--- @case a_pure_factory_cannot_omit_its_immutable_capture compile-fail E0510
+-- @case a_pure_factory_needs_no_capture_clause compile-pass
 fn make(offset: int) -> fn(int) -> int { \number -> number + offset }
--- ^ E0510
 
--- @case an_environment_free_factory_cannot_declare_capture compile-fail E0529
-fn make() &capture -> fn(int) -> int { \number -> number + 1 }
--- ^ E0529
+-- @case deleted_capture_clause_rejected_e0120 compile-fail E0120
+fn make(offset: int) &capture -> fn(int) -> int { \number -> number + offset }
+--                   ^ E0120
+
+-- @case deleted_shared_state_clause_rejected_e0120 compile-fail E0120
+fn bad(^mut item: Cell) &^mut -> () { let _ = item }
+--                      ^ E0120
 
 -- @case immutable_return_source_omits_contained_dependency compile-pass
 fn pack(source: Cell) -> (Cell, int) { (source, 0) }
 
--- @case immutable_return_source_accepts_explicit_contained_dependency compile-pass
+-- @case deleted_return_state_clause_rejected_e0120 compile-fail E0120
 fn pack(source: Cell) &return(source) -> (Cell, int) { (source, 0) }
+--                    ^ E0120
 
 -- @case live_return_source_requires_a_contained_dependency compile-fail E0510
 type View = .{ ref item: Cell }
 fn pack(ref source: Cell) -> new View { View.{ ref item: ref source } }
 -- ^ E0510
 
--- @case retaining_a_writer_compiles_with_shared_clause compile-pass
+-- @case retaining_a_writer_compiles_with_new_containment compile-pass
 type Box = .{ ^mut item: Cell }
-fn pack(^mut item: Cell) &^mut &return(^mut item) -> new Box { Box.{ item: ^mut item } }
+fn pack(^mut item: Cell) -> new(^mut item) Box { Box.{ item: ^mut item } }
 
--- @case retaining_a_contained_writer_requires_its_state_clause compile-fail E0510
+-- @case retaining_a_contained_writer_requires_new_containment compile-fail E0510
 type Box = .{ ^mut item: Cell }
-fn pack(^mut item: Cell) &return(^mut item) -> new Box { Box.{ item: ^mut item } }
+fn pack(^mut item: Cell) -> new Box { Box.{ item: ^mut item } }
 -- ^ E0510
 
 -- @case independent_allocations compile-pass
@@ -908,7 +908,7 @@ fn edit(^mut cell: Cell) -> () { cell.count = 2 }
 
 -- @case overwriting_a_publication_ends_retention compile-fail E0527
 type Shelf = .{ var ^mut item: Cell }
-fn overwrite(mut shelf: Shelf, ^mut incoming: Cell, ^mut replacement: Cell) &^mut -> () {
+fn overwrite(mut shelf: Shelf, ^mut incoming: Cell, ^mut replacement: Cell) -> () {
 -- ^ E0527
     shelf.item = ^mut incoming
     shelf.item = ^mut replacement
@@ -917,7 +917,7 @@ fn overwrite(mut shelf: Shelf, ^mut incoming: Cell, ^mut replacement: Cell) &^mu
 -- @case overwriting_an_ancestor_ends_nested_retention compile-fail E0527
 type Shelf = .{ var ^mut item: Cell }
 type Holder = .{ var mut shelf: Shelf }
-fn overwrite(mut holder: Holder, ^mut incoming: Cell, ^mut replacement: Cell) &^mut -> () {
+fn overwrite(mut holder: Holder, ^mut incoming: Cell, ^mut replacement: Cell) -> () {
 -- ^ E0527
     holder.shelf.item = ^mut incoming
     holder.shelf = Shelf.{ item: ^mut replacement }
@@ -926,16 +926,16 @@ fn overwrite(mut holder: Holder, ^mut incoming: Cell, ^mut replacement: Cell) &^
 -- @case publication_survives_in_a_caller_member compile-pass
 type Shelf = .{ var ^mut item: Cell }
 type Holder = .{ mut shelf: Shelf }
-fn store(mut holder: Holder, ^mut source: Cell) &^mut -> () {
+fn store(mut holder: Holder, ^mut source: Cell) -> () {
     holder.shelf.item = ^mut source
 }
 
 -- @case a_caller_can_overwrite_retention_from_a_callee compile-fail E0527
 type Shelf = .{ var ^mut item: Cell }
-fn publish(mut shelf: Shelf, ^mut source: Cell) &^mut -> () {
+fn publish(mut shelf: Shelf, ^mut source: Cell) -> () {
     shelf.item = ^mut source
 }
-fn overwrite(mut shelf: Shelf, ^mut discarded: Cell, ^mut retained: Cell) &^mut -> () {
+fn overwrite(mut shelf: Shelf, ^mut discarded: Cell, ^mut retained: Cell) -> () {
 -- ^ E0527
     publish(mut shelf, ^mut discarded)
     shelf.item = ^mut retained
@@ -943,10 +943,10 @@ fn overwrite(mut shelf: Shelf, ^mut discarded: Cell, ^mut retained: Cell) &^mut 
 
 -- @case a_callee_can_overwrite_retention_from_its_caller compile-fail E0527
 type Shelf = .{ var ^mut item: Cell }
-fn publish(mut shelf: Shelf, ^mut source: Cell) &^mut -> () {
+fn publish(mut shelf: Shelf, ^mut source: Cell) -> () {
     shelf.item = ^mut source
 }
-fn overwrite(mut shelf: Shelf, ^mut discarded: Cell, ^mut retained: Cell) &^mut -> () {
+fn overwrite(mut shelf: Shelf, ^mut discarded: Cell, ^mut retained: Cell) -> () {
 -- ^ E0527
     shelf.item = ^mut discarded
     publish(mut shelf, ^mut retained)
@@ -954,11 +954,11 @@ fn overwrite(mut shelf: Shelf, ^mut discarded: Cell, ^mut retained: Cell) &^mut 
 
 -- @case a_recursive_callee_can_guarantee_replacement compile-fail E0527
 type Shelf = .{ var ^mut item: Cell }
-fn publish(mut shelf: Shelf, ^mut source: Cell, again: bool) &^mut -> () {
+fn publish(mut shelf: Shelf, ^mut source: Cell, again: bool) -> () {
     if again { publish(mut shelf, ^mut source, false) }
     else { shelf.item = ^mut source }
 }
-fn overwrite(mut shelf: Shelf, ^mut discarded: Cell, ^mut retained: Cell, again: bool) &^mut -> () {
+fn overwrite(mut shelf: Shelf, ^mut discarded: Cell, ^mut retained: Cell, again: bool) -> () {
 -- ^ E0527
     shelf.item = ^mut discarded
     publish(mut shelf, ^mut retained, again)
@@ -966,17 +966,17 @@ fn overwrite(mut shelf: Shelf, ^mut discarded: Cell, ^mut retained: Cell, again:
 
 -- @case mutual_recursion_guarantees_a_store_but_can_change_its_source compile-fail E0527
 type Shelf = .{ var ^mut left: Cell, var ^mut right: Cell }
-fn publish(mut shelf: Shelf, ^mut a: Cell, ^mut b: Cell, again: bool) &^mut -> () {
+fn publish(mut shelf: Shelf, ^mut a: Cell, ^mut b: Cell, again: bool) -> () {
     if again { relay(mut shelf, ^mut b, ^mut a) }
     else {
         shelf.left = ^mut a
         shelf.right = ^mut b
     }
 }
-fn relay(mut shelf: Shelf, ^mut a: Cell, ^mut b: Cell) &^mut -> () {
+fn relay(mut shelf: Shelf, ^mut a: Cell, ^mut b: Cell) -> () {
     publish(mut shelf, ^mut a, ^mut b, false)
 }
-fn overwrite(mut shelf: Shelf, ^mut discarded: Cell, ^mut first: Cell, ^mut second: Cell, again: bool) &^mut -> () {
+fn overwrite(mut shelf: Shelf, ^mut discarded: Cell, ^mut first: Cell, ^mut second: Cell, again: bool) -> () {
 -- ^ E0527
     shelf.left = ^mut discarded
     publish(mut shelf, ^mut first, ^mut second, again)
@@ -984,14 +984,14 @@ fn overwrite(mut shelf: Shelf, ^mut discarded: Cell, ^mut first: Cell, ^mut seco
 
 -- @case recursive_callee_can_return_without_replacing_the_old_source compile-pass
 type Shelf = .{ var ^mut item: Cell }
-fn publish(mut shelf: Shelf, ^mut source: Cell, n: int) &^mut -> () {
+fn publish(mut shelf: Shelf, ^mut source: Cell, n: int) -> () {
     match {
         n > 0 -> publish(mut shelf, ^mut source, n - 1)
         n == 0 -> shelf.item = ^mut source
         _ -> ()
     }
 }
-fn relay(mut shelf: Shelf, ^mut original: Cell, ^mut replacement: Cell, n: int) &^mut -> () {
+fn relay(mut shelf: Shelf, ^mut original: Cell, ^mut replacement: Cell, n: int) -> () {
     shelf.item = ^mut original
     publish(mut shelf, ^mut replacement, n)
 }
@@ -1005,7 +1005,7 @@ fn spin(mut item: Cell) -> () {
 
 -- @case a_local_closure_retains_the_parameter_it_stores compile-pass
 type Shelf = .{ var ^mut item: Cell }
-fn overwrite(mut shelf: Shelf, ^mut kept: Cell) &^mut -> () {
+fn overwrite(mut shelf: Shelf, ^mut kept: Cell) -> () {
     let store = \mut dst: Shelf, ^mut value: Cell -> { dst.item = ^mut value }
     store(mut shelf, ^mut kept)
 }
@@ -1018,7 +1018,7 @@ fn overwrite(
     -- ^ E0527
     ^mut kept: Cell,
     flag: bool
-) &^mut -> () {
+) -> () {
     shelf.item = ^mut discarded
     let first = \mut dst: Shelf, ^mut value: Cell -> { dst.item = ^mut value }
     let second = \mut dst: Shelf, ^mut value: Cell -> { dst.item = ^mut value }
@@ -1028,20 +1028,20 @@ fn overwrite(
 
 -- @case a_named_callable_alias_retains_the_parameter_it_stores compile-pass
 type Shelf = .{ var ^mut item: Cell }
-fn store(mut shelf: Shelf, ^mut value: Cell) &^mut -> () {
+fn store(mut shelf: Shelf, ^mut value: Cell) -> () {
     shelf.item = ^mut value
 }
-fn relay(mut shelf: Shelf, ^mut value: Cell) &^mut -> () {
+fn relay(mut shelf: Shelf, ^mut value: Cell) -> () {
     let write = store
     write(mut shelf, ^mut value)
 }
 
 -- @case selected_named_aliases_can_guarantee_a_storage_update compile-fail E0527
 type Shelf = .{ var ^mut item: Cell }
-fn first(mut shelf: Shelf, ^mut value: Cell) &^mut -> () {
+fn first(mut shelf: Shelf, ^mut value: Cell) -> () {
     shelf.item = ^mut value
 }
-fn second(mut shelf: Shelf, ^mut value: Cell) &^mut -> () {
+fn second(mut shelf: Shelf, ^mut value: Cell) -> () {
     shelf.item = ^mut value
 }
 fn overwrite(
@@ -1050,7 +1050,7 @@ fn overwrite(
     -- ^ E0527
     ^mut kept: Cell,
     flag: bool
-) &^mut -> () {
+) -> () {
     shelf.item = ^mut discarded
     let write = if flag { first } else { second }
     write(mut shelf, ^mut kept)
@@ -1058,13 +1058,13 @@ fn overwrite(
 
 -- @case selected_named_aliases_can_preserve_a_prior_store compile-pass
 type Shelf = .{ var ^mut item: Cell, var ^mut spare: Cell }
-fn first(mut shelf: Shelf, ^mut value: Cell) &^mut -> () {
+fn first(mut shelf: Shelf, ^mut value: Cell) -> () {
     shelf.item = ^mut value
 }
-fn second(mut shelf: Shelf, ^mut value: Cell) &^mut -> () {
+fn second(mut shelf: Shelf, ^mut value: Cell) -> () {
     shelf.spare = ^mut value
 }
-fn overwrite(mut shelf: Shelf, ^mut previous: Cell, ^mut next: Cell, flag: bool) &^mut -> () {
+fn overwrite(mut shelf: Shelf, ^mut previous: Cell, ^mut next: Cell, flag: bool) -> () {
     shelf.item = ^mut previous
     let write = if flag { first } else { second }
     write(mut shelf, ^mut next)
@@ -1072,7 +1072,7 @@ fn overwrite(mut shelf: Shelf, ^mut previous: Cell, ^mut next: Cell, flag: bool)
 
 -- @case a_named_function_and_closure_can_guarantee_the_same_store compile-fail E0527
 type Shelf = .{ var ^mut item: Cell }
-fn replace(mut shelf: Shelf, ^mut value: Cell) &^mut -> () {
+fn replace(mut shelf: Shelf, ^mut value: Cell) -> () {
     shelf.item = ^mut value
 }
 fn overwrite(
@@ -1081,9 +1081,9 @@ fn overwrite(
     -- ^ E0527
     ^mut retained: Cell,
     choose_named: bool
-) &^mut -> () {
+) -> () {
     shelf.item = ^mut discarded
-    let write: fn(mut Shelf, ^mut Cell) &^mut -> () =
+    let write: fn(mut Shelf, ^mut Cell) -> () =
         if choose_named { replace } else {
             \mut shelf: Shelf, ^mut value: Cell -> { shelf.item = ^mut value }
         }
@@ -1104,13 +1104,13 @@ fn change(mut cell: Cell) -> () {
 
 -- @case each_reachable_loop_break_preserves_its_recursive_store compile-fail E0527
 type Shelf = .{ var ^mut item: Cell }
-fn publish(mut shelf: Shelf, ^mut source: Cell, again: bool) &^mut -> () {
+fn publish(mut shelf: Shelf, ^mut source: Cell, again: bool) -> () {
     recur {
         if again { publish(mut shelf, ^mut source, false) }
         else { shelf.item = ^mut source }
     }
 }
-fn overwrite(mut shelf: Shelf, ^mut discarded: Cell, ^mut retained: Cell, again: bool) &^mut -> () {
+fn overwrite(mut shelf: Shelf, ^mut discarded: Cell, ^mut retained: Cell, again: bool) -> () {
 -- ^ E0527
     shelf.item = ^mut discarded
     publish(mut shelf, ^mut retained, again)
@@ -1118,10 +1118,10 @@ fn overwrite(mut shelf: Shelf, ^mut discarded: Cell, ^mut retained: Cell, again:
 
 -- @case conditional_callee_update_keeps_the_unmodified_retention_path compile-pass
 type Shelf = .{ var ^mut item: Cell }
-fn publish(mut shelf: Shelf, ^mut source: Cell, enabled: bool) &^mut -> () {
+fn publish(mut shelf: Shelf, ^mut source: Cell, enabled: bool) -> () {
     if enabled { shelf.item = ^mut source }
 }
-fn relay(mut shelf: Shelf, ^mut original: Cell, ^mut replacement: Cell, enabled: bool) &^mut -> () {
+fn relay(mut shelf: Shelf, ^mut original: Cell, ^mut replacement: Cell, enabled: bool) -> () {
     shelf.item = ^mut original
     publish(mut shelf, ^mut replacement, enabled)
 }
@@ -1129,16 +1129,16 @@ fn relay(mut shelf: Shelf, ^mut original: Cell, ^mut replacement: Cell, enabled:
 -- @case named_relay_preserves_the_destination_of_a_publication compile-pass
 type Shelf = .{ var ^mut item: Cell }
 type Holder = .{ mut shelf: Shelf }
-fn publish(mut shelf: Shelf, ^mut source: Cell) &^mut -> () {
+fn publish(mut shelf: Shelf, ^mut source: Cell) -> () {
     shelf.item = ^mut source
 }
-fn relay(mut holder: Holder, ^mut source: Cell) &^mut -> () {
+fn relay(mut holder: Holder, ^mut source: Cell) -> () {
     publish(mut holder.shelf, ^mut source)
 }
 
 -- @case publication_on_one_return_path_is_retention compile-pass
 type Shelf = .{ var ^mut item: Cell }
-fn store(mut shelf: Shelf, ^mut source: Cell, ^mut replacement: Cell, stop: bool) &^mut -> () {
+fn store(mut shelf: Shelf, ^mut source: Cell, ^mut replacement: Cell, stop: bool) -> () {
     shelf.item = ^mut source
     if stop { return }
     shelf.item = ^mut replacement
@@ -1146,7 +1146,7 @@ fn store(mut shelf: Shelf, ^mut source: Cell, ^mut replacement: Cell, stop: bool
 
 -- @case publication_on_a_panicking_path_is_retention compile-pass
 type Shelf = .{ var ^mut item: Cell }
-fn store(mut shelf: Shelf, ^mut source: Cell, ^mut replacement: Cell, stop: bool) &^mut -> () {
+fn store(mut shelf: Shelf, ^mut source: Cell, ^mut replacement: Cell, stop: bool) -> () {
     shelf.item = ^mut source
     if stop { panic("stop") }
     shelf.item = ^mut replacement
@@ -1154,7 +1154,7 @@ fn store(mut shelf: Shelf, ^mut source: Cell, ^mut replacement: Cell, stop: bool
 
 -- @case overwriting_on_every_continuing_arm_ends_retention compile-fail E0527
 type Shelf = .{ var ^mut item: Cell }
-fn overwrite(mut shelf: Shelf, ^mut incoming: Cell, ^mut replacement: Cell, left: bool) &^mut -> () {
+fn overwrite(mut shelf: Shelf, ^mut incoming: Cell, ^mut replacement: Cell, left: bool) -> () {
 -- ^ E0527
     shelf.item = ^mut incoming
     if left { shelf.item = ^mut replacement } else { shelf.item = ^mut replacement }
@@ -1170,7 +1170,7 @@ fn run() -> int {
     saved.count += 1
     saved.count
     where
-        fn publish(^mut source: Cell) &up(var ^mut saved) &^mut -> () {
+        fn publish(^mut source: Cell) &up(var ^mut saved) -> () {
             saved = ^mut source
         }
 }
@@ -1188,7 +1188,7 @@ fn run() -> int {
     saved.count += 1
     saved.count
     where
-        fn publish(^mut discarded: Cell, ^mut retained: Cell) &up(var ^mut saved) &^mut -> () {
+        fn publish(^mut discarded: Cell, ^mut retained: Cell) &up(var ^mut saved) -> () {
         -- ^ E0527
             saved = ^mut discarded
             saved = ^mut retained
@@ -1208,10 +1208,10 @@ fn run() -> int {
     saved.count += 1
     saved.count
     where
-        fn publish(^mut source: Cell) &up(var ^mut saved) &^mut -> () {
+        fn publish(^mut source: Cell) &up(var ^mut saved) -> () {
             saved = ^mut source
         }
-        fn relay(^mut discarded: Cell, ^mut retained: Cell) &up(var ^mut saved) &^mut -> () {
+        fn relay(^mut discarded: Cell, ^mut retained: Cell) &up(var ^mut saved) -> () {
         -- ^ E0527
             publish(^mut discarded)
             saved = ^mut retained
@@ -1228,7 +1228,7 @@ fn run() -> int {
     saved.count += 1
     saved.count
     where
-        fn publish(mut source: Cell) &up(var ^mut saved) &^mut -> () {
+        fn publish(mut source: Cell) &up(var ^mut saved) -> () {
             source.count += 1
             saved = ^mut source
             -- ^ E0528
@@ -1268,7 +1268,7 @@ fn update(new cells: [mut]Cell) -> int {
 }
 
 -- @case excessive_contained_return_qualification compile-fail E0529
-fn allocate(unused: Cell) &return(unused) -> new []Cell { [Cell.{ count: 0 }] }
+fn allocate(unused: Cell) -> new(unused) []Cell { [Cell.{ count: 0 }] }
 
 -- @case replaced_member_is_not_from_old_formal_entry compile-fail E0545
 type Holder = .{ var ref visible: Cell }
@@ -1830,13 +1830,13 @@ fn run(first: []!<int, str>, second: []!<int, str>, flag: bool) -> []!<int, str>
 }
 
 -- @case wrapping_one_selected_array_still_leaves_the_other_array_pending compile-fail E0720
-fn run(first: []!<int, str>, second: []!<int, str>, flag: bool) &return(first, second) -> ([]!<int, str>, int) {
+fn run(first: []!<int, str>, second: []!<int, str>, flag: bool) -> ([]!<int, str>, int) {
 -- ^ E0720
     (if flag { first } else { second }, 0)
 }
 
 -- @case returning_both_arrays_in_either_order_transfers_both_obligations compile-pass
-fn run(first: []!<int, str>, second: []!<int, str>, flag: bool) &return(first, second) -> ([]!<int, str>, []!<int, str>) {
+fn run(first: []!<int, str>, second: []!<int, str>, flag: bool) -> ([]!<int, str>, []!<int, str>) {
     if flag { (first, second) } else { (second, first) }
 }
 
@@ -2129,7 +2129,7 @@ fn edit(cells: []Cell) -> int {
 
 -- @case existing_source_inside_new_container_cannot_become_writable compile-fail E0522 no-prelude
 type Cell = .{ var value: int }
-fn wrap(cell: Cell) &return(cell) -> new []Cell { [cell] }
+fn wrap(cell: Cell) -> new(cell) []Cell { [cell] }
 fn edit(cell: Cell) -> int {
     let mut writable: [mut]Cell = wrap(cell)
     -- ^ E0522
@@ -2142,7 +2142,7 @@ fn edit(cell: Cell) -> int {
 -- @case new_subgraph_selects_mode_beside_existing_source compile-pass no-prelude
 type Cell = .{ var value: int }
 type Both = .{ old: Cell, mut fresh: []Cell }
-fn wrap(cell: Cell) &return(cell) -> new Both {
+fn wrap(cell: Cell) -> new(cell) Both {
     Both.{ old: cell, fresh: [Cell.{ value: 3 }] }
 }
 fn edit(cell: Cell) -> int {
@@ -2187,7 +2187,7 @@ fn invalid() -> () {
 
 -- @case array_reference_mode_synthesizes_from_explicit_reference compile-pass no-prelude
 type Cell = .{ var value: int }
-fn build(snapshot: Cell) &return(ref snapshot) -> new [ref]Cell {
+fn build(snapshot: Cell) -> new(ref snapshot) [ref]Cell {
     let mut views = [ref snapshot]
     Array::push(mut views, ref snapshot)
     views
@@ -2213,7 +2213,7 @@ fn promote_twice() -> int {
 -- @case promoted_composite_keeps_independent_shared_source compile-pass no-prelude
 type Cell = .{ var value: int }
 type Holder = .{ mut cells: [^mut]Cell }
-fn hold(^mut cell: Cell) &^mut &return(^mut cell) -> new Holder {
+fn hold(^mut cell: Cell) -> new(^mut cell) Holder {
     Holder.{ cells: [^mut cell] }
 }
 fn edit() -> int {
@@ -2260,7 +2260,7 @@ fn update() -> int {
 -- @case nested_shared_replacement_keeps_writable_outer_layers compile-pass
 type Layer = .{ var ^mut saved: Cell, ^mut writable: Cell, ref observed: Cell, snapshot: Cell }
 type Frame = .{ mut middle: .{ mut inner: Layer } }
-fn rewrite(mut frame: Frame, ^mut source: Cell) &^mut -> int {
+fn rewrite(mut frame: Frame, ^mut source: Cell) -> int {
     frame.middle.inner.saved = ^mut source
     frame.middle.inner.saved.count += 1
     frame.middle.inner.writable.count += 1
@@ -2580,7 +2580,7 @@ fn inspect() -> int {
 
 -- @case replacing_a_shared_member_requires_acknowledgment compile-fail E0510
 type Shelf = .{ var ^mut item: Cell }
-fn replace(mut shelf: Shelf, ^mut value: Cell) &^mut -> () {
+fn replace(mut shelf: Shelf, ^mut value: Cell) -> () {
     shelf.item = value
     -- ^ E0510
 }
@@ -2601,7 +2601,7 @@ fn replace() -> int {
 }
 
 -- @case replacing_a_shared_element_requires_acknowledgment compile-fail E0510
-fn replace(mut items: [^mut]Cell, ^mut value: Cell) &^mut -> () {
+fn replace(mut items: [^mut]Cell, ^mut value: Cell) -> () {
     if len(ref items) > 0 {
         items[0] = value
         -- ^ E0510
@@ -2610,13 +2610,13 @@ fn replace(mut items: [^mut]Cell, ^mut value: Cell) &^mut -> () {
 
 -- @case each_shared_replacement_branch_can_acknowledge_the_same_source compile-pass
 type Shelf = .{ var ^mut item: Cell }
-fn replace(mut shelf: Shelf, ^mut value: Cell, flag: bool) &^mut -> () {
+fn replace(mut shelf: Shelf, ^mut value: Cell, flag: bool) -> () {
     shelf.item = if flag { ^mut value } else { (^mut value) }
 }
 
 -- @case one_shared_replacement_branch_cannot_acknowledge_another compile-fail E0510
 type Shelf = .{ var ^mut item: Cell }
-fn replace(mut shelf: Shelf, ^mut value: Cell, flag: bool) &^mut -> () {
+fn replace(mut shelf: Shelf, ^mut value: Cell, flag: bool) -> () {
     shelf.item = if flag { ^mut value } else { value }
     -- ^ E0510
 }
@@ -2808,13 +2808,13 @@ fn update(again: bool) -> int {
 
 -- @case only_break_paths_contribute_to_normal_loop_storage compile-fail E0527
 type Shelf = .{ var ^mut item: Cell }
-fn replace(mut shelf: Shelf, ^mut replacement: Cell, again: bool) &^mut -> () {
+fn replace(mut shelf: Shelf, ^mut replacement: Cell, again: bool) -> () {
     recur @diverge {
         if again { recur() }
         shelf.item = ^mut replacement
     }
 }
-fn update(mut shelf: Shelf, ^mut discarded: Cell, ^mut replacement: Cell, again: bool) &^mut -> () {
+fn update(mut shelf: Shelf, ^mut discarded: Cell, ^mut replacement: Cell, again: bool) -> () {
 -- ^ E0527
     shelf.item = ^mut discarded
     replace(mut shelf, ^mut replacement, again)
@@ -2909,7 +2909,7 @@ type Cell = .{ var count: int }
 type Node(.{ ^mut value: Cell, mut next: ?Node })
 type Out { Frozen(Node) }
 fn freeze(new source: Node) -> new Out { Out::Frozen(source) }
-fn build(^mut live: Cell, depth: int) &^mut &return(^mut live) -> new Node {
+fn build(^mut live: Cell, depth: int) -> new(^mut live) Node {
     if depth == 0 { Node::(.{ value: ^mut live, next: None }) }
     else {
         let outer = Cell.{ count: 5 }
@@ -3086,7 +3086,7 @@ type Cell = .{ var count: int }
 type Step = fn() &up -> int
 type Holder = .{ var ^mut step: Step }
 fn idle() -> new Step { \-> 0 }
-fn increment(^mut cell: Cell) &capture &^mut &return(^mut cell) -> new Step {
+fn increment(^mut cell: Cell) -> new(^mut cell) Step {
     \-> { cell.count += 1; cell.count }
 }
 fn run() -> () {
@@ -3113,7 +3113,7 @@ type Cell = .{ var count: int }
 type Step = fn() &up -> int
 type Holder = .{ ^mut step: Step }
 fn duplicate(ref holder: Holder) -> new Holder { clone(ref holder) }
-fn increment(^mut cell: Cell) &capture &^mut &return(^mut cell) -> new Step {
+fn increment(^mut cell: Cell) -> new(^mut cell) Step {
     \-> { cell.count += 1; cell.count }
 }
 fn run() -> int {
@@ -3252,7 +3252,7 @@ type Action = fn(new Shelf) -> new Out
 type Append = fn() &up -> ()
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
-fn appender(^mut actions: []Action) &capture &^mut &return(^mut actions) -> new Append {
+fn appender(^mut actions: []Action) -> new(^mut actions) Append {
     \-> Array::push(mut actions, freeze)
 }
 fn run() -> int {
@@ -3730,7 +3730,7 @@ fn bad() -> int {
 
 -- @case linear_shared_param_rejected compile-fail E0401
 linear type Ticket(int)
-fn bad(^mut t: Ticket) &^mut -> () { () }
+fn bad(^mut t: Ticket) -> () { () }
 -- ^ E0401
 
 -- @case linear_new_param_rejected compile-fail E0411
@@ -4266,7 +4266,7 @@ type Ledger = .{
     ref total: fn() &up(ref) -> int,
     ref count: fn() &up(ref) -> int,
 }
-fn new_ledger() &capture -> new Ledger {
+fn new_ledger() -> new Ledger {
     let mut state = State.{ total: 0, entries: [] }
     Ledger.{
         record: append_entry,
@@ -4293,7 +4293,7 @@ fn main() -> () {
 
 -- @case where_function_readonly_capture_still_requires_writable_use compile-fail E0527
 type Obs = .{ ref total: fn() &up(ref) -> int }
-fn bad() &capture -> new Obs {
+fn bad() -> new Obs {
     let mut state = State.{ total: 0 }
     --      ^ E0527
     Obs.{ total: ref total }
@@ -4304,7 +4304,7 @@ where
 
 -- @case where_function_writer_capture_rejects_unshared_mut_field compile-fail E0510
 type Bad = .{ mut record: fn(int) &up -> () }
-fn bad() &capture -> new Bad {
+fn bad() -> new Bad {
     let mut state = State.{ total: 0 }
     Bad.{ record: append_entry }
     --            ^ E0510
@@ -4318,7 +4318,7 @@ type Ledger = .{
     ^mut record: fn(int) &up -> (),
     ref total: fn() &up(ref) -> int,
 }
-fn new_ledger() &capture -> new Ledger {
+fn new_ledger() -> new Ledger {
     let mut state = State.{ total: 0 }
     Ledger.{ record: append_entry, total: ref total }
 where
@@ -4657,21 +4657,21 @@ eff Counter {
 
 type CounterHandle = .{
     fn tag() -> str,
-    fn bump(delta: int) &up(^mut) -> (),
-    fn read() &up(ref) -> int,
+    ^mut fn bump(delta: int) -> (),
+    ref fn read() -> int,
     var fn hook(delta: int) -> (),
 }
 
 type MutStep = .{
-    fn step(delta: int) &up(mut) -> (),
+    mut fn step(delta: int) -> (),
 }
 
 type SealedMethods(.{
-    sub fn hidden(x: int) &up(ref) -> int,
-    fn bump(delta: int) &up(^mut) -> (),
+    sub ref fn hidden(x: int) -> int,
+    ^mut fn bump(delta: int) -> (),
 })
 
-fn make_counter() &capture -> new CounterHandle {
+fn make_counter() -> new CounterHandle {
     let mut state = Cell.{ count: 0 }
     CounterHandle.{
         tag,
@@ -4701,7 +4701,7 @@ fn use_counter() -> int {
 
 -- @case record_fn_method_field_up_mut_forbids_ref_call compile-fail E0520
 type MutStep = .{
-    fn step(delta: int) &up(mut) -> (),
+    mut fn step(delta: int) -> (),
 }
 fn bad_ref_call(ref m: MutStep) -> () {
     m.step(1)
@@ -4710,9 +4710,9 @@ fn bad_ref_call(ref m: MutStep) -> () {
 
 -- @case record_fn_method_field_up_mut_rejects_writer_capture compile-fail E0510
 type MutMethod = .{
-    fn bump(delta: int) &up(mut) -> (),
+    mut fn bump(delta: int) -> (),
 }
-fn bad_mut_method() &capture -> new MutMethod {
+fn bad_mut_method() -> new MutMethod {
     let mut state = Cell.{ count: 0 }
     MutMethod.{ bump }
     --          ^ E0510
@@ -4720,10 +4720,10 @@ where
     fn bump(delta: int) &up(mut state) -> () { state.count += delta }
 }
 
--- @case record_fn_method_field_rejects_leading_mode_prefix compile-fail E0120
-type BadLeading = .{
+-- @case record_fn_method_field_rejects_explicit_up_clause compile-fail E0538
+type BadMethodUp = .{
     ^mut fn bump(delta: int) &up(^mut) -> (),
-    -- ^ E0120
+    --                       ^ E0538
 }
 
 -- @case record_fn_method_field_rejects_bare_up compile-fail E0538
@@ -4751,22 +4751,47 @@ type BadDefault(.{
     --              ^ E0120
 })
 
--- @case record_fn_method_field_rejected_in_type_pattern compile-fail E0120
+-- @case record_fn_method_field_supported_in_type_pattern compile-pass
 meta fn check_pat<T>() -> bool {
     meta match <T> {
         <.{ fn read() -> int }> -> true
-        --  ^ E0120
+        <.{ ref fn read() -> int }> -> true
+        <.{ ^mut fn bump(int) -> () }> -> true
         _ -> false
     }
 }
+type R1 = .{ fn read() -> int }
+type R2 = .{ ref fn read() -> int }
+type R3 = .{ ^mut fn bump(x: int) -> () }
+meta let _ = Meta::assert(check_pat<R1>())
+meta let _ = Meta::assert(check_pat<R2>())
+meta let _ = Meta::assert(check_pat<R3>())
 
--- @case standalone_callable_type_rejects_up_mut_and_shared compile-fail E0538
-type BadStandalone = fn(int) &up(^mut) -> ()
---                               ^ E0538
+-- @case standalone_callable_type_accepts_up_mut_and_shared compile-pass
+fn run_pair(via a: fn() &up(mut) -> int, via b: fn() &up(mut) -> int) -> int { a() + b() }
+fn run_shared(mut f: fn(int) &up(^mut) -> ()) -> () { f(1) }
+fn ok() -> int {
+    let mut x = Cell.{ count: 1 }
+    let mut y = Cell.{ count: 2 }
+    let r = run_pair(\-> { x.count += 1; x.count }, \-> { y.count += 2; y.count })
+    let mut z = Cell.{ count: 3 }
+    let ^mut zs = z
+    let mut g: fn(int) &up(^mut) -> () = \d -> { zs.count += d }
+    run_shared(mut g)
+    r + z.count
+}
+
+-- @case up_mut_rejects_overlapping_sibling_capture_e0523 compile-fail E0523
+fn run_pair(via a: fn() &up(mut) -> int, via b: fn() &up(mut) -> int) -> int { a() + b() }
+fn bad() -> int {
+    let mut x = Cell.{ count: 1 }
+    run_pair(\-> { x.count += 1; x.count }, \-> { x.count += 2; x.count })
+    -- ^ E0523
+}
 
 -- @case up_var_binding_cannot_satisfy_readonly_up_ref compile-fail E0534
-type Obs = .{ fn read() &up(ref) -> int }
-fn bad_obs() &capture -> new Obs {
+type Obs = .{ ref fn read() -> int }
+fn bad_obs() -> new Obs {
     var count = 0
     Obs.{ read: ref bump }
     --    ^ E0534
@@ -4796,7 +4821,7 @@ eff Maker {
 }
 type Factory = .{
     fn make() -> new []int,
-    fn make_from_local() &up(^mut) -> new []int,
+    ^mut fn make_from_local() -> new []int,
 }
 fn ok_new_closures() -> new []int {
     let mut seed = Cell.{ count: 1 }

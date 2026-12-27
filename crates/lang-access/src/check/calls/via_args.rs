@@ -188,7 +188,11 @@ impl Analyzer<'_> {
                         "via application requires shared writable reception",
                     ),
                     (
-                        Access::from_mode(mode).writes(),
+                        Access::from_mode(mode).writes()
+                            || matches!(
+                                self.ty(span).base_ty(),
+                                Ty::Callable(cb) if !cb.has_writable_up() && !cb.open_state
+                            ),
                         write.clone(),
                         Code::E0520,
                         "via application requires a writable source",

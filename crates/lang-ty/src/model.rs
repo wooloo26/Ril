@@ -495,8 +495,7 @@ impl Ty {
 
     pub(crate) fn contains_shared_member_schema(&self) -> bool {
         let is_s = |item: &Member| {
-            matches!(item.mode.mode, Mode::Shared | Mode::Via)
-                || item.ty.contains_shared_member_schema()
+            item.mode.mode == Mode::Shared || item.ty.contains_shared_member_schema()
         };
         match self {
             Self::Refined(base, _) => base.contains_shared_member_schema(),
@@ -871,26 +870,58 @@ impl std::fmt::Display for StateBinding {
 
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum StateClause {
-    Share,
-    Capture,
     Up,
     UpRef,
+    UpMut,
     UpBindings(Vec<StateBinding>),
-    Return(Vec<StateBinding>),
     NoUp,
     Detach,
-    DetachMut,
     DetachBindings(Vec<StateBinding>),
 }
 
 impl StateClause {
     pub const fn is_up(&self) -> bool {
-        matches!(self, Self::Up | Self::UpRef | Self::UpBindings(_))
+        matches!(
+            self,
+            Self::Up | Self::UpRef | Self::UpMut | Self::UpBindings(_)
+        )
     }
 
     pub fn has_writable_up(&self) -> bool {
-        matches!(self, Self::Up)
+        matches!(self, Self::Up | Self::UpMut)
             || matches!(self, Self::UpBindings(bs) if bs.iter().any(|b| !b.mode.is_readonly_up()))
+    }
+
+    pub fn has_shared_up(&self) -> bool {
+        matches!(self, Self::Up)
+            || matches!(
+                self,
+                Self::UpBindings(bs) if bs.iter().any(|b| b.mode.mode == Mode::Shared)
+            )
+    }
+
+    pub fn capture_level(&self) -> Option<u8> {
+        match self {
+            Self::NoUp => Some(0),
+            Self::UpRef => Some(2),
+            Self::UpMut => Some(3),
+            Self::Up => Some(4),
+            Self::UpBindings(bs) => {
+                if bs.iter().any(|b| b.mode.mode == Mode::Shared) {
+                    Some(4)
+                } else if bs
+                    .iter()
+                    .any(|b| b.mode.variable || b.mode.mode == Mode::Mut)
+                {
+                    Some(3)
+                } else if bs.iter().any(|b| b.mode.mode == Mode::Ref) {
+                    Some(2)
+                } else {
+                    Some(1)
+                }
+            }
+            Self::Detach | Self::DetachBindings(_) => None,
+        }
     }
 
     pub fn fits(&self, expected: &[Self]) -> bool {
@@ -899,21 +930,23 @@ impl StateClause {
         }
         match self {
             Self::Up => expected.contains(&Self::Up),
-            Self::UpRef => expected.iter().any(|e| matches!(e, Self::Up | Self::UpRef)),
+            Self::UpMut => expected.iter().any(|e| matches!(e, Self::Up | Self::UpMut)),
+            Self::UpRef => expected
+                .iter()
+                .any(|e| matches!(e, Self::Up | Self::UpMut | Self::UpRef)),
             Self::UpBindings(bs) => {
-                expected.contains(&Self::Up)
-                    || (expected.contains(&Self::UpRef)
-                        && bs.iter().all(|b| b.mode.is_readonly_up()))
+                let level = self.capture_level().unwrap_or(1);
+                let exp_level = expected
+                    .iter()
+                    .filter_map(Self::capture_level)
+                    .max()
+                    .unwrap_or(1);
+                let _ = bs;
+                level <= exp_level
             }
-            Self::NoUp => {
-                // `&no(up)` is at the bottom of the capture lattice (`&no(up) <: &detach <: fn()`,
-                // and `&no(up) <: &detach(mut)`).
-                true
-            }
+            Self::NoUp => true,
             Self::Detach => !expected.contains(&Self::NoUp),
-            Self::DetachMut => expected.contains(&Self::DetachMut),
             Self::DetachBindings(_) => true,
-            Self::Share | Self::Capture | Self::Return(_) => false,
         }
     }
 }
@@ -921,10 +954,9 @@ impl StateClause {
 impl std::fmt::Display for StateClause {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Share => f.write_str("^mut"),
-            Self::Capture => f.write_str("capture"),
             Self::Up => f.write_str("up"),
             Self::UpRef => f.write_str("up(ref)"),
+            Self::UpMut => f.write_str("up(mut)"),
             Self::UpBindings(bs) => {
                 f.write_str("up(")?;
                 for (i, b) in bs.iter().enumerate() {
@@ -935,20 +967,8 @@ impl std::fmt::Display for StateClause {
                 }
                 f.write_str(")")
             }
-            Self::Return(bs) if bs.is_empty() => f.write_str("return"),
-            Self::Return(bs) => {
-                f.write_str("return(")?;
-                for (i, b) in bs.iter().enumerate() {
-                    if i > 0 {
-                        f.write_str(", ")?;
-                    }
-                    write!(f, "{b}")?;
-                }
-                f.write_str(")")
-            }
             Self::NoUp => f.write_str("no(up)"),
             Self::Detach => f.write_str("detach"),
-            Self::DetachMut => f.write_str("detach(mut)"),
             Self::DetachBindings(bs) => {
                 f.write_str("detach(")?;
                 for (i, b) in bs.iter().enumerate() {
@@ -1001,6 +1021,7 @@ pub struct Callable {
     pub parameters: Vec<Parameter>,
     pub result: Ty,
     pub result_mode: Mode,
+    pub return_contained: Vec<StateBinding>,
     pub effects: Vec<String>,
     pub effect_vars: Vec<DefinitionId>,
     pub effect_infers: Vec<usize>,
@@ -1090,26 +1111,38 @@ impl Callable {
         self.state.contains(&StateClause::NoUp)
     }
 
+    pub fn is_up_ref(&self) -> bool {
+        self.state.contains(&StateClause::UpRef)
+    }
+
+    pub fn is_up_mut(&self) -> bool {
+        self.state.contains(&StateClause::UpMut)
+    }
+
     pub fn is_detach(&self) -> bool {
         self.state.contains(&StateClause::Detach)
     }
 
-    pub fn is_detach_mut(&self) -> bool {
-        self.state.contains(&StateClause::DetachMut)
+    pub fn has_shared_param(&self) -> bool {
+        self.parameters.iter().any(|p| p.mode == Mode::Shared)
+    }
+
+    pub fn capture_level(&self) -> u8 {
+        if self.open_state {
+            return 5;
+        }
+        if self.is_no_up() {
+            return 0;
+        }
+        self.state
+            .iter()
+            .filter_map(StateClause::capture_level)
+            .max()
+            .unwrap_or(1)
     }
 
     pub fn has_live_state(&self) -> bool {
-        self.open_state
-            || self.state.iter().any(|s| {
-                matches!(
-                    s,
-                    StateClause::Share
-                        | StateClause::Capture
-                        | StateClause::Up
-                        | StateClause::UpRef
-                        | StateClause::UpBindings(_)
-                )
-            })
+        self.open_state || self.state.iter().any(StateClause::is_up)
     }
 
     pub fn detach_binding_names(&self) -> impl Iterator<Item = &str> {

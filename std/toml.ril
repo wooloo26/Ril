@@ -631,7 +631,7 @@ pub fn get_str_array(via tbl: [str: Value], key: str) @gc -> new ?[]str {
 }
 
 -- Helper extracting an array of TOML tables (`[[section]]`).
-pub fn get_table_array(via tbl: [str: Value], key: str) @gc &return(tbl) -> new ?[][str: Value] {
+pub fn get_table_array(via tbl: [str: Value], key: str) @gc -> new(tbl) ?[][str: Value] {
     match tbl?[key] {
         Some(Value::Array(items)) -> {
             let mut out: [][str: Value] = []

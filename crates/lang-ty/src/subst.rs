@@ -321,6 +321,7 @@ pub(super) fn unknown_callable() -> Callable {
         parameters: Vec::new(),
         result: Ty::Unknown,
         result_mode: Mode::Plain,
+        return_contained: Vec::new(),
         effects: Vec::new(),
         effect_vars: Vec::new(),
         effect_infers: Vec::new(),

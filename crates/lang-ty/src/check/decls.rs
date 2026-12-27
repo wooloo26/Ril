@@ -1557,22 +1557,13 @@ impl Checker<'_> {
             );
         }
 
-        // 2. Forbid `via`, `infer`, `&up(...)`, `&capture`, `^mut` where unsupported, and `ref`/`mut` on `@Ffi::Async`.
+        // 2. Forbid `via`, `&up(...)`, `^mut` where unsupported, and `ref`/`mut` on `@Ffi::Async`.
         for clause in &obl.state {
-            if matches!(
-                clause.kind,
-                syntax::StateKind::Environment | syntax::StateKind::Capture
-            ) {
+            if clause.kind == syntax::StateKind::Environment {
                 self.error(
                     Code::E0538,
                     clause.span,
-                    "capture and '&up' clauses are prohibited on decl functions",
-                );
-            } else if !caps.allows_shared_mut && clause.kind == syntax::StateKind::Share {
-                self.error(
-                    Code::E0538,
-                    clause.span,
-                    format!("decl {target_name} function forbids '&^mut' shared retention"),
+                    "'&up' clauses are prohibited on decl functions",
                 );
             }
         }
@@ -1580,7 +1571,7 @@ impl Checker<'_> {
             self.error(
                 Code::E0412,
                 sig.result_mode_span.unwrap_or(sig.arrow_span),
-                "'infer' return mode is prohibited on decl functions",
+                "'via' return mode is prohibited on decl functions",
             );
         }
         if !caps.allows_shared_mut && sig.result_mode == Mode::Shared {
@@ -2131,6 +2122,7 @@ impl Checker<'_> {
                         parameters: k_params,
                         result: ans.clone(),
                         result_mode: k_result_mode,
+                        return_contained: Vec::new(),
                         effects: residual_effects.to_vec(),
                         effect_vars: Vec::new(),
                         effect_infers: Vec::new(),
@@ -2687,7 +2679,7 @@ impl Checker<'_> {
         let expected_wants_detach = expected.is_some_and(|t| {
             matches!(
                 self.normalize(t).base_ty(),
-                Ty::Callable(c) if c.is_no_up() || c.is_detach() || c.is_detach_mut()
+                Ty::Callable(c) if c.is_no_up() || c.is_detach()
             )
         });
         let def = self.hir.definition(id);
@@ -2715,7 +2707,6 @@ impl Checker<'_> {
                     && !call.has_live_state()
                     && !call.is_no_up()
                     && !call.is_detach()
-                    && !call.is_detach_mut()
                     && self.is_zero_capture_fn(id)
                 {
                     let mut with_no_up = (*call).clone();
@@ -2822,7 +2813,6 @@ impl Checker<'_> {
                         && !call.has_live_state()
                         && !call.is_no_up()
                         && !call.is_detach()
-                        && !call.is_detach_mut()
                     {
                         let mut with_no_up = (*call).clone();
                         with_no_up.state.push(crate::StateClause::NoUp);

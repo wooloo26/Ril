@@ -456,18 +456,12 @@ pub fn contextual_type_modifier_at(
 pub enum SigilModifier {
     /// `^mut` (2 tokens)
     SharedMut,
-    /// `&^mut` (3 tokens)
-    StateSharedMut,
-    /// `&capture` (2 tokens)
-    StateCapture,
     /// `&up` (2 tokens)
     StateUp,
     /// `&detach` (2 tokens)
     StateDetach,
     /// `&no` before tight `(` (2 tokens, e.g. `&no(up)`)
     StateNo,
-    /// `&return` (2 tokens)
-    StateReturn,
     /// `@io` (2 tokens)
     EffectIo,
     /// `@ctl` (2 tokens)
@@ -482,9 +476,9 @@ pub enum SigilModifier {
     EffectAndState,
 }
 
-/// Classifies multi-token sigil-prefixed modifiers (`^mut`, `&^mut`, `&capture`, `&up`, `&detach`,
-/// `&no(...)`, `&return`, `@io`, `@ctl`, `@alloc`/`@gc`/`@block`/`@panic`/`@abort`, `@diverge`,
-/// `@no(...)`, `@&`) starting at `idx`, returning `(modifier, token_count)`.
+/// Classifies multi-token sigil-prefixed modifiers (`^mut`, `&up`, `&detach`, `&no(...)`,
+/// `@io`, `@ctl`, `@alloc`/`@gc`/`@block`/`@panic`/`@abort`, `@diverge`, `@no(...)`, `@&`)
+/// starting at `idx`, returning `(modifier, token_count)`.
 /// Shared by parser and LSP semantic tokens.
 pub fn sigil_modifier_at(
     tokens: &[Token],
@@ -499,17 +493,7 @@ pub fn sigil_modifier_at(
     match tok.kind {
         Kind::Caret if next.kind == Kind::Keyword(Kw::Mut) => Some((SigilModifier::SharedMut, 2)),
         Kind::Amp => match next.kind {
-            Kind::Caret => {
-                let third = tokens.get(idx + 2)?;
-                if third.tight_left && third.kind == Kind::Keyword(Kw::Mut) {
-                    Some((SigilModifier::StateSharedMut, 3))
-                } else {
-                    None
-                }
-            }
-            Kind::Keyword(Kw::Return) => Some((SigilModifier::StateReturn, 2)),
             Kind::Ident(IdentKind::Value) => match tok_slice(tokens, text, idx + 1)? {
-                "capture" => Some((SigilModifier::StateCapture, 2)),
                 "up" => Some((SigilModifier::StateUp, 2)),
                 "detach" => Some((SigilModifier::StateDetach, 2)),
                 "no" if tokens
@@ -539,7 +523,7 @@ pub fn sigil_modifier_at(
                 _ => None,
             },
             Kind::Amp => {
-                // If `&` begins a named state clause (e.g. `@&^mut`, `@&up`), leave `@` standalone
+                // If `&` begins a named state clause (e.g. `@&up`, `@&detach`), leave `@` standalone
                 // so the following `&...` is matched as its full multi-token state clause.
                 if sigil_modifier_at(tokens, text, idx + 1).is_some() {
                     None

@@ -1636,11 +1636,11 @@ eff Lookup {
     fn find(k |> U32) -> ?(int |> U32)
 }
 
-fn make_adder(base |> U32) &capture -> fn(int |> U32) @no(gc) -> U32 {
+fn make_adder(base |> U32) -> fn(int |> U32) @no(gc) -> U32 {
     \x -> if x <= 100000 && base <= 100000 { base + x } else { 0 }
 }
 
-fn pick(flag: bool, a |> U32, b |> U32) &capture -> fn(int |> U32) @no(gc) -> U32 {
+fn pick(flag: bool, a |> U32, b |> U32) -> fn(int |> U32) @no(gc) -> U32 {
     if flag {
         \x -> if x <= 10000 && a <= 10000 { x + a } else { 0 }
     } else {
@@ -1648,7 +1648,7 @@ fn pick(flag: bool, a |> U32, b |> U32) &capture -> fn(int |> U32) @no(gc) -> U3
     }
 }
 
-fn make_point_fn(x |> U32) &capture -> fn(int |> U32) @no(gc) -> Point {
+fn make_point_fn(x |> U32) -> fn(int |> U32) @no(gc) -> Point {
     \y -> .{ x, y }
 }
 
@@ -1754,7 +1754,7 @@ fn main() @io -> () {
     let bad_shared_closure = r#"
 @no(gc)
 
-fn make_counter() &capture -> new fn(int |> U32) @no(gc) &up -> int {
+fn make_counter() -> new fn(int |> U32) @no(gc) &up -> int {
     let ^mut box_n = .{ n: 0 }
     \d -> {
         if 0 <= box_n.n && box_n.n <= 1000 && d <= 1000 {
@@ -1777,7 +1777,7 @@ fn make_counter() &capture -> new fn(int |> U32) @no(gc) &up -> int {
         diags
             .iter()
             .any(|d| d.code == Some(lang_source::diag::Code::E0628)),
-        "expected E0628 for escaping &^mut closure in @no(gc), got: {diags:#?}"
+        "expected E0628 for escaping mutable closure in @no(gc), got: {diags:#?}"
     );
     Ok(())
 }

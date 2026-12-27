@@ -180,7 +180,7 @@ impl Checker<'_> {
                         let is_state_open = sig.open_state
                             || sig.has_live_up()
                             || sig.has_open_effect_or_state_param()
-                            || sig.state.contains(&crate::StateClause::Share);
+                            || sig.has_shared_param();
                         let has_effects = sig.open_effects
                             || !sig.effect_vars.is_empty()
                             || !sig.effect_infers.is_empty()

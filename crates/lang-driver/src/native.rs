@@ -459,12 +459,12 @@ impl Compiler {
                 }
                 if export.summary.captures {
                     return Err(vec![Diagnostic::unsupported(format!(
-                        "`--unit cdylib` export `{name}` cannot capture live state across the shared-library boundary (`&capture`)"
+                        "`--unit cdylib` export `{name}` cannot capture live state across the shared-library boundary"
                     ))]);
                 }
                 if !export.summary.retained.is_empty() {
                     return Err(vec![Diagnostic::unsupported(format!(
-                        "`--unit cdylib` export `{name}` cannot retain shared mutable aliases across calls (`&^mut`)"
+                        "`--unit cdylib` export `{name}` cannot retain shared mutable aliases across calls"
                     ))]);
                 }
                 if export

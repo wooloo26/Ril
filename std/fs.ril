@@ -415,24 +415,24 @@ type MemFsState = .{
 
 -- Stateful in-memory handler record for `Fs::FileSystem` with snapshot inspection.
 pub type MemoryFs = .{
-    fn read_bytes(path: str) &up(ref) -> !<bytes, str>,
-    fn read_dir(path: str) &up(ref) -> new !<[]DirEntry, str>,
-    fn metadata(path: str) &up(ref) -> !<Metadata, str>,
-    fn canonicalize(path: str) &up(ref) -> !<str, str>,
-    fn read_link(path: str) &up(ref) -> !<str, str>,
-    fn write_bytes(path: str, data: bytes) &up(^mut) -> !<(), str>,
+    ref fn read_bytes(path: str) -> !<bytes, str>,
+    ref fn read_dir(path: str) -> new !<[]DirEntry, str>,
+    ref fn metadata(path: str) -> !<Metadata, str>,
+    ref fn canonicalize(path: str) -> !<str, str>,
+    ref fn read_link(path: str) -> !<str, str>,
+    ^mut fn write_bytes(path: str, data: bytes) -> !<(), str>,
     fn create_dir_all(path: str) -> !<(), str>,
-    fn remove_file(path: str) &up(^mut) -> !<(), str>,
-    fn remove_dir_all(path: str) &up(^mut) -> !<(), str>,
-    fn rename(src: str, dst: str) &up(^mut) -> !<(), str>,
-    fn symlink(target: str, link: str) &up(^mut) -> !<(), str>,
-    fn sync(path: str) &up(ref) -> !<(), str>,
-    fn set_mode(path: str, mode |> U32) &up(^mut) -> !<(), str>,
-    fn snapshot() &up(ref) -> new [str: bytes],
+    ^mut fn remove_file(path: str) -> !<(), str>,
+    ^mut fn remove_dir_all(path: str) -> !<(), str>,
+    ^mut fn rename(src: str, dst: str) -> !<(), str>,
+    ^mut fn symlink(target: str, link: str) -> !<(), str>,
+    ref fn sync(path: str) -> !<(), str>,
+    ^mut fn set_mode(path: str, mode |> U32) -> !<(), str>,
+    ref fn snapshot() -> new [str: bytes],
 }
 
 -- Constructs an in-memory `Fs::FileSystem` handler record initialized with `initial` files.
-pub fn memory_fs(initial: [str: bytes]) @gc &capture -> new MemoryFs {
+pub fn memory_fs(initial: [str: bytes]) @gc -> new MemoryFs {
     let mut state = MemFsState.{ store: [:], symlinks: [:], modes: [:] }
     recur in(let (k, v), initial) {
         Map::insert(mut state.store, Path::normalize(k), v)

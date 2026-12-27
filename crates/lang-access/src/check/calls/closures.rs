@@ -824,7 +824,11 @@ impl Analyzer<'_> {
         if !cap_info.is_empty() {
             self.closure_captures.insert(node.span, cap_info);
         }
-        let new = ctx.expected == Mode::New;
+        let is_writable_closure = matches!(
+            self.ty(node.span).base_ty(),
+            Ty::Callable(sig) if sig.has_writable_up()
+        );
+        let new = ctx.expected == Mode::New || is_writable_closure;
         let mut closure = Datum::source(
             node.span,
             if new { Access::Mut } else { Access::Immutable },
@@ -846,11 +850,7 @@ impl Analyzer<'_> {
                     "return does not have new qualification",
                 );
             }
-            if !sig
-                .state
-                .iter()
-                .any(|c| matches!(c, lang_ty::StateClause::Return(_)))
-            {
+            if sig.return_contained.is_empty() {
                 let leaks_live = |datum: &Datum| {
                     datum
                         .members
@@ -862,7 +862,7 @@ impl Analyzer<'_> {
                     self.error(
                         Code::E0510,
                         node.span,
-                        "anonymous '-> new' closure cannot return contained live 'ref' or '^mut' references without '&return(...)'",
+                        "anonymous '-> new' closure cannot return contained live 'ref' or '^mut' references without '-> new(...)'",
                     );
                 }
             }
@@ -1000,6 +1000,10 @@ impl Analyzer<'_> {
                 .collect();
             closure.invocations.insert(inner.owner, bindings);
         }
+        let allows_mut = matches!(self.ty(node.span).base_ty(), Ty::Callable(cb) if cb.is_up_mut());
+        if allows_mut {
+            self.check_up_mut_callable_datum(&closure, Some(node.span), node.span);
+        }
         if obligations
             .state
             .iter()
@@ -1012,6 +1016,7 @@ impl Analyzer<'_> {
                 &closure,
                 Some(node.span),
                 super::DetachParamKind::Detach,
+                allows_mut,
                 false,
                 false,
                 node.span,

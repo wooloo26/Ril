@@ -47,12 +47,9 @@ pub type Mode {
     Via
 }
 
--- State/provenance clause kind (`&^mut`, `&capture`, `&up`, `&return`, `&no(up)`, `&detach`).
+-- State/provenance clause kind (`&up`, `&no(up)`, `&detach`).
 pub type StateKind {
-    Share
-    Capture
     Environment
-    Return
     NoUp
     Detach
 }

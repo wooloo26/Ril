@@ -283,7 +283,7 @@ impl<'a> Collector<'a> {
                 .is_some_and(|p| {
                     matches!(
                         p.ty.base_ty(),
-                        lang_ty::Ty::Callable(cb) if cb.is_detach() || cb.is_detach_mut()
+                        lang_ty::Ty::Callable(cb) if cb.is_detach()
                     )
                 });
             let arg_node = self.ast(ctx.file).expr(arg);

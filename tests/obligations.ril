@@ -4583,7 +4583,7 @@ fn bad() -> int {
 
 -- @case effect_call_invalidates_shared_param_e0362 compile-fail E0362
 eff Mut { fn bump() -> () }
-fn bad(^mut xs: []int) @Mut &^mut -> int {
+fn bad(^mut xs: []int) @Mut -> int {
     if len(ref xs) > 0 {
         Mut::bump()
         xs[0]
@@ -4609,7 +4609,7 @@ fn bad(mut h: Holder) @Mut -> int {
 -- @case effect_call_invalidates_mut_record_with_shared_mut_field_e0362 compile-fail E0362
 eff Mut { fn bump() -> () }
 type Holder = .{ ^mut xs: []int }
-fn bad(mut h: Holder) @Mut &^mut -> int {
+fn bad(mut h: Holder) @Mut -> int {
     if len(ref h.xs) > 0 {
         Mut::bump()
         h.xs[0]

@@ -297,7 +297,7 @@ use js/node as Host {
     fn probe_escaped_ref() @io -> bool
     fn mut_ok(mut cfg: Config) @io -> ()
     fn mut_throw(mut cfg: Config) @io -> !<(), Ffi::Error>
-    fn register_shared(^mut cfg: Config) @io &^mut -> ()
+    fn register_shared(^mut cfg: Config) @io -> ()
     fn write_shared(val: int) @io -> bool
     fn bad_return() @io -> !<int, Ffi::Error>
     fn escape_cb(cb: fn() &up -> ()) @io -> ()

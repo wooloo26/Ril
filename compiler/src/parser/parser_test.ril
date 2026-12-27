@@ -69,7 +69,7 @@ fn parses_core_declarations_types_effects_and_submodules() -> () {
         "pub sub Inner {{",
         "    pub meta let LIMIT: int = 10",
         "}}",
-        "pub fn run(via xs: []int) @Ask<int> &return(xs) -> new []int",
+        "pub fn run(via xs: []int) @Ask<int> -> new(xs) []int",
         "where (len(xs) >= 0)",
         "{{",
         "    xs",
@@ -189,7 +189,7 @@ meta(Testing::Test)
 fn rejects_invalid_syntax_with_expected_diagnostic_codes() -> () {
     Testing::eq(parse_err_code(20, "type Bad(3.14)\n", FileKind::Module), Code::E0318)
     Testing::eq(parse_err_code(21, "type Bad(@io)\n", FileKind::Module), Code::E0330)
-    Testing::eq(parse_err_code(22, "type Bad(&^mut)\n", FileKind::Module), Code::E0331)
+    Testing::eq(parse_err_code(22, "type Bad(&up)\n", FileKind::Module), Code::E0331)
     Testing::eq(
         parse_err_code(23, "type Bad {{\n    A(int) @io\n}}\n", FileKind::Module),
         Code::E0332,
@@ -349,9 +349,9 @@ fn parses_record_fn_method_fields_and_rejects_invalid_forms() -> () {
     let valid_src = lines([
         "type Handle = .{{",
         "    fn tag() -> str,",
-        "    fn read(key: str) &up(ref) -> int,",
-        "    fn write(key: str, val: int) &up(^mut) -> (),",
-        "    var fn step(n: int) &up(mut) -> (),",
+        "    ref fn read(key: str) -> int,",
+        "    ^mut fn write(key: str, val: int) -> (),",
+        "    var mut fn step(n: int) -> (),",
         "}}",
         "",
     ])
@@ -383,7 +383,7 @@ fn parses_record_fn_method_fields_and_rejects_invalid_forms() -> () {
 
     Testing::eq(
         parse_err_code(39, "type B = .{{ ^mut fn f() &up(^mut) -> () }}\n", FileKind::Module),
-        Code::E0120,
+        Code::E0538,
     )
     Testing::eq(
         parse_err_code(40, "type B = .{{ fn f() &up -> () }}\n", FileKind::Module),
@@ -402,9 +402,11 @@ fn parses_record_fn_method_fields_and_rejects_invalid_forms() -> () {
         Code::E0120,
     )
     Testing::eq(
-        parse_err_code(44, "type B = fn() &up(^mut) -> ()\n", FileKind::Module),
-        Code::E0538,
+        parse_err_code(44, "type B = fn() &capture -> ()\n", FileKind::Module),
+        Code::E0120,
     )
+    let _ = parse_ok(45, "type B = fn() &up(mut) &detach -> ()\n", FileKind::Module)
+    let _ = parse_ok(46, "type C = fn() &up(^mut) -> ()\n", FileKind::Module)
 }
 
 meta(Testing::Test)

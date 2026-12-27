@@ -95,72 +95,88 @@ impl Parser<'_> {
             }
             if self.is("fn") {
                 let fn_span = self.current().span;
-                if pattern {
-                    return Err(self.error(
-                        Code::E0120,
-                        fn_span,
-                        "method field syntax is not supported in record type patterns; use `name: fn(...) -> ...`",
-                    ));
-                }
-                if storage.mode != Mode::Plain
+                if storage.mode == Mode::Via
                     || storage.mode_path.is_some()
                     || storage.slot_path.is_some()
+                    || storage.bind_slot
+                    || storage.bind_mode
                     || (!storage.variable && storage.keyword_span.is_some())
                 {
                     return Err(self.error(
                         Code::E0120,
-                        storage.mode_span.or(storage.keyword_span).unwrap_or(fn_span),
-                        "record `fn` method fields take their access mode from `&up(ref)`, `&up(mut)`, or `&up(^mut)` instead of a leading mode prefix",
+                        storage
+                            .mode_span
+                            .or(storage.keyword_span)
+                            .unwrap_or(fn_span),
+                        "record `fn` method fields only allow `[var] [ref | mut | ^mut] fn`",
                     ));
                 }
                 self.bump();
                 let name = self.name(Some(Word::Value), false)?;
-                let mut sig = self.signature_with_method_up(false, true, true)?;
-                let ty_end = self.last;
-                if sig.obligations.open_state {
-                    return Err(self.error(
-                        Code::E0547,
-                        fn_span.join(ty_end),
-                        "record `fn` method fields cannot use open `&` or `@&` state clauses; declare explicit `&up(ref)`, `&up(mut)`, or `&up(^mut)`",
-                    ));
-                }
-                let mut field_storage = storage;
-                let mut up_count = 0usize;
-                for clause in &mut sig.obligations.state {
-                    if clause.kind != StateKind::Environment {
-                        continue;
+                let mode_span = storage.mode_span.unwrap_or(fn_span);
+                let desugared_up = matches!(storage.mode, Mode::Ref | Mode::Mut | Mode::Shared)
+                    .then(|| crate::syntax::StateClause {
+                        kind: StateKind::Environment,
+                        bindings: vec![(
+                            Storage {
+                                mode: storage.mode,
+                                mode_span: storage.mode_span,
+                                ..Storage::default()
+                            },
+                            crate::syntax::Path {
+                                span: mode_span,
+                                segments: Vec::new(),
+                            },
+                        )],
+                        span: mode_span,
+                    });
+                let ty_node = if pattern {
+                    let mut pat_ty = self.callable_pattern_after_fn()?;
+                    if let Type::CallablePattern { obligations, .. } = &mut pat_ty {
+                        if let Some(up_clause) = obligations
+                            .state
+                            .iter()
+                            .find(|c| c.kind == StateKind::Environment)
+                        {
+                            return Err(self.error(
+                                Code::E0538,
+                                up_clause.span,
+                                "record `fn` method fields declare capture mode on the left (`ref fn`, `mut fn`, `^mut fn`) instead of `&up(...)`",
+                            ));
+                        }
+                        if let Some(clause) = desugared_up {
+                            obligations.state.push(clause);
+                        }
                     }
-                    up_count += 1;
-                    if up_count > 1 {
+                    pat_ty
+                } else {
+                    let mut sig = self.signature(false, true)?;
+                    let ty_end = self.last;
+                    if sig.obligations.open_state {
                         return Err(self.error(
-                            Code::E0538,
-                            clause.span,
-                            "duplicate `&up(...)` clause on record `fn` method field",
+                            Code::E0547,
+                            fn_span.join(ty_end),
+                            "record `fn` method fields cannot use open `&` or `@&` state clauses; declare mode on the left (`ref fn`, `mut fn`, `^mut fn`)",
                         ));
                     }
-                    let [(up_storage, up_path)] = clause.bindings.as_slice() else {
-                        return Err(self.error(
-                            Code::E0538,
-                            clause.span,
-                            "record `fn` method field `&up` requires an explicit mode: `&up(ref)`, `&up(mut)`, or `&up(^mut)`",
-                        ));
-                    };
-                    if !up_path.segments.is_empty()
-                        || up_storage.variable
-                        || !matches!(up_storage.mode, Mode::Ref | Mode::Mut | Mode::Shared)
+                    if let Some(up_clause) = sig
+                        .obligations
+                        .state
+                        .iter()
+                        .find(|c| c.kind == StateKind::Environment)
                     {
                         return Err(self.error(
                             Code::E0538,
-                            clause.span,
-                            "record `fn` method field `&up(...)` only accepts `&up(ref)`, `&up(mut)`, or `&up(^mut)`",
+                            up_clause.span,
+                            "record `fn` method fields declare capture mode on the left (`ref fn`, `mut fn`, `^mut fn`) instead of `&up(...)`",
                         ));
                     }
-                    field_storage.mode = up_storage.mode;
-                    field_storage.mode_span = up_storage.mode_span.or(Some(clause.span));
-                    if matches!(up_storage.mode, Mode::Mut | Mode::Shared) {
-                        clause.bindings.clear();
+                    if let Some(clause) = desugared_up {
+                        sig.obligations.state.push(clause);
                     }
-                }
+                    Type::Callable(Box::new(sig))
+                };
+                let ty_end = self.last;
                 self.skip_lines();
                 if matches!(self.text(), "@" | "&") {
                     return Err(self.error(
@@ -176,13 +192,11 @@ impl Parser<'_> {
                         "record `fn` method fields cannot declare default values",
                     ));
                 }
-                let ty = self
-                    .ast
-                    .add_ty(fn_span.join(ty_end), Type::Callable(Box::new(sig)));
+                let ty = self.ast.add_ty(fn_span.join(ty_end), ty_node);
                 fields.push(TypeField {
                     name,
                     visibility,
-                    storage: field_storage,
+                    storage,
                     ty,
                     default: None,
                     attrs,

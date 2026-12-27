@@ -180,13 +180,24 @@ impl fmt::Display for Display<'_> {
                     write!(f, " &{state}")?;
                 }
                 f.write_str(" -> ")?;
-                member_mode(
-                    f,
-                    MemberMode {
-                        mode: call.result_mode,
-                        variable: false,
-                    },
-                )?;
+                if call.result_mode == Mode::New && !call.return_contained.is_empty() {
+                    f.write_str("new(")?;
+                    for (i, b) in call.return_contained.iter().enumerate() {
+                        if i > 0 {
+                            f.write_str(", ")?;
+                        }
+                        write!(f, "{b}")?;
+                    }
+                    f.write_str(") ")?;
+                } else {
+                    member_mode(
+                        f,
+                        MemberMode {
+                            mode: call.result_mode,
+                            variable: false,
+                        },
+                    )?;
+                }
                 write!(f, "{}", show(&call.result))
             }
             Ty::TypeFn { params, result } => {

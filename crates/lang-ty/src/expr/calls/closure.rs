@@ -514,25 +514,21 @@ impl Checker<'_> {
         }
         let state = if !explicit_state.is_empty() {
             explicit_state
-        } else if expected_call.is_some_and(|sig| sig.is_no_up()) {
-            if !has_any_outer_capture && !mutates_outer {
+        } else if !has_any_outer_capture && !mutates_outer {
+            if expected_call.is_some_and(|sig| sig.is_no_up() || sig.is_detach()) {
                 vec![crate::StateClause::NoUp]
-            } else if mutates_outer {
-                vec![crate::StateClause::Up]
             } else {
                 Vec::new()
             }
-        } else if expected_call.is_some_and(|sig| sig.is_detach_mut()) {
-            if !has_any_outer_capture && !mutates_outer {
-                vec![crate::StateClause::NoUp]
-            } else {
-                vec![crate::StateClause::DetachMut]
-            }
+        } else if expected_call.is_some_and(|sig| sig.is_up_mut() && sig.is_detach()) {
+            vec![crate::StateClause::UpMut, crate::StateClause::Detach]
         } else if expected_call.is_some_and(|sig| sig.is_detach()) {
-            if !has_any_outer_capture && !mutates_outer {
-                vec![crate::StateClause::NoUp]
+            vec![crate::StateClause::Detach]
+        } else if expected_call.is_some_and(|sig| sig.is_up_mut()) {
+            if mutates_outer {
+                vec![crate::StateClause::UpMut]
             } else {
-                vec![crate::StateClause::Detach]
+                Vec::new()
             }
         } else if mutates_outer {
             vec![crate::StateClause::Up]

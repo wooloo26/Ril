@@ -83,16 +83,16 @@ pub type Captured(.{ stdout: str, stderr: str })
 
 -- Stateful in-memory handler record for `Io::Console` with captured output access.
 pub type ConsoleCapture = .{
-    fn print(text: str) &up(^mut) -> (),
-    fn eprint(text: str) &up(^mut) -> (),
-    fn read_stdin_bytes() &up(^mut) -> !<bytes, str>,
-    fn read_stdin_line() &up(^mut) -> !<?str, str>,
-    fn read_stdin_exact(count: int) &up(^mut) -> !<bytes, str>,
-    fn finish() &up(ref) -> Captured,
+    ^mut fn print(text: str) -> (),
+    ^mut fn eprint(text: str) -> (),
+    ^mut fn read_stdin_bytes() -> !<bytes, str>,
+    ^mut fn read_stdin_line() -> !<?str, str>,
+    ^mut fn read_stdin_exact(count: int) -> !<bytes, str>,
+    ref fn finish() -> Captured,
 }
 
 -- Constructs an in-memory `Io::Console` handler record backed by string buffers and fixed `stdin_data`.
-pub fn capture(stdin_data: bytes) @gc &capture -> new ConsoleCapture {
+pub fn capture(stdin_data: bytes) @gc -> new ConsoleCapture {
     let mut out_buf = String::builder()
     let mut err_buf = String::builder()
     let mut cursor = Bytes::cursor(stdin_data)

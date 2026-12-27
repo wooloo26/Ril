@@ -145,7 +145,7 @@ pub fn last<T>(via xs: []T) -> ?T {
 }
 
 -- Returns a new array containing `n` copies of `value`.
-pub fn repeat<T>(value: T, n |> Nat) @gc &return(value) -> new []T |> LenEq<n> {
+pub fn repeat<T>(value: T, n |> Nat) @gc -> new(value) []T |> LenEq<n> {
     [in(let _, 0..n) -> value]
 }
 
@@ -303,7 +303,7 @@ pub fn binary_search_by<T>(via xs: []T, via cmp: fn(T) @& -> Ordering)
 }
 
 -- Returns a new array containing all elements of `a` followed by all elements of `b`.
-pub fn concat<T>(via a: []T, via b: []T) @gc &return(a, b) -> new []T {
+pub fn concat<T>(via a: []T, via b: []T) @gc -> new(a, b) []T {
     let mut out: []T = []
     recur in(let x, a) {
         push(mut out, x)
@@ -315,7 +315,7 @@ pub fn concat<T>(via a: []T, via b: []T) @gc &return(a, b) -> new []T {
 }
 
 -- Concatenates all sub-arrays in `parts` into a single new array.
-pub fn concat_all<T>(via parts: [][]T) @gc &return(parts) -> new []T {
+pub fn concat_all<T>(via parts: [][]T) @gc -> new(parts) []T {
     let mut out: []T = []
     recur in(let chunk, parts) {
         recur in(let x, chunk) {
@@ -371,7 +371,7 @@ pub fn try_fold<T, Acc, E>(via xs: []T, init: Acc, via f: fn(Acc, T) @& -> !<Acc
 }
 
 -- Inserts `sep` between adjacent elements of `xs`, returning a new array.
-pub fn intersperse<T>(via xs: []T, sep: T) @gc &return(xs) -> new []T {
+pub fn intersperse<T>(via xs: []T, sep: T) @gc -> new(xs) []T {
     let mut out: []T = []
     recur in(let i, 0..Prim::len(xs)) {
         if i > 0 {
@@ -383,7 +383,7 @@ pub fn intersperse<T>(via xs: []T, sep: T) @gc &return(xs) -> new []T {
 }
 
 -- Inserts `sep()` between adjacent elements of `xs`, invoking `sep` lazily only between elements.
-pub fn intersperse_with<T>(via xs: []T, via sep: fn() @& -> T) @gc &return(xs) -> new []T {
+pub fn intersperse_with<T>(via xs: []T, via sep: fn() @& -> T) @gc -> new(xs) []T {
     let mut out: []T = []
     recur in(let i, 0..Prim::len(xs)) {
         if i > 0 {
@@ -418,7 +418,7 @@ pub fn filter_map<T, U>(via xs: []T, via f: fn(T) @& -> ?U) @gc -> new []U {
 }
 
 -- Pairs corresponding elements of `a` and `b` up to the shorter length.
-pub fn zip<A, B>(via a: []A, via b: []B) @gc &return(a, b) -> new [](A, B) {
+pub fn zip<A, B>(via a: []A, via b: []B) @gc -> new(a, b) [](A, B) {
     let n = min_int(Prim::len(a), Prim::len(b))
     let mut out: [](A, B) = []
     recur in(let i, 0..n) {
@@ -428,7 +428,7 @@ pub fn zip<A, B>(via a: []A, via b: []B) @gc &return(a, b) -> new [](A, B) {
 }
 
 -- Returns a new array containing only the elements of `xs` for which `pred` returns `true`.
-pub fn filter<T>(via xs: []T, via pred: fn(T) @& -> bool) @gc &return(xs) -> new []T {
+pub fn filter<T>(via xs: []T, via pred: fn(T) @& -> bool) @gc -> new(xs) []T {
     let mut out: []T = []
     recur in(let x, xs) {
         if pred(x) {

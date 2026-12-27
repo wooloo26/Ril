@@ -44,7 +44,7 @@ where -> Prim::Len<set> == 0 {
 }
 
 -- Returns a new array containing all elements of `set` in insertion order.
-pub fn to_array<T>(via set: Set<T>) @gc &return(set) -> new []T |> SameLen<set> {
+pub fn to_array<T>(via set: Set<T>) @gc -> new(set) []T |> SameLen<set> {
     Map::keys(set._)
 }
 

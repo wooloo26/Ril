@@ -892,27 +892,10 @@ impl Checker<'_> {
     }
 
     pub(crate) fn callable_state_fits(actual: &Callable, expected: &Callable) -> bool {
-        if expected.is_no_up() {
-            return actual.is_no_up() && !actual.has_live_state() && !actual.is_detach_mut();
-        }
-        if expected.is_detach() {
-            return (actual.is_no_up() || actual.is_detach())
-                && !actual.has_live_state()
-                && !actual.is_detach_mut();
-        }
-        if expected.is_detach_mut() {
-            return (actual.is_no_up() || actual.is_detach() || actual.is_detach_mut())
-                && !actual.has_live_state();
-        }
-        if actual.is_detach_mut() {
+        if expected.is_detach() && !(actual.is_no_up() || actual.is_detach()) {
             return false;
         }
-        expected.open_state
-            || (!actual.open_state
-                && actual
-                    .state
-                    .iter()
-                    .all(|clause| Self::state_clause_fits(&expected.state, clause)))
+        actual.capture_level() <= expected.capture_level()
     }
 
     fn callable_fits(
@@ -1424,18 +1407,18 @@ impl Checker<'_> {
                     "target requires zero-capture '&no(up)' callable",
                 );
             }
-            if expected.is_detach() {
+            if expected.is_detach() && !(actual.is_no_up() || actual.is_detach()) {
                 return Diagnostic::error(
                     Code::E0534,
                     span,
                     "target requires thread-detached '&detach' callable",
                 );
             }
-            if expected.is_detach_mut() {
+            if expected.is_up_mut() && actual.capture_level() > 3 {
                 return Diagnostic::error(
                     Code::E0534,
                     span,
-                    "target requires fork-join '&detach(mut)' callable",
+                    "target requires exclusive '&up(mut)' callable without shared '^mut' captures",
                 );
             }
             let bad_state: Vec<String> = actual

@@ -438,7 +438,7 @@ pub fn from_callback(mk: fn() -> Leaf) -> Leaf { mk() }
 pub fn from_callback_with(mk: fn(Leaf) -> Leaf) -> Leaf { mk(freeze) }
 pub fn install(mut slot: Slot) -> () { slot.action = freeze }
 pub fn append(mut actions: []Leaf) -> () { Array::push(mut actions, freeze) }
-pub fn appender(^mut actions: []Leaf) &capture &^mut &return(^mut actions) -> new Writer {
+pub fn appender(^mut actions: []Leaf) -> new(^mut actions) Writer {
     \-> Array::push(mut actions, freeze)
 }
 pub fn invoke(mut action: Writer) -> () { action() }
@@ -505,10 +505,10 @@ pub fn rest_after(mut actions: []Leaf, setup: fn(mut []Leaf) -> ()) -> Leaf {
 pub fn make_reader() -> ReadAfter {
     \mut slot: Slot, setup: fn(mut Slot) -> () -> { setup(mut slot); slot.action }
 }
-pub fn copy_to(^mut slot: Slot, action: Leaf) &capture &^mut &return(^mut slot, action) -> new Writer {
+pub fn copy_to(^mut slot: Slot, action: Leaf) -> new(^mut slot, action) Writer {
     \-> { slot.action = action }
 }
-pub fn controls(^mut slot: Slot, initial: Leaf, next: Leaf) &capture &^mut &return(^mut slot, initial, next) -> new Controls {
+pub fn controls(^mut slot: Slot, initial: Leaf, next: Leaf) -> new(^mut slot, initial, next) Controls {
     var action: Leaf = count
     action = initial
     Controls.{ select: \-> { action = next }, store: \-> { slot.action = action } }
@@ -521,10 +521,10 @@ pub fn build_array() -> []Leaf {
     }
     fixed
 }
-pub fn section(actions: []Leaf) &return(actions) -> new []Leaf {
+pub fn section(actions: []Leaf) -> new(actions) []Leaf {
     if len(actions) >= 1 { actions[1..] } else { [] }
 }
-pub fn one(actions: []Leaf) &return(actions) -> new []Leaf {
+pub fn one(actions: []Leaf) -> new(actions) []Leaf {
     if len(actions) >= 2 { actions[1..2] } else { [] }
 }
 pub fn stamp(base: Frame) -> Frame { derive(base, d) { d.stamp = 42 } }
@@ -541,13 +541,13 @@ pub fn invoke(mut action: Snapshot::Writer) -> () { Snapshot::invoke(mut action)
 pub fn read_after(mut slot: Snapshot::Slot, install: fn(mut Snapshot::Slot) -> ()) -> Snapshot::Leaf {
     Snapshot::read_after(mut slot, install)
 }
-pub fn appender(^mut actions: []Snapshot::Leaf) &capture &^mut &return(^mut actions) -> new Snapshot::Writer {
+pub fn appender(^mut actions: []Snapshot::Leaf) -> new(^mut actions) Snapshot::Writer {
     Snapshot::appender(^mut actions)
 }
-pub fn copy_to(^mut slot: Snapshot::Slot, action: Snapshot::Leaf) &capture &^mut &return(^mut slot, action) -> new Snapshot::Writer {
+pub fn copy_to(^mut slot: Snapshot::Slot, action: Snapshot::Leaf) -> new(^mut slot, action) Snapshot::Writer {
     Snapshot::copy_to(^mut slot, action)
 }
-pub fn controls(^mut slot: Snapshot::Slot, initial: Snapshot::Leaf, next: Snapshot::Leaf) &capture &^mut &return(^mut slot, initial, next) -> new Snapshot::Controls {
+pub fn controls(^mut slot: Snapshot::Slot, initial: Snapshot::Leaf, next: Snapshot::Leaf) -> new(^mut slot, initial, next) Snapshot::Controls {
     Snapshot::controls(^mut slot, initial, next)
 }
 "#;

@@ -124,12 +124,9 @@ impl AstHasher {
 
     fn mix_state_kind(&mut self, k: StateKind) {
         self.mix(match k {
-            StateKind::Share => 0,
-            StateKind::Capture => 1,
-            StateKind::Environment => 2,
-            StateKind::Return => 3,
-            StateKind::NoUp => 4,
-            StateKind::Detach => 5,
+            StateKind::Environment => 0,
+            StateKind::NoUp => 1,
+            StateKind::Detach => 2,
         });
     }
 
@@ -410,6 +407,11 @@ impl AstHasher {
         self.mix(sig.result_sources.len());
         for src in &sig.result_sources {
             self.mix_name(src);
+        }
+        self.mix(sig.result_contained.len());
+        for (st, path) in &sig.result_contained {
+            self.hash_storage(ast, st);
+            self.hash_path(ast, path);
         }
         self.hash_opt_ty(ast, sig.result);
         self.hash_where_proofs(ast, &sig.where_proofs);

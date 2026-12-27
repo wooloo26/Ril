@@ -303,38 +303,29 @@ impl Checker<'_> {
                     return Ok(false);
                 }
                 let expected_state = self.state_clauses_from_obligations(env, obligations);
-                for req in &expected_state {
-                    let matched = match req {
-                        crate::StateClause::NoUp => {
-                            target_call.is_no_up() && !target_call.has_live_state()
-                        }
-                        crate::StateClause::Detach => {
-                            (target_call.is_no_up() || target_call.is_detach())
-                                && !target_call.has_live_state()
-                        }
-                        crate::StateClause::DetachMut => {
-                            (target_call.is_no_up()
-                                || target_call.is_detach()
-                                || target_call.is_detach_mut())
-                                && !target_call.has_live_state()
-                        }
-                        _ => target_call.state.iter().any(|actual| {
-                            !matches!(
-                                actual,
-                                crate::StateClause::NoUp
-                                    | crate::StateClause::Detach
-                                    | crate::StateClause::DetachMut
-                                    | crate::StateClause::DetachBindings(_)
-                            ) && Self::state_clause_fits(std::slice::from_ref(req), actual)
-                        }),
-                    };
-                    if !matched {
+                let req_detach = expected_state.contains(&crate::StateClause::Detach);
+                let req_no_up = expected_state.contains(&crate::StateClause::NoUp);
+                if req_no_up && (!target_call.is_no_up() || target_call.has_live_state()) {
+                    return Ok(false);
+                }
+                if req_detach && !(target_call.is_no_up() || target_call.is_detach()) {
+                    return Ok(false);
+                }
+                let expected_up_level = expected_state
+                    .iter()
+                    .filter_map(crate::StateClause::capture_level)
+                    .max();
+                if let Some(req_level) = expected_up_level {
+                    if target_call.capture_level() > req_level {
                         return Ok(false);
                     }
-                }
-                if !obligations.open_state
-                    && expected_state.is_empty()
-                    && (target_call.open_state || !target_call.state.is_empty())
+                    if req_level >= 2 && target_call.capture_level() < 2 {
+                        return Ok(false);
+                    }
+                } else if !obligations.open_state
+                    && ((expected_state.is_empty()
+                        && (target_call.open_state || !target_call.state.is_empty()))
+                        || (!req_no_up && target_call.has_live_state()))
                 {
                     return Ok(false);
                 }

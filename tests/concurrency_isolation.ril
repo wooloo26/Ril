@@ -125,7 +125,7 @@ fn touch(mut b: Box) @Yield -> () {
     Yield::emit()
     b.v += 1
 }
-fn bad(^mut b: Box) @Yield &^mut -> () {
+fn bad(^mut b: Box) @Yield -> () {
     touch(mut b)
     -- ^ E0523
 }
@@ -282,9 +282,9 @@ fn add_one(x: int) -> int { x + 1 }
 fn take_plain(f: fn(int) -> int) -> int { f(1) }
 fn take_detach(f: fn(int) &detach -> int) -> int { f(1) }
 fn take_no_up(f: fn(int) &no(up) -> int) -> int { f(1) }
-fn take_detach_mut(
-    a: fn() &detach(mut) -> int,
-    b: fn() &detach(mut) -> int,
+fn take_up_mut_detach(
+    via a: fn() &up(mut) &detach -> int,
+    via b: fn() &up(mut) &detach -> int,
 ) -> (int, int) {
     (a(), b())
 }
@@ -292,6 +292,7 @@ fn user_send<T>(x: T) &detach(x) -> () { let _ = x }
 
 meta let _ = Meta::assert(!Meta::is_thread_local(<fn(int) &no(up) -> int>))
 meta let _ = Meta::assert(!Meta::is_thread_local(<fn(int) &detach -> int>))
+meta let _ = Meta::assert(Meta::is_thread_local(<fn(int) &up(mut) &detach -> int>))
 meta let _ = Meta::assert(Meta::is_thread_local(<fn(int) -> int>))
 
 fn ok(f_noup: fn(int) &no(up) -> int, f_det: fn(int) &detach -> int) -> int {
@@ -305,9 +306,9 @@ fn ok(f_noup: fn(int) &no(up) -> int, f_det: fn(int) &detach -> int) -> int {
     let h = take_plain(f_det)
     let mut left = .{ var v: 1 }
     let mut right = .{ var v: 2 }
-    let (p, q) = take_detach_mut(\-> { left.v += 1; left.v }, \-> { right.v += 2; right.v })
+    let (p, q) = take_up_mut_detach(\-> { left.v += 1; left.v }, \-> { right.v += 2; right.v })
     let zero_cap: fn() &no(up) -> int = \-> 7
-    let (r, s) = take_detach_mut(zero_cap, zero_cap)
+    let (r, s) = take_up_mut_detach(zero_cap, zero_cap)
     user_send([1, 2, 3])
     a + b + c + d + e + g + h + p + q + r + s
 }
@@ -319,8 +320,8 @@ fn bad(f: fn() -> int) -> int {
     --          ^ E0534
 }
 
--- @case plain_fn_rejected_by_detach_mut_e0534 compile-fail E0534
-fn take_par(a: fn() &detach(mut) -> int, b: fn() &detach(mut) -> int) -> int { a() + b() }
+-- @case plain_fn_rejected_by_up_mut_detach_e0534 compile-fail E0534
+fn take_par(via a: fn() &up(mut) &detach -> int, via b: fn() &up(mut) &detach -> int) -> int { a() + b() }
 fn bad(f: fn() -> int) -> int {
     take_par(f, \-> 1)
     --       ^ E0534
@@ -333,25 +334,22 @@ fn bad(f: fn() &detach -> int) -> int {
     --         ^ E0534
 }
 
--- @case detach_mut_rejected_by_plain_e0534 compile-fail E0534
+-- @case up_mut_detach_rejected_by_plain_e0534 compile-fail E0534
 fn take_plain(f: fn() -> int) -> int { f() }
-fn bad(f: fn() &detach(mut) -> int) -> int {
+fn bad(f: fn() &up(mut) &detach -> int) -> int {
     take_plain(f)
     --         ^ E0534
 }
 
--- @case detach_mut_forbidden_in_let_annotation_e0538 compile-fail E0538
-fn bad() -> () {
-    let f: fn() &detach(mut) -> int = \-> 1
-    --          ^ E0538
-    let _ = f()
+-- @case legacy_detach_mut_rejected_e0120 compile-fail E0120
+fn bad(f: fn() &detach(mut) -> int) -> int {
+    --                 ^ E0120
+    f()
 }
 
--- @case detach_mut_forbidden_in_return_type_e0538 compile-fail E0538
-fn bad() -> fn() &detach(mut) -> int {
---               ^ E0538
-    \-> 1
-}
+-- @case up_shared_conflict_with_detach_e0538 compile-fail E0538
+fn bad(_f: fn() &up(^mut) &detach -> int) -> () {}
+--                        ^ E0538
 
 -- @case no_up_conflict_with_up_e0538 compile-fail E0538
 fn bad(_f: fn() &no(up) &up -> int) -> () {}
@@ -393,9 +391,9 @@ fn bad() -> int {
     -- ^ E0523
 }
 
--- @case user_detach_mut_rejects_aliased_param_e0523 compile-fail E0523
-fn user_par(a: fn() &detach(mut) -> int, b: fn() &detach(mut) -> int) -> int { a() + b() }
-fn bad(work: fn() &detach(mut) -> int) -> int {
+-- @case user_up_mut_detach_rejects_aliased_param_e0523 compile-fail E0523
+fn user_par(via a: fn() &up(mut) &detach -> int, via b: fn() &up(mut) &detach -> int) -> int { a() + b() }
+fn bad(via work: fn() &up(mut) &detach -> int) -> int {
     user_par(work, work)
     -- ^ E0523
 }

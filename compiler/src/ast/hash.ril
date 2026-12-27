@@ -144,12 +144,9 @@ fn mix_state_kind(mut h: Hasher, k: StateKind) -> () {
     mix(
         mut h,
         match k {
-            StateKind::Share -> 0
-            StateKind::Capture -> 1
-            StateKind::Environment -> 2
-            StateKind::Return -> 3
-            StateKind::NoUp -> 4
-            StateKind::Detach -> 5
+            StateKind::Environment -> 0
+            StateKind::NoUp -> 1
+            StateKind::Detach -> 2
         },
     )
 }
@@ -432,6 +429,12 @@ fn hash_signature(via ast: Ast, mut h: Hasher, sig: Signature) -> () {
     mix(mut h, len(srcs))
     recur in(let src, srcs) {
         mix_name(mut h, src)
+    }
+    let contained = sig.result_contained
+    mix(mut h, len(contained))
+    recur in(let (st, path), contained) {
+        hash_storage(ast, mut h, st)
+        hash_path(ast, mut h, path)
     }
     hash_opt_ty(ast, mut h, sig.result)
     hash_where_proofs(ast, mut h, sig.where_proofs)

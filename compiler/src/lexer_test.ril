@@ -89,7 +89,7 @@ fn bare_cr_is_rejected_with_e0105_and_bom_with_e0104() -> () {
 
 meta(Testing::Test)
 fn hybrid_atomic_splits_conflict_tokens_and_preserves_unambiguous_ops() -> () {
-    let src = make_src(4, "pkg/ops.ril", "<!<int, str>>==<!<int, str>> ^mut &^mut a??b a?.b\n")
+    let src = make_src(4, "pkg/ops.ril", "<!<int, str>>==<!<int, str>> ^mut &up a??b a?.b\n")
     let tokens = Testing::ok(Lexer::lex(src))
     let mut kinds: []Kind = []
     recur in(let tok, tokens) {
@@ -119,8 +119,7 @@ fn hybrid_atomic_splits_conflict_tokens_and_preserves_unambiguous_ops() -> () {
         Kind::Caret,
         Kind::Keyword(Kw::Mut),
         Kind::Amp,
-        Kind::Caret,
-        Kind::Keyword(Kw::Mut),
+        Kind::Ident(IdentKind::Value),
         Kind::Ident(IdentKind::Value),
         Kind::Question,
         Kind::Question,
@@ -132,7 +131,7 @@ fn hybrid_atomic_splits_conflict_tokens_and_preserves_unambiguous_ops() -> () {
     ]
     Testing::eq(ref kinds, expected)
     Testing::eq(Token::sigil_modifier_at(tokens, src, 17), Some((SigilModifier::SharedMut, 2)))
-    Testing::eq(Token::sigil_modifier_at(tokens, src, 19), Some((SigilModifier::StateSharedMut, 3)))
+    Testing::eq(Token::sigil_modifier_at(tokens, src, 19), Some((SigilModifier::StateUp, 2)))
 }
 
 meta(Testing::Test)
@@ -218,7 +217,8 @@ fn directives_and_deterministic_prng_cst_reconstruct_are_lossless() -> () {
         "let ",
         "mut ",
         "^mut ",
-        "&^mut ",
+        "&up ",
+        "&detach ",
         "pkg ",
         "sub ",
         "type ",

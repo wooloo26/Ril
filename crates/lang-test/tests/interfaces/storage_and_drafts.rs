@@ -89,7 +89,7 @@ pub fn append_variable(mut items: []Action, times: int) -> () {
     }
     Array::push(mut items, freeze)
 }
-pub fn extender(^mut items: []Action) &capture &^mut &return(^mut items) -> new Extend {
+pub fn extender(^mut items: []Action) -> new(^mut items) Extend {
     \-> { Array::push(mut items, count); Array::push(mut items, freeze) }
 }
 "#;
@@ -338,7 +338,7 @@ fn clone_rejects_live_callable_state_from_an_imported_factory() {
     let source = br#"
 pub eff Clock { fn now() -> int; fn tick() -> int }
 pub fn now() @Clock -> int { Clock::now() }
-pub fn make() &capture -> new fn() &up -> int {
+pub fn make() -> new fn() &up -> int {
     var counter = 0
     counter = 1
     \-> { counter += 1; counter }
@@ -617,14 +617,14 @@ pub fn forward_items(base: Pair, edit: EditItems) -> Pair {
 pub fn forwarder() -> fn(Pair, Update) -> Pair {
     \base: Pair, edit: Update -> derive(base, draft) { edit(mut draft.left) }
 }
-pub fn updater(first: Action) &capture &return(first) -> Update {
+pub fn updater(first: Action) -> Update {
     \mut left: []Action -> { Array::push(mut left, first); Array::push(mut left, freeze) }
 }
 pub fn finished() -> Pair {
     let shared = [count]
     derive(Pair.{ left: shared, right: shared }, draft) { extend(mut draft.left) }
 }
-pub fn slot_updater(^mut slot: Slot, action: Action) &capture &^mut &return(^mut slot, action) -> new StateUpdate {
+pub fn slot_updater(^mut slot: Slot, action: Action) -> new(^mut slot, action) StateUpdate {
     \mut draft: []int -> { Array::push(mut draft, 2); slot.action = action }
 }
 pub fn edit_slot(mut slot: Slot, action: Action) -> []int {
@@ -647,13 +647,13 @@ pub fn forward_state(base: []int, mut edit: StateUpdate) -> []int {
         forwarding.entry.clone(),
         br#"
 use library/updates
-pub fn updater(first: Updates::Action) &capture &return(first) -> Updates::Update {
+pub fn updater(first: Updates::Action) -> Updates::Update {
     Updates::updater(first)
 }
 pub fn forward(base: Updates::Pair, edit: Updates::Update) -> Updates::Pair {
     Updates::forward(base, edit)
 }
-pub fn slot_updater(^mut slot: Updates::Slot, action: Updates::Action) &capture &^mut &return(^mut slot, action) -> new Updates::StateUpdate {
+pub fn slot_updater(^mut slot: Updates::Slot, action: Updates::Action) -> new(^mut slot, action) Updates::StateUpdate {
     Updates::slot_updater(^mut slot, action)
 }
 "#
@@ -852,7 +852,7 @@ fn detach_and_no_up_state_clauses_survive_separate_compilation() {
     let source = br#"
 pub fn run_noup(f: fn(int) &no(up) -> int) -> int { f(1) }
 pub fn run_detach(f: fn() &detach -> int) -> int { f() }
-pub fn run_par(a: fn() &detach(mut) -> int, b: fn() &detach(mut) -> int) -> int { a() + b() }
+pub fn run_par(via a: fn() &up(mut) &detach -> int, via b: fn() &up(mut) &detach -> int) -> int { a() + b() }
 pub fn send_detached<T>(x: T) &detach(x) -> () { let _ = x }
 "#;
     let mut provider = VirtualPackage::new(Unit::Lib);
@@ -878,8 +878,8 @@ pub fn send_detached<T>(x: T) &detach(x) -> () { let _ = x }
     assert!(
         decoded.functions["pkg/detach_iface.ril::run_par"]
             .signature
-            .contains("&detach(mut)"),
-        "expected &detach(mut) in interface: {:?}",
+            .contains("&up(mut) &detach"),
+        "expected &up(mut) &detach in interface: {:?}",
         decoded.functions["pkg/detach_iface.ril::run_par"].signature
     );
     assert!(
@@ -898,7 +898,7 @@ pub fn send_detached<T>(x: T) &detach(x) -> () { let _ = x }
         br#"
 pub fn run_noup(f: fn(int) &no(up) -> int) -> int { f(1) }
 pub fn run_detach(f: fn() &detach -> int) -> int { f() }
-pub fn run_par(a: fn() &detach(mut) -> int, b: fn() &detach(mut) -> int) -> int { a() + b() }
+pub fn run_par(via a: fn() &up(mut) &detach -> int, via b: fn() &up(mut) &detach -> int) -> int { a() + b() }
 pub fn send_detached<T>(x: T) -> () { let _ = x }
 "#
         .to_vec(),

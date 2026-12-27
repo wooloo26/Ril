@@ -831,7 +831,13 @@ fn analyze_with_mode_inner(
                     span,
                     "via application requires shared writable reception",
                 );
-            } else if summary.writes.contains(&index) && matches!(mode, Input::Plain | Input::Ref) {
+            } else if summary.writes.contains(&index)
+                && matches!(mode, Input::Plain | Input::Ref)
+                && !matches!(
+                    analyzer.ty(span).base_ty(),
+                    Ty::Callable(cb) if !cb.has_writable_up() && !cb.open_state
+                )
+            {
                 analyzer.error(
                     Code::E0520,
                     span,
@@ -1508,7 +1514,7 @@ mod stdlib_verification_tests {
              \x20   ^mut bump: fn(int) &up -> (),\n\
              \x20   ^mut spin: fn() &up -> int,\n\
              }\n\
-             fn make_handle() &capture -> new Handle {\n\
+             fn make_handle() -> new Handle {\n\
              \x20   let mut st = State.{ n: 1 }\n\
              \x20   Handle.{ read: ref read, bump: ^mut bump, spin: ^mut spin }\n\
              where\n\
@@ -1589,12 +1595,12 @@ mod stdlib_verification_tests {
     fn inline_closure_factory_fields_track_termination_and_guard_hof_callbacks() {
         let src = "type State = .{ var n: int }\n\
              type Handle = .{\n\
-             \x20   fn read() &up(ref) -> int,\n\
-             \x20   fn bump(d: int) &up(^mut) -> (),\n\
-             \x20   fn spin() &up(^mut) -> int,\n\
+             \x20   ref fn read() -> int,\n\
+             \x20   ^mut fn bump(d: int) -> (),\n\
+             \x20   ^mut fn spin() -> int,\n\
              \x20   fn apply(cb: fn() -> int) -> int,\n\
              }\n\
-             fn make_handle() &capture -> new Handle {\n\
+             fn make_handle() -> new Handle {\n\
              \x20   let mut st = State.{ n: 1 }\n\
              \x20   Handle.{\n\
              \x20       read: ref \\-> st.n,\n\

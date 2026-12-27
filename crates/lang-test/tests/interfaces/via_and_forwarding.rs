@@ -294,7 +294,7 @@ pub fn varying_batch(flag: bool) -> new []!<int, str> {
 }
 pub fn lookup_table() -> new [str: !<int, str>] { ["first": get(1), "second": get(2)] }
 pub type Key = .{ id: int }
-pub fn all_keys(table: [[]int: int]) &return(table) -> new [][]int { Map::keys(table) }
+pub fn all_keys(table: [[]int: int]) -> new(table) [][]int { Map::keys(table) }
 pub fn first_key(table: [Key: int]) -> ?Key {
     let ks = Map::keys(table)
     if len(ks) > 0 { Some(ks[0]) } else { None }
@@ -425,7 +425,7 @@ fn recursive_allocation_graphs_survive_interface_replay() {
 pub type Node(.{ var value: int, var ^mut next: ?Node })
 pub type Shelf = .{ var mut head: Node }
 pub type Pair = .{ var ^mut left: Node, var ^mut right: Node }
-pub fn build(^mut tail: Node, count: int) &^mut &return(^mut tail) -> new Node {
+pub fn build(^mut tail: Node, count: int) -> new(^mut tail) Node {
     var ^mut head = tail
     recur 0..count as i..end {
         if i < end {
@@ -438,22 +438,22 @@ pub fn build(^mut tail: Node, count: int) &^mut &return(^mut tail) -> new Node {
     head.value += 1
     Node::(.{ value: 0, next: Some(^mut head) })
 }
-pub fn store(mut shelf: Shelf, ^mut tail: Node, count: int) &^mut -> () {
+pub fn store(mut shelf: Shelf, ^mut tail: Node, count: int) -> () {
     shelf.head = build(^mut tail, count)
 }
-pub fn publish(mut pair: Pair, ^mut tail: Node, count: int) &^mut -> () {
+pub fn publish(mut pair: Pair, ^mut tail: Node, count: int) -> () {
     let mut head = build(^mut tail, count)
     head.value += 1
     pair.left = ^mut head
     pair.right = ^mut head
 }
-pub fn through(via action: fn(via Node) @& -> via Node, ^mut tail: Node, count: int) &^mut -> via Node {
+pub fn through(via action: fn(via Node) @& -> via Node, ^mut tail: Node, count: int) -> via Node {
     action(build(^mut tail, count))
 }
-pub fn relay(via action: fn(via Node) @& -> via Node, ^mut tail: Node, count: int) &^mut -> via Node {
+pub fn relay(via action: fn(via Node) @& -> via Node, ^mut tail: Node, count: int) -> via Node {
     through(action, ^mut tail, count)
 }
-pub fn choose(via action: fn(via Node) @& -> via Node, ^mut tail: Node, count: int, first: bool) &^mut -> via Node {
+pub fn choose(via action: fn(via Node) @& -> via Node, ^mut tail: Node, count: int, first: bool) -> via Node {
     if first { action(build(^mut tail, count)) } else { action(build(^mut tail, count)) }
 }
 "#;
@@ -673,7 +673,7 @@ pub type Cell = Model::Cell
 pub type Shelf = Model::Shelf
 pub type ReadShelf = .{ var ref item: Cell }
 pub fn store_ref(ref source: Cell, mut shelf: ReadShelf) -> () { shelf.item = source }
-pub fn replace(mut shelf: Shelf, ^mut next: Cell) &^mut -> ref(shelf) Cell {
+pub fn replace(mut shelf: Shelf, ^mut next: Cell) -> ref(shelf) Cell {
     let ref previous = ref shelf.item
     shelf.item = ^mut next
     previous
@@ -714,7 +714,7 @@ pub fn change_member(mut shelf: .{ var tag: int, via item: Cell }) -> () { shelf
     for (source, expected) in [
         (
             r#"
-fn replace_and_read(mut shelf: Store::Shelf, ^mut next: Store::Cell) &^mut -> ref(next) Store::Cell {
+fn replace_and_read(mut shelf: Store::Shelf, ^mut next: Store::Cell) -> ref(next) Store::Cell {
     let replace = Store::replace
     let ref previous = replace(mut shelf, ^mut next)
     if previous.count < 0 { panic("neg") }
@@ -749,7 +749,7 @@ fn relay(mut source: Store::Cell, mut shelf: Store::ReadShelf) -> () {
         ),
         (
             r#"
-fn after_call(mut shelf: Store::Shelf, ^mut next: Store::Cell) &^mut -> ref(next) Store::Cell {
+fn after_call(mut shelf: Store::Shelf, ^mut next: Store::Cell) -> ref(next) Store::Cell {
     Store::replace(mut shelf, ^mut next)
 }
 "#,
@@ -757,7 +757,7 @@ fn after_call(mut shelf: Store::Shelf, ^mut next: Store::Cell) &^mut -> ref(next
         ),
         (
             r#"
-fn replace_twice(mut shelf: Store::Shelf, ^mut discarded: Store::Cell, ^mut next: Store::Cell) &^mut -> () {
+fn replace_twice(mut shelf: Store::Shelf, ^mut discarded: Store::Cell, ^mut next: Store::Cell) -> () {
     shelf.item = ^mut discarded
     let _ = Store::replace(mut shelf, ^mut next)
 }

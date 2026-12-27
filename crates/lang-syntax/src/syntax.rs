@@ -394,10 +394,7 @@ pub struct Obligations {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StateKind {
-    Share,
-    Capture,
     Environment,
-    Return,
     NoUp,
     Detach,
 }
@@ -483,6 +480,7 @@ pub struct Signature {
     pub result_mode: Mode,
     pub result_mode_span: Option<Span>,
     pub result_sources: Vec<Name>,
+    pub result_contained: Vec<(Storage, Path)>,
     pub result: Option<TypeId>,
     pub where_proofs: Vec<WhereProof>,
 }

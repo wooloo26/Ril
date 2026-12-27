@@ -122,7 +122,7 @@ pub fn contains(haystack: str, needle: str, msg: str = "") @gc -> () {
 }
 
 -- Inspects and unwraps `Ok(value)`, failing the test on `Err(err)`.
-pub fn ok<T, E>(via res: !<T, E>, msg: str = "") @gc &return(res) -> via T {
+pub fn ok<T, E>(via res: !<T, E>, msg: str = "") @gc -> via T {
     match res {
         Ok(v) -> v
         Err(e) -> {
@@ -134,7 +134,7 @@ pub fn ok<T, E>(via res: !<T, E>, msg: str = "") @gc &return(res) -> via T {
 }
 
 -- Inspects and unwraps `Err(err)`, failing the test on `Ok(value)`.
-pub fn err<T, E>(via res: !<T, E>, msg: str = "") @gc &return(res) -> via E {
+pub fn err<T, E>(via res: !<T, E>, msg: str = "") @gc -> via E {
     match res {
         Ok(v) -> {
             let detail = String::repr(v)
@@ -146,7 +146,7 @@ pub fn err<T, E>(via res: !<T, E>, msg: str = "") @gc &return(res) -> via E {
 }
 
 -- Unwraps `Some(value)`, failing the test on `None`.
-pub fn some<T>(via opt: ?T, msg: str = "") @gc &return(opt) -> via T {
+pub fn some<T>(via opt: ?T, msg: str = "") @gc -> via T {
     opt ?? panic("{fail_header("some", msg)}: expected Some, got None")
 }
 
@@ -160,9 +160,9 @@ pub fn none<T>(via opt: ?T, msg: str = "") @gc -> () {
 }
 
 -- Verifies that invoking pure `action` panics with a message containing `expected_substring`.
--- Supports capturing deeply immutable `let` bindings (`&capture`). For `@io` panic tests,
+-- Supports capturing deeply immutable `let` bindings. For `@io` panic tests,
 -- attach `meta(Testing::Test, Testing::should_panic("..."))` to the test function.
-pub fn panics(action: fn() &capture -> (), expected_substring: str = "") @gc -> () {
+pub fn panics(action: fn() -> (), expected_substring: str = "") @gc -> () {
     match Panic::recover(\-> action()) {
         Ok(_) -> panic("expected panic containing '{expected_substring}', but action succeeded")
         Err(Panic::Error::Panicked(report)) -> {

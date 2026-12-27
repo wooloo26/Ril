@@ -10,7 +10,7 @@ use lang_syntax::syntax::{
     Ast, Condition, ConditionItem, Expr, ExprId, GuardArm, Mode, Pattern, StmtId, StmtKind,
 };
 
-use crate::{StateClause, Ty, TypedProgram, Value};
+use crate::{Ty, TypedProgram, Value};
 
 /// Maximum compile-time element count eligible for stack-slot array allocation (`[N]T`).
 pub const MAX_STACK_ARRAY_LEN: usize = 8192;
@@ -478,12 +478,9 @@ impl TypedProgram {
         let Some(sig) = callee_sig else {
             return false;
         };
-        let retains_or_returns = sig.state.iter().any(|s| {
-            matches!(
-                s,
-                StateClause::Capture | StateClause::Return(_) | StateClause::Share
-            )
-        });
+        let retains_or_returns = !sig.return_contained.is_empty()
+            || sig.has_shared_param()
+            || matches!(sig.result.base_ty(), Ty::Callable(_));
         if retains_or_returns {
             return false;
         }

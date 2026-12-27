@@ -143,7 +143,7 @@ use std/testing::assert
 
         fn make_box() -> new Box { .{ var v: 7 } }
         fn take_plain(f: fn() -> Box) -> int { f().v }
-        fn make_ref_reader(ref b: Box) &capture &return(ref b) -> new fn() &up(ref) -> int { \-> b.v }
+        fn make_ref_reader(ref b: Box) -> new(ref b) fn() &up(ref) -> int { \-> b.v }
         fn take_up(mut f: fn() &up -> int) -> int { f() }
         fn ref_alias(ref a: Box, ref b: Box = a) -> int { b.v }
         fn take_eff(f: fn() @Tag -> int) -> bool {
@@ -184,7 +184,7 @@ use std/testing::assert
 
     for (src, stage, code) in [
         (
-            "type Box = .{ var v: int }\neff E { fn op(x: Box) -> () }\nfn bad(x: Box) &capture -> () { let _ = x }\nfn main() -> () { with E::op = bad; E::op(.{ v: 1 }) }\n",
+            "fn take_noup(f: fn() &no(up) -> ()) -> () { f() }\nfn bad(f: fn() &up(ref) -> ()) -> () { take_noup(f) }\nfn main() -> () {}\n",
             Stage::Type,
             Code::E0534,
         ),

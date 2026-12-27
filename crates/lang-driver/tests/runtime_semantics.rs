@@ -498,7 +498,7 @@ type CounterHandle = .{
     ^mut add3: fn(int, int, int) &up -> int,
 }
 
-fn new_counter() &capture -> new CounterHandle {
+fn new_counter() -> new CounterHandle {
     let mut state = .{ var acc: 0 }
     CounterHandle.{ get: ref get, add: add, add3: add3 }
 where
@@ -539,7 +539,7 @@ type WideHandle = .{
     ^mut bump: fn(int) &up -> (),
 }
 
-fn new_wide() &capture -> new WideHandle {
+fn new_wide() -> new WideHandle {
     let mut st = .{ var v: 1 }
     WideHandle.{
         a: ref fa,

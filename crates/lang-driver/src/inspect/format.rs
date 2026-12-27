@@ -15,7 +15,7 @@ use lang_ty::{Callable, Ty, TypedProgram};
 use super::{FileIndex, InspectDiagnostic, InspectLabel, SymbolFact, WitnessStepJson};
 
 /// Shared helper for `lang-lsp`: renders a named function's signature with parameter names
-/// and expanded `&mut(p1, p2)` / `&^mut(p)` annotations when `Analysis` is available.
+/// and return containment annotations when `Analysis` is available.
 pub fn format_expanded_signature(
     typed: &TypedProgram,
     analysis: Option<&Analysis>,
@@ -118,34 +118,35 @@ pub fn format_expanded_signature(
         out.push(')');
     }
 
-    // State (expand `&mut` and `&^mut` using `Summary` when available!)
+    // State
     if callable.open_state {
         out.push_str(" &");
     }
-    let summary = analysis.and_then(|a| a.summaries.get(&def_id));
-    let shared_names = summary
-        .map(|s| formal_names(&param_names, &s.retained))
-        .unwrap_or_default();
-
+    let _ = analysis;
     for clause in &callable.state {
         out.push_str(" &");
-        if matches!(clause, lang_ty::StateClause::Share) && !shared_names.is_empty() {
-            out.push_str("^mut(");
-            out.push_str(&shared_names.join(", "));
-            out.push(')');
-        } else {
-            let _ = std::fmt::Write::write_fmt(&mut out, format_args!("{clause}"));
-        }
+        let _ = std::fmt::Write::write_fmt(&mut out, format_args!("{clause}"));
     }
 
     out.push_str(" -> ");
-    match callable.result_mode {
-        Mode::Plain => {}
-        Mode::Ref => out.push_str("ref "),
-        Mode::Mut => out.push_str("mut "),
-        Mode::Shared => out.push_str("^mut "),
-        Mode::New => out.push_str("new "),
-        Mode::Via => out.push_str("via "),
+    if callable.result_mode == Mode::New && !callable.return_contained.is_empty() {
+        out.push_str("new(");
+        for (i, b) in callable.return_contained.iter().enumerate() {
+            if i > 0 {
+                out.push_str(", ");
+            }
+            let _ = std::fmt::Write::write_fmt(&mut out, format_args!("{b}"));
+        }
+        out.push_str(") ");
+    } else {
+        match callable.result_mode {
+            Mode::Plain => {}
+            Mode::Ref => out.push_str("ref "),
+            Mode::Mut => out.push_str("mut "),
+            Mode::Shared => out.push_str("^mut "),
+            Mode::New => out.push_str("new "),
+            Mode::Via => out.push_str("via "),
+        }
     }
     out.push_str(&callable.result.display(&typed.hir).to_string());
     if let Some((file, fun)) = ast_fun {
@@ -165,7 +166,7 @@ fn compact_span_source(file: &lang_hir::File, span: lang_source::span::Span) -> 
     (!compact.is_empty()).then_some(compact)
 }
 
-/// Shared helper for `lang-lsp`: extracts parameter names written by `&mut` (and `&^mut`).
+/// Shared helper for `lang-lsp`: extracts parameter names written or retained by the function.
 pub fn expanded_mut_params(
     typed: &TypedProgram,
     analysis: &Analysis,

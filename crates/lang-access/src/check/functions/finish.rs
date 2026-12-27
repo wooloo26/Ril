@@ -121,66 +121,7 @@ impl Analyzer<'_> {
         summary.normalize_invocations();
         let name = fun.owner;
         let sig = &fun.declared;
-        let exercised = |slots: &[usize]| {
-            slots.iter().any(|&i| {
-                fun.formals
-                    .get(i)
-                    .and_then(|decl| *decl)
-                    .is_some_and(|span| !fun.via.contains(&span))
-            })
-        };
         let fn_syntax = self.function_syntax(fun.id);
-        for (state, actual, ast_kind) in [
-            (
-                ty::StateClause::Share,
-                exercised(&summary.retained),
-                StateKind::Share,
-            ),
-            (
-                ty::StateClause::Capture,
-                summary.captures,
-                StateKind::Capture,
-            ),
-        ] {
-            let declared = sig.state.contains(&state);
-            if actual && !declared {
-                let mut diag =
-                    Diagnostic::error(Code::E0510, name, format!("missing &{state} obligation"));
-                if state == ty::StateClause::Share {
-                    for &slot_idx in &summary.retained {
-                        if let Some(Some(param_span)) = fun.formals.get(slot_idx)
-                            && !fun.via.contains(param_span)
-                            && *param_span != name
-                        {
-                            diag = diag.with_label(
-                                *param_span,
-                                "shared '^mut' parameter retained by this function",
-                            );
-                        }
-                    }
-                }
-                diag = diag.with_help(format!(
-                    "add '&{state}' to the signature (or run `ril fix --signatures`)"
-                ));
-                self.diagnostics.push(diag);
-            } else if !actual && declared && fun.via.is_empty() {
-                let mut diag =
-                    Diagnostic::error(Code::E0529, name, format!("unused &{state} obligation"));
-                if let Some(syntax) = fn_syntax
-                    && let Some(clause) = syntax
-                        .signature
-                        .obligations
-                        .state
-                        .iter()
-                        .find(|c| c.kind == ast_kind)
-                    && clause.span != name
-                {
-                    diag = diag.with_label(clause.span, "unused state clause declared here");
-                }
-                diag = diag.with_help(format!("remove '&{state}' from the signature"));
-                self.diagnostics.push(diag);
-            }
-        }
         for effect in &summary.effects {
             if !sig
                 .effects

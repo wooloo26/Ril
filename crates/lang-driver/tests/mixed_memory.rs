@@ -501,7 +501,7 @@ use std/testing::assert
 
 type Point = .{ x |> U32, y |> U32, w: f64 }
 
-fn make_builder(x |> U32, w: f64) @no(gc) &capture -> fn(int |> U32) @no(gc) -> Point {
+fn make_builder(x |> U32, w: f64) @no(gc) -> fn(int |> U32) @no(gc) -> Point {
     \y -> .{ x, y, w: w + Numeric::to_float<f64>(y) }
 }
 

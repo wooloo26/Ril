@@ -476,7 +476,7 @@ impl Checker<'_> {
                 && !sig.open_state
                 && !sig.has_live_up()
                 && !sig.has_open_effect_or_state_param()
-                && !sig.state.contains(&crate::StateClause::Share)
+                && !sig.has_shared_param()
                 && !args.iter().any(|(m, _)| *m == Mode::Shared);
             let mut_args: Vec<(usize, ExprId)> = args
                 .iter()

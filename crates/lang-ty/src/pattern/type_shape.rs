@@ -579,19 +579,18 @@ impl Checker<'_> {
                 }
                 for clause in &obligations.state {
                     let invalid = match clause.kind {
-                        lang_syntax::syntax::StateKind::Return => true,
                         lang_syntax::syntax::StateKind::Environment
                         | lang_syntax::syntax::StateKind::Detach => clause
                             .bindings
                             .iter()
                             .any(|(_, path)| !path.segments.is_empty()),
-                        _ => false,
+                        lang_syntax::syntax::StateKind::NoUp => false,
                     };
                     if invalid {
                         self.error(
                             Code::E0538,
                             clause.span,
-                            "callable type pattern cannot name '&up(...)', '&detach(...)', or '&return(...)' bindings",
+                            "callable type pattern cannot name '&up(...)' or '&detach(...)' bindings",
                         );
                     }
                 }

@@ -200,7 +200,7 @@ fn bad() -> () {
 type BadEff(@io)
 
 -- @case type_decl_forbids_state_annotation_e0331 compile-fail E0331
-type BadState(&^mut)
+type BadState(&up)
 
 -- @case sum_variant_forbids_effect_annotation_e0332 compile-fail E0332
 type BadSum {

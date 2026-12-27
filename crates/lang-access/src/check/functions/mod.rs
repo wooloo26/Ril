@@ -24,29 +24,6 @@ impl Analyzer<'_> {
         let Some(body) = fun.body else {
             if self.program.hir.is_decl_fn(id) {
                 self.done.insert(id);
-                let has_shared_param = fun.signature.params.iter().any(|p| p.mode == Mode::Shared);
-                let has_share_clause = fun
-                    .signature
-                    .obligations
-                    .state
-                    .iter()
-                    .any(|c| c.kind == StateKind::Share);
-                if has_shared_param
-                    && !has_share_clause
-                    && fun.signature.result_mode != Mode::Shared
-                {
-                    self.error(
-                        Code::E0510,
-                        fun.name.span,
-                        "decl function taking a '^mut' parameter must declare '&^mut'",
-                    );
-                } else if !has_shared_param && has_share_clause {
-                    self.error(
-                        Code::E0529,
-                        fun.name.span,
-                        "decl function declares '&^mut' without any '^mut' parameter",
-                    );
-                }
             }
             return;
         };
@@ -445,9 +422,7 @@ impl Analyzer<'_> {
         self.register_member_axes(&member_axes);
         ctx.member_via = !member_axes.is_empty();
         for clause in &fun.signature.obligations.state {
-            if matches!(clause.kind, StateKind::Environment | StateKind::Return)
-                && clause.bindings.is_empty()
-            {
+            if clause.kind == StateKind::Environment && clause.bindings.is_empty() {
                 self.error(
                     Code::E0538,
                     clause.span,
@@ -835,11 +810,8 @@ impl Analyzer<'_> {
 
     pub(in crate::check) fn declared_sources(&self, signature: &Signature) -> Vec<(Access, Span)> {
         signature
-            .obligations
-            .state
+            .result_contained
             .iter()
-            .filter(|clause| clause.kind == StateKind::Return)
-            .flat_map(|clause| &clause.bindings)
             .filter_map(|(storage, path)| {
                 self.declaration(path.span)
                     .map(|span| (Access::from_mode(storage.mode), span))

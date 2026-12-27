@@ -163,12 +163,7 @@ impl Lowering<'_> {
                 hir.effect_by_label(eff)
                     .is_some_and(|eid| hir.is_ffi_async_effect(eid))
             });
-            retains_shared = def.stmt.is_some_and(|stmt_id| {
-                matches!(
-                    &hir.file(def.name.span.file).ast.stmt(stmt_id).value.kind,
-                    StmtKind::Function(f) if f.signature.obligations.state.iter().any(|c| c.kind == lang_syntax::syntax::StateKind::Share)
-                )
-            });
+            retains_shared = call.has_shared_param();
             let param_meta: Vec<(String, Option<DefinitionId>)> = def
                 .stmt
                 .and_then(|stmt_id| {
@@ -201,12 +196,6 @@ impl Lowering<'_> {
                 })
                 .unwrap_or_default();
 
-            let retains_capture = def.stmt.is_some_and(|stmt_id| {
-                matches!(
-                    &hir.file(def.name.span.file).ast.stmt(stmt_id).value.kind,
-                    StmtKind::Function(f) if f.signature.obligations.state.iter().any(|c| c.kind == lang_syntax::syntax::StateKind::Capture)
-                )
-            });
             for (idx, param) in call.parameters.iter().enumerate() {
                 if param.is_meta {
                     continue;
@@ -216,11 +205,8 @@ impl Lowering<'_> {
                     .cloned()
                     .unwrap_or_else(|| (format!("arg{idx}"), None));
                 let mode = ffi_mode(param.mode);
-                let mut schema = self.lower_ffi_schema(
-                    &param.ty,
-                    mode == FfiMode::Shared || retains_capture,
-                    &mut HashSet::new(),
-                );
+                let mut schema =
+                    self.lower_ffi_schema(&param.ty, mode == FfiMode::Shared, &mut HashSet::new());
                 if let Some(pid) = pdef
                     && let Some(&(lo, hi)) = self.typed.proofs.param_int_bounds.get(&pid)
                 {

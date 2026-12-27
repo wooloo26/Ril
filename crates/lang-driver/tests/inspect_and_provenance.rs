@@ -643,7 +643,7 @@ where
 
 type SharedBox = .{ ^mut items: []int }
 
-fn shared_drain_probe(^mut xs: []int) &^mut &return(^mut xs) -> new SharedBox {
+fn shared_drain_probe(^mut xs: []int) -> new(^mut xs) SharedBox {
     recur @diverge {
         if let Some(_) = Array::pop(mut xs) {
             recur()

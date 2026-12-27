@@ -88,7 +88,7 @@ type Controls = .{ ^mut select: Writer, ^mut store: Writer }
 fn out_val(o: Out) -> int { match o { Out::Frozen(s) -> s.item.count + 100; Out::Count(n) -> n } }
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
-fn controls(^mut slot: Slot, initial: Action) &capture &^mut &return(^mut slot, initial) -> new Controls {
+fn controls(^mut slot: Slot, initial: Action) -> new(^mut slot, initial) Controls {
     var action: Action = count
     action = initial
     Controls.{ select: \-> { action = count }, store: \-> { slot.action = action } }
@@ -369,7 +369,7 @@ fn main() -> () {
 type Cell = .{ var count: int }
 type Pair = .{ ^mut left: Cell, ^mut right: Cell }
 fn edit(mut cell: Cell) -> () { cell.count += 1 }
-fn retain(^mut left: Cell, ^mut right: Cell) &^mut &return(^mut left, ^mut right) -> new Pair {
+fn retain(^mut left: Cell, ^mut right: Cell) -> new(^mut left, ^mut right) Pair {
     edit(mut left)
     Pair.{ left: ^mut left, right: ^mut right }
 }
@@ -484,7 +484,7 @@ fn main() -> () { assert(read(80) == 78) }
 
 -- @case callback_forwarded_chain_keeps_the_callers_tail run-pass backend=both
 type Link(.{ var value: int, var ^mut next: ?Link })
-fn build(^mut tail: Link, count: int) &^mut &return(^mut tail) -> new Link {
+fn build(^mut tail: Link, count: int) -> new(^mut tail) Link {
     var ^mut head = tail
     recur 0..count as i..end {
         if i < end {
@@ -497,7 +497,7 @@ fn build(^mut tail: Link, count: int) &^mut &return(^mut tail) -> new Link {
     head.value += 1
     Link::(.{ value: 0, next: Some(^mut head) })
 }
-fn forward(via action: fn(via Link) @& -> via Link, ^mut tail: Link, count: int) &^mut -> via Link {
+fn forward(via action: fn(via Link) @& -> via Link, ^mut tail: Link, count: int) -> via Link {
     action(build(^mut tail, count))
 }
 fn identity(via chain: Link) -> via Link { chain }
@@ -628,7 +628,7 @@ fn main() -> () {
 -- @case returned_storage_preserves_the_final_shared_member run-pass backend=both
 type Cell = .{ var count: int }
 type Shelf = .{ var ^mut item: Cell }
-fn make(^mut source: Cell) &^mut &return(^mut source) -> new Shelf {
+fn make(^mut source: Cell) -> new(^mut source) Shelf {
     let mut shelf = Shelf.{ item: ^mut Cell.{ count: 0 } }
     shelf.item = ^mut source
     shelf
@@ -644,7 +644,7 @@ fn main() -> () {
 -- @case callee_store_keeps_prepared_return_source_and_updates_the_caller run-pass backend=both
 type Cell = .{ var count: int }
 type Shelf = .{ var ^mut item: Cell }
-fn replace(mut shelf: Shelf, ^mut next: Cell) &^mut -> ref(shelf) Cell {
+fn replace(mut shelf: Shelf, ^mut next: Cell) -> ref(shelf) Cell {
     let ref previous = ref shelf.item
     shelf.item = ^mut next
     previous
@@ -673,13 +673,13 @@ fn main() -> () {
     saved.count += 1
     assert(previous.count == 2 && next.count == 42)
     where
-        fn publish(^mut source: Cell) &up(var ^mut saved) &^mut -> () { saved = ^mut source }
+        fn publish(^mut source: Cell) &up(var ^mut saved) -> () { saved = ^mut source }
 }
 
 -- @case recursive_store_preserves_the_call_entry_view run-pass backend=both
 type Cell = .{ var count: int }
 type Shelf = .{ var ^mut item: Cell }
-fn replace(mut shelf: Shelf, ^mut next: Cell, depth: int) &^mut -> ref(shelf) Cell {
+fn replace(mut shelf: Shelf, ^mut next: Cell, depth: int) -> ref(shelf) Cell {
     if depth > 0 { replace(mut shelf, ^mut next, depth - 1) }
     else {
         let ref previous = ref shelf.item
@@ -716,7 +716,7 @@ fn main() -> () {
 -- @case named_callable_alias_keeps_the_entry_view_and_writes_the_caller_slot run-pass backend=both
 type Cell = .{ var count: int }
 type Shelf = .{ var ^mut item: Cell }
-fn replace(mut shelf: Shelf, ^mut next: Cell) &^mut -> ref(shelf) Cell {
+fn replace(mut shelf: Shelf, ^mut next: Cell) -> ref(shelf) Cell {
     let ref previous = ref shelf.item
     shelf.item = ^mut next
     previous
@@ -1302,10 +1302,10 @@ fn main() -> () {
 -- @case via_forwarding_propagates_shared_retention_to_the_caller run-pass backend=both
 type Cell = .{ var count: int }
 type Shelf = .{ var ^mut item: Cell }
-fn store(^mut value: Cell, mut shelf: Shelf) &^mut -> () {
+fn store(^mut value: Cell, mut shelf: Shelf) -> () {
     shelf.item = ^mut value
 }
-fn relay(^mut value: Cell, mut shelf: Shelf) &^mut -> () {
+fn relay(^mut value: Cell, mut shelf: Shelf) -> () {
     store(^mut value, mut shelf)
 }
 fn main() -> () {
@@ -2220,7 +2220,7 @@ fn classify_float(x: f64, lo: f64, hi: f64) -> str {
     }
 }
 
-fn make_range_checker(n: int) &capture -> fn(int) -> bool {
+fn make_range_checker(n: int) -> fn(int) -> bool {
     \x -> match x {
         0..n -> true
         _ -> false

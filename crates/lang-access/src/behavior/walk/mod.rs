@@ -594,7 +594,7 @@ impl<'a> Collector<'a> {
                     || ret_call
                         .state
                         .iter()
-                        .any(|s| matches!(s, lang_ty::StateClause::Share) || s.has_writable_up()))
+                        .any(lang_ty::StateClause::has_writable_up))
             {
                 self.seed(
                     owner,
@@ -604,7 +604,7 @@ impl<'a> Collector<'a> {
                         call: None,
                         cause: Some(WitnessCause::DynamicClosure),
                         detail: Some(
-                            "returning an escaping mutable closure (`&up`/`&^mut`) allocates a heap-shared mutable cell; use a `sub`-sealed flat `mut` nominal type in `@no(gc)`".into(),
+                            "returning an escaping mutable closure (`&up`) allocates a heap-shared mutable cell; use a `sub`-sealed flat `mut` nominal type in `@no(gc)`".into(),
                         ),
                         follow_premise: None,
                     },

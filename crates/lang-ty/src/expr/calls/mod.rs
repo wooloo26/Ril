@@ -802,10 +802,7 @@ impl Checker<'_> {
                 .iter()
                 .any(|p| matches!(self.normalize(&p.ty).base_ty(), Ty::Callable(_)));
         let has_aliasing_or_capture = call.open_state
-            || !call
-                .state
-                .iter()
-                .all(|s| matches!(s, crate::StateClause::Return(_)))
+            || !call.state.is_empty()
             || call.parameters.iter().any(|p| p.mode == Mode::Shared);
         if !is_named
             || has_callback_or_effects

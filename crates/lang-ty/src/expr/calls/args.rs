@@ -676,7 +676,7 @@ impl Checker<'_> {
             let allow_mut_params = !is_ctl_transfer
                 && !call.open_state
                 && !has_unbounded_writable_up
-                && !call.state.contains(&crate::StateClause::Share)
+                && !call.has_shared_param()
                 && !any_shared_arg;
             self.invalidate_live_effect_call(
                 env,
@@ -716,7 +716,7 @@ impl Checker<'_> {
                     self.writes_place(env, argument.value, span);
                 }
             }
-        } else if call.state.contains(&crate::StateClause::Share)
+        } else if call.has_shared_param()
             || call
                 .parameters
                 .iter()

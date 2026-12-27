@@ -355,8 +355,6 @@ impl Checker<'_> {
         let mut state = Vec::new();
         for clause in &obligations.state {
             let parsed = match clause.kind {
-                StateKind::Share => crate::StateClause::Share,
-                StateKind::Capture => crate::StateClause::Capture,
                 StateKind::Environment => {
                     if clause.bindings.is_empty() {
                         crate::StateClause::Up
@@ -364,10 +362,10 @@ impl Checker<'_> {
                         && path.segments.is_empty()
                     {
                         let m = self.member_mode(env, storage);
-                        if !m.variable && m.mode == Mode::Ref {
-                            crate::StateClause::UpRef
-                        } else {
-                            crate::StateClause::Up
+                        match m.mode {
+                            Mode::Ref if !m.variable => crate::StateClause::UpRef,
+                            Mode::Mut if !m.variable => crate::StateClause::UpMut,
+                            _ => crate::StateClause::Up,
                         }
                     } else {
                         let bindings = clause
@@ -381,26 +379,10 @@ impl Checker<'_> {
                         crate::StateClause::UpBindings(bindings)
                     }
                 }
-                StateKind::Return => {
-                    let bindings = clause
-                        .bindings
-                        .iter()
-                        .map(|(storage, path)| crate::StateBinding {
-                            mode: self.member_mode(env, storage),
-                            name: path_name(path),
-                        })
-                        .collect();
-                    crate::StateClause::Return(bindings)
-                }
                 StateKind::NoUp => crate::StateClause::NoUp,
                 StateKind::Detach => {
                     if clause.bindings.is_empty() {
                         crate::StateClause::Detach
-                    } else if let [(storage, path)] = clause.bindings.as_slice()
-                        && path.segments.is_empty()
-                        && storage.mode == Mode::Mut
-                    {
-                        crate::StateClause::DetachMut
                     } else {
                         let bindings = clause
                             .bindings
@@ -425,7 +407,6 @@ impl Checker<'_> {
         signature: &syntax::Signature,
         named: bool,
     ) -> Callable {
-        let allow_detach_mut = std::mem::replace(&mut env.flags.allow_detach_mut, false);
         // Read the complete signature before deciding which mode parameters
         // are in scope for a nested callable type.
         // 3-pass parameter resolution so proof-guarded parameters (e.g., `k |> In<m>` or
@@ -456,9 +437,7 @@ impl Checker<'_> {
                     self.reject_colon_refinement(env, ty_id);
                 }
                 let prev_open = env.flags.allow_open_record;
-                let prev_detach_mut = env.flags.allow_detach_mut;
                 env.flags.allow_open_record = named;
-                env.flags.allow_detach_mut = named;
                 let kind = self.ast(env.ctx.file).ty(ty_id).value.clone();
                 match kind {
                     Type::Refined(Some(base_id), _) => {
@@ -476,7 +455,6 @@ impl Checker<'_> {
                     }
                 }
                 env.flags.allow_open_record = prev_open;
-                env.flags.allow_detach_mut = prev_detach_mut;
             }
         }
         // Pass 2: finish `Type::Refined(Some(base), preds)` now that all sibling base types are bound.
@@ -485,12 +463,9 @@ impl Checker<'_> {
                 continue;
             };
             let prev_open = env.flags.allow_open_record;
-            let prev_detach_mut = env.flags.allow_detach_mut;
             env.flags.allow_open_record = named;
-            env.flags.allow_detach_mut = named;
             let resolved = self.resolve_refined_type_with_base(env, ty_id, base_resolved);
             env.flags.allow_open_record = prev_open;
-            env.flags.allow_detach_mut = prev_detach_mut;
             bind_param(self, param, &resolved);
             if let Some(slot) = resolved_tys.get_mut(idx) {
                 *slot = Some(resolved);
@@ -503,12 +478,9 @@ impl Checker<'_> {
             }
             let resolved = if let Some(ty_id) = param.ty {
                 let prev_open = env.flags.allow_open_record;
-                let prev_detach_mut = env.flags.allow_detach_mut;
                 env.flags.allow_open_record = named;
-                env.flags.allow_detach_mut = named;
                 let res = self.type_expr(env, ty_id);
                 env.flags.allow_open_record = prev_open;
-                env.flags.allow_detach_mut = prev_detach_mut;
                 res
             } else {
                 if named && let Some(name) = &param.name {
@@ -690,56 +662,37 @@ impl Checker<'_> {
         let forbid_effects = forbid_row.concrete;
         let forbid_all_effects = forbid_all_span.is_some();
         let state = self.state_clauses_from_obligations(env, &signature.obligations);
+        let return_contained: Vec<crate::StateBinding> = signature
+            .result_contained
+            .iter()
+            .map(|(storage, path)| crate::StateBinding {
+                mode: self.member_mode(env, storage),
+                name: path_name(path),
+            })
+            .collect();
         let has_detach = state.contains(&crate::StateClause::Detach);
-        let has_detach_mut = state.contains(&crate::StateClause::DetachMut);
-        let has_live = signature.obligations.open_state
-            || state.iter().any(|s| {
-                matches!(
-                    s,
-                    crate::StateClause::Share
-                        | crate::StateClause::Capture
-                        | crate::StateClause::Up
-                        | crate::StateClause::UpRef
-                        | crate::StateClause::UpBindings(_)
-                )
-            });
+        let has_any_up =
+            signature.obligations.open_state || state.iter().any(crate::StateClause::is_up);
+        let has_shared_up =
+            signature.obligations.open_state || state.iter().any(crate::StateClause::has_shared_up);
         for clause in &signature.obligations.state {
             match clause.kind {
                 StateKind::NoUp => {
-                    if has_live || has_detach || has_detach_mut {
+                    if has_any_up || has_detach {
                         self.error(
                             Code::E0538,
                             clause.span,
-                            "'&no(up)' cannot be combined with '&up', '&capture', '&^mut', '&detach', or open '&'",
+                            "'&no(up)' cannot be combined with '&up', '&detach', or open '&'",
                         );
                     }
                 }
                 StateKind::Detach => {
-                    let is_mut = matches!(
-                        clause.bindings.as_slice(),
-                        [(storage, path)] if path.segments.is_empty() && storage.mode == Mode::Mut
-                    );
-                    if is_mut {
-                        if named || !allow_detach_mut {
+                    if clause.bindings.is_empty() {
+                        if has_shared_up {
                             self.error(
                                 Code::E0538,
                                 clause.span,
-                                "'&detach(mut)' is only allowed on direct callable parameters of a function",
-                            );
-                        }
-                        if has_live || has_detach {
-                            self.error(
-                                Code::E0538,
-                                clause.span,
-                                "'&detach(mut)' cannot be combined with '&up', '&capture', '&^mut', '&detach', or open '&'",
-                            );
-                        }
-                    } else if clause.bindings.is_empty() {
-                        if has_live {
-                            self.error(
-                                Code::E0538,
-                                clause.span,
-                                "'&detach' cannot be combined with '&up', '&capture', '&^mut', or open '&'",
+                                "'&detach' cannot be combined with shared '&up' / '&up(^mut)' or open '&'; use '&up(ref) &detach' or '&up(mut) &detach'",
                             );
                         }
                     } else if !named {
@@ -797,6 +750,7 @@ impl Checker<'_> {
             parameters: params,
             result,
             result_mode: signature.result_mode,
+            return_contained,
             effects,
             effect_vars,
             effect_infers,

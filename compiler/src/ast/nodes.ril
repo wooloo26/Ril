@@ -117,7 +117,7 @@ pub fn empty_obligations() -> Obligations {
     Obligations::(.{ open_effects: false })
 }
 
--- Single state clause (`&^mut`, `&capture`, `&up(...)`, `&return(...)`).
+-- Single state clause (`&up(...)`, `&no(up)`, `&detach(...)`).
 pub type StateClause = .{
     kind: StateKind,
     bindings: [](Storage, Path),
@@ -164,6 +164,7 @@ pub type Signature = .{
     result_mode: Mode,
     result_mode_span: ?Span,
     result_sources: []Name,
+    result_contained: [](Storage, Path),
     result: ?TypeId,
     where_proofs: []WhereProof,
 }

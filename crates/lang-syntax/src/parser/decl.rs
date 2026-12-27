@@ -798,25 +798,17 @@ impl Parser<'_> {
     }
 
     pub(super) fn signature(&mut self, named: bool, parameter_types: bool) -> Result<Signature> {
-        self.signature_with_method_up(named, parameter_types, false)
-    }
-
-    pub(super) fn signature_with_method_up(
-        &mut self,
-        named: bool,
-        parameter_types: bool,
-        allow_method_up: bool,
-    ) -> Result<Signature> {
         self.open("(", ")", Layout::List)?;
         let params = self.list(")", |p| p.parameter(named, parameter_types))?;
         let params_close_span = self.last;
-        let obligations = self.obligations_inner(allow_method_up)?;
+        let obligations = self.obligations()?;
         self.continue_lines(|rest| rest.first().is_some_and(|t| t.kind == Kind::Arrow));
         let arrow_span = self.require("->")?.span;
         self.skip_lines();
         let (result_mode, result_mode_start) =
             self.mode_spanned(&[Mode::New, Mode::Ref, Mode::Shared, Mode::Via]);
         let mut result_sources = Vec::new();
+        let mut result_contained = Vec::new();
         if matches!(result_mode, Mode::Ref | Mode::Shared) {
             self.open("(", ")", Layout::List)?;
             loop {
@@ -828,6 +820,28 @@ impl Parser<'_> {
                 }
             }
             self.close(")")?;
+        } else if result_mode == Mode::New && self.tight("(") {
+            let start_p = self.current().span;
+            self.open("(", ")", Layout::List)?;
+            result_contained = self.list(")", |p| {
+                let storage = p.storage(false)?;
+                if storage.variable {
+                    return Err(p.error(
+                        Code::E0120,
+                        storage.keyword_span.unwrap_or(p.last),
+                        "'-> new(...)' provenance sources cannot be 'var'",
+                    ));
+                }
+                let path = p.path(Angle::None, false)?;
+                Ok((storage, path))
+            })?;
+            if result_contained.is_empty() {
+                return Err(self.error(
+                    Code::E0120,
+                    start_p.join(self.last),
+                    "'-> new(...)' requires at least one source binding",
+                ));
+            }
         }
         let result_mode_span = result_mode_start.map(|start| start.join(self.last));
         if self.text() == "|>" {
@@ -850,6 +864,7 @@ impl Parser<'_> {
             result_mode,
             result_mode_span,
             result_sources,
+            result_contained,
             result,
             where_proofs,
         })
@@ -916,10 +931,6 @@ impl Parser<'_> {
     }
 
     pub(super) fn obligations(&mut self) -> Result<Obligations> {
-        self.obligations_inner(false)
-    }
-
-    fn obligations_inner(&mut self, allow_method_up: bool) -> Result<Obligations> {
         let mut obligations = Obligations::default();
         loop {
             self.continue_lines(|rest| {
@@ -959,20 +970,22 @@ impl Parser<'_> {
                 }
             } else if self.eat("&") {
                 let start = self.last;
-                let kind = if self.tight_kind(Kind::Keyword(Kw::Mut)) {
+                if self.tight_kind(Kind::Keyword(Kw::Mut))
+                    || (self.current().tight_left && self.at_shared_mut())
+                    || self.tight_kind(Kind::Keyword(Kw::Return))
+                    || (self.current().tight_left
+                        && self.current().kind == Kind::Ident(IdentKind::Value)
+                        && self.text() == "capture")
+                {
                     return Err(self.error(
                         Code::E0120,
                         start.join(self.current().span),
-                        "invalid state clause `&mut`; expected `&^mut`, `&capture`, `&up`, `&return`, `&no(up)`, or `&detach`",
+                        "invalid state clause; expected '&up', '&up(ref|mut|^mut|...)', '&no(up)', '&detach', or open '&'",
                     ));
-                } else if self.current().tight_left && self.at_shared_mut() {
-                    self.eat_shared_mut();
-                    Some(StateKind::Share)
-                } else if self.current().tight_left {
+                }
+                let kind = if self.current().tight_left {
                     let k = match self.current().kind {
-                        Kind::Keyword(Kw::Return) => Some(StateKind::Return),
                         Kind::Ident(IdentKind::Value) => match self.text() {
-                            "capture" => Some(StateKind::Capture),
                             "up" => Some(StateKind::Environment),
                             "no" => Some(StateKind::NoUp),
                             "detach" => Some(StateKind::Detach),
@@ -1019,37 +1032,18 @@ impl Parser<'_> {
                     });
                     continue;
                 }
-                let bindings = if matches!(
-                    kind,
-                    StateKind::Environment | StateKind::Return | StateKind::Detach
-                ) && self.tight("(")
+                let bindings = if matches!(kind, StateKind::Environment | StateKind::Detach)
+                    && self.tight("(")
                 {
                     self.open("(", ")", Layout::List)?;
                     let items = self.list(")", |p| {
                         let storage = p.storage(false)?;
-                        let mode_only = matches!(kind, StateKind::Environment | StateKind::Detach)
+                        let mode_only = kind == StateKind::Environment
                             && (p.is(")") || p.is(","))
                             && !storage.variable
                             && storage.keyword_span.is_none()
                             && matches!(storage.mode, Mode::Ref | Mode::Mut | Mode::Shared);
                         let path = if mode_only {
-                            if kind == StateKind::Detach {
-                                if storage.mode != Mode::Mut {
-                                    return Err(p.error(
-                                        Code::E0120,
-                                        storage.mode_span.unwrap_or(p.last),
-                                        "invalid '&detach(...)' clause; expected 'mut' or parameter names",
-                                    ));
-                                }
-                            } else if !allow_method_up
-                                && matches!(storage.mode, Mode::Mut | Mode::Shared)
-                            {
-                                return Err(p.error(
-                                    Code::E0538,
-                                    storage.mode_span.unwrap_or(p.last),
-                                    "`&up(mut)` and `&up(^mut)` are only allowed on record `fn` method fields; use `&up` on callable types",
-                                ));
-                            }
                             crate::syntax::Path {
                                 span: p.last,
                                 segments: Vec::new(),
@@ -1064,7 +1058,7 @@ impl Parser<'_> {
                                         .mode_span
                                         .or(storage.keyword_span)
                                         .unwrap_or(p.last),
-                                    "'&detach(param)' bindings cannot carry access or 'var' modifiers",
+                                    "'&detach(...)' accepts only plain parameter names (use '&up(mut) &detach' for detached mutable captures)",
                                 ));
                             }
                             p.path(Angle::None, false)?
@@ -1075,7 +1069,7 @@ impl Parser<'_> {
                         return Err(self.error(
                             Code::E0120,
                             start.join(self.last),
-                            "'&detach(...)' cannot be empty; write '&detach', '&detach(mut)', or '&detach(param)'",
+                            "'&detach(...)' cannot be empty; write '&detach' or '&detach(param)'",
                         ));
                     }
                     items

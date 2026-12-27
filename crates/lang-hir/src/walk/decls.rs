@@ -344,6 +344,12 @@ impl Walk<'_> {
         for source in &signature.result_sources {
             self.resolve_name(source);
         }
+        for (mode, binding) in &signature.result_contained {
+            self.storage(mode);
+            if !binding.segments.is_empty() {
+                self.path(binding);
+            }
+        }
         self.in_type_expr = prev_in_ty;
         self.implicit_index_owner = prev_owner;
     }

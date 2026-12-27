@@ -307,13 +307,13 @@ pub fn combine(via left: Cell, via right: Cell) -> () { edit(mut left, ref right
 -- @case changing_formal_origins_in_externally_stored_members_breaks_compatibility compat-fail E0552
 -- @baseline
 pub type Shelf = .{ var ^mut left: Cell, var ^mut right: Cell }
-pub fn store(mut shelf: Shelf, ^mut a: Cell, ^mut b: Cell) &^mut -> () {
+pub fn store(mut shelf: Shelf, ^mut a: Cell, ^mut b: Cell) -> () {
     shelf.left = ^mut a
     shelf.right = ^mut b
 }
 -- @revision
 pub type Shelf = .{ var ^mut left: Cell, var ^mut right: Cell }
-pub fn store(mut shelf: Shelf, ^mut a: Cell, ^mut b: Cell) &^mut -> () {
+pub fn store(mut shelf: Shelf, ^mut a: Cell, ^mut b: Cell) -> () {
 -- ^ E0552
     shelf.left = ^mut b
     shelf.right = ^mut a
@@ -322,12 +322,12 @@ pub fn store(mut shelf: Shelf, ^mut a: Cell, ^mut b: Cell) &^mut -> () {
 -- @case making_a_guaranteed_store_conditional_breaks_compatibility compat-fail E0552
 -- @baseline
 pub type Shelf = .{ var ^mut item: Cell }
-pub fn store(mut shelf: Shelf, ^mut value: Cell, flag: bool) &^mut -> () {
+pub fn store(mut shelf: Shelf, ^mut value: Cell, flag: bool) -> () {
     shelf.item = ^mut value
 }
 -- @revision
 pub type Shelf = .{ var ^mut item: Cell }
-pub fn store(mut shelf: Shelf, ^mut value: Cell, flag: bool) &^mut -> () {
+pub fn store(mut shelf: Shelf, ^mut value: Cell, flag: bool) -> () {
 -- ^ E0552
     if flag { shelf.item = ^mut value }
 }
@@ -335,21 +335,21 @@ pub fn store(mut shelf: Shelf, ^mut value: Cell, flag: bool) &^mut -> () {
 -- @case a_helper_can_keep_the_same_published_storage_contract compat-pass
 -- @baseline
 pub type Shelf = .{ var ^mut item: Cell }
-pub fn store(mut shelf: Shelf, ^mut source: Cell) &^mut -> () { shelf.item = ^mut source }
+pub fn store(mut shelf: Shelf, ^mut source: Cell) -> () { shelf.item = ^mut source }
 -- @revision
 pub type Shelf = .{ var ^mut item: Cell }
-fn write(mut shelf: Shelf, ^mut source: Cell) &^mut -> () { shelf.item = ^mut source }
-pub fn store(mut shelf: Shelf, ^mut source: Cell) &^mut -> () { write(mut shelf, ^mut source) }
+fn write(mut shelf: Shelf, ^mut source: Cell) -> () { shelf.item = ^mut source }
+pub fn store(mut shelf: Shelf, ^mut source: Cell) -> () { write(mut shelf, ^mut source) }
 
 -- @case recursion_can_keep_a_guaranteed_storage_contract compat-pass
 -- @baseline
 pub type Shelf = .{ var ^mut item: Cell }
-pub fn store(mut shelf: Shelf, ^mut value: Cell, flag: bool) &^mut -> () {
+pub fn store(mut shelf: Shelf, ^mut value: Cell, flag: bool) -> () {
     shelf.item = ^mut value
 }
 -- @revision
 pub type Shelf = .{ var ^mut item: Cell }
-pub fn store(mut shelf: Shelf, ^mut value: Cell, flag: bool) &^mut -> () {
+pub fn store(mut shelf: Shelf, ^mut value: Cell, flag: bool) -> () {
     if flag { store(mut shelf, ^mut value, false) }
     else { shelf.item = ^mut value }
 }
@@ -357,26 +357,26 @@ pub fn store(mut shelf: Shelf, ^mut value: Cell, flag: bool) &^mut -> () {
 -- @case local_closure_keeps_the_exported_storage_contract compat-pass
 -- @baseline
 pub type Shelf = .{ var ^mut item: Cell }
-pub fn store(mut shelf: Shelf, ^mut value: Cell) &^mut -> () {
+pub fn store(mut shelf: Shelf, ^mut value: Cell) -> () {
     shelf.item = ^mut value
 }
 -- @revision
 pub type Shelf = .{ var ^mut item: Cell }
-pub fn store(mut shelf: Shelf, ^mut value: Cell) &^mut -> () {
+pub fn store(mut shelf: Shelf, ^mut value: Cell) -> () {
     let replace = \mut dst: Shelf, ^mut stored: Cell -> { dst.item = ^mut stored }
     replace(mut shelf, ^mut value)
 }
 
 -- @case mutual_recursion_publishes_both_replacement_sources compile-pass
 pub type Shelf = .{ var ^mut item: Cell, var ^mut other: Cell }
-pub fn store(mut shelf: Shelf, ^mut a: Cell, ^mut b: Cell, flag: bool) &^mut -> () {
+pub fn store(mut shelf: Shelf, ^mut a: Cell, ^mut b: Cell, flag: bool) -> () {
     if flag { relay(mut shelf, ^mut b, ^mut a) }
     else {
         shelf.item = ^mut a
         shelf.other = ^mut b
     }
 }
-fn relay(mut shelf: Shelf, ^mut a: Cell, ^mut b: Cell) &^mut -> () {
+fn relay(mut shelf: Shelf, ^mut a: Cell, ^mut b: Cell) -> () {
     store(mut shelf, ^mut a, ^mut b, false)
 }
 
@@ -391,13 +391,13 @@ pub fn report() @Meter -> int { Meter::reset(); Meter::read() }
 
 -- @case alias_dispatch_can_write_one_of_two_destinations compile-pass
 pub type Shelf = .{ var ^mut item: Cell, var ^mut spare: Cell }
-fn first(mut shelf: Shelf, ^mut value: Cell) &^mut -> () {
+fn first(mut shelf: Shelf, ^mut value: Cell) -> () {
     shelf.item = ^mut value
 }
-fn second(mut shelf: Shelf, ^mut value: Cell) &^mut -> () {
+fn second(mut shelf: Shelf, ^mut value: Cell) -> () {
     shelf.spare = ^mut value
 }
-pub fn store(mut shelf: Shelf, ^mut value: Cell, choose_first: bool) &^mut -> () {
+pub fn store(mut shelf: Shelf, ^mut value: Cell, choose_first: bool) -> () {
     let write = if choose_first { first } else { second }
     write(mut shelf, ^mut value)
 }
@@ -416,7 +416,7 @@ fn invalid() -> () {
 
 -- @case recursive_store_can_preserve_the_entry_value compile-pass
 pub type Shelf = .{ var ^mut item: Cell }
-pub fn store(mut shelf: Shelf, ^mut value: Cell, n: int) &^mut -> () {
+pub fn store(mut shelf: Shelf, ^mut value: Cell, n: int) -> () {
     match {
         n > 0 -> store(mut shelf, ^mut value, n - 1)
         n == 0 -> shelf.item = ^mut value
@@ -426,7 +426,7 @@ pub fn store(mut shelf: Shelf, ^mut value: Cell, n: int) &^mut -> () {
 
 -- @case propagation_can_exit_before_a_storage_update compile-pass
 pub type Shelf = .{ var ^mut item: Cell }
-pub fn store(mut shelf: Shelf, ^mut value: Cell, status: !<(), str>) &^mut -> !<(), str> {
+pub fn store(mut shelf: Shelf, ^mut value: Cell, status: !<(), str>) -> !<(), str> {
     status?
     shelf.item = ^mut value
     Ok()
@@ -881,9 +881,9 @@ pub fn project(ref pair: Pair) -> ref(pair) Cell { pair.right }
 
 -- @case changed_contained_projection_breaks_compatibility compat-fail E0552
 -- @baseline
-pub fn pack(input: Cell) &return(input) -> new []Cell { [input, Cell.{ count: 0 }] }
+pub fn pack(input: Cell) -> new(input) []Cell { [input, Cell.{ count: 0 }] }
 -- @revision
-pub fn pack(input: Cell) &return(input) -> new []Cell { [Cell.{ count: 0 }, input] }
+pub fn pack(input: Cell) -> new(input) []Cell { [Cell.{ count: 0 }, input] }
 -- ^ E0552
 
 -- @case changed_exported_member_mode_breaks_compatibility compat-fail E0552 no-prelude
@@ -1010,14 +1010,14 @@ pub fn relay(via cell: Cell) -> via Cell { observe(cell) }
 
 -- @case transient_via_publication_still_requires_a_shared_writer compile-fail E0520
 type Shelf = .{ var ^mut item: Cell }
-fn overwrite(via item: Cell, mut shelf: Shelf, ^mut replacement: Cell) &^mut -> () {
+fn overwrite(via item: Cell, mut shelf: Shelf, ^mut replacement: Cell) -> () {
     shelf.item = ^mut item
     shelf.item = ^mut replacement
 }
-fn relay(via item: Cell, mut shelf: Shelf, ^mut replacement: Cell) &^mut -> () {
+fn relay(via item: Cell, mut shelf: Shelf, ^mut replacement: Cell) -> () {
     overwrite(item, mut shelf, ^mut replacement)
 }
-fn invalid(ref item: Cell, mut shelf: Shelf, ^mut replacement: Cell) &^mut -> () {
+fn invalid(ref item: Cell, mut shelf: Shelf, ^mut replacement: Cell) -> () {
     relay(ref item, mut shelf, ^mut replacement)
     -- ^ E0520
 }
@@ -1179,7 +1179,7 @@ pub type Out { Frozen(Shelf); Count(int) }
 pub type Action = fn(new Shelf) -> new Out
 pub type Append = fn() &up -> ()
 fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
-pub fn appender(^mut actions: []Action) &capture &^mut &return(^mut actions) -> new Append {
+pub fn appender(^mut actions: []Action) -> new(^mut actions) Append {
     \-> Array::push(mut actions, count)
 }
 -- @revision
@@ -1188,7 +1188,7 @@ pub type Out { Frozen(Shelf); Count(int) }
 pub type Action = fn(new Shelf) -> new Out
 pub type Append = fn() &up -> ()
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
-pub fn appender(^mut actions: []Action) &capture &^mut &return(^mut actions) -> new Append {
+pub fn appender(^mut actions: []Action) -> new(^mut actions) Append {
 -- ^ E0552
     \-> Array::push(mut actions, freeze)
 }

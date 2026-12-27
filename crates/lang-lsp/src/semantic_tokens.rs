@@ -320,12 +320,9 @@ fn collect_lexical_tokens(
                     let merged = Span::new(tok.span.file, tok.span.start, last.span.end);
                     match sigil {
                         SigilModifier::SharedMut
-                        | SigilModifier::StateSharedMut
-                        | SigilModifier::StateCapture
                         | SigilModifier::StateUp
                         | SigilModifier::StateDetach
-                        | SigilModifier::StateNo
-                        | SigilModifier::StateReturn => {
+                        | SigilModifier::StateNo => {
                             insert_token(tokens_by_start, text, merged, TT_MODIFIER, 0);
                         }
                         SigilModifier::EffectIo
@@ -344,7 +341,7 @@ fn collect_lexical_tokens(
                     continue;
                 }
                 if kind == Kind::At {
-                    // For `@Eff` / `@Mod::Eff` / `@&^mut` / bare `@`, color `@` alone as `macro`
+                    // For `@Eff` / `@Mod::Eff` / `@&up` / bare `@`, color `@` alone as `macro`
                     // so HIR colors `Mod` as `namespace` and `Eff` as `macro` with zero span overlap.
                     insert_token(tokens_by_start, text, tok.span, TT_MACRO, 0);
                 } else if kind.is_operator_highlight() {
@@ -827,7 +824,7 @@ mod tests {
             "-- let example = 42\n",
             "-- ```\n",
             "pub linear type Box sub (int)\n",
-            "pub fn f(mut x: int, ^mut y: int) @io &^mut -> str {\n",
+            "pub fn f(mut x: int, ^mut y: int) @io &detach -> str {\n",
             "    let s = #\"line1\n",
             "line2\"#\n",
             "    \"hi {x + 1}\"\n",
@@ -869,10 +866,14 @@ mod tests {
                 .any(|t| t.3 == TT_MODIFIER && t.5 == "linear")
         );
         assert!(decoded.iter().any(|t| t.3 == TT_KEYWORD && t.5 == "type"));
-        // 4. `^mut`, `@io`, `&^mut` are cleanly classified.
+        // 4. `^mut`, `@io`, `&detach` are cleanly classified.
         assert!(decoded.iter().any(|t| t.3 == TT_MODIFIER && t.5 == "^mut"));
         assert!(decoded.iter().any(|t| t.3 == TT_MACRO && t.5 == "@io"));
-        assert!(decoded.iter().any(|t| t.3 == TT_MODIFIER && t.5 == "&^mut"));
+        assert!(
+            decoded
+                .iter()
+                .any(|t| t.3 == TT_MODIFIER && t.5 == "&detach")
+        );
         // 5. Multiline raw string emits per-line `string` tokens.
         assert!(
             decoded
@@ -951,11 +952,11 @@ mod tests {
     }
 
     #[test]
-    fn shared_lexer_helpers_highlight_linear_and_at_amp_shared_mut() {
+    fn shared_lexer_helpers_highlight_linear_and_at_amp_up() {
         let text = concat!(
             "pub linear type Handle pkg (int)\n",
             "let linear = 1\n",
-            "type Cb = fn() @&^mut -> ()\n",
+            "type Cb = fn() @&up -> ()\n",
         );
         let src = SourceFile::from_bytes(FileId(99), PathBuf::from("pkg/mod.ril"), text.as_bytes())
             .expect("source");
@@ -972,7 +973,7 @@ mod tests {
                 .iter()
                 .any(|t| t.0 == 1 && t.3 == TT_MODIFIER && t.5 == "linear")
         );
-        // `@&^mut` highlights `@` as macro and `&^mut` as a single merged modifier.
+        // `@&up` highlights `@` as macro and `&up` as a single merged modifier.
         assert!(
             decoded
                 .iter()
@@ -981,7 +982,7 @@ mod tests {
         assert!(
             decoded
                 .iter()
-                .any(|t| t.0 == 2 && t.3 == TT_MODIFIER && t.5 == "&^mut")
+                .any(|t| t.0 == 2 && t.3 == TT_MODIFIER && t.5 == "&up")
         );
     }
 

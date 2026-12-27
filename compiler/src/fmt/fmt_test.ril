@@ -381,9 +381,9 @@ fn formats_record_fn_method_fields_and_preserves_classic_style() -> () {
     let src = lines([
         "pub type Handle = .{{",
         "    fn tag() -> str,",
-        "    fn read(path: str) &up(ref) -> !<bytes, str>,",
-        "    fn write(path: str, data: bytes) &up(^mut) -> !<(), str>,",
-        "    var fn step(delta: int) &up(mut) -> (),",
+        "    ref fn read(path: str) -> !<bytes, str>,",
+        "    ^mut fn write(path: str, data: bytes) -> !<(), str>,",
+        "    var mut fn step(delta: int) -> (),",
         "    ref classic_read: fn(str) &up(ref) -> int,",
         "    ^mut classic_write: fn(int) &up -> (),",
         "}}",

@@ -66,7 +66,7 @@ pub fn err<T, E>(via res: !<T, E>) -> ?E {
 -- Testing::assert((good |> Results::unwrap_or(0)) == 42)
 -- Testing::assert((bad |> Results::unwrap_or(99)) == 99)
 -- ```
-pub fn unwrap_or<T, E>(via res: !<T, E>, via fallback: T) &return(res, fallback) -> via T {
+pub fn unwrap_or<T, E>(via res: !<T, E>, via fallback: T) -> via T {
     match res {
         Ok(v) -> v
         Err(_) -> fallback
@@ -82,7 +82,7 @@ pub fn ignore<E>(via res: !<(), E>) -> () {
 }
 
 -- Returns the `Ok` payload of `res`, or lazily computes `f(e)` when `res` is `Err(e)`.
-pub fn unwrap_or_else<T, E>(via res: !<T, E>, via f: fn(E) @& -> T) &return(res) -> via T {
+pub fn unwrap_or_else<T, E>(via res: !<T, E>, via f: fn(E) @& -> T) -> via T {
     match res {
         Ok(v) -> v
         Err(e) -> f(e)

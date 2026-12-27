@@ -152,7 +152,7 @@
         },
         {
           "name": "storage.modifier.ril",
-          "match": "\\^mut\\b|&(?:\\^mut|capture|detach|no|return|up)\\b|\\b(?:meta|mut|new|pkg|pub|ref|via)\\b|\\blinear\\b(?=\\s+(?:type|fn)\\b)"
+          "match": "\\^mut\\b|&(?:detach|no|up)\\b|\\b(?:meta|mut|new|pkg|pub|ref|via)\\b|\\blinear\\b(?=\\s+(?:type|fn)\\b)"
         },
         {
           "name": "constant.language.boolean.ril",

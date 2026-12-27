@@ -32,6 +32,10 @@ impl Analyzer<'_> {
                 let mut value = self.expr(ctx, ledger, *value_id);
                 if let Some(ty_id) = binding.ty {
                     let declared_ty = self.ty(ast.ty(ty_id).span).clone();
+                    let allows_mut = Self::param_is_up_mut(&declared_ty);
+                    if allows_mut {
+                        self.check_up_mut_callable_datum(&value, Some(span), span);
+                    }
                     if let Some(
                         kind @ (calls::DetachParamKind::Detach
                         | calls::DetachParamKind::DetachSlice),
@@ -43,6 +47,7 @@ impl Analyzer<'_> {
                             &value,
                             Some(span),
                             kind,
+                            allows_mut,
                             false,
                             false,
                             span,

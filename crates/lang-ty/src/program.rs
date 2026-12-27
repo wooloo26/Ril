@@ -571,16 +571,7 @@ impl TypedProgram {
             Ty::Record(fields, open) => {
                 Some(*open || fields.values().any(|m| m.mode != MemberMode::PLAIN))
             }
-            Ty::Callable(sig) => Some(
-                sig.open_state
-                    || sig.state.iter().any(|clause| {
-                        clause.is_up()
-                            || matches!(
-                                clause,
-                                StateClause::Capture | StateClause::Share | StateClause::DetachMut
-                            )
-                    }),
-            ),
+            Ty::Callable(sig) => Some(sig.open_state || sig.state.iter().any(StateClause::is_up)),
             Ty::Adt(adt) => match adt.kind {
                 AdtKind::Sum => {
                     if self.is_pure_tag_sum(adt.definition) {

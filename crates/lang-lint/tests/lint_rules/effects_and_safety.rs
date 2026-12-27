@@ -522,7 +522,7 @@ fn known_factory_record_fields_are_total_while_var_slots_and_fields_stay_conserv
         "    ref read: fn() &up(ref) -> int,\n",
         "}\n",
         "\n",
-        "fn make_handle() &capture -> new Handle {\n",
+        "fn make_handle() -> new Handle {\n",
         "    let mut st = State.{ count: 0 }\n",
         "    Handle.{ bump: ^mut bump, read: ref read }\n",
         "where\n",

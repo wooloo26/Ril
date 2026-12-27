@@ -1,4 +1,4 @@
-//! Signature synchronization fix synthesis (`@Eff`, `&^mut`, `&capture`, `&up`, `&return`, `-> new`).
+//! Signature synchronization fix synthesis (`@Eff`, `&up`, `-> new(...)`).
 
 use std::collections::BTreeSet;
 
@@ -37,18 +37,13 @@ struct ReconciledEffects {
 }
 
 struct ReconciledState {
-    want_shared: bool,
-    want_capture: bool,
     target_up: Vec<String>,
     target_return: Vec<String>,
 }
 
 struct ObligationSpec<'a> {
     effects: &'a [String],
-    want_shared: bool,
-    want_capture: bool,
     up_items: &'a [String],
-    return_items: &'a [String],
 }
 
 /// Phase B1: Synthesizes signature synchronization fixes from `Analysis.fix_meta`.
@@ -127,8 +122,7 @@ fn synthesize_function_signature_fix(
     let effects = reconcile_effects(&ctx, &mut added, &mut removed, skipped);
 
     // 2. State clauses reconciliation.
-    let state =
-        reconcile_state_clauses(fun, callable, inferred, can_strip, &mut added, &mut removed);
+    let state = reconcile_state_clauses(fun, inferred, can_strip, &mut added, &mut removed);
 
     // 3. `-> new` return mode addition (only when needed by a diagnostic / caller).
     let has_arrow = fun.signature.arrow_span.end > fun.signature.arrow_span.start;
@@ -147,14 +141,16 @@ fn synthesize_function_signature_fix(
     // Build exact edits.
     let mut edits = effects.extra_imports;
 
-    let obligations_changed = added.iter().any(|s| s != "-> new") || !removed.is_empty();
+    let return_changed = added.iter().any(|s| s.starts_with("new("))
+        || removed.iter().any(|s| s.starts_with("new("));
+    let obligations_changed = added
+        .iter()
+        .any(|s| s != "-> new" && !s.starts_with("new("))
+        || removed.iter().any(|s| !s.starts_with("new("));
     if obligations_changed {
         let spec = ObligationSpec {
             effects: &effects.target_effects,
-            want_shared: state.want_shared,
-            want_capture: state.want_capture,
             up_items: &state.target_up,
-            return_items: &state.target_return,
         };
         if let Some(ob_edit) = build_obligation_edit(file.source(), &file.ast, fun, body_id, &spec)
         {
@@ -178,9 +174,24 @@ fn synthesize_function_signature_fix(
         let after_arrow = text.get(arrow_span.end..).unwrap_or("");
         let ws = after_arrow.len() - after_arrow.trim_start_matches([' ', '\t']).len();
         let insert_pos = arrow_span.end + ws;
+        let replacement = if state.target_return.is_empty() {
+            "new ".into()
+        } else {
+            format!("new({}) ", state.target_return.join(", "))
+        };
         edits.push(TextEdit {
             span: Span::new(file_id, insert_pos, insert_pos),
-            replacement: "new ".into(),
+            replacement,
+        });
+    } else if return_changed && let Some(rm_span) = fun.signature.result_mode_span {
+        let replacement = if state.target_return.is_empty() {
+            "new".into()
+        } else {
+            format!("new({})", state.target_return.join(", "))
+        };
+        edits.push(TextEdit {
+            span: rm_span,
+            replacement,
         });
     }
 
@@ -350,29 +361,11 @@ fn reconcile_effects(
 
 fn reconcile_state_clauses(
     fun: &Function,
-    callable: &Callable,
     inferred: &InferredSignature,
     can_strip: bool,
     added: &mut Vec<String>,
     removed: &mut Vec<String>,
 ) -> ReconciledState {
-    let decl_shared = callable.state.contains(&lang_ty::StateClause::Share);
-    let decl_capture = callable.state.contains(&lang_ty::StateClause::Capture);
-
-    let want_shared = inferred.needs_shared_mut || (!can_strip && decl_shared);
-    let want_capture = inferred.needs_capture || (!can_strip && decl_capture);
-
-    if want_shared && !decl_shared {
-        added.push("&^mut".into());
-    } else if !want_shared && decl_shared {
-        removed.push("&^mut".into());
-    }
-    if want_capture && !decl_capture {
-        added.push("&capture".into());
-    } else if !want_capture && decl_capture {
-        removed.push("&capture".into());
-    }
-
     // `&up(...)` for local where functions.
     let declared_up: Vec<String> = fun
         .signature
@@ -419,52 +412,46 @@ fn reconcile_state_clauses(
         }
     }
 
-    // `&return(...)` preservation / sync.
+    // `-> new(...)` contained provenance sync.
     let declared_return: Vec<String> = fun
         .signature
-        .obligations
-        .state
+        .result_contained
         .iter()
-        .filter(|c| c.kind == StateKind::Return)
-        .flat_map(|c| &c.bindings)
         .map(|(st, p)| format_binding_spec(false, st.mode, &p.segments_text()))
         .collect();
-    let target_return: Vec<String> =
-        if !matches!(fun.signature.result_mode, Mode::Plain | Mode::Via) {
-            let mut items: Vec<String> = inferred
-                .return_contained
-                .iter()
-                .map(|(acc, name)| format_binding_spec(false, access_to_mode(*acc), name))
-                .collect();
-            if !can_strip {
-                for existing in &declared_return {
-                    if !items.contains(existing) {
-                        items.push(existing.clone());
-                    }
+    let target_return: Vec<String> = if fun.signature.result_mode == Mode::New {
+        let mut items: Vec<String> = inferred
+            .return_contained
+            .iter()
+            .map(|(acc, name)| format_binding_spec(false, access_to_mode(*acc), name))
+            .collect();
+        if !can_strip {
+            for existing in &declared_return {
+                if !items.contains(existing) {
+                    items.push(existing.clone());
                 }
             }
-            items.sort();
-            items.dedup();
-            items
-        } else {
-            declared_return.clone()
-        };
+        }
+        items.sort();
+        items.dedup();
+        items
+    } else {
+        declared_return.clone()
+    };
     if target_return != declared_return {
         for item in &target_return {
             if !declared_return.contains(item) {
-                added.push(format!("&return({item})"));
+                added.push(format!("new({item})"));
             }
         }
         for item in &declared_return {
             if !target_return.contains(item) {
-                removed.push(format!("&return({item})"));
+                removed.push(format!("new({item})"));
             }
         }
     }
 
     ReconciledState {
-        want_shared,
-        want_capture,
         target_up,
         target_return,
     }
@@ -519,17 +506,8 @@ fn build_obligation_edit(
             parts.push(format!("@no({})", forbid_items.join(", ")));
         }
     }
-    if spec.want_shared {
-        parts.push("&^mut".into());
-    }
-    if spec.want_capture {
-        parts.push("&capture".into());
-    }
     if !spec.up_items.is_empty() {
         parts.push(format!("&up({})", spec.up_items.join(", ")));
-    }
-    if !spec.return_items.is_empty() {
-        parts.push(format!("&return({})", spec.return_items.join(", ")));
     }
     let replacement = if parts.is_empty() {
         " ".to_owned()

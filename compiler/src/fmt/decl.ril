@@ -14,6 +14,7 @@ use pkg/ast/nodes::(
     Path,
     Signature,
     StmtKind,
+    Storage,
     TypeDecl,
     TypeDefinition,
     TypeNode,
@@ -93,7 +94,7 @@ pkg fn print_meta_attrs(
 pkg fn print_signature_parts(
     sig: Signature,
     params_search_start: int,
-    method_up_mode: Mode = Mode::Plain,
+    skip_method_up: bool = false,
 ) @Fmt -> DocId {
     let mut param_items: []SpannedDoc = []
     recur in(let p, sig.params) {
@@ -109,7 +110,7 @@ pkg fn print_signature_parts(
     )
 
     let mut tail_parts: []DocId = []
-    let ob_doc = Ty::print_obligations(sig.obligations, method_up_mode, sig.is_ctl)
+    let ob_doc = Ty::print_obligations(sig.obligations, skip_method_up, sig.is_ctl)
     if ob_doc != Docs::EMPTY {
         Array::push(mut tail_parts, Context::line())
         Array::push(mut tail_parts, ob_doc)
@@ -118,7 +119,15 @@ pkg fn print_signature_parts(
     Array::push(mut tail_parts, Context::line())
     let mut ret_parts: []DocId = [Context::text("-> ")]
     if sig.result_mode != Mode::Plain {
-        Array::push(mut ret_parts, print_return_mode(sig.result_mode, sig.result_sources))
+        Array::push(
+            mut ret_parts,
+            print_return_mode(
+                sig.result_mode,
+                sig.result_sources,
+                sig.result_contained,
+                sig.result_mode_span,
+            ),
+        )
         Array::push(mut ret_parts, Context::text(" "))
     }
 
@@ -202,9 +211,32 @@ pkg fn print_parameter(p: Parameter) @Fmt -> DocId {
     Context::concat(ref parts)
 }
 
-fn print_return_mode(mode: Mode, via sources: []Name) @Fmt -> DocId {
+fn print_return_mode(
+    mode: Mode,
+    via sources: []Name,
+    via contained: [](Storage, Path),
+    mode_span: ?Span,
+) @Fmt -> DocId {
     match mode {
-        Mode::New -> Context::text("new")
+        Mode::New ->
+            if len(contained) == 0 {
+                Context::text("new")
+            } else {
+                let mut items: []SpannedDoc = []
+                recur in(let (st, path), contained) {
+                    let s = Ty::print_storage(st, true)
+                    let p = Ty::print_path(path)
+                    Array::push(
+                        mut items,
+                        SpannedDoc::(.{ span: path.span, doc: Context::concat([s, p]) }),
+                    )
+                }
+                let bounds = match mode_span {
+                    Some(sp) -> (sp.start, sp.end)
+                    None -> (0, 0)
+                }
+                Context::delimited_list("new(", ")", ref items, bounds, false)
+            }
         Mode::Via -> Context::text("via")
         Mode::Ref | Mode::Shared -> {
             let kw = if mode == Mode::Ref { "ref(" } else { "^mut(" }

@@ -1862,11 +1862,11 @@ eff Lookup {
     fn find(k |> U32) -> ?Point
 }
 
-fn make_adder(base |> U32) &capture -> fn(int |> U32) @no(gc) -> U32 {
+fn make_adder(base |> U32) -> fn(int |> U32) @no(gc) -> U32 {
     \x -> if x <= 100000 && base <= 100000 { base + x } else { 0 }
 }
 
-fn pick(flag: bool, a |> U32, b |> U32) &capture -> fn(int |> U32) @no(gc) -> U32 {
+fn pick(flag: bool, a |> U32, b |> U32) -> fn(int |> U32) @no(gc) -> U32 {
     if flag {
         \x -> if x <= 10000 && a <= 10000 { x + a } else { 0 }
     } else {

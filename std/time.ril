@@ -158,12 +158,12 @@ pub fn host<T, @E>(via action: fn() @Timer @E & -> via T) @io @E -> via T {
 
 -- Stateful deterministic handler record for `Time::Clock`.
 pub type FakeClock = .{
-    fn now_ns() &up(^mut) -> U62,
-    fn now_ms() &up(^mut) -> U62,
+    ^mut fn now_ns() -> U62,
+    ^mut fn now_ms() -> U62,
 }
 
 -- Constructs a deterministic `Time::Clock` handler record advancing by `step_ns` per call.
-pub fn fake_clock(start_ns |> U62, step_ns |> U62) @gc &capture -> new FakeClock {
+pub fn fake_clock(start_ns |> U62, step_ns |> U62) @gc -> new FakeClock {
     let mut state = ClockState.{ current: start_ns }
     FakeClock.{
         now_ns: ^mut next_ns,
