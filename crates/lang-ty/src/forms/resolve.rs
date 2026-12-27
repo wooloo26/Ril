@@ -610,21 +610,7 @@ impl Checker<'_> {
         let mode = self.member_mode(env, mode);
         if mode.variable || mode.mode != Mode::Plain {
             let span = self.ast(env.ctx.file).ty(ty).span;
-            if self.is_ctl_ty(env, &typed) {
-                if mode.variable {
-                    self.error(
-                        Code::E0532,
-                        span,
-                        "ctl continuation cannot be stored in a reassignable var member",
-                    );
-                } else if mode.mode != Mode::Plain {
-                    self.error(
-                        Code::E0356,
-                        span,
-                        "ctl continuation is linear and cannot carry a member access mode",
-                    );
-                }
-            } else if self.is_must_consume_ty(env, &typed) {
+            if self.is_must_consume_ty(env, &typed) {
                 if mode.variable {
                     self.error(
                         Code::E0532,
@@ -638,6 +624,14 @@ impl Checker<'_> {
                         "must-consume member cannot carry a member access mode",
                     );
                 }
+            } else if matches!(mode.mode, Mode::Mut | Mode::Shared | Mode::Ref)
+                && self.is_no_borrow_ty(env, &typed)
+            {
+                self.error(
+                    Code::E0402,
+                    span,
+                    "no-borrow member cannot carry live access",
+                );
             } else if matches!(mode.mode, Mode::Mut | Mode::Shared | Mode::Ref)
                 && self.is_value_ty(env, &typed)
             {
@@ -711,6 +705,9 @@ impl Checker<'_> {
                     | StdType::AttrSpec
                     | StdType::MetaThreadLocal
                     | StdType::MetaOwns
+                    | StdType::MetaMustInspect
+                    | StdType::MetaOpaque
+                    | StdType::MetaNoBorrow
                     | StdType::PlatformTargets
                     | StdType::PanicReport
                     | StdType::PanicError
@@ -718,6 +715,7 @@ impl Checker<'_> {
                     | StdType::FfiOwnedHandle
                     | StdType::FfiError
                     | StdType::FfiFault
+                    | StdType::FfiSymbol
                     | StdType::SysBuffer
                     | StdType::SysRegionToken
                     | StdType::SysLayout
@@ -1084,45 +1082,6 @@ impl Checker<'_> {
                         path.span,
                         "set element type does not support stable equality",
                     );
-                } else if self.hir.is_ctl_type(id)
-                    && let [GenericValue::Type(inner)] = arguments.as_slice()
-                {
-                    let norm = self.normalize(inner);
-                    match &norm {
-                        Ty::Param(_) | Ty::Infer(_) | Ty::Unknown => {}
-                        Ty::Callable(cb) => {
-                            if cb.parameters.len() > 1 {
-                                self.error(
-                                    Code::E0314,
-                                    path.span,
-                                    "Ctl<fn(...) -> ...> accepts at most one resume parameter",
-                                );
-                            }
-                            if let Some(p) = cb.parameters.first() {
-                                if p.mode != Mode::Plain {
-                                    self.error(
-                                        Code::E0401,
-                                        path.span,
-                                        "Ctl<fn(...) -> ...> resume parameter must be plain without an access mode",
-                                    );
-                                }
-                                if p.optional || p.is_meta {
-                                    self.error(
-                                        Code::E0301,
-                                        path.span,
-                                        "Ctl<fn(...) -> ...> resume parameter cannot be optional or meta",
-                                    );
-                                }
-                            }
-                        }
-                        _ => {
-                            self.error(
-                                Code::E0301,
-                                path.span,
-                                "Ctl<F> requires a function type 'fn(...) -> ...'",
-                            );
-                        }
-                    }
                 }
                 self.adt(id, decl, arguments)
             }

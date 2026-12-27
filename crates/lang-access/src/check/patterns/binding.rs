@@ -33,9 +33,9 @@ impl Analyzer<'_> {
         let variable = own.variable || storage.variable;
         let access = Access::from_mode(mode);
         let binding_ty = self.program.bindings.get(&binding);
-        let binding_is_ctl = binding_ty.is_some_and(|ty| self.program.is_ctl_ty(ty));
+        let binding_is_no_borrow = binding_ty.is_some_and(|ty| self.program.is_no_borrow_ty(ty));
         let binding_is_linear_root = binding_ty.is_some_and(|ty| self.program.is_linear_root(ty));
-        let binding_is_user_linear = binding_is_linear_root && !binding_is_ctl;
+        let binding_is_user_linear = binding_is_linear_root && !binding_is_no_borrow;
         let binding_is_must_consume = binding_ty.is_some_and(|ty| self.program.is_must_consume(ty));
         let binding_is_collection =
             binding_ty.is_some_and(|ty| matches!(ty, Ty::Array(_) | Ty::Map(..)));
@@ -133,17 +133,17 @@ impl Analyzer<'_> {
                     name.span,
                     "via is invalid on a let type binding",
                 );
-            } else if binding_is_ctl && variable {
+            } else if binding_is_no_borrow && variable {
                 self.error(
                     Code::E0532,
                     name.span,
-                    "ctl continuation cannot be stored in a reassignable slot",
+                    "non-borrowable linear value cannot be stored in a reassignable slot",
                 );
-            } else if binding_is_ctl && mode != Mode::Plain {
+            } else if binding_is_no_borrow && mode != Mode::Plain {
                 self.error(
                     Code::E0402,
                     name.span,
-                    "ctl continuation is linear and cannot carry an access mode",
+                    "non-borrowable linear value cannot carry an access mode",
                 );
             } else if binding_is_must_consume && !ctx.in_function {
                 self.error(

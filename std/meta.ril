@@ -2,9 +2,8 @@
 -- structural introspection, declaration metadata, and static diagnostics.
 -- Layer 1 of the standard library DAG.
 
-use std/array
 use std/prim::(Nat, Positive, compile_error_code, len)
-pub use std/prim::(AttrSpec, AttrTarget, KeyType, Owns, ThreadLocal)
+pub use std/prim::(AttrSpec, AttrTarget, KeyType, MustInspect, NoBorrow, Opaque, Owns, ThreadLocal)
 
 -- Aborts compilation at static evaluation time with diagnostic `E0832` and `message`.
 pub meta fn compile_error(message: str) -> never {
@@ -17,18 +16,6 @@ pub meta fn assert(condition: bool, message: str = "static assertion failed") ->
 where -> condition {
     if !condition {
         compile_error_code("E0830", message)
-    }
-}
-
-meta fn str_contains(xs: []str, target: str) -> bool {
-    recur 0..len(xs) as i {
-        if xs[i] == target {
-            true
-        } else {
-            recur(i + 1)
-        }
-    } else {
-        false
     }
 }
 
@@ -244,6 +231,18 @@ pub type FieldKey = \T -> match <T> {
         } else {
             compile_error_code("E0358", "FieldKey requires a record or tuple type")
         }
+}
+
+meta fn str_contains(items: []str, needle: str) -> bool {
+    recur 0..len(items) as i {
+        if items[i] == needle {
+            true
+        } else {
+            recur(i + 1)
+        }
+    } else {
+        false
+    }
 }
 
 -- Static value check verifying that `key` is a valid field label (`str`) or tuple index

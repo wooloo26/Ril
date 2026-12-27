@@ -1254,6 +1254,15 @@ impl<'a> Checker<'a> {
                         Some(lang_hir::StdType::MetaThreadLocal) => {
                             attrs.thread_local = true;
                         }
+                        Some(lang_hir::StdType::MetaMustInspect) => {
+                            attrs.must_inspect = true;
+                        }
+                        Some(lang_hir::StdType::MetaOpaque) => {
+                            attrs.opaque = true;
+                        }
+                        Some(lang_hir::StdType::MetaNoBorrow) => {
+                            attrs.no_borrow = true;
+                        }
                         Some(lang_hir::StdType::MetaOwns) => {
                             if let Some(crate::GenericValue::Type(arg_ty)) = adt.arguments.first()
                                 && let Ty::Param(pid) = self.normalize(arg_ty)
@@ -1267,9 +1276,118 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
+        } else if let Some(meta) = self.imported.type_meta.get(&def_id) {
+            attrs.thread_local = meta.thread_local;
+            attrs.owns_params.clone_from(&meta.owns_params);
+            attrs.must_inspect = meta.must_inspect;
+            attrs.opaque = meta.opaque;
+            attrs.no_borrow = meta.no_borrow;
         }
         self.adts.portability_attrs.insert(def_id, attrs.clone());
         attrs
+    }
+
+    pub(crate) fn is_opaque_def(&mut self, def_id: DefinitionId) -> bool {
+        self.hir.is_ffi_handle(def_id) || self.adt_portability_attrs(def_id).opaque
+    }
+
+    pub(crate) fn is_no_borrow_def(&mut self, def_id: DefinitionId) -> bool {
+        self.hir.is_ctl_type(def_id) || self.adt_portability_attrs(def_id).no_borrow
+    }
+
+    pub(crate) fn is_no_borrow_ty(&mut self, env: &Env, ty: &Ty) -> bool {
+        let mut cur = self.normalize(ty);
+        let mut active: Vec<Arc<crate::Adt>> = Vec::new();
+        loop {
+            if let Ty::Refined(base, _) = cur {
+                cur = self.normalize(&base);
+                continue;
+            }
+            if let Ty::Param(id) = &cur
+                && let Some(GenericValue::Type(specialized)) = env.generics.values.get(id)
+                && *specialized != cur
+            {
+                cur = self.normalize(specialized);
+                continue;
+            }
+            let Ty::Adt(adt) = &cur else {
+                return false;
+            };
+            if self.is_no_borrow_def(adt.definition) {
+                return true;
+            }
+            if adt.kind != AdtKind::Nominal {
+                return false;
+            }
+            if self
+                .guards
+                .must_consume_active
+                .iter()
+                .rev()
+                .find(|outer| outer.definition == adt.definition)
+                .is_some_and(|outer| !crate::nested_type_argument(outer, adt))
+            {
+                return false;
+            }
+            if active
+                .iter()
+                .rev()
+                .find(|outer| outer.definition == adt.definition)
+                .is_some_and(|outer| !crate::nested_type_argument(outer, adt))
+            {
+                return false;
+            }
+            active.push(Arc::clone(adt));
+            let Some(inner) = self.representation(env, adt) else {
+                return false;
+            };
+            cur = self.normalize(&inner);
+        }
+    }
+
+    /// Returns `true` if `id` is an observationally pure bodied `fn` eligible for concrete
+    /// dual-phase compile-time evaluation (`Phase::MetaValue`).
+    pub(crate) fn is_dual_phase_pure_fn(&self, id: DefinitionId, callable: &Callable) -> bool {
+        if self.hir.decl_info(id).is_some() {
+            return false;
+        }
+        let def = self.hir.definition(id);
+        let Some(stmt) = def.stmt else {
+            return false;
+        };
+        let StmtKind::Function(fun) = &self.ast(def.name.span.file).stmt(stmt).value.kind else {
+            return false;
+        };
+        if fun.body.is_none() {
+            return false;
+        }
+        if callable.open_effects {
+            return false;
+        }
+        let has_disallowed_effect = callable
+            .effects
+            .iter()
+            .any(|eff| !matches!(eff.as_str(), "gc" | "alloc" | "panic" | "abort" | "diverge"));
+        if has_disallowed_effect {
+            return false;
+        }
+        if callable
+            .parameters
+            .iter()
+            .any(|p| p.mode == syntax::Mode::Shared)
+        {
+            return false;
+        }
+        let has_disallowed_state = callable.state.iter().any(|clause| {
+            matches!(
+                clause,
+                crate::StateClause::Share
+                    | crate::StateClause::Up
+                    | crate::StateClause::UpRef
+                    | crate::StateClause::UpBindings(_)
+            )
+        });
+        !has_disallowed_state
     }
 
     pub(super) fn stmt_target_allowlist(

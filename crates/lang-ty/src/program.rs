@@ -213,11 +213,15 @@ pub struct LayoutAttrs {
     pub min_align: Option<u64>,
 }
 
-/// Parsed `Meta::ThreadLocal` and `Meta::Owns<T>` attributes on a nominal/sum declaration.
+/// Parsed compiler-recognized metadata attributes on a nominal/sum declaration
+/// (`Meta::ThreadLocal`, `Meta::Owns<T>`, `Meta::MustInspect`, `Meta::Opaque`, `Meta::NoBorrow`).
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct PortabilityAttrs {
     pub thread_local: bool,
     pub owns_params: Vec<usize>,
+    pub must_inspect: bool,
+    pub opaque: bool,
+    pub no_borrow: bool,
 }
 
 /// Nominal/sum/record ADT layout tables.
@@ -225,7 +229,7 @@ pub struct PortabilityAttrs {
 pub struct AdtTables {
     pub nominal_layouts: HashMap<DefinitionId, Ty>,
     pub sum_variant_payloads: HashMap<DefinitionId, SumVariantMap>,
-    pub(crate) dependent_adts: HashSet<DefinitionId>,
+    pub dependent_adts: HashSet<DefinitionId>,
     pub(crate) instantiated_nominal_layouts: HashMap<DefinitionId, InstantiatedNominalLayouts>,
     pub(crate) instantiated_sum_variants: HashMap<DefinitionId, InstantiatedSumVariants>,
     pub sum_must_consume: HashSet<DefinitionId>,
@@ -805,6 +809,85 @@ impl TypedProgram {
         }
     }
 
+    /// Returns `true` if `def_id` carries `meta(Meta::MustInspect)` (including `Result<T, E>`).
+    pub fn is_must_inspect_def(&self, def_id: DefinitionId) -> bool {
+        self.hir.std_type(def_id) == Some(lang_hir::StdType::Result)
+            || self
+                .adts
+                .portability_attrs
+                .get(&def_id)
+                .is_some_and(|a| a.must_inspect)
+            || self
+                .imported
+                .type_meta
+                .get(&def_id)
+                .is_some_and(|m| m.must_inspect)
+    }
+
+    /// Returns `true` if `ty` (peeling refinements) is a `meta(Meta::MustInspect)` type.
+    pub fn is_must_inspect(&self, mut ty: &Ty) -> bool {
+        while let Ty::Refined(base, _) = ty {
+            ty = base;
+        }
+        matches!(ty, Ty::Adt(adt) if self.is_must_inspect_def(adt.definition))
+    }
+
+    /// Returns `true` if `def_id` carries `meta(Meta::Opaque)` (forbidding `==`, `clone`, `derive`).
+    pub fn is_opaque_def(&self, def_id: DefinitionId) -> bool {
+        self.hir.is_ffi_handle(def_id)
+            || self
+                .adts
+                .portability_attrs
+                .get(&def_id)
+                .is_some_and(|a| a.opaque)
+            || self
+                .imported
+                .type_meta
+                .get(&def_id)
+                .is_some_and(|m| m.opaque)
+    }
+
+    /// Returns `true` if `def_id` carries `meta(Meta::NoBorrow)` (including `Ctl<F>`).
+    pub fn is_no_borrow_def(&self, def_id: DefinitionId) -> bool {
+        self.hir.is_ctl_type(def_id)
+            || self
+                .adts
+                .portability_attrs
+                .get(&def_id)
+                .is_some_and(|a| a.no_borrow)
+            || self
+                .imported
+                .type_meta
+                .get(&def_id)
+                .is_some_and(|m| m.no_borrow)
+    }
+
+    /// Returns `true` if `ty` unwraps through nominal wrappers to a `meta(Meta::NoBorrow)` type.
+    pub fn is_no_borrow_ty(&self, ty: &Ty) -> bool {
+        let mut cur = ty.clone();
+        let mut active: Vec<DefinitionId> = Vec::new();
+        loop {
+            if let Ty::Refined(base, _) = cur {
+                cur = *base;
+                continue;
+            }
+            let Ty::Adt(adt) = cur else {
+                return false;
+            };
+            if self.is_no_borrow_def(adt.definition) {
+                return true;
+            }
+            if adt.kind != AdtKind::Nominal || active.contains(&adt.definition) {
+                return false;
+            }
+            active.push(adt.definition);
+            let Some(inner) = self.nominal_layout(&adt) else {
+                return false;
+            };
+            cur = inner;
+        }
+    }
+
     pub fn is_ctl_ty(&self, ty: &Ty) -> bool {
         let mut cur = ty.clone();
         let mut active: Vec<DefinitionId> = Vec::new();
@@ -1350,7 +1433,7 @@ impl TypedProgram {
 
     pub fn parameter_callable_mode(&self, param: &Parameter) -> Mode {
         let is_value = self.is_value(&param.ty)
-            && !(self.is_linear_root(&param.ty) && !self.is_ctl_ty(&param.ty));
+            && !(self.is_linear_root(&param.ty) && !self.is_no_borrow_ty(&param.ty));
         param.callable_mode_with(is_value)
     }
 
@@ -1477,7 +1560,7 @@ impl TypedProgram {
     }
 
     fn ty_may_carry_result_any_scope(&self, ty: &Ty, visited: &mut HashSet<DefinitionId>) -> bool {
-        if ty.is_result(&self.hir) {
+        if self.is_must_inspect(ty) {
             return true;
         }
         match ty {

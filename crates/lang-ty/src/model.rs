@@ -751,6 +751,14 @@ pub struct ImportedTypeMeta {
     pub thread_local: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub owns_params: Vec<usize>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub must_inspect: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub opaque: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_borrow: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub covariant_params: Vec<usize>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]

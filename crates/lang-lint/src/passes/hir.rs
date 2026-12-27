@@ -1363,7 +1363,7 @@ fn is_must_consume_or_result(ctx: &LintContext<'_>, def_id: DefinitionId) -> boo
     let Some(ty) = typed.bindings.get(&def_id) else {
         return false;
     };
-    typed.is_must_consume(ty) || ty.is_result(&typed.hir)
+    typed.is_must_consume(ty) || typed.is_must_inspect(ty)
 }
 
 fn module_path_key(imp: &Import) -> String {

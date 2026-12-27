@@ -838,12 +838,15 @@ impl Checker<'_> {
                 _ => Phase::MetaValue,
             }
         };
-        if !fun.is_meta && !self.hir.is_stdlib_file(def.name.span.file) {
-            return Err(Signal::Error(
-                Code::E0810,
-                span,
-                "ordinary fn in static evaluation",
-            ));
+        if !fun.is_meta {
+            let callable = self.declare_function(id);
+            if !self.is_dual_phase_pure_fn(id, &callable) {
+                return Err(Signal::Error(
+                    Code::E0810,
+                    span,
+                    "impure or foreign runtime fn in static evaluation",
+                ));
+            }
         }
         let body = fun.body.ok_or_else(|| nonstatic(span))?;
         let fn_env = Env::new(def.name.span.file, def.scope);

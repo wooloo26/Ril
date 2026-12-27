@@ -367,21 +367,58 @@ impl Interface {
                             };
                             let (thread_local, owns_params) =
                                 program.thread_local_summary(&self_ty, &param_ids);
-                            let meta = is_sealed_any.then(|| ImportedTypeMeta {
-                                shared_object: shared_kind,
-                                has_sealed_fields,
-                                key_eligible: compute_key_eligible(program, &self_ty),
-                                equatable: compute_equatable(program, &self_ty),
-                                clonable: compute_clonable(program, &self_ty),
-                                meta_exportable: compute_meta_exportable(program, &self_ty),
-                                has_live_members: compute_has_live_members(program, &self_ty),
-                                is_let_type,
-                                let_type_param,
-                                pure_data_let_type: program.is_pure_data_for_export(&self_ty),
-                                flat_layout,
-                                thread_local,
-                                owns_params,
-                            });
+                            let port_attrs = program
+                                .adts
+                                .portability_attrs
+                                .get(&id)
+                                .cloned()
+                                .unwrap_or_default();
+                            let covariant_params =
+                                if matches!(decl.definition, TypeDefinition::Data(_))
+                                    && !program.adts.dependent_adts.contains(&id)
+                                    && let Some(layout) = program.adts.nominal_layouts.get(&id)
+                                {
+                                    param_ids
+                                        .iter()
+                                        .enumerate()
+                                        .filter_map(|(idx, &pid)| {
+                                            let pid = pid?;
+                                            if !port_attrs.owns_params.contains(&idx)
+                                                && layout_mentions_param(layout, pid)
+                                                && layout_covariant_in(layout, pid)
+                                            {
+                                                Some(idx)
+                                            } else {
+                                                None
+                                            }
+                                        })
+                                        .collect()
+                                } else {
+                                    Vec::new()
+                                };
+                            let meta = (is_sealed_any
+                                || port_attrs.must_inspect
+                                || port_attrs.opaque
+                                || port_attrs.no_borrow)
+                                .then(|| ImportedTypeMeta {
+                                    shared_object: shared_kind,
+                                    has_sealed_fields,
+                                    key_eligible: compute_key_eligible(program, &self_ty),
+                                    equatable: compute_equatable(program, &self_ty),
+                                    clonable: compute_clonable(program, &self_ty),
+                                    meta_exportable: compute_meta_exportable(program, &self_ty),
+                                    has_live_members: compute_has_live_members(program, &self_ty),
+                                    is_let_type,
+                                    let_type_param,
+                                    pure_data_let_type: program.is_pure_data_for_export(&self_ty),
+                                    flat_layout,
+                                    thread_local,
+                                    owns_params,
+                                    must_inspect: port_attrs.must_inspect,
+                                    opaque: port_attrs.opaque,
+                                    no_borrow: port_attrs.no_borrow,
+                                    covariant_params,
+                                });
                             let body = if is_sealed_payload {
                                 let base = match (&decl.definition, shared_kind) {
                                     (TypeDefinition::Sum(_), Some(SharedObjectKind::Value)) => {
@@ -1400,4 +1437,88 @@ fn compute_has_live_members(program: &TypedProgram, ty: &Ty) -> bool {
         }
     }
     walk(program, ty, &mut std::collections::HashSet::new())
+}
+
+fn layout_mentions_param(ty: &Ty, param_id: lang_hir::DefinitionId) -> bool {
+    match ty {
+        Ty::Param(id) => *id == param_id,
+        Ty::Refined(base, _) => layout_mentions_param(base, param_id),
+        Ty::Array(m) => layout_mentions_param(&m.ty, param_id),
+        Ty::Map(k, v) => {
+            layout_mentions_param(k, param_id) || layout_mentions_param(&v.ty, param_id)
+        }
+        Ty::Tuple(ms) => ms.iter().any(|m| layout_mentions_param(&m.ty, param_id)),
+        Ty::Record(fs, _) => fs.values().any(|m| layout_mentions_param(&m.ty, param_id)),
+        Ty::Callable(sig) => {
+            sig.parameters
+                .iter()
+                .any(|p| layout_mentions_param(&p.ty, param_id))
+                || layout_mentions_param(&sig.result, param_id)
+        }
+        Ty::TypeFn { params, result } => {
+            params.iter().any(|p| layout_mentions_param(p, param_id))
+                || layout_mentions_param(result, param_id)
+        }
+        Ty::Adt(adt) => adt.arguments.iter().any(|arg| match arg {
+            lang_ty::GenericValue::Type(t) => layout_mentions_param(t, param_id),
+            _ => false,
+        }),
+        Ty::Projection(base, _) => layout_mentions_param(base, param_id),
+        Ty::TypeValue(Some(t)) => layout_mentions_param(t, param_id),
+        Ty::Domain(ms) => ms.iter().any(|t| layout_mentions_param(t, param_id)),
+        _ => false,
+    }
+}
+
+fn layout_covariant_in(ty: &Ty, param_id: lang_hir::DefinitionId) -> bool {
+    match ty {
+        Ty::Param(_) => true,
+        Ty::Refined(base, _) => layout_covariant_in(base, param_id),
+        Ty::Array(m) => {
+            if m.mode.variable || matches!(m.mode.mode, Mode::Mut | Mode::Shared) {
+                !layout_mentions_param(&m.ty, param_id)
+            } else {
+                layout_covariant_in(&m.ty, param_id)
+            }
+        }
+        Ty::Map(k, m) => {
+            !layout_mentions_param(k, param_id)
+                && if m.mode.variable || matches!(m.mode.mode, Mode::Mut | Mode::Shared) {
+                    !layout_mentions_param(&m.ty, param_id)
+                } else {
+                    layout_covariant_in(&m.ty, param_id)
+                }
+        }
+        Ty::Tuple(ms) => ms.iter().all(|m| {
+            if m.mode.variable || matches!(m.mode.mode, Mode::Mut | Mode::Shared) {
+                !layout_mentions_param(&m.ty, param_id)
+            } else {
+                layout_covariant_in(&m.ty, param_id)
+            }
+        }),
+        Ty::Record(fs, _) => fs.values().all(|m| {
+            if m.mode.variable || matches!(m.mode.mode, Mode::Mut | Mode::Shared) {
+                !layout_mentions_param(&m.ty, param_id)
+            } else {
+                layout_covariant_in(&m.ty, param_id)
+            }
+        }),
+        Ty::Callable(sig) => {
+            !sig.parameters
+                .iter()
+                .any(|p| layout_mentions_param(&p.ty, param_id))
+                && layout_covariant_in(&sig.result, param_id)
+        }
+        Ty::TypeFn { params, result } => {
+            !params.iter().any(|p| layout_mentions_param(p, param_id))
+                && layout_covariant_in(result, param_id)
+        }
+        Ty::Projection(base, _) => !layout_mentions_param(base, param_id),
+        Ty::Adt(adt) => !adt.arguments.iter().any(|arg| match arg {
+            lang_ty::GenericValue::Type(t) => layout_mentions_param(t, param_id),
+            _ => false,
+        }),
+        Ty::Unknown => false,
+        _ => true,
+    }
 }

@@ -595,7 +595,7 @@ impl Analyzer<'_> {
         };
         ctx.reachable &= !ledger.no_continuation;
         if ctx.reachable
-            && self.ty(span).is_result(&self.program.hir)
+            && self.program.is_must_inspect(self.ty(span))
             && !value.has_root_result()
             && !matches!(node.value, Expr::Path(_))
         {

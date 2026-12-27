@@ -73,9 +73,78 @@ meta fn bad(n: int) -> int { 1 << n }
 meta let _ = bad(-2)
 
 -- @case phase_violation compile-fail E0810
-fn runtime() -> int { 1 }
-meta let BAD = runtime()
+fn runtime_impure() @io -> int { 1 }
+meta let BAD = runtime_impure()
 -- ^ E0810
+
+-- @case dual_phase_pure_fn_in_meta compile-pass
+use std/sys
+fn align_up(n: int, align: Positive = 4096) -> int {
+    ((n + align - 1) / align) * align
+}
+meta let PAGE = align_up(3000)
+meta let CLZ32 = Sys::Bits::clz_u32(1)
+meta let _ = Meta::assert(PAGE == 4096 && CLZ32 == 31)
+fn check_rt() -> bool { align_up(5000) == 8192 }
+
+-- @case keyof_alias_unfolding compile-pass
+type FieldName = \k: T |> Meta::FieldKey, T -> Meta::KeyOf<k, T>
+type FieldKeyAlias<T> = str |> Meta::KeyOf<T>
+fn get_any<T: .{ .. }>(rec: T, meta key: str |> FieldName<T>) -> T.(key) {
+    rec.(key)
+}
+fn get_by_alias<T: .{ .. }>(rec: T, meta key |> FieldKeyAlias<T>) -> T.(key) {
+    rec.(key)
+}
+fn check_keyof_alias() -> bool {
+    get_any(.{ id: 7, name: "ok" }, "id") == 7 && get_by_alias(.{ id: 7, name: "ok" }, "name") == "ok"
+}
+
+-- @case user_must_inspect_enforces_e0720 compile-fail E0720 stage=access
+meta(Meta::MustInspect)
+type WriteOutcome { Complete(int); Partial(int); WouldBlock }
+fn write_chunk() -> new WriteOutcome { WriteOutcome::Complete(4) }
+fn bad() -> () {
+    write_chunk()
+    -- ^ E0720
+    ()
+}
+
+-- @case user_must_inspect_satisfied compile-pass stage=access
+meta(Meta::MustInspect)
+type WriteOutcome { Complete(int); Partial(int); WouldBlock }
+fn write_chunk() -> new WriteOutcome { WriteOutcome::Complete(4) }
+fn ok() -> bool {
+    let w = write_chunk()
+    w == WriteOutcome::WouldBlock
+}
+
+-- @case user_opaque_forbids_eq compile-fail E0327
+meta(Meta::Opaque)
+type Handle(sub int)
+fn bad(a: Handle, b: Handle) -> bool {
+    a == b
+    -- ^ E0327
+}
+
+-- @case user_no_borrow_forbids_ref compile-fail E0401
+meta(Meta::NoBorrow)
+linear type Ticket(sub int)
+fn bad(ref t: Ticket) -> () {
+    --     ^ E0401
+    let _ = t
+}
+
+-- @case sealed_phantom_handle_stays_invariant compile-fail E0301
+sub Phantom {
+    pub type Boxed<T>(sub int)
+    pub fn make<T>() -> Boxed<T> { Boxed::(0) }
+}
+fn bad() -> Phantom::Boxed<int> {
+    -- ^ E0301
+    let p: Phantom::Boxed<Positive> = Phantom::make()
+    p
+}
 
 -- @case meta_argument_must_be_static compile-fail E0814
 meta fn twice(n: int) -> int { n * 2 }

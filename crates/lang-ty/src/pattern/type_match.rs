@@ -207,6 +207,9 @@ impl Checker<'_> {
                     for ((pat_mode, pat_ty), target_param) in
                         params.iter().zip(&target_call.parameters)
                     {
+                        if target_param.optional || target_param.is_meta {
+                            return Ok(false);
+                        }
                         if *pat_mode != Mode::Via && *pat_mode != target_param.mode {
                             return Ok(false);
                         }

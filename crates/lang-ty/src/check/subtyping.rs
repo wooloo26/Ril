@@ -184,17 +184,20 @@ impl Checker<'_> {
         if !active.insert((def_id, param_idx)) {
             return true;
         }
-        if self.hir.is_ctl_type(def_id) && param_idx == 0 {
-            active.remove(&(def_id, param_idx));
-            return true;
-        }
         let def = self.hir.definition(def_id);
         let Some(stmt) = def.stmt else {
             active.remove(&(def_id, param_idx));
-            return matches!(
+            if matches!(
                 self.hir.std_type(def_id),
                 Some(lang_hir::StdType::Option | lang_hir::StdType::Result)
-            );
+            ) {
+                return true;
+            }
+            return self
+                .imported
+                .type_meta
+                .get(&def_id)
+                .is_some_and(|meta| meta.covariant_params.contains(&param_idx));
         };
         let def_file = def.name.span.file;
         let Some(decl) = (match &self.ast(def_file).stmt(stmt).value.kind {
@@ -215,7 +218,8 @@ impl Checker<'_> {
             arguments,
         };
         let dummy = make_adt(Vec::new());
-        if !self.is_fully_accessible_in(&dummy, env.ctx.scope) {
+        let accessible = self.is_fully_accessible_in(&dummy, env.ctx.scope);
+        if !accessible && kind != AdtKind::Nominal {
             active.remove(&(def_id, param_idx));
             return false;
         }
@@ -233,8 +237,8 @@ impl Checker<'_> {
         }
         let result = match kind {
             AdtKind::Nominal => {
-                if let Some(layout) = self.adts.nominal_layouts.get(&def_id).cloned() {
-                    self.ty_is_covariant_in(env, &layout, param_id, active)
+                let layout = if let Some(layout) = self.adts.nominal_layouts.get(&def_id).cloned() {
+                    Some(layout)
                 } else if let lang_syntax::syntax::TypeDefinition::Data(ty_id) = decl.definition {
                     let mut local = Env::new(def_file, def.scope);
                     local.flags.shadow = true;
@@ -246,8 +250,22 @@ impl Checker<'_> {
                                 .insert(pid, GenericValue::Type(Ty::Param(pid)));
                         }
                     }
-                    let layout = self.type_expr(&mut local, ty_id);
-                    self.ty_is_covariant_in(env, &layout, param_id, active)
+                    Some(self.type_expr(&mut local, ty_id))
+                } else {
+                    None
+                };
+                if let Some(layout) = layout {
+                    if !accessible {
+                        // Sealed nominals are covariant in `param_idx` only when `param_id` occurs
+                        // non-phantomly in the private representation, is not marked `Meta::Owns`,
+                        // and appears strictly in covariant immutable positions.
+                        let port = self.adt_portability_attrs(def_id);
+                        self.ty_mentions_param(&layout, param_id)
+                            && !port.owns_params.contains(&param_idx)
+                            && self.ty_is_covariant_in(env, &layout, param_id, active)
+                    } else {
+                        self.ty_is_covariant_in(env, &layout, param_id, active)
+                    }
                 } else {
                     false
                 }

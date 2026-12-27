@@ -51,7 +51,7 @@ pub(super) fn carries_result(program: &TypedProgram, scope: lang_hir::ScopeId, t
         ty: &Ty,
         active: &mut BTreeSet<DefinitionId>,
     ) -> bool {
-        if ty.is_result(&program.hir) {
+        if program.is_must_inspect(ty) {
             return true;
         }
         match ty {
@@ -129,7 +129,7 @@ impl BoundaryResults<'_> {
         mut value: Datum,
         choices: &Choices,
     ) -> Datum {
-        if let Some((ok, error)) = ty.as_result(&self.program.hir) {
+        if self.program.is_must_inspect(ty) {
             let next = self.part();
             let part = value.result_object().map_or(next, |object| {
                 *self
@@ -138,16 +138,20 @@ impl BoundaryResults<'_> {
                     .or_insert(next)
             });
             ledger.record_result_part(&mut value, self.span, part, choices, false);
-            if carries_result(self.program, self.scope, ok)
-                || carries_result(self.program, self.scope, error)
+            if let Ty::Adt(adt) = ty.erased_base()
+                && let Some(variants) = self.program.sum_variants_ref(&adt)
+                && variants
+                    .values()
+                    .flatten()
+                    .any(|p| carries_result(self.program, self.scope, p))
             {
                 return self.sum(
                     ledger,
                     value,
-                    [
-                        ("Ok".to_owned(), vec![ok.clone()]),
-                        ("Err".to_owned(), vec![error.clone()]),
-                    ],
+                    variants
+                        .iter()
+                        .map(|(k, v)| (k.clone(), v.clone()))
+                        .collect::<Vec<_>>(),
                     choices,
                 );
             }
@@ -547,7 +551,7 @@ impl Analyzer<'_> {
                     });
                 let input = self.ty(node.span);
                 let tag = value.known_variant().map(|variant| variant == name);
-                let tests = if input.is_result(&self.program.hir) {
+                let tests = if self.program.is_must_inspect(input) {
                     PatternTests::test(tag, ledger.tested_results(value))
                 } else {
                     PatternTests::test(tag, Inspections::new())

@@ -804,7 +804,7 @@ impl Checker<'_> {
                 self.equatable(env, key, seen) && self.equatable(env, &value.ty, seen)
             }
             Ty::Adt(adt) if seen.insert(adt.definition) => {
-                let result = if adt.is_linear || self.hir.is_ffi_handle(adt.definition) {
+                let result = if adt.is_linear || self.is_opaque_def(adt.definition) {
                     false
                 } else if adt.kind == AdtKind::Sum {
                     let variants = self.sum_variants(adt);

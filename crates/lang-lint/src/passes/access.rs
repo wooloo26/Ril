@@ -979,7 +979,7 @@ fn check_unused_pure_stmts(
             continue;
         };
         if matches!(ty, Ty::Unit | Ty::Never | Ty::Unknown)
-            || ty.is_result(&typed.hir)
+            || typed.is_must_inspect(ty)
             || ty.is_option(&typed.hir)
         {
             continue;

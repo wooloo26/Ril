@@ -1,8 +1,8 @@
 -- Standard Ctl module: linear one-shot delimited continuation handle (`Ctl<fn(...) -> ...>`)
 -- and symmetric consumption primitives (`Ctl::resume`, `Ctl::unwind`).
--- Layer 0 of the standard library DAG (zero imports; re-exported in `std/prelude`).
+-- Layer 1 of the standard library DAG (imports only `std/prim`; re-exported in `std/prelude`).
 
-use std/prim::ThreadLocal
+use std/prim::(NoBorrow, ThreadLocal)
 
 -- Static type check accepting zero- or single-parameter plain-mode function types
 -- (`fn() @& -> R` or `fn(V) @& -> R`) eligible for `Ctl<F>`.
@@ -14,7 +14,7 @@ pub type Sig = \F -> match <F> {
 -- Must-consume linear handle for a one-shot delimited continuation captured by `with @ctl`.
 -- Consumed by `Ctl::resume` (to resume the suspended computation) or `Ctl::unwind`
 -- (to unwind its suspended frames and run armed `defer` cleanups in LIFO order).
-meta(ThreadLocal)
+meta(ThreadLocal, NoBorrow)
 pub linear type Ctl<F |> Sig>(sub F)
 
 -- Resumes a one-shot delimited continuation `k` with the operation's return value

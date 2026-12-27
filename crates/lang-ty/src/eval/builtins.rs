@@ -295,6 +295,24 @@ pub(super) fn eval_text(intrinsic: Intrinsic, args: &[Value], span: Span) -> Opt
         (MathAtan2, [Value::F32(y), Value::F32(x)]) => Ok(Value::F32(
             f32::from_bits(*y).atan2(f32::from_bits(*x)).to_bits(),
         )),
+        (SysClzU32, [Value::Int(x)]) => {
+            let Some(v) = x.to_u32() else {
+                return Some(Err(defect(span, "Sys::Bits::clz_u32 requires U32")));
+            };
+            Ok(Value::Int(BigInt::from(v.leading_zeros())))
+        }
+        (SysCtzU32, [Value::Int(x)]) => {
+            let Some(v) = x.to_u32() else {
+                return Some(Err(defect(span, "Sys::Bits::ctz_u32 requires U32")));
+            };
+            Ok(Value::Int(BigInt::from(v.trailing_zeros())))
+        }
+        (SysPopcountU32, [Value::Int(x)]) => {
+            let Some(v) = x.to_u32() else {
+                return Some(Err(defect(span, "Sys::Bits::popcount_u32 requires U32")));
+            };
+            Ok(Value::Int(BigInt::from(v.count_ones())))
+        }
         (SysClzU64, [Value::Int(x)]) => {
             let Some(v) = x.to_u64() else {
                 return Some(Err(defect(span, "Sys::Bits::clz_u64 requires U64")));
@@ -437,6 +455,9 @@ pub(super) fn eval_text(intrinsic: Intrinsic, args: &[Value], span: Span) -> Opt
             | MathCos
             | MathTan
             | MathAtan2
+            | SysClzU32
+            | SysCtzU32
+            | SysPopcountU32
             | SysClzU64
             | SysCtzU64
             | SysPopcountU64

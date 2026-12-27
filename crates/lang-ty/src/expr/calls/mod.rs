@@ -751,31 +751,33 @@ impl Checker<'_> {
                 }
                 DefinitionKind::Function => {
                     self.check_target_availability(env, id, callee.span);
-                    let is_stdlib = self.hir.is_stdlib_file(def.name.span.file);
-                    if !env.flags.shadow && self.is_meta_fn(id) && env.ctx.phase == Phase::Runtime {
-                        self.emit_missing_meta_prefix_error(callee.span, span);
-                    }
-                    if !env.flags.shadow
-                        && !self.is_meta_fn(id)
-                        && ((env.ctx.phase == Phase::TypeEval)
-                            || (!is_stdlib && env.ctx.phase != Phase::Runtime))
-                    {
-                        self.error(
-                            Code::E0810,
-                            callee.span,
-                            if env.ctx.phase == Phase::TypeEval {
-                                "runtime fn cannot be called inside a type function; use a 'meta fn' or erased 'type' function"
-                            } else {
-                                "ordinary runtime fn called in static computation"
-                            },
-                        );
-                    }
                     let args = path
                         .and_then(|p| p.segments.last())
                         .map_or(&[][..], |p| p.arguments.as_slice());
                     let mut generic = self.call_argument_types(env, id, args, span);
                     generic.extend(effect_arguments);
-                    (Ty::Callable(self.declare_function(id)), generic)
+                    let callable = self.declare_function(id);
+                    if !env.flags.shadow && self.is_meta_fn(id) && env.ctx.phase == Phase::Runtime {
+                        self.emit_missing_meta_prefix_error(callee.span, span);
+                    }
+                    if !env.flags.shadow && !self.is_meta_fn(id) {
+                        if env.ctx.phase == Phase::TypeEval {
+                            self.error(
+                                Code::E0810,
+                                callee.span,
+                                "runtime fn cannot be called inside a type function; use a 'meta fn' or erased 'type' function",
+                            );
+                        } else if env.ctx.phase != Phase::Runtime
+                            && !self.is_dual_phase_pure_fn(id, &callable)
+                        {
+                            self.error(
+                                Code::E0810,
+                                callee.span,
+                                "impure or foreign runtime fn cannot be called in static computation",
+                            );
+                        }
+                    }
+                    (Ty::Callable(callable), generic)
                 }
                 _ => (
                     self.path_expr(

@@ -81,9 +81,7 @@ impl Checker<'_> {
                     let actual = self.normalize(actual);
                     self.check_domain_bound(env, &mut local, param, &actual, span);
                 }
-                if !self.hir.is_ctl_type(id) {
-                    self.validate_static_checks(&mut local, param, &value, span);
-                }
+                self.validate_static_checks(&mut local, param, &value, span);
             }
             values.push(value);
         }
@@ -831,7 +829,7 @@ impl Checker<'_> {
         param: &crate::Parameter,
     ) -> lang_syntax::syntax::Mode {
         let is_value = self.is_value_ty(env, &param.ty)
-            && !(self.is_linear_root_ty(env, &param.ty) && !self.is_ctl_ty(env, &param.ty));
+            && !(self.is_linear_root_ty(env, &param.ty) && !self.is_no_borrow_ty(env, &param.ty));
         param.callable_mode_with(is_value)
     }
 
@@ -1198,6 +1196,35 @@ impl Checker<'_> {
                     call_span,
                     "range static check requires an integer value",
                 );
+            }
+            return;
+        }
+        if let TypeDefinition::Data(ty_id) = &declaration.definition
+            && declaration.kind == syntax::TypeKind::Alias
+            && let Type::Refined(_, preds) = self.ast(file).ty(*ty_id).value.clone()
+        {
+            let generics = declaration.generics.clone();
+            let arguments = path
+                .segments
+                .last()
+                .map_or(&[][..], |segment| segment.arguments.as_slice());
+            let mut local = Env::new(file, def.scope);
+            local.ctx.phase = Phase::TypeEval;
+            local.ctx.caller_scope = Some(env.effective_scope());
+            local.ctx.error_span = env.ctx.error_span.or(Some(span));
+            local.generics_mut().domains = env.generics.domains.clone();
+            for (idx, param) in generics.iter().enumerate() {
+                if let Some(pid) = self.resolve(param.name.span)
+                    && let Some(arg) = arguments.get(idx)
+                {
+                    let val = self.generic_argument(env, param, arg, span);
+                    local.generics_mut().values.insert(pid, val);
+                }
+            }
+            for pred in &preds {
+                if let syntax::RefinementPred::Named(inner_path) = pred {
+                    self.apply_static_check(&mut local, inner_path, input, span);
+                }
             }
             return;
         }

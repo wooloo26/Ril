@@ -140,7 +140,7 @@ impl Lowering<'_> {
         let decl_namespace = decl_info.map(|d| d.namespace.clone()).unwrap_or_default();
 
         let symbol = self
-            .extract_str_attr(def.name.span.file, def.stmt, "Symbol")
+            .extract_str_attr(def.name.span.file, def.stmt, lang_hir::StdType::FfiSymbol)
             .unwrap_or_else(|| {
                 if decl_target == "c" && !decl_namespace.is_empty() {
                     format!("{}_{}", pascal_to_snake(&decl_namespace), def.name.value)
@@ -391,7 +391,8 @@ impl Lowering<'_> {
         if let Some(proofs) = self.typed.proofs.exported_return_proofs.get(&def_id) {
             apply_return_proof_bounds(&mut result, proofs);
         }
-        let symbol = self.extract_str_attr(def.name.span.file, def.stmt, "Symbol");
+        let symbol =
+            self.extract_str_attr(def.name.span.file, def.stmt, lang_hir::StdType::FfiSymbol);
         Some(ExportedFn {
             name: def.name.value.clone(),
             symbol,
@@ -406,17 +407,19 @@ impl Lowering<'_> {
         &self,
         file: lang_source::span::FileId,
         stmt: Option<lang_syntax::syntax::StmtId>,
-        attr_name: &str,
+        expected_std_type: lang_hir::StdType,
     ) -> Option<String> {
         let stmt_id = stmt?;
         let ast = &self.typed.hir.file(file).ast;
         let attrs = &ast.stmt(stmt_id).value.attrs;
         for &attr_expr in attrs {
             if let lang_syntax::syntax::Expr::Wrap { path, args } = &ast.expr(attr_expr).value
-                && path
-                    .segments
-                    .last()
-                    .is_some_and(|s| s.name.value == attr_name)
+                && self
+                    .typed
+                    .hir
+                    .resolve(path.span)
+                    .and_then(lang_hir::Resolution::definition)
+                    .is_some_and(|id| self.typed.hir.std_type(id) == Some(expected_std_type))
                 && let [arg] = args.as_slice()
                 && let lang_syntax::syntax::Expr::Literal(lit) = &ast.expr(arg.value).value
             {

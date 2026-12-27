@@ -44,7 +44,7 @@ impl Analyzer<'_> {
             let span = self.ast(ctx.file).pattern(item).span;
             let item_ty = self.ty(span);
             let item_is_user_linear =
-                self.program.is_linear_root(item_ty) && !self.program.is_ctl_ty(item_ty);
+                self.program.is_linear_root(item_ty) && !self.program.is_no_borrow_ty(item_ty);
             let mut child = self.project_observed(ctx, ledger, &value, (coordinate, mode, span));
             if linear_destruct {
                 child.linear.clear();
@@ -458,7 +458,7 @@ impl Analyzer<'_> {
                 let linear_mut_ok = linear_destruct
                     && requested == Mode::Mut
                     && self.program.is_linear_root(item_ty)
-                    && !self.program.is_ctl_ty(item_ty);
+                    && !self.program.is_no_borrow_ty(item_ty);
                 if matches!(requested, Mode::Mut | Mode::Shared)
                     && !child.origins().any(|origin| origin.draft.is_some())
                     && !linear_mut_ok
@@ -593,7 +593,7 @@ impl Analyzer<'_> {
                 && storage.mode == Mode::Plain
                 && requested == Mode::Mut
                 && self.program.is_linear_root(field_ty)
-                && !self.program.is_ctl_ty(field_ty);
+                && !self.program.is_no_borrow_ty(field_ty);
             if matches!(requested, Mode::Mut | Mode::Shared)
                 && !linear_field_mut_ok
                 && !(child.writers()

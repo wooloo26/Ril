@@ -543,15 +543,15 @@ impl Checker<'_> {
                 if param.is_meta {
                     self.declare_meta_key(env, param);
                 }
-                let is_ctl = self.is_ctl_ty(env, &ty);
+                let is_no_borrow = self.is_no_borrow_ty(env, &ty);
                 let is_linear_root = self.is_linear_root_ty(env, &ty);
-                let is_user_linear = is_linear_root && !is_ctl;
+                let is_user_linear = is_linear_root && !is_no_borrow;
                 let is_let_type = matches!(
                     param.mode,
                     Mode::Mut | Mode::Shared | Mode::New | Mode::Via
                 ) && self.is_let_type_ty(env, &ty);
                 if matches!(param.mode, Mode::Ref | Mode::Mut | Mode::Shared)
-                    && (is_ctl
+                    && (is_no_borrow
                         || (is_user_linear && param.mode == Mode::Shared)
                         || (!is_user_linear && self.is_value_ty(env, &ty))
                         || (is_let_type && matches!(param.mode, Mode::Mut | Mode::Shared)))
@@ -560,8 +560,8 @@ impl Checker<'_> {
                     self.error(
                         Code::E0401,
                         span,
-                        if is_ctl {
-                            "ctl continuation is linear and cannot carry an access mode"
+                        if is_no_borrow {
+                            "non-borrowable linear type cannot carry an access mode"
                         } else if is_user_linear {
                             "linear type cannot carry shared ^mut access"
                         } else if is_let_type {
@@ -576,8 +576,8 @@ impl Checker<'_> {
                     self.error(
                         Code::E0411,
                         span,
-                        if is_ctl {
-                            "ctl continuation is linear and does not use new mode"
+                        if is_no_borrow {
+                            "non-borrowable linear type does not use new mode"
                         } else if is_let_type {
                             "let type does not use new mode"
                         } else {
@@ -599,8 +599,8 @@ impl Checker<'_> {
                     self.error(
                         Code::E0550,
                         span,
-                        if is_ctl {
-                            "via is invalid on a mode-free ctl continuation parameter"
+                        if is_no_borrow {
+                            "via is invalid on a non-borrowable linear parameter"
                         } else if is_user_linear {
                             "via is invalid on a linear parameter"
                         } else if is_let_type {

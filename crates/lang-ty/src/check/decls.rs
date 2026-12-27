@@ -214,7 +214,7 @@ impl Checker<'_> {
                 {
                     let allow_immutable_linear_ref = param.mode == Mode::Ref
                         && self.is_linear_root_ty(&env, &param.ty)
-                        && !self.is_ctl_ty(&env, &param.ty)
+                        && !self.is_no_borrow_ty(&env, &param.ty)
                         && self.is_shared_object_ty(&env, &param.ty) == Some(false);
                     if matches!(param.mode, Mode::Mut)
                         || (param.mode == Mode::Ref && !allow_immutable_linear_ref)
@@ -2009,6 +2009,49 @@ impl Checker<'_> {
                 } else {
                     false
                 }
+            }
+            _ => false,
+        }
+    }
+
+    pub(crate) fn contains_opaque_ty(
+        &mut self,
+        env: &Env,
+        ty: &Ty,
+        seen: &mut HashSet<DefinitionId>,
+    ) -> bool {
+        let ty = self.normalize(ty);
+        match ty {
+            Ty::Refined(base, _) => self.contains_opaque_ty(env, &base, seen),
+            Ty::Array(item) => self.contains_opaque_ty(env, &item.ty, seen),
+            Ty::Tuple(items) => items
+                .iter()
+                .any(|item| self.contains_opaque_ty(env, &item.ty, seen)),
+            Ty::Record(fields, _) => fields
+                .values()
+                .any(|f| self.contains_opaque_ty(env, &f.ty, seen)),
+            Ty::Map(k, v) => {
+                self.contains_opaque_ty(env, &k, seen) || self.contains_opaque_ty(env, &v.ty, seen)
+            }
+            Ty::Adt(adt) => {
+                if self.is_opaque_def(adt.definition) {
+                    return true;
+                }
+                if !seen.insert(adt.definition) {
+                    return false;
+                }
+                let result = match adt.kind {
+                    AdtKind::Sum => self
+                        .sum_variants(&adt)
+                        .values()
+                        .flatten()
+                        .any(|p| self.contains_opaque_ty(env, p, seen)),
+                    AdtKind::Nominal => self
+                        .representation(env, &adt)
+                        .is_some_and(|rep| self.contains_opaque_ty(env, &rep, seen)),
+                };
+                seen.remove(&adt.definition);
+                result
             }
             _ => false,
         }

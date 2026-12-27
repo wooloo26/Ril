@@ -196,10 +196,7 @@ impl Checker<'_> {
             }
             Type::Named(path) => {
                 if let Some(def_id) = self.resolve(path.span)
-                    && matches!(
-                        self.hir.std_type(def_id),
-                        Some(lang_hir::StdType::KeyOf | lang_hir::StdType::SumTagOf)
-                    )
+                    && self.is_key_guard_def(def_id, &mut HashSet::new())
                 {
                     return true;
                 }
@@ -254,10 +251,7 @@ impl Checker<'_> {
             }
             Type::Named(path) => {
                 if let Some(def_id) = self.resolve(path.span)
-                    && matches!(
-                        self.hir.std_type(def_id),
-                        Some(lang_hir::StdType::KeyOf | lang_hir::StdType::SumTagOf)
-                    )
+                    && self.is_key_guard_def(def_id, &mut HashSet::new())
                 {
                     return false;
                 }

@@ -1051,7 +1051,8 @@ impl Analyzer<'_> {
         value: &mut Datum,
     ) {
         ctx.reachable &= !ledger.no_continuation;
-        if ctx.reachable && self.ty(span).is_result(&self.program.hir) && !value.has_root_result() {
+        if ctx.reachable && self.program.is_must_inspect(self.ty(span)) && !value.has_root_result()
+        {
             ledger.record_result(value, span);
         }
         if ctx.reachable

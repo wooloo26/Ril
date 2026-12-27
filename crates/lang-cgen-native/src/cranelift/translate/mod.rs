@@ -35,6 +35,7 @@ const HDR_AUX_OFF: i32 = lang_abi::layout::HDR_AUX_OFF as i32;
 const FLAG_YOUNG: i64 = lang_abi::heap::FLAG_YOUNG as i64;
 const FLAG_REMEMBERED: i64 = lang_abi::heap::FLAG_REMEMBERED as i64;
 const FLAG_UNMANAGED: i64 = lang_abi::heap::FLAG_UNMANAGED as i64;
+const FLAG_SLICE_VIEW: i64 = lang_abi::heap::FLAG_SLICE_VIEW as i64;
 const F64_BITS_OFF: i32 = lang_abi::layout::F64_BITS_OFF as i32;
 const TAG_PAYLOAD_OFF: i32 = lang_abi::layout::TAG_PAYLOAD_OFF as i32;
 const REC_LEN_OFF: i32 = lang_abi::layout::REC_LEN_OFF as i32;

@@ -61,9 +61,16 @@ pub unsafe fn array_split_view(arr: u64, offset: u64, len: u64, dst_buf: u64) ->
         // SAFETY: `clamped_off <= src.len` and `elem_bytes` matches `src.header.kind`.
         unsafe { src.ptr.add(clamped_off.saturating_mul(elem_bytes)) }
     };
+    let parent_hdr = if (src.header.flags & FLAG_SLICE_VIEW) != 0 {
+        src.header.next
+    } else if (src.header.flags & FLAG_UNMANAGED) != 0 {
+        core::ptr::null_mut()
+    } else {
+        arr as *mut u8
+    };
     let view = ObjRawVec::<u8> {
         header: ObjHeader {
-            next: core::ptr::null_mut(),
+            next: parent_hdr,
             kind: src.header.kind,
             flags: FLAG_UNMANAGED | FLAG_SLICE_VIEW,
             age: 0,

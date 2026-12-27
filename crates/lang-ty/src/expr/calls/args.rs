@@ -301,14 +301,14 @@ impl Checker<'_> {
         if matches!(arg.mode, Mode::Mut | Mode::Shared | Mode::Ref)
             && let Some(arg_ty) = self.types.get(&arg_span).cloned()
         {
-            let is_ctl = self.is_ctl_ty(env, &arg_ty);
+            let is_no_borrow = self.is_no_borrow_ty(env, &arg_ty);
             let is_linear_root = self.is_linear_root_ty(env, &arg_ty);
-            let is_user_linear = is_linear_root && !is_ctl;
-            if is_ctl {
+            let is_user_linear = is_linear_root && !is_no_borrow;
+            if is_no_borrow {
                 self.error(
                     Code::E0401,
                     arg_span,
-                    "ctl continuation cannot carry live authority",
+                    "non-borrowable linear type cannot carry live authority",
                 );
             } else if is_user_linear && arg.mode == Mode::Shared {
                 self.error(
@@ -923,11 +923,11 @@ impl Checker<'_> {
                                 "String::repr cannot consume a must-consume value; pass ref for borrowable linear types",
                             );
                         }
-                    } else if self.is_ctl_ty(env, &first) {
+                    } else if self.is_no_borrow_ty(env, &first) {
                         self.error(
                             Code::E0401,
                             arg_span,
-                            "ctl continuation cannot carry live authority",
+                            "no-borrow value cannot carry live authority",
                         );
                     } else if self.is_value_ty(env, &first) && !self.is_must_consume_ty(env, &first)
                     {

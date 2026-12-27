@@ -7,7 +7,7 @@ use std/prim::(I32, U32, U62)
 -- Sealed opaque host object reference (`SharedObject`, non-clonable, non-derivable,
 -- non-equatable) backed by a generation-checked handle table `(slot, gen)`.
 -- Wrap in a `sub`-sealed nominal or `linear type` to define typed host handles.
-meta(Meta::ThreadLocal)
+meta(Meta::ThreadLocal, Meta::Opaque)
 pub type Handle(sub .{ slot |> U32, gen |> U32 })
 
 -- 8-byte register-passed must-consume linear handle for manually managed `use c` resources.

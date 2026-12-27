@@ -181,26 +181,215 @@ impl Checker<'_> {
         };
         self.staging.meta_parameters.insert(key);
         for guard in &parameter.guards {
-            if self.prelude_key(guard)
-                && let Some(argument) = guard
-                    .segments
-                    .last()
-                    .and_then(|member| member.arguments.first())
+            if let Some(owner) = self.resolve_key_guard_owner(env, guard, true, &mut HashSet::new())
             {
-                let owner = self.type_argument(env, argument);
                 env.generics_mut().meta_keys.insert(key, owner);
                 return;
             }
         }
+        if let Some(ty_id) = parameter.ty
+            && let Some(owner) =
+                self.resolve_key_guard_owner_in_type(env, ty_id, &mut HashSet::new())
+        {
+            env.generics_mut().meta_keys.insert(key, owner);
+        }
     }
 
-    fn prelude_key(&self, path: &syntax::Path) -> bool {
-        self.resolve(path.span).is_some_and(|id| {
-            matches!(
-                self.hir.std_type(id),
-                Some(lang_hir::StdType::KeyOf | lang_hir::StdType::SumTagOf)
-            )
-        })
+    pub(crate) fn is_key_guard_def(
+        &self,
+        def_id: DefinitionId,
+        visited: &mut HashSet<DefinitionId>,
+    ) -> bool {
+        if matches!(
+            self.hir.std_type(def_id),
+            Some(lang_hir::StdType::KeyOf | lang_hir::StdType::SumTagOf)
+        ) {
+            return true;
+        }
+        if !visited.insert(def_id) {
+            return false;
+        }
+        let def = self.hir.definition(def_id);
+        let Some(stmt) = def.stmt else {
+            return false;
+        };
+        let file = def.name.span.file;
+        let syntax::StmtKind::Type(decl) = &self.ast(file).stmt(stmt).value.kind else {
+            return false;
+        };
+        if decl.kind != syntax::TypeKind::Alias {
+            return false;
+        }
+        match &decl.definition {
+            syntax::TypeDefinition::Data(ty_id) => match &self.ast(file).ty(*ty_id).value {
+                syntax::Type::Named(inner_path) => self
+                    .resolve(inner_path.span)
+                    .is_some_and(|inner_id| self.is_key_guard_def(inner_id, visited)),
+                syntax::Type::Refined(_, preds) => preds.iter().any(|pred| {
+                    matches!(pred, syntax::RefinementPred::Named(p)
+                        if self.resolve(p.span).is_some_and(|id| self.is_key_guard_def(id, visited)))
+                }),
+                _ => false,
+            },
+            syntax::TypeDefinition::Function(_, body) => {
+                if let syntax::Expr::Path(inner_path) = &self.ast(file).expr(*body).value
+                    && let Some(inner_id) = self.resolve(inner_path.span)
+                {
+                    return self.is_key_guard_def(inner_id, visited);
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
+    fn resolve_key_guard_owner_in_type(
+        &mut self,
+        env: &mut Env,
+        ty_id: syntax::TypeId,
+        visited: &mut HashSet<DefinitionId>,
+    ) -> Option<Ty> {
+        let ty_node = self.ast(env.ctx.file).ty(ty_id).value.clone();
+        match ty_node {
+            syntax::Type::Refined(_, preds) => {
+                for pred in &preds {
+                    if let syntax::RefinementPred::Named(path) = pred
+                        && let Some(owner) =
+                            self.resolve_key_guard_owner(env, path, true, &mut HashSet::new())
+                    {
+                        return Some(owner);
+                    }
+                }
+                None
+            }
+            syntax::Type::Named(path) => {
+                let def_id = self.resolve(path.span)?;
+                if !visited.insert(def_id) {
+                    return None;
+                }
+                let def = self.hir.definition(def_id);
+                let stmt = def.stmt?;
+                let def_file = def.name.span.file;
+                let def_scope = def.scope;
+                let syntax::StmtKind::Type(decl) = &self.ast(def_file).stmt(stmt).value.kind else {
+                    return None;
+                };
+                if decl.kind != syntax::TypeKind::Alias {
+                    return None;
+                }
+                let syntax::TypeDefinition::Data(inner_ty) = decl.definition else {
+                    return None;
+                };
+                let args = path
+                    .segments
+                    .last()
+                    .map_or(&[][..], |member| member.arguments.as_slice());
+                let generics = decl.generics.clone();
+                let mut local = Env::new(def_file, def_scope);
+                local.ctx.phase = env.ctx.phase;
+                local.generics_mut().values.clone_from(&env.generics.values);
+                for (idx, param) in generics.iter().enumerate() {
+                    if let Some(pid) = self.resolve(param.name.span)
+                        && let Some(arg) = args.get(idx)
+                    {
+                        let ty = self.type_argument(env, arg);
+                        local
+                            .generics_mut()
+                            .values
+                            .insert(pid, GenericValue::Type(ty));
+                    }
+                }
+                let owner = self.resolve_key_guard_owner_in_type(&mut local, inner_ty, visited)?;
+                Some(crate::check::substitute(&owner, &local.generics.values))
+            }
+            _ => None,
+        }
+    }
+
+    fn resolve_key_guard_owner(
+        &mut self,
+        env: &mut Env,
+        path: &syntax::Path,
+        piped: bool,
+        visited: &mut HashSet<DefinitionId>,
+    ) -> Option<Ty> {
+        let def_id = self.resolve(path.span)?;
+        let args = path
+            .segments
+            .last()
+            .map_or(&[][..], |member| member.arguments.as_slice());
+        if matches!(
+            self.hir.std_type(def_id),
+            Some(lang_hir::StdType::KeyOf | lang_hir::StdType::SumTagOf)
+        ) {
+            let owner_idx = if piped { 0 } else { 1 };
+            let argument = args.get(owner_idx)?;
+            return Some(self.type_argument(env, argument));
+        }
+        if !visited.insert(def_id) {
+            return None;
+        }
+        let def = self.hir.definition(def_id);
+        let stmt = def.stmt?;
+        let def_file = def.name.span.file;
+        let def_scope = def.scope;
+        let syntax::StmtKind::Type(decl) = &self.ast(def_file).stmt(stmt).value.kind else {
+            return None;
+        };
+        if decl.kind != syntax::TypeKind::Alias {
+            return None;
+        }
+        match decl.definition.clone() {
+            syntax::TypeDefinition::Data(ty_id) => {
+                let generics = decl.generics.clone();
+                let mut local = Env::new(def_file, def_scope);
+                local.ctx.phase = env.ctx.phase;
+                local.generics_mut().values.clone_from(&env.generics.values);
+                for (idx, param) in generics.iter().enumerate() {
+                    if let Some(pid) = self.resolve(param.name.span)
+                        && let Some(arg) = args.get(idx)
+                    {
+                        let ty = self.type_argument(env, arg);
+                        local
+                            .generics_mut()
+                            .values
+                            .insert(pid, GenericValue::Type(ty));
+                    }
+                }
+                let owner = match self.ast(def_file).ty(ty_id).value.clone() {
+                    syntax::Type::Named(inner_path) => {
+                        self.resolve_key_guard_owner(&mut local, &inner_path, piped, visited)?
+                    }
+                    _ => self.resolve_key_guard_owner_in_type(&mut local, ty_id, visited)?,
+                };
+                Some(crate::check::substitute(&owner, &local.generics.values))
+            }
+            syntax::TypeDefinition::Function(params, body) => {
+                let syntax::Expr::Path(inner_path) = self.ast(def_file).expr(body).value.clone()
+                else {
+                    return None;
+                };
+                let skip = usize::from(piped);
+                let mut local = Env::new(def_file, def_scope);
+                local.ctx.phase = env.ctx.phase;
+                local.generics_mut().values.clone_from(&env.generics.values);
+                for (idx, param) in params.iter().skip(skip).enumerate() {
+                    if let Some(pid) = self.resolve(param.name.span)
+                        && let Some(arg) = args.get(idx)
+                    {
+                        let ty = self.type_argument(env, arg);
+                        local
+                            .generics_mut()
+                            .values
+                            .insert(pid, GenericValue::Type(ty));
+                    }
+                }
+                let owner =
+                    self.resolve_key_guard_owner(&mut local, &inner_path, false, visited)?;
+                Some(crate::check::substitute(&owner, &local.generics.values))
+            }
+            _ => None,
+        }
     }
 
     fn has_key(&mut self, env: &Env, base: &Ty, key: &Value) -> bool {

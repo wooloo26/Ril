@@ -593,9 +593,9 @@ impl Checker<'_> {
             if matches!(arg.mode, Mode::Mut | Mode::Shared | Mode::Ref | Mode::New)
                 && let Some(arg_ty) = self.types.get(&arg_span).cloned()
             {
-                let is_ctl = self.is_ctl_ty(env, &arg_ty);
+                let is_no_borrow = self.is_no_borrow_ty(env, &arg_ty);
                 let is_linear_root = self.is_linear_root_ty(env, &arg_ty);
-                let is_user_linear = is_linear_root && !is_ctl;
+                let is_user_linear = is_linear_root && !is_no_borrow;
                 let is_let_arg = self.is_let_type_ty(env, &arg_ty);
                 if arg.mode == Mode::New {
                     if is_let_arg {
@@ -605,11 +605,11 @@ impl Checker<'_> {
                             "let type argument does not use new mode",
                         );
                     }
-                } else if is_ctl {
+                } else if is_no_borrow {
                     self.error(
                         Code::E0401,
                         arg_span,
-                        "ctl continuation cannot carry live authority",
+                        "non-borrowable linear type cannot carry live authority",
                     );
                 } else if is_user_linear && arg.mode == Mode::Shared {
                     self.error(

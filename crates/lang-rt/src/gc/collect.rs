@@ -1,5 +1,7 @@
 use std::alloc::dealloc;
 
+use lang_abi::heap::FLAG_SLICE_VIEW;
+
 use super::{
     BoxedObj, FLAG_IMMIX, FLAG_MARK_MASK, FLAG_REMEMBERED, FLAG_UNMANAGED, FLAG_YOUNG, FieldKind,
     GcArray, GcBoxed, GcClosure, GcF64, GcFloatArray, GcHeader, GcPackedArray, GcRecordHeader,
@@ -20,14 +22,25 @@ impl GcRuntime {
         let (Some(p_hdr), Some(c_hdr)) = (parent.as_ptr(), child.as_ptr()) else {
             return;
         };
-        // SAFETY: `parent` and `child` are live GC heap pointers.
+        // SAFETY: `parent` and `child` are live GC heap pointers (or a slice view whose `next`
+        // points to the live owning GC array header).
         unsafe {
             let p_flags = std::ptr::read(&raw const (*p_hdr).flags);
-            if (p_flags & (FLAG_YOUNG | FLAG_REMEMBERED | FLAG_UNMANAGED)) == 0 {
+            let target_hdr = if (p_flags & FLAG_SLICE_VIEW) != 0 {
+                let owner = std::ptr::read(&raw const (*p_hdr).next);
+                if owner.is_null() {
+                    return;
+                }
+                owner
+            } else {
+                p_hdr
+            };
+            let t_flags = std::ptr::read(&raw const (*target_hdr).flags);
+            if (t_flags & (FLAG_YOUNG | FLAG_REMEMBERED | FLAG_UNMANAGED)) == 0 {
                 let c_flags = std::ptr::read(&raw const (*c_hdr).flags);
                 if (c_flags & FLAG_YOUNG) != 0 {
-                    std::ptr::write(&raw mut (*p_hdr).flags, p_flags | FLAG_REMEMBERED);
-                    self.remembered_set.push(p_hdr);
+                    std::ptr::write(&raw mut (*target_hdr).flags, t_flags | FLAG_REMEMBERED);
+                    self.remembered_set.push(target_hdr);
                 }
             }
         }
@@ -39,12 +52,23 @@ impl GcRuntime {
         let Some(p_hdr) = parent.as_ptr() else {
             return;
         };
-        // SAFETY: `parent` is a live Old-Gen GC heap pointer.
+        // SAFETY: `parent` is a live Old-Gen GC heap pointer (or a slice view whose `next` points
+        // to the live owning GC array header).
         unsafe {
             let p_flags = std::ptr::read(&raw const (*p_hdr).flags);
-            if (p_flags & (FLAG_YOUNG | FLAG_REMEMBERED | FLAG_UNMANAGED)) == 0 {
-                std::ptr::write(&raw mut (*p_hdr).flags, p_flags | FLAG_REMEMBERED);
-                self.remembered_set.push(p_hdr);
+            let target_hdr = if (p_flags & FLAG_SLICE_VIEW) != 0 {
+                let owner = std::ptr::read(&raw const (*p_hdr).next);
+                if owner.is_null() {
+                    return;
+                }
+                owner
+            } else {
+                p_hdr
+            };
+            let t_flags = std::ptr::read(&raw const (*target_hdr).flags);
+            if (t_flags & (FLAG_YOUNG | FLAG_REMEMBERED | FLAG_UNMANAGED)) == 0 {
+                std::ptr::write(&raw mut (*target_hdr).flags, t_flags | FLAG_REMEMBERED);
+                self.remembered_set.push(target_hdr);
             }
         }
     }

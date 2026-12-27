@@ -308,11 +308,13 @@ impl Analyzer<'_> {
 
     pub(super) fn result_constructor(&self, ctx: &Context, id: ExprId) -> bool {
         let ast = self.ast(ctx.file);
-        let Expr::Call { callee, .. } = ast.expr(id).value else {
-            return false;
-        };
-        let Expr::Path(path) = &ast.expr(callee).value else {
-            return false;
+        let path = match &ast.expr(id).value {
+            Expr::Call { callee, .. } => match &ast.expr(*callee).value {
+                Expr::Path(path) => path,
+                _ => return false,
+            },
+            Expr::Path(path) => path,
+            _ => return false,
         };
         let Some(def_id) = self
             .program
@@ -325,7 +327,7 @@ impl Analyzer<'_> {
         matches!(
             self.program.hir.definition(def_id).kind,
             DefinitionKind::Variant(parent)
-                if self.program.hir.std_type(parent) == Some(lang_hir::StdType::Result)
+                if self.program.is_must_inspect_def(parent)
         )
     }
 

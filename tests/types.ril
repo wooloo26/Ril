@@ -877,8 +877,8 @@ meta let CTL_BAD_NEW = Meta::assert(!Ctl::Sig<fn(new []int) -> ()>)
 -- @case ctl_non_callable_arg_rejected_e0301 compile-fail E0301
 type BadCtl = Ctl<int>
 
--- @case ctl_multi_arg_callable_rejected_e0314 compile-fail E0314
+-- @case ctl_multi_arg_callable_rejected_e0301 compile-fail E0301
 type BadCtl = Ctl<fn(int, int) -> ()>
 
--- @case ctl_mode_param_callable_rejected_e0401 compile-fail E0401
+-- @case ctl_mode_param_callable_rejected_e0301 compile-fail E0301
 type BadCtl = Ctl<fn(mut []int) -> ()>

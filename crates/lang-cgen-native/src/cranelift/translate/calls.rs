@@ -4,8 +4,8 @@ use cranelift_module::Module;
 use lang_abi::ops::{AbiTy, RuntimeOp};
 
 use super::{
-    F64_BITS_OFF, FLAG_REMEMBERED, FLAG_UNMANAGED, FLAG_YOUNG, HDR_FLAGS_OFF, HDR_KIND_OFF,
-    KIND_F64,
+    F64_BITS_OFF, FLAG_REMEMBERED, FLAG_SLICE_VIEW, FLAG_UNMANAGED, FLAG_YOUNG, HDR_FLAGS_OFF,
+    HDR_KIND_OFF, KIND_F64,
 };
 use crate::cranelift::{MirToClifTranslator, Result, TAG_UNIT, diagnostic};
 
@@ -32,9 +32,15 @@ impl<M: Module> MirToClifTranslator<'_, M> {
         child: Value,
     ) -> Result<()> {
         let done = builder.create_block();
+        let check_unmanaged = builder.create_block();
+        let check_slice_view = builder.create_block();
+        let check_owner_flags = builder.create_block();
         let check_child = builder.create_block();
+        builder.append_block_param(check_child, types::I64);
         let check_child_young = builder.create_block();
         let slow_wb = builder.create_block();
+        builder.set_cold_block(check_slice_view);
+        builder.set_cold_block(check_owner_flags);
         builder.set_cold_block(slow_wb);
 
         // Fast skip if parent is already young or already in the remembered set.
@@ -44,12 +50,61 @@ impl<M: Module> MirToClifTranslator<'_, M> {
             parent,
             HDR_FLAGS_OFF,
         );
-        let skip_parent = builder
+        let skip_fast = builder
             .ins()
-            .band_imm_s(p_flags, FLAG_YOUNG | FLAG_REMEMBERED | FLAG_UNMANAGED);
-        builder.ins().brif(skip_parent, done, &[], check_child, &[]);
+            .band_imm_s(p_flags, FLAG_YOUNG | FLAG_REMEMBERED);
+        builder
+            .ins()
+            .brif(skip_fast, done, &[], check_unmanaged, &[]);
+
+        builder.switch_to_block(check_unmanaged);
+        let is_unmanaged = builder.ins().band_imm_s(p_flags, FLAG_UNMANAGED);
+        builder.ins().brif(
+            is_unmanaged,
+            check_slice_view,
+            &[],
+            check_child,
+            &[BlockArg::Value(parent)],
+        );
+
+        // Slice views carry FLAG_UNMANAGED | FLAG_SLICE_VIEW and store their owning GC array
+        // header in `ObjHeader.next` (offset 0) so Old-Gen parents are still remembered.
+        builder.switch_to_block(check_slice_view);
+        let is_slice_view = builder.ins().band_imm_s(p_flags, FLAG_SLICE_VIEW);
+        let load_owner = builder.create_block();
+        builder.set_cold_block(load_owner);
+        builder
+            .ins()
+            .brif(is_slice_view, load_owner, &[], done, &[]);
+
+        builder.switch_to_block(load_owner);
+        let owner = builder
+            .ins()
+            .load(types::I64, ir::MemFlagsData::trusted(), parent, 0);
+        builder.ins().brif(owner, check_owner_flags, &[], done, &[]);
+
+        builder.switch_to_block(check_owner_flags);
+        let o_flags =
+            builder
+                .ins()
+                .load(types::I8, ir::MemFlagsData::trusted(), owner, HDR_FLAGS_OFF);
+        let skip_owner = builder
+            .ins()
+            .band_imm_s(o_flags, FLAG_YOUNG | FLAG_REMEMBERED | FLAG_UNMANAGED);
+        builder.ins().brif(
+            skip_owner,
+            done,
+            &[],
+            check_child,
+            &[BlockArg::Value(owner)],
+        );
 
         builder.switch_to_block(check_child);
+        let target_parent = builder
+            .block_params(check_child)
+            .first()
+            .copied()
+            .ok_or_else(|| diagnostic("missing target_parent block param in emit_write_barrier"))?;
         let non_zero = builder.ins().icmp_imm_s(IntCC::NotEqual, child, 0);
         let low = builder.ins().band_imm_s(child, 7);
         let aligned = builder.ins().icmp_imm_s(IntCC::Equal, low, 0);
@@ -67,7 +122,7 @@ impl<M: Module> MirToClifTranslator<'_, M> {
         builder.ins().brif(is_young, slow_wb, &[], done, &[]);
 
         builder.switch_to_block(slow_wb);
-        self.native(builder, "lrt_write_barrier", &[rt, parent], None)?;
+        self.native(builder, "lrt_write_barrier", &[rt, target_parent], None)?;
         builder.ins().jump(done, &[]);
 
         builder.switch_to_block(done);
