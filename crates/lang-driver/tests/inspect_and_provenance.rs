@@ -147,7 +147,7 @@ fn main() -> () {
     assert_eq!(rec["may_diverge"][0]["cause"], "recursion");
     assert_eq!(rec["may_abort"][0]["cause"], "stack_overflow");
 
-    // Hard error E0627 statically prevents panic inside `defer` (eliminating double-panic abort)
+    // Hard error E0628 statically prevents panic inside `defer` (implicit `@no(ctl, panic)`)
     let bad_defer_src = r#"
 use std/testing::assert
 fn dangerous_defer(mut buf: []int) -> () {
@@ -162,14 +162,14 @@ fn main() -> () {
     let bad_out = inspect_src(bad_defer_src, Unit::Bin, &InspectQuery::default());
     assert_eq!(
         bad_out["ok"], false,
-        "defer panic must be hard error E0627: {bad_out}"
+        "defer panic must be hard error E0628: {bad_out}"
     );
     let diags = bad_out["diagnostics"].as_array().expect("diagnostics");
     assert!(
         diags
             .iter()
-            .any(|d| d["sev"] == "error" && d["code"] == "E0627"),
-        "expected E0627 hard error on panicking defer, got {diags:?}"
+            .any(|d| d["sev"] == "error" && d["code"] == "E0628"),
+        "expected E0628 hard error on panicking defer, got {diags:?}"
     );
 }
 

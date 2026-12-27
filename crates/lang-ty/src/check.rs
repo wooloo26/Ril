@@ -320,6 +320,7 @@ pub(super) struct InferState {
     pub(super) next_infer: u32,
     pub(super) substitutions: HashMap<u32, Ty>,
     pub(super) effect_infers: Vec<super::EffectRow>,
+    pub(super) never_unified: HashSet<u32>,
 }
 
 #[derive(Default)]
@@ -2422,9 +2423,14 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn bind_variable(&mut self, id: u32, ty: &Ty) -> bool {
+    pub(super) fn bind_variable(&mut self, id: u32, ty: &Ty) -> bool {
         let occurs = any_ty(ty, &mut |found| *found == Ty::Infer(id));
         if !occurs {
+            if let Ty::Infer(target) = ty
+                && self.infer.never_unified.contains(&id)
+            {
+                self.infer.never_unified.insert(*target);
+            }
             self.infer.substitutions.insert(id, ty.clone());
         }
         !occurs

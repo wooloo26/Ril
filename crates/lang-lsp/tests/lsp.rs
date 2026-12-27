@@ -954,7 +954,7 @@ fn lsp_hover_inlay_and_e0627_surface_implicit_behavior_and_provenance() -> Resul
     lang_lsp::handle_session(Cursor::new(input), &mut output)?;
     let frames = parse_lsp_frames(&output)?;
 
-    // Hard error E0627 published for panicking `defer` in `flush_batch`
+    // Hard error E0628 published for panicking `defer` in `flush_batch` (implicit `@no(ctl, panic)`)
     let diags = frames
         .get(1)
         .and_then(|v| v.pointer("/params/diagnostics"))
@@ -963,9 +963,9 @@ fn lsp_hover_inlay_and_e0627_surface_implicit_behavior_and_provenance() -> Resul
     assert!(
         diags
             .iter()
-            .any(|d| d.get("code").and_then(Value::as_str) == Some("E0627")
+            .any(|d| d.get("code").and_then(Value::as_str) == Some("E0628")
                 && d.get("severity").and_then(Value::as_u64) == Some(1)),
-        "expected E0627 error diagnostic for panicking defer, got: {diags:?}"
+        "expected E0628 error diagnostic for panicking defer, got: {diags:?}"
     );
 
     // Hover on `clamp` prefixes `total fn` directly on the signature (subsuming `pure fn`),

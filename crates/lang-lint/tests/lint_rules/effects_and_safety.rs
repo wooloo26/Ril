@@ -16,7 +16,7 @@ fn effects_default_lints_cover_mixed_io_unnecessary_ctl_untagged_test_and_callba
         "    match td { Ok(d) -> Fs::cleanup_temp_dir(d); Err(_) -> () }\n",
         "    Io::println(\"hi\")\n",
         "}\n",
-        "pub fn custom_host<T, @E>(via action: fn() @Io::Console @E & -> via T) @io @E -> via T {\n",
+        "pub fn custom_host<T, @E>(via action: fn() @Io::Console @E &.. -> via T) @io @E -> via T {\n",
         "    with Io::host\n",
         "    action()\n",
         "}\n",
@@ -71,7 +71,7 @@ fn effects_default_lints_cover_mixed_io_unnecessary_ctl_untagged_test_and_callba
         "pub fn bad_hof(via f: fn(int) -> int) -> int {\n",
         "    f(1)\n",
         "}\n",
-        "pub fn good_hof(via f: fn(int) @ -> int) -> int {\n",
+        "pub fn good_hof(via f: fn(int) @.. -> int) -> int {\n",
         "    f(1)\n",
         "}\n",
         "pub fn intentionally_pure(f: fn(int) -> int) -> int {\n",
@@ -700,5 +700,46 @@ fn explicit_alloc_gc_and_forbid_justification_lints() -> Result<(), String> {
         forbid_report.diagnostics
     );
 
+    Ok(())
+}
+
+#[test]
+fn prefer_open_both_lint_warns_and_fixes_split_open_rows() -> Result<(), String> {
+    let src = concat!(
+        "pub fn split_adj(f: fn(int) @.. &.. -> int) -> int { f(1) }\n",
+        "pub fn split_ctl(f: fn(int) @.. @no(ctl) &.. -> int) -> int { f(1) }\n",
+        "pub fn already_shorthand(f: fn(int) @& @no(ctl) -> int) -> int { f(1) }\n",
+        "pub fn only_eff(f: fn(int) @.. -> int) -> int { f(1) }\n",
+        "pub fn only_state(f: fn(int) &.. -> int) -> int { f(1) }\n",
+    );
+    let report = run(src, &LintConfig::default())?;
+    let hits: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "prefer_open_both")
+        .collect();
+    assert_eq!(
+        hits.len(),
+        2,
+        "expected prefer_open_both on split_adj and split_ctl only, got: {hits:?}"
+    );
+    let fixed = crate::apply_safe_fixes(src, &report);
+    assert!(
+        fixed.contains("pub fn split_adj(f: fn(int) @& -> int) -> int"),
+        "expected `@.. &..` fixed to `@&`, got:\n{fixed}"
+    );
+    assert!(
+        fixed.contains("pub fn split_ctl(f: fn(int) @& @no(ctl) -> int) -> int"),
+        "expected `@.. @no(ctl) &..` fixed to `@& @no(ctl)`, got:\n{fixed}"
+    );
+    let after = run(&fixed, &LintConfig::default())?;
+    assert!(
+        after
+            .diagnostics
+            .iter()
+            .all(|d| d.rule != "prefer_open_both"),
+        "fixed source must have zero prefer_open_both diagnostics, got: {:?}",
+        after.diagnostics
+    );
     Ok(())
 }

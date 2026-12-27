@@ -73,7 +73,7 @@ impl Analyzer<'_> {
             self.error(
                 Code::E0616,
                 span,
-                "open '@' callback may contain ctl and is prohibited in defer cleanup or fn handler arm; use '@ @no(ctl)'",
+                "open '@..' callback may contain ctl and is prohibited in defer cleanup or fn handler arm; use '@.. @no(ctl)'",
             );
         }
         if !direct {

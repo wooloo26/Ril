@@ -132,7 +132,7 @@ fn bad(^mut b: Box) @Yield -> () {
 
 -- @case effect_op_decl_forbids_open_effects compile-fail E0547 stage=type
 eff Bad {
-    fn run(f: fn() @ -> ()) -> ()
+    fn run(f: fn() @.. -> ()) -> ()
     -- ^ E0547
 }
 
@@ -159,13 +159,13 @@ fn bad(b: Box) -> Box {
     }
 }
 
--- @case panic_recover_forbids_outer_ctl_handler compile-fail E0608
+-- @case panic_recover_forbids_outer_ctl_handler compile-fail E0616
 use std/panic
 eff Yield { fn emit() @ctl -> () }
 fn bad() -> () {
     with @ctl Yield::emit = \k -> Ctl::resume(k)
     let _ = Panic::recover(\-> Yield::emit())
-    -- ^ E0608
+    --                     ^ E0616
 }
 
 -- @case route1_closure_does_not_capture_outer_with_handler compile-fail E0534 stage=type
@@ -433,7 +433,7 @@ fn ok() -> new []int {
 linear type Handle sub (int)
 fn close_h(h: Handle) -> () { let Handle::(_) = h }
 fn read_h(ref h: Handle) -> int { h._ }
-fn with_counter<T>(mut c: .{ var n: int }, body: fn() & -> T) -> T {
+fn with_counter<T>(mut c: .{ var n: int }, body: fn() &.. -> T) -> T {
     c.n += 1
     body()
 }

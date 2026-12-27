@@ -115,6 +115,7 @@ impl Checker<'_> {
             None
         };
         let mut local = env.clone();
+        local.flow.effects.open_forbid_effects = None;
         local.fn_ctx_mut().current_mut_params.clear();
         local.fn_ctx_mut().current_ref_params.clear();
         local.fn_ctx_mut().via_param_defs.clear();
@@ -674,7 +675,22 @@ impl Checker<'_> {
         {
             forbid_behaviors.push(lang_syntax::syntax::ForbiddenBehavior::Ctl);
         }
-        let forbid_effects = forbid_row.concrete;
+        let mut forbid_effects = forbid_row.concrete;
+        if obligations.forbids.is_empty()
+            && open_effects
+            && effect_vars.is_empty()
+            && let Some(ref inferred_forbids) = local.flow.effects.open_forbid_effects
+        {
+            for eff in inferred_forbids {
+                let clashes_with_seen = effects
+                    .iter()
+                    .any(|e| self.effect_covers(eff, e) || self.effect_covers(e, eff));
+                if !clashes_with_seen && !forbid_effects.contains(eff) {
+                    forbid_effects.push(eff.clone());
+                }
+            }
+            forbid_effects.sort();
+        }
         let forbid_all_effects = forbid_all_span.is_some();
         Ty::Callable(Arc::new(Callable {
             is_linear: is_linear_closure,
@@ -1583,8 +1599,10 @@ impl Checker<'_> {
                 }
                 if a.is_unrestricted_open() {
                     env.flow.effects.open_effects_seen = true;
+                    env.flow.effects.record_open_forbids(&a.forbid_effects);
                 } else if a.is_direct_open() {
                     env.flow.effects.direct_open_effects_seen = true;
+                    env.flow.effects.record_open_forbids(&a.forbid_effects);
                 }
             }
             (Ty::Array(fm), Ty::Array(am)) => {

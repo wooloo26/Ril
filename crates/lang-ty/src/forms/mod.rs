@@ -771,7 +771,11 @@ impl Checker<'_> {
             postconditions,
         };
         if let Some(enclosing) = enclosing {
-            let template = callable.has_via_inputs() || enclosing && !named;
+            let forwards_cb_via = signature.result_mode == Mode::Via
+                && callable.parameters.iter().any(|param| {
+                    matches!(param.ty.base_ty(), Ty::Callable(cb) if cb.result_mode == Mode::Via)
+                });
+            let template = callable.has_via_inputs() || forwards_cb_via || enclosing && !named;
             if signature.result_mode == Mode::Via && !template {
                 self.error(
                     Code::E0412,

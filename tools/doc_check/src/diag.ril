@@ -30,7 +30,7 @@ pub fn emit(path: str, line: int, col: int, code: str, message: str) @Report -> 
 }
 
 -- Runs `action` under a local `Report` handler and returns its result alongside all diagnostics.
-pub fn collect<T, @E>(action: fn() @Report @E & -> T) @E -> (T, []Diag) {
+pub fn collect<T, @E>(action: fn() @Report @E &.. -> T) @E -> (T, []Diag) {
     let mut out: []Diag = []
     let result = {
         with Report::emit = \d -> Array::push(mut out, d)

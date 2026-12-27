@@ -84,7 +84,7 @@ def examples : List (String × Bool) :=
       validHandlerArm .algebraicCtl true &&
       !validHandlerArm .algebraicCtl false &&
       !validHandlerArm .directFn true),
-   ("core boundary: absorb_panic accepts pure body and rejects outer ctl, must-consume, or outward effects (E0608)",
+   ("core boundary: Panic::recover accepts detached body and rejects outer ctl, must-consume, or live state (E0616/E0523/E0625)",
       absorbPanicAdmissible pureSources pureBody [captured] false false &&
       !absorbPanicAdmissible pureSources pureBody [captured] true false &&
       !absorbPanicAdmissible pureSources pureBody [captured] false true &&

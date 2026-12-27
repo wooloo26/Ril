@@ -1656,7 +1656,7 @@ fn apply_u32(f: fn(int |> U32) @no(gc) -> U32, v |> U32) -> U32 {
     f(v)
 }
 
-fn apply_mut(f: fn(int |> U32) @no(gc) & -> ()) -> () {
+fn apply_mut(f: fn(int |> U32) @no(gc) &.. -> ()) -> () {
     f(10)
     f(20)
 }

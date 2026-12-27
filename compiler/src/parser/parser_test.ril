@@ -394,7 +394,7 @@ fn parses_record_fn_method_fields_and_rejects_invalid_forms() -> () {
         Code::E0538,
     )
     Testing::eq(
-        parse_err_code(42, "type B = .{{ fn f() & -> () }}\n", FileKind::Module),
+        parse_err_code(42, "type B = .{{ fn f() &.. -> () }}\n", FileKind::Module),
         Code::E0547,
     )
     Testing::eq(
@@ -502,7 +502,7 @@ meta(Testing::Test)
 fn parses_linear_fn_types_and_generic_args() -> () {
     let src = lines([
         "type Once = linear fn(int) &up(mut) -> int",
-        "fn run(f: linear fn() & -> int, opt: Option<linear fn() -> ()>) -> int {{",
+        "fn run(f: linear fn() &.. -> int, opt: Option<linear fn() -> ()>) -> int {{",
         "    let _ = opt",
         "    f()",
         "}}",
@@ -588,6 +588,32 @@ fn parses_meta_recur_in_blocks_and_match() -> () {
             "fn f() -> () {{ meta recur in(0..2) as i {{ () }} else {{ () }} }}\n",
             FileKind::Module,
         ),
+        Code::E0120,
+    )
+}
+
+meta(Testing::Test)
+fn parses_open_rows_and_rejects_bare_or_redundant_syntax() -> () {
+    let valid_src = lines([
+        "fn a(f: fn(int) @.. -> int) -> int {{ f(1) }}",
+        "fn b(f: fn(int) &.. -> int) -> int {{ f(1) }}",
+        "fn c(f: fn(int) @& -> int) -> int {{ f(1) }}",
+        "fn d(f: fn(int) @& @no(ctl) -> int) -> int {{ f(1) }}",
+        "fn e(f: fn(int) @.. @no(ctl) &.. -> int) -> int {{ f(1) }}",
+        "",
+    ])
+    let ast = parse_ok(60, valid_src, FileKind::Module)
+    Testing::eq(len(Arena::items(ast)), 5)
+    Testing::eq(
+        parse_err_code(61, "fn bad(f: fn() @ -> ()) -> () {{ f() }}\n", FileKind::Module),
+        Code::E0120,
+    )
+    Testing::eq(
+        parse_err_code(62, "fn bad(f: fn() & -> ()) -> () {{ f() }}\n", FileKind::Module),
+        Code::E0120,
+    )
+    Testing::eq(
+        parse_err_code(63, "fn bad(f: fn() @&.. -> ()) -> () {{ f() }}\n", FileKind::Module),
         Code::E0120,
     )
 }

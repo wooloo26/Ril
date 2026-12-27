@@ -11,7 +11,8 @@ import AccessModel.Access.Scope
 - Completing a direct `fn` operation arm revokes temporary `mut` operation
   parameters and dependent views/holds while preserving outer and retained authority.
 - Deep handler arms match `fn`/`@ctl` prefixes (`E0623`) and forbid one-shot RHS (`E0534`);
-  `absorb_panic` (`E0608`) and `derive` (`E0607`) enforce isolation against outer `ctl`. -/
+  `Panic::recover` (`@.. @no(ctl, io) &detach`, `E0616`/`E0523`/`E0625`) and `derive` (`E0607`)
+  enforce isolation against outer `ctl`. -/
 namespace AccessModel.CoreBoundary
 
 structure Boundary where
@@ -193,9 +194,10 @@ theorem valid_handler_arm_iff (opKind : OpKind) (armHasCtlPrefix : Bool) :
       decide (opKind = .algebraicCtl) = armHasCtlPrefix := by
   simp [validHandlerArm]
 
-/-- `absorb_panic` boundary isolation (`E0608`): forbids outer live state, outward
-effects, outer `ctl` handlers, and outer must-consume captures. Local `with { @ctl ... }`
-contained inside the `absorb_panic` closure does not set `usesOuterCtlHandler`. -/
+/-- `Panic::recover` boundary isolation (enforced via `@.. @no(ctl, io) &detach` and
+non-linear `fn`, yielding `E0616`/`E0523`/`E0625`): forbids outer live state,
+outer `ctl` handlers, and outer must-consume captures. Local `with { @ctl ... }`
+contained inside the `Panic::recover` closure does not set `usesOuterCtlHandler`. -/
 def absorbPanicAdmissible (pureSources : List Source) (body : Summary)
     (outerEnv : List SourceInstance) (usesOuterCtlHandler capturesMustConsume : Bool) : Bool :=
   body.rootReturn.isEmpty &&

@@ -579,38 +579,55 @@ fn check_function_effects(
                     .as_ref()
                     .map_or_else(|| ast.ty(ty_id).span, |n| n.span);
                 let ty_span = ast.ty(ty_id).span;
+                let has_open_state = cb_sig.obligations.open_state;
                 let open_eff_fix = src
                     .get(ty_span.start..ty_span.end)
-                    .and_then(|ty_txt| ty_txt.find("->"))
-                    .map(|arrow_offset| {
-                        let insert_pos = ty_span.start + arrow_offset;
-                        Fix {
-                            id: format!(
-                                "missing_open_effect_on_callback:{}:{}",
-                                file_id.0, insert_pos
-                            ),
-                            title: "Add open effect `@` to callback type".to_owned(),
-                            safety: FixSafety::Assist,
-                            kind: FixKind::Lint,
-                            is_preferred: false,
-                            is_organize_imports: false,
-                            edits: vec![TextEdit::new(
-                                Span::new(file_id, insert_pos, insert_pos),
-                                "@ ",
-                            )],
-                            delta: None,
+                    .and_then(|ty_txt| {
+                        if has_open_state {
+                            ty_txt.find("&..").map(|off| {
+                                (
+                                    Span::new(
+                                        file_id,
+                                        ty_span.start + off,
+                                        ty_span.start + off + 3,
+                                    ),
+                                    "@&",
+                                    "Replace `&..` with `@&` on callback type",
+                                )
+                            })
+                        } else {
+                            ty_txt.find("->").map(|off| {
+                                (
+                                    Span::new(file_id, ty_span.start + off, ty_span.start + off),
+                                    "@.. ",
+                                    "Add open effect `@..` to callback type",
+                                )
+                            })
                         }
+                    })
+                    .map(|(edit_span, repl, title)| Fix {
+                        id: format!(
+                            "missing_open_effect_on_callback:{}:{}",
+                            file_id.0, edit_span.start
+                        ),
+                        title: title.to_owned(),
+                        safety: FixSafety::Assist,
+                        kind: FixKind::Lint,
+                        is_preferred: false,
+                        is_organize_imports: false,
+                        edits: vec![TextEdit::new(edit_span, repl)],
+                        delta: None,
                     });
                 let builder = ctx
                     .report(
                         &registry::MISSING_OPEN_EFFECT_ON_CALLBACK,
                         param_span,
                         format!(
-                            "public `via` callback parameter `{param_name}` omits `@` or an effect parameter"
+                            "public `via` callback parameter `{param_name}` omits `@..` or an effect parameter"
                         ),
                     )
                     .with_help(
-                        "add `@` (or `@ @no(ctl)` for direct-only callbacks) so callers can pass effectful closures",
+                        "add `@..` (or `@&` when also open on state, or `@.. @no(ctl)` for direct-only callbacks) so callers can pass effectful closures",
                     );
                 if let Some(fix) = open_eff_fix {
                     let _ = builder.with_fix(fix);

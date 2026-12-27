@@ -334,14 +334,16 @@ pkg fn print_obligations(
         let p = print_path(eff_path)
         push_spaced(mut parts, Context::concat([at, p]))
     }
-    if ob.open_effects {
-        push_spaced(mut parts, Context::text("@"))
+    match {
+        ob.open_effects && ob.open_state -> push_spaced(mut parts, Context::text("@&"))
+        ob.open_effects -> push_spaced(mut parts, Context::text("@.."))
+        _ -> ()
     }
     if len(ob.forbids) > 0 {
         push_spaced(mut parts, print_forbids(ob.forbids))
     }
-    if ob.open_state {
-        push_spaced(mut parts, Context::text("&"))
+    if ob.open_state && !ob.open_effects {
+        push_spaced(mut parts, Context::text("&.."))
     }
     recur in(ob.state) as clause {
         if !(skip_method_up && clause.kind == StateKind::Environment) {

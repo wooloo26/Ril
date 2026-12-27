@@ -251,7 +251,7 @@ impl Analyzer<'_> {
                 self.error(
                     Code::E0616,
                     name,
-                    "open '@' callback may perform ctl and cannot be covered by '@ @no(ctl)'",
+                    "open '@..' callback may perform ctl and cannot be covered by '@.. @no(ctl)'",
                 );
             } else {
                 self.error(

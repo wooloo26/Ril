@@ -159,11 +159,12 @@ pub fn none<T>(ref opt: ?T, msg: str = "") @gc -> () {
     }
 }
 
--- Verifies that invoking pure `action` panics with a message containing `expected_substring`.
--- Supports capturing deeply immutable `let` bindings. For `@io` panic tests,
--- attach `meta(Testing::Test, Testing::should_panic("..."))` to the test function.
-pub fn panics(action: fn() -> (), expected_substring: str = "") @gc -> () {
-    match Panic::recover(\-> action()) {
+-- Verifies that invoking `action` panics with a message containing `expected_substring`.
+-- Supports capturing deeply immutable `let` bindings and direct non-`@io`, non-`@ctl`
+-- capability effects. For `@io` panic tests, attach
+-- `meta(Testing::Test, Testing::should_panic("..."))` to the test function.
+pub fn panics(action: fn() @.. @no(ctl, io) &detach -> (), expected_substring: str = "") @gc -> () {
+    match Panic::recover(action) {
         Ok(_) -> panic("expected panic containing '{expected_substring}', but action succeeded")
         Err(Panic::Error::Panicked(report)) -> {
             let msg = Panic::message(report)
@@ -192,7 +193,7 @@ pub fn check_eq<T>(ref actual: T, ref expected: T, label: str = "") @Check @gc -
 }
 
 -- Runs `body`, collecting all `Testing::Check` failures and panicking once with a summary.
-pub fn collect_checks<@E>(body: fn() @Check @E & -> ()) @E @gc -> () {
+pub fn collect_checks<@E>(body: fn() @Check @E &.. -> ()) @E @gc -> () {
     let mut failures: []str = []
     {
         with Check::record = \passed, msg -> {

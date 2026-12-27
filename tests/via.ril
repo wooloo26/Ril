@@ -1480,7 +1480,7 @@ fn bad() -> int {
 }
 
 -- @case c2_redundant_via_on_open_callback_e0550 compile-fail E0550
-fn bad(via f: fn() & -> int) -> int { f() }
+fn bad(via f: fn() &.. -> int) -> int { f() }
 --     ^ E0550
 
 -- @case c2_redundant_via_on_up_mut_callback_e0550 compile-fail E0550
@@ -1492,7 +1492,7 @@ fn bad(via f: fn(int) -> int) -> int { f(1) }
 --     ^ E0550
 
 -- @case c2_named_writable_callable_requires_mut_at_open_cb_e0520 compile-fail E0520
-fn run_open(f: fn() & -> int) -> int { f() }
+fn run_open(f: fn() &.. -> int) -> int { f() }
 fn bad() -> int {
     let mut c = Cell.{ count: 0 }
     let mut bump = \-> { c.count += 1; c.count }
@@ -1501,7 +1501,7 @@ fn bad() -> int {
 }
 
 -- @case c2_named_writable_callable_rejects_ref_at_open_cb_e0520 compile-fail E0520
-fn run_open(f: fn() & -> int) -> int { f() }
+fn run_open(f: fn() &.. -> int) -> int { f() }
 fn bad() -> int {
     let mut c = Cell.{ count: 0 }
     let mut bump = \-> { c.count += 1; c.count }
@@ -1510,7 +1510,7 @@ fn bad() -> int {
 }
 
 -- @case c2_named_readonly_callable_requires_ref_at_open_cb_e0535 compile-fail E0535
-fn run_open(f: fn() & -> int) -> int { f() }
+fn run_open(f: fn() &.. -> int) -> int { f() }
 fn bad() -> int {
     let mut c = Cell.{ count: 4 }
     let ref peek = \-> c.count
@@ -1521,7 +1521,7 @@ fn bad() -> int {
 }
 
 -- @case c2_named_callable_authority_precision_ok compile-pass
-fn run_open(f: fn() & -> int) -> int { f() }
+fn run_open(f: fn() &.. -> int) -> int { f() }
 fn run_up_mut(f: fn() &up(mut) -> int) -> int { f() }
 fn pure_one() -> int { 1 }
 fn ok() -> int {

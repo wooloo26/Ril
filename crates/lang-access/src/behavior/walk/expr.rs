@@ -1185,9 +1185,9 @@ impl<'a> Collector<'a> {
             if c.open_effects {
                 ops.insert(
                     if c.is_direct_open() {
-                        "@ @no(ctl)"
+                        "@.. @no(ctl)"
                     } else {
-                        "@"
+                        "@.."
                     }
                     .into(),
                 );

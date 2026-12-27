@@ -888,7 +888,13 @@ impl Checker<'_> {
                 self.validate_static_checks(&mut local, param, argument, span);
             }
             if let Some(GenericValue::Type(actual)) = supplied.get(&definition) {
-                let actual = self.normalize(actual);
+                let mut actual = self.normalize(actual);
+                if let Ty::Infer(var) = actual
+                    && self.infer.never_unified.contains(&var)
+                {
+                    self.bind_variable(var, &Ty::Never);
+                    actual = Ty::Never;
+                }
                 let diags_before = self.diagnostics.len();
                 self.check_domain_bound(caller, &mut local, param, &actual, span);
                 if self.diagnostics.len() == diags_before

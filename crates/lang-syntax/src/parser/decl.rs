@@ -939,11 +939,41 @@ impl Parser<'_> {
             });
             if self.eat("@") {
                 let at_span = self.last;
+                if self.tight_kind(Kind::DotDot) {
+                    self.bump();
+                    obligations.open_effects = true;
+                    continue;
+                }
+                if self.tight_kind(Kind::Amp) {
+                    self.bump();
+                    if self.tight_kind(Kind::DotDot) {
+                        return Err(self.error(
+                            Code::E0120,
+                            at_span.join(self.current().span),
+                            "redundant '..' in '@&..'; write '@&' for open effects and state",
+                        ));
+                    }
+                    if self.current().tight_left
+                        && matches!(
+                            self.current().kind,
+                            Kind::Ident(_) | Kind::Keyword(_) | Kind::Primitive(_)
+                        )
+                    {
+                        return Err(self.error(
+                            Code::E0120,
+                            at_span.join(self.current().span),
+                            "expected whitespace between '@' and '&' clauses, or write '@&' for open effects and state",
+                        ));
+                    }
+                    obligations.open_effects = true;
+                    obligations.open_state = true;
+                    continue;
+                }
                 if self.text() == "fn" && self.current().tight_left {
                     return Err(self.error(
                         Code::E0120,
                         at_span.join(self.current().span),
-                        "unexpected keyword 'fn' after '@'; use '@ @no(ctl)' for direct-only open effects",
+                        "unexpected keyword 'fn' after '@'; use '@.. @no(ctl)' for direct-only open effects",
                     ));
                 }
                 if self.text() == "no"
@@ -967,10 +997,19 @@ impl Parser<'_> {
                     obligations.effect_spans.push(at_span.join(path.span));
                     obligations.effects.push(path);
                 } else {
-                    obligations.open_effects = true;
+                    return Err(self.error(
+                        Code::E0120,
+                        at_span,
+                        "open effect row requires '@..' (or '@&' for open effects and state)",
+                    ));
                 }
             } else if self.eat("&") {
                 let start = self.last;
+                if self.tight_kind(Kind::DotDot) {
+                    self.bump();
+                    obligations.open_state = true;
+                    continue;
+                }
                 if self.tight_kind(Kind::Keyword(Kw::Mut))
                     || (self.current().tight_left && self.at_shared_mut())
                     || self.tight_kind(Kind::Keyword(Kw::Return))
@@ -981,7 +1020,7 @@ impl Parser<'_> {
                     return Err(self.error(
                         Code::E0120,
                         start.join(self.current().span),
-                        "invalid state clause; expected '&up', '&up(ref|mut|^mut|...)', '&no(up)', '&detach', or open '&'",
+                        "invalid state clause; expected '&up', '&up(ref|mut|^mut|...)', '&no(up)', '&detach', or open '&..'",
                     ));
                 }
                 let kind = if self.current().tight_left {
@@ -1002,8 +1041,11 @@ impl Parser<'_> {
                     None
                 };
                 let Some(kind) = kind else {
-                    obligations.open_state = true;
-                    continue;
+                    return Err(self.error(
+                        Code::E0120,
+                        start,
+                        "open state row requires '&..' (or '@&' for open effects and state)",
+                    ));
                 };
                 if kind == StateKind::NoUp {
                     if !self.tight("(") {

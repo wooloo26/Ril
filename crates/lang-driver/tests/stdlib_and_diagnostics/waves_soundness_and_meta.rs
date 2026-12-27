@@ -201,7 +201,7 @@ use std/testing::assert
         (
             "use std/panic\nfn main() -> () { let _ = Panic::recover(42) }\n",
             Stage::Type,
-            Code::E0338,
+            Code::E0301,
         ),
         (
             "use std/panic\nfn main() -> () { let _ = Panic::recover(\\x: int -> x) }\n",
@@ -215,8 +215,8 @@ use std/testing::assert
         ),
         (
             "use std/panic\neff Y { fn step() @ctl -> () }\nfn main() -> () { with @ctl Y::step = \\k -> Ctl::resume(k); let _ = Panic::recover(\\-> Y::step()); () }\n",
-            Stage::Access,
-            Code::E0608,
+            Stage::Type,
+            Code::E0616,
         ),
         (
             "eff Y { fn step() @ctl -> () }\nfn main() -> () { with Y::step = \\k -> Ctl::resume(k); Y::step() }\n",

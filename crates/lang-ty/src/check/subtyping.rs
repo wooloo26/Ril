@@ -29,10 +29,13 @@ impl Checker<'_> {
     ) -> bool {
         let actual = self.normalize(actual);
         let expected = self.normalize(expected);
-        if actual == expected
-            || matches!(actual, Ty::Unknown | Ty::Never)
-            || matches!(expected, Ty::Unknown)
-        {
+        if actual == expected || matches!(actual, Ty::Unknown) || matches!(expected, Ty::Unknown) {
+            return true;
+        }
+        if actual == Ty::Never {
+            if let Ty::Infer(var) = expected {
+                self.infer.never_unified.insert(var);
+            }
             return true;
         }
         match (&actual, &expected) {
@@ -912,11 +915,98 @@ impl Checker<'_> {
         if actual.is_linear && !expected.is_linear {
             return false;
         }
+        if !Self::callable_state_fits(actual, expected) {
+            return false;
+        }
+        if !(actual.result_mode == expected.result_mode
+            || expected.result_mode == Mode::Via
+            || actual.result_mode == Mode::New && expected.result_mode == Mode::Plain)
+        {
+            return false;
+        }
+        let mut alpha_map: std::collections::HashMap<DefinitionId, DefinitionId> =
+            std::collections::HashMap::new();
+        for (a_param, b_param) in actual.parameters.iter().zip(&expected.parameters) {
+            Self::collect_erased_index_alpha_pairs(&a_param.ty, &b_param.ty, &mut alpha_map);
+        }
+        let rename_ty = |ty: &Ty| -> Ty {
+            if alpha_map.is_empty() {
+                ty.clone()
+            } else {
+                Self::alpha_rename_erased_indices_ty(ty, &alpha_map)
+            }
+        };
+        // Check parameters BEFORE outer effects so contravariant parameter checks resolve
+        // any `effect_infers` shared between callback parameters and `actual`'s outer row
+        // (e.g. first-class functions desugared from implicit `@..`).
+        let params_ok = actual
+            .parameters
+            .iter()
+            .zip(&expected.parameters)
+            .all(|(a, b)| {
+                let am = self.parameter_callable_mode(env, a);
+                let bm = self.parameter_callable_mode(env, b);
+                let mode_ok = Self::callable_param_mode_fits(env, am, bm, allow_via_coercion);
+                let is_writable_mode = matches!(am, Mode::Mut | Mode::Shared)
+                    || (am == Mode::Via && !matches!(bm, Mode::Plain | Mode::Ref));
+                let a_ty = rename_ty(&a.ty);
+                mode_ok
+                    && self.fits_nested(env, &b.ty, &a_ty)
+                    && (!is_writable_mode
+                        || !self.violates_mutable_refinement_invariance(
+                            env,
+                            &b.ty,
+                            &a_ty,
+                            lang_syntax::syntax::Mode::Shared,
+                        ))
+            });
+        if !params_ok {
+            return false;
+        }
+        let actual_row = self.normalize_effect_row(&crate::EffectRow {
+            concrete: actual.effects.clone(),
+            vars: actual.effect_vars.clone(),
+            infers: actual.effect_infers.clone(),
+            open: actual.open_effects,
+        });
+        let forbid_ctl_ok = !expected.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Ctl)
+            || actual.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Ctl)
+            || (!actual_row.open
+                && actual_row.concrete.iter().all(|eff| {
+                    expected
+                        .effects
+                        .iter()
+                        .any(|cover| self.effect_covers(cover, eff))
+                        || !self.effect_label_has_ctl(eff)
+                })
+                && actual_row
+                    .vars
+                    .iter()
+                    .all(|v| expected.effect_vars.contains(v)));
+        let forbid_effects_ok = if expected.forbid_all_effects {
+            !actual_row.open && actual_row.concrete.is_empty() && actual_row.vars.is_empty()
+        } else {
+            expected.forbid_effects.iter().all(|forbid_eff| {
+                let actual_forbids_it = actual.forbid_all_effects
+                    || actual.forbid_effects.iter().any(|af| {
+                        self.effect_covers(af, forbid_eff) || self.effect_covers(forbid_eff, af)
+                    });
+                let open_ok = !actual_row.open || actual_forbids_it;
+                let concrete_ok = actual_row.concrete.iter().all(|eff| {
+                    !self.effect_covers(forbid_eff, eff) && !self.effect_covers(eff, forbid_eff)
+                });
+                let vars_ok = actual_row.vars.is_empty() || actual_forbids_it;
+                open_ok && concrete_ok && vars_ok
+            })
+        };
+        if !forbid_ctl_ok || !forbid_effects_ok {
+            return false;
+        }
         let effects_ok = if !expected.effect_infers.is_empty() {
             // Union any effects of `actual` not already covered by `expected`'s explicit effects/vars
             // into each effect inference variable on `expected`.
-            let mut extra_concrete: Vec<String> = actual
-                .effects
+            let mut extra_concrete: Vec<String> = actual_row
+                .concrete
                 .iter()
                 .filter(|eff| {
                     !expected
@@ -928,8 +1018,8 @@ impl Checker<'_> {
                 .collect();
             extra_concrete.sort();
             extra_concrete.dedup();
-            let extra_vars: Vec<DefinitionId> = actual
-                .effect_vars
+            let extra_vars: Vec<DefinitionId> = actual_row
+                .vars
                 .iter()
                 .filter(|v| !expected.effect_vars.contains(v))
                 .copied()
@@ -946,7 +1036,7 @@ impl Checker<'_> {
                         concrete: extra_concrete.clone(),
                         vars: extra_vars.clone(),
                         infers: extra_infers.clone(),
-                        open: actual.open_effects,
+                        open: actual_row.open,
                     });
                 }
             }
@@ -954,49 +1044,18 @@ impl Checker<'_> {
         } else if expected.open_effects {
             true
         } else {
-            !actual.open_effects
-                && actual.effects.iter().all(|effect| {
+            !actual_row.open
+                && actual_row.concrete.iter().all(|effect| {
                     expected
                         .effects
                         .iter()
                         .any(|cover| self.effect_covers(cover, effect))
                 })
-                && actual
-                    .effect_vars
+                && actual_row
+                    .vars
                     .iter()
                     .all(|v| expected.effect_vars.contains(v))
         };
-        let forbid_ctl_ok = !expected.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Ctl)
-            || actual.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Ctl)
-            || (!actual.open_effects
-                && actual.effects.iter().all(|eff| {
-                    expected
-                        .effects
-                        .iter()
-                        .any(|cover| self.effect_covers(cover, eff))
-                        || !self.effect_label_has_ctl(eff)
-                })
-                && actual
-                    .effect_vars
-                    .iter()
-                    .all(|v| expected.effect_vars.contains(v)));
-        let forbid_effects_ok = if expected.forbid_all_effects {
-            !actual.open_effects && actual.effects.is_empty() && actual.effect_vars.is_empty()
-        } else {
-            expected.forbid_effects.iter().all(|forbid_eff| {
-                let actual_forbids_it = actual.forbid_all_effects
-                    || actual.forbid_effects.iter().any(|af| {
-                        self.effect_covers(af, forbid_eff) || self.effect_covers(forbid_eff, af)
-                    });
-                let open_ok = !actual.open_effects || actual_forbids_it;
-                let concrete_ok = actual.effects.iter().all(|eff| {
-                    !self.effect_covers(forbid_eff, eff) && !self.effect_covers(eff, forbid_eff)
-                });
-                let vars_ok = actual.effect_vars.is_empty() || actual_forbids_it;
-                open_ok && concrete_ok && vars_ok
-            })
-        };
-        let effects_ok = effects_ok && forbid_effects_ok && forbid_ctl_ok;
         let param_modes: Vec<Mode> = expected
             .parameters
             .iter()
@@ -1011,48 +1070,8 @@ impl Checker<'_> {
                 &actual.postconditions,
                 &expected.postconditions,
             );
-        let mut alpha_map: std::collections::HashMap<DefinitionId, DefinitionId> =
-            std::collections::HashMap::new();
-        for (a_param, b_param) in actual.parameters.iter().zip(&expected.parameters) {
-            Self::collect_erased_index_alpha_pairs(&a_param.ty, &b_param.ty, &mut alpha_map);
-        }
-        let rename_ty = |ty: &Ty| -> Ty {
-            if alpha_map.is_empty() {
-                ty.clone()
-            } else {
-                Self::alpha_rename_erased_indices_ty(ty, &alpha_map)
-            }
-        };
         let actual_result = rename_ty(&actual.result);
-        effects_ok
-            && Self::callable_state_fits(actual, expected)
-            && (actual.result_mode == expected.result_mode
-                || expected.result_mode == Mode::Via
-                || actual.result_mode == Mode::New && expected.result_mode == Mode::Plain)
-            && actual
-                .parameters
-                .iter()
-                .zip(&expected.parameters)
-                .all(|(a, b)| {
-                    let am = self.parameter_callable_mode(env, a);
-                    let bm = self.parameter_callable_mode(env, b);
-                    let mode_ok = Self::callable_param_mode_fits(env, am, bm, allow_via_coercion);
-                    let is_writable_mode = matches!(am, Mode::Mut | Mode::Shared)
-                        || (am == Mode::Via && !matches!(bm, Mode::Plain | Mode::Ref));
-                    let a_ty = rename_ty(&a.ty);
-                    mode_ok
-                        && self.fits_nested(env, &b.ty, &a_ty)
-                        && (!is_writable_mode
-                            || !self.violates_mutable_refinement_invariance(
-                                env,
-                                &b.ty,
-                                &a_ty,
-                                lang_syntax::syntax::Mode::Shared,
-                            ))
-                })
-            && self.fits_nested(env, &actual_result, &expected.result)
-            && pre_ok
-            && post_ok
+        effects_ok && self.fits_nested(env, &actual_result, &expected.result) && pre_ok && post_ok
     }
 
     fn collect_erased_index_alpha_pairs(
@@ -1332,11 +1351,17 @@ impl Checker<'_> {
                 "one-shot 'linear fn' cannot satisfy reusable 'fn' type",
             );
         }
+        let actual_row = self.normalize_effect_row(&crate::EffectRow {
+            concrete: actual.effects.clone(),
+            vars: actual.effect_vars.clone(),
+            infers: actual.effect_infers.clone(),
+            open: actual.open_effects,
+        });
         if expected.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Ctl)
             && !actual.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Ctl)
         {
-            let ctl_effs: Vec<String> = actual
-                .effects
+            let ctl_effs: Vec<String> = actual_row
+                .concrete
                 .iter()
                 .filter(|eff| {
                     !expected
@@ -1347,13 +1372,13 @@ impl Checker<'_> {
                 })
                 .cloned()
                 .collect();
-            let ctl_vars: Vec<String> = actual
-                .effect_vars
+            let ctl_vars: Vec<String> = actual_row
+                .vars
                 .iter()
                 .filter(|v| !expected.effect_vars.contains(v))
                 .map(|v| format!("@{}", self.hir.definition(*v).name.value))
                 .collect();
-            if actual.open_effects || !ctl_effs.is_empty() || !ctl_vars.is_empty() {
+            if actual_row.open || !ctl_effs.is_empty() || !ctl_vars.is_empty() {
                 let mut diag = Diagnostic::error(
                     Code::E0616,
                     span,
@@ -1369,29 +1394,29 @@ impl Checker<'_> {
                     ));
                 } else {
                     diag = diag.with_help(
-                        "widen the target to '@' or restrict the callback with '@no(ctl)'",
+                        "widen the target to '@..' or restrict the callback with '@no(ctl)'",
                     );
                 }
                 return diag;
             }
         }
-        if !expected.open_effects {
-            let mut missing: Vec<String> = actual
-                .effects
+        if !expected.open_effects && expected.effect_infers.is_empty() {
+            let mut missing: Vec<String> = actual_row
+                .concrete
                 .iter()
                 .filter(|e| !expected.effects.iter().any(|c| self.effect_covers(c, e)))
                 .map(|e| format!("@{e}"))
                 .collect();
-            for v in &actual.effect_vars {
+            for v in &actual_row.vars {
                 if !expected.effect_vars.contains(v) {
                     missing.push(format!("@{}", self.hir.definition(*v).name.value));
                 }
             }
-            if actual.open_effects {
+            if actual_row.open {
                 missing.push(if actual.is_direct_open() {
-                    "@ @no(ctl)".into()
+                    "@.. @no(ctl)".into()
                 } else {
-                    "@".into()
+                    "@..".into()
                 });
             }
             missing.sort();
@@ -1440,7 +1465,7 @@ impl Checker<'_> {
                 .map(|c| format!("&{c}"))
                 .collect();
             let what = if actual.open_state {
-                "open '&'".to_owned()
+                "open '&..'".to_owned()
             } else if bad_state.is_empty() {
                 "incompatible state".to_owned()
             } else {
@@ -1540,18 +1565,18 @@ impl Checker<'_> {
             );
         }
         let forbid_effects_ok = if expected.forbid_all_effects {
-            !actual.open_effects && actual.effects.is_empty() && actual.effect_vars.is_empty()
+            !actual_row.open && actual_row.concrete.is_empty() && actual_row.vars.is_empty()
         } else {
             expected.forbid_effects.iter().all(|forbid_eff| {
                 let actual_forbids_it = actual.forbid_all_effects
                     || actual.forbid_effects.iter().any(|af| {
                         self.effect_covers(af, forbid_eff) || self.effect_covers(forbid_eff, af)
                     });
-                let open_ok = !actual.open_effects || actual_forbids_it;
-                let concrete_ok = actual.effects.iter().all(|eff| {
+                let open_ok = !actual_row.open || actual_forbids_it;
+                let concrete_ok = actual_row.concrete.iter().all(|eff| {
                     !self.effect_covers(forbid_eff, eff) && !self.effect_covers(eff, forbid_eff)
                 });
-                let vars_ok = actual.effect_vars.is_empty() || actual_forbids_it;
+                let vars_ok = actual_row.vars.is_empty() || actual_forbids_it;
                 open_ok && concrete_ok && vars_ok
             })
         };

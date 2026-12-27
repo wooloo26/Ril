@@ -351,7 +351,7 @@ pub fn cleanup_temp_dir(d: TempDir) @io @gc -> () {
 
 -- Executes `action` with `Fs::Read` bridged to the host filesystem (`@io`).
 meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
-pub fn read_host<T, @E>(action: fn() @Read @E & -> via T) @io @E @gc -> via T {
+pub fn read_host<T, @E>(action: fn() @Read @E &.. -> via T) @io @E @gc -> via T {
     with Read = .{
         read_bytes: read_bytes_raw,
         read_dir: read_dir_host,
@@ -364,7 +364,7 @@ pub fn read_host<T, @E>(action: fn() @Read @E & -> via T) @io @E @gc -> via T {
 
 -- Executes `action` with `Fs::FileSystem` (`Fs::Read` + `Fs::Write`) bridged to the host filesystem (`@io`).
 meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
-pub fn host<T, @E>(action: fn() @FileSystem @E & -> via T) @io @E @gc -> via T {
+pub fn host<T, @E>(action: fn() @FileSystem @E &.. -> via T) @io @E @gc -> via T {
     with FileSystem = .{
         read_bytes: read_bytes_raw,
         read_dir: read_dir_host,
@@ -672,7 +672,7 @@ where
 -- Returns `(result, final_files)` keyed by normalized path.
 pub fn memory<T, @E>(
     initial: [str: bytes],
-    action: fn() @FileSystem @E & -> T,
+    action: fn() @FileSystem @E &.. -> T,
 ) @E @gc -> (T, [str: bytes]) {
     let mut mem = memory_fs(initial)
     let res = {

@@ -145,8 +145,10 @@ impl fmt::Display for Display<'_> {
                 for &var in &call.effect_vars {
                     write!(f, " @{}", self.hir.definition(var).name.value)?;
                 }
-                if call.open_effects {
-                    f.write_str(" @")?;
+                if call.open_effects && call.open_state {
+                    f.write_str(" @&")?;
+                } else if call.open_effects {
+                    f.write_str(" @..")?;
                 }
                 if call.has_any_forbid() {
                     f.write_str(" @no(")?;
@@ -177,8 +179,8 @@ impl fmt::Display for Display<'_> {
                     }
                     f.write_str(")")?;
                 }
-                if call.open_state {
-                    f.write_str(" &")?;
+                if call.open_state && !call.open_effects {
+                    f.write_str(" &..")?;
                 }
                 for state in &call.state {
                     write!(f, " &{state}")?;

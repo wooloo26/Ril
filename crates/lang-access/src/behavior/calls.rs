@@ -403,26 +403,49 @@ impl<'a> Collector<'a> {
                             WitnessCause::GcBuiltin,
                             "Panic::recover allocates recovery state on the GC heap",
                         );
-                        if let Some(&arg0) = args.first()
-                            && let Some(cb_owner) = self.callable_owner(ctx, arg0)
-                        {
-                            let origin = RuleOrigin {
-                                at: Some(call_span),
-                                call: Some("Panic::recover".into()),
-                                cause: None,
-                                detail: None,
-                                follow_premise: Some(0),
-                            };
-                            self.link_in_ctx(cb_owner, ctx, BKind::Gc, origin.clone());
-                            self.link_in_ctx(cb_owner, ctx, BKind::Alloc, origin.clone());
-                            self.link_in_ctx(cb_owner, ctx, BKind::Ctl, origin.clone());
-                            self.link_in_ctx(cb_owner, ctx, BKind::Block, origin.clone());
-                            self.link_in_ctx(cb_owner, ctx, BKind::Abort, origin.clone());
-                            self.link_in_ctx(cb_owner, ctx, BKind::Diverge, origin.clone());
-                            // Inside `defer`, `enter_cleanup` suspends the outer panic so
-                            // `recover_panic` CANNOT stop DOUBLE_PANIC!
-                            if ctx.in_defer {
-                                self.link_in_ctx(cb_owner, ctx, BKind::Panic, origin);
+                        if let Some(&arg0) = args.first() {
+                            if let Some(cb_owner) = self.callable_owner(ctx, arg0) {
+                                let origin = RuleOrigin {
+                                    at: Some(call_span),
+                                    call: Some("Panic::recover".into()),
+                                    cause: None,
+                                    detail: None,
+                                    follow_premise: Some(0),
+                                };
+                                self.link_in_ctx(cb_owner, ctx, BKind::Gc, origin.clone());
+                                self.link_in_ctx(cb_owner, ctx, BKind::Alloc, origin.clone());
+                                self.link_in_ctx(cb_owner, ctx, BKind::Ctl, origin.clone());
+                                self.link_in_ctx(cb_owner, ctx, BKind::Block, origin.clone());
+                                self.link_in_ctx(cb_owner, ctx, BKind::Abort, origin.clone());
+                                self.link_in_ctx(cb_owner, ctx, BKind::Diverge, origin.clone());
+                                // Inside `defer`, `enter_cleanup` suspends the outer panic so
+                                // `recover_panic` CANNOT stop DOUBLE_PANIC!
+                                if ctx.in_defer {
+                                    self.link_in_ctx(cb_owner, ctx, BKind::Panic, origin);
+                                }
+                            } else if ctx.in_defer {
+                                let arg_span = self.ast(ctx.file).expr(arg0).span;
+                                let forbids_panic = matches!(
+                                    self.program.types.get(&arg_span),
+                                    Some(lang_ty::Ty::Callable(c))
+                                        if c.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Panic)
+                                );
+                                if !forbids_panic {
+                                    self.seed_in_ctx(
+                                        ctx,
+                                        BKind::Panic,
+                                        RuleOrigin {
+                                            at: Some(call_span),
+                                            call: Some("Panic::recover".into()),
+                                            cause: Some(WitnessCause::IndirectCall),
+                                            detail: Some(
+                                                "dynamic callback inside defer Panic::recover may panic"
+                                                    .into(),
+                                            ),
+                                            follow_premise: None,
+                                        },
+                                    );
+                                }
                             }
                         }
                         return;
@@ -1250,11 +1273,25 @@ impl<'a> Collector<'a> {
             }
         }
 
+        // First-class behavioral discharge: outside `defer`, a callee declaring `@no(panic)`
+        // guarantees it discharges any panic from its invoked callbacks (e.g. wrappers around
+        // `Panic::recover`). Inside `defer`, panics cannot be safely caught without double-panic.
+        let callee_discharges_panic = !ctx.in_defer
+            && self.program.callables.get(&def_id).is_some_and(|sig| {
+                sig.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Panic)
+            });
+
         // Higher-order parametricity: link callback arguments invoked by callee.
         if let Some(summary) = self.analysis.summaries.get(&def_id) {
             for &cb_idx in &summary.invoked {
                 if let Some(&arg_expr) = args.get(cb_idx) {
-                    self.link_callback_arg(ctx, call_span, arg_expr, false);
+                    self.link_callback_arg(
+                        ctx,
+                        call_span,
+                        arg_expr,
+                        false,
+                        callee_discharges_panic,
+                    );
                 }
             }
         } else if matches!(def.kind, DefinitionKind::Primitive(_))
@@ -1265,17 +1302,26 @@ impl<'a> Collector<'a> {
                     && let Some(&arg_expr) = args.get(cb_idx)
                     && let Some(cb_owner) = self.callable_owner(ctx, arg_expr)
                 {
-                    self.link_all_in_ctx(
-                        cb_owner,
-                        ctx,
-                        RuleOrigin {
-                            at: Some(call_span),
-                            call: Some(callee_name.clone()),
-                            cause: None,
-                            detail: None,
-                            follow_premise: Some(0),
-                        },
-                    );
+                    let origin = RuleOrigin {
+                        at: Some(call_span),
+                        call: Some(callee_name.clone()),
+                        cause: None,
+                        detail: None,
+                        follow_premise: Some(0),
+                    };
+                    if callee_discharges_panic {
+                        self.link_in_ctx(cb_owner, ctx, BKind::Gc, origin.clone());
+                        if ctx.arena_depth == 0 {
+                            self.link_in_ctx(cb_owner, ctx, BKind::GcAlloc, origin.clone());
+                        }
+                        self.link_in_ctx(cb_owner, ctx, BKind::Alloc, origin.clone());
+                        self.link_in_ctx(cb_owner, ctx, BKind::Ctl, origin.clone());
+                        self.link_in_ctx(cb_owner, ctx, BKind::Block, origin.clone());
+                        self.link_in_ctx(cb_owner, ctx, BKind::Abort, origin.clone());
+                        self.link_in_ctx(cb_owner, ctx, BKind::Diverge, origin);
+                    } else {
+                        self.link_all_in_ctx(cb_owner, ctx, origin);
+                    }
                 }
             }
         }
@@ -1309,7 +1355,7 @@ impl<'a> Collector<'a> {
         if let Some(imported) = self.imports.behaviors.get(&def_id) {
             for &cb_idx in &imported.defer_invoked {
                 if let Some(&arg_expr) = args.get(cb_idx) {
-                    self.link_callback_arg(ctx, call_span, arg_expr, true);
+                    self.link_callback_arg(ctx, call_span, arg_expr, true, false);
                 }
             }
         }
@@ -1362,6 +1408,7 @@ impl<'a> Collector<'a> {
         call_span: Span,
         arg_expr: ExprId,
         in_callee_defer: bool,
+        skip_panic: bool,
     ) {
         if let Some(cb_owner) = self.callable_owner(ctx, arg_expr) {
             let origin = RuleOrigin {
@@ -1371,7 +1418,19 @@ impl<'a> Collector<'a> {
                 detail: Some("callback argument".into()),
                 follow_premise: Some(0),
             };
-            self.link_all_in_ctx(cb_owner, ctx, origin);
+            if skip_panic {
+                self.link_in_ctx(cb_owner, ctx, BKind::Gc, origin.clone());
+                if ctx.arena_depth == 0 {
+                    self.link_in_ctx(cb_owner, ctx, BKind::GcAlloc, origin.clone());
+                }
+                self.link_in_ctx(cb_owner, ctx, BKind::Alloc, origin.clone());
+                self.link_in_ctx(cb_owner, ctx, BKind::Ctl, origin.clone());
+                self.link_in_ctx(cb_owner, ctx, BKind::Block, origin.clone());
+                self.link_in_ctx(cb_owner, ctx, BKind::Abort, origin.clone());
+                self.link_in_ctx(cb_owner, ctx, BKind::Diverge, origin);
+            } else {
+                self.link_all_in_ctx(cb_owner, ctx, origin);
+            }
             if in_callee_defer {
                 self.push_rule(
                     horn::Rule {
@@ -1414,6 +1473,9 @@ impl<'a> Collector<'a> {
                     });
                     let fname = self.program.hir.definition(def_id).name.value.clone();
                     for b in forbids {
+                        if skip_panic && b == lang_syntax::syntax::ForbiddenBehavior::Panic {
+                            continue;
+                        }
                         if !formal_call.is_some_and(|c| c.forbids_behavior(b)) {
                             self.seed_in_ctx(
                                 ctx,
@@ -1436,17 +1498,19 @@ impl<'a> Collector<'a> {
             return;
         }
         // Otherwise opaque dynamic callable passed into HOF.
-        self.seed_in_ctx(
-            ctx,
-            BKind::Panic,
-            RuleOrigin {
-                at: Some(call_span),
-                call: None,
-                cause: Some(WitnessCause::IndirectCall),
-                detail: Some("dynamic callback".into()),
-                follow_premise: None,
-            },
-        );
+        if !skip_panic {
+            self.seed_in_ctx(
+                ctx,
+                BKind::Panic,
+                RuleOrigin {
+                    at: Some(call_span),
+                    call: None,
+                    cause: Some(WitnessCause::IndirectCall),
+                    detail: Some("dynamic callback".into()),
+                    follow_premise: None,
+                },
+            );
+        }
         self.seed_in_ctx(
             ctx,
             BKind::Diverge,

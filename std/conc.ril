@@ -68,7 +68,7 @@ pub fn yield_now() @Conc -> () {
 -- Runs `body` inside a structured-concurrency scope. Every task spawned on `mut s` is
 -- guaranteed to complete or be cancelled (unwinding all armed `defer` cleanup blocks LIFO)
 -- before `Conc::scope` returns, including on `?` early return or panic.
-pub fn scope<T, @E>(body: linear fn(mut Scope) @Conc @E & -> via T) @Conc @E @gc -> via T {
+pub fn scope<T, @E>(body: linear fn(mut Scope) @Conc @E &.. -> via T) @Conc @E @gc -> via T {
     let sid = scope_enter_raw()
     defer scope_exit_raw(sid)
     let mut s = Scope::(.{ id: sid })
@@ -277,7 +277,7 @@ pub sub Watch {
 -- Runs `action` under the host M:N concurrency runtime (`@Conc` + `@Time::Timer` + `@Sync`),
 -- bridging fibers, timers, non-blocking OS socket/fd readiness, channels, watches, and the
 -- dedicated blocking pool to `@io`.
-pub fn host<T, @E>(action: fn() @Conc @Time::Timer @Sync @E & -> via T) @io @E @gc -> via T {
+pub fn host<T, @E>(action: fn() @Conc @Time::Timer @Sync @E &.. -> via T) @io @E @gc -> via T {
     with SyncMod::host
     let prev = host_enter_raw()
     defer host_exit_raw(prev)
@@ -305,7 +305,7 @@ pub fn host<T, @E>(action: fn() @Conc @Time::Timer @Sync @E & -> via T) @io @E @
 pub fn sim<T, @E>(
     seed |> U64 = 1,
     start_ms |> U62 = 0,
-    action: fn() @Conc @Time::Timer @Sync @E & -> via T,
+    action: fn() @Conc @Time::Timer @Sync @E &.. -> via T,
 ) @E @gc -> via T {
     with Sync = .{}
     let prev = sim_enter_raw(seed, start_ms)

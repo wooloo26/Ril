@@ -793,20 +793,20 @@ fn run() -> int {
     live.count
 }
 
--- @case defer_forbids_direct_panic compile-fail E0627
+-- @case defer_forbids_direct_panic compile-fail E0628
 fn bad() -> () {
     defer panic("cannot panic in defer")
-    -- ^ E0627
+    -- ^ E0628
     ()
 }
 
--- @case defer_forbids_transitive_panic compile-fail E0627
+-- @case defer_forbids_transitive_panic compile-fail E0628
 fn may_fail(x: int) -> () {
     if x < 0 { panic("negative") }
 }
 fn bad(x: int) -> () {
     defer may_fail(x)
-    -- ^ E0627
+    -- ^ E0628
     ()
 }
 
@@ -1549,7 +1549,7 @@ fn bad() -> int {
     Ask::below(5)
 }
 
--- @case defer_effect_panicking_handler_rejected_e0627 compile-fail E0627
+-- @case defer_effect_panicking_handler_rejected_e0628 compile-fail E0628
 eff Metrics { fn inc(name: str) -> () }
 fn tracked() @Metrics -> () {
     defer Metrics::inc("done")
@@ -1557,7 +1557,7 @@ fn tracked() @Metrics -> () {
 }
 fn bad() -> () {
     with Metrics::inc = \_name -> panic("boom")
-    -- ^ E0627
+    -- ^ E0628
     tracked()
 }
 
@@ -1574,18 +1574,18 @@ fn bad() @Clock -> new PureStep {
 }
 
 -- @case open_effect_on_named_fn_outer_arrow_is_e0547 compile-fail E0547
-fn bad(f: fn() @ -> int) @ -> int {
+fn bad(f: fn() @.. -> int) @.. -> int {
 -- ^ E0547
     f()
 }
 
 -- @case open_effect_without_callback_param_is_e0547 compile-fail E0547
-fn bad() @ -> () {}
+fn bad() @.. -> () {}
 -- ^ E0547
 
 -- @case direct_open_effect_rejects_ctl_callback_is_e0616 compile-fail E0616
 eff Yield { fn step() @ctl -> () }
-fn run_direct(cb: fn() @ @no(ctl) -> ()) -> () {
+fn run_direct(cb: fn() @.. @no(ctl) -> ()) -> () {
     defer cb()
 }
 fn bad() @Yield -> () {
@@ -1595,7 +1595,7 @@ fn bad() @Yield -> () {
 
 -- @case open_effect_first_class_contravariance_is_e0534 compile-fail E0534
 eff Boom { fn explode() @ctl -> () }
-fn apply(f: fn() @ -> ()) -> () { f() }
+fn apply(f: fn() @.. -> ()) -> () { f() }
 fn bad() -> () {
     let h: fn(fn() @Boom -> ()) -> () = apply
     --                                  ^ E0534
@@ -1603,7 +1603,7 @@ fn bad() -> () {
 }
 
 -- @case where_fn_capturing_open_effect_callable_is_e0547 compile-fail E0547
-fn outer(cb: fn() @ -> ()) -> () {
+fn outer(cb: fn() @.. -> ()) -> () {
     helper()
 where
     fn helper() &up(cb) -> () { cb() }
@@ -1611,18 +1611,18 @@ where
 }
 
 -- @case open_effect_downgrade_via_latent_closure_is_e0523 compile-fail E0523
-fn apply_with(f: fn() @ -> (), mut xs: []int) -> () {
+fn apply_with(f: fn() @.. -> (), mut xs: []int) -> () {
     f()
     Array::push(mut xs, 1)
 }
-fn bad(cb: fn() @ -> (), ^mut xs: []int) -> () {
+fn bad(cb: fn() @.. -> (), ^mut xs: []int) -> () {
     apply_with(\-> cb(), mut xs)
     --                       ^ E0523
 }
 
 -- @case open_effect_loop_dbm_invalidation_is_e0362 compile-fail E0362
 eff Mut { fn bump() -> () }
-fn apply(f: fn() @ -> ()) -> () { f() }
+fn apply(f: fn() @.. -> ()) -> () { f() }
 fn bad() -> () {
     let mut base = [1, 2, 3]
     let ^mut xs = base
@@ -2825,7 +2825,7 @@ fn bad_coll_invariant(xs: []int) -> int {
 
 -- @case nested_with_expr_forbids_return compile-fail E0707 stage=hir
 eff Ping { fn ping() -> int }
-fn with_ping<T>(action: fn() @Ping & -> T) -> T {
+fn with_ping<T>(action: fn() @Ping &.. -> T) -> T {
     with Ping::ping = \-> 1
     action()
 }
@@ -2843,7 +2843,7 @@ fn bad(flag: bool) -> int {
 
 -- @case nested_with_expr_forbids_propagation compile-fail E0707 stage=hir
 eff Ping { fn ping() -> int }
-fn with_ping<T>(action: fn() @Ping & -> T) -> T {
+fn with_ping<T>(action: fn() @Ping &.. -> T) -> T {
     with Ping::ping = \-> 1
     action()
 }
@@ -4011,7 +4011,7 @@ fn bad() @Ask -> () {
 eff Ask {
     fn ask(x: int) @ctl -> int
 }
-fn take_direct(f: fn(int) @ @no(ctl) -> int) -> () { let _ = f }
+fn take_direct(f: fn(int) @.. @no(ctl) -> int) -> () { let _ = f }
 fn bad() -> () {
     take_direct(Ask::ask)
     --          ^ E0616
@@ -4200,7 +4200,7 @@ fn pure_fast(a |> U32, b |> U32) @no(all) -> U32 {
     (a + b) & 0xFFFFFFFF
 }
 
-fn no_risky(f: fn() @ @no(Risky) -> ()) @no(Risky) -> () {
+fn no_risky(f: fn() @.. @no(Risky) -> ()) @no(Risky) -> () {
     f()
 }
 
@@ -4251,7 +4251,7 @@ pub sub Tight @no(all) {
 }
 
 -- @case open_effect_exclusion_rejects_io_callback_e0534 compile-fail E0534
-fn run_sandbox(via f: fn() @ @no(io) -> ()) @no(io) -> () { f() }
+fn run_sandbox(via f: fn() @.. @no(io) -> ()) @no(io) -> () { f() }
 fn do_io() @io -> () {
     use std/io
     with Io::host
@@ -4397,7 +4397,7 @@ fn bad() @panic @no(panic) -> never { panic("boom") }
 
 -- @case open_effect_exclusion_rejects_forbidden_io_e0534 compile-fail E0534
 use std/io
-fn run_no_io(via f: fn() @ @no(io) -> ()) @ -> () { f() }
+fn run_no_io(via f: fn() @.. @no(io) -> ()) @.. -> () { f() }
 fn loud() @io -> () { Io::println("hi") }
 fn main() @io -> () { run_no_io(loud) }
 
@@ -4663,7 +4663,7 @@ fn bad() -> int {
 }
 
 -- @case open_state_call_invalidates_captured_local_e0362 compile-fail E0362
-fn call_any(cb: fn() & -> ()) & -> () { cb() }
+fn call_any(cb: fn() &.. -> ()) &.. -> () { cb() }
 fn bad() -> int {
     let mut xs = [1, 2, 3]
     if len(ref xs) > 0 {
@@ -4832,4 +4832,105 @@ fn use_user_push_pair(n |> Nat) @gc -> int {
         Some(v) -> v
     }
     last + drain_custom(mut xs) + proved_user_assert(1)
+}
+
+-- @case open_rows_reject_bare_at_e0120 compile-fail E0120 stage=parse
+fn bad(f: fn(int) @ -> int) -> int { f(1) }
+--                ^ E0120
+
+-- @case open_rows_reject_bare_amp_e0120 compile-fail E0120 stage=parse
+fn bad(f: fn(int) & -> int) -> int { f(1) }
+--                ^ E0120
+
+-- @case open_rows_reject_redundant_at_amp_dotdot_e0120 compile-fail E0120 stage=parse
+fn bad(f: fn(int) @&.. -> int) -> int { f(1) }
+--                ^ E0120
+
+-- @case first_class_open_effect_fn_auto_desugars_for_pure_and_effectful compile-pass
+eff Clock { fn now() -> int }
+fn apply(f: fn(int) @.. -> int, x: int) -> int { f(x) }
+fn run_with(g: fn(fn(int) @Clock -> int, int) @Clock -> int) @Clock -> int {
+    g(\x -> x + Clock::now(), 10)
+}
+fn ok() @Clock -> int {
+    let g_pure = apply
+    let a = g_pure(\x -> x + 1, 5)
+    let g_eff = apply
+    let b = g_eff(\x -> x + Clock::now(), 5)
+    let c = run_with(apply)
+    a + b + c
+}
+
+-- @case first_class_open_effect_fn_rejects_dropping_effect_e0534 compile-fail E0534 stage=type
+eff Clock { fn now() -> int }
+fn apply(f: fn(int) @.. -> int, x: int) -> int { f(x) }
+fn bad() -> fn(fn(int) @Clock -> int, int) -> int {
+-- ^ E0534
+    apply
+}
+
+-- @case first_class_open_effect_fn_preserves_no_ctl_e0534 compile-fail E0534 stage=type
+eff Yield { fn emit() @ctl -> () }
+fn apply_direct(f: fn() @.. @no(ctl) -> ()) -> () { f() }
+fn bad() -> fn(fn() @Yield -> ()) @Yield -> () {
+-- ^ E0534
+    apply_direct
+}
+
+-- @case panic_recover_allows_direct_capability_effect_and_user_no_panic_wrapper compile-pass
+use std/panic
+eff Clock { fn now() -> int }
+-- lint: allow(explicit_forbid_implicit_behavior) -- user panic discharge wrapper
+fn try_run<T>(f: fn() @.. @no(ctl, io) &detach -> via T) @gc @no(panic) -> via !<T, Panic::Error> {
+    Panic::recover(f)
+}
+-- lint: allow(explicit_forbid_implicit_behavior) -- verifies panic discharge propagation
+fn caller() @Clock @gc @no(panic) -> int {
+    let a = match Panic::recover(\-> Clock::now() + 1) {
+        Ok(v) -> v
+        Err(_) -> 0
+    }
+    let b = match try_run(\-> {
+        if Clock::now() < 0 { panic("boom") }
+        Clock::now()
+    }) {
+        Ok(v) -> v
+        Err(_) -> 0
+    }
+    a + b
+}
+
+-- @case panic_recover_rejects_io_e0534 compile-fail E0534 stage=type
+use std/panic
+use std/io
+fn bad() @io -> () {
+    let _ = Panic::recover(\-> {
+        --                 ^ E0534
+        with Io::host
+        Io::println("hi")
+    })
+}
+
+-- @case panic_recover_rejects_stateful_outer_handler_e0523 compile-fail E0523
+use std/panic
+eff Tick { fn inc() -> int }
+fn bad() -> () {
+    var n = 0
+    with Tick::inc = \-> { n += 1; n }
+    let _ = Panic::recover(\-> Tick::inc())
+    -- ^ E0523
+}
+
+-- @case user_no_panic_wrapper_still_rejected_in_defer_e0628 compile-fail E0628
+use std/panic
+-- lint: allow(explicit_forbid_implicit_behavior) -- user panic discharge wrapper
+fn try_run<T>(f: fn() @.. @no(ctl, io) &detach -> T) @gc @no(panic) -> !<T, Panic::Error> {
+    Panic::recover(f)
+}
+fn bad() -> () {
+    defer {
+        -- ^ E0628
+        let _ = try_run(\-> panic("double panic"))
+    }
+    ()
 }

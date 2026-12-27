@@ -91,7 +91,6 @@ fn containment_regression(
     after: &BTreeMap<String, usize>,
 ) -> Option<&'static str> {
     for code in [
-        Code::E0608,
         Code::E0616,
         Code::E0625,
         Code::E0523,

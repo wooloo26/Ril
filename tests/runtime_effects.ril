@@ -96,12 +96,12 @@ fn main() @io -> () {
     panic("failure")
 }
 
--- @case double_panic_statically_prevented compile-fail E0627
+-- @case double_panic_statically_prevented compile-fail E0628
 use std/panic
 fn main() -> () {
     let outcome = Panic::recover \-> {
         defer panic("second")
-        -- ^ E0627
+        -- ^ E0628
         panic("first")
     }
     match outcome { Ok(_) -> (); Err(_) -> () }
@@ -320,7 +320,7 @@ use std/panic
 fn fail() -> int { panic("expected failure") }
 fn main() @io -> () {
     with Io::host
-    let action = fail
+    let action: fn() &detach -> int = fail
     let caught: !<int, Panic::Error> = Panic::recover(action)
     match caught {
         Ok(_) -> panic("panic should have been recovered")
@@ -714,7 +714,7 @@ eff Log { fn emit(msg: str) -> () }
 
 type Route<@E> = .{ handle: fn(int) @E -> int }
 
-fn with_fixed_clock<T>(t: int, body: fn() @Clock @ -> T) -> T {
+fn with_fixed_clock<T>(t: int, body: fn() @Clock @.. -> T) -> T {
     with Clock::now = \-> t
     body()
 }
@@ -723,7 +723,7 @@ fn compose<A, B, C, @E>(f: fn(A) @E -> B, g: fn(B) @E -> C) -> fn(A) @E -> C {
     \x -> g(f(x))
 }
 
-fn with_direct_cleanup(cb: fn() @ @no(ctl) -> ()) -> () {
+fn with_direct_cleanup(cb: fn() @.. @no(ctl) -> ()) -> () {
     defer cb()
 }
 
@@ -818,17 +818,17 @@ eff Beta {
 
 eff Combined = Alpha + Beta
 
-fn with_alpha<T, @E>(action: fn() @Alpha @E & -> via T) @E -> via T {
+fn with_alpha<T, @E>(action: fn() @Alpha @E &.. -> via T) @E -> via T {
     with Alpha::get_a = \-> 10
     action()
 }
 
-fn with_beta<T, @E>(base: int, action: fn() @Beta @E & -> via T) @E -> via T {
+fn with_beta<T, @E>(base: int, action: fn() @Beta @E &.. -> via T) @E -> via T {
     with Beta::get_b = \-> base + 2
     action()
 }
 
-fn with_combined<T, @E>(base: int, action: fn() @Combined @E & -> via T) @E -> via T {
+fn with_combined<T, @E>(base: int, action: fn() @Combined @E &.. -> via T) @E -> via T {
     with with_alpha
     with with_beta(base)
     action()

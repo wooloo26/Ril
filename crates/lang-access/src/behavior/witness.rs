@@ -328,7 +328,7 @@ impl<'a> Collector<'a> {
             });
         }
 
-        // Extract hard `E0627` defer-panic sites for user-file `defer` statements,
+        // Extract hard `E0628` defer-panic sites (implicit `@no(ctl, panic)`) for user-file `defer` statements,
         // and record proved `DeferDoublePanic` direct abort origins.
         for &(defer_span, enclosing_fn, defer_owner, post_owner, nested_in_defer) in
             &self.defer_records

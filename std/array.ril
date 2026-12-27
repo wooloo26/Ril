@@ -69,7 +69,7 @@ pub fn split_mut<B |> MutSeqTarget, R, @E>(
     body: linear fn(
         mut B |> SplitBase |> LenEq<mid>,
         mut B |> SplitBase |> LenEq<Prim::Len<xs> - mid>,
-    ) @E @no(ctl) & -> via R,
+    ) @E @no(ctl) &.. -> via R,
 ) @E @no(ctl) -> via R
 where -> Prim::Len<xs> == Prim::Len<Prim::Pre<xs>>
 

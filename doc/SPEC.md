@@ -3823,7 +3823,6 @@ Separate compilation validates binary interface compatibility (`E0552`) between 
 | :---: | :--- | :--- |
 | **`E0604`** | [`ScopedValueEscapeError`](#deferred-cleanup-statements-defer); [Effect Declarations and Handlers](#effect-declarations-and-handlers) | Scoped handle, `ref`, or `with`-bound resource escapes its owning scope or `defer` boundary. |
 | **`E0607`** | [`DerivedEscapeError`](#functional-updates-via-derive) | Mutable draft object inside `derive` escapes the `derive` block. |
-| **`E0608`** | [`PanicIsolationViolationError`](#panic-recovery-with-panicrecover) | `Panic::recover` body violates panic-isolation rules across an unwind boundary. |
 | **`E0612`** | [`UnhandledEffectError`](#effect-declarations-and-handlers) | Function invokes an effect operation neither handled locally nor declared in its `@Eff` set. |
 | **`E0613`** | [`ValueEffectAnnotationError`](#type-definition-boundaries) | Effect annotation attached to a non-callable value type. |
 | **`E0616`** | [`DisallowedControlEffectError`](#deferred-cleanup-statements-defer); [Effect Declarations and Handlers](#effect-declarations-and-handlers) | Unhandled `ctl` effect occurs inside `defer`, `derive`, a `fn` handler arm, or across an unguarded linear value. |
@@ -3834,8 +3833,7 @@ Separate compilation validates binary interface compatibility (`E0552`) between 
 | **`E0623`** | [`EffectOperationKindMismatchError`](#effect-declarations-and-handlers) | `with` handler arm mismatches the declared effect operation kind (`fn` vs. `ctl`). |
 | **`E0625`** | [`UnconsumedLinearValueError`](#mandatory-inspection-of-fallible-results-and-must-consume-linear-values); [Effect Declarations and Handlers](#effect-declarations-and-handlers) | Must-consume `linear` value or `ctl` continuation is not explicitly consumed, or wrapped behind `sub`/`pkg` without `linear`. |
 | **`E0626`** | [`UnusedEffectError`](#effect-declarations-and-handlers) | Named function declares an `@Eff` effect that its body never exercises. |
-| **`E0627`** | [`DeferPanicProhibitedError`](#deferred-cleanup-statements-defer) | Operation that may panic occurs inside a `defer` cleanup block. |
-| **`E0628`** | [`ForbiddenBehaviorViolationError`](#failure-model-and-purity) | Function, closure, handler, `use @no(...)` / `sub` member, or package `no = [...]` entrypoint/export violates a forbidden behavior or effect contract. |
+| **`E0628`** | [`ForbiddenBehaviorViolationError`](#failure-model-and-purity) | Function, closure, handler, `defer` (implicit `@no(ctl, panic)`), `sub` `@no(...)` member, or package `no = [...]` entrypoint/export violates a forbidden behavior or effect contract. |
 
 ### Declaration Contexts, Control Flow, and Fallible Values
 

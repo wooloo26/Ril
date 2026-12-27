@@ -121,7 +121,7 @@ use std/io
 type Point = .{ x: int, y: int }
 type Counter = .{ var n: int }
 
-fn call_twice(f: fn() & -> int) -> int {
+fn call_twice(f: fn() &.. -> int) -> int {
     f() + f()
 }
 

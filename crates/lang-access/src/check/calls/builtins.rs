@@ -484,95 +484,17 @@ impl Analyzer<'_> {
                 return Datum::source_in(span, Access::Mut, true, AllocRegion::OwnedHeap);
             }
             Some(Intrinsic::RecoverPanic) => {
-                let has_forbidden_outer_handle = syntax.first().is_some_and(|arg| {
-                    let arg_span = self.ast(ctx.file).expr(arg.value).span;
-                    self.program
-                        .hir
-                        .references_within(arg_span)
-                        .any(|(ref_span, def_id)| {
-                            let def = self.program.hir.definition(def_id);
-                            let is_outer = def.name.span.start < arg_span.start
-                                || def.name.span.end > arg_span.end;
-                            is_outer
-                                && self.program.is_must_consume(
-                                    self.program
-                                        .types
-                                        .get(&ref_span)
-                                        .or_else(|| self.program.bindings.get(&def_id))
-                                        .unwrap_or(&Ty::Unknown),
-                                )
-                        })
-                });
-                let is_zero_op_direct_effect = |analyzer: &Self, eff: &str| {
-                    eff != "io"
-                        && analyzer.effect_operations(eff).is_empty()
-                        && !analyzer.program.effect_has_ctl(eff)
-                };
-                let mut propagated: BTreeSet<String> = BTreeSet::new();
-                if let Some(value) = first {
-                    for eff in &value.latent_effects {
-                        if is_zero_op_direct_effect(self, eff) {
-                            propagated.insert(eff.clone());
-                        }
-                    }
-                }
-                if let Some(arg) = syntax.first()
-                    && let Ty::Callable(sig) = self.ty(self.ast(ctx.file).expr(arg.value).span)
-                {
-                    for eff in &sig.effects {
-                        if is_zero_op_direct_effect(self, eff) {
-                            propagated.insert(eff.clone());
-                        }
-                    }
-                }
-                if has_forbidden_outer_handle
-                    || first.is_some_and(|value| {
-                        value
-                            .latent_effects
-                            .iter()
-                            .any(|eff| !is_zero_op_direct_effect(self, eff))
-                            || !value.latent_operations.is_empty()
-                            || !value.latent_effect_vars.is_empty()
-                            || !value.latent_direct_effect_vars.is_empty()
-                            || value.latent_open_effect
-                            || value.latent_direct_open_effect
-                            || value.live_callable_state
-                            || value.uses_ctl_handler
-                            || value.roots.iter().any(|origin| {
-                                origin.mode != Access::Immutable
-                                    && (!origin.new || !origin.dependencies.is_empty())
-                            })
-                            || value
-                                .members
-                                .values()
-                                .flat_map(Datum::origins)
-                                .any(|origin| origin.mode != Access::Immutable)
-                    })
-                {
-                    self.error(
-                        Code::E0608,
-                        span,
-                        "panic containment cannot capture live state, outer ctl/must-consume handles, invoke ctl handlers, or emit an outward effect",
-                    );
-                }
-                for eff in propagated {
-                    self.use_effect(ctx, ledger, Obligation::Effect(eff), span, None);
-                }
-                let mut result = Datum::source(span, Access::Mut, true);
-                let known_fresh = first.is_some_and(|value| value.result_fresh);
-                let sig_fresh = syntax.first().is_some_and(|arg| {
-                    matches!(
-                        self.ty(self.ast(ctx.file).expr(arg.value).span),
-                        Ty::Callable(sig) if sig.result_mode == Mode::New
-                    )
-                });
-                let payload = if known_fresh {
-                    Datum::source(span, Access::Mut, true)
-                } else if sig_fresh {
-                    Datum::opaque_new(span)
-                } else {
-                    self.snapshot_value(span)
-                };
+                // `&detach`, `@no(ctl, io)`, and non-linear callback checks are enforced directly
+                // from `Panic::recover`'s signature via `check_detach_call_arguments` and `lang-ty`.
+                let payload = self.extract_callback_return(
+                    ctx,
+                    args,
+                    syntax,
+                    0,
+                    AllocRegion::StaticOrGc,
+                    span,
+                );
+                let mut result = Datum::source_in(span, Access::Mut, true, AllocRegion::StaticOrGc);
                 result
                     .members
                     .insert(Coordinate::Index("0".into()), payload);

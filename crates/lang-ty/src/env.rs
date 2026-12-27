@@ -168,15 +168,32 @@ pub(super) struct SeenEffects {
     pub(super) effect_vars_seen: HashSet<DefinitionId>,
     pub(super) open_effects_seen: bool,
     pub(super) direct_open_effects_seen: bool,
+    /// Intersection of explicit `@no(<Eff>)` exclusions guaranteed across all open-effect calls
+    /// observed on this path (`None` until at least one open-effect call is observed).
+    pub(super) open_forbid_effects: Option<HashSet<String>>,
 }
 
 impl SeenEffects {
+    pub(super) fn record_open_forbids(&mut self, forbids: &[String]) {
+        let next: HashSet<String> = forbids.iter().cloned().collect();
+        match &mut self.open_forbid_effects {
+            Some(existing) => existing.retain(|e| next.contains(e)),
+            slot @ None => *slot = Some(next),
+        }
+    }
+
     pub(super) fn merge_from(&mut self, other: &Self) {
         self.effects_seen.extend(other.effects_seen.iter().cloned());
         self.effect_vars_seen
             .extend(other.effect_vars_seen.iter().copied());
         self.open_effects_seen |= other.open_effects_seen;
         self.direct_open_effects_seen |= other.direct_open_effects_seen;
+        if let Some(other_forbids) = &other.open_forbid_effects {
+            match &mut self.open_forbid_effects {
+                Some(existing) => existing.retain(|e| other_forbids.contains(e)),
+                slot @ None => *slot = Some(other_forbids.clone()),
+            }
+        }
     }
 
     pub(super) fn clear(&mut self) {
@@ -184,6 +201,7 @@ impl SeenEffects {
         self.effect_vars_seen.clear();
         self.open_effects_seen = false;
         self.direct_open_effects_seen = false;
+        self.open_forbid_effects = None;
     }
 
     pub(super) fn is_nonempty(&self) -> bool {

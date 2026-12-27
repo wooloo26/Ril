@@ -1026,6 +1026,18 @@ impl Checker<'_> {
                 infers: call.effect_infers.clone(),
                 open: call.open_effects,
             });
+            if !call.effect_infers.is_empty() {
+                if !row.concrete.is_empty() {
+                    self.effects
+                        .effect_applications
+                        .insert(span, row.concrete.clone());
+                }
+                if !row.vars.is_empty() {
+                    self.effects
+                        .effect_var_applications
+                        .insert(span, row.vars.clone());
+                }
+            }
             (row.concrete, row.vars)
         };
         if !env.flags.shadow {
@@ -1033,8 +1045,10 @@ impl Checker<'_> {
             env.flow.effects.effect_vars_seen.extend(effect_vars);
             if call.is_unrestricted_open() {
                 env.flow.effects.open_effects_seen = true;
+                env.flow.effects.record_open_forbids(&call.forbid_effects);
             } else if call.is_direct_open() {
                 env.flow.effects.direct_open_effects_seen = true;
+                env.flow.effects.record_open_forbids(&call.forbid_effects);
             }
             for (index, param) in call.parameters.iter().enumerate() {
                 if let Some(arg_expr) = arg_by_formal.get(index).copied().flatten() {

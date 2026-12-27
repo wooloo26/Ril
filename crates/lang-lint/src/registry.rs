@@ -458,6 +458,16 @@ pub const NESTED_ANGLE_GENERIC_ARG: LintDescriptor = LintDescriptor {
     tags: NO_TAGS,
     is_pedantic: false,
 };
+pub const PREFER_OPEN_BOTH: LintDescriptor = LintDescriptor {
+    id: "prefer_open_both",
+    category: LintCategory::Style,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Syntax,
+    summary: "Both `@..` and `&..` are present; combine them into canonical `@&`",
+    fix_safety: Some(FixSafety::Safe),
+    tags: NO_TAGS,
+    is_pedantic: false,
+};
 pub const REDUNDANT_CHECKED_ACCESS: LintDescriptor = LintDescriptor {
     id: "redundant_checked_access",
     category: LintCategory::Idiom,
@@ -1341,6 +1351,7 @@ pub const ALL_LINTS: &[&LintDescriptor] = &[
     &PREFER_RANGE_TYPE_OVER_BETWEEN,
     &UNHANDLED_PANIC_IN_MAIN,
     &NESTED_ANGLE_GENERIC_ARG,
+    &PREFER_OPEN_BOTH,
     &PREFER_RECUR_IN,
     &PREFER_PRECONDITION_OVER_PANIC_GUARD,
     &REDUNDANT_TYPE_FN_GENERIC,

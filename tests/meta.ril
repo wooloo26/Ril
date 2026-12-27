@@ -551,7 +551,7 @@ type ReturnOf = \F -> match <F> {
 }
 
 type ClockReturnOf = \F -> match <F> {
-    <fn(..) @Clock & -> let R> -> <R>
+    <fn(..) @Clock &.. -> let R> -> <R>
     _ -> <()>
 }
 
@@ -577,7 +577,7 @@ type IsReadObsThunk = \F -> match <F> {
 }
 
 type IsDirectThunk = \F -> match <F> {
-    <fn() @ @no(ctl) & -> _> -> <bool>
+    <fn() @& @no(ctl) -> _> -> <bool>
     _ -> <()>
 }
 
@@ -663,8 +663,8 @@ meta let _ = Meta::assert(<IsStatefulThunk<fn() -> int>> == <()>)
 meta let _ = Meta::assert(<IsReadObsThunk<fn() &up(ref) -> int>> == <bool>)
 meta let _ = Meta::assert(<IsReadObsThunk<fn() &up -> int>> == <()>)
 meta let _ = Meta::assert(<IsDirectThunk<fn() @Clock &up -> int>> == <bool>)
-meta let _ = Meta::assert(<IsDirectThunk<fn() @ @no(ctl) -> int>> == <bool>)
-meta let _ = Meta::assert(<IsDirectThunk<fn() @ -> int>> == <()>)
+meta let _ = Meta::assert(<IsDirectThunk<fn() @.. @no(ctl) -> int>> == <bool>)
+meta let _ = Meta::assert(<IsDirectThunk<fn() @.. -> int>> == <()>)
 meta let _ = Meta::assert(<JoinOut<Tasks>> == <.{ user: str, count: int, flag: bool }>)
 meta let _ = Meta::assert(<TryJoinOut<FallibleTasks>> == <.{ a: int, b: bool }>)
 meta let _ = Meta::assert(<MapKeyOf<[str: int]>> == <str>)

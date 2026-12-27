@@ -1,6 +1,6 @@
 use std::{collections::HashSet, sync::Arc};
 
-use lang_hir::{DefinitionId, Intrinsic, StdType};
+use lang_hir::{DefinitionId, Intrinsic};
 use lang_source::{diag::Code, span::Span};
 use lang_syntax::syntax::{self, Argument, Expr, Mode};
 
@@ -301,13 +301,9 @@ impl Checker<'_> {
         }
         let first = types.first().cloned().unwrap_or(Ty::Unknown);
         let arity = match intrinsic {
-            Some(
-                Intrinsic::Len
-                | Intrinsic::Clone
-                | Intrinsic::Fields
-                | Intrinsic::RecoverPanic
-                | Intrinsic::UnwindCtl,
-            ) => Some(1..=1),
+            Some(Intrinsic::Len | Intrinsic::Clone | Intrinsic::Fields | Intrinsic::UnwindCtl) => {
+                Some(1..=1)
+            }
             _ => None,
         };
         if arity.is_some_and(|range| !range.contains(&args.len())) {
@@ -393,63 +389,6 @@ impl Checker<'_> {
                 );
                 Ty::Unit
             }
-            Some(Intrinsic::RecoverPanic) => match self.normalize(&first) {
-                Ty::Callable(call) if call.parameters.is_empty() => {
-                    if call.is_linear {
-                        let err_span = args
-                            .first()
-                            .map_or(span, |arg| self.ast(env.ctx.file).expr(arg.value).span);
-                        self.error(
-                            Code::E0625,
-                            err_span,
-                            "one-shot 'linear fn' cannot satisfy reusable 'fn' type",
-                        );
-                    }
-                    let has_disallowed_effect = call.open_effects
-                        || !call.effect_vars.is_empty()
-                        || call.effects.iter().any(|eff| {
-                            eff == "io"
-                                || self.effect_label_has_ctl(eff)
-                                || self.effect_definition(eff).is_none_or(|id| {
-                                    self.hir.effect_operations(id).next().is_some()
-                                })
-                        });
-                    if args.first().is_some_and(|arg| {
-                        !matches!(
-                            self.ast(env.ctx.file).expr(arg.value).value,
-                            Expr::Closure { .. }
-                        )
-                    }) && has_disallowed_effect
-                    {
-                        self.error(
-                            Code::E0608,
-                            span,
-                            "panic action requires a closed empty effect set",
-                        );
-                    }
-                    self.make_result(
-                        call.result.clone(),
-                        self.std_adt(StdType::PanicError, Vec::new()),
-                    )
-                }
-                Ty::Callable(_) => {
-                    self.error(
-                        Code::E0314,
-                        span,
-                        "Panic::recover action must take zero arguments",
-                    );
-                    Ty::Unknown
-                }
-                Ty::Unknown | Ty::Infer(_) | Ty::Never => Ty::Unknown,
-                _ => {
-                    self.error(
-                        Code::E0338,
-                        span,
-                        "Panic::recover requires a zero-argument callable",
-                    );
-                    Ty::Unknown
-                }
-            },
             _ => Ty::Unknown,
         }
     }

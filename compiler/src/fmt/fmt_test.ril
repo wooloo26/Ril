@@ -630,7 +630,7 @@ fn formats_at_ctl_ops_and_handlers_canonically() -> () {
     let linear_fn_src = lines([
         "type Once = linear fn(int) &up(mut) -> int",
         "",
-        "fn run(f: linear fn() & -> int, opt: Option<linear fn() -> ()>) -> int {{",
+        "fn run(f: linear fn() &.. -> int, opt: Option<linear fn() -> ()>) -> int {{",
         "    let _ = opt",
         "    f()",
         "}}",
@@ -676,4 +676,23 @@ fn formats_at_ctl_ops_and_handlers_canonically() -> () {
         "}}",
     ])
     Testing::eq(fmt_idempotent(meta_recur_src), meta_recur_src)
+
+    let open_row_input = lines([
+        "fn open_rows(a: fn() @.. &.. -> (), b: fn() @.. @no(ctl) &.. -> (), c: fn() @.. -> (), d: fn() &.. -> ()) -> () {{",
+        "    a()",
+        "    b()",
+        "    c()",
+        "    d()",
+        "}}",
+    ])
+    let open_row_expected = lines([
+        "fn open_rows(a: fn() @& -> (), b: fn() @& @no(ctl) -> (), c: fn() @.. -> (), d: fn() &.. -> ())",
+        "    -> () {{",
+        "    a()",
+        "    b()",
+        "    c()",
+        "    d()",
+        "}}",
+    ])
+    Testing::eq(fmt_idempotent(open_row_input), open_row_expected)
 }

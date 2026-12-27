@@ -1092,9 +1092,9 @@ fn analyze_with_mode_inner(
     }
     for site in &analysis.behavior.defer_panics {
         let mut diag = Diagnostic::error(
-            Code::E0627,
+            Code::E0628,
             site.defer_span,
-            "defer body may panic (risk of uncatchable double-panic abort)",
+            "defer body violates implicit '@no(ctl, panic)' (risk of uncatchable double-panic abort)",
         );
         if let Some(step) = site.witness.first()
             && let Some(at) = step.at

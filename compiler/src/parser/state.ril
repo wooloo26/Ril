@@ -499,7 +499,7 @@ pub fn layout() @Parser -> () {
 }
 
 -- Skips newlines if the first non-newline token satisfies `accepts(idx)`.
-pub fn continue_lines(accepts: fn(int) @Parser & -> bool) @Parser -> () {
+pub fn continue_lines(accepts: fn(int) @Parser &.. -> bool) @Parser -> () {
     if !at_kind(Kind::Newline) {
         return ()
     }
@@ -658,7 +658,7 @@ pub fn close_delim(close_txt: str) @Parser -> !<(), Diagnostic> {
 -- Parses a comma-separated list terminated by `close_txt`, allowing trailing commas and newlines.
 pub fn parse_list<T>(
     close_txt: str,
-    parse_item: fn() @Parser & -> !<T, Diagnostic>,
+    parse_item: fn() @Parser &.. -> !<T, Diagnostic>,
 ) @Parser -> new !<[]T, Diagnostic> {
     let mut out: []T = []
     skip_lines()

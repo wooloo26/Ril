@@ -81,8 +81,10 @@ pub fn format_expanded_signature(
     if typed.hir.is_ctl_operation(def_id) {
         out.push_str(" @ctl");
     }
-    if callable.open_effects {
-        out.push_str(" @");
+    if callable.open_effects && callable.open_state {
+        out.push_str(" @&");
+    } else if callable.open_effects {
+        out.push_str(" @..");
     }
     for eff in &callable.effects {
         out.push_str(" @");
@@ -119,8 +121,8 @@ pub fn format_expanded_signature(
     }
 
     // State
-    if callable.open_state {
-        out.push_str(" &");
+    if callable.open_state && !callable.open_effects {
+        out.push_str(" &..");
     }
     let _ = analysis;
     for clause in &callable.state {

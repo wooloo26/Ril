@@ -62,6 +62,17 @@ pub(super) fn walk_stmt(
                     walk_type(ctx, file_id, ast, src, b, true);
                 }
             }
+            check_prefer_open_both(
+                ctx,
+                file_id,
+                src,
+                &fun.signature.obligations,
+                Span::new(
+                    file_id,
+                    fun.signature.params_close_span.end,
+                    fun.signature.arrow_span.start,
+                ),
+            );
             for p in &fun.signature.params {
                 if let Some(name) = &p.name
                     && name.value != "_"
@@ -417,6 +428,13 @@ fn walk_type(
         }
         Type::Mapped { field, .. } => walk_type(ctx, file_id, ast, src, *field, false),
         Type::Callable(sig) => {
+            check_prefer_open_both(
+                ctx,
+                file_id,
+                src,
+                &sig.obligations,
+                Span::new(file_id, sig.params_close_span.end, sig.arrow_span.start),
+            );
             for p in &sig.params {
                 if let Some(t) = p.ty {
                     walk_type(ctx, file_id, ast, src, t, false);
@@ -1070,7 +1088,33 @@ fn walk_expr(ctx: &mut LintContext<'_>, env: SyntaxEnv<'_>, expr_id: ExprId, nes
                 walk_expr(ctx, env, arg.value, nesting);
             }
         }
-        Expr::Closure { params, body, .. } => {
+        Expr::Closure {
+            params,
+            obligations,
+            body,
+        } => {
+            let ob_start = params.last().map_or(span.start, |p| {
+                p.ty.map_or_else(
+                    || p.name.as_ref().map_or(span.start, |n| n.span.end),
+                    |t| ast.ty(t).span.end,
+                )
+            });
+            let body_start = ast.expr(*body).span.start;
+            if ob_start < body_start {
+                let ob_end = src
+                    .get(ob_start..body_start)
+                    .and_then(|s| s.find("->"))
+                    .map_or(body_start, |off| ob_start + off);
+                if ob_start < ob_end {
+                    check_prefer_open_both(
+                        ctx,
+                        file_id,
+                        src,
+                        obligations,
+                        Span::new(file_id, ob_start, ob_end),
+                    );
+                }
+            }
             for p in params {
                 if let Some(ty) = p.ty {
                     walk_type(ctx, file_id, ast, src, ty, false);
@@ -1422,4 +1466,74 @@ fn check_decl_name(ctx: &mut LintContext<'_>, name: &Name, expected: Word) {
             name.value
         ),
     );
+}
+
+fn check_prefer_open_both(
+    ctx: &mut LintContext<'_>,
+    file_id: FileId,
+    src: &str,
+    obligations: &lang_syntax::syntax::Obligations,
+    window: Span,
+) {
+    if !obligations.open_effects
+        || !obligations.open_state
+        || !ctx.may_fire(&registry::PREFER_OPEN_BOTH)
+    {
+        return;
+    }
+    let Some(raw) = src.get(window.start..window.end) else {
+        return;
+    };
+    let (Some(at_off), Some(amp_off)) = (raw.find("@.."), raw.find("&..")) else {
+        return;
+    };
+    let at_span = Span::new(file_id, window.start + at_off, window.start + at_off + 3);
+    let amp_span = Span::new(file_id, window.start + amp_off, window.start + amp_off + 3);
+    let report_span = at_span.join(amp_span);
+    let edits = if at_off < amp_off {
+        let remove_start = if raw.as_bytes().get(amp_off.saturating_sub(1)) == Some(&b' ') {
+            window.start + amp_off - 1
+        } else {
+            window.start + amp_off
+        };
+        if remove_start == at_span.end {
+            vec![TextEdit::new(report_span, "@&")]
+        } else {
+            vec![
+                TextEdit::new(at_span, "@&"),
+                TextEdit::new(Span::new(file_id, remove_start, amp_span.end), ""),
+            ]
+        }
+    } else {
+        let remove_start = if raw.as_bytes().get(at_off.saturating_sub(1)) == Some(&b' ') {
+            window.start + at_off - 1
+        } else {
+            window.start + at_off
+        };
+        if remove_start == amp_span.end {
+            vec![TextEdit::new(report_span, "@&")]
+        } else {
+            vec![
+                TextEdit::new(amp_span, "@&"),
+                TextEdit::new(Span::new(file_id, remove_start, at_span.end), ""),
+            ]
+        }
+    };
+    let fix = Fix {
+        id: format!("prefer_open_both:{}:{}", file_id.0, report_span.start),
+        title: "Use `@&` shorthand for open effects and state".to_owned(),
+        safety: FixSafety::Safe,
+        kind: FixKind::Lint,
+        is_preferred: true,
+        is_organize_imports: false,
+        edits,
+        delta: None,
+    };
+    ctx.report(
+        &registry::PREFER_OPEN_BOTH,
+        report_span,
+        "prefer `@&` shorthand when both `@..` and `&..` are present",
+    )
+    .with_help("replace `@..` and `&..` with `@&`")
+    .with_fix(fix);
 }

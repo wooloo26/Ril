@@ -399,12 +399,43 @@ pkg fn parse_obligations() @Parser -> !<Obligations, Diagnostic> {
         })
         if State::eat_text("@") {
             let at_span = State::last_span()
+            if State::tight_kind(Kind::DotDot) {
+                let _ = State::bump_span()
+                open_effects = true
+                recur()
+            }
+            if State::tight_kind(Kind::Amp) {
+                let _ = State::bump_span()
+                if State::tight_kind(Kind::DotDot) {
+                    return Err(Diag::error(
+                        Code::E0120,
+                        Spans::join(at_span, State::cur_span()),
+                        "redundant '..' in '@&..'; write '@&' for open effects and state",
+                    ))
+                }
+                let after = State::current()
+                let is_tight_word = after.tight_left &&
+                    match after.kind {
+                        Kind::Ident(_) | Kind::Keyword(_) | Kind::Primitive(_) -> true
+                        _ -> false
+                    }
+                if is_tight_word {
+                    return Err(Diag::error(
+                        Code::E0120,
+                        Spans::join(at_span, State::cur_span()),
+                        "expected whitespace between '@' and '&' clauses, or write '@&' for open effects and state",
+                    ))
+                }
+                open_effects = true
+                open_state = true
+                recur()
+            }
             let cur_tok = State::current()
             if State::text() == "fn" && cur_tok.tight_left {
                 return Err(Diag::error(
                     Code::E0120,
                     Spans::join(at_span, State::cur_span()),
-                    "unexpected keyword 'fn' after '@'; use '@ @no(ctl)' for direct-only open effects",
+                    "unexpected keyword 'fn' after '@'; use '@.. @no(ctl)' for direct-only open effects",
                 ))
             }
             if State::text() == "no" && cur_tok.tight_left &&
@@ -427,13 +458,21 @@ pkg fn parse_obligations() @Parser -> !<Obligations, Diagnostic> {
                 let path = ParsePath::parse_path(Angle::TypeAngle, true)?
                 Array::push(mut effect_spans, Spans::join(at_span, path.span))
                 Array::push(mut effects, path)
-            } else {
-                open_effects = true
+                recur()
             }
-            recur()
+            return Err(Diag::error(
+                Code::E0120,
+                at_span,
+                "open effect row requires '@..' (or '@&' for open effects and state)",
+            ))
         }
         if State::eat_text("&") {
             let start = State::last_span()
+            if State::tight_kind(Kind::DotDot) {
+                let _ = State::bump_span()
+                open_state = true
+                recur()
+            }
             let cur_tok = State::current()
             let bad_clause = State::tight_kind(Kind::Keyword(Kw::Mut)) ||
                 (cur_tok.tight_left && State::at_shared_mut()) ||
@@ -444,7 +483,7 @@ pkg fn parse_obligations() @Parser -> !<Obligations, Diagnostic> {
                 return Err(Diag::error(
                     Code::E0120,
                     Spans::join(start, State::cur_span()),
-                    "invalid state clause; expected '&up', '&up(ref|mut|^mut|...)', '&no(up)', '&detach', or open '&'",
+                    "invalid state clause; expected '&up', '&up(ref|mut|^mut|...)', '&no(up)', '&detach', or open '&..'",
                 ))
             }
             let kind: ?StateKind = if cur_tok.tight_left {
@@ -464,8 +503,11 @@ pkg fn parse_obligations() @Parser -> !<Obligations, Diagnostic> {
                 None
             }
             let Some(sk) = kind else {
-                open_state = true
-                recur()
+                return Err(Diag::error(
+                    Code::E0120,
+                    start,
+                    "open state row requires '&..' (or '@&' for open effects and state)",
+                ))
             }
             if sk == StateKind::NoUp {
                 if !State::tight_text("(") {

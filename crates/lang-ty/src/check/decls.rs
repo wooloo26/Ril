@@ -181,7 +181,7 @@ impl Checker<'_> {
             self.error(
                 Code::E0547,
                 function.name.span,
-                "named definitions cannot declare bare '@' or '&' on their outer arrow; put them on callback parameters or declare an explicit '<@E>' effect row parameter",
+                "named definitions cannot declare open '@..', '&..', or '@&' on their outer arrow; put them on callback parameters or declare an explicit '<@E>' effect row parameter",
             );
         }
         if self.hir.operation_effect(id).is_some() {
@@ -196,7 +196,7 @@ impl Checker<'_> {
                 self.error(
                     Code::E0547,
                     function.name.span,
-                    "open '@', '&', and '@&' are prohibited in effect operation declarations",
+                    "open '@..', '&..', and '@&' are prohibited in effect operation declarations",
                 );
             }
             if function.signature.is_ctl {
@@ -1726,7 +1726,7 @@ impl Checker<'_> {
                         self.error(
                             Code::E0547,
                             param_span,
-                            "decl callback parameters must not carry open ctl effects (use '@ @no(ctl)' or closed direct effects)",
+                            "decl callback parameters must not carry open ctl effects (use '@.. @no(ctl)' or closed direct effects)",
                         );
                     }
                     if cb.effects.iter().any(|eff| {
@@ -2697,7 +2697,7 @@ impl Checker<'_> {
         let def = self.hir.definition(id);
         match def.kind {
             DefinitionKind::Function => {
-                let call = self.declare_function(id);
+                let mut call = self.declare_function(id);
                 if !callee
                     && (self.is_meta_fn(id)
                         || call.parameters.iter().any(|parameter| parameter.is_meta))
@@ -2708,11 +2708,7 @@ impl Checker<'_> {
                         "meta fn requires direct saturated application",
                     );
                 } else if !callee && call.has_open_effect_param() {
-                    self.error(
-                        Code::E0534,
-                        span,
-                        "function with open-effect callback parameter cannot be used as a first-class callable; call directly, wrap in a closure, or declare an explicit '<@E>' effect row parameter",
-                    );
+                    call = Arc::new(self.desugar_open_effect_callable(&call));
                 }
                 if expected_wants_detach
                     && !callee
@@ -2795,7 +2791,7 @@ impl Checker<'_> {
                         StmtKind::Function(_)
                     )
                 {
-                    let call = self.declare_function(id);
+                    let mut call = self.declare_function(id);
                     if !callee
                         && matches!(
                             self.hir.intrinsic(id),
@@ -2814,11 +2810,7 @@ impl Checker<'_> {
                             "meta fn requires direct saturated application",
                         );
                     } else if !callee && call.has_open_effect_param() {
-                        self.error(
-                            Code::E0534,
-                            span,
-                            "function with open-effect callback parameter cannot be used as a first-class callable; call directly, wrap in a closure, or declare an explicit '<@E>' effect row parameter",
-                        );
+                        call = Arc::new(self.desugar_open_effect_callable(&call));
                     }
                     if expected_wants_detach
                         && !callee
@@ -2836,6 +2828,74 @@ impl Checker<'_> {
             }
             _ => Ty::Unknown,
         }
+    }
+
+    fn desugar_open_effect_callable(&mut self, call: &Callable) -> Callable {
+        fn rewrite_ty(checker: &mut Checker<'_>, ty: &Ty, extra_infers: &mut Vec<usize>) -> Ty {
+            match ty {
+                Ty::Callable(cb) if cb.open_effects => {
+                    let eid = checker.fresh_effect();
+                    extra_infers.push(eid);
+                    let mut next = (**cb).clone();
+                    next.open_effects = false;
+                    next.effect_infers.push(eid);
+                    Ty::Callable(Arc::new(next))
+                }
+                Ty::Refined(base, refs) => Ty::Refined(
+                    Box::new(rewrite_ty(checker, base, extra_infers)),
+                    refs.clone(),
+                ),
+                Ty::Tuple(items) => Ty::Tuple(
+                    items
+                        .iter()
+                        .map(|m| crate::Member {
+                            ty: rewrite_ty(checker, &m.ty, extra_infers),
+                            ..m.clone()
+                        })
+                        .collect(),
+                ),
+                Ty::Array(m) => Ty::Array(Box::new(crate::Member {
+                    ty: rewrite_ty(checker, &m.ty, extra_infers),
+                    ..(**m).clone()
+                })),
+                Ty::Record(fields, open) => Ty::Record(
+                    fields
+                        .iter()
+                        .map(|(k, m)| {
+                            (
+                                k.clone(),
+                                crate::Member {
+                                    ty: rewrite_ty(checker, &m.ty, extra_infers),
+                                    ..m.clone()
+                                },
+                            )
+                        })
+                        .collect(),
+                    *open,
+                ),
+                Ty::Adt(adt) => Ty::Adt(Arc::new(crate::Adt {
+                    arguments: adt
+                        .arguments
+                        .iter()
+                        .map(|a| match a {
+                            GenericValue::Type(t) => {
+                                GenericValue::Type(rewrite_ty(checker, t, extra_infers))
+                            }
+                            other => other.clone(),
+                        })
+                        .collect(),
+                    ..(**adt).clone()
+                })),
+                other => other.clone(),
+            }
+        }
+        let mut next = call.clone();
+        let mut extra_infers = Vec::new();
+        for param in &mut next.parameters {
+            param.ty = rewrite_ty(self, &param.ty, &mut extra_infers);
+        }
+        next.effect_infers.extend(extra_infers);
+        next
     }
 
     pub(crate) fn collect_pattern_defs(

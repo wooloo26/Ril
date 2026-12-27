@@ -382,7 +382,7 @@ pub fn udp_bind(addr: SocketAddr) @Udp -> !<UdpSocket, Error> {
 
 -- Runs `action` with the OS host DNS resolver (`@io`).
 meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
-pub fn dns_host<T, @E>(action: fn() @Dns @E & -> via T) @io @E -> via T {
+pub fn dns_host<T, @E>(action: fn() @Dns @E &.. -> via T) @io @E -> via T {
     with @ctl Dns::resolve = \hostname, k -> {
         let res = match dns_resolve_raw(hostname) {
             Ok(ips) -> Ok(ips)
@@ -395,7 +395,7 @@ pub fn dns_host<T, @E>(action: fn() @Dns @E & -> via T) @io @E -> via T {
 
 -- Runs `action` with the OS host TCP stack (`@io`).
 meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
-pub fn tcp_host<T, @E>(action: fn() @Tcp @E & -> via T) @io @E -> via T {
+pub fn tcp_host<T, @E>(action: fn() @Tcp @E &.. -> via T) @io @E -> via T {
     with {
         @ctl Tcp::connect = \addr, k -> {
             let res = match tcp_connect_raw(addr.host, addr.port) {
@@ -480,7 +480,7 @@ pub fn tcp_host<T, @E>(action: fn() @Tcp @E & -> via T) @io @E -> via T {
 
 -- Runs `action` with the OS host UDP stack (`@io`).
 meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
-pub fn udp_host<T, @E>(action: fn() @Udp @E & -> via T) @io @E -> via T {
+pub fn udp_host<T, @E>(action: fn() @Udp @E &.. -> via T) @io @E -> via T {
     with {
         Udp::bind = \addr -> {
             match udp_bind_raw(addr.host, addr.port) {
@@ -524,7 +524,7 @@ pub fn udp_host<T, @E>(action: fn() @Udp @E & -> via T) @io @E -> via T {
 
 -- Runs `action` with the OS host Unix domain socket stack (`@io`).
 meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
-pub fn unix_host<T, @E>(action: fn() @Unix @E & -> via T) @io @E -> via T {
+pub fn unix_host<T, @E>(action: fn() @Unix @E &.. -> via T) @io @E -> via T {
     with {
         @ctl Unix::connect = \path, k -> {
             let res = match unix_connect_raw(path) {
@@ -583,7 +583,7 @@ pub fn unix_host<T, @E>(action: fn() @Unix @E & -> via T) @io @E -> via T {
 
 -- Runs `action` with the OS host DNS, TCP, UDP, and Unix domain networking stack (`@io`).
 meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
-pub fn host<T, @E>(action: fn() @Network @Unix @E & -> via T) @io @E @gc -> via T {
+pub fn host<T, @E>(action: fn() @Network @Unix @E &.. -> via T) @io @E @gc -> via T {
     dns_host(\-> tcp_host(\-> udp_host(\-> unix_host(action))))
 }
 
@@ -645,7 +645,7 @@ fn alloc_port(mut st: SimNetState, req |> U16) -> U16 {
 -- periodic UDP packet drops). Available on every compilation target without `@io`.
 pub fn sim<T, @E>(
     config: SimConfig = SimConfig::(.{}),
-    action: fn() @Network @Unix @E & -> via T,
+    action: fn() @Network @Unix @E &.. -> via T,
 ) @Time::Sleep @E @gc -> via T {
     let mut s: SimNetState = SimNetState.{
         next_id: 1,

@@ -4740,7 +4740,7 @@ type BadNamedUp = .{
 
 -- @case record_fn_method_field_rejects_open_state compile-fail E0547
 type BadOpenState = .{
-    fn bump(delta: int) & -> (),
+    fn bump(delta: int) &.. -> (),
     -- ^ E0547
 }
 

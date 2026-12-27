@@ -73,7 +73,7 @@ pub fn cancel_and_reclaim(op: IoOp) @Aio -> () {
 
 -- Runs `action` bridged to the OS asynchronous I/O ring (`io_uring` on Linux with portable
 -- non-blocking `poll` fallback). Compatible with `@no(gc)` and `@no(alloc)`.
-pub fn host<T, @E>(action: fn() @Aio @E & -> via T) @io @E -> via T {
+pub fn host<T, @E>(action: fn() @Aio @E &.. -> via T) @io @E -> via T {
     with {
         Aio::submit_read = \ref fd, buf -> IoOp::(submit_read_raw(ref fd, buf))
         Aio::submit_write = \ref fd, buf -> IoOp::(submit_write_raw(ref fd, buf))
@@ -104,7 +104,7 @@ pub fn host<T, @E>(action: fn() @Aio @E & -> via T) @io @E -> via T {
 pub fn sim<T, @E>(
     latency_ms |> U62 = 0,
     payload: bytes = bytes"",
-    action: fn() @Aio @E & -> via T,
+    action: fn() @Aio @E &.. -> via T,
 ) @Time::Sleep @E @gc -> via T {
     let mut next_id = IdGen.{ cur: 1 }
     let mut bufs: [U64: I64] = [:]

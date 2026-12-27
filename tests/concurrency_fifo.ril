@@ -236,10 +236,10 @@ fn main() @io -> () {
     Io::println(String::join(ref abort_log, ":"))
 }
 
--- @case defer_panic_statically_rejected_e0627 compile-fail E0627 stage=access
+-- @case defer_panic_statically_rejected_e0628 compile-fail E0628 stage=access
 fn main() -> () {
     defer panic("normal-defer-panic")
-    -- ^ E0627
+    -- ^ E0628
     ()
 }
 

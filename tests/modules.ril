@@ -182,7 +182,7 @@ fn print_raw(text: str) @io -> ()
 pub eff Console {
     fn print(text: str) -> ()
 }
-pub fn host<T, @E>(via action: fn() @Console @E & -> via T) @io @E -> via T {
+pub fn host<T, @E>(via action: fn() @Console @E &.. -> via T) @io @E -> via T {
     with Console::print = print_raw
     action()
 }
