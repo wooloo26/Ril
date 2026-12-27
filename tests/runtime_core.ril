@@ -1090,7 +1090,7 @@ type Role(str)
 meta(Role::("admin"))
 type Request(.{ email: str })
 fn main() -> () {
-    let roles = meta Meta::type_attrs(<Request>, <Role>)
+    let roles = meta Meta::attrs(<Request>, <Role>)
     assert(len(roles) == 1 && roles[0]._ == "admin")
 }
 

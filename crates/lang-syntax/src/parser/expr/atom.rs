@@ -1,6 +1,6 @@
 use crate::{
     lexer::{IdentKind, Kind, Kw, Word},
-    syntax::{Expr, ExprId, InTarget, RecurArg, RecurInit, Transfer},
+    syntax::{Expr, ExprId, InTarget, QuoteTarget, RecurArg, RecurInit, Transfer},
 };
 use lang_source::diag::Code;
 
@@ -28,10 +28,10 @@ impl Parser<'_> {
                 }
                 Kind::Lt => {
                     self.open("<", ">", Layout::List)?;
-                    let ty = self.type_set(false)?;
+                    let target = self.quote_target()?;
                     self.skip_lines();
                     self.close(">")?;
-                    Expr::Quote(ty)
+                    Expr::Quote(target)
                 }
                 Kind::Keyword(Kw::In) => self.in_expr()?,
                 Kind::StringStart => return self.string(),
@@ -265,10 +265,10 @@ impl Parser<'_> {
             ".{" => self.parse_record_or_mapped(None)?,
             "<" => {
                 self.open("<", ">", Layout::List)?;
-                let ty = self.type_set(false)?;
+                let target = self.quote_target()?;
                 self.skip_lines();
                 self.close(">")?;
-                Expr::Quote(ty)
+                Expr::Quote(target)
             }
             "..." => {
                 self.bump();
@@ -353,6 +353,94 @@ impl Parser<'_> {
             },
         };
         Ok(self.ast.add_expr(start.join(self.last), expression))
+    }
+
+    fn has_top_level_quote_dynamic_member(&self) -> bool {
+        let mut depth = 0usize;
+        let mut look = self.lookahead();
+        while let Some(tok) = look.current() {
+            match tok.kind {
+                Kind::Eof | Kind::Semi | Kind::RBrace => return false,
+                Kind::Gt if depth == 0 => return false,
+                Kind::ColonColon if depth == 0 && look.peek_kind(1) == Some(Kind::LBracket) => {
+                    return true;
+                }
+                Kind::LParen | Kind::LBracket | Kind::LBrace | Kind::DotLBrace => depth += 1,
+                Kind::Lt if tok.tight_left => depth += 1,
+                Kind::RParen | Kind::RBracket => depth = depth.saturating_sub(1),
+                Kind::Gt if depth > 0 => depth -= 1,
+                _ => {}
+            }
+            look.advance();
+        }
+        false
+    }
+
+    fn quote_target(&mut self) -> Result<QuoteTarget> {
+        self.skip_lines();
+        let is_effect = self.eat("@");
+        if is_effect {
+            let path = self.path(Angle::Type, false)?;
+            if self.is("::") && self.peek_token(1).is_some_and(|t| t.kind == Kind::LBracket) {
+                if !self.tight("::") {
+                    return Err(self.error(
+                        Code::E0120,
+                        self.current().span,
+                        "dynamic member lookup requires tightly attached '::['",
+                    ));
+                }
+                self.bump();
+                if !self.tight("[") {
+                    return Err(self.error(
+                        Code::E0120,
+                        self.current().span,
+                        "dynamic member lookup requires tightly attached '::['",
+                    ));
+                }
+                self.open("[", "]", Layout::List)?;
+                let member = self.expr()?;
+                self.skip_lines();
+                self.close("]")?;
+                return Ok(QuoteTarget::DynamicMember {
+                    is_effect: true,
+                    path,
+                    member,
+                });
+            }
+            return Ok(QuoteTarget::Effect(path));
+        }
+        if matches!(
+            self.current().kind,
+            Kind::Ident(IdentKind::Pascal | IdentKind::Value)
+        ) && self.has_top_level_quote_dynamic_member()
+        {
+            let path = self.path(Angle::Type, false)?;
+            if !self.tight("::") {
+                return Err(self.error(
+                    Code::E0120,
+                    self.current().span,
+                    "dynamic member lookup requires tightly attached '::['",
+                ));
+            }
+            self.bump();
+            if !self.tight("[") {
+                return Err(self.error(
+                    Code::E0120,
+                    self.current().span,
+                    "dynamic member lookup requires tightly attached '::['",
+                ));
+            }
+            self.open("[", "]", Layout::List)?;
+            let member = self.expr()?;
+            self.skip_lines();
+            self.close("]")?;
+            return Ok(QuoteTarget::DynamicMember {
+                is_effect: false,
+                path,
+                member,
+            });
+        }
+        Ok(QuoteTarget::Type(self.type_set(false)?))
     }
 
     pub(in crate::parser) fn in_expr(&mut self) -> Result<Expr> {

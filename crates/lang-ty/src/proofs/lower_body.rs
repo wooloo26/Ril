@@ -91,7 +91,9 @@ impl Checker<'_> {
                 let scrut = *value;
                 let arms = arms.clone();
                 // Static type dispatch `match <Target> { <Pat> -> ...; _ -> ... }`.
-                if let Expr::Quote(quoted_ty) = self.ast(file).expr(scrut).value {
+                if let Expr::Quote(syntax::QuoteTarget::Type(quoted_ty)) =
+                    self.ast(file).expr(scrut).value
+                {
                     let actual_ty = self.resolve_tf_quoted_ty(file, quoted_ty, type_bindings);
                     for arm in &arms {
                         if arm.guard.is_some() {

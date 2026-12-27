@@ -14,6 +14,7 @@ use pkg/ast/nodes::(
     Member,
     Parameter,
     Path,
+    QuoteTarget,
     StringPart,
     ValueField,
 )
@@ -542,10 +543,10 @@ fn parse_atom(context: ExprContext) @Parser -> new !<ExprId, Diagnostic> {
             }
             Kind::Lt -> {
                 let _ = State::open_delim("<", ">", Layout::List)?
-                let ty = Ty::parse_type_expr(false)?
+                let target = parse_quote_target()?
                 State::skip_lines()
                 State::close_delim(">")?
-                Expr::Quote(ty)
+                Expr::Quote(target)
             }
             Kind::Keyword(Kw::In) -> parse_in_expr()?
             Kind::StringStart -> return parse_string()
@@ -619,10 +620,10 @@ fn parse_atom(context: ExprContext) @Parser -> new !<ExprId, Diagnostic> {
         tok_txt == ".{{" -> parse_record_or_mapped(None)?
         tok_txt == "<" -> {
             let _ = State::open_delim("<", ">", Layout::List)?
-            let ty = Ty::parse_type_expr(false)?
+            let target = parse_quote_target()?
             State::skip_lines()
             State::close_delim(">")?
-            Expr::Quote(ty)
+            Expr::Quote(target)
         }
         tok_txt == "..." -> {
             let _ = State::bump_span()
@@ -632,6 +633,90 @@ fn parse_atom(context: ExprContext) @Parser -> new !<ExprId, Diagnostic> {
         _ -> parse_atom_fallback()?
     }
     Ok(Parser::add_expr(State::join_last(start), expr))
+}
+
+fn has_top_level_quote_dynamic_member() @Parser -> bool {
+    let toks = Parser::tokens()
+    let total = len(toks)
+    let start = Parser::pos()
+    recur start..total as idx, 0 as depth {
+        let tok = toks[idx]
+        match tok.kind {
+            Kind::Eof | Kind::Semi | Kind::RightBrace -> false
+            Kind::Gt if depth == 0 -> false
+            Kind::ColonColon if depth == 0 && idx + 1 < total &&
+                toks[idx + 1].kind == Kind::LeftBracket -> true
+            Kind::LeftParen | Kind::LeftBracket | Kind::LeftBrace | Kind::DotLeftBrace ->
+                recur(idx + 1, depth + 1)
+            Kind::Lt if tok.tight_left -> recur(idx + 1, depth + 1)
+            Kind::RightParen | Kind::RightBracket ->
+                recur(idx + 1, if depth > 0 { depth - 1 } else { 0 })
+            Kind::Gt if depth > 0 -> recur(idx + 1, depth - 1)
+            _ -> recur(idx + 1, depth)
+        }
+    } else {
+        false
+    }
+}
+
+fn parse_quote_target() @Parser -> new !<QuoteTarget, Diagnostic> {
+    State::skip_lines()
+    if State::eat_text("@") {
+        let path = ParsePath::parse_path(Angle::TypeAngle, false)?
+        if State::is_text("::") &&
+            match State::peek_token(1) {
+                Some(t) -> t.kind == Kind::LeftBracket
+                None -> false
+            } {
+            if !State::tight_text("::") {
+                return Err(Diag::error(
+                    Code::E0120,
+                    State::cur_span(),
+                    "dynamic member lookup requires tightly attached '::['",
+                ))
+            }
+            let _ = State::bump_span()
+            if !State::tight_text("[") {
+                return Err(Diag::error(
+                    Code::E0120,
+                    State::cur_span(),
+                    "dynamic member lookup requires tightly attached '::['",
+                ))
+            }
+            let _ = State::open_delim("[", "]", Layout::List)?
+            let member = parse_expr()?
+            State::skip_lines()
+            State::close_delim("]")?
+            return Ok(QuoteTarget::DynamicMemberTarget(true, path, member))
+        }
+        return Ok(QuoteTarget::EffectTarget(path))
+    }
+    let k = State::current().kind
+    if (k == Kind::Ident(IdentKind::Pascal) || k == Kind::Ident(IdentKind::Value)) &&
+        has_top_level_quote_dynamic_member() {
+        let path = ParsePath::parse_path(Angle::TypeAngle, false)?
+        if !State::tight_text("::") {
+            return Err(Diag::error(
+                Code::E0120,
+                State::cur_span(),
+                "dynamic member lookup requires tightly attached '::['",
+            ))
+        }
+        let _ = State::bump_span()
+        if !State::tight_text("[") {
+            return Err(Diag::error(
+                Code::E0120,
+                State::cur_span(),
+                "dynamic member lookup requires tightly attached '::['",
+            ))
+        }
+        let _ = State::open_delim("[", "]", Layout::List)?
+        let member = parse_expr()?
+        State::skip_lines()
+        State::close_delim("]")?
+        return Ok(QuoteTarget::DynamicMemberTarget(false, path, member))
+    }
+    Ok(QuoteTarget::TypeTarget(Ty::parse_type_expr(false)?))
 }
 
 fn parse_atom_fallback() @Parser -> new !<Expr, Diagnostic> {

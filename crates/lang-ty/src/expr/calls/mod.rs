@@ -513,6 +513,7 @@ impl Checker<'_> {
             &bound.arg_by_formal,
             span,
         );
+        self.validate_reflect_call(env, def_id, &bound.arg_by_formal, span);
 
         // 5. Generic staging & meta specialization.
         if !env.flags.shadow && !generics.is_empty() {
@@ -664,18 +665,6 @@ impl Checker<'_> {
                                 );
                             }
                             return ResolvedCallee::EarlyReturn(Ty::Unknown);
-                        }
-                        if let Some(
-                            intrinsic @ (lang_hir::Intrinsic::ReflectFnAttrs
-                            | lang_hir::Intrinsic::ReflectEffOps
-                            | lang_hir::Intrinsic::ReflectEffOpAttrs
-                            | lang_hir::Intrinsic::ReflectSubFnNames
-                            | lang_hir::Intrinsic::ReflectSubFnAttrs),
-                        ) = self.hir.intrinsic(id)
-                        {
-                            return ResolvedCallee::EarlyReturn(
-                                self.check_tier2_reflect_call(env, intrinsic, args, span),
-                            );
                         }
                         return ResolvedCallee::EarlyReturn(self.primitive_call(
                             env,

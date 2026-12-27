@@ -25,7 +25,7 @@ meta let TYPE_NAME = Meta::type_name(<ServiceConfig>)
 meta let FIELD_KEYS = Meta::field_keys(<ServiceConfig>)
 meta let HAS_PORT_DEFAULT = Meta::has_default(<ServiceConfig>, "port")
 meta let DEFAULT_PORT = Meta::default_value(<ServiceConfig>, "port")
-meta let SCHEMAS = Meta::type_attrs(<ServiceConfig>, <Schema>)
+meta let SCHEMAS = Meta::attrs(<ServiceConfig>, <Schema>)
 
 fn decode_field<T>(val: Json::Value, field: str) -> new !<T, str> {
     meta match <T> {

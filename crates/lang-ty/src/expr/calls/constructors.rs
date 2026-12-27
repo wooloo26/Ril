@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use lang_hir::DefinitionKind;
 use lang_source::{diag::Code, span::Span};
-use lang_syntax::syntax::{self, Argument, Expr, ExprId, Mode};
+use lang_syntax::syntax::{self, Argument, ExprId, Mode};
 
 use crate::{
     AdtKind, Member, Parameter, Ty,
@@ -756,177 +756,273 @@ impl Checker<'_> {
         true
     }
 
-    #[inline(never)]
-    pub(super) fn check_tier2_reflect_call(
+    pub(crate) fn check_quote_target(
         &mut self,
         env: &mut Env,
-        intrinsic: lang_hir::Intrinsic,
-        args: &[Argument],
+        target: &lang_syntax::syntax::QuoteTarget,
         span: Span,
     ) -> Ty {
-        use lang_hir::Intrinsic;
-        let expected_arity = match intrinsic {
-            Intrinsic::ReflectEffOps | Intrinsic::ReflectSubFnNames => 1,
-            Intrinsic::ReflectFnAttrs => 2,
-            Intrinsic::ReflectEffOpAttrs | Intrinsic::ReflectSubFnAttrs => 3,
-            _ => 0,
-        };
-        if args.len() != expected_arity {
-            self.error(Code::E0314, span, "wrong number of arguments");
-            return Ty::Unknown;
+        use crate::value::QuotedEntity;
+        use lang_syntax::syntax::{ForbiddenBehavior, QuoteTarget, Type};
+        match target {
+            QuoteTarget::Type(ty_id) => {
+                if let Type::Named(path) = &self.ast(env.ctx.file).ty(*ty_id).value
+                    && path.segments.last().is_some_and(|s| s.arguments.is_empty())
+                {
+                    match self.hir.resolve(path.span) {
+                        Some(lang_hir::Resolution::Module(scope)) => {
+                            return Ty::Entity(Some(QuotedEntity::Module(scope)));
+                        }
+                        Some(lang_hir::Resolution::Definition(id)) => {
+                            match self.hir.definition(id).kind {
+                                DefinitionKind::Function | DefinitionKind::Namespace(_) => {
+                                    return Ty::Entity(Some(QuotedEntity::Def(id)));
+                                }
+                                DefinitionKind::Effect(_) | DefinitionKind::EffectAlias => {
+                                    self.error(
+                                        Code::E0301,
+                                        span,
+                                        "effect quotation requires '@' prefix: write '<@Eff>'",
+                                    );
+                                    return Ty::Unknown;
+                                }
+                                _ => {}
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                let prev = env.flags.allow_domain;
+                env.flags.allow_domain = true;
+                let inner = self.type_expr(env, *ty_id);
+                env.flags.allow_domain = prev;
+                Ty::TypeValue(Some(Box::new(inner)))
+            }
+            QuoteTarget::Effect(path) => {
+                if let [seg] = path.segments.as_slice()
+                    && seg.arguments.is_empty()
+                    && (seg.name.value == "io"
+                        || seg.name.value == "all"
+                        || ForbiddenBehavior::from_name(&seg.name.value).is_some())
+                {
+                    self.error(
+                        Code::E0301,
+                        span,
+                        "cannot quote built-in behavior or '@io' as a declared effect",
+                    );
+                    return Ty::Unknown;
+                }
+                if let Some(id) = self.resolve(path.span)
+                    && matches!(
+                        self.hir.definition(id).kind,
+                        DefinitionKind::Effect(_) | DefinitionKind::EffectAlias
+                    )
+                {
+                    Ty::Entity(Some(QuotedEntity::Def(id)))
+                } else {
+                    self.error(
+                        Code::E0301,
+                        span,
+                        "effect quotation requires a declared effect or effect alias",
+                    );
+                    Ty::Unknown
+                }
+            }
+            QuoteTarget::DynamicMember {
+                is_effect,
+                path,
+                member,
+            } => {
+                self.expect(env, *member, &Ty::Str);
+                let res = self.hir.resolve(path.span);
+                let valid = if *is_effect {
+                    res.and_then(lang_hir::Resolution::definition)
+                        .is_some_and(|id| {
+                            matches!(
+                                self.hir.definition(id).kind,
+                                DefinitionKind::Effect(_) | DefinitionKind::EffectAlias
+                            )
+                        })
+                } else {
+                    matches!(res, Some(lang_hir::Resolution::Module(_)))
+                        || res
+                            .and_then(lang_hir::Resolution::definition)
+                            .is_some_and(|id| {
+                                matches!(
+                                    self.hir.definition(id).kind,
+                                    DefinitionKind::Effect(_)
+                                        | DefinitionKind::EffectAlias
+                                        | DefinitionKind::Namespace(_)
+                                )
+                            })
+                };
+                if !valid {
+                    self.error(
+                        Code::E0301,
+                        path.span,
+                        if *is_effect {
+                            "dynamic effect quotation requires a declared effect or effect alias"
+                        } else {
+                            "dynamic declaration quotation requires an effect, sub, or module namespace"
+                        },
+                    );
+                }
+                Ty::Entity(None)
+            }
         }
-        let Some(target_arg) = args.first() else {
-            return Ty::Unknown;
+    }
+
+    pub(super) fn validate_reflect_call(
+        &mut self,
+        env: &Env,
+        def_id: Option<lang_hir::DefinitionId>,
+        arg_by_formal: &[Option<lang_syntax::syntax::ExprId>],
+        span: Span,
+    ) {
+        use crate::value::QuotedEntity;
+        use lang_hir::Intrinsic;
+        let Some(id) = def_id else {
+            return;
         };
-        let target_span = self.ast(env.ctx.file).expr(target_arg.value).span;
-        let target_res = match &self.ast(env.ctx.file).expr(target_arg.value).value {
-            Expr::Path(path) => self.hir.resolve(path.span),
-            _ => None,
+        let Some(intrinsic) = self.hir.intrinsic(id) else {
+            return;
         };
+        if !matches!(
+            intrinsic,
+            Intrinsic::ReflectAttrs
+                | Intrinsic::ReflectMemberAttrs
+                | Intrinsic::ReflectOps
+                | Intrinsic::ReflectFns
+        ) || env.flags.shadow
+        {
+            return;
+        }
+        let Some(Some(target_expr)) = arg_by_formal.first() else {
+            return;
+        };
+        let target_span = self.ast(env.ctx.file).expr(*target_expr).span;
+        let Some(raw_ty) = self.types.get(&target_span).cloned() else {
+            return;
+        };
+        let target_ty = self.normalize(&raw_ty);
         match intrinsic {
-            Intrinsic::ReflectFnAttrs => {
-                if !target_res
-                    .and_then(lang_hir::Resolution::definition)
-                    .is_some_and(|id| self.hir.definition(id).kind == DefinitionKind::Function)
-                {
-                    self.error(
-                        Code::E0301,
-                        target_span,
-                        "Meta::fn_attrs requires a named function target",
-                    );
+            Intrinsic::ReflectAttrs => match target_ty {
+                Ty::Entity(_) | Ty::TypeValue(None) | Ty::Param(_) | Ty::Infer(_) | Ty::Unknown => {
                 }
-                let Some(attr_arg) = args.get(1) else {
-                    return Ty::Unknown;
-                };
-                let attr_ty = self.expr(env, attr_arg.value, None);
-                let elem = match self.normalize(&attr_ty) {
-                    Ty::TypeValue(Some(inner)) => *inner,
-                    _ => {
+                Ty::TypeValue(Some(inner)) => {
+                    let base = self.normalize(&inner);
+                    if !matches!(
+                        base,
+                        Ty::Adt(_) | Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown
+                    ) {
                         self.error(
                             Code::E0301,
-                            self.ast(env.ctx.file).expr(attr_arg.value).span,
-                            "Meta::fn_attrs requires a quoted attribute type <Attr>",
+                            target_span,
+                            "Meta::attrs requires a declared type, function, effect, effect operation, or sub target",
                         );
-                        Ty::Unknown
                     }
-                };
-                Ty::Array(Box::new(Member::plain(elem)))
-            }
-            Intrinsic::ReflectEffOps => {
-                let target_path = match &self.ast(env.ctx.file).expr(target_arg.value).value {
-                    Expr::Path(path) => Some(path.clone()),
-                    _ => None,
-                };
-                if let Some(path) = target_path
-                    && target_res
-                        .and_then(lang_hir::Resolution::definition)
-                        .is_some_and(|id| {
-                            matches!(
-                                self.hir.definition(id).kind,
-                                DefinitionKind::Effect(_) | DefinitionKind::EffectAlias
-                            )
-                        })
-                {
-                    let _ = self.expand_effect_target_leaves(env, &path, target_span, false);
-                } else {
+                }
+                _ => {
                     self.error(
                         Code::E0301,
                         target_span,
-                        "Meta::eff_ops requires a declared effect or effect alias target",
+                        "Meta::attrs requires a quoted declaration target",
                     );
                 }
-                Ty::Array(Box::new(Member::plain(Ty::Str)))
-            }
-            Intrinsic::ReflectEffOpAttrs => {
-                let target_path = match &self.ast(env.ctx.file).expr(target_arg.value).value {
-                    Expr::Path(path) => Some(path.clone()),
-                    _ => None,
-                };
-                if let Some(path) = target_path
-                    && target_res
-                        .and_then(lang_hir::Resolution::definition)
-                        .is_some_and(|id| {
-                            matches!(
-                                self.hir.definition(id).kind,
-                                DefinitionKind::Effect(_) | DefinitionKind::EffectAlias
-                            )
-                        })
-                {
-                    let _ = self.expand_effect_target_leaves(env, &path, target_span, false);
-                } else {
-                    self.error(
-                        Code::E0301,
-                        target_span,
-                        "Meta::eff_op_attrs requires a declared effect or effect alias target",
-                    );
-                }
-                let (Some(op_arg), Some(attr_arg)) = (args.get(1), args.get(2)) else {
-                    return Ty::Unknown;
-                };
-                self.expect(env, op_arg.value, &Ty::Str);
-                let attr_ty = self.expr(env, attr_arg.value, None);
-                let elem = match self.normalize(&attr_ty) {
-                    Ty::TypeValue(Some(inner)) => *inner,
-                    _ => {
-                        self.error(
-                            Code::E0301,
-                            self.ast(env.ctx.file).expr(attr_arg.value).span,
-                            "Meta::eff_op_attrs requires a quoted attribute type <Attr>",
-                        );
-                        Ty::Unknown
+            },
+            Intrinsic::ReflectMemberAttrs => {
+                if let Ty::TypeValue(Some(inner)) = target_ty {
+                    let base = self.normalize(&inner);
+                    match base {
+                        Ty::Adt(adt) => {
+                            if !self.is_fully_accessible_in(&adt, env.effective_scope()) {
+                                self.error(
+                                    Code::E0308,
+                                    target_span,
+                                    "type representation is sealed",
+                                );
+                            } else if !self.is_nominal_record_or_sum(&adt) {
+                                self.error(
+                                    Code::E0301,
+                                    target_span,
+                                    "Meta::member_attrs requires a nominal record or sum type",
+                                );
+                            }
+                        }
+                        Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => {}
+                        _ => {
+                            self.error(
+                                Code::E0301,
+                                target_span,
+                                "Meta::member_attrs requires a nominal record or sum type",
+                            );
+                        }
                     }
-                };
-                Ty::Array(Box::new(Member::plain(elem)))
-            }
-            Intrinsic::ReflectSubFnNames => {
-                let valid_ns = matches!(target_res, Some(lang_hir::Resolution::Module(_)))
-                    || target_res
-                        .and_then(lang_hir::Resolution::definition)
-                        .is_some_and(|id| {
-                            matches!(self.hir.definition(id).kind, DefinitionKind::Namespace(_))
-                        });
-                if !valid_ns {
-                    self.error(
-                        Code::E0301,
-                        target_span,
-                        "Meta::sub_fn_names requires a sub or module namespace target",
-                    );
                 }
-                Ty::Array(Box::new(Member::plain(Ty::Str)))
             }
-            Intrinsic::ReflectSubFnAttrs => {
-                let valid_ns = matches!(target_res, Some(lang_hir::Resolution::Module(_)))
-                    || target_res
-                        .and_then(lang_hir::Resolution::definition)
-                        .is_some_and(|id| {
-                            matches!(self.hir.definition(id).kind, DefinitionKind::Namespace(_))
-                        });
-                if !valid_ns {
-                    self.error(
-                        Code::E0301,
-                        target_span,
-                        "Meta::sub_fn_attrs requires a sub or module namespace target",
-                    );
-                }
-                let (Some(name_arg), Some(attr_arg)) = (args.get(1), args.get(2)) else {
-                    return Ty::Unknown;
-                };
-                self.expect(env, name_arg.value, &Ty::Str);
-                let attr_ty = self.expr(env, attr_arg.value, None);
-                let elem = match self.normalize(&attr_ty) {
-                    Ty::TypeValue(Some(inner)) => *inner,
-                    _ => {
-                        self.error(
-                            Code::E0301,
-                            self.ast(env.ctx.file).expr(attr_arg.value).span,
-                            "Meta::sub_fn_attrs requires a quoted attribute type <Attr>",
-                        );
-                        Ty::Unknown
+            Intrinsic::ReflectOps => match target_ty {
+                Ty::Entity(Some(QuotedEntity::Def(eff_id))) => {
+                    if let Err(sig) =
+                        self.eval_effect_leaves_by_id(env.effective_scope(), eff_id, target_span)
+                    {
+                        self.diagnostics.push(sig.diagnostic(target_span));
                     }
-                };
-                Ty::Array(Box::new(Member::plain(elem)))
+                }
+                Ty::Entity(None) | Ty::Param(_) | Ty::Infer(_) | Ty::Unknown => {}
+                _ => {
+                    self.error(
+                        Code::E0301,
+                        target_span,
+                        "Meta::ops requires a quoted effect '<@Eff>' target",
+                    );
+                }
+            },
+            Intrinsic::ReflectFns => match target_ty {
+                Ty::Entity(Some(QuotedEntity::Module(_)))
+                | Ty::Entity(None)
+                | Ty::Param(_)
+                | Ty::Infer(_)
+                | Ty::Unknown => {}
+                Ty::Entity(Some(QuotedEntity::Def(ns_id)))
+                    if matches!(
+                        self.hir.definition(ns_id).kind,
+                        DefinitionKind::Namespace(_)
+                    ) => {}
+                _ => {
+                    self.error(
+                        Code::E0301,
+                        target_span,
+                        "Meta::fns requires a quoted sub or module target",
+                    );
+                }
+            },
+            _ => {
+                let _ = span;
             }
-            _ => Ty::Unknown,
+        }
+    }
+
+    fn is_nominal_record_or_sum(&self, adt: &crate::Adt) -> bool {
+        let def = self.hir.definition(adt.definition);
+        let Some(stmt) = def.stmt else {
+            return adt.kind == crate::AdtKind::Sum;
+        };
+        let file = def.name.span.file;
+        let ast = self.ast(file);
+        if let lang_syntax::syntax::StmtKind::Type(decl) = &ast.stmt(stmt).value.kind {
+            match &decl.definition {
+                lang_syntax::syntax::TypeDefinition::Sum(_) => true,
+                lang_syntax::syntax::TypeDefinition::Data(rep) => {
+                    let peeled = lang_hir::Program::peel_refined_ty(ast, *rep);
+                    matches!(
+                        ast.ty(peeled).value,
+                        lang_syntax::syntax::Type::Record { .. }
+                    )
+                }
+                _ => false,
+            }
+        } else {
+            false
         }
     }
 }

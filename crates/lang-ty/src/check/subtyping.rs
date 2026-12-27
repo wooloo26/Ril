@@ -98,6 +98,8 @@ impl Checker<'_> {
                 self.equiv(env, a, b) && self.normalize(a) == self.normalize(b)
             }
             (Ty::TypeValue(Some(_)), Ty::TypeValue(None)) => true,
+            (Ty::Entity(Some(a)), Ty::Entity(Some(b))) => a == b,
+            (Ty::Entity(_), Ty::Entity(None)) => true,
             (Ty::Domain(a), Ty::Domain(b)) => a.iter().all(|x| {
                 b.iter()
                     .any(|y| self.fits_with_coercion(env, x, y, allow_via_coercion))
@@ -1604,6 +1606,10 @@ impl Checker<'_> {
             && matches!((&one, &two), (Ty::TypeValue(_), Ty::TypeValue(_)))
         {
             Ty::TypeValue(None)
+        } else if env.ctx.phase != Phase::Runtime
+            && matches!((&one, &two), (Ty::Entity(_), Ty::Entity(_)))
+        {
+            Ty::Entity(None)
         } else if let Some(joined_int) = self.join_int_refined(&one, &two) {
             joined_int
         } else {

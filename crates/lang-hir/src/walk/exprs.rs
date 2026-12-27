@@ -218,7 +218,24 @@ impl Walk<'_> {
                     self.expr(value);
                 }
             }
-            Expr::Quote(ty) => self.ty(*ty),
+            Expr::Quote(target) => match target {
+                lang_syntax::syntax::QuoteTarget::Type(ty) => self.ty(*ty),
+                lang_syntax::syntax::QuoteTarget::Effect(path) => self.resolve_effect_path(path),
+                lang_syntax::syntax::QuoteTarget::DynamicMember {
+                    is_effect,
+                    path,
+                    member,
+                } => {
+                    if *is_effect {
+                        self.resolve_effect_path(path);
+                    } else {
+                        self.path(path);
+                    }
+                    let prev_in_ty = std::mem::replace(&mut self.in_type_expr, false);
+                    self.expr(*member);
+                    self.in_type_expr = prev_in_ty;
+                }
+            },
             Expr::Meta(inner) => {
                 let prev_funcs = std::mem::take(&mut self.funcs);
                 let prev_recurs = std::mem::take(&mut self.recurs);

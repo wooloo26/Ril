@@ -412,17 +412,17 @@ use std/testing::assert
             Code::E0323,
         ),
         (
-            "meta let BAD = Meta::type_attrs(<int>, <str>)\nfn main() -> () {}\n",
+            "meta let BAD = Meta::attrs(<int>, <str>)\nfn main() -> () {}\n",
             Stage::Type,
             Code::E0301,
         ),
         (
-            "meta let BAD = Meta::type_attrs(<.{ a: int }>, <str>)\nfn main() -> () {}\n",
+            "meta let BAD = Meta::attrs(<.{ a: int }>, <str>)\nfn main() -> () {}\n",
             Stage::Type,
             Code::E0301,
         ),
         (
-            "meta let BAD = Meta::field_attrs(<.{ a: int }>, \"a\", <str>)\nfn main() -> () {}\n",
+            "meta let BAD = Meta::member_attrs(<.{ a: int }>, \"a\", <str>)\nfn main() -> () {}\n",
             Stage::Type,
             Code::E0301,
         ),
@@ -447,7 +447,7 @@ use std/testing::assert
             Code::E0301,
         ),
         (
-            "type Color { Red; Blue }\nmeta let BAD = Meta::sum_attrs(<Color>, \"Missing\", <str>)\nfn main() -> () {}\n",
+            "type Color { Red; Blue }\nmeta let BAD = Meta::member_attrs(<Color>, \"Missing\", <str>)\nfn main() -> () {}\n",
             Stage::Type,
             Code::E0323,
         ),

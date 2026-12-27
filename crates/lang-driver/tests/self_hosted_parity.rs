@@ -14,9 +14,9 @@ use lang_syntax::{
         AccessorStep, Argument, ArrayLen, Ast, Condition, ConditionItem, Expr, ExprId, FieldTail,
         GenericArg, GenericParam, GuardArm, Handler, ImportTarget, InTarget, Literal, LiteralKind,
         Member, Mode, Name, Obligations, Parameter, Path as AstPath, Pattern, PatternId,
-        RecordRest, RefinementPred, RepVisibility, ResourceKind, Signature, StateKind, StmtId,
-        StmtKind, Storage, StringPart, Transfer, Type, TypeDefinition, TypeField, TypeId, TypeKind,
-        Variant, Visibility, WhereProof, WhereProofKind,
+        QuoteTarget, RecordRest, RefinementPred, RepVisibility, ResourceKind, Signature, StateKind,
+        StmtId, StmtKind, Storage, StringPart, Transfer, Type, TypeDefinition, TypeField, TypeId,
+        TypeKind, Variant, Visibility, WhereProof, WhereProofKind,
     },
 };
 
@@ -1126,9 +1126,28 @@ impl AstHasher {
                     self.hash_expr(ast, *v);
                 }
             }
-            Expr::Quote(t) => {
+            Expr::Quote(target) => {
                 self.mix(26);
-                self.hash_ty(ast, *t);
+                match target {
+                    QuoteTarget::Type(t) => {
+                        self.mix(1);
+                        self.hash_ty(ast, *t);
+                    }
+                    QuoteTarget::Effect(p) => {
+                        self.mix(2);
+                        self.hash_path(ast, p);
+                    }
+                    QuoteTarget::DynamicMember {
+                        is_effect,
+                        path,
+                        member,
+                    } => {
+                        self.mix(3);
+                        self.mix_bool(*is_effect);
+                        self.hash_path(ast, path);
+                        self.hash_expr(ast, *member);
+                    }
+                }
             }
             Expr::Meta(e) => {
                 self.mix(27);

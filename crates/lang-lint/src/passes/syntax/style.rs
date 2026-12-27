@@ -513,7 +513,7 @@ fn check_quote_expr_in_type_pos(
     src: &str,
     expr_id: ExprId,
 ) {
-    if let Expr::Quote(ty_id) = ast.expr(expr_id).value {
+    if let Expr::Quote(lang_syntax::syntax::QuoteTarget::Type(ty_id)) = ast.expr(expr_id).value {
         walk_type(ctx, file_id, ast, src, ty_id, true);
     }
 }
@@ -1151,9 +1151,15 @@ fn walk_expr(ctx: &mut LintContext<'_>, env: SyntaxEnv<'_>, expr_id: ExprId, nes
                 }
             }
         }
-        Expr::Quote(ty_id) => {
-            walk_type(ctx, file_id, ast, src, *ty_id, true);
-        }
+        Expr::Quote(target) => match target {
+            lang_syntax::syntax::QuoteTarget::Type(ty_id) => {
+                walk_type(ctx, file_id, ast, src, *ty_id, true);
+            }
+            lang_syntax::syntax::QuoteTarget::Effect(_) => {}
+            lang_syntax::syntax::QuoteTarget::DynamicMember { member, .. } => {
+                walk_expr(ctx, env, *member, nesting);
+            }
+        },
         _ => {}
     }
 }

@@ -643,7 +643,12 @@ impl Checker<'_> {
             name
         };
         let equality = matches!(name, "==" | "!=");
-        if !equality || !matches!((&a, &b), (Ty::TypeValue(_), Ty::TypeValue(_))) {
+        if !equality
+            || !matches!(
+                (&a, &b),
+                (Ty::TypeValue(_), Ty::TypeValue(_)) | (Ty::Entity(_), Ty::Entity(_))
+            )
+        {
             self.require(env, op.span, &b, &a);
         }
         let a = self.normalize(&a);

@@ -213,9 +213,9 @@ meta(Role::("admin"), "ignored", Role::("writer"))
 type Request(.{ meta(Role::("private")) email: str })
 type ApiError { meta(Role::("log")) Missing; Unused }
 type NestedError { ..ApiError; Bad }
-meta let ROLES = Meta::type_attrs(<Request>, <Role>)
-meta let FIELD_ROLES = Meta::field_attrs(<Request>, "email", <Role>)
-meta let VARIANT_ROLES = Meta::sum_attrs(<NestedError>, "Missing", <Role>)
+meta let ROLES = Meta::attrs(<Request>, <Role>)
+meta let FIELD_ROLES = Meta::member_attrs(<Request>, "email", <Role>)
+meta let VARIANT_ROLES = Meta::member_attrs(<NestedError>, "Missing", <Role>)
 meta let _ = Meta::assert(ROLES == [Role::("admin"), Role::("writer")])
 meta let _ = Meta::assert(FIELD_ROLES == [Role::("private")])
 meta let _ = Meta::assert(VARIANT_ROLES == [Role::("log")])
@@ -227,7 +227,7 @@ type Request(.{ email: str })
 
 -- @case field_metadata_requires_a_valid_key compile-fail E0323
 type Request(.{ email: str })
-meta let INVALID = Meta::field_attrs(<Request>, "unknown", <str>)
+meta let INVALID = Meta::member_attrs(<Request>, "unknown", <str>)
 -- ^ E0323
 
 -- @case static_map_updates_use_structural_keys_and_ordered_operands compile-pass
@@ -1176,7 +1176,15 @@ fn handler() -> () {}
 
 -- @case meta_fn_eff_sub_reflection_and_dynamic_dispatch run-pass
 -- @file pkg/defs.ril
-meta(Meta::AttrSpec::(.{ targets: [Meta::AttrTarget::Fn, Meta::AttrTarget::EffectOp], unique: true }))
+meta(Meta::AttrSpec::(.{
+    targets: [
+        Meta::AttrTarget::Fn,
+        Meta::AttrTarget::Effect,
+        Meta::AttrTarget::EffectOp,
+        Meta::AttrTarget::Sub,
+    ],
+    unique: true,
+}))
 pub type Route(str)
 
 -- @file pkg/main.ril
@@ -1185,12 +1193,14 @@ use pkg/defs::Route
 meta(Route::("/health"))
 fn health() -> int { 200 }
 
+meta(Route::("eff.store"))
 eff Store {
     meta(Route::("store.get"))
     fn get(key: str) -> int
     fn put(key: str, val: int) -> ()
 }
 
+meta(Route::("sub.api"))
 sub Api {
     use pkg/defs::Route
 
@@ -1201,17 +1211,32 @@ sub Api {
     pub fn pong(x: int) -> int { x + 2 }
 }
 
-meta let HEALTH_ROUTES = Meta::fn_attrs(health, <Route>)
-meta let STORE_OPS = Meta::eff_ops(Store)
-meta let GET_ROUTES = Meta::eff_op_attrs(Store, "get", <Route>)
-meta let API_FNS = Meta::sub_fn_names(Api)
-meta let PING_ROUTES = Meta::sub_fn_attrs(Api, "ping", <Route>)
+meta fn query_routes<E>(target: E) -> []Route {
+    Meta::attrs(target, <Route>)
+}
 
-meta let _ = Meta::assert(HEALTH_ROUTES == [Route::("/health")])
-meta let _ = Meta::assert(STORE_OPS == ["get", "put"])
-meta let _ = Meta::assert(GET_ROUTES == [Route::("store.get")])
-meta let _ = Meta::assert(API_FNS == ["ping", "pong"])
-meta let _ = Meta::assert(PING_ROUTES == [Route::("/ping")])
+meta let HEALTH_ROUTES = Meta::attrs(<health>, <Route>)
+meta let STORE_ROUTES = query_routes(<@Store>)
+meta let STORE_OPS = Meta::ops(<@Store>)
+meta let GET_ROUTES = Meta::attrs(<Store::["get"]>, <Route>)
+meta let GET_ROUTES_DIRECT = Meta::attrs(<Store::get>, <Route>)
+meta let GET_ROUTES_AT = Meta::attrs(<@Store::["get"]>, <Route>)
+meta let API_ROUTES = Meta::attrs(<Api>, <Route>)
+meta let API_FNS = Meta::fns(<Api>)
+meta let PING_ROUTES = Meta::attrs(<Api::["ping"]>, <Route>)
+meta let PING_ROUTES_DIRECT = Meta::attrs(<Api::ping>, <Route>)
+
+meta Meta::assert(HEALTH_ROUTES == [Route::("/health")])
+meta Meta::assert(STORE_ROUTES == [Route::("eff.store")])
+meta Meta::assert(STORE_OPS == ["get", "put"])
+meta Meta::assert(GET_ROUTES == [Route::("store.get")])
+meta Meta::assert(GET_ROUTES_DIRECT == [Route::("store.get")])
+meta Meta::assert(GET_ROUTES_AT == [Route::("store.get")])
+meta Meta::assert(API_ROUTES == [Route::("sub.api")])
+meta Meta::assert(API_FNS == ["ping", "pong"])
+meta Meta::assert(PING_ROUTES == [Route::("/ping")])
+meta Meta::assert(PING_ROUTES_DIRECT == [Route::("/ping")])
+meta Meta::assert(<@Store> == <@Store>)
 
 fn main() -> () {
     assert(Api::["ping"](41) == 42)
@@ -1426,8 +1451,8 @@ fn bad() -> new Json::Value {
 
 -- @case meta_eff_ops_expands_effect_aliases compile-pass
 use std/io
-meta let CONSOLE_OPS = Meta::eff_ops(Io::Console)
-meta let _ = Meta::assert(
+meta let CONSOLE_OPS = Meta::ops(<@Io::Console>)
+meta Meta::assert(
     CONSOLE_OPS == ["eprint", "print", "read_stdin_bytes", "read_stdin_exact", "read_stdin_line"],
 )
 
@@ -1435,8 +1460,8 @@ meta let _ = Meta::assert(
 sub SecretMod {
     pub eff Secret sub { fn ping() -> () }
 }
-meta let OPS = Meta::eff_ops(SecretMod::Secret)
---                           ^ E0308
+meta let OPS = Meta::ops(<@SecretMod::Secret>)
+--                       ^ E0308
 
 -- @case meta_eff_ops_rejects_sealed_leaf_in_alias_e0308 compile-fail E0308
 sub SecretMod {
@@ -1444,8 +1469,8 @@ sub SecretMod {
 }
 eff Open { fn pong() -> () }
 eff Mixed = SecretMod::Secret + Open
-meta let OPS = Meta::eff_ops(Mixed)
---                           ^ E0308
+meta let OPS = Meta::ops(<@Mixed>)
+--                       ^ E0308
 
 -- @case meta_thread_local_and_owns_declarative_portability compile-pass
 use std/ffi

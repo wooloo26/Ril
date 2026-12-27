@@ -965,7 +965,7 @@ pub enum Expr {
         value: ExprId,
     },
     Map(Vec<(ExprId, ExprId)>),
-    Quote(TypeId),
+    Quote(QuoteTarget),
     Meta(ExprId),
     If {
         is_meta: bool,
@@ -1012,6 +1012,17 @@ pub enum Expr {
         value: Option<ExprId>,
     },
     Hole,
+}
+
+#[derive(Clone, Debug)]
+pub enum QuoteTarget {
+    Type(TypeId),
+    Effect(Path),
+    DynamicMember {
+        is_effect: bool,
+        path: Path,
+        member: ExprId,
+    },
 }
 
 #[derive(Clone, Debug)]

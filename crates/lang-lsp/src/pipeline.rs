@@ -1141,7 +1141,7 @@ fn satisfies_known_guard(guard: &str, ty: &Ty, typed: &TypedProgram) -> bool {
             Ty::Str | Ty::Bytes | Ty::Array(_) | Ty::Map(_, _) => true,
             _ => ty.is_set(hir),
         },
-        "SharedObject" => !typed.is_value(ty) && !matches!(ty, Ty::TypeValue(_)),
+        "SharedObject" => !typed.is_value(ty) && !matches!(ty, Ty::TypeValue(_) | Ty::Entity(_)),
         _ => true,
     }
 }

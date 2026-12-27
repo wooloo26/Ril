@@ -238,7 +238,8 @@ impl TypedProgram {
             | Ty::Map(..)
             | Ty::Callable(_)
             | Ty::TypeFn { .. }
-            | Ty::TypeValue(_) => TypeLayout::GcOnly,
+            | Ty::TypeValue(_)
+            | Ty::Entity(_) => TypeLayout::GcOnly,
             Ty::Refined(base, refs) => {
                 if matches!(base.as_ref(), Ty::Int) {
                     let Some((lo, hi)) = int_refinement_bounds(refs) else {
@@ -448,7 +449,8 @@ impl TypedProgram {
             | Ty::Map(..)
             | Ty::Callable(_)
             | Ty::TypeFn { .. }
-            | Ty::TypeValue(_) => None,
+            | Ty::TypeValue(_)
+            | Ty::Entity(_) => None,
             Ty::Unit | Ty::Never | Ty::Bool | Ty::F32 => Some(0),
             Ty::F64 => Some(if allow_unboxed_f64 { 0 } else { 24 }),
             Ty::Literal(Value::Bool(_)) => Some(0),
@@ -759,7 +761,8 @@ impl TypedProgram {
             | Ty::Map(..)
             | Ty::Callable(_)
             | Ty::TypeFn { .. }
-            | Ty::TypeValue(_) => Some(None),
+            | Ty::TypeValue(_)
+            | Ty::Entity(_) => Some(None),
             Ty::Refined(base, refs) => {
                 if matches!(base.as_ref(), Ty::Int) {
                     return Some(Self::int_refinement_fits_machine_width(refs));

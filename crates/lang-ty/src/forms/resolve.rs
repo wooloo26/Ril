@@ -2504,7 +2504,7 @@ impl Checker<'_> {
     ) -> Ty {
         let node = self.ast(local.ctx.file).expr(body).clone();
         match &node.value {
-            syntax::Expr::Quote(ty_id) => {
+            syntax::Expr::Quote(syntax::QuoteTarget::Type(ty_id)) => {
                 let prev = local.flags.allow_domain;
                 local.flags.allow_domain = true;
                 let ty = self.type_expr(local, *ty_id);

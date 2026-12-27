@@ -544,7 +544,14 @@ pub fn walk_expr<'ast, V: AstVisitor<'ast> + ?Sized>(v: &mut V, ast: &'ast Ast, 
                 v.visit_expr(ast, val);
             }
         }
-        Expr::Quote(ty) => v.visit_ty(ast, *ty),
+        Expr::Quote(target) => match target {
+            crate::syntax::QuoteTarget::Type(ty) => v.visit_ty(ast, *ty),
+            crate::syntax::QuoteTarget::Effect(path) => v.visit_path(ast, path),
+            crate::syntax::QuoteTarget::DynamicMember { path, member, .. } => {
+                v.visit_path(ast, path);
+                v.visit_expr(ast, *member);
+            }
+        },
         Expr::Meta(body) => v.visit_expr(ast, *body),
         Expr::If {
             is_meta: _,

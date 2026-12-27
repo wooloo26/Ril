@@ -1251,7 +1251,7 @@ fn compute_key_eligible(program: &TypedProgram, ty: &Ty) -> bool {
         let immutable = |m: &lang_ty::Member| m.mode == lang_ty::MemberMode::PLAIN;
         match ty {
             Ty::Refined(base, _) => walk(program, base, seen),
-            Ty::F32 | Ty::F64 | Ty::Callable(_) | Ty::TypeValue(_) => false,
+            Ty::F32 | Ty::F64 | Ty::Callable(_) | Ty::TypeValue(_) | Ty::Entity(_) => false,
             Ty::Array(m) => immutable(m) && walk(program, &m.ty, seen),
             Ty::Map(k, v) => immutable(v) && walk(program, k, seen) && walk(program, &v.ty, seen),
             Ty::Record(fields, open) => {
@@ -1295,7 +1295,7 @@ fn compute_equatable(program: &TypedProgram, ty: &Ty) -> bool {
     ) -> bool {
         match ty {
             Ty::Refined(base, _) => walk(program, base, seen),
-            Ty::Callable(_) | Ty::TypeValue(_) => false,
+            Ty::Callable(_) | Ty::TypeValue(_) | Ty::Entity(_) => false,
             Ty::Array(m) => walk(program, &m.ty, seen),
             Ty::Map(k, v) => walk(program, k, seen) && walk(program, &v.ty, seen),
             Ty::Record(fields, _) => fields.values().all(|m| walk(program, &m.ty, seen)),
@@ -1332,7 +1332,7 @@ fn compute_clonable(program: &TypedProgram, ty: &Ty) -> bool {
     ) -> bool {
         match ty {
             Ty::Refined(base, _) => walk(program, base, seen),
-            Ty::TypeValue(_) => false,
+            Ty::TypeValue(_) | Ty::Entity(_) => false,
             Ty::Array(m) => walk(program, &m.ty, seen),
             Ty::Map(k, v) => walk(program, k, seen) && walk(program, &v.ty, seen),
             Ty::Record(fields, open) => {
@@ -1371,7 +1371,7 @@ fn compute_meta_exportable(program: &TypedProgram, ty: &Ty) -> bool {
     ) -> bool {
         match ty {
             Ty::Refined(base, _) => walk(program, base, seen),
-            Ty::Callable(_) | Ty::TypeValue(_) => false,
+            Ty::Callable(_) | Ty::TypeValue(_) | Ty::Entity(_) => false,
             Ty::Array(m) => {
                 !matches!(m.mode.mode, Mode::Mut | Mode::Shared | Mode::Ref)
                     && walk(program, &m.ty, seen)

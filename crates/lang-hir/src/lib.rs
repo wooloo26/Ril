@@ -159,14 +159,10 @@ pub enum Intrinsic {
     BytesToHex,
     BytesFromHex,
     ReflectTupleLen,
-    ReflectTypeAttrs,
-    ReflectFieldAttrs,
-    ReflectSumAttrs,
-    ReflectFnAttrs,
-    ReflectEffOps,
-    ReflectEffOpAttrs,
-    ReflectSubFnNames,
-    ReflectSubFnAttrs,
+    ReflectAttrs,
+    ReflectMemberAttrs,
+    ReflectOps,
+    ReflectFns,
     ReflectDefaultValue,
     ReflectTypeKind,
     ReflectIsSharedObject,
@@ -378,16 +374,7 @@ impl Intrinsic {
         use Intrinsic::*;
         !matches!(
             self,
-            Len | Clone
-                | MetaDispatch
-                | ResumeCtl
-                | UnwindCtl
-                | RecoverPanic
-                | ReflectFnAttrs
-                | ReflectEffOps
-                | ReflectEffOpAttrs
-                | ReflectSubFnNames
-                | ReflectSubFnAttrs
+            Len | Clone | MetaDispatch | ResumeCtl | UnwindCtl | RecoverPanic
         )
     }
 }

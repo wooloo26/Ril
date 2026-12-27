@@ -1012,8 +1012,13 @@ impl<'a> TirLowerer<'a> {
                 }
                 TirExpr::Interpolated(lowered)
             }
-            Expr::Quote(ty_id) => {
-                let quoted_ty = self.typed.types.get(&ast.ty(*ty_id).span).cloned();
+            Expr::Quote(target) => {
+                let quoted_ty = match target {
+                    lang_syntax::syntax::QuoteTarget::Type(ty_id) => {
+                        self.typed.types.get(&ast.ty(*ty_id).span).cloned()
+                    }
+                    _ => None,
+                };
                 TirExpr::Quote(quoted_ty)
             }
             _ => TirExpr::Unsupported,

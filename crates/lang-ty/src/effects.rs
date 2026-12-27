@@ -322,21 +322,21 @@ impl Checker<'_> {
         label
     }
 
-    /// Resolves `Meta::eff_ops(Target)` / `Meta::eff_op_attrs(Target, ...)` target paths
-    /// (`Effect` or `EffectAlias`) to deduplicated leaf `Effect` definitions, enforcing
-    /// `E0308` on sealed leaves and `E0301` on non-user-effect atoms (`io`/behaviors).
-    pub(crate) fn eval_effect_target_leaves(
+    /// Resolves `Meta::ops(<@Eff>)` / `<Eff::["op"]>` effect targets (`Effect` or `EffectAlias`)
+    /// to deduplicated leaf `Effect` definitions, enforcing `E0308` on sealed leaves and `E0301`
+    /// on non-user-effect atoms (`io`/behaviors).
+    pub(crate) fn eval_effect_leaves_by_id(
         &self,
-        env: &Env,
-        path: &Path,
+        caller_scope: lang_hir::ScopeId,
+        id: DefinitionId,
         span: Span,
     ) -> Result<Vec<DefinitionId>, crate::eval::Signal> {
         let mut out = Vec::new();
         let mut seen = HashSet::new();
         let mut active = HashSet::new();
-        self.eval_effect_target_leaves_inner(
-            env.effective_scope(),
-            path,
+        self.eval_effect_leaves_by_id_inner(
+            caller_scope,
+            id,
             span,
             &mut active,
             &mut seen,
@@ -345,34 +345,15 @@ impl Checker<'_> {
         Ok(out)
     }
 
-    fn eval_effect_target_leaves_inner(
+    fn eval_effect_leaves_by_id_inner(
         &self,
         caller_scope: lang_hir::ScopeId,
-        path: &Path,
+        id: DefinitionId,
         span: Span,
         active: &mut HashSet<DefinitionId>,
         seen: &mut HashSet<DefinitionId>,
         out: &mut Vec<DefinitionId>,
     ) -> Result<(), crate::eval::Signal> {
-        if let [seg] = path.segments.as_slice()
-            && seg.arguments.is_empty()
-            && (seg.name.value == "io"
-                || seg.name.value == "all"
-                || ForbiddenBehavior::from_name(&seg.name.value).is_some())
-        {
-            return Err(crate::eval::Signal::Error(
-                Code::E0301,
-                span,
-                "Meta::eff_ops target includes a non-user effect or behavior",
-            ));
-        }
-        let Some(id) = self.resolve(path.span) else {
-            return Err(crate::eval::Signal::Error(
-                Code::E0301,
-                span,
-                "Meta::eff_ops requires a declared effect or effect alias target",
-            ));
-        };
         match self.hir.definition(id).kind {
             DefinitionKind::Effect(_) => {
                 if !self.hir.is_effect_rep_accessible(id, caller_scope) {
@@ -413,9 +394,40 @@ impl Checker<'_> {
             _ => Err(crate::eval::Signal::Error(
                 Code::E0301,
                 span,
-                "Meta::eff_ops requires a declared effect or effect alias target",
+                "Meta::ops requires a declared effect or effect alias target",
             )),
         }
+    }
+
+    fn eval_effect_target_leaves_inner(
+        &self,
+        caller_scope: lang_hir::ScopeId,
+        path: &Path,
+        span: Span,
+        active: &mut HashSet<DefinitionId>,
+        seen: &mut HashSet<DefinitionId>,
+        out: &mut Vec<DefinitionId>,
+    ) -> Result<(), crate::eval::Signal> {
+        if let [seg] = path.segments.as_slice()
+            && seg.arguments.is_empty()
+            && (seg.name.value == "io"
+                || seg.name.value == "all"
+                || ForbiddenBehavior::from_name(&seg.name.value).is_some())
+        {
+            return Err(crate::eval::Signal::Error(
+                Code::E0301,
+                span,
+                "Meta::ops target includes a non-user effect or behavior",
+            ));
+        }
+        let Some(id) = self.resolve(path.span) else {
+            return Err(crate::eval::Signal::Error(
+                Code::E0301,
+                span,
+                "Meta::ops requires a declared effect or effect alias target",
+            ));
+        };
+        self.eval_effect_leaves_by_id_inner(caller_scope, id, span, active, seen, out)
     }
 
     pub(crate) fn expand_effect_paths(

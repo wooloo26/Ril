@@ -410,13 +410,7 @@ impl Checker<'_> {
                 }
                 Ty::Map(Box::new(key), Box::new(member))
             }
-            Expr::Quote(ty) => {
-                let prev = env.flags.allow_domain;
-                env.flags.allow_domain = true;
-                let inner = self.type_expr(env, *ty);
-                env.flags.allow_domain = prev;
-                Ty::TypeValue(Some(Box::new(inner)))
-            }
+            Expr::Quote(target) => self.check_quote_target(env, target, span),
             Expr::Meta(inner) => self.check_meta(env, *inner, expected, span),
             Expr::If {
                 is_meta,

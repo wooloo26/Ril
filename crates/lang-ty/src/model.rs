@@ -192,6 +192,7 @@ pub enum Ty {
     Callable(Arc<Callable>),
     TypeFn { params: Vec<Ty>, result: Box<Ty> },
     TypeValue(Option<Box<Ty>>),
+    Entity(Option<crate::value::QuotedEntity>),
     Domain(Vec<Ty>),
     Literal(Value),
     Refined(Box<Ty>, Vec<TypeRefinement>),
@@ -508,7 +509,7 @@ impl Ty {
 
     pub fn contains_type_value(&self) -> bool {
         match self {
-            Self::TypeValue(_) => true,
+            Self::TypeValue(_) | Self::Entity(_) => true,
             Self::Refined(base, _) => base.contains_type_value(),
             Self::Array(item) => item.ty.contains_type_value(),
             Self::Map(key, item) => key.contains_type_value() || item.ty.contains_type_value(),

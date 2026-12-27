@@ -20,6 +20,12 @@ pub enum StaticCallable {
     Fn(DefinitionId),
 }
 
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum QuotedEntity {
+    Def(DefinitionId),
+    Module(ScopeId),
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Value {
     Unit,
@@ -35,6 +41,7 @@ pub enum Value {
     Map(Vec<(Self, Self)>),
     Tag(String, Vec<Self>),
     Type(Box<Ty>),
+    Entity(QuotedEntity),
     Closure(Box<StaticCallable>),
     Range {
         lo: Option<Box<Self>>,
@@ -267,6 +274,7 @@ pub fn render(value: &Value) -> String {
             )
         }
         Value::TypeFnRef(_) => "<type-fn>".into(),
+        Value::Entity(_) => "<entity>".into(),
     }
 }
 

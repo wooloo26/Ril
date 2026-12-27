@@ -571,7 +571,7 @@ meta fn attr_has_strict(attrs: []Attr) -> bool {
 meta fn nominal_allowed_keys<T |> Meta::NominalRecordTarget>(target: Type<T>) -> []str {
     let mut allowed: []str = []
     recur in(let f, Meta::fields(target)) {
-        let attrs = Meta::field_attrs(target, f.key, <Attr>)
+        let attrs = Meta::member_attrs(target, f.key, <Attr>)
         if !attr_has_skip(attrs) {
             StdArray::push(mut allowed, attr_rename(attrs, f.key))
             StdArray::extend(mut allowed, attr_aliases(attrs))
@@ -652,13 +652,13 @@ pub fn from<T>(val: T, omit_none: bool = false) @gc -> new Value {
             Array(items)
         }
         <_::(.{ .. })> -> {
-            let type_omit = omit_none || meta attr_has_omit_none(Meta::type_attrs(<T>, <Attr>))
+            let type_omit = omit_none || meta attr_has_omit_none(Meta::attrs(<T>, <Attr>))
             let mut obj: [str: Value] = [:]
             let _ = .{ in(let f, Meta::fields(<T>)) -> (f.key): {
-                meta if !attr_has_skip(Meta::field_attrs(<T>, f.key, <Attr>)) {
-                    let wire_key = meta attr_rename(Meta::field_attrs(<T>, f.key, <Attr>), f.key)
+                meta if !attr_has_skip(Meta::member_attrs(<T>, f.key, <Attr>)) {
+                    let wire_key = meta attr_rename(Meta::member_attrs(<T>, f.key, <Attr>), f.key)
                     let field_omit = type_omit ||
-                        meta attr_has_omit_none(Meta::field_attrs(<T>, f.key, <Attr>))
+                        meta attr_has_omit_none(Meta::member_attrs(<T>, f.key, <Attr>))
                     let fval = val.[f.key]
                     meta match <T.[f.key]> {
                         <Patch<let U>> -> {
@@ -721,7 +721,7 @@ pub fn from<T>(val: T, omit_none: bool = false) @gc -> new Value {
         <_::{ .. }> ->
             val
                 |> Meta::dispatch \meta c, payload -> {
-                    let wire_tag = meta attr_rename(Meta::sum_attrs(<T>, c.tag, <Attr>), c.tag)
+                    let wire_tag = meta attr_rename(Meta::member_attrs(<T>, c.tag, <Attr>), c.tag)
                     meta if c.arity == 0 {
                         Str(wire_tag)
                     } else {
@@ -908,19 +908,18 @@ fn from_value_at<T>(val: Value, path: str, strict: bool) -> new !<T, str> {
         <_::(.{ .. })> ->
             return match val {
                 Object(obj) -> {
-                    let enforce_strict = strict ||
-                        meta attr_has_strict(Meta::type_attrs(<T>, <Attr>))
+                    let enforce_strict = strict || meta attr_has_strict(Meta::attrs(<T>, <Attr>))
                     if enforce_strict {
                         let allowed = meta nominal_allowed_keys(<T>)
                         check_unknown_keys(obj, allowed, path)?
                     }
                     let raw = .{ in(let f, Meta::fields(<T>)) -> (f.key): {
                         let wire_key = meta attr_rename(
-                            Meta::field_attrs(<T>, f.key, <Attr>),
+                            Meta::member_attrs(<T>, f.key, <Attr>),
                             f.key,
                         )
                         let field_path = "{path}.{wire_key}"
-                        meta if attr_has_skip(Meta::field_attrs(<T>, f.key, <Attr>)) {
+                        meta if attr_has_skip(Meta::member_attrs(<T>, f.key, <Attr>)) {
                             meta if f.has_default {
                                 match meta Meta::default_value(<T>, f.key) {
                                     Some(d) -> d
@@ -933,7 +932,7 @@ fn from_value_at<T>(val: Value, path: str, strict: bool) -> new !<T, str> {
                                 decode_missing_field<T.[f.key]>(field_path)?
                             }
                         } else {
-                            let aliases = meta attr_aliases(Meta::field_attrs(<T>, f.key, <Attr>))
+                            let aliases = meta attr_aliases(Meta::member_attrs(<T>, f.key, <Attr>))
                             match lookup_field(obj, wire_key, aliases) {
                                 Some(field_val) ->
                                     from_value_at<T.[f.key]>(field_val, field_path, strict)?
@@ -979,7 +978,7 @@ fn from_value_at<T>(val: Value, path: str, strict: bool) -> new !<T, str> {
         }
         <_::{ .. }> -> {
             let _ = .{ in(let c, Meta::sum_cases(<T>)) -> ("k_{c.tag}"): {
-                let wire_tag = meta attr_rename(Meta::sum_attrs(<T>, c.tag, <Attr>), c.tag)
+                let wire_tag = meta attr_rename(Meta::member_attrs(<T>, c.tag, <Attr>), c.tag)
                 meta if c.arity == 0 {
                     if let Str(s) = val && s == wire_tag {
                         return Ok(T::[c.tag])

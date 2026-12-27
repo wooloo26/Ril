@@ -13,6 +13,7 @@ use pkg/ast/nodes::(
     InTarget,
     Member,
     Path,
+    QuoteTarget,
     Storage,
     StringPart,
     ValueField,
@@ -210,11 +211,28 @@ pkg fn print_expr(id: ExprId) @Fmt -> DocId {
             Context::concat([o, pat, sep, it, rb, v, c])
         }
         Expr::MapExpr(entries) -> print_map_expr(entries, sp)
-        Expr::Quote(ty_id) -> {
+        Expr::Quote(target) -> {
             let l = Context::text("<")
-            let t = Ty::print_type(ty_id)
+            let body = match target {
+                QuoteTarget::TypeTarget(ty_id) -> Ty::print_type(ty_id)
+                QuoteTarget::EffectTarget(path) ->
+                    Context::concat([
+                        Context::text("@"),
+                        Ty::print_path(path),
+                    ])
+                QuoteTarget::DynamicMemberTarget(is_eff, path, member) -> {
+                    let prefix = if is_eff { Context::text("@") } else { Context::text("") }
+                    Context::concat([
+                        prefix,
+                        Ty::print_path(path),
+                        Context::text("::["),
+                        print_expr(member),
+                        Context::text("]"),
+                    ])
+                }
+            }
             let r = Context::text(">")
-            Context::concat([l, t, r])
+            Context::concat([l, body, r])
         }
         Expr::MetaExpr(inner) -> {
             let kw = Context::text("meta ")

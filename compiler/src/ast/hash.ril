@@ -42,6 +42,7 @@ use pkg/ast/nodes::(
     Parameter,
     Path,
     Pattern,
+    QuoteTarget,
     RecordRest,
     RefinementPred,
     Signature,
@@ -1066,9 +1067,24 @@ fn hash_expr(via ast: Ast, mut h: Hasher, id: ExprId) -> () {
                 hash_expr(ast, mut h, v)
             }
         }
-        Expr::Quote(t) -> {
+        Expr::Quote(target) -> {
             mix(mut h, 26)
-            hash_ty(ast, mut h, t)
+            match target {
+                QuoteTarget::TypeTarget(t) -> {
+                    mix(mut h, 1)
+                    hash_ty(ast, mut h, t)
+                }
+                QuoteTarget::EffectTarget(p) -> {
+                    mix(mut h, 2)
+                    hash_path(ast, mut h, p)
+                }
+                QuoteTarget::DynamicMemberTarget(is_eff, p, mem) -> {
+                    mix(mut h, 3)
+                    mix_bool(mut h, is_eff)
+                    hash_path(ast, mut h, p)
+                    hash_expr(ast, mut h, mem)
+                }
+            }
         }
         Expr::MetaExpr(e) -> {
             mix(mut h, 27)

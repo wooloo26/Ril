@@ -241,58 +241,34 @@ pub fn dispatch<T |> SumTarget, H, R>(value: T, handler: H) -> R
 -- Static value check verifying that `tag` is a declared case tag of sum type `T` (`E0323`).
 pub type SumTagOf = \tag: str, T |> SumTarget -> str_contains(sum_tags(<T>), tag)
 
--- Returns all type-level metadata attributes of type `A` attached to declared type `target`
--- in source order.
+-- Returns all declaration-level metadata attributes of type `A` attached to quoted
+-- declaration `target` (`<T>`, `<fn>`, `<@Eff>`, `<Eff::op>`, `<Eff::["op"]>`, `<Sub>`,
+-- or `<Sub::["fn"]>`) in source order.
 --
 -- ```ril
 -- type Doc(str)
 -- meta(Doc::("user"))
 -- type User(.{ id: int })
--- meta let DOCS = Meta::type_attrs(<User>, <Doc>)
+-- meta let DOCS = Meta::attrs(<User>, <Doc>)
 -- ```
-pub meta fn type_attrs<T |> DeclaredTarget, A>(target: Type<T>, attr: Type<A>) -> []A
+pub meta fn attrs<E, A>(target: E, attr: Type<A>) -> []A
 
--- Returns all field-level metadata attributes of type `A` attached to root field `key`
--- on nominal record `target`.
+-- Returns all member-level metadata attributes of type `A` attached to root field `member`
+-- on nominal record `target` or case tag `member` on sum `target`.
 --
 -- ```ril
 -- type Tag(str)
 -- type User(.{ meta(Tag::("pk")) id: int })
--- meta let TAGS = Meta::field_attrs(<User>, "id", <Tag>)
+-- meta let TAGS = Meta::member_attrs(<User>, "id", <Tag>)
 -- ```
-pub meta fn field_attrs<T |> NominalRecordTarget, A>(
-    target: Type<T>,
-    meta key: str |> KeyOf<T>,
-    attr: Type<A>,
-) -> []A
+pub meta fn member_attrs<T, A>(target: Type<T>, meta member: str, attr: Type<A>) -> []A
 
--- Returns all case-level metadata attributes of type `A` attached to `tag` on sum `target`.
---
--- ```ril
--- type Code(int)
--- type Status { meta(Code::(200)) Ok; meta(Code::(404)) Missing }
--- meta let CODES = Meta::sum_attrs(<Status>, "Ok", <Code>)
--- ```
-pub meta fn sum_attrs<T |> SumTarget, A>(
-    target: Type<T>,
-    meta tag |> SumTagOf<T>,
-    attr: Type<A>,
-) -> []A
+-- Enumerates the declared operation names of quoted effect `<@Eff>` in UTF-8 byte order.
+pub meta fn ops<E>(target: E) -> []str
 
--- Returns all metadata attributes of type `A` attached to named function `target` in source order.
-pub meta fn fn_attrs<F, A>(target: F, attr: Type<A>) -> []A
-
--- Enumerates the declared operation names of effect `target` in UTF-8 byte order.
-pub meta fn eff_ops<E>(target: E) -> []str
-
--- Returns all metadata attributes of type `A` attached to operation `op` on effect `target`.
-pub meta fn eff_op_attrs<E, A>(target: E, op: str, attr: Type<A>) -> []A
-
--- Enumerates the visible function names declared inside `sub` namespace `target` in UTF-8 byte order.
-pub meta fn sub_fn_names<S>(target: S) -> []str
-
--- Returns all metadata attributes of type `A` attached to function `name` inside `sub` namespace `target`.
-pub meta fn sub_fn_attrs<S, A>(target: S, name: str, attr: Type<A>) -> []A
+-- Enumerates the visible function names declared inside quoted `sub` or module `<Sub>`
+-- in UTF-8 byte order.
+pub meta fn fns<S>(target: S) -> []str
 
 -- Reports whether root field `key` on nominal record `target` declares a default value.
 pub meta fn has_default<T |> NominalRecordTarget>(

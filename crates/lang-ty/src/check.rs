@@ -1176,6 +1176,7 @@ impl<'a> Checker<'a> {
             | Ty::Callable(_)
             | Ty::TypeFn { .. }
             | Ty::TypeValue(_)
+            | Ty::Entity(_)
             | Ty::Domain(_) => Some(false),
             Ty::Adt(adt) => match adt.kind {
                 super::AdtKind::Sum => Some(!crate::program::is_pure_tag_sum_def(
@@ -1517,6 +1518,7 @@ impl<'a> Checker<'a> {
             | Ty::Str
             | Ty::Bytes
             | Ty::TypeValue(_)
+            | Ty::Entity(_)
             | Ty::TypeFn { .. }
             | Ty::Domain(_)
             | Ty::Literal(_) => Some(false),
@@ -1847,9 +1849,13 @@ impl<'a> Checker<'a> {
                     Some(None)
                 }
             }
-            Ty::Int | Ty::Str | Ty::Bytes | Ty::Map(..) | Ty::TypeFn { .. } | Ty::TypeValue(_) => {
-                Some(None)
-            }
+            Ty::Int
+            | Ty::Str
+            | Ty::Bytes
+            | Ty::Map(..)
+            | Ty::TypeFn { .. }
+            | Ty::TypeValue(_)
+            | Ty::Entity(_) => Some(None),
             Ty::Refined(base, refs) => {
                 if matches!(base.as_ref(), Ty::Int) {
                     let mut lo = i128::MIN;
@@ -2417,6 +2423,7 @@ impl<'a> Checker<'a> {
             | Ty::Infer(_)
             | Ty::Projection(..)
             | Ty::TypeValue(_)
+            | Ty::Entity(_)
             | Ty::Unknown => false,
         }
     }

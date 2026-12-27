@@ -876,7 +876,8 @@ impl Checker<'_> {
                     && let Some(intr @ (Intrinsic::ReflectAlignOf | Intrinsic::ReflectSizeOf)) =
                         self.hir.intrinsic(id)
                     && let [arg] = args.as_slice()
-                    && let Expr::Quote(quoted_ty) = self.ast(file).expr(arg.value).value
+                    && let Expr::Quote(syntax::QuoteTarget::Type(quoted_ty)) =
+                        self.ast(file).expr(arg.value).value
                 {
                     let target = self.resolve_tf_quoted_ty(file, quoted_ty, type_bindings);
                     let tenv = Env::new(file, self.hir.module_scope(file));

@@ -644,6 +644,7 @@ impl TypedProgram {
             | Ty::Callable(_)
             | Ty::TypeFn { .. }
             | Ty::TypeValue(_)
+            | Ty::Entity(_)
             | Ty::Domain(_) => false,
             Ty::Array(m) => {
                 m.mode == MemberMode::PLAIN
@@ -754,7 +755,8 @@ impl TypedProgram {
                 | Ty::Never
                 | Ty::Callable(_)
                 | Ty::TypeFn { .. }
-                | Ty::TypeValue(_) => return Some(false),
+                | Ty::TypeValue(_)
+                | Ty::Entity(_) => return Some(false),
                 Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown | Ty::Domain(_) => {
                     return None;
                 }
@@ -939,7 +941,11 @@ impl TypedProgram {
                 Some(false)
             }
             Ty::Refined(base, _) => self.is_thread_local_inner(base, active),
-            Ty::TypeValue(_) | Ty::TypeFn { .. } | Ty::Domain(_) | Ty::Literal(_) => Some(false),
+            Ty::TypeValue(_)
+            | Ty::Entity(_)
+            | Ty::TypeFn { .. }
+            | Ty::Domain(_)
+            | Ty::Literal(_) => Some(false),
             Ty::Callable(sig) => {
                 Some(!((sig.is_no_up() || sig.is_detach()) && !sig.has_live_state()))
             }

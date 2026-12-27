@@ -1265,7 +1265,8 @@ pub(super) fn check_nested_angle_generic_args(ctx: &mut LintContext<'_>, env: Ty
             let found = match arg {
                 lang_syntax::syntax::GenericArg::Value(expr_id) => {
                     let sp = ast.expr(*expr_id);
-                    if let Expr::Quote(inner_ty) = sp.value {
+                    if let Expr::Quote(lang_syntax::syntax::QuoteTarget::Type(inner_ty)) = sp.value
+                    {
                         Some((sp.span, ast.ty(inner_ty).span))
                     } else {
                         None

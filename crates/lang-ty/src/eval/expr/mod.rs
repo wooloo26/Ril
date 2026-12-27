@@ -97,20 +97,122 @@ impl Checker<'_> {
             Expr::Path(path) => self.eval_path(env, slots, path, fuel),
             Expr::Raw { base, .. } => self.evaluate(env, slots, *base, fuel),
             Expr::Meta(inner) => self.evaluate(env, slots, *inner, fuel),
-            Expr::Quote(ty) => {
-                let mut quoted = env.clone();
-                quoted.flags.allow_domain = true;
-                quoted.generics_mut().values.extend(
-                    slots
-                        .locals
-                        .iter()
-                        .map(|(&id, value)| (id, GenericValue::Data(value.clone()))),
-                );
-                let represented = self.type_expr(&mut quoted, *ty);
-                if env.flags.require_concrete_types && represented.has_unresolved_static_type() {
-                    return Err(Signal::Dependent(span));
+            Expr::Quote(target) => {
+                use crate::value::QuotedEntity;
+                use lang_syntax::syntax::{QuoteTarget, Type};
+                match target {
+                    QuoteTarget::Type(ty) => {
+                        if let Type::Named(path) = &self.ast(env.ctx.file).ty(*ty).value
+                            && path.segments.last().is_some_and(|s| s.arguments.is_empty())
+                        {
+                            match self.hir.resolve(path.span) {
+                                Some(lang_hir::Resolution::Module(scope)) => {
+                                    return Ok(Value::Entity(QuotedEntity::Module(scope)));
+                                }
+                                Some(lang_hir::Resolution::Definition(id))
+                                    if matches!(
+                                        self.hir.definition(id).kind,
+                                        DefinitionKind::Function | DefinitionKind::Namespace(_)
+                                    ) =>
+                                {
+                                    return Ok(Value::Entity(QuotedEntity::Def(id)));
+                                }
+                                _ => {}
+                            }
+                        }
+                        let mut quoted = env.clone();
+                        quoted.flags.allow_domain = true;
+                        quoted.generics_mut().values.extend(
+                            slots
+                                .locals
+                                .iter()
+                                .map(|(&id, value)| (id, GenericValue::Data(value.clone()))),
+                        );
+                        let represented = self.type_expr(&mut quoted, *ty);
+                        if env.flags.require_concrete_types
+                            && represented.has_unresolved_static_type()
+                        {
+                            return Err(Signal::Dependent(span));
+                        }
+                        Ok(Value::Type(Box::new(represented)))
+                    }
+                    QuoteTarget::Effect(path) => {
+                        let Some(id) = self.resolve(path.span) else {
+                            return Err(nonstatic(span));
+                        };
+                        Ok(Value::Entity(QuotedEntity::Def(id)))
+                    }
+                    QuoteTarget::DynamicMember { path, member, .. } => {
+                        let Value::Str(name) = self.evaluate(env, slots, *member, fuel)? else {
+                            return Err(nonstatic(span));
+                        };
+                        match self.hir.resolve(path.span) {
+                            Some(lang_hir::Resolution::Definition(id))
+                                if matches!(
+                                    self.hir.definition(id).kind,
+                                    DefinitionKind::Effect(_) | DefinitionKind::EffectAlias
+                                ) =>
+                            {
+                                let leaves =
+                                    self.eval_effect_leaves_by_id(env.effective_scope(), id, span)?;
+                                let op_id = leaves.into_iter().find_map(|eff_id| {
+                                    self.hir
+                                        .effect_operations(eff_id)
+                                        .find(|&oid| self.hir.definition(oid).name.value == name)
+                                });
+                                match op_id {
+                                    Some(oid) => Ok(Value::Entity(QuotedEntity::Def(oid))),
+                                    None => Err(Signal::Error(
+                                        lang_source::diag::Code::E0336,
+                                        span,
+                                        "unknown effect operation",
+                                    )),
+                                }
+                            }
+                            res => {
+                                let scope = match res {
+                                    Some(lang_hir::Resolution::Module(s)) => Some(s),
+                                    Some(lang_hir::Resolution::Definition(id)) => {
+                                        match self.hir.definition(id).kind {
+                                            DefinitionKind::Namespace(s) => Some(s),
+                                            _ => None,
+                                        }
+                                    }
+                                    _ => None,
+                                };
+                                let Some(scope) = scope else {
+                                    return Err(nonstatic(span));
+                                };
+                                let found = self.hir.scope_entries(scope).into_iter().find_map(
+                                    |(entry_name, entry_res, vis)| {
+                                        let def_id = entry_res.definition()?;
+                                        if entry_name == name
+                                            && self.hir.definition(def_id).kind
+                                                == DefinitionKind::Function
+                                            && self.hir.is_visible(
+                                                scope,
+                                                env.effective_scope(),
+                                                vis,
+                                            )
+                                        {
+                                            Some(def_id)
+                                        } else {
+                                            None
+                                        }
+                                    },
+                                );
+                                match found {
+                                    Some(fid) => Ok(Value::Entity(QuotedEntity::Def(fid))),
+                                    None => Err(Signal::Error(
+                                        lang_source::diag::Code::E0202,
+                                        span,
+                                        "unknown or invisible sub function",
+                                    )),
+                                }
+                            }
+                        }
+                    }
                 }
-                Ok(Value::Type(Box::new(represented)))
             }
             Expr::Unary { op, value } => {
                 let value = self.evaluate(env, slots, *value, fuel)?;

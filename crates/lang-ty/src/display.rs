@@ -199,6 +199,7 @@ impl fmt::Display for Display<'_> {
             }
             Ty::TypeValue(Some(ty)) => write!(f, "Type<{}>", show(ty)),
             Ty::TypeValue(None) => f.write_str("Type"),
+            Ty::Entity(_) => f.write_str("Entity"),
             Ty::Domain(members) => {
                 for (index, member) in members.iter().enumerate() {
                     if index != 0 {

@@ -923,56 +923,17 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Some(ReflectOffsetOf),
             NONE,
         ),
+        prim("Meta", "attrs", Static, None, Some(ReflectAttrs), NONE),
         prim(
             "Meta",
-            "type_attrs",
+            "member_attrs",
             Static,
             None,
-            Some(ReflectTypeAttrs),
+            Some(ReflectMemberAttrs),
             NONE,
         ),
-        prim(
-            "Meta",
-            "field_attrs",
-            Static,
-            None,
-            Some(ReflectFieldAttrs),
-            NONE,
-        ),
-        prim(
-            "Meta",
-            "sum_attrs",
-            Static,
-            None,
-            Some(ReflectSumAttrs),
-            NONE,
-        ),
-        prim("Meta", "fn_attrs", Static, None, Some(ReflectFnAttrs), NONE),
-        prim("Meta", "eff_ops", Static, None, Some(ReflectEffOps), NONE),
-        prim(
-            "Meta",
-            "eff_op_attrs",
-            Static,
-            None,
-            Some(ReflectEffOpAttrs),
-            NONE,
-        ),
-        prim(
-            "Meta",
-            "sub_fn_names",
-            Static,
-            None,
-            Some(ReflectSubFnNames),
-            NONE,
-        ),
-        prim(
-            "Meta",
-            "sub_fn_attrs",
-            Static,
-            None,
-            Some(ReflectSubFnAttrs),
-            NONE,
-        ),
+        prim("Meta", "ops", Static, None, Some(ReflectOps), NONE),
+        prim("Meta", "fns", Static, None, Some(ReflectFns), NONE),
         prim(
             "Meta",
             "default_value",
@@ -2504,14 +2465,10 @@ mod tests {
             | Intrinsic::BytesToHex
             | Intrinsic::BytesFromHex
             | Intrinsic::ReflectTupleLen
-            | Intrinsic::ReflectTypeAttrs
-            | Intrinsic::ReflectFieldAttrs
-            | Intrinsic::ReflectSumAttrs
-            | Intrinsic::ReflectFnAttrs
-            | Intrinsic::ReflectEffOps
-            | Intrinsic::ReflectEffOpAttrs
-            | Intrinsic::ReflectSubFnNames
-            | Intrinsic::ReflectSubFnAttrs
+            | Intrinsic::ReflectAttrs
+            | Intrinsic::ReflectMemberAttrs
+            | Intrinsic::ReflectOps
+            | Intrinsic::ReflectFns
             | Intrinsic::ReflectDefaultValue
             | Intrinsic::ReflectTypeKind
             | Intrinsic::ReflectIsSharedObject

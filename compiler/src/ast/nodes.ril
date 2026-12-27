@@ -433,7 +433,7 @@ pub type Expr {
     TupleExpr([]ExprId)
     MappedTuple(PatternId, ExprId, ExprId)
     MapExpr([](ExprId, ExprId))
-    Quote(TypeId)
+    Quote(QuoteTarget)
     MetaExpr(ExprId)
     IfExpr(bool, Condition, ExprId, ?ExprId)
     RecurLoop(bool, []RecurInit, LoopSpec, ExprId, ?ExprId)
@@ -445,6 +445,13 @@ pub type Expr {
     Accessor([](bool, AccessorStep))
     TransferExpr(Transfer, ?ExprId)
     Hole
+}
+
+-- Quoted static target inside `<...>`.
+pub type QuoteTarget {
+    TypeTarget(TypeId)
+    EffectTarget(Path)
+    DynamicMemberTarget(bool, Path, ExprId)
 }
 
 -- Step inside an accessor closure (`\.a`, `\._`, `\?._`).

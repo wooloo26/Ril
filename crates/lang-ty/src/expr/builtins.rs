@@ -219,7 +219,7 @@ impl Checker<'_> {
             return true;
         }
         match ty {
-            Ty::TypeValue(_) => true,
+            Ty::TypeValue(_) | Ty::Entity(_) => true,
             Ty::Param(id) => {
                 // A type match can select one type from the declared domain.
                 if let Some(GenericValue::Type(ty)) = env.generics.values.get(&id)

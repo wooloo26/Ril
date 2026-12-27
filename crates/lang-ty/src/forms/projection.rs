@@ -511,7 +511,7 @@ impl Checker<'_> {
     ) -> bool {
         let immutable = |m: &Member| m.mode == crate::MemberMode::PLAIN;
         match self.normalize(ty) {
-            Ty::F32 | Ty::F64 | Ty::Callable(_) | Ty::TypeValue(_) => false,
+            Ty::F32 | Ty::F64 | Ty::Callable(_) | Ty::TypeValue(_) | Ty::Entity(_) => false,
             Ty::Array(member) => immutable(&member) && self.eligible_key(env, &member.ty, seen),
             Ty::Map(key, member) => {
                 immutable(&member)
@@ -565,7 +565,7 @@ impl Checker<'_> {
         seen: &mut HashSet<DefinitionId>,
     ) -> bool {
         match self.normalize(ty) {
-            Ty::Callable(_) | Ty::TypeValue(_) => false,
+            Ty::Callable(_) | Ty::TypeValue(_) | Ty::Entity(_) => false,
             Ty::Array(member) => {
                 !matches!(member.mode.mode, Mode::Mut | Mode::Shared | Mode::Ref)
                     && self.meta_exportable(env, &member.ty, seen)
