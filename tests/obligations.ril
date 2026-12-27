@@ -916,7 +916,10 @@ fn avg_checked(xs: []int, months |> Positive) -> int {
 
 -- @case static_proof_lower_bound_and_insert_sorted compile-pass
 fn lower_bound(xs: []int, target: int) -> int |> WithinLen<xs> {
-    recur 0..len(xs) as lo..hi WithinLen<lo, xs> {
+    recur 0..len(xs) as lo..hi
+    where
+        WithinLen<lo, xs>
+    {
         if lo < hi {
             let mid = lo + (hi - lo) / 2
             if xs[mid] < target {
@@ -2067,10 +2070,11 @@ fn run_kv() -> int {
 fn make_noop_and_seed(mut m: [str: int], k: str) -> fn() -> int
 where
     -> in(k, m)
-    fn one() -> int { 1 }
 {
     m[k] = one()
     one
+where
+    fn one() -> int { 1 }
 }
 fn run_callable_where() -> int {
     let mut m: [str: int] = [:]
@@ -2081,8 +2085,9 @@ fn run_callable_where() -> int {
 -- @case loop_inline_invariant_compile_pass compile-pass
 fn build_doubled(n |> Nat) -> new []int |> LenEq<n> {
     let mut out: []int = []
-    recur 0..n as i..end LenEq<out, i>
+    recur 0..n as i..end
     where
+        LenEq<out, i>
         (i <= end)
         (end == n)
     {
@@ -2111,7 +2116,7 @@ fn sum_with_inv(xs: []int) -> int {
 -- @case loop_invariant_entry_violation_is_e0323 compile-fail E0323
 fn bad_entry(n |> Nat) -> () {
     let mut out = [1]
-    recur 0..n as i..end LenEq<out, i> {
+    recur 0..n as i..end where LenEq<out, i> {
         -- ^ E0323
         if i < end {
             Array::push(mut out, i)

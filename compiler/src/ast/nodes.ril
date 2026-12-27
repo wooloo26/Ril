@@ -45,7 +45,6 @@ pub type GenericArg {
     ValueArg(ExprId)
     ModeArg(Storage)
     EffectArg([]Path, Span)
-    AngledArg(TypeId, ExprId, Span)
 }
 
 -- Generic parameter declaration.
@@ -334,7 +333,6 @@ pub type TypeNode {
     Callable(Signature)
     TypeFn(bool, []TypeId, TypeId)
     CallablePattern(bool, [](Mode, TypeId), Obligations, ?Mode, TypeId)
-    Unquote(ExprId)
     Project(TypeId, Member)
     Raw(TypeId)
     NominalPattern(?Name, TypeId)
@@ -437,7 +435,6 @@ pub type Expr {
     MapExpr([](ExprId, ExprId))
     Quote(TypeId)
     MetaExpr(ExprId)
-    MetaBlock([]Name, ExprId)
     IfExpr(bool, Condition, ExprId, ?ExprId)
     RecurLoop(bool, []RecurInit, LoopSpec, ExprId, ?ExprId)
     RecurIn(Mode, ?Span, PatternId, ExprId, LoopSpec, ExprId)

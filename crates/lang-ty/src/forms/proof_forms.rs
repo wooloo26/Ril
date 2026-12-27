@@ -95,10 +95,7 @@ impl Checker<'_> {
             .unwrap_or(Ty::Unknown);
         let expected_arg = crate::check::substitute(&param_ty, &state.subst);
         match arg {
-            GenericArg::Value(arg_expr)
-            | GenericArg::Angled {
-                quote: arg_expr, ..
-            } => {
+            GenericArg::Value(arg_expr) => {
                 if matches!(mode, StyleAArgMode::StaticProof { .. }) {
                     self.validate_static_proof_arg_expr(env.ctx.file, *arg_expr);
                 }

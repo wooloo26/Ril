@@ -1,6 +1,5 @@
 use std::collections::HashSet;
 
-use lang_hir::{DefinitionId, DefinitionKind};
 use lang_source::{diag::Code, span::Span};
 use lang_syntax::syntax::{self, Condition, Expr, ExprId};
 
@@ -619,40 +618,5 @@ impl Checker<'_> {
             env.flow.refinements.dbm.unsat = true;
         }
         result_ty.unwrap_or(Ty::Unit)
-    }
-
-    #[inline(never)]
-    pub(super) fn check_meta_block(
-        &mut self,
-        env: &mut Env,
-        deps: &[syntax::Name],
-        body: ExprId,
-        expected: Option<&Ty>,
-        span: Span,
-    ) -> Ty {
-        let allowed: HashSet<DefinitionId> = deps
-            .iter()
-            .filter_map(|dep| self.resolve(dep.span))
-            .collect();
-        let body_span = self.ast(env.ctx.file).expr(body).span;
-        for (ref_span, target_id) in self.hir.references_within(body_span) {
-            let def = self.hir.definition(target_id);
-            let is_outer_static_param = (def.kind == DefinitionKind::Generic
-                || self.staging.meta_parameters.contains(&target_id))
-                && !(def.name.span.file == body_span.file
-                    && def.name.span.start >= body_span.start
-                    && def.name.span.end <= body_span.end);
-            if is_outer_static_param && !allowed.contains(&target_id) {
-                self.error(
-                    Code::E0814,
-                    ref_span,
-                    format!(
-                        "meta(...) block references outer static parameter '{}' not listed in its capture list",
-                        def.name.value
-                    ),
-                );
-            }
-        }
-        self.check_meta(env, body, expected, span)
     }
 }

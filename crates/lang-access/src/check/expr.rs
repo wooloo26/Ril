@@ -586,9 +586,7 @@ impl Analyzer<'_> {
                 }
                 Datum::default()
             }
-            Expr::Meta(inner) | Expr::MetaBlock { body: inner, .. } => {
-                self.eval_meta_access(ctx, *inner, span)
-            }
+            Expr::Meta(inner) => self.eval_meta_access(ctx, *inner, span),
             Expr::Quote(_) | Expr::Literal(_) | Expr::Unit | Expr::Accessor(_) | Expr::Hole => {
                 Datum::default()
             }

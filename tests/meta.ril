@@ -1120,30 +1120,41 @@ pub meta fn leak() -> str {
 -- @resource assets/secret.txt
 top-secret
 
--- @case meta_block_explicit_stage_capture run-pass
+-- @case meta_paren_expr_and_top_level_meta_stmt run-pass
+meta Meta::assert(1 + 1 == 2)
+meta (10 + 20)
+meta if true { Meta::assert(2 * 3 == 6) }
+
 fn label_of<T>(x: T) -> str {
     let _ = x
-    let name = meta(T) {
-        Meta::type_name(<T>)
-    }
-    let prefix = meta() {
-        "type:"
-    }
-    "{prefix}{name}"
+    let name = meta(Meta::type_name(<T>))
+    let prefix = meta("type:")
+    let sum = meta(1 + 2)
+    "{prefix}{name}:{sum}"
+}
+
+fn block_meta_paren() -> int {
+    meta(20 + 22)
 }
 
 fn main() -> () {
-    assert(label_of(42) == "type:int")
-    assert(label_of("hi") == "type:str")
+    assert(label_of(42) == "type:int:3")
+    assert(label_of("hi") == "type:str:3")
+    assert(block_meta_paren() == 42)
 }
 
--- @case meta_block_unlisted_outer_generic_rejected_e0814 compile-fail E0814
-fn bad<T>(x: T) -> str {
+-- @case top_level_meta_assert_fail_e0830 compile-fail E0830
+meta Meta::assert(1 == 2)
+
+-- @case erased_index_in_meta_rejected_e0817 compile-fail E0817
+fn bad(xs: [n]int) -> int {
+    let _ = xs
+    meta (n + 1)
+}
+
+-- @case quoted_type_in_type_param_rejected_e0306 compile-fail E0306
+fn bad(x: Option<<int>>) -> () {
     let _ = x
-    meta() {
-        Meta::type_name(<T>)
-        --               ^ E0814
-    }
 }
 
 -- @case meta_attr_spec_wrong_target_rejected_e0708 compile-fail E0708
@@ -1264,13 +1275,14 @@ type GuardMatches = \T, target: Type -> <T> == target
 type SigmaQuoteOk = \t: Type -> t == <.{ x: int, y: int }>
 type UnquoteInTypeParam = \T -> {
     let my_ty = <T>
-    <Wrap<<my_ty>>>
+    <Wrap<my_ty>>
 }
+type PickType = \flag: bool -> if flag { <int> } else { <str> }
 
-meta let _ = Meta::assert(IsSameType<<Point>, <Point>>)
-meta let _ = Meta::assert(!IsSameType<<Point>, <int>>)
-meta let _ = Meta::assert(IsSameType<Point, Point>)
-meta let _ = Meta::assert(SigmaQuoteOk<<.{ x: int, y: int }>>)
+meta Meta::assert(IsSameType<<Point>, <Point>>)
+meta Meta::assert(!IsSameType<<Point>, <int>>)
+meta Meta::assert(IsSameType<Point, Point>)
+meta Meta::assert(SigmaQuoteOk<<.{ x: int, y: int }>>)
 
 fn check_guard<T |> GuardMatches<<Point>>>(p: T) -> T {
     p
@@ -1279,8 +1291,12 @@ fn check_guard<T |> GuardMatches<<Point>>>(p: T) -> T {
 fn main() -> () {
     let a: UnquoteInTypeParam<int> = Some(42)
     let b: UnquoteInTypeParam<Point> = Some(Point.{ x: 1, y: 2 })
+    let c: PickType<true> = 7
+    let d: Option<PickType<false>> = Some("ok")
     assert(a == Some(42))
     assert(b == Some(Point.{ x: 1, y: 2 }))
+    assert(c == 7)
+    assert(d == Some("ok"))
     let p = check_guard(Point.{ x: 3, y: 4 })
     assert(p.x == 3 && p.y == 4)
 }

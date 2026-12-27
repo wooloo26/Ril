@@ -257,54 +257,7 @@ impl Walk<'_> {
         id
     }
 
-    fn target_param_expects_value(&self, target: Option<Target>, param_idx: usize) -> Option<bool> {
-        let def_id = match target? {
-            Target::Def(id) | Target::TypeAndModule(id, _) => id,
-            Target::Module(_) => return None,
-        };
-        let def = self.program.definition(def_id);
-        match def.kind {
-            DefinitionKind::Primitive(_) if def.name.value == "Type" => return Some(false),
-            DefinitionKind::Local => return Some(true),
-            DefinitionKind::Generic => {
-                return def
-                    .name
-                    .value
-                    .starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
-                    .then_some(true);
-            }
-            _ => {}
-        }
-        let stmt_id = def.stmt?;
-        let file_id = def.name.span.file;
-        let ast = &self.program.file(file_id).ast;
-        let params: &[lang_syntax::syntax::GenericParam] = match &ast.stmt(stmt_id).value.kind {
-            StmtKind::Type(decl) => match &decl.definition {
-                lang_syntax::syntax::TypeDefinition::Function(params, _)
-                | lang_syntax::syntax::TypeDefinition::BuiltinFunction(params, _) => params,
-                _ => &decl.generics,
-            },
-            StmtKind::Function(fun) => &fun.generics,
-            StmtKind::Effect { generics, .. } | StmtKind::EffectAlias { generics, .. } => generics,
-            _ => return None,
-        };
-        let param = params.get(param_idx)?;
-        if param.is_effect {
-            return None;
-        }
-        Some(
-            param
-                .name
-                .value
-                .starts_with(|c: char| c.is_ascii_lowercase() || c == '_'),
-        )
-    }
-
-    pub(super) fn argument_with_kind(
-        &mut self,
-        argument: &GenericArg,
-        expects_value: Option<bool>,
-    ) {
+    pub(super) fn argument(&mut self, argument: &GenericArg) {
         match argument {
             GenericArg::Type(ty) => self.ty(*ty),
             GenericArg::Value(expr) => self.expr(*expr),
@@ -314,37 +267,18 @@ impl Walk<'_> {
                     self.resolve_effect_path(path);
                 }
             }
-            GenericArg::Angled {
-                unquote,
-                quote,
-                span,
-            } => {
-                if expects_value == Some(true) {
-                    self.program
-                        .angled_arg_kinds
-                        .insert(*span, crate::AngledKind::Quote);
-                    self.expr(*quote);
-                } else {
-                    self.program
-                        .angled_arg_kinds
-                        .insert(*span, crate::AngledKind::Unquote);
-                    self.ty(*unquote);
-                }
-            }
         }
     }
 
     pub(super) fn path(&mut self, path: &Path) {
-        self.resolve_path_with(path, Code::E0209, true, 0, |this, target, idx, arg| {
-            let expects_value = this.target_param_expects_value(target, idx);
-            this.argument_with_kind(arg, expects_value);
+        self.resolve_path_with(path, Code::E0209, true, 0, |this, _, _, arg| {
+            this.argument(arg);
         });
     }
 
     pub(super) fn guard_path(&mut self, path: &Path) {
-        self.resolve_path_with(path, Code::E0209, true, 1, |this, target, idx, arg| {
-            let expects_value = this.target_param_expects_value(target, idx);
-            this.argument_with_kind(arg, expects_value);
+        self.resolve_path_with(path, Code::E0209, true, 1, |this, _, _, arg| {
+            this.argument(arg);
         });
     }
 

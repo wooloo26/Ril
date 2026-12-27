@@ -192,8 +192,7 @@ fn render_piped_type_call(
             let arg_span = match arg {
                 lang_syntax::syntax::GenericArg::Type(t) => ast.ty(*t).span,
                 lang_syntax::syntax::GenericArg::Value(e) => ast.expr(*e).span,
-                lang_syntax::syntax::GenericArg::Effect(_, s)
-                | lang_syntax::syntax::GenericArg::Angled { span: s, .. } => *s,
+                lang_syntax::syntax::GenericArg::Effect(_, s) => *s,
                 lang_syntax::syntax::GenericArg::Mode(s) => s
                     .mode_span
                     .or(s.slot_path.as_ref().map(|p| p.span))
@@ -1263,116 +1262,54 @@ pub(super) fn check_nested_angle_generic_args(ctx: &mut LintContext<'_>, env: Ty
                 src,
                 ..
             } = self.env;
-            enum Kind {
-                Quote { outer: Span, inner: Span },
-                Unquote { outer: Span },
-            }
             let found = match arg {
                 lang_syntax::syntax::GenericArg::Value(expr_id) => {
                     let sp = ast.expr(*expr_id);
-                    if let Expr::Quote(inner_ty) = sp.value
-                        && !matches!(ast.ty(inner_ty).value, Type::Unquote(_))
-                    {
-                        Some(Kind::Quote {
-                            outer: sp.span,
-                            inner: ast.ty(inner_ty).span,
-                        })
+                    if let Expr::Quote(inner_ty) = sp.value {
+                        Some((sp.span, ast.ty(inner_ty).span))
                     } else {
                         None
                     }
                 }
-                lang_syntax::syntax::GenericArg::Type(ty_id) => {
-                    let sp = ast.ty(*ty_id);
-                    if let Type::Unquote(inner_expr) = sp.value
-                        && !matches!(ast.expr(inner_expr).value, Expr::Quote(_))
-                    {
-                        Some(Kind::Unquote { outer: sp.span })
-                    } else {
-                        None
-                    }
-                }
-                lang_syntax::syntax::GenericArg::Angled {
-                    unquote,
-                    quote,
-                    span,
-                } => match typed.hir.angled_arg_kind(*span) {
-                    Some(lang_hir::AngledKind::Quote) => {
-                        if let Expr::Quote(inner_ty) = ast.expr(*quote).value
-                            && !matches!(ast.ty(inner_ty).value, Type::Unquote(_))
-                        {
-                            Some(Kind::Quote {
-                                outer: *span,
-                                inner: ast.ty(inner_ty).span,
-                            })
-                        } else {
-                            None
-                        }
-                    }
-                    _ => {
-                        if let Type::Unquote(inner_expr) = ast.ty(*unquote).value
-                            && !matches!(ast.expr(inner_expr).value, Expr::Quote(_))
-                        {
-                            Some(Kind::Unquote { outer: *span })
-                        } else {
-                            None
-                        }
-                    }
-                },
-                lang_syntax::syntax::GenericArg::Mode(_)
+                lang_syntax::syntax::GenericArg::Type(_)
+                | lang_syntax::syntax::GenericArg::Mode(_)
                 | lang_syntax::syntax::GenericArg::Effect(..) => None,
             };
-            match found {
-                Some(Kind::Quote { outer, inner }) => {
-                    if !self.seen.insert(outer) {
-                        return;
-                    }
-                    if param_expects_type_value(typed, path, arg_idx)
-                        && let Some(inner_src) = src.get(inner.start..inner.end)
-                    {
-                        let fix = Fix {
-                            id: format!("nested_angle_generic_arg:{}:{}", file_id.0, outer.start),
-                            title: format!("Replace `<{inner_src}>` with bare type `{inner_src}`"),
-                            safety: FixSafety::Safe,
-                            kind: FixKind::Lint,
-                            is_preferred: true,
-                            is_organize_imports: false,
-                            edits: vec![TextEdit::new(outer, inner_src.to_owned())],
-                            delta: None,
-                        };
-                        self.ctx
-                            .report(
-                                &registry::NESTED_ANGLE_GENERIC_ARG,
-                                outer,
-                                format!(
-                                    "nested `<{inner_src}>` inside generic argument list is unnecessary; this parameter accepts bare type `{inner_src}` directly"
-                                ),
-                            )
-                            .with_fix(fix);
-                    } else {
-                        self.ctx
-                            .report(
-                                &registry::NESTED_ANGLE_GENERIC_ARG,
-                                outer,
-                                "nested `<...>` inside generic argument list obscures whether a type or `Type<T>` value is passed",
-                            )
-                            .with_help("bind `meta let TY = <...>` and pass `TY` cleanly");
-                    }
+            if let Some((outer, inner)) = found {
+                if !self.seen.insert(outer) {
+                    return;
                 }
-                Some(Kind::Unquote { outer }) => {
-                    if !self.seen.insert(outer) {
-                        return;
-                    }
+                if param_expects_type_value(typed, path, arg_idx)
+                    && let Some(inner_src) = src.get(inner.start..inner.end)
+                {
+                    let fix = Fix {
+                        id: format!("nested_angle_generic_arg:{}:{}", file_id.0, outer.start),
+                        title: format!("Replace `<{inner_src}>` with bare type `{inner_src}`"),
+                        safety: FixSafety::Safe,
+                        kind: FixKind::Lint,
+                        is_preferred: true,
+                        is_organize_imports: false,
+                        edits: vec![TextEdit::new(outer, inner_src.to_owned())],
+                        delta: None,
+                    };
                     self.ctx
                         .report(
                             &registry::NESTED_ANGLE_GENERIC_ARG,
                             outer,
-                            "nested `<...>` unquote inside generic argument list obscures whether a type or `Type<T>` value is passed",
+                            format!(
+                                "nested `<{inner_src}>` inside generic argument list is unnecessary; this parameter accepts bare type `{inner_src}` directly"
+                            ),
                         )
-                        .with_help(
-                            "bind `type Elem = <...>` (or use the enclosing type parameter directly, or `?<...>` / `[]<...>` shorthand)",
-                        );
+                        .with_fix(fix);
+                } else {
+                    self.ctx
+                        .report(
+                            &registry::NESTED_ANGLE_GENERIC_ARG,
+                            outer,
+                            "nested `<...>` inside generic argument list obscures whether a type or `Type<T>` value is passed",
+                        )
+                        .with_help("bind `meta let TY = <...>` and pass `TY` cleanly");
                 }
-                None => {}
             }
         }
     }
@@ -1722,8 +1659,7 @@ pub(super) fn check_redundant_type_fn_generic(
                 let d_span = match d {
                     lang_syntax::syntax::GenericArg::Type(t) => Some(ast.ty(*t).span),
                     lang_syntax::syntax::GenericArg::Value(e) => Some(ast.expr(*e).span),
-                    lang_syntax::syntax::GenericArg::Effect(_, s)
-                    | lang_syntax::syntax::GenericArg::Angled { span: s, .. } => Some(*s),
+                    lang_syntax::syntax::GenericArg::Effect(_, s) => Some(*s),
                     lang_syntax::syntax::GenericArg::Mode(m) => m
                         .mode_span
                         .or(m.slot_path.as_ref().map(|p| p.span))

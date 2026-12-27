@@ -303,21 +303,6 @@ impl Checker<'_> {
                     result: Box::new(lowered_result),
                 }
             }
-            Type::Unquote(expr) => {
-                let mut local = env.clone();
-                local.ctx.phase = Phase::TypeEval;
-                if let Some(Value::Type(ty)) = self.eval_root(&local, *expr, false) {
-                    *ty
-                } else {
-                    let ty = self.expr(&mut local, *expr, None);
-                    if let Ty::TypeValue(Some(ty)) = ty {
-                        *ty
-                    } else {
-                        self.require(&local, node.span, &ty, &Ty::TypeValue(None));
-                        Ty::Unknown
-                    }
-                }
-            }
             Type::Project { base, field } => {
                 let ty = self.type_expr(env, *base);
                 self.project(env, field, &ty, node.span, true)
@@ -833,13 +818,41 @@ impl Checker<'_> {
                 .unwrap_or(Ty::Param(id));
         }
         if matches!(def.kind, DefinitionKind::Local | DefinitionKind::Constant) {
-            if let Some(val) = self.static_constant_value(id).cloned()
-                && matches!(
+            if let Some(val) = self.static_constant_value(id).cloned() {
+                if let Value::Type(inner) = val {
+                    return *inner;
+                }
+                if matches!(
                     val,
                     Value::Bool(_) | Value::Int(_) | Value::Str(_) | Value::Bytes(_)
-                )
+                ) {
+                    return Ty::Literal(val);
+                }
+            }
+            if let Some(GenericValue::Data(Value::Type(inner))) = env.generics.values.get(&id) {
+                return (**inner).clone();
+            }
+            if let Some(binding_ty) = self.bindings.get(&id).cloned() {
+                let norm = self.normalize(&binding_ty);
+                if let Ty::TypeValue(Some(inner)) = norm {
+                    return *inner;
+                }
+                if matches!(norm, Ty::TypeValue(None)) {
+                    return Ty::Unknown;
+                }
+            } else if def.kind == DefinitionKind::Constant
+                && let Some(Value::Type(inner)) = self.eval_constant_def(env, id, path.span)
             {
-                return Ty::Literal(val);
+                return *inner;
+            } else if def.kind == DefinitionKind::Local {
+                let def_ty = self.def_type(env, id, path.span, None, false);
+                let norm = self.normalize(&def_ty);
+                if let Ty::TypeValue(Some(inner)) = norm {
+                    return *inner;
+                }
+                if matches!(norm, Ty::TypeValue(None)) {
+                    return Ty::Unknown;
+                }
             }
             let local_ty = self
                 .bindings
@@ -1744,12 +1757,23 @@ impl Checker<'_> {
                     norm
                 }
             }
+            Ty::TypeValue(inner) => {
+                let mut const_env = eval_env.clone();
+                const_env.flags.shadow = false;
+                if let Some(Value::Type(ty)) = self.eval_root(&const_env, expr, false) {
+                    *ty
+                } else if let Some(ty) = inner {
+                    *ty
+                } else {
+                    Ty::Unknown
+                }
+            }
             Ty::Unknown => Ty::Unknown,
             _ => {
                 self.error(
                     Code::E0318,
                     span,
-                    "parenthesized static expression type must evaluate to int, bool, str, or bytes",
+                    "parenthesized static expression type must evaluate to a type, int, bool, str, or bytes",
                 );
                 Ty::Unknown
             }
@@ -1765,9 +1789,7 @@ impl Checker<'_> {
         let value_args = angle_args
             .iter()
             .map(|a| match a {
-                syntax::GenericArg::Value(e) | syntax::GenericArg::Angled { quote: e, .. } => {
-                    Some(crate::ProofAstArg::Expr(*e))
-                }
+                syntax::GenericArg::Value(e) => Some(crate::ProofAstArg::Expr(*e)),
                 syntax::GenericArg::Type(ty_id) => {
                     if let syntax::Type::Range {
                         start,

@@ -709,8 +709,7 @@ impl Checker<'_> {
                                 None
                             }
                         }
-                        syntax::GenericArg::Value(expr)
-                        | syntax::GenericArg::Angled { quote: expr, .. } => {
+                        syntax::GenericArg::Value(expr) => {
                             self.diagnostics.truncate(diags_before);
                             let v = self.evaluate(&mut arg_env, slots_ref, *expr, fuel)?;
                             Some(v)

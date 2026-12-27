@@ -145,12 +145,6 @@ pkg fn print_type(id: TypeId) @Fmt -> DocId {
                 result_mode,
                 result,
             }))
-        TypeNode::Unquote(expr_id) -> {
-            let l = Context::text("<")
-            let e = FmtExpr::print_expr(expr_id)
-            let r = Context::text(">")
-            Context::concat([l, e, r])
-        }
         TypeNode::Project(base, field) -> {
             let b = print_type(base)
             let dot = Context::text(".")
@@ -428,7 +422,6 @@ fn generic_arg_span(arg: GenericArg, fallback: Span) @Fmt -> Span {
         GenericArg::ValueArg(e) -> Arena::expr(Fmt::ast(), e).span
         GenericArg::ModeArg(s) -> s.mode_span ?? s.keyword_span ?? fallback
         GenericArg::EffectArg(_, sp) -> sp
-        GenericArg::AngledArg(.., sp) -> sp
     }
 }
 
@@ -456,7 +449,6 @@ fn print_generic_arg(arg: GenericArg) @Fmt -> DocId {
             }
             Context::concat(ref parts)
         }
-        GenericArg::AngledArg(unq, ..) -> print_type(unq)
     }
 }
 

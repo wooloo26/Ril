@@ -707,7 +707,6 @@ impl TypedProgram {
             | Expr::Unit
             | Expr::Quote(_)
             | Expr::Meta(_)
-            | Expr::MetaBlock { .. }
             | Expr::Accessor(_)
             | Expr::Hole => true,
             Expr::Map(entries) => entries.iter().all(|&(k, v)| {

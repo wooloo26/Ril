@@ -96,9 +96,7 @@ impl Checker<'_> {
             Expr::Unit => Ok(Value::Unit),
             Expr::Path(path) => self.eval_path(env, slots, path, fuel),
             Expr::Raw { base, .. } => self.evaluate(env, slots, *base, fuel),
-            Expr::Meta(inner) | Expr::MetaBlock { body: inner, .. } => {
-                self.evaluate(env, slots, *inner, fuel)
-            }
+            Expr::Meta(inner) => self.evaluate(env, slots, *inner, fuel),
             Expr::Quote(ty) => {
                 let mut quoted = env.clone();
                 quoted.flags.allow_domain = true;

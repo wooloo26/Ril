@@ -332,22 +332,6 @@ impl Parser<'_> {
             )
         {
             let token = self.bump();
-            if self.tight("(") {
-                if self.meta_paren_followed_by_brace(self.pos) {
-                    self.open("(", ")", Layout::List)?;
-                    let deps = self.list(")", |p| p.name(None, false))?;
-                    self.skip_lines();
-                    let body = self.block()?;
-                    return Ok(self
-                        .ast
-                        .add_expr(token.span.join(self.last), Expr::MetaBlock { deps, body }));
-                }
-                return Err(self.error(
-                    Code::E0120,
-                    self.current().span,
-                    "meta expression requires whitespace before '('; tight 'meta(...)' is reserved for declaration metadata",
-                ));
-            }
             self.skip_lines();
             let value = self.expression(UNARY, context)?;
             return Ok(self

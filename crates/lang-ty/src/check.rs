@@ -87,7 +87,7 @@ fn check_impl(
         let mut env = Env::new(file.id, scope);
         for &item in &file.ast.items {
             let infer_mark = ck.pending_infer_checks.len();
-            ck.statement(&mut env, item, false);
+            ck.top_level_statement(&mut env, item);
             ck.drain_pending_infer_checks(infer_mark);
         }
     }
@@ -2579,7 +2579,6 @@ impl Checker<'_> {
                             let s = match d {
                                 syntax::GenericArg::Type(t) => file.ast.ty(*t).span,
                                 syntax::GenericArg::Value(e) => file.ast.expr(*e).span,
-                                syntax::GenericArg::Angled { span, .. } => *span,
                                 syntax::GenericArg::Mode(_) | syntax::GenericArg::Effect(_, _) => {
                                     continue;
                                 }

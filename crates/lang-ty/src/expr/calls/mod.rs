@@ -927,7 +927,7 @@ impl Checker<'_> {
                             }
                         }
                     }
-                    Expr::Closure { .. } | Expr::Meta(_) | Expr::MetaBlock { .. } => {}
+                    Expr::Closure { .. } | Expr::Meta(_) => {}
                     _ => walk_expr(self, ast, id),
                 }
             }

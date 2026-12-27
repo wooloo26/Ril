@@ -38,7 +38,6 @@ impl<'a> Collector<'a> {
             | Expr::Unit
             | Expr::Quote(_)
             | Expr::Meta(_)
-            | Expr::MetaBlock { .. }
             | Expr::Accessor(_)
             | Expr::Hole => {}
             Expr::Interpolated(parts) => {

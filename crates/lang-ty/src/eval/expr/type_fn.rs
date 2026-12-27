@@ -232,13 +232,7 @@ impl Checker<'_> {
         for (idx, param) in value_params.iter().enumerate() {
             let val = if let Some(v) = values.get(idx) {
                 v.clone()
-            } else if let Some(
-                syntax::GenericArg::Value(def_expr)
-                | syntax::GenericArg::Angled {
-                    quote: def_expr, ..
-                },
-            ) = &param.default
-            {
+            } else if let Some(syntax::GenericArg::Value(def_expr)) = &param.default {
                 self.evaluate(&mut local, &mut Frame::default(), *def_expr, fuel)?
             } else {
                 return Err(nonstatic(span));
@@ -362,10 +356,7 @@ impl Checker<'_> {
             let mut vals = Vec::new();
             for arg in &angle_args {
                 match arg {
-                    syntax::GenericArg::Value(arg_expr)
-                    | syntax::GenericArg::Angled {
-                        quote: arg_expr, ..
-                    } => {
+                    syntax::GenericArg::Value(arg_expr) => {
                         vals.push(self.evaluate(env, slots, *arg_expr, fuel)?);
                     }
                     syntax::GenericArg::Type(ty_id)
@@ -425,13 +416,7 @@ impl Checker<'_> {
                 }
             }
             for (idx, param) in value_params.iter().enumerate() {
-                let val = if let Some(
-                    syntax::GenericArg::Value(arg_expr)
-                    | syntax::GenericArg::Angled {
-                        quote: arg_expr, ..
-                    },
-                ) = angle_args.get(idx)
-                {
+                let val = if let Some(syntax::GenericArg::Value(arg_expr)) = angle_args.get(idx) {
                     self.evaluate(env, slots, *arg_expr, fuel)?
                 } else if let Some(syntax::GenericArg::Type(ty_id)) = angle_args.get(idx)
                     && let Some((cid, cspan)) = self.constant_in_type_arg(env.ctx.file, *ty_id)
@@ -458,13 +443,7 @@ impl Checker<'_> {
                     })
                 {
                     Value::Type(Box::new(self.type_expr(env, *ty_id)))
-                } else if let Some(
-                    syntax::GenericArg::Value(def_expr)
-                    | syntax::GenericArg::Angled {
-                        quote: def_expr, ..
-                    },
-                ) = &param.default
-                {
+                } else if let Some(syntax::GenericArg::Value(def_expr)) = &param.default {
                     self.evaluate(&mut local, &mut Frame::default(), *def_expr, fuel)?
                 } else {
                     return Err(nonstatic(path.span));

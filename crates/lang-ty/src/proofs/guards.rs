@@ -53,10 +53,7 @@ impl Checker<'_> {
                 continue;
             }
             match angle_args.get(idx) {
-                Some(
-                    syntax::GenericArg::Value(expr)
-                    | syntax::GenericArg::Angled { quote: expr, .. },
-                ) => {
+                Some(syntax::GenericArg::Value(expr)) => {
                     *slot = Some(ProofAstArg::Expr(*expr));
                 }
                 Some(syntax::GenericArg::Type(ty_id)) => {
@@ -122,10 +119,7 @@ impl Checker<'_> {
                 .map(|s| s.arguments.as_slice())
                 .unwrap_or(&[]);
             let arg0 = match angle_args.first() {
-                Some(
-                    syntax::GenericArg::Value(expr)
-                    | syntax::GenericArg::Angled { quote: expr, .. },
-                ) => Some(ProofAstArg::Expr(*expr)),
+                Some(syntax::GenericArg::Value(expr)) => Some(ProofAstArg::Expr(*expr)),
                 Some(syntax::GenericArg::Type(ty_id)) => self
                     .constant_in_type_arg(file, *ty_id)
                     .map(|(cid, _)| ProofAstArg::ConstDef(cid)),
@@ -160,10 +154,7 @@ impl Checker<'_> {
                 continue;
             }
             match angle_args.get(idx) {
-                Some(
-                    syntax::GenericArg::Value(expr)
-                    | syntax::GenericArg::Angled { quote: expr, .. },
-                ) => {
+                Some(syntax::GenericArg::Value(expr)) => {
                     *slot = Some(ProofAstArg::Expr(*expr));
                 }
                 Some(syntax::GenericArg::Type(ty_id)) => {
@@ -441,9 +432,7 @@ impl Checker<'_> {
             Expr::Path(path) => {
                 for seg in &path.segments {
                     for arg in &seg.arguments {
-                        if let syntax::GenericArg::Value(e)
-                        | syntax::GenericArg::Angled { quote: e, .. } = arg
-                        {
+                        if let syntax::GenericArg::Value(e) = arg {
                             self.collect_pre_places_in_expr(env, *e, out);
                         }
                     }

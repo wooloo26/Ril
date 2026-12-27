@@ -525,7 +525,7 @@ impl UsageScan {
             Expr::Member { base, .. } | Expr::Raw { base, .. } => {
                 self.visit_expr(typed, ast, *base, non_plain_ctx);
             }
-            Expr::Cast { value, .. } | Expr::Meta(value) | Expr::MetaBlock { body: value, .. } => {
+            Expr::Cast { value, .. } | Expr::Meta(value) => {
                 self.visit_expr(typed, ast, *value, false);
             }
             Expr::Range { start, end, .. } => {

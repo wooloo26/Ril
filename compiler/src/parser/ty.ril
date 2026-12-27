@@ -700,16 +700,6 @@ fn parse_type_atom(pattern: bool) @Parser -> new !<TypeNode, Diagnostic> {
         }
         tok_txt == "fn" && pattern -> parse_callable_pattern()
         tok_txt == "type" -> parse_type_fn_type(pattern)
-        tok_txt == "<" && !pattern -> {
-            let _ = State::open_delim("<", ">", Layout::List)?
-            let value = ParseExpr::parse_expression(
-                1,
-                ExprContext::(.{ angle: true }),
-            )?
-            State::skip_lines()
-            State::close_delim(">")?
-            Ok(TypeNode::Unquote(value))
-        }
         tok_txt == "!" && State::at_glue(Kind::Bang, Kind::Lt) -> {
             let _ = State::open_result_angle()?
             let ok = parse_type_expr(pattern)?

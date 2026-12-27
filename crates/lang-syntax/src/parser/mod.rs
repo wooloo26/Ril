@@ -23,35 +23,17 @@ pub enum FileKind {
 
 /// Token-level detection of whether a source file defines a top-level ordinary `fn main`.
 ///
-/// Uses strongly-typed [`Kind`] so comments, string literals, nested blocks, signature `where`
-/// clauses (including callable types `fn(...) -> ...` and sum types inside `where`), and
-/// `meta fn main` are never confused with a top-level `fn main`.
+/// Uses strongly-typed [`Kind`] so comments, string literals, nested blocks, callable types
+/// (`fn(...) -> ...`), and `meta fn main` (including inside signature `where`) are never
+/// confused with a top-level `fn main`.
 pub fn infer_file_kind(source: &SourceFile, tokens: &[Token]) -> FileKind {
     let mut brace_depth = 0usize;
     let mut paren_depth = 0usize;
     let mut prev_was_meta = false;
-    let mut where_needs_body: Vec<bool> = Vec::new();
-    let mut saw_where_type_decl = false;
-    let mut i = 0usize;
-    while let Some(&tok) = tokens.get(i) {
+    for (i, &tok) in tokens.iter().enumerate() {
         let at_top = brace_depth == 0 && paren_depth == 0;
         match tok.kind {
-            Kind::Newline => {
-                prev_was_meta = false;
-                if at_top {
-                    saw_where_type_decl = false;
-                }
-            }
-            Kind::Semi => {
-                prev_was_meta = false;
-                if at_top {
-                    saw_where_type_decl = false;
-                }
-            }
             Kind::LParen | Kind::LBracket => {
-                if at_top {
-                    saw_where_type_decl = false;
-                }
                 paren_depth += 1;
                 prev_was_meta = false;
             }
@@ -59,20 +41,7 @@ pub fn infer_file_kind(source: &SourceFile, tokens: &[Token]) -> FileKind {
                 paren_depth = paren_depth.saturating_sub(1);
                 prev_was_meta = false;
             }
-            Kind::LBrace => {
-                if at_top && let Some(needs_body) = where_needs_body.last_mut() {
-                    if saw_where_type_decl {
-                        saw_where_type_decl = false;
-                    } else if *needs_body {
-                        *needs_body = false;
-                    } else {
-                        where_needs_body.pop();
-                    }
-                }
-                brace_depth += 1;
-                prev_was_meta = false;
-            }
-            Kind::DotLBrace => {
+            Kind::LBrace | Kind::DotLBrace => {
                 brace_depth += 1;
                 prev_was_meta = false;
             }
@@ -80,37 +49,14 @@ pub fn infer_file_kind(source: &SourceFile, tokens: &[Token]) -> FileKind {
                 brace_depth = brace_depth.saturating_sub(1);
                 prev_was_meta = false;
             }
-            Kind::Eq if at_top => {
-                saw_where_type_decl = false;
-                prev_was_meta = false;
-            }
-            Kind::Keyword(Kw::Where) if at_top => {
-                where_needs_body.push(false);
-                saw_where_type_decl = false;
-                prev_was_meta = false;
-            }
-            Kind::Keyword(Kw::Type) if at_top && !where_needs_body.is_empty() => {
-                saw_where_type_decl = true;
-                prev_was_meta = false;
-            }
             Kind::Keyword(Kw::Meta) if at_top => {
                 prev_was_meta = true;
             }
-            Kind::Keyword(Kw::Fn) if at_top => {
-                let next_is_value_name = tokens
-                    .get(i + 1)
-                    .is_some_and(|next| next.kind == Kind::Ident(IdentKind::Value));
-                if next_is_value_name {
-                    if let Some(needs_body) = where_needs_body.last_mut() {
-                        *needs_body = true;
-                        saw_where_type_decl = false;
-                    } else if !prev_was_meta
-                        && tokens
-                            .get(i + 1)
-                            .is_some_and(|next| next.text(source) == "main")
-                    {
-                        return FileKind::Executable;
-                    }
+            Kind::Keyword(Kw::Fn) if at_top && !prev_was_meta => {
+                if tokens.get(i + 1).is_some_and(|next| {
+                    next.kind == Kind::Ident(IdentKind::Value) && next.text(source) == "main"
+                }) {
+                    return FileKind::Executable;
                 }
                 prev_was_meta = false;
             }
@@ -118,7 +64,6 @@ pub fn infer_file_kind(source: &SourceFile, tokens: &[Token]) -> FileKind {
                 prev_was_meta = false;
             }
         }
-        i += 1;
     }
     FileKind::Module
 }
@@ -142,7 +87,6 @@ pub fn parse(file: &SourceFile, tokens: &[Token], kind: FileKind) -> Result<Ast>
         recover: false,
         allow_record_field_vis: false,
         diagnostics: Vec::new(),
-        angled_arg_memo: std::collections::HashMap::new(),
     };
     parser.ast.items = parser.sequence(
         None,
@@ -168,7 +112,6 @@ pub fn parse_with_recovery(file: &SourceFile, tokens: &[Token], kind: FileKind) 
         recover: true,
         allow_record_field_vis: false,
         diagnostics: Vec::new(),
-        angled_arg_memo: std::collections::HashMap::new(),
     };
     let context = if kind == FileKind::Snippet {
         decl::Context::Snippet
@@ -243,15 +186,6 @@ impl<'a> Lookahead<'a> {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct CursorCheckpoint {
-    pos: usize,
-    last: Span,
-    delimiters: usize,
-    diagnostics: usize,
-    recover: bool,
-}
-
-#[derive(Clone, Copy)]
 pub(super) struct AstCheckpoint {
     pos: usize,
     last: Span,
@@ -286,7 +220,6 @@ struct Parser<'a> {
     recover: bool,
     allow_record_field_vis: bool,
     diagnostics: Vec<Diagnostic>,
-    angled_arg_memo: std::collections::HashMap<usize, (crate::syntax::GenericArg, usize, Span)>,
 }
 
 impl<'a> Parser<'a> {
@@ -398,26 +331,6 @@ impl<'a> Parser<'a> {
         Ok((mode, mode_span, pattern, source))
     }
 
-    fn cursor_checkpoint(&mut self) -> CursorCheckpoint {
-        let cp = CursorCheckpoint {
-            pos: self.pos,
-            last: self.last,
-            delimiters: self.delimiters.len(),
-            diagnostics: self.diagnostics.len(),
-            recover: self.recover,
-        };
-        self.recover = false;
-        cp
-    }
-
-    fn rewind_cursor(&mut self, cp: CursorCheckpoint) {
-        self.pos = cp.pos;
-        self.last = cp.last;
-        self.delimiters.truncate(cp.delimiters);
-        self.diagnostics.truncate(cp.diagnostics);
-        self.recover = cp.recover;
-    }
-
     fn checkpoint(&mut self) -> AstCheckpoint {
         let cp = AstCheckpoint {
             pos: self.pos,
@@ -442,7 +355,6 @@ impl<'a> Parser<'a> {
         self.ast.truncate(cp.ast);
         self.diagnostics.truncate(cp.diagnostics);
         self.recover = cp.recover;
-        self.angled_arg_memo.clear();
     }
 
     fn current(&self) -> Token {
@@ -1086,7 +998,8 @@ mod tests {
         }
         for module in [
             "meta fn main() -> () {}\n",
-            "fn f() -> int where fn main() -> int { 1 } { main() }\n",
+            "fn f() -> int where meta fn main() -> int { 1 } { 1 }\n",
+            "fn f() -> int { main() where fn main() -> int { 1 } }\n",
             "sub Inner { fn main() -> () {} }\n",
         ] {
             let src =

@@ -364,11 +364,7 @@ impl Walk<'_> {
                 self.ty(bound);
             }
             if let Some(default) = &param.default {
-                let expects_value = param
-                    .name
-                    .value
-                    .starts_with(|c: char| c.is_ascii_lowercase() || c == '_');
-                self.argument_with_kind(default, Some(expects_value));
+                self.argument(default);
             }
         }
     }

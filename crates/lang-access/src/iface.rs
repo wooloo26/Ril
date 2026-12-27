@@ -991,6 +991,9 @@ fn declaration_source(
                 StmtKind::Sub { items, .. } => {
                     omit_bodies(file_text, ast, hir, items, replacements, blobs);
                 }
+                StmtKind::Expr(_) => {
+                    replacements.push((stmt.span, String::new()));
+                }
                 StmtKind::ForeignUse { .. } if stmt.value.visibility != Visibility::Public => {
                     replacements.push((stmt.span, String::new()));
                 }
@@ -1117,9 +1120,7 @@ fn generics(program: &TypedProgram, ast: &Ast, params: &[GenericParam]) -> Vec<G
                 GenericArg::Type(ty) => fingerprint(program, ast.ty(*ty).span),
                 GenericArg::Value(expr) => fingerprint(program, ast.expr(*expr).span),
                 GenericArg::Mode(storage) => format!("{:?} {}", storage.mode, storage.variable),
-                GenericArg::Effect(_, span) | GenericArg::Angled { span, .. } => {
-                    fingerprint(program, *span)
-                }
+                GenericArg::Effect(_, span) => fingerprint(program, *span),
             });
             Generic {
                 name: param.name.value.clone(),

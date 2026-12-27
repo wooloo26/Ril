@@ -766,6 +766,39 @@ impl Checker<'_> {
         collector.visit_stmt_list(ast, helpers);
     }
 
+    pub(crate) fn top_level_statement(&mut self, env: &mut Env, item: StmtId) {
+        let node = self.ast(env.ctx.file).stmt(item);
+        if let StmtKind::Expr(expr) = &node.value.kind {
+            let expr_node = self.ast(env.ctx.file).expr(*expr);
+            let expr_span = expr_node.span;
+            let eval_target = match &expr_node.value {
+                syntax::Expr::Meta(inner) => Some(*inner),
+                syntax::Expr::If { is_meta: true, .. }
+                | syntax::Expr::Match { is_meta: true, .. } => Some(*expr),
+                _ => None,
+            };
+            if let Some(target) = eval_target {
+                let mut local = Box::new(env.clone());
+                local.ctx.phase = Phase::MetaValue;
+                local.flags.static_boundary = Some(expr_span);
+                local.clear_effects_seen();
+                let _ = self.expr(&mut local, target, None);
+                if !env.flags.shadow && local.has_effects_seen() {
+                    self.error(
+                        Code::E0810,
+                        expr_span,
+                        "compile-time meta expression cannot perform runtime effects",
+                    );
+                }
+                if !env.flags.shadow {
+                    self.stage_static_expr(&local, target, expr_span);
+                }
+                return;
+            }
+        }
+        let _ = self.statement(env, item, false);
+    }
+
     pub(crate) fn statement(&mut self, env: &mut Env, item: StmtId, _tail: bool) -> Ty {
         let node = self.ast(env.ctx.file).stmt(item);
         if !node.value.attrs.is_empty() {
@@ -1143,7 +1176,7 @@ impl Checker<'_> {
                     let mut sub = Env::new(env.ctx.file, scope);
                     for &item in items {
                         let infer_mark = self.pending_infer_checks.len();
-                        self.statement(&mut sub, item, false);
+                        self.top_level_statement(&mut sub, item);
                         self.drain_pending_infer_checks(infer_mark);
                     }
                 }
@@ -3027,8 +3060,7 @@ impl Checker<'_> {
     ) -> bool {
         let ast = self.ast(file);
         match &ast.ty(ty_id).value {
-            syntax::Type::Unquote(_)
-            | syntax::Type::Project { .. }
+            syntax::Type::Project { .. }
             | syntax::Type::Raw(_)
             | syntax::Type::Mapped { .. }
             | syntax::Type::MappedTuple { .. }
@@ -3039,6 +3071,9 @@ impl Checker<'_> {
                         return true;
                     }
                     let def = self.hir.definition(id);
+                    if def.kind == DefinitionKind::Local {
+                        return true;
+                    }
                     if let Some(stmt) = def.stmt
                         && let StmtKind::Type(decl) =
                             &self.ast(def.name.span.file).stmt(stmt).value.kind

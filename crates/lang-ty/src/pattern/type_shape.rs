@@ -204,9 +204,7 @@ impl Checker<'_> {
                     seg.arguments.iter().any(|arg| match arg {
                         GenericArg::Type(ty) => self.is_pattern_only_type(env, *ty),
                         GenericArg::Mode(storage) => storage.bind_mode || storage.bind_slot,
-                        GenericArg::Value(_)
-                        | GenericArg::Effect(..)
-                        | GenericArg::Angled { .. } => false,
+                        GenericArg::Value(_) | GenericArg::Effect(..) => false,
                     })
                 })
             }
@@ -259,9 +257,7 @@ impl Checker<'_> {
                     seg.arguments.iter().all(|arg| match arg {
                         GenericArg::Type(ty) => self.is_reifiable_pattern_type(env, *ty),
                         GenericArg::Mode(storage) => !storage.bind_mode && !storage.bind_slot,
-                        GenericArg::Value(_)
-                        | GenericArg::Effect(..)
-                        | GenericArg::Angled { .. } => true,
+                        GenericArg::Value(_) | GenericArg::Effect(..) => true,
                     })
                 })
             }
@@ -540,19 +536,6 @@ impl Checker<'_> {
                             GenericArg::Value(expr) => {
                                 format!("val:{}", self.ast(env.ctx.file).expr(*expr).span.start)
                             }
-                            GenericArg::Angled {
-                                unquote,
-                                quote,
-                                span,
-                            } => match self.hir.angled_arg_kind(*span) {
-                                Some(lang_hir::AngledKind::Quote) => {
-                                    format!(
-                                        "val:{}",
-                                        self.ast(env.ctx.file).expr(*quote).span.start
-                                    )
-                                }
-                                _ => self.type_pattern_shape_key(env, *unquote),
-                            },
                         })
                         .collect();
                     format!("{name}<{}>", rendered.join(", "))

@@ -5,7 +5,7 @@ use crate::{
     syntax::{Expr, LiteralKind, Mode, Storage, SumVariantPattern, Type},
 };
 
-use super::super::{Angle, Layout, Parser, Result, expr::ExprContext};
+use super::super::{Angle, Layout, Parser, Result};
 
 impl Parser<'_> {
     pub(super) fn type_atom(&mut self, pattern: bool) -> Result<Type> {
@@ -25,19 +25,6 @@ impl Parser<'_> {
             }
             "fn" if pattern => self.callable_pattern()?,
             "type" => self.type_fn_type(pattern)?,
-            "<" if !pattern => {
-                self.open("<", ">", Layout::List)?;
-                let value = self.expression(
-                    1,
-                    ExprContext {
-                        angle: true,
-                        ..ExprContext::default()
-                    },
-                )?;
-                self.skip_lines();
-                self.close(">")?;
-                Type::Unquote(value)
-            }
             "!" if self.at_glue(Kind::Bang, Kind::Lt) => {
                 self.open_result_angle()?;
                 let ok = self.type_expr(pattern)?;

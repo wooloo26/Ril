@@ -230,27 +230,6 @@ impl Walk<'_> {
                 self.recurs = prev_recurs;
                 self.funcs = prev_funcs;
             }
-            Expr::MetaBlock { deps, body } => {
-                for dep in deps {
-                    let path = lang_syntax::syntax::Path {
-                        segments: vec![lang_syntax::syntax::Segment {
-                            name: dep.clone(),
-                            arguments: Vec::new(),
-                        }],
-                        span: dep.span,
-                    };
-                    self.path(&path);
-                }
-                let prev_funcs = std::mem::take(&mut self.funcs);
-                let prev_recurs = std::mem::take(&mut self.recurs);
-                let prev_top = std::mem::replace(&mut self.fn_top_block, false);
-                self.in_barrier += 1;
-                self.expr(*body);
-                self.in_barrier -= 1;
-                self.fn_top_block = prev_top;
-                self.recurs = prev_recurs;
-                self.funcs = prev_funcs;
-            }
             Expr::If {
                 condition, yes, no, ..
             } => {
@@ -614,10 +593,7 @@ impl Walk<'_> {
                             }
                         }
                     }
-                    Expr::Closure { .. }
-                    | Expr::Meta(_)
-                    | Expr::MetaBlock { .. }
-                    | Expr::Quote(_) => {}
+                    Expr::Closure { .. } | Expr::Meta(_) | Expr::Quote(_) => {}
                     _ => {
                         let prev = std::mem::replace(&mut self.in_tail, false);
                         walk_expr(self, ast, id);

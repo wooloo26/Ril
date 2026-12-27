@@ -216,8 +216,7 @@ fn collect_where_helper_groups_expr(
         | Expr::Raw { base: value, .. }
         | Expr::Cast { value, .. }
         | Expr::Member { base: value, .. }
-        | Expr::Meta(value)
-        | Expr::MetaBlock { body: value, .. } => {
+        | Expr::Meta(value) => {
             collect_where_helper_groups_expr(index, ast, *value, visible_locals, out);
         }
         Expr::Index {

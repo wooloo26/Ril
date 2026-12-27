@@ -1,4 +1,4 @@
-use lang_source::{diag::Code, span::Span};
+use lang_source::diag::Code;
 
 use crate::{
     lexer::{IdentKind, Kind, Kw, Word},
@@ -485,139 +485,20 @@ impl Parser<'_> {
         {
             return Ok(GenericArg::Mode(self.storage(false)?));
         }
-        // A committed argument can be type or expression syntax. A full type ending at
-        // the list separator is retained as such; static kind checking resolves names.
-        let cp = self.checkpoint();
-        if self.at_kind(Kind::Lt) {
-            let start_pos = self.pos;
-            if let Some((arg, end_pos, end_last)) = self.angled_arg_memo.get(&start_pos).cloned() {
-                self.pos = end_pos;
-                self.last = end_last;
-                self.commit(cp);
-                return Ok(arg);
-            }
-            let start_span = self.current().span;
-            // 1. Try parsing `<inner_ty>` as a standalone Quote argument.
-            let mut quote_parsed: Option<(TypeId, ExprId, usize, Span)> = None;
-            let quote_cp = self.cursor_checkpoint();
-            if self.open("<", ">", Layout::List).is_ok() {
-                self.skip_lines();
-                if let Ok(inner_ty) = self.type_set(false) {
-                    self.skip_lines();
-                    if self.at_end(">") && self.close(">").is_ok() {
-                        let end_span = start_span.join(self.last);
-                        let after_pos = self.pos;
-                        let after_last = self.last;
-                        self.skip_lines();
-                        if self.is(",") || self.is("->") || self.at_end(">") {
-                            let quote_expr = self.ast.add_expr(end_span, Expr::Quote(inner_ty));
-                            quote_parsed = Some((inner_ty, quote_expr, after_pos, after_last));
-                        }
-                    }
-                }
-            }
-            self.rewind_cursor(quote_cp);
-
-            // Non-ambiguous type syntax (`<int>`, `<1>`, `<.{ ... }>`, `<0..n>`, `<fn() -> int>`, etc.)
-            // cannot evaluate to a `Type<U>` expression; emit `GenericArg::Value(Quote)` directly.
-            if let Some((inner_ty, quote_expr, end_pos, end_last)) = quote_parsed
-                && !self.can_also_be_type_value_expr(inner_ty)
-            {
-                self.pos = end_pos;
-                self.last = end_last;
-                self.commit(cp);
-                let arg = GenericArg::Value(quote_expr);
-                self.angled_arg_memo
-                    .insert(start_pos, (arg.clone(), end_pos, end_last));
-                return Ok(arg);
-            }
-
-            // 2. Try parsing `<inner_expr>` as a standalone `Type::Unquote` argument.
-            let mut unquote_parsed: Option<(TypeId, usize, Span)> = None;
-            let unq_cp = self.cursor_checkpoint();
-            if self.open("<", ">", Layout::List).is_ok()
-                && let Ok(inner_expr) = self.expression(
-                    1,
-                    ExprContext {
-                        angle: true,
-                        ..ExprContext::default()
-                    },
-                )
+        // A committed argument can be type or expression syntax. `<...>` is unidirectional
+        // type quotation (`Expr::Quote`) and always parses via expression syntax.
+        if !self.at_kind(Kind::Lt) {
+            let cp = self.checkpoint();
+            if !matches!(self.current().kind, Kind::Ident(IdentKind::Value))
+                && let Ok(ty) = self.ty()
+                && !self.is_likely_value_expr_type(ty)
             {
                 self.skip_lines();
-                if self.at_end(">") && self.close(">").is_ok() {
-                    let end_span = start_span.join(self.last);
-                    let after_pos = self.pos;
-                    let after_last = self.last;
-                    self.skip_lines();
-                    if self.is(",") || self.is("->") || self.at_end(">") {
-                        let unq_ty = self.ast.add_ty(end_span, Type::Unquote(inner_expr));
-                        unquote_parsed = Some((unq_ty, after_pos, after_last));
-                    }
+                if self.is(",") || self.is("->") || self.at_end(">") {
+                    self.commit(cp);
+                    return Ok(GenericArg::Type(ty));
                 }
             }
-            self.rewind_cursor(unq_cp);
-
-            match (quote_parsed, unquote_parsed) {
-                (Some((_, quote_expr, q_pos, _)), Some((unq_ty, u_pos, u_last)))
-                    if q_pos == u_pos =>
-                {
-                    let span = start_span.join(u_last);
-                    self.pos = u_pos;
-                    self.last = u_last;
-                    self.commit(cp);
-                    let arg = GenericArg::Angled {
-                        unquote: unq_ty,
-                        quote: quote_expr,
-                        span,
-                    };
-                    self.angled_arg_memo
-                        .insert(start_pos, (arg.clone(), u_pos, u_last));
-                    return Ok(arg);
-                }
-                (Some((_, quote_expr, q_pos, q_last)), None) => {
-                    self.pos = q_pos;
-                    self.last = q_last;
-                    self.commit(cp);
-                    let arg = GenericArg::Value(quote_expr);
-                    self.angled_arg_memo
-                        .insert(start_pos, (arg.clone(), q_pos, q_last));
-                    return Ok(arg);
-                }
-                (_, Some((unq_ty, u_pos, u_last))) => {
-                    self.pos = u_pos;
-                    self.last = u_last;
-                    self.commit(cp);
-                    let arg = GenericArg::Type(unq_ty);
-                    self.angled_arg_memo
-                        .insert(start_pos, (arg.clone(), u_pos, u_last));
-                    return Ok(arg);
-                }
-                (None, None) => {
-                    // Trailing continuation after `>` (e.g. `<tv>.x`, `<tv>._`, `<tv> |> P`, `<tv> | str`, `<int> == <str>`).
-                    self.rollback(cp);
-                    let ty_cp = self.checkpoint();
-                    if let Ok(ty) = self.ty() {
-                        self.skip_lines();
-                        if self.is(",") || self.is("->") || self.at_end(">") {
-                            self.commit(ty_cp);
-                            return Ok(GenericArg::Type(ty));
-                        }
-                    }
-                    self.rollback(ty_cp);
-                }
-            }
-        } else if !matches!(self.current().kind, Kind::Ident(IdentKind::Value))
-            && let Ok(ty) = self.ty()
-            && !self.is_likely_value_expr_type(ty)
-        {
-            self.skip_lines();
-            if self.is(",") || self.is("->") || self.at_end(">") {
-                self.commit(cp);
-                return Ok(GenericArg::Type(ty));
-            }
-            self.rollback(cp);
-        } else {
             self.rollback(cp);
         }
         let value = if matches!(self.current().kind, Kind::DotDot | Kind::DotDotEq) {
@@ -651,25 +532,6 @@ impl Parser<'_> {
             )?
         };
         Ok(GenericArg::Value(value))
-    }
-
-    /// Reports whether `id` (already parsed inside `<...>`) could also legitimately evaluate
-    /// as an expression of type `Type<U>` (e.g. a local/const/path/projection/unquote), requiring
-    /// type-directed `GenericArg::Angled` disambiguation rather than an immediate `Expr::Quote`.
-    pub(super) fn can_also_be_type_value_expr(&self, id: TypeId) -> bool {
-        match &self.ast.ty(id).value {
-            Type::StaticExpr(_) | Type::Unquote(_) | Type::Project { .. } | Type::Raw(_) => true,
-            Type::Named(path) => !matches!(
-                path.segments.as_slice(),
-                [seg]
-                    if seg.arguments.is_empty()
-                        && matches!(
-                            seg.name.value.as_str(),
-                            "bool" | "int" | "f32" | "f64" | "str" | "bytes" | "never"
-                        )
-            ),
-            _ => false,
-        }
     }
 
     /// Parses optional storage/mode modifiers between `->` and `(key):` in mapped records

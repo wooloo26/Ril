@@ -78,23 +78,12 @@ pub fn infer_file_kind(source: SourceFile, via tokens: []Token) -> FileKind {
     var brace_depth = 0
     var paren_depth = 0
     var prev_was_meta = false
-    let mut where_needs_body: []bool = []
-    var saw_where_type_decl = false
     let n = len(tokens)
     recur in(let i, 0..n) {
         let tok = tokens[i]
         let at_top = brace_depth == 0 && paren_depth == 0
         match tok.kind {
-            Kind::Newline | Kind::Semi -> {
-                prev_was_meta = false
-                if at_top {
-                    saw_where_type_decl = false
-                }
-            }
             Kind::LeftParen | Kind::LeftBracket -> {
-                if at_top {
-                    saw_where_type_decl = false
-                }
                 paren_depth += 1
                 prev_was_meta = false
             }
@@ -104,25 +93,7 @@ pub fn infer_file_kind(source: SourceFile, via tokens: []Token) -> FileKind {
                 }
                 prev_was_meta = false
             }
-            Kind::LeftBrace -> {
-                let wn = len(ref where_needs_body)
-                if at_top && wn > 0 {
-                    match {
-                        saw_where_type_decl -> {
-                            saw_where_type_decl = false
-                        }
-                        where_needs_body[wn - 1] -> {
-                            where_needs_body[wn - 1] = false
-                        }
-                        _ -> {
-                            let _ = Array::pop(mut where_needs_body)
-                        }
-                    }
-                }
-                brace_depth += 1
-                prev_was_meta = false
-            }
-            Kind::DotLeftBrace -> {
+            Kind::LeftBrace | Kind::DotLeftBrace -> {
                 brace_depth += 1
                 prev_was_meta = false
             }
@@ -132,35 +103,13 @@ pub fn infer_file_kind(source: SourceFile, via tokens: []Token) -> FileKind {
                 }
                 prev_was_meta = false
             }
-            Kind::Eq if at_top -> {
-                saw_where_type_decl = false
-                prev_was_meta = false
-            }
-            Kind::Keyword(Kw::Where) if at_top -> {
-                Array::push(mut where_needs_body, false)
-                saw_where_type_decl = false
-                prev_was_meta = false
-            }
-            Kind::Keyword(Kw::TypeKw) if at_top && len(ref where_needs_body) > 0 -> {
-                saw_where_type_decl = true
-                prev_was_meta = false
-            }
             Kind::Keyword(Kw::Meta) if at_top -> {
                 prev_was_meta = true
             }
-            Kind::Keyword(Kw::Fn) if at_top -> {
-                if i + 1 < n && tokens[i + 1].kind == Kind::Ident(IdentKind::Value) {
-                    let wn = len(ref where_needs_body)
-                    match {
-                        wn > 0 -> {
-                            where_needs_body[wn - 1] = true
-                            saw_where_type_decl = false
-                        }
-                        !prev_was_meta &&
-                            Token::token_text(source, tokens[i + 1]) ==
-                                "main" -> return FileKind::Executable
-                        _ -> ()
-                    }
+            Kind::Keyword(Kw::Fn) if at_top && !prev_was_meta -> {
+                if i + 1 < n && tokens[i + 1].kind == Kind::Ident(IdentKind::Value) &&
+                    Token::token_text(source, tokens[i + 1]) == "main" {
+                    return FileKind::Executable
                 }
                 prev_was_meta = false
             }

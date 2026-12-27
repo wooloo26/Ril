@@ -10,7 +10,7 @@ use pkg/diag
 use pkg/diag::(Code, Diagnostic)
 use pkg/parser/parse_expr
 use pkg/parser/state
-use pkg/parser/state::(Angle, AngledArgEntry, ExprContext, Layout, Parser)
+use pkg/parser/state::(Angle, ExprContext, Layout, Parser)
 use pkg/parser/ty
 use pkg/spans
 use pkg/spans::(Span)
@@ -558,25 +558,6 @@ fn path_last_is_value_or_const(path: Path) -> bool {
     Token::word_kind(path.segments[n - 1].name.value) == Some(Word::Value)
 }
 
-fn can_also_be_type_value_expr(id: TypeId) @Parser -> bool {
-    match Parser::ty(id).value {
-        TypeNode::StaticExpr(_) | TypeNode::Unquote(_) | TypeNode::Project(..) | TypeNode::Raw(_) ->
-            true
-        TypeNode::Named(path) -> {
-            let segs = path.segments
-            if len(segs) == 1 && len(segs[0].arguments) == 0 {
-                let n = segs[0].name.value
-                n != "bool" && n != "int" && n != "f32" && n != "f64" && n != "str" &&
-                    n != "bytes" &&
-                    n != "never"
-            } else {
-                true
-            }
-        }
-        _ -> false
-    }
-}
-
 fn is_likely_value_expr_type(id: TypeId) @Parser -> bool {
     match Parser::ty(id).value {
         TypeNode::LiteralTy(_) | TypeNode::StaticExpr(_) | TypeNode::RangeTy(..) -> true
@@ -676,131 +657,9 @@ fn at_generic_arg_delim() @Parser -> bool {
     State::is_text(",") || State::is_text("->") || State::at_end(">")
 }
 
-fn try_parse_angled_generic_arg() @Parser -> new ?GenericArg {
-    let cp = State::checkpoint()
-    let start_pos = Parser::pos()
-    if let Some(entry) = State::get_angled_arg_memo(start_pos) {
-        Parser::set_pos(entry.end_pos)
-        Parser::set_last(entry.end_last)
-        State::commit(cp)
-        return Some(entry.arg)
-    }
-    let start_span = State::cur_span()
-    -- 1. Try parsing `<inner_ty>` as a standalone Quote argument.
-    var quote_parsed: ?(TypeId, ExprId, int, Span) = None
-    let quote_cp = State::cursor_checkpoint()
-    if let Ok(_) = State::open_delim("<", ">", Layout::List) {
-        State::skip_lines()
-        if let Ok(inner_ty) = Ty::parse_ty() {
-            State::skip_lines()
-            if State::at_end(">") && let Ok(_) = State::close_delim(">") {
-                let end_span = State::join_last(start_span)
-                let after_pos = Parser::pos()
-                let after_last = Parser::last()
-                State::skip_lines()
-                if at_generic_arg_delim() {
-                    let quote_expr = Parser::add_expr(end_span, Expr::Quote(inner_ty))
-                    quote_parsed = Some(inner_ty, quote_expr, after_pos, after_last)
-                }
-            }
-        }
-    }
-    State::rewind_cursor(quote_cp)
-
-    if let Some(inner_ty, quote_expr, end_pos, end_last) = quote_parsed &&
-        !can_also_be_type_value_expr(inner_ty) {
-        Parser::set_pos(end_pos)
-        Parser::set_last(end_last)
-        State::commit(cp)
-        let arg = GenericArg::ValueArg(quote_expr)
-        State::set_angled_arg_memo(start_pos, AngledArgEntry::(.{ arg, end_pos, end_last }))
-        return Some(arg)
-    }
-
-    -- 2. Try parsing `<inner_expr>` as a standalone `TypeNode::Unquote` argument.
-    var unquote_parsed: ?(TypeId, int, Span) = None
-    let unq_cp = State::cursor_checkpoint()
-    if let Ok(_) = State::open_delim("<", ">", Layout::List) &&
-        let Ok(inner_expr) = ParseExpr::parse_expression(1, ExprContext::(.{ angle: true })) {
-        State::skip_lines()
-        if State::at_end(">") && let Ok(_) = State::close_delim(">") {
-            let end_span = State::join_last(start_span)
-            let after_pos = Parser::pos()
-            let after_last = Parser::last()
-            State::skip_lines()
-            if at_generic_arg_delim() {
-                let unq_ty = Parser::add_ty(end_span, TypeNode::Unquote(inner_expr))
-                unquote_parsed = Some(unq_ty, after_pos, after_last)
-            }
-        }
-    }
-    State::rewind_cursor(unq_cp)
-
-    match (quote_parsed, unquote_parsed) {
-        (Some(_, quote_expr, q_pos, _), Some(unq_ty, u_pos, u_last)) ->
-            if q_pos == u_pos {
-                let sp = Spans::join(start_span, u_last)
-                Parser::set_pos(u_pos)
-                Parser::set_last(u_last)
-                State::commit(cp)
-                let arg = GenericArg::AngledArg(unq_ty, quote_expr, sp)
-                State::set_angled_arg_memo(
-                    start_pos,
-                    AngledArgEntry::(.{ arg, end_pos: u_pos, end_last: u_last }),
-                )
-                Some(arg)
-            } else {
-                Parser::set_pos(u_pos)
-                Parser::set_last(u_last)
-                State::commit(cp)
-                let arg = GenericArg::TypeArg(unq_ty)
-                State::set_angled_arg_memo(
-                    start_pos,
-                    AngledArgEntry::(.{ arg, end_pos: u_pos, end_last: u_last }),
-                )
-                Some(arg)
-            }
-        (Some(_, quote_expr, q_pos, q_last), None) -> {
-            Parser::set_pos(q_pos)
-            Parser::set_last(q_last)
-            State::commit(cp)
-            let arg = GenericArg::ValueArg(quote_expr)
-            State::set_angled_arg_memo(
-                start_pos,
-                AngledArgEntry::(.{ arg, end_pos: q_pos, end_last: q_last }),
-            )
-            Some(arg)
-        }
-        (None, Some(unq_ty, u_pos, u_last)) -> {
-            Parser::set_pos(u_pos)
-            Parser::set_last(u_last)
-            State::commit(cp)
-            let arg = GenericArg::TypeArg(unq_ty)
-            State::set_angled_arg_memo(
-                start_pos,
-                AngledArgEntry::(.{ arg, end_pos: u_pos, end_last: u_last }),
-            )
-            Some(arg)
-        }
-        (None, None) -> {
-            State::rollback(cp)
-            let ty_cp = State::checkpoint()
-            if let Ok(ty) = Ty::parse_ty() {
-                State::skip_lines()
-                if at_generic_arg_delim() {
-                    State::commit(ty_cp)
-                    return Some(GenericArg::TypeArg(ty))
-                }
-            }
-            State::rollback(ty_cp)
-            None
-        }
-    }
-}
-
 fn try_parse_type_generic_arg() @Parser -> new ?GenericArg {
     if State::at_kind(Kind::Lt) {
-        return try_parse_angled_generic_arg()
+        return None
     }
     let cp = State::checkpoint()
     let cur_k = State::current().kind

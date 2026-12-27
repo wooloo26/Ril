@@ -123,34 +123,6 @@ pub fn is_range_pattern() @Parser -> bool {
     }
 }
 
--- Reports whether `(` at `lparen_pos` closes immediately before `{` (identifying `meta(deps) { ... }`).
-pub fn meta_paren_followed_by_brace(lparen_pos: int) @Parser -> bool {
-    if kind_at(lparen_pos) != Some(Kind::LeftParen) {
-        return false
-    }
-    let toks = Parser::tokens()
-    let total = len(toks)
-    let start = if lparen_pos < 0 { 0 } else { lparen_pos }
-    recur start..total as idx, 0 as depth {
-        match toks[idx].kind {
-            Kind::LeftParen -> recur(idx + 1, depth + 1)
-            Kind::RightParen -> {
-                let next_depth = if depth > 0 { depth - 1 } else { 0 }
-                if next_depth == 0 {
-                    let after = State::skip_newlines_from(idx + 1)
-                    kind_at(after) == Some(Kind::LeftBrace)
-                } else {
-                    recur(idx + 1, next_depth)
-                }
-            }
-            Kind::Eof -> false
-            _ -> recur(idx + 1, depth)
-        }
-    } else {
-        false
-    }
-}
-
 fn skip_angle_group(start: int) @Parser -> int {
     let toks = Parser::tokens()
     let total = len(toks)

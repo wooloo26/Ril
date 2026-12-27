@@ -81,7 +81,7 @@ impl Checker<'_> {
                             }
                         }
                     }
-                    Expr::Closure { .. } | Expr::Meta(_) | Expr::MetaBlock { .. } => {}
+                    Expr::Closure { .. } | Expr::Meta(_) => {}
                     _ => walk_expr(self, ast, id),
                 }
             }
@@ -183,7 +183,7 @@ impl Checker<'_> {
 
             fn visit_expr(&mut self, ast: &'ast syntax::Ast, id: ExprId) {
                 match &ast.expr(id).value {
-                    Expr::Closure { .. } | Expr::Meta(_) | Expr::MetaBlock { .. } => {}
+                    Expr::Closure { .. } | Expr::Meta(_) => {}
                     Expr::RecurLoop { inits, exit, .. } => {
                         for init in inits {
                             self.visit_expr(ast, init.value);

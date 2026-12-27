@@ -172,9 +172,9 @@ use std/testing::assert
             Code::E0810,
         ),
         (
-            "fn main() -> () { let _ = meta(1 + 2) }\n",
+            "meta(1)\nlet X = 1\nfn main() -> () {}\n",
             Stage::Parse,
-            Code::E0120,
+            Code::E0708,
         ),
         (
             "fn f(x: int) -> int { meta { if false { x } else { 1 } } }\nfn main() -> () {}\n",

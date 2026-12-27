@@ -178,10 +178,7 @@ pub(in crate::passes::typed) fn check_recur_lints(
             Expr::RecurLoop { exit: Some(e), .. } => {
                 collect_jumps(typed, ast, *e, out);
             }
-            Expr::RecurLoop { exit: None, .. }
-            | Expr::Closure { .. }
-            | Expr::Meta(_)
-            | Expr::MetaBlock { .. } => {}
+            Expr::RecurLoop { exit: None, .. } | Expr::Closure { .. } | Expr::Meta(_) => {}
             Expr::Derive { base, body, .. } => {
                 collect_jumps(typed, ast, *base, out);
                 collect_jumps(typed, ast, *body, out);

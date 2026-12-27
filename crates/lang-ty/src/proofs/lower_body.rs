@@ -254,9 +254,13 @@ impl Checker<'_> {
         stack: &mut HashSet<DefinitionId>,
     ) -> Result<Option<TfLocal>, LowerError> {
         match arg {
-            syntax::GenericArg::Value(expr) | syntax::GenericArg::Angled { quote: expr, .. } => Ok(
-                Some(self.lower_tf_arg_with_types(file, *expr, locals, type_bindings, stack)?),
-            ),
+            syntax::GenericArg::Value(expr) => Ok(Some(self.lower_tf_arg_with_types(
+                file,
+                *expr,
+                locals,
+                type_bindings,
+                stack,
+            )?)),
             syntax::GenericArg::Type(ty_id) => {
                 if let Some((cid, _)) = self.constant_in_type_arg(file, *ty_id)
                     && let Some(val) = self.static_constant_value(cid)

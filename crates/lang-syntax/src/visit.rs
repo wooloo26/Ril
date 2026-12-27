@@ -545,7 +545,7 @@ pub fn walk_expr<'ast, V: AstVisitor<'ast> + ?Sized>(v: &mut V, ast: &'ast Ast, 
             }
         }
         Expr::Quote(ty) => v.visit_ty(ast, *ty),
-        Expr::Meta(body) | Expr::MetaBlock { deps: _, body } => v.visit_expr(ast, *body),
+        Expr::Meta(body) => v.visit_expr(ast, *body),
         Expr::If {
             is_meta: _,
             condition,
@@ -723,7 +723,7 @@ pub fn walk_ty<'ast, V: AstVisitor<'ast> + ?Sized>(v: &mut V, ast: &'ast Ast, id
             v.visit_obligations(ast, obligations);
             v.visit_ty(ast, *result);
         }
-        Type::Unquote(expr) | Type::StaticExpr(expr) => v.visit_expr(ast, *expr),
+        Type::StaticExpr(expr) => v.visit_expr(ast, *expr),
         Type::Project { base, field } => {
             v.visit_ty(ast, *base);
             v.visit_member(ast, field);
@@ -915,10 +915,6 @@ pub fn walk_generic_arg<'ast, V: AstVisitor<'ast> + ?Sized>(
             for path in paths {
                 v.visit_path(ast, path);
             }
-        }
-        GenericArg::Angled { unquote, quote, .. } => {
-            v.visit_ty(ast, *unquote);
-            v.visit_expr(ast, *quote);
         }
     }
 }

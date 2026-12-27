@@ -16,7 +16,6 @@ use pkg/ast/nodes::(
     MatchArm,
     RecurArg,
     RecurInit,
-    RefinementPred,
     Stmt,
     StmtKind,
     WhereProof,
@@ -27,11 +26,10 @@ use pkg/diag::(Code, Diagnostic)
 use pkg/parser/cursor
 use pkg/parser/lookahead
 use pkg/parser/parse_expr
-use pkg/parser/parse_path
 use pkg/parser/parse_stmt
 use pkg/parser/pat
 use pkg/parser/state
-use pkg/parser/state::(Angle, DeclContext, ExprContext, Layout, Parser)
+use pkg/parser/state::(DeclContext, ExprContext, Layout, Parser)
 use pkg/parser/ty
 use pkg/spans::(Span)
 use pkg/spans
@@ -412,18 +410,6 @@ fn desugar_with_exprs(statements: []StmtId, block_span: Span) @Parser -> () {
 fn parse_loop_spec() @Parser -> new !<LoopSpec, Diagnostic> {
     let mut invariants: []WhereProof = []
     let mut helpers: []StmtId = []
-    recur @diverge {
-        if State::at_kind(Kind::Ident(IdentKind::Pascal)) {
-            let start = State::cur_span()
-            let path = ParsePath::parse_path(Angle::TypeAngle, false)?
-            let sp = Spans::join(start, path.span)
-            Array::push(
-                mut invariants,
-                WhereProof.{ kind: WhereProofKind::Entry(RefinementPred::Named(path)), span: sp },
-            )
-            recur()
-        }
-    }
     State::continue_lines(\idx -> {
         State::is_token_kind_at(idx, Kind::Keyword(Kw::Where)) ||
             State::is_token_kind_at(idx, Kind::LeftBrace)

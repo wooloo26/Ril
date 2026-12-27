@@ -358,12 +358,12 @@ fn comments_multiline_tokens_and_where_sorting_and_multi_hunk_diff() -> () {
         "where",
         "    type NonNeg = 0..",
         "    (n >= 0)",
-        "    fn id(x: NonNeg) -> int {{",
+        "    meta fn id(x: NonNeg) -> int {{",
         "        x",
         "    }}",
         "    -> (n >= 0)",
         "{{",
-        "    id(n)",
+        "    n",
         "}}",
     ])
     Testing::eq(fmt_idempotent(interleaved_where), interleaved_where)

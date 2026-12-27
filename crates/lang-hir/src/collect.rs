@@ -85,7 +85,6 @@ fn lower_impl(
         prelude: ScopeId(0),
         resources: HashMap::new(),
         resource_paths: HashMap::new(),
-        angled_arg_kinds: HashMap::new(),
     };
     program.init_prelude();
     let units: Vec<_> = program

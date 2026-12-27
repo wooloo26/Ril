@@ -448,16 +448,6 @@ pub const NEEDLESS_NOMINAL_ROUNDTRIP: LintDescriptor = LintDescriptor {
     tags: NO_TAGS,
     is_pedantic: false,
 };
-pub const REDUNDANT_TYPE_QUOTE_ROUNDTRIP: LintDescriptor = LintDescriptor {
-    id: "redundant_type_quote_roundtrip",
-    category: LintCategory::Idiom,
-    default_level: LintLevel::Warn,
-    stage: LintStage::Syntax,
-    summary: "Immediate type quote/unquote round-trip (`<<T>>` or `<<tv>>`)",
-    fix_safety: Some(FixSafety::Safe),
-    tags: UNNECESSARY,
-    is_pedantic: false,
-};
 pub const NESTED_ANGLE_GENERIC_ARG: LintDescriptor = LintDescriptor {
     id: "nested_angle_generic_arg",
     category: LintCategory::Style,
@@ -1350,7 +1340,6 @@ pub const ALL_LINTS: &[&LintDescriptor] = &[
     &PREFER_CHAR_LITERAL,
     &PREFER_RANGE_TYPE_OVER_BETWEEN,
     &UNHANDLED_PANIC_IN_MAIN,
-    &REDUNDANT_TYPE_QUOTE_ROUNDTRIP,
     &NESTED_ANGLE_GENERIC_ARG,
     &PREFER_RECUR_IN,
     &PREFER_PRECONDITION_OVER_PANIC_GUARD,

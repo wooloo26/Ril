@@ -180,10 +180,10 @@ fn is_local_decl_context(context: DeclContext) -> bool {
 
 fn parse_statement(context: DeclContext) @Parser -> new !<StmtId, Diagnostic> {
     let start = State::cur_span()
-    let attrs = if context == DeclContext::Block || context == DeclContext::Snippet {
-        parse_tight_attributes()?
-    } else {
-        parse_attributes()?
+    let attrs = match context {
+        DeclContext::Block -> []
+        DeclContext::Module | DeclContext::Sub | DeclContext::Snippet -> parse_tight_attributes()?
+        _ -> parse_attributes()?
     }
     let visibility = match {
         State::eat_text("pub") -> Visibility::Public
@@ -256,7 +256,8 @@ fn parse_statement(context: DeclContext) @Parser -> new !<StmtId, Diagnostic> {
     if context == DeclContext::BlockWhere && (!is_decl || cur_t == "sub") {
         return Err(Diag::error(Code::E0702, start, "invalid declaration in block where clause"))
     }
-    if context == DeclContext::SignatureWhere && (!is_decl || cur_t == "sub" || cur_t == "eff") {
+    if context == DeclContext::SignatureWhere &&
+        (!is_decl || cur_t == "sub" || cur_t == "eff" || (cur_t == "fn" && !is_meta)) {
         return Err(Diag::error(Code::E0704, start, "invalid declaration in signature where clause"))
     }
     if context == DeclContext::LoopWhere && !is_type_decl {
@@ -400,6 +401,8 @@ fn parse_statement(context: DeclContext) @Parser -> new !<StmtId, Diagnostic> {
                 }
             }
         }
+        cur_t == "meta" && top && visibility == Visibility::Private &&
+            len(attrs) == 0 -> StmtKind::ExprStmt(ParseExpr::parse_expr()?)
         !top && visibility == Visibility::Private && len(attrs) == 0 -> StmtKind::ExprStmt(
             ParseExpr::parse_expr()?,
         )
@@ -470,8 +473,7 @@ fn parse_tight_attributes() @Parser -> new !<[]ExprId, Diagnostic> {
             Some(t) -> t.tight_left && Token::token_text(Parser::source(), t) == "("
             None -> false
         }
-        if State::is_text("meta") && next_tight_lparen &&
-            !Lookahead::meta_paren_followed_by_brace(Parser::pos() + 1) {
+        if State::is_text("meta") && next_tight_lparen {
             let _ = State::bump_span()
             let _ = State::open_delim("(", ")", Layout::List)?
             let more = State::parse_list(")", ParseExpr::parse_expr)?

@@ -221,18 +221,6 @@ pkg fn print_expr(id: ExprId) @Fmt -> DocId {
             let e = print_expr(inner)
             Context::concat([kw, e])
         }
-        Expr::MetaBlock(deps, body) -> {
-            let mut segs: []DocId = [Context::text("meta(")]
-            recur in(let i, 0..len(deps)) {
-                if i > 0 {
-                    Array::push(mut segs, Context::text(", "))
-                }
-                Array::push(mut segs, Context::text(deps[i].value))
-            }
-            Array::push(mut segs, Context::text(") "))
-            Array::push(mut segs, print_expr(body))
-            Context::concat(ref segs)
-        }
         Expr::IfExpr(
             is_meta,
             condition,

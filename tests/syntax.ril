@@ -162,17 +162,24 @@ fn generic_type_args(
 ) -> () {
     let _ = (a, b, c, d, e)
 }
-meta fn unquote_in_generic<T>(tv: Type<T>, x: Option<<tv>>) -> bool {
+meta fn unquote_in_generic<T>(tv: Type<T>, x: Option<tv>) -> bool {
     let _ = x
     true
 }
 
 -- @case module_where_fn_main_not_executable compile-pass unit=lib
-pub fn helper() -> int
+pub fn helper() -> int {
+    main()
 where
     fn main() -> int { 42 }
+}
+
+-- @case signature_where_runtime_fn_rejected_e0704 compile-fail E0704
+pub fn bad() -> int
+where
+    fn helper() -> int { 1 }
 {
-    main()
+    helper()
 }
 
 -- @case recur_diverge_on_jump_rejected_e0120 compile-fail E0120

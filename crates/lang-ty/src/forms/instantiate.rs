@@ -329,7 +329,7 @@ impl Checker<'_> {
                             _ => false,
                         })
                 }
-                GenericArg::Effect(..) | GenericArg::Angled { .. } => None,
+                GenericArg::Effect(..) => None,
             };
             if let Some(data) = tag {
                 return GenericValue::Data(data);
@@ -351,7 +351,7 @@ impl Checker<'_> {
             .starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
         {
             let evaluated = match arg {
-                GenericArg::Value(expr) | GenericArg::Angled { quote: expr, .. } => {
+                GenericArg::Value(expr) => {
                     let mut meta_env = env.clone();
                     meta_env.ctx.phase = Phase::MetaValue;
                     self.eval_root(&meta_env, *expr, true)
@@ -463,6 +463,48 @@ impl Checker<'_> {
                     Box::new(crate::Member::plain(v_ty)),
                 ))
             }
+            syntax::Expr::Quote(_) => None,
+            syntax::Expr::Raw { base, safe: false } => {
+                let base_ty = self.value_expr_to_type_argument(env, *base)?;
+                Some(self.unwrap_raw_ty(env, &base_ty, span))
+            }
+            syntax::Expr::Member {
+                base,
+                member,
+                safe: false,
+            } => {
+                let member = member.clone();
+                if let Some(base_ty) = self.value_expr_to_type_argument(env, *base) {
+                    return Some(self.project(env, &member, &base_ty, span, true));
+                }
+                self.type_value_expr_as_ty(env, expr)
+            }
+            _ => self.type_value_expr_as_ty(env, expr),
+        }
+    }
+
+    fn type_value_expr_as_ty(
+        &mut self,
+        env: &Env,
+        expr: lang_syntax::syntax::ExprId,
+    ) -> Option<Ty> {
+        let mut local = env.clone();
+        local.ctx.phase = Phase::TypeEval;
+        if let Some(Value::Type(ty)) = self.eval_root(&local, expr, false) {
+            return Some(*ty);
+        }
+        let mut probe = local.clone();
+        probe.flags.shadow = true;
+        let ty = self.expr(&mut probe, expr, None);
+        match self.normalize(&ty) {
+            Ty::TypeValue(Some(inner)) => {
+                let _ = self.expr(&mut local, expr, None);
+                Some(*inner)
+            }
+            Ty::TypeValue(None) => {
+                let _ = self.expr(&mut local, expr, None);
+                Some(Ty::Unknown)
+            }
             _ => None,
         }
     }
@@ -471,11 +513,21 @@ impl Checker<'_> {
         if let Some(ty) = arg.as_type_id() {
             self.type_expr(env, ty)
         } else if let GenericArg::Value(expr) = arg {
-            let span = self.ast(env.ctx.file).expr(*expr).span;
+            let expr_node = self.ast(env.ctx.file).expr(*expr);
+            let span = expr_node.span;
+            let is_quote = matches!(expr_node.value, syntax::Expr::Quote(_));
             if let Some(ty) = self.value_expr_to_type_argument(env, *expr) {
                 return ty;
             }
-            self.error(Code::E0306, span, "type parameter requires type syntax");
+            self.error(
+                Code::E0306,
+                span,
+                if is_quote {
+                    "type parameter requires a type directly, not a quoted '<T>' value"
+                } else {
+                    "type parameter requires type syntax"
+                },
+            );
             Ty::Unknown
         } else {
             let span = match arg {
@@ -488,7 +540,7 @@ impl Checker<'_> {
                         self.ast(env.ctx.file).stmt(id).span
                     }),
                 GenericArg::Effect(_, span) => *span,
-                GenericArg::Type(_) | GenericArg::Angled { .. } => {
+                GenericArg::Type(_) => {
                     lang_source::ice!("type argument was already handled")
                 }
             };

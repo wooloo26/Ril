@@ -272,16 +272,6 @@ impl AstHasher {
                 self.hash_paths(ast, paths);
                 self.mix_span(*sp);
             }
-            GenericArg::Angled {
-                unquote,
-                quote,
-                span,
-            } => {
-                self.mix(5);
-                self.hash_ty(ast, *unquote);
-                self.hash_expr(ast, *quote);
-                self.mix_span(*span);
-            }
         }
     }
 
@@ -826,10 +816,6 @@ impl AstHasher {
                 }
                 self.hash_ty(ast, *result);
             }
-            Type::Unquote(e) => {
-                self.mix(18);
-                self.hash_expr(ast, *e);
-            }
             Type::Project { base, field } => {
                 self.mix(19);
                 self.hash_ty(ast, *base);
@@ -1147,14 +1133,6 @@ impl AstHasher {
             Expr::Meta(e) => {
                 self.mix(27);
                 self.hash_expr(ast, *e);
-            }
-            Expr::MetaBlock { deps, body } => {
-                self.mix(28);
-                self.mix(deps.len());
-                for d in deps {
-                    self.mix_name(d);
-                }
-                self.hash_expr(ast, *body);
             }
             Expr::If {
                 is_meta,

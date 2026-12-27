@@ -418,9 +418,6 @@ impl Checker<'_> {
                 Ty::TypeValue(Some(Box::new(inner)))
             }
             Expr::Meta(inner) => self.check_meta(env, *inner, expected, span),
-            Expr::MetaBlock { deps, body } => {
-                self.check_meta_block(env, deps, *body, expected, span)
-            }
             Expr::If {
                 is_meta,
                 condition,

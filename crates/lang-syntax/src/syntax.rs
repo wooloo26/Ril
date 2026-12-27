@@ -217,26 +217,19 @@ pub enum GenericArg {
     Value(ExprId),
     Mode(Storage),
     Effect(Vec<Path>, Span),
-    /// Type-directed `<...>` argument inside a generic list whose Quote vs Unquote
-    /// interpretation is resolved by the callee's parameter kind in HIR / `lang-ty`.
-    Angled {
-        unquote: TypeId,
-        quote: ExprId,
-        span: Span,
-    },
 }
 
 impl GenericArg {
     pub const fn as_type_id(&self) -> Option<TypeId> {
         match self {
-            Self::Type(ty) | Self::Angled { unquote: ty, .. } => Some(*ty),
+            Self::Type(ty) => Some(*ty),
             Self::Value(_) | Self::Mode(_) | Self::Effect(..) => None,
         }
     }
 
     pub const fn as_value_expr(&self) -> Option<ExprId> {
         match self {
-            Self::Value(expr) | Self::Angled { quote: expr, .. } => Some(*expr),
+            Self::Value(expr) => Some(*expr),
             Self::Type(_) | Self::Mode(_) | Self::Effect(..) => None,
         }
     }
@@ -710,7 +703,6 @@ pub enum Type {
         result_mode: Option<Mode>,
         result: TypeId,
     },
-    Unquote(ExprId),
     Project {
         base: TypeId,
         field: Member,
@@ -975,10 +967,6 @@ pub enum Expr {
     Map(Vec<(ExprId, ExprId)>),
     Quote(TypeId),
     Meta(ExprId),
-    MetaBlock {
-        deps: Vec<Name>,
-        body: ExprId,
-    },
     If {
         is_meta: bool,
         condition: Condition,

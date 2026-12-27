@@ -138,11 +138,6 @@ impl Walk<'_> {
                 }
                 self.ty(*result);
             }
-            Type::Unquote(expr) => {
-                let prev_in_ty = std::mem::replace(&mut self.in_type_expr, false);
-                self.expr(*expr);
-                self.in_type_expr = prev_in_ty;
-            }
             Type::Project { base, field } => {
                 self.ty(*base);
                 self.member(field);
@@ -282,7 +277,6 @@ impl Walk<'_> {
                             this.resolve_effect_path(p);
                         }
                     }
-                    GenericArg::Angled { unquote, .. } => this.ty_pattern(*unquote, alias, seen),
                 });
             }
             Type::Tuple(items) => {

@@ -91,12 +91,12 @@ impl Checker<'_> {
             self.check_target_availability(env, id, path.span);
             let def = self.hir.definition(id);
             if self.hir.is_erased_index(id) {
-                if env.ctx.phase == Phase::Runtime && !env.flags.shadow {
+                if env.ctx.phase != Phase::TypeEval && !env.flags.shadow {
                     self.error(
                         Code::E0817,
                         path.span,
                         format!(
-                            "erased index '{}' cannot be evaluated at runtime; bind a runtime value (e.g. 'len(xs)') instead",
+                            "erased index '{}' cannot be evaluated outside erased type/proof context; bind a runtime value (e.g. 'len(xs)') or declare a 'meta' parameter instead",
                             def.name.value
                         ),
                     );
@@ -198,10 +198,7 @@ impl Checker<'_> {
                     }
                     for (arg, expected_param) in seg.arguments.iter().zip(&params) {
                         match arg {
-                            syntax::GenericArg::Value(arg_expr)
-                            | syntax::GenericArg::Angled {
-                                quote: arg_expr, ..
-                            } => {
+                            syntax::GenericArg::Value(arg_expr) => {
                                 let _ = self.expect(env, *arg_expr, expected_param);
                             }
                             syntax::GenericArg::Type(ty_id)

@@ -391,9 +391,6 @@ fn walk_type(
                         GenericArg::Value(e) => {
                             check_quote_expr_in_type_pos(ctx, file_id, ast, src, *e);
                         }
-                        GenericArg::Angled { unquote, .. } => {
-                            walk_type(ctx, file_id, ast, src, *unquote, true);
-                        }
                         GenericArg::Effect(..) | GenericArg::Mode(_) => {}
                     }
                 }
@@ -505,48 +502,8 @@ fn walk_type(
                 walk_type(ctx, file_id, ast, src, m, in_angle);
             }
         }
-        Type::Unquote(expr_id) => {
-            if let Expr::Quote(inner_ty) = ast.expr(*expr_id).value {
-                report_type_quote_roundtrip(ctx, file_id, src, span, ast.ty(inner_ty).span);
-                walk_type(ctx, file_id, ast, src, inner_ty, true);
-            }
-        }
         _ => {}
     }
-}
-
-fn report_type_quote_roundtrip(
-    ctx: &mut LintContext<'_>,
-    file_id: FileId,
-    src: &str,
-    outer_span: Span,
-    inner_span: Span,
-) {
-    if !ctx.may_fire(&registry::REDUNDANT_TYPE_QUOTE_ROUNDTRIP) {
-        return;
-    }
-    let Some(inner_src) = src.get(inner_span.start..inner_span.end) else {
-        return;
-    };
-    let fix = Fix {
-        id: format!(
-            "redundant_type_quote_roundtrip:{}:{}",
-            file_id.0, outer_span.start
-        ),
-        title: format!("Simplify `<<...>>` round-trip to `{inner_src}`"),
-        safety: FixSafety::Safe,
-        kind: FixKind::Lint,
-        is_preferred: true,
-        is_organize_imports: false,
-        edits: vec![TextEdit::new(outer_span, inner_src.to_owned())],
-        delta: None,
-    };
-    ctx.report(
-        &registry::REDUNDANT_TYPE_QUOTE_ROUNDTRIP,
-        outer_span,
-        format!("redundant type quote/unquote round-trip `<<{inner_src}>>`"),
-    )
-    .with_fix(fix);
 }
 
 fn check_quote_expr_in_type_pos(
@@ -556,13 +513,8 @@ fn check_quote_expr_in_type_pos(
     src: &str,
     expr_id: ExprId,
 ) {
-    let spanned = ast.expr(expr_id);
-    if let Expr::Quote(ty_id) = spanned.value {
-        if let Type::Unquote(inner_expr) = ast.ty(ty_id).value {
-            report_type_quote_roundtrip(ctx, file_id, src, spanned.span, ast.expr(inner_expr).span);
-        } else {
-            walk_type(ctx, file_id, ast, src, ty_id, true);
-        }
+    if let Expr::Quote(ty_id) = ast.expr(expr_id).value {
+        walk_type(ctx, file_id, ast, src, ty_id, true);
     }
 }
 
@@ -589,9 +541,6 @@ fn check_predicate_path_args(
                         )
                         .with_help("extract a named `type Pred = \\... -> ...` predicate or use a direct range");
                     }
-                }
-                GenericArg::Angled { unquote, .. } => {
-                    walk_type(ctx, file_id, ast, src, *unquote, true);
                 }
                 GenericArg::Effect(..) | GenericArg::Mode(_) => {}
             }
@@ -1140,7 +1089,7 @@ fn walk_expr(ctx: &mut LintContext<'_>, env: SyntaxEnv<'_>, expr_id: ExprId, nes
             walk_type(ctx, file_id, ast, src, *target, false);
             walk_expr(ctx, env, *value, nesting);
         }
-        Expr::Unary { value, .. } | Expr::Meta(value) | Expr::MetaBlock { body: value, .. } => {
+        Expr::Unary { value, .. } | Expr::Meta(value) => {
             walk_expr(ctx, env, *value, nesting);
         }
         Expr::Binary { left, right, .. } => {
@@ -1203,12 +1152,7 @@ fn walk_expr(ctx: &mut LintContext<'_>, env: SyntaxEnv<'_>, expr_id: ExprId, nes
             }
         }
         Expr::Quote(ty_id) => {
-            if let Type::Unquote(inner_expr) = ast.ty(*ty_id).value {
-                report_type_quote_roundtrip(ctx, file_id, src, span, ast.expr(inner_expr).span);
-                walk_expr(ctx, env, inner_expr, nesting);
-            } else {
-                walk_type(ctx, file_id, ast, src, *ty_id, true);
-            }
+            walk_type(ctx, file_id, ast, src, *ty_id, true);
         }
         _ => {}
     }

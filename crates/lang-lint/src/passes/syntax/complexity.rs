@@ -159,7 +159,6 @@ pub(super) fn check_deep_nesting_expr(
         Expr::Unary { value, .. }
         | Expr::Cast { value, .. }
         | Expr::Meta(value)
-        | Expr::MetaBlock { body: value, .. }
         | Expr::Raw { base: value, .. }
         | Expr::Member { base: value, .. }
         | Expr::Transfer {
@@ -506,7 +505,6 @@ fn collect_cognitive(
         Expr::Unary { value, .. }
         | Expr::Cast { value, .. }
         | Expr::Meta(value)
-        | Expr::MetaBlock { body: value, .. }
         | Expr::Raw { base: value, .. }
         | Expr::Member { base: value, .. }
         | Expr::Transfer {

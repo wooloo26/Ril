@@ -132,10 +132,12 @@ impl Parser<'_> {
 
     fn statement(&mut self, context: Context) -> Result<StmtId> {
         let start = self.current().span;
-        let attrs = if matches!(context, Context::Block | Context::Snippet) {
-            self.tight_attributes()?
-        } else {
-            self.attributes()?
+        let attrs = match context {
+            Context::Block => Vec::new(),
+            Context::Module | Context::Sub | Context::Snippet => self.tight_attributes()?,
+            Context::BlockWhere | Context::SignatureWhere | Context::LoopWhere => {
+                self.attributes()?
+            }
         };
         let visibility = if self.eat("pub") {
             Visibility::Public
@@ -219,7 +221,7 @@ impl Parser<'_> {
             ));
         }
         if context == Context::SignatureWhere
-            && (!declaration || matches!(self.text(), "sub" | "eff"))
+            && (!declaration || matches!(self.text(), "sub" | "eff") || (self.is("fn") && !meta))
         {
             return Err(self.error(
                 Code::E0704,
@@ -445,6 +447,9 @@ impl Parser<'_> {
                     }
                 }
             }
+            "meta" if top && visibility == Visibility::Private && attrs.is_empty() => {
+                StmtKind::Expr(self.expr()?)
+            }
             _ if !top && visibility == Visibility::Private && attrs.is_empty() => {
                 StmtKind::Expr(self.expr()?)
             }
@@ -478,31 +483,6 @@ impl Parser<'_> {
         ))
     }
 
-    pub(super) fn meta_paren_followed_by_brace(&self, lparen_pos: usize) -> bool {
-        let mut look = super::Lookahead::new(self.tokens, lparen_pos);
-        if look.kind() != Some(Kind::LParen) {
-            return false;
-        }
-        let mut depth = 0usize;
-        while let Some(tok) = look.current() {
-            match tok.kind {
-                Kind::LParen => depth += 1,
-                Kind::RParen => {
-                    depth = depth.saturating_sub(1);
-                    if depth == 0 {
-                        look.advance();
-                        look.skip_newlines();
-                        return look.kind() == Some(Kind::LBrace);
-                    }
-                }
-                Kind::Eof => return false,
-                _ => {}
-            }
-            look.advance();
-        }
-        false
-    }
-
     fn tight_attributes(&mut self) -> Result<Vec<ExprId>> {
         let mut attrs = Vec::new();
         while self.is("meta")
@@ -510,7 +490,6 @@ impl Parser<'_> {
                 .tokens
                 .get(self.pos + 1)
                 .is_some_and(|tok| tok.tight_left && tok.text(self.file) == "(")
-            && !self.meta_paren_followed_by_brace(self.pos + 1)
         {
             self.bump();
             self.open("(", ")", Layout::List)?;
@@ -611,17 +590,6 @@ impl Parser<'_> {
 
     pub(super) fn loop_spec(&mut self) -> Result<LoopSpec> {
         let mut spec = LoopSpec::default();
-        while matches!(self.current().kind, Kind::Ident(IdentKind::Pascal)) {
-            let start = self.current().span;
-            let path = self.path(Angle::Type, false)?;
-            let span = start.join(path.span);
-            spec.invariants.push(WhereProof {
-                kind: crate::syntax::WhereProofKind::Entry(crate::syntax::RefinementPred::Named(
-                    path,
-                )),
-                span,
-            });
-        }
         self.continue_lines(|rest| {
             matches!(
                 rest.first().map(|t| t.kind),

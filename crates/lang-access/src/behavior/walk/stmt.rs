@@ -623,7 +623,6 @@ pub(super) fn expr_contains_transfer(ast: &Ast, expr_id: ExprId) -> bool {
         | Expr::Literal(_)
         | Expr::Quote(_)
         | Expr::Meta(_)
-        | Expr::MetaBlock { .. }
         | Expr::Accessor(_)
         | Expr::Closure { .. }
         | Expr::Hole => false,

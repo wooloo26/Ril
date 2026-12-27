@@ -440,8 +440,7 @@ impl Analyzer<'_> {
                 Expr::Unary { value, .. }
                 | Expr::Cast { value, .. }
                 | Expr::Raw { base: value, .. }
-                | Expr::Meta(value)
-                | Expr::MetaBlock { body: value, .. } => expr_has_transfer_or_recur(ast, *value),
+                | Expr::Meta(value) => expr_has_transfer_or_recur(ast, *value),
                 Expr::Member { base, member, .. } => {
                     expr_has_transfer_or_recur(ast, *base)
                         || matches!(

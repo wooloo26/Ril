@@ -266,26 +266,6 @@ fn parse_prefix(context: ExprContext) @Parser -> new !<ExprId, Diagnostic> {
     }
     if !context.static_only && State::at_kind(Kind::Keyword(Kw::Meta)) && !next_is_if_or_match {
         let tok_sp = State::bump_span()
-        if State::tight_text("(") {
-            if Lookahead::meta_paren_followed_by_brace(Parser::pos()) {
-                let _ = State::open_delim("(", ")", Layout::List)?
-                let deps = State::parse_list(
-                    ")",
-                    \-> State::parse_name(None, false),
-                )?
-                State::skip_lines()
-                let body = Control::parse_block()?
-                return Ok(Parser::add_expr(
-                    State::join_last(tok_sp),
-                    Expr::MetaBlock(deps, body),
-                ))
-            }
-            return Err(Diag::error(
-                Code::E0120,
-                State::cur_span(),
-                "meta expression requires whitespace before '('; tight 'meta(...)' is reserved for declaration metadata",
-            ))
-        }
         State::skip_lines()
         let value = parse_expression(PREC_UNARY, context)?
         return Ok(Parser::add_expr(
