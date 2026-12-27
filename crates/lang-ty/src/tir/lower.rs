@@ -4,8 +4,8 @@ use lang_hir::{DefinitionId, DefinitionKind, Program as HirProgram, Resolution};
 use lang_source::span::{FileId, Span};
 use lang_syntax::syntax::{
     Ast, Condition, ConditionItem, Expr, ExprId, GuardArm, Handler, InTarget, Literal, LiteralKind,
-    MatchArm, Member, Parameter, Pattern, PatternId, RecurArg, RecurInit, ResourceKind, StmtId,
-    StmtKind, StringPart, Transfer, Type, TypeDefinition,
+    MatchArm, Member, Parameter, Pattern, PatternId, RecurArg, RecurInit, StmtId, StmtKind,
+    StringPart, Transfer, Type, TypeDefinition,
 };
 
 use crate::{Ty, TypedProgram, Value, pattern::text_slice_fragment};
@@ -227,21 +227,33 @@ impl<'a> TirLowerer<'a> {
                             let val_span = ast.expr(val_id).span;
                             if let Some(val) = self.typed.staging.static_values.get(&val_span) {
                                 self.program.meta_consts.insert(id, val.clone());
+                                match val {
+                                    Value::Str(s) => {
+                                        self.program.consts.insert(
+                                            id,
+                                            TirConst::Resource {
+                                                kind: TirResourceKind::Str,
+                                                bytes: std::sync::Arc::from(s.as_bytes()),
+                                            },
+                                        );
+                                        continue;
+                                    }
+                                    Value::Bytes(b) => {
+                                        self.program.consts.insert(
+                                            id,
+                                            TirConst::Resource {
+                                                kind: TirResourceKind::Bytes,
+                                                bytes: std::sync::Arc::from(b.as_slice()),
+                                            },
+                                        );
+                                        continue;
+                                    }
+                                    _ => {}
+                                }
                             }
                         }
                         let expr = self.lower_expr(file, val_id);
                         self.program.consts.insert(id, TirConst::Expr(expr));
-                    }
-                }
-                (DefinitionKind::Constant, StmtKind::Resource(decl)) => {
-                    if let Some(bytes) = self.typed.hir.resource_bytes(decl.path_span).cloned() {
-                        let kind = match decl.kind {
-                            ResourceKind::Str => TirResourceKind::Str,
-                            ResourceKind::Bytes => TirResourceKind::Bytes,
-                        };
-                        self.program
-                            .consts
-                            .insert(id, TirConst::Resource { kind, bytes });
                     }
                 }
                 (DefinitionKind::Type, StmtKind::Type(decl)) => {

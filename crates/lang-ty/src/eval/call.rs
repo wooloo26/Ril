@@ -183,6 +183,25 @@ impl Checker<'_> {
                         Some(Intrinsic::MetaDispatch) => {
                             self.eval_meta_dispatch(env, slots, args, span, fuel)
                         }
+                        Some(intrinsic @ (Intrinsic::MetaEmbedStr | Intrinsic::MetaEmbedBytes)) => {
+                            let [path_arg] = args else {
+                                return Err(nonstatic(span));
+                            };
+                            fuel.step(span)?;
+                            let path_span = self.ast(env.ctx.file).expr(path_arg.value).span;
+                            let Value::Str(raw_path) =
+                                self.evaluate(env, slots, path_arg.value, fuel)?
+                            else {
+                                return Err(nonstatic(path_span));
+                            };
+                            self.eval_embed_resource(
+                                env,
+                                intrinsic == Intrinsic::MetaEmbedStr,
+                                &raw_path,
+                                path_span,
+                                span,
+                            )
+                        }
                         Some(Intrinsic::ArrayPush) => {
                             let [array, item] = args else {
                                 return Err(nonstatic(span));

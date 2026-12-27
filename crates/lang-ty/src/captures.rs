@@ -349,7 +349,6 @@ impl<'ast> AstVisitor<'ast> for CaptureWalker<'_> {
             | StmtKind::Effect { .. }
             | StmtKind::EffectAlias { .. }
             | StmtKind::Import(_)
-            | StmtKind::Resource(_)
             | StmtKind::Error => {}
             _ => walk_stmt(self, ast, id),
         }

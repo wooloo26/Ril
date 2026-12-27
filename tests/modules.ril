@@ -431,8 +431,7 @@ pub fn g() -> int { Outer::base() }
 use pkg/helper
 pub fn run() @no(gc) -> int { Helper::answer() }
 -- @file pkg/helper.ril
-sub NoGc {
-    use @no(gc)
+sub NoGc @no(gc) {
     fn secret() -> int { 42 }
     pub fn answer() -> int { secret() }
 }
@@ -444,8 +443,7 @@ use pkg/helper
 pub fn run() -> int { Helper::NoGc::answer() }
 --                            ^ E0201
 -- @file pkg/helper.ril
-sub NoGc {
-    use @no(gc)
+sub NoGc @no(gc) {
     pub fn answer() -> int { 42 }
 }
 pub use NoGc::answer

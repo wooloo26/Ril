@@ -695,10 +695,7 @@ fn walk_stmt(
                 );
             }
         }
-        StmtKind::ModuleForbids(_)
-        | StmtKind::Import(_)
-        | StmtKind::Resource(_)
-        | StmtKind::Error => {}
+        StmtKind::ModuleForbids(_) | StmtKind::Import(_) | StmtKind::Error => {}
     }
 }
 
@@ -1295,7 +1292,6 @@ fn stmt_decl_name_span(stmt: &lang_syntax::syntax::Stmt) -> Option<Span> {
         | StmtKind::EffectAlias { name, .. }
         | StmtKind::Sub { name, .. }
         | StmtKind::ForeignUse { name, .. } => Some(name.span),
-        StmtKind::Resource(decl) => Some(decl.name.span),
         _ => None,
     }
 }

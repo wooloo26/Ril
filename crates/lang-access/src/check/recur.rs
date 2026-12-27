@@ -541,7 +541,6 @@ impl Analyzer<'_> {
                 | StmtKind::ForeignUse { .. }
                 | StmtKind::ModuleForbids(_)
                 | StmtKind::Import(_)
-                | StmtKind::Resource(_)
                 | StmtKind::Error => false,
             }
         }

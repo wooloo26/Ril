@@ -15,7 +15,6 @@ use pkg/ast/ids::(
     Name,
     PatternId,
     RepVisibility,
-    ResourceKind,
     StateKind,
     StmtId,
     Transfer,
@@ -579,9 +578,10 @@ fn hash_stmt(via ast: Ast, mut h: Hasher, id: StmtId) -> () {
             hash_generic_params(ast, mut h, generics)
             hash_paths(ast, mut h, items)
         }
-        StmtKind::Sub(name, items) -> {
+        StmtKind::Sub(name, forbids, items) -> {
             mix(mut h, 4)
             mix_name(mut h, name)
+            hash_paths(ast, mut h, forbids)
             hash_stmts(ast, mut h, items)
         }
         StmtKind::ForeignUse(name, target, target_span, module_override, items) -> {
@@ -638,19 +638,6 @@ fn hash_stmt(via ast: Ast, mut h: Hasher, id: StmtId) -> () {
                 }
                 ImportTarget::Glob -> mix(mut h, 3)
             }
-        }
-        StmtKind::Resource(r) -> {
-            mix(mut h, 6)
-            mix_str(mut h, r.path_raw)
-            mix_span(mut h, r.path_span)
-            mix_name(mut h, r.name)
-            mix(
-                mut h,
-                match r.kind {
-                    ResourceKind::Str -> 0
-                    ResourceKind::Bytes -> 1
-                },
-            )
         }
         StmtKind::Binding(b) -> {
             mix(mut h, 7)

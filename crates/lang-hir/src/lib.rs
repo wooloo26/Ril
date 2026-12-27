@@ -6,6 +6,7 @@ mod collect;
 mod effects;
 mod imports;
 mod prelude;
+pub mod resources;
 mod walk;
 
 pub use builtins::{
@@ -14,6 +15,10 @@ pub use builtins::{
 };
 pub use builtins::{stdlib_module_specs, stdlib_source};
 pub use collect::{lower, lower_for_target, lower_partial, lower_partial_for_target, module_key};
+pub use resources::{
+    MAX_PACKAGE_RESOURCE_BYTES, MAX_RESOURCE_FILE_BYTES, ResourceContext,
+    default_root_resource_roots, validate_resource_path, verify_case_sensitive_path,
+};
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -164,6 +169,8 @@ pub enum Intrinsic {
     ReflectOps,
     ReflectFns,
     ReflectDefaultValue,
+    MetaEmbedStr,
+    MetaEmbedBytes,
     ReflectTypeKind,
     ReflectIsSharedObject,
     ReflectIsLinear,
@@ -609,8 +616,7 @@ pub struct Program {
     pub target_triple: Option<String>,
     pub entry: FileId,
     prelude: ScopeId,
-    resources: HashMap<Span, Arc<[u8]>>,
-    resource_paths: HashMap<Span, String>,
+    resource_ctx: ResourceContext,
 }
 
 impl Program {
@@ -626,25 +632,12 @@ impl Program {
         self.type_where_owner.get(&id).copied()
     }
 
-    pub fn set_resources(
-        &mut self,
-        resources: HashMap<Span, Arc<[u8]>>,
-        resource_paths: HashMap<Span, String>,
-    ) {
-        self.resources = resources;
-        self.resource_paths = resource_paths;
+    pub fn set_resource_context(&mut self, ctx: ResourceContext) {
+        self.resource_ctx = ctx;
     }
 
-    pub fn resource_bytes(&self, span: Span) -> Option<&Arc<[u8]>> {
-        self.resources.get(&span)
-    }
-
-    pub fn resource_path(&self, span: Span) -> Option<&str> {
-        self.resource_paths.get(&span).map(String::as_str)
-    }
-
-    pub fn all_resources(&self) -> &HashMap<Span, Arc<[u8]>> {
-        &self.resources
+    pub fn resource_context(&self) -> &ResourceContext {
+        &self.resource_ctx
     }
 
     pub fn signature_implicit_indices(&self, arrow_span: Span) -> &[DefinitionId] {

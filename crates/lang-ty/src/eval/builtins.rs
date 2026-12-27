@@ -972,6 +972,70 @@ impl Checker<'_> {
         }
     }
 
+    pub(super) fn eval_embed_resource(
+        &mut self,
+        _env: &Env,
+        is_str: bool,
+        raw_path: &str,
+        path_span: Span,
+        call_span: Span,
+    ) -> Eval {
+        let file = self.hir.file(call_span.file);
+        let is_interface = file.kind == lang_syntax::parser::FileKind::Interface;
+        let mount = file
+            .path
+            .iter()
+            .next()
+            .and_then(std::ffi::OsStr::to_str)
+            .unwrap_or("pkg")
+            .to_owned();
+        let (normalized, raw_bytes) = self
+            .hir
+            .resource_context()
+            .load_raw(is_interface, &mount, raw_path)
+            .map_err(|(is_limit, message)| Signal::CompileError {
+                code: if is_limit { Code::E0815 } else { Code::E0208 },
+                span: path_span,
+                message,
+            })?;
+        if !is_interface {
+            self.staging
+                .resource_dedup_sizes
+                .insert((mount, normalized.clone()), raw_bytes.len());
+            let total: usize = self.staging.resource_dedup_sizes.values().sum();
+            if total > lang_hir::MAX_PACKAGE_RESOURCE_BYTES {
+                return Err(Signal::CompileError {
+                    code: Code::E0815,
+                    span: path_span,
+                    message: format!(
+                        "package embedded resources exceed total limit of {} bytes",
+                        lang_hir::MAX_PACKAGE_RESOURCE_BYTES
+                    ),
+                });
+            }
+        }
+        if is_str {
+            let text = std::str::from_utf8(&raw_bytes).map_err(|err| Signal::CompileError {
+                code: Code::E0815,
+                span: path_span,
+                message: format!("resource '{normalized}' is not valid UTF-8: {err}"),
+            })?;
+            let normalized_text = text.replace("\r\n", "\n");
+            let stored_bytes: std::sync::Arc<[u8]> =
+                std::sync::Arc::from(normalized_text.as_bytes());
+            self.staging
+                .embedded_resources
+                .insert(path_span, (normalized, stored_bytes));
+            Ok(Value::Str(normalized_text))
+        } else {
+            let vec = raw_bytes.to_vec();
+            self.staging
+                .embedded_resources
+                .insert(path_span, (normalized, raw_bytes));
+            Ok(Value::Bytes(vec))
+        }
+    }
+
     fn variant_metadata(
         &mut self,
         adt: &Adt,

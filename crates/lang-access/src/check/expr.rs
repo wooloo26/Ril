@@ -252,7 +252,6 @@ impl Analyzer<'_> {
             | StmtKind::EffectAlias { .. }
             | StmtKind::ModuleForbids(_)
             | StmtKind::Import(_)
-            | StmtKind::Resource(_)
             | StmtKind::Error => {}
         }
         Datum::default()

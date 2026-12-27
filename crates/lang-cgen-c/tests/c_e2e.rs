@@ -1852,7 +1852,7 @@ int main(int argc, char **argv) {
 #[test]
 fn c_target_flat_sret_escaping_closures_and_eff_fn() -> Result<(), String> {
     let source = r#"
-use @no(gc)
+@no(gc)
 
 use std/sys
 
@@ -1976,7 +1976,7 @@ fn main() @io -> () {
 #[test]
 fn c_target_abort_only_ctl_lowers_to_jump_and_lifo_defer() -> Result<(), String> {
     let source = r#"
-use @no(gc)
+@no(gc)
 
 use std/sys
 
@@ -2060,7 +2060,7 @@ fn main() @io -> () {
 #[test]
 fn c_target_unboxed_u64_i64_and_bitops_freestanding() -> Result<(), String> {
     let source = r#"
-use @no(gc, panic, abort, diverge)
+@no(gc, panic, abort, diverge)
 use std/sys
 
 pub fn mix64(a |> U64, b |> U64) -> U64 {
@@ -2219,7 +2219,7 @@ pub fn ok(v: BadAlign) -> U32 { v._.x }
     //    Meta::offset_of/size_of/align_of, Sys::write_bytes zero-padding,
     //    and Sys::Buffer<U64>/Sys::Buffer<I64> zero-copy C slices.
     let source = r#"
-use @no(gc, panic)
+@no(gc, panic)
 use std/meta
 use std/sys
 
@@ -2588,7 +2588,7 @@ fn c_target_single_linear_defer_auto_disarm_and_no_alloc_lattice() -> Result<(),
 
     // 2. Verify `@no(gc)` compiles and runs pure-static single-linear `defer` auto-disarm on C11.
     let source = r#"
-use @no(gc)
+@no(gc)
 use std/sys
 
 fn maybe_init(fail: bool) -> new !<(), U8> {
@@ -2738,7 +2738,7 @@ pub fn probe_fixed(n |> U32) @no(Eff::Unbounded) -> U32 {
     // 2. Hosted C11 execution of `Arena::fixed` OOM + LIFO `defer`, `Arena::scoped`, `as ref outer`,
     //    `Arena::in_region`, and `Array::with_capacity`.
     let hosted_source = r#"
-use @no(panic, abort, diverge)
+@no(panic, abort, diverge)
 use std/eff
 use std/sys
 
@@ -2857,7 +2857,7 @@ fn c_target_safe_ffi_owned_handle_cfn_symbol_and_slice_alignment_guard() -> Resu
 
     // 1. `use c` using `linear Ffi::OwnedHandle<Tag>` + zero-capture `&no(up)`.
     let ril_src = r#"
-use @no(gc)
+@no(gc)
 use std/eff
 use std/ffi
 use std/sys
@@ -2990,7 +2990,7 @@ uint32_t host_apply_pair(uint32_t a, uint32_t b, RilCFn_u32_u32_u32 f) {
 
     // 2. `--target c --unit lib` with `meta(Ffi::Symbol::("custom_c_sum"))` and misaligned slice guard.
     let lib_src = r#"
-use @no(gc)
+@no(gc)
 use std/ffi
 use std/sys
 
@@ -3089,7 +3089,7 @@ fn c_target_hosted_par_join_split_mut_atomic_mutex_channel_and_freestanding_rule
     // 1. Hosted C11 (-std=c11 -Wall -Wextra -Werror -Wpedantic -O2 -lm -lpthread):
     //    real pthread multi-core Par::join + Array::split_mut + Atomic + Mutex + Channel.
     let hosted_src = r#"
-use @no(gc)
+@no(gc)
 use std/eff
 use std/par
 use std/sync
@@ -3274,7 +3274,7 @@ fn main() @io @no(gc) -> () {
     // 2. Freestanding C11 (-ffreestanding -DRIL_FREESTANDING):
     //    `Atomic::scoped`, `Array::split_mut`, and sequential `Par::join` MUST compile cleanly!
     let fs_ok_src = r#"
-use @no(alloc)
+@no(alloc)
 use std/eff
 use std/prim::Sync
 use std/par
@@ -3341,7 +3341,7 @@ pub fn freestanding_par_atomic(seed |> U64) @Sync @no(alloc, Eff::Suspend, panic
     // 3. Freestanding C11 MUST statically reject `Mutex` and `Channel`.
     for bad_src in [
         r#"
-use @no(gc)
+@no(gc)
 use std/sync
 pub fn bad_mutex() @Sync @no(gc) -> int {
     match Sync::Mutex::create(1) {
@@ -3354,7 +3354,7 @@ pub fn bad_mutex() @Sync @no(gc) -> int {
 }
 "#,
         r#"
-use @no(gc)
+@no(gc)
 use std/sync
 pub fn bad_chan() @no(gc) -> int {
     match Sync::Channel::bounded<int>(2) {
@@ -3393,7 +3393,7 @@ fn c_target_ring_host_zero_copy_file_io_and_no_gc_rejects_conc_and_shared_cell()
     let path_len = path_bytes.len();
     let source = format!(
         r#"
-use @no(gc)
+@no(gc)
 
 use std/aio
 use std/sys
@@ -3507,14 +3507,14 @@ fn main() @io -> () {{
     // `--target c` (`@no(gc)`) must statically reject `Sync::SharedCell` and `Conc::scope` (E0628).
     for bad_src in [
         r#"
-use @no(gc)
+@no(gc)
 use std/sync
 fn main() -> () {
     let _ = Sync::SharedCell::create(1)
 }
 "#,
         r#"
-use @no(gc)
+@no(gc)
 use std/conc
 fn main() @io -> () {
     Conc::host(\-> {
@@ -3684,7 +3684,7 @@ fn main() -> () {
 #[test]
 fn c_target_sys_io_set_nonblocking_and_poll_fds() -> Result<(), String> {
     let source = r#"
-use @no(gc)
+@no(gc)
 
 use std/sys
 
@@ -3768,7 +3768,7 @@ fn c_target_sys_io_sync_mmap_ioctl_bytes_and_random_fill() -> Result<(), String>
 
     let source = format!(
         r#"
-use @no(gc)
+@no(gc)
 
 use std/sys
 
@@ -3854,7 +3854,7 @@ fn main() @io -> () {{
 
     // 1. Verify `--target c --freestanding` rejects `Sys::Random::fill`.
     let fs_rand_src = r#"
-use @no(gc)
+@no(gc)
 use std/sys
 fn main() @io -> () {
     let mut buf: [8]U8 = [0, 0, 0, 0, 0, 0, 0, 0]
@@ -3912,7 +3912,7 @@ fn main() @io -> () {
 fn c_target_mcu_atomics_mmio_bss_statics_interrupts_and_narrow_32bit() -> Result<(), String> {
     let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
     let fw_src = r#"
-use @no(alloc)
+@no(alloc)
 use std/eff
 use std/prim::Sync
 use std/sys

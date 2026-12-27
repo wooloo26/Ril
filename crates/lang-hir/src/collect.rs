@@ -83,8 +83,7 @@ fn lower_impl(
         target_triple: None,
         entry,
         prelude: ScopeId(0),
-        resources: HashMap::new(),
-        resource_paths: HashMap::new(),
+        resource_ctx: crate::ResourceContext::default(),
     };
     program.init_prelude();
     let units: Vec<_> = program
@@ -485,9 +484,6 @@ impl Program {
                 StmtKind::Import(_) => {
                     imports.push((scope, id));
                     continue;
-                }
-                StmtKind::Resource(decl) => {
-                    self.register(scope, decl.name.clone(), DefinitionKind::Constant, id, vis)
                 }
                 StmtKind::ModuleForbids(_)
                 | StmtKind::Defer { .. }

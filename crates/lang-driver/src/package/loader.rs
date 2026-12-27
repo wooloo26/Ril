@@ -13,7 +13,7 @@ use super::{
     MAX_PACKAGE_RESOURCE_BYTES, MAX_RESOURCE_FILE_BYTES, MountInfo, PackageManifest,
     default_root_resource_roots,
     manifest::{canonicalize_existing_prefix, find_package_manifest, parse_manifest},
-    resolve_dep_mount, scan_use_imports, scan_use_resources, validate_resource_path,
+    resolve_dep_mount, scan_embed_resources, scan_use_imports, validate_resource_path,
     verify_case_sensitive_path,
 };
 
@@ -595,7 +595,7 @@ pub(super) fn load_pending_files(
         if let Ok(src) = SourceFile::from_bytes(FileId::from_path(&module), module, declaration) {
             let lexed = lexer::lex_with_recovery(&src);
             if interface.is_none() {
-                let resource_refs = scan_use_resources(&src, &lexed.tokens);
+                let resource_refs = scan_embed_resources(&src, &lexed.tokens);
                 for raw_path in resource_refs {
                     let Some(mount_info) = mounts.get(current_mount).cloned() else {
                         continue;
@@ -762,6 +762,11 @@ pub(super) fn load_pending_files(
             }
         }
         package.insert(path, data);
+    }
+    for (mount, info) in mounts.iter() {
+        if let Some(root) = &info.package_root {
+            package.package_roots.insert(mount.clone(), root.clone());
+        }
     }
     Ok(())
 }

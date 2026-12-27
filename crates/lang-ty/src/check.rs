@@ -379,6 +379,8 @@ pub(super) struct CheckerStagingTables<'a> {
     pub(super) meta_match_bindings: HashMap<Span, BTreeMap<DefinitionId, Ty>>,
     pub(super) unreachable_match_arms: Vec<Span>,
     pub(super) meta_parameters: CowSet<'a, DefinitionId>,
+    pub(super) embedded_resources: HashMap<Span, (String, std::sync::Arc<[u8]>)>,
+    pub(super) resource_dedup_sizes: BTreeMap<(String, String), usize>,
 }
 
 impl<'a> CheckerStagingTables<'a> {
@@ -413,6 +415,7 @@ impl<'a> CheckerStagingTables<'a> {
             static_generic_arguments: HashMap::new(),
             static_budget: 0,
             meta_parameters: self.meta_parameters.into_owned(),
+            embedded_resources: self.embedded_resources,
         }
     }
 }
@@ -1081,16 +1084,6 @@ impl<'a> Checker<'a> {
             StmtKind::Binding(binding) => {
                 let expr = binding.value?;
                 self.eval_root(&local, expr, true)
-            }
-            StmtKind::Resource(decl) => {
-                self.hir
-                    .resource_bytes(decl.path_span)
-                    .map(|bytes| match decl.kind {
-                        syntax::ResourceKind::Str => {
-                            Value::Str(String::from_utf8_lossy(bytes).into_owned())
-                        }
-                        syntax::ResourceKind::Bytes => Value::Bytes(bytes.to_vec()),
-                    })
             }
             _ => None,
         }
@@ -2603,9 +2596,20 @@ impl Checker<'_> {
                     visited.insert(id);
                     queue.push_back((stmt.span, def.name.span));
                 }
+                StmtKind::Binding(binding) if binding.is_meta => {
+                    visited.insert(id);
+                    queue.push_back((stmt.span, def.name.span));
+                }
                 _ => {}
             }
         }
+
+        let span_contains_embedded =
+            |stmt_span: Span, embedded: &HashMap<Span, (String, Arc<[u8]>)>| {
+                embedded.keys().any(|s| {
+                    s.file == stmt_span.file && s.start >= stmt_span.start && s.end <= stmt_span.end
+                })
+            };
 
         let mut reported: HashSet<(Span, DefinitionId)> = HashSet::new();
         while let Some((scan_span, origin_span)) = queue.pop_front() {
@@ -2622,8 +2626,12 @@ impl Checker<'_> {
                 let target_file = self.hir.file(target_def.name.span.file);
                 let target_stmt = target_file.ast.stmt(target_stmt_id);
                 match &target_stmt.value.kind {
-                    StmtKind::Resource(decl) => {
+                    StmtKind::Function(fun) if fun.is_meta => {
                         if target_def.visibility != syntax::Visibility::Public
+                            && span_contains_embedded(
+                                target_stmt.span,
+                                &self.staging.embedded_resources,
+                            )
                             && reported.insert((ref_span, target_id))
                         {
                             self.error(
@@ -2631,13 +2639,10 @@ impl Checker<'_> {
                                 ref_span,
                                 format!(
                                     "exported static declaration cannot reference non-public resource '{}'",
-                                    decl.name.value
+                                    target_def.name.value
                                 ),
                             );
-                        }
-                    }
-                    StmtKind::Function(fun) if fun.is_meta => {
-                        if visited.insert(target_id) {
+                        } else if visited.insert(target_id) {
                             queue.push_back((target_stmt.span, origin_span));
                         }
                     }
@@ -2648,10 +2653,25 @@ impl Checker<'_> {
                     }
                     StmtKind::Binding(binding)
                         if binding.is_meta
-                            && target_def.visibility != syntax::Visibility::Public
-                            && visited.insert(target_id) =>
+                            && target_def.visibility != syntax::Visibility::Public =>
                     {
-                        queue.push_back((target_stmt.span, origin_span));
+                        if span_contains_embedded(
+                            target_stmt.span,
+                            &self.staging.embedded_resources,
+                        ) {
+                            if reported.insert((ref_span, target_id)) {
+                                self.error(
+                                    Code::E0201,
+                                    ref_span,
+                                    format!(
+                                        "exported static declaration cannot reference non-public resource '{}'",
+                                        target_def.name.value
+                                    ),
+                                );
+                            }
+                        } else if visited.insert(target_id) {
+                            queue.push_back((target_stmt.span, origin_span));
+                        }
                     }
                     _ => {}
                 }

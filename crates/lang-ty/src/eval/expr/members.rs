@@ -38,20 +38,6 @@ impl Checker<'_> {
                 let stmt = def.stmt.ok_or_else(|| nonstatic(span))?;
                 let mut local = Env::new(def.name.span.file, def.scope);
                 local.ctx.phase = env.ctx.phase;
-                if let StmtKind::Resource(decl) = &self.ast(local.ctx.file).stmt(stmt).value.kind {
-                    if let Some(val) = self.staging.static_values.get(&decl.path_span) {
-                        return Ok(val.clone());
-                    }
-                    if let Some(bytes) = self.hir.resource_bytes(decl.path_span) {
-                        return Ok(match decl.kind {
-                            syntax::ResourceKind::Str => {
-                                Value::Str(String::from_utf8_lossy(bytes).into_owned())
-                            }
-                            syntax::ResourceKind::Bytes => Value::Bytes(bytes.to_vec()),
-                        });
-                    }
-                    return Err(nonstatic(span));
-                }
                 let StmtKind::Binding(binding) = &self.ast(local.ctx.file).stmt(stmt).value.kind
                 else {
                     return Err(nonstatic(span));

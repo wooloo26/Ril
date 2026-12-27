@@ -3,7 +3,7 @@
 -- Zero-GC Benchmark: Sieve of Eratosthenes up to 200,000.
 -- Exercises packed linear `Sys::Buffer<U8>` with statically proved zero-bounds-check `at`/`write`.
 
-use @no(gc, panic, abort, diverge)
+@no(gc, panic, abort, diverge)
 use std/sys
 
 fn main() @io -> () {

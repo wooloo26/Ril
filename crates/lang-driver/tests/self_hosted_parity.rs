@@ -14,9 +14,9 @@ use lang_syntax::{
         AccessorStep, Argument, ArrayLen, Ast, Condition, ConditionItem, Expr, ExprId, FieldTail,
         GenericArg, GenericParam, GuardArm, Handler, ImportTarget, InTarget, Literal, LiteralKind,
         Member, Mode, Name, Obligations, Parameter, Path as AstPath, Pattern, PatternId,
-        QuoteTarget, RecordRest, RefinementPred, RepVisibility, ResourceKind, Signature, StateKind,
-        StmtId, StmtKind, Storage, StringPart, Transfer, Type, TypeDefinition, TypeField, TypeId,
-        TypeKind, Variant, Visibility, WhereProof, WhereProofKind,
+        QuoteTarget, RecordRest, RefinementPred, RepVisibility, Signature, StateKind, StmtId,
+        StmtKind, Storage, StringPart, Transfer, Type, TypeDefinition, TypeField, TypeId, TypeKind,
+        Variant, Visibility, WhereProof, WhereProofKind,
     },
 };
 
@@ -570,9 +570,14 @@ impl AstHasher {
                 self.hash_generic_params(ast, generics);
                 self.hash_paths(ast, items);
             }
-            StmtKind::Sub { name, items } => {
+            StmtKind::Sub {
+                name,
+                forbids,
+                items,
+            } => {
                 self.mix(4);
                 self.mix_name(name);
+                self.hash_paths(ast, forbids);
                 self.hash_stmts(ast, items);
             }
             StmtKind::ModuleForbids(forbids) => {
@@ -610,16 +615,6 @@ impl AstHasher {
                     }
                     ImportTarget::Glob => self.mix(3),
                 }
-            }
-            StmtKind::Resource(r) => {
-                self.mix(6);
-                self.mix_str(&r.path_raw);
-                self.mix_span(r.path_span);
-                self.mix_name(&r.name);
-                self.mix(match r.kind {
-                    ResourceKind::Str => 0,
-                    ResourceKind::Bytes => 1,
-                });
             }
             StmtKind::Binding(b) => {
                 self.mix(7);

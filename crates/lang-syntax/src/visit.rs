@@ -195,7 +195,14 @@ pub fn walk_stmt<'ast, V: AstVisitor<'ast> + ?Sized>(v: &mut V, ast: &'ast Ast, 
                 v.visit_path(ast, item);
             }
         }
-        StmtKind::Sub { name: _, items } => {
+        StmtKind::Sub {
+            name: _,
+            forbids,
+            items,
+        } => {
+            for forbid in forbids {
+                v.visit_path(ast, forbid);
+            }
             v.visit_stmt_list(ast, items);
         }
         StmtKind::ForeignUse {
@@ -212,7 +219,7 @@ pub fn walk_stmt<'ast, V: AstVisitor<'ast> + ?Sized>(v: &mut V, ast: &'ast Ast, 
                 v.visit_path(ast, forbid);
             }
         }
-        StmtKind::Import(_) | StmtKind::Resource(_) | StmtKind::Error => {}
+        StmtKind::Import(_) | StmtKind::Error => {}
         StmtKind::Binding(binding) => v.visit_binding(ast, binding),
         StmtKind::Defer { guard: _, body } => v.visit_expr(ast, *body),
         StmtKind::With(handlers) => {

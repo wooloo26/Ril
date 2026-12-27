@@ -133,11 +133,18 @@ impl Walk<'_> {
                     self.resolve_effect_atom(forbid, true, true);
                 }
             }
-            StmtKind::Sub { name, items } => {
+            StmtKind::Sub {
+                name,
+                forbids,
+                items,
+            } => {
                 if let Some(id) = self.definition_at(name.span)
                     && let DefinitionKind::Namespace(scope) = self.program.definition(id).kind
                 {
                     let previous = std::mem::replace(&mut self.scope, scope);
+                    for forbid in forbids {
+                        self.resolve_effect_atom(forbid, true, true);
+                    }
                     for &item in items {
                         self.statement(item);
                     }
@@ -201,7 +208,7 @@ impl Walk<'_> {
                     self.local_import(import);
                 }
             }
-            StmtKind::Resource(_) | StmtKind::Error => {}
+            StmtKind::Error => {}
         }
         self.exposure = previous;
     }

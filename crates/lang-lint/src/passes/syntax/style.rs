@@ -222,7 +222,6 @@ pub(super) fn walk_stmt(
                 .with_help("prefer explicit `use M::(a, b)` imports");
             }
         }
-        StmtKind::Resource(_) => {}
         StmtKind::Binding(binding) => {
             let lang_syntax::syntax::Binding {
                 pattern,

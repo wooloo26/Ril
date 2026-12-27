@@ -3,7 +3,7 @@
 -- Zero-GC Benchmark: 256,000 big-endian U32 frame encode/decode + CRC-32 checksum.
 -- Exercises `Sys::Buffer<U8>`, zero-bounds-check `Sys::Endian` codecs, and `Sys::Bits`.
 
-use @no(gc, panic, abort, diverge)
+@no(gc, panic, abort, diverge)
 use std/sys
 
 fn crc32_byte(crc |> U32, byte |> U8) -> U32 {

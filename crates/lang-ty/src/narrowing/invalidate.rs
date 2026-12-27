@@ -280,7 +280,6 @@ impl Checker<'_> {
                     | StmtKind::EffectAlias { .. }
                     | StmtKind::Sub { .. }
                     | StmtKind::Import(_)
-                    | StmtKind::Resource(_)
                     | StmtKind::Error => {}
                     _ => walk_stmt(self, ast, id),
                 }

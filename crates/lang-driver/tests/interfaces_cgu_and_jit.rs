@@ -641,8 +641,8 @@ fn main() -> () {
 fn rili_triple_hash_separates_abi_and_eval_and_embeds_pub_resources() -> Result<(), String> {
     let mut lib_v1 = lib_package(
         r#"
-pub use "assets/greeting.txt" as GREETING: str
-use "assets/private.txt" as HIDDEN: str
+pub meta let GREETING = Meta::embed_str("assets/greeting.txt")
+meta let HIDDEN = Meta::embed_str("assets/private.txt")
 pub meta fn factor() -> int { 2 }
 pub fn runtime_api(x: int) -> int { x + len(HIDDEN) }
 "#,
@@ -687,8 +687,8 @@ pub fn runtime_api(x: int) -> int { x + len(HIDDEN) }
     // while keeping `abi_hash` identical (no false ABI break).
     let mut lib_v2 = lib_package(
         r#"
-pub use "assets/greeting.txt" as GREETING: str
-use "assets/private.txt" as HIDDEN: str
+pub meta let GREETING = Meta::embed_str("assets/greeting.txt")
+meta let HIDDEN = Meta::embed_str("assets/private.txt")
 pub meta fn factor() -> int { 3 }
 pub fn runtime_api(x: int) -> int { x + len(HIDDEN) }
 "#,

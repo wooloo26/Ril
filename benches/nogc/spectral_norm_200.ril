@@ -3,7 +3,7 @@
 -- Zero-GC Benchmark: CLBG Spectral Norm (N = 200, 10 power iterations).
 -- Uses stack `[200]f64` arrays with zero heap allocations, unboxed f64 ABI, and zero bounds checks.
 
-use @no(gc, panic, abort, diverge)
+@no(gc, panic, abort, diverge)
 use std/sys
 
 fn eval_a(i |> 0..200, j |> 0..200) -> f64 {

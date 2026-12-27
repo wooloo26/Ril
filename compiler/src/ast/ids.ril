@@ -64,12 +64,6 @@ pub type TypeKind {
     Nominal
 }
 
--- Compile-time embedded resource flavor (`str` vs `bytes`).
-pub type ResourceKind {
-    Str
-    Bytes
-}
-
 -- Literal token category.
 pub type LiteralKind {
     Bool

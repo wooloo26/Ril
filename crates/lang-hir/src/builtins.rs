@@ -942,6 +942,15 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Some(ReflectDefaultValue),
             NONE,
         ),
+        prim("Meta", "embed_str", Static, None, Some(MetaEmbedStr), NONE),
+        prim(
+            "Meta",
+            "embed_bytes",
+            Static,
+            None,
+            Some(MetaEmbedBytes),
+            NONE,
+        ),
         // Sys (zero-GC system primitives)
         prim(
             "Sys::Buf",
@@ -2470,6 +2479,8 @@ mod tests {
             | Intrinsic::ReflectOps
             | Intrinsic::ReflectFns
             | Intrinsic::ReflectDefaultValue
+            | Intrinsic::MetaEmbedStr
+            | Intrinsic::MetaEmbedBytes
             | Intrinsic::ReflectTypeKind
             | Intrinsic::ReflectIsSharedObject
             | Intrinsic::ReflectIsLinear

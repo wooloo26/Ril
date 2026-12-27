@@ -4204,8 +4204,7 @@ fn no_risky(via f: fn() @ @no(Risky) -> ()) @no(Risky) -> () {
     f()
 }
 
-pub sub PureMath {
-    use @no(all)
+pub sub PureMath @no(all) {
     pub fn add1(x |> U32) -> U32 { (x + 1) & 0xFFFFFFFF }
 }
 
@@ -4242,14 +4241,12 @@ eff Trap = panic + abort + diverge
 fn bad() @panic @no(Trap) -> never { panic("boom") }
 
 -- @case sub_no_all_rejects_gc_inside_e0628 compile-fail E0628
-pub sub Tight {
-    use @no(all)
+pub sub Tight @no(all) {
     pub fn bad() -> new []int { [1, 2] }
 }
 
 -- @case sub_no_all_rejects_io_inside_e0628 compile-fail E0628
-pub sub Tight {
-    use @no(all)
+pub sub Tight @no(all) {
     pub fn bad() @io -> () { () }
 }
 
@@ -4359,8 +4356,7 @@ fn read_state() @Boxed<int> -> int {
     State<int>::get()
 }
 
-sub PureKernel {
-    use @no(all)
+sub PureKernel @no(all) {
     pub fn add1(x |> 0..=100) -> 1..=101 { x + 1 }
 }
 
@@ -4372,23 +4368,26 @@ fn main() -> () {
 }
 
 -- @case sub_no_rejects_gc_inside_member_e0628 compile-fail E0628
-sub NoGcSub {
-    use @no(gc, panic, abort, diverge)
+sub NoGcSub @no(gc, panic, abort, diverge) {
     pub fn bad(x: int) -> str { "${x}" }
 }
 
--- @case file_use_no_gc_constrains_nested_sub_e0628 compile-fail E0628
-use @no(gc)
+-- @case file_no_gc_constrains_nested_sub_e0628 compile-fail E0628
+@no(gc)
 sub Inner {
     pub fn bad(x: int) -> new []int { [x] }
 }
 fn main() -> () { let _ = Inner::bad(1) }
 
--- @case misplaced_use_no_in_sub_rejected_e0120 compile-fail E0120
+-- @case misplaced_no_in_sub_rejected_e0120 compile-fail E0120
 sub BadOrder {
     pub fn ok() -> int { 1 }
-    use @no(gc)
+    @no(gc)
 }
+
+-- @case misplaced_no_after_decl_rejected_e0120 compile-fail E0120
+fn ok() -> int { 1 }
+@no(gc)
 
 -- @case explicit_behavior_minimality_unused_panic_e0626 compile-fail E0626
 fn bad(x |> U32) @panic -> U32 { x }

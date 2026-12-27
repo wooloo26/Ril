@@ -21,15 +21,11 @@ impl Checker<'_> {
         let def = self.hir.definition(id);
         let stmt = def.stmt?;
         let ast = self.ast(def.name.span.file);
-        match &ast.stmt(stmt).value.kind {
-            StmtKind::Binding(binding) if let Some(expr) = binding.value => {
-                let span = ast.expr(expr).span;
-                return self.staging.static_values.get(&span);
-            }
-            StmtKind::Resource(decl) => {
-                return self.staging.static_values.get(&decl.path_span);
-            }
-            _ => {}
+        if let StmtKind::Binding(binding) = &ast.stmt(stmt).value.kind
+            && let Some(expr) = binding.value
+        {
+            let span = ast.expr(expr).span;
+            return self.staging.static_values.get(&span);
         }
         None
     }

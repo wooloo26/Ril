@@ -50,7 +50,7 @@ impl Parser<'_> {
                                     let diag = self.error(
                                         Code::E0120,
                                         start,
-                                        "'use @no(...)' must appear before module or sub declarations",
+                                        "'@no(...)' must appear before module declarations",
                                     );
                                     if !self.recover {
                                         return Err(diag);
@@ -263,65 +263,71 @@ impl Parser<'_> {
             "sub" => {
                 self.bump();
                 let name = self.name(Some(Word::Pascal), false)?;
-                self.open("{", "}", Layout::Block)?;
-                let items = self.sequence(Some("}"), Context::Sub)?;
-                self.close("}")?;
-                StmtKind::Sub { name, items }
-            }
-            "eff" => self.effect()?,
-            "use" => {
-                let next_kind = self.tokens.get(self.pos + 1).map(|t| t.kind);
-                if matches!(next_kind, Some(Kind::At))
-                    && self.peek_token(2).is_some_and(|t| {
+                let mut forbids = Vec::new();
+                while self.is("@")
+                    && self.peek_token(1).is_some_and(|t| {
                         t.tight_left
                             && t.kind == Kind::Ident(IdentKind::Value)
                             && t.text(self.file) == "no"
                     })
                 {
-                    if !matches!(context, Context::Module | Context::Sub | Context::Snippet) {
-                        return Err(self.error(
-                            Code::E0120,
-                            start,
-                            "'use @no(...)' is only allowed at module or sub top level",
-                        ));
+                    let at_span = self.bump().span;
+                    self.parse_no_clause(at_span, &mut forbids)?;
+                }
+                self.open("{", "}", Layout::Block)?;
+                let items = self.sequence(Some("}"), Context::Sub)?;
+                self.close("}")?;
+                StmtKind::Sub {
+                    name,
+                    forbids,
+                    items,
+                }
+            }
+            "@" if self.peek_token(1).is_some_and(|t| {
+                t.tight_left && t.kind == Kind::Ident(IdentKind::Value) && t.text(self.file) == "no"
+            }) =>
+            {
+                if context == Context::Sub {
+                    return Err(self.error(
+                        Code::E0120,
+                        start,
+                        "place '@no(...)' on the 'sub Name @no(...) { ... }' header instead",
+                    ));
+                }
+                if !matches!(context, Context::Module | Context::Snippet) {
+                    return Err(self.error(
+                        Code::E0120,
+                        start,
+                        "'@no(...)' directive is only allowed at file top level or on a 'sub' header",
+                    ));
+                }
+                if visibility != Visibility::Private || meta {
+                    return Err(self.error(
+                        Code::E0120,
+                        start,
+                        "visibility and meta modifiers cannot be applied to '@no(...)'",
+                    ));
+                }
+                let mut forbids = Vec::new();
+                loop {
+                    let at_span = self.bump().span;
+                    self.parse_no_clause(at_span, &mut forbids)?;
+                    if self.is("@")
+                        && self.peek_token(1).is_some_and(|t| {
+                            t.tight_left
+                                && t.kind == Kind::Ident(IdentKind::Value)
+                                && t.text(self.file) == "no"
+                        })
+                    {
+                        continue;
                     }
-                    if visibility != Visibility::Private || meta {
-                        return Err(self.error(
-                            Code::E0120,
-                            start,
-                            "visibility and meta modifiers cannot be applied to 'use @no(...)'",
-                        ));
-                    }
-                    self.bump(); // consume `use`
-                    let mut forbids = Vec::new();
-                    loop {
-                        let at_span = self.bump().span;
-                        self.parse_no_clause(at_span, &mut forbids)?;
-                        if self.is("@")
-                            && self.peek_token(1).is_some_and(|t| {
-                                t.tight_left
-                                    && t.kind == Kind::Ident(IdentKind::Value)
-                                    && t.text(self.file) == "no"
-                            })
-                        {
-                            continue;
-                        }
-                        break;
-                    }
-                    StmtKind::ModuleForbids(forbids)
-                } else if matches!(
-                    next_kind,
-                    Some(Kind::StringStart | Kind::RawString | Kind::Bytes | Kind::RawBytes)
-                ) {
-                    if !matches!(context, Context::Module | Context::Sub | Context::Snippet) {
-                        return Err(self.error(
-                            Code::E0120,
-                            start,
-                            "declarative resource embedding is only allowed at module or sub level",
-                        ));
-                    }
-                    StmtKind::Resource(self.resource_decl()?)
-                } else if self.is_foreign_use_block() {
+                    break;
+                }
+                StmtKind::ModuleForbids(forbids)
+            }
+            "eff" => self.effect()?,
+            "use" => {
+                if self.is_foreign_use_block() {
                     if meta {
                         return Err(self.error(
                             Code::E0120,
@@ -461,7 +467,6 @@ impl Parser<'_> {
                 StmtKind::Binding(_)
                     | StmtKind::Import(_)
                     | StmtKind::ModuleForbids(_)
-                    | StmtKind::Resource(_)
                     | StmtKind::ForeignUse { .. }
                     | StmtKind::Defer { .. }
                     | StmtKind::EffectAlias { .. }
@@ -1937,37 +1942,6 @@ impl Parser<'_> {
             signature,
             helpers,
             body: None,
-        })
-    }
-
-    fn resource_decl(&mut self) -> Result<crate::syntax::ResourceDecl> {
-        self.require("use")?;
-        let (path_raw, path_span) = self.parse_plain_string_spec("declarative resource path")?;
-        self.require("as")?;
-        let name = self.name(Some(Word::Pascal), false)?;
-        self.require(":")?;
-        let kind = match self.text() {
-            "str" => {
-                self.bump();
-                crate::syntax::ResourceKind::Str
-            }
-            "bytes" => {
-                self.bump();
-                crate::syntax::ResourceKind::Bytes
-            }
-            _ => {
-                return Err(self.error(
-                    Code::E0120,
-                    self.current().span,
-                    "declarative resource type must be 'str' or 'bytes'",
-                ));
-            }
-        };
-        Ok(crate::syntax::ResourceDecl {
-            path_raw,
-            path_span,
-            name,
-            kind,
         })
     }
 

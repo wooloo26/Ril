@@ -225,44 +225,19 @@ pub(crate) fn render_definition_hover(
         }
         sig
     } else if let Some(ty) = typed.bindings.get(&id) {
-        if def.kind == DefinitionKind::Constant
-            && def.name.span.file != FileId::BUILTIN
-            && let Some(stmt) = def.stmt
-            && let StmtKind::Resource(decl) =
-                &typed.hir.file(def.name.span.file).ast.stmt(stmt).value.kind
-        {
-            let byte_len = typed
-                .hir
-                .resource_bytes(decl.path_span)
-                .map_or(0, |b| b.len());
-            let rel_path = typed
-                .hir
-                .resource_path(decl.path_span)
-                .unwrap_or(&decl.path_raw);
-            if let Some(val) = typed.staging.static_values.get(&decl.path_span) {
-                extra_sections.push(format!(
-                    "**Resource** `{rel_path}` ({byte_len} bytes)\n\n```ril\n{}\n```",
-                    lang_ty::render_preview(val)
-                ));
-            } else {
-                extra_sections.push(format!("**Resource** `{rel_path}` ({byte_len} bytes)"));
-            }
-            format!("resource {}: {}", def.name.value, ty.display(&typed.hir))
-        } else {
-            let kind_prefix = match def.kind {
-                DefinitionKind::Constant => "let ",
-                DefinitionKind::Local => "",
-                _ => "",
-            };
-            if typed.is_must_consume(ty) {
-                extra_sections.push("`must-consume`".into());
-            }
-            format!(
-                "{kind_prefix}{}: {}",
-                def.name.value,
-                ty.display(&typed.hir)
-            )
+        let kind_prefix = match def.kind {
+            DefinitionKind::Constant => "let ",
+            DefinitionKind::Local => "",
+            _ => "",
+        };
+        if typed.is_must_consume(ty) {
+            extra_sections.push("`must-consume`".into());
         }
+        format!(
+            "{kind_prefix}{}: {}",
+            def.name.value,
+            ty.display(&typed.hir)
+        )
     } else if def.name.span.file != FileId::BUILTIN
         && let Some(stmt) = def.stmt
     {

@@ -544,7 +544,7 @@ pub(crate) fn watch_fingerprint_cached(
                             )
                         {
                             let lexed = lang_syntax::lexer::lex_with_recovery(&src);
-                            for raw_path in lang_driver::scan_use_resources(&src, &lexed.tokens) {
+                            for raw_path in lang_driver::scan_embed_resources(&src, &lexed.tokens) {
                                 if let Ok(norm) =
                                     lang_driver::validate_resource_path(&raw_path, &res_roots)
                                 {

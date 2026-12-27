@@ -19,14 +19,12 @@ pub(crate) fn definition(state: &mut LspState, params: &Value) -> Option<Value> 
     let file = typed.hir.files().find(|f| f.path == ws.entry_logical)?;
     let file_id = file.id;
 
-    // 0. If cursor is on the quoted path literal of `use "assets/..." as NAME: str | bytes`,
-    //    jump directly to the embedded resource file on disk at (0, 0).
-    for stmt in file.ast.statements() {
-        if let lang_syntax::syntax::StmtKind::Resource(decl) = &stmt.value.kind
-            && decl.path_span.file == file_id
-            && offset >= decl.path_span.start
-            && offset <= decl.path_span.end
-            && let Some(norm_rel) = typed.hir.resource_path(decl.path_span)
+    // 0. If cursor is on the path argument of `Meta::embed_str("assets/...")` or
+    //    `Meta::embed_bytes("assets/...")`, jump directly to the embedded resource file on disk.
+    for (&path_span, (norm_rel, _)) in &typed.staging.embedded_resources {
+        if path_span.file == file_id
+            && offset >= path_span.start
+            && offset <= path_span.end
             && !norm_rel.starts_with("blob:")
             && let Some(fs_path) = crate::protocol::uri_to_fs_path(uri)
             && let Some((manifest_dir, _)) = lang_driver::find_manifest_for(&fs_path)

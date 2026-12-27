@@ -67,7 +67,7 @@ fn check_module_forbid_order(
             let diag = Diag::error(
                 Code::E0120,
                 start,
-                "'use @no(...)' must appear before module or sub declarations",
+                "'@no(...)' must appear before module declarations",
             )
             if !Parser::recover() {
                 return Err(diag)
@@ -292,96 +292,92 @@ fn parse_statement(context: DeclContext) @Parser -> new !<StmtId, Diagnostic> {
         cur_t == "sub" -> {
             let _ = State::bump_span()
             let name = State::parse_name(Some(Word::Pascal), false)?
+            let mut forbids: []Path = []
+            recur @diverge {
+                let is_no = State::is_text("@") &&
+                    match State::peek_token(1) {
+                        Some(t) ->
+                            t.tight_left && t.kind == Kind::Ident(IdentKind::Value) &&
+                                Token::token_text(Parser::source(), t) == "no"
+                        None -> false
+                    }
+                if is_no {
+                    let at_span = State::bump_span()
+                    Decl::parse_no_clause(at_span, mut forbids)?
+                    recur()
+                }
+            }
             let _ = State::open_delim("{{", "}}", Layout::Block)?
             let items = parse_sequence(Some("}}"), DeclContext::Sub)?
             State::close_delim("}}")?
-            StmtKind::Sub(name, items)
+            StmtKind::Sub(name, forbids, items)
+        }
+        cur_t == "@" &&
+            match State::peek_token(1) {
+                Some(t) ->
+                    t.tight_left && t.kind == Kind::Ident(IdentKind::Value) &&
+                        Token::token_text(Parser::source(), t) == "no"
+                None -> false
+            } -> {
+            if context == DeclContext::Sub {
+                return Err(Diag::error(
+                    Code::E0120,
+                    start,
+                    "place '@no(...)' on the 'sub Name @no(...) {{ ... }}' header instead",
+                ))
+            }
+            if context != DeclContext::Module && context != DeclContext::Snippet {
+                return Err(Diag::error(
+                    Code::E0120,
+                    start,
+                    "'@no(...)' directive is only allowed at file top level or on a 'sub' header",
+                ))
+            }
+            if visibility != Visibility::Private || is_meta {
+                return Err(Diag::error(
+                    Code::E0120,
+                    start,
+                    "visibility and meta modifiers cannot be applied to '@no(...)'",
+                ))
+            }
+            let mut forbids: []Path = []
+            recur @diverge {
+                let at_span = State::bump_span()
+                Decl::parse_no_clause(at_span, mut forbids)?
+                let more = State::is_text("@") &&
+                    match State::peek_token(1) {
+                        Some(t) ->
+                            t.tight_left && t.kind == Kind::Ident(IdentKind::Value) &&
+                                Token::token_text(Parser::source(), t) == "no"
+                        None -> false
+                    }
+                if more {
+                    recur()
+                }
+            }
+            StmtKind::ModuleForbids(forbids)
         }
         cur_t == "eff" -> Decl::parse_effect()?
         cur_t == "use" -> {
-            let is_module_forbid = match State::peek_token(1) {
-                Some(t1) ->
-                    t1.kind == Kind::At &&
-                        match State::peek_token(2) {
-                            Some(t2) ->
-                                t2.tight_left && t2.kind == Kind::Ident(IdentKind::Value) &&
-                                    Token::token_text(Parser::source(), t2) == "no"
-                            None -> false
-                        }
-                None -> false
-            }
-            let is_res = match State::peek_token(1) {
-                Some(t) ->
-                    t.kind == Kind::StringStart || t.kind == Kind::RawString ||
-                        t.kind == Kind::Bytes ||
-                        t.kind == Kind::RawBytes
-                None -> false
-            }
-            match {
-                is_module_forbid -> {
-                    if context != DeclContext::Module && context != DeclContext::Sub &&
-                        context != DeclContext::Snippet {
-                        return Err(Diag::error(
-                            Code::E0120,
-                            start,
-                            "'use @no(...)' is only allowed at module or sub top level",
-                        ))
-                    }
-                    if visibility != Visibility::Private || is_meta {
-                        return Err(Diag::error(
-                            Code::E0120,
-                            start,
-                            "visibility and meta modifiers cannot be applied to 'use @no(...)'",
-                        ))
-                    }
-                    let _ = State::bump_span()
-                    let mut forbids: []Path = []
-                    recur @diverge {
-                        let at_span = State::bump_span()
-                        Decl::parse_no_clause(at_span, mut forbids)?
-                        let more = State::is_text("@") &&
-                            match State::peek_token(1) {
-                                Some(t) ->
-                                    t.tight_left && t.kind == Kind::Ident(IdentKind::Value) &&
-                                        Token::token_text(Parser::source(), t) == "no"
-                                None -> false
-                            }
-                        if more {
-                            recur()
-                        }
-                    }
-                    StmtKind::ModuleForbids(forbids)
+            if Decl::is_foreign_use_block() {
+                if is_meta {
+                    return Err(Diag::error(
+                        Code::E0120,
+                        start,
+                        "meta modifier cannot be applied to a foreign 'use' block",
+                    ))
                 }
-                is_res -> {
-                    if context != DeclContext::Module && context != DeclContext::Sub &&
-                        context != DeclContext::Snippet {
-                        return Err(Diag::error(
-                            Code::E0120,
-                            start,
-                            "declarative resource embedding is only allowed at module or sub level",
-                        ))
-                    }
-                    StmtKind::Resource(Decl::parse_resource_decl()?)
+                if context != DeclContext::Module && context != DeclContext::Sub &&
+                    context != DeclContext::Snippet {
+                    return Err(Diag::error(
+                        Code::E0120,
+                        start,
+                        "foreign 'use' declaration is only allowed at module or sub top level",
+                    ))
                 }
-                Decl::is_foreign_use_block() -> {
-                    if is_meta {
-                        return Err(Diag::error(
-                            Code::E0120,
-                            start,
-                            "meta modifier cannot be applied to a foreign 'use' block",
-                        ))
-                    }
-                    if context != DeclContext::Module && context != DeclContext::Sub &&
-                        context != DeclContext::Snippet {
-                        return Err(Diag::error(
-                            Code::E0120,
-                            start,
-                            "foreign 'use' declaration is only allowed at module or sub top level",
-                        ))
-                    }
-                    Decl::parse_decl_block()?
-                }
-                _ -> StmtKind::Import(Decl::parse_import()?)
+                Decl::parse_decl_block()?
+            } else {
+                StmtKind::Import(Decl::parse_import()?)
             }
         }
         cur_t == "let" || cur_t == "var" -> parse_binding(is_meta, top)?
@@ -412,7 +408,6 @@ fn parse_statement(context: DeclContext) @Parser -> new !<StmtId, Diagnostic> {
         | StmtKind::Binding(_)
         | StmtKind::Import(_)
         | StmtKind::ModuleForbids(_)
-        | StmtKind::Resource(_)
         | StmtKind::ForeignUse(..)
         | StmtKind::Defer(..)
         | StmtKind::EffectAlias(..) -> true

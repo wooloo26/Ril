@@ -1036,9 +1036,13 @@ fn bad(c: Color, f: fn(int) -> str) -> str {
 
 -- @case resource_embedding_str_bytes_len_proof_and_static_parsing run-pass
 -- @file pkg/main.ril
-use "assets/routes.txt" as ROUTES: str
-use "assets/magic.bin" as MAGIC: bytes
-use "assets/crlf.txt" as CRLF_TEXT: str
+meta let ROUTES = Meta::embed_str("assets/routes.txt")
+meta let MAGIC = Meta::embed_bytes("assets/magic.bin")
+meta let CRLF_TEXT = Meta::embed_str("assets/crlf.txt")
+
+meta fn load_asset(name: str) -> str {
+    Meta::embed_str("assets/{name}.txt")
+}
 
 meta fn split_lines_nonempty(s: str) -> []str {
     let parts = String::split(s, "\n")
@@ -1061,8 +1065,11 @@ fn main() -> () {
     assert(len(all) == 2)
     -- Exact `Len<MAGIC>` is seeded into DBM, discharging bounds proof for `MAGIC[0]`:
     assert(MAGIC[0] == 0x89 && MAGIC[1] == 0x50 && len(MAGIC) == 4)
-    -- CRLF normalization for `: str`:
+    -- CRLF normalization for `embed_str`:
     assert(CRLF_TEXT == "a\nb")
+    -- Composable `meta fn` + block-local `meta` expression:
+    let dyn_routes = meta load_asset("routes")
+    assert(dyn_routes == ROUTES)
     -- Compile-time parsed mapped record type from embedded resource:
     let tbl: RouteTable = .{ health: 200, metrics: 201 }
     assert(tbl.health == 200 && tbl.metrics == 201)
@@ -1075,44 +1082,47 @@ metrics
 -- @resource assets/crlf.txt
 -- @bytes-hex 61 0D 0A 62
 
--- @case resource_embedding_block_local_rejected_e0120 compile-fail E0120
-fn bad() -> () {
-    use "assets/a.txt" as A: str
-    -- ^ E0120
+-- @case resource_embedding_runtime_call_rejected_e0810 compile-fail E0810
+-- @file pkg/main.ril
+fn bad() -> str {
+    Meta::embed_str("assets/a.txt")
+    -- ^ E0810
 }
+-- @resource assets/a.txt
+ok
 
 -- @case resource_embedding_denylist_dotenv_rejected_e0208 compile-fail E0208
 -- @resource-roots .env assets
 -- @file pkg/main.ril
-use ".env" as SECRET: str
---  ^ E0208
+meta let SECRET = Meta::embed_str(".env")
+--                                ^ E0208
 -- @resource .env
 TOKEN=123
 
 -- @case resource_embedding_denylist_ril_source_rejected_e0208 compile-fail E0208
 -- @file pkg/main.ril
-use "assets/leak.ril" as SRC: str
---  ^ E0208
+meta let SRC = Meta::embed_str("assets/leak.ril")
+--                             ^ E0208
 -- @resource assets/leak.ril
 fn f() -> () {}
 
 -- @case resource_embedding_outside_allowed_roots_rejected_e0208 compile-fail E0208
 -- @file pkg/main.ril
-use "secrets/key.txt" as KEY: str
---  ^ E0208
+meta let KEY = Meta::embed_str("secrets/key.txt")
+--                             ^ E0208
 -- @resource secrets/key.txt
 secret
 
 -- @case resource_embedding_invalid_utf8_rejected_e0815 compile-fail E0815
 -- @file pkg/main.ril
-use "assets/bad.txt" as BAD: str
---  ^ E0815
+meta let BAD = Meta::embed_str("assets/bad.txt")
+--                             ^ E0815
 -- @resource assets/bad.txt
 -- @bytes-hex FF FE 00
 
 -- @case resource_embedding_privacy_closure_rejected_e0201 compile-fail E0201 unit=lib
 -- @file pkg/main.ril
-use "assets/secret.txt" as SECRET: str
+meta let SECRET = Meta::embed_str("assets/secret.txt")
 pub meta fn leak() -> str {
     SECRET
     -- ^ E0201

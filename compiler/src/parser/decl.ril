@@ -8,7 +8,6 @@ use pkg/ast/ids::(
     Mode,
     Name,
     RepVisibility,
-    ResourceKind,
     StateKind,
     StmtId,
     TypeId,
@@ -27,7 +26,6 @@ use pkg/ast/nodes::(
     Parameter,
     Path,
     Pattern,
-    ResourceDecl,
     Signature,
     StateClause,
     Stmt,
@@ -1271,31 +1269,6 @@ fn has_escape_or_control(s: str) -> bool {
     } else {
         false
     }
-}
-
-pkg fn parse_resource_decl() @Parser -> new !<ResourceDecl, Diagnostic> {
-    State::require_text("use")?
-    let (path_raw, path_span) = parse_plain_string_spec("declarative resource path")?
-    State::require_text("as")?
-    let name = State::parse_name(Some(Word::Pascal), false)?
-    State::require_text(":")?
-    let kind = match State::text() {
-        "str" -> {
-            let _ = State::bump_span()
-            ResourceKind::Str
-        }
-        "bytes" -> {
-            let _ = State::bump_span()
-            ResourceKind::Bytes
-        }
-        _ ->
-            return Err(Diag::error(
-                Code::E0120,
-                State::cur_span(),
-                "declarative resource type must be 'str' or 'bytes'",
-            ))
-    }
-    Ok(ResourceDecl.{ path_raw, path_span, name, kind })
 }
 
 pkg fn parse_import() @Parser -> new !<Import, Diagnostic> {

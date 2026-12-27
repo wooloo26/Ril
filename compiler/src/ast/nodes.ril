@@ -7,7 +7,6 @@ use pkg/ast/ids::(
     Name,
     PatternId,
     RepVisibility,
-    ResourceKind,
     StateKind,
     StmtId,
     Transfer,
@@ -247,14 +246,6 @@ pub type Stmt = .{
     kind: StmtKind,
 }
 
--- Compile-time `use "path" as NAME: str|bytes` declaration.
-pub type ResourceDecl = .{
-    path_raw: str,
-    path_span: Span,
-    name: Name,
-    kind: ResourceKind,
-}
-
 -- `let` / `var` / `meta let` binding statement.
 pub type Binding = .{
     storage: Storage,
@@ -265,17 +256,16 @@ pub type Binding = .{
     is_meta: bool,
 }
 
--- Statement payload (15 variants).
+-- Statement payload (14 variants).
 pub type StmtKind {
     Function(Function)
     TypeDeclStmt(TypeDecl)
     Effect(Name, RepVisibility, bool, []GenericParam, []StmtId)
     EffectAlias(Name, []GenericParam, []Path)
-    Sub(Name, []StmtId)
+    Sub(Name, []Path, []StmtId)
     ForeignUse(Name, []Name, Span, ?(str, Span), []StmtId)
     ModuleForbids([]Path)
     Import(Import)
-    Resource(ResourceDecl)
     Binding(Binding)
     Defer(?Name, ExprId)
     With([]Handler)

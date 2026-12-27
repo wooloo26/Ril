@@ -5,13 +5,12 @@
 
 use pkg/ast/arena
 use pkg/ast/ids
-use pkg/ast/ids::(ResourceKind, StmtId, Visibility)
+use pkg/ast/ids::(StmtId, Visibility)
 use pkg/ast/nodes::(
     Binding,
     Handler,
     Import,
     ImportTarget,
-    ResourceDecl,
     StmtKind,
     WhereProof,
     WhereProofKind,
@@ -294,16 +293,14 @@ pkg fn print_stmt(id: StmtId) @Fmt -> DocId {
             )
         StmtKind::EffectAlias(name, generics, items) ->
             Decl::print_effect_alias(vis, name, generics, items, stmt_span)
-        StmtKind::Sub(name, items) -> Decl::print_sub(vis, name, items, stmt_span)
+        StmtKind::Sub(name, forbids, items) -> Decl::print_sub(vis, name, forbids, items, stmt_span)
         StmtKind::ForeignUse(name, target, _, module_override, items) ->
             Decl::print_decl(
                 vis,
                 Decl::DeclSpec::(.{ name, target, module_override, items, stmt_span }),
             )
-        StmtKind::ModuleForbids(forbids) ->
-            Context::concat([Context::text("use "), Ty::print_forbids(forbids)])
+        StmtKind::ModuleForbids(forbids) -> Ty::print_forbids(forbids)
         StmtKind::Import(imp) -> print_import(vis, imp, stmt_span)
-        StmtKind::Resource(res) -> print_resource(vis, res)
         StmtKind::Binding(binding) -> print_binding(vis, binding)
         StmtKind::Defer(guard, expr_id) -> {
             let kw = match guard {
@@ -338,29 +335,6 @@ pkg fn print_stmt(id: StmtId) @Fmt -> DocId {
     }
     Array::push(mut parts, body)
     Context::concat(ref parts)
-}
-
-fn print_resource(vis: DocId, res: ResourceDecl) @Fmt -> DocId {
-    let raw = Spans::slice_span(Fmt::source(), res.path_span)
-    let path_text = if String::starts_with(raw, "\"") && String::ends_with(raw, "\"") {
-        raw
-    } else {
-        "\"{res.path_raw}\""
-    }
-    let kind_str = match res.kind {
-        ResourceKind::Str -> "str"
-        ResourceKind::Bytes -> "bytes"
-    }
-    let segs: []DocId = [
-        vis,
-        Context::text("use "),
-        Context::text(path_text),
-        Context::text(" as "),
-        Context::text(res.name.value),
-        Context::text(": "),
-        Context::text(kind_str),
-    ]
-    Context::concat(ref segs)
 }
 
 fn print_import(vis: DocId, imp: Import, stmt_span: Span) @Fmt -> DocId {

@@ -150,6 +150,9 @@ pub struct StagingTables {
     pub(crate) static_generic_arguments: HashMap<Span, HashMap<DefinitionId, GenericValue>>,
     pub(crate) static_budget: u64,
     pub meta_parameters: HashSet<DefinitionId>,
+    /// Embedded resource resolutions keyed by the `path` argument span of `Meta::embed_str` /
+    /// `Meta::embed_bytes`, storing `(normalized_rel_or_blob_uri, payload_bytes)`.
+    pub embedded_resources: HashMap<Span, (String, Arc<[u8]>)>,
 }
 
 /// Static proof, narrowing, termination, and exported proof facts.

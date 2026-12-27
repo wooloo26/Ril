@@ -81,34 +81,24 @@ impl Checker<'_> {
             }
             let sub_chain = self.hir.enclosing_sub_stmts(def.scope);
             for (sub_scope, sub_file, sub_stmt) in sub_chain {
-                let sub_forbids: Vec<_> = match &self.ast(sub_file).stmt(sub_stmt).value.kind {
-                    StmtKind::Sub { items, .. } => items
-                        .iter()
-                        .filter_map(|&sid| match &self.ast(sub_file).stmt(sid).value.kind {
-                            StmtKind::ModuleForbids(forbids) if !forbids.is_empty() => {
-                                Some(forbids.clone())
-                            }
-                            _ => None,
-                        })
-                        .collect(),
+                let forbids = match &self.ast(sub_file).stmt(sub_stmt).value.kind {
+                    StmtKind::Sub { forbids, .. } if !forbids.is_empty() => forbids.clone(),
                     _ => continue,
                 };
-                for forbids in sub_forbids {
-                    let mut sub_env = Env::new(sub_file, sub_scope);
-                    let (frow, fbs, fall) =
-                        self.expand_effect_paths(&mut sub_env, &forbids, true, true);
-                    if fall.is_some() {
-                        call_val.forbid_all_effects = true;
+                let mut sub_env = Env::new(sub_file, sub_scope);
+                let (frow, fbs, fall) =
+                    self.expand_effect_paths(&mut sub_env, &forbids, true, true);
+                if fall.is_some() {
+                    call_val.forbid_all_effects = true;
+                }
+                for (b, _) in fbs {
+                    if !call_val.forbid_behaviors.contains(&b) {
+                        call_val.forbid_behaviors.push(b);
                     }
-                    for (b, _) in fbs {
-                        if !call_val.forbid_behaviors.contains(&b) {
-                            call_val.forbid_behaviors.push(b);
-                        }
-                    }
-                    for eff in frow.concrete {
-                        if !call_val.forbid_effects.contains(&eff) {
-                            call_val.forbid_effects.push(eff);
-                        }
+                }
+                for eff in frow.concrete {
+                    if !call_val.forbid_effects.contains(&eff) {
+                        call_val.forbid_effects.push(eff);
                     }
                 }
             }
@@ -1551,7 +1541,6 @@ impl Checker<'_> {
                 let answer = env.fn_ctx.expected_return.clone();
                 return self.expr(env, *desugared, answer.as_ref());
             }
-            StmtKind::Resource(decl) => self.check_resource_stmt(decl),
             StmtKind::ModuleForbids(_) | StmtKind::Import(_) | StmtKind::Error => {}
         }
         Ty::Unit
@@ -2142,31 +2131,6 @@ impl Checker<'_> {
         );
         env.merge_effects_from(&defer_env);
         env.frame.active_defers.push(expr);
-    }
-
-    #[inline(never)]
-    fn check_resource_stmt(&mut self, decl: &syntax::ResourceDecl) {
-        let ty = match decl.kind {
-            syntax::ResourceKind::Str => Ty::Str,
-            syntax::ResourceKind::Bytes => Ty::Bytes,
-        };
-        if let Some(id) = self.resolve(decl.name.span) {
-            self.bindings.insert(id, ty.clone());
-        }
-        self.types.insert(decl.name.span, ty.clone());
-        self.types.insert(decl.path_span, ty);
-        if let Some(bytes) = self.hir.resource_bytes(decl.path_span) {
-            let val = match decl.kind {
-                syntax::ResourceKind::Str => {
-                    Value::Str(String::from_utf8_lossy(bytes).into_owned())
-                }
-                syntax::ResourceKind::Bytes => Value::Bytes(bytes.to_vec()),
-            };
-            self.staging
-                .static_values
-                .insert(decl.path_span, val.clone());
-            self.staging.static_values.insert(decl.name.span, val);
-        }
     }
 
     pub(crate) fn check_handler_arm(

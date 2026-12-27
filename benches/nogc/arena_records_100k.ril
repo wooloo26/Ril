@@ -3,7 +3,7 @@
 -- Zero-GC Benchmark: 100,000 flat record allocations across 100 `Sys::Arena::frame` invocations.
 -- Exercises O(1) bump allocation of flat records and bulk scope-exit rewind with zero GC overhead.
 
-use @no(gc, panic, abort, diverge)
+@no(gc, panic, abort, diverge)
 use std/sys
 
 type Pt = .{ x |> U32, y |> U32 }

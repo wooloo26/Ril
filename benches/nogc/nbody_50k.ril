@@ -4,7 +4,7 @@
 -- Uses a single packed Structure-of-Arrays stack `[35]f64` buffer:
 -- offsets 0..5 = x, 5..10 = y, 10..15 = z, 15..20 = vx, 20..25 = vy, 25..30 = vz, 30..35 = mass.
 
-use @no(gc, panic, abort, diverge)
+@no(gc, panic, abort, diverge)
 use std/sys
 
 fn solar_mass() -> f64 {

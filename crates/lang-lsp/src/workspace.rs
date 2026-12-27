@@ -263,7 +263,7 @@ pub(crate) fn build_package_with_override(
                         &bytes,
                     ) {
                         let lexed = lang_syntax::lexer::lex_with_recovery(&src);
-                        for raw_path in lang_driver::scan_use_resources(&src, &lexed.tokens) {
+                        for raw_path in lang_driver::scan_embed_resources(&src, &lexed.tokens) {
                             let Ok(norm) = lang_driver::validate_resource_path(&raw_path, &roots)
                             else {
                                 continue;

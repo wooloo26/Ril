@@ -163,7 +163,10 @@ fn walk_stmt(
                 walk_stmt(ctx, env, op, true, inherited_tag, ctl_handlers);
             }
         }
-        StmtKind::Sub { items, .. } => {
+        StmtKind::Sub { forbids, items, .. } => {
+            if !forbids.is_empty() {
+                check_forbid_paths(ctx, typed, src, forbids, false);
+            }
             let sub_tagged =
                 inherited_tag || attrs_have_testing_tag(typed, ast, &spanned.value.attrs);
             for &item in items {
@@ -351,11 +354,7 @@ fn check_forbid_paths(
         }
     }
 
-    let kind_label = if is_module_forbid {
-        "`use @no(...)`"
-    } else {
-        "`@no(...)`"
-    };
+    let kind_label = "`@no(...)`";
     let directive_prefix = if is_module_forbid {
         "--! lint: allow"
     } else {

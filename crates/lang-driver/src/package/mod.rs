@@ -34,14 +34,11 @@ pub(super) fn has_top_level_main(source: &SourceFile, tokens: &[Token]) -> bool 
         == lang_syntax::parser::FileKind::Executable
 }
 
-/// Maximum size of a single embedded resource file (4 MiB).
-pub(crate) const MAX_RESOURCE_FILE_BYTES: usize = 4 * 1024 * 1024;
-/// Maximum deduplicated embedded resource size per package (32 MiB).
-pub(crate) const MAX_PACKAGE_RESOURCE_BYTES: usize = 32 * 1024 * 1024;
-
-pub(crate) fn default_root_resource_roots() -> Vec<String> {
-    vec!["assets".to_owned(), "resources".to_owned()]
-}
+pub use lang_hir::validate_resource_path;
+pub(crate) use lang_hir::{
+    MAX_PACKAGE_RESOURCE_BYTES, MAX_RESOURCE_FILE_BYTES, default_root_resource_roots,
+    verify_case_sensitive_path,
+};
 
 #[derive(Clone, Debug)]
 pub(super) struct MountInfo {
@@ -50,147 +47,65 @@ pub(super) struct MountInfo {
     pub(super) resource_roots: Vec<String>,
 }
 
-/// Validates and normalizes a declarative resource path against the hard denylist and allowlist.
-pub fn validate_resource_path(path_raw: &str, roots: &[String]) -> Result<String, String> {
-    if path_raw.is_empty() {
-        return Err("resource path cannot be empty".to_owned());
-    }
-    if path_raw.contains('\\') || path_raw.contains(':') || path_raw.starts_with('/') {
-        return Err(format!(
-            "resource path '{path_raw}' must be a forward-slash relative path without drive or scheme prefixes"
-        ));
-    }
-    let mut segments = Vec::new();
-    for seg in path_raw.split('/') {
-        if seg.is_empty() || seg == "." || seg == ".." {
-            return Err(format!(
-                "resource path '{path_raw}' contains an invalid path segment"
-            ));
-        }
-        if seg.starts_with('.') {
-            return Err(format!(
-                "resource path '{path_raw}' is forbidden by security denylist (dot-prefixed segment '{seg}')"
-            ));
-        }
-        if seg == "ril.toml" || lang_source::is_ignored_dir_name(seg) {
-            return Err(format!(
-                "resource path '{path_raw}' is forbidden by security denylist ('{seg}')"
-            ));
-        }
-        segments.push(seg);
-    }
-    if let Some(last) = segments.last()
-        && (last.ends_with(".ril") || last.ends_with(".rili"))
-    {
-        return Err(format!(
-            "resource path '{path_raw}' is forbidden by security denylist (Ril source or interface file)"
-        ));
-    }
-    let normalized = segments.join("/");
-    let allowed = roots.iter().any(|root| {
-        let root_norm = root.trim_matches('/');
-        if root_norm.is_empty() {
-            return false;
-        }
-        normalized == root_norm
-            || normalized
-                .strip_prefix(root_norm)
-                .is_some_and(|rest| rest.starts_with('/'))
-    });
-    if !allowed {
-        return Err(format!(
-            "resource path '{normalized}' is outside allowed [resources] roots {roots:?}"
-        ));
-    }
-    Ok(normalized)
-}
-
-/// Lightweight token-stream scanner collecting module/sub-level `use "..."` resource paths
-/// while skipping function/expression block bodies.
-pub fn scan_use_resources(source: &SourceFile, tokens: &[Token]) -> Vec<String> {
+/// Lightweight token-stream scanner collecting plain literal string arguments to
+/// `Meta::embed_str("...")` / `Meta::embed_bytes("...")` (or imported `embed_str` / `embed_bytes`).
+pub fn scan_embed_resources(source: &SourceFile, tokens: &[Token]) -> Vec<String> {
     let mut out = Vec::new();
     let mut i = 0usize;
-    let mut brace_kinds: Vec<bool> = Vec::new(); // true = `sub { ... }`, false = non-sub block
-    let mut expect_sub_brace = false;
     while let Some(tok) = tokens.get(i) {
-        if tok.kind == Kind::Keyword(Kw::Sub) && brace_kinds.iter().all(|&is_sub| is_sub) {
-            expect_sub_brace = true;
-            i += 1;
-            continue;
-        }
-        if tok.kind == Kind::LBrace {
-            brace_kinds.push(expect_sub_brace);
-            expect_sub_brace = false;
-            i += 1;
-            continue;
-        }
-        if tok.kind == Kind::DotLBrace {
-            brace_kinds.push(false);
-            expect_sub_brace = false;
-            i += 1;
-            continue;
-        }
-        if tok.kind == Kind::RBrace {
-            brace_kinds.pop();
-            expect_sub_brace = false;
-            i += 1;
-            continue;
-        }
-        if tok.kind == Kind::Keyword(Kw::Use)
-            && brace_kinds.iter().all(|&is_sub| is_sub)
-            && let Some(next) = tokens.get(i + 1)
-            && next.kind == Kind::StringStart
+        if matches!(tok.kind, Kind::Ident(lexer::IdentKind::Value))
+            && matches!(tok.text(source), "embed_str" | "embed_bytes")
+            && tokens.get(i + 1).is_some_and(|t| t.kind == Kind::LParen)
+            && let Some(arg) = tokens.get(i + 2)
         {
-            let mut j = i + 2;
-            let mut buf = String::new();
-            let mut ok = true;
-            while let Some(t) = tokens.get(j) {
-                match t.kind {
-                    Kind::StringChunk => {
-                        buf.push_str(t.text(source));
-                        j += 1;
+            match arg.kind {
+                Kind::StringStart => {
+                    let mut j = i + 3;
+                    let mut buf = String::new();
+                    let mut ok = true;
+                    while let Some(t) = tokens.get(j) {
+                        match t.kind {
+                            Kind::StringChunk => {
+                                buf.push_str(t.text(source));
+                                j += 1;
+                            }
+                            Kind::StringEnd => {
+                                j += 1;
+                                break;
+                            }
+                            _ => {
+                                ok = false;
+                                break;
+                            }
+                        }
                     }
-                    Kind::StringEnd => {
-                        j += 1;
-                        break;
+                    if ok && !buf.is_empty() {
+                        out.push(buf);
                     }
-                    _ => {
-                        ok = false;
-                        break;
-                    }
+                    i = j;
+                    continue;
                 }
+                Kind::RawString => {
+                    let raw = arg.text(source);
+                    if let Some(after_r) = raw.strip_prefix('r') {
+                        let hashes = after_r.bytes().take_while(|&b| b == b'#').count();
+                        let inner = &after_r[hashes..];
+                        if inner.starts_with('"') && inner.len() >= 2 + hashes {
+                            let content = &inner[1..inner.len() - 1 - hashes];
+                            if !content.is_empty() {
+                                out.push(content.to_owned());
+                            }
+                        }
+                    }
+                    i += 3;
+                    continue;
+                }
+                _ => {}
             }
-            if ok && !buf.is_empty() {
-                out.push(buf);
-            }
-            i = j;
-            continue;
         }
         i += 1;
     }
     out
-}
-
-pub(super) fn verify_case_sensitive_path(root: &Path, normalized_rel: &str) -> Result<(), String> {
-    let mut cur = root.to_path_buf();
-    for seg in normalized_rel.split('/') {
-        let entries = fs::read_dir(&cur)
-            .map_err(|err| format!("failed to read directory {}: {err}", cur.display()))?;
-        let mut exact = false;
-        for entry in entries.flatten() {
-            if entry.file_name().to_str() == Some(seg) {
-                exact = true;
-                break;
-            }
-        }
-        if !exact {
-            return Err(format!(
-                "resource path '{normalized_rel}' does not match exact on-disk casing at '{seg}'"
-            ));
-        }
-        cur.push(seg);
-    }
-    Ok(())
 }
 
 pub(super) fn resolve_dep_mount(manifest_dir: &Path, dep_path: &Path) -> MountInfo {

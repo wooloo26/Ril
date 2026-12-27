@@ -300,3 +300,10 @@ pub meta fn default_value<T |> NominalRecordTarget>(
     target: Type<T>,
     meta key: str |> KeyOf<T>,
 ) -> ?T.[key]
+
+-- Embeds a UTF-8 text file relative to the package's allowed `[resources]` roots at compile time
+-- with CRLF (`\r\n`) normalized to LF (`\n`).
+pub meta fn embed_str(path: str) -> str
+
+-- Embeds raw bytes from a file relative to the package's allowed `[resources]` roots at compile time.
+pub meta fn embed_bytes(path: str) -> bytes

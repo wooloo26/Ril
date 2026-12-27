@@ -603,16 +603,6 @@ impl Interface {
                             }
                             (shape, &[][..], false, Vec::new(), Vec::new(), None)
                         }
-                        (StmtKind::Resource(decl), DefinitionKind::Constant) => {
-                            let ty = program.bindings.get(&id)?;
-                            let mut shape = ty.qualified_display(&program.hir).to_string();
-                            if let Some(value) = program.staging.static_values.get(&decl.path_span)
-                            {
-                                shape =
-                                    format!("resource {shape} = {}", lang_ty::render_shape(value));
-                            }
-                            (shape, &[][..], false, Vec::new(), Vec::new(), None)
-                        }
                         _ => return None,
                     };
                 Some((
@@ -666,7 +656,7 @@ impl Interface {
             .map(|file| {
                 (
                     file.path.display().to_string(),
-                    declaration_source(file, &program.hir, &mut blobs),
+                    declaration_source(file, &program.staging.embedded_resources, &mut blobs),
                 )
             })
             .collect();
@@ -907,13 +897,40 @@ impl Interface {
 
 fn declaration_source(
     file: &lang_hir::File,
-    hir: &Program,
+    embedded_resources: &std::collections::HashMap<Span, (String, std::sync::Arc<[u8]>)>,
     blobs: &mut BTreeMap<String, Vec<u8>>,
 ) -> String {
+    fn span_embedded(
+        stmt_span: Span,
+        embedded: &std::collections::HashMap<Span, (String, std::sync::Arc<[u8]>)>,
+    ) -> Vec<(Span, &std::sync::Arc<[u8]>)> {
+        embedded
+            .iter()
+            .filter(|(s, _)| {
+                s.file == stmt_span.file && s.start >= stmt_span.start && s.end <= stmt_span.end
+            })
+            .map(|(s, (_, bytes))| (*s, bytes))
+            .collect()
+    }
+
+    fn rewrite_embedded(
+        embedded: &[(Span, &std::sync::Arc<[u8]>)],
+        replacements: &mut Vec<(Span, String)>,
+        blobs: &mut BTreeMap<String, Vec<u8>>,
+    ) {
+        for &(path_span, bytes) in embedded {
+            let digest = format!("{:x}", Sha256::digest(bytes.as_ref()));
+            blobs
+                .entry(digest.clone())
+                .or_insert_with(|| bytes.as_ref().to_vec());
+            replacements.push((path_span, format!("\"blob:{digest}\"")));
+        }
+    }
+
     fn omit_bodies(
         file_text: &str,
         ast: &Ast,
-        hir: &Program,
+        embedded_resources: &std::collections::HashMap<Span, (String, std::sync::Arc<[u8]>)>,
         items: &[StmtId],
         replacements: &mut Vec<(Span, String)>,
         blobs: &mut BTreeMap<String, Vec<u8>>,
@@ -922,7 +939,14 @@ fn declaration_source(
             let stmt = ast.stmt(item);
             match &stmt.value.kind {
                 StmtKind::Function(function) if !function.is_meta => {
-                    omit_bodies(file_text, ast, hir, &function.helpers, replacements, blobs);
+                    omit_bodies(
+                        file_text,
+                        ast,
+                        embedded_resources,
+                        &function.helpers,
+                        replacements,
+                        blobs,
+                    );
                     if let Some(body) = function.body {
                         let repl = if function.helpers.is_empty() {
                             String::new()
@@ -932,15 +956,24 @@ fn declaration_source(
                         replacements.push((ast.expr(body).span, repl));
                     }
                 }
-                StmtKind::Resource(decl) => {
-                    if stmt.value.visibility != Visibility::Public {
-                        replacements.push((stmt.span, String::new()));
-                    } else if let Some(bytes) = hir.resource_bytes(decl.path_span) {
-                        let digest = format!("{:x}", Sha256::digest(bytes.as_ref()));
-                        blobs
-                            .entry(digest.clone())
-                            .or_insert_with(|| bytes.as_ref().to_vec());
-                        replacements.push((decl.path_span, format!("\"blob:{digest}\"")));
+                StmtKind::Function(function) if function.is_meta => {
+                    let embedded = span_embedded(stmt.span, embedded_resources);
+                    if !embedded.is_empty() {
+                        if stmt.value.visibility != Visibility::Public {
+                            replacements.push((stmt.span, String::new()));
+                        } else {
+                            rewrite_embedded(&embedded, replacements, blobs);
+                        }
+                    }
+                }
+                StmtKind::Binding(binding) if binding.is_meta => {
+                    let embedded = span_embedded(stmt.span, embedded_resources);
+                    if !embedded.is_empty() {
+                        if stmt.value.visibility != Visibility::Public {
+                            replacements.push((stmt.span, String::new()));
+                        } else {
+                            rewrite_embedded(&embedded, replacements, blobs);
+                        }
                     }
                 }
                 StmtKind::Type(decl) if decl.rep_vis.is_sealed() => match decl.definition {
@@ -989,7 +1022,14 @@ fn declaration_source(
                     }
                 }
                 StmtKind::Sub { items, .. } => {
-                    omit_bodies(file_text, ast, hir, items, replacements, blobs);
+                    omit_bodies(
+                        file_text,
+                        ast,
+                        embedded_resources,
+                        items,
+                        replacements,
+                        blobs,
+                    );
                 }
                 StmtKind::Expr(_) => {
                     replacements.push((stmt.span, String::new()));
@@ -1005,7 +1045,7 @@ fn declaration_source(
     omit_bodies(
         file.source_text(),
         &file.ast,
-        hir,
+        embedded_resources,
         &file.ast.items,
         &mut replacements,
         blobs,
@@ -1182,8 +1222,7 @@ fn collect_eval_items(
         ) || matches!(
             &stmt.value.kind,
             StmtKind::Type(d) if !d.rep_vis.is_sealed()
-        ) || matches!(&stmt.value.kind, StmtKind::Resource(_))
-            || matches!(&stmt.value.kind, StmtKind::Binding(b) if b.is_meta);
+        ) || matches!(&stmt.value.kind, StmtKind::Binding(b) if b.is_meta);
         if !is_static_entry {
             continue;
         }
@@ -1203,28 +1242,27 @@ fn collect_eval_items(
             };
             let cur_file = program.hir.file(cur_def.name.span.file);
             let cur_stmt = cur_file.ast.stmt(cur_stmt_id);
-            match &cur_stmt.value.kind {
-                StmtKind::Resource(decl) => {
-                    if let Some(bytes) = program.hir.resource_bytes(decl.path_span) {
-                        let digest = format!("{:x}", Sha256::digest(bytes.as_ref()));
-                        let has_blob = blobs.contains_key(&digest);
-                        closure_parts.push(format!(
-                            "res:{}:{digest}:{has_blob}",
-                            program.hir.export_name(cur)
-                        ));
-                    }
-                }
-                _ => {
+            closure_parts.push(format!(
+                "{}:{}",
+                program.hir.export_name(cur),
+                fingerprint(program, cur_stmt.span)
+            ));
+            for (path_span, (_, bytes)) in &program.staging.embedded_resources {
+                if path_span.file == cur_stmt.span.file
+                    && path_span.start >= cur_stmt.span.start
+                    && path_span.end <= cur_stmt.span.end
+                {
+                    let digest = format!("{:x}", Sha256::digest(bytes.as_ref()));
+                    let has_blob = blobs.contains_key(&digest);
                     closure_parts.push(format!(
-                        "{}:{}",
-                        program.hir.export_name(cur),
-                        fingerprint(program, cur_stmt.span)
+                        "res:{}:{digest}:{has_blob}",
+                        program.hir.export_name(cur)
                     ));
-                    for (_, target) in program.hir.references_within(cur_stmt.span) {
-                        if seen.insert(target) {
-                            queue.push_back(target);
-                        }
-                    }
+                }
+            }
+            for (_, target) in program.hir.references_within(cur_stmt.span) {
+                if seen.insert(target) {
+                    queue.push_back(target);
                 }
             }
         }

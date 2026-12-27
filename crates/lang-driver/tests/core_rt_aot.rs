@@ -1310,7 +1310,7 @@ fn file_level_no_gc_proof_bridges_and_nostd_tiny_binary() -> Result<(), String> 
     let source = r#"
 use std/sys
 
-use @no(gc)
+@no(gc)
 
 meta let STEP: int = 2
 
@@ -1401,7 +1401,7 @@ fn main() @io -> () {
 
     // Verify file-level `@no(gc)` rejects GC allocation inside a GC-mode package too.
     let bad_gc = r#"
-use @no(gc)
+@no(gc)
 
 fn oops(x: int) -> new []int {
     [x]
@@ -1423,7 +1423,7 @@ fn oops(x: int) -> new []int {
     // Verify misplaced file-level `@no(gc)` after a declaration fails E0120.
     let bad_pos = r#"
 fn ok() -> int { 1 }
-use @no(gc)
+@no(gc)
 "#;
     let mut pos_pkg = VirtualPackage::new(Unit::Lib);
     pos_pkg.insert(pos_pkg.entry.clone(), bad_pos.as_bytes().to_vec());
@@ -1443,7 +1443,7 @@ use @no(gc)
 #[test]
 fn flat_composites_sret_derive_recur_swap_and_mixed_gc_boundary() -> Result<(), String> {
     let source = r#"
-use @no(gc)
+@no(gc)
 
 use std/sys
 
@@ -1626,7 +1626,7 @@ fn main() @io -> () {
 #[test]
 fn zero_gc_escaping_closures_defunctionalize_and_eff_fn() -> Result<(), String> {
     let source = r#"
-use @no(gc)
+@no(gc)
 
 use std/sys
 
@@ -1752,7 +1752,7 @@ fn main() @io -> () {
 
     // Negative check: escaping mutable closure factory must be rejected with E0628 in `@no(gc)`.
     let bad_shared_closure = r#"
-use @no(gc)
+@no(gc)
 
 fn make_counter() &capture -> new fn(int |> U32) @no(gc) &up -> int {
     let ^mut box_n = .{ n: 0 }
@@ -1785,7 +1785,7 @@ fn make_counter() &capture -> new fn(int |> U32) @no(gc) &up -> int {
 #[test]
 fn abort_only_ctl_runs_zero_gc_with_lifo_defer_and_rejects_resumable_ctl() -> Result<(), String> {
     let source = r#"
-use @no(gc)
+@no(gc)
 
 use std/sys
 
@@ -1883,7 +1883,7 @@ fn main() @io -> () {
     // MUST still fail E0628 in `@no(gc)` (whereas strictly tail-resumptive `Ctl::resume(k, ...)` runs
     // zero-stack without GC).
     let resumable_ctl = r#"
-use @no(gc)
+@no(gc)
 
 eff Yield {
     fn emit(x |> U8) @ctl -> U8
@@ -1914,20 +1914,28 @@ fn bad() -> U8 {
 
 #[test]
 fn use_no_syntax_and_manifest_no_unification() -> Result<(), String> {
-    // 1. `pub use @no(gc)` must fail E0120.
-    let bad_vis = "pub use @no(gc)\nfn f() -> int { 1 }\n";
-    let mut pkg = VirtualPackage::new(Unit::Lib);
-    pkg.insert(pkg.entry.clone(), bad_vis.as_bytes().to_vec());
-    let diags = Driver
-        .check(&pkg, lang_session::Stage::Parse)
-        .result
-        .diagnostics;
-    assert!(
-        diags
-            .iter()
-            .any(|d| d.code == Some(lang_source::diag::Code::E0120)),
-        "expected E0120 for `pub use @no(gc)`, got: {diags:#?}"
-    );
+    // 1. `pub @no(gc)` fails E0120 and removed `use @no(gc)` fails E0208 (invalid import path).
+    for (bad_src, expected) in [
+        (
+            "pub @no(gc)\nfn f() -> int { 1 }\n",
+            lang_source::diag::Code::E0120,
+        ),
+        (
+            "use @no(gc)\nfn f() -> int { 1 }\n",
+            lang_source::diag::Code::E0208,
+        ),
+    ] {
+        let mut pkg = VirtualPackage::new(Unit::Lib);
+        pkg.insert(pkg.entry.clone(), bad_src.as_bytes().to_vec());
+        let diags = Driver
+            .check(&pkg, lang_session::Stage::Parse)
+            .result
+            .diagnostics;
+        assert!(
+            diags.iter().any(|d| d.code == Some(expected)),
+            "expected {expected:?} for `{bad_src}`, got: {diags:#?}"
+        );
+    }
 
     // 2. `ril.toml` `no = [...]` supports built-in lowercase atoms + `all`, rejects Ril aliases.
     let m1 =
@@ -2127,7 +2135,7 @@ fn use_no_syntax_and_manifest_no_unification() -> Result<(), String> {
     );
 
     // 7. Zero-GC AOT execution of `Bytes` `ByteSeq` search helpers over `[N]U8` and `Sys::Buffer<U8>`.
-    let bytes_src = r#"use @no(gc)
+    let bytes_src = r#"@no(gc)
 use std/sys
 
 fn main() @io -> () {
@@ -2180,7 +2188,7 @@ fn main() @io -> () {
 #[test]
 fn unboxed_u64_i64_nogc_aot_links_zero_gc_and_runs_exact() -> Result<(), String> {
     let src = r#"
-use @no(gc, panic, abort, diverge)
+@no(gc, panic, abort, diverge)
 use std/sys
 
 fn mix64(a |> U64, b |> U64) -> U64 {
@@ -2253,7 +2261,7 @@ fn main() @io -> () {
 #[test]
 fn equal_flat_sums_packed_arrays_zero_len_buf_fmt_and_polymorphic_io() -> Result<(), String> {
     let nogc_src = r#"
-use @no(gc, panic, abort, diverge)
+@no(gc, panic, abort, diverge)
 use std/meta
 use std/sys
 
@@ -2927,7 +2935,7 @@ fn main() -> () {
     // 2. E2E `--target native --unit lib` and `--unit cdylib` with `meta(Ffi::Symbol("..."))`
     //    and C entry slice alignment guard.
     let lib_src = r#"
-use @no(gc)
+@no(gc)
 use std/eff
 use std/ffi
 
@@ -3034,7 +3042,7 @@ fn nogc_aot_par_join_split_mut_atomic_mutex_and_channel_multicore() -> Result<()
     // 1. Native `--no gc` AOT multi-core: Par::join + Array::split_mut + Atomic contention
     //    + Mutex flat-record contention + Channel with flat records & linear Sys::Buffer<U8>.
     let nogc_src = r#"
-use @no(gc)
+@no(gc)
 use std/eff
 use std/par
 use std/sync
@@ -3399,7 +3407,7 @@ fn main() -> () { () }
         // 4. Par::join allocating inside outer `Sys::Arena::fixed` without own Arena -> E0628
         (
             r#"
-use @no(gc)
+@no(gc)
 use std/par
 use std/sys
 fn main() @no(gc) -> () {
@@ -3579,7 +3587,7 @@ fn main() @io -> () { run_bad(true) }
         // 12. Local-arena dynamic array cannot enter Mutex/Channel -> E0607
         (
             r#"
-use @no(gc)
+@no(gc)
 use std/sync
 use std/sys
 fn main() @io @no(gc) -> () {

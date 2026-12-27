@@ -574,20 +574,6 @@ pub struct Stmt {
     pub kind: StmtKind,
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub enum ResourceKind {
-    Str,
-    Bytes,
-}
-
-#[derive(Clone, Debug)]
-pub struct ResourceDecl {
-    pub path_raw: String,
-    pub path_span: Span,
-    pub name: Name,
-    pub kind: ResourceKind,
-}
-
 #[derive(Clone, Debug)]
 pub struct Binding {
     pub storage: Storage,
@@ -616,6 +602,7 @@ pub enum StmtKind {
     },
     Sub {
         name: Name,
+        forbids: Vec<Path>,
         items: Vec<StmtId>,
     },
     ForeignUse {
@@ -627,7 +614,6 @@ pub enum StmtKind {
     },
     ModuleForbids(Vec<Path>),
     Import(Import),
-    Resource(ResourceDecl),
     Binding(Box<Binding>),
     Defer {
         guard: Option<Name>,

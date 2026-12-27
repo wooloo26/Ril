@@ -90,7 +90,6 @@ impl TypedProgram {
                 | StmtKind::EffectAlias { .. }
                 | StmtKind::ModuleForbids(_)
                 | StmtKind::Import(_)
-                | StmtKind::Resource(_)
                 | StmtKind::Error => {}
             }
         }
@@ -387,7 +386,6 @@ impl TypedProgram {
                 | StmtKind::EffectAlias { .. }
                 | StmtKind::ModuleForbids(_)
                 | StmtKind::Import(_)
-                | StmtKind::Resource(_)
                 | StmtKind::Error => {}
             }
         }
