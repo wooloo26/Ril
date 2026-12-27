@@ -104,9 +104,7 @@ where -> Prim::Len<map> == 0 {
 }
 
 -- Returns the value stored under `key` in `map`, or `fallback` if absent.
-pub fn get_or<K, V>(via map: [K: V], key: K, via fallback: V)
-    @gc &return(map, fallback)
-    -> infer V {
+pub fn get_or<K, V>(via map: [K: V], key: K, via fallback: V) @gc &return(map, fallback) -> via V {
     map?[key] ?? fallback
 }
 

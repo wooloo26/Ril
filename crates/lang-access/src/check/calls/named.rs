@@ -400,7 +400,7 @@ impl<'program> Analyzer<'program> {
             let storage = checked.or_else(|| {
                 let needs_recursive_storage = !fun.is_meta
                     && sig.is_none_or(|s| {
-                        s.result_mode == Mode::Infer
+                        s.result_mode == Mode::Via
                             || !s.state.is_empty()
                             || s.parameters
                                 .iter()
@@ -684,7 +684,7 @@ impl<'program> Analyzer<'program> {
         }
         if matches!(
             fun.signature.result_mode,
-            Mode::New | Mode::Infer | Mode::Ref | Mode::Shared
+            Mode::New | Mode::Via | Mode::Ref | Mode::Shared
         ) || crate::check::results::carries_result(
             self.program,
             self.hir_scope(ctx),
@@ -753,7 +753,7 @@ impl<'program> Analyzer<'program> {
                 result.requires_new = false;
                 result
             }
-            Mode::Infer => self.inferred_forwarding(fun, values, span),
+            Mode::Via => self.inferred_forwarding(fun, values, span),
             _ => self.snapshot_value(span),
         };
         for (index, (mode, source)) in sources.into_iter().enumerate() {

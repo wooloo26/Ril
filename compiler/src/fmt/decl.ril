@@ -205,7 +205,7 @@ pkg fn print_parameter(p: Parameter) @Fmt -> DocId {
 fn print_return_mode(mode: Mode, via sources: []Name) @Fmt -> DocId {
     match mode {
         Mode::New -> Context::text("new")
-        Mode::Infer -> Context::text("infer")
+        Mode::Via -> Context::text("via")
         Mode::Ref | Mode::Shared -> {
             let kw = if mode == Mode::Ref { "ref(" } else { "^mut(" }
             let mut parts: []DocId = [Context::text(kw)]

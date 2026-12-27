@@ -437,7 +437,7 @@ pub fn store(mut shelf: Shelf, ^mut value: Cell, status: !<(), str>) &^mut -> !<
 fn square(x: int) -> int { x * x }
 
 -- @case infer_requires_its_own_via compile-fail E0412
-fn invalid(x: Cell) -> infer Cell { x }
+fn invalid(x: Cell) -> via Cell { x }
 -- ^ E0412
 
 -- @case concrete_value_has_no_mode_family compile-fail E0550
@@ -445,15 +445,15 @@ fn invalid(via x: int) -> int { x }
 -- ^ E0550
 
 -- @case higher_order_infer_requires_a_lexical_via_input compile-fail E0412
-fn invalid(callback: fn(Cell) -> infer Cell) -> () {}
+fn invalid(callback: fn(Cell) -> via Cell) -> () {}
 -- ^ E0412
 
 -- @case standalone_via_field_cannot_supply_a_callable_input_mode compile-fail E0412
-type Invalid = .{ via callback: fn() -> infer Cell }
+type Invalid = .{ via callback: fn() -> via Cell }
 -- ^ E0412
 
 -- @case higher_order_infer_accepts_its_own_mode_input compile-pass
-type Transform = fn(via Cell) @& -> infer Cell
+type Transform = fn(via Cell) @& -> via Cell
 fn accept(callback: Transform) -> () {}
 
 -- @case higher_order_mode_family_rejects_a_fixed_writer compile-fail E0520
@@ -682,12 +682,12 @@ fn sum(via cell: Cell) -> int {
 fn run() -> int { sum(Cell.{ count: 10 }) }
 
 -- @case consuming_callback_may_return_the_new_path compile-pass
-fn apply(via action: fn(via Cell) @& -> infer Cell, via cell: Cell) -> infer Cell {
+fn apply(via action: fn(via Cell) @& -> via Cell, via cell: Cell) -> via Cell {
     let via value = action(cell)
     assert(value.count == 41)
     value
 }
-fn bump(via cell: Cell) -> infer Cell { cell.count += 1; cell }
+fn bump(via cell: Cell) -> via Cell { cell.count += 1; cell }
 fn run() -> int {
     let mut value = apply(bump, Cell.{ count: 40 })
     value.count += 1
@@ -704,12 +704,12 @@ pub fn apply(via action: fn(via Cell) @& -> int, via cell: Cell) -> int {
 pub fn apply(via action: fn(via Cell) @& -> int, via cell: Cell) -> int { action(cell) }
 
 -- @case higher_order_inferred_return_cannot_freeze_a_call_scoped_mut_argument compile-fail E0535
-fn through(via cell: Cell) -> infer Cell { cell }
-fn apply(via action: fn(via Cell) @& -> infer Cell, via cell: Cell) -> infer Cell {
+fn through(via cell: Cell) -> via Cell { cell }
+fn apply(via action: fn(via Cell) @& -> via Cell, via cell: Cell) -> via Cell {
     let via value = action(cell)
     through(value)
 }
-fn identity(via cell: Cell) -> infer Cell { cell }
+fn identity(via cell: Cell) -> via Cell { cell }
 fn invalid(ref cell: Cell) -> int {
     let value = apply(identity, ref cell)
     -- ^ E0535
@@ -717,8 +717,8 @@ fn invalid(ref cell: Cell) -> int {
 }
 
 -- @case higher_order_return_distinguishes_reference_snapshot_and_new_arguments compile-pass
-fn apply(via action: fn(via Cell) @& -> infer Cell, via cell: Cell) -> infer Cell { action(cell) }
-fn identity(via cell: Cell) -> infer Cell { cell }
+fn apply(via action: fn(via Cell) @& -> via Cell, via cell: Cell) -> via Cell { action(cell) }
+fn identity(via cell: Cell) -> via Cell { cell }
 fn run() -> int {
     let plain = Cell.{ count: 1 }
     let snapshot = apply(identity, plain)
@@ -732,7 +732,7 @@ fn run() -> int {
 }
 
 -- @case higher_order_return_cannot_recover_new_qualification_after_attenuation compile-fail E0520
-fn observe(via action: fn() @& -> infer Cell) -> infer Cell { ref action() }
+fn observe(via action: fn() @& -> via Cell) -> via Cell { ref action() }
 fn invalid() -> int {
     let mut view = observe(\-> Cell.{ count: 41 })
     -- ^ E0520
@@ -759,13 +759,13 @@ pub fn apply(via action: fn(via Cell) @& -> int, via cell: Cell) -> int { relay(
 
 -- @case changing_callback_result_source_breaks_compatibility compat-fail E0552
 -- @baseline
-pub fn pick(via action: fn(via Cell) @& -> infer Cell, via a: Cell, via b: Cell) -> infer Cell {
+pub fn pick(via action: fn(via Cell) @& -> via Cell, via a: Cell, via b: Cell) -> via Cell {
     let via left = action(a)
     let via right = action(b)
     left
 }
 -- @revision
-pub fn pick(via action: fn(via Cell) @& -> infer Cell, via a: Cell, via b: Cell) -> infer Cell {
+pub fn pick(via action: fn(via Cell) @& -> via Cell, via a: Cell, via b: Cell) -> via Cell {
 -- ^ E0552
     let via left = action(a)
     let via right = action(b)
@@ -774,20 +774,20 @@ pub fn pick(via action: fn(via Cell) @& -> infer Cell, via a: Cell, via b: Cell)
 
 -- @case forwarding_preserves_callback_result_sources compat-pass
 -- @baseline
-pub fn apply(via action: fn(via Cell) @& -> infer Cell, via cell: Cell) -> infer Cell {
+pub fn apply(via action: fn(via Cell) @& -> via Cell, via cell: Cell) -> via Cell {
     action(cell)
 }
 -- @revision
-fn relay(via action: fn(via Cell) @& -> infer Cell, via cell: Cell) -> infer Cell { action(cell) }
-pub fn apply(via action: fn(via Cell) @& -> infer Cell, via cell: Cell) -> infer Cell {
+fn relay(via action: fn(via Cell) @& -> via Cell, via cell: Cell) -> via Cell { action(cell) }
+pub fn apply(via action: fn(via Cell) @& -> via Cell, via cell: Cell) -> via Cell {
     relay(action, cell)
 }
 
 -- @case higher_order_infer_can_use_an_enclosing_mode_input compile-pass
-fn accept(via callback: fn() @& -> infer Cell) -> int { callback().count }
+fn accept(via callback: fn() @& -> via Cell) -> int { callback().count }
 
 -- @case higher_order_mode_template_rejects_a_value_type_input compile-fail E0550
-type Invalid = fn(via int) -> infer int
+type Invalid = fn(via int) -> via int
 -- ^ E0550
 
 -- @case anonymous_callable_binds_its_own_via_input compile-pass
@@ -827,7 +827,7 @@ fn run() -> int {
 }
 
 -- @case via_local_preserves_template compile-pass
-pub fn relay(via source: Cell) -> infer Cell {
+pub fn relay(via source: Cell) -> via Cell {
     let via local = source
     local
 }
@@ -841,7 +841,7 @@ fn run() -> () {
 }
 
 -- @case via_binding_must_be_dependent compile-fail E0550
-fn invalid(via c: Cell) -> infer Cell {
+fn invalid(via c: Cell) -> via Cell {
     let via local = Cell.{ count: 0 }
     -- ^ E0550
     local
@@ -849,23 +849,23 @@ fn invalid(via c: Cell) -> infer Cell {
 
 -- @case narrower_inferred_root_relation_is_compatible compat-pass
 -- @baseline
-pub fn choose(first: bool, via a: Cell, via b: Cell) -> infer Cell {
+pub fn choose(first: bool, via a: Cell, via b: Cell) -> via Cell {
     if first { a } else { b }
 }
 -- @revision
-pub fn choose(first: bool, via a: Cell, via b: Cell) -> infer Cell {
+pub fn choose(first: bool, via a: Cell, via b: Cell) -> via Cell {
     let _ = b.count
     a
 }
 
 -- @case additional_inferred_root_breaks_compatibility compat-fail E0552
 -- @baseline
-pub fn choose(first: bool, via a: Cell, via b: Cell) -> infer Cell {
+pub fn choose(first: bool, via a: Cell, via b: Cell) -> via Cell {
     let _ = b.count
     a
 }
 -- @revision
-pub fn choose(first: bool, via a: Cell, via b: Cell) -> infer Cell {
+pub fn choose(first: bool, via a: Cell, via b: Cell) -> via Cell {
 -- ^ E0552
     if first { a } else { b }
 }
@@ -924,7 +924,7 @@ pub eff First { fn lookup() -> bool }
 pub eff Second { fn lookup() -> int }
 
 -- @case multi_input_inference_preserves_selected_sources compile-pass
-fn choose(condition: bool, via left: Cell, via right: Cell) -> infer Cell {
+fn choose(condition: bool, via left: Cell, via right: Cell) -> via Cell {
     if condition { left } else { right }
 }
 fn use_both(condition: bool) -> int {
@@ -937,7 +937,7 @@ fn use_both(condition: bool) -> int {
 }
 
 -- @case inferred_new_result_is_independent_of_via_input compile-pass
-fn copied(via source: Cell) -> infer Cell { Cell.{ count: source.count } }
+fn copied(via source: Cell) -> via Cell { Cell.{ count: source.count } }
 fn use_copy() -> int {
     let mut copy = copied(Cell.{ count: 1 })
     copy.count += 1
@@ -954,10 +954,10 @@ pub fn relay(via cell: Cell) -> int { bump(cell) }
 
 -- @case replacing_inline_via_body_with_forwarding_is_compatible compat-pass
 -- @baseline
-pub fn relay(via cell: Cell) -> infer Cell { cell }
+pub fn relay(via cell: Cell) -> via Cell { cell }
 -- @revision
-fn identity(via cell: Cell) -> infer Cell { cell }
-pub fn relay(via cell: Cell) -> infer Cell {
+fn identity(via cell: Cell) -> via Cell { cell }
+pub fn relay(via cell: Cell) -> via Cell {
     let via local = cell
     identity(local)
 }
@@ -975,24 +975,24 @@ fn run() -> int {
 
 -- @case consuming_via_revision_restricts_published_domain compat-fail E0552
 -- @baseline
-pub fn relay(via a: Cell, via b: Cell) -> infer Cell {
+pub fn relay(via a: Cell, via b: Cell) -> via Cell {
     let _ = b.count
     a
 }
 -- @revision
-fn mutate(via cell: Cell) -> infer Cell {
+fn mutate(via cell: Cell) -> via Cell {
     cell.count += 1
     cell
 }
-pub fn relay(via a: Cell, via b: Cell) -> infer Cell {
+pub fn relay(via a: Cell, via b: Cell) -> via Cell {
 -- ^ E0552
     let _ = b.count
     mutate(a)
 }
 
 -- @case explicitly_read_only_via_result_cannot_recover_new_authority compile-fail E0520
-fn observe(via cell: Cell) -> infer Cell { ref cell }
-fn relay(via cell: Cell) -> infer Cell { observe(cell) }
+fn observe(via cell: Cell) -> via Cell { ref cell }
+fn relay(via cell: Cell) -> via Cell { observe(cell) }
 fn invalid() -> int {
     let mut view = relay(Cell.{ count: 41 })
     -- ^ E0520
@@ -1002,10 +1002,10 @@ fn invalid() -> int {
 
 -- @case attenuating_a_published_via_return_breaks_compatibility compat-fail E0552
 -- @baseline
-pub fn relay(via cell: Cell) -> infer Cell { cell }
+pub fn relay(via cell: Cell) -> via Cell { cell }
 -- @revision
-fn observe(via cell: Cell) -> infer Cell { ref cell }
-pub fn relay(via cell: Cell) -> infer Cell { observe(cell) }
+fn observe(via cell: Cell) -> via Cell { ref cell }
+pub fn relay(via cell: Cell) -> via Cell { observe(cell) }
 -- ^ E0552
 
 -- @case transient_via_publication_still_requires_a_shared_writer compile-fail E0520
@@ -1032,11 +1032,11 @@ fn invalid(ref item: Cell, mut shelf: Shelf) -> () {
 }
 
 -- @case record_member_via_can_be_bound_and_forwarded compile-pass
-fn select(ref holder: .{ var tag: int, via child: Cell }) -> infer Cell {
+fn select(ref holder: .{ var tag: int, via child: Cell }) -> via Cell {
     let via child = holder.child
     child
 }
-pub fn select_again(ref holder: .{ var tag: int, via child: Cell }) -> infer Cell {
+pub fn select_again(ref holder: .{ var tag: int, via child: Cell }) -> via Cell {
     let via child = select(ref holder)
     child
 }
@@ -1047,7 +1047,7 @@ fn inspect() -> int {
 }
 
 -- @case composite_via_infers_the_existing_member_access compile-fail E0520
-fn select(ref holder: .{ via child: Cell }) -> infer Cell {
+fn select(ref holder: .{ via child: Cell }) -> via Cell {
     let via child = holder.child
     child
 }
@@ -1327,11 +1327,11 @@ fn bad(via c: Cell) -> int {
 }
 
 -- @case partial_wildcard_inside_via_record_and_match_is_allowed compile-pass
-fn pick_field(via box: .{ via first: Cell, second: Cell }) -> infer Cell {
+fn pick_field(via box: .{ via first: Cell, second: Cell }) -> via Cell {
     let via .{ first, second: _ } = box
     first
 }
-fn pick_match(via box: .{ via first: Cell, tag: int }, via fallback: Cell) -> infer Cell {
+fn pick_match(via box: .{ via first: Cell, tag: int }, via fallback: Cell) -> via Cell {
     match via box {
         .{ first, tag: 1 } -> first
         _ -> fallback

@@ -256,7 +256,7 @@ pkg fn parse_signature(
         Mode::New,
         Mode::Ref,
         Mode::Shared,
-        Mode::Infer,
+        Mode::Via,
     ])
     let mut result_sources: []Name = []
     if result_mode == Mode::Ref || result_mode == Mode::Shared {

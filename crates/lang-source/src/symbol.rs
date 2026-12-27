@@ -111,7 +111,6 @@ pub const PREINTERNED: &[&str] = &[
     "ref",
     "new",
     "via",
-    "infer",
     "fn",
     "ctl",
     "defer",

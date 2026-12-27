@@ -13,7 +13,7 @@ pub eff System = Io::Console + Fs::FileSystem + Env::Environment + Time::Timer +
 
 -- Executes `action` with all standard host-OS capabilities bridged to the host (`@io`).
 meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
-pub fn host<T, @E>(via action: fn() @System @E & -> infer T) @io @E @gc -> infer T {
+pub fn host<T, @E>(via action: fn() @System @E & -> via T) @io @E @gc -> via T {
     with Io::host
     with Fs::host
     with Env::host

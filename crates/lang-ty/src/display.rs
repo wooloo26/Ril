@@ -366,7 +366,6 @@ pub(crate) fn mode_name(mode: MemberMode) -> &'static str {
         (false, Mode::Shared) => "^mut",
         (false, Mode::New) => "new",
         (false, Mode::Via) => "via",
-        (false, Mode::Infer) => "infer",
         (true, Mode::Ref) => "var ref",
         (true, Mode::Mut) => "var mut",
         (true, Mode::Shared) => "var ^mut",

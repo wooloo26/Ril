@@ -849,8 +849,8 @@ impl Checker<'_> {
             && a.open_state == b.open_state
             && a.state == b.state
             && (a.result_mode == b.result_mode
-                || a.result_mode == Mode::Infer
-                || b.result_mode == Mode::Infer)
+                || a.result_mode == Mode::Via
+                || b.result_mode == Mode::Via)
             && a.parameters.iter().zip(&b.parameters).all(|(p, q)| {
                 self.parameter_callable_mode(env, p) == self.parameter_callable_mode(env, q)
                     && self.equiv(env, &p.ty, &q.ty)
@@ -1040,7 +1040,7 @@ impl Checker<'_> {
         effects_ok
             && Self::callable_state_fits(actual, expected)
             && (actual.result_mode == expected.result_mode
-                || expected.result_mode == Mode::Infer
+                || expected.result_mode == Mode::Via
                 || actual.result_mode == Mode::New && expected.result_mode == Mode::Plain)
             && actual
                 .parameters
@@ -1324,7 +1324,6 @@ impl Checker<'_> {
                     Mode::Shared => "^mut",
                     Mode::New => "new",
                     Mode::Via => "via",
-                    Mode::Infer => "infer",
                 };
                 return Diagnostic::error(
                     Code::E0407,
@@ -1467,7 +1466,7 @@ impl Checker<'_> {
             return diag;
         }
         if actual.result_mode != expected.result_mode
-            && expected.result_mode != Mode::Infer
+            && expected.result_mode != Mode::Via
             && !(actual.result_mode == Mode::New && expected.result_mode == Mode::Plain)
         {
             let mut diag = Diagnostic::error(

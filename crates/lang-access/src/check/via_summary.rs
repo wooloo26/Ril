@@ -35,7 +35,7 @@ impl Analyzer<'_> {
             }
             permitted.push(domain);
         }
-        if fun.declared.result_mode != Mode::Infer
+        if fun.declared.result_mode != Mode::Via
             && summary
                 .invocations
                 .iter()
@@ -108,7 +108,7 @@ impl Analyzer<'_> {
                 relevant.insert(idx);
             }
         }
-        if fun.declared.result_mode == Mode::Infer {
+        if fun.declared.result_mode == Mode::Via {
             for value in &fun.returns {
                 for origin in &value.roots {
                     if origin.inherits_mode
@@ -204,7 +204,7 @@ impl Analyzer<'_> {
                 update.callback_returns.sort_unstable();
                 update.callback_returns.dedup();
             }
-            if fun.declared.result_mode == Mode::Infer {
+            if fun.declared.result_mode == Mode::Via {
                 summary.constructs = !fun.returns.is_empty()
                     && fun.returns.iter().all(|value| {
                         value.requires_new

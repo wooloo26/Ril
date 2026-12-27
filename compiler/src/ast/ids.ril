@@ -45,7 +45,6 @@ pub type Mode {
     Shared
     New
     Via
-    Infer
 }
 
 -- State/provenance clause kind (`&^mut`, `&capture`, `&up`, `&return`, `&no(up)`, `&detach`).
@@ -115,6 +114,5 @@ pub fn mode_as_str(mode: Mode) -> ?str {
         Mode::Shared -> Some("^mut")
         Mode::New -> Some("new")
         Mode::Via -> Some("via")
-        Mode::Infer -> Some("infer")
     }
 }

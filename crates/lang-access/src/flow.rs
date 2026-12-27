@@ -55,7 +55,7 @@ impl Access {
         match mode {
             Mode::Plain => Self::Immutable,
             Mode::Ref => Self::Ref,
-            Mode::Mut | Mode::New | Mode::Via | Mode::Infer => Self::Mut,
+            Mode::Mut | Mode::New | Mode::Via => Self::Mut,
             Mode::Shared => Self::Shared,
         }
     }

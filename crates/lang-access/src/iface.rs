@@ -56,7 +56,6 @@ pub enum ExportMode {
     Ref,
     New,
     Via,
-    Infer,
 }
 
 impl From<lang_syntax::syntax::Mode> for ExportMode {
@@ -68,7 +67,6 @@ impl From<lang_syntax::syntax::Mode> for ExportMode {
             lang_syntax::syntax::Mode::Ref => Self::Ref,
             lang_syntax::syntax::Mode::New => Self::New,
             lang_syntax::syntax::Mode::Via => Self::Via,
-            lang_syntax::syntax::Mode::Infer => Self::Infer,
         }
     }
 }
@@ -82,7 +80,6 @@ impl From<ExportMode> for lang_syntax::syntax::Mode {
             ExportMode::Ref => Self::Ref,
             ExportMode::New => Self::New,
             ExportMode::Via => Self::Via,
-            ExportMode::Infer => Self::Infer,
         }
     }
 }

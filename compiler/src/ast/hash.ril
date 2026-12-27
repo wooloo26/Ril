@@ -136,7 +136,6 @@ fn mix_mode(mut h: Hasher, m: Mode) -> () {
             Mode::Shared -> 3
             Mode::New -> 4
             Mode::Via -> 5
-            Mode::Infer -> 6
         },
     )
 }

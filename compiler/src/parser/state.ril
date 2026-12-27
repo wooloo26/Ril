@@ -659,7 +659,7 @@ pub fn close_delim(close_txt: str) @Parser -> !<(), Diagnostic> {
 pub fn parse_list<T>(
     close_txt: str,
     via parse_item: fn() @Parser & -> !<T, Diagnostic>,
-) @Parser -> infer !<[]T, Diagnostic> {
+) @Parser -> via !<[]T, Diagnostic> {
     let mut out: []T = []
     skip_lines()
     recur @diverge {
@@ -811,7 +811,6 @@ pub fn parse_mode_spanned(allowed: []Mode) @Parser -> (Mode, ?Span) {
         Kind::Keyword(Kw::Ref) -> Mode::Ref
         Kind::Keyword(Kw::New) -> Mode::New
         Kind::Keyword(Kw::Via) -> Mode::Via
-        Kind::Keyword(Kw::Infer) -> Mode::Infer
         _ -> Mode::Plain
     }
     if candidate != Mode::Plain && mode_in_list(candidate, allowed) {

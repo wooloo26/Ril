@@ -69,8 +69,8 @@ pub fn split_mut<B |> MutSeqTarget, R, @E>(
     via body: fn(
         mut B |> SplitBase |> LenEq<mid>,
         mut B |> SplitBase |> LenEq<Prim::Len<xs> - mid>,
-    ) @E @no(ctl) & -> infer R,
-) @E @no(ctl) -> infer R
+    ) @E @no(ctl) & -> via R,
+) @E @no(ctl) -> via R
 where -> Prim::Len<xs> == Prim::Len<Prim::Pre<xs>>
 
 -- Creates a new empty array with pre-allocated capacity for at least `cap` elements.

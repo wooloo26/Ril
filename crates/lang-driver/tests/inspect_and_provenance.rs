@@ -180,7 +180,7 @@ eff Emit {
     fn send(v: int) @ctl -> ()
 }
 
-fn pick<T>(via xs: []T) -> infer ?T {
+fn pick<T>(via xs: []T) -> via ?T {
     xs?[0]
 }
 

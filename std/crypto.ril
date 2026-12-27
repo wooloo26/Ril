@@ -1215,7 +1215,7 @@ pub fn random_u64() @Entropy @gc -> !<U64, str> {
 }
 
 -- Executes `action` with `Crypto::Entropy` bridged to the OS CSPRNG (`Sys::Random::fill`, `@io`).
-pub fn host_entropy<T, @E>(via action: fn() @Entropy @E & -> infer T) @io @E -> infer T {
+pub fn host_entropy<T, @E>(via action: fn() @Entropy @E & -> via T) @io @E -> via T {
     with Entropy::random_bytes = \n -> {
         let mut buf: []U8 = [in(let _, 0..n) -> 0]
         match Sys::Random::fill(mut buf) {
@@ -1240,8 +1240,8 @@ type SeededPrngState = .{ var s |> U64 }
 -- Intended for reproducible tests and simulation, never for production cryptographic keys.
 pub fn seeded_entropy<T, @E>(
     seed |> U64,
-    via action: fn() @Entropy @E & -> infer T,
-) @E -> infer T {
+    via action: fn() @Entropy @E & -> via T,
+) @E -> via T {
     let mut st = SeededPrngState.{ s: seed }
     with Entropy::random_bytes = \n -> {
         let mut out: []U8 = [in(let _, 0..n) -> 0]

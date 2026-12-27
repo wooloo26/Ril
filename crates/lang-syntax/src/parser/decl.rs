@@ -815,7 +815,7 @@ impl Parser<'_> {
         let arrow_span = self.require("->")?.span;
         self.skip_lines();
         let (result_mode, result_mode_start) =
-            self.mode_spanned(&[Mode::New, Mode::Ref, Mode::Shared, Mode::Infer]);
+            self.mode_spanned(&[Mode::New, Mode::Ref, Mode::Shared, Mode::Via]);
         let mut result_sources = Vec::new();
         if matches!(result_mode, Mode::Ref | Mode::Shared) {
             self.open("(", ")", Layout::List)?;

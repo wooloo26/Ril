@@ -119,7 +119,6 @@ impl AstHasher {
             Mode::Shared => 3,
             Mode::New => 4,
             Mode::Via => 5,
-            Mode::Infer => 6,
         });
     }
 

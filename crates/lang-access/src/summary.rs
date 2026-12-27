@@ -477,7 +477,7 @@ impl Input {
             Mode::Mut => Self::Mut,
             Mode::Shared => Self::Shared,
             Mode::New => Self::New,
-            Mode::Via | Mode::Infer => return None,
+            Mode::Via => return None,
         })
     }
 

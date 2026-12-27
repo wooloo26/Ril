@@ -1781,7 +1781,7 @@ impl<'p> Analyzer<'p> {
                     self.mutate(ctx, ledger, value, span);
                 }
             }
-            if (sig.result_mode == Mode::Infer || carries_callable)
+            if (sig.result_mode == Mode::Via || carries_callable)
                 && let Some(receiver) = target
                 && !receiver.roots.is_empty()
                 && !self.program.is_value(self.ty(span))

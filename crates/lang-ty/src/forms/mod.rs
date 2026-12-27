@@ -812,11 +812,11 @@ impl Checker<'_> {
         };
         if let Some(enclosing) = enclosing {
             let template = callable.has_via_inputs() || enclosing && !named;
-            if signature.result_mode == Mode::Infer && !template {
+            if signature.result_mode == Mode::Via && !template {
                 self.error(
                     Code::E0412,
                     result_span,
-                    "infer requires a via input in scope",
+                    "-> via requires a via input in scope",
                 );
             }
             for (syntax, param) in signature.params.iter().zip(&callable.parameters) {
@@ -836,8 +836,8 @@ impl Checker<'_> {
                 return true;
             };
             let template = enclosing || callable.has_via_inputs();
-            if callable.result_mode == Mode::Infer && !template {
-                self.error(Code::E0412, span, "infer requires a via input in scope");
+            if callable.result_mode == Mode::Via && !template {
+                self.error(Code::E0412, span, "-> via requires a via input in scope");
             }
             for param in &callable.parameters {
                 self.check_nested_callable_modes(&param.ty, template, span);

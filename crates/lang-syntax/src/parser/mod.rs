@@ -844,7 +844,6 @@ impl<'a> Parser<'a> {
             Kind::Keyword(Kw::Ref) => Mode::Ref,
             Kind::Keyword(Kw::New) => Mode::New,
             Kind::Keyword(Kw::Via) => Mode::Via,
-            Kind::Keyword(Kw::Infer) => Mode::Infer,
             _ => Mode::Plain,
         };
         if mode != Mode::Plain && allowed.contains(&mode) {

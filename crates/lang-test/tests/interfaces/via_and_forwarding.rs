@@ -447,13 +447,13 @@ pub fn publish(mut pair: Pair, ^mut tail: Node, count: int) &^mut -> () {
     pair.left = ^mut head
     pair.right = ^mut head
 }
-pub fn through(via action: fn(via Node) @& -> infer Node, ^mut tail: Node, count: int) &^mut -> infer Node {
+pub fn through(via action: fn(via Node) @& -> via Node, ^mut tail: Node, count: int) &^mut -> via Node {
     action(build(^mut tail, count))
 }
-pub fn relay(via action: fn(via Node) @& -> infer Node, ^mut tail: Node, count: int) &^mut -> infer Node {
+pub fn relay(via action: fn(via Node) @& -> via Node, ^mut tail: Node, count: int) &^mut -> via Node {
     through(action, ^mut tail, count)
 }
-pub fn choose(via action: fn(via Node) @& -> infer Node, ^mut tail: Node, count: int, first: bool) &^mut -> infer Node {
+pub fn choose(via action: fn(via Node) @& -> via Node, ^mut tail: Node, count: int, first: bool) &^mut -> via Node {
     if first { action(build(^mut tail, count)) } else { action(build(^mut tail, count)) }
 }
 "#;
@@ -565,7 +565,7 @@ pub fn choose(via action: fn(via Node) @& -> infer Node, ^mut tail: Node, count:
                 let read = read_chain(head, format!("copy(mut {target}, ref link9)"), "()");
                 let source = format!(
                     "use library/chain\n\
-                     fn identity(via node: Chain::Node) -> infer Chain::Node {{ node }}\n\
+                     fn identity(via node: Chain::Node) -> via Chain::Node {{ node }}\n\
                      fn copy(mut target: Chain::Node, ref reader: Chain::Node) -> () {{ target.value = reader.value }}\n\
                      fn run(count: int) -> () {{\n\
                         let mut tail = Chain::Node::(.{{ value: 1, next: None }})\n\
@@ -597,7 +597,7 @@ pub fn choose(via action: fn(via Node) @& -> infer Node, ^mut tail: Node, count:
         {
             let source = format!(
                 "use library/chain\n\
-                 fn project(via head: Chain::Node) -> infer Chain::Node {{ {projection} }}\n\
+                 fn project(via head: Chain::Node) -> via Chain::Node {{ {projection} }}\n\
                  fn copy(mut target: Chain::Node, ref reader: Chain::Node) -> () {{ target.value = reader.value }}\n\
                  fn run(count: int) -> () {{\n\
                     let mut tail = Chain::Node::(.{{ value: 1, next: None }})\n\
@@ -679,7 +679,7 @@ pub fn replace(mut shelf: Shelf, ^mut next: Cell) &^mut -> ref(shelf) Cell {
     previous
 }
 pub fn change(via cell: Cell) -> () { cell.count += 1 }
-pub fn identity(via cell: Cell) -> infer Cell { cell }
+pub fn identity(via cell: Cell) -> via Cell { cell }
 pub fn never_returns() -> () { panic("ended") }
 pub eff Meter { fn read() -> int; fn reset() -> () }
 pub fn read_meter() @Meter -> int { Meter::read() }
@@ -691,7 +691,7 @@ pub fn use_sealed(via cb: fn() @SealedTok -> int) @SealedTok -> int { cb() }
 pub type Handle sub (.{ id: int })
 pub fn open() -> Handle { Handle::(.{ id: 1 }) }
 pub fn close(_handle: Handle) @Meter -> () { let _ = Meter::read() }
-pub fn apply(via action: fn(via Cell) @& -> infer Cell, via cell: Cell) -> infer Cell { action(cell) }
+pub fn apply(via action: fn(via Cell) @& -> via Cell, via cell: Cell) -> via Cell { action(cell) }
 pub fn observe_after(via action: fn(via Cell) @& -> int, via cell: Cell) -> int {
     let result = action(cell)
     result + cell.count
@@ -815,7 +815,7 @@ fn read() -> int {
         ),
         (
             r#"
-fn relay(via action: fn(via Store::Cell) @& -> infer Store::Cell, via cell: Store::Cell) -> infer Store::Cell {
+fn relay(via action: fn(via Store::Cell) @& -> via Store::Cell, via cell: Store::Cell) -> via Store::Cell {
     Store::apply(action, cell)
 }
 fn run() -> int {
@@ -835,7 +835,7 @@ fn run() -> int {
         ),
         (
             r#"
-fn change(via cell: Store::Cell) -> infer Store::Cell { cell.count += 1; cell }
+fn change(via cell: Store::Cell) -> via Store::Cell { cell.count += 1; cell }
 fn invalid(ref cell: Store::Cell) -> int { Store::apply(change, ref cell).count }
 "#,
             Some(Code::E0520),
@@ -929,7 +929,7 @@ pub fn pick_first(
     via g: Box,
     via h: Box,
     via i: Box,
-) -> infer Box {
+) -> via Box {
     let _ = b.value + c.value + d.value + e.value + f.value + g.value + h.value + i.value
     a
 }

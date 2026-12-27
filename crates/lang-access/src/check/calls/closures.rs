@@ -464,7 +464,7 @@ impl Analyzer<'_> {
         inner.hir_scope = Some(self.hir_scope(ctx));
         inner.in_function = true;
         inner.set_caller_storage(ledger);
-        inner.expected = Mode::Infer;
+        inner.expected = Mode::Via;
         inner.runtime = ctx.runtime;
         inner.probing_defer = ctx.probing_defer;
         inner.reachable = ctx.reachable;
@@ -729,7 +729,7 @@ impl Analyzer<'_> {
             self.check_results(&locals, &BTreeSet::new());
             self.check_linear(&locals, &BTreeSet::new());
             self.storage_exit(&inner, &locals);
-            if output.returns_call_scoped_writer(Mode::Infer) {
+            if output.returns_call_scoped_writer(Mode::Via) {
                 self.error(
                     Code::E0528,
                     node.span,

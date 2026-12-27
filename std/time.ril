@@ -103,7 +103,7 @@ pub fn measure_ns<T>(via action: fn() @& -> T) @Clock -> (T, U62) {
 -- armed `defer` cleanup blocks via `Ctl::unwind`, and returns `Time::Timeout::TimedOut`.
 pub fn sleep_budget<T, @E>(
     ms |> U62,
-    via action: fn() @Sleep @E & -> infer T,
+    via action: fn() @Sleep @E & -> via T,
 ) @Sleep @E @gc -> new Timeout<T> {
     let mut budget = Budget.{ remaining: ms }
     with @ctl Sleep::sleep_ms = \wait_ms, k -> {
@@ -128,7 +128,7 @@ where type Budget = .{ var remaining |> U62 }
 
 -- Executes `action` with `Time::Clock` bridged to the host monotonic clock (`@io`).
 -- Available on hosted targets including `js/browser`, `native` (`gc`/`nogc`), and `--target c`.
-pub fn clock_host<T, @E>(via action: fn() @Clock @E & -> infer T) @io @E -> infer T {
+pub fn clock_host<T, @E>(via action: fn() @Clock @E & -> via T) @io @E -> via T {
     with Clock::now_ms = \-> now_ms_raw()
     with Clock::now_ns = \-> now_ns_raw()
     action()
@@ -136,7 +136,7 @@ pub fn clock_host<T, @E>(via action: fn() @Clock @E & -> infer T) @io @E -> infe
 
 -- Executes `action` with `Time::Sleep` bridged to host timer suspension (`@io`).
 meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
-pub fn sleep_host<T, @E>(via action: fn() @Sleep @E & -> infer T) @io @E -> infer T {
+pub fn sleep_host<T, @E>(via action: fn() @Sleep @E & -> via T) @io @E -> via T {
     with @ctl Sleep::sleep_ms = \ms, k -> {
         sleep_ms_raw(ms)
         Ctl::resume(k)
@@ -146,7 +146,7 @@ pub fn sleep_host<T, @E>(via action: fn() @Sleep @E & -> infer T) @io @E -> infe
 
 -- Executes `action` with `Time::Timer` (`Time::Clock` + `Time::Sleep`) bridged to the host (`@io`).
 meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
-pub fn host<T, @E>(via action: fn() @Timer @E & -> infer T) @io @E -> infer T {
+pub fn host<T, @E>(via action: fn() @Timer @E & -> via T) @io @E -> via T {
     with Clock::now_ms = \-> now_ms_raw()
     with Clock::now_ns = \-> now_ns_raw()
     with @ctl Sleep::sleep_ms = \ms, k -> {
@@ -199,8 +199,8 @@ where
 pub fn clock_fake<T, @E>(
     start_ns |> U62,
     step_ns |> U62,
-    via action: fn() @Clock @E & -> infer T,
-) @E @gc -> infer T {
+    via action: fn() @Clock @E & -> via T,
+) @E @gc -> via T {
     with Clock = fake_clock(start_ns, step_ns)
     action()
 }
@@ -209,8 +209,8 @@ pub fn clock_fake<T, @E>(
 -- `Sleep::sleep_ms(ms)` advances the virtual clock by `ms` instantaneously without blocking OS threads.
 pub fn sim<T, @E>(
     start_ms |> U62 = 0,
-    via action: fn() @Timer @E & -> infer T,
-) @E -> infer T {
+    via action: fn() @Timer @E & -> via T,
+) @E -> via T {
     let mut state = SimClock.{ current_ms: start_ms }
     with {
         Clock::now_ms = ^mut \-> state.current_ms

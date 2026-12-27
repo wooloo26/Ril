@@ -122,7 +122,7 @@ pub fn contains(haystack: str, needle: str, msg: str = "") @gc -> () {
 }
 
 -- Inspects and unwraps `Ok(value)`, failing the test on `Err(err)`.
-pub fn ok<T, E>(via res: !<T, E>, msg: str = "") @gc &return(res) -> infer T {
+pub fn ok<T, E>(via res: !<T, E>, msg: str = "") @gc &return(res) -> via T {
     match res {
         Ok(v) -> v
         Err(e) -> {
@@ -134,7 +134,7 @@ pub fn ok<T, E>(via res: !<T, E>, msg: str = "") @gc &return(res) -> infer T {
 }
 
 -- Inspects and unwraps `Err(err)`, failing the test on `Ok(value)`.
-pub fn err<T, E>(via res: !<T, E>, msg: str = "") @gc &return(res) -> infer E {
+pub fn err<T, E>(via res: !<T, E>, msg: str = "") @gc &return(res) -> via E {
     match res {
         Ok(v) -> {
             let detail = String::repr(v)
@@ -146,7 +146,7 @@ pub fn err<T, E>(via res: !<T, E>, msg: str = "") @gc &return(res) -> infer E {
 }
 
 -- Unwraps `Some(value)`, failing the test on `None`.
-pub fn some<T>(via opt: ?T, msg: str = "") @gc &return(opt) -> infer T {
+pub fn some<T>(via opt: ?T, msg: str = "") @gc &return(opt) -> via T {
     opt ?? panic("{fail_header("some", msg)}: expected Some, got None")
 }
 

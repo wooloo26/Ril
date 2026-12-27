@@ -507,7 +507,7 @@ fn walk_stmt(
     }
     match &spanned.value.kind {
         StmtKind::Function(fun) => {
-            let fn_new = matches!(fun.signature.result_mode, Mode::New | Mode::Infer);
+            let fn_new = matches!(fun.signature.result_mode, Mode::New | Mode::Via);
             for &h in &fun.helpers {
                 walk_stmt(ctx, env, h, false, false);
             }

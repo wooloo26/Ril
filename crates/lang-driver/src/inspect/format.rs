@@ -58,7 +58,6 @@ pub fn format_expanded_signature(
             Mode::Shared => out.push_str("^mut "),
             Mode::New => out.push_str("new "),
             Mode::Via => out.push_str("via "),
-            Mode::Infer => out.push_str("infer "),
         }
         if let Some(Some(name)) = param_names.get(i) {
             out.push_str(name);
@@ -147,7 +146,6 @@ pub fn format_expanded_signature(
         Mode::Shared => out.push_str("^mut "),
         Mode::New => out.push_str("new "),
         Mode::Via => out.push_str("via "),
-        Mode::Infer => out.push_str("infer "),
     }
     out.push_str(&callable.result.display(&typed.hir).to_string());
     if let Some((file, fun)) = ast_fun {

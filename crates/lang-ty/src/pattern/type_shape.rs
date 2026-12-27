@@ -308,7 +308,6 @@ impl Checker<'_> {
                     Mode::Shared => out.push_str("^mut"),
                     Mode::New => out.push_str("new"),
                     Mode::Via => out.push_str("via"),
-                    Mode::Infer => out.push_str("infer"),
                 }
             }
             out.trim().to_owned()

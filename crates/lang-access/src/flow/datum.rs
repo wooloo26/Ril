@@ -613,7 +613,7 @@ impl Datum {
     pub(crate) fn returns_call_scoped_writer(&self, mode: Mode) -> bool {
         let call_scoped_writer =
             |origin: &Origin| origin.call_scoped_access && origin.mode.writes();
-        (matches!(mode, Mode::Infer | Mode::New | Mode::Shared)
+        (matches!(mode, Mode::Via | Mode::New | Mode::Shared)
             && self.roots.iter().any(call_scoped_writer))
             || self
                 .members

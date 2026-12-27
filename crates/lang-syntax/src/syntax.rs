@@ -282,7 +282,6 @@ pub enum Mode {
     Shared,
     New,
     Via,
-    Infer,
 }
 
 impl Mode {
@@ -294,7 +293,6 @@ impl Mode {
             Self::Shared => Some("^mut"),
             Self::New => Some("new"),
             Self::Via => Some("via"),
-            Self::Infer => Some("infer"),
         }
     }
 }

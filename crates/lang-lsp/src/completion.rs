@@ -42,7 +42,6 @@ const KEYWORDS: &[(&str, &str)] = &[
     ("ref", "ref "),
     ("new", "new "),
     ("via", "via "),
-    ("infer", "infer "),
     ("linear", "linear type "),
     ("as", "as "),
     ("true", "true"),

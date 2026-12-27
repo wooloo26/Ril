@@ -4236,7 +4236,7 @@ fn map_keys_and_get_or(ref m: [Span: Span], fallback: Span) -> ([]Span, [](Span,
 type Span(.{ s: int, e: int })
 type State = .{ var last: Span, var n: int }
 type Wrap { Mk([]int) }
-fn make_and_touch<T>(mut st: State, via f: fn(mut State) @& -> !<T, str>) -> infer !<[]T, str> {
+fn make_and_touch<T>(mut st: State, via f: fn(mut State) @& -> !<T, str>) -> via !<[]T, str> {
     st.last = Span::(.{ s: 1, e: 2 })
     let mut out: []T = []
     recur @diverge {

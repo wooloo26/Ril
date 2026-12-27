@@ -507,7 +507,7 @@ impl Analyzer<'_> {
                     Mode::Mut => vec![Input::Mut, Input::New],
                     Mode::Shared => vec![Input::Shared],
                     Mode::New => vec![Input::New],
-                    Mode::Via | Mode::Infer => Input::ALL.to_vec(),
+                    Mode::Via => Input::ALL.to_vec(),
                 };
                 syn_axes.push((axis.clone(), Region::root(application.target)));
                 permitted.push(allowed);

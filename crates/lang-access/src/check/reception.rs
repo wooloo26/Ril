@@ -1274,7 +1274,7 @@ impl Analyzer<'_> {
             })
             .map(|origin| (origin.mode, origin.region.source))
             .collect();
-        if ctx.expected != Mode::Infer
+        if ctx.expected != Mode::Via
             && actual.iter().any(|source| {
                 let (mode, decl) = *source;
                 let omit_plain_immutable =

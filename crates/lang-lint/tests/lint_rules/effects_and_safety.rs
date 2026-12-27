@@ -16,7 +16,7 @@ fn effects_default_lints_cover_mixed_io_unnecessary_ctl_untagged_test_and_callba
         "    match td { Ok(d) -> Fs::cleanup_temp_dir(d); Err(_) -> () }\n",
         "    Io::println(\"hi\")\n",
         "}\n",
-        "pub fn custom_host<T, @E>(via action: fn() @Io::Console @E & -> infer T) @io @E -> infer T {\n",
+        "pub fn custom_host<T, @E>(via action: fn() @Io::Console @E & -> via T) @io @E -> via T {\n",
         "    with Io::host\n",
         "    action()\n",
         "}\n",

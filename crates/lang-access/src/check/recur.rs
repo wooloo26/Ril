@@ -714,7 +714,7 @@ impl Analyzer<'_> {
                             );
                         }
                     }
-                    Mode::Via | Mode::New | Mode::Infer => {}
+                    Mode::Via | Mode::New => {}
                 }
                 init_datums.push(val);
                 slot_infos.push(RecurSlotAccess {
@@ -1383,7 +1383,7 @@ impl Analyzer<'_> {
                     }
                 }
             }
-            Mode::Via | Mode::New | Mode::Infer => {}
+            Mode::Via | Mode::New => {}
         }
     }
 

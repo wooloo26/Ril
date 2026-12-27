@@ -922,7 +922,6 @@ fn mode_prefix_str(mode: Mode) -> &'static str {
         Mode::Shared => "^mut ",
         Mode::New => "new ",
         Mode::Via => "via ",
-        Mode::Infer => "infer ",
     }
 }
 

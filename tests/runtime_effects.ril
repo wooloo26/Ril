@@ -818,17 +818,17 @@ eff Beta {
 
 eff Combined = Alpha + Beta
 
-fn with_alpha<T, @E>(via action: fn() @Alpha @E & -> infer T) @E -> infer T {
+fn with_alpha<T, @E>(via action: fn() @Alpha @E & -> via T) @E -> via T {
     with Alpha::get_a = \-> 10
     action()
 }
 
-fn with_beta<T, @E>(base: int, via action: fn() @Beta @E & -> infer T) @E -> infer T {
+fn with_beta<T, @E>(base: int, via action: fn() @Beta @E & -> via T) @E -> via T {
     with Beta::get_b = \-> base + 2
     action()
 }
 
-fn with_combined<T, @E>(base: int, via action: fn() @Combined @E & -> infer T) @E -> infer T {
+fn with_combined<T, @E>(base: int, via action: fn() @Combined @E & -> via T) @E -> via T {
     with with_alpha
     with with_beta(base)
     action()

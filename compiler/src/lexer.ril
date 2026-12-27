@@ -709,7 +709,6 @@ fn classify_word_bytes(data: bytes, s: int, end: int) @no(gc) -> int {
         5 ->
             match {
                 eq4('d', 'e', 'f', 'e') && eq_at4('r') -> 2
-                eq4('i', 'n', 'f', 'e') && eq_at4('r') -> 9
                 eq4('m', 'a', 't', 'c') && eq_at4('h') -> 11
                 eq4('r', 'e', 'c', 'u') && eq_at4('r') -> 17
                 eq4('w', 'h', 'e', 'r') && eq_at4('e') -> 25
@@ -773,7 +772,6 @@ fn word_tag_to_kind(tag: int) -> Kind {
         6 -> Kind::Keyword(Kw::Fn)
         7 -> Kind::Keyword(Kw::If)
         8 -> Kind::Keyword(Kw::In)
-        9 -> Kind::Keyword(Kw::Infer)
         10 -> Kind::Keyword(Kw::Let)
         11 -> Kind::Keyword(Kw::Match)
         12 -> Kind::Keyword(Kw::Meta)

@@ -1576,7 +1576,7 @@ impl Checker<'_> {
                 );
             }
         }
-        if sig.result_mode == Mode::Infer {
+        if sig.result_mode == Mode::Via {
             self.error(
                 Code::E0412,
                 sig.result_mode_span.unwrap_or(sig.arrow_span),
@@ -2154,7 +2154,7 @@ impl Checker<'_> {
                     });
                 }
                 expected.result = ans.clone();
-                expected.result_mode = Mode::Infer;
+                expected.result_mode = Mode::Via;
                 let actual = self.expect(env, handler.value, &Ty::Callable(Arc::new(expected)));
                 self.proof_scratch.pending_handler_proofs = None;
                 if !env.flags.shadow && !is_inline_closure {

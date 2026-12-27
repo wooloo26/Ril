@@ -153,7 +153,7 @@ impl Analyzer<'_> {
         probe_ctx.hir_scope = Some(self.hir_scope(ctx));
         probe_ctx.in_function = true;
         probe_ctx.set_caller_storage(before_ledger);
-        probe_ctx.expected = Mode::Infer;
+        probe_ctx.expected = Mode::Via;
         probe_ctx.runtime = ctx.runtime;
         probe_ctx.reachable = ctx.reachable;
         probe_ctx.via.clone_from(&ctx.via);

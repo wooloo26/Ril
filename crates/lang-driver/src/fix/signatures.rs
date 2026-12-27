@@ -430,7 +430,7 @@ fn reconcile_state_clauses(
         .map(|(st, p)| format_binding_spec(false, st.mode, &p.segments_text()))
         .collect();
     let target_return: Vec<String> =
-        if !matches!(fun.signature.result_mode, Mode::Plain | Mode::Infer) {
+        if !matches!(fun.signature.result_mode, Mode::Plain | Mode::Via) {
             let mut items: Vec<String> = inferred
                 .return_contained
                 .iter()

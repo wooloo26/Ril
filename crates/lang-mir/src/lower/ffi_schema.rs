@@ -92,7 +92,7 @@ pub(super) const fn ffi_mode(mode: Mode) -> FfiMode {
         Mode::Ref => FfiMode::Ref,
         Mode::Mut => FfiMode::Mut,
         Mode::Shared => FfiMode::Shared,
-        Mode::Plain | Mode::New | Mode::Via | Mode::Infer => FfiMode::Plain,
+        Mode::Plain | Mode::New | Mode::Via => FfiMode::Plain,
     }
 }
 

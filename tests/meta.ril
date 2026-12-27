@@ -242,14 +242,14 @@ meta fn evaluate() -> int {
 meta let _ = Meta::assert(evaluate() == 12)
 
 -- @case meta_key_specializes_projection_and_rejects_unknown_coordinate compile-fail E0323
-fn read<T: .{ .. }>(via item: T, meta key: str |> Meta::KeyOf<T>) -> infer T.[key] {
+fn read<T: .{ .. }>(via item: T, meta key: str |> Meta::KeyOf<T>) -> via T.[key] {
     item.[key]
 }
 fn bad() -> int { read(.{ size: 2 }, "missing") }
 -- ^ E0323
 
 -- @case projection_meta_argument_must_be_static compile-fail E0814
-fn read<T: .{ .. }>(via item: T, meta key: str |> Meta::KeyOf<T>) -> infer T.[key] {
+fn read<T: .{ .. }>(via item: T, meta key: str |> Meta::KeyOf<T>) -> via T.[key] {
     item.[key]
 }
 fn bad(key: str) -> int { read(.{ size: 2 }, key) }
@@ -475,7 +475,7 @@ meta let _ = Meta::assert(<CheckedModel> == <Model>)
 fn make_box(p |> Between<1, 65535>) -> BoxedPort {
     .{ value: p }
 }
-fn read_piped<T: .{ .. }>(via item: T, meta key: T |> Meta::FieldKey |> Meta::KeyOf<T>) -> infer T.[key] {
+fn read_piped<T: .{ .. }>(via item: T, meta key: T |> Meta::FieldKey |> Meta::KeyOf<T>) -> via T.[key] {
     item.[key]
 }
 fn use_read_piped() -> int {

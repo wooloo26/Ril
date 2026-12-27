@@ -517,7 +517,7 @@ impl Analyzer<'_> {
                 let access = if result_path.is_empty() {
                     match ctx.expected {
                         Mode::Ref | Mode::Shared => Access::from_mode(ctx.expected),
-                        Mode::Infer => origin.mode,
+                        Mode::Via => origin.mode,
                         _ => return,
                     }
                 } else if !origin.new {
@@ -533,7 +533,7 @@ impl Analyzer<'_> {
                 });
             });
         }
-        if ctx.runtime && ctx.expected != Mode::Infer && !ctx.return_values.is_empty() {
+        if ctx.runtime && ctx.expected != Mode::Via && !ctx.return_values.is_empty() {
             let excess = ctx.declared_contained.iter().any(|&(mode, source)| {
                 ctx.formals
                     .iter()
