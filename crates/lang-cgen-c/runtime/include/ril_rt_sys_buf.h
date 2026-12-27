@@ -492,6 +492,51 @@ static inline uint64_t ril_sys_buf_resize_f64(RilCoreRuntime *rt, uint64_t handl
     return RIL_TAG_TRUE;
 }
 
+static inline uint64_t ril_sys_buf_split_view(
+    RilCoreRuntime *rt,
+    uint64_t handle,
+    uint64_t offset,
+    uint64_t len,
+    uint64_t dst_buf
+) {
+    (void)rt;
+    const RilSysBufHeader *src = (const RilSysBufHeader *)ril_decode_ptr(handle);
+    if (src == NULL || dst_buf == 0u) {
+        return ril_tag_int(0);
+    }
+    int64_t off_i = ril_untag_int(offset);
+    int64_t sub_i = ril_untag_int(len);
+    size_t off = off_i > 0 ? (size_t)off_i : 0u;
+    size_t sub_len = sub_i > 0 ? (size_t)sub_i : 0u;
+    if (off > src->len) {
+        off = src->len;
+    }
+    if (sub_len > src->len - off) {
+        sub_len = src->len - off;
+    }
+    RilSysBufHeader *dst = (RilSysBufHeader *)(uintptr_t)dst_buf;
+    dst->ptr = (sub_len == 0u || src->ptr == NULL)
+        ? src->ptr
+        : (src->ptr + off * (size_t)src->elem_size);
+    dst->len = sub_len;
+    dst->elem_size = src->elem_size;
+    dst->elem_kind = src->elem_kind;
+    dst->flags = RIL_BUF_FLAG_EXTERNAL;
+    return ril_encode_ptr(dst);
+}
+
+static inline void ril_sys_buf_split_commit(
+    RilCoreRuntime *rt,
+    uint64_t parent,
+    uint64_t view,
+    uint64_t offset
+) {
+    (void)rt;
+    (void)parent;
+    (void)view;
+    (void)offset;
+}
+
 #ifdef __cplusplus
 }
 #endif

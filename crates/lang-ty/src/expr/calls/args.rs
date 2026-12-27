@@ -80,6 +80,41 @@ impl Checker<'_> {
                 .get(index)
                 .unwrap_or_else(|| lang_source::ice!("bound argument without parameter"));
             let mut param_ty = substitute(&parameter.ty, generics);
+            if !generics.is_empty()
+                && let Some(callee_id) = def_id
+                && crate::check::any_ty(&parameter.ty, &mut |t| matches!(t, Ty::Unknown))
+                && let Some(stmt) = self.hir.definition(callee_id).stmt
+            {
+                let def = self.hir.definition(callee_id);
+                let def_file = def.name.span.file;
+                if let lang_syntax::syntax::StmtKind::Function(fun) =
+                    &self.ast(def_file).stmt(stmt).value.kind
+                    && let Some(fp) = fun.signature.params.get(index)
+                    && let Some(fp_ty) = fp.ty
+                {
+                    let mut re_env = Env::new(def_file, def.scope);
+                    re_env.ctx.caller_scope = Some(env.effective_scope());
+                    re_env.ctx.error_span = Some(arg_span);
+                    re_env.flags.shadow = env.flags.shadow;
+                    if fun.signature.params.iter().any(|p| p.mode == Mode::Via) {
+                        re_env.flags.mode_scope = Some(true);
+                    }
+                    re_env.generics_mut().domains = env.generics.domains.clone();
+                    for (&k, v) in generics {
+                        let norm_v = match v {
+                            crate::GenericValue::Type(t) => {
+                                crate::GenericValue::Type(self.normalize(t))
+                            }
+                            other => other.clone(),
+                        };
+                        re_env.generics_mut().values.insert(k, norm_v);
+                    }
+                    let base_ty = self.type_expr(&mut re_env, fp_ty);
+                    let (resolved, _) =
+                        self.apply_type_pipe_guards(&mut re_env, base_ty, &fp.guards);
+                    param_ty = resolved;
+                }
+            }
             if !meta_param_values.is_empty()
                 && crate::check::any_ty(&param_ty, &mut |t| matches!(t, Ty::Projection(..)))
             {
@@ -575,6 +610,7 @@ impl Checker<'_> {
             || call.has_live_up()
         {
             let mut excluded_roots = std::collections::HashSet::new();
+            let mut preserved_len_places = std::collections::HashSet::new();
             let mut any_shared_arg = false;
             for argument in args {
                 let arg_span = ast.expr(argument.value).span;
@@ -609,6 +645,12 @@ impl Checker<'_> {
                             .is_some_and(|p| {
                                 Self::is_exact_array_len_refinement(&self.normalize(&p.ty))
                             }));
+                if param_preserves_len
+                    && !is_ctl_transfer
+                    && let Some(p) = self.resolve_place(env, argument.value)
+                {
+                    preserved_len_places.insert(p);
+                }
                 if (!matches!(argument.mode, Mode::Plain | Mode::Ref) && !param_preserves_len)
                     || (argument.mode == Mode::Plain && has_live_schema)
                 {
@@ -632,6 +674,7 @@ impl Checker<'_> {
                 crate::NarrowDropCause::OpenStateCall,
                 allow_mut_params,
                 &excluded_roots,
+                &preserved_len_places,
             );
             for argument in args {
                 let arg_span = ast.expr(argument.value).span;

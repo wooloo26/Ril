@@ -320,6 +320,114 @@ impl Ty {
         }
     }
 
+    /// Recursively strips proof refinements that have no runtime layout effect (`NamedGuard`,
+    /// `ExprGuard`, `Pred`, symbolic `ArrayLen`, etc.) while keeping constant `IntRange` widths
+    /// (`U8..I64`, `U62`) and constant `ArrayLen` sizes (`[N]T`) needed by MIR layout/codegen.
+    /// Prevents recursive generic functions over proof-refined views from infinitely duplicating
+    /// monomorphization work items.
+    pub fn erase_non_layout_refinements(&self) -> Self {
+        match self {
+            Self::Refined(base, refs) => {
+                let inner = base.erase_non_layout_refinements();
+                let kept: Vec<TypeRefinement> = refs
+                    .iter()
+                    .filter(|r| match r {
+                        TypeRefinement::IntRange { lo, hi, .. } => {
+                            lo.as_ref().is_none_or(|b| matches!(b, BoundExpr::Const(_)))
+                                && hi.as_ref().is_none_or(|b| matches!(b, BoundExpr::Const(_)))
+                        }
+                        TypeRefinement::ArrayLen {
+                            lo: Some(BoundExpr::Const(a)),
+                            hi: Some(BoundExpr::Const(b)),
+                            inclusive: true,
+                        } if a == b => true,
+                        _ => false,
+                    })
+                    .cloned()
+                    .collect();
+                Self::with_refinements(inner, kept)
+            }
+            Self::Array(m) => Self::Array(Box::new(Member {
+                ty: m.ty.erase_non_layout_refinements(),
+                mode: m.mode,
+            })),
+            Self::Map(k, v) => Self::Map(
+                Box::new(k.erase_non_layout_refinements()),
+                Box::new(Member {
+                    ty: v.ty.erase_non_layout_refinements(),
+                    mode: v.mode,
+                }),
+            ),
+            Self::Tuple(items) => Self::Tuple(
+                items
+                    .iter()
+                    .map(|m| Member {
+                        ty: m.ty.erase_non_layout_refinements(),
+                        mode: m.mode,
+                    })
+                    .collect(),
+            ),
+            Self::Record(fields, open) => Self::Record(
+                fields
+                    .iter()
+                    .map(|(k, m)| {
+                        (
+                            k.clone(),
+                            Member {
+                                ty: m.ty.erase_non_layout_refinements(),
+                                mode: m.mode,
+                            },
+                        )
+                    })
+                    .collect(),
+                *open,
+            ),
+            Self::Adt(adt) => Self::Adt(Arc::new(Adt {
+                arguments: adt
+                    .arguments
+                    .iter()
+                    .map(|arg| match arg {
+                        GenericValue::Type(t) => {
+                            GenericValue::Type(t.erase_non_layout_refinements())
+                        }
+                        other => other.clone(),
+                    })
+                    .collect(),
+                ..(**adt).clone()
+            })),
+            Self::Callable(sig) => {
+                let mut cleaned = (**sig).clone();
+                for p in &mut cleaned.parameters {
+                    p.ty = p.ty.erase_non_layout_refinements();
+                }
+                cleaned.result = cleaned.result.erase_non_layout_refinements();
+                Self::Callable(Arc::new(cleaned))
+            }
+            Self::TypeFn { params, result } => Self::TypeFn {
+                params: params
+                    .iter()
+                    .map(Self::erase_non_layout_refinements)
+                    .collect(),
+                result: Box::new(result.erase_non_layout_refinements()),
+            },
+            Self::TypeValue(inner) => Self::TypeValue(
+                inner
+                    .as_ref()
+                    .map(|t| Box::new(t.erase_non_layout_refinements())),
+            ),
+            Self::Domain(items) => Self::Domain(
+                items
+                    .iter()
+                    .map(Self::erase_non_layout_refinements)
+                    .collect(),
+            ),
+            Self::Projection(inner, id) => {
+                Self::Projection(Box::new(inner.erase_non_layout_refinements()), *id)
+            }
+            other => other.clone(),
+        }
+    }
+
     pub fn erased_base_display(&self, hir: &Program) -> String {
         self.erased_base().qualified_display(hir).to_string()
     }

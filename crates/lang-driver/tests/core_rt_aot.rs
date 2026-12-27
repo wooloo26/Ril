@@ -2934,6 +2934,35 @@ fn par_scale(mut xs: [n]U32, factor |> U32) @no(alloc, Eff::Suspend, panic) -> (
     }
 }
 
+fn par_scale_seq<B: MutSeq<U32>>(mut xs: B, factor |> U32) @no(alloc, Eff::Suspend, panic) -> () {
+    let m = len(ref xs)
+    if m <= 32 {
+        recur 0..m as i {
+            xs[i] = Sys::Bits::wrapping_mul_u32(xs[i], factor)
+            recur(i + 1)
+        }
+    } else {
+        let mid = m / 2
+        Array::split_mut(mut xs, mid, \mut left, mut right -> {
+            let _ = Par::join(
+                \-> par_scale_seq(mut left, factor),
+                \-> par_scale_seq(mut right, factor),
+            )
+            ()
+        })
+    }
+}
+
+fn sum_seq<B: Seq<U32>>(ref xs: B) @no(alloc, panic, abort, diverge) -> U32 {
+    let m = len(ref xs)
+    recur 0..m as i, 0 as acc
+    where 0 <= acc && acc <= 0xFFFFFFFF {
+        recur(i + 1, Sys::Bits::wrapping_add_u32(acc, xs[i]))
+    } else {
+        acc
+    }
+}
+
 fn bump_atomic(ref a: Sys::Atomic::Cell<U64>, n |> U32) @Sync @no(alloc, Eff::Suspend, panic, abort, diverge) -> U32 {
     recur 0..n as i {
         let _ = Sys::Atomic::fetch_add(ref a, 1)
@@ -3066,12 +3095,21 @@ fn main() @io @no(gc) -> () {
 
     let cpus = Par::available_parallelism()
     let cpus_ok = if cpus >= 1 { 1 } else { 0 }
+    let mut sbuf = Sys::Buf::alloc_or_exit<U32>(128, 0)
+    defer Sys::Buf::free(sbuf)
+    recur 0..128 as i {
+        sbuf[i] = i + 1
+        recur(i + 1)
+    }
+    par_scale_seq(mut sbuf, 3)
+    let sbuf_sum = sum_seq(ref sbuf)
     write_u64_line(arr_sum)
     write_u64_line(atomic_total)
     write_u64_line(mutex_total)
     write_u64_line(chan_sum)
     write_u64_line(buf_val)
     write_u64_line(cpus_ok)
+    write_u64_line(sbuf_sum)
 }
 "#;
     let mut nogc_pkg = VirtualPackage::new(Unit::Bin);
@@ -3094,9 +3132,10 @@ fn main() @io @no(gc) -> () {
         String::from_utf8_lossy(&out.stderr)
     );
     // sum(2*(1..=256)) = 2 * 256 * 257 / 2 = 65792
+    // sum(3*(1..=128)) = 3 * 128 * 129 / 2 = 24768
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),
-        "65792\n20042\n12000\n101\n99\n1\n"
+        "65792\n20042\n12000\n101\n99\n1\n24768\n"
     );
 
     // 2. Native GC JIT: Par::join panic waits for sibling to finish + Channel::send_new/recv_new isolation.
@@ -3280,7 +3319,7 @@ fn main() @io -> () {
             Code::E0534,
             NoProfile::NONE,
         ),
-        // 6. Array::split_mut forbids resizing split slice view -> E0306 (fixed `[mid]T` view!)
+        // 6. Array::split_mut forbids resizing split slice view -> E0306 (fixed length view!)
         (
             r#"
 fn main() -> () {
@@ -3292,6 +3331,38 @@ fn main() -> () {
 }
 "#,
             Code::E0306,
+            NoProfile::NONE,
+        ),
+        // 6b. Array::split_mut on Sys::Buffer<T> forbids Sys::Buf::resize on split view -> E0306
+        (
+            r#"
+use std/sys
+fn main() @io -> () {
+    let mut buf = Sys::Buf::alloc_or_exit<U32>(4, 1)
+    defer Sys::Buf::free(buf)
+    Array::split_mut(mut buf, 2, \mut left, mut right -> {
+        let _ = Sys::Buf::resize(mut left, 8, 0)
+        right[0] = 2
+    })
+}
+"#,
+            Code::E0306,
+            NoProfile::NONE,
+        ),
+        // 6c. Array::split_mut on Sys::Buffer<T> forbids freeing borrowed split view
+        (
+            r#"
+use std/sys
+fn main() @io -> () {
+    let mut buf = Sys::Buf::alloc_or_exit<U32>(4, 1)
+    defer Sys::Buf::free(buf)
+    Array::split_mut(mut buf, 2, \mut left, mut right -> {
+        Sys::Buf::free(left)
+        right[0] = 2
+    })
+}
+"#,
+            Code::E0528,
             NoProfile::NONE,
         ),
         // 7. Array::split_mut forbids aliasing outer `xs` inside body -> E0523

@@ -544,6 +544,44 @@ fn test_with_as_parameterized_and_fallible_sugar() -> () {
     }
 }
 
+fn sum_u32_seq<B: Seq<U32>>(ref xs: B) -> int {
+    let n = len(ref xs)
+    recur 0..n as i, 0 as acc {
+        recur(i + 1, acc + xs[i])
+    } else {
+        acc
+    }
+}
+
+fn inc_u32_seq<B: MutSeq<U32>>(mut xs: B) -> () {
+    let n = len(ref xs)
+    if n <= 2 {
+        recur 0..n as i {
+            xs[i] = Sys::Bits::wrapping_add_u32(xs[i], 1)
+            recur(i + 1)
+        }
+    } else {
+        let mid = n / 2
+        with Array::split_mut(mut xs, mid) as mut left, mut right
+        let _ = Par::join(\-> inc_u32_seq(mut left), \-> inc_u32_seq(mut right))
+        ()
+    }
+}
+
+meta(Testing::Test)
+fn test_seq_mut_seq_and_split_mut_on_sys_buffer() -> () {
+    let mut arr: [4]U32 = [1, 2, 3, 4]
+    inc_u32_seq(mut arr)
+    Testing::eq(sum_u32_seq(ref arr), 14)
+
+    let Ok(mut buf) = Sys::Buf::alloc<U32>(6, 10) else {
+        panic("alloc failed")
+    }
+    defer Sys::Buf::free(buf)
+    inc_u32_seq(mut buf)
+    Testing::eq(sum_u32_seq(ref buf), 66)
+}
+
 -- lint: allow(may_abort) -- bounded binary fork-join tree recursion (depth <= 9)
 fn par_tree_sum(depth |> 0..=9) -> int
 where recur(depth) {

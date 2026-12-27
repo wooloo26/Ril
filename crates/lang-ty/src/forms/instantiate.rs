@@ -985,8 +985,9 @@ impl Checker<'_> {
         };
         if env.flags.shadow
             || matches!(
-                value,
-                GenericValue::Type(Ty::Param(_) | Ty::Infer(_) | Ty::Unknown)
+                &value,
+                GenericValue::Type(ty)
+                    if matches!(ty.erased_base(), Ty::Param(_) | Ty::Infer(_) | Ty::Unknown)
             )
         {
             return;

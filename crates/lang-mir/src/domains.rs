@@ -472,6 +472,7 @@ fn classify_runtime_op_domain(func: &Function, dst: Register, op: RuntimeOp) -> 
         op,
         RuntimeOp::SysBufAlloc
             | RuntimeOp::SysBufAllocF64
+            | RuntimeOp::SysBufSplitView
             | RuntimeOp::SysArenaNew
             | RuntimeOp::AtomicAlloc8
             | RuntimeOp::AtomicAlloc32

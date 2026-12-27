@@ -30,7 +30,15 @@ _SYS_BUF_TC_I64 = _find_array_code("ql", 8)
 
 
 class _RilSysBuf:
-    __slots__ = ("backing", "elem_kind", "elem_size", "length", "record_words", "values")
+    __slots__ = (
+        "backing",
+        "elem_kind",
+        "elem_size",
+        "external",
+        "length",
+        "record_words",
+        "values",
+    )
 
     def __init__(
         self,
@@ -40,6 +48,7 @@ class _RilSysBuf:
         backing: Any,
         values: list[Any] | None,
         record_words: int,
+        external: bool = False,
     ) -> None:
         self.elem_size = elem_size
         self.elem_kind = elem_kind
@@ -47,6 +56,7 @@ class _RilSysBuf:
         self.backing = backing
         self.values = values
         self.record_words = record_words
+        self.external = external
 
 
 def _sys_buf_coerce(elem_size: int, elem_kind: int, val: Any) -> Any:
@@ -229,7 +239,11 @@ def _op_sys_buf_alloc_f64(rt: _RilRuntime, count: int, init: float) -> int:
 
 
 def _op_sys_buf_free(rt: _RilRuntime, handle: int) -> Any:
-    _sys_buf_state(rt).bufs.pop(int(handle), None)
+    st = _sys_buf_state(rt)
+    hid = int(handle)
+    e = st.bufs.get(hid)
+    if e is not None and not e.external:
+        st.bufs.pop(hid, None)
     return _UNIT
 
 
@@ -411,7 +425,7 @@ def _op_sys_buf_equal(rt: _RilRuntime, a_h: int, b_h: int) -> bool:
 def _op_sys_buf_resize(rt: _RilRuntime, handle: int, new_len_v: int, fill: Any) -> bool:
     e = _sys_buf_state(rt).bufs.get(int(handle))
     new_len = int(new_len_v)
-    if e is None or new_len < 0:
+    if e is None or e.external or new_len < 0:
         return False
     if new_len == e.length:
         return True
@@ -452,6 +466,48 @@ def _op_sys_buf_resize_f64(rt: _RilRuntime, handle: int, new_len_v: int, fill: f
     return _op_sys_buf_resize(rt, handle, new_len_v, float(fill))
 
 
+def _op_sys_buf_split_view(rt: _RilRuntime, handle: int, offset: int, length: int) -> int:
+    st = _sys_buf_state(rt)
+    src = st.bufs.get(int(handle))
+    if src is None:
+        return 0
+    o = min(src.length, max(0, int(offset)))
+    seg_len = min(src.length - o, max(0, int(length)))
+    if src.backing is not None:
+        mv = memoryview(src.backing)[o : o + seg_len]
+        entry = _RilSysBuf(src.elem_size, src.elem_kind, seg_len, mv, None, 0, external=True)
+    elif src.values is not None:
+        stride = src.record_words if src.record_words > 0 else 1
+        vals = src.values[o * stride : (o + seg_len) * stride]
+        entry = _RilSysBuf(
+            src.elem_size, src.elem_kind, seg_len, None, vals, src.record_words, external=True
+        )
+    else:
+        return 0
+    hid = st.next_id
+    st.next_id += 1
+    st.bufs[hid] = entry
+    return hid
+
+
+def _op_sys_buf_split_commit(rt: _RilRuntime, parent_h: int, view_h: int, offset: int) -> Any:
+    st = _sys_buf_state(rt)
+    v = st.bufs.pop(int(view_h), None)
+    if v is None:
+        return _UNIT
+    if isinstance(v.backing, memoryview):
+        v.backing.release()
+    elif v.values is not None:
+        p = st.bufs.get(int(parent_h))
+        if p is not None and p.values is not None:
+            o = max(0, int(offset))
+            stride = p.record_words if p.record_words > 0 else 1
+            base = o * stride
+            limit = min(len(v.values), max(0, len(p.values) - base))
+            p.values[base : base + limit] = v.values[:limit]
+    return _UNIT
+
+
 _register_ops(
     sys_buf_alloc=_op_sys_buf_alloc,
     sys_buf_alloc_f64=_op_sys_buf_alloc_f64,
@@ -471,4 +527,6 @@ _register_ops(
     sys_buf_equal=_op_sys_buf_equal,
     sys_buf_resize=_op_sys_buf_resize,
     sys_buf_resize_f64=_op_sys_buf_resize_f64,
+    sys_buf_split_view=_op_sys_buf_split_view,
+    sys_buf_split_commit=_op_sys_buf_split_commit,
 )

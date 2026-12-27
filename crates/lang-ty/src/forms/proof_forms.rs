@@ -1029,9 +1029,46 @@ impl Checker<'_> {
         if arguments.iter().any(|v| {
             matches!(
                 v,
-                GenericValue::Type(Ty::Param(_) | Ty::Infer(_) | Ty::Unknown)
+                GenericValue::Type(ty)
+                    if matches!(ty.erased_base(), Ty::Param(_) | Ty::Infer(_) | Ty::Unknown)
             )
         }) {
+            if let [GenericValue::Type(arg_ty)] = arguments.as_slice()
+                && let Ty::Param(pid) = arg_ty.erased_base()
+                && let [only_param] = params.as_slice()
+                && let Some(param_def_id) = self.resolve(only_param.name.span)
+                && let Some(dom) = env.generics.domains.get(&pid).cloned()
+                && !dom.is_empty()
+                && !self.type_stack_exceeded()
+                && !local.flags.shadow
+            {
+                let call_span = env.ctx.error_span.unwrap_or(path.span);
+                self.guards.stack.push(tf_id);
+                let mut all_identity = true;
+                for member in &dom {
+                    let mut probe = local.clone();
+                    probe.ctx.phase = Phase::TypeEval;
+                    probe.ctx.caller_scope = Some(env.effective_scope());
+                    probe.ctx.error_span = Some(call_span);
+                    probe.flags.shadow = true;
+                    probe
+                        .generics_mut()
+                        .values
+                        .insert(param_def_id, GenericValue::Type(member.clone()));
+                    match self.evaluate_static(&probe, body) {
+                        Ok(Value::Type(out_ty))
+                            if self.normalize(&out_ty) == self.normalize(member) => {}
+                        _ => {
+                            all_identity = false;
+                            break;
+                        }
+                    }
+                }
+                self.guards.stack.pop();
+                if all_identity {
+                    return Ty::Param(pid);
+                }
+            }
             return Ty::Unknown;
         }
         for (param, val) in params.iter().zip(&arguments) {

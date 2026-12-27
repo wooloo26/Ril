@@ -657,6 +657,38 @@ impl Checker<'_> {
             Expr::Literal(lit) => value_to_proof_arg_val(&crate::literal(lit).ok()?),
             Expr::Unit => Some(ProofArgVal::KeyConst(KeyConst::Unit)),
             Expr::Path(path) => {
+                if let Some((_, Intrinsic::ProofLen, val_args)) =
+                    self.erased_type_fn_call(def_file, guard_arg)
+                    && let [inner_expr] = val_args.as_slice()
+                {
+                    let inner =
+                        self.eval_guard_arg(def_file, ProofAstArg::Expr(*inner_expr), mapping)?;
+                    return match (inner, mapping) {
+                        (ProofArgVal::Expr(caller_expr), GuardArgMap::Caller { env, .. }) => {
+                            let mut scratch = env.flow.refinements.dbm.clone();
+                            let a = scratch.fresh_temp();
+                            self.constrain_len_expr(env.dbm_ctx(), &mut scratch, &a, caller_expr);
+                            if let Some(c) = scratch.exact(&a) {
+                                Some(ProofArgVal::Const(c))
+                            } else {
+                                self.resolve_place(env, caller_expr)
+                                    .map(|p| ProofArgVal::Atom(Atom::Len(p)))
+                            }
+                        }
+                        (ProofArgVal::Place(p), GuardArgMap::Caller { env, .. }) => {
+                            let len_atom = Atom::Len(p);
+                            if let Some(c) = env.flow.refinements.dbm.exact(&len_atom) {
+                                Some(ProofArgVal::Const(c))
+                            } else {
+                                Some(ProofArgVal::Atom(len_atom))
+                            }
+                        }
+                        (ProofArgVal::Place(p), GuardArgMap::Local(_)) => {
+                            Some(ProofArgVal::Atom(Atom::Len(p)))
+                        }
+                        _ => None,
+                    };
+                }
                 let id = self.resolve(path.span)?;
                 match mapping {
                     GuardArgMap::Caller { map, .. } => {
@@ -717,6 +749,34 @@ impl Checker<'_> {
                     ProofArgVal::KeyConst(KeyConst::F64(bits)) => Some(ProofArgVal::KeyConst(
                         KeyConst::F64((-f64::from_bits(bits)).to_bits()),
                     )),
+                    _ => None,
+                }
+            }
+            Expr::Binary { op, left, right } if matches!(op.value.as_str(), "+" | "-") => {
+                let l = self.eval_guard_arg(def_file, ProofAstArg::Expr(*left), mapping)?;
+                let r = self.eval_guard_arg(def_file, ProofAstArg::Expr(*right), mapping)?;
+                let to_const = |v: &ProofArgVal| -> Option<i128> {
+                    match (v, mapping) {
+                        (ProofArgVal::Const(c), _) => Some(*c),
+                        (ProofArgVal::Atom(a), GuardArgMap::Caller { env, .. }) => {
+                            env.flow.refinements.dbm.exact(a)
+                        }
+                        (ProofArgVal::Place(p), GuardArgMap::Caller { env, .. }) => {
+                            env.flow.refinements.dbm.exact(&Atom::Val(p.clone()))
+                        }
+                        (ProofArgVal::Expr(e), GuardArgMap::Caller { env, .. }) => {
+                            let mut scratch = env.flow.refinements.dbm.clone();
+                            let a = self.expr_to_atom(env.dbm_ctx(), &mut scratch, *e);
+                            scratch.exact(&a)
+                        }
+                        _ => None,
+                    }
+                };
+                let lc = to_const(&l)?;
+                let rc = to_const(&r)?;
+                match op.value.as_str() {
+                    "+" => lc.checked_add(rc).map(ProofArgVal::Const),
+                    "-" => lc.checked_sub(rc).map(ProofArgVal::Const),
                     _ => None,
                 }
             }

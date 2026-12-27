@@ -3118,6 +3118,35 @@ fn par_scale(mut xs: [n]U32, factor |> U32) @no(alloc, Eff::Suspend, panic) -> (
     }
 }
 
+fn par_scale_seq<B: MutSeq<U32>>(mut xs: B, factor |> U32) @no(alloc, Eff::Suspend, panic) -> () {
+    let m = len(ref xs)
+    if m <= 32 {
+        recur 0..m as i {
+            xs[i] = Sys::Bits::wrapping_mul_u32(xs[i], factor)
+            recur(i + 1)
+        }
+    } else {
+        let mid = m / 2
+        Array::split_mut(mut xs, mid, \mut left, mut right -> {
+            let _ = Par::join(
+                \-> par_scale_seq(mut left, factor),
+                \-> par_scale_seq(mut right, factor),
+            )
+            ()
+        })
+    }
+}
+
+fn sum_seq<B: Seq<U32>>(ref xs: B) @no(alloc, panic, abort, diverge) -> U32 {
+    let m = len(ref xs)
+    recur 0..m as i, 0 as acc
+    where 0 <= acc && acc <= 0xFFFFFFFF {
+        recur(i + 1, Sys::Bits::wrapping_add_u32(acc, xs[i]))
+    } else {
+        acc
+    }
+}
+
 fn bump_atomic(ref a: Sys::Atomic::Cell<U64>, n |> U32) @Sync @no(alloc, Eff::Suspend, panic, abort, diverge) -> () {
     recur 0..n as i {
         let _ = Sys::Atomic::fetch_add(ref a, 1)
@@ -3201,10 +3230,20 @@ fn main() @io @no(gc) -> () {
         Err(_) -> 0
     }
 
+    let mut sbuf = Sys::Buf::alloc_or_exit<U32>(128, 0)
+    defer Sys::Buf::free(sbuf)
+    recur 0..128 as i {
+        sbuf[i] = i + 1
+        recur(i + 1)
+    }
+    par_scale_seq(mut sbuf, 3)
+    let sbuf_sum = sum_seq(ref sbuf)
+
     write_u64_line(arr_sum)
     write_u64_line(atomic_total)
     write_u64_line(mutex_total)
     write_u64_line(chan_total)
+    write_u64_line(sbuf_sum)
 }
 "#;
     let out_dir = dir.path().join("hosted_par");
@@ -3231,7 +3270,7 @@ fn main() @io @no(gc) -> () {
         String::from_utf8_lossy(&out.stderr)
     );
     // sum(3*(1..=128)) = 3 * 128 * 129 / 2 = 24768
-    assert_eq!(out.stdout, b"24768\n16007\n8000\n110\n");
+    assert_eq!(out.stdout, b"24768\n16007\n8000\n110\n24768\n");
 
     // 2. Freestanding C11 (-ffreestanding -DRIL_FREESTANDING):
     //    `Atomic::scoped`, `Array::split_mut`, and sequential `Par::join` MUST compile cleanly!

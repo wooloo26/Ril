@@ -296,7 +296,11 @@ registerOps({
     return $ops.sysBufAlloc(rt, count, init, 8n, 2n);
   },
   sysBufFree(rt: RilRuntime, handle: RilValue): RilValue {
-    rt.sysBufs.delete(Number(handle));
+    const id = Number(handle);
+    const e = rt.sysBufs.get(id);
+    if (e && !e.external) {
+      rt.sysBufs.delete(id);
+    }
     return $UNIT;
   },
   sysBufLen(rt: RilRuntime, handle: RilValue): bigint {
@@ -479,7 +483,7 @@ registerOps({
   sysBufResize(rt: RilRuntime, handle: RilValue, newLenV: RilValue, fill: RilValue): boolean {
     const e = rt.sysBufs.get(Number(handle));
     const newLen = Number(newLenV);
-    if (!e || !Number.isSafeInteger(newLen) || newLen < 0) return false;
+    if (!e || e.external || !Number.isSafeInteger(newLen) || newLen < 0) return false;
     if (newLen === e.len) return true;
     const keep = Math.min(e.len, newLen);
     if (e.typed !== null) {
@@ -520,6 +524,63 @@ registerOps({
   },
   sysBufResizeF64(rt: RilRuntime, handle: RilValue, newLenV: RilValue, fill: RilValue): boolean {
     return $ops.sysBufResize(rt, handle, newLenV, fill);
+  },
+  sysBufSplitView(rt: RilRuntime, handle: RilValue, offset: RilValue, len: RilValue): bigint {
+    const src = rt.sysBufs.get(Number(handle));
+    if (!src) return 0n;
+    const o = Math.min(src.len, Math.max(0, Number(offset)));
+    const l = Math.min(src.len - o, Math.max(0, Number(len)));
+    let entry: RilSysBufEntry;
+    if (src.typed !== null) {
+      entry = {
+        elemSize: src.elemSize,
+        elemKind: src.elemKind,
+        len: l,
+        typed: src.typed.subarray(o, o + l) as TypedArrayView,
+        values: null,
+        recordWords: 0,
+        external: true,
+      };
+    } else if (src.values !== null) {
+      const stride = src.recordWords > 0 ? src.recordWords : 1;
+      entry = {
+        elemSize: src.elemSize,
+        elemKind: src.elemKind,
+        len: l,
+        typed: null,
+        values: src.values.slice(o * stride, (o + l) * stride),
+        recordWords: src.recordWords,
+        external: true,
+      };
+    } else {
+      return 0n;
+    }
+    const id = rt.nextSyncId++;
+    rt.sysBufs.set(id, entry);
+    return BigInt(id);
+  },
+  sysBufSplitCommit(
+    rt: RilRuntime,
+    parentH: RilValue,
+    viewH: RilValue,
+    offset: RilValue,
+  ): RilValue {
+    const vid = Number(viewH);
+    const v = rt.sysBufs.get(vid);
+    rt.sysBufs.delete(vid);
+    if (v?.values !== null && v?.values !== undefined) {
+      const p = rt.sysBufs.get(Number(parentH));
+      if (p?.values) {
+        const o = Math.max(0, Number(offset));
+        const stride = p.recordWords > 0 ? p.recordWords : 1;
+        const base = o * stride;
+        const limit = Math.min(v.values.length, Math.max(0, p.values.length - base));
+        for (let i = 0; i < limit; i++) {
+          p.values[base + i] = v.values[i]!;
+        }
+      }
+    }
+    return $UNIT;
   },
 });
 // @ril-end-section

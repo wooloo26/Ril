@@ -1281,6 +1281,12 @@ impl Builder<'_, '_> {
         body_expr: TirExprId,
         span: Span,
     ) -> Result<Register> {
+        let is_sys_buf = self.tir().expr(xs_expr).ty.as_ref().is_some_and(|ty| {
+            matches!(
+                self.concrete(ty).erased_base(),
+                Ty::Adt(adt) if self.global.typed.hir.is_sys_buffer(adt.definition)
+            )
+        });
         let xs_reg = self.expr(xs_expr)?;
         let mid_reg = self.expr(mid_expr)?;
         if let Some(slot) = self.function.reg_types.get_mut(mid_reg.0)
@@ -1288,7 +1294,12 @@ impl Builder<'_, '_> {
         {
             *slot = crate::MirTy::SmallInt;
         }
-        let len_reg = self.runtime(RuntimeOp::Len, vec![xs_reg]);
+        let len_op = if is_sys_buf {
+            RuntimeOp::SysBufLen
+        } else {
+            RuntimeOp::Len
+        };
+        let len_reg = self.runtime(len_op, vec![xs_reg]);
         let right_len = self.instruction(Instruction::IntBinOp {
             op: crate::IntBinOp::Sub,
             left: len_reg,
@@ -1298,28 +1309,33 @@ impl Builder<'_, '_> {
             *slot = crate::MirTy::SmallInt;
         }
         let zero = self.integer("0");
-        let left_buf = self.instruction(Instruction::StackSretBuf(48));
-        let right_buf = self.instruction(Instruction::StackSretBuf(48));
-        let left_view = self.runtime(
-            RuntimeOp::ArraySplitView,
-            vec![xs_reg, zero, mid_reg, left_buf],
-        );
-        let right_view = self.runtime(
-            RuntimeOp::ArraySplitView,
-            vec![xs_reg, mid_reg, right_len, right_buf],
-        );
-        self.scopes
-            .push(super::ScopeAction::CommitSplit(xs_reg, left_view, zero));
-        self.scopes
-            .push(super::ScopeAction::CommitSplit(xs_reg, right_view, mid_reg));
+        let (view_op, commit_op, hdr_bytes) = if is_sys_buf {
+            (
+                RuntimeOp::SysBufSplitView,
+                RuntimeOp::SysBufSplitCommit,
+                lang_abi::layout::SYS_BUF_HDR_SIZE as u32,
+            )
+        } else {
+            (RuntimeOp::ArraySplitView, RuntimeOp::ArraySplitCommit, 48)
+        };
+        let left_buf = self.instruction(Instruction::StackSretBuf(hdr_bytes));
+        let right_buf = self.instruction(Instruction::StackSretBuf(hdr_bytes));
+        let left_view = self.runtime(view_op, vec![xs_reg, zero, mid_reg, left_buf]);
+        let right_view = self.runtime(view_op, vec![xs_reg, mid_reg, right_len, right_buf]);
+        let make_scope = |parent, view, off| {
+            if is_sys_buf {
+                super::ScopeAction::CommitSysBufSplit(parent, view, off)
+            } else {
+                super::ScopeAction::CommitSplit(parent, view, off)
+            }
+        };
+        self.scopes.push(make_scope(xs_reg, left_view, zero));
+        self.scopes.push(make_scope(xs_reg, right_view, mid_reg));
         let res = self.invoke_inline_or_closure(body_expr, vec![left_view, right_view], span)?;
         let _ = self.scopes.pop();
         let _ = self.scopes.pop();
-        self.runtime(
-            RuntimeOp::ArraySplitCommit,
-            vec![xs_reg, right_view, mid_reg],
-        );
-        self.runtime(RuntimeOp::ArraySplitCommit, vec![xs_reg, left_view, zero]);
+        self.runtime(commit_op, vec![xs_reg, right_view, mid_reg]);
+        self.runtime(commit_op, vec![xs_reg, left_view, zero]);
         Ok(res)
     }
 
@@ -2013,7 +2029,7 @@ impl Builder<'_, '_> {
                     0
                 };
                 let captures = self.collect_captures_in_spans(std::iter::once(side_span));
-                let env = self.environment(&captures);
+                let env = self.scoped_stack_environment(&captures);
                 let fn_id = self.global.queue(super::Work::ParThunk {
                     expr: expr_id,
                     captures,

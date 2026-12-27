@@ -29,6 +29,39 @@ impl Builder<'_, '_> {
         self.build_tuple_in(values, self.arena_depth > 0)
     }
 
+    /// Builds a strictly-scoped stack-resident environment tuple (`FLAG_UNMANAGED`) for
+    /// synchronous fork-join thunks (`Par::join`) on native/C11 targets so stack-resident
+    /// captures such as `Array::split_mut` views never enter a GC-heap tuple even in `@gc` code.
+    pub(super) fn scoped_stack_environment(&mut self, captures: &[DefinitionId]) -> Register {
+        if captures.is_empty() {
+            return self.unit();
+        }
+        let values: Vec<Register> = captures
+            .iter()
+            .filter_map(|id| self.locals.get(id).copied())
+            .collect();
+        if self.global.supports_stack_flat() && !values.is_empty() && values.len() <= 64 {
+            let mut ptr_mask = 0u64;
+            for (i, &item) in values.iter().enumerate() {
+                if self.reg_may_be_nested_ptr(item) {
+                    ptr_mask |= 1u64 << i;
+                }
+            }
+            let tuple = self.instruction(Instruction::StackCompositeInit {
+                kind: crate::StackCompositeKind::Tuple,
+                len: values.len(),
+                aux: 0,
+                ptr_mask,
+            });
+            for (idx, item) in values.into_iter().enumerate() {
+                let key = self.integer(&idx.to_string());
+                self.runtime(RuntimeOp::Store, vec![tuple, key, item]);
+            }
+            return tuple;
+        }
+        self.build_tuple_in(values, self.arena_depth > 0)
+    }
+
     pub(super) fn box_closure(
         &mut self,
         id: FunctionId,

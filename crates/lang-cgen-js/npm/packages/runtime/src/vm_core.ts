@@ -122,6 +122,7 @@ export interface RilSysBufEntry {
   typed: TypedArrayView | null;
   values: RilValue[] | null;
   readonly recordWords: number;
+  readonly external?: boolean;
 }
 
 // HandlerArmKind discriminants (matching lang-abi/src/ctl.rs)
@@ -1357,6 +1358,8 @@ export interface RilRuntimeOps {
   sysBufEqual(rt: RilRuntime, a: RilValue, b: RilValue): boolean;
   sysBufResize(rt: RilRuntime, handle: RilValue, newLen: RilValue, fill: RilValue): boolean;
   sysBufResizeF64(rt: RilRuntime, handle: RilValue, newLen: RilValue, fill: RilValue): boolean;
+  sysBufSplitView(rt: RilRuntime, handle: RilValue, offset: RilValue, len: RilValue): bigint;
+  sysBufSplitCommit(rt: RilRuntime, parent: RilValue, view: RilValue, offset: RilValue): RilValue;
   sysRandomFill(rt: RilRuntime, dst: RilValue): RilValue;
   finish(rt: RilRuntime, value: RilValue): number;
 }

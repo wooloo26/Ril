@@ -1444,6 +1444,8 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         RuntimeOp::SysBufEqual => format!("$ops.sysBufEqual($rt, {a0}, {a1})"),
         RuntimeOp::SysBufResize => format!("$ops.sysBufResize($rt, {a0}, {a1}, {a2})"),
         RuntimeOp::SysBufResizeF64 => format!("$ops.sysBufResizeF64($rt, {a0}, {a1}, {a2})"),
+        RuntimeOp::SysBufSplitView => format!("$ops.sysBufSplitView($rt, {a0}, {a1}, {a2})"),
+        RuntimeOp::SysBufSplitCommit => format!("$ops.sysBufSplitCommit($rt, {a0}, {a1}, {a2})"),
         RuntimeOp::SysWriteBuf
         | RuntimeOp::SysReadBuf
         | RuntimeOp::SysFdOpen

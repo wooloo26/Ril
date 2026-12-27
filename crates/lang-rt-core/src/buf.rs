@@ -772,3 +772,45 @@ pub fn sys_buf_resize_f64(handle: u64, new_len_val: u64, fill: f64) -> u64 {
     }
     TAG_TRUE
 }
+
+#[allow(
+    unsafe_code,
+    reason = "initializes stack-resident zero-copy disjoint view header into live Sys::Buffer backing"
+)]
+pub fn sys_buf_split_view(handle: u64, offset_val: u64, len_val: u64, dst_buf: u64) -> u64 {
+    let src_ptr = decode_handle::<SysBufHeader>(handle);
+    if src_ptr.is_null() || dst_buf == 0 {
+        return tag_small_int(0);
+    }
+    let off_i = untag_small_int(offset_val).unwrap_or(0);
+    let sub_i = untag_small_int(len_val).unwrap_or(0);
+    let mut off = if off_i > 0 { off_i as usize } else { 0 };
+    let mut sub_len = if sub_i > 0 { sub_i as usize } else { 0 };
+    // SAFETY: `src_ptr` is a live `SysBufHeader` exclusively borrowed via `mut`, and `dst_buf` is
+    // an 8-byte aligned stack slot of `SYS_BUF_HDR_SIZE` bytes owned by the enclosing `split_mut` frame.
+    unsafe {
+        let src = &*src_ptr;
+        if off > src.len {
+            off = src.len;
+        }
+        if sub_len > src.len - off {
+            sub_len = src.len - off;
+        }
+        let view_ptr = if sub_len == 0 || src.ptr.is_null() {
+            src.ptr
+        } else {
+            src.ptr.add(off * src.elem_size as usize)
+        };
+        let dst = dst_buf as *mut SysBufHeader;
+        dst.write(SysBufHeader {
+            ptr: view_ptr,
+            len: sub_len,
+            elem_size: src.elem_size,
+            elem_kind: src.elem_kind,
+            flags: SYS_BUF_FLAG_EXTERNAL,
+        });
+        encode_handle(dst)
+    }
+}
+
+pub fn sys_buf_split_commit(_parent: u64, _view: u64, _offset: u64) {}

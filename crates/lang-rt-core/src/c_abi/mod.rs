@@ -19,13 +19,14 @@ use crate::{
     sys_arena_new, sys_arena_used, sys_buf_alloc, sys_buf_alloc_f64, sys_buf_copy_from,
     sys_buf_copy_within, sys_buf_equal, sys_buf_fill, sys_buf_fill_f64, sys_buf_free, sys_buf_get,
     sys_buf_get_f64, sys_buf_get_word, sys_buf_get_word_f64, sys_buf_len, sys_buf_resize,
-    sys_buf_resize_f64, sys_buf_set, sys_buf_set_f64, sys_buf_set_word, sys_clz_u32, sys_ctz_u32,
-    sys_exit, sys_fd_close, sys_fd_datasync, sys_fd_ioctl, sys_fd_ioctl_bytes, sys_fd_open,
-    sys_fd_poll, sys_fd_poll_many, sys_fd_set_nonblocking, sys_fd_sync, sys_ffi_same_handle,
-    sys_handle_alloc, sys_handle_get, sys_handle_take, sys_mmap_fd, sys_mmap_len,
-    sys_mmap_read_into, sys_mmap_write_from, sys_mmio_read_u8, sys_mmio_read_u16,
-    sys_mmio_read_u32, sys_mmio_write_u8, sys_mmio_write_u16, sys_mmio_write_u32, sys_munmap,
-    sys_popcount_u32, sys_random_fill, sys_read_buf, sys_write_buf, tag_small_int, untag_small_int,
+    sys_buf_resize_f64, sys_buf_set, sys_buf_set_f64, sys_buf_set_word, sys_buf_split_commit,
+    sys_buf_split_view, sys_clz_u32, sys_ctz_u32, sys_exit, sys_fd_close, sys_fd_datasync,
+    sys_fd_ioctl, sys_fd_ioctl_bytes, sys_fd_open, sys_fd_poll, sys_fd_poll_many,
+    sys_fd_set_nonblocking, sys_fd_sync, sys_ffi_same_handle, sys_handle_alloc, sys_handle_get,
+    sys_handle_take, sys_mmap_fd, sys_mmap_len, sys_mmap_read_into, sys_mmap_write_from,
+    sys_mmio_read_u8, sys_mmio_read_u16, sys_mmio_read_u32, sys_mmio_write_u8, sys_mmio_write_u16,
+    sys_mmio_write_u32, sys_munmap, sys_popcount_u32, sys_random_fill, sys_read_buf, sys_write_buf,
+    tag_small_int, untag_small_int,
 };
 
 #[unsafe(no_mangle)]
@@ -247,6 +248,27 @@ pub extern "C" fn lrt_sys_buf_resize_f64(
     fill: f64,
 ) -> u64 {
     sys_buf_resize_f64(handle, new_len, fill)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn lrt_sys_buf_split_view(
+    _rt: *mut CoreRuntime,
+    handle: u64,
+    offset: u64,
+    len: u64,
+    dst_buf: u64,
+) -> u64 {
+    sys_buf_split_view(handle, offset, len, dst_buf)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn lrt_sys_buf_split_commit(
+    _rt: *mut CoreRuntime,
+    parent: u64,
+    view: u64,
+    offset: u64,
+) {
+    sys_buf_split_commit(parent, view, offset);
 }
 
 #[unsafe(no_mangle)]

@@ -836,6 +836,74 @@ fn main() @io -> () {
 }
 
 #[test]
+fn js_e2e_seq_and_split_mut_on_sys_buffer() {
+    let source = r#"
+use std/io
+use std/par
+use std/sys
+
+type Point = .{ x |> U32, y |> U32 }
+
+fn scale_seq<B: MutSeq<U32>>(mut xs: B, factor |> U32) -> () {
+    let n = len(ref xs)
+    if n <= 2 {
+        recur 0..n as i {
+            xs[i] = Sys::Bits::wrapping_mul_u32(xs[i], factor)
+            recur(i + 1)
+        }
+    } else {
+        let mid = n / 2
+        with Array::split_mut(mut xs, mid) as mut left, mut right
+        let _ = Par::join(
+            \-> scale_seq(mut left, factor),
+            \-> scale_seq(mut right, factor),
+        )
+        ()
+    }
+}
+
+fn sum_seq<B: Seq<U32>>(ref xs: B) -> int {
+    let n = len(ref xs)
+    recur 0..n as i, 0 as acc {
+        recur(i + 1, acc + xs[i])
+    } else {
+        acc
+    }
+}
+
+fn main() @io -> () {
+    with Io::host()
+    let mut buf = Sys::Buf::alloc_or_exit<U32>(8, 0)
+    defer Sys::Buf::free(buf)
+    recur 0..8 as i {
+        buf[i] = i + 1
+        recur(i + 1)
+    }
+    scale_seq(mut buf, 2)
+    let s1 = sum_seq(ref buf)
+    let resized = Sys::Buf::resize(mut buf, 10, 5)
+    let s2 = sum_seq(ref buf)
+
+    let mut pts = Sys::Buf::alloc_or_exit<Point>(4, Point.{ x: 1, y: 2 })
+    defer Sys::Buf::free(pts)
+    {
+        with Array::split_mut(mut pts, 2) as mut l, mut r
+        l[0] = Point.{ x: 10, y: 20 }
+        r[1] = Point.{ x: 30, y: 40 }
+    }
+    let p_sum = pts[0].x + pts[0].y + pts[1].x + pts[3].x + pts[3].y
+    Io::println("{s1}:{resized}:{s2}:{p_sum}")
+}
+"#;
+    let out = compile_ril_to_js(source, CompileTarget::JsNode, Unit::Bin, "split_buf_js.ril")
+        .unwrap_or_else(|diags| panic!("split_buf_js compile failed: {diags:#?}"));
+    let (code, stdout, stderr) = run_js_in_node(&out.js, &[]);
+    assert_eq!(code, 0, "stderr:\n{stderr}\nstdout:\n{stdout}");
+    // s1 = 2*(1..=8) = 72; s2 = 72 + 2*5 = 82; p_sum = 10 + 20 + 1 + 30 + 40 = 101
+    assert_eq!(stdout.trim(), "72:true:82:101");
+}
+
+#[test]
 fn js_e2e_std_net_sim_and_async_node_host_loopback() {
     let source = r#"
 use std/io

@@ -266,6 +266,43 @@ impl Checker<'_> {
                 if let Some(id) = resolved {
                     local.fn_ctx_mut().param_defs.insert(id);
                     self.seed_type_invariants(&mut local, &crate::solver::Place::local(id), &ty);
+                    for p in pending_cb_proofs.iter().filter(|p| p.cb_param_idx == index) {
+                        let mut scratch = local.flow.refinements.dbm.clone();
+                        let mut arg_vals = Vec::with_capacity(1 + p.extra.len());
+                        arg_vals.push(crate::proofs::ProofArgVal::Place(
+                            crate::solver::Place::local(id),
+                        ));
+                        let mut ok = true;
+                        for opt in &p.extra {
+                            if let Some(a) = opt {
+                                if let Some(v) = self.eval_callee_guard_arg(
+                                    env,
+                                    p.def_file,
+                                    *a,
+                                    &p.formal_to_caller,
+                                ) {
+                                    arg_vals.push(v);
+                                } else {
+                                    ok = false;
+                                    break;
+                                }
+                            } else {
+                                arg_vals.push(crate::proofs::ProofArgVal::Const(0));
+                            }
+                        }
+                        if ok
+                            && let Ok(Some(pred)) = self.lower_and_instantiate_proof(
+                                &local,
+                                &mut scratch,
+                                p.tf_id,
+                                &arg_vals,
+                            )
+                        {
+                            scratch.assume(&pred);
+                            scratch.forget_temps();
+                            local.flow.refinements.dbm = scratch;
+                        }
+                    }
                 }
             } else {
                 closure_param_ids.push(None);

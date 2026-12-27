@@ -40,6 +40,12 @@ pub type Orderable = int | f32 | f64 | str | bytes
 -- Closed type set of built-in IEEE-754 floating-point types (`f32` and `f64`).
 pub type Float = f32 | f64
 
+-- Closed type set of read-only indexable homogeneous sequences (`[]T` / `[N]T`, and `Sys::Buffer<T>`).
+pub type Seq<T> = []T | Buffer<T>
+
+-- Closed type set of mutable indexable homogeneous sequences (`[]T` / `[N]T`, and `Sys::Buffer<T>`).
+pub type MutSeq<T> = []T | Buffer<T>
+
 -- Closed type set of read-only indexable byte sequences (`bytes`, `[]U8` / `[N]U8`, and `Sys::Buffer<U8>`).
 pub type ByteSeq = bytes | []U8 | Buffer<U8>
 

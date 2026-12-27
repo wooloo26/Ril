@@ -239,12 +239,12 @@ impl Checker<'_> {
         }) {
             return true;
         }
-        match actual {
+        match actual.erased_base() {
             Ty::Infer(_) | Ty::Unknown => true,
             Ty::Param(id) => caller
                 .generics
                 .domains
-                .get(id)
+                .get(&id)
                 .is_some_and(|actual_domain| {
                     actual_domain
                         .iter()
@@ -461,7 +461,31 @@ impl Checker<'_> {
                 env.flags.allow_open_record = named;
                 env.flags.allow_detach_mut = named;
                 let base_resolved = self.type_expr(env, ty_id);
-                let (resolved, _) = self.apply_type_pipe_guards(env, base_resolved, &param.guards);
+                let (mut resolved, consumed) =
+                    self.apply_type_pipe_guards(env, base_resolved, &param.guards);
+                if !named && matches!(param.mode, Mode::Mut | Mode::Shared) {
+                    for guard in param.guards.get(consumed..).unwrap_or(&[]) {
+                        if let Some(tf_id) = self.hir.resolve_static_proof_guard(guard) {
+                            let angle_args = guard
+                                .segments
+                                .last()
+                                .map(|s| s.arguments.as_slice())
+                                .unwrap_or(&[]);
+                            let value_args = self
+                                .extract_static_proof_angle_args(env.ctx.file, tf_id, angle_args)
+                                .unwrap_or_default();
+                            resolved = Ty::with_refinement(
+                                resolved,
+                                crate::TypeRefinement::NamedGuard {
+                                    tf_id,
+                                    file: env.ctx.file,
+                                    value_args,
+                                    span: guard.span,
+                                },
+                            );
+                        }
+                    }
+                }
                 env.flags.allow_open_record = prev_open;
                 env.flags.allow_detach_mut = prev_detach_mut;
                 if let Some(name) = &param.name

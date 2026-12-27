@@ -665,6 +665,98 @@ fn main() @io -> () {
 }
 
 #[test]
+fn py_e2e_seq_and_split_mut_on_sys_buffer() {
+    let source = r#"
+use std/io
+use std/panic
+use std/par
+use std/sys
+
+type Point = .{ x |> U32, y |> U32 }
+
+fn scale_seq<B: MutSeq<U32>>(mut xs: B, factor |> U32) -> () {
+    let n = len(ref xs)
+    if n <= 2 {
+        recur 0..n as i {
+            xs[i] = Sys::Bits::wrapping_mul_u32(xs[i], factor)
+            recur(i + 1)
+        }
+    } else {
+        let mid = n / 2
+        with Array::split_mut(mut xs, mid) as mut left, mut right
+        let _ = Par::join(
+            \-> scale_seq(mut left, factor),
+            \-> scale_seq(mut right, factor),
+        )
+        ()
+    }
+}
+
+fn sum_seq<B: Seq<U32>>(ref xs: B) -> int {
+    let n = len(ref xs)
+    recur 0..n as i, 0 as acc {
+        recur(i + 1, acc + xs[i])
+    } else {
+        acc
+    }
+}
+
+fn main() @io -> () {
+    with Io::host()
+    let mut buf = Sys::Buf::alloc_or_exit<U32>(8, 0)
+    defer Sys::Buf::free(buf)
+    recur 0..8 as i {
+        buf[i] = i + 1
+        recur(i + 1)
+    }
+    scale_seq(mut buf, 2)
+    let s1 = sum_seq(ref buf)
+    -- Verify Python memoryview views are released on normal exit so resize succeeds without BufferError.
+    let r1 = Sys::Buf::resize(mut buf, 10, 5)
+    let s2 = sum_seq(ref buf)
+
+    -- Verify memoryview views are also released on unwind (panic recovery) so defer resize succeeds without BufferError!
+    let rec = Panic::recover(\-> {
+        let Ok(mut ubuf) = Sys::Buf::alloc<U32>(4, 3) else {
+            return 0
+        }
+        defer {
+            let _ = Sys::Buf::resize(mut ubuf, 6, 1)
+            Sys::Buf::free(ubuf)
+        }
+        with Array::split_mut(mut ubuf, 2) as mut l, mut r
+        l[0] = 11
+        r[0] = 22
+        if r[0] == 22 {
+            panic("boom")
+        } else {
+            0
+        }
+    })
+    let panicked = match rec {
+        Err(_) -> true
+        Ok(_) -> false
+    }
+
+    let mut pts = Sys::Buf::alloc_or_exit<Point>(4, Point.{ x: 1, y: 2 })
+    defer Sys::Buf::free(pts)
+    {
+        with Array::split_mut(mut pts, 2) as mut l, mut r
+        l[0] = Point.{ x: 10, y: 20 }
+        r[1] = Point.{ x: 30, y: 40 }
+    }
+    let p_sum = pts[0].x + pts[0].y + pts[1].x + pts[3].x + pts[3].y
+    Io::println("{s1}:{r1}:{s2}:{panicked}:{p_sum}")
+}
+"#;
+    let out = compile_ril_to_py(source, Unit::Bin, "split_buf_py.ril")
+        .unwrap_or_else(|diags| panic!("split_buf_py compile failed: {diags:#?}"));
+    let (code, stdout, stderr) = run_py(&out.py, &[]);
+    assert_eq!(code, 0, "stderr:\n{stderr}\nstdout:\n{stdout}");
+    assert_eq!(stdout.trim(), "72:true:82:true:101");
+}
+
+#[test]
 fn py_e2e_conc_sim_host_race_scope_blocking_and_shared_cell() {
     let source = r#"
 use std/conc

@@ -320,7 +320,7 @@ impl Builder<'_, '_> {
             types.extend(
                 arguments
                     .iter()
-                    .map(|(&param, ty)| (param, self.concrete(ty))),
+                    .map(|(&param, ty)| (param, self.concrete(ty).erase_non_layout_refinements())),
             );
         }
         let mut statics = if is_top_level {

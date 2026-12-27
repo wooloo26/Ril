@@ -707,7 +707,12 @@ impl Checker<'_> {
     pub(crate) fn is_length_preserving_callee(&self, id: DefinitionId) -> bool {
         if matches!(
             self.hir.intrinsic(id),
-            Some(Intrinsic::ArraySwap | Intrinsic::ArrayReverse | Intrinsic::ArraySort)
+            Some(
+                Intrinsic::ArraySwap
+                    | Intrinsic::ArrayReverse
+                    | Intrinsic::ArraySort
+                    | Intrinsic::ArrayWithSplitMut
+            )
         ) {
             return true;
         }
@@ -718,7 +723,7 @@ impl Checker<'_> {
         match self.hir.primitive_module(id) {
             Some("Array" | "Array::NoGc") => matches!(
                 def.name.value.as_str(),
-                "sort" | "sort_by" | "reverse" | "pair_mut"
+                "sort" | "sort_by" | "reverse" | "pair_mut" | "split_mut"
             ),
             Some("Sys::Buf") => matches!(
                 def.name.value.as_str(),
@@ -1197,6 +1202,7 @@ impl Checker<'_> {
                 && (current_mut_params.contains(&root) || current_ref_params.contains(&root)))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn invalidate_live_effect_call(
         &mut self,
         env: &mut Env,
@@ -1205,6 +1211,7 @@ impl Checker<'_> {
         cause: NarrowDropCause,
         allow_exclusive_params: bool,
         excluded_roots: &HashSet<DefinitionId>,
+        preserved_len_places: &HashSet<Place>,
     ) {
         let current_mut_params = env.fn_ctx.current_mut_params.clone();
         let current_ref_params = env.fn_ctx.current_ref_params.clone();
@@ -1250,6 +1257,9 @@ impl Checker<'_> {
                 !preserved
             }
             Atom::Len(p) => {
+                if preserved_len_places.contains(p) {
+                    return false;
+                }
                 if p.path.is_empty()
                     && via_params.contains(&p.root)
                     && !excluded_roots.contains(&p.root)

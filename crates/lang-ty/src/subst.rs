@@ -289,7 +289,7 @@ pub(super) fn try_transform(ty: &Ty, f: &mut impl FnMut(&Ty) -> Option<Ty>) -> O
         }
         Ty::Domain(items) => try_map_slice(items, |item| try_transform(item, f)).map(Ty::Domain),
         Ty::Refined(base, refs) => {
-            try_transform(base, f).map(|new_base| Ty::Refined(Box::new(new_base), refs.clone()))
+            try_transform(base, f).map(|new_base| Ty::with_refinements(new_base, refs.clone()))
         }
         Ty::Callable(call) => {
             let new_result = try_transform(&call.result, f);

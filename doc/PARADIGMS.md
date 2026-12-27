@@ -402,7 +402,7 @@ sub Kernel {
 
 ### Structured parallelism and synchronization (`Par`, `Sync`)
 
-Combine `Array::split_mut` and `Par::join` for race-free fork-join parallelism without lifetimes, and use `Sys::Atomic`, `Sync::Mutex` (`@no(Eff::Suspend, panic)`), and `Sync::Channel::bounded` for portable cross-thread coordination across GC and `@no(gc)`:
+Combine `Array::split_mut` (over arrays or `Sys::Buffer<T>`, unified polymorphically by `Seq<T>` / `MutSeq<T>`) and `Par::join` for race-free fork-join parallelism without lifetimes, and use `Sys::Atomic`, `Sync::Mutex` (`@no(Eff::Suspend, panic)`), and `Sync::Channel::bounded` for portable cross-thread coordination across GC and `@no(gc)`:
 
 ```ril
 use std/eff

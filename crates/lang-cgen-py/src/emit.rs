@@ -1185,6 +1185,10 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         RuntimeOp::SysBufEqual => format!("_Ops.sys_buf_equal(_rt, {a0}, {a1})"),
         RuntimeOp::SysBufResize => format!("_Ops.sys_buf_resize(_rt, {a0}, {a1}, {a2})"),
         RuntimeOp::SysBufResizeF64 => format!("_Ops.sys_buf_resize_f64(_rt, {a0}, {a1}, {a2})"),
+        RuntimeOp::SysBufSplitView => format!("_Ops.sys_buf_split_view(_rt, {a0}, {a1}, {a2})"),
+        RuntimeOp::SysBufSplitCommit => {
+            format!("_Ops.sys_buf_split_commit(_rt, {a0}, {a1}, {a2})")
+        }
         RuntimeOp::SysWriteBuf
         | RuntimeOp::SysReadBuf
         | RuntimeOp::SysFdOpen

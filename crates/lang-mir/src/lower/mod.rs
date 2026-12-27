@@ -476,6 +476,7 @@ pub(super) enum ScopeAction {
     ExitArena(Register),
     RestoreArena(Register),
     CommitSplit(Register, Register, Register),
+    CommitSysBufSplit(Register, Register, Register),
     UnlockMutex(Register),
     FreeMutex(Register),
     StaticIrqExit(Register),
@@ -877,6 +878,7 @@ impl<'a> Builder<'_, 'a> {
                 | RuntimeOp::SysBufFillF64
                 | RuntimeOp::SysArenaFree
                 | RuntimeOp::ArraySplitCommit
+                | RuntimeOp::SysBufSplitCommit
                 | RuntimeOp::SyncFence
                 | RuntimeOp::AtomicFree
                 | RuntimeOp::AtomicStore8
@@ -931,6 +933,7 @@ impl<'a> Builder<'_, 'a> {
                 | RuntimeOp::Len
                 | RuntimeOp::SysBufAlloc
                 | RuntimeOp::SysBufAllocF64
+                | RuntimeOp::SysBufSplitView
                 | RuntimeOp::SysBufLen
                 | RuntimeOp::SysArenaNew
                 | RuntimeOp::SysArenaUsed
@@ -1364,6 +1367,11 @@ impl<'a> Builder<'_, 'a> {
                     vec![arr, view, offset],
                     true,
                 ),
+                ScopeAction::CommitSysBufSplit(buf, view, offset) => (
+                    Target::Runtime(RuntimeOp::SysBufSplitCommit),
+                    vec![buf, view, offset],
+                    true,
+                ),
                 ScopeAction::UnlockMutex(m) => {
                     (Target::Runtime(RuntimeOp::MutexUnlock), vec![m], true)
                 }
@@ -1415,6 +1423,9 @@ impl<'a> Builder<'_, 'a> {
                     }
                     ScopeAction::CommitSplit(arr, view, offset) => {
                         self.runtime(RuntimeOp::ArraySplitCommit, vec![arr, view, offset]);
+                    }
+                    ScopeAction::CommitSysBufSplit(buf, view, offset) => {
+                        self.runtime(RuntimeOp::SysBufSplitCommit, vec![buf, view, offset]);
                     }
                     ScopeAction::UnlockMutex(m) => {
                         self.runtime(RuntimeOp::MutexUnlock, vec![m]);

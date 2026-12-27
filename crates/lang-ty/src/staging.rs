@@ -1022,7 +1022,8 @@ impl TypedProgram {
                                                     ty,
                                                     &site_context.values,
                                                     &site_context.types,
-                                                ),
+                                                )
+                                                .erase_non_layout_refinements(),
                                             )
                                         }));
                                     }

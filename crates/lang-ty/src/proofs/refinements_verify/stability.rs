@@ -62,9 +62,14 @@ impl Checker<'_> {
             let a_elem = match &a {
                 Ty::Array(elem) => Some(elem),
                 Ty::Refined(a_base, a_refs)
-                    if a_refs
-                        .iter()
-                        .all(|r| matches!(r, crate::TypeRefinement::ArrayLen { .. })) =>
+                    if a_refs.iter().all(|r| match r {
+                        crate::TypeRefinement::ArrayLen { .. } => true,
+                        crate::TypeRefinement::NamedGuard { tf_id, .. } => {
+                            let def = self.hir.definition(*tf_id);
+                            def.name.value == "LenEq" && self.hir.is_stdlib_file(def.name.span.file)
+                        }
+                        _ => false,
+                    }) =>
                 {
                     match a_base.as_ref() {
                         Ty::Array(elem) => Some(elem),

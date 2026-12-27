@@ -210,6 +210,8 @@ fn runtime_op_c_name(op: RuntimeOp) -> Result<&'static str, Diagnostic> {
         RuntimeOp::SysBufEqual => "ril_sys_buf_equal",
         RuntimeOp::SysBufResize => "ril_sys_buf_resize",
         RuntimeOp::SysBufResizeF64 => "ril_sys_buf_resize_f64",
+        RuntimeOp::SysBufSplitView => "ril_sys_buf_split_view",
+        RuntimeOp::SysBufSplitCommit => "ril_sys_buf_split_commit",
         RuntimeOp::SysArenaNew => "ril_sys_arena_new",
         RuntimeOp::SysArenaUsed => "ril_sys_arena_used",
         RuntimeOp::SysArenaCap => "ril_sys_arena_cap",

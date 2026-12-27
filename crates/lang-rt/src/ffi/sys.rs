@@ -132,6 +132,12 @@ crate::__define_runtime_functions! {
     fn lrt_sys_buf_resize_f64(_rt, handle: Value, new_len: Value, fill: f64) -> Value {
         Value(lang_rt_core::sys_buf_resize_f64(handle.0, new_len.0, fill))
     }
+    fn lrt_sys_buf_split_view(_rt, handle: Value, offset: Value, len: Value, dst_buf: u64) -> Value {
+        Value(lang_rt_core::sys_buf_split_view(handle.0, offset.0, len.0, dst_buf))
+    }
+    fn lrt_sys_buf_split_commit(_rt, parent: Value, view: Value, offset: Value) {
+        lang_rt_core::sys_buf_split_commit(parent.0, view.0, offset.0);
+    }
     fn lrt_sys_arena_new(_rt, cap: Value) -> Value {
         Value(lang_rt_core::sys_arena_new(cap.0))
     }
