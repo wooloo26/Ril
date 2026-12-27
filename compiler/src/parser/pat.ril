@@ -183,6 +183,47 @@ fn parse_pascal_pattern() @Parser -> new !<Pattern, Diagnostic> {
             )?
             Ok(Pattern::Wrap(path, items))
         }
+        State::is_text("::") && State::next_text() == "[" -> {
+            if !State::tight_text("::") {
+                return Err(Diag::error(
+                    Code::E0120,
+                    State::cur_span(),
+                    "dynamic variant pattern requires tightly attached '::['",
+                ))
+            }
+            let _ = State::bump_span()
+            if !State::tight_text("[") {
+                return Err(Diag::error(
+                    Code::E0120,
+                    State::cur_span(),
+                    "dynamic variant pattern requires tightly attached '::['",
+                ))
+            }
+            let _ = State::open_delim("[", "]", Layout::List)?
+            let tag = ParseExpr::parse_expr()?
+            State::skip_lines()
+            State::close_delim("]")?
+            let payload: ?PatternId = if State::tight_text("(") {
+                let lp = State::open_delim("(", ")", Layout::List)?
+                let items = State::parse_list(")", parse_positional_pattern_item)?
+                let n = len(items)
+                if n > 1 {
+                    return Err(Diag::error(
+                        Code::E0120,
+                        State::join_last(lp),
+                        "dynamic variant pattern takes a single canonical payload pattern matching 'T.[tag]'",
+                    ))
+                }
+                if n == 1 {
+                    Some(items[0])
+                } else {
+                    Some(Parser::add_pattern(State::join_last(lp), Pattern::Unit))
+                }
+            } else {
+                None
+            }
+            Ok(Pattern::DynamicConstructor(path, tag, payload))
+        }
         State::tight_text("(") -> {
             let _ = State::open_delim("(", ")", Layout::List)?
             let items = State::parse_list(
@@ -289,12 +330,6 @@ fn parse_pattern_atom_fallback(
     let k = State::current().kind
     match k {
         Kind::Ident(IdentKind::Pascal) -> parse_pascal_pattern()
-        Kind::Ident(IdentKind::Constant) ->
-            Err(Diag::error(
-                Code::E0103,
-                start,
-                "uppercase constant cannot bind in a pattern",
-            ))
         Kind::Ident(IdentKind::Value) -> {
             let first = State::parse_name(Some(Word::Value), false)?
             if allow_range_bind && (State::is_text("..") || State::is_text("..=")) {
@@ -398,6 +433,7 @@ pkg fn pattern_var_span(id: PatternId) @Parser -> new ?Span {
             pattern_list_var_span(items)
         Pattern::Slice(_, elems) -> pattern_list_var_span(elems)
         Pattern::Constructor(_, Some(items)) -> pattern_list_var_span(items)
+        Pattern::DynamicConstructor(.., Some(pid)) -> pattern_var_span(pid)
         Pattern::RecordPat(fields, _) -> {
             let n = len(fields)
             recur 0..n as i {
@@ -444,6 +480,7 @@ pkg fn pattern_forbidden_mode_span(id: PatternId, allow_ref: bool) @Parser -> ne
             pattern_list_forbidden_mode_span(items, allow_ref)
         Pattern::Slice(_, elems) -> pattern_list_forbidden_mode_span(elems, allow_ref)
         Pattern::Constructor(_, Some(items)) -> pattern_list_forbidden_mode_span(items, allow_ref)
+        Pattern::DynamicConstructor(.., Some(pid)) -> pattern_forbidden_mode_span(pid, allow_ref)
         Pattern::RecordPat(fields, _) -> {
             recur in(let f, fields) {
                 if mode_forbidden_in_let(f.storage.mode, allow_ref) {

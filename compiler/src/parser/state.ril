@@ -900,13 +900,9 @@ pub fn parse_mode(allowed: []Mode) @Parser -> Mode {
     m
 }
 
--- Reports whether the current token starts a Pascal/Constant mode path identifier.
+-- Reports whether the current token starts a Pascal mode path identifier.
 pub fn is_mode_ident() @Parser -> bool {
-    let is_pascal_or_const = match current().kind {
-        Kind::Ident(IdentKind::Pascal) | Kind::Ident(IdentKind::Constant) -> true
-        _ -> false
-    }
-    if !is_pascal_or_const {
+    if current().kind != Kind::Ident(IdentKind::Pascal) {
         return false
     }
     match peek_token(1) {

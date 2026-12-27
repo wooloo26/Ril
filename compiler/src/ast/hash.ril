@@ -1232,6 +1232,12 @@ fn hash_pat(via ast: Ast, mut h: Hasher, id: PatternId) -> () {
                 None -> mix(mut h, 0)
             }
         }
+        Pattern::DynamicConstructor(p, tag, payload) -> {
+            mix(mut h, 18)
+            hash_path(ast, mut h, p)
+            hash_expr(ast, mut h, tag)
+            hash_opt_pat(ast, mut h, payload)
+        }
         Pattern::Wrap(p, ps) -> {
             mix(mut h, 10)
             hash_path(ast, mut h, p)

@@ -396,9 +396,11 @@ impl Checker<'_> {
                 let Ty::Adt(adt) = &target else {
                     return Ok(false);
                 };
-                let accessible = adt.kind == AdtKind::Nominal
-                    && self.is_fully_accessible_in(adt, env.effective_scope());
-                if !accessible {
+                if adt.kind != AdtKind::Nominal {
+                    return Ok(false);
+                }
+                if !self.is_fully_accessible_in(adt, env.effective_scope()) {
+                    self.sealed_type_match_hit = true;
                     return Ok(false);
                 }
                 let rep = if self.hir.unit_constructor(adt.definition) {
@@ -428,9 +430,11 @@ impl Checker<'_> {
                 let Ty::Adt(adt) = &target else {
                     return Ok(false);
                 };
-                let accessible = adt.kind == AdtKind::Sum
-                    && self.is_fully_accessible_in(adt, env.effective_scope());
-                if !accessible {
+                if adt.kind != AdtKind::Sum {
+                    return Ok(false);
+                }
+                if !self.is_fully_accessible_in(adt, env.effective_scope()) {
+                    self.sealed_type_match_hit = true;
                     return Ok(false);
                 }
                 let actual_variants = self.sum_variants(adt);

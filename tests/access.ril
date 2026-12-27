@@ -3308,7 +3308,7 @@ fn bad() -> int {
 }
 
 -- @case opaque_result_wrapper_enforces_e0720_in_defining_scope compile-fail E0720
-type Resp(sub !<int, str>)
+type Resp sub (!<int, str>)
 fn fetch() -> new Resp { Resp::(Ok(1)) }
 fn bad() -> () {
     let r = fetch()
@@ -3318,7 +3318,7 @@ fn bad() -> () {
 
 -- @case opaque_result_wrapper_does_not_force_e0720_outside_defining_scope compile-pass
 -- @file pkg/secret.ril
-pub type Resp(sub !<int, str>)
+pub type Resp sub (!<int, str>)
 pub fn fetch() -> new Resp { Resp::(Ok(1)) }
 -- @file pkg/main.ril
 use pkg/secret
@@ -3535,12 +3535,12 @@ type Bad(.{ var sub x: int })
 --              ^ E0120
 
 -- @case opaque_wrapping_ctl_without_linear_rejected compile-fail E0625
-type Bad(sub .{ k: Ctl<fn() -> ()> })
+type Bad sub (.{ k: Ctl<fn() -> ()> })
 -- ^ E0625
 
 -- @case linear_scoped_access_file_and_typestate_pool compile-pass
 sub Fs {
-    pub linear type File(sub .{ path: str, var written: int })
+    pub linear type File sub (.{ path: str, var written: int })
     pub fn open(p: str) -> new !<File, str> {
         Ok(File::(.{ path: p, written: 0 }))
     }
@@ -3557,7 +3557,7 @@ sub Fs {
 sub Net {
     pub type Disconnected
     pub type Connected
-    pub linear type Conn<S>(sub .{ id: int, var sent: int })
+    pub linear type Conn<S> sub (.{ id: int, var sent: int })
     pub fn create(conn_id: int) -> Conn<Disconnected> {
         Conn::(.{ id: conn_id, sent: 0 })
     }
@@ -3641,7 +3641,7 @@ fn bad() -> () {
 }
 
 -- @case linear_value_backed_double_consume_rejected compile-fail E0549
-linear type Fd(sub int)
+linear type Fd sub (int)
 fn close_fd(f: Fd) -> int { f._ }
 fn bad() -> int {
     let f = Fd::(7)
@@ -3652,7 +3652,7 @@ fn bad() -> int {
 }
 
 -- @case linear_use_after_consume_rejected compile-fail E0549
-linear type Fd(sub int)
+linear type Fd sub (int)
 fn raw_fd(ref f: Fd) -> int { f._ }
 fn close_fd(f: Fd) -> int { f._ }
 fn bad() -> int {
@@ -3674,7 +3674,7 @@ fn bad() -> Ticket {
 
 -- @case linear_non_consuming_defer_does_not_arm_across_ctl compile-fail E0625
 eff Yield { fn pause() @ctl -> () }
-linear type Fd(sub int)
+linear type Fd sub (int)
 fn peek(ref f: Fd) -> int { f._ }
 fn close_fd(f: Fd) -> int { f._ }
 fn bad() @Yield -> int {
@@ -3694,7 +3694,7 @@ fn bad(ref t: Ticket) -> int {
 }
 
 -- @case linear_consume_through_mut_param_rejected compile-fail E0528
-linear type File(sub .{ var n: int })
+linear type File sub (.{ var n: int })
 fn close(f: File) -> int { f._.n }
 fn bad(mut f: File) -> int {
 -- ^ E0528
@@ -3754,14 +3754,14 @@ type Bag = [mut]Ticket
 -- ^ E0356
 
 -- @case linear_clone_rejected compile-fail E0301
-linear type Boxed(sub .{ n: int })
+linear type Boxed sub (.{ n: int })
 fn bad(ref b: Boxed) -> Boxed {
     clone(ref b)
     -- ^ E0301
 }
 
 -- @case linear_derive_rejected compile-fail E0536
-linear type Boxed(sub .{ n: int })
+linear type Boxed sub (.{ n: int })
 fn bad(b: Boxed) -> Boxed {
     derive(b, _) {}
     -- ^ E0536
@@ -5009,7 +5009,7 @@ eff Trace {
     fn emit(v: int) -> ()
 }
 
-linear type Handle(sub int)
+linear type Handle sub (int)
 
 fn close_handle(h: Handle) @Trace -> () {
     let Handle::(v) = h
@@ -5096,7 +5096,7 @@ fn main() -> () {
 }
 
 -- @case single_linear_defer_mixed_branch_disarm_e0625 compile-fail E0625
-linear type Handle(sub int)
+linear type Handle sub (int)
 fn close_handle(h: Handle) -> () { let Handle::(_) = h }
 fn bad(cond: bool) -> () {
     let h = Handle::(1)
@@ -5107,7 +5107,7 @@ fn bad(cond: bool) -> () {
 }
 
 -- @case multi_stmt_linear_defer_still_rejects_return_e0549 compile-fail E0549
-linear type Handle(sub int)
+linear type Handle sub (int)
 fn close_handle(h: Handle) -> () { let Handle::(_) = h }
 fn bad(mut log: []int) -> Handle {
     let h = Handle::(1)
@@ -5131,7 +5131,7 @@ fn bad() -> () {
 }
 
 -- @case ctl_op_ref_immutable_value_linear_ok run-pass
-linear type Sock(sub int)
+linear type Sock sub (int)
 
 eff NetOp {
     fn read(ref s: Sock) @ctl -> int
@@ -5168,14 +5168,14 @@ fn main() -> () {
 }
 
 -- @case ctl_op_mut_linear_rejected_e0401 compile-fail E0401
-linear type Sock(sub int)
+linear type Sock sub (int)
 
 eff BadNet {
     fn write(mut s: Sock) @ctl -> ()
 }
 
 -- @case ctl_op_ref_shared_object_linear_rejected_e0401 compile-fail E0401
-linear type Boxed(sub .{ var x: int })
+linear type Boxed sub (.{ var x: int })
 
 eff BadBox {
     fn inspect(ref b: Boxed) @ctl -> int
@@ -5187,7 +5187,7 @@ eff BadPlain {
 }
 
 -- @case ctl_op_unarmed_linear_across_ctl_e0625 compile-fail E0625
-linear type Sock(sub int)
+linear type Sock sub (int)
 
 eff NetOp {
     fn read(ref s: Sock) @ctl -> int

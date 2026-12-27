@@ -479,9 +479,8 @@ impl Parser<'_> {
                 self.type_prefix(pattern)?,
             ));
         }
-        // 3. Single PascalCase path (e.g. `[A]T` mode param or `[Mod::Access]T` or `[Nat]T`)
-        // Check if `[path]` ends directly at `]` with no `..`, `..=`, or binary operator.
-        // Paths whose final segment is `Word::Constant` (e.g. `[Mod::SIZE]int`) are length expressions.
+        // 3. Single Upper path (e.g. `[A]T` mode param, `[Nat]T` range alias, or `[Mod::SIZE]T` constant length).
+        // Resolved in `lang-ty` according to the target definition's kind.
         if matches!(self.current().kind, Kind::Ident(IdentKind::Pascal)) {
             let cp = self.checkpoint();
             if let Ok(path) = self.path(Angle::Type, false) {
@@ -489,12 +488,9 @@ impl Parser<'_> {
                 if self.is("]") {
                     self.commit(cp);
                     let has_args = path.segments.iter().any(|s| !s.arguments.is_empty());
-                    let last_is_pascal = path.segments.last().is_some_and(|s| {
-                        crate::lexer::word_kind(&s.name.value) == Some(Word::Pascal)
-                    });
                     self.close("]")?;
                     let elem = self.type_prefix(pattern)?;
-                    if has_args || !last_is_pascal {
+                    if has_args {
                         let expr = self.ast.add_expr(path.span, Expr::Path(path));
                         return Ok(Type::SizedArray {
                             storage: Storage::default(),
@@ -582,7 +578,7 @@ impl Parser<'_> {
             Kind::Int
                 | Kind::Char
                 | Kind::Float
-                | Kind::Ident(IdentKind::Value | IdentKind::Constant | IdentKind::Pascal)
+                | Kind::Ident(IdentKind::Value | IdentKind::Pascal)
                 | Kind::LParen
         ) || (self.at_kind(Kind::Minus)
             && self.peek_token(1).is_some_and(|t| {
@@ -590,7 +586,7 @@ impl Parser<'_> {
                     t.kind,
                     Kind::Int
                         | Kind::Float
-                        | Kind::Ident(IdentKind::Value | IdentKind::Constant | IdentKind::Pascal)
+                        | Kind::Ident(IdentKind::Value | IdentKind::Pascal)
                         | Kind::LParen
                 )
             }))

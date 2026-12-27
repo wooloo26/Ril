@@ -839,6 +839,14 @@ impl<'a> Collector<'a> {
                     self.walk_pattern_exprs(ctx, item, all_fns);
                 }
             }
+            Pattern::DynamicConstructor { tag, payload, .. } => {
+                let tag = *tag;
+                let payload = *payload;
+                self.walk_expr(ctx, tag, all_fns);
+                if let Some(p) = payload {
+                    self.walk_pattern_exprs(ctx, p, all_fns);
+                }
+            }
             Pattern::Constructor(_, Some(items)) => {
                 let items = items.clone();
                 for item in items {

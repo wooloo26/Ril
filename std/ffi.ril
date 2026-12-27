@@ -8,12 +8,12 @@ use std/prim::(I32, U32, U62)
 -- non-equatable) backed by a generation-checked handle table `(slot, gen)`.
 -- Wrap in a `sub`-sealed nominal or `linear type` to define typed host handles.
 meta(Meta::ThreadLocal, Meta::Opaque)
-pub type Handle(sub .{ slot |> U32, gen |> U32 })
+pub type Handle sub (.{ slot |> U32, gen |> U32 })
 
 -- 8-byte register-passed must-consume linear handle for manually managed `use c` resources.
 -- Marshals directly as an opaque 64-bit `RilOwnedHandle` with zero GC and static leak /
 -- use-after-close prevention (`E0625` / `E0549`).
-pub linear type OwnedHandle<Tag>(pkg U62)
+pub linear type OwnedHandle<Tag> pkg (U62)
 
 -- Reports whether `a` and `b` reference the same underlying host object identity.
 pub fn same_handle(ref a: Handle, ref b: Handle) -> bool
@@ -48,7 +48,7 @@ pub type Error {
 
 -- System one-shot control effect marking asynchronous host `decl` calls (for example, JS Promises).
 -- Sealed to `std/ffi` and serviced by the host target runtime.
-pub eff Async(sub) @ctl
+pub eff Async sub @ctl
 
 -- Overrides the external symbol name bound by a foreign `use` function declaration.
 meta(Meta::AttrSpec::(.{ targets: [Meta::AttrTarget::Fn], unique: true }))

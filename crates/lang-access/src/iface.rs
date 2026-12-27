@@ -937,7 +937,7 @@ fn declaration_source(
                 StmtKind::Type(decl) if decl.rep_vis.is_sealed() => match decl.definition {
                     TypeDefinition::Data(_) => {
                         if let Some(body_span) = decl.body_span {
-                            replacements.push((body_span, "(sub)".to_owned()));
+                            replacements.push((body_span, "sub".to_owned()));
                         }
                     }
                     TypeDefinition::Sum(_) => {
@@ -1023,7 +1023,7 @@ fn seal_opaque_representations(path: &str, text: &str) -> String {
                     if let TypeDefinition::Data(_) = decl.definition
                         && let Some(body_span) = decl.body_span
                     {
-                        replacements.push((body_span, "(sub)"));
+                        replacements.push((body_span, "sub"));
                     }
                 }
                 StmtKind::Sub { items, .. } => {

@@ -4,7 +4,7 @@ use lang_source::{
 };
 use lang_syntax::{
     directive::is_lint_directive_comment,
-    lexer::{Kind, Word, is_canonical_word, word_kind},
+    lexer::{Kind, Word, is_canonical_constant, is_canonical_word, word_kind},
     syntax::{
         Ast, Expr, ExprId, GenericArg, ImportTarget, Name, Pattern, StmtId, StmtKind, Type, TypeId,
         Visibility,
@@ -257,7 +257,11 @@ pub(super) fn walk_stmt(
             } = binding.as_ref();
             if *is_meta {
                 if let Pattern::Binding(_, name) = &ast.pattern(*pattern).value {
-                    check_decl_name(ctx, name, Word::Constant);
+                    if is_module_level {
+                        check_constant_name(ctx, name);
+                    } else {
+                        check_decl_name(ctx, name, Word::Value);
+                    }
                 }
             } else {
                 walk_pattern(ctx, file_id, ast, src, *pattern);
@@ -779,6 +783,11 @@ fn walk_pattern(
             for &p in elements {
                 walk_pattern(ctx, file_id, ast, _src, p);
             }
+        }
+        Pattern::DynamicConstructor {
+            payload: Some(p), ..
+        } => {
+            walk_pattern(ctx, file_id, ast, _src, *p);
         }
         Pattern::Constructor(_, Some(ps)) => {
             for &p in ps {
@@ -1426,6 +1435,23 @@ fn has_doc_comment_above(src: &str, decl_start: usize) -> bool {
     false
 }
 
+fn check_constant_name(ctx: &mut LintContext<'_>, name: &Name) {
+    if !ctx.may_fire(&registry::NAMING_CONVENTION) {
+        return;
+    }
+    if name.value == "_" || is_canonical_constant(&name.value) {
+        return;
+    }
+    ctx.report(
+        &registry::NAMING_CONVENTION,
+        name.span,
+        format!(
+            "identifier `{}` does not follow canonical `SCREAMING_SNAKE_CASE` naming",
+            name.value
+        ),
+    );
+}
+
 fn check_decl_name(ctx: &mut LintContext<'_>, name: &Name, expected: Word) {
     if !ctx.may_fire(&registry::NAMING_CONVENTION) {
         return;
@@ -1436,7 +1462,6 @@ fn check_decl_name(ctx: &mut LintContext<'_>, name: &Name, expected: Word) {
     let expected_style = match expected {
         Word::Value => "`snake_case`",
         Word::Pascal => "`PascalCase`",
-        Word::Constant => "`SCREAMING_SNAKE_CASE`",
         _ => return,
     };
     ctx.report(

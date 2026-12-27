@@ -520,11 +520,11 @@ impl Parser<'_> {
         &mut self,
         type_member: bool,
     ) -> Result<(Member, Option<Member>)> {
-        if self.at_kind(Kind::LParen) {
-            self.open("(", ")", Layout::List)?;
+        if self.at_kind(Kind::LBracket) {
+            self.open("[", "]", Layout::List)?;
             let expression = self.expr()?;
             self.skip_lines();
-            self.close(")")?;
+            self.close("]")?;
             Ok((Member::Computed(expression), None))
         } else if self.at_kind(Kind::Int) {
             let token = self.current();

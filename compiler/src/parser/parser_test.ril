@@ -56,7 +56,7 @@ fn parses_core_declarations_types_effects_and_submodules() -> () {
     let text = lines([
         "use std/array",
         "pub type Port(1..=65535)",
-        "pub linear type Handle(sub int)",
+        "pub linear type Handle sub (int)",
         "pub type Tree<T> sub {{",
         "    Leaf(T)",
         "    Node(Tree<T>, Tree<T>)",
@@ -289,8 +289,8 @@ fn parses_three_derive_forms_and_rejects_invalid_forms() -> () {
         FileKind::Module,
     )
     Testing::eq(len(Arena::items(ast)), 1)
-    Testing::eq(parse_err_code(32, "type Box(sub)\n", FileKind::Module), Code::E0120)
-    let ok_iface = parse_ok(33, "pub type Box(sub)\n", FileKind::Interface)
+    Testing::eq(parse_err_code(32, "type Box sub\n", FileKind::Module), Code::E0120)
+    let ok_iface = parse_ok(33, "pub type Box sub\n", FileKind::Interface)
     Testing::eq(len(Arena::items(ok_iface)), 1)
     Testing::eq(
         parse_err_code(
@@ -328,8 +328,8 @@ fn parses_separators_recovery_and_mapped_storage() -> () {
         "    1;;;2",
         "}}",
         "type Mapped<K> = .{{ in(let k, K) -> mut (k): int }}",
-        "type Select<T, fs> = .{{ in(let f, fs) -> f.slot f.access (f.key): T.(f.key) }}",
-        "type MutSlot<T, fs> = .{{ in(let f, fs) -> f.slot mut (f.key): T.(f.key) }}",
+        "type Select<T, fs> = .{{ in(let f, fs) -> f.slot f.access (f.key): T.[f.key] }}",
+        "type MutSlot<T, fs> = .{{ in(let f, fs) -> f.slot mut (f.key): T.[f.key] }}",
         "type Tup<K> = (in(let k, K) -> int)",
         "fn comps(xs: []int) -> () {{",
         "    let a = [in(let x, xs) -> x + 1]",

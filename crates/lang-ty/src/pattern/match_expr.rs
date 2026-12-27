@@ -273,6 +273,9 @@ impl Checker<'_> {
     pub(super) fn pattern_contains_type(&self, env: &Env, pattern: PatternId) -> bool {
         match &self.ast(env.ctx.file).pattern(pattern).value {
             Pattern::Type(_) | Pattern::TypeBinding(_) => true,
+            Pattern::DynamicConstructor {
+                payload: Some(p), ..
+            } => self.pattern_contains_type(env, *p),
             Pattern::Or(items) | Pattern::Tuple(items) | Pattern::Wrap(_, items) => items
                 .iter()
                 .any(|&item| self.pattern_contains_type(env, item)),
@@ -399,6 +402,17 @@ impl Checker<'_> {
                     false,
                     tag.map_or_else(HashSet::new, |name| HashSet::from([name])),
                 )
+            }
+            Pattern::DynamicConstructor { payload, .. } => {
+                let pat_span = self.ast(env.ctx.file).pattern(pattern).span;
+                let covers_payload = payload.is_none_or(|p| self.irrefutable(env, p));
+                if covers_payload
+                    && let Some(tag) = self.staging.concrete_dynamic_tags.get(&pat_span)
+                {
+                    (false, HashSet::from([tag.clone()]))
+                } else {
+                    (false, HashSet::new())
+                }
             }
             Pattern::Wrap(_, parts) if parts.iter().all(|&part| self.irrefutable(env, part)) => {
                 (true, HashSet::new())

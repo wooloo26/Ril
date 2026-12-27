@@ -523,6 +523,9 @@ impl Parser<'_> {
             Pattern::Constructor(_, Some(items)) => {
                 items.iter().find_map(|&p| Self::pattern_var_span(ast, p))
             }
+            Pattern::DynamicConstructor {
+                payload: Some(p), ..
+            } => Self::pattern_var_span(ast, *p),
             Pattern::Record { fields, .. } => fields.iter().find_map(|f| {
                 if f.storage.variable {
                     Some(f.storage.keyword_span.unwrap_or(f.name.span))
@@ -562,6 +565,9 @@ impl Parser<'_> {
             Pattern::Constructor(_, Some(items)) => items
                 .iter()
                 .find_map(|&p| Self::pattern_forbidden_mode_span(ast, p, allow_ref)),
+            Pattern::DynamicConstructor {
+                payload: Some(p), ..
+            } => Self::pattern_forbidden_mode_span(ast, *p, allow_ref),
             Pattern::Record { fields, .. } => fields.iter().find_map(|f| {
                 if is_forbidden(f.storage.mode) {
                     Some(f.storage.mode_span.unwrap_or(f.name.span))

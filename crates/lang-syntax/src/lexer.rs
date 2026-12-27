@@ -7,7 +7,6 @@ use lang_source::{
 pub enum Word {
     Value,
     Pascal,
-    Constant,
     Wildcard,
     Keyword,
     Primitive,
@@ -18,7 +17,6 @@ pub enum Word {
 pub enum IdentKind {
     Value,
     Pascal,
-    Constant,
     Wildcard,
 }
 
@@ -27,7 +25,6 @@ impl IdentKind {
         match self {
             Self::Value => Word::Value,
             Self::Pascal => Word::Pascal,
-            Self::Constant => Word::Constant,
             Self::Wildcard => Word::Wildcard,
         }
     }
@@ -231,24 +228,15 @@ pub fn word_kind(word: &str) -> Option<Word> {
     if first.is_ascii_lowercase() || first == b'_' {
         return Some(Word::Value);
     }
-    if !first.is_ascii_uppercase() {
-        return None;
-    }
-    if word.len() == 1 || word.bytes().any(|b| b.is_ascii_lowercase()) {
+    if first.is_ascii_uppercase() {
         return Some(Word::Pascal);
     }
-    let has_underscore = word.contains('_');
-    let upper_count = word.bytes().filter(u8::is_ascii_uppercase).count();
-    if has_underscore || upper_count >= 2 {
-        Some(Word::Constant)
-    } else {
-        Some(Word::Pascal)
-    }
+    None
 }
 
 /// Checks whether an identifier follows Ril's canonical casing convention for its lexical word
-/// category (`snake_case` for `Word::Value`, `SCREAMING_SNAKE_CASE` for `Word::Constant`, strict
-/// `PascalCase` without consecutive uppercase letters or underscores for `Word::Pascal`).
+/// category (`snake_case` for `Word::Value`, `PascalCase` including acronyms like `AB`/`IO`/`HTTP`
+/// without underscores for `Word::Pascal`).
 pub fn is_canonical_word(word: &str, kind: Word) -> bool {
     match kind {
         Word::Value => {
@@ -264,47 +252,24 @@ pub fn is_canonical_word(word: &str, kind: Word) -> bool {
                             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
                 })
         }
-        Word::Constant => {
-            let has_underscore = word.contains('_');
-            let upper_count = word.bytes().filter(u8::is_ascii_uppercase).count();
-            word.len() > 1
-                && word.as_bytes().first().is_some_and(u8::is_ascii_uppercase)
-                && (has_underscore || upper_count >= 2)
-                && word.split('_').all(|part| {
-                    !part.is_empty()
-                        && part
-                            .bytes()
-                            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
-                })
-        }
         Word::Pascal => {
-            if !word.as_bytes().first().is_some_and(u8::is_ascii_uppercase) {
-                return false;
-            }
-            if word.len() == 1 {
-                return true;
-            }
-            let mut previous_upper = false;
-            let mut seen_lower = false;
-            let mut upper_count = 0usize;
-            for byte in word.bytes() {
-                if byte.is_ascii_uppercase() {
-                    if previous_upper {
-                        return false;
-                    }
-                    previous_upper = true;
-                    upper_count += 1;
-                } else if byte.is_ascii_lowercase() || byte.is_ascii_digit() {
-                    seen_lower |= byte.is_ascii_lowercase();
-                    previous_upper = false;
-                } else {
-                    return false;
-                }
-            }
-            seen_lower || upper_count == 1
+            word.as_bytes().first().is_some_and(u8::is_ascii_uppercase)
+                && word.bytes().all(|b| b.is_ascii_alphanumeric())
         }
         Word::Wildcard | Word::Keyword | Word::Primitive => true,
     }
+}
+
+/// Checks whether an identifier follows `SCREAMING_SNAKE_CASE` convention for module/`sub`
+/// top-level `meta let` constants (`N`, `PI`, `IO`, `MAX_LEN`, `A_1`, `V1_0`, `A2B`).
+pub fn is_canonical_constant(word: &str) -> bool {
+    word.as_bytes().first().is_some_and(u8::is_ascii_uppercase)
+        && word.split('_').all(|part| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        })
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -866,7 +831,6 @@ impl Lexer<'_> {
                 match word_kind(word) {
                     Some(Word::Value) => Kind::Ident(IdentKind::Value),
                     Some(Word::Pascal) => Kind::Ident(IdentKind::Pascal),
-                    Some(Word::Constant) => Kind::Ident(IdentKind::Constant),
                     Some(Word::Wildcard) => Kind::Ident(IdentKind::Wildcard),
                     _ => return Err(self.error(Code::E0102, start, "malformed identifier")),
                 }
@@ -1282,16 +1246,19 @@ mod tests {
 
     #[test]
     fn word_kind_and_canonical_casing_classify_pascal_and_constants() {
-        for pascal in ["T", "T1", "V2", "A10", "V2Beta", "Sha256", "Point"] {
+        for pascal in [
+            "T", "T1", "V2", "A10", "V2Beta", "Sha256", "Point", "AB", "IO", "HTTP",
+        ] {
             assert_eq!(word_kind(pascal), Some(Word::Pascal), "{pascal}");
             assert!(is_canonical_word(pascal, Word::Pascal), "{pascal}");
-            assert!(!is_canonical_word(pascal, Word::Constant), "{pascal}");
         }
-        for constant in ["PI", "IO", "A_1", "V1_0", "MAX_LEN", "A2B"] {
-            assert_eq!(word_kind(constant), Some(Word::Constant), "{constant}");
-            assert!(is_canonical_word(constant, Word::Constant), "{constant}");
-            assert!(!is_canonical_word(constant, Word::Pascal), "{constant}");
+        for constant in ["N", "PI", "IO", "A_1", "V1_0", "MAX_LEN", "A2B"] {
+            assert_eq!(word_kind(constant), Some(Word::Pascal), "{constant}");
+            assert!(is_canonical_constant(constant), "{constant}");
         }
+        assert!(!is_canonical_word("MAX_LEN", Word::Pascal));
+        assert!(!is_canonical_constant("Point"));
+        assert!(!is_canonical_constant("max_len"));
     }
 
     #[test]

@@ -474,7 +474,7 @@ pub type RecordRest {
     Bind(Name)
 }
 
--- Pattern AST node (17 variants, 1:1 with `lang_syntax::syntax::Pattern`).
+-- Pattern AST node (18 variants, 1:1 with `lang_syntax::syntax::Pattern`).
 pub type Pattern {
     Wildcard
     Unit
@@ -485,6 +485,7 @@ pub type Pattern {
     Slice(bool, []PatternId)
     Rest(?Name)
     Constructor(Path, ?[]PatternId)
+    DynamicConstructor(Path, ExprId, ?PatternId)
     Wrap(Path, []PatternId)
     RecordPat([]PatternField, RecordRest)
     RangePat(?ExprId, ?ExprId, bool)

@@ -241,6 +241,20 @@ impl Checker<'_> {
                         negated: false,
                     }),
                     ProofArgVal::Place(base) => {
+                        if base.path.is_empty()
+                            && pp.path.is_empty()
+                            && base.root != lang_hir::DefinitionId::SYNTHETIC
+                            && self.hir.definition(base.root).kind
+                                == lang_hir::DefinitionKind::Constant
+                            && let Some(crate::Value::Bool(b)) =
+                                self.static_constant_value(base.root)
+                        {
+                            return Some(if *b {
+                                ProofPred::True
+                            } else {
+                                ProofPred::False
+                            });
+                        }
                         let mut p = base.clone();
                         p.path.extend(pp.path.iter().copied());
                         Some(ProofPred::Bool {
@@ -308,6 +322,31 @@ impl Checker<'_> {
                     }
                     ProofArgVal::Atom(a) if pp.path.is_empty() => Some(a.clone()),
                     ProofArgVal::Place(base) => {
+                        if base.path.is_empty()
+                            && pp.path.is_empty()
+                            && base.root != lang_hir::DefinitionId::SYNTHETIC
+                            && self.hir.definition(base.root).kind
+                                == lang_hir::DefinitionKind::Constant
+                            && let Some(val) = self.static_constant_value(base.root)
+                        {
+                            match val {
+                                crate::Value::Int(n) => {
+                                    if let Some(c) = num_traits::ToPrimitive::to_i128(n) {
+                                        return Some(Atom::KeyConst(KeyConst::Int(c)));
+                                    }
+                                }
+                                crate::Value::Bool(b) => {
+                                    return Some(Atom::KeyConst(KeyConst::Bool(*b)));
+                                }
+                                crate::Value::Str(s) => {
+                                    return Some(Atom::KeyConst(KeyConst::Str(s.as_str().into())));
+                                }
+                                crate::Value::F64(f) => {
+                                    return Some(Atom::KeyConst(KeyConst::F64(*f)));
+                                }
+                                _ => {}
+                            }
+                        }
                         let mut p = base.clone();
                         p.path.extend(pp.path.iter().copied());
                         Some(Atom::Val(p))
@@ -381,6 +420,20 @@ impl Checker<'_> {
                 Some(a.clone())
             }
             ProofArgVal::Place(base) => {
+                if base.path.is_empty()
+                    && pp.path.is_empty()
+                    && base.root != lang_hir::DefinitionId::SYNTHETIC
+                    && self.hir.definition(base.root).kind == lang_hir::DefinitionKind::Constant
+                    && let Some(crate::Value::Int(n)) = self.static_constant_value(base.root)
+                    && let Some(c) = num_traits::ToPrimitive::to_i128(n)
+                {
+                    if c == 0 {
+                        return Some(Atom::Zero);
+                    }
+                    let t = dbm.fresh_temp();
+                    dbm.add_eq(t.clone(), Atom::Zero, c);
+                    return Some(t);
+                }
                 let mut p = base.clone();
                 p.path.extend(pp.path.iter().copied());
                 let atom = if pp.is_entry {

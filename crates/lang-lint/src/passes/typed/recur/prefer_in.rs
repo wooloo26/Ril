@@ -642,6 +642,9 @@ fn pattern_binds_non_plain(ast: &Ast, pat_id: lang_syntax::syntax::PatternId) ->
         Pattern::Record { fields, .. } => fields
             .iter()
             .any(|f| f.pattern.is_some_and(|p| pattern_binds_non_plain(ast, p))),
+        Pattern::DynamicConstructor {
+            payload: Some(p), ..
+        } => pattern_binds_non_plain(ast, *p),
         Pattern::Constructor(_, Some(args)) | Pattern::Wrap(_, args) => {
             args.iter().any(|&p| pattern_binds_non_plain(ast, p))
         }

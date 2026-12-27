@@ -240,7 +240,6 @@ fn is_negatable_range_atom(k: Kind) -> bool {
         | Kind::Int
         | Kind::Float
         | Kind::Ident(IdentKind::Value)
-        | Kind::Ident(IdentKind::Constant)
         | Kind::Ident(IdentKind::Pascal)
         | Kind::LeftParen -> true
         _ -> false
@@ -356,8 +355,7 @@ pkg fn is_where_proof_start() @Parser -> bool {
         | Kind::RawString
         | Kind::Bytes
         | Kind::RawBytes
-        | Kind::Ident(IdentKind::Pascal)
-        | Kind::Ident(IdentKind::Constant) -> true
+        | Kind::Ident(IdentKind::Pascal) -> true
         Kind::Ident(IdentKind::Value) -> {
             if Token::contextual_type_modifier_at(
                 Parser::tokens(),
@@ -499,7 +497,11 @@ pkg fn prescan_paren_type(pattern: bool) @Parser -> ParenScan {
                 }
                 (tok.kind == Kind::LeftParen || tok.kind == Kind::LeftBracket) && idx > first_pos &&
                     tok.tight_left -> {
-                    has_expr_op = true
+                    let prev_is_dot = tok.kind == Kind::LeftBracket &&
+                        kind_at(idx - 1) == Some(Kind::Dot)
+                    if !prev_is_dot {
+                        has_expr_op = true
+                    }
                 }
                 _ -> ()
             }

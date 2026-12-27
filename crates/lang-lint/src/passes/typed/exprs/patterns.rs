@@ -267,6 +267,11 @@ pub(super) fn walk_pattern_with_opts(
                 walk_pattern_with_opts(ctx, env, item, allow_tuple_rest);
             }
         }
+        Pattern::DynamicConstructor { payload, .. } => {
+            if let Some(p) = payload {
+                walk_pattern_with_opts(ctx, env, *p, true);
+            }
+        }
         Pattern::Wrap(_, items) => {
             check_redundant_wildcards(ctx, env, items);
             for &item in items {

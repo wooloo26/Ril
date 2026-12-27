@@ -585,6 +585,7 @@ pub(super) struct Checker<'a> {
     pub(super) interrupt_fns: BTreeMap<DefinitionId, String>,
     pub(super) interrupt_symbols: HashSet<String>,
     pub(super) allowed_static_init_expr: Option<(FileId, syntax::ExprId)>,
+    pub(super) sealed_type_match_hit: bool,
     pub(super) budget: u64,
 }
 
@@ -632,6 +633,7 @@ impl<'a> Checker<'a> {
             interrupt_fns: BTreeMap::new(),
             interrupt_symbols: HashSet::new(),
             allowed_static_init_expr: None,
+            sealed_type_match_hit: false,
             budget: budget.unwrap_or(DEFAULT_BUDGET),
         }
     }
@@ -832,6 +834,7 @@ impl<'a> Checker<'a> {
             interrupt_fns: BTreeMap::new(),
             interrupt_symbols: HashSet::new(),
             allowed_static_init_expr: None,
+            sealed_type_match_hit: false,
             budget: program.staging.static_budget,
         }
     }
@@ -1035,6 +1038,60 @@ impl<'a> Checker<'a> {
                 "SharedMut" => Some(Mode::Shared),
                 _ => None,
             },
+            _ => None,
+        }
+    }
+
+    /// If `ty_id` is a bare `Type::Named(path)` resolving to a compile-time `Constant` (`meta let`),
+    /// returns `(def_id, path.span)`.
+    pub(crate) fn constant_in_type_arg(
+        &self,
+        file: FileId,
+        ty_id: syntax::TypeId,
+    ) -> Option<(DefinitionId, Span)> {
+        if let syntax::Type::Named(path) = &self.ast(file).ty(ty_id).value
+            && path.segments.iter().all(|s| s.arguments.is_empty())
+            && let Some(id) = self.resolve(path.span)
+            && self.hir.definition(id).kind == DefinitionKind::Constant
+        {
+            return Some((id, path.span));
+        }
+        None
+    }
+
+    /// Evaluates a `DefinitionKind::Constant` to its `Value`, forcing its declaration check if needed.
+    pub(crate) fn eval_constant_def(
+        &mut self,
+        env: &mut Env,
+        id: DefinitionId,
+        span: Span,
+    ) -> Option<Value> {
+        if let Some(val) = self.static_constant_value(id) {
+            return Some(val.clone());
+        }
+        let _ = self.def_type(env, id, span, None, false);
+        if let Some(val) = self.static_constant_value(id) {
+            return Some(val.clone());
+        }
+        let def = self.hir.definition(id);
+        let stmt = def.stmt?;
+        let mut local = Env::new(def.name.span.file, def.scope);
+        local.ctx.phase = Phase::MetaValue;
+        match &self.ast(local.ctx.file).stmt(stmt).value.kind {
+            StmtKind::Binding(binding) => {
+                let expr = binding.value?;
+                self.eval_root(&local, expr, true)
+            }
+            StmtKind::Resource(decl) => {
+                self.hir
+                    .resource_bytes(decl.path_span)
+                    .map(|bytes| match decl.kind {
+                        syntax::ResourceKind::Str => {
+                            Value::Str(String::from_utf8_lossy(bytes).into_owned())
+                        }
+                        syntax::ResourceKind::Bytes => Value::Bytes(bytes.to_vec()),
+                    })
+            }
             _ => None,
         }
     }
@@ -1633,7 +1690,7 @@ impl<'a> Checker<'a> {
             }
             if adt.kind != super::AdtKind::Nominal {
                 return Err((
-                    Code::E0358,
+                    Code::E0301,
                     span,
                     "Meta::offset_of requires an accessible flat record type",
                 ));
@@ -1706,7 +1763,7 @@ impl<'a> Checker<'a> {
                 Ok(Some(found))
             }
             _ => Err((
-                Code::E0358,
+                Code::E0301,
                 span,
                 "Meta::offset_of requires an accessible flat record type",
             )),
@@ -2408,6 +2465,11 @@ impl<'a> Checker<'a> {
                 if let Some(id) = self.resolve(name.span) {
                     env.frame.structural_parents.insert(id, parent);
                 }
+            }
+            syntax::Pattern::DynamicConstructor {
+                payload: Some(p), ..
+            } => {
+                self.collect_strict_subterm_bindings(env, *p, parent, true);
             }
             syntax::Pattern::Constructor(_, Some(args)) | syntax::Pattern::Wrap(_, args) => {
                 for &a in args {

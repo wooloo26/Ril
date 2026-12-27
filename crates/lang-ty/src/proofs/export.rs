@@ -1689,6 +1689,20 @@ impl Checker<'_> {
         locals: &HashMap<DefinitionId, TfLocal>,
     ) -> Option<TfLocal> {
         match arg {
+            ProofAstArg::ConstDef(id) => self.static_constant_value(id).and_then(|v| match v {
+                crate::Value::Int(n) => num_traits::ToPrimitive::to_i128(n)
+                    .map(|c| TfLocal::Lin(super::LinExpr::Const(c))),
+                crate::Value::Bool(b) => Some(TfLocal::Pred(if *b {
+                    ProofPred::True
+                } else {
+                    ProofPred::False
+                })),
+                crate::Value::Str(s) => Some(TfLocal::Const(crate::solver::KeyConst::Str(
+                    s.as_str().into(),
+                ))),
+                crate::Value::F64(f) => Some(TfLocal::Const(crate::solver::KeyConst::F64(*f))),
+                _ => None,
+            }),
             ProofAstArg::TypeFnRef(id) => Some(TfLocal::TypeFnRef(id)),
             ProofAstArg::Type(tfile, ty_id) => {
                 let mut tenv = Env::new(tfile, self.hir.module_scope(tfile));

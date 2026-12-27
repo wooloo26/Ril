@@ -762,6 +762,19 @@ fn check_pattern_binders(
                 .with_fix(fix);
             }
         }
+        Pattern::DynamicConstructor {
+            payload: Some(p), ..
+        } => {
+            check_pattern_binders(
+                ctx,
+                env,
+                *p,
+                check_unused,
+                outer_is_live,
+                referenced_defs,
+                outer_live,
+            );
+        }
         Pattern::Tuple(ps) | Pattern::Wrap(_, ps) => {
             for &p in ps {
                 check_pattern_binders(

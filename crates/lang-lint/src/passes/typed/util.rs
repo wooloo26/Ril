@@ -325,6 +325,9 @@ pub(super) fn pattern_has_bindings(ast: &Ast, pat_id: lang_syntax::syntax::Patte
         Pattern::Or(ps) | Pattern::Tuple(ps) | Pattern::Wrap(_, ps) => {
             ps.iter().any(|&p| pattern_has_bindings(ast, p))
         }
+        Pattern::DynamicConstructor {
+            payload: Some(p), ..
+        } => pattern_has_bindings(ast, *p),
         Pattern::Constructor(_, Some(ps)) => ps.iter().any(|&p| pattern_has_bindings(ast, p)),
         Pattern::Slice { elements, .. } => elements.iter().any(|&p| pattern_has_bindings(ast, p)),
         Pattern::Record { fields, .. } => !fields.is_empty(),
@@ -342,6 +345,9 @@ pub(super) fn pattern_binds_any_name(ast: &Ast, pat_id: lang_syntax::syntax::Pat
             ps.iter().any(|&p| pattern_binds_any_name(ast, p))
         }
         Pattern::Slice { elements, .. } => elements.iter().any(|&p| pattern_binds_any_name(ast, p)),
+        Pattern::DynamicConstructor { payload, .. } => {
+            payload.is_some_and(|p| pattern_binds_any_name(ast, p))
+        }
         Pattern::Constructor(_, Some(ps)) => ps.iter().any(|&p| pattern_binds_any_name(ast, p)),
         Pattern::Record { fields, .. } => fields
             .iter()
@@ -435,6 +441,11 @@ pub(super) fn collect_pattern_binding_names(
             for &it in items {
                 collect_pattern_binding_names(ast, it, out);
             }
+        }
+        Pattern::DynamicConstructor {
+            payload: Some(p), ..
+        } => {
+            collect_pattern_binding_names(ast, *p, out);
         }
         Pattern::Constructor(_, Some(items)) => {
             for &it in items {

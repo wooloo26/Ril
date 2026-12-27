@@ -1109,7 +1109,7 @@ fn main() -> () {
 
 -- @case contextual_opaque_constructor_instantiates_generic_type run-pass backend=both
 type Open
-type Resource<Flag>(sub .{ value: int })
+type Resource<Flag> sub (.{ value: int })
 fn make() -> new Resource<Open> { Resource::(.{ value: 42 }) }
 fn main() -> () { assert(make().value == 42) }
 
@@ -1178,8 +1178,8 @@ fn total(flag: bool) -> int {
 fn main() -> () { assert(total(true) == 3 && total(false) == 0) }
 
 -- @case static_coordinate_specializes_generic_getter run-pass backend=both
-fn read<T: .{ .. }>(via item: T, meta key: str |> Meta::KeyOf<T>) -> infer T.(key) {
-    item.(key)
+fn read<T: .{ .. }>(via item: T, meta key: str |> Meta::KeyOf<T>) -> infer T.[key] {
+    item.[key]
 }
 fn main() -> () {
     let item = .{ size: 3, label: "valid" }
@@ -1189,7 +1189,7 @@ fn main() -> () {
 
 -- @case inspection_obeys_opaque_boundaries_in_nested_values run-pass backend=both
 -- @file pkg/secret.ril
-pub type Token(sub int)
+pub type Token sub (int)
 pub type Packet sub { Hidden(int) }
 pub fn token(value: int) -> Token { Token::(value) }
 pub fn packet() -> new Packet { Packet::Hidden(72) }
@@ -1251,10 +1251,10 @@ fn accumulate(meta n: int) -> int {
 fn main() -> () { assert(accumulate(5) == 15) }
 
 -- @case guarded_static_coordinate_keeps_its_dependent_return_through_a_call run-pass backend=both
-fn read<T: .{ .. }>(via item: T, meta key: str |> Meta::KeyOf<T>) -> infer T.(key) {
-    item.(key)
+fn read<T: .{ .. }>(via item: T, meta key: str |> Meta::KeyOf<T>) -> infer T.[key] {
+    item.[key]
 }
-fn relay<T: .{ .. }>(via item: T, meta key: str |> Meta::KeyOf<T>) -> infer T.(key) {
+fn relay<T: .{ .. }>(via item: T, meta key: str |> Meta::KeyOf<T>) -> infer T.[key] {
     read(item, key)
 }
 fn main() -> () {
@@ -1389,7 +1389,7 @@ type UserId(int)
 type Point(int, int)
 type User(.{ id: int, name: str = "anon" })
 type AliasRec = .{ tag: str, count: int }
-type Token(sub .{ code: int })
+type Token sub (.{ code: int })
 fn drop_token(ref _t: Token) -> () {}
 fn main() -> () {
     let u1 = User::(.{ id: 1 })
@@ -1446,7 +1446,7 @@ fn main() -> () {
 type UserId(int)
 type Point(int, int)
 type Bag([]int)
-type Weight(sub int)
+type Weight sub (int)
 type Shape { Circle(int); Square(int) }
 fn next_id(id: UserId) -> UserId { UserId::(id._ + 1) }
 fn weight_a() -> Weight { Weight::(1) }
@@ -1487,7 +1487,7 @@ fn main() -> () {
 
 -- @case linear_types_scoped_access_and_map_drain_runtime run-pass backend=both
 sub Resources {
-    pub linear type File(sub .{ path: str, var written: int })
+    pub linear type File sub (.{ path: str, var written: int })
     pub fn open(p: str) -> new !<File, str> {
         Ok(File::(.{ path: p, written: 0 }))
     }
@@ -1500,7 +1500,7 @@ sub Resources {
         written
     }
 
-    pub linear type Fd(sub int)
+    pub linear type Fd sub (int)
     pub fn make_fd(n: int) -> Fd { Fd::(n) }
     pub fn raw_fd(ref f: Fd) -> int { f._ }
     pub fn touch_fd(mut f: Fd) -> int { f._ + 1 }
@@ -1510,7 +1510,7 @@ sub Resources {
 sub Net {
     pub type Disconnected
     pub type Connected
-    pub linear type Conn<S>(sub .{ id: int, var sent: int })
+    pub linear type Conn<S> sub (.{ id: int, var sent: int })
     pub fn create(conn_id: int) -> Conn<Disconnected> { Conn::(.{ id: conn_id, sent: 0 }) }
     pub fn connect(c: Conn<Disconnected>) -> Conn<Connected> {
         let Conn::(.{ id: conn_id, sent }) = c
@@ -3044,4 +3044,54 @@ fn main() -> () {
         (10 / d) + (20 / w)
     }
     assert(r == 9)
+}
+
+-- @case dynamic_constructor_pattern_and_bracket_projection run-pass
+type Shape {
+    Origin
+    Circle(int)
+    Rect(int, int)
+}
+
+type Boxed = .{ x: int, y: int }
+
+fn read_opt_field<T |> Meta::RecordTarget>(opt: ?T, meta key: str |> Meta::KeyOf<T>) -> new ?T.[key] {
+    opt?.[key]
+}
+
+fn score_shape(s: Shape) -> int {
+    meta let t0 = "Origin"
+    meta let t1 = "Circle"
+    meta let t2 = "Rect"
+    match s {
+        Shape::[t0] -> 1
+        Shape::[t1](r) -> r * 2
+        Shape::[t2]((w, h)) -> w * h
+    }
+}
+
+fn score_canonical(s: Shape) -> int {
+    meta let t0 = "Origin"
+    meta let t1 = "Circle"
+    meta let t2 = "Rect"
+    match s {
+        Shape::[t0](()) -> 10
+        Shape::[t1](r) -> r + 10
+        Shape::[t2](dims) -> dims.0 + dims.1
+    }
+}
+
+fn main() -> () {
+    assert(score_shape(Shape::Origin) == 1)
+    assert(score_shape(Shape::Circle(7)) == 14)
+    assert(score_shape(Shape::Rect(3, 5)) == 15)
+    assert(score_canonical(Shape::Origin) == 10)
+    assert(score_canonical(Shape::Circle(7)) == 17)
+    assert(score_canonical(Shape::Rect(3, 5)) == 8)
+
+    let b = Boxed.{ x: 4, y: 9 }
+    assert(read_opt_field(Some(b), "x") == Some(4))
+    assert(read_opt_field(Some(b), "y") == Some(9))
+    let empty: ?Boxed = None
+    assert(read_opt_field(empty, "x") == None)
 }

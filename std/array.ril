@@ -50,11 +50,7 @@ pub fn contains<T>(via xs: [via]T, via target: T) -> bool {
 -- Static check accepting mutable indexable sequences (`[]T` / `[N]T`, and `Sys::Buffer<T>`).
 pub type MutSeqTarget = \B -> match <B> {
     <[]_> | <Prim::Buffer<_>> -> true
-    _ ->
-        Prim::compile_error_code(
-            "E0301",
-            "Array::split_mut requires an array or Sys::Buffer",
-        )
+    _ -> false
 }
 
 -- Extracts the unrefined sequence container type for disjoint views in `Array::split_mut`.

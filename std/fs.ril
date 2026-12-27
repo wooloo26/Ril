@@ -315,7 +315,7 @@ pub fn walk(root: str, via should_skip_dir: fn(str) @& -> bool) @Read @gc -> new
 
 -- Must-consume linear handle owning a unique temporary directory on disk.
 -- Consume with `Fs::remove_temp_dir`, `Fs::cleanup_temp_dir` (safe in `defer`), or `Fs::keep_temp_dir`.
-pub linear type TempDir(sub str)
+pub linear type TempDir sub (str)
 
 -- Allocates a new unique temporary directory prefixed with `prefix` (`@io`).
 meta(Platform::Targets::(Platform::OS_HOST_TARGETS))

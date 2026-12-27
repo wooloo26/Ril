@@ -253,6 +253,7 @@ pub(super) enum ProofArgVal {
 pub(super) fn ast_arg_to_proof_val(opt: Option<ProofAstArg>) -> ProofArgVal {
     match opt {
         Some(ProofAstArg::Expr(e)) => ProofArgVal::Expr(e),
+        Some(ProofAstArg::ConstDef(id)) => ProofArgVal::Place(crate::solver::Place::local(id)),
         Some(ProofAstArg::TypeFnRef(id)) => ProofArgVal::TypeFnRef(id),
         Some(ProofAstArg::Type(file, ty_id)) => ProofArgVal::AstType(file, ty_id),
         Some(ProofAstArg::Range { lo, hi, inclusive }) => ProofArgVal::Range {

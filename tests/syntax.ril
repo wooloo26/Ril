@@ -70,8 +70,11 @@ let int = 1
 type widget = int
 -- ^ E0101
 
--- @case constant_in_pattern compile-fail E0103
+-- @case constant_in_pattern compile-fail E0103 stage=hir
+meta let MAX = 10
 let Some(USER_ID) = Some(1)
+-- ^ E0103
+let Some(MAX) = Some(1)
 -- ^ E0103
 
 -- @case chained_assignment compile-fail E0701
@@ -451,7 +454,7 @@ eff Bad = A | B
 
 -- @case effect_alias_sealed_rejected_e0120 compile-fail E0120 stage=parse
 eff A { fn a() -> () }
-eff Bad(sub) = A
+eff Bad sub = A
 --           ^ E0120
 
 -- @case unsealed_bodyless_effect_rejected_e0120 compile-fail E0120 stage=parse
@@ -459,9 +462,9 @@ eff Bad
 -- ^ E0120
 
 -- @case sealed_bodyless_effect_and_ctl_parse compile-pass stage=parse
-pub eff Token(pkg)
-pub eff AsyncHost(sub) @ctl
-pub eff Yielder(sub) {
+pub eff Token pkg
+pub eff AsyncHost sub @ctl
+pub eff Yielder sub {
     fn yield_now() @ctl -> ()
 }
 pub eff Combined = Token + Yielder

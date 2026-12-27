@@ -736,29 +736,10 @@ fn classify_word_bytes(data: bytes, s: int, end: int) @no(gc) -> int {
     if is_ascii_lower(b0) || b0 == '_' {
         return 50
     }
-    if !is_ascii_upper(b0) {
-        return 99
+    if is_ascii_upper(b0) {
+        return 51
     }
-    var has_lower = false
-    var has_us = false
-    var upper_count = 0
-    recur in(let i, s..end) {
-        let b = data[i]
-        if is_ascii_lower(b) {
-            has_lower = true
-        }
-        if b == '_' {
-            has_us = true
-        }
-        if is_ascii_upper(b) && in(upper_count, 0..2) {
-            upper_count = upper_count + 1
-        }
-    }
-    match {
-        wlen == 1 || has_lower -> 51
-        has_us || upper_count >= 2 -> 52
-        _ -> 51
-    }
+    99
 where
     fn eq_at4(c: int) @no(gc) -> bool {
         n >= 5 && in(s, 0..=n - 5) && data[s + 4] == c
@@ -820,7 +801,6 @@ fn word_tag_to_kind(tag: int) -> new Kind {
         40 -> Kind::Bool
         50 -> Kind::Ident(IdentKind::Value)
         51 -> Kind::Ident(IdentKind::Pascal)
-        52 -> Kind::Ident(IdentKind::Constant)
         53 -> Kind::Ident(IdentKind::Wildcard)
         _ -> Kind::Unknown
     }

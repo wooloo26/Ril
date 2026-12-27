@@ -89,13 +89,13 @@ pub meta let STDERR_FD: int = 2
 -- Must-consume linear handle to a manually managed, non-GC bump arena.
 -- Release with `Sys::Arena::free` (typically via `defer Sys::Arena::free(arena)`).
 meta(Meta::ThreadLocal)
-pub linear type Region(pkg I64)
+pub linear type Region pkg (I64)
 
 -- Scoped linear token representing the parent allocation region passed into
 -- `Sys::Arena::{fixed, frame, scoped}` for dual-arena allocation switching via
 -- `Sys::Arena::in_region`.
 meta(Meta::ThreadLocal)
-pub linear type RegionToken(pkg I64)
+pub linear type RegionToken pkg (I64)
 
 -- Terminates the process immediately with exit status `code` without touching the GC runtime.
 meta(Platform::Targets::(Platform::NATIVE_SYS_TARGETS))
@@ -117,7 +117,6 @@ pub sub Buf {
         U16,
         U32,
         U64,
-        compile_error_code,
         len,
     )
     use std/meta
@@ -160,7 +159,7 @@ pub sub Buf {
                         } else {
                             var ok = true
                             let _ = .{ in(let f, Meta::fields<T>(<T>)) -> (f.key): {
-                                meta match <T.(f.key)> {
+                                meta match <T.[f.key]> {
                                     <let F> -> {
                                         let f_ok = Meta::is_flat<F>(<F>) &&
                                             ((Meta::type_kind<F>(<F>) ==
@@ -187,15 +186,7 @@ pub sub Buf {
     -- Static check accepting packed scalar (including accessible nominal wrappers over
     -- flat scalars or pure-tag sums) or flat single-level record element types supported
     -- by `Sys::Buffer<T>`. Rejects heap-allocated types, pointers, and payload sums.
-    pub type ElemTarget = \T ->
-        if is_flat_scalar_ty<T>() || is_flat_record_ty<T>() {
-            true
-        } else {
-            compile_error_code(
-                "E0301",
-                "Sys::Buffer<T> requires a flat scalar or flat single-level record element type",
-            )
-        }
+    pub type ElemTarget = \T -> is_flat_scalar_ty<T>() || is_flat_record_ty<T>()
 
     fn raw_alloc<T>(count |> Super::U62, init: T) -> I64
     fn raw_from_handle<T>(handle |> I64, count |> Super::U62) -> Super::Buffer<T> |> LenEq<count>
@@ -367,7 +358,7 @@ where -> Len<dst> == Len<Pre<dst>> {
                 if in(foff, 0..=total) && off <= total - foff {
                     -- lint: allow(may_abort) -- bounded by finite compile-time type nesting depth
                     -- lint: allow(may_diverge) -- bounded by finite compile-time type nesting depth
-                    write_inner<T._.(f.key), B>(val._.(f.key), mut dst, off + foff)
+                    write_inner<T._.[f.key], B>(val._.[f.key], mut dst, off + foff)
                 }
                 ()
             } }
@@ -379,7 +370,7 @@ where -> Len<dst> == Len<Pre<dst>> {
                 if in(foff, 0..=total) && off <= total - foff {
                     -- lint: allow(may_abort) -- bounded by finite compile-time type nesting depth
                     -- lint: allow(may_diverge) -- bounded by finite compile-time type nesting depth
-                    write_inner<T.(f.key), B>(val.(f.key), mut dst, off + foff)
+                    write_inner<T.[f.key], B>(val.[f.key], mut dst, off + foff)
                 }
                 ()
             } }
@@ -1062,13 +1053,13 @@ pub sub Io {
 
     -- Linear opened OS file descriptor handle (for opened files, sockets, or devices — never stdio).
     -- Must be closed with `Sys::Io::close` (typically via `defer Sys::Io::close(fd)`).
-    pub linear type Fd(sub I32)
+    pub linear type Fd sub (I32)
 
     -- Linear zero-alloc memory-mapped region handle (e.g., V4L2/device ring buffers).
     -- Unmap via `Sys::Io::munmap` (typically via `defer Sys::Io::munmap(m)`).
     -- Reads and writes go through explicit `@io` `mmap_read_into`/`mmap_write_from` primitives
     -- so DMA/device writes never violate `let` deep immutability.
-    pub linear type Mmap(sub I64)
+    pub linear type Mmap sub (I64)
 
     -- Open flag: read-only access.
     pub meta let O_RDONLY: int = 0
@@ -1370,7 +1361,7 @@ pub sub Random {
 pub sub Atomic {
     use std/eff
     use std/meta
-    use std/prim::(Err, I32, I64, Ok, Sync, U8, U32, U64, compile_error_code)
+    use std/prim::(Err, I32, I64, Ok, Sync, U8, U32, U64)
 
     -- Memory ordering constraint for atomic operations (validated at compile time via `meta order`).
     pub type Order {
@@ -1384,26 +1375,18 @@ pub sub Atomic {
     -- Static predicate accepting atomic cell element types (`bool`, `U8`, `U32`, `I32`, `U64`, `I64`).
     pub type AtomicTarget = \T -> match <T> {
         <bool> | <U8> | <U32> | <I32> | <U64> | <I64> -> true
-        _ ->
-            compile_error_code(
-                "E0301",
-                "Sys::Atomic::Cell<T> requires bool, U8, U32, I32, U64, or I64",
-            )
+        _ -> false
     }
 
     -- Static predicate accepting atomic arithmetic element types (`U8`, `U32`, `I32`, `U64`, `I64`).
     pub type AtomicInt = \T -> match <T> {
         <U8> | <U32> | <I32> | <U64> | <I64> -> true
-        _ ->
-            compile_error_code(
-                "E0301",
-                "atomic arithmetic requires U8, U32, I32, U64, or I64",
-            )
+        _ -> false
     }
 
     -- Must-consume portable width-specialized hardware atomic memory cell handle.
     -- Free heap-allocated cells with `Sys::Atomic::free` (typically via `defer`).
-    pub linear type Cell<T>(pkg I64)
+    pub linear type Cell<T> pkg (I64)
 
     pkg meta fn load_order_code(o: Order) -> 0..=4 {
         match o {
@@ -1560,12 +1543,12 @@ meta(Platform::Targets::(Platform::NATIVE_SYS_TARGETS))
 pub sub Mmio {
     use std/eff
     use std/meta
-    use std/prim::(U8, U16, U32, U64, compile_error_code)
+    use std/prim::(U8, U16, U32, U64)
 
     -- Static predicate accepting volatile MMIO register types (`U8`, `U16`, `U32`).
     pub type MmioTarget = \T -> match <T> {
         <U8> | <U16> | <U32> -> true
-        _ -> compile_error_code("E0301", "Sys::Mmio requires U8, U16, or U32")
+        _ -> false
     }
 
     -- Static predicate asserting natural alignment for flat type `T` (`(addr & (align - 1)) == 0`).
@@ -1588,14 +1571,14 @@ pub sub Static {
 
     -- Handle to a statically allocated `.bss` hardware atomic cell holding `T`.
     -- Non-linear because `.bss` storage lives for the lifetime of the program and cannot be freed.
-    pub type Atomic<T>(pkg I64)
+    pub type Atomic<T> pkg (I64)
 
     -- Handle to a statically allocated `.bss` critical-section cell holding a flat value `T`.
     meta(Meta::Owns<T>)
-    pub type CriticalCell<T>(pkg I64)
+    pub type CriticalCell<T> pkg (I64)
 
     -- Handle to a statically allocated `.bss` IRQ-safe byte ring buffer.
-    pub type IrqRing(pkg I64)
+    pub type IrqRing pkg (I64)
 
     -- Declares a `.bss` static atomic cell initialized to compile-time constant `init`.
     pub fn atomic<T |> Super::Atomic::AtomicTarget>(meta init: T) -> Atomic<T>

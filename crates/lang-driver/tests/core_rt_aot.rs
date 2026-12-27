@@ -720,16 +720,16 @@ fn hardened_sys_buf_f64_proved_ops_bits_and_endian_in_nogc_aot() -> Result<(), S
 use std/meta
 use std/sys
 
-type Score(sub f64)
-type ByteTag(sub U8)
-type WordId(sub U64)
+type Score sub (f64)
+type ByteTag sub (U8)
+type WordId sub (U64)
 type PairF64 = .{ x: f64, y: f64 }
 
 fn read_pair_field(
     ref buf: Sys::Buffer<PairF64> |> NonEmpty,
     meta k: str |> Meta::KeyOf<PairF64>,
-) @no(gc, panic, abort, diverge) -> PairF64.(k) {
-    buf[0].(k)
+) @no(gc, panic, abort, diverge) -> PairF64.[k] {
+    buf[0].[k]
 }
 
 fn check_f64_buf() @io @no(gc, panic, abort, diverge) -> int |> I32 {
@@ -789,7 +789,7 @@ fn check_f64_buf() @io @no(gc, panic, abort, diverge) -> int |> I32 {
     if Sys::Buf::equal(ref nan_buf, ref nan_buf) {
         return 11
     }
-    -- Computed meta field projection `buf[0].(k)` in `@no(gc)` AOT (zero GC allocation).
+    -- Computed meta field projection `buf[0].[k]` in `@no(gc)` AOT (zero GC allocation).
     let Ok(pair_buf) = Sys::Buf::alloc<PairF64>(1, .{ x: 2.5, y: 7.25 }) else { Sys::exit(12) }
     defer Sys::Buf::free(pair_buf)
     let py = read_pair_field(ref pair_buf, "y")

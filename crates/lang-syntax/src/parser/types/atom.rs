@@ -318,7 +318,14 @@ impl Parser<'_> {
                         has_expr_op = true;
                     }
                     Kind::LParen | Kind::LBracket if look.pos() > first_pos && tok.tight_left => {
-                        has_expr_op = true;
+                        let prev_is_dot = tok.kind == Kind::LBracket
+                            && self
+                                .tokens
+                                .get(look.pos().saturating_sub(1))
+                                .is_some_and(|t| t.kind == Kind::Dot);
+                        if !prev_is_dot {
+                            has_expr_op = true;
+                        }
                     }
                     _ => {}
                 }

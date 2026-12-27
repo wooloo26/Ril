@@ -590,6 +590,9 @@ fn pattern_binds_name(ast: &Ast, pat_id: lang_syntax::syntax::PatternId, target:
                 pattern_binds_name(ast, p, target)
             })
         }),
+        Pattern::DynamicConstructor {
+            payload: Some(p), ..
+        } => pattern_binds_name(ast, *p, target),
         Pattern::Constructor(_, Some(args)) | Pattern::Wrap(_, args) => {
             args.iter().any(|&p| pattern_binds_name(ast, p, target))
         }

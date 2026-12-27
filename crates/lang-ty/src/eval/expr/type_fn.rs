@@ -369,6 +369,15 @@ impl Checker<'_> {
                         vals.push(self.evaluate(env, slots, *arg_expr, fuel)?);
                     }
                     syntax::GenericArg::Type(ty_id)
+                        if let Some((cid, cspan)) =
+                            self.constant_in_type_arg(env.ctx.file, *ty_id) =>
+                    {
+                        let v = self
+                            .eval_constant_def(env, cid, cspan)
+                            .ok_or_else(|| nonstatic(cspan))?;
+                        vals.push(v);
+                    }
+                    syntax::GenericArg::Type(ty_id)
                         if let Some((sub_id, sub_path)) =
                             self.value_type_fn_in_type_arg(env.ctx.file, *ty_id) =>
                     {
@@ -424,6 +433,11 @@ impl Checker<'_> {
                 ) = angle_args.get(idx)
                 {
                     self.evaluate(env, slots, *arg_expr, fuel)?
+                } else if let Some(syntax::GenericArg::Type(ty_id)) = angle_args.get(idx)
+                    && let Some((cid, cspan)) = self.constant_in_type_arg(env.ctx.file, *ty_id)
+                {
+                    self.eval_constant_def(env, cid, cspan)
+                        .ok_or_else(|| nonstatic(cspan))?
                 } else if let Some(syntax::GenericArg::Type(ty_id)) = angle_args.get(idx)
                     && let Some((sub_id, sub_path)) =
                         self.value_type_fn_in_type_arg(env.ctx.file, *ty_id)

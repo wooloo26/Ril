@@ -826,6 +826,13 @@ pub fn walk_pattern<'ast, V: AstVisitor<'ast> + ?Sized>(v: &mut V, ast: &'ast As
                 }
             }
         }
+        Pattern::DynamicConstructor { path, tag, payload } => {
+            v.visit_path(ast, path);
+            v.visit_expr(ast, *tag);
+            if let Some(payload) = payload {
+                v.visit_pattern(ast, *payload);
+            }
+        }
         Pattern::Wrap(path, args) => {
             v.visit_path(ast, path);
             for &arg in args {

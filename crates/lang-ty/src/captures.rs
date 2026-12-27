@@ -132,6 +132,11 @@ fn collect_var_pattern_defs(
                 collect_var_pattern_defs(hir, ast, item, inherited_var, out);
             }
         }
+        Pattern::DynamicConstructor {
+            payload: Some(p), ..
+        } => {
+            collect_var_pattern_defs(hir, ast, *p, inherited_var, out);
+        }
         Pattern::Constructor(_, Some(payload)) | Pattern::Wrap(_, payload) => {
             for &item in payload {
                 collect_var_pattern_defs(hir, ast, item, inherited_var, out);
@@ -160,6 +165,7 @@ fn collect_var_pattern_defs(
         | Pattern::Literal(_)
         | Pattern::Rest(None)
         | Pattern::Constructor(_, None)
+        | Pattern::DynamicConstructor { payload: None, .. }
         | Pattern::Range { .. }
         | Pattern::RangeBind { .. }
         | Pattern::Type(_)
@@ -187,6 +193,11 @@ fn collect_pattern_defs(hir: &Program, ast: &Ast, pat: PatternId, out: &mut Hash
             for &item in items {
                 collect_pattern_defs(hir, ast, item, out);
             }
+        }
+        Pattern::DynamicConstructor {
+            payload: Some(p), ..
+        } => {
+            collect_pattern_defs(hir, ast, *p, out);
         }
         Pattern::Constructor(_, Some(payload)) | Pattern::Wrap(_, payload) => {
             for &item in payload {
@@ -226,6 +237,7 @@ fn collect_pattern_defs(hir: &Program, ast: &Ast, pat: PatternId, out: &mut Hash
         | Pattern::Literal(_)
         | Pattern::Rest(None)
         | Pattern::Constructor(_, None)
+        | Pattern::DynamicConstructor { payload: None, .. }
         | Pattern::Range { .. }
         | Pattern::Type(_)
         | Pattern::TypeBinding(_) => {}

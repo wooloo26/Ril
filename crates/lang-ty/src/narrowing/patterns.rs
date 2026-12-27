@@ -232,6 +232,19 @@ impl Checker<'_> {
                     }
                 }
             }
+            Pattern::DynamicConstructor { .. } => {
+                if let Some(tag) = self
+                    .staging
+                    .concrete_dynamic_tags
+                    .get(&ast.pattern(pattern).span)
+                    && let Some(place) = self.resolve_place(env, value_expr)
+                {
+                    env.flow
+                        .refinements
+                        .dbm
+                        .add_is_tag(Atom::Val(place), tag.clone());
+                }
+            }
             Pattern::Wrap(path, items) => {
                 let tag_name = path.segments.last().map(|s| s.name.value.as_str());
                 if let Some(tag) = tag_name
@@ -627,6 +640,26 @@ impl Checker<'_> {
                             env.flow.refinements.dbm.unsat = true;
                         }
                     }
+                }
+            }
+            Pattern::DynamicConstructor { payload, .. } => {
+                let inner_irrefutable = payload.is_none_or(|p| {
+                    matches!(
+                        ast.pattern(p).value,
+                        Pattern::Wildcard | Pattern::Binding(_, _) | Pattern::Unit
+                    )
+                });
+                if inner_irrefutable
+                    && let Some(tag) = self
+                        .staging
+                        .concrete_dynamic_tags
+                        .get(&ast.pattern(pattern).span)
+                    && let Some(place) = self.resolve_place(env, value_expr)
+                {
+                    env.flow
+                        .refinements
+                        .dbm
+                        .add_not_tag(Atom::Val(place), tag.clone());
                 }
             }
             Pattern::Wrap(path, items) => {

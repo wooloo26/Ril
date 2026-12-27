@@ -301,6 +301,43 @@ impl Parser<'_> {
                         }
                         self.open("(", ")", Layout::List)?;
                         Pattern::Wrap(path, self.list(")", Self::positional_pattern_item)?)
+                    } else if self.is("::") && self.next_text() == "[" {
+                        if !self.tight("::") {
+                            return Err(self.error(
+                                Code::E0120,
+                                self.current().span,
+                                "dynamic variant pattern requires tightly attached '::['",
+                            ));
+                        }
+                        self.bump();
+                        if !self.tight("[") {
+                            return Err(self.error(
+                                Code::E0120,
+                                self.current().span,
+                                "dynamic variant pattern requires tightly attached '::['",
+                            ));
+                        }
+                        self.open("[", "]", Layout::List)?;
+                        let tag = self.expr()?;
+                        self.skip_lines();
+                        self.close("]")?;
+                        let payload = if self.tight("(") {
+                            let lp_span = self.open("(", ")", Layout::List)?;
+                            let mut items = self.list(")", Self::positional_pattern_item)?;
+                            if items.len() > 1 {
+                                return Err(self.error(
+                                    Code::E0120,
+                                    lp_span.join(self.last),
+                                    "dynamic variant pattern takes a single canonical payload pattern matching 'T.[tag]'",
+                                ));
+                            }
+                            Some(items.pop().unwrap_or_else(|| {
+                                self.ast.add_pattern(lp_span.join(self.last), Pattern::Unit)
+                            }))
+                        } else {
+                            None
+                        };
+                        Pattern::DynamicConstructor { path, tag, payload }
                     } else if self.tight("(") {
                         self.open("(", ")", Layout::List)?;
                         Pattern::Constructor(
@@ -320,13 +357,6 @@ impl Parser<'_> {
                     } else {
                         Pattern::Constructor(path, None)
                     }
-                }
-                Kind::Ident(IdentKind::Constant) => {
-                    return Err(self.error(
-                        Code::E0103,
-                        start,
-                        "uppercase constant cannot bind in a pattern",
-                    ));
                 }
                 Kind::Ident(IdentKind::Value) => {
                     let first = self.name(Some(Word::Value), false)?;

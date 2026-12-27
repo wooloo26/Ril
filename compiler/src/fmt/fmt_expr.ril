@@ -302,9 +302,9 @@ pkg fn print_member(member: Member) @Fmt -> DocId {
     match member {
         Member::Name(n) | Member::Index(n) -> Context::text(n.value)
         Member::Computed(e) -> {
-            let l = Context::text("(")
+            let l = Context::text("[")
             let inner = print_expr(e)
-            let r = Context::text(")")
+            let r = Context::text("]")
             Context::concat([l, inner, r])
         }
     }

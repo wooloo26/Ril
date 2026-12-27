@@ -116,6 +116,27 @@ impl Checker<'_> {
                 };
                 Constructor(name.into(), typed)
             }
+            Pattern::DynamicConstructor { payload, .. } => {
+                let pat_span = self.ast(env.ctx.file).pattern(id).span;
+                let Some(tag) = self.staging.concrete_dynamic_tags.get(&pat_span).cloned() else {
+                    return Or(Vec::new());
+                };
+                let variant_payload = self.constructor_payload(env, input, &tag);
+                let typed = match (payload, variant_payload.as_slice()) {
+                    (None, _) | (Some(_), []) => Vec::new(),
+                    (Some(pat_id), [one]) => vec![self.pattern_shape(env, *pat_id, one)],
+                    (Some(pat_id), many) => {
+                        let tup =
+                            Ty::Tuple(many.iter().cloned().map(crate::Member::plain).collect());
+                        match self.pattern_shape(env, *pat_id, &tup) {
+                            Constructor(_, elems) if elems.len() == many.len() => elems,
+                            Any => vec![Any; many.len()],
+                            _ => vec![Or(Vec::new()); many.len()],
+                        }
+                    }
+                };
+                Constructor(tag, typed)
+            }
             Pattern::Wrap(path, parts) => {
                 let name = self
                     .resolve(path.span)

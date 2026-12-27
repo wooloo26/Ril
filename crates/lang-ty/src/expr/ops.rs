@@ -227,6 +227,13 @@ impl Checker<'_> {
                                 }
                             }
                             syntax::GenericArg::Type(ty_id)
+                                if let Some((cid, cspan)) =
+                                    self.constant_in_type_arg(env.ctx.file, *ty_id) =>
+                            {
+                                let actual = self.def_type(env, cid, cspan, None, false);
+                                self.require(env, cspan, &actual, expected_param);
+                            }
+                            syntax::GenericArg::Type(ty_id)
                                 if matches!(self.normalize(expected_param), Ty::TypeValue(_)) =>
                             {
                                 let inner = self.type_expr(env, *ty_id);

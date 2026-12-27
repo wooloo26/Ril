@@ -345,6 +345,138 @@ impl Checker<'_> {
                     }
                 }
             }
+            Pattern::DynamicConstructor { path, tag, payload } => {
+                if !env.flags.shadow {
+                    self.staging.static_dynamic_members.insert(
+                        node.span,
+                        crate::staging::StaticDynamicMember {
+                            caller: crate::env::StagingEnv::from_env(env),
+                            path: path.clone(),
+                            tag: *tag,
+                        },
+                    );
+                }
+                let mut tag_env = env.clone();
+                tag_env.ctx.phase = crate::check::Phase::MetaValue;
+                self.expect(&mut tag_env, *tag, &Ty::Str);
+                let tag_eval = self.evaluate_static(&tag_env, *tag);
+
+                let target_ty = if let Some(def_id) = self.resolve(path.span)
+                    && self.hir.definition(def_id).kind == lang_hir::DefinitionKind::Generic
+                {
+                    match env.generics.values.get(&def_id).cloned() {
+                        Some(crate::GenericValue::Type(t)) => self.normalize(&t),
+                        _ => Ty::Param(def_id),
+                    }
+                } else {
+                    self.constructor_type(env, path, Some(&normalized))
+                };
+                let norm_target = self.normalize(&target_ty);
+                self.types.insert(path.span, norm_target.clone());
+                let mut expected_norm = normalized.clone();
+                while let Ty::Refined(inner, _) = expected_norm {
+                    expected_norm = self.normalize(&inner);
+                }
+                if !matches!(norm_target, Ty::Unknown | Ty::Param(_)) {
+                    self.require(env, node.span, &norm_target, &expected_norm);
+                }
+
+                let tag_str = match tag_eval {
+                    Ok(crate::Value::Str(s)) => Some(s),
+                    Err(crate::eval::Signal::Dependent(_)) => None,
+                    Ok(_) => {
+                        self.error(
+                            Code::E0301,
+                            node.span,
+                            "dynamic variant selector must evaluate to str",
+                        );
+                        if let Some(p) = payload {
+                            self.pattern(env, *p, &Ty::Unknown);
+                        }
+                        return;
+                    }
+                    Err(failure) => {
+                        self.diagnostics.push(failure.diagnostic(node.span));
+                        if let Some(p) = payload {
+                            self.pattern(env, *p, &Ty::Unknown);
+                        }
+                        return;
+                    }
+                };
+
+                let (Ty::Adt(adt), Some(tag_str)) = (&norm_target, tag_str) else {
+                    if !matches!(
+                        norm_target,
+                        Ty::Adt(_) | Ty::Param(_) | Ty::Unknown | Ty::Infer(_)
+                    ) {
+                        self.error(
+                            Code::E0301,
+                            node.span,
+                            "dynamic variant pattern '::[...]' requires a sum type",
+                        );
+                    }
+                    if let Some(p) = payload {
+                        self.pattern(env, *p, &Ty::Unknown);
+                    }
+                    return;
+                };
+                if adt.kind != AdtKind::Sum {
+                    self.error(
+                        Code::E0301,
+                        node.span,
+                        "dynamic variant pattern '::[...]' requires a sum type",
+                    );
+                    if let Some(p) = payload {
+                        self.pattern(env, *p, &Ty::Unknown);
+                    }
+                    return;
+                }
+                if !self.is_fully_accessible_in(adt, env.effective_scope()) {
+                    self.error(Code::E0308, node.span, "sum variants are sealed");
+                    if let Some(p) = payload {
+                        self.pattern(env, *p, &Ty::Unknown);
+                    }
+                    return;
+                }
+                let variants = self.sum_variants(adt);
+                let Some(payloads) = variants.get(&tag_str) else {
+                    self.error(
+                        Code::E0336,
+                        node.span,
+                        format!("unknown sum variant {tag_str}"),
+                    );
+                    if let Some(p) = payload {
+                        self.pattern(env, *p, &Ty::Unknown);
+                    }
+                    return;
+                };
+                if !env.flags.shadow {
+                    self.staging
+                        .concrete_dynamic_tags
+                        .insert(node.span, tag_str);
+                }
+                match payload {
+                    None => {
+                        if !payloads.is_empty() {
+                            self.error(
+                                Code::E0314,
+                                node.span,
+                                "payload variant pattern requires '(...)'",
+                            );
+                        }
+                    }
+                    Some(pat_id) => {
+                        let canonical_ty = match payloads.as_slice() {
+                            [] => Ty::Unit,
+                            [one] => one.clone(),
+                            many => {
+                                Ty::Tuple(many.iter().cloned().map(crate::Member::plain).collect())
+                            }
+                        };
+                        self.pattern(env, *pat_id, &canonical_ty);
+                    }
+                }
+            }
             Pattern::Wrap(path, items) => {
                 let resolved_ctor = self.resolve(path.span);
                 if let Some(id) = resolved_ctor
@@ -630,6 +762,11 @@ impl Checker<'_> {
                 for &item in payload.iter().flatten() {
                     self.collect_pattern_binding_modes(env, item, out);
                 }
+            }
+            Pattern::DynamicConstructor {
+                payload: Some(p), ..
+            } => {
+                self.collect_pattern_binding_modes(env, *p, out);
             }
             Pattern::Wrap(_, payload) => {
                 for &item in payload {

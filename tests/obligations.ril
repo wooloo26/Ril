@@ -71,7 +71,7 @@ fn use_number() -> () { use number = 0 }
 
 -- @case synchronous_cleanup compile-pass
 use std/io
-type Handle(sub .{ id: int })
+type Handle sub (.{ id: int })
 fn close(ref _resource: Handle) @Io::Console -> () { Io::println("closed") }
 fn acquire() -> new Handle { Handle::(.{ id: 42 }) }
 fn scoped() @Io::Console -> int {
@@ -81,7 +81,7 @@ fn scoped() @Io::Console -> int {
 }
 
 -- @case synchronous_cleanup_may_diverge compile-pass
-type Handle(sub .{ id: int })
+type Handle sub (.{ id: int })
 fn close(ref _resource: Handle) -> () { recur @diverge { recur() } }
 fn scoped() -> () {
     let handle = Handle::(.{ id: 1 })
@@ -91,7 +91,7 @@ fn scoped() -> () {
 -- @case a_cleanup_handler_write_exercises_mut_parameter compile-pass
 type Cell = .{ var count: int }
 eff Finalize { fn record(id: int) -> () }
-type Handle(sub .{ id: int })
+type Handle sub (.{ id: int })
 fn close(ref resource: Handle) @Finalize -> () { Finalize::record(resource.id) }
 fn scoped(mut target: Cell) -> () {
     with Finalize::record = \id: int -> { target.count += id }
@@ -100,7 +100,7 @@ fn scoped(mut target: Cell) -> () {
 }
 
 -- @case defer_blocks_exit_constructor_promotion_while_referenced compile-fail E0535
-type Handle(sub .{ var id: int })
+type Handle sub (.{ var id: int })
 fn close(mut h: Handle) -> () { h.id = 0 }
 fn scoped() -> new ?Handle {
     let mut handle = Handle::(.{ id: 42 })
@@ -111,7 +111,7 @@ fn scoped() -> new ?Handle {
 
 -- @case cleanup_cannot_perform_unhandled_ctl compile-fail E0616
 eff Yield { fn step() @ctl -> () }
-type Handle(sub .{ id: int })
+type Handle sub (.{ id: int })
 fn close(ref _resource: Handle) @Yield -> () { Yield::step() }
 fn acquire() -> new Handle { Handle::(.{ id: 42 }) }
 fn scoped() @Yield -> int {
@@ -259,7 +259,7 @@ fn read() -> int {
 
 -- @case defer_requires_covering_handler_before_defer compile-fail E0612
 eff Notify { fn stop() -> () }
-type Handle(sub .{ id: int })
+type Handle sub (.{ id: int })
 fn close(ref _resource: Handle) @Notify -> () { Notify::stop() }
 fn acquire() -> new Handle { Handle::(.{ id: 42 }) }
 fn read() -> int {
@@ -271,7 +271,7 @@ fn read() -> int {
 
 -- @case derive_cannot_open_a_sealed_root compile-fail E0308
 -- @file pkg/secret.ril
-pub type Secret(sub .{ value: int })
+pub type Secret sub (.{ value: int })
 pub let hidden: Secret = Secret::(.{ value: 42 })
 -- @file pkg/main.ril
 use pkg/secret
@@ -283,7 +283,7 @@ fn update() -> Secret::Secret {
 }
 
 -- @case derive_rejects_an_opaque_value_representation compile-fail E0536
-type Scalar(sub int)
+type Scalar sub (int)
 fn update(value: Scalar) -> Scalar {
     derive(value, _) {}
     -- ^ E0536
@@ -419,7 +419,7 @@ fn update() -> []int {
 }
 
 -- @case defer_resource_can_be_observed_and_mutated_by_helpers compile-pass
-type Handle(sub .{ var id: int })
+type Handle sub (.{ var id: int })
 fn close(mut handle: Handle) -> () { handle.id = 0 }
 fn observe(ref handle: Handle) -> int { handle.id }
 fn update(mut handle: Handle) -> () { handle.id += 1 }
@@ -431,7 +431,7 @@ fn work() -> int {
 }
 
 -- @case defer_mutation_satisfies_mut_use compile-pass
-type Handle(sub .{ var id: int })
+type Handle sub (.{ var id: int })
 fn close(mut handle: Handle) -> () { handle.id = 0 }
 fn work() -> () {
     let mut handle = Handle::(.{ id: 42 })
@@ -439,7 +439,7 @@ fn work() -> () {
 }
 
 -- @case defer_read_only_binding_cannot_write compile-fail E0520
-type Handle(sub .{ var id: int })
+type Handle sub (.{ var id: int })
 fn close(ref _handle: Handle) -> () {}
 fn work() -> () {
     let handle = Handle::(.{ id: 42 })
@@ -555,7 +555,7 @@ fn work() -> () {
 }
 
 -- @case defer_mutation_requires_writable_binding compile-fail E0520
-type Handle(sub .{ var id: int })
+type Handle sub (.{ var id: int })
 fn close(mut handle: Handle) -> () { handle.id = 42 }
 fn work() -> () {
     let frozen = Handle::(.{ id: 41 })
@@ -1337,7 +1337,7 @@ type Port(int) |> Between<1, 65535>
 type Span(.{ lo: int, hi: int }) |> ValidSpan
 type Pair(int, int) |> Ordered
 type NonEmptyList<T>([]T) |> NonEmpty
-type NonZeroId(sub int) |> NonZero
+type NonZeroId sub (int) |> NonZero
 
 fn make_nz(x: int) -> new ?NonZeroId {
     if x != 0 { Some(NonZeroId::(x)) } else { None }
@@ -1387,7 +1387,7 @@ fn bad() -> Pair {
 }
 
 -- @case type_invariant_opaque_no_implicit_bypass compile-fail E0301
-type Port(sub int) |> Between<1, 65535>
+type Port sub (int) |> Between<1, 65535>
 fn forge(x: int) -> Port { x }
 -- ^ E0301
 
@@ -1813,7 +1813,7 @@ type NextState = \S: ConnState -> match <S> {
     <Connected> -> <Closed>
     <Closed> -> <never>
 }
-linear type Conn<S: ConnState>(sub int)
+linear type Conn<S: ConnState> sub (int)
 linear type AnyConn {
     Pending(Conn<Disconnected>)
     Live(Conn<Connected>)
@@ -4161,7 +4161,7 @@ type FdFor = \S: ConnState -> match <S> {
     <Disconnected> -> <-1>
     <Connected>    -> <Nat>
 }
-linear type Conn<State: ConnState>(sub .{ fd: FdFor<State> })
+linear type Conn<State: ConnState> sub (.{ fd: FdFor<State> })
 fn open_raw() -> Conn<Disconnected> { Conn::(.{ fd: -1 }) }
 fn main() -> () {
     let _c = open_raw()
@@ -4673,7 +4673,7 @@ fn bad() -> int {
 
 -- @case sealed_sub_effect_single_op_rejected_e0308 compile-fail E0308
 sub SecretMod {
-    pub eff Secret(sub) { fn ping() -> () }
+    pub eff Secret sub { fn ping() -> () }
 }
 fn bad() -> () {
     with SecretMod::Secret::ping = \-> ()
@@ -4683,7 +4683,7 @@ fn bad() -> () {
 
 -- @case sealed_sub_effect_record_handler_rejected_e0308 compile-fail E0308
 sub SecretMod {
-    pub eff Secret(sub) { fn ping() -> () }
+    pub eff Secret sub { fn ping() -> () }
 }
 fn bad() -> () {
     with SecretMod::Secret = .{ ping: \-> () }
@@ -4693,7 +4693,7 @@ fn bad() -> () {
 
 -- @case sealed_sub_effect_via_alias_rejected_e0308 compile-fail E0308
 sub SecretMod {
-    pub eff Secret(sub) { fn ping() -> () }
+    pub eff Secret sub { fn ping() -> () }
 }
 eff Open { fn pong() -> () }
 eff Mixed = SecretMod::Secret + Open
@@ -4730,7 +4730,7 @@ fn bad() -> () {
 
 -- @case zero_op_sealed_ctl_effect_forbids_defer_e0616 compile-fail E0616
 sub Host {
-    pub eff Suspend(sub) @ctl
+    pub eff Suspend sub @ctl
 }
 fn bad(cb: fn() @Host::Suspend -> ()) @Host::Suspend -> () {
     defer cb()
@@ -4738,7 +4738,7 @@ fn bad(cb: fn() @Host::Suspend -> ()) @Host::Suspend -> () {
 }
 
 -- @case zero_op_sealed_ctl_effect_forbids_record_handler_e0623 compile-fail E0623
-eff Suspend(sub) @ctl
+eff Suspend sub @ctl
 fn bad() -> () {
     with Suspend = .{}
     --   ^ E0623

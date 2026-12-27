@@ -181,6 +181,16 @@ impl Checker<'_> {
                 }
             }
             GenericArg::Type(ty_id)
+                if let Some((cid, cspan)) = self.constant_in_type_arg(env.ctx.file, *ty_id) =>
+            {
+                let actual = self.def_type(env, cid, cspan, None, false);
+                if mode == StyleAArgMode::DeduceOnly {
+                    let _ = self.fits(env, &actual, &expected_arg);
+                } else {
+                    self.require(env, cspan, &actual, &expected_arg);
+                }
+            }
+            GenericArg::Type(ty_id)
                 if matches!(self.normalize(&expected_arg), Ty::TypeValue(_)) =>
             {
                 let inner = self.type_expr(env, *ty_id);

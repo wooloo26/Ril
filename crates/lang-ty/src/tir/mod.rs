@@ -444,6 +444,9 @@ pub enum TirPat {
         packed_tuple: bool,
         payload: Vec<TirPatId>,
     },
+    DynamicConstructor {
+        payload: Option<TirPatId>,
+    },
     Tuple(Vec<TirPatId>),
     Slice {
         text: bool,

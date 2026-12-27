@@ -357,6 +357,60 @@ impl Analyzer<'_> {
         }
     }
 
+    pub(super) fn bind_dynamic_constructor(
+        &mut self,
+        args: &BindArgs<'_>,
+        ledger: &mut Ledger,
+        payload: Option<PatternId>,
+        mut value: Datum,
+    ) {
+        let BindArgs {
+            ctx,
+            storage,
+            site,
+            span,
+        } = *args;
+        let linear_destruct =
+            storage.mode == Mode::Plain && self.program.is_must_consume(self.ty(span));
+        if linear_destruct {
+            self.consume_linear(ctx, ledger, &mut value);
+        }
+        let Some(pat_id) = payload else {
+            return;
+        };
+        let pat_span = self.ast(ctx.file).pattern(pat_id).span;
+        let pat_ty = self.ty(pat_span);
+        let mut child = if matches!(pat_ty.erased_base(), Ty::Unit) {
+            Datum::default()
+        } else if matches!(pat_ty.erased_base(), Ty::Tuple(_)) {
+            value
+        } else {
+            self.project_observed(
+                ctx,
+                ledger,
+                &value,
+                (Coordinate::Index("0".to_owned()), Mode::Plain, pat_span),
+            )
+        };
+        if linear_destruct {
+            child.clear_linear();
+            child.transform(&mut |origin| {
+                origin.dependencies.clear();
+            });
+            for root in &mut child.roots {
+                root.region = Region::allocation(pat_span);
+            }
+            if self.program.is_must_consume(pat_ty) {
+                ledger.record_linear(
+                    &mut child,
+                    pat_span,
+                    matches!(pat_ty, Ty::Array(_) | Ty::Map(..)),
+                );
+            }
+        }
+        self.bind(ctx, ledger, pat_id, storage, child, site);
+    }
+
     pub(super) fn bind_constructor(
         &mut self,
         args: &BindArgs<'_>,

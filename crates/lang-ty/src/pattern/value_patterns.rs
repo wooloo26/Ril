@@ -190,6 +190,27 @@ impl Checker<'_> {
                     }
                 }
             }
+            (Pattern::DynamicConstructor { tag, payload, .. }, Value::Tag(vtag, vitems)) => {
+                let mut tag_env = env.clone();
+                tag_env.ctx.phase = crate::check::Phase::MetaValue;
+                let Ok(Value::Str(expected_tag)) = self.evaluate_static(&tag_env, *tag) else {
+                    return Ok(false);
+                };
+                if &expected_tag != vtag {
+                    return Ok(false);
+                }
+                match payload {
+                    None => Ok(vitems.is_empty()),
+                    Some(pat_id) => {
+                        let canonical = match vitems.as_slice() {
+                            [] => Value::Unit,
+                            [one] => one.clone(),
+                            many => Value::Tuple(many.to_vec()),
+                        };
+                        self.value_pattern_at(env, *pat_id, &canonical, bindings, None)
+                    }
+                }
+            }
             (Pattern::Wrap(_, parts), value) => {
                 if parts.is_empty() {
                     return Ok(matches!(value, Value::Unit));

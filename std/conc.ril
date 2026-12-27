@@ -15,18 +15,18 @@ use std/sys
 use std/time
 
 -- Cooperative concurrency capability effect (sealed to `std/conc`).
-pub eff Conc(sub) {
+pub eff Conc sub {
     fn yield_now() @ctl -> ()
 }
 
 -- Lexical structured-concurrency scope handle (passed as `mut s: Scope` to `Conc::scope`).
 meta(Meta::ThreadLocal)
-pub type Scope(sub .{ var id |> U64 })
+pub type Scope sub (.{ var id |> U64 })
 
 -- Scope-managed handle for a spawned task (non-linear: unfinished sibling tasks are
 -- automatically cancelled and unwound LIFO when the enclosing `Conc::scope` exits).
 meta(Meta::Owns<T>)
-pub type Task<T>(pkg I64)
+pub type Task<T> pkg (I64)
 
 -- Outcome of racing two concurrent tasks (`Conc::race`).
 pub type Winner<A, B> {
@@ -147,7 +147,7 @@ pub sub Notify {
     use std/prim::(I64, Sync)
 
     -- Deeply immutable portable notification handle.
-    pub type Handle(pkg I64)
+    pub type Handle pkg (I64)
 
     -- Allocates a new notification primitive initialized at epoch `0`.
     pub fn create() @gc -> Handle
@@ -180,14 +180,20 @@ pub sub Watch {
 
     -- Deeply immutable portable publisher handle.
     meta(Meta::Owns<T>)
-    pub type Tx<T>(sub .{ cell: SyncMod::SharedCell::Cell<Slot<T>>, notify: Super::Notify::Handle })
+    pub type Tx<T> sub (.{
+        cell: SyncMod::SharedCell::Cell<Slot<T>>,
+        notify: Super::Notify::Handle,
+    })
 
     -- Deeply immutable stateless observer handle (freely shared via plain `let`).
     meta(Meta::Owns<T>)
-    pub type Rx<T>(sub .{ cell: SyncMod::SharedCell::Cell<Slot<T>>, notify: Super::Notify::Handle })
+    pub type Rx<T> sub (.{
+        cell: SyncMod::SharedCell::Cell<Slot<T>>,
+        notify: Super::Notify::Handle,
+    })
 
     -- Monotonically increasing snapshot version token returned by `latest` and `changed_since`.
-    pub type Version(sub U62)
+    pub type Version sub (U62)
 
     -- Error returned by `changed_since` after the publisher closes the watch without a newer value.
     pub type ClosedErr {

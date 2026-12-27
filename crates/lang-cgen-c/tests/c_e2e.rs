@@ -959,7 +959,7 @@ use std/sys
 
 pub type Vec2(.{ x: f64, y: f64 })
 
-pub type MotorCtrl(sub .{ var pos: f64, var ticks |> U32 })
+pub type MotorCtrl sub (.{ var pos: f64, var ticks |> U32 })
 
 pub fn motor_init(start_pos: f64) -> new MotorCtrl {
     let z |> U32 = 0
@@ -1642,7 +1642,7 @@ pub fn bad_export(^mut c: Cell) -> () {
 
     // 2. Build v1 plugin (`--unit cdylib`): emits libpolicy.so + policy.h + policy.rili
     let v1_src = r#"
-pub type PolicyState(sub .{ var step_count |> U32, var bias |> I32 })
+pub type PolicyState sub (.{ var step_count |> U32, var bias |> I32 })
 
 pub fn init_state(bias |> I32) -> new PolicyState {
     PolicyState::(.{ step_count: 0, bias })
@@ -1666,7 +1666,7 @@ pub fn steps_taken(ref st: PolicyState) @no(gc, panic, abort, diverge) -> U32 {
     // 3. Compatible v2 plugin: keeps all v1 exports with compatible proofs (even widens input `0..=200`),
     //    changes implementation (`sensor * 2 + bias`), and adds a new export.
     let v2_src = r#"
-pub type PolicyState(sub .{ var step_count |> U32, var bias |> I32 })
+pub type PolicyState sub (.{ var step_count |> U32, var bias |> I32 })
 
 pub fn init_state(bias |> I32) -> new PolicyState {
     PolicyState::(.{ step_count: 0, bias })
@@ -1693,7 +1693,7 @@ pub fn v2_marker() @no(gc, panic, abort, diverge) -> I32 {
 
     // 4. Breaking v3 plugin: narrows `sensor` precondition `0..=100` -> `10..=100` (must fail E0552!).
     let v3_breaking_src = r#"
-pub type PolicyState(sub .{ var step_count |> U32, var bias |> I32 })
+pub type PolicyState sub (.{ var step_count |> U32, var bias |> I32 })
 
 pub fn init_state(bias |> I32) -> new PolicyState {
     PolicyState::(.{ step_count: 0, bias })

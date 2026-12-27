@@ -13,7 +13,7 @@ pub type FileKind {
 }
 
 -- Mutable token cursor (`SharedObject`) enforcing `0 <= pos <= Len<tokens>` via Pack/Unpack.
-pub type TokenCursor(sub .{ tokens: []Token, var pos: int = 0 } |> 0 <= pos && pos <= Len<tokens>)
+pub type TokenCursor sub (.{ tokens: []Token, var pos: int = 0 } |> 0 <= pos && pos <= Len<tokens>)
 
 -- Creates a `TokenCursor` starting at token index `0`.
 pub fn make_cursor(tokens: []Token) -> new TokenCursor {

@@ -647,7 +647,7 @@ pub fn from<T>(val: T, omit_none: bool = false) @gc -> new Value {
         <(..)> -> {
             let mut items: []Value = []
             let _ = (in(let i, 0..Meta::tuple_len(<T>)) -> {
-                StdArray::push(mut items, from<T.(i)>(val.(i), omit_none: omit_none))
+                StdArray::push(mut items, from<T.[i]>(val.[i], omit_none: omit_none))
             })
             Array(items)
         }
@@ -659,8 +659,8 @@ pub fn from<T>(val: T, omit_none: bool = false) @gc -> new Value {
                     let wire_key = meta attr_rename(Meta::field_attrs(<T>, f.key, <Attr>), f.key)
                     let field_omit = type_omit ||
                         meta attr_has_omit_none(Meta::field_attrs(<T>, f.key, <Attr>))
-                    let fval = val.(f.key)
-                    meta match <T.(f.key)> {
+                    let fval = val.[f.key]
+                    meta match <T.[f.key]> {
                         <Patch<let U>> -> {
                             let pv: Patch<U> = fval
                             match pv {
@@ -680,7 +680,7 @@ pub fn from<T>(val: T, omit_none: bool = false) @gc -> new Value {
                                     }
                             }
                         }
-                        _ -> obj[wire_key] = from<T.(f.key)>(fval, omit_none: type_omit)
+                        _ -> obj[wire_key] = from<T.[f.key]>(fval, omit_none: type_omit)
                     }
                 }
             } }
@@ -689,8 +689,8 @@ pub fn from<T>(val: T, omit_none: bool = false) @gc -> new Value {
         <.{ .. }> -> {
             let mut obj: [str: Value] = [:]
             let _ = .{ in(let f, Meta::fields(<T>)) -> (f.key): {
-                let fval = val.(f.key)
-                meta match <T.(f.key)> {
+                let fval = val.[f.key]
+                meta match <T.[f.key]> {
                     <Patch<let U>> -> {
                         let pv: Patch<U> = fval
                         match pv {
@@ -709,7 +709,7 @@ pub fn from<T>(val: T, omit_none: bool = false) @gc -> new Value {
                                 }
                         }
                     }
-                    _ -> obj[f.key] = from<T.(f.key)>(fval, omit_none: omit_none)
+                    _ -> obj[f.key] = from<T.[f.key]>(fval, omit_none: omit_none)
                 }
             } }
             Object(obj)
@@ -725,7 +725,7 @@ pub fn from<T>(val: T, omit_none: bool = false) @gc -> new Value {
                     meta if c.arity == 0 {
                         Str(wire_tag)
                     } else {
-                        Object([wire_tag: from<T.(c.tag)>(payload, omit_none: omit_none)])
+                        Object([wire_tag: from<T.[c.tag]>(payload, omit_none: omit_none)])
                     }
                 }
         _ -> meta Meta::compile_error("Json::from does not support this type")
@@ -768,8 +768,8 @@ fn check_unknown_keys(obj: [str: Value], via allowed: []str, path: str) -> new !
     Ok()
 }
 
-fn tuple_at<P |> Meta::TupleTarget>(tup: P, meta idx: int |> Meta::KeyOf<P>) -> P.(idx) {
-    tup.(idx)
+fn tuple_at<P |> Meta::TupleTarget>(tup: P, meta idx: int |> Meta::KeyOf<P>) -> P.[idx] {
+    tup.[idx]
 }
 
 fn wrap_sum_payload<T |> Meta::SumTarget, Payload>(
@@ -899,7 +899,7 @@ fn from_value_at<T>(val: Value, path: str, strict: bool) -> new !<T, str> {
                         let Some(elem_val) = items?[i] else {
                             return Err("{path}[{i}]: missing tuple element")
                         }
-                        from_value_at<T.(i)>(elem_val, "{path}[{i}]", strict)?
+                        from_value_at<T.[i]>(elem_val, "{path}[{i}]", strict)?
                     })
                     Ok(tup)
                 }
@@ -930,13 +930,13 @@ fn from_value_at<T>(val: Value, path: str, strict: bool) -> new !<T, str> {
                                         )
                                 }
                             } else {
-                                decode_missing_field<T.(f.key)>(field_path)?
+                                decode_missing_field<T.[f.key]>(field_path)?
                             }
                         } else {
                             let aliases = meta attr_aliases(Meta::field_attrs(<T>, f.key, <Attr>))
                             match lookup_field(obj, wire_key, aliases) {
                                 Some(field_val) ->
-                                    from_value_at<T.(f.key)>(field_val, field_path, strict)?
+                                    from_value_at<T.[f.key]>(field_val, field_path, strict)?
                                 None ->
                                     meta if f.has_default {
                                         match meta Meta::default_value(<T>, f.key) {
@@ -945,7 +945,7 @@ fn from_value_at<T>(val: Value, path: str, strict: bool) -> new !<T, str> {
                                                 return Err("{field_path}: missing default value")
                                         }
                                     } else {
-                                        decode_missing_field<T.(f.key)>(field_path)?
+                                        decode_missing_field<T.[f.key]>(field_path)?
                                     }
                             }
                         }
@@ -965,8 +965,8 @@ fn from_value_at<T>(val: Value, path: str, strict: bool) -> new !<T, str> {
                         let field_path = "{path}.{f.key}"
                         match obj?[f.key] {
                             Some(field_val) ->
-                                from_value_at<T.(f.key)>(field_val, field_path, strict)?
-                            None -> decode_missing_field<T.(f.key)>(field_path)?
+                                from_value_at<T.[f.key]>(field_val, field_path, strict)?
+                            None -> decode_missing_field<T.[f.key]>(field_path)?
                         }
                     } }
                     Ok(raw)
@@ -989,8 +989,8 @@ fn from_value_at<T>(val: Value, path: str, strict: bool) -> new !<T, str> {
                         len(obj) == 1 &&
                         let Some(payload_val) = obj?[wire_tag] {
                         let field_path = "{path}.{wire_tag}"
-                        let payload = from_value_at<T.(c.tag)>(payload_val, field_path, strict)?
-                        return wrap_sum_payload<T, T.(c.tag)>(c.tag, c.arity, payload, field_path)
+                        let payload = from_value_at<T.[c.tag]>(payload_val, field_path, strict)?
+                        return wrap_sum_payload<T, T.[c.tag]>(c.tag, c.arity, payload, field_path)
                     }
                 }
             } }

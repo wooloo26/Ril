@@ -1177,6 +1177,11 @@ impl Checker<'_> {
                         }
                     }
                 }
+                syntax::Pattern::DynamicConstructor {
+                    payload: Some(p), ..
+                } => {
+                    walk(checker, file, *p, out);
+                }
                 syntax::Pattern::Constructor(_, Some(args)) | syntax::Pattern::Wrap(_, args) => {
                     for &p in args {
                         walk(checker, file, p, out);

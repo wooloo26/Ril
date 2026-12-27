@@ -90,11 +90,11 @@ fn check_rt() -> bool { align_up(5000) == 8192 }
 -- @case keyof_alias_unfolding compile-pass
 type FieldName = \k: T |> Meta::FieldKey, T -> Meta::KeyOf<k, T>
 type FieldKeyAlias<T> = str |> Meta::KeyOf<T>
-fn get_any<T: .{ .. }>(rec: T, meta key: str |> FieldName<T>) -> T.(key) {
-    rec.(key)
+fn get_any<T: .{ .. }>(rec: T, meta key: str |> FieldName<T>) -> T.[key] {
+    rec.[key]
 }
-fn get_by_alias<T: .{ .. }>(rec: T, meta key |> FieldKeyAlias<T>) -> T.(key) {
-    rec.(key)
+fn get_by_alias<T: .{ .. }>(rec: T, meta key |> FieldKeyAlias<T>) -> T.[key] {
+    rec.[key]
 }
 fn check_keyof_alias() -> bool {
     get_any(.{ id: 7, name: "ok" }, "id") == 7 && get_by_alias(.{ id: 7, name: "ok" }, "name") == "ok"
@@ -121,7 +121,7 @@ fn ok() -> bool {
 
 -- @case user_opaque_forbids_eq compile-fail E0327
 meta(Meta::Opaque)
-type Handle(sub int)
+type Handle sub (int)
 fn bad(a: Handle, b: Handle) -> bool {
     a == b
     -- ^ E0327
@@ -129,7 +129,7 @@ fn bad(a: Handle, b: Handle) -> bool {
 
 -- @case user_no_borrow_forbids_ref compile-fail E0401
 meta(Meta::NoBorrow)
-linear type Ticket(sub int)
+linear type Ticket sub (int)
 fn bad(ref t: Ticket) -> () {
     --     ^ E0401
     let _ = t
@@ -137,7 +137,7 @@ fn bad(ref t: Ticket) -> () {
 
 -- @case sealed_phantom_handle_stays_invariant compile-fail E0301
 sub Phantom {
-    pub type Boxed<T>(sub int)
+    pub type Boxed<T> sub (int)
     pub fn make<T>() -> Boxed<T> { Boxed::(0) }
 }
 fn bad() -> Phantom::Boxed<int> {
@@ -242,15 +242,15 @@ meta fn evaluate() -> int {
 meta let _ = Meta::assert(evaluate() == 12)
 
 -- @case meta_key_specializes_projection_and_rejects_unknown_coordinate compile-fail E0323
-fn read<T: .{ .. }>(via item: T, meta key: str |> Meta::KeyOf<T>) -> infer T.(key) {
-    item.(key)
+fn read<T: .{ .. }>(via item: T, meta key: str |> Meta::KeyOf<T>) -> infer T.[key] {
+    item.[key]
 }
 fn bad() -> int { read(.{ size: 2 }, "missing") }
 -- ^ E0323
 
 -- @case projection_meta_argument_must_be_static compile-fail E0814
-fn read<T: .{ .. }>(via item: T, meta key: str |> Meta::KeyOf<T>) -> infer T.(key) {
-    item.(key)
+fn read<T: .{ .. }>(via item: T, meta key: str |> Meta::KeyOf<T>) -> infer T.[key] {
+    item.[key]
 }
 fn bad(key: str) -> int { read(.{ size: 2 }, key) }
 -- ^ E0814
@@ -261,7 +261,7 @@ meta fn select_fields(fields: []Meta::Field, keys: []str) -> new []Meta::Field {
 }
 type Select = \T: .{ .. }, keys: []str -> {
     let chosen = select_fields(Meta::fields(<T>), keys)
-    <.{ in(let f, chosen) -> f.slot f.access (f.key): T.(f.key) }>
+    <.{ in(let f, chosen) -> f.slot f.access (f.key): T.[f.key] }>
 }
 type Model = .{ id: int, var title: str, mut rows: []int }
 type Patch = Select<Model, ["title", "rows"]>
@@ -277,7 +277,7 @@ type Invalid = .{ in(let key, ["key", "key"]) -> (key): int }
 
 -- @case static_inspection_obeys_opaque_boundaries_in_nested_values compile-pass unit=lib
 -- @file pkg/secret.ril
-pub type Token(sub int)
+pub type Token sub (int)
 pub meta fn token(value: int) -> Token { Token::(value) }
 pub meta fn inside() -> str { String::repr(token(42)) }
 -- @file pkg/main.ril
@@ -336,7 +336,7 @@ fn spin(meta n: int) -> int {
 fn start() -> int { spin(0) }
 
 -- @case inferred_type_values_keep_opaque_declaration_identity compile-fail E0301
-type Weight(sub int)
+type Weight sub (int)
 fn read(meta kind: Type<Weight>) -> int { if kind == <Weight> { 42 } else { 0 } }
 fn invalid() -> int { read(<int>) }
 -- ^ E0301
@@ -461,7 +461,7 @@ meta fn select_fields(fields: []Meta::Field, keys: []str) -> new []Meta::Field {
 }
 type Select = \T: .{ .. }, keys: []str -> {
     let chosen = select_fields(Meta::fields(<T>), keys)
-    <.{ in(let f, chosen) -> f.slot f.access (f.key): T.(f.key) }>
+    <.{ in(let f, chosen) -> f.slot f.access (f.key): T.[f.key] }>
 }
 type Box = \T -> <.{ value: T }>
 type Model = .{ id: int, var title: str, mut rows: []int }
@@ -475,8 +475,8 @@ meta let _ = Meta::assert(<CheckedModel> == <Model>)
 fn make_box(p |> Between<1, 65535>) -> new BoxedPort {
     .{ value: p }
 }
-fn read_piped<T: .{ .. }>(via item: T, meta key: T |> Meta::FieldKey |> Meta::KeyOf<T>) -> infer T.(key) {
-    item.(key)
+fn read_piped<T: .{ .. }>(via item: T, meta key: T |> Meta::FieldKey |> Meta::KeyOf<T>) -> infer T.[key] {
+    item.[key]
 }
 fn use_read_piped() -> int {
     let p: Model |> Select<["id"]> = .{ id: 42 }
@@ -523,7 +523,7 @@ fn bad<T>(x: T) -> int {
 }
 
 -- @case opaque_value_wrapper_and_aliased_variant_ctfe compile-pass
-type Weight(sub int)
+type Weight sub (int)
 type Shape { Circle(int); Square(int) }
 meta fn make_a() -> Weight { Weight::(1) }
 meta fn make_b() -> Weight { Weight::(1) }
@@ -583,7 +583,7 @@ type IsDirectThunk = \F -> match <F> {
 
 type JoinOut = \T: .{ .. } -> {
     let keys = Meta::field_keys(<T>)
-    <.{ in(let k, keys) -> (k): ReturnOf<T.(k)> }>
+    <.{ in(let k, keys) -> (k): ReturnOf<T.[k]> }>
 }
 
 type OkOf = \F -> match <F> {
@@ -593,7 +593,7 @@ type OkOf = \F -> match <F> {
 
 type TryJoinOut = \T: .{ .. } -> {
     let keys = Meta::field_keys(<T>)
-    <.{ in(let k, keys) -> (k): OkOf<T.(k)> }>
+    <.{ in(let k, keys) -> (k): OkOf<T.[k]> }>
 }
 
 type Tasks = .{
@@ -857,7 +857,7 @@ fn main() -> () {
 -- @case mapped_tuple_type_and_value_synthesis run-pass
 type Triple = (in(let _, 0..3) -> int)
 type Empty = (in(let _, 0..0) -> int)
-type Mirrored<T |> Meta::TupleTarget> = (in(let i, 0..Meta::tuple_len(<T>)) -> T.(i))
+type Mirrored<T |> Meta::TupleTarget> = (in(let i, 0..Meta::tuple_len(<T>)) -> T.[i])
 
 meta let _ = Meta::assert(<Triple> == <(int, int, int)>)
 meta let _ = Meta::assert(<Empty> == <()>)
@@ -1287,7 +1287,7 @@ fn main() -> () {
 
 -- @case explicit_key_mapped_record_renaming_ranges_and_meta_map_comp run-pass
 type User = .{ var id: int, name: str }
-type Renamed<T: .{ .. }> = .{ in(let f, Meta::fields(<T>)) -> f.slot ("raw_{f.key}"): T.(f.key) }
+type Renamed<T: .{ .. }> = .{ in(let f, Meta::fields(<T>)) -> f.slot ("raw_{f.key}"): T.[f.key] }
 type Indexed = .{ in(let i, 0..3) -> ("f{i}"): int }
 meta let _ = Meta::assert(<Renamed<User>> == <.{ var raw_id: int, raw_name: str }>)
 meta let _ = Meta::assert(<Indexed> == <.{ f0: int, f1: int, f2: int }>)
@@ -1298,7 +1298,7 @@ fn main() -> () {
     let idx: Indexed = .{ in(let i, 0..3) -> ("f{i}"): i * 10 }
     assert(idx.f0 == 0 && idx.f1 == 10 && idx.f2 == 20)
     let u = User.{ id: 7, name: "ada" }
-    let r: Renamed<User> = .{ in(let f, Meta::fields(<User>)) -> ("raw_{f.key}"): u.(f.key) }
+    let r: Renamed<User> = .{ in(let f, Meta::fields(<User>)) -> ("raw_{f.key}"): u.[f.key] }
     assert(r.raw_id == 7 && r.raw_name == "ada")
 }
 
@@ -1317,7 +1317,7 @@ type NumFor = \S: ConnState -> match <S> {
     <Connected>    -> <int>
 }
 
-linear type Conn<State: ConnState>(sub .{ fd: FdFor<State> })
+linear type Conn<State: ConnState> sub (.{ fd: FdFor<State> })
 type FdWrap<State: ConnState>(FdFor<State>)
 type NumBox<State: ConnState>(.{ val: NumFor<State> })
 type ConnMsg<State: ConnState> {
@@ -1369,7 +1369,7 @@ type FdFor = \S: ConnState -> match <S> {
     <Disconnected> -> <-1>
     <Connected>    -> <Nat>
 }
-linear type Conn<State: ConnState>(sub .{ fd: FdFor<State> })
+linear type Conn<State: ConnState> sub (.{ fd: FdFor<State> })
 fn bad_disc() -> Conn<Disconnected> { Conn::(.{ fd: 0 }) }
 fn main() -> () {
     let Conn::(_) = bad_disc()
@@ -1383,7 +1383,7 @@ type FdFor = \S: ConnState -> match <S> {
     <Disconnected> -> <-1>
     <Connected>    -> <Nat>
 }
-linear type Conn<State: ConnState>(sub .{ fd: FdFor<State> })
+linear type Conn<State: ConnState> sub (.{ fd: FdFor<State> })
 fn bad_conn() -> Conn<Connected> { Conn::(.{ fd: -1 }) }
 fn main() -> () {
     let Conn::(_) = bad_conn()
@@ -1402,7 +1402,7 @@ fn main() -> () {
     let _: FdWrap<Disconnected> = FdWrap::(0)
 }
 
--- @case json_object_rejects_non_record_e0358 compile-fail E0358
+-- @case json_object_rejects_non_record_e0301 compile-fail E0301
 use std/json
 fn bad() -> new Json::Value {
     Json::object([1, 2, 3])
@@ -1417,14 +1417,14 @@ meta let _ = Meta::assert(
 
 -- @case meta_eff_ops_rejects_sealed_effect_e0308 compile-fail E0308
 sub SecretMod {
-    pub eff Secret(sub) { fn ping() -> () }
+    pub eff Secret sub { fn ping() -> () }
 }
 meta let OPS = Meta::eff_ops(SecretMod::Secret)
 --                           ^ E0308
 
 -- @case meta_eff_ops_rejects_sealed_leaf_in_alias_e0308 compile-fail E0308
 sub SecretMod {
-    pub eff Secret(sub) { fn ping() -> () }
+    pub eff Secret sub { fn ping() -> () }
 }
 eff Open { fn pong() -> () }
 eff Mixed = SecretMod::Secret + Open
@@ -1435,14 +1435,14 @@ meta let OPS = Meta::eff_ops(Mixed)
 use std/ffi
 
 meta(Meta::ThreadLocal)
-type MyLocal(sub I64)
+type MyLocal sub (I64)
 
 meta(Meta::Owns<T>)
-type MyHandle<T>(sub I64)
+type MyHandle<T> sub (I64)
 
 sub Secret {
     use std/ffi
-    pub type Leak(sub Ffi::Handle)
+    pub type Leak sub (Ffi::Handle)
 }
 
 meta let _ = Meta::assert(Meta::is_thread_local(<MyLocal>))
@@ -1455,7 +1455,7 @@ meta let _ = Meta::assert(Meta::size_of(<MyHandle<int>>) == 8)
 -- @case meta_owns_rejects_concrete_type_arg_e0708 compile-fail E0708
 meta(Meta::Owns<int>)
 --   ^ E0708
-type BadOwns(sub I64)
+type BadOwns sub (I64)
 
 -- @case platform_targets_gates_user_fn_and_prunes_dead_branch compile-pass
 use std/platform
@@ -1488,3 +1488,34 @@ use std/platform
 meta(Platform::Targets::(["wasm"]))
 --   ^ E0911
 fn bad_target() -> int { 1 }
+
+-- @case two_class_lexer_const_in_sized_array_and_generic_arg compile-pass
+meta let MAX_LEN: int = 3
+meta let LO: int = 1
+meta let HI: int = 5
+
+type Bounded<n: int> = [n]int
+
+fn take_const_sized(xs: [MAX_LEN]int, ys: Bounded<MAX_LEN>, k |> Between<LO, HI>) -> int {
+    meta let idx = 0
+    xs[idx] + ys[2] + k
+}
+
+-- @case user_static_check_sealed_pattern_emits_e0308 compile-fail E0308
+sub Vault {
+    pub type Secret sub (.{ code: int })
+}
+
+type HasInnerRecord = \T -> match <T> {
+    <_::(.{ .. })> -> true
+    _ -> false
+}
+
+fn inspect<T |> HasInnerRecord>(x: T) -> () {
+    let _ = x
+}
+
+fn bad(s: Vault::Secret) -> () {
+    inspect(s)
+    -- ^ E0308
+}

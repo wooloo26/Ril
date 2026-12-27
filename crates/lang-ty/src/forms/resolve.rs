@@ -47,35 +47,75 @@ impl Checker<'_> {
                 out
             }
             Type::Array(mode, item) => {
-                // If `[Name]T` has a `mode_path` resolving to a range type alias (e.g. `[Nat]T`, `[Positive]T`),
-                // dispatch it as a range-length array `[lo..hi]T` instead of a storage-mode array!
+                // If `[Name]T` has a `mode_path` resolving to a range type alias (e.g. `[Nat]T`, `[Positive]T`)
+                // or a compile-time `Constant` (e.g. `[MAX]T`), dispatch it as a length-refined array!
                 if let Some(mpath) = &mode.mode_path
                     && !mode.bind_mode
                     && let Some(mid) = self.resolve(mpath.span)
-                    && self.hir.definition(mid).kind == DefinitionKind::Type
                 {
-                    let len_ty = self.named_type(env, mpath);
-                    if let Ty::Refined(base, refs) = &len_ty
-                        && **base == Ty::Int
-                        && let Some(TypeRefinement::IntRange { lo, hi, inclusive }) = refs.first()
-                    {
-                        let prev_domain = std::mem::replace(&mut env.flags.allow_domain, false);
-                        let elem = self.type_expr(env, *item);
-                        env.flags.allow_domain = prev_domain;
-                        return Ty::Refined(
-                            Box::new(Ty::Array(Box::new(Member {
-                                ty: elem,
-                                mode: crate::MemberMode {
-                                    variable: false,
-                                    mode: Mode::Plain,
-                                },
-                            }))),
-                            vec![TypeRefinement::ArrayLen {
-                                lo: lo.clone(),
-                                hi: hi.clone(),
-                                inclusive: *inclusive,
-                            }],
-                        );
+                    match self.hir.definition(mid).kind {
+                        DefinitionKind::Type => {
+                            let len_ty = self.named_type(env, mpath);
+                            if let Ty::Refined(base, refs) = &len_ty
+                                && **base == Ty::Int
+                                && let Some(TypeRefinement::IntRange { lo, hi, inclusive }) =
+                                    refs.first()
+                            {
+                                let prev_domain =
+                                    std::mem::replace(&mut env.flags.allow_domain, false);
+                                let elem = self.type_expr(env, *item);
+                                env.flags.allow_domain = prev_domain;
+                                return Ty::Refined(
+                                    Box::new(Ty::Array(Box::new(Member {
+                                        ty: elem,
+                                        mode: crate::MemberMode {
+                                            variable: false,
+                                            mode: Mode::Plain,
+                                        },
+                                    }))),
+                                    vec![TypeRefinement::ArrayLen {
+                                        lo: lo.clone(),
+                                        hi: hi.clone(),
+                                        inclusive: *inclusive,
+                                    }],
+                                );
+                            }
+                        }
+                        DefinitionKind::Constant => {
+                            let prev_domain = std::mem::replace(&mut env.flags.allow_domain, false);
+                            let elem = self.type_expr(env, *item);
+                            env.flags.allow_domain = prev_domain;
+                            let bound = match self.eval_constant_def(env, mid, mpath.span) {
+                                Some(Value::Int(n))
+                                    if let Some(c) = num_traits::ToPrimitive::to_i128(&n) =>
+                                {
+                                    if c < 0 {
+                                        self.error(
+                                            Code::E0323,
+                                            mpath.span,
+                                            "array length must be non-negative",
+                                        );
+                                    }
+                                    BoundExpr::Const(c)
+                                }
+                                _ => BoundExpr::Place(Place::local(mid), 0),
+                            };
+                            return Ty::Refined(
+                                Box::new(Ty::Array(Box::new(Member {
+                                    ty: elem,
+                                    mode: crate::MemberMode {
+                                        variable: false,
+                                        mode: Mode::Plain,
+                                    },
+                                }))),
+                                vec![TypeRefinement::ArrayLen {
+                                    lo: Some(bound.clone()),
+                                    hi: Some(bound),
+                                    inclusive: true,
+                                }],
+                            );
+                        }
+                        _ => {}
                     }
                 }
                 let prev_domain = std::mem::replace(&mut env.flags.allow_domain, false);
@@ -1039,13 +1079,21 @@ impl Checker<'_> {
                 local.ctx.phase = Phase::TypeEval;
                 local.ctx.caller_scope = Some(env.effective_scope());
                 local.ctx.error_span = Some(call_span);
-                let value = if local.flags.shadow {
+                let prev_sealed = std::mem::replace(&mut self.sealed_type_match_hit, false);
+                let raw_eval = if local.flags.shadow {
                     None
                 } else {
-                    match self.evaluate_static(&local, *body) {
-                        Err(crate::eval::Signal::Dependent(_)) if has_unresolved => None,
-                        other => self.finish_eval_unrecorded(call_span, other, true),
+                    Some(self.evaluate_static(&local, *body))
+                };
+                let hit_sealed = std::mem::replace(&mut self.sealed_type_match_hit, prev_sealed);
+                let value = match raw_eval {
+                    None => None,
+                    Some(Err(crate::eval::Signal::Dependent(_))) if has_unresolved => None,
+                    Some(Err(crate::eval::Signal::CompileError { .. })) if hit_sealed => {
+                        self.error(Code::E0308, call_span, "type representation is sealed");
+                        None
                     }
+                    Some(other) => self.finish_eval_unrecorded(call_span, other, true),
                 };
                 self.guards.stack.pop();
                 match value {
@@ -1745,6 +1793,8 @@ impl Checker<'_> {
                             hi: end,
                             inclusive,
                         })
+                    } else if let Some((cid, _)) = self.constant_in_type_arg(env.ctx.file, *ty_id) {
+                        Some(crate::ProofAstArg::ConstDef(cid))
                     } else {
                         self.unapplied_type_fn_in_type_arg(env.ctx.file, *ty_id)
                             .map(|(id, _)| crate::ProofAstArg::TypeFnRef(id))

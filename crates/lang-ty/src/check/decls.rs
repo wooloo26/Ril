@@ -894,7 +894,7 @@ impl Checker<'_> {
                     }
                     &mut env_meta
                 } else {
-                    env
+                    &mut *env
                 };
                 let (expect, guard_skip) = if let Some(ty) = ty {
                     self.reject_colon_refinement(local, *ty);
@@ -1032,6 +1032,7 @@ impl Checker<'_> {
                         );
                     }
                 }
+                let mut meta_binding_val: Option<(DefinitionId, Value)> = None;
                 if inferred.contains_type_fn() && (*is_meta || local.ctx.phase == Phase::Runtime) {
                     self.error(
                         Code::E0810,
@@ -1052,8 +1053,14 @@ impl Checker<'_> {
                         node.span,
                         "callable or resource cannot escape a static root",
                     );
-                } else if *is_meta && let Some(value) = value {
-                    self.eval_root(local, *value, true);
+                } else if *is_meta
+                    && let Some(value) = value
+                    && let Some(val) = self.eval_root(local, *value, true)
+                    && let syntax::Pattern::Binding(_, name) =
+                        &self.ast(local.ctx.file).pattern(*pattern).value
+                    && let Some(id) = self.resolve(name.span)
+                {
+                    meta_binding_val = Some((id, val));
                 }
                 self.pattern(local, *pattern, &inferred);
                 self.seed_binding_proofs(local, *pattern, *value, storage.variable);
@@ -1118,6 +1125,15 @@ impl Checker<'_> {
                     && self.hir.definition(definition).kind == DefinitionKind::Local
                 {
                     self.guards.schemes.insert(definition);
+                }
+                if *is_meta {
+                    let updated_dbm = local.flow.refinements.dbm.clone();
+                    env.flow.refinements.dbm = updated_dbm;
+                    if let Some((id, val)) = meta_binding_val {
+                        env.generics_mut()
+                            .values
+                            .insert(id, crate::GenericValue::Data(val));
+                    }
                 }
             }
             StmtKind::Expr(expr) => {
@@ -2986,6 +3002,11 @@ impl Checker<'_> {
                 for &item in items {
                     self.collect_pattern_defs(env, item, out);
                 }
+            }
+            syntax::Pattern::DynamicConstructor {
+                payload: Some(p), ..
+            } => {
+                self.collect_pattern_defs(env, *p, out);
             }
             syntax::Pattern::Constructor(_, Some(items)) => {
                 for &item in items {

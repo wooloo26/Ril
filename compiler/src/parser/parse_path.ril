@@ -131,9 +131,7 @@ pkg fn parse_storage(allow_paths: bool) @Parser -> new !<Storage, Diagnostic> {
 
 fn is_mapped_mode_ident() @Parser -> bool {
     match State::current().kind {
-        | Kind::Ident(IdentKind::Value)
-        | Kind::Ident(IdentKind::Pascal)
-        | Kind::Ident(IdentKind::Constant) -> true
+        Kind::Ident(IdentKind::Value) | Kind::Ident(IdentKind::Pascal) -> true
         _ -> false
     }
 }
@@ -415,9 +413,7 @@ pkg fn parse_type_storage(
     let mode_path = match {
         allow_bracket_mode && mode == Mode::Plain && cur_k == Kind::Ident(IdentKind::Pascal) &&
             next_is_bracket_follow -> Some(parse_path(Angle::NoAngle, false)?)
-        !allow_bracket_mode && mode == Mode::Plain &&
-            (cur_k == Kind::Ident(IdentKind::Pascal) ||
-                cur_k == Kind::Ident(IdentKind::Constant)) -> {
+        !allow_bracket_mode && mode == Mode::Plain && cur_k == Kind::Ident(IdentKind::Pascal) -> {
             let cp = State::checkpoint()
             match parse_path(Angle::NoAngle, false) {
                 Ok(path) -> {
@@ -559,8 +555,7 @@ fn path_last_is_value_or_const(path: Path) -> bool {
     if n == 0 {
         return false
     }
-    let wk = Token::word_kind(path.segments[n - 1].name.value)
-    wk == Some(Word::Value) || wk == Some(Word::Constant)
+    Token::word_kind(path.segments[n - 1].name.value) == Some(Word::Value)
 }
 
 fn can_also_be_type_value_expr(id: TypeId) @Parser -> bool {
@@ -810,7 +805,6 @@ fn try_parse_type_generic_arg() @Parser -> new ?GenericArg {
     let cp = State::checkpoint()
     let cur_k = State::current().kind
     if cur_k != Kind::Ident(IdentKind::Value) &&
-        cur_k != Kind::Ident(IdentKind::Constant) &&
         let Ok(ty) = Ty::parse_ty() &&
         !is_likely_value_expr_type(ty) {
         State::skip_lines()

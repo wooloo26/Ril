@@ -48,7 +48,7 @@ pub fn concat(a: str, b: str) @gc -> str {
 }
 
 -- Mutable incremental string builder backed by a chunk list.
-pub type Builder(sub .{ mut chunks: []str })
+pub type Builder sub (.{ mut chunks: []str })
 
 -- Creates an empty `String::Builder`.
 pub fn builder() @gc -> new Builder {

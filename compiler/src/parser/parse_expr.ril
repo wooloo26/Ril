@@ -473,11 +473,11 @@ fn all_ascii_digits(s: str) -> bool {
 }
 
 pkg fn parse_members(type_member: bool) @Parser -> new !<(Member, ?Member), Diagnostic> {
-    if State::at_kind(Kind::LeftParen) {
-        let _ = State::open_delim("(", ")", Layout::List)?
+    if State::at_kind(Kind::LeftBracket) {
+        let _ = State::open_delim("[", "]", Layout::List)?
         let expr = parse_expr()?
         State::skip_lines()
-        State::close_delim(")")?
+        State::close_delim("]")?
         return Ok(Member::Computed(expr), None)
     }
     if State::at_kind(Kind::Int) {
@@ -561,9 +561,7 @@ fn parse_atom(context: ExprContext) @Parser -> new !<ExprId, Diagnostic> {
             Kind::Keyword(Kw::In) -> parse_in_expr()?
             Kind::StringStart -> return parse_string()
             _ if is_literal_kind(k) -> Expr::LiteralExpr(parse_literal()?)
-            | Kind::Ident(IdentKind::Pascal)
-            | Kind::Ident(IdentKind::Constant)
-            | Kind::Ident(IdentKind::Value) ->
+            Kind::Ident(IdentKind::Pascal) | Kind::Ident(IdentKind::Value) ->
                 Expr::PathExpr(ParsePath::parse_path(Angle::ExprAngle, false)?)
             _ -> return Err(State::unexpected("expected static expression"))
         }
@@ -663,10 +661,7 @@ fn parse_atom_fallback() @Parser -> new !<Expr, Diagnostic> {
                 State::cur_span(),
                 "'let' is only valid as a statement or at top level of a condition chain separated by '&&'",
             ))
-        | Kind::Ident(IdentKind::Pascal)
-        | Kind::Ident(IdentKind::Constant)
-        | Kind::Ident(IdentKind::Value)
-        | Kind::Primitive(_) -> {
+        Kind::Ident(IdentKind::Pascal) | Kind::Ident(IdentKind::Value) | Kind::Primitive(_) -> {
             let path = ParsePath::parse_path(Angle::ExprAngle, true)?
             if State::is_text("::") && State::next_text() == "(" {
                 if !State::tight_text("::") {

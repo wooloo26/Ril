@@ -57,7 +57,7 @@ fn preserves_strings_tight_nominals_and_operators() -> () {
         "type UserId(int)",
         "type Point(int, int)",
         "type User(.{{ id: int }})",
-        "type Conn<S>(sub .{{ fd: int }})",
+        "type Conn<S> sub (.{{ fd: int }})",
         "type Cursor(.{{ data: bytes, sub var pos: int = 0 }})",
         "type Secret sub {{",
         "    A",
@@ -443,8 +443,8 @@ fn tuple_destructuring_collapses_sticky_trailing_comma_and_recur_wraps_cleanly()
     Testing::eq(fmt_idempotent(long_recur), expected_long_recur)
 
     let unified_comps = lines([
-        "type Select<T, fs> = .{{ in(let f, fs) -> f.slot f.access (f.key): T.(f.key) }}",
-        "type MutSlot<T, fs> = .{{ in(let f, fs) -> f.slot mut (f.key): T.(f.key) }}",
+        "type Select<T, fs> = .{{ in(let f, fs) -> f.slot f.access (f.key): T.[f.key] }}",
+        "type MutSlot<T, fs> = .{{ in(let f, fs) -> f.slot mut (f.key): T.[f.key] }}",
         "type PlainMap<K> = .{{ in(let k, K) -> (k): int }}",
         "type Tup<K> = (in(let k, K) -> int)",
         "fn comps(xs: []int) -> () {{",

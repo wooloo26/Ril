@@ -372,10 +372,7 @@ impl Parser<'_> {
                 Some(self.path(Angle::None, false)?)
             } else if !allow_bracket_mode
                 && mode == Mode::Plain
-                && matches!(
-                    self.current().kind,
-                    Kind::Ident(IdentKind::Pascal | IdentKind::Constant)
-                )
+                && matches!(self.current().kind, Kind::Ident(IdentKind::Pascal))
             {
                 let cp = self.checkpoint();
                 if let Ok(path) = self.path(Angle::None, false)
@@ -610,10 +607,8 @@ impl Parser<'_> {
                     self.rollback(ty_cp);
                 }
             }
-        } else if !matches!(
-            self.current().kind,
-            Kind::Ident(IdentKind::Value | IdentKind::Constant)
-        ) && let Ok(ty) = self.ty()
+        } else if !matches!(self.current().kind, Kind::Ident(IdentKind::Value))
+            && let Ok(ty) = self.ty()
             && !self.is_likely_value_expr_type(ty)
         {
             self.skip_lines();
@@ -700,7 +695,7 @@ impl Parser<'_> {
         }
         if !matches!(
             self.current().kind,
-            Kind::Ident(IdentKind::Value | IdentKind::Pascal | IdentKind::Constant)
+            Kind::Ident(IdentKind::Value | IdentKind::Pascal)
         ) {
             return Ok(storage);
         }
@@ -724,7 +719,7 @@ impl Parser<'_> {
             storage.mode_span = ms2;
         } else if matches!(
             self.current().kind,
-            Kind::Ident(IdentKind::Value | IdentKind::Pascal | IdentKind::Constant)
+            Kind::Ident(IdentKind::Value | IdentKind::Pascal)
         ) {
             let e2_span = self.current().span;
             let e2 = self.mapped_mode_expr()?;
@@ -774,7 +769,7 @@ impl Parser<'_> {
             }
             if !matches!(
                 self.current().kind,
-                Kind::Ident(IdentKind::Value | IdentKind::Pascal | IdentKind::Constant)
+                Kind::Ident(IdentKind::Value | IdentKind::Pascal)
             ) {
                 break;
             }
@@ -826,10 +821,7 @@ impl Parser<'_> {
             Type::Literal(_) | Type::StaticExpr(_) | Type::Range { .. } => true,
             Type::MappedTuple { elem, .. } => self.is_likely_value_expr_type(*elem),
             Type::Named(path) => path.segments.last().is_some_and(|seg| {
-                matches!(
-                    crate::lexer::word_kind(&seg.name.value),
-                    Some(Word::Value | Word::Constant)
-                )
+                matches!(crate::lexer::word_kind(&seg.name.value), Some(Word::Value))
             }),
             Type::Project { base, .. } => self.is_likely_value_expr_type(*base),
             Type::Tuple(items) => {

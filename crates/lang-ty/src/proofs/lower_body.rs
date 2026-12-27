@@ -219,7 +219,7 @@ impl Checker<'_> {
                 {
                     let is_never_fn = matches!(
                         self.hir.intrinsic(id),
-                        Some(Intrinsic::CompileErrorCode | Intrinsic::Panic)
+                        Some(Intrinsic::CompileError | Intrinsic::Panic)
                     ) || self.hir.definition(id).stmt.is_some_and(|stmt| {
                         let def_file = self.hir.definition(id).name.span.file;
                         matches!(
@@ -258,6 +258,31 @@ impl Checker<'_> {
                 Some(self.lower_tf_arg_with_types(file, *expr, locals, type_bindings, stack)?),
             ),
             syntax::GenericArg::Type(ty_id) => {
+                if let Some((cid, _)) = self.constant_in_type_arg(file, *ty_id)
+                    && let Some(val) = self.static_constant_value(cid)
+                {
+                    match val {
+                        crate::Value::Int(n) => {
+                            if let Some(c) = num_traits::ToPrimitive::to_i128(n) {
+                                return Ok(Some(TfLocal::Lin(LinExpr::Const(c))));
+                            }
+                        }
+                        crate::Value::Bool(b) => {
+                            return Ok(Some(TfLocal::Pred(if *b {
+                                ProofPred::True
+                            } else {
+                                ProofPred::False
+                            })));
+                        }
+                        crate::Value::Str(s) => {
+                            return Ok(Some(TfLocal::Const(KeyConst::Str(s.as_str().into()))));
+                        }
+                        crate::Value::F64(f) => {
+                            return Ok(Some(TfLocal::Const(KeyConst::F64(*f))));
+                        }
+                        _ => {}
+                    }
+                }
                 if let Some((sub_id, _)) = self.unapplied_type_fn_in_type_arg(file, *ty_id) {
                     return Ok(Some(TfLocal::TypeFnRef(sub_id)));
                 }

@@ -97,6 +97,31 @@ impl Builder<'_, '_> {
                     _ => self.test_parts_split(before, *rest, after, value, yes, no)?,
                 }
             }
+            TirPat::DynamicConstructor { payload } => {
+                let (tag, arity) = self.global.typed.eval_dynamic_variant_info(
+                    node.span,
+                    &self.statics,
+                    &self.types,
+                )?;
+                let test = self.is_tag(value, &tag, arity == 0);
+                let Some(pat) = *payload else {
+                    self.terminate(Terminator::Branch {
+                        condition: test,
+                        yes,
+                        no,
+                    });
+                    return Ok(());
+                };
+                let entry = self.block(0);
+                self.terminate(Terminator::Branch {
+                    condition: test,
+                    yes: entry,
+                    no,
+                });
+                self.current = Some(entry);
+                let payload_reg = self.load_canonical_sum_payload(value, arity);
+                self.test_pattern(pat, payload_reg, yes, no)?;
+            }
             TirPat::Constructor {
                 tag,
                 is_unit_ctor,
@@ -260,6 +285,22 @@ impl Builder<'_, '_> {
             _ => return Err(self.unsupported(node.span, "this match pattern")),
         }
         Ok(())
+    }
+
+    pub(super) fn load_canonical_sum_payload(&mut self, value: Register, arity: usize) -> Register {
+        if arity == 0 {
+            self.unit()
+        } else if arity == 1 {
+            let key = self.integer("0");
+            self.runtime(RuntimeOp::Load, vec![value, key])
+        } else {
+            let mut elems = Vec::with_capacity(arity);
+            for index in 0..arity {
+                let key = self.integer(&index.to_string());
+                elems.push(self.runtime(RuntimeOp::Load, vec![value, key]));
+            }
+            self.build_tuple(elems)
+        }
     }
 
     pub(super) fn test_parts(
@@ -481,6 +522,16 @@ impl Builder<'_, '_> {
                     _ => self.bind_parts_split(before, *rest, after, value)?,
                 }
             }
+            TirPat::DynamicConstructor { payload: Some(pat) } => {
+                let (_, arity) = self.global.typed.eval_dynamic_variant_info(
+                    node.span,
+                    &self.statics,
+                    &self.types,
+                )?;
+                let payload_reg = self.load_canonical_sum_payload(value, arity);
+                self.bind(*pat, payload_reg)?;
+            }
+            TirPat::DynamicConstructor { payload: None } => {}
             TirPat::Constructor {
                 packed_tuple,
                 payload,

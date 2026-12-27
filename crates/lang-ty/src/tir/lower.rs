@@ -1097,6 +1097,9 @@ impl<'a> TirLowerer<'a> {
                     Err(_) => TirPat::Wildcard,
                 }
             }
+            Pattern::DynamicConstructor { payload, .. } => TirPat::DynamicConstructor {
+                payload: payload.map(|p| self.lower_pat(file, p)),
+            },
             Pattern::Wrap(_, items) => {
                 let (before, rest, after) = ast.slice_parts(items);
                 TirPat::Wrap {

@@ -8,7 +8,7 @@ use pkg/spans
 use pkg/token::(Kind, Kw, Token)
 
 -- Deeply immutable indexed view of non-newline, non-EOF code tokens with precomputed bracket matching.
-pub let type TokenIndex(sub .{
+pub let type TokenIndex sub (.{
     code_tokens: []Token,
     starts: []int,
     matching_close: []int,

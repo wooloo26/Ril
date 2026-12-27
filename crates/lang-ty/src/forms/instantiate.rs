@@ -358,6 +358,9 @@ impl Checker<'_> {
                     });
                     if expects_type_value {
                         Some(Value::Type(Box::new(self.type_expr(env, *ty))))
+                    } else if let Some((cid, cspan)) = self.constant_in_type_arg(env.ctx.file, *ty)
+                    {
+                        self.eval_constant_def(env, cid, cspan)
                     } else {
                         None
                     }
@@ -1399,13 +1402,21 @@ impl Checker<'_> {
             )
         });
         self.guards.stack.push(check);
-        let result = if local.flags.shadow {
+        let prev_sealed = std::mem::replace(&mut self.sealed_type_match_hit, false);
+        let raw_eval = if local.flags.shadow {
             None
         } else {
-            match self.evaluate_static(local, body) {
-                Err(crate::eval::Signal::Dependent(_)) if has_unresolved => None,
-                other => self.finish_eval_unrecorded(call_span, other, true),
+            Some(self.evaluate_static(local, body))
+        };
+        let hit_sealed = std::mem::replace(&mut self.sealed_type_match_hit, prev_sealed);
+        let result = match raw_eval {
+            None => None,
+            Some(Err(crate::eval::Signal::Dependent(_))) if has_unresolved => None,
+            Some(Err(crate::eval::Signal::CompileError { .. })) if hit_sealed => {
+                self.error(Code::E0308, call_span, "type representation is sealed");
+                None
             }
+            Some(other) => self.finish_eval_unrecorded(call_span, other, true),
         };
         self.guards.stack.pop();
         let Some(result) = result else { return };
@@ -1414,7 +1425,11 @@ impl Checker<'_> {
             }
             (GenericValue::Type(_), Value::Bool(true)) => {}
             (GenericValue::Type(_), Value::Type(_) | Value::Bool(false)) => {
-                self.error(Code::E0301, span, "type rejected by static check");
+                if hit_sealed {
+                    self.error(Code::E0308, span, "type representation is sealed");
+                } else {
+                    self.error(Code::E0301, span, "type rejected by static check");
+                }
             }
             (GenericValue::Type(_), _) => {
                 self.error(

@@ -42,7 +42,7 @@ impl Parser<'_> {
                 | Kind::RawString
                 | Kind::Bytes
                 | Kind::RawBytes => Expr::Literal(self.literal()?),
-                Kind::Ident(IdentKind::Pascal | IdentKind::Constant | IdentKind::Value) => {
+                Kind::Ident(IdentKind::Pascal | IdentKind::Value) => {
                     let path = self.path(Angle::Expression, false)?;
                     Expr::Path(path)
                 }
@@ -297,8 +297,7 @@ impl Parser<'_> {
                         "'let' is only valid as a statement or at top level of a condition chain separated by '&&'",
                     ));
                 }
-                Kind::Ident(IdentKind::Pascal | IdentKind::Constant | IdentKind::Value)
-                | Kind::Primitive(_) => {
+                Kind::Ident(IdentKind::Pascal | IdentKind::Value) | Kind::Primitive(_) => {
                     let path = self.path(Angle::Expression, true)?;
                     if self.is("::") && self.next_text() == "(" {
                         if !self.tight("::") {

@@ -7,7 +7,6 @@ use pkg/spans
 pub type Word {
     Value
     Pascal
-    Constant
     Wildcard
     Keyword
     Primitive
@@ -17,7 +16,6 @@ pub type Word {
 pub type IdentKind {
     Value
     Pascal
-    Constant
     Wildcard
 }
 
@@ -180,7 +178,6 @@ pub fn ident_as_word(ident: IdentKind) -> Word {
     match ident {
         IdentKind::Value -> Word::Value
         IdentKind::Pascal -> Word::Pascal
-        IdentKind::Constant -> Word::Constant
         IdentKind::Wildcard -> Word::Wildcard
     }
 }
@@ -338,33 +335,10 @@ pub fn word_kind(word: str) -> new ?Word {
     if is_ascii_lower(first) || first == '_' {
         return Some(Word::Value)
     }
-    if !is_ascii_upper(first) {
-        return None
-    }
-    let (has_lower, has_underscore, upper_count) = recur
-        0..n as i,
-        false as lo,
-        false as us,
-        0 as uc,
-    {
-        let b = raw[i]
-        recur(
-            i + 1,
-            lo || is_ascii_lower(b),
-            us || b == '_',
-            if is_ascii_upper(b) { uc + 1 } else { uc },
-        )
-    } else {
-        (lo, us, uc)
-    }
-    if n == 1 || has_lower {
+    if is_ascii_upper(first) {
         return Some(Word::Pascal)
     }
-    if has_underscore || upper_count >= 2 {
-        Some(Word::Constant)
-    } else {
-        Some(Word::Pascal)
-    }
+    None
 }
 
 fn all_lower_or_digit_parts(raw: bytes, start |> Nat) -> bool {
@@ -386,29 +360,25 @@ fn all_lower_or_digit_parts(raw: bytes, start |> Nat) -> bool {
     }
 }
 
-fn is_canonical_constant(raw: bytes) -> bool {
+-- Checks whether `word` follows `SCREAMING_SNAKE_CASE` convention for top-level constants.
+pub fn is_canonical_constant(word: str) -> bool {
+    let raw = String::encode_utf8(word)
     let n = len(raw)
-    if n <= 1 || !is_ascii_upper(raw[0]) {
+    if n == 0 || !is_ascii_upper(raw[0]) {
         return false
     }
-    let (ok, has_us, uppers) = recur 0..n as i, true as need_char, false as us, 0 as uc {
+    recur 0..n as i, true as need_char {
         let b = raw[i]
         match {
             b == '_' -> {
-                if need_char {
-                    (false, us, uc)
-                } else {
-                    recur(i + 1, true, true, uc)
-                }
+                if need_char { false } else { recur(i + 1, true) }
             }
-            is_ascii_upper(b) -> recur(i + 1, false, us, uc + 1)
-            is_ascii_digit(b) -> recur(i: i + 1, need_char: false)
-            _ -> (false, us, uc)
+            is_ascii_upper(b) || is_ascii_digit(b) -> recur(i + 1, false)
+            _ -> false
         }
     } else {
-        (!need_char, us, uc)
+        !need_char
     }
-    ok && (has_us || uppers >= 2)
 }
 
 fn is_canonical_pascal(raw: bytes) -> bool {
@@ -416,29 +386,14 @@ fn is_canonical_pascal(raw: bytes) -> bool {
     if n == 0 || !is_ascii_upper(raw[0]) {
         return false
     }
-    if n == 1 {
-        return true
-    }
-    recur 0..n as i, false as prev_upper, false as seen_lower, 0 as upper_count {
+    recur 0..n as i {
         let b = raw[i]
-        match {
-            is_ascii_upper(b) -> {
-                if prev_upper {
-                    false
-                } else {
-                    recur(i + 1, true, seen_lower, upper_count + 1)
-                }
-            }
-            is_ascii_lower(b) || is_ascii_digit(b) -> recur(
-                i + 1,
-                false,
-                seen_lower || is_ascii_lower(b),
-                upper_count,
-            )
-            _ -> false
+        if is_ascii_upper(b) || is_ascii_lower(b) || is_ascii_digit(b) {
+            recur(i + 1)
         }
+        false
     } else {
-        seen_lower || upper_count == 1
+        true
     }
 }
 
@@ -450,7 +405,6 @@ pub fn is_canonical_word(word: str, kind: Word) -> bool {
             let start = if len(raw) > 0 && raw[0] == '_' { 1 } else { 0 }
             all_lower_or_digit_parts(raw, start)
         }
-        Word::Constant -> is_canonical_constant(raw)
         Word::Pascal -> is_canonical_pascal(raw)
         Word::Wildcard | Word::Keyword | Word::Primitive -> true
     }
@@ -585,7 +539,6 @@ pub fn kind_name(kind: Kind) -> str {
         Kind::Primitive(p) -> "Primitive({prim_as_str(p)})"
         Kind::Ident(IdentKind::Value) -> "Ident(Value)"
         Kind::Ident(IdentKind::Pascal) -> "Ident(Pascal)"
-        Kind::Ident(IdentKind::Constant) -> "Ident(Constant)"
         Kind::Ident(IdentKind::Wildcard) -> "Ident(Wildcard)"
         Kind::Bool -> "Bool"
         Kind::Int -> "Int"

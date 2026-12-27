@@ -388,7 +388,7 @@ fn k_iface_no_ctl_params_and_opaque_must_consume_survive_separate_compilation() 
     use lang_source::diag::Code;
 
     let source = br#"
-pub linear type Token(sub .{ k: Ctl<fn() -> ()> })
+pub linear type Token sub (.{ k: Ctl<fn() -> ()> })
 pub fn make_token(k: Ctl<fn() -> ()>) -> Token { Token::(.{ k }) }
 pub fn consume_token(t: Token) -> () {
     let Token::(.{ k }) = t
@@ -781,12 +781,12 @@ fn sealed_portability_and_flat_layout_survive_separate_compilation() {
 use std/ffi
 use std/meta
 
-pub type Leak(sub Ffi::Handle)
+pub type Leak sub (Ffi::Handle)
 
 meta(Meta::Owns<T>)
-pub type Handle<T>(sub I64)
+pub type Handle<T> sub (I64)
 
-pub type OpaqueFlat(sub .{ x |> U32, y |> U32 })
+pub type OpaqueFlat sub (.{ x |> U32, y |> U32 })
 
 pub fn check_portable<T |> Meta::Portable>(_x: T) -> () {}
 "#;

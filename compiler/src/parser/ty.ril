@@ -441,16 +441,10 @@ fn parse_bracket_type(pattern: bool) @Parser -> new !<TypeNode, Diagnostic> {
                 if State::is_text("]") {
                     State::commit(cp)
                     let segs = path.segments
-                    let n = len(segs)
                     let has_args = ParsePath::path_has_generic_args(segs)
-                    let last_is_pascal = if n > 0 {
-                        Token::word_kind(segs[n - 1].name.value) == Some(Word::Pascal)
-                    } else {
-                        false
-                    }
                     State::close_delim("]")?
                     let elem = parse_type_prefix(pattern)?
-                    if has_args || !last_is_pascal {
+                    if has_args {
                         let expr = Parser::add_expr(
                             path.span,
                             Expr::PathExpr(path),

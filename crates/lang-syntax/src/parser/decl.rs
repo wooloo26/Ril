@@ -728,7 +728,7 @@ impl Parser<'_> {
             | Kind::RawString
             | Kind::Bytes
             | Kind::RawBytes
-            | Kind::Ident(IdentKind::Pascal | IdentKind::Constant) => true,
+            | Kind::Ident(IdentKind::Pascal) => true,
             Kind::Ident(IdentKind::Value) => {
                 if contextual_type_modifier_at(self.tokens, self.file.text(), self.pos).is_some() {
                     return false;
@@ -1011,8 +1011,7 @@ impl Parser<'_> {
                 }
                 let effect = matches!(
                     self.current().kind,
-                    Kind::Ident(IdentKind::Value | IdentKind::Pascal | IdentKind::Constant)
-                        | Kind::Primitive(_)
+                    Kind::Ident(IdentKind::Value | IdentKind::Pascal) | Kind::Primitive(_)
                 );
                 if effect && self.current().tight_left {
                     let path = self.path(Angle::Type, true)?;
@@ -1262,8 +1261,7 @@ impl Parser<'_> {
                 Vec::new(),
                 None,
             )
-        } else if self.is("{") || (matches!(self.text(), "sub" | "pkg") && self.next_text() == "{")
-        {
+        } else if self.is("{") || matches!(self.text(), "sub" | "pkg") {
             let body_start = self.current().span;
             let rep_vis = if self.eat("sub") {
                 crate::syntax::RepVisibility::Sub
@@ -1272,90 +1270,76 @@ impl Parser<'_> {
             } else {
                 crate::syntax::RepVisibility::Transparent
             };
-            self.open("{", "}", Layout::Block)?;
-            let mut variants = Vec::new();
-            self.separators();
-            while !self.is("}") {
-                let attrs = self.attributes()?;
-                let variant = if self.eat("..") {
-                    Variant::Spread(self.ty()?)
-                } else {
-                    let name = self.name(Some(Word::Pascal), false)?;
-                    let payload = if self.tight("(") {
-                        let opening = self.open("(", ")", Layout::List)?;
-                        let mut fields = self.list(")", Self::ty)?;
-                        if fields.is_empty() {
-                            fields.push(
-                                self.ast
-                                    .add_ty(opening.join(self.last), crate::syntax::Type::Unit),
-                            );
-                        }
-                        Some(fields)
+            if self.is("{") {
+                self.open("{", "}", Layout::Block)?;
+                let mut variants = Vec::new();
+                self.separators();
+                while !self.is("}") {
+                    let attrs = self.attributes()?;
+                    let variant = if self.eat("..") {
+                        Variant::Spread(self.ty()?)
                     } else {
-                        None
+                        let name = self.name(Some(Word::Pascal), false)?;
+                        let payload = if self.tight("(") {
+                            let opening = self.open("(", ")", Layout::List)?;
+                            let mut fields = self.list(")", Self::ty)?;
+                            if fields.is_empty() {
+                                fields.push(
+                                    self.ast
+                                        .add_ty(opening.join(self.last), crate::syntax::Type::Unit),
+                                );
+                            }
+                            Some(fields)
+                        } else {
+                            None
+                        };
+                        if matches!(self.text(), "@" | "&") {
+                            return Err(self.error(
+                                Code::E0332,
+                                self.current().span,
+                                "variant payload cannot have effect or state clauses",
+                            ));
+                        }
+                        Variant::Constructor {
+                            name,
+                            payload,
+                            attrs,
+                        }
                     };
-                    if matches!(self.text(), "@" | "&") {
-                        return Err(self.error(
-                            Code::E0332,
-                            self.current().span,
-                            "variant payload cannot have effect or state clauses",
-                        ));
+                    variants.push(variant);
+                    if !self.separators() {
+                        break;
                     }
-                    Variant::Constructor {
-                        name,
-                        payload,
-                        attrs,
-                    }
-                };
-                variants.push(variant);
-                if !self.separators() {
-                    break;
                 }
-            }
-            self.close("}")?;
-            let sum_body_span = body_start.join(self.last);
-            if self.is("|>") {
-                return Err(self.error(
-                    Code::E0120,
-                    self.current().span,
-                    "sum types cannot carry static invariants",
-                ));
-            }
-            (
-                TypeKind::Alias,
-                rep_vis,
-                TypeDefinition::Sum(variants),
-                Vec::new(),
-                Some(sum_body_span),
-            )
-        } else if self.tight("(") {
-            let opening = self.open("(", ")", Layout::List)?;
-            self.skip_lines();
-            let rep_vis = if self.eat("sub") {
-                crate::syntax::RepVisibility::Sub
-            } else if self.eat("pkg") {
-                crate::syntax::RepVisibility::Package
-            } else {
-                crate::syntax::RepVisibility::Transparent
-            };
-            self.skip_lines();
-            if self.is(")") {
-                self.close(")")?;
-                let full_span = opening.join(self.last);
+                self.close("}")?;
+                let sum_body_span = body_start.join(self.last);
+                if self.is("|>") {
+                    return Err(self.error(
+                        Code::E0120,
+                        self.current().span,
+                        "sum types cannot carry static invariants",
+                    ));
+                }
+                (
+                    TypeKind::Alias,
+                    rep_vis,
+                    TypeDefinition::Sum(variants),
+                    Vec::new(),
+                    Some(sum_body_span),
+                )
+            } else if self.is("(") {
+                self.parse_nominal_payload(body_start, rep_vis, is_linear)?
+            } else if matches!(self.current().kind, Kind::Newline | Kind::Eof)
+                || matches!(self.text(), ";" | "}")
+            {
+                let full_span = body_start;
                 match rep_vis {
                     crate::syntax::RepVisibility::Sub => {
                         if self.kind != FileKind::Interface {
                             return Err(self.error(
                                 Code::E0120,
                                 full_span,
-                                "bodyless sealed '(sub)' type declarations are only permitted in interface files",
-                            ));
-                        }
-                        if self.is("|>") {
-                            return Err(self.error(
-                                Code::E0120,
-                                self.current().span,
-                                "bodyless sealed types cannot carry static invariants",
+                                "bodyless sealed 'sub' type declarations are only permitted in interface files",
                             ));
                         }
                         (
@@ -1370,127 +1354,31 @@ impl Parser<'_> {
                         return Err(self.error(
                             Code::E0120,
                             full_span,
-                            "bodyless sealed type must use '(sub)', not '(pkg)'",
+                            "bodyless sealed type must use 'sub', not 'pkg'",
                         ));
                     }
-                    crate::syntax::RepVisibility::Transparent => {
-                        return Err(self.error(
-                            Code::E0120,
-                            full_span,
-                            "empty nominal payload; omit parentheses for a unit nominal type",
-                        ));
-                    }
+                    crate::syntax::RepVisibility::Transparent => unreachable!(),
                 }
+            } else if self.is("|>") {
+                return Err(self.error(
+                    Code::E0120,
+                    self.current().span,
+                    "bodyless sealed types cannot carry static invariants",
+                ));
             } else {
-                let mut elements = self.list(")", |p| {
-                    if matches!(p.text(), "@" | "&") {
-                        return Err(p.error(
-                            if p.is("@") { Code::E0330 } else { Code::E0331 },
-                            p.current().span,
-                            "effect and state clauses cannot be used as data representations",
-                        ));
-                    }
-                    let storage_span = p.current().span;
-                    let storage = p.storage(false)?;
-                    let allow_field_vis = rep_vis == crate::syntax::RepVisibility::Transparent
-                        && storage.is_plain()
-                        && p.is(".{");
-                    let prev_allow = p.allow_record_field_vis;
-                    p.allow_record_field_vis = allow_field_vis;
-                    let ty_res = p.ty();
-                    p.allow_record_field_vis = prev_allow;
-                    let ty = ty_res?;
-                    if matches!(p.text(), "@" | "&") {
-                        return Err(p.error(
-                            Code::E0333,
-                            p.current().span,
-                            "element effect/state belongs on a callable type",
-                        ));
-                    }
-                    if p.is("|") {
-                        return Err(p.error(
-                            Code::E0318,
-                            p.current().span,
-                            "untagged union is not a data type",
-                        ));
-                    }
-                    Ok((storage_span, storage, ty))
-                })?;
-                let full_span = opening.join(self.last);
-                let ty = match elements.len() {
-                    0 => {
-                        return Err(self.error(
-                            Code::E0120,
-                            full_span,
-                            "empty nominal payload; omit parentheses for a unit nominal type",
-                        ));
-                    }
-                    1 => {
-                        let (storage_span, storage, only) = elements
-                            .pop()
-                            .unwrap_or_else(|| lang_source::ice!("missing nominal payload"));
-                        if !storage.is_plain() {
-                            return Err(self.error(
-                                Code::E0356,
-                                storage_span,
-                                "single nominal payload cannot carry a member storage mode",
-                            ));
-                        }
-                        only
-                    }
-                    _ => {
-                        // Multi-element tuple payloads cannot carry field-level visibility.
-                        for &(_, _, elem_ty) in &elements {
-                            if let crate::syntax::Type::Record { fields, .. } =
-                                &self.ast.ty(elem_ty).value
-                            {
-                                for f in fields {
-                                    if f.visibility != crate::syntax::RepVisibility::Transparent {
-                                        return Err(self.error(
-                                            Code::E0120,
-                                            f.name.span,
-                                            "field visibility 'sub'/'pkg' is only allowed on root fields of a nominal record type",
-                                        ));
-                                    }
-                                }
-                            }
-                        }
-                        let tuple = elements
-                            .into_iter()
-                            .map(|(_, storage, ty)| (storage, ty))
-                            .collect();
-                        self.ast
-                            .add_ty(full_span, crate::syntax::Type::Tuple(tuple))
-                    }
-                };
-                if matches!(self.text(), "@" | "&") {
-                    return Err(self.error(
-                        Code::E0613,
-                        self.current().span,
-                        "type declaration cannot carry effect or state clauses",
-                    ));
-                }
-                let pipe_span = self.is("|>").then(|| self.current().span);
-                let (refined_ty, guards) = self.parse_guarded_type_slot(Some(ty))?;
-                let ty = refined_ty.unwrap_or(ty);
-                if is_linear && (pipe_span.is_some() || !guards.is_empty()) {
-                    return Err(self.error(
-                        Code::E0120,
-                        pipe_span
-                            .or_else(|| guards.first().map(|g| g.span))
-                            .unwrap_or(self.last),
-                        "linear types cannot carry static invariants",
-                    ));
-                }
-                let full_body_span = opening.join(self.last);
-                (
-                    TypeKind::Nominal,
-                    rep_vis,
-                    TypeDefinition::Data(ty),
-                    guards,
-                    Some(full_body_span),
-                )
+                return Err(self.error(
+                    Code::E0120,
+                    self.current().span,
+                    "expected '(...)' or '{ ... }' after 'sub'/'pkg' in sealed type declaration",
+                ));
             }
+        } else if self.tight("(") {
+            let body_start = self.current().span;
+            self.parse_nominal_payload(
+                body_start,
+                crate::syntax::RepVisibility::Transparent,
+                is_linear,
+            )?
         } else if self.is("|>") {
             return Err(self.error(
                 Code::E0120,
@@ -1534,6 +1422,136 @@ impl Parser<'_> {
         })
     }
 
+    #[allow(clippy::type_complexity)]
+    fn parse_nominal_payload(
+        &mut self,
+        body_start: lang_source::span::Span,
+        rep_vis: crate::syntax::RepVisibility,
+        is_linear: bool,
+    ) -> Result<(
+        TypeKind,
+        crate::syntax::RepVisibility,
+        TypeDefinition,
+        Vec<crate::syntax::Path>,
+        Option<lang_source::span::Span>,
+    )> {
+        let opening = self.open("(", ")", Layout::List)?;
+        self.skip_lines();
+        if matches!(self.text(), "sub" | "pkg") {
+            return Err(self.error(
+                Code::E0120,
+                self.current().span,
+                "write 'sub'/'pkg' outside the parentheses, e.g. 'type Name sub (...)'",
+            ));
+        }
+        let mut elements = self.list(")", |p| {
+            if matches!(p.text(), "@" | "&") {
+                return Err(p.error(
+                    if p.is("@") { Code::E0330 } else { Code::E0331 },
+                    p.current().span,
+                    "effect and state clauses cannot be used as data representations",
+                ));
+            }
+            let storage_span = p.current().span;
+            let storage = p.storage(false)?;
+            let allow_field_vis = rep_vis == crate::syntax::RepVisibility::Transparent
+                && storage.is_plain()
+                && p.is(".{");
+            let prev_allow = p.allow_record_field_vis;
+            p.allow_record_field_vis = allow_field_vis;
+            let ty_res = p.ty();
+            p.allow_record_field_vis = prev_allow;
+            let ty = ty_res?;
+            if matches!(p.text(), "@" | "&") {
+                return Err(p.error(
+                    Code::E0333,
+                    p.current().span,
+                    "element effect/state belongs on a callable type",
+                ));
+            }
+            if p.is("|") {
+                return Err(p.error(
+                    Code::E0318,
+                    p.current().span,
+                    "untagged union is not a data type",
+                ));
+            }
+            Ok((storage_span, storage, ty))
+        })?;
+        let paren_span = opening.join(self.last);
+        let ty = match elements.len() {
+            0 => {
+                return Err(self.error(
+                    Code::E0120,
+                    paren_span,
+                    "empty nominal payload; omit parentheses for a unit nominal type",
+                ));
+            }
+            1 => {
+                let (storage_span, storage, only) = elements
+                    .pop()
+                    .unwrap_or_else(|| lang_source::ice!("missing nominal payload"));
+                if !storage.is_plain() {
+                    return Err(self.error(
+                        Code::E0356,
+                        storage_span,
+                        "single nominal payload cannot carry a member storage mode",
+                    ));
+                }
+                only
+            }
+            _ => {
+                for &(_, _, elem_ty) in &elements {
+                    if let crate::syntax::Type::Record { fields, .. } = &self.ast.ty(elem_ty).value
+                    {
+                        for f in fields {
+                            if f.visibility != crate::syntax::RepVisibility::Transparent {
+                                return Err(self.error(
+                                    Code::E0120,
+                                    f.name.span,
+                                    "field visibility 'sub'/'pkg' is only allowed on root fields of a nominal record type",
+                                ));
+                            }
+                        }
+                    }
+                }
+                let tuple = elements
+                    .into_iter()
+                    .map(|(_, storage, ty)| (storage, ty))
+                    .collect();
+                self.ast
+                    .add_ty(paren_span, crate::syntax::Type::Tuple(tuple))
+            }
+        };
+        if matches!(self.text(), "@" | "&") {
+            return Err(self.error(
+                Code::E0613,
+                self.current().span,
+                "type declaration cannot carry effect or state clauses",
+            ));
+        }
+        let pipe_span = self.is("|>").then(|| self.current().span);
+        let (refined_ty, guards) = self.parse_guarded_type_slot(Some(ty))?;
+        let ty = refined_ty.unwrap_or(ty);
+        if is_linear && (pipe_span.is_some() || !guards.is_empty()) {
+            return Err(self.error(
+                Code::E0120,
+                pipe_span
+                    .or_else(|| guards.first().map(|g| g.span))
+                    .unwrap_or(self.last),
+                "linear types cannot carry static invariants",
+            ));
+        }
+        let full_body_span = body_start.join(self.last);
+        Ok((
+            TypeKind::Nominal,
+            rep_vis,
+            TypeDefinition::Data(ty),
+            guards,
+            Some(full_body_span),
+        ))
+    }
+
     fn data_type_definition(&mut self) -> Result<TypeDefinition> {
         if matches!(self.text(), "@" | "&") {
             return Err(self.error(
@@ -1559,10 +1577,7 @@ impl Parser<'_> {
 
     fn parse_forbid_item(&mut self) -> Result<crate::syntax::Path> {
         let tok = self.current();
-        if !matches!(
-            tok.kind,
-            Kind::Ident(IdentKind::Value | IdentKind::Pascal | IdentKind::Constant)
-        ) {
+        if !matches!(tok.kind, Kind::Ident(IdentKind::Value | IdentKind::Pascal)) {
             return Err(self.error(
                 Code::E0120,
                 tok.span,
@@ -1624,23 +1639,10 @@ impl Parser<'_> {
         self.require("eff")?;
         let name = self.name(Some(Word::Pascal), false)?;
         let generics = self.generics()?;
-        let rep_vis = if self.tight("(") {
-            self.open("(", ")", Layout::List)?;
-            self.skip_lines();
-            let vis = if self.eat("sub") {
-                crate::syntax::RepVisibility::Sub
-            } else if self.eat("pkg") {
-                crate::syntax::RepVisibility::Package
-            } else {
-                return Err(self.error(
-                    Code::E0120,
-                    self.current().span,
-                    "expected 'sub' or 'pkg' inside sealed effect declaration",
-                ));
-            };
-            self.skip_lines();
-            self.close(")")?;
-            vis
+        let rep_vis = if self.eat("sub") {
+            crate::syntax::RepVisibility::Sub
+        } else if self.eat("pkg") {
+            crate::syntax::RepVisibility::Package
         } else {
             crate::syntax::RepVisibility::Transparent
         };
@@ -1661,7 +1663,7 @@ impl Parser<'_> {
                 return Err(self.error(
                     Code::E0120,
                     self.last,
-                    "effect aliases cannot be sealed with '(sub)' or '(pkg)'",
+                    "effect aliases cannot be sealed with 'sub' or 'pkg'",
                 ));
             }
             if is_ctl {
@@ -1689,10 +1691,7 @@ impl Parser<'_> {
                     ));
                 }
                 let tok = self.current();
-                if !matches!(
-                    tok.kind,
-                    Kind::Ident(IdentKind::Value | IdentKind::Pascal | IdentKind::Constant)
-                ) {
+                if !matches!(tok.kind, Kind::Ident(IdentKind::Value | IdentKind::Pascal)) {
                     return Err(self.error(
                         Code::E0120,
                         tok.span,
@@ -1995,7 +1994,7 @@ impl Parser<'_> {
         self.require("use")?;
         let (path_raw, path_span) = self.parse_plain_string_spec("declarative resource path")?;
         self.require("as")?;
-        let name = self.name(Some(Word::Constant), false)?;
+        let name = self.name(Some(Word::Pascal), false)?;
         self.require(":")?;
         let kind = match self.text() {
             "str" => {
@@ -2042,11 +2041,7 @@ impl Parser<'_> {
         }
         let pattern = if variable || is_meta {
             let name = if is_meta {
-                let role = match self.current().kind {
-                    Kind::Ident(IdentKind::Value) => Some(Word::Value),
-                    _ => Some(Word::Constant),
-                };
-                self.name(role, true)?
+                self.name(None, true)?
             } else {
                 self.name(Some(Word::Value), true)?
             };
@@ -2057,15 +2052,6 @@ impl Parser<'_> {
             };
             self.ast.add_pattern(name.span, kind)
         } else {
-            if matches!(self.current().kind, Kind::Ident(IdentKind::Constant))
-                && !self.lookahead_is_range_pattern()
-            {
-                return Err(self.error(
-                    Code::E0101,
-                    self.current().span,
-                    "plain binding requires a value name",
-                ));
-            }
             self.pattern(false)?
         };
         let (mut ty, mut guards, guard_pipe_span) = if self.eat(":") {

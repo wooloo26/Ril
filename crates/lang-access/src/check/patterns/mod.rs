@@ -40,6 +40,9 @@ impl Analyzer<'_> {
             Pattern::Constructor(_, payload) => {
                 self.bind_constructor(&args, ledger, payload.as_deref(), value);
             }
+            Pattern::DynamicConstructor { payload, .. } => {
+                self.bind_dynamic_constructor(&args, ledger, *payload, value);
+            }
             Pattern::Record { fields, rest } => {
                 self.bind_record(&args, ledger, fields, rest, value);
             }
@@ -134,6 +137,9 @@ impl Analyzer<'_> {
                 .unwrap_or(&[])
                 .iter()
                 .any(|&item| Self::pattern_has_binding(ast, item)),
+            Pattern::DynamicConstructor { payload, .. } => {
+                payload.is_some_and(|p| Self::pattern_has_binding(ast, p))
+            }
             Pattern::Record { fields, rest } => {
                 rest.binding().is_some()
                     || fields.iter().any(|field| {

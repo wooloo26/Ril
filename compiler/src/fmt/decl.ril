@@ -374,7 +374,7 @@ pkg fn print_type_decl(vis: DocId, td: TypeDecl, stmt_span: Span) @Fmt -> DocId 
 
     match td.definition {
         TypeDefinition::Unit -> ()
-        TypeDefinition::Sealed -> Array::push(mut parts, Context::text("(sub)"))
+        TypeDefinition::Sealed -> Array::push(mut parts, Context::text(" sub"))
         TypeDefinition::BuiltinFunction(params, ret_id) -> {
             if len(params) > 0 {
                 let gen_limit = Tokens::find_angle_close(
@@ -480,7 +480,9 @@ fn print_type_data_def(
     } else {
         td.name.span.end
     }
-    let rep_prefix = Options::map(Ids::rep_as_str(td.rep_vis), \s -> "{s} ")
+    if let Some(vis_str) = Ids::rep_as_str(td.rep_vis) {
+        Array::push(mut parts, Context::text(" {vis_str} "))
+    }
     let ty_val = Arena::ty(Fmt::ast(), ty_id).value
     if let TypeNode::Tuple(elems) = ty_val &&
         Tokens::nominal_tuple_is_unwrapped(Fmt::tokens(), payload_start) {
@@ -489,17 +491,7 @@ fn print_type_data_def(
             let (st, tid) = elems[idx]
             let s = Ty::print_storage(st, true)
             let t = Ty::print_type(tid)
-            let doc = if idx == 0 {
-                match rep_prefix {
-                    Some(prefix) -> {
-                        let p = Context::text(prefix)
-                        Context::concat([p, s, t])
-                    }
-                    None -> Context::concat([s, t])
-                }
-            } else {
-                Context::concat([s, t])
-            }
+            let doc = Context::concat([s, t])
             let tsp = Arena::ty(Fmt::ast(), tid).span
             Array::push(mut items, SpannedDoc::(.{ span: tsp, doc }))
         }
@@ -512,13 +504,7 @@ fn print_type_data_def(
     let ty_doc = Ty::print_type(ty_id)
     let p = Context::text("(")
     let q = Context::text(")")
-    match rep_prefix {
-        Some(prefix) -> {
-            let rp = Context::text(prefix)
-            Array::push(mut parts, Context::concat([p, rp, ty_doc, q]))
-        }
-        None -> Array::push(mut parts, Context::concat([p, ty_doc, q]))
-    }
+    Array::push(mut parts, Context::concat([p, ty_doc, q]))
 }
 
 fn print_type_function_def(
@@ -702,8 +688,8 @@ pkg fn print_effect(vis: DocId, spec: EffectSpec) @Fmt -> DocId {
         )
     }
     match spec.rep_vis {
-        RepVisibility::Sub -> Array::push(mut parts, Context::text("(sub)"))
-        RepVisibility::Package -> Array::push(mut parts, Context::text("(pkg)"))
+        RepVisibility::Sub -> Array::push(mut parts, Context::text(" sub"))
+        RepVisibility::Package -> Array::push(mut parts, Context::text(" pkg"))
         RepVisibility::Transparent -> ()
     }
     if spec.is_ctl {

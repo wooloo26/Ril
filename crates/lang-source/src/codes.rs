@@ -77,7 +77,6 @@ diagnostic_codes! {
     (E0352, InvalidIndexTargetError),
     (E0356, InvalidMemberModeError),
     (E0357, IncompatibleMemberModeError),
-    (E0358, InvalidFieldsTargetError),
     (E0359, InvalidFieldDefaultPlacementError),
     (E0360, UnfinishedExpressionHoleError),
     (E0361, DivisionOrShiftDomainError),

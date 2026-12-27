@@ -294,7 +294,7 @@ pub fn to_hex(data: bytes) @gc -> str
 pub fn from_hex(hex: str) @gc -> new ?bytes
 
 -- Mutable incremental byte buffer backed by a chunk list (`sub`-sealed).
-pub type Builder(sub .{ mut chunks: []bytes })
+pub type Builder sub (.{ mut chunks: []bytes })
 
 -- Creates an empty `Bytes::Builder`.
 pub fn builder() @gc -> new Builder {

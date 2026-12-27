@@ -62,19 +62,19 @@ pub let type SocketAddr(.{ host: str, port: int } |> 0 <= port && port <= 65535)
 pub let type UdpPacket(.{ data: bytes, from: SocketAddr })
 
 -- Must-consume linear TCP stream handle. Close with `Net::Tcp::close_stream` (typically via `defer`).
-pub linear type TcpStream(sub U64)
+pub linear type TcpStream sub (U64)
 
 -- Must-consume linear TCP listener handle. Close with `Net::Tcp::close_listener` (typically via `defer`).
-pub linear type TcpListener(sub U64)
+pub linear type TcpListener sub (U64)
 
 -- Must-consume linear UDP socket handle. Close with `Net::Udp::close_socket` (typically via `defer`).
-pub linear type UdpSocket(sub U64)
+pub linear type UdpSocket sub (U64)
 
 -- Must-consume linear Unix domain stream socket handle. Close with `Net::Unix::close_stream`.
-pub linear type UnixStream(sub U64)
+pub linear type UnixStream sub (U64)
 
 -- Must-consume linear Unix domain listener handle. Close with `Net::Unix::close_listener`.
-pub linear type UnixListener(sub U64)
+pub linear type UnixListener sub (U64)
 
 -- TCP stream socket options applied via `Net::tcp_set_options` / `Net::Tcp::set_options`.
 pub let type TcpOptions(.{

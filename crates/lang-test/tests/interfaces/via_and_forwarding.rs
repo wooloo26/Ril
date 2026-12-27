@@ -685,9 +685,9 @@ pub fn read_meter() @Meter -> int { Meter::read() }
 pub eff Extra { fn record() -> () }
 pub eff Extended = Meter + Extra
 pub fn read_extended() @Extended -> int { Extra::record(); Meter::read() }
-pub eff SealedTok(sub)
+pub eff SealedTok sub
 pub fn use_sealed(via cb: fn() @SealedTok -> int) @SealedTok -> int { cb() }
-pub type Handle(sub .{ id: int })
+pub type Handle sub (.{ id: int })
 pub fn open() -> new Handle { Handle::(.{ id: 1 }) }
 pub fn close(_handle: Handle) @Meter -> () { let _ = Meter::read() }
 pub fn apply(via action: fn(via Cell) @& -> infer Cell, via cell: Cell) -> infer Cell { action(cell) }

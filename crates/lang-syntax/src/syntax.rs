@@ -1045,6 +1045,11 @@ pub enum Pattern {
     },
     Rest(Option<Name>),
     Constructor(Path, Option<Vec<PatternId>>),
+    DynamicConstructor {
+        path: Path,
+        tag: ExprId,
+        payload: Option<PatternId>,
+    },
     Wrap(Path, Vec<PatternId>),
     Record {
         fields: Vec<PatternField>,

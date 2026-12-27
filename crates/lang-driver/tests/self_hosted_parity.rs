@@ -1343,6 +1343,12 @@ impl AstHasher {
                     None => self.mix(0),
                 }
             }
+            Pattern::DynamicConstructor { path, tag, payload } => {
+                self.mix(18);
+                self.hash_path(ast, path);
+                self.hash_expr(ast, *tag);
+                self.hash_opt_pat(ast, *payload);
+            }
             Pattern::Wrap(p, ps) => {
                 self.mix(10);
                 self.hash_path(ast, p);

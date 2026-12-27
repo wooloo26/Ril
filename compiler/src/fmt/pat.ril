@@ -82,6 +82,21 @@ pkg fn print_pattern(id: PatternId) @Fmt -> DocId {
                 None -> p
             }
         }
+        Pattern::DynamicConstructor(path, tag, payload) -> {
+            let p = Ty::print_path(path)
+            let l = Context::text("::[")
+            let t = FmtExpr::print_expr(tag)
+            let r = Context::text("]")
+            match payload {
+                Some(inner) -> {
+                    let lp = Context::text("(")
+                    let body = print_pattern(inner)
+                    let rp = Context::text(")")
+                    Context::concat([p, l, t, r, lp, body, rp])
+                }
+                None -> Context::concat([p, l, t, r])
+            }
+        }
         Pattern::Wrap(path, args) -> {
             let p_end = path.span.end
             let p = Ty::print_path(path)
@@ -159,6 +174,7 @@ pkg fn print_match_arm_pattern(id: PatternId) @Fmt -> DocId {
 fn is_huggable_pattern(id: PatternId) @Fmt -> bool {
     match Arena::pattern(Fmt::ast(), id).value {
         | Pattern::Constructor(_, Some(_))
+        | Pattern::DynamicConstructor(.., Some(_))
         | Pattern::Wrap(..)
         | Pattern::TuplePat(..)
         | Pattern::RecordPat(..)

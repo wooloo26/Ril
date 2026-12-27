@@ -136,7 +136,7 @@ pub fn stderr_text(out: Output) @gc -> str {
 
 -- Must-consume linear handle for a running child subprocess.
 -- Consume via `Process::wait`, `Process::kill`, or `Process::cleanup` (safe in `defer`).
-pub linear type Child(sub int)
+pub linear type Child sub (int)
 
 -- Spawns `cmd` asynchronously and returns a linear `Child` handle (`@io`).
 meta(Platform::Targets::(Platform::OS_HOST_TARGETS))

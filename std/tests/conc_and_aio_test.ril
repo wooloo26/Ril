@@ -997,7 +997,7 @@ fn test_sync_channel_and_watch_cross_pool_host_interop() @io -> () {
 
 type FloatPair = .{ x: f64, y: f64 }
 
-type NominalFloatPair(sub .{ x: f64, y: f64 })
+type NominalFloatPair sub (.{ x: f64, y: f64 })
 
 type MixedFloat32Rec = .{ f: f32, n: U32 }
 

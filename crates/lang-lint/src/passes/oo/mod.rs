@@ -206,6 +206,11 @@ pub(super) fn collect_pattern_def_ids(
                 }
             }
         }
+        Pattern::DynamicConstructor {
+            payload: Some(p), ..
+        } => {
+            collect_pattern_def_ids(index, ast, *p, out);
+        }
         Pattern::Constructor(_, Some(args)) | Pattern::Wrap(_, args) => {
             for &arg in args {
                 collect_pattern_def_ids(index, ast, arg, out);
@@ -431,6 +436,11 @@ fn collect_pattern_binding_info(
                     );
                 }
             }
+        }
+        Pattern::DynamicConstructor {
+            payload: Some(p), ..
+        } => {
+            collect_pattern_binding_info(index, ast, *p, variable, outer_mode, info);
         }
         Pattern::Constructor(_, Some(args)) | Pattern::Wrap(_, args) => {
             for &arg in args {

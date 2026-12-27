@@ -16,7 +16,7 @@ pub let type AstLen(.{
 })
 
 -- Arena-allocated syntax tree for a single Ril source file (`sub`-sealed for encapsulated mutation).
-pub type Ast(sub .{
+pub type Ast sub (.{
     mut exprs: []Spanned<Expr>,
     mut types: []Spanned<TypeNode>,
     mut patterns: []Spanned<Pattern>,

@@ -729,6 +729,15 @@ impl Checker<'_> {
                         let gv = GenericValue::Data(v);
                         subst.insert(pid, gv.clone());
                         local.generics_mut().values.insert(pid, gv);
+                    } else if let syntax::GenericArg::Type(ty_id) = arg
+                        && let Some((cid, cspan)) =
+                            self.constant_in_type_arg(arg_env.ctx.file, *ty_id)
+                        && let Some(v) = self.eval_constant_def(&mut arg_env, cid, cspan)
+                    {
+                        self.diagnostics.truncate(diags_before);
+                        let gv = GenericValue::Data(v);
+                        subst.insert(pid, gv.clone());
+                        local.generics_mut().values.insert(pid, gv);
                     }
                 } else if let Some(ty_id) = arg.as_type_id() {
                     let raw = self.type_expr(&mut arg_env, ty_id);

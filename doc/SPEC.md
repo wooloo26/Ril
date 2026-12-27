@@ -3414,7 +3414,7 @@ meta let _ = Meta::assert(len(Meta::type_attrs(<Args>, <Doc>)) == 1)
 meta let _ = Meta::assert(len(Meta::field_attrs(<Args>, "query", <Doc>)) == 1)
 
 -- Rejected introspection and mapped-record forms:
--- meta let _ = Meta::fields(<int>)   -- Error [E0358]: 'Meta::fields' requires an accessible record type
+-- meta let _ = Meta::fields(<int>)   -- Error [E0301]: type rejected by static check
 -- type BadMap = .{ in(let k, [1, 2]) -> (k): int } -- Error [E0341]: mapped record key must evaluate to 'str'
 -- type BadKey = .{ in(let k, ["fn"]) -> (k): int } -- Error [E0815]: keyword 'fn' is not a valid FieldLabel
 -- type BadIdx = (int, str).(-1)         -- Error [E0815]: negative static tuple index '-1'
@@ -3630,8 +3630,8 @@ The implicit prelude (`std/prelude.ril`) encloses every compilation unit and inl
 | `Meta::type_kind` | `pub meta fn type_kind<T>(target: Type<T>) -> Meta::TypeKind` | Static only: universal scope-invariant 11-variant `Meta::TypeKind` classification of `T` |
 | `Meta::is_shared_object` / `is_linear` / `is_flat` / `is_thread_local` | `pub meta fn is_*<T>(target: Type<T>) -> bool` | Static only: universal scope-invariant `bool` predicates |
 | `Meta::size_of` / `align_of` / `offset_of` | `pub meta fn size_of<T \|> Meta::FlatTarget>(target: Type<T>) -> int \|> Nat`<br>`pub meta fn align_of<T \|> Meta::FlatTarget>(target: Type<T>) -> int \|> Positive`<br>`pub meta fn offset_of<T \|> Meta::FlatRecord>(target: Type<T>, meta key: str \|> KeyOf<T>) -> int \|> Nat` | Static only: target-dependent byte size, alignment, and record field offset of flat zero-GC types (respecting `Sys::Layout`) |
-| `Meta::field_keys` / `fields` | `pub meta fn field_keys<T \|> Meta::RecordTarget>(target: Type<T>) -> []str`<br>`pub meta fn fields<T \|> Meta::RecordTarget>(target: Type<T>) -> []Meta::Field` | Static only: field key array (`[]str`) or `Field` descriptors (`key`, `slot`, `access`, `has_default`) of fully accessible record `T` (`E0358` non-record, `E0308` sealed representation/field) |
-| `Meta::tuple_len` | `pub meta fn tuple_len<T \|> Meta::TupleTarget>(target: Type<T>) -> int` | Static only: tuple element count (`0` for `()`; `E0358` non-tuple, `E0308` sealed representation) |
+| `Meta::field_keys` / `fields` | `pub meta fn field_keys<T \|> Meta::RecordTarget>(target: Type<T>) -> []str`<br>`pub meta fn fields<T \|> Meta::RecordTarget>(target: Type<T>) -> []Meta::Field` | Static only: field key array (`[]str`) or `Field` descriptors (`key`, `slot`, `access`, `has_default`) of fully accessible record `T` (`E0301` non-record, `E0308` sealed representation/field) |
+| `Meta::tuple_len` | `pub meta fn tuple_len<T \|> Meta::TupleTarget>(target: Type<T>) -> int` | Static only: tuple element count (`0` for `()`; `E0301` non-tuple, `E0308` sealed representation) |
 | `Meta::sum_tags` / `sum_cases` | `pub meta fn sum_tags<T \|> Meta::SumTarget>(target: Type<T>) -> []str`<br>`pub meta fn sum_cases<T \|> Meta::SumTarget>(target: Type<T>) -> []Meta::SumCase` | Static only: case tags (`[]str`) or `SumCase` descriptors (`tag`, `arity`) of accessible sum `T` (`E0301` non-sum, `E0308` sealed sum) |
 | `Meta::dispatch` | `pub fn dispatch<T \|> Meta::SumTarget, H, R>(value: T, handler: H) -> R` | Dual-phase: exhaustive static sum dispatch with inline `\meta c, payload -> ...` handler (`c: Meta::SumCase`, `payload: T.(c.tag)`; `E0301` non-sum/non-inline, `E0308` sealed sum, `E0406` mode modifier) |
 | `Meta::type_attrs` / `field_attrs` / `sum_attrs` | `pub meta fn type_attrs<T \|> Meta::DeclaredTarget, A>(target: Type<T>, attr: Type<A>) -> []A`<br>`pub meta fn field_attrs<T \|> Meta::NominalRecordTarget, A>(target: Type<T>, meta key: str \|> Meta::KeyOf<T>, attr: Type<A>) -> []A`<br>`pub meta fn sum_attrs<T \|> Meta::SumTarget, A>(target: Type<T>, meta tag \|> Meta::SumTagOf<T>, attr: Type<A>) -> []A` | Static only: type-, nominal-field-, and sum-case-level attribute reflection in source order |
@@ -3758,7 +3758,6 @@ Separate compilation validates binary interface compatibility (`E0552`) between 
 | **`E0352`** | [`InvalidIndexTargetError`](#indexing-slicing-and-static-field-projection) | Indexing or slicing applied to a type that does not support it. |
 | **`E0356`** | [`InvalidMemberModeError`](#array-map-set-and-tuple-types) | Invalid member access mode (`var`, `ref`, `mut`, `^mut`) on a field, element, or sealed invariant layout. |
 | **`E0357`** | [`IncompatibleMemberModeError`](#record-types-and-open-record-tails); [Member Modes and Implicit Schema Parameters](#member-modes-and-implicit-schema-parameters) | Incompatible member access modes across record types, literals, or implicit schema parameters. |
-| **`E0358`** | [`InvalidFieldsTargetError`](#static-introspection) | Structural reflection primitive applied to a type of the wrong kind. |
 | **`E0359`** | [`InvalidFieldDefaultPlacementError`](#record-types-and-open-record-tails) | Field default value placed in a disallowed record position or conflicting schema. |
 | **`E0360`** | [`UnfinishedExpressionHoleError`](#expression-grammar-and-precedence) | Unfinished expression hole (`...`) left in checked source code. |
 | **`E0361`** | [`DivisionOrShiftDomainError`](#arithmetic-bitwise-relational-and-logical-operators) | Divisor not statically proved non-zero, or shift count not statically proved non-negative. |

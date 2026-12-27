@@ -55,7 +55,7 @@ pub type MutByteSeq = []U8 | Buffer<U8>
 
 -- Ordered set of unique keys supporting stable equality (`E0328` on ineligible element types).
 -- Supports `len` and insertion-order traversal via `Set::to_array`; operations live in `std/set`.
-pub type Set<T>(pkg [T: ()])
+pub type Set<T> pkg ([T: ()])
 
 -- Declaration targets that may carry passive `meta(...)` attributes.
 pub type AttrTarget {
@@ -98,23 +98,21 @@ pub type NoBorrow
 -- Must-consume linear handle to a manually managed, non-GC heap buffer of `T`.
 -- Re-exported by `std/sys` as `Sys::Buffer<T>`; supports `len` / `Len`, with operations in `Sys::Buf`.
 meta(Owns<T>)
-pub linear type Buffer<T>(pkg I64)
-
-pkg meta fn compile_error_code(code: str, message: str) -> never
+pub linear type Buffer<T> pkg (I64)
 
 -- Static check accepting types that support `len`: `str`, `bytes`, `Set<T>`, `Buffer<T>`, arrays, and maps.
 pub type LenTarget = \T -> match <T> {
     <str> | <bytes> | <Set<_>> | <Buffer<_>> -> true
     <[]_> -> true
     <[_: _]> -> true
-    _ -> compile_error_code("E0301", "len requires text, bytes, a collection, or a Sys::Buffer")
+    _ -> false
 }
 
 -- Static type function extracting the key/element type of a map or `Set<T>`.
 pub type KeyType = \C -> match <C> {
     <[let Key: _]> -> <Key>
     <Set<let Elem>> -> <Elem>
-    _ -> compile_error_code("E0301", "In requires a map or Set")
+    _ -> <never>
 }
 
 -- Erased static-layer symbolic length of a string, bytes, array, map, or `Set<T>`.
@@ -150,7 +148,7 @@ pub type InElem = \Target -> match <Target> {
     <type(let Elem) -> bool> -> <Elem>
     <[let Key: _]> -> <Key>
     <Set<let Elem>> -> <Elem>
-    _ -> compile_error_code("E0301", "In requires a predicate type function, range, map, or Set")
+    _ -> <never>
 }
 
 -- Erased static-layer membership predicate accepting any unary predicate type function
@@ -315,4 +313,4 @@ pub sub Range {
 -- Capability effect governing cross-thread shared synchronization operations (`Sys::Atomic`,
 -- `Sync::Mutex`, `Sync::Channel`) so observational purity is preserved across thread boundaries.
 -- Package-sealed to `std`; bridged to `@io` via `Sync::host` or deterministically via `Conc::sim`.
-pub eff Sync(pkg)
+pub eff Sync pkg

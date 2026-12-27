@@ -71,6 +71,8 @@ impl Checker<'_> {
                             hi: end,
                             inclusive,
                         });
+                    } else if let Some((cid, _)) = self.constant_in_type_arg(file, *ty_id) {
+                        *slot = Some(ProofAstArg::ConstDef(cid));
                     } else if let Some((sub_id, _)) =
                         self.unapplied_type_fn_in_type_arg(file, *ty_id)
                     {
@@ -124,6 +126,9 @@ impl Checker<'_> {
                     syntax::GenericArg::Value(expr)
                     | syntax::GenericArg::Angled { quote: expr, .. },
                 ) => Some(ProofAstArg::Expr(*expr)),
+                Some(syntax::GenericArg::Type(ty_id)) => self
+                    .constant_in_type_arg(file, *ty_id)
+                    .map(|(cid, _)| ProofAstArg::ConstDef(cid)),
                 _ => None,
             };
             return Some((tf_id, vec![arg0]));
@@ -173,6 +178,8 @@ impl Checker<'_> {
                             hi: end,
                             inclusive,
                         });
+                    } else if let Some((cid, _)) = self.constant_in_type_arg(file, *ty_id) {
+                        *slot = Some(ProofAstArg::ConstDef(cid));
                     } else if let Some((sub_id, _)) =
                         self.unapplied_type_fn_in_type_arg(file, *ty_id)
                     {
@@ -588,6 +595,11 @@ impl Checker<'_> {
         mapping: GuardArgMap<'_>,
     ) -> Option<ProofArgVal> {
         let guard_arg = match guard_arg {
+            ProofAstArg::ConstDef(id) => {
+                return self
+                    .static_constant_value(id)
+                    .and_then(value_to_proof_arg_val);
+            }
             ProofAstArg::TypeFnRef(id) => return Some(ProofArgVal::TypeFnRef(id)),
             ProofAstArg::Type(tfile, ty_id) => return Some(ProofArgVal::AstType(tfile, ty_id)),
             ProofAstArg::Range { lo, hi, inclusive } => {

@@ -16,7 +16,7 @@ use std/testing::assert
         type AliasInt = int
         type Marker
         type BoxRec(.{ label: str = "def", count: int })
-        type SecretTag(sub str)
+        type SecretTag sub (str)
 
         fn make_secret(s: str) -> SecretTag { SecretTag::(s) }
         fn read_secret(t: SecretTag) -> str { t._ }
@@ -159,7 +159,7 @@ use std/testing::assert
         (
             "fn main() -> () { let _ = meta Meta::fields(<int>) }\n",
             Stage::Type,
-            Code::E0358,
+            Code::E0301,
         ),
         (
             "fn main() -> () { let _ = Meta::fields(<int>) }\n",
@@ -214,7 +214,7 @@ use std/testing::assert
         (
             "type BadKey = Meta::FieldKey<int>\nfn main() -> () {}\n",
             Stage::Type,
-            Code::E0358,
+            Code::E0832,
         ),
         (
             "type BadKeyOf = Meta::KeyOf<.{ a: int }>\nfn main() -> () {}\n",
@@ -222,22 +222,22 @@ use std/testing::assert
             Code::E0306,
         ),
         (
-            "sub Secret { pub type Hidden(sub int) }\ntype U = Secret::Hidden._\nfn main() -> () {}\n",
+            "sub Secret { pub type Hidden sub (int) }\ntype U = Secret::Hidden._\nfn main() -> () {}\n",
             Stage::Type,
             Code::E0308,
         ),
         (
-            "sub Secret { pub type Hidden(sub .{ x: int }) }\ntype K = Meta::FieldKey<Secret::Hidden>\nfn main() -> () {}\n",
+            "sub Secret { pub type Hidden sub (.{ x: int }) }\ntype K = Meta::FieldKey<Secret::Hidden>\nfn main() -> () {}\n",
             Stage::Type,
             Code::E0308,
         ),
         (
-            "type LocalInt(sub int)\ntype K = Meta::FieldKey<LocalInt>\nfn main() -> () {}\n",
+            "type LocalInt sub (int)\ntype K = Meta::FieldKey<LocalInt>\nfn main() -> () {}\n",
             Stage::Type,
-            Code::E0358,
+            Code::E0832,
         ),
         (
-            "sub Secret { pub type Hook(sub fn() -> ()) }\nfn f<T |> Meta::SharedObject>(x: T) -> T { x }\nfn g(h: Secret::Hook) -> Secret::Hook { f(h) }\nfn main() -> () {}\n",
+            "sub Secret { pub type Hook sub (fn() -> ()) }\nfn f<T |> Meta::SharedObject>(x: T) -> T { x }\nfn g(h: Secret::Hook) -> Secret::Hook { f(h) }\nfn main() -> () {}\n",
             Stage::Type,
             Code::E0301,
         ),
@@ -280,12 +280,12 @@ use std/testing::assert
         type Box<T>(T)
         type Marker
         type Node(.{ val: int, next: ?Node })
-        type LocalRec(sub .{ host: str })
+        type LocalRec sub (.{ host: str })
         sub Secret {
-            pub type HiddenShared(sub .{ n: int })
-            pub type HiddenValue(sub int)
-            pub type Hook(sub fn() -> ())
-            pub linear type Ticket(sub int)
+            pub type HiddenShared sub (.{ n: int })
+            pub type HiddenValue sub (int)
+            pub type Hook sub (fn() -> ())
+            pub linear type Ticket sub (int)
         }
         type Shape { Circle(f64); Rect(f64, f64); Origin }
 
@@ -379,7 +379,7 @@ use std/testing::assert
 
         -- Generalized Derived<T> receiver for third-party sealed container
         sub Custom {
-            pub type Queue<T>(sub []T)
+            pub type Queue<T> sub ([]T)
             pub fn empty<T>() -> new Queue<T> { Queue::([]) }
             pub fn push<T>(mut q: Queue<T>, item: T) -> () {
                 Array::push(mut q._, item)
@@ -441,7 +441,7 @@ use std/testing::assert
         bad_draft_insert.entry.clone(),
         br#"
 sub Custom {
-    pub type Bag<T>(sub [mut]T)
+    pub type Bag<T> sub ([mut]T)
     pub fn empty<T>() -> new Bag<T> { Bag::([]) }
     pub fn put<T>(mut b: Bag<T>, mut x: T) -> () { Array::push(mut b._, mut x) }
 }

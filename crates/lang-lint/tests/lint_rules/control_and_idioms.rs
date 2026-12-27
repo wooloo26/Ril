@@ -97,15 +97,18 @@ fn recur_lint_rules_cover_all_four_checks_without_false_positives() -> Result<()
 fn migrated_style_and_dead_code_lints_fire_by_default() -> Result<(), String> {
     let src = concat!(
         "pub type HTTPServer = .{ port: int }\n",
+        "pub type Bad_Server = .{ port: int }\n",
         "meta let max_size = 10\n",
         "pub linear type Token\n",
         "pub fn consume_token(t: Token) -> () {\n",
         "    let Token = t\n",
         "}\n",
         "pub fn checks(flag: bool) -> int {\n",
-        "    let badCamel = max_size\n",
+        "    meta let LOCAL_CONST = 1\n",
+        "    let badCamel = max_size + LOCAL_CONST\n",
         "    let () = ()\n",
         "    let s: HTTPServer = .{ port: badCamel }\n",
+        "    let _: Bad_Server = .{ port: 1 }\n",
         "    match flag {\n",
         "        _ -> s.port\n",
         "        false -> 1\n",
@@ -116,8 +119,8 @@ fn migrated_style_and_dead_code_lints_fire_by_default() -> Result<(), String> {
     let rules: Vec<&str> = report.diagnostics.iter().map(|d| d.rule.as_str()).collect();
     assert_eq!(
         rules.iter().filter(|&&r| r == "naming_convention").count(),
-        3,
-        "expected 3 naming_convention warnings (HTTPServer, max_size, badCamel), got: {rules:?}"
+        4,
+        "expected 4 naming_convention warnings (Bad_Server, max_size, LOCAL_CONST, badCamel; HTTPServer allowed), got: {rules:?}"
     );
     assert_eq!(
         rules

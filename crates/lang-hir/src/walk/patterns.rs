@@ -37,9 +37,41 @@ impl Walk<'_> {
                 *seen = combined;
             }
             Pattern::Constructor(path, args) => {
+                if args.is_none()
+                    && let [only] = path.segments.as_slice()
+                    && only.arguments.is_empty()
+                    && only.name.value.contains('_')
+                {
+                    self.report(
+                        Code::E0103,
+                        path.span,
+                        "uppercase constant cannot bind in a pattern",
+                    );
+                    return;
+                }
                 self.path(path);
+                if args.is_none()
+                    && let Some(Resolution::Definition(def_id)) = self.program.resolve(path.span)
+                    && matches!(
+                        self.program.definition(def_id).kind,
+                        DefinitionKind::Constant | DefinitionKind::Local
+                    )
+                {
+                    self.report(
+                        Code::E0103,
+                        path.span,
+                        "uppercase constant cannot bind in a pattern",
+                    );
+                }
                 for &arg in args.iter().flatten() {
                     self.bind_pattern_in(arg, alias, seen);
+                }
+            }
+            Pattern::DynamicConstructor { path, tag, payload } => {
+                self.path(path);
+                self.expr(*tag);
+                if let Some(p) = payload {
+                    self.bind_pattern_in(*p, alias, seen);
                 }
             }
             Pattern::Wrap(path, args) => {
@@ -145,6 +177,11 @@ impl Walk<'_> {
                 for &arg in args.iter().flatten() {
                     self.reserve_pattern_in(arg, seen);
                 }
+            }
+            Pattern::DynamicConstructor {
+                payload: Some(p), ..
+            } => {
+                self.reserve_pattern_in(*p, seen);
             }
             Pattern::Wrap(_, args) => {
                 for &arg in args {

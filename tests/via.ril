@@ -1350,18 +1350,18 @@ fn bad<T: int | UserId>(via x: T) -> T { x }
 
 -- @case opaque_value_to_shared_breaks_compatibility compat-fail E0552
 -- @baseline
-pub type Token(sub int)
+pub type Token sub (int)
 pub fn make(x: int) -> Token { Token::(x) }
 -- @revision
-pub type Token(sub .{ id: int })
+pub type Token sub (.{ id: int })
 pub fn make(x: int) -> new Token { Token::(.{ id: x }) }
 
 -- @case opaque_value_to_value_preserves_compatibility compat-pass
 -- @baseline
-pub type Token(sub int)
+pub type Token sub (int)
 pub fn make() -> Token { Token::(1) }
 -- @revision
-pub type Token(sub str)
+pub type Token sub (str)
 pub fn make() -> Token { Token::("one") }
 
 -- @case via_readonly_fn_coerced_to_plain_and_ref_callbacks compile-pass

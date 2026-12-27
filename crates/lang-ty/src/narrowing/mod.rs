@@ -469,6 +469,11 @@ impl Checker<'_> {
                     self.collect_pattern_def_ids(file, item, out);
                 }
             }
+            Pattern::DynamicConstructor {
+                payload: Some(p), ..
+            } => {
+                self.collect_pattern_def_ids(file, *p, out);
+            }
             Pattern::Constructor(_, Some(items)) => {
                 for &item in items {
                     self.collect_pattern_def_ids(file, item, out);
@@ -495,6 +500,7 @@ impl Checker<'_> {
             | Pattern::Range { .. }
             | Pattern::Rest(None)
             | Pattern::Constructor(_, None)
+            | Pattern::DynamicConstructor { payload: None, .. }
             | Pattern::Type(_)
             | Pattern::TypeBinding(_) => {}
         }

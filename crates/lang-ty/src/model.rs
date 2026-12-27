@@ -90,6 +90,7 @@ pub enum ValueUnionMember {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ProofAstArg {
     Expr(lang_syntax::syntax::ExprId),
+    ConstDef(DefinitionId),
     TypeFnRef(DefinitionId),
     Type(lang_source::span::FileId, lang_syntax::syntax::TypeId),
     Range {

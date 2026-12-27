@@ -22,7 +22,7 @@ pub let type Comment(.{
 })
 
 -- Sealed monotonic cursor over all `--` line comments in a source file.
-pub type CommentStore(sub .{ comments: []Comment, var cursor: int })
+pub type CommentStore sub (.{ comments: []Comment, var cursor: int })
 
 fn trim_end_horiz_ws(s: str) -> str {
     let data = String::encode_utf8(s)

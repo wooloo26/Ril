@@ -218,13 +218,14 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim("Panic", "recover", Runtime, None, Some(RecoverPanic), GC),
         prim(
-            "Prim",
-            "compile_error_code",
+            "Meta",
+            "compile_error",
             Static,
             None,
-            Some(CompileErrorCode),
+            Some(CompileError),
             NONE,
         ),
+        prim("Meta", "assert", Static, None, Some(MetaAssert), NONE),
         prim(
             "Platform",
             "target_os",
@@ -2418,7 +2419,8 @@ mod tests {
             | Intrinsic::Fields
             | Intrinsic::SumCases
             | Intrinsic::MetaDispatch
-            | Intrinsic::CompileErrorCode
+            | Intrinsic::CompileError
+            | Intrinsic::MetaAssert
             | Intrinsic::Panic
             | Intrinsic::Print
             | Intrinsic::Eprint

@@ -266,7 +266,7 @@ use std/testing::assert
             <.{ host: str, ..let Rest }> -> <Rest>
             _ -> <.{}>
         }
-        type CirclePayload = Shape.("Circle")
+        type CirclePayload = Shape.["Circle"]
         type Dict<K, A: Meta::Access, V> = [K: A V]
         type FieldRec<S: Meta::Slot, A: Meta::Access, V> = .{ S A item: V }
 
@@ -342,9 +342,14 @@ use std/testing::assert
             Code::E0613,
         ),
         (
-            "fn main() -> () { let MAX = 1; let _ = MAX }\n",
+            "fn main() -> () { var MAX = 1; let _ = MAX }\n",
             Stage::Parse,
             Code::E0101,
+        ),
+        (
+            "meta let MAX = 1\nfn main() -> () { let MAX = 1 }\n",
+            Stage::Hir,
+            Code::E0103,
         ),
         (
             "fn main() -> () { pub let x = 1; let _ = x }\n",
@@ -419,27 +424,27 @@ use std/testing::assert
         (
             "meta let BAD = Meta::field_attrs(<.{ a: int }>, \"a\", <str>)\nfn main() -> () {}\n",
             Stage::Type,
-            Code::E0358,
+            Code::E0301,
         ),
         (
             "meta let BAD = Meta::default_value(<.{ a: int }>, \"a\")\nfn main() -> () {}\n",
             Stage::Type,
-            Code::E0358,
+            Code::E0301,
         ),
         (
             "meta let BAD = Meta::fields(<(int, str)>)\nfn main() -> () {}\n",
             Stage::Type,
-            Code::E0358,
+            Code::E0301,
         ),
         (
             "meta let BAD = Meta::field_keys(<int>)\nfn main() -> () {}\n",
             Stage::Type,
-            Code::E0358,
+            Code::E0301,
         ),
         (
             "meta let BAD = Meta::tuple_len(<.{ a: int }>)\nfn main() -> () {}\n",
             Stage::Type,
-            Code::E0358,
+            Code::E0301,
         ),
         (
             "type Color { Red; Blue }\nmeta let BAD = Meta::sum_attrs(<Color>, \"Missing\", <str>)\nfn main() -> () {}\n",
@@ -447,7 +452,7 @@ use std/testing::assert
             Code::E0323,
         ),
         (
-            "sub Secret { pub type Hidden(sub .{ x: int }) }\nmeta let BAD = Meta::fields(<Secret::Hidden>)\nfn main() -> () {}\n",
+            "sub Secret { pub type Hidden sub (.{ x: int }) }\nmeta let BAD = Meta::fields(<Secret::Hidden>)\nfn main() -> () {}\n",
             Stage::Type,
             Code::E0308,
         ),

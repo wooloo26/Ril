@@ -1073,6 +1073,30 @@ impl Checker<'_> {
             });
             for opt in extra {
                 match opt {
+                    Some(ProofAstArg::ConstDef(cid)) => {
+                        let resolved = self.static_constant_value(cid).and_then(|v| match v {
+                            crate::Value::Int(n) => {
+                                num_traits::ToPrimitive::to_i128(n).map(CallerArgRef::Const)
+                            }
+                            crate::Value::Bool(b) => {
+                                Some(CallerArgRef::KeyConst(crate::solver::KeyConst::Bool(*b)))
+                            }
+                            crate::Value::Str(s) => Some(CallerArgRef::KeyConst(
+                                crate::solver::KeyConst::Str(s.as_str().into()),
+                            )),
+                            crate::Value::F64(f) => {
+                                Some(CallerArgRef::KeyConst(crate::solver::KeyConst::F64(*f)))
+                            }
+                            _ => None,
+                        });
+                        let slot = 1 + extra_resolved.len();
+                        extra_resolved.push(resolved);
+                        tf_args.push(TfLocal::Place(ProofPlace {
+                            param_idx: slot,
+                            path: Vec::new(),
+                            is_entry: false,
+                        }));
+                    }
                     Some(ProofAstArg::TypeFnRef(pred_id)) => {
                         tf_args.push(TfLocal::TypeFnRef(pred_id));
                     }

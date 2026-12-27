@@ -500,13 +500,22 @@ impl Checker<'_> {
             )),
             (PlatformTargetName, []) => Ok(Value::Str(self.hir.target.as_str().to_owned())),
             (PlatformTargetOs | PlatformTargetArch | PlatformTargetName, _) => Err(nonstatic(span)),
-            (CompileErrorCode, [Value::Str(code), Value::Str(message)]) => {
-                Err(Signal::CompileError {
-                    code: code.parse::<Code>().unwrap_or(Code::E0832),
-                    span,
-                    message: message.clone(),
-                })
-            }
+            (CompileError, [Value::Str(message)]) => Err(Signal::CompileError {
+                code: Code::E0832,
+                span,
+                message: message.clone(),
+            }),
+            (MetaAssert, [Value::Bool(true), ..]) => Ok(Value::Unit),
+            (MetaAssert, [Value::Bool(false), Value::Str(message)]) => Err(Signal::CompileError {
+                code: Code::E0830,
+                span,
+                message: message.clone(),
+            }),
+            (MetaAssert, [Value::Bool(false)]) => Err(Signal::CompileError {
+                code: Code::E0830,
+                span,
+                message: "static assertion failed".into(),
+            }),
             (Panic, _) => Err(defect(span, "static evaluation panicked")),
             (Pre, [_]) => Ok(args.pop().unwrap_or(Value::Unit)),
             (KeyIn, [key, Value::Map(entries)]) => Ok(Value::Bool(
@@ -949,7 +958,7 @@ impl Checker<'_> {
                     .collect(),
             )),
             _ => Err(Signal::Error(
-                Code::E0358,
+                Code::E0301,
                 span,
                 "fields requires an accessible record type",
             )),
@@ -965,7 +974,7 @@ impl Checker<'_> {
             Ty::Tuple(items) => Ok(integer(items.len())),
             Ty::Unit => Ok(integer(0)),
             _ => Err(Signal::Error(
-                Code::E0358,
+                Code::E0301,
                 span,
                 "tuple_len requires an accessible tuple type",
             )),
@@ -998,7 +1007,7 @@ impl Checker<'_> {
         let norm = self.normalize(target);
         let Ty::Adt(adt) = &norm else {
             return Err(Signal::Error(
-                Code::E0358,
+                Code::E0301,
                 span,
                 "default_value requires an accessible nominal record type",
             ));
@@ -1032,7 +1041,7 @@ impl Checker<'_> {
                         field.default
                     } else {
                         return Err(Signal::Error(
-                            Code::E0358,
+                            Code::E0301,
                             span,
                             "default_value requires an accessible nominal record type",
                         ));
@@ -1040,7 +1049,7 @@ impl Checker<'_> {
                 }
                 _ => {
                     return Err(Signal::Error(
-                        Code::E0358,
+                        Code::E0301,
                         span,
                         "default_value requires an accessible nominal record type",
                     ));

@@ -164,6 +164,11 @@ impl GenericLinearityWalker<'_> {
                     self.record_local_binding(id);
                 }
             }
+            Pattern::DynamicConstructor {
+                payload: Some(p), ..
+            } => {
+                self.walk_pattern(*p);
+            }
             Pattern::Tuple(items)
             | Pattern::Wrap(_, items)
             | Pattern::Or(items)

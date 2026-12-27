@@ -27,7 +27,7 @@ pub sub Mutex {
     -- Must-consume portable handle to a mutex-guarded value of type `T`.
     -- Free heap-allocated locks with `Sync::Mutex::free` (typically via `defer`).
     meta(Meta::Owns<T>)
-    pub linear type Lock<T>(pkg I64)
+    pub linear type Lock<T> pkg (I64)
 
     -- Allocates a new must-consume mutex initialized with `init`. Requires `T` to satisfy `Portable`
     -- and `init` to originate from static, GC, or owned-heap storage (`E0607` on local arena values).
@@ -76,11 +76,11 @@ pub sub Channel {
 
     -- Deeply immutable portable sender handle, freely shared across threads via plain `let`.
     meta(Meta::Owns<T>)
-    pub type Tx<T>(pkg I64)
+    pub type Tx<T> pkg (I64)
 
     -- Must-consume portable receiver handle (`defer Channel::close_rx(rx)`).
     meta(Meta::Owns<T>)
-    pub linear type Rx<T>(pkg I64)
+    pub linear type Rx<T> pkg (I64)
 
     -- Error returned when sending into a closed channel, returning the unsent payload `T`.
     pub type SendErr<T> {
@@ -156,7 +156,7 @@ pub sub SharedCell {
 
     -- Deeply immutable portable handle to an RCU-guarded snapshot of type `T`.
     meta(Meta::Owns<T>)
-    pub type Cell<T>(pkg I64)
+    pub type Cell<T> pkg (I64)
 
     -- Allocates a new `SharedCell` initialized with immutable snapshot `init` (`@gc` required).
     pub fn create<T |> Super::Portable>(init: T) @gc &detach(init) -> Cell<T>

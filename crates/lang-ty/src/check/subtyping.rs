@@ -602,6 +602,9 @@ impl Checker<'_> {
         }
         xargs.iter().zip(yargs).all(|(xa, ya)| match (xa, ya) {
             (None, None) => true,
+            (Some(crate::ProofAstArg::ConstDef(xi)), Some(crate::ProofAstArg::ConstDef(yi))) => {
+                xi == yi
+            }
             (Some(crate::ProofAstArg::TypeFnRef(xi)), Some(crate::ProofAstArg::TypeFnRef(yi))) => {
                 xi == yi
             }

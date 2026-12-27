@@ -39,7 +39,7 @@ pub type Doc {
 }
 
 -- Append-only, bottom-up `Doc` arena guaranteeing acyclic layout trees by construction.
-pub type DocArena(sub .{ mut nodes: []Doc, mut items: []DocId })
+pub type DocArena sub (.{ mut nodes: []Doc, mut items: []DocId })
 
 -- Creates a new `DocArena` initialized with `Doc::Empty` at index `0`.
 pub fn new_arena() -> new DocArena {

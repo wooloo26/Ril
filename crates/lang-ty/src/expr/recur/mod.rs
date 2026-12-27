@@ -474,6 +474,11 @@ impl Checker<'_> {
                             collect_pat_defs(checker, file, item, out);
                         }
                     }
+                    syntax::Pattern::DynamicConstructor {
+                        payload: Some(p), ..
+                    } => {
+                        collect_pat_defs(checker, file, *p, out);
+                    }
                     syntax::Pattern::Constructor(_, Some(items)) => {
                         for &item in items {
                             collect_pat_defs(checker, file, item, out);
@@ -907,6 +912,11 @@ impl Checker<'_> {
                 for item in elements {
                     self.check_in_pattern_modes(env, item, inherited);
                 }
+            }
+            syntax::Pattern::DynamicConstructor {
+                payload: Some(p), ..
+            } => {
+                self.check_in_pattern_modes(env, *p, inherited);
             }
             syntax::Pattern::Constructor(_, Some(items)) => {
                 let items = items.clone();

@@ -503,6 +503,35 @@ impl Analyzer<'_> {
             Pattern::Binding(..) | Pattern::Wildcard | Pattern::Rest(_) | Pattern::Unit => {
                 certain()
             }
+            Pattern::DynamicConstructor { payload, .. } => {
+                let input = self.ty(node.span);
+                let tag = self
+                    .program
+                    .staging
+                    .concrete_dynamic_tags
+                    .get(&node.span)
+                    .and_then(|name| {
+                        value
+                            .known_variant()
+                            .map(|variant| variant == name.as_str())
+                    });
+                let tests = if self.program.is_must_inspect(input) {
+                    PatternTests::test(tag, ledger.tested_results(value))
+                } else {
+                    PatternTests::test(tag, Inspections::new())
+                };
+                match payload {
+                    Some(p) => tests.and(|| {
+                        let p_ty = self.ty(ast.pattern(*p).span);
+                        if matches!(p_ty.erased_base(), Ty::Unit | Ty::Tuple(_)) {
+                            self.pattern_tests(ctx, ledger, *p, value)
+                        } else {
+                            child(*p, Coordinate::Index("0".to_owned()), Mode::Plain)
+                        }
+                    }),
+                    None => tests,
+                }
+            }
             Pattern::Wrap(_, payload) => {
                 let (before, rest, after) = ast.slice_parts(payload);
                 let skipped = rest

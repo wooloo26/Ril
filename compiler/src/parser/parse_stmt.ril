@@ -530,12 +530,7 @@ fn parse_binding(is_meta: bool, top: bool) @Parser -> new !<StmtKind, Diagnostic
     }
     let pat = if variable || is_meta {
         let bname = if is_meta {
-            let role = if State::at_kind(Kind::Ident(IdentKind::Value)) {
-                Some(Word::Value)
-            } else {
-                Some(Word::Constant)
-            }
-            State::parse_name(role, true)?
+            State::parse_name(None, true)?
         } else {
             State::parse_name(Some(Word::Value), true)?
         }
@@ -547,13 +542,6 @@ fn parse_binding(is_meta: bool, top: bool) @Parser -> new !<StmtKind, Diagnostic
         }
         Parser::add_pattern(bspan, pkind)
     } else {
-        if State::at_kind(Kind::Ident(IdentKind::Constant)) && !Lookahead::is_range_pattern() {
-            return Err(Diag::error(
-                Code::E0101,
-                State::cur_span(),
-                "plain binding requires a value name",
-            ))
-        }
         Pat::parse_pattern(false)?
     }
     let (init_ty, init_guards, guard_pipe_span) = if State::eat_text(":") {
