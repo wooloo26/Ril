@@ -945,7 +945,7 @@ fn declaration_source(
                 StmtKind::Sub { items, .. } => {
                     omit_bodies(file_text, ast, hir, items, replacements, blobs);
                 }
-                StmtKind::Decl { .. } if stmt.value.visibility != Visibility::Public => {
+                StmtKind::ForeignUse { .. } if stmt.value.visibility != Visibility::Public => {
                     replacements.push((stmt.span, String::new()));
                 }
                 _ => {}

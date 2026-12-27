@@ -596,7 +596,7 @@ pub enum StmtKind {
         name: Name,
         items: Vec<StmtId>,
     },
-    Decl {
+    ForeignUse {
         name: Name,
         target: Vec<Name>,
         target_span: Span,

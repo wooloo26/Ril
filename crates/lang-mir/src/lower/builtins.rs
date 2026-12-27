@@ -174,32 +174,27 @@ impl Builder<'_, '_> {
         {
             return self.lower_array_with_capacity(cap_arg.value, span);
         }
-        if intrinsic == Some(Intrinsic::ArrayWithSplitMut)
+        if intrinsic == Some(Intrinsic::ArraySplitMut)
             && let [xs_arg, mid_arg, body_arg] = args
         {
-            return self.lower_array_with_split_mut(
-                xs_arg.value,
-                mid_arg.value,
-                body_arg.value,
-                span,
-            );
+            return self.lower_array_split_mut(xs_arg.value, mid_arg.value, body_arg.value, span);
         }
-        if intrinsic == Some(Intrinsic::AtomicWithCell)
+        if intrinsic == Some(Intrinsic::AtomicScoped)
             && let [init_arg, action_arg] = args
         {
-            return self.lower_atomic_with_cell(id, init_arg.value, action_arg.value, span);
+            return self.lower_atomic_scoped(id, init_arg.value, action_arg.value, span);
         }
-        if intrinsic == Some(Intrinsic::StaticWithCritical)
+        if intrinsic == Some(Intrinsic::StaticLock)
             && let [cell_arg, body_arg] = args
         {
             return self.lower_static_lock(cell_arg.value, body_arg.value, span);
         }
-        if intrinsic == Some(Intrinsic::StaticGetCritical)
+        if intrinsic == Some(Intrinsic::StaticGet)
             && let [cell_arg] = args
         {
             return self.lower_static_get(id, cell_arg.value, span);
         }
-        if intrinsic == Some(Intrinsic::StaticSetCritical)
+        if intrinsic == Some(Intrinsic::StaticSet)
             && let [cell_arg, val_arg] = args
         {
             return self.lower_static_set(id, cell_arg.value, val_arg.value, args, span);
@@ -218,10 +213,10 @@ impl Builder<'_, '_> {
         {
             return self.lower_par_join(left_arg.value, right_arg.value, span);
         }
-        if intrinsic == Some(Intrinsic::MutexWith)
+        if intrinsic == Some(Intrinsic::MutexScoped)
             && let [init_arg, body_arg] = args
         {
-            return self.lower_mutex_with(init_arg.value, body_arg.value, span);
+            return self.lower_mutex_scoped(init_arg.value, body_arg.value, span);
         }
         if let Some(intr @ (Intrinsic::MutexLock | Intrinsic::MutexTryLock)) = intrinsic
             && let [m_arg, body_arg] = args
@@ -1235,7 +1230,7 @@ impl Builder<'_, '_> {
         }
     }
 
-    fn lower_array_with_split_mut(
+    fn lower_array_split_mut(
         &mut self,
         xs_expr: TirExprId,
         mid_expr: TirExprId,
@@ -1521,7 +1516,7 @@ impl Builder<'_, '_> {
         }
     }
 
-    fn lower_atomic_with_cell(
+    fn lower_atomic_scoped(
         &mut self,
         callee_id: DefinitionId,
         init_expr: TirExprId,
@@ -2077,7 +2072,7 @@ impl Builder<'_, '_> {
         Ok(self.result_param(join))
     }
 
-    fn lower_mutex_with(
+    fn lower_mutex_scoped(
         &mut self,
         init_expr: TirExprId,
         body_expr: TirExprId,

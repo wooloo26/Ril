@@ -332,11 +332,14 @@ fn collect_lexical_tokens(
                         | SigilModifier::StateSharedMut
                         | SigilModifier::StateCapture
                         | SigilModifier::StateUp
+                        | SigilModifier::StateDetach
+                        | SigilModifier::StateNo
                         | SigilModifier::StateReturn => {
                             insert_token(tokens_by_start, text, merged, TT_MODIFIER, 0);
                         }
                         SigilModifier::EffectIo
                         | SigilModifier::EffectCtl
+                        | SigilModifier::EffectBehavior
                         | SigilModifier::RecurDiverge
                         | SigilModifier::NoBehavior => {
                             insert_token(tokens_by_start, text, merged, TT_MACRO, MOD_DEFAULT_LIB);
@@ -504,6 +507,13 @@ fn collect_ast_roles(
                     }
                 }
                 for seg in &imp.modules {
+                    if seg.span.file == file_id {
+                        insert_token(tokens_by_start, text, seg.span, TT_NAMESPACE, 0);
+                    }
+                }
+            }
+            StmtKind::ForeignUse { target, .. } => {
+                for seg in target {
                     if seg.span.file == file_id {
                         insert_token(tokens_by_start, text, seg.span, TT_NAMESPACE, 0);
                     }

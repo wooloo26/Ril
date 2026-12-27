@@ -561,7 +561,7 @@ impl<'a> Collector<'a> {
                         self.walk_function(file, def_id, function, user_file, all_fns);
                     }
                 }
-                StmtKind::Sub { items, .. } | StmtKind::Decl { items, .. } => {
+                StmtKind::Sub { items, .. } | StmtKind::ForeignUse { items, .. } => {
                     self.walk_items(file, items, user_file, reachable_stdlib, all_fns);
                 }
                 _ => {}

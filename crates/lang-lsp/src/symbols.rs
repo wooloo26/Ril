@@ -176,7 +176,7 @@ fn collect_stmt_symbols(source: &SourceFile, ast: &Ast, items: &[StmtId]) -> Vec
                     "children": children
                 }));
             }
-            StmtKind::Decl {
+            StmtKind::ForeignUse {
                 name,
                 target,
                 items,
@@ -307,7 +307,16 @@ fn collect_workspace_symbols_from_ast(
                 }
                 collect_workspace_symbols_from_ast(uri, source, ast, items, query, out);
             }
-            StmtKind::Decl { items, .. } => {
+            StmtKind::ForeignUse { name, items, .. } => {
+                if matches_query(&name.value)
+                    && let Some(range) = span_to_file_range(source, name.span)
+                {
+                    out.push(json!({
+                        "name": name.value,
+                        "kind": 3,
+                        "location": { "uri": uri, "range": range }
+                    }));
+                }
                 collect_workspace_symbols_from_ast(uri, source, ast, items, query, out);
             }
             StmtKind::Binding(binding) => {

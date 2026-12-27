@@ -511,12 +511,18 @@ pub enum SigilModifier {
     StateCapture,
     /// `&up` (2 tokens)
     StateUp,
+    /// `&detach` (2 tokens)
+    StateDetach,
+    /// `&no` before tight `(` (2 tokens, e.g. `&no(up)`)
+    StateNo,
     /// `&return` (2 tokens)
     StateReturn,
     /// `@io` (2 tokens)
     EffectIo,
     /// `@ctl` (2 tokens)
     EffectCtl,
+    /// `@alloc` / `@gc` / `@block` / `@panic` / `@abort` (2 tokens)
+    EffectBehavior,
     /// `@diverge` (2 tokens)
     RecurDiverge,
     /// `@no` before tight `(` (2 tokens)
@@ -525,8 +531,9 @@ pub enum SigilModifier {
     EffectAndState,
 }
 
-/// Classifies multi-token sigil-prefixed modifiers (`^mut`, `&^mut`, `&capture`, `&up`, `&return`,
-/// `@io`, `@&`) starting at `idx`, returning `(modifier, token_count)`.
+/// Classifies multi-token sigil-prefixed modifiers (`^mut`, `&^mut`, `&capture`, `&up`, `&detach`,
+/// `&no(...)`, `&return`, `@io`, `@ctl`, `@alloc`/`@gc`/`@block`/`@panic`/`@abort`, `@diverge`,
+/// `@no(...)`, `@&`) starting at `idx`, returning `(modifier, token_count)`.
 /// Shared by parser and LSP semantic tokens.
 pub fn sigil_modifier_at(
     tokens: &[Token],
@@ -553,30 +560,33 @@ pub fn sigil_modifier_at(
             Kind::Ident(IdentKind::Value) => match tok_slice(tokens, text, idx + 1)? {
                 "capture" => Some((SigilModifier::StateCapture, 2)),
                 "up" => Some((SigilModifier::StateUp, 2)),
+                "detach" => Some((SigilModifier::StateDetach, 2)),
+                "no" if tokens
+                    .get(idx + 2)
+                    .is_some_and(|third| third.tight_left && third.kind == Kind::LParen) =>
+                {
+                    Some((SigilModifier::StateNo, 2))
+                }
                 _ => None,
             },
             _ => None,
         },
         Kind::At => match next.kind {
-            Kind::Ident(IdentKind::Value) if tok_slice(tokens, text, idx + 1) == Some("io") => {
-                Some((SigilModifier::EffectIo, 2))
-            }
-            Kind::Ident(IdentKind::Value) if tok_slice(tokens, text, idx + 1) == Some("ctl") => {
-                Some((SigilModifier::EffectCtl, 2))
-            }
-            Kind::Ident(IdentKind::Value)
-                if tok_slice(tokens, text, idx + 1) == Some("diverge") =>
-            {
-                Some((SigilModifier::RecurDiverge, 2))
-            }
-            Kind::Ident(IdentKind::Value)
-                if tok_slice(tokens, text, idx + 1) == Some("no")
-                    && tokens
-                        .get(idx + 2)
-                        .is_some_and(|third| third.tight_left && third.kind == Kind::LParen) =>
-            {
-                Some((SigilModifier::NoBehavior, 2))
-            }
+            Kind::Ident(IdentKind::Value) => match tok_slice(tokens, text, idx + 1)? {
+                "io" => Some((SigilModifier::EffectIo, 2)),
+                "ctl" => Some((SigilModifier::EffectCtl, 2)),
+                "diverge" => Some((SigilModifier::RecurDiverge, 2)),
+                "alloc" | "gc" | "block" | "panic" | "abort" => {
+                    Some((SigilModifier::EffectBehavior, 2))
+                }
+                "no" if tokens
+                    .get(idx + 2)
+                    .is_some_and(|third| third.tight_left && third.kind == Kind::LParen) =>
+                {
+                    Some((SigilModifier::NoBehavior, 2))
+                }
+                _ => None,
+            },
             Kind::Amp => {
                 // If `&` begins a named state clause (e.g. `@&^mut`, `@&up`), leave `@` standalone
                 // so the following `&...` is matched as its full multi-token state clause.

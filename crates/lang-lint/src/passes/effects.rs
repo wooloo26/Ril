@@ -173,7 +173,7 @@ fn walk_stmt(
         StmtKind::ModuleForbids(paths) => {
             check_forbid_paths(ctx, typed, src, paths, true);
         }
-        StmtKind::Decl { items, .. } => {
+        StmtKind::ForeignUse { items, .. } => {
             for &item in items {
                 walk_stmt(ctx, env, item, false, inherited_tag, ctl_handlers);
             }

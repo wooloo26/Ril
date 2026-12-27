@@ -277,7 +277,7 @@ pub type StmtKind {
     Effect(Name, RepVisibility, bool, []GenericParam, []StmtId)
     EffectAlias(Name, []GenericParam, []Path)
     Sub(Name, []StmtId)
-    Decl(Name, []Name, Span, ?(str, Span), []StmtId)
+    ForeignUse(Name, []Name, Span, ?(str, Span), []StmtId)
     ModuleForbids([]Path)
     Import(Import)
     Resource(ResourceDecl)

@@ -682,7 +682,7 @@ fn walk_stmt(
         StmtKind::Expr(e) => {
             walk_expr(ctx, env, *e, referenced_defs, outer_live);
         }
-        StmtKind::Decl { items, .. } => {
+        StmtKind::ForeignUse { items, .. } => {
             for &item in items {
                 walk_stmt(
                     ctx,
@@ -1282,7 +1282,7 @@ fn stmt_decl_name_span(stmt: &lang_syntax::syntax::Stmt) -> Option<Span> {
         StmtKind::Effect { name, .. }
         | StmtKind::EffectAlias { name, .. }
         | StmtKind::Sub { name, .. }
-        | StmtKind::Decl { name, .. } => Some(name.span),
+        | StmtKind::ForeignUse { name, .. } => Some(name.span),
         StmtKind::Resource(decl) => Some(decl.name.span),
         _ => None,
     }

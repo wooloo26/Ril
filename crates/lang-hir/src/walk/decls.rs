@@ -175,7 +175,7 @@ impl Walk<'_> {
                     self.scope = previous;
                 }
             }
-            StmtKind::Decl { items, .. } => {
+            StmtKind::ForeignUse { items, .. } => {
                 // Match `eff`: inner `decl` items inherit the `decl` header's visibility exposure
                 // and resolve signatures directly in the enclosing declaring scope.
                 for &item in items {

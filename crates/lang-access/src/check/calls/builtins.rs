@@ -227,7 +227,7 @@ impl Analyzer<'_> {
                 }
                 return self.snapshot_value(span);
             }
-            Some(Intrinsic::ArrayWithSplitMut) => {
+            Some(Intrinsic::ArraySplitMut) => {
                 if let (Some(xs), Some((_, _, callback))) =
                     (first, args.iter().find(|(i, _, _)| *i == 2))
                 {
@@ -271,8 +271,8 @@ impl Analyzer<'_> {
                 }
                 return self.snapshot_value(span);
             }
-            Some(intr @ (Intrinsic::AtomicWithCell | Intrinsic::StaticWithCritical)) => {
-                let api_name = if intr == Intrinsic::AtomicWithCell {
+            Some(intr @ (Intrinsic::AtomicScoped | Intrinsic::StaticLock)) => {
+                let api_name = if intr == Intrinsic::AtomicScoped {
                     "Sys::Atomic::scoped"
                 } else {
                     "Sys::Static::lock"
@@ -343,7 +343,7 @@ impl Analyzer<'_> {
             }
             Some(
                 intr @ (Intrinsic::MutexCreate
-                | Intrinsic::MutexWith
+                | Intrinsic::MutexScoped
                 | Intrinsic::MutexSet
                 | Intrinsic::ChanSend
                 | Intrinsic::ChanSendNew
@@ -353,7 +353,7 @@ impl Analyzer<'_> {
                 | Intrinsic::SharedCellStore
                 | Intrinsic::SharedCellCas),
             ) => {
-                if intr == Intrinsic::MutexWith {
+                if intr == Intrinsic::MutexScoped {
                     let mut payload = self.snapshot_value(span);
                     if let Some((_, _, callback)) = args.iter().find(|(i, _, _)| *i == 1) {
                         self.invoke_callable_obligations(ctx, ledger, callback, span);

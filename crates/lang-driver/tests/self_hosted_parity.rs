@@ -652,7 +652,7 @@ impl AstHasher {
                 self.mix(11);
                 self.hash_expr(ast, *e);
             }
-            StmtKind::Decl {
+            StmtKind::ForeignUse {
                 name,
                 target,
                 target_span,

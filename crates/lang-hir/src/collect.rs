@@ -399,7 +399,7 @@ impl Program {
                     self.collect(namespace, &items, imports, errors);
                     result
                 }
-                StmtKind::Decl {
+                StmtKind::ForeignUse {
                     name,
                     target,
                     target_span,

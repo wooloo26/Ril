@@ -604,7 +604,7 @@ fn collect_scoped<'a>(
                 StmtKind::Sub {
                     items: sub_items, ..
                 }
-                | StmtKind::Decl {
+                | StmtKind::ForeignUse {
                     items: sub_items, ..
                 } => {
                     collect_module_items(analyzer, context, ledger, file, sub_items, filter);

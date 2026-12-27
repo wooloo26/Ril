@@ -22,7 +22,6 @@ const KEYWORDS: &[(&str, &str)] = &[
     ("var", "var ${1:name} = $0"),
     ("type", "type ${1:Name} $0"),
     ("eff", "eff ${1:Name} {\n    fn ${2:op}(${3}) -> ${4:()}\n}"),
-    ("decl", "decl ${1:Name}: ${2:c} {\n    $0\n}"),
     ("sub", "sub ${1:Name} {\n    $0\n}"),
     ("if", "if ${1:cond} {\n    $0\n}"),
     ("in", "in(${1:value}, ${2:target})"),
@@ -215,6 +214,15 @@ fn try_effect_completion(
             "ctl",
             "One-shot delimited control-flow marker (eff op / with handler)",
         ),
+        ("alloc", "Heap allocation behavior effect"),
+        ("gc", "Managed GC heap allocation behavior effect"),
+        ("block", "Blocking OS wait behavior effect"),
+        ("panic", "Recoverable panic behavior effect"),
+        (
+            "abort",
+            "Process abort / unrecoverable trap behavior effect",
+        ),
+        ("diverge", "Unproved termination behavior effect"),
     ] {
         if name.starts_with(prefix) {
             items.push(json!({
@@ -224,20 +232,35 @@ fn try_effect_completion(
             }));
         }
     }
+    if "no".starts_with(prefix) {
+        items.push(json!({
+            "label": "no(...)",
+            "kind": 14, // Keyword
+            "detail": "Forbid specified effects or behaviors (e.g. @no(gc, panic))",
+            "insertText": "no(${1:gc})",
+            "insertTextFormat": 2
+        }));
+    }
     if let Some((ws, typed, _)) = state.best_analysis(uri)
         && let Some(file) = typed.hir.files().find(|f| f.path == ws.entry_logical)
     {
         let scope = typed.hir.module_scope(file.id);
         for (name, res, _) in typed.hir.scope_entries(scope) {
             if let Resolution::Definition(id) = res
-                && matches!(typed.hir.definition(id).kind, DefinitionKind::Effect(_))
                 && name.starts_with(prefix)
             {
-                items.push(json!({
-                    "label": name,
-                    "kind": 23,
-                    "detail": "User effect"
-                }));
+                let detail = match typed.hir.definition(id).kind {
+                    DefinitionKind::Effect(_) => Some("User effect"),
+                    DefinitionKind::EffectAlias => Some("Effect alias"),
+                    _ => None,
+                };
+                if let Some(detail) = detail {
+                    items.push(json!({
+                        "label": name,
+                        "kind": 23,
+                        "detail": detail
+                    }));
+                }
             }
         }
     }

@@ -711,7 +711,7 @@ impl Checker<'_> {
                 Intrinsic::ArraySwap
                     | Intrinsic::ArrayReverse
                     | Intrinsic::ArraySort
-                    | Intrinsic::ArrayWithSplitMut
+                    | Intrinsic::ArraySplitMut
             )
         ) {
             return true;

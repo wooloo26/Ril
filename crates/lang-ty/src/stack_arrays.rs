@@ -84,7 +84,7 @@ impl TypedProgram {
                     self.scan_expr_for_stack_arrays(file, *desugared, out);
                     break;
                 }
-                StmtKind::Decl { .. }
+                StmtKind::ForeignUse { .. }
                 | StmtKind::Type(_)
                 | StmtKind::Effect { .. }
                 | StmtKind::EffectAlias { .. }
@@ -381,7 +381,7 @@ impl TypedProgram {
                 }
                 StmtKind::Function(_)
                 | StmtKind::Sub { .. }
-                | StmtKind::Decl { .. }
+                | StmtKind::ForeignUse { .. }
                 | StmtKind::Type(_)
                 | StmtKind::Effect { .. }
                 | StmtKind::EffectAlias { .. }
@@ -458,7 +458,7 @@ impl TypedProgram {
                     | Intrinsic::ArraySwap
                     | Intrinsic::ArrayReverse
                     | Intrinsic::ArraySort
-                    | Intrinsic::ArrayWithSplitMut
+                    | Intrinsic::ArraySplitMut
                     | Intrinsic::SysArenaFixed
                     | Intrinsic::SysWriteBuf
                     | Intrinsic::SysReadBuf

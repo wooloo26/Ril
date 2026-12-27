@@ -539,7 +539,7 @@ impl Analyzer<'_> {
                 | StmtKind::Effect { .. }
                 | StmtKind::EffectAlias { .. }
                 | StmtKind::Sub { .. }
-                | StmtKind::Decl { .. }
+                | StmtKind::ForeignUse { .. }
                 | StmtKind::ModuleForbids(_)
                 | StmtKind::Import(_)
                 | StmtKind::Resource(_)

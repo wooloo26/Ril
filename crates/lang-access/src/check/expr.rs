@@ -12,7 +12,7 @@ impl Analyzer<'_> {
         let node = ast.stmt(id);
         match &node.value.kind {
             StmtKind::Function(fun) => self.function(fun, ledger),
-            StmtKind::Sub { items, .. } | StmtKind::Decl { items, .. } => {
+            StmtKind::Sub { items, .. } | StmtKind::ForeignUse { items, .. } => {
                 for &item in items {
                     self.statement(ctx, ledger, item, false);
                 }

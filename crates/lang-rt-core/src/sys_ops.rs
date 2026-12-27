@@ -1564,7 +1564,7 @@ pub fn sys_exit(code_val: u64) -> u64 {
 /// `addr` must point to a readable 8-bit MMIO register or memory location.
 #[allow(
     unsafe_code,
-    reason = "volatile MMIO register read (`Sys::Mmio::read_u8`)"
+    reason = "volatile 8-bit MMIO register read (`Sys::Mmio::read<U8>`)"
 )]
 pub unsafe fn sys_mmio_read_u8(addr: u64) -> u64 {
     // SAFETY: caller supplies a valid MMIO register address.
@@ -1578,7 +1578,7 @@ pub unsafe fn sys_mmio_read_u8(addr: u64) -> u64 {
 /// `addr` must point to a writable 8-bit MMIO register or memory location.
 #[allow(
     unsafe_code,
-    reason = "volatile MMIO register write (`Sys::Mmio::write_u8`)"
+    reason = "volatile 8-bit MMIO register write (`Sys::Mmio::write<U8>`)"
 )]
 pub unsafe fn sys_mmio_write_u8(addr: u64, val: u64) {
     // SAFETY: caller supplies a valid MMIO register address.
@@ -1591,7 +1591,7 @@ pub unsafe fn sys_mmio_write_u8(addr: u64, val: u64) {
 /// `addr` must be 2-byte aligned and point to a readable 16-bit MMIO register.
 #[allow(
     unsafe_code,
-    reason = "volatile MMIO register read (`Sys::Mmio::read_u16`)"
+    reason = "volatile 16-bit MMIO register read (`Sys::Mmio::read<U16>`)"
 )]
 pub unsafe fn sys_mmio_read_u16(addr: u64) -> u64 {
     // SAFETY: caller proved `Aligned2` and supplies a valid MMIO register address.
@@ -1605,7 +1605,7 @@ pub unsafe fn sys_mmio_read_u16(addr: u64) -> u64 {
 /// `addr` must be 2-byte aligned and point to a writable 16-bit MMIO register.
 #[allow(
     unsafe_code,
-    reason = "volatile MMIO register write (`Sys::Mmio::write_u16`)"
+    reason = "volatile 16-bit MMIO register write (`Sys::Mmio::write<U16>`)"
 )]
 pub unsafe fn sys_mmio_write_u16(addr: u64, val: u64) {
     // SAFETY: caller proved `Aligned2` and supplies a valid MMIO register address.
@@ -1618,7 +1618,7 @@ pub unsafe fn sys_mmio_write_u16(addr: u64, val: u64) {
 /// `addr` must be 4-byte aligned and point to a readable 32-bit MMIO register.
 #[allow(
     unsafe_code,
-    reason = "volatile MMIO register read (`Sys::Mmio::read_u32`)"
+    reason = "volatile 32-bit MMIO register read (`Sys::Mmio::read<U32>`)"
 )]
 pub unsafe fn sys_mmio_read_u32(addr: u64) -> u64 {
     // SAFETY: caller proved `Aligned4` and supplies a valid MMIO register address.
@@ -1632,7 +1632,7 @@ pub unsafe fn sys_mmio_read_u32(addr: u64) -> u64 {
 /// `addr` must be 4-byte aligned and point to a writable 32-bit MMIO register.
 #[allow(
     unsafe_code,
-    reason = "volatile MMIO register write (`Sys::Mmio::write_u32`)"
+    reason = "volatile 32-bit MMIO register write (`Sys::Mmio::write<U32>`)"
 )]
 pub unsafe fn sys_mmio_write_u32(addr: u64, val: u64) {
     // SAFETY: caller proved `Aligned4` and supplies a valid MMIO register address.

@@ -1272,7 +1272,7 @@ pkg fn parse_decl_block() @Parser -> new !<StmtKind, Diagnostic> {
         }
     }
     State::close_delim("}}")?
-    Ok(StmtKind::Decl(name, target, target_span, module_override, items))
+    Ok(StmtKind::ForeignUse(name, target, target_span, module_override, items))
 }
 
 fn has_escape_or_control(s: str) -> bool {

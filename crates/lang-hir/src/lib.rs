@@ -121,7 +121,7 @@ pub enum Intrinsic {
     MathTan,
     MathAtan2,
     ArrayWithCapacity,
-    ArrayWithSplitMut,
+    ArraySplitMut,
     ArrayPush,
     ArrayPop,
     ArraySwap,
@@ -238,7 +238,7 @@ pub enum Intrinsic {
     NetUdpLocalAddr,
     MetaIsThreadLocal,
     SyncFenceRaw,
-    AtomicWithCell,
+    AtomicScoped,
     AtomicAlloc,
     AtomicFree,
     AtomicLoad,
@@ -253,16 +253,16 @@ pub enum Intrinsic {
     StaticAtomic,
     StaticCriticalCell,
     StaticRingU8,
-    StaticWithCritical,
-    StaticGetCritical,
-    StaticSetCritical,
+    StaticLock,
+    StaticGet,
+    StaticSet,
     StaticRingPush,
     StaticRingPop,
     StaticRingLen,
     ParJoin,
     ParAvailable,
     MutexCreate,
-    MutexWith,
+    MutexScoped,
     MutexLock,
     MutexTryLock,
     MutexGet,
@@ -365,9 +365,10 @@ impl Intrinsic {
             | SysMmapFd | SysMunmap | SysMmapLen | SysMmapReadInto | SysMmapWriteFrom
             | NetTcpIntoFd | NetUnixIntoFd | SysExit | ConcWaitFd | ProcSpawnPiped
             | SysMmioRead | SysMmioWrite | StaticAtomic | StaticCriticalCell | StaticRingU8
-            | StaticWithCritical | StaticGetCritical | StaticSetCritical | StaticRingPush
-            | StaticRingPop | StaticRingLen | AioSubmitRead | AioSubmitWrite | AioWait
-            | AioFinish | AioCancel => TargetCapability::NativeSys,
+            | StaticLock | StaticGet | StaticSet | StaticRingPush | StaticRingPop
+            | StaticRingLen | AioSubmitRead | AioSubmitWrite | AioWait | AioFinish | AioCancel => {
+                TargetCapability::NativeSys
+            }
             _ => TargetCapability::All,
         }
     }

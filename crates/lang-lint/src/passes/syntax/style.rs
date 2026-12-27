@@ -314,7 +314,7 @@ pub(super) fn walk_stmt(
         StmtKind::Expr(e) => {
             walk_expr(ctx, env, *e, nesting);
         }
-        StmtKind::Decl { items, .. } => {
+        StmtKind::ForeignUse { items, .. } => {
             for &item in items {
                 walk_stmt(ctx, env, item, is_module_level, nesting);
             }

@@ -413,7 +413,7 @@ fn parse_statement(context: DeclContext) @Parser -> new !<StmtId, Diagnostic> {
         | StmtKind::Import(_)
         | StmtKind::ModuleForbids(_)
         | StmtKind::Resource(_)
-        | StmtKind::Decl(..)
+        | StmtKind::ForeignUse(..)
         | StmtKind::Defer(..)
         | StmtKind::EffectAlias(..) -> true
         StmtKind::TypeDeclStmt(td) ->

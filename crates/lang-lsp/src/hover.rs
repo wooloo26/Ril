@@ -315,6 +315,22 @@ pub(crate) fn render_definition_hover(
                 format!("eff {}", def.name.value)
             }
             StmtKind::Sub { .. } => format!("sub {}", def.name.value),
+            StmtKind::ForeignUse {
+                target,
+                module_override,
+                ..
+            } => {
+                let target_name = target
+                    .iter()
+                    .map(|s| s.value.as_str())
+                    .collect::<Vec<_>>()
+                    .join("/");
+                if let Some((spec, _)) = module_override {
+                    format!("use {target_name} \"{spec}\" as {}", def.name.value)
+                } else {
+                    format!("use {target_name} as {}", def.name.value)
+                }
+            }
             _ => def.name.value.clone(),
         }
     } else {

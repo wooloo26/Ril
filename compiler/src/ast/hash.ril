@@ -576,7 +576,7 @@ fn hash_stmt(via ast: Ast, mut h: Hasher, id: StmtId) -> () {
             mix_name(mut h, name)
             hash_stmts(ast, mut h, items)
         }
-        StmtKind::Decl(name, target, target_span, module_override, items) -> {
+        StmtKind::ForeignUse(name, target, target_span, module_override, items) -> {
             mix(mut h, 13)
             mix_name(mut h, name)
             mix_span(mut h, target_span)

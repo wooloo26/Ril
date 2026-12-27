@@ -631,7 +631,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             "split_mut",
             Runtime,
             None,
-            Some(ArrayWithSplitMut),
+            Some(ArraySplitMut),
             NONE,
         ),
         // Map
@@ -1573,7 +1573,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             "scoped",
             Runtime,
             None,
-            Some(AtomicWithCell),
+            Some(AtomicScoped),
             NONE,
         ),
         prim(
@@ -1683,30 +1683,9 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Some(StaticRingU8),
             NONE,
         ),
-        prim(
-            "Sys::Static",
-            "lock",
-            Runtime,
-            None,
-            Some(StaticWithCritical),
-            NONE,
-        ),
-        prim(
-            "Sys::Static",
-            "get",
-            Runtime,
-            None,
-            Some(StaticGetCritical),
-            NONE,
-        ),
-        prim(
-            "Sys::Static",
-            "set",
-            Runtime,
-            None,
-            Some(StaticSetCritical),
-            NONE,
-        ),
+        prim("Sys::Static", "lock", Runtime, None, Some(StaticLock), NONE),
+        prim("Sys::Static", "get", Runtime, None, Some(StaticGet), NONE),
+        prim("Sys::Static", "set", Runtime, None, Some(StaticSet), NONE),
         prim(
             "Sys::Static",
             "ring_push",
@@ -1763,7 +1742,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             "scoped",
             Runtime,
             None,
-            Some(MutexWith),
+            Some(MutexScoped),
             OS_ALLOC,
         ),
         prim("Sync::Mutex", "lock", Runtime, None, Some(MutexLock), NONE),
@@ -2486,7 +2465,7 @@ mod tests {
             | Intrinsic::MathTan
             | Intrinsic::MathAtan2
             | Intrinsic::ArrayWithCapacity
-            | Intrinsic::ArrayWithSplitMut
+            | Intrinsic::ArraySplitMut
             | Intrinsic::ArrayPush
             | Intrinsic::ArrayPop
             | Intrinsic::ArraySwap
@@ -2603,7 +2582,7 @@ mod tests {
             | Intrinsic::NetUdpLocalAddr
             | Intrinsic::MetaIsThreadLocal
             | Intrinsic::SyncFenceRaw
-            | Intrinsic::AtomicWithCell
+            | Intrinsic::AtomicScoped
             | Intrinsic::AtomicAlloc
             | Intrinsic::AtomicFree
             | Intrinsic::AtomicLoad
@@ -2618,16 +2597,16 @@ mod tests {
             | Intrinsic::StaticAtomic
             | Intrinsic::StaticCriticalCell
             | Intrinsic::StaticRingU8
-            | Intrinsic::StaticWithCritical
-            | Intrinsic::StaticGetCritical
-            | Intrinsic::StaticSetCritical
+            | Intrinsic::StaticLock
+            | Intrinsic::StaticGet
+            | Intrinsic::StaticSet
             | Intrinsic::StaticRingPush
             | Intrinsic::StaticRingPop
             | Intrinsic::StaticRingLen
             | Intrinsic::ParJoin
             | Intrinsic::ParAvailable
             | Intrinsic::MutexCreate
-            | Intrinsic::MutexWith
+            | Intrinsic::MutexScoped
             | Intrinsic::MutexLock
             | Intrinsic::MutexTryLock
             | Intrinsic::MutexGet

@@ -67,7 +67,7 @@ fn effects_default_lints_cover_mixed_io_unnecessary_ctl_untagged_test_and_callba
         "    }\n",
         "}\n",
         "\n",
-        "-- 4. missing_open_effect_on_callback: fires on pub via callback omitting @/@fn/@E, exempts @ and non-via\n",
+        "-- 4. missing_open_effect_on_callback: fires on pub via callback omitting @/@E, exempts @ and non-via\n",
         "pub fn bad_hof(via f: fn(int) -> int) -> int {\n",
         "    f(1)\n",
         "}\n",

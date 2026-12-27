@@ -67,7 +67,7 @@ interface JsConcMode {
   readonly simCtx: JsSimContext | null;
 }
 
-interface JsConcChanWaiter {
+interface JsConcWaiter {
   readonly fiber: RilFiber;
   readonly resolve: () => void;
   readonly reject: (err: Error) => void;
@@ -77,7 +77,7 @@ interface JsConcChanWaiter {
 interface JsConcNotify {
   epoch: bigint;
   closed: boolean;
-  readonly waiters: JsConcChanWaiter[];
+  readonly waiters: JsConcWaiter[];
 }
 
 interface JsConcState {
@@ -122,7 +122,7 @@ function createConcState(): JsConcState {
   };
 }
 
-function wakeOneConcWaiter(list: JsConcChanWaiter[]): void {
+function wakeOneConcWaiter(list: JsConcWaiter[]): void {
   while (list.length > 0) {
     const w = list.shift()!;
     if (w.cancelled || w.fiber.cancelled) continue;
@@ -134,7 +134,7 @@ function wakeOneConcWaiter(list: JsConcChanWaiter[]): void {
   }
 }
 
-function wakeAllConcWaiters(list: JsConcChanWaiter[]): void {
+function wakeAllConcWaiters(list: JsConcWaiter[]): void {
   const pending = list.splice(0);
   for (const w of pending) {
     if (w.cancelled || w.fiber.cancelled) continue;
@@ -246,10 +246,10 @@ registerConcHooks({
     simMarkParkedOrDone(fiber);
   },
   wakeOneChanWaiter(list: unknown[]): void {
-    wakeOneConcWaiter(list as JsConcChanWaiter[]);
+    wakeOneConcWaiter(list as JsConcWaiter[]);
   },
   wakeAllChanWaiters(list: unknown[]): void {
-    wakeAllConcWaiters(list as JsConcChanWaiter[]);
+    wakeAllConcWaiters(list as JsConcWaiter[]);
   },
   waitChanSend(
     rt: RilRuntime,
@@ -261,11 +261,11 @@ registerConcHooks({
       rt.raise("Channel::send blocked on full channel in single-threaded JS runtime");
       return 2n;
     }
-    const sendWaiters = ch.sendWaiters as JsConcChanWaiter[];
-    const recvWaiters = ch.recvWaiters as JsConcChanWaiter[];
+    const sendWaiters = ch.sendWaiters as JsConcWaiter[];
+    const recvWaiters = ch.recvWaiters as JsConcWaiter[];
     const fiber = rt.activeFiber;
     const simCtx = fiberSimCtx(fiber);
-    let currentWaiter: JsConcChanWaiter | null = null;
+    let currentWaiter: JsConcWaiter | null = null;
     let cancelled = false;
     const promise = (async (): Promise<bigint> => {
       while (true) {
@@ -277,7 +277,7 @@ registerConcHooks({
           return 0n;
         }
         await new Promise<void>((resolve, reject) => {
-          const w: JsConcChanWaiter = { fiber, resolve, reject, cancelled: false };
+          const w: JsConcWaiter = { fiber, resolve, reject, cancelled: false };
           currentWaiter = w;
           sendWaiters.push(w);
           if (simCtx) simCtx.waiters.set(fiber, reject);
@@ -322,11 +322,11 @@ registerConcHooks({
       rt.raise("Channel::recv blocked on empty channel in single-threaded JS runtime");
       return 2n;
     }
-    const sendWaiters = ch.sendWaiters as JsConcChanWaiter[];
-    const recvWaiters = ch.recvWaiters as JsConcChanWaiter[];
+    const sendWaiters = ch.sendWaiters as JsConcWaiter[];
+    const recvWaiters = ch.recvWaiters as JsConcWaiter[];
     const fiber = rt.activeFiber;
     const simCtx = fiberSimCtx(fiber);
-    let currentWaiter: JsConcChanWaiter | null = null;
+    let currentWaiter: JsConcWaiter | null = null;
     let cancelled = false;
     const promise = (async (): Promise<bigint> => {
       while (true) {
@@ -339,7 +339,7 @@ registerConcHooks({
         }
         if (ch.txClosed) return 2n;
         await new Promise<void>((resolve, reject) => {
-          const w: JsConcChanWaiter = { fiber, resolve, reject, cancelled: false };
+          const w: JsConcWaiter = { fiber, resolve, reject, cancelled: false };
           currentWaiter = w;
           recvWaiters.push(w);
           if (simCtx) simCtx.waiters.set(fiber, reject);
@@ -803,14 +803,14 @@ registerOps({
     if (n.epoch > sinceEp) return n.epoch;
     const fiber = rt.activeFiber;
     const simCtx = fiberSimCtx(fiber);
-    let currentWaiter: JsConcChanWaiter | null = null;
+    let currentWaiter: JsConcWaiter | null = null;
     let cancelled = false;
     const promise = (async (): Promise<bigint> => {
       while (true) {
         if (cancelled || fiber.cancelled || n.closed) return -1n;
         if (n.epoch > sinceEp) return n.epoch;
         await new Promise<void>((resolve, reject) => {
-          const waiter: JsConcChanWaiter = { fiber, resolve, reject, cancelled: false };
+          const waiter: JsConcWaiter = { fiber, resolve, reject, cancelled: false };
           currentWaiter = waiter;
           n.waiters.push(waiter);
           if (simCtx) simCtx.waiters.set(fiber, reject);

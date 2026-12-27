@@ -310,12 +310,29 @@ runtime-checks: c-check py-check js-check
 vscode-typecheck:
     #!/usr/bin/env bash
     set -euo pipefail
-    if command -v pnpm >/dev/null 2>&1 && [ -d crates/lang-lsp/editors/vscode/node_modules ]; then
-        cd crates/lang-lsp/editors/vscode && pnpm run typecheck
-    elif command -v pnpm.cmd >/dev/null 2>&1 && [ -d crates/lang-lsp/editors/vscode/node_modules ]; then
-        cd crates/lang-lsp/editors/vscode && pnpm.cmd run typecheck
+    dir="crates/lang-lsp/editors/vscode"
+    if [ ! -d "$dir/node_modules" ]; then
+        echo "[skip] vscode typecheck (node_modules not found)"
+        exit 0
+    fi
+    if pnpm --version >/dev/null 2>&1; then
+        cd "$dir" && pnpm run typecheck
     else
-        echo "[skip] vscode typecheck (pnpm or node_modules not found)"
+        tsgo_bin=""
+        for candidate in "$dir"/node_modules/.pnpm/@typescript+typescript-linux-*/node_modules/@typescript/typescript-linux-*/lib/tsc; do
+            if [ -x "$candidate" ]; then
+                tsgo_bin="$candidate"
+                break
+            fi
+        done
+        if [ -n "$tsgo_bin" ]; then
+            "$tsgo_bin" --noEmit -p "$dir/tsconfig.json"
+        elif command -v cmd.exe >/dev/null 2>&1 && command -v wslpath >/dev/null 2>&1; then
+            win_dir="$(wslpath -w "$PWD/$dir")"
+            cmd.exe /c "pushd ${win_dir} && pnpm run typecheck && popd"
+        else
+            echo "[skip] vscode typecheck (pnpm or native tsc not found)"
+        fi
     fi
 
 # --- Composite local CI targets ---

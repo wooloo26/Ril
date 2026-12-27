@@ -578,7 +578,7 @@ impl<'a> Collector<'a> {
                     Intrinsic::UnwindCtl => {
                         return;
                     }
-                    Intrinsic::ArrayWithSplitMut => {
+                    Intrinsic::ArraySplitMut => {
                         if let Some(&body_arg) = args.get(2)
                             && let Some(cb_owner) = self.callable_owner(ctx, body_arg)
                         {
@@ -596,8 +596,8 @@ impl<'a> Collector<'a> {
                         }
                         return;
                     }
-                    intr @ (Intrinsic::AtomicWithCell | Intrinsic::StaticWithCritical) => {
-                        let api_name = if intr == Intrinsic::AtomicWithCell {
+                    intr @ (Intrinsic::AtomicScoped | Intrinsic::StaticLock) => {
+                        let api_name = if intr == Intrinsic::AtomicScoped {
                             "Sys::Atomic::scoped"
                         } else {
                             "Sys::Static::lock"
@@ -619,7 +619,7 @@ impl<'a> Collector<'a> {
                         }
                         return;
                     }
-                    Intrinsic::MutexWith => {
+                    Intrinsic::MutexScoped => {
                         self.seed_in_ctx(
                             ctx,
                             BKind::Alloc,

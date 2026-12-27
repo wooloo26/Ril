@@ -39,7 +39,7 @@ impl<'a> Collector<'a> {
                         self.walk_function(ctx.file, def_id, function, ctx.user_file, all_fns);
                     }
                 }
-                StmtKind::Sub { items, .. } | StmtKind::Decl { items, .. } => {
+                StmtKind::Sub { items, .. } | StmtKind::ForeignUse { items, .. } => {
                     self.walk_items(ctx.file, items, ctx.user_file, None, all_fns);
                 }
                 StmtKind::Binding(binding) => {
@@ -582,7 +582,7 @@ fn stmt_contains_transfer(ast: &Ast, stmt_id: StmtId) -> bool {
     match &ast.stmt(stmt_id).value.kind {
         StmtKind::Function(_)
         | StmtKind::Sub { .. }
-        | StmtKind::Decl { .. }
+        | StmtKind::ForeignUse { .. }
         | StmtKind::Type(_)
         | StmtKind::Effect { .. }
         | StmtKind::EffectAlias { .. }

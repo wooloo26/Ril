@@ -457,7 +457,7 @@ impl Parser<'_> {
                     | StmtKind::Import(_)
                     | StmtKind::ModuleForbids(_)
                     | StmtKind::Resource(_)
-                    | StmtKind::Decl { .. }
+                    | StmtKind::ForeignUse { .. }
                     | StmtKind::Defer { .. }
                     | StmtKind::EffectAlias { .. }
             ) || matches!(&kind, StmtKind::Type(decl) if decl.kind == TypeKind::Alias && !matches!(decl.definition, TypeDefinition::Sum(_))))
@@ -1922,7 +1922,7 @@ impl Parser<'_> {
             }
         }
         self.close("}")?;
-        Ok(StmtKind::Decl {
+        Ok(StmtKind::ForeignUse {
             name,
             target,
             target_span,

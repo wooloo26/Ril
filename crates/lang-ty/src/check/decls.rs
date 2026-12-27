@@ -1515,7 +1515,7 @@ impl Checker<'_> {
                 }
             }
             StmtKind::EffectAlias { .. } => {}
-            StmtKind::Decl { target, items, .. } => {
+            StmtKind::ForeignUse { target, items, .. } => {
                 let target_name = target
                     .iter()
                     .map(|seg| seg.value.as_str())

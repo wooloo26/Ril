@@ -1057,7 +1057,7 @@ impl<'p> Analyzer<'p> {
                         .and_then(|(_, _, tok)| tok.token_region)
                         .unwrap_or(AllocRegion::CallerAlloc);
                     arg_ctx.active_region = target_region;
-                } else if index == 2 && intrinsic == Some(lang_hir::Intrinsic::ArrayWithSplitMut) {
+                } else if index == 2 && intrinsic == Some(lang_hir::Intrinsic::ArraySplitMut) {
                     let xs_region = values
                         .iter()
                         .find(|(pos, _, _)| *pos == 0)
