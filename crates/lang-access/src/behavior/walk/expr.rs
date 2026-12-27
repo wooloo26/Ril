@@ -637,13 +637,6 @@ impl<'a> Collector<'a> {
                     self.walk_expr(ctx, *exit, all_fns);
                 }
             }
-            Expr::RecurIn {
-                source, spec, body, ..
-            } => {
-                self.walk_expr(ctx, *source, all_fns);
-                self.walk_block(ctx, &[], &spec.helpers, span, all_fns);
-                self.walk_expr(ctx, *body, all_fns);
-            }
             Expr::ArrayComp { source, body, .. } => {
                 self.walk_expr(ctx, *source, all_fns);
                 self.walk_expr(ctx, *body, all_fns);

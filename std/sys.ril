@@ -125,7 +125,7 @@ pub sub Buf {
         meta match <T> {
             <_::{ .. }> -> {
                 var all_unit = true
-                recur in(let c, Meta::sum_cases<T>(<T>)) {
+                recur in(Meta::sum_cases<T>(<T>)) as c {
                     if c.arity != 0 {
                         all_unit = false
                     }
@@ -158,7 +158,7 @@ pub sub Buf {
                             false
                         } else {
                             var ok = true
-                            let _ = .{ in(let f, Meta::fields<T>(<T>)) -> (f.key): {
+                            let _ = .{ in(Meta::fields<T>(<T>)) as f -> (f.key): {
                                 meta match <T.[f.key]> {
                                     <let F> -> {
                                         let f_ok = Meta::is_flat<F>(<F>) &&
@@ -353,7 +353,7 @@ where -> Len<dst> == Len<Pre<dst>> {
                 Endian::write_f64_le(mut dst, off, val)
             }
         <_::(.{ .. })> -> {
-            let _ = .{ in(let f, Meta::fields(<T>)) -> (f.key): {
+            let _ = .{ in(Meta::fields(<T>)) as f -> (f.key): {
                 let foff = meta Meta::offset_of(<T>, f.key)
                 if in(foff, 0..=total) && off <= total - foff {
                     -- lint: allow(may_abort) -- bounded by finite compile-time type nesting depth
@@ -365,7 +365,7 @@ where -> Len<dst> == Len<Pre<dst>> {
             ()
         }
         <.{ .. }> -> {
-            let _ = .{ in(let f, Meta::fields(<T>)) -> (f.key): {
+            let _ = .{ in(Meta::fields(<T>)) as f -> (f.key): {
                 let foff = meta Meta::offset_of(<T>, f.key)
                 if in(foff, 0..=total) && off <= total - foff {
                     -- lint: allow(may_abort) -- bounded by finite compile-time type nesting depth

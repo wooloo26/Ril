@@ -85,47 +85,45 @@ pkg fn parse_recur_expr() @Parser -> !<Expr, Diagnostic> {
         }
     }
     State::skip_lines()
-    if Lookahead::at_in_let_clause() {
-        if allow_diverge {
-            return Err(Diag::error(
-                Code::E0120,
-                start,
-                "'@diverge' is not allowed on 'recur in(let ...)' because iteration is guaranteed to terminate",
-            ))
-        }
-        let (mode, mode_span, pat, source) = ParseExpr::parse_in_let_clause(true)?
-        let spec = parse_loop_spec()?
-        let body = parse_block()?
-        return Ok(Expr::RecurIn(mode, mode_span, pat, source, spec, body))
-    }
     let inits = {
         let mut inits: []RecurInit = []
         if !State::is_text("{{") && !State::is_text("where") {
             recur @diverge {
-                let started_with_paren = State::is_text("(")
-                let (mode, mode_span) = State::parse_mode_spanned(State::arg_modes())
-                let value = ParseExpr::parse_expression(
-                    1,
-                    ExprContext::(.{ stop_at_as: true, allow_range: true }),
-                )?
-                if !State::is_text("as") && started_with_paren && len(ref inits) == 0 {
-                    return Err(Diag::error(
-                        Code::E0124,
-                        State::cur_span(),
-                        "missing 'as' in recur initializer (recur jump requires tight 'recur(...)')",
-                    ))
+                if Lookahead::at_in_gen_clause() {
+                    let (mode, mode_span, pat, source) = ParseExpr::parse_in_gen_clause(true)?
+                    Array::push(
+                        mut inits,
+                        RecurInit.{ is_iter: true, value: source, mode, mode_span, pattern: pat },
+                    )
+                } else {
+                    let started_with_paren = State::is_text("(")
+                    let (mode, mode_span) = State::parse_mode_spanned(State::arg_modes())
+                    let value = ParseExpr::parse_expression(
+                        1,
+                        ExprContext::(.{ stop_at_as: true, allow_range: true }),
+                    )?
+                    if !State::is_text("as") && started_with_paren && len(ref inits) == 0 {
+                        return Err(Diag::error(
+                            Code::E0124,
+                            State::cur_span(),
+                            "missing 'as' in recur initializer (recur jump requires tight 'recur(...)')",
+                        ))
+                    }
+                    State::require_text("as")?
+                    State::skip_lines()
+                    let pat = Pat::parse_pattern_for_recur()?
+                    if let Some(var_sp) = Pat::pattern_var_span(pat) {
+                        return Err(Diag::error(
+                            Code::E0120,
+                            var_sp,
+                            "'var' is not allowed on recur state bindings; update state via recur(...)",
+                        ))
+                    }
+                    Array::push(
+                        mut inits,
+                        RecurInit.{ is_iter: false, value, mode, mode_span, pattern: pat },
+                    )
                 }
-                State::require_text("as")?
-                State::skip_lines()
-                let pat = Pat::parse_pattern_for_recur()?
-                if let Some(var_sp) = Pat::pattern_var_span(pat) {
-                    return Err(Diag::error(
-                        Code::E0120,
-                        var_sp,
-                        "'var' is not allowed on recur state bindings; update state via recur(...)",
-                    ))
-                }
-                Array::push(mut inits, RecurInit.{ value, mode, mode_span, pattern: pat })
                 if State::eat_text(",") {
                     State::skip_lines()
                     if !State::is_text("{{") && !State::is_text("where") {
@@ -135,6 +133,13 @@ pkg fn parse_recur_expr() @Parser -> !<Expr, Diagnostic> {
             }
         }
         inits
+    }
+    if allow_diverge && Array::any(inits, \.is_iter) {
+        return Err(Diag::error(
+            Code::E0120,
+            start,
+            "'@diverge' is not allowed on 'recur' with 'in(...)' iterators because iteration is guaranteed to terminate",
+        ))
     }
     let spec = parse_loop_spec()?
     let body = parse_block()?
@@ -345,7 +350,7 @@ fn desugar_with_exprs(statements: []StmtId, block_span: Span) @Parser -> () {
     if n == 0 {
         return ()
     }
-    recur in(let step, 0..n) {
+    recur in(0..n) as step {
         let idx = n - 1 - step
         let stmt_id = statements[idx]
         let stmt_node = Parser::stmt(stmt_id)

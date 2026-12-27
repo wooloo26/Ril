@@ -408,7 +408,7 @@ pkg fn run_compare_cli(
 
     let records: []CompareRecord = {
         let mut out: []CompareRecord = []
-        recur in(let entry, bench_entries) {
+        recur in(bench_entries) as entry {
             match run_compare_one(cfg, entry) {
                 Ok(rec) -> {
                     let base_ms = match Common::lookup_baseline(baseline, entry.key, entry.stem) {

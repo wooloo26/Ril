@@ -478,7 +478,7 @@ where
 fn scan_raw(mut st: LexerState, start: int, hashes |> Nat, is_bytes: bool) -> bool {
     let end_pat = String::encode_utf8("\"{String::repeat("#", hashes)}")
     let max_steps = st.n - st.pos + 1
-    recur in(let _, 0..max_steps) {
+    recur in(0..max_steps) as _ {
         if is_eof(ref st) {
             return fail_err(mut st, Code::E0107, start, "unterminated raw literal")
         }

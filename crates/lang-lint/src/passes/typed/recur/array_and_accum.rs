@@ -203,7 +203,7 @@ pub(in crate::passes::typed) fn check_recur_string_accum(
         return;
     }
     let mut str_slots: Vec<(usize, String)> = Vec::new();
-    for (idx, init) in inits.iter().enumerate() {
+    for (idx, init) in inits.iter().filter(|i| !i.is_iter).enumerate() {
         let pat_span = ast.pattern(init.pattern).span;
         let val_span = ast.expr(init.value).span;
         let is_str = typed
@@ -277,7 +277,7 @@ pub(in crate::passes::typed) fn check_recur_array_concat(
         return;
     }
     let mut arr_slots: Vec<(usize, String)> = Vec::new();
-    for (idx, init) in inits.iter().enumerate() {
+    for (idx, init) in inits.iter().filter(|i| !i.is_iter).enumerate() {
         let pat_span = ast.pattern(init.pattern).span;
         let val_span = ast.expr(init.value).span;
         let is_arr = typed

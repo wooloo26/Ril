@@ -248,9 +248,10 @@ pub fn starts_float_range() @Parser -> bool {
     false
 }
 
--- LL(3) lookahead for parenthesized `in(let ...)` generator clauses:
--- `Kw::In`, tight `(`, optional newlines, `Kw::Let`.
-pub fn at_in_let_clause() @Parser -> bool {
+-- Zero-backtracking lookahead for data-first `in(source) as [ref] pat` generator clauses:
+-- `Kw::In`, tight `(`, balanced single argument (no depth-0 `,` except trailing before `)`),
+-- matching `)`, optional newlines, `Kw::As`.
+pub fn at_in_gen_clause() @Parser -> bool {
     if State::current().kind != Kind::Keyword(Kw::In) {
         return false
     }
@@ -260,8 +261,37 @@ pub fn at_in_let_clause() @Parser -> bool {
     if lp.kind != Kind::LeftParen || !lp.tight_left {
         return false
     }
-    let after = State::skip_newlines_from(Parser::pos() + 2)
-    kind_at(after) == Some(Kind::Keyword(Kw::Let))
+    let toks = Parser::tokens()
+    let total = len(toks)
+    recur Parser::pos() + 2..total as idx, 0 as depth {
+        let k = toks[idx].kind
+        match k {
+            Kind::Eof -> false
+            Kind::LeftParen | Kind::LeftBracket | Kind::LeftBrace | Kind::DotLeftBrace ->
+                recur(idx + 1, depth + 1)
+            Kind::RightBracket | Kind::RightBrace ->
+                recur(idx + 1, if depth > 0 { depth - 1 } else { 0 })
+            Kind::RightParen -> {
+                if depth == 0 {
+                    let after = State::skip_newlines_from(idx + 1)
+                    kind_at(after) == Some(Kind::Keyword(Kw::As))
+                } else {
+                    recur(idx + 1, depth - 1)
+                }
+            }
+            Kind::Comma if depth == 0 -> {
+                let after = State::skip_newlines_from(idx + 1)
+                if kind_at(after) != Some(Kind::RightParen) {
+                    false
+                } else {
+                    recur(idx + 1, depth)
+                }
+            }
+            _ -> recur(idx + 1, depth)
+        }
+    } else {
+        false
+    }
 }
 
 -- Depth-0 prescan inside `[...]` type brackets looking for `:` (map) or `;` (dual-slot sized array).

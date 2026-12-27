@@ -447,7 +447,7 @@ fn main() @io -> () {
     let bs = Sys::Bits::bswap_u64(a)
     let c = Sys::Bits::popcount_u64(s1) + Sys::Bits::clz_u64(bs) + Sys::Bits::ctz_u64(r)
     let out = Sys::Bits::wrapping_add_u64(s1 ^ bs, c)
-    let mut raw: [8]U8 = [in(let _, 0..8) -> 0]
+    let mut raw: [8]U8 = [in(0..8) as _ -> 0]
     Sys::Endian::write_u64_be(mut raw, 0, out)
     let roundtrip = Sys::Endian::read_u64_be(ref raw, 0)
     let min_i64 |> I64 = -9223372036854775808
@@ -482,7 +482,7 @@ fn main() @io -> () {
     let rounded = p24 + 1.0 == p24
     let r = Math::sqrt<f32>(9.0) + 1.5
     let bits = Numeric::f32_to_bits(r)
-    let mut raw: [4]U8 = [in(let _, 0..4) -> 0]
+    let mut raw: [4]U8 = [in(0..4) as _ -> 0]
     Sys::Endian::write_f32_le(mut raw, 0, Numeric::f32_from_bits(bits))
     let rt_bits = Numeric::f32_to_bits(Sys::Endian::read_f32_le(ref raw, 0))
     let f64_bits = Numeric::f64_to_bits(Numeric::f32_to_f64(r))
@@ -510,14 +510,14 @@ type Log = .{ var a |> U8, var b |> U8 }
 fn inner_fill(n |> U32, mut log: Log) -> U32 {
     defer { log.a = 9 }
     let mut xs: []U32 = Array::with_capacity(n)
-    recur in(let i, 0..n) {
+    recur in(0..n) as i {
         Array::push(mut xs, i)
     }
     if len(ref xs) == n && n > 0 { xs[n - 1] } else { 0 }
 }
 
 fn main() @io -> () {
-    let mut small: [32]U8 = [in(let _, 0..32) -> 0]
+    let mut small: [32]U8 = [in(0..32) as _ -> 0]
     let mut log: Log = Log.{ a: 0, b: 0 }
     let oom_res: !<U32, Sys::AllocErr> = {
         with Sys::Arena::fixed(mut small)
@@ -533,7 +533,7 @@ fn main() @io -> () {
     let dual_res = {
         with Sys::Arena::scoped(1024) as ref outer
         let scratch: []U32 = [3, 6, 9]
-        recur in(let x, scratch) {
+        recur in(scratch) as x {
             with Sys::Arena::in_region(ref outer)
             Array::push(mut keep, x + 1)
         }
@@ -1167,7 +1167,7 @@ fn main() @io -> () {
         })
     }))
 
-    let mut rbuf: [16]U8 = [in(let _, 0..16) -> 0]
+    let mut rbuf: [16]U8 = [in(0..16) as _ -> 0]
     match Sys::Random::fill(mut rbuf) { Ok() -> (); Err(_) -> panic("random failed") }
     let seeded_ok = Crypto::seeded_entropy(42, \-> {
         let b1 = match Crypto::random_bytes(8) { Ok(b) -> b; Err(e) -> panic(e) }

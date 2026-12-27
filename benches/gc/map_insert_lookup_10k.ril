@@ -3,7 +3,7 @@
 -- Benchmark: 10,000-entry Map insert and lookup.
 fn main() -> () {
     let mut m: [int: int] = [:]
-    recur in(let i, 0..10000) {
+    recur in(0..10000) as i {
         m[i] = i * 3 + 1
     }
     let total = recur 0..10000 as j, 0 as acc {

@@ -505,6 +505,10 @@ pub(super) enum RecurSlotKind {
         lo_reg: Register,
         hi_reg: Register,
     },
+    Iter {
+        idx_reg: Register,
+        idx_is_small: bool,
+    },
 }
 
 #[derive(Clone)]

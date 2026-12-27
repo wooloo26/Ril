@@ -50,7 +50,7 @@ fn tight_brace_unary_minus_lexes_as_brace_and_minus() -> () {
     let src = make_src(2, "pkg/neg.ril", "fn neg() -> int {{-1}}\n")
     let tokens = Testing::ok(Lexer::lex(src))
     let mut texts: []str = []
-    recur in(let t, tokens) {
+    recur in(tokens) as t {
         if t.kind != Kind::Newline && t.kind != Kind::Eof {
             Array::push(mut texts, Token::token_text(src, t))
         }
@@ -61,12 +61,12 @@ fn tight_brace_unary_minus_lexes_as_brace_and_minus() -> () {
 meta(Testing::Test)
 fn word_kind_and_canonical_casing_classify_pascal_and_constants() -> () {
     let pascals = ["T", "T1", "V2", "A10", "V2Beta", "Sha256", "Point", "AB", "IO", "HTTP"]
-    recur in(let w, pascals) {
+    recur in(pascals) as w {
         Testing::eq(Token::word_kind(w), Some(Word::Pascal))
         Testing::assert(Token::is_canonical_word(w, Word::Pascal))
     }
     let constants = ["N", "PI", "IO", "A_1", "V1_0", "MAX_LEN", "A2B"]
-    recur in(let w, constants) {
+    recur in(constants) as w {
         Testing::eq(Token::word_kind(w), Some(Word::Pascal))
         Testing::assert(Token::is_canonical_constant(w))
     }
@@ -92,7 +92,7 @@ fn hybrid_atomic_splits_conflict_tokens_and_preserves_unambiguous_ops() -> () {
     let src = make_src(4, "pkg/ops.ril", "<!<int, str>>==<!<int, str>> ^mut &up a??b a?.b\n")
     let tokens = Testing::ok(Lexer::lex(src))
     let mut kinds: []Kind = []
-    recur in(let tok, tokens) {
+    recur in(tokens) as tok {
         let k = tok.kind
         if k != Kind::Newline && k != Kind::Eof {
             Array::push(mut kinds, k)
@@ -144,7 +144,7 @@ fn char_literals_and_nested_interpolation_lex_cleanly() -> () {
     )
     let tokens = Testing::ok(Lexer::lex(valid))
     let mut chars: []str = []
-    recur in(let t, tokens) {
+    recur in(tokens) as t {
         if t.kind == Kind::Char {
             Array::push(mut chars, Token::token_text(valid, t))
         }
@@ -175,7 +175,7 @@ fn char_literals_and_nested_interpolation_lex_cleanly() -> () {
         ("let x = \"don\\'t\"\n", Code::E0108),
         ("let x = '\u{0007}'\n", Code::E0105),
     ]
-    recur in(let i, 0..len(bad_cases)) {
+    recur in(0..len(bad_cases)) as i {
         let (text, want) = bad_cases[i]
         let file = make_src(20 + i, "pkg/bad.ril", text)
         let out = Lexer::lex_with_recovery(file)
@@ -239,11 +239,11 @@ fn directives_and_deterministic_prng_cst_reconstruct_are_lossless() -> () {
     ]
     let mask = 0xFFFF_FFFF_FFFF_FFFF
     var state = 0xC570_1234_5678_9ABC
-    recur in(let case_idx, 0..80) {
+    recur in(0..80) as case_idx {
         state = (state + 0x9E37_79B9_7F4A_7C15) & mask
         let count = 5 + (state % 20)
         let mut sb = String::builder()
-        recur in(let _, 0..count) {
+        recur in(0..count) as _ {
             state = (state + 0x9E37_79B9_7F4A_7C15) & mask
             let z1 = ((state ^ (state >> 30)) * 0xBF58_476D_1CE4_E5B9) & mask
             let z2 = ((z1 ^ (z1 >> 27)) * 0x94D0_49BB_1331_11EB) & mask

@@ -425,19 +425,6 @@ impl Checker<'_> {
                 body,
                 exit,
             } => self.check_recur_loop(env, inits, spec, (*allow_diverge, *body, *exit), &mut ctx),
-            Expr::RecurIn {
-                mode,
-                mode_span,
-                pattern,
-                source,
-                spec,
-                body,
-            } => self.check_recur_in(
-                env,
-                (*mode, *mode_span, *pattern, *source, *body),
-                spec,
-                span,
-            ),
             Expr::RecurJump { args } => {
                 if check_tail {
                     ctx.tail_checked_inside = true;

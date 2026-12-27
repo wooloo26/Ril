@@ -809,22 +809,6 @@ fn walk_expr(ctx: &mut LintContext<'_>, env: SyntaxEnv<'_>, expr_id: ExprId, nes
                 walk_expr(ctx, env, *exit, next_nesting);
             }
         }
-        Expr::RecurIn {
-            pattern,
-            source,
-            spec,
-            body,
-            ..
-        } => {
-            let next_nesting = nesting + 1;
-            walk_expr(ctx, env, *source, nesting);
-            walk_pattern(ctx, file_id, ast, src, *pattern);
-            check_where_proof_parens(ctx, file_id, ast, src, &spec.invariants);
-            for &h in &spec.helpers {
-                walk_stmt(ctx, env, h, false, next_nesting);
-            }
-            walk_expr(ctx, env, *body, next_nesting);
-        }
         Expr::ArrayComp {
             pattern,
             source,

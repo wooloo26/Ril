@@ -124,7 +124,7 @@ pub fn force_flat(mut arena: DocArena, body: DocId) -> DocId {
 pub fn concat(mut arena: DocArena, via parts: []DocId) -> DocId {
     var count = 0
     var first = EMPTY
-    recur in(let part, parts) {
+    recur in(parts) as part {
         if part != EMPTY {
             if count == 0 {
                 first = part
@@ -137,7 +137,7 @@ pub fn concat(mut arena: DocArena, via parts: []DocId) -> DocId {
         1 -> first
         _ -> {
             let start = len(ref arena._.items)
-            recur in(let part, parts) {
+            recur in(parts) as part {
                 if part != EMPTY {
                     Array::push(mut arena._.items, part)
                 }
@@ -364,7 +364,7 @@ pub fn render(ref arena: DocArena, root: DocId) -> str {
     }
     let max_steps = 2 * (len(ref arena._.nodes) + len(ref arena._.items)) + 2
 
-    recur in(let _, 0..max_steps) {
+    recur in(0..max_steps) as _ {
         if st.stack_len == 0 && st.suffix_len > 0 {
             requeue_suffixes(mut stack_buf, ref suffix_buf)
         }
@@ -473,7 +473,7 @@ where
     fn requeue_suffixes(mut sb: Sys::Buffer<U62>, ref sfx: Sys::Buffer<U62>) &up(mut st) -> () {
         let n = st.suffix_len
         let cap = len(ref sfx)
-        recur in(let offset, 0..n) {
+        recur in(0..n) as offset {
             let idx = n - 1 - offset
             if in(idx, 0..cap) {
                 st.stack_len = buf_push_u62(mut sb, st.stack_len, sfx[idx])

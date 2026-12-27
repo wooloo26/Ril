@@ -64,7 +64,7 @@ pub fn extract_rust_codes(src: str) -> new []str {
     let lines = String::lines(src)
     let mut seen: Set<str> = Set::empty<str>()
     let mut out: []str = []
-    recur in(let raw_line, lines) {
+    recur in(lines) as raw_line {
         let line = String::trim(raw_line)
         if String::starts_with(line, "(E0") {
             let data = String::encode_utf8(line)
@@ -204,7 +204,7 @@ where
     fn paren_delta(line: str, init: int) -> int {
         let bs = String::encode_utf8(line)
         var d = init
-        recur in(let b, bs) {
+        recur in(bs) as b {
             match b {
                 40 -> d += 1
                 41 -> d -= 1

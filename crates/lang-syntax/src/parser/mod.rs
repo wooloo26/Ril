@@ -227,9 +227,10 @@ impl<'a> Parser<'a> {
         Lookahead::new(self.tokens, self.pos)
     }
 
-    /// LL(3) lookahead for parenthesized `in(let ...)` generator clauses:
-    /// `Kw::In`, tight `(`, optional newlines, `Kw::Let`.
-    pub(in crate::parser) fn at_in_let_clause(&self) -> bool {
+    /// Zero-backtracking lookahead for data-first `in(source) as [ref] pat` generator clauses:
+    /// `Kw::In`, tight `(`, balanced single argument (no depth-0 `,` except trailing before `)`),
+    /// matching `)`, optional newlines, `Kw::As`.
+    pub(in crate::parser) fn at_in_gen_clause(&self) -> bool {
         if self.current().kind != Kind::Keyword(Kw::In) {
             return false;
         }
@@ -240,20 +241,55 @@ impl<'a> Parser<'a> {
             return false;
         }
         let mut idx = 2usize;
+        let mut depth = 0usize;
         while let Some(tok) = self.peek_token(idx) {
-            if tok.kind == Kind::Newline {
-                idx += 1;
-                continue;
+            match tok.kind {
+                Kind::Eof => return false,
+                Kind::LParen | Kind::LBracket | Kind::LBrace | Kind::DotLBrace => {
+                    depth += 1;
+                }
+                Kind::RBracket | Kind::RBrace => {
+                    depth = depth.saturating_sub(1);
+                }
+                Kind::RParen => {
+                    if depth == 0 {
+                        let mut after = idx + 1;
+                        while let Some(next) = self.peek_token(after) {
+                            if next.kind == Kind::Newline {
+                                after += 1;
+                                continue;
+                            }
+                            return next.kind == Kind::Keyword(Kw::As);
+                        }
+                        return false;
+                    }
+                    depth -= 1;
+                }
+                Kind::Comma if depth == 0 => {
+                    // Only allow a trailing comma right before `)`.
+                    let mut after = idx + 1;
+                    while let Some(next) = self.peek_token(after) {
+                        if next.kind == Kind::Newline {
+                            after += 1;
+                            continue;
+                        }
+                        if next.kind != Kind::RParen {
+                            return false;
+                        }
+                        break;
+                    }
+                }
+                _ => {}
             }
-            return tok.kind == Kind::Keyword(Kw::Let);
+            idx += 1;
         }
         false
     }
 
-    /// Parses `in(let [ref] pat, source)`.
-    /// When `allow_mode` is `true`, permits optional `ref` (rejecting `mut`/`^mut` under
-    /// read-only iteration); when `false`, forbids leading mode modifiers before `pat`.
-    pub(in crate::parser) fn parse_in_let_clause(
+    /// Parses data-first `in(source) as [ref] pat`.
+    /// When `allow_mode` is `true`, permits optional `ref` (rejecting `mut`/`^mut`/`via` under
+    /// read-only iteration); when `false`, forbids mode modifiers before `pat`.
+    pub(in crate::parser) fn parse_in_gen_clause(
         &mut self,
         allow_mode: bool,
     ) -> Result<(
@@ -267,12 +303,25 @@ impl<'a> Parser<'a> {
             return Err(self.error(
                 Code::E0120,
                 self.current().span,
-                "'in' requires tightly attached '(' as 'in(let pat, source)'",
+                "'in' requires tightly attached '(' as 'in(source) as pat'",
             ));
         }
         self.open("(", ")", Layout::List)?;
         self.skip_lines();
-        self.require("let")?;
+        let source = self.expression(
+            1,
+            expr::ExprContext {
+                allow_range: true,
+                ..expr::ExprContext::default()
+            },
+        )?;
+        self.skip_lines();
+        self.eat(",");
+        self.skip_lines();
+        self.close(")")?;
+        self.skip_lines();
+        self.require("as")?;
+        self.skip_lines();
         let (mode, mode_span) = if allow_mode {
             let (m, ms) = self.mode_spanned(&[
                 crate::syntax::Mode::Ref,
@@ -287,11 +336,24 @@ impl<'a> Parser<'a> {
                 return Err(self.error(
                     Code::E0120,
                     ms.unwrap_or(self.current().span),
-                    "'in(let ...)' iteration is read-only; only 'let' or 'let ref' is allowed",
+                    "'in(...) as ...' iteration is read-only; only plain or 'ref' is allowed",
                 ));
             }
             (m, ms)
         } else {
+            let (m, ms) = self.mode_spanned(&[
+                crate::syntax::Mode::Ref,
+                crate::syntax::Mode::Mut,
+                crate::syntax::Mode::Shared,
+                crate::syntax::Mode::Via,
+            ]);
+            if m != crate::syntax::Mode::Plain {
+                return Err(self.error(
+                    Code::E0120,
+                    ms.unwrap_or(self.current().span),
+                    "access modes are not allowed in mapped 'in(...) as ...' pattern",
+                ));
+            }
             (crate::syntax::Mode::Plain, None)
         };
         let pattern = self.pattern_for_in_let(allow_mode)?;
@@ -299,7 +361,7 @@ impl<'a> Parser<'a> {
             return Err(self.error(
                 Code::E0120,
                 var_span,
-                "'var' is not allowed in 'in(let ...)' pattern",
+                "'var' is not allowed in 'in(...) as ...' pattern",
             ));
         }
         if let Some(bad_mode_span) =
@@ -309,25 +371,12 @@ impl<'a> Parser<'a> {
                 Code::E0120,
                 bad_mode_span,
                 if allow_mode {
-                    "'in(let ...)' iteration is read-only; only 'let' or 'let ref' is allowed"
+                    "'in(...) as ...' iteration is read-only; only plain or 'ref' is allowed"
                 } else {
-                    "access modes are not allowed in mapped 'in(let ...)' pattern"
+                    "access modes are not allowed in mapped 'in(...) as ...' pattern"
                 },
             ));
         }
-        self.require(",")?;
-        self.skip_lines();
-        let source = self.expression(
-            1,
-            expr::ExprContext {
-                allow_range: true,
-                ..expr::ExprContext::default()
-            },
-        )?;
-        self.skip_lines();
-        self.eat(",");
-        self.skip_lines();
-        self.close(")")?;
         Ok((mode, mode_span, pattern, source))
     }
 

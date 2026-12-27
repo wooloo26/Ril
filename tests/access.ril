@@ -4906,7 +4906,7 @@ fn bad(mut xs: []Box |> (\a -> len(a) > 0)) -> int {
 
 -- @case recur_in_push_mutation_during_iteration_e0537 compile-fail E0537
 fn bad(mut xs: []int) -> () {
-    recur in(let x, xs) {
+    recur in(xs) as x {
         if x > 0 {
             Array::push(mut xs, x)
             --              ^ E0537
@@ -4916,7 +4916,7 @@ fn bad(mut xs: []int) -> () {
 
 -- @case recur_in_index_mutation_during_iteration_e0537 compile-fail E0537
 fn bad(mut xs: []int |> (\a -> len(a) > 0)) -> () {
-    recur in(let x, xs) {
+    recur in(xs) as x {
         xs[0] = x
         -- ^ E0537
     }
@@ -4925,7 +4925,7 @@ fn bad(mut xs: []int |> (\a -> len(a) > 0)) -> () {
 -- @case recur_in_linear_container_rejected_e0548 compile-fail E0548
 linear type Handle(int)
 fn bad(xs: []Handle) -> []Handle {
-    recur in(let _h, xs) {
+    recur in(xs) as _h {
     --               ^ E0548
         ()
     }
@@ -4936,7 +4936,7 @@ fn bad(xs: []Handle) -> []Handle {
 linear type Token(int)
 fn make_tok(n: int) -> Token { Token::(n) }
 fn bad(flag: bool) -> new !<[]Token, str> {
-    let out = [in(let i, 0..3) -> {
+    let out = [in(0..3) as i -> {
     --        ^ E0625
         if flag && i == 1 {
             return Err("stop")
@@ -4946,29 +4946,29 @@ fn bad(flag: bool) -> new !<[]Token, str> {
     Ok(out)
 }
 
--- @case recur_in_forbids_recur_jump_e0707 compile-fail E0707
+-- @case recur_in_wrong_recur_arity_e0314 compile-fail E0314
 fn bad() -> () {
-    recur in(let i, 0..3) {
+    recur in(0..3) as i {
         recur(i + 1)
-        -- ^ E0707
+        -- ^ E0314
     }
 }
 
 -- @case mapped_tuple_rejects_storage_mode_e0356 compile-fail E0356
-type BadTuple = (in(let _, 0..3) -> mut int)
+type BadTuple = (in(0..3) as _ -> mut int)
 --                                      ^ E0356
 
 -- @case map_comp_rejects_linear_value_e0625 compile-fail E0625
 linear type Token(int)
 fn bad() -> new [int: Token] {
-    [in(let i, 0..3) -> i % 2: Token::(i)]
+    [in(0..3) as i -> i % 2: Token::(i)]
     -- ^ E0625
 }
 
 -- @case map_comp_rejects_generic_linear_value_e0548 compile-fail E0548
 linear type Token(int)
 fn build_map<V>(n: int, make: fn(int) -> V) -> new [int: V] {
-    [in(let i, 0..n) -> i % 2: make(i)]
+    [in(0..n) as i -> i % 2: make(i)]
 }
 fn bad() -> new [int: Token] {
     build_map(3, \i -> Token::(i))
@@ -4978,7 +4978,7 @@ fn bad() -> new [int: Token] {
 -- @case map_comp_forbids_mutation_during_iteration_e0537 compile-fail E0537
 fn bad() -> new [int: int] {
     let mut xs = [1, 2, 3]
-    [in(let x, ref xs) -> x: {
+    [in(ref xs) as x -> x: {
         Array::push(mut xs, x)
         --          ^ E0537
         x
@@ -4988,20 +4988,20 @@ fn bad() -> new [int: int] {
 -- @case map_comp_rejects_uninspected_result_value_e0720 compile-fail E0720
 fn fallible(n: int) -> !<int, str> { Ok(n) }
 fn bad() -> new [int: !<int, str>] {
-    [in(let i, 0..3) -> i % 2: fallible(i)]
+    [in(0..3) as i -> i % 2: fallible(i)]
     --                         ^ E0720
 }
 
 -- @case in_let_nested_mut_rejected_e0120 compile-fail E0120
 fn bad(mut m: [str: mut []int]) -> () {
-    recur in(let (k, mut v), ref m) {
+    recur in(ref m) as (k, mut v) {
         Array::push(mut v, len(k))
     }
 }
 
 -- @case in_let_via_rejected_e0120 compile-fail E0120
 fn bad(via xs: []int) -> () {
-    recur in(let via x, xs) {
+    recur in(xs) as via x {
         let _ = x
     }
 }
@@ -5009,7 +5009,7 @@ fn bad(via xs: []int) -> () {
 -- @case in_let_field_ref_on_value_rejected_e0410 compile-fail E0410
 type Row = .{ id: int, items: []int }
 fn bad(rows: []Row) -> () {
-    recur in(let .{ ref id, items }, rows) {
+    recur in(rows) as .{ ref id, items } {
         let _ = (id, items)
     }
 }
@@ -5017,13 +5017,13 @@ fn bad(rows: []Row) -> () {
 -- @case in_let_field_ref_escape_in_array_comp_e0535 compile-fail E0535
 type Row = .{ id: int, items: []int }
 fn bad(rows: []Row) -> new [][]int {
-    [in(let .{ id: _, ref items }, rows) -> items]
+    [in(rows) as .{ id: _, ref items } -> items]
 }
 
 -- @case in_let_unproved_guard_rejected_e0323 compile-fail E0323
 fn bad() -> int {
     var acc = 0
-    recur in(let x |> Positive, 0..5) {
+    recur in(0..5) as x |> Positive {
         acc += x
     }
     acc
@@ -5279,4 +5279,35 @@ fn bad(ref fd: Sys::Io::Fd) @Aio::Aio @io -> () {
     }
     let op = Aio::submit_read(ref fd, buf)
     Aio::wait(ref op)
+}
+
+-- @case d1_recur_in_diverge_rejected_e0120 compile-fail E0120
+fn bad() -> () {
+    recur @diverge in(0..3) as i {
+        let _ = i
+    }
+}
+
+-- @case d1_recur_in_where_recur_rejected_e0120 compile-fail E0120
+fn bad(n: int) -> () {
+    recur in(0..3) as i
+    where recur(n) {
+        let _ = i
+    }
+}
+
+-- @case d1_recur_in_iter_var_out_of_scope_in_else_e0204 compile-fail E0204
+fn bad(xs: []int) -> int {
+    recur in(xs) as x, 0 as acc {
+        recur(acc + x)
+    } else {
+        x
+    }
+}
+
+-- @case d1_recur_in_state_without_else_early_exit_e0707 compile-fail E0707
+fn bad(xs: []int) -> int {
+    recur in(xs) as x, 0 as acc {
+        acc + x
+    }
 }

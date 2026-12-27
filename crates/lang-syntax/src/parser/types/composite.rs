@@ -37,8 +37,8 @@ impl Parser<'_> {
                 break;
             }
             let attrs = self.attributes()?;
-            if !pattern && attrs.is_empty() && fields.is_empty() && self.at_in_let_clause() {
-                let (_, _, pattern, iterable) = self.parse_in_let_clause(false)?;
+            if !pattern && attrs.is_empty() && fields.is_empty() && self.at_in_gen_clause() {
+                let (_, _, pattern, iterable) = self.parse_in_gen_clause(false)?;
                 self.skip_lines();
                 self.require("->")?;
                 self.skip_lines();
@@ -550,7 +550,7 @@ impl Parser<'_> {
     }
 
     /// Parses optional storage/mode modifiers between `->` and `(key):` in mapped records
-    /// `.{ in(let pat, iter) -> [modifiers] (key): Type_or_Expr }`.
+    /// `.{ in(iter) as pat -> [modifiers] (key): Type_or_Expr }`.
     /// `(` is an exact LL(1) delimiter after `ModeModifier`, so no backtracking is required.
     pub(in crate::parser) fn parse_mapped_record_storage(&mut self) -> Result<Storage> {
         let mut storage = Storage::default();
@@ -615,7 +615,7 @@ impl Parser<'_> {
         Ok(storage)
     }
 
-    /// Parses optional storage/mode modifiers right of `->` in `(in(let pat, iter) -> [modifiers] Ty)`,
+    /// Parses optional storage/mode modifiers right of `->` in `(in(iter) as pat -> [modifiers] Ty)`,
     /// stopping before the actual element type so invalid tuple storage modifiers reach `E0356`.
     pub(in crate::parser) fn parse_mapped_field_storage(&mut self) -> Result<Storage> {
         let mut storage = Storage::default();

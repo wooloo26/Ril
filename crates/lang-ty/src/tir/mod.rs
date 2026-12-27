@@ -209,6 +209,7 @@ pub enum TirGuardArm {
 
 #[derive(Clone, Debug)]
 pub struct TirRecurInit {
+    pub iter_source: Option<TirInSource>,
     pub pattern: TirPatId,
     pub value: TirExprId,
 }
@@ -300,11 +301,6 @@ pub enum TirExpr {
         inits: Vec<TirRecurInit>,
         body: TirExprId,
         exit: Option<TirExprId>,
-    },
-    RecurIn {
-        source: TirInSource,
-        pattern: TirPatId,
-        body: TirExprId,
     },
     RecurJump {
         args: Vec<TirRecurArg>,

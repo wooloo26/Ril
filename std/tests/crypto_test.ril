@@ -81,11 +81,11 @@ fn ed25519_verify_matches_rfc8032_test_vectors_and_rejects_forgeries() -> () {
     Testing::assert(len(pk2) == 32 && len(sig2) == 64)
     Testing::assert(Crypto::ed25519_verify(pk2, msg2, sig2))
     -- Tampered signature must fail.
-    let mut bad_sig: [64]U8 = [in(let i, 0..64) -> sig2[i]]
+    let mut bad_sig: [64]U8 = [in(0..64) as i -> sig2[i]]
     bad_sig[0] = (bad_sig[0] ^ 1) & 0xFF
     Testing::assert(!Crypto::ed25519_verify(pk2, msg2, ref bad_sig))
     -- Non-canonical scalar S >= L must be rejected.
-    let mut non_canon: [64]U8 = [in(let i, 0..64) -> sig2[i]]
+    let mut non_canon: [64]U8 = [in(0..64) as i -> sig2[i]]
     non_canon[63] = 0x10
     Testing::assert(!Crypto::ed25519_verify(pk2, msg2, ref non_canon))
 
@@ -131,7 +131,7 @@ fn sys_bits_and_endian_64_bit_operations() -> () {
     Testing::eq<int>(meta_add, 1)
 
     -- Big-endian and little-endian 64-bit codecs
-    let mut raw: [8]U8 = [in(let _, 0..8) -> 0]
+    let mut raw: [8]U8 = [in(0..8) as _ -> 0]
     Sys::Endian::write_u64_be(mut raw, 0, v)
     Testing::eq<int>(Sys::Endian::read_u64_be(ref raw, 0), v)
     Testing::eq<int>(Sys::Endian::read_u64_le(ref raw, 0), Sys::Bits::bswap_u64(v))

@@ -1200,7 +1200,7 @@ pub const PREFER_RECUR_IN: LintDescriptor = LintDescriptor {
     category: LintCategory::Idiom,
     default_level: LintLevel::Warn,
     stage: LintStage::Typed,
-    summary: "Simple unit-typed range `recur lo..hi as i` with `+1` step can use `recur in(let ...)`",
+    summary: "Simple unit-typed range `recur lo..hi as i` with `+1` step can use `recur in(...) as ...`",
     fix_safety: None,
     tags: NO_TAGS,
     is_pedantic: false,

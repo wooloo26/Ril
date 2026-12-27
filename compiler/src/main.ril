@@ -28,7 +28,7 @@ fn collect_ril_files(root: str, mut out: []str) @Fs::Read -> !<(), str> {
         root,
         \name -> name == ".git" || name == "target" || name == "node_modules",
     )?
-    recur in(let p, walked) {
+    recur in(walked) as p {
         if String::ends_with(p, ".ril") {
             Array::push(mut out, p)
         }
@@ -38,7 +38,7 @@ fn collect_ril_files(root: str, mut out: []str) @Fs::Read -> !<(), str> {
 
 fn collect_sorted_ril_files(via paths: []str) @Fs::Read @Io::Console -> new !<[]str, int> {
     let mut files: []str = []
-    recur in(let p, paths) {
+    recur in(paths) as p {
         match {
             String::ends_with(p, ".ril") -> Array::push(mut files, p)
             _ -> if let Err(msg) = collect_ril_files(p, mut files) {
@@ -72,12 +72,12 @@ fn cmd_lex(file_path: str) @Fs::Read @Io::Console -> int {
         Err(code) -> return code
     }
     let out = Lexer::lex_with_recovery(src)
-    recur in(let tok, out.tokens) {
+    recur in(out.tokens) as tok {
         let kname = Token::kind_name(tok.kind)
         let tl = if tok.tight_left { "1" } else { "0" }
         Io::println("{kname}\t{tok.span.start}\t{tok.span.end}\t{tl}")
     }
-    recur in(let d, out.diagnostics) {
+    recur in(out.diagnostics) as d {
         let code = Diag::code_str(d.code)
         Io::eprintln("DIAG\t{code}\t{d.span.start}\t{d.span.end}\t{d.message}")
     }
@@ -91,7 +91,7 @@ fn cmd_cst_check(paths: []str) @Fs::Read @Io::Console -> int {
     }
     var checked = 0
     var failed = 0
-    recur in(let f, files) {
+    recur in(files) as f {
         match Fs::read_bytes(f) {
             Err(msg) -> {
                 Io::eprintln("READ_ERR {f}: {msg}")
@@ -137,7 +137,7 @@ fn cmd_parse(file_path: str) @Fs::Read @Io::Console -> int {
     }
     let lex_out = Lexer::lex_with_recovery(src)
     if len(lex_out.diagnostics) > 0 {
-        recur in(let d, lex_out.diagnostics) {
+        recur in(lex_out.diagnostics) as d {
             Io::eprintln("LEX_ERR {file_path}: {Diag::code_str(d.code)} {d.message}")
         }
         return 1
@@ -173,7 +173,7 @@ fn cmd_parse_check(paths: []str) @Fs::Read @Io::Console -> int {
     }
     var checked = 0
     var failed = 0
-    recur in(let f, files) {
+    recur in(files) as f {
         if check_single_parse_file(f) {
             checked += 1
         } else {
@@ -231,7 +231,7 @@ fn parse_fmt_kind(name: str) -> ?FileKind {
 }
 
 fn emit_fmt_diags(via diags: []Diag::Diagnostic) @Io::Console -> () {
-    recur in(let d, diags) {
+    recur in(diags) as d {
         let code = Diag::code_str(d.code)
         let msg = escape_diag_msg(d.message)
         Io::eprintln("DIAG\t{code}\t{d.span.start}\t{d.span.end}\t{msg}")
@@ -395,7 +395,7 @@ fn format_batch_item(kind_name: str, label: str, slice: bytes) @Io::Console -> (
         Err(diags) -> {
             let count = len(diags)
             Io::println("ERR\t{count}")
-            recur in(let d, diags) {
+            recur in(diags) as d {
                 let code = Diag::code_str(d.code)
                 let msg = escape_diag_msg(d.message)
                 Io::println("DIAG\t{code}\t{d.span.start}\t{d.span.end}\t{msg}")
@@ -540,7 +540,7 @@ fn cmd_fmt(rest: []str) @Fs::Read @Fs::Write @Io::Console -> int {
     }
     var changed = 0
     var errors = 0
-    recur in(let f, files) {
+    recur in(files) as f {
         let status = format_single_file(f, kind_name, check_only, show_diff)
         match status {
             1 -> changed += 1

@@ -317,7 +317,7 @@ where
             let mut obj: [str: Value] = [:]
             if in(val_start, 0..=nv) && in(key_start, 0..=nk) {
                 let count = nv - val_start
-                recur in(let i, 0..count) {
+                recur in(0..count) as i {
                     if let Some(k) = ps.key_stack?[key_start + i] &&
                         let Some(v) = ps.val_stack?[val_start + i] {
                         obj[k] = v
@@ -528,7 +528,7 @@ where
 -- ============================================================================
 
 meta fn attr_rename(attrs: []Attr, default_name: str) -> str {
-    recur in(let a, attrs) {
+    recur in(attrs) as a {
         if let Rename(name) = a {
             return name
         }
@@ -538,7 +538,7 @@ meta fn attr_rename(attrs: []Attr, default_name: str) -> str {
 
 meta fn attr_aliases(attrs: []Attr) -> []str {
     let mut out: []str = []
-    recur in(let a, attrs) {
+    recur in(attrs) as a {
         if let Alias(name) = a {
             StdArray::push(mut out, name)
         }
@@ -547,7 +547,7 @@ meta fn attr_aliases(attrs: []Attr) -> []str {
 }
 
 meta fn attr_has_omit_none(attrs: []Attr) -> bool {
-    recur in(let a, attrs) {
+    recur in(attrs) as a {
         if a == OmitNone {
             return true
         }
@@ -556,7 +556,7 @@ meta fn attr_has_omit_none(attrs: []Attr) -> bool {
 }
 
 meta fn attr_has_skip(attrs: []Attr) -> bool {
-    recur in(let a, attrs) {
+    recur in(attrs) as a {
         if a == Skip {
             return true
         }
@@ -565,7 +565,7 @@ meta fn attr_has_skip(attrs: []Attr) -> bool {
 }
 
 meta fn attr_has_strict(attrs: []Attr) -> bool {
-    recur in(let a, attrs) {
+    recur in(attrs) as a {
         if a == Strict {
             return true
         }
@@ -575,7 +575,7 @@ meta fn attr_has_strict(attrs: []Attr) -> bool {
 
 meta fn nominal_allowed_keys<T |> Meta::NominalRecordTarget>(target: Type<T>) -> []str {
     let mut allowed: []str = []
-    recur in(let f, Meta::fields(target)) {
+    recur in(Meta::fields(target)) as f {
         let attrs = Meta::member_attrs(target, f.key, <Attr>)
         if !attr_has_skip(attrs) {
             StdArray::push(mut allowed, attr_rename(attrs, f.key))
@@ -601,7 +601,7 @@ fn lookup_field(obj: [str: Value], wire_key: str, aliases: []str) -> ?Value {
     if let Some(v) = obj?[wire_key] {
         return Some(v)
     }
-    recur in(let alias, aliases) {
+    recur in(aliases) as alias {
         if let Some(v) = obj?[alias] {
             return Some(v)
         }
@@ -631,7 +631,7 @@ pub fn from<T>(val: T, omit_none: bool = false) @gc -> Value {
         <Set<let E>> -> {
             let frozen = {
                 let mut items: []Value = []
-                recur in(let elem, val) {
+                recur in(val) as elem {
                     StdArray::push(mut items, from<E>(elem, omit_none: omit_none))
                 }
                 items
@@ -641,7 +641,7 @@ pub fn from<T>(val: T, omit_none: bool = false) @gc -> Value {
         <[]let E> -> {
             let frozen = {
                 let mut items: []Value = []
-                recur in(let elem, val) {
+                recur in(val) as elem {
                     StdArray::push(mut items, from<E>(elem, omit_none: omit_none))
                 }
                 items
@@ -651,7 +651,7 @@ pub fn from<T>(val: T, omit_none: bool = false) @gc -> Value {
         <[str: let V]> -> {
             let frozen = {
                 let mut obj: [str: Value] = [:]
-                recur in(let (k, v), val) {
+                recur in(val) as (k, v) {
                     obj[k] = from<V>(v, omit_none: omit_none)
                 }
                 obj
@@ -661,7 +661,7 @@ pub fn from<T>(val: T, omit_none: bool = false) @gc -> Value {
         <(..)> -> {
             let frozen = {
                 let mut items: []Value = []
-                let _ = (in(let i, 0..Meta::tuple_len(<T>)) -> {
+                let _ = (in(0..Meta::tuple_len(<T>)) as i -> {
                     StdArray::push(mut items, from<T.[i]>(val.[i], omit_none: omit_none))
                 })
                 items
@@ -672,7 +672,7 @@ pub fn from<T>(val: T, omit_none: bool = false) @gc -> Value {
             let type_omit = omit_none || meta attr_has_omit_none(Meta::attrs(<T>, <Attr>))
             let frozen = {
                 let mut obj: [str: Value] = [:]
-                let _ = .{ in(let f, Meta::fields(<T>)) -> (f.key): {
+                let _ = .{ in(Meta::fields(<T>)) as f -> (f.key): {
                     meta if !attr_has_skip(Meta::member_attrs(<T>, f.key, <Attr>)) {
                         let wire_key = meta attr_rename(
                             Meta::member_attrs(<T>, f.key, <Attr>),
@@ -713,7 +713,7 @@ pub fn from<T>(val: T, omit_none: bool = false) @gc -> Value {
         <.{ .. }> -> {
             let frozen = {
                 let mut obj: [str: Value] = [:]
-                let _ = .{ in(let f, Meta::fields(<T>)) -> (f.key): {
+                let _ = .{ in(Meta::fields(<T>)) as f -> (f.key): {
                     let fval = val.[f.key]
                     meta match <T.[f.key]> {
                         <Patch<let U>> -> {
@@ -789,7 +789,7 @@ fn decode_missing_field<FieldTy>(field_path: str) -> !<FieldTy, str> {
 }
 
 fn check_unknown_keys(obj: [str: Value], ref allowed: []str, path: str) -> !<(), str> {
-    recur in(let (k, _), obj) {
+    recur in(obj) as (k, _) {
         if !StdArray::contains(ref allowed, k) {
             return Err("{path}.{k}: unknown field")
         }
@@ -886,7 +886,7 @@ fn from_value_at<T>(val: Value, path: str, strict: bool) -> !<T, str> {
                 Array(items) -> {
                     let frozen = {
                         let mut out: Set<E> = StdSet::empty<E>()
-                        recur in(let i, 0..len(items)) {
+                        recur in(0..len(items)) as i {
                             let elem = from_value_at<E>(items[i], "{path}[{i}]", strict)?
                             StdSet::insert(mut out, elem)
                         }
@@ -901,7 +901,7 @@ fn from_value_at<T>(val: Value, path: str, strict: bool) -> !<T, str> {
                 Array(items) -> {
                     let frozen = {
                         let mut out: []E = []
-                        recur in(let i, 0..len(items)) {
+                        recur in(0..len(items)) as i {
                             StdArray::push(
                                 mut out,
                                 from_value_at<E>(items[i], "{path}[{i}]", strict)?,
@@ -918,7 +918,7 @@ fn from_value_at<T>(val: Value, path: str, strict: bool) -> !<T, str> {
                 Object(obj) -> {
                     let frozen = {
                         let mut out: [str: V] = [:]
-                        recur in(let (k, v), obj) {
+                        recur in(obj) as (k, v) {
                             out[k] = from_value_at<V>(v, "{path}.{k}", strict)?
                         }
                         out
@@ -936,7 +936,7 @@ fn from_value_at<T>(val: Value, path: str, strict: bool) -> !<T, str> {
                             "{path}: expected {expected_len}-element array, got {len(items)}",
                         )
                     }
-                    let tup = (in(let i, 0..Meta::tuple_len(<T>)) -> {
+                    let tup = (in(0..Meta::tuple_len(<T>)) as i -> {
                         let Some(elem_val) = items?[i] else {
                             return Err("{path}[{i}]: missing tuple element")
                         }
@@ -954,7 +954,7 @@ fn from_value_at<T>(val: Value, path: str, strict: bool) -> !<T, str> {
                         let allowed = meta nominal_allowed_keys(<T>)
                         check_unknown_keys(obj, allowed, path)?
                     }
-                    let raw = .{ in(let f, Meta::fields(<T>)) -> (f.key): {
+                    let raw = .{ in(Meta::fields(<T>)) as f -> (f.key): {
                         let wire_key = meta attr_rename(
                             Meta::member_attrs(<T>, f.key, <Attr>),
                             f.key,
@@ -1001,7 +1001,7 @@ fn from_value_at<T>(val: Value, path: str, strict: bool) -> !<T, str> {
                         let allowed = meta Meta::field_keys(<T>)
                         check_unknown_keys(obj, allowed, path)?
                     }
-                    let raw = .{ in(let f, Meta::fields(<T>)) -> (f.key): {
+                    let raw = .{ in(Meta::fields(<T>)) as f -> (f.key): {
                         let field_path = "{path}.{f.key}"
                         match obj?[f.key] {
                             Some(field_val) ->
@@ -1018,7 +1018,7 @@ fn from_value_at<T>(val: Value, path: str, strict: bool) -> !<T, str> {
             return Ok(T::(inner))
         }
         <_::{ .. }> -> {
-            let _ = .{ in(let c, Meta::sum_cases(<T>)) -> ("k_{c.tag}"): {
+            let _ = .{ in(Meta::sum_cases(<T>)) as c -> ("k_{c.tag}"): {
                 let wire_tag = meta attr_rename(Meta::member_attrs(<T>, c.tag, <Attr>), c.tag)
                 meta if c.arity == 0 {
                     if let Str(s) = val && s == wire_tag {

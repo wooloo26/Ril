@@ -833,22 +833,13 @@ impl<'a> TirLowerer<'a> {
                 inits: inits
                     .iter()
                     .map(|init: &RecurInit| TirRecurInit {
+                        iter_source: init.is_iter.then(|| self.lower_in_source(file, init.value)),
                         pattern: self.lower_pat(file, init.pattern),
                         value: self.lower_expr(file, init.value),
                     })
                     .collect(),
                 body: self.lower_expr(file, *body),
                 exit: exit.map(|e| self.lower_expr(file, e)),
-            },
-            Expr::RecurIn {
-                pattern,
-                source,
-                body,
-                ..
-            } => TirExpr::RecurIn {
-                source: self.lower_in_source(file, *source),
-                pattern: self.lower_pat(file, *pattern),
-                body: self.lower_expr(file, *body),
             },
             Expr::RecurJump { args } => TirExpr::RecurJump {
                 args: args

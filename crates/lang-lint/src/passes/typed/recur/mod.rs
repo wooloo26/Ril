@@ -259,8 +259,12 @@ pub(in crate::passes::typed) fn check_recur_lints(
     let mut jumps = Vec::new();
     collect_jumps(typed, ast, body, &mut jumps);
 
+    let has_iters = inits.iter().any(|i| i.is_iter);
+    let state_inits: Vec<_> = inits.iter().filter(|i| !i.is_iter).collect();
+    let auto_step_unit = has_iters && state_inits.is_empty() && exit.is_none();
+
     // 1. `trivial_non_recurring_loop`
-    if want_trivial && jumps.is_empty() {
+    if want_trivial && !auto_step_unit && jumps.is_empty() {
         ctx.report(
             &registry::TRIVIAL_NON_RECURRING_LOOP,
             loop_span,
@@ -270,7 +274,7 @@ pub(in crate::passes::typed) fn check_recur_lints(
     }
 
     // Build slot table for `recur_invariant_slot` and `recur_arg_swap`.
-    let slot_meta: Vec<Option<(Span, String, lang_hir::DefinitionId)>> = inits
+    let slot_meta: Vec<Option<(Span, String, lang_hir::DefinitionId)>> = state_inits
         .iter()
         .map(|init| {
             if matches!(
@@ -387,6 +391,7 @@ pub(in crate::passes::typed) fn check_recur_lints(
     });
     if want_missing
         && exit.is_none()
+        && !auto_step_unit
         && !has_single_cursor
         && typed.types.get(&loop_span) == Some(&Ty::Unit)
     {
@@ -553,21 +558,25 @@ pub(in crate::passes::typed) fn check_recur_lints(
         exit,
         jumps: &jumps,
     };
-    let reported_array_copy_loop = array_and_accum::check_manual_array_copy_loop(
-        ctx,
-        &loop_ctx,
-        want_array_extend,
-        want_array_slice,
-    );
-    if want_single_cursor && !reported_array_copy_loop {
+    let reported_array_copy_loop = if has_iters {
+        false
+    } else {
+        array_and_accum::check_manual_array_copy_loop(
+            ctx,
+            &loop_ctx,
+            want_array_extend,
+            want_array_slice,
+        )
+    };
+    if want_single_cursor && !has_iters && !reported_array_copy_loop {
         single_cursor::check_recur_single_cursor(ctx, &loop_ctx);
     }
-    if want_prefer_in && !reported_array_copy_loop {
+    if want_prefer_in && !has_iters && !reported_array_copy_loop {
         prefer_in::check_prefer_recur_in(ctx, &loop_ctx, allow_diverge);
     }
 
     // 7. `recur_named_partial_update`
-    if want_named_partial && inits.len() >= 3 && !jumps.is_empty() {
+    if want_named_partial && state_inits.len() >= 3 && !jumps.is_empty() {
         enum SlotIdentity {
             Single(DefinitionId, String),
             Range {
@@ -579,7 +588,7 @@ pub(in crate::passes::typed) fn check_recur_lints(
             },
             Other,
         }
-        let slot_ids: Vec<SlotIdentity> = inits
+        let slot_ids: Vec<SlotIdentity> = state_inits
             .iter()
             .map(|init| {
                 let pat_id = match &ast.pattern(init.pattern).value {
@@ -722,7 +731,7 @@ pub(in crate::passes::typed) fn check_recur_lints(
                         jump_span,
                         format!(
                             "positional `recur(...)` passes {unchanged} of {} slots unchanged; use named updates `recur(slot: expr)`",
-                            inits.len()
+                            state_inits.len()
                         ),
                     )
                     .with_help("pass only the changed slots by name, e.g. `recur(slot: next_val)`");

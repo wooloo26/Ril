@@ -13,7 +13,7 @@ fn solar_mass() -> f64 {
 }
 
 fn advance(mut s: [35]f64, dt: f64) -> () {
-    recur in(let i, 0..5) {
+    recur in(0..5) as i {
         let xi = s[i]
         let yi = s[5 + i]
         let zi = s[10 + i]
@@ -21,7 +21,7 @@ fn advance(mut s: [35]f64, dt: f64) -> () {
         var vxi = s[15 + i]
         var vyi = s[20 + i]
         var vzi = s[25 + i]
-        recur in(let j, (i + 1)..5) {
+        recur in((i + 1)..5) as j {
             let dx = xi - s[j]
             let dy = yi - s[5 + j]
             let dz = zi - s[10 + j]
@@ -40,7 +40,7 @@ fn advance(mut s: [35]f64, dt: f64) -> () {
         s[20 + i] = vyi
         s[25 + i] = vzi
     }
-    recur in(let k, 0..5) {
+    recur in(0..5) as k {
         s[k] = s[k] + dt * s[15 + k]
         s[5 + k] = s[5 + k] + dt * s[20 + k]
         s[10 + k] = s[10 + k] + dt * s[25 + k]
@@ -124,7 +124,7 @@ fn main() @io -> () {
     var px = 0.0
     var py = 0.0
     var pz = 0.0
-    recur in(let i, 0..5) {
+    recur in(0..5) as i {
         let m = s[30 + i]
         px = px + s[15 + i] * m
         py = py + s[20 + i] * m
@@ -138,7 +138,7 @@ fn main() @io -> () {
     if !(e0 > -0.169076 && e0 < -0.169074) {
         Sys::exit(1)
     }
-    recur in(let _, 0..50000) {
+    recur in(0..50000) as _ {
         advance(mut s, 0.01)
     }
     let e1 = energy(ref s)

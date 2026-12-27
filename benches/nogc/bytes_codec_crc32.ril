@@ -46,7 +46,7 @@ fn main() @io -> () {
 
     let crc = recur 0..1000 as round, 0xFFFFFFFF as c0
     where 0 <= c0 && c0 <= 0xFFFFFFFF {
-        recur in(let i, 0..256) {
+        recur in(0..256) as i {
             let off = i * 4
             let val = Sys::Bits::wrapping_mul_u32(round * 256 + i + 1, 2654435761)
             Sys::Endian::write_u32_be(mut buf, off, val)

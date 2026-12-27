@@ -1349,11 +1349,22 @@ impl Checker<'_> {
                 inits, body, exit, ..
             } => {
                 for init in inits {
+                    let is_borrowed = if init.is_iter {
+                        let pat_span = self.ast(env.ctx.file).pattern(init.pattern).span;
+                        let pat_linear = self
+                            .types
+                            .get(&pat_span)
+                            .cloned()
+                            .is_some_and(|t| self.is_must_consume_ty(env, &t));
+                        matches!(init.mode, Mode::Ref | Mode::Mut | Mode::Shared) || !pat_linear
+                    } else {
+                        matches!(init.mode, Mode::Ref | Mode::Mut | Mode::Shared)
+                    };
                     self.collect_closure_linear_uses(
                         env,
                         init.value,
                         outer_linear,
-                        matches!(init.mode, Mode::Ref | Mode::Mut | Mode::Shared),
+                        is_borrowed,
                         consumed,
                         borrowed_out,
                     );
@@ -1376,36 +1387,6 @@ impl Checker<'_> {
                         borrowed_out,
                     );
                 }
-            }
-            syntax::Expr::RecurIn {
-                mode,
-                pattern,
-                source,
-                body,
-                ..
-            } => {
-                let pat_span = self.ast(env.ctx.file).pattern(pattern).span;
-                let pat_linear = self
-                    .types
-                    .get(&pat_span)
-                    .cloned()
-                    .is_some_and(|t| self.is_must_consume_ty(env, &t));
-                self.collect_closure_linear_uses(
-                    env,
-                    source,
-                    outer_linear,
-                    matches!(mode, Mode::Ref | Mode::Mut | Mode::Shared) || !pat_linear,
-                    consumed,
-                    borrowed_out,
-                );
-                self.collect_closure_linear_uses(
-                    env,
-                    body,
-                    outer_linear,
-                    false,
-                    consumed,
-                    borrowed_out,
-                );
             }
             syntax::Expr::RecurJump { args } => {
                 for arg in args {

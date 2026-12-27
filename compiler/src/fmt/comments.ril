@@ -107,7 +107,7 @@ pub fn build(
     via trivia: []Trivia,
 ) -> new CommentStore {
     let mut code_lines: []int = []
-    recur in(let tok, tokens) {
+    recur in(tokens) as tok {
         if tok.kind != Kind::Newline && tok.kind != Kind::Eof {
             if let Some(loc) = Spans::location(source, tok.span.start) {
                 add_code_line(loc.line)
@@ -124,7 +124,7 @@ pub fn build(
     }
 
     let mut comments: []Comment = []
-    recur in(let triv, trivia) {
+    recur in(trivia) as triv {
         if triv.kind == TriviaKind::LineComment {
             let raw = trim_end_horiz_ws(Spans::slice_span(source, triv.span))
             let line = match Spans::location(source, triv.span.start) {
@@ -213,7 +213,7 @@ pub fn emit_leading(
     let n = len(comments)
     let start_cur = if store._.cursor < 0 { 0 } else { store._.cursor }
 
-    recur in(let i, start_cur..n) {
+    recur in(start_cur..n) as i {
         let c = comments[i]
         if c.span.start >= before_byte {
             return finish_leading(mut arena, ref parts, count, last_blank_after)
@@ -313,7 +313,7 @@ pub fn emit_dangling(
     let n = len(comments)
     let start_cur = if store._.cursor < 0 { 0 } else { store._.cursor }
 
-    recur in(let i, start_cur..n) {
+    recur in(start_cur..n) as i {
         let c = comments[i]
         if c.span.start >= before_byte {
             if count == 0 {

@@ -146,7 +146,7 @@ pub fn last<T>(ref xs: []T) -> ?T {
 
 -- Returns a new array containing `n` copies of `value`.
 pub fn repeat<T>(value: T, n |> Nat) @gc -> new(value) []T |> LenEq<n> {
-    [in(let _, 0..n) -> value]
+    [in(0..n) as _ -> value]
 }
 
 -- Removes every element from `xs` in place.
@@ -205,7 +205,7 @@ where -> Prim::Len<xs> == Prim::Len<Prim::Pre<xs>> {
         return ()
     }
     let mut order: []int = []
-    recur in(let i, 0..n) {
+    recur in(0..n) as i {
         push(mut order, i)
     }
     recur 1 as width, 0 as left
@@ -259,7 +259,7 @@ where
                 _ -> recur(step: step + 1)
             }
         }
-        recur in(let k, 0..Prim::len(ref merged)) {
+        recur in(0..Prim::len(ref merged)) as k {
             if left + k < Prim::len(ref order) {
                 order[left + k] = merged[k]
             }
@@ -304,10 +304,10 @@ pub fn binary_search_by<T>(ref xs: []T, cmp: fn(T) @& -> Ordering) -> !<U62 |> I
 -- Returns a new array containing all elements of `a` followed by all elements of `b`.
 pub fn concat<T>(ref a: []T, ref b: []T) @gc -> new(a, b) []T {
     let mut out: []T = []
-    recur in(let x, a) {
+    recur in(a) as x {
         push(mut out, x)
     }
-    recur in(let x, b) {
+    recur in(b) as x {
         push(mut out, x)
     }
     out
@@ -316,8 +316,8 @@ pub fn concat<T>(ref a: []T, ref b: []T) @gc -> new(a, b) []T {
 -- Concatenates all sub-arrays in `parts` into a single new array.
 pub fn concat_all<T>(ref parts: [][]T) @gc -> new(parts) []T {
     let mut out: []T = []
-    recur in(let chunk, parts) {
-        recur in(let x, chunk) {
+    recur in(parts) as chunk {
+        recur in(chunk) as x {
             push(mut out, x)
         }
     }
@@ -326,21 +326,21 @@ pub fn concat_all<T>(ref parts: [][]T) @gc -> new(parts) []T {
 
 -- Appends all elements of `src` to the end of `dst` in place.
 pub fn extend<T>(mut dst: []T, ref src: []T) @gc -> () {
-    recur in(let x, src) {
+    recur in(src) as x {
         push(mut dst, x)
     }
 }
 
 -- Returns a new array formed by applying `f` to each element of `xs` in order.
 pub fn map<T, U>(ref xs: []T, f: fn(T) @& -> U) @gc -> new []U |> SameLen<xs> {
-    [in(let x, xs) -> f(x)]
+    [in(xs) as x -> f(x)]
 }
 
 -- Returns a new array formed by applying `f(i, xs[i])` for each index `i` in `0..Len<xs>`.
 pub fn map_indexed<T, U>(ref xs: []T, f: fn(0..Prim::Len<xs>, T) @& -> U)
     @gc
     -> new []U |> SameLen<xs> {
-    [in(let i, 0..Prim::len(ref xs)) -> f(i, xs[i])]
+    [in(0..Prim::len(ref xs)) as i -> f(i, xs[i])]
 }
 
 -- Applies fallible `f` to each element of `xs` in order, stopping at the first `Err(e)`.
@@ -352,7 +352,7 @@ pub fn map_indexed<T, U>(ref xs: []T, f: fn(0..Prim::Len<xs>, T) @& -> U)
 -- ```
 pub fn try_map<T, U, E>(ref xs: []T, f: fn(T) @& -> !<U, E>) @gc -> new !<[]U, E> {
     let mut out: []U = []
-    recur in(let x, xs) {
+    recur in(xs) as x {
         let v = f(x)?
         push(mut out, v)
     }
@@ -372,7 +372,7 @@ pub fn try_fold<T, Acc, E>(ref xs: []T, init: Acc, f: fn(Acc, T) @& -> !<Acc, E>
 -- Inserts `sep` between adjacent elements of `xs`, returning a new array.
 pub fn intersperse<T>(ref xs: []T, sep: T) @gc -> new(xs) []T {
     let mut out: []T = []
-    recur in(let i, 0..Prim::len(ref xs)) {
+    recur in(0..Prim::len(ref xs)) as i {
         if i > 0 {
             push(mut out, sep)
         }
@@ -384,7 +384,7 @@ pub fn intersperse<T>(ref xs: []T, sep: T) @gc -> new(xs) []T {
 -- Inserts `sep()` between adjacent elements of `xs`, invoking `sep` lazily only between elements.
 pub fn intersperse_with<T>(ref xs: []T, sep: fn() @& -> T) @gc -> new(xs) []T {
     let mut out: []T = []
-    recur in(let i, 0..Prim::len(ref xs)) {
+    recur in(0..Prim::len(ref xs)) as i {
         if i > 0 {
             push(mut out, sep())
         }
@@ -396,9 +396,9 @@ pub fn intersperse_with<T>(ref xs: []T, sep: fn() @& -> T) @gc -> new(xs) []T {
 -- Applies `f` to each element of `xs` and flattens the resulting arrays in order.
 pub fn flat_map<T, U>(ref xs: []T, f: fn(T) @& -> []U) @gc -> new []U {
     let mut out: []U = []
-    recur in(let x, xs) {
+    recur in(xs) as x {
         let ys = f(x)
-        recur in(let y, ys) {
+        recur in(ys) as y {
             push(mut out, y)
         }
     }
@@ -408,7 +408,7 @@ pub fn flat_map<T, U>(ref xs: []T, f: fn(T) @& -> []U) @gc -> new []U {
 -- Applies `f` to each element of `xs`, keeping only `Some(v)` results in order.
 pub fn filter_map<T, U>(ref xs: []T, f: fn(T) @& -> ?U) @gc -> new []U {
     let mut out: []U = []
-    recur in(let x, xs) {
+    recur in(xs) as x {
         if let Some(y) = f(x) {
             push(mut out, y)
         }
@@ -420,7 +420,7 @@ pub fn filter_map<T, U>(ref xs: []T, f: fn(T) @& -> ?U) @gc -> new []U {
 pub fn zip<A, B>(ref a: []A, ref b: []B) @gc -> new(a, b) [](A, B) {
     let n = min_int(Prim::len(ref a), Prim::len(ref b))
     let mut out: [](A, B) = []
-    recur in(let i, 0..n) {
+    recur in(0..n) as i {
         push(mut out, (a[i], b[i]))
     }
     out
@@ -429,7 +429,7 @@ pub fn zip<A, B>(ref a: []A, ref b: []B) @gc -> new(a, b) [](A, B) {
 -- Returns a new array containing only the elements of `xs` for which `pred` returns `true`.
 pub fn filter<T>(ref xs: []T, pred: fn(T) @& -> bool) @gc -> new(xs) []T {
     let mut out: []T = []
-    recur in(let x, xs) {
+    recur in(xs) as x {
         if pred(x) {
             push(mut out, x)
         }
@@ -512,7 +512,7 @@ pub fn count<T>(ref xs: []T, pred: fn(T) @& -> bool) -> int |> Nat {
 
 -- Calls `f(x)` for each element of `xs` in order.
 pub fn each<T>(ref xs: []T, f: fn(T) @& -> ()) -> () {
-    recur in(let x, xs) {
+    recur in(xs) as x {
         f(x)
     }
 }
@@ -531,21 +531,21 @@ pub fn try_each<T, E>(ref xs: []T, f: fn(T) @& -> !<(), E>) -> !<(), E> {
 
 -- Calls `f(i, xs[i])` for each index `i` in `0..Len<xs>` and element of `xs` in order.
 pub fn each_indexed<T>(ref xs: []T, f: fn(0..Prim::Len<xs>, T) @& -> ()) -> () {
-    recur in(let i, 0..Prim::len(ref xs)) {
+    recur in(0..Prim::len(ref xs)) as i {
         f(i, xs[i])
     }
 }
 
 -- Builds a new array of length `n` by calling `f(i)` for each `i` in `0..n`.
 pub fn build<T>(n |> Prim::Nat, f: fn(0..n) @& -> T) @gc -> new [n]T {
-    [in(let i, 0..n) -> f(i)]
+    [in(0..n) as i -> f(i)]
 }
 
 -- Splits `xs` into `(matching, rest)` preserving element order in each partition.
 pub fn partition<T>(ref xs: []T, pred: fn(T) @& -> bool) @gc -> ([]T, []T) {
     let mut yes: []T = []
     let mut no: []T = []
-    recur in(let x, xs) {
+    recur in(xs) as x {
         if pred(x) {
             push(mut yes, x)
         } else {

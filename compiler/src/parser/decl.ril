@@ -70,7 +70,7 @@ pkg fn parse_function(
             let mut keep_spans: []Span = []
             let effs = raw_sig.obligations._.effects
             let spans = raw_sig.obligations._.effect_spans
-            recur in(let i, 0..len(effs)) {
+            recur in(0..len(effs)) as i {
                 let path = effs[i]
                 let eff_span = spans?[i] ?? path.span
                 let is_bare_ctl = len(path.segments) == 1 && len(path.segments[0].arguments) == 0 &&
@@ -787,7 +787,7 @@ fn parse_nominal_type_payload(rv: RepVisibility, is_linear: bool)
         _ -> {
             let tuple = {
                 let mut tuple: [](Storage, TypeId) = []
-                recur in(let (_, st, elem_ty), elements) {
+                recur in(elements) as (_, st, elem_ty) {
                     check_tuple_elem_record_vis(elem_ty)?
                     Array::push(mut tuple, (st, elem_ty))
                 }
@@ -870,7 +870,7 @@ pkg fn parse_no_clause(at_span: Span, mut forbids: []Path) @Parser -> !<(), Diag
         ))
     }
     let src = Parser::source()
-    recur in(let item, items) {
+    recur in(items) as item {
         let item_text = String::trim(Spans::slice_span(src, item.span))
         let dup = recur 0..len(ref forbids) as i {
             if String::trim(Spans::slice_span(src, forbids[i].span)) == item_text {
@@ -1076,10 +1076,10 @@ fn parse_decl_function() @Parser -> !<Function, Diagnostic> {
     }
     let all_proofs = {
         let mut merged: []WhereProof = []
-        recur in(let wp, base_sig.where_proofs) {
+        recur in(base_sig.where_proofs) as wp {
             Array::push(mut merged, wp)
         }
-        recur in(let wp, where_proofs) {
+        recur in(where_proofs) as wp {
             Array::push(mut merged, wp)
         }
         merged
@@ -1388,7 +1388,7 @@ fn check_tuple_elem_record_vis(elem_ty: TypeId) @Parser -> !<(), Diagnostic> {
     let TypeNode::Record(fields, _) = Parser::ty(elem_ty).value else {
         return Ok()
     }
-    recur in(let f, fields) {
+    recur in(fields) as f {
         if f.visibility != RepVisibility::Transparent {
             return Err(Diag::error(
                 Code::E0120,

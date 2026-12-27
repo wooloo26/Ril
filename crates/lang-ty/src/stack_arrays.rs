@@ -150,10 +150,6 @@ impl TypedProgram {
                     self.scan_expr_for_stack_arrays(file, *e, out);
                 }
             }
-            Expr::RecurIn { source, body, .. } => {
-                self.scan_expr_for_stack_arrays(file, *source, out);
-                self.scan_expr_for_stack_arrays(file, *body, out);
-            }
             Expr::Call { callee, args } => {
                 self.scan_expr_for_stack_arrays(file, *callee, out);
                 for a in args {
@@ -659,18 +655,21 @@ impl TypedProgram {
             Expr::RecurLoop {
                 inits, body, exit, ..
             } => {
-                inits
-                    .iter()
-                    .all(|init| self.expr_stays_local(ast, init.value, aliases, true))
-                    && self.expr_stays_local(ast, *body, aliases, value_escapes)
-                    && exit.is_none_or(|e| self.expr_stays_local(ast, e, aliases, value_escapes))
-            }
-            Expr::RecurIn { source, body, .. } => {
-                let src_ok = self
-                    .expr_alias_def(ast, *source)
-                    .is_some_and(|d| aliases.contains(&d))
-                    || self.expr_stays_local(ast, *source, aliases, true);
-                src_ok && self.expr_stays_local(ast, *body, aliases, false)
+                let auto_step_unit = inits.iter().any(|i| i.is_iter)
+                    && inits.iter().all(|i| i.is_iter)
+                    && exit.is_none();
+                inits.iter().all(|init| {
+                    (init.is_iter
+                        && self
+                            .expr_alias_def(ast, init.value)
+                            .is_some_and(|d| aliases.contains(&d)))
+                        || self.expr_stays_local(ast, init.value, aliases, true)
+                }) && self.expr_stays_local(
+                    ast,
+                    *body,
+                    aliases,
+                    if auto_step_unit { false } else { value_escapes },
+                ) && exit.is_none_or(|e| self.expr_stays_local(ast, e, aliases, value_escapes))
             }
             Expr::Transfer { value, .. } => {
                 value.is_none_or(|v| self.expr_stays_local(ast, v, aliases, true))

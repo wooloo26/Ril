@@ -37,8 +37,12 @@ impl Checker<'_> {
         use crate::check::{RecurFrame, RecurRangeSlot, RecurSlot, RecurTerminationTrack};
         use crate::solver::{Atom, Place};
 
+        let has_iters = inits.iter().any(|init| init.is_iter);
+        let has_state_inits = inits.iter().any(|init| !init.is_iter);
+        let auto_step_unit = has_iters && !has_state_inits && exit.is_none();
         let mut loop_env = Box::new(env.clone());
         let mut slots = Vec::with_capacity(inits.len());
+        let mut iter_inits: Vec<(&syntax::RecurInit, Ty, InSourceFacts)> = Vec::new();
         let mut init_constraints: Vec<(DefinitionId, ExprId)> = Vec::new();
         let mut range_init_constraints: Vec<(
             Option<DefinitionId>,
@@ -49,6 +53,11 @@ impl Checker<'_> {
         let mut loop_bound_ids: HashSet<u32> = HashSet::new();
 
         for init in inits {
+            if init.is_iter {
+                let (elem_ty, facts) = self.resolve_in_source(env, init.value);
+                iter_inits.push((init, elem_ty, facts));
+                continue;
+            }
             let pat_node = self.ast(env.ctx.file).pattern(init.pattern).clone();
             let val_span = self.ast(env.ctx.file).expr(init.value).span;
             let init_is_range = matches!(
@@ -348,7 +357,15 @@ impl Checker<'_> {
             self.statement(&mut loop_env, helper, false);
         }
         for inv in &spec.invariants {
-            self.check_where_proof_item(&mut loop_env, inv);
+            if has_iters && matches!(inv.kind, syntax::WhereProofKind::Recur(_)) {
+                self.error(
+                    Code::E0120,
+                    inv.span,
+                    "'where recur(...)' is not allowed on 'recur' loops with 'in(...)' iterators",
+                );
+            } else {
+                self.check_where_proof_item(&mut loop_env, inv);
+            }
         }
 
         // Pack/Unpack: any unpacked mutable-invariant objects must be repacked before entering a recur loop.
@@ -496,7 +513,7 @@ impl Checker<'_> {
                     _ => {}
                 }
             }
-            for init in inits {
+            for init in inits.iter().filter(|init| !init.is_iter) {
                 collect_pat_defs(self, env.ctx.file, init.pattern, &mut all_state_defs);
             }
         }
@@ -552,18 +569,21 @@ impl Checker<'_> {
             .collect();
 
         // Post-fixpoint-verified bounded 2-3 step loop widening (falls back safely on non-inductive or budget hit).
-        if let Some(widened) = self.infer_widened_loop_dbm(
-            env,
-            &crate::narrowing::WidenLoopInput {
-                entry_base_dbm: &loop_env.flow.refinements.dbm,
-                init_constraints: &init_constraints,
-                range_init_constraints: &range_init_constraints,
-                slots: &slots,
-                single_cursors: &single_cursors,
-                all_state_defs: &all_state_defs,
-                body,
-            },
-        ) {
+        // Skip for `auto_step_unit` loops because their implicit fallthrough backedge is not an explicit `RecurJump`.
+        if !auto_step_unit
+            && let Some(widened) = self.infer_widened_loop_dbm(
+                env,
+                &crate::narrowing::WidenLoopInput {
+                    entry_base_dbm: &loop_env.flow.refinements.dbm,
+                    init_constraints: &init_constraints,
+                    range_init_constraints: &range_init_constraints,
+                    slots: &slots,
+                    single_cursors: &single_cursors,
+                    all_state_defs: &all_state_defs,
+                    body,
+                },
+            )
+        {
             loop_dbm.meet_verified_from(&widened);
         }
 
@@ -608,17 +628,18 @@ impl Checker<'_> {
         );
 
         let has_single_cursor = !single_cursors.is_empty();
+        let has_auto_exit = has_single_cursor || has_iters;
         if let Some(exit_expr) = exit
-            && !has_single_cursor
+            && !has_auto_exit
         {
             self.error(
                 Code::E0120,
                 self.ast(env.ctx.file).expr(exit_expr).span,
-                "recur 'else' exit block requires a single-cursor range initializer ('lo..hi as i')",
+                "recur 'else' exit block requires a bounded range or 'in(...)' iterator",
             );
         }
 
-        // Snapshot loop-header environment (before single-cursor entry guard) for the exit path.
+        // Snapshot loop-header environment (before single-cursor / iterator guards) for the exit path.
         let header_env = Box::new((*loop_env).clone());
         for rs in &single_cursors {
             if let Some(ld) = rs.lo_def {
@@ -628,6 +649,17 @@ impl Checker<'_> {
                     if rs.inclusive { 0 } else { -1 },
                 );
             }
+        }
+        let mut all_iter_defs: Vec<DefinitionId> = Vec::new();
+        for (iter_init, elem_ty, facts) in &iter_inits {
+            let bound = self.bind_in_pattern(
+                &mut loop_env,
+                (iter_init.mode, iter_init.mode_span),
+                iter_init.pattern,
+                elem_ty,
+                facts,
+            );
+            all_iter_defs.extend(bound);
         }
 
         let entry_defer_depth = loop_env.frame.active_defers.len();
@@ -651,23 +683,41 @@ impl Checker<'_> {
             },
         );
 
-        let body_expected = if has_single_cursor && exit.is_none() {
+        let body_expected = if auto_step_unit {
+            Some(&Ty::Unit)
+        } else if has_auto_exit && exit.is_none() {
             Some(&Ty::Never)
         } else {
             expected
         };
-        if check_tail && !(has_single_cursor && exit.is_none()) {
+        if check_tail && !auto_step_unit && !(has_auto_exit && exit.is_none()) {
             loop_env.flags.checking_fn_tail = true;
             *tail_checked_inside = true;
         }
-        let body_ty = self.expr(&mut loop_env, body, body_expected);
+        let body_ty = if auto_step_unit {
+            self.expect(&mut loop_env, body, &Ty::Unit)
+        } else {
+            self.expr(&mut loop_env, body, body_expected)
+        };
+        if auto_step_unit
+            && !spec.invariants.is_empty()
+            && body_ty != Ty::Never
+            && !loop_env.flow.refinements.dbm.unsat
+        {
+            self.verify_loop_invariants(
+                &mut loop_env,
+                &spec.invariants,
+                span,
+                "loop invariant is not preserved by 'recur in' iteration",
+            );
+        }
         env.merge_effects_from(&loop_env);
 
         if let Some(track) = self.proof_scratch.recur_sct.remove(&span) {
-            if track.jump_count == 0 {
+            if track.jump_count == 0 && !auto_step_unit {
                 self.proofs.zero_jump_loops.insert(span);
             }
-            if track.is_terminating() {
+            if has_iters || track.is_terminating() {
                 self.proofs.proved_terminating_loops.insert(span);
             } else if !allow_diverge && !env.flags.shadow && !(track.has_rank && !track.rank_all_ok)
             {
@@ -704,12 +754,21 @@ impl Checker<'_> {
             }
         }
 
-        let local_state_defs: HashSet<DefinitionId> = all_state_defs.into_iter().collect();
+        let mut local_state_defs: HashSet<DefinitionId> = all_state_defs.into_iter().collect();
+        local_state_defs.extend(all_iter_defs);
 
-        if has_single_cursor {
+        if auto_step_unit {
+            self.invalidate_loop_mutations(env, body);
+            let post_env = env.clone();
+            self.seed_loop_invariants(&post_env, &mut env.flow.refinements.dbm, &spec.invariants);
+            return Ty::Unit;
+        }
+
+        if has_auto_exit {
             let mut exit_env = header_env;
             exit_env.frame.recur_frame = env.frame.recur_frame.clone();
-            if let [only_cursor] = single_cursors.as_slice()
+            if !has_iters
+                && let [only_cursor] = single_cursors.as_slice()
                 && let Some(ld) = only_cursor.lo_def
             {
                 // Negated guard on loop exit: `init_hi <= i` (for `..`) or `init_hi < i` (for `..=`).
@@ -743,7 +802,7 @@ impl Checker<'_> {
                     self.error(
                         Code::E0707,
                         self.ast(env.ctx.file).expr(body).span,
-                        "single-cursor recur loop without 'else' must end every body path with recur(...), return, ?, or panic; for early exit add 'else { () }' (returning '()' on exit branches) or 'else { ... }'",
+                        "bounded recur loop without 'else' must end every body path with recur(...), return, ?, or panic; for early exit add 'else { () }' or 'else { ... }'",
                     );
                 }
                 let mut exit_dbm = exit_env.flow.refinements.dbm;
@@ -842,7 +901,7 @@ impl Checker<'_> {
                 self.error(
                     Code::E0301,
                     source_span,
-                    "cannot iterate over this type with 'in(let ...)'; expected a bounded range, array, bytes, map, or Set",
+                    "cannot iterate over this type with 'in(...) as ...'; expected a bounded range, array, bytes, map, or Set",
                 );
                 (Ty::Unknown, InSourceFacts::None)
             }
@@ -989,7 +1048,7 @@ impl Checker<'_> {
                 self.error(
                     Code::E0345,
                     self.ast(env.ctx.file).pattern(inner_pat).span,
-                    "'in(let ...)' iteration pattern must be irrefutable",
+                    "'in(...) as ...' iteration pattern must be irrefutable",
                 );
             }
         }
@@ -1096,86 +1155,12 @@ impl Checker<'_> {
                 crate::proofs::ProofReport {
                     report_span: pat_span,
                     guard_span,
-                    msg_prefix: "'in(let ...)' element does not satisfy annotated refinement",
+                    msg_prefix: "'in(...) as ...' element does not satisfy annotated refinement",
                     failure_code: Code::E0323,
                 },
             );
         }
         bound_defs
-    }
-
-    pub(in crate::expr) fn check_recur_in(
-        &mut self,
-        env: &mut Env,
-        (mode, mode_span, pattern, source, body): (
-            Mode,
-            Option<Span>,
-            syntax::PatternId,
-            ExprId,
-            ExprId,
-        ),
-        spec: &syntax::LoopSpec,
-        span: Span,
-    ) -> Ty {
-        let mode = (mode, mode_span);
-        let (elem_ty, facts) = self.resolve_in_source(env, source);
-        let mut loop_env = env.clone();
-        for &helper in &spec.helpers {
-            self.statement(&mut loop_env, helper, false);
-        }
-        for inv in &spec.invariants {
-            if matches!(inv.kind, syntax::WhereProofKind::Recur(_)) {
-                self.error(
-                    Code::E0120,
-                    inv.span,
-                    "'where recur(...)' is not allowed on 'recur in' loops",
-                );
-            } else {
-                self.check_where_proof_item(&mut loop_env, inv);
-            }
-        }
-        self.repack_all_unpacked(
-            env,
-            span,
-            "mutable invariant must be restored before entering recur loop",
-        );
-        if !spec.invariants.is_empty() {
-            let mut entry_env = loop_env.clone();
-            self.verify_loop_invariants(
-                &mut entry_env,
-                &spec.invariants,
-                span,
-                "loop invariant does not hold on entry to 'recur in'",
-            );
-        }
-        self.invalidate_loop_mutations(&mut loop_env, body);
-        let inv_env = loop_env.clone();
-        self.seed_loop_invariants(
-            &inv_env,
-            &mut loop_env.flow.refinements.dbm,
-            &spec.invariants,
-        );
-        let mut body_env = loop_env.clone();
-        body_env.frame.recur_frame = None;
-        let _bound = self.bind_in_pattern(&mut body_env, mode, pattern, &elem_ty, &facts);
-        let body_ty = self.expect(&mut body_env, body, &Ty::Unit);
-        if !spec.invariants.is_empty()
-            && body_ty != Ty::Never
-            && !body_env.flow.refinements.dbm.unsat
-        {
-            self.verify_loop_invariants(
-                &mut body_env,
-                &spec.invariants,
-                span,
-                "loop invariant is not preserved by 'recur in' iteration",
-            );
-        }
-        env.merge_effects_from(&body_env);
-        self.proofs.proved_terminating_loops.insert(span);
-        self.invalidate_loop_mutations(env, body);
-        let post_env = env.clone();
-        self.seed_loop_invariants(&post_env, &mut env.flow.refinements.dbm, &spec.invariants);
-        Ty::Unit
     }
 
     pub(in crate::expr) fn check_array_comp(

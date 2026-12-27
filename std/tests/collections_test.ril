@@ -266,7 +266,7 @@ fn f32_literals_math_endian_packed_and_meta_eval() -> () {
     eq(ok(r32), 2.5)
 
     -- Sys::Endian f32 & f64 roundtrip
-    let mut raw: [16]U8 = [in(let _, 0..16) -> 0]
+    let mut raw: [16]U8 = [in(0..16) as _ -> 0]
     Sys::Endian::write_f32_le(mut raw, 0, 1.5)
     Sys::Endian::write_f32_be(mut raw, 4, -2.25)
     Sys::Endian::write_f64_le(mut raw, 8, 3.5)

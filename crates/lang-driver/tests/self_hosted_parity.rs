@@ -1172,6 +1172,7 @@ impl AstHasher {
                 self.mix_bool(*allow_diverge);
                 self.mix(inits.len());
                 for init in inits {
+                    self.mix_bool(init.is_iter);
                     self.hash_expr(ast, init.value);
                     self.mix_mode(init.mode);
                     self.hash_pat(ast, init.pattern);
@@ -1290,22 +1291,6 @@ impl AstHasher {
                 self.hash_expr(ast, *source);
                 self.hash_expr(ast, *key);
                 self.hash_expr(ast, *value);
-            }
-            Expr::RecurIn {
-                mode,
-                pattern,
-                source,
-                spec,
-                body,
-                ..
-            } => {
-                self.mix(39);
-                self.mix_mode(*mode);
-                self.hash_pat(ast, *pattern);
-                self.hash_expr(ast, *source);
-                self.hash_where_proofs(ast, &spec.invariants);
-                self.hash_stmts(ast, &spec.helpers);
-                self.hash_expr(ast, *body);
             }
         }
     }

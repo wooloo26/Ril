@@ -955,8 +955,20 @@ fn walk_expr(
             for init in inits {
                 walk_expr(ctx, env, init.value, referenced_defs, outer_live);
             }
-            let mut body_live = outer_live.clone();
-            for init in inits {
+            let mut exit_live = outer_live.clone();
+            for init in inits.iter().filter(|i| !i.is_iter) {
+                check_pattern_binders(
+                    ctx,
+                    env,
+                    init.pattern,
+                    true,
+                    false,
+                    referenced_defs,
+                    &mut exit_live,
+                );
+            }
+            let mut body_live = exit_live.clone();
+            for init in inits.iter().filter(|i| i.is_iter) {
                 check_pattern_binders(
                     ctx,
                     env,
@@ -972,31 +984,8 @@ fn walk_expr(
             }
             walk_expr(ctx, env, *body, referenced_defs, &body_live);
             if let Some(exit) = exit {
-                walk_expr(ctx, env, *exit, referenced_defs, &body_live);
+                walk_expr(ctx, env, *exit, referenced_defs, &exit_live);
             }
-        }
-        Expr::RecurIn {
-            pattern,
-            source,
-            spec,
-            body,
-            ..
-        } => {
-            walk_expr(ctx, env, *source, referenced_defs, outer_live);
-            let mut body_live = outer_live.clone();
-            check_pattern_binders(
-                ctx,
-                env,
-                *pattern,
-                true,
-                false,
-                referenced_defs,
-                &mut body_live,
-            );
-            for &h in &spec.helpers {
-                walk_stmt(ctx, env, h, false, false, referenced_defs, &mut body_live);
-            }
-            walk_expr(ctx, env, *body, referenced_defs, &body_live);
         }
         Expr::ArrayComp {
             pattern,

@@ -117,7 +117,7 @@ pub fn sim<T, @E>(
             let blen = Prim::len(ref b)
             let plen = Prim::len(payload)
             let n = if plen < blen { plen } else { blen }
-            recur in(let i, 0..n) {
+            recur in(0..n) as i {
                 b[i] = payload[i]
             }
             let Sys::Buffer::(h) = b

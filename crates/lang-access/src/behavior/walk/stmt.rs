@@ -681,7 +681,7 @@ pub(super) fn expr_contains_transfer(ast: &Ast, expr_id: ExprId) -> bool {
         Expr::Array(items) | Expr::Tuple(items) => {
             items.iter().any(|&e| expr_contains_transfer(ast, e))
         }
-        Expr::ArrayComp { source, body, .. } | Expr::RecurIn { source, body, .. } => {
+        Expr::ArrayComp { source, body, .. } => {
             expr_contains_transfer(ast, *source) || expr_contains_transfer(ast, *body)
         }
         Expr::MapComp {

@@ -680,9 +680,7 @@ pub(super) fn check_type_level_proof_lints(ctx: &mut LintContext<'_>, env: Typed
                     Expr::Closure { params, .. } if self.want_redundant => {
                         check_redundant_param_proof_base_types(self.ctx, self.env, params);
                     }
-                    Expr::RecurLoop { spec, .. } | Expr::RecurIn { spec, .. }
-                        if self.want_between =>
-                    {
+                    Expr::RecurLoop { spec, .. } if self.want_between => {
                         check_between_in_where_proofs(self.ctx, self.env, &spec.invariants);
                     }
                     _ => {}

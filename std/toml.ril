@@ -358,7 +358,7 @@ where
             let mut obj: [str: Value] = [:]
             if in(val_start, 0..=nv) && in(key_start, 0..=nk) {
                 let count = nv - val_start
-                recur in(let i, 0..count) {
+                recur in(0..count) as i {
                     if let Some(k) = ps.key_stack?[key_start + i] &&
                         let Some(v) = ps.val_stack?[val_start + i] {
                         obj[k] = v
@@ -422,26 +422,26 @@ fn build_node_table(
     mut built: [int: [str: Value]],
 ) -> new [str: Value] {
     let mut tbl: [str: Value] = [:]
-    recur in(let e, scalars) {
+    recur in(scalars) as e {
         if e.node == id {
             tbl[e.key] = e.val
         }
     }
-    recur in(let e, children) {
+    recur in(children) as e {
         if e.parent == id && let Some(sub_t) = Map::remove(mut built, e.child) {
             tbl[e.key] = Value::Table(sub_t)
         }
     }
     let mut arr_keys: []str = []
-    recur in(let e, arr_elems) {
+    recur in(arr_elems) as e {
         if e.parent == id && !Array::contains(ref arr_keys, e.key) {
             Array::push(mut arr_keys, e.key)
         }
     }
-    recur in(let key, ref arr_keys) {
+    recur in(ref arr_keys) as key {
         let arr = {
             let mut arr: []Value = []
-            recur in(let e, arr_elems) {
+            recur in(arr_elems) as e {
                 if e.parent == id && e.key == key && let Some(t) = Map::remove(mut built, e.elem) {
                     Array::push(mut arr, Value::Table(t))
                 }
@@ -460,7 +460,7 @@ fn freeze_tables(
     arr_elems: []ArrElemEdge,
 ) -> [str: Value] {
     let mut built: [int: [str: Value]] = [:]
-    recur in(let step, 0..node_count) {
+    recur in(0..node_count) as step {
         let id = node_count - 1 - step
         let tbl = build_node_table(id, scalars, children, arr_elems, mut built)
         built[id] = tbl
@@ -618,7 +618,7 @@ pub fn get_str_array(ref tbl: [str: Value], key: str) @gc -> new ?[]str {
     match tbl?[key] {
         Some(Value::Array(items)) -> {
             let mut out: []str = []
-            recur in(let item, items) {
+            recur in(items) as item {
                 match item {
                     Value::Str(s) -> Array::push(mut out, s)
                     _ -> return None
@@ -635,7 +635,7 @@ pub fn get_table_array(ref tbl: [str: Value], key: str) @gc -> new(tbl) ?[][str:
     match tbl?[key] {
         Some(Value::Array(items)) -> {
             let mut out: [][str: Value] = []
-            recur in(let item, items) {
+            recur in(items) as item {
                 match item {
                     Value::Table(t) -> Array::push(mut out, t)
                     _ -> return None

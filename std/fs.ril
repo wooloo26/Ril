@@ -72,7 +72,7 @@ fn decode_kind(tag: int) -> FileKind {
 fn read_dir_host(path: str) @io -> new !<[]DirEntry, str> {
     let raw = read_dir_raw(path)?
     let mut out: []DirEntry = []
-    recur in(let (name, tag), raw) {
+    recur in(raw) as (name, tag) {
         Array::push(mut out, DirEntry::(.{ name, kind: decode_kind(tag) }))
     }
     Ok(out)
@@ -258,7 +258,7 @@ pub fn copy_dir_all(src: str, dst: str) @FileSystem @gc -> !<(), str> {
         Write::create_dir_all(cur_dst)?
         let entries = Read::read_dir(cur_src)?
         let mut subdirs: [](str, str) = []
-        recur in(let entry, entries) {
+        recur in(entries) as entry {
             let from = Path::join(cur_src, entry.name)
             let to = Path::join(cur_dst, entry.name)
             match entry.kind {
@@ -291,7 +291,7 @@ pub fn walk(root: str, should_skip_dir: fn(str) @& -> bool) @Read @gc -> new !<[
         }
         let entries = Read::read_dir(dir)?
         let mut subdirs: []str = []
-        recur in(let entry, entries) {
+        recur in(entries) as entry {
             let full = Path::join(dir, entry.name)
             match entry.kind {
                 FileKind::Dir -> {
@@ -434,7 +434,7 @@ pub type MemoryFs = .{
 -- Constructs an in-memory `Fs::FileSystem` handler record initialized with `initial` files.
 pub fn memory_fs(initial: [str: bytes]) @gc -> new MemoryFs {
     let mut state = MemFsState.{ store: [:], symlinks: [:], modes: [:] }
-    recur in(let (k, v), initial) {
+    recur in(initial) as (k, v) {
         Map::insert(mut state.store, Path::normalize(k), v)
     }
     MemoryFs.{
@@ -485,7 +485,7 @@ where
         }
         let mut seen: Set<str> = Set::empty<str>()
         let mut entries: []DirEntry = []
-        recur in(let (k, _), ref state.store) {
+        recur in(ref state.store) as (k, _) {
             let rel = if prefix == "" {
                 Some(k)
             } else {
@@ -502,7 +502,7 @@ where
                 }
             }
         }
-        recur in(let (k, _), ref state.symlinks) {
+        recur in(ref state.symlinks) as (k, _) {
             let rel = if prefix == "" {
                 Some(k)
             } else {
@@ -539,7 +539,7 @@ where
             }
             None -> {
                 let prefix = dir_prefix(resolved)
-                recur in(let (k, _), ref state.store) {
+                recur in(ref state.store) as (k, _) {
                     if String::starts_with(k, prefix) {
                         return Ok(Metadata::(.{
                             kind: FileKind::Dir,
@@ -549,7 +549,7 @@ where
                         }))
                     }
                 }
-                recur in(let (k, _), ref state.symlinks) {
+                recur in(ref state.symlinks) as (k, _) {
                     if String::starts_with(k, prefix) {
                         return Ok(Metadata::(.{
                             kind: FileKind::Dir,
@@ -587,14 +587,14 @@ where
         let norm = Path::normalize(p)
         let prefix = dir_prefix(norm)
         let ks = Map::keys(ref state.store)
-        recur in(let k, ks) {
+        recur in(ks) as k {
             if k == norm || String::starts_with(k, prefix) {
                 let _ = Map::remove(mut state.store, k)
                 let _ = Map::remove(mut state.modes, k)
             }
         }
         let lks = Map::keys(ref state.symlinks)
-        recur in(let k, lks) {
+        recur in(lks) as k {
             if k == norm || String::starts_with(k, prefix) {
                 let _ = Map::remove(mut state.symlinks, k)
             }
@@ -645,12 +645,12 @@ where
             return Ok()
         }
         let prefix = dir_prefix(norm)
-        recur in(let (k, _), ref state.store) {
+        recur in(ref state.store) as (k, _) {
             if String::starts_with(k, prefix) {
                 return Ok()
             }
         }
-        recur in(let (k, _), ref state.symlinks) {
+        recur in(ref state.symlinks) as (k, _) {
             if String::starts_with(k, prefix) {
                 return Ok()
             }

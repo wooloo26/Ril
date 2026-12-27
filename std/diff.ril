@@ -21,30 +21,32 @@ fn fill_dp_buf(
 ) -> () {
     let stride = m + 1
     let cap = len(ref dp)
-    recur in(let ri, 0..n) {
+    recur in(0..n) as ri {
         let i = n - 1 - ri
         let row_off = i * stride
         let next_row_off = (i + 1) * stride
-        if row_off <= cap && next_row_off <= cap && i < len(left) {
-            let left_line = left[i]
-            recur in(let rj, 0..m) {
-                let j = m - 1 - rj
-                let idx = row_off + j
-                let diag = next_row_off + j + 1
-                let down = next_row_off + j
-                let right_i = row_off + j + 1
-                if idx < cap && diag < cap && down < cap && right_i < cap && j < len(right) {
-                    let val = if left_line == right[j] {
-                        let d = dp[diag]
-                        if d < 0xFFFFFFFF { d + 1 } else { d }
-                    } else {
-                        let dv = dp[down]
-                        let rv = dp[right_i]
-                        if dv >= rv { dv } else { rv }
-                    }
-                    dp[idx] = val
-                }
+        if row_off > cap || next_row_off > cap || i >= len(left) {
+            recur()
+        }
+        let left_line = left[i]
+        recur in(0..m) as rj {
+            let j = m - 1 - rj
+            let idx = row_off + j
+            let diag = next_row_off + j + 1
+            let down = next_row_off + j
+            let right_i = row_off + j + 1
+            if idx >= cap || diag >= cap || down >= cap || right_i >= cap || j >= len(right) {
+                recur()
             }
+            let val = if left_line == right[j] {
+                let d = dp[diag]
+                if d < 0xFFFFFFFF { d + 1 } else { d }
+            } else {
+                let dv = dp[down]
+                let rv = dp[right_i]
+                if dv >= rv { dv } else { rv }
+            }
+            dp[idx] = val
         }
     }
 }
@@ -55,10 +57,10 @@ pub fn lines(left: []str, right: []str) @gc -> new []LineOp {
     let m = len(right)
     if n == 0 || m == 0 || n > 1000000 || m > 1000000 {
         let mut fallback: []LineOp = []
-        recur in(let l, left) {
+        recur in(left) as l {
             Array::push(mut fallback, LineOp::Delete(l))
         }
-        recur in(let r, right) {
+        recur in(right) as r {
             Array::push(mut fallback, LineOp::Insert(r))
         }
         return fallback
@@ -67,10 +69,10 @@ pub fn lines(left: []str, right: []str) @gc -> new []LineOp {
     let total = (n + 1) * stride
     let Ok(mut dp) = Sys::Buf::alloc<U32>(total, 0) else {
         let mut fallback: []LineOp = []
-        recur in(let l, left) {
+        recur in(left) as l {
             Array::push(mut fallback, LineOp::Delete(l))
         }
-        recur in(let r, right) {
+        recur in(right) as r {
             Array::push(mut fallback, LineOp::Insert(r))
         }
         return fallback
@@ -123,7 +125,7 @@ pub fn unified(
     let mut b = String::builder()
     String::push_line(mut b, "--- {label_a}")
     String::push_line(mut b, "+++ {label_b}")
-    recur in(let op, ops) {
+    recur in(ops) as op {
         match op {
             LineOp::Equal(line) -> String::push_line(mut b, " {line}")
             LineOp::Delete(line) -> String::push_line(mut b, "-{line}")

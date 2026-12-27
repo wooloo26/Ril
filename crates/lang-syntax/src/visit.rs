@@ -588,19 +588,6 @@ pub fn walk_expr<'ast, V: AstVisitor<'ast> + ?Sized>(v: &mut V, ast: &'ast Ast, 
                 v.visit_expr(ast, *exit);
             }
         }
-        Expr::RecurIn {
-            mode: _,
-            mode_span: _,
-            pattern,
-            source,
-            spec,
-            body,
-        } => {
-            v.visit_pattern(ast, *pattern);
-            v.visit_expr(ast, *source);
-            v.visit_loop_spec(ast, spec);
-            v.visit_expr(ast, *body);
-        }
         Expr::RecurJump { args } => {
             for arg in args {
                 v.visit_recur_arg(ast, arg);

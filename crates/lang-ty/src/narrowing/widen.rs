@@ -430,17 +430,6 @@ impl Checker<'_> {
                 self.widen_invalidate_roots(cur, &muts, wctx);
                 Some(())
             }
-            Expr::RecurIn {
-                source,
-                body: inner,
-                ..
-            } => {
-                self.widen_step_expr(wctx, cur, *source, st)?;
-                let mut muts = LoopMutations::default();
-                self.collect_loop_mutations_detailed_in(wctx.dctx.file, *inner, &mut muts);
-                self.widen_invalidate_roots(cur, &muts, wctx);
-                Some(())
-            }
             _ => Some(()),
         }
     }

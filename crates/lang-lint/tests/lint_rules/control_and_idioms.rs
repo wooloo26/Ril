@@ -960,7 +960,7 @@ fn prefer_recur_in_detects_simple_range_and_container_loops_without_false_positi
         "        Array::push(mut out, xs[i] + 1)\n",
         "        recur(i + 1)\n",
         "    }\n",
-        "    -- 2. Range form candidate: mutates ys in place (must NOT suggest `in(let elem, ys)`)\n",
+        "    -- 2. Range form candidate: mutates ys in place (must NOT suggest `in(ys) as elem`)\n",
         "    recur 0..len(ref ys) as i {\n",
         "        ys[i] = ys[i] + 1\n",
         "        recur(i + 1)\n",
@@ -1003,17 +1003,17 @@ fn prefer_recur_in_detects_simple_range_and_container_loops_without_false_positi
         "expected exactly 3 prefer_recur_in hits, got: {hits:?}"
     );
     assert!(
-        hits[0].message.contains("recur in(let elem, xs)"),
+        hits[0].message.contains("recur in(xs) as elem"),
         "expected container suggestion, got: {:?}",
         hits[0]
     );
     assert!(
-        hits[1].message.contains("recur in(let i, 0..len(ref ys))"),
+        hits[1].message.contains("recur in(0..len(ref ys)) as i"),
         "mutated array must suggest range form, got: {:?}",
         hits[1]
     );
     assert!(
-        hits[2].message.contains("recur in(let _, 0..n)"),
+        hits[2].message.contains("recur in(0..n) as _"),
         "unused cursor should suggest wildcard, got: {:?}",
         hits[2]
     );

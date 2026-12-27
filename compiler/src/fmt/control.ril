@@ -5,7 +5,7 @@
 
 use pkg/ast/arena
 use pkg/ast/ids
-use pkg/ast/ids::(ExprId, Mode, PatternId)
+use pkg/ast/ids::(ExprId, Mode)
 use pkg/ast/nodes::(
     Condition,
     ConditionItem,
@@ -158,26 +158,12 @@ pkg fn print_recur_loop(
     match {
         len(ref inits) == 1 -> {
             Array::push(mut parts, Context::text(" "))
-            let init = inits[0]
-            if let Some(m) = Ids::mode_as_str(init.mode) {
-                Array::push(mut parts, Context::text(m))
-                Array::push(mut parts, Context::text(" "))
-            }
-            Array::push(mut parts, FmtExpr::print_expr(init.value))
-            Array::push(mut parts, Context::text(" as "))
-            Array::push(mut parts, Pat::print_pattern(init.pattern))
+            append_recur_init(mut parts, inits[0])
         }
         len(ref inits) > 1 -> {
             let mut init_parts: []DocId = [Context::line()]
-            recur in(let idx, 0..len(ref inits)) {
-                let init = inits[idx]
-                if let Some(m) = Ids::mode_as_str(init.mode) {
-                    Array::push(mut init_parts, Context::text(m))
-                    Array::push(mut init_parts, Context::text(" "))
-                }
-                Array::push(mut init_parts, FmtExpr::print_expr(init.value))
-                Array::push(mut init_parts, Context::text(" as "))
-                Array::push(mut init_parts, Pat::print_pattern(init.pattern))
+            recur in(0..len(ref inits)) as idx {
+                append_recur_init(mut init_parts, inits[idx])
                 if idx + 1 < len(ref inits) {
                     Array::push(mut init_parts, Context::text(","))
                     Array::push(mut init_parts, Context::line())
@@ -218,43 +204,31 @@ pkg fn print_recur_loop(
     Context::concat(ref parts)
 }
 
-pkg fn print_recur_in(
-    mode: Mode,
-    pattern: PatternId,
-    source: ExprId,
-    spec: LoopSpec,
-    body: ExprId,
-) @Fmt -> DocId {
-    let mut parts: []DocId = [Context::text("recur in(let ")]
-    if let Some(m) = Ids::mode_as_str(mode) {
-        Array::push(mut parts, Context::text(m))
-        Array::push(mut parts, Context::text(" "))
-    }
-    Array::push(mut parts, Pat::print_pattern(pattern))
-    Array::push(mut parts, Context::text(", "))
-    Array::push(mut parts, FmtExpr::print_expr(source))
-    Array::push(mut parts, Context::text(")"))
-    let body_start = Arena::expr(Fmt::ast(), body).span.start
-    let has_where = len(spec.helpers) > 0 || len(spec.invariants) > 0
-    if has_where {
-        Stmt::append_where_clause(mut parts, spec.helpers, spec.invariants, body_start, true)
-    } else {
-        let (leading_body, had_lb) = Fmt::emit_leading(body_start, false)
-        if had_lb {
-            Array::push(mut parts, Context::hard_line())
-            Array::push(mut parts, leading_body)
-        } else {
+fn append_recur_init(mut parts: []DocId, init: RecurInit) @Fmt -> () {
+    if init.is_iter {
+        Array::push(mut parts, Context::text("in("))
+        Array::push(mut parts, FmtExpr::print_expr(init.value))
+        Array::push(mut parts, Context::text(") as "))
+        if let Some(m) = Ids::mode_as_str(init.mode) {
+            Array::push(mut parts, Context::text(m))
             Array::push(mut parts, Context::text(" "))
         }
+        Array::push(mut parts, Pat::print_pattern(init.pattern))
+    } else {
+        if let Some(m) = Ids::mode_as_str(init.mode) {
+            Array::push(mut parts, Context::text(m))
+            Array::push(mut parts, Context::text(" "))
+        }
+        Array::push(mut parts, FmtExpr::print_expr(init.value))
+        Array::push(mut parts, Context::text(" as "))
+        Array::push(mut parts, Pat::print_pattern(init.pattern))
     }
-    Array::push(mut parts, print_block(body, true))
-    Context::concat(ref parts)
 }
 
 pkg fn print_recur_jump(via args: []RecurArg, sp: Span) @Fmt -> DocId {
     let kw = Context::text("recur")
     let mut docs: []SpannedDoc = []
-    recur in(let arg, args) {
+    recur in(args) as arg {
         let end_span = Arena::expr(Fmt::ast(), arg.value).span
         let start_span = match arg.name {
             Some(n) -> n.span
@@ -302,7 +276,7 @@ pkg fn print_match(spec: MatchSpec) @Fmt -> DocId {
     }
     let mut inner: []DocId = []
     var prev_end: ?int = None
-    recur in(let idx, 0..na) {
+    recur in(0..na) as idx {
         let arm = spec.arms[idx]
         let arm_span = Spans::join(
             Arena::pattern(Fmt::ast(), arm.pattern).span,
@@ -350,7 +324,7 @@ pkg fn print_guard_match(
     if na > 0 {
         let mut inner: []DocId = []
         var prev_end: ?int = None
-        recur in(let idx, 0..na) {
+        recur in(0..na) as idx {
             let arm = arms[idx]
             let asp = guard_arm_span(arm)
             let next_lim = if idx + 1 < na {
@@ -410,7 +384,7 @@ pkg fn print_closure(
 ) @Fmt -> DocId {
     let mut parts: []DocId = [Context::text("\\")]
     let np = len(ref params)
-    recur in(let i, 0..np) {
+    recur in(0..np) as i {
         if i > 0 {
             Array::push(mut parts, Context::text(", "))
         }
@@ -467,7 +441,7 @@ fn print_condition(cond: Condition) @Fmt -> DocId {
         return print_condition_item(cond.items[0])
     }
     let mut parts: []DocId = []
-    recur in(let idx, 0..n) {
+    recur in(0..n) as idx {
         let item = cond.items[idx]
         if idx == 0 {
             Array::push(mut parts, print_condition_item(item))

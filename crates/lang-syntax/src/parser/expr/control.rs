@@ -324,8 +324,8 @@ impl Parser<'_> {
     ) -> Result<Expr> {
         self.open(".{", "}", Layout::List)?;
         self.skip_lines();
-        if self.at_in_let_clause() {
-            let (_, _, pattern, iterable) = self.parse_in_let_clause(false)?;
+        if self.at_in_gen_clause() {
+            let (_, _, pattern, iterable) = self.parse_in_gen_clause(false)?;
             self.skip_lines();
             self.require("->")?;
             self.skip_lines();
@@ -397,8 +397,8 @@ impl Parser<'_> {
         } else if self.is("]") {
             self.close("]")?;
             Expr::Array(Vec::new())
-        } else if self.at_in_let_clause() {
-            let (mode, mode_span, pattern, source) = self.parse_in_let_clause(true)?;
+        } else if self.at_in_gen_clause() {
+            let (mode, mode_span, pattern, source) = self.parse_in_gen_clause(true)?;
             self.skip_lines();
             self.require("->")?;
             self.skip_lines();

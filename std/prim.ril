@@ -261,14 +261,14 @@ pub fn panic(message: str) -> never
 pub sub Range {
     -- Calls `f(i)` for each integer `i` in `lo..hi` (`lo <= i < hi`) in ascending order.
     pub fn each(lo: int, hi: int, f: fn(lo..hi) @& -> ()) -> () {
-        recur in(let i, lo..hi) {
+        recur in(lo..hi) as i {
             f(i)
         }
     }
 
     -- Calls `f(i)` for each integer `i` in `lo..=hi` (`lo <= i <= hi`) in ascending order.
     pub fn each_inclusive(lo: int, hi: int, f: fn(lo..=hi) @& -> ()) -> () {
-        recur in(let i, lo..=hi) {
+        recur in(lo..=hi) as i {
             f(i)
         }
     }

@@ -355,8 +355,9 @@ pub type GuardArm {
     Cond(Condition, ExprId)
 }
 
--- Slot initializer in `recur init as pat`.
+-- Slot initializer in `recur init as pat` or `recur in(source) as [ref] pat`.
 pub type RecurInit = .{
+    is_iter: bool,
     value: ExprId,
     mode: Mode,
     mode_span: ?Span,
@@ -428,7 +429,6 @@ pub type Expr {
     MetaExpr(ExprId)
     IfExpr(bool, Condition, ExprId, ?ExprId)
     RecurLoop(bool, []RecurInit, LoopSpec, ExprId, ?ExprId)
-    RecurIn(Mode, ?Span, PatternId, ExprId, LoopSpec, ExprId)
     RecurJump([]RecurArg)
     MatchExpr(bool, Mode, ExprId, []MatchArm)
     GuardMatch(bool, []GuardArm)

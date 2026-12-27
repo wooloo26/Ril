@@ -294,11 +294,11 @@ pub fn signal_sim<T, @E>(
 ) @Conc @Time::Sleep @Sync @E @gc -> via T {
     let sorted: [](U62, Sig) = {
         let mut arr: [](U62, Sig) = []
-        recur in(let entry, script) {
+        recur in(script) as entry {
             Array::push(mut arr, entry)
         }
         let n = Prim::len(ref arr)
-        recur in(let i, 1..n) {
+        recur in(1..n) as i {
             let cur = arr[i]
             let (cur_t, _) = cur
             recur i as j {
@@ -322,7 +322,7 @@ pub fn signal_sim<T, @E>(
     Conc::scope(\mut s -> {
         let _ = Conc::spawn(mut s, \-> {
             var elapsed: int = 0
-            recur in(let (at_ms, sig), sorted) {
+            recur in(sorted) as (at_ms, sig) {
                 if at_ms > elapsed {
                     let dt = at_ms - elapsed
                     if in(dt, 0..=4611686018427387903) {

@@ -289,6 +289,21 @@ impl GenericLinearityWalker<'_> {
             } => {
                 for init in inits {
                     merge_read_sum(&mut reads, self.walk_expr(init.value));
+                    if init.is_iter {
+                        let src_ty = self.analyzer.ty(self.ast.expr(init.value).span);
+                        match src_ty {
+                            Ty::Array(item) => self.mark_dup(&item.ty),
+                            Ty::Map(k, v) => {
+                                self.mark_dup(k);
+                                self.mark_dup(&v.ty);
+                            }
+                            _ => {
+                                if let Some(elem) = src_ty.as_set(&self.analyzer.program.hir) {
+                                    self.mark_dup(elem);
+                                }
+                            }
+                        }
+                    }
                     self.walk_pattern(init.pattern);
                 }
                 let loop_reads = self.walk_expr(*body);
@@ -306,13 +321,7 @@ impl GenericLinearityWalker<'_> {
                     merge_read_sum(&mut reads, self.walk_expr(*exit));
                 }
             }
-            Expr::RecurIn {
-                pattern,
-                source,
-                body,
-                ..
-            }
-            | Expr::ArrayComp {
+            Expr::ArrayComp {
                 pattern,
                 source,
                 body,

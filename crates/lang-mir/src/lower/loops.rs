@@ -7,6 +7,15 @@ impl Builder<'_, '_> {
         body: TirExprId,
         exit: Option<TirExprId>,
     ) -> Result<Register> {
+        enum IterSourceKind {
+            Range { inclusive: bool },
+            Array(Register),
+            FloatArray(Register),
+            Raw64Array(Register, crate::StackArrayElem),
+            Bytes(Register),
+            Map(Register),
+            Set(Register),
+        }
         enum InitShape {
             Value {
                 name: Option<String>,
@@ -23,11 +32,88 @@ impl Builder<'_, '_> {
                 hi_name: Option<String>,
                 const_hi: Option<Register>,
             },
+            Iter {
+                start_reg: Register,
+                end_reg: Register,
+                kind: IterSourceKind,
+            },
         }
+
+        let has_iters = inits.iter().any(|init| init.iter_source.is_some());
+        let has_state_inits = inits.iter().any(|init| init.iter_source.is_none());
+        let auto_step_unit = has_iters && !has_state_inits && exit.is_none();
 
         let mut init_regs = Vec::with_capacity(inits.len());
         let mut shapes = Vec::with_capacity(inits.len());
         for init in inits {
+            if let Some(iter_source) = &init.iter_source {
+                let (start_reg, end_reg, kind) = match iter_source {
+                    TirInSource::Range {
+                        start,
+                        end,
+                        inclusive,
+                    } => {
+                        let lo = self.expr(*start)?;
+                        let hi = self.expr(*end)?;
+                        (
+                            lo,
+                            hi,
+                            IterSourceKind::Range {
+                                inclusive: *inclusive,
+                            },
+                        )
+                    }
+                    TirInSource::Array(src) => {
+                        let is_f64 = self.is_f64_array_expr(*src);
+                        let raw64 = self.raw64_array_elem_expr(*src);
+                        let coll = self.collection(*src)?;
+                        let zero = self.integer("0");
+                        let len_reg = self.runtime(RuntimeOp::Len, vec![coll]);
+                        (
+                            zero,
+                            len_reg,
+                            if is_f64 {
+                                IterSourceKind::FloatArray(coll)
+                            } else if let Some(elem) = raw64 {
+                                IterSourceKind::Raw64Array(coll, elem)
+                            } else {
+                                IterSourceKind::Array(coll)
+                            },
+                        )
+                    }
+                    TirInSource::FloatArray(src) => {
+                        let coll = self.collection(*src)?;
+                        let zero = self.integer("0");
+                        let len_reg = self.runtime(RuntimeOp::Len, vec![coll]);
+                        (zero, len_reg, IterSourceKind::FloatArray(coll))
+                    }
+                    TirInSource::Bytes(src) => {
+                        let coll = self.collection(*src)?;
+                        let zero = self.integer("0");
+                        let len_reg = self.runtime(RuntimeOp::Len, vec![coll]);
+                        (zero, len_reg, IterSourceKind::Bytes(coll))
+                    }
+                    TirInSource::Map(src) => {
+                        let coll = self.collection(*src)?;
+                        let zero = self.integer("0");
+                        let len_reg = self.runtime(RuntimeOp::Len, vec![coll]);
+                        (zero, len_reg, IterSourceKind::Map(coll))
+                    }
+                    TirInSource::Set(src) => {
+                        let coll = self.collection(*src)?;
+                        let zero = self.integer("0");
+                        let len_reg = self.runtime(RuntimeOp::Len, vec![coll]);
+                        (zero, len_reg, IterSourceKind::Set(coll))
+                    }
+                };
+                init_regs.push(start_reg);
+                shapes.push(InitShape::Iter {
+                    start_reg,
+                    end_reg,
+                    kind,
+                });
+                continue;
+            }
             let pat_kind = self.tir().pat(init.pattern).kind.clone();
             let init_expr_kind = self.tir().expr(init.value).kind.clone();
             match (&pat_kind, &init_expr_kind) {
@@ -174,8 +260,64 @@ impl Builder<'_, '_> {
         let mut state_iter = state_params.into_iter();
         let mut frame_slots = Vec::with_capacity(inits.len());
         let mut single_cursor_guards: Vec<(Register, Register, bool)> = Vec::new();
+        let mut iter_bindings: Vec<(TirPatId, Register, IterSourceKind)> = Vec::new();
         for (init, shape) in inits.iter().zip(shapes) {
             match shape {
+                InitShape::Iter {
+                    start_reg,
+                    end_reg,
+                    kind,
+                } => {
+                    let Some(idx_reg) = state_iter.next() else {
+                        break;
+                    };
+                    let start_small =
+                        self.function.reg_types.get(start_reg.0) == Some(&MirTy::SmallInt);
+                    let end_small =
+                        self.function.reg_types.get(end_reg.0) == Some(&MirTy::SmallInt);
+                    let (inclusive, idx_is_small) = match kind {
+                        IterSourceKind::Range { inclusive: false } => {
+                            (false, start_small && end_small)
+                        }
+                        IterSourceKind::Range { inclusive: true } => {
+                            let safe_hi = start_small
+                                && end_small
+                                && self
+                                    .function
+                                    .blocks
+                                    .iter()
+                                    .flat_map(|b| b.instructions.iter())
+                                    .find_map(|(r, i)| {
+                                        (*r == end_reg).then_some(i).and_then(|inst| match inst {
+                                            Instruction::ConstSmallInt(v) => Some(*v),
+                                            _ => None,
+                                        })
+                                    })
+                                    .is_some_and(|v| v < lang_abi::value::SMALL_INT_MAX);
+                            (true, safe_hi)
+                        }
+                        IterSourceKind::Array(_)
+                        | IterSourceKind::FloatArray(_)
+                        | IterSourceKind::Raw64Array(_, _)
+                        | IterSourceKind::Bytes(_)
+                        | IterSourceKind::Map(_)
+                        | IterSourceKind::Set(_) => {
+                            if let Some(slot) = self.function.reg_types.get_mut(end_reg.0) {
+                                *slot = MirTy::SmallInt;
+                            }
+                            (false, true)
+                        }
+                    };
+                    if idx_is_small && let Some(slot) = self.function.reg_types.get_mut(idx_reg.0) {
+                        *slot = MirTy::SmallInt;
+                    }
+                    single_cursor_guards.push((idx_reg, end_reg, inclusive));
+                    iter_bindings.push((init.pattern, idx_reg, kind));
+                    frame_slots.push(super::RecurSlotKind::Iter {
+                        idx_reg,
+                        idx_is_small,
+                    });
+                }
                 InitShape::Range {
                     single_cursor: false,
                     lo_name,
@@ -295,13 +437,79 @@ impl Builder<'_, '_> {
 
         self.recurs.push(super::RecurFrame {
             header,
-            slots: frame_slots,
+            slots: frame_slots.clone(),
             names: names.clone(),
             scopes,
         });
+        for (pat, idx_reg, kind) in iter_bindings {
+            let elem_reg = match kind {
+                IterSourceKind::Range { .. } => idx_reg,
+                IterSourceKind::Array(coll) => {
+                    self.runtime(RuntimeOp::ArrayGet, vec![coll, idx_reg])
+                }
+                IterSourceKind::FloatArray(coll) => {
+                    let raw = self.runtime(RuntimeOp::F64ArrayGet, vec![coll, idx_reg]);
+                    self.instruction(Instruction::BoxF64(raw))
+                }
+                IterSourceKind::Raw64Array(coll, elem) => {
+                    let raw = self.runtime(RuntimeOp::Raw64ArrayGet, vec![coll, idx_reg]);
+                    match elem {
+                        crate::StackArrayElem::I64 => {
+                            if let Some(slot) = self.function.reg_types.get_mut(raw.0) {
+                                *slot = MirTy::IntI64;
+                            }
+                            self.instruction(Instruction::BoxI64(raw))
+                        }
+                        _ => {
+                            if let Some(slot) = self.function.reg_types.get_mut(raw.0) {
+                                *slot = MirTy::IntU64;
+                            }
+                            self.instruction(Instruction::BoxU64(raw))
+                        }
+                    }
+                }
+                IterSourceKind::Bytes(coll) => self.runtime(RuntimeOp::Load, vec![coll, idx_reg]),
+                IterSourceKind::Map(coll) => self.runtime(RuntimeOp::IterAt, vec![coll, idx_reg]),
+                IterSourceKind::Set(coll) => self.runtime(RuntimeOp::MapKeyAt, vec![coll, idx_reg]),
+            };
+            self.bind(pat, elem_reg)?;
+        }
         let body_result = self.expr(body)?;
         self.recurs.pop();
         let body_normal = self.current.is_some();
+
+        if auto_step_unit {
+            if body_normal {
+                self.unwind_scopes_to(scopes);
+                let mut jump_args = Vec::with_capacity(frame_slots.len() + names.len());
+                for slot in &frame_slots {
+                    if let super::RecurSlotKind::Iter {
+                        idx_reg,
+                        idx_is_small,
+                    } = *slot
+                    {
+                        let one = self.integer("1");
+                        let next_idx = self.instruction(Instruction::IntBinOp {
+                            op: IntBinOp::Add,
+                            left: idx_reg,
+                            right: one,
+                        });
+                        if idx_is_small
+                            && let Some(rty) = self.function.reg_types.get_mut(next_idx.0)
+                        {
+                            *rty = MirTy::SmallInt;
+                        }
+                        jump_args.push(next_idx);
+                    }
+                }
+                jump_args.extend(names.iter().filter_map(|id| self.locals.get(id).copied()));
+                self.terminate(Terminator::Jump(header, jump_args));
+            }
+            self.current = Some(guard_exit_block);
+            self.locals = header_locals;
+            self.scopes = prior_scopes;
+            return Ok(self.unit());
+        }
 
         let join = self.block(1 + names.len());
         if body_normal {
@@ -359,6 +567,22 @@ impl Builder<'_, '_> {
                     hi_reg,
                     ..
                 } => vec![*lo_reg, *hi_reg],
+                super::RecurSlotKind::Iter {
+                    idx_reg,
+                    idx_is_small,
+                } => {
+                    let one = self.integer("1");
+                    let next_idx = self.instruction(Instruction::IntBinOp {
+                        op: IntBinOp::Add,
+                        left: *idx_reg,
+                        right: one,
+                    });
+                    if *idx_is_small && let Some(rty) = self.function.reg_types.get_mut(next_idx.0)
+                    {
+                        *rty = MirTy::SmallInt;
+                    }
+                    vec![next_idx]
+                }
             })
             .collect();
 
@@ -406,7 +630,13 @@ impl Builder<'_, '_> {
                 }
             }
         } else {
-            for (slot_idx, (arg, slot)) in args.iter().zip(target.slots.iter()).enumerate() {
+            let state_slots: Vec<(usize, &super::RecurSlotKind)> = target
+                .slots
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| !matches!(s, super::RecurSlotKind::Iter { .. }))
+                .collect();
+            for (arg, (slot_idx, slot)) in args.iter().zip(state_slots) {
                 let arg_kind = self.tir().expr(arg.value).kind.clone();
                 match slot {
                     super::RecurSlotKind::Range {
@@ -604,7 +834,6 @@ impl Builder<'_, '_> {
         };
 
         let out_reg = match loop_kind {
-            InLoopKind::Unit(_) => None,
             InLoopKind::Array {
                 elem, alloc_kind, ..
             } => match alloc_kind {
@@ -741,9 +970,6 @@ impl Builder<'_, '_> {
         };
         self.bind(pattern, elem_reg)?;
         match loop_kind {
-            InLoopKind::Unit(body) => {
-                let _ = self.expr(body)?;
-            }
             InLoopKind::Array {
                 body,
                 elem,
@@ -872,7 +1098,6 @@ pub(super) enum ArrayAllocKind {
 
 #[derive(Clone, Copy)]
 pub(super) enum InLoopKind {
-    Unit(TirExprId),
     Array {
         body: TirExprId,
         elem: crate::StackArrayElem,

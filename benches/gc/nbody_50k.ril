@@ -91,8 +91,8 @@ fn make_bodies() -> new [mut]Body {
 
 fn advance(mut bodies: [mut]Body, dt: f64) -> () {
     let n = len(ref bodies)
-    recur in(let i, 0..n) {
-        recur in(let j, (i + 1)..n) {
+    recur in(0..n) as i {
+        recur in((i + 1)..n) as j {
             let dx = bodies[i].x - bodies[j].x
             let dy = bodies[i].y - bodies[j].y
             let dz = bodies[i].z - bodies[j].z
@@ -109,7 +109,7 @@ fn advance(mut bodies: [mut]Body, dt: f64) -> () {
             bodies[j].vz = bodies[j].vz + dz * mi * mag
         }
     }
-    recur in(let k, 0..n) {
+    recur in(0..n) as k {
         bodies[k].x = bodies[k].x + dt * bodies[k].vx
         bodies[k].y = bodies[k].y + dt * bodies[k].vy
         bodies[k].z = bodies[k].z + dt * bodies[k].vz
@@ -143,7 +143,7 @@ fn main() -> () {
     if !(e0 > -0.169076 && e0 < -0.169074) {
         panic("benchmark check failed")
     }
-    recur in(let _, 0..50000) {
+    recur in(0..50000) as _ {
         advance(mut bodies, 0.01)
     }
     let e1 = energy(ref bodies)

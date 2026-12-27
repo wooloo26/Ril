@@ -29,7 +29,7 @@ pub fn count_byte_run(data: bytes, start: int, target: int) -> (int, int) {
 
 fn push_stripped_range(data: bytes, lo: int, hi: int, mut b: String::Builder) -> () {
     let n = len(data)
-    recur in(let p, lo..hi) {
+    recur in(lo..hi) as p {
         if in(p, 0..n) {
             let lc = data[p]
             if lc != '`' && lc != '*' {
@@ -73,7 +73,7 @@ pub fn heading_anchor(raw_heading: str, mut used: Set<str>) -> str {
     let data = String::encode_utf8(plain)
     let n = len(data)
     let mut b = String::builder()
-    recur in(let i, 0..n) {
+    recur in(0..n) as i {
         let c = data[i]
         match {
             c == ' ' -> String::push(mut b, "-")

@@ -267,7 +267,7 @@ impl Walk<'_> {
                 }
                 self.frames.push(Frame::default());
                 let mut slot_names: Vec<(String, DefinitionId)> = Vec::new();
-                for init in inits {
+                for init in inits.iter().filter(|init| !init.is_iter) {
                     self.bind_pattern(init.pattern, false);
                     let collect_slot_name =
                         |pat_id: PatternId,
@@ -316,51 +316,25 @@ impl Walk<'_> {
                         }
                     }
                 }
+                let has_iters = inits.iter().any(|init| init.is_iter);
+                if has_iters {
+                    self.frames.push(Frame::default());
+                    for init in inits.iter().filter(|init| init.is_iter) {
+                        self.bind_pattern(init.pattern, false);
+                    }
+                }
                 let prev_top = std::mem::replace(&mut self.fn_top_block, false);
                 self.recurs.push(slot_names);
                 self.expr(*body);
                 self.recurs.pop();
                 self.fn_top_block = prev_top;
                 self.check_recur_tail(*body, true);
+                if has_iters {
+                    self.frames.pop();
+                }
                 if let Some(exit) = exit {
                     self.expr(*exit);
                 }
-                self.frames.pop();
-            }
-            Expr::RecurIn {
-                pattern,
-                source,
-                spec,
-                body,
-                ..
-            } => {
-                self.expr(*source);
-                self.frames.push(Frame::default());
-                self.hoist(&spec.helpers);
-                for &helper in &spec.helpers {
-                    self.statement(helper);
-                }
-                for inv in &spec.invariants {
-                    match &inv.kind {
-                        lang_syntax::syntax::WhereProofKind::Entry(pred)
-                        | lang_syntax::syntax::WhereProofKind::Exit(pred) => {
-                            self.refinement_pred(pred, false);
-                        }
-                        lang_syntax::syntax::WhereProofKind::Recur(measures) => {
-                            for &m in measures {
-                                self.expr(m);
-                            }
-                        }
-                    }
-                }
-                self.frames.push(Frame::default());
-                self.bind_pattern(*pattern, false);
-                let prev_recurs = std::mem::take(&mut self.recurs);
-                let prev_top = std::mem::replace(&mut self.fn_top_block, false);
-                self.expr(*body);
-                self.fn_top_block = prev_top;
-                self.recurs = prev_recurs;
-                self.frames.pop();
                 self.frames.pop();
             }
             Expr::RecurJump { args } => {

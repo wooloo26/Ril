@@ -109,7 +109,7 @@ fn run_all() @io @no(gc, panic, abort, diverge) -> I32 {
     let arena_res: !<U32, Sys::AllocErr> = {
         with Sys::Arena::frame(mut arena)
         let mut pts: []Pt = []
-        recur in(let i, 0..32) {
+        recur in(0..32) as i {
             Array::push(mut pts, .{ x: i, y: i * 2 })
         }
         if len(ref pts) == 32 {
@@ -763,7 +763,7 @@ fn main() @io @no(gc, panic, abort, diverge) -> () {
     let crc32_ok = Crypto::crc32(check) == 0xCBF43926
 
     let abc: [3]U8 = [97, 98, 99]
-    let mut digest: [32]U8 = [in(let _, 0..32) -> 0]
+    let mut digest: [32]U8 = [in(0..32) as _ -> 0]
     Crypto::sha256_into(abc, mut digest)
     let sha_ok = digest[0] == 0xba && digest[1] == 0x78 && digest[31] == 0xad
 
@@ -991,7 +991,7 @@ pub fn parse_crc_frame(ref buf: Sys::Buffer<U8>) -> !<Vec2, Ffi::Fault> {
 
 pub fn scale_inplace(mut samples: Sys::Buffer<f64>, gain: f64) @no(gc, panic, abort, diverge) -> () {
     let n = len(ref samples)
-    recur in(let i, 0..n) {
+    recur in(0..n) as i {
         samples[i] = samples[i] * gain
     }
 }
@@ -1287,7 +1287,7 @@ fn main() @io -> () {
             \ref buf -> Crypto::crc16_ccitt(ref buf),
             \mut buf -> {
                 let n = len(ref buf)
-                recur in(let i, 0..n) {
+                recur in(0..n) as i {
                     let b = buf[i]
                     if b < 255 {
                         buf[i] = b + 1
@@ -2070,7 +2070,7 @@ pub fn mix64(a |> U64, b |> U64) -> U64 {
     let s1 = Sys::Bits::wrapping_mul_u64(s0, 0x9E3779B97F4A7C15)
     let c = Sys::Bits::popcount_u64(s1) + Sys::Bits::clz_u64(buf[2]) + Sys::Bits::ctz_u64(buf[3])
     let x = Sys::Bits::wrapping_add_u64(s1 ^ buf[2], c)
-    let mut raw: [8]U8 = [in(let _, 0..8) -> 0]
+    let mut raw: [8]U8 = [in(0..8) as _ -> 0]
     Sys::Endian::write_u64_be(mut raw, 0, x)
     Sys::Endian::read_u64_be(ref raw, 0)
 }
@@ -2267,7 +2267,7 @@ pub fn echo_wirehdr(w: WireHdr) -> WireHdr {
 }
 
 pub fn verify_write_bytes_zero_padding() -> U32 {
-    let mut dst: [16]U8 = [in(let _, 0..16) -> 0xAA]
+    let mut dst: [16]U8 = [in(0..16) as _ -> 0xAA]
     let pkt = CPacket::(.{ z_tag: 0x5A, a_val: 0x11223344, m_crc: 0xBEEF })
     match Sys::write_bytes(pkt, mut dst, 0) {
         Ok(n) -> {
@@ -2453,14 +2453,14 @@ pub fn f32_math_and_bits(x: f32) @no(gc, panic, abort, diverge) -> int |> U32 {
     let fl = Math::floor(r + 0.75)
     let bits = Numeric::f32_to_bits(fl)
     let back = Numeric::f32_from_bits(bits)
-    let mut raw: [4]U8 = [in(let _, 0..4) -> 0]
+    let mut raw: [4]U8 = [in(0..4) as _ -> 0]
     Sys::Endian::write_f32_le(mut raw, 0, back)
     let rt = Sys::Endian::read_f32_le(ref raw, 0)
     Numeric::f32_to_bits(rt)
 }
 
 pub fn vertex_bytes_check(v: Vertex) @no(gc, panic) -> int |> U32 {
-    let mut dst: [32]U8 = [in(let _, 0..32) -> 0xFF]
+    let mut dst: [32]U8 = [in(0..32) as _ -> 0xFF]
     match Sys::write_bytes(v, mut dst, 0) {
         Ok(n) -> {
             let x0 = Sys::Endian::read_f32_le(ref dst, 0)
@@ -2674,14 +2674,14 @@ type Log = .{ var a |> U8, var b |> U8, var c |> U8 }
 fn inner_alloc(n |> U32, mut log: Log) @no(panic, abort, diverge) -> U32 {
     defer { log.b = 2 }
     let mut xs: []U32 = Array::with_capacity(n)
-    recur in(let i, 0..n) {
+    recur in(0..n) as i {
         Array::push(mut xs, i)
     }
     if len(ref xs) == n && n > 0 { xs[n - 1] } else { 0 }
 }
 
 pub fn probe_fixed(n |> U32) @no(Eff::Unbounded) -> U32 {
-    let mut backing: [64]U8 = [in(let _, 0..64) -> 0]
+    let mut backing: [64]U8 = [in(0..64) as _ -> 0]
     let mut log: Log = Log.{ a: 0, b: 0, c: 0 }
     let res: !<U32, Sys::AllocErr> = {
         with Sys::Arena::fixed(mut backing)
@@ -2747,14 +2747,14 @@ type Log = .{ var a |> U8, var b |> U8, var c |> U8 }
 fn inner_alloc(n |> U32, mut log: Log) -> U32 {
     defer { log.b = 2 }
     let mut xs: []U32 = Array::with_capacity(n)
-    recur in(let i, 0..n) {
+    recur in(0..n) as i {
         Array::push(mut xs, i)
     }
     if len(ref xs) == n && n > 0 { xs[n - 1] } else { 0 }
 }
 
 fn probe_oom() @no(Eff::Unbounded) -> U32 {
-    let mut backing: [64]U8 = [in(let _, 0..64) -> 0]
+    let mut backing: [64]U8 = [in(0..64) as _ -> 0]
     let mut log: Log = Log.{ a: 0, b: 0, c: 0 }
     let res: !<U32, Sys::AllocErr> = {
         with Sys::Arena::fixed(mut backing)
@@ -2775,7 +2775,7 @@ fn probe_dual() @no(gc) -> !<U32, Sys::AllocErr> {
     let inner_res = {
         with Sys::Arena::scoped(512) as ref outer
         let tmp: []U32 = [10, 20, 30]
-        recur in(let v, tmp) {
+        recur in(tmp) as v {
             with Sys::Arena::in_region(ref outer)
             let w |> U32 = if v < 1000 { v + 5 } else { 0 }
             Array::push(mut keep, w)
@@ -3165,7 +3165,7 @@ fn bump_mutex(ref m: Sync::Mutex::Lock<Counter>, n |> U32) @Sync @no(alloc, Eff:
 }
 
 fn write_u64_line(v |> U64) @io @no(alloc, panic, abort, diverge) -> () {
-    let mut line: [32]U8 = [in(let _, 0..32) -> 0]
+    let mut line: [32]U8 = [in(0..32) as _ -> 0]
     match Sys::Fmt::write_u64(mut line, v) {
         Ok(n) -> {
             let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, ref line, 0, n)
@@ -3176,7 +3176,7 @@ fn write_u64_line(v |> U64) @io @no(alloc, panic, abort, diverge) -> () {
 }
 
 fn main() @io @no(gc) -> () {
-    let mut arr: [128]U32 = [in(let i, 0..128) -> i + 1]
+    let mut arr: [128]U32 = [in(0..128) as i -> i + 1]
     par_scale(mut arr, 3)
     let arr_sum = recur 0..128 as i, 0 as acc
     where 0 <= acc && acc <= 0xFFFFFFFF {
@@ -3281,7 +3281,7 @@ use std/par
 use std/sys
 
 pub fn freestanding_par_atomic(seed |> U64) @Sync @no(alloc, Eff::Suspend, panic, abort, diverge) -> U64 {
-    let mut arr: [16]U32 = [in(let i, 0..16) -> i]
+    let mut arr: [16]U32 = [in(0..16) as i -> i]
     Array::split_mut(mut arr, 8, \mut left, mut right -> {
         let _ = Par::join(
             \-> { if len(ref left) > 0 { left[0] = 10 }; () },
@@ -3838,7 +3838,7 @@ fn main() @io -> () {{
     }}
     var nz = false
     if len(ref rnd) == 16 {{
-        recur in(let i, 0..16) {{
+        recur in(0..16) as i {{
             if rnd[i] != 0 {{
                 nz = true
             }}

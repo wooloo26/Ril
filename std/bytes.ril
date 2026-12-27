@@ -254,7 +254,7 @@ pub fn from_array(ref values: []int) @gc -> ?(bytes |> SameLen<values>)
 
 -- Copies every byte of `data` into a new `[]int` (`0..=255`).
 pub fn to_array(data: bytes) @gc -> new []int |> SameLen<data> {
-    [in(let b, data) -> b]
+    [in(data) as b -> b]
 }
 
 -- Concatenates `a` and `b` into a single `bytes` value.

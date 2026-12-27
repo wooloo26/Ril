@@ -292,11 +292,6 @@ impl<'a> Builder<'_, 'a> {
                 ..
             } => self.conditional(*is_meta, cond, *yes, *no, span),
             TirExpr::RecurLoop { inits, body, exit } => self.recur_loop(inits, *body, *exit),
-            TirExpr::RecurIn {
-                source,
-                pattern,
-                body,
-            } => self.in_loop(source, *pattern, super::loops::InLoopKind::Unit(*body)),
             TirExpr::RecurJump { args } => {
                 self.recur_jump(args, span)?;
                 Ok(self.register())

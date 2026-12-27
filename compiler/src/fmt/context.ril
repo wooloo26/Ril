@@ -237,7 +237,7 @@ pkg fn delimited_list(
     let first_pad = if pad_flat { line() } else { soft_line() }
     Array::push(mut inner, first_pad)
 
-    recur in(let idx, 0..n) {
+    recur in(0..n) as idx {
         let item = items[idx]
         let (leading, had_leading) = Fmt::emit_leading(item.span.start, idx > 0)
         if had_leading {

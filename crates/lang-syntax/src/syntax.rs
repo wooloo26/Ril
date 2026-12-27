@@ -772,6 +772,7 @@ pub enum GuardArm {
 
 #[derive(Clone, Debug)]
 pub struct RecurInit {
+    pub is_iter: bool,
     pub value: ExprId,
     pub mode: Mode,
     pub mode_span: Option<Span>,
@@ -961,14 +962,6 @@ pub enum Expr {
         spec: LoopSpec,
         body: ExprId,
         exit: Option<ExprId>,
-    },
-    RecurIn {
-        mode: Mode,
-        mode_span: Option<Span>,
-        pattern: PatternId,
-        source: ExprId,
-        spec: LoopSpec,
-        body: ExprId,
     },
     RecurJump {
         args: Vec<RecurArg>,

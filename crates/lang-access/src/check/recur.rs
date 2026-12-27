@@ -1,8 +1,18 @@
 use super::*;
 
+struct IterInitInfo {
+    pattern: lang_syntax::syntax::PatternId,
+    mode: Mode,
+    source_datum: Datum,
+    elem_datum: Datum,
+    source_results: BTreeSet<ResultOccurrence>,
+    elem_ty: Ty,
+}
+
 struct RecurLoopSpec<'a> {
-    inits: &'a [lang_syntax::syntax::RecurInit],
+    state_inits: &'a [&'a lang_syntax::syntax::RecurInit],
     slot_infos: &'a [RecurSlotAccess],
+    iter_inits: &'a [IterInitInfo],
     body: ExprId,
     exit: Option<ExprId>,
     span: Span,
@@ -488,7 +498,7 @@ impl Analyzer<'_> {
                 Expr::Array(items) | Expr::Tuple(items) => {
                     items.iter().any(|&e| expr_has_transfer_or_recur(ast, e))
                 }
-                Expr::ArrayComp { source, body, .. } | Expr::RecurIn { source, body, .. } => {
+                Expr::ArrayComp { source, body, .. } => {
                     expr_has_transfer_or_recur(ast, *source)
                         || expr_has_transfer_or_recur(ast, *body)
                 }
@@ -616,9 +626,35 @@ impl Analyzer<'_> {
         span: Span,
     ) -> Datum {
         let ast = self.ast(ctx.file);
+        let prior_holds = ledger.holds.len();
+        let mut state_inits: Vec<&lang_syntax::syntax::RecurInit> = Vec::with_capacity(inits.len());
         let mut init_datums = Vec::with_capacity(inits.len());
         let mut slot_infos = Vec::with_capacity(inits.len());
+        let mut iter_inits: Vec<IterInitInfo> = Vec::new();
         for init in inits {
+            if init.is_iter {
+                let source_span = ast.expr(init.value).span;
+                let (is_range, source_datum, elem_datum, source_results, elem_ty) =
+                    self.prepare_in_source(ctx, ledger, init.value, init.pattern);
+                if !is_range && !source_datum.roots.is_empty() {
+                    ledger.holds.push((
+                        HoldKind::Iteration,
+                        Mode::Ref,
+                        source_datum.clone(),
+                        source_span,
+                    ));
+                }
+                iter_inits.push(IterInitInfo {
+                    pattern: init.pattern,
+                    mode: init.mode,
+                    source_datum,
+                    elem_datum,
+                    source_results,
+                    elem_ty,
+                });
+                continue;
+            }
+            state_inits.push(init);
             let pat = match &ast.pattern(init.pattern).value {
                 Pattern::Typed { pattern, .. } => &ast.pattern(*pattern).value,
                 other => other,
@@ -730,102 +766,115 @@ impl Analyzer<'_> {
             }
         }
 
-        if let Some(unrolled) = self.try_unroll_const_recur(ctx, ledger, inits, body, exit, span) {
-            return unrolled;
-        }
-
-        if let Some((trav, coll_val)) =
-            self.detect_recur_collection_traversal(ctx, ledger, inits, body, span)
-        {
-            let paths = ledger.iterable_result_paths(&coll_val);
-            if !paths.is_empty() {
-                let before = Box::new(ledger.clone());
-                let mut alternatives = Vec::with_capacity(paths.len());
-                let mut joined_val = Datum::default();
-                let mut any_exit = false;
-                for (mut path_ledger, selected) in paths {
-                    if let Some(slot) = path_ledger.slots.get_mut(&trav.coll_decl) {
-                        slot.value = selected.clone();
-                    }
-                    let mut path_trav = trav.clone();
-                    let sel_colls = selected.collection_results();
-                    let sel_pending: BTreeSet<ResultOccurrence> = selected
-                        .results()
-                        .into_iter()
-                        .filter(|item| path_ledger.result_pending(item))
-                        .collect();
-                    path_trav.covered = if !sel_colls.is_empty() {
-                        selected
-                            .guaranteed_collection_result(&path_ledger.choices)
-                            .into_iter()
-                            .collect()
-                    } else {
-                        sel_pending.iter().cloned().collect()
-                    };
-                    path_trav.collections = if !sel_colls.is_empty() {
-                        sel_colls
-                    } else {
-                        sel_pending
-                    };
-                    let mut path_ctx = Box::new(ctx.clone());
-                    let val = self.check_recur_loop_core(
-                        &mut path_ctx,
-                        &mut path_ledger,
-                        &RecurLoopSpec {
-                            inits,
-                            slot_infos: &slot_infos,
-                            body,
-                            exit,
-                            span,
-                        },
-                        init_datums.clone(),
-                        Some(path_trav),
-                    );
-                    let count = ctx.return_values.len();
-                    ctx.return_values
-                        .extend(path_ctx.return_values.into_iter().skip(count));
-                    if path_ctx.reachable && !path_ledger.no_continuation {
-                        any_exit = true;
-                        joined_val = joined_val.joined(val);
-                        alternatives.push(path_ledger);
-                    }
-                }
-                if any_exit {
-                    ledger.merge(&before, &alternatives);
-                    return joined_val;
-                }
-                ctx.reachable = false;
-                ledger.no_continuation = true;
-                return Datum::default();
+        if iter_inits.is_empty() {
+            if let Some(unrolled) =
+                self.try_unroll_const_recur(ctx, ledger, inits, body, exit, span)
+            {
+                ledger.holds.truncate(prior_holds);
+                return unrolled;
             }
-            return self.check_recur_loop_core(
-                ctx,
-                ledger,
-                &RecurLoopSpec {
-                    inits,
-                    slot_infos: &slot_infos,
-                    body,
-                    exit,
-                    span,
-                },
-                init_datums,
-                Some(trav),
-            );
+
+            if let Some((trav, coll_val)) =
+                self.detect_recur_collection_traversal(ctx, ledger, inits, body, span)
+            {
+                let paths = ledger.iterable_result_paths(&coll_val);
+                if !paths.is_empty() {
+                    let before = Box::new(ledger.clone());
+                    let mut alternatives = Vec::with_capacity(paths.len());
+                    let mut joined_val = Datum::default();
+                    let mut any_exit = false;
+                    for (mut path_ledger, selected) in paths {
+                        if let Some(slot) = path_ledger.slots.get_mut(&trav.coll_decl) {
+                            slot.value = selected.clone();
+                        }
+                        let mut path_trav = trav.clone();
+                        let sel_colls = selected.collection_results();
+                        let sel_pending: BTreeSet<ResultOccurrence> = selected
+                            .results()
+                            .into_iter()
+                            .filter(|item| path_ledger.result_pending(item))
+                            .collect();
+                        path_trav.covered = if !sel_colls.is_empty() {
+                            selected
+                                .guaranteed_collection_result(&path_ledger.choices)
+                                .into_iter()
+                                .collect()
+                        } else {
+                            sel_pending.iter().cloned().collect()
+                        };
+                        path_trav.collections = if !sel_colls.is_empty() {
+                            sel_colls
+                        } else {
+                            sel_pending
+                        };
+                        let mut path_ctx = Box::new(ctx.clone());
+                        let val = self.check_recur_loop_core(
+                            &mut path_ctx,
+                            &mut path_ledger,
+                            &RecurLoopSpec {
+                                state_inits: &state_inits,
+                                slot_infos: &slot_infos,
+                                iter_inits: &iter_inits,
+                                body,
+                                exit,
+                                span,
+                            },
+                            init_datums.clone(),
+                            Some(path_trav),
+                        );
+                        let count = ctx.return_values.len();
+                        ctx.return_values
+                            .extend(path_ctx.return_values.into_iter().skip(count));
+                        if path_ctx.reachable && !path_ledger.no_continuation {
+                            any_exit = true;
+                            joined_val = joined_val.joined(val);
+                            alternatives.push(path_ledger);
+                        }
+                    }
+                    ledger.holds.truncate(prior_holds);
+                    if any_exit {
+                        ledger.merge(&before, &alternatives);
+                        return joined_val;
+                    }
+                    ctx.reachable = false;
+                    ledger.no_continuation = true;
+                    return Datum::default();
+                }
+                let out = self.check_recur_loop_core(
+                    ctx,
+                    ledger,
+                    &RecurLoopSpec {
+                        state_inits: &state_inits,
+                        slot_infos: &slot_infos,
+                        iter_inits: &iter_inits,
+                        body,
+                        exit,
+                        span,
+                    },
+                    init_datums,
+                    Some(trav),
+                );
+                ledger.holds.truncate(prior_holds);
+                return out;
+            }
         }
 
-        self.check_recur_loop_core(
+        let out = self.check_recur_loop_core(
             ctx,
             ledger,
             &RecurLoopSpec {
-                inits,
+                state_inits: &state_inits,
                 slot_infos: &slot_infos,
+                iter_inits: &iter_inits,
                 body,
                 exit,
                 span,
             },
             init_datums,
             None,
-        )
+        );
+        ledger.holds.truncate(prior_holds);
+        out
     }
 
     #[inline(never)]
@@ -838,8 +887,9 @@ impl Analyzer<'_> {
         traversal: Option<RecurCollectionTraversal>,
     ) -> Datum {
         let RecurLoopSpec {
-            inits,
+            state_inits,
             slot_infos,
+            iter_inits,
             body,
             exit,
             span,
@@ -848,6 +898,9 @@ impl Analyzer<'_> {
         let entry = Box::new(ledger.clone());
         let body_span = ast.expr(body).span;
         let has_single_cursor = slot_infos.iter().any(|s| s.single_cursor);
+        let has_iters = !iter_inits.is_empty();
+        let auto_step_unit = has_iters && state_inits.is_empty() && exit.is_none();
+        let has_auto_exit = has_single_cursor || has_iters;
         let scope = ctx.scope;
         let program = self.program;
         let local_data = |s: Span| {
@@ -867,6 +920,10 @@ impl Analyzer<'_> {
         let mut head_datums = init_datums;
         let mut size_limit = None;
         let mut last_exit: Option<(Ledger, Datum)> = None;
+        let mut covered_iter_results: Vec<bool> = iter_inits
+            .iter()
+            .map(|info| !info.source_results.is_empty())
+            .collect();
 
         for _ in 1..=max_passes {
             self.recur_traversal_samples.remove(&span);
@@ -878,8 +935,10 @@ impl Analyzer<'_> {
             local.recur_slots = slot_infos.to_vec();
             local.recur_defer_depth = Some(local.defers.len());
             local.recur_traversal = traversal.clone();
-            for ((init, datum), slot_info) in
-                inits.iter().zip(head_datums.iter()).zip(slot_infos.iter())
+            for ((init, datum), slot_info) in state_inits
+                .iter()
+                .zip(head_datums.iter())
+                .zip(slot_infos.iter())
             {
                 let mut bound_val = datum.clone();
                 if slot_info.is_must_consume {
@@ -904,18 +963,60 @@ impl Analyzer<'_> {
                     BindingSite::Declaration,
                 );
             }
+            let mut iter_sample_groups: Vec<(usize, BTreeSet<ResultOccurrence>)> = Vec::new();
+            for (idx, iter_info) in iter_inits.iter().enumerate() {
+                let mut bound_elem = iter_info.elem_datum.clone();
+                if !iter_info.source_results.is_empty() {
+                    bound_elem.clear_all_results();
+                    bound_elem = results::receive_results(
+                        self.program,
+                        self.hir_scope(&local),
+                        &mut inside,
+                        &iter_info.elem_ty,
+                        bound_elem,
+                        ast.pattern(iter_info.pattern).span,
+                    );
+                    let iter_samples = bound_elem.results();
+                    if !iter_samples.is_empty() {
+                        inside.register_result_samples(&iter_samples, &iter_info.source_results);
+                        iter_sample_groups.push((idx, iter_samples));
+                    }
+                }
+                self.bind(
+                    &local,
+                    &mut inside,
+                    iter_info.pattern,
+                    &Storage {
+                        mode: iter_info.mode,
+                        ..Storage::default()
+                    },
+                    bound_elem,
+                    BindingSite::ScopedPattern,
+                );
+            }
             let exit_val = if local.reachable {
                 self.expr(&mut local, &mut inside, body)
             } else {
                 Datum::default()
             };
-            let jumps = self.recur_jumps.remove(&span).unwrap_or_default();
+            let mut jumps = self.recur_jumps.remove(&span).unwrap_or_default();
             let samples = self
                 .recur_traversal_samples
                 .remove(&span)
                 .unwrap_or_default();
             let traversal_invalid = self.recur_traversal_invalid.remove(&span);
-            if local.reachable && !inside.no_continuation {
+            if auto_step_unit {
+                if local.reachable && !inside.no_continuation {
+                    jumps.push((*inside, Vec::new()));
+                } else {
+                    covered_iter_results.fill(false);
+                }
+            } else if local.reachable && !inside.no_continuation {
+                for &(idx, _) in &iter_sample_groups {
+                    if let Some(flag) = covered_iter_results.get_mut(idx) {
+                        *flag = false;
+                    }
+                }
                 last_exit = Some((*inside, exit_val));
             }
             let all_jumps_cover = !samples.is_empty()
@@ -932,9 +1033,19 @@ impl Analyzer<'_> {
                     if !samples.is_empty() {
                         backedge.forget_result_samples(&samples);
                     }
+                    for (idx, isamples) in &iter_sample_groups {
+                        let all_inspected = isamples.iter().all(|item| {
+                            backedge.inspected.contains(item)
+                                && !backedge.lost_results.contains(&item.span)
+                        });
+                        if !all_inspected && let Some(flag) = covered_iter_results.get_mut(*idx) {
+                            *flag = false;
+                        }
+                        backedge.forget_result_samples(isamples);
+                    }
                     backedge.loop_backedge_with_datums(
                         span,
-                        span,
+                        if auto_step_unit { body_span } else { span },
                         &entry,
                         local_data,
                         true,
@@ -979,13 +1090,15 @@ impl Analyzer<'_> {
             }
             ctx.return_values = local.return_values;
 
-            if has_single_cursor {
+            if has_auto_exit {
                 let mut guard_exit_ledger = (*head).clone();
                 let guard_exit_val = if let Some(exit_expr) = exit {
                     let mut exit_ctx = Box::new(ctx.clone());
                     exit_ctx.scope = ast.expr(exit_expr).span;
-                    for ((init, datum), slot_info) in
-                        inits.iter().zip(head_datums.iter()).zip(slot_infos.iter())
+                    for ((init, datum), slot_info) in state_inits
+                        .iter()
+                        .zip(head_datums.iter())
+                        .zip(slot_infos.iter())
                     {
                         let mut bound_val = datum.clone();
                         if slot_info.is_must_consume {
@@ -1038,12 +1151,25 @@ impl Analyzer<'_> {
                         }
                         guard_exit_ledger.forget_result_samples(&samples);
                     }
+                    for (_, isamples) in &iter_sample_groups {
+                        guard_exit_ledger.forget_result_samples(isamples);
+                    }
+                    for (idx, iter_info) in iter_inits.iter().enumerate() {
+                        if !iter_info.source_results.is_empty()
+                            && covered_iter_results.get(idx).copied().unwrap_or(false)
+                        {
+                            guard_exit_ledger.inspect(&iter_info.source_datum);
+                        }
+                    }
                     alternatives.push(guard_exit_ledger);
                     out_val = Some(guard_exit_val);
                 }
                 if let Some((mut body_exit_ledger, body_exit_val)) = last_exit {
                     if !samples.is_empty() {
                         body_exit_ledger.forget_result_samples(&samples);
+                    }
+                    for (_, isamples) in &iter_sample_groups {
+                        body_exit_ledger.forget_result_samples(isamples);
                     }
                     body_exit_ledger
                         .slots
@@ -1387,75 +1513,15 @@ impl Analyzer<'_> {
         }
     }
 
-    #[inline(never)]
-    pub(super) fn check_recur_in(
+    fn prepare_in_source(
         &mut self,
         ctx: &mut Context,
         ledger: &mut Ledger,
-        parts: (Mode, lang_syntax::syntax::PatternId, ExprId, ExprId),
-        span: Span,
-    ) -> Datum {
-        let (mode, pattern, source, body) = parts;
-        self.check_in_generator(
-            ctx,
-            ledger,
-            (mode, pattern, source),
-            InGenKind::Unit(body),
-            span,
-        )
-    }
-
-    #[inline(never)]
-    pub(super) fn check_array_comp(
-        &mut self,
-        ctx: &mut Context,
-        ledger: &mut Ledger,
-        parts: (Mode, lang_syntax::syntax::PatternId, ExprId, ExprId),
-        span: Span,
-    ) -> Datum {
-        let (mode, pattern, source, body) = parts;
-        self.check_in_generator(
-            ctx,
-            ledger,
-            (mode, pattern, source),
-            InGenKind::Array(body),
-            span,
-        )
-    }
-
-    #[inline(never)]
-    pub(super) fn check_map_comp(
-        &mut self,
-        ctx: &mut Context,
-        ledger: &mut Ledger,
-        parts: (Mode, lang_syntax::syntax::PatternId, ExprId, ExprId, ExprId),
-        span: Span,
-    ) -> Datum {
-        let (mode, pattern, source, key, value) = parts;
-        self.check_in_generator(
-            ctx,
-            ledger,
-            (mode, pattern, source),
-            InGenKind::Map { key, value },
-            span,
-        )
-    }
-
-    fn check_in_generator(
-        &mut self,
-        ctx: &mut Context,
-        ledger: &mut Ledger,
-        (mode, pattern, source): (Mode, lang_syntax::syntax::PatternId, ExprId),
-        gen_kind: InGenKind,
-        span: Span,
-    ) -> Datum {
+        source: ExprId,
+        pattern: lang_syntax::syntax::PatternId,
+    ) -> (bool, Datum, Datum, BTreeSet<ResultOccurrence>, Ty) {
         let ast = self.ast(ctx.file);
         let source_span = ast.expr(source).span;
-        let body_span = match gen_kind {
-            InGenKind::Unit(body) | InGenKind::Array(body) => ast.expr(body).span,
-            InGenKind::Map { key, value } => ast.expr(key).span.join(ast.expr(value).span),
-        };
-        let collect = !matches!(gen_kind, InGenKind::Unit(_));
         let (is_range, source_datum) =
             if let Expr::Range { start, end, .. } = ast.expr(source).value {
                 if let Some(s) = start {
@@ -1468,7 +1534,6 @@ impl Analyzer<'_> {
             } else {
                 (false, self.expr(ctx, ledger, source))
             };
-
         let elem_datum = if is_range {
             Datum::default()
         } else {
@@ -1549,6 +1614,67 @@ impl Analyzer<'_> {
                 }
             }
         };
+        let source_results = if !is_range {
+            source_datum.results()
+        } else {
+            BTreeSet::new()
+        };
+        let elem_ty = self.ty(ast.pattern(pattern).span).clone();
+        (is_range, source_datum, elem_datum, source_results, elem_ty)
+    }
+
+    #[inline(never)]
+    pub(super) fn check_array_comp(
+        &mut self,
+        ctx: &mut Context,
+        ledger: &mut Ledger,
+        parts: (Mode, lang_syntax::syntax::PatternId, ExprId, ExprId),
+        span: Span,
+    ) -> Datum {
+        let (mode, pattern, source, body) = parts;
+        self.check_in_generator(
+            ctx,
+            ledger,
+            (mode, pattern, source),
+            InGenKind::Array(body),
+            span,
+        )
+    }
+
+    #[inline(never)]
+    pub(super) fn check_map_comp(
+        &mut self,
+        ctx: &mut Context,
+        ledger: &mut Ledger,
+        parts: (Mode, lang_syntax::syntax::PatternId, ExprId, ExprId, ExprId),
+        span: Span,
+    ) -> Datum {
+        let (mode, pattern, source, key, value) = parts;
+        self.check_in_generator(
+            ctx,
+            ledger,
+            (mode, pattern, source),
+            InGenKind::Map { key, value },
+            span,
+        )
+    }
+
+    fn check_in_generator(
+        &mut self,
+        ctx: &mut Context,
+        ledger: &mut Ledger,
+        (mode, pattern, source): (Mode, lang_syntax::syntax::PatternId, ExprId),
+        gen_kind: InGenKind,
+        span: Span,
+    ) -> Datum {
+        let ast = self.ast(ctx.file);
+        let source_span = ast.expr(source).span;
+        let body_span = match gen_kind {
+            InGenKind::Array(body) => ast.expr(body).span,
+            InGenKind::Map { key, value } => ast.expr(key).span.join(ast.expr(value).span),
+        };
+        let (is_range, source_datum, elem_datum, source_results, elem_ty) =
+            self.prepare_in_source(ctx, ledger, source, pattern);
 
         let prior_holds = ledger.holds.len();
         if !is_range && !source_datum.roots.is_empty() {
@@ -1559,13 +1685,6 @@ impl Analyzer<'_> {
                 source_span,
             ));
         }
-
-        let source_results = if !is_range {
-            source_datum.results()
-        } else {
-            BTreeSet::new()
-        };
-        let elem_ty = self.ty(ast.pattern(pattern).span).clone();
 
         let entry = Box::new(ledger.clone());
         let scope = ctx.scope;
@@ -1598,22 +1717,13 @@ impl Analyzer<'_> {
                 }
                 false
             }
-            InGenKind::Unit(_) => false,
         };
-        let elem_access = if collect {
-            self.member_schema(span, &Coordinate::Dynamic).0
-        } else {
-            Access::Immutable
-        };
+        let elem_access = self.member_schema(span, &Coordinate::Dynamic).0;
 
         let max_passes = 64 + entry.slots.len();
         let mut head = Box::new((*entry).clone());
         head.take_choice(span, 0);
-        let mut acc_datum = if collect {
-            Datum::source(span, Access::Mut, true)
-        } else {
-            Datum::default()
-        };
+        let mut acc_datum = Datum::source(span, Access::Mut, true);
         let mut last_body_exit: Option<Ledger> = None;
         let mut covered_source_results = !source_results.is_empty();
 
@@ -1654,7 +1764,7 @@ impl Analyzer<'_> {
                 BindingSite::ScopedPattern,
             );
             let (mut iter_val, mut map_key_val) = match gen_kind {
-                InGenKind::Unit(body) | InGenKind::Array(body) => {
+                InGenKind::Array(body) => {
                     let v = if local.reachable {
                         self.expr(&mut local, &mut inside, body)
                     } else {
@@ -1692,7 +1802,6 @@ impl Analyzer<'_> {
                     inside.forget_result_samples(&iter_samples);
                 }
                 match gen_kind {
-                    InGenKind::Unit(_) => {}
                     InGenKind::Array(_) => {
                         if elem_is_linear {
                             self.consume_linear(&local, &mut inside, &mut iter_val);
@@ -1761,24 +1870,19 @@ impl Analyzer<'_> {
         if !source_results.is_empty() && covered_source_results {
             ledger.inspect(&source_datum);
         }
-        if collect {
-            for root in &mut acc_datum.roots {
-                root.alloc_region = ctx.active_region;
-            }
-            if elem_is_linear {
-                acc_datum.clear_linear();
-                ledger.record_linear(&mut acc_datum, span, true);
-            }
-            acc_datum
-        } else {
-            Datum::default()
+        for root in &mut acc_datum.roots {
+            root.alloc_region = ctx.active_region;
         }
+        if elem_is_linear {
+            acc_datum.clear_linear();
+            ledger.record_linear(&mut acc_datum, span, true);
+        }
+        acc_datum
     }
 }
 
 #[derive(Clone, Copy)]
 enum InGenKind {
-    Unit(ExprId),
     Array(ExprId),
     Map { key: ExprId, value: ExprId },
 }

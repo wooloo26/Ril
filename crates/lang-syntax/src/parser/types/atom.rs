@@ -182,9 +182,9 @@ impl Parser<'_> {
             self.close(")")?;
             return Ok(Type::Unit);
         }
-        // Check for type-level tuple comprehension `(in(let pat, iter) -> Elem)` before `has_expr_op` prescan.
-        if !pattern && self.at_in_let_clause() {
-            let (_, _, pat, iterable) = self.parse_in_let_clause(false)?;
+        // Check for type-level tuple comprehension `(in(iter) as pat -> Elem)` before `has_expr_op` prescan.
+        if !pattern && self.at_in_gen_clause() {
+            let (_, _, pat, iterable) = self.parse_in_gen_clause(false)?;
             self.skip_lines();
             self.require("->")?;
             self.skip_lines();

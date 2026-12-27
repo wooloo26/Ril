@@ -28,30 +28,32 @@ fn fill_lcs_dp(
 ) @no(gc) -> () {
     let stride = n + 1
     let cap = len(ref dp)
-    recur in(let ri, 0..m) {
+    recur in(0..m) as ri {
         let i = m - 1 - ri
         let row_off = i * stride
         let next_row_off = (i + 1) * stride
-        if row_off <= cap && next_row_off <= cap {
-            recur in(let rj, 0..n) {
-                let j = n - 1 - rj
-                let idx = row_off + j
-                let diag = next_row_off + j + 1
-                let down = next_row_off + j
-                let right = row_off + j + 1
-                if idx < cap && diag < cap && down < cap && right < cap && i < len(ref old_mid) &&
-                    j < len(ref new_mid) {
-                    let val = if old_mid[i] == new_mid[j] {
-                        let d = dp[diag]
-                        if d < 0xFFFFFFFF { d + 1 } else { d }
-                    } else {
-                        let dv = dp[down]
-                        let rv = dp[right]
-                        if dv >= rv { dv } else { rv }
-                    }
-                    dp[idx] = val
-                }
+        if row_off > cap || next_row_off > cap {
+            recur()
+        }
+        recur in(0..n) as rj {
+            let j = n - 1 - rj
+            let idx = row_off + j
+            let diag = next_row_off + j + 1
+            let down = next_row_off + j
+            let right = row_off + j + 1
+            if idx >= cap || diag >= cap || down >= cap || right >= cap || i >= len(ref old_mid) ||
+                j >= len(ref new_mid) {
+                recur()
             }
+            let val = if old_mid[i] == new_mid[j] {
+                let d = dp[diag]
+                if d < 0xFFFFFFFF { d + 1 } else { d }
+            } else {
+                let dv = dp[down]
+                let rv = dp[right]
+                if dv >= rv { dv } else { rv }
+            }
+            dp[idx] = val
         }
     }
 }
@@ -60,10 +62,10 @@ fn push_lcs_ops(mut ops: []DiffOp, ref old_mid: []str, ref new_mid: []str) -> ()
     let m = len(ref old_mid)
     let n = len(ref new_mid)
     if m == 0 || n == 0 || m > 250000 || n > 250000 || m * n > 250000 {
-        recur in(let line, ref old_mid) {
+        recur in(ref old_mid) as line {
             Array::push(mut ops, DiffOp::Delete(line))
         }
-        recur in(let line, ref new_mid) {
+        recur in(ref new_mid) as line {
             Array::push(mut ops, DiffOp::Insert(line))
         }
         return ()
@@ -71,10 +73,10 @@ fn push_lcs_ops(mut ops: []DiffOp, ref old_mid: []str, ref new_mid: []str) -> ()
     let stride = n + 1
     let total = (m + 1) * stride
     let Ok(mut dp) = Sys::Buf::alloc<U32>(total, 0) else {
-        recur in(let line, ref old_mid) {
+        recur in(ref old_mid) as line {
             Array::push(mut ops, DiffOp::Delete(line))
         }
-        recur in(let line, ref new_mid) {
+        recur in(ref new_mid) as line {
             Array::push(mut ops, DiffOp::Insert(line))
         }
         return ()
@@ -106,10 +108,10 @@ fn push_lcs_ops(mut ops: []DiffOp, ref old_mid: []str, ref new_mid: []str) -> ()
     }
     let ei = if end_i >= 0 { end_i } else { 0 }
     let ej = if end_j >= 0 { end_j } else { 0 }
-    recur in(let i, ei..m) {
+    recur in(ei..m) as i {
         Array::push(mut ops, DiffOp::Delete(old_mid[i]))
     }
-    recur in(let j, ej..n) {
+    recur in(ej..n) as j {
         Array::push(mut ops, DiffOp::Insert(new_mid[j]))
     }
 }
@@ -124,7 +126,7 @@ fn slice_str_range(ref xs: []str, start: int, end: int) -> new []str {
 fn collect_hunks(ref ops: []DiffOp, context: int) -> new []Hunk {
     let n = len(ref ops)
     let mut hunks: []Hunk = []
-    recur in(let idx, 0..n) {
+    recur in(0..n) as idx {
         let is_eq = match ops[idx] {
             DiffOp::Equal(_) -> true
             _ -> false
@@ -173,7 +175,7 @@ pub fn unified_diff(label: str, original: str, revised: str) -> str {
     }
 
     let mut ops: []DiffOp = []
-    recur in(let i, 0..prefix) {
+    recur in(0..prefix) as i {
         if in(i, 0..olen) {
             Array::push(mut ops, DiffOp::Equal(old[i]))
         }
@@ -182,7 +184,7 @@ pub fn unified_diff(label: str, original: str, revised: str) -> str {
     let new_mid = slice_str_range(rev, prefix, nlen - suffix)
     push_lcs_ops(mut ops, old_mid, new_mid)
     let tail_start = olen - suffix
-    recur in(let i, tail_start..olen) {
+    recur in(tail_start..olen) as i {
         if in(i, 0..olen) {
             Array::push(mut ops, DiffOp::Equal(old[i]))
         }
@@ -194,7 +196,7 @@ pub fn unified_diff(label: str, original: str, revised: str) -> str {
     }
     let mut sb = String::builder()
     String::push(mut sb, "--- a/{label}\n+++ b/{label}\n")
-    recur in(let h, ref hunks) {
+    recur in(ref hunks) as h {
         emit_hunk(h)
     }
     String::finish(ref sb)
@@ -202,7 +204,7 @@ where
     fn count_range(lo: int, hi: int) &up(ref ops) -> (int, int) {
         var old_c = 0
         var new_c = 0
-        recur in(let i, lo..hi) {
+        recur in(lo..hi) as i {
             if in(i, 0..len(ref ops)) {
                 match ops[i] {
                     DiffOp::Equal(_) -> {
@@ -228,7 +230,7 @@ where
         let old_line = 1 + pre_old
         let new_line = 1 + pre_new
         String::push(mut sb, "@@ -{old_line},{old_count} +{new_line},{new_count} @@\n")
-        recur in(let i, hs..he) {
+        recur in(hs..he) as i {
             if in(i, 0..len(ref ops)) {
                 match ops[i] {
                     DiffOp::Equal(l) -> String::push(mut sb, " {l}\n")

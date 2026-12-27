@@ -1005,7 +1005,7 @@ fn collect_ctl_handlers_expr(
                 collect_ctl_handlers_expr(typed, ast, *v, out);
             }
         }
-        Expr::ArrayComp { source, body, .. } | Expr::RecurIn { source, body, .. } => {
+        Expr::ArrayComp { source, body, .. } => {
             collect_ctl_handlers_expr(typed, ast, *source, out);
             collect_ctl_handlers_expr(typed, ast, *body, out);
         }

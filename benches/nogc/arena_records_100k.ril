@@ -11,7 +11,7 @@ type Pt = .{ x |> U32, y |> U32 }
 fn run_batch(mut arena: Sys::Region) -> !<U32, Sys::AllocErr> {
     with Sys::Arena::frame(mut arena)
     let mut pts: []Pt = []
-    recur in(let k, 0..1000) {
+    recur in(0..1000) as k {
         Array::push(mut pts, .{ x: k, y: k * 3 + 1 })
     }
     let n = len(ref pts)

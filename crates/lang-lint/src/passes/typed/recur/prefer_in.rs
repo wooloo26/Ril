@@ -47,6 +47,9 @@ pub(super) fn check_prefer_recur_in(
     let Some(init) = inits.first() else {
         return;
     };
+    if init.is_iter {
+        return;
+    }
     let Expr::Range {
         start: Some(lo_expr),
         end: Some(hi_expr),
@@ -152,10 +155,10 @@ pub(super) fn check_prefer_recur_in(
             &registry::PREFER_RECUR_IN,
             loop_span,
             format!(
-                "range `recur` indexing `{src_txt}` with `+1` step can use `recur in(let elem, {src_arg})`"
+                "range `recur` indexing `{src_txt}` with `+1` step can use `recur in({src_arg}) as elem`"
             ),
         )
-        .with_help(format!("rewrite to `recur in(let elem, {src_arg}) {{ ... }}`"));
+        .with_help(format!("rewrite to `recur in({src_arg}) as elem {{ ... }}`"));
         return;
     }
 
@@ -167,12 +170,10 @@ pub(super) fn check_prefer_recur_in(
     ctx.report(
         &registry::PREFER_RECUR_IN,
         loop_span,
-        format!(
-            "simple range `recur` with `+1` step can use `recur in(let {pat_txt}, {range_txt})`"
-        ),
+        format!("simple range `recur` with `+1` step can use `recur in({range_txt}) as {pat_txt}`"),
     )
     .with_help(format!(
-        "rewrite to `recur in(let {pat_txt}, {range_txt}) {{ ... }}`"
+        "rewrite to `recur in({range_txt}) as {pat_txt} {{ ... }}`"
     ));
 }
 
@@ -502,10 +503,6 @@ impl UsageScan {
                 if let Some(e) = exit {
                     self.visit_expr(typed, ast, *e, false);
                 }
-            }
-            Expr::RecurIn { source, body, .. } => {
-                self.visit_expr(typed, ast, *source, false);
-                self.visit_expr(typed, ast, *body, false);
             }
             Expr::RecurJump { args } => {
                 for arg in args {

@@ -79,7 +79,7 @@ pub fn infer_file_kind(source: SourceFile, via tokens: []Token) -> FileKind {
     var paren_depth = 0
     var prev_was_meta = false
     let n = len(ref tokens)
-    recur in(let i, 0..n) {
+    recur in(0..n) as i {
         let tok = tokens[i]
         let at_top = brace_depth == 0 && paren_depth == 0
         match tok.kind {

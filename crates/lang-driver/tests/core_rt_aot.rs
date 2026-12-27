@@ -163,7 +163,7 @@ fn check_flat_meta() @no(gc, panic, abort, diverge) -> bool {
 }
 
 fn endian_roundtrip() @no(gc, panic, abort, diverge) -> int |> U32 {
-    let mut buf: [4]U8 = [in(let _, 0..4) -> 0]
+    let mut buf: [4]U8 = [in(0..4) as _ -> 0]
     Sys::Endian::write_u32_be(mut buf, 0, 0x12345678)
     Sys::Endian::read_u32_be(ref buf, 0)
 }
@@ -1526,7 +1526,7 @@ fn main() @io -> () {
 
     var prev: Point = .{ x: 1, y: 0, w: 0.0 }
     var sum = 0
-    recur in(let _, 0..3) {
+    recur in(0..3) as _ {
         let cur = move_point(prev, 2)
         if in(sum, 0..=100000) {
             sum += prev.x + cur.x
@@ -2198,7 +2198,7 @@ fn mix64(a |> U64, b |> U64) -> U64 {
     let s1 = Sys::Bits::wrapping_mul_u64(s0, 0x9E3779B97F4A7C15)
     let c = Sys::Bits::popcount_u64(s1) + Sys::Bits::clz_u64(xs[2]) + Sys::Bits::ctz_u64(xs[3])
     let x = Sys::Bits::wrapping_add_u64(s1 ^ xs[2], c)
-    let mut raw: [8]U8 = [in(let _, 0..8) -> 0]
+    let mut raw: [8]U8 = [in(0..8) as _ -> 0]
     Sys::Endian::write_u64_be(mut raw, 0, x)
     Sys::Endian::read_u64_be(ref raw, 0)
 }
@@ -2300,7 +2300,7 @@ fn main() @io -> () {
     }
 
     -- Large 4096-byte stack array (breaks old 512 limit)
-    let mut big: [4096]U8 = [in(let _, 0..4096) -> 7]
+    let mut big: [4096]U8 = [in(0..4096) as _ -> 7]
     big[0] = 42
     big[4095] = 99
     if big[0] != 42 || big[2048] != 7 || big[4095] != 99 {
@@ -2344,7 +2344,7 @@ fn main() @io -> () {
         Sys::exit(9)
     }
 
-    let mut fbuf: [24]U8 = [in(let _, 0..24) -> 0]
+    let mut fbuf: [24]U8 = [in(0..24) as _ -> 0]
     let u64_ok = match Sys::Fmt::write_u64(mut fbuf, 18446744073709551615) {
         Ok(n) -> n == 20 && fbuf[0] == '1' && fbuf[19] == '5'
         Err(_) -> false
@@ -2518,7 +2518,7 @@ type Log = .{ var a |> U8, var b |> U8, var c |> U8, var d |> U8 }
 fn push_many(n |> U32, mut log: Log) @no(panic, abort, diverge) -> U32 {
     defer { log.b = 2 }
     let mut xs: []U32 = Array::with_capacity(n)
-    recur in(let i, 0..n) {
+    recur in(0..n) as i {
         Array::push(mut xs, i)
     }
     if len(ref xs) == n && n > 0 { xs[n - 1] } else { 0 }
@@ -2531,7 +2531,7 @@ fn outer_helper(n |> U32, mut log: Log) @no(panic, abort, diverge) -> U32 {
 }
 
 fn run_fixed_ok() @no(Eff::Unbounded) -> !<U32, Sys::AllocErr> {
-    let mut backing: [512]U8 = [in(let _, 0..512) -> 0]
+    let mut backing: [512]U8 = [in(0..512) as _ -> 0]
     let mut log: Log = Log.{ a: 0, b: 0, c: 0, d: 0 }
     with Sys::Arena::fixed(mut backing)
     let v = outer_helper(16, mut log)
@@ -2539,7 +2539,7 @@ fn run_fixed_ok() @no(Eff::Unbounded) -> !<U32, Sys::AllocErr> {
 }
 
 fn run_fixed_oom(mut log: Log) @no(Eff::Unbounded) -> !<U32, Sys::AllocErr> {
-    let mut backing: [64]U8 = [in(let _, 0..64) -> 0]
+    let mut backing: [64]U8 = [in(0..64) as _ -> 0]
     with Sys::Arena::fixed(mut backing)
     defer { log.d = 4 }
     outer_helper(64, mut log)
@@ -2551,10 +2551,10 @@ fn run_dual_arena() @no(gc, panic, abort, diverge) -> !<U32, Sys::AllocErr> {
     let inner_res: !<Nat, Sys::AllocErr> = {
         with Sys::Arena::scoped(512) as ref outer
         let mut scratch: []U32 = Array::with_capacity(8)
-        recur in(let i, 0..6) {
+        recur in(0..6) as i {
             Array::push(mut scratch, i * 10)
         }
-        recur in(let v, scratch) {
+        recur in(scratch) as v {
             with Sys::Arena::in_region(ref outer)
             let y |> U32 = if v < 1000 { v + 1 } else { 0 }
             Array::push(mut out_pts, .{ x: v, y })
@@ -2632,7 +2632,7 @@ fn gc_dual_arena() -> new !<[]int, Sys::AllocErr> {
     let inner = {
         with Sys::Arena::scoped(1024) as ref outer
         let scratch: []U32 = [10, 20, 30]
-        recur in(let x, scratch) {
+        recur in(scratch) as x {
             with Sys::Arena::in_region(ref outer)
             Array::push(mut keep, x + 1)
         }
@@ -2642,7 +2642,7 @@ fn gc_dual_arena() -> new !<[]int, Sys::AllocErr> {
 }
 
 fn gc_fixed_oom() -> bool {
-    let mut buf: [64]U8 = [in(let _, 0..64) -> 0]
+    let mut buf: [64]U8 = [in(0..64) as _ -> 0]
     let mut mark: .{ var flag |> U8 } = .{ var flag: 0 }
     let res = {
         with Sys::Arena::fixed(mut buf)
@@ -3120,7 +3120,7 @@ fn bump_mutex(ref m: Sync::Mutex::Lock<Counter>, n |> U32) @Sync @no(alloc, Eff:
 }
 
 fn write_u64_line(v |> U64) @io @no(alloc, panic, abort, diverge) -> () {
-    let mut line: [32]U8 = [in(let _, 0..32) -> 0]
+    let mut line: [32]U8 = [in(0..32) as _ -> 0]
     match Sys::Fmt::write_u64(mut line, v) {
         Ok(n) -> {
             let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, ref line, 0, n)
@@ -3131,7 +3131,7 @@ fn write_u64_line(v |> U64) @io @no(alloc, panic, abort, diverge) -> () {
 }
 
 fn main() @io @no(gc) -> () {
-    let mut arr: [256]U32 = [in(let i, 0..256) -> i + 1]
+    let mut arr: [256]U32 = [in(0..256) as i -> i + 1]
     par_scale(mut arr, 2)
     let arr_sum = recur 0..256 as i, 0 as acc
     where 0 <= acc && acc <= 0xFFFFFFFF {
@@ -3411,7 +3411,7 @@ fn main() -> () { () }
 use std/par
 use std/sys
 fn main() @no(gc) -> () {
-    let mut backing: [512]U8 = [in(let _, 0..512) -> 0]
+    let mut backing: [512]U8 = [in(0..512) as _ -> 0]
     match Sys::Arena::fixed(mut backing, \ref _ -> {
         let _ = Par::join(
             \-> {
@@ -3595,7 +3595,7 @@ fn main() @io @no(gc) -> () {
         match Sync::Channel::bounded<[]U32>(2) {
             Ok((tx, rx)) -> {
                 defer Sync::Channel::close_rx(rx)
-                let mut backing: [512]U8 = [in(let _, 0..512) -> 0]
+                let mut backing: [512]U8 = [in(0..512) as _ -> 0]
                 match Sys::Arena::fixed(mut backing, \ref _ -> {
                     let mut local_arr: []U32 = Array::with_capacity(4)
                     Array::push(mut local_arr, 7)

@@ -2783,22 +2783,22 @@ fn main() -> () {
 
 -- @case in_generator_recur_in_and_array_comp_all_sources run-pass
 fn double_same_len(xs: []int) -> new []int |> SameLen<xs> {
-    [in(let x, xs) -> x * 2]
+    [in(xs) as x -> x * 2]
 }
 
 fn fixed_triple(xs: [3]int) -> new [3]int {
-    [in(let x, xs) -> x + 1]
+    [in(xs) as x -> x + 1]
 }
 
 fn unknown_sign_range(n: int) -> []int {
-    let ys = [in(let i, 0..n) -> i]
+    let ys = [in(0..n) as i -> i]
     assert(len(ys) >= 0)
     ys
 }
 
 fn check_elem_pos(xs: [](int |> Positive)) -> int {
     var sum = 0
-    recur in(let x, xs) {
+    recur in(xs) as x {
         let p: int |> Positive = x
         sum += p
     }
@@ -2807,7 +2807,7 @@ fn check_elem_pos(xs: [](int |> Positive)) -> int {
 
 fn check_all_pos(xs: []int |> All<Positive>) -> int {
     var sum = 0
-    recur in(let x, xs) {
+    recur in(xs) as x {
         let p: int |> Positive = x
         sum += p
     }
@@ -2815,12 +2815,12 @@ fn check_all_pos(xs: []int |> All<Positive>) -> int {
 }
 
 meta fn meta_squares(n: int) -> []int {
-    [in(let i, 0..n) -> i * i]
+    [in(0..n) as i -> i * i]
 }
 
 meta fn meta_sum_bytes(b: bytes) -> int {
     var s = 0
-    recur in(let x, b) {
+    recur in(b) as x {
         s += x
     }
     s
@@ -2835,21 +2835,21 @@ fn main() -> () {
 
     -- Bounded ranges (exclusive, inclusive, negative/empty)
     var rsum = 0
-    recur in(let i, 0..5) {
+    recur in(0..5) as i {
         rsum += i
     }
     assert(rsum == 10)
     var inc_sum = 0
-    recur in(let i, 1..=4) {
+    recur in(1..=4) as i {
         inc_sum += i
     }
     assert(inc_sum == 10)
     var empty_sum = 0
-    recur in(let i, 5..2) {
+    recur in(5..2) as i {
         empty_sum += i
     }
     assert(empty_sum == 0)
-    assert([in(let i, 5..2) -> i] == [])
+    assert([in(5..2) as i -> i] == [])
     assert(unknown_sign_range(-3) == [])
     assert(unknown_sign_range(3) == [0, 1, 2])
 
@@ -2864,48 +2864,48 @@ fn main() -> () {
 
     let fs: []f64 = [1.5, 2.5, 3.0]
     var fsum = 0.0
-    recur in(let f, fs) {
+    recur in(fs) as f {
         fsum += f
     }
     assert(fsum == 7.0)
-    let f2: []f64 = [in(let f, fs) -> f * 2.0]
+    let f2: []f64 = [in(fs) as f -> f * 2.0]
     assert(f2 == [3.0, 5.0, 6.0])
 
     -- Bytes (proving 0..=255)
     let bs = bytes"hi"
-    let b_arr = [in(let b, bs) -> b]
+    let b_arr = [in(bs) as b -> b]
     assert(b_arr == [104, 105])
 
     -- Map (proving KeyIn(k, m))
     let m = ["a": 10, "b": 20]
     var msum = 0
-    recur in(let (k, v), m) {
+    recur in(m) as (k, v) {
         assert(m[k] == v)
         msum += v
     }
     assert(msum == 30)
-    assert([in(let (k, v), m) -> "{k}={v}"] == ["a=10", "b=20"])
+    assert([in(m) as (k, v) -> "{k}={v}"] == ["a=10", "b=20"])
 
     -- Set (zero-tuple MapKeyAt + proving KeyIn(k, s))
     let s = Set::from_array(["x", "y"])
     let mut seen: []str = []
-    recur in(let k, s) {
+    recur in(s) as k {
         assert(in(k, s))
         Array::push(mut seen, k)
     }
     assert(seen == ["x", "y"])
-    assert([in(let k, s) -> "{k}!"] == ["x!", "y!"])
+    assert([in(s) as k -> "{k}!"] == ["x!", "y!"])
 
     -- Map comprehension across ranges, arrays, maps, sets, and duplicate-key overwrite
-    let sq_map: [int: int] = [in(let i, 0..4) -> i: i * i]
+    let sq_map: [int: int] = [in(0..4) as i -> i: i * i]
     assert(len(sq_map) == 4 && sq_map?[3] == Some(9))
-    let dup_map = [in(let i, 0..5) -> i % 2: i * 10]
+    let dup_map = [in(0..5) as i -> i % 2: i * 10]
     assert(len(dup_map) == 2 && dup_map?[0] == Some(40) && dup_map?[1] == Some(30))
-    let m2 = [in(let (k, v), m) -> "{k}_2": v * 2]
+    let m2 = [in(m) as (k, v) -> "{k}_2": v * 2]
     assert(m2?["a_2"] == Some(20) && m2?["b_2"] == Some(40))
-    let s_map = [in(let k, s) -> k: len(k)]
+    let s_map = [in(s) as k -> k: len(k)]
     assert(s_map?["x"] == Some(1) && s_map?["y"] == Some(1))
-    let empty_m: [int: int] = [in(let i, 5..2) -> i: i]
+    let empty_m: [int: int] = [in(5..2) as i -> i: i]
     assert(len(empty_m) == 0)
 
     -- Ambiguity immunity: map literal with `in(v, target)` key vs comprehension
@@ -2979,7 +2979,7 @@ type ScoreRow = .{ idx: int |> 0..3, denom: int |> NonZero }
 
 fn sum_pairs(buf: [3]int, pairs: [](int |> 0..3, int |> NonZero)) -> int {
     var acc = 0
-    recur in(let (idx, denom), pairs) {
+    recur in(pairs) as (idx, denom) {
         acc += buf[idx] / denom
     }
     acc
@@ -2987,7 +2987,7 @@ fn sum_pairs(buf: [3]int, pairs: [](int |> 0..3, int |> NonZero)) -> int {
 
 fn sum_rows(buf: [3]int, rows: []ScoreRow) -> int {
     var acc = 0
-    recur in(let .{ idx, denom }, rows) {
+    recur in(rows) as .{ idx, denom } {
         acc += buf[idx] / denom
     }
     acc
@@ -2995,7 +2995,7 @@ fn sum_rows(buf: [3]int, rows: []ScoreRow) -> int {
 
 fn sum_map_nonzero(m: [str: int |> NonZero]) -> int {
     var acc = 0
-    recur in(let (k, v): (str, int |> NonZero), m) {
+    recur in(m) as (k, v): (str, int |> NonZero) {
         acc += m[k] / v
     }
     acc
@@ -3003,7 +3003,7 @@ fn sum_map_nonzero(m: [str: int |> NonZero]) -> int {
 
 fn inspect_rows(rows: []Row) -> int {
     var total = 0
-    recur in(let .{ id, ref items }, rows) {
+    recur in(rows) as .{ id, ref items } {
         total += id + len(ref items)
     }
     total
@@ -3011,13 +3011,13 @@ fn inspect_rows(rows: []Row) -> int {
 
 fn inspect_groups(groups: [str: []int]) -> int {
     var total = 0
-    recur in(let (k, ref vals), groups) {
+    recur in(groups) as (k, ref vals) {
         total += len(k) + len(ref vals)
     }
-    recur in(let (_, ref vals), groups) {
+    recur in(groups) as (_, ref vals) {
         total += len(ref vals)
     }
-    recur in(let entry, groups) {
+    recur in(groups) as entry {
         total += len(entry.0)
     }
     total
@@ -3032,12 +3032,12 @@ fn main() -> () {
     assert(inspect_groups(["hi": [1, 2], "x": [3]]) == 12)
 
     var guard_sum = 0
-    recur in(let x |> Positive, 1..5) {
+    recur in(1..5) as x |> Positive {
         guard_sum += 100 / x
     }
     assert(guard_sum == 208)
 
-    let names = [in(let (k, _): (str, int), [("a", 1), ("b", 2)]) -> k]
+    let names = [in([("a", 1), ("b", 2)]) as (k, _): (str, int) -> k]
     assert(names == ["a", "b"])
 
     let r = recur 0..3 as i, (2, 5) as (d, w): (int |> NonZero, int |> NonZero) {
@@ -3096,4 +3096,93 @@ fn main() -> () {
     assert(read_opt_field(Some(b), "y") == Some(9))
     let empty: ?Boxed = None
     assert(read_opt_field(empty, "x") == None)
+}
+
+-- @case d1_merged_recur_in_state_early_exit_and_multi_iter run-pass
+meta let CTFE_SUM: int = recur in([1, 2, 3, 4]) as x, 0 as acc {
+    recur(acc + x)
+} else {
+    acc
+}
+
+meta let CTFE_FOUND: int = recur in([2, 5, 8]) as x {
+    if x > 4 {
+        x
+    } else {
+        recur()
+    }
+} else {
+    -1
+}
+
+fn find_first_gt(xs: []int, limit: int) -> ?int {
+    recur in(xs) as x {
+        if x > limit {
+            Some(x)
+        } else {
+            recur()
+        }
+    } else {
+        None
+    }
+}
+
+fn sum_odd_with_continue(xs: []int) -> int {
+    var acc = 0
+    recur in(xs) as x {
+        if x % 2 == 0 {
+            recur()
+        }
+        acc += x
+    }
+    acc
+}
+
+fn dot_zip(xs: []int, ys: []int) -> int {
+    recur in(xs) as x, in(ys) as y, 0 as acc {
+        recur(acc + x * y)
+    } else {
+        acc
+    }
+}
+
+fn named_state_update(xs: []int) -> int {
+    recur in(xs) as x, 0 as a, 10 as b {
+        recur(a: a + x)
+    } else {
+        a + b
+    }
+}
+
+fn membership_init_disambig(x: int) -> bool {
+    recur in(x, 0..10) as found, 0..2 as step {
+        if found {
+            true
+        } else {
+            recur(false, step + 1)
+        }
+    } else {
+        found
+    }
+}
+
+fn main() -> () {
+    assert(CTFE_SUM == 10)
+    assert(CTFE_FOUND == 5)
+    assert(find_first_gt([1, 4, 12, 20], 10) == Some(12))
+    assert(find_first_gt([1, 4, 9], 10) == None)
+    assert(sum_odd_with_continue([1, 2, 3, 4, 5, 6]) == 9)
+    assert(dot_zip([2, 3, 4, 5], [10, 20]) == 80)
+    assert(dot_zip([2, 3], [10, 20, 30]) == 80)
+    assert(named_state_update([1, 2, 3]) == 16)
+    assert(membership_init_disambig(3))
+    assert(!membership_init_disambig(42))
+
+    let xs = [[1, 2], [3, 4, 5]]
+    let total_len = recur in(xs) as ref row, 0 as acc {
+        recur(acc + len(ref row))
+    } else {
+        acc
+    }
+    assert(total_len == 5)
 }

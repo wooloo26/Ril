@@ -819,8 +819,8 @@ fn parse_paren_type_or_static_expr(pattern: bool) @Parser -> !<TypeNode, Diagnos
         State::close_delim(")")?
         return Ok(TypeNode::Unit)
     }
-    if !pattern && Lookahead::at_in_let_clause() {
-        let (.., pat, iterable) = ParseExpr::parse_in_let_clause(false)?
+    if !pattern && Lookahead::at_in_gen_clause() {
+        let (.., pat, iterable) = ParseExpr::parse_in_gen_clause(false)?
         State::skip_lines()
         State::require_text("->")?
         State::skip_lines()
@@ -867,7 +867,7 @@ fn parse_paren_type_or_static_expr(pattern: bool) @Parser -> !<TypeNode, Diagnos
         }
         _ -> {
             let mut items: [](Storage, TypeId) = []
-            recur in(let (_, st, ty), elements) {
+            recur in(elements) as (_, st, ty) {
                 Array::push(mut items, (st, ty))
             }
             Ok(TypeNode::Tuple(items))
@@ -888,7 +888,7 @@ fn parse_nominal_or_sum_pattern(outer: ?Name) @Parser -> new !<TypeNode, Diagnos
             _ -> {
                 let elems = {
                     let mut elems: [](Storage, TypeId) = []
-                    recur in(let item, items) {
+                    recur in(items) as item {
                         Array::push(mut elems, (Nodes::plain_storage(), item))
                     }
                     elems
@@ -989,8 +989,8 @@ fn parse_record_type(pattern: bool) @Parser -> new !<TypeNode, Diagnostic> {
             } else {
                 let attrs = ParseStmt::parse_attributes()?
                 if !pattern && len(attrs) == 0 && len(ref fields) == 0 &&
-                    Lookahead::at_in_let_clause() {
-                    let (.., pat, iterable) = ParseExpr::parse_in_let_clause(false)?
+                    Lookahead::at_in_gen_clause() {
+                    let (.., pat, iterable) = ParseExpr::parse_in_gen_clause(false)?
                     State::skip_lines()
                     State::require_text("->")?
                     State::skip_lines()
@@ -1176,7 +1176,7 @@ fn append_method_up_clause(
     clauses: []StateClause,
 ) -> new !<[]StateClause, Diagnostic> {
     let mut out: []StateClause = []
-    recur in(let clause, clauses) {
+    recur in(clauses) as clause {
         if clause.kind == StateKind::Environment {
             return Err(Diag::error(
                 Code::E0538,

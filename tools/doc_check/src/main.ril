@@ -90,7 +90,7 @@ fn collect_markdown_files(inputs: []str) @Fs::Read -> !<[]str, str> {
                 Ok(xs) -> xs
                 Err(e) -> return Err("cannot walk {raw}: {e}")
             }
-            recur in(let f, walked) {
+            recur in(walked) as f {
                 if Path::extension(f) == Some("md") {
                     add_unique_path(f, mut seen, mut out)
                 }
@@ -163,7 +163,7 @@ fn main() @io -> () {
             let (docs, blocks_snap): ([str: Markdown::Document], []Diag::CodeBlock) = {
                 let mut dmap: [str: Markdown::Document] = [:]
                 let mut all_blocks: []Diag::CodeBlock = []
-                recur in(let p, selected) {
+                recur in(selected) as p {
                     match Fs::read_text(p) {
                         Ok(text) -> {
                             let doc = Markdown::parse_document(p, text)

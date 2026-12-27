@@ -381,7 +381,7 @@ fn test_conc_with_host_fibers_tcp_race_and_blocking_pool() @io -> () {
 
 fn fill_ascii(mut buf: Sys::Buffer<U8>, text: bytes) -> () {
     let n = if len(text) < len(ref buf) { len(text) } else { len(ref buf) }
-    recur in(let i, 0..n) {
+    recur in(0..n) as i {
         buf[i] = text[i]
     }
 }

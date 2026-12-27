@@ -4560,7 +4560,7 @@ fn slice_copy_bounds_via_diff_sum_monotonicity(
     let want = if count < avail { count } else { avail }
     let slen = len(src)
     let copy_n = if slen < want { slen } else { want }
-    recur in(let i, 0..copy_n) {
+    recur in(0..copy_n) as i {
         dst[off + i] = src[i]
     }
     copy_n

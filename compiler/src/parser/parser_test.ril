@@ -327,15 +327,15 @@ fn parses_separators_recovery_and_mapped_storage() -> () {
         "fn ok_after_seps() -> int {{",
         "    1;;;2",
         "}}",
-        "type Mapped<K> = .{{ in(let k, K) -> mut (k): int }}",
-        "type Select<T, fs> = .{{ in(let f, fs) -> f.slot f.access (f.key): T.[f.key] }}",
-        "type MutSlot<T, fs> = .{{ in(let f, fs) -> f.slot mut (f.key): T.[f.key] }}",
-        "type Tup<K> = (in(let k, K) -> int)",
+        "type Mapped<K> = .{{ in(K) as k -> mut (k): int }}",
+        "type Select<T, fs> = .{{ in(fs) as f -> f.slot f.access (f.key): T.[f.key] }}",
+        "type MutSlot<T, fs> = .{{ in(fs) as f -> f.slot mut (f.key): T.[f.key] }}",
+        "type Tup<K> = (in(K) as k -> int)",
         "fn comps(xs: []int) -> () {{",
-        "    let a = [in(let x, xs) -> x + 1]",
-        "    let m = [in(let x, xs) -> x: x * 2]",
-        "    let r = .{{ in(let k, [\"a\", \"b\"]) -> (k): 1 }}",
-        "    let t = (in(let x, [1, 2]) -> x)",
+        "    let a = [in(xs) as x -> x + 1]",
+        "    let m = [in(xs) as x -> x: x * 2]",
+        "    let r = .{{ in([\"a\", \"b\"]) as k -> (k): 1 }}",
+        "    let t = (in([1, 2]) as x -> x)",
         "    let _ = (a, m, r, t)",
         "}}",
         "",
@@ -510,4 +510,49 @@ fn parses_linear_fn_types_and_generic_args() -> () {
     ])
     let ast = parse_ok(53, src, FileKind::Module)
     Testing::eq(len(Arena::items(ast)), 2)
+}
+
+meta(Testing::Test)
+fn parses_data_first_in_gen_and_merged_recur_in() -> () {
+    let src = lines([
+        "fn demo(xs: []int, ys: []int) -> int {{",
+        "    let s = recur in(xs) as x, 0 as acc {{",
+        "        recur(acc + x)",
+        "    }} else {{",
+        "        acc",
+        "    }}",
+        "    let z = recur in(xs) as x, in(ys) as y, 0 as acc {{",
+        "        recur(acc + x * y)",
+        "    }} else {{",
+        "        acc",
+        "    }}",
+        "    let mem = recur in(3, xs) as found, 0..2 as i {{",
+        "        if found {{ true }} else {{ recur(false, i + 1) }}",
+        "    }} else {{",
+        "        found",
+        "    }}",
+        "    let _ = [in(xs) as x -> x + 1]",
+        "    let _ = [in(xs) as x -> x: x * 2]",
+        "    if mem {{ s + z }} else {{ s }}",
+        "}}",
+        "",
+    ])
+    let ast = parse_ok(54, src, FileKind::Module)
+    Testing::eq(len(Arena::items(ast)), 1)
+    Testing::eq(
+        parse_err_code(
+            55,
+            "fn f() -> () {{ recur @diverge in(0..3) as i {{ () }} }}\n",
+            FileKind::Module,
+        ),
+        Code::E0120,
+    )
+    Testing::eq(
+        parse_err_code(
+            56,
+            "fn f(xs: []int) -> () {{ recur in(xs) as mut x {{ () }} }}\n",
+            FileKind::Module,
+        ),
+        Code::E0120,
+    )
 }

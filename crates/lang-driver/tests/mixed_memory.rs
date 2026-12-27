@@ -74,13 +74,13 @@ fn build_outer(i |> U32) @no(gc) -> Outer {
 fn main() @io -> () {
     let mut items: []Outer = []
     let mut junk: []str = []
-    recur in(let i, 0..48) {
+    recur in(0..48) as i {
         let o = build_outer(i)
         Array::push(mut items, o)
         Array::push(mut junk, "gc-pressure-{i}")
     }
     assert(len(ref items) == 48 && len(ref junk) == 48)
-    recur in(let i, 0..len(ref items)) {
+    recur in(0..len(ref items)) as i {
         let o = items[i]
         let fx = Numeric::to_float<f64>(i) + 0.25
         let fy = Numeric::to_float<f64>(i) * 2.0 + 0.5
@@ -121,7 +121,7 @@ fn main() @io -> () {
     let neg_zero_bits: int |> U64 = 0x8000_0000_0000_0000
     let mut opts: []?f64 = []
     let mut pairs: [](f64, f64) = []
-    recur in(let i, 0..40) {
+    recur in(0..40) as i {
         let bits = if i % 2 == 0 { ptr_like_bits } else { neg_zero_bits }
         let opt = maybe_f64(i % 3 != 0, bits)
         let cloned_opt = clone([opt])[0]
@@ -131,14 +131,14 @@ fn main() @io -> () {
         Array::push(mut pairs, cloned_p)
     }
     assert(len(ref opts) == 40 && len(ref pairs) == 40)
-    recur in(let i, 0..len(ref opts)) {
+    recur in(0..len(ref opts)) as i {
         let expected_bits = if i % 2 == 0 { ptr_like_bits } else { neg_zero_bits }
         match opts[i] {
             Some(v) -> assert(i % 3 != 0 && Numeric::f64_to_bits(v) == expected_bits)
             None -> assert(i % 3 == 0)
         }
     }
-    recur in(let i, 0..len(ref pairs)) {
+    recur in(0..len(ref pairs)) as i {
         let expected_bits = if i % 2 == 0 { ptr_like_bits } else { neg_zero_bits }
         let (x, y) = pairs[i]
         assert(Numeric::f64_to_bits(x) == expected_bits)
@@ -166,7 +166,7 @@ fn pick_static_bytes(idx |> U8) @no(gc) -> bytes {
 
 fn main() @io -> () {
     let mut m: [bytes: int] = [:]
-    recur in(let i, 0..30) {
+    recur in(0..30) as i {
         let idx = i % 3
         let raw = pick_static_bytes(idx)
         assert(len(raw) >= 11)
@@ -202,18 +202,18 @@ fn compute_in_arena() @no(gc) -> !<Summary, Sys::AllocErr> {
     with Sys::Arena::scoped(65536)
     let mut pairs: [](f64, f64) = Array::with_capacity(32)
     let mut opts: []?f64 = Array::with_capacity(32)
-    recur in(let i, 0..32) {
+    recur in(0..32) as i {
         let a = Numeric::to_float<f64>(i) + 0.5
         let b = Numeric::to_float<f64>(i) * 3.0 + 0.25
         Array::push(mut pairs, (a, b))
         Array::push(mut opts, Some(a + b))
     }
     var sum = 0.0
-    recur in(let i, 0..len(ref pairs)) {
+    recur in(0..len(ref pairs)) as i {
         let (a, b) = pairs[i]
         sum += a + b
     }
-    recur in(let i, 0..len(ref opts)) {
+    recur in(0..len(ref opts)) as i {
         match opts[i] {
             Some(v) -> sum += v
             None -> ()
@@ -227,14 +227,14 @@ fn compute_in_arena() @no(gc) -> !<Summary, Sys::AllocErr> {
 
 fn main() @io -> () {
     let mut results: []Summary = []
-    recur in(let _, 0..16) {
+    recur in(0..16) as _ {
         match compute_in_arena() {
             Ok(s) -> Array::push(mut results, s)
             Err(_) -> assert(false)
         }
     }
     assert(len(ref results) == 16)
-    recur in(let i, 0..len(ref results)) {
+    recur in(0..len(ref results)) as i {
         let s = results[i]
         assert(s.first_x == 0.5)
         assert(s.mid_y == 48.25)
@@ -271,7 +271,7 @@ fn nested_evac() @no(gc) -> !<NestedOut, Sys::AllocErr> {
         with Sys::Arena::scoped(32768) as ref outer_tok
         let mut scratch_ints: []U32 = Array::with_capacity(8)
         let mut scratch_floats: []f64 = Array::with_capacity(8)
-        recur in(let i, 0..8) {
+        recur in(0..8) as i {
             let v_u32 = i * 10 + 1
             let f = if i == 3 {
                 Numeric::f64_from_bits(ptr_bits)
@@ -300,7 +300,7 @@ fn nested_evac() @no(gc) -> !<NestedOut, Sys::AllocErr> {
         acc
     }
     var sum_f64 = 0.0
-    recur in(let i, 0..len(ref outer_floats)) {
+    recur in(0..len(ref outer_floats)) as i {
         if i != 3 {
             sum_f64 += outer_floats[i]
         }
@@ -312,14 +312,14 @@ fn nested_evac() @no(gc) -> !<NestedOut, Sys::AllocErr> {
 fn main() @io -> () {
     let ptr_bits: int |> U64 = 0x4029_0000_0000_0010
     let mut kept: []NestedOut = []
-    recur in(let _, 0..10) {
+    recur in(0..10) as _ {
         match nested_evac() {
             Ok(b) -> Array::push(mut kept, b)
             Err(_) -> assert(false)
         }
     }
     assert(len(ref kept) == 10)
-    recur in(let k, 0..len(ref kept)) {
+    recur in(0..len(ref kept)) as k {
         let b = kept[k]
         assert(b.p.k == 51)
         assert(Numeric::f64_to_bits(b.p.v) == ptr_bits)
@@ -350,7 +350,7 @@ type Record = .{ pos: Vec2, vel: Vec2, id |> U32 }
 
 fn main() @io -> () {
     let mut kept: []Record = []
-    recur in(let i, 0..24) {
+    recur in(0..24) as i {
         let r: !<Record, Sys::AllocErr> = {
             with Sys::Arena::scoped(4096)
             let mut tmp: []f64 = Array::with_capacity(4)
@@ -367,7 +367,7 @@ fn main() @io -> () {
         let _noise = "alloc-noise-{i}"
     }
     -- Also verify fixed small arena triggers OOM cleanly in GC mode.
-    let mut tiny: [16]U8 = [in(let _, 0..16) -> 0]
+    let mut tiny: [16]U8 = [in(0..16) as _ -> 0]
     let oom: !<int, Sys::AllocErr> = {
         with Sys::Arena::fixed(mut tiny)
         let mut xs: []U32 = Array::with_capacity(64)
@@ -379,7 +379,7 @@ fn main() @io -> () {
         _ -> assert(false)
     }
     assert(len(ref kept) == 24)
-    recur in(let i, 0..len(ref kept)) {
+    recur in(0..len(ref kept)) as i {
         let rec = kept[i]
         let x = Numeric::to_float<f64>(i) + 0.5
         let y = Numeric::to_float<f64>(i) + 1.5
@@ -409,7 +409,7 @@ fn advance(s: State) @no(gc) -> State {
 
 fn run_loop() @no(gc) -> State {
     var cur: State = .{ inner: .{ a: 1.5, b: 2.5 }, step: 0 }
-    recur in(let _, 0..20) {
+    recur in(0..20) as _ {
         -- Direct self-referencing nested flat var assignment.
         cur = .{ inner: cur.inner, step: if cur.step < 100000 { cur.step + 1 } else { cur.step } }
         -- Self-updating via sret callee.
@@ -420,11 +420,11 @@ fn run_loop() @no(gc) -> State {
 
 fn main() @io -> () {
     let mut states: []State = []
-    recur in(let _, 0..16) {
+    recur in(0..16) as _ {
         Array::push(mut states, run_loop())
     }
     assert(len(ref states) == 16)
-    recur in(let i, 0..len(ref states)) {
+    recur in(0..len(ref states)) as i {
         let s = states[i]
         assert(s.step == 40)
         assert(s.inner.a == 21.5)
@@ -463,7 +463,7 @@ fn par_in_arena(base |> U32) @no(gc) -> !<Pair, Sys::AllocErr> {
 
 fn main() @io -> () {
     let mut out: [](Pair, Pair) = []
-    recur in(let i, 0..16) {
+    recur in(0..16) as i {
         -- GC caller running Par::join directly on @no(gc) flat-returning callees.
         let (a, b) = Par::join(
             \-> make_pair(i, 1.5),
@@ -482,7 +482,7 @@ fn main() @io -> () {
         }
     }
     assert(len(ref out) == 16)
-    recur in(let i, 0..len(ref out)) {
+    recur in(0..len(ref out)) as i {
         let (a, b) = out[i]
         assert(a.id == i && a.score == Numeric::to_float<f64>(i) * 1.5 + 0.5)
         assert(b.id == i + 10 && b.score == Numeric::to_float<f64>(i + 10) * 2.5 + 0.5)
@@ -508,13 +508,13 @@ fn make_builder(x |> U32, w: f64) @no(gc) -> fn(int |> U32) @no(gc) -> Point {
 fn main() @io -> () {
     let mk = make_builder(7, 0.25)
     let mut pts: []Point = []
-    recur in(let i, 0..32) {
+    recur in(0..32) as i {
         let p = mk(i)
         Array::push(mut pts, p)
         let _junk = "closure-sret-{i}"
     }
     assert(len(ref pts) == 32)
-    recur in(let i, 0..len(ref pts)) {
+    recur in(0..len(ref pts)) as i {
         let p = pts[i]
         assert(p.x == 7 && p.y == i && p.w == 0.25 + Numeric::to_float<f64>(i))
     }
@@ -565,7 +565,7 @@ fn run_nogc_effects(v |> U32) @no(gc) -> (int |> U32, int |> U8) {
 
 fn main() @io -> () {
     let mut log: []str = []
-    recur in(let i, 0..20) {
+    recur in(0..20) as i {
         let (r, t) = run_nogc_effects(i)
         if i < 10 {
             assert(r == i * 7 && t == 9)
@@ -601,10 +601,10 @@ fn hash_slice(ref arr: [16]U32, seed |> U32) @no(gc) -> U32 {
 fn main() @io -> () {
     let Ok(mut buf) = Sys::Buf::alloc<U8>(16, 5) else { Sys::exit(12) }
     defer Sys::Buf::free(buf)
-    let mut fixed: [16]U32 = [in(let i, 0..16) -> i + 1]
+    let mut fixed: [16]U32 = [in(0..16) as i -> i + 1]
     let mut strs: []str = []
 
-    recur in(let i, 0..32) {
+    recur in(0..32) as i {
         let idx = i % 16
         buf[idx] = (i * 3) % 256
         fixed[idx] = i + 100

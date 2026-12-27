@@ -122,29 +122,20 @@ impl Parser<'_> {
                         }
                     }
                     self.skip_lines();
-                    if self.at_in_let_clause() {
-                        if allow_diverge {
-                            return Err(self.error(
-                                Code::E0120,
-                                start,
-                                "'@diverge' is not allowed on 'recur in(let ...)' because iteration is guaranteed to terminate",
-                            ));
-                        }
-                        let (mode, mode_span, pattern, source) = self.parse_in_let_clause(true)?;
-                        let spec = self.loop_spec()?;
-                        let body = self.block()?;
-                        Expr::RecurIn {
-                            mode,
-                            mode_span,
-                            pattern,
-                            source,
-                            spec,
-                            body,
-                        }
-                    } else {
-                        let mut inits = Vec::new();
-                        if !self.is("{") && !self.is("where") {
-                            loop {
+                    let mut inits = Vec::new();
+                    if !self.is("{") && !self.is("where") {
+                        loop {
+                            if self.at_in_gen_clause() {
+                                let (mode, mode_span, pattern, source) =
+                                    self.parse_in_gen_clause(true)?;
+                                inits.push(RecurInit {
+                                    is_iter: true,
+                                    value: source,
+                                    mode,
+                                    mode_span,
+                                    pattern,
+                                });
+                            } else {
                                 let started_with_paren = self.is("(");
                                 let (mode, mode_span) = self.mode_spanned(ARGUMENT);
                                 let value = self.expression(
@@ -173,39 +164,47 @@ impl Parser<'_> {
                                     ));
                                 }
                                 inits.push(RecurInit {
+                                    is_iter: false,
                                     value,
                                     mode,
                                     mode_span,
                                     pattern,
                                 });
-                                if !self.eat(",") {
-                                    break;
-                                }
-                                self.skip_lines();
-                                if self.is("{") || self.is("where") {
-                                    break;
-                                }
+                            }
+                            if !self.eat(",") {
+                                break;
+                            }
+                            self.skip_lines();
+                            if self.is("{") || self.is("where") {
+                                break;
                             }
                         }
-                        let spec = self.loop_spec()?;
-                        let body = self.block()?;
-                        self.continue_lines(|rest| {
-                            rest.first()
-                                .is_some_and(|t| t.kind == Kind::Keyword(Kw::Else))
-                        });
-                        let exit = if self.eat("else") {
-                            self.skip_lines();
-                            Some(self.block()?)
-                        } else {
-                            None
-                        };
-                        Expr::RecurLoop {
-                            allow_diverge,
-                            inits,
-                            spec,
-                            body,
-                            exit,
-                        }
+                    }
+                    if allow_diverge && inits.iter().any(|init| init.is_iter) {
+                        return Err(self.error(
+                            Code::E0120,
+                            start,
+                            "'@diverge' is not allowed on 'recur' with 'in(...)' iterators because iteration is guaranteed to terminate",
+                        ));
+                    }
+                    let spec = self.loop_spec()?;
+                    let body = self.block()?;
+                    self.continue_lines(|rest| {
+                        rest.first()
+                            .is_some_and(|t| t.kind == Kind::Keyword(Kw::Else))
+                    });
+                    let exit = if self.eat("else") {
+                        self.skip_lines();
+                        Some(self.block()?)
+                    } else {
+                        None
+                    };
+                    Expr::RecurLoop {
+                        allow_diverge,
+                        inits,
+                        spec,
+                        body,
+                        exit,
                     }
                 }
             }
@@ -234,8 +233,8 @@ impl Parser<'_> {
             "(" => {
                 self.open("(", ")", Layout::List)?;
                 self.skip_lines();
-                if self.at_in_let_clause() {
-                    let (_, _, pattern, iterable) = self.parse_in_let_clause(false)?;
+                if self.at_in_gen_clause() {
+                    let (_, _, pattern, iterable) = self.parse_in_gen_clause(false)?;
                     self.skip_lines();
                     self.require("->")?;
                     self.skip_lines();

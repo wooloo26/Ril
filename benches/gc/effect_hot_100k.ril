@@ -58,7 +58,7 @@ fn main() -> () {
             yield_sum += v
             Ctl::resume(k)
         }
-        recur in(let i, 0..2000) {
+        recur in(0..2000) as i {
             Yield::emit(i * 2)
         }
     }

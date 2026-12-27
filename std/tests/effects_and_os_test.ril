@@ -294,7 +294,7 @@ fn host_ota_fs_mmap_ioctl_bytes_and_csprng() @io -> !<(), str> {
     eq(Fs::read_bytes(mmap_file)?, bytes"0123WXYZ89ABCDEF")
 
     -- 3. `Sys::Random::fill` across `[N]U8`, `Sys::Buffer<U8>` & `Crypto::host_entropy`.
-    let mut r_fixed: [32]U8 = [in(let _, 0..32) -> 0]
+    let mut r_fixed: [32]U8 = [in(0..32) as _ -> 0]
     match Sys::Random::fill(mut r_fixed) {
         Ok() -> ()
         Err(_) -> return Err("Sys::Random::fill fixed failed")
@@ -308,7 +308,7 @@ fn host_ota_fs_mmap_ioctl_bytes_and_csprng() @io -> !<(), str> {
         Err(_) -> return Err("Sys::Random::fill Sys::Buf failed")
     }
     var any_nonzero = false
-    recur in(let i, 0..32) {
+    recur in(0..32) as i {
         if r_fixed?[i] != Some(0) || r_buf?[i] != Some(0) {
             any_nonzero = true
         }

@@ -154,7 +154,7 @@ fn pop_to_len<T>(mut xs: []T, target: int) -> () {
     let cur = len(ref xs)
     if cur > target {
         let count = cur - target
-        recur in(let _, 0..count) {
+        recur in(0..count) as _ {
             let _ = Array::pop(mut xs)
         }
     }
@@ -758,7 +758,7 @@ pub fn matching_angle() @Parser -> bool {
     let total = len(toks)
     var depth = 0
     let mut groups: []Kind = []
-    recur in(let idx, start_pos..total) {
+    recur in(start_pos..total) as idx {
         let tok = toks[idx]
         match tok.kind {
             Kind::LeftParen -> Array::push(mut groups, Kind::RightParen)

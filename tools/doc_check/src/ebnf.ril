@@ -228,31 +228,33 @@ pub fn check_grammar(
     let mut defs: [str: (str, int)] = [:]
     let mut edges: [str: []str] = [:]
 
-    recur in(let block, blocks) {
-        if block.language == "ebnf" {
-            let mut parsed: []Production = []
-            parse_block(block, mut parsed)
-            if !Array::any(block.sections, \s -> in(s, notation_sections)) {
-                recur in(let prod, ref parsed) {
-                    if let Some(prev_path, prev_line) = defs?[prod.name] {
-                        Diag::emit(
-                            block.path,
-                            prod.line,
-                            1,
-                            "EBNF002",
-                            "duplicate production {prod.name} (first at {prev_path}:{prev_line})",
-                        )
-                    }
-                    defs[prod.name] = (block.path, prod.line)
-                    edges[prod.name] = [in(let r, prod.refs) -> r.name]
-                    Array::push(mut all_prods, prod)
-                }
+    recur in(blocks) as block {
+        if block.language != "ebnf" {
+            recur()
+        }
+        let mut parsed: []Production = []
+        parse_block(block, mut parsed)
+        if Array::any(block.sections, \s -> in(s, notation_sections)) {
+            recur()
+        }
+        recur in(ref parsed) as prod {
+            if let Some(prev_path, prev_line) = defs?[prod.name] {
+                Diag::emit(
+                    block.path,
+                    prod.line,
+                    1,
+                    "EBNF002",
+                    "duplicate production {prod.name} (first at {prev_path}:{prev_line})",
+                )
             }
+            defs[prod.name] = (block.path, prod.line)
+            edges[prod.name] = [in(prod.refs) as r -> r.name]
+            Array::push(mut all_prods, prod)
         }
     }
 
-    recur in(let prod, ref all_prods) {
-        recur in(let r, prod.refs) {
+    recur in(ref all_prods) as prod {
+        recur in(prod.refs) as r {
             if defs?[r.name] == None && !in(r.name, externals) {
                 Diag::emit(
                     prod.path,
@@ -265,38 +267,40 @@ pub fn check_grammar(
         }
     }
 
-    if len(roots) > 0 && len(ref all_prods) > 0 {
-        let mut reachable: Set<str> = Set::empty<str>()
-        let mut queue: []str = []
-        recur in(let root_name, roots) {
-            if defs?[root_name] != None && !in(root_name, ref reachable) {
-                Set::insert(mut reachable, root_name)
-                Array::push(mut queue, root_name)
-            }
+    if len(roots) == 0 || len(ref all_prods) == 0 {
+        return ()
+    }
+    let mut reachable: Set<str> = Set::empty<str>()
+    let mut queue: []str = []
+    recur in(roots) as root_name {
+        if defs?[root_name] != None && !in(root_name, ref reachable) {
+            Set::insert(mut reachable, root_name)
+            Array::push(mut queue, root_name)
         }
-        recur @diverge {
-            if let Some(cur) = Array::pop(mut queue) {
-                if let Some(nexts) = edges?[cur] {
-                    recur in(let nxt, nexts) {
-                        if defs?[nxt] != None && !in(nxt, ref reachable) {
-                            Set::insert(mut reachable, nxt)
-                            Array::push(mut queue, nxt)
-                        }
-                    }
-                }
+    }
+    recur @diverge {
+        if let Some(cur) = Array::pop(mut queue) {
+            let Some(nexts) = edges?[cur] else {
                 recur()
             }
-        }
-        recur in(let prod, ref all_prods) {
-            if !in(prod.name, ref reachable) {
-                Diag::emit(
-                    prod.path,
-                    prod.line,
-                    1,
-                    "EBNF004",
-                    "unreachable grammar production {prod.name} (not reachable from configured roots)",
-                )
+            recur in(nexts) as nxt {
+                if defs?[nxt] != None && !in(nxt, ref reachable) {
+                    Set::insert(mut reachable, nxt)
+                    Array::push(mut queue, nxt)
+                }
             }
+            recur()
+        }
+    }
+    recur in(ref all_prods) as prod {
+        if !in(prod.name, ref reachable) {
+            Diag::emit(
+                prod.path,
+                prod.line,
+                1,
+                "EBNF004",
+                "unreachable grammar production {prod.name} (not reachable from configured roots)",
+            )
         }
     }
 }
