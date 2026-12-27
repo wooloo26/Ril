@@ -11,6 +11,22 @@ use crate::{
     value::ieee_equal,
 };
 
+fn ty_needs_reeval(ty: &Ty) -> bool {
+    match ty {
+        Ty::Unknown | Ty::Infer(_) | Ty::Projection(..) => true,
+        Ty::Array(m) => ty_needs_reeval(&m.ty),
+        Ty::Tuple(items) => items.iter().any(|m| ty_needs_reeval(&m.ty)),
+        Ty::Record(fields, _) => fields.values().any(|m| ty_needs_reeval(&m.ty)),
+        Ty::Map(k, v) => ty_needs_reeval(k) || ty_needs_reeval(&v.ty),
+        Ty::Adt(adt) => adt.arguments.iter().any(|a| match a {
+            GenericValue::Type(t) => ty_needs_reeval(t),
+            _ => false,
+        }),
+        Ty::Refined(inner, _) | Ty::TypeValue(Some(inner)) => ty_needs_reeval(inner),
+        _ => false,
+    }
+}
+
 impl Checker<'_> {
     fn order_primitive_args(
         &self,
@@ -437,7 +453,15 @@ impl Checker<'_> {
                             place,
                         ));
                     }
-                    self.eval_function_with_writeback(env, Some(slots), id, evaluated, span, fuel)
+                    self.eval_function_with_writeback(
+                        env,
+                        Some(slots),
+                        id,
+                        Some(path),
+                        evaluated,
+                        span,
+                        fuel,
+                    )
                 }
                 DefinitionKind::Local => {
                     let values = self
@@ -589,6 +613,7 @@ impl Checker<'_> {
         &mut self,
         env: &Env,
         id: DefinitionId,
+        callee_path: Option<&syntax::Path>,
         args: Vec<(Option<String>, Value)>,
         span: Span,
         fuel: &mut Budget,
@@ -597,14 +622,197 @@ impl Checker<'_> {
             .into_iter()
             .map(|(label, value)| (label, value, None))
             .collect();
-        self.eval_function_with_writeback(env, None, id, args, span, fuel)
+        self.eval_function_with_writeback(env, None, id, callee_path, args, span, fuel)
     }
 
-    fn eval_function_with_writeback(
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_eval_fn_generics(
         &mut self,
         env: &Env,
         caller_slots: Option<&mut Frame>,
         id: DefinitionId,
+        fun: &syntax::Function,
+        callee_path: Option<&syntax::Path>,
+        args: &[(Option<String>, Value, Option<Place>)],
+        local: &mut Env,
+        fuel: &mut Budget,
+    ) -> Eval<()> {
+        let mut arg_env = env.clone();
+        if let Some(cslots) = caller_slots.as_deref() {
+            for (&lid, lval) in &cslots.locals {
+                arg_env
+                    .generics_mut()
+                    .values
+                    .entry(lid)
+                    .or_insert_with(|| GenericValue::Data(lval.clone()));
+            }
+        }
+        let explicit_args = callee_path
+            .and_then(|p| p.segments.last())
+            .map_or(&[][..], |s| s.arguments.as_slice());
+        let mut empty_frame = Frame::default();
+        let slots_ref: &mut Frame = match caller_slots {
+            Some(s) => s,
+            None => &mut empty_frame,
+        };
+        let mut subst = std::collections::HashMap::new();
+        let mut unbound_type_params = Vec::new();
+        let diags_before = self.diagnostics.len();
+
+        for (idx, param) in fun.generics.iter().enumerate() {
+            if param.is_effect {
+                continue;
+            }
+            let Some(pid) = self.resolve(param.name.span) else {
+                continue;
+            };
+            let is_value_or_mode = param
+                .name
+                .value
+                .starts_with(|c: char| c.is_ascii_lowercase() || c == '_');
+            let mode_kind = param.bound.first().and_then(|&bound| {
+                let syntax::Type::Named(path) = &self.ast(param.name.span.file).ty(bound).value
+                else {
+                    return None;
+                };
+                let bid = self.resolve(path.span)?;
+                match self.hir.std_type(bid) {
+                    Some(lang_hir::StdType::Slot) => Some(lang_hir::StdType::Slot),
+                    Some(lang_hir::StdType::Access) => Some(lang_hir::StdType::Access),
+                    _ => None,
+                }
+            });
+
+            if let Some(arg) = explicit_args.get(idx) {
+                if let Some(kind) = mode_kind {
+                    let data = match arg {
+                        syntax::GenericArg::Mode(storage) => {
+                            let mm = self.member_mode(&arg_env, storage);
+                            let name = if kind == lang_hir::StdType::Slot {
+                                if mm.variable { "Var" } else { "Let" }
+                            } else {
+                                match mm.mode {
+                                    syntax::Mode::Ref => "Ref",
+                                    syntax::Mode::Mut => "Mut",
+                                    syntax::Mode::Shared => "SharedMut",
+                                    _ => "Immut",
+                                }
+                            };
+                            Some(Value::Tag(name.into(), Vec::new()))
+                        }
+                        syntax::GenericArg::Type(ty_id) => {
+                            if let syntax::Type::Named(p) =
+                                &self.ast(arg_env.ctx.file).ty(*ty_id).value
+                            {
+                                self.resolve_mode_path_value(&arg_env, p)
+                            } else {
+                                None
+                            }
+                        }
+                        syntax::GenericArg::Value(expr)
+                        | syntax::GenericArg::Angled { quote: expr, .. } => {
+                            self.diagnostics.truncate(diags_before);
+                            let v = self.evaluate(&mut arg_env, slots_ref, *expr, fuel)?;
+                            Some(v)
+                        }
+                        syntax::GenericArg::Effect(..) => None,
+                    };
+                    if let Some(v) = data {
+                        let gv = GenericValue::Data(v);
+                        subst.insert(pid, gv.clone());
+                        local.generics_mut().values.insert(pid, gv);
+                    }
+                } else if is_value_or_mode {
+                    if let Some(expr) = arg.as_value_expr() {
+                        self.diagnostics.truncate(diags_before);
+                        let v = self.evaluate(&mut arg_env, slots_ref, expr, fuel)?;
+                        let gv = GenericValue::Data(v);
+                        subst.insert(pid, gv.clone());
+                        local.generics_mut().values.insert(pid, gv);
+                    }
+                } else if let Some(ty_id) = arg.as_type_id() {
+                    let raw = self.type_expr(&mut arg_env, ty_id);
+                    let norm =
+                        crate::check::substitute(&self.normalize(&raw), &arg_env.generics.values);
+                    let gv = GenericValue::Type(norm);
+                    subst.insert(pid, gv.clone());
+                    local.generics_mut().values.insert(pid, gv);
+                }
+            } else if let Some(default_arg) = &param.default {
+                if is_value_or_mode || mode_kind.is_some() {
+                    if let Some(expr) = default_arg.as_value_expr() {
+                        self.diagnostics.truncate(diags_before);
+                        let v = self.evaluate(local, &mut Frame::default(), expr, fuel)?;
+                        let gv = GenericValue::Data(v);
+                        subst.insert(pid, gv.clone());
+                        local.generics_mut().values.insert(pid, gv);
+                    }
+                } else if let Some(ty_id) = default_arg.as_type_id() {
+                    let raw = self.type_expr(local, ty_id);
+                    let norm =
+                        crate::check::substitute(&self.normalize(&raw), &local.generics.values);
+                    let gv = GenericValue::Type(norm);
+                    subst.insert(pid, gv.clone());
+                    local.generics_mut().values.insert(pid, gv);
+                }
+            } else if !is_value_or_mode && mode_kind.is_none() {
+                let gv = GenericValue::Type(self.fresh());
+                subst.insert(pid, gv.clone());
+                local.generics_mut().values.insert(pid, gv);
+                unbound_type_params.push(pid);
+            }
+        }
+
+        if !unbound_type_params.is_empty() && !args.is_empty() {
+            let call = self.declare_function(id);
+            let mut used = vec![false; fun.signature.params.len()];
+            for (label, value, _) in args {
+                let param_idx = if let Some(label) = label {
+                    fun.signature
+                        .params
+                        .iter()
+                        .position(|p| p.name.as_ref().is_some_and(|name| name.value == *label))
+                } else {
+                    used.iter().position(|u| !*u)
+                };
+                let Some(pi) = param_idx else {
+                    continue;
+                };
+                if let Some(slot) = used.get_mut(pi) {
+                    *slot = true;
+                }
+                let Some(formal) = call.parameters.get(pi) else {
+                    continue;
+                };
+                let actual_ty = self.value_static_ty(env, value);
+                if actual_ty != Ty::Unknown {
+                    let expected_ty = crate::check::substitute(&formal.ty, &subst);
+                    let _ = self.fits(local, &actual_ty, &expected_ty);
+                }
+            }
+            for pid in unbound_type_params {
+                if let Some(GenericValue::Type(actual)) = subst.get(&pid) {
+                    let norm = self.normalize(actual);
+                    if !matches!(norm, Ty::Infer(_)) {
+                        local
+                            .generics_mut()
+                            .values
+                            .insert(pid, GenericValue::Type(norm));
+                    }
+                }
+            }
+        }
+        self.diagnostics.truncate(diags_before);
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn eval_function_with_writeback(
+        &mut self,
+        env: &Env,
+        mut caller_slots: Option<&mut Frame>,
+        id: DefinitionId,
+        callee_path: Option<&syntax::Path>,
         args: Vec<(Option<String>, Value, Option<Place>)>,
         span: Span,
         fuel: &mut Budget,
@@ -641,20 +849,40 @@ impl Checker<'_> {
         let fn_env = Env::new(def.name.span.file, def.scope);
         self.function(&fn_env, fun);
         local.flags.require_concrete_types = env.flags.require_concrete_types;
+        let mut cached_complete = false;
         if let Some(arguments) = self.generic_arguments.get(&span) {
-            local
-                .generics_mut()
-                .values
-                .extend(arguments.iter().map(|(&id, argument)| {
+            cached_complete = !arguments.is_empty() || fun.generics.is_empty();
+            let resolved: Vec<_> = arguments
+                .iter()
+                .map(|(&gid, argument)| {
                     let argument = match argument {
-                        GenericValue::Type(ty) => GenericValue::Type(crate::check::substitute(
-                            &self.normalize(ty),
-                            &env.generics.values,
-                        )),
+                        GenericValue::Type(ty) => {
+                            let sub =
+                                crate::check::substitute(&self.normalize(ty), &env.generics.values);
+                            let norm = self.normalize(&sub);
+                            if ty_needs_reeval(&norm) {
+                                cached_complete = false;
+                            }
+                            GenericValue::Type(norm)
+                        }
                         value => value.clone(),
                     };
-                    (id, argument)
-                }));
+                    (gid, argument)
+                })
+                .collect();
+            local.generics_mut().values.extend(resolved);
+        }
+        if !cached_complete && !fun.generics.is_empty() {
+            self.resolve_eval_fn_generics(
+                env,
+                caller_slots.as_deref_mut(),
+                id,
+                fun,
+                callee_path,
+                &args,
+                &mut local,
+                fuel,
+            )?;
         }
         fuel.step(span)?;
         fuel.check_call_depth(span)?;
@@ -810,6 +1038,7 @@ impl Checker<'_> {
                 self.eval_function(
                     env,
                     id,
+                    Some(path),
                     input.into_iter().map(|value| (None, value)).collect(),
                     span,
                     fuel,
@@ -845,6 +1074,7 @@ impl Checker<'_> {
                 self.eval_function(
                     env,
                     id,
+                    None,
                     input.into_iter().map(|value| (None, value)).collect(),
                     span,
                     fuel,

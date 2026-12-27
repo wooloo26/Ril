@@ -801,18 +801,7 @@ impl<'a> TirLowerer<'a> {
                 }
             }
             Expr::Cast { value, .. } | Expr::Raw { base: value, .. } => {
-                let inner = self.lower_expr(file, *value);
-                if narrowing_depth == 0 {
-                    self.lowered_exprs.insert((file, id), inner);
-                    return inner;
-                }
-                TirExpr::Block {
-                    stmts: vec![self.push_stmt(TirStmtNode {
-                        kind: TirStmt::Expr(inner),
-                        span,
-                    })],
-                    has_helpers: false,
-                }
+                TirExpr::Transparent(self.lower_expr(file, *value))
             }
             Expr::If {
                 is_meta,

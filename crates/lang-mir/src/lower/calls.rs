@@ -38,7 +38,9 @@ impl Builder<'_, '_> {
         args: &[TirArg],
         span: Span,
     ) -> Result<Register> {
-        let callee_node = self.tir().expr(callee);
+        let outer_callee_ty = self.tir().expr(callee).ty.as_ref();
+        let peeled_callee = self.peel_transparent(callee);
+        let callee_node = self.tir().expr(peeled_callee);
         let TirExpr::Path { def, path_span } = &callee_node.kind else {
             if let TirExpr::Closure { params, .. } = &callee_node.kind
                 && params.iter().any(|param| param.is_meta)
@@ -47,14 +49,13 @@ impl Builder<'_, '_> {
                     self.global
                         .typed
                         .static_arguments(span, &self.statics, &self.types)?;
-                let value = self.lift(callee, Some(&metadata))?;
+                let value = self.lift(peeled_callee, Some(&metadata))?;
                 let lowered_args = self.arguments(params, args, &metadata, span)?;
                 self.disarm_consumed_args(args);
                 return Ok(self.invoke_closure(value, lowered_args));
             }
-            let callee_ty = callee_node.ty.as_ref();
             let value = self.expr(callee)?;
-            let lowered_args = self.indirect_arguments(callee_ty, args, span)?;
+            let lowered_args = self.indirect_arguments(outer_callee_ty, args, span)?;
             self.disarm_consumed_args(args);
             return Ok(self.invoke_closure(value, lowered_args));
         };
@@ -79,8 +80,7 @@ impl Builder<'_, '_> {
             return Ok(self.perform_effect_op(id, &label, lowered_args));
         }
         if def_info.kind == DefinitionKind::Local {
-            let callee_ty = callee_node.ty.as_ref();
-            let lowered_args = self.indirect_arguments(callee_ty, args, span)?;
+            let lowered_args = self.indirect_arguments(outer_callee_ty, args, span)?;
             self.disarm_consumed_args(args);
             let closure = self.read(id, span)?;
             return Ok(self.invoke_closure(closure, lowered_args));

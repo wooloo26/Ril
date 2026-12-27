@@ -1133,6 +1133,33 @@ impl<'a> Builder<'_, 'a> {
         result
     }
 
+    /// Resolves the concrete type of `expr`, falling back through `TirExpr::Transparent`
+    /// (`as` / `._`) when the outer node recorded `Ty::Unknown` during generic checking while
+    /// the inner expression holds a `Ty::Param` now instantiated in `self.types`.
+    pub(super) fn expr_ty(&self, expr: TirExprId) -> Option<Ty> {
+        let mut cur = expr;
+        let mut peeled = 0usize;
+        loop {
+            let node = self.tir().expr(cur);
+            if let Some(ty) = node.ty.as_ref() {
+                let c = self.concrete(ty);
+                if c != Ty::Unknown {
+                    return Some(if peeled > 0 {
+                        self.unwrap_nominal_ty(&c)
+                    } else {
+                        c
+                    });
+                }
+            }
+            if let lang_ty::tir::TirExpr::Transparent(inner) = node.kind {
+                cur = inner;
+                peeled += 1;
+            } else {
+                return node.ty.as_ref().map(|t| self.concrete(t));
+            }
+        }
+    }
+
     pub(super) fn is_f64_ty(&self, ty: Option<&Ty>) -> bool {
         let Some(ty) = ty else {
             return false;
@@ -1141,7 +1168,7 @@ impl<'a> Builder<'_, 'a> {
     }
 
     pub(super) fn is_f64_expr(&self, expr: TirExprId) -> bool {
-        self.is_f64_ty(self.tir().expr(expr).ty.as_ref())
+        self.is_f64_ty(self.expr_ty(expr).as_ref())
     }
 
     pub(super) fn is_f32_ty(&self, ty: Option<&Ty>) -> bool {
@@ -1152,7 +1179,7 @@ impl<'a> Builder<'_, 'a> {
     }
 
     pub(super) fn is_f32_expr(&self, expr: TirExprId) -> bool {
-        self.is_f32_ty(self.tir().expr(expr).ty.as_ref())
+        self.is_f32_ty(self.expr_ty(expr).as_ref())
     }
 
     pub(super) fn is_f64_array_ty(&self, ty: Option<&Ty>) -> bool {
@@ -1166,7 +1193,7 @@ impl<'a> Builder<'_, 'a> {
     }
 
     pub(super) fn is_f64_array_expr(&self, expr: TirExprId) -> bool {
-        self.is_f64_array_ty(self.tir().expr(expr).ty.as_ref())
+        self.is_f64_array_ty(self.expr_ty(expr).as_ref())
     }
 
     pub(super) fn ty_int_bounds(&self, ty: Option<&Ty>) -> Option<(i128, i128)> {
@@ -1200,12 +1227,22 @@ impl<'a> Builder<'_, 'a> {
         }
     }
 
+    pub(super) fn peel_transparent(&self, mut expr: TirExprId) -> TirExprId {
+        while let lang_ty::tir::TirExpr::Transparent(inner) = self.tir().expr(expr).kind {
+            expr = inner;
+        }
+        expr
+    }
+
     pub(super) fn expr_int_bounds_of(&self, expr: TirExprId) -> Option<(i128, i128)> {
         let node = self.tir().expr(expr);
         if let Some(&b) = self.global.typed.proofs.expr_int_bounds.get(&node.span) {
             return Some(b);
         }
-        self.ty_int_bounds(node.ty.as_ref())
+        if let lang_ty::tir::TirExpr::Lit(Value::Int(n)) = &node.kind {
+            return num_traits::ToPrimitive::to_i128(n).map(|v| (v, v));
+        }
+        self.ty_int_bounds(self.expr_ty(expr).as_ref())
     }
 
     pub(super) fn raw64_int_kind(&self, ty: &Ty) -> Option<crate::StackArrayElem> {
@@ -1233,7 +1270,7 @@ impl<'a> Builder<'_, 'a> {
     }
 
     pub(super) fn raw64_array_elem_expr(&self, expr: TirExprId) -> Option<crate::StackArrayElem> {
-        self.raw64_array_elem_ty(self.tir().expr(expr).ty.as_ref())
+        self.raw64_array_elem_ty(self.expr_ty(expr).as_ref())
     }
 
     pub(super) fn packed_small_int_elem_ty(
@@ -1278,7 +1315,7 @@ impl<'a> Builder<'_, 'a> {
     }
 
     pub(super) fn is_generic_array_expr(&self, expr: TirExprId) -> bool {
-        self.is_generic_array_ty(self.tir().expr(expr).ty.as_ref())
+        self.is_generic_array_ty(self.expr_ty(expr).as_ref())
     }
 
     pub(super) fn sys_buf_elem_kind_ty(&self, ty: Option<&Ty>) -> Option<ops::SysBufElemKind> {
@@ -1289,16 +1326,16 @@ impl<'a> Builder<'_, 'a> {
                 let Some(lang_ty::GenericValue::Type(elem_ty)) = adt.arguments.first() else {
                     return Some(ops::SysBufElemKind::Scalar);
                 };
-                let concrete = self.concrete(elem_ty);
-                if concrete.base_ty() == &Ty::F64 {
+                let unwrapped = self.unwrap_nominal_ty(elem_ty);
+                if unwrapped.base_ty() == &Ty::F64 {
                     return Some(ops::SysBufElemKind::F64);
                 }
-                match self.raw64_int_kind(&concrete) {
+                match self.raw64_int_kind(&unwrapped) {
                     Some(crate::StackArrayElem::U64) => return Some(ops::SysBufElemKind::RawU64),
                     Some(crate::StackArrayElem::I64) => return Some(ops::SysBufElemKind::RawI64),
                     _ => {}
                 }
-                if let Some((fields, false)) = self.unwrap_record_ty(&concrete)
+                if let Ty::Record(fields, false) = unwrapped.base_ty()
                     && !fields.is_empty()
                 {
                     let spec = fields
@@ -1314,7 +1351,7 @@ impl<'a> Builder<'_, 'a> {
     }
 
     pub(super) fn sys_buf_elem_kind_expr(&self, expr: TirExprId) -> Option<ops::SysBufElemKind> {
-        self.sys_buf_elem_kind_ty(self.tir().expr(expr).ty.as_ref())
+        self.sys_buf_elem_kind_ty(self.expr_ty(expr).as_ref())
     }
 
     fn draft(&mut self, operation: DraftOp, arguments: Vec<Register>) -> Register {
@@ -1458,7 +1495,8 @@ impl<'a> Builder<'_, 'a> {
     }
 
     pub(super) fn disarm_consumed_expr(&mut self, expr_id: TirExprId) {
-        let node = self.tir().expr(expr_id);
+        let peeled = self.peel_transparent(expr_id);
+        let node = self.tir().expr(peeled);
         if let lang_ty::tir::TirExpr::Path { def: Some(id), .. } = &node.kind {
             let is_linear = node
                 .ty

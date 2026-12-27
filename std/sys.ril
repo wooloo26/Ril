@@ -118,6 +118,33 @@ pub sub Buf {
     )
     use std/meta
 
+    meta fn is_pure_tag_sum<T>() -> bool {
+        meta match <T> {
+            <_::{ .. }> -> {
+                var all_unit = true
+                recur in(let c, Meta::sum_cases<T>(<T>)) {
+                    if c.arity != 0 {
+                        all_unit = false
+                    }
+                }
+                all_unit
+            }
+            _ -> false
+        }
+    }
+
+    meta fn is_flat_scalar_ty<T>() -> bool {
+        meta match <T> {
+            <_::(let Payload)> -> is_flat_scalar_ty<Payload>()
+            _ ->
+                Meta::is_flat<T>(<T>) &&
+                    ((Meta::type_kind<T>(<T>) == Meta::TypeKind::Primitive &&
+                        Meta::size_of<T>(<T>) <= 8) ||
+                        is_pure_tag_sum<T>() ||
+                        <T> == <()>)
+        }
+    }
+
     meta fn is_flat_record_ty<T>() -> bool {
         meta match <T> {
             <.{ .. }> ->
@@ -136,8 +163,7 @@ pub sub Buf {
                                                 Meta::TypeKind::Primitive &&
                                                 (Meta::size_of<F>(<F>) <= 4 || <F> == <f64> ||
                                                     <F> == <Super::U62>)) ||
-                                                (Meta::type_kind<F>(<F>) == Meta::TypeKind::Sum &&
-                                                    Meta::size_of<F>(<F>) <= 4) ||
+                                                is_pure_tag_sum<F>() ||
                                                 <F> == <()>)
                                         if !f_ok {
                                             ok = false
@@ -154,14 +180,11 @@ pub sub Buf {
         }
     }
 
-    -- Static check accepting packed scalar or flat single-level record element types
-    -- supported by `Sys::Buffer<T>`. Rejects heap-allocated types and pointers.
+    -- Static check accepting packed scalar (including accessible nominal wrappers over
+    -- flat scalars or pure-tag sums) or flat single-level record element types supported
+    -- by `Sys::Buffer<T>`. Rejects heap-allocated types, pointers, and payload sums.
     pub type ElemTarget = \T ->
-        if (Meta::is_flat<T>(<T>) &&
-            ((Meta::type_kind<T>(<T>) == Meta::TypeKind::Primitive && Meta::size_of<T>(<T>) <= 8) ||
-                (Meta::type_kind<T>(<T>) == Meta::TypeKind::Sum && Meta::size_of<T>(<T>) <= 4) ||
-                <T> == <()>)) ||
-            is_flat_record_ty<T>() {
+        if is_flat_scalar_ty<T>() || is_flat_record_ty<T>() {
             true
         } else {
             compile_error_code(
@@ -170,12 +193,7 @@ pub sub Buf {
             )
         }
 
-    fn raw_alloc<T>(
-        count |> Super::U62,
-        init: T,
-        esize |> U32,
-        ekind |> U8,
-    ) -> I64
+    fn raw_alloc<T>(count |> Super::U62, init: T) -> I64
     fn raw_from_handle<T>(handle |> I64, count |> Super::U62) -> Super::Buffer<T> |> LenEq<count>
     fn raw_free(handle |> I64) -> ()
     fn raw_get<T>(handle |> I64, idx |> Super::U62) -> T
@@ -197,53 +215,13 @@ pub sub Buf {
     fn raw_equal(a |> I64, b |> I64) -> bool
     fn raw_resize<T>(handle |> I64, new_len |> Super::U62, fill_val: T) -> bool
 
-    meta fn flat_record_field_count<T>() -> 0..=64 {
-        meta match <T> {
-            <.{ .. }> -> {
-                let n = len(Meta::fields(<T>))
-                if n <= 64 { n } else { 0 }
-            }
-            <_::(let Payload)> -> flat_record_field_count<Payload>()
-            _ -> 0
-        }
-    }
-
-    meta fn elem_size<T>() -> 1..=512 {
-        let rc = flat_record_field_count<T>()
-        if rc > 0 {
-            rc * 8
-        } else {
-            match <T> {
-                <U8> | <I8> -> 1
-                <U16> | <I16> -> 2
-                <U32> | <I32> | <f32> -> 4
-                _ -> 8
-            }
-        }
-    }
-
-    meta fn elem_kind<T>() -> 0..=6 {
-        if flat_record_field_count<T>() > 0 {
-            3
-        } else {
-            match <T> {
-                <I8> | <I16> | <I32> -> 1
-                <f64> -> 2
-                <U64> -> 4
-                <I64> -> 5
-                <f32> -> 6
-                _ -> 0
-            }
-        }
-    }
-
     -- Allocates a zero-GC heap buffer of `n` elements initialized to `init`.
     -- `n == 0` succeeds with zero backing allocation (for example, `SoA<T, 0>`).
     pub fn alloc<T |> ElemTarget>(
         n |> Super::U62,
         init: T,
     ) @alloc -> new !<Super::Buffer<T>, Super::AllocErr> |> LenEq<n> {
-        let h = raw_alloc(n, init, meta elem_size<T>(), meta elem_kind<T>())
+        let h = raw_alloc(n, init)
         if h == 0 {
             return Err(Super::AllocErr::OutOfMemory)
         }
@@ -256,7 +234,7 @@ pub sub Buf {
         n |> Super::U62,
         init: T,
     ) @io @alloc -> Super::Buffer<T> |> LenEq<n> {
-        let h = raw_alloc(n, init, meta elem_size<T>(), meta elem_kind<T>())
+        let h = raw_alloc(n, init)
         if h == 0 {
             Super::exit(12)
         }

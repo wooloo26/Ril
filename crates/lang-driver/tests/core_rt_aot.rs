@@ -717,7 +717,20 @@ fn main() @io -> () {
 #[test]
 fn hardened_sys_buf_f64_proved_ops_bits_and_endian_in_nogc_aot() -> Result<(), String> {
     let source = r#"
+use std/meta
 use std/sys
+
+type Score(sub f64)
+type ByteTag(sub U8)
+type WordId(sub U64)
+type PairF64 = .{ x: f64, y: f64 }
+
+fn read_pair_field(
+    ref buf: Sys::Buffer<PairF64> |> NonEmpty,
+    meta k: str |> Meta::KeyOf<PairF64>,
+) @no(gc, panic, abort, diverge) -> PairF64.(k) {
+    buf[0].(k)
+}
 
 fn check_f64_buf() @io @no(gc, panic, abort, diverge) -> int |> I32 {
     let mut b = Sys::Buf::alloc_or_exit<f64>(4, 1.5)
@@ -775,6 +788,39 @@ fn check_f64_buf() @io @no(gc, panic, abort, diverge) -> int |> I32 {
     defer Sys::Buf::free(nan_buf)
     if Sys::Buf::equal(ref nan_buf, ref nan_buf) {
         return 11
+    }
+    -- Computed meta field projection `buf[0].(k)` in `@no(gc)` AOT (zero GC allocation).
+    let pair_buf = Sys::Buf::alloc_or_exit<PairF64>(1, .{ x: 2.5, y: 7.25 })
+    defer Sys::Buf::free(pair_buf)
+    let py = read_pair_field(ref pair_buf, "y")
+    if py < 7.2 || py > 7.3 {
+        return 12
+    }
+    -- Nominal scalars (`Score(sub f64)`, `ByteTag(sub U8)`, `WordId(sub U64)`) in `@no(gc)` AOT.
+    let mut sb = Sys::Buf::alloc_or_exit<Score>(2, Score::(1.25))
+    defer Sys::Buf::free(sb)
+    sb[1] = Score::(3.5)
+    if sb[1]._ < 3.4 || sb[1]._ > 3.6 {
+        return 13
+    }
+    if !Sys::Buf::resize(mut sb, 3, Score::(4.5)) || len(ref sb) != 3 {
+        return 14
+    }
+    let stail = sb[2]._
+    if stail < 4.4 || stail > 4.6 {
+        return 15
+    }
+    let mut bb = Sys::Buf::alloc_or_exit<ByteTag>(2, ByteTag::(42))
+    defer Sys::Buf::free(bb)
+    bb[0] = ByteTag::(200)
+    if bb[0]._ != 200 || bb[1]._ != 42 {
+        return 16
+    }
+    let mut wb = Sys::Buf::alloc_or_exit<WordId>(1, WordId::(1000000000000))
+    defer Sys::Buf::free(wb)
+    Sys::Buf::fill(mut wb, WordId::(9000000000000))
+    if wb[0]._ != 9000000000000 {
+        return 17
     }
     0
 }
@@ -883,10 +929,16 @@ fn sys_buf_rejects_non_flat_and_nested_elements() {
             ".{ p: .{ x |> U32 } }",
             ".{ p: .{ x: 0 } }",
         ),
+        ("payload sum", "MaybeU8", "MaybeU8::None"),
     ] {
         let source = format!(
             r#"
 use std/sys
+
+type MaybeU8 {{
+    None
+    Some(U8)
+}}
 
 fn main() @io -> () {{
     let b = Sys::Buf::alloc_or_exit<{ty_arg}>(4, {init_val})
@@ -907,6 +959,68 @@ fn main() @io -> () {{
             checked.result.diagnostics
         );
     }
+}
+
+#[test]
+fn cross_file_type_fn_calling_generic_meta_fn_independent_of_file_order() {
+    // `a_main.ril` sorts alphabetically before `z_pred.ril`, exercising uncached
+    // cross-file `meta fn` generic argument resolution (explicit `<T>` and inferred `<T>`).
+    let a_main = r#"
+use pkg/z_pred
+
+type Pt = .{ a |> U32, b |> U32 }
+
+fn accept_explicit<T |> ZPred::IsFlatRecord>(x: T) -> T {
+    x
+}
+
+fn accept_inferred<T |> ZPred::IsFlatRecordInferred>(x: T) -> T {
+    x
+}
+
+fn main() -> () {
+    let p: Pt = .{ a: 1, b: 2 }
+    let _ = accept_explicit(p)
+    let _ = accept_inferred(p)
+}
+"#;
+    let z_pred = r#"
+use std/meta
+
+pub meta fn is_rec_explicit<U>() -> bool {
+    meta match <U> {
+        <.{ .. }> -> Meta::is_flat<U>(<U>)
+        _ -> false
+    }
+}
+
+pub meta fn is_rec_inferred<U>(t: Type<U>) -> bool {
+    meta match t {
+        <.{ .. }> -> Meta::is_flat<U>(<U>)
+        _ -> false
+    }
+}
+
+pub type IsFlatRecord = \T -> is_rec_explicit<T>()
+
+pub type IsFlatRecordInferred = \T -> is_rec_inferred(<T>)
+"#;
+    let mut pkg = VirtualPackage::new(Unit::Bin);
+    pkg.entry = std::path::PathBuf::from("pkg/a_main.ril");
+    pkg.insert(
+        std::path::PathBuf::from("pkg/a_main.ril"),
+        a_main.as_bytes().to_vec(),
+    );
+    pkg.insert(
+        std::path::PathBuf::from("pkg/z_pred.ril"),
+        z_pred.as_bytes().to_vec(),
+    );
+    let checked = Driver.check(&pkg, Stage::Access);
+    assert!(
+        checked.result.diagnostics.is_empty(),
+        "expected cross-file generic meta fn in type lambda to succeed regardless of file order, got: {:?}",
+        checked.result.diagnostics
+    );
 }
 
 #[test]

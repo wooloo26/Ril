@@ -259,6 +259,7 @@ pub enum TirExpr {
         op: TirUnaryOp,
         value: TirExprId,
     },
+    Transparent(TirExprId),
     Binary {
         op: TirBinaryOp,
         left: TirExprId,

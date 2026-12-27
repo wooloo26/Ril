@@ -162,6 +162,7 @@ impl<'a> Builder<'_, 'a> {
                     Ok(self.unit())
                 }
             }
+            TirExpr::Transparent(inner) => self.expr(*inner),
             TirExpr::Unary {
                 op: TirUnaryOp::Neg,
                 value: val_id,
@@ -676,13 +677,19 @@ impl<'a> Builder<'_, 'a> {
                                         _ => None,
                                     })
                             })
+                            .or_else(|| {
+                                self.static_expr(*key_expr).and_then(|v| match v {
+                                    Value::Str(s) => Some(s),
+                                    _ => None,
+                                })
+                            })
                     }
                     TirMember::Index(_) => None,
                 };
                 // Direct field projection on `Sys::Buffer<FlatRecord>` (`buf[i].x`, `buf[i]._.x`,
                 // and `buf[i].(f.key)`) loads only the requested word with zero record allocation.
                 if let Some(ref name) = static_field_name {
-                    let direct_index = match &self.tir().expr(*base).kind {
+                    let direct_index = match &self.tir().expr(self.peel_transparent(*base)).kind {
                         TirExpr::Index {
                             base: buf_expr,
                             index,
@@ -692,7 +699,7 @@ impl<'a> Builder<'_, 'a> {
                                 .iter()
                                 .all(|s| matches!(s, lang_ty::tir::TirNavStep::Raw { .. })) =>
                         {
-                            match &self.tir().expr(*inner).kind {
+                            match &self.tir().expr(self.peel_transparent(*inner)).kind {
                                 TirExpr::Index {
                                     base: buf_expr,
                                     index,
@@ -722,22 +729,27 @@ impl<'a> Builder<'_, 'a> {
                             .runtime(RuntimeOp::SysBufGetWord, vec![buf_reg, idx_reg, word_idx]));
                     }
                 }
-                let base_ty = self.tir().expr(*base).ty.as_ref();
-                let resolved_base_ty = if base_ty.and_then(|t| self.unwrap_record_ty(t)).is_some() {
+                let base_ty = self.expr_ty(*base);
+                let resolved_base_ty = if base_ty
+                    .as_ref()
+                    .and_then(|t| self.unwrap_record_ty(t))
+                    .is_some()
+                {
                     base_ty
                 } else if let TirExpr::Navigate { base: inner, steps } =
-                    &self.tir().expr(*base).kind
+                    &self.tir().expr(self.peel_transparent(*base)).kind
                     && steps
                         .iter()
                         .all(|s| matches!(s, lang_ty::tir::TirNavStep::Raw { .. }))
                 {
-                    self.tir().expr(*inner).ty.as_ref()
+                    self.expr_ty(*inner)
                 } else {
                     base_ty
                 };
                 let base_reg = self.collection(*base)?;
                 if let Some(name) = static_field_name
-                    && let Some((slot, is_f64)) = self.record_field_info(resolved_base_ty, &name)
+                    && let Some((slot, is_f64)) =
+                        self.record_field_info(resolved_base_ty.as_ref(), &name)
                 {
                     let idx = self.instruction(Instruction::RawU64(slot as u64));
                     if is_f64 {
@@ -745,8 +757,9 @@ impl<'a> Builder<'_, 'a> {
                         return Ok(self.instruction(Instruction::BoxF64(raw)));
                     }
                     let res = self.runtime(RuntimeOp::RecordGet, vec![base_reg, idx]);
-                    if let Some((fields, false)) =
-                        resolved_base_ty.and_then(|t| self.unwrap_record_ty(t))
+                    if let Some((fields, false)) = resolved_base_ty
+                        .as_ref()
+                        .and_then(|t| self.unwrap_record_ty(t))
                         && let Some(member) = fields.get(&name)
                     {
                         const SMALL_MIN: i128 = -(1i128 << 62);
@@ -1003,21 +1016,33 @@ impl<'a> Builder<'_, 'a> {
         result
     }
 
+    pub(super) fn unwrap_nominal_ty(&self, ty: &Ty) -> Ty {
+        let mut current = self.concrete(ty);
+        for _ in 0..16 {
+            let base = current.base_ty().clone();
+            match base {
+                Ty::Adt(adt) if adt.kind == lang_ty::AdtKind::Nominal => {
+                    if self.global.typed.hir.unit_constructor(adt.definition) {
+                        return Ty::Unit;
+                    }
+                    let Some(inner) = self.global.typed.nominal_layout(&adt) else {
+                        break;
+                    };
+                    current = self.concrete(&inner);
+                }
+                _ => break,
+            }
+        }
+        current
+    }
+
     pub(super) fn unwrap_record_ty(
         &self,
         ty: &Ty,
     ) -> Option<(BTreeMap<String, lang_ty::Member>, bool)> {
-        let mut concrete = self.concrete(ty).base_ty().clone();
-        let mut depth = 0usize;
-        loop {
-            match concrete {
-                Ty::Adt(adt) if adt.kind == lang_ty::AdtKind::Nominal && depth < 16 => {
-                    depth += 1;
-                    concrete = self.global.typed.nominal_layout(&adt)?.base_ty().clone();
-                }
-                Ty::Record(fields, open) => return Some((fields, open)),
-                _ => return None,
-            }
+        match self.unwrap_nominal_ty(ty).base_ty().clone() {
+            Ty::Record(fields, open) => Some((fields, open)),
+            _ => None,
         }
     }
 

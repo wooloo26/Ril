@@ -279,10 +279,22 @@ impl<'a> Collector<'a> {
             }
             Expr::Raw { base, .. } => self.walk_expr(ctx, *base, all_fns),
             Expr::Member { base, member, safe } => {
-                // Direct field projection `buf[i].x` / `buf[i]._.ax` on `Sys::Buffer<FlatRecord>`
-                // reads only the single field word without allocating an intermediate record.
+                // Direct field projection `buf[i].x` / `buf[i]._.ax` / `buf[i].(k)` on
+                // `Sys::Buffer<FlatRecord>` reads only the single field word without allocating
+                // an intermediate record. Reject tuple integer computed indices (`buf[i].(0)`).
                 let mut direct_sys_buf_field = false;
-                if !*safe && matches!(member, lang_syntax::syntax::Member::Name(_)) {
+                let is_static_record_member = match member {
+                    lang_syntax::syntax::Member::Name(_) => true,
+                    lang_syntax::syntax::Member::Computed(idx) => !matches!(
+                        self.program
+                            .types
+                            .get(&self.ast(ctx.file).expr(*idx).span)
+                            .map(Ty::erased_base),
+                        Some(Ty::Int)
+                    ),
+                    lang_syntax::syntax::Member::Index(_) => false,
+                };
+                if !*safe && is_static_record_member {
                     let mut inner = *base;
                     while let Expr::Raw {
                         base: next,

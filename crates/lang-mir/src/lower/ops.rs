@@ -38,6 +38,7 @@ impl Builder<'_, '_> {
         proved_small_shift: bool,
         span: Span,
     ) -> Result<Register> {
+        let left = self.peel_transparent(left);
         let node = self.tir().expr(left);
         let target = match &node.kind {
             TirExpr::Path { def, .. } => {
@@ -46,10 +47,10 @@ impl Builder<'_, '_> {
                 Destination::Local(slot)
             }
             TirExpr::Member { base, member } => {
-                let base_ty = self.tir().expr(*base).ty.as_ref();
+                let base_ty = self.expr_ty(*base);
                 let base_reg = self.expr(*base)?;
                 if let TirMember::Name(name) = member
-                    && let Some((slot, is_f64)) = self.record_field_info(base_ty, name)
+                    && let Some((slot, is_f64)) = self.record_field_info(base_ty.as_ref(), name)
                 {
                     Destination::RecordField(base_reg, slot, is_f64)
                 } else {
@@ -71,11 +72,19 @@ impl Builder<'_, '_> {
                         && let SysBufElemKind::FlatRecord(ref field_spec) = kind
                     {
                         let mut rhs_inner = right;
-                        while let TirExpr::Wrap { args, .. } = &self.tir().expr(rhs_inner).kind {
-                            if let [single] = args.as_slice() {
-                                rhs_inner = *single;
-                            } else {
-                                break;
+                        loop {
+                            match &self.tir().expr(rhs_inner).kind {
+                                TirExpr::Wrap { args, .. } => {
+                                    if let [single] = args.as_slice() {
+                                        rhs_inner = *single;
+                                    } else {
+                                        break;
+                                    }
+                                }
+                                TirExpr::Transparent(inner) => {
+                                    rhs_inner = *inner;
+                                }
+                                _ => break,
                             }
                         }
                         if let TirExpr::Record {
@@ -447,11 +456,8 @@ impl Builder<'_, '_> {
         let is_f32 = self.is_f32_expr(left);
         let is_f64 = self.is_f64_expr(left);
         let left_is_int = self
-            .tir()
-            .expr(left)
-            .ty
-            .as_ref()
-            .is_some_and(|t| self.concrete(t).erased_base() == Ty::Int);
+            .expr_ty(left)
+            .is_some_and(|t| t.erased_base() == Ty::Int);
         let left_bounds = self.expr_int_bounds_of(left);
         let right_bounds = self.expr_int_bounds_of(right);
         let res_bounds = self.global.typed.proofs.expr_int_bounds.get(&span).copied();
@@ -1022,6 +1028,12 @@ impl Builder<'_, '_> {
                                             _ => None,
                                         })
                                 })
+                                .or_else(|| {
+                                    self.static_expr(*key_expr).and_then(|v| match v {
+                                        Value::Str(s) => Some(s),
+                                        _ => None,
+                                    })
+                                })
                         }
                         TirMember::Index(_) => None,
                     };
@@ -1177,6 +1189,7 @@ impl Builder<'_, '_> {
         }
         match &node.kind {
             TirExpr::Lit(val) => Some(val.clone()),
+            TirExpr::Transparent(inner) => self.static_expr(*inner),
             TirExpr::Binary {
                 op: op @ (TirBinaryOp::Eq | TirBinaryOp::Ne),
                 left,

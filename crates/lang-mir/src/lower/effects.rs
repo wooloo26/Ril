@@ -114,6 +114,7 @@ impl<'a> Builder<'_, 'a> {
         let tir = self.tir();
         let node = tir.expr(expr_id);
         match &node.kind {
+            TirExpr::Transparent(inner) => self.expr_is_strictly_tail_resumptive(*inner, k_id),
             TirExpr::Call { callee, args } => {
                 if let TirExpr::Path { def: Some(def), .. } = &tir.expr(*callee).kind
                     && self.global.typed.hir.intrinsic(*def) == Some(lang_hir::Intrinsic::ResumeCtl)

@@ -101,7 +101,7 @@ impl Builder<'_, '_> {
             };
             if let TirExpr::Path {
                 def: Some(k_id), ..
-            } = &self.tir().expr(k_arg.value).kind
+            } = &self.tir().expr(self.peel_transparent(k_arg.value)).kind
                 && self.tail_resume_k == Some(*k_id)
             {
                 let val = match args.get(1) {
@@ -707,53 +707,82 @@ impl Builder<'_, '_> {
                 };
                 return Ok(self.runtime(RuntimeOp::Raw64ArrayPush, vec![*arr, raw]));
             }
-            (RuntimeOp::SysBufAlloc, [count, init, elem_size, elem_kind]) => {
-                let init_ty = args
+            (RuntimeOp::SysBufAlloc, [count, init]) => {
+                let unwrapped = args
                     .get(1)
-                    .and_then(|a| self.tir().expr(a.value).ty.as_ref())
-                    .map(|t| self.concrete(t));
-                if init_ty.as_ref().is_some_and(|t| t.erased_base() == Ty::F64) {
+                    .and_then(|a| self.expr_ty(a.value))
+                    .map(|t| self.unwrap_nominal_ty(&t));
+                if unwrapped
+                    .as_ref()
+                    .is_some_and(|t| t.erased_base() == Ty::F64)
+                {
                     let raw = self.instruction(Instruction::UnboxF64(*init));
                     return Ok(self.runtime(RuntimeOp::SysBufAllocF64, vec![*count, raw]));
                 }
-                if let Some(kind) = init_ty.as_ref().and_then(|t| self.raw64_int_kind(t)) {
-                    let raw = match kind {
+                if let Some(kind) = unwrapped.as_ref().and_then(|t| self.raw64_int_kind(t)) {
+                    let (raw, ekind) = match kind {
                         crate::StackArrayElem::I64 => {
-                            self.instruction(Instruction::UnboxI64(*init))
+                            (self.instruction(Instruction::UnboxI64(*init)), 5i64)
                         }
-                        _ => self.instruction(Instruction::UnboxU64(*init)),
+                        _ => (self.instruction(Instruction::UnboxU64(*init)), 4i64),
                     };
+                    let size_reg = self.instruction(Instruction::ConstSmallInt(8));
+                    let kind_reg = self.instruction(Instruction::ConstSmallInt(ekind));
                     return Ok(self.runtime(
                         RuntimeOp::SysBufAlloc,
-                        vec![*count, raw, *elem_size, *elem_kind],
+                        vec![*count, raw, size_reg, kind_reg],
                     ));
                 }
-                if let Some(ref ty) = init_ty
-                    && let Some((fields, false)) = self.unwrap_record_ty(ty)
-                    && !fields.is_empty()
-                    && fields.len() <= 64
-                {
-                    let size_reg =
-                        self.instruction(Instruction::ConstSmallInt((fields.len() * 8) as i64));
-                    let kind_reg = self.instruction(Instruction::ConstSmallInt(3));
-                    return Ok(self.runtime(
-                        RuntimeOp::SysBufAlloc,
-                        vec![*count, *init, size_reg, kind_reg],
-                    ));
-                }
+                let (esize, ekind): (i64, i64) = match unwrapped.as_ref() {
+                    Some(t) if t.erased_base() == Ty::F32 => (4, 6),
+                    Some(t) => match t.base_ty() {
+                        Ty::Record(fields, false) if !fields.is_empty() && fields.len() <= 64 => {
+                            ((fields.len() * 8) as i64, 3)
+                        }
+                        _ => match self.ty_int_bounds(Some(t)) {
+                            Some((lo, hi)) if lo >= 0 && hi <= i128::from(u8::MAX) => (1, 0),
+                            Some((lo, hi))
+                                if lo >= i128::from(i8::MIN) && hi <= i128::from(i8::MAX) =>
+                            {
+                                (1, 1)
+                            }
+                            Some((lo, hi)) if lo >= 0 && hi <= i128::from(u16::MAX) => (2, 0),
+                            Some((lo, hi))
+                                if lo >= i128::from(i16::MIN) && hi <= i128::from(i16::MAX) =>
+                            {
+                                (2, 1)
+                            }
+                            Some((lo, hi)) if lo >= 0 && hi <= i128::from(u32::MAX) => (4, 0),
+                            Some((lo, hi))
+                                if lo >= i128::from(i32::MIN) && hi <= i128::from(i32::MAX) =>
+                            {
+                                (4, 1)
+                            }
+                            _ => (8, 0),
+                        },
+                    },
+                    None => (8, 0),
+                };
+                let size_reg = self.instruction(Instruction::ConstSmallInt(esize));
+                let kind_reg = self.instruction(Instruction::ConstSmallInt(ekind));
+                return Ok(self.runtime(
+                    RuntimeOp::SysBufAlloc,
+                    vec![*count, *init, size_reg, kind_reg],
+                ));
             }
             (RuntimeOp::SysBufEqual, [a_handle, b_handle]) => {
                 let mut f64_mask: u64 = 0;
                 if let Some(arg0) = args.first() {
-                    let buf_expr = match &self.tir().expr(arg0.value).kind {
+                    let peeled = self.peel_transparent(arg0.value);
+                    let buf_expr = match &self.tir().expr(peeled).kind {
                         TirExpr::Navigate { base, steps }
                             if steps
                                 .iter()
                                 .all(|s| matches!(s, lang_ty::tir::TirNavStep::Raw { .. })) =>
                         {
-                            *base
+                            self.peel_transparent(*base)
                         }
-                        _ => arg0.value,
+                        _ => peeled,
                     };
                     if let Some(super::ops::SysBufElemKind::FlatRecord(fields)) =
                         self.sys_buf_elem_kind_expr(buf_expr)
@@ -773,8 +802,8 @@ impl Builder<'_, '_> {
             (RuntimeOp::SysBufFill, [handle, val]) => {
                 let val_ty = args
                     .get(1)
-                    .and_then(|a| self.tir().expr(a.value).ty.as_ref())
-                    .map(|t| self.concrete(t));
+                    .and_then(|a| self.expr_ty(a.value))
+                    .map(|t| self.unwrap_nominal_ty(&t));
                 if val_ty.as_ref().is_some_and(|t| t.erased_base() == Ty::F64) {
                     let raw = self.instruction(Instruction::UnboxF64(*val));
                     return Ok(self.runtime(RuntimeOp::SysBufFillF64, vec![*handle, raw]));
@@ -790,8 +819,8 @@ impl Builder<'_, '_> {
             (RuntimeOp::SysBufResize, [handle, new_len, fill]) => {
                 let fill_ty = args
                     .get(2)
-                    .and_then(|a| self.tir().expr(a.value).ty.as_ref())
-                    .map(|t| self.concrete(t));
+                    .and_then(|a| self.expr_ty(a.value))
+                    .map(|t| self.unwrap_nominal_ty(&t));
                 if fill_ty.as_ref().is_some_and(|t| t.erased_base() == Ty::F64) {
                     let raw = self.instruction(Instruction::UnboxF64(*fill));
                     return Ok(
@@ -1856,6 +1885,7 @@ impl Builder<'_, '_> {
             }
         }
         match &node.kind {
+            TirExpr::Transparent(inner) => self.tir_expr_flat_sret_bytes(*inner),
             TirExpr::Block { stmts, .. } => {
                 let last = *stmts.last()?;
                 let super::TirStmt::Expr(tail) = &self.tir().stmt(last).kind else {
