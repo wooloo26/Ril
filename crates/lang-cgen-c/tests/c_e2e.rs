@@ -3932,11 +3932,11 @@ fn tim2_isr() @Sync @no(Eff::Unbounded) -> () {
     let _ = Sys::Static::fetch_add(tick_cnt, 1)
     let _ = Sys::Static::fetch_add(flag_u8, 3)
     let _ = Sys::Static::fetch_add(delta_i32, 3)
-    Sys::Static::with_critical(cfg_cell, \mut c -> {
+    Sys::Static::lock(cfg_cell, \mut c -> {
         if c.kp < 1000 {
             c.kp = c.kp + 5
         }
-        -- Nested critical section inside `with_critical` exercises reentrant IRQ masking.
+        -- Nested critical section inside `lock` exercises reentrant IRQ masking.
         let _ = Sys::Static::ring_push(uart_rx, 0x5A)
         ()
     })
@@ -3986,10 +3986,10 @@ pub fn run_mcu_checks() @Sync @no(Eff::Unbounded) -> U32 {
     let ticks = Sys::Static::load(tick_cnt)
     let wrapped_u8 = Sys::Static::load(flag_u8)
     let signed_i32 = Sys::Static::load(delta_i32)
-    let snap = Sys::Static::get_critical(cfg_cell)
-    let old_bias = Sys::Static::get_critical(bias_cell)
-    Sys::Static::set_critical(bias_cell, -12)
-    let new_bias = Sys::Static::get_critical(bias_cell)
+    let snap = Sys::Static::get(cfg_cell)
+    let old_bias = Sys::Static::get(bias_cell)
+    Sys::Static::set(bias_cell, -12)
+    let new_bias = Sys::Static::get(bias_cell)
     let rlen_before = Sys::Static::ring_len(uart_rx)
     let popped = match Sys::Static::ring_pop(uart_rx) {
         Some(b) -> b

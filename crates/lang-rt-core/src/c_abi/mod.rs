@@ -226,8 +226,8 @@ pub extern "C" fn lrt_sys_buf_copy_within(
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn lrt_sys_buf_equal(_rt: *mut CoreRuntime, a: u64, b: u64) -> u64 {
-    sys_buf_equal(a, b)
+pub extern "C" fn lrt_sys_buf_equal(_rt: *mut CoreRuntime, a: u64, b: u64, f64_mask: u64) -> u64 {
+    sys_buf_equal(a, b, f64_mask)
 }
 
 #[unsafe(no_mangle)]

@@ -50,7 +50,7 @@ static void test_pipe_fd_read_write_poll_and_random(void) {
         ril_sys_read_buf(&rt, ril_tag_int(fds[0]), rbuf, ril_tag_int(0), ril_tag_int(4))
     );
     ASSERT_EQ_I64(nr, 4);
-    ASSERT_EQ_U64(ril_sys_buf_equal(&rt, wbuf, rbuf), RIL_TAG_TRUE);
+    ASSERT_EQ_U64(ril_sys_buf_equal(&rt, wbuf, rbuf, 0u), RIL_TAG_TRUE);
 
     ASSERT_EQ_I64(ril_untag_int(ril_sys_fd_close(&rt, ril_tag_int(fds[0]))), 0);
     ASSERT_EQ_I64(ril_untag_int(ril_sys_fd_close(&rt, ril_tag_int(fds[1]))), 0);

@@ -192,17 +192,17 @@ impl Builder<'_, '_> {
         if intrinsic == Some(Intrinsic::StaticWithCritical)
             && let [cell_arg, body_arg] = args
         {
-            return self.lower_static_with_critical(cell_arg.value, body_arg.value, span);
+            return self.lower_static_lock(cell_arg.value, body_arg.value, span);
         }
         if intrinsic == Some(Intrinsic::StaticGetCritical)
             && let [cell_arg] = args
         {
-            return self.lower_static_get_critical(id, cell_arg.value, span);
+            return self.lower_static_get(id, cell_arg.value, span);
         }
         if intrinsic == Some(Intrinsic::StaticSetCritical)
             && let [cell_arg, val_arg] = args
         {
-            return self.lower_static_set_critical(id, cell_arg.value, val_arg.value, args, span);
+            return self.lower_static_set(id, cell_arg.value, val_arg.value, args, span);
         }
         if matches!(
             intrinsic,
@@ -728,6 +728,47 @@ impl Builder<'_, '_> {
                         vec![*count, raw, *elem_size, *elem_kind],
                     ));
                 }
+                if let Some(ref ty) = init_ty
+                    && let Some((fields, false)) = self.unwrap_record_ty(ty)
+                    && !fields.is_empty()
+                    && fields.len() <= 64
+                {
+                    let size_reg =
+                        self.instruction(Instruction::ConstSmallInt((fields.len() * 8) as i64));
+                    let kind_reg = self.instruction(Instruction::ConstSmallInt(3));
+                    return Ok(self.runtime(
+                        RuntimeOp::SysBufAlloc,
+                        vec![*count, *init, size_reg, kind_reg],
+                    ));
+                }
+            }
+            (RuntimeOp::SysBufEqual, [a_handle, b_handle]) => {
+                let mut f64_mask: u64 = 0;
+                if let Some(arg0) = args.first() {
+                    let buf_expr = match &self.tir().expr(arg0.value).kind {
+                        TirExpr::Navigate { base, steps }
+                            if steps
+                                .iter()
+                                .all(|s| matches!(s, lang_ty::tir::TirNavStep::Raw { .. })) =>
+                        {
+                            *base
+                        }
+                        _ => arg0.value,
+                    };
+                    if let Some(super::ops::SysBufElemKind::FlatRecord(fields)) =
+                        self.sys_buf_elem_kind_expr(buf_expr)
+                    {
+                        for (slot, (_, is_f64)) in fields.iter().enumerate() {
+                            if *is_f64 && slot < 64 {
+                                f64_mask |= 1u64 << slot;
+                            }
+                        }
+                    }
+                }
+                let mask_reg = self.instruction(Instruction::RawU64(f64_mask));
+                return Ok(
+                    self.runtime(RuntimeOp::SysBufEqual, vec![*a_handle, *b_handle, mask_reg])
+                );
             }
             (RuntimeOp::SysBufFill, [handle, val]) => {
                 let val_ty = args
@@ -1684,7 +1725,7 @@ impl Builder<'_, '_> {
         Ok(Some(idx))
     }
 
-    fn lower_static_with_critical(
+    fn lower_static_lock(
         &mut self,
         cell_expr: TirExprId,
         body_expr: TirExprId,
@@ -1701,7 +1742,7 @@ impl Builder<'_, '_> {
         Ok(res)
     }
 
-    fn lower_static_get_critical(
+    fn lower_static_get(
         &mut self,
         callee_id: DefinitionId,
         cell_expr: TirExprId,
@@ -1751,7 +1792,7 @@ impl Builder<'_, '_> {
         Ok(raw)
     }
 
-    fn lower_static_set_critical(
+    fn lower_static_set(
         &mut self,
         callee_id: DefinitionId,
         cell_expr: TirExprId,

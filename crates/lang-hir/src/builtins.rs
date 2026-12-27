@@ -1685,7 +1685,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Sys::Static",
-            "with_critical",
+            "lock",
             Runtime,
             None,
             Some(StaticWithCritical),
@@ -1693,7 +1693,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Sys::Static",
-            "get_critical",
+            "get",
             Runtime,
             None,
             Some(StaticGetCritical),
@@ -1701,7 +1701,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Sys::Static",
-            "set_critical",
+            "set",
             Runtime,
             None,
             Some(StaticSetCritical),

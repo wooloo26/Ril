@@ -980,3 +980,81 @@ fn test_sync_channel_and_watch_cross_pool_host_interop() @io -> () {
     Testing::eq(a + b, 334)
     Testing::eq(Conc::await(obs), 777)
 }
+
+type FloatPair = .{ x: f64, y: f64 }
+
+type NominalFloatPair(sub .{ x: f64, y: f64 })
+
+type MixedFloat32Rec = .{ f: f32, n: U32 }
+
+meta(Testing::Test)
+fn test_sys_buf_equal_ieee754_float_records() -> () {
+    let nan = 0.0 / 0.0
+    let neg_zero = -0.0
+
+    -- Structural flat record with f64 fields: +0.0 == -0.0 is true, NaN == NaN is false.
+    let Ok(a1) = Sys::Buf::alloc<FloatPair>(2, FloatPair.{ x: 0.0, y: 1.5 }) else {
+        panic("alloc a1")
+    }
+    defer Sys::Buf::free(a1)
+    let Ok(b1) = Sys::Buf::alloc<FloatPair>(2, FloatPair.{ x: neg_zero, y: 1.5 }) else {
+        panic("alloc b1")
+    }
+    defer Sys::Buf::free(b1)
+    Testing::eq(Sys::Buf::equal(ref a1, ref b1), true)
+
+    let Ok(na1) = Sys::Buf::alloc<FloatPair>(1, FloatPair.{ x: nan, y: 2.0 }) else {
+        panic("alloc na1")
+    }
+    defer Sys::Buf::free(na1)
+    let Ok(nb1) = Sys::Buf::alloc<FloatPair>(1, FloatPair.{ x: nan, y: 2.0 }) else {
+        panic("alloc nb1")
+    }
+    defer Sys::Buf::free(nb1)
+    Testing::eq(Sys::Buf::equal(ref na1, ref nb1), false)
+
+    -- Nominal sub-wrapped flat record with f64 fields.
+    let Ok(p1) = Sys::Buf::alloc<NominalFloatPair>(
+        1,
+        NominalFloatPair::(.{ x: 0.0, y: 3.0 }),
+    ) else {
+        panic("alloc p1")
+    }
+    defer Sys::Buf::free(p1)
+    let Ok(p2) = Sys::Buf::alloc<NominalFloatPair>(
+        1,
+        NominalFloatPair::(.{ x: neg_zero, y: 3.0 }),
+    ) else {
+        panic("alloc p2")
+    }
+    defer Sys::Buf::free(p2)
+    Testing::eq(Sys::Buf::equal(ref p1, ref p2), true)
+
+    let Ok(np1) = Sys::Buf::alloc<NominalFloatPair>(
+        1,
+        NominalFloatPair::(.{ x: nan, y: 3.0 }),
+    ) else {
+        panic("alloc np1")
+    }
+    defer Sys::Buf::free(np1)
+    Testing::eq(Sys::Buf::equal(ref np1, ref np1), false)
+
+    -- Flat record with f32 + integer fields.
+    let z32: f32 = 0.0
+    let nz32: f32 = -0.0
+    let nan32: f32 = z32 / z32
+    let Ok(m1) = Sys::Buf::alloc<MixedFloat32Rec>(1, MixedFloat32Rec.{ f: z32, n: 7 }) else {
+        panic("alloc m1")
+    }
+    defer Sys::Buf::free(m1)
+    let Ok(m2) = Sys::Buf::alloc<MixedFloat32Rec>(1, MixedFloat32Rec.{ f: nz32, n: 7 }) else {
+        panic("alloc m2")
+    }
+    defer Sys::Buf::free(m2)
+    Testing::eq(Sys::Buf::equal(ref m1, ref m2), true)
+    let Ok(mn) = Sys::Buf::alloc<MixedFloat32Rec>(1, MixedFloat32Rec.{ f: nan32, n: 7 }) else {
+        panic("alloc mn")
+    }
+    defer Sys::Buf::free(mn)
+    Testing::eq(Sys::Buf::equal(ref mn, ref mn), false)
+}

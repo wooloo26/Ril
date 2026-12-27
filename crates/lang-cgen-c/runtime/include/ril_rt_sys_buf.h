@@ -357,7 +357,12 @@ static inline uint64_t ril_sys_buf_copy_within(
     return ril_sys_buf_copy_from(rt, handle, dst_off_v, handle, src_off_v, count_v);
 }
 
-static inline uint64_t ril_sys_buf_equal(RilCoreRuntime *rt, uint64_t a_h, uint64_t b_h) {
+static inline uint64_t ril_sys_buf_equal(
+    RilCoreRuntime *rt,
+    uint64_t a_h,
+    uint64_t b_h,
+    uint64_t f64_mask
+) {
     (void)rt;
     RilSysBufHeader *a = (RilSysBufHeader *)ril_decode_ptr(a_h);
     RilSysBufHeader *b = (RilSysBufHeader *)ril_decode_ptr(b_h);
@@ -386,6 +391,30 @@ static inline uint64_t ril_sys_buf_equal(RilCoreRuntime *rt, uint64_t a_h, uint6
         for (size_t i = 0; i < a->len; i++) {
             if (!(fa[i] == fb[i])) {
                 return RIL_TAG_FALSE;
+            }
+        }
+        return RIL_TAG_TRUE;
+    }
+    if (a->elem_kind == 3u) {
+        size_t words = (size_t)a->elem_size / 8u;
+        const uint64_t *wa = (const uint64_t *)(const void *)a->ptr;
+        const uint64_t *wb = (const uint64_t *)(const void *)b->ptr;
+        for (size_t i = 0; i < a->len; i++) {
+            size_t base = i * words;
+            for (size_t w = 0; w < words; w++) {
+                uint64_t va = wa[base + w];
+                uint64_t vb = wb[base + w];
+                if (w < 64u && ((f64_mask >> w) & UINT64_C(1)) != UINT64_C(0)) {
+                    if (!(ril_u64_to_f64(va) == ril_u64_to_f64(vb))) {
+                        return RIL_TAG_FALSE;
+                    }
+                } else if (ril_is_f32(va) && ril_is_f32(vb)) {
+                    if (!(ril_untag_f32(va) == ril_untag_f32(vb))) {
+                        return RIL_TAG_FALSE;
+                    }
+                } else if (va != vb) {
+                    return RIL_TAG_FALSE;
+                }
             }
         }
         return RIL_TAG_TRUE;

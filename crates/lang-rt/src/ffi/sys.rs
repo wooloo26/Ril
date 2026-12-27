@@ -123,8 +123,8 @@ crate::__define_runtime_functions! {
             handle.0, src_off.0, dst_off.0, count.0,
         ))
     }
-    fn lrt_sys_buf_equal(_rt, a: Value, b: Value) -> Value {
-        Value(lang_rt_core::sys_buf_equal(a.0, b.0))
+    fn lrt_sys_buf_equal(_rt, a: Value, b: Value, f64_mask: u64) -> Value {
+        Value(lang_rt_core::sys_buf_equal(a.0, b.0, f64_mask))
     }
     fn lrt_sys_buf_resize(_rt, handle: Value, new_len: Value, fill: Value) -> Value {
         Value(lang_rt_core::sys_buf_resize(handle.0, new_len.0, fill.0))

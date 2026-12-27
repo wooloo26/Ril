@@ -762,6 +762,20 @@ fn check_f64_buf() @io @no(gc, panic, abort, diverge) -> int |> I32 {
     if tail < 8.9 || tail > 9.1 {
         return 9
     }
+    -- Flat record with f64 fields in `@no(gc)` AOT: IEEE-754 (+0.0 == -0.0, NaN != NaN)
+    let zero_pos = Sys::Buf::alloc_or_exit<.{ x: f64, y: f64 }>(1, .{ x: 0.0, y: 1.0 })
+    defer Sys::Buf::free(zero_pos)
+    let zero_neg = Sys::Buf::alloc_or_exit<.{ x: f64, y: f64 }>(1, .{ x: -0.0, y: 1.0 })
+    defer Sys::Buf::free(zero_neg)
+    if !Sys::Buf::equal(ref zero_pos, ref zero_neg) {
+        return 10
+    }
+    let nan_v = 0.0 / 0.0
+    let nan_buf = Sys::Buf::alloc_or_exit<.{ x: f64, y: f64 }>(1, .{ x: nan_v, y: 1.0 })
+    defer Sys::Buf::free(nan_buf)
+    if Sys::Buf::equal(ref nan_buf, ref nan_buf) {
+        return 11
+    }
     0
 }
 
@@ -3592,7 +3606,7 @@ fn main() @io -> () {
     let _ = Sys::Static::fetch_add(g_u8, 3)
     let _ = Sys::Static::fetch_add(g_u32, 5)
     let _ = Sys::Static::fetch_sub(g_i32, 6)
-    Sys::Static::with_critical(g_state, \mut s -> {
+    Sys::Static::lock(g_state, \mut s -> {
         if s.count < 1000 {
             s.count = s.count + 9
         }
@@ -3600,10 +3614,10 @@ fn main() @io -> () {
         let _ = Sys::Static::ring_push(g_ring, 88)
         ()
     })
-    let st = Sys::Static::get_critical(g_state)
-    let old_sc = Sys::Static::get_critical(g_scalar)
-    Sys::Static::set_critical(g_scalar, 123)
-    let new_sc = Sys::Static::get_critical(g_scalar)
+    let st = Sys::Static::get(g_state)
+    let old_sc = Sys::Static::get(g_scalar)
+    Sys::Static::set(g_scalar, 123)
+    let new_sc = Sys::Static::get(g_scalar)
     let r1 = Sys::Static::ring_pop(g_ring) ?? 0
     let r2 = Sys::Static::ring_pop(g_ring) ?? 0
     let rlen = Sys::Static::ring_len(g_ring)

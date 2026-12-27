@@ -9,14 +9,14 @@ static void test_u8_buf_ops_and_resize(void) {
     uint64_t b = ril_sys_buf_alloc(&rt, ril_tag_int(4), ril_tag_int(7), ril_tag_int(1), ril_tag_int(0));
     ASSERT_TRUE(ril_untag_int(a) > 0);
     ASSERT_EQ_I64(ril_untag_int(ril_sys_buf_len(&rt, a)), 4);
-    ASSERT_EQ_U64(ril_sys_buf_equal(&rt, a, b), RIL_TAG_TRUE);
+    ASSERT_EQ_U64(ril_sys_buf_equal(&rt, a, b, 0u), RIL_TAG_TRUE);
 
     (void)ril_sys_buf_set(&rt, a, ril_tag_int(1), ril_tag_int(42));
     ASSERT_EQ_I64(ril_untag_int(ril_sys_buf_get(&rt, a, ril_tag_int(1))), 42);
-    ASSERT_EQ_U64(ril_sys_buf_equal(&rt, a, b), RIL_TAG_FALSE);
+    ASSERT_EQ_U64(ril_sys_buf_equal(&rt, a, b, 0u), RIL_TAG_FALSE);
 
     (void)ril_sys_buf_copy_from(&rt, b, ril_tag_int(0), a, ril_tag_int(0), ril_tag_int(4));
-    ASSERT_EQ_U64(ril_sys_buf_equal(&rt, a, b), RIL_TAG_TRUE);
+    ASSERT_EQ_U64(ril_sys_buf_equal(&rt, a, b, 0u), RIL_TAG_TRUE);
 
     (void)ril_sys_buf_copy_within(&rt, a, ril_tag_int(1), ril_tag_int(2), ril_tag_int(2));
     ASSERT_EQ_I64(ril_untag_int(ril_sys_buf_get(&rt, a, ril_tag_int(2))), 42);
@@ -76,6 +76,34 @@ static void test_f32_f64_and_record_buffers(void) {
     ASSERT_TRUE(ril_sys_buf_get_word_f64(&rt, recb, ril_tag_int(1), 1u) == 3.5);
     (void)ril_sys_buf_set_word(&rt, recb, ril_tag_int(0), 0u, ril_tag_int(77));
     ASSERT_EQ_I64(ril_untag_int(ril_sys_buf_get_word(&rt, recb, ril_tag_int(0), 0u)), 77);
+
+    /* Flat record IEEE-754 float equality: +0.0 == -0.0, NaN != NaN. */
+    typedef struct {
+        RilSeqHeader hdr;
+        uint64_t fields[2];
+    } FlatRec2;
+    FlatRec2 neg_rec;
+    ril_memset(&neg_rec, 0, sizeof(neg_rec));
+    neg_rec.hdr.header.kind = RIL_KIND_RECORD;
+    neg_rec.hdr.len = 2u;
+    neg_rec.fields[0] = ril_tag_f32(-0.0f);
+    neg_rec.fields[1] = ril_f64_to_u64(-0.0);
+    FlatRec2 pos_rec = neg_rec;
+    pos_rec.fields[0] = ril_tag_f32(0.0f);
+    pos_rec.fields[1] = ril_f64_to_u64(0.0);
+    uint64_t rec_pos = ril_sys_buf_alloc(
+        &rt, ril_tag_int(1), (uint64_t)(uintptr_t)&pos_rec, ril_tag_int(16), ril_tag_int(3)
+    );
+    uint64_t rec_neg = ril_sys_buf_alloc(
+        &rt, ril_tag_int(1), (uint64_t)(uintptr_t)&neg_rec, ril_tag_int(16), ril_tag_int(3)
+    );
+    ASSERT_EQ_U64(ril_sys_buf_equal(&rt, rec_pos, rec_neg, UINT64_C(2)), RIL_TAG_TRUE);
+    (void)ril_sys_buf_set_word(
+        &rt, rec_pos, ril_tag_int(0), 1u, UINT64_C(0x7FF8000000000000)
+    );
+    ASSERT_EQ_U64(ril_sys_buf_equal(&rt, rec_pos, rec_pos, UINT64_C(2)), RIL_TAG_FALSE);
+    (void)ril_sys_buf_free(&rt, rec_pos);
+    (void)ril_sys_buf_free(&rt, rec_neg);
     (void)ril_sys_buf_free(&rt, recb);
 
     ril_core_rt_destroy(&rt);

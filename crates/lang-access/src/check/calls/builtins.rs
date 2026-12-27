@@ -275,7 +275,7 @@ impl Analyzer<'_> {
                 let api_name = if intr == Intrinsic::AtomicWithCell {
                     "Sys::Atomic::scoped"
                 } else {
-                    "Sys::Static::with_critical"
+                    "Sys::Static::lock"
                 };
                 if let Some((_, _, callback)) = args.iter().find(|(i, _, _)| *i == 1) {
                     self.invoke_callable_obligations(ctx, ledger, callback, span);

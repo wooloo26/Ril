@@ -81,7 +81,7 @@ fn check_impl(
         }
     }
     let mut ordered_files: Vec<_> = hir.files().collect();
-    ordered_files.sort_by_key(|file| (!hir.is_embedded_stdlib_file(file.id), &file.path));
+    ordered_files.sort_by_key(|file| (!hir.is_stdlib_file(file.id), &file.path));
     for file in ordered_files {
         let scope = hir.module_scope(file.id);
         let mut env = Env::new(file.id, scope);

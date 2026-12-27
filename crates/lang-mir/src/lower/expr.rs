@@ -653,46 +653,6 @@ impl<'a> Builder<'_, 'a> {
                 Ok(map)
             }
             TirExpr::Member { base, member } => {
-                // Direct field projection on `Sys::Buffer<FlatRecord>` (`buf[i].x` / `buf[i]._.ax`)
-                // loads only the requested word with zero intermediate record allocation.
-                if let TirMember::Name(name) = member
-                    && let TirExpr::Index {
-                        base: buf_expr,
-                        index,
-                    } = &self.tir().expr(*base).kind
-                    && let Some(ops::SysBufElemKind::FlatRecord(fields)) =
-                        self.sys_buf_elem_kind_expr(*buf_expr)
-                    && let Some((slot, (_, is_f64))) =
-                        fields.iter().enumerate().find(|(_, (k, _))| k == name)
-                {
-                    let buf_reg = self.collection(*buf_expr)?;
-                    let idx_reg = self.expr(*index)?;
-                    let word_idx = self.instruction(Instruction::RawU64(slot as u64));
-                    if *is_f64 {
-                        let raw = self.runtime(
-                            RuntimeOp::SysBufGetWordF64,
-                            vec![buf_reg, idx_reg, word_idx],
-                        );
-                        return Ok(self.instruction(Instruction::BoxF64(raw)));
-                    }
-                    return Ok(
-                        self.runtime(RuntimeOp::SysBufGetWord, vec![buf_reg, idx_reg, word_idx])
-                    );
-                }
-                let base_ty = self.tir().expr(*base).ty.as_ref();
-                let resolved_base_ty = if base_ty.and_then(|t| self.unwrap_record_ty(t)).is_some() {
-                    base_ty
-                } else if let TirExpr::Navigate { base: inner, steps } =
-                    &self.tir().expr(*base).kind
-                    && steps
-                        .iter()
-                        .all(|s| matches!(s, lang_ty::tir::TirNavStep::Raw { .. }))
-                {
-                    self.tir().expr(*inner).ty.as_ref()
-                } else {
-                    base_ty
-                };
-                let base_reg = self.collection(*base)?;
                 let static_field_name: Option<String> = match member {
                     TirMember::Name(name) => Some(name.clone()),
                     TirMember::Computed(key_expr) => {
@@ -719,6 +679,63 @@ impl<'a> Builder<'_, 'a> {
                     }
                     TirMember::Index(_) => None,
                 };
+                // Direct field projection on `Sys::Buffer<FlatRecord>` (`buf[i].x`, `buf[i]._.x`,
+                // and `buf[i].(f.key)`) loads only the requested word with zero record allocation.
+                if let Some(ref name) = static_field_name {
+                    let direct_index = match &self.tir().expr(*base).kind {
+                        TirExpr::Index {
+                            base: buf_expr,
+                            index,
+                        } => Some((*buf_expr, *index)),
+                        TirExpr::Navigate { base: inner, steps }
+                            if steps
+                                .iter()
+                                .all(|s| matches!(s, lang_ty::tir::TirNavStep::Raw { .. })) =>
+                        {
+                            match &self.tir().expr(*inner).kind {
+                                TirExpr::Index {
+                                    base: buf_expr,
+                                    index,
+                                } => Some((*buf_expr, *index)),
+                                _ => None,
+                            }
+                        }
+                        _ => None,
+                    };
+                    if let Some((buf_expr, index)) = direct_index
+                        && let Some(ops::SysBufElemKind::FlatRecord(fields)) =
+                            self.sys_buf_elem_kind_expr(buf_expr)
+                        && let Some((slot, (_, is_f64))) =
+                            fields.iter().enumerate().find(|(_, (k, _))| k == name)
+                    {
+                        let buf_reg = self.collection(buf_expr)?;
+                        let idx_reg = self.expr(index)?;
+                        let word_idx = self.instruction(Instruction::RawU64(slot as u64));
+                        if *is_f64 {
+                            let raw = self.runtime(
+                                RuntimeOp::SysBufGetWordF64,
+                                vec![buf_reg, idx_reg, word_idx],
+                            );
+                            return Ok(self.instruction(Instruction::BoxF64(raw)));
+                        }
+                        return Ok(self
+                            .runtime(RuntimeOp::SysBufGetWord, vec![buf_reg, idx_reg, word_idx]));
+                    }
+                }
+                let base_ty = self.tir().expr(*base).ty.as_ref();
+                let resolved_base_ty = if base_ty.and_then(|t| self.unwrap_record_ty(t)).is_some() {
+                    base_ty
+                } else if let TirExpr::Navigate { base: inner, steps } =
+                    &self.tir().expr(*base).kind
+                    && steps
+                        .iter()
+                        .all(|s| matches!(s, lang_ty::tir::TirNavStep::Raw { .. }))
+                {
+                    self.tir().expr(*inner).ty.as_ref()
+                } else {
+                    base_ty
+                };
+                let base_reg = self.collection(*base)?;
                 if let Some(name) = static_field_name
                     && let Some((slot, is_f64)) = self.record_field_info(resolved_base_ty, &name)
                 {

@@ -306,7 +306,8 @@ pub sub Buf {
         raw_copy_within(buf._, src_off, dst_off, count)
     }
 
-    -- Compares two buffers for element-wise equality.
+    -- Compares two buffers for element-wise equality, honoring IEEE-754 float semantics
+    -- (`NaN != NaN`, `+0.0 == -0.0`) across both scalars and flat records containing floats.
     pub fn equal<T>(ref a: Super::Buffer<T>, ref b: Super::Buffer<T>) -> bool {
         raw_equal(a._, b._)
     }
@@ -1682,16 +1683,16 @@ pub sub Static {
     -- Runs `body` inside an IRQ-masked (freestanding) or mutex-guarded (hosted) critical section
     -- with exclusive `mut` access to the static flat record inside `cell`.
     -- The `mut T` parameter cannot escape `body` (`E0607`).
-    pub fn with_critical<T |> Meta::FlatRecord, R, @E>(
+    pub fn lock<T |> Meta::FlatRecord, R, @E>(
         cell: CriticalCell<T>,
         via body: fn(mut T) @E @no(Eff::Suspend, panic) & -> infer R,
     ) @Sync @E @no(Eff::Suspend) -> infer R
 
     -- Atomically snapshots the value stored in `cell` inside a critical section.
-    pub fn get_critical<T |> Meta::FlatTarget>(cell: CriticalCell<T>) @Sync @no(Eff::Suspend) -> T
+    pub fn get<T |> Meta::FlatTarget>(cell: CriticalCell<T>) @Sync @no(Eff::Suspend) -> T
 
     -- Atomically replaces the value stored in `cell` inside a critical section.
-    pub fn set_critical<T |> Meta::FlatTarget>(
+    pub fn set<T |> Meta::FlatTarget>(
         cell: CriticalCell<T>,
         val: T,
     ) @Sync @no(Eff::Suspend) -> ()

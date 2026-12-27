@@ -600,7 +600,7 @@ impl<'a> Collector<'a> {
                         let api_name = if intr == Intrinsic::AtomicWithCell {
                             "Sys::Atomic::scoped"
                         } else {
-                            "Sys::Static::with_critical"
+                            "Sys::Static::lock"
                         };
                         if let Some(&action_arg) = args.get(1)
                             && let Some(cb_owner) = self.callable_owner(ctx, action_arg)

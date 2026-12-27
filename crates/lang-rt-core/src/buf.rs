@@ -1,6 +1,6 @@
 use core::alloc::Layout;
 
-use lang_abi::value::{TAG_FALSE, TAG_TRUE, TAG_UNIT, tag_f32, untag_f32};
+use lang_abi::value::{TAG_FALSE, TAG_TRUE, TAG_UNIT, is_f32_value, tag_f32, untag_f32};
 
 use crate::{
     SYS_BUF_FLAG_EXTERNAL, SysBufHeader, decode_handle, encode_handle,
@@ -585,7 +585,7 @@ pub fn sys_buf_copy_within(handle: u64, src_off_val: u64, dst_off_val: u64, coun
     unsafe_code,
     reason = "compares two live Sys::Buf instances for element-wise equality"
 )]
-pub fn sys_buf_equal(a_handle: u64, b_handle: u64) -> u64 {
+pub fn sys_buf_equal(a_handle: u64, b_handle: u64, f64_mask: u64) -> u64 {
     let a_ptr = decode_handle::<SysBufHeader>(a_handle);
     let b_ptr = decode_handle::<SysBufHeader>(b_handle);
     if a_ptr.is_null() || b_ptr.is_null() {
@@ -610,6 +610,28 @@ pub fn sys_buf_equal(a_handle: u64, b_handle: u64) -> u64 {
             let sa = core::slice::from_raw_parts(a.ptr.cast::<f32>(), a.len);
             let sb = core::slice::from_raw_parts(b.ptr.cast::<f32>(), b.len);
             return if sa == sb { TAG_TRUE } else { TAG_FALSE };
+        }
+        if a.elem_kind == 3 {
+            let words = (a.elem_size as usize) / 8;
+            let total_words = a.len * words;
+            let wa = core::slice::from_raw_parts(a.ptr.cast::<u64>(), total_words);
+            let wb = core::slice::from_raw_parts(b.ptr.cast::<u64>(), total_words);
+            for (ra, rb) in wa.chunks_exact(words).zip(wb.chunks_exact(words)) {
+                for (w, (&va, &vb)) in ra.iter().zip(rb.iter()).enumerate() {
+                    if w < 64 && ((f64_mask >> w) & 1) != 0 {
+                        if f64::from_bits(va) != f64::from_bits(vb) {
+                            return TAG_FALSE;
+                        }
+                    } else if is_f32_value(va) && is_f32_value(vb) {
+                        if f32::from_bits(untag_f32(va)) != f32::from_bits(untag_f32(vb)) {
+                            return TAG_FALSE;
+                        }
+                    } else if va != vb {
+                        return TAG_FALSE;
+                    }
+                }
+            }
+            return TAG_TRUE;
         }
         let bytes = a.len * a.elem_size as usize;
         let sa = core::slice::from_raw_parts(a.ptr, bytes);
