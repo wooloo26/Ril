@@ -138,17 +138,17 @@ pkg fn parse_sequence(
 pkg fn sync_statement(close: ?str, context: DeclContext) @Parser -> () {
     let max_steps = len(Parser::tokens()) - Parser::pos() + 1
     var brace_depth = 0
-    recur in(0..max_steps) as _ {
+    recur in(0..max_steps) {
         if State::at_kind(Kind::Eof) {
-            return ()
+            return
         }
         if brace_depth == 0 {
             if State::at_kind(Kind::Newline) || State::is_text(";") {
                 let _ = State::separators()
-                return ()
+                return
             }
             if at_close(close) || (context == DeclContext::Block && State::is_text("where")) {
-                return ()
+                return
             }
         }
         let txt = State::text()
@@ -158,7 +158,7 @@ pkg fn sync_statement(close: ?str, context: DeclContext) @Parser -> () {
             }
             "}}" -> {
                 if brace_depth == 0 {
-                    return ()
+                    return
                 }
                 brace_depth -= 1
             }

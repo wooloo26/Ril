@@ -180,7 +180,7 @@ pkg fn wrap_parens(doc: DocId, depth: int) @Fmt -> DocId {
     if depth <= 0 {
         return doc
     }
-    recur in(0..depth) as _, doc as cur {
+    recur in(0..depth), doc as cur {
         let l = text("(")
         let r = text(")")
         recur(concat([l, cur, r]))

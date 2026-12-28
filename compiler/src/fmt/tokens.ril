@@ -134,7 +134,7 @@ pub fn paren_depth(ti: TokenIndex, sp: Span, self_is_parens: bool) -> int {
         return 0
     }
     let max_steps = if start_hi > start_lo { start_hi - start_lo } else { 0 }
-    let depth = recur in(0..max_steps) as _, start_lo as lo, start_hi as hi, 0 as d {
+    let depth = recur in(0..max_steps), start_lo as lo, start_hi as hi, 0 as d {
         if lo < hi && kind(ti, lo) == Some(Kind::LeftParen) && match_close(ti, lo) == Some(hi) {
             recur(lo + 1, hi - 1, d + 1)
         } else {

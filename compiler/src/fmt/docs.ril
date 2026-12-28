@@ -279,10 +279,10 @@ fn trim_end_spaces(s: str) -> str {
 }
 
 mut fn strip_trailing_spaces(mut chunks: []str) -> () {
-    recur in(0..len(ref chunks)) as _ {
+    recur in(0..len(ref chunks)) {
         let n = len(ref chunks)
         if n == 0 {
-            return ()
+            return
         }
         let last = chunks[n - 1]
         let trimmed = trim_end_spaces(last)
@@ -293,9 +293,9 @@ mut fn strip_trailing_spaces(mut chunks: []str) -> () {
             }
             trimmed != last -> {
                 chunks[n - 1] = trimmed
-                return ()
+                return
             }
-            _ -> return ()
+            _ -> return
         }
     }
 }
@@ -365,7 +365,7 @@ pub ref fn render(ref arena: DocArena, root: DocId) -> str {
     }
     let max_steps = 2 * (len(ref arena._.nodes) + len(ref arena._.items)) + 2
 
-    recur in(0..max_steps) as _ {
+    recur in(0..max_steps) {
         if st.stack_len == 0 && st.suffix_len > 0 {
             requeue_suffixes(mut stack_buf, ref suffix_buf)
         }
@@ -440,7 +440,7 @@ where
 
     mut fn flush_pending() &up(mut st) -> () {
         if st.pending_newlines == 0 {
-            return ()
+            return
         }
         if st.emitted_any {
             strip_trailing_spaces(mut st.chunks)
@@ -520,7 +520,7 @@ where
         let init_outer = if outer_len >= 0 { outer_len } else { 0 }
         let max_steps = len(ref arena._.nodes) + len(ref arena._.items) + init_outer + 1
         recur
-            in(0..max_steps) as _,
+            in(0..max_steps),
             start_rem as remaining,
             init_sp as sp,
             init_outer as next_outer,

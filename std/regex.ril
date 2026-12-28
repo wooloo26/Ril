@@ -280,7 +280,7 @@ fn emit_all(nodes: []Node, root: int) -> new []Inst {
     let mut work: []EmitOp = [EmitOp::Visit(root)]
     let max_steps = 4 * len(nodes) + 4
 
-    recur in(0..max_steps) as _ {
+    recur in(0..max_steps) {
         if let Some(op) = Array::pop(mut work) {
             match op {
                 EmitOp::Visit(id) -> emit_visit(id)
@@ -330,7 +330,7 @@ fn emit_all(nodes: []Node, root: int) -> new []Inst {
 where
     mut fn emit_visit(id: int) &up(mut out, mut work) -> () {
         if !in(id, 0..len(nodes)) {
-            return ()
+            return
         }
         match nodes[id] {
             Node::Empty -> ()
@@ -377,18 +377,18 @@ where
 
     mut fn emit_alt_branch(alt_id: int, idx: int) &up(mut out, mut work) -> () {
         if !in(alt_id, 0..len(nodes)) {
-            return ()
+            return
         }
         let Node::Alts(items) = nodes[alt_id] else {
-            return ()
+            return
         }
         let m = len(items)
         if !in(idx, 0..m) {
-            return ()
+            return
         }
         if idx + 1 == m {
             Array::push(mut work, EmitOp::Visit(items[idx]))
-            return ()
+            return
         }
         let split_idx = len(ref out)
         Array::push(mut out, Inst::Split(split_idx + 1, 0))

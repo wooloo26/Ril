@@ -5141,3 +5141,42 @@ mut fn advance_and_debit(mut c: Cursor, step: U64) @no(gc) -> () {
         c.pos -= step
     }
 }
+
+-- @case omitted_in_wildcard_and_stateful_recur_in_unit_exit_pass compile-pass
+fn ok(xs: []int, n: Nat) -> int {
+    let mut zeros: [4]int = [in(0..4) -> 0]
+    var acc = 0
+    recur in(0..n) {
+        acc += 1
+    }
+    recur in(0..10), 0 as cur {
+        if cur < 4 {
+            zeros[cur] = cur + 1
+            recur(cur + 1)
+        }
+    }
+    -- Two-argument `in(x, range)` remains a boolean state slot, not an iterator.
+    let kept = recur in(acc, 0..10) as flag {
+        if flag {
+            1
+        } else {
+            0
+        }
+    }
+    -- Compile-time `meta recur in(0..2)` also supports omitting `as _`.
+    meta recur in(0..2) {
+        acc += 1
+    }
+    acc + kept + zeros[0] + len(xs)
+}
+
+-- @case stateful_recur_in_non_unit_without_else_e0707 compile-fail E0707 stage=type
+fn bad(n: Nat) -> int {
+    recur in(0..n), 0 as cur {
+        if cur < 3 {
+            cur
+        } else {
+            recur(cur + 1)
+        }
+    }
+}

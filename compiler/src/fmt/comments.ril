@@ -155,10 +155,10 @@ where
         let n = len(ref code_lines)
         if n == 0 || line > code_lines[n - 1] {
             Array::push(mut code_lines, line)
-            return ()
+            return
         }
         if line == code_lines[n - 1] {
-            return ()
+            return
         }
         Array::push(mut code_lines, line)
         recur in(0..n) as step {
@@ -167,7 +167,7 @@ where
                 Array::swap(mut code_lines, pos - 1, pos)
                 recur()
             }
-            return ()
+            return
         }
     }
 }

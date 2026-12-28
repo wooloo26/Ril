@@ -110,10 +110,17 @@ pub(in crate::passes::typed) fn check_block_comprehension_and_iter_alloc(
                         let src_span = ast.expr(iter_init.value).span;
                         let pat_span = ast.pattern(iter_init.pattern).span;
                         let src_txt = src.get(src_span.start..src_span.end).unwrap_or("src");
-                        let pat_txt = src.get(pat_span.start..pat_span.end).unwrap_or("x");
-                        let mode_prefix = match iter_init.mode.as_str() {
-                            Some(m) => format!("{m} "),
-                            None => String::new(),
+                        let omitted_wild = iter_init.mode == Mode::Plain
+                            && matches!(ast.pattern(iter_init.pattern).value, Pattern::Wildcard);
+                        let gen_header = if omitted_wild {
+                            format!("in({src_txt})")
+                        } else {
+                            let pat_txt = src.get(pat_span.start..pat_span.end).unwrap_or("x");
+                            let mode_prefix = match iter_init.mode.as_str() {
+                                Some(m) => format!("{m} "),
+                                None => String::new(),
+                            };
+                            format!("in({src_txt}) as {mode_prefix}{pat_txt}")
                         };
                         match kind {
                             CompKind::Array => {
@@ -177,9 +184,7 @@ pub(in crate::passes::typed) fn check_block_comprehension_and_iter_alloc(
                                         let val_span = ast.expr(ev).span;
                                         let val_txt =
                                             src.get(val_span.start..val_span.end).unwrap_or("...");
-                                        let suggestion = format!(
-                                            "[in({src_txt}) as {mode_prefix}{pat_txt} -> {val_txt}]"
-                                        );
+                                        let suggestion = format!("[{gen_header} -> {val_txt}]");
                                         ctx.report(
                                             &registry::PREFER_COMPREHENSION,
                                             ast.expr(loop_expr_id).span,
@@ -209,9 +214,7 @@ pub(in crate::passes::typed) fn check_block_comprehension_and_iter_alloc(
                                     let v_span = ast.expr(*right).span;
                                     let k_txt = src.get(k_span.start..k_span.end).unwrap_or("k");
                                     let v_txt = src.get(v_span.start..v_span.end).unwrap_or("v");
-                                    let suggestion = format!(
-                                        "[in({src_txt}) as {mode_prefix}{pat_txt} -> {k_txt}: {v_txt}]"
-                                    );
+                                    let suggestion = format!("[{gen_header} -> {k_txt}: {v_txt}]");
                                     ctx.report(
                                         &registry::PREFER_COMPREHENSION,
                                         ast.expr(loop_expr_id).span,

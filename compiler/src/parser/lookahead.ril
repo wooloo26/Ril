@@ -153,7 +153,7 @@ pub fn is_handler_arm() @Parser -> bool {
     }
     let toks = Parser::tokens()
     let start = Parser::pos()
-    recur in(0..len(toks)) as _, start as idx, false as seen_sep {
+    recur in(0..len(toks)), start as idx, false as seen_sep {
         let Some(tok) = toks?[idx] else {
             return false
         }
@@ -248,10 +248,10 @@ pub fn starts_float_range() @Parser -> bool {
     false
 }
 
--- Zero-backtracking lookahead for data-first `in(source) as [ref | via] pat` generator clauses:
+-- Zero-backtracking lookahead for data-first `in(source) [as [ref | via] pat]` generator clauses:
 -- `Kw::In`, tight `(`, balanced single argument (no depth-0 `,` except trailing before `)`),
--- matching `)`, optional newlines, `Kw::As`.
-pub fn at_in_gen_clause() @Parser -> bool {
+-- matching `)`, optional newlines, followed by `as` or `->` (and in `recur`, also `{`, `where`, `,`, or Pascal predicate).
+fn at_in_gen_clause_inner(in_recur: bool) @Parser -> bool {
     if State::current().kind != Kind::Keyword(Kw::In) {
         return false
     }
@@ -271,11 +271,24 @@ pub fn at_in_gen_clause() @Parser -> bool {
                 recur(depth + 1)
             Kind::RightBracket | Kind::RightBrace -> recur(if depth > 0 { depth - 1 } else { 0 })
             Kind::RightParen -> {
-                if depth == 0 {
-                    let after = State::skip_newlines_from(idx + 1)
-                    kind_at(after) == Some(Kind::Keyword(Kw::As))
-                } else {
+                if depth != 0 {
                     recur(depth - 1)
+                }
+                let after = State::skip_newlines_from(idx + 1)
+                let nk = kind_at(after)
+                if in_recur {
+                    match nk {
+                        Some(
+                            Kind::Keyword(Kw::As)
+                            | Kind::Keyword(Kw::Where)
+                            | Kind::LeftBrace
+                            | Kind::Comma
+                            | Kind::Ident(IdentKind::Pascal),
+                        ) -> true
+                        _ -> false
+                    }
+                } else {
+                    nk == Some(Kind::Keyword(Kw::As)) || nk == Some(Kind::Arrow)
                 }
             }
             Kind::Comma if depth == 0 -> {
@@ -291,6 +304,16 @@ pub fn at_in_gen_clause() @Parser -> bool {
     } else {
         false
     }
+}
+
+-- Lookahead for `in(source) [as pat]` inside `[...]`, `(...)`, and `.{...}`.
+pub fn at_in_gen_clause() @Parser -> bool {
+    at_in_gen_clause_inner(false)
+}
+
+-- Lookahead for `in(source) [as [ref | via] pat]` inside `recur` / `meta recur`.
+pub fn at_in_gen_clause_in_recur() @Parser -> bool {
+    at_in_gen_clause_inner(true)
 }
 
 -- Depth-0 prescan inside `[...]` type brackets looking for `:` (map) or `;` (dual-slot sized array).

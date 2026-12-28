@@ -433,7 +433,7 @@ mut fn scan_escape(mut st: LexerState, start: int, kind: EscapeKind) -> bool {
         return true
     }
     if cp == 'x' && kind == EscapeKind::Bytes {
-        recur in(0..2) as _ {
+        recur in(0..2) {
             let b = peek_byte_raw(ref st)
             if b >= 0 && is_hex_digit(b) {
                 advance(mut st, 1)
@@ -478,7 +478,7 @@ where
 mut fn scan_raw(mut st: LexerState, start: int, hashes: Nat, is_bytes: bool) -> bool {
     let end_pat = String::encode_utf8("\"{String::repeat("#", hashes)}")
     let max_steps = st.n - st.pos + 1
-    recur in(0..max_steps) as _ {
+    recur in(0..max_steps) {
         if is_eof(ref st) {
             return fail_err(mut st, Code::E0107, start, "unterminated raw literal")
         }
@@ -500,7 +500,7 @@ mut fn scan_raw(mut st: LexerState, start: int, hashes: Nat, is_bytes: bool) -> 
 
 mut fn scan_bytes(mut st: LexerState, start: int) -> bool {
     let max_steps = st.n - st.pos + 1
-    recur in(0..max_steps) as _ {
+    recur in(0..max_steps) {
         let offset = st.pos
         if is_eof(ref st) {
             return fail_err(mut st, Code::E0107, start, "unterminated byte literal")
@@ -568,7 +568,7 @@ mut fn scan_char_lit(mut st: LexerState, start: int) -> bool {
         return fail_err(mut st, Code::E0107, start, "unterminated character literal")
     }
     let max_steps = st.n - st.pos + 1
-    recur in(0..max_steps) as _ {
+    recur in(0..max_steps) {
         let c = peek_cp_raw(ref st)
         if c < 0 || c == '\n' || c == '\r' {
             return fail_err(
@@ -600,7 +600,7 @@ mut fn scan_char_lit(mut st: LexerState, start: int) -> bool {
 mut fn scan_string_mode(mut st: LexerState) -> bool {
     let chunk = st.pos
     let max_steps = st.n - chunk + 1
-    recur in(0..max_steps) as _ {
+    recur in(0..max_steps) {
         if is_eof(ref st) {
             let start = match top_mode(ref st) {
                 Some(LexMode::String(s)) -> s
@@ -1150,7 +1150,7 @@ pub fn lex_with_recovery(source: SourceFile) -> LexOutput {
             mut diagnostics: [],
             mut modes: [],
         }
-        recur in(0..max_steps) as _ {
+        recur in(0..max_steps) {
             if !is_eof(ref st) {
                 let before = st.pos
                 let ok = if mode_tag(ref st) == 1 {
@@ -1166,7 +1166,7 @@ pub fn lex_with_recovery(source: SourceFile) -> LexOutput {
         } else {
             ()
         }
-        recur in(0..max_steps) as _ {
+        recur in(0..max_steps) {
             if let Some(mode) = Array::pop(mut st.modes) {
                 let (code, start, msg) = match mode {
                     LexMode::String(s) -> (Code::E0107, s, "unterminated string")

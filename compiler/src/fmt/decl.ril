@@ -466,11 +466,11 @@ mut fn print_type_data_def(
             let rhs = Context::indent_concat(ref union_parts)
             Array::push(mut parts, Context::text(" ="))
             Array::push(mut parts, Context::group(rhs))
-            return ()
+            return
         }
         Array::push(mut parts, Context::text(" = "))
         Array::push(mut parts, Ty::print_type(ty_id))
-        return ()
+        return
     }
     let ng = len(td.generics)
     let payload_start = if ng > 0 {

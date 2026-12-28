@@ -212,7 +212,7 @@ pub sub Watch {
     pub fn send<T>(tx: Tx<T>, value: T) @Sync @gc &detach(value) -> () {
         let cur_snap = SyncMod::SharedCell::load(tx._.cell)
         if cur_snap.closed {
-            return ()
+            return
         }
         let wrote = SyncMod::SharedCell::update(tx._.cell, \cur -> {
             if cur.closed {

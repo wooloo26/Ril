@@ -319,7 +319,7 @@ fn dir_prefix(norm: str) -> str {
 }
 
 ref fn resolve_mem_links(ref symlinks: [str: str], p: str) -> !<str, str> {
-    recur in(0..16) as _, Path::normalize(p) as cur {
+    recur in(0..16), Path::normalize(p) as cur {
         match symlinks?[cur] {
             None -> return Ok(cur)
             Some(target) -> {

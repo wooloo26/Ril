@@ -32,7 +32,7 @@ fn main() @io -> () {
     }
     defer Sys::Arena::free(arena)
 
-    let total = recur in(0..100) as _, 0 as acc
+    let total = recur in(0..100), 0 as acc
     where 0 <= acc && acc <= 0xFFFFFFFF {
         let batch = Results::ok(run_batch(mut arena)) ?? 0
         recur(Sys::Bits::wrapping_add_u32(acc, batch))

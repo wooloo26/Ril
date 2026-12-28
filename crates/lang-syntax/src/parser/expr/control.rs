@@ -95,11 +95,11 @@ impl Parser<'_> {
                     "'@diverge' is not allowed on 'meta recur'",
                 ));
             }
-            if !self.at_in_gen_clause() {
+            if !self.at_in_gen_clause_in_recur() {
                 return Err(self.error(
                     Code::E0120,
                     self.current().span,
-                    "'meta recur' requires a single compile-time iterator 'in(source) as pat'",
+                    "'meta recur' requires a single compile-time iterator 'in(source)' or 'in(source) as pat'",
                 ));
             }
             let (mode, mode_span, pattern, source) = self.parse_in_gen_clause(false)?;
@@ -174,7 +174,7 @@ impl Parser<'_> {
         let mut inits = Vec::new();
         if !self.is("{") && !self.is("where") {
             loop {
-                if self.at_in_gen_clause() {
+                if self.at_in_gen_clause_in_recur() {
                     let (mode, mode_span, pattern, source) = self.parse_in_gen_clause(true)?;
                     inits.push(RecurInit {
                         is_iter: true,
@@ -285,11 +285,11 @@ impl Parser<'_> {
                 self.bump();
                 self.bump();
                 self.skip_lines();
-                if !self.at_in_gen_clause() {
+                if !self.at_in_gen_clause_in_recur() {
                     return Err(self.error(
                         Code::E0120,
                         self.current().span,
-                        "'meta recur' inside 'match' requires 'in(source) as pat'",
+                        "'meta recur' inside 'match' requires 'in(source)' or 'in(source) as pat'",
                     ));
                 }
                 let (_, _, pattern, source) = self.parse_in_gen_clause(false)?;

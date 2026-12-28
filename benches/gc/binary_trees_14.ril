@@ -41,7 +41,7 @@ fn main() -> () {
 
     let total_checks = recur min_depth..=max_depth as depth, 0 as grand_total {
         let iterations = 1 << (max_depth - depth + min_depth)
-        let sum = recur in(0..iterations) as _, 0 as acc {
+        let sum = recur in(0..iterations), 0 as acc {
             recur(acc + check_tree(make_tree(depth)))
         } else {
             acc

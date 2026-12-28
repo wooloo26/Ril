@@ -961,7 +961,7 @@ pkg fn parse_in_gen_clause(allow_mode: bool)
         return Err(Diag::error(
             Code::E0120,
             State::cur_span(),
-            "'in' requires tightly attached '(' as 'in(source) as pat'",
+            "'in' requires tightly attached '(' as 'in(source)' or 'in(source) as pat'",
         ))
     }
     let _ = State::open_delim("(", ")", Layout::List)?
@@ -971,8 +971,13 @@ pkg fn parse_in_gen_clause(allow_mode: bool)
     let _ = State::eat_text(",")
     State::skip_lines()
     State::close_delim(")")?
+    let rparen_span = State::last_span()
     State::skip_lines()
-    State::require_text("as")?
+    if !State::eat_text("as") {
+        let wild_span = Spans::make_span(rparen_span.file, rparen_span.end, rparen_span.end)
+        let pat = Parser::add_pattern(wild_span, Nodes::Pattern::Wildcard)
+        return Ok(Mode::Plain, None, pat, source)
+    }
     State::skip_lines()
     let (mode, mode_span) = if allow_mode {
         let (m, ms) = State::parse_mode_spanned([Mode::Ref, Mode::Mut, Mode::Shared, Mode::Via])

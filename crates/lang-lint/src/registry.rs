@@ -1285,6 +1285,36 @@ pub const PREFER_COMPOUND_ASSIGN: LintDescriptor = LintDescriptor {
     tags: NO_TAGS,
     is_pedantic: false,
 };
+pub const REDUNDANT_IN_WILDCARD: LintDescriptor = LintDescriptor {
+    id: "redundant_in_wildcard",
+    category: LintCategory::Style,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Syntax,
+    summary: "Redundant `as _` on an `in(...)` generator; omit `as _` and write `in(...)` directly",
+    fix_safety: Some(FixSafety::Safe),
+    tags: UNNECESSARY,
+    is_pedantic: false,
+};
+pub const REDUNDANT_UNIT_RETURN: LintDescriptor = LintDescriptor {
+    id: "redundant_unit_return",
+    category: LintCategory::Style,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Syntax,
+    summary: "Redundant `()` in `return ()`; write bare `return` directly",
+    fix_safety: Some(FixSafety::Safe),
+    tags: UNNECESSARY,
+    is_pedantic: false,
+};
+pub const REDUNDANT_RECUR_UNIT_ELSE: LintDescriptor = LintDescriptor {
+    id: "redundant_recur_unit_else",
+    category: LintCategory::Style,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Syntax,
+    summary: "Redundant `else { () }` on a stateful `recur in(...)` loop returning `()`",
+    fix_safety: Some(FixSafety::Safe),
+    tags: UNNECESSARY,
+    is_pedantic: false,
+};
 
 pub const ALL_LINTS: &[&LintDescriptor] = &[
     &CANNOT_SUPPRESS_ERROR,
@@ -1410,6 +1440,9 @@ pub const ALL_LINTS: &[&LintDescriptor] = &[
     &REDUNDANT_SLICE_BOUNDS,
     &REDUNDANT_ITER_ALLOCATION,
     &PREFER_COMPOUND_ASSIGN,
+    &REDUNDANT_IN_WILDCARD,
+    &REDUNDANT_UNIT_RETURN,
+    &REDUNDANT_RECUR_UNIT_ELSE,
 ];
 
 pub fn find_rule(id: &str) -> Option<&'static LintDescriptor> {

@@ -652,3 +652,21 @@ fn parses_with_fn_declarations_with_clause_and_with_calls() -> () {
         Code::E0120,
     )
 }
+
+meta(Testing::Test)
+fn parses_omitted_as_wildcard_in_generators() -> () {
+    let src = lines([
+        "fn demo(n: int) -> () {{",
+        "    let zs = [in(0..4) -> 0]",
+        "    recur in(0..n) {{ () }}",
+        "    recur in(0..n), 0 as cur {{",
+        "        if cur < 3 {{ recur(cur + 1) }}",
+        "    }}",
+        "    meta recur in(0..2) {{ () }}",
+        "    let _ = zs",
+        "}}",
+        "",
+    ])
+    let ast = parse_ok(67, src, FileKind::Module)
+    Testing::eq(len(Arena::items(ast)), 1)
+}

@@ -17,7 +17,7 @@ fn skip_hidden(name: str) -> bool {
 
 pkg fn find_formal_dir(start: str) @Fs::Read -> str {
     let initial = Fs::canonicalize(start) |> Results::unwrap_or(start)
-    recur in(0..16) as _, initial as cur {
+    recur in(0..16), initial as cur {
         if Fs::is_file(Path::join(cur, "Cargo.toml")) && Fs::is_dir(Path::join(cur, "formal")) {
             Path::join(cur, "formal")
         } else {

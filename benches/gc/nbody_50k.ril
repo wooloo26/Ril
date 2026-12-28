@@ -142,7 +142,7 @@ fn main() -> () {
     if !(e0 > -0.169076 && e0 < -0.169074) {
         panic("benchmark check failed")
     }
-    recur in(0..50000) as _ {
+    recur in(0..50000) {
         advance(mut bodies, 0.01)
     }
     let e1 = energy(ref bodies)

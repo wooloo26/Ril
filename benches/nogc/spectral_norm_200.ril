@@ -35,11 +35,11 @@ mut fn mul_atv(ref v: [200]f64, mut out: [200]f64) -> () {
 }
 
 fn main() @io -> () {
-    let mut u: [200]f64 = [in(0..200) as _ -> 1.0]
-    let mut v: [200]f64 = [in(0..200) as _ -> 0.0]
-    let mut tmp: [200]f64 = [in(0..200) as _ -> 0.0]
+    let mut u: [200]f64 = [in(0..200) -> 1.0]
+    let mut v: [200]f64 = [in(0..200) -> 0.0]
+    let mut tmp: [200]f64 = [in(0..200) -> 0.0]
 
-    recur in(0..10) as _ {
+    recur in(0..10) {
         mul_av(ref u, mut tmp)
         mul_atv(ref tmp, mut v)
         mul_av(ref v, mut tmp)

@@ -27,7 +27,7 @@ fn main() @io -> () {
     }
     if Cli::has_flag(parsed, "help") || Cli::has_flag(parsed, "h") {
         Io::println("Usage: formal_check [--formal-dir DIR]")
-        return ()
+        return
     }
     let cwd = Env::current_dir() |> Results::unwrap_or(".")
     let formal_dir = Cli::get_opt(parsed, "formal-dir") ?? Audit::find_formal_dir(cwd)

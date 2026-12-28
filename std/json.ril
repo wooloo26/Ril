@@ -125,7 +125,7 @@ mut fn parse_string(mut c: Bytes::Cursor) -> !<str, str> {
     let mut b = String::builder()
     let init_pos = Bytes::pos(ref c)
     let max_steps = n - init_pos + 1
-    recur in(0..max_steps) as _, init_pos as pos, init_pos as seg_start {
+    recur in(0..max_steps), init_pos as pos, init_pos as seg_start {
         if !in(pos, 0..n) {
             return Err("unterminated JSON string")
         }
@@ -232,7 +232,7 @@ mut fn parse_scalar(mut c: Bytes::Cursor, ch: int, pos: int) -> !<Value, str> {
 mut fn parse_value(mut c: Bytes::Cursor) -> !<Value, str> {
     let mut ps = ParseState.{ mut frames: [], mut val_stack: [], mut key_stack: [] }
     let max_steps = 2 * (len(c.data) - Bytes::pos(ref c)) + 4
-    recur in(0..max_steps) as _, ParseStep::WantValue as state {
+    recur in(0..max_steps), ParseStep::WantValue as state {
         let next = match state {
             ParseStep::WantValue -> step_want_value()?
             ParseStep::AfterValue(val) -> {

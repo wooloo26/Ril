@@ -143,7 +143,7 @@ pub fn parse_document(path: str, text: str) -> Document {
 
             mut fn pop_sections_to(level: int) &up(mut sc) -> () {
                 let max_pops = len(ref sc.sections)
-                recur in(0..max_pops) as _ {
+                recur in(0..max_pops) {
                     let slen = len(ref sc.sections)
                     if slen > 0 && sc.sections[slen - 1].0 >= level {
                         let _ = Array::pop(mut sc.sections)
@@ -157,7 +157,7 @@ pub fn parse_document(path: str, text: str) -> Document {
             mut fn handle_heading(tdata: bytes, line_no: int) &up(mut doc, mut sc) -> () {
                 let tlen = len(tdata)
                 if tlen == 0 || tdata[0] != '#' {
-                    return ()
+                    return
                 }
                 let level = recur 0..tlen as lv..tn {
                     if lv < tn && lv < 7 && tdata[lv] == '#' {
@@ -167,10 +167,10 @@ pub fn parse_document(path: str, text: str) -> Document {
                     }
                 }
                 if !in(level, 1..=6) {
-                    return ()
+                    return
                 }
                 if level < tlen && tdata[level] != ' ' && tdata[level] != '\t' {
-                    return ()
+                    return
                 }
                 let heading = String::trim(Bytes::slice_utf8(tdata, level, tlen))
                 let _ = MarkdownInline::heading_anchor(heading, mut doc.anchors)

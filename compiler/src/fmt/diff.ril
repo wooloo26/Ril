@@ -68,7 +68,7 @@ mut fn push_lcs_ops(mut ops: []DiffOp, ref old_mid: []str, ref new_mid: []str) -
         recur in(ref new_mid) as line {
             Array::push(mut ops, DiffOp::Insert(line))
         }
-        return ()
+        return
     }
     let stride = n + 1
     let total = (m + 1) * stride
@@ -79,13 +79,13 @@ mut fn push_lcs_ops(mut ops: []DiffOp, ref old_mid: []str, ref new_mid: []str) -
         recur in(ref new_mid) as line {
             Array::push(mut ops, DiffOp::Insert(line))
         }
-        return ()
+        return
     }
     defer Sys::Buf::free(dp)
     fill_lcs_dp(mut dp, ref old_mid, ref new_mid, m, n)
     let cap = len(ref dp)
     let max_steps = m + n
-    let (end_i, end_j) = recur in(0..max_steps) as _, 0 as i, 0 as j {
+    let (end_i, end_j) = recur in(0..max_steps), 0 as i, 0 as j {
         if i < m && j < n {
             if old_mid[i] == new_mid[j] {
                 Array::push(mut ops, DiffOp::Equal(old_mid[i]))

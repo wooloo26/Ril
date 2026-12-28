@@ -44,7 +44,7 @@ where
     -- lint: allow(may_abort, may_diverge) -- DFS guarded by visited/visiting sets over finite module graph
     mut fn visit(node: str) @Cycle &up(mut visiting, mut visited) -> () {
         if in(node, ref visited) {
-            return ()
+            return
         }
         if in(node, ref visiting) {
             Cycle::found(node)

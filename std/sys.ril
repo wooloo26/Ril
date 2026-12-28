@@ -380,8 +380,6 @@ where -> Len<dst> == Len<Pre<dst>> {
                     if stride <= total - cur {
                         recur(cur + stride)
                     }
-                } else {
-                    ()
                 }
             }
         }

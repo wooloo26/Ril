@@ -21,7 +21,7 @@ fn should_skip_dir(name: str) -> bool {
 
 fn find_root(start: str) @Fs::Read -> str {
     let initial = Fs::canonicalize(start) |> Results::unwrap_or(start)
-    recur in(0..16) as _, initial as cur {
+    recur in(0..16), initial as cur {
         if Fs::is_file(Path::join(cur, "doc/SPEC.md")) {
             cur
         } else {
@@ -125,7 +125,7 @@ fn main() @io -> () {
     }
     if Cli::has_flag(parsed, "help") || Cli::has_flag(parsed, "h") {
         Io::println("Usage: doc_check [--root DIR] [PATH...]")
-        return ()
+        return
     }
     let cwd = Env::current_dir() |> Results::unwrap_or(".")
     let root = match Cli::get_opt(parsed, "root") {

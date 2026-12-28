@@ -169,13 +169,18 @@ pkg fn print_expr(id: ExprId) @Fmt -> DocId {
         Expr::ArrayComp(mode, _, pattern, source, body) -> {
             let mut parts: []DocId = [Context::text("[in(")]
             Array::push(mut parts, print_expr(source))
-            Array::push(mut parts, Context::text(") as "))
-            if let Some(m) = Ids::mode_as_str(mode) {
-                Array::push(mut parts, Context::text(m))
-                Array::push(mut parts, Context::text(" "))
+            let pat_sp = Arena::pattern(Fmt::ast(), pattern).span
+            if pat_sp.start < pat_sp.end {
+                Array::push(mut parts, Context::text(") as "))
+                if let Some(m) = Ids::mode_as_str(mode) {
+                    Array::push(mut parts, Context::text(m))
+                    Array::push(mut parts, Context::text(" "))
+                }
+                Array::push(mut parts, Pat::print_pattern(pattern))
+                Array::push(mut parts, Context::text(" -> "))
+            } else {
+                Array::push(mut parts, Context::text(") -> "))
             }
-            Array::push(mut parts, Pat::print_pattern(pattern))
-            Array::push(mut parts, Context::text(" -> "))
             Array::push(mut parts, print_expr(body))
             Array::push(mut parts, Context::text("]"))
             Context::concat(ref parts)
@@ -183,13 +188,18 @@ pkg fn print_expr(id: ExprId) @Fmt -> DocId {
         Expr::MapComp(mode, _, pattern, source, key, value) -> {
             let mut parts: []DocId = [Context::text("[in(")]
             Array::push(mut parts, print_expr(source))
-            Array::push(mut parts, Context::text(") as "))
-            if let Some(m) = Ids::mode_as_str(mode) {
-                Array::push(mut parts, Context::text(m))
-                Array::push(mut parts, Context::text(" "))
+            let pat_sp = Arena::pattern(Fmt::ast(), pattern).span
+            if pat_sp.start < pat_sp.end {
+                Array::push(mut parts, Context::text(") as "))
+                if let Some(m) = Ids::mode_as_str(mode) {
+                    Array::push(mut parts, Context::text(m))
+                    Array::push(mut parts, Context::text(" "))
+                }
+                Array::push(mut parts, Pat::print_pattern(pattern))
+                Array::push(mut parts, Context::text(" -> "))
+            } else {
+                Array::push(mut parts, Context::text(") -> "))
             }
-            Array::push(mut parts, Pat::print_pattern(pattern))
-            Array::push(mut parts, Context::text(" -> "))
             Array::push(mut parts, print_expr(key))
             Array::push(mut parts, Context::text(": "))
             Array::push(mut parts, print_expr(value))
@@ -201,14 +211,18 @@ pkg fn print_expr(id: ExprId) @Fmt -> DocId {
             Context::delimited_list("(", ")", docs, (sp.start, sp.end))
         }
         Expr::MappedTuple(pattern, iterable, value) -> {
-            let o = Context::text("(in(")
-            let it = print_expr(iterable)
-            let sep = Context::text(") as ")
-            let pat = Pat::print_pattern(pattern)
-            let rb = Context::text(" -> ")
-            let v = print_expr(value)
-            let c = Context::text(")")
-            Context::concat([o, it, sep, pat, rb, v, c])
+            let pat_sp = Arena::pattern(Fmt::ast(), pattern).span
+            let mut parts: []DocId = [Context::text("(in("), print_expr(iterable)]
+            if pat_sp.start < pat_sp.end {
+                Array::push(mut parts, Context::text(") as "))
+                Array::push(mut parts, Pat::print_pattern(pattern))
+                Array::push(mut parts, Context::text(" -> "))
+            } else {
+                Array::push(mut parts, Context::text(") -> "))
+            }
+            Array::push(mut parts, print_expr(value))
+            Array::push(mut parts, Context::text(")"))
+            Context::concat(ref parts)
         }
         Expr::MapExpr(entries) -> print_map_expr(entries, sp)
         Expr::Quote(target) -> {
@@ -546,18 +560,22 @@ fn print_mapped_record_expr(spec: MappedRecSpec) @Fmt -> DocId {
         Some(p) -> Ty::print_path(p)
         None -> Docs::EMPTY
     }
-    let o = Context::text(".{{ in(")
-    let it = print_expr(spec.iterable)
-    let sep = Context::text(") as ")
-    let pat = Pat::print_pattern(spec.pattern)
-    let rb = Context::text(" -> ")
-    let st = Ty::print_storage(spec.storage, true)
-    let lp = Context::text("(")
-    let k = print_expr(spec.key)
-    let rc = Context::text("): ")
-    let v = print_expr(spec.value)
-    let c = Context::text(" }}")
-    Context::concat([prefix, o, it, sep, pat, rb, st, lp, k, rc, v, c])
+    let pat_sp = Arena::pattern(Fmt::ast(), spec.pattern).span
+    let mut parts: []DocId = [prefix, Context::text(".{{ in("), print_expr(spec.iterable)]
+    if pat_sp.start < pat_sp.end {
+        Array::push(mut parts, Context::text(") as "))
+        Array::push(mut parts, Pat::print_pattern(spec.pattern))
+        Array::push(mut parts, Context::text(" -> "))
+    } else {
+        Array::push(mut parts, Context::text(") -> "))
+    }
+    Array::push(mut parts, Ty::print_storage(spec.storage, true))
+    Array::push(mut parts, Context::text("("))
+    Array::push(mut parts, print_expr(spec.key))
+    Array::push(mut parts, Context::text("): "))
+    Array::push(mut parts, print_expr(spec.value))
+    Array::push(mut parts, Context::text(" }}"))
+    Context::concat(ref parts)
 }
 
 fn print_expr_items(via items: []ExprId) @Fmt -> new []SpannedDoc {
@@ -605,7 +623,7 @@ fn print_map_expr(via entries: [](ExprId, ExprId), sp: Span) @Fmt -> DocId {
 fn print_pipeline_chain(top: ExprId) @Fmt -> DocId {
     let mut rev_steps: []PipeStep = []
     let max_chain = Arena::expr_count(Fmt::ast()) + 1
-    let root_id = recur in(0..max_chain) as _, top as cur {
+    let root_id = recur in(0..max_chain), top as cur {
         if cur != top &&
             Tokens::paren_depth(Fmt::tokens(), Arena::expr(Fmt::ast(), cur).span, false) > 0 {
             cur

@@ -227,10 +227,10 @@ impl<'a> Parser<'a> {
         Lookahead::new(self.tokens, self.pos)
     }
 
-    /// Zero-backtracking lookahead for data-first `in(source) as [ref | via] pat` generator clauses:
+    /// Zero-backtracking lookahead for data-first `in(source) [as [ref | via] pat]` generator clauses:
     /// `Kw::In`, tight `(`, balanced single argument (no depth-0 `,` except trailing before `)`),
-    /// matching `)`, optional newlines, `Kw::As`.
-    pub(in crate::parser) fn at_in_gen_clause(&self) -> bool {
+    /// matching `)`, optional newlines, followed by `as` or `->` (and in `recur`, also `{`, `where`, `,`, or Pascal predicate).
+    fn at_in_gen_clause_inner(&self, in_recur: bool) -> bool {
         if self.current().kind != Kind::Keyword(Kw::In) {
             return false;
         }
@@ -259,7 +259,17 @@ impl<'a> Parser<'a> {
                                 after += 1;
                                 continue;
                             }
-                            return next.kind == Kind::Keyword(Kw::As);
+                            return if in_recur {
+                                matches!(
+                                    next.kind,
+                                    Kind::Keyword(Kw::As | Kw::Where)
+                                        | Kind::LBrace
+                                        | Kind::Comma
+                                        | Kind::Ident(IdentKind::Pascal)
+                                )
+                            } else {
+                                matches!(next.kind, Kind::Keyword(Kw::As) | Kind::Arrow)
+                            };
                         }
                         return false;
                     }
@@ -286,7 +296,16 @@ impl<'a> Parser<'a> {
         false
     }
 
-    /// Parses data-first `in(source) as [ref | via] pat`.
+    pub(in crate::parser) fn at_in_gen_clause(&self) -> bool {
+        self.at_in_gen_clause_inner(false)
+    }
+
+    pub(in crate::parser) fn at_in_gen_clause_in_recur(&self) -> bool {
+        self.at_in_gen_clause_inner(true)
+    }
+
+    /// Parses data-first `in(source) [as [ref | via] pat]`.
+    /// Omitting `as pat` synthesizes a zero-width `Pattern::Wildcard` at the closing `)`.
     /// When `allow_mode` is `true`, permits optional `ref` or `via` (rejecting `mut`/`^mut` under
     /// read-only iteration); when `false`, forbids mode modifiers before `pat`.
     pub(in crate::parser) fn parse_in_gen_clause(
@@ -303,7 +322,7 @@ impl<'a> Parser<'a> {
             return Err(self.error(
                 Code::E0120,
                 self.current().span,
-                "'in' requires tightly attached '(' as 'in(source) as pat'",
+                "'in' requires tightly attached '(' as 'in(source)' or 'in(source) as pat'",
             ));
         }
         self.open("(", ")", Layout::List)?;
@@ -319,8 +338,15 @@ impl<'a> Parser<'a> {
         self.eat(",");
         self.skip_lines();
         self.close(")")?;
+        let rparen_span = self.last;
         self.skip_lines();
-        self.require("as")?;
+        if !self.eat("as") {
+            let wild_span = Span::new(rparen_span.file, rparen_span.end, rparen_span.end);
+            let pattern = self
+                .ast
+                .add_pattern(wild_span, crate::syntax::Pattern::Wildcard);
+            return Ok((crate::syntax::Mode::Plain, None, pattern, source));
+        }
         self.skip_lines();
         let (mode, mode_span) = if allow_mode {
             let (m, ms) = self.mode_spanned(&[

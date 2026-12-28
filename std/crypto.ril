@@ -16,7 +16,7 @@ type FeWide = -140737488355328..=140737488355328
 
 fn crc16_byte(crc: U16, b: U8) -> U16 {
     let x0 = crc ^ (b << 8)
-    recur in(0..8) as _, x0 as c
+    recur in(0..8), x0 as c
     where 0 <= c && c <= 0xFFFF {
         let shifted = (c & 0x7FFF) << 1
         let c1 = if (c & 0x8000) != 0 { shifted ^ 0x1021 } else { shifted }
@@ -40,7 +40,7 @@ pub ref fn crc16_ccitt(ref data: []U8, init: U16 = 0xFFFF) -> U16 {
 
 fn crc32_byte(crc: U32, b: U8) -> U32 {
     let x0 = crc ^ b
-    recur in(0..8) as _, x0 as c
+    recur in(0..8), x0 as c
     where 0 <= c && c <= 0xFFFFFFFF {
         let c1 = if (c & 1) != 0 { (c >> 1) ^ 0xEDB88320 } else { c >> 1 }
         recur(c1)
@@ -165,7 +165,7 @@ fn sha256_k(idx: 0..64) -> U32 {
 }
 
 mut fn sha256_compress(mut h: [8]U32, ref block: [64]U8) -> () {
-    let mut w: [64]U32 = [in(0..64) as _ -> 0]
+    let mut w: [64]U32 = [in(0..64) -> 0]
     recur in(0..16) as i {
         let off = i * 4
         w[i] = (block[off] << 24) | (block[off + 1] << 16) | (block[off + 2] << 8) | block[off + 3]
@@ -244,7 +244,7 @@ where
         0x1f83d9ab,
         0x5be0cd19,
     ]
-    let mut block: [64]U8 = [in(0..64) as _ -> 0]
+    let mut block: [64]U8 = [in(0..64) -> 0]
     let n = len(ref data)
     let rem = sha256_absorb(ref data, mut h, mut block)
 
@@ -376,7 +376,7 @@ fn sha512_k(idx: 0..80) -> U64 {
 }
 
 mut fn sha512_compress(mut h: [8]U64, ref block: [128]U8) -> () {
-    let mut w: [80]U64 = [in(0..80) as _ -> 0]
+    let mut w: [80]U64 = [in(0..80) -> 0]
     recur in(0..16) as i {
         w[i] = read_u64_be(ref block, i * 8)
     }
@@ -445,7 +445,7 @@ mut fn sha512_ed25519_hash(
         0x1f83d9abfb41bd6b,
         0x5be0cd19137e2179,
     ]
-    let mut block: [128]U8 = [in(0..128) as _ -> 0]
+    let mut block: [128]U8 = [in(0..128) -> 0]
     recur in(0..32) as i {
         block[i] = sig[i]
     }
@@ -600,7 +600,7 @@ mut fn fe_carry(mut o: [16]FeLimb) -> () {
 }
 
 mut fn fe_mul(mut o: [16]FeLimb, ref a: [16]FeLimb, ref b: [16]FeLimb) -> () {
-    let mut t: [31]FeWide = [in(0..31) as _ -> 0]
+    let mut t: [31]FeWide = [in(0..31) -> 0]
     recur in(0..16) as i {
         let ai = a[i]
         recur in(0..16) as j {
@@ -620,7 +620,7 @@ mut fn fe_mul(mut o: [16]FeLimb, ref a: [16]FeLimb, ref b: [16]FeLimb) -> () {
 
 mut fn fe_inv(mut o: [16]FeLimb, ref i_val: [16]FeLimb) -> () {
     let mut c: [16]FeLimb = [in(0..16) as k -> i_val[k]]
-    let mut tmp: [16]FeLimb = [in(0..16) as _ -> 0]
+    let mut tmp: [16]FeLimb = [in(0..16) -> 0]
     recur in(0..254) as step {
         let a = 253 - step
         fe_mul(mut tmp, ref c, ref c)
@@ -635,7 +635,7 @@ mut fn fe_inv(mut o: [16]FeLimb, ref i_val: [16]FeLimb) -> () {
 
 mut fn fe_pow2523(mut o: [16]FeLimb, ref i_val: [16]FeLimb) -> () {
     let mut c: [16]FeLimb = [in(0..16) as k -> i_val[k]]
-    let mut tmp: [16]FeLimb = [in(0..16) as _ -> 0]
+    let mut tmp: [16]FeLimb = [in(0..16) -> 0]
     recur in(0..251) as step {
         let a = 250 - step
         fe_mul(mut tmp, ref c, ref c)
@@ -660,11 +660,11 @@ mut fn fe_cswap(mut p: [16]FeLimb, mut q: [16]FeLimb, b: 0..=1) -> () {
 
 mut fn fe_pack(mut o: [32]U8, ref n: [16]FeLimb) -> () {
     let mut t: [16]FeLimb = [in(0..16) as i -> n[i]]
-    let mut m: [16]FeLimb = [in(0..16) as _ -> 0]
+    let mut m: [16]FeLimb = [in(0..16) -> 0]
     fe_carry(mut t)
     fe_carry(mut t)
     fe_carry(mut t)
-    recur in(0..2) as _ {
+    recur in(0..2) {
         let t0 = t[0]
         m[0] = fe_clamp(t0 - 0xFFED)
         recur in(1..15) as i {
@@ -697,7 +697,7 @@ mut fn fe_pack(mut o: [32]U8, ref n: [16]FeLimb) -> () {
 }
 
 ref fn fe_par(ref a: [16]FeLimb) -> 0..=1 {
-    let mut d: [32]U8 = [in(0..32) as _ -> 0]
+    let mut d: [32]U8 = [in(0..32) -> 0]
     fe_pack(mut d, ref a)
     d[0] & 1
 }
@@ -838,16 +838,16 @@ mut fn pt_add(mut p: [64]FeLimb, ref q: [64]FeLimb) -> () {
     let qz: [16]FeLimb = [in(0..16) as i -> q[32 + i]]
     let qt: [16]FeLimb = [in(0..16) as i -> q[48 + i]]
 
-    let mut a: [16]FeLimb = [in(0..16) as _ -> 0]
-    let mut b: [16]FeLimb = [in(0..16) as _ -> 0]
-    let mut c: [16]FeLimb = [in(0..16) as _ -> 0]
-    let mut d: [16]FeLimb = [in(0..16) as _ -> 0]
-    let mut t: [16]FeLimb = [in(0..16) as _ -> 0]
-    let mut e: [16]FeLimb = [in(0..16) as _ -> 0]
-    let mut f: [16]FeLimb = [in(0..16) as _ -> 0]
-    let mut g: [16]FeLimb = [in(0..16) as _ -> 0]
-    let mut h: [16]FeLimb = [in(0..16) as _ -> 0]
-    let mut d2: [16]FeLimb = [in(0..16) as _ -> 0]
+    let mut a: [16]FeLimb = [in(0..16) -> 0]
+    let mut b: [16]FeLimb = [in(0..16) -> 0]
+    let mut c: [16]FeLimb = [in(0..16) -> 0]
+    let mut d: [16]FeLimb = [in(0..16) -> 0]
+    let mut t: [16]FeLimb = [in(0..16) -> 0]
+    let mut e: [16]FeLimb = [in(0..16) -> 0]
+    let mut f: [16]FeLimb = [in(0..16) -> 0]
+    let mut g: [16]FeLimb = [in(0..16) -> 0]
+    let mut h: [16]FeLimb = [in(0..16) -> 0]
+    let mut d2: [16]FeLimb = [in(0..16) -> 0]
     fe_const_d2(mut d2)
 
     fe_sub(mut a, ref py, ref px)
@@ -907,16 +907,16 @@ mut fn pt_scalarmult(mut out: [64]FeLimb, ref base: [64]FeLimb, ref scalar: [32]
 }
 
 mut fn pt_pack(mut r: [32]U8, ref p: [64]FeLimb) -> () {
-    let mut px: [16]FeLimb = [in(0..16) as _ -> 0]
-    let mut py: [16]FeLimb = [in(0..16) as _ -> 0]
-    let mut pz: [16]FeLimb = [in(0..16) as _ -> 0]
+    let mut px: [16]FeLimb = [in(0..16) -> 0]
+    let mut py: [16]FeLimb = [in(0..16) -> 0]
+    let mut pz: [16]FeLimb = [in(0..16) -> 0]
     pt_get_fe(ref p, 0, mut px)
     pt_get_fe(ref p, 1, mut py)
     pt_get_fe(ref p, 2, mut pz)
 
-    let mut zi: [16]FeLimb = [in(0..16) as _ -> 0]
-    let mut tx: [16]FeLimb = [in(0..16) as _ -> 0]
-    let mut ty: [16]FeLimb = [in(0..16) as _ -> 0]
+    let mut zi: [16]FeLimb = [in(0..16) -> 0]
+    let mut tx: [16]FeLimb = [in(0..16) -> 0]
+    let mut ty: [16]FeLimb = [in(0..16) -> 0]
     fe_inv(mut zi, ref pz)
     fe_mul(mut tx, ref px, ref zi)
     fe_mul(mut ty, ref py, ref zi)
@@ -926,27 +926,27 @@ mut fn pt_pack(mut r: [32]U8, ref p: [64]FeLimb) -> () {
 }
 
 mut fn pt_unpack_neg(mut out: [64]FeLimb, ref pk: [32]U8) -> bool {
-    let zero: [16]FeLimb = [in(0..16) as _ -> 0]
-    let mut one: [16]FeLimb = [in(0..16) as _ -> 0]
+    let zero: [16]FeLimb = [in(0..16) -> 0]
+    let mut one: [16]FeLimb = [in(0..16) -> 0]
     fe_one(mut one)
-    let mut d: [16]FeLimb = [in(0..16) as _ -> 0]
+    let mut d: [16]FeLimb = [in(0..16) -> 0]
     fe_const_d(mut d)
-    let mut sqrt_m1: [16]FeLimb = [in(0..16) as _ -> 0]
+    let mut sqrt_m1: [16]FeLimb = [in(0..16) -> 0]
     fe_const_sqrt_m1(mut sqrt_m1)
 
-    let mut py: [16]FeLimb = [in(0..16) as _ -> 0]
+    let mut py: [16]FeLimb = [in(0..16) -> 0]
     fe_unpack(mut py, ref pk)
 
-    let mut num: [16]FeLimb = [in(0..16) as _ -> 0]
-    let mut den: [16]FeLimb = [in(0..16) as _ -> 0]
-    let mut den2: [16]FeLimb = [in(0..16) as _ -> 0]
-    let mut den4: [16]FeLimb = [in(0..16) as _ -> 0]
-    let mut den6: [16]FeLimb = [in(0..16) as _ -> 0]
-    let mut t: [16]FeLimb = [in(0..16) as _ -> 0]
-    let mut px: [16]FeLimb = [in(0..16) as _ -> 0]
-    let mut chk: [16]FeLimb = [in(0..16) as _ -> 0]
-    let mut chk2: [16]FeLimb = [in(0..16) as _ -> 0]
-    let mut pt: [16]FeLimb = [in(0..16) as _ -> 0]
+    let mut num: [16]FeLimb = [in(0..16) -> 0]
+    let mut den: [16]FeLimb = [in(0..16) -> 0]
+    let mut den2: [16]FeLimb = [in(0..16) -> 0]
+    let mut den4: [16]FeLimb = [in(0..16) -> 0]
+    let mut den6: [16]FeLimb = [in(0..16) -> 0]
+    let mut t: [16]FeLimb = [in(0..16) -> 0]
+    let mut px: [16]FeLimb = [in(0..16) -> 0]
+    let mut chk: [16]FeLimb = [in(0..16) -> 0]
+    let mut chk2: [16]FeLimb = [in(0..16) -> 0]
+    let mut pt: [16]FeLimb = [in(0..16) -> 0]
 
     fe_mul(mut num, ref py, ref py)
     fe_mul(mut den, ref num, ref d)
@@ -968,8 +968,8 @@ mut fn pt_unpack_neg(mut out: [64]FeLimb, ref pk: [32]U8) -> bool {
     fe_mul(mut t, ref px, ref den)
     fe_copy(mut px, ref t)
 
-    let mut num_bytes: [32]U8 = [in(0..32) as _ -> 0]
-    let mut chk_bytes: [32]U8 = [in(0..32) as _ -> 0]
+    let mut num_bytes: [32]U8 = [in(0..32) -> 0]
+    let mut chk_bytes: [32]U8 = [in(0..32) -> 0]
     fe_pack(mut num_bytes, ref num)
 
     fe_mul(mut chk, ref px, ref px)
@@ -1132,41 +1132,41 @@ pub ref fn ed25519_verify(
         return false
     }
 
-    let mut neg_a: [64]FeLimb = [in(0..64) as _ -> 0]
+    let mut neg_a: [64]FeLimb = [in(0..64) -> 0]
     if !pt_unpack_neg(mut neg_a, ref pubkey) {
         return false
     }
 
-    let mut h_raw: [64]U8 = [in(0..64) as _ -> 0]
+    let mut h_raw: [64]U8 = [in(0..64) -> 0]
     sha512_ed25519_hash(ref sig, ref pubkey, ref msg, mut h_raw)
 
-    let mut h_scalar: [32]U8 = [in(0..32) as _ -> 0]
+    let mut h_scalar: [32]U8 = [in(0..32) -> 0]
     reduce_mod_l(ref h_raw, mut h_scalar)
 
     let s_scalar: [32]U8 = [in(0..32) as i -> sig[32 + i]]
 
     -- Build extended basepoint `B = (BX, BY, 1, BX * BY)`.
-    let mut bx: [16]FeLimb = [in(0..16) as _ -> 0]
-    let mut by: [16]FeLimb = [in(0..16) as _ -> 0]
-    let mut one: [16]FeLimb = [in(0..16) as _ -> 0]
-    let mut bt: [16]FeLimb = [in(0..16) as _ -> 0]
+    let mut bx: [16]FeLimb = [in(0..16) -> 0]
+    let mut by: [16]FeLimb = [in(0..16) -> 0]
+    let mut one: [16]FeLimb = [in(0..16) -> 0]
+    let mut bt: [16]FeLimb = [in(0..16) -> 0]
     fe_const_bx(mut bx)
     fe_const_by(mut by)
     fe_one(mut one)
     fe_mul(mut bt, ref bx, ref by)
-    let mut base_pt: [64]FeLimb = [in(0..64) as _ -> 0]
+    let mut base_pt: [64]FeLimb = [in(0..64) -> 0]
     pt_set_fe(mut base_pt, 0, ref bx)
     pt_set_fe(mut base_pt, 1, ref by)
     pt_set_fe(mut base_pt, 2, ref one)
     pt_set_fe(mut base_pt, 3, ref bt)
 
-    let mut p: [64]FeLimb = [in(0..64) as _ -> 0]
-    let mut q: [64]FeLimb = [in(0..64) as _ -> 0]
+    let mut p: [64]FeLimb = [in(0..64) -> 0]
+    let mut q: [64]FeLimb = [in(0..64) -> 0]
     pt_scalarmult(mut p, ref neg_a, ref h_scalar)
     pt_scalarmult(mut q, ref base_pt, s_scalar)
     pt_add(mut p, ref q)
 
-    let mut check_r: [32]U8 = [in(0..32) as _ -> 0]
+    let mut check_r: [32]U8 = [in(0..32) -> 0]
     pt_pack(mut check_r, ref p)
 
     let sig_r: [32]U8 = [in(0..32) as i -> sig[i]]
@@ -1175,7 +1175,7 @@ pub ref fn ed25519_verify(
 
 -- Computes the 32-byte SHA-256 digest of `data` and returns it as `bytes`.
 pub ref fn sha256(ref data: []U8) @gc -> bytes {
-    let mut out: [32]U8 = [in(0..32) as _ -> 0]
+    let mut out: [32]U8 = [in(0..32) -> 0]
     sha256_into(ref data, mut out)
     Bytes::from_array(ref out) ?? bytes""
 }
@@ -1204,7 +1204,7 @@ pub fn random_u64() @Entropy @gc -> !<U64, str> {
 -- Installs `Crypto::Entropy` bridged to the OS CSPRNG (`Sys::Random::fill`, `@io`).
 pub with fn host_entropy() @io @with(Entropy) -> () {
     with Entropy::random_bytes = \n -> {
-        let mut buf: []U8 = [in(0..n) as _ -> 0]
+        let mut buf: []U8 = [in(0..n) -> 0]
         match Sys::Random::fill(mut buf) {
             Ok() -> Ok(Bytes::from_array(ref buf) ?? bytes"")
             Err(_) -> Err("host CSPRNG failed")
@@ -1227,7 +1227,7 @@ type SeededPrngState = .{ var s: U64 }
 pub with fn seeded_entropy(seed: U64) @with(Entropy) -> () {
     let mut st = SeededPrngState.{ var s: seed }
     with Entropy::random_bytes = \n -> {
-        let mut out: []U8 = [in(0..n) as _ -> 0]
+        let mut out: []U8 = [in(0..n) -> 0]
         recur 0..n as pos {
             let (next_st, word) = splitmix64_next(st.s)
             st.s = next_st

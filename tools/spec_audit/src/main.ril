@@ -150,7 +150,7 @@ fn main() @io -> () {
     }
     if Cli::has_flag(parsed, "help") || Cli::has_flag(parsed, "h") {
         Io::println("Usage: spec_audit [--root DIR] [--json] [--no-std-docs]")
-        return ()
+        return
     }
     let root = Cli::get_opt(parsed, "root") ?? "."
     let json_mode = Cli::has_flag(parsed, "json")

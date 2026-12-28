@@ -223,7 +223,7 @@ pkg mut fn append_where_clause(
     inline_brace_sep: bool = false,
 ) @Fmt -> () {
     if len(ref helpers) == 0 && len(ref proofs) == 0 {
-        return ()
+        return
     }
     let (prefix_sep, where_doc) = build_where_clause(
         helpers,
@@ -242,7 +242,7 @@ pkg mut fn append_where_helpers(
     container_end: int,
 ) @Fmt -> () {
     if len(ref helpers) == 0 {
-        return ()
+        return
     }
     let where_kw_limit = Tokens::prev_where_keyword_start(Fmt::tokens(), helpers_start)
         ?? helpers_start

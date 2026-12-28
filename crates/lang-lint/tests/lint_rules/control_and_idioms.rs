@@ -1031,8 +1031,8 @@ fn prefer_recur_in_detects_simple_range_and_container_loops_without_false_positi
         hits[1]
     );
     assert!(
-        hits[2].message.contains("recur in(0..n) as _"),
-        "unused cursor should suggest wildcard, got: {:?}",
+        hits[2].message.contains("recur in(0..n)"),
+        "unused cursor should suggest omitted wildcard `in(0..n)`, got: {:?}",
         hits[2]
     );
     assert!(
@@ -1457,5 +1457,87 @@ fn p2_fixes_prefer_let_else_modes_and_open_state_callback_and_via_recur_in() -> 
         "fixed code must compile cleanly and clear prefer_let_else: {:?}",
         after.diagnostics
     );
+    Ok(())
+}
+
+#[test]
+fn redundant_in_wildcard_unit_return_and_recur_unit_else_autofix() -> Result<(), String> {
+    let src = concat!(
+        "pub fn demo(flag: bool, n: Nat) -> () {\n",
+        "    if flag {\n",
+        "        return ()\n",
+        "    }\n",
+        "    let mut zeros: [4]int = [in(0..4) as _ -> 0]\n",
+        "    var count = 0\n",
+        "    recur in(0..n) as _ {\n",
+        "        count += 1\n",
+        "    }\n",
+        "    recur in(0..4) as _, 0 as cur {\n",
+        "        if cur < 4 {\n",
+        "            zeros[cur] = cur\n",
+        "            recur(cur + 1)\n",
+        "        }\n",
+        "    } else {\n",
+        "        ()\n",
+        "    }\n",
+        "    -- Stateless early-exit fuel loop MUST keep `else { () }` (NOT flagged)\n",
+        "    recur in(0..n) {\n",
+        "        if count > 0 {\n",
+        "            count -= 1\n",
+        "            recur()\n",
+        "        }\n",
+        "    } else {\n",
+        "        ()\n",
+        "    }\n",
+        "    let _ = (zeros, count)\n",
+        "}\n",
+    );
+    let report = run(src, &LintConfig::default())?;
+    let count = |rule: &str| {
+        report
+            .diagnostics
+            .iter()
+            .filter(|d| d.rule == rule)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        count("redundant_in_wildcard").len(),
+        3,
+        "expected 3 redundant_in_wildcard hits, got: {:?}",
+        count("redundant_in_wildcard")
+    );
+    assert_eq!(
+        count("redundant_unit_return").len(),
+        1,
+        "expected 1 redundant_unit_return hit, got: {:?}",
+        count("redundant_unit_return")
+    );
+    assert_eq!(
+        count("redundant_recur_unit_else").len(),
+        1,
+        "expected 1 redundant_recur_unit_else hit (stateless fuel loop exempt), got: {:?}",
+        count("redundant_recur_unit_else")
+    );
+    let fixed = super::apply_safe_fixes(src, &report);
+    assert!(
+        fixed.contains("        return\n")
+            && fixed.contains("[in(0..4) -> 0]")
+            && fixed.contains("recur in(0..n) {")
+            && fixed.contains("recur in(0..4), 0 as cur {"),
+        "unexpected fixed output:\n{fixed}"
+    );
+    let after = run(&fixed, &LintConfig::default())?;
+    for rule in [
+        "redundant_in_wildcard",
+        "redundant_unit_return",
+        "redundant_recur_unit_else",
+    ] {
+        let rem: Vec<_> = after
+            .diagnostics
+            .iter()
+            .filter(|d| d.rule == rule)
+            .collect();
+        assert!(rem.is_empty(), "expected 0 {rule} after fix, got: {rem:?}");
+    }
     Ok(())
 }

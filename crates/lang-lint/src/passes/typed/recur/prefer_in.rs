@@ -271,15 +271,18 @@ pub(super) fn check_prefer_recur_in(
         } else {
             cursor_name.value.as_str()
         };
+        let in_clause = if pat_txt == "_" {
+            format!("in({range_txt})")
+        } else {
+            format!("in({range_txt}) as {pat_txt}")
+        };
         let mut builder = ctx
             .report(
                 &registry::PREFER_RECUR_IN,
                 loop_span,
-                format!(
-                    "range `recur` with `+1` step can use `recur in({range_txt}) as {pat_txt}`"
-                ),
+                format!("range `recur` with `+1` step can use `recur {in_clause}`"),
             )
-            .with_help(format!("rewrite to `recur in({range_txt}) as {pat_txt}`"));
+            .with_help(format!("rewrite to `recur {in_clause}`"));
         if let Some(fix) = build_range_prefer_in_fix(
             file_id,
             ast,
@@ -321,16 +324,17 @@ fn build_range_prefer_in_fix(
         return None;
     }
     let range_txt = src.get(range_span.start..range_span.end)?;
-    let new_pat =
-        if matches!(ast.pattern(init.pattern).value, Pattern::Typed { .. }) && pat_txt != "_" {
+    let new_init = if pat_txt == "_" {
+        format!("in({range_txt})")
+    } else {
+        let new_pat = if matches!(ast.pattern(init.pattern).value, Pattern::Typed { .. }) {
             src.get(full_pat_span.start..full_pat_span.end)?
         } else {
             pat_txt
         };
-    let mut edits = vec![TextEdit::new(
-        init_span,
-        format!("in({range_txt}) as {new_pat}"),
-    )];
+        format!("in({range_txt}) as {new_pat}")
+    };
+    let mut edits = vec![TextEdit::new(init_span, new_init.clone())];
 
     // Check whether single-slot unit auto-step loop ends with a sole trailing `recur(i + 1)`.
     let sole_trailing_jump = if state_count == 1 && !has_exit && jumps.len() == 1 {
@@ -412,7 +416,7 @@ fn build_range_prefer_in_fix(
 
     Some(Fix {
         id: format!("prefer_recur_in:{}:{}", file_id.0, init_span.start),
-        title: format!("Rewrite to `recur in({range_txt}) as {new_pat}`"),
+        title: format!("Rewrite to `recur {new_init}`"),
         safety: FixSafety::Safe,
         kind: FixKind::Lint,
         is_preferred: true,

@@ -681,6 +681,7 @@ impl Checker<'_> {
 
         let entry_defer_depth = loop_env.frame.active_defers.len();
         let has_rank = !rank_measures.is_empty();
+        let stateful_iter_unit_exit = has_iters && !slots.is_empty() && exit.is_none();
         loop_env.frame.recur_frame = Some(Box::new(RecurFrame {
             slots,
             invariants: spec.invariants.clone(),
@@ -700,7 +701,7 @@ impl Checker<'_> {
             },
         );
 
-        let body_expected = if auto_step_unit {
+        let body_expected = if auto_step_unit || stateful_iter_unit_exit {
             Some(&Ty::Unit)
         } else if has_auto_exit && exit.is_none() {
             Some(&Ty::Never)
@@ -814,6 +815,24 @@ impl Checker<'_> {
                 });
                 env.flow.refinements = merged;
                 self.join(env, span, body_ty, exit_ty)
+            } else if stateful_iter_unit_exit {
+                if body_ty != Ty::Never && body_ty != Ty::Unit && body_ty != Ty::Unknown {
+                    self.error(
+                        Code::E0707,
+                        self.ast(env.ctx.file).expr(body).span,
+                        "stateful 'recur in' loop without 'else' must return () or end with recur(...); add 'else { ... }' to return a value",
+                    );
+                }
+                let mut merged = self.merge_refinements(&loop_env, &exit_env, &body_ty, &Ty::Unit);
+                merged.dbm.project_out(|a| match a {
+                    Atom::Val(p) | Atom::Len(p) => local_state_defs.contains(&p.root),
+                    Atom::LoopBound(id) => loop_bound_ids.contains(id),
+                    Atom::IterLen(id) => iter_len_ids.contains(id),
+                    Atom::PopPreLen(_) => true,
+                    _ => false,
+                });
+                env.flow.refinements = merged;
+                Ty::Unit
             } else {
                 if body_ty != Ty::Never && body_ty != Ty::Unknown {
                     self.error(

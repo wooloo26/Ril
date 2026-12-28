@@ -24,7 +24,7 @@ fn build_payload(count: int) -> str {
 
 fn main() -> () {
     let payload = build_payload(60)
-    let total_len = recur in(0..20) as _, 0 as acc {
+    let total_len = recur in(0..20), 0 as acc {
         let Ok(parsed) = Json::parse(payload) else {
             panic("benchmark failed")
         }

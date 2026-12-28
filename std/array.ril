@@ -132,7 +132,7 @@ pub ref fn last<T>(ref xs: [via]T) -> ref(xs) ?T {
 
 -- Returns a new array containing `n` copies of `value`.
 pub fn repeat<T>(value: T, n: Nat) @gc -> new []T |> LenEq<n> {
-    [in(0..n) as _ -> value]
+    [in(0..n) -> value]
 }
 
 -- Removes every element from `xs` in place.
@@ -149,7 +149,7 @@ pub mut fn truncate<T>(mut xs: [via]T, new_len: Nat) @gc -> ()
 where -> Prim::Len<xs> <= Prim::Len<Prim::Pre<xs>> {
     let cur = len(ref xs)
     if new_len < cur {
-        recur in(0..(cur - new_len)) as _
+        recur in(0..(cur - new_len))
         where Prim::Len<xs> <= Prim::Len<Prim::Pre<xs>> {
             let _ = pop(mut xs)
         }
@@ -164,7 +164,7 @@ where -> Prim::Len<xs> == Prim::Len<Prim::Pre<xs>> {
         if !(start < len(ref done) && !done[start]) {
             recur()
         }
-        recur in(0..n) as _, start as cur {
+        recur in(0..n), start as cur {
             if in(cur, 0..n) && cur < len(ref done) && cur < len(ref perm) && !done[cur] {
                 done[cur] = true
                 let next = perm[cur]
@@ -173,8 +173,6 @@ where -> Prim::Len<xs> == Prim::Len<Prim::Pre<xs>> {
                     recur(next)
                 }
             }
-        } else {
-            ()
         }
         recur()
     }
@@ -185,7 +183,7 @@ pub mut fn sort_by<T>(mut xs: [via]T, cmp: fn(via T, via T) @& -> Ordering) @gc 
 where -> Prim::Len<xs> == Prim::Len<Prim::Pre<xs>> {
     let n = len(ref xs)
     if n <= 1 {
-        return ()
+        return
     }
     let mut order: []int = [in(0..n) as i -> i]
     recur 1 as width, 0 as left
@@ -212,7 +210,7 @@ where
         compare: fn(via T, via T) @& -> Ordering,
     ) &up(mut order) -> () {
         if mid <= left || right <= mid || right > len(ref order) {
-            return ()
+            return
         }
         let mut merged: []int = []
         recur 0..(right - left) as step, left as i, mid as j {

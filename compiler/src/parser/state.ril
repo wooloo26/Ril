@@ -152,7 +152,7 @@ mut fn pop_to_len<T>(mut xs: []T, target: int) -> () {
     let cur = len(ref xs)
     if cur > target {
         let count = cur - target
-        recur in(0..count) as _ {
+        recur in(0..count) {
             let _ = Array::pop(mut xs)
         }
     }
@@ -433,7 +433,7 @@ pub fn bump_text_span() @Parser -> (str, Span) {
 -- Consumes `count` tokens (`count >= 1`) and returns their joined span.
 pub fn bump_tokens(count: 1..) @Parser -> Span {
     let first = bump_span()
-    let last_sp = recur in(1..count) as _, first as acc {
+    let last_sp = recur in(1..count), first as acc {
         recur(bump_span())
     } else {
         acc
@@ -498,7 +498,7 @@ pub fn layout() @Parser -> () {
 -- Skips newlines if the first non-newline token satisfies `accepts(idx)`.
 pub fn continue_lines(accepts: fn(int) @Parser &.. -> bool) @Parser -> () {
     if !at_kind(Kind::Newline) {
-        return ()
+        return
     }
     let next_idx = skip_newlines_from(Parser::pos())
     if accepts(next_idx) {

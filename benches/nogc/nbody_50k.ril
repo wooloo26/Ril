@@ -138,7 +138,7 @@ fn main() @io -> () {
     if !(e0 > -0.169076 && e0 < -0.169074) {
         Sys::exit(1)
     }
-    recur in(0..50000) as _ {
+    recur in(0..50000) {
         advance(mut s, 0.01)
     }
     let e1 = energy(ref s)

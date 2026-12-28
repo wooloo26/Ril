@@ -440,7 +440,24 @@ fn walk_type(
                 walk_type(ctx, file_id, ast, src, f.ty, false);
             }
         }
-        Type::Mapped { field, .. } => walk_type(ctx, file_id, ast, src, *field, false),
+        Type::Mapped {
+            pattern,
+            iterable,
+            field,
+            ..
+        } => {
+            check_redundant_in_wildcard(ctx, file_id, ast, src, Mode::Plain, *iterable, *pattern);
+            walk_type(ctx, file_id, ast, src, *field, false);
+        }
+        Type::MappedTuple {
+            pattern,
+            iterable,
+            elem,
+            ..
+        } => {
+            check_redundant_in_wildcard(ctx, file_id, ast, src, Mode::Plain, *iterable, *pattern);
+            walk_type(ctx, file_id, ast, src, *elem, false);
+        }
         Type::Callable(sig) => {
             check_prefer_open_both(
                 ctx,
@@ -866,6 +883,17 @@ fn walk_expr(ctx: &mut LintContext<'_>, env: SyntaxEnv<'_>, expr_id: ExprId, nes
         } => {
             let next_nesting = nesting + 1;
             for init in inits {
+                if init.is_iter {
+                    check_redundant_in_wildcard(
+                        ctx,
+                        file_id,
+                        ast,
+                        src,
+                        init.mode,
+                        init.value,
+                        init.pattern,
+                    );
+                }
                 if !init.is_iter
                     && matches!(init.mode, Mode::Ref | Mode::Shared)
                     && let Some(mode_span) = init.mode_span
@@ -913,26 +941,31 @@ fn walk_expr(ctx: &mut LintContext<'_>, env: SyntaxEnv<'_>, expr_id: ExprId, nes
             }
             walk_expr(ctx, env, *body, next_nesting);
             if let Some(exit) = exit {
+                check_redundant_recur_unit_else(ctx, file_id, ast, src, inits, *body, *exit);
                 walk_expr(ctx, env, *exit, next_nesting);
             }
         }
         Expr::ArrayComp {
+            mode,
             pattern,
             source,
             body,
             ..
         } => {
+            check_redundant_in_wildcard(ctx, file_id, ast, src, *mode, *source, *pattern);
             walk_expr(ctx, env, *source, nesting);
             walk_pattern(ctx, file_id, ast, src, *pattern);
             walk_expr(ctx, env, *body, nesting + 1);
         }
         Expr::MapComp {
+            mode,
             pattern,
             source,
             key,
             value,
             ..
         } => {
+            check_redundant_in_wildcard(ctx, file_id, ast, src, *mode, *source, *pattern);
             walk_expr(ctx, env, *source, nesting);
             walk_pattern(ctx, file_id, ast, src, *pattern);
             walk_expr(ctx, env, *key, nesting + 1);
@@ -1009,6 +1042,15 @@ fn walk_expr(ctx: &mut LintContext<'_>, env: SyntaxEnv<'_>, expr_id: ExprId, nes
                             arms,
                             ..
                         } => {
+                            check_redundant_in_wildcard(
+                                ctx,
+                                file_id,
+                                ast,
+                                src,
+                                Mode::Plain,
+                                *source,
+                                *pattern,
+                            );
                             walk_expr(ctx, env, *source, next_nesting);
                             walk_pattern(ctx, file_id, ast, src, *pattern);
                             walk_match_arms(ctx, env, arms, next_nesting);
@@ -1105,6 +1147,7 @@ fn walk_expr(ctx: &mut LintContext<'_>, env: SyntaxEnv<'_>, expr_id: ExprId, nes
             kind: lang_syntax::syntax::Transfer::Return,
             value: Some(v),
         } => {
+            check_redundant_unit_return(ctx, file_id, ast, src, ast.expr(expr_id).span, *v);
             check_redundant_parens_on(ctx, file_id, ast, src, *v, "return expression");
             walk_expr(ctx, env, *v, nesting);
         }
@@ -1353,8 +1396,206 @@ fn walk_expr(ctx: &mut LintContext<'_>, env: SyntaxEnv<'_>, expr_id: ExprId, nes
                 walk_expr(ctx, env, *member, nesting);
             }
         },
+        Expr::MappedTuple {
+            pattern,
+            iterable,
+            value,
+        } => {
+            check_redundant_in_wildcard(ctx, file_id, ast, src, Mode::Plain, *iterable, *pattern);
+            walk_expr(ctx, env, *iterable, nesting);
+            walk_pattern(ctx, file_id, ast, src, *pattern);
+            walk_expr(ctx, env, *value, nesting + 1);
+        }
+        Expr::MappedRecord {
+            pattern,
+            iterable,
+            key,
+            value,
+            ..
+        } => {
+            check_redundant_in_wildcard(ctx, file_id, ast, src, Mode::Plain, *iterable, *pattern);
+            walk_expr(ctx, env, *iterable, nesting);
+            walk_pattern(ctx, file_id, ast, src, *pattern);
+            walk_expr(ctx, env, *key, nesting + 1);
+            walk_expr(ctx, env, *value, nesting + 1);
+        }
         _ => {}
     }
+}
+
+fn check_redundant_in_wildcard(
+    ctx: &mut LintContext<'_>,
+    file_id: FileId,
+    ast: &Ast,
+    src: &str,
+    mode: Mode,
+    source: ExprId,
+    pattern: lang_syntax::syntax::PatternId,
+) {
+    if mode != Mode::Plain || !ctx.may_fire(&registry::REDUNDANT_IN_WILDCARD) {
+        return;
+    }
+    let pat_node = ast.pattern(pattern);
+    if !matches!(pat_node.value, Pattern::Wildcard) || pat_node.span.start >= pat_node.span.end {
+        return;
+    }
+    let src_end = ast.expr(source).span.end;
+    let Some(between) = src.get(src_end..pat_node.span.start) else {
+        return;
+    };
+    if between.contains("--") {
+        return;
+    }
+    let Some(rparen_rel) = between.find(')') else {
+        return;
+    };
+    let rparen_end = src_end + rparen_rel + 1;
+    let del_span = Span::new(file_id, rparen_end, pat_node.span.end);
+    let Some(del_txt) = src.get(del_span.start..del_span.end) else {
+        return;
+    };
+    if !del_txt.contains("as") || del_txt.contains("--") {
+        return;
+    }
+    let fix = Fix {
+        id: format!("redundant_in_wildcard:{}:{}", file_id.0, del_span.start),
+        title: "Omit redundant `as _`".to_owned(),
+        safety: FixSafety::Safe,
+        kind: FixKind::Lint,
+        is_preferred: true,
+        is_organize_imports: false,
+        edits: vec![TextEdit::new(del_span, String::new())],
+        delta: None,
+    };
+    ctx.report(
+        &registry::REDUNDANT_IN_WILDCARD,
+        del_span,
+        "redundant `as _` on `in(...)` generator; omit `as _` directly",
+    )
+    .with_fix(fix);
+}
+
+fn check_redundant_unit_return(
+    ctx: &mut LintContext<'_>,
+    file_id: FileId,
+    ast: &Ast,
+    src: &str,
+    ret_span: Span,
+    val_id: ExprId,
+) {
+    if !ctx.may_fire(&registry::REDUNDANT_UNIT_RETURN) {
+        return;
+    }
+    let val_node = ast.expr(val_id);
+    if !matches!(val_node.value, Expr::Unit) {
+        return;
+    }
+    let Some(val_txt) = src.get(val_node.span.start..val_node.span.end) else {
+        return;
+    };
+    if val_txt != "()" {
+        return;
+    }
+    let Some(ret_txt) = src.get(ret_span.start..ret_span.end) else {
+        return;
+    };
+    if ret_txt.contains("--") {
+        return;
+    }
+    let after = src
+        .get(val_node.span.end..)
+        .unwrap_or("")
+        .trim_start_matches([' ', '\t']);
+    let bare_safe = after.is_empty()
+        || after.starts_with("--")
+        || matches!(
+            after.as_bytes().first(),
+            Some(b'\n' | b'\r' | b';' | b',' | b')' | b']' | b'}')
+        );
+    if !bare_safe {
+        return;
+    }
+    let fix = Fix {
+        id: format!("redundant_unit_return:{}:{}", file_id.0, ret_span.start),
+        title: "Write bare `return` instead of `return ()`".to_owned(),
+        safety: FixSafety::Safe,
+        kind: FixKind::Lint,
+        is_preferred: true,
+        is_organize_imports: false,
+        edits: vec![TextEdit::new(ret_span, "return".to_owned())],
+        delta: None,
+    };
+    ctx.report(
+        &registry::REDUNDANT_UNIT_RETURN,
+        ret_span,
+        "redundant `()` in `return ()`; write `return` directly",
+    )
+    .with_fix(fix);
+}
+
+fn check_redundant_recur_unit_else(
+    ctx: &mut LintContext<'_>,
+    file_id: FileId,
+    ast: &Ast,
+    src: &str,
+    inits: &[lang_syntax::syntax::RecurInit],
+    body: ExprId,
+    exit: ExprId,
+) {
+    if !ctx.may_fire(&registry::REDUNDANT_RECUR_UNIT_ELSE) {
+        return;
+    }
+    let has_iter = inits.iter().any(|i| i.is_iter);
+    let has_state = inits.iter().any(|i| !i.is_iter);
+    if !has_iter || !has_state {
+        return;
+    }
+    let Expr::Block {
+        statements,
+        helpers,
+    } = &ast.expr(exit).value
+    else {
+        return;
+    };
+    if !helpers.is_empty() {
+        return;
+    }
+    let is_unit_block = statements.is_empty()
+        || (statements.len() == 1
+            && statements.first().is_some_and(|&s| {
+                matches!(
+                    ast.stmt(s).value.kind,
+                    StmtKind::Expr(e) if matches!(ast.expr(e).value, Expr::Unit)
+                )
+            }));
+    if !is_unit_block {
+        return;
+    }
+    let body_end = ast.expr(body).span.end;
+    let exit_end = ast.expr(exit).span.end;
+    let del_span = Span::new(file_id, body_end, exit_end);
+    let Some(del_txt) = src.get(del_span.start..del_span.end) else {
+        return;
+    };
+    if !del_txt.contains("else") || del_txt.contains("--") {
+        return;
+    }
+    let fix = Fix {
+        id: format!("redundant_recur_unit_else:{}:{}", file_id.0, del_span.start),
+        title: "Remove redundant `else { () }`".to_owned(),
+        safety: FixSafety::Safe,
+        kind: FixKind::Lint,
+        is_preferred: true,
+        is_organize_imports: false,
+        edits: vec![TextEdit::new(del_span, String::new())],
+        delta: None,
+    };
+    ctx.report(
+        &registry::REDUNDANT_RECUR_UNIT_ELSE,
+        del_span,
+        "redundant `else { () }` on stateful `recur in(...)` loop",
+    )
+    .with_fix(fix);
 }
 
 fn expr_has_top_level_gt(ast: &Ast, expr_id: ExprId, ignore_outer_group: bool) -> bool {

@@ -236,7 +236,7 @@ pkg fn parse_mapped_field_storage() @Parser -> !<Storage, Diagnostic> {
     var mode = init_mode
     var mode_span = init_span
     let mut exprs: []ExprId = []
-    recur in(0..3) as _ {
+    recur in(0..3) {
         if len(ref exprs) < 2 {
             if mode == Mode::Plain {
                 let (m2, ms2) = State::parse_mode_spanned(modes)

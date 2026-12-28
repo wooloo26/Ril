@@ -231,12 +231,17 @@ mut fn append_recur_init(mut parts: []DocId, init: RecurInit) @Fmt -> () {
     if init.is_iter {
         Array::push(mut parts, Context::text("in("))
         Array::push(mut parts, FmtExpr::print_expr(init.value))
-        Array::push(mut parts, Context::text(") as "))
-        if let Some(m) = Ids::mode_as_str(init.mode) {
-            Array::push(mut parts, Context::text(m))
-            Array::push(mut parts, Context::text(" "))
+        let pat_sp = Arena::pattern(Fmt::ast(), init.pattern).span
+        if pat_sp.start < pat_sp.end {
+            Array::push(mut parts, Context::text(") as "))
+            if let Some(m) = Ids::mode_as_str(init.mode) {
+                Array::push(mut parts, Context::text(m))
+                Array::push(mut parts, Context::text(" "))
+            }
+            Array::push(mut parts, Pat::print_pattern(init.pattern))
+        } else {
+            Array::push(mut parts, Context::text(")"))
         }
-        Array::push(mut parts, Pat::print_pattern(init.pattern))
     } else {
         if let Some(m) = Ids::mode_as_str(init.mode) {
             Array::push(mut parts, Context::text(m))
@@ -521,14 +526,18 @@ fn print_match_arm(arm: MatchArm) @Fmt -> DocId {
             }
         }
         MatchArm::MetaRecur(pattern, source, inner, sp) -> {
-            let pat_end = Arena::pattern(Fmt::ast(), pattern).span.end
+            let pat_sp = Arena::pattern(Fmt::ast(), pattern).span
             let mut parts: []DocId = [
                 Context::text("meta recur in("),
                 FmtExpr::print_expr(source),
-                Context::text(") as "),
-                Pat::print_pattern(pattern),
             ]
-            Array::push(mut parts, print_match_arms_block(inner, pat_end, sp.end))
+            if pat_sp.start < pat_sp.end {
+                Array::push(mut parts, Context::text(") as "))
+                Array::push(mut parts, Pat::print_pattern(pattern))
+            } else {
+                Array::push(mut parts, Context::text(")"))
+            }
+            Array::push(mut parts, print_match_arms_block(inner, pat_sp.end, sp.end))
             Context::concat(ref parts)
         }
         MatchArm::MetaIf(cond, yes, no, sp) -> {

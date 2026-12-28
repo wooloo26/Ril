@@ -104,7 +104,7 @@ pub mut fn scan_html_anchors(line: str, mut anchors: Set<str>) -> () {
     let n = len(data)
     recur 0..n as i..end_n {
         if i + 5 >= end_n {
-            return ()
+            return
         }
         if data[i] == 'i' && data[i + 1] == 'd' && data[i + 2] == '=' && data[i + 3] == '"' {
             let start = i + 4
@@ -182,7 +182,7 @@ pub mut fn scan_links(line: str, line_no: int, mut links: []Link) -> () {
     let n = len(data)
     recur 0..n as i..end_n {
         if i >= end_n {
-            return ()
+            return
         }
         let c = data[i]
         if c == '`' {

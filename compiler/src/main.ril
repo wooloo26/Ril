@@ -372,7 +372,7 @@ fn format_batch_item(kind_name: str, label: str, slice: bytes) @Io::Console -> (
             let msg = escape_diag_msg(err.message)
             Io::println("ERR\t1")
             Io::println("DIAG\tE0104\t{err.span.start}\t{err.span.end}\t{msg}")
-            return ()
+            return
         }
     }
     let formatted = if kind_name == "auto" {
@@ -383,7 +383,7 @@ fn format_batch_item(kind_name: str, label: str, slice: bytes) @Io::Console -> (
             None -> {
                 Io::println("ERR\t1")
                 Io::println("DIAG\tE0120\t0\t0\tunknown --kind '{kind_name}'")
-                return ()
+                return
             }
         }
     }
@@ -561,7 +561,7 @@ fn parity_check_item(kind_name: str, label: str, slice: bytes) @Io::Console -> (
         Ok(s) -> s
         Err(err) -> {
             Io::println("ENC_ERR\tE0104\t{err.span.start}\t{err.span.end}")
-            return ()
+            return
         }
     }
     let lex_out = Lexer::lex_with_recovery(src)
@@ -569,7 +569,7 @@ fn parity_check_item(kind_name: str, label: str, slice: bytes) @Io::Console -> (
         let d = lex_out.diagnostics[0]
         let code = Diag::code_str(d.code)
         Io::println("LEX_ERR\t{code}\t{d.span.start}\t{d.span.end}")
-        return ()
+        return
     }
     let kind = if kind_name == "auto" {
         Parser::infer_file_kind(src, lex_out.tokens)
@@ -578,7 +578,7 @@ fn parity_check_item(kind_name: str, label: str, slice: bytes) @Io::Console -> (
             Some(k) -> k
             None -> {
                 Io::println("PARSE_ERR\tE0120\t0\t0")
-                return ()
+                return
             }
         }
     }

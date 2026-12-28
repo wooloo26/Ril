@@ -205,7 +205,7 @@ where
             Ok(t) -> t
             Err(d) -> {
                 Diag::Report::emit(d)
-                return ()
+                return
             }
         }
         match validate_tokens(toks, block.path, name) {
@@ -267,7 +267,7 @@ pub fn check_grammar(
     }
 
     if len(roots) == 0 || len(ref all_prods) == 0 {
-        return ()
+        return
     }
     let mut reachable: Set<str> = Set::empty<str>()
     let mut queue: []str = []

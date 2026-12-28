@@ -153,7 +153,7 @@ where
 mut fn drain_sim_bufs(mut m: [U64: I64]) -> () {
     recur @diverge {
         let Some(_, h) = Map::pop_entry(mut m) else {
-            return ()
+            return
         }
         Sys::Buf::free<U8>(Sys::Buffer::(h))
         recur()

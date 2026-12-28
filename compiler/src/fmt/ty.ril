@@ -97,29 +97,37 @@ pkg fn print_type(id: TypeId) @Fmt -> DocId {
         }
         TypeNode::Record(fields, tail) -> print_record_type(fields, tail, sp)
         TypeNode::Mapped(storage, pattern, iterable, key, field) -> {
-            let o = Context::text(".{{ in(")
-            let it = FmtExpr::print_expr(iterable)
-            let sep = Context::text(") as ")
-            let pat = Pat::print_pattern(pattern)
-            let rb = Context::text(" -> ")
-            let st = print_storage(storage, true)
-            let lp = Context::text("(")
-            let k = FmtExpr::print_expr(key)
-            let rc = Context::text("): ")
-            let f = print_type(field)
-            let c = Context::text(" }}")
-            Context::concat([o, it, sep, pat, rb, st, lp, k, rc, f, c])
+            let pat_sp = Arena::pattern(Fmt::ast(), pattern).span
+            let mut parts: []DocId = [Context::text(".{{ in("), FmtExpr::print_expr(iterable)]
+            if pat_sp.start < pat_sp.end {
+                Array::push(mut parts, Context::text(") as "))
+                Array::push(mut parts, Pat::print_pattern(pattern))
+                Array::push(mut parts, Context::text(" -> "))
+            } else {
+                Array::push(mut parts, Context::text(") -> "))
+            }
+            Array::push(mut parts, print_storage(storage, true))
+            Array::push(mut parts, Context::text("("))
+            Array::push(mut parts, FmtExpr::print_expr(key))
+            Array::push(mut parts, Context::text("): "))
+            Array::push(mut parts, print_type(field))
+            Array::push(mut parts, Context::text(" }}"))
+            Context::concat(ref parts)
         }
         TypeNode::MappedTuple(storage, pattern, iterable, elem) -> {
-            let o = Context::text("(in(")
-            let it = FmtExpr::print_expr(iterable)
-            let sep = Context::text(") as ")
-            let pat = Pat::print_pattern(pattern)
-            let rb = Context::text(" -> ")
-            let st = print_storage(storage, true)
-            let e = print_type(elem)
-            let c = Context::text(")")
-            Context::concat([o, it, sep, pat, rb, st, e, c])
+            let pat_sp = Arena::pattern(Fmt::ast(), pattern).span
+            let mut parts: []DocId = [Context::text("(in("), FmtExpr::print_expr(iterable)]
+            if pat_sp.start < pat_sp.end {
+                Array::push(mut parts, Context::text(") as "))
+                Array::push(mut parts, Pat::print_pattern(pattern))
+                Array::push(mut parts, Context::text(" -> "))
+            } else {
+                Array::push(mut parts, Context::text(") -> "))
+            }
+            Array::push(mut parts, print_storage(storage, true))
+            Array::push(mut parts, print_type(elem))
+            Array::push(mut parts, Context::text(")"))
+            Context::concat(ref parts)
         }
         TypeNode::Callable(sig) -> {
             let kw = Context::text(if sig.is_linear { "linear fn" } else { "fn" })
