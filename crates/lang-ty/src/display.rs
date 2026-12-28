@@ -118,6 +118,7 @@ impl fmt::Display for Display<'_> {
                 member_mode(f, member.mode)?;
                 write!(f, "{}]", show(&member.ty))
             }
+            Ty::Set(elem) => write!(f, "Set<{}>", show(elem)),
             Ty::Callable(call) => {
                 if call.is_with {
                     f.write_str("with fn(")?;

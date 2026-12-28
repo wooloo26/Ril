@@ -500,7 +500,10 @@ impl Analyzer<'_> {
                     .insert(Coordinate::Index("0".into()), payload);
                 return result;
             }
-            Some(Intrinsic::MapKeys) => {
+            Some(Intrinsic::SetEmpty) => {
+                return Datum::source(span, Access::Mut, true);
+            }
+            Some(Intrinsic::MapKeys | Intrinsic::SetToArray) => {
                 let mut out = Datum::source(span, Access::Mut, true);
                 if let Some(map_datum) = first {
                     let mut key_datum =
@@ -562,7 +565,10 @@ impl Analyzer<'_> {
                     Intrinsic::ArrayPop
                         | Intrinsic::MapRemove
                         | Intrinsic::MapReplace
-                        | Intrinsic::MapPopEntry,
+                        | Intrinsic::MapPopEntry
+                        | Intrinsic::SetRawRemove
+                        | Intrinsic::SetRawInsert
+                        | Intrinsic::SetRawPopEntry,
                 )
             ) && syntax.first().is_some_and(|arg| {
                 let container_ty = self.ty(self.ast(ctx.file).expr(arg.value).span);

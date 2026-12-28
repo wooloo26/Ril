@@ -152,7 +152,29 @@ fn emit_static_tables(out: &mut String, program: &Program) {
     }
     out.push_str("]\n");
 
-    out.push_str("_rt = _RilRuntime(_TAG_NAMES, _RECORD_SHAPES)\n\n");
+    out.push_str("_rt = _RilRuntime(_TAG_NAMES, _RECORD_SHAPES)\n");
+    if !program.statics.is_empty() {
+        out.push_str("_STATIC_SLOTS = [\n");
+        for slot in &program.statics {
+            match slot {
+                lang_mir::StaticSlot::Atomic8(v) => {
+                    let _ = writeln!(out, "    _Ops.atomic_alloc(_rt, {v}, 8),");
+                }
+                lang_mir::StaticSlot::Atomic32(v) => {
+                    let _ = writeln!(out, "    _Ops.atomic_alloc(_rt, {v}, 32),");
+                }
+                lang_mir::StaticSlot::Atomic64(v) => {
+                    let _ = writeln!(out, "    _Ops.atomic_alloc(_rt, {v}, 64),");
+                }
+                lang_mir::StaticSlot::CriticalCell { .. }
+                | lang_mir::StaticSlot::IrqRingU8 { .. } => {
+                    out.push_str("    _UNIT,\n");
+                }
+            }
+        }
+        out.push_str("]\n");
+    }
+    out.push('\n');
 }
 
 fn emit_foreign_wrapper(out: &mut String, ffn: &ForeignFn, mod_id: usize) {
@@ -611,8 +633,10 @@ fn emit_instruction(out: &mut String, dst: Register, inst: &Instruction) {
             };
             let _ = writeln!(out, "            _r{d} = {expr}");
         }
+        Instruction::StaticSlotAddr(idx) => {
+            let _ = writeln!(out, "            _r{d} = _STATIC_SLOTS[{idx}]");
+        }
         Instruction::StackCompositeInit { .. }
-        | Instruction::StaticSlotAddr(_)
         | Instruction::ConstU32(_)
         | Instruction::ConstI32(_)
         | Instruction::UnboxU32(_)

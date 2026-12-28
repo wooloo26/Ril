@@ -189,6 +189,7 @@ pub enum Ty {
     Record(BTreeMap<String, Member>, bool),
     Array(Box<Member>),
     Map(Box<Ty>, Box<Member>),
+    Set(Box<Ty>),
     Callable(Arc<Callable>),
     TypeFn { params: Vec<Ty>, result: Box<Ty> },
     TypeValue(Option<Box<Ty>>),
@@ -266,6 +267,7 @@ impl Ty {
                     mode: v.mode,
                 }),
             ),
+            Self::Set(e) => Self::Set(Box::new(e.erased_base())),
             Self::Tuple(items) => Self::Tuple(
                 items
                     .iter()
@@ -360,6 +362,7 @@ impl Ty {
                     mode: v.mode,
                 }),
             ),
+            Self::Set(e) => Self::Set(Box::new(e.erase_non_layout_refinements())),
             Self::Tuple(items) => Self::Tuple(
                 items
                     .iter()
@@ -605,17 +608,11 @@ impl Ty {
         self.as_result(hir).is_some()
     }
 
-    pub fn as_set(&self, hir: &Program) -> Option<&Ty> {
-        if let Self::Refined(base, _) = self {
-            return base.as_set(hir);
-        }
-        if let Self::Adt(adt) = self
-            && hir.std_type(adt.definition) == Some(lang_hir::StdType::Set)
-            && let [GenericValue::Type(elem)] = adt.arguments.as_slice()
-        {
-            Some(elem)
-        } else {
-            None
+    pub fn as_set(&self, _hir: &Program) -> Option<&Ty> {
+        match self {
+            Self::Refined(base, _) => base.as_set(_hir),
+            Self::Set(elem) => Some(elem),
+            _ => None,
         }
     }
 
@@ -1257,6 +1254,7 @@ impl Ty {
             Ty::Record(fields, _) => fields.values().any(|m| m.ty.any_nested_callable(pred)),
             Ty::Array(m) => m.ty.any_nested_callable(pred),
             Ty::Map(k, v) => k.any_nested_callable(pred) || v.ty.any_nested_callable(pred),
+            Ty::Set(e) => e.any_nested_callable(pred),
             Ty::Refined(base, _) => base.any_nested_callable(pred),
             Ty::Adt(adt) => adt.arguments.iter().any(|arg| match arg {
                 GenericValue::Type(t) => t.any_nested_callable(pred),
@@ -1285,6 +1283,7 @@ impl Ty {
                 k.collect_self_fields(out);
                 v.ty.collect_self_fields(out);
             }
+            Ty::Set(e) => e.collect_self_fields(out),
             Ty::Tuple(items) => {
                 for m in items {
                     m.ty.collect_self_fields(out);
@@ -1383,6 +1382,7 @@ impl Ty {
                     ty: v.ty.strip_self_fields(),
                 }),
             ),
+            Ty::Set(e) => Ty::Set(Box::new(e.strip_self_fields())),
             Ty::Tuple(items) => Ty::Tuple(
                 items
                     .iter()
@@ -1413,6 +1413,7 @@ impl Ty {
                     ty: v.ty.map_bound_exprs(f),
                 }),
             ),
+            Ty::Set(e) => Ty::Set(Box::new(e.map_bound_exprs(f))),
             Ty::Tuple(items) => Ty::Tuple(
                 items
                     .iter()

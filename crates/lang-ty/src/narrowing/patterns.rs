@@ -1016,7 +1016,13 @@ impl Checker<'_> {
             Some(ty) => {
                 matches!(
                     ty,
-                    Ty::Array(_) | Ty::Str | Ty::Bytes | Ty::Map(..) | Ty::Unknown | Ty::Infer(_)
+                    Ty::Array(_)
+                        | Ty::Str
+                        | Ty::Bytes
+                        | Ty::Map(..)
+                        | Ty::Set(_)
+                        | Ty::Unknown
+                        | Ty::Infer(_)
                 ) || ty.as_set(self.hir).is_some()
             }
             None => matches!(

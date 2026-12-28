@@ -60,6 +60,7 @@ pub(super) fn carries_result(program: &TypedProgram, scope: lang_hir::ScopeId, t
             Ty::Map(key, member) => {
                 visit(program, scope, key, active) || visit(program, scope, &member.ty, active)
             }
+            Ty::Set(elem) => visit(program, scope, elem, active),
             Ty::Tuple(members) => members
                 .iter()
                 .any(|member| visit(program, scope, &member.ty, active)),
@@ -204,7 +205,7 @@ impl BoundaryResults<'_> {
                     );
                 }
             }
-            ty if (matches!(ty, Ty::Map(..)) || ty.is_set(&self.program.hir))
+            ty if matches!(ty, Ty::Map(..) | Ty::Set(_))
                 && carries_result(self.program, self.scope, ty) =>
             {
                 let part = self.part();

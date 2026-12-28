@@ -768,6 +768,7 @@ impl Analyzer<'_> {
                 Ty::Refined(base, _) => walk(program, base, seen),
                 Ty::Array(item) => walk(program, &item.ty, seen),
                 Ty::Map(k, v) => walk(program, k, seen) || walk(program, &v.ty, seen),
+                Ty::Set(e) => walk(program, e, seen),
                 Ty::Tuple(items) => items.iter().any(|m| walk(program, &m.ty, seen)),
                 Ty::Record(fields, _) => fields.values().any(|m| walk(program, &m.ty, seen)),
                 Ty::Adt(adt) => {
@@ -818,6 +819,11 @@ impl Analyzer<'_> {
         }
         let definition = self.program.hir.definition(id);
         let decl = definition.name.span;
+        if definition.kind == DefinitionKind::Constant
+            && self.program.is_must_consume(self.ty(span))
+        {
+            return Datum::source(span, Access::Ref, false);
+        }
         if let Some(slot) = ledger.slots.get(&decl) {
             self.check_live(
                 ctx,
@@ -875,7 +881,8 @@ impl Analyzer<'_> {
             };
             value.set_variant(&definition.name.value);
             value
-        } else if !self.program.is_value(self.ty(span))
+        } else if (!self.program.is_value(self.ty(span))
+            || self.program.is_must_consume(self.ty(span)))
             && matches!(
                 self.program.hir.definition(id).kind,
                 DefinitionKind::Constant | DefinitionKind::Function | DefinitionKind::Primitive(_)
@@ -959,6 +966,10 @@ impl Analyzer<'_> {
                     value.invocations.insert(decl, bindings);
                 }
                 value
+            } else if definition.kind == DefinitionKind::Constant
+                && self.program.is_must_consume(self.ty(span))
+            {
+                Datum::source(span, Access::Ref, false)
             } else {
                 Datum::source(decl, Access::Immutable, false)
             }

@@ -1328,6 +1328,7 @@ fn compute_key_eligible(program: &TypedProgram, ty: &Ty) -> bool {
             Ty::F32 | Ty::F64 | Ty::Callable(_) | Ty::TypeValue(_) | Ty::Entity(_) => false,
             Ty::Array(m) => immutable(m) && walk(program, &m.ty, seen),
             Ty::Map(k, v) => immutable(v) && walk(program, k, seen) && walk(program, &v.ty, seen),
+            Ty::Set(e) => walk(program, e, seen),
             Ty::Record(fields, open) => {
                 !open
                     && fields
@@ -1372,6 +1373,7 @@ fn compute_equatable(program: &TypedProgram, ty: &Ty) -> bool {
             Ty::Callable(_) | Ty::TypeValue(_) | Ty::Entity(_) => false,
             Ty::Array(m) => walk(program, &m.ty, seen),
             Ty::Map(k, v) => walk(program, k, seen) && walk(program, &v.ty, seen),
+            Ty::Set(e) => walk(program, e, seen),
             Ty::Record(fields, _) => fields.values().all(|m| walk(program, &m.ty, seen)),
             Ty::Tuple(items) => items.iter().all(|m| walk(program, &m.ty, seen)),
             Ty::Adt(adt) if seen.insert(adt.definition) => {
@@ -1409,6 +1411,7 @@ fn compute_clonable(program: &TypedProgram, ty: &Ty) -> bool {
             Ty::TypeValue(_) | Ty::Entity(_) => false,
             Ty::Array(m) => walk(program, &m.ty, seen),
             Ty::Map(k, v) => walk(program, k, seen) && walk(program, &v.ty, seen),
+            Ty::Set(e) => walk(program, e, seen),
             Ty::Record(fields, open) => {
                 !open && fields.values().all(|m| walk(program, &m.ty, seen))
             }
@@ -1455,6 +1458,7 @@ fn compute_meta_exportable(program: &TypedProgram, ty: &Ty) -> bool {
                     && walk(program, k, seen)
                     && walk(program, &v.ty, seen)
             }
+            Ty::Set(e) => walk(program, e, seen),
             Ty::Record(fields, _) => fields.values().all(|m| {
                 !matches!(m.mode.mode, Mode::Mut | Mode::Shared | Mode::Ref)
                     && walk(program, &m.ty, seen)
@@ -1531,6 +1535,7 @@ fn layout_mentions_param(ty: &Ty, param_id: lang_hir::DefinitionId) -> bool {
         Ty::Map(k, v) => {
             layout_mentions_param(k, param_id) || layout_mentions_param(&v.ty, param_id)
         }
+        Ty::Set(e) => layout_mentions_param(e, param_id),
         Ty::Tuple(ms) => ms.iter().any(|m| layout_mentions_param(&m.ty, param_id)),
         Ty::Record(fs, _) => fs.values().any(|m| layout_mentions_param(&m.ty, param_id)),
         Ty::Callable(sig) => {
@@ -1573,6 +1578,7 @@ fn layout_covariant_in(ty: &Ty, param_id: lang_hir::DefinitionId) -> bool {
                     layout_covariant_in(&m.ty, param_id)
                 }
         }
+        Ty::Set(e) => !layout_mentions_param(e, param_id),
         Ty::Tuple(ms) => ms.iter().all(|m| {
             if m.mode.variable || matches!(m.mode.mode, Mode::Mut | Mode::Shared) {
                 !layout_mentions_param(&m.ty, param_id)

@@ -888,6 +888,7 @@ fn analyze_with_mode_inner(
                 Ty::Refined(inner, _) => ty_mentions_param(inner, target),
                 Ty::Array(item) => ty_mentions_param(&item.ty, target),
                 Ty::Map(k, v) => ty_mentions_param(k, target) || ty_mentions_param(&v.ty, target),
+                Ty::Set(e) => ty_mentions_param(e, target),
                 Ty::Tuple(items) => items.iter().any(|i| ty_mentions_param(&i.ty, target)),
                 Ty::Record(fields, _) => fields.values().any(|f| ty_mentions_param(&f.ty, target)),
                 Ty::Adt(adt) => adt.arguments.iter().any(|a| match a {

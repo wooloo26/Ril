@@ -369,6 +369,7 @@ pub(super) fn may_contain_f64(ty: &Ty) -> bool {
         Ty::Record(fields, _) => fields.values().any(|m| may_contain_f64(&m.ty)),
         Ty::Array(member) => may_contain_f64(&member.ty),
         Ty::Map(k, v) => may_contain_f64(k) || may_contain_f64(&v.ty),
+        Ty::Set(e) => may_contain_f64(e),
         Ty::Adt(adt) => adt
             .arguments
             .iter()

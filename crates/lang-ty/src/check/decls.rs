@@ -974,18 +974,23 @@ impl Checker<'_> {
                     );
                 }
                 let binding_infer_mark = self.pending_infer_checks.len();
-                let is_top_const_binding = !*is_meta
-                    && local.fn_ctx.return_scope.is_none()
-                    && matches!(
-                        &self.ast(local.ctx.file).pattern(*pattern).value,
-                        syntax::Pattern::Binding(_, name)
-                            if self
-                                .resolve(name.span)
-                                .is_some_and(|id| self.hir.definition(id).kind == DefinitionKind::Constant)
-                    );
+                let top_const_def = if !*is_meta && local.fn_ctx.return_scope.is_none() {
+                    if let syntax::Pattern::Binding(_, name) =
+                        &self.ast(local.ctx.file).pattern(*pattern).value
+                    {
+                        self.resolve(name.span)
+                            .filter(|&id| self.hir.definition(id).kind == DefinitionKind::Constant)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
                 let prev_allowed_static = self.allowed_static_init_expr;
-                if is_top_const_binding && let Some(expr) = value {
+                let prev_allowed_const = self.allowed_static_init_const;
+                if let (Some(const_id), Some(expr)) = (top_const_def, value) {
                     self.allowed_static_init_expr = Some((local.ctx.file, *expr));
+                    self.allowed_static_init_const = Some(const_id);
                 }
                 let mut expect = expect;
                 let inferred = match (value, &expect) {
@@ -1037,6 +1042,7 @@ impl Checker<'_> {
                     (None, None) => Ty::Unknown,
                 };
                 self.allowed_static_init_expr = prev_allowed_static;
+                self.allowed_static_init_const = prev_allowed_const;
                 if let Some(fallback) = fallback {
                     let mut fb_env = local.clone();
                     if let Some(val_expr) = value {
@@ -2015,6 +2021,7 @@ impl Checker<'_> {
             Ty::Map(k, v) => {
                 self.contains_opaque_ty(env, &k, seen) || self.contains_opaque_ty(env, &v.ty, seen)
             }
+            Ty::Set(e) => self.contains_opaque_ty(env, &e, seen),
             Ty::Adt(adt) => {
                 if self.is_opaque_def(adt.definition) {
                     return true;

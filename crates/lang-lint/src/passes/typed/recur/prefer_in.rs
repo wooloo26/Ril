@@ -241,6 +241,7 @@ fn may_contain_linear(typed: &TypedProgram, ty: &Ty, seen: &mut HashSet<Definiti
         Ty::Map(k, v) => {
             may_contain_linear(typed, k, seen) || may_contain_linear(typed, &v.ty, seen)
         }
+        Ty::Set(e) => may_contain_linear(typed, e, seen),
         Ty::Tuple(items) => items
             .iter()
             .any(|item| may_contain_linear(typed, &item.ty, seen)),

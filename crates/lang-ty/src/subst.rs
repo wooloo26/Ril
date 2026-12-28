@@ -140,6 +140,7 @@ pub(crate) fn visit_ty(ty: &Ty, f: &mut impl FnMut(&Ty) -> bool) {
             visit_ty(key, f);
             visit_ty(&item.ty, f);
         }
+        Ty::Set(elem) => visit_ty(elem, f),
         Ty::Projection(inner, _) | Ty::TypeValue(Some(inner)) | Ty::Refined(inner, _) => {
             visit_ty(inner, f);
         }
@@ -178,6 +179,7 @@ pub(crate) fn any_ty(ty: &Ty, f: &mut impl FnMut(&Ty) -> bool) -> bool {
         Ty::Record(items, _) => items.values().any(|item| any_ty(&item.ty, f)),
         Ty::Array(item) => any_ty(&item.ty, f),
         Ty::Map(key, item) => any_ty(key, f) || any_ty(&item.ty, f),
+        Ty::Set(elem) => any_ty(elem, f),
         Ty::Projection(inner, _) | Ty::TypeValue(Some(inner)) | Ty::Refined(inner, _) => {
             any_ty(inner, f)
         }
@@ -281,6 +283,7 @@ pub(super) fn try_transform(ty: &Ty, f: &mut impl FnMut(&Ty) -> Option<Ty>) -> O
                 }),
             ))
         }
+        Ty::Set(elem) => try_transform(elem, f).map(|new_elem| Ty::Set(Box::new(new_elem))),
         Ty::Projection(inner, key) => {
             try_transform(inner, f).map(|new_ty| Ty::Projection(Box::new(new_ty), *key))
         }

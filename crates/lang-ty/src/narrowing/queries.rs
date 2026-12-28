@@ -272,6 +272,7 @@ impl Checker<'_> {
                 self.ty_contains_f64_rec(generics, &k, seen)
                     || self.ty_contains_f64_rec(generics, &v.ty, seen)
             }
+            Ty::Set(e) => self.ty_contains_f64_rec(generics, &e, seen),
             Ty::Adt(adt) if seen.insert(adt.definition) => {
                 let res = adt.arguments.iter().any(|arg| match arg {
                     crate::GenericValue::Type(t) => self.ty_contains_f64_rec(generics, t, seen),

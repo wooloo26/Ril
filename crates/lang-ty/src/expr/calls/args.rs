@@ -352,6 +352,7 @@ impl Checker<'_> {
                     DefinitionKind::Local => {
                         self.locals.live_mode_defs.contains(&id) || is_borrowable_linear
                     }
+                    DefinitionKind::Constant => is_borrowable_linear,
                     DefinitionKind::Function => {
                         matches!(
                             self.normalize(arg_ty).base_ty(),

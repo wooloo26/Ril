@@ -782,7 +782,7 @@ impl<'a> Analyzer<'a> {
                 .parse::<usize>()
                 .ok()
                 .and_then(|index| fields.get(index).cloned()),
-            (Ty::Map(..), Coordinate::MapKey) => None,
+            (Ty::Map(..) | Ty::Set(_), Coordinate::MapKey) => None,
             (Ty::Array(member) | Ty::Map(_, member), _) => Some((**member).clone()),
             _ => None,
         }

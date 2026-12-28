@@ -307,7 +307,7 @@ use std/testing::assert
         fn generic_kind<T>(x: Option<T>) -> int {
             let _ = x
             meta assert(Meta::type_kind(<Option<T>>) == Meta::TypeKind::Sum)
-            meta assert(Meta::type_kind(<Set<T>>) == Meta::TypeKind::Nominal)
+            meta assert(Meta::type_kind(<Set<T>>) == Meta::TypeKind::Set)
             meta assert(Meta::is_writable(<Set<T>>))
             meta assert(Meta::is_composite(<Set<T>>))
             meta if <T> == <str> {
@@ -377,6 +377,8 @@ use std/testing::assert
         meta let _ = Meta::assert(Meta::type_kind(<.{ a: int }>) == Meta::TypeKind::Record)
         meta let _ = Meta::assert(Meta::type_kind(<[]int>) == Meta::TypeKind::Array)
         meta let _ = Meta::assert(Meta::type_kind(<[str: int]>) == Meta::TypeKind::Map)
+        meta let _ = Meta::assert(Meta::type_kind(<Set<int>>) == Meta::TypeKind::Set)
+        meta let _ = Meta::assert(Meta::is_writable(<Set<int>>) && Meta::is_composite(<Set<int>>))
         meta let _ = Meta::assert(Meta::type_kind(<Option<int>>) == Meta::TypeKind::Sum)
         meta let _ = Meta::assert(Meta::type_kind(<UserId>) == Meta::TypeKind::Nominal)
         meta let _ = Meta::assert(Meta::type_kind(<LocalRec>) == Meta::TypeKind::Nominal)

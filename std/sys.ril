@@ -1347,7 +1347,7 @@ pub sub Random {
 }
 
 -- Hardware atomic memory cells and fences with compile-time width and ordering validation.
--- Compatible with `@no(gc)`, `@no(alloc)` (via `scoped` or `Sys::Static::atomic`),
+-- Compatible with `@no(gc)`, `@no(alloc)` (via `scoped` or `static_cell`),
 -- `--target c --freestanding`, JS, and Python.
 pub sub Atomic {
     use std/eff
@@ -1377,9 +1377,10 @@ pub sub Atomic {
 
     -- Must-consume portable width-specialized hardware atomic memory cell handle.
     -- Free heap-allocated cells with `Sys::Atomic::free` (typically via `defer`).
+    -- Immortal `.bss` cells created by `static_cell` are `ref`-only and cannot be freed.
     pub linear type Cell<T> pkg (I64)
 
-    pkg meta fn load_order_code(o: Order) -> 0..=4 {
+    meta fn load_order_code(o: Order) -> 0..=4 {
         match o {
             Order::Relaxed -> 0
             Order::Acquire -> 1
@@ -1389,7 +1390,7 @@ pub sub Atomic {
         }
     }
 
-    pkg meta fn store_order_code(o: Order) -> 0..=4 {
+    meta fn store_order_code(o: Order) -> 0..=4 {
         match o {
             Order::Relaxed -> 0
             Order::Release -> 2
@@ -1399,7 +1400,7 @@ pub sub Atomic {
         }
     }
 
-    pkg meta fn rmw_order_code(o: Order) -> 0..=4 {
+    meta fn rmw_order_code(o: Order) -> 0..=4 {
         match o {
             Order::Relaxed -> 0
             Order::Acquire -> 1
@@ -1421,12 +1422,12 @@ pub sub Atomic {
 
     fn raw_alloc<T |> AtomicTarget>(init: T) -> I64
     fn raw_free(handle |> I64) @Sync -> ()
-    pkg fn raw_load<T |> AtomicTarget>(handle |> I64, order |> 0..=4) @Sync -> T
-    pkg fn raw_store<T |> AtomicTarget>(handle |> I64, val: T, order |> 0..=4) @Sync -> ()
-    pkg fn raw_swap<T |> AtomicTarget>(handle |> I64, val: T, order |> 0..=4) @Sync -> T
-    pkg fn raw_fetch_add<T |> AtomicInt>(handle |> I64, delta: T, order |> 0..=4) @Sync -> T
-    pkg fn raw_fetch_sub<T |> AtomicInt>(handle |> I64, delta: T, order |> 0..=4) @Sync -> T
-    pkg fn raw_cas<T |> AtomicTarget>(
+    fn raw_load<T |> AtomicTarget>(handle |> I64, order |> 0..=4) @Sync -> T
+    fn raw_store<T |> AtomicTarget>(handle |> I64, val: T, order |> 0..=4) @Sync -> ()
+    fn raw_swap<T |> AtomicTarget>(handle |> I64, val: T, order |> 0..=4) @Sync -> T
+    fn raw_fetch_add<T |> AtomicInt>(handle |> I64, delta: T, order |> 0..=4) @Sync -> T
+    fn raw_fetch_sub<T |> AtomicInt>(handle |> I64, delta: T, order |> 0..=4) @Sync -> T
+    fn raw_cas<T |> AtomicTarget>(
         handle |> I64,
         expected: T,
         desired: T,
@@ -1434,6 +1435,12 @@ pub sub Atomic {
         fail |> 0..=4,
     ) @Sync -> new !<T, T>
     fn raw_fence(order |> 0..=4) @Sync -> ()
+
+    -- Declares an immortal `.bss` static atomic cell initialized to compile-time constant `init`.
+    -- May only initialize a module-level `let` binding (`E0906`); the resulting binding is
+    -- `ref`-only and statically rejected by `Sys::Atomic::free` (`E0528`).
+    meta(Meta::StaticInit)
+    pub fn static_cell<T |> AtomicTarget>(meta init: T) -> Cell<T>
 
     -- Runs `action` with a zero-allocation stack-resident `ref Cell<T>` initialized to `init`.
     -- The scoped linear handle cannot escape `action` (`E0528`). Safe in `@no(alloc)` and `--freestanding`.
@@ -1553,16 +1560,12 @@ pub sub Mmio {
 }
 
 -- Controlled `.bss` static storage slots for bare-metal MCU firmware and host synchronization.
--- Constructors (`atomic`, `critical_cell`, `ring_u8`) may only initialize module-level `let` bindings.
+-- Constructors (`critical_cell`, `ring_u8`) may only initialize module-level `let` bindings.
 meta(Platform::Targets::(Platform::NATIVE_SYS_TARGETS))
 pub sub Static {
     use std/eff
     use std/meta
-    use std/prim::(I64, None, Positive, Some, Sync, U8)
-
-    -- Handle to a statically allocated `.bss` hardware atomic cell holding `T`.
-    -- Non-linear because `.bss` storage lives for the lifetime of the program and cannot be freed.
-    pub type Atomic<T> pkg (I64)
+    use std/prim::(I64, None, Some, Sync, U8)
 
     -- Handle to a statically allocated `.bss` critical-section cell holding a flat value `T`.
     meta(Meta::Owns<T>)
@@ -1571,75 +1574,12 @@ pub sub Static {
     -- Handle to a statically allocated `.bss` IRQ-safe byte ring buffer.
     pub type IrqRing pkg (I64)
 
-    -- Declares a `.bss` static atomic cell initialized to compile-time constant `init`.
-    pub fn atomic<T |> Super::Atomic::AtomicTarget>(meta init: T) -> Atomic<T>
-
-    -- Atomically loads the current `T` value from static slot `a` using `order` (default `SeqCst`).
-    pub fn load<T |> Super::Atomic::AtomicTarget>(
-        a: Atomic<T>,
-        meta order: Super::Atomic::Order = Super::Atomic::Order::SeqCst,
-    ) @Sync @no(Eff::Suspend) -> T {
-        Super::Atomic::raw_load<T>(a._, meta Super::Atomic::load_order_code(order))
-    }
-
-    -- Atomically stores `val` into static slot `a` using `order` (default `SeqCst`).
-    pub fn store<T |> Super::Atomic::AtomicTarget>(
-        a: Atomic<T>,
-        val: T,
-        meta order: Super::Atomic::Order = Super::Atomic::Order::SeqCst,
-    ) @Sync @no(Eff::Suspend) -> () {
-        Super::Atomic::raw_store<T>(a._, val, meta Super::Atomic::store_order_code(order))
-    }
-
-    -- Atomically replaces static slot `a` with `val` and returns the previous value.
-    pub fn swap<T |> Super::Atomic::AtomicTarget>(
-        a: Atomic<T>,
-        val: T,
-        meta order: Super::Atomic::Order = Super::Atomic::Order::SeqCst,
-    ) @Sync @no(Eff::Suspend) -> T {
-        Super::Atomic::raw_swap<T>(a._, val, meta Super::Atomic::rmw_order_code(order))
-    }
-
-    -- Atomically adds `delta` to static slot `a` (wrapping at the element width) and returns the previous value.
-    pub fn fetch_add<T |> Super::Atomic::AtomicInt>(
-        a: Atomic<T>,
-        delta: T,
-        meta order: Super::Atomic::Order = Super::Atomic::Order::SeqCst,
-    ) @Sync @no(Eff::Suspend) -> T {
-        Super::Atomic::raw_fetch_add<T>(a._, delta, meta Super::Atomic::rmw_order_code(order))
-    }
-
-    -- Atomically subtracts `delta` from static slot `a` (wrapping at the element width) and returns the previous value.
-    pub fn fetch_sub<T |> Super::Atomic::AtomicInt>(
-        a: Atomic<T>,
-        delta: T,
-        meta order: Super::Atomic::Order = Super::Atomic::Order::SeqCst,
-    ) @Sync @no(Eff::Suspend) -> T {
-        Super::Atomic::raw_fetch_sub<T>(a._, delta, meta Super::Atomic::rmw_order_code(order))
-    }
-
-    -- Atomically compares static slot `a` against `expected` and swaps in `desired` on match.
-    -- Returns `Ok(expected)` on exchange or `Err(actual)` on mismatch.
-    pub fn compare_exchange<T |> Super::Atomic::AtomicTarget>(
-        a: Atomic<T>,
-        expected: T,
-        desired: T,
-        meta success: Super::Atomic::Order = Super::Atomic::Order::SeqCst,
-        meta failure: Super::Atomic::Order = Super::Atomic::Order::SeqCst,
-    ) @Sync @no(Eff::Suspend) -> new !<T, T> {
-        Super::Atomic::raw_cas<T>(
-            a._,
-            expected,
-            desired,
-            meta Super::Atomic::rmw_order_code(success),
-            meta Super::Atomic::load_order_code(failure),
-        )
-    }
-
     -- Declares a `.bss` static critical-section cell initialized to compile-time constant `init`.
+    meta(Meta::StaticInit)
     pub fn critical_cell<T |> Meta::FlatTarget>(meta init: T) -> CriticalCell<T>
 
     -- Declares a `.bss` static IRQ-safe byte ring buffer of capacity `cap` bytes (`1..=65536`).
+    meta(Meta::StaticInit)
     pub fn ring_u8(meta cap |> 1..=65536) -> IrqRing
 
     -- Runs `body` inside an IRQ-masked (freestanding) or mutex-guarded (hosted) critical section

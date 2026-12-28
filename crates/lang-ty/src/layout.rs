@@ -236,6 +236,7 @@ impl TypedProgram {
             | Ty::Bytes
             | Ty::Array(_)
             | Ty::Map(..)
+            | Ty::Set(_)
             | Ty::Callable(_)
             | Ty::TypeFn { .. }
             | Ty::TypeValue(_)
@@ -444,6 +445,7 @@ impl TypedProgram {
             | Ty::Bytes
             | Ty::Array(_)
             | Ty::Map(..)
+            | Ty::Set(_)
             | Ty::Callable(_)
             | Ty::TypeFn { .. }
             | Ty::TypeValue(_)
@@ -756,6 +758,7 @@ impl TypedProgram {
             | Ty::Str
             | Ty::Bytes
             | Ty::Map(..)
+            | Ty::Set(_)
             | Ty::Callable(_)
             | Ty::TypeFn { .. }
             | Ty::TypeValue(_)

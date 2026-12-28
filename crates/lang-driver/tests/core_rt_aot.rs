@@ -3655,18 +3655,32 @@ fn main() -> () {
             Code::E0625,
             NoProfile::NONE,
         ),
-        // 17. Passing `.bss` `Sys::Static::Atomic` to `Sys::Atomic::free` rejected by type -> E0305
+        // 17. Consuming immortal `.bss` `Sys::Atomic::static_cell` via `Sys::Atomic::free` rejected -> E0528
         (
             r#"
 use std/sync
 use std/sys
-let g = Sys::Static::atomic<U32>(0)
+let g = Sys::Atomic::static_cell<U32>(0)
 fn main() @io -> () {
     with Sync::host()
     Sys::Atomic::free(g)
 }
 "#,
-            Code::E0305,
+            Code::E0528,
+            NoProfile::NONE,
+        ),
+        // 18. Omitting `ref` on immortal `.bss` `Sys::Atomic::static_cell` -> E0405
+        (
+            r#"
+use std/sync
+use std/sys
+let g = Sys::Atomic::static_cell<U32>(0)
+fn main() @io -> () {
+    with Sync::host()
+    let _ = Sys::Atomic::load(g)
+}
+"#,
+            Code::E0405,
             NoProfile::NONE,
         ),
     ];
@@ -3698,9 +3712,9 @@ use std/sys
 
 type State = .{ var count: int |> I32, var bias: int |> I32 }
 
-let g_u8 = Sys::Static::atomic<U8>(255)
-let g_u32 = Sys::Static::atomic<U32>(10)
-let g_i32 = Sys::Static::atomic<I32>(-4)
+let g_u8 = Sys::Atomic::static_cell<U8>(255)
+let g_u32 = Sys::Atomic::static_cell<U32>(10)
+let g_i32 = Sys::Atomic::static_cell<I32>(-4)
 let g_state = Sys::Static::critical_cell<State>(State.{ count: 1, bias: -2 })
 let g_scalar = Sys::Static::critical_cell<I32>(-9)
 let g_ring = Sys::Static::ring_u8(4)
@@ -3712,9 +3726,9 @@ fn aligned_ok(addr |> U64 |> Sys::Mmio::Aligned<U32>) -> U64 |> Sys::Mmio::Align
 fn main() @io -> () {
     with Io::host()
     with Sync::host()
-    let _ = Sys::Static::fetch_add(g_u8, 3)
-    let _ = Sys::Static::fetch_add(g_u32, 5)
-    let _ = Sys::Static::fetch_sub(g_i32, 6)
+    let _ = Sys::Atomic::fetch_add(ref g_u8, 3)
+    let _ = Sys::Atomic::fetch_add(ref g_u32, 5)
+    let _ = Sys::Atomic::fetch_sub(ref g_i32, 6)
     Sys::Static::lock(g_state, \mut s -> {
         if s.count < 1000 {
             s.count = s.count + 9
@@ -3732,9 +3746,9 @@ fn main() @io -> () {
     let rlen = Sys::Static::ring_len(g_ring)
     let a = aligned_ok(0x40000000)
     let a2 = if (a + 4) <= 0xFFFFFFFF { aligned_ok(a + 4) } else { 0 }
-    let u8_v = Sys::Static::load(g_u8)
-    let u32_v = Sys::Static::load(g_u32)
-    let i32_v = Sys::Static::load(g_i32)
+    let u8_v = Sys::Atomic::load(ref g_u8)
+    let u32_v = Sys::Atomic::load(ref g_u32)
+    let i32_v = Sys::Atomic::load(ref g_i32)
     Io::println("{u8_v}|{u32_v}|{i32_v}|{st.count}|{st.bias}|{old_sc}|{new_sc}|{r1}|{r2}|{rlen}|{a2}")
 }
 "#;

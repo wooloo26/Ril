@@ -53,9 +53,9 @@ pub type ByteSeq = bytes | []U8 | Buffer<U8>
 -- Closed type set of mutable indexable byte sequences (`[]U8` / `[N]U8`, and `Sys::Buffer<U8>`).
 pub type MutByteSeq = []U8 | Buffer<U8>
 
--- Ordered set of unique keys supporting stable equality (`E0328` on ineligible element types).
--- Supports `len` and insertion-order traversal via `Set::to_array`; operations live in `std/set`.
-pub type Set<T> pkg ([T: ()])
+-- Built-in ordered set of unique keys supporting stable equality (`E0328` on ineligible element types).
+-- Supports `len`, `in(x, set)`, `recur in(set) as x`, `derive`, `==`, and `clone`; operations live in `std/set`.
+pub type Set<T>
 
 -- Declaration targets that may carry passive `meta(...)` attributes.
 pub type AttrTarget {
@@ -94,6 +94,10 @@ pub type Opaque
 -- Marks a `linear type` as non-borrowable (forbids `ref`/`mut` scoped borrows and `let mut` bindings).
 meta(AttrSpec::(.{ targets: [AttrTarget::TypeDecl], unique: true }))
 pub type NoBorrow
+
+-- Marks a static-slot constructor primitive that may only initialize a module-level `let` binding (`E0906`).
+meta(AttrSpec::(.{ targets: [AttrTarget::Fn], unique: true }))
+pub type StaticInit
 
 -- Must-consume linear handle to a manually managed, non-GC heap buffer of `T`.
 -- Re-exported by `std/sys` as `Sys::Buffer<T>`; supports `len` / `Len`, with operations in `Sys::Buf`.

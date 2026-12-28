@@ -69,6 +69,7 @@ impl Checker<'_> {
                 path.pop();
                 equivalent
             }
+            (Ty::Set(a), Ty::Set(b)) => self.fits(env, a, b) && self.fits(env, b, a),
             (Ty::Tuple(a), Ty::Tuple(b)) if a.len() == b.len() => {
                 a.iter().zip(b).enumerate().all(|(index, (from, to))| {
                     path.push(Step::Position(index));

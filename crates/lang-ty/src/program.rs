@@ -276,6 +276,7 @@ pub struct TypedProgram {
     pub via_callable_coercions: HashMap<Span, Vec<Mode>>,
     pub closure_consumed_linear: HashMap<Span, Vec<DefinitionId>>,
     pub interrupt_fns: BTreeMap<DefinitionId, String>,
+    pub static_init_constants: HashSet<DefinitionId>,
     pub var_bindings: HashSet<DefinitionId>,
     pub live_mode_defs: HashSet<DefinitionId>,
     pub boxed_var_captures: BTreeSet<DefinitionId>,
@@ -370,6 +371,7 @@ impl TypedProgram {
             via_callable_coercions: HashMap::new(),
             closure_consumed_linear: HashMap::new(),
             interrupt_fns: BTreeMap::new(),
+            static_init_constants: HashSet::new(),
             var_bindings: HashSet::new(),
             live_mode_defs: HashSet::new(),
             boxed_var_captures: BTreeSet::new(),
@@ -571,7 +573,7 @@ impl TypedProgram {
                 }
                 Some(first)
             }
-            Ty::Array(_) | Ty::Map(..) => Some(true),
+            Ty::Array(_) | Ty::Map(..) | Ty::Set(_) => Some(true),
             Ty::Tuple(items) => Some(items.iter().any(|m| m.mode != MemberMode::PLAIN)),
             Ty::Record(fields, open) => {
                 Some(*open || fields.values().any(|m| m.mode != MemberMode::PLAIN))
@@ -744,7 +746,7 @@ impl TypedProgram {
                     }
                     return Some(first);
                 }
-                Ty::Record(..) | Ty::Array(_) | Ty::Map(..) => return Some(true),
+                Ty::Record(..) | Ty::Array(_) | Ty::Map(..) | Ty::Set(_) => return Some(true),
                 Ty::Tuple(items) => return Some(!items.is_empty()),
                 Ty::Adt(adt) => match adt.kind {
                     AdtKind::Sum => return Some(!self.is_pure_tag_sum(adt.definition)),
@@ -826,6 +828,7 @@ impl TypedProgram {
                     && self.is_pure_data_inner(k, allow_params, active, visited)
                     && self.is_pure_data_inner(&v.ty, allow_params, active, visited)
             }
+            Ty::Set(e) => self.is_pure_data_inner(e, allow_params, active, visited),
             Ty::Tuple(items) => items.iter().all(|m| {
                 m.mode == MemberMode::PLAIN
                     && self.is_pure_data_inner(&m.ty, allow_params, active, visited)
@@ -1079,6 +1082,7 @@ impl TypedProgram {
                     _ => None,
                 }
             }
+            Ty::Set(elem) => self.is_thread_local_inner(elem, active),
             Ty::Tuple(items) => {
                 let mut unknown = false;
                 for m in items {
@@ -1318,6 +1322,7 @@ impl TypedProgram {
                 self.collect_type_params_inner(k, out, seen);
                 self.collect_type_params_inner(&v.ty, out, seen);
             }
+            Ty::Set(e) => self.collect_type_params_inner(e, out, seen),
             Ty::Tuple(items) => {
                 for item in items {
                     self.collect_type_params_inner(&item.ty, out, seen);
@@ -1374,6 +1379,7 @@ impl TypedProgram {
                     walk(program, k, target, active, visited)
                         || walk(program, &v.ty, target, active, visited)
                 }
+                Ty::Set(e) => walk(program, e, target, active, visited),
                 Ty::Tuple(items) => items
                     .iter()
                     .any(|m| walk(program, &m.ty, target, active, visited)),
@@ -1484,6 +1490,7 @@ impl TypedProgram {
                 self.is_must_consume_inner(key, active, visited)
                     || self.is_must_consume_inner(&item.ty, active, visited)
             }
+            Ty::Set(elem) => self.is_must_consume_inner(elem, active, visited),
             Ty::Tuple(items) => items
                 .iter()
                 .any(|item| self.is_must_consume_inner(&item.ty, active, visited)),
@@ -1709,6 +1716,7 @@ impl TypedProgram {
                 self.ty_may_carry_result_any_scope(k, visited)
                     || self.ty_may_carry_result_any_scope(&m.ty, visited)
             }
+            Ty::Set(e) => self.ty_may_carry_result_any_scope(e, visited),
             Ty::Tuple(ms) => ms
                 .iter()
                 .any(|m| self.ty_may_carry_result_any_scope(&m.ty, visited)),
@@ -1753,6 +1761,7 @@ impl TypedProgram {
             Ty::Map(k, m) => {
                 self.ty_may_carry_callable(k, visited) || self.ty_may_carry_callable(&m.ty, visited)
             }
+            Ty::Set(e) => self.ty_may_carry_callable(e, visited),
             Ty::Refined(inner, _) => self.ty_may_carry_callable(inner, visited),
             Ty::Adt(adt) => {
                 if !visited.insert(adt.definition) {

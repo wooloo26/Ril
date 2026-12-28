@@ -812,6 +812,7 @@ impl Checker<'_> {
             Ty::Map(key, value) => {
                 self.equatable(env, key, seen) && self.equatable(env, &value.ty, seen)
             }
+            Ty::Set(elem) => self.equatable(env, elem, seen),
             Ty::Adt(adt) if seen.insert(adt.definition) => {
                 let result = if adt.is_linear || self.is_opaque_def(adt.definition) {
                     false
@@ -936,17 +937,8 @@ impl Checker<'_> {
                 let target_ty = self.expr(env, *target_expr, None);
                 let norm_target = self.normalize(&target_ty).erased_base();
                 match norm_target {
-                    Ty::Map(key_ty, _) => {
+                    Ty::Map(key_ty, _) | Ty::Set(key_ty) => {
                         self.expect(env, value, &key_ty);
-                    }
-                    Ty::Adt(adt)
-                        if self.hir.std_type(adt.definition) == Some(lang_hir::StdType::Set) =>
-                    {
-                        if let Some(crate::GenericValue::Type(elem_ty)) = adt.arguments.first() {
-                            self.expect(env, value, elem_ty);
-                        } else {
-                            let _ = self.expr(env, value, None);
-                        }
                     }
                     Ty::TypeValue(_) => {
                         if env.ctx.phase == Phase::Runtime {

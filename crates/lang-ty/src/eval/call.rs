@@ -18,6 +18,7 @@ fn ty_needs_reeval(ty: &Ty) -> bool {
         Ty::Tuple(items) => items.iter().any(|m| ty_needs_reeval(&m.ty)),
         Ty::Record(fields, _) => fields.values().any(|m| ty_needs_reeval(&m.ty)),
         Ty::Map(k, v) => ty_needs_reeval(k) || ty_needs_reeval(&v.ty),
+        Ty::Set(e) => ty_needs_reeval(e),
         Ty::Adt(adt) => adt.arguments.iter().any(|a| match a {
             GenericValue::Type(t) => ty_needs_reeval(t),
             _ => false,
@@ -309,7 +310,11 @@ impl Checker<'_> {
                             });
                             Ok(Value::Unit)
                         }
-                        Some(Intrinsic::MapReplace) => {
+                        Some(Intrinsic::SetEmpty) => {
+                            fuel.step(span)?;
+                            Ok(Value::Map(Vec::new()))
+                        }
+                        Some(Intrinsic::MapReplace | Intrinsic::SetRawInsert) => {
                             let [map, key, value] = args else {
                                 return Err(nonstatic(span));
                             };
@@ -332,7 +337,7 @@ impl Checker<'_> {
                             Ok(previous
                                 .map_or_else(none, |item| Value::Tag("Some".into(), vec![item])))
                         }
-                        Some(Intrinsic::MapRemove) => {
+                        Some(Intrinsic::MapRemove | Intrinsic::SetRawRemove) => {
                             let [map, key] = args else {
                                 return Err(nonstatic(span));
                             };
@@ -349,7 +354,7 @@ impl Checker<'_> {
                             Ok(removed
                                 .map_or_else(none, |item| Value::Tag("Some".into(), vec![item])))
                         }
-                        Some(Intrinsic::MapPopEntry) => {
+                        Some(Intrinsic::MapPopEntry | Intrinsic::SetRawPopEntry) => {
                             let [map] = args else {
                                 return Err(nonstatic(span));
                             };
@@ -362,7 +367,7 @@ impl Checker<'_> {
                                 Value::Tag("Some".into(), vec![Value::Tuple(vec![k, v])])
                             }))
                         }
-                        Some(Intrinsic::MapKeys) => {
+                        Some(Intrinsic::MapKeys | Intrinsic::SetToArray) => {
                             fuel.step(span)?;
                             let raw_args = self.eval_args(env, slots, args, fuel)?;
                             let ordered = self.order_primitive_args(id, raw_args, span)?;

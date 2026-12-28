@@ -371,7 +371,7 @@ impl Analyzer<'_> {
                 ledger.record_linear(
                     &mut value,
                     span,
-                    matches!(param.ty, Ty::Array(_) | Ty::Map(..)),
+                    matches!(param.ty, Ty::Array(_) | Ty::Map(..) | Ty::Set(_)),
                 );
             }
             ledger.slots.insert(

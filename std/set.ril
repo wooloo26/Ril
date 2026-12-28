@@ -1,23 +1,16 @@
--- Standard Set module: ordered set self-hosted over Map.
+-- Standard Set module: built-in ordered set primitives plus self-hosted Ril operations.
 
 use std/prim
-use std/prim::(LenEq, None, SameLen, len)
+use std/prim::(LenEq, None, PopResult, SameLen, Some, len)
 pub use std/prim::Set
-use std/map
 
 -- Creates a new empty `Set<T>`.
-pub fn empty<T>() @gc -> new Set<T> |> LenEq<0> {
-    Set::([:])
-}
+pub fn empty<T>() @gc -> new Set<T> |> LenEq<0>
 
--- Builds a new `Set<T>` from `items`, deduplicating and preserving first-seen order.
-pub fn from_array<T>(ref items: []T) @gc -> new Set<T> {
-    let mut m: [T: ()] = [:]
-    recur in(items) as item {
-        m[item] = ()
-    }
-    Set::(m)
-}
+fn raw_insert<T>(mut set: Set<T>, value: T, unit: ()) -> ?()
+where
+    -> in(value, set) && Prim::Len<Prim::Pre<set>> <= Prim::Len<set> &&
+        Prim::Len<set> <= Prim::Len<Prim::Pre<set>> + 1
 
 -- Inserts `value` into `set` in place (no-op if already present).
 pub fn insert<T>(mut set: Set<T>, value: T) @gc -> ()
@@ -25,8 +18,13 @@ where
     -> in(value, set) && Prim::Len<Prim::Pre<set>> <= Prim::Len<set> &&
         Prim::Len<set> <= Prim::Len<Prim::Pre<set>> + 1
 {
-    Map::insert(mut set._, value, ())
+    let _ = raw_insert(mut set, value, ())
 }
+
+fn raw_remove<T>(mut set: Set<T>, value: T) -> ?()
+where
+    -> !in(value, set) && Prim::Len<Prim::Pre<set>> - 1 <= Prim::Len<set> &&
+        Prim::Len<set> <= Prim::Len<Prim::Pre<set>>
 
 -- Removes `value` from `set` in place, returning `true` if it was present.
 pub fn remove<T>(mut set: Set<T>, value: T) @gc -> bool
@@ -34,68 +32,81 @@ where
     -> !in(value, set) && Prim::Len<Prim::Pre<set>> - 1 <= Prim::Len<set> &&
         Prim::Len<set> <= Prim::Len<Prim::Pre<set>>
 {
-    Map::remove(mut set._, value) != None
+    raw_remove(mut set, value) != None
 }
+
+fn raw_pop_entry<T>(mut set: Set<T>) -> ?(T, ()) |> PopResult<set>
 
 -- Removes every element from `set` in place.
 pub fn clear<T>(mut set: Set<T>) @gc -> ()
 where -> Prim::Len<set> == 0 {
-    Map::clear(mut set._)
+    recur {
+        if let Some(_) = raw_pop_entry(mut set) {
+            recur()
+        }
+    }
+}
+
+-- Builds a new `Set<T>` from `items`, deduplicating and preserving first-seen order.
+pub fn from_array<T>(ref items: []T) @gc -> new Set<T> {
+    let mut out: Set<T> = empty()
+    recur in(items) as item {
+        insert(mut out, item)
+    }
+    out
 }
 
 -- Returns a new array containing all elements of `set` in insertion order.
-pub fn to_array<T>(ref set: Set<T>) @gc -> new(set) []T |> SameLen<set> {
-    Map::keys(ref set._)
-}
+pub fn to_array<T>(ref set: Set<T>) @gc -> new(set) []T |> SameLen<set>
 
 -- Returns a new `Set<T>` containing all elements present in either `a` or `b`.
 pub fn union<T>(ref a: Set<T>, ref b: Set<T>) @gc -> new Set<T> {
-    let mut m: [T: ()] = [:]
+    let mut out: Set<T> = empty()
     recur in(a) as k {
-        m[k] = ()
+        insert(mut out, k)
     }
     recur in(b) as k {
-        m[k] = ()
+        insert(mut out, k)
     }
-    Set::(m)
+    out
 }
 
 -- Returns a new `Set<T>` containing all elements present in both `a` and `b`.
 pub fn intersection<T>(ref a: Set<T>, ref b: Set<T>) @gc -> new Set<T> {
-    let mut m: [T: ()] = [:]
+    let mut out: Set<T> = empty()
     recur in(a) as k {
         if in(k, b) {
-            m[k] = ()
+            insert(mut out, k)
         }
     }
-    Set::(m)
+    out
 }
 
 -- Returns a new `Set<T>` containing all elements in `a` that are not in `b`.
 pub fn difference<T>(ref a: Set<T>, ref b: Set<T>) @gc -> new Set<T> {
-    let mut m: [T: ()] = [:]
+    let mut out: Set<T> = empty()
     recur in(a) as k {
         if !in(k, b) {
-            m[k] = ()
+            insert(mut out, k)
         }
     }
-    Set::(m)
+    out
 }
 
 -- Returns a new `Set<T>` containing elements present in exactly one of `a` or `b`.
 pub fn symmetric_difference<T>(ref a: Set<T>, ref b: Set<T>) @gc -> new Set<T> {
-    let mut m: [T: ()] = [:]
+    let mut out: Set<T> = empty()
     recur in(a) as k {
         if !in(k, b) {
-            m[k] = ()
+            insert(mut out, k)
         }
     }
     recur in(b) as k {
         if !in(k, a) {
-            m[k] = ()
+            insert(mut out, k)
         }
     }
-    Set::(m)
+    out
 }
 
 -- Reports whether every element of `a` is contained in `b`.
@@ -131,22 +142,22 @@ pub fn is_disjoint<T>(ref a: Set<T>, ref b: Set<T>) -> bool {
 
 -- Returns a new `Set<T>` containing only elements for which `pred` returns `true`.
 pub fn filter<T>(ref set: Set<T>, pred: fn(T) @& -> bool) @gc -> new Set<T> {
-    let mut m: [T: ()] = [:]
+    let mut out: Set<T> = empty()
     recur in(set) as x {
         if pred(x) {
-            m[x] = ()
+            insert(mut out, x)
         }
     }
-    Set::(m)
+    out
 }
 
 -- Returns a new `Set<U>` formed by applying `f` to each element of `set`.
 pub fn map<T, U>(ref set: Set<T>, f: fn(T) @& -> U) @gc -> new Set<U> {
-    let mut m: [U: ()] = [:]
+    let mut out: Set<U> = empty()
     recur in(set) as x {
-        m[f(x)] = ()
+        insert(mut out, f(x))
     }
-    Set::(m)
+    out
 }
 
 -- Reports whether `pred` returns `true` for at least one element of `set`.

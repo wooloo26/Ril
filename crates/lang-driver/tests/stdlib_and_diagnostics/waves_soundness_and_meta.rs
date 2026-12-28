@@ -305,7 +305,7 @@ use std/testing::assert
             assert(meta Meta::type_kind(<()>) == Meta::TypeKind::Unit)
             assert(meta Meta::type_kind(<(int, str)>) == Meta::TypeKind::Tuple)
             assert(meta Meta::type_kind(<Shape>) == Meta::TypeKind::Sum)
-            assert(meta Meta::type_kind(<Set<int>>) == Meta::TypeKind::Nominal)
+            assert(meta Meta::type_kind(<Set<int>>) == Meta::TypeKind::Set)
             assert(meta Meta::is_writable(<Set<int>>))
             assert(meta Meta::type_kind(<Panic::Report>) == Meta::TypeKind::Nominal)
             assert(!meta Meta::is_writable(<Panic::Report>))

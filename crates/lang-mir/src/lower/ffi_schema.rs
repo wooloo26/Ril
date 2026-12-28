@@ -469,6 +469,11 @@ impl Lowering<'_> {
                 val: Box::new(self.lower_ffi_schema(&v.ty, false, active)),
                 val_mode: ffi_mode(v.mode.mode),
             },
+            Ty::Set(elem) => FfiSchema::Map {
+                key: Box::new(self.lower_ffi_schema(elem, false, active)),
+                val: Box::new(FfiSchema::Unit),
+                val_mode: FfiMode::Plain,
+            },
             Ty::Record(fields, _) => {
                 let shape_fields: Vec<(String, bool)> = fields
                     .iter()

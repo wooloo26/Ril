@@ -216,12 +216,12 @@ impl<'program> Analyzer<'program> {
         let mut cur = base_ty.clone();
         for step in parent {
             cur = match (&cur, step) {
-                (Ty::Map(k, _), Coordinate::MapKey) => (**k).clone(),
+                (Ty::Map(k, _) | Ty::Set(k), Coordinate::MapKey) => (**k).clone(),
                 _ => self.schema_member(&cur, step)?.ty,
             };
         }
         match (&cur, coordinate) {
-            (Ty::Map(k, _), Coordinate::MapKey) => Some((**k).clone()),
+            (Ty::Map(k, _) | Ty::Set(k), Coordinate::MapKey) => Some((**k).clone()),
             _ => Some(self.schema_member(&cur, coordinate)?.ty),
         }
     }
@@ -337,6 +337,11 @@ impl<'program> Analyzer<'program> {
                     } else {
                         self.prune_immutable_members(&v.ty, member);
                     }
+                }
+            }
+            Ty::Set(e) => {
+                for member in datum.members.values_mut() {
+                    self.prune_immutable_members(e, member);
                 }
             }
             Ty::Tuple(items) => {

@@ -38,7 +38,7 @@ impl Analyzer<'_> {
         let binding_is_user_linear = binding_is_linear_root && !binding_is_no_borrow;
         let binding_is_must_consume = binding_ty.is_some_and(|ty| self.program.is_must_consume(ty));
         let binding_is_collection =
-            binding_ty.is_some_and(|ty| matches!(ty, Ty::Array(_) | Ty::Map(..)));
+            binding_ty.is_some_and(|ty| matches!(ty, Ty::Array(_) | Ty::Map(..) | Ty::Set(_)));
         let is_scoped_linear_borrow = site == BindingSite::ScopedPattern
             && binding_is_user_linear
             && matches!(mode, Mode::Ref | Mode::Mut)
@@ -147,7 +147,10 @@ impl Analyzer<'_> {
                     name.span,
                     "non-borrowable linear value cannot carry an access mode",
                 );
-            } else if binding_is_must_consume && !ctx.in_function {
+            } else if binding_is_must_consume
+                && !ctx.in_function
+                && !self.program.static_init_constants.contains(&binding)
+            {
                 self.error(
                     Code::E0625,
                     name.span,
@@ -175,11 +178,29 @@ impl Analyzer<'_> {
                 self.error(Code::E0550, name.span, "linear value cannot use via");
             }
         }
-        if binding_is_must_consume && mode != Mode::Ref && !is_scoped_linear_borrow {
+        let is_immortal_static =
+            !ctx.in_function && self.program.static_init_constants.contains(&binding);
+        if is_immortal_static {
+            ledger.consume_datum_linear(&value);
+            value.clear_linear();
+        }
+        if binding_is_must_consume
+            && mode != Mode::Ref
+            && !is_scoped_linear_borrow
+            && !is_immortal_static
+        {
             let had_linear = !value.all_linear().is_empty();
             let has_bound_dep = value.roots.iter().any(|r| !r.dependencies.is_empty());
-            if had_linear || has_bound_dep || (binding_is_linear_root && !binding_is_collection) {
-                if had_linear || has_bound_dep {
+            let has_ref_root = value
+                .roots
+                .iter()
+                .any(|r| r.mode == Access::Ref || r.call_scoped_access);
+            if had_linear
+                || has_bound_dep
+                || has_ref_root
+                || (binding_is_linear_root && !binding_is_collection)
+            {
+                if had_linear || has_bound_dep || has_ref_root {
                     self.consume_linear(ctx, ledger, &mut value);
                 }
                 if had_linear || !binding_is_collection {

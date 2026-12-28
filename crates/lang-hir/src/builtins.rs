@@ -147,8 +147,9 @@ pub const PRIMITIVE_TYPES: &[PrimitiveTypeSpec] = {
         ptype("Prim", "MustInspect", MetaMustInspect, None),
         ptype("Prim", "Opaque", MetaOpaque, None),
         ptype("Prim", "NoBorrow", MetaNoBorrow, None),
+        ptype("Prim", "StaticInit", MetaStaticInit, None),
         ptype("Platform", "Targets", PlatformTargets, None),
-        ptype("Prim", "Set", Set, None),
+        ptype("Prim", "Set", Set, Some(PrimitivePhase::Runtime)),
         ptype("Ctl", "Ctl", Ctl, None),
         ptype("Prim", "Buffer", SysBuffer, None),
         ptype("Prim", "Len", Len, None),
@@ -670,6 +671,40 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Both,
             Some(Op::MapEntries),
             Some(MapEntries),
+            GC,
+        ),
+        // Set
+        prim("Set", "empty", Both, Some(Op::MapNew), Some(SetEmpty), GC),
+        prim(
+            "Set",
+            "raw_insert",
+            Both,
+            Some(Op::MapReplace),
+            Some(SetRawInsert),
+            GC,
+        ),
+        prim(
+            "Set",
+            "raw_remove",
+            Both,
+            Some(Op::MapRemove),
+            Some(SetRawRemove),
+            GC,
+        ),
+        prim(
+            "Set",
+            "raw_pop_entry",
+            Both,
+            Some(Op::MapPopEntry),
+            Some(SetRawPopEntry),
+            GC,
+        ),
+        prim(
+            "Set",
+            "to_array",
+            Both,
+            Some(Op::MapKeys),
+            Some(SetToArray),
             GC,
         ),
         // String
@@ -1629,6 +1664,14 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Some(AtomicFence),
             NONE,
         ),
+        prim(
+            "Sys::Atomic",
+            "static_cell",
+            Runtime,
+            None,
+            Some(AtomicStaticCell),
+            NONE,
+        ),
         // Sys::Mmio (generic volatile peripheral register access)
         prim("Sys::Mmio", "read", Runtime, None, Some(SysMmioRead), NONE),
         prim(
@@ -1640,14 +1683,6 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             NONE,
         ),
         // Sys::Static (controlled `.bss` static slots & IRQ-safe rings)
-        prim(
-            "Sys::Static",
-            "atomic",
-            Runtime,
-            None,
-            Some(StaticAtomic),
-            NONE,
-        ),
         prim(
             "Sys::Static",
             "critical_cell",
@@ -2453,6 +2488,11 @@ mod tests {
             | Intrinsic::MapPopEntry
             | Intrinsic::MapKeys
             | Intrinsic::MapEntries
+            | Intrinsic::SetEmpty
+            | Intrinsic::SetRawInsert
+            | Intrinsic::SetRawRemove
+            | Intrinsic::SetRawPopEntry
+            | Intrinsic::SetToArray
             | Intrinsic::StringRepr
             | Intrinsic::StringConcatMany
             | Intrinsic::StringAt
@@ -2570,7 +2610,7 @@ mod tests {
             | Intrinsic::AtomicFence
             | Intrinsic::SysMmioRead
             | Intrinsic::SysMmioWrite
-            | Intrinsic::StaticAtomic
+            | Intrinsic::AtomicStaticCell
             | Intrinsic::StaticCriticalCell
             | Intrinsic::StaticRingU8
             | Intrinsic::StaticLock

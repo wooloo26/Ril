@@ -186,6 +186,7 @@ impl Builder<'_, '_> {
             Ty::Map(key, item) => {
                 Node::Indexed(vec![self.visit(key, depth), self.visit(&item.ty, depth)])
             }
+            Ty::Set(elem) => Node::Set(self.visit(elem, depth)),
             Ty::Tuple(items) => Node::Indexed(
                 items
                     .iter()
@@ -194,11 +195,6 @@ impl Builder<'_, '_> {
             ),
             Ty::Record(fields, _) => self.record(fields, depth),
             Ty::Adt(adt) => {
-                if self.checker.hir.std_type(adt.definition) == Some(lang_hir::StdType::Set)
-                    && let [super::GenericValue::Type(elem)] = adt.arguments.as_slice()
-                {
-                    return Node::Set(self.visit(elem, depth));
-                }
                 let name = self
                     .checker
                     .hir

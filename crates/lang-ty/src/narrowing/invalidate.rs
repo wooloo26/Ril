@@ -1124,6 +1124,7 @@ impl Checker<'_> {
                     && self.ty_subtree_is_exclusive_rec(&k, seen)
                     && self.ty_subtree_is_exclusive_rec(&v.ty, seen)
             }
+            Ty::Set(e) => self.ty_subtree_is_exclusive_rec(&e, seen),
             Ty::Adt(adt) => {
                 if let Some(inner) = Ty::Adt(adt.clone()).as_option(self.hir) {
                     return self.ty_subtree_is_exclusive_rec(inner, seen);

@@ -1211,6 +1211,7 @@ impl<'p> Analyzer<'p> {
                 self.ty_may_perform_unhandled_effect(k, has_unhandled, seen)
                     || self.ty_may_perform_unhandled_effect(&v.ty, has_unhandled, seen)
             }
+            lang_ty::Ty::Set(e) => self.ty_may_perform_unhandled_effect(e, has_unhandled, seen),
             lang_ty::Ty::Tuple(items) => items
                 .iter()
                 .any(|m| self.ty_may_perform_unhandled_effect(&m.ty, has_unhandled, seen)),

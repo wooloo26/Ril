@@ -927,6 +927,15 @@ impl Checker<'_> {
                     return false;
                 }
                 match (&base, &actual.erased_base()) {
+                    (Ty::Set(_), Ty::Set(act_elem)) => {
+                        if let Some(syntax::GenericArg::Type(pty)) =
+                            path.segments.last().and_then(|s| s.arguments.first())
+                        {
+                            self.match_tf_type_pattern(file, *pty, act_elem, type_bindings)
+                        } else {
+                            true
+                        }
+                    }
                     (Ty::Adt(pa), Ty::Adt(aa)) if pa.definition == aa.definition => {
                         let args = path
                             .segments

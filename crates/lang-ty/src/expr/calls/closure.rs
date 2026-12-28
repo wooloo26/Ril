@@ -1588,6 +1588,9 @@ impl Checker<'_> {
                 self.collect_open_callback_effects_seen(env, fk, ak);
                 self.collect_open_callback_effects_seen(env, &fv.ty, &av.ty);
             }
+            (Ty::Set(fe), Ty::Set(ae)) => {
+                self.collect_open_callback_effects_seen(env, fe, ae);
+            }
             (Ty::Tuple(fs), Ty::Tuple(as_)) => {
                 for (fm, am) in fs.iter().zip(as_) {
                     self.collect_open_callback_effects_seen(env, &fm.ty, &am.ty);

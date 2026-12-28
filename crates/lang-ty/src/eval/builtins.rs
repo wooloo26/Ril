@@ -561,6 +561,7 @@ impl Checker<'_> {
                     Ty::Tuple(_) => "Tuple",
                     Ty::Array(_) => "Array",
                     Ty::Map(..) => "Map",
+                    Ty::Set(_) => "Set",
                     Ty::Callable(_) => "Fn",
                     Ty::Adt(adt) => match adt.kind {
                         AdtKind::Nominal => "Nominal",

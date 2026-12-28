@@ -1200,9 +1200,13 @@ use std/io
 use std/sync
 use std/sys
 
+let static_ticks = Sys::Atomic::static_cell<U32>(10)
+
 fn main() @io -> () {
     with Io::host()
     with Sync::host()
+    let _ = Sys::Atomic::fetch_add(ref static_ticks, 5)
+    let st_res = Sys::Atomic::load(ref static_ticks)
     let u8_res = Sys::Atomic::scoped<U8>(254, \ref a -> {
         let _ = Sys::Atomic::fetch_add(ref a, 5)
         Sys::Atomic::load(ref a)
@@ -1222,14 +1226,14 @@ fn main() @io -> () {
         let _ = Sys::Atomic::swap(ref b, true)
         Sys::Atomic::load(ref b)
     })
-    Io::println("{u8_res}|{u32_res}|{i32_res}|{b_res}")
+    Io::println("{u8_res}|{u32_res}|{i32_res}|{b_res}|{st_res}")
 }
 "#;
     let out = compile_ril_to_py(source, Unit::Bin, "b3_atomics.ril")
         .unwrap_or_else(|diags| panic!("py b3 atomics compile failed: {diags:#?}"));
     let (code, stdout, stderr) = run_py(&out.py, &[]);
     assert_eq!(code, 0, "stderr:\n{stderr}\nstdout:\n{stdout}");
-    assert_eq!(stdout.trim(), "3|2|-2|true");
+    assert_eq!(stdout.trim(), "3|2|-2|true|15");
 }
 
 #[test]

@@ -201,11 +201,15 @@ impl Builder<'_, '_> {
         }
         if matches!(
             intrinsic,
-            Some(Intrinsic::StaticAtomic | Intrinsic::StaticCriticalCell | Intrinsic::StaticRingU8)
+            Some(
+                Intrinsic::AtomicStaticCell
+                    | Intrinsic::StaticCriticalCell
+                    | Intrinsic::StaticRingU8
+            )
         ) {
             return Err(self.unsupported(
                 span,
-                "Sys::Static constructors must directly initialize a module-level `let` binding",
+                "static-slot constructors must directly initialize a module-level `let` binding",
             ));
         }
         if intrinsic == Some(Intrinsic::ParJoin)
@@ -1599,7 +1603,7 @@ impl Builder<'_, '_> {
         };
         let callee_def = *callee_def;
         let Some(
-            intr @ (Intrinsic::StaticAtomic
+            intr @ (Intrinsic::AtomicStaticCell
             | Intrinsic::StaticCriticalCell
             | Intrinsic::StaticRingU8),
         ) = self.global.typed.hir.intrinsic(callee_def)
@@ -1620,7 +1624,7 @@ impl Builder<'_, '_> {
             .ok_or_else(|| self.unsupported(span, "non-constant Sys::Static initializer"))?;
 
         let slot = match intr {
-            Intrinsic::StaticAtomic => {
+            Intrinsic::AtomicStaticCell => {
                 let elem =
                     self.atomic_elem_for_call(callee_def, call_span, args.first().map(|a| a.value));
                 match elem {

@@ -3,7 +3,16 @@
 -- Layer 1 of the standard library DAG.
 
 use std/prim::(Nat, Positive, len)
-pub use std/prim::(AttrSpec, AttrTarget, MustInspect, NoBorrow, Opaque, Owns, ThreadLocal)
+pub use std/prim::(
+    AttrSpec,
+    AttrTarget,
+    MustInspect,
+    NoBorrow,
+    Opaque,
+    Owns,
+    StaticInit,
+    ThreadLocal,
+)
 
 -- Aborts compilation at static evaluation time with diagnostic `E0832` and `message`.
 pub meta fn compile_error(message: str) -> never
@@ -58,6 +67,8 @@ pub type TypeKind {
     Array
     -- Ordered map type `[K: A V]`.
     Map
+    -- Ordered set type `Set<T>`.
+    Set
     -- Declared sum type (transparent or sealed).
     Sum
     -- Declared nominal wrapper or unit nominal type (transparent or sealed).

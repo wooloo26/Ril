@@ -3913,18 +3913,18 @@ use std/sys
 
 type Cfg = .{ var kp: int |> I32, var kd: int |> I32 }
 
-let tick_cnt = Sys::Static::atomic<U32>(0)
-let flag_u8 = Sys::Static::atomic<U8>(254)
-let delta_i32 = Sys::Static::atomic<I32>(-10)
+let tick_cnt = Sys::Atomic::static_cell<U32>(0)
+let flag_u8 = Sys::Atomic::static_cell<U8>(254)
+let delta_i32 = Sys::Atomic::static_cell<I32>(-10)
 let cfg_cell = Sys::Static::critical_cell<Cfg>(Cfg.{ kp: 10, kd: 3 })
 let bias_cell = Sys::Static::critical_cell<I32>(-5)
 let uart_rx = Sys::Static::ring_u8(4)
 
 meta(Sys::Interrupt::("TIM2_IRQHandler"))
 fn tim2_isr() @Sync @no(Eff::Unbounded) -> () {
-    let _ = Sys::Static::fetch_add(tick_cnt, 1)
-    let _ = Sys::Static::fetch_add(flag_u8, 3)
-    let _ = Sys::Static::fetch_add(delta_i32, 3)
+    let _ = Sys::Atomic::fetch_add(ref tick_cnt, 1)
+    let _ = Sys::Atomic::fetch_add(ref flag_u8, 3)
+    let _ = Sys::Atomic::fetch_add(ref delta_i32, 3)
     Sys::Static::lock(cfg_cell, \mut c -> {
         if c.kp < 1000 {
             c.kp = c.kp + 5
@@ -3976,9 +3976,9 @@ pub fn narrow_pid_step(err |> -1000..=1000, prev |> -1000..=1000, acc |> U32) @n
 
 pub fn run_mcu_checks() @Sync @no(Eff::Unbounded) -> U32 {
     -- Verify TIM2_IRQHandler updates on `.bss` statics.
-    let ticks = Sys::Static::load(tick_cnt)
-    let wrapped_u8 = Sys::Static::load(flag_u8)
-    let signed_i32 = Sys::Static::load(delta_i32)
+    let ticks = Sys::Atomic::load(ref tick_cnt)
+    let wrapped_u8 = Sys::Atomic::load(ref flag_u8)
+    let signed_i32 = Sys::Atomic::load(ref delta_i32)
     let snap = Sys::Static::get(cfg_cell)
     let old_bias = Sys::Static::get(bias_cell)
     Sys::Static::set(bias_cell, -12)
@@ -4229,12 +4229,12 @@ pub fn bad_mmio16(base |> U64 |> Sys::Mmio::Aligned<U16>) @io -> U16 {
 "#,
             lang_source::diag::Code::E0323,
         ),
-        // 3. `Sys::Static::atomic` inside a function -> E0906
+        // 3. `Sys::Atomic::static_cell` inside a function -> E0906
         (
             r#"
 use std/sys
-pub fn bad_local_static() -> Sys::Static::Atomic<U32> {
-    Sys::Static::atomic<U32>(0)
+pub fn bad_local_static() -> Sys::Atomic::Cell<U32> {
+    Sys::Atomic::static_cell<U32>(0)
 }
 "#,
             lang_source::diag::Code::E0906,

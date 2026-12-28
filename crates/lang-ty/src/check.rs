@@ -254,6 +254,7 @@ fn check_impl(
         via_callable_coercions,
         closure_consumed_linear,
         interrupt_fns,
+        static_init_constants,
         locals,
         ..
     } = ck;
@@ -290,6 +291,7 @@ fn check_impl(
         via_callable_coercions,
         closure_consumed_linear,
         interrupt_fns,
+        static_init_constants,
         var_bindings: std::collections::HashSet::new(),
         live_mode_defs: locals.live_mode_defs,
         boxed_var_captures: std::collections::BTreeSet::new(),
@@ -629,7 +631,10 @@ pub(super) struct Checker<'a> {
     pub(super) reachable_stdlib: Option<HashSet<DefinitionId>>,
     pub(super) interrupt_fns: BTreeMap<DefinitionId, String>,
     pub(super) interrupt_symbols: HashSet<String>,
+    pub(super) static_init_defs: HashMap<DefinitionId, bool>,
+    pub(super) static_init_constants: HashSet<DefinitionId>,
     pub(super) allowed_static_init_expr: Option<(FileId, syntax::ExprId)>,
+    pub(super) allowed_static_init_const: Option<DefinitionId>,
     pub(super) allowed_with_call_expr: Option<(FileId, syntax::ExprId)>,
     pub(super) with_fn_body_check: Option<(DefinitionId, Span, Vec<String>, Vec<DefinitionId>)>,
     pub(super) sealed_type_match_hit: bool,
@@ -680,7 +685,10 @@ impl<'a> Checker<'a> {
             reachable_stdlib: None,
             interrupt_fns: BTreeMap::new(),
             interrupt_symbols: HashSet::new(),
+            static_init_defs: HashMap::new(),
+            static_init_constants: HashSet::new(),
             allowed_static_init_expr: None,
+            allowed_static_init_const: None,
             allowed_with_call_expr: None,
             with_fn_body_check: None,
             sealed_type_match_hit: false,
@@ -884,7 +892,10 @@ impl<'a> Checker<'a> {
             reachable_stdlib: None,
             interrupt_fns: BTreeMap::new(),
             interrupt_symbols: HashSet::new(),
+            static_init_defs: HashMap::new(),
+            static_init_constants: HashSet::new(),
             allowed_static_init_expr: None,
+            allowed_static_init_const: None,
             allowed_with_call_expr: None,
             with_fn_body_check: None,
             sealed_type_match_hit: false,
@@ -894,6 +905,34 @@ impl<'a> Checker<'a> {
 
     pub(super) fn ast(&self, file: FileId) -> &'a Ast {
         &self.hir.file(file).ast
+    }
+
+    pub(crate) fn is_static_init_def(&mut self, def_id: DefinitionId) -> bool {
+        if let Some(&cached) = self.static_init_defs.get(&def_id) {
+            return cached;
+        }
+        let def = self.hir.definition(def_id);
+        let mut found = false;
+        if let Some(stmt_id) = def.stmt {
+            let file = def.name.span.file;
+            let scope = def.scope;
+            let attrs = self.ast(file).stmt(stmt_id).value.attrs.clone();
+            if !attrs.is_empty() {
+                let attr_env = Env::new(file, scope);
+                for expr in attrs {
+                    if let Some((ty, _)) = self.metadata(&attr_env, expr)
+                        && let Ty::Adt(adt) = self.normalize(&ty)
+                        && self.hir.std_type(adt.definition)
+                            == Some(lang_hir::StdType::MetaStaticInit)
+                    {
+                        found = true;
+                        break;
+                    }
+                }
+            }
+        }
+        self.static_init_defs.insert(def_id, found);
+        found
     }
 
     pub(super) fn error(&mut self, code: Code, span: Span, message: impl Into<String>) {
@@ -1247,7 +1286,7 @@ impl<'a> Checker<'a> {
                 }
                 Some(first)
             }
-            Ty::Array(_) | Ty::Map(..) => Some(true),
+            Ty::Array(_) | Ty::Map(..) | Ty::Set(_) => Some(true),
             Ty::Tuple(items) => Some(items.iter().any(|m| m.mode != MemberMode::PLAIN)),
             Ty::Record(fields, open) => {
                 Some(*open || fields.values().any(|m| m.mode != MemberMode::PLAIN))
@@ -1460,7 +1499,7 @@ impl<'a> Checker<'a> {
                 }
                 Some(first)
             }
-            Ty::Record(..) | Ty::Array(_) | Ty::Map(..) => Some(true),
+            Ty::Record(..) | Ty::Array(_) | Ty::Map(..) | Ty::Set(_) => Some(true),
             Ty::Tuple(items) => Some(!items.is_empty()),
             Ty::Adt(adt) => match adt.kind {
                 super::AdtKind::Sum => Some(!crate::program::is_pure_tag_sum_def(
@@ -1474,7 +1513,7 @@ impl<'a> Checker<'a> {
                         Ty::Literal(_) => Some(false),
                         Ty::Refined(base, _) => self.is_composite_ty(env, base),
                         Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => None,
-                        Ty::Record(..) | Ty::Array(_) | Ty::Map(..) => Some(true),
+                        Ty::Record(..) | Ty::Array(_) | Ty::Map(..) | Ty::Set(_) => Some(true),
                         Ty::Tuple(items) => Some(!items.is_empty()),
                         Ty::Adt(inner) if inner.kind == super::AdtKind::Sum => {
                             Some(!crate::program::is_pure_tag_sum_def(
@@ -1831,6 +1870,7 @@ impl<'a> Checker<'a> {
                     _ => None,
                 }
             }
+            Ty::Set(elem) => self.is_thread_local_ty(env, elem, active),
             Ty::Tuple(items) => {
                 let mut unknown = false;
                 for m in items {
@@ -2133,6 +2173,7 @@ impl<'a> Checker<'a> {
             | Ty::Str
             | Ty::Bytes
             | Ty::Map(..)
+            | Ty::Set(_)
             | Ty::TypeFn { .. }
             | Ty::TypeValue(_)
             | Ty::Entity(_) => Some(None),
@@ -2664,6 +2705,7 @@ impl<'a> Checker<'a> {
                     && self.is_inductively_acyclic_inner(env, &k, seen)
                     && self.is_inductively_acyclic_inner(env, &v.ty, seen)
             }
+            Ty::Set(e) => self.is_inductively_acyclic_inner(env, &e, seen),
             Ty::Record(fields, open) => {
                 !open
                     && fields.values().all(|m| {

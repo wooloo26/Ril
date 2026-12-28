@@ -777,7 +777,7 @@ impl<'program> Analyzer<'program> {
         for (depth, coord) in path.iter().enumerate() {
             let schema = self.schema_member(&ty, coord);
             ty = match (&ty, coord) {
-                (Ty::Map(key, _), Coordinate::MapKey) => (**key).clone(),
+                (Ty::Map(key, _) | Ty::Set(key), Coordinate::MapKey) => (**key).clone(),
                 _ => schema
                     .as_ref()
                     .map_or(Ty::Unknown, |member| member.ty.clone()),

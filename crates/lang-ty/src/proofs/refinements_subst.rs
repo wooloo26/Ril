@@ -311,6 +311,7 @@ impl Checker<'_> {
                     mode: v.mode,
                 }),
             ),
+            Ty::Set(e) => Ty::Set(Box::new(self.substitute_ty_bounds(&e, subst))),
             other => other,
         }
     }

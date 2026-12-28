@@ -273,6 +273,27 @@ fn emit_static_tables(w: &mut JsWriter, program: &Program) {
     w.line("  recordShapes: $RECORD_SHAPES,");
     w.line("  host: $createHost(),");
     w.line("});");
+    if !program.statics.is_empty() {
+        w.line("const $STATIC_SLOTS = [");
+        for slot in &program.statics {
+            match slot {
+                lang_mir::StaticSlot::Atomic8(v) => {
+                    w.line(&format!("  $ops.atomicAlloc($rt, {v}n, 8),"));
+                }
+                lang_mir::StaticSlot::Atomic32(v) => {
+                    w.line(&format!("  $ops.atomicAlloc($rt, {v}n, 32),"));
+                }
+                lang_mir::StaticSlot::Atomic64(v) => {
+                    w.line(&format!("  $ops.atomicAlloc($rt, {v}n, 64),"));
+                }
+                lang_mir::StaticSlot::CriticalCell { .. }
+                | lang_mir::StaticSlot::IrqRingU8 { .. } => {
+                    w.line("  $UNIT,");
+                }
+            }
+        }
+        w.line("];");
+    }
     w.line("");
 }
 
@@ -764,8 +785,10 @@ fn emit_instruction(w: &mut JsWriter, dst: Register, inst: &Instruction) {
             };
             w.line(&format!("        $r{d} = {expr};"));
         }
+        Instruction::StaticSlotAddr(idx) => {
+            w.line(&format!("        $r{d} = $STATIC_SLOTS[{idx}];"));
+        }
         Instruction::StackCompositeInit { .. }
-        | Instruction::StaticSlotAddr(_)
         | Instruction::ConstU32(_)
         | Instruction::ConstI32(_)
         | Instruction::UnboxU32(_)

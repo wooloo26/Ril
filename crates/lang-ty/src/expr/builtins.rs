@@ -277,6 +277,7 @@ impl Checker<'_> {
                 self.nonclonable(env, &key, false, proof)
                     || self.nonclonable(env, &item.ty, false, proof)
             }
+            Ty::Set(elem) => self.nonclonable(env, &elem, false, proof),
             _ => false,
         }
     }
@@ -333,9 +334,14 @@ impl Checker<'_> {
                 );
                 if !matches!(
                     &len_target,
-                    Ty::Str | Ty::Bytes | Ty::Array(_) | Ty::Map(..) | Ty::Unknown | Ty::Param(_)
-                ) && !len_target.is_set(self.hir)
-                    && !is_sys_buf
+                    Ty::Str
+                        | Ty::Bytes
+                        | Ty::Array(_)
+                        | Ty::Map(..)
+                        | Ty::Set(_)
+                        | Ty::Unknown
+                        | Ty::Param(_)
+                ) && !is_sys_buf
                 {
                     self.error(
                         Code::E0301,

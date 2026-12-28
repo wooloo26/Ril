@@ -486,6 +486,14 @@ impl Checker<'_> {
                         _ => Ok(false),
                     };
                 }
+                if self.hir.std_type(id) == Some(lang_hir::StdType::Set) {
+                    return match (args, &target) {
+                        ([GenericArg::Type(p)], Ty::Set(elem)) => {
+                            self.match_type_pattern_inner(env, *p, elem, strict_eval)
+                        }
+                        _ => Ok(false),
+                    };
+                }
                 let Ty::Adt(adt) = &target else {
                     return Ok(false);
                 };

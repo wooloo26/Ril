@@ -1162,12 +1162,11 @@ fn ast_type_matches_concrete_depth(
 }
 
 fn satisfies_known_guard(guard: &str, ty: &Ty, typed: &TypedProgram) -> bool {
-    let hir = &typed.hir;
     match guard {
-        "LenTarget" => match ty {
-            Ty::Str | Ty::Bytes | Ty::Array(_) | Ty::Map(_, _) => true,
-            _ => ty.is_set(hir),
-        },
+        "LenTarget" => matches!(
+            ty,
+            Ty::Str | Ty::Bytes | Ty::Array(_) | Ty::Map(_, _) | Ty::Set(_)
+        ),
         "Writable" => typed.is_writable(ty) == Some(true),
         "Composite" => typed.is_composite(ty) == Some(true),
         _ => true,
@@ -1206,6 +1205,10 @@ fn unify_ty(
             let ks = unify_ty(k1, k2, hir, subst)?;
             let vs = unify_member(v1, v2, hir, subst)?;
             Some(if ks == 100 && vs == 100 { 100 } else { 85 })
+        }
+        (Ty::Set(e1), Ty::Set(e2)) => {
+            let es = unify_ty(e1, e2, hir, subst)?;
+            Some(if es == 100 { 100 } else { 85 })
         }
         (Ty::Tuple(a), Ty::Tuple(b)) if a.len() == b.len() => {
             let mut min_s = 100;

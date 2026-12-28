@@ -114,6 +114,7 @@ impl Checker<'_> {
             (Ty::Map(ak, a), Ty::Map(bk, b)) => {
                 self.equiv(env, ak, bk) && self.member_fits(env, a, b, true)
             }
+            (Ty::Set(a), Ty::Set(b)) => self.equiv(env, a, b),
             (Ty::Tuple(a), Ty::Tuple(b)) => {
                 a.len() == b.len()
                     && a.iter()
@@ -312,6 +313,7 @@ impl Checker<'_> {
             Ty::Map(k, m) => {
                 self.ty_mentions_param(k, param_id) || self.ty_mentions_param(&m.ty, param_id)
             }
+            Ty::Set(e) => self.ty_mentions_param(e, param_id),
             Ty::Tuple(ms) => ms.iter().any(|m| self.ty_mentions_param(&m.ty, param_id)),
             Ty::Record(fs, _) => fs.values().any(|m| self.ty_mentions_param(&m.ty, param_id)),
             Ty::Domain(ms) => ms.iter().any(|m| self.ty_mentions_param(m, param_id)),
@@ -359,6 +361,7 @@ impl Checker<'_> {
                         self.ty_is_covariant_in(env, &m.ty, param_id, active)
                     }
             }
+            Ty::Set(e) => !self.ty_mentions_param(e, param_id),
             Ty::Tuple(ms) => ms.iter().all(|m| {
                 if m.mode.variable || matches!(m.mode.mode, Mode::Mut | Mode::Shared) {
                     !self.ty_mentions_param(&m.ty, param_id)
@@ -446,6 +449,7 @@ impl Checker<'_> {
             (Ty::Map(xk, x), Ty::Map(yk, y)) => {
                 self.equiv(env, xk, yk) && self.member_equiv(env, x, y)
             }
+            (Ty::Set(x), Ty::Set(y)) => self.equiv(env, x, y),
             (Ty::Tuple(x), Ty::Tuple(y)) => {
                 x.len() == y.len() && x.iter().zip(y).all(|(x, y)| self.member_equiv(env, x, y))
             }
@@ -1853,6 +1857,14 @@ impl Checker<'_> {
                     let mut m = (**fv).clone();
                     m.ty = lv;
                     Ty::Map(Box::new(lk), Box::new(m))
+                } else {
+                    found
+                }
+            }
+            (Ty::Set(fe), Ty::Set(te)) => {
+                let le = self.reabstract_refined_ty_inner(env, local, fe, te, false);
+                if le != **fe {
+                    Ty::Set(Box::new(le))
                 } else {
                     found
                 }

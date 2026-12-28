@@ -1021,6 +1021,7 @@ impl Checker<'_> {
                 Box::new(Self::strip_live_modes(key)),
                 Box::new(Member::plain(Self::strip_live_modes(&member.ty))),
             ),
+            Ty::Set(elem) => Ty::Set(Box::new(Self::strip_live_modes(elem))),
             Ty::Record(fields, open) => Ty::Record(
                 fields
                     .iter()

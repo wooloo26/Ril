@@ -152,6 +152,14 @@ impl Checker<'_> {
                     lang_syntax::syntax::Mode::Shared,
                 );
             }
+            (Ty::Set(ae), Ty::Set(be)) => {
+                return self.violates_mutable_refinement_invariance(
+                    env,
+                    ae,
+                    be,
+                    lang_syntax::syntax::Mode::Shared,
+                );
+            }
             (Ty::Tuple(ats), Ty::Tuple(bts)) if ats.len() == bts.len() => {
                 return ats.iter().zip(bts).any(|(x, y)| {
                     self.violates_mutable_refinement_invariance(

@@ -710,9 +710,23 @@ impl Checker<'_> {
             };
             if let Some(std_ty) = std_ty {
                 match std_ty {
+                    StdType::Set => {
+                        if last.arguments.len() != 1 {
+                            self.error(Code::E0340, path.span, "Set expects 1 type argument");
+                            return Ty::Unknown;
+                        }
+                        let elem = arg0(self, env);
+                        if !self.eligible_key(env, &elem, &mut HashSet::new()) {
+                            self.error(
+                                Code::E0328,
+                                path.span,
+                                "set element type does not support stable equality",
+                            );
+                        }
+                        return Ty::Set(Box::new(elem));
+                    }
                     StdType::Option
                     | StdType::Result
-                    | StdType::Set
                     | StdType::Ctl
                     | StdType::Access
                     | StdType::Slot
@@ -723,6 +737,7 @@ impl Checker<'_> {
                     | StdType::MetaMustInspect
                     | StdType::MetaOpaque
                     | StdType::MetaNoBorrow
+                    | StdType::MetaStaticInit
                     | StdType::PlatformTargets
                     | StdType::PanicReport
                     | StdType::PanicError
@@ -1122,19 +1137,7 @@ impl Checker<'_> {
                     None => Ty::Unknown,
                 }
             }
-            _ => {
-                if self.hir.std_type(id) == Some(StdType::Set)
-                    && let [GenericValue::Type(key)] = arguments.as_slice()
-                    && !self.eligible_key(env, key, &mut HashSet::new())
-                {
-                    self.error(
-                        Code::E0328,
-                        path.span,
-                        "set element type does not support stable equality",
-                    );
-                }
-                self.adt(id, decl, arguments)
-            }
+            _ => self.adt(id, decl, arguments),
         }
     }
 
@@ -1865,16 +1868,7 @@ impl Checker<'_> {
                 probe_env.flags.shadow = true;
                 let target_ty = self.expr(&mut probe_env, *target_expr, None);
                 match self.normalize(&target_ty).erased_base() {
-                    Ty::Map(k, _) => Some((*k).clone()),
-                    Ty::Adt(adt)
-                        if self.hir.std_type(adt.definition) == Some(lang_hir::StdType::Set) =>
-                    {
-                        if let Some(GenericValue::Type(elem)) = adt.arguments.first() {
-                            Some(elem.clone())
-                        } else {
-                            None
-                        }
-                    }
+                    Ty::Map(k, _) | Ty::Set(k) => Some((*k).clone()),
                     Ty::TypeFn { params, result }
                         if params.len() == 1 && matches!(result.as_ref(), Ty::Bool) =>
                     {
@@ -2348,13 +2342,9 @@ impl Checker<'_> {
                                     }),
                                 );
                             }
-                            Ty::Adt(adt)
-                                if self.hir.std_type(adt.definition)
-                                    == Some(lang_hir::StdType::Set) =>
-                            {
-                                if let Some(GenericValue::Type(elem_ty)) = adt.arguments.first()
-                                    && !matches!(self.normalize(&cur), Ty::Unknown | Ty::Infer(_))
-                                    && !self.fits(env, &cur, elem_ty)
+                            Ty::Set(elem_ty) => {
+                                if !matches!(self.normalize(&cur), Ty::Unknown | Ty::Infer(_))
+                                    && !self.fits(env, &cur, &elem_ty)
                                 {
                                     self.error(
                                         Code::E0301,

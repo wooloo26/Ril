@@ -578,7 +578,9 @@ fn carries_callable_at(
             .ok()
             .and_then(|index| fields.get(index))
             .is_some_and(|field| carries_callable_at(program, &field.ty, rest, seen)),
-        (Ty::Map(key, _), Coordinate::MapKey) => carries_callable_at(program, key, rest, seen),
+        (Ty::Map(key, _) | Ty::Set(key), Coordinate::MapKey) => {
+            carries_callable_at(program, key, rest, seen)
+        }
         (Ty::Array(item) | Ty::Map(_, item), _) => {
             carries_callable_at(program, &item.ty, rest, seen)
         }

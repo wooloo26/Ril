@@ -243,6 +243,7 @@ fn can_supply_callback(
         Ty::Tuple(fields) => fields.iter().any(|field| visit(&field.ty)),
         Ty::Array(item) => visit(&item.ty),
         Ty::Map(key, item) => visit(key) || visit(&item.ty),
+        Ty::Set(elem) => visit(elem),
         Ty::Refined(item, _) => visit(item),
         Ty::Adt(adt) if let Some(program) = program => {
             if adt.arguments.is_empty()

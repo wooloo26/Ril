@@ -136,6 +136,11 @@ pub enum Intrinsic {
     MapPopEntry,
     MapKeys,
     MapEntries,
+    SetEmpty,
+    SetRawInsert,
+    SetRawRemove,
+    SetRawPopEntry,
+    SetToArray,
     StringRepr,
     StringConcatMany,
     StringAt,
@@ -253,7 +258,7 @@ pub enum Intrinsic {
     AtomicFence,
     SysMmioRead,
     SysMmioWrite,
-    StaticAtomic,
+    AtomicStaticCell,
     StaticCriticalCell,
     StaticRingU8,
     StaticLock,
@@ -367,7 +372,7 @@ impl Intrinsic {
             | SysFdPollMany | SysFdIoctl | SysFdSync | SysFdDatasync | SysFdIoctlBytes
             | SysMmapFd | SysMunmap | SysMmapLen | SysMmapReadInto | SysMmapWriteFrom
             | NetTcpIntoFd | NetUnixIntoFd | SysExit | ConcWaitFd | ProcSpawnPiped
-            | SysMmioRead | SysMmioWrite | StaticAtomic | StaticCriticalCell | StaticRingU8
+            | SysMmioRead | SysMmioWrite | AtomicStaticCell | StaticCriticalCell | StaticRingU8
             | StaticLock | StaticGet | StaticSet | StaticRingPush | StaticRingPop
             | StaticRingLen | AioSubmitRead | AioSubmitWrite | AioWait | AioFinish | AioCancel => {
                 TargetCapability::NativeSys
@@ -413,6 +418,7 @@ pub enum StdType {
     MetaMustInspect,
     MetaOpaque,
     MetaNoBorrow,
+    MetaStaticInit,
     SysBuffer,
     SysRegionToken,
     SysLayout,
@@ -825,6 +831,9 @@ impl Program {
 
     pub fn unit_constructor(&self, id: DefinitionId) -> bool {
         let def = self.definition(id);
+        if def.kind != DefinitionKind::Type {
+            return false;
+        }
         let Some(stmt) = def.stmt else {
             return false;
         };

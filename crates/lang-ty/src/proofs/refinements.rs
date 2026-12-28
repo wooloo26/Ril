@@ -166,6 +166,7 @@ impl Checker<'_> {
             Ty::Map(key, val) => {
                 Self::ty_contains_refinement(key) || Self::ty_contains_refinement(&val.ty)
             }
+            Ty::Set(elem) => Self::ty_contains_refinement(elem),
             Ty::Adt(adt) => adt.arguments.iter().any(|arg| match arg {
                 crate::GenericValue::Type(t) => Self::ty_contains_refinement(t),
                 _ => false,

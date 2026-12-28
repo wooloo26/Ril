@@ -449,6 +449,7 @@ impl Checker<'_> {
                 self.is_must_consume_ty_inner(env, &key, visited)
                     || self.is_must_consume_ty_inner(env, &member.ty, visited)
             }
+            Ty::Set(elem) => self.is_must_consume_ty_inner(env, &elem, visited),
             Ty::Tuple(items) => items
                 .iter()
                 .any(|item| self.is_must_consume_ty_inner(env, &item.ty, visited)),
@@ -519,6 +520,7 @@ impl Checker<'_> {
                     && self.eligible_key(env, &key, seen)
                     && self.eligible_key(env, &member.ty, seen)
             }
+            Ty::Set(elem) => self.eligible_key(env, &elem, seen),
             Ty::Record(fields, open) => {
                 !open
                     && fields
@@ -576,6 +578,7 @@ impl Checker<'_> {
                     && self.meta_exportable(env, &key, seen)
                     && self.meta_exportable(env, &member.ty, seen)
             }
+            Ty::Set(elem) => self.meta_exportable(env, &elem, seen),
             Ty::Record(fields, _) => fields.values().all(|member| {
                 !matches!(member.mode.mode, Mode::Mut | Mode::Shared | Mode::Ref)
                     && self.meta_exportable(env, &member.ty, seen)
