@@ -47,7 +47,9 @@ impl RootLayout {
         fn_nounwind: &[bool],
         fn_may_alloc: &[bool],
     ) -> Self {
-        let liveness = compute_safepoint_liveness(function, order, fn_nounwind, fn_may_alloc);
+        let view_parents = collect_view_parents(function);
+        let liveness =
+            compute_safepoint_liveness(function, order, fn_nounwind, fn_may_alloc, &view_parents);
         let is_gc = |r: Register| {
             function
                 .reg_types
@@ -171,6 +173,7 @@ impl RootLayout {
                         if target_safepoint_kind(target, arguments.len(), *cleanup, fn_may_alloc)
                             != SafepointKind::None
                         {
+                            pin_view_parents(&mut live, &view_parents);
                             scratch.clear();
                             scratch.extend(live.iter().filter_map(|r| reg_to_idx.get(r).copied()));
                             add_clique(&mut adj, &scratch);
@@ -191,6 +194,7 @@ impl RootLayout {
                         live.insert(r);
                     });
                     if inst_safepoint_kind(function, *dst, inst) != SafepointKind::None {
+                        pin_view_parents(&mut live, &view_parents);
                         scratch.clear();
                         scratch.extend(live.iter().filter_map(|r| reg_to_idx.get(r).copied()));
                         add_clique(&mut adj, &scratch);
@@ -465,6 +469,59 @@ struct SafepointLiveness {
     live_in: HashMap<BlockId, BTreeSet<Register>>,
 }
 
+fn collect_view_parents(function: &lang_mir::Function) -> HashMap<Register, Register> {
+    let mut parents = HashMap::new();
+    for block in &function.blocks {
+        for (dst, inst) in &block.instructions {
+            if let Instruction::RuntimeCall { op, arguments } = inst
+                && matches!(
+                    op,
+                    lang_abi::ops::RuntimeOp::SliceViewFromBytes
+                        | lang_abi::ops::RuntimeOp::ArraySplitView
+                )
+                && let Some(&parent) = arguments.first()
+            {
+                parents.insert(*dst, parent);
+            }
+        }
+        if let Some(Terminator::Invoke {
+            target: Target::Runtime(op),
+            arguments,
+            normal,
+            ..
+        }) = &block.terminator
+            && matches!(
+                op,
+                lang_abi::ops::RuntimeOp::SliceViewFromBytes
+                    | lang_abi::ops::RuntimeOp::ArraySplitView
+            )
+            && let Some(&parent) = arguments.first()
+            && let Some(&dst) = function.blocks.get(normal.0).and_then(|b| b.params.first())
+        {
+            parents.insert(dst, parent);
+        }
+    }
+    parents
+}
+
+fn pin_view_parents(live: &mut BTreeSet<Register>, parents: &HashMap<Register, Register>) {
+    if parents.is_empty() {
+        return;
+    }
+    let mut extra = Vec::new();
+    for &r in live.iter() {
+        let mut cur = r;
+        while let Some(&p) = parents.get(&cur) {
+            if live.contains(&p) || extra.contains(&p) {
+                break;
+            }
+            extra.push(p);
+            cur = p;
+        }
+    }
+    live.extend(extra);
+}
+
 /// Backward dataflow liveness analysis finding every register live at or across any safepoint,
 /// partitioned into hot safepoints (eager def-site spill) vs. cold-only safepoints (lazy spill).
 fn compute_safepoint_liveness(
@@ -472,6 +529,7 @@ fn compute_safepoint_liveness(
     order: &[BlockId],
     fn_nounwind: &[bool],
     fn_may_alloc: &[bool],
+    view_parents: &HashMap<Register, Register>,
 ) -> SafepointLiveness {
     let mut live_in: HashMap<BlockId, BTreeSet<Register>> = HashMap::new();
 
@@ -539,11 +597,13 @@ fn compute_safepoint_liveness(
             }
 
             for (dst, inst) in block.instructions.iter().rev() {
+                pin_view_parents(&mut live, view_parents);
                 live.remove(dst);
                 inst.visit_reads(|r| {
                     live.insert(r);
                 });
             }
+            pin_view_parents(&mut live, view_parents);
 
             let prev = live_in.entry(bid).or_default();
             if *prev != live {
@@ -616,8 +676,12 @@ fn compute_safepoint_liveness(
                     | Target::Foreign(_) => {}
                 }
                 match target_safepoint_kind(target, arguments.len(), *cleanup, fn_may_alloc) {
-                    SafepointKind::Hot => hot_at_safepoint.extend(live.iter().copied()),
+                    SafepointKind::Hot => {
+                        pin_view_parents(&mut live, view_parents);
+                        hot_at_safepoint.extend(live.iter().copied());
+                    }
                     SafepointKind::Cold => {
+                        pin_view_parents(&mut live, view_parents);
                         cold_at_safepoint.extend(live.iter().copied());
                         cold_site_live.insert(ColdSite::Term(bid), live.iter().copied().collect());
                     }
@@ -636,8 +700,12 @@ fn compute_safepoint_liveness(
                 live.insert(r);
             });
             match inst_safepoint_kind(function, *dst, inst) {
-                SafepointKind::Hot => hot_at_safepoint.extend(live.iter().copied()),
+                SafepointKind::Hot => {
+                    pin_view_parents(&mut live, view_parents);
+                    hot_at_safepoint.extend(live.iter().copied());
+                }
                 SafepointKind::Cold => {
+                    pin_view_parents(&mut live, view_parents);
                     cold_at_safepoint.extend(live.iter().copied());
                     cold_site_live.insert(
                         ColdSite::Inst(bid, inst_idx),

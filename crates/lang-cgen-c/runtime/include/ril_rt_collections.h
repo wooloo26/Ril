@@ -740,6 +740,76 @@ static inline void ril_array_split_commit(
     (void)rt; (void)arr; (void)view; (void)offset;
 }
 
+static inline uint64_t ril_slice_view_from_bytes(
+    RilCoreRuntime *rt,
+    uint64_t bytes_val,
+    uint64_t dst_buf
+) {
+    (void)rt;
+    if (bytes_val == 0u || (bytes_val & 7u) != 0u || dst_buf == 0u) return RIL_TAG_UNIT;
+    const RilHeader *h = (const RilHeader *)(uintptr_t)bytes_val;
+    if (h->kind != RIL_KIND_STATIC_BYTES) return bytes_val;
+    const RilStaticBytes *sb = (const RilStaticBytes *)(uintptr_t)bytes_val;
+    RilRawVec *dst = (RilRawVec *)(uintptr_t)dst_buf;
+    dst->header.next = NULL;
+    dst->header.kind = RIL_KIND_PACKED_ARRAY;
+    dst->header.flags = (uint8_t)(RIL_FLAG_UNMANAGED | RIL_FLAG_SLICE_VIEW);
+    dst->header.age = 0u;
+    dst->header.aux = RIL_PACKED_U8;
+    dst->ptr = (uint64_t *)(uintptr_t)(const void *)sb->ptr;
+    dst->len = sb->len;
+    dst->cap = sb->len;
+    return dst_buf;
+}
+
+static inline uint64_t ril_slice_view_from_sys_buf(
+    RilCoreRuntime *rt,
+    uint64_t handle,
+    uint64_t dst_buf
+) {
+    (void)rt;
+    if (dst_buf == 0u) return RIL_TAG_UNIT;
+    const RilSysBufHeader *hdr = (const RilSysBufHeader *)ril_decode_ptr(handle);
+    if (hdr == NULL) return RIL_TAG_UNIT;
+    uint8_t kind = 0u;
+    uint32_t aux = 0u;
+    if (hdr->elem_size == 1u && hdr->elem_kind == 0u) {
+        kind = RIL_KIND_PACKED_ARRAY; aux = RIL_PACKED_U8;
+    } else if (hdr->elem_size == 1u && hdr->elem_kind == 1u) {
+        kind = RIL_KIND_PACKED_ARRAY; aux = RIL_PACKED_I8;
+    } else if (hdr->elem_size == 2u && hdr->elem_kind == 0u) {
+        kind = RIL_KIND_PACKED_ARRAY; aux = RIL_PACKED_U16;
+    } else if (hdr->elem_size == 2u && hdr->elem_kind == 1u) {
+        kind = RIL_KIND_PACKED_ARRAY; aux = RIL_PACKED_I16;
+    } else if (hdr->elem_size == 4u && hdr->elem_kind == 0u) {
+        kind = RIL_KIND_PACKED_ARRAY; aux = RIL_PACKED_U32;
+    } else if (hdr->elem_size == 4u && hdr->elem_kind == 1u) {
+        kind = RIL_KIND_PACKED_ARRAY; aux = RIL_PACKED_I32;
+    } else if (hdr->elem_size == 4u && hdr->elem_kind == 6u) {
+        kind = RIL_KIND_PACKED_ARRAY; aux = RIL_PACKED_F32;
+    } else if (hdr->elem_size == 8u && hdr->elem_kind == 2u) {
+        kind = RIL_KIND_FLOAT_ARRAY; aux = 0u;
+    } else if (hdr->elem_size == 8u && hdr->elem_kind == 4u) {
+        kind = RIL_KIND_PACKED_ARRAY; aux = RIL_PACKED_U64;
+    } else if (hdr->elem_size == 8u && hdr->elem_kind == 5u) {
+        kind = RIL_KIND_PACKED_ARRAY; aux = RIL_PACKED_I64;
+    } else if (hdr->elem_size == 8u && hdr->elem_kind == 0u) {
+        kind = RIL_KIND_ARRAY; aux = 0u;
+    } else {
+        return RIL_TAG_UNIT;
+    }
+    RilRawVec *dst = (RilRawVec *)(uintptr_t)dst_buf;
+    dst->header.next = NULL;
+    dst->header.kind = kind;
+    dst->header.flags = (uint8_t)(RIL_FLAG_UNMANAGED | RIL_FLAG_SLICE_VIEW);
+    dst->header.age = 0u;
+    dst->header.aux = aux;
+    dst->ptr = (uint64_t *)(void *)hdr->ptr;
+    dst->len = hdr->len;
+    dst->cap = hdr->len;
+    return dst_buf;
+}
+
 #ifdef __cplusplus
 }
 #endif

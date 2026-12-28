@@ -181,10 +181,20 @@ impl Checker<'_> {
                 if matches!(self.normalize(&param_ty), Ty::Callable(cb) if cb.has_via_inputs()) {
                     env.flags.allow_concrete_via_callback = true;
                 }
-                self.expect(env, arg.value, &param_ty);
+                let found = self.expr(env, arg.value, Some(&param_ty));
+                let coerced_view =
+                    self.try_coerce_borrowed_slice_view(env, &found, &param_ty, effective_mode);
+                if let Some(kind) = coerced_view {
+                    if !env.flags.shadow {
+                        self.slice_view_coercions.insert(arg_span, kind);
+                    }
+                } else {
+                    self.require(env, arg_span, &found, &param_ty);
+                }
                 env.flags.allow_concrete_via_callback = prev_allow_cb;
                 self.proof_scratch.pending_closure_param_proofs.clear();
-                if matches!(effective_mode, Mode::Mut | Mode::Shared)
+                if coerced_view.is_none()
+                    && matches!(effective_mode, Mode::Mut | Mode::Shared)
                     && !env.flags.shadow
                     && let Some(actual_ty) = self.types.get(&arg_span).cloned()
                     && self.violates_mutable_refinement_invariance(
@@ -234,6 +244,127 @@ impl Checker<'_> {
             used,
             arg_by_formal,
             metadata,
+        }
+    }
+
+    fn is_sys_buf_slice_view_elem(&mut self, env: &Env, ty: &Ty) -> bool {
+        let mut cur = self.normalize(ty);
+        let mut depth = 0usize;
+        while let Ty::Adt(adt) = cur.base_ty() {
+            if adt.kind != crate::AdtKind::Nominal || depth >= 16 {
+                break;
+            }
+            let Some(rep) = self.representation(env, adt) else {
+                break;
+            };
+            cur = self.normalize(&rep);
+            depth += 1;
+        }
+        match cur.erased_base() {
+            Ty::Unit | Ty::Bool | Ty::Int | Ty::F32 | Ty::F64 => true,
+            Ty::Adt(adt) if adt.kind == crate::AdtKind::Sum => crate::program::is_pure_tag_sum_def(
+                self.hir,
+                &self.imported.type_meta,
+                adt.definition,
+            ),
+            _ => false,
+        }
+    }
+
+    fn try_coerce_borrowed_slice_view(
+        &mut self,
+        env: &Env,
+        found: &Ty,
+        param_ty: &Ty,
+        effective_mode: Mode,
+    ) -> Option<crate::SliceViewKind> {
+        if !matches!(effective_mode, Mode::Ref | Mode::Mut) {
+            return None;
+        }
+        let param_norm = self.normalize(param_ty);
+        let (elem_member, is_fixed_len) = match &param_norm {
+            Ty::Array(m) => (m, false),
+            Ty::Refined(base, refs) => {
+                let Ty::Array(m) = base.as_ref() else {
+                    return None;
+                };
+                let fixed = Self::is_exact_array_len_refinement(&param_norm)
+                    || refs.iter().any(|r| {
+                        matches!(
+                            r,
+                            crate::TypeRefinement::NamedGuard { tf_id, .. }
+                                if self.hir.definition(*tf_id).name.value == "LenEq"
+                                    && self
+                                        .hir
+                                        .is_stdlib_file(self.hir.definition(*tf_id).name.span.file)
+                        )
+                    });
+                (m, fixed)
+            }
+            _ => return None,
+        };
+        if elem_member.mode.variable || !matches!(elem_member.mode.mode, Mode::Plain | Mode::Via) {
+            return None;
+        }
+        let found_norm = self.normalize(found);
+        match found_norm.base_ty() {
+            Ty::Bytes | Ty::Literal(crate::Value::Bytes(_)) => {
+                if effective_mode != Mode::Ref {
+                    return None;
+                }
+                let u8_ty = Ty::Refined(
+                    Box::new(Ty::Int),
+                    vec![crate::TypeRefinement::IntRange {
+                        lo: Some(crate::BoundExpr::Const(0)),
+                        hi: Some(crate::BoundExpr::Const(255)),
+                        inclusive: true,
+                    }],
+                );
+                let target_elem = self.normalize(&elem_member.ty);
+                let elem_ok = match &target_elem {
+                    Ty::Infer(_) => self.equiv(env, &u8_ty, &target_elem),
+                    Ty::Int => true,
+                    _ => self.equiv(env, &u8_ty, &target_elem),
+                };
+                elem_ok.then_some(crate::SliceViewKind::BytesToU8Slice)
+            }
+            Ty::Adt(adt) if self.hir.is_sys_buffer(adt.definition) => {
+                if effective_mode == Mode::Mut && !is_fixed_len {
+                    return None;
+                }
+                let Some(crate::GenericValue::Type(elem_arg)) = adt.arguments.first() else {
+                    return None;
+                };
+                if !self.is_sys_buf_slice_view_elem(env, elem_arg) {
+                    return None;
+                }
+                let target_elem = self.normalize(&elem_member.ty);
+                let elem_ok = if effective_mode == Mode::Ref {
+                    match &target_elem {
+                        Ty::Infer(_) => self.equiv(env, elem_arg, &target_elem),
+                        Ty::Int if self.normalize(elem_arg).erased_base() == Ty::Int => true,
+                        _ => {
+                            self.equiv(env, elem_arg, &target_elem)
+                                && !self.violates_mutable_refinement_invariance(
+                                    env,
+                                    elem_arg,
+                                    &target_elem,
+                                    Mode::Shared,
+                                )
+                        }
+                    }
+                } else {
+                    self.equiv(env, elem_arg, &target_elem)
+                        && !self.violates_mutable_refinement_invariance(
+                            env,
+                            elem_arg,
+                            &target_elem,
+                            Mode::Shared,
+                        )
+                };
+                elem_ok.then_some(crate::SliceViewKind::SysBufToSlice)
+            }
+            _ => None,
         }
     }
 

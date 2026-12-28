@@ -384,12 +384,25 @@ impl<'a> Builder<'_, 'a> {
                 if let Some(def) = *defaults_def {
                     self.defaults(def, &mut provided)?;
                 }
-                let use_arena =
-                    self.arena_depth > 0
-                        && node.ty.as_ref().and_then(|t| {
-                            self.global.typed.is_flat_arena_layout(&self.concrete(t))
-                        }) == Some(true);
-                Ok(self.build_record_in(provided, &f64_fields, use_arena))
+                let concrete_rec_ty = node.ty.as_ref().map(|t| self.concrete(t));
+                let field_tys: Option<BTreeMap<String, Ty>> =
+                    concrete_rec_ty.as_ref().and_then(|t| {
+                        self.unwrap_record_ty(t)
+                            .map(|(fs, _)| fs.into_iter().map(|(k, m)| (k, m.ty)).collect())
+                    });
+                let use_arena = self.arena_depth > 0
+                    && concrete_rec_ty
+                        .as_ref()
+                        .and_then(|t| self.global.typed.is_flat_arena_layout(t))
+                        == Some(true);
+                Ok(
+                    self.build_record_in_typed(
+                        provided,
+                        &f64_fields,
+                        field_tys.as_ref(),
+                        use_arena,
+                    ),
+                )
             }
             TirExpr::MappedTuple { value } => {
                 let items =
@@ -646,7 +659,9 @@ impl<'a> Builder<'_, 'a> {
             ),
             TirExpr::Tuple(items) => {
                 let mut elems = Vec::with_capacity(items.len());
+                let mut elem_tys = Vec::with_capacity(items.len());
                 for &item in items {
+                    elem_tys.push(self.expr_ty(item));
                     elems.push(self.expr(item)?);
                 }
                 for &item in items {
@@ -658,7 +673,7 @@ impl<'a> Builder<'_, 'a> {
                         .as_ref()
                         .and_then(|t| self.global.typed.is_flat_nogc_layout(&self.concrete(t)))
                         == Some(true);
-                Ok(self.build_tuple_in(elems, use_arena))
+                Ok(self.build_tuple_in_typed(elems, &elem_tys, use_arena))
             }
             TirExpr::Map(entries) => {
                 let map = self.runtime(RuntimeOp::MapNew, Vec::new());
@@ -1322,17 +1337,19 @@ impl<'a> Builder<'_, 'a> {
         if let Some(def) = defaults_def {
             self.defaults(def, &mut provided)?;
         }
+        let concrete_rec_ty = self.global.typed.types.get(&span).map(|t| self.concrete(t));
+        let field_tys: Option<BTreeMap<String, Ty>> = concrete_rec_ty.as_ref().and_then(|t| {
+            self.unwrap_record_ty(t)
+                .map(|(fs, _)| fs.into_iter().map(|(k, m)| (k, m.ty)).collect())
+        });
         let f64_fields = self.record_f64_fields(self.global.typed.types.get(&span));
         let use_arena = self.arena_depth > 0
             && (self.function.mem_policy.is_strict()
-                || self
-                    .global
-                    .typed
-                    .types
-                    .get(&span)
-                    .and_then(|t| self.global.typed.is_flat_arena_layout(&self.concrete(t)))
+                || concrete_rec_ty
+                    .as_ref()
+                    .and_then(|t| self.global.typed.is_flat_arena_layout(t))
                     == Some(true));
-        Ok(self.build_record_in(provided, &f64_fields, use_arena))
+        Ok(self.build_record_in_typed(provided, &f64_fields, field_tys.as_ref(), use_arena))
     }
 
     pub(super) fn build_record(
@@ -1340,7 +1357,7 @@ impl<'a> Builder<'_, 'a> {
         provided: BTreeMap<String, Register>,
         f64_fields: &BTreeSet<String>,
     ) -> Register {
-        self.build_record_in(provided, f64_fields, false)
+        self.build_record_in_typed(provided, f64_fields, None, false)
     }
 
     pub(super) fn build_record_in(
@@ -1349,20 +1366,34 @@ impl<'a> Builder<'_, 'a> {
         f64_fields: &BTreeSet<String>,
         use_arena: bool,
     ) -> Register {
+        self.build_record_in_typed(provided, f64_fields, None, use_arena)
+    }
+
+    pub(super) fn build_record_in_typed(
+        &mut self,
+        provided: BTreeMap<String, Register>,
+        f64_fields: &BTreeSet<String>,
+        field_tys: Option<&BTreeMap<String, Ty>>,
+        use_arena: bool,
+    ) -> Register {
         let shape_spec: Vec<(String, bool)> = provided
             .keys()
             .map(|k| (k.clone(), f64_fields.contains(k)))
             .collect();
-        let values: Vec<(Register, bool)> = provided
+        let values: Vec<(Register, bool, Option<&Ty>)> = provided
             .into_iter()
-            .map(|(k, v)| (v, f64_fields.contains(&k)))
+            .map(|(k, v)| {
+                let is_f64 = f64_fields.contains(&k);
+                let fty = field_tys.and_then(|m| m.get(&k));
+                (v, is_f64, fty)
+            })
             .collect();
         let shape_id = self.global.intern_record_shape(shape_spec);
         let shape = self.instruction(Instruction::RawU64(u64::from(shape_id)));
         if use_arena {
             let len = self.instruction(Instruction::RawU64(values.len() as u64));
             let record = self.runtime(RuntimeOp::ArenaRecordNew, vec![shape, len]);
-            for (i, (val, is_f64)) in values.into_iter().enumerate() {
+            for (i, (val, is_f64, _)) in values.into_iter().enumerate() {
                 let idx = self.instruction(Instruction::RawU64(i as u64));
                 if is_f64 {
                     let raw = self.instruction(Instruction::UnboxF64(val));
@@ -1375,8 +1406,8 @@ impl<'a> Builder<'_, 'a> {
         }
         if self.use_stack_flat() && values.len() <= 64 {
             let mut ptr_mask = 0u64;
-            for (i, &(val, is_f64)) in values.iter().enumerate() {
-                if !is_f64 && self.reg_may_be_nested_ptr(val) {
+            for (i, &(val, is_f64, fty)) in values.iter().enumerate() {
+                if !is_f64 && self.field_may_be_nested_ptr(val, fty, true) {
                     ptr_mask |= 1u64 << i;
                 }
             }
@@ -1386,7 +1417,7 @@ impl<'a> Builder<'_, 'a> {
                 aux: shape_id,
                 ptr_mask,
             });
-            for (i, (val, is_f64)) in values.into_iter().enumerate() {
+            for (i, (val, is_f64, _)) in values.into_iter().enumerate() {
                 let idx = self.instruction(Instruction::RawU64(i as u64));
                 if is_f64 {
                     let raw = self.instruction(Instruction::UnboxF64(val));
@@ -1400,7 +1431,7 @@ impl<'a> Builder<'_, 'a> {
         if values.len() <= 4 {
             let mut args = Vec::with_capacity(values.len() + 1);
             args.push(shape);
-            for (v, is_f64) in values {
+            for (v, is_f64, _) in values {
                 if is_f64 {
                     let raw = self.instruction(Instruction::UnboxF64(v));
                     let bits = self.instruction(Instruction::BitcastF64ToU64(raw));
@@ -1420,7 +1451,7 @@ impl<'a> Builder<'_, 'a> {
         }
         let len = self.instruction(Instruction::RawU64(values.len() as u64));
         let record = self.runtime(RuntimeOp::RecordNew, vec![shape, len]);
-        for (i, (val, is_f64)) in values.into_iter().enumerate() {
+        for (i, (val, is_f64, _)) in values.into_iter().enumerate() {
             let idx = self.instruction(Instruction::RawU64(i as u64));
             if is_f64 {
                 let raw = self.instruction(Instruction::UnboxF64(val));
@@ -1770,7 +1801,33 @@ impl<'a> Builder<'_, 'a> {
         )
     }
 
+    pub(super) fn field_may_be_nested_ptr(
+        &self,
+        reg: Register,
+        ty: Option<&Ty>,
+        allow_unboxed_f64: bool,
+    ) -> bool {
+        if let Some(ty) = ty
+            && let Some(nested) = self
+                .global
+                .typed
+                .flat_field_may_be_nested_ptr(ty, allow_unboxed_f64)
+        {
+            return nested;
+        }
+        self.reg_may_be_nested_ptr(reg)
+    }
+
     pub(super) fn build_tuple_in(&mut self, items: Vec<Register>, use_arena: bool) -> Register {
+        self.build_tuple_in_typed(items, &[], use_arena)
+    }
+
+    pub(super) fn build_tuple_in_typed(
+        &mut self,
+        items: Vec<Register>,
+        item_tys: &[Option<Ty>],
+        use_arena: bool,
+    ) -> Register {
         if use_arena {
             let len = self.instruction(Instruction::RawU64(items.len() as u64));
             let tuple = self.runtime(RuntimeOp::ArenaTupleNew, vec![len]);
@@ -1783,7 +1840,8 @@ impl<'a> Builder<'_, 'a> {
         if self.use_stack_flat() && !items.is_empty() && items.len() <= 64 {
             let mut ptr_mask = 0u64;
             for (i, &item) in items.iter().enumerate() {
-                if self.reg_may_be_nested_ptr(item) {
+                let ty = item_tys.get(i).and_then(|t| t.as_ref());
+                if self.field_may_be_nested_ptr(item, ty, false) {
                     ptr_mask |= 1u64 << i;
                 }
             }
@@ -1821,6 +1879,16 @@ impl<'a> Builder<'_, 'a> {
     }
 
     pub(super) fn tag_in(&mut self, name: &str, args: Vec<Register>, use_arena: bool) -> Register {
+        self.tag_in_typed(name, args, &[], use_arena)
+    }
+
+    pub(super) fn tag_in_typed(
+        &mut self,
+        name: &str,
+        args: Vec<Register>,
+        arg_tys: &[Option<Ty>],
+        use_arena: bool,
+    ) -> Register {
         let tag_id = self.global.intern_tag(name);
         if use_arena && !args.is_empty() {
             let id = self.instruction(Instruction::RawU64(u64::from(tag_id)));
@@ -1835,7 +1903,8 @@ impl<'a> Builder<'_, 'a> {
         if self.use_stack_flat() && !args.is_empty() && args.len() <= 64 {
             let mut ptr_mask = 0u64;
             for (i, &arg) in args.iter().enumerate() {
-                if self.reg_may_be_nested_ptr(arg) {
+                let ty = arg_tys.get(i).and_then(|t| t.as_ref());
+                if self.field_may_be_nested_ptr(arg, ty, false) {
                     ptr_mask |= 1u64 << i;
                 }
             }

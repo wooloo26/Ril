@@ -3112,7 +3112,7 @@ fn par_scale(mut xs: [n]U32, factor |> U32) @no(alloc, Eff::Suspend, panic) -> (
     }
 }
 
-fn par_scale_seq<B: MutSeq<U32>>(mut xs: B, factor |> U32) @no(alloc, Eff::Suspend, panic) -> () {
+fn par_scale_seq(mut xs: [n]U32, factor |> U32) @no(alloc, Eff::Suspend, panic) -> () {
     let m = len(ref xs)
     if m <= 32 {
         recur 0..m as i {
@@ -3131,7 +3131,7 @@ fn par_scale_seq<B: MutSeq<U32>>(mut xs: B, factor |> U32) @no(alloc, Eff::Suspe
     }
 }
 
-fn sum_seq<B: Seq<U32>>(ref xs: B) @no(alloc, panic, abort, diverge) -> U32 {
+fn sum_seq(ref xs: [n]U32) @no(alloc, panic, abort, diverge) -> U32 {
     let m = len(ref xs)
     recur 0..m as i, 0 as acc
     where 0 <= acc && acc <= 0xFFFFFFFF {

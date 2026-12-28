@@ -14,6 +14,7 @@ export const K_CLO = 8;
 export const K_CTL = 9;
 export const K_HANDLE = 10;
 export const K_DRAFT = 11;
+export const K_VIEW = 12;
 // Reserved tag IDs (matching lang-abi/src/value.rs)
 export const TAG_NONE = 0;
 export const TAG_SOME = 1;
@@ -80,6 +81,9 @@ export function $mkCtl(callFrames, handlerFrames, promptId) {
 }
 export function $mkHandle(ref) {
     return { k: K_HANDLE, ref };
+}
+export function $mkView(kind, target, off, len, get, set) {
+    return { k: K_VIEW, kind, target, off, len, get, set };
 }
 export function $isRilObj(v) {
     return v !== null && typeof v === "object" && "k" in v;
@@ -257,6 +261,13 @@ export function $clone(rt, val) {
                     out.e[i] = walk(v.e[i]);
                 return out;
             }
+            case K_VIEW: {
+                const out = $mkArr(new Array(v.len));
+                seen.set(v, out);
+                for (let i = 0; i < v.len; i++)
+                    out.e[i] = walk(v.get(v.off + i));
+                return out;
+            }
             case K_MAP: {
                 const out = $mkMap([]);
                 seen.set(v, out);
@@ -294,6 +305,28 @@ export function $eq(rt, a, b, seen = null) {
         return a === b;
     if (!$isRilObj(a) || !$isRilObj(b))
         return false;
+    if ((a.k === K_ARR || a.k === K_VIEW) && (b.k === K_ARR || b.k === K_VIEW)) {
+        const la = a.k === K_ARR ? a.e.length : a.len;
+        const lb = b.k === K_ARR ? b.e.length : b.len;
+        if (la !== lb)
+            return false;
+        const activeSeen = seen ?? new Map();
+        let pairSet = activeSeen.get(a);
+        if (pairSet?.has(b))
+            return true;
+        if (!pairSet) {
+            pairSet = new Set();
+            activeSeen.set(a, pairSet);
+        }
+        pairSet.add(b);
+        for (let i = 0; i < la; i++) {
+            const va = a.k === K_ARR ? a.e[i] : a.get(a.off + i);
+            const vb = b.k === K_ARR ? b.e[i] : b.get(b.off + i);
+            if (!$eq(rt, va, vb, activeSeen))
+                return false;
+        }
+        return true;
+    }
     if (a.k !== b.k)
         return false;
     switch (a.k) {
@@ -518,6 +551,14 @@ export function $inspectStr(rt, v, active, depth) {
         case K_ARR:
             res = `[${v.e.map((x) => $inspectStr(rt, x, active, depth + 1)).join(", ")}]`;
             break;
+        case K_VIEW: {
+            const items = [];
+            for (let i = 0; i < v.len; i++) {
+                items.push($inspectStr(rt, v.get(v.off + i), active, depth + 1));
+            }
+            res = `[${items.join(", ")}]`;
+            break;
+        }
         case K_TUP:
             res = `(${v.f.map((x) => $inspectStr(rt, x, active, depth + 1)).join(", ")})`;
             break;

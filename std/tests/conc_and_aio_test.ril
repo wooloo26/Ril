@@ -555,7 +555,7 @@ fn test_with_as_parameterized_and_fallible_sugar() -> () {
     })
 }
 
-fn sum_u32_seq<B: Seq<U32>>(ref xs: B) -> int {
+fn sum_u32_seq(ref xs: []U32) -> int {
     let n = len(ref xs)
     recur 0..n as i, 0 as acc {
         recur(i + 1, acc + xs[i])
@@ -564,7 +564,7 @@ fn sum_u32_seq<B: Seq<U32>>(ref xs: B) -> int {
     }
 }
 
-fn inc_u32_seq<B: MutSeq<U32>>(mut xs: B) -> () {
+fn inc_u32_seq(mut xs: [k]U32) -> () {
     let n = len(ref xs)
     if n <= 2 {
         recur 0..n as i {

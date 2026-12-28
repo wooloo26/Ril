@@ -60,6 +60,26 @@ class _RilArr:
         self._arena_owner: tuple[Any, int] | None = None
 
 
+class _RilSliceView:
+    __slots__ = ("get_elem", "kind", "length", "off", "set_elem", "target")
+
+    def __init__(
+        self,
+        kind: str,
+        target: Any,
+        off: int,
+        length: int,
+        get_elem: Any,
+        set_elem: Any,
+    ) -> None:
+        self.kind = kind
+        self.target = target
+        self.off = off
+        self.length = length
+        self.get_elem = get_elem
+        self.set_elem = set_elem
+
+
 class _RilTup:
     __slots__ = ("items",)
 
@@ -253,6 +273,20 @@ def _eq(rt: _RuntimeLike, a: Any, b: Any) -> bool:
             continue
         if x is y:
             continue
+        if (tx is _RilArr or tx is _RilSliceView) and (ty is _RilArr or ty is _RilSliceView):
+            pair = (id(x), id(y))
+            if pair in seen:
+                continue
+            seen.add(pair)
+            lx = len(x.items) if tx is _RilArr else x.length
+            ly = len(y.items) if ty is _RilArr else y.length
+            if lx != ly:
+                return False
+            for idx in range(lx):
+                vx = x.items[idx] if tx is _RilArr else x.get_elem(x.off + idx)
+                vy = y.items[idx] if ty is _RilArr else y.get_elem(y.off + idx)
+                stack.append((vx, vy))
+            continue
         if tx is not ty:
             return False
         if tx is int or tx is bool:
@@ -342,6 +376,11 @@ def _clone(rt: _RuntimeLike, root: Any) -> Any:
             memo[vid] = c
             work.append((v, c))
             return c
+        if tv is _RilSliceView:
+            c = _RilArr([None] * v.length)
+            memo[vid] = c
+            work.append((v, c))
+            return c
         if tv is _RilTup:
             c = _RilTup([None] * len(v.items))
             memo[vid] = c
@@ -370,6 +409,8 @@ def _clone(rt: _RuntimeLike, root: Any) -> Any:
         ts = type(src)
         if ts is _RilArr or ts is _RilTup:
             dst.items = [_alloc_shallow(el) for el in src.items]
+        elif ts is _RilSliceView:
+            dst.items = [_alloc_shallow(src.get_elem(src.off + i)) for i in range(src.length)]
         elif ts is _RilRec:
             dst.fields = [_alloc_shallow(el) for el in src.fields]
         elif ts is _RilSum:
@@ -421,6 +462,12 @@ def _inspect_str(rt: _RuntimeLike, root: Any) -> str:
         try:
             if tv is _RilArr:
                 return "[" + ", ".join(_fmt(x, depth + 1) for x in v.items) + "]"
+            if tv is _RilSliceView:
+                return (
+                    "["
+                    + ", ".join(_fmt(v.get_elem(v.off + i), depth + 1) for i in range(v.length))
+                    + "]"
+                )
             if tv is _RilTup:
                 inner = ", ".join(_fmt(x, depth + 1) for x in v.items)
                 if len(v.items) == 1:

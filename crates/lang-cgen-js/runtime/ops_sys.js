@@ -1,5 +1,5 @@
 // @ril/runtime/ops_sys — Arena, Sys::Buffer, Atomics, Par/Sync, and CSPRNG runtime ops.
-import { $clone, $eq, $isRilObj, $mkArr, $mkRec, $mkSum, $mkTup, $UNIT, $unwrapDraft, K_ARR, } from "./values.js";
+import { $clone, $eq, $isRilObj, $mkArr, $mkRec, $mkSum, $mkTup, $mkView, $UNIT, $unwrapDraft, K_ARR, K_VIEW, } from "./values.js";
 import { $ops, getConcHooks, registerArenaChargeHook, registerOps, UNWIND_NONE, UNWIND_OOM, } from "./vm_core.js";
 // @ril-section: ARENA
 const ARENA_OWNER_MAP = new WeakMap();
@@ -82,7 +82,7 @@ registerOps({
     },
     arenaFixedEnter(rt, backing) {
         const b = $unwrapDraft(backing);
-        const cap = $isRilObj(b) && b.k === K_ARR ? b.e.length : 0;
+        const cap = $isRilObj(b) ? (b.k === K_ARR ? b.e.length : b.k === K_VIEW ? b.len : 0) : 0;
         const id = rt.nextArenaId++;
         const arena = { id, cap, used: 0, fixed: true };
         rt.arenas.set(id, arena);
@@ -281,6 +281,13 @@ registerOps({
     sysBufLen(rt, handle) {
         const e = rt.sysBufs.get(Number(handle));
         return BigInt(e ? e.len : 0);
+    },
+    sliceViewFromSysBuf(rt, handle) {
+        const e = rt.sysBufs.get(Number(handle));
+        const len = e ? e.len : 0;
+        return $mkView("sysbuf", handle, 0, len, (idx) => $ops.sysBufGet(rt, handle, BigInt(idx)), (idx, val) => {
+            $ops.sysBufSet(rt, handle, BigInt(idx), val);
+        });
     },
     sysBufGet(rt, handle, idx) {
         const e = rt.sysBufs.get(Number(handle));
@@ -791,6 +798,33 @@ registerOps({
             return 0n;
         }
         const target = $unwrapDraft(dst);
+        if ($isRilObj(target) && target.k === K_VIEW) {
+            if (target.kind === "sysbuf" && rt.sysBufs) {
+                const entry = rt.sysBufs.get(Number(target.target));
+                if (!entry || !(entry.typed instanceof Uint8Array))
+                    return -8n;
+                const sub = entry.typed.subarray(target.off, target.off + target.len);
+                let off = 0;
+                while (off < sub.length) {
+                    const chunkLen = Math.min(65536, sub.length - off);
+                    cryptoObj.getRandomValues(sub.subarray(off, off + chunkLen));
+                    off += chunkLen;
+                }
+                return 0n;
+            }
+            const n = target.len;
+            let off = 0;
+            while (off < n) {
+                const chunkLen = Math.min(65536, n - off);
+                const chunk = new Uint8Array(chunkLen);
+                cryptoObj.getRandomValues(chunk);
+                for (let i = 0; i < chunkLen; i++) {
+                    target.set(target.off + off + i, BigInt(chunk[i]));
+                }
+                off += chunkLen;
+            }
+            return 0n;
+        }
         if (!$isRilObj(target) || target.k !== K_ARR) {
             return -8n;
         }

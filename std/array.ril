@@ -47,28 +47,15 @@ pub fn contains<T>(ref xs: [via]T, ref target: T) -> bool {
     }
 }
 
--- Static check accepting mutable indexable sequences (`[]T` / `[N]T`, and `Sys::Buffer<T>`).
-pub type MutSeqTarget = \B -> match <B> {
-    <[]_> | <Prim::Buffer<_>> -> true
-    _ -> false
-}
-
--- Extracts the unrefined sequence container type for disjoint views in `Array::split_mut`.
-pub type SplitBase = \B -> match <B> {
-    <[]let T> -> <[]T>
-    <Prim::Buffer<let T>> -> <Prim::Buffer<T>>
-    _ -> <B>
-}
-
 -- Splits `xs` into two disjoint mutable views `[0..mid)` and `[mid..len)` for the duration of `body`.
--- Works on both arrays (`[]T` / `[n]T`) and `Sys::Buffer<T>`, zero-copy on native and C11 targets;
--- both halves may be mutated in parallel via `Par::join`.
-pub fn split_mut<B |> MutSeqTarget, R, @E>(
-    mut xs: B,
+-- Works on arrays (`[]T` / `[n]T`) and scalar `Sys::Buffer<T>` via borrowed contiguous views,
+-- zero-copy on native and C11 targets; both halves may be mutated in parallel via `Par::join`.
+pub fn split_mut<T, R, @E>(
+    mut xs: [n]T,
     mid |> WithinLen<xs>,
     body: linear fn(
-        mut B |> SplitBase |> LenEq<mid>,
-        mut B |> SplitBase |> LenEq<Prim::Len<xs> - mid>,
+        mut []T |> LenEq<mid>,
+        mut []T |> LenEq<Prim::Len<xs> - mid>,
     ) @E @no(ctl) &.. -> via R,
 ) @E @no(ctl) -> via R
 where -> Prim::Len<xs> == Prim::Len<Prim::Pre<xs>>

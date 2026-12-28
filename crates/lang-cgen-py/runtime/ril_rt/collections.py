@@ -14,6 +14,7 @@ from .values import (
     _RilBytes,
     _RilMap,
     _RilRec,
+    _RilSliceView,
     _RilStr,
     _RilSum,
     _RilTup,
@@ -35,6 +36,8 @@ def _op_len(rt: _RilRuntime, v: Any) -> int:
         return len(v.v)
     if tv is _RilArr or tv is _RilTup:
         return len(v.items)
+    if tv is _RilSliceView:
+        return int(v.length)
     if tv is _RilMap:
         return len(v.entries)
     if tv is _RilRec:
@@ -45,6 +48,11 @@ def _op_len(rt: _RilRuntime, v: Any) -> int:
 
 def _op_array_get(rt: _RilRuntime, arr: Any, idx: int) -> Any:
     a = _unwrap_draft(arr)
+    if type(a) is _RilSliceView:
+        if 0 <= idx < a.length:
+            return a.get_elem(a.off + idx)
+        rt.raise_panic("array index out of bounds")
+        return _UNIT
     if 0 <= idx < len(a.items):
         return a.items[idx]
     rt.raise_panic("array index out of bounds")
@@ -53,6 +61,12 @@ def _op_array_get(rt: _RilRuntime, arr: Any, idx: int) -> Any:
 
 def _op_array_set(rt: _RilRuntime, arr: Any, idx: int, val: Any) -> Any:
     a = _unwrap_draft(arr)
+    if type(a) is _RilSliceView:
+        if 0 <= idx < a.length:
+            a.set_elem(a.off + idx, val)
+            return _UNIT
+        rt.raise_panic("array index out of bounds")
+        return _UNIT
     if 0 <= idx < len(a.items):
         a.items[idx] = val
         return _UNIT
@@ -76,7 +90,16 @@ def _op_array_pop(rt: _RilRuntime, arr: Any) -> Any:
 
 
 def _op_array_swap(rt: _RilRuntime, arr: Any, i: int, j: int) -> Any:
-    items = _unwrap_draft(arr).items
+    a = _unwrap_draft(arr)
+    if type(a) is _RilSliceView:
+        if 0 <= i < a.length and 0 <= j < a.length:
+            tmp = a.get_elem(a.off + i)
+            a.set_elem(a.off + i, a.get_elem(a.off + j))
+            a.set_elem(a.off + j, tmp)
+            return _UNIT
+        rt.raise_panic("array swap index out of bounds")
+        return _UNIT
+    items = a.items
     if 0 <= i < len(items) and 0 <= j < len(items):
         items[i], items[j] = items[j], items[i]
         return _UNIT
@@ -85,7 +108,18 @@ def _op_array_swap(rt: _RilRuntime, arr: Any, i: int, j: int) -> Any:
 
 
 def _op_array_reverse(rt: _RilRuntime, arr: Any) -> Any:
-    _unwrap_draft(arr).items.reverse()
+    a = _unwrap_draft(arr)
+    if type(a) is _RilSliceView:
+        lo = 0
+        hi = a.length - 1
+        while lo < hi:
+            tmp = a.get_elem(a.off + lo)
+            a.set_elem(a.off + lo, a.get_elem(a.off + hi))
+            a.set_elem(a.off + hi, tmp)
+            lo += 1
+            hi -= 1
+        return _UNIT
+    a.items.reverse()
     return _UNIT
 
 
@@ -103,7 +137,16 @@ def _op_array_sort(rt: _RilRuntime, arr: Any) -> Any:
         res = _cmp(rt, ux, uy)
         return 0 if isinstance(res, float) else res
 
-    _unwrap_draft(arr).items.sort(key=cmp_to_key(_sort_cmp))
+    a = _unwrap_draft(arr)
+    if type(a) is _RilSliceView:
+        if a.length <= 1:
+            return _UNIT
+        tmp = [a.get_elem(a.off + idx) for idx in range(a.length)]
+        tmp.sort(key=cmp_to_key(_sort_cmp))
+        for idx, val in enumerate(tmp):
+            a.set_elem(a.off + idx, val)
+        return _UNIT
+    a.items.sort(key=cmp_to_key(_sort_cmp))
     return _UNIT
 
 
@@ -195,6 +238,11 @@ def _op_load(rt: _RilRuntime, target: Any, key: Any) -> Any:
             return t.items[key]
         rt.raise_panic("array index out of bounds")
         return _UNIT
+    if tt is _RilSliceView:
+        if type(key) is int and 0 <= key < t.length:
+            return t.get_elem(t.off + key)
+        rt.raise_panic("array index out of bounds")
+        return _UNIT
     if tt is _RilTup:
         return t.items[key]
     if tt is _RilRec:
@@ -226,6 +274,10 @@ def _op_safe_load(rt: _RilRuntime, target: Any, key: Any) -> Any:
     tt = type(t)
     if tt is _RilArr:
         return _some(t.items[key]) if (type(key) is int and 0 <= key < len(t.items)) else _NONE
+    if tt is _RilSliceView:
+        return (
+            _some(t.get_elem(t.off + key)) if (type(key) is int and 0 <= key < t.length) else _NONE
+        )
     if tt is _RilBytes:
         return _some(t.v[key]) if (type(key) is int and 0 <= key < len(t.v)) else _NONE
     if tt is _RilStr:
@@ -244,6 +296,12 @@ def _op_store(rt: _RilRuntime, target: Any, key: Any, val: Any) -> Any:
     if tt is _RilArr:
         if type(key) is int and 0 <= key < len(t.items):
             t.items[key] = val
+            return _UNIT
+        rt.raise_panic("array index out of bounds")
+        return _UNIT
+    if tt is _RilSliceView:
+        if type(key) is int and 0 <= key < t.length:
+            t.set_elem(t.off + key, val)
             return _UNIT
         rt.raise_panic("array index out of bounds")
         return _UNIT
@@ -272,6 +330,8 @@ def _op_iter_at(rt: _RilRuntime, target: Any, pos: int) -> Any:
     tt = type(t)
     if tt is _RilArr:
         return t.items[pos]
+    if tt is _RilSliceView:
+        return t.get_elem(t.off + pos)
     if tt is _RilBytes:
         return t.v[pos]
     if tt is _RilStr:
@@ -290,7 +350,12 @@ def _op_map_key_at(rt: _RilRuntime, target: Any, pos: int) -> Any:
 def _op_slice(rt: _RilRuntime, target: Any, lo: Any, hi: Any, inclusive: bool, safe: bool) -> Any:
     t = _unwrap_draft(target)
     tt = type(t)
-    n = len(t.items) if tt is _RilArr else len(t.v)
+    if tt is _RilArr:
+        n = len(t.items)
+    elif tt is _RilSliceView:
+        n = t.length
+    else:
+        n = len(t.v)
     s = 0 if lo is _UNIT else int(lo)
     if hi is _UNIT:
         end = n
@@ -303,6 +368,8 @@ def _op_slice(rt: _RilRuntime, target: Any, lo: Any, hi: Any, inclusive: bool, s
         return _UNIT
     if tt is _RilArr:
         res: Any = _RilArr(list(t.items[s:end]))
+    elif tt is _RilSliceView:
+        res = _RilArr([t.get_elem(t.off + i) for i in range(s, end)])
     elif tt is _RilBytes:
         res = _RilBytes(t.v[s:end])
     else:
@@ -318,16 +385,44 @@ def _op_array_split_view(rt: _RilRuntime, arr: Any, offset: int, length: int) ->
     a = _unwrap_draft(arr)
     o = max(0, int(offset))
     seg_len = max(0, int(length))
+    if type(a) is _RilSliceView:
+        clamped_off = min(o, a.length)
+        clamped_len = min(seg_len, a.length - clamped_off)
+        return _RilSliceView(
+            a.kind,
+            a.target,
+            a.off + clamped_off,
+            clamped_len,
+            a.get_elem,
+            a.set_elem,
+        )
     view = _RilArr(list(a.items[o : o + seg_len]))
     return view
 
 
 def _op_array_split_commit(rt: _RilRuntime, arr: Any, view: Any, offset: int) -> Any:
     a = _unwrap_draft(arr)
+    if type(a) is _RilSliceView:
+        return _UNIT
     v = _unwrap_draft(view)
     o = max(0, int(offset))
     a.items[o : o + len(v.items)] = v.items
     return _UNIT
+
+
+def _op_slice_view_from_bytes(rt: _RilRuntime, bytes_val: Any) -> Any:
+    b = _unwrap_draft(bytes_val)
+    if type(b) is not _RilBytes:
+        return bytes_val
+    raw = b.v
+
+    def _get(idx: int) -> int:
+        return raw[idx]
+
+    def _set(idx: int, val: Any) -> None:
+        pass
+
+    return _RilSliceView("bytes", b, 0, len(raw), _get, _set)
 
 
 _register_ops(
@@ -359,4 +454,5 @@ _register_ops(
     safe_member=_op_safe_member,
     array_split_view=_op_array_split_view,
     array_split_commit=_op_array_split_commit,
+    slice_view_from_bytes=_op_slice_view_from_bytes,
 )

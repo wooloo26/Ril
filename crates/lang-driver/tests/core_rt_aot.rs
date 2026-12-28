@@ -3063,7 +3063,7 @@ fn par_scale(mut xs: [n]U32, factor |> U32) @no(alloc, Eff::Suspend, panic) -> (
     }
 }
 
-fn par_scale_seq<B: MutSeq<U32>>(mut xs: B, factor |> U32) @no(alloc, Eff::Suspend, panic) -> () {
+fn par_scale_seq(mut xs: [n]U32, factor |> U32) @no(alloc, Eff::Suspend, panic) -> () {
     let m = len(ref xs)
     if m <= 32 {
         recur 0..m as i {
@@ -3082,7 +3082,7 @@ fn par_scale_seq<B: MutSeq<U32>>(mut xs: B, factor |> U32) @no(alloc, Eff::Suspe
     }
 }
 
-fn sum_seq<B: Seq<U32>>(ref xs: B) @no(alloc, panic, abort, diverge) -> U32 {
+fn sum_seq(ref xs: [n]U32) @no(alloc, panic, abort, diverge) -> U32 {
     let m = len(ref xs)
     recur 0..m as i, 0 as acc
     where 0 <= acc && acc <= 0xFFFFFFFF {
@@ -3459,14 +3459,14 @@ fn main() -> () {
             Code::E0306,
             NoProfile::NONE,
         ),
-        // 6b. Array::split_mut on Sys::Buffer<T> forbids Sys::Buf::resize on split view -> E0306
+        // 6b. Sys::Buf::split_mut on Sys::Buffer<T> forbids Sys::Buf::resize on split view -> E0306
         (
             r#"
 use std/sys
 fn main() @io -> () {
     let Ok(mut buf) = Sys::Buf::alloc<U32>(4, 1) else { Sys::exit(12) }
     defer Sys::Buf::free(buf)
-    Array::split_mut(mut buf, 2, \mut left, mut right -> {
+    Sys::Buf::split_mut(mut buf, 2, \mut left, mut right -> {
         let _ = Sys::Buf::resize(mut left, 8, 0)
         right[0] = 2
     })
@@ -3475,20 +3475,62 @@ fn main() @io -> () {
             Code::E0306,
             NoProfile::NONE,
         ),
-        // 6c. Array::split_mut on Sys::Buffer<T> forbids freeing borrowed split view
+        // 6c. Sys::Buf::split_mut on Sys::Buffer<T> forbids freeing borrowed split view -> E0528
         (
             r#"
 use std/sys
 fn main() @io -> () {
     let Ok(mut buf) = Sys::Buf::alloc<U32>(4, 1) else { Sys::exit(12) }
     defer Sys::Buf::free(buf)
-    Array::split_mut(mut buf, 2, \mut left, mut right -> {
+    Sys::Buf::split_mut(mut buf, 2, \mut left, mut right -> {
         Sys::Buf::free(left)
         right[0] = 2
     })
 }
 "#,
             Code::E0528,
+            NoProfile::NONE,
+        ),
+        // 6d. Sys::Buffer<U8> cannot coerce to resizable `mut []U8` -> E0301
+        (
+            r#"
+use std/sys
+fn main() @io -> () {
+    let Ok(mut buf) = Sys::Buf::alloc<U8>(4, 0) else { Sys::exit(12) }
+    defer Sys::Buf::free(buf)
+    Array::push(mut buf, 1)
+}
+"#,
+            Code::E0301,
+            NoProfile::NONE,
+        ),
+        // 6e. AoS Sys::Buffer<FlatRecord> cannot coerce to borrowed view `mut [n]FlatRecord` -> E0301
+        (
+            r#"
+use std/sys
+type Point = .{ x |> U32, y |> U32 }
+fn main() @io -> () {
+    let Ok(mut pts) = Sys::Buf::alloc<Point>(4, Point.{ x: 1, y: 2 }) else { Sys::exit(12) }
+    defer Sys::Buf::free(pts)
+    Array::split_mut(mut pts, 2, \mut l, mut r -> {
+        l[0] = Point.{ x: 10, y: 20 }
+        r[0] = Point.{ x: 30, y: 40 }
+    })
+}
+"#,
+            Code::E0301,
+            NoProfile::NONE,
+        ),
+        // 6f. Immutable `bytes` cannot coerce to `mut [n]U8` -> E0301
+        (
+            r#"
+use std/sys
+fn main() -> () {
+    let b = bytes"abcd"
+    Sys::Endian::write_u16_le(b, 0, 42)
+}
+"#,
+            Code::E0301,
             NoProfile::NONE,
         ),
         // 7. Array::split_mut forbids aliasing outer `xs` inside body -> E0523

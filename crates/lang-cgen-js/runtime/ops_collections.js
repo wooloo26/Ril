@@ -1,5 +1,5 @@
 // @ril/runtime/ops_collections — Array, Map, Record, Tuple, Sum, Slice, and Sort runtime ops.
-import { $cmp, $codePoints, $draftChild, $draftInsert, $eq, $isRilObj, $mkArr, $mkBytes, $mkRec, $mkStr, $mkSum, $mkTup, $NONE, $some, $UNIT, $unwrapDraft, K_ARR, K_BYTES, K_MAP, K_REC, K_STR, K_SUM, K_TUP, } from "./values.js";
+import { $cmp, $codePoints, $draftChild, $draftInsert, $eq, $isRilObj, $mkArr, $mkBytes, $mkRec, $mkStr, $mkSum, $mkTup, $mkView, $NONE, $some, $UNIT, $unwrapDraft, K_ARR, K_BYTES, K_MAP, K_REC, K_STR, K_SUM, K_TUP, K_VIEW, } from "./values.js";
 import { $ops, chargeArenaArrayPush, registerOps } from "./vm_core.js";
 registerOps({
     len(rt, val) {
@@ -15,6 +15,8 @@ registerOps({
                 return BigInt(v.b.length);
             case K_ARR:
                 return BigInt(v.e.length);
+            case K_VIEW:
+                return BigInt(v.len);
             case K_TUP:
                 return BigInt(v.f.length);
             case K_MAP:
@@ -27,20 +29,37 @@ registerOps({
     arrayGet(rt, arr, idx) {
         const a = $unwrapDraft(arr);
         const i = Number(idx);
-        if (i < 0 || i >= a.e.length) {
-            rt.raise(`array index ${i} out of bounds (len ${a.e.length})`);
+        if ($isRilObj(a) && a.k === K_VIEW) {
+            if (i < 0 || i >= a.len) {
+                rt.raise(`array index ${i} out of bounds (len ${a.len})`);
+                return $UNIT;
+            }
+            return a.get(a.off + i);
+        }
+        const ar = a;
+        if (i < 0 || i >= ar.e.length) {
+            rt.raise(`array index ${i} out of bounds (len ${ar.e.length})`);
             return $UNIT;
         }
-        return $draftChild(rt, arr, i, a.e[i]);
+        return $draftChild(rt, arr, i, ar.e[i]);
     },
     arraySet(rt, arr, idx, val) {
         const a = $unwrapDraft(arr);
         const i = Number(idx);
-        if (i < 0 || i >= a.e.length) {
-            rt.raise(`array index ${i} out of bounds (len ${a.e.length})`);
+        if ($isRilObj(a) && a.k === K_VIEW) {
+            if (i < 0 || i >= a.len) {
+                rt.raise(`array index ${i} out of bounds (len ${a.len})`);
+                return $UNIT;
+            }
+            a.set(a.off + i, val);
             return $UNIT;
         }
-        a.e[i] = $draftInsert(rt, arr, val);
+        const ar = a;
+        if (i < 0 || i >= ar.e.length) {
+            rt.raise(`array index ${i} out of bounds (len ${ar.e.length})`);
+            return $UNIT;
+        }
+        ar.e[i] = $draftInsert(rt, arr, val);
         return $UNIT;
     },
     arrayPush(rt, arr, val) {
@@ -59,25 +78,42 @@ registerOps({
         const a = $unwrapDraft(arr);
         const ia = Number(i);
         const ib = Number(j);
-        if (ia < 0 || ia >= a.e.length || ib < 0 || ib >= a.e.length) {
+        if ($isRilObj(a) && a.k === K_VIEW) {
+            if (ia < 0 || ia >= a.len || ib < 0 || ib >= a.len) {
+                rt.raise("array swap index out of bounds");
+                return $UNIT;
+            }
+            const tmp = a.get(a.off + ia);
+            a.set(a.off + ia, a.get(a.off + ib));
+            a.set(a.off + ib, tmp);
+            return $UNIT;
+        }
+        const ar = a;
+        if (ia < 0 || ia >= ar.e.length || ib < 0 || ib >= ar.e.length) {
             rt.raise("array swap index out of bounds");
             return $UNIT;
         }
-        const tmp = a.e[ia];
-        a.e[ia] = a.e[ib];
-        a.e[ib] = tmp;
+        const tmp = ar.e[ia];
+        ar.e[ia] = ar.e[ib];
+        ar.e[ib] = tmp;
         return $UNIT;
     },
     arrayReverse(_rt, arr) {
         const a = $unwrapDraft(arr);
+        if ($isRilObj(a) && a.k === K_VIEW) {
+            for (let lo = 0, hi = a.len - 1; lo < hi; lo++, hi--) {
+                const tmp = a.get(a.off + lo);
+                a.set(a.off + lo, a.get(a.off + hi));
+                a.set(a.off + hi, tmp);
+            }
+            return $UNIT;
+        }
         a.e.reverse();
         return $UNIT;
     },
     arraySort(rt, arr) {
         const a = $unwrapDraft(arr);
-        if (a.e.length <= 1)
-            return $UNIT;
-        a.e.sort((x, y) => {
+        const cmpFn = (x, y) => {
             if (typeof x === "number" && typeof y === "number") {
                 const xn = Number.isNaN(x);
                 const yn = Number.isNaN(y);
@@ -91,7 +127,22 @@ registerOps({
             }
             const c = $cmp(rt, x, y);
             return Number.isNaN(c) ? 0 : c;
-        });
+        };
+        if ($isRilObj(a) && a.k === K_VIEW) {
+            if (a.len <= 1)
+                return $UNIT;
+            const tmp = new Array(a.len);
+            for (let idx = 0; idx < a.len; idx++)
+                tmp[idx] = a.get(a.off + idx);
+            tmp.sort(cmpFn);
+            for (let idx = 0; idx < a.len; idx++)
+                a.set(a.off + idx, tmp[idx]);
+            return $UNIT;
+        }
+        const ar = a;
+        if (ar.e.length <= 1)
+            return $UNIT;
+        ar.e.sort(cmpFn);
         return $UNIT;
     },
     recordGet(rt, rec, idx) {
@@ -174,6 +225,7 @@ registerOps({
         }
         switch (t.k) {
             case K_ARR:
+            case K_VIEW:
                 return $ops.arrayGet(rt, target, key);
             case K_TUP:
             case K_SUM:
@@ -230,6 +282,7 @@ registerOps({
         const ins = $draftInsert(rt, target, val);
         switch (t.k) {
             case K_ARR:
+            case K_VIEW:
                 return $ops.arraySet(rt, target, key, ins);
             case K_TUP:
             case K_SUM:
@@ -264,6 +317,10 @@ registerOps({
                 const i = Number(key);
                 return i >= 0 && i < t.e.length ? $some($draftChild(rt, target, i, t.e[i])) : $NONE;
             }
+            case K_VIEW: {
+                const i = Number(key);
+                return i >= 0 && i < t.len ? $some(t.get(t.off + i)) : $NONE;
+            }
             case K_MAP: {
                 for (const entry of t.e) {
                     if ($eq(rt, entry[0], key))
@@ -292,13 +349,19 @@ registerOps({
     },
     slice(rt, target, start, end, inclusive, safe) {
         const t = $unwrapDraft(target);
-        if (!$isRilObj(t) || (t.k !== K_STR && t.k !== K_BYTES && t.k !== K_ARR)) {
+        if (!$isRilObj(t) || (t.k !== K_STR && t.k !== K_BYTES && t.k !== K_ARR && t.k !== K_VIEW)) {
             if (safe)
                 return $NONE;
             rt.raise("unsupported slice target");
             return $UNIT;
         }
-        const len = t.k === K_STR ? $codePoints(t).length : t.k === K_BYTES ? t.b.length : t.e.length;
+        const len = t.k === K_STR
+            ? $codePoints(t).length
+            : t.k === K_BYTES
+                ? t.b.length
+                : t.k === K_VIEW
+                    ? t.len
+                    : t.e.length;
         const s = start === $UNIT ? 0 : Number(start);
         let e = end === $UNIT ? len : Number(end);
         if (inclusive && end !== $UNIT)
@@ -316,6 +379,12 @@ registerOps({
         else if (t.k === K_BYTES) {
             out = $mkBytes(t.b.slice(s, e));
         }
+        else if (t.k === K_VIEW) {
+            const elems = new Array(e - s);
+            for (let i = 0; i < e - s; i++)
+                elems[i] = t.get(t.off + s + i);
+            out = $mkArr(elems);
+        }
         else {
             out = $mkArr(t.e.slice(s, e));
         }
@@ -332,15 +401,22 @@ registerOps({
     },
     arraySplitView(_rt, arr, offset, len) {
         const a = $unwrapDraft(arr);
-        if (!$isRilObj(a) || a.k !== K_ARR)
-            return arr;
         const o = Math.max(0, Number(offset));
         const l = Math.max(0, Number(len));
+        if ($isRilObj(a) && a.k === K_VIEW) {
+            const clampedOff = Math.min(o, a.len);
+            const clampedLen = Math.min(l, a.len - clampedOff);
+            return $mkView(a.kind, a.target, a.off + clampedOff, clampedLen, a.get, a.set);
+        }
+        if (!$isRilObj(a) || a.k !== K_ARR)
+            return arr;
         return $mkArr(a.e.slice(o, o + l));
     },
     arraySplitCommit(_rt, arr, view, offset) {
         const a = $unwrapDraft(arr);
         const v = $unwrapDraft(view);
+        if ($isRilObj(a) && a.k === K_VIEW)
+            return $UNIT;
         if (!$isRilObj(a) || a.k !== K_ARR || !$isRilObj(v) || v.k !== K_ARR)
             return $UNIT;
         const o = Math.max(0, Number(offset));
@@ -348,5 +424,13 @@ registerOps({
             a.e[o + i] = v.e[i];
         }
         return $UNIT;
+    },
+    sliceViewFromBytes(_rt, bytesVal) {
+        const b = $unwrapDraft(bytesVal);
+        if (!$isRilObj(b) || b.k !== K_BYTES)
+            return bytesVal;
+        const raw = b.b;
+        const view = $mkView("bytes", b, 0, raw.length, (idx) => BigInt(raw[idx]), () => { });
+        return view;
     },
 });

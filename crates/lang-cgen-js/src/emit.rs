@@ -1538,6 +1538,8 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         RuntimeOp::OutBufRead => format!("{a0}[0]"),
         RuntimeOp::ArraySplitView => format!("$ops.arraySplitView($rt, {a0}, {a1}, {a2})"),
         RuntimeOp::ArraySplitCommit => format!("$ops.arraySplitCommit($rt, {a0}, {a1}, {a2})"),
+        RuntimeOp::SliceViewFromBytes => format!("$ops.sliceViewFromBytes($rt, {a0})"),
+        RuntimeOp::SliceViewFromSysBuf => format!("$ops.sliceViewFromSysBuf($rt, {a0})"),
         RuntimeOp::SyncFence => "$UNIT".to_owned(),
         RuntimeOp::AtomicInitStack8 => format!("$ops.atomicInitStack($rt, {a0}, {a1}, 8)"),
         RuntimeOp::AtomicInitStack32 => format!("$ops.atomicInitStack($rt, {a0}, {a1}, 32)"),

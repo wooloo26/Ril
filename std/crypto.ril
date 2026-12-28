@@ -3,7 +3,7 @@
 -- (native GC/no-GC, C11, freestanding MCU, and JavaScript).
 
 use std/bytes
-use std/prim::(ByteSeq, Err, Len, MutByteSeq, Ok, U8, U16, U32, U62, U64, len)
+use std/prim::(Err, Len, Ok, U8, U16, U32, U62, U64, len)
 use std/sys
 use std/sys::Bits::(rotr_u64, wrapping_add_u64, wrapping_mul_u64)
 use std/sys::Endian::(read_u64_be, write_u64_be)
@@ -28,7 +28,7 @@ fn crc16_byte(crc |> U16, b |> U8) -> U16 {
 
 -- Computes CRC-16/CCITT-FALSE (polynomial `0x1021`, default seed `0xFFFF`).
 -- Suitable for framing/UART integrity checks (`crc16_ccitt(bytes"123456789") == 0x29B1`).
-pub fn crc16_ccitt<B: ByteSeq>(ref data: B, init |> U16 = 0xFFFF) -> U16 {
+pub fn crc16_ccitt(ref data: []U8, init |> U16 = 0xFFFF) -> U16 {
     let n = len(ref data)
     recur 0..n as i, init as crc
     where 0 <= crc && crc <= 0xFFFF {
@@ -51,7 +51,7 @@ fn crc32_byte(crc |> U32, b |> U8) -> U32 {
 
 -- Computes standard IEEE 802.3 CRC-32 (reflected polynomial `0xEDB88320`, default seed `0`).
 -- (`crc32(bytes"123456789") == 0xCBF43926`).
-pub fn crc32<B: ByteSeq>(ref data: B, init |> U32 = 0) -> U32 {
+pub fn crc32(ref data: []U8, init |> U32 = 0) -> U32 {
     let n = len(ref data)
     let seed = init ^ 0xFFFFFFFF
     recur 0..n as i, seed as crc
@@ -63,7 +63,7 @@ pub fn crc32<B: ByteSeq>(ref data: B, init |> U32 = 0) -> U32 {
 }
 
 -- Compares two byte sequences in constant time over equal lengths without early exit.
-pub fn constant_time_eq<A: ByteSeq, B: ByteSeq>(ref a: A, ref b: B) -> bool {
+pub fn constant_time_eq(ref a: []U8, ref b: []U8) -> bool {
     let n = len(ref a)
     if n != len(ref b) {
         return false
@@ -209,7 +209,7 @@ fn sha256_compress(mut h: [8]U32, ref block: [64]U8) -> () {
     }
 }
 
-fn sha256_absorb<B: ByteSeq>(ref data: B, mut h: [8]U32, mut block: [64]U8) -> 0..64 {
+fn sha256_absorb(ref data: []U8, mut h: [8]U32, mut block: [64]U8) -> 0..64 {
     let n = len(ref data)
     recur 0..n as i, 0 as pos
     where 0 <= pos && pos < 64 {
@@ -226,9 +226,9 @@ fn sha256_absorb<B: ByteSeq>(ref data: B, mut h: [8]U32, mut block: [64]U8) -> 0
 }
 
 -- Computes the 32-byte SHA-256 digest of `data` directly into `out[0..32]` with zero GC allocation.
-pub fn sha256_into<B: ByteSeq, D: MutByteSeq>(
-    ref data: B,
-    mut out: D,
+pub fn sha256_into(
+    ref data: []U8,
+    mut out: [m]U8,
 ) -> ()
 where
     Len<out> >= 32
@@ -429,16 +429,12 @@ fn sha512_compress(mut h: [8]U64, ref block: [128]U8) -> () {
 }
 
 -- Streams `sig[0..32] || pubkey[0..32] || msg` into SHA-512 with zero heap allocation.
-fn sha512_ed25519_hash<P: ByteSeq, M: ByteSeq, S: ByteSeq>(
-    ref sig: S,
-    ref pubkey: P,
-    ref msg: M,
+fn sha512_ed25519_hash(
+    ref sig: [64]U8,
+    ref pubkey: [32]U8,
+    ref msg: []U8,
     mut out: [64]U8,
-) -> ()
-where
-    Len<sig> == 64
-    Len<pubkey> == 32
-{
+) -> () {
     let mut h: [8]U64 = [
         0x6a09e667f3bcc908,
         0xbb67ae8584caa73b,
@@ -706,8 +702,7 @@ fn fe_par(ref a: [16]FeLimb) -> 0..=1 {
     d[0] & 1
 }
 
-fn fe_unpack<B: ByteSeq>(mut o: [16]FeLimb, ref n: B) -> ()
-where Len<n> == 32 {
+fn fe_unpack(mut o: [16]FeLimb, ref n: [32]U8) -> () {
     recur in(0..15) as i {
         o[i] = n[2 * i] + (n[2 * i + 1] << 8)
     }
@@ -930,8 +925,7 @@ fn pt_pack(mut r: [32]U8, ref p: [64]FeLimb) -> () {
     r[31] = (r[31] ^ (parity << 7)) & 0xFF
 }
 
-fn pt_unpack_neg<B: ByteSeq>(mut out: [64]FeLimb, ref pk: B) -> bool
-where Len<pk> == 32 {
+fn pt_unpack_neg(mut out: [64]FeLimb, ref pk: [32]U8) -> bool {
     let zero: [16]FeLimb = [in(0..16) as _ -> 0]
     let mut one: [16]FeLimb = [in(0..16) as _ -> 0]
     fe_one(mut one)
@@ -1029,8 +1023,7 @@ fn ed25519_order_byte(idx |> 0..32) -> U8 {
 }
 
 -- Checks canonical RFC 8032 scalar bound `S < L` on `sig[32..64]`.
-fn scalar_s_is_canonical<S: ByteSeq>(ref sig: S) -> bool
-where Len<sig> == 64 {
+fn scalar_s_is_canonical(ref sig: [64]U8) -> bool {
     recur in(0..32) as step {
         let i = 31 - step
         let sb = sig[32 + i]
@@ -1129,15 +1122,12 @@ fn reduce_mod_l(ref hash: [64]U8, mut out: [32]U8) -> () {
 
 -- Verifies an RFC 8032 Ed25519 signature over `msg` using 32-byte `pubkey` and 64-byte `sig`.
 -- Enforces canonical scalar `S < L` and runs completely zero-GC (`@no(gc)`).
-pub fn ed25519_verify<P: ByteSeq, M: ByteSeq, S: ByteSeq>(
-    ref pubkey: P,
-    ref msg: M,
-    ref sig: S,
-) -> bool
-where
-    Len<pubkey> == 32
-    Len<sig> == 64
-{
+-- lint: allow(parameter_trampoline) -- RFC 8032 pipeline passes fixed-size pubkey/sig views to independent stage helpers
+pub fn ed25519_verify(
+    ref pubkey: [32]U8,
+    ref msg: []U8,
+    ref sig: [64]U8,
+) -> bool {
     if !scalar_s_is_canonical(ref sig) {
         return false
     }
@@ -1184,7 +1174,7 @@ where
 }
 
 -- Computes the 32-byte SHA-256 digest of `data` and returns it as `bytes`.
-pub fn sha256<B: ByteSeq>(ref data: B) @gc -> bytes {
+pub fn sha256(ref data: []U8) @gc -> bytes {
     let mut out: [32]U8 = [in(0..32) as _ -> 0]
     sha256_into(ref data, mut out)
     Bytes::from_array(ref out) ?? bytes""

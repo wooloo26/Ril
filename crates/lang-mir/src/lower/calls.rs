@@ -87,6 +87,8 @@ impl Builder<'_, '_> {
         }
         if matches!(def_info.kind, DefinitionKind::Variant(_)) {
             let unit_payload = args.is_empty();
+            let mut arg_tys: Vec<Option<Ty>> =
+                args.iter().map(|arg| self.expr_ty(arg.value)).collect();
             let mut lowered_args = args
                 .iter()
                 .map(|arg| self.expr(arg.value))
@@ -94,13 +96,27 @@ impl Builder<'_, '_> {
             self.disarm_consumed_args(args);
             if unit_payload {
                 lowered_args.push(self.unit());
+                arg_tys.push(Some(Ty::Unit));
             }
             if self.lookup_packed_tuple_payload(span) {
-                lowered_args = vec![self.build_tuple(lowered_args)];
+                let tuple_reg = self.build_tuple_in_typed(lowered_args, &arg_tys, false);
+                lowered_args = vec![tuple_reg];
+                arg_tys = vec![None];
             } else if let Some(arity) = self.lookup_tuple_payload(span)
                 && let [tuple] = lowered_args.as_slice()
             {
                 let tuple = *tuple;
+                let unpacked_tys = arg_tys
+                    .first()
+                    .and_then(|t| t.as_ref())
+                    .map(|t| self.unwrap_nominal_ty(t))
+                    .and_then(|t| match t.base_ty() {
+                        Ty::Tuple(elems) => {
+                            Some(elems.iter().map(|m| Some(m.ty.clone())).collect())
+                        }
+                        _ => None,
+                    });
+                arg_tys = unpacked_tys.unwrap_or_else(|| vec![None; arity]);
                 lowered_args = (0..arity)
                     .map(|index| {
                         let index = self.integer(&index.to_string());
@@ -116,7 +132,7 @@ impl Builder<'_, '_> {
                     .get(&span)
                     .and_then(|t| self.global.typed.is_flat_nogc_layout(&self.concrete(t)))
                     == Some(true);
-            return Ok(self.tag_in(name, lowered_args, use_arena));
+            return Ok(self.tag_in_typed(name, lowered_args, &arg_tys, use_arena));
         }
         let Some(function) = self.global.declaration(id) else {
             return Err(self.unsupported(span, "callable value"));
@@ -338,6 +354,20 @@ impl Builder<'_, '_> {
             .specialize_ty(ty, &self.statics, &self.types)
     }
 
+    pub(super) fn lower_call_arg(&mut self, expr_id: TirExprId) -> Result<Register> {
+        let expr_span = self.tir().expr(expr_id).span;
+        let reg = self.expr(expr_id)?;
+        if let Some(&kind) = self.global.typed.slice_view_coercions.get(&expr_span) {
+            let view_buf = self.instruction(Instruction::StackSretBuf(48));
+            let op = match kind {
+                lang_ty::SliceViewKind::BytesToU8Slice => RuntimeOp::SliceViewFromBytes,
+                lang_ty::SliceViewKind::SysBufToSlice => RuntimeOp::SliceViewFromSysBuf,
+            };
+            return Ok(self.runtime(op, vec![reg, view_buf]));
+        }
+        Ok(reg)
+    }
+
     pub(super) fn arguments(
         &mut self,
         parameters: &[TirParam],
@@ -360,7 +390,7 @@ impl Builder<'_, '_> {
                 *provided = true;
             }
             if parameters.get(index).is_some_and(|param| !param.is_meta) {
-                let value = self.expr(arg.value)?;
+                let value = self.lower_call_arg(arg.value)?;
                 if let Some(slot) = values.get_mut(index) {
                     *slot = Some(value);
                 }
@@ -401,10 +431,16 @@ impl Builder<'_, '_> {
         span: Span,
     ) -> Result<Vec<Register>> {
         if !args.iter().any(|arg| arg.name.is_some()) {
-            return args.iter().map(|arg| self.expr(arg.value)).collect();
+            return args
+                .iter()
+                .map(|arg| self.lower_call_arg(arg.value))
+                .collect();
         }
         let Some(Ty::Callable(sig)) = callee_ty else {
-            return args.iter().map(|arg| self.expr(arg.value)).collect();
+            return args
+                .iter()
+                .map(|arg| self.lower_call_arg(arg.value))
+                .collect();
         };
         let mut provided = vec![false; sig.parameters.len()];
         let mut values = vec![None; sig.parameters.len()];
@@ -420,7 +456,7 @@ impl Builder<'_, '_> {
             if let Some(present) = provided.get_mut(index) {
                 *present = true;
             }
-            let value = self.expr(arg.value)?;
+            let value = self.lower_call_arg(arg.value)?;
             if let Some(slot) = values.get_mut(index) {
                 *slot = Some(value);
             }

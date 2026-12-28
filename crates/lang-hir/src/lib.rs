@@ -191,7 +191,7 @@ pub enum Intrinsic {
     TimeNowNs,
     TimeSleepMs,
     SysBufAlloc,
-    SysBufWrap,
+    SysBufSplitMut,
     SysBufFree,
     SysBufGet,
     SysBufSet,
@@ -366,17 +366,15 @@ impl Intrinsic {
             | NetUnixListen | NetUnixAccept | NetUnixRead | NetUnixWrite | NetUnixClose
             | NetUnixListenerClose => TargetCapability::OsHost,
             TimeSleepMs => TargetCapability::SyncSleep,
-            SysBufAlloc | SysBufWrap | SysBufFree | SysBufGet | SysBufSet | SysBufFill
-            | SysBufCopyFrom | SysBufCopyWithin | SysBufEqual | SysBufResize | SysWriteBuf
-            | SysReadBuf | SysFdOpen | SysFdClose | SysFdPoll | SysFdSetNonblocking
-            | SysFdPollMany | SysFdIoctl | SysFdSync | SysFdDatasync | SysFdIoctlBytes
-            | SysMmapFd | SysMunmap | SysMmapLen | SysMmapReadInto | SysMmapWriteFrom
-            | NetTcpIntoFd | NetUnixIntoFd | SysExit | ConcWaitFd | ProcSpawnPiped
-            | SysMmioRead | SysMmioWrite | AtomicStaticCell | StaticCriticalCell | StaticRingU8
-            | StaticLock | StaticGet | StaticSet | StaticRingPush | StaticRingPop
-            | StaticRingLen | AioSubmitRead | AioSubmitWrite | AioWait | AioFinish | AioCancel => {
-                TargetCapability::NativeSys
-            }
+            SysBufFree | SysBufGet | SysBufSet | SysBufFill | SysBufCopyFrom | SysBufCopyWithin
+            | SysBufEqual | SysBufResize | SysWriteBuf | SysReadBuf | SysFdOpen | SysFdClose
+            | SysFdPoll | SysFdSetNonblocking | SysFdPollMany | SysFdIoctl | SysFdSync
+            | SysFdDatasync | SysFdIoctlBytes | SysMmapFd | SysMunmap | SysMmapLen
+            | SysMmapReadInto | SysMmapWriteFrom | NetTcpIntoFd | NetUnixIntoFd | SysExit
+            | ConcWaitFd | ProcSpawnPiped | SysMmioRead | SysMmioWrite | StaticCriticalCell
+            | StaticRingU8 | StaticLock | StaticGet | StaticSet | StaticRingPush
+            | StaticRingPop | StaticRingLen | AioSubmitRead | AioSubmitWrite | AioWait
+            | AioFinish | AioCancel => TargetCapability::NativeSys,
             _ => TargetCapability::All,
         }
     }

@@ -278,7 +278,12 @@ impl Analyzer<'_> {
                     span,
                 );
             }
-            Some(Intrinsic::ArraySplitMut) => {
+            Some(intr @ (Intrinsic::ArraySplitMut | Intrinsic::SysBufSplitMut)) => {
+                let api_name = if intr == Intrinsic::ArraySplitMut {
+                    "Array::split_mut"
+                } else {
+                    "Sys::Buf::split_mut"
+                };
                 if let (Some(xs), Some((_, _, callback))) =
                     (first, args.iter().find(|(i, _, _)| *i == 2))
                 {
@@ -292,7 +297,7 @@ impl Analyzer<'_> {
                         self.error(
                             Code::E0523,
                             span,
-                            "cannot access array inside Array::split_mut while it is split",
+                            format!("cannot access container inside {api_name} while it is split"),
                         );
                     }
                 }
@@ -304,7 +309,7 @@ impl Analyzer<'_> {
                     syntax,
                     2,
                     ctx.active_region,
-                    "Array::split_mut",
+                    api_name,
                     span,
                 );
             }
@@ -480,7 +485,15 @@ impl Analyzer<'_> {
             Some(Intrinsic::ArrayWithCapacity) => {
                 return Datum::source_in(span, Access::Mut, true, ctx.active_region);
             }
-            Some(Intrinsic::SysBufAlloc | Intrinsic::SysArenaNew) => {
+            Some(Intrinsic::SysBufAlloc) => {
+                let mut res = Datum::source_in(span, Access::Mut, true, ctx.active_region);
+                res.members.insert(
+                    Coordinate::Index("0".into()),
+                    Datum::source_in(span, Access::Mut, true, AllocRegion::OwnedHeap),
+                );
+                return res;
+            }
+            Some(Intrinsic::SysArenaNew) => {
                 return Datum::source_in(span, Access::Mut, true, AllocRegion::OwnedHeap);
             }
             Some(Intrinsic::RecoverPanic) => {

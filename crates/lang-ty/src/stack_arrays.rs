@@ -437,9 +437,15 @@ impl TypedProgram {
                     | Intrinsic::ArrayReverse
                     | Intrinsic::ArraySort
                     | Intrinsic::ArraySplitMut
+                    | Intrinsic::SysBufSplitMut
                     | Intrinsic::SysArenaFixed
                     | Intrinsic::SysWriteBuf
                     | Intrinsic::SysReadBuf
+                    | Intrinsic::SysFdOpen
+                    | Intrinsic::SysFdIoctlBytes
+                    | Intrinsic::SysMmapReadInto
+                    | Intrinsic::SysMmapWriteFrom
+                    | Intrinsic::SysRandomFill
             );
         }
         let callee_sig = match self.types.get(&callee_node.span) {

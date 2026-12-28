@@ -1242,6 +1242,8 @@ export interface RilRuntimeOps {
   ffiSameHandle(rt: RilRuntime, a: RilValue, b: RilValue): boolean;
   arraySplitView(rt: RilRuntime, arr: RilValue, offset: RilValue, len: RilValue): RilValue;
   arraySplitCommit(rt: RilRuntime, arr: RilValue, view: RilValue, offset: RilValue): RilValue;
+  sliceViewFromBytes(rt: RilRuntime, bytesVal: RilValue): RilValue;
+  sliceViewFromSysBuf(rt: RilRuntime, handle: RilValue): RilValue;
   atomicInitStack(rt: RilRuntime, slot: RilValue, rawInit: RilValue, bits?: number): bigint;
   atomicAlloc(rt: RilRuntime, rawInit: RilValue, bits?: number): bigint;
   atomicFree(rt: RilRuntime, handle: RilValue): RilValue;

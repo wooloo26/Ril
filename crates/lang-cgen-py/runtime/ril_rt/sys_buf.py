@@ -6,7 +6,7 @@ import array as _array
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from .values import _UNIT, RilBoundaryError, _eq, _unwrap_draft
+from .values import _UNIT, RilBoundaryError, _eq, _RilSliceView, _unwrap_draft
 from .vm import _register_ops, _register_rt_init
 
 if TYPE_CHECKING:
@@ -508,6 +508,20 @@ def _op_sys_buf_split_commit(rt: _RilRuntime, parent_h: int, view_h: int, offset
     return _UNIT
 
 
+def _op_slice_view_from_sys_buf(rt: _RilRuntime, handle: int) -> Any:
+    hid = int(handle)
+    e = _sys_buf_state(rt).bufs.get(hid)
+    length = e.length if e is not None else 0
+
+    def _get(idx: int) -> Any:
+        return _op_sys_buf_get(rt, hid, idx)
+
+    def _set(idx: int, val: Any) -> None:
+        _op_sys_buf_set(rt, hid, idx, val)
+
+    return _RilSliceView("sysbuf", hid, 0, length, _get, _set)
+
+
 _register_ops(
     sys_buf_alloc=_op_sys_buf_alloc,
     sys_buf_alloc_f64=_op_sys_buf_alloc_f64,
@@ -529,4 +543,5 @@ _register_ops(
     sys_buf_resize_f64=_op_sys_buf_resize_f64,
     sys_buf_split_view=_op_sys_buf_split_view,
     sys_buf_split_commit=_op_sys_buf_split_commit,
+    slice_view_from_sys_buf=_op_slice_view_from_sys_buf,
 )

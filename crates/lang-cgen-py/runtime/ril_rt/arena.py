@@ -12,6 +12,7 @@ from .values import (
     _mk_arr,
     _RilArr,
     _RilRec,
+    _RilSliceView,
     _RilSum,
     _RilTup,
     _unwrap_draft,
@@ -121,7 +122,12 @@ def _op_arena_scope_enter(rt: _RilRuntime, handle: int) -> int:
 
 def _op_arena_fixed_enter(rt: _RilRuntime, backing: Any) -> int:
     b = _unwrap_draft(backing)
-    cap = len(b.items) if isinstance(b, _RilArr) else 0
+    if isinstance(b, _RilArr):
+        cap = len(b.items)
+    elif isinstance(b, _RilSliceView):
+        cap = b.length
+    else:
+        cap = 0
     aid = _arena_state(rt).next_id
     _arena_state(rt).next_id += 1
     arena = _PyArena(aid, cap, True)

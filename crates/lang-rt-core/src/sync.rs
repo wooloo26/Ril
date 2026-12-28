@@ -18,13 +18,15 @@ use lang_abi::{
     ctl::UNWIND_NONE,
     heap::{
         FLAG_SLICE_VIEW, FLAG_UNMANAGED, KIND_ARRAY, KIND_FLOAT_ARRAY, KIND_PACKED_ARRAY,
-        packed_elem_size,
+        KIND_STATIC_BYTES, PACKED_F32, PACKED_I8, PACKED_I16, PACKED_I32, PACKED_I64, PACKED_U8,
+        PACKED_U16, PACKED_U32, PACKED_U64, packed_elem_size,
     },
     value::{TAG_FALSE, TAG_TRUE, TAG_UNIT},
 };
 
 use crate::{
-    CoreRuntime, ObjHeader, ObjRawVec, ObjSeqHeader, decode_handle, encode_handle,
+    CoreRuntime, ObjHeader, ObjRawVec, ObjSeqHeader, StaticBytes, SysBufHeader, decode_handle,
+    encode_handle,
     os::{self, OsCondvar, OsMutex, alloc, dealloc},
     sret_copy, tag_small_int, untag_small_int,
 };
@@ -90,6 +92,85 @@ pub unsafe fn array_split_view(arr: u64, offset: u64, len: u64, dst_buf: u64) ->
 
 /// Commits a split view back to its source array (no-op on native/C11 in-place views).
 pub fn array_split_commit(_arr: u64, _view: u64, _offset: u64) {}
+
+/// Initializes a zero-copy non-owning read-only `ObjRawVec<u8>` (`PACKED_U8`) slice view
+/// over static `bytes` (`KIND_STATIC_BYTES`) inside caller-provided `dst_buf` (`StackSretBuf(48)`).
+pub unsafe fn slice_view_from_bytes(bytes_val: u64, dst_buf: u64) -> u64 {
+    if bytes_val == 0 || (bytes_val & 7) != 0 || dst_buf == 0 {
+        return TAG_UNIT;
+    }
+    // SAFETY: `bytes_val` is an 8-byte aligned non-null object pointer with `ObjHeader`.
+    let hdr = unsafe { &*(bytes_val as *const ObjHeader) };
+    if hdr.kind != KIND_STATIC_BYTES {
+        return bytes_val;
+    }
+    // SAFETY: `kind == KIND_STATIC_BYTES` guarantees `StaticBytes`.
+    let sb = unsafe { &*(bytes_val as *const StaticBytes) };
+    let view = ObjRawVec::<u8> {
+        header: ObjHeader {
+            next: core::ptr::null_mut(),
+            kind: KIND_PACKED_ARRAY,
+            flags: FLAG_UNMANAGED | FLAG_SLICE_VIEW,
+            age: 0,
+            _pad: 0,
+            aux: PACKED_U8,
+        },
+        ptr: sb.ptr.cast_mut(),
+        len: sb.len,
+        cap: sb.len,
+    };
+    // SAFETY: `dst_buf` is an 8-byte aligned 48-byte `StackSretBuf`.
+    unsafe {
+        (dst_buf as *mut ObjRawVec<u8>).write(view);
+    }
+    dst_buf
+}
+
+/// Initializes a zero-copy non-owning `ObjRawVec` slice view over a scalar `Sys::Buffer<T>`
+/// inside caller-provided `dst_buf` (`StackSretBuf(48)`).
+pub unsafe fn slice_view_from_sys_buf(handle: u64, dst_buf: u64) -> u64 {
+    if dst_buf == 0 {
+        return TAG_UNIT;
+    }
+    let hdr_ptr = decode_handle::<SysBufHeader>(handle);
+    if hdr_ptr.is_null() {
+        return TAG_UNIT;
+    }
+    // SAFETY: `hdr_ptr` is a live `SysBufHeader`.
+    let hdr = unsafe { &*hdr_ptr };
+    let (kind, aux) = match (hdr.elem_size, hdr.elem_kind) {
+        (1, 0) => (KIND_PACKED_ARRAY, PACKED_U8),
+        (1, 1) => (KIND_PACKED_ARRAY, PACKED_I8),
+        (2, 0) => (KIND_PACKED_ARRAY, PACKED_U16),
+        (2, 1) => (KIND_PACKED_ARRAY, PACKED_I16),
+        (4, 0) => (KIND_PACKED_ARRAY, PACKED_U32),
+        (4, 1) => (KIND_PACKED_ARRAY, PACKED_I32),
+        (4, 6) => (KIND_PACKED_ARRAY, PACKED_F32),
+        (8, 2) => (KIND_FLOAT_ARRAY, 0),
+        (8, 4) => (KIND_PACKED_ARRAY, PACKED_U64),
+        (8, 5) => (KIND_PACKED_ARRAY, PACKED_I64),
+        (8, 0) => (KIND_ARRAY, 0),
+        _ => return TAG_UNIT,
+    };
+    let view = ObjRawVec::<u8> {
+        header: ObjHeader {
+            next: core::ptr::null_mut(),
+            kind,
+            flags: FLAG_UNMANAGED | FLAG_SLICE_VIEW,
+            age: 0,
+            _pad: 0,
+            aux,
+        },
+        ptr: hdr.ptr,
+        len: hdr.len,
+        cap: hdr.len,
+    };
+    // SAFETY: `dst_buf` is an 8-byte aligned 48-byte `StackSretBuf`.
+    unsafe {
+        (dst_buf as *mut ObjRawVec<u8>).write(view);
+    }
+    dst_buf
+}
 
 /// Hardware memory barrier backing `@Sync` host synchronization.
 pub fn sync_fence() -> u64 {

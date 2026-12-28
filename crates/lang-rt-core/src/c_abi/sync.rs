@@ -17,6 +17,24 @@ pub extern "C" fn lrt_array_split_commit(_rt: *mut CoreRuntime, arr: u64, view: 
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn lrt_slice_view_from_bytes(
+    _rt: *mut CoreRuntime,
+    bytes_val: u64,
+    dst_buf: u64,
+) -> u64 {
+    unsafe { sync::slice_view_from_bytes(bytes_val, dst_buf) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lrt_slice_view_from_sys_buf(
+    _rt: *mut CoreRuntime,
+    handle: u64,
+    dst_buf: u64,
+) -> u64 {
+    unsafe { sync::slice_view_from_sys_buf(handle, dst_buf) }
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn lrt_sync_fence(_rt: *mut CoreRuntime) -> u64 {
     sync::sync_fence()
 }

@@ -16,7 +16,7 @@ impl Checker<'_> {
         self.fits_with_coercion(env, actual, expected, true)
     }
 
-    fn fits_nested(&mut self, env: &Env, actual: &Ty, expected: &Ty) -> bool {
+    pub(crate) fn fits_nested(&mut self, env: &Env, actual: &Ty, expected: &Ty) -> bool {
         self.fits_with_coercion(env, actual, expected, false)
     }
 

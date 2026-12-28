@@ -113,6 +113,8 @@ fn runtime_op_c_name(op: RuntimeOp) -> Result<&'static str, Diagnostic> {
         RuntimeOp::OutBufRead => "ril_out_buf_read",
         RuntimeOp::ArraySplitView => "ril_array_split_view",
         RuntimeOp::ArraySplitCommit => "ril_array_split_commit",
+        RuntimeOp::SliceViewFromBytes => "ril_slice_view_from_bytes",
+        RuntimeOp::SliceViewFromSysBuf => "ril_slice_view_from_sys_buf",
         RuntimeOp::SyncFence => "ril_sync_fence",
         RuntimeOp::AtomicInitStack8 => "ril_atomic_init_stack_8",
         RuntimeOp::AtomicInitStack32 => "ril_atomic_init_stack_32",

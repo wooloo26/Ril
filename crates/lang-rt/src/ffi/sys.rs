@@ -591,6 +591,37 @@ crate::__define_runtime_functions! {
     fn lrt_array_split_commit(_rt, arr: Value, view: Value, offset: Value) {
         lang_rt_core::sync::array_split_commit(arr.0, view.0, offset.0);
     }
+    fn lrt_slice_view_from_bytes(rt, bytes_val: Value, dst_buf: u64) -> Value {
+        if dst_buf == 0 {
+            return Value::UNIT;
+        }
+        if let Some(crate::ObjRef::Bytes(slice)) = rt.gc.object(bytes_val) {
+            let view = crate::gc::GcPackedArray {
+                header: crate::gc::GcHeader {
+                    next: bytes_val.as_ptr().unwrap_or(std::ptr::null_mut()),
+                    kind: lang_abi::heap::KIND_PACKED_ARRAY,
+                    flags: lang_abi::heap::FLAG_UNMANAGED | lang_abi::heap::FLAG_SLICE_VIEW,
+                    age: 0,
+                    _pad: 0,
+                    aux: lang_abi::heap::PACKED_U8,
+                },
+                ptr: slice.as_ptr().cast_mut(),
+                len: slice.len(),
+                cap: slice.len(),
+            };
+            // SAFETY: `dst_buf` is an 8-byte aligned 48-byte `StackSretBuf`.
+            unsafe {
+                (dst_buf as *mut crate::gc::GcPackedArray).write(view);
+            }
+            return Value(dst_buf);
+        }
+        // SAFETY: `bytes_val` is static bytes and `dst_buf` is a 48-byte `StackSretBuf`.
+        Value(unsafe { lang_rt_core::sync::slice_view_from_bytes(bytes_val.0, dst_buf) })
+    }
+    fn lrt_slice_view_from_sys_buf(_rt, handle: Value, dst_buf: u64) -> Value {
+        // SAFETY: `handle` is a live `Sys::Buffer<T>` and `dst_buf` is a 48-byte `StackSretBuf`.
+        Value(unsafe { lang_rt_core::sync::slice_view_from_sys_buf(handle.0, dst_buf) })
+    }
     fn lrt_sync_fence(_rt) -> Value {
         Value(lang_rt_core::sync::sync_fence())
     }

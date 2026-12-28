@@ -16,6 +16,7 @@ export const K_CLO = 8 as const;
 export const K_CTL = 9 as const;
 export const K_HANDLE = 10 as const;
 export const K_DRAFT = 11 as const;
+export const K_VIEW = 12 as const;
 
 // Reserved tag IDs (matching lang-abi/src/value.rs)
 export const TAG_NONE = 0 as const;
@@ -98,6 +99,16 @@ export interface RilDraft {
   active: boolean;
 }
 
+export interface RilSliceView {
+  readonly k: typeof K_VIEW;
+  readonly kind: "bytes" | "sysbuf" | "arr";
+  readonly target: RilValue;
+  readonly off: number;
+  readonly len: number;
+  readonly get: (idx: number) => RilValue;
+  readonly set: (idx: number, val: RilValue) => void;
+}
+
 export type RilObject =
   | RilStr
   | RilBytes
@@ -109,7 +120,8 @@ export type RilObject =
   | RilClosure
   | RilContinuation
   | RilHandle
-  | RilDraft;
+  | RilDraft
+  | RilSliceView;
 
 export type RilValue = typeof $UNIT | boolean | bigint | number | RilObject;
 
@@ -212,6 +224,17 @@ export function $mkCtl(callFrames: any[], handlerFrames: any[], promptId: number
 
 export function $mkHandle(ref: unknown): RilHandle {
   return { k: K_HANDLE, ref };
+}
+
+export function $mkView(
+  kind: "bytes" | "sysbuf" | "arr",
+  target: RilValue,
+  off: number,
+  len: number,
+  get: (idx: number) => RilValue,
+  set: (idx: number, val: RilValue) => void,
+): RilSliceView {
+  return { k: K_VIEW, kind, target, off, len, get, set };
 }
 
 export function $isRilObj(v: unknown): v is RilObject {
@@ -397,6 +420,12 @@ export function $clone(rt: RilRuntimeBase, val: RilValue): RilValue {
         for (let i = 0; i < v.e.length; i++) out.e[i] = walk(v.e[i]!);
         return out;
       }
+      case K_VIEW: {
+        const out = $mkArr(new Array<RilValue>(v.len));
+        seen.set(v, out);
+        for (let i = 0; i < v.len; i++) out.e[i] = walk(v.get(v.off + i));
+        return out;
+      }
       case K_MAP: {
         const out = $mkMap([]);
         seen.set(v, out);
@@ -433,6 +462,25 @@ export function $eq(
   if (typeof a === "bigint" && typeof b === "bigint") return a === b;
   if (typeof a === "boolean" && typeof b === "boolean") return a === b;
   if (!$isRilObj(a) || !$isRilObj(b)) return false;
+  if ((a.k === K_ARR || a.k === K_VIEW) && (b.k === K_ARR || b.k === K_VIEW)) {
+    const la = a.k === K_ARR ? a.e.length : a.len;
+    const lb = b.k === K_ARR ? b.e.length : b.len;
+    if (la !== lb) return false;
+    const activeSeen = seen ?? new Map<RilObject, Set<RilObject>>();
+    let pairSet = activeSeen.get(a);
+    if (pairSet?.has(b)) return true;
+    if (!pairSet) {
+      pairSet = new Set();
+      activeSeen.set(a, pairSet);
+    }
+    pairSet.add(b);
+    for (let i = 0; i < la; i++) {
+      const va = a.k === K_ARR ? a.e[i]! : a.get(a.off + i);
+      const vb = b.k === K_ARR ? b.e[i]! : b.get(b.off + i);
+      if (!$eq(rt, va, vb, activeSeen)) return false;
+    }
+    return true;
+  }
   if (a.k !== b.k) return false;
   switch (a.k) {
     case K_STR:
@@ -616,6 +664,14 @@ export function $inspectStr(
     case K_ARR:
       res = `[${v.e.map((x) => $inspectStr(rt, x, active, depth + 1)).join(", ")}]`;
       break;
+    case K_VIEW: {
+      const items: string[] = [];
+      for (let i = 0; i < v.len; i++) {
+        items.push($inspectStr(rt, v.get(v.off + i), active, depth + 1));
+      }
+      res = `[${items.join(", ")}]`;
+      break;
+    }
     case K_TUP:
       res = `(${v.f.map((x) => $inspectStr(rt, x, active, depth + 1)).join(", ")})`;
       break;

@@ -104,6 +104,12 @@ pub(crate) fn adt_decl_field_order_hir(hir: &Program, def_id: DefinitionId) -> O
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SliceViewKind {
+    BytesToU8Slice,
+    SysBufToSlice,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NarrowDropCause {
     OverlappingWrite,
     OpenStateCall,
@@ -274,6 +280,7 @@ pub struct TypedProgram {
     pub rest_pattern_skipped: HashMap<Span, Vec<Ty>>,
     pub receptions: HashMap<Span, Vec<reception::Adjustment>>,
     pub via_callable_coercions: HashMap<Span, Vec<Mode>>,
+    pub slice_view_coercions: HashMap<Span, SliceViewKind>,
     pub closure_consumed_linear: HashMap<Span, Vec<DefinitionId>>,
     pub interrupt_fns: BTreeMap<DefinitionId, String>,
     pub static_init_constants: HashSet<DefinitionId>,
@@ -369,6 +376,7 @@ impl TypedProgram {
             rest_pattern_skipped: HashMap::new(),
             receptions: HashMap::new(),
             via_callable_coercions: HashMap::new(),
+            slice_view_coercions: HashMap::new(),
             closure_consumed_linear: HashMap::new(),
             interrupt_fns: BTreeMap::new(),
             static_init_constants: HashSet::new(),

@@ -996,18 +996,18 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         // Sys (zero-GC system primitives)
         prim(
             "Sys::Buf",
-            "raw_alloc",
+            "alloc",
             Runtime,
-            Some(Op::SysBufAlloc),
+            None,
             Some(SysBufAlloc),
             OS_ALLOC,
         ),
         prim(
             "Sys::Buf",
-            "raw_from_handle",
+            "split_mut",
             Runtime,
             None,
-            Some(SysBufWrap),
+            Some(SysBufSplitMut),
             NONE,
         ),
         prim(
@@ -2543,7 +2543,7 @@ mod tests {
             | Intrinsic::TimeNowNs
             | Intrinsic::TimeSleepMs
             | Intrinsic::SysBufAlloc
-            | Intrinsic::SysBufWrap
+            | Intrinsic::SysBufSplitMut
             | Intrinsic::SysBufFree
             | Intrinsic::SysBufGet
             | Intrinsic::SysBufSet

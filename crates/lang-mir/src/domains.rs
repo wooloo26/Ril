@@ -486,7 +486,13 @@ fn classify_runtime_op_domain(func: &Function, dst: Register, op: RuntimeOp) -> 
     ) {
         return MemDomain::ManualBuf;
     }
-    if matches!(op, RuntimeOp::SretCopy | RuntimeOp::ArraySplitView) {
+    if matches!(
+        op,
+        RuntimeOp::SretCopy
+            | RuntimeOp::ArraySplitView
+            | RuntimeOp::SliceViewFromBytes
+            | RuntimeOp::SliceViewFromSysBuf
+    ) {
         return MemDomain::Stack;
     }
     if matches!(

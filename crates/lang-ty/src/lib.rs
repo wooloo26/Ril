@@ -43,7 +43,7 @@ pub use model::{
 pub use pattern::text_slice_fragment;
 pub use program::{
     AdtTables, EffectTables, ImportedTables, LayoutAttrs, NarrowDrop, NarrowDropCause,
-    PortabilityAttrs, ProofTables, StagingTables, TypedProgram,
+    PortabilityAttrs, ProofTables, SliceViewKind, StagingTables, TypedProgram,
 };
 pub use stack_arrays::{MAX_STACK_ARRAY_LEN, StackArrays};
 pub use staging::MappedIterationOverlay;

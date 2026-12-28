@@ -136,7 +136,7 @@ impl Builder<'_, '_> {
             let fd = self.expr(fd_arg.value)?;
             let req = self.expr(req_arg.value)?;
             let req_raw = self.instruction(Instruction::UnboxU64(req));
-            let buf = self.expr(buf_arg.value)?;
+            let buf = self.lower_call_arg(buf_arg.value)?;
             self.disarm_consumed_args(args);
             return Ok(self.runtime(RuntimeOp::SysFdIoctlBytes, vec![fd, req_raw, buf]));
         }
@@ -178,6 +178,21 @@ impl Builder<'_, '_> {
             && let [xs_arg, mid_arg, body_arg] = args
         {
             return self.lower_array_split_mut(xs_arg.value, mid_arg.value, body_arg.value, span);
+        }
+        if intrinsic == Some(Intrinsic::SysBufAlloc)
+            && let [count_arg, init_arg] = args
+        {
+            return self.lower_sys_buf_alloc(id, count_arg.value, init_arg.value, args, span);
+        }
+        if intrinsic == Some(Intrinsic::SysBufSplitMut)
+            && let [buf_arg, mid_arg, body_arg] = args
+        {
+            return self.lower_sys_buf_split_mut(
+                buf_arg.value,
+                mid_arg.value,
+                body_arg.value,
+                span,
+            );
         }
         if intrinsic == Some(Intrinsic::AtomicScoped)
             && let [init_arg, action_arg] = args
@@ -423,11 +438,6 @@ impl Builder<'_, '_> {
                 return Ok(self.runtime(RuntimeOp::InspectTyped, vec![value, plan]));
             }
             return Ok(self.runtime(RuntimeOp::Inspect, vec![value]));
-        }
-        if intrinsic == Some(Intrinsic::SysBufWrap)
-            && let [handle_arg, _count_arg] = args
-        {
-            return self.expr(handle_arg.value);
         }
         if intrinsic == Some(Intrinsic::Len)
             && let [argument] = args
@@ -701,69 +711,6 @@ impl Builder<'_, '_> {
                 };
                 return Ok(self.runtime(RuntimeOp::Raw64ArrayPush, vec![*arr, raw]));
             }
-            (RuntimeOp::SysBufAlloc, [count, init]) => {
-                let unwrapped = args
-                    .get(1)
-                    .and_then(|a| self.expr_ty(a.value))
-                    .map(|t| self.unwrap_nominal_ty(&t));
-                if unwrapped
-                    .as_ref()
-                    .is_some_and(|t| t.erased_base() == Ty::F64)
-                {
-                    let raw = self.instruction(Instruction::UnboxF64(*init));
-                    return Ok(self.runtime(RuntimeOp::SysBufAllocF64, vec![*count, raw]));
-                }
-                if let Some(kind) = unwrapped.as_ref().and_then(|t| self.raw64_int_kind(t)) {
-                    let (raw, ekind) = match kind {
-                        crate::StackArrayElem::I64 => {
-                            (self.instruction(Instruction::UnboxI64(*init)), 5i64)
-                        }
-                        _ => (self.instruction(Instruction::UnboxU64(*init)), 4i64),
-                    };
-                    let size_reg = self.instruction(Instruction::ConstSmallInt(8));
-                    let kind_reg = self.instruction(Instruction::ConstSmallInt(ekind));
-                    return Ok(self.runtime(
-                        RuntimeOp::SysBufAlloc,
-                        vec![*count, raw, size_reg, kind_reg],
-                    ));
-                }
-                let (esize, ekind): (i64, i64) = match unwrapped.as_ref() {
-                    Some(t) if t.erased_base() == Ty::F32 => (4, 6),
-                    Some(t) => match t.base_ty() {
-                        Ty::Record(fields, false) if !fields.is_empty() && fields.len() <= 64 => {
-                            ((fields.len() * 8) as i64, 3)
-                        }
-                        _ => match self.ty_int_bounds(Some(t)) {
-                            Some((lo, hi)) if lo >= 0 && hi <= i128::from(u8::MAX) => (1, 0),
-                            Some((lo, hi))
-                                if lo >= i128::from(i8::MIN) && hi <= i128::from(i8::MAX) =>
-                            {
-                                (1, 1)
-                            }
-                            Some((lo, hi)) if lo >= 0 && hi <= i128::from(u16::MAX) => (2, 0),
-                            Some((lo, hi))
-                                if lo >= i128::from(i16::MIN) && hi <= i128::from(i16::MAX) =>
-                            {
-                                (2, 1)
-                            }
-                            Some((lo, hi)) if lo >= 0 && hi <= i128::from(u32::MAX) => (4, 0),
-                            Some((lo, hi))
-                                if lo >= i128::from(i32::MIN) && hi <= i128::from(i32::MAX) =>
-                            {
-                                (4, 1)
-                            }
-                            _ => (8, 0),
-                        },
-                    },
-                    None => (8, 0),
-                };
-                let size_reg = self.instruction(Instruction::ConstSmallInt(esize));
-                let kind_reg = self.instruction(Instruction::ConstSmallInt(ekind));
-                return Ok(self.runtime(
-                    RuntimeOp::SysBufAlloc,
-                    vec![*count, *init, size_reg, kind_reg],
-                ));
-            }
             (RuntimeOp::SysBufEqual, [a_handle, b_handle]) => {
                 let mut f64_mask: u64 = 0;
                 if let Some(arg0) = args.first() {
@@ -893,7 +840,7 @@ impl Builder<'_, '_> {
         action_expr: TirExprId,
         span: Span,
     ) -> Result<Register> {
-        let arg0_reg = self.expr(arg0_expr)?;
+        let arg0_reg = self.lower_call_arg(arg0_expr)?;
         let outer_scope_depth = self.scopes.len();
         let saved_locals = self.locals.clone();
         let is_inline_closure = matches!(
@@ -968,17 +915,16 @@ impl Builder<'_, '_> {
 
         // Normal exit: copy flat composite out of the exiting arena onto the caller's stack frame
         // when returning from an outermost arena in `AllocMode::Stack` (`@no(gc)`/`@no(alloc)`).
+        let ok_ty = self.global.typed.types.get(&span).and_then(|ty| {
+            let concrete = self.concrete(ty);
+            concrete
+                .as_result(&self.global.typed.hir)
+                .map(|(ok_ty, _)| ok_ty.clone())
+        });
         let ok_sret_bytes = if self.use_stack_flat() {
-            self.global
-                .typed
-                .types
-                .get(&span)
-                .and_then(|ty| {
-                    let concrete = self.concrete(ty);
-                    concrete
-                        .as_result(&self.global.typed.hir)
-                        .and_then(|(ok_ty, _)| self.global.typed.flat_sret_bytes(ok_ty))
-                })
+            ok_ty
+                .as_ref()
+                .and_then(|t| self.global.typed.flat_sret_bytes(t))
                 .unwrap_or(0)
         } else {
             0
@@ -990,7 +936,7 @@ impl Builder<'_, '_> {
             result
         };
         let evacuated = self.runtime(RuntimeOp::ArenaScopeExit, vec![token, to_exit]);
-        let ok = self.tag_in("Ok", vec![evacuated], self.arena_depth > 0);
+        let ok = self.tag_in_typed("Ok", vec![evacuated], &[ok_ty], self.arena_depth > 0);
         if is_inline_closure {
             self.join_with(join, &names, ok);
         } else {
@@ -1229,6 +1175,98 @@ impl Builder<'_, '_> {
         }
     }
 
+    fn lower_sys_buf_alloc(
+        &mut self,
+        callee_id: DefinitionId,
+        count_expr: TirExprId,
+        init_expr: TirExprId,
+        args: &[TirArg],
+        span: Span,
+    ) -> Result<Register> {
+        let count = self.expr(count_expr)?;
+        let init = self.expr(init_expr)?;
+        self.disarm_consumed_args(args);
+        let unwrapped = self
+            .first_type_arg(callee_id, span)
+            .or_else(|| self.expr_ty(init_expr))
+            .map(|t| self.unwrap_nominal_ty(&t));
+        let handle = if unwrapped
+            .as_ref()
+            .is_some_and(|t| t.erased_base() == Ty::F64)
+        {
+            let raw = self.instruction(Instruction::UnboxF64(init));
+            self.runtime(RuntimeOp::SysBufAllocF64, vec![count, raw])
+        } else if let Some(kind) = unwrapped.as_ref().and_then(|t| self.raw64_int_kind(t)) {
+            let (raw, ekind) = match kind {
+                crate::StackArrayElem::I64 => (self.instruction(Instruction::UnboxI64(init)), 5i64),
+                _ => (self.instruction(Instruction::UnboxU64(init)), 4i64),
+            };
+            let size_reg = self.instruction(Instruction::ConstSmallInt(8));
+            let kind_reg = self.instruction(Instruction::ConstSmallInt(ekind));
+            self.runtime(RuntimeOp::SysBufAlloc, vec![count, raw, size_reg, kind_reg])
+        } else {
+            let (esize, ekind): (i64, i64) = match unwrapped.as_ref() {
+                Some(t) if t.erased_base() == Ty::F32 => (4, 6),
+                Some(t) => match t.base_ty() {
+                    Ty::Record(fields, false) if !fields.is_empty() && fields.len() <= 64 => {
+                        ((fields.len() * 8) as i64, 3)
+                    }
+                    _ => match self.ty_int_bounds(Some(t)) {
+                        Some((lo, hi)) if lo >= 0 && hi <= i128::from(u8::MAX) => (1, 0),
+                        Some((lo, hi))
+                            if lo >= i128::from(i8::MIN) && hi <= i128::from(i8::MAX) =>
+                        {
+                            (1, 1)
+                        }
+                        Some((lo, hi)) if lo >= 0 && hi <= i128::from(u16::MAX) => (2, 0),
+                        Some((lo, hi))
+                            if lo >= i128::from(i16::MIN) && hi <= i128::from(i16::MAX) =>
+                        {
+                            (2, 1)
+                        }
+                        Some((lo, hi)) if lo >= 0 && hi <= i128::from(u32::MAX) => (4, 0),
+                        Some((lo, hi))
+                            if lo >= i128::from(i32::MIN) && hi <= i128::from(i32::MAX) =>
+                        {
+                            (4, 1)
+                        }
+                        _ => (8, 0),
+                    },
+                },
+                None => (8, 0),
+            };
+            let size_reg = self.instruction(Instruction::ConstSmallInt(esize));
+            let kind_reg = self.instruction(Instruction::ConstSmallInt(ekind));
+            self.runtime(
+                RuntimeOp::SysBufAlloc,
+                vec![count, init, size_reg, kind_reg],
+            )
+        };
+        let zero = self.integer("0");
+        let is_null = self.instruction(Instruction::IntBinOp {
+            op: crate::IntBinOp::Eq,
+            left: handle,
+            right: zero,
+        });
+        let err_blk = self.block(0);
+        let ok_blk = self.block(0);
+        let join = self.block(1);
+        self.terminate(Terminator::Branch {
+            condition: is_null,
+            yes: err_blk,
+            no: ok_blk,
+        });
+        self.current = Some(err_blk);
+        let oom = self.tag("OutOfMemory", Vec::new());
+        let err_res = self.tag_in("Err", vec![oom], self.arena_depth > 0);
+        self.terminate(Terminator::Jump(join, vec![err_res]));
+        self.current = Some(ok_blk);
+        let ok_res = self.tag_in("Ok", vec![handle], self.arena_depth > 0);
+        self.terminate(Terminator::Jump(join, vec![ok_res]));
+        self.current = Some(join);
+        Ok(self.result_param(join))
+    }
+
     fn lower_array_split_mut(
         &mut self,
         xs_expr: TirExprId,
@@ -1236,25 +1274,14 @@ impl Builder<'_, '_> {
         body_expr: TirExprId,
         span: Span,
     ) -> Result<Register> {
-        let is_sys_buf = self.tir().expr(xs_expr).ty.as_ref().is_some_and(|ty| {
-            matches!(
-                self.concrete(ty).erased_base(),
-                Ty::Adt(adt) if self.global.typed.hir.is_sys_buffer(adt.definition)
-            )
-        });
-        let xs_reg = self.expr(xs_expr)?;
+        let xs_reg = self.lower_call_arg(xs_expr)?;
         let mid_reg = self.expr(mid_expr)?;
         if let Some(slot) = self.function.reg_types.get_mut(mid_reg.0)
             && matches!(*slot, crate::MirTy::Any | crate::MirTy::Int)
         {
             *slot = crate::MirTy::SmallInt;
         }
-        let len_op = if is_sys_buf {
-            RuntimeOp::SysBufLen
-        } else {
-            RuntimeOp::Len
-        };
-        let len_reg = self.runtime(len_op, vec![xs_reg]);
+        let len_reg = self.runtime(RuntimeOp::Len, vec![xs_reg]);
         let right_len = self.instruction(Instruction::IntBinOp {
             op: crate::IntBinOp::Sub,
             left: len_reg,
@@ -1264,33 +1291,80 @@ impl Builder<'_, '_> {
             *slot = crate::MirTy::SmallInt;
         }
         let zero = self.integer("0");
-        let (view_op, commit_op, hdr_bytes) = if is_sys_buf {
-            (
-                RuntimeOp::SysBufSplitView,
-                RuntimeOp::SysBufSplitCommit,
-                lang_abi::layout::SYS_BUF_HDR_SIZE as u32,
-            )
-        } else {
-            (RuntimeOp::ArraySplitView, RuntimeOp::ArraySplitCommit, 48)
-        };
-        let left_buf = self.instruction(Instruction::StackSretBuf(hdr_bytes));
-        let right_buf = self.instruction(Instruction::StackSretBuf(hdr_bytes));
-        let left_view = self.runtime(view_op, vec![xs_reg, zero, mid_reg, left_buf]);
-        let right_view = self.runtime(view_op, vec![xs_reg, mid_reg, right_len, right_buf]);
-        let make_scope = |parent, view, off| {
-            if is_sys_buf {
-                super::ScopeAction::CommitSysBufSplit(parent, view, off)
-            } else {
-                super::ScopeAction::CommitSplit(parent, view, off)
-            }
-        };
-        self.scopes.push(make_scope(xs_reg, left_view, zero));
-        self.scopes.push(make_scope(xs_reg, right_view, mid_reg));
+        let left_buf = self.instruction(Instruction::StackSretBuf(48));
+        let right_buf = self.instruction(Instruction::StackSretBuf(48));
+        let left_view = self.runtime(
+            RuntimeOp::ArraySplitView,
+            vec![xs_reg, zero, mid_reg, left_buf],
+        );
+        let right_view = self.runtime(
+            RuntimeOp::ArraySplitView,
+            vec![xs_reg, mid_reg, right_len, right_buf],
+        );
+        self.scopes
+            .push(super::ScopeAction::CommitSplit(xs_reg, left_view, zero));
+        self.scopes
+            .push(super::ScopeAction::CommitSplit(xs_reg, right_view, mid_reg));
         let res = self.invoke_inline_or_closure(body_expr, vec![left_view, right_view], span)?;
         let _ = self.scopes.pop();
         let _ = self.scopes.pop();
-        self.runtime(commit_op, vec![xs_reg, right_view, mid_reg]);
-        self.runtime(commit_op, vec![xs_reg, left_view, zero]);
+        self.runtime(
+            RuntimeOp::ArraySplitCommit,
+            vec![xs_reg, right_view, mid_reg],
+        );
+        self.runtime(RuntimeOp::ArraySplitCommit, vec![xs_reg, left_view, zero]);
+        Ok(res)
+    }
+
+    fn lower_sys_buf_split_mut(
+        &mut self,
+        buf_expr: TirExprId,
+        mid_expr: TirExprId,
+        body_expr: TirExprId,
+        span: Span,
+    ) -> Result<Register> {
+        let buf_reg = self.expr(buf_expr)?;
+        let mid_reg = self.expr(mid_expr)?;
+        if let Some(slot) = self.function.reg_types.get_mut(mid_reg.0)
+            && matches!(*slot, crate::MirTy::Any | crate::MirTy::Int)
+        {
+            *slot = crate::MirTy::SmallInt;
+        }
+        let len_reg = self.runtime(RuntimeOp::SysBufLen, vec![buf_reg]);
+        let right_len = self.instruction(Instruction::IntBinOp {
+            op: crate::IntBinOp::Sub,
+            left: len_reg,
+            right: mid_reg,
+        });
+        if let Some(slot) = self.function.reg_types.get_mut(right_len.0) {
+            *slot = crate::MirTy::SmallInt;
+        }
+        let zero = self.integer("0");
+        let hdr_bytes = lang_abi::layout::SYS_BUF_HDR_SIZE as u32;
+        let left_buf = self.instruction(Instruction::StackSretBuf(hdr_bytes));
+        let right_buf = self.instruction(Instruction::StackSretBuf(hdr_bytes));
+        let left_view = self.runtime(
+            RuntimeOp::SysBufSplitView,
+            vec![buf_reg, zero, mid_reg, left_buf],
+        );
+        let right_view = self.runtime(
+            RuntimeOp::SysBufSplitView,
+            vec![buf_reg, mid_reg, right_len, right_buf],
+        );
+        self.scopes.push(super::ScopeAction::CommitSysBufSplit(
+            buf_reg, left_view, zero,
+        ));
+        self.scopes.push(super::ScopeAction::CommitSysBufSplit(
+            buf_reg, right_view, mid_reg,
+        ));
+        let res = self.invoke_inline_or_closure(body_expr, vec![left_view, right_view], span)?;
+        let _ = self.scopes.pop();
+        let _ = self.scopes.pop();
+        self.runtime(
+            RuntimeOp::SysBufSplitCommit,
+            vec![buf_reg, right_view, mid_reg],
+        );
+        self.runtime(RuntimeOp::SysBufSplitCommit, vec![buf_reg, left_view, zero]);
         Ok(res)
     }
 
@@ -2036,7 +2110,21 @@ impl Builder<'_, '_> {
                 r_val = self.runtime(RuntimeOp::PromoteToGc, vec![r_val]);
             }
         }
-        Ok(self.build_tuple_in(vec![l_val, r_val], self.arena_depth > 0))
+        let pair_tys = self
+            .global
+            .typed
+            .types
+            .get(&span)
+            .map(|ty| self.concrete(ty))
+            .and_then(|t| match t.base_ty() {
+                Ty::Tuple(elems) => match elems.as_slice() {
+                    [l, r] => Some([Some(l.ty.clone()), Some(r.ty.clone())]),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .unwrap_or([None, None]);
+        Ok(self.build_tuple_in_typed(vec![l_val, r_val], &pair_tys, self.arena_depth > 0))
     }
 
     fn lower_mutex_create(&mut self, init_expr: TirExprId, span: Span) -> Result<Register> {
@@ -2109,7 +2197,13 @@ impl Builder<'_, '_> {
         let body_val = self.invoke_inline_or_closure(body_expr, vec![handle], span)?;
         let _ = self.scopes.pop();
         self.runtime(RuntimeOp::MutexFree, vec![handle]);
-        let ok_res = self.tag_in("Ok", vec![body_val], self.arena_depth > 0);
+        let ok_ty = self.global.typed.types.get(&span).and_then(|ty| {
+            let concrete = self.concrete(ty);
+            concrete
+                .as_result(&self.global.typed.hir)
+                .map(|(ok_ty, _)| ok_ty.clone())
+        });
+        let ok_res = self.tag_in_typed("Ok", vec![body_val], &[ok_ty], self.arena_depth > 0);
         self.join_with(join, &names, ok_res);
 
         self.current = Some(join);
@@ -2161,7 +2255,11 @@ impl Builder<'_, '_> {
         let body_val = self.invoke_inline_or_closure(body_expr, vec![val], span)?;
         let _ = self.scopes.pop();
         self.runtime(RuntimeOp::MutexUnlock, vec![m]);
-        let some_res = self.tag_in("Some", vec![body_val], self.arena_depth > 0);
+        let some_ty = self.global.typed.types.get(&span).and_then(|ty| {
+            let concrete = self.concrete(ty);
+            concrete.as_option(&self.global.typed.hir).cloned()
+        });
+        let some_res = self.tag_in_typed("Some", vec![body_val], &[some_ty], self.arena_depth > 0);
         self.join_with(join, &names, some_res);
 
         self.current = Some(no_blk);
@@ -2266,6 +2364,7 @@ impl Builder<'_, '_> {
         _span: Span,
     ) -> Result<Register> {
         let tx = self.expr(tx_expr)?;
+        let val_ty = self.expr_ty(val_expr);
         let val = self.expr(val_expr)?;
         self.disarm_consumed_args(args);
         let is_try = matches!(intr, Intrinsic::ChanTrySend | Intrinsic::ChanTrySendNew);
@@ -2308,16 +2407,27 @@ impl Builder<'_, '_> {
                 no: closed_blk,
             });
             self.current = Some(full_blk);
-            let full_tag = self.tag_in("Full", vec![val], self.arena_depth > 0);
+            let full_tag = self.tag_in_typed(
+                "Full",
+                vec![val],
+                std::slice::from_ref(&val_ty),
+                self.arena_depth > 0,
+            );
             let err_full = self.tag_in("Err", vec![full_tag], self.arena_depth > 0);
             self.terminate(Terminator::Jump(join, vec![err_full]));
 
             self.current = Some(closed_blk);
-            let closed_tag = self.tag_in("Closed", vec![val], self.arena_depth > 0);
+            let closed_tag = self.tag_in_typed(
+                "Closed",
+                vec![val],
+                std::slice::from_ref(&val_ty),
+                self.arena_depth > 0,
+            );
             let err_closed = self.tag_in("Err", vec![closed_tag], self.arena_depth > 0);
             self.terminate(Terminator::Jump(join, vec![err_closed]));
         } else {
-            let closed_tag = self.tag_in("Closed", vec![val], self.arena_depth > 0);
+            let closed_tag =
+                self.tag_in_typed("Closed", vec![val], &[val_ty], self.arena_depth > 0);
             let err_closed = self.tag_in("Err", vec![closed_tag], self.arena_depth > 0);
             self.terminate(Terminator::Jump(join, vec![err_closed]));
         }
@@ -2367,7 +2477,7 @@ impl Builder<'_, '_> {
         });
         self.current = Some(ok_blk);
         let val = self.runtime(RuntimeOp::OutBufRead, vec![out_buf]);
-        let ok_res = self.tag_in("Ok", vec![val], self.arena_depth > 0);
+        let ok_res = self.tag_in_typed("Ok", vec![val], &[Some(elem_ty)], self.arena_depth > 0);
         self.terminate(Terminator::Jump(join, vec![ok_res]));
 
         self.current = Some(fail_blk);

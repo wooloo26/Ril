@@ -844,7 +844,9 @@ impl<'a> Builder<'_, 'a> {
                 | RuntimeOp::ArenaF64ArrayWithCapacity
                 | RuntimeOp::ArenaRaw64ArrayNew
                 | RuntimeOp::ArenaRaw64ArrayWithCapacity
-                | RuntimeOp::ArraySplitView => MirTy::Array,
+                | RuntimeOp::ArraySplitView
+                | RuntimeOp::SliceViewFromBytes
+                | RuntimeOp::SliceViewFromSysBuf => MirTy::Array,
                 RuntimeOp::MapNew => MirTy::Map,
                 RuntimeOp::Closure => MirTy::Closure,
                 RuntimeOp::Tag1

@@ -675,7 +675,7 @@ use std/sys
 
 type Point = .{ x |> U32, y |> U32 }
 
-fn scale_seq<B: MutSeq<U32>>(mut xs: B, factor |> U32) -> () {
+fn scale_seq(mut xs: [k]U32, factor |> U32) -> () {
     let n = len(ref xs)
     if n <= 2 {
         recur 0..n as i {
@@ -694,7 +694,7 @@ fn scale_seq<B: MutSeq<U32>>(mut xs: B, factor |> U32) -> () {
     }
 }
 
-fn sum_seq<B: Seq<U32>>(ref xs: B) -> int {
+fn sum_seq(ref xs: []U32) -> int {
     let n = len(ref xs)
     recur 0..n as i, 0 as acc {
         recur(i + 1, acc + xs[i])
@@ -726,7 +726,7 @@ fn main() @io -> () {
             let _ = Sys::Buf::resize(mut ubuf, 6, 1)
             Sys::Buf::free(ubuf)
         }
-        Array::split_mut(mut ubuf, 2, \mut l, mut r -> {
+        Sys::Buf::split_mut(mut ubuf, 2, \mut l, mut r -> {
             l[0] = 11
             r[0] = 22
             if r[0] == 22 {
@@ -743,7 +743,7 @@ fn main() @io -> () {
 
     let Ok(mut pts) = Sys::Buf::alloc<Point>(4, Point.{ x: 1, y: 2 }) else { return () }
     defer Sys::Buf::free(pts)
-    Array::split_mut(mut pts, 2, \mut l, mut r -> {
+    Sys::Buf::split_mut(mut pts, 2, \mut l, mut r -> {
         l[0] = Point.{ x: 10, y: 20 }
         r[1] = Point.{ x: 30, y: 40 }
     })

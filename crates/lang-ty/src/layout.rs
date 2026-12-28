@@ -427,6 +427,16 @@ impl TypedProgram {
         mask
     }
 
+    /// Returns `Some(true)` iff `ty` occupies non-zero nested flat storage inside a parent
+    /// `StackCompositeInit` (`allow_unboxed_f64 = true` for `Record`, `false` for `Tuple`/`Tag`),
+    /// `Some(false)` iff `ty` is stored inline with zero child bytes (exact parity with
+    /// `flat_sret_bytes`), or `None` when the type is non-flat or unresolved.
+    pub fn flat_field_may_be_nested_ptr(&self, ty: &Ty, allow_unboxed_f64: bool) -> Option<bool> {
+        let mut active = Vec::new();
+        self.flat_sret_bytes_inner(ty, allow_unboxed_f64, &mut active)
+            .map(|bytes| bytes > 0)
+    }
+
     fn flat_sret_bytes_inner(
         &self,
         ty: &Ty,

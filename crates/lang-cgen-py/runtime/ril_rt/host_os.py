@@ -19,6 +19,7 @@ from .values import (
     _RilArr,
     _RilBytes,
     _RilMap,
+    _RilSliceView,
     _RilStr,
     _RilSum,
     _RilTup,
@@ -199,6 +200,24 @@ def _op_sys_random_fill(rt: _RilRuntime, dst: Any) -> int:
         except OSError:
             return -105
     target = _unwrap_draft(dst)
+    if isinstance(target, _RilSliceView):
+        if target.kind == "sysbuf" and rt._sys_buf_hooks is not None:
+            backing = rt._sys_buf_hooks.get_backing(rt, int(target.target))
+            if not isinstance(backing, bytearray):
+                return -8
+            try:
+                raw = os.urandom(target.length)
+                backing[target.off : target.off + target.length] = raw
+                return 0
+            except OSError:
+                return -105
+        try:
+            raw = os.urandom(target.length)
+            for idx, b in enumerate(raw):
+                target.set_elem(target.off + idx, b)
+            return 0
+        except OSError:
+            return -105
     if not isinstance(target, _RilArr):
         return -8
     try:

@@ -2,7 +2,6 @@
 
 use std/array
 use std/prim::(
-    ByteSeq,
     Implies,
     ImpliesAtLeastLen,
     Len,
@@ -37,10 +36,10 @@ pub fn cmp(a: bytes, b: bytes) -> Ordering {
 }
 
 -- Reports whether `needle` matches `data` starting at byte offset `offset`.
-pub fn matches_at<A: ByteSeq, B: ByteSeq>(
-    ref data: A,
+pub fn matches_at(
+    ref data: []U8,
     offset: int,
-    ref needle: B,
+    ref needle: []U8,
 ) -> bool |> ImpliesSliceFit<data, offset, needle> {
     let n = len(ref data)
     let m = len(ref needle)
@@ -59,9 +58,9 @@ pub fn matches_at<A: ByteSeq, B: ByteSeq>(
 }
 
 -- Reports whether `data` begins with `prefix`.
-pub fn starts_with<A: ByteSeq, B: ByteSeq>(
-    ref data: A,
-    ref prefix: B,
+pub fn starts_with(
+    ref data: []U8,
+    ref prefix: []U8,
 ) -> bool |> ImpliesAtLeastLen<data, prefix> {
     if len(ref prefix) > len(ref data) {
         return false
@@ -70,9 +69,9 @@ pub fn starts_with<A: ByteSeq, B: ByteSeq>(
 }
 
 -- Reports whether `data` ends with `suffix`.
-pub fn ends_with<A: ByteSeq, B: ByteSeq>(
-    ref data: A,
-    ref suffix: B,
+pub fn ends_with(
+    ref data: []U8,
+    ref suffix: []U8,
 ) -> bool |> ImpliesAtLeastLen<data, suffix> {
     if len(ref suffix) > len(ref data) {
         return false
@@ -81,9 +80,9 @@ pub fn ends_with<A: ByteSeq, B: ByteSeq>(
 }
 
 -- Returns the 0-based byte index of the first occurrence of `needle` in `data`, or `None`.
-pub fn index_of<A: ByteSeq, B: ByteSeq>(
-    ref data: A,
-    ref needle: B,
+pub fn index_of(
+    ref data: []U8,
+    ref needle: []U8,
 ) -> ?(U62 |> SliceFitAt<data, needle>) {
     let n = len(ref data)
     let m = len(ref needle)
@@ -107,9 +106,9 @@ pub fn index_of<A: ByteSeq, B: ByteSeq>(
 }
 
 -- Returns the 0-based byte index of the last occurrence of `needle` in `data`, or `None`.
-pub fn last_index_of<A: ByteSeq, B: ByteSeq>(
-    ref data: A,
-    ref needle: B,
+pub fn last_index_of(
+    ref data: []U8,
+    ref needle: []U8,
 ) -> ?(U62 |> SliceFitAt<data, needle>) {
     let n = len(ref data)
     let m = len(ref needle)
@@ -131,9 +130,9 @@ pub fn last_index_of<A: ByteSeq, B: ByteSeq>(
 }
 
 -- Reports whether `needle` occurs anywhere inside `data`.
-pub fn contains<A: ByteSeq, B: ByteSeq>(
-    ref data: A,
-    ref needle: B,
+pub fn contains(
+    ref data: []U8,
+    ref needle: []U8,
 ) -> bool |> ImpliesAtLeastLen<data, needle> {
     if len(ref needle) > len(ref data) {
         return false

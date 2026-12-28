@@ -13,6 +13,7 @@ import {
   $mkStr,
   $mkSum,
   $mkTup,
+  $mkView,
   $NONE,
   $some,
   $UNIT,
@@ -24,9 +25,12 @@ import {
   K_STR,
   K_SUM,
   K_TUP,
+  K_VIEW,
   type RilArray,
+  type RilBytes,
   type RilMap,
   type RilRecord,
+  type RilSliceView,
   type RilStr,
   type RilSum,
   type RilValue,
@@ -47,6 +51,8 @@ registerOps({
         return BigInt(v.b.length);
       case K_ARR:
         return BigInt(v.e.length);
+      case K_VIEW:
+        return BigInt(v.len);
       case K_TUP:
         return BigInt(v.f.length);
       case K_MAP:
@@ -58,22 +64,39 @@ registerOps({
   },
 
   arrayGet(rt: RilRuntime, arr: RilValue, idx: RilValue): RilValue {
-    const a = $unwrapDraft(arr) as RilArray;
+    const a = $unwrapDraft(arr);
     const i = Number(idx);
-    if (i < 0 || i >= a.e.length) {
-      rt.raise(`array index ${i} out of bounds (len ${a.e.length})`);
+    if ($isRilObj(a) && a.k === K_VIEW) {
+      if (i < 0 || i >= a.len) {
+        rt.raise(`array index ${i} out of bounds (len ${a.len})`);
+        return $UNIT;
+      }
+      return a.get(a.off + i);
+    }
+    const ar = a as RilArray;
+    if (i < 0 || i >= ar.e.length) {
+      rt.raise(`array index ${i} out of bounds (len ${ar.e.length})`);
       return $UNIT;
     }
-    return $draftChild(rt, arr, i, a.e[i]!);
+    return $draftChild(rt, arr, i, ar.e[i]!);
   },
   arraySet(rt: RilRuntime, arr: RilValue, idx: RilValue, val: RilValue): RilValue {
-    const a = $unwrapDraft(arr) as RilArray;
+    const a = $unwrapDraft(arr);
     const i = Number(idx);
-    if (i < 0 || i >= a.e.length) {
-      rt.raise(`array index ${i} out of bounds (len ${a.e.length})`);
+    if ($isRilObj(a) && a.k === K_VIEW) {
+      if (i < 0 || i >= a.len) {
+        rt.raise(`array index ${i} out of bounds (len ${a.len})`);
+        return $UNIT;
+      }
+      a.set(a.off + i, val);
       return $UNIT;
     }
-    a.e[i] = $draftInsert(rt, arr, val);
+    const ar = a as RilArray;
+    if (i < 0 || i >= ar.e.length) {
+      rt.raise(`array index ${i} out of bounds (len ${ar.e.length})`);
+      return $UNIT;
+    }
+    ar.e[i] = $draftInsert(rt, arr, val);
     return $UNIT;
   },
   arrayPush(rt: RilRuntime, arr: RilValue, val: RilValue): RilValue {
@@ -89,27 +112,45 @@ registerOps({
     return a.e.length === 0 ? $NONE : $some(a.e.pop()!);
   },
   arraySwap(rt: RilRuntime, arr: RilValue, i: RilValue, j: RilValue): RilValue {
-    const a = $unwrapDraft(arr) as RilArray;
+    const a = $unwrapDraft(arr);
     const ia = Number(i);
     const ib = Number(j);
-    if (ia < 0 || ia >= a.e.length || ib < 0 || ib >= a.e.length) {
+    if ($isRilObj(a) && a.k === K_VIEW) {
+      if (ia < 0 || ia >= a.len || ib < 0 || ib >= a.len) {
+        rt.raise("array swap index out of bounds");
+        return $UNIT;
+      }
+      const tmp = a.get(a.off + ia);
+      a.set(a.off + ia, a.get(a.off + ib));
+      a.set(a.off + ib, tmp);
+      return $UNIT;
+    }
+    const ar = a as RilArray;
+    if (ia < 0 || ia >= ar.e.length || ib < 0 || ib >= ar.e.length) {
       rt.raise("array swap index out of bounds");
       return $UNIT;
     }
-    const tmp = a.e[ia]!;
-    a.e[ia] = a.e[ib]!;
-    a.e[ib] = tmp;
+    const tmp = ar.e[ia]!;
+    ar.e[ia] = ar.e[ib]!;
+    ar.e[ib] = tmp;
     return $UNIT;
   },
   arrayReverse(_rt: RilRuntime, arr: RilValue): RilValue {
-    const a = $unwrapDraft(arr) as RilArray;
-    a.e.reverse();
+    const a = $unwrapDraft(arr);
+    if ($isRilObj(a) && a.k === K_VIEW) {
+      for (let lo = 0, hi = a.len - 1; lo < hi; lo++, hi--) {
+        const tmp = a.get(a.off + lo);
+        a.set(a.off + lo, a.get(a.off + hi));
+        a.set(a.off + hi, tmp);
+      }
+      return $UNIT;
+    }
+    (a as RilArray).e.reverse();
     return $UNIT;
   },
   arraySort(rt: RilRuntime, arr: RilValue): RilValue {
-    const a = $unwrapDraft(arr) as RilArray;
-    if (a.e.length <= 1) return $UNIT;
-    a.e.sort((x, y) => {
+    const a = $unwrapDraft(arr);
+    const cmpFn = (x: RilValue, y: RilValue): number => {
       if (typeof x === "number" && typeof y === "number") {
         const xn = Number.isNaN(x);
         const yn = Number.isNaN(y);
@@ -120,7 +161,18 @@ registerOps({
       }
       const c = $cmp(rt, x, y);
       return Number.isNaN(c) ? 0 : c;
-    });
+    };
+    if ($isRilObj(a) && a.k === K_VIEW) {
+      if (a.len <= 1) return $UNIT;
+      const tmp: RilValue[] = new Array<RilValue>(a.len);
+      for (let idx = 0; idx < a.len; idx++) tmp[idx] = a.get(a.off + idx);
+      tmp.sort(cmpFn);
+      for (let idx = 0; idx < a.len; idx++) a.set(a.off + idx, tmp[idx]!);
+      return $UNIT;
+    }
+    const ar = a as RilArray;
+    if (ar.e.length <= 1) return $UNIT;
+    ar.e.sort(cmpFn);
     return $UNIT;
   },
   recordGet(rt: RilRuntime, rec: RilValue, idx: RilValue): RilValue {
@@ -201,6 +253,7 @@ registerOps({
     }
     switch (t.k) {
       case K_ARR:
+      case K_VIEW:
         return $ops.arrayGet(rt, target, key);
       case K_TUP:
       case K_SUM:
@@ -256,6 +309,7 @@ registerOps({
     const ins = $draftInsert(rt, target, val);
     switch (t.k) {
       case K_ARR:
+      case K_VIEW:
         return $ops.arraySet(rt, target, key, ins);
       case K_TUP:
       case K_SUM:
@@ -287,6 +341,10 @@ registerOps({
       case K_ARR: {
         const i = Number(key);
         return i >= 0 && i < t.e.length ? $some($draftChild(rt, target, i, t.e[i]!)) : $NONE;
+      }
+      case K_VIEW: {
+        const i = Number(key);
+        return i >= 0 && i < t.len ? $some(t.get(t.off + i)) : $NONE;
       }
       case K_MAP: {
         for (const entry of t.e) {
@@ -321,12 +379,19 @@ registerOps({
     safe: boolean,
   ): RilValue {
     const t = $unwrapDraft(target);
-    if (!$isRilObj(t) || (t.k !== K_STR && t.k !== K_BYTES && t.k !== K_ARR)) {
+    if (!$isRilObj(t) || (t.k !== K_STR && t.k !== K_BYTES && t.k !== K_ARR && t.k !== K_VIEW)) {
       if (safe) return $NONE;
       rt.raise("unsupported slice target");
       return $UNIT;
     }
-    const len = t.k === K_STR ? $codePoints(t).length : t.k === K_BYTES ? t.b.length : t.e.length;
+    const len =
+      t.k === K_STR
+        ? $codePoints(t).length
+        : t.k === K_BYTES
+          ? t.b.length
+          : t.k === K_VIEW
+            ? t.len
+            : t.e.length;
     const s = start === $UNIT ? 0 : Number(start);
     let e = end === $UNIT ? len : Number(end);
     if (inclusive && end !== $UNIT) e += 1;
@@ -340,6 +405,10 @@ registerOps({
       out = $mkStr(String.fromCodePoint(...$codePoints(t).slice(s, e)));
     } else if (t.k === K_BYTES) {
       out = $mkBytes(t.b.slice(s, e));
+    } else if (t.k === K_VIEW) {
+      const elems: RilValue[] = new Array<RilValue>(e - s);
+      for (let i = 0; i < e - s; i++) elems[i] = t.get(t.off + s + i);
+      out = $mkArr(elems);
     } else {
       out = $mkArr(t.e.slice(s, e));
     }
@@ -358,19 +427,39 @@ registerOps({
 
   arraySplitView(_rt: RilRuntime, arr: RilValue, offset: RilValue, len: RilValue): RilValue {
     const a = $unwrapDraft(arr);
-    if (!$isRilObj(a) || a.k !== K_ARR) return arr;
     const o = Math.max(0, Number(offset));
     const l = Math.max(0, Number(len));
+    if ($isRilObj(a) && a.k === K_VIEW) {
+      const clampedOff = Math.min(o, a.len);
+      const clampedLen = Math.min(l, a.len - clampedOff);
+      return $mkView(a.kind, a.target, a.off + clampedOff, clampedLen, a.get, a.set);
+    }
+    if (!$isRilObj(a) || a.k !== K_ARR) return arr;
     return $mkArr(a.e.slice(o, o + l));
   },
   arraySplitCommit(_rt: RilRuntime, arr: RilValue, view: RilValue, offset: RilValue): RilValue {
     const a = $unwrapDraft(arr);
     const v = $unwrapDraft(view);
+    if ($isRilObj(a) && a.k === K_VIEW) return $UNIT;
     if (!$isRilObj(a) || a.k !== K_ARR || !$isRilObj(v) || v.k !== K_ARR) return $UNIT;
     const o = Math.max(0, Number(offset));
     for (let i = 0; i < v.e.length && o + i < a.e.length; i++) {
       a.e[o + i] = v.e[i]!;
     }
     return $UNIT;
+  },
+  sliceViewFromBytes(_rt: RilRuntime, bytesVal: RilValue): RilValue {
+    const b = $unwrapDraft(bytesVal);
+    if (!$isRilObj(b) || b.k !== K_BYTES) return bytesVal;
+    const raw = (b as RilBytes).b;
+    const view: RilSliceView = $mkView(
+      "bytes",
+      b,
+      0,
+      raw.length,
+      (idx) => BigInt(raw[idx]!),
+      () => {},
+    );
+    return view;
   },
 });

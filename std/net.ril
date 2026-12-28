@@ -10,7 +10,7 @@ use std/map
 use std/platform
 use std/prelude::clone
 use std/prim
-use std/prim::(Err, I32, MutByteSeq, Nat, None, Ok, Some, U16, U32, U62, U64)
+use std/prim::(Err, I32, Nat, None, Ok, Some, U8, U16, U32, U62, U64)
 use std/string
 use std/sys
 use std/time
@@ -303,9 +303,9 @@ pub fn unix_listen(path: str) @Unix -> !<UnixListener, Error> {
 }
 
 -- Reads up to `count` bytes from `stream` directly into `dst[off..]`.
-pub fn unix_read_into<B: MutByteSeq>(
+pub fn unix_read_into(
     ref stream: UnixStream,
-    mut dst: B,
+    mut dst: [n]U8,
     off |> U62 = 0,
     count |> U62 = 4611686018427387903,
 ) @Unix -> !<U62, Error> {
@@ -348,9 +348,9 @@ pub fn unix_into_fd(
 
 -- Reads up to `count` bytes from `stream` directly into `dst[off..]` (works over `[N]U8`,
 -- `[]U8`, and `Sys::Buffer<U8>`). Returns the byte count written (`0` on EOF).
-pub fn tcp_read_into<B: MutByteSeq>(
+pub fn tcp_read_into(
     ref stream: TcpStream,
-    mut dst: B,
+    mut dst: [n]U8,
     off |> U62 = 0,
     count |> U62 = 4611686018427387903,
 ) @Tcp -> !<U62, Error> {
