@@ -126,6 +126,8 @@ pub(super) struct FnCtx {
     pub(super) ctl_resume_proofs: HashMap<DefinitionId, CtlResumeProof>,
     pub(super) callback_param_sigs: HashMap<DefinitionId, (FileId, syntax::Signature)>,
     pub(super) draft_params: Vec<(DefinitionId, Ty)>,
+    pub(super) remaining_with_effects: Vec<String>,
+    pub(super) remaining_with_effect_vars: Vec<DefinitionId>,
 }
 
 /// Symbolic integer binding inside a type function evaluated over runtime/erased indices.

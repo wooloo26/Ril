@@ -472,18 +472,10 @@ impl Analyzer<'_> {
         inner.active_region = ctx.active_region;
         inner.via.clone_from(&ctx.via);
         inner.member_via = ctx.member_via;
-        inner.formals = if params.is_empty()
-            && self.ast(ctx.file).is_synthetic_span(node.span)
-            && let Ty::Callable(sig) = self.ty(node.span)
-            && !sig.parameters.is_empty()
-        {
-            vec![None; sig.parameters.len()]
-        } else {
-            params
-                .iter()
-                .map(|param| param.name.as_ref().map(|name| name.span))
-                .collect()
-        };
+        inner.formals = params
+            .iter()
+            .map(|param| param.name.as_ref().map(|name| name.span))
+            .collect();
         locals.enter_capture_storage(node.span, &inner.formals, |_| true);
         let consumed_decls: BTreeSet<Span> = self
             .program

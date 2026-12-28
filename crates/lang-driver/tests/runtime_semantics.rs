@@ -67,7 +67,7 @@ fn work(fail: bool) @Log -> () {
 }
 
 fn main() @io -> () {
-    with Io::host
+    with Io::host()
     with Log::tag = \-> "outer"
     with Log::emit = \msg -> Io::println(msg)
     work(false)
@@ -97,7 +97,7 @@ use std/panic
 type Box = .{ x: int }
 
 fn main() @io -> () {
-    with Io::host
+    with Io::host()
     let base = Box.{ x: 10 }
     let res = Panic::recover(\-> {
         derive base {
@@ -134,7 +134,7 @@ fn main() @io -> () {
     let mut counter = Counter.{ n: 5 }
     counter.n += 1
     let sum = call_twice(\-> read_n())
-    with Io::host
+    with Io::host()
     Io::println(String::repr(p.x + p.y + sum))
     where
         fn read_n() &up(ref counter) -> int {
@@ -150,7 +150,7 @@ fn b4_closure_captures_destructured_var_bindings() -> Result<(), String> {
     let source = r#"
 use std/io
 fn main() @io -> () {
-    with Io::host
+    with Io::host()
     let (var a, _) = (1, 2)
     let ^mut inc_a = \-> {
         a += 5
@@ -179,7 +179,7 @@ fn b5_eight_arg_closure_does_not_root_raw_arity_or_code_address() -> Result<(), 
     let source = r#"
 use std/io
 fn main() @io -> () {
-    with Io::host
+    with Io::host()
     let add8 = \a: int, b: int, c: int, d: int, e: int, f: int, g: int, h: int ->
         a + b + c + d + e + f + g + h
     Io::println(String::repr(add8(1, 2, 3, 4, 5, 6, 7, 8)))
@@ -198,7 +198,7 @@ eff Stop {
 }
 
 fn main() @io -> () {
-    with Io::host
+    with Io::host()
     let acc = recur 0..100 as i..end, 0 as acc {
         if i < end {
             var cleaned = 0
@@ -361,7 +361,7 @@ fn derive_with_specialized_ctl_and_abort(base: Cell) -> (int, int) {
 }
 
 fn main() @io -> () {
-    with Io::host
+    with Io::host()
     let xs = [10, 20, 42, 5]
     let sum = sum_combinators(xs)
     let mut log1: []str = []
@@ -623,7 +623,7 @@ fn run_escaping(flag: bool) -> int {
 }
 
 fn main() @io -> () {
-    with Io::host
+    with Io::host()
     let a = run_direct(5)
     let b = run_record(6)
     let c = run_multi_env(4, 3)

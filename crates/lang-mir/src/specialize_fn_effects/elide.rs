@@ -237,7 +237,12 @@ fn elide_dead_frames_in_function(func: &mut Function, summary: &EffectSummary) -
                             | RuntimeOp::PerformCtl
                             | RuntimeOp::PerformCtl0
                             | RuntimeOp::PerformCtl1
-                            | RuntimeOp::PerformCtl2,
+                            | RuntimeOp::PerformCtl2
+                            | RuntimeOp::ParJoin
+                            | RuntimeOp::ConcSpawn
+                            | RuntimeOp::ConcRace
+                            | RuntimeOp::ConcRaceAny
+                            | RuntimeOp::ConcBlocking,
                         )
                         | Target::Indirect { .. } => {
                             safe = false;

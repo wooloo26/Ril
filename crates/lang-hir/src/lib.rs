@@ -1470,6 +1470,17 @@ impl Program {
         })
     }
 
+    pub fn is_with_fn(&self, id: DefinitionId) -> bool {
+        let def = self.definition(id);
+        let Some(stmt) = def.stmt else {
+            return false;
+        };
+        matches!(
+            &self.file(def.name.span.file).ast.stmt(stmt).value.kind,
+            StmtKind::Function(fun) if fun.is_with
+        )
+    }
+
     fn namespace(&self, target: Target) -> Option<ScopeId> {
         match target {
             Target::Module(scope) | Target::TypeAndModule(_, scope) => Some(scope),

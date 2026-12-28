@@ -102,7 +102,7 @@ fn describe_mode<T |> Meta::SumTarget>(m: T) -> str {
 
 -- lint: allow(unhandled_panic_in_main) -- example self-verification assertions
 fn main() @io -> () {
-    with Io::host
+    with Io::host()
     Testing::assert(String::contains(TYPE_NAME, "ServiceConfig"))
     Testing::assert(len(FIELD_KEYS) == 4)
     Testing::assert(HAS_PORT_DEFAULT)

@@ -277,7 +277,7 @@ impl Analyzer<'_> {
     }
 
     pub(super) fn scan_body_flags(&self, file: FileId, body: ExprId) -> (bool, bool) {
-        use lang_syntax::visit::{AstVisitor, WithExprMode, walk_expr};
+        use lang_syntax::visit::{AstVisitor, walk_expr};
 
         struct BodyFlagsScanner {
             holes: bool,
@@ -285,10 +285,6 @@ impl Analyzer<'_> {
         }
 
         impl<'ast> AstVisitor<'ast> for BodyFlagsScanner {
-            fn with_expr_mode(&self) -> WithExprMode {
-                WithExprMode::Desugared
-            }
-
             fn visit_ty(&mut self, _ast: &'ast Ast, _id: lang_syntax::syntax::TypeId) {}
 
             fn visit_expr(&mut self, ast: &'ast Ast, id: ExprId) {

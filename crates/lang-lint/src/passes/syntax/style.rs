@@ -221,7 +221,10 @@ pub(super) fn walk_stmt(
             }
         }
         StmtKind::Import(imp) => {
+            let is_local_reexport =
+                imp.file.is_none() && stmt.visibility != lang_syntax::syntax::Visibility::Private;
             if is_module_level
+                && !is_local_reexport
                 && matches!(imp.target, ImportTarget::Glob)
                 && ctx.may_fire(&registry::GLOB_IMPORT)
             {
@@ -298,8 +301,11 @@ pub(super) fn walk_stmt(
                 walk_expr(ctx, env, h.value, nesting);
             }
         }
-        StmtKind::WithExpr { expr, .. } => {
-            walk_expr(ctx, env, *expr, nesting);
+        StmtKind::WithCall { call, binding } => {
+            walk_expr(ctx, env, *call, nesting);
+            if let Some(pat) = binding {
+                walk_pattern(ctx, file_id, ast, src, *pat);
+            }
         }
         StmtKind::Expr(e) => {
             walk_expr(ctx, env, *e, nesting);

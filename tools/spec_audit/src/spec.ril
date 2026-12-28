@@ -185,6 +185,7 @@ pub fn audit_std_docs(path: str, src: str) -> new []str {
             recur(li + 1, prev_is_doc, if next_depth > 0 { next_depth } else { 0 })
         }
         let is_pub_decl = String::starts_with(trimmed, "pub fn ") ||
+            String::starts_with(trimmed, "pub with fn ") ||
             String::starts_with(trimmed, "pub meta fn ") ||
             String::starts_with(trimmed, "pub type ") ||
             String::starts_with(trimmed, "pub linear ") ||

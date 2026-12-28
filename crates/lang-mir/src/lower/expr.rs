@@ -945,63 +945,241 @@ impl<'a> Builder<'_, 'a> {
                 Ok(self.unit())
             }
             TirStmt::With(handlers) => {
-                if let [handler] = handlers.as_slice() {
-                    if let Some(ops) = self
-                        .global
-                        .typed
-                        .whole_effect_evidence(handler.op_span, &self.types)
-                    {
-                        match ops.as_slice() {
-                            [] => {
-                                let _ = self.expr(handler.value)?;
-                            }
-                            [(op_name, op_label)] => {
-                                let rec_ty = self
-                                    .tir()
-                                    .expr(handler.value)
-                                    .ty
-                                    .as_ref()
-                                    .map(|ty| self.concrete(ty));
-                                let rec_val = self.expr(handler.value)?;
-                                let op_id = self.global.effect_op_id(op_label);
-                                let key = self.instruction(Instruction::RawU64(op_id));
-                                let field_val =
-                                    self.read_record_field(rec_val, rec_ty.as_ref(), op_name);
-                                self.runtime(RuntimeOp::HandlerPushFn, vec![key, field_val]);
-                                self.scopes.push(ScopeAction::PopHandler);
-                            }
-                            _ => {
-                                let entries = self.runtime(RuntimeOp::ArrayNew, Vec::new());
-                                self.append_whole_effect_entries(handler, entries, true)?;
-                                self.runtime(RuntimeOp::HandlerPushFnFrame, vec![entries]);
-                                self.scopes.push(ScopeAction::PopHandler);
-                            }
-                        }
-                        return Ok(self.unit());
-                    }
-                    let operation = handler
-                        .op_def
-                        .ok_or_else(|| self.unsupported(node.span, "unresolved handler"))?;
-                    let label = self
-                        .global
-                        .typed
-                        .operation_evidence(operation, handler.op_span, &self.types)
-                        .ok_or_else(|| self.unsupported(node.span, "invalid handler operation"))?;
-                    let op_id = self.global.effect_op_id(&label);
-                    let key = self.instruction(Instruction::RawU64(op_id));
-                    let value = self.expr(handler.value)?;
-                    self.runtime(RuntimeOp::HandlerPushFn, vec![key, value]);
-                    self.scopes.push(ScopeAction::PopHandler);
-                    return Ok(self.unit());
-                }
-                if let Some(entries) = self.encode_fn_frame(handlers, node.span)? {
-                    self.runtime(RuntimeOp::HandlerPushFnFrame, vec![entries]);
-                    self.scopes.push(ScopeAction::PopHandler);
-                }
+                self.lower_with_fn_frame(handlers, node.span)?;
                 Ok(self.unit())
+            }
+            TirStmt::WithCall {
+                callee,
+                call_span,
+                args,
+                try_span,
+                binding,
+                ..
+            } => {
+                let args = args.clone();
+                self.lower_with_call(*callee, *call_span, &args, *try_span, *binding, node.span)
             }
             TirStmt::Noop => Ok(self.unit()),
         }
+    }
+
+    pub(super) fn lower_with_fn_frame(
+        &mut self,
+        handlers: &[lang_ty::tir::TirHandler],
+        span: Span,
+    ) -> Result<()> {
+        if let [handler] = handlers
+            && !handler.is_ctl
+        {
+            if let Some(ops) = self
+                .global
+                .typed
+                .whole_effect_evidence(handler.op_span, &self.types)
+            {
+                match ops.as_slice() {
+                    [] => {
+                        let _ = self.expr(handler.value)?;
+                    }
+                    [(op_name, op_label)] => {
+                        let rec_ty = self
+                            .tir()
+                            .expr(handler.value)
+                            .ty
+                            .as_ref()
+                            .map(|ty| self.concrete(ty));
+                        let rec_val = self.expr(handler.value)?;
+                        let op_id = self.global.effect_op_id(op_label);
+                        let key = self.instruction(Instruction::RawU64(op_id));
+                        let field_val = self.read_record_field(rec_val, rec_ty.as_ref(), op_name);
+                        let push_blk = self.current;
+                        self.runtime(RuntimeOp::HandlerPushFn, vec![key, field_val]);
+                        self.scopes.push(ScopeAction::PopHandler(push_blk));
+                    }
+                    _ => {
+                        let entries = self.runtime(RuntimeOp::ArrayNew, Vec::new());
+                        self.append_whole_effect_entries(handler, entries, false)?;
+                        let push_blk = self.current;
+                        self.runtime(RuntimeOp::HandlerPushFnFrame, vec![entries]);
+                        self.scopes.push(ScopeAction::PopHandler(push_blk));
+                    }
+                }
+                return Ok(());
+            }
+            let operation = handler
+                .op_def
+                .ok_or_else(|| self.unsupported(span, "unresolved handler"))?;
+            let label = self
+                .global
+                .typed
+                .operation_evidence(operation, handler.op_span, &self.types)
+                .ok_or_else(|| self.unsupported(span, "invalid handler operation"))?;
+            let op_id = self.global.effect_op_id(&label);
+            let key = self.instruction(Instruction::RawU64(op_id));
+            let value = self.expr(handler.value)?;
+            let push_blk = self.current;
+            self.runtime(RuntimeOp::HandlerPushFn, vec![key, value]);
+            self.scopes.push(ScopeAction::PopHandler(push_blk));
+            return Ok(());
+        }
+        if let Some(entries) = self.encode_fn_frame(handlers, span)? {
+            let push_blk = self.current;
+            self.runtime(RuntimeOp::HandlerPushFnFrame, vec![entries]);
+            self.scopes.push(ScopeAction::PopHandler(push_blk));
+        }
+        Ok(())
+    }
+
+    fn lower_with_call(
+        &mut self,
+        callee: DefinitionId,
+        call_span: Span,
+        args: &[lang_ty::tir::TirArg],
+        try_span: Option<Span>,
+        binding: Option<TirPatId>,
+        stmt_span: Span,
+    ) -> Result<Register> {
+        let function = self
+            .global
+            .declaration(callee)
+            .ok_or_else(|| self.unsupported(stmt_span, "missing with fn declaration"))?;
+        let params = function.params.clone();
+        let body_expr = function
+            .body
+            .ok_or_else(|| self.unsupported(stmt_span, "with fn has no body"))?;
+        let metadata = self
+            .global
+            .typed
+            .static_arguments(call_span, &self.statics, &self.types)?;
+        let arg_values = self.arguments(&params, args, &metadata, call_span)?;
+        self.disarm_consumed_args(args);
+        let (callee_types, callee_statics) = self.project_callee_env(callee, call_span, metadata);
+
+        let entry_scope_depth = self.scopes.len();
+        let saved_locals = self.locals.clone();
+        let saved_types = std::mem::replace(&mut self.types, callee_types);
+        let saved_statics = std::mem::replace(&mut self.statics, callee_statics);
+        let saved_inline_return = self.inline_return.take();
+
+        let mut val_iter = arg_values.into_iter();
+        for param in &params {
+            if param.is_meta {
+                continue;
+            }
+            if let Some(val) = val_iter.next() {
+                if let Some(pat) = param.pattern {
+                    self.bind(pat, val)?;
+                } else if let Some(def) = param.def {
+                    self.bind_param_def(def, val);
+                }
+            }
+        }
+
+        let end = self.block(1);
+        let early_try = try_span.map(|_| self.block(1));
+
+        let lower_res: Result<()> = (|| {
+            if let TirExpr::Block { stmts, .. } = &self.tir().expr(body_expr).kind {
+                let stmts = stmts.clone();
+                let last_scope_idx = stmts.iter().rposition(|&sid| {
+                    matches!(
+                        self.tir().stmt(sid).kind,
+                        TirStmt::Defer { .. } | TirStmt::With(_) | TirStmt::WithCall { .. }
+                    )
+                });
+                let mut result = self.unit();
+                for (idx, &stmt_id) in stmts.iter().enumerate() {
+                    if self.current.is_none() {
+                        break;
+                    }
+                    let before_last_scope = last_scope_idx.is_some_and(|last| idx < last);
+                    if before_last_scope && let Some(early_block) = early_try {
+                        self.inline_return = Some((early_block, entry_scope_depth, Vec::new()));
+                    } else {
+                        self.inline_return = Some((end, self.scopes.len(), Vec::new()));
+                    }
+                    let stmt_node = self.tir().stmt(stmt_id);
+                    result = match &stmt_node.kind {
+                        TirStmt::With(handlers) => {
+                            let handlers = handlers.clone();
+                            self.lower_with_fn_frame(&handlers, stmt_node.span)?;
+                            self.unit()
+                        }
+                        _ => self.statement(stmt_id)?,
+                    };
+                }
+                if self.current.is_some() {
+                    if let Some(&last_stmt) = stmts.last()
+                        && let TirStmt::Expr(tail_expr) = self.tir().stmt(last_stmt).kind
+                    {
+                        self.disarm_consumed_expr(tail_expr);
+                    }
+                    self.terminate(Terminator::Jump(end, vec![result]));
+                }
+            } else {
+                self.inline_return = Some((end, self.scopes.len(), Vec::new()));
+                let result = self.expr(body_expr)?;
+                if self.current.is_some() {
+                    self.disarm_consumed_expr(body_expr);
+                    self.terminate(Terminator::Jump(end, vec![result]));
+                }
+            }
+            Ok(())
+        })();
+
+        self.locals = saved_locals;
+        self.types = saved_types;
+        self.statics = saved_statics;
+        self.inline_return = saved_inline_return;
+        lower_res?;
+
+        if let (Some(early_block), Some(_)) = (early_try, try_span) {
+            let early_used = self.function.blocks.iter().any(|b| {
+                b.terminator
+                    .as_ref()
+                    .is_some_and(|t| t.successors().contains(&early_block))
+            });
+            if early_used {
+                let post_scopes = self.scopes.clone();
+                self.scopes.truncate(entry_scope_depth);
+                self.current = Some(early_block);
+                let early_val = self
+                    .params(early_block)
+                    .first()
+                    .copied()
+                    .unwrap_or_else(|| self.unit());
+                let _ = self.propagate(early_val)?;
+                if self.current.is_some() {
+                    self.terminate(Terminator::Unreachable);
+                }
+                self.scopes = post_scopes;
+            }
+        }
+
+        let end_used = self.function.blocks.iter().any(|b| {
+            b.terminator
+                .as_ref()
+                .is_some_and(|t| t.successors().contains(&end))
+        });
+        if !end_used {
+            self.current = None;
+            return Ok(self.unit());
+        }
+
+        self.current = Some(end);
+        let mut ret_reg = self
+            .params(end)
+            .first()
+            .copied()
+            .unwrap_or_else(|| self.unit());
+        if try_span.is_some() {
+            ret_reg = self.propagate(ret_reg)?;
+        }
+        if self.current.is_some()
+            && let Some(pat) = binding
+        {
+            self.bind(pat, ret_reg)?;
+        }
+        Ok(self.unit())
     }
 
     pub(super) fn defaults(

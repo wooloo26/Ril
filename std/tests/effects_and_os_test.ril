@@ -84,7 +84,7 @@ fn direct_record_handler_constructors_compose_without_nesting() -> !<(), str> {
 meta(Test, tag("effects"))
 fn pure_fake_process_and_sleep_run_without_io() -> () {
     with Time::sim(1000)
-    with Process::fake(
+    Process::fake(
         \cmd ->
             Ok(Process::Output::(.{
                 status: 0,
@@ -93,34 +93,36 @@ fn pure_fake_process_and_sleep_run_without_io() -> () {
                 stdout: String::encode_utf8("ran:{cmd.program}"),
                 stderr: bytes"",
             })),
+        \-> {
+            Time::sleep_ms(5000)
+            eq(Time::now_ms(), 6000)
+            let mut cleaned: []int = []
+            let res = Time::sleep_budget(100, \-> {
+                defer Array::push(mut cleaned, 1)
+                Time::sleep_ms(40)
+                Time::sleep_ms(80)
+                7
+            })
+            match res {
+                Time::Timeout::TimedOut -> ()
+                Time::Timeout::Completed(_) -> fail("expected timeout")
+            }
+            eq(len(ref cleaned), 1)
+            eq(cleaned?[0], Some(1))
+            eq(Time::now_ms(), 6100)
+            let ok_res = Time::sleep_budget(100, \-> {
+                Time::sleep_ms(30)
+                42
+            })
+            match ok_res {
+                Time::Timeout::Completed(v) -> eq(v, 42)
+                Time::Timeout::TimedOut -> fail("expected completed")
+            }
+            let out = ok(Process::run_args("demo", ["--fast"]))
+            eq(Process::is_ok(out), true)
+            eq(Process::stdout_text(out), "ran:demo")
+        },
     )
-    Time::sleep_ms(5000)
-    eq(Time::now_ms(), 6000)
-    let mut cleaned: []int = []
-    let res = Time::sleep_budget(100, \-> {
-        defer Array::push(mut cleaned, 1)
-        Time::sleep_ms(40)
-        Time::sleep_ms(80)
-        7
-    })
-    match res {
-        Time::Timeout::TimedOut -> ()
-        Time::Timeout::Completed(_) -> fail("expected timeout")
-    }
-    eq(len(ref cleaned), 1)
-    eq(cleaned?[0], Some(1))
-    eq(Time::now_ms(), 6100)
-    let ok_res = Time::sleep_budget(100, \-> {
-        Time::sleep_ms(30)
-        42
-    })
-    match ok_res {
-        Time::Timeout::Completed(v) -> eq(v, 42)
-        Time::Timeout::TimedOut -> fail("expected completed")
-    }
-    let out = ok(Process::run_args("demo", ["--fast"]))
-    eq(Process::is_ok(out), true)
-    eq(Process::stdout_text(out), "ran:demo")
 }
 
 meta(Test)
@@ -149,7 +151,7 @@ fn temp_dir_and_process_io_integration() @io -> !<(), str> {
     let td = Fs::temp_dir("std_fs_test_")?
     defer Fs::cleanup_temp_dir(td)
     let root = Fs::temp_dir_path(ref td)
-    with Os::host
+    with Os::host()
     let file = Path::join(root, "note.txt")
     Fs::write_text(file, "hello-fs")?
     eq(Fs::read_text(file)?, "hello-fs")
@@ -191,16 +193,18 @@ fn fs_atomic_ota_symlinks_and_seeded_entropy_pure() -> !<(), str> {
     eq(final_files?["/ota/v2/bin"], Some(bytes"v2_payload"))
 
     -- 2. Deterministic `Crypto::seeded_entropy` (zero `@io`, identical across runs).
-    let (a1, u1) = Crypto::seeded_entropy(0xDEADBEEF, \-> {
+    let (a1, u1) = {
+        with Crypto::seeded_entropy(0xDEADBEEF)
         let b = Crypto::random_bytes(16)?
         let u = Crypto::random_u64()?
-        Ok(b, u)
-    })?
-    let (a2, u2) = Crypto::seeded_entropy(0xDEADBEEF, \-> {
+        (b, u)
+    }
+    let (a2, u2) = {
+        with Crypto::seeded_entropy(0xDEADBEEF)
         let b = Crypto::random_bytes(16)?
         let u = Crypto::random_u64()?
-        Ok(b, u)
-    })?
+        (b, u)
+    }
     eq(len(a1), 16)
     eq(a1, a2)
     eq(u1, u2)

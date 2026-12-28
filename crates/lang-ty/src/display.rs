@@ -119,7 +119,9 @@ impl fmt::Display for Display<'_> {
                 write!(f, "{}]", show(&member.ty))
             }
             Ty::Callable(call) => {
-                if call.is_linear {
+                if call.is_with {
+                    f.write_str("with fn(")?;
+                } else if call.is_linear {
                     f.write_str("linear fn(")?;
                 } else {
                     f.write_str("fn(")?;
@@ -149,6 +151,25 @@ impl fmt::Display for Display<'_> {
                     f.write_str(" @&")?;
                 } else if call.open_effects {
                     f.write_str(" @..")?;
+                }
+                if !call.with_effects.is_empty() || !call.with_effect_vars.is_empty() {
+                    f.write_str(" @with(")?;
+                    let mut first = true;
+                    for eff in &call.with_effects {
+                        if !first {
+                            f.write_str(", ")?;
+                        }
+                        first = false;
+                        f.write_str(eff)?;
+                    }
+                    for &var in &call.with_effect_vars {
+                        if !first {
+                            f.write_str(", ")?;
+                        }
+                        first = false;
+                        f.write_str(&self.hir.definition(var).name.value)?;
+                    }
+                    f.write_str(")")?;
                 }
                 if call.has_any_forbid() {
                     f.write_str(" @no(")?;

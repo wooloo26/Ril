@@ -33,7 +33,7 @@ fn fix_converges_missing_stdlib_import_and_multihop_io_chain() -> Result<(), Str
         "    leaf(msg)\n",
         "}\n\n",
         "fn main() -> () {\n",
-        "    with Io::host\n",
+        "    with Io::host()\n",
         "    mid(\"hello\")\n",
         "}\n",
     );

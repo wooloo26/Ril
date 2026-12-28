@@ -12,7 +12,6 @@ pub type AstLen(.{
     patterns: int,
     statements: int,
     grouped: int,
-    synthetic: int,
 })
 
 -- Arena-allocated syntax tree for a single Ril source file (`sub`-sealed for encapsulated mutation).
@@ -22,7 +21,6 @@ pub type Ast sub (.{
     mut patterns: []Spanned<Pattern>,
     mut statements: []Spanned<Stmt>,
     mut grouped: []int,
-    mut synthetic: []int,
     mut items: []StmtId,
 })
 
@@ -34,12 +32,11 @@ pub fn empty() -> new Ast {
         patterns: [],
         statements: [],
         grouped: [],
-        synthetic: [],
         items: [],
     })
 }
 
--- Returns a detached shallow snapshot of `ast` (copies the 7 node-ID arrays, not node payloads).
+-- Returns a detached shallow snapshot of `ast` (copies the 6 node-ID arrays, not node payloads).
 pub fn snapshot(ref ast: Ast) -> new Ast {
     Ast::(.{
         exprs: ast._.exprs[0..len(ref ast._.exprs)],
@@ -47,7 +44,6 @@ pub fn snapshot(ref ast: Ast) -> new Ast {
         patterns: ast._.patterns[0..len(ref ast._.patterns)],
         statements: ast._.statements[0..len(ref ast._.statements)],
         grouped: ast._.grouped[0..len(ref ast._.grouped)],
-        synthetic: ast._.synthetic[0..len(ref ast._.synthetic)],
         items: ast._.items[0..len(ref ast._.items)],
     })
 }
@@ -75,7 +71,6 @@ pub fn snapshot_len(via ast: Ast) -> AstLen {
         patterns: len(ref ast._.patterns),
         statements: len(ref ast._.statements),
         grouped: len(ref ast._.grouped),
-        synthetic: len(ref ast._.synthetic),
     })
 }
 
@@ -96,7 +91,6 @@ pub fn truncate(mut ast: Ast, saved: AstLen) -> () {
     pop_to(mut ast._.patterns, saved.patterns)
     pop_to(mut ast._.statements, saved.statements)
     pop_to(mut ast._.grouped, saved.grouped)
-    pop_to(mut ast._.synthetic, saved.synthetic)
 }
 
 -- Allocates a new expression node and returns its `ExprId`.
@@ -187,22 +181,6 @@ pub fn add_group(mut ast: Ast, span: Span, inner: ExprId) -> ExprId {
 pub fn is_grouped(via ast: Ast, id: ExprId) -> bool {
     let target = id._
     Array::any(ref ast._.grouped, \g -> g == target)
-}
-
--- Marks `id` as compiler-synthesized (e.g. desugared `with` body).
-pub fn mark_synthetic(mut ast: Ast, id: ExprId) -> () {
-    Array::push(mut ast._.synthetic, id._)
-}
-
--- Reports whether `id` was synthesized.
-pub fn is_synthetic(via ast: Ast, id: ExprId) -> bool {
-    let target = id._
-    Array::any(ref ast._.synthetic, \s -> s == target)
-}
-
--- Reports whether any synthetic expression has span `sp`.
-pub fn is_synthetic_span(via ast: Ast, sp: Span) -> bool {
-    Array::any(ref ast._.synthetic, \s -> expr(ast, ExprId::(s)).span == sp)
 }
 
 -- Returns the span of a `RefinementPred`.

@@ -80,9 +80,8 @@ impl TypedProgram {
                         self.scan_expr_for_stack_arrays(file, handler.value, out);
                     }
                 }
-                StmtKind::WithExpr { desugared, .. } => {
-                    self.scan_expr_for_stack_arrays(file, *desugared, out);
-                    break;
+                StmtKind::WithCall { call, .. } => {
+                    self.scan_expr_for_stack_arrays(file, *call, out);
                 }
                 StmtKind::ForeignUse { .. }
                 | StmtKind::Type(_)
@@ -365,11 +364,10 @@ impl TypedProgram {
                         }
                     }
                 }
-                StmtKind::WithExpr { desugared, .. } => {
-                    if !self.expr_stays_local(ast, *desugared, aliases, tail_escapes) {
+                StmtKind::WithCall { call, .. } => {
+                    if !self.expr_stays_local(ast, *call, aliases, true) {
                         return false;
                     }
-                    break;
                 }
                 StmtKind::Function(_)
                 | StmtKind::Sub { .. }
@@ -391,20 +389,6 @@ impl TypedProgram {
         expr_id: ExprId,
         aliases: &HashSet<DefinitionId>,
     ) -> bool {
-        if ast.is_synthetic(expr_id) {
-            return match &ast.expr(expr_id).value {
-                Expr::Closure { body, .. } => self.expr_mentions_any(ast, *body, aliases),
-                Expr::Block {
-                    statements,
-                    helpers,
-                } => statements.iter().chain(helpers).any(|&s| {
-                    self.hir
-                        .references_within(ast.stmt(s).span)
-                        .any(|(_, def_id)| aliases.contains(&def_id))
-                }),
-                _ => false,
-            };
-        }
         let span = ast.expr(expr_id).span;
         self.hir
             .references_within(span)

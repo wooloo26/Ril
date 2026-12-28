@@ -22,6 +22,18 @@ impl<'a> Collector<'a> {
         block_span: Span,
         all_fns: &mut Vec<DefinitionId>,
     ) {
+        self.walk_block_impl(ctx, statements, helpers, block_span, all_fns, None);
+    }
+
+    pub(super) fn walk_block_impl(
+        &mut self,
+        ctx: &mut WalkCtx,
+        statements: &[StmtId],
+        helpers: &[StmtId],
+        block_span: Span,
+        all_fns: &mut Vec<DefinitionId>,
+        capture_handlers: Option<&mut Vec<crate::behavior::HandlerBinding>>,
+    ) {
         self.walk_items(ctx.file, helpers, ctx.user_file, None, all_fns);
         let saved_post_defers = ctx.active_post_defers.len();
         let saved_handlers = ctx.handlers.len();
@@ -173,13 +185,57 @@ impl<'a> Collector<'a> {
                 }
                 StmtKind::With(handlers) => {
                     let scope = Span::new(ctx.file, stmt_span.start, block_span.end);
+                    let in_with_fn_root = capture_handlers.is_some();
                     for handler in handlers {
-                        self.register_handler(ctx, handler, stmt_span, scope, all_fns);
+                        self.register_handler(
+                            ctx,
+                            handler,
+                            stmt_span,
+                            scope,
+                            in_with_fn_root,
+                            all_fns,
+                        );
                     }
                 }
-                StmtKind::WithExpr { desugared, .. } => {
-                    self.walk_expr(ctx, *desugared, all_fns);
-                    break;
+                StmtKind::WithCall { call, .. } => {
+                    self.walk_expr(ctx, *call, all_fns);
+                    let ast = self.ast(ctx.file);
+                    let target_call = match &ast.expr(*call).value {
+                        Expr::Unary { op, value } if op.value == "?" => *value,
+                        _ => *call,
+                    };
+                    let target_span = ast.expr(target_call).span;
+                    let callee_def = match &ast.expr(target_call).value {
+                        Expr::Call { callee, .. } => match &ast.expr(*callee).value {
+                            Expr::Path(p) => self.resolve_def(p.span),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    if let Some(effects) = self
+                        .program
+                        .effects
+                        .with_call_effects
+                        .get(&target_span)
+                        .cloned()
+                    {
+                        for eff in effects {
+                            if let Some(eff_def) = self.program.effect_definition(&eff) {
+                                let eff_short =
+                                    self.program.hir.definition(eff_def).name.value.clone();
+                                for op_id in self.program.hir.effect_operations(eff_def) {
+                                    let op_short = &self.program.hir.definition(op_id).name.value;
+                                    let is_ctl = self.program.hir.is_ctl_operation(op_id);
+                                    let handler_key = HandlerKey {
+                                        is_ctl,
+                                        op: format!("{eff_short}::{op_short}"),
+                                    };
+                                    let op_owner = callee_def.map(|d| Owner::WithOp(d, op_id));
+                                    ctx.handlers.push((handler_key, stmt_span, op_owner));
+                                }
+                            }
+                        }
+                    }
                 }
                 StmtKind::Expr(expr) => {
                     self.walk_expr(ctx, *expr, all_fns);
@@ -193,11 +249,32 @@ impl<'a> Collector<'a> {
             }
         }
 
+        if let Some(out) = capture_handlers
+            && let Some(added) = ctx.handlers.get(saved_handlers..)
+        {
+            out.extend(added.iter().cloned());
+        }
         ctx.active_post_defers.truncate(saved_post_defers);
         ctx.handlers.truncate(saved_handlers);
         ctx.local_closures = saved_closures;
         ctx.local_record_fields = saved_record_fields;
         ctx.non_zero_locals = saved_non_zero;
+    }
+
+    fn is_exported_with_effect(
+        &self,
+        enclosing: Option<DefinitionId>,
+        eff_def: DefinitionId,
+    ) -> bool {
+        let Some(fn_id) = enclosing else {
+            return false;
+        };
+        let Some(call) = self.program.callables.get(&fn_id) else {
+            return false;
+        };
+        call.with_effects
+            .iter()
+            .any(|eff| self.program.effect_definition(eff) == Some(eff_def))
     }
 
     pub(super) fn register_handler(
@@ -206,6 +283,7 @@ impl<'a> Collector<'a> {
         handler: &Handler,
         with_span: Span,
         scope: Span,
+        in_with_fn_root: bool,
         all_fns: &mut Vec<DefinitionId>,
     ) {
         if handler.is_ctl {
@@ -233,17 +311,6 @@ impl<'a> Collector<'a> {
             )
         {
             let fields = self.inline_record_field_owners(ctx, handler.value);
-            if ctx.user_file {
-                let handler_span = self.ast(ctx.file).expr(handler.value).span;
-                let eff_name = self.program.hir.definition(eff_def).name.value.clone();
-                self.with_sites.push(WithSiteFact {
-                    span: with_span,
-                    enclosing: ctx.enclosing_fn,
-                    op: eff_name,
-                    scope,
-                    handler_span,
-                });
-            }
             let op_ids: Vec<DefinitionId> = if let Some(recorded) = self
                 .program
                 .effects
@@ -259,6 +326,23 @@ impl<'a> Collector<'a> {
             } else {
                 Vec::new()
             };
+            let exported = in_with_fn_root
+                && (self.is_exported_with_effect(ctx.enclosing_fn, eff_def)
+                    || op_ids.iter().any(|&op_id| {
+                        let orig = self.program.hir.operation_effect(op_id).unwrap_or(eff_def);
+                        self.is_exported_with_effect(ctx.enclosing_fn, orig)
+                    }));
+            if ctx.user_file && !exported {
+                let handler_span = self.ast(ctx.file).expr(handler.value).span;
+                let eff_name = self.program.hir.definition(eff_def).name.value.clone();
+                self.with_sites.push(WithSiteFact {
+                    span: with_span,
+                    enclosing: ctx.enclosing_fn,
+                    op: eff_name,
+                    scope,
+                    handler_span,
+                });
+            }
             for op_id in op_ids {
                 let op_short = &self.program.hir.definition(op_id).name.value;
                 let orig_eff_id = self.program.hir.operation_effect(op_id).unwrap_or(eff_def);
@@ -326,7 +410,14 @@ impl<'a> Collector<'a> {
                 }
             }
         }
-        if ctx.user_file {
+        let exported = in_with_fn_root
+            && resolved_op.is_some_and(|op_id| {
+                self.program
+                    .hir
+                    .operation_effect(op_id)
+                    .is_some_and(|eff_def| self.is_exported_with_effect(ctx.enclosing_fn, eff_def))
+            });
+        if ctx.user_file && !exported {
             self.with_sites.push(WithSiteFact {
                 span: with_span,
                 enclosing: ctx.enclosing_fn,
@@ -602,7 +693,7 @@ fn stmt_contains_transfer(ast: &Ast, stmt_id: StmtId) -> bool {
         StmtKind::With(handlers) => handlers
             .iter()
             .any(|h| expr_contains_transfer(ast, h.value)),
-        StmtKind::WithExpr { desugared, .. } => expr_contains_transfer(ast, *desugared),
+        StmtKind::WithCall { call, .. } => expr_contains_transfer(ast, *call),
     }
 }
 

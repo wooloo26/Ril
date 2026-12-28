@@ -450,6 +450,12 @@ impl Analyzer<'_> {
         prior_holds: usize,
         exiting_function: bool,
     ) {
+        if exiting_function
+            && ctx.is_with_fn
+            && matches!(ctx.expected, Mode::Mut | Mode::Ref | Mode::Shared)
+        {
+            return;
+        }
         if self.can_promote_exit_local(
             ctx,
             ledger,
@@ -529,13 +535,6 @@ impl Analyzer<'_> {
                         )
                     {
                         first_ctl_span = Some(ast.stmt(item).span);
-                    }
-                    if let StmtKind::WithExpr { desugared, .. } = ast.stmt(item).value.kind {
-                        result = self.eval_exit_expr(&mut local_ctx, ledger, desugared, exit);
-                        if self.ty(ast.expr(desugared).span) == &Ty::Never {
-                            local_ctx.reachable = false;
-                        }
-                        break;
                     }
                     if is_tail && let StmtKind::Expr(tail_expr) = ast.stmt(item).value.kind {
                         result = self.eval_exit_expr(&mut local_ctx, ledger, tail_expr, exit);
@@ -1202,7 +1201,9 @@ impl Analyzer<'_> {
         if value.creates_environment() {
             self.seed(ctx, Obligation::Capture);
         }
-        if value.returns_call_scoped_writer(ctx.expected) {
+        if !(ctx.is_with_fn && matches!(ctx.expected, Mode::Mut | Mode::Ref | Mode::Shared))
+            && value.returns_call_scoped_writer(ctx.expected)
+        {
             self.error(
                 Code::E0528,
                 span,
@@ -1233,6 +1234,32 @@ impl Analyzer<'_> {
                     self.error(Code::E0546, span, "return does not have new qualification");
                 } else if value.trivially_fresh {
                     value.promote_trivially_fresh();
+                }
+            }
+            Mode::Mut if ctx.is_with_fn => {
+                if !value.writers() && !value.requires_new && !value.trivially_fresh {
+                    self.error(Code::E0520, span, "mut return requires a writable source");
+                } else {
+                    for dep in value.root_dependencies() {
+                        self.seed(ctx, Obligation::Write(dep));
+                    }
+                }
+            }
+            Mode::Ref | Mode::Shared if ctx.is_with_fn && ctx.returns.is_empty() => {
+                if value.roots.is_empty() {
+                    self.error(
+                        Code::E0545,
+                        span,
+                        "return has no live source for declared return mode",
+                    );
+                } else if ctx.expected == Mode::Shared
+                    && value.roots.iter().any(|root| root.mode != Access::Shared)
+                {
+                    self.error(
+                        Code::E0528,
+                        span,
+                        "shared return requires an existing shared writer",
+                    );
                 }
             }
             Mode::Ref | Mode::Shared

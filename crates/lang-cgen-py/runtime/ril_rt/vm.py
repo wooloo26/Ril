@@ -240,8 +240,12 @@ def _op_handler_push_fn(rt: _RilRuntime, op_id: int, clo: Any) -> Any:
 def _op_handler_push_fn_frame(rt: _RilRuntime, entries: Any) -> Any:
     # entries is a flat RilArr [op_id_0, kind_0, clo_0, ...] (stride 3)
     raw = _unwrap_draft(entries).items
-    pairs = [(int(raw[i]), raw[i + 2]) for i in range(0, len(raw) - 2, 3)]
-    rt.fiber.handler_stack.append(("fn_frame", pairs))
+    arms = []
+    for i in range(0, len(raw) - 2, 3):
+        kind_raw = raw[i + 1]
+        arm_kind = (1 if kind_raw else 0) if type(kind_raw) is bool else int(kind_raw)
+        arms.append((int(raw[i]), arm_kind, raw[i + 2]))
+    rt.fiber.handler_stack.append(("fn_frame", arms))
     return _UNIT
 
 
@@ -261,8 +265,8 @@ def _op_handler_enter_fn(rt: _RilRuntime, op_id: int) -> Any:
             rt.fiber.active_fn_handlers.append(detached)
             return entry[2]
         if entry[0] == "fn_frame":
-            for pid, clo in entry[1]:
-                if pid == op_id:
+            for pid, arm_kind, clo in entry[1]:
+                if pid == op_id and arm_kind == 0:
                     detached = stack[idx:]
                     del stack[idx:]
                     rt.fiber.active_fn_handlers.append(detached)
@@ -299,8 +303,8 @@ def _find_fn_handler(fiber: _FiberState, op_id: int) -> Any:
         if entry[0] == "fn" and entry[1] == op_id:
             return (idx, entry[2])
         if entry[0] == "fn_frame":
-            for pid, clo in entry[1]:
-                if pid == op_id:
+            for pid, arm_kind, clo in entry[1]:
+                if pid == op_id and arm_kind == 0:
                     return (idx, clo)
         if entry[0] == "ctl":
             for pid, arm_kind, clo in entry[1]:
@@ -315,8 +319,12 @@ def _find_ctl_handler(fiber: _FiberState, op_id: int) -> Any:
         entry = fiber.handler_stack[idx]
         if entry[0] == "ctl":
             for pid, arm_kind, clo in entry[1]:
-                if pid == op_id:
+                if pid == op_id and arm_kind != 0:
                     return (idx, arm_kind, clo, entry[2])
+        if entry[0] == "fn_frame":
+            for pid, arm_kind, clo in entry[1]:
+                if pid == op_id and arm_kind != 0:
+                    return (idx, arm_kind, clo, -1)
     return None
 
 

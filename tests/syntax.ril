@@ -292,18 +292,18 @@ sub Helpers {
     pub fn ctl(x: int) -> int { x + 1 }
 }
 
+with fn ctl() -> () {}
+
 fn with_ctl_ident() -> int {
-    let ctl = 10
-    let r = CtlRec.{ ctl }
-    let wrap = \body: fn() -> int -> body() + r.ctl
-    with wrap
+    let v = 10
+    let r = CtlRec.{ ctl: v }
+    with ctl()
     with @ctl E::ctl = \x, k -> Ctl::resume(k, Helpers::ctl(x))
-    E::ctl(ctl)
+    E::ctl(r.ctl)
 }
 
 fn with_ctl_fn_statement() -> int {
-    let ctl = \body: fn() -> int -> body() + 1
-    with ctl
+    with ctl()
     41
 }
 

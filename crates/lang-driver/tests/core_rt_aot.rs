@@ -91,7 +91,7 @@ fn nogc_package_rejects_gc_allocating_main_with_e0628() {
 use std/io
 
 fn main() @io -> () {
-    with Io::host
+    with Io::host()
     let xs = [1, 2, 3]
     Io::println("${len(xs)}")
 }
@@ -353,11 +353,10 @@ fn compute_stack_and_arena() @io @no(gc, panic, abort, diverge) -> U32 {
     -- Dynamic allocation helper (`make_grid` -> `Array::repeat`) monomorphized into active arena!
     let Ok(mut arena) = Sys::Arena::create(1024) else { Sys::exit(12) }
     defer Sys::Arena::free(arena)
-    let grid_res = {
-        with Sys::Arena::frame(mut arena)
+    let grid_res = Sys::Arena::frame(mut arena, \ref _ -> {
         let g = make_grid(4)
         if len(g) == 4 { g[0] } else { 0 }
-    }
+    })
     let grid_val: int |> U32 = match grid_res {
         Ok(v) -> v
         Err(_) -> 0
@@ -477,8 +476,7 @@ fn run_arena() @io @no(gc, panic, abort, diverge) -> U32 {
     let Ok(mut outer) = Sys::Arena::create(128) else { Sys::exit(12) }
     defer Sys::Arena::free(outer)
 
-    let total_res: !<U32, Sys::AllocErr> = {
-        with Sys::Arena::frame(mut outer)
+    let total_res: !<U32, Sys::AllocErr> = Sys::Arena::frame(mut outer, \ref _ -> {
         let mut xs: []U32 = []
         recur 0..80 as i {
             Array::push(mut xs, i)
@@ -487,8 +485,7 @@ fn run_arena() @io @no(gc, panic, abort, diverge) -> U32 {
         -- Nested arena returning a flat composite evacuated into `outer` before `inner` rewinds.
         let Ok(mut inner) = Sys::Arena::create(128) else { Sys::exit(12) }
         defer Sys::Arena::free(inner)
-        let pt_res = {
-            with Sys::Arena::frame(mut inner)
+        let pt_res = Sys::Arena::frame(mut inner, \ref _ -> {
             let mut pts: []Pt = []
             Array::push(mut pts, .{ x: 11, y: 22 })
             Array::push(mut pts, .{ x: 33, y: 44 })
@@ -504,7 +501,7 @@ fn run_arena() @io @no(gc, panic, abort, diverge) -> U32 {
                 .{ x: 0, y: 0 }
             }
             out
-        }
+        })
         let pt: Pt = match pt_res {
             Ok(p) -> p
             Err(_) -> .{ x: 0, y: 0 }
@@ -522,7 +519,7 @@ fn run_arena() @io @no(gc, panic, abort, diverge) -> U32 {
             0
         }
         ans
-    }
+    })
     let total: int |> U32 = match total_res {
         Ok(v) -> v
         Err(_) -> 0
@@ -599,11 +596,10 @@ fn bad_escape() @io -> () {
     let Ok(mut arena) = Sys::Arena::create(1024) else { Sys::exit(12) }
     defer Sys::Arena::free(arena)
     var leaked: []U32 = []
-    let res = {
-        with Sys::Arena::frame(mut arena)
+    let res = Sys::Arena::frame(mut arena, \ref _ -> {
         let tmp: []U32 = [42]
         leaked = tmp
-    }
+    })
     match res {
         Ok(()) -> ()
         Err(_) -> ()
@@ -636,10 +632,9 @@ eff Abort {
 fn bad_ctl() @io @Abort -> () {
     let Ok(mut arena) = Sys::Arena::create(1024) else { Sys::exit(12) }
     defer Sys::Arena::free(arena)
-    let res = {
-        with Sys::Arena::frame(mut arena)
+    let res = Sys::Arena::frame(mut arena, \ref _ -> {
         Abort::stop()
-    }
+    })
     match res {
         Ok(()) -> ()
         Err(_) -> ()
@@ -671,17 +666,18 @@ type Pair = .{ a |> U32, b |> U32 }
 fn make_pair() @io -> !<Pair, Sys::AllocErr> {
     let Ok(mut arena) = Sys::Arena::create(256) else { Sys::exit(12) }
     defer Sys::Arena::free(arena)
-    with Sys::Arena::frame(mut arena)
-    let mut scratch: []U32 = []
-    Array::push(mut scratch, 19)
-    Array::push(mut scratch, 23)
-    if len(ref scratch) == 2 {
-        let x = scratch[0]
-        let y = scratch[1]
-        .{ a: x, b: y }
-    } else {
-        .{ a: 0, b: 0 }
-    }
+    Sys::Arena::frame(mut arena, \ref _ -> {
+        let mut scratch: []U32 = []
+        Array::push(mut scratch, 19)
+        Array::push(mut scratch, 23)
+        if len(ref scratch) == 2 {
+            let x = scratch[0]
+            let y = scratch[1]
+            .{ a: x, b: y }
+        } else {
+            .{ a: 0, b: 0 }
+        }
+    })
 }
 
 fn main() @io -> () {
@@ -1059,8 +1055,7 @@ fn main() @io @no(gc) -> () {
     let Ok(mut arena) = Sys::Arena::create(4096) else { Sys::exit(12) }
     defer Sys::Arena::free(arena)
 
-    let res = {
-        with Sys::Arena::frame(mut arena)
+    let res = Sys::Arena::frame(mut arena, \ref _ -> {
         let Ok(mut buf) = Sys::Buf::alloc<U8>(4, 10) else { Sys::exit(12) }
         defer Sys::Buf::free(buf)
         let b1 = bit(Host::sum_bytes(ref buf) == 40, 1)
@@ -1104,7 +1099,7 @@ fn main() @io @no(gc) -> () {
         let bh_u16 = if b_handle >= 0 && b_handle <= 65535 { b_handle } else { 0 }
         let mask = b1 + b2 + b4 + b8 + b16 + bh_u16
         emit_u32(mask)
-    }
+    })
     match res {
         Ok(()) -> ()
         Err(_) -> ()
@@ -1602,9 +1597,8 @@ fn main() @io -> () {
     }
     let arr = [p1, p2]
     let bonus = if p1.w == 3.5 && p2.w == 3.5 { 1 } else { 0 }
-    Io::host(\-> {
-        Io::println("{arr[0].x + arr[0].y + arr[1].x + arr[1].y + bonus}")
-    })
+    with Io::host()
+    Io::println("{arr[0].x + arr[0].y + arr[1].x + arr[1].y + bonus}")
 }
 "#;
     let mut gc_pkg = VirtualPackage::new(Unit::Bin);
@@ -1957,7 +1951,7 @@ fn use_no_syntax_and_manifest_no_unification() -> Result<(), String> {
 
     // 3. Package-level `no = ["io"]` rejects `@io` on `main` with E0628.
     let io_src =
-        "use std/io\nfn main() @io -> () {\n    with Io::host\n    Io::println(\"hi\")\n}\n";
+        "use std/io\nfn main() @io -> () {\n    with Io::host()\n    Io::println(\"hi\")\n}\n";
     let mut io_pkg = VirtualPackage::new(Unit::Bin);
     io_pkg.no = NoProfile::parse_csv("io")?;
     io_pkg.insert(io_pkg.entry.clone(), io_src.as_bytes().to_vec());
@@ -2435,9 +2429,8 @@ fn main() @io -> () {
     let s_i16 = sum_ints(is)
     let s_u32 = sum_ints(us)
     let eq_ok = bs == [10, 50, 200] && us == [5, 42, 100000]
-    Io::host(\-> {
-        Io::println("{s_u8}|{s_i16}|{s_u32}|{eq_ok}")
-    })
+    with Io::host()
+    Io::println("{s_u8}|{s_i16}|{s_u32}|{eq_ok}")
 }
 "#;
     let mut gc_pkg = VirtualPackage::new(Unit::Bin);
@@ -2533,44 +2526,47 @@ fn outer_helper(n |> U32, mut log: Log) @no(panic, abort, diverge) -> U32 {
 fn run_fixed_ok() @no(Eff::Unbounded) -> !<U32, Sys::AllocErr> {
     let mut backing: [512]U8 = [in(0..512) as _ -> 0]
     let mut log: Log = Log.{ a: 0, b: 0, c: 0, d: 0 }
-    with Sys::Arena::fixed(mut backing)
-    let v = outer_helper(16, mut log)
-    if log.a == 1 && log.b == 2 && log.c == 3 && v == 15 { v } else { 0 }
+    Sys::Arena::fixed(mut backing, \ref _ -> {
+        let v = outer_helper(16, mut log)
+        if log.a == 1 && log.b == 2 && log.c == 3 && v == 15 { v } else { 0 }
+    })
 }
 
 fn run_fixed_oom(mut log: Log) @no(Eff::Unbounded) -> !<U32, Sys::AllocErr> {
     let mut backing: [64]U8 = [in(0..64) as _ -> 0]
-    with Sys::Arena::fixed(mut backing)
-    defer { log.d = 4 }
-    outer_helper(64, mut log)
+    Sys::Arena::fixed(mut backing, \ref _ -> {
+        defer { log.d = 4 }
+        outer_helper(64, mut log)
+    })
 }
 
 fn run_dual_arena() @no(gc, panic, abort, diverge) -> !<U32, Sys::AllocErr> {
-    with Sys::Arena::scoped(4096)
-    let mut out_pts: []Pt = Array::with_capacity(8)
-    let inner_res: !<Nat, Sys::AllocErr> = {
-        with Sys::Arena::scoped(512) as ref outer
-        let mut scratch: []U32 = Array::with_capacity(8)
-        recur in(0..6) as i {
-            Array::push(mut scratch, i * 10)
+    Sys::Arena::scoped(4096, \ref _ -> {
+        let mut out_pts: []Pt = Array::with_capacity(8)
+        let inner_res: !<Nat, Sys::AllocErr> = Sys::Arena::scoped(512, \ref outer -> {
+            let mut scratch: []U32 = Array::with_capacity(8)
+            recur in(0..6) as i {
+                Array::push(mut scratch, i * 10)
+            }
+            recur in(scratch) as v {
+                Sys::Arena::in_region(ref outer, \-> {
+                    let y |> U32 = if v < 1000 { v + 1 } else { 0 }
+                    Array::push(mut out_pts, .{ x: v, y })
+                })
+            }
+            len(ref scratch)
+        })
+        let sc_len = match inner_res {
+            Ok(n) -> n
+            Err(_) -> 0
         }
-        recur in(scratch) as v {
-            with Sys::Arena::in_region(ref outer)
-            let y |> U32 = if v < 1000 { v + 1 } else { 0 }
-            Array::push(mut out_pts, .{ x: v, y })
+        if sc_len == 6 && len(ref out_pts) == 6 {
+            let last = out_pts[5]
+            if last.x <= 100 && last.y <= 100 { last.x + last.y } else { 0 }
+        } else {
+            0
         }
-        len(ref scratch)
-    }
-    let sc_len = match inner_res {
-        Ok(n) -> n
-        Err(_) -> 0
-    }
-    if sc_len == 6 && len(ref out_pts) == 6 {
-        let last = out_pts[5]
-        if last.x <= 100 && last.y <= 100 { last.x + last.y } else { 0 }
-    } else {
-        0
-    }
+    })
 }
 
 fn main() @io @no(gc, panic, abort, diverge) -> () {
@@ -2629,14 +2625,14 @@ use std/sys
 
 fn gc_dual_arena() -> new !<[]int, Sys::AllocErr> {
     let mut keep: []int = Array::with_capacity(4)
-    let inner = {
-        with Sys::Arena::scoped(1024) as ref outer
+    let inner = Sys::Arena::scoped(1024, \ref outer -> {
         let scratch: []U32 = [10, 20, 30]
         recur in(scratch) as x {
-            with Sys::Arena::in_region(ref outer)
-            Array::push(mut keep, x + 1)
+            Sys::Arena::in_region(ref outer, \-> {
+                Array::push(mut keep, x + 1)
+            })
         }
-    }
+    })
     inner?
     Ok(keep)
 }
@@ -2644,13 +2640,12 @@ fn gc_dual_arena() -> new !<[]int, Sys::AllocErr> {
 fn gc_fixed_oom() -> bool {
     let mut buf: [64]U8 = [in(0..64) as _ -> 0]
     let mut mark: .{ var flag |> U8 } = .{ var flag: 0 }
-    let res = {
-        with Sys::Arena::fixed(mut buf)
+    let res = Sys::Arena::fixed(mut buf, \ref _ -> {
         defer { mark.flag = 7 }
         let mut xs: []U32 = Array::with_capacity(64)
         Array::push(mut xs, 1)
         len(ref xs)
-    }
+    })
     match res {
         Err(Sys::AllocErr::OutOfMemory) -> mark.flag == 7
         _ -> false
@@ -2663,7 +2658,8 @@ fn main() @io -> () {
         Err(_) -> []
     }
     let oom_ok = gc_fixed_oom()
-    Io::host(\-> Io::println("{len(xs)}:{xs == [11, 21, 31]}:{oom_ok}"))
+    with Io::host()
+    Io::println("{len(xs)}:{xs == [11, 21, 31]}:{oom_ok}")
 }
 "#;
     let mut gc_pkg = VirtualPackage::new(Unit::Bin);
@@ -2696,10 +2692,9 @@ use std/sys
 
 fn main() -> () {
     let mut nodes: []U32 = []
-    let res = {
-        with Sys::Arena::scoped(1024)
+    let res = Sys::Arena::scoped(1024, \ref _ -> {
         Array::push(mut nodes, 7)
-    }
+    })
     match res {
         Ok(()) -> ()
         Err(_) -> ()
@@ -2720,10 +2715,9 @@ fn push_one(mut dst: []U32, x |> U32) -> () {
 
 fn main() -> () {
     let mut nodes: []U32 = []
-    let res = {
-        with Sys::Arena::scoped(1024)
+    let res = Sys::Arena::scoped(1024, \ref _ -> {
         push_one(mut nodes, 9)
-    }
+    })
     match res {
         Ok(()) -> ()
         Err(_) -> ()
@@ -2746,12 +2740,12 @@ fn wrap_items(items: []U32) -> Holder {
 
 fn main() -> () {
     let mut out: []Holder = []
-    let res = {
-        with Sys::Arena::scoped(1024) as ref outer
+    let res = Sys::Arena::scoped(1024, \ref outer -> {
         let inner: []U32 = [1, 2, 3]
-        with Sys::Arena::in_region(ref outer)
-        Array::push(mut out, wrap_items(inner))
-    }
+        Sys::Arena::in_region(ref outer, \-> {
+            Array::push(mut out, wrap_items(inner))
+        })
+    })
     match res {
         Ok(()) -> ()
         Err(_) -> ()
@@ -2767,9 +2761,10 @@ fn main() -> () {
 use std/sys
 
 fn bad() -> new !<[]U32, Sys::AllocErr> {
-    with Sys::Arena::scoped(1024)
-    let xs: []U32 = [1, 2, 3]
-    xs
+    Sys::Arena::scoped(1024, \ref _ -> {
+        let xs: []U32 = [1, 2, 3]
+        xs
+    })
 }
 
 fn main() -> () {
@@ -2787,8 +2782,7 @@ fn main() -> () {
 use std/sys
 
 fn bad() -> !<Sys::RegionToken, Sys::AllocErr> {
-    with Sys::Arena::scoped(1024) as ref outer
-    outer
+    Sys::Arena::scoped(1024, \ref outer -> outer)
 }
 
 fn main() -> () {
@@ -2806,8 +2800,7 @@ fn main() -> () {
 use std/sys
 
 fn bad() @no(alloc) -> !<U32, Sys::AllocErr> {
-    with Sys::Arena::scoped(256)
-    42
+    Sys::Arena::scoped(256, \ref _ -> 42)
 }
 
 fn main() -> () {
@@ -3293,46 +3286,44 @@ fn spin_inc(cell: Sync::SharedCell::Cell<int>, n: int) @Sync @gc @no(Eff::Suspen
 }
 
 fn main() @io -> () {
-    Io::host(\-> {
-        Sync::host(\-> {
-            let cell = Sync::SharedCell::create(0)
-            let res = Panic::recover(\-> {
-                let _ = Par::join<int, int>(
-                    \-> { panic("left_boom"); 0 },
-                    \-> spin_inc(cell, 5000),
-                )
-                0
-            })
-            let panicked = match res {
-                Err(_) -> true
-                Ok(_) -> false
-            }
-            let final_c = Sync::SharedCell::load(cell)
-            let panic_sibling_count = if panicked { final_c } else { 0 }
-
-            let (tx, rx) = match Sync::Channel::bounded<[]int>(4) {
-                Ok(pair) -> pair
-                Err(_) -> panic("oom")
-            }
-            defer Sync::Channel::close_rx(rx)
-            let shared = [1, 2, 3]
-            match Sync::Channel::try_send(tx, shared) { Ok(()) -> (); Err(_) -> () }
-            match Sync::Channel::try_send_new(tx, [10, 20]) { Ok(()) -> (); Err(_) -> () }
-            Sync::Channel::close_tx(tx)
-
-            let Ok(mut got1) = Sync::Channel::recv_new(ref rx) else {
-                panic("closed")
-            }
-            if len(ref got1) > 0 { got1[0] = 999 }
-            let Ok(mut got2) = Sync::Channel::recv_new(ref rx) else {
-                panic("closed")
-            }
-            if len(ref got2) > 0 { got2[0] = 777 }
-            let g1_0 = got1?[0] ?? 0
-            let g2_0 = got2?[0] ?? 0
-            Io::println("{panic_sibling_count}:{shared[0]}:{g1_0}:{g2_0}")
-        })
+    with Io::host()
+    with Sync::host()
+    let cell = Sync::SharedCell::create(0)
+    let res = Panic::recover(\-> {
+        let _ = Par::join<int, int>(
+            \-> { panic("left_boom"); 0 },
+            \-> spin_inc(cell, 5000),
+        )
+        0
     })
+    let panicked = match res {
+        Err(_) -> true
+        Ok(_) -> false
+    }
+    let final_c = Sync::SharedCell::load(cell)
+    let panic_sibling_count = if panicked { final_c } else { 0 }
+
+    let (tx, rx) = match Sync::Channel::bounded<[]int>(4) {
+        Ok(pair) -> pair
+        Err(_) -> panic("oom")
+    }
+    defer Sync::Channel::close_rx(rx)
+    let shared = [1, 2, 3]
+    match Sync::Channel::try_send(tx, shared) { Ok(()) -> (); Err(_) -> () }
+    match Sync::Channel::try_send_new(tx, [10, 20]) { Ok(()) -> (); Err(_) -> () }
+    Sync::Channel::close_tx(tx)
+
+    let Ok(mut got1) = Sync::Channel::recv_new(ref rx) else {
+        panic("closed")
+    }
+    if len(ref got1) > 0 { got1[0] = 999 }
+    let Ok(mut got2) = Sync::Channel::recv_new(ref rx) else {
+        panic("closed")
+    }
+    if len(ref got2) > 0 { got2[0] = 777 }
+    let g1_0 = got1?[0] ?? 0
+    let g2_0 = got2?[0] ?? 0
+    Io::println("{panic_sibling_count}:{shared[0]}:{g1_0}:{g2_0}")
 }
 "#;
     let mut gc_pkg = VirtualPackage::new(Unit::Bin);
@@ -3437,19 +3428,18 @@ fn main() @no(gc) -> () {
 use std/par
 use std/sync
 fn main() @io -> () {
-    Sync::host(\-> {
-        match Sync::Channel::bounded<int>(2) {
-            Ok((tx, rx)) -> {
-                defer Sync::Channel::close_rx(rx)
-                let _ = Par::join(
-                    \-> match Sync::Channel::try_send(tx, 1) { Ok(()) -> (); Err(_) -> () },
-                    \-> match Sync::Channel::recv(ref rx) { Ok(_) -> (); Err(_) -> () },
-                )
-                ()
-            }
-            Err(_) -> ()
+    with Sync::host()
+    match Sync::Channel::bounded<int>(2) {
+        Ok((tx, rx)) -> {
+            defer Sync::Channel::close_rx(rx)
+            let _ = Par::join(
+                \-> match Sync::Channel::try_send(tx, 1) { Ok(()) -> (); Err(_) -> () },
+                \-> match Sync::Channel::recv(ref rx) { Ok(_) -> (); Err(_) -> () },
+            )
+            ()
         }
-    })
+        Err(_) -> ()
+    }
 }
 "#,
             Code::E0534,
@@ -3537,11 +3527,10 @@ fn main() -> () {
 use std/sync
 use std/sys
 fn main() @io -> () {
-    Sync::host(\-> {
-        Sys::Atomic::scoped<U64>(0, \ref a -> {
-            let _ = Sys::Atomic::load(ref a, order: Sys::Atomic::Order::Release)
-            ()
-        })
+    with Sync::host()
+    Sys::Atomic::scoped<U64>(0, \ref a -> {
+        let _ = Sys::Atomic::load(ref a, order: Sys::Atomic::Order::Release)
+        ()
     })
 }
 "#,
@@ -3566,18 +3555,17 @@ fn main() -> () {
 use std/sync
 type Boxed = .{ var v: int }
 fn run_bad(flag: bool) @io -> () {
-    Sync::host(\-> {
-        match Sync::Mutex::scoped(Boxed.{ v: 0 }, \ref m -> {
-            Sync::Mutex::lock(ref m, \mut b -> {
-                b.v = 1
-                if flag { panic("boom") }
-                ()
-            })
-        }) {
-            Ok(_) -> ()
-            Err(_) -> ()
-        }
-    })
+    with Sync::host()
+    match Sync::Mutex::scoped(Boxed.{ v: 0 }, \ref m -> {
+        Sync::Mutex::lock(ref m, \mut b -> {
+            b.v = 1
+            if flag { panic("boom") }
+            ()
+        })
+    }) {
+        Ok(_) -> ()
+        Err(_) -> ()
+    }
 }
 fn main() @io -> () { run_bad(true) }
 "#,
@@ -3591,23 +3579,22 @@ fn main() @io -> () { run_bad(true) }
 use std/sync
 use std/sys
 fn main() @io @no(gc) -> () {
-    Sync::host(\-> {
-        match Sync::Channel::bounded<[]U32>(2) {
-            Ok((tx, rx)) -> {
-                defer Sync::Channel::close_rx(rx)
-                let mut backing: [512]U8 = [in(0..512) as _ -> 0]
-                match Sys::Arena::fixed(mut backing, \ref _ -> {
-                    let mut local_arr: []U32 = Array::with_capacity(4)
-                    Array::push(mut local_arr, 7)
-                    match Sync::Channel::try_send(tx, local_arr) { Ok(()) -> (); Err(_) -> () }
-                }) {
-                    Ok(_) -> ()
-                    Err(_) -> ()
-                }
+    with Sync::host()
+    match Sync::Channel::bounded<[]U32>(2) {
+        Ok((tx, rx)) -> {
+            defer Sync::Channel::close_rx(rx)
+            let mut backing: [512]U8 = [in(0..512) as _ -> 0]
+            match Sys::Arena::fixed(mut backing, \ref _ -> {
+                let mut local_arr: []U32 = Array::with_capacity(4)
+                Array::push(mut local_arr, 7)
+                match Sync::Channel::try_send(tx, local_arr) { Ok(()) -> (); Err(_) -> () }
+            }) {
+                Ok(_) -> ()
+                Err(_) -> ()
             }
-            Err(_) -> ()
         }
-    })
+        Err(_) -> ()
+    }
 }
 "#,
             Code::E0607,
@@ -3655,13 +3642,13 @@ fn main() -> () {
             Code::E0625,
             NoProfile::NONE,
         ),
-        // 16. Omitting `as` on `with` callback with by-value linear parameter -> E0625
+        // 16. Omitting `as` on `with fn` returning a linear value -> E0625
         (
             r#"
 linear type Tok(int)
-fn with_tok(f: fn(Tok) -> ()) -> () { f(Tok::(1)) }
+with fn open_tok() -> Tok { Tok::(1) }
 fn main() -> () {
-    with with_tok()
+    with open_tok()
     ()
 }
 "#,

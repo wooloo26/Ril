@@ -63,6 +63,16 @@ impl Checker<'_> {
                 "mutable invariant not restored before '?' early exit",
             );
         }
+        if !env.flags.shadow
+            && (!env.fn_ctx.remaining_with_effects.is_empty()
+                || !env.fn_ctx.remaining_with_effect_vars.is_empty())
+        {
+            self.error(
+                Code::E0626,
+                span,
+                "early exit in 'with fn' leaves declared '@with(...)' effect uninstalled",
+            );
+        }
         let actual = self.normalize(&actual);
         self.propagation_inputs.insert(span, actual.clone());
         if let Some((ok, error)) = actual.as_result(self.hir) {
@@ -123,6 +133,16 @@ impl Checker<'_> {
         value: Option<ExprId>,
         span: Span,
     ) {
+        if !env.flags.shadow
+            && (!env.fn_ctx.remaining_with_effects.is_empty()
+                || !env.fn_ctx.remaining_with_effect_vars.is_empty())
+        {
+            self.error(
+                Code::E0626,
+                span,
+                "early exit in 'with fn' leaves declared '@with(...)' effect uninstalled",
+            );
+        }
         let target = env.fn_ctx.expected_return.clone();
         let actual = value.map_or(Ty::Unit, |value| self.expr(env, value, target.as_ref()));
         if env.fn_ctx.return_scope.is_some_and(|scope| {
@@ -230,6 +250,30 @@ impl Checker<'_> {
                     true,
                 ),
             };
+
+        if let Some(id) = def_id
+            && self.hir.is_with_fn(id)
+        {
+            if !env.flags.shadow && self.allowed_with_call_expr != Some((env.ctx.file, call_expr)) {
+                self.error(
+                    Code::E0534,
+                    span,
+                    format!(
+                        "'with fn {}' must be invoked in a 'with' statement",
+                        self.hir.definition(id).name.value
+                    ),
+                );
+            } else if !env.flags.shadow
+                && let Some(row) = self.call_with_effect_row(id, &generics)
+            {
+                if !row.concrete.is_empty() {
+                    self.effects.with_call_effects.insert(span, row.concrete);
+                }
+                if !row.vars.is_empty() {
+                    self.effects.with_call_effect_vars.insert(span, row.vars);
+                }
+            }
+        }
 
         if !env.flags.shadow
             && let Some(id) = def_id
@@ -863,7 +907,7 @@ impl Checker<'_> {
         expr_id: ExprId,
         visiting: &mut HashSet<DefinitionId>,
     ) -> bool {
-        use lang_syntax::visit::{AstVisitor, WithExprMode, walk_expr};
+        use lang_syntax::visit::{AstVisitor, walk_expr};
 
         struct CallCollector<'a> {
             checker: &'a Checker<'a>,
@@ -871,10 +915,6 @@ impl Checker<'_> {
         }
 
         impl<'ast> AstVisitor<'ast> for CallCollector<'_> {
-            fn with_expr_mode(&self) -> WithExprMode {
-                WithExprMode::Desugared
-            }
-
             fn visit_ty(
                 &mut self,
                 _ast: &'ast lang_syntax::syntax::Ast,

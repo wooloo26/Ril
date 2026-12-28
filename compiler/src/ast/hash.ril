@@ -342,6 +342,7 @@ fn hash_obligations(via ast: Ast, mut h: Hasher, ob: Obligations) -> () {
     hash_paths(ast, mut h, ob.effects)
     mix_bool(mut h, ob.open_effects)
     hash_paths(ast, mut h, ob.forbids)
+    hash_paths(ast, mut h, ob.with_effects)
     let st = ob.state
     mix(mut h, len(st))
     recur in(st) as cl {
@@ -563,6 +564,7 @@ fn hash_stmt(via ast: Ast, mut h: Hasher, id: StmtId) -> () {
             mix(mut h, 1)
             mix_name(mut h, f.name)
             mix_bool(mut h, f.is_meta)
+            mix_bool(mut h, f.is_with)
             hash_generic_params(ast, mut h, f.generics)
             hash_signature(ast, mut h, f.signature)
             hash_stmts(ast, mut h, f.helpers)
@@ -703,11 +705,16 @@ fn hash_stmt(via ast: Ast, mut h: Hasher, id: StmtId) -> () {
                 hash_handler(ast, mut h, hd)
             }
         }
-        StmtKind::WithExpr(e, params, desug) -> {
+        StmtKind::WithCall(call, binding) -> {
             mix(mut h, 10)
-            hash_expr(ast, mut h, e)
-            hash_params(ast, mut h, params)
-            hash_expr(ast, mut h, desug)
+            hash_expr(ast, mut h, call)
+            match binding {
+                Some(pat) -> {
+                    mix(mut h, 1)
+                    hash_pat(ast, mut h, pat)
+                }
+                None -> mix(mut h, 0)
+            }
         }
         StmtKind::ExprStmt(e) -> {
             mix(mut h, 11)
@@ -907,7 +914,6 @@ fn hash_expr(via ast: Ast, mut h: Hasher, id: ExprId) -> () {
     let node = Arena::expr(ast, id)
     mix_span(mut h, node.span)
     mix_bool(mut h, Arena::is_grouped(ast, id))
-    mix_bool(mut h, Arena::is_synthetic(ast, id))
     match node.value {
         Expr::PathExpr(p) -> {
             mix(mut h, 1)

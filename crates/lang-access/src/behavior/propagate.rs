@@ -96,12 +96,61 @@ impl<'a> Collector<'a> {
                     BKind::Diverge,
                     RuleOrigin {
                         at: None,
-                        call: Some(name),
+                        call: Some(name.clone()),
                         cause: Some(WitnessCause::External),
                         detail: None,
                         follow_premise: None,
                     },
                 );
+            }
+            if !imported.installed_ops.is_empty()
+                && let Some(callable) = self.program.callables.get(&def_id)
+            {
+                let mount = self
+                    .program
+                    .hir
+                    .file(self.program.hir.definition(def_id).name.span.file)
+                    .path
+                    .components()
+                    .next()
+                    .and_then(|c| c.as_os_str().to_str())
+                    .unwrap_or("pkg");
+                for eff in &callable.with_effects {
+                    if let Some(eff_def) = self.program.effect_definition(eff) {
+                        for op_id in self.program.hir.effect_operations(eff_def) {
+                            let op_export = self.program.hir.export_name(op_id);
+                            let fb = imported.installed_ops.get(&op_export).or_else(|| {
+                                let pkg_key = op_export
+                                    .strip_prefix(&format!("{mount}/"))
+                                    .map(|rest| format!("pkg/{rest}"));
+                                pkg_key.and_then(|k| imported.installed_ops.get(&k))
+                            });
+                            if let Some(fb) = fb {
+                                let op_owner = Owner::WithOp(def_id, op_id);
+                                let origin = RuleOrigin {
+                                    at: None,
+                                    call: Some(op_export),
+                                    cause: Some(WitnessCause::External),
+                                    detail: None,
+                                    follow_premise: None,
+                                };
+                                for (flag, kind) in [
+                                    (fb.may_gc, BKind::Gc),
+                                    (fb.may_alloc, BKind::Alloc),
+                                    (fb.may_ctl, BKind::Ctl),
+                                    (fb.may_block, BKind::Block),
+                                    (fb.may_panic, BKind::Panic),
+                                    (fb.may_abort, BKind::Abort),
+                                    (fb.may_diverge, BKind::Diverge),
+                                ] {
+                                    if flag {
+                                        self.seed(op_owner, kind, origin.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -222,6 +271,7 @@ impl<'a> Collector<'a> {
                                 follow_premise: Some(0),
                             };
                             self.link(owner, Owner::Fn(caller_id), BKind::Gc, origin.clone());
+                            self.link(owner, Owner::Fn(caller_id), BKind::GcAlloc, origin.clone());
                             self.link(owner, Owner::Fn(caller_id), BKind::Alloc, origin.clone());
                             self.link(owner, Owner::Fn(caller_id), BKind::Ctl, origin.clone());
                             self.link(owner, Owner::Fn(caller_id), BKind::Block, origin.clone());

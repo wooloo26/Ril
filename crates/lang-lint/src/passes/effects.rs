@@ -231,8 +231,8 @@ fn walk_expr_for_nested_decls(
                             );
                         }
                     }
-                    StmtKind::WithExpr { expr, .. } => {
-                        walk_expr_for_nested_decls(ctx, env, *expr, inherited_tag, ctl_handlers);
+                    StmtKind::WithCall { call, .. } => {
+                        walk_expr_for_nested_decls(ctx, env, *call, inherited_tag, ctl_handlers);
                     }
                     _ => {}
                 }
@@ -827,8 +827,8 @@ fn count_computation_nodes(ast: &Ast, expr_id: ExprId, has_recur: &mut bool, bra
                             count_computation_nodes(ast, h.value, has_recur, branches);
                         }
                     }
-                    StmtKind::WithExpr { expr, .. } => {
-                        count_computation_nodes(ast, *expr, has_recur, branches);
+                    StmtKind::WithCall { call, .. } => {
+                        count_computation_nodes(ast, *call, has_recur, branches);
                     }
                     _ => {}
                 }
@@ -875,7 +875,7 @@ fn collect_ctl_handlers_stmt(
                 collect_ctl_handlers_expr(typed, ast, h.value, out);
             }
         }
-        StmtKind::WithExpr { expr, .. } => collect_ctl_handlers_expr(typed, ast, *expr, out),
+        StmtKind::WithCall { call, .. } => collect_ctl_handlers_expr(typed, ast, *call, out),
         StmtKind::Binding(binding) => {
             if let Some(v) = binding.value {
                 collect_ctl_handlers_expr(typed, ast, v, out);
@@ -1100,7 +1100,7 @@ fn expr_is_strictly_tail_resumptive(
                 let stmt = ast.stmt(stmt_id);
                 if matches!(
                     stmt.value.kind,
-                    StmtKind::Defer { .. } | StmtKind::With(_) | StmtKind::WithExpr { .. }
+                    StmtKind::Defer { .. } | StmtKind::With(_) | StmtKind::WithCall { .. }
                 ) || matches!(&stmt.value.kind, StmtKind::Binding(b) if b.fallback.is_some())
                 {
                     return false;

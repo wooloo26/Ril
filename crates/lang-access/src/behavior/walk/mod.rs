@@ -919,10 +919,79 @@ impl<'a> Collector<'a> {
         };
 
         if let Some(body) = function.body {
-            self.walk_expr(&mut ctx, body, all_fns);
-            if let Some(call) = self.program.callables.get(&def_id) {
-                let ret_ty = call.result.clone();
-                self.check_callable_coercion(&ctx, body, &ret_ty, "function return type");
+            if function.is_with {
+                let body_node = self.ast(file).expr(body);
+                let body_span = body_node.span;
+                let mut installed = Vec::new();
+                if let Expr::Block {
+                    statements,
+                    helpers,
+                } = &body_node.value
+                {
+                    let statements = statements.clone();
+                    let helpers = helpers.clone();
+                    self.walk_block_impl(
+                        &mut ctx,
+                        &statements,
+                        &helpers,
+                        body_span,
+                        all_fns,
+                        Some(&mut installed),
+                    );
+                } else {
+                    self.walk_expr(&mut ctx, body, all_fns);
+                }
+                if let Some(call) = self.program.callables.get(&def_id).cloned() {
+                    let mut recorded_ops = Vec::new();
+                    for eff in &call.with_effects {
+                        if let Some(eff_def) = self.program.effect_definition(eff) {
+                            let eff_short = self.program.hir.definition(eff_def).name.value.clone();
+                            for op_id in self.program.hir.effect_operations(eff_def) {
+                                let op_short = &self.program.hir.definition(op_id).name.value;
+                                let op_export = self.program.hir.export_name(op_id);
+                                recorded_ops.push((op_export, op_id));
+                                let suffix = format!("::{op_short}");
+                                if let Some((hkey, hspan, Some(src_owner))) =
+                                    installed.iter().rev().find(|(k, _, _)| {
+                                        k.effect_head() == eff_short && k.op.ends_with(&suffix)
+                                    })
+                                {
+                                    let dst_owner = Owner::WithOp(def_id, op_id);
+                                    let origin = RuleOrigin {
+                                        at: Some(*hspan),
+                                        call: Some(hkey.label()),
+                                        cause: None,
+                                        detail: None,
+                                        follow_premise: Some(0),
+                                    };
+                                    for kind in [
+                                        BKind::Gc,
+                                        BKind::GcAlloc,
+                                        BKind::Alloc,
+                                        BKind::Ctl,
+                                        BKind::Block,
+                                        BKind::Panic,
+                                        BKind::Abort,
+                                        BKind::Diverge,
+                                    ] {
+                                        self.link(*src_owner, dst_owner, kind, origin.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if !recorded_ops.is_empty() {
+                        self.with_fn_ops.insert(def_id, recorded_ops);
+                    }
+                    let ret_ty = call.result.clone();
+                    self.check_callable_coercion(&ctx, body, &ret_ty, "function return type");
+                }
+            } else {
+                self.walk_expr(&mut ctx, body, all_fns);
+                if let Some(call) = self.program.callables.get(&def_id) {
+                    let ret_ty = call.result.clone();
+                    self.check_callable_coercion(&ctx, body, &ret_ty, "function return type");
+                }
             }
         }
     }

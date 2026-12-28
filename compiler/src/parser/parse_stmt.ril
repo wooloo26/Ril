@@ -7,10 +7,10 @@ use pkg/ast/ids::(ExprId, Mode, StmtId, TypeKind, Visibility)
 use pkg/ast/nodes
 use pkg/ast/nodes::(
     Binding,
+    Expr,
     Function,
     Handler,
     Import,
-    Parameter,
     Path,
     Pattern,
     Stmt,
@@ -215,7 +215,8 @@ fn parse_statement(context: DeclContext) @Parser -> !<StmtId, Diagnostic> {
     let is_linear_type = type_mod == Some(ContextualTypeModifier::Linear)
     let cur_t = State::text()
     let is_type_decl = cur_t == "type" || is_linear_type
-    let is_decl = cur_t == "fn" || cur_t == "eff" || cur_t == "sub" || is_type_decl
+    let is_with_fn = cur_t == "with" && State::next_text() == "fn"
+    let is_decl = cur_t == "fn" || cur_t == "eff" || cur_t == "sub" || is_type_decl || is_with_fn
     if context == DeclContext::Block && is_decl {
         return Err(Diag::error(
             Code::E0703,
@@ -227,7 +228,8 @@ fn parse_statement(context: DeclContext) @Parser -> !<StmtId, Diagnostic> {
         return Err(Diag::error(Code::E0702, start, "invalid declaration in block where clause"))
     }
     if context == DeclContext::SignatureWhere &&
-        (!is_decl || cur_t == "sub" || cur_t == "eff" || (cur_t == "fn" && !is_meta)) {
+        (!is_decl || cur_t == "sub" || cur_t == "eff" || (cur_t == "fn" && !is_meta) ||
+            is_with_fn) {
         return Err(Diag::error(Code::E0704, start, "invalid declaration in signature where clause"))
     }
     if context == DeclContext::LoopWhere && !is_type_decl {
@@ -238,6 +240,24 @@ fn parse_statement(context: DeclContext) @Parser -> !<StmtId, Diagnostic> {
         ))
     }
     let kind = match {
+        is_with_fn -> {
+            if is_meta {
+                return Err(Diag::error(
+                    Code::E0120,
+                    start,
+                    "'with fn' cannot be combined with 'meta'",
+                ))
+            }
+            let _ = State::bump_span()
+            if State::next_text() == "main" {
+                return Err(Diag::error(
+                    Code::E0904,
+                    start,
+                    "main must be an ordinary function in the executable root",
+                ))
+            }
+            StmtKind::Function(Decl::parse_function(false, false, true)?)
+        }
         cur_t == "fn" -> {
             if State::next_text() == "main" &&
                 (is_meta || context == DeclContext::Sub ||
@@ -248,7 +268,7 @@ fn parse_statement(context: DeclContext) @Parser -> !<StmtId, Diagnostic> {
                     "main must be an ordinary function in the executable root",
                 ))
             }
-            StmtKind::Function(Decl::parse_function(is_meta, false)?)
+            StmtKind::Function(Decl::parse_function(is_meta, false, false)?)
         }
         cur_t == "type" -> StmtKind::TypeDeclStmt(Decl::parse_type_decl(false)?)
         cur_t == "linear" && is_linear_type -> {
@@ -357,9 +377,32 @@ fn parse_statement(context: DeclContext) @Parser -> !<StmtId, Diagnostic> {
                 )
                 Lookahead::is_handler_arm() -> StmtKind::With([parse_handler()?])
                 _ -> {
-                    let expr = ParseExpr::parse_expression(2, ExprContext::(.{ stop_at_as: true }))?
-                    let params = parse_with_as_params()?
-                    StmtKind::WithExpr(expr, params, expr)
+                    let call = ParseExpr::parse_expression(2, ExprContext::(.{ stop_at_as: true }))?
+                    let target_expr = match Parser::expr(call).value {
+                        Expr::Unary(op, inner) -> if op.value == "?" { inner } else { call }
+                        _ -> call
+                    }
+                    let is_call = match Parser::expr(target_expr).value {
+                        Expr::Call(..) -> true
+                        _ -> false
+                    }
+                    if !is_call {
+                        return Err(Diag::error(
+                            Code::E0120,
+                            Parser::expr(call).span,
+                            "with statement requires explicit call parentheses (e.g. 'with Io::host()')",
+                        ))
+                    }
+                    State::continue_lines(
+                        \idx -> State::is_token_kind_at(idx, Kind::Keyword(Kw::As)),
+                    )
+                    let binding = if State::eat_text("as") {
+                        State::skip_lines()
+                        Some(Pat::parse_pattern_for_with()?)
+                    } else {
+                        None
+                    }
+                    StmtKind::WithCall(call, binding)
                 }
             }
         }
@@ -389,42 +432,6 @@ fn parse_statement(context: DeclContext) @Parser -> !<StmtId, Diagnostic> {
         return Err(Diag::error(Code::E0708, start, "metadata is prohibited on this declaration"))
     }
     Ok(Parser::add_stmt(State::join_last(start), Stmt.{ visibility, attrs, kind }))
-}
-
-fn parse_with_as_params() @Parser -> new !<[]Parameter, Diagnostic> {
-    let mut params: []Parameter = []
-    State::continue_lines(\idx -> State::is_token_kind_at(idx, Kind::Keyword(Kw::As)))
-    if !State::eat_text("as") {
-        return Ok(params)
-    }
-    State::skip_lines()
-    recur @diverge {
-        let param = Decl::parse_parameter(false, false)?
-        if param.is_meta {
-            let sp = match param.name {
-                Some(n) -> n.span
-                None -> Parser::last()
-            }
-            return Err(Diag::error(
-                Code::E0120,
-                sp,
-                "'meta' is not allowed on 'with ... as' parameters",
-            ))
-        }
-        if param.default != None {
-            return Err(Diag::error(
-                Code::E0120,
-                Parser::last(),
-                "default values are not allowed on 'with ... as' parameters",
-            ))
-        }
-        Array::push(mut params, param)
-        if !State::eat_text(",") {
-            return Ok(params)
-        }
-        State::skip_lines()
-        recur()
-    }
 }
 
 fn parse_tight_attributes() @Parser -> new !<[]ExprId, Diagnostic> {

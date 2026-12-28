@@ -55,7 +55,7 @@ impl<'a> Builder<'_, 'a> {
                 }
                 let arr =
                     *entries.get_or_insert_with(|| self.runtime(RuntimeOp::ArrayNew, Vec::new()));
-                self.append_whole_effect_entries(handler, arr, true)?;
+                self.append_whole_effect_entries(handler, arr, false)?;
                 continue;
             }
             let arr = *entries.get_or_insert_with(|| self.runtime(RuntimeOp::ArrayNew, Vec::new()));
@@ -69,11 +69,40 @@ impl<'a> Builder<'_, 'a> {
                 .ok_or_else(|| self.unsupported(span, "invalid handler operation"))?;
             let op_id = self.global.effect_op_id(&label);
             let op_key = self.integer(&op_id.to_string());
-            let is_ctl = self.boolean(false);
-            let value = self.expr(handler.value)?;
+            let (kind_tag, stored) = if handler.is_ctl {
+                let op_arity = self
+                    .global
+                    .declaration(operation)
+                    .map_or(0, |decl| decl.params.iter().filter(|p| !p.is_meta).count());
+                let tail_k = self
+                    .is_tail_resumptive_ctl_arm(handler.value)
+                    .ok_or_else(|| {
+                        self.unsupported(span, "non-tail-resumptive ctl arm in fn handler frame")
+                    })?;
+                let value = self.lift_with_tail_resume(handler.value, None, Some(tail_k))?;
+                if op_arity <= 2 {
+                    let direct_tag = match op_arity {
+                        0 => "4",
+                        1 => "5",
+                        _ => "6",
+                    };
+                    (self.integer(direct_tag), value)
+                } else {
+                    let env = self.build_tuple(vec![value]);
+                    let adapter_fn = self.global.queue(Work::CtlArmAdapter {
+                        op_arity,
+                        abort_k_first: false,
+                        omit_k: false,
+                    });
+                    (self.integer("2"), self.box_closure(adapter_fn, 2, env))
+                }
+            } else {
+                let value = self.expr(handler.value)?;
+                (self.integer("0"), value)
+            };
             self.runtime(RuntimeOp::Append, vec![arr, op_key]);
-            self.runtime(RuntimeOp::Append, vec![arr, is_ctl]);
-            self.runtime(RuntimeOp::Append, vec![arr, value]);
+            self.runtime(RuntimeOp::Append, vec![arr, kind_tag]);
+            self.runtime(RuntimeOp::Append, vec![arr, stored]);
         }
         Ok(entries)
     }
@@ -140,15 +169,16 @@ impl<'a> Builder<'_, 'a> {
                 };
                 for &stmt_id in init {
                     let stmt = tir.stmt(stmt_id);
-                    if matches!(&stmt.kind, TirStmt::Defer { .. } | TirStmt::With(_))
-                        || matches!(
-                            &stmt.kind,
-                            TirStmt::Binding {
-                                fallback: Some(_),
-                                ..
-                            }
-                        )
-                    {
+                    if matches!(
+                        &stmt.kind,
+                        TirStmt::Defer { .. } | TirStmt::With(_) | TirStmt::WithCall { .. }
+                    ) || matches!(
+                        &stmt.kind,
+                        TirStmt::Binding {
+                            fallback: Some(_),
+                            ..
+                        }
+                    ) {
                         return false;
                     }
                     if !self.span_free_of(stmt.span, k_id) {

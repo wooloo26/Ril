@@ -72,7 +72,7 @@ fn run_fifo(entry: fn() @Scheduler @Io::Console -> ()) @Io::Console -> () {
 }
 
 fn main() @io -> () {
-    with Io::host
+    with Io::host()
     run_fifo(\-> {
         Scheduler::spawn(\-> {
             Io::println("b1")
@@ -95,7 +95,7 @@ eff Yield<T> {
 }
 
 fn main() @io -> () {
-    with Io::host
+    with Io::host()
     let mut out: []int = []
     {
         with @ctl Yield<int>::emit = \v, k -> {
@@ -128,7 +128,7 @@ fn run_fail(flag: bool) @Io::Console -> int {
 }
 
 fn main() @io -> () {
-    with Io::host
+    with Io::host()
     Io::println("{run_fail(true)}")
 }
 
@@ -144,7 +144,7 @@ eff Inner {
 }
 
 fn main() @io -> () {
-    with Io::host
+    with Io::host()
     let mut out: []int = []
     {
         with @ctl Outer::emit = \v, k -> {
@@ -174,7 +174,7 @@ eff Tag {
 }
 
 fn main() @io -> () {
-    with Io::host
+    with Io::host()
     let read = \-> Tag::get()
     with Tag::get = \-> "outer"
     let result = {
@@ -202,7 +202,7 @@ fn early(mut log: []str) -> int {
 }
 
 fn main() @io -> () {
-    with Io::host
+    with Io::host()
     let mut normal: []str = []
     {
         defer Array::push(mut normal, "n1")
@@ -251,7 +251,7 @@ eff Tick {
 }
 
 fn main() @io -> () {
-    with Io::host
+    with Io::host()
     let total = recur 0..100 as i..end, 0 as total {
         if i < end {
             let step = {
@@ -296,7 +296,7 @@ fn start(work: fn() @Yield @Io::Console -> ()) @Io::Console -> Step {
 }
 
 fn main() @io -> () {
-    with Io::host
+    with Io::host()
     let mut suspended: [int: Step] = [:]
     defer {
         recur {

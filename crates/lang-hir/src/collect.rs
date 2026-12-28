@@ -488,7 +488,7 @@ impl Program {
                 StmtKind::ModuleForbids(_)
                 | StmtKind::Defer { .. }
                 | StmtKind::With(_)
-                | StmtKind::WithExpr { .. }
+                | StmtKind::WithCall { .. }
                 | StmtKind::Expr(_)
                 | StmtKind::Error => {
                     continue;

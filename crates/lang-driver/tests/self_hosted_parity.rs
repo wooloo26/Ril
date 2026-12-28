@@ -312,6 +312,7 @@ impl AstHasher {
         self.hash_paths(ast, &ob.effects);
         self.mix_bool(ob.open_effects);
         self.hash_paths(ast, &ob.forbids);
+        self.hash_paths(ast, &ob.with_effects);
         self.mix(ob.state.len());
         for cl in &ob.state {
             self.mix_state_kind(cl.kind);
@@ -488,6 +489,7 @@ impl AstHasher {
                 self.mix(1);
                 self.mix_name(&f.name);
                 self.mix_bool(f.is_meta);
+                self.mix_bool(f.is_with);
                 self.hash_generic_params(ast, &f.generics);
                 self.hash_signature(ast, &f.signature);
                 self.hash_stmts(ast, &f.helpers);
@@ -641,15 +643,16 @@ impl AstHasher {
                     self.hash_handler(ast, hd);
                 }
             }
-            StmtKind::WithExpr {
-                expr,
-                params,
-                desugared,
-            } => {
+            StmtKind::WithCall { call, binding } => {
                 self.mix(10);
-                self.hash_expr(ast, *expr);
-                self.hash_params(ast, params);
-                self.hash_expr(ast, *desugared);
+                self.hash_expr(ast, *call);
+                match binding {
+                    Some(pat) => {
+                        self.mix(1);
+                        self.hash_pat(ast, *pat);
+                    }
+                    None => self.mix(0),
+                }
             }
             StmtKind::Expr(e) => {
                 self.mix(11);
@@ -909,7 +912,6 @@ impl AstHasher {
         let node = ast.expr(id);
         self.mix_span(node.span);
         self.mix_bool(ast.is_grouped(id));
-        self.mix_bool(ast.is_synthetic(id));
         match &node.value {
             Expr::Path(p) => {
                 self.mix(1);

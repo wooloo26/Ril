@@ -218,6 +218,7 @@ impl<'a> TirLowerer<'a> {
                             body,
                             captures,
                             is_top_level: self.top_level_fns.contains(&id),
+                            is_with: fun.is_with,
                         },
                     );
                 }
@@ -344,16 +345,6 @@ impl<'a> TirLowerer<'a> {
         self.current_block_span = block_span;
         let mut out = Vec::with_capacity(stmts.len());
         for &stmt_id in stmts {
-            let stmt_node = self.ast(file).stmt(stmt_id);
-            if let StmtKind::WithExpr { desugared, .. } = stmt_node.value.kind {
-                let expr_id = self.lower_expr(file, desugared);
-                let sid = self.push_stmt(TirStmtNode {
-                    kind: TirStmt::Expr(expr_id),
-                    span: stmt_node.span,
-                });
-                out.push(sid);
-                break;
-            }
             out.push(self.lower_stmt(file, stmt_id));
         }
         self.current_block_span = prev_block;
@@ -399,8 +390,39 @@ impl<'a> TirLowerer<'a> {
                     .map(|h| self.lower_handler(file, h))
                     .collect(),
             ),
-            StmtKind::WithExpr { desugared, .. } => {
-                TirStmt::Expr(self.lower_expr(file, *desugared))
+            StmtKind::WithCall { call, binding } => {
+                let (target_call, try_span) = match &self.ast(file).expr(*call).value {
+                    Expr::Unary { op, value } if op.value == "?" => {
+                        (*value, Some(self.ast(file).expr(*call).span))
+                    }
+                    _ => (*call, None),
+                };
+                let target_node = self.ast(file).expr(target_call);
+                if let Expr::Call { callee, args } = &target_node.value
+                    && let Expr::Path(p) = &self.ast(file).expr(*callee).value
+                    && let Some(callee_def) = self.resolve(p.span)
+                    && self.typed.hir.is_with_fn(callee_def)
+                {
+                    let tir_args = args
+                        .iter()
+                        .map(|a| TirArg {
+                            name: a.name.as_ref().map(|n| n.value.clone()),
+                            mode: a.mode,
+                            value: self.lower_expr(file, a.value),
+                        })
+                        .collect();
+                    let tir_binding = binding.map(|pat| self.lower_pat(file, pat));
+                    TirStmt::WithCall {
+                        callee: callee_def,
+                        callee_span: self.ast(file).expr(*callee).span,
+                        call_span: target_node.span,
+                        args: tir_args,
+                        try_span,
+                        binding: tir_binding,
+                    }
+                } else {
+                    TirStmt::Expr(self.lower_expr(file, *call))
+                }
             }
             _ => TirStmt::Noop,
         };
@@ -515,30 +537,10 @@ impl<'a> TirLowerer<'a> {
                 stmts: self.lower_stmt_list(file, statements, Some(span)),
                 has_helpers: !helpers.is_empty(),
             },
-            Expr::Closure { params, body, .. } => {
-                let mut lowered_params = self.lower_params(file, params);
-                if lowered_params.is_empty()
-                    && self.typed.hir.file(file).ast.is_synthetic_span(span)
-                    && let Some(Ty::Callable(sig)) = self.typed.types.get(&span)
-                {
-                    lowered_params = sig
-                        .parameters
-                        .iter()
-                        .map(|p| TirParam {
-                            def: None,
-                            pattern: None,
-                            name: None,
-                            is_meta: p.is_meta,
-                            default: None,
-                            span,
-                        })
-                        .collect();
-                }
-                TirExpr::Closure {
-                    params: lowered_params,
-                    body: self.lower_expr(file, *body),
-                }
-            }
+            Expr::Closure { params, body, .. } => TirExpr::Closure {
+                params: self.lower_params(file, params),
+                body: self.lower_expr(file, *body),
+            },
             Expr::Accessor(path) => {
                 let flattens = self.typed.accessor_flattens.get(&span);
                 TirExpr::Accessor(

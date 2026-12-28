@@ -48,13 +48,22 @@ pub(super) fn substitute_eval(
                 value_param_tys.get(id).cloned()
             }
         }
-        Ty::Callable(call) if !call.effect_vars.is_empty() => {
+        Ty::Callable(call) if !call.effect_vars.is_empty() || !call.with_effect_vars.is_empty() => {
             let row = substitute_effect_row(
                 &EffectRow {
                     concrete: call.effects.clone(),
                     vars: call.effect_vars.clone(),
                     infers: call.effect_infers.clone(),
                     open: call.open_effects,
+                },
+                generics,
+            );
+            let with_row = substitute_effect_row(
+                &EffectRow {
+                    concrete: call.with_effects.clone(),
+                    vars: call.with_effect_vars.clone(),
+                    infers: Vec::new(),
+                    open: false,
                 },
                 generics,
             );
@@ -72,6 +81,8 @@ pub(super) fn substitute_eval(
                 effect_vars: row.vars,
                 effect_infers: row.infers,
                 open_effects: row.open,
+                with_effects: with_row.concrete,
+                with_effect_vars: with_row.vars,
                 ..(**call).clone()
             })))
         }
@@ -319,6 +330,7 @@ pub(super) fn transform(ty: &Ty, f: &mut impl FnMut(&Ty) -> Option<Ty>) -> Ty {
 pub(super) fn unknown_callable() -> Callable {
     Callable {
         is_linear: false,
+        is_with: false,
         parameters: Vec::new(),
         result: Ty::Unknown,
         result_mode: Mode::Plain,
@@ -327,6 +339,8 @@ pub(super) fn unknown_callable() -> Callable {
         effect_vars: Vec::new(),
         effect_infers: Vec::new(),
         open_effects: false,
+        with_effects: Vec::new(),
+        with_effect_vars: Vec::new(),
         forbid_behaviors: Vec::new(),
         forbid_effects: Vec::new(),
         forbid_all_effects: false,

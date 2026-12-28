@@ -4,7 +4,7 @@ use lang_hir::{DefinitionId, DefinitionKind, Program};
 use lang_source::span::Span;
 use lang_syntax::{
     syntax::{Ast, Expr, ExprId, Function, Mode, StmtId, StmtKind, TypeId, Visibility},
-    visit::{AstVisitor, WithExprMode, walk_expr, walk_stmt},
+    visit::{AstVisitor, walk_expr, walk_stmt},
 };
 use lang_ty::TypedProgram;
 
@@ -21,10 +21,6 @@ pub(super) fn collect_direct_calls(hir: &Program, index: &FileIndex, ast: &Ast) 
     }
 
     impl<'ast> AstVisitor<'ast> for Collector<'_> {
-        fn with_expr_mode(&self) -> WithExprMode {
-            WithExprMode::Desugared
-        }
-
         fn visit_ty(&mut self, _ast: &'ast Ast, _id: TypeId) {}
 
         fn visit_stmt(&mut self, ast: &'ast Ast, id: StmtId) {
@@ -93,9 +89,6 @@ pub(super) fn collect_direct_calls(hir: &Program, index: &FileIndex, ast: &Ast) 
                             self.in_closure_or_ctl = true;
                         }
                         self.visit_stmt(ast, s);
-                        if matches!(ast.stmt(s).value.kind, StmtKind::WithExpr { .. }) {
-                            break;
-                        }
                     }
                     self.in_closure_or_ctl = false;
                     self.visit_stmt_list(ast, helpers);

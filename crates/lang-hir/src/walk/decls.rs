@@ -199,8 +199,11 @@ impl Walk<'_> {
                 }
                 self.fn_top_block = prev_top;
             }
-            StmtKind::WithExpr { desugared, .. } => {
-                self.expr(*desugared);
+            StmtKind::WithCall { call, binding } => {
+                self.expr(*call);
+                if let Some(pat) = binding {
+                    self.bind_pattern(*pat, false);
+                }
             }
             StmtKind::Expr(expr) => self.expr(*expr),
             StmtKind::Import(import) => {
@@ -485,6 +488,20 @@ impl Walk<'_> {
         for forbid in &obligations.forbids {
             self.resolve_effect_atom(forbid, true, true);
         }
+        for with_eff in &obligations.with_effects {
+            if matches!(
+                with_eff.segments.as_slice(),
+                [seg] if seg.arguments.is_empty() && seg.name.value == "io"
+            ) {
+                self.report(
+                    Code::E0620,
+                    with_eff.span,
+                    "built-in '@io' cannot be installed via '@with(...)'",
+                );
+            } else {
+                self.resolve_effect_atom(with_eff, false, false);
+            }
+        }
         for clause in &obligations.state {
             for (mode, binding) in &clause.bindings {
                 self.storage(mode);
@@ -583,11 +600,12 @@ impl Walk<'_> {
         self.frames.push(Frame::default());
         self.hoist(helpers);
         for &item in statements {
-            if matches!(self.ast.stmt(item).value.kind, StmtKind::WithExpr { .. }) {
-                break;
-            }
-            if let StmtKind::Binding(binding) = &self.ast.stmt(item).value.kind {
-                self.reserve_pattern(binding.pattern);
+            match &self.ast.stmt(item).value.kind {
+                StmtKind::Binding(binding) => self.reserve_pattern(binding.pattern),
+                StmtKind::WithCall {
+                    binding: Some(pat), ..
+                } => self.reserve_pattern(*pat),
+                _ => {}
             }
         }
         if !helpers.is_empty() {
@@ -613,65 +631,6 @@ impl Walk<'_> {
         let saved_barrier = self.in_barrier;
         let mut entered_nested_ctl = false;
         for &item in statements {
-            if let StmtKind::WithExpr { desugared, .. } = self.ast.stmt(item).value.kind {
-                let target_call = match &self.ast.expr(desugared).value {
-                    Expr::Unary { op, value } if op.value == "?" => *value,
-                    _ => desugared,
-                };
-                if let Expr::Call { callee, args } = &self.ast.expr(target_call).value
-                    && let Some((last_arg, init_args)) = args.split_last()
-                    && let Expr::Closure { params, body, .. } = &self.ast.expr(last_arg.value).value
-                {
-                    let prev_top = std::mem::replace(&mut self.fn_top_block, false);
-                    self.expr(*callee);
-                    for arg in init_args {
-                        self.expr(arg.value);
-                    }
-                    self.fn_top_block = prev_top;
-                    if is_fn_top {
-                        let recurs = std::mem::take(&mut self.recurs);
-                        self.funcs += 1;
-                        self.frames.push(Frame::default());
-                        for parameter in params {
-                            self.parameter(parameter);
-                            if let Some(pattern) = parameter.pattern {
-                                self.bind_pattern(pattern, false);
-                            } else if let Some(name) = &parameter.name {
-                                self.declare(name, DefinitionKind::Local, None, false);
-                            }
-                        }
-                        let prev_top = std::mem::replace(&mut self.fn_top_block, true);
-                        self.expr(*body);
-                        self.fn_top_block = prev_top;
-                        self.frames.pop();
-                        self.funcs -= 1;
-                        self.recurs = recurs;
-                    } else {
-                        let prev_funcs = std::mem::take(&mut self.funcs);
-                        let prev_recurs = std::mem::take(&mut self.recurs);
-                        self.in_barrier += 1;
-                        self.frames.push(Frame::default());
-                        for parameter in params {
-                            self.parameter(parameter);
-                            if let Some(pattern) = parameter.pattern {
-                                self.bind_pattern(pattern, false);
-                            } else if let Some(name) = &parameter.name {
-                                self.declare(name, DefinitionKind::Local, None, false);
-                            }
-                        }
-                        let prev_top = std::mem::replace(&mut self.fn_top_block, false);
-                        self.expr(*body);
-                        self.fn_top_block = prev_top;
-                        self.frames.pop();
-                        self.in_barrier -= 1;
-                        self.funcs = prev_funcs;
-                        self.recurs = prev_recurs;
-                    }
-                } else {
-                    self.expr(desugared);
-                }
-                break;
-            }
             if !is_fn_top
                 && !entered_nested_ctl
                 && matches!(

@@ -1032,6 +1032,7 @@ impl Parameter {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Callable {
     pub is_linear: bool,
+    pub is_with: bool,
     pub parameters: Vec<Parameter>,
     pub result: Ty,
     pub result_mode: Mode,
@@ -1040,6 +1041,8 @@ pub struct Callable {
     pub effect_vars: Vec<DefinitionId>,
     pub effect_infers: Vec<usize>,
     pub open_effects: bool,
+    pub with_effects: Vec<String>,
+    pub with_effect_vars: Vec<DefinitionId>,
     pub forbid_behaviors: Vec<lang_syntax::syntax::ForbiddenBehavior>,
     pub forbid_effects: Vec<String>,
     pub forbid_all_effects: bool,

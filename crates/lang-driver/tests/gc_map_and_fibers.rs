@@ -11,7 +11,7 @@ fn large_indexmap_and_utf8_str_metadata_under_gc_stress() -> Result<(), String> 
 use std/testing::assert
         use std/io
         fn main() @io -> () {
-            with Io::host
+            with Io::host()
             let frozen: [int: int] = {
                 let mut m: [int: int] = [:]
                 recur 0..1000 as i..end {
@@ -81,7 +81,7 @@ use std/testing::assert
         }
 
         fn main() @io -> () {
-            with Io::host
+            with Io::host()
             let mut out: []int = []
             recur 0..120 as i..end {
                 if i < end {

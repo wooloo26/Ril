@@ -695,4 +695,31 @@ fn formats_at_ctl_ops_and_handlers_canonically() -> () {
         "}}",
     ])
     Testing::eq(fmt_idempotent(open_row_input), open_row_expected)
+
+    let with_fn_src = lines([
+        "pub eff Out {{",
+        "    fn write(s: str) -> ()",
+        "}}",
+        "",
+        "pub use Out::*",
+        "",
+        "pub with fn host() @io @with(Out) -> () {{",
+        "    with Out::write = \\s -> {{",
+        "        let _ = s",
+        "    }}",
+        "}}",
+        "",
+        "pub with fn scope() -> mut Scope {{",
+        "    let mut s = make_scope()",
+        "    defer close_scope(s)",
+        "    s",
+        "}}",
+        "",
+        "fn run() @io -> () {{",
+        "    with host()",
+        "    with scope() as mut s",
+        "    let _ = s",
+        "}}",
+    ])
+    Testing::eq(fmt_idempotent(with_fn_src), with_fn_src)
 }

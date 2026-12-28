@@ -164,7 +164,7 @@ impl Checker<'_> {
                 if statements.iter().any(|&s| {
                     matches!(
                         ast.stmt(s).value.kind,
-                        StmtKind::With(_) | StmtKind::WithExpr { .. }
+                        StmtKind::With(_) | StmtKind::WithCall { .. }
                     )
                 }) {
                     return None;

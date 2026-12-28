@@ -108,6 +108,8 @@ pub type Obligations(.{
     effect_spans: []Span = [],
     open_effects: bool = false,
     forbids: []Path = [],
+    with_effects: []Path = [],
+    with_effect_spans: []Span = [],
     state: []StateClause = [],
     open_state: bool = false,
 })
@@ -185,6 +187,7 @@ pub fn empty_loop_spec() -> LoopSpec {
 pub type Function = .{
     name: Name,
     is_meta: bool,
+    is_with: bool,
     generics: []GenericParam,
     signature: Signature,
     helpers: []StmtId,
@@ -270,7 +273,7 @@ pub type StmtKind {
     Binding(Binding)
     Defer(?Name, ExprId)
     With([]Handler)
-    WithExpr(ExprId, []Parameter, ExprId)
+    WithCall(ExprId, ?PatternId)
     ExprStmt(ExprId)
     Error
 }

@@ -53,6 +53,7 @@ impl Analyzer<'_> {
             &*filtered_outer
         };
         ctx.in_function = true;
+        ctx.is_with_fn = fun.is_with;
         ctx.set_caller_storage(outer);
         ctx.runtime = !fun.is_meta;
         ctx.expected = fun.signature.result_mode;

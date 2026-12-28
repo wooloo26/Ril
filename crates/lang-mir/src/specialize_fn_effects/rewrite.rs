@@ -14,7 +14,7 @@ use super::{
     },
 };
 
-type SpecOpEntry = (u64, FunctionId, usize, Option<usize>, Vec<usize>);
+type SpecOpEntry = (u64, FunctionId, usize, Option<usize>, Vec<usize>, bool);
 
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 struct SpecKey {
@@ -37,7 +37,7 @@ impl SpecKey {
         mix(self.callee.0 as u64);
         mix(self.num_env_slots as u64);
         mix(self.ops.len() as u64);
-        for (op_id, fid, arity, slot, extra_slots) in &self.ops {
+        for (op_id, fid, arity, slot, extra_slots, is_tail_ctl) in &self.ops {
             mix(*op_id);
             mix(fid.0 as u64);
             mix(*arity as u64);
@@ -46,6 +46,7 @@ impl SpecKey {
             for &es in extra_slots {
                 mix(es as u64);
             }
+            mix(u64::from(*is_tail_ctl));
         }
         h
     }
@@ -76,7 +77,7 @@ fn build_spec_key(
             HandlerEnv::Reg(r) => Some(alloc_slot(r)),
         };
         let extra_slots: Vec<usize> = h.extra_args.into_iter().map(&mut alloc_slot).collect();
-        key_ops.push((op_id, h.fn_id, h.arity, slot, extra_slots));
+        key_ops.push((op_id, h.fn_id, h.arity, slot, extra_slots, h.is_tail_ctl));
     }
     let spec_key = SpecKey {
         callee,
@@ -164,6 +165,7 @@ impl<'a> SpecContext<'a> {
                 is_single_push: bool,
                 h_arity: usize,
                 h_env_r: Register,
+                is_tail_ctl: bool,
                 fully_local_pure: bool,
                 spec_key: SpecKey,
                 slot_regs: Vec<Register>,
@@ -186,11 +188,11 @@ impl<'a> SpecContext<'a> {
                 else {
                     continue;
                 };
-                let mut pushed_ops: Vec<(u64, Register, bool)> = Vec::new();
+                let mut pushed_ops: Vec<(u64, Register, bool, bool)> = Vec::new();
                 match (*op, arguments.as_slice()) {
                     (RuntimeOp::HandlerPushFn, [key_r, clos_r]) => {
                         if let Some(&op_id) = known.const_u64.get(key_r) {
-                            pushed_ops.push((op_id, *clos_r, true));
+                            pushed_ops.push((op_id, *clos_r, true, false));
                         }
                     }
                     (RuntimeOp::HandlerPushFnFrame, [entries_r]) => {
@@ -198,17 +200,22 @@ impl<'a> SpecContext<'a> {
                             && items.len() % 3 == 0
                         {
                             for chunk in items.chunks_exact(3) {
-                                if let &[key_r, _is_ctl_r, clos_r] = chunk
+                                if let &[key_r, kind_r, clos_r] = chunk
                                     && let Some(&op_id) = known.const_u64.get(&key_r)
                                 {
-                                    pushed_ops.push((op_id, clos_r, false));
+                                    let is_tail_ctl = match known.const_u64.get(&kind_r).copied() {
+                                        Some(0) | None => false,
+                                        Some(4..=6) => true,
+                                        Some(_) => continue,
+                                    };
+                                    pushed_ops.push((op_id, clos_r, false, is_tail_ctl));
                                 }
                             }
                         }
                     }
                     _ => {}
                 }
-                for (op_id, clos_r, is_single_push) in pushed_ops {
+                for (op_id, clos_r, is_single_push, is_tail_ctl) in pushed_ops {
                     let Some(&(h_fn, h_arity, h_env_r)) = known.known_closures.get(&clos_r) else {
                         continue;
                     };
@@ -256,6 +263,7 @@ impl<'a> SpecContext<'a> {
                         is_single_push,
                         h_arity,
                         h_env_r,
+                        is_tail_ctl,
                         fully_local_pure,
                         spec_key,
                         slot_regs,
@@ -277,6 +285,7 @@ impl<'a> SpecContext<'a> {
                             arity: cand.h_arity,
                             env: known.classify_env(cand.h_env_r),
                             extra_args: cand.slot_regs,
+                            is_tail_ctl: cand.is_tail_ctl,
                         },
                     );
                 }
@@ -325,7 +334,20 @@ impl<'a> SpecContext<'a> {
                     if let Some((key_r, call_args)) = arguments.split_first()
                         && let Some(&op_id) = known.const_u64.get(key_r)
                         && let Some(h) = active.get(&op_id)
+                        && !h.is_tail_ctl
                         && h.arity == call_args.len()
+                    {
+                        arity02_rewrites.push((bid, h.clone(), call_args.to_vec()));
+                    }
+                }
+                Target::Runtime(
+                    RuntimeOp::PerformCtl0 | RuntimeOp::PerformCtl1 | RuntimeOp::PerformCtl2,
+                ) => {
+                    if let Some((key_r, call_args)) = arguments.split_first()
+                        && let Some(&op_id) = known.const_u64.get(key_r)
+                        && let Some(h) = active.get(&op_id)
+                        && h.is_tail_ctl
+                        && h.arity == call_args.len() + 1
                     {
                         arity02_rewrites.push((bid, h.clone(), call_args.to_vec()));
                     }
@@ -412,6 +434,13 @@ impl<'a> SpecContext<'a> {
                 }
             }
             for (bid, h, mut call_args) in arity02_rewrites {
+                if h.is_tail_ctl {
+                    let unit_r = alloc_reg(func, MirTy::Unit);
+                    if let Some(block) = func.blocks.get_mut(bid.0) {
+                        block.instructions.push((unit_r, Instruction::Handle(0)));
+                    }
+                    call_args.push(unit_r);
+                }
                 call_args.extend_from_slice(&h.extra_args);
                 if let Some(Terminator::Invoke {
                     target, arguments, ..
@@ -783,7 +812,7 @@ fn wire_spec_entry_evidence(
             }
             slot_regs.push(ev_param);
         }
-        for (op_id, fn_id, arity, slot, extra_slots) in &key.ops {
+        for (op_id, fn_id, arity, slot, extra_slots, is_tail_ctl) in &key.ops {
             let env = match slot.and_then(|idx| slot_regs.get(idx).copied()) {
                 Some(reg) => HandlerEnv::Reg(reg),
                 None => HandlerEnv::Unit,
@@ -799,6 +828,7 @@ fn wire_spec_entry_evidence(
                     arity: *arity,
                     env,
                     extra_args,
+                    is_tail_ctl: *is_tail_ctl,
                 },
             );
         }
@@ -897,7 +927,7 @@ fn wire_spec_entry_evidence(
             b.terminator = Some(Terminator::Jump(body_block, fresh_params));
         }
 
-        for (op_id, fn_id, arity, slot, extra_slots) in &key.ops {
+        for (op_id, fn_id, arity, slot, extra_slots, is_tail_ctl) in &key.ops {
             let env = match slot.and_then(|idx| slot_regs.get(idx).copied()) {
                 Some(reg) => HandlerEnv::Reg(reg),
                 None => HandlerEnv::Unit,
@@ -913,6 +943,7 @@ fn wire_spec_entry_evidence(
                     arity: *arity,
                     env,
                     extra_args,
+                    is_tail_ctl: *is_tail_ctl,
                 },
             );
         }

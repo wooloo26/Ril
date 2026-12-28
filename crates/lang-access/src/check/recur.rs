@@ -527,7 +527,7 @@ impl Analyzer<'_> {
                 StmtKind::With(handlers) => handlers
                     .iter()
                     .any(|h| expr_has_transfer_or_recur(ast, h.value)),
-                StmtKind::WithExpr { desugared, .. } => expr_has_transfer_or_recur(ast, *desugared),
+                StmtKind::WithCall { call, .. } => expr_has_transfer_or_recur(ast, *call),
                 StmtKind::Binding(binding) => {
                     binding
                         .value

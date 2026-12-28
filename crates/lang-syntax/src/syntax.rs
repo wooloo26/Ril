@@ -38,7 +38,6 @@ macro_rules! arenas {
         pub struct Ast {
             $( $field: Vec<Spanned<$node>>, )*
             grouped: HashSet<ExprId>,
-            synthetic: HashSet<ExprId>,
             pub items: Vec<StmtId>,
         }
 
@@ -64,7 +63,6 @@ macro_rules! arenas {
             pub(crate) fn truncate(&mut self, len: AstLen) {
                 $( self.$field.truncate(len.$field); )*
                 self.grouped.retain(|id| id.0 < len.exprs);
-                self.synthetic.retain(|id| id.0 < len.exprs);
             }
         }
     };
@@ -78,12 +76,6 @@ arenas! {
 }
 
 impl Ast {
-    pub(crate) fn stmt_mut(&mut self, id: StmtId) -> &mut Spanned<Stmt> {
-        self.statements
-            .get_mut(id.0)
-            .unwrap_or_else(|| lang_source::ice!("invalid syntax node {:?}", id))
-    }
-
     pub(crate) fn add_group(&mut self, span: Span, inner: ExprId) -> ExprId {
         if let Some(node) = self.exprs.get_mut(inner.0) {
             node.span = span;
@@ -94,18 +86,6 @@ impl Ast {
 
     pub fn is_grouped(&self, id: ExprId) -> bool {
         self.grouped.contains(&id)
-    }
-
-    pub(crate) fn mark_synthetic(&mut self, id: ExprId) {
-        self.synthetic.insert(id);
-    }
-
-    pub fn is_synthetic(&self, id: ExprId) -> bool {
-        self.synthetic.contains(&id)
-    }
-
-    pub fn is_synthetic_span(&self, span: Span) -> bool {
-        self.synthetic.iter().any(|&id| self.expr(id).span == span)
     }
 
     pub fn navigation_chain(&self, root: ExprId) -> Option<(ExprId, Vec<ExprId>)> {
@@ -388,6 +368,8 @@ pub struct Obligations {
     pub effect_spans: Vec<Span>,
     pub open_effects: bool,
     pub forbids: Vec<Path>,
+    pub with_effects: Vec<Path>,
+    pub with_effect_spans: Vec<Span>,
     pub state: Vec<StateClause>,
     pub open_state: bool,
 }
@@ -496,6 +478,7 @@ pub struct LoopSpec {
 pub struct Function {
     pub name: Name,
     pub is_meta: bool,
+    pub is_with: bool,
     pub generics: Vec<GenericParam>,
     pub signature: Signature,
     pub helpers: Vec<StmtId>,
@@ -616,10 +599,9 @@ pub enum StmtKind {
         body: ExprId,
     },
     With(Vec<Handler>),
-    WithExpr {
-        expr: ExprId,
-        params: Vec<Parameter>,
-        desugared: ExprId,
+    WithCall {
+        call: ExprId,
+        binding: Option<PatternId>,
     },
     Expr(ExprId),
     Error,

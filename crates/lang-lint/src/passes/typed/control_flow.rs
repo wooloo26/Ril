@@ -165,7 +165,7 @@ fn collect_stmts_binding_names(
 
 fn block_has_scoped_effects_or_mut(ast: &Ast, stmts: &[StmtId]) -> bool {
     stmts.iter().any(|&s| match &ast.stmt(s).value.kind {
-        StmtKind::Defer { .. } | StmtKind::With(_) | StmtKind::WithExpr { .. } => true,
+        StmtKind::Defer { .. } | StmtKind::With(_) | StmtKind::WithCall { .. } => true,
         StmtKind::Binding(binding) => binding.storage.mode != Mode::Plain,
         _ => false,
     })

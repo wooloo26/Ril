@@ -5238,13 +5238,12 @@ use std/conc
 
 fn bad() @Conc::Conc -> () {
     let mut cell = .{ var n: 0 }
-    Conc::scope(\mut s -> {
-        let t = Conc::spawn(mut s, \-> {
-            cell.n += 1
-            cell.n
-        })
-        let _ = Conc::await(t)
+    with Conc::scope() as mut s
+    let t = Conc::spawn(mut s, \-> {
+        cell.n += 1
+        cell.n
     })
+    let _ = Conc::await(t)
 }
 
 -- @case shared_cell_rejects_local_arena_e0607 compile-fail E0607
@@ -5256,10 +5255,11 @@ fn bad() @io -> !<int, Sys::AllocErr> {
         Sys::exit(12)
     }
     defer Sys::Arena::free(arena)
-    with Sys::Arena::frame(mut arena)
-    let local_arr = [1, 2, 3]
-    let _ = Sync::SharedCell::create(local_arr)
-    0
+    Sys::Arena::frame(mut arena, \ref _ -> {
+        let local_arr = [1, 2, 3]
+        let _ = Sync::SharedCell::create(local_arr)
+        0
+    })
 }
 
 -- @case conc_blocking_rejects_ctl_e0616 compile-fail E0616

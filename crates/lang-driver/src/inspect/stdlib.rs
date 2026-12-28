@@ -115,7 +115,8 @@ fn classify_memory(
         )
     });
     let has_cb = callable_has_open_callback(callable);
-    let has_user_effect = callable.effects.iter().any(|e| e != "io");
+    let has_user_effect =
+        callable.effects.iter().any(|e| e != "io") || typed.hir.operation_effect(def_id).is_some();
 
     let class = if own_may_gc {
         "gc"
@@ -216,7 +217,18 @@ pub fn build_stdlib_report(
                 continue;
             }
             if typed.hir.operation_effect(def_id).is_some() {
-                continue;
+                let mod_scope = typed.hir.module_scope(file.id);
+                let is_reexported =
+                    typed
+                        .hir
+                        .scope_entries(mod_scope)
+                        .into_iter()
+                        .any(|(_, res, vis)| {
+                            vis == Visibility::Public && res.definition() == Some(def_id)
+                        });
+                if !is_reexported {
+                    continue;
+                }
             }
             let is_meta = def.stmt.is_some_and(|s| {
                 matches!(
@@ -281,6 +293,9 @@ pub fn build_stdlib_report(
             explicit_no.dedup();
 
             let mut effects = callable.effects.clone();
+            if let Some(eff_id) = typed.hir.operation_effect(def_id) {
+                effects.push(typed.hir.definition(eff_id).name.value.clone());
+            }
             effects.sort();
             effects.dedup();
 

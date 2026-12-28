@@ -13,7 +13,7 @@ impl Analyzer<'_> {
         direct: bool,
         span: Span,
     ) {
-        if ctx.probing_defer || !ctx.reachable {
+        if ctx.probing_defer || !ctx.reachable || ctx.handled_effect_vars.contains(&var) {
             return;
         }
         if !direct && ctx.no_ctl.is_some() {

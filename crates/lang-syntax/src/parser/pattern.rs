@@ -31,6 +31,14 @@ impl Parser<'_> {
         })
     }
 
+    pub(super) fn pattern_for_with(&mut self) -> Result<PatternId> {
+        self.pattern_ctx(PatternContext {
+            modified: true,
+            allow_typed: true,
+            allow_range_bind: false,
+        })
+    }
+
     pub(super) fn pattern_for_in_let(&mut self, allow_typed: bool) -> Result<PatternId> {
         self.pattern_ctx(PatternContext {
             modified: false,

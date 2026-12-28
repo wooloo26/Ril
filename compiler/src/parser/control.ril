@@ -3,11 +3,8 @@
 
 -- Block, `with`, `if`, `match`, and `recur` parsing for the self-hosted Ril parser.
 
-use pkg/ast/ids
-use pkg/ast/ids::(ExprId, Mode, StmtId)
-use pkg/ast/nodes
+use pkg/ast/ids::(ExprId, StmtId)
 use pkg/ast/nodes::(
-    Argument,
     Condition,
     ConditionItem,
     Expr,
@@ -16,8 +13,6 @@ use pkg/ast/nodes::(
     MatchArm,
     RecurArg,
     RecurInit,
-    Stmt,
-    StmtKind,
     WhereProof,
     WhereProofKind,
 )
@@ -457,78 +452,7 @@ pkg fn parse_block() @Parser -> !<ExprId, Diagnostic> {
     }
     State::close_delim("}}")?
     let block_span = State::join_last(start)
-    desugar_with_exprs(statements, block_span)
     Ok(Parser::add_expr(block_span, Expr::Block(statements, helpers)))
-}
-
-fn desugar_with_exprs(statements: []StmtId, block_span: Span) @Parser -> () {
-    let n = len(statements)
-    if n == 0 {
-        return ()
-    }
-    recur in(0..n) as step {
-        let idx = n - 1 - step
-        let stmt_id = statements[idx]
-        let stmt_node = Parser::stmt(stmt_id)
-        let stmt_sp = stmt_node.span
-        match stmt_node.value.kind {
-            StmtKind::WithExpr(expr, params, _) -> {
-                let desugared_span = Spans::make_span(stmt_sp.file, stmt_sp.start, block_span.end)
-                let closure_span = Spans::make_span(
-                    stmt_sp.file,
-                    stmt_sp.start + 1,
-                    block_span.end,
-                )
-                let rest_span = Spans::make_span(stmt_sp.file, stmt_sp.start + 2, block_span.end)
-                let inner_call_span = Spans::make_span(
-                    stmt_sp.file,
-                    stmt_sp.start + 3,
-                    block_span.end,
-                )
-                let rest = statements[(idx + 1)..n]
-                let rest_block = Parser::add_expr(rest_span, Expr::Block(rest, []))
-                Parser::mark_synthetic(rest_block)
-                let closure = Parser::add_expr(
-                    closure_span,
-                    Expr::Closure(params, Nodes::empty_obligations(), rest_block),
-                )
-                Parser::mark_synthetic(closure)
-                let closure_arg = Argument.{
-                    name: None,
-                    mode: Mode::Plain,
-                    mode_span: None,
-                    pipe_span: None,
-                    value: closure,
-                }
-                let (prop_op, target_expr) = match Parser::expr(expr).value {
-                    Expr::Unary(op, inner) ->
-                        if op.value == "?" { (Some(op), inner) } else { (None, expr) }
-                    _ -> (None, expr)
-                }
-                let call_expr = match Parser::expr(target_expr).value {
-                    Expr::Call(callee, args) ->
-                        Expr::Call(callee, derive args { Array::push(mut args, closure_arg) })
-                    _ -> Expr::Call(target_expr, [closure_arg])
-                }
-                let desugared = match prop_op {
-                    Some(op) -> {
-                        let inner_call = Parser::add_expr(inner_call_span, call_expr)
-                        Parser::mark_synthetic(inner_call)
-                        Parser::add_expr(desugared_span, Expr::Unary(op, inner_call))
-                    }
-                    None -> Parser::add_expr(desugared_span, call_expr)
-                }
-                Parser::mark_synthetic(desugared)
-                let updated = Stmt.{
-                    visibility: stmt_node.value.visibility,
-                    attrs: stmt_node.value.attrs,
-                    kind: StmtKind::WithExpr(expr, params, desugared),
-                }
-                Parser::set_stmt(stmt_id, Ids::spanned(updated, stmt_sp))
-            }
-            _ -> ()
-        }
-    }
 }
 
 fn parse_loop_spec() @Parser -> !<LoopSpec, Diagnostic> {

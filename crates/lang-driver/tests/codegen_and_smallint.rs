@@ -56,7 +56,7 @@ fn smallint_63bit_boundaries_overflow_and_demotion_across_opt_levels() -> Result
 use std/testing::assert
         use std/io
         fn main() @io -> () {
-            with Io::host
+            with Io::host()
             let max = 4611686018427387903
             let min = -4611686018427387904
             let big_pos = max + 1
@@ -122,7 +122,7 @@ use std/testing::assert
         }
 
         fn main() @io -> () {
-            with Io::host
+            with Io::host()
             assert(flip(true) == false)
             assert(flip(false) == true)
             assert(folded() == 15)

@@ -110,7 +110,6 @@ pub eff Parser {
     fn add_stmt(span: Span, value: Stmt) -> StmtId
     fn set_stmt(id: StmtId, node: Spanned<Stmt>) -> ()
     fn add_group(span: Span, inner: ExprId) -> ExprId
-    fn mark_synthetic(id: ExprId) -> ()
 }
 
 -- Stateful handler record for `State::Parser` with top-level item installation and finalization.
@@ -145,7 +144,6 @@ pub type ParserHandle = .{
     ^mut fn add_stmt(span: Span, value: Stmt) -> StmtId,
     ^mut fn set_stmt(id: StmtId, node: Spanned<Stmt>) -> (),
     ^mut fn add_group(span: Span, inner: ExprId) -> ExprId,
-    ^mut fn mark_synthetic(id: ExprId) -> (),
     ^mut fn extend_items(ref items: []StmtId) -> (),
     ref fn finish() -> ParseOutput,
 }
@@ -211,7 +209,6 @@ pub fn new_parser(
         add_stmt: ^mut \span, value -> Arena::add_stmt(mut st.ast, span, value),
         set_stmt: ^mut \id, node -> Arena::set_stmt(mut st.ast, id, node),
         add_group: ^mut \span, inner -> Arena::add_group(mut st.ast, span, inner),
-        mark_synthetic: ^mut \id -> Arena::mark_synthetic(mut st.ast, id),
         extend_items: ^mut \ref ids -> Arena::extend_items(mut st.ast, ref ids),
         finish: ref do_finish,
     }

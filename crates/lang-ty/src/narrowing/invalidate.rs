@@ -254,7 +254,7 @@ impl Checker<'_> {
         expr: ExprId,
         out: &mut LoopMutations,
     ) {
-        use lang_syntax::visit::{AstVisitor, WithExprMode, walk_expr, walk_stmt};
+        use lang_syntax::visit::{AstVisitor, walk_expr, walk_stmt};
 
         struct LoopMutationCollector<'a> {
             checker: &'a Checker<'a>,
@@ -263,10 +263,6 @@ impl Checker<'_> {
         }
 
         impl<'ast> AstVisitor<'ast> for LoopMutationCollector<'_> {
-            fn with_expr_mode(&self) -> WithExprMode {
-                WithExprMode::Desugared
-            }
-
             fn visit_ty(
                 &mut self,
                 _ast: &'ast lang_syntax::syntax::Ast,

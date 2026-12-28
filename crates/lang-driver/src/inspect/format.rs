@@ -38,8 +38,11 @@ pub fn format_expanded_signature(
 
     let mut out = String::new();
     let is_meta = ast_fun.is_some_and(|(_, f)| f.is_meta);
+    let is_with = ast_fun.is_some_and(|(_, f)| f.is_with) || callable.is_with;
     if is_meta {
         out.push_str("meta ");
+    } else if is_with {
+        out.push_str("with ");
     }
     out.push_str("fn ");
     out.push_str(&def.name.value);
@@ -89,6 +92,25 @@ pub fn format_expanded_signature(
     for eff in &callable.effects {
         out.push_str(" @");
         out.push_str(eff);
+    }
+    if !callable.with_effects.is_empty() || !callable.with_effect_vars.is_empty() {
+        out.push_str(" @with(");
+        let mut first = true;
+        for eff in &callable.with_effects {
+            if !first {
+                out.push_str(", ");
+            }
+            first = false;
+            out.push_str(eff);
+        }
+        for &var in &callable.with_effect_vars {
+            if !first {
+                out.push_str(", ");
+            }
+            first = false;
+            out.push_str(&typed.hir.definition(var).name.value);
+        }
+        out.push(')');
     }
     if callable.has_any_forbid() {
         out.push_str(" @no(");

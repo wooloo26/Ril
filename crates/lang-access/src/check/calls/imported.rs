@@ -371,6 +371,38 @@ impl<'program> Analyzer<'program> {
                 }
             }
         }
+        if function.is_with
+            && matches!(
+                function.signature.result_mode,
+                Mode::Mut | Mode::Ref | Mode::Shared
+            )
+        {
+            let access = Access::from_mode(function.signature.result_mode);
+            out.requires_new = false;
+            out.trivially_fresh = false;
+            if out.roots.is_empty() {
+                out = Datum::source_in(span, access, false, ctx.active_region);
+            }
+            for root in &mut out.roots {
+                root.fix_mode(access);
+                root.new = false;
+                if matches!(access, Access::Mut | Access::Ref) {
+                    root.call_scoped_access = true;
+                    root.anchor_scopes.insert(ctx.scope);
+                }
+            }
+            if matches!(access, Access::Mut | Access::Ref) {
+                for member in out.members.values_mut() {
+                    member.requires_new = false;
+                    member.trivially_fresh = false;
+                    for root in &mut member.roots {
+                        root.new = false;
+                        root.call_scoped_access = true;
+                        root.anchor_scopes.insert(ctx.scope);
+                    }
+                }
+            }
+        }
         out
     }
 

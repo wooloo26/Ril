@@ -44,6 +44,7 @@ impl Checker<'_> {
         }
         self.generic_env(&mut env, &function.generics);
         let mut call_val = self.callable(&mut env, &function.signature, true);
+        call_val.is_with = function.is_with;
         let is_eff_op = self.hir.operation_effect(id).is_some();
         // Inherit `@no(...)` contracts monotonically from file-level `@no(...)` headers and
         // enclosing `sub Name @no(...)` scopes for runtime functions (skipping `meta fn` and `eff` ops).
@@ -394,6 +395,8 @@ impl Checker<'_> {
         local.fn_ctx_mut().current_mut_params.clear();
         local.fn_ctx_mut().current_ref_params.clear();
         local.fn_ctx_mut().via_param_defs.clear();
+        local.fn_ctx_mut().remaining_with_effects.clear();
+        local.fn_ctx_mut().remaining_with_effect_vars.clear();
         let prev_local_escapes = if let Some(body) = fun.body {
             let prev_captured = std::mem::take(&mut self.locals.captured_locals);
             let prev_shared_escaped = std::mem::take(&mut self.locals.shared_escaped_locals);
@@ -599,7 +602,43 @@ impl Checker<'_> {
             let result_has_refinement = Self::ty_contains_refinement(&self.normalize(&call.result));
             local.flags.checking_fn_tail =
                 !local.fn_ctx.exit_where_proofs.is_empty() || result_has_refinement;
+            let prev_with_fn_body = self.with_fn_body_check.take();
+            if fun.is_with {
+                self.check_with_fn_acyclic(id, fun.name.span);
+                local.fn_ctx_mut().remaining_with_effects = call.with_effects.clone();
+                local.fn_ctx_mut().remaining_with_effect_vars = call.with_effect_vars.clone();
+                self.with_fn_body_check = Some((
+                    id,
+                    fun.name.span,
+                    call.with_effects.clone(),
+                    call.with_effect_vars.clone(),
+                ));
+            }
             self.expect(&mut local, body, &call.result);
+            if let Some((_, with_fn_span, decl_effs, decl_vars)) = self.with_fn_body_check.take()
+                && !local.flags.shadow
+            {
+                for eff in &decl_effs {
+                    self.error(
+                        Code::E0626,
+                        with_fn_span,
+                        format!(
+                            "with fn declares '@with({eff})' but does not install a handler for it"
+                        ),
+                    );
+                }
+                for &var in &decl_vars {
+                    let vname = &self.hir.definition(var).name.value;
+                    self.error(
+                        Code::E0626,
+                        with_fn_span,
+                        format!("with fn declares '@with({vname})' but does not install a handler for it"),
+                    );
+                }
+            }
+            self.with_fn_body_check = prev_with_fn_body;
+            local.fn_ctx_mut().remaining_with_effects.clear();
+            local.fn_ctx_mut().remaining_with_effect_vars.clear();
             local.flags.checking_fn_tail = false;
             if !local.flow.refinements.unpacked.is_empty() && !local.flags.shadow {
                 let mut exit_env = local.clone();
@@ -630,7 +669,7 @@ impl Checker<'_> {
         expr: syntax::ExprId,
         helpers: &[StmtId],
     ) {
-        use lang_syntax::visit::{AstVisitor, WithExprMode, walk_expr, walk_stmt};
+        use lang_syntax::visit::{AstVisitor, walk_expr, walk_stmt};
 
         struct CapturedLocalsCollector<'a> {
             hir: &'a lang_hir::Program,
@@ -639,10 +678,6 @@ impl Checker<'_> {
         }
 
         impl<'ast> AstVisitor<'ast> for CapturedLocalsCollector<'_> {
-            fn with_expr_mode(&self) -> WithExprMode {
-                WithExprMode::Desugared
-            }
-
             fn visit_ty(&mut self, _ast: &'ast syntax::Ast, _id: syntax::TypeId) {}
 
             fn visit_handler(&mut self, ast: &'ast syntax::Ast, handler: &'ast syntax::Handler) {
@@ -1487,9 +1522,11 @@ impl Checker<'_> {
                     self.check_handler_arm(env, handler, answer.as_ref(), &[], (false, false));
                 }
             }
-            StmtKind::WithExpr { desugared, .. } => {
-                let answer = env.fn_ctx.expected_return.clone();
-                return self.expr(env, *desugared, answer.as_ref());
+            StmtKind::WithCall { call, binding } => {
+                let (_, _, ret_ty) = self.check_with_call_stmt(env, node.span, *call, *binding);
+                if ret_ty == Ty::Never {
+                    return Ty::Never;
+                }
             }
             StmtKind::ModuleForbids(_) | StmtKind::Import(_) | StmtKind::Error => {}
         }
@@ -2131,6 +2168,7 @@ impl Checker<'_> {
                     };
                     let k_ty = self.ctl_adt(Ty::Callable(Arc::new(Callable {
                         is_linear: false,
+                        is_with: false,
                         parameters: k_params,
                         result: ans.clone(),
                         result_mode: k_result_mode,
@@ -2139,6 +2177,8 @@ impl Checker<'_> {
                         effect_vars: Vec::new(),
                         effect_infers: Vec::new(),
                         open_effects: residual_open.0 || residual_open.1,
+                        with_effects: Vec::new(),
+                        with_effect_vars: Vec::new(),
                         forbid_behaviors: k_forbid_behaviors,
                         forbid_effects: Vec::new(),
                         forbid_all_effects: false,
@@ -2698,7 +2738,16 @@ impl Checker<'_> {
         match def.kind {
             DefinitionKind::Function => {
                 let mut call = self.declare_function(id);
-                if !callee
+                if !callee && self.hir.is_with_fn(id) {
+                    self.error(
+                        Code::E0534,
+                        span,
+                        format!(
+                            "'with fn {}' cannot be used as a value; invoke it in a 'with' statement",
+                            self.hir.definition(id).name.value
+                        ),
+                    );
+                } else if !callee
                     && (self.is_meta_fn(id)
                         || call.parameters.iter().any(|parameter| parameter.is_meta))
                 {

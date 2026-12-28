@@ -11,10 +11,9 @@ pub use std/prim::Sync
 fn sync_fence_raw() @io @no(Eff::Suspend) -> ()
 
 -- Bridges the `@Sync` synchronization capability effect to ambient host `@io`.
-pub fn host<T, @E>(action: linear fn() @Sync @E &.. -> via T) @io @E -> via T {
+pub with fn host() @io @with(Sync) -> () {
     sync_fence_raw()
     with Sync = .{}
-    action()
 }
 
 -- Mutual-exclusion lock guarding a portable value with a panic-free, non-suspending critical

@@ -91,7 +91,8 @@ fn main() @io -> () {
             Choice::Empty -> assert(i % 2 == 1)
         }
     }
-    Io::output_host(\-> Io::println("nested-sret-ok"))
+    with Io::output_host()
+    Io::println("nested-sret-ok")
 }
 "#;
     compile_and_run_gc_stress("mixed_nested_sret", source, "nested-sret-ok\n")
@@ -144,7 +145,8 @@ fn main() @io -> () {
         assert(Numeric::f64_to_bits(x) == expected_bits)
         assert(y == Numeric::to_float<f64>(i) + 0.125)
     }
-    Io::output_host(\-> Io::println("f64-clone-ok"))
+    with Io::output_host()
+    Io::println("f64-clone-ok")
 }
 "#;
     compile_and_run_gc_stress("mixed_f64_clone", source, "f64-clone-ok\n")
@@ -182,7 +184,8 @@ fn main() @io -> () {
     assert(pick_static_bytes(1) != pick_static_bytes(2))
     let joined = Bytes::concat_all([pick_static_bytes(0), bytes":", pick_static_bytes(1)])
     assert(joined == bytes"alpha-static:beta-static")
-    Io::output_host(\-> Io::println("static-bytes-ok"))
+    with Io::output_host()
+    Io::println("static-bytes-ok")
 }
 "#;
     compile_and_run_gc_stress("mixed_static_bytes", source, "static-bytes-ok\n")
@@ -199,30 +202,31 @@ use std/testing::assert
 type Summary = .{ first_x: f64, mid_y: f64, last_opt: ?f64, total: f64 }
 
 fn compute_in_arena() @no(gc) -> !<Summary, Sys::AllocErr> {
-    with Sys::Arena::scoped(65536)
-    let mut pairs: [](f64, f64) = Array::with_capacity(32)
-    let mut opts: []?f64 = Array::with_capacity(32)
-    recur in(0..32) as i {
-        let a = Numeric::to_float<f64>(i) + 0.5
-        let b = Numeric::to_float<f64>(i) * 3.0 + 0.25
-        Array::push(mut pairs, (a, b))
-        Array::push(mut opts, Some(a + b))
-    }
-    var sum = 0.0
-    recur in(0..len(ref pairs)) as i {
-        let (a, b) = pairs[i]
-        sum += a + b
-    }
-    recur in(0..len(ref opts)) as i {
-        match opts[i] {
-            Some(v) -> sum += v
-            None -> ()
+    Sys::Arena::scoped(65536, \ref _ -> {
+        let mut pairs: [](f64, f64) = Array::with_capacity(32)
+        let mut opts: []?f64 = Array::with_capacity(32)
+        recur in(0..32) as i {
+            let a = Numeric::to_float<f64>(i) + 0.5
+            let b = Numeric::to_float<f64>(i) * 3.0 + 0.25
+            Array::push(mut pairs, (a, b))
+            Array::push(mut opts, Some(a + b))
         }
-    }
-    let (fx, _) = if len(ref pairs) > 0 { pairs[0] } else { (0.0, 0.0) }
-    let (_, my) = if len(ref pairs) > 16 { pairs[16] } else { (0.0, 0.0) }
-    let lo = if len(ref opts) > 31 { opts[31] } else { None }
-    .{ first_x: fx, mid_y: my, last_opt: lo, total: sum }
+        var sum = 0.0
+        recur in(0..len(ref pairs)) as i {
+            let (a, b) = pairs[i]
+            sum += a + b
+        }
+        recur in(0..len(ref opts)) as i {
+            match opts[i] {
+                Some(v) -> sum += v
+                None -> ()
+            }
+        }
+        let (fx, _) = if len(ref pairs) > 0 { pairs[0] } else { (0.0, 0.0) }
+        let (_, my) = if len(ref pairs) > 16 { pairs[16] } else { (0.0, 0.0) }
+        let lo = if len(ref opts) > 31 { opts[31] } else { None }
+        .{ first_x: fx, mid_y: my, last_opt: lo, total: sum }
+    })
 }
 
 fn main() @io -> () {
@@ -245,7 +249,8 @@ fn main() @io -> () {
         -- sum_{i=0..31} 2 * (4*i + 0.75) = 2 * (4 * 496 + 24) = 4016.0
         assert(s.total == 4016.0)
     }
-    Io::output_host(\-> Io::println("arena-boxf64-ok"))
+    with Io::output_host()
+    Io::println("arena-boxf64-ok")
 }
 "#;
     compile_and_run_gc_stress("hard_arena_boxf64", source, "arena-boxf64-ok\n")
@@ -262,51 +267,52 @@ type Pair = .{ k |> U32, v: f64 }
 type NestedOut = .{ p: Pair, alt: ?f64, sum_u32 |> U32, sum_f64: f64 }
 
 fn nested_evac() @no(gc) -> !<NestedOut, Sys::AllocErr> {
-    with Sys::Arena::scoped(131072)
-    let mut outer_ints: []U32 = Array::with_capacity(8)
-    let mut outer_floats: []f64 = Array::with_capacity(8)
-    let mut outer_pairs: []Pair = Array::with_capacity(8)
-    let ptr_bits: int |> U64 = 0x4029_0000_0000_0010
-    let inner_res: !<Pair, Sys::AllocErr> = {
-        with Sys::Arena::scoped(32768) as ref outer_tok
-        let mut scratch_ints: []U32 = Array::with_capacity(8)
-        let mut scratch_floats: []f64 = Array::with_capacity(8)
-        recur in(0..8) as i {
-            let v_u32 = i * 10 + 1
-            let f = if i == 3 {
-                Numeric::f64_from_bits(ptr_bits)
-            } else {
-                Numeric::to_float<f64>(i) + 1.5
+    Sys::Arena::scoped(131072, \ref _ -> {
+        let mut outer_ints: []U32 = Array::with_capacity(8)
+        let mut outer_floats: []f64 = Array::with_capacity(8)
+        let mut outer_pairs: []Pair = Array::with_capacity(8)
+        let ptr_bits: int |> U64 = 0x4029_0000_0000_0010
+        let inner_res: !<Pair, Sys::AllocErr> = Sys::Arena::scoped(32768, \ref outer_tok -> {
+            let mut scratch_ints: []U32 = Array::with_capacity(8)
+            let mut scratch_floats: []f64 = Array::with_capacity(8)
+            recur in(0..8) as i {
+                let v_u32 = i * 10 + 1
+                let f = if i == 3 {
+                    Numeric::f64_from_bits(ptr_bits)
+                } else {
+                    Numeric::to_float<f64>(i) + 1.5
+                }
+                Array::push(mut scratch_ints, v_u32)
+                Array::push(mut scratch_floats, f)
+                Sys::Arena::in_region(ref outer_tok, \-> {
+                    Array::push(mut outer_ints, v_u32)
+                    Array::push(mut outer_floats, f)
+                    Array::push(mut outer_pairs, .{ k: i, v: f })
+                })
             }
-            Array::push(mut scratch_ints, v_u32)
-            Array::push(mut scratch_floats, f)
-            with Sys::Arena::in_region(ref outer_tok)
-            Array::push(mut outer_ints, v_u32)
-            Array::push(mut outer_floats, f)
-            Array::push(mut outer_pairs, .{ k: i, v: f })
+            let picked = if len(ref scratch_floats) > 3 { scratch_floats[3] } else { 0.0 }
+            let picked_k = if len(ref scratch_ints) > 5 { scratch_ints[5] } else { 0 }
+            .{ k: picked_k, v: picked }
+        })
+        let inner_pair = match inner_res {
+            Ok(p) -> p
+            Err(_) -> .{ k: 0, v: 0.0 }
         }
-        let picked = if len(ref scratch_floats) > 3 { scratch_floats[3] } else { 0.0 }
-        let picked_k = if len(ref scratch_ints) > 5 { scratch_ints[5] } else { 0 }
-        .{ k: picked_k, v: picked }
-    }
-    let inner_pair = match inner_res {
-        Ok(p) -> p
-        Err(_) -> .{ k: 0, v: 0.0 }
-    }
-    let sum_u32 = recur 0..len(ref outer_ints) as i, 0 as acc
-    where 0 <= acc && acc <= 0xFFFFFFFF {
-        recur(i + 1, Sys::Bits::wrapping_add_u32(acc, outer_ints[i]))
-    } else {
-        acc
-    }
-    var sum_f64 = 0.0
-    recur in(0..len(ref outer_floats)) as i {
-        if i != 3 {
-            sum_f64 += outer_floats[i]
+        let sum_u32 = recur 0..len(ref outer_ints) as i, 0 as acc
+        where 0 <= acc && acc <= 0xFFFFFFFF {
+            recur(i + 1, Sys::Bits::wrapping_add_u32(acc, outer_ints[i]))
+        } else {
+            acc
         }
-    }
-    let alt = if len(ref outer_pairs) > 3 { Some(outer_pairs[3].v) } else { None }
-    .{ p: inner_pair, alt, sum_u32, sum_f64 }
+        var sum_f64 = 0.0
+        recur in(0..len(ref outer_floats)) as i {
+            if i != 3 {
+                sum_f64 += outer_floats[i]
+            }
+        }
+        let alt = if len(ref outer_pairs) > 3 { Some(outer_pairs[3].v) } else { None }
+        .{ p: inner_pair, alt, sum_u32, sum_f64 }
+    })
 }
 
 fn main() @io -> () {
@@ -332,7 +338,8 @@ fn main() @io -> () {
         -- sum_{i=0..7, i!=3} (i + 1.5) = (28 - 3) + 7 * 1.5 = 35.5
         assert(b.sum_f64 == 35.5)
     }
-    Io::output_host(\-> Io::println("nested-arena-ok"))
+    with Io::output_host()
+    Io::println("nested-arena-ok")
 }
 "#;
     compile_and_run_gc_stress("nested_arena_evac", source, "nested-arena-ok\n")
@@ -351,15 +358,14 @@ type Record = .{ pos: Vec2, vel: Vec2, id |> U32 }
 fn main() @io -> () {
     let mut kept: []Record = []
     recur in(0..24) as i {
-        let r: !<Record, Sys::AllocErr> = {
-            with Sys::Arena::scoped(4096)
+        let r: !<Record, Sys::AllocErr> = Sys::Arena::scoped(4096, \ref _ -> {
             let mut tmp: []f64 = Array::with_capacity(4)
             Array::push(mut tmp, Numeric::to_float<f64>(i) + 0.5)
             Array::push(mut tmp, Numeric::to_float<f64>(i) + 1.5)
             let x = if len(ref tmp) >= 2 { tmp[0] } else { 0.0 }
             let y = if len(ref tmp) >= 2 { tmp[1] } else { 0.0 }
             .{ pos: .{ x, y }, vel: .{ x: -x, y: y * 2.0 }, id: i }
-        }
+        })
         match r {
             Ok(rec) -> Array::push(mut kept, rec)
             Err(_) -> assert(false)
@@ -368,12 +374,11 @@ fn main() @io -> () {
     }
     -- Also verify fixed small arena triggers OOM cleanly in GC mode.
     let mut tiny: [16]U8 = [in(0..16) as _ -> 0]
-    let oom: !<int, Sys::AllocErr> = {
-        with Sys::Arena::fixed(mut tiny)
+    let oom: !<int, Sys::AllocErr> = Sys::Arena::fixed(mut tiny, \ref _ -> {
         let mut xs: []U32 = Array::with_capacity(64)
         Array::push(mut xs, 1)
         len(ref xs)
-    }
+    })
     match oom {
         Err(Sys::AllocErr::OutOfMemory) -> ()
         _ -> assert(false)
@@ -387,7 +392,8 @@ fn main() @io -> () {
         assert(rec.pos.x == x && rec.pos.y == y)
         assert(rec.vel.x == -x && rec.vel.y == y * 2.0)
     }
-    Io::output_host(\-> Io::println("gc-arena-evac-ok"))
+    with Io::output_host()
+    Io::println("gc-arena-evac-ok")
 }
 "#;
     compile_and_run_gc_stress("gc_arena_evac", source, "gc-arena-evac-ok\n")
@@ -430,7 +436,8 @@ fn main() @io -> () {
         assert(s.inner.a == 21.5)
         assert(s.inner.b == 42.5)
     }
-    Io::output_host(\-> Io::println("double-buf-sret-ok"))
+    with Io::output_host()
+    Io::println("double-buf-sret-ok")
 }
 "#;
     compile_and_run_gc_stress("double_buf_sret", source, "double-buf-sret-ok\n")
@@ -452,13 +459,14 @@ fn make_pair(id |> U32, scale: f64) @no(gc) -> Pair {
 }
 
 fn par_in_arena(base |> U32) @no(gc) -> !<Pair, Sys::AllocErr> {
-    with Sys::Arena::scoped(32768)
-    let (l, r) = Par::join(
-        \-> make_pair(base, 2.0),
-        \-> make_pair(if base < 100000 { base + 1 } else { base }, 3.0),
-    )
-    let sum_id = if l.id < 100000 && r.id < 100000 { l.id + r.id } else { 0 }
-    .{ id: sum_id, score: l.score + r.score }
+    Sys::Arena::scoped(32768, \ref _ -> {
+        let (l, r) = Par::join(
+            \-> make_pair(base, 2.0),
+            \-> make_pair(if base < 100000 { base + 1 } else { base }, 3.0),
+        )
+        let sum_id = if l.id < 100000 && r.id < 100000 { l.id + r.id } else { 0 }
+        .{ id: sum_id, score: l.score + r.score }
+    })
 }
 
 fn main() @io -> () {
@@ -487,7 +495,8 @@ fn main() @io -> () {
         assert(a.id == i && a.score == Numeric::to_float<f64>(i) * 1.5 + 0.5)
         assert(b.id == i + 10 && b.score == Numeric::to_float<f64>(i + 10) * 2.5 + 0.5)
     }
-    Io::output_host(\-> Io::println("par-join-mixed-ok"))
+    with Io::output_host()
+    Io::println("par-join-mixed-ok")
 }
 "#;
     compile_and_run_gc_stress("par_join_mixed", source, "par-join-mixed-ok\n")
@@ -518,7 +527,8 @@ fn main() @io -> () {
         let p = pts[i]
         assert(p.x == 7 && p.y == i && p.w == 0.25 + Numeric::to_float<f64>(i))
     }
-    Io::output_host(\-> Io::println("closure-sret-gc-ok"))
+    with Io::output_host()
+    Io::println("closure-sret-gc-ok")
 }
 "#;
     compile_and_run_gc_stress("closure_sret_gc", source, "closure-sret-gc-ok\n")
@@ -575,7 +585,8 @@ fn main() @io -> () {
         Array::push(mut log, "eff-{i}-{r}")
     }
     assert(len(ref log) == 20)
-    Io::output_host(\-> Io::println("mixed-nogc-eff-ok"))
+    with Io::output_host()
+    Io::println("mixed-nogc-eff-ok")
 }
 "#;
     compile_and_run_gc_stress("mixed_nogc_eff", source, "mixed-nogc-eff-ok\n")
@@ -616,7 +627,8 @@ fn main() @io -> () {
     assert(fixed[0] == 116 && fixed[15] == 131)
     assert(String::starts_with(strs[0], "iter-0-"))
     assert(String::starts_with(strs[31], "iter-31-"))
-    Io::output_host(\-> Io::println("root-layout-mixed-ok"))
+    with Io::output_host()
+    Io::println("root-layout-mixed-ok")
 }
 "#;
     compile_and_run_gc_stress("root_layout_mixed", source, "root-layout-mixed-ok\n")

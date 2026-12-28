@@ -37,7 +37,7 @@ pub type Winner<A, B> {
 -- Task closure alias used by `Conc::race_any`.
 pub type TaskFn<T, @E> = fn() @Conc @E &detach -> T
 
-fn scope_enter_raw() -> U64
+fn scope_enter_raw() @Conc -> U64
 
 fn scope_exit_raw(sid |> U64) -> ()
 
@@ -60,19 +60,16 @@ fn sleep_ms_raw(ms |> U62) -> ()
 
 fn yield_raw() -> ()
 
--- Cooperatively yields the current fiber back to the active `@Conc` scheduler.
-pub fn yield_now() @Conc -> () {
-    Conc::yield_now()
-}
+pub use Conc::*
 
--- Runs `body` inside a structured-concurrency scope. Every task spawned on `mut s` is
--- guaranteed to complete or be cancelled (unwinding all armed `defer` cleanup blocks LIFO)
--- before `Conc::scope` returns, including on `?` early return or panic.
-pub fn scope<T, @E>(body: linear fn(mut Scope) @Conc @E &.. -> via T) @Conc @E @gc -> via T {
+-- Enters a structured-concurrency scope returning a lexical `mut Scope` handle. Every task
+-- spawned on `mut s` is guaranteed to complete or be cancelled (unwinding all armed `defer`
+-- cleanup blocks LIFO) when the enclosing block exits, including on `?` early return or panic.
+pub with fn scope() @Conc @gc -> mut Scope {
     let sid = scope_enter_raw()
     defer scope_exit_raw(sid)
     let mut s = Scope::(.{ id: sid })
-    body(mut s)
+    s
 }
 
 -- Spawns `task` as a child fiber inside `s`. Captures must be immutable and `Portable`
@@ -278,7 +275,7 @@ pub sub Watch {
 -- bridging fibers, timers, non-blocking OS socket/fd readiness, channels, watches, and the
 -- dedicated blocking pool to `@io`.
 pub fn host<T, @E>(action: fn() @Conc @Time::Timer @Sync @E &.. -> via T) @io @E @gc -> via T {
-    with SyncMod::host
+    with SyncMod::host()
     let prev = host_enter_raw()
     defer host_exit_raw(prev)
     with {

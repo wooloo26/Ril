@@ -542,15 +542,9 @@ fn walk_stmt(
                 walk_expr(ctx, env, h.value, in_loop, in_new_fn);
             }
         }
-        StmtKind::WithExpr { expr, .. } => match &ast.expr(*expr).value {
-            Expr::Call { callee, args } => {
-                walk_expr(ctx, env, *callee, in_loop, in_new_fn);
-                for arg in args {
-                    walk_expr(ctx, env, arg.value, in_loop, in_new_fn);
-                }
-            }
-            _ => walk_expr(ctx, env, *expr, in_loop, in_new_fn),
-        },
+        StmtKind::WithCall { call, .. } => {
+            walk_expr(ctx, env, *call, in_loop, in_new_fn);
+        }
         StmtKind::Expr(e) => {
             walk_expr(ctx, env, *e, in_loop, in_new_fn);
         }

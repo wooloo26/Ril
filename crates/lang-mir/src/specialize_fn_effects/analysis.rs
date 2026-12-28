@@ -18,6 +18,8 @@ pub(super) struct LocalHandler {
     /// Additional evidence arguments appended after the normal call arguments
     /// when `fn_id` is a specialized nested `with` handler.
     pub(super) extra_args: Vec<Register>,
+    /// True when this handler is a strictly tail-resumptive `@ctl` arm (takes a trailing dummy `k = unit`).
+    pub(super) is_tail_ctl: bool,
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -535,6 +537,7 @@ pub(super) fn decode_pushed_frame(
                             arity,
                             env: known.classify_env(env_r),
                             extra_args: Vec::new(),
+                            is_tail_ctl: false,
                         })
                 });
                 let mut ops = BTreeMap::new();
@@ -556,11 +559,19 @@ pub(super) fn decode_pushed_frame(
             }
             let mut ops = BTreeMap::new();
             for chunk in items.chunks_exact(3) {
-                let &[key_r, _is_ctl_r, clos_r] = chunk else {
+                let &[key_r, kind_r, clos_r] = chunk else {
                     return FrameKind::Opaque { push_block: bid };
                 };
                 let Some(&op_id) = known.const_u64.get(&key_r) else {
                     return FrameKind::Opaque { push_block: bid };
+                };
+                let is_tail_ctl = match known.const_u64.get(&kind_r).copied() {
+                    Some(0) | None => false,
+                    Some(4..=6) => true,
+                    Some(_) => {
+                        ops.insert(op_id, None);
+                        continue;
+                    }
                 };
                 let entry = nested_overrides.get(&(bid, op_id)).cloned().or_else(|| {
                     known
@@ -572,6 +583,7 @@ pub(super) fn decode_pushed_frame(
                             arity,
                             env: known.classify_env(env_r),
                             extra_args: Vec::new(),
+                            is_tail_ctl,
                         })
                 });
                 ops.insert(op_id, entry);

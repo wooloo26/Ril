@@ -144,7 +144,7 @@ pub(super) fn lower_library_with_no(
                 let is_generic = def.stmt.is_some_and(|s| {
                     matches!(
                         &typed.hir.file(def.name.span.file).ast.stmt(s).value.kind,
-                        lang_syntax::syntax::StmtKind::Function(f) if !f.generics.is_empty() || f.is_meta
+                        lang_syntax::syntax::StmtKind::Function(f) if !f.generics.is_empty() || f.is_meta || f.is_with
                     )
                 });
                 (!is_generic).then_some(id)
@@ -470,7 +470,7 @@ enum Work {
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(super) enum ScopeAction {
-    PopHandler,
+    PopHandler(Option<BlockId>),
     LeaveFnHandler,
     AbortDraft(Register),
     ExitArena(Register),
@@ -1379,7 +1379,7 @@ impl<'a> Builder<'_, 'a> {
         for action in &scopes {
             let block = self.block(0);
             let (target, arguments, cleanup) = match action.clone() {
-                ScopeAction::PopHandler => {
+                ScopeAction::PopHandler(_) => {
                     (Target::Runtime(RuntimeOp::HandlerPop), Vec::new(), false)
                 }
                 ScopeAction::LeaveFnHandler => (
@@ -1444,7 +1444,7 @@ impl<'a> Builder<'_, 'a> {
         while self.scopes.len() > depth {
             if let Some(action) = self.scopes.pop() {
                 match action {
-                    ScopeAction::PopHandler => {
+                    ScopeAction::PopHandler(_) => {
                         self.runtime(RuntimeOp::HandlerPop, Vec::new());
                     }
                     ScopeAction::LeaveFnHandler => {

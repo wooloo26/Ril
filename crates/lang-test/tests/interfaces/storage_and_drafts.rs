@@ -942,10 +942,11 @@ use std/sys
 fn bad() @io -> !<(), Sys::AllocErr> {
     let Ok(mut arena) = Sys::Arena::create(4096) else { Sys::exit(12) }
     defer Sys::Arena::free(arena)
-    with Sys::Arena::frame(mut arena)
-    let local_arr = [1, 2, 3]
-    DetachIface::send_detached(local_arr)
-    ()
+    Sys::Arena::frame(mut arena, \ref _ -> {
+        let local_arr = [1, 2, 3]
+        DetachIface::send_detached(local_arr)
+        ()
+    })
 }
 "#
             .to_vec(),
@@ -954,6 +955,123 @@ fn bad() @io -> !<(), Sys::AllocErr> {
         assert!(
             d2.iter().any(|d| d.code == Some(Code::E0607)),
             "{mount}: expected E0607 for local arena into imported &detach(x), got {d2:?}"
+        );
+    }
+}
+
+#[test]
+fn with_fn_and_pub_use_eff_survive_separate_compilation() {
+    use lang_source::diag::Code;
+
+    let source = br#"
+pub eff Log {
+    fn emit(msg: str) -> ()
+}
+pub use Log::*
+
+pub eff Tick {
+    fn step(x: int) @ctl -> int
+}
+
+pub type Scope = .{ var count: int }
+
+fn helper(n: int) -> int { n + 10 }
+
+pub with fn run_log(mut out: []str) @with(Log) -> () {
+    with Log::emit = \m -> { Array::push(mut out, m) }
+}
+
+pub with fn run_tick(bias: int) @with(Tick) -> () {
+    with @ctl Tick::step = \x, k -> Ctl::resume(k, helper(x) + bias)
+}
+
+pub with fn open_scope(mut log: []str) -> mut Scope {
+    let mut s = Scope.{ count: 0 }
+    defer Array::push(mut log, "closed")
+    s
+}
+"#;
+    let mut provider = VirtualPackage::new(Unit::Lib);
+    provider.entry = "pkg/with_iface.ril".into();
+    provider.insert(provider.entry.clone(), source.to_vec());
+    let iface = Driver.interface(&provider).unwrap();
+    let encoded = iface.encode().unwrap();
+    let decoded = Interface::decode(&encoded).unwrap();
+    assert!(
+        decoded.functions["pkg/with_iface.ril::run_log"]
+            .signature
+            .contains("@with("),
+        "expected @with(...) in interface: {:?}",
+        decoded.functions["pkg/with_iface.ril::run_log"].signature
+    );
+
+    for (mount, bytes) in [
+        ("library/with_iface.ril", source.as_slice()),
+        ("library/with_iface.rili", encoded.as_slice()),
+    ] {
+        // 1. Valid cross-package `with` calls + `pub use Log::*` op call + `mut Scope` return.
+        let mut ok_client = VirtualPackage::new(Unit::Lib);
+        ok_client.insert(mount.into(), bytes.to_vec());
+        ok_client.insert(
+            ok_client.entry.clone(),
+            br#"
+use library/with_iface
+fn run() -> int {
+    let mut out: []str = []
+    with WithIface::run_log(mut out)
+    with WithIface::run_tick(5)
+    WithIface::emit("hi")
+    let v = WithIface::Tick::step(7)
+    with WithIface::open_scope(mut out) as mut s
+    s.count += v
+    s.count
+}
+"#
+            .to_vec(),
+        );
+        if let Err(diags) = Driver.analyze(&ok_client) {
+            panic!("{mount}: valid with_fn client failed: {diags:#?}");
+        }
+
+        // 2. Calling imported `pub with fn` outside `with` is rejected with E0534.
+        let mut bad_call = VirtualPackage::new(Unit::Lib);
+        bad_call.insert(mount.into(), bytes.to_vec());
+        bad_call.insert(
+            bad_call.entry.clone(),
+            br#"
+use library/with_iface
+fn bad() -> () {
+    let mut out: []str = []
+    WithIface::run_log(mut out)
+}
+"#
+            .to_vec(),
+        );
+        let d_call = Driver.analyze(&bad_call).err().unwrap_or_default();
+        assert!(
+            d_call.iter().any(|d| d.code == Some(Code::E0534)),
+            "{mount}: expected E0534 for calling with fn outside with, got {d_call:?}"
+        );
+
+        // 3. Escaping `mut Scope` returned by imported `pub with fn` is rejected with E0528.
+        let mut bad_escape = VirtualPackage::new(Unit::Lib);
+        bad_escape.insert(mount.into(), bytes.to_vec());
+        bad_escape.insert(
+            bad_escape.entry.clone(),
+            br#"
+use library/with_iface
+fn bad() -> WithIface::Scope {
+    let mut out: []str = []
+    with WithIface::open_scope(mut out) as mut s
+    s
+}
+"#
+            .to_vec(),
+        );
+        let d_esc = Driver.analyze(&bad_escape).err().unwrap_or_default();
+        assert!(
+            d_esc.iter().any(|d| d.code == Some(Code::E0528)),
+            "{mount}: expected E0528 for escaping mut handle from with fn, got {d_esc:?}"
         );
     }
 }

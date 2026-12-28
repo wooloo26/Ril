@@ -656,6 +656,26 @@ impl Checker<'_> {
         );
         let (forbid_row, forbid_behavior_spans, forbid_all_span) =
             self.expand_effect_paths(env, &signature.obligations.forbids, true, true);
+        let (with_row, _, _) =
+            self.expand_effect_paths(env, &signature.obligations.with_effects, false, false);
+        if with_row.concrete.iter().any(|e| e == "io") {
+            let err_span = signature
+                .obligations
+                .with_effects
+                .first()
+                .map_or(signature.arrow_span, |p| p.span);
+            self.error(
+                Code::E0620,
+                err_span,
+                "'@with(...)' cannot contain built-in '@io'",
+            );
+        }
+        let with_effects: Vec<String> = with_row
+            .concrete
+            .into_iter()
+            .filter(|e| e != "io")
+            .collect();
+        let with_effect_vars = with_row.vars;
         let effects = effect_row.concrete;
         let effect_vars = effect_row.vars;
         let effect_infers = effect_row.infers;
@@ -742,6 +762,22 @@ impl Checker<'_> {
                 result_span,
                 "non-writable type cannot carry a live or new return mode",
             );
+        } else if signature.result_mode == Mode::Mut {
+            let is_no_borrow = self.is_no_borrow_ty(env, &result);
+            let is_user_linear = self.is_linear_root_ty(env, &result) && !is_no_borrow;
+            if is_no_borrow {
+                self.error(
+                    Code::E0546,
+                    result_span,
+                    "non-borrowable linear type cannot carry a return access mode",
+                );
+            } else if !is_user_linear && self.is_non_writable_ty(env, &result) {
+                self.error(
+                    Code::E0546,
+                    result_span,
+                    "non-writable type cannot carry a live or new return mode",
+                );
+            }
         }
         let open_effects = signature.obligations.open_effects || effect_row.open;
         if forbid_all_effects && open_effects {
@@ -753,6 +789,7 @@ impl Checker<'_> {
         }
         let callable = Callable {
             is_linear: signature.is_linear,
+            is_with: false,
             parameters: params,
             result,
             result_mode: signature.result_mode,
@@ -761,6 +798,8 @@ impl Checker<'_> {
             effect_vars,
             effect_infers,
             open_effects,
+            with_effects,
+            with_effect_vars,
             forbid_behaviors,
             forbid_effects,
             forbid_all_effects,

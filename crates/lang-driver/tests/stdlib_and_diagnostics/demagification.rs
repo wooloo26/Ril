@@ -49,7 +49,7 @@ use std/testing::assert
         meta let STATIC_TOTAL = static_stdlib_check()
 
         fn main() @io -> () {
-            with Io::host
+            with Io::host()
             -- Wrapper vs alias distinction
             let uid = UserId::(7)
             let alias: AliasInt = 7
@@ -405,7 +405,7 @@ use std/testing::assert
         }
 
         fn main() @io -> () {
-            with Io::host
+            with Io::host()
             -- ._ projection & Meta::FieldKey / LenTarget
             let u: UserId._ = 42
             assert(u == 42)

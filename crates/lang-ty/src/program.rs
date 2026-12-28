@@ -202,6 +202,8 @@ pub struct EffectTables {
     pub effect_clause_expansions: HashMap<Span, (Vec<String>, Vec<DefinitionId>)>,
     pub effect_applications: HashMap<Span, Vec<String>>,
     pub effect_var_applications: HashMap<Span, Vec<DefinitionId>>,
+    pub with_call_effects: HashMap<Span, Vec<String>>,
+    pub with_call_effect_vars: HashMap<Span, Vec<DefinitionId>>,
 }
 
 pub(crate) type SumVariantMap = BTreeMap<String, Vec<Ty>>;

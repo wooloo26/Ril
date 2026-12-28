@@ -630,6 +630,8 @@ pub(super) struct Checker<'a> {
     pub(super) interrupt_fns: BTreeMap<DefinitionId, String>,
     pub(super) interrupt_symbols: HashSet<String>,
     pub(super) allowed_static_init_expr: Option<(FileId, syntax::ExprId)>,
+    pub(super) allowed_with_call_expr: Option<(FileId, syntax::ExprId)>,
+    pub(super) with_fn_body_check: Option<(DefinitionId, Span, Vec<String>, Vec<DefinitionId>)>,
     pub(super) sealed_type_match_hit: bool,
     pub(super) budget: u64,
 }
@@ -679,6 +681,8 @@ impl<'a> Checker<'a> {
             interrupt_fns: BTreeMap::new(),
             interrupt_symbols: HashSet::new(),
             allowed_static_init_expr: None,
+            allowed_with_call_expr: None,
+            with_fn_body_check: None,
             sealed_type_match_hit: false,
             budget: budget.unwrap_or(DEFAULT_BUDGET),
         }
@@ -881,6 +885,8 @@ impl<'a> Checker<'a> {
             interrupt_fns: BTreeMap::new(),
             interrupt_symbols: HashSet::new(),
             allowed_static_init_expr: None,
+            allowed_with_call_expr: None,
+            with_fn_body_check: None,
             sealed_type_match_hit: false,
             budget: program.staging.static_budget,
         }

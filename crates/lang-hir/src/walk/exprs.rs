@@ -450,7 +450,7 @@ impl Walk<'_> {
     }
 
     fn check_recur_tail(&mut self, id: ExprId, in_tail: bool) {
-        use lang_syntax::visit::{AstVisitor, WithExprMode, walk_expr};
+        use lang_syntax::visit::{AstVisitor, walk_expr};
 
         struct RecurTailChecker<'a> {
             errors: &'a mut Vec<Diagnostic>,
@@ -458,10 +458,6 @@ impl Walk<'_> {
         }
 
         impl<'ast> AstVisitor<'ast> for RecurTailChecker<'_> {
-            fn with_expr_mode(&self) -> WithExprMode {
-                WithExprMode::Desugared
-            }
-
             fn visit_ty(&mut self, _ast: &'ast Ast, _id: TypeId) {}
             fn visit_pattern(&mut self, _ast: &'ast Ast, _id: PatternId) {}
 
@@ -480,9 +476,8 @@ impl Walk<'_> {
                                 }
                             }
                         }
-                        StmtKind::WithExpr { desugared, .. } => {
-                            self.visit_non_tail(ast, *desugared);
-                            break;
+                        StmtKind::WithCall { call, .. } => {
+                            self.visit_non_tail(ast, *call);
                         }
                         StmtKind::Defer { .. } => {
                             // `defer` is already a barrier (`recurs == 0` emitted E0707), don't double-report.

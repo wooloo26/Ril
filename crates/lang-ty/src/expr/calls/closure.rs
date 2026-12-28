@@ -148,6 +148,8 @@ impl Checker<'_> {
         local.fn_ctx_mut().return_scope = Some(self.ast(env.ctx.file).expr(body).span);
         local.fn_ctx_mut().exit_where_proofs.clear();
         local.fn_ctx_mut().active_handler_return_proofs = None;
+        local.fn_ctx_mut().remaining_with_effects.clear();
+        local.fn_ctx_mut().remaining_with_effect_vars.clear();
         let pending_cb_proofs =
             std::mem::take(&mut self.proof_scratch.pending_closure_param_proofs);
         let pending_handler = self.proof_scratch.pending_handler_proofs.take();
@@ -156,32 +158,6 @@ impl Checker<'_> {
         let mut parameters = Vec::new();
         let mut closure_param_ids: Vec<Option<lang_hir::DefinitionId>> = Vec::new();
         let mut closure_has_explicit_refinement = false;
-        if params.is_empty()
-            && self.ast(env.ctx.file).is_synthetic_span(span)
-            && let Some(exp) = expected_call
-            && !exp.parameters.is_empty()
-        {
-            for exp_param in &exp.parameters {
-                if matches!(exp_param.mode, Mode::Plain | Mode::New | Mode::Via)
-                    && self.is_must_consume_ty(&local, &exp_param.ty)
-                    && !env.flags.shadow
-                {
-                    self.error(
-                        Code::E0625,
-                        span,
-                        "with expression omits 'as' binding for must-consume linear callback parameter",
-                    );
-                }
-                parameters.push(Parameter {
-                    label: None,
-                    mode: exp_param.mode,
-                    ty: exp_param.ty.clone(),
-                    optional: false,
-                    is_meta: exp_param.is_meta,
-                });
-                closure_param_ids.push(None);
-            }
-        }
         for (index, item) in params.iter().enumerate() {
             if item.is_meta {
                 self.declare_meta_key(&mut local, item);
@@ -1551,10 +1527,10 @@ impl Checker<'_> {
                     );
                 }
             }
-            syntax::StmtKind::WithExpr { desugared, .. } => {
+            syntax::StmtKind::WithCall { call, .. } => {
                 self.collect_closure_linear_uses(
                     env,
-                    desugared,
+                    call,
                     outer_linear,
                     false,
                     consumed,

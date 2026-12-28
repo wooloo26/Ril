@@ -11,13 +11,12 @@ use std/time
 -- Composite capability effect bundling all standard host-OS effects.
 pub eff System = Io::Console + Fs::FileSystem + Env::Environment + Time::Timer + Process::Runner
 
--- Executes `action` with all standard host-OS capabilities bridged to the host (`@io`).
+-- Installs all standard host-OS capabilities bridged to the host (`@io`).
 meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
-pub fn host<T, @E>(action: fn() @System @E &.. -> via T) @io @E @gc -> via T {
-    with Io::host
-    with Fs::host
-    with Env::host
-    with Time::host
-    with Process::host
-    action()
+pub with fn host() @io @gc @with(System) -> () {
+    with Io::host()
+    with Fs::host()
+    with Env::host()
+    with Time::host()
+    with Process::host()
 }

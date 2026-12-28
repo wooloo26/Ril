@@ -102,8 +102,51 @@ impl Analyzer<'_> {
                     ctx.ctl_boundary = Some(node.span);
                 }
             }
-            StmtKind::WithExpr { desugared, .. } => {
-                return self.expr(ctx, ledger, *desugared);
+            StmtKind::WithCall { call, binding } => {
+                let value = self.expr(ctx, ledger, *call);
+                let target_call = match &self.ast(ctx.file).expr(*call).value {
+                    Expr::Unary { op, value } if op.value == "?" => *value,
+                    _ => *call,
+                };
+                let target_span = self.ast(ctx.file).expr(target_call).span;
+                if let Some(effects) = self
+                    .program
+                    .effects
+                    .with_call_effects
+                    .get(&target_span)
+                    .cloned()
+                {
+                    for eff in effects {
+                        ctx.handled_effects.insert(eff.clone());
+                        for op in self.effect_operations(&eff) {
+                            ctx.outer_ctl_handlers.remove(&op);
+                            ctx.handlers.insert(op, Datum::default());
+                        }
+                    }
+                }
+                if let Some(vars) = self
+                    .program
+                    .effects
+                    .with_call_effect_vars
+                    .get(&target_span)
+                    .cloned()
+                {
+                    ctx.handled_effect_vars.extend(vars);
+                }
+                if let Some(pattern) = binding {
+                    self.pattern_tests(ctx, ledger, *pattern, &value)
+                        .inspect(ledger, true);
+                    self.bind(
+                        ctx,
+                        ledger,
+                        *pattern,
+                        &Storage::default(),
+                        value,
+                        BindingSite::ScopedPattern,
+                    );
+                } else {
+                    self.discard(ledger, &value);
+                }
             }
             StmtKind::Defer { guard, body } => {
                 let mut guard_decl: Option<Span> = None;
@@ -1374,13 +1417,6 @@ impl Analyzer<'_> {
                 )
             {
                 first_ctl_span = Some(ast.stmt(item).span);
-            }
-            if let StmtKind::WithExpr { desugared, .. } = ast.stmt(item).value.kind {
-                result = self.eval_exit_expr(&mut local_ctx, ledger, desugared, block_exit);
-                if self.ty(ast.expr(desugared).span) == &Ty::Never {
-                    local_ctx.reachable = false;
-                }
-                break;
             }
             if is_tail && let StmtKind::Expr(tail_expr) = ast.stmt(item).value.kind {
                 result = self.eval_exit_expr(&mut local_ctx, ledger, tail_expr, block_exit);

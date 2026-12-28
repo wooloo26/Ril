@@ -112,10 +112,8 @@ pub eff Write {
 -- Composite read/write filesystem capability effect.
 pub eff FileSystem = Read + Write
 
--- Reads the entire contents of `path` as raw `bytes` (`@Fs::Read`).
-pub fn read_bytes(path: str) @Read -> !<bytes, str> {
-    Read::read_bytes(path)
-}
+pub use Read::*
+pub use Write::*
 
 -- Reads the entire contents of `path` as UTF-8 text (`@Fs::Read`).
 pub fn read_text(path: str) @Read @gc -> !<str, str> {
@@ -124,26 +122,6 @@ pub fn read_text(path: str) @Read @gc -> !<str, str> {
         Some(text) -> Ok(text)
         None -> Err("file is not valid UTF-8: {path}")
     }
-}
-
--- Reads sorted entries of directory `path` (`@Fs::Read`).
-pub fn read_dir(path: str) @Read -> new !<[]DirEntry, str> {
-    Read::read_dir(path)
-}
-
--- Queries filesystem metadata for `path` (`@Fs::Read`).
-pub fn metadata(path: str) @Read -> !<Metadata, str> {
-    Read::metadata(path)
-}
-
--- Resolves all symlinks and returns the canonical absolute path (`@Fs::Read`).
-pub fn canonicalize(path: str) @Read -> !<str, str> {
-    Read::canonicalize(path)
-}
-
--- Reads the raw target stored in the symbolic link at `path` (`@Fs::Read`).
-pub fn read_link(path: str) @Read -> !<str, str> {
-    Read::read_link(path)
 }
 
 -- Reports whether `path` exists (`@Fs::Read`).
@@ -170,49 +148,9 @@ pub fn is_dir(path: str) @Read -> bool {
     }
 }
 
--- Writes raw `data` to `path`, creating or truncating it (`@Fs::Write`).
-pub fn write_bytes(path: str, data: bytes) @Write -> !<(), str> {
-    Write::write_bytes(path, data)
-}
-
 -- Writes UTF-8 `text` to `path`, creating or truncating it (`@Fs::Write`).
 pub fn write_text(path: str, text: str) @Write @gc -> !<(), str> {
     Write::write_bytes(path, String::encode_utf8(text))
-}
-
--- Recursively creates directory `path` and any missing parents (`@Fs::Write`).
-pub fn create_dir_all(path: str) @Write -> !<(), str> {
-    Write::create_dir_all(path)
-}
-
--- Removes the file at `path` (`@Fs::Write`).
-pub fn remove_file(path: str) @Write -> !<(), str> {
-    Write::remove_file(path)
-}
-
--- Recursively removes directory `path` and all of its contents (`@Fs::Write`).
-pub fn remove_dir_all(path: str) @Write -> !<(), str> {
-    Write::remove_dir_all(path)
-}
-
--- Renames or moves `src` to `dst` (`@Fs::Write`).
-pub fn rename(src: str, dst: str) @Write -> !<(), str> {
-    Write::rename(src, dst)
-}
-
--- Creates a symbolic link at `link` pointing to `target` (`@Fs::Write`).
-pub fn symlink(target: str, link: str) @Write -> !<(), str> {
-    Write::symlink(target, link)
-}
-
--- Flushes buffered metadata and data for file or directory `path` to durable storage (`@Fs::Write`).
-pub fn sync(path: str) @Write -> !<(), str> {
-    Write::sync(path)
-}
-
--- Updates Unix permission mode bits (e.g. `0o755`) on `path` (`@Fs::Write`).
-pub fn set_mode(path: str, mode |> U32) @Write -> !<(), str> {
-    Write::set_mode(path, mode)
 }
 
 -- Marks `path` as owner/group/world executable (`0o755`) (`@Fs::Write`).
@@ -349,9 +287,9 @@ pub fn cleanup_temp_dir(d: TempDir) @io @gc -> () {
     Results::ignore(remove_dir_all_raw(path))
 }
 
--- Executes `action` with `Fs::Read` bridged to the host filesystem (`@io`).
+-- Installs `Fs::Read` bridged to the host filesystem (`@io`).
 meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
-pub fn read_host<T, @E>(action: fn() @Read @E &.. -> via T) @io @E @gc -> via T {
+pub with fn read_host() @io @gc @with(Read) -> () {
     with Read = .{
         read_bytes: read_bytes_raw,
         read_dir: read_dir_host,
@@ -359,12 +297,11 @@ pub fn read_host<T, @E>(action: fn() @Read @E &.. -> via T) @io @E @gc -> via T 
         canonicalize: canonicalize_raw,
         read_link: read_link_raw,
     }
-    action()
 }
 
--- Executes `action` with `Fs::FileSystem` (`Fs::Read` + `Fs::Write`) bridged to the host filesystem (`@io`).
+-- Installs `Fs::FileSystem` (`Fs::Read` + `Fs::Write`) bridged to the host filesystem (`@io`).
 meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
-pub fn host<T, @E>(action: fn() @FileSystem @E &.. -> via T) @io @E @gc -> via T {
+pub with fn host() @io @gc @with(FileSystem) -> () {
     with FileSystem = .{
         read_bytes: read_bytes_raw,
         read_dir: read_dir_host,
@@ -380,7 +317,6 @@ pub fn host<T, @E>(action: fn() @FileSystem @E &.. -> via T) @io @E @gc -> via T
         sync: sync_raw,
         set_mode: set_mode_raw,
     }
-    action()
 }
 
 fn dir_prefix(norm: str) -> str {

@@ -4,7 +4,7 @@
 //! provides a single, `lang-syntax`-free arena representation consumed by `lang-mir` (and
 //! downstream analysis passes):
 //! - Global dense IDs (`TirExprId`, `TirStmtId`, `TirPatId`) eliminate per-file cursor switching.
-//! - Syntactic sugar (`Pipeline`, `WithExpr`, `Wrap(Record)`, `Cast`, mode-only unary ops,
+//! - Syntactic sugar (`Pipeline`, `Wrap(Record)`, `Cast`, mode-only unary ops,
 //!   `Pattern::Typed`, `navigation_chain`, literal unescaping, and text-slice fragments) is
 //!   desugared once.
 //! - Proof and layout metadata (`narrowing_depth`, `proved_small_shift`, `boxed_vars`,
@@ -423,6 +423,14 @@ pub enum TirStmt {
         disarm_target: Option<DefinitionId>,
     },
     With(Vec<TirHandler>),
+    WithCall {
+        callee: DefinitionId,
+        callee_span: Span,
+        call_span: Span,
+        args: Vec<TirArg>,
+        try_span: Option<Span>,
+        binding: Option<TirPatId>,
+    },
     Noop,
 }
 
@@ -499,6 +507,7 @@ pub struct TirFn {
     pub body: Option<TirExprId>,
     pub captures: Vec<DefinitionId>,
     pub is_top_level: bool,
+    pub is_with: bool,
 }
 
 #[derive(Clone, Debug)]

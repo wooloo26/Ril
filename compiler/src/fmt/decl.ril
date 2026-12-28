@@ -238,17 +238,22 @@ fn print_return_mode(
                 Context::delimited_list("new(", ")", ref items, bounds, false)
             }
         Mode::Via -> Context::text("via")
+        Mode::Mut -> Context::text("mut")
         Mode::Ref | Mode::Shared -> {
-            let kw = if mode == Mode::Ref { "ref(" } else { "^mut(" }
-            let mut parts: []DocId = [Context::text(kw)]
-            recur in(0..len(ref sources)) as i {
-                if i > 0 {
-                    Array::push(mut parts, Context::text(" | "))
+            if len(ref sources) == 0 {
+                Context::text(if mode == Mode::Ref { "ref" } else { "^mut" })
+            } else {
+                let kw = if mode == Mode::Ref { "ref(" } else { "^mut(" }
+                let mut parts: []DocId = [Context::text(kw)]
+                recur in(0..len(ref sources)) as i {
+                    if i > 0 {
+                        Array::push(mut parts, Context::text(" | "))
+                    }
+                    Array::push(mut parts, Context::text(sources[i].value))
                 }
-                Array::push(mut parts, Context::text(sources[i].value))
+                Array::push(mut parts, Context::text(")"))
+                Context::concat(ref parts)
             }
-            Array::push(mut parts, Context::text(")"))
-            Context::concat(ref parts)
         }
         _ -> Docs::EMPTY
     }
@@ -274,6 +279,9 @@ pkg fn print_function(vis: DocId, fun: Function, stmt_span: Span) @Fmt -> DocId 
     let mut header: []DocId = [vis]
     if fun.is_meta {
         Array::push(mut header, Context::text("meta "))
+    }
+    if fun.is_with {
+        Array::push(mut header, Context::text("with "))
     }
     Array::push(mut header, Context::text("fn "))
     Array::push(mut header, Context::text(fun.name.value))

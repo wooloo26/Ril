@@ -49,7 +49,7 @@ pub fn infer_file_kind(source: &SourceFile, tokens: &[Token]) -> FileKind {
                 brace_depth = brace_depth.saturating_sub(1);
                 prev_was_meta = false;
             }
-            Kind::Keyword(Kw::Meta) if at_top => {
+            Kind::Keyword(Kw::Meta | Kw::With) if at_top => {
                 prev_was_meta = true;
             }
             Kind::Keyword(Kw::Fn) if at_top && !prev_was_meta => {

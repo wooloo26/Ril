@@ -45,35 +45,11 @@ pub eff Aio {
     fn cancel_and_reclaim(op: IoOp) -> ()
 }
 
--- Submits a zero-copy asynchronous read from `fd` into `buf`, transferring `buf` into `IoOp`.
-pub fn submit_read(ref fd: Sys::Io::Fd, buf: Sys::Buffer<U8>) @Aio -> IoOp {
-    Aio::submit_read(ref fd, buf)
-}
+pub use Aio::*
 
--- Submits a zero-copy asynchronous write of `buf` to `fd`, transferring `buf` into `IoOp`.
-pub fn submit_write(ref fd: Sys::Io::Fd, buf: Sys::Buffer<U8>) @Aio -> IoOp {
-    Aio::submit_write(ref fd, buf)
-}
-
--- Cooperatively waits for `op` to complete while keeping `defer(op) Aio::cancel_and_reclaim(op)` armed.
-pub fn wait(ref op: IoOp) @Aio -> () {
-    Aio::wait(ref op)
-}
-
--- Synchronously completes `op`, statically disarming `defer(op) Aio::cancel_and_reclaim(op)` and
--- returning `buf` together with either the byte count or an `IoErr`.
-pub fn finish(op: IoOp) @Aio -> !<Completion, FailedOp> {
-    Aio::finish(op)
-}
-
--- Cancels an in-flight operation, waits for kernel DMA release, and frees the owned buffer.
-pub fn cancel_and_reclaim(op: IoOp) @Aio -> () {
-    Aio::cancel_and_reclaim(op)
-}
-
--- Runs `action` bridged to the OS asynchronous I/O ring (`io_uring` on Linux with portable
+-- Installs the OS asynchronous I/O ring (`io_uring` on Linux with portable
 -- non-blocking `poll` fallback). Compatible with `@no(gc)` and `@no(alloc)`.
-pub fn host<T, @E>(action: fn() @Aio @E &.. -> via T) @io @E -> via T {
+pub with fn host() @io @with(Aio) -> () {
     with {
         Aio::submit_read = \ref fd, buf -> IoOp::(submit_read_raw(ref fd, buf))
         Aio::submit_write = \ref fd, buf -> IoOp::(submit_write_raw(ref fd, buf))
@@ -95,7 +71,6 @@ pub fn host<T, @E>(action: fn() @Aio @E &.. -> via T) @io @E -> via T {
             cancel_raw(id)
         }
     }
-    action()
 }
 
 -- Runs `action` against a deterministic virtual I/O ring simulator (scripted `payload` bytes

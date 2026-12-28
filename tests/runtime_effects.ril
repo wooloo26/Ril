@@ -60,7 +60,7 @@ type Resource sub (.{ message: str })
 fn acquire(message: str) -> Resource { Resource::(.{ message }) }
 fn close(resource: Resource) @Io::Console -> () { Io::println(resource.message) }
 fn main() @io -> () {
-    with Io::host
+    with Io::host()
     let first = acquire("first")
     defer close(first)
     let second = acquire("second")
@@ -73,7 +73,7 @@ use std/io
 type Resource sub (.{ id: int })
 fn close(_resource: Resource) @Io::Console -> () { Io::println("cleanup") }
 fn main() @io -> () {
-    with Io::host
+    with Io::host()
     let resource = Resource::(.{ id: 1 })
     defer close(resource)
     panic("failure")
@@ -87,7 +87,7 @@ eff Finalize { fn report(message: str) -> () }
 type Resource sub (.{ message: str })
 fn close(resource: Resource) @Finalize -> () { Finalize::report(resource.message) }
 fn main() @io -> () {
-    with Io::host
+    with Io::host()
     with Finalize::report = \message: str -> Io::println(message)
     let first = Resource::(.{ message: "first" })
     defer close(first)
@@ -112,7 +112,7 @@ fn main() -> () {
 use std/io
 eff Clock { fn now() -> int }
 fn main() @io -> () {
-    with Io::host
+    with Io::host()
     with Clock::now = \-> 42
     Io::println("{Clock::now()}")
 }
@@ -122,7 +122,7 @@ fn main() @io -> () {
 use std/io
 use std/panic
 fn main() @io -> () {
-    with Io::host
+    with Io::host()
     let outcome = Panic::recover \-> { panic("caught") }
     match outcome { Ok(_) -> (); Err(_) -> Io::println("survived") }
 }
@@ -133,7 +133,7 @@ use std/io
 eff Clock { fn now() -> int }
 fn time() @Clock -> int { Clock::now() }
 fn main() @io -> () {
-    with Io::host
+    with Io::host()
     with Clock::now = \-> 41
     Io::println("{time()}")
 }
@@ -147,7 +147,7 @@ fn factory() -> fn() @Clock -> int {
     \-> Clock::now()
 }
 fn main() @io -> () {
-    with Io::host
+    with Io::host()
     let clock = factory()
     with Clock::now = \-> 9
     Io::println("{clock()}")
@@ -158,7 +158,7 @@ fn main() @io -> () {
 use std/io
 fn make(x: int) -> fn(int) -> int { \y: int -> x + y }
 fn main() @io -> () {
-    with Io::host
+    with Io::host()
     let f = make(10)
     Io::println("{f(6)}")
 }
@@ -191,7 +191,7 @@ fn now() @Clock -> int { Clock::now() }
 -- @expect-stdout 2:3:3
 use std/io
 fn main() @io -> () {
-    with Io::host
+    with Io::host()
     var count = 1
     let ^mut next = \-> { count += 1; count }
     let first = next()
@@ -210,7 +210,7 @@ where
     fn add(value: int) &up(var sum) -> () { sum += value }
 }
 fn main() @io -> () {
-    with Io::host
+    with Io::host()
     Io::println("{total(5)}")
 }
 
@@ -219,7 +219,7 @@ fn main() @io -> () {
 use std/io
 type Profile = .{ count: int, values: []int }
 fn main() @io -> () {
-    with Io::host
+    with Io::host()
     let base = Profile.{ count: 3, values: [1] }
     let updated = derive(base, draft) {
         draft.count = 5
@@ -262,7 +262,7 @@ fn main() -> () {
 -- @expect-stdout 42
 use std/io
 fn main() @io -> () {
-    with Io::host
+    with Io::host()
     with Shift::apply = \left, right -> left - right
     Io::println("{Shift::apply(right: 1, left: 43)}")
 where
@@ -275,7 +275,7 @@ use std/io
 eff First { fn read() -> int }
 eff Second { fn read() -> int }
 fn main() @io -> () {
-    with Io::host
+    with Io::host()
     with First::read = \-> 12
     with Second::read = \-> 34
     Io::println("{First::read()}:{Second::read()}")
@@ -289,7 +289,7 @@ type Extended { ..Basic; Second }
 fn first() -> !<int, Basic> { Err(Basic::First) }
 fn second() -> !<int, Extended> { Ok(3) }
 fn main() @io -> () {
-    with Io::host
+    with Io::host()
     let sum = \-> {
         let a = first()?
         Ok(a + second()?)
@@ -319,7 +319,7 @@ use std/io
 use std/panic
 fn fail() -> int { panic("expected failure") }
 fn main() @io -> () {
-    with Io::host
+    with Io::host()
     let action: fn() &detach -> int = fail
     let caught: !<int, Panic::Error> = Panic::recover(action)
     match caught {
@@ -425,7 +425,7 @@ fn main() -> () {
 use std/io
 type Cell = .{ count: int }
 fn main() @io -> () {
-    with Io::host
+    with Io::host()
     let first = Cell.{ count: 1 }
     let outside = Cell.{ count: 7 }
     let row = [first]
@@ -445,7 +445,7 @@ fn main() @io -> () {
 -- @expect-stdout 1:2:10:20
 use std/io
 fn main() @io -> () {
-    with Io::host
+    with Io::host()
     let base = [1: 10]
     let updated = derive(base, draft) { draft[2] = 20 }
     assert(len(base) == 1 && base?[2] == None)
@@ -460,7 +460,7 @@ fn main() @io -> () {
 use std/io
 type Cell = .{ count: int }
 fn main() @io -> () {
-    with Io::host
+    with Io::host()
     let row = [Cell.{ count: 1 }, Cell.{ count: 7 }]
     let base = (row, row)
     let updated = derive(base, draft) { draft.0 = [row[1]] }
@@ -473,7 +473,7 @@ fn main() @io -> () {
 use std/io
 type Cell = .{ count: int }
 fn main() @io -> () {
-    with Io::host
+    with Io::host()
     let row = [Cell.{ count: 1 }, Cell.{ count: 7 }]
     let base = (row, row)
     let updated = derive(base, draft) {
@@ -490,7 +490,7 @@ use std/io
 use std/panic
 type Cell = .{ count: int }
 fn main() @io -> () {
-    with Io::host
+    with Io::host()
     let outside = Cell.{ count: 7 }
     let row = [Cell.{ count: 1 }, outside]
     let base = (row, row)
@@ -526,7 +526,7 @@ eff Report { fn emit(value: int) -> () }
 type Event sub (.{ value: int })
 fn record(event: Event) @Report -> () { Report::emit(event.value) }
 fn main() @io -> () {
-    with Io::host
+    with Io::host()
     with Report::emit = \value: int -> {
         if value == 5 { Io::print("5:") } else { Io::println("{value}") }
     }
@@ -807,7 +807,7 @@ fn main() -> () {
     assert(pair == (10, 42))
 }
 
--- @case with_expr_and_composite_spread_discharge run-pass backend=both
+-- @case with_fn_and_composite_spread_discharge run-pass backend=both
 eff Alpha {
     fn get_a() -> int
 }
@@ -818,20 +818,17 @@ eff Beta {
 
 eff Combined = Alpha + Beta
 
-fn with_alpha<T, @E>(action: fn() @Alpha @E &.. -> via T) @E -> via T {
+with fn with_alpha() @with(Alpha) -> () {
     with Alpha::get_a = \-> 10
-    action()
 }
 
-fn with_beta<T, @E>(base: int, action: fn() @Beta @E &.. -> via T) @E -> via T {
+with fn with_beta(base: int) @with(Beta) -> () {
     with Beta::get_b = \-> base + 2
-    action()
 }
 
-fn with_combined<T, @E>(base: int, action: fn() @Combined @E &.. -> via T) @E -> via T {
-    with with_alpha
+with fn with_combined(base: int) @with(Combined) -> () {
+    with with_alpha()
     with with_beta(base)
-    action()
 }
 
 fn early_return(flag: bool) -> int {
@@ -1126,4 +1123,83 @@ fn main() -> () {
         0
     }
     assert(mixed == 107)
+}
+
+-- @case with_fn_runtime_defer_lifo_tail_ctl_recur_try_and_mut_handle run-pass
+sub Ops {
+    pub eff Log {
+        fn push_val(v: int) -> ()
+    }
+    pub use Log::*
+
+    pub eff Scale {
+        fn scale(x: int) @ctl -> int
+    }
+    pub use Scale::*
+
+    pub type Acc = .{ var total: int }
+
+    pub with fn capture_log(mut out: []int) @with(Log) -> () {
+        defer Array::push(mut out, -1)
+        with Log::push_val = \v -> { Array::push(mut out, v) }
+    }
+
+    pub with fn scale_by(factor: int, mut trace: []int) @with(Scale) -> () {
+        defer Array::push(mut trace, -2)
+        with @ctl Scale::scale = \x, k -> Ctl::resume(k, x * factor)
+    }
+
+    pub with fn open_acc(start: int, mut trace: []int) -> mut Acc {
+        let mut a = Acc.{ total: start }
+        defer Array::push(mut trace, a.total)
+        a
+    }
+
+    pub with fn checked_tag(r: !<int, str>, mut trace: []int) -> !<int, str> {
+        let init = r?
+        defer Array::push(mut trace, init + 1000)
+        Ok(init)
+    }
+}
+
+fn try_err_path(mut trace: []int) -> !<int, str> {
+    with Ops::checked_tag(Err("fail"), mut trace)? as v
+    Ok(v + 1)
+}
+
+fn try_ok_path(mut trace: []int) -> !<int, str> {
+    with Ops::checked_tag(Ok(7), mut trace)? as v
+    Ok(v + 5)
+}
+
+fn main() -> () {
+    let mut log: []int = []
+    let mut trace: []int = []
+    let computed = {
+        with Ops::capture_log(mut log)
+        with Ops::scale_by(3, mut trace)
+        Ops::push_val(10)
+        let v = Ops::scale(14)
+        Ops::push_val(v)
+        with Ops::open_acc(v, mut trace) as mut acc
+        recur 1..4 as i {
+            with Ops::open_acc(i, mut trace) as mut inner
+            inner.total += 10
+            acc.total += inner.total
+            recur(i + 1)
+        }
+        acc.total
+    }
+    assert(computed == 78)
+    assert(log == [10, 42, -1])
+    -- Inner loop defers run at end of each iteration (11, 12, 13), then outer acc (78), then scale_by (-2)
+    assert(trace == [11, 12, 13, 78, -2])
+
+    let mut try_trace: []int = []
+    let e = try_err_path(mut try_trace)
+    assert(e == Err("fail"))
+    assert(try_trace == [])
+    let ok = try_ok_path(mut try_trace)
+    assert(ok == Ok(12))
+    assert(try_trace == [1007])
 }

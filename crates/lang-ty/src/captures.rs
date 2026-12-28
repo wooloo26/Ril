@@ -4,7 +4,7 @@ use lang_hir::{DefinitionId, Program, Resolution};
 use lang_source::span::{FileId, Span};
 use lang_syntax::{
     syntax::{Ast, Expr, ExprId, Pattern, PatternId, StmtId, StmtKind, TypeId},
-    visit::{AstVisitor, WithExprMode, walk_expr, walk_stmt},
+    visit::{AstVisitor, walk_expr, walk_stmt},
 };
 
 /// Collects every mutable `var` binding captured by a closure or `&up(...)` clause
@@ -324,10 +324,6 @@ impl CaptureWalker<'_> {
 }
 
 impl<'ast> AstVisitor<'ast> for CaptureWalker<'_> {
-    fn with_expr_mode(&self) -> WithExprMode {
-        WithExprMode::Desugared
-    }
-
     fn visit_ty(&mut self, _ast: &'ast Ast, _id: TypeId) {}
 
     fn visit_stmt(&mut self, ast: &'ast Ast, id: StmtId) {
@@ -387,13 +383,11 @@ impl<'ast> AstVisitor<'ast> for CaptureWalker<'_> {
             } => {
                 let mut ctl_tail_start = None;
                 for (idx, &stmt) in statements.iter().enumerate() {
-                    match &ast.stmt(stmt).value.kind {
-                        StmtKind::WithExpr { .. } => break,
-                        StmtKind::With(handlers) if handlers.iter().any(|h| h.is_ctl) => {
-                            ctl_tail_start = Some(idx);
-                            break;
-                        }
-                        _ => {}
+                    if let StmtKind::With(handlers) = &ast.stmt(stmt).value.kind
+                        && handlers.iter().any(|h| h.is_ctl)
+                    {
+                        ctl_tail_start = Some(idx);
+                        break;
                     }
                 }
                 if let Some(split) = ctl_tail_start {

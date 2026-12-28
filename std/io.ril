@@ -31,31 +31,17 @@ pub eff Input {
 -- Composite console I/O capability effect for stdout, stderr, and stdin.
 pub eff Console = Output + Input
 
--- Writes `text` to standard output without a trailing newline (`@Io::Output`).
--- Best-effort output: broken stdout pipes do not panic.
-pub fn print(text: str) @Output -> () {
-    Output::print(text)
-}
+pub use Input::*
+pub use Output::*
 
 -- Writes `text` followed by a newline (`\n`) to standard output (`@Io::Output`).
 pub fn println(text: str) @Output @gc -> () {
     Output::print("{text}\n")
 }
 
--- Writes `text` to standard error without a trailing newline (`@Io::Output`).
--- Best-effort output: broken stderr pipes do not panic.
-pub fn eprint(text: str) @Output -> () {
-    Output::eprint(text)
-}
-
 -- Writes `text` followed by a newline (`\n`) to standard error (`@Io::Output`).
 pub fn eprintln(text: str) @Output @gc -> () {
     Output::eprint("{text}\n")
-}
-
--- Reads all remaining bytes from standard input until EOF (`@Io::Input`).
-pub fn read_stdin_bytes() @Input -> !<bytes, str> {
-    Input::read_stdin_bytes()
 }
 
 -- Reads all remaining UTF-8 text from standard input until EOF (`@Io::Input`).
@@ -65,17 +51,6 @@ pub fn read_stdin() @Input @gc -> !<str, str> {
         Some(text) -> Ok(text)
         None -> Err("stdin is not valid UTF-8")
     }
-}
-
--- Reads a single UTF-8 line (including trailing `\n` when present) from standard input,
--- returning `Ok(None)` at EOF (`@Io::Input`).
-pub fn read_stdin_line() @Input -> !<?str, str> {
-    Input::read_stdin_line()
-}
-
--- Reads exactly `count` bytes from standard input, returning `Err` on negative count or EOF (`@Io::Input`).
-pub fn read_stdin_exact(count: int) @Input -> !<bytes, str> {
-    Input::read_stdin_exact(count)
 }
 
 -- Captured output returned by `Io::capture`, `Io::captured`, and `Io::captured_stdin`.
@@ -141,23 +116,21 @@ where
     }
 }
 
--- Executes `action` with `Io::Output` bridged to host stdout and stderr (`@io`).
+-- Installs `Io::Output` bridged to host stdout and stderr (`@io`).
 -- Available on all targets including `js/browser`.
-pub fn output_host<T, @E>(action: fn() @Output @E &.. -> via T) @io @E -> via T {
+pub with fn output_host() @io @with(Output) -> () {
     with Output::print = print_raw
     with Output::eprint = eprint_raw
-    action()
 }
 
--- Executes `action` with `Io::Console` bridged to host stdout, stderr, and stdin (`@io`).
+-- Installs `Io::Console` bridged to host stdout, stderr, and stdin (`@io`).
 meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
-pub fn host<T, @E>(action: fn() @Console @E &.. -> via T) @io @E -> via T {
+pub with fn host() @io @with(Console) -> () {
     with Output::print = print_raw
     with Output::eprint = eprint_raw
     with Input::read_stdin_bytes = read_stdin_bytes_raw
     with Input::read_stdin_line = read_stdin_line_raw
     with Input::read_stdin_exact = read_stdin_exact_raw
-    action()
 }
 
 -- Executes `action` with `Io::Console` captured into in-memory strings and empty stdin (no `@io`).

@@ -306,7 +306,7 @@ impl UsageScan {
                     self.visit_expr(typed, ast, h.value, false);
                 }
             }
-            StmtKind::WithExpr { expr, .. } => self.visit_expr(typed, ast, *expr, false),
+            StmtKind::WithCall { call, .. } => self.visit_expr(typed, ast, *call, false),
             StmtKind::Function(f) => {
                 if let Some(b) = f.body {
                     self.visit_expr(typed, ast, b, false);

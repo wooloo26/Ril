@@ -684,7 +684,7 @@ impl<'program> Analyzer<'program> {
         }
         if matches!(
             fun.signature.result_mode,
-            Mode::New | Mode::Via | Mode::Ref | Mode::Shared
+            Mode::New | Mode::Via | Mode::Ref | Mode::Shared | Mode::Mut
         ) || crate::check::results::carries_result(
             self.program,
             self.hir_scope(ctx),
@@ -707,11 +707,34 @@ impl<'program> Analyzer<'program> {
                 }),
             };
             if let Some(mut result) = self.return_template(fun, &entry) {
-                if matches!(fun.signature.result_mode, Mode::Ref | Mode::Shared) {
+                if matches!(
+                    fun.signature.result_mode,
+                    Mode::Ref | Mode::Shared | Mode::Mut
+                ) {
+                    let access = Access::from_mode(fun.signature.result_mode);
                     result.requires_new = false;
+                    result.trivially_fresh = false;
+                    if result.roots.is_empty() && fun.is_with {
+                        result = Datum::source_in(span, access, false, ctx.active_region);
+                    }
                     for root in &mut result.roots {
-                        root.fix_mode(Access::from_mode(fun.signature.result_mode));
+                        root.fix_mode(access);
                         root.new = false;
+                        if fun.is_with && matches!(access, Access::Mut | Access::Ref) {
+                            root.call_scoped_access = true;
+                            root.anchor_scopes.insert(ctx.scope);
+                        }
+                    }
+                    if fun.is_with && matches!(access, Access::Mut | Access::Ref) {
+                        for member in result.members.values_mut() {
+                            member.requires_new = false;
+                            member.trivially_fresh = false;
+                            for root in &mut member.roots {
+                                root.new = false;
+                                root.call_scoped_access = true;
+                                root.anchor_scopes.insert(ctx.scope);
+                            }
+                        }
                     }
                 }
                 if !fun.generics.is_empty() {
@@ -736,6 +759,15 @@ impl<'program> Analyzer<'program> {
                 }
                 d
             }
+            Mode::Mut if fun.is_with => {
+                let mut d = Datum::source_in(span, Access::Mut, false, ctx.active_region);
+                d.requires_new = false;
+                for root in &mut d.roots {
+                    root.call_scoped_access = true;
+                    root.anchor_scopes.insert(ctx.scope);
+                }
+                d
+            }
             Mode::Ref | Mode::Shared => {
                 let selected = fun
                     .signature
@@ -746,9 +778,21 @@ impl<'program> Analyzer<'program> {
                     .source_args(fun, values, selected)
                     .reduce(Datum::joined)
                     .unwrap_or_default();
+                if result.roots.is_empty() && fun.is_with {
+                    result = Datum::source_in(
+                        span,
+                        Access::from_mode(fun.signature.result_mode),
+                        false,
+                        ctx.active_region,
+                    );
+                }
                 result.transform(&mut |origin| {
                     origin.fix_mode(Access::from_mode(fun.signature.result_mode));
                     origin.new = false;
+                    if fun.is_with && fun.signature.result_mode == Mode::Ref {
+                        origin.call_scoped_access = true;
+                        origin.anchor_scopes.insert(ctx.scope);
+                    }
                 });
                 result.requires_new = false;
                 result

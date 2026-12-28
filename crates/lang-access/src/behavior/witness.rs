@@ -207,6 +207,57 @@ impl<'a> Collector<'a> {
                 owner,
                 kind: BKind::GcAlloc,
             });
+            let mut installed_ops = BTreeMap::new();
+            if let Some(ops) = self.with_fn_ops.get(&fn_id) {
+                for (op_export, op_id) in ops {
+                    let op_owner = Owner::WithOp(fn_id, *op_id);
+                    let op_may_gc = facts.contains(&BFact {
+                        owner: op_owner,
+                        kind: BKind::Gc,
+                    }) || facts.contains(&BFact {
+                        owner: op_owner,
+                        kind: BKind::GcAlloc,
+                    });
+                    let fb = FieldBehavior {
+                        may_gc: op_may_gc,
+                        may_alloc: op_may_gc
+                            || facts.contains(&BFact {
+                                owner: op_owner,
+                                kind: BKind::Alloc,
+                            }),
+                        may_ctl: facts.contains(&BFact {
+                            owner: op_owner,
+                            kind: BKind::Ctl,
+                        }),
+                        may_block: facts.contains(&BFact {
+                            owner: op_owner,
+                            kind: BKind::Block,
+                        }),
+                        may_panic: facts.contains(&BFact {
+                            owner: op_owner,
+                            kind: BKind::Panic,
+                        }),
+                        may_abort: facts.contains(&BFact {
+                            owner: op_owner,
+                            kind: BKind::Abort,
+                        }),
+                        may_diverge: facts.contains(&BFact {
+                            owner: op_owner,
+                            kind: BKind::Diverge,
+                        }),
+                    };
+                    if fb.may_gc
+                        || fb.may_alloc
+                        || fb.may_ctl
+                        || fb.may_block
+                        || fb.may_panic
+                        || fb.may_abort
+                        || fb.may_diverge
+                    {
+                        installed_ops.insert(op_export.clone(), fb);
+                    }
+                }
+            }
             let summary = BehaviorSummary {
                 may_gc: fn_may_gc,
                 may_alloc: fn_may_gc
@@ -251,6 +302,7 @@ impl<'a> Collector<'a> {
                     .map(|s| s.iter().cloned().collect())
                     .unwrap_or_default(),
                 returned_fields,
+                installed_ops,
             };
             let witnesses = self.extract_owner_witnesses(owner, &summary, &derived_by);
             out.summaries.insert(fn_id, summary);
@@ -316,6 +368,7 @@ impl<'a> Collector<'a> {
                 defer_invoked: Vec::new(),
                 defer_effects: Vec::new(),
                 returned_fields: BTreeMap::new(),
+                installed_ops: BTreeMap::new(),
             };
             let witnesses = self.extract_owner_witnesses(owner, &behavior, &derived_by);
             out.closures.push(ClosureSiteFact {

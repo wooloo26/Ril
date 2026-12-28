@@ -71,11 +71,8 @@ pub(super) fn collect_where_helper_groups(
                     collect_where_helper_groups_expr(index, ast, h.value, &cur_locals, out);
                 }
             }
-            StmtKind::WithExpr {
-                expr, desugared, ..
-            } => {
-                collect_where_helper_groups_expr(index, ast, *expr, &cur_locals, out);
-                collect_where_helper_groups_expr(index, ast, *desugared, &cur_locals, out);
+            StmtKind::WithCall { call, .. } => {
+                collect_where_helper_groups_expr(index, ast, *call, &cur_locals, out);
             }
             StmtKind::Effect { operations, .. } => {
                 collect_where_helper_groups(index, ast, operations, &cur_locals, out);
@@ -100,11 +97,16 @@ fn collect_where_helper_groups_expr(
         } => {
             let mut block_locals = visible_locals.clone();
             for &s in statements {
-                if matches!(ast.stmt(s).value.kind, StmtKind::WithExpr { .. }) {
-                    break;
-                }
-                if let StmtKind::Binding(binding) = &ast.stmt(s).value.kind {
-                    collect_pattern_def_ids(index, ast, binding.pattern, &mut block_locals);
+                match &ast.stmt(s).value.kind {
+                    StmtKind::Binding(binding) => {
+                        collect_pattern_def_ids(index, ast, binding.pattern, &mut block_locals);
+                    }
+                    StmtKind::WithCall {
+                        binding: Some(pat), ..
+                    } => {
+                        collect_pattern_def_ids(index, ast, *pat, &mut block_locals);
+                    }
+                    _ => {}
                 }
             }
             if !helpers.is_empty() {

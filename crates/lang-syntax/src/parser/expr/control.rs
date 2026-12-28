@@ -487,7 +487,6 @@ impl Parser<'_> {
         };
         self.close("}")?;
         let block_span = start.join(self.last);
-        self.desugar_with_exprs(&statements, block_span);
         Ok(self.ast.add_expr(
             block_span,
             Expr::Block {
@@ -495,100 +494,6 @@ impl Parser<'_> {
                 helpers,
             },
         ))
-    }
-
-    fn desugar_with_exprs(
-        &mut self,
-        statements: &[crate::syntax::StmtId],
-        block_span: lang_source::span::Span,
-    ) {
-        use crate::syntax::{Argument, Mode, Obligations, StmtKind};
-        for idx in (0..statements.len()).rev() {
-            let Some(&stmt_id) = statements.get(idx) else {
-                continue;
-            };
-            let stmt_node = self.ast.stmt(stmt_id);
-            let stmt_span = stmt_node.span;
-            let StmtKind::WithExpr { expr, params, .. } = &stmt_node.value.kind else {
-                continue;
-            };
-            let expr = *expr;
-            let params = params.clone();
-            // Guarantee up to four strictly distinct spans anchored inside the 4-byte ASCII `with`
-            // keyword (`s..end`, `s+1..end`, `s+2..end`, `s+3..end`) so `TypedProgram::types` and
-            // `Hir::resolutions` never collide with real source nodes or with one another.
-            let desugared_span =
-                lang_source::span::Span::new(stmt_span.file, stmt_span.start, block_span.end);
-            let closure_span =
-                lang_source::span::Span::new(stmt_span.file, stmt_span.start + 1, block_span.end);
-            let rest_span =
-                lang_source::span::Span::new(stmt_span.file, stmt_span.start + 2, block_span.end);
-            let inner_call_span =
-                lang_source::span::Span::new(stmt_span.file, stmt_span.start + 3, block_span.end);
-            let rest = statements.get(idx + 1..).unwrap_or_default().to_vec();
-            let rest_block = self.ast.add_expr(
-                rest_span,
-                Expr::Block {
-                    statements: rest,
-                    helpers: Vec::new(),
-                },
-            );
-            self.ast.mark_synthetic(rest_block);
-            let closure = self.ast.add_expr(
-                closure_span,
-                Expr::Closure {
-                    params,
-                    obligations: Obligations::default(),
-                    body: rest_block,
-                },
-            );
-            self.ast.mark_synthetic(closure);
-            let closure_arg = Argument {
-                name: None,
-                mode: Mode::Plain,
-                mode_span: None,
-                pipe_span: None,
-                value: closure,
-            };
-            let (propagate_op, target_expr) = match &self.ast.expr(expr).value {
-                Expr::Unary { op, value } if op.value == "?" => (Some(op.clone()), *value),
-                _ => (None, expr),
-            };
-            let call_expr = match &self.ast.expr(target_expr).value {
-                Expr::Call { callee, args } => {
-                    let mut new_args = args.clone();
-                    new_args.push(closure_arg);
-                    Expr::Call {
-                        callee: *callee,
-                        args: new_args,
-                    }
-                }
-                _ => Expr::Call {
-                    callee: target_expr,
-                    args: vec![closure_arg],
-                },
-            };
-            let desugared = if let Some(op) = propagate_op {
-                let inner_call = self.ast.add_expr(inner_call_span, call_expr);
-                self.ast.mark_synthetic(inner_call);
-                self.ast.add_expr(
-                    desugared_span,
-                    Expr::Unary {
-                        op,
-                        value: inner_call,
-                    },
-                )
-            } else {
-                self.ast.add_expr(desugared_span, call_expr)
-            };
-            self.ast.mark_synthetic(desugared);
-            if let StmtKind::WithExpr {
-                desugared: slot, ..
-            } = &mut self.ast.stmt_mut(stmt_id).value.kind
-            {
-                *slot = desugared;
-            }
-        }
     }
 
     pub(super) fn parse_record_or_mapped(
@@ -759,7 +664,7 @@ impl Parser<'_> {
                         }
                     }
                 }
-                let obligations = p.obligations()?;
+                let obligations = p.obligations(false)?;
                 p.require("->")?;
                 p.skip_lines();
                 let body = if p.is("{") {

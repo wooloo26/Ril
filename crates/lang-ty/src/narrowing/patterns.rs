@@ -1511,8 +1511,8 @@ impl Checker<'_> {
             StmtKind::Expr(value) | StmtKind::Defer { body: value, .. } => {
                 self.var_only_nonneg_literal_adds(env, *value, target)
             }
-            StmtKind::WithExpr { desugared, .. } => {
-                self.var_only_nonneg_literal_adds(env, *desugared, target)
+            StmtKind::WithCall { call, .. } => {
+                self.var_only_nonneg_literal_adds(env, *call, target)
             }
             StmtKind::Function(fun) => fun
                 .body

@@ -1254,7 +1254,7 @@ fn collect_eval_items(
         let stmt = file.ast.stmt(stmt_id);
         let is_static_entry = matches!(
             &stmt.value.kind,
-            StmtKind::Function(f) if f.is_meta
+            StmtKind::Function(f) if f.is_meta || f.is_with
         ) || matches!(
             &stmt.value.kind,
             StmtKind::Type(d) if !d.rep_vis.is_sealed()

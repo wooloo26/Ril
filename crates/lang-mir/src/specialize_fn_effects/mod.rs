@@ -116,6 +116,9 @@ impl EffectSummary {
                         op @ (RuntimeOp::CallFnHandler0
                         | RuntimeOp::CallFnHandler1
                         | RuntimeOp::CallFnHandler2
+                        | RuntimeOp::PerformCtl0
+                        | RuntimeOp::PerformCtl1
+                        | RuntimeOp::PerformCtl2
                         | RuntimeOp::HandlerEnterFn),
                     ) => {
                         if let Some(slot) = touches_handler_stack.get_mut(idx) {
@@ -158,9 +161,11 @@ impl EffectSummary {
                         RuntimeOp::WithCtl
                         | RuntimeOp::WithCtlFast
                         | RuntimeOp::PerformCtl
-                        | RuntimeOp::PerformCtl0
-                        | RuntimeOp::PerformCtl1
-                        | RuntimeOp::PerformCtl2,
+                        | RuntimeOp::ParJoin
+                        | RuntimeOp::ConcSpawn
+                        | RuntimeOp::ConcRace
+                        | RuntimeOp::ConcRaceAny
+                        | RuntimeOp::ConcBlocking,
                     )
                     | Target::Indirect { .. } => {
                         if let Some(slot) = touches_handler_stack.get_mut(idx) {

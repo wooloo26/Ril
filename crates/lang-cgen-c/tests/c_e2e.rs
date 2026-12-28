@@ -106,8 +106,7 @@ fn run_all() @io @no(gc, panic, abort, diverge) -> I32 {
     -- Bump arena with overflow chunks and nested evacuation
     let Ok(mut arena) = Sys::Arena::create(128) else { Sys::exit(12) }
     defer Sys::Arena::free(arena)
-    let arena_res: !<U32, Sys::AllocErr> = {
-        with Sys::Arena::frame(mut arena)
+    let arena_res: !<U32, Sys::AllocErr> = Sys::Arena::frame(mut arena, \ref _ -> {
         let mut pts: []Pt = []
         recur in(0..32) as i {
             Array::push(mut pts, .{ x: i, y: i * 2 })
@@ -118,7 +117,7 @@ fn run_all() @io @no(gc, panic, abort, diverge) -> I32 {
         } else {
             0
         }
-    }
+    })
     let arena_ans: int |> U32 = match arena_res {
         Ok(v) -> v
         Err(_) -> 0
@@ -342,8 +341,7 @@ fn main() @io @no(gc) -> () {
     let Ok(mut arena) = Sys::Arena::create(4096) else { Sys::exit(12) }
     defer Sys::Arena::free(arena)
 
-    let res = {
-        with Sys::Arena::frame(mut arena)
+    let res = Sys::Arena::frame(mut arena, \ref _ -> {
         let Ok(mut buf) = Sys::Buf::alloc<U8>(4, 10) else { Sys::exit(12) }
         defer Sys::Buf::free(buf)
         -- 1. Pure @no(all) C helper
@@ -408,7 +406,7 @@ fn main() @io @no(gc) -> () {
         let bh_u16 = if b_handle >= 0 && b_handle <= 65535 { b_handle } else { 0 }
         let score_sum = b1 + b2 + b4 + b8 + b16 + b32 + b64 + b128 + bh_u16 + b2048
         emit_u32(score_sum)
-    }
+    })
     match res {
         Ok(()) -> ()
         Err(_) -> ()
@@ -599,10 +597,11 @@ fn hw_stamp(cmd |> I32) @Time::Clock @no(gc, panic, abort, diverge) -> U62 {
 }
 
 fn main() @io @no(gc, panic, abort, diverge) -> () {
-    let res = Time::clock_host(\-> {
+    let res = {
+        with Time::clock_host()
         with MotorBus::stamp = \cmd -> hw_stamp(cmd)
         control_step(1)
-    })
+    }
     let Ok(mut out) = Sys::Buf::alloc<U8>(16, 0) else { Sys::exit(12) }
     defer Sys::Buf::free(out)
     let clamped = if res >= 42 { 42 } else { 0 }
@@ -684,8 +683,7 @@ fn read_sum(ref ring: Sys::Buffer<ImuSample>) @no(gc, panic, abort, diverge) -> 
 fn main() @io @no(gc, panic, abort, diverge) -> () {
     let Ok(mut arena) = Sys::Arena::create(4096) else { Sys::exit(12) }
     defer Sys::Arena::free(arena)
-    let res = {
-        with Sys::Arena::frame(mut arena)
+    let res = Sys::Arena::frame(mut arena, \ref _ -> {
 
         let Ok(mut ring) = Sys::Buf::alloc<ImuSample>(4, ImuSample::(.{ ax: 0.0, ay: 0.0, az: 0.0, ts: 0 })) else { Sys::exit(12) }
         defer Sys::Buf::free(ring)
@@ -715,7 +713,7 @@ fn main() @io @no(gc, panic, abort, diverge) -> () {
             }
             Err(_) -> ()
         }
-    }
+    })
     match res {
         Ok(()) -> ()
         Err(_) -> ()
@@ -935,7 +933,8 @@ int main(void) {
     let os_source = r#"
 use std/time
 pub fn bad_tick() @io @no(gc, panic, abort, diverge) -> U62 {
-    Time::clock_host(\-> Time::now_ns())
+    with Time::clock_host()
+    Time::now_ns()
 }
 "#;
     let mut os_pkg = VirtualPackage::new(Unit::Lib);
@@ -1265,40 +1264,39 @@ use c as NativeBridge {
 }
 
 fn main() @io -> () {
-    Io::host(\ -> {
-        let g = match NativeBridge::greet("wei") {
-            Ok(s) -> s
-            Err(_) -> "ERR"
-        }
-        let bad = match NativeBridge::bad_utf8() {
-            Ok(_) -> "unexpected_ok"
-            Err(Ffi::Fault::InvalidTag) -> "bad_utf8_caught"
-            Err(_) -> "other_fault"
-        }
-        let xb = NativeBridge::xor_bytes(String::encode_utf8("AB"))
-        let mut arr: []I32 = [10, 20, 30]
-        NativeBridge::bump_slice(mut arr, 5)
-        let ev2 = NativeBridge::transform_event(SensorEvent::Reading(7, 2.5))
-        let ev_str = match ev2 {
-            SensorEvent::Idle -> "idle"
-            SensorEvent::Reading(k, v) -> "{k}:{v}"
-        }
-        let frame_crc = NativeBridge::feed_frame(
-            \ref buf -> Crypto::crc16_ccitt(ref buf),
-            \mut buf -> {
-                let n = len(ref buf)
-                recur in(0..n) as i {
-                    let b = buf[i]
-                    if b < 255 {
-                        buf[i] = b + 1
-                    }
+    with Io::host()
+    let g = match NativeBridge::greet("wei") {
+        Ok(s) -> s
+        Err(_) -> "ERR"
+    }
+    let bad = match NativeBridge::bad_utf8() {
+        Ok(_) -> "unexpected_ok"
+        Err(Ffi::Fault::InvalidTag) -> "bad_utf8_caught"
+        Err(_) -> "other_fault"
+    }
+    let xb = NativeBridge::xor_bytes(String::encode_utf8("AB"))
+    let mut arr: []I32 = [10, 20, 30]
+    NativeBridge::bump_slice(mut arr, 5)
+    let ev2 = NativeBridge::transform_event(SensorEvent::Reading(7, 2.5))
+    let ev_str = match ev2 {
+        SensorEvent::Idle -> "idle"
+        SensorEvent::Reading(k, v) -> "{k}:{v}"
+    }
+    let frame_crc = NativeBridge::feed_frame(
+        \ref buf -> Crypto::crc16_ccitt(ref buf),
+        \mut buf -> {
+            let n = len(ref buf)
+            recur in(0..n) as i {
+                let b = buf[i]
+                if b < 255 {
+                    buf[i] = b + 1
                 }
-            },
-        )
-        if len(xb) == 2 && len(ref arr) == 3 {
-            Io::println("{g}|{bad}|{xb[0]},{xb[1]}|{arr[0]},{arr[1]},{arr[2]}|{ev_str}|{frame_crc}")
-        }
-    })
+            }
+        },
+    )
+    if len(xb) == 2 && len(ref arr) == 3 {
+        Io::println("{g}|{bad}|{xb[0]},{xb[1]}|{arr[0]},{arr[1]},{arr[2]}|{ev_str}|{frame_crc}")
+    }
 }
 "#;
 
@@ -1466,8 +1464,7 @@ use std/sys
 fn write_and_read() @io -> I32 {{
     let Ok(mut arena) = Sys::Arena::create(4096) else {{ Sys::exit(12) }}
     defer Sys::Arena::free(arena)
-    let res: !<I32, Sys::AllocErr> = {{
-        with Sys::Arena::frame(mut arena)
+    let res: !<I32, Sys::AllocErr> = Sys::Arena::frame(mut arena, \ref _ -> {{
         let Ok(mut path) = Sys::Buf::alloc<U8>({path_len}, 0) else {{ Sys::exit(12) }}
         defer Sys::Buf::free(path)
 {fill_path}
@@ -1519,7 +1516,7 @@ fn write_and_read() @io -> I32 {{
                 Err(_) -> 3
             }}
         }}
-    }}
+    }})
     match res {{
         Ok(v) -> v
         Err(_) -> 4
@@ -2683,12 +2680,11 @@ fn inner_alloc(n |> U32, mut log: Log) @no(panic, abort, diverge) -> U32 {
 pub fn probe_fixed(n |> U32) @no(Eff::Unbounded) -> U32 {
     let mut backing: [64]U8 = [in(0..64) as _ -> 0]
     let mut log: Log = Log.{ a: 0, b: 0, c: 0 }
-    let res: !<U32, Sys::AllocErr> = {
-        with Sys::Arena::fixed(mut backing)
+    let res: !<U32, Sys::AllocErr> = Sys::Arena::fixed(mut backing, \ref _ -> {
         defer { log.c = 3 }
         log.a = 1
         inner_alloc(n, mut log)
-    }
+    })
     match res {
         Ok(v) -> v
         Err(Sys::AllocErr::OutOfMemory) ->
@@ -2756,12 +2752,11 @@ fn inner_alloc(n |> U32, mut log: Log) -> U32 {
 fn probe_oom() @no(Eff::Unbounded) -> U32 {
     let mut backing: [64]U8 = [in(0..64) as _ -> 0]
     let mut log: Log = Log.{ a: 0, b: 0, c: 0 }
-    let res: !<U32, Sys::AllocErr> = {
-        with Sys::Arena::fixed(mut backing)
+    let res: !<U32, Sys::AllocErr> = Sys::Arena::fixed(mut backing, \ref _ -> {
         defer { log.c = 3 }
         log.a = 1
         inner_alloc(64, mut log)
-    }
+    })
     match res {
         Err(Sys::AllocErr::OutOfMemory) ->
             if log.a == 1 && log.b == 2 && log.c == 3 { 100 } else { 1 }
@@ -2770,27 +2765,28 @@ fn probe_oom() @no(Eff::Unbounded) -> U32 {
 }
 
 fn probe_dual() @no(gc) -> !<U32, Sys::AllocErr> {
-    with Sys::Arena::scoped(2048)
-    let mut keep: []U32 = Array::with_capacity(4)
-    let inner_res = {
-        with Sys::Arena::scoped(512) as ref outer
-        let tmp: []U32 = [10, 20, 30]
-        recur in(tmp) as v {
-            with Sys::Arena::in_region(ref outer)
-            let w |> U32 = if v < 1000 { v + 5 } else { 0 }
-            Array::push(mut keep, w)
+    Sys::Arena::scoped(2048, \ref _ -> {
+        let mut keep: []U32 = Array::with_capacity(4)
+        let inner_res = Sys::Arena::scoped(512, \ref outer -> {
+            let tmp: []U32 = [10, 20, 30]
+            recur in(tmp) as v {
+                Sys::Arena::in_region(ref outer, \-> {
+                    let w |> U32 = if v < 1000 { v + 5 } else { 0 }
+                    Array::push(mut keep, w)
+                })
+            }
+        })
+        let inner_ok = match inner_res {
+            Ok(()) -> true
+            Err(_) -> false
         }
-    }
-    let inner_ok = match inner_res {
-        Ok(()) -> true
-        Err(_) -> false
-    }
-    if inner_ok && len(ref keep) == 3 {
-        let s = keep[0] + keep[1] + keep[2]
-        if s <= 1000 { s } else { 0 }
-    } else {
-        0
-    }
+        if inner_ok && len(ref keep) == 3 {
+            let s = keep[0] + keep[1] + keep[2]
+            if s <= 1000 { s } else { 0 }
+        } else {
+            0
+        }
+    })
 }
 
 fn main() @io @no(gc) -> () {
@@ -2872,8 +2868,7 @@ use c as Host {
 }
 
 fn main() @io -> () {
-    let total_res: !<U32, Sys::AllocErr> = {
-        with Sys::Arena::scoped(1024)
+    let total_res: !<U32, Sys::AllocErr> = Sys::Arena::scoped(1024, \ref _ -> {
         let cb: fn(U32, U32) @no(Eff::Managed) &no(up) -> U32 =
             \a, b -> Sys::Bits::wrapping_add_u32(a, b)
         let cfn_val = Host::apply_pair(17, 25, cb)
@@ -2891,7 +2886,7 @@ fn main() @io -> () {
         }
         -- 42 + 50 + 8 = 100
         Sys::Bits::wrapping_add_u32(Sys::Bits::wrapping_add_u32(cfn_val, h_val), null_err)
-    }
+    })
     let total = match total_res {
         Ok(v) -> v
         Err(_) -> 0
@@ -3406,7 +3401,8 @@ fn make_path() @io -> Sys::Buffer<U8> {{
 
 fn run_ring() @io -> I32 {{
     let flags = meta (Sys::Io::O_RDWR + Sys::Io::O_CREAT + Sys::Io::O_TRUNC)
-    let w_ok = Aio::host<I32>(\-> {{
+    let w_ok = {{
+        with Aio::host()
         let path = make_path()
         defer Sys::Buf::free(path)
         match Sys::Io::open(ref path, flags, 420) {{
@@ -3434,39 +3430,38 @@ fn run_ring() @io -> I32 {{
             }}
             Err(_) -> 0
         }}
-    }})
+    }}
     if w_ok != 1 {{
         return 1
     }}
-    Aio::host(\-> {{
-        let path = make_path()
-        defer Sys::Buf::free(path)
-        match Sys::Io::open(ref path, Sys::Io::O_RDONLY, 0) {{
-            Ok(fd) -> {{
-                defer Sys::Io::close(fd)
-                let Ok(rbuf) = Sys::Buf::alloc<U8>(5, 0) else {{ Sys::exit(12) }}
-                let op = Aio::submit_read(ref fd, rbuf)
-                defer(op) Aio::cancel_and_reclaim(op)
-                Aio::wait(ref op)
-                match Aio::finish(op) {{
-                    Ok(.{{ n, buf }}) -> {{
-                        defer Sys::Buf::free(buf)
-                        if n == 5 {{
-                            let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, ref buf, 0, 5)
-                            0
-                        }} else {{
-                            2
-                        }}
-                    }}
-                    Err(.{{ buf, .. }}) -> {{
-                        Sys::Buf::free(buf)
-                        3
+    with Aio::host()
+    let path = make_path()
+    defer Sys::Buf::free(path)
+    match Sys::Io::open(ref path, Sys::Io::O_RDONLY, 0) {{
+        Ok(fd) -> {{
+            defer Sys::Io::close(fd)
+            let Ok(rbuf) = Sys::Buf::alloc<U8>(5, 0) else {{ Sys::exit(12) }}
+            let op = Aio::submit_read(ref fd, rbuf)
+            defer(op) Aio::cancel_and_reclaim(op)
+            Aio::wait(ref op)
+            match Aio::finish(op) {{
+                Ok(.{{ n, buf }}) -> {{
+                    defer Sys::Buf::free(buf)
+                    if n == 5 {{
+                        let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, ref buf, 0, 5)
+                        0
+                    }} else {{
+                        2
                     }}
                 }}
+                Err(.{{ buf, .. }}) -> {{
+                    Sys::Buf::free(buf)
+                    3
+                }}
             }}
-            Err(_) -> 4
         }}
-    }})
+        Err(_) -> 4
+    }}
 }}
 
 fn main() @io -> () {{
@@ -3518,10 +3513,9 @@ fn main() -> () {
 use std/conc
 fn main() @io -> () {
     Conc::host(\-> {
-        Conc::scope(\mut s -> {
-            let t = Conc::spawn(mut s, \-> 1)
-            let _ = Conc::await(t)
-        })
+        with Conc::scope() as mut s
+        let t = Conc::spawn(mut s, \-> 1)
+        let _ = Conc::await(t)
     })
 }
 "#,

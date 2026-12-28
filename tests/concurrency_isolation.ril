@@ -407,25 +407,25 @@ fn bad() @io -> !<(), Sys::AllocErr> {
         Sys::exit(12)
     }
     defer Sys::Arena::free(arena)
-    with Sys::Arena::frame(mut arena)
-    let local_arr = [1, 2, 3]
-    user_send(local_arr)
-    --        ^ E0607
-    ()
+    Sys::Arena::frame(mut arena, \ref _ -> {
+        let local_arr = [1, 2, 3]
+        user_send(local_arr)
+        --        ^ E0607
+        ()
+    })
 }
 
 -- @case fixed_split_slice_allows_swap_reverse_sort compile-pass
 fn ok() -> new []int {
     let mut xs = [4, 2, 3, 1]
-    {
-        with Array::split_mut(mut xs, 2) as mut left, mut right
+    Array::split_mut(mut xs, 2, \mut left, mut right -> {
         if len(ref left) >= 2 {
             Array::swap(mut left, 0, 1)
         }
         Array::reverse(mut right)
         Array::sort(mut left)
         Array::sort(mut right)
-    }
+    })
     xs
 }
 

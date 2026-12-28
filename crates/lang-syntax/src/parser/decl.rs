@@ -175,7 +175,8 @@ impl Parser<'_> {
         let type_modifier = contextual_type_modifier_at(self.tokens, self.file.text(), self.pos);
         let is_linear_type = type_modifier == Some(ContextualTypeModifier::Linear);
         let is_type_decl = self.is("type") || is_linear_type;
-        let declaration = matches!(self.text(), "fn" | "eff" | "sub") || is_type_decl;
+        let is_with_fn = self.is("with") && self.next_text() == "fn";
+        let declaration = matches!(self.text(), "fn" | "eff" | "sub") || is_type_decl || is_with_fn;
         if context == Context::Block && declaration {
             return Err(self.error(
                 Code::E0703,
@@ -191,7 +192,10 @@ impl Parser<'_> {
             ));
         }
         if context == Context::SignatureWhere
-            && (!declaration || matches!(self.text(), "sub" | "eff") || (self.is("fn") && !meta))
+            && (!declaration
+                || matches!(self.text(), "sub" | "eff")
+                || (self.is("fn") && !meta)
+                || is_with_fn)
         {
             return Err(self.error(
                 Code::E0704,
@@ -207,6 +211,24 @@ impl Parser<'_> {
             ));
         }
         let kind = match self.text() {
+            "with" if is_with_fn => {
+                if meta {
+                    return Err(self.error(
+                        Code::E0120,
+                        start,
+                        "'with fn' cannot be combined with 'meta'",
+                    ));
+                }
+                self.bump();
+                if self.next_text() == "main" {
+                    return Err(self.error(
+                        Code::E0904,
+                        start,
+                        "main must be an ordinary function in the executable root",
+                    ));
+                }
+                StmtKind::Function(Box::new(self.function(false, false, true)?))
+            }
             "fn" => {
                 if self.next_text() == "main"
                     && (meta
@@ -219,7 +241,7 @@ impl Parser<'_> {
                         "main must be an ordinary function in the executable root",
                     ));
                 }
-                StmtKind::Function(Box::new(self.function(meta, false)?))
+                StmtKind::Function(Box::new(self.function(meta, false, false)?))
             }
             "type" => StmtKind::Type(Box::new(self.type_decl(false)?)),
             "linear" if is_linear_type => {
@@ -375,48 +397,38 @@ impl Parser<'_> {
                 } else if self.is_handler_arm() {
                     StmtKind::With(vec![self.handler()?])
                 } else {
-                    let expr = self.expression(
+                    let call = self.expression(
                         2,
                         super::expr::ExprContext {
                             stop_at_as: true,
                             ..super::expr::ExprContext::default()
                         },
                     )?;
-                    let mut params = Vec::new();
+                    let target_expr = match &self.ast.expr(call).value {
+                        crate::syntax::Expr::Unary { op, value } if op.value == "?" => *value,
+                        _ => call,
+                    };
+                    if !matches!(
+                        self.ast.expr(target_expr).value,
+                        crate::syntax::Expr::Call { .. }
+                    ) {
+                        return Err(self.error(
+                            Code::E0120,
+                            self.ast.expr(call).span,
+                            "with statement requires explicit call parentheses (e.g. 'with Io::host()')",
+                        ));
+                    }
                     self.continue_lines(|rest| {
                         rest.first()
                             .is_some_and(|t| t.kind == Kind::Keyword(Kw::As))
                     });
-                    if self.eat("as") {
+                    let binding = if self.eat("as") {
                         self.skip_lines();
-                        loop {
-                            let param = self.parameter(false, false)?;
-                            if param.is_meta {
-                                return Err(self.error(
-                                    Code::E0120,
-                                    param.name.as_ref().map_or(self.last, |n| n.span),
-                                    "'meta' is not allowed on 'with ... as' parameters",
-                                ));
-                            }
-                            if param.default.is_some() {
-                                return Err(self.error(
-                                    Code::E0120,
-                                    self.last,
-                                    "default values are not allowed on 'with ... as' parameters",
-                                ));
-                            }
-                            params.push(param);
-                            if !self.eat(",") {
-                                break;
-                            }
-                            self.skip_lines();
-                        }
-                    }
-                    StmtKind::WithExpr {
-                        expr,
-                        params,
-                        desugared: expr,
-                    }
+                        Some(self.pattern_for_with()?)
+                    } else {
+                        None
+                    };
+                    StmtKind::WithCall { call, binding }
                 }
             }
             "meta" if top && visibility == Visibility::Private && attrs.is_empty() => {
@@ -484,11 +496,11 @@ impl Parser<'_> {
         Ok(attrs)
     }
 
-    fn function(&mut self, meta: bool, operation: bool) -> Result<Function> {
+    fn function(&mut self, meta: bool, operation: bool, is_with: bool) -> Result<Function> {
         self.require("fn")?;
         let name = self.name(Some(Word::Value), false)?;
         let generics = self.generics()?;
-        let mut signature = self.signature(true, operation)?;
+        let mut signature = self.signature(true, operation, is_with)?;
         if operation {
             let mut keep_effects = Vec::with_capacity(signature.obligations.effects.len());
             let mut keep_spans = Vec::with_capacity(signature.obligations.effect_spans.len());
@@ -552,6 +564,7 @@ impl Parser<'_> {
         Ok(Function {
             name,
             is_meta: meta,
+            is_with,
             generics,
             signature,
             helpers,
@@ -797,19 +810,28 @@ impl Parser<'_> {
         Ok((helpers, proofs))
     }
 
-    pub(super) fn signature(&mut self, named: bool, parameter_types: bool) -> Result<Signature> {
+    pub(super) fn signature(
+        &mut self,
+        named: bool,
+        parameter_types: bool,
+        is_with: bool,
+    ) -> Result<Signature> {
         self.open("(", ")", Layout::List)?;
         let params = self.list(")", |p| p.parameter(named, parameter_types))?;
         let params_close_span = self.last;
-        let obligations = self.obligations()?;
+        let obligations = self.obligations(is_with)?;
         self.continue_lines(|rest| rest.first().is_some_and(|t| t.kind == Kind::Arrow));
         let arrow_span = self.require("->")?.span;
         self.skip_lines();
-        let (result_mode, result_mode_start) =
-            self.mode_spanned(&[Mode::New, Mode::Ref, Mode::Shared, Mode::Via]);
+        let allowed_modes: &[Mode] = if is_with {
+            &[Mode::New, Mode::Ref, Mode::Mut, Mode::Shared, Mode::Via]
+        } else {
+            &[Mode::New, Mode::Ref, Mode::Shared, Mode::Via]
+        };
+        let (result_mode, result_mode_start) = self.mode_spanned(allowed_modes);
         let mut result_sources = Vec::new();
         let mut result_contained = Vec::new();
-        if matches!(result_mode, Mode::Ref | Mode::Shared) {
+        if matches!(result_mode, Mode::Ref | Mode::Shared) && (!is_with || self.tight("(")) {
             self.open("(", ")", Layout::List)?;
             loop {
                 self.skip_lines();
@@ -931,7 +953,7 @@ impl Parser<'_> {
         })
     }
 
-    pub(super) fn obligations(&mut self) -> Result<Obligations> {
+    pub(super) fn obligations(&mut self, allow_with: bool) -> Result<Obligations> {
         let mut obligations = Obligations::default();
         loop {
             self.continue_lines(|rest| {
@@ -975,6 +997,24 @@ impl Parser<'_> {
                         at_span.join(self.current().span),
                         "unexpected keyword 'fn' after '@'; use '@.. @no(ctl)' for direct-only open effects",
                     ));
+                }
+                if self.text() == "with"
+                    && self.current().tight_left
+                    && self.current().kind == Kind::Keyword(Kw::With)
+                {
+                    if !allow_with {
+                        return Err(self.error(
+                            Code::E0120,
+                            at_span.join(self.current().span),
+                            "'@with(...)' is only allowed on 'with fn' declarations",
+                        ));
+                    }
+                    self.parse_with_clause(
+                        at_span,
+                        &mut obligations.with_effects,
+                        &mut obligations.with_effect_spans,
+                    )?;
+                    continue;
                 }
                 if self.text() == "no"
                     && self.current().tight_left
@@ -1574,6 +1614,56 @@ impl Parser<'_> {
         Ok(())
     }
 
+    fn parse_with_clause(
+        &mut self,
+        at_span: lang_source::span::Span,
+        with_effects: &mut Vec<crate::syntax::Path>,
+        with_effect_spans: &mut Vec<lang_source::span::Span>,
+    ) -> Result<()> {
+        let with_span = self.bump().span;
+        if !self.tight("(") {
+            return Err(self.error(
+                Code::E0120,
+                at_span.join(with_span),
+                "expected '(' after '@with', e.g. '@with(Io::Console)'",
+            ));
+        }
+        self.open("(", ")", Layout::List)?;
+        let items = self.list(")", |p| p.path(Angle::Type, true))?;
+        if items.is_empty() {
+            return Err(self.error(
+                Code::E0120,
+                at_span.join(self.last),
+                "empty '@with()' clause; expected one or more effect names",
+            ));
+        }
+        for item in items {
+            let item_text = self
+                .file
+                .text()
+                .get(item.span.start..item.span.end)
+                .unwrap_or("")
+                .trim();
+            if with_effects.iter().any(|existing| {
+                self.file
+                    .text()
+                    .get(existing.span.start..existing.span.end)
+                    .unwrap_or("")
+                    .trim()
+                    == item_text
+            }) {
+                return Err(self.error(
+                    Code::E0120,
+                    item.span,
+                    format!("duplicate entry '{item_text}' in '@with(...)'"),
+                ));
+            }
+            with_effect_spans.push(item.span);
+            with_effects.push(item);
+        }
+        Ok(())
+    }
+
     fn effect(&mut self) -> Result<StmtKind> {
         self.require("eff")?;
         let name = self.name(Some(Word::Pascal), false)?;
@@ -1693,7 +1783,7 @@ impl Parser<'_> {
             }
             let start = self.current().span;
             let attrs = self.attributes()?;
-            let function = self.function(false, true)?;
+            let function = self.function(false, true, false)?;
             operations.push(self.ast.add_stmt(
                 start.join(self.last),
                 Stmt {
@@ -1899,7 +1989,7 @@ impl Parser<'_> {
                 "generic parameters are not allowed on foreign 'use' functions",
             ));
         }
-        let mut signature = self.signature(true, false)?;
+        let mut signature = self.signature(true, false, false)?;
         self.continue_lines(|rest| {
             matches!(
                 rest.first().map(|t| t.kind),
@@ -1922,6 +2012,7 @@ impl Parser<'_> {
         Ok(Function {
             name,
             is_meta: false,
+            is_with: false,
             generics,
             signature,
             helpers,

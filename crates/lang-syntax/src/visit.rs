@@ -12,22 +12,7 @@ use crate::syntax::{
     TypeId, Variant, WhereProof, WhereProofKind,
 };
 
-/// Controls how [`walk_stmt`] and [`walk_stmt_list`] traverse [`StmtKind::WithExpr`].
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum WithExprMode {
-    /// Visit the user-written `expr` and continue to following statements in the block.
-    Syntax,
-    /// Visit the desugared `desugared` expression and stop iterating remaining statements
-    /// in the same statement list (since `desugared` wraps them). Enclosing `where` helpers
-    /// on `Block` are still visited afterward.
-    Desugared,
-}
-
 pub trait AstVisitor<'ast> {
-    fn with_expr_mode(&self) -> WithExprMode {
-        WithExprMode::Syntax
-    }
-
     fn visit_ast(&mut self, ast: &'ast Ast) {
         walk_ast(self, ast);
     }
@@ -154,12 +139,8 @@ pub fn walk_stmt_list<'ast, V: AstVisitor<'ast> + ?Sized>(
     ast: &'ast Ast,
     stmts: &'ast [StmtId],
 ) {
-    let desugared_mode = v.with_expr_mode() == WithExprMode::Desugared;
     for &stmt in stmts {
         v.visit_stmt(ast, stmt);
-        if desugared_mode && matches!(ast.stmt(stmt).value.kind, StmtKind::WithExpr { .. }) {
-            break;
-        }
     }
 }
 
@@ -227,19 +208,12 @@ pub fn walk_stmt<'ast, V: AstVisitor<'ast> + ?Sized>(v: &mut V, ast: &'ast Ast, 
                 v.visit_handler(ast, handler);
             }
         }
-        StmtKind::WithExpr {
-            expr,
-            params,
-            desugared,
-        } => match v.with_expr_mode() {
-            WithExprMode::Syntax => {
-                v.visit_expr(ast, *expr);
-                for param in params {
-                    v.visit_parameter(ast, param);
-                }
+        StmtKind::WithCall { call, binding } => {
+            v.visit_expr(ast, *call);
+            if let Some(pat) = binding {
+                v.visit_pattern(ast, *pat);
             }
-            WithExprMode::Desugared => v.visit_expr(ast, *desugared),
-        },
+        }
         StmtKind::Expr(expr) => v.visit_expr(ast, *expr),
     }
 }
@@ -954,6 +928,9 @@ pub fn walk_obligations<'ast, V: AstVisitor<'ast> + ?Sized>(
     }
     for forbid in &obl.forbids {
         v.visit_path(ast, forbid);
+    }
+    for with_eff in &obl.with_effects {
+        v.visit_path(ast, with_eff);
     }
     for clause in &obl.state {
         v.visit_state_clause(ast, clause);

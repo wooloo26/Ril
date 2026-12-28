@@ -109,88 +109,87 @@ eff Log {
 }
 
 fn main() @io -> () {
-    Io::host(\ -> {
-        -- 1. Arbitrary-precision BigInt, Unicode scalars, Platform::TARGET
-        let big = 1000000000000000000000000000000 + 42
-        Io::println("big={big}")
-        let emoji = "😀a"
-        Io::println("len={len(emoji)}")
-        let target = Platform::TARGET
-        Io::println("target={target}")
+    with Io::host()
+    -- 1. Arbitrary-precision BigInt, Unicode scalars, Platform::TARGET
+    let big = 1000000000000000000000000000000 + 42
+    Io::println("big={big}")
+    let emoji = "😀a"
+    Io::println("len={len(emoji)}")
+    let target = Platform::TARGET
+    Io::println("target={target}")
 
-        -- 2. Structural Map keys
-        let mut m: [(int, int): str] = [:]
-        Map::insert(mut m, (1, 2), "pair")
-        let hit = m?[(1, 2)]
-        match hit {
-            Some(v) -> Io::println("map={v}")
-            None -> Io::println("map=missing")
-        }
+    -- 2. Structural Map keys
+    let mut m: [(int, int): str] = [:]
+    Map::insert(mut m, (1, 2), "pair")
+    let hit = m?[(1, 2)]
+    match hit {
+        Some(v) -> Io::println("map={v}")
+        None -> Io::println("map=missing")
+    }
 
-        -- 3. Edge-independent CoW `derive` on diamond-shared object
-        let shared_leaf = Leaf.{ x: 10 }
-        let root = .{ a: shared_leaf, b: shared_leaf }
-        let updated = derive(root, d) {
-            d.a.x = 99
-        }
-        Io::println("derive={root.a.x},{root.b.x},{updated.a.x},{updated.b.x}")
+    -- 3. Edge-independent CoW `derive` on diamond-shared object
+    let shared_leaf = Leaf.{ x: 10 }
+    let root = .{ a: shared_leaf, b: shared_leaf }
+    let updated = derive(root, d) {
+        d.a.x = 99
+    }
+    Io::println("derive={root.a.x},{root.b.x},{updated.a.x},{updated.b.x}")
 
-        -- 4. `defer` LIFO + `Panic::recover`
-        let mut log: []str = []
-        {
-            defer Array::push(mut log, "first")
-            defer Array::push(mut log, "second")
-        }
-        let rec_res = Panic::recover(\ -> {
-            panic("boom")
-        })
-        let defers_str = String::join(ref log, ",")
-        match rec_res {
-            Err(Panic::Error::Panicked(report)) -> Io::println("recovered={Panic::message(report)} defers={defers_str}")
-            Ok(_) -> Io::println("unexpected ok")
-        }
-
-        -- 5. Dynamic `fn` effect handler
-        with Log::emit = \s -> Io::println("log:{s}")
-        Log::emit("hello_eff")
-
-        -- 6. One-shot `ctl` effect + `Ctl::unwind`
-        var sum = 0
-        let _ = {
-            with @ctl Yield::yield_val = \v, k -> {
-                sum = sum + v
-                if v < 3 {
-                    Ctl::resume(k, v * 10)
-                } else {
-                    Ctl::unwind(k)
-                    sum
-                }
-            }
-            defer Array::push(mut log, "coro_cleanup")
-            let a = Yield::yield_val(1)
-            let b = Yield::yield_val(2)
-            let _ = Yield::yield_val(3)
-            a + b
-        }
-        let all_logs = String::join(ref log, ",")
-        Io::println("ctl={sum} logs={all_logs}")
-
-        -- 7. Native String/Bytes/Numeric/Array edge parity on JS target
-        let s_idx = String::index_of("😀a😀b", "b") ?? -1
-        let s_lidx = String::last_index_of("😀a😀b", "😀") ?? -1
-        let s_trim = String::trim("\u{0085} ok \u{3000}")
-        let s_bom = len(String::trim("\u{FEFF}a"))
-        let s_rep = String::replace("😀a", "", "-")
-        let s_low = String::to_ascii_lower("AbC-İ")
-        let b_hex = Bytes::to_hex(Bytes::concat_all([bytes"H", bytes"i"]))
-        let b_slice = Bytes::slice_utf8(bytes"hello-ril", 6, 9)
-        let n_big = Numeric::parse_int_radix("deadbeef", 16) ?? 0
-        let n_bad = Numeric::parse_int("1_000") == None
-        let mut fs: []f64 = [2.0, 0.0 / 0.0, -1.0]
-        Array::sort(mut fs)
-        let nan_last = fs[0] == -1.0 && fs[1] == 2.0 && !(fs[2] == fs[2])
-        Io::println("native={s_idx},{s_lidx},{s_trim},{s_bom},{s_rep},{s_low},{b_hex},{b_slice},{n_big},{n_bad},{nan_last}")
+    -- 4. `defer` LIFO + `Panic::recover`
+    let mut log: []str = []
+    {
+        defer Array::push(mut log, "first")
+        defer Array::push(mut log, "second")
+    }
+    let rec_res = Panic::recover(\ -> {
+        panic("boom")
     })
+    let defers_str = String::join(ref log, ",")
+    match rec_res {
+        Err(Panic::Error::Panicked(report)) -> Io::println("recovered={Panic::message(report)} defers={defers_str}")
+        Ok(_) -> Io::println("unexpected ok")
+    }
+
+    -- 5. Dynamic `fn` effect handler
+    with Log::emit = \s -> Io::println("log:{s}")
+    Log::emit("hello_eff")
+
+    -- 6. One-shot `ctl` effect + `Ctl::unwind`
+    var sum = 0
+    let _ = {
+        with @ctl Yield::yield_val = \v, k -> {
+            sum = sum + v
+            if v < 3 {
+                Ctl::resume(k, v * 10)
+            } else {
+                Ctl::unwind(k)
+                sum
+            }
+        }
+        defer Array::push(mut log, "coro_cleanup")
+        let a = Yield::yield_val(1)
+        let b = Yield::yield_val(2)
+        let _ = Yield::yield_val(3)
+        a + b
+    }
+    let all_logs = String::join(ref log, ",")
+    Io::println("ctl={sum} logs={all_logs}")
+
+    -- 7. Native String/Bytes/Numeric/Array edge parity on JS target
+    let s_idx = String::index_of("😀a😀b", "b") ?? -1
+    let s_lidx = String::last_index_of("😀a😀b", "😀") ?? -1
+    let s_trim = String::trim("\u{0085} ok \u{3000}")
+    let s_bom = len(String::trim("\u{FEFF}a"))
+    let s_rep = String::replace("😀a", "", "-")
+    let s_low = String::to_ascii_lower("AbC-İ")
+    let b_hex = Bytes::to_hex(Bytes::concat_all([bytes"H", bytes"i"]))
+    let b_slice = Bytes::slice_utf8(bytes"hello-ril", 6, 9)
+    let n_big = Numeric::parse_int_radix("deadbeef", 16) ?? 0
+    let n_bad = Numeric::parse_int("1_000") == None
+    let mut fs: []f64 = [2.0, 0.0 / 0.0, -1.0]
+    Array::sort(mut fs)
+    let nan_last = fs[0] == -1.0 && fs[1] == 2.0 && !(fs[2] == fs[2])
+    Io::println("native={s_idx},{s_lidx},{s_trim},{s_bom},{s_rep},{s_low},{b_hex},{b_slice},{n_big},{n_bad},{nan_last}")
 }
 "#;
 
@@ -226,7 +225,8 @@ fn js_browser_target_gating_rejects_os_host_and_allows_memory_and_output_host() 
     let bad_fs = r#"
 use std/fs
 fn main() @io -> () {
-    let _ = Fs::host(\ -> Fs::read_text("a.txt"))
+    with Fs::host()
+    let _ = Fs::read_text("a.txt")
 }
 "#;
     let err = compile_ril_to_js(bad_fs, CompileTarget::JsBrowser, Unit::Bin, "app.ril")
@@ -258,20 +258,18 @@ use std/time
 use std/platform
 
 fn main() @io -> () {
-    Io::output_host(\ -> {
-        Time::clock_host(\ -> {
-            let (res, _) = Fs::memory([:], \ -> {
-                match Fs::write_text("hello.txt", "from_browser_mem") {
-                    Ok() -> Fs::read_text("hello.txt")
-                    Err(e) -> Err(e)
-                }
-            })
-            match res {
-                Ok(s) -> Io::println("{Platform::TARGET}:{s}")
-                Err(_) -> Io::println("err")
-            }
-        })
+    with Io::output_host()
+    with Time::clock_host()
+    let (res, _) = Fs::memory([:], \ -> {
+        match Fs::write_text("hello.txt", "from_browser_mem") {
+            Ok() -> Fs::read_text("hello.txt")
+            Err(e) -> Err(e)
+        }
     })
+    match res {
+        Ok(s) -> Io::println("{Platform::TARGET}:{s}")
+        Err(_) -> Io::println("err")
+    }
 }
 "#;
     let ok_out = compile_ril_to_js(good_browser, CompileTarget::JsBrowser, Unit::Bin, "app.ril")
@@ -306,50 +304,49 @@ use js/node as Host {
 }
 
 fn main() @io @Ffi::Async -> () {
-    Io::host(\ -> {
-        -- 1. `let` frozen immutable argument rejects host mutation
-        let c1 = Config.{ score: 50, name: "ro" }
-        let let_blocked = Host::try_mutate_let(c1)
-        Io::println("let_blocked={let_blocked} score={c1.score}")
+    with Io::host()
+    -- 1. `let` frozen immutable argument rejects host mutation
+    let c1 = Config.{ score: 50, name: "ro" }
+    let let_blocked = Host::try_mutate_let(c1)
+    Io::println("let_blocked={let_blocked} score={c1.score}")
 
-        -- 2. `ref` is revoked immediately when host call returns
-        let mut c2 = Config.{ score: 10, name: "ref" }
-        Host::escape_ref(ref c2)
-        let ref_revoked = Host::probe_escaped_ref()
-        Io::println("ref_revoked={ref_revoked}")
+    -- 2. `ref` is revoked immediately when host call returns
+    let mut c2 = Config.{ score: 10, name: "ref" }
+    Host::escape_ref(ref c2)
+    let ref_revoked = Host::probe_escaped_ref()
+    Io::println("ref_revoked={ref_revoked}")
 
-        -- 3. `mut` applies live update on success AND rolls back atomically on host throw
-        Host::mut_ok(mut c2)
-        Io::println("mut_ok={c2.score}")
-        let throw_res = Host::mut_throw(mut c2)
-        match throw_res {
-            Err(Ffi::Error::HostThrow(e)) -> Io::println("mut_rollback={c2.score} err={e.name}:{e.message}")
-            _ -> Io::println("unexpected mut_throw")
-        }
+    -- 3. `mut` applies live update on success AND rolls back atomically on host throw
+    Host::mut_ok(mut c2)
+    Io::println("mut_ok={c2.score}")
+    let throw_res = Host::mut_throw(mut c2)
+    match throw_res {
+        Err(Ffi::Error::HostThrow(e)) -> Io::println("mut_rollback={c2.score} err={e.name}:{e.message}")
+        _ -> Io::println("unexpected mut_throw")
+    }
 
-        -- 4. `^mut` persistent live validating proxy enforces 0..=100 across calls!
-        let mut c3 = Config.{ score: 20, name: "shared" }
-        Host::register_shared(^mut c3)
-        let ok_write = Host::write_shared(77)
-        let bad_write = Host::write_shared(999)
-        Io::println("shared_ok={ok_write} shared_bad_rejected={bad_write} score={c3.score}")
+    -- 4. `^mut` persistent live validating proxy enforces 0..=100 across calls!
+    let mut c3 = Config.{ score: 20, name: "shared" }
+    Host::register_shared(^mut c3)
+    let ok_write = Host::write_shared(77)
+    let bad_write = Host::write_shared(999)
+    Io::println("shared_ok={ok_write} shared_bad_rejected={bad_write} score={c3.score}")
 
-        -- 5. Return type mismatch caught as `Ffi::Error::TypeMismatch`
-        match Host::bad_return() {
-            Err(Ffi::Error::TypeMismatch(m)) -> Io::println("mismatch={m.path}:{m.expected}")
-            _ -> Io::println("unexpected bad_return")
-        }
+    -- 5. Return type mismatch caught as `Ffi::Error::TypeMismatch`
+    match Host::bad_return() {
+        Err(Ffi::Error::TypeMismatch(m)) -> Io::println("mismatch={m.path}:{m.expected}")
+        _ -> Io::println("unexpected bad_return")
+    }
 
-        -- 6. Escaped call-scoped callback rejected after call returns
-        let mut counter = Counter.{ n: 0 }
-        Host::escape_cb(\ -> { counter.n = counter.n + 1 })
-        let cb_escaped_blocked = Host::call_escaped_cb()
-        Io::println("cb_escaped={cb_escaped_blocked} counter={counter.n}")
+    -- 6. Escaped call-scoped callback rejected after call returns
+    let mut counter = Counter.{ n: 0 }
+    Host::escape_cb(\ -> { counter.n = counter.n + 1 })
+    let cb_escaped_blocked = Host::call_escaped_cb()
+    Io::println("cb_escaped={cb_escaped_blocked} counter={counter.n}")
 
-        -- 7. `@Ffi::Async` Promise suspension + return validation
-        let async_sum = Host::async_add(12, 30)
-        Io::println("async={async_sum}")
-    })
+    -- 7. `@Ffi::Async` Promise suspension + return validation
+    let async_sum = Host::async_add(12, 30)
+    Io::println("async={async_sum}")
 }
 "#;
 
@@ -475,14 +472,13 @@ use js/node as Host {
 }
 
 fn main() @io -> () {
-    Io::host(\ -> {
-        defer Io::println("defer_ran_on_pending_unwind")
-        Host::run_cb_and_swallow(\x -> {
-            if x > 0 { panic("cb_boom") }
-            0
-        })
-        Io::println("SHOULD_NOT_REACH")
+    with Io::host()
+    defer Io::println("defer_ran_on_pending_unwind")
+    Host::run_cb_and_swallow(\x -> {
+        if x > 0 { panic("cb_boom") }
+        0
     })
+    Io::println("SHOULD_NOT_REACH")
 }
 "#;
     let host_js = r#"
@@ -554,7 +550,8 @@ use js/browser as WebMod {
 
 fn read_or_fallback() @io -> str {
     meta if Platform::HAS_OS_HOST {
-        match Fs::host(\ -> Fs::read_text("unused.txt")) {
+        with Fs::host()
+        match Fs::read_text("unused.txt") {
             Ok(s) -> s
             Err(_) -> "err"
         }
@@ -572,11 +569,10 @@ fn compute(x |> I32) @io -> I32 {
 }
 
 fn main() @io -> () {
-    Io::output_host(\ -> {
-        let v = compute(19)
-        let msg = read_or_fallback()
-        Io::println("{v}:{msg}:{Platform::IS_JS}:{Platform::HAS_ASYNC_HOST}")
-    })
+    with Io::output_host()
+    let v = compute(19)
+    let msg = read_or_fallback()
+    Io::println("{v}:{msg}:{Platform::IS_JS}:{Platform::HAS_ASYNC_HOST}")
 }
 "#;
     let out = compile_ril_to_js(source, CompileTarget::JsBrowser, Unit::Bin, "shared.ril")
@@ -620,7 +616,8 @@ fn main() @io -> () {
     let roundtrip = Sys::Endian::read_u64_be(ref raw, 0)
     let min_i64 |> I64 = -9223372036854775808
     let shifted = min_i64 >> 3
-    Io::output_host(\ -> Io::println("{roundtrip}:{shifted}"))
+    with Io::output_host()
+    Io::println("{roundtrip}:{shifted}")
 }
 "#;
     let out = compile_ril_to_js(source, CompileTarget::JsNode, Unit::Bin, "u64_js.ril")
@@ -654,7 +651,8 @@ fn main() @io -> () {
     Sys::Endian::write_f32_le(mut raw, 0, Numeric::f32_from_bits(bits))
     let rt_bits = Numeric::f32_to_bits(Sys::Endian::read_f32_le(ref raw, 0))
     let f64_bits = Numeric::f64_to_bits(Numeric::f32_to_f64(r))
-    Io::output_host(\ -> Io::println("{rounded}:{rt_bits}:{f64_bits}"))
+    with Io::output_host()
+    Io::println("{rounded}:{rt_bits}:{f64_bits}")
 }
 "#;
     let out = compile_ril_to_js(source, CompileTarget::JsNode, Unit::Bin, "f32_js.ril")
@@ -687,30 +685,30 @@ fn inner_fill(n |> U32, mut log: Log) -> U32 {
 fn main() @io -> () {
     let mut small: [32]U8 = [in(0..32) as _ -> 0]
     let mut log: Log = Log.{ a: 0, b: 0 }
-    let oom_res: !<U32, Sys::AllocErr> = {
-        with Sys::Arena::fixed(mut small)
+    let oom_res: !<U32, Sys::AllocErr> = Sys::Arena::fixed(mut small, \ref _ -> {
         defer { log.b = 8 }
         inner_fill(32, mut log)
-    }
+    })
     let oom_ok = match oom_res {
         Err(Sys::AllocErr::OutOfMemory) -> log.a == 9 && log.b == 8
         _ -> false
     }
 
     let mut keep: []int = Array::with_capacity(4)
-    let dual_res = {
-        with Sys::Arena::scoped(1024) as ref outer
+    let dual_res = Sys::Arena::scoped(1024, \ref outer -> {
         let scratch: []U32 = [3, 6, 9]
         recur in(scratch) as x {
-            with Sys::Arena::in_region(ref outer)
-            Array::push(mut keep, x + 1)
+            Sys::Arena::in_region(ref outer, \ -> {
+                Array::push(mut keep, x + 1)
+            })
         }
-    }
+    })
     let dual_ok = match dual_res {
         Ok(()) -> keep == [4, 7, 10]
         Err(_) -> false
     }
-    Io::output_host(\-> Io::println("{oom_ok}:{dual_ok}"))
+    with Io::output_host()
+    Io::println("{oom_ok}:{dual_ok}")
 }
 "#;
     let out = compile_ril_to_js(source, CompileTarget::JsNode, Unit::Bin, "arena_js.ril")
@@ -772,60 +770,58 @@ fn par_double(mut xs: [n]int) @no(Eff::Suspend) -> () {
 }
 
 fn main() @io -> () {
-    Io::host(\-> {
-        Sync::host(\-> {
-            let mut arr = [1, 2, 3, 4, 5, 6]
-            par_double(mut arr)
-            let sum = arr[0] + arr[1] + arr[2] + arr[3] + arr[4] + arr[5]
+    with Io::host()
+    with Sync::host()
+    let mut arr = [1, 2, 3, 4, 5, 6]
+    par_double(mut arr)
+    let sum = arr[0] + arr[1] + arr[2] + arr[3] + arr[4] + arr[5]
 
-            let cell = Sync::SharedCell::create(0)
-            let res = Panic::recover(\-> {
-                let _ = Par::join<int, int>(
-                    \-> { panic("left_boom"); 0 },
-                    \-> { Sync::SharedCell::store(cell, 7); 1 },
-                )
-                0
-            })
-            let ok_p = match res {
-                Err(_) -> true
-                Ok(_) -> false
-            }
-            let sibling_ran = if ok_p { Sync::SharedCell::load(cell) } else { 0 }
-
-            let mval = match Sync::Mutex::scoped(Counter.{ total: 10 }, \ref m -> {
-                let _ = Par::join(
-                    \-> Sync::Mutex::lock(ref m, \mut c -> { c.total += 5 }),
-                    \-> Sync::Mutex::lock(ref m, \mut c -> { c.total += 7 }),
-                )
-                Sync::Mutex::get(ref m).total
-            }) {
-                Ok(v) -> v
-                Err(_) -> 0
-            }
-
-            let (tx, rx) = match Sync::Channel::bounded<[]int>(4) {
-                Ok(p) -> p
-                Err(_) -> panic("oom")
-            }
-            defer Sync::Channel::close_rx(rx)
-            let shared = [1, 2]
-            match Sync::Channel::try_send(tx, shared) { Ok(()) -> (); Err(_) -> () }
-            match Sync::Channel::try_send_new(tx, [3, 4]) { Ok(()) -> (); Err(_) -> () }
-            Sync::Channel::close_tx(tx)
-            let Ok(mut g1) = Sync::Channel::recv_new(ref rx) else {
-                panic("closed")
-            }
-            if len(ref g1) > 0 { g1[0] = 88 }
-            let Ok(mut g2) = Sync::Channel::recv_new(ref rx) else {
-                panic("closed")
-            }
-            if len(ref g2) > 0 { g2[0] = 99 }
-            let g1_0 = g1?[0] ?? 0
-            let g2_0 = g2?[0] ?? 0
-            let cpus = Par::available_parallelism()
-            Io::println("{sum}:{sibling_ran}:{mval}:{shared[0]}:{g1_0}:{g2_0}:{cpus}")
-        })
+    let cell = Sync::SharedCell::create(0)
+    let res = Panic::recover(\-> {
+        let _ = Par::join<int, int>(
+            \-> { panic("left_boom"); 0 },
+            \-> { Sync::SharedCell::store(cell, 7); 1 },
+        )
+        0
     })
+    let ok_p = match res {
+        Err(_) -> true
+        Ok(_) -> false
+    }
+    let sibling_ran = if ok_p { Sync::SharedCell::load(cell) } else { 0 }
+
+    let mval = match Sync::Mutex::scoped(Counter.{ total: 10 }, \ref m -> {
+        let _ = Par::join(
+            \-> Sync::Mutex::lock(ref m, \mut c -> { c.total += 5 }),
+            \-> Sync::Mutex::lock(ref m, \mut c -> { c.total += 7 }),
+        )
+        Sync::Mutex::get(ref m).total
+    }) {
+        Ok(v) -> v
+        Err(_) -> 0
+    }
+
+    let (tx, rx) = match Sync::Channel::bounded<[]int>(4) {
+        Ok(p) -> p
+        Err(_) -> panic("oom")
+    }
+    defer Sync::Channel::close_rx(rx)
+    let shared = [1, 2]
+    match Sync::Channel::try_send(tx, shared) { Ok(()) -> (); Err(_) -> () }
+    match Sync::Channel::try_send_new(tx, [3, 4]) { Ok(()) -> (); Err(_) -> () }
+    Sync::Channel::close_tx(tx)
+    let Ok(mut g1) = Sync::Channel::recv_new(ref rx) else {
+        panic("closed")
+    }
+    if len(ref g1) > 0 { g1[0] = 88 }
+    let Ok(mut g2) = Sync::Channel::recv_new(ref rx) else {
+        panic("closed")
+    }
+    if len(ref g2) > 0 { g2[0] = 99 }
+    let g1_0 = g1?[0] ?? 0
+    let g2_0 = g2?[0] ?? 0
+    let cpus = Par::available_parallelism()
+    Io::println("{sum}:{sibling_ran}:{mval}:{shared[0]}:{g1_0}:{g2_0}:{cpus}")
 }
 "#;
     let out = compile_ril_to_js(source, CompileTarget::JsNode, Unit::Bin, "par_js.ril")
@@ -853,12 +849,13 @@ fn scale_seq<B: MutSeq<U32>>(mut xs: B, factor |> U32) -> () {
         }
     } else {
         let mid = n / 2
-        with Array::split_mut(mut xs, mid) as mut left, mut right
-        let _ = Par::join(
-            \-> scale_seq(mut left, factor),
-            \-> scale_seq(mut right, factor),
-        )
-        ()
+        Array::split_mut(mut xs, mid, \mut left, mut right -> {
+            let _ = Par::join(
+                \-> scale_seq(mut left, factor),
+                \-> scale_seq(mut right, factor),
+            )
+            ()
+        })
     }
 }
 
@@ -886,11 +883,10 @@ fn main() @io -> () {
 
     let Ok(mut pts) = Sys::Buf::alloc<Point>(4, Point.{ x: 1, y: 2 }) else { return () }
     defer Sys::Buf::free(pts)
-    {
-        with Array::split_mut(mut pts, 2) as mut l, mut r
+    Array::split_mut(mut pts, 2, \mut l, mut r -> {
         l[0] = Point.{ x: 10, y: 20 }
         r[1] = Point.{ x: 30, y: 40 }
-    }
+    })
     let p_sum = pts[0].x + pts[0].y + pts[1].x + pts[3].x + pts[3].y
     Io::println("{s1}:{resized}:{s2}:{p_sum}")
 }
@@ -911,7 +907,8 @@ use std/net
 use std/time
 
 fn main() @io -> () {
-    let sim_out = Time::sim(200, \ -> {
+    let sim_out = {
+        with Time::sim(200)
         let cfg = Net::SimConfig::(.{ dns: ["node.local": ["10.0.0.9"]], latency_ms: 20 })
         Net::sim(cfg, \ -> {
             let ips = match Net::resolve("node.local") {
@@ -922,8 +919,9 @@ fn main() @io -> () {
             let t = Time::now_ms()
             "{ip}:{t}"
         })
-    })
-    let timeout_out = Time::sim(200, \ -> {
+    }
+    let timeout_out = {
+        with Time::sim(200)
         let cfg = Net::SimConfig::(.{ dns: ["node.local": ["10.0.0.9"]], latency_ms: 20 })
         let mut cleaned: []int = []
         let timed = Time::sleep_budget(10, \ -> {
@@ -940,9 +938,10 @@ fn main() @io -> () {
             Time::Timeout::TimedOut -> if len(ref cleaned) == 1 && Time::now_ms() == 210 { "to_ok" } else { "to_bad" }
             Time::Timeout::Completed(s) -> s
         }
-    })
+    }
 
-    let host_out = Net::host(\ -> {
+    let host_out = {
+        with Net::host()
         let listener = match Net::tcp_listen(Net::SocketAddr::(.{ host: "127.0.0.1", port: 0 })) {
             Ok(l) -> l
             Err(e) -> panic(Net::err_message(e))
@@ -996,10 +995,12 @@ fn main() @io -> () {
         }
         let udp_s = String::decode_utf8(pkt.data) ?? "bad"
         "{tcp_s}:{udp_s}"
-    })
+    }
 
-    Time::host(\ -> Time::sleep_ms(5))
-    Io::host(\ -> Io::println("{sim_out}:{timeout_out}|{host_out}"))
+    with Time::host()
+    with Io::host()
+    Time::sleep_ms(5)
+    Io::println("{sim_out}:{timeout_out}|{host_out}")
 }
 "#;
     let out = compile_ril_to_js(source, CompileTarget::JsNode, Unit::Bin, "net_js.ril")
@@ -1034,20 +1035,19 @@ fn log_ev(cell: Sync::SharedCell::Cell<State>, v: int) @Sync -> () {
 fn main() @io -> () {
     -- 1. `SharedCell` RCU `derive` update + panic rollback.
     let cell = Sync::SharedCell::create(State.{ count: 10, trace: [] })
-    Sync::host(\-> {
+    let (rb_ok, c_val) = {
+        with Sync::host()
         let _ = Sync::SharedCell::update(cell, \snap -> (derive(snap, d) { d.count += 5 }, ()))
-    })
-    let rb = Sync::host(\-> {
-        Panic::recover(\-> {
+        let rb = Panic::recover(\-> {
             Sync::SharedCell::update(cell, \snap -> {
                 let _ = derive(snap, d) { d.count += 99 }
                 if snap.count >= 0 { panic("js_rcu_abort") }
                 (snap, 0)
             })
         })
-    })
-    let rb_ok = match rb { Err(_) -> 1; Ok(_) -> 0 }
-    let c_val = Sync::host(\-> Sync::SharedCell::load(cell).count)
+        let rb_ok = match rb { Err(_) -> 1; Ok(_) -> 0 }
+        (rb_ok, Sync::SharedCell::load(cell).count)
+    }
 
     -- 2. Deterministic `Conc::sim` + `Net::sim` + `Conc::race` + `defer` LIFO unwind.
     let sim_res = Conc::sim(2026, 0, \-> {
@@ -1091,62 +1091,61 @@ fn main() @io -> () {
 
     -- 3. `Conc::host` + `Conc::scope` + `spawn`/`join`/`race`/`blocking`.
     let host_res = Conc::host(\-> {
-        Conc::scope(\mut s -> {
-            let t1 = Conc::spawn(mut s, \-> {
-                Conc::yield_now()
-                Time::sleep_ms(5)
-                20
-            })
-            let t2 = Conc::spawn(mut s, \-> Conc::blocking(\-> 22))
-            let sum = Conc::await(t1) + Conc::await(t2)
-            let rw = Conc::race(
-                \-> { Time::sleep_ms(200); "slow" },
-                \-> { Time::sleep_ms(5); "fast" },
-            )
-            let r_s = match rw { Conc::Winner::Second(x) -> x; Conc::Winner::First(x) -> x }
-            "{sum}:{r_s}"
+        with Conc::scope() as mut s
+        let t1 = Conc::spawn(mut s, \-> {
+            Conc::yield_now()
+            Time::sleep_ms(5)
+            20
         })
+        let t2 = Conc::spawn(mut s, \-> Conc::blocking(\-> 22))
+        let sum = Conc::await(t1) + Conc::await(t2)
+        let rw = Conc::race(
+            \-> { Time::sleep_ms(200); "slow" },
+            \-> { Time::sleep_ms(5); "fast" },
+        )
+        let r_s = match rw { Conc::Winner::Second(x) -> x; Conc::Winner::First(x) -> x }
+        "{sum}:{r_s}"
     })
 
     -- 4. Multi-hop `Conc::sim` exact runnable accounting: sibling yields + nested joins must
     --    all finish at `now_ms == 0` BEFORE the 50ms timer wakes, deterministically across runs.
-    let run_det = \-> {
-        with Conc::sim(77, 0)
+    let run_det = \-> Conc::sim(77, 0, \-> {
         let log = Sync::SharedCell::create(State.{ count: 0, trace: [] })
-        Conc::scope(\mut s -> {
-                let sleeper = Conc::spawn(mut s, \-> {
-                    Time::sleep_ms(50)
-                    log_ev(log, 999)
-                    Time::now_ms()
+        with Conc::scope() as mut s
+        let sleeper = Conc::spawn(mut s, \-> {
+            Time::sleep_ms(50)
+            log_ev(log, 999)
+            Time::now_ms()
+        })
+        let worker = Conc::spawn(mut s, \-> {
+            {
+                with Conc::scope() as mut inner
+                let c1 = Conc::spawn(mut inner, \-> {
+                    Conc::yield_now()
+                    Conc::yield_now()
+                    log_ev(log, Time::now_ms() + 1)
                 })
-                let worker = Conc::spawn(mut s, \-> {
-                    Conc::scope(\mut inner -> {
-                        let c1 = Conc::spawn(mut inner, \-> {
-                            Conc::yield_now()
-                            Conc::yield_now()
-                            log_ev(log, Time::now_ms() + 1)
-                        })
-                        let c2 = Conc::spawn(mut inner, \-> {
-                            Conc::yield_now()
-                            log_ev(log, Time::now_ms() + 2)
-                        })
-                        Conc::await(c1)
-                        Conc::await(c2)
-                    })
-                    log_ev(log, Time::now_ms() + 3)
+                let c2 = Conc::spawn(mut inner, \-> {
+                    Conc::yield_now()
+                    log_ev(log, Time::now_ms() + 2)
                 })
-                Conc::await(worker)
-                let wake_t = Conc::await(sleeper)
-                let tr = Sync::SharedCell::load(log).trace
-                let last = tr?[len(tr) - 1] ?? 0
-                "{wake_t}:{len(tr)}:{last}:{tr?[0] ?? 0}:{tr?[1] ?? 0}:{tr?[2] ?? 0}"
-            })
-    }
+                Conc::await(c1)
+                Conc::await(c2)
+            }
+            log_ev(log, Time::now_ms() + 3)
+        })
+        Conc::await(worker)
+        let wake_t = Conc::await(sleeper)
+        let tr = Sync::SharedCell::load(log).trace
+        let last = tr?[len(tr) - 1] ?? 0
+        "{wake_t}:{len(tr)}:{last}:{tr?[0] ?? 0}:{tr?[1] ?? 0}:{tr?[2] ?? 0}"
+    })
     let d1 = run_det()
     let d2 = run_det()
     let det_eq = if d1 == d2 { 1 } else { 0 }
 
-    Io::host(\-> Io::println("{c_val}:{rb_ok}|{sim_res}|{host_res}|{det_eq}:{d1}"))
+    with Io::host()
+    Io::println("{c_val}:{rb_ok}|{sim_res}|{host_res}|{det_eq}:{d1}")
 }
 "#;
     let out = compile_ril_to_js(source, CompileTarget::JsNode, Unit::Bin, "conc_js.ril")
@@ -1282,7 +1281,8 @@ fn main() @io -> () {
     let res = Conc::sim(2026, 0, \-> {
         let Ok((tx, rx)) = Sync::Channel::bounded<int>(1) else { panic("oom") }
         defer Sync::Channel::close_rx(rx)
-        let chan_sum = Conc::scope(\mut s -> {
+        let chan_sum = {
+            with Conc::scope() as mut s
             let p = Conc::spawn(mut s, \-> {
                 match Sync::Channel::send(tx, 10) { Ok(()) -> (); Err(_) -> () }
                 match Sync::Channel::send(tx, 25) { Ok(()) -> (); Err(_) -> () }
@@ -1292,11 +1292,12 @@ fn main() @io -> () {
             let b = match Sync::Channel::recv(ref rx) { Ok(v) -> v; Err(_) -> 0 }
             Conc::await(p)
             a + b
-        })
+        }
 
         let (wtx, wrx) = Conc::Watch::create<int>(1)
         let (_, v0) = Conc::Watch::latest(wrx)
-        let watch_val = Conc::scope(\mut s -> {
+        let watch_val = {
+            with Conc::scope() as mut s
             let obs = Conc::spawn(mut s, \-> {
                 match Conc::Watch::changed_since(wrx, v0) {
                     Ok(v, _) -> v
@@ -1307,7 +1308,7 @@ fn main() @io -> () {
             Conc::Watch::send(wtx, 99)
             Conc::Watch::close(wtx)
             Conc::await(obs)
-        })
+        }
 
         let rlog = Sync::SharedCell::create(Log.{ trace: [] })
         let tasks: []Conc::TaskFn<int, @Time::Sleep @Sync> = [
@@ -1330,7 +1331,8 @@ fn main() @io -> () {
 
         "{chan_sum}|{watch_val}|{widx}:{wval}:{rtr?[0] ?? 0},{rtr?[1] ?? 0}|{sig_ok}"
     })
-    Io::host(\-> Io::println(res))
+    with Io::host()
+    Io::println(res)
 }
 "#;
     let out = compile_ril_to_js(source, CompileTarget::JsNode, Unit::Bin, "conc_b1.ril")
@@ -1370,7 +1372,8 @@ fn main() @io -> () {
         match r { Ok(true) -> 1; _ -> 0 }
     }
 
-    let fs_ok = Fs::host(\-> {
+    let fs_ok = {
+        with Fs::host()
         let p1 = Path::join(root, "a.bin")
         let lnk = Path::join(root, "cur")
         match Fs::write_atomic(p1, bytes"JS_OTA") { Ok() -> (); Err(e) -> panic(e) }
@@ -1378,19 +1381,21 @@ fn main() @io -> () {
         match Fs::sync(p1) { Ok() -> (); Err(e) -> panic(e) }
         let direct = match Fs::read_bytes(p1) { Ok(d) -> d; Err(e) -> panic(e) }
         if direct != bytes"JS_OTA" {
-            return 0
-        }
-        match Fs::symlink(p1, lnk) {
-            Ok() -> {
-                let tgt = match Fs::read_link(lnk) { Ok(t) -> t; Err(e) -> panic(e) }
-                let data = match Fs::read_bytes(lnk) { Ok(d) -> d; Err(e) -> panic(e) }
-                if tgt == p1 && data == bytes"JS_OTA" { 1 } else { 0 }
+            0
+        } else {
+            match Fs::symlink(p1, lnk) {
+                Ok() -> {
+                    let tgt = match Fs::read_link(lnk) { Ok(t) -> t; Err(e) -> panic(e) }
+                    let data = match Fs::read_bytes(lnk) { Ok(d) -> d; Err(e) -> panic(e) }
+                    if tgt == p1 && data == bytes"JS_OTA" { 1 } else { 0 }
+                }
+                Err(e) -> if String::contains(e, "EPERM") { 1 } else { panic(e) }
             }
-            Err(e) -> if String::contains(e, "EPERM") { 1 } else { panic(e) }
         }
-    })
+    }
 
-    let unix_msg = Conc::host(\-> Net::host(\-> {
+    let unix_msg = Conc::host(\-> {
+        with Net::host()
         let sp = if String::contains(root, ":") {
             "\\\\.\\pipe\\ril_js_b2_unix_sock"
         } else {
@@ -1398,31 +1403,33 @@ fn main() @io -> () {
         }
         let ul = match Net::unix_listen(sp) { Ok(l) -> l; Err(e) -> panic(Net::err_message(e)) }
         defer Net::Unix::close_listener(ul)
-        Conc::scope(\mut s -> {
-            let cli = Conc::spawn(mut s, \-> {
-                let uc = match Net::unix_connect(sp) { Ok(c) -> c; Err(e) -> panic(Net::err_message(e)) }
-                defer Net::Unix::close_stream(uc)
-                match Net::Unix::write(ref uc, bytes"hi_unix") { Ok(_) -> (); Err(e) -> panic(Net::err_message(e)) }
-            })
-            let srv = match Net::Unix::accept(ref ul) { Ok(a) -> a; Err(e) -> panic(Net::err_message(e)) }
-            defer Net::Unix::close_stream(srv)
-            let got = match Net::Unix::read(ref srv, 16) { Ok(b) -> b; Err(e) -> panic(Net::err_message(e)) }
-            Conc::await(cli)
-            String::decode_utf8(got) ?? ""
+        with Conc::scope() as mut s
+        let cli = Conc::spawn(mut s, \-> {
+            let uc = match Net::unix_connect(sp) { Ok(c) -> c; Err(e) -> panic(Net::err_message(e)) }
+            defer Net::Unix::close_stream(uc)
+            match Net::Unix::write(ref uc, bytes"hi_unix") { Ok(_) -> (); Err(e) -> panic(Net::err_message(e)) }
         })
-    }))
+        let srv = match Net::Unix::accept(ref ul) { Ok(a) -> a; Err(e) -> panic(Net::err_message(e)) }
+        defer Net::Unix::close_stream(srv)
+        let got = match Net::Unix::read(ref srv, 16) { Ok(b) -> b; Err(e) -> panic(Net::err_message(e)) }
+        Conc::await(cli)
+        String::decode_utf8(got) ?? ""
+    })
 
     let mut rbuf: [16]U8 = [in(0..16) as _ -> 0]
     match Sys::Random::fill(mut rbuf) { Ok() -> (); Err(_) -> panic("random failed") }
-    let seeded_ok = Crypto::seeded_entropy(42, \-> {
+    let seeded_ok = {
+        with Crypto::seeded_entropy(42)
         let b1 = match Crypto::random_bytes(8) { Ok(b) -> b; Err(e) -> panic(e) }
         len(b1) == 8
-    })
-    let host_ok = Crypto::host_entropy(\-> {
+    }
+    let host_ok = {
+        with Crypto::host_entropy()
         let b2 = match Crypto::random_bytes(12) { Ok(b) -> b; Err(e) -> panic(e) }
         len(b2) == 12
-    })
-    Io::host(\-> Io::println("{mem_ok}|{fs_ok}|{unix_msg}|{seeded_ok}|{host_ok}"))
+    }
+    with Io::host()
+    Io::println("{mem_ok}|{fs_ok}|{unix_msg}|{seeded_ok}|{host_ok}")
 }
 "#;
     let out = compile_ril_to_js(source, CompileTarget::JsNode, Unit::Bin, "b2_js.ril")

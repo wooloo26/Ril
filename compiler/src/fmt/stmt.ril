@@ -316,17 +316,11 @@ pkg fn print_stmt(id: StmtId) @Fmt -> DocId {
             Context::concat([kw, e])
         }
         StmtKind::With(handlers) -> print_with_stmt(handlers, stmt_span)
-        StmtKind::WithExpr(expr, params, _) -> {
-            let mut segs: []DocId = [Context::text("with "), FmtExpr::print_expr(expr)]
-            let np = len(params)
-            if np > 0 {
+        StmtKind::WithCall(call, binding) -> {
+            let mut segs: []DocId = [Context::text("with "), FmtExpr::print_expr(call)]
+            if let Some(pat) = binding {
                 Array::push(mut segs, Context::text(" as "))
-                recur in(0..np) as i {
-                    if i > 0 {
-                        Array::push(mut segs, Context::text(", "))
-                    }
-                    Array::push(mut segs, Decl::print_parameter(params[i]))
-                }
+                Array::push(mut segs, Pat::print_pattern(pat))
             }
             Context::concat(ref segs)
         }

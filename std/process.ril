@@ -109,10 +109,7 @@ pub eff Runner {
     fn run(cmd: Command) -> !<Output, str>
 }
 
--- Spawns `cmd`, waits for completion (or `timeout_ms`), and returns captured `Output` (`@Process::Runner`).
-pub fn run(cmd: Command) @Runner -> !<Output, str> {
-    Runner::run(cmd)
-}
+pub use Runner::*
 
 -- Convenience helper running `program` with `args` and default environment (`@Process::Runner`).
 pub fn run_args(program: str, args: []str) @Runner @gc -> !<Output, str> {
@@ -319,47 +316,46 @@ pub fn signal_sim<T, @E>(
     let (tx, rx) = Conc::Watch::create<SigCounts>(zero_counts)
     defer Conc::Watch::close(tx)
     let mut consumed = SigCounts.{ int_c: 0, term_c: 0, hup_c: 0, usr1_c: 0, usr2_c: 0 }
-    Conc::scope(\mut s -> {
-        let _ = Conc::spawn(mut s, \-> {
-            var elapsed: int = 0
-            recur in(sorted) as (at_ms, sig) {
-                if at_ms > elapsed {
-                    let dt = at_ms - elapsed
-                    if in(dt, 0..=4611686018427387903) {
-                        Time::sleep_ms(dt)
-                    }
-                    elapsed = at_ms
+    with Conc::scope() as mut s
+    let _ = Conc::spawn(mut s, \-> {
+        var elapsed: int = 0
+        recur in(sorted) as (at_ms, sig) {
+            if at_ms > elapsed {
+                let dt = at_ms - elapsed
+                if in(dt, 0..=4611686018427387903) {
+                    Time::sleep_ms(dt)
                 }
-                let (counts, _) = Conc::Watch::latest(rx)
-                let next = derive(counts, d) {
-                    bump_count(mut d, sig)
-                }
-                Conc::Watch::send(tx, next)
+                elapsed = at_ms
             }
-        })
-        with @ctl Signal::wait = \sig, k -> {
-            defer(k) Ctl::unwind(k)
-            let (cur_counts, start_ver) = Conc::Watch::latest(rx)
-            if get_count(cur_counts, sig) > get_count(ref consumed, sig) {
-                bump_count(mut consumed, sig)
-            } else {
-                recur @diverge start_ver as ver {
-                    match Conc::Watch::changed_since(rx, ver) {
-                        Ok(counts, next_ver) -> {
-                            if get_count(counts, sig) > get_count(ref consumed, sig) {
-                                bump_count(mut consumed, sig)
-                            } else {
-                                recur(next_ver)
-                            }
-                        }
-                        Err(_) -> ()
-                    }
-                }
+            let (counts, _) = Conc::Watch::latest(rx)
+            let next = derive(counts, d) {
+                bump_count(mut d, sig)
             }
-            Ctl::resume(k)
+            Conc::Watch::send(tx, next)
         }
-        action()
     })
+    with @ctl Signal::wait = \sig, k -> {
+        defer(k) Ctl::unwind(k)
+        let (cur_counts, start_ver) = Conc::Watch::latest(rx)
+        if get_count(cur_counts, sig) > get_count(ref consumed, sig) {
+            bump_count(mut consumed, sig)
+        } else {
+            recur @diverge start_ver as ver {
+                match Conc::Watch::changed_since(rx, ver) {
+                    Ok(counts, next_ver) -> {
+                        if get_count(counts, sig) > get_count(ref consumed, sig) {
+                            bump_count(mut consumed, sig)
+                        } else {
+                            recur(next_ver)
+                        }
+                    }
+                    Err(_) -> ()
+                }
+            }
+        }
+        Ctl::resume(k)
+    }
+    action()
 where
     type SigCounts = .{
         var int_c: int,
@@ -390,11 +386,10 @@ where
     }
 }
 
--- Executes `action` with `Process::Runner` bridged to host subprocess execution (`@io`).
+-- Installs `Process::Runner` bridged to host subprocess execution (`@io`).
 meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
-pub fn host<T, @E>(action: fn() @Runner @E &.. -> via T) @io @E -> via T {
+pub with fn host() @io @with(Runner) -> () {
     with Runner::run = run_host
-    action()
 }
 
 -- Executes `action` with `Process::Runner` handled by deterministic fake `handler` (no `@io`).

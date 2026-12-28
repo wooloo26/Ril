@@ -22,13 +22,13 @@ impl Parser<'_> {
             "linear" if !pattern && self.next_text() == "fn" => {
                 self.bump();
                 self.bump();
-                let mut sig = self.signature(false, true)?;
+                let mut sig = self.signature(false, true, false)?;
                 sig.is_linear = true;
                 Type::Callable(Box::new(sig))
             }
             "fn" if !pattern => {
                 self.bump();
-                Type::Callable(Box::new(self.signature(false, true)?))
+                Type::Callable(Box::new(self.signature(false, true, false)?))
             }
             "fn" if pattern => self.callable_pattern()?,
             "type" => self.type_fn_type(pattern)?,
@@ -459,7 +459,7 @@ impl Parser<'_> {
             })?;
             (false, params)
         };
-        let obligations = self.obligations()?;
+        let obligations = self.obligations(false)?;
         self.continue_lines(|rest| rest.first().is_some_and(|t| t.kind == Kind::Arrow));
         self.require("->")?;
         self.skip_lines();

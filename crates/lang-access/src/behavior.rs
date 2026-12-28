@@ -66,6 +66,8 @@ pub struct BehaviorSummary {
     pub defer_effects: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub returned_fields: BTreeMap<String, FieldBehavior>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub installed_ops: BTreeMap<String, FieldBehavior>,
 }
 
 impl BehaviorSummary {
@@ -80,6 +82,7 @@ impl BehaviorSummary {
             && self.defer_invoked.is_empty()
             && self.defer_effects.is_empty()
             && self.returned_fields.is_empty()
+            && self.installed_ops.is_empty()
     }
 }
 
@@ -271,6 +274,7 @@ pub fn is_total(callable: &Callable, summary: &Summary, behavior: &BehaviorSumma
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum Owner {
     Fn(DefinitionId),
+    WithOp(DefinitionId, DefinitionId),
     Closure(Span),
     Defer(Span),
     PostDefer(Span),
@@ -456,6 +460,7 @@ struct Collector<'a> {
     with_sites: Vec<WithSiteFact>,
     effect_calls: Vec<EffectCallSiteFact>,
     factory_record_fields: BTreeMap<DefinitionId, BTreeMap<String, FactoryFieldTarget>>,
+    with_fn_ops: BTreeMap<DefinitionId, Vec<(String, DefinitionId)>>,
     ctl_handler_k_params: BTreeSet<DefinitionId>,
 }
 
@@ -516,6 +521,7 @@ pub(crate) fn analyze_with_plan(
         with_sites: Vec::new(),
         effect_calls: Vec::new(),
         factory_record_fields: BTreeMap::new(),
+        with_fn_ops: BTreeMap::new(),
         ctl_handler_k_params: BTreeSet::new(),
     };
 

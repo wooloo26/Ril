@@ -332,15 +332,9 @@ pub(super) fn walk_stmt(
                 exprs::walk_expr(ctx, env, h.value, clean_flags);
             }
         }
-        StmtKind::WithExpr { expr, .. } => match &ast.expr(*expr).value {
-            Expr::Call { callee, args } => {
-                exprs::walk_expr(ctx, env, *callee, clean_flags);
-                for arg in args {
-                    exprs::walk_expr(ctx, env, arg.value, clean_flags);
-                }
-            }
-            _ => exprs::walk_expr(ctx, env, *expr, clean_flags),
-        },
+        StmtKind::WithCall { call, .. } => {
+            exprs::walk_expr(ctx, env, *call, clean_flags);
+        }
         StmtKind::Expr(e) => {
             exprs::walk_expr(ctx, env, *e, clean_flags);
         }

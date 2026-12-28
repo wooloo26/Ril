@@ -34,20 +34,8 @@ pub type Timeout<T> {
     TimedOut
 }
 
--- Returns monotonic milliseconds elapsed since an arbitrary process-local origin (`@Time::Clock`).
-pub fn now_ms() @Clock -> U62 {
-    Clock::now_ms()
-}
-
--- Returns monotonic nanoseconds elapsed since an arbitrary process-local origin (`@Time::Clock`).
-pub fn now_ns() @Clock -> U62 {
-    Clock::now_ns()
-}
-
--- Suspends the current execution for at least `ms` milliseconds (`@Time::Sleep`).
-pub fn sleep_ms(ms |> U62) @Sleep -> () {
-    Sleep::sleep_ms(ms)
-}
+pub use Clock::*
+pub use Sleep::*
 
 -- Suspends the current execution for at least `s` seconds (`@Time::Sleep`).
 pub fn sleep_s(s |> 0..=4611686018427387) @Sleep -> () {
@@ -126,34 +114,31 @@ pub fn sleep_budget<T, @E>(
 where type Budget = .{ var remaining |> U62 }
 }
 
--- Executes `action` with `Time::Clock` bridged to the host monotonic clock (`@io`).
+-- Installs `Time::Clock` bridged to the host monotonic clock (`@io`).
 -- Available on hosted targets including `js/browser`, `native` (`gc`/`nogc`), and `--target c`.
-pub fn clock_host<T, @E>(action: fn() @Clock @E &.. -> via T) @io @E -> via T {
+pub with fn clock_host() @io @with(Clock) -> () {
     with Clock::now_ms = \-> now_ms_raw()
     with Clock::now_ns = \-> now_ns_raw()
-    action()
 }
 
--- Executes `action` with `Time::Sleep` bridged to host timer suspension (`@io`).
+-- Installs `Time::Sleep` bridged to host timer suspension (`@io`).
 meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
-pub fn sleep_host<T, @E>(action: fn() @Sleep @E &.. -> via T) @io @E -> via T {
+pub with fn sleep_host() @io @with(Sleep) -> () {
     with @ctl Sleep::sleep_ms = \ms, k -> {
         sleep_ms_raw(ms)
         Ctl::resume(k)
     }
-    action()
 }
 
--- Executes `action` with `Time::Timer` (`Time::Clock` + `Time::Sleep`) bridged to the host (`@io`).
+-- Installs `Time::Timer` (`Time::Clock` + `Time::Sleep`) bridged to the host (`@io`).
 meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
-pub fn host<T, @E>(action: fn() @Timer @E &.. -> via T) @io @E -> via T {
+pub with fn host() @io @with(Timer) -> () {
     with Clock::now_ms = \-> now_ms_raw()
     with Clock::now_ns = \-> now_ns_raw()
     with @ctl Sleep::sleep_ms = \ms, k -> {
         sleep_ms_raw(ms)
         Ctl::resume(k)
     }
-    action()
 }
 
 -- Stateful deterministic handler record for `Time::Clock`.
@@ -195,22 +180,14 @@ where
     }
 }
 
--- Executes `action` with a deterministic monotonic clock advancing by `step_ns` per call (no `@io`).
-pub fn clock_fake<T, @E>(
-    start_ns |> U62,
-    step_ns |> U62,
-    action: fn() @Clock @E &.. -> via T,
-) @E @gc -> via T {
+-- Installs a deterministic monotonic clock advancing by `step_ns` per call (no `@io`).
+pub with fn clock_fake(start_ns |> U62, step_ns |> U62) @gc @with(Clock) -> () {
     with Clock = fake_clock(start_ns, step_ns)
-    action()
 }
 
--- Executes `action` under a deterministic virtual clock and suspendable sleep simulator (no `@io`).
+-- Installs a deterministic virtual clock and suspendable sleep simulator (no `@io`).
 -- `Sleep::sleep_ms(ms)` advances the virtual clock by `ms` instantaneously without blocking OS threads.
-pub fn sim<T, @E>(
-    start_ms |> U62 = 0,
-    action: fn() @Timer @E &.. -> via T,
-) @E -> via T {
+pub with fn sim(start_ms |> U62 = 0) @with(Timer) -> () {
     let mut state = SimClock.{ current_ms: start_ms }
     with {
         Clock::now_ms = ^mut \-> state.current_ms
@@ -233,6 +210,5 @@ pub fn sim<T, @E>(
             Ctl::resume(k)
         }
     }
-    action()
 where type SimClock = .{ var current_ms |> U62 }
 }

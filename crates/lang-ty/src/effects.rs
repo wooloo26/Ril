@@ -652,4 +652,28 @@ impl Checker<'_> {
         raw.open |= function.signature.obligations.open_effects;
         Some(self.normalize_effect_row(&raw))
     }
+
+    pub(super) fn call_with_effect_row(
+        &mut self,
+        id: DefinitionId,
+        generics: &HashMap<DefinitionId, GenericValue>,
+    ) -> Option<super::EffectRow> {
+        let def = self.hir.definition(id);
+        let StmtKind::Function(function) = &self.ast(def.name.span.file).stmt(def.stmt?).value.kind
+        else {
+            return None;
+        };
+        if function.signature.obligations.with_effects.is_empty() {
+            return Some(super::EffectRow::default());
+        }
+        let mut local = Env::new(def.name.span.file, def.scope);
+        local.generics_mut().values.clone_from(generics);
+        let (raw, _, _) = self.expand_effect_paths(
+            &mut local,
+            &function.signature.obligations.with_effects,
+            false,
+            false,
+        );
+        Some(self.normalize_effect_row(&raw))
+    }
 }

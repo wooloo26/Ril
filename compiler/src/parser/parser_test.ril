@@ -455,8 +455,8 @@ fn parses_at_ctl_and_contextual_ctl_identifier_and_rejects_invalid_forms() -> ()
         "    fn other() @no(gc) @ctl -> ()",
         "}}",
         "fn demo() -> int {{",
-        "    let ctl = \\body: fn() -> int -> body()",
-        "    with ctl",
+        "    let ctl = \\-> ()",
+        "    with ctl()",
         "    with @ctl E::ctl = \\k -> Ctl::resume(k)",
         "    with {{",
         "        @ctl E::other = \\k -> Ctl::resume(k)",
@@ -614,6 +614,49 @@ fn parses_open_rows_and_rejects_bare_or_redundant_syntax() -> () {
     )
     Testing::eq(
         parse_err_code(63, "fn bad(f: fn() @&.. -> ()) -> () {{ f() }}\n", FileKind::Module),
+        Code::E0120,
+    )
+}
+
+meta(Testing::Test)
+fn parses_with_fn_declarations_with_clause_and_with_calls() -> () {
+    let valid_src = lines([
+        "pub eff Out {{ fn write(s: str) -> () }}",
+        "pub use Out::*",
+        "pub with fn host() @io @with(Out) -> () {{",
+        "    with Out::write = \\s -> {{ let _ = s }}",
+        "}}",
+        "pub with fn scope() -> mut Scope {{",
+        "    let mut s = make_scope()",
+        "    defer close_scope(s)",
+        "    s",
+        "}}",
+        "fn run() @io -> () {{",
+        "    with host()",
+        "    with scope() as mut s",
+        "    let _ = s",
+        "}}",
+        "",
+    ])
+    let ast = parse_ok(64, valid_src, FileKind::Module)
+    let items = Arena::items(ast)
+    Testing::eq(len(items), 5)
+    let Some(host_id) = items?[2] else {
+        Testing::fail("expected item 2")
+        return ()
+    }
+    let StmtKind::Function(host_fn) = Arena::stmt(ast, host_id).value.kind else {
+        Testing::fail("expected Function for host")
+        return ()
+    }
+    Testing::eq(host_fn.is_with, true)
+    Testing::eq(len(host_fn.signature.obligations.with_effects), 1)
+    Testing::eq(
+        parse_err_code(65, "fn bad() -> () {{ with Io::host }}\n", FileKind::Module),
+        Code::E0120,
+    )
+    Testing::eq(
+        parse_err_code(66, "with fn bad() @with() -> () {{}}\n", FileKind::Module),
         Code::E0120,
     )
 }

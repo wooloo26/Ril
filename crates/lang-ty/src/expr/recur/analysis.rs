@@ -16,7 +16,7 @@ impl Checker<'_> {
         file: lang_source::span::FileId,
         expr: ExprId,
     ) -> Vec<DefinitionId> {
-        use lang_syntax::visit::{AstVisitor, WithExprMode, walk_expr};
+        use lang_syntax::visit::{AstVisitor, walk_expr};
 
         struct PoppedCollector<'a> {
             checker: &'a Checker<'a>,
@@ -49,10 +49,6 @@ impl Checker<'_> {
         }
 
         impl<'ast> AstVisitor<'ast> for PoppedCollector<'_> {
-            fn with_expr_mode(&self) -> WithExprMode {
-                WithExprMode::Desugared
-            }
-
             fn visit_ty(&mut self, _ast: &'ast syntax::Ast, _id: syntax::TypeId) {}
 
             fn visit_expr(&mut self, ast: &'ast syntax::Ast, id: ExprId) {
@@ -160,17 +156,13 @@ impl Checker<'_> {
         expr: ExprId,
         out: &mut Vec<&'a [syntax::RecurArg]>,
     ) {
-        use lang_syntax::visit::{AstVisitor, WithExprMode, walk_expr};
+        use lang_syntax::visit::{AstVisitor, walk_expr};
 
         struct DirectRecurCollector<'a, 'b> {
             out: &'b mut Vec<&'a [syntax::RecurArg]>,
         }
 
         impl<'ast> AstVisitor<'ast> for DirectRecurCollector<'ast, '_> {
-            fn with_expr_mode(&self) -> WithExprMode {
-                WithExprMode::Desugared
-            }
-
             fn visit_ty(&mut self, _ast: &'ast syntax::Ast, _id: syntax::TypeId) {}
             fn visit_pattern(&mut self, _ast: &'ast syntax::Ast, _id: syntax::PatternId) {}
 

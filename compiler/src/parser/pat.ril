@@ -32,6 +32,10 @@ pkg fn parse_pattern_for_recur() @Parser -> !<PatternId, Diagnostic> {
     parse_pattern_ctx(PatternCtx.{ modified: true, allow_typed: true, allow_range_bind: true })
 }
 
+pkg fn parse_pattern_for_with() @Parser -> !<PatternId, Diagnostic> {
+    parse_pattern_ctx(PatternCtx.{ modified: true, allow_typed: true, allow_range_bind: false })
+}
+
 pkg fn parse_pattern_for_in_let(allow_typed: bool) @Parser -> !<PatternId, Diagnostic> {
     parse_pattern_ctx(PatternCtx.{ modified: false, allow_typed, allow_range_bind: false })
 }

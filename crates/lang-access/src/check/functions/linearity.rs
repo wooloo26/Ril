@@ -259,9 +259,11 @@ impl GenericLinearityWalker<'_> {
                         StmtKind::Defer { body: expr, .. } => {
                             merge_read_sum(&mut reads, self.walk_expr(*expr));
                         }
-                        StmtKind::WithExpr { desugared, .. } => {
-                            merge_read_sum(&mut reads, self.walk_expr(*desugared));
-                            break;
+                        StmtKind::WithCall { call, binding } => {
+                            merge_read_sum(&mut reads, self.walk_expr(*call));
+                            if let Some(pat) = binding {
+                                self.walk_pattern(*pat);
+                            }
                         }
                         _ => {}
                     }

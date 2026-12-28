@@ -2823,38 +2823,57 @@ fn bad_coll_invariant(xs: []int) -> int {
     }
 }
 
--- @case nested_with_expr_forbids_return compile-fail E0707 stage=hir
+-- @case nested_with_fn_allows_return compile-pass
 eff Ping { fn ping() -> int }
-fn with_ping<T>(action: fn() @Ping &.. -> T) -> T {
+with fn with_ping() @with(Ping) -> () {
     with Ping::ping = \-> 1
-    action()
 }
-fn bad(flag: bool) -> int {
+fn ok(flag: bool) -> int {
     let v = {
-        with with_ping
+        with with_ping()
         if flag {
             return 99
-            -- ^ E0707
         }
         Ping::ping()
     }
     v + 1
 }
 
--- @case nested_with_expr_forbids_propagation compile-fail E0707 stage=hir
+-- @case nested_with_fn_allows_propagation compile-pass
 eff Ping { fn ping() -> int }
-fn with_ping<T>(action: fn() @Ping &.. -> T) -> T {
+with fn with_ping() @with(Ping) -> () {
     with Ping::ping = \-> 1
-    action()
 }
-fn bad(flag: bool) -> !<int, str> {
+fn ok(flag: bool) -> !<int, str> {
     let v = {
-        with with_ping
+        with with_ping()
         let x = if flag { Err("no") } else { Ok(Ping::ping()) }?
-        --                                                     ^ E0707
         x
     }
     Ok(v)
+}
+
+-- @case with_stmt_rejects_regular_fn_e0534 compile-fail E0534
+eff Ping { fn ping() -> int }
+fn run_ping(action: fn() @Ping -> int) -> int {
+    with Ping::ping = \-> 1
+    action()
+}
+fn bad() -> int {
+    with run_ping(\-> 1)
+    --   ^ E0534
+    0
+}
+
+-- @case with_stmt_requires_call_parens_e0120 compile-fail E0120 stage=parse
+eff Ping { fn ping() -> int }
+with fn with_ping() @with(Ping) -> () {
+    with Ping::ping = \-> 1
+}
+fn bad() -> int {
+    with with_ping
+    --   ^ E0120
+    Ping::ping()
 }
 
 -- @case with_expr_rejects_assignment_syntax compile-fail E0120 stage=parse
@@ -4254,7 +4273,7 @@ pub sub Tight @no(all) {
 fn run_sandbox(via f: fn() @.. @no(io) -> ()) @no(io) -> () { f() }
 fn do_io() @io -> () {
     use std/io
-    with Io::host
+    with Io::host()
     Io::println("hi")
 }
 fn main() @io -> () { run_sandbox(do_io) }
@@ -4906,7 +4925,7 @@ use std/io
 fn bad() @io -> () {
     let _ = Panic::recover(\-> {
         --                 ^ E0534
-        with Io::host
+        with Io::host()
         Io::println("hi")
     })
 }
@@ -4932,5 +4951,156 @@ fn bad() -> () {
         -- ^ E0628
         let _ = try_run(\-> panic("double panic"))
     }
+    ()
+}
+
+-- @case with_fn_nested_return_try_recur_pub_use_and_mut_handle compile-pass
+sub Mod {
+    pub eff Log {
+        fn emit(x: int) -> ()
+    }
+    pub use Log::*
+    pub eff Step {
+        fn next(x: int) @ctl -> int
+    }
+    pub type Counter = .{ var n: int }
+    pub with fn log_into(mut buf: []int) @with(Log) -> () {
+        with Log::emit = \x -> { Array::push(mut buf, x) }
+    }
+    pub with fn step_add(delta: int) @with(Step) -> () {
+        with @ctl Step::next = \x, k -> Ctl::resume(k, x + delta)
+    }
+    pub with fn scoped_counter(init: int, mut buf: []int) -> mut Counter {
+        let mut c = Counter.{ n: init }
+        defer Array::push(mut buf, c.n)
+        c
+    }
+}
+fn ok(flag: bool) -> !<int, str> {
+    let mut buf: []int = []
+    with Mod::log_into(mut buf)
+    with Mod::step_add(3)
+    Mod::emit(1)
+    if flag {
+        return Ok(Mod::Step::next(10))
+    }
+    let res: !<int, str> = Ok(Mod::Step::next(4))
+    let base = res?
+    with Mod::scoped_counter(base, mut buf) as mut c
+    recur 0..3 as i {
+        c.n += i
+        recur(i + 1)
+    }
+    Ok(c.n)
+}
+
+-- @case with_fn_rejects_aborting_ctl_arm_e0616 compile-fail E0616 stage=type
+eff Bail {
+    fn stop() @ctl -> int
+}
+with fn bad() @with(Bail) -> () {
+    with @ctl Bail::stop = \_ -> 0
+    -- ^ E0616
+}
+
+-- @case with_fn_rejects_undeclared_effect_e0612 compile-fail E0612 stage=type
+eff A { fn ping() -> () }
+eff B { fn pong() -> () }
+with fn bad() @with(A) -> () {
+-- ^ E0612
+    with A::ping = \-> ()
+    with B::pong = \-> ()
+}
+
+-- @case with_fn_rejects_partial_effect_handler_e0612 compile-fail E0612 stage=type
+eff Pair {
+    fn left() -> int
+    fn right() -> int
+}
+with fn bad() @with(Pair) -> () {
+    with Pair::left = \-> 1
+    -- ^ E0612
+}
+
+-- @case with_fn_rejects_uninstalled_declared_effect_e0626 compile-fail E0626 stage=type
+eff A { fn ping() -> () }
+with fn bad() @with(A) -> () {
+    -- ^ E0626
+    ()
+}
+
+-- @case with_fn_rejects_early_return_before_with_install_e0626 compile-fail E0626 stage=type
+eff A { fn ping() -> () }
+with fn bad(flag: bool) @with(A) -> () {
+    if flag {
+        return ()
+        -- ^ E0626
+    }
+    with A::ping = \-> ()
+}
+
+-- @case with_fn_rejects_early_try_before_with_install_e0626 compile-fail E0626 stage=type
+eff A { fn ping() -> () }
+with fn bad(r: !<int, str>) @with(A) -> !<int, str> {
+    let v = r?
+    -- ^ E0626
+    with A::ping = \-> ()
+    Ok(v)
+}
+
+-- @case with_fn_rejects_non_with_call_e0534 compile-fail E0534 stage=type
+eff A { fn ping() -> () }
+with fn install() @with(A) -> () {
+    with A::ping = \-> ()
+}
+fn bad() -> () {
+    install()
+    -- ^ E0534
+}
+
+-- @case with_fn_rejects_first_class_value_e0534 compile-fail E0534 stage=type
+eff A { fn ping() -> () }
+with fn install() @with(A) -> () {
+    with A::ping = \-> ()
+}
+fn bad() -> () {
+    let _ = install
+    -- ^ E0534
+}
+
+-- @case with_fn_rejects_recursion_e0534 compile-fail E0534 stage=type
+eff A { fn ping() -> () }
+with fn bad(n: int) @with(A) -> () {
+-- ^ E0534
+    if n > 0 {
+        with bad(n - 1)
+    }
+    with A::ping = \-> ()
+}
+
+-- @case with_call_stmt_rejects_regular_fn_e0534 compile-fail E0534 stage=type
+fn regular() -> int { 1 }
+fn bad() -> () {
+    with regular()
+    -- ^ E0534
+    ()
+}
+
+-- @case with_fn_mut_return_cannot_escape_scope_e0528 compile-fail E0528
+type Box = .{ var v: int }
+with fn open_box() -> mut Box {
+    let mut b = Box.{ v: 1 }
+    b
+}
+fn bad() -> Box {
+-- ^ E0528
+    with open_box() as mut b
+    b.v = 2
+    b
+}
+
+-- @case with_fn_forbids_io_in_with_clause_e0620 compile-fail E0620 stage=hir
+with fn bad() @with(io) -> () {
+    -- ^ E0620
     ()
 }

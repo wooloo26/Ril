@@ -1849,10 +1849,9 @@ fn arch_tag() -> str {
 }
 
 fn main() @io -> () {
-    Io::host(\ -> {
-        let xs = [1, 2, 3]
-        Io::println("{arch_tag()}:{len(xs)}")
-    })
+    with Io::host()
+    let xs = [1, 2, 3]
+    Io::println("{arch_tag()}:{len(xs)}")
 }
 "#;
         let mut gc_pkg = pkg_with(gc_src);

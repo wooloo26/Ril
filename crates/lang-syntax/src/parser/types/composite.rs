@@ -150,7 +150,7 @@ impl Parser<'_> {
                     }
                     pat_ty
                 } else {
-                    let mut sig = self.signature(false, true)?;
+                    let mut sig = self.signature(false, true, false)?;
                     let ty_end = self.last;
                     if sig.obligations.open_state {
                         return Err(self.error(

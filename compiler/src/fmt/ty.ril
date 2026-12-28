@@ -322,7 +322,8 @@ pkg fn print_obligations(
         false
     }
     if !is_ctl && ob.open_effects && ob.open_state && len(ob.effects) == 0 && !has_visible_state &&
-        len(ob.forbids) == 0 {
+        len(ob.forbids) == 0 &&
+        len(ob.with_effects) == 0 {
         return Context::text("@&")
     }
     let mut parts: []DocId = []
@@ -341,6 +342,17 @@ pkg fn print_obligations(
     }
     if len(ob.forbids) > 0 {
         push_spaced(mut parts, print_forbids(ob.forbids))
+    }
+    if len(ob.with_effects) > 0 {
+        let mut wparts: []DocId = [Context::text("@with(")]
+        recur in(0..len(ob.with_effects)) as i {
+            if i > 0 {
+                Array::push(mut wparts, Context::text(", "))
+            }
+            Array::push(mut wparts, print_path(ob.with_effects[i]))
+        }
+        Array::push(mut wparts, Context::text(")"))
+        push_spaced(mut parts, Context::concat(ref wparts))
     }
     if ob.open_state && !ob.open_effects {
         push_spaced(mut parts, Context::text("&.."))

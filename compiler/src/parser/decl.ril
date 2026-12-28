@@ -58,11 +58,12 @@ use pkg/token::(IdentKind, Kind, Kw, Word)
 pkg fn parse_function(
     is_meta: bool,
     operation: bool,
+    is_with: bool,
 ) @Parser -> !<Function, Diagnostic> {
     State::require_text("fn")?
     let name = State::parse_name(Some(Word::Value), false)?
     let generics = ParsePath::parse_generics()?
-    let raw_sig = parse_signature(true, operation)?
+    let raw_sig = parse_signature(true, operation, is_with)?
     let base_sig = if operation {
         let (found_ctl, keep_effects, keep_spans): (bool, []Path, []Span) = {
             var found_ctl = false
@@ -121,7 +122,7 @@ pkg fn parse_function(
     } else {
         None
     }
-    Ok(Function.{ name, is_meta, generics, signature, helpers, body })
+    Ok(Function.{ name, is_meta, is_with, generics, signature, helpers, body })
 }
 
 fn is_where_proof_start() @Parser -> bool {
@@ -240,27 +241,29 @@ fn parse_signature_where(operation: bool) @Parser -> !<([]StmtId, []WhereProof),
 pkg fn parse_signature(
     named: bool,
     parameter_types: bool,
+    is_with: bool = false,
 ) @Parser -> !<Signature, Diagnostic> {
     let _ = State::open_delim("(", ")", Layout::List)?
     let params = State::parse_list(")", \-> {
         parse_parameter(named, parameter_types)
     })?
     let params_close_span = State::last_span()
-    let obligations = parse_obligations()?
+    let obligations = parse_obligations(is_with)?
     State::continue_lines(\idx -> State::is_token_kind_at(idx, Kind::Arrow))
     let arrow_span = State::cur_span()
     State::require_text("->")?
     State::skip_lines()
-    let (result_mode, result_mode_start) = State::parse_mode_spanned([
-        Mode::New,
-        Mode::Ref,
-        Mode::Shared,
-        Mode::Via,
-    ])
+    let allowed_modes: []Mode = if is_with {
+        [Mode::New, Mode::Ref, Mode::Mut, Mode::Shared, Mode::Via]
+    } else {
+        [Mode::New, Mode::Ref, Mode::Shared, Mode::Via]
+    }
+    let (result_mode, result_mode_start) = State::parse_mode_spanned(allowed_modes)
     let mut result_sources: []Name = []
     var result_contained: [](Storage, Path) = []
     match {
-        result_mode == Mode::Ref || result_mode == Mode::Shared -> {
+        (result_mode == Mode::Ref || result_mode == Mode::Shared) &&
+            (!is_with || State::tight_text("(")) -> {
             let _ = State::open_delim("(", ")", Layout::List)?
             recur @diverge {
                 State::skip_lines()
@@ -386,11 +389,13 @@ pkg fn parse_parameter(named: bool, types_only: bool) @Parser -> !<Parameter, Di
     Ok(Parameter.{ name, pattern: pat, is_meta, mode, mode_span, ty, default })
 }
 
-pkg fn parse_obligations() @Parser -> !<Obligations, Diagnostic> {
+pkg fn parse_obligations(allow_with: bool = false) @Parser -> !<Obligations, Diagnostic> {
     let mut effects: []Path = []
     let mut effect_spans: []Span = []
     var open_effects = false
     let mut forbids: []Path = []
+    let mut with_effects: []Path = []
+    let mut with_effect_spans: []Span = []
     let mut state: []StateClause = []
     var open_state = false
     recur @diverge {
@@ -437,6 +442,18 @@ pkg fn parse_obligations() @Parser -> !<Obligations, Diagnostic> {
                     Spans::join(at_span, State::cur_span()),
                     "unexpected keyword 'fn' after '@'; use '@.. @no(ctl)' for direct-only open effects",
                 ))
+            }
+            if State::text() == "with" && cur_tok.tight_left &&
+                cur_tok.kind == Kind::Keyword(Kw::With) {
+                if !allow_with {
+                    return Err(Diag::error(
+                        Code::E0120,
+                        Spans::join(at_span, State::cur_span()),
+                        "'@with(...)' is only allowed on 'with fn' declarations",
+                    ))
+                }
+                parse_with_clause(at_span, mut with_effects, mut with_effect_spans)?
+                recur()
             }
             if State::text() == "no" && cur_tok.tight_left &&
                 cur_tok.kind == Kind::Ident(IdentKind::Value) {
@@ -568,6 +585,8 @@ pkg fn parse_obligations() @Parser -> !<Obligations, Diagnostic> {
         effect_spans,
         open_effects,
         forbids,
+        with_effects,
+        with_effect_spans,
         state,
         open_state,
     }))
@@ -935,6 +954,53 @@ pkg fn parse_no_clause(at_span: Span, mut forbids: []Path) @Parser -> !<(), Diag
     Ok()
 }
 
+fn parse_with_clause(
+    at_span: Span,
+    mut with_effects: []Path,
+    mut with_effect_spans: []Span,
+) @Parser -> !<(), Diagnostic> {
+    let with_span = State::bump_span()
+    if !State::tight_text("(") {
+        return Err(Diag::error(
+            Code::E0120,
+            Spans::join(at_span, with_span),
+            "expected '(' after '@with', e.g. '@with(Io::Console)'",
+        ))
+    }
+    let _ = State::open_delim("(", ")", Layout::List)?
+    let items = State::parse_list(")", \-> ParsePath::parse_path(Angle::TypeAngle, true))?
+    if len(items) == 0 {
+        return Err(Diag::error(
+            Code::E0120,
+            State::join_last(at_span),
+            "empty '@with()' clause; expected one or more effect names",
+        ))
+    }
+    let src = Parser::source()
+    recur in(items) as item {
+        let item_text = String::trim(Spans::slice_span(src, item.span))
+        let dup = recur 0..len(ref with_effects) as i {
+            if String::trim(Spans::slice_span(src, with_effects[i].span)) == item_text {
+                true
+            } else {
+                recur(i + 1)
+            }
+        } else {
+            false
+        }
+        if dup {
+            return Err(Diag::error(
+                Code::E0120,
+                item.span,
+                "duplicate entry '{item_text}' in '@with(...)'",
+            ))
+        }
+        Array::push(mut with_effect_spans, item.span)
+        Array::push(mut with_effects, item)
+    }
+    Ok()
+}
+
 fn parse_effect_seal() @Parser -> !<RepVisibility, Diagnostic> {
     let vis = match {
         State::eat_text("sub") -> RepVisibility::Sub
@@ -1055,7 +1121,7 @@ pkg fn parse_effect() @Parser -> !<StmtKind, Diagnostic> {
                 }
                 let start = State::cur_span()
                 let attrs = ParseStmt::parse_attributes()?
-                let func = parse_function(false, true)?
+                let func = parse_function(false, true, false)?
                 let stmt = Parser::add_stmt(
                     State::join_last(start),
                     Stmt.{
@@ -1134,7 +1200,7 @@ fn parse_decl_function() @Parser -> !<Function, Diagnostic> {
             "foreign 'use' functions cannot have a body",
         ))
     }
-    Ok(Function.{ name, is_meta: false, generics, signature, helpers, body: None })
+    Ok(Function.{ name, is_meta: false, is_with: false, generics, signature, helpers, body: None })
 }
 
 -- Lookahead distinguishing `use <target> ["mod"] as Name { ... }` from ordinary `use` imports.

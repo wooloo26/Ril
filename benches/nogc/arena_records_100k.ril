@@ -9,28 +9,29 @@ use std/sys
 type Pt = .{ x |> U32, y |> U32 }
 
 fn run_batch(mut arena: Sys::Region) -> !<U32, Sys::AllocErr> {
-    with Sys::Arena::frame(mut arena)
-    let mut pts: []Pt = []
-    recur in(0..1000) as k {
-        Array::push(mut pts, .{ x: k, y: k * 3 + 1 })
-    }
-    let n = len(ref pts)
-    if n != 1000 {
-        0
-    } else {
-        recur 0..1000 as i, 0 as acc
-        where 0 <= acc && acc <= 10000000 {
-            let p = pts[i]
-            let sum = (p.x + p.y) & 0xFFFF
-            let next = acc + sum
-            if next <= 10000000 {
-                recur(i + 1, next)
-            }
-            acc
-        } else {
-            acc
+    Sys::Arena::frame(mut arena, \ref _ -> {
+        let mut pts: []Pt = []
+        recur in(0..1000) as k {
+            Array::push(mut pts, .{ x: k, y: k * 3 + 1 })
         }
-    }
+        let n = len(ref pts)
+        if n != 1000 {
+            0
+        } else {
+            recur 0..1000 as i, 0 as acc
+            where 0 <= acc && acc <= 10000000 {
+                let p = pts[i]
+                let sum = (p.x + p.y) & 0xFFFF
+                let next = acc + sum
+                if next <= 10000000 {
+                    recur(i + 1, next)
+                }
+                acc
+            } else {
+                acc
+            }
+        }
+    })
 }
 
 fn main() @io -> () {

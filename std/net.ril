@@ -248,10 +248,7 @@ pub eff Unix {
 -- Composite IP networking capability effect combining DNS, TCP, and UDP.
 pub eff Network = Dns + Tcp + Udp
 
--- Resolves `hostname` into a list of IP address strings using the active `Dns` handler.
-pub fn resolve(hostname: str) @Dns -> new !<[]str, Error> {
-    Dns::resolve(hostname)
-}
+pub use Dns::resolve
 
 -- Connects a TCP stream to `addr` using the active `Tcp` handler.
 pub fn tcp_connect(addr: SocketAddr) @Tcp -> !<TcpStream, Error> {
@@ -380,9 +377,9 @@ pub fn udp_bind(addr: SocketAddr) @Udp -> !<UdpSocket, Error> {
     Udp::bind(addr)
 }
 
--- Runs `action` with the OS host DNS resolver (`@io`).
+-- Installs the OS host DNS resolver (`@io`).
 meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
-pub fn dns_host<T, @E>(action: fn() @Dns @E &.. -> via T) @io @E -> via T {
+pub with fn dns_host() @io @with(Dns) -> () {
     with @ctl Dns::resolve = \hostname, k -> {
         let res = match dns_resolve_raw(hostname) {
             Ok(ips) -> Ok(ips)
@@ -390,12 +387,11 @@ pub fn dns_host<T, @E>(action: fn() @Dns @E &.. -> via T) @io @E -> via T {
         }
         Ctl::resume(k, res)
     }
-    action()
 }
 
--- Runs `action` with the OS host TCP stack (`@io`).
+-- Installs the OS host TCP stack (`@io`).
 meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
-pub fn tcp_host<T, @E>(action: fn() @Tcp @E &.. -> via T) @io @E -> via T {
+pub with fn tcp_host() @io @with(Tcp) -> () {
     with {
         @ctl Tcp::connect = \addr, k -> {
             let res = match tcp_connect_raw(addr.host, addr.port) {
@@ -475,12 +471,11 @@ pub fn tcp_host<T, @E>(action: fn() @Tcp @E &.. -> via T) @io @E -> via T {
             }
         }
     }
-    action()
 }
 
--- Runs `action` with the OS host UDP stack (`@io`).
+-- Installs the OS host UDP stack (`@io`).
 meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
-pub fn udp_host<T, @E>(action: fn() @Udp @E &.. -> via T) @io @E -> via T {
+pub with fn udp_host() @io @with(Udp) -> () {
     with {
         Udp::bind = \addr -> {
             match udp_bind_raw(addr.host, addr.port) {
@@ -519,12 +514,11 @@ pub fn udp_host<T, @E>(action: fn() @Udp @E &.. -> via T) @io @E -> via T {
             }
         }
     }
-    action()
 }
 
--- Runs `action` with the OS host Unix domain socket stack (`@io`).
+-- Installs the OS host Unix domain socket stack (`@io`).
 meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
-pub fn unix_host<T, @E>(action: fn() @Unix @E &.. -> via T) @io @E -> via T {
+pub with fn unix_host() @io @with(Unix) -> () {
     with {
         @ctl Unix::connect = \path, k -> {
             let res = match unix_connect_raw(path) {
@@ -578,13 +572,15 @@ pub fn unix_host<T, @E>(action: fn() @Unix @E &.. -> via T) @io @E -> via T {
             unix_listener_close_raw(id)
         }
     }
-    action()
 }
 
--- Runs `action` with the OS host DNS, TCP, UDP, and Unix domain networking stack (`@io`).
+-- Installs the OS host DNS, TCP, UDP, and Unix domain networking stack (`@io`).
 meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
-pub fn host<T, @E>(action: fn() @Network @Unix @E &.. -> via T) @io @E @gc -> via T {
-    dns_host(\-> tcp_host(\-> udp_host(\-> unix_host(action))))
+pub with fn host() @io @with(Network, Unix) -> () {
+    with dns_host()
+    with tcp_host()
+    with udp_host()
+    with unix_host()
 }
 
 fn addr_key(addr: SocketAddr) -> str {

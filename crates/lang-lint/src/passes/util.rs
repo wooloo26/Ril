@@ -4,7 +4,7 @@ use lang_source::span::{FileId, Span};
 use lang_syntax::{
     lexer::Token,
     syntax::{Ast, Expr, ExprId, StmtId, StmtKind},
-    visit::{AstVisitor, WithExprMode, walk_expr, walk_stmt},
+    visit::{AstVisitor, walk_expr, walk_stmt},
 };
 use lang_ty::TypedProgram;
 
@@ -79,10 +79,6 @@ pub(super) fn collect_direct_recur_jumps(ast: &Ast, expr_id: ExprId, out: &mut V
     }
 
     impl<'ast> AstVisitor<'ast> for Collector<'_> {
-        fn with_expr_mode(&self) -> WithExprMode {
-            WithExprMode::Syntax
-        }
-
         fn visit_ty(&mut self, _ast: &'ast Ast, _id: lang_syntax::syntax::TypeId) {}
         fn visit_pattern(&mut self, _ast: &'ast Ast, _id: lang_syntax::syntax::PatternId) {}
 

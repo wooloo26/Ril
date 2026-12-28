@@ -1200,10 +1200,7 @@ pub eff Entropy {
     fn random_bytes(n |> U62) -> !<bytes, str>
 }
 
--- Generates `n` cryptographically random bytes from the active `Entropy` capability.
-pub fn random_bytes(n |> U62) @Entropy -> !<bytes, str> {
-    Entropy::random_bytes(n)
-}
+pub use Entropy::*
 
 -- Generates a random unsigned 64-bit integer from the active `Entropy` capability.
 pub fn random_u64() @Entropy @gc -> !<U64, str> {
@@ -1214,8 +1211,8 @@ pub fn random_u64() @Entropy @gc -> !<U64, str> {
     Ok(read_u64_be(raw, 0))
 }
 
--- Executes `action` with `Crypto::Entropy` bridged to the OS CSPRNG (`Sys::Random::fill`, `@io`).
-pub fn host_entropy<T, @E>(action: fn() @Entropy @E &.. -> via T) @io @E -> via T {
+-- Installs `Crypto::Entropy` bridged to the OS CSPRNG (`Sys::Random::fill`, `@io`).
+pub with fn host_entropy() @io @with(Entropy) -> () {
     with Entropy::random_bytes = \n -> {
         let mut buf: []U8 = [in(0..n) as _ -> 0]
         match Sys::Random::fill(mut buf) {
@@ -1223,7 +1220,6 @@ pub fn host_entropy<T, @E>(action: fn() @Entropy @E &.. -> via T) @io @E -> via 
             Err(_) -> Err("host CSPRNG failed")
         }
     }
-    action()
 }
 
 fn splitmix64_next(state |> U64) -> (U64, U64) {
@@ -1236,12 +1232,9 @@ fn splitmix64_next(state |> U64) -> (U64, U64) {
 
 type SeededPrngState = .{ var s |> U64 }
 
--- Executes `action` with a deterministic seeded PRNG implementing `Crypto::Entropy` (zero `@io`).
+-- Installs a deterministic seeded PRNG implementing `Crypto::Entropy` (zero `@io`).
 -- Intended for reproducible tests and simulation, never for production cryptographic keys.
-pub fn seeded_entropy<T, @E>(
-    seed |> U64,
-    action: fn() @Entropy @E &.. -> via T,
-) @E -> via T {
+pub with fn seeded_entropy(seed |> U64) @with(Entropy) -> () {
     let mut st = SeededPrngState.{ s: seed }
     with Entropy::random_bytes = \n -> {
         let mut out: []U8 = [in(0..n) as _ -> 0]
@@ -1259,5 +1252,4 @@ pub fn seeded_entropy<T, @E>(
         }
         Ok(Bytes::from_array(ref out) ?? bytes"")
     }
-    action()
 }
