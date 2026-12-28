@@ -1164,7 +1164,16 @@ impl<'p> Analyzer<'p> {
                 }) {
                     ledger.inspect(&value);
                 } else if !value.results().is_empty()
-                    && (!meta.primitive || !matches!(meta.name, "len" | "entries"))
+                    && !meta.id.is_some_and(|id| {
+                        matches!(
+                            self.program.hir.intrinsic(id),
+                            Some(
+                                lang_hir::Intrinsic::Len
+                                    | lang_hir::Intrinsic::MapEntries
+                                    | lang_hir::Intrinsic::SetToArray
+                            )
+                        )
+                    })
                 {
                     self.discard(ledger, &value);
                 }

@@ -203,8 +203,10 @@ impl<'program> Analyzer<'program> {
             if ctx.reachable
                 && !ledger.no_continuation
                 && !id.is_some_and(|id| {
-                    self.program.hir.intrinsic(id) == Some(lang_hir::Intrinsic::MapEntries)
-                        && !result.results().is_empty()
+                    matches!(
+                        self.program.hir.intrinsic(id),
+                        Some(lang_hir::Intrinsic::MapEntries | lang_hir::Intrinsic::SetToArray)
+                    ) && !result.results().is_empty()
                 })
             {
                 let ty = self

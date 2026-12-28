@@ -16,13 +16,13 @@ This specification defines Ril's syntax, static semantics, access modes, state a
 | Concept | Ril meaning |
 | :--- | :--- |
 | Slot vs. access mode | `let` (fixed/pinned) and `var` (reassignable) govern slot replacement; immutable (unmarked), `ref`, `mut`, `^mut`, and `new` govern access authority |
-| Provenance & `new` | `new` marks unbound newly constructed `SharedObject` graphs (plus exiting-scope promotion of pinned `let mut` locals and `new` parameters at block/function exit); targets choose access modes for `new` subgraphs while nested existing sources retain their authority and aliases |
-| Value vs. shared object | `bool`, `int`, `f32`, `f64`, `str`, `bytes`, `()`, `never`, unit nominals, and nominal wrappers over value types copy by value; records, nonempty tuples, collections, sums, and wrappers over shared objects have automatically reclaimed object identity |
+| Provenance & `new` | `new` marks unbound newly constructed writable `SharedObject` graphs (plus exiting-scope promotion of pinned `let mut` locals and `new` parameters at block/function exit); `-> new(...)` records contained existing sources, while non-writable values return plain `T` |
+| Value vs. shared object | `bool`, `int`, `f32`, `f64`, `str`, `bytes`, `()`, `never`, unit nominals, pure-tag sums, and nominal wrappers over value types copy by value; records, nonempty tuples, collections, payload sums, and wrappers over shared objects have automatically reclaimed object identity (`Writable(T)` distinguishes types capable of mutation from deeply immutable records/nominals) |
 | Records & constructors | Anonymous records and record type aliases attach `.{...}` (`Alias.{ id: 1 }`); sum variants are default-qualified (`Shape::Rect(10.0, 20.0)`; prelude `Ok(42)`, `Some(x)`) with tight `(...)`; payload nominal types wrap via tight `::(...)` (`UserId::(42)`, `User::(.{ id: 1 })`) |
-| Type forms | Transparent aliases (`type A = B`) and closed type sets (`Orderable`); erased nominal types (`type A(B)` / `type A`) and sums (`type S { ... }`); unified `sub`/`pkg` representation visibility; must-consume `linear type`s; zero-overhead refinements (`\|>`), ranges (`0..n`), sized arrays (`[n]T`), literal unions, Sigma records, and nominal invariants |
+| Type forms | Transparent aliases (`type A = B`) and closed type sets (`Orderable`); erased nominal types (`type A(B)` / `type A`) and sums (`type S { ... }`); unified outer `sub`/`pkg` representation visibility (`type A sub (B)`, `type S sub { ... }`); must-consume `linear type`s; zero-overhead refinements (`\|>`), ranges (`0..n`), sized arrays (`[n]T`), literal unions, Sigma records, and nominal invariants |
 | Reachable authority use | `var` requires slot replacement, `mut` requires writable use, `^mut` parameters require surviving retention, and named effect/state clauses must be minimal (`E0527`, `E0529`, `E0626`) |
-| `where` & static layer | Two static exits: `meta fn`/`meta let` materialize compile-time constants (`meta expr`/`meta if`/`meta match`), while erased `type` functions compute types and zero-cost refinement predicates. Braceless `where` hoists local helpers and contract/termination clauses (`where recur(...)`) |
-| Purity, effects & defects | Purity excludes outward effects and non-pure state obligations; `eff` separates direct `fn` ops from one-shot algebraic `ctl` ops, `@io` is the built-in system effect, and defects unwind active `defer` statements LIFO |
+| `where` & static layer | Two static exits: `meta fn`/`meta let` materialize compile-time constants (`meta expr`/`meta if`/`meta match`/`meta recur`), while erased `type` functions compute types and zero-cost refinement predicates. Braceless `where` hoists local helpers and contract/termination clauses (`where recur(...)`) |
+| Purity, effects & defects | Purity excludes outward effects and non-pure state obligations; `eff` separates direct `fn` ops from one-shot algebraic `@ctl` ops, `with fn` and `@with(...)` compose reusable scoped handlers, `@io` is the built-in system effect, and defects unwind active `defer` statements LIFO |
 
 ### Ril at a Glance
 
@@ -30,10 +30,10 @@ This specification defines Ril's syntax, static semantics, access modes, state a
 type Cell = .{ var count: int }
 eff Clock { fn now_ms() -> int }
 
--- Access modes flow through generic calls ('via' / 'infer') and '&return(...)'.
-fn relay<T>(via x: T) -> infer T { let via y = x; y }
+-- Access modes flow through generic calls ('via') and return provenance ('-> new(...)').
+fn relay<T>(via x: T) -> via T { let via y = x; y }
 fn bump(mut c: Cell) -> () { c.count += 1 }
-fn share_in_list(^mut c: Cell) &^mut &return(^mut c) -> new [^mut; 1]Cell { [^mut c] }
+fn share_in_list(^mut c: Cell) -> new(^mut c) [^mut; 1]Cell { [^mut c] }
 fn stamp(ref c: Cell) @Clock -> str { "{Clock::now_ms()}:{c.count}" }
 
 fn demo() -> str {
@@ -75,11 +75,11 @@ fn demo() -> str {
 | 4 | [Type System and Representation Visibility](#type-system-and-representation-visibility) | Values vs. shared objects, records, collections, sums, nominals, `sub`/`pkg`, `linear`, refinements, subtyping, and generics |
 | 5 | [Bindings, Expressions, Control Flow, and Pattern Matching](#bindings-expressions-control-flow-and-pattern-matching) | `let`/`var`, operators, indexing/slicing, pipelines, spread/assignment, blocks, `if`/`recur`/`match`, and narrowing |
 | 6 | [Functions, Closures, and Callables](#functions-closures-and-callables) | Named `fn`s, dual-tier `where`, parameters/defaults, return provenance, callable types, and closures |
-| 7 | [Access Modes, State, and Provenance](#access-modes-state-and-provenance) | Deep immutability/`clone`, `new` promotion, reachable authority, `&up`/state clauses, exclusivity, `via`/`infer`, and `derive` |
-| 8 | [Effects, Continuations, Deferred Cleanup, and Linear Obligations](#effects-continuations-deferred-cleanup-and-linear-obligations) | `eff` (`fn`/`ctl`), `with`, `@io`, `defer`, mandatory `!<T, E>` & linear consumption, and `Panic::recover` |
-| 9 | [Static Computation, Refinements, and Introspection](#static-computation-refinements-and-introspection) | `fn`/`meta`/`type` phases, refinements, static proof guarantees, termination, `Type<T>`, `meta match`, `Meta`, and `meta(...)` |
-| 10 | [Modules, Packages, Visibility, and Prelude](#modules-packages-visibility-and-prelude) | Acyclic module DAG, imports/`pub`/`pkg`/`sub`, embedded resources, `main`, interface compatibility, and prelude primitives |
-| 11 | [Diagnostic Error Codes Summary](#diagnostic-error-codes-summary) | Complete canonical index of all 174 `E0xxx` diagnostics |
+| 7 | [Access Modes, State, and Provenance](#access-modes-state-and-provenance) | Deep immutability/`clone`, `new` promotion, reachable authority, `&up`/state clauses, exclusivity, `via`, and `derive` |
+| 8 | [Effects, Continuations, Deferred Cleanup, and Linear Obligations](#effects-continuations-deferred-cleanup-and-linear-obligations) | `eff` (`fn`/`@ctl`), `with` / `with fn` / `@with`, `@io`, `defer`, mandatory `!<T, E>` & linear consumption, and `Panic::recover` |
+| 9 | [Static Computation, Refinements, and Introspection](#static-computation-refinements-and-introspection) | `fn`/`meta`/`type` phases, refinements, static proof guarantees, termination, `Type<T>`, `meta match`/`meta recur`, `Meta`, and `meta(...)` |
+| 10 | [Modules, Packages, Visibility, and Prelude](#modules-packages-visibility-and-prelude) | Acyclic module DAG, imports/`pub`/`pkg`/`sub`, `Meta::embed_*`, `main`, interface compatibility, and prelude primitives |
+| 11 | [Diagnostic Error Codes Summary](#diagnostic-error-codes-summary) | Complete canonical index of all 171 `E0xxx` diagnostics |
 ---
 
 ## Conformance, Abstract Machine, and Failure Model
@@ -151,11 +151,11 @@ let _: bool = total == 7 && trace == [1, 2, 3]
 ### Failure Model and Purity
 
 ```ril
-fn parse_port(s: str) -> new !<int, str> {
+fn parse_port(s: str) -> !<int, str> {
     if s == "" { Err("empty port") } else { Ok(8080) }
 }
 
-fn connect_port(raw: str) -> new !<int, str> {
+fn connect_port(raw: str) -> !<int, str> {
     let port = parse_port(raw)?        -- OK: propagates Err
     Ok(port)
 }
@@ -163,28 +163,28 @@ fn connect_port(raw: str) -> new !<int, str> {
 ```
 
 1. **Fallible results (`!<T, E>` / `Result<T, E>` and `?T` / `Option<T>`)**: Expected domain failures are values. Every `Result` must be inspected, matched, or propagated via `?` (`E0720`).
-2. **Defects (`panic` / `Testing::assert`)**: Trigger deterministic LIFO unwinding of active `defer` statements without requiring explicit source-level signature annotations. `Panic::recover` (`use std/panic`) isolates panics as `!<T, Panic::Error>`. Panicking inside a `defer` body is statically rejected (`E0627`).
-3. **Observational purity**: A callable with no writable parameters (`mut`/`^mut`), empty outward effects, and empty outward state obligations after local containment is observationally pure (deterministic, free of host I/O and external mutation). Immutable `&return(x)` clauses add no state effect; `never` denotes computations that never complete normally.
+2. **Defects (`panic` / `Testing::assert`)**: Trigger deterministic LIFO unwinding of active `defer` statements without requiring explicit source-level signature annotations. `Panic::recover` (`use std/panic`) isolates panics as `!<T, Panic::Error>`. `defer` bodies carry implicit `@no(ctl, panic)` (`E0628`).
+3. **Observational purity**: A callable with no writable parameters (`mut`/`^mut`), empty outward effects, and empty outward state obligations after local containment is observationally pure (deterministic, free of host I/O and external mutation). Immutable `-> new(x)` provenance clauses add no state effect; `never` denotes computations that never complete normally.
 4. **Implicit behavioral analysis (`@gc`, `@alloc`, `@ctl`, `@block`, `@panic`, `@abort`, `@diverge`) and `@no(...)` contracts**: Interprocedural analysis infers implicit behavioral properties without requiring source-level coloring on ordinary functions:
-   - `@gc`: reachable GC heap allocations, unproved `int` arithmetic that may require arbitrary-precision allocation outside signed 63-bit machine-integer bounds (`-2^62 ..= 2^62 - 1`), dynamic slice/string/bytes allocations, escaping mutable closures (`&up`/`&^mut`), or resumable `@ctl` stack suspension. Non-escaping fixed-size `[N]T` scalar arrays, flat zero-GC composites (`Record`, `Tuple`, `Option`, `Result`, flat `Sum`, and flat `derive` up to 512 bytes), non-escaping closures and closed pure/read-only escaping closures, `eff fn` handlers and abort-only `fn ... @ctl -> never` handlers, packed linear `Sys::Buffer<T>` handles (`Sys::Buf::ElemTarget`), and flat allocations inside `Sys::Arena::{fixed, frame, scoped, in_region}` bump-region boundary functions do not trigger `@gc` and remain orthogonal to `SharedObject` (`-> new`) so generic code stays uncolored.
+   - `@gc`: reachable GC heap allocations, unproved `int` arithmetic that may require arbitrary-precision allocation outside signed 63-bit machine-integer bounds (`-2^62 ..= 2^62 - 1`), dynamic slice/string/bytes allocations, escaping mutable closures (`&up`), or resumable `@ctl` stack suspension. Non-escaping fixed-size `[N]T` scalar arrays, flat zero-GC composites (`Record`, `Tuple`, `Option`, `Result`, flat `Sum`, and flat `derive` up to 512 bytes), non-escaping closures and closed pure/read-only escaping closures, `eff fn` handlers and abort-only `fn ... @ctl -> never` handlers, packed linear `Sys::Buffer<T>` handles (`Sys::Buf::ElemTarget`), and flat allocations inside `Sys::Arena::{fixed, frame, scoped, in_region}` bump-region boundary functions do not trigger `@gc` and remain orthogonal to `Writable` (`-> new`) so generic code stays uncolored.
    - `@alloc`: any dynamic heap allocation, including both GC heap allocations and manual OS allocator calls (`Sys::Buf::alloc`, `Sys::Buf::resize`, `Sys::Arena::{create, frame, scoped}`, unvouched foreign `use` calls). Strictly ordered with `gc => alloc`: `@no(gc)` forbids GC allocation while permitting manual OS buffers/arenas, whereas `@no(alloc)` implies `@no(gc)` and forbids all dynamic allocation (while still permitting stack arrays, flat composites, and `Sys::Arena::fixed(mut backing)` over caller-owned byte storage).
-   - `@ctl`: unhandled delimited `@ctl` suspension (handled locally by `with @ctl` handlers). Direct-only open effect bounds write `@ @no(ctl)`, and polymorphic direct-only effect rows write `<@E> ... @E @no(ctl)`.
+   - `@ctl`: unhandled delimited `@ctl` suspension (handled locally by `with @ctl` handlers). Direct-only open effect bounds write `@.. @no(ctl)`, and polymorphic direct-only effect rows write `<@E> ... @E @no(ctl)`.
    - `@block`: synchronous OS-thread-blocking host operations (console/file/process/network/sleep intrinsics and `@io` foreign `use` calls not vouched `@no(block)`).
    - `@panic`: reachable runtime panics.
-   - `@abort`: developer-controllable unrecoverable aborts — runtime recursive call cycles (`recur` compiles to constant-space jumps and never overflows the stack; left shifts are statically bounded to `0..=65536` via `E0361`; `E0627` statically eliminates user `defer` panics).
+   - `@abort`: developer-controllable unrecoverable aborts — runtime recursive call cycles (`recur` compiles to constant-space jumps and never overflows the stack; left shifts are statically bounded to `0..=65536` via `E0361`; implicit `@no(panic)` on `defer` statically eliminates user `defer` panics via `E0628`).
    - `@diverge`: potential non-termination via `recur` loops or recursion not proved terminating by `where recur(...)` or automatic size-change termination (SCT), unknown indirect calls, or blocking host operations.
-   - **Transparent effect aliases (`eff Alias<...> = E1 + E2`)**: Effect aliases compose arbitrary user effects, `@io`, and implicit behaviors (`gc`, `alloc`, `ctl`, `block`, `panic`, `abort`, `diverge`) with `+` and expand transparently in positive (`@Alias`), negative (`@no(Alias)`), record-handler (`with Alias = rec`), and reflection (`Meta::eff_ops(Alias)`) positions; cyclic aliases fail `E0313`. `std/eff` exports `Eff::Suspend = ctl + block`, `Eff::Managed = gc + ctl + panic`, and `Eff::Unbounded = alloc + ctl + block + panic + abort + diverge`.
-   - **Opt-in negative contracts (`@no(...)`) and explicit behavior emphasis**: Any function, foreign `use` function, `eff` op, callable type, closure, or file/`sub` header (`use @no(...)`, order-independent among top-level `use` statements, appearing before any non-`use` declaration; visibility/meta modifiers or misplaced headers fail `E0120`) may declare `@no(...)` over implicit behaviors, `io`, user effects, effect aliases, or `all` (forbidding all implicit behaviors and effects; invalid labels fail `E0620`; file and `sub` contracts are monotonically inherited by nested `sub`s and runtime members). Open callable effect bounds admit exclusions (`@ @no(io, gc)`). Named runtime functions may also explicitly annotate `@gc`/`@alloc`/`@ctl`/`@block`/`@panic`/`@abort`/`@diverge` for emphasis (subject to `E0626` minimality and `E0628` contradiction checks). Packages may also enforce built-in lowercase `no` constraints (`gc`, `alloc`, `ctl`, `block`, `io`, `panic`, `abort`, `diverge`, or `all`; see [Packages, Targets, and Toolchain](#packages-targets-and-toolchain)) on entrypoints/exports. Violating any declared or package-level `@no(...)` contract fails `E0628` with the shortest behavioral witness path and root-cause witness label. Higher-order functions and `eff` handlers are checked at concrete call/`with` sites without function coloring.
+   - **Transparent effect aliases (`eff Alias<...> = E1 + E2`)**: Effect aliases compose arbitrary user effects, `@io`, and implicit behaviors (`gc`, `alloc`, `ctl`, `block`, `panic`, `abort`, `diverge`) with `+` and expand transparently in positive (`@Alias`), negative (`@no(Alias)`), record-handler (`with Alias = rec`), and reflection (`Meta::ops(<@Alias>)`) positions; cyclic aliases fail `E0313`. `std/eff` exports `Eff::Suspend = ctl + block`, `Eff::Managed = gc + ctl + panic`, and `Eff::Unbounded = alloc + ctl + block + panic + abort + diverge`.
+   - **Opt-in negative contracts (`@no(...)`) and explicit behavior emphasis**: Any function, foreign `use` function, `eff` op, callable type, closure, file header (`@no(...)`, appearing before any non-`use` declaration; misplaced headers fail `E0120`), or `sub` header (`sub Name @no(...) { ... }`) may declare `@no(...)` over implicit behaviors, `io`, user effects, effect aliases, or `all` (forbidding all implicit behaviors and effects; invalid labels fail `E0620`; file and `sub` contracts are monotonically inherited by nested `sub`s and runtime members). Open callable effect bounds admit exclusions (`@.. @no(io, gc)`). Named runtime functions may also explicitly annotate `@gc`/`@alloc`/`@ctl`/`@block`/`@panic`/`@abort`/`@diverge` for emphasis (subject to `E0626` minimality and `E0628` contradiction checks). Packages may also enforce built-in lowercase `no` constraints (`gc`, `alloc`, `ctl`, `block`, `io`, `panic`, `abort`, `diverge`, or `all`; see [Packages, Targets, and Toolchain](#packages-targets-and-toolchain)) on entrypoints/exports. Violating any declared or package-level `@no(...)` contract fails `E0628` with the shortest behavioral witness path and root-cause witness label. Higher-order functions and `eff` handlers are checked at concrete call/`with` sites without function coloring.
 
 ### Runtime Failure Conditions
 
 | Condition | Outcome |
 | :--- | :--- |
 | Integer `/` or `%` without static `b != 0` proof, `<<` without static `0 <= k <= 65536` proof, or `>>` without static `k >= 0` proof | Compile-time error `E0361` (prove via `NonZero` / `0..=65536` / `Nat` / `Positive` types, `if`/`recur`/`match` narrowing, or runtime guards) |
-| Array/bytes/slice/map `xs[i]`, `b[i]`, `xs[i] = v`, `s[a..b]`, or `m[k]` (read or `m[k] += v`) without static bounds/membership proof | Compile-time error `E0362` (prove via `0..n`/`[n]T`/`InBounds`/`Between`/`LenEq`/`NonEmpty`/`In`, `if`/`recur`/`match` narrowing, or use boundary `xs?[i]`/`b?[i]`/`s?[a..b]`/`m?[k]`/`Array::{first,last}`; stdlib functions with `InBounds`/`WithinLen` parameter refinements report `E0323`) |
+| Array/bytes/slice/map `xs[i]`, `b[i]`, `xs[i] = v`, `s[a..b]`, or `m[k]` (read or `m[k] += v`) without static bounds/membership proof | Compile-time error `E0362` (prove via `0..n`/`[n]T`/`InBounds`/`Between`/`LenEq`/`NonEmpty`/`in(k, m)`, `if`/`recur`/`match` narrowing, or use boundary `xs?[i]`/`b?[i]`/`s?[a..b]`/`m?[k]`/`Array::{first,last}`; stdlib functions with `InBounds`/`WithinLen` parameter refinements report `E0323`) |
 | `if` without `else`, or `match` / guard `match` not statically exhaustive | Compile-time error `E0351`/`E0303`; solver-proved `unsat` implicit `else`, residual `match` fallthrough, block tail, and irrefutable `let` patterns introduce no `@panic`/`@abort`/`@diverge` |
 | `panic(msg)`, false `Testing::assert(cond)`, or false `Meta::assert(cond)` | LIFO panic unwinding at runtime (`E0830` for `Meta::assert`, `E0831` for `panic` in static evaluation) |
-| Panicking operation or callee inside `defer` | Compile-time error `E0627` (statically eliminates `defer` double-panic abort) |
+| Panicking or unhandled `@ctl` operation or callee inside `defer` | Compile-time error `E0628` (`defer` carries implicit `@no(ctl, panic)`, statically eliminating `defer` double-panic abort) |
 | Unrecoverable runtime abort (unbounded recursive call depth or internal double-panic during unwinding) | Uncatchable process **abort** (tracked as implicit `@abort`) |
 
 ---
@@ -226,8 +226,8 @@ meta let SAME = <!<int, str>>==<!<int, str>> -- Each committed '>' closes one '<
 
 -- Multi-line continuation on pipeline and field access:
 type ParsedUser = .{ name: str }
-fn parse_user(raw: str) -> new !<ParsedUser, str> { Ok(ParsedUser.{ name: raw }) }
-fn read_label(raw: str) -> new !<str, str> {
+fn parse_user(raw: str) -> !<ParsedUser, str> { Ok(ParsedUser.{ name: raw }) }
+fn read_label(raw: str) -> !<str, str> {
     let label = raw
         |> parse_user?
         .name
@@ -238,11 +238,11 @@ fn read_label(raw: str) -> new !<str, str> {
 - **Line continuation**: A newline does **not** emit `Separator` when:
   - the previous token is an operator (`+`, `-`, `*`, `/`, `%`, `&`, `|`, `^`, `<<`, `>>`, `==`, `!=`, `<`, `<=`, `>`, `>=`, `&&`, `||`, `|>`, `as`, `??`, `=`, `+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=`, `->`, `:`, `,`, `.`, `?.`, `::`);
   - inside unclosed `( ... )`, `[ ... ]`, `.{ ... }`, or committed `< ... >` / `!< ... >`;
-  - the next line starts with `.field` / `._` (not `.{`), `?.field` / `?._`, `|>`, `as`, `??`, `else`, `@`, `&`, `->`, `|` (in type unions and or-patterns), or signature `where` (`use`, `with`, and `defer` never continue a preceding line; inside `{ ... }`, `where` opens `BlockWhereClause`).
+  - the next line starts with `.field` / `._` / `.[` (not `.{`), `?.field` / `?._`, `|>`, `as`, `??`, `else`, `@`, `&`, `->`, `|` (in type unions and or-patterns), or signature `where` (`use`, `with`, and `defer` never continue a preceding line; inside `{ ... }`, `where` opens `BlockWhereClause`).
 - **Tight lexical attachment** (no intervening whitespace or newline):
   - Calls/constructors `f(x)`, `Ok(42)`, `Circle(f64)`; indexing `xs[i]`, `xs?[i]`; postfix propagation `x?`; string slice patterns `str[...]`; named records `User.{ id: 1 }`; result types `!<T, E>`.
   - Raw string/byte prefixes `#"`, `bytes"`, `bytes#"`.
-  - Effect/state annotations `@io`, `@Clock`, `&^mut`, `&capture`, `&up`, `&up(`, `&no(up)`, `&detach`, `&detach(`, `&return(` (`@&` only when `&` is not followed by a state keyword).
+  - Effect/state annotations `@io`, `@Clock`, `@..`, `@&`, `@no(`, `@with(`, `&..`, `&up`, `&up(`, `&no(up)`, `&detach`, `&detach(` (`@&` only when `&` is not followed by `..` or a state keyword).
 - **Committed `< ... >`**:
   - `<` commits as a delimiter in type/pattern/effect positions, at the start of an expression operand (`<TypeExpression>`), and when tightly attached after an identifier (`f<T>(x)`, `State<int>::get()`) with a matching `>` at the same delimiter depth not immediately followed by an operand start, a non-tight delimiter, or glued `=` (`>=`).
   - Spaced `a < b` (and tight comparisons such as `a<b && c>d` or `a<b && c>=d`) parses as relational `<`. Closing a committed `< ... >` or `!< ... >` consumes one `>` character.
@@ -318,18 +318,18 @@ QualifiedName      ::= { "Super" "::" } { PathSegment "::" } Identifier
 
 ### Keywords
 
-The following 26 reserved syntax keywords cannot be used as identifiers or field labels (`E0113`):
+The following 25 reserved syntax keywords cannot be used as identifiers or field labels (`E0113`):
 
 ```text
 as       defer    derive   eff      else     fn       if
-in       infer    let      match    meta     mut      new
-pkg      pub      recur    ref      return   sub      type
-use      var      via      where    with
+in       let      match    meta     mut      new      pkg
+pub      recur    ref      return   sub      type     use
+var      via      where    with
 ```
 
 - **Boolean Literal Tokens (`true`, `false`)**: Lexed as boolean literal tokens (`Kind::Bool`) rather than keywords; they remain reserved from identifier and field-label positions (`E0113`) and are valid as boolean literal singleton types (`true`, `false`).
 - **Protected Names (`bool`, `int`, `f32`, `f64`, `str`, `bytes`, `never`, `Type`, `Super`)**: Primitive type names cannot be used as identifiers or field labels (`E0113`), `Type` and `Super` cannot be redeclared or shadowed (`E0203`), and bare type names in runtime value expressions fail `E0319` (write `<int>`, `<never>`).
-- **Contextual Identifiers (`ctl`, `linear`, `std`, `io`, `capture`, `up`, `detach`)**: Ordinary `SnakeCase` identifiers in bindings, parameters, paths, and fields (`let ctl = 1`, `let linear = true`, `let io = 1`, `let detach = 1`, `use std/io`). Recognized contextually only in `@ctl`, `[linear] type`, `use std/...`, `@io`, `&capture`, `&up` / `&up(...)` / `&no(up)`, and `&detach` / `&detach(...)`.
+- **Contextual Identifiers (`ctl`, `linear`, `std`, `io`, `up`, `detach`)**: Ordinary `SnakeCase` identifiers in bindings, parameters, paths, and fields (`let ctl = 1`, `let linear = true`, `let io = 1`, `let detach = 1`, `use std/io`). Recognized contextually only in `@ctl`, `linear type`, `linear fn`, `use std/...`, `@io`, `&up` / `&up(...)` / `&no(up)`, and `&detach` / `&detach(...)`.
 
 ```ril
 let ctl = 1                            -- OK: contextual outside '@ctl'
@@ -437,6 +437,7 @@ TypeRefinement        ::= TypeUnion { "|>" RefinementPred }
 RefinementPred        ::= QualifiedName [ GenericArgs ]
                         | "\" ValueName "->" TypeStaticExpr
                         | "(" "\" ValueName "->" TypeStaticExpr ")"
+                        | "in" "(" ( TypeRange | TypeStaticExpr ) ")"
                         | TypeStaticExpr
                         | TypeRange
 TypeUnion             ::= TypePrefix { "|" TypePrefix }
@@ -446,7 +447,7 @@ TypePrefix            ::= "?" TypePrefix
 TypeRange             ::= TypePostfix [ ".." [ RangeBound ] | "..=" RangeBound ]
                         | ( ".." | "..=" ) RangeBound
 RangeBound            ::= TypePostfix
-TypePostfix           ::= TypeAtom { "." ( FieldLabel | PascalCase | TupleIndex | "(" Expression ")" | Wildcard ) }
+TypePostfix           ::= TypeAtom { "." ( FieldLabel | PascalCase | TupleIndex | "[" Expression "]" | Wildcard ) }
 TypeAtom              ::= PrimitiveType
                         | TypeReference
                         | ValueLiteralType
@@ -458,7 +459,6 @@ TypeAtom              ::= PrimitiveType
                         | CallableType
                         | TypeFnType
                         | ParenTypeOrStaticExpr
-                        | "<" Expression ">"
 ValueLiteralType      ::= [ "-" ] IntLiteral
                         | CharLiteral | StringLiteral | RawStringLiteral | ByteStringLiteral
                         | "true" | "false"
@@ -485,7 +485,7 @@ TypeReference         ::= QualifiedName [ GenericArgs ]
 
 ### Value Types
 
-`bool`, `int`, `f32`, `f64`, `str`, `bytes`, `()`, `never`, unit nominal types (`type Marker`), pure-tag sum types where every variant has no payload (e.g., `type Color { Red; Green; Blue }`), and nominal types wrapping a value type (e.g., `type UserId(int)`, `type Report(sub str)`) copy by value and have no object identity.
+`bool`, `int`, `f32`, `f64`, `str`, `bytes`, `()`, `never`, unit nominal types (`type Marker`), pure-tag sum types where every variant has no payload (e.g., `type Color { Red; Green; Blue }`), and nominal types wrapping a value type (e.g., `type UserId(int)`, `type Report sub (str)`) copy by value and have no object identity.
 
 ```ril
 let a = "hello"
@@ -498,7 +498,9 @@ Value types forbid `ref`, `mut`, `^mut`, `new`, `via`, `clone`, and `derive` (`E
 
 ### Shared Object Types
 
-Records (`.{...}`), nonempty tuples `(A, B)`, arrays `[M]T`, maps `[K: M V]`, `Set<T>`, sums with at least one payload-bearing variant, and nominal types wrapping a shared object (including deeply immutable `let type` declarations) have automatically reclaimed object identity. Immutable bindings (`let`) alias deeply immutable snapshots freely; shared write access requires explicit `^mut`.
+Records (`.{...}`), nonempty tuples `(A, B)`, arrays `[M]T`, maps `[K: M V]`, `Set<T>`, sums with at least one payload-bearing variant, and nominal types wrapping a shared object have automatically reclaimed object identity. Types are further classified by `Meta::Writable` (`Meta::is_writable(<T>)`) vs. `Meta::Composite` (`Meta::is_composite(<T>)`):
+- **Non-writable composites** (closed records, tuples, sums, and nominals containing no `var`, `mut`, `^mut`, `ref`, mutable collection, or capturing/open callable anywhere inside) are deeply immutable by default: they return plain `T` (forbidding `-> new T`, `E0546`) and forbid `mut`/`^mut`/`ref`/`new`/`via`, while remaining eligible for `derive` and `clone`.
+- **Writable types** (`[]T`, `[K: V]`, `Set<T>`, records with `var`/`mut`/`^mut`/`ref` fields, open records, capturing/open callables, and composites containing them) admit `mut`/`^mut`/`ref`/`new`/`via` and return `-> new T` when freshly constructed. Immutable bindings (`let`) alias deeply immutable snapshots freely; shared write access requires explicit `^mut`.
 
 ### Record Types and Open Record Tails
 
@@ -543,12 +545,12 @@ let _: bool = get_id(cfg._ |> \_ -> .{ id: 1 }) == 1
   - At construction (`ServerCfg::(.{ host: "ril.dev" })`), explicit fields evaluate left-to-right first, then omitted defaults in declaration order.
 
 - **Field refinements (`|>`)**: Record fields may omit `: BaseType` when a leading `|> Pred` uniquely determines the concrete base type (`.{ port |> Between<1, 65535> = 8080, retries |> Nat = 3, slot |> 0..16 = 0 }`).
-- **Method-field sugar (`fn name(...) ... -> T`)**: Inside a record type (not in `<...>` type patterns, `E0120`), `[var] fn name(params) [annots] -> ReturnType` is parser-level sugar for a callable field whose field access mode is carried by its `&up(...)` clause:
-  - Omitted `&up(...)` desugars to a plain field `name: fn(params) [annots] -> ReturnType`.
-  - `&up(ref)` desugars to `ref name: fn(params) &up(ref) -> ReturnType`.
-  - `&up(mut)` desugars to `mut name: fn(params) &up -> ReturnType`.
-  - `&up(^mut)` desugars to `^mut name: fn(params) &up -> ReturnType`.
-  - Leading access modes (`ref`/`mut`/`^mut`/`via`/`let`, `E0120`), default values (`= expr`, `E0120`), open `&`/`@&` (`E0547`), and bare `&up`, named `&up(x)`, or duplicate `&up(...)` (`E0538`) are rejected. Both named (`delta: int`) and positional (`int`) parameter types are supported.
+- **Method-field sugar (`[var] [ref | mut | ^mut] fn name(...) ... -> T`)**: Inside a record type (including `<...>` record type patterns), `[var] [ref | mut | ^mut] fn name(params) [annots] -> ReturnType` is parser-level sugar for a callable field whose capture mode is declared on the left:
+  - Omitted mode (`fn name(...)`) desugars to a plain field `name: fn(params) [annots] -> ReturnType`.
+  - `ref fn name(...)` desugars to `ref name: fn(params) &up(ref) -> ReturnType`.
+  - `mut fn name(...)` desugars to `mut name: fn(params) &up -> ReturnType`.
+  - `^mut fn name(...)` desugars to `^mut name: fn(params) &up -> ReturnType`.
+  - Writing `&up(...)` on the right (`E0538`), open `&..`/`@&` (`E0547`), `via` or mode expressions on the left (`E0120`), or default values (`= expr`, `E0120`) is rejected. Both named (`delta: int`) and positional (`int`) parameter types are supported.
 
 ```ebnf
 RecordType          ::= ".{" [ RecordFieldList ] "}"
@@ -556,12 +558,12 @@ RecordFieldList     ::= RecordTail
                       | RecordField { "," RecordField } [ "," RecordTail ] [ "," ]
 RecordField         ::= RecordMethodField
                       | { MetaAttr } [ RepVisibility ] [ RecordFieldMode ] FieldLabel ( ":" TypeExpression | StaticProof { StaticProof } ) [ "=" Expression ]
-RecordMethodField   ::= { MetaAttr } [ RepVisibility ] [ "var" ] "fn" FieldLabel "(" [ ParameterTypeList ] ")" [ MethodCallableAnnot ] "->" ReturnType
-MethodCallableAnnot ::= EffectAnnot [ "@" ] [ MethodStateAnnot ]
-                      | "@" [ MethodStateAnnot ]
+RecordMethodField   ::= { MetaAttr } [ RepVisibility ] [ "var" ] [ "ref" | "mut" | "^mut" ] "fn" FieldLabel "(" [ ParameterTypeList ] ")" [ MethodCallableAnnot ] "->" ReturnType
+MethodCallableAnnot ::= EffectAnnot [ "@.." ] [ MethodStateAnnot ]
+                      | "@.." [ MethodStateAnnot ]
                       | MethodStateAnnot
 MethodStateAnnot    ::= MethodStateClause { MethodStateClause }
-MethodStateClause   ::= "&up(" ( "ref" | "mut" | "^mut" ) ")" | "&^mut" | "&capture" | ReturnDependencyGroup
+MethodStateClause   ::= "&no(" "up" ")" | "&detach"
 RepVisibility       ::= "sub" | "pkg"
 RecordFieldMode     ::= MemberMode | "via" | [ StorageModeExpression ] StorageModeExpression | "var" StorageModeExpression | StorageModeExpression ( "mut" | "^mut" | "ref" )
 FieldLabel          ::= ValueName
@@ -592,7 +594,7 @@ let _: bool = xs[0] == 10 && table?["ok"] == Some(200) && pair.1 == "one"
 - **Linear containers (`E0328`, `E0356`, `E0532`, `E0548`, `E0625`)**: Must-consume linear values (`Ctl<...>` and `linear type`s) live strictly in plain mode-free containers (`[]L`, `[K: L]`, `.{ f: L }`, or sums) extracted destructively (`match`, `let`, or popping/removing in `recur`). They forbid `var` (`E0532`), member access modes (`E0356`), non-destructive indexing (`xs[i]`, `m?[k]`, `E0548`), overwriting/clearing (`E0625`), `Set<T>`, and map keys (`E0328`). User-defined linear collections still support linear-safe `in(k, m)` / `Map::keys` and scoped `ref`/`mut` access inside `recur`.
 - **Keys, indexing & order (`E0328`, `E0362`)**:
   - Map keys `K` and `Set<T>` elements require structural equality (`E0328`).
-  - Direct map reads `m[k]` and compound assignments `m[k] += v` require static key membership (`k |> In<m>`, `if in(k, m)`, `if m?[k] != None`, `m[k] = v`, or `In<k, m>`; `E0362` otherwise). Safe lookup `m?[k] -> ?V` requires no proof; `m[k] = v` inserts or updates.
+  - Direct map reads `m[k]` and compound assignments `m[k] += v` require static key membership (`k |> in(m)`, `if in(k, m)`, `if m?[k] != None`, or `m[k] = v`; `E0362` otherwise). Safe lookup `m?[k] -> ?V` requires no proof; `m[k] = v` inserts or updates.
   - Lengths and indices have type `int`. Iteration and `String::repr` over maps and sets follow deterministic insertion order (updating an existing key preserves position; removing and reinserting appends at the end).
 - **Empty container inference (`E0344`, `E0328`)**: Unannotated empty array `[]` and empty map `[:]` literals defer element/key/value inference within their enclosing function or module item (rejecting unresolved types with `E0344` and invalid inferred map keys with `E0328`).
 - **Tuples (`E0312`)**: Zero-element `()` or $\ge 2$ elements `(A, B)`. `(T)` is grouping. Tuple slots are immutable.
@@ -661,7 +663,7 @@ pub type AuthErr { MissingToken; Expired }
 pub type ApiErr  { ..DbErr; ..AuthErr; BadInput(str) }
 -- type ConflictErr { ..DbErr; ConnLost(int) } -- Error [E0213]: conflicting payload for 'ConnLost'
 
-fn handle_err(err: ApiErr) -> new (int, str) {
+fn handle_err(err: ApiErr) -> (int, str) {
     match err {
         DbErr as db              -> (503, match db { DbErr::Deadlock -> "retry"; DbErr::ConnLost(h) -> h })
         AuthErr                  -> (401, "unauthorized")
@@ -682,12 +684,12 @@ fn widen_demo(e: DbErr) -> ApiErr { e as ApiErr } -- OK: DbErr <= ApiErr
 | :--- | :--- |
 | Deeply immutable `e` (or immutable-only payloads) | Produces an ordinary deeply immutable value |
 | `new`-qualified | Preserves unbound `new` qualification on the target sum |
-| Shared writable `^mut` (with mutable payload members) | Requires `^mut` marker (`Sub as ^mut x` / `(^mut e) as Sup`, `E0510`); returning records `&return(^mut src)` |
-| `ref` / `mut` access (with live/mutable payload members) | Scoped access bounded by source's valid scope; forbids persistent `let ref` (`E0543`) and root `-> ref(src)` (`E0545`); contained return records `&return(ref src)` |
+| Shared writable `^mut` (with mutable payload members) | Requires `^mut` marker (`Sub as ^mut x` / `(^mut e) as Sup`, `E0510`); returning records `-> new(^mut src)` |
+| `ref` / `mut` access (with live/mutable payload members) | Scoped access bounded by source's valid scope; forbids persistent `let ref` (`E0543`) and root `-> ref(src)` (`E0545`); contained return records `-> new(ref src)` |
 
 ### Nominal Types, Type Aliases, and Representation Visibility
 
-Ril defines three data type declaration forms (`type A = ...`, `type A(...)`, `type A { ... }`) plus orthogonal `sub` / `pkg` representation visibility and contextual `linear` / `let` modifiers:
+Ril defines three data type declaration forms (`type A = ...`, `type A(...)`, `type A { ... }`) plus orthogonal outer `sub` / `pkg` representation visibility and the contextual `linear` modifier:
 
 ```ril
 pub type Disconnected
@@ -696,7 +698,7 @@ pub type UserId(int)
 pub type OrgId(int)
 pub type Point(int, int)
 pub type Port(1..=65535)
-pub linear type Conn<State>(sub .{ fd: int })
+pub linear type Conn<State> sub (.{ fd: int })
 pub type BoundedCursor(.{ data: bytes, sub var pos: int = 0 }) |> 0 <= pos && pos <= Len<data>
 
 pub fn open_raw() -> Conn<Disconnected> { Conn::(.{ fd: -1 }) }
@@ -738,42 +740,39 @@ close_conn(dial(open_raw(), 3))
 | :--- | :--- | :--- |
 | Type alias | `type Point = .{ x: f64, y: f64 }`<br>`type Method = "GET" \| "POST"` | Transparently equivalent to target; zero overhead |
 | Closed type set | `type Orderable = int \| f32 \| f64 \| str \| bytes` | Compile-time generic domain only (`E0318` in runtime storage) |
-| Nominal type | `type Marker`<br>`type UserId(int)`<br>`type Token(sub str)` | Compile-time erased distinct type (`<A> != <B>`, `E0305`); wraps via `::(...)`, unwraps via `._` |
-| Deeply immutable nominal | `let type Span(.{ start: int, end: int })` | Deeply immutable `SharedObject` nominal born `let`; omits `-> new`, supports `derive`, forbids `mut`/`^mut`/`ref`/`via` |
-| Linear type | `linear type File(sub .{ fd: int, var pos: int })` | Must-consume nominal or sum (`E0625` / `E0549`); supports scoped `ref`/`mut` access |
-| Sum type | `type Secret sub { A; B(int) }` | Closed tagged union; optional `sub`/`pkg` seals representation (`E0308`) |
+| Nominal type | `type Marker`<br>`type UserId(int)`<br>`type Token sub (str)` | Compile-time erased distinct type (`<A> != <B>`, `E0305`); wraps via `::(...)`, unwraps via `._`; deeply immutable by default when non-writable (`!Writable`) |
+| Linear type | `linear type File sub (.{ fd: int, var pos: int })` | Must-consume nominal or sum (`E0625` / `E0549`); supports scoped `ref`/`mut` access unless marked `meta(Meta::NoBorrow)` |
+| Sum type | `type Secret sub { A; B(int) }` | Closed tagged union; optional outer `sub`/`pkg` seals representation (`E0308`) |
 
 - **Type aliases & closed type sets (`E0313`, `E0318`, `E0359`, `E0708`)**:
   - `type A = B` expands transparently (`E0313` on cycles; forbids `meta(...)` `E0708` and field defaults `E0359`). Record aliases construct via `Point.{ x: 1.0, y: 2.0 }` and destructure via `.{ x, y }`.
   - Homogeneous literal unions (`"GET" | "POST"`, `200 | 404`) and range/refinement aliases (`Nat = 0..`) are first-class runtime types. Heterogeneous closed type sets (`int | f64 | str | bytes`) are valid only in generic bounds, value parameter types of erased `type` functions (`\x: Float -> x == x`), quoted `<A | B>` type values, top-level aliases, and `meta match` patterns (`E0318` elsewhere).
 - **Nominal construction & unwrapping (`::(...)`, `._`)**:
-  - Distinct compile-time erased identity (`E0305`, `E0313` direct cycles); inherits value vs. `SharedObject` and must-consume status across interfaces.
+  - Distinct compile-time erased identity (`E0305`, `E0313` direct cycles); inherits value vs. `Writable`/`Composite` and must-consume status across interfaces.
   - Unit nominals stand alone (`Marker::()` fails `E0338`). Payload nominals wrap and destructure via tight `::(...)` (`UserId::(42)`, `Req::(.{ k: "a" })`, `let UserId::(n) = u`; bare payload nominal in value position fails `E0319`).
   - Postfix `._` is the mode- and provenance-preserving inverse on values/places (`w._`, `Marker._`, `d._.0 = 9`, `mut bag._`), optional chains (`opt?._`, `opt?._.field`), projection accessors (`\._`, `\?._`, `\.a._`), and types (`UserId._`) (`E0308` sealed, `E0301` non-nominal, `E0715` `?._` on non-option, `E0510` second unshared `let mut` alias).
-- **Unified `sub` / `pkg` representation visibility (`E0308`, `E0910`)**:
-  - Applies uniformly to nominal payloads `type A(sub B)` / `type A(pkg B)`, nominal root record fields `.{ sub var pos: int }`, and sums `type S sub { ... }`: `sub` seals outside its defining file or `sub` and its descendant `sub`s, `pkg` seals outside the defining package (`E0910` requires `pkg`-accessible representation), and omitted is transparent.
+- **Unified outer `sub` / `pkg` representation visibility (`E0308`, `E0910`)**:
+  - Applies uniformly outside the representation body on nominal payloads `type A sub (B)` / `type A pkg (B)`, nominal root record fields `.{ sub var pos: int }`, sums `type S sub { ... }`, and effects `eff E sub { ... }`: `sub` seals outside its defining file or `sub` and its descendant `sub`s, `pkg` seals outside the defining package (`E0910` requires `pkg`-accessible representation), and omitted is transparent.
   - **Per-field visibility**: `x.f`, `T.f`, and partial `Name::(.{ f, .. })` require visibility of only the wrapper payload and the accessed field `f` (`sub`-sealed fields stay hidden while transparent fields remain accessible).
   - **Full representation visibility**: `Name::(...)`, `x._`, `T._`, `derive`, `Meta::fields`, `<Name::(let Inner)>`, and `==`/`!=` on sealed records require full accessibility of the payload and every root field (`E0308`).
-  - Bodyless `(sub)` nominal declarations are restricted to compiled `.rili` interfaces and rejected in source files (`E0120`).
+  - Bodyless `sub` nominal declarations are restricted to compiled `.rili` interfaces and rejected in source files (`E0120`).
 - **Nominal static invariants & Pack/Unpack (`E0323`, `E0356`, `E0536`, `E0552`)**:
   - Refinement payloads (`type Port(1..=65535)`) and trailing `|> Pred` invariants on non-linear payload nominals verify at every `Name::(...)` (`E0323`), auto-seed into the solver on use, support `derive` blocks with exit re-verification (`E0323`; mid-block draft coercion fails `E0536`, while early `return` / `?` aborts the draft), and remain bidirectional across `.rili` when transparent (`E0552`).
   - Mutable invariants are permitted iff the payload is a `SharedObject` with no `ref`/`^mut` members recursively at any depth, and either the whole payload or every `var`/live/`SharedObject` root record field is `sub`-sealed (`E0356` otherwise; outer `^mut` sharing is forbidden).
   - Mutating a field unpacks the binding locally and requires re-establishing the invariant (`E0323`) before passing the whole object to any call, before any non-leaf potentially re-entrant/unwinding call, before `defer` / branch joins / `recur(...)` jumps, or at function exit.
-- **Deeply immutable `let type` (`E0120`, `E0356`, `E0401`, `E0402`, `E0546`, `E0550`)**:
-  - Contextual `let` (`[Visibility] "let" "type" Name(...)`) declares a deeply immutable payload nominal type (`=` aliases, sums, and unit nominals fail `E0120`; payloads must be deeply immutable `SharedObject` types without `var`/member modes/`linear` payloads, `E0356`/`E0625`).
-  - Values of a `let type` are born deeply immutable (`let`): construction yields an immutable snapshot without `new`, named functions return `-> T` (never `-> new T`, `E0546`), and concrete `let type` bindings/parameters/members forbid `mut`, `^mut`, `ref`, `new`, and `via` (`E0401`/`E0402`/`E0411`/`E0550`), while still supporting functional updates via `derive` and copy via `clone`. Pure-data `let type` values (containing no callables, `!<T, E>`, must-consume linear values, or unresolved type parameters) detach cleanly on projection without requiring `&return(...)`.
+- **Deeply immutable records and nominals (`!Writable`)**:
+  - Records, tuples, sums, and nominals whose payload contains no `var`/`mut`/`^mut`/`ref` fields, mutable collections, or capturing/open callables are deeply immutable by default (`!Meta::Writable`): construction yields an immutable value without `new`, named functions return `-> T` (never `-> new T`, `E0546`), and bindings/parameters/members forbid `mut`, `^mut`, `ref`, `new`, and `via` (`E0401`/`E0402`/`E0411`/`E0550`), while still supporting functional updates via `derive` and copy via `clone` (`Meta::Composite`).
 - **Must-consume `linear type` (`E0625`, `E0549`)**:
   - Contextual `linear` (`[Visibility] ["linear"] "type"`; forbids `=` aliases, `E0120`) marks nominal and sum declarations must-consume; wrapping a must-consume payload behind `sub`/`pkg` requires `linear type` (`E0625`). Phantom type parameters on sums (`type Marker<T> { Unit }`) do not confer linearity.
-  - Admits pinned `let`/`let mut`, call-scoped `ref`/`mut` parameters (including value-backed `linear type Fd(sub int)`), 1:1 `recur` threading, and plain root consumption. Direct linear returns omit `-> new` (`-> File`), while `SharedObject` wrappers keep `-> new` (`-> new !<File, IoErr>`).
+  - Admits pinned `let`/`let mut`, call-scoped `ref`/`mut` parameters (including value-backed `linear type Fd sub (int)`), 1:1 `recur` threading, and plain root consumption; annotating a `linear type` with `meta(Meta::NoBorrow)` (such as `Ctl<F>`) forbids `ref`/`mut` borrows and `let mut` bindings (`E0401`/`E0402`). Direct linear returns omit `-> new` (`-> File`), while writable `SharedObject` wrappers keep `-> new` (`-> new []File`).
   - Forbids `var` (`E0532`), `^mut` (`E0401`/`E0510`), `let ref` (`E0402`), `new` (`E0411`/`E0546`), `via` (`E0550`), member modes (`E0356`), `clone` (`E0301`), `derive` (`E0536`), `==`/`!=` (`E0327`), map/set keys (`E0328`), closure/`&up` capture (`E0625`), and `meta` export (`E0816`).
 
 ```ebnf
 TypeDecl           ::= TypeDeclHead "=" ( [ "|" ] ( TypeSetKind | TypeExpression ) | TypeFunctionExpr )
-NominalTypeDecl    ::= ( TypeDeclHead | LinearTypeHead | LetTypeHead ) [ "(" [ RepVisibility ] NominalPayloadType ")" { StaticProof } ]
+NominalTypeDecl    ::= ( TypeDeclHead | LinearTypeHead ) [ [ RepVisibility ] "(" NominalPayloadType ")" { StaticProof } ]
 NominalPayloadType ::= TypeExpression { "," TypeExpression } [ "," ]
 TypeDeclHead       ::= { MetaAttr } [ Visibility ] "type" PascalCase [ GenericParams ]
 LinearTypeHead     ::= { MetaAttr } [ Visibility ] "linear" "type" PascalCase [ GenericParams ]
-LetTypeHead        ::= { MetaAttr } [ Visibility ] "let" "type" PascalCase [ GenericParams ]
 LocalTypeDecl      ::= TypeDecl | NominalTypeDecl | SumTypeDecl
 ```
 
@@ -843,17 +842,17 @@ let _: bool = demo_dependent(443, ["k": 10], "k") == 485
 5. **Homogeneous Value Literal Types, Literal Unions, and Singletons**:
    - Value literal types (`42`, `-1`, `"GET"`, `bytes"OK"`, `true`) and homogeneous literal unions (`"GET" | "POST"`, `200 | 404`) are restricted to `int`, `bool`, `str`, and `bytes` (`f64` literals and heterogeneous unions fail `E0318`). Homogeneous literal unions are zero-overhead runtime types that participate in `match` exhaustiveness.
    - Synthesis widens literals (`let x = 1` synthesizes `int` while retaining the static equality fact `x == 1`); bidirectional checking narrows directly to expected literal/range/sized types.
-   - Any erased `int`/`bool`/`str`/`bytes` expression `e` in type position denotes the singleton type equal to `e`; singleton `bool` return types (`-> In<k, m>`, `-> (1 <= n && n <= 65535)`) automatically narrow the `true` and `false` branches at call sites.
+   - Any erased `int`/`bool`/`str`/`bytes` expression `e` in type position denotes the singleton type equal to `e`; singleton `bool` return types (`-> in(k, m)`, `-> (1 <= n && n <= 65535)`) automatically narrow the `true` and `false` branches at call sites.
 6. **Auto-Implicit `0`-Quantity Index Parameters (`E0344`, `E0817`)**: An undeclared `ValueName` identifier `n` in a function, `eff` op, or `CallableType` signature generalizes implicitly to an erased `0`-quantity `Nat` index when all four conditions hold:
    - it does not shadow any outer visible value (`E0203`; `PascalCase` type parameters never auto-generalize);
    - it stays local to its own signature (inner `CallableType` indices do not hoist outward);
    - it occurs at least twice across parameter types, return type, and signature `where`; and
    - it appears at least once in a determining parameter position (`[n]T`, `[n + c]T`, singleton parameter `x: n`, or an exact top-level equality witness `proj(p) == n + c` / `Len<proj(p)> == n + c` along an immutable stable path inside a refined type such as a symbolic type function `Matrix<m, k>`; inequality-only predicates such as `0 <= x && x < n` fail `E0344`).
-   Inside bodies, an erased `0`-quantity index may appear only in erased positions (type annotations, local `where`, static `type`-function arguments; referencing it in a closure type adds no `&up`/`&capture`). Evaluating an erased index in a runtime expression or runtime refinement pattern fails `E0817` (bridge through a runtime `Stable` value such as `let n_rt = len(a)`).
+   Inside bodies, an erased `0`-quantity index may appear only in erased positions (type annotations, local `where`, static `type`-function arguments; referencing it in a closure type adds no `&up`). Evaluating an erased index in a runtime expression or runtime refinement pattern fails `E0817` (bridge through a runtime `Stable` value such as `let n_rt = len(a)`).
 7. **Path Stability (`Stable(p)`, `E0363`), Mutable Invariance (`E0306`), Snapshots, and Closures**:
    - **Path stability (`E0363`)**: Path `p = x.f...` is `Stable(p)` iff its root `x` is a non-reassignable value copy, deeply immutable `let` snapshot, `recur` state binding, constant, or `0`-quantity index (never `var`, `mut`, `^mut`, or `ref`). Every persistent dependent type (local annotations, `var`, record fields, collection elements, nominal invariants, `CallableType`, `Ctl<...>`) requires `Stable` paths (`E0363`).
    - **Mutable invariance (`E0306`)**: All writable/reassignable slots (`mut`/`^mut` bindings and parameters, `var`/`mut`/`^mut` fields, `[mut]T`/`[^mut]T` elements) are strictly invariant in refinements, lengths, and literals (`E0306` on weakening or narrowing across mutable boundaries); only plain `let` and read-only `ref` permit covariant refinement weakening (`[n]T <: []T`).
-   - **Return stability & `ref` call snapshots**: `mut`/`^mut` parameters cannot appear bare in return types (`E0363`; express post-state facts with `where ->` and `Pre<...>`). Pure read-only `ref` functions (no `^mut` parameters, no `&^mut`, no unhandled `@Eff`/open `@`/`&`) may reference `ref` parameters strictly in covariant data-return positions (never inside `fn(...)`/`Ctl<...>`/mutable containers); at call sites the compiler instantiates a fresh snapshot symbol `s_fresh` tied to the entry length/state, invalidating transient facts on overlapping writes or effects (`E0310`/`E0533`) without corrupting the return type.
+   - **Return stability & `ref` call snapshots**: `mut`/`^mut` parameters cannot appear bare in return types (`E0363`; express post-state facts with `where ->` and `Pre<...>`). Pure read-only `ref` functions (no `^mut` parameters, no unhandled `@Eff`/open `@..`/`&..`/`@&`) may reference `ref` parameters strictly in covariant data-return positions (never inside `fn(...)`/`Ctl<...>`/mutable containers); at call sites the compiler instantiates a fresh snapshot symbol `s_fresh` tied to the entry length/state, invalidating transient facts on overlapping writes or effects (`E0310`/`E0533`) without corrupting the return type.
    - **Closure entry clearing**: Entering any closure body (`\... -> ...`) drops all static proof facts depending on non-`Stable` paths, retaining only `Stable(p)` facts.
 
 ### Type Identity and Subtyping
@@ -897,8 +896,7 @@ type FrozenChunk  = Chunk<int, 1, Meta::Access::Immut> -- OK: 'Meta::Access::Imm
 ```ril
 -- Rejected generic declarations and arguments:
 type WrongCheck = \n: int -> <str>
-type Checked<n: int |> WrongCheck> = int
--- type BadCheck = Checked<1>                   -- Error [E0306]: static value check must return 'bool'
+-- type Checked<n: int |> WrongCheck> = int     -- Error [E0306]: static value check must return 'bool'
 -- type BadOrder<T = int, U> = (T, U)           -- Error [E0316]: non-trailing generic default
 -- fn bad_fn_def<T = int>(x: T) -> T { x }      -- Error [E0317]: generic defaults prohibited on functions
 -- type BadGenFwd<A = B, B = int> = (A, B)      -- Error [E0320]: forward generic default reference 'B'
@@ -912,7 +910,7 @@ type Checked<n: int |> WrongCheck> = int
 
 - **Three static kinds (`E0306`)**: Every static-layer entity has one of three kinds:
   - `Type`: first-class data types (`int`, `0..n`, `[n]T`, `int |> NonZero`, `"GET" | "POST"`).
-  - Erased scalar (`int`, `bool`, `str`, `bytes`): pure static values (`n`, `42`, `In<k, m>`, `Len<xs>`), denoting singleton types in type positions.
+  - Erased scalar (`int`, `bool`, `str`, `bytes`): pure static values (`n`, `42`, `in(k, m)`, `Len<xs>`), denoting singleton types in type positions.
   - `type` function: unapplied or partially applied type-level functions. Writing an unapplied `type` function where `Type` is expected (e.g. `x: NonZero`) fails `E0306` (write `x: int |> NonZero`, `x |> NonZero`, or `x |> Positive`).
 - **Closed type sets (`E0301`, `E0306`, `E0318`)**:
   - Written inline (`T: int | f64`), named via alias (`type Orderable = int | f64 | str | bytes`), or computed by a type function returning `<A | B>` or `<never>`.
@@ -949,7 +947,7 @@ ModeLiteral           ::= "let" | "var" | "mut" | "^mut" | "ref"
 
 ### Type Definition Boundaries
 
-Effects (`@Eff`), state clauses (`&^mut`, `&up`), and open effect/state markers (`@`, `&`, `@&`) belong exclusively on `CallableType` arrows and function declarations:
+Effects (`@Eff`), state clauses (`&up`, `&no(up)`, `&detach`), and open effect/state markers (`@..`, `&..`, `@&`) belong exclusively on `CallableType` arrows and function declarations:
 
 ```ril
 -- type BadEff = @io                   -- Error [E0330]: effect is not a data type
@@ -963,8 +961,8 @@ Effects (`@Eff`), state clauses (`&^mut`, `&up`), and open effect/state markers 
 
 | Invalid placement | Diagnostic |
 | :--- | :---: |
-| Bare `@Eff` or open `@` as a `TypeDecl` target | `E0330` |
-| Bare `&^mut` / `&up` or open `&` as a `TypeDecl` target | `E0331` |
+| Bare `@Eff` or open `@..` as a `TypeDecl` target | `E0330` |
+| Bare `&up` / `&detach` or open `&..` as a `TypeDecl` target | `E0331` |
 | Effect or state suffix on a sum variant | `E0332` |
 | Effect or state suffix directly on a non-callable record/tuple field | `E0333` |
 | Effect or state bound on a generic parameter (`<T: @io>`) | `E0334` |
@@ -1130,12 +1128,12 @@ ArgumentList             ::= Argument { "," Argument } [ "," ]
 Argument                 ::= [ ValueName ":" ] [ ArgumentMode ] Expression
 ArgumentMode             ::= "mut" | "ref" | "^mut"
 TupleIndex               ::= Digit { Digit }
-MemberExpr               ::= PostfixExpr ( "." | "?." ) ( FieldLabel | TupleIndex | "(" Expression ")" )
+MemberExpr               ::= PostfixExpr ( "." | "?." ) ( FieldLabel | TupleIndex | "[" Expression "]" )
 IndexExpr                ::= PostfixExpr [ "?" ] "[" ( Expression | SliceRangeExpr ) "]"
 RawExpr                  ::= PostfixExpr ( "." | "?." ) Wildcard
 PipelineTarget           ::= AtomExpr
                            | PipelineTarget "(" [ ArgumentList ] ")"
-                           | PipelineTarget ( "." | "?." ) ( FieldLabel | TupleIndex | "(" Expression ")" )
+                           | PipelineTarget ( "." | "?." ) ( FieldLabel | TupleIndex | "[" Expression "]" )
                            | PipelineTarget [ "?" ] "[" ( Expression | SliceRangeExpr ) "]"
                            | PipelineTarget ( "." | "?." ) Wildcard
 AtomExpr                 ::= Literal
@@ -1157,7 +1155,7 @@ AtomExpr                 ::= Literal
                            | IfExpr | MatchExpr | RecurInExpr | RecurLoopExpr | RecurJumpExpr
                            | "(" Expression ")"
 InExpr                   ::= "in" "(" Expression "," ( RangeExpr | Expression ) ")"
-InLetClause              ::= "in" "(" "let" [ "ref" ] Pattern [ ":" TypeExpression | StaticProof { StaticProof } ] "," ( RangeExpr | Expression ) ")"
+InGenClause              ::= "in" "(" ( RangeExpr | Expression ) ")" "as" [ "ref" ] Pattern [ ":" TypeExpression | StaticProof { StaticProof } ]
 DeriveExpr               ::= "derive" ( ValueName | "(" Expression "," ( ValueName | Wildcard ) [ "," ] ")" ) Block
 WrapExpr                 ::= TypeReference "::(" [ ArgumentList ] ")"
 HoleExpr                 ::= "..."
@@ -1166,8 +1164,8 @@ RecordExpr               ::= [ TypeReference ] ".{" [ RecordSpread | RecordValue
 RecordSpread             ::= ".." Expression
 RecordValueField         ::= [ MemberMode ] FieldLabel [ ":" Expression ]
 TupleExpr                ::= "(" Expression "," Expression { "," Expression } [ "," ] ")"
-ArrayCompExpr            ::= "[" InLetClause "->" Expression "]"
-MapCompExpr              ::= "[" InLetClause "->" Expression ":" Expression "]"
+ArrayCompExpr            ::= "[" InGenClause "->" Expression "]"
+MapCompExpr              ::= "[" InGenClause "->" Expression ":" Expression "]"
 ArrayExpr                ::= "[" [ Expression { "," Expression } [ "," ] ] "]"
 MapExpr                  ::= "[" ":" "]"
                            | "[" MapEntry { "," MapEntry } [ "," ] "]"
@@ -1243,9 +1241,9 @@ cells |> mut Array::push(Cell.{ v: 2 }) -- OK: 'elem' last use has ended
   - Boundary-checked alternatives require no proof: `xs?[i] -> ?T`, `b?[i] -> ?int`, `Array::first`, `Array::last`, `Array::pop`, and `Array::pop_front`.
   - Single-element bracket indexing on `str` fails `E0352` (use `String::scalar_at`); dynamic bracket indexing on records fails `E0324`.
 - **Slicing (`s[a..b]`, `s[a..=b]`, `s?[a..b]`)**: Direct slicing `s[a..b]` requires static local bounds proof (`0 <= a <= b <= Len<s>`, `E0362` otherwise); safe slicing `s?[a..b]` returns `?T`. The static prover tracks exact slice length conservation (`Len<s[a..b]> == b - a`, `Len<s[a..=b]> == b - a + 1`, `Len<s[..k]> == k`, `Len<s[..k]> + Len<s[k..]> == Len<s>`, including on `Some(part)` unwraps of `s?[a..b]`). Slicing produces a fresh `new`-qualified array on `[M]T` (preserving element modes; binding directly to `let ref` fails `E0543`), a Unicode-scalar sub-string on `str`, and a byte sub-sequence on `bytes`.
-- **Maps `[K: M V]`**: Direct map reads `m[k]` and compound assignments `m[k] += v` require a static key-membership proof (`k |> In<m>`, `In<k, m>`, `if in(k, m)`, `if m?[k] != None`, or `m[k] = v`; `E0362` otherwise). Boundary lookup `m?[k] -> ?V` requires no proof; direct slot assignment `m[k] = v` inserts or updates key `k`.
+- **Maps `[K: M V]`**: Direct map reads `m[k]` and compound assignments `m[k] += v` require a static key-membership proof (`k |> in(m)`, `if in(k, m)`, `if m?[k] != None`, or `m[k] = v`; `E0362` otherwise). Boundary lookup `m?[k] -> ?V` requires no proof; direct slot assignment `m[k] = v` inserts or updates key `k`.
 - **Container Element Holds (`E0537`)**: On live `[M]T` and `[K: M V]` containers, `xs[i]`, `xs?[i]`, and `m?[k]` establish scoped element holds bounded by the container; mutating or resizing the container while a `ref`/`mut` hold is active fails `E0537` (and overlapping writes during callback traversal fail `E0523`/`E0524`).
-- **Tuple & static field projection (`t.0`, `r.(key)`)**: `t.0` projects tuple elements (`E0312` out of bounds; `E0337` on sums, records, collections, or primitives). `r.(key)` projects an accessible record field or tuple slot using a compile-time `meta` key validated by `Meta::KeyOf<T>`.
+- **Tuple & static field projection (`t.0`, `r.[key]`)**: `t.0` projects tuple elements (`E0312` out of bounds; `E0337` on sums, records, collections, or primitives). `r.[key]` projects an accessible record field or tuple slot using a compile-time `meta` key validated by `Meta::KeyOf<T>`.
 
 ### Text and Byte Operations
 
@@ -1273,9 +1271,9 @@ let _: bool = String::decode_utf8(bytes"\xC0\xAF") == None
 type Config = .{ host: ?str }
 type Route  = .{ pair: (str, int) }
 fn resolve_host(cfg: ?Config) -> str { cfg?.host ?? "localhost" }
-fn parse_pos(s: str) -> new !<int, str> { if s == "80" { Ok(80) } else { Err("bad") } }
-fn check_port(p: int) -> new !<int, str> { if p > 0 { Ok(p) } else { Err("zero") } }
-fn load_port(raw: str) -> new !<int, str> { Ok(raw |> parse_pos? |> check_port?) }
+fn parse_pos(s: str) -> !<int, str> { if s == "80" { Ok(80) } else { Err("bad") } }
+fn check_port(p: int) -> !<int, str> { if p > 0 { Ok(p) } else { Err("zero") } }
+fn load_port(raw: str) -> !<int, str> { Ok(raw |> parse_pos? |> check_port?) }
 
 let maybe_r: ?Route = Some(Route.{ pair: ("db", 5432) })
 let _: bool = maybe_r?.pair.1 == Some(5432) && [10, 20]?[1] == Some(20)
@@ -1391,7 +1389,7 @@ Separator         ::= ";" | Newline
 ### Conditional and Loop Expressions
 
 ```ril
-fn binary_search(xs: [n]int, target: int) -> new ?(0..n) {
+fn binary_search(xs: [n]int, target: int) -> ?(0..n) {
     recur 0..len(xs) as lo..hi {
         if lo >= hi { return None }
         let mid = lo + (hi - lo) / 2
@@ -1447,12 +1445,13 @@ let _: bool = find_odd_sum() == 16 && binary_search([2, 5, 9], 5) == Some(1)
   - **Loop invariants, termination gate (`E0709`), & `recur @diverge`**:
     - `recur` admits optional inline named predicates and a braceless `where` clause (`RefinementPred`, `recur(e1, ...)`, and local `type` declarations; `->` exit syntax is forbidden, `E0120`) verified on entry and every `recur(...)` back-edge (`E0323`).
     - Every `recur` loop must be proved terminating by explicit `where recur(...)` or automatic termination checking (bounded/doubling cursors, linear upper/lower bounds, collection draining via `pop`/`pop_front`/`pop_entry`/`remove`, and deeply immutable algebraic substructures); otherwise it fails `E0709` unless opted out via tight `recur @diverge` (forbidden inside erased `type` functions `E0810`, and still tracked as `@diverge`). See [Static Refinements, Termination, and Static Proof Guarantees](#static-refinements-termination-and-static-proof-guarantees).
-  - **Generator `recur in(let [ref] pat, source) [LoopSpec] { ... }` & container comprehensions (`[in(...) -> elem]`, `[in(...) -> k: v]`)**:
-    - Unified `in(let [ref] pat [: T | |> Guard], source)` iterates over integer ranges (`a..b`, `a..=b`), arrays (`[]T`), `bytes`, maps (`[K: V]` yielding `(k, v)`), and sets (`Set<T>` yielding `k`) in deterministic order. All generator forms are terminating (no `recur @diverge` needed) and hold an active read-only iteration lock over `source` (`E0537` on concurrent mutation of `source`, `E0548` on containers of must-consume `linear` values). `pat` must be irrefutable (`E0345`), forbids `var`/`mut`/`^mut`/`via` anywhere inside (`E0120`), supports field-level `ref` on `SharedObject` sub-bindings alongside optional `: T` / `|> Guard` (statically verified against element facts, `E0323`), and recursively seeds element refinements and invariants (`a <= i < b`, `Byte`, `All<P>`, `KeyIn`) into the solver. `recur in` returns `()` and forbids explicit `recur(...)` jumps targeting it (`E0707`).
-    - Single-layer container comprehensions uniformly replace a literal's element with `in(let [ref] pat, source) -> <Elem>`:
-      - Array comprehension `[in(let [ref] pat, source) -> expr]` allocates a fresh `new []U` (preserving exact length proofs `SameLen<source>` / `[n]U` for arrays, `bytes`, and nonnegative integer ranges), checks `expr` under a multi-iteration fixpoint (catching outer linear double-consumption `E0549` and `mut` aliasing `E0510`), and guards must-consume element types against early-exit leaks (`E0625`).
-      - Map comprehension `[in(let [ref] pat, source) -> key: value]` allocates a fresh `new [K: V]` (with `0 <= Len<out> <= Len<source>`, last-write-wins on duplicate keys, `E0328` key eligibility, `E0625` rejecting must-consume keys or values, and `E0720` forbidding uninspected fallible entries).
-  - **Standard traversal combinators**: `Range::{each, each_inclusive, fold}` (`std/prim`), `Array::{each, try_each, each_indexed, build, map, filter, partition, fold, ...}` (`std/array`), `Map::{entries, map_entries, each, ...}` (`std/map`), and `Set::{filter, map, any, all, each, ...}` (`std/set`) build directly on `recur` and `in(let ...)`.
+  - **Generator `recur in(source) as [ref] pat [LoopSpec] { ... }`, `meta recur`, & container comprehensions (`[in(source) as pat -> elem]`, `[in(source) as pat -> k: v]`)**:
+    - Unified data-first `in(source) as [ref] pat [: T | |> Guard]` iterates over integer ranges (`a..b`, `a..=b`), arrays (`[]T`), `bytes`, maps (`[K: V]` yielding `(k, v)`), and sets (`Set<T>` yielding `k`) in deterministic order. All generator forms are terminating (no `recur @diverge` needed) and hold an active read-only iteration lock over `source` (`E0537` on concurrent mutation of `source`, `E0548` on containers of must-consume `linear` values). `pat` must be irrefutable (`E0345`), forbids `var`/`mut`/`^mut`/`via` anywhere inside (`E0120`), supports field-level `ref` on `SharedObject` sub-bindings alongside optional `: T` / `|> Guard` (statically verified against element facts, `E0323`), and recursively seeds element refinements and invariants (`a <= i < b`, `Byte`, `All<P>`, `KeyIn`) into the solver. `recur in` returns `()` and forbids explicit `recur(...)` jumps targeting it (`E0707`).
+    - Compile-time `meta recur in(source) as pat { ... }` unrolls over a compile-time known collection or range inside runtime blocks (binding `pat` as a compile-time constant per iteration) and inside `match` blocks (`meta recur in(Meta::sum_cases(<T>)) as c { S::[c.tag](payload) -> ... }`, alongside `meta if` arm blocks) to generate statically specialized statements or exhaustive `match` arms.
+    - Single-layer container comprehensions uniformly replace a literal's element with `in(source) as [ref] pat -> <Elem>`:
+      - Array comprehension `[in(source) as [ref] pat -> expr]` allocates a fresh `new []U` (preserving exact length proofs `SameLen<source>` / `[n]U` for arrays, `bytes`, and nonnegative integer ranges), checks `expr` under a multi-iteration fixpoint (catching outer linear double-consumption `E0549` and `mut` aliasing `E0510`), and guards must-consume element types against early-exit leaks (`E0625`).
+      - Map comprehension `[in(source) as [ref] pat -> key: value]` allocates a fresh `new [K: V]` (with `0 <= Len<out> <= Len<source>`, last-write-wins on duplicate keys, `E0328` key eligibility, `E0625` rejecting must-consume keys or values, and `E0720` forbidding uninspected fallible entries).
+  - **Standard traversal combinators**: `Range::{each, each_inclusive, fold}` (`std/prim`), `Array::{each, try_each, each_indexed, build, map, filter, partition, fold, ...}` (`std/array`), `Map::{entries, map_entries, each, ...}` (`std/map`), and `Set::{filter, map, any, all, each, ...}` (`std/set`) build directly on `recur` and `in(...) as ...`.
 - **Control Transfers (`E0707`)**: `return [expr]` exits the innermost enclosing `fn` or `\... ->` closure (`return` ≡ `return ()`; escaping a `defer` or nested `ctl`-handling `with` boundary fails `E0707`, while top-level `return`/`?` under a function-level statement `with ctl` completes the innermost enclosing top-level `with ctl` boundary).
 
 ```ebnf
@@ -1461,7 +1460,7 @@ IfExpr          ::= [ "meta" ] "if" ConditionChain Block
 ConditionChain  ::= ConditionItem { "&&" ConditionItem }
 ConditionItem   ::= "let" [ "mut" | "ref" | "^mut" | "via" ] UnmodifiedPattern "=" Expression
                   | Expression
-RecurInExpr     ::= "recur" InLetClause [ LoopSpec ] Block
+RecurInExpr     ::= [ "meta" ] "recur" InGenClause [ LoopSpec ] Block
 RecurLoopExpr   ::= "recur" [ "@diverge" ] [ RecurInitList ] [ LoopSpec ] Block [ "else" Block ]
 RecurInitList   ::= RecurInit { "," RecurInit } [ "," ]
 RecurInit       ::= [ "mut" | "ref" | "^mut" ] RecurArgExpr "as" RecurPattern
@@ -1482,7 +1481,7 @@ ControlTransfer ::= "return" [ Expression ]
 ```ril
 pub type PortNum = 1..=65535
 
-fn validate(header: ?str, raw_port: int, check: fn(str) -> !<(), str>) -> new !<(str, PortNum), str> {
+fn validate(header: ?str, raw_port: int, check: fn(str) -> !<(), str>) -> !<(str, PortNum), str> {
     let Some(str["Bearer ", ..token]) = header else { return Err("missing bearer") }
     if !in(raw_port, 1..=65535) { return Err("invalid port") }
     let Ok() = check(token) else { return Err("invalid token") }
@@ -1520,7 +1519,7 @@ fn classify_packet(raw: str) -> str {
     }
 }
 
-fn check_idx(a: [n]int, raw: int) -> new ?(0..n) {
+fn check_idx(a: [n]int, raw: int) -> ?(0..n) {
     let n_rt = len(a)                              -- Bridge erased 0-quantity 'n' to Stable runtime value
     if !in(raw, 0..n_rt) { return None }           -- Runtime range check narrows statically
     Some(raw)
@@ -1578,6 +1577,8 @@ GuardMatchBlock      ::= "{" [ GuardArm { Separator GuardArm } [ Separator ] ] "
 GuardArm             ::= "_" "->" ( Expression | ControlTransfer )
                        | ConditionChain "->" ( Expression | ControlTransfer )
 MatchArm             ::= [ "|" ] Pattern [ "if" Expression ] "->" ( Expression | ControlTransfer )
+                       | "meta" "recur" InGenClause "{" [ MatchArm { Separator MatchArm } [ Separator ] ] "}"
+                       | "meta" "if" ConditionChain "{" [ MatchArm { Separator MatchArm } [ Separator ] ] "}" [ "else" "{" [ MatchArm { Separator MatchArm } [ Separator ] ] "}" ]
 Pattern              ::= OrPattern
 OrPattern            ::= SinglePattern { "|" SinglePattern }
 UnmodifiedPattern    ::= UnmodifiedSingle { "|" UnmodifiedSingle }
@@ -1624,12 +1625,12 @@ RangePattern         ::= BitwiseOrExpr ( ".." | "..=" ) [ BitwiseOrExpr ]
 
 ### Flow-Sensitive Type Narrowing
 
-Conditions using `== None`, `!= None`, `!`, `&&`, `||`, `let`-chains (`if let Some(a) = x && a > 0 && let Ok(b) = f(a)`), `in(x, target)` (or `x |> in(target)`), singleton `bool` return predicates (`-> In<k, m>`, `-> (expr)`), and early-exit `if` / `recur` / guard `match` checks narrow `?T` bindings, field paths, closed type-set domains (`meta if in(<T>, <Orderable>)`), and numeric/length/membership facts in-place across subsequent guarded paths:
+Conditions using `== None`, `!= None`, `!`, `&&`, `||`, `let`-chains (`if let Some(a) = x && a > 0 && let Ok(b) = f(a)`), `in(x, target)` (or `x |> in(target)`), singleton `bool` return predicates (`-> in(k, m)`, `-> (expr)`), and early-exit `if` / `recur` / guard `match` checks narrow `?T` bindings, field paths, closed type-set domains (`meta if in(<T>, <Orderable>)`), and numeric/length/membership facts in-place across subsequent guarded paths:
 
 ```ril
 type Cell = .{ var val: ?int }
 
-fn check_narrowing(mut cell: Cell, via hook: fn() & -> (), eff_cb: fn() @ -> (), nested: ??int) -> int {
+fn check_narrowing(mut cell: Cell, hook: fn() &.. -> (), eff_cb: fn() @.. -> (), nested: ??int) -> int {
     var local: ?int = Some(10)
     if local == None {
         -- if local != None { return 0 }        -- Error [E0311]: contradictory 'None' narrowing
@@ -1644,11 +1645,11 @@ fn check_narrowing(mut cell: Cell, via hook: fn() & -> (), eff_cb: fn() @ -> (),
     }
     if cell.val != None {
         hook()
-        -- let _ = cell.val + 1                 -- Error [E0533]: open-state '&' call may alias live 'cell.val'
+        -- let _ = cell.val + 1                 -- Error [E0533]: open-state '&..' call may alias live 'cell.val'
     }
     if cell.val != None {
         eff_cb()
-        -- let _ = cell.val + 1                 -- Error [E0533]: open-effect '@' call may invoke stateful handler
+        -- let _ = cell.val + 1                 -- Error [E0533]: open-effect '@..' call may invoke stateful handler
     }
     let snap = clone(ref cell)
     cell.val = None
@@ -1659,7 +1660,7 @@ fn check_narrowing(mut cell: Cell, via hook: fn() & -> (), eff_cb: fn() @ -> (),
 - **Optional unwrapping**: `x != None` (or `!(x == None)`) narrows `x: ?T` by one optional layer to `T`; `if x == None { return ... }` narrows subsequent sequential flow to `T`.
 - **Contradictory test (`E0311`)**: Testing `== None` or `!= None` when disjoint from the active optional state of a single-layer `?T` fails `E0311: ContradictoryNarrowingError` (nested `??T` unwraps one layer at a time).
 - **Write invalidation (`E0310`)**: Immutable `let` paths through immutable fields narrow without depth limit. Reassigning `var`, writing an overlapping mutable path, or calling an `@Eff` whose enclosing `with` arm writes that path invalidates the narrowing (`E0310: InvalidatedNarrowingAccessError`).
-- **Unknown alias / handler hazard (`E0533`)**: Across an open-state (`&`, `@&`), open-effect (`@`), or unhandled `@Eff` / `ctl` call—or a `^mut` write not proved disjoint from a live path (`ref` does not prove independence; `clone` into `let` does)—reading the prior live narrowing fails `E0533: AliasedNarrowingHazardError`. An uncaptured local `var x: ?T` preserves its narrowing across one-shot `ctl` suspension, whereas captured `var` and live `mut`/`ref`/`^mut` paths invalidate (`E0310` / `E0533`).
+- **Unknown alias / handler hazard (`E0533`)**: Across an open-state (`&..`, `@&`), open-effect (`@..`), or unhandled `@Eff` / `@ctl` call—or a `^mut` write not proved disjoint from a live path (`ref` does not prove independence; `clone` into `let` does)—reading the prior live narrowing fails `E0533: AliasedNarrowingHazardError`. An uncaptured local `var x: ?T` preserves its narrowing across one-shot `@ctl` suspension, whereas captured `var` and live `mut`/`ref`/`^mut` paths invalidate (`E0310` / `E0533`).
 - **Solver fact seeding (`E0361`, `E0362`, `E0323`)**: Control-flow guards (`if`, `let`-chains, `match` / guard-`match` arms with fallthrough negation, `recur` range cursors, singleton `bool` returns, `in(k, c)`, `m?[k] != None`, slice length conservation, and nominal/refinement invariants) seed facts into the static proof environment ([Static Refinements, Termination, and Static Proof Guarantees](#static-refinements-termination-and-static-proof-guarantees)).
 - **Collection & mutation transfer**: Built-in collection transfer tracks length increments (append/insert), length & `All` preservation (element write, swap/reverse/sort, `clone`, `._`), length decrements (pop/remove), emptying (clear), and key insertion/removal. All other writes, resizing calls, active `defer` mutations before exit, and open-state/open-effect calls soundly invalidate affected facts while preserving uncaptured confined `let mut` / value `var` locals.
 - **Closure entry clearing**: Entering any closure body drops all static proof facts referencing non-`Stable` paths.
@@ -1673,12 +1674,13 @@ fn check_narrowing(mut cell: Cell, via hook: fn() & -> (), eff_cb: fn() @ -> (),
 | Declaration form | Syntax | Phase | Effects & state |
 | :--- | :--- | :--- | :--- |
 | Ordinary `fn` | `fn f(...) [@Eff] [&State] -> T { ... }` | Runtime (dual-phase core ops in static eval) | Explicit `@Eff` & minimal `&State` (`E0510`, `E0529`, `E0612`, `E0626`) |
+| Scoped handler `with fn` | `with fn f(...) [@Eff] [@with(E1, ...)] -> [mode] T { ... }` | Runtime (invoked strictly via `with f(...) [as pat]`) | Installs `@with(...)` handlers and optional scoped capability for the remainder of the caller's block |
 | Compile-time `meta fn` | `meta fn f(...) -> T { ... }` | Static (entered from runtime via `meta expr`) | Pure only (`E0813`); type-value/callable/resource-free (`E0812`, `E0816`) |
 | Type function | `type F = \... -> ...` | Static (erased, zero runtime cost) | Pure only (`E0335`); returns `Type<U>` or erased scalar (`int`, `bool`, `str`, `bytes`) |
 | Built-in bodyless `fn` | Bodyless `fn` in `std/*` stdlib `.ril` | Per built-in specification | Must match registered primitive identity & signature (`E0902`, `E0909`) |
 
 ```ebnf
-FunctionDecl         ::= { MetaAttr } [ Visibility ] "fn" ValueName [ GenericParams ]
+FunctionDecl         ::= { MetaAttr } [ Visibility ] [ "with" ] "fn" ValueName [ GenericParams ]
                          "(" [ ParameterList ] ")" ReturnSpec
                          [ SignatureWhereClause ] [ Block ]
 SignatureWhereClause ::= "where" SignatureWhereList
@@ -1697,10 +1699,13 @@ ParameterMode        ::= "mut" | "^mut" | "ref" | "new" | "via"
 ReturnSpec           ::= [ EffectAnnot ] [ StateAnnot ] "->" ReturnType
 StaticProof          ::= "|>" RefinementPred
 ReturnType           ::= [ ReturnMode ] TypeExpression
-ReturnMode           ::= "new"
-                       | "infer"
-                       | ( "ref" | "^mut" ) "(" ReturnSources ")"
+ReturnMode           ::= "new" [ "(" ReturnDependencyList ")" ]
+                       | "via"
+                       | "mut"
+                       | ( "ref" | "^mut" ) [ "(" ReturnSources ")" ]
 ReturnSources        ::= ValueName { "|" ValueName }
+ReturnDependencyList ::= ReturnDependency { "," ReturnDependency } [ "," ]
+ReturnDependency     ::= [ "ref" | "^mut" ] QualifiedName
 ```
 
 #### Dual-Tier Where Invariants
@@ -1766,7 +1771,7 @@ Parameters forbid `var` (`E0403`; copy into a local `var` if slot replacement is
 | `x: T` | `expr` or `\|>` | Deeply immutable snapshot or value copy (`E0535` on live writer) |
 | `ref x: T` | `ref expr` or `\|> ref` | Call-scoped read-only access to a shared-object source (`E0401` on value type `T`) |
 | `mut x: T` | `mut path` or `\|> mut` | Call-scoped write access (accepts `mut` or `^mut` paths); requires reachable write (`E0527`) and source-overlap checks (`E0523`, `E0524`), and grants no retained writer |
-| `^mut x: T` | `^mut path` or `\|> ^mut` | Shared writable binding; requires reachable retention beyond call scope (`E0527`; `&^mut` beyond root return) |
+| `^mut x: T` | `^mut path` or `\|> ^mut` | Shared writable binding; requires reachable retention beyond call scope (`E0527`; `-> new(^mut x)` or `-> ^mut(x)` on return) |
 | `new x: T` | `expr` or `\|>` | Receives an unbound `new`-qualified `SharedObject` (`E0548` on an already-bound source or when a non-`via` `-> new` callee would erase `expr`'s contained existing sources; `E0411` on value types). Inside the callee, `x` is directly readable and writable (`x.field = ...`) and promotes back to `new` at function exit |
 | `via x: T` | Mode-dependent | Instantiates static mode template from caller's supplied mode |
 
@@ -1823,9 +1828,9 @@ test_defaults()
 ```
 
 - **Permitted default modes (`E0404`)**: Plain, `ref`, and `meta` parameters on `FunctionDecl`, `MetaFnDecl`, and `AnonFnExpr` may declare `= default_expr`; defaults on `mut`, `^mut`, `new`, or `via` parameters fail `E0404`.
-- **Default scope & purity (`E0408`, `E0409`, `E0910`, `E0510`)**:
+- **Default scope & purity (`E0408`, `E0409`, `E0910`)**:
   - Defaults may reference earlier plain immutable or `meta` parameters (`ref b: T = a` may also alias an earlier `ref a: T`). Self/forward references fail `E0408`; `@Eff`, reading live `ref` fields, referencing `mut`/`^mut`/`new` parameters, or mutable state fails `E0409`.
-  - Exported callables require referenced module bindings to satisfy `E0910`; publishing a default closure capturing an earlier parameter charges `&capture` at the caller (`E0510`).
+  - Exported callables require referenced module bindings to satisfy `E0910`.
 - **Evaluation & binding (`E0325`, `E0339`, `E0314`, `E0338`)**: Explicit arguments evaluate left-to-right in written order, then omitted defaults in parameter order.
   - Positional arguments bind the next unbound parameter; `label: expr` binds `label` (`E0339` unknown, `E0325` duplicate, `E0314` missing required, `E0338` non-callable).
 - **`CallableType` boundary (`E0314`)**: `CallableType` carries optional parameter labels by position and strips default expressions (`E0314` when omitted through a `CallableType` value).
@@ -1834,11 +1839,12 @@ test_defaults()
 
 | Return form | Meaning & static check |
 | :--- | :--- |
-| `-> T` | Value type, `meta fn` snapshot, or existing deeply immutable `SharedObject` snapshot (`E0544` if all normal return paths of a named `fn` produce a `new`-qualified `SharedObject`; `E0528`/`E0535` if live or writable) |
-| `-> new T` | `new`-qualified root with no independent surviving aliases into `new` subgraphs (`E0546`); target selects modes for `new` subgraphs while preserving contained existing sources |
+| `-> T` | Value type, non-writable composite (`!Writable`), `meta fn` snapshot, or existing deeply immutable writable snapshot (`E0544` if all normal return paths of a named `fn` produce a `new`-qualified writable `SharedObject`; `E0528`/`E0535` if live or writable) |
+| `-> new T` | `new`-qualified writable root with no independent surviving aliases into `new` subgraphs (`E0546` if `T` is non-writable or non-fresh); target selects modes for `new` subgraphs |
+| `-> new(x, ref y, ^mut z) T` | `new`-qualified writable root recording contained existing live read-only (`ref y`) and shared writable (`^mut z`) object sources; plain immutable `let` parameters may be omitted while the compiler still tracks their provenance in summaries |
 | `-> ref(x \| y) T` | Read-only view rooted in formal `x` or `y`'s call-entry graph (`E0545` on local or temporary sum-subset wrapper) |
-| `-> ^mut(x \| y) T` | Shared writable result rooted in `^mut` formal `x` or `y`'s call-entry graph (`E0545` on call-scoped `mut`; needs no duplicate `&^mut`, `E0529`) |
-| `&return(x, ref y, ^mut z)` | Records contained existing live read-only (`ref y`) and shared writable (`^mut z`) object sources; plain immutable `let` parameters may be omitted while the compiler still tracks their provenance in summaries |
+| `-> ^mut(x \| y) T` | Shared writable result rooted in `^mut` formal `x` or `y`'s call-entry graph (`E0545` on call-scoped `mut`) |
+| `-> via T` | Mode- and provenance-forwarding return of a `via`-parameterized callable (`E0412` without an enclosing `via` parameter) |
 
 **1. Root returns (`ref(...)` and `-> new`)**:
 
@@ -1871,19 +1877,19 @@ fn test_returns() -> () {
 test_returns()
 ```
 
-**2. Contained existing sources (`&return(...)`)**:
+**2. Contained existing sources (`-> new(...)`)**:
 
 ```ril
 type Cell = .{ var value: int }
 type Shelf = .{ mut rows: [^mut]Cell }
 type HasRows = \s: Shelf -> Len<s.rows> > 0
 
-fn shared_shelf(^mut cell: Cell) &^mut &return(^mut cell) -> new Shelf |> HasRows {
+fn shared_shelf(^mut cell: Cell) -> new(^mut cell) Shelf |> HasRows {
     Shelf.{ rows: [^mut cell] }
 }
-fn wrap_snapshot(cell: Cell) &return(cell) -> new [1]Cell { [cell] }
-fn wrap_view(ref cell: Cell) &return(ref cell) -> new [ref]Cell { [cell] }
-fn wrap_option(cell: Cell) &return(cell) -> new ?Cell { Some(cell) }
+fn wrap_snapshot(cell: Cell) -> new(cell) [1]Cell { [cell] }
+fn wrap_view(ref cell: Cell) -> new(ref cell) [ref]Cell { [cell] }
+fn wrap_option(cell: Cell) -> ?Cell { Some(cell) }
 fn id_new(new xs: []Cell) -> new []Cell { xs }
 
 fn test_contained_sources() -> () {
@@ -1897,8 +1903,8 @@ fn test_contained_sources() -> () {
     copied[0].value += 1
     let _: bool = snapshot.value == 5 && len(id_new([Cell.{ value: 9 }])) == 1 && copied[0].value == 6
 }
-fn read_wrapped(cell: Cell) -> new ?int {
-    let payload = wrap_option(cell)?         -- Existing immutable payload, despite the new Some wrapper
+fn read_wrapped(cell: Cell) -> ?int {
+    let payload = wrap_option(cell)?         -- Existing immutable payload inside '?Cell'
     Some(payload.value)
 }
 test_contained_sources()
@@ -1908,11 +1914,11 @@ test_contained_sources()
 
 ```ril
 -- Rejected root and contained-source returns:
--- fn bad_wrap_ref(ref n: Node) -> new [ref]Node { [n] }              -- Error [E0510]: missing '&return(ref n)'
+-- fn bad_wrap_ref(ref n: Node) -> new [ref]Node { [n] }              -- Error [E0510]: missing '-> new(ref n)'
 -- fn bad_src(mut a: Node) -> ^mut(a) Node { a.val += 1; a }          -- Error [E0545] / [E0528]
 -- fn bad_new(ref a: Node) -> new Node { a }                          -- Error [E0546]: 'ref' is not 'new'-qualified
 -- type WrongShelf = .{ mut rows: [mut]Cell }
--- fn bad_shelf(^mut c: Cell) &^mut &return(^mut c) -> new WrongShelf { WrongShelf.{ rows: [^mut c] } } -- Error [E0357]
+-- fn bad_shelf(^mut c: Cell) -> new(^mut c) WrongShelf { WrongShelf.{ rows: [^mut c] } } -- Error [E0357]
 -- let frozen = shared_shelf(^mut cell)                               -- Error [E0535]: surviving outside writer
 -- let mut bad_view: [mut]Cell = wrap_view(ref cell)                  -- Error [E0522]: existing read-only element
 -- let _ = id_new(wrap_snapshot(snapshot))                            -- Error [E0548]: non-'via' '-> new' rejects contained sources
@@ -1921,10 +1927,10 @@ test_contained_sources()
 ```
 
 - **Contained existing sources (`E0510`, `E0522`, `E0545`)**:
-  - Named definitions must declare every contained existing live (`ref y`) and shared writable (`^mut z`) object source in `&return(...)` (`E0510` if omitted).
-  - Plain deeply immutable `let` parameters may be omitted from `&return(...)` (explicit `&return(x)` remains valid if `x` is actually contained): direct calls still forbid retargeting existing elements to writable modes (`E0522`/`E0520`), while indirect `fn(...) -> new R` returns mark an opaque fresh root allowing outer container mutation (`let mut xs: []T = f()`) without escalating inner elements (`let mut xs: [mut]T = f()`, `E0522`).
-  - `&return(x)` requires a deeply immutable source (`E0545`); value copies and plain `-> T` returns need no `&return(...)`.
-- **`new` parameter forwarding (`E0548`)**: A non-`via` `new x: T` parameter cannot supply existing-source boundaries to a `-> new R` result (`E0548` at call sites when `x` carries contained existing sources). Forward arbitrary contained sources with `fn f<T>(via x: T) -> infer R`.
+  - Named definitions must declare every contained existing live (`ref y`) and shared writable (`^mut z`) object source inside `-> new(...)` (`E0510` if omitted).
+  - Plain deeply immutable `let` parameters may be omitted from `-> new(...)` (explicit `-> new(x)` remains valid if `x` is actually contained): direct calls still forbid retargeting existing elements to writable modes (`E0522`/`E0520`), while indirect `fn(...) -> new R` returns mark an opaque fresh root allowing outer container mutation (`let mut xs: []T = f()`) without escalating inner elements (`let mut xs: [mut]T = f()`, `E0522`).
+  - `-> new(x)` requires a deeply immutable source (`E0545`); value copies and plain `-> T` returns need no `-> new(...)`.
+- **`new` parameter forwarding (`E0548`)**: A non-`via` `new x: T` parameter cannot supply existing-source boundaries to a `-> new R` result (`E0548` at call sites when `x` carries contained existing sources). Forward arbitrary contained sources with `fn f<T>(via x: T) -> via R`.
 - **Deep source tracking (`E0546`, `E0528`)**: Sources are tracked through arbitrary nesting, cycles, and aliases; projection, pattern decomposition, `._`, `?`, and sum re-wrapping preserve the selected subgraph's qualification.
   - An outside path back into a `new` subgraph invalidates `new` qualification (`E0546`); escalating authority on a returned existing source fails `E0528`.
 
@@ -1933,18 +1939,19 @@ test_contained_sources()
 #### Mandatory Signature Inference and Completion
 
 The compiler infers complete effects and provenance for every callable body:
-- **Named `fn` definitions**: Spell exact unhandled `@Eff` (`E0612`, unused `@Eff` fails `E0626`), minimal state/provenance clauses (`&^mut`, `&capture`, `&up(...)`, `&return(...)` — `E0510` missing, `E0529` excessive), and exact return modes (`-> new T`, `-> ref(x) T`, `-> ^mut(x) T` — `E0544`/`E0528`/`E0546`) unless encapsulated by `via`/`infer`. Named `fn`s returning a `new` `SharedObject` declare `-> new T` (`E0544`).
-- **Form separation (`E0538`)**: `&up` and `&up(ref)` appear on `CallableType`; `&up(mut)` and `&up(^mut)` appear only on record `fn` method fields (desugaring to `mut`/`^mut` field storage plus `&up`); concrete `&up(x)` appears only on local named `fn`s (`E0538`).
+- **Named `fn` definitions**: Spell exact unhandled `@Eff` (`E0612`, unused `@Eff` fails `E0626`), minimal state clauses (`&up(...)`, `&no(up)`, `&detach(...)` — `E0510` missing, `E0529` excessive), and exact return modes/provenance (`-> new T`, `-> new(...) T`, `-> ref(x) T`, `-> ^mut(x) T` — `E0544`/`E0528`/`E0546`) unless encapsulated by `via`. Named `fn`s returning a `new` writable `SharedObject` declare `-> new T` (`E0544`).
+- **Form separation (`E0538`)**: `&up`, `&up(ref)`, `&up(mut)`, and `&up(^mut)` appear on `CallableType` (record `fn` method fields place `ref`/`mut`/`^mut` on the left instead of `&up(...)`, `E0538`); concrete `&up(x)` appears only on local named `fn`s (`E0538`).
 - **Anonymous closures (`\... -> ...`)**: Infer their exact callable signature. Closures cannot capture linear `Ctl<...>` continuations (`E0625`). Written `@Eff` / `&State` / `: Type` annotations constrain inference.
+- **One-shot `linear fn`**: Prefixing a `CallableType` with contextual `linear` (`linear fn(...) ... -> ...`) marks a callable parameter or value as invoked **at most once** (enforced at call sites and enabling safe consumption of outer linear values inside inline callbacks such as `Sys::Buf::split_mut` or `Array::split_mut`).
 
 #### Closed, Open, and Polymorphic Effect and State Sets
 
-- **Closed vs. open bounds (`E0547`, `E0616`)**: Omitted sets are closed empty (`@()` denotes the empty effect row in generic arguments). `@` (any effects, including `ctl`; combine with `@no(ctl)` for direct-only effects forbidding `ctl`, `E0616`), `&`, and `@&` open compiler-tracked bounds on `CallableType` in parameters, record fields, and collection elements (`E0547` on `EffectOpDecl`, outer arrows of named definitions, or local `where` functions capturing open-effect callables via `&up(...)`).
-- **Call-site propagation & local discharge (`E0534`)**: Named functions taking open-effect callback parameters propagate invoked callback effects automatically at each call site without repeating `@` on the outer arrow, while effects handled locally inside the body (`fn f(cb: fn() @Clock @ -> T) -> T`) are discharged from the caller. Such functions require direct application (`E0534` as first-class values; wrap in a closure or use `<@E>` instead).
+- **Closed vs. open bounds (`E0547`, `E0616`)**: Omitted sets are closed empty (`@()` denotes the empty effect row in generic arguments). `@..` (any effects, including `@ctl`; combine with `@no(ctl)` for direct-only effects forbidding `@ctl`, `E0616`), `&..` (open state/provenance), and `@&` (open both effects and state; `@&..` fails `E0120`) open compiler-tracked bounds on `CallableType` in parameters, record fields, and collection elements (`E0547` on `EffectOpDecl`, outer arrows of named definitions, or local `where` functions capturing open-effect callables via `&up(...)`). Open `&..`/`@&` (and `&up(mut)`) callback parameters are automatically mode-polymorphic; writing `via` on them fails `E0550`.
+- **Call-site propagation & local discharge (`E0534`)**: Named functions taking open-effect callback parameters propagate invoked callback effects automatically at each call site without repeating `@..` on the outer arrow, while effects handled locally inside the body (`fn f(cb: fn() @Clock @.. -> T) -> T`) are discharged from the caller. Such functions require direct application (`E0534` as first-class values; wrap in a closure or use `<@E>` instead).
 
-When multiple callbacks, stored types, first-class higher-order values, or `eff` declarations must share or return the same polymorphic effect row, declare an explicit flat idempotent effect row parameter `<@E>` (and combine with `@no(ctl)` for direct-only rows): `@` is syntactic sugar for an anonymous `<@E>`. Underlying effects, state obligations, and provenance remain tracked through bindings, records, collections, and module interfaces and are charged at every call site.
+When multiple callbacks, stored types, first-class higher-order values, or `eff` declarations must share or return the same polymorphic effect row, declare an explicit flat idempotent effect row parameter `<@E>` (and combine with `@no(ctl)` for direct-only rows): `@..` is syntactic sugar for an anonymous `<@E>`. Underlying effects, state obligations, and provenance remain tracked through bindings, records, collections, and module interfaces and are charged at every call site.
 
-Access modes remain orthogonal to `@`/`&`/`@&`: immutable fields/bindings forbid `&up` (`E0535`) while admitting any `@Eff`; mutable `&up` closures require `mut`/`^mut`/`M`/`via` storage; linear `Ctl<...>` continuations are mode-free (`E0402`/`E0532`) and live in plain mode-free bindings, records, sums, arrays, and maps (`[]Ctl<...>`, `[K: Ctl<...>]`, `.{ k: Ctl<...> }`).
+Access modes remain orthogonal to `@..`/`&..`/`@&`: immutable fields/bindings forbid `&up` (`E0535`) while admitting any `@Eff`; mutable `&up` closures require `mut`/`^mut`/`M`/`via` storage; linear `Ctl<...>` continuations are mode-free (`E0402`/`E0532`) and live in plain mode-free bindings, records, sums, arrays, and maps (`[]Ctl<...>`, `[K: Ctl<...>]`, `.{ k: Ctl<...> }`).
 
 ```ril
 type PureFn   = fn(int) -> int             -- Closed empty effects, closed pure state
@@ -1952,16 +1959,16 @@ type IoFn     = fn(str) @io -> ()          -- Closed {io}, closed pure state
 type ReadObs  = fn() &up(ref) -> int       -- Pure effects, read-only closure env (invocable via ref)
 type MutStep  = fn() &up -> int            -- Pure effects, mutable closure env (requires mut/^mut path)
 type ContStep = Ctl<fn(int) -> str>        -- Linear must-consume delimited continuation from 'with @ctl'
-type AnyEff   = fn() @ -> ()               -- Open effect set (may include ctl), closed pure state
-type DirectCb = fn() @ @no(ctl) -> ()      -- Open direct-only effect set (forbids ctl), closed pure state
-type AnyState = fn() & -> ()               -- Closed empty effects, open state/provenance
+type AnyEff   = fn() @.. -> ()             -- Open effect set (may include ctl), closed pure state
+type DirectCb = fn() @.. @no(ctl) -> ()    -- Open direct-only effect set (forbids ctl), closed pure state
+type AnyState = fn() &.. -> ()             -- Closed empty effects, open state/provenance
 type AnyCall  = fn() @& -> ()              -- Open effects and open state/provenance
 
--- Open '@&' tracks underlying effects & state across calls without repeating '@' on the outer arrow:
-fn call_open(via f: fn() @& -> int) -> int { f() }
+-- Open '@&' tracks underlying effects, state, and callable mode without repeating '@..' or 'via':
+fn call_open(f: fn() @& -> int) -> int { f() }
 
 -- Explicit effect row variable '<@E>' correlates multiple callbacks and returned closures:
-fn compose<A, B, C, @E>(f: fn(A) @E -> B, g: fn(B) @E -> C) &capture -> fn(A) @E -> C {
+fn compose<A, B, C, @E>(f: fn(A) @E -> B, g: fn(B) @E -> C) -> fn(A) @E -> C {
     \x -> g(f(x))
 }
 
@@ -1981,12 +1988,12 @@ test_callables()
 | `@io` | Closed `{io}` | Closed pure |
 | `&up(ref)` | Closed empty | Read-only closure env (invoked via `ref`; pure callables matching `&up(ref)` stay immutable) |
 | `&up` | Closed empty | Mutable/abstract closure env (requires `mut`/`^mut` path, `E0520`) |
-| `Ctl<fn(...) -> ...>` | Closed empty on `fn` | Mode-free `sub`-sealed linear must-consume one-shot continuation handle from `with @ctl` (`std/ctl`: `pub linear type Ctl<F \|> Sig>(sub F)`, re-exported in prelude with `Ctl::Sig`; admits only mode-free 0- or 1-parameter callables; `E0625` if unconsumed; discharged by `Ctl::resume(k, ...)` or `Ctl::unwind(k)`; direct `k(...)` fails `E0338`; forbids `mut`/`ref`/`^mut`/`new`/`var`, `clone`, `derive`, `==`, and closure capture) |
-| `@` | Open effect set (tracked & charged at call; sugar for anonymous `<@E>`) | Closed pure (live narrowings still reject handler writes, `E0533`) |
-| `@ @no(ctl)` | Open direct-only effect set (forbids `ctl`, `E0616`) | Closed pure |
-| `@E` | Polymorphic flat idempotent effect row parameter (`<@E>`; combine with `@no(ctl)` to forbid `ctl`) | Closed pure (combinable with `&...`) |
-| `&` | Closed empty | Open state/provenance set (tracked & charged at call; orthogonal to access mode) |
-| `@&` | Open effect set (tracked & charged at call) | Open state/provenance set (tracked & charged at call; orthogonal to access mode) |
+| `Ctl<fn(...) -> ...>` | Closed empty on `fn` | Mode-free `sub`-sealed linear must-consume one-shot continuation handle from `with @ctl` (`std/ctl`: `meta(Meta::NoBorrow, Meta::Opaque) pub linear type Ctl<F \|> Sig> sub (F)`, re-exported in prelude with `Ctl::Sig`; admits only mode-free 0- or 1-parameter callables; `E0625` if unconsumed; discharged by `Ctl::resume(k, ...)` or `Ctl::unwind(k)`; direct `k(...)` fails `E0338`; forbids `mut`/`ref`/`^mut`/`new`/`var`, `clone`, `derive`, `==`, and closure capture) |
+| `@..` | Open effect set (tracked & charged at call; sugar for anonymous `<@E>`) | Closed pure (live narrowings still reject handler writes, `E0533`) |
+| `@.. @no(ctl)` | Open direct-only effect set (forbids `@ctl`, `E0616`) | Closed pure |
+| `@E` | Polymorphic flat idempotent effect row parameter (`<@E>`; combine with `@no(ctl)` to forbid `@ctl`) | Closed pure (combinable with `&...`) |
+| `&..` | Closed empty | Open state/provenance set (tracked & charged at call; automatically mode-polymorphic on callback params) |
+| `@&` | Open effect set (tracked & charged at call) | Open state/provenance set (tracked & charged at call; automatically mode-polymorphic on callback params) |
 
 #### Callable Compatibility
 
@@ -2003,7 +2010,7 @@ fn run_step(mut f: Step) -> int { f() }   -- OK: '&up' invoked through 'mut' pat
 -- Rejected callable signatures and conversions:
 -- fn bad_step(ref f: Step) -> int { f() }     -- Error [E0520]: '&up' requires 'mut' or '^mut' callable path
 -- pub fn len(x: int) -> int                   -- Error [E0909]: built-in signature mismatch in prelude
--- fn bad_open() @ -> () {}                    -- Error [E0547]: named definitions cannot declare bare '@' or '&' on their outer arrow
+-- fn bad_open() @.. -> () {}                  -- Error [E0547]: named definitions cannot declare '@..' or '&..' on their outer arrow
 -- fn bad_ret(ref a: []int) -> []int { a }     -- Error [E0544]: missing 'ref(a)' return mode annotation
 -- fn bad_new_omit() -> []int { [1, 2] }       -- Error [E0544]: missing 'new' return mode annotation
 -- let pure_cb: fn() -> () = \-> Io::println("hi") -- Error [E0534]: '@Io::Console' incompatible with pure 'fn() -> ()'
@@ -2013,25 +2020,25 @@ fn run_step(mut f: Step) -> int { f() }   -- OK: '&up' invoked through 'mut' pat
 
 Under `MatchCallable`, a callable of actual signature $C_{\text{act}}$ matches expected `CallableType` $C_{\text{exp}}$ (`E0534` on signature/return-mode mismatch, `E0407` on parameter mode mismatch, `E0616` on `ctl` effect into `@no(ctl)`) iff:
 1. **Types & modes**: Parameter count matches (`E0314`), parameter types are contravariant, return type is covariant, concrete parameter modes match (`E0407`; `mut`/`^mut` definitions still satisfy `E0527`), and return modes/sources satisfy $C_{\text{exp}}$ (`E0534`; a caller's plain `-> T` target may receive a freezable `-> new T` result).
-2. **Effects**: Every effect in $C_{\text{act}}$ appears in $C_{\text{exp}}$ (after transparent expansion of `eff Alias = A + B` aliases, unification into an effect row parameter `<@E>`, or open `@` / `@&`, subject to `@no(...)` exclusions).
-3. **State & captures**: Every non-pure state/capture obligation in $C_{\text{act}}$ is permitted by $C_{\text{exp}}$ (`&` / `@&` opens state obligations):
+2. **Effects**: Every effect in $C_{\text{act}}$ appears in $C_{\text{exp}}$ (after transparent expansion of `eff Alias = A + B` aliases, unification into an effect row parameter `<@E>`, or open `@..` / `@&`, subject to `@no(...)` exclusions).
+3. **State & captures**: Every non-pure state/capture obligation in $C_{\text{act}}$ is permitted by $C_{\text{exp}}$ (`&..` / `@&` opens state obligations):
    - `&no(up)` marks strictly zero-capture callables (no outer runtime local captures, lowered directly to bare C function pointers in `use c`); `&detach` marks thread/fiber-detached callables capturing only immutable `Portable` static/GC values with no stateful outer effect handlers (`&no(up) <: &detach <: fn()`, both `Portable` / non-thread-local); `&detach(mut)` is a parameter-only fork-join state clause (`E0538` outside direct function parameter types) admitting pairwise-disjoint `mut`/`ref`/`let` `Portable` captures (forbidding `^mut`, `ThreadLocal`, and stateful outer handlers; `&no(up) <: &detach <: &detach(mut)`, while `&detach(mut)` never coerces to plain `fn()` or `&detach`, and plain `fn()` never coerces to `&no(up)`, `&detach`, or `&detach(mut)`, `E0534`).
    - `&up(ref)` admits pure or read-only observer closures callable via `ref`.
-   - `&up` admits mutable closure environments; invoking an `&up` callable requires a `mut` or `^mut` path and exercises the callable's writable authority (`E0527`).
+   - `&up` (and `&up(mut)` / `&up(^mut)`) admits mutable closure environments; invoking an `&up` callable requires a `mut` or `^mut` path and exercises the callable's writable authority (`E0527`).
    - `Ctl<F>` is covariant in its inner callable signature `F` (never matches ordinary `fn(...)`, `E0301`), with the same contravariant parameter, covariant return, effect/state bounding, and direct-root consumption rules (`Ctl::resume(k, ...)` consumes `k`, `E0549` on reuse; projected `Ctl::resume(rec.k)` fails `E0548`; direct `k(...)` fails `E0338`).
    - Pure module constants and pure immutable captures reduce to empty state; return-source relations remain checked.
 
 ```ebnf
-CallableType        ::= "fn" "(" [ ParameterTypeList ] ")" [ CallableAnnot ] "->" ReturnType
+CallableType        ::= [ "linear" ] "fn" "(" [ ParameterTypeList ] ")" [ CallableAnnot ] "->" ReturnType
 ParameterTypeList   ::= ParameterTypeItem { "," ParameterTypeItem } [ "," ]
 ParameterTypeItem   ::= [ ParameterMode ] ( ValueName ( ":" TypeExpression { StaticProof } | StaticProof { StaticProof } ) | TypeExpression { StaticProof } )
 CallableAnnot       ::= "@&"
-                      | EffectAnnot [ "@" ] [ CallableStateAnnot ]
-                      | "@" [ CallableStateAnnot ]
+                      | EffectAnnot [ "@.." ] [ CallableStateAnnot ]
+                      | "@.." [ CallableStateAnnot ]
                       | CallableStateAnnot
-CallableStateAnnot  ::= "&" | ClosedCallableState
+CallableStateAnnot  ::= "&.." | ClosedCallableState
 ClosedCallableState ::= CallableStateClause { CallableStateClause }
-CallableStateClause ::= "&up" | "&up(" "ref" ")" | "&no(" "up" ")" | "&detach" | "&detach(" "mut" ")" | "&^mut" | "&capture" | ReturnDependencyGroup
+CallableStateClause ::= "&up" | "&up(" ( "ref" | "mut" | "^mut" ) ")" | "&no(" "up" ")" | "&detach" | "&detach(" "mut" ")"
 ```
 
 ### Anonymous Functions, Trailing Closures, and Projection Accessors
@@ -2042,14 +2049,14 @@ Anonymous closures (`\... -> ...`) and shorthand projection accessors (`\.field`
 type Dept = .{ name: str, code: (str, int) }
 type Org  = .{ title: str, dept: ?Dept }
 
-fn with_tx<T>(mut log: []str, via body: fn(mut []str) @& -> !<T, str>) -> new !<T, str> {
+fn with_tx<T>(mut log: []str, body: fn(mut []str) @& -> !<T, str>) -> !<T, str> {
     Array::push(mut log, "begin")
     let out = body(mut log)?
     Array::push(mut log, "commit")
     Ok(out)
 }
 
-fn test_closures_and_accessors() -> new !<int, str> {
+fn test_closures_and_accessors() -> !<int, str> {
     let orgs = [
         Org.{ title: "Core", dept: Some(Dept.{ name: "Infra", code: ("INF", 10) }) },
         Org.{ title: "Labs", dept: None },
@@ -2091,9 +2098,9 @@ Closures infer captures from body uses while preserving each retained source's c
 type CounterCell = .{ var value: int }
 type Step = fn() &up -> int
 
-fn make_adder(k: int) &capture -> new fn(int) -> int { \x -> x + k }
+fn make_adder(k: int) -> fn(int) -> int { \x -> x + k }
 
-fn make_counter(^mut cell: CounterCell) &capture &^mut &return(^mut cell) -> new Step {
+fn make_counter(^mut cell: CounterCell) -> new(^mut cell) Step {
     \-> {
         cell.value += 1
         cell.value
@@ -2109,7 +2116,7 @@ fn test_counter() -> () {
 test_counter()
 ```
 
-- **Factory `&capture` (`E0510`)**: Returning or storing a newly created closure (or escaping `Ctl<...>` continuation) that captures any enclosing runtime local or parameter requires `&capture` on the enclosing named `fn`. Closures never implicitly capture enclosing `with` handlers; all invoked `@Eff` effects remain in the closure's signature and dispatch dynamically on the caller's stack.
+- **Implicit pure/read-only captures & shared provenance**: Returning a closure capturing only deeply immutable values or module constants requires no extra state clause; returning a closure retaining a shared writable `^mut` or live `ref` parameter records that source in `-> new(^mut cell)` / `-> new(ref cell)` (`E0510`). Closures never implicitly capture enclosing `with` handlers; all invoked `@Eff` effects remain in the closure's signature and dispatch dynamically on the caller's stack.
 - **Local writable captures (`E0510`)**: Binding a newly created closure that captures an outer `let mut` local in writable mode into a local variable creates a second writer alongside that local and requires explicit `let ^mut` (inline non-stored callbacks such as a single `with` arm hold scoped access directly).
 - **Callable targets**: Pure immutable captures still match pure `fn(...) -> ...` targets; live `ref` observer closures match `&up(ref)`; mutable closures match `&up`. Closures cannot capture linear `Ctl<...>` continuations (`E0625`).
 
@@ -2134,7 +2141,7 @@ let _sum: int = read_id(.{ id: 1, name: "a" }) + read_id(.{ id: 2, ok: true })
 
 ### Complete Provenance and Required Annotations
 
-Access modes, sources, state clauses, captures, and effects are static judgments verified modularly across call boundaries with no runtime representation. Named functions spell their minimal `@Eff` and non-pure state/provenance clauses (`&^mut`, `&capture`, `&up(...)`, `&return(...)`); anonymous closures infer them automatically.
+Access modes, sources, state clauses, captures, and effects are static judgments verified modularly across call boundaries with no runtime representation. Named functions spell their minimal `@Eff`, state clauses (`&up(...)`, `&no(up)`, `&detach(...)`), and return provenance (`-> new(...)`, `-> ref(...)`, `-> ^mut(...)`); anonymous closures infer them automatically.
 
 ### Deep Immutability
 
@@ -2212,7 +2219,7 @@ Every declared mutable slot, writable binding, shared-authority marker, and muta
 | `var mut x` | Both reachable slot replacement and reachable writable use |
 | `let ^mut x` | Both shared writable reception and reachable writable use |
 | `var ^mut x` | Reachable slot replacement, shared writable reception, and reachable writable use |
-| `^mut p` parameter / handler binder | Surviving writable retention beyond call/arm scope (root `-> ^mut(p)`, `&return(^mut p)`, `&^mut` store, or `&capture`; mutating `p` alone without retention fails `E0527`) |
+| `^mut p` parameter / handler binder | Surviving writable retention beyond call/arm scope (root `-> ^mut(p)`, `-> new(^mut p)`, store into another parameter, or escaping closure; mutating `p` alone without retention fails `E0527`) |
 | `^mut expr` sharing marker | Target requires shared writable authority (`let ref r = ^mut src` fails `E0527`) |
 | Contextual callback `_` / `_name` | Named `fn` and standalone closures enforce `E0527` on `_`/`_name`; an `AnonFnExpr` checked directly against an expected `CallableType` (`run_hook(mut c) \mut _ -> ()`, `with Eff::op = \mut _ -> ...`) exempts `_`/`_name` |
 
@@ -2249,15 +2256,12 @@ fn bump_shelf(new s: .{ mut rows: [^mut]Node }) -> () {
     if len(ref s.rows) > 0 { s.rows[0].val += 1 } -- OK: mutates caller-surviving '^mut' constituent
 }
 let _: bool = reset_node(Node.{ val: 9 }) == 0
--- fn dup_share(^mut c: Node) &^mut -> ^mut(c) Node { c }      -- Error [E0529]
 ```
 
 - **Local Containment**: Writes and `^mut` sharing confined to non-escaping local `var` / `let mut` allocations—and writes confined to the `new` subgraphs of a `new` parameter—stay local; the function remains outwardly pure.
-- **Parameter Mutation**: Mutating a parameter is declared directly by its `mut` / `^mut` parameter mode (`E0527` requires reachable writable use on `mut` parameters).
-- **`&^mut` (`E0510`)**: Required when a `^mut` parameter (or locally allocated shared root) is retained into another parameter, escaping closure environment, or escaping non-root structure (root `-> ^mut(x) T` already accounts for its own retention).
-- **`&capture` (`E0510`)**: Required when a named `fn` returns or stores a newly created closure environment or escaping `Ctl<...>` continuation capturing any enclosing runtime local or parameter (module/`sub` constants need zero `&capture`).
-- **Contained Immutable Sources**: `&return(x)` adds no state effect and remains part of the return provenance.
-- **Minimal Annotations (`E0529: ExcessiveStateAnnotationError`)**: Named `fn` declarations must not spell `&^mut`, `&capture`, `&up(...)`, or `&return(...)` clauses not actually exercised by the body (including redundant `&^mut` alongside bare root `-> ^mut(x) T`).
+- **Parameter Mutation & Shared Retention**: Mutating a parameter is declared directly by its `mut` / `^mut` parameter mode (`E0527` requires reachable writable use on `mut` parameters and surviving retention on `^mut` parameters). Returning a container or closure retaining existing live (`ref y`) or shared writable (`^mut z`) sources records them in `-> new(ref y, ^mut z) T` (`E0510` if omitted; root `-> ^mut(x) T` already accounts for its own retention).
+- **Contained Immutable Sources**: `-> new(x)` adds no state effect and remains part of the return provenance.
+- **Minimal Annotations (`E0529: ExcessiveStateAnnotationError`)**: Named `fn` declarations must not spell `&up(...)` or `-> new(...)` provenance entries not actually exercised by the body.
 
 ### State Groups and Captured Layers
 
@@ -2292,30 +2296,24 @@ where
 let _: bool = scale_all([1, 2], 4) == [7, 10]
 ```
 
-- **Local capture forms (`&up(...)`, `E0538`, `E0529`)**: List captured outer live bindings with their mode: `&up(limit)` (`var` read), `&up(var acc)` (`var` reassignment), `&up(ref view)`, `&up(mut buf)`, `&up(^mut shared)`. Empty `&up()`/`&return()` or malformed groups fail `E0538`; unused items or pure immutable outer `let` bindings in `&up(...)` fail `E0529`. Returning or storing a local `where` helper that captures any enclosing runtime local still requires `&capture` on the enclosing function (`E0510`).
+- **Local capture forms (`&up(...)`, `E0538`, `E0529`)**: List captured outer live bindings with their mode: `&up(limit)` (`var` read), `&up(var acc)` (`var` reassignment), `&up(ref view)`, `&up(mut buf)`, `&up(^mut shared)`. Empty `&up()` or malformed groups fail `E0538`; unused items or pure immutable outer `let` bindings in `&up(...)` fail `E0529`.
 - **Module & `sub` constants (`E0906`)**: Module-level and `sub`-level functions never carry `&up(...)` because top-level forbids mutable or live state (`E0906`) and reading pure `let` / `meta let` constants requires no state annotation.
 
 - **Detachment clauses (`&no(up)`, `&detach`, `&detach(mut)`, `&detach(x)`, `E0538`, `E0534`, `E0523`, `E0301`, `E0607`)**: `&no(up)` asserts zero outer captures; `&detach` / `&detach(mut)` isolate callable parameters from outer thread-local `Sys::Arena` frames and enforce portable/disjoint capture and pure-outer-handler contracts; `&detach(param, ...)` on a named function declaration forbids passing scoped handles or local-arena values into the named parameters (`E0607`).
 
 ```ebnf
-StateAnnot            ::= StateClause { StateClause }
-StateClause           ::= "&^mut"
-                        | "&capture"
-                        | "&no(" "up" ")"
-                        | "&detach"
-                        | DetachStateGroup
-                        | CapturedStateGroup
-                        | ReturnDependencyGroup
-DetachStateGroup      ::= "&detach(" DetachItemList ")"
-DetachItemList        ::= ValueName { "," ValueName } [ "," ]
-CapturedStateGroup    ::= "&up(" StateItemList ")"
-StateItemList         ::= StateItem { "," StateItem } [ "," ]
-StateItem             ::= [ StateMode ] ValueName
-StateMode             ::= "var" [ "mut" | "^mut" | "ref" ]
-                        | "mut" | "^mut" | "ref"
-ReturnDependencyGroup ::= "&return(" ReturnDependencyList ")"
-ReturnDependencyList  ::= ReturnDependency { "," ReturnDependency } [ "," ]
-ReturnDependency      ::= [ "ref" | "^mut" ] QualifiedName
+StateAnnot         ::= StateClause { StateClause }
+StateClause        ::= "&no(" "up" ")"
+                     | "&detach"
+                     | DetachStateGroup
+                     | CapturedStateGroup
+DetachStateGroup   ::= "&detach(" DetachItemList ")"
+DetachItemList     ::= ValueName { "," ValueName } [ "," ]
+CapturedStateGroup ::= "&up(" StateItemList ")"
+StateItemList      ::= StateItem { "," StateItem } [ "," ]
+StateItem          ::= [ StateMode ] ValueName
+StateMode          ::= "var" [ "mut" | "^mut" | "ref" ]
+                     | "mut" | "^mut" | "ref"
 ```
 
 ### Exclusivity and Authority-Escalation Matrix
@@ -2330,7 +2328,7 @@ fn swap_add(mut a: Box, mut b: Box) -> () { a.n += b.n; b.n += 1 }
 fn observe_mut(mut a: Box, ref b: Box) -> int { a.n += 1; b.n }
 fn bump(mut a: Box) -> () { a.n += 1 }
 fn bump_eff(mut a: Box) @Tick -> () { Tick::step(); a.n += 1 }
-fn pair_shared(^mut a: Box, ^mut b: Box) &^mut &return(^mut a, ^mut b) -> new [^mut; 2]Box {
+fn pair_shared(^mut a: Box, ^mut b: Box) -> new(^mut a, ^mut b) [^mut; 2]Box {
     bump(mut a)                            -- OK: nested 'mut' call has no overlapping live participants
     [^mut a, ^mut b]
 }
@@ -2352,7 +2350,7 @@ fn test_exclusivity() -> () {
     -- swap_add(mut x, mut x)              -- Error [E0523]: overlapping mut-mut sources
     -- let _ = take_shared(mut x, [^mut x]) -- Error [E0523]: 'mut' overlaps 'new' carrying '^mut x'
     -- let _ = observe_mut(mut x, ref x)   -- Error [E0524]: overlapping mut-ref hazard
-    -- fn bad_downgrade(^mut b: Box) @Tick &^mut -> ^mut(b) Box { bump_eff(mut b); b } -- Error [E0523]: '^mut' downgrade across '@Tick'
+    -- fn bad_downgrade(^mut b: Box) @Tick -> ^mut(b) Box { bump_eff(mut b); b } -- Error [E0523]: '^mut' downgrade across '@Tick'
     -- let mut bad_elems: [mut]Box = [Box.{ n: 1 }] |> \xs: []Box -> xs -- Error [E0522]: container element mode escalation
 
     let snap = Box.{ n: 7 }
@@ -2376,18 +2374,18 @@ test_exclusivity()
 | Writing through immutable or `ref` access, or binding immutable/`ref` data as `mut`/`^mut` | `E0520` |
 | Destructuring pattern requesting `mut`/`^mut` from an immutable/`ref` subject or immutable field | `E0521` |
 | Upgrading existing immutable/`ref`/`^mut` container or sum constituents to unshared `[mut]`/`mut` modes | `E0522` |
-| Overlapping `mut` with `mut`, `^mut`, `new` (carrying `^mut` sources), or an active `with` write hold; or downgrading `^mut` to call-scoped `mut` across unhandled `ctl`, open `@`, or unhandled `@Eff` | `E0523` |
-| Overlapping `mut` with `ref`, plain observation, `new` (carrying `ref` sources), or an active `with` hold; or downgrading `^mut` to call-scoped `ref` across unhandled `ctl`, open `@`, or unhandled `@Eff` | `E0524` |
+| Overlapping `mut` with `mut`, `^mut`, `new` (carrying `^mut` sources), or an active `with` write hold; or downgrading `^mut` to call-scoped `mut` across unhandled `@ctl`, open `@..`, or unhandled `@Eff` | `E0523` |
+| Overlapping `mut` with `ref`, plain observation, `new` (carrying `ref` sources), or an active `with` hold; or downgrading `^mut` to call-scoped `ref` across unhandled `@ctl`, open `@..`, or unhandled `@Eff` | `E0524` |
 | Returning `mut` / `^mut` / `new` authority from immutable/`ref` or call-scoped `mut` sources | `E0528` |
 
-### Access Mode Inference with via and infer
+### Access Mode Inference with via
 
-`via` binds static access-mode parameters over parameter or member schemas; `-> infer T` derives the return mode (`plain`, `ref(...)`, `^mut(...)`, `new`) and `&return(...)` provenance while keeping `T` explicit.
+`via` binds static access-mode parameters over parameter or member schemas; `-> via T` derives the return mode (`plain`, `ref(...)`, `^mut(...)`, `new`) and return provenance while keeping `T` explicit.
 
 ```ril
 type Cell = .{ var count: int }
 
-fn relay<T>(via item: T) -> infer T {
+fn relay<T>(via item: T) -> via T {
     let via local = item
     local
 }
@@ -2400,12 +2398,12 @@ live.count = 3
 let mut fresh = relay(Cell.{ count: 12 })
 fresh.count += 1
 let _: bool = plain.count == 1 && live.count == 3 && fresh.count == 13
--- fn bad_infer(x: Cell) -> infer Cell { x }    -- Error [E0412]: 'infer' requires 'via' parameter
+-- fn bad_via(x: Cell) -> via Cell { x }        -- Error [E0412]: '-> via' requires 'via' parameter
 -- fn bad_scalar(via n: int) -> int { n }       -- Error [E0550]: redundant 'via' on value type 'int'
 ```
 
-- Named callables writing `-> infer T` require an explicit `via` parameter (root `via x: U` or composite `[via]U` / `[K: via V]` / `.{ via f: U }`) in their own parameter list (`E0412`).
-- In a `CallableType` parameter (`via cb: fn(...) ... -> infer T` or `cb: fn(via A) ... -> infer T`) or closure inside a `via` template, `-> infer T` and `let via` bind to the callable's own or enclosing `via` parameter (`E0412` if none is in scope).
+- Named callables writing `-> via T` require an explicit `via` parameter (root `via x: U` or composite `[via]U` / `[K: via V]` / `.{ via f: U }`) in their own parameter list (`E0412`).
+- In a `CallableType` parameter (`via cb: fn(...) ... -> via T` or `cb: fn(via A) ... -> via T`) or closure inside a `via` template, `-> via T` and `let via` bind to the callable's own or enclosing `via` parameter (`E0412` if none is in scope).
 
 #### Member Modes and Implicit Schema Parameters
 
@@ -2414,7 +2412,7 @@ let _: bool = plain.count == 1 && live.count == 3 && fresh.count == 13
 ```ril
 type Cell = .{ var v: int }
 fn first_val(via xs: [via]Cell) -> int {
-    if len(xs) > 0 { xs[0].v } else { 0 }
+    if len(ref xs) > 0 { xs[0].v } else { 0 }
 }
 
 let snap: []Cell = [Cell.{ v: 1 }]
@@ -2453,10 +2451,10 @@ let _: bool = step_pair(mut c1, c2) == 12
 -- fn bad_single(via c: Cell) -> int { let _snap: Cell = c; 0 }             -- Error [E0550]: single-mode 'via'
 ```
 
-- **Redundant `via` (`E0550`)**: Concrete value types (`via n: int`, `[via]int`, `<T: int | f64>(via x: T)`), unused `via` parameters (except contextual callback `_`/`_name`), and `via` axes constrained to fewer than 2 distinct modes fail `E0550`.
+- **Redundant `via` (`E0550`)**: Concrete value types (`via n: int`, `[via]int`, `<T: int | f64>(via x: T)`), open `&..` / `@&` / `&up(mut)` callback parameters (which are already mode-polymorphic), unused `via` parameters (except contextual callback `_`/`_name`), and `via` axes constrained to fewer than 2 distinct modes fail `E0550`.
 - **Snapshot & member reception**: Using a `via` path as an immutable snapshot or passing a projected member (including to `derive`) restricts the domain to assignments permitting that reception.
 - **Non-aliasing `via` inference**: When a proof or bounds check inside a `via` function relies on a `via` container parameter's length surviving across an open `@&` callback or `^mut` write, the compiler automatically constrains that `via` axis to exclude `^mut` (`Plain`/`New`/`Ref`/`Mut` remain accepted, rejecting `^mut` callers with `E0520`).
-- **Implied clauses**: `&^mut` and `&return` clauses implied solely by `via` instantiations are recorded in the template interface without redundant header clauses.
+- **Implied provenance**: Return provenance implied solely by `via` instantiations is recorded in the template interface without redundant header clauses.
 
 #### Preserving Reception and Forwarding
 
@@ -2464,7 +2462,7 @@ Within a `via` template, `let via` (and `if let via` / `let ... else via` / `mat
 
 ```ril
 type Box = .{ var v: int }
-fn forward_box(via b: Box) -> infer Box {
+fn forward_box(via b: Box) -> via Box {
     let via copy = b
     copy
 }
@@ -2479,11 +2477,11 @@ let _: bool = live.v == 7
 
 #### Lexical Mode Templates and Closures
 
-Closures inside a `via` function specialize their captured schemas and `-> infer` returns per outer mode instantiation while enforcing standard capture, confinement, and exiting-scope `new` promotion rules:
+Closures inside a `via` function specialize their captured schemas and `-> via` returns per outer mode instantiation while enforcing standard capture, confinement, and exiting-scope `new` promotion rules:
 
 ```ril
 type Box = .{ var v: int }
-fn run_with<R>(via b: Box, f: fn(via Box) @& -> infer R) -> infer R {
+fn run_with<R>(via b: Box, f: fn(via Box) @& -> via R) -> via R {
     let via local = b
     f(local)
 }
@@ -2496,7 +2494,7 @@ let _: bool = live.v == 7
 
 #### Inferred Interfaces and Callable Families
 
-In higher-order parameter types, `fn(via T) @& -> infer R` opens mode polymorphism independently of `@&` effect/state openness.
+In higher-order parameter types, `fn(via T) @& -> via R` opens mode polymorphism independently of `@&` effect/state openness.
 - A callable invoking a `via` callback records which joint mode offers occur together; any supplied callback must accept every offered assignment. At a higher-order call site expecting `fn(via T) ...`, a concrete function or closure (e.g. `fn(T) -> R` or `fn(ref T) -> R`) is accepted when its concrete parameter modes cover every offered mode at that call site (`E0520` otherwise; first-class callable values and container elements still require matching `via` signatures, `E0407`).
 - Exported `via` interfaces retain normalized mode-to-signature summaries; restricting accepted modes, offering new incompatible callback combinations, or weakening result guarantees against a published baseline fails `E0552`.
 
@@ -2539,7 +2537,7 @@ let h1 = h0 |> derive(draft) {
 }
 let _: bool = (h0.f)(3) == 4 && (h1.f)(3) == 30 && h1.tag == "v2"
 -- Rejected:
--- let _ = 42 |> derive(_) {}                     -- Error [E0536]: value type 'int' is not a Meta::SharedObject
+-- let _ = 42 |> derive(_) {}                     -- Error [E0536]: value type 'int' is not a Meta::Composite
 -- var leak: ?(fn() &up -> str) = None
 -- let _ = base |> derive(draft) { leak = Some(\-> draft.profile.email) } -- Error [E0607]: draft escapes derive
 ```
@@ -2675,15 +2673,15 @@ eff Scheduler {
 }
 type Step {
     Done
-    Yielded(Ctl<fn() -> new Step>)
-    Spawned(.{ child: fn() @Scheduler -> (), cont: Ctl<fn() -> new Step> })
+    Yielded(Ctl<fn() -> Step>)
+    Spawned(.{ child: fn() @Scheduler -> (), cont: Ctl<fn() -> Step> })
 }
 type TaskItem {
     Fresh(fn() @Scheduler -> ())
-    Cont(Ctl<fn() -> new Step>)
+    Cont(Ctl<fn() -> Step>)
 }
 
-fn step_fresh(work: fn() @Scheduler -> ()) -> new Step {
+fn step_fresh(work: fn() @Scheduler -> ()) -> Step {
     with {
         @ctl Scheduler::yield_now = \k -> Step::Yielded(k)
         @ctl Scheduler::spawn     = \child, k -> Step::Spawned(.{
@@ -2768,24 +2766,24 @@ let _: bool = ints == [1] && tags == ["a"]
 -- with @ctl Clock::now_ms = fixed_clock                   -- Error [E0623]: 'fn' op forbids '@ctl' arm prefix
 -- with Array::push = \_ -> ()                             -- Error [E0621]: module function is not an 'eff' op
 -- with Log::warn = step                                   -- Error [E0405]: '&up' variable requires 'mut'/'^mut'
--- eff BadOpen { fn run(cb: fn() @ -> ()) -> () }          -- Error [E0547]: open '@', '&', '@&' prohibited in 'EffectOpDecl'
+-- eff BadOpen { fn run(cb: fn() @.. -> ()) -> () }        -- Error [E0547]: open '@..', '&..', '@&' prohibited in 'EffectOpDecl'
 -- fn bad_eff() @int -> () {}                              -- Error [E0620]: 'int' is not a declared effect label
 -- fn bad_sys() @unknown -> () {}                          -- Error [E0620]: '@io' is the sole built-in system effect
 -- fn bad_unused() @Clock -> () {}                         -- Error [E0626]: declared '@Clock' is never exercised
 ```
 
-- **`with` statement forms (`E0120`, `E0623`)** (`with` is purely a statement; use `{ with ...; expr }` to scope handlers to a sub-expression):
+- **`with` statement forms & `with fn` (`E0120`, `E0534`, `E0623`)** (`with` is purely a statement; use `{ with ...; expr }` to scope handlers to a sub-expression):
   - *Single handler* (`with [@ctl] Op = [mode] expr`): governs the rest of the enclosing block (prior locals, `defer`s, and outer `with`s remain outside its boundary).
   - *Handler group* (`with { arm1; arm2; ... }`): installs one or more handler arms atomically in a single frame governing the rest of the enclosing block (`E0120` if empty or containing non-arm statements). Arm `@ctl` prefixes must match the op kind (`E0623`); arm RHSs evaluate once top-to-bottom in the outer handler environment before activating together (`E0535`/`E0548`/`E0549`).
-  - *Callback handler* (`with handler_expr [as params]`): parsed at non-assignment precedence (`with x = 1` fails `E0120`) and desugars the rest of the block into a trailing closure (`with Io::host` → `Io::host(\-> { rest })`). When `as params` is omitted on a callback expecting parameters (such as `Sys::Arena::scoped(1024)`'s `ref RegionToken` parent handle), wildcard discard parameters are synthesized automatically; discarding a by-value must-consume (`linear`) parameter is rejected with `E0625`.
-- **`EffectOpDecl` limits (`E0401`, `E0412`, `E0538`, `E0546`, `E0547`)**: Forbids `via`/`infer` (`E0412`), `&up(...)` (`E0538`), and bare open `@`/`&`/`@&` on parameter/return `CallableType`s (`E0547`; explicit `<@E>` declared on `eff` is allowed). `ctl` ops additionally forbid `mut` parameters, `ref` parameters on non-linear or `SharedObject` types (only read-only `ref` on immutable value-backed `linear` handle types such as `TcpStream`/`TcpListener`/`UdpSocket` is permitted, while `defer` cleanup stays armed across suspension), and `ref(...)`/`^mut(...)` root returns (`E0401`/`E0546`).
-- **Dynamic stack dispatch**: Closures and `where`-local `fn`s do not capture outer `with` handlers; effects dispatch dynamically along the call stack. When `Eff::op(args)` matches handler frame `H`, `H`'s arm runs against `H`'s parent frame; for `ctl` ops, frames from `H` (deep handler) to the `op` call site are captured in `k`, and `Ctl::resume(k, v)` (or `Ctl::resume(k)` for unit ops) splices that slice onto the resumer's stack.
-- **`Ctl<F>` typing, `Ctl::resume`, & `Ctl::unwind` (`E0301`, `E0338`, `E0549`, `E0625`)**: Within a `with` boundary of answer type `R` (`K-JOIN` of body and `ctl` arms), a `ctl` arm receives mode-free `k` as its final parameter (`Ctl<fn() @E_res [&S_res] -> R>` when `OpRet ≡ ()`, else `Ctl<fn(OpRet) @E_res [&S_res] -> R>`). `Ctl<F>` (`pub linear type Ctl<F>(sub F)` in `std/ctl`, re-exported in the prelude) is **must-consume (`E0625`)** and `sub`-sealed (`Ctl::(f)` and `k._` fail `E0308`), discharged once by `Ctl::resume(k, v)` / `Ctl::resume(k)` (`E0549` on reuse; direct `k(...)` fails `E0338`) or `Ctl::unwind(k)` (a `_` parameter runs `Ctl::unwind(k)` before the arm body). Both `Ctl::resume` and `Ctl::unwind` require direct application (`E0534` as first-class values). `Ctl::unwind(k)` (`E0301` on non-`Ctl<...>`) is `no_ctl`, unwinds `k`'s armed `defer`s LIFO, returns `()`, and charges `k`'s residual `&State`, `@io`, and `fn`-op `@Eff` labels.
+  - *Scoped `with fn` invocation* (`with handler_call(...) [as pat]`): invokes a declared `with fn` helper with explicit call parentheses (`with Io::host()`, `with Conc::scope() as mut scope`; omitting `()` fails `E0120`, targeting an ordinary closure-taking `fn` fails `E0534`). A `with fn` declaration lists the effects it provides in `@with(E1, E2, ...)` (composing transitively when one `with fn` invokes another), may register `with` handlers and `defer` cleanups in its body, and optionally returns a scoped capability (including `-> mut T`, `-> ref T`, `-> ^mut T`, or `-> new T`) bound via `as pat` for the remainder of the caller's block.
+- **`EffectOpDecl` limits (`E0401`, `E0412`, `E0538`, `E0546`, `E0547`)**: Forbids `via` (`E0412`), `&up(...)` (`E0538`), and bare open `@..`/`&..`/`@&` on parameter/return `CallableType`s (`E0547`; explicit `<@E>` declared on `eff` is allowed). `@ctl` ops additionally forbid `mut` parameters, `ref` parameters on non-linear or `SharedObject` types (only read-only `ref` on immutable value-backed `linear` handle types such as `TcpStream`/`TcpListener`/`UdpSocket` is permitted, while `defer` cleanup stays armed across suspension), and `ref(...)`/`^mut(...)` root returns (`E0401`/`E0546`).
+- **Dynamic stack dispatch**: Closures and `where`-local `fn`s do not capture outer `with` handlers; effects dispatch dynamically along the call stack. When `Eff::op(args)` matches handler frame `H`, `H`'s arm runs against `H`'s parent frame; for `@ctl` ops, frames from `H` (deep handler) to the `op` call site are captured in `k`, and `Ctl::resume(k, v)` (or `Ctl::resume(k)` for unit ops) splices that slice onto the resumer's stack.
+- **`Ctl<F>` typing, `Ctl::resume`, & `Ctl::unwind` (`E0301`, `E0338`, `E0549`, `E0625`)**: Within a `with` boundary of answer type `R` (`K-JOIN` of body and `@ctl` arms), a `@ctl` arm receives mode-free `k` as its final parameter (`Ctl<fn() @E_res [&S_res] -> R>` when `OpRet ≡ ()`, else `Ctl<fn(OpRet) @E_res [&S_res] -> R>`). `Ctl<F>` (`meta(Meta::NoBorrow, Meta::Opaque) pub linear type Ctl<F |> Sig> sub (F)` in `std/ctl`, re-exported in the prelude) is **must-consume (`E0625`)** and `sub`-sealed (`Ctl::(f)` and `k._` fail `E0308`), discharged once by `Ctl::resume(k, v)` / `Ctl::resume(k)` (`E0549` on reuse; direct `k(...)` fails `E0338`) or `Ctl::unwind(k)` (a `_` parameter runs `Ctl::unwind(k)` before the arm body). Both `Ctl::resume` and `Ctl::unwind` require direct application (`E0534` as first-class values). `Ctl::unwind(k)` (`E0301` on non-`Ctl<...>`) is `no_ctl`, unwinds `k`'s armed `defer`s LIFO, returns `()`, and charges `k`'s residual `&State`, `@io`, and `fn`-op `@Eff` labels.
 - **Control-flow, escape & arm compatibility (`E0407`, `E0510`, `E0528`, `E0534`, `E0604`, `E0616`, `E0707`)**:
-  - A nested-block `@ctl`-bearing `with` (`with @ctl ...` or `with { ... }`) or nested-block `with handler_expr` forbids outer `return`/`recur(...)`/`?` (`E0707`); in a function's top-level block, `return e`/`?` completes that handler boundary with `e`.
+  - A nested-block `@ctl`-bearing `with` (`with @ctl ...` or `with { ... }`) or nested-block `@ctl`-providing `with fn` call forbids outer `return`/`recur(...)`/`?` (`E0707`); in a function's top-level block, `return e`/`?` completes that handler boundary with `e`.
   - Inside an arm, `k` participates in overlap checks (`E0523`/`E0524`); if `k` escapes the `with` boundary, outer captures must satisfy escaping-capture rules.
-  - Deep handler arms run 0..N times and reject `Ctl<...>` (`E0301`/`E0549`). A `fn` arm checks against `fn(OpParams) @ &up [Op.StateAnnot] -> Op.ReturnType`, forbidding unhandled outer `ctl` (`E0616`) while keeping parameter/return modes and `&^mut`/`&return(...)` exact (`E0407`/`E0534`). Installing a handler charges its outward `@Eff`, `&^mut`, and `E0527` obligations.
-- **Sealed effects, aliases, & effect labels (`E0308`, `E0313`, `E0612`, `E0618`, `E0620`–`E0622`, `E0626`)**: An effect declaration may seal handling and reflection to its defining scope (`eff Name(sub)`) or package (`eff Name(pkg)`), reusing the `sub`/`pkg` visibility rule of nominal types (`E0308` when targeted by `with` or `Meta::eff_ops` outside visibility). Sealed effects may omit their `{ ... }` body to declare zero-op capability effects (and add `@ctl` when the host runtime suspends on them, as in `pub eff Async(sub) @ctl` or `pub eff Sync(pkg)`). Effect aliases (`eff Name<...> = A + B`) expand transparently across `@Name`, `@no(Name)`, `with Name = rec`, and `Meta::eff_ops(Name)` (`E0313` on cycles, `E0622` on duplicate/conflicting op names in a record handler). Generic instantiations (`Emit<int>` vs. `Emit<str>`) are distinct labels. Arms target declared `eff` ops (`E0621` on `fn`, `@io`, or behavior aliases) without duplicates (`E0622`); uncovered effects fail `E0612` (`E0618` for block-local `eff`), and unused declared effects fail `E0626`.
+  - Deep handler arms run 0..N times and reject `Ctl<...>` (`E0301`/`E0549`). A `fn` arm checks against `fn(OpParams) @.. &up [Op.StateAnnot] -> Op.ReturnType`, forbidding unhandled outer `@ctl` (`E0616`) while keeping parameter/return modes and return provenance exact (`E0407`/`E0534`). Installing a handler charges its outward `@Eff` and `E0527` obligations.
+- **Sealed effects, aliases, & effect labels (`E0308`, `E0313`, `E0612`, `E0618`, `E0620`–`E0622`, `E0626`)**: An effect declaration may seal handling and reflection to its defining scope (`eff Name sub`) or package (`eff Name pkg`), reusing the outer `sub`/`pkg` visibility rule of nominal and sum types (`E0308` when targeted by `with` or `Meta::ops` outside visibility). Sealed effects may omit their `{ ... }` body to declare zero-op capability effects (and add `@ctl` when the host runtime suspends on them, as in `pub eff Async sub @ctl` or `pub eff Sync pkg`). Effect aliases (`eff Name<...> = A + B`) expand transparently across `@Name`, `@no(Name)`, `@with(Name)`, `with Name = rec`, and `Meta::ops(<@Name>)` (`E0313` on cycles, `E0622` on duplicate/conflicting op names in a record handler). Generic instantiations (`Emit<int>` vs. `Emit<str>`) are distinct labels. Arms target declared `eff` ops (`E0621` on `fn`, `@io`, or behavior aliases) without duplicates (`E0622`); uncovered effects fail `E0612` (`E0618` for block-local `eff`), and unused declared effects fail `E0626`.
 
 Leading `mut`/`ref`/`^mut` on an arm RHS parses as `ArgumentMode`, holding block-scoped read/write locks against freezing (`E0535`) and overlapping mutation (`E0523`/`E0524`/`E0537`):
 
@@ -2798,7 +2796,7 @@ Leading `mut`/`ref`/`^mut` on an arm RHS parses as `ArgumentMode`, holding block
 
 ```ebnf
 EffectDecl         ::= { MetaAttr } [ Visibility ] "eff" PascalCase [ GenericParams ]
-                       [ "(" ( "sub" | "pkg" ) ")" ] [ "@" "ctl" ]
+                       [ RepVisibility ] [ "@" "ctl" ]
                        [ "{" [ EffectMemberList ] "}" ]
 EffectAliasDecl    ::= { MetaAttr } [ Visibility ] "eff" PascalCase [ GenericParams ]
                        "=" EffectAtom { "+" EffectAtom }
@@ -2808,9 +2806,10 @@ EffectOpDecl       ::= { MetaAttr } "fn" ValueName "(" [ ParameterTypeList ] ")"
 EffectOpAnnot      ::= EffectOpClause { EffectOpClause }
 EffectOpClause     ::= "@" "ctl" | "@" ForbidClause
 EffectAnnot        ::= EffectClause { EffectClause }
-EffectClause       ::= "@" "(" ")" | "@" ( SystemEffect | BehaviorName | ForbidClause | EffectIdentifier )
+EffectClause       ::= "@" "(" ")" | "@" ( SystemEffect | BehaviorName | ForbidClause | WithEffectClause | EffectIdentifier )
 ForbidClause       ::= "no" "(" ForbidAtom { "," ForbidAtom } [ "," ] ")"
 ForbidAtom         ::= "all" | SystemEffect | BehaviorName | EffectIdentifier
+WithEffectClause   ::= "with" "(" EffectIdentifier { "," EffectIdentifier } [ "," ] ")"
 BehaviorName       ::= "gc" | "alloc" | "ctl" | "block" | "panic" | "abort" | "diverge"
 SystemEffect       ::= "io"
 EffectIdentifier   ::= { "Super" "::" } { PathSegment "::" } PascalCase [ GenericArgs ]
@@ -2831,26 +2830,26 @@ The prelude predeclares `@io` as the sole lowercase built-in system effect label
 
 | System effect | Purpose & handling boundary |
 | :--- | :--- |
-| `@io` | Host OS boundary effect serviced by the host runtime on `fn main` and bridged into capability effects by stdlib `host` handlers (`Io::host`, `Fs::host`, `Env::host`, `Time::host`, `Net::host`, `Process::host`, `Os::host`, `Sync::host`, `Conc::host`, `Aio::host`) |
+| `@io` | Host OS boundary effect serviced by the host runtime on `fn main` and bridged into capability effects by stdlib `with fn` `host` handlers (`with Io::host()`, `with Fs::host()`, `with Env::host()`, `with Time::host()`, `with Net::host()`, `with Process::host()`, `with Os::host()`, `with Sync::host()`, `with Aio::host()`) and `Conc::host` |
 
 ### Structured Data Parallelism, Concurrency, and Asynchronous I/O
 
-Multi-core data parallelism (`std/par`), memory-ordered atomics (`std/sys::Atomic`), portable synchronization primitives (`std/sync::{Mutex, Channel, SharedCell}`), structured M:N fiber concurrency (`std/conc`), and zero-copy asynchronous I/O (`std/aio`) build directly on Ril's static access modes, `alloc_region` provenance, one-shot `ctl` effects, linear `defer` auto-disarm, and behavioral `@no(...)` lattice without introducing new keywords or lifetime annotations:
+Multi-core data parallelism (`std/par`), memory-ordered atomics (`std/sys::Atomic`), portable synchronization primitives (`std/sync::{Mutex, Channel, SharedCell}`), structured M:N fiber concurrency (`std/conc`), and zero-copy asynchronous I/O (`std/aio`) build directly on Ril's static access modes, `alloc_region` provenance, one-shot `@ctl` effects, linear `defer` auto-disarm, and behavioral `@no(...)` lattice without introducing new keywords or lifetime annotations:
 
-- **Portability & `@Sync` capability**: `Meta::is_thread_local(<T>)` and the refinement predicate `Meta::Portable` (re-exported as `Sync::Portable` and `Conc::Portable`) statically reject thread-local handles (`Sys::Region`, `Sys::RegionToken`, `Ffi::Handle`), `Ctl<...>` continuations, capturing closures, and types containing live `ref`/`^mut` members (`E0301`). Hardware synchronization operations (`Sys::Atomic::{load, store, swap, fetch_add, fetch_sub, compare_exchange, fence}`, `Sys::Static::{lock, get, set, ring_push, ring_pop, ring_len}`, and `Sync::{Mutex, Channel, SharedCell}` operations) require `@Sync` (declared `pub eff Sync(pkg)` in `std/prim`), bridged to `@io` via `Sync::host` or deterministically via `Conc::sim`.
-- **Disjoint sequence splitting (`Array::split_mut`)**: `Array::split_mut(mut xs, mid, \mut left, mut right -> ...)` splits any mutable indexable sequence (`[]T` / `[n]T`, or `Sys::Buffer<T>`, abstracted polymorphically by `Seq<T>` / `MutSeq<T>`) at `mid |> WithinLen<xs>` into two disjoint fixed-length views `mut B |> SplitBase |> LenEq<mid>` and `mut B |> SplitBase |> LenEq<Len<xs> - mid>` (zero-copy on native and C11 targets, forbidding structural resizing via `Array::push` or `Sys::Buf::resize` with `E0306` and rejecting outer `xs` aliasing via `E0523`).
+- **Portability & `@Sync` capability**: `Meta::is_thread_local(<T>)` and the refinement predicate `Meta::Portable` (re-exported as `Sync::Portable` and `Conc::Portable`) statically reject thread-local handles (`Sys::Region`, `Sys::RegionToken`, `Ffi::Handle`), `Ctl<...>` continuations, capturing closures, and types containing live `ref`/`^mut` members (`E0301`). Hardware synchronization operations (`Sys::Atomic::{load, store, swap, fetch_add, fetch_sub, compare_exchange, fence}`, `Sys::Static::{lock, get, set, ring_push, ring_pop, ring_len}`, and `Sync::{Mutex, Channel, SharedCell}` operations) require `@Sync` (declared `pub eff Sync pkg` in `std/prim`), bridged to `@io` via `with Sync::host()` or deterministically via `Conc::sim`.
+- **Borrowed contiguous views & disjoint splitting (`Array::split_mut`, `Sys::Buf::split_mut`)**: Call sites coerce `bytes` (unmarked) into read-only `ref []U8` / `ref [n]U8` / `ref []int` views and scalar `Sys::Buffer<E>` into both read-only `ref []T` / `ref [n]T` views and fixed-length mutable `mut [n]T` views via stack-backed zero-copy slice headers (forbidding resizable `mut []T`, `bytes` -> `mut`, and AoS `Sys::Buffer<FlatRecord>`). `Array::split_mut(mut xs, mid, \mut left, mut right -> ...)` splits any mutable fixed-length `[n]T` view (arrays or scalar `Sys::Buffer<T>`) at `mid |> WithinLen<xs>` into two disjoint fixed-length views `mut [mid]T` and `mut [n - mid]T` (zero-copy on native and C11 targets, forbidding structural resizing with `E0306` and rejecting outer `xs` aliasing via `E0523`). `Sys::Buf::split_mut(mut buf, mid, \mut left, mut right -> ...)` splits any `Sys::Buffer<T>` (including AoS flat-record buffers) into disjoint `mut Sys::Buffer<T> |> LenEq<mid>` and `mut Sys::Buffer<T> |> LenEq<Len<buf> - mid>` views.
 - **Fork-join data parallelism (`Par::join`)**: `Par::join(left, right)` executes two portable `@no(Eff::Suspend)` (`@no(ctl, block)`) branches in parallel across OS threads on native (both `@no(gc)` and GC via per-core 64 KiB Immix TLABs merged on join) and hosted C11 (and sequentially with identical semantics on freestanding C11, JS, and Python). Branches must have disjoint `mut`/`ref` captures (`E0523`), capture only portable non-`^mut` values (`E0301`), execute outside any enclosing thread-local `Sys::Arena` (`E0628` on uncontained allocation under `@no(gc)`), and cannot capture stateful outer handlers. If one branch panics, `Par::join` always waits for the sibling branch to finish before propagating the unwind.
 - **Atomics, `Mutex`, `Channel`, and `SharedCell`**:
-  - `Sys::Atomic` provides generic width-specialized must-consume `linear Cell<T>` over `AtomicTarget` (`bool`, `U8`, `U32`, `I32`, `U64`, `I64`; `AtomicInt` for arithmetic) with stack-scoped `scoped<T>` passing a scoped `ref Cell<T>` (non-escaping `E0528`), heap `create<T>`/`free` (`E0625` on leak), and `ref`-taking `load`/`store`/`swap`/`fetch_add`/`fetch_sub`/`compare_exchange`/`fence` using default `Order::SeqCst` and compile-time ordering validation (`E0832`). On 32-bit freestanding C11 targets without hardware atomics (`__STDC_NO_ATOMICS__` or `-DRIL_FREESTANDING_SW_ATOMICS`), atomic RMW and 64-bit accesses automatically mask interrupts via `ril_irq_disable`/`ril_irq_restore`.
+  - `Sys::Atomic` provides generic width-specialized must-consume `linear Cell<T>` over `AtomicTarget` (`bool`, `U8`, `U32`, `I32`, `U64`, `I64`; `AtomicInt` for arithmetic) with stack-scoped `scoped<T>` passing a scoped `ref Cell<T>` (non-escaping `E0528`), heap `create<T>`/`free` (`E0625` on leak), immortal `.bss` `static_cell<T>(init)` (`meta(Meta::StaticInit)`, restricted to module-level `let` initializers `E0906` and exposing a non-linear `ref Cell<T>` view), and `ref`-taking `load`/`store`/`swap`/`fetch_add`/`fetch_sub`/`compare_exchange`/`fence` using default `Order::SeqCst` and compile-time ordering validation (`E0832`). On 32-bit freestanding C11 targets without hardware atomics (`__STDC_NO_ATOMICS__` or `-DRIL_FREESTANDING_SW_ATOMICS`), atomic RMW and 64-bit accesses automatically mask interrupts via `ril_irq_disable`/`ril_irq_restore`.
   - `Sys::Mmio` (`NativeSys`, valid in `--freestanding`) provides generic volatile register access (`read<T>`/`write<T>` over `MmioTarget` = `U8 | U16 | U32`) under `@io @no(Eff::Suspend)`, statically requiring the erased alignment predicate `Aligned<T>` (`(addr & (Meta::align_of(<T>) - 1)) == 0`) discharged by the solver's bit-alignment reasoning (`E0323`).
-  - `Sys::Static` (`NativeSys`, valid in `--freestanding`) provides controlled `.bss` static storage slots (`atomic<T> -> Atomic<T>` with non-linear `load`/`store`/`swap`/`fetch_add`/`fetch_sub`/`compare_exchange`, `critical_cell<T |> Meta::FlatTarget>`, `ring_u8(meta cap)`) restricted to module-level `let` initializers (`E0906`). Static critical sections (`lock`, `get`, `set`) and IRQ-safe byte rings (`ring_push`, `ring_pop`, `ring_len`) require `@Sync @no(Eff::Suspend)` (and `@no(Eff::Suspend, panic)` inside `lock` callbacks) and compile to reentrant `ril_irq_disable`/`ril_irq_restore` on `--freestanding` (and reentrant mutexes on hosted targets).
+  - `Sys::Static` (`NativeSys`, valid in `--freestanding`) provides controlled `.bss` static storage slots (`critical_cell<T |> Meta::FlatTarget>`, `ring_u8(meta cap)`) marked `meta(Meta::StaticInit)` and restricted to module-level `let` initializers (`E0906`). Static critical sections (`lock`, `get`, `set`) and IRQ-safe byte rings (`ring_push`, `ring_pop`, `ring_len`) require `@Sync @no(Eff::Suspend)` (and `@no(Eff::Suspend, panic)` inside `lock` callbacks) and compile to reentrant `ril_irq_disable`/`ril_irq_restore` on `--freestanding` (and reentrant mutexes on hosted targets).
   - `meta(Sys::Interrupt::("SYM"))` exports a zero-argument, non-generic, module/sub-level function returning `()` with `@no(Eff::Unbounded)` and at most `@io`/`@Sync` effects (`E0708`/`E0534`) as a bare-metal C11 interrupt vector `void SYM(void)`, eliding `RilCoreRuntime` stack allocation when unused.
   - On `--target c`, expressions whose operands and results are statically proved within `U32` or `I32` lower directly to native 32-bit `uint32_t` / `int32_t` C11 operations (including `Sys::Bits::*_u32`).
   - `Sync::Mutex` guards a `Portable` value behind a must-consume `linear Lock<T>` handle (`scoped` passing scoped `ref Lock<T>` with `E0528` on escape, `create`/`free` with `E0625` on leak, and `ref`-taking `lock`/`try_lock`/`get`/`set`) whose critical sections require `@no(Eff::Suspend, panic)` (`E0534`), eliminating lock poisoning and allowing mutex operations inside `Par::join` and `defer`.
-  - `Sync::Channel::bounded<T>(cap)` returns `new !<(Tx<T>, linear Rx<T>), AllocErr>` (requiring explicit `close_rx` consumption, `E0625`). `Sync::Channel` is the single adaptive channel across OS threads and fibers: `send`/`send_new`/`recv`/`recv_new` block OS threads under `Sync::host` / `@no(gc)` / `Conc::blocking`, cooperatively suspend fibers (with full `Conc::timeout`/`Conc::race`/`Conc::scope` cancellation) under `Conc::host` / `Conc::sim`, and interoperate seamlessly across both pools, while seeding implicit `@block` (rejected inside `Par::join`, `E0534`); `try_send`/`try_send_new`/`try_recv` are non-blocking. Values originating from local or `@no(gc)` caller arenas cannot enter `Mutex`, `Channel`, or `SharedCell` unless flat-copied (`E0607`); `send_new`/`recv_new` preserve isolated `new T` ownership. On `--target c --freestanding`, `Mutex`, `Channel`, `Par::available_parallelism`, and heap `Atomic::create` are statically rejected while stack `Atomic::scoped`, `Sys::Mmio`, `Sys::Static`, `meta(Sys::Interrupt)`, `Array::split_mut`, and sequential `Par::join` remain available.
+  - `Sync::Channel::bounded<T>(cap)` returns `new !<(Tx<T>, linear Rx<T>), AllocErr>` (requiring explicit `close_rx` consumption, `E0625`). `Sync::Channel` is the single adaptive channel across OS threads and fibers: `send`/`send_new`/`recv`/`recv_new` block OS threads under `Sync::host` / `@no(gc)` / `Conc::blocking`, cooperatively suspend fibers (with full `Conc::timeout`/`Conc::race`/`Conc::scope` cancellation) under `Conc::host` / `Conc::sim`, and interoperate seamlessly across both pools, while seeding implicit `@block` (rejected inside `Par::join`, `E0534`); `try_send`/`try_send_new`/`try_recv` are non-blocking. Values originating from local or `@no(gc)` caller arenas cannot enter `Mutex`, `Channel`, or `SharedCell` unless flat-copied (`E0607`); `send_new`/`recv_new` preserve isolated `new T` ownership. On `--target c --freestanding`, `Mutex`, `Channel`, `Par::available_parallelism`, and heap `Atomic::create` are statically rejected while stack `Atomic::scoped`, `.bss` `Atomic::static_cell`, `Sys::Mmio`, `Sys::Static`, `meta(Sys::Interrupt)`, `Array::split_mut`, `Sys::Buf::split_mut`, and sequential `Par::join` remain available.
   - `Sync::SharedCell` (`@gc` required; statically rejected under `@no(gc)` / `--target c` with `E0628`) provides a lock-free RCU atomic snapshot cell (`Cell<T>`, `create`, `load`, `store`, and CAS-retry `update` typically constructing the next snapshot via `derive`, with automatic rollback on panic).
-- **Structured M:N fiber concurrency (`std/conc`)**: `Conc` defines `@Conc` (`fn yield_now() @ctl -> ()`), lexical `Conc::scope(\mut s -> ...)`, `Conc::spawn(mut s, task)`, `Conc::await(task)`, structured `Conc::join(left, right) -> new (A, B)`, `Conc::race(first, second) -> new Winner<A, B>`, `Conc::race_any(tasks: []TaskFn<T, @E> |> NonEmpty) -> new (int |> InBounds<tasks>, T)`, `Conc::timeout(ms, action) @Conc @Time::Sleep -> new Time::Timeout<T>`, `Conc::wait_fd(ref fd, events) @Conc @io -> new !<U32, Sys::IoErr>` (`NativeSys`), `Conc::yield_now()`, `Conc::blocking(work)` (`@no(ctl)`, `E0616`), epoch-based cooperative wake notification `Conc::Notify` (`Handle`, `create`/`epoch`/`notify_all`/`wait_since`/`close`), and pure-Ril stateless-`Rx` latest-snapshot `Conc::Watch` (built directly on `Sync::SharedCell` + `Conc::Notify`: `Tx<T>`, `Rx<T>`, `Version(sub U62)`, `create`/`subscribe`/`send`/`latest`/`changed_since`/`close`). Tasks must capture only immutable `Portable` values with static/GC provenance (`E0523`/`E0301`/`E0607`) and cannot capture stateful local outer effect handlers (`E0523`). Exiting a `Conc::scope` (normally, via `?`, or via panic) or losing a `Conc::race`/`Conc::race_any`/`Conc::timeout` immediately cancels unfinished fibers and unwinds their armed `defer` cleanups in strict LIFO order. `Conc::host` bridges `@Conc`, `@Time::Timer`, and `@Sync` to the host M:N runtime (`corosensei` fibers + POSIX `poll` fd reactor + dedicated OS blocking pool on Native; Promise fibers on JS; `asyncio` + `to_thread` on Python); `Conc::sim(seed, start_ms, action)` executes the identical code under a seeded deterministic discrete-event scheduler and virtual clock with zero `@io` (composing directly with `Net::sim` and `Process::signal_sim`). `std/conc` requires `@gc` (`E0628` under `@no(gc)` / `--target c`).
-- **Zero-copy asynchronous I/O (`std/aio`)**: `Aio` defines `@Aio` (`submit_read`, `submit_write`, `fn wait(ref op: IoOp) @ctl -> ()`, `finish`, `cancel_and_reclaim`) over must-consume `linear IoOp` handles (`E0625`). Transferring a linear `Sys::Buffer<U8>` into `submit_read`/`submit_write`, arming `defer(op) Aio::cancel_and_reclaim(op)`, suspending across `Aio::wait(ref op)`, and synchronously calling `Aio::finish(op)` statically disarms the `defer(op)` and reclaims the buffer in `Completion` or `FailedOp` with zero leaks even under timeout or race cancellation. `Aio::host` bridges `@Aio` to Linux `io_uring` (with portable zero-copy `poll`/`read`/`write` fallback and cooperative fiber yielding inside `Conc::host`); because its `@ctl Aio::wait` arm is strictly tail-resumptive and its op table is fixed-size, `Aio::host` specializes to direct calls with zero coroutine stack and works under `@no(gc)`, `@no(alloc)`, and hosted `--target c`. `Aio::sim(latency_ms, payload, action)` simulates completions deterministically over `@Time::Sleep` without `@io`.
+- **Structured M:N fiber concurrency (`std/conc`)**: `Conc` defines `@Conc` (`fn yield_now() @ctl -> ()`), lexical `with Conc::scope() as mut s`, `Conc::spawn(mut s, task)`, `Conc::await(task)`, structured `Conc::join(left, right) -> (A, B)`, `Conc::race(first, second) -> Winner<A, B>`, `Conc::race_any(tasks: []TaskFn<T, @E> |> NonEmpty) -> (int |> InBounds<tasks>, T)`, `Conc::timeout(ms, action) @Conc @Time::Sleep -> Time::Timeout<T>`, `Conc::wait_fd(ref fd, events) @Conc @io -> !<U32, Sys::IoErr>` (`NativeSys`), `Conc::yield_now()`, `Conc::blocking(work)` (`@no(ctl)`, `E0616`), epoch-based cooperative wake notification `Conc::Notify` (`Handle`, `create`/`epoch`/`notify_all`/`wait_since`/`close`), and pure-Ril stateless-`Rx` latest-snapshot `Conc::Watch` (built directly on `Sync::SharedCell` + `Conc::Notify`: `Tx<T>`, `Rx<T>`, `Version sub (U62)`, `create`/`subscribe`/`send`/`latest`/`changed_since`/`close`). Tasks must capture only immutable `Portable` values with static/GC provenance (`E0523`/`E0301`/`E0607`) and cannot capture stateful local outer effect handlers (`E0523`). Exiting a `Conc::scope` (normally, via `?`, or via panic) or losing a `Conc::race`/`Conc::race_any`/`Conc::timeout` immediately cancels unfinished fibers and unwinds their armed `defer` cleanups in strict LIFO order. `Conc::host` bridges `@Conc`, `@Time::Timer`, and `@Sync` to the host M:N runtime (`corosensei` fibers + POSIX `poll` fd reactor + dedicated OS blocking pool on Native; Promise fibers on JS; `asyncio` + `to_thread` on Python); `Conc::sim(seed, start_ms, action)` executes the identical code under a seeded deterministic discrete-event scheduler and virtual clock with zero `@io` (composing directly with `Net::sim` and `Process::signal_sim`). `std/conc` requires `@gc` (`E0628` under `@no(gc)` / `--target c`).
+- **Zero-copy asynchronous I/O (`std/aio`)**: `Aio` defines `@Aio` (`submit_read`, `submit_write`, `fn wait(ref op: IoOp) @ctl -> ()`, `finish`, `cancel_and_reclaim`) over must-consume `linear IoOp` handles (`E0625`). Transferring a linear `Sys::Buffer<U8>` into `submit_read`/`submit_write`, arming `defer(op) Aio::cancel_and_reclaim(op)`, suspending across `Aio::wait(ref op)`, and synchronously calling `Aio::finish(op)` statically disarms the `defer(op)` and reclaims the buffer in `Completion` or `FailedOp` with zero leaks even under timeout or race cancellation. `with Aio::host()` bridges `@Aio` to Linux `io_uring` (with portable zero-copy `poll`/`read`/`write` fallback and cooperative fiber yielding inside `Conc::host`); because its `@ctl Aio::wait` arm is strictly tail-resumptive and its op table is fixed-size, `Aio::host` specializes to direct calls with zero coroutine stack and works under `@no(gc)`, `@no(alloc)`, and hosted `--target c`. `Aio::sim(latency_ms, payload, action)` simulates completions deterministically over `@Time::Sleep` without `@io`.
 
 ### Deferred Cleanup Statements (`defer`)
 
@@ -2859,7 +2858,7 @@ Multi-core data parallelism (`std/par`), memory-ordered atomics (`std/sys::Atomi
 ```ril
 use std/io
 
-pub type DbConn(sub .{ var open: bool, mut log: []str })
+pub type DbConn sub (.{ var open: bool, mut log: []str })
 
 pub fn flush(mut c: DbConn) @Io::Console -> () {
     let count = len(ref c.log)
@@ -2875,7 +2874,7 @@ pub fn acquire() @Io::Console -> new !<DbConn, str> {
     Ok(DbConn::(.{ open: true, log: [] }))
 }
 
-fn run_query() @Io::Console -> new !<int, str> {
+fn run_query() @Io::Console -> !<int, str> {
     let mut conn = acquire()?
     defer close(mut conn)              -- Runs last on exit
     defer flush(mut conn)              -- Valid LIFO: flush(mut conn) runs before close(mut conn)
@@ -2886,16 +2885,16 @@ fn run_query() @Io::Console -> new !<int, str> {
 ```
 
 ```ril
--- Unified LIFO stack with 'with', and '@ @no(ctl)' direct-only open-effect callback check:
+-- Unified LIFO stack with 'with', and '@.. @no(ctl)' direct-only open-effect callback check:
 eff Trace { fn log(msg: str) -> () }
 
-fn run_with_cleanup(cb: fn() @ @no(ctl) -> ()) -> new []str {
+fn run_with_cleanup(cb: fn() @.. @no(ctl) -> ()) -> new []str {
     let mut events: []str = []
     {
         with Trace::log = \m -> Array::push(mut events, m) -- Above 'defer': covers 'defer' calls
         defer {
             Trace::log("cleanup")
-            cb()                                           -- '@ @no(ctl)' forbids ctl callbacks (E0616)
+            cb()                                           -- '@.. @no(ctl)' forbids ctl callbacks (E0616)
         }
         Trace::log("body")
     }
@@ -2907,7 +2906,7 @@ let _: bool = run_with_cleanup(\-> ()) == ["body", "cleanup"]
 -- defer \-> close(mut conn)           -- Error [E0301]: 'defer' body must have type '()'
 -- defer { return 1 }                  -- Error [E0707]: control transfer cannot escape 'defer'
 -- defer Yield::emit(1)                -- Error [E0616]: unhandled 'ctl' prohibited inside 'defer'
--- defer panic("fail")                 -- Error [E0627]: panicking operation prohibited inside 'defer'
+-- defer panic("fail")                 -- Error [E0628]: defer carries implicit '@no(ctl, panic)'
 -- fn bad_loop(k: Ctl<fn() -> int>) -> () { recur 0..2 as i..n { if i < n { defer Ctl::unwind(k); recur((i + 1)..n) } } } -- Error [E0549]: outer linear 'k' in recur
 -- fn missing_io() -> () { let mut c = DbConn::(.{ open: true, log: [] }); defer close(mut c) } -- Error [E0612]
 ```
@@ -2916,9 +2915,9 @@ let _: bool = run_with_cleanup(\-> ()) == ["body", "cleanup"]
 | :--- | :--- |
 | Syntax & type (`E0120`, `E0301`, `E0720`) | Statement only (not an expression); body checks against `()` and must inspect any `Result`. Nested `defer { ...; defer ... }` runs inner `defer`s LIFO when the outer `defer` finishes |
 | Registration & evaluation | Flow-sensitively armed when reached (early exits before `defer` skip it); evaluated lazily at exit (observing final `var` values) **after** any block/return/`?` result expression |
-| Control flow, effects & panic ban (`E0707`, `E0616`, `E0612`, `E0627`) | Forbids outer `return`/`?`/`recur(...)` (`E0707`), unhandled `ctl` (`E0616`; locally handled `{ with @ctl ...; ... }` is allowed), and any operation or callee with implicit `@panic` (`E0627: DeferPanicProhibitedError`, statically preventing double-panic abort). Synchronous `@io`, `fn` ops, and `Ctl::unwind(k)` are charged at the `defer` site (`E0612`); invoking an open `@` callback constrains it to `no_ctl` (`E0616`) |
+| Control flow, effects & implicit `@no(ctl, panic)` (`E0707`, `E0616`, `E0612`, `E0628`) | Forbids outer `return`/`?`/`recur(...)` (`E0707`), unhandled `@ctl` (`E0616`; locally handled `{ with @ctl ...; ... }` is allowed), and any operation or callee with implicit `@panic` (`E0628`, since `defer` carries implicit `@no(ctl, panic)`, statically preventing double-panic abort). Synchronous `@io`, `fn` ops, and `Ctl::unwind(k)` are charged at the `defer` site (`E0612`); invoking an open `@..` callback constrains it to `no_ctl` (`E0616`) |
 | Provenance & LIFO checking (`E0549`, `E0535`, `E0532`, `E0604`, `E0527`, `E0625`) | Checked in reverse (LIFO) order at every exit edge. Does not lock sequential `ref`/`mut` uses in the body; `defer close(mut conn)` satisfies `E0527`. Once armed, the body and later `defer`s cannot freeze (`E0535`), escape (`E0604`), share via `^mut` (`E0510`/`E0604`), or reassign a `var mut` slot (`E0532`). Plain `defer body` always runs unconditionally at every scope exit (subsequent consumption of a linear binding consumed by `body` fails `E0549`). Guarded `defer(x) body` (tightly attached `(`) guards a single owned non-`var` unconsumed linear binding `x` (`E0625`/`E0549` otherwise): `body` must consume `x` on every normal exit path and must not consume any other outer linear binding (`E0625`). Consuming, destructuring, or returning `x` on a path statically disarms `defer(x)` at zero runtime cost (early exits such as `?` or panic unwind still run `body`); merging branches where `x` was consumed on only one branch fails `E0625` |
-| Unwinding & `with` stacking | Shares one block LIFO stack with statement `with` (`with` above `defer` covers it). Runs once per reached registration on normal exit, `return`, `recur(...)` iteration tail jump (after evaluating next-iteration arguments and before binding the next state), `?`, panic unwinding, and `Ctl::unwind`. Because `E0627` bans panicking `defer` bodies, cleanup cannot trigger a double-panic abort |
+| Unwinding & `with` stacking | Shares one block LIFO stack with statement `with` (`with` above `defer` covers it). Runs once per reached registration on normal exit, `return`, `recur(...)` iteration tail jump (after evaluating next-iteration arguments and before binding the next state), `?`, panic unwinding, and `Ctl::unwind`. Because `defer` carries implicit `@no(ctl, panic)` (`E0628`), cleanup cannot trigger a double-panic abort |
 
 ```ebnf
 DeferStatement ::= "defer" [ "(" ValueName ")" ] ( Block | Expression )
@@ -2931,11 +2930,11 @@ Every `!<T, E>` (`Result<T, E>`)—including `!<T, E>` parameters—must be insp
 ```ril
 use std/io
 
-fn write_entry(line: str) @Io::Console -> new !<(), str> {
+fn write_entry(line: str) @Io::Console -> !<(), str> {
     Io::println(line)
     Ok()
 }
-fn handle_log() @Io::Console -> new !<(), str> {
+fn handle_log() @Io::Console -> !<(), str> {
     write_entry("propagated")?            -- OK: propagated via '?'
     match write_entry("matched") {        -- OK: handled via 'match'
         Ok()   -> ()
@@ -2978,14 +2977,14 @@ fn safe_suspend(k: Ctl<fn() -> int>) @Pause -> int {
 }
 
 sub Resources {
-    pub linear type File(sub .{ path: str, var written: int })
+    pub linear type File sub (.{ path: str, var written: int })
     pub fn open(p: str) -> new !<File, str> { Ok(File::(.{ path: p, written: 0 })) }
     pub fn path(ref f: File) -> str { f._.path }
     pub fn write(mut f: File, n: int) -> () { f._.written = f._.written + n }
     pub fn close(f: File) -> int { let File::(.{ written, .. }) = f; written }
 }
 
-fn scoped_linear_demo() -> new !<str, str> {
+fn scoped_linear_demo() -> !<str, str> {
     let mut f = Resources::open("log.txt")?
     defer { let _ = Resources::close(f) }     -- Consuming 'defer' discharges 'f' on exit and unwind
     Resources::write(mut f, 16)               -- Call-scoped 'mut' mutates without consuming 'f'
@@ -3013,14 +3012,14 @@ fn scoped_linear_demo() -> new !<str, str> {
 
 ### Panic Recovery with `Panic::recover`
 
-`Panic::recover` (from `use std/panic`) isolates synchronous panics behind a panic boundary, unwinding active `defer` statements inside `action` before returning `Err(Panic::Error::Panicked(info))`:
+`Panic::recover` (from `use std/panic`) isolates synchronous panics behind a panic boundary expressed directly by its signature (`fn() @.. @no(ctl, io) &detach -> via T`), unwinding active `defer` statements inside `action` before returning `Err(Panic::Error::Panicked(info))`:
 
 ```ril
 -- File: std/panic.ril
-pub type Report(sub str)
+pub type Report sub (str)
 pub type Error { Panicked(Report) }
 
-pub fn recover<T>(via action: fn() @no(ctl) -> infer T) @gc -> infer !<T, Error>
+pub fn recover<T>(action: fn() @.. @no(ctl, io) &detach -> via T) @gc @no(panic) -> via !<T, Error>
 pub fn message(report: Report) -> str { report._ }
 ```
 
@@ -3031,7 +3030,7 @@ fn parse_header(parts: []str) -> str {
     parts?[1] ?? panic("missing header value")
 }
 
-fn isolated_parse(parts: []str) -> new !<str, Panic::Error> {
+fn isolated_parse(parts: []str) -> !<str, Panic::Error> {
     Panic::recover \-> parse_header(parts)
 }
 
@@ -3041,14 +3040,14 @@ fn test_recover_panic() -> () {
     let _: bool = len(Panic::message(info)) > 0
     let mut ext = [1, 2]
     Array::push(mut ext, 3)
-    -- let _ = Panic::recover \-> Array::push(mut ext, 4) -- Error [E0608]: outer 'mut' violates panic boundary
+    -- let _ = Panic::recover \-> Array::push(mut ext, 4) -- Error [E0534]: outer 'mut' violates '&detach'
 }
 test_recover_panic()
 ```
 
-- **Panic boundary (`E0608`)**: `action` must not observe or mutate outer `var`/`mut`/`^mut`/`ref` state, capture outer `Ctl<...>` continuations, emit unhandled operation-bearing or `@ctl` effects (including `@io`), invoke any outer `ctl` handler or stateful outer `fn` handler, or leak mutable captures. Confined local state, local `with` handlers, stateless outer `fn` handlers, and zero-op non-`@ctl` capability effects (such as `@Sync`) are allowed and propagate to the enclosing scope.
+- **Panic boundary (`&detach`, `@.. @no(ctl, io)`)**: Expressed directly by `Panic::recover`'s callable parameter signature (`E0534`/`E0628`): `action` must not observe or mutate outer `var`/`mut`/`^mut`/`ref` state (`&detach`), capture outer `Ctl<...>` continuations (`E0625`), emit `@io` or `@ctl` (`@no(ctl, io)`), or invoke stateful outer `fn` handlers. Confined local state, local `with` handlers, stateless outer `fn` handlers, and zero-op non-`@ctl` capability effects (such as `@Sync`) are allowed and propagate to the enclosing scope.
 - **Sealed `Panic::Report` (`E0301`, `E0308`, `E0810`)**: Direct construction fails `E0301`, representation access fails `E0308`, and `Panic::message(info)` is runtime-only (`E0810` in static evaluation).
-- **Double panic**: Statically eliminated for user `defer` bodies by `E0627: DeferPanicProhibitedError` (panicking operations or callees are prohibited inside `defer`).
+- **Double panic**: Statically eliminated for user `defer` bodies by implicit `@no(ctl, panic)` (`E0628`).
 
 ---
 
@@ -3073,7 +3072,7 @@ let _: bool = describe(7) == "int:7" && describe(true) == "true"
 
 | Evaluation context | Permitted calls (`E0810` otherwise) |
 | :--- | :--- |
-| Erased `type` evaluation (`type` functions, refinements, contracts) | `type` functions, `std/prim` erased built-ins (`Len`, `Pre`, `pkg KeyIn` / `In`, `IsTag`, `All`), `meta fn` (with compile-time constant arguments in symbolic mode, `E0814`), confined closures, `Meta::*` introspection, and dual-phase core ops in ground mode (runtime `fn` prohibited, `E0810`) |
+| Erased `type` evaluation (`type` functions, refinements, contracts) | `type` functions, `std/prim` erased built-ins (`Len`, `Pre`, `pkg KeyIn`, `IsTag`, `All`) and `in(...)`, `meta fn` (with compile-time constant arguments in symbolic mode, `E0814`), confined closures, `Meta::*` introspection, and dual-phase core ops in ground mode (runtime `fn` prohibited, `E0810`) |
 | Compile-time `meta` evaluation (`meta fn`, `meta let`, `meta(...)`, `meta expr`) | `meta fn`, pure static `type` functions (for compile-time constants/predicates; returning `Type<T>` remains forbidden, `E0812`), confined closures, `Meta::*` introspection (`Meta::assert`, `Meta::compile_error`, reflection), and dual-phase core operations (`len`, `clone`, `derive`, `panic`, `String::repr`, plus pure `Array`/`Map`/`Set`/`String`/`Bytes`/`Numeric`) |
 | Runtime (`fn`, closures) | Ordinary `fn`, closures, and runtime/dual-phase built-ins. Enters compile-time evaluation explicitly via `meta expr` / `meta(deps...) { ... }` / `meta if` / `meta match` (yielding immutable snapshots); cannot call erased `type` functions directly (`E0810`) and bridges to erased proofs solely via return types and `where ->` postconditions |
 
@@ -3141,7 +3140,7 @@ pub type NonEmptySpan = \s: Span -> s.lo < s.hi
 pub type Below = \x: int, hi: int -> 0 <= x && x < hi
 pub type MinLen = \xs: []int, n: int -> Len<xs> >= n
 
-pub fn make_span(lo |> Below<hi>, hi: Positive) -> new Span |> NonEmptySpan {
+pub fn make_span(lo |> Below<hi>, hi: Positive) -> Span |> NonEmptySpan {
     Span.{ lo, hi }
 }
 
@@ -3196,13 +3195,13 @@ test_proofs()
 ```
 
 - **Kind discipline (`E0306`)**: First-class range types (`0..=32`, `0..n`) and pure range aliases (`Nat`, `Positive`, `U8`–`U64`, `I8`–`I64`, `Byte`) have kind `Type` and appear directly after `:` and `->` (`x: U32`, `addr: U64 |> Aligned`, `-> 0..=32`, `-> Positive`, `[Nat]Nat`, `?Nat`). Non-range refinement aliases (`type EvenInt = int |> Even`) and unapplied `bool`-returning `type` functions (`NonZero`, `Between`, `InBounds`) must be introduced via `|>` (`E0306` after `:` or in bare `Type` position).
-- **Base-type omission (`E0344`, `E0534`)**: Whenever a leading `|> Pred` uniquely determines a concrete non-domain subject type, the base type may be omitted on generic value parameters (`<cap |> Positive>`), record fields, `type`-function parameters, function/`eff`/callable/closure parameters (`x |> NonZero`, `k |> In<m>`), immutable `let` bindings, and `recur` state annotations. Return types always begin with an explicit type (`-> U32`, `-> 0..=32`, `-> int |> NonZero`, `-> new Span |> NonEmptySpan`); generic/domain subjects (`NonEmpty`, `SameLen`) and wrapped returns (`?T`, `!<T, E>`) require an explicit base type (`E0344` on signatures; `let xs |> NonEmpty = [1]` infers from RHS).
-- **Five irreducible erased primitives (`E0810`)**: `std/prim` defines five irreducible erased built-in type functions — `Len<xs>`, `Pre<x>`, `pkg KeyIn<key, c>` (exposed via polymorphic `In<x, target>`), `IsTag<x, tag>`, and `All<xs, P>` — atop which standard prelude refinement aliases (`Nat`, `Positive`, `Byte`, `UnicodeScalar`, `NonZero`, `Between`, `InBounds`, `Finite`, `NonNaN`, `IsSome`, `IsOk`, etc. in `std/prim.ril`) are self-hosted. Calling erased `type` functions at runtime fails `E0810`.
+- **Base-type omission (`E0344`, `E0534`)**: Whenever a leading `|> Pred` uniquely determines a concrete non-domain subject type, the base type may be omitted on generic value parameters (`<cap |> Positive>`), record fields, `type`-function parameters, function/`eff`/callable/closure parameters (`x |> NonZero`, `k |> in(m)`), immutable `let` bindings, and `recur` state annotations. Return types always begin with an explicit type (`-> U32`, `-> 0..=32`, `-> int |> NonZero`, `-> Span |> NonEmptySpan`); generic/domain subjects (`NonEmpty`, `SameLen`) and wrapped returns (`?T`, `!<T, E>`) require an explicit base type (`E0344` on signatures; `let xs |> NonEmpty = [1]` infers from RHS).
+- **Five irreducible erased primitives (`E0810`)**: `std/prim` defines five irreducible erased built-in type functions — `Len<xs>`, `Pre<x>`, `pkg KeyIn<key, c>` (exposed via the keyword `in(k, c)` / `k |> in(c)`), `IsTag<x, tag>`, and `All<xs, P>` — atop which standard prelude refinement aliases (`Nat`, `Positive`, `Byte`, `UnicodeScalar`, `NonZero`, `Between`, `InBounds`, `Finite`, `NonNaN`, `IsSome`, `IsOk`, etc. in `std/prim.ril`) are self-hosted. Calling erased `type` functions at runtime fails `E0810`.
 - **Ground vs. symbolic static evaluation (`E0313`, `E0810`, `E0811`, `E0814`)**:
   - *Ground mode* (all-constant arguments): evaluates concretely under the step budget (`E0811`/`E0830`/`E0831` hard-abort compilation, never folding to `false`/`unsat`).
   - *Symbolic mode* (runtime symbols or `0`-quantity indices): executes in the acyclic total fragment (`E0313` recursion cycles, `E0810` `panic`/`assert`, `E0361` `/`/`%`/`<<`/`>>`, `E0814` non-constant `meta fn` args or runtime-symbol base-type branching). Static `<...>` arguments accept pure static expressions (parenthesize `>`/`>=`/`>>`).
 - **Block-local `where type Raw(...)` (`E0315`, `E0340`)**: `type` functions may declare block-local `where type Raw(...)` helper nominals (exported under qualified identity `Owner::Raw`, exempt from `E0315`), refine them via `|> (\m -> ...)` with product bindings (`let total = r * c`), and construct them via `Owner::(...)` when the expected type supplies instantiation (`E0340` otherwise).
-- **Guaranteed static proof domain (`E0323`, `E0361`, `E0362`)**: Leading generic type parameters of a predicate `type` function deduce automatically from the subject and arguments (`i |> InBounds<xs>`, `k |> In<m>`, `-> new []U |> SameLen<xs>`). Ril guarantees deterministic static verification across the following semantic fragment:
+- **Guaranteed static proof domain (`E0323`, `E0361`, `E0362`)**: Leading generic type parameters of a predicate `type` function deduce automatically from the subject and arguments (`i |> InBounds<xs>`, `k |> in(m)`, `-> new []U |> SameLen<xs>`). Ril guarantees deterministic static verification across the following semantic fragment:
 
   | Proof domain | Statically verified properties |
   | :--- | :--- |
@@ -3223,13 +3222,13 @@ test_proofs()
 
 ### Static Type Values and Type Quotation
 
-`Type<T>` is the exact static type of a compile-time **type value** representing type `T`. `<T>` quotes `T` into a static type value, and `<tv>` inside a type expression unquotes it back into a type:
+`Type<T>` is the exact static type of a compile-time **type value** representing type `T`. `<T>` quotes `T` into a static type value, and any `Type<T>` binding `tv` can be referenced directly in type position:
 
 ```ril
 type Nullable = \T = int -> <?T>
 type Unpack = \T -> {
     let tv: Type<T> = <T>
-    <.{ item: <tv> }>
+    <.{ item: tv }>
 }
 type OptInt = Nullable<>
 meta let _ = Meta::assert(<OptInt> == <?int> && <?int> == <Option<int>> && <!<int, str>> == <Result<int, str>>)
@@ -3276,7 +3275,7 @@ type FdFor = \S: ConnState -> match <S> {
     <Disconnected> -> <-1>
     <Connected>    -> <Nat>
 }
-linear type Conn<State: ConnState>(sub .{ fd: FdFor<State> })
+linear type Conn<State: ConnState> sub (.{ fd: FdFor<State> })
 fn open_conn() -> Conn<Disconnected> { Conn::(.{ fd: -1 }) }
 fn dial_conn(c: Conn<Disconnected>, fd |> Nat) -> Conn<Connected> {
     let Conn::(_) = c
@@ -3295,7 +3294,7 @@ let _: bool = demo_conn() == 3
 ```
 
 - **Type-pattern binders & wildcards**: `let U` binds an exact type variable (or `Slot`/`Access` in `let S let A field: ...` / `let A field: ...`; `let _` ignores the mode when paired with a non-`_` type). In array (`<[]_>`), map value (`<[let K: _]>`, `<[_: _]>`), and record field (`<.{ id: _ }>`) type patterns, bare `_` wildcards both storage mode and type. `<(..)>` matches nonempty tuples (distinct from `()`). Bare `PascalCase` heads match concrete nominal or sum constructors (`E0306` on type-constructor pattern variables).
-- **Callable type patterns**: `<fn(..) [CallableAnnot] -> let R>` matches callable types structurally using `CallableType` parameter-mode, effect, and state annotations (`(..)` matches any parameter list; omitted parameter mode matches plain mode only, explicit `ref`/`mut`/`^mut`/`new` match that exact mode, and `via` matches any parameter mode; omitted `@`/`&` matches pure empty sets; `@` / `&` / `@&` match open sets; `@no(...)` exclusions constrain allowed effects/behaviors; explicit `@Eff` and `&up` / `&up(ref)` / `&no(up)` / `&^mut` / `&capture` / `&detach` / `&detach(mut)` require matching clauses; named `&up(x)` and `&return(...)` fail `E0538`). Continuation handles match via nominal pattern `<Ctl<let F>>` (or `<Ctl<fn(..) -> let R>>`).
+- **Callable type patterns**: `<fn(..) [CallableAnnot] -> let R>` matches callable types structurally using `CallableType` parameter-mode, effect, and state annotations (`(..)` matches any parameter list; omitted parameter mode matches plain mode only, explicit `ref`/`mut`/`^mut`/`new` match that exact mode, and `via` matches any parameter mode; omitted `@`/`&` matches pure empty sets; `@..` / `&..` / `@&` match open sets; `@no(...)` exclusions constrain allowed effects/behaviors; explicit `@Eff` and `&up` / `&up(ref)` / `&up(mut)` / `&up(^mut)` / `&no(up)` / `&detach` / `&detach(mut)` require matching clauses; named `&up(x)` fails `E0538`). Continuation handles match via nominal pattern `<Ctl<let F>>` (or `<Ctl<fn(..) -> let R>>`).
 - **Nominal wrapper patterns (`<_::(pat)>`, `<let N::(pat)>`)**: Match any accessible nominal wrapper type (unit nominals have payload `()`), optionally binding the complete outer wrapper type to `N` and matching the payload against `pat` (never `sub`/`pkg`-sealed nominals or sums).
 - **Sum type patterns (`<_::{ ... }>`, `<let S::{ ... }>`)**: Match any accessible sum type (never `sub`/`pkg`-sealed sums), optionally binding the complete outer sum type to `S`, with either exact variant matching (`<let S::{ Ok(let V), Err(let E) }>`) or open `..` partial matching (`<_::{ .. }>`, `<let S::{ Circle(let R), .. }>`).
 
@@ -3378,7 +3377,7 @@ meta fn select_fields(fields: []Meta::Field, keys: []str) -> new []Meta::Field {
 
 type Select = \T: .{ .. }, keys: []str -> {
     let chosen = select_fields(Meta::fields(<T>), keys)
-    <.{ in(let f, chosen) -> f.slot f.access (f.key): T.(f.key) }>
+    <.{ in(chosen) as f -> f.slot f.access (f.key): T.[f.key] }>
 }
 
 type Model = .{ id: int, var title: str, mut rows: []int }
@@ -3388,8 +3387,8 @@ meta let _ = Meta::assert(Meta::has_default(<Args>, "limit") && !Meta::has_defau
 meta let _ = Meta::assert(Meta::default_value(<Args>, "limit") == Some(10) && Meta::default_value(<Args>, "query") == None)
 meta let _ = Meta::assert(Meta::field_keys(<Args>) == ["limit", "query"] && Meta::tuple_len(<(int, str)>) == 2)
 
-fn read_field<T: .{ .. }>(via rec: T, meta key: str |> Meta::KeyOf<T>) -> infer T.(key) {
-    rec.(key)
+fn read_field<T: .{ .. }>(via rec: T, meta key: str |> Meta::KeyOf<T>) -> via T.[key] {
+    rec.[key]
 }
 fn test_introspection() -> () {
     let m = Model.{ id: 9, title: "init", rows: [1] }
@@ -3410,40 +3409,40 @@ type Color { Red; Green; Blue }
 
 meta let _ = Meta::assert(Meta::type_kind(<Args>) == Meta::TypeKind::Nominal && Meta::type_kind(<int>) == Meta::TypeKind::Primitive)
 meta let _ = Meta::assert(Meta::sum_tags(<Color>) == ["Blue", "Green", "Red"])
-meta let _ = Meta::assert(len(Meta::type_attrs(<Args>, <Doc>)) == 1)
-meta let _ = Meta::assert(len(Meta::field_attrs(<Args>, "query", <Doc>)) == 1)
+meta let _ = Meta::assert(len(Meta::attrs(<Args>, <Doc>)) == 1)
+meta let _ = Meta::assert(len(Meta::member_attrs(<Args>, "query", <Doc>)) == 1)
 
 -- Rejected introspection and mapped-record forms:
 -- meta let _ = Meta::fields(<int>)   -- Error [E0301]: type rejected by static check
--- type BadMap = .{ in(let k, [1, 2]) -> (k): int } -- Error [E0341]: mapped record key must evaluate to 'str'
--- type BadKey = .{ in(let k, ["fn"]) -> (k): int } -- Error [E0815]: keyword 'fn' is not a valid FieldLabel
--- type BadIdx = (int, str).(-1)         -- Error [E0815]: negative static tuple index '-1'
+-- type BadMap = .{ in([1, 2]) as k -> (k): int } -- Error [E0341]: mapped record key must evaluate to 'str'
+-- type BadKey = .{ in(["fn"]) as k -> (k): int } -- Error [E0815]: keyword 'fn' is not a valid FieldLabel
+-- type BadIdx = (int, str).[-1]         -- Error [E0815]: negative static tuple index '-1'
 ```
 
-- **Constituent & raw projection (`T.(k)`, `T._`)**: Projects field type `T.field` / `T.("field")` on accessible records (requiring visibility of only the wrapper and the accessed field), `T.0` / `T.(0)` on tuples, payload type `T.Variant` / `T.("Variant")` on accessible sums (`()` for unit variants), and unwrapped payload type `T._` on fully accessible nominal wrappers (`()` for unit nominals; `E0308` when sealed).
+- **Constituent & raw projection (`T.[k]`, `T._`)**: Projects field type `T.field` / `T.["field"]` on accessible records (requiring visibility of only the wrapper and the accessed field), `T.0` / `T.[0]` on tuples, payload type `T.Variant` / `T.["Variant"]` on accessible sums (`()` for unit variants), and unwrapped payload type `T._` on fully accessible nominal wrappers (`()` for unit nominals; `E0308` when sealed).
 - **`Meta::Slot`, `Meta::Access`, `Meta::Field`, `Meta::TypeKind`, predicates, and structure queries**:
   - `Meta::Slot` (`Let`, `Var`) and `Meta::Access` (`Immut`, `Ref`, `Mut`, `SharedMut`) live in the `Meta` namespace (not re-exported top-level in the prelude). `Meta::Field` is the record alias `.{ key: str, slot: Slot, access: Access, has_default: bool }`.
-  - Five universal scope-invariant compile-time predicates query intrinsic type properties: `Meta::type_kind(<T>) -> Meta::TypeKind` (12 variants: `Primitive`, `Unit`, `Never`, `Record`, `Tuple`, `Array`, `Map`, `Sum`, `Nominal`, `Fn`, `Ctl`, `Meta`), `Meta::is_shared_object(<T>) -> bool`, `Meta::is_linear(<T>) -> bool`, `Meta::is_flat(<T>) -> bool` (alongside `Meta::FlatTarget`, `Meta::size_of`, and `Meta::align_of` for flat zero-GC types), and `Meta::is_thread_local(<T>) -> bool` (backing the cross-thread `Meta::Portable` refinement predicate).
+  - Universal scope-invariant compile-time predicates query intrinsic type properties: `Meta::type_kind(<T>) -> Meta::TypeKind` (12 variants: `Primitive`, `Unit`, `Never`, `Record`, `Tuple`, `Array`, `Map`, `Set`, `Sum`, `Nominal`, `Fn`, `Meta`), `Meta::is_writable(<T>) -> bool` (`Meta::Writable`), `Meta::is_composite(<T>) -> bool` (`Meta::Composite`), `Meta::is_linear(<T>) -> bool`, `Meta::is_flat(<T>) -> bool` (alongside `Meta::FlatTarget`, `Meta::size_of`, and `Meta::align_of` for flat zero-GC types), and `Meta::is_thread_local(<T>) -> bool` (backing the cross-thread `Meta::Portable` refinement predicate).
   - Record, tuple, and sum introspection are strictly separated and target-constrained (`Meta::RecordTarget`, `Meta::NominalRecordTarget`, `Meta::TupleTarget`, `Meta::NonEmptyTupleTarget`, `Meta::SumTarget`, `Meta::DeclaredTarget`, `Meta::SumTagOf`):
     - `Meta::field_keys<T |> Meta::RecordTarget>(<T>) -> []str` returns field keys in UTF-8 byte order; `Meta::fields<T |> Meta::RecordTarget>(<T>) -> []Meta::Field` returns full field descriptors (requiring full record accessibility, `E0308` if any field is sealed).
     - `Meta::tuple_len<T |> Meta::TupleTarget>(<T>) -> int` returns tuple arity (`0` for `()`).
     - `Meta::sum_tags<T |> Meta::SumTarget>(<T>) -> []str` (pure-Ril self-hosted over `Meta::sum_cases`) lists deduplicated case tags in UTF-8 byte order; `Meta::sum_cases<T |> Meta::SumTarget>(<T>) -> []Meta::SumCase` returns `.{ tag: str, arity: int }` descriptors (`E0301` non-sum; `E0308` sealed sum).
 - **Mapped records & tuples (types and values)**:
-  - Record types (`.{ in(let pat, expr) -> [ModeModifier] (key): Type }`) and value-level mapped record literals (`.{ in(let pat, expr) -> [ModeModifier] (key): expr }` / `Alias.{ in(let pat, expr) -> [ModeModifier] (key): expr }`) iterate static collections or ranges and evaluate `(key)` in the scope of `pat` (requiring `str` `E0341`, valid non-keyword `FieldLabel` `E0815`, and no duplicates `E0210`).
-  - Mapped tuple types (`(in(let pat, expr) -> Type)`) and values (`(in(let pat, expr) -> expr)`) iterate static collections or ranges to synthesize nonempty tuples (`E0312` on single-element tuples; empty comprehension yields `()`; tuple elements have immutable slots, `E0356` on storage modifiers).
-- **Generic inverse nominal wrapping, dynamic member reflection & exhaustive sum dispatch (`T::(raw)`, `::[expr]`, `Meta::dispatch`)**:
+  - Record types (`.{ in(expr) as pat -> [ModeModifier] (key): Type }`) and value-level mapped record literals (`.{ in(expr) as pat -> [ModeModifier] (key): expr }` / `Alias.{ in(expr) as pat -> [ModeModifier] (key): expr }`) iterate static collections or ranges and evaluate `(key)` in the scope of `pat` (requiring `str` `E0341`, valid non-keyword `FieldLabel` `E0815`, and no duplicates `E0210`).
+  - Mapped tuple types (`(in(expr) as pat -> Type)`) and values (`(in(expr) as pat -> expr)`) iterate static collections or ranges to synthesize nonempty tuples (`E0312` on single-element tuples; empty comprehension yields `()`; tuple elements have immutable slots, `E0356` on storage modifiers).
+- **Generic inverse nominal wrapping, dynamic member reflection & exhaustive sum dispatch (`T::(raw)`, `::[expr]`, `meta recur`)**:
   - Inside a `meta match <T>` arm matching `<_::(let Inner)>`, `T::(raw)` constructs the generic nominal wrapper from an `Inner` value (enforcing `E0308` on sealed types and `E0323` on unverified nominal invariants per concrete instantiation).
-  - `S::[tag](args)` constructs a sum case dynamically from a compile-time `str` tag (`E0301` non-sum, `E0336` unknown case).
-  - `Meta::dispatch(value, \meta c, payload -> ...)` (or `value |> Meta::dispatch \meta c, payload -> ...`) is a dual-phase exhaustive sum dispatcher requiring an inline closure handler (`E0301` non-sum or non-inline handler, `E0308` sealed sum, `E0406` access-mode modifier): each case of `T` is specialized statically with `c: Meta::SumCase` and `payload: T.(c.tag)` (`()` for unit cases, single type `A` for 1-ary, tuple `(A, B, ...)` for multi-ary), supports mutually-exclusive outer `mut` captures, `return` from the dispatch result, and linear sum consumption (`E0625`).
+  - `S::[tag](args)` constructs or pattern-matches a sum case dynamically from a compile-time `str` tag (`E0301` non-sum, `E0336` unknown case).
+  - Exhaustive generic sum dispatch composes `match` with `meta recur in(Meta::sum_cases(<T>)) as c { T::[c.tag](payload) -> ... }` (using `meta if c.arity == 0 { T::[c.tag] -> ... } else { T::[c.tag](payload) -> ... }`), specializing each case statically with full access to outer `mut` captures, `return`, and linear sum consumption (`E0625`).
   - `Namespace::[name]` / `Namespace::[name](args)` resolves a member statically on a `sub` or module namespace by compile-time `str` name (`E0201` private, `E0202` missing).
-- **Metadata, defaults & declaration reflection (`Meta`)**: `Meta::type_attrs<T |> DeclaredTarget, A>(<T>, <A>)`, `Meta::field_attrs<T |> NominalRecordTarget, A>(<T>, key, <A>)`, `Meta::sum_attrs<T |> SumTarget, A>(<T>, tag |> SumTagOf<T>, <A>)`, `Meta::fn_attrs(fn_ref, <A>)`, `Meta::eff_ops(Eff)`, `Meta::eff_op_attrs(Eff, op_name, <A>)`, `Meta::sub_fn_names(Sub)`, `Meta::sub_fn_attrs(Sub, fn_name, <A>)`, self-hosted `Meta::has_default<T |> NominalRecordTarget>(<T>, key)`, and `Meta::default_value<T |> NominalRecordTarget>(<T>, key) -> ?T.(key)`.
+- **Metadata, defaults, resource embedding & declaration reflection (`Meta`)**: `Meta::attrs(target, <A>)` (accepting quoted `<T>`, `<fn>`, `<@Eff>`, `<Eff::op>`, `<Eff::["op"]>`, `<Sub>`, or `<Sub::["fn"]>`), `Meta::member_attrs(<T>, member, <A>)` (root fields on nominal records or case tags on sums), `Meta::ops(<@Eff>)`, `Meta::fns(<Sub>)`, self-hosted `Meta::has_default<T |> Meta::NominalRecordTarget>(<T>, key)`, `Meta::default_value<T |> Meta::NominalRecordTarget>(<T>, key) -> ?T.[key]`, and `Meta::embed_str(path)` / `Meta::embed_bytes(path)`.
 
 ```ebnf
 MappedRecordType          ::= ".{" MappedComprehensionClause "->" [ ModeModifier ] "(" Expression ")" ":" TypeExpression "}"
 MappedRecordExpr          ::= [ TypeReference ] ".{" MappedComprehensionClause "->" [ ModeModifier ] "(" Expression ")" ":" Expression "}"
 MappedTupleType           ::= "(" MappedComprehensionClause "->" TypeExpression ")"
 MappedTupleExpr           ::= "(" MappedComprehensionClause "->" Expression ")"
-MappedComprehensionClause ::= "in" "(" "let" Pattern "," ( RangeExpr | Expression ) ")"
+MappedComprehensionClause ::= "in" "(" ( RangeExpr | Expression ) ")" "as" Pattern
 ModeModifier              ::= RecordFieldMode | MappedModeExpr [ MappedModeExpr ] | "var" MappedModeExpr | MappedModeExpr ( "mut" | "^mut" | "ref" )
 MappedModeExpr            ::= QualifiedName { "." ( FieldLabel | Wildcard ) }
 DynamicMemberExpr         ::= QualifiedName "::" "[" Expression "]" [ "(" [ ArgumentList ] ")" ]
@@ -3491,7 +3490,7 @@ pub fn area(r: f64) -> f64 { PI * r * r }             -- Zero '&up' needed for p
 pkg fn label_linear(linear: str) -> str { linear }    -- 'pkg' is package visibility; 'linear' is contextual
 
 pub sub UnitCircle {
-    pub type Rad(sub f64)
+    pub type Rad sub (f64)
     pub fn zero() -> Rad { Rad::(0.0) }               -- 'Rad::(...)' allowed inside defining 'UnitCircle'
     pub fn circumference() -> f64 { 2.0 * Super::PI } -- Isolated 'sub' reaches parent 'PI' via 'Super::'
 }
@@ -3520,9 +3519,9 @@ pub sub UnitCircle {
   - Mutable, shared, or live `ref` top-level bindings (`var`, `let mut`, `let ^mut`, `let ref`) fail `E0906`; impure initializers fail `E0202`; top-level `?` fails `E0205`.
 
 ```ebnf
-SourceFile   ::= ModuleFile
-ModuleFile   ::= { ModuleHeader Separator } { ModuleItem Separator } [ ModuleItem ] EOF
-ModuleHeader ::= "use" "@" ForbidClause { "@" ForbidClause }
+SourceFile     ::= ModuleFile
+ModuleFile     ::= { ModuleHeader Separator } { ModuleItem Separator } [ ModuleItem ] EOF
+ModuleHeader   ::= "@" ForbidClause { "@" ForbidClause }
 ModuleItem     ::= UseDecl | ForeignUseDecl | SubDecl | FunctionDecl | MetaFnDecl | MetaLetDecl
                  | LetDecl | TypeDecl | NominalTypeDecl
                  | SumTypeDecl | EffectDecl | EffectAliasDecl
@@ -3530,9 +3529,9 @@ ForeignUseDecl ::= [ Visibility ] "use" TargetPath [ StringLiteral ] "as" Pascal
 TargetPath     ::= SnakeCase { "/" SnakeCase }
 ForeignFnItem  ::= { MetaAttr } "fn" ValueName "(" [ ParameterList ] ")" ReturnSpec
                  [ SignatureWhereClause ]
-SubDecl    ::= { MetaAttr } [ Visibility ] "sub" PascalCase "{" { ModuleHeader Separator } { SubItem Separator } [ SubItem ] "}"
-SubItem    ::= ModuleItem
-Visibility ::= "pub" | "pkg"
+SubDecl        ::= { MetaAttr } [ Visibility ] "sub" PascalCase { "@" ForbidClause } "{" { SubItem Separator } [ SubItem ] "}"
+SubItem        ::= ModuleItem
+Visibility     ::= "pub" | "pkg"
 ```
 
 ### Module Imports and Visibility
@@ -3563,15 +3562,13 @@ use pkg/math/circle::(PI, area, UnitCircle as Uc)
 - **Default module binding (`E0102`, `E0203`)**: Unaliased `use pkg/http_server` binds `HttpServer` (`to_pascal_case`), rejecting invalid acronym casings (`a_b` -> `AB`) and digit-leading segments (`sha_256`; write `sha256.ril` -> `Sha256`) with `E0102`, and rejecting `super.ril` with `E0203`.
 - **Visibility hierarchy & local imports (`E0201`)**: `private(scope) < pkg < pub`. Private items are visible to their defining scope and descendant `sub`s via `Super::`; direct downward reachability along an inline `sub` path is capped by every enclosing `sub`, and `pub use` cannot widen target visibility (including `pub use PrivateSum::Variant` or re-exporting a private `sub` itself), while a same-file facade may `pub use` `pub` items defined inside a private inline `sub` without exposing the `sub` itself. Private `use` declarations may also appear inside function/expression blocks (e.g. `use Shape::(Circle, Rect)` or `use Shape::Circle as C`).
 - **Interface consistency (`E0910`)**: Every type, transparent field/variant, `TypeFunctionExpr` body, parameter/field default, and unhandled `@Eff` in a declaration must be accessible from every scope that can reach that declaration (`sub`-sealed representations stay file/`sub`-private; `pkg`-sealed representations must be at least `pkg`-accessible).
-- **Declarative resource embedding (`[pub | pkg] use "path.ext" as NAME: str | bytes`)**: Embeds a static asset file at module or `sub` scope as a compile-time and runtime constant (`E0120` inside blocks; `NAME` uses `ScreamingSnakeCase`).
-  - Default expression type is `str` or `bytes` (not a singleton literal type), with exact `Len<NAME>` statically known; `: str` validates UTF-8 (`E0815`) and normalizes `\r\n` to `\n`, while `: bytes` preserves raw bytes verbatim.
+- **Compile-time resource embedding (`Meta::embed_str(path)` / `Meta::embed_bytes(path)`)**: Embeds a static asset file at compile time as a `str` or `bytes` constant (e.g. `meta let DATA = Meta::embed_str("assets/data.txt")`).
+  - Default expression type is `str` or `bytes`, with exact `Len` statically known; `Meta::embed_str` validates UTF-8 (`E0815`) and normalizes `\r\n` to `\n`, while `Meta::embed_bytes` preserves raw bytes verbatim.
   - **Security & quotas (`E0208`)**: Paths must be relative, slash-separated, symlink-safe, case-matched, and inside the package's `[resources] roots` allowlist (default `["assets"]`; `ril.toml`, `.git`, `.env*`, `*.ril`, `*.rili`, `*.pem`, `*.key`, `id_rsa`, `id_ed25519` are unconditionally denied). Per-file limit is 4 MiB and per-package total is 32 MiB.
-  - **Privacy (`E0201`)**: Non-`pub` embedded resources cannot be referenced inside the transitive compile-time evaluation closure of any `pub` `meta fn`, `pub meta let`, or transparent `pub type` (`E0201`).
 
 ```ebnf
 UseDecl     ::= [ Visibility ] "use" FilePath [ "as" PascalCase ]
               | [ Visibility ] "use" ModulePath "::" ( "(" ImportList ")" | "*" | ImportItem )
-              | [ Visibility ] "use" StringLiteral "as" ScreamingSnakeCase ":" ( "str" | "bytes" )
 PackageRoot ::= "pkg" | "std" | SnakeCase
 FilePath    ::= PackageRoot "/" SnakeCase { "/" SnakeCase }
 ModulePath  ::= FilePath { "::" PascalCase }
@@ -3586,8 +3583,8 @@ ImportItem  ::= Identifier [ "as" Identifier ]
 ```ril
 use std/fs
 
-fn main() @io -> new !<(), str> {
-    with Fs::read_host
+fn main() @io -> !<(), str> {
+    with Fs::read_host()
     let raw = Fs::read_text("config.json")?
     if raw == "" { Err("empty config") } else { Ok() }
 }
@@ -3597,60 +3594,61 @@ fn main() @io -> new !<(), str> {
 -- pub let root_export = 1                    -- Error [E0905]: 'pub' prohibited in executable root
 ```
 
-- **Signature (`E0903`, `E0904`, `E0612`)**: `main` must be a non-public, non-generic ordinary `fn` at the executable root taking `()` and returning `()`, `!<(), str>`, or `new !<(), str>` (`E0903` if missing, `E0904` if malformed or inside `sub`). It may declare `@io` (`E0612` on unhandled user-defined `eff`), and may additionally declare `@Ffi::Async` on asynchronous host targets (`js/node`, `js/browser`, `py`).
+- **Signature (`E0903`, `E0904`, `E0612`)**: `main` must be a non-public, non-generic ordinary `fn` at the executable root taking `()` and returning `()` or `!<(), str>` (`E0903` if missing, `E0904` if malformed or inside `sub`). It may declare `@io` (`E0612` on unhandled user-defined `eff`), and may additionally declare `@Ffi::Async` on asynchronous host targets (`js/node`, `js/browser`, `py`).
 - **Exit status**: Returning `()` / `Ok()` exits `0`; returning `Err(msg)` prints `msg` + `\n` to stderr and exits `1`.
 
 ### Target-Scoped Foreign Declarations
 
 Target-scoped `[pub | pkg] use <TargetPath> ["<ModuleSpec>"] as <PascalCase> { ... }` blocks declare named non-isolated foreign function namespaces directly inside regular `.ril` modules (at module or `sub` top level), unifying all external imports under `use` and matching `eff` visibility and scoping rules (visibility belongs on the `use` header; metadata attributes on the block fail `E0708`; inner `fn`s see enclosing module types and `sub`-sealed representations, and are accessed via `Name::fn_name`):
 - **Target matching, module specifiers & capability gating (`E0120`, `E0911`)**: Active compilation targets (`native`, `c`, `js/node`, `js/browser`, `py`) match exact `TargetPath`s or parent prefixes (`use js` matches both `js/node` and `js/browser`; `use c` matches both `c` and `native`; `use py` matches `py`). JS and Python foreign `use` blocks accept an optional plain double-quoted module specifier string before `as` (e.g. `use js "./host.mjs" as Host { ... }` or `use py "math" as PyMath { ... }`); omitting it resolves the companion `<stem>.ffi.js` / `<stem>.ffi.py` file, while supplying a string specifier on `use c` fails `E0120`. Target `c` implicitly includes `"gc"` in `no` (GC runtime is disallowed on `c`). Unrecognized foreign target names fail `E0911` eagerly; known cross-target foreign `use` blocks and target-unavailable host bridges (such as `Fs::host`, `Env::host`, `Process::host`, `Os::host`, `Io::host`, `Time::host`, or `Net::host` on `js/browser`) defer `E0911` until after `meta if` branch pruning so multi-target packages can co-locate platform adapters gated by `Platform::IS_C_FAMILY`, `Platform::IS_JS`, `Platform::IS_PY`, `Platform::HAS_OS_HOST`, and `Platform::HAS_ASYNC_HOST`. Pure effects and browser-safe bridges (`Fs::memory`, `Time::sim`, `Net::sim`, `Io::output_host`, `Time::clock_host`) remain available on all targets. See [Packages, Targets, and Toolchain](#packages-targets-and-toolchain) for manifest rules, cross-compilation triples, and emitted FFI artifacts.
-- **Foreign signatures (`E0120`, `E0401`, `E0538`, `E0620`, `E0628`, `E0702`, `E0703`)**: Each `ForeignFnItem` is bodyless (`E0120` on bodies), non-generic (`E0702`), non-`main` (`E0904`), and must declare explicit `@io` or `@no(io)` (for pure foreign helpers); JS and Python targets additionally admit `@Ffi::Async` (which forbids call-scoped `ref` / `mut` parameters, `E0401`). `use c` forbids `@Ffi::Async`, `^mut` / `&^mut`, and returned callables, while permitting C callback parameters that declare `@no(panic)` (`E0628`) and forbid `ctl` / `^mut`. `@no(panic)` on a foreign `use` function is soundly restricted (`E0628`) to functions returning `!<T, Ffi::Error>` / `!<T, Ffi::Fault>` or total unrefined C boundary types. `via`, `infer`, `&up(...)`, open effects (`@`), and `Ctl<...>` continuations are prohibited across FFI boundaries.
-- **Failure & `std/ffi` contracts**: Functions returning normalized `!<T, Ffi::Error>` (JS and Python targets) or zero-GC flat `!<T, Ffi::Fault>` (`OutOfRange`, `NonFinite`, `InvalidTag`, `InvalidHandle`, `LengthMismatch`, `OutOfMemory`, `HostError(I32)`, C/native targets) catch host errors and boundary schema mismatches as values without introducing implicit `@panic` (legal inside `defer` under `E0627`). All other non-total return types carry `@panic` and fail immediately on host error or contract violation.
-- **Zero-compromise access modes & handle safety**: Foreign `use` blocks preserve Ril access modes (`let`, `ref`, `mut`, plus `^mut` on JS/Python) with zero unsafe shortcuts: runtimes enforce deep immutability, post-return `ref`/`mut`/callback revocation, atomic `mut` rollback on host error or validation failure, persistent `^mut` validating proxies (JS/Python), UTF-8 validation on `str`, zero-copy external `ref`/`mut []T` and `Sys::Buffer<T>` views inside `use c` (with C/Native library entry null and alignment validation), zero-copy scalar `Sys::Buffer<T>` views across JS (`TypedArray` — `Uint8Array` through `BigInt64Array`/`Float32Array`/`Float64Array`, reclaimed/detached on exit/throw via `ArrayBuffer.prototype.transfer()`) and Python (`memoryview` — writable for `mut`, read-only for `ref`, released in `finally`; flat-record buffers remain opaque), strict zero-capture C function pointers (`fn(...) @no(Eff::Managed) &no(up) -> R`, rejecting capturing closures with `E0534`), generation-checked `Ffi::Handle` (`sub .{ slot |> U32, gen |> U32 }`), and register-passed 8-byte must-consume `linear Ffi::OwnedHandle<Tag>` handles for `use c` (`E0301`/`E0327`/`E0356`/`E0536`/`E0625`). Library root `pub fn` exports are uniform across `--target native|c|js/*|py` (`--unit lib|cdylib`) and accept optional `meta(Ffi::Symbol::("..."))` export names.
+- **Foreign signatures (`E0120`, `E0401`, `E0538`, `E0620`, `E0628`, `E0702`, `E0703`)**: Each `ForeignFnItem` is bodyless (`E0120` on bodies), non-generic (`E0702`), non-`main` (`E0904`), and must declare explicit `@io` or `@no(io)` (for pure foreign helpers); JS and Python targets additionally admit `@Ffi::Async` (which forbids call-scoped `ref` / `mut` parameters, `E0401`). `use c` forbids `@Ffi::Async`, `^mut`, and returned callables, while permitting C callback parameters that declare `@no(panic)` (`E0628`) and forbid `@ctl` / `^mut`. `@no(panic)` on a foreign `use` function is soundly restricted (`E0628`) to functions returning `!<T, Ffi::Error>` / `!<T, Ffi::Fault>` or total unrefined C boundary types. `via`, `&up(...)`, open effects (`@..`), and `Ctl<...>` continuations are prohibited across FFI boundaries.
+- **Failure & `std/ffi` contracts**: Functions returning normalized `!<T, Ffi::Error>` (JS and Python targets) or zero-GC flat `!<T, Ffi::Fault>` (`OutOfRange`, `NonFinite`, `InvalidTag`, `InvalidHandle`, `LengthMismatch`, `OutOfMemory`, `HostError(I32)`, C/native targets) catch host errors and boundary schema mismatches as values without introducing implicit `@panic` (legal inside `defer` under implicit `@no(ctl, panic)`). All other non-total return types carry `@panic` and fail immediately on host error or contract violation.
+- **Zero-compromise access modes & handle safety**: Foreign `use` blocks preserve Ril access modes (`let`, `ref`, `mut`, plus `^mut` on JS/Python) with zero unsafe shortcuts: runtimes enforce deep immutability, post-return `ref`/`mut`/callback revocation, atomic `mut` rollback on host error or validation failure, persistent `^mut` validating proxies (JS/Python), UTF-8 validation on `str`, zero-copy external `ref`/`mut []T` and `Sys::Buffer<T>` views inside `use c` (with C/Native library entry null and alignment validation), zero-copy scalar `Sys::Buffer<T>` views across JS (`TypedArray` — `Uint8Array` through `BigInt64Array`/`Float32Array`/`Float64Array`, reclaimed/detached on exit/throw via `ArrayBuffer.prototype.transfer()`) and Python (`memoryview` — writable for `mut`, read-only for `ref`, released in `finally`; flat-record buffers remain opaque), strict zero-capture C function pointers (`fn(...) @no(Eff::Managed) &no(up) -> R`, rejecting capturing closures with `E0534`), generation-checked `Ffi::Handle` (`sub (.{ slot |> U32, gen |> U32 })`), and register-passed 8-byte must-consume `linear Ffi::OwnedHandle<Tag>` handles for `use c` (`E0301`/`E0327`/`E0356`/`E0536`/`E0625`). Library root `pub fn` exports are uniform across `--target native|c|js/*|py` (`--unit lib|cdylib`) and accept optional `meta(Ffi::Symbol::("..."))` export names.
 
 ### Prelude Scope
 
 The implicit prelude (`std/prelude.ril`) encloses every compilation unit and inline `sub`. This specification defines only the language-coupled bindings below; full standard-library APIs are documented directly in `std/*.ril`:
-- **Language-coupled types & effects**: Primitive types, `Option<T>` (`?T`, `Some`, `None`), `Result<T, E>` (`!<T, E>`, `Ok`, `Err`), `Ordering`, `Set<T>`, `Ctl::Sig` and `Ctl<F |> Sig>` (from `std/ctl`), closed type set `Orderable` (`int | f32 | f64 | str | bytes`), foundational range/refinement aliases (`Nat`, `Positive`, `Byte`, `U8`–`U64` including `U62`, `I8`–`I64`, `UnicodeScalar`), and `@io`.
-- **Language-coupled primitives & erased operators**: `len`, `clone`, `panic`, `Ctl::resume`, `Ctl::unwind`, the five irreducible erased `std/prim` primitives (`Len`, `Pre`, `pkg KeyIn`, `IsTag`, `All`), polymorphic `In`, and the `Meta` static-introspection namespace.
+- **Language-coupled types & effects**: Primitive types, `Option<T>` (`?T`, `Some`, `None`), `Result<T, E>` (`!<T, E>`, `Ok`, `Err`), `Ordering`, built-in `Set<T>`, `Ctl::Sig` and `Ctl<F |> Sig>` (from `std/ctl`), closed type set `Orderable` (`int | f32 | f64 | str | bytes`), foundational range/refinement aliases (`Nat`, `Positive`, `Byte`, `U8`–`U64` including `U62`, `I8`–`I64`, `UnicodeScalar`), and `@io`.
+- **Language-coupled primitives & erased operators**: `len`, `clone`, `panic`, `Ctl::resume`, `Ctl::unwind`, the five irreducible erased `std/prim` primitives (`Len`, `Pre`, `pkg KeyIn`, `IsTag`, `All`), and the `Meta` static-introspection namespace.
 - **Prelude-reexported modules**: `Prim`, `Ctl`, `Meta`, `Array`, `Bytes`, `Map`, `Math`, `Numeric`, `Options`, `Results`, `Set`, and `String` (plus `Range` from `std/prim`).
-- **Opt-in standard library (`std/*`)**: Effect aliases (`eff` — `Eff::{Suspend, Managed, Unbounded}`), host/capability modules (`ffi`, `sys`, `par`, `sync`, `conc`, `aio`, `panic`, `platform`, `io`, `time`, `env`, `path`, `fs`, `net`, `process`, `os` — bridging capability effects to `@io` via target-compatible `host` / `output_host` / `clock_host` or deterministic simulators/test doubles such as `Fs::memory` (including `read_link`, `symlink`, `sync`, `set_mode`, `set_executable`, and crash-safe `write_atomic`), `Time::sim` (virtual monotonic clock + native suspendable `@ctl` `Sleep::sleep_ms` + `Time::sleep_budget`), `Net::sim` (native suspendable `@ctl` DNS/TCP/UDP and `Net::Unix` `AF_UNIX` networking, `TcpOptions` / `TcpListenOptions`, flat zero-GC `Net::Error`, zero-copy `Net::{tcp,unix}_read_into<B: MutByteSeq>`, `NativeSys` `Net::{tcp,unix}_into_fd`, and configurable `@Time::Sleep` latency/UDP drop simulation), `Conc::sim` (seeded deterministic M:N fiber scheduler + virtual time), and `Aio::sim` (virtual zero-copy DMA ring with `@Time::Sleep` latency), plus `std/sys` providing zero-GC linear packed `Buffer` (unified with `Prim::len`/`Len`/`LenEq`/`InBounds`, `Seq<T>`/`MutSeq<T>`, and `Array::split_mut`, supporting `n == 0`, scalars including `U64`/`I64`, and `Meta::FlatRecord` records, proved indexing, and bulk `fill`/`copy_from`/`copy_within`/`equal`/`resize`), `Layout` (`Sys::Layout` + zero-padding `Sys::write_bytes`), `Atomic` (stack-scoped and heap memory-ordered atomics), `Region` and `linear RegionToken` handles, `Sys::Arena::{fixed, frame, scoped, in_region}` bump-region boundary functions (passing scoped `ref RegionToken` parent handles and returning `!<T, AllocErr>` with cross-frame LIFO OOM unwinding and static Horn `alloc_region` escape checking), `Bits`, `Endian`, `Fmt` (`write_u32`/`write_u64`/`parse_u32`/`parse_u62` returning flat `!<..., FmtErr>`), `Sys::Random::fill<B: MutByteSeq>` (host CSPRNG across Native/hosted C11/JS/Python, rejected on `--freestanding`), and polymorphic `ByteSeq`/`MutByteSeq` zero-copy `Sys::Io` with linear `Fd` `open`/`close`/`read_fd`/`write_fd`/`poll_fd`/`poll_fds`/`set_nonblocking`/`sync_fd`/`datasync_fd`/`ioctl_int`/`ioctl_bytes`/`read_bytes`/`write_bytes` and zero-alloc linear `Mmap` (`mmap_fd`/`munmap`/`mmap_len`/`mmap_read_into`/`mmap_write_from`), `std/par` providing structured fork-join `Par::join` and `Par::available_parallelism`, `std/sync` providing `Sync::host`, `Sync::Mutex`, `Sync::Channel`, and `@gc` lock-free RCU `Sync::SharedCell`, `std/conc` providing structured M:N fiber concurrency `Conc::{scope, spawn, await, join, race, race_any, timeout, wait_fd, yield_now, blocking, Channel, Watch, host, sim}`, `std/process` providing subprocess execution (`Runner`, `spawn`, `spawn_piped`, `exec`), cooperative OS signals (`Signal`, `Sig`, `wait_signal`, `signal_host`, `signal_sim`), and `std/aio` providing `@no(gc, alloc)`-compatible zero-copy async I/O `Aio::{IoOp, submit_read, submit_write, wait, finish, cancel_and_reclaim, host, sim}`) and pure utility/testing modules (`cli`, `crypto` — including `Crypto::{Entropy, random_bytes, random_u64, host_entropy, seeded_entropy}`, `diff`, `json`, `toml`, `regex`, `testing`) are imported explicitly via `use std/<name>`.
+- **Opt-in standard library (`std/*`)**: Effect aliases (`eff` — `Eff::{Suspend, Managed, Unbounded}`), host/capability modules (`ffi`, `sys`, `par`, `sync`, `conc`, `aio`, `panic`, `platform`, `io`, `time`, `env`, `path`, `fs`, `net`, `process`, `os` — bridging capability effects to `@io` via target-compatible `with fn` `host` / `output_host` / `clock_host` or deterministic simulators/test doubles such as `Fs::memory` (including `read_link`, `symlink`, `sync`, `set_mode`, `set_executable`, and crash-safe `write_atomic`), `Time::sim` (virtual monotonic clock + native suspendable `@ctl` `Sleep::sleep_ms` + `Time::sleep_budget`), `Net::sim` (native suspendable `@ctl` DNS/TCP/UDP and `Net::Unix` `AF_UNIX` networking, `TcpOptions` / `TcpListenOptions`, flat zero-GC `Net::Error`, zero-copy `Net::{tcp,unix}_read_into` over `mut [n]U8`, `NativeSys` `Net::{tcp,unix}_into_fd`, and configurable `@Time::Sleep` latency/UDP drop simulation), `Conc::sim` (seeded deterministic M:N fiber scheduler + virtual time), and `Aio::sim` (virtual zero-copy DMA ring with `@Time::Sleep` latency), plus `std/sys` providing zero-GC linear packed `Buffer` (unified with `Prim::len`/`Len`/`LenEq`/`InBounds`, borrowed contiguous views `ref []T` / `mut [n]T`, `Array::split_mut`, and `Sys::Buf::split_mut`, supporting `n == 0`, scalars including `U64`/`I64`, and `Meta::FlatRecord` records, proved indexing, and bulk `fill`/`copy_from`/`copy_within`/`equal`/`resize`), `Layout` (`Sys::Layout` + zero-padding `Sys::write_bytes`), `Atomic` (stack-scoped, heap, and immortal `.bss` `static_cell` memory-ordered atomics), `Region` and `linear RegionToken` handles, `Sys::Arena::{fixed, frame, scoped, in_region}` bump-region boundary functions (passing scoped `ref RegionToken` parent handles and returning `!<T, AllocErr>` with cross-frame LIFO OOM unwinding and static Horn `alloc_region` escape checking), `Bits`, `Endian`, `Fmt` (`write_u32`/`write_u64`/`parse_u32`/`parse_u62` returning flat `!<..., FmtErr>`), `Sys::Random::fill` over `mut [n]U8` (host CSPRNG across Native/hosted C11/JS/Python, rejected on `--freestanding`), and zero-copy `Sys::Io` over `ref []U8` / `mut [n]U8` with linear `Fd` `open`/`close`/`read_fd`/`write_fd`/`poll_fd`/`poll_fds`/`set_nonblocking`/`sync_fd`/`datasync_fd`/`ioctl_int`/`ioctl_bytes`/`read_bytes`/`write_bytes` and zero-alloc linear `Mmap` (`mmap_fd`/`munmap`/`mmap_len`/`mmap_read_into`/`mmap_write_from`), `std/par` providing structured fork-join `Par::join` and `Par::available_parallelism`, `std/sync` providing `Sync::host`, `Sync::Mutex`, `Sync::Channel`, and `@gc` lock-free RCU `Sync::SharedCell`, `std/conc` providing structured M:N fiber concurrency `Conc::{scope, spawn, await, join, race, race_any, timeout, wait_fd, yield_now, blocking, Channel, Watch, host, sim}`, `std/process` providing subprocess execution (`Runner`, `spawn`, `spawn_piped`, `exec`), cooperative OS signals (`Signal`, `Sig`, `wait_signal`, `signal_host`, `signal_sim`), and `std/aio` providing `@no(gc, alloc)`-compatible zero-copy async I/O `Aio::{IoOp, submit_read, submit_write, wait, finish, cancel_and_reclaim, host, sim}`) and pure utility/testing modules (`cli`, `crypto` — including `Crypto::{Entropy, random_bytes, random_u64, host_entropy, seeded_entropy}`, `diff`, `json`, `toml`, `regex`, `testing`) are imported explicitly via `use std/<name>`.
 
 #### Built-in Foundational Operations
 
 | Built-in | Canonical signature | Phase & specification |
 | :--- | :--- | :--- |
-| `len` | `pub fn len<T \|> LenTarget>(via item: T) -> int` | Dual-phase: scalar count of `str`, byte count of `bytes`, element/entry count of `[]T`, `[K: V]`, `Set<T>` (admits `ref` on collections at runtime; `E0401` on `ref str`; erased static-layer equivalent is `Len<xs>`) |
-| `clone` | `pub fn clone<T \|> Meta::SharedObject>(via value: T) -> new T` | Dual-phase: deep copy of a clonable `SharedObject` graph into isolated `new T` (`E0301` on value-type or callable roots and graphs containing `Ctl<...>`, `E0530` on live callable environments) |
-| `Len` / `Pre` / `KeyIn` / `IsTag` / `All` (`std/prim`) | `pub type Len<xs: T, T \|> LenTarget> -> int`<br>`pub type Pre<x: T, T> -> T`<br>`pkg type KeyIn<key: C \|> KeyType, c: C, C> -> bool`<br>`pub type IsTag<x: T, tag: str, T> -> bool`<br>`pub type All<xs: []T, p: type(T) -> bool, T> -> bool` | Static erased verification primitives (`E0810` at runtime; see `In` & `in(...)` rules below) |
+| `len` | `pub fn len<T \|> LenTarget>(ref item: T) -> int` | Dual-phase: scalar count of `str`, byte count of `bytes`, element/entry count of `[]T`, `[K: V]`, `Set<T>`, `Sys::Buffer<T>` (admits plain or `ref` on collections and `Sys::Buffer<T>`; `E0401` on `ref str` / `ref bytes`; erased static-layer equivalent is `Len<xs>`) |
+| `clone` | `pub fn clone<T \|> Meta::Composite>(ref value: T) -> new T` | Dual-phase: deep copy of a clonable composite graph into isolated `new T` (`E0301` on value-type or callable roots and graphs containing `Ctl<...>`, `E0530` on live callable environments) |
+| `Len` / `Pre` / `KeyIn` / `IsTag` / `All` (`std/prim`) | `pub type Len<xs: T, T \|> LenTarget> -> int`<br>`pub type Pre<x: T, T> -> T`<br>`pkg type KeyIn<key: C \|> KeyType, c: C, C> -> bool`<br>`pub type IsTag<x: T, tag: str, T> -> bool`<br>`pub type All<xs: []T, p: type(T) -> bool, T> -> bool` | Static erased verification primitives (`E0810` at runtime; `pkg KeyIn` backs `in(k, c)` / `k \|> in(c)`) |
 | `Ctl::resume` / `Ctl::unwind` (`std/ctl`) | `pub fn resume<F, V, R>(k: Ctl<F>, value: V) -> R`<br>`pub fn unwind<F>(k: Ctl<F>) -> ()` | Runtime (exported via `std/ctl` and prelude `Ctl`): `Ctl::resume(k)` (for unit ops) or `Ctl::resume(k, v)` consumes linear `k: Ctl<F>` and resumes the delimited continuation (`E0338` on direct `k(...)`, `E0549` on reuse, `E0534` if used as first-class value); `Ctl::unwind(k)` (`E0301` on non-`Ctl<...>`, `no_ctl`, legal inside `defer`) synchronously unwinds `k`'s armed `defer` frames LIFO and returns `()` while charging `k`'s residual `&S`, `@io`, and `fn`-op `@Eff` labels (`E0810` in static eval) |
-| `Panic::recover` (`std/panic`) | `pub fn recover<T>(via action: fn() @no(ctl) -> infer T) @gc -> infer !<T, Panic::Error>` | Runtime: panic-isolated containment (`E0608`) |
+| `Panic::recover` (`std/panic`) | `pub fn recover<T>(action: fn() @.. @no(ctl, io) &detach -> via T) @gc @no(panic) -> via !<T, Panic::Error>` | Runtime: panic-isolated containment bounded directly by `&detach` and `@.. @no(ctl, io)` (`E0534`/`E0628`) |
 | `Panic::message` (`std/panic`) | `pub fn message(report: Panic::Report) -> str` | Runtime: extracts human-readable message from `Panic::Report` (`E0810` in static eval) |
 | `Meta::type_name` | `pub meta fn type_name<T>(target: Type<T>) -> str` | Static only: diagnostic display string of `T` |
-| `Meta::type_kind` | `pub meta fn type_kind<T>(target: Type<T>) -> Meta::TypeKind` | Static only: universal scope-invariant 11-variant `Meta::TypeKind` classification of `T` |
-| `Meta::is_shared_object` / `is_linear` / `is_flat` / `is_thread_local` | `pub meta fn is_*<T>(target: Type<T>) -> bool` | Static only: universal scope-invariant `bool` predicates |
+| `Meta::type_kind` | `pub meta fn type_kind<T>(target: Type<T>) -> Meta::TypeKind` | Static only: universal scope-invariant 12-variant `Meta::TypeKind` classification of `T` |
+| `Meta::is_writable` / `is_composite` / `is_linear` / `is_flat` / `is_thread_local` | `pub meta fn is_*<T>(target: Type<T>) -> bool` | Static only: universal scope-invariant `bool` predicates |
 | `Meta::size_of` / `align_of` / `offset_of` | `pub meta fn size_of<T \|> Meta::FlatTarget>(target: Type<T>) -> int \|> Nat`<br>`pub meta fn align_of<T \|> Meta::FlatTarget>(target: Type<T>) -> int \|> Positive`<br>`pub meta fn offset_of<T \|> Meta::FlatRecord>(target: Type<T>, meta key: str \|> KeyOf<T>) -> int \|> Nat` | Static only: target-dependent byte size, alignment, and record field offset of flat zero-GC types (respecting `Sys::Layout`) |
 | `Meta::field_keys` / `fields` | `pub meta fn field_keys<T \|> Meta::RecordTarget>(target: Type<T>) -> []str`<br>`pub meta fn fields<T \|> Meta::RecordTarget>(target: Type<T>) -> []Meta::Field` | Static only: field key array (`[]str`) or `Field` descriptors (`key`, `slot`, `access`, `has_default`) of fully accessible record `T` (`E0301` non-record, `E0308` sealed representation/field) |
 | `Meta::tuple_len` | `pub meta fn tuple_len<T \|> Meta::TupleTarget>(target: Type<T>) -> int` | Static only: tuple element count (`0` for `()`; `E0301` non-tuple, `E0308` sealed representation) |
 | `Meta::sum_tags` / `sum_cases` | `pub meta fn sum_tags<T \|> Meta::SumTarget>(target: Type<T>) -> []str`<br>`pub meta fn sum_cases<T \|> Meta::SumTarget>(target: Type<T>) -> []Meta::SumCase` | Static only: case tags (`[]str`) or `SumCase` descriptors (`tag`, `arity`) of accessible sum `T` (`E0301` non-sum, `E0308` sealed sum) |
-| `Meta::dispatch` | `pub fn dispatch<T \|> Meta::SumTarget, H, R>(value: T, handler: H) -> R` | Dual-phase: exhaustive static sum dispatch with inline `\meta c, payload -> ...` handler (`c: Meta::SumCase`, `payload: T.(c.tag)`; `E0301` non-sum/non-inline, `E0308` sealed sum, `E0406` mode modifier) |
-| `Meta::type_attrs` / `field_attrs` / `sum_attrs` | `pub meta fn type_attrs<T \|> Meta::DeclaredTarget, A>(target: Type<T>, attr: Type<A>) -> []A`<br>`pub meta fn field_attrs<T \|> Meta::NominalRecordTarget, A>(target: Type<T>, meta key: str \|> Meta::KeyOf<T>, attr: Type<A>) -> []A`<br>`pub meta fn sum_attrs<T \|> Meta::SumTarget, A>(target: Type<T>, meta tag \|> Meta::SumTagOf<T>, attr: Type<A>) -> []A` | Static only: type-, nominal-field-, and sum-case-level attribute reflection in source order |
-| `Meta::fn_attrs` / `eff_ops` / `eff_op_attrs` / `sub_fn_names` / `sub_fn_attrs` | `pub meta fn fn_attrs<F, A>(target: F, attr: Type<A>) -> []A`<br>`pub meta fn eff_ops<E>(target: E) -> []str`<br>`pub meta fn eff_op_attrs<E, A>(target: E, op: str, attr: Type<A>) -> []A`<br>`pub meta fn sub_fn_names<S>(target: S) -> []str`<br>`pub meta fn sub_fn_attrs<S, A>(target: S, name: str, attr: Type<A>) -> []A` | Static only: declaration-level attribute and member reflection over functions, effects, and `sub`/module namespaces |
-| `Meta::default_value` | `pub meta fn default_value<T \|> Meta::NominalRecordTarget>(target: Type<T>, meta key: str \|> Meta::KeyOf<T>) -> ?T.(key)` | Static only: evaluates static default value of root field `key` (`Some(val)` / `None`; `E0814` non-static default, `E0816` non-meta value) |
+| `Meta::attrs` / `member_attrs` | `pub meta fn attrs<E, A>(target: E, attr: Type<A>) -> []A`<br>`pub meta fn member_attrs<T, A>(target: Type<T>, meta member: str, attr: Type<A>) -> []A` | Static only: declaration-level (`<T>`, `<fn>`, `<@Eff>`, `<Eff::op>`, `<Eff::["op"]>`, `<Sub>`, `<Sub::["fn"]>`) and member-level (nominal record root field or sum case tag) attribute reflection in source order |
+| `Meta::ops` / `fns` | `pub meta fn ops<E>(target: E) -> []str`<br>`pub meta fn fns<S>(target: S) -> []str` | Static only: enumerates declared operation names of quoted effect `<@Eff>` or visible function names of quoted `sub`/module `<Sub>` in UTF-8 byte order |
+| `Meta::default_value` | `pub meta fn default_value<T \|> Meta::NominalRecordTarget>(target: Type<T>, meta key: str \|> Meta::KeyOf<T>) -> ?T.[key]` | Static only: evaluates static default value of root field `key` (`Some(val)` / `None`; `E0814` non-static default, `E0816` non-meta value) |
+| `Meta::embed_str` / `embed_bytes` | `pub meta fn embed_str(path: str) -> str`<br>`pub meta fn embed_bytes(path: str) -> bytes` | Static only: embeds a static asset file relative to `[resources] roots` as a UTF-8 string (`\r\n -> \n`) or raw bytes (`E0208`, `E0815`) |
 | `Meta::compile_error` | `pub meta fn Meta::compile_error(message: str) -> never` | Static only: emits compile-time diagnostic `E0832` with `message`, anchored at the enclosing type/meta instantiation site |
 | `Meta::assert` | `pub meta fn Meta::assert(condition: bool, message: str = "static assertion failed") -> () where -> (condition)` | Static only (`std/meta`): emits compile-time diagnostic `E0830` with `message` when `false` and injects `condition` as a postcondition fact |
 | `panic` | `pub fn panic(message: str) -> never` | Dual-phase: LIFO panic unwinding at runtime; `E0831` in static eval |
 | `Testing::assert` (`std/testing`) | `pub fn Testing::assert(condition: bool, msg: str = "") -> () where -> (condition)` | Runtime test assertion (`use std/testing`): panics with `msg` when `false` and injects `condition` as a postcondition fact |
 
-- **Static `In<x, target>` & higher-order `type(...) -> ...`**: `In` is defined in `std/prim` over `pkg KeyIn` and static-only higher-order type functions (`type(...) -> ...`, `E0810` in runtime/`meta` positions). Static ranges lower as unary `type(int | f64) -> bool` predicates (implying `Finite` on `f64`), so `In<x, target>` accepts ranges, unary predicates (`Nat`, `Positive`), and `Map`/`Set` containers.
-- **Keyword membership form `in(x, target)` (`x |> in(target)`)**: The sole $O(1)$ runtime/`meta` membership form for `int`/`f64` ranges (NaN-safe, single evaluation of `x`), `Map`/`Set` (seeding `In<k, c>` into the solver), and `meta` closed type sets (`in(<T>, <Orderable>)`). Runtime `in(x, PredicateTypeFn)` fails `E0810`; `Array`/`str`/`bytes`, bare `..`, user overloading, and first-class `in` values are forbidden.
+- **Unified keyword membership `in(x, target)` (`x |> in(target)`) & higher-order `type(...) -> ...`**: `in(x, target)` (and `x |> in(target)`) serves uniformly in both runtime/`meta` expressions and erased static `type`/`|>` positions:
+  - In runtime/`meta` expressions: $O(1)$ membership for `int`/`f64` ranges (NaN-safe, single evaluation of `x`), `Map`/`Set` (seeding static membership into the solver), and `meta` closed type sets (`in(<T>, <Orderable>)`). Runtime `in(x, PredicateTypeFn)` fails `E0810`; `Array`/`str`/`bytes`, bare `..`, user overloading, and first-class `in` values are forbidden.
+  - In erased static `type`/`|>` positions: accepts ranges, unary predicates (`Nat`, `Positive`), and `Map`/`Set` containers (backed by `pkg KeyIn` and static-only higher-order `type(...) -> ...`, `E0810` in runtime/`meta` positions).
 
 ### Module Interface Compatibility
 
 Separate compilation validates binary interface compatibility (`E0552`) between a published module interface (`.rili`) and a revised implementation (`ril check --emit-interface` / `--verify-compat`):
 
 - **Signature & contract variance**: Permits contravariant plain/`ref` parameter and entry-`where` weakening, invariant `mut`/`^mut` parameter and `^mut` return matching, covariant return and exit-`where ->` tightening, bidirectional public `type` alias/invariant/predicate equivalence, target and zero-GC runtime ABI matching, and monotonic `@diverge` / `@no(gc)` tightening.
-- **Modes, effects & sealed boundaries**: Preserves parameter labels/defaults, `via` joint mode summaries, effect op kinds (`fn` vs. `ctl`), `no_ctl` constraints on open `@` callbacks used in `defer` or `fn` arms, path-level callable provenance/snapshot contracts, and value-vs-`SharedObject` / must-consume status across `sub`/`pkg`-sealed boundaries (`E0552` on breaking change). Shared-library (`cdylib`) exports additionally forbid `&capture`, `&^mut`, `^mut` parameters, and escaping callables across the library boundary.
+- **Modes, effects & sealed boundaries**: Preserves parameter labels/defaults, `via` joint mode summaries, effect op kinds (`fn` vs. `@ctl`), `no_ctl` constraints on open `@..` callbacks used in `defer` or `fn` arms, path-level callable provenance/snapshot contracts, and value-vs-`Writable` / must-consume status across `sub`/`pkg`-sealed boundaries (`E0552` on breaking change). Shared-library (`cdylib`) exports additionally forbid `^mut` parameters and escaping mutable callables across the library boundary.
 
 ### Packages, Targets, and Toolchain
 
@@ -3742,11 +3740,11 @@ Separate compilation validates binary interface compatibility (`E0552`) between 
 | **`E0334`** | [`GenericEffectOrStateConstraintError`](#type-definition-boundaries) | Generic bound constrains an effect or state annotation outside valid callable-type positions. |
 | **`E0335`** | [`TypeFunctionEffectOrStateError`](#type-definition-boundaries) | Pure `type` function signature declares effects or state clauses. |
 | **`E0336`** | [`UnknownFieldError`](#record-types-and-open-record-tails) | Field access names a field absent from the receiver record type. |
-| **`E0337`** | [`InvalidMemberProjectionError`](#indexing-slicing-and-static-field-projection); [Anonymous Functions, Trailing Closures, and Projection Accessors](#anonymous-functions-trailing-closures-and-projection-accessors) | Member projection (`.field`, `.N`, `._`, or `.(k)`) applied to an incompatible target type. |
+| **`E0337`** | [`InvalidMemberProjectionError`](#indexing-slicing-and-static-field-projection); [Anonymous Functions, Trailing Closures, and Projection Accessors](#anonymous-functions-trailing-closures-and-projection-accessors) | Member projection (`.field`, `.N`, `._`, or `.[k]`) applied to an incompatible target type. |
 | **`E0338`** | [`NonCallableInvocationError`](#default-parameters-and-named-arguments) | Call syntax applied to an expression whose type is not callable. |
 | **`E0339`** | [`UnknownNamedArgumentError`](#default-parameters-and-named-arguments) | Named argument label does not match any parameter of the callee. |
 | **`E0340`** | [`GenericArityMismatchError`](#generic-parameters-defaults-and-static-kinds) | Wrong number of generic arguments supplied to a parameterized type or function. |
-| **`E0341`** | [`InvalidMappedRecordKeyTypeError`](#static-introspection) | Record comprehension key or `T.(k)` key expression does not evaluate to a static string key. |
+| **`E0341`** | [`InvalidMappedRecordKeyTypeError`](#static-introspection) | Record comprehension key or `T.[k]` key expression does not evaluate to a static string key. |
 | **`E0344`** | [`InsufficientTypeInformationError`](#generic-parameters-defaults-and-static-kinds); [Anonymous Generalization and Fixed Storage](#anonymous-generalization-and-fixed-storage) | Insufficient context to infer a generic argument, empty `[]`/`[:]`, or closure parameter type. |
 | **`E0345`** | [`PartialPatternBindingError`](#let-else-bindings) | Refutable pattern used in an irrefutable `let` binding without an `else` clause. |
 | **`E0346`** | [`OrPatternBindingMismatchError`](#pattern-matching) | Branches of an `\|` or-pattern bind different variable sets or incompatible types. |
@@ -3779,7 +3777,7 @@ Separate compilation validates binary interface compatibility (`E0552`) between 
 | **`E0409`** | [`ImpureParameterDefaultError`](#default-parameters-and-named-arguments); [Record Types and Open Record Tails](#record-types-and-open-record-tails) | Parameter or field default expression performs effects or accesses mutable state. |
 | **`E0410`** | [`InvalidMutableArgumentTargetError`](#parameter-modes-caller-obligations-and-defaults) | `mut` or `^mut` argument is not an addressable mutable place. |
 | **`E0411`** | [`InvalidNewParameterError`](#parameter-modes-caller-obligations-and-defaults) | `new` parameter used in a position or manner incompatible with unbound fresh-object semantics. |
-| **`E0412`** | [`InvalidModeInferencePlacementError`](#access-mode-inference-with-via-and-infer) | `via` or `-> infer T` placed in a disallowed signature or type position. |
+| **`E0412`** | [`InvalidModeInferencePlacementError`](#access-mode-inference-with-via) | `via` or `-> via T` placed in a disallowed signature or type position. |
 
 ### Bindings, State, Access Modes, and Deferred Cleanup
 
@@ -3788,7 +3786,7 @@ Separate compilation validates binary interface compatibility (`E0552`) between 
 | **`E0501`** | [`ImmutableReassignmentError`](#binding-modes-and-storage-matrix) | Assignment attempts to replace an immutable `let` binding slot. |
 | **`E0502`** | [`PinnedBindingReassignmentError`](#binding-modes-and-storage-matrix) | Assignment attempts to replace a pinned `let mut` or `new` binding slot. |
 | **`E0503`** | [`InvalidAssignmentTargetError`](#record-construction-and-assignments) | Left-hand side of `=` is not an assignable local, field, or element place. |
-| **`E0510`** | [`MissingStateAnnotationError`](#mandatory-signature-inference-and-completion) | Named function omits a required state clause (`&^mut`, `&capture`, `&return(...)`, or `&up(...)`). |
+| **`E0510`** | [`MissingStateAnnotationError`](#mandatory-signature-inference-and-completion) | Named function omits a required state or return-provenance clause (`&up(...)` or `-> new(...)`). |
 | **`E0520`** | [`UnauthorizedMutationError`](#exclusivity-and-authority-escalation-matrix) | Mutation attempted through a read-only (`let` or `ref`) path or without write authority. |
 | **`E0521`** | [`InvalidPatternMutableBindingError`](#exclusivity-and-authority-escalation-matrix) | Mutable pattern binding (`mut x`) extracted from an immutable or non-exclusive scrutinee. |
 | **`E0522`** | [`InvalidContainerElementModeError`](#exclusivity-and-authority-escalation-matrix) | Stored element or field violates container access-mode or provenance constraints. |
@@ -3806,14 +3804,14 @@ Separate compilation validates binary interface compatibility (`E0552`) between 
 | **`E0536`** | [`InvalidDeriveInputError`](#functional-updates-via-derive) | `derive` input is not an immutable `SharedObject` snapshot. |
 | **`E0537`** | [`LiveCollectionInvalidationError`](#indexing-slicing-and-static-field-projection) | Structural collection mutation while a live element `ref`/`mut` view into it is active. |
 | **`E0538`** | [`InvalidStateClauseError`](#state-groups-and-captured-layers) | Malformed, duplicate, or unresolved parameter in a `&...` state clause. |
-| **`E0543`** | [`UnanchoredRefSourceError`](#access-reception-and-freeze-tracking) | Returned or stored `ref` value lacks a valid live anchor in scope or `&return(...)`. |
+| **`E0543`** | [`UnanchoredRefSourceError`](#access-reception-and-freeze-tracking) | Returned or stored `ref` value lacks a valid live anchor in scope or `-> new(...)` / `-> ref(...)`. |
 | **`E0544`** | [`MissingInferredFunctionAnnotationError`](#mandatory-signature-inference-and-completion); [Static Proofs](#static-refinements-termination-and-static-proof-guarantees) | Required signature annotation (state, return mode, or static contract) missing on a named function. |
-| **`E0545`** | [`InvalidReturnSourceError`](#return-construction-access-modes-and-sources) | `&return(...)` lists a source that cannot contribute live provenance to the return value. |
-| **`E0546`** | [`InvalidNewReturnError`](#return-construction-access-modes-and-sources) | `-> new T` function returns an already-aliased or non-fresh object. |
-| **`E0547`** | [`InvalidOpenEffectOrStatePlacementError`](#closed-open-and-polymorphic-effect-and-state-sets); [Effect Declarations and Handlers](#effect-declarations-and-handlers) | Open effect/state marker (`@`, `&`, `@&`) placed where a closed or concrete signature is required. |
+| **`E0545`** | [`InvalidReturnSourceError`](#return-construction-access-modes-and-sources) | Return provenance (`-> new(...)`, `-> ref(...)`, `-> ^mut(...)`) lists a source that cannot contribute live provenance to the return value. |
+| **`E0546`** | [`InvalidNewReturnError`](#return-construction-access-modes-and-sources) | `-> new T` function returns a non-writable, already-aliased, or non-fresh object. |
+| **`E0547`** | [`InvalidOpenEffectOrStatePlacementError`](#closed-open-and-polymorphic-effect-and-state-sets); [Effect Declarations and Handlers](#effect-declarations-and-handlers) | Open effect/state marker (`@..`, `&..`, `@&`) placed where a closed or concrete signature is required. |
 | **`E0548`** | [`InvalidNewSourceError`](#parameter-modes-caller-obligations-and-defaults) | `new` argument or composite field receives a non-fresh or already-aliased object. |
 | **`E0549`** | [`UseAfterNewHandoffError`](#new-qualified-locals-and-mode-preserving-reception) | Binding accessed or returned after `new` handoff, linear consumption, or consuming `defer`. |
-| **`E0550`** | [`RedundantModeViaError`](#inference-domains-and-signature-completion) | `via` mode variable is redundant and collapses to a single concrete mode. |
+| **`E0550`** | [`RedundantModeViaError`](#inference-domains-and-signature-completion) | `via` mode variable is redundant (single concrete mode, value type, or open `&..`/`@&` callback parameter). |
 | **`E0551`** | [`InvalidPatternDecompositionError`](#pattern-matching) | Pattern destructuring conflicts with access mode, `ref`/`mut` projection, or nominal layout. |
 | **`E0552`** | [`IncompatibleInferredInterfaceError`](#inferred-interfaces-and-callable-families); [Module Interface Compatibility](#module-interface-compatibility) | Implementation breaks published `.rili` interface compatibility or callable-family contracts. |
 

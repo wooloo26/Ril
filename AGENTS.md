@@ -18,7 +18,7 @@ Ril is a statically typed, expression-oriented language with static access modes
 
 ## Repository structure
 
-- `doc/` — [`doc/PARADIGMS.md`](doc/PARADIGMS.md) (concise Ril guide, Rust contrasts, core cheat sheet, state paradigms, and stdlib map), [`doc/SPEC.md`](doc/SPEC.md) (canonical language specification, targets/manifest, and 174-code diagnostic summary), and `doc/doc_check.toml`.
+- `doc/` — [`doc/PARADIGMS.md`](doc/PARADIGMS.md) (concise Ril guide, Rust contrasts, core cheat sheet, state paradigms, and stdlib map), [`doc/SPEC.md`](doc/SPEC.md) (canonical language specification, targets/manifest, and 171-code diagnostic summary), and `doc/doc_check.toml`.
 - `std/` — embedded standard library (37 modules in a strict acyclic DAG, plus `std/tests/`):
   - **Layer 0 (zero imports)**: `prim`, `ctl`, `eff`, `panic`, `platform`.
   - **Prelude-reexported (12 modules → `prelude`)**: `prim`, `ctl`, `meta`, `array`, `bytes`, `map`, `math`, `numeric`, `options`, `results`, `set`, `string` (`prelude` also defines `clone`).
@@ -35,7 +35,7 @@ Ril is a statically typed, expression-oriented language with static access modes
 
 Do not project Rust's ownership, borrowing, lifetime, move, or affine-`Drop` vocabulary onto Ril:
 
-- **No ownership or lifetimes**: `ref`, `mut`, `^mut`, and `new` are static **access modes** (never pointer/reference types; no `*x`, no `'a`), and `&^mut`/`&up`/`&capture`/`&return(...)` are static **state clauses**.
+- **No ownership or lifetimes**: `ref`, `mut`, `^mut`, and `new` are static **access modes** (never pointer/reference types; no `*x`, no `'a`), `&up`/`&no(up)`/`&detach`/`&..`/`@&` are static **state clauses**, and `-> new(...)`/`ref(...)`/`^mut(...)` express return provenance.
 - **Snapshots, not moves**: Plain `let y = x` shares a deeply immutable snapshot without invalidating `x`; `new` marks unbound newly created shared objects (plus scope-exit promotion), never mid-scope Rust moves.
 - **No hidden `Drop`**: Neither GC nor `@no(gc)` runs destructors on reclamation. Deterministic cleanup uses `defer` paired with must-consume `linear type`s (`E0625`).
 - **Read [`doc/PARADIGMS.md`](doc/PARADIGMS.md) first** for the full Ril-vs-Rust table, core feature cheat sheet, and verified idioms; consult [`doc/SPEC.md`](doc/SPEC.md) for exact rules and error codes.

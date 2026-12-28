@@ -152,7 +152,7 @@
         },
         {
           "name": "storage.modifier.ril",
-          "match": "\\^mut\\b|&(?:detach|no|up)\\b|\\b(?:meta|mut|new|pkg|pub|ref|via)\\b|\\blinear\\b(?=\\s+(?:type|fn)\\b)"
+          "match": "\\^mut\\b|&(?:capture|detach|no|up|\\^mut)\\b|&\\.\\.|\\b(?:meta|mut|new|pkg|pub|ref|via)\\b|\\blinear\\b(?=\\s+(?:type|fn)\\b)"
         },
         {
           "name": "constant.language.boolean.ril",
@@ -164,7 +164,7 @@
         },
         {
           "name": "entity.other.attribute-name.effect.ril",
-          "match": "@(?:abort|alloc|block|ctl|diverge|gc|io|no|panic)\\b|@[A-Z][A-Za-z0-9_]*(?:::[A-Z][A-Za-z0-9_]*)*"
+          "match": "@(?:abort|alloc|block|ctl|diverge|gc|io|no|panic|with)\\b|@&|@\\.\\.|@[A-Z][A-Za-z0-9_]*(?:::[A-Z][A-Za-z0-9_]*)*"
         }
       ]
     },

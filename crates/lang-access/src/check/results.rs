@@ -404,8 +404,8 @@ impl Analyzer<'_> {
             .map(|(ok, _)| ok)
             .or_else(|| ty.as_option(&self.program.hir));
         let payload_is_linear = payload_ty.is_some_and(|inner| self.program.is_must_consume(inner));
-        let payload_is_collection =
-            payload_ty.is_some_and(|inner| matches!(inner, Ty::Array(_) | Ty::Map(..)));
+        let payload_is_collection = payload_ty
+            .is_some_and(|inner| matches!(inner, Ty::Array(_) | Ty::Map(..) | Ty::Set(_)));
         let mut continuing = Vec::new();
         let mut output = None;
         for (mut path, mut value) in paths {

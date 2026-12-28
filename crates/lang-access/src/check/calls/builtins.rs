@@ -524,6 +524,9 @@ impl Analyzer<'_> {
                     key_datum.freeze();
                     key_datum.clear_linear();
                     out.members.insert(Coordinate::Dynamic, key_datum);
+                    if intrinsic == Some(Intrinsic::SetToArray) {
+                        out.results.extend(map_datum.results.clone());
+                    }
                 }
                 let out_ty = self.ty(span).clone();
                 self.prune_immutable_members(&out_ty, &mut out);
