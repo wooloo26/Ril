@@ -616,7 +616,7 @@ impl Datum {
             }
         }
         self.requires_new = false;
-        self.trivially_fresh = false;
+        self.set_trivially_fresh(false);
     }
 
     pub(crate) fn has_array_layout(&self) -> bool {

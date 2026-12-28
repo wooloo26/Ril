@@ -61,7 +61,7 @@ impl Analyzer<'_> {
                 }
             }
             let item_storage = if site == BindingSite::ScopedPattern
-                && matches!(storage.mode, Mode::Ref | Mode::Mut)
+                && matches!(storage.mode, Mode::Ref | Mode::Mut | Mode::Via)
                 && self.program.is_writable(item_ty) == Some(false)
                 && !self.program.is_must_consume(item_ty)
             {
@@ -528,7 +528,7 @@ impl Analyzer<'_> {
             }
             let item_ty = self.ty(item_span);
             let item_storage = if site == BindingSite::ScopedPattern
-                && matches!(storage.mode, Mode::Ref | Mode::Mut)
+                && matches!(storage.mode, Mode::Ref | Mode::Mut | Mode::Via)
                 && self.program.is_writable(item_ty) == Some(false)
                 && !self.program.is_must_consume(item_ty)
             {

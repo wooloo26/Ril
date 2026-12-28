@@ -319,7 +319,7 @@ pub mut fn extend<T>(mut dst: []T, ref src: []T) @gc -> () {
 
 -- Returns a new array formed by applying `f` to each element of `xs` in order.
 pub ref fn map<T, U>(ref xs: [via]T, f: fn(via T) @& -> U) @gc -> new []U |> SameLen<xs> {
-    [in(0..Prim::len(ref xs)) as i -> f(xs[i])]
+    [in(xs) as via x -> f(x)]
 }
 
 -- Returns a new array formed by applying `f(i, xs[i])` for each index `i` in `0..Len<xs>`.
@@ -338,8 +338,8 @@ pub ref fn map_indexed<T, U>(ref xs: [via]T, f: fn(0..Prim::Len<xs>, via T) @& -
 -- ```
 pub ref fn try_map<T, U, E>(ref xs: [via]T, f: fn(via T) @& -> !<U, E>) @gc -> new !<[]U, E> {
     let mut out: []U = []
-    recur in(0..Prim::len(ref xs)) as i {
-        let v = f(xs[i])?
+    recur in(xs) as via x {
+        let v = f(x)?
         push(mut out, v)
     }
     Ok(out)
@@ -383,8 +383,8 @@ pub ref fn intersperse_with<T>(ref xs: []T, sep: fn() @& -> T) @gc -> new []T {
 -- Applies `f` to each element of `xs` and flattens the resulting arrays in order.
 pub ref fn flat_map<T, U>(ref xs: [via]T, f: fn(via T) @& -> []U) @gc -> new []U {
     let mut out: []U = []
-    recur in(0..Prim::len(ref xs)) as i {
-        let ys = f(xs[i])
+    recur in(xs) as via x {
+        let ys = f(x)
         recur in(ys) as y {
             push(mut out, y)
         }
@@ -395,8 +395,8 @@ pub ref fn flat_map<T, U>(ref xs: [via]T, f: fn(via T) @& -> []U) @gc -> new []U
 -- Applies `f` to each element of `xs`, keeping only `Some(v)` results in order.
 pub ref fn filter_map<T, U>(ref xs: [via]T, f: fn(via T) @& -> ?U) @gc -> new []U {
     let mut out: []U = []
-    recur in(0..Prim::len(ref xs)) as i {
-        if let Some(y) = f(xs[i]) {
+    recur in(xs) as via x {
+        if let Some(y) = f(x) {
             push(mut out, y)
         }
     }
@@ -498,8 +498,8 @@ pub ref fn count<T>(ref xs: [via]T, pred: fn(via T) @& -> bool) -> Nat {
 
 -- Calls `f(x)` for each element of `xs` in order.
 pub ref fn each<T>(ref xs: [via]T, f: fn(via T) @& -> ()) -> () {
-    recur in(0..Prim::len(ref xs)) as i {
-        f(xs[i])
+    recur in(xs) as via x {
+        f(x)
     }
 }
 

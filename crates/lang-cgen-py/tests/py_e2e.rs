@@ -521,7 +521,7 @@ mut fn inner_fill(n |> U32, mut log: Log) -> U32 {
 
 fn main() @io -> () {
     let mut small: [32]U8 = [in(0..32) as _ -> 0]
-    let mut log: Log = Log.{ a: 0, b: 0 }
+    let mut log: Log = Log.{ var a: 0, var b: 0 }
     let oom_res: !<U32, Sys::AllocErr> = Sys::Arena::fixed(mut small, \ref _ -> {
         defer { log.b = 8 }
         inner_fill(32, mut log)
@@ -624,7 +624,7 @@ fn main() @io -> () {
     }
     let sibling_ran = if ok_p { Sync::SharedCell::load(cell) } else { 0 }
 
-    let mval = match Sync::Mutex::scoped(Counter.{ total: 10 }, \ref m -> {
+    let mval = match Sync::Mutex::scoped(Counter.{ var total: 10 }, \ref m -> {
         let _ = Par::join(
             \-> Sync::Mutex::lock(ref m, \mut c -> { c.total += 5 }),
             \-> Sync::Mutex::lock(ref m, \mut c -> { c.total += 7 }),
@@ -782,7 +782,7 @@ fn log_ev(cell: Sync::SharedCell::Cell<State>, v: int) @Sync -> () {
 
 fn main() @io -> () {
     -- 1. `SharedCell` RCU `derive` update + panic rollback.
-    let cell = Sync::SharedCell::create(State.{ count: 10, trace: [] })
+    let cell = Sync::SharedCell::create(State.{ var count: 10, var trace: [] })
     let (rb_ok, c_val) = {
         with Sync::host()
         let _ = Sync::SharedCell::update(cell, \snap -> (derive(snap, d) { d.count += 5 }, ()))
@@ -799,7 +799,7 @@ fn main() @io -> () {
 
     -- 2. Deterministic `Conc::sim` + `Net::sim` + `Conc::race` + `defer` LIFO unwind.
     let sim_res = Conc::sim(2026, 0, \-> {
-        let log = Sync::SharedCell::create(State.{ count: 0, trace: [] })
+        let log = Sync::SharedCell::create(State.{ var count: 0, var trace: [] })
         let cfg = Net::SimConfig::(.{ latency_ms: 500 })
         Net::sim(cfg, \-> {
             let l = match Net::tcp_listen(Net::SocketAddr::(.{ host: "127.0.0.1", port: 0 })) {
@@ -858,7 +858,7 @@ fn main() @io -> () {
     -- 4. Multi-hop `Conc::sim` exact runnable accounting: sibling yields + nested joins must
     --    all finish at `now_ms == 0` BEFORE the 50ms timer wakes, deterministically across runs.
     let run_det = \-> Conc::sim(77, 0, \-> {
-        let log = Sync::SharedCell::create(State.{ count: 0, trace: [] })
+        let log = Sync::SharedCell::create(State.{ var count: 0, var trace: [] })
         with Conc::scope() as mut s
         let sleeper = Conc::spawn(mut s, \-> {
             Time::sleep_ms(50)
@@ -1076,7 +1076,7 @@ fn main() @io -> () {
         }
 
         -- Nested `Conc::scope` inside `Conc::timeout`: exercises Python async unwind `_drain()`.
-        let nlog = Sync::SharedCell::create(Log.{ trace: [] })
+        let nlog = Sync::SharedCell::create(Log.{ var trace: [] })
         let nested_to = match Conc::timeout(15, \-> {
             with Conc::scope() as mut inner
             let child = Conc::spawn(mut inner, \-> {

@@ -962,7 +962,7 @@ pub type(sub) MotorCtrl(.{ var pos: f64, var ticks |> U32 })
 
 pub fn motor_init(start_pos: f64) -> new MotorCtrl {
     let z |> U32 = 0
-    MotorCtrl::(.{ pos: start_pos, ticks: z })
+    MotorCtrl::(.{ var pos: start_pos, var ticks: z })
 }
 
 pub mut fn motor_step(mut ctrl: MotorCtrl, vel: f64, dt: f64) @no(gc, panic, abort, diverge) -> f64 {
@@ -1642,7 +1642,7 @@ pub ^mut fn bad_export(^mut c: Cell) -> () {
 pub type(sub) PolicyState(.{ var step_count |> U32, var bias |> I32 })
 
 pub fn init_state(bias |> I32) -> new PolicyState {
-    PolicyState::(.{ step_count: 0, bias })
+    PolicyState::(.{ var step_count: 0, var bias })
 }
 
 pub mut fn eval_policy(mut st: PolicyState, sensor |> 0..=100) @no(gc, panic, abort, diverge) -> I32 {
@@ -1666,7 +1666,7 @@ pub ref fn steps_taken(ref st: PolicyState) @no(gc, panic, abort, diverge) -> U3
 pub type(sub) PolicyState(.{ var step_count |> U32, var bias |> I32 })
 
 pub fn init_state(bias |> I32) -> new PolicyState {
-    PolicyState::(.{ step_count: 0, bias })
+    PolicyState::(.{ var step_count: 0, var bias })
 }
 
 pub mut fn eval_policy(mut st: PolicyState, sensor |> 0..=200) @no(gc, panic, abort, diverge) -> I32 {
@@ -1693,7 +1693,7 @@ pub fn v2_marker() @no(gc, panic, abort, diverge) -> I32 {
 pub type(sub) PolicyState(.{ var step_count |> U32, var bias |> I32 })
 
 pub fn init_state(bias |> I32) -> new PolicyState {
-    PolicyState::(.{ step_count: 0, bias })
+    PolicyState::(.{ var step_count: 0, var bias })
 }
 
 pub mut fn eval_policy(mut st: PolicyState, sensor |> 10..=100) @no(gc, panic, abort, diverge) -> I32 {
@@ -2679,7 +2679,7 @@ mut fn inner_alloc(n |> U32, mut log: Log) @no(panic, abort, diverge) -> U32 {
 
 pub fn probe_fixed(n |> U32) @no(Eff::Unbounded) -> U32 {
     let mut backing: [64]U8 = [in(0..64) as _ -> 0]
-    let mut log: Log = Log.{ a: 0, b: 0, c: 0 }
+    let mut log: Log = Log.{ var a: 0, var b: 0, var c: 0 }
     let res: !<U32, Sys::AllocErr> = Sys::Arena::fixed(mut backing, \ref _ -> {
         defer { log.c = 3 }
         log.a = 1
@@ -2751,7 +2751,7 @@ mut fn inner_alloc(n |> U32, mut log: Log) -> U32 {
 
 fn probe_oom() @no(Eff::Unbounded) -> U32 {
     let mut backing: [64]U8 = [in(0..64) as _ -> 0]
-    let mut log: Log = Log.{ a: 0, b: 0, c: 0 }
+    let mut log: Log = Log.{ var a: 0, var b: 0, var c: 0 }
     let res: !<U32, Sys::AllocErr> = Sys::Arena::fixed(mut backing, \ref _ -> {
         defer { log.c = 3 }
         log.a = 1
@@ -3193,7 +3193,7 @@ fn main() @io @no(gc) -> () {
         }
     })
 
-    let mutex_total = match Sync::Mutex::scoped<Counter, U32>(Counter.{ total: 0, hits: 0 }, \ref m -> {
+    let mutex_total = match Sync::Mutex::scoped<Counter, U32>(Counter.{ var total: 0, var hits: 0 }, \ref m -> {
         let _ = Par::join(
             \-> bump_mutex(ref m, 2000),
             \-> bump_mutex(ref m, 2000),
@@ -3703,7 +3703,7 @@ fn main() @io -> () {
             Sys::Io::PollFd.{
                 fd: Sys::Io::fd_raw(ref fd),
                 events: Sys::Io::POLLIN | Sys::Io::POLLOUT,
-                revents: 0,
+                var revents: 0,
             },
         ]
         let ready = match Sys::Io::poll_fds(mut fds, 100) {
@@ -3916,7 +3916,7 @@ type Cfg = .{ var kp: int |> I32, var kd: int |> I32 }
 let tick_cnt = Sys::Atomic::static_cell<U32>(0)
 let flag_u8 = Sys::Atomic::static_cell<U8>(254)
 let delta_i32 = Sys::Atomic::static_cell<I32>(-10)
-let cfg_cell = Sys::Static::critical_cell<Cfg>(Cfg.{ kp: 10, kd: 3 })
+let cfg_cell = Sys::Static::critical_cell<Cfg>(Cfg.{ var kp: 10, var kd: 3 })
 let bias_cell = Sys::Static::critical_cell<I32>(-5)
 let uart_rx = Sys::Static::ring_u8(4)
 

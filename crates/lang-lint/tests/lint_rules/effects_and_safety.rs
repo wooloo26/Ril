@@ -570,7 +570,7 @@ fn known_factory_record_fields_are_total_while_var_slots_and_fields_stay_conserv
         "}\n",
         "\n",
         "fn make_mut_field() -> new MutableField {\n",
-        "    MutableField.{ read: read_one }\n",
+        "    MutableField.{ var read: read_one }\n",
         "}\n",
         "\n",
         "pub fn via_var_slot(flag: bool) -> int {\n",

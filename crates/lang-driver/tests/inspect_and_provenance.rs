@@ -422,7 +422,7 @@ fn unbounded_count(n: int) -> int {
 fn main() -> () {
     let _ = sum_range(10)
     let _ = sum_list(IntList::Cons(1, IntList::Cons(2, IntList::Nil)))
-    let _ = walk_cyclic(MutNode::(.{ val: 1, next: None }))
+    let _ = walk_cyclic(MutNode::(.{ val: 1, var next: None }))
     let _ = unbounded_count(0)
 }
 "#;
@@ -649,7 +649,7 @@ type SharedBox = .{ ^mut items: []int }
             recur()
         }
     }
-    SharedBox.{ items: ^mut xs }
+    SharedBox.{ ^mut items: xs }
 }
 
 mut fn refutable_pop_probe(mut xs: []int) -> int {

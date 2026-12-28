@@ -19,7 +19,7 @@ fn main() @io -> () {
     with Io::host()
     let total = recur 0..40 as i..end, 0 as acc {
         if i < end {
-            let mut p = Point.{ x: i, y: i + 1 }
+            let mut p = Point.{ var x: i, var y: i + 1 }
             p.x += p.y
             recur((i + 1)..end, acc + p.x)
         } else {
@@ -680,7 +680,7 @@ fn cli_inspect_behavioral_facts_and_on_disk_rili_packages() {
     .unwrap();
     fs::write(
         c_dir.join("src/main.ril"),
-        "use std/io\nuse provider/lib\nfn main() @io -> () {\n    with Io::host()\n    let mut c = Lib::Counter.{ value: 40 }\n    Lib::bump(mut c, 2)\n    let v = Lib::peek(ref c)\n    let p = Lib::make_port(15)\n    let port_num = p._\n    Io::println(\"{v}:{port_num}\")\n}\n",
+        "use std/io\nuse provider/lib\nfn main() @io -> () {\n    with Io::host()\n    let mut c = Lib::Counter.{ var value: 40 }\n    Lib::bump(mut c, 2)\n    let v = Lib::peek(ref c)\n    let p = Lib::make_port(15)\n    let port_num = p._\n    Io::println(\"{v}:{port_num}\")\n}\n",
     )
     .unwrap();
     let run_pub = Command::new(ril_bin())

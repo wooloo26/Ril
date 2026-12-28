@@ -50,8 +50,8 @@ pub ref fn from_entries<K, V>(ref pairs: [](K, V)) @gc -> new [K: V] {
 -- Returns a new map with the same keys and each value transformed by `f`.
 pub ref fn map_values<K, V, U>(ref map: [K: via V], f: fn(via V) @& -> U) @gc -> new [K: U] {
     let mut out: [K: U] = [:]
-    recur in(map) as (k, _) {
-        out[k] = f(map[k])
+    recur in(map) as (k, via v) {
+        out[k] = f(v)
     }
     out
 }
@@ -61,8 +61,8 @@ pub ref fn map_entries<K, V, K2, V2>(ref map: [K: via V], f: fn(K, via V) @& -> 
     @gc
     -> new [K2: V2] {
     let mut out: [K2: V2] = [:]
-    recur in(map) as (k, _) {
-        let (k2, v2) = f(k, map[k])
+    recur in(map) as (k, via v) {
+        let (k2, v2) = f(k, v)
         out[k2] = v2
     }
     out
@@ -107,7 +107,7 @@ pub ref fn get_or<K, V>(ref map: [K: via V], key: K, via fallback: V) @gc -> via
 
 -- Calls `f(k, v)` for each entry of `map` in insertion order.
 pub ref fn each<K, V>(ref map: [K: via V], f: fn(K, via V) @& -> ()) -> () {
-    recur in(map) as (k, _) {
-        f(k, map[k])
+    recur in(map) as (k, via v) {
+        f(k, v)
     }
 }

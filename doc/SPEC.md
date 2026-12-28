@@ -37,14 +37,14 @@ mut fn bump(mut c: Cell) -> () { c.count += 1 }
 ref fn stamp(ref c: Cell) @Clock -> str { "{Clock::now_ms()}:{c.count}" }
 
 fn demo() -> str {
-    let mut cell = Cell.{ count: 1 }           -- Unshared writable 'new'-qualified local
+    let mut cell = Cell.{ var count: 1 }           -- Unshared writable 'new'-qualified local
     bump(mut cell)                             -- Call-scoped write; explicit 'mut' marker
     let mut shared = share_in_list(^mut cell)  -- Unshared 'new' sized list holding shared '^mut' cell
     shared[0].count += 1                       -- Proved in-bounds by '[^mut; 1]Cell'; updates 'cell.count' to 3
 
     let snap = clone(ref cell)                 -- Isolated deeply immutable snapshot
     let mut next = relay({
-        let mut staged = Cell.{ count: snap.count }
+        let mut staged = Cell.{ var count: snap.count }
         bump(mut staged)                       -- Confined local write before exiting-scope promotion
         staged                                 -- Promotes to unbound 'new Cell' on block exit
     })
@@ -992,8 +992,8 @@ ModePreservingBinding ::= "let" "via" UnmodifiedPattern [ ":" TypeExpression ] "
 ```ril
 -- 1. Pinned immutable, writable ('mut'), shared ('^mut'), and live read-only ('ref') bindings:
 type Doc = .{ var title: str }
-let fixed_doc  = Doc.{ title: "v0" }
-let mut draft  = Doc.{ title: "v1" }
+let fixed_doc  = Doc.{ var title: "v0" }
+let mut draft  = Doc.{ var title: "v1" }
 let ^mut shared = draft                -- Explicit shared writable binding
 let ref reader  = draft                -- Pinned read-only live view
 
@@ -1001,21 +1001,21 @@ shared.title = "v2"
 draft.title  = "v3"
 let _: bool = reader.title == "v3"
 -- Rejected on pinned bindings:
--- fixed_doc = Doc.{ title: "v1" }     -- Error [E0501]: plain 'let' slot cannot be reassigned
+-- fixed_doc = Doc.{ var title: "v1" }     -- Error [E0501]: plain 'let' slot cannot be reassigned
 -- let mut bad_unack = draft           -- Error [E0510]: shared alias requires '^mut' acknowledgment
 -- reader.title = "v4"                 -- Error [E0520]: 'ref' grants no write authority
--- draft = Doc.{ title: "new" }        -- Error [E0502]: 'let mut' binding is pinned
--- let ref bad_temp = Doc.{ title: "x" } -- Error [E0543]: unanchored temporary cannot bind 'let ref'
+-- draft = Doc.{ var title: "new" }        -- Error [E0502]: 'let mut' binding is pinned
+-- let ref bad_temp = Doc.{ var title: "x" } -- Error [E0543]: unanchored temporary cannot bind 'let ref'
 ```
 
 ```ril
 -- 2. Reassignable 'var' and 'var ref' slots:
 type Doc = .{ var title: str }
-let fixed_doc = Doc.{ title: "v0" }
-let mut draft = Doc.{ title: "v1" }
+let fixed_doc = Doc.{ var title: "v0" }
+let mut draft = Doc.{ var title: "v1" }
 draft.title = "v2"
-var slot = Doc.{ title: "snap1" }
-slot = Doc.{ title: "snap2" }          -- OK: slot replacement of immutable snapshots
+var slot = Doc.{ var title: "snap1" }
+slot = Doc.{ var title: "snap2" }          -- OK: slot replacement of immutable snapshots
 -- let ref bad_obs = slot              -- Error [E0531]: reassignable 'var' cannot anchor 'let ref'
 
 var ref cur_view = fixed_doc
@@ -1027,7 +1027,7 @@ cur_view = ref draft                   -- OK: 'var ref' reassignment takes expli
 ```ril
 -- 3. Collection element modes match strictly:
 type Doc = .{ var title: str }
-let fixed_doc = Doc.{ title: "v0" }
+let fixed_doc = Doc.{ var title: "v0" }
 let mut docs: []Doc = [fixed_doc]      -- Plain immutable elements
 Array::push(mut docs, fixed_doc)
 let mut views = [ref fixed_doc]        -- Explicit 'ref' synthesizes '[ref]Doc'
@@ -1211,10 +1211,10 @@ if in("port", m) {
 }
 
 type Cell = .{ var v: int }
-let mut cells = [Cell.{ v: 1 }]
+let mut cells = [Cell.{ var v: 1 }]
 let ref elem = cells[0]
 let _: bool = elem.v == 1
-cells |> mut Array::push(Cell.{ v: 2 }) -- OK: 'elem' last use has ended
+cells |> mut Array::push(Cell.{ var v: 2 }) -- OK: 'elem' last use has ended
 ```
 
 ```ril
@@ -1222,7 +1222,7 @@ cells |> mut Array::push(Cell.{ v: 2 }) -- OK: 'elem' last use has ended
 -- let _ = m["missing"]                 -- Error [E0362]: map key not statically proved present; use 'm?["missing"]' or 'in("missing", m)'
 -- let _ = "abc"[0]                     -- Error [E0352]: 'str' element access uses 'String::scalar_at'
 -- let _ = Some(1).0                    -- Error [E0337]: sum has no '.0' projection
--- let ref elem = cells[0]; cells |> mut Array::push(Cell.{ v: 2 }); assert(elem.v == 1) -- Error [E0537]
+-- let ref elem = cells[0]; cells |> mut Array::push(Cell.{ var v: 2 }); assert(elem.v == 1) -- Error [E0537]
 ```
 
 - **Arrays `[M]T`, `bytes`, and Proof-by-Narrowing (`E0362`)**:
@@ -1240,7 +1240,7 @@ Strings combine via interpolation `"{left}{right}"` or `String::join`. Prelude m
 
 ```ril
 type Pair = .{ var id: int, label: str }
-let mut p = Pair.{ id: 6, label: "ok" }
+let mut p = Pair.{ var id: 6, label: "ok" }
 p.id = 7
 let _: bool = String::repr(ref p) == #".{ id: 7, label: "ok" }"# && String::repr(Some(3)) == "Some(3)"
 let _: bool = String::starts_with("src/lexer.ril", "src/") && String::ends_with("src/lexer.ril", ".ril")
@@ -1316,7 +1316,7 @@ let _: bool = a == 3 && b == 3
 -- a = b = 3                           -- Error [E0701]: chained assignment is prohibited
 ```
 
-- **Record literals & shorthands (`[Alias].{ ... }`)**: Must initialize every non-defaulted field (`E0307` missing, `E0302` unexpected, `E0210` duplicate); shorthand `.{ id, name }` expands to `.{ id: id, name: name }`. On anonymous `.{ ... }`, `[ MemberMode ]` sets the field's slot/access mode (and value-side `ref expr` / `^mut expr` supplies the access mode, combining with leading `var` for `var ref` / `var ^mut`); against an expected concrete record type, anonymous `.{ ... }` never synthesizes `var`, `mut`, `ref`, or `^mut` (`E0357`). On record aliases `Alias.{ ... }` and nominal records `Nominal::(.{ ... })` (`Nominal.{ ... }` fails `E0338`), non-`via` fields inherit their modes from the type and reject field-left storage modifiers (`E0357`; value-side `ref expr` / `^mut expr` remains valid).
+- **Record literals & shorthands (`[Alias].{ ... }`)**: Must initialize every non-defaulted field (`E0307` missing, `E0302` unexpected, `E0210` duplicate); shorthand `.{ id, name }` expands to `.{ id: id, name: name }` (and preserves field-left modifiers, e.g. `Counter.{ var n }`, `View.{ ref item }`, `Holder.{ ^mut item }`). Both anonymous `.{ ... }` and named/nominal `Alias.{ ... }` / `Nominal::(.{ ... })` (`Nominal.{ ... }` fails `E0338`) must explicitly reproduce every declared field's `MemberMode` (`var`, `mut`, `ref`, `^mut`, `var mut`, `var ref`, `var ^mut`) on the left of the field name (`E0357` if omitted or mismatched; on `via` handler fields such as `with Eff = .{ ^mut op: \-> ... }`, the written field-left modifier determines the field's mode while still matching `var`). Repeating `ref`/`^mut` on the right-hand expression of a `ref`/`^mut` field or binding remains valid in the compiler and is flagged by the `redundant_binding_mode` lint.
 - **Trailing record spread (`..expr`)**: Copies all remaining fields not explicitly written before it (explicit fields override `spread`). Copying `mut` shared fields requires a `new`/promoted source (`E0510`), overwriting a `linear` field fails `E0625`, transferring unmentioned `linear` fields consumes the source (`E0549`), and spreading a `derive` draft preserves draft confinement (`E0607`).
 - **Range syntax placement (`E0120`)**: `..` / `..=` is valid only in `recur` initializers/jumps, slice indices (`xs[a..b]`), `in(x, a..b)`, type expressions (`0..n`), and match patterns — never as a standalone value expression.
 - **Assignment Semantics (`target = expr`, `target += expr`, ...)**: Assignment is a `()`-typed expression and does not chain (`a = b = 1` fails `E0701`). Compound assignments evaluate `target`'s receiver/index expression exactly once.
@@ -1434,12 +1434,12 @@ let _: bool = find_odd_sum() == 16 && binary_search([2, 5, 9], 5) == Some(1)
   - **Loop invariants, termination gate (`E0709`), & `recur @diverge`**:
     - `recur` admits optional inline named predicates and a braceless `where` clause (`RefinementPred`, `recur(e1, ...)`, and local `type` declarations; `->` exit syntax is forbidden, `E0120`) verified on entry and every `recur(...)` back-edge (`E0323`).
     - Every `recur` loop must be proved terminating by explicit `where recur(...)` or automatic termination checking (bounded/doubling cursors, linear upper/lower bounds, collection draining via `pop`/`pop_front`/`pop_entry`/`remove`, and deeply immutable algebraic substructures); otherwise it fails `E0709` unless opted out via tight `recur @diverge` (forbidden inside erased `type` functions `E0810`, and still tracked as `@diverge`). See [Static Refinements, Termination, and Static Proof Guarantees](#static-refinements-termination-and-static-proof-guarantees).
-  - **Generator `recur in(source) as [ref] pat [LoopSpec] { ... }`, `meta recur`, & container comprehensions (`[in(source) as pat -> elem]`, `[in(source) as pat -> k: v]`)**:
-    - Unified data-first `in(source) as [ref] pat [: T | |> Guard]` iterates over integer ranges (`a..b`, `a..=b`), arrays (`[]T`), `bytes`, maps (`[K: V]` yielding `(k, v)`), and sets (`Set<T>` yielding `k`) in deterministic order. All generator forms are terminating (no `recur @diverge` needed) and hold an active read-only iteration lock over `source` (`E0537` on concurrent mutation of `source`, `E0548` on containers of must-consume `linear` values). `pat` must be irrefutable (`E0345`), forbids `var`/`mut`/`^mut`/`via` anywhere inside (`E0120`), supports field-level `ref` on `SharedObject` sub-bindings alongside optional `: T` / `|> Guard` (statically verified against element facts, `E0323`), and recursively seeds element refinements and invariants (`a <= i < b`, `Byte`, `All<P>`, `KeyIn`) into the solver. `recur in` returns `()` and forbids explicit `recur(...)` jumps targeting it (`E0707`).
+  - **Generator `recur in(source) as [ref | via] pat [LoopSpec] { ... }`, `meta recur`, & container comprehensions (`[in(source) as pat -> elem]`, `[in(source) as pat -> k: v]`)**:
+    - Unified data-first `in(source) as [ref | via] pat [: T | |> Guard]` iterates over integer ranges (`a..b`, `a..=b`), arrays (`[]T`), `bytes`, maps (`[K: V]` yielding `(k, v)`), and sets (`Set<T>` yielding `k`) in deterministic order. All generator forms are terminating (no `recur @diverge` needed) and hold an active read-only iteration lock over `source` (`E0537` on concurrent mutation of `source`, `E0548` on containers of must-consume `linear` values). `pat` must be irrefutable (`E0345`), forbids `var`/`mut`/`^mut` anywhere inside (`E0120`), supports read-only `ref` and mode-polymorphic `via` (including nested sub-bindings such as `recur in(map) as (k, via v)` and `[in(xs) as via x -> f(x)]`; `via` requires a writable mode-dependent source in a `via` scope, `E0412`/`E0550`) alongside optional `: T` / `|> Guard` (statically verified against element facts, `E0323`), and recursively seeds element refinements and invariants (`a <= i < b`, `Byte`, `All<P>`, `KeyIn`) into the solver. `recur in` returns `()` and forbids explicit `recur(...)` jumps targeting it (`E0707`).
     - Compile-time `meta recur in(source) as pat { ... }` unrolls over a compile-time known collection or range inside runtime blocks (binding `pat` as a compile-time constant per iteration) and inside `match` blocks (`meta recur in(Meta::sum_cases(<T>)) as c { S::[c.tag](payload) -> ... }`, alongside `meta if` arm blocks) to generate statically specialized statements or exhaustive `match` arms.
-    - Single-layer container comprehensions uniformly replace a literal's element with `in(source) as [ref] pat -> <Elem>`:
-      - Array comprehension `[in(source) as [ref] pat -> expr]` allocates a fresh `new []U` (preserving exact length proofs `SameLen<source>` / `[n]U` for arrays, `bytes`, and nonnegative integer ranges), checks `expr` under a multi-iteration fixpoint (catching outer linear double-consumption `E0549` and `mut` aliasing `E0510`), and guards must-consume element types against early-exit leaks (`E0625`).
-      - Map comprehension `[in(source) as [ref] pat -> key: value]` allocates a fresh `new [K: V]` (with `0 <= Len<out> <= Len<source>`, last-write-wins on duplicate keys, `E0328` key eligibility, `E0625` rejecting must-consume keys or values, and `E0720` forbidding uninspected fallible entries).
+    - Single-layer container comprehensions uniformly replace a literal's element with `in(source) as [ref | via] pat -> <Elem>`:
+      - Array comprehension `[in(source) as [ref | via] pat -> expr]` allocates a fresh `new []U` (preserving exact length proofs `SameLen<source>` / `[n]U` for arrays, `bytes`, and nonnegative integer ranges), checks `expr` under a multi-iteration fixpoint (catching outer linear double-consumption `E0549` and `mut` aliasing `E0510`), and guards must-consume element types against early-exit leaks (`E0625`).
+      - Map comprehension `[in(source) as [ref | via] pat -> key: value]` allocates a fresh `new [K: V]` (with `0 <= Len<out> <= Len<source>`, last-write-wins on duplicate keys, `E0328` key eligibility, `E0625` rejecting must-consume keys or values, and `E0720` forbidding uninspected fallible entries).
   - **Standard traversal combinators**: `Range::{each, each_inclusive, fold}` (`std/prim`), `Array::{each, try_each, each_indexed, build, map, filter, partition, fold, ...}` (`std/array`), `Map::{entries, map_entries, each, ...}` (`std/map`), and `Set::{filter, map, any, all, each, ...}` (`std/set`) build directly on `recur` and `in(...) as ...`.
 - **Control Transfers (`E0707`)**: `return [expr]` exits the innermost enclosing `fn` or `\... ->` closure (`return` ≡ `return ()`; escaping a `defer` or nested `ctl`-handling `with` boundary fails `E0707`, while top-level `return`/`?` under a function-level statement `with ctl` completes the innermost enclosing top-level `with ctl` boundary).
 
@@ -1735,7 +1735,7 @@ where
 
 ```ril
 pub fn collect_positive(xs: []int, limit: int) -> new []int {
-    let mut state = State.{ out: [], seen: 0 }
+    let mut state = State.{ mut out: [], var seen: 0 }
     recur 0..len(xs) as i {
         visit(xs[i])
         recur(i + 1)
@@ -1771,13 +1771,13 @@ mut fn bump_node(mut n: Node) -> () { n.val += 1 }
 fn take_node(new n: Node) -> int { n.val }
 
 fn test_params() -> () {
-    let mut n0 = Node.{ val: 5 }
+    let mut n0 = Node.{ var val: 5 }
     bump_node(mut n0)
-    let mut s0 = Node.{ val: 1 }
+    let mut s0 = Node.{ var val: 1 }
     let ^mut sh = s0
     bump_node(mut sh)                   -- OK: call-scoped 'mut' parameter accepts '^mut' path
     let _: bool = n0.val == 6 && s0.val == 2
-    let _: bool = take_node(Node.{ val: 6 }) == 6 -- OK: unbound 'new' expression satisfies 'new' parameter
+    let _: bool = take_node(Node.{ var val: 6 }) == 6 -- OK: unbound 'new' expression satisfies 'new' parameter
 }
 test_params()
 ```
@@ -1786,7 +1786,7 @@ test_params()
 -- Rejected parameter declarations and call sites:
 -- bump_node(n0)                        -- Error [E0405]: missing 'mut' marker at call site
 -- bump_node(ref n0)                    -- Error [E0406]: argument mode 'ref' does not match 'mut'
--- bump_node(mut Node.{ val: 1 })       -- Error [E0410]: 'mut' requires an addressable writable path
+-- bump_node(mut Node.{ var val: 1 })       -- Error [E0410]: 'mut' requires an addressable writable path
 -- bump_node(mut n0, 1)                 -- Error [E0314]: arity mismatch (expected 1, got 2)
 -- let _ = take_node(n0)                -- Error [E0548]: bound local 'n0' is not an unbound 'new' expression
 -- fn bad_var(var x: int) -> () { x = 1 }  -- Error [E0403]: 'var' parameter prohibited
@@ -1812,7 +1812,7 @@ test_defaults()
 -- Rejected defaults and named arguments:
 -- connect("db.local", host: "dup")       -- Error [E0325]: parameter 'host' bound twice
 -- connect("db.local", prt: 90)           -- Error [E0339]: unknown parameter label 'prt'
--- mut fn bad_mut_def(mut n: Node = Node.{ val: 0 }) -> () { n.val += 1 } -- Error [E0404]
+-- mut fn bad_mut_def(mut n: Node = Node.{ var val: 0 }) -> () { n.val += 1 } -- Error [E0404]
 -- fn bad_fwd_def(a: int = b, b: int = 1) -> int { a + b }                 -- Error [E0408]
 -- fn bad_io_def(s: str = { Io::println("x"); "a" }) @Io::Console -> str { s } -- Error [E0409]
 ```
@@ -1844,15 +1844,15 @@ type Node = .{ var val: int }
 ref fn pick_ref(cond: bool, ref a: Node, ref b: Node) -> ref(a | b) Node {
     if cond { a } else { b }
 }
-fn make_nodes() -> new [2]Node { [Node.{ val: 1 }, Node.{ val: 2 }] }
+fn make_nodes() -> new [2]Node { [Node.{ var val: 1 }, Node.{ var val: 2 }] }
 fn make_staged() -> new [2]Node {
-    let mut xs: []Node = [Node.{ val: 1 }]
-    Array::push(mut xs, Node.{ val: 2 })
+    let mut xs: []Node = [Node.{ var val: 1 }]
+    Array::push(mut xs, Node.{ var val: 2 })
     xs
 }
 fn edit_factory(factory: fn() -> new []Node) -> int {
     let mut xs: []Node = factory()            -- OK: 'new' qualification survives callable storage
-    Array::push(mut xs, Node.{ val: 3 })
+    Array::push(mut xs, Node.{ var val: 3 })
     len(ref xs)
 }
 
@@ -1875,7 +1875,7 @@ type Shelf = .{ mut rows: [^mut]Cell }
 type HasRows = \s: Shelf -> Len<s.rows> > 0
 
 ^mut fn shared_shelf(^mut cell: Cell) -> new(^mut cell) Shelf |> HasRows {
-    Shelf.{ rows: [^mut cell] }
+    Shelf.{ mut rows: [^mut cell] }
 }
 fn wrap_snapshot(cell: Cell) -> new [1]Cell { [cell] }
 ref fn wrap_view(ref cell: Cell) -> new(ref cell) [ref]Cell { [cell] }
@@ -1883,15 +1883,15 @@ fn wrap_option(cell: Cell) -> ?Cell { Some(cell) }
 fn id_new(new xs: []Cell) -> new []Cell { xs }
 
 fn test_contained_sources() -> () {
-    let mut cell = Cell.{ value: 0 }
+    let mut cell = Cell.{ var value: 0 }
     let mut shelf = shared_shelf(^mut cell)
     shelf.rows[0].value += 2
     let _: bool = cell.value == 2                  -- Independent existing source remains valid and shared
-    let snapshot = Cell.{ value: 5 }
+    let snapshot = Cell.{ var value: 5 }
     let wrapped = wrap_snapshot(snapshot)    -- OK: every existing boundary is deeply immutable
     let mut copied: [mut; 1]Cell = clone(wrapped)
     copied[0].value += 1
-    let _: bool = snapshot.value == 5 && len(id_new([Cell.{ value: 9 }])) == 1 && copied[0].value == 6
+    let _: bool = snapshot.value == 5 && len(id_new([Cell.{ var value: 9 }])) == 1 && copied[0].value == 6
 }
 fn read_wrapped(cell: Cell) -> ?int {
     let payload = wrap_option(cell)?         -- Existing immutable payload inside '?Cell'
@@ -1908,7 +1908,7 @@ test_contained_sources()
 -- fn bad_src(mut a: Node) -> ^mut(a) Node { a.val += 1; a }          -- Error [E0545] / [E0528]
 -- ref fn bad_new(ref a: Node) -> new Node { a }                      -- Error [E0546]: 'ref' is not 'new'-qualified
 -- type WrongShelf = .{ mut rows: [mut]Cell }
--- ^mut fn bad_shelf(^mut c: Cell) -> new(^mut c) WrongShelf { WrongShelf.{ rows: [^mut c] } } -- Error [E0357]
+-- ^mut fn bad_shelf(^mut c: Cell) -> new(^mut c) WrongShelf { WrongShelf.{ mut rows: [^mut c] } } -- Error [E0357]
 -- fn bad_immut_new(cell: Cell) -> new(cell) [1]Cell { [cell] }       -- Error [E0529]: immutable-only source omitted from '-> new(...)'
 -- let frozen = shared_shelf(^mut cell)                               -- Error [E0535]: surviving outside writer
 -- let mut bad_view: [mut]Cell = wrap_view(ref cell)                  -- Error [E0522]: existing read-only element
@@ -2109,7 +2109,7 @@ fn make_private_counter() &env -> new Step {
 
 fn test_counter() -> () {
     let add5 = make_adder(5)
-    let mut c = CounterCell.{ value: 0 }
+    let mut c = CounterCell.{ var value: 0 }
     let ^mut step = make_counter(^mut c)
     let mut priv = make_private_counter()
     let _: bool = add5(3) == 8 && step() == 1 && step() == 2 && c.value == 2 && priv() == 1 && priv() == 2
@@ -2150,7 +2150,7 @@ Plain `let`, `var`, plain parameters, and plain collection elements hold **deepl
 
 ```ril
 type Cell = .{ var count: int }
-let mut live = Cell.{ count: 1 }
+let mut live = Cell.{ var count: 1 }
 -- let bad_snap = live                 -- Error [E0535]: 'live' has surviving write authority
 let snap = clone(ref live)             -- OK: isolated snapshot frozen into 'let'
 let mut copy = clone(snap)             -- OK: 'clone' returns isolated 'new Cell'
@@ -2173,7 +2173,7 @@ type Buffer = .{ mut items: []int }
 type Cell = .{ var v: int }
 
 fn build_buffer() -> new Buffer {
-    let mut b = Buffer.{ items: [] }
+    let mut b = Buffer.{ mut items: [] }
     b.items |> mut Array::push(1)
     b                                  -- Exiting-scope promotion: local write stays local, returns 'new Buffer'
 }
@@ -2186,19 +2186,19 @@ let mut b1 = build_buffer()
 b1.items |> mut Array::push(2)
 let _: bool = len(ref b1.items) == 2
 let mut b2: Buffer = {
-    let mut staged = Buffer.{ items: [10] }
+    let mut staged = Buffer.{ mut items: [10] }
     staged.items |> mut Array::push(20)
     staged                             -- Block tail promotes 'staged' to unbound 'new Buffer'
 }
 b2.items |> mut Array::push(30)
 let _: bool = len(ref b2.items) == 3
-let mut c0 = Cell.{ v: 1 }
-var ^mut slot = Cell.{ v: 0 }          -- Fresh 'new' init still requires a reachable shared replacement
+let mut c0 = Cell.{ var v: 1 }
+var ^mut slot = Cell.{ var v: 0 }          -- Fresh 'new' init still requires a reachable shared replacement
 slot = ^mut c0
 slot.v += 4
 let _: bool = c0.v == 5
--- fn bad_mid_scope() -> () { let mut x = Cell.{ v: 1 }; let mut y = x } -- Error [E0510]: mid-scope alias requires '^mut'
--- fn bad_var_exit() -> new Cell { var mut c = Cell.{ v: 1 }; c = Cell.{ v: 2 }; c } -- Error [E0546]: 'var mut' cannot promote
+-- fn bad_mid_scope() -> () { let mut x = Cell.{ var v: 1 }; let mut y = x } -- Error [E0510]: mid-scope alias requires '^mut'
+-- fn bad_var_exit() -> new Cell { var mut c = Cell.{ var v: 1 }; c = Cell.{ var v: 2 }; c } -- Error [E0546]: 'var mut' cannot promote
 -- fn bad_share(mut c: Cell) -> ^mut(c) Cell { c } -- Error [E0528]: call-scoped 'mut' cannot create '^mut'
 ```
 
@@ -2232,7 +2232,7 @@ type Cell = .{ var count: int }
 mut fn run_hook(mut cell: Cell, hook: fn(mut Cell) -> ()) -> () { hook(mut cell) }
 ^mut fn keep(^mut cell: Cell) -> ^mut(cell) Cell { cell }
 
-let mut c = Cell.{ count: 5 }
+let mut c = Cell.{ var count: 5 }
 run_hook(mut c) \mut _ -> ()                   -- OK: contextual callback '_' exempt from E0527
 let ^mut kept = keep(^mut c)
 kept.count += 1
@@ -2241,7 +2241,7 @@ let _: bool = c.count == 6
 -- fn read_only(mut x: Cell) -> int { x.count } -- Error [E0527]: 'mut' parameter has no writable use
 -- fn temp_only(^mut x: Cell) -> () { x.count += 1 } -- Error [E0527]: '^mut' parameter is never retained
 -- fn loop_mut(mut x: Cell) -> () { loop_mut(mut x) }     -- Error [E0527]: circular recursive forwarding
--- let ^mut unshared = Cell.{ count: 0 }; unshared.count += 1 -- Error [E0527]: unshared root needs 'let mut', not '^mut'
+-- let ^mut unshared = Cell.{ var count: 0 }; unshared.count += 1 -- Error [E0527]: unshared root needs 'let mut', not '^mut'
 -- let ref bad_mark = ^mut c                   -- Error [E0527]: redundant '^mut' marker for 'ref' target
 ```
 
@@ -2256,7 +2256,7 @@ fn reset_node(new c: Node) -> int {
 fn bump_shelf(new s: .{ mut rows: [^mut]Node }) -> () {
     if len(ref s.rows) > 0 { s.rows[0].val += 1 } -- OK: mutates caller-surviving '^mut' constituent
 }
-let _: bool = reset_node(Node.{ val: 9 }) == 0
+let _: bool = reset_node(Node.{ var val: 9 }) == 0
 ```
 
 - **Local Containment**: Writes and `^mut` sharing confined to non-escaping local `var` / `let mut` allocations—and writes confined to the `new` subgraphs of a `new` parameter—stay local; the function remains outwardly pure.
@@ -2347,7 +2347,7 @@ mut fn take_shared(mut a: Box, new xs: [^mut]Box) -> int {
 }
 
 fn test_exclusivity() -> () {
-    let mut x = Box.{ n: 1 }
+    let mut x = Box.{ var n: 1 }
     let mut both = pair_shared(^mut x, ^mut x) -- OK: two '^mut' params may alias the same source
     both[0].n += 1
     let _: bool = x.n == 3
@@ -2355,14 +2355,14 @@ fn test_exclusivity() -> () {
     -- let _ = take_shared(mut x, [^mut x]) -- Error [E0523]: 'mut' overlaps 'new' carrying '^mut x'
     -- let _ = observe_mut(mut x, ref x)   -- Error [E0524]: overlapping mut-ref hazard
     -- fn bad_downgrade(^mut b: Box) @Tick -> ^mut(b) Box { bump_eff(mut b); b } -- Error [E0523]: '^mut' downgrade across '@Tick'
-    -- let mut bad_elems: [mut]Box = [Box.{ n: 1 }] |> \xs: []Box -> xs -- Error [E0522]: container element mode escalation
+    -- let mut bad_elems: [mut]Box = [Box.{ var n: 1 }] |> \xs: []Box -> xs -- Error [E0522]: container element mode escalation
 
-    let snap = Box.{ n: 7 }
+    let snap = Box.{ var n: 7 }
     let mut left: []Box = [snap]
     let mut right: []Box = [snap]
     Array::push(mut left, snap)
     Array::push(mut right, snap)           -- OK: shared immutable snapshot has zero live sources
-    let mut y = Box.{ n: 3 }
+    let mut y = Box.{ var n: 3 }
     let _: bool = len(ref left) == 2 && take_shared(mut x, [^mut y]) == 8 && y.n == 8
     let mut items = [1, 2, 3]
     Array::push(mut items, 4)
@@ -2394,12 +2394,12 @@ fn relay<T>(via item: T) -> via(item) T {
     local
 }
 
-let plain = relay(Cell.{ count: 1 })
-let mut live = Cell.{ count: 2 }
+let plain = relay(Cell.{ var count: 1 })
+let mut live = Cell.{ var count: 2 }
 let ref view = relay(ref live)
 let _: bool = view.count == 2
 live.count = 3
-let mut fresh = relay(Cell.{ count: 12 })
+let mut fresh = relay(Cell.{ var count: 12 })
 fresh.count += 1
 let _: bool = plain.count == 1 && live.count == 3 && fresh.count == 13
 -- fn bad_via(x: Cell) -> via(x) Cell { x }     -- Error [E0412]: '-> via' requires 'via' parameter
@@ -2420,18 +2420,18 @@ fn first_val(via xs: [via]Cell) -> int {
     if len(ref xs) > 0 { xs[0].v } else { 0 }
 }
 
-let snap: []Cell = [Cell.{ v: 1 }]
-let mut live: [mut]Cell = [Cell.{ v: 2 }]
+let snap: []Cell = [Cell.{ var v: 1 }]
+let mut live: [mut]Cell = [Cell.{ var v: 2 }]
 live[0].v += 1
 let _: bool = first_val(snap) == 1 && first_val(ref live) == 3
 -- 'new' reception chooses access modes for 'new' subgraphs without synthesizing 'var':
-let mut editable: [mut]Cell = [Cell.{ v: 10 }]
+let mut editable: [mut]Cell = [Cell.{ var v: 10 }]
 editable[0].v += 5
 let _: bool = editable[0].v == 15
--- let mut bad_var: .{ var x: int } = .{ x: 1 } -- Error [E0357]: 'var' is not synthesized on anonymous record
+-- let mut bad_var: .{ var x: int } = .{ x: 1 } -- Error [E0357]: record literal requires explicit 'var' field modifier
 ```
 
-- Concrete member/element modes match supplied modes exactly (`E0357`). `new`-qualified reception selects access modes (`plain`, `mut`, `^mut`, `ref`, with `ref` slots requiring explicit `ref` expressions) for `new` subgraphs while existing-source modes stay fixed.
+- Concrete member/element modes match supplied modes exactly (`E0357`). `new`-qualified reception selects access modes (`plain`, `mut`, `^mut`, `ref`, with `[ref]T` / `[K: ref V]` elements requiring explicit `ref` expressions and record literal fields declaring `ref`/`^mut` on the field left) for `new` subgraphs while existing-source modes stay fixed.
 
 #### Inference Domains and Signature Completion
 
@@ -2449,8 +2449,8 @@ mut fn step_pair(via a: Cell, via b: Cell) -> int {
     bump_and_read(mut a, ref b)
 }
 
-let mut c1 = Cell.{ v: 1 }
-let c2 = Cell.{ v: 10 }
+let mut c1 = Cell.{ var v: 1 }
+let c2 = Cell.{ var v: 10 }
 let _: bool = step_pair(mut c1, c2) == 12
 -- let ^mut s1 = c1; let ^mut s2 = c1; let _ = step_pair(^mut s1, ^mut s2) -- Error [E0524]: (^mut, ^mut) excluded
 -- fn bad_single(via c: Cell) -> int { let _snap: Cell = c; 0 }             -- Error [E0550]: single-mode 'via'
@@ -2473,7 +2473,7 @@ fn forward_box(via b: Box) -> via(b) Box {
 }
 ref fn read_mut(ref b: Box) -> int { b.v }
 
-let mut live = Box.{ v: 4 }
+let mut live = Box.{ var v: 4 }
 let ref r = forward_box(ref live)
 let _: bool = read_mut(ref r) == 4                     -- Concrete non-'via' calls still require explicit markers (E0405)
 live.v = 7
@@ -2490,8 +2490,8 @@ fn run_with<R>(via b: Box, f: fn(via Box) @& -> via R) -> via(f) R {
     let via local = b
     f(local)
 }
-let snap = Box.{ v: 5 }
-let mut live = Box.{ v: 6 }
+let snap = Box.{ var v: 5 }
+let mut live = Box.{ var v: 6 }
 let _: bool = run_with(snap, \via x -> x.v) == 5 && run_with(ref live, \via x -> x.v) == 6
 live.v = 7
 let _: bool = live.v == 7
@@ -2584,16 +2584,17 @@ fn freeze_after_replace(new p: Pair) -> new Pair {
 }
 
 fn demo_reception() -> int {
-    let mut a = Cell.{ v: 1 }
-    let b = Cell.{ v: 2 }
-    let out = freeze_after_replace(Pair.{ first: [^mut a], second: b })
+    let mut a = Cell.{ var v: 1 }
+    let b = Cell.{ var v: 2 }
+    let out = freeze_after_replace(Pair.{ var mut first: [^mut a], second: b })
     a.v = 9
     len(out.first) + out.second.v + a.v
 }
--- let mut box = .{ var ref slot: cell } -- Error [E0357]: 'ref' slot requires 'ref' expression
+-- let mut box: .{ var ref slot: Cell } = .{ slot: cell } -- Error [E0357]: record literal requires explicit 'var ref' field modifier
+-- box.slot = cell                                        -- Error [E0357]: reassignment to 'var ref' slot requires 'ref' expression
 ```
 
-- **`ref` slots (`E0357`, `E0531`, `E0604`, `E0607`)**: `var ref` reassignments and `[ref]T` / `[K: ref V]` / `.{ [var] ref f: T }` slots require `ref`-mode expressions; storing a local live or temporary `ref` view into an existing mutable `ref` slot is rejected.
+- **`ref` slots (`E0357`, `E0531`, `E0604`, `E0607`)**: Record literal `ref`/`var ref` fields declare `ref`/`var ref` on the field left (accepting a readable non-`var` source directly; repeating `ref` on the right-hand expression is legal but flagged by `redundant_binding_mode`), while `var ref` reassignments and `[ref]T` / `[K: ref V]` elements require `ref`-mode expressions on the right; storing a local live or temporary `ref` view into an existing mutable `ref` slot is rejected.
 - **Freeze-requirement tracking**: Freezing a `new` (or `via`-instantiated `new`) input records which call-entry subgraphs must be freezable; an edge definitely replaced before the freeze drops that entry requirement and checks the replacement at the freeze point.
 - **Non-circular recursive summaries (`E0527`)**: Mutually recursive functions and `via` mode families compute minimal consistent summaries over writes, captures, escapes, and effects. `new` qualification, isolation, local state containment, and reachable authority use require non-circular proofs (e.g. self-forwarding `fn f(mut c: Cell) -> () { f(mut c) }` fails `E0527`).
 
@@ -2876,7 +2877,7 @@ pub mut fn close(mut c: DbConn) @Io::Console -> () {
 }
 pub fn acquire() @Io::Console -> new !<DbConn, str> {
     Io::println("connected")
-    Ok(DbConn::(.{ open: true, log: [] }))
+    Ok(DbConn::(.{ var open: true, mut log: [] }))
 }
 
 fn run_query() @Io::Console -> !<int, str> {
@@ -2913,7 +2914,7 @@ let _: bool = run_with_cleanup(\-> ()) == ["body", "cleanup"]
 -- defer Yield::emit(1)                -- Error [E0616]: unhandled 'ctl' prohibited inside 'defer'
 -- defer panic("fail")                 -- Error [E0628]: defer carries implicit '@no(ctl, panic)'
 -- fn bad_loop(k: Ctl<fn() -> int>) -> () { recur 0..2 as i..n { if i < n { defer Ctl::unwind(k); recur((i + 1)..n) } } } -- Error [E0549]: outer linear 'k' in recur
--- fn missing_io() -> () { let mut c = DbConn::(.{ open: true, log: [] }); defer close(mut c) } -- Error [E0612]
+-- fn missing_io() -> () { let mut c = DbConn::(.{ var open: true, mut log: [] }); defer close(mut c) } -- Error [E0612]
 ```
 
 | `defer` aspect | Rule |
@@ -2983,7 +2984,7 @@ fn safe_suspend(k: Ctl<fn() -> int>) @Pause -> int {
 
 sub Resources {
     pub linear type(sub) File(.{ path: str, var written: int })
-    pub fn open(p: str) -> new !<File, str> { Ok(File::(.{ path: p, written: 0 })) }
+    pub fn open(p: str) -> new !<File, str> { Ok(File::(.{ path: p, var written: 0 })) }
     pub ref fn path(ref f: File) -> str { f._.path }
     pub mut fn write(mut f: File, n: int) -> () { f._.written = f._.written + n }
     pub fn close(f: File) -> int { let File::(.{ written, .. }) = f; written }
@@ -3396,7 +3397,7 @@ fn read_field<T: .{ .. }>(via rec: T, meta key: str |> Meta::KeyOf<T>) -> via(re
     rec.[key]
 }
 fn test_introspection() -> () {
-    let m = Model.{ id: 9, title: "init", rows: [1] }
+    let m = Model.{ id: 9, var title: "init", mut rows: [1] }
     let _: bool = read_field(m, "title") == "init"
 }
 test_introspection()

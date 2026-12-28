@@ -51,13 +51,13 @@ fn main() @io -> () {
     with Io::host()
     let total = recur 0..50 as i..end, 0 as total {
         if i < end {
-            let mut p = Point.{ x: i, y: i + 1 }
+            let mut p = Point.{ var x: i, var y: i + 1 }
             if i % 2 == 0 {
                 p.x += p.y
             } else {
                 p.y += p.x
             }
-            let seg = Pair.{ a: Point.{ x: p.x, y: p.y }, b: Point.{ x: 3, y: 4 } }
+            let seg = Pair.{ a: Point.{ var x: p.x, var y: p.y }, b: Point.{ var x: 3, var y: 4 } }
             let arr = [seg.a.x, seg.b.y]
             let tag = Some((arr[0], arr[1]))
             let next = match tag {
@@ -115,9 +115,9 @@ mut fn bump(mut n: Node) -> int {
 fn main() @io -> () {
     with Io::host()
     -- Loop-carried alias must NOT merge distinct iterations' allocations.
-    let (prev, sum) = recur 1..5 as i..end, Node.{ label: "init", value: 0 } as prev, 0 as sum {
+    let (prev, sum) = recur 1..5 as i..end, Node.{ var label: "init", var value: 0 } as prev, 0 as sum {
         if i < end {
-            let cur = Node.{ label: "step_{i}", value: i }
+            let cur = Node.{ var label: "step_{i}", var value: i }
             recur((i + 1)..end, cur, sum + prev.value * 10 + cur.value)
         } else {
             (prev, sum)
@@ -125,7 +125,7 @@ fn main() @io -> () {
     }
 
     -- Promoted mutable record holding heap strings updated conditionally across allocations.
-    let mut box = Node.{ label: "a{0}", value: 1 }
+    let mut box = Node.{ var label: "a{0}", var value: 1 }
     recur 0..8 as i..end {
         if i < end {
             let transient = "iter_{i}"
@@ -140,7 +140,7 @@ fn main() @io -> () {
 
     -- Escaping to function call and array keeps heap identity.
     let escaped = {
-        let mut e = Node.{ label: "esc", value: 5 }
+        let mut e = Node.{ var label: "esc", var value: 5 }
         let _ = bump(mut e)
         e
     }
@@ -159,7 +159,7 @@ use std/io
 type Vec2 = .{ var x: f64, var y: f64, label: str }
 fn main() @io -> () {
     with Io::host()
-    let mut v = Vec2.{ x: 1.5, y: 2.25, label: "ok" }
+    let mut v = Vec2.{ var x: 1.5, var y: 2.25, label: "ok" }
     recur 0..20 as i..end {
         if i < end {
             let tmp = "step_{i}"

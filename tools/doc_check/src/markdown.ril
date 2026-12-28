@@ -57,14 +57,14 @@ pub fn parse_document(path: str, text: str) -> Document {
     })
         |> derive(doc) {
             let mut sc = ParseScratch.{
-                sections: [],
-                prev_level: 0,
-                in_fence: false,
-                fence_char: 0,
-                fence_len: 0,
-                fence_line: 0,
-                fence_lang: "",
-                fence_body: String::builder(),
+                mut sections: [],
+                var prev_level: 0,
+                var in_fence: false,
+                var fence_char: 0,
+                var fence_len: 0,
+                var fence_line: 0,
+                var fence_lang: "",
+                var mut fence_body: String::builder(),
             }
 
             recur 0..len(lines) as li {

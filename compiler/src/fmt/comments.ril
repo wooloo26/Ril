@@ -149,7 +149,7 @@ pub fn build(
             )
         }
     }
-    CommentStore::(.{ comments, cursor: 0 })
+    CommentStore::(.{ comments, var cursor: 0 })
 where
     mut fn add_code_line(line: int) &up(mut code_lines) -> () {
         let n = len(ref code_lines)

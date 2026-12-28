@@ -447,7 +447,7 @@ impl Checker<'_> {
                 out_open = spread_open;
             }
             for field in fields {
-                let (_, mode) = self.combined_record_field_mode(env, field);
+                let mode = self.member_mode(env, &field.storage);
                 let ty = self.field_expr(env, field, None);
                 out.insert(field.name.value.clone(), Member { mode, ty });
             }
@@ -514,7 +514,7 @@ impl Checker<'_> {
                 if !open {
                     self.error(Code::E0302, field.name.span, "unexpected record field");
                 }
-                let (_, mode) = self.combined_record_field_mode(env, field);
+                let mode = self.member_mode(env, &field.storage);
                 let ty = self.field_expr(env, field, None);
                 if open {
                     required.insert(field.name.value.clone(), Member { mode, ty });
@@ -597,50 +597,40 @@ impl Checker<'_> {
                 {
                     found.ty = ty;
                 }
-                let (explicit, combined) = self.combined_record_field_mode(env, field);
+                let explicit = self.member_mode(env, &field.storage);
                 if found.mode.mode == Mode::Via {
-                    if combined.variable != found.mode.variable {
+                    if explicit.variable != found.mode.variable {
                         self.error(
                             Code::E0357,
                             field.name.span,
                             "incompatible field slot replaceability",
                         );
                     }
-                    found.mode = combined;
-                } else if named_schema {
-                    if explicit != MemberMode::PLAIN {
-                        self.error(
-                            Code::E0357,
-                            field.name.span,
-                            "named record construction inherits field modes from the type; omit field storage modifiers",
-                        );
-                    }
-                } else if found.mode.variable && !combined.variable {
-                    self.error(
-                        Code::E0357,
-                        field.name.span,
-                        "anonymous record literal does not synthesize var storage",
-                    );
-                } else if found.mode.mode == Mode::Mut && combined.mode != Mode::Mut {
-                    self.error(
-                        Code::E0357,
-                        field.name.span,
-                        "anonymous record literal does not synthesize mut storage",
-                    );
-                } else if found.mode.mode == Mode::Shared && combined.mode != Mode::Shared {
-                    self.error(
-                        Code::E0357,
-                        field.name.span,
-                        "anonymous record literal does not synthesize ^mut storage",
-                    );
-                } else if found.mode.mode == Mode::Ref && combined.mode != Mode::Ref {
-                    self.error(
-                        Code::E0357,
-                        field.name.span,
-                        "anonymous record literal does not synthesize ref storage",
-                    );
-                } else if combined != found.mode {
-                    self.error(Code::E0357, field.name.span, "incompatible field mode");
+                    found.mode = explicit;
+                } else if explicit != found.mode {
+                    let expected = match (found.mode.variable, found.mode.mode) {
+                        (true, Mode::Plain) => Some("var"),
+                        (true, Mode::Mut) => Some("var mut"),
+                        (true, Mode::Ref) => Some("var ref"),
+                        (true, Mode::Shared) => Some("var ^mut"),
+                        (false, Mode::Mut) => Some("mut"),
+                        (false, Mode::Ref) => Some("ref"),
+                        (false, Mode::Shared) => Some("^mut"),
+                        _ => None,
+                    };
+                    let msg = if let Some(req) = expected {
+                        if explicit == MemberMode::PLAIN
+                            || (found.mode.variable && !explicit.variable)
+                            || (found.mode.mode != Mode::Plain && explicit.mode != found.mode.mode)
+                        {
+                            format!("record literal requires explicit '{req}' field modifier")
+                        } else {
+                            "incompatible field mode".to_owned()
+                        }
+                    } else {
+                        "incompatible field mode".to_owned()
+                    };
+                    self.error(Code::E0357, field.name.span, msg);
                 }
             }
             provided.insert(field.name.value.clone());
@@ -1055,13 +1045,7 @@ impl Checker<'_> {
                     }
                 }
             } else {
-                let mut mode = self.member_mode(&local, storage);
-                if mode.mode == Mode::Plain {
-                    let val_mode = self.literal_element_mode(&local, Some(value));
-                    if val_mode.mode != Mode::Plain {
-                        mode.mode = val_mode.mode;
-                    }
-                }
+                let mode = self.member_mode(&local, storage);
                 fields.insert(key, Member { mode, ty });
             }
         }
@@ -1213,24 +1197,6 @@ impl Checker<'_> {
         }
         walk(self, file, pat_id, &mut out);
         out
-    }
-
-    fn combined_record_field_mode(
-        &mut self,
-        env: &Env,
-        field: &ValueField,
-    ) -> (MemberMode, MemberMode) {
-        let explicit = self.member_mode(env, &field.storage);
-        let val_mode = self.literal_element_mode(env, field.value);
-        let combined = if explicit.mode == Mode::Plain && val_mode.mode != Mode::Plain {
-            MemberMode {
-                variable: explicit.variable,
-                mode: val_mode.mode,
-            }
-        } else {
-            explicit
-        };
-        (explicit, combined)
     }
 
     pub(super) fn literal_element_mode(&self, env: &Env, element: Option<ExprId>) -> MemberMode {

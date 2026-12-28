@@ -44,11 +44,11 @@ mut fn bump(mut b: Box, delta: int) -> () {
 }
 
 fn modes_demo() -> (int, int) {
-    let snap = Box.{ n: 10 }
+    let snap = Box.{ var n: 10 }
     let next = snap |> derive(d) { d.n += 5 }
-    let mut live = Box.{ n: 1 }
+    let mut live = Box.{ var n: 1 }
     bump(mut live, 2)
-    let arr = [Box.{ n: 3 }]
+    let arr = [Box.{ var n: 3 }]
     let ref head = first_elem(ref arr)
     (snap.n + next.n, live.n + head.n)
 }
@@ -202,7 +202,7 @@ sub Ledger {
     pub type(sub) State(.{ var total: int, mut entries: []int })
 
     pub fn create() -> new State {
-        State::(.{ total: 0, entries: [] })
+        State::(.{ var total: 0, mut entries: [] })
     }
 
     pub mut fn record(mut s: State, delta: int) -> () {
@@ -238,12 +238,12 @@ type Ledger = .{
 }
 
 fn new_ledger() &env -> new Ledger {
-    let mut state = State.{ total: 0, entries: [] }
+    let mut state = State.{ var total: 0, mut entries: [] }
 
     Ledger.{
-        record: ^mut append_entry,
-        total: ref \-> state.total,
-        count: ref \-> len(ref state.entries),
+        ^mut record: append_entry,
+        ref total: \-> state.total,
+        ref count: \-> len(ref state.entries),
     }
 where
     type State = .{ var total: int, mut entries: []int }
@@ -308,14 +308,14 @@ fn record_scaled(deltas: []int, factor: int) @Ledger -> int {
 }
 
 fn run_batch(deltas: []int) -> int {
-    let mut state = State.{ total: 0, entries: [] }
+    let mut state = State.{ var total: 0, mut entries: [] }
     with Ledger = .{
-        record: ^mut \delta -> {
+        ^mut record: \delta -> {
             state.total += delta
             Array::push(mut state.entries, delta)
         },
-        total: ref \-> state.total,
-        count: ref \-> len(ref state.entries),
+        ref total: \-> state.total,
+        ref count: \-> len(ref state.entries),
     }
     record_scaled(deltas, 2)
 where
@@ -439,7 +439,7 @@ fn parallel_demo() @io -> int {
     with Sync::host()
     let mut xs = [1, 2, 3, 4]
     par_scale(mut xs, 2)
-    let res = Sync::Mutex::scoped(Counter.{ total: 0 }, \ref m -> {
+    let res = Sync::Mutex::scoped(Counter.{ var total: 0 }, \ref m -> {
         let _ = Par::join(
             \-> Sync::Mutex::lock(ref m, \mut c -> { c.total += 10 }),
             \-> Sync::Mutex::lock(ref m, \mut c -> { c.total += 20 }),
@@ -467,7 +467,7 @@ type Stats = .{ var hits: int }
 
 fn simulated_race_demo() -> int {
     Conc::sim(2026, 0, \-> {
-        let stats = Sync::SharedCell::create(Stats.{ hits: 0 })
+        let stats = Sync::SharedCell::create(Stats.{ var hits: 0 })
         let winner = Conc::race(
             \-> {
                 defer {

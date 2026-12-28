@@ -81,7 +81,7 @@ pub fn sim<T, @E>(
     payload: bytes = bytes"",
     action: fn() @Aio @E &.. -> via T,
 ) @Time::Sleep @E @gc -> via(action) T {
-    let mut next_id = IdGen.{ cur: 1 }
+    let mut next_id = IdGen.{ var cur: 1 }
     let mut bufs: [U64: I64] = [:]
     let mut counts: [U64: U62] = [:]
     defer drain_sim_bufs(mut bufs)

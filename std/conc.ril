@@ -68,7 +68,7 @@ pub use Conc::*
 pub with fn scope() @Conc @gc -> mut Scope {
     let sid = scope_enter_raw()
     defer scope_exit_raw(sid)
-    let mut s = Scope::(.{ id: sid })
+    let mut s = Scope::(.{ var id: sid })
     s
 }
 

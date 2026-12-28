@@ -977,11 +977,11 @@ pkg fn parse_in_gen_clause(allow_mode: bool)
     State::skip_lines()
     let (mode, mode_span) = if allow_mode {
         let (m, ms) = State::parse_mode_spanned([Mode::Ref, Mode::Mut, Mode::Shared, Mode::Via])
-        if m == Mode::Mut || m == Mode::Shared || m == Mode::Via {
+        if m == Mode::Mut || m == Mode::Shared {
             return Err(Diag::error(
                 Code::E0120,
                 ms ?? State::cur_span(),
-                "'in(...) as ...' iteration is read-only; only plain or 'ref' is allowed",
+                "'in(...) as ...' iteration is read-only; only plain, 'ref', or 'via' is allowed",
             ))
         }
         (m, ms)
@@ -1009,7 +1009,7 @@ pkg fn parse_in_gen_clause(allow_mode: bool)
             Code::E0120,
             bad_mode_sp,
             if allow_mode {
-                "'in(...) as ...' iteration is read-only; only plain or 'ref' is allowed"
+                "'in(...) as ...' iteration is read-only; only plain, 'ref', or 'via' is allowed"
             } else {
                 "access modes are not allowed in mapped 'in(...) as ...' pattern"
             },

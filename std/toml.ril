@@ -273,7 +273,7 @@ mut fn parse_scalar(mut c: Bytes::Cursor, pos: int) -> !<Value, str> {
 }
 
 mut fn parse_value(mut c: Bytes::Cursor) -> !<Value, str> {
-    let mut ps = ParseState.{ frames: [], val_stack: [], key_stack: [] }
+    let mut ps = ParseState.{ mut frames: [], mut val_stack: [], mut key_stack: [] }
     let max_steps = 2 * (len(c.data) - Bytes::pos(ref c)) + 4
     recur 0..max_steps as step, ParseStep::WantValue as state {
         let next = match state {

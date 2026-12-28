@@ -862,7 +862,7 @@ sub ClosureOk {
         f(mut b)
     }
     pub fn ok() -> () {
-        let mut b = Balanced::(.{ a: 4, b: 6 })
+        let mut b = Balanced::(.{ var a: 4, var b: 6 })
         run(mut b, \mut x -> {
             x.a = 3
             x.b = 7

@@ -369,25 +369,25 @@ pub type MemoryFs = .{
 
 -- Constructs an in-memory `Fs::FileSystem` handler record initialized with `initial` files.
 pub fn memory_fs(initial: [str: bytes]) @gc &env -> new MemoryFs {
-    let mut state = MemFsState.{ store: [:], symlinks: [:], modes: [:] }
+    let mut state = MemFsState.{ mut store: [:], mut symlinks: [:], mut modes: [:] }
     recur in(initial) as (k, v) {
         Map::insert(mut state.store, Path::normalize(k), v)
     }
     MemoryFs.{
-        read_bytes: ref mem_read_bytes,
-        read_dir: ref mem_read_dir,
-        metadata: ref mem_metadata,
-        canonicalize: ref mem_canonicalize,
-        read_link: ref mem_read_link,
-        write_bytes: ^mut mem_write_bytes,
+        ref read_bytes: mem_read_bytes,
+        ref read_dir: mem_read_dir,
+        ref metadata: mem_metadata,
+        ref canonicalize: mem_canonicalize,
+        ref read_link: mem_read_link,
+        ^mut write_bytes: mem_write_bytes,
         create_dir_all: \_ -> Ok(),
-        remove_file: ^mut mem_remove_file,
-        remove_dir_all: ^mut mem_remove_dir_all,
-        rename: ^mut mem_rename,
-        symlink: ^mut mem_symlink,
-        sync: ref mem_sync,
-        set_mode: ^mut mem_set_mode,
-        snapshot: ref mem_snapshot,
+        ^mut remove_file: mem_remove_file,
+        ^mut remove_dir_all: mem_remove_dir_all,
+        ^mut rename: mem_rename,
+        ^mut symlink: mem_symlink,
+        ref sync: mem_sync,
+        ^mut set_mode: mem_set_mode,
+        ref snapshot: mem_snapshot,
     }
 where
     ref fn mem_snapshot() &up(ref state) -> new [str: bytes] {

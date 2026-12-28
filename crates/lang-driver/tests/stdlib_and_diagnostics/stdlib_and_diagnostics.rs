@@ -154,7 +154,7 @@ fn access_diagnostics_attach_secondary_labels_and_help() -> Result<(), String> {
         type Boxed = .{ var n: int }
         fn take(new b: Boxed) -> int { b.n += 1; b.n }
         fn bad() -> int {
-            let mut b = Boxed.{ n: 1 }
+            let mut b = Boxed.{ var n: 1 }
             b.n += 1
             take(b)
         }

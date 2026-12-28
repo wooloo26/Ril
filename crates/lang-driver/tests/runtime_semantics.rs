@@ -57,7 +57,7 @@ ref fn close_res(ref r: Res) @Log -> () {
 }
 
 fn work(fail: bool) @Log -> () {
-    let r = Res::(.{ id: 7 })
+    let r = Res::(.{ var id: 7 })
     defer close_res(r)
     with Log::tag = \-> "inner"
     Log::emit(Log::tag())
@@ -131,7 +131,7 @@ fn main() @io -> () {
     let ref make = \-> Point.{ x, y }
     x = 10
     let p = make()
-    let mut counter = Counter.{ n: 5 }
+    let mut counter = Counter.{ var n: 5 }
     counter.n += 1
     let sum = call_twice(\-> read_n())
     with Io::host()
@@ -500,7 +500,7 @@ type CounterHandle = .{
 
 fn new_counter() &env -> new CounterHandle {
     let mut state = .{ var acc: 0 }
-    CounterHandle.{ get: ref get, add: add, add3: add3 }
+    CounterHandle.{ ref get, ^mut add, ^mut add3 }
 where
     ref fn get() &up(ref state) -> int { state.acc }
     mut fn add(d: int) &up(mut state) -> () { state.acc += d }
@@ -542,15 +542,15 @@ type WideHandle = .{
 fn new_wide() &env -> new WideHandle {
     let mut st = .{ var v: 1 }
     WideHandle.{
-        a: ref fa,
-        b: ref fb,
-        c: ref fc,
-        d: ref fd,
-        e: ref fe,
-        f: ref ff,
-        g: ref fg,
-        h: ref fh,
-        bump: fbump,
+        ref a: fa,
+        ref b: fb,
+        ref c: fc,
+        ref d: fd,
+        ref e: fe,
+        ref f: ff,
+        ref g: fg,
+        ref h: fh,
+        ^mut bump: fbump,
     }
 where
     ref fn fa() &up(ref st) -> int { st.v }

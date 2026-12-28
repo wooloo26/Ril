@@ -881,7 +881,7 @@ impl<'p> Analyzer<'p> {
                 constructor(span, fields, !req_new && !has_via_arg && !has_live_slot_arg);
             if !req_new {
                 result.requires_new = false;
-                result.trivially_fresh = triv_fresh;
+                result.set_trivially_fresh(triv_fresh);
             }
             for root in &mut result.roots {
                 root.alloc_region = ctx.active_region;

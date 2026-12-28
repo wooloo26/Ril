@@ -96,7 +96,7 @@ pub fn audit_spec(spec_text: str) -> SpecReport {
     SpecReport::(.{ codes: [], code_fences: 0, ebnf_fences: 0, errors: [] })
         |> derive(rep) {
             let mut code_seen: Set<str> = Set::empty<str>()
-            let mut fence = FenceState.{ in_fence: false, ticks: 0, open_line: 0 }
+            let mut fence = FenceState.{ var in_fence: false, var ticks: 0, var open_line: 0 }
 
             recur 0..len(lines) as li {
                 let line_no = li + 1

@@ -54,10 +54,10 @@ pub fn parse(argv: []str, spec: Spec) @gc -> !<Parsed, str> {
 
     let frozen: Parsed._ = {
         let mut state = ParseState.{
-            flags: Set::empty<str>(),
-            options: [:],
-            multi: [:],
-            positionals: [],
+            mut flags: Set::empty<str>(),
+            mut options: [:],
+            mut multi: [:],
+            mut positionals: [],
         }
 
         let n = len(argv)

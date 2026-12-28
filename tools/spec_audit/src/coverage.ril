@@ -31,10 +31,10 @@ pub fn analyze_traceability(
     let rust_set = Set::from_array(rust_codes)
     let (suite_files, rust_test_files, frozen) = {
         let mut state = ScanState.{
-            covered: Set::empty<str>(),
-            unknown_seen: Set::empty<str>(),
-            unknown_codes: [],
-            errors: [],
+            mut covered: Set::empty<str>(),
+            mut unknown_seen: Set::empty<str>(),
+            mut unknown_codes: [],
+            mut errors: [],
         }
 
         -- Bidirectional SPEC.md <-> crates/lang-source/src/codes.rs parity check.

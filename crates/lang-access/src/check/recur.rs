@@ -1079,6 +1079,7 @@ impl Analyzer<'_> {
                         iter_sample_groups.push((idx, iter_samples));
                     }
                 }
+                self.check_via_pattern(&local, iter_info.pattern, iter_info.mode);
                 self.bind(
                     &local,
                     &mut inside,
@@ -1849,6 +1850,7 @@ impl Analyzer<'_> {
                     inside.register_result_samples(&iter_samples, &source_results);
                 }
             }
+            self.check_via_pattern(&local, pattern, mode);
             self.bind(
                 &local,
                 &mut inside,

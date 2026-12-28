@@ -329,14 +329,11 @@ impl<'a> Parser<'a> {
                 crate::syntax::Mode::Shared,
                 crate::syntax::Mode::Via,
             ]);
-            if matches!(
-                m,
-                crate::syntax::Mode::Mut | crate::syntax::Mode::Shared | crate::syntax::Mode::Via
-            ) {
+            if matches!(m, crate::syntax::Mode::Mut | crate::syntax::Mode::Shared) {
                 return Err(self.error(
                     Code::E0120,
                     ms.unwrap_or(self.current().span),
-                    "'in(...) as ...' iteration is read-only; only plain or 'ref' is allowed",
+                    "'in(...) as ...' iteration is read-only; only plain, 'ref', or 'via' is allowed",
                 ));
             }
             (m, ms)
@@ -371,7 +368,7 @@ impl<'a> Parser<'a> {
                 Code::E0120,
                 bad_mode_span,
                 if allow_mode {
-                    "'in(...) as ...' iteration is read-only; only plain or 'ref' is allowed"
+                    "'in(...) as ...' iteration is read-only; only plain, 'ref', or 'via' is allowed"
                 } else {
                     "access modes are not allowed in mapped 'in(...) as ...' pattern"
                 },

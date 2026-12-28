@@ -73,7 +73,7 @@ fn use_number() -> () { use number = 0 }
 use std/io
 type(sub) Handle(.{ var id: int })
 ref fn close(ref _resource: Handle) @Io::Console -> () { Io::println("closed") }
-fn acquire() -> new Handle { Handle::(.{ id: 42 }) }
+fn acquire() -> new Handle { Handle::(.{ var id: 42 }) }
 fn scoped() @Io::Console -> int {
     let handle = acquire()
     defer close(handle)
@@ -84,7 +84,7 @@ fn scoped() @Io::Console -> int {
 type(sub) Handle(.{ var id: int })
 ref fn close(ref _resource: Handle) -> () { recur @diverge { recur() } }
 fn scoped() -> () {
-    let handle = Handle::(.{ id: 1 })
+    let handle = Handle::(.{ var id: 1 })
     defer close(handle)
 }
 
@@ -95,7 +95,7 @@ type(sub) Handle(.{ var id: int })
 ref fn close(ref resource: Handle) @Finalize -> () { Finalize::record(resource.id) }
 mut fn scoped(mut target: Cell) -> () {
     with Finalize::record = \id: int -> { target.count += id }
-    let handle = Handle::(.{ id: 1 })
+    let handle = Handle::(.{ var id: 1 })
     defer close(handle)
 }
 
@@ -103,7 +103,7 @@ mut fn scoped(mut target: Cell) -> () {
 type(sub) Handle(.{ var id: int })
 mut fn close(mut h: Handle) -> () { h.id = 0 }
 fn scoped() -> new ?Handle {
-    let mut handle = Handle::(.{ id: 42 })
+    let mut handle = Handle::(.{ var id: 42 })
     defer close(mut handle)
     Some(handle)
     -- ^ E0535
@@ -113,7 +113,7 @@ fn scoped() -> new ?Handle {
 eff Yield { fn step() @ctl -> () }
 type(sub) Handle(.{ var id: int })
 ref fn close(ref _resource: Handle) @Yield -> () { Yield::step() }
-fn acquire() -> new Handle { Handle::(.{ id: 42 }) }
+fn acquire() -> new Handle { Handle::(.{ var id: 42 }) }
 fn scoped() @Yield -> int {
     let handle = acquire()
     defer close(handle)
@@ -261,7 +261,7 @@ fn read() -> int {
 eff Notify { fn stop() -> () }
 type(sub) Handle(.{ var id: int })
 ref fn close(ref _resource: Handle) @Notify -> () { Notify::stop() }
-fn acquire() -> new Handle { Handle::(.{ id: 42 }) }
+fn acquire() -> new Handle { Handle::(.{ var id: 42 }) }
 fn read() -> int {
     let handle = acquire()
     defer close(handle)
@@ -302,7 +302,7 @@ fn update(via base: Cell) -> Cell {
 }
 fn relay(via base: Cell) -> Cell { update(base) }
 fn read() -> int {
-    let mut cell = Cell.{ count: 1 }
+    let mut cell = Cell.{ var count: 1 }
     cell.count += 1
     relay(ref cell).count
     -- ^ E0520
@@ -314,7 +314,7 @@ fn update(via box: .{ via item: Cell, var stamp: int }) -> Cell {
     derive(box.item, draft) { draft.count += 1 }
 }
 fn read() -> int {
-    let mut writer = .{ mut item: Cell.{ count: 1 }, var stamp: 0 }
+    let mut writer = .{ mut item: Cell.{ var count: 1 }, var stamp: 0 }
     writer.stamp += 1
     update(mut writer).count
     -- ^ E0520
@@ -336,7 +336,7 @@ fn update(via base: Cell) -> Cell {
 }
 fn forward(action: fn(via Cell) -> Cell, via base: Cell) -> Cell { action(base) }
 fn read() -> int {
-    let mut cell = Cell.{ count: 1 }
+    let mut cell = Cell.{ var count: 1 }
     cell.count += 1
     forward(update, ref cell).count
     -- ^ E0520
@@ -354,7 +354,7 @@ ref fn update(ref base: Cell) -> Cell {
 -- @forbid E0535
 type Cell = .{ var count: int }
 fn update() -> Cell {
-    let mut base = Cell.{ count: 1 }
+    let mut base = Cell.{ var count: 1 }
     base.count += 1
     derive(base, _) {}
     -- ^ E0536
@@ -369,7 +369,7 @@ fn create() -> () {
 -- @case derive_rejects_inserting_a_live_value compile-fail E0535
 type Cell = .{ var count: int }
 ref fn insert(ref live: Cell) -> []Cell {
-    let base = [Cell.{ count: 1 }]
+    let base = [Cell.{ var count: 1 }]
     derive(base, draft) {
         if len(ref draft) > 0 {
             draft[0] = live
@@ -388,9 +388,9 @@ fn make() -> ?() {
 type Cell = .{ var count: int }
 type Root = .{ ^mut item: Cell }
 fn invalid() -> Root {
-    let mut live = Cell.{ count: 1 }
+    let mut live = Cell.{ var count: 1 }
     live.count += 1
-    let base = Root.{ item: ^mut Cell.{ count: 3 } }
+    let base = Root.{ ^mut item: ^mut Cell.{ var count: 3 } }
     derive(base, draft) {
         draft.item = ^mut live
         -- ^ E0535
@@ -400,9 +400,9 @@ fn invalid() -> Root {
 -- @case derive_rejects_live_shared_array_insertion compile-fail E0535
 type Cell = .{ var count: int }
 fn invalid() -> [^mut]Cell {
-    let mut live = Cell.{ count: 1 }
+    let mut live = Cell.{ var count: 1 }
     live.count += 1
-    let base: [^mut]Cell = [^mut Cell.{ count: 3 }]
+    let base: [^mut]Cell = [^mut Cell.{ var count: 3 }]
     derive(base, draft) {
         Array::push(mut draft, ^mut live)
         -- ^ E0535
@@ -424,7 +424,7 @@ mut fn close(mut handle: Handle) -> () { handle.id = 0 }
 ref fn observe(ref handle: Handle) -> int { handle.id }
 mut fn update(mut handle: Handle) -> () { handle.id += 1 }
 fn work() -> int {
-    let mut handle = Handle::(.{ id: 41 })
+    let mut handle = Handle::(.{ var id: 41 })
     defer close(mut handle)
     update(mut handle)
     observe(ref handle)
@@ -434,7 +434,7 @@ fn work() -> int {
 type(sub) Handle(.{ var id: int })
 mut fn close(mut handle: Handle) -> () { handle.id = 0 }
 fn work() -> () {
-    let mut handle = Handle::(.{ id: 42 })
+    let mut handle = Handle::(.{ var id: 42 })
     defer close(mut handle)
 }
 
@@ -442,7 +442,7 @@ fn work() -> () {
 type(sub) Handle(.{ var id: int })
 ref fn close(ref _handle: Handle) -> () {}
 fn work() -> () {
-    let handle = Handle::(.{ id: 42 })
+    let handle = Handle::(.{ var id: 42 })
     defer close(handle)
     handle.id = 43
     -- ^ E0520
@@ -558,7 +558,7 @@ fn work() -> () {
 type(sub) Handle(.{ var id: int })
 mut fn close(mut handle: Handle) -> () { handle.id = 42 }
 fn work() -> () {
-    let frozen = Handle::(.{ id: 41 })
+    let frozen = Handle::(.{ var id: 41 })
     defer close(mut frozen)
     -- ^ E0520
 }
@@ -571,11 +571,11 @@ type Action = fn(new Shelf) -> new Out
 type Holder = .{ var action: Action, var stamp: int }
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 fn run() -> int {
-    let mut live = Cell.{ count: 1 }
+    let mut live = Cell.{ var count: 1 }
     live.count += 1
-    let base = Holder.{ action: freeze, stamp: 1 }
+    let base = Holder.{ var action: freeze, var stamp: 1 }
     let next = derive(base, draft) { draft.stamp = 2 }
-    let _ = next.action(Shelf.{ item: ^mut live })
+    let _ = next.action(Shelf.{ ^mut item: ^mut live })
     -- ^ E0535
     live.count += 8
     live.count
@@ -590,15 +590,15 @@ type Holder = .{ var action: Action, stamp: int }
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
 fn run() -> int {
-    let mut live = Cell.{ count: 1 }
+    let mut live = Cell.{ var count: 1 }
     live.count += 1
     let base: Holder = {
-        let mut source = Holder.{ action: count, stamp: 1 }
+        let mut source = Holder.{ var action: count, stamp: 1 }
         source.action = freeze
         source
     }
     let next = derive(base, draft) { draft.action = count }
-    let _ = next.action(Shelf.{ item: ^mut live })
+    let _ = next.action(Shelf.{ ^mut item: ^mut live })
     live.count += 8
     live.count
 }
@@ -613,14 +613,14 @@ type Holder = .{ leaf: Leaf }
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
 fn run() -> int {
-    let mut live = Cell.{ count: 1 }
+    let mut live = Cell.{ var count: 1 }
     live.count += 1
     let base = Holder.{ leaf: Leaf.{ action: count } }
     let next = derive(base, draft) {
         draft.leaf = Leaf.{ action: count }
         draft.leaf.action = freeze
     }
-    let _ = next.leaf.action(Shelf.{ item: ^mut live })
+    let _ = next.leaf.action(Shelf.{ ^mut item: ^mut live })
     -- ^ E0535
     live.count += 8
     live.count
@@ -636,14 +636,14 @@ type Holder = .{ leaf: Leaf }
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
 fn run() -> int {
-    let mut live = Cell.{ count: 1 }
+    let mut live = Cell.{ var count: 1 }
     live.count += 1
     let base = Holder.{ leaf: Leaf.{ action: count } }
     let next = derive(base, draft) {
         draft.leaf.action = freeze
         draft.leaf = Leaf.{ action: count }
     }
-    let _ = next.leaf.action(Shelf.{ item: ^mut live })
+    let _ = next.leaf.action(Shelf.{ ^mut item: ^mut live })
     live.count += 8
     live.count
 }
@@ -658,12 +658,12 @@ type Holder = .{ left: Leaf, right: Leaf }
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
 fn run() -> int {
-    let mut live = Cell.{ count: 1 }
+    let mut live = Cell.{ var count: 1 }
     live.count += 1
     let shared = Leaf.{ action: count }
     let base = Holder.{ left: shared, right: shared }
     let next = derive(base, draft) { draft.left.action = freeze }
-    let _ = next.right.action(Shelf.{ item: ^mut live })
+    let _ = next.right.action(Shelf.{ ^mut item: ^mut live })
     live.count += 8
     live.count
 }
@@ -685,11 +685,11 @@ fn edit(base: Holder, flag: bool) -> Holder {
     derive(base, d) { transform(mut d) }
 }
 fn run(flag: bool) -> int {
-    let mut live = Cell.{ count: 1 }
+    let mut live = Cell.{ var count: 1 }
     live.count += 1
-    let base = Holder.{ action: freeze, stamp: 1 }
+    let base = Holder.{ var action: freeze, var stamp: 1 }
     let next = edit(base, flag)
-    let _ = next.action(Shelf.{ item: ^mut live })
+    let _ = next.action(Shelf.{ ^mut item: ^mut live })
     -- ^ E0535
     live.count += 8
     live.count
@@ -702,12 +702,12 @@ type Out { Frozen(Shelf); Count(int) }
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
 fn run() -> int {
-    let mut live = Cell.{ count: 1 }
+    let mut live = Cell.{ var count: 1 }
     live.count += 1
     let base = [count]
     let next = derive(base, draft) { Array::push(mut draft, freeze) }
     if len(next) > 1 {
-        let _ = next[1](Shelf.{ item: ^mut live })
+        let _ = next[1](Shelf.{ ^mut item: ^mut live })
         -- ^ E0535
     }
     live.count += 8
@@ -721,12 +721,12 @@ type Out { Frozen(Shelf); Count(int) }
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
 fn run() -> int {
-    let mut live = Cell.{ count: 1 }
+    let mut live = Cell.{ var count: 1 }
     live.count += 1
     let base = [count]
     let next = derive(base, draft) { Array::push(mut draft, freeze) }
     if len(next) > 0 {
-        let _ = next[0](Shelf.{ item: ^mut live })
+        let _ = next[0](Shelf.{ ^mut item: ^mut live })
     }
     live.count += 8
     live.count
@@ -740,14 +740,14 @@ type Slot = .{ var action: fn(new Shelf) -> new Out }
 fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 fn run() -> int {
-    let mut live = Cell.{ count: 1 }
+    let mut live = Cell.{ var count: 1 }
     live.count += 1
-    let mut slot = Slot.{ action: count }
+    let mut slot = Slot.{ var action: count }
     let next = derive([1], draft) {
         Array::push(mut draft, 2)
         slot.action = freeze
     }
-    let _ = slot.action(Shelf.{ item: ^mut live })
+    let _ = slot.action(Shelf.{ ^mut item: ^mut live })
     -- ^ E0535
     len(next)
 }
@@ -759,13 +759,13 @@ type Out { Frozen(Shelf); Count(int) }
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
 fn run(flag: bool) -> int {
-    let mut live = Cell.{ count: 1 }
+    let mut live = Cell.{ var count: 1 }
     live.count += 1
     let base = [count]
     let next = if flag { derive(base, draft) { Array::push(mut draft, freeze) } }
         else { [count, count] }
     if len(next) > 1 {
-        let _ = next[1](Shelf.{ item: ^mut live })
+        let _ = next[1](Shelf.{ ^mut item: ^mut live })
         -- ^ E0535
     }
     live.count += 8
@@ -780,13 +780,13 @@ eff Append { fn push() -> () }
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
 fn run() -> int {
-    let mut live = Cell.{ count: 1 }
+    let mut live = Cell.{ var count: 1 }
     live.count += 1
     let mut actions = [count]
     with Append::push = \-> Array::push(mut actions, freeze)
     Append::push()
     if len(ref actions) > 1 {
-        let _ = actions[1](Shelf.{ item: ^mut live })
+        let _ = actions[1](Shelf.{ ^mut item: ^mut live })
         -- ^ E0535
     }
     live.count += 8
@@ -2713,7 +2713,7 @@ ref fn walk_ref_slot(ref a: Cell, ref b: Cell) -> int {
 }
 
 fn walk_new_mut_slot() -> int {
-    recur 0..3 as i, mut Cell.{ v: 0 } as mut c {
+    recur 0..3 as i, mut Cell.{ var v: 0 } as mut c {
         c.v += i
         recur(i: i + 1)
     } else {
@@ -2722,8 +2722,8 @@ fn walk_new_mut_slot() -> int {
 }
 
 fn walk_shared_mut_slot() -> int {
-    let mut a0 = Cell.{ v: 1 }
-    let mut b0 = Cell.{ v: 2 }
+    let mut a0 = Cell.{ var v: 1 }
+    let mut b0 = Cell.{ var v: 2 }
     let ^mut a = a0
     let ^mut b = b0
     let res = recur 0..2 as i, ^mut a as ^mut cur {
@@ -2759,7 +2759,7 @@ fn bad_var_slot() -> int {
 type Box = .{ var v: int }
 
 fn bad_non_new_mut_slot() -> int {
-    let mut b = Box.{ v: 1 }
+    let mut b = Box.{ var v: 1 }
     recur mut b as mut cur {
         -- ^ E0510
         cur.v += 1
@@ -3719,7 +3719,7 @@ fn main() -> () {
     let h: int = make_slice().hi
     assert(h == 3)
     -- Trailing unreferenced `var` field can be updated when refinement holds.
-    let mut c: CursorSlice = CursorSlice.{ data: [1, 2, 3], lo: 1, hi: 2 }
+    let mut c: CursorSlice = CursorSlice.{ data: [1, 2, 3], lo: 1, var hi: 2 }
     c.hi = c.lo
     assert(c.hi == 1)
     -- `derive` re-verifies dependent fields on exit.
@@ -4521,7 +4521,7 @@ eff Log { fn emit(s: str) -> () }
 type State = .{ var n: int, mut xs: []int }
 
 fn confined_local_loop() @Log -> int {
-    let mut s = State.{ n: 0, xs: [10, 20, 30] }
+    let mut s = State.{ var n: 0, mut xs: [10, 20, 30] }
     recur 0..len(ref s.xs) as i {
         Log::emit("step")
         s.n += s.xs[i]
@@ -4976,7 +4976,7 @@ sub Mod {
         with @ctl Step::next = \x, k -> Ctl::resume(k, x + delta)
     }
     pub with mut fn scoped_counter(init: int, mut buf: []int) -> mut Counter {
-        let mut c = Counter.{ n: init }
+        let mut c = Counter.{ var n: init }
         defer Array::push(mut buf, c.n)
         c
     }
@@ -5094,7 +5094,7 @@ fn bad() -> () {
 -- @case with_fn_mut_return_cannot_escape_scope_e0528 compile-fail E0528
 type Box = .{ var v: int }
 with fn open_box() -> mut Box {
-    let mut b = Box.{ v: 1 }
+    let mut b = Box.{ var v: 1 }
     b
 }
 fn bad() -> Box {

@@ -2525,7 +2525,7 @@ mut fn outer_helper(n |> U32, mut log: Log) @no(panic, abort, diverge) -> U32 {
 
 fn run_fixed_ok() @no(Eff::Unbounded) -> !<U32, Sys::AllocErr> {
     let mut backing: [512]U8 = [in(0..512) as _ -> 0]
-    let mut log: Log = Log.{ a: 0, b: 0, c: 0, d: 0 }
+    let mut log: Log = Log.{ var a: 0, var b: 0, var c: 0, var d: 0 }
     Sys::Arena::fixed(mut backing, \ref _ -> {
         let v = outer_helper(16, mut log)
         if log.a == 1 && log.b == 2 && log.c == 3 && v == 15 { v } else { 0 }
@@ -2574,7 +2574,7 @@ fn main() @io @no(gc, panic, abort, diverge) -> () {
         Ok(v) -> v
         Err(_) -> 999
     }
-    let mut log: Log = Log.{ a: 0, b: 0, c: 0, d: 0 }
+    let mut log: Log = Log.{ var a: 0, var b: 0, var c: 0, var d: 0 }
     let b = match run_fixed_oom(mut log) {
         Err(Sys::AllocErr::OutOfMemory) ->
             if log.a == 1 && log.b == 2 && log.c == 3 && log.d == 4 { 100 } else { 1 }
@@ -3152,7 +3152,7 @@ fn main() @io @no(gc) -> () {
         if cas1 && cas2 { Sys::Atomic::load(ref a) } else { 0 }
     })
 
-    let mutex_res = Sync::Mutex::scoped<Counter, U64>(Counter.{ total: 0, hits: 0 }, \ref m -> {
+    let mutex_res = Sync::Mutex::scoped<Counter, U64>(Counter.{ var total: 0, var hits: 0 }, \ref m -> {
         let _ = Par::join(
             \-> Par::join(\-> bump_mutex(ref m, 1000), \-> bump_mutex(ref m, 1000)),
             \-> Par::join(\-> bump_mutex(ref m, 1000), \-> bump_mutex(ref m, 1000)),
@@ -3354,7 +3354,7 @@ fn stage3_concurrency_static_safety_and_compile_fail_guards() {
 use std/par
 type Cell = .{ var v: int }
 fn main() -> () {
-    let mut c = Cell.{ v: 0 }
+    let mut c = Cell.{ var v: 0 }
     let _ = Par::join(\-> { c.v = 10 }, \-> { c.v = 20 })
     ()
 }
@@ -3598,7 +3598,7 @@ use std/sync
 type Boxed = .{ var v: int }
 fn run_bad(flag: bool) @io -> () {
     with Sync::host()
-    match Sync::Mutex::scoped(Boxed.{ v: 0 }, \ref m -> {
+    match Sync::Mutex::scoped(Boxed.{ var v: 0 }, \ref m -> {
         Sync::Mutex::lock(ref m, \mut b -> {
             b.v = 1
             if flag { panic("boom") }
@@ -3757,7 +3757,7 @@ type State = .{ var count: int |> I32, var bias: int |> I32 }
 let g_u8 = Sys::Atomic::static_cell<U8>(255)
 let g_u32 = Sys::Atomic::static_cell<U32>(10)
 let g_i32 = Sys::Atomic::static_cell<I32>(-4)
-let g_state = Sys::Static::critical_cell<State>(State.{ count: 1, bias: -2 })
+let g_state = Sys::Static::critical_cell<State>(State.{ var count: 1, var bias: -2 })
 let g_scalar = Sys::Static::critical_cell<I32>(-9)
 let g_ring = Sys::Static::ring_u8(4)
 

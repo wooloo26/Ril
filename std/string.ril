@@ -52,7 +52,7 @@ pub type(sub) Builder(.{ mut chunks: []str })
 
 -- Creates an empty `String::Builder`.
 pub fn builder() @gc -> new Builder {
-    Builder::(.{ chunks: [] })
+    Builder::(.{ mut chunks: [] })
 }
 
 -- Appends `chunk` to `b`.

@@ -45,21 +45,21 @@ fn pack(via source: Cell) -> .{ item: Cell } {
 fn returned(via source: Cell) -> Cell { source }
 -- ^ E0550
 fn run() -> int {
-    let item = Cell.{ count: 1 }
+    let item = Cell.{ var count: 1 }
     forward(item).count + freeze(item).count + pack(item).item.count + returned(item).count
 }
 
 -- @case plain_reception_does_not_implicitly_handoff_a_via_new_local compile-fail E0520
 fn read(via source: Cell) -> Cell { source }
 fn run() -> int {
-    read(Cell.{ count: 1 }).count
+    read(Cell.{ var count: 1 }).count
     -- ^ E0520
 }
 
 -- @case adding_derive_can_tighten_a_published_via_domain compat-fail E0552
 -- @baseline
 pub fn update(via box: .{ via item: Cell, var stamp: int }) -> Cell {
-    let copy = Cell.{ count: box.item.count + 1 }
+    let copy = Cell.{ var count: box.item.count + 1 }
     copy
 }
 -- @revision
@@ -103,14 +103,14 @@ pub fn read(new input: Pair) -> new Out {
 pub type Box = .{ ref item: Cell }
 pub type Out { Frozen(Box); Count(int) }
 pub ref fn apply(action: fn(new Box) -> new Out, ref _input: Cell) -> new Out {
-    action(.{ item: ref Cell.{ count: 0 } })
+    action(.{ ref item: Cell.{ var count: 0 } })
 }
 -- @revision
 pub type Box = .{ ref item: Cell }
 pub type Out { Frozen(Box); Count(int) }
 pub ref fn apply(action: fn(new Box) -> new Out, ref input: Cell) -> new Out {
 -- ^ E0552
-    action(.{ item: ref input })
+    action(.{ ref item: input })
 }
 
 -- @case strengthening_a_private_callback_snapshot_contract_breaks_compatibility compat-fail E0552
@@ -185,9 +185,9 @@ type Shelf = .{ ^mut item: Cell }
 type Out { Frozen(Shelf) }
 fn freeze(new input: Shelf) -> new Out { Out::Frozen(input) }
 fn observe() -> int {
-    let mut live = Cell.{ count: 1 }
+    let mut live = Cell.{ var count: 1 }
     live.count += 1
-    let _ = freeze(Shelf.{ item: ^mut live })
+    let _ = freeze(Shelf.{ ^mut item: ^mut live })
     -- ^ E0535
     live.count += 8
     live.count
@@ -198,9 +198,9 @@ type Shelf = .{ ref item: Cell }
 type Out { Frozen(Shelf) }
 fn observe() -> int {
     let freeze = \new input: Shelf -> Out::Frozen(input)
-    let mut live = Cell.{ count: 1 }
+    let mut live = Cell.{ var count: 1 }
     live.count += 1
-    let _ = freeze(Shelf.{ item: ref live })
+    let _ = freeze(Shelf.{ ref item: ref live })
     -- ^ E0535
     live.count += 8
     live.count
@@ -210,7 +210,7 @@ fn observe() -> int {
 mut fn edit(mut writer: Cell, ref reader: Cell) -> () { writer.count += reader.count }
 fn combine(via left: Cell, via right: Cell) -> () { edit(mut left, ref right) }
 fn run() -> int {
-    let mut cell = Cell.{ count: 1 }
+    let mut cell = Cell.{ var count: 1 }
     let ^mut alias = cell
     alias.count += 1
     combine(^mut cell, ^mut alias)
@@ -223,8 +223,8 @@ mut fn edit(mut writer: Cell, ref reader: Cell) -> () { writer.count += reader.c
 mut fn combine(via left: Cell, via right: Cell) -> () { edit(mut left, ref right) }
 mut fn relay(via left: Cell, via right: Cell) -> () { combine(left, right) }
 fn run() -> int {
-    let mut cell = Cell.{ count: 1 }
-    let mut other = Cell.{ count: 2 }
+    let mut cell = Cell.{ var count: 1 }
+    let mut other = Cell.{ var count: 2 }
     let ^mut alias = other
     alias.count += 1
     relay(mut cell, ^mut alias)
@@ -238,7 +238,7 @@ fn relay(via left: Cell, via right: Cell) -> () {
     combine(left, right)
 }
 fn run() -> int {
-    let mut cell = Cell.{ count: 1 }
+    let mut cell = Cell.{ var count: 1 }
     let ^mut alias = cell
     alias.count += 1
     relay(^mut cell, ^mut alias)
@@ -250,7 +250,7 @@ fn run() -> int {
 fn read(via left: Cell, via right: Cell) -> int { left.count + right.count }
 fn twice(via input: Cell) -> int { read(input, input) }
 fn run() -> int {
-    let mut cell = Cell.{ count: 1 }
+    let mut cell = Cell.{ var count: 1 }
     cell.count += 2
     twice(^mut cell) + twice(ref cell)
 }
@@ -262,7 +262,7 @@ fn combine(via left: Cell, via right: Cell) -> () {
     action()
 }
 fn run() -> int {
-    let mut cell = Cell.{ count: 1 }
+    let mut cell = Cell.{ var count: 1 }
     let ^mut alias = cell
     alias.count += 1
     combine(^mut cell, ^mut alias)
@@ -278,7 +278,7 @@ fn relay(via left: Cell, via right: Cell) -> () {
     action()
 }
 fn run() -> int {
-    let mut cell = Cell.{ count: 1 }
+    let mut cell = Cell.{ var count: 1 }
     let ^mut alias = cell
     alias.count += 1
     relay(^mut cell, ^mut alias)
@@ -290,7 +290,7 @@ fn run() -> int {
 fn read(via left: Cell, via right: Cell) -> int { left.count + right.count }
 fn twice(via input: Cell) -> int { read(input, input) }
 fn run() -> int {
-    let mut cell = Cell.{ count: 1 }
+    let mut cell = Cell.{ var count: 1 }
     cell.count += 2
     twice(mut cell)
     -- ^ E0520
@@ -409,7 +409,7 @@ mut fn relay(mut shelf: .{ var tag: int, via item: Cell }) -> () {
     write(shelf.item)
 }
 fn invalid() -> () {
-    let mut shelf = .{ var tag: 0, item: Cell.{ count: 42 } }
+    let mut shelf = .{ var tag: 0, item: Cell.{ var count: 42 } }
     relay(mut shelf)
     -- ^ E0520
 }
@@ -458,7 +458,7 @@ fn accept(callback: Transform) -> () {}
 
 -- @case higher_order_mode_family_rejects_a_fixed_writer compile-fail E0520
 fn use_snapshot(action: fn(via Cell) @& -> ()) -> () {
-    let snapshot = Cell.{ count: 41 }
+    let snapshot = Cell.{ var count: 41 }
     action(snapshot)
 }
 mut fn change(mut cell: Cell) -> () { cell.count += 1 }
@@ -483,10 +483,10 @@ mut fn bump_mut(mut cell: Cell) -> int {
     cell.count
 }
 fn ok() -> int {
-    let snap = Cell.{ count: 10 }
+    let snap = Cell.{ var count: 10 }
     let a = apply(read_plain, snap)
     let b = apply(read_ref, snap)
-    let mut c = Cell.{ count: 20 }
+    let mut c = Cell.{ var count: 20 }
     let d = apply(read_ref, ref c)
     let e = apply(bump_mut, mut c)
     a + b + d + e + c.count
@@ -496,7 +496,7 @@ fn ok() -> int {
 fn apply(action: fn(via Cell) @& -> int, via cell: Cell) -> int { action(cell) }
 fn read_plain(cell: Cell) -> int { cell.count }
 fn bad() -> int {
-    let mut c = Cell.{ count: 1 }
+    let mut c = Cell.{ var count: 1 }
     c.count += 1
     apply(read_plain, mut c)
 }
@@ -534,7 +534,7 @@ fn ok() -> int {
 fn apply(action: fn(via Cell) @& -> int, via cell: Cell) -> int { action(cell) }
 mut fn change(via cell: Cell) -> int { cell.count += 1; cell.count }
 fn invalid() -> int {
-    let snapshot = Cell.{ count: 41 }
+    let snapshot = Cell.{ var count: 41 }
     apply(change, snapshot)
     -- ^ E0520
 }
@@ -543,7 +543,7 @@ fn invalid() -> int {
 mut fn edit(mut writer: Cell, ref reader: Cell) -> () { writer.count += reader.count }
 fn combine(via left: Cell, via right: Cell) -> () { edit(mut left, ref right) }
 fn apply(action: fn(via Cell, via Cell) -> ()) -> int {
-    let mut cell = Cell.{ count: 1 }
+    let mut cell = Cell.{ var count: 1 }
     let ^mut alias = cell
     alias.count += 1
     action(^mut cell, ^mut alias)
@@ -558,8 +558,8 @@ fn run() -> int {
 mut fn edit(mut writer: Cell, ref reader: Cell) -> () { writer.count += reader.count }
 mut fn combine(via left: Cell, via right: Cell) -> () { edit(mut left, ref right) }
 fn apply(action: fn(via Cell, via Cell) -> (), flag: bool) -> int {
-    let mut left = Cell.{ count: 1 }
-    let mut right = Cell.{ count: 2 }
+    let mut left = Cell.{ var count: 1 }
+    let mut right = Cell.{ var count: 2 }
     left.count += 1
     right.count += 1
     if flag { action(^mut left, ref right) }
@@ -574,7 +574,7 @@ mut fn combine(mut frame: .{ via left: Cell, via right: Cell }) -> () {
     edit(mut frame.left, ref frame.right)
 }
 fn apply(action: fn(mut frame: .{ via left: Cell, via right: Cell }) -> ()) -> int {
-    let mut frame = .{ mut left: Cell.{ count: 1 }, ^mut right: Cell.{ count: 2 } }
+    let mut frame = .{ mut left: Cell.{ var count: 1 }, ^mut right: Cell.{ var count: 2 } }
     action(mut frame)
     frame.left.count
 }
@@ -587,7 +587,7 @@ fn run() -> int {
 mut fn edit(mut writer: Cell, ref reader: Cell) -> () { writer.count += reader.count }
 fn combine(via left: Cell, via right: Cell) -> () { edit(mut left, ref right) }
 fn apply(env: .{ action: fn(via Cell, via Cell) -> () }) -> int {
-    let mut cell = Cell.{ count: 1 }
+    let mut cell = Cell.{ var count: 1 }
     let ^mut alias = cell
     alias.count += 1
     env.action(^mut cell, ^mut alias)
@@ -604,7 +604,7 @@ mut fn edit(mut writer: Cell, ref reader: Cell) -> () { writer.count += reader.c
 fn combine(via left: Cell, via right: Cell) -> () { edit(mut left, ref right) }
 fn observe(via left: Cell, via right: Cell) -> () { assert(left.count == right.count) }
 fn apply(node: Node) -> int {
-    let mut cell = Cell.{ count: 1 }
+    let mut cell = Cell.{ var count: 1 }
     let ^mut alias = cell
     alias.count += 1
     node.action(^mut cell, ^mut alias)
@@ -622,7 +622,7 @@ mut fn apply(action: fn(via Cell, via Cell) -> (), mut frame: .{ via left: Cell,
     action(frame.left, frame.right)
 }
 fn run() -> int {
-    let mut cell = Cell.{ count: 1 }
+    let mut cell = Cell.{ var count: 1 }
     cell.count += 1
     let mut frame = .{ ^mut left: ^mut cell, ^mut right: ^mut cell }
     apply(combine, mut frame)
@@ -633,8 +633,8 @@ fn run() -> int {
 -- @case changing_callback_mode_pairs_breaks_compatibility compat-fail E0552
 -- @baseline
 pub fn apply(action: fn(via Cell, via Cell) -> (), flag: bool) -> int {
-    let mut left = Cell.{ count: 1 }
-    let mut right = Cell.{ count: 2 }
+    let mut left = Cell.{ var count: 1 }
+    let mut right = Cell.{ var count: 2 }
     left.count += 1
     right.count += 1
     if flag { action(^mut left, ref right) }
@@ -644,8 +644,8 @@ pub fn apply(action: fn(via Cell, via Cell) -> (), flag: bool) -> int {
 -- @revision
 pub fn apply(action: fn(via Cell, via Cell) -> (), flag: bool) -> int {
 -- ^ E0552
-    let mut left = Cell.{ count: 1 }
-    let mut right = Cell.{ count: 2 }
+    let mut left = Cell.{ var count: 1 }
+    let mut right = Cell.{ var count: 2 }
     left.count += 1
     right.count += 1
     if flag { action(^mut left, ^mut right) }
@@ -659,8 +659,8 @@ fn relay(action: fn(via Cell) @& -> int, via cell: Cell) -> int { apply(action, 
 mut fn change(via cell: Cell) -> int { cell.count += 1; cell.count }
 fn read(via cell: Cell) -> int { cell.count }
 fn run() -> int {
-    let snapshot = Cell.{ count: 12 }
-    let mut live = Cell.{ count: 29 }
+    let snapshot = Cell.{ var count: 12 }
+    let mut live = Cell.{ var count: 29 }
     relay(read, snapshot) + relay(change, mut live)
 }
 
@@ -670,7 +670,7 @@ fn apply(action: fn(via Cell) @& -> int, via cell: Cell, again: bool) -> int {
 }
 mut fn change(via cell: Cell) -> int { cell.count += 1; cell.count }
 fn invalid() -> int {
-    let snapshot = Cell.{ count: 41 }
+    let snapshot = Cell.{ var count: 41 }
     let action = change
     apply(action, snapshot, true)
     -- ^ E0520
@@ -685,10 +685,10 @@ mut fn bump(via cell: Cell) -> int {
 fn read(via cell: Cell) -> int { cell.count }
 fn sum(via cell: Cell) -> int {
     let initial = apply(read, cell)
-    let updated = apply(bump, Cell.{ count: 21 })
+    let updated = apply(bump, Cell.{ var count: 21 })
     initial + cell.count + updated
 }
-fn run() -> int { sum(Cell.{ count: 10 }) }
+fn run() -> int { sum(Cell.{ var count: 10 }) }
 
 -- @case consuming_callback_may_return_the_new_path compile-pass
 fn apply(action: fn(via Cell) @& -> via Cell, via cell: Cell) -> via(action) Cell {
@@ -698,7 +698,7 @@ fn apply(action: fn(via Cell) @& -> via Cell, via cell: Cell) -> via(action) Cel
 }
 mut fn bump(via cell: Cell) -> via(cell) Cell { cell.count += 1; cell }
 fn run() -> int {
-    let mut value = apply(bump, Cell.{ count: 40 })
+    let mut value = apply(bump, Cell.{ var count: 40 })
     value.count += 1
     value.count
 }
@@ -729,13 +729,13 @@ ref fn invalid(ref cell: Cell) -> int {
 fn apply(action: fn(via Cell) @& -> via Cell, via cell: Cell) -> via(action) Cell { action(cell) }
 fn identity(via cell: Cell) -> via(cell) Cell { cell }
 fn run() -> int {
-    let plain = Cell.{ count: 1 }
+    let plain = Cell.{ var count: 1 }
     let snapshot = apply(identity, plain)
-    let mut cell = Cell.{ count: 40 }
+    let mut cell = Cell.{ var count: 40 }
     cell.count += 1
     let ref view = apply(identity, ref cell)
     let count = view.count
-    let mut moved = apply(identity, Cell.{ count: 41 })
+    let mut moved = apply(identity, Cell.{ var count: 41 })
     moved.count += 1
     snapshot.count + count + moved.count
 }
@@ -743,7 +743,7 @@ fn run() -> int {
 -- @case higher_order_return_cannot_recover_new_qualification_after_attenuation compile-fail E0520
 fn observe(action: fn() @& -> via Cell) -> via(action) Cell { ref action() }
 fn invalid() -> int {
-    let mut view = observe(\-> Cell.{ count: 41 })
+    let mut view = observe(\-> Cell.{ var count: 41 })
     -- ^ E0520
     view.count += 1
     view.count
@@ -752,7 +752,7 @@ fn invalid() -> int {
 -- @case adding_a_higher_order_mode_requirement_breaks_compatibility compat-fail E0552
 -- @baseline
 pub fn apply(action: fn(via Cell) @& -> int, via cell: Cell) -> int {
-    let _ = action(Cell.{ count: 0 })
+    let _ = action(Cell.{ var count: 0 })
     cell.count
 }
 -- @revision
@@ -802,7 +802,7 @@ type Invalid = fn(via int) -> via int
 -- @case anonymous_callable_binds_its_own_via_input compile-pass
 fn run() -> int {
     let relay = \via cell: Cell -> { let via local = cell; local }
-    relay(Cell.{ count: 42 }).count
+    relay(Cell.{ var count: 42 }).count
 }
 
 -- @case anonymous_callable_binds_its_own_via_member compile-pass
@@ -814,7 +814,7 @@ ref fn run(ref holder: .{ var tag: int, child: Cell }) -> int {
 -- @case local_via_closure_rejects_read_only_input compile-fail E0520
 fn invalid() -> () {
     let change = \via cell: Cell -> { let via local = cell; local.count += 1 }
-    let cell = Cell.{ count: 42 }
+    let cell = Cell.{ var count: 42 }
     change(cell)
     -- ^ E0520
 }
@@ -822,7 +822,7 @@ fn invalid() -> () {
 -- @case local_composite_via_closure_rejects_read_only_input compile-fail E0520
 fn invalid() -> () {
     let change = \mut holder: .{ var tag: int, via child: Cell } -> { holder.child.count += 1 }
-    let mut holder = .{ var tag: 0, child: Cell.{ count: 42 } }
+    let mut holder = .{ var tag: 0, child: Cell.{ var count: 42 } }
     change(mut holder)
     -- ^ E0520
 }
@@ -830,7 +830,7 @@ fn invalid() -> () {
 -- @case local_composite_via_closure_receives_and_uses_writable_member compile-pass
 fn run() -> int {
     let change = \mut holder: .{ via child: Cell } -> { holder.child.count += 1 }
-    let mut holder = .{ mut child: Cell.{ count: 41 } }
+    let mut holder = .{ mut child: Cell.{ var count: 41 } }
     change(mut holder)
     holder.child.count
 }
@@ -844,14 +844,14 @@ pub fn relay(via source: Cell) -> via(source) Cell {
 -- @case call_must_fit_inferred_domain compile-fail E0520
 fn update(via c: Cell) -> () { c.count += 1 }
 fn run() -> () {
-    let snap = Cell.{ count: 1 }
+    let snap = Cell.{ var count: 1 }
     update(snap)
     -- ^ E0520
 }
 
 -- @case via_binding_must_be_dependent compile-fail E0550
 fn invalid(via c: Cell) -> via(c) Cell {
-    let via local = Cell.{ count: 0 }
+    let via local = Cell.{ var count: 0 }
     -- ^ E0550
     local
 }
@@ -890,9 +890,9 @@ pub ref fn project(ref pair: Pair) -> ref(pair) Cell { pair.right }
 
 -- @case changed_contained_projection_breaks_compatibility compat-fail E0552
 -- @baseline
-pub fn pack(input: Cell) -> new []Cell { [input, Cell.{ count: 0 }] }
+pub fn pack(input: Cell) -> new []Cell { [input, Cell.{ var count: 0 }] }
 -- @revision
-pub fn pack(input: Cell) -> new []Cell { [Cell.{ count: 0 }, input] }
+pub fn pack(input: Cell) -> new []Cell { [Cell.{ var count: 0 }, input] }
 -- ^ E0552
 
 -- @case changed_exported_member_mode_breaks_compatibility compat-fail E0552 no-prelude
@@ -937,8 +937,8 @@ fn choose(condition: bool, via left: Cell, via right: Cell) -> via(left | right)
     if condition { left } else { right }
 }
 fn use_both(condition: bool) -> int {
-    let mut left = Cell.{ count: 2 }
-    let mut right = Cell.{ count: 3 }
+    let mut left = Cell.{ var count: 2 }
+    let mut right = Cell.{ var count: 3 }
     let ref view = choose(condition, ref left, ref right)
     left.count += 1
     right.count += 1
@@ -946,9 +946,9 @@ fn use_both(condition: bool) -> int {
 }
 
 -- @case inferred_new_result_is_independent_of_via_input compile-pass
-fn copied(via source: Cell) -> new Cell { Cell.{ count: source.count } }
+fn copied(via source: Cell) -> new Cell { Cell.{ var count: source.count } }
 fn use_copy() -> int {
-    let mut copy = copied(Cell.{ count: 1 })
+    let mut copy = copied(Cell.{ var count: 1 })
     copy.count += 1
     copy.count
 }
@@ -975,7 +975,7 @@ pub fn relay(via cell: Cell) -> via(cell) Cell {
 mut fn bump(via cell: Cell) -> int { cell.count += 1; cell.count }
 mut fn relay(via cell: Cell) -> int { bump(cell) }
 fn run() -> int {
-    let mut cell = Cell.{ count: 41 }
+    let mut cell = Cell.{ var count: 41 }
     let value = relay(ref cell)
     -- ^ E0520
     cell.count += 1
@@ -1003,7 +1003,7 @@ pub mut fn relay(via a: Cell, via b: Cell) -> via(a) Cell {
 fn observe(via cell: Cell) -> via(cell) Cell { ref cell }
 fn relay(via cell: Cell) -> via(cell) Cell { observe(cell) }
 fn invalid() -> int {
-    let mut view = relay(Cell.{ count: 41 })
+    let mut view = relay(Cell.{ var count: 41 })
     -- ^ E0520
     view.count += 1
     view.count
@@ -1050,7 +1050,7 @@ pub ref fn select_again(ref holder: .{ var tag: int, via child: Cell }) -> via(h
     child
 }
 fn inspect() -> int {
-    let holder = .{ var tag: 0, child: Cell.{ count: 42 } }
+    let holder = .{ var tag: 0, child: Cell.{ var count: 42 } }
     let selected = select_again(holder)
     selected.count
 }
@@ -1070,7 +1070,7 @@ ref fn invalid(ref holder: .{ ref child: Cell }) -> int {
 -- @case record_member_via_write_rejects_immutable_schema compile-fail E0520
 mut fn change(mut holder: .{ var tag: int, via child: Cell }) -> () { holder.child.count += 1 }
 fn invalid() -> () {
-    let mut holder = .{ var tag: 0, child: Cell.{ count: 42 } }
+    let mut holder = .{ var tag: 0, child: Cell.{ var count: 42 } }
     change(mut holder)
     -- ^ E0520
 }
@@ -1080,7 +1080,7 @@ mut fn change(mut holder: .{ via left: Cell, via right: Cell }) -> () {
     holder.right.count += holder.left.count
 }
 fn run() -> int {
-    let mut holder = .{ left: Cell.{ count: 1 }, mut right: Cell.{ count: 41 } }
+    let mut holder = .{ left: Cell.{ var count: 1 }, mut right: Cell.{ var count: 41 } }
     change(mut holder)
     holder.right.count
 }
@@ -1089,7 +1089,7 @@ fn run() -> int {
 mut fn change(mut holder: .{ var tag: int, via child: Cell }) -> () { holder.child.count += 1 }
 mut fn forward(mut holder: .{ var tag: int, via child: Cell }) -> () { change(mut holder) }
 fn invalid() -> () {
-    let mut holder = .{ var tag: 0, child: Cell.{ count: 42 } }
+    let mut holder = .{ var tag: 0, child: Cell.{ var count: 42 } }
     forward(mut holder)
     -- ^ E0520
 }
@@ -1100,7 +1100,7 @@ mut fn change(mut items: [via]Cell) -> () {
 }
 mut fn forward(mut items: [via]Cell) -> () { change(mut items) }
 fn invalid() -> () {
-    let mut items = [Cell.{ count: 42 }]
+    let mut items = [Cell.{ var count: 42 }]
     forward(mut items)
     -- ^ E0520
 }
@@ -1109,7 +1109,7 @@ fn invalid() -> () {
 fn change(via child: Cell) -> () { child.count += 1 }
 mut fn forward(mut holder: .{ var tag: int, via child: Cell }) -> () { change(holder.child) }
 fn invalid() -> () {
-    let mut holder = .{ var tag: 0, child: Cell.{ count: 42 } }
+    let mut holder = .{ var tag: 0, child: Cell.{ var count: 42 } }
     forward(mut holder)
     -- ^ E0520
 }
@@ -1118,7 +1118,7 @@ fn invalid() -> () {
 mut fn change(mut child: Cell) -> () { child.count += 1 }
 mut fn forward(mut holder: .{ var tag: int, via child: Cell }) -> () { change(mut holder.child) }
 fn invalid() -> () {
-    let mut holder = .{ var tag: 0, child: Cell.{ count: 42 } }
+    let mut holder = .{ var tag: 0, child: Cell.{ var count: 42 } }
     forward(mut holder)
     -- ^ E0520
 }
@@ -1128,7 +1128,7 @@ fn change(new holder: .{ via child: Cell }) -> int {
     holder.child.count += 1
     holder.child.count
 }
-fn run() -> int { change(.{ mut child: Cell.{ count: 41 } }) }
+fn run() -> int { change(.{ mut child: Cell.{ var count: 41 } }) }
 
 -- @case nested_inline_record_keeps_each_received_schema compile-pass
 fn change(new holder: .{ mut nested: .{ via child: Cell } }) -> int {
@@ -1136,7 +1136,7 @@ fn change(new holder: .{ mut nested: .{ via child: Cell } }) -> int {
     holder.nested.child.count
 }
 fn run() -> int {
-    change(.{ mut nested: .{ mut child: Cell.{ count: 41 } } })
+    change(.{ mut nested: .{ mut child: Cell.{ var count: 41 } } })
 }
 
 -- @case tightening_member_via_domain_breaks_compatibility compat-fail E0552
@@ -1329,7 +1329,7 @@ fn bad(via opt: ?Cell) -> bool {
 
 -- @case redundant_shorthand_let_via_fixed_field_is_rejected compile-fail E0550
 fn bad(via c: Cell) -> int {
-    let fixed = .{ child: Cell.{ count: 1 } }
+    let fixed = .{ child: Cell.{ var count: 1 } }
     let via .{ child } = fixed
     -- ^ E0550
     c.count + child.count
@@ -1379,8 +1379,8 @@ fn read_count(via c: Cell) -> int { c.count }
 fn apply_plain(c: Cell, f: fn(Cell) -> int) -> int { f(c) }
 ref fn apply_ref(ref c: Cell, f: fn(ref Cell) -> int) -> int { f(ref c) }
 fn check(v: ?Json::Value, xs: [][]int) -> () {
-    let mut cell = Cell.{ count: 7 }
-    let _ = apply_plain(Cell.{ count: 1 }, read_count)
+    let mut cell = Cell.{ var count: 7 }
+    let _ = apply_plain(Cell.{ var count: 1 }, read_count)
     let _ = apply_ref(ref cell, read_count)
     cell.count += 1
     let _ = Options::and_then(v, Json::as_str)
@@ -1404,7 +1404,7 @@ fn derived(via c: Cell) -> Cell {
 }
 ref fn apply_ref(ref c: Cell, f: fn(ref Cell) -> Cell) -> Cell { f(ref c) }
 fn bad() -> Cell {
-    let mut c = Cell.{ count: 1 }
+    let mut c = Cell.{ var count: 1 }
     let out = apply_ref(ref c, derived)
     --                         ^ E0520
     c.count += 1
@@ -1431,17 +1431,17 @@ ref fn read_h(ref h: Handle) -> int { h._ }
 ref fn read_cell(ref c: Cell) -> int { c.count }
 ref fn read_generic<T>(ref x: T) -> () { let _ = x }
 ref fn ok(ref r: Cell, via v: Cell) -> int {
-    let imm = Cell.{ count: 10 }
-    let mut m = Cell.{ count: 20 }
+    let imm = Cell.{ var count: 10 }
+    let mut m = Cell.{ var count: 20 }
     m.count += 1
-    let mut s_base = Cell.{ count: 30 }
+    let mut s_base = Cell.{ var count: 30 }
     let ^mut s = s_base
     s.count += 1
     let h = Handle::(5)
     defer close_h(h)
     read_generic(42)
     read_generic("hi")
-    let a = read_cell(imm) + read_cell(Cell.{ count: 1 })
+    let a = read_cell(imm) + read_cell(Cell.{ var count: 1 })
     let b = read_cell(ref m) + read_cell(ref r) + read_cell(ref s) + read_cell(ref v)
     let c = len("abc") + len([1, 2]) + read_h(ref h)
     let mapped = Array::map([imm], read_cell)
@@ -1494,7 +1494,7 @@ fn bad(via f: fn(int) -> int) -> int { f(1) }
 -- @case c2_named_writable_callable_requires_mut_at_open_cb_e0520 compile-fail E0520
 fn run_open(f: fn() &.. -> int) -> int { f() }
 fn bad() -> int {
-    let mut c = Cell.{ count: 0 }
+    let mut c = Cell.{ var count: 0 }
     let mut bump = \-> { c.count += 1; c.count }
     run_open(bump)
     --       ^ E0520
@@ -1503,7 +1503,7 @@ fn bad() -> int {
 -- @case c2_named_writable_callable_rejects_ref_at_open_cb_e0520 compile-fail E0520
 fn run_open(f: fn() &.. -> int) -> int { f() }
 fn bad() -> int {
-    let mut c = Cell.{ count: 0 }
+    let mut c = Cell.{ var count: 0 }
     let mut bump = \-> { c.count += 1; c.count }
     run_open(ref bump)
     --           ^ E0520
@@ -1512,7 +1512,7 @@ fn bad() -> int {
 -- @case c2_named_readonly_callable_requires_ref_at_open_cb_e0535 compile-fail E0535
 fn run_open(f: fn() &.. -> int) -> int { f() }
 fn bad() -> int {
-    let mut c = Cell.{ count: 4 }
+    let mut c = Cell.{ var count: 4 }
     let ref peek = \-> c.count
     let v = run_open(peek)
     --               ^ E0535
@@ -1525,7 +1525,7 @@ fn run_open(f: fn() &.. -> int) -> int { f() }
 fn run_up_mut(f: fn() &up(mut) -> int) -> int { f() }
 fn pure_one() -> int { 1 }
 fn ok() -> int {
-    let mut c = Cell.{ count: 10 }
+    let mut c = Cell.{ var count: 10 }
     let a = run_open(pure_one)
     let b = run_open(\-> { c.count += 1; c.count })
     let mut bump = \-> { c.count += 2; c.count }
@@ -1665,7 +1665,7 @@ fn ok() @Sync -> int {
         r[0] = r[0] + 1
         l[0] + r[0]
     })
-    let Ok(m) = Sync::Mutex::create(Cell.{ count: 100 }) else { return a }
+    let Ok(m) = Sync::Mutex::create(Cell.{ var count: 100 }) else { return a }
     defer Sync::Mutex::free(m)
     let t2 = Ticket::(5)
     let b = Sync::Mutex::lock(ref m, \mut v -> {
@@ -1784,8 +1784,8 @@ fn run_cb<R>(via b: Box, body: fn(via Box) @& -> via R) -> via(body) R {
 }
 
 fn check_ok() -> () {
-    let mut a = Box.{ n: 10 }
-    let mut b = Box.{ n: 20 }
+    let mut a = Box.{ var n: 10 }
+    let mut b = Box.{ var n: 20 }
     let ref chosen = pick(false, ref a, ref b)
     let _ = chosen.n
     let ref got = run_cb(ref a, \via x -> x)
@@ -1797,7 +1797,7 @@ fn check_ok() -> () {
 -- @case std_array_any_rejects_plain_cb_on_mut_elements_e0520 compile-fail E0520
 type Box = .{ var n: int }
 fn bad() -> bool {
-    let mut xs: [mut]Box = [Box.{ n: 1 }]
+    let mut xs: [mut]Box = [Box.{ var n: 1 }]
     xs[0].n += 1
     Array::any(ref xs, \b -> b.n > 0)
 }
@@ -1805,7 +1805,7 @@ fn bad() -> bool {
 -- @case std_array_any_rejects_mut_cb_on_mut_elements_e0520 compile-fail E0520
 type Box = .{ var n: int }
 fn bad() -> bool {
-    let mut xs: [mut]Box = [Box.{ n: 1 }]
+    let mut xs: [mut]Box = [Box.{ var n: 1 }]
     xs[0].n += 1
     Array::any(ref xs, \mut b -> { b.n += 1; true })
 }
@@ -1813,7 +1813,7 @@ fn bad() -> bool {
 -- @case std_options_map_rejects_mut_on_immutable_payload_e0520 compile-fail E0520
 type Box = .{ var n: int }
 fn bad() -> () {
-    let imm_box = Box.{ n: 1 }
+    let imm_box = Box.{ var n: 1 }
     let mut opt: ?Box = Some(1) |> Options::map(\_ -> imm_box)
     match mut opt {
         Some(b) -> { b.n += 1 }
@@ -1825,7 +1825,7 @@ fn bad() -> () {
 type Box = .{ var n: int }
 fn bad() -> () {
     let mut saved: [mut]Box = []
-    let mut kept = Some(Box.{ n: 1 }) |> Options::filter(\new b -> {
+    let mut kept = Some(Box.{ var n: 1 }) |> Options::filter(\new b -> {
         Array::push(mut saved, b)
         true
     })
@@ -1833,4 +1833,51 @@ fn bad() -> () {
         Some(b) -> { b.n += 1 }
         None -> ()
     }
+}
+
+-- @case in_as_via_array_and_map_patterns_pass compile-pass
+ref fn sum_array_via<T>(ref xs: [via]T, f: fn(via T) @& -> int) -> int {
+    var total = 0
+    recur in(xs) as via x {
+        total += f(x)
+    }
+    total
+}
+ref fn map_array_via<T, U>(ref xs: [via]T, f: fn(via T) @& -> U) -> new []U |> SameLen<xs> {
+    [in(xs) as via x -> f(x)]
+}
+ref fn sum_map_via<K, V>(ref m: [K: via V], f: fn(K, via V) @& -> int) -> int {
+    var total = 0
+    recur in(m) as (k, via v) {
+        total += f(k, v)
+    }
+    total
+}
+fn ok() -> int {
+    let mut xs: [mut]Cell = [Cell.{ var count: 10 }, Cell.{ var count: 20 }]
+    xs[0].count += 1
+    let a = sum_array_via(ref xs, \ref c -> c.count)
+    let mapped = map_array_via(ref xs, \ref c -> c.count * 2)
+    let mut mp: [str: mut Cell] = ["a": Cell.{ var count: 3 }]
+    mp["a"].count += 1
+    let b = sum_map_via(ref mp, \k, ref v -> len(k) + v.count)
+    a + len(mapped) + b
+}
+
+-- @case in_as_via_outside_via_scope_rejected_e0412 compile-fail E0412
+ref fn bad(ref xs: [mut]Cell) -> int {
+    var total = 0
+    recur in(xs) as via x {
+        total += x.count
+    }
+    total
+}
+
+-- @case in_as_via_on_fixed_source_in_via_scope_rejected_e0550 compile-fail E0550
+ref fn bad<T>(ref _dummy: [via]T, ref xs: [mut]Cell) -> int {
+    var total = 0
+    recur in(xs) as via x {
+        total += x.count
+    }
+    total
 }

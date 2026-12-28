@@ -6,8 +6,8 @@ use lang_syntax::{
     directive::is_lint_directive_comment,
     lexer::{Kind, Word, is_canonical_constant, is_canonical_word, word_kind},
     syntax::{
-        Ast, Expr, ExprId, GenericArg, ImportTarget, Name, Pattern, StmtId, StmtKind, Type, TypeId,
-        Visibility,
+        Ast, Expr, ExprId, GenericArg, ImportTarget, Mode, Name, Pattern, StmtId, StmtKind, Type,
+        TypeId, Visibility,
     },
 };
 
@@ -238,12 +238,12 @@ pub(super) fn walk_stmt(
         }
         StmtKind::Binding(binding) => {
             let lang_syntax::syntax::Binding {
+                storage,
                 pattern,
                 ty,
                 value,
                 fallback,
                 is_meta,
-                ..
             } = binding.as_ref();
             if *is_meta {
                 if let Pattern::Binding(_, name) = &ast.pattern(*pattern).value {
@@ -260,6 +260,14 @@ pub(super) fn walk_stmt(
                 walk_type(ctx, file_id, ast, src, *t, false);
             }
             if let Some(v) = value {
+                let effective_mode = if storage.mode != Mode::Plain {
+                    storage.mode
+                } else if let Pattern::Binding(pat_storage, _) = &ast.pattern(*pattern).value {
+                    pat_storage.mode
+                } else {
+                    Mode::Plain
+                };
+                check_redundant_binding_mode(ctx, file_id, ast, src, effective_mode, *v, "binding");
                 walk_expr(ctx, env, *v, nesting);
             }
             if let Some(fb) = fallback {
@@ -800,7 +808,15 @@ fn walk_expr(ctx: &mut LintContext<'_>, env: SyntaxEnv<'_>, expr_id: ExprId, nes
                         lang_syntax::syntax::ConditionItem::Expr(c) => {
                             walk_expr(ctx, env, *c, nesting);
                         }
-                        lang_syntax::syntax::ConditionItem::Let { pattern, value, .. } => {
+                        lang_syntax::syntax::ConditionItem::Let {
+                            mode,
+                            pattern,
+                            value,
+                            ..
+                        } => {
+                            check_redundant_binding_mode(
+                                ctx, file_id, ast, src, *mode, *value, "binding",
+                            );
                             walk_expr(ctx, env, *value, nesting);
                             walk_pattern(ctx, file_id, ast, src, *pattern);
                         }
@@ -904,10 +920,14 @@ fn walk_expr(ctx: &mut LintContext<'_>, env: SyntaxEnv<'_>, expr_id: ExprId, nes
                                             walk_expr(ctx, env, *c, next_nesting);
                                         }
                                         lang_syntax::syntax::ConditionItem::Let {
+                                            mode,
                                             pattern,
                                             value,
                                             ..
                                         } => {
+                                            check_redundant_binding_mode(
+                                                ctx, file_id, ast, src, *mode, *value, "binding",
+                                            );
                                             walk_expr(ctx, env, *value, next_nesting);
                                             walk_pattern(ctx, file_id, ast, src, *pattern);
                                         }
@@ -989,8 +1009,14 @@ fn walk_expr(ctx: &mut LintContext<'_>, env: SyntaxEnv<'_>, expr_id: ExprId, nes
                                     walk_expr(ctx, env, *c, next_nesting);
                                 }
                                 lang_syntax::syntax::ConditionItem::Let {
-                                    pattern, value, ..
+                                    mode,
+                                    pattern,
+                                    value,
+                                    ..
                                 } => {
+                                    check_redundant_binding_mode(
+                                        ctx, file_id, ast, src, *mode, *value, "binding",
+                                    );
                                     walk_expr(ctx, env, *value, next_nesting);
                                     walk_pattern(ctx, file_id, ast, src, *pattern);
                                 }
@@ -1014,6 +1040,15 @@ fn walk_expr(ctx: &mut LintContext<'_>, env: SyntaxEnv<'_>, expr_id: ExprId, nes
         Expr::Record { fields, .. } => {
             for f in fields {
                 if let Some(val_id) = f.value {
+                    check_redundant_binding_mode(
+                        ctx,
+                        file_id,
+                        ast,
+                        src,
+                        f.storage.mode,
+                        val_id,
+                        "record field",
+                    );
                     if let Expr::Path(path) = &ast.expr(val_id).value
                         && path.segments.len() == 1
                         && let Some(seg) = path.segments.first()
@@ -1541,5 +1576,51 @@ fn check_prefer_open_both(
         "prefer `@&` shorthand when both `@..` and `&..` are present",
     )
     .with_help("replace `@..` and `&..` with `@&`")
+    .with_fix(fix);
+}
+
+fn check_redundant_binding_mode(
+    ctx: &mut LintContext<'_>,
+    file_id: FileId,
+    ast: &Ast,
+    src: &str,
+    lhs_mode: Mode,
+    rhs_id: ExprId,
+    context_label: &str,
+) {
+    if !ctx.may_fire(&registry::REDUNDANT_BINDING_MODE) {
+        return;
+    }
+    let Expr::Unary { op, value } = &ast.expr(rhs_id).value else {
+        return;
+    };
+    let mode_kw = match (lhs_mode, op.value.as_str()) {
+        (Mode::Ref, "ref") => "ref",
+        (Mode::Shared, "^mut") => "^mut",
+        _ => return,
+    };
+    let outer_span = ast.expr(rhs_id).span;
+    let inner_span = ast.expr(*value).span;
+    let Some(inner_txt) = src.get(inner_span.start..inner_span.end) else {
+        return;
+    };
+    let fix = Fix {
+        id: format!("redundant_binding_mode:{}:{}", file_id.0, outer_span.start),
+        title: format!("Remove redundant `{mode_kw}`"),
+        safety: FixSafety::Safe,
+        kind: FixKind::Lint,
+        is_preferred: true,
+        is_organize_imports: false,
+        edits: vec![TextEdit::new(outer_span, inner_txt.to_owned())],
+        delta: None,
+    };
+    ctx.report(
+        &registry::REDUNDANT_BINDING_MODE,
+        outer_span,
+        format!("redundant `{mode_kw}` on right-hand side of `{mode_kw}` {context_label}"),
+    )
+    .with_help(format!(
+        "the {context_label} already declares `{mode_kw}`; omit `{mode_kw}` on the right-hand side"
+    ))
     .with_fix(fix);
 }

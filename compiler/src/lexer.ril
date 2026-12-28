@@ -1144,11 +1144,11 @@ pub fn lex_with_recovery(source: SourceFile) -> LexOutput {
             source,
             data,
             n,
-            pos: 0,
-            tokens: [],
-            trivia: [],
-            diagnostics: [],
-            modes: [],
+            var pos: 0,
+            mut tokens: [],
+            mut trivia: [],
+            mut diagnostics: [],
+            mut modes: [],
         }
         recur 0..max_steps as step {
             if !is_eof(ref st) {

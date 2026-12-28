@@ -27,24 +27,24 @@ pub type(sub) Ast(.{
 -- Creates an empty `Ast` arena.
 pub fn empty() -> new Ast {
     Ast::(.{
-        exprs: [],
-        types: [],
-        patterns: [],
-        statements: [],
-        grouped: [],
-        items: [],
+        mut exprs: [],
+        mut types: [],
+        mut patterns: [],
+        mut statements: [],
+        mut grouped: [],
+        mut items: [],
     })
 }
 
 -- Returns a detached shallow snapshot of `ast` (copies the 6 node-ID arrays, not node payloads).
 pub ref fn snapshot(ref ast: Ast) -> new Ast {
     Ast::(.{
-        exprs: ast._.exprs[0..len(ref ast._.exprs)],
-        types: ast._.types[0..len(ref ast._.types)],
-        patterns: ast._.patterns[0..len(ref ast._.patterns)],
-        statements: ast._.statements[0..len(ref ast._.statements)],
-        grouped: ast._.grouped[0..len(ref ast._.grouped)],
-        items: ast._.items[0..len(ref ast._.items)],
+        mut exprs: ast._.exprs[0..len(ref ast._.exprs)],
+        mut types: ast._.types[0..len(ref ast._.types)],
+        mut patterns: ast._.patterns[0..len(ref ast._.patterns)],
+        mut statements: ast._.statements[0..len(ref ast._.statements)],
+        mut grouped: ast._.grouped[0..len(ref ast._.grouped)],
+        mut items: ast._.items[0..len(ref ast._.items)],
     })
 }
 

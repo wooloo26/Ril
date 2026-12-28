@@ -617,6 +617,8 @@ impl Analyzer<'_> {
                                 prior_holds: 0,
                                 prior_defers: 0,
                                 exiting_function: true,
+                                tail_return: false,
+                                in_tail_branch: false,
                             },
                         )
                     })
@@ -914,7 +916,7 @@ impl Analyzer<'_> {
                 Datum::immutable_alloc(span, ctx.active_region)
             } else {
                 let mut d = Datum::immutable_alloc(span, ctx.active_region);
-                d.trivially_fresh = true;
+                d.set_trivially_fresh(true);
                 d
             };
             value.set_variant(&definition.name.value);
@@ -1141,7 +1143,7 @@ impl Analyzer<'_> {
             Datum::source_in(span, Access::Mut, true, ctx.active_region)
         } else {
             let mut d = Datum::immutable_alloc(span, ctx.active_region);
-            d.trivially_fresh = triv_fresh;
+            d.set_trivially_fresh(triv_fresh);
             d
         };
         for (coord, datum) in evaluated {
@@ -1260,7 +1262,7 @@ impl Analyzer<'_> {
                 self.consume_linear(ctx, ledger, &mut value);
             }
             let access = self.member_schema(span, &coordinate).0;
-            let mut value = self.receive_member(ctx, ledger, value, access, field_span);
+            let mut value = self.receive_record_field(ctx, ledger, value, access, field_span);
             if !writable
                 && (value.requires_new
                     || (self.program.is_must_consume(self.ty(field_span))
@@ -1458,6 +1460,8 @@ impl Analyzer<'_> {
                 prior_holds,
                 prior_defers,
                 exiting_function: false,
+                tail_return: false,
+                in_tail_branch: false,
             };
             if first_ctl_span.is_none()
                 && matches!(

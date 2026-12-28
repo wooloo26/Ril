@@ -19,7 +19,7 @@ fn forward9(
 }
 
 fn main() -> () {
-    let x = Box.{ v: 1 }
+    let x = Box.{ var v: 1 }
     if !(forward9(x, x, x, x, x, x, x, x, x) == 9) {
         panic("benchmark check failed")
     }

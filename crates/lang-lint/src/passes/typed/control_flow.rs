@@ -27,45 +27,108 @@ pub(super) fn check_needless_return(
     if !ctx.may_fire(&registry::NEEDLESS_RETURN) {
         return;
     }
-    let Expr::Block { statements, .. } = &ast.expr(body_id).value else {
-        return;
-    };
-    // CRITICAL Ril exclusion: top-level statement `with ctl` gives `return` special answer semantics!
-    let has_with_ctl = statements.iter().any(
-        |&s| matches!(&ast.stmt(s).value.kind, StmtKind::With(hs) if hs.iter().any(|h| h.is_ctl)),
-    );
-    if has_with_ctl {
-        return;
-    }
-    let Some(&last_stmt) = statements.last() else {
-        return;
-    };
-    if let StmtKind::Expr(last_expr) = ast.stmt(last_stmt).value.kind
-        && let Expr::Transfer {
+    check_needless_return_expr(ctx, file_id, ast, src, body_id);
+}
+
+fn check_needless_return_expr(
+    ctx: &mut LintContext<'_>,
+    file_id: FileId,
+    ast: &Ast,
+    src: &str,
+    expr_id: ExprId,
+) {
+    match &ast.expr(expr_id).value {
+        Expr::Block { statements, .. } => {
+            // CRITICAL Ril exclusion: statement `with ctl` gives `return` special answer semantics!
+            let has_with_ctl = statements.iter().any(|&s| {
+                matches!(&ast.stmt(s).value.kind, StmtKind::With(hs) if hs.iter().any(|h| h.is_ctl))
+            });
+            if has_with_ctl {
+                return;
+            }
+            if let Some(&last_stmt) = statements.last()
+                && let StmtKind::Expr(last_expr) = ast.stmt(last_stmt).value.kind
+            {
+                check_needless_return_expr(ctx, file_id, ast, src, last_expr);
+            }
+        }
+        Expr::Transfer {
             kind: Transfer::Return,
             value: Some(val_id),
-        } = ast.expr(last_expr).value
-    {
-        let ret_span = ast.expr(last_expr).span;
-        let val_span = ast.expr(val_id).span;
-        if let Some(val_txt) = src.get(val_span.start..val_span.end) {
-            let fix = Fix {
-                id: format!("needless_return:{}:{}", file_id.0, ret_span.start),
-                title: "Remove unnecessary `return` keyword".to_owned(),
-                safety: FixSafety::Safe,
-                kind: FixKind::Lint,
-                is_preferred: true,
-                is_organize_imports: false,
-                edits: vec![TextEdit::new(ret_span, val_txt.to_owned())],
-                delta: None,
-            };
-            ctx.report(
-                &registry::NEEDLESS_RETURN,
-                ret_span,
-                "unnecessary `return` on final expression of function",
-            )
-            .with_fix(fix);
+        } => {
+            let ret_span = ast.expr(expr_id).span;
+            let val_span = ast.expr(*val_id).span;
+            if let Some(val_txt) = src.get(val_span.start..val_span.end) {
+                let fix = Fix {
+                    id: format!("needless_return:{}:{}", file_id.0, ret_span.start),
+                    title: "Remove unnecessary `return` keyword".to_owned(),
+                    safety: FixSafety::Safe,
+                    kind: FixKind::Lint,
+                    is_preferred: true,
+                    is_organize_imports: false,
+                    edits: vec![TextEdit::new(ret_span, val_txt.to_owned())],
+                    delta: None,
+                };
+                ctx.report(
+                    &registry::NEEDLESS_RETURN,
+                    ret_span,
+                    "unnecessary `return` on final expression of function",
+                )
+                .with_fix(fix);
+            }
         }
+        Expr::If {
+            yes,
+            no: Some(no_expr),
+            ..
+        } => {
+            // Avoid colliding with `redundant_else_after_diverge` on early-return
+            // guards like `if cond { return a } else { let y = ...; y }`:
+            // only flag `yes`'s `return` when `no` also ends in a tail `return`
+            // (or when `yes` doesn't directly diverge via `return`).
+            let yes_direct_return = expr_ends_in_return(ast, *yes);
+            let no_direct_return = expr_ends_in_return(ast, *no_expr);
+            if !yes_direct_return || no_direct_return {
+                check_needless_return_expr(ctx, file_id, ast, src, *yes);
+            }
+            check_needless_return_expr(ctx, file_id, ast, src, *no_expr);
+        }
+        Expr::Match { arms, .. } => {
+            for arm in arms {
+                arm.for_each_case(&mut |_, _, arm_body| {
+                    check_needless_return_expr(ctx, file_id, ast, src, arm_body);
+                });
+            }
+        }
+        Expr::GuardMatch { arms, .. } => {
+            for arm in arms {
+                let arm_body = match arm {
+                    lang_syntax::syntax::GuardArm::Wildcard(b)
+                    | lang_syntax::syntax::GuardArm::Cond { body: b, .. } => *b,
+                };
+                check_needless_return_expr(ctx, file_id, ast, src, arm_body);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn expr_ends_in_return(ast: &Ast, expr_id: ExprId) -> bool {
+    match &ast.expr(expr_id).value {
+        Expr::Transfer {
+            kind: Transfer::Return,
+            value: Some(_),
+        } => true,
+        Expr::Block { statements, .. } => {
+            let has_with_ctl = statements.iter().any(|&s| {
+                matches!(&ast.stmt(s).value.kind, StmtKind::With(hs) if hs.iter().any(|h| h.is_ctl))
+            });
+            !has_with_ctl
+                && statements.last().is_some_and(|&s| {
+                    matches!(ast.stmt(s).value.kind, StmtKind::Expr(e) if expr_ends_in_return(ast, e))
+                })
+        }
+        _ => false,
     }
 }
 

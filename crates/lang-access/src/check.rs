@@ -341,6 +341,8 @@ pub(super) struct ExitContext<'a> {
     pub(super) prior_holds: usize,
     pub(super) prior_defers: usize,
     pub(super) exiting_function: bool,
+    pub(super) tail_return: bool,
+    pub(super) in_tail_branch: bool,
 }
 
 struct DefinitionCheck {
@@ -1530,8 +1532,8 @@ mod stdlib_verification_tests {
              \x20   ^mut spin: fn() &up -> int,\n\
              }\n\
              fn make_handle() &env -> new Handle {\n\
-             \x20   let mut st = State.{ n: 1 }\n\
-             \x20   Handle.{ read: ref read, bump: ^mut bump, spin: ^mut spin }\n\
+             \x20   let mut st = State.{ var n: 1 }\n\
+             \x20   Handle.{ ref read, ^mut bump, ^mut spin }\n\
              where\n\
              \x20   ref fn read() &up(ref st) -> int { st.n }\n\
              \x20   mut fn bump(d: int) &up(mut st) -> () { st.n += d }\n\
@@ -1616,11 +1618,11 @@ mod stdlib_verification_tests {
              \x20   apply: fn(cb: fn() -> int) -> int,\n\
              }\n\
              fn make_handle() &env -> new Handle {\n\
-             \x20   let mut st = State.{ n: 1 }\n\
+             \x20   let mut st = State.{ var n: 1 }\n\
              \x20   Handle.{\n\
-             \x20       read: ref \\-> st.n,\n\
-             \x20       bump: ^mut \\d -> st.n += d,\n\
-             \x20       spin: ^mut \\-> {\n\
+             \x20       ref read: \\-> st.n,\n\
+             \x20       ^mut bump: \\d -> st.n += d,\n\
+             \x20       ^mut spin: \\-> {\n\
              \x20           st.n += 1\n\
              \x20           recur @diverge st.n as k {\n\
              \x20               if k == 0 { 0 } else { recur(k + 1) }\n\

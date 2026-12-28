@@ -7,13 +7,13 @@ type Cell = .{ var count: int }
 
 -- @case immutable_record_can_be_read compile-pass
 fn observe() -> int {
-    let cell = Cell.{ count: 1 }
+    let cell = Cell.{ var count: 1 }
     cell.count
 }
 
 -- @case immutable_record_suppresses_replaceable_member compile-fail E0520
 fn update() -> () {
-    let cell = Cell.{ count: 1 }
+    let cell = Cell.{ var count: 1 }
     cell.count = 2
     -- ^ E0520
 }
@@ -21,21 +21,21 @@ fn update() -> () {
 -- @case immutable_root_cannot_supply_a_mutable_argument compile-fail E0520
 mut fn edit(mut cell: Cell) -> () { cell.count += 1 }
 fn update() -> () {
-    let cell = Cell.{ count: 1 }
+    let cell = Cell.{ var count: 1 }
     edit(mut cell)
     -- ^ E0520
 }
 
 -- @case idle_local_writer_requires_writable_use compile-fail E0527
 fn observe() -> int {
-    let mut cell = Cell.{ count: 1 }
+    let mut cell = Cell.{ var count: 1 }
     -- ^ E0527
     cell.count
 }
 
 -- @case live_observer_sees_an_existing_writer compile-pass
 fn observe() -> int {
-    let mut cell = Cell.{ count: 1 }
+    let mut cell = Cell.{ var count: 1 }
     let ref view = ref cell
     cell.count = 2
     view.count
@@ -43,7 +43,7 @@ fn observe() -> int {
 
 -- @case live_observer_cannot_replace_a_member compile-fail E0520
 fn update() -> () {
-    let mut cell = Cell.{ count: 1 }
+    let mut cell = Cell.{ var count: 1 }
     let ref view = ref cell
     cell.count = 2
     view.count = 3
@@ -53,7 +53,7 @@ fn update() -> () {
 -- @case observer_root_cannot_supply_a_mutable_argument compile-fail E0520
 mut fn edit(mut cell: Cell) -> () { cell.count += 1 }
 fn update() -> () {
-    let mut cell = Cell.{ count: 1 }
+    let mut cell = Cell.{ var count: 1 }
     let ref view = ref cell
     cell.count = 2
     edit(mut view)
@@ -62,7 +62,7 @@ fn update() -> () {
 
 -- @case explicit_local_shared_alias_can_write compile-pass
 fn update() -> int {
-    let mut cell = Cell.{ count: 1 }
+    let mut cell = Cell.{ var count: 1 }
     let ^mut alias = cell
     alias.count += 1
     cell.count
@@ -70,7 +70,7 @@ fn update() -> int {
 
 -- @case persistent_mutable_alias_requires_acknowledgment compile-fail E0510
 fn update() -> int {
-    let mut cell = Cell.{ count: 1 }
+    let mut cell = Cell.{ var count: 1 }
     let mut other = cell
     -- ^ E0510
     other.count += 1
@@ -79,8 +79,8 @@ fn update() -> int {
 
 -- @case mutable_slot_replacement_cannot_duplicate_a_writer compile-fail E0510
 fn update() -> int {
-    let mut source = Cell.{ count: 1 }
-    var mut target = Cell.{ count: 2 }
+    let mut source = Cell.{ var count: 1 }
+    var mut target = Cell.{ var count: 2 }
     target.count += 1
     target = source
     -- ^ E0510
@@ -90,8 +90,8 @@ fn update() -> int {
 
 -- @case mutable_slot_replacement_cannot_upgrade_a_snapshot compile-fail E0520
 fn update() -> int {
-    let source = Cell.{ count: 1 }
-    var mut target = Cell.{ count: 2 }
+    let source = Cell.{ var count: 1 }
+    var mut target = Cell.{ var count: 2 }
     target.count += 1
     target = source
     -- ^ E0520
@@ -101,7 +101,7 @@ fn update() -> int {
 
 -- @case local_snapshot_cannot_publish_a_live_writer compile-fail E0535
 fn observe() -> int {
-    let mut cell = Cell.{ count: 1 }
+    let mut cell = Cell.{ var count: 1 }
     cell.count += 1
     let snapshot = cell
     -- ^ E0535
@@ -110,32 +110,32 @@ fn observe() -> int {
 
 -- @case immutable_object_slot_rejects_replacement compile-fail E0501
 fn update() -> () {
-    let cell = Cell.{ count: 1 }
-    cell = Cell.{ count: 2 }
+    let cell = Cell.{ var count: 1 }
+    cell = Cell.{ var count: 2 }
     -- ^ E0501
 }
 
 -- @case immutable_var_slot_can_receive_another_snapshot compile-pass
 fn update() -> int {
-    var cell = Cell.{ count: 1 }
-    let snapshot = Cell.{ count: 2 }
+    var cell = Cell.{ var count: 1 }
+    let snapshot = Cell.{ var count: 2 }
     cell = snapshot
     cell.count
 }
 
 -- @case mutable_var_slot_can_receive_a_new_object compile-pass
 fn update() -> int {
-    var mut cell = Cell.{ count: 1 }
-    cell = Cell.{ count: 2 }
+    var mut cell = Cell.{ var count: 1 }
+    cell = Cell.{ var count: 2 }
     cell.count += 1
     cell.count
 }
 
 -- @case shared_alias_survives_replacement_of_its_original_slot compile-pass
 fn update() -> int {
-    var mut cell = Cell.{ count: 1 }
+    var mut cell = Cell.{ var count: 1 }
     let ^mut alias = cell
-    cell = Cell.{ count: 2 }
+    cell = Cell.{ var count: 2 }
     cell.count += 1
     alias.count += 1
     alias.count + cell.count
@@ -158,7 +158,7 @@ mut fn update(mut holder: Holder) -> () {
 -- @case mutable_receiver_resumes_after_scoped_call compile-pass
 mut fn edit(mut cell: Cell) -> () { cell.count += 1 }
 fn update() -> int {
-    let mut cell = Cell.{ count: 1 }
+    let mut cell = Cell.{ var count: 1 }
     edit(mut cell)
     cell.count += 1
     cell.count
@@ -166,13 +166,13 @@ fn update() -> int {
 
 -- @case mutable_argument_blocks_overlapping_captured_slot_replacement compile-fail E0523
 fn update() -> int {
-    var mut cell = Cell.{ count: 1 }
+    var mut cell = Cell.{ var count: 1 }
     edit(mut cell)
     -- ^ E0523
     cell.count
     where
         mut fn edit(mut borrowed: Cell) &up(var mut cell) -> () {
-            cell = Cell.{ count: 2 }
+            cell = Cell.{ var count: 2 }
             borrowed.count += 1
         }
 }
@@ -192,7 +192,7 @@ fn update() -> int {
 
 -- @case mutable_record_can_replace_a_scalar_slot compile-pass
 fn update() -> int {
-    let mut cell = Cell.{ count: 1 }
+    let mut cell = Cell.{ var count: 1 }
     cell.count = 2
     cell.count
 }
@@ -200,7 +200,7 @@ fn update() -> int {
 -- @case fixed_scalar_member_cannot_be_replaced compile-fail E0520
 type Entry = .{ fixed: int, var changed: int }
 fn update() -> () {
-    let mut entry = Entry.{ fixed: 1, changed: 2 }
+    let mut entry = Entry.{ fixed: 1, var changed: 2 }
     entry.changed = 3
     entry.fixed = 4
     -- ^ E0520
@@ -216,7 +216,7 @@ fn observe() -> () {
 
 -- @case nested_writable_member_can_replace_a_scalar_slot compile-pass
 fn update() -> int {
-    let mut record = .{ mut child: Cell.{ count: 1 } }
+    let mut record = .{ mut child: Cell.{ var count: 1 } }
     record.child.count = 2
     record.child.count
 }
@@ -230,7 +230,7 @@ fn observe() -> int {
 
 -- @case shared_alias_can_leave_a_block compile-pass
 fn update() -> int {
-    let mut cell = Cell.{ count: 1 }
+    let mut cell = Cell.{ var count: 1 }
     let ^mut saved = {
         let ^mut alias = cell
         alias.count += 1
@@ -242,7 +242,7 @@ fn update() -> int {
 
 -- @case scalar_member_cannot_supply_a_mutable_object compile-fail E0402
 fn update() -> () {
-    let mut cell = Cell.{ count: 1 }
+    let mut cell = Cell.{ var count: 1 }
     cell.count += 1
     let mut item = cell.count
     -- ^ E0402
@@ -251,7 +251,7 @@ fn update() -> () {
 -- @case immutable_member_cannot_supply_a_shared_writer compile-fail E0527
 type Container = .{ var active: bool, child: Cell }
 fn update() -> () {
-    let mut container = Container.{ active: true, child: Cell.{ count: 1 } }
+    let mut container = Container.{ var active: true, child: Cell.{ var count: 1 } }
     container.active = false
     let ^mut alias = container.child
     -- ^ E0527
@@ -277,8 +277,8 @@ mut fn pair(mut left: Cell, mut right: Cell) -> () {
     right.count += 1
 }
 fn update(overlap: bool) -> () {
-    let mut first = Cell.{ count: 1 }
-    let mut second = Cell.{ count: 2 }
+    let mut first = Cell.{ var count: 1 }
+    let mut second = Cell.{ var count: 2 }
     var ^mut left = first
     var ^mut right = second
     if overlap {
@@ -298,16 +298,16 @@ type Entry = .{ child: Cell, mut child: Cell }
 
 -- @case writing_a_fresh_shared_local_does_not_satisfy_reception compile-fail E0527
 fn update() -> () {
-    let ^mut cell = ^mut Cell.{ count: 1 }
+    let ^mut cell = ^mut Cell.{ var count: 1 }
     -- ^ E0527
     cell.count += 1
 }
 
 -- @case shared_var_can_receive_its_existing_writer_on_replacement compile-pass
 fn update() -> int {
-    var ^mut cell = Cell.{ count: 1 }
+    var ^mut cell = Cell.{ var count: 1 }
     cell.count += 1
-    let mut source = Cell.{ count: 2 }
+    let mut source = Cell.{ var count: 2 }
     cell = ^mut source
     cell.count += 1
     cell.count
@@ -315,8 +315,8 @@ fn update() -> int {
 
 -- @case reachable_helper_can_supply_shared_slot_reception compile-pass
 fn update() -> int {
-    var ^mut cell = Cell.{ count: 1 }
-    let mut source = Cell.{ count: 2 }
+    var ^mut cell = Cell.{ var count: 1 }
+    let mut source = Cell.{ var count: 2 }
     replace()
     cell.count += 1
     cell.count
@@ -328,16 +328,16 @@ fn update() -> int {
 
 -- @case fresh_shared_replacement_does_not_supply_reachable_reception compile-fail E0527
 fn update() -> () {
-    var ^mut cell = Cell.{ count: 1 }
+    var ^mut cell = Cell.{ var count: 1 }
     -- ^ E0527
     cell.count += 1
-    cell = ^mut Cell.{ count: 2 }
+    cell = ^mut Cell.{ var count: 2 }
     cell.count += 1
 }
 
 -- @case local_mutates_record compile-pass
 fn increment() -> int {
-    let mut cell = Cell.{ count: 0 }
+    let mut cell = Cell.{ var count: 0 }
     cell.count += 1
     cell.count
 }
@@ -389,16 +389,16 @@ mut fn bad_amp_mut(mut cell: Cell) &mut -> () { cell.count = 2 }
 mut fn ok_mut(mut cell: Cell) -> () { cell.count = 2 }
 
 -- @case returning_fresh_requires_new_annotation compile-fail E0544
-fn create() -> Cell { Cell.{ count: 0 } }
+fn create() -> Cell { Cell.{ var count: 0 } }
 -- ^ E0544
 
 -- @case named_construction compile-pass
-fn create() -> new Cell { Cell.{ count: 0 } }
+fn create() -> new Cell { Cell.{ var count: 0 } }
 
 -- @case overlapping_mut_writers compile-fail E0523
 mut fn incr(mut a: Cell, mut b: Cell) -> () { a.count += 1; b.count += 1 }
 fn call() -> () {
-    let mut cell = Cell.{ count: 0 }
+    let mut cell = Cell.{ var count: 0 }
     incr(mut cell, mut cell)
     -- ^ E0523
 }
@@ -406,14 +406,14 @@ fn call() -> () {
 -- @case overlapping_read_write compile-fail E0524
 mut fn copy(mut a: Cell, ref b: Cell) -> () { a.count = b.count }
 fn run() -> () {
-    let mut cell = Cell.{ count: 0 }
+    let mut cell = Cell.{ var count: 0 }
     copy(mut cell, ref cell)
     -- ^ E0524
 }
 
 -- @case named_callable_capture_overlaps_a_mutable_argument compile-fail E0524
 fn run() -> int {
-    let mut cell = Cell.{ count: 3 }
+    let mut cell = Cell.{ var count: 3 }
     let ref view = ref cell
     work(mut cell)
     -- ^ E0524
@@ -426,7 +426,7 @@ fn run() -> int {
 
 -- @case readonly_closure_capture_overlaps_a_mutable_argument compile-fail E0524
 fn run() -> int {
-    let mut cell = Cell.{ count: 3 }
+    let mut cell = Cell.{ var count: 3 }
     let ref view = ref cell
     let ref work = \mut input: Cell -> {
         input.count += 1
@@ -438,7 +438,7 @@ fn run() -> int {
 
 -- @case mutable_closure_capture_overlaps_a_mutable_argument compile-fail E0523
 fn run() -> int {
-    let mut cell = Cell.{ count: 3 }
+    let mut cell = Cell.{ var count: 3 }
     let ^mut work = \mut input: Cell -> {
         input.count += 1
         cell.count += 2
@@ -450,8 +450,8 @@ fn run() -> int {
 
 -- @case independent_capture_and_mutable_argument_can_be_used_together compile-pass
 fn run() -> int {
-    let mut a = Cell.{ count: 1 }
-    let mut b = Cell.{ count: 2 }
+    let mut a = Cell.{ var count: 1 }
+    let mut b = Cell.{ var count: 2 }
     work(mut a)
     where
         mut fn work(mut input: Cell) &up(mut b) -> int {
@@ -497,10 +497,10 @@ mut fn saved(mut holder: .{ var reads: int, ^mut child: Cell }) -> ^mut(holder) 
 -- @case a_ref_argument_can_observe_a_replaceable_binding compile-pass
 ref fn read(ref item: Cell) -> int { item.count }
 fn run() -> int {
-    var mut item = Cell.{ count: 3 }
+    var mut item = Cell.{ var count: 3 }
     item.count += 1
     let previous = read(ref item)
-    item = Cell.{ count: 6 }
+    item = Cell.{ var count: 6 }
     previous + item.count
 }
 
@@ -514,8 +514,8 @@ mut fn update(mut a: Cell, mut b: Cell) -> () {
     b.count += 2
 }
 fn run() -> int {
-    let mut a = Cell.{ count: 1 }
-    let mut b = Cell.{ count: 2 }
+    let mut a = Cell.{ var count: 1 }
+    let mut b = Cell.{ var count: 2 }
     update(mut a, mut b)
     a.count + b.count
 }
@@ -523,10 +523,10 @@ fn run() -> int {
 -- @case coincident_shared_arguments_can_both_be_retained compile-pass
 type SharedPair = .{ ^mut left: Cell, ^mut right: Cell }
 ^mut fn retain_pair(^mut left: Cell, ^mut right: Cell) -> new(^mut left, ^mut right) SharedPair {
-    SharedPair.{ left: ^mut left, right: ^mut right }
+    SharedPair.{ ^mut left: ^mut left, ^mut right: ^mut right }
 }
 fn run() -> int {
-    let mut cell = Cell.{ count: 1 }
+    let mut cell = Cell.{ var count: 1 }
     let mut pair = retain_pair(^mut cell, ^mut cell)
     pair.left.count += 1
     pair.right.count
@@ -537,10 +537,10 @@ type SharedPair = .{ ^mut left: Cell, ^mut right: Cell }
 mut fn edit(mut cell: Cell) -> () { cell.count += 1 }
 ^mut fn retain_pair(^mut left: Cell, ^mut right: Cell) -> new(^mut left, ^mut right) SharedPair {
     edit(mut left)
-    SharedPair.{ left: ^mut left, right: ^mut right }
+    SharedPair.{ ^mut left: ^mut left, ^mut right: ^mut right }
 }
 fn run() -> int {
-    let mut cell = Cell.{ count: 1 }
+    let mut cell = Cell.{ var count: 1 }
     let mut pair = retain_pair(^mut cell, ^mut cell)
     pair.left.count += 1
     pair.right.count
@@ -552,7 +552,7 @@ fn run() -> int {
     retained
 }
 fn run() -> int {
-    let mut cell = Cell.{ count: 1 }
+    let mut cell = Cell.{ var count: 1 }
     let ^mut kept = edit_and_retain(mut cell, ^mut cell)
     -- ^ E0523
     kept.count += 1
@@ -562,7 +562,7 @@ fn run() -> int {
 -- @case shared_formal_and_capture_may_alias_during_a_nested_mut_call compile-fail E0524
 mut fn edit(mut writer: Cell, ref reader: Cell) -> () { writer.count += reader.count }
 fn run() -> int {
-    let mut cell = Cell.{ count: 1 }
+    let mut cell = Cell.{ var count: 1 }
     let ^mut alias = cell
     let ^mut saved = retain(^mut cell)
     saved.count += 1
@@ -579,8 +579,8 @@ fn run() -> int {
 -- @case read_only_capture_is_disjoint_from_shared_formal compile-pass
 mut fn edit(mut writer: Cell, ref reader: Cell) -> () { writer.count += reader.count }
 fn run() -> int {
-    let mut cell = Cell.{ count: 1 }
-    let mut other = Cell.{ count: 2 }
+    let mut cell = Cell.{ var count: 1 }
+    let mut other = Cell.{ var count: 2 }
     let ^mut alias = other
     alias.count += 1
     let ^mut saved = retain(^mut cell)
@@ -597,9 +597,9 @@ fn run() -> int {
 type Shelf = .{ var ^mut value: Cell }
 mut fn edit(mut writer: Cell, ref reader: Cell) -> () { writer.count += reader.count }
 fn run() -> int {
-    let mut cell = Cell.{ count: 1 }
+    let mut cell = Cell.{ var count: 1 }
     let ^mut alias = cell
-    let mut shelf = Shelf.{ value: ^mut Cell.{ count: 2 } }
+    let mut shelf = Shelf.{ var ^mut value: ^mut Cell.{ var count: 2 } }
     let ^mut retain = \^mut input: Cell -> {
         alias.count += 1
         edit(mut input, ref alias)
@@ -614,11 +614,11 @@ fn run() -> int {
 type Shelf = .{ var ^mut value: Cell }
 mut fn edit(mut writer: Cell, ref reader: Cell) -> () { writer.count += reader.count }
 fn run() -> int {
-    let mut cell = Cell.{ count: 1 }
-    let mut other = Cell.{ count: 2 }
+    let mut cell = Cell.{ var count: 1 }
+    let mut other = Cell.{ var count: 2 }
     let ^mut alias = other
     alias.count += 1
-    let mut shelf = Shelf.{ value: ^mut Cell.{ count: 3 } }
+    let mut shelf = Shelf.{ var ^mut value: ^mut Cell.{ var count: 3 } }
     let ^mut retain = \^mut input: Cell -> {
         edit(mut input, ref alias)
         shelf.value = ^mut input
@@ -633,7 +633,7 @@ mut fn edit(mut writer: Cell, ref reader: Cell) -> () { writer.count += reader.c
 ^mut fn retain(^mut left: Cell, ^mut right: Cell) -> new(^mut left, ^mut right) Pair {
     edit(mut left, ref right)
     -- ^ E0524
-    Pair.{ left: ^mut left, right: ^mut right }
+    Pair.{ ^mut left: ^mut left, ^mut right: ^mut right }
 }
 
 -- @case separate_exclusive_fields_of_one_shared_formal_can_be_passed_as_mut compile-pass
@@ -651,9 +651,9 @@ mut fn update(mut first: Holder, mut second: Holder) -> () {
     second.item.count += 1
 }
 fn run() -> () {
-    let mut cell = Cell.{ count: 1 }
-    let mut first = Holder.{ item: ^mut cell }
-    let mut second = Holder.{ item: ^mut cell }
+    let mut cell = Cell.{ var count: 1 }
+    let mut first = Holder.{ ^mut item: ^mut cell }
+    let mut second = Holder.{ ^mut item: ^mut cell }
     update(mut first, mut second)
 }
 
@@ -680,7 +680,7 @@ mut fn update(mut pair: Pair) -> () {
     retained
 }
 fn run() -> int {
-    let mut cell = Cell.{ count: 1 }
+    let mut cell = Cell.{ var count: 1 }
     let ^mut kept = retain_one(^mut cell, ^mut cell)
     kept.count += 1
     cell.count
@@ -690,7 +690,7 @@ fn run() -> int {
 mut fn update(mut item: Cell) -> () { item.count += 1 }
 mut fn relay(mut item: Cell) -> () { update(mut item) }
 fn run() -> int {
-    let mut item = Cell.{ count: 3 }
+    let mut item = Cell.{ var count: 3 }
     relay(mut item)
     item.count
 }
@@ -741,7 +741,7 @@ ref fn run(ref item: Cell) -> () {
 
 -- @case mutable_formal_is_a_fixed_slot compile-fail E0502
 mut fn reset(mut item: Cell) -> () {
-    item = Cell.{ count: 0 }
+    item = Cell.{ var count: 0 }
     -- ^ E0502
     item.count += 1
 }
@@ -751,7 +751,7 @@ fn update(new owned: Cell) -> int {
     owned.count += 1
     owned.count
 }
-fn run() -> int { update(Cell.{ count: 41 }) }
+fn run() -> int { update(Cell.{ var count: 41 }) }
 
 -- @case a_read_only_argument_cannot_supply_construction_authority compile-fail E0548
 fn consume(new item: Cell) -> int { item.count }
@@ -771,7 +771,7 @@ mut fn run(mut item: Cell) -> int {
 -- @case immutable_snapshot_can_be_passed_as_a_plain_argument compile-pass
 fn read(item: Cell) -> int { item.count }
 fn run() -> int {
-    let cell = Cell.{ count: 1 }
+    let cell = Cell.{ var count: 1 }
     read(cell)
 }
 
@@ -796,7 +796,7 @@ pub ^mut fn retain(^mut cell: Cell) -> ^mut(cell) Cell { cell }
 pub type Cell = .{ var count: int }
 pub type Pair = .{ ^mut left: Cell, ^mut right: Cell }
 pub ^mut fn retain(^mut left: Cell, ^mut right: Cell) -> new(^mut left, ^mut right) Pair {
-    Pair.{ left: ^mut left, right: ^mut right }
+    Pair.{ ^mut left, ^mut right }
 }
 
 -- @case published_nested_mut_call_writes_only_its_formal compile-pass unit=lib no-prelude
@@ -805,7 +805,7 @@ pub type Pair = .{ ^mut left: Cell, ^mut right: Cell }
 mut fn edit(mut cell: Cell) -> () { cell.count += 1 }
 pub ^mut fn retain(^mut left: Cell, ^mut right: Cell) -> new(^mut left, ^mut right) Pair {
     edit(mut left)
-    Pair.{ left: ^mut left, right: ^mut right }
+    Pair.{ ^mut left, ^mut right }
 }
 
 -- @case a_named_helper_must_declare_its_live_capture compile-fail E0510
@@ -879,23 +879,23 @@ fn pack(source: Cell) &return(source) -> (Cell, int) { (source, 0) }
 
 -- @case live_return_source_requires_a_contained_dependency compile-fail E0510
 type View = .{ ref item: Cell }
-ref fn pack(ref source: Cell) -> new View { View.{ item: ref source } }
+ref fn pack(ref source: Cell) -> new View { View.{ ref item: ref source } }
 -- ^ E0510
 
 -- @case retaining_a_writer_compiles_with_new_containment compile-pass
 type Box = .{ ^mut item: Cell }
-^mut fn pack(^mut item: Cell) -> new(^mut item) Box { Box.{ item: ^mut item } }
+^mut fn pack(^mut item: Cell) -> new(^mut item) Box { Box.{ ^mut item: ^mut item } }
 
 -- @case retaining_a_contained_writer_requires_new_containment compile-fail E0510
 type Box = .{ ^mut item: Cell }
-^mut fn pack(^mut item: Cell) -> new Box { Box.{ item: ^mut item } }
+^mut fn pack(^mut item: Cell) -> new Box { Box.{ ^mut item: ^mut item } }
 -- ^ E0510
 
 -- @case independent_allocations compile-pass
 mut fn copy(mut a: Cell, ref b: Cell) -> () { a.count = b.count }
 fn run() -> () {
-    let mut a = Cell.{ count: 0 }
-    let b = Cell.{ count: 1 }
+    let mut a = Cell.{ var count: 0 }
+    let b = Cell.{ var count: 1 }
     copy(mut a, b)
 }
 
@@ -920,7 +920,7 @@ type Holder = .{ var mut shelf: Shelf }
 ^mut fn overwrite(mut holder: Holder, ^mut incoming: Cell, ^mut replacement: Cell) -> () {
 -- ^ E0527
     holder.shelf.item = ^mut incoming
-    holder.shelf = Shelf.{ item: ^mut replacement }
+    holder.shelf = Shelf.{ var ^mut item: ^mut replacement }
 }
 
 -- @case publication_survives_in_a_caller_member compile-pass
@@ -1162,9 +1162,9 @@ type Shelf = .{ var ^mut item: Cell }
 
 -- @case publication_survives_in_a_replaced_outer_binding compile-pass
 fn run() -> int {
-    let mut initial = Cell.{ count: 1 }
+    let mut initial = Cell.{ var count: 1 }
     initial.count += 1
-    let mut next = Cell.{ count: 41 }
+    let mut next = Cell.{ var count: 41 }
     var ^mut saved = ^mut initial
     publish(^mut next)
     saved.count += 1
@@ -1177,10 +1177,10 @@ fn run() -> int {
 
 -- @case overwritten_outer_binding_does_not_retain_a_parameter compile-fail E0527
 fn run() -> int {
-    let mut initial = Cell.{ count: 1 }
+    let mut initial = Cell.{ var count: 1 }
     initial.count += 1
-    let mut first = Cell.{ count: 21 }
-    let mut second = Cell.{ count: 41 }
+    let mut first = Cell.{ var count: 21 }
+    let mut second = Cell.{ var count: 41 }
     first.count += 1
     second.count += 1
     var ^mut saved = ^mut initial
@@ -1197,10 +1197,10 @@ fn run() -> int {
 
 -- @case overwriting_a_forwarded_outer_binding_ends_retention compile-fail E0527
 fn run() -> int {
-    let mut initial = Cell.{ count: 1 }
+    let mut initial = Cell.{ var count: 1 }
     initial.count += 1
-    let mut first = Cell.{ count: 21 }
-    let mut second = Cell.{ count: 41 }
+    let mut first = Cell.{ var count: 21 }
+    let mut second = Cell.{ var count: 41 }
     first.count += 1
     second.count += 1
     var ^mut saved = ^mut initial
@@ -1220,9 +1220,9 @@ fn run() -> int {
 
 -- @case captured_slot_cannot_retain_a_call_scoped_writer compile-fail E0528
 fn run() -> int {
-    let mut initial = Cell.{ count: 1 }
+    let mut initial = Cell.{ var count: 1 }
     initial.count += 1
-    let mut next = Cell.{ count: 41 }
+    let mut next = Cell.{ var count: 41 }
     var ^mut saved = ^mut initial
     publish(mut next)
     saved.count += 1
@@ -1249,7 +1249,7 @@ fn update(new cells: [^mut]Cell) -> int {
     cells[0].count
 }
 fn use_cell() -> int {
-    let mut local = Cell.{ count: 0 }
+    let mut local = Cell.{ var count: 0 }
     update([^mut local])
 }
 
@@ -1268,7 +1268,7 @@ fn update(new cells: [mut]Cell) -> int {
 }
 
 -- @case excessive_contained_return_qualification compile-fail E0529
-fn allocate(unused: Cell) -> new(unused) []Cell { [Cell.{ count: 0 }] }
+fn allocate(unused: Cell) -> new(unused) []Cell { [Cell.{ var count: 0 }] }
 
 -- @case replaced_member_is_not_from_old_formal_entry compile-fail E0545
 type Holder = .{ var ref visible: Cell }
@@ -2108,7 +2108,7 @@ fn checked() -> () {
 
 -- @case new_reception_can_select_mutable_element_mode compile-pass no-prelude
 type Cell = .{ var value: int }
-fn allocate() -> new []Cell { [Cell.{ value: 1 }] }
+fn allocate() -> new []Cell { [Cell.{ var value: 1 }] }
 fn edit() -> int {
     let mut cells: [mut]Cell = allocate()
     if len(ref cells) == 0 { return 0 }
@@ -2143,7 +2143,7 @@ fn edit(cell: Cell) -> int {
 type Cell = .{ var value: int }
 type Both = .{ old: Cell, mut fresh: []Cell }
 fn wrap(cell: Cell) -> new Both {
-    Both.{ old: cell, fresh: [Cell.{ value: 3 }] }
+    Both.{ old: cell, mut fresh: [Cell.{ var value: 3 }] }
 }
 fn edit(cell: Cell) -> int {
     let mut writable: .{ old: Cell, mut fresh: [mut]Cell } = wrap(cell)
@@ -2196,7 +2196,7 @@ fn build(snapshot: Cell) -> new(ref snapshot) [ref]Cell {
 -- @case exiting_composite_promotes_nested_dependencies compile-pass no-prelude
 type Buffer = .{ mut items: []int }
 fn make() -> new Buffer {
-    let mut buffer = Buffer.{ items: [1] }
+    let mut buffer = Buffer.{ mut items: [1] }
     Array::push(mut buffer.items, 2)
     buffer
 }
@@ -2214,10 +2214,10 @@ fn promote_twice() -> int {
 type Cell = .{ var value: int }
 type Holder = .{ mut cells: [^mut]Cell }
 ^mut fn hold(^mut cell: Cell) -> new(^mut cell) Holder {
-    Holder.{ cells: [^mut cell] }
+    Holder.{ mut cells: [^mut cell] }
 }
 fn edit() -> int {
-    let mut cell = Cell.{ value: 2 }
+    let mut cell = Cell.{ var value: 2 }
     let mut moved = {
         let mut original = hold(^mut cell)
         if len(ref original.cells) > 0 { original.cells[0].value += 1 }
@@ -2231,16 +2231,16 @@ fn edit() -> int {
 type Pair = .{ mut first: Cell, mut second: Cell }
 mut fn edit(mut a: Cell, mut b: Cell) -> () { a.count += 1; b.count += 1 }
 fn update() -> () {
-    let mut pair = Pair.{ first: Cell.{ count: 1 }, second: Cell.{ count: 2 } }
+    let mut pair = Pair.{ mut first: Cell.{ var count: 1 }, mut second: Cell.{ var count: 2 } }
     edit(mut pair.first, mut pair.second)
 }
 
 -- @case a_writable_member_can_coexist_with_its_readonly_alias compile-pass
 type Pair = .{ ref read: Cell, ^mut write: Cell }
 fn update() -> int {
-    let mut cell = Cell.{ count: 41 }
+    let mut cell = Cell.{ var count: 41 }
     cell.count += 1
-    let mut pair = Pair.{ read: ref cell, write: ^mut cell }
+    let mut pair = Pair.{ ref read: ref cell, ^mut write: ^mut cell }
     pair.write.count += 1
     pair.read.count
 }
@@ -2248,9 +2248,9 @@ fn update() -> int {
 -- @case a_readonly_member_cannot_use_its_sibling_writer compile-fail E0520
 type Pair = .{ ref read: Cell, ^mut write: Cell }
 fn update() -> int {
-    let mut cell = Cell.{ count: 40 }
+    let mut cell = Cell.{ var count: 40 }
     cell.count += 1
-    let mut pair = Pair.{ read: ref cell, write: ^mut cell }
+    let mut pair = Pair.{ ref read: ref cell, ^mut write: ^mut cell }
     pair.write.count += 1
     pair.read.count += 1
     -- ^ E0520
@@ -2288,8 +2288,8 @@ mut fn change(mut frame: Frame) -> () {
 -- @case a_new_wrapper_cannot_freeze_an_existing_writer compile-fail E0535
 type Shelf = .{ ^mut item: Cell }
 fn observe() -> int {
-    let mut state = Cell.{ count: 41 }
-    let snapshot = Shelf.{ item: ^mut state }
+    let mut state = Cell.{ var count: 41 }
+    let snapshot = Shelf.{ ^mut item: ^mut state }
     -- ^ E0535
     state.count += 1
     snapshot.item.count
@@ -2298,8 +2298,8 @@ fn observe() -> int {
 -- @case a_new_wrapper_cannot_freeze_an_existing_ref compile-fail E0535
 type Shelf = .{ ref item: Cell }
 fn observe() -> int {
-    let mut state = Cell.{ count: 41 }
-    let snapshot = Shelf.{ item: ref state }
+    let mut state = Cell.{ var count: 41 }
+    let snapshot = Shelf.{ ref item: ref state }
     -- ^ E0535
     state.count += 1
     snapshot.item.count
@@ -2309,19 +2309,19 @@ fn observe() -> int {
 type Shelf = .{ ^mut item: Cell }
 fn read(shelf: Shelf) -> int { shelf.item.count }
 fn observe() -> int {
-    let mut state = Cell.{ count: 41 }
+    let mut state = Cell.{ var count: 41 }
     state.count += 1
-    read(Shelf.{ item: ^mut state })
+    read(Shelf.{ ^mut item: ^mut state })
     -- ^ E0535
 }
 
 -- @case a_plain_reassignment_cannot_freeze_a_nested_writer compile-fail E0535
 type Shelf = .{ ^mut item: Cell }
 fn observe() -> int {
-    var saved = Shelf.{ item: ^mut Cell.{ count: 0 } }
-    let mut state = Cell.{ count: 41 }
+    var saved = Shelf.{ ^mut item: ^mut Cell.{ var count: 0 } }
+    let mut state = Cell.{ var count: 41 }
     state.count += 1
-    saved = Shelf.{ item: ^mut state }
+    saved = Shelf.{ ^mut item: ^mut state }
     -- ^ E0535
     saved.item.count
 }
@@ -2329,11 +2329,11 @@ fn observe() -> int {
 -- @case freezing_a_promoted_block_observes_prior_member_replacement compile-fail E0535
 type Shelf = .{ var ^mut item: Cell }
 fn observe() -> int {
-    let mut state = Cell.{ count: 41 }
+    let mut state = Cell.{ var count: 41 }
     state.count += 1
     let snapshot: Shelf = {
     -- ^ E0535
-        let mut shelf = Shelf.{ item: ^mut Cell.{ count: 0 } }
+        let mut shelf = Shelf.{ var ^mut item: ^mut Cell.{ var count: 0 } }
         shelf.item = ^mut state
         shelf
     }
@@ -2343,7 +2343,7 @@ fn observe() -> int {
 -- @case a_snapshot_can_freeze_a_completely_new_graph compile-pass
 type Pair = .{ ^mut first: Cell, mut second: Cell }
 fn observe() -> int {
-    let snapshot = Pair.{ first: ^mut Cell.{ count: 20 }, second: Cell.{ count: 22 } }
+    let snapshot = Pair.{ ^mut first: ^mut Cell.{ var count: 20 }, mut second: Cell.{ var count: 22 } }
     snapshot.first.count + snapshot.second.count
 }
 
@@ -2354,9 +2354,9 @@ fn freeze(new input: Shelf) -> new Out {
     Out::Frozen(input)
 }
 fn observe() -> int {
-    let mut live = Cell.{ count: 1 }
+    let mut live = Cell.{ var count: 1 }
     live.count += 1
-    let _ = freeze(Shelf.{ item: ^mut live })
+    let _ = freeze(Shelf.{ ^mut item: ^mut live })
     -- ^ E0535
     live.count += 8
     live.count
@@ -2375,13 +2375,13 @@ type Shelf = .{ ref item: Cell }
 type Out { Frozen(Shelf) }
 fn freeze(new source: Shelf) -> new Out { Out::Frozen(source) }
 ref fn apply(action: fn(new Shelf) -> new Out, ref live: Cell) -> int {
-    match action(Shelf.{ item: ref live }) {
+    match action(Shelf.{ ref item: ref live }) {
     -- ^ E0535
         Out::Frozen(_) -> 0
     }
 }
 fn observe() -> int {
-    let mut live = Cell.{ count: 1 }
+    let mut live = Cell.{ var count: 1 }
     live.count += 1
     let _ = apply(freeze, ref live)
     live.count += 8
@@ -2393,7 +2393,7 @@ type Shelf = .{ ^mut item: Cell }
 type Out { Frozen(Shelf) }
 fn freeze(new source: Shelf) -> new Out { Out::Frozen(source) }
 fn apply(action: fn(new Shelf) -> new Out) -> new Out {
-    action(Shelf.{ item: ^mut Cell.{ count: 42 } })
+    action(Shelf.{ ^mut item: ^mut Cell.{ var count: 42 } })
 }
 fn observe() -> int {
     let Out::Frozen(s) = apply(freeze)
@@ -2404,13 +2404,13 @@ fn observe() -> int {
 type Shelf = .{ var ^mut item: Cell }
 type Out { Frozen(Shelf) }
 fn freeze(new input: Shelf, replace: bool) -> new Out {
-    if replace { input.item = ^mut Cell.{ count: 7 } }
+    if replace { input.item = ^mut Cell.{ var count: 7 } }
     Out::Frozen(input)
 }
 fn observe(replace: bool) -> int {
-    let mut live = Cell.{ count: 1 }
+    let mut live = Cell.{ var count: 1 }
     live.count += 1
-    let _ = freeze(Shelf.{ item: ^mut live }, replace)
+    let _ = freeze(Shelf.{ var ^mut item: ^mut live }, replace)
     -- ^ E0535
     live.count += 8
     live.count
@@ -2418,7 +2418,7 @@ fn observe(replace: bool) -> int {
 
 -- @case a_frozen_subgraph_cannot_be_received_as_mutable compile-fail E0520
 fn change() -> int {
-    let snapshot = .{ item: Cell.{ count: 41 } }
+    let snapshot = .{ item: Cell.{ var count: 41 } }
     let mut item = snapshot.item
     -- ^ E0520
     item.count += 1
@@ -2427,7 +2427,7 @@ fn change() -> int {
 
 -- @case a_member_reached_through_a_ref_cannot_be_received_as_mutable compile-fail E0520
 fn change() -> int {
-    let mut frame = .{ var calls: 0, mut item: Cell.{ count: 40 } }
+    let mut frame = .{ var calls: 0, mut item: Cell.{ var count: 40 } }
     frame.calls += 1
     let ref view = ref frame
     let mut item = view.item
@@ -2439,11 +2439,11 @@ fn change() -> int {
 -- @case reassigning_a_shared_container_keeps_nested_refs_readonly compile-fail E0520
 type Holder = .{ ref observed: Cell, ^mut writable: Cell }
 fn change() -> int {
-    let mut state = Cell.{ count: 40 }
+    let mut state = Cell.{ var count: 40 }
     state.count += 1
-    let mut first = Holder.{ observed: ref state, writable: ^mut state }
+    let mut first = Holder.{ ref observed: ref state, ^mut writable: ^mut state }
     first.writable.count += 1
-    let mut next = Holder.{ observed: ref state, writable: ^mut state }
+    let mut next = Holder.{ ref observed: ref state, ^mut writable: ^mut state }
     next.writable.count += 1
     var ^mut saved = ^mut first
     saved = ^mut next
@@ -2472,15 +2472,15 @@ mut fn replace(mut shelf: Shelf, mut value: Cell) -> () {
 -- @case a_fixed_shared_member_cannot_be_replaced compile-fail E0520
 type Shelf = .{ ^mut item: Cell }
 fn update() -> () {
-    let mut shelf = Shelf.{ item: ^mut Cell.{ count: 40 } }
+    let mut shelf = Shelf.{ ^mut item: ^mut Cell.{ var count: 40 } }
     shelf.item.count += 1
-    shelf.item = ^mut Cell.{ count: 42 }
+    shelf.item = ^mut Cell.{ var count: 42 }
     -- ^ E0520
 }
 
 -- @case a_shared_marker_requires_a_shared_binding compile-fail E0527
 fn inspect() -> int {
-    let mut state = Cell.{ count: 41 }
+    let mut state = Cell.{ var count: 41 }
     state.count += 1
     let ref view = ^mut state
     -- ^ E0527
@@ -2489,8 +2489,8 @@ fn inspect() -> int {
 
 -- @case a_ref_view_cannot_anchor_a_variable_slot compile-fail E0531
 fn inspect() -> int {
-    var slot = Cell.{ count: 41 }
-    slot = Cell.{ count: 42 }
+    var slot = Cell.{ var count: 41 }
+    slot = Cell.{ var count: 42 }
     let ref view = ref slot
     -- ^ E0531
     view.count
@@ -2498,8 +2498,8 @@ fn inspect() -> int {
 
 -- @case a_ref_view_can_anchor_a_pinned_copy_of_a_variable_value compile-pass
 fn inspect() -> int {
-    var slot = Cell.{ count: 41 }
-    slot = Cell.{ count: 42 }
+    var slot = Cell.{ var count: 41 }
+    slot = Cell.{ var count: 42 }
     let pinned = slot
     let ref view = ref pinned
     view.count
@@ -2507,32 +2507,32 @@ fn inspect() -> int {
 
 -- @case a_ref_marker_cannot_anchor_a_fresh_temporary compile-fail E0543
 fn inspect() -> int {
-    let ref view = ref Cell.{ count: 42 }
+    let ref view = ref Cell.{ var count: 42 }
     -- ^ E0543
     view.count
 }
 
 -- @case a_ref_view_can_anchor_an_element_of_a_pinned_container compile-pass
 fn inspect() -> int {
-    let mut cells = [Cell.{ count: 40 }]
+    let mut cells = [Cell.{ var count: 40 }]
     let ref view = cells[0]
     let count = view.count
-    Array::push(mut cells, Cell.{ count: 2 })
+    Array::push(mut cells, Cell.{ var count: 2 })
     count + cells[1].count
 }
 
 -- @case a_ref_binding_can_anchor_a_composite_with_a_live_ref compile-pass
 type Holder = .{ ref item: Cell }
 fn inspect() -> int {
-    let mut state = Cell.{ count: 41 }
-    let ref view = Holder.{ item: ref state }
+    let mut state = Cell.{ var count: 41 }
+    let ref view = Holder.{ ref item: ref state }
     state.count += 1
     view.item.count
 }
 
 -- @case ref_slot_replacement_requires_a_ref_expression compile-fail E0357
 fn inspect() -> int {
-    let snapshot = Cell.{ count: 42 }
+    let snapshot = Cell.{ var count: 42 }
     var ref view = snapshot
     view = snapshot
     -- ^ E0357
@@ -2541,11 +2541,11 @@ fn inspect() -> int {
 
 -- @case ref_slot_replacement_requires_an_enclosing_source_scope compile-fail E0604
 fn inspect() -> int {
-    let mut persistent = Cell.{ count: 1 }
+    let mut persistent = Cell.{ var count: 1 }
     persistent.count += 1
     var ref view = persistent
     {
-        let mut local = Cell.{ count: 40 }
+        let mut local = Cell.{ var count: 40 }
         local.count += 1
         view = ref local
         -- ^ E0604
@@ -2555,11 +2555,11 @@ fn inspect() -> int {
 
 -- @case a_block_result_keeps_its_ref_source_scope compile-fail E0604
 fn inspect() -> int {
-    let persistent = Cell.{ count: 1 }
+    let persistent = Cell.{ var count: 1 }
     var ref view = persistent
     view = {
     -- ^ E0604
-        let mut local = .{ var changes: 0, mut item: Cell.{ count: 41 } }
+        let mut local = .{ var changes: 0, mut item: Cell.{ var count: 41 } }
         local.changes += 1
         ref local.item
     }
@@ -2568,9 +2568,9 @@ fn inspect() -> int {
 
 -- @case ref_slot_can_receive_an_enclosing_source_from_a_nested_block compile-pass
 fn inspect() -> int {
-    let initial = Cell.{ count: 1 }
+    let initial = Cell.{ var count: 1 }
     let persistent = {
-        let short = Cell.{ count: 42 }
+        let short = Cell.{ var count: 42 }
         short
     }
     var ref view = initial
@@ -2587,9 +2587,9 @@ type Shelf = .{ var ^mut item: Cell }
 
 -- @case replacing_a_shared_slot_requires_acknowledgment compile-fail E0510
 fn replace() -> int {
-    let mut old = Cell.{ count: 1 }
+    let mut old = Cell.{ var count: 1 }
     old.count += 1
-    let mut value = Cell.{ count: 40 }
+    let mut value = Cell.{ var count: 40 }
     value.count += 1
     let ^mut writer = ^mut value
     var ^mut saved = ^mut old
@@ -2624,7 +2624,7 @@ type Shelf = .{ var ^mut item: Cell }
 -- @case unknown_index_cannot_prove_separation compile-fail E0523
 mut fn edit(mut a: Cell, mut b: Cell) -> () { a.count += 1; b.count += 1 }
 fn update(index: int) -> () {
-    let mut cells: [mut]Cell = [Cell.{ count: 1 }, Cell.{ count: 2 }]
+    let mut cells: [mut]Cell = [Cell.{ var count: 1 }, Cell.{ var count: 2 }]
     if 0 <= index && index < len(ref cells) {
         edit(mut cells[0], mut cells[index])
         -- ^ E0523
@@ -2672,8 +2672,8 @@ mut fn store(ref source: Cell, mut readers: [ref]Cell, mut entries: [str: ref Ce
 -- @case replacing_a_reference_slot_removes_its_old_origin compile-pass
 mut fn copy(mut target: Cell, ref source: Cell) -> () { target.count = source.count }
 fn update() -> () {
-    let mut previous = Cell.{ count: 1 }
-    let mut current = Cell.{ count: 2 }
+    let mut previous = Cell.{ var count: 1 }
+    let mut current = Cell.{ var count: 2 }
     var ref reader = ref previous
     reader = ref current
     copy(mut previous, ref reader)
@@ -2690,8 +2690,8 @@ mut fn edit(mut left: Cell, mut right: Cell) -> () {
     right.count += 1
 }
 fn update(swap: bool) -> () {
-    let mut first = Cell.{ count: 1 }
-    let mut second = Cell.{ count: 2 }
+    let mut first = Cell.{ var count: 1 }
+    let mut second = Cell.{ var count: 2 }
     var ^mut left = first
     var ^mut right = second
     if swap {
@@ -2708,8 +2708,8 @@ mut fn edit(mut left: Node, mut right: Node) -> () {
     right.count += 1
 }
 fn update() -> () {
-    let mut first = Node::(.{ count: 20, next: None })
-    let mut second = Node::(.{ count: 22, next: None })
+    let mut first = Node::(.{ var count: 20, var ^mut next: None })
+    let mut second = Node::(.{ var count: 22, var ^mut next: None })
     first.next = ^mut Some(^mut second)
     second.next = ^mut Some(^mut first)
     edit(mut first, mut second)
@@ -2717,7 +2717,7 @@ fn update() -> () {
 }
 
 -- @case factory_writes_to_a_later_instance_are_local compile-pass
-fn make() -> new Cell { Cell.{ count: 1 } }
+fn make() -> new Cell { Cell.{ var count: 1 } }
 fn edit(new original: Cell) -> int {
     let mut fresh = make()
     fresh.count += 1
@@ -2726,7 +2726,7 @@ fn edit(new original: Cell) -> int {
 fn run() -> int { edit(make()) }
 
 -- @case factory_writes_to_a_later_instance_compiles compile-pass
-fn make() -> new Cell { Cell.{ count: 1 } }
+fn make() -> new Cell { Cell.{ var count: 1 } }
 fn edit(new original: Cell) -> int {
     let mut fresh = make()
     fresh.count += 1
@@ -2737,8 +2737,8 @@ fn run() -> int { edit(make()) }
 -- @case while_backedge_can_make_arguments_overlap compile-fail E0524
 mut fn copy(mut target: Cell, ref reader: Cell) -> () { target.count = reader.count }
 fn update(again: bool) -> int {
-    let mut target = Cell.{ count: 0 }
-    let other = Cell.{ count: 1 }
+    let mut target = Cell.{ var count: 0 }
+    let other = Cell.{ var count: 1 }
     var ref reader = other
     recur @diverge {
         if again {
@@ -2754,8 +2754,8 @@ fn update(again: bool) -> int {
 -- @case for_continue_carries_aliases_to_the_next_iteration compile-fail E0524
 mut fn copy(mut target: Cell, ref reader: Cell) -> () { target.count = reader.count }
 fn update() -> int {
-    let mut target = Cell.{ count: 0 }
-    let other = Cell.{ count: 1 }
+    let mut target = Cell.{ var count: 0 }
+    let other = Cell.{ var count: 1 }
     var ref reader = other
     recur 0..4 as i..end {
         if i < end {
@@ -2771,8 +2771,8 @@ fn update() -> int {
 -- @case a_single_iteration_for_does_not_revisit_the_body compile-pass
 mut fn copy(mut target: Cell, ref reader: Cell) -> () { target.count = reader.count }
 fn update() -> int {
-    let mut target = Cell.{ count: 0 }
-    let other = Cell.{ count: 1 }
+    let mut target = Cell.{ var count: 0 }
+    let other = Cell.{ var count: 1 }
     var ref reader = other
     recur 0..1 as i..end {
         if i < end {
@@ -2787,8 +2787,8 @@ fn update() -> int {
 -- @case loop_aliases_can_take_multiple_iterations_to_reach_the_call compile-fail E0524
 mut fn copy(mut target: Cell, ref reader: Cell) -> () { target.count = reader.count }
 fn update(again: bool) -> int {
-    let mut target = Cell.{ count: 0 }
-    let mut other = Cell.{ count: 0 }
+    let mut target = Cell.{ var count: 0 }
+    let mut other = Cell.{ var count: 0 }
     other.count += 1
     var ^mut reader = other
     var ^mut queued = other
@@ -2826,8 +2826,8 @@ mut fn add(mut left: Cell, mut right: Cell) -> () {
     right.count += 1
 }
 fn update(again: bool, swap: bool) -> () {
-    let mut first = Cell.{ count: 1 }
-    let mut second = Cell.{ count: 2 }
+    let mut first = Cell.{ var count: 1 }
+    let mut second = Cell.{ var count: 2 }
     var ^mut left = first
     var ^mut right = second
     recur @diverge {
@@ -2853,13 +2853,13 @@ mut fn copy(mut target: Node, ref reader: Node) -> () {
     target.value = reader.value
 }
 fn run(count: int) -> int {
-    let mut tail = Node::(.{ value: 4, next: None })
-    let mut initial = Node::(.{ value: 7, next: Some(^mut tail) })
+    let mut tail = Node::(.{ var value: 4, var ^mut next: None })
+    let mut initial = Node::(.{ var value: 7, var ^mut next: Some(^mut tail) })
     initial.value += 1
     var ^mut head = initial
     recur 0..count as i..end {
         if i < end {
-            let mut node = Node::(.{ value: i, next: Some(^mut head) })
+            let mut node = Node::(.{ var value: i, var ^mut next: Some(^mut head) })
             node.value += 1
             head = ^mut node
             recur((i + 1)..end)
@@ -2889,7 +2889,7 @@ fn count(new source: Shelf) -> new Out { Out::Count(source.item.count) }
 ref fn visit(node: Node, ref live: Cell) -> int {
     match node.next {
         Some(tail) -> visit(tail, ref live)
-        None -> match node.action(Shelf.{ item: ref live }) {
+        None -> match node.action(Shelf.{ ref item: live }) {
         -- ^ E0535
             Out::Frozen(_) -> 0
             Out::Count(n) -> n
@@ -2897,7 +2897,7 @@ ref fn visit(node: Node, ref live: Cell) -> int {
     }
 }
 fn observe() -> () {
-    let mut live = Cell.{ count: 1 }
+    let mut live = Cell.{ var count: 1 }
     live.count += 1
     let head = Node::(.{ action: count, next: Some(Node::(.{ action: freeze, next: None })) })
     let _ = visit(head, ref live)
@@ -2910,14 +2910,14 @@ type Node(.{ ^mut value: Cell, mut next: ?Node })
 type Out { Frozen(Node) }
 fn freeze(new source: Node) -> new Out { Out::Frozen(source) }
 ^mut fn build(^mut live: Cell, depth: int) -> new(^mut live) Node {
-    if depth == 0 { Node::(.{ value: ^mut live, next: None }) }
+    if depth == 0 { Node::(.{ ^mut value: live, mut next: None }) }
     else {
-        let outer = Cell.{ count: 5 }
-        Node::(.{ value: ^mut Cell.{ count: outer.count }, next: Some(build(^mut live, depth - 1)) })
+        let outer = Cell.{ var count: 5 }
+        Node::(.{ ^mut value: Cell.{ var count: outer.count }, mut next: Some(build(^mut live, depth - 1)) })
     }
 }
 fn observe() -> () {
-    let mut live = Cell.{ count: 1 }
+    let mut live = Cell.{ var count: 1 }
     live.count += 1
     let _ = freeze(build(^mut live, 1))
     -- ^ E0535
@@ -2935,7 +2935,7 @@ fn apply(action: fn(Node) -> int, node: Node, depth: int) -> int {
     if depth == 0 { action(node) } else { apply(action, Node::(.{ action: count, next: Some(node) }), depth - 1) }
 }
 fn dispatch(node: Node) -> int {
-    let _ = node.action(Shelf.{ item: ^mut Cell.{ count: 1 } })
+    let _ = node.action(Shelf.{ ^mut item: Cell.{ var count: 1 } })
     1
 }
 fn run() -> int {
@@ -2948,13 +2948,13 @@ type Out { Frozen(Shelf); Count(int) }
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
 fn run(flag: bool, index: int) -> int {
-    let mut live = Cell.{ count: 1 }
+    let mut live = Cell.{ var count: 1 }
     live.count += 1
     let mut actions = [count]
     if flag { Array::push(mut actions, freeze) }
     Array::push(mut actions, count)
     if 0 <= index && index < len(ref actions) {
-        let _ = actions[index](Shelf.{ item: ^mut live })
+        let _ = actions[index](Shelf.{ ^mut item: ^mut live })
         -- ^ E0535
     }
     live.count += 8
@@ -2967,15 +2967,15 @@ type Out { Frozen(Shelf); Count(int) }
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
 fn run() -> int {
-    let mut live = Cell.{ count: 1 }
+    let mut live = Cell.{ var count: 1 }
     live.count += 1
     let mut actions = [count]
     Array::push(mut actions, freeze)
     Array::push(mut actions, count)
-    let _ = actions[0](Shelf.{ item: ^mut live })
-    let _ = actions[2](Shelf.{ item: ^mut live })
+    let _ = actions[0](Shelf.{ ^mut item: ^mut live })
+    let _ = actions[2](Shelf.{ ^mut item: ^mut live })
     actions[1] = count
-    let _ = actions[1](Shelf.{ item: ^mut live })
+    let _ = actions[1](Shelf.{ ^mut item: ^mut live })
     live.count += 8
     live.count
 }
@@ -2986,13 +2986,13 @@ type Out { Frozen(Shelf); Count(int) }
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
 fn run(index: int) -> int {
-    let mut live = Cell.{ count: 1 }
+    let mut live = Cell.{ var count: 1 }
     live.count += 1
     let actions = [count, freeze]
     if 0 <= index && index <= len(actions) {
         let selected = actions[index..]
         if len(selected) > 0 {
-            let _ = selected[0](Shelf.{ item: ^mut live })
+            let _ = selected[0](Shelf.{ ^mut item: ^mut live })
             -- ^ E0535
         }
     }
@@ -3006,10 +3006,10 @@ type Out { Frozen(Shelf); Count(int) }
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
 fn run() -> int {
-    let mut live = Cell.{ count: 1 }
+    let mut live = Cell.{ var count: 1 }
     live.count += 1
     let [_, ..tail] = [count, freeze] else { return 0 }
-    let _ = tail[0](Shelf.{ item: ^mut live })
+    let _ = tail[0](Shelf.{ ^mut item: ^mut live })
     -- ^ E0535
     live.count += 8
     live.count
@@ -3021,13 +3021,13 @@ type Out { Frozen(Shelf); Count(int) }
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
 fn run() -> int {
-    let mut live = Cell.{ count: 1 }
+    let mut live = Cell.{ var count: 1 }
     live.count += 1
     let actions = [count, freeze]
     match actions?[1..] {
         Some(tail) -> {
             if len(tail) > 0 {
-                let _ = tail[0](Shelf.{ item: ^mut live })
+                let _ = tail[0](Shelf.{ ^mut item: ^mut live })
                 -- ^ E0535
             }
         }
@@ -3043,13 +3043,13 @@ type Out { Frozen(Shelf); Count(int) }
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
 fn run() -> int {
-    let mut live = Cell.{ count: 1 }
+    let mut live = Cell.{ var count: 1 }
     live.count += 1
     let actions = [freeze, count, freeze]
     let selected = actions[1..2]
     let [_, ..middle, _] = actions else { return 0 }
-    let _ = selected[0](Shelf.{ item: ^mut live })
-    let _ = middle[0](Shelf.{ item: ^mut live })
+    let _ = selected[0](Shelf.{ ^mut item: ^mut live })
+    let _ = middle[0](Shelf.{ ^mut item: ^mut live })
     live.count += 8
     live.count
 }
@@ -3061,7 +3061,7 @@ fn copy(values: []int) -> new []int { values[..] }
 use std/testing::assert
 type Cell = .{ var count: int }
 fn run() -> () {
-    let mut cell = Cell.{ count: 1 }
+    let mut cell = Cell.{ var count: 1 }
     let ^mut shared = cell
     let mut holder = .{ ^mut cb: \-> { shared.count += 1; shared.count } }
     assert(holder.cb() == 2)
@@ -3073,7 +3073,7 @@ fn run() -> () {
 type Cell = .{ var count: int }
 fn count() -> int { 42 }
 fn run() -> int {
-    let fixed = Cell.{ count: count() }
+    let fixed = Cell.{ var count: count() }
     let mut holder = .{ read: \-> fixed.count, var other: 0 }
     holder.other = 1
     let copy = clone(ref holder)
@@ -3090,8 +3090,8 @@ fn idle() -> new Step { \-> 0 }
     \-> { cell.count += 1; cell.count }
 }
 fn run() -> () {
-    let mut cell = Cell.{ count: 1 }
-    let mut holder = Holder.{ step: ^mut idle() }
+    let mut cell = Cell.{ var count: 1 }
+    let mut holder = Holder.{ var ^mut step: idle() }
     holder.step = ^mut increment(^mut cell)
     assert(holder.step() == 2)
     let _ = clone(ref holder)
@@ -3117,8 +3117,8 @@ ref fn duplicate(ref holder: Holder) -> new Holder { clone(ref holder) }
     \-> { cell.count += 1; cell.count }
 }
 fn run() -> int {
-    let mut cell = Cell.{ count: 1 }
-    let mut holder = Holder.{ step: ^mut increment(^mut cell) }
+    let mut cell = Cell.{ var count: 1 }
+    let mut holder = Holder.{ ^mut step: increment(^mut cell) }
     let observed = holder.step()
     let _ = duplicate(ref holder)
     -- ^ E0530
@@ -3128,7 +3128,7 @@ fn run() -> int {
 -- @case clone_rejects_a_named_local_callables_live_capture compile-fail E0530
 type Counter = .{ var count: int }
 fn run() -> int {
-    let mut cell = Counter.{ count: 40 }
+    let mut cell = Counter.{ var count: 40 }
     let ref view = cell
     let holder = .{ var tag: 0, cb: step }
     let copy = clone(ref holder)
@@ -3155,10 +3155,10 @@ type Shelf = .{ ^mut item: Cell }
 type Out { Frozen(Shelf) }
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 fn run() -> int {
-    let mut live = Cell.{ count: 1 }
+    let mut live = Cell.{ var count: 1 }
     live.count += 1
     let copy = clone([freeze])
-    let _ = copy[0](Shelf.{ item: ^mut live })
+    let _ = copy[0](Shelf.{ ^mut item: live })
     -- ^ E0535
     live.count
 }
@@ -3172,11 +3172,11 @@ fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 fn duplicate(actions: []Action) -> new []Action { clone(actions) }
 fn twice(actions: []Action) -> new []Action { duplicate(duplicate(actions)) }
 fn run() -> int {
-    let mut live = Cell.{ count: 1 }
+    let mut live = Cell.{ var count: 1 }
     live.count += 1
     let copy = twice([freeze])
     if len(copy) > 0 {
-        let _ = copy[0](Shelf.{ item: ^mut live })
+        let _ = copy[0](Shelf.{ ^mut item: live })
         -- ^ E0535
     }
     live.count
@@ -3188,14 +3188,14 @@ type Out { Frozen(Shelf); Count(int) }
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
 fn run() -> int {
-    let mut live = Cell.{ count: 1 }
+    let mut live = Cell.{ var count: 1 }
     live.count += 1
     var mut actions = [count]
     let ^mut append = \-> Array::push(mut actions, freeze)
     actions = [count, count]
     append()
     if len(ref actions) > 2 {
-        let _ = actions[2](Shelf.{ item: ^mut live })
+        let _ = actions[2](Shelf.{ ^mut item: ^mut live })
         -- ^ E0535
     }
     live.count += 8
@@ -3208,7 +3208,7 @@ type Out { Frozen(Shelf); Count(int) }
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
 fn run() -> int {
-    let mut live = Cell.{ count: 1 }
+    let mut live = Cell.{ var count: 1 }
     live.count += 1
     var action = count
     let mut actions = [count]
@@ -3216,7 +3216,7 @@ fn run() -> int {
     action = freeze
     append()
     if len(ref actions) > 1 {
-        let _ = actions[1](Shelf.{ item: ^mut live })
+        let _ = actions[1](Shelf.{ ^mut item: ^mut live })
         -- ^ E0535
     }
     live.count += 8
@@ -3231,12 +3231,12 @@ type Holder = .{ mut actions: []Action }
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
 fn run() -> int {
-    let mut live = Cell.{ count: 1 }
+    let mut live = Cell.{ var count: 1 }
     live.count += 1
-    let mut holder = Holder.{ actions: [count] }
+    let mut holder = Holder.{ mut actions: [count] }
     append()
     if len(ref holder.actions) > 1 {
-        let _ = holder.actions[1](Shelf.{ item: ^mut live })
+        let _ = holder.actions[1](Shelf.{ ^mut item: ^mut live })
         -- ^ E0535
     }
     live.count += 8
@@ -3256,13 +3256,13 @@ fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
     \-> Array::push(mut actions, freeze)
 }
 fn run() -> int {
-    let mut live = Cell.{ count: 1 }
+    let mut live = Cell.{ var count: 1 }
     live.count += 1
     let mut actions = [count]
     let ^mut append = appender(^mut actions)
     append()
     if len(ref actions) > 1 {
-        let _ = actions[1](Shelf.{ item: ^mut live })
+        let _ = actions[1](Shelf.{ ^mut item: ^mut live })
         -- ^ E0535
     }
     live.count += 8
@@ -3289,7 +3289,7 @@ fn bad() -> () {
 
 -- @case sum_variant_with_ref_clamps_mut_access compile-fail E0520
 fn bad() -> () {
-    let mut c = Cell.{ count: 1 }
+    let mut c = Cell.{ var count: 1 }
     c.count += 1
     let mut opt = Some(ref c)
     match mut opt {
@@ -3302,7 +3302,7 @@ fn bad() -> () {
 -- @case wrap_with_ref_of_fresh_record_triggers_e0543 compile-fail E0543
 type User(.{ var id: int })
 fn bad() -> int {
-    let ref u = User::(ref .{ id: 1 })
+    let ref u = User::(ref .{ var id: 1 })
     -- ^ E0543
     u.id
 }
@@ -3542,7 +3542,7 @@ type(sub) Bad(.{ k: Ctl<fn() -> ()> })
 sub Fs {
     pub linear type(sub) File(.{ path: str, var written: int })
     pub fn open(p: str) -> new !<File, str> {
-        Ok(File::(.{ path: p, written: 0 }))
+        Ok(File::(.{ path: p, var written: 0 }))
     }
     pub ref fn path(ref f: File) -> str { f._.path }
     pub mut fn write(mut f: File, n: int) -> () {
@@ -3559,11 +3559,11 @@ sub Net {
     pub type Connected
     pub linear type(sub) Conn<S>(.{ id: int, var sent: int })
     pub fn create(conn_id: int) -> Conn<Disconnected> {
-        Conn::(.{ id: conn_id, sent: 0 })
+        Conn::(.{ id: conn_id, var sent: 0 })
     }
     pub fn connect(c: Conn<Disconnected>) -> Conn<Connected> {
         let Conn::(.{ id: conn_id, sent }) = c
-        Conn::(.{ id: conn_id, sent })
+        Conn::(.{ id: conn_id, var sent })
     }
     pub ref fn id(ref c: Conn<Connected>) -> int { c._.id }
     pub mut fn send(mut c: Conn<Connected>, n: int) -> () {
@@ -3910,7 +3910,7 @@ fn bad() -> () {
 
 -- @case array_push_mut_element_rejects_existing_writer compile-fail E0510
 fn bad() -> () {
-    let mut b = Cell.{ count: 1 }
+    let mut b = Cell.{ var count: 1 }
     let mut arr: [mut]Cell = []
     Array::push(mut arr, mut b)
     --                   ^ E0510
@@ -3920,7 +3920,7 @@ fn bad() -> () {
 
 -- @case array_slice_mut_elements_rejected compile-fail E0510
 fn bad() -> () {
-    let mut a: [mut]Cell = [Cell.{ count: 1 }]
+    let mut a: [mut]Cell = [Cell.{ var count: 1 }]
     let _ = a[0..1]
     --      ^ E0510
     a[0].count += 1
@@ -3935,7 +3935,7 @@ fn relay<@E>(via c: Cell, f: fn() @E -> ()) @E -> int {
     touch(ref c, f)
 }
 fn caller<@E>(f: fn() @E -> ()) @E -> int {
-    let mut c = Cell.{ count: 1 }
+    let mut c = Cell.{ var count: 1 }
     let ^mut s = c
     s.count += 1
     relay(^mut c, f)
@@ -3997,9 +3997,9 @@ mut fn interact(mut a: Body, mut b: Body) -> () {
 }
 fn main() -> () {
     let mut bodies: [mut]Body = [
-        Body.{ x: 1, vx: 0 },
-        Body.{ x: 5, vx: 0 },
-        Body.{ x: 12, vx: 0 },
+        Body.{ var x: 1, var vx: 0 },
+        Body.{ var x: 5, var vx: 0 },
+        Body.{ var x: 12, var vx: 0 },
     ]
     recur 0..len(ref bodies) as i {
         recur (i + 1)..len(ref bodies) as j {
@@ -4139,7 +4139,7 @@ fn run_with_ctl(flag: bool) -> Span {
 
 -- @case plain_let_return_omission_still_blocks_direct_mut_retarget compile-fail E0522
 type Wrap = .{ var tag: int, a: Cell }
-fn wrap(c: Cell) -> new Wrap { Wrap.{ tag: 0, a: c } }
+fn wrap(c: Cell) -> new Wrap { Wrap.{ var tag: 0, a: c } }
 fn bad(c: Cell) -> int {
     let mut w: .{ var tag: int, mut a: Cell } = wrap(c)
     --                                          ^ E0522
@@ -4205,7 +4205,7 @@ fn bad() -> int {
 -- @case global_constant_inside_new_return_blocks_retarget compile-fail E0522
 let global_items: []int = [1, 2, 3]
 type Holder = .{ var tag: int, items: []int }
-fn leak() -> new Holder { Holder.{ tag: 0, items: global_items } }
+fn leak() -> new Holder { Holder.{ var tag: 0, items: global_items } }
 fn bad() -> int {
     let mut h: .{ var tag: int, mut items: []int } = leak()
     --                                               ^ E0522
@@ -4267,11 +4267,11 @@ type Ledger = .{
     ref count: fn() &up(ref) -> int,
 }
 fn new_ledger() &env -> new Ledger {
-    let mut state = State.{ total: 0, entries: [] }
+    let mut state = State.{ var total: 0, mut entries: [] }
     Ledger.{
-        record: append_entry,
-        total: ref total,
-        count: ref count,
+        ^mut record: append_entry,
+        ref total: ref total,
+        ref count: ref count,
     }
 where
     type State = .{ var total: int, mut entries: []int }
@@ -4294,9 +4294,9 @@ fn main() -> () {
 -- @case where_function_readonly_capture_still_requires_writable_use compile-fail E0527
 type Obs = .{ ref total: fn() &up(ref) -> int }
 fn bad() -> new Obs {
-    let mut state = State.{ total: 0 }
+    let mut state = State.{ var total: 0 }
     --      ^ E0527
-    Obs.{ total: ref total }
+    Obs.{ ref total: ref total }
 where
     type State = .{ var total: int }
     ref fn total() &up(ref state) -> int { state.total }
@@ -4305,8 +4305,8 @@ where
 -- @case where_function_writer_capture_rejects_unshared_mut_field compile-fail E0510
 type Bad = .{ mut record: fn(int) &up -> () }
 fn bad() -> new Bad {
-    let mut state = State.{ total: 0 }
-    Bad.{ record: append_entry }
+    let mut state = State.{ var total: 0 }
+    Bad.{ mut record: append_entry }
     --            ^ E0510
 where
     type State = .{ var total: int }
@@ -4319,8 +4319,8 @@ type Ledger = .{
     ref total: fn() &up(ref) -> int,
 }
 fn new_ledger() &env -> new Ledger {
-    let mut state = State.{ total: 0 }
-    Ledger.{ record: append_entry, total: ref total }
+    let mut state = State.{ var total: 0 }
+    Ledger.{ ^mut record: append_entry, ref total: ref total }
 where
     type State = .{ var total: int }
     mut fn append_entry(delta: int) &up(mut state) -> () { state.total += delta }
@@ -4507,7 +4507,7 @@ fn bad(s: SpanRec) -> SpanRec {
 type Item = .{ var v: int }
 type Holder = .{ var items: []Item }
 fn bad(h: Holder) -> Holder {
-    let mut live = Item.{ v: 1 }
+    let mut live = Item.{ var v: 1 }
     let out = derive(h, d) {
         insert()
     where
@@ -4536,7 +4536,7 @@ fn bad(b: Box) -> Box {
 
 -- @case where_up_ref_forbids_mutation compile-fail E0520
 fn bad() -> int {
-    let mut st = Cell.{ count: 0 }
+    let mut st = Cell.{ var count: 0 }
     st.count += 1
     mutate()
     st.count
@@ -4562,7 +4562,7 @@ where
 
 -- @case where_up_plain_live_binding_requires_explicit_mode compile-fail E0510
 fn bad() -> int {
-    let mut st = Cell.{ count: 0 }
+    let mut st = Cell.{ var count: 0 }
     st.count += 1
     read()
 where
@@ -4572,7 +4572,7 @@ where
 
 -- @case where_up_overclaimed_shared_on_readonly_is_e0529 compile-fail E0529
 fn bad() -> int {
-    let mut st = Cell.{ count: 0 }
+    let mut st = Cell.{ var count: 0 }
     st.count += 1
     read()
 where
@@ -4582,7 +4582,7 @@ where
 
 -- @case where_up_overclaimed_mut_on_readonly_is_e0529 compile-fail E0529
 fn bad() -> int {
-    let mut st = Cell.{ count: 0 }
+    let mut st = Cell.{ var count: 0 }
     st.count += 1
     read()
 where
@@ -4592,7 +4592,7 @@ where
 
 -- @case where_up_overclaimed_shared_on_write_only_local_is_e0529 compile-fail E0529
 fn bad() -> int {
-    let mut st = Cell.{ count: 0 }
+    let mut st = Cell.{ var count: 0 }
     bump()
     st.count
 where
@@ -4612,7 +4612,7 @@ where
 
 -- @case where_up_mut_on_shared_outer_binding_is_e0510 compile-fail E0510
 fn bad() -> int {
-    let mut base = Cell.{ count: 1 }
+    let mut base = Cell.{ var count: 1 }
     let ^mut alias = base
     bump()
     alias.count
@@ -4624,7 +4624,7 @@ where
 -- @case where_up_mut_forbids_sharing_inside_body compile-fail E0528
 ^mut fn keep(^mut c: Cell) -> ^mut(c) Cell { c }
 fn bad() -> int {
-    let mut st = Cell.{ count: 1 }
+    let mut st = Cell.{ var count: 1 }
     let ^mut r = leak()
     r.count += 1
     r.count
@@ -4637,7 +4637,7 @@ where
 
 -- @case where_up_ref_forbids_sibling_writer_bypass compile-fail E0520
 fn bad() -> int {
-    let mut st = Cell.{ count: 0 }
+    let mut st = Cell.{ var count: 0 }
     writer()
     reader()
 where
@@ -4672,12 +4672,12 @@ type SealedMethods(.{
 })
 
 fn make_counter() &env -> new CounterHandle {
-    let mut state = Cell.{ count: 0 }
+    let mut state = Cell.{ var count: 0 }
     CounterHandle.{
         tag,
-        bump: ^mut bump,
-        read: ref read,
-        hook: \_delta -> (),
+        ^mut bump: ^mut bump,
+        ref read: ref read,
+        var hook: \_delta -> (),
     }
 where
     fn tag() -> str { "counter" }
@@ -4713,8 +4713,8 @@ type MutMethod = .{
     mut bump: fn(delta: int) &up -> (),
 }
 fn bad_mut_method() -> new MutMethod {
-    let mut state = Cell.{ count: 0 }
-    MutMethod.{ bump }
+    let mut state = Cell.{ var count: 0 }
+    MutMethod.{ mut bump }
     --          ^ E0510
 where
     mut fn bump(delta: int) &up(mut state) -> () { state.count += delta }
@@ -4746,10 +4746,10 @@ meta let _ = Meta::assert(check_pat<R3>())
 fn run_pair(a: fn() &up(mut) -> int, b: fn() &up(mut) -> int) -> int { a() + b() }
 mut fn run_shared(mut f: fn(int) &up(^mut) -> ()) -> () { f(1) }
 fn ok() -> int {
-    let mut x = Cell.{ count: 1 }
-    let mut y = Cell.{ count: 2 }
+    let mut x = Cell.{ var count: 1 }
+    let mut y = Cell.{ var count: 2 }
     let r = run_pair(\-> { x.count += 1; x.count }, \-> { y.count += 2; y.count })
-    let mut z = Cell.{ count: 3 }
+    let mut z = Cell.{ var count: 3 }
     let ^mut zs = z
     let mut g: fn(int) &up(^mut) -> () = \d -> { zs.count += d }
     run_shared(mut g)
@@ -4759,7 +4759,7 @@ fn ok() -> int {
 -- @case up_mut_rejects_overlapping_sibling_capture_e0523 compile-fail E0523
 fn run_pair(a: fn() &up(mut) -> int, b: fn() &up(mut) -> int) -> int { a() + b() }
 fn bad() -> int {
-    let mut x = Cell.{ count: 1 }
+    let mut x = Cell.{ var count: 1 }
     run_pair(\-> { x.count += 1; x.count }, \-> { x.count += 2; x.count })
     -- ^ E0523
 }
@@ -4799,10 +4799,10 @@ type Factory = .{
     ^mut make_from_local: fn() &up -> new []int,
 }
 fn ok_new_closures() -> new []int {
-    let mut seed = Cell.{ count: 1 }
+    let mut seed = Cell.{ var count: 1 }
     let mut f = Factory.{
         make: \-> [1, 2],
-        make_from_local: ^mut \-> {
+        ^mut make_from_local: ^mut \-> {
             seed.count += 1
             let mut out = [seed.count]
             Array::push(mut out, 0)
@@ -4850,7 +4850,7 @@ where
 -- @case anonymous_new_closure_rejects_leaked_live_ref_member compile-fail E0510
 type ViewBox = .{ ref xs: []int }
 fn bad_live_ref_in_new() -> () {
-    let f: fn(ref []int) -> new ViewBox = \ref xs -> ViewBox.{ xs: ref xs }
+    let f: fn(ref []int) -> new ViewBox = \ref xs -> ViewBox.{ ref xs: ref xs }
     --                                    ^ E0510
     let a = [1, 2]
     let _ = f(a)
@@ -4874,7 +4874,7 @@ fn bad() -> () {
 type Box = .{ var v: int }
 mut fn bad(mut xs: []Box |> (\a -> len(a) > 0)) -> int {
     let ref e = ref xs[0]
-    xs[0] = Box.{ v: 2 }
+    xs[0] = Box.{ var v: 2 }
     -- ^ E0537
     e.v
 }
@@ -4974,7 +4974,14 @@ mut fn bad(mut m: [str: mut []int]) -> () {
     }
 }
 
--- @case in_let_via_rejected_e0120 compile-fail E0120
+-- @case in_let_shared_rejected_e0120 compile-fail E0120
+mut fn bad(mut xs: [^mut][]int) -> () {
+    recur in(ref xs) as ^mut x {
+        Array::push(^mut x, 1)
+    }
+}
+
+-- @case in_let_via_non_writable_rejected_e0550 compile-fail E0550
 fn bad(via xs: []int) -> () {
     recur in(xs) as via x {
         let _ = x
@@ -5305,18 +5312,18 @@ meta let _ = Meta::assert(!Meta::is_writable(<(Box, int)>))
 
 fn make_counter() &env -> new Counter {
     var n = 0
-    Counter::(.{ next: \-> { n += 1; n } })
+    Counter::(.{ ^mut next: \-> { n += 1; n } })
 }
 
 ^mut fn make_holder(^mut b: Box) -> new(^mut b) Holder {
-    Holder::(.{ items: [^mut b] })
+    Holder::(.{ mut items: [^mut b] })
 }
 
 fn main() -> () {
     let mut c = make_counter()
     assert((c._.next)() == 1)
     assert((c._.next)() == 2)
-    let mut b = Box.{ n: 10 }
+    let mut b = Box.{ var n: 10 }
     let mut h = make_holder(^mut b)
     if len(ref h._.items) > 0 {
         h._.items[0].n += 5
@@ -5426,7 +5433,7 @@ fn bad(b: Box) -> new(b) [1]Box {
 type Box = .{ var n: int }
 fn wrap(b: Box) -> new [1]Box { [b] }
 fn bad() -> () {
-    let snap = Box.{ n: 1 }
+    let snap = Box.{ var n: 1 }
     let mut xs: [mut]Box = wrap(snap)
     xs[0].n += 1
 }
@@ -5500,7 +5507,7 @@ type Obs = fn() &up(ref) -> int
 ref fn call_obs(ref f: Obs) -> int { f() }
 
 fn main() -> () {
-    let mut s = Store::(.{ count: 1, comments: [Comment.{ body: "hi" }] })
+    let mut s = Store::(.{ var count: 1, comments: [Comment.{ body: "hi" }] })
     s._.count += 1
     let ref rs = s
     assert(len(rs._.comments) == 1)
@@ -5534,7 +5541,7 @@ fn main() -> () {
     assert((opt_arr |> Options::and_then(Array::first<int>)) == Some(7))
 
     -- [mut]Box: first/last give ref, pop/pop_front/remove yield detached new!
-    let mut mut_boxes: [mut]Box = [Box.{ n: 1 }, Box.{ n: 2 }, Box.{ n: 3 }]
+    let mut mut_boxes: [mut]Box = [Box.{ var n: 1 }, Box.{ var n: 2 }, Box.{ var n: 3 }]
     let first_n = match ref Array::first(ref mut_boxes) {
         Some(b) -> b.n
         None -> 0
@@ -5555,15 +5562,15 @@ fn main() -> () {
     assert(removed.n == 32 && len(ref mut_boxes) == 0)
 
     -- [^mut]Box: pop preserves ^mut sharing
-    let mut shared_b = Box.{ n: 5 }
+    let mut shared_b = Box.{ var n: 5 }
     let mut sh_boxes: [^mut]Box = [^mut shared_b]
     let Some(^mut sh_pop) = Array::pop(mut sh_boxes) else { panic("expected shared pop") }
     sh_pop.n += 4
     assert(shared_b.n == 9)
 
     -- Map::{remove, replace, pop_entry} on [str: mut Box] and [str: ^mut Box]
-    let mut m: [str: mut Box] = ["a": Box.{ n: 10 }, "b": Box.{ n: 20 }]
-    let Some(mut old_a) = Map::replace(mut m, "a", Box.{ n: 11 }) else { panic("expected replace") }
+    let mut m: [str: mut Box] = ["a": Box.{ var n: 10 }, "b": Box.{ var n: 20 }]
+    let Some(mut old_a) = Map::replace(mut m, "a", Box.{ var n: 11 }) else { panic("expected replace") }
     old_a.n += 1
     assert(old_a.n == 11)
     let Some(mut rem_b) = Map::remove(mut m, "b") else { panic("expected remove") }
@@ -5572,7 +5579,7 @@ fn main() -> () {
     let Some((k, entry_a)) = Map::pop_entry(mut m) else { panic("expected pop_entry") }
     assert(k == "a" && entry_a.n == 11 && len(ref m) == 0)
 
-    let mut sh_m_box = Box.{ n: 50 }
+    let mut sh_m_box = Box.{ var n: 50 }
     let mut sh_m: [str: ^mut Box] = ["k": ^mut sh_m_box]
     let Some(^mut sh_rem) = Map::remove(mut sh_m, "k") else { panic("expected shared map remove") }
     sh_rem.n += 7
@@ -5600,8 +5607,8 @@ fn run_cb<R>(via b: Box, body: fn(via Box) @& -> via R) -> via(body) R {
 }
 
 fn main() -> () {
-    let mut a = Box.{ n: 10 }
-    let mut b = Box.{ n: 20 }
+    let mut a = Box.{ var n: 10 }
+    let mut b = Box.{ var n: 20 }
     let ref chosen = pick(false, ref a, ref b)
     assert(chosen.n == 20)
     let ref got = run_cb(ref a, \via x -> x)
@@ -5619,29 +5626,29 @@ ref fn pick_ref(cond: bool, ref a: Box, ref b: Box) -> ref(a | b) Box {
 }
 
 fn call_plain(f: fn(bool, Box, Box) -> Box) -> int {
-    let s1 = Box.{ n: 3 }
-    let s2 = Box.{ n: 9 }
+    let s1 = Box.{ var n: 3 }
+    let s2 = Box.{ var n: 9 }
     f(false, s1, s2).n
 }
 
 fn main() -> () {
-    let s1 = Box.{ n: 10 }
-    let s2 = Box.{ n: 20 }
+    let s1 = Box.{ var n: 10 }
+    let s2 = Box.{ var n: 20 }
     let chosen: Box = pick_ref(true, s1, s2)
     assert(chosen.n == 10)
     assert(call_plain(pick_ref) == 9)
 
-    let mut live = Box.{ n: 42 }
+    let mut live = Box.{ var n: 42 }
     live.n += 1
     let ref observed = pick_ref(true, ref live, s2)
     assert(observed.n == 43)
 
     -- Array::first / last on mutable array of immutable Boxes still freezes cleanly
-    let mut boxes: []Box = [Box.{ n: 7 }]
-    Array::push(mut boxes, Box.{ n: 8 })
+    let mut boxes: []Box = [Box.{ var n: 7 }]
+    Array::push(mut boxes, Box.{ var n: 8 })
     let first_snap: ?Box = Array::first(ref boxes)
     let last_snap: ?Box = Array::last(ref boxes)
-    assert(first_snap == Some(Box.{ n: 7 }) && last_snap == Some(Box.{ n: 8 }))
+    assert(first_snap == Some(Box.{ var n: 7 }) && last_snap == Some(Box.{ var n: 8 }))
 }
 
 -- @case ref_return_live_input_cannot_freeze_e0535 compile-fail E0535
@@ -5652,8 +5659,8 @@ ref fn pick_ref(cond: bool, ref a: Box, ref b: Box) -> ref(a | b) Box {
 }
 
 fn bad() -> () {
-    let mut live = Box.{ n: 1 }
-    let snap = Box.{ n: 2 }
+    let mut live = Box.{ var n: 1 }
+    let snap = Box.{ var n: 2 }
     let frozen: Box = pick_ref(true, ref live, snap)
     let _ = frozen
 }
@@ -5690,15 +5697,15 @@ type Entry {
 }
 
 fn make_pair() -> new (str, mut Box) {
-    ("ok", Box.{ n: 10 })
+    ("ok", Box.{ var n: 10 })
 }
 
 fn make_own() -> new Entry {
-    Entry::Own("own", Box.{ n: 1 })
+    Entry::Own("own", Box.{ var n: 1 })
 }
 
 fn make_exit_own() -> new Entry {
-    let mut b = Box.{ n: 3 }
+    let mut b = Box.{ var n: 3 }
     b.n += 2
     Entry::Own("exit", b)
 }
@@ -5720,7 +5727,7 @@ fn main() -> () {
     let frozen: (str, Box) = make_pair()
     assert(frozen.0 == "ok" && frozen.1.n == 10)
 
-    let mut orig = Box.{ n: 7 }
+    let mut orig = Box.{ var n: 7 }
     let (k2, ^mut sb) = ("sh", ^mut orig)
     sb.n += 3
     assert(k2 == "sh" && orig.n == 10)
@@ -5755,14 +5762,14 @@ fn main() -> () {
     assert(vw_e.n == 15)
 
     -- Map::pop_entry across [str: mut Box], [str: ^mut Box], [str: ref Box]
-    let mut m: [str: mut Box] = ["a": Box.{ n: 10 }, "b": Box.{ n: 20 }]
+    let mut m: [str: mut Box] = ["a": Box.{ var n: 10 }, "b": Box.{ var n: 20 }]
     let Some((mk1, mut mb1)) = Map::pop_entry(mut m) else { panic("expected b") }
     mb1.n += 2
     assert(mk1 == "b" && mb1.n == 22)
     let Some((mk2, frozen_mb)) = Map::pop_entry(mut m) else { panic("expected a") }
     assert(mk2 == "a" && frozen_mb.n == 10 && len(ref m) == 0)
 
-    let mut sh_box = Box.{ n: 30 }
+    let mut sh_box = Box.{ var n: 30 }
     let mut sh_m: [str: ^mut Box] = ["k": ^mut sh_box]
     let Some((sk, ^mut popped_sh)) = Map::pop_entry(mut sh_m) else { panic("expected sh") }
     popped_sh.n += 7
@@ -5788,7 +5795,7 @@ type Bad { Mk(int, var Box) }
 -- @case tuple_ref_slot_cannot_decompose_mut_e0551 compile-fail E0551
 type Box = .{ var n: int }
 fn bad() -> () {
-    let mut b = Box.{ n: 1 }
+    let mut b = Box.{ var n: 1 }
     let p = (1, ref b)
     let (_, mut x) = p
     x.n += 1
@@ -5797,7 +5804,7 @@ fn bad() -> () {
 -- @case variant_mut_slot_on_immutable_value_rejected_e0520 compile-fail E0520
 type Box = .{ var n: int }
 type Entry { Own(str, mut Box) }
-fn make_own() -> new Entry { Entry::Own("a", Box.{ n: 1 }) }
+fn make_own() -> new Entry { Entry::Own("a", Box.{ var n: 1 }) }
 fn bad() -> () {
     let e: Entry = make_own()
     match e {
@@ -5808,7 +5815,7 @@ fn bad() -> () {
 -- @case map_pop_entry_shared_cannot_freeze_e0535 compile-fail E0535
 type Box = .{ var n: int }
 fn bad() -> () {
-    let mut b = Box.{ n: 1 }
+    let mut b = Box.{ var n: 1 }
     let mut m: [str: ^mut Box] = ["k": ^mut b]
     let Some((_, frozen)) = Map::pop_entry(mut m) else { return }
     let _ = frozen
@@ -5817,7 +5824,7 @@ fn bad() -> () {
 -- @case map_pop_entry_ref_cannot_decompose_mut_e0551 compile-fail E0551
 type Box = .{ var n: int }
 fn bad() -> () {
-    let mut b = Box.{ n: 1 }
+    let mut b = Box.{ var n: 1 }
     let mut m: [str: ref Box] = ["k": ref b]
     let Some((_, mut bad_b)) = Map::pop_entry(mut m) else { return }
     bad_b.n += 1
@@ -5833,12 +5840,12 @@ type Stepper {
 
 fn make_counter() &env -> new Counter {
     var n = 0
-    Counter::(.{ next: \-> { n += 1; n } })
+    Counter::(.{ mut next: \-> { n += 1; n } })
 }
 
 fn make_box_counter() &env -> new Counter {
-    let mut b = Box.{ x: 10 }
-    Counter::(.{ next: \-> { b.x += 2; b.x } })
+    let mut b = Box.{ var x: 10 }
+    Counter::(.{ mut next: \-> { b.x += 2; b.x } })
 }
 
 fn make_tagged() &env -> new (str, mut fn() &up(mut) -> int) {
@@ -5858,7 +5865,7 @@ fn main() -> () {
 
     let mut c2 = {
         var k = 10
-        Counter::(.{ next: \-> { k += 5; k } })
+        Counter::(.{ mut next: \-> { k += 5; k } })
     }
     assert((c2._.next)() == 15)
     assert((c2._.next)() == 20)
@@ -5874,7 +5881,7 @@ fn main() -> () {
     assert(st_name == "step" && step_fn() == 101 && step_fn() == 102)
 
     let mut mid_from_block = Counter::(.{
-        next: {
+        mut next: {
             var m = 0
             \-> { m += 3; m }
         },
@@ -5887,7 +5894,7 @@ fn main() -> () {
 type Pair = .{ mut inc: fn() &up(mut) -> int, mut dec: fn() &up(mut) -> int }
 fn bad() &env -> new Pair {
     var n = 0
-    Pair.{ inc: \-> { n += 1; n }, dec: \-> { n -= 1; n } }
+    Pair.{ mut inc: \-> { n += 1; n }, mut dec: \-> { n -= 1; n } }
 }
 
 -- @case closure_exit_promotion_mixed_sibling_rejected_e0510 compile-fail E0510
@@ -5901,7 +5908,7 @@ type Counter(.{ mut next: fn() &up(mut) -> int })
 fn bad() -> () {
     var n = 0
     let mut c = {
-        Counter::(.{ next: \-> { n += 1; n } })
+        Counter::(.{ mut next: \-> { n += 1; n } })
     }
     let _ = (c._.next)()
     n += 1
@@ -5912,14 +5919,14 @@ type Counter(.{ mut next: fn() &up(mut) -> int })
 fn bad() &env -> new Counter {
     var n = 0
     defer { n += 1 }
-    Counter::(.{ next: \-> { n += 1; n } })
+    Counter::(.{ mut next: \-> { n += 1; n } })
 }
 
 -- @case closure_exit_promotion_mid_scope_rejected_e0510 compile-fail E0510
 type Counter(.{ mut next: fn() &up(mut) -> int })
 fn bad() &env -> new Counter {
     var n = 0
-    let mut c = Counter::(.{ next: \-> { n += 1; n } })
+    let mut c = Counter::(.{ mut next: \-> { n += 1; n } })
     n += 1
     c
 }
@@ -5930,7 +5937,7 @@ fn bad() &env -> new Counter {
     var n = 0
     let mut step = \-> { n += 1; n }
     let _ = step()
-    Counter::(.{ next: step })
+    Counter::(.{ mut next: step })
 }
 
 -- @case closure_exit_promotion_effect_retained_rejected_e0510 compile-fail E0510
@@ -5942,7 +5949,7 @@ fn bad() @Store &env -> new Counter {
     var n = 0
     let ^mut f: fn() &up -> int = \-> { n += 1; n }
     Store::save(^mut f)
-    Counter::(.{ next: \-> { n += 1; n } })
+    Counter::(.{ mut next: \-> { n += 1; n } })
 }
 
 -- @case closure_exit_promotion_variant_mid_scope_rejected_e0510 compile-fail E0510
@@ -6007,22 +6014,31 @@ fn main() -> () {
     assert(len(ok_id([10, 20])) == 2)
 }
 
--- @case named_record_rejects_redundant_var_storage_e0357 compile-fail E0357
+-- @case named_record_requires_explicit_var_storage_e0357 compile-fail E0357
 type Entry = .{ var x: int }
 fn bad() -> new Entry {
-    Entry.{ var x: 1 }
+    Entry.{ x: 1 }
 }
 
--- @case nominal_record_rejects_redundant_mut_storage_e0357 compile-fail E0357
+-- @case nominal_record_requires_explicit_mut_storage_e0357 compile-fail E0357
 type Box(.{ mut buf: []int })
 fn bad() -> new Box {
-    Box::(.{ mut buf: [] })
+    Box::(.{ buf: [] })
 }
 
--- @case named_record_rejects_redundant_ref_storage_e0357 compile-fail E0357
+-- @case named_record_requires_explicit_ref_storage_e0357 compile-fail E0357
 type View = .{ ref item: Cell }
 ref fn bad(ref c: Cell) -> new(ref c) View {
-    View.{ ref item: ref c }
+    View.{ item: ref c }
+}
+
+-- @case named_record_requires_explicit_shared_storage_e0357 compile-fail E0357
+type Holder = .{ ^mut item: Cell }
+fn bad() -> int {
+    let mut c = Cell.{ var count: 1 }
+    let mut h = Holder.{ item: ^mut c }
+    h.item.count += 1
+    h.item.count
 }
 
 -- @case anon_record_does_not_synthesize_mut_storage_e0357 compile-fail E0357
@@ -6039,9 +6055,51 @@ fn bad(snap: Cell) -> int {
 
 -- @case anon_record_does_not_synthesize_shared_storage_e0357 compile-fail E0357
 fn bad() -> int {
-    let mut c = Cell.{ count: 1 }
+    let mut c = Cell.{ var count: 1 }
     let mut s: .{ ^mut item: Cell } = .{ item: c }
     s.item.count
+}
+
+-- @case unconstrained_anon_record_rejects_live_rhs_without_left_mode_e0535 compile-fail E0535
+fn bad() -> int {
+    let mut c = Cell.{ var count: 1 }
+    c.count += 1
+    let r = .{ item: ref c }
+    r.item.count
+}
+
+-- @case record_ref_field_rejects_var_anchor_e0531 compile-fail E0531
+type View = .{ ref item: Cell }
+fn bad() -> int {
+    var c = Cell.{ var count: 1 }
+    c = Cell.{ var count: 2 }
+    let ref v = View.{ ref item: c }
+    v.item.count
+}
+
+-- @case record_ref_field_rejects_shared_marker_e0527 compile-fail E0527
+type View = .{ ref item: Cell }
+fn bad() -> int {
+    let mut c = Cell.{ var count: 1 }
+    c.count += 1
+    let ref v = View.{ ref item: ^mut c }
+    v.item.count
+}
+
+-- @case record_shared_field_rejects_call_scoped_mut_e0528 compile-fail E0528
+type Holder = .{ ^mut item: Cell }
+mut fn bad(mut c: Cell) -> int {
+    let mut h = Holder.{ ^mut item: c }
+    h.item.count += 1
+    h.item.count
+}
+
+-- @case record_shared_field_rejects_readonly_source_e0522 compile-fail E0522
+type Holder = .{ ^mut item: Cell }
+ref fn bad(ref c: Cell) -> int {
+    let mut h = Holder.{ ^mut item: c }
+    h.item.count += 1
+    h.item.count
 }
 
 -- @case anon_record_spread_does_not_synthesize_mut_storage_e0357 compile-fail E0357
@@ -6050,20 +6108,40 @@ fn bad() -> new .{ mut buf: []int } {
     .{ ..plain }
 }
 
--- @case anon_record_explicit_modes_and_var_ref_pass compile-pass
+-- @case scheme_3b_named_nominal_anon_and_redundant_rhs_pass compile-pass
 type Entry = .{ var x: int, mut buf: []int }
+type Boxed(.{ var count: int, mut buf: []int })
+type View = .{ ref item: Cell }
+type Holder = .{ ^mut item: Cell }
+type Shelf = .{ var ref view: Cell, var ^mut target: Cell }
 fn ok() -> int {
     let mut e: Entry = .{ var x: 1, mut buf: [10] }
     e.x += 1
     Array::push(mut e.buf, 20)
-    let mut c = Cell.{ count: 7 }
-    let mut c2 = Cell.{ count: 9 }
+    let mut b = Boxed::(.{ var count: 3, mut buf: [1] })
+    b._.count += 1
+    Array::push(mut b._.buf, 2)
+    let mut c = Cell.{ var count: 7 }
+    let mut c2 = Cell.{ var count: 9 }
     c.count += 1
     c2.count += 1
-    let ref v: .{ ref item: Cell } = .{ item: ref c }
-    let mut vr: .{ var ref item: Cell } = .{ var item: ref c }
-    vr.item = ref c2
-    let mut u = .{ var item: ref c }
+    let ref v: .{ ref item: Cell } = .{ ref item: c }
+    let ref vn = View.{ ref item: c }
+    let mut h = Holder.{ ^mut item: c }
+    h.item.count += 1
+    -- Redundant double-writing remains valid in the compiler (lint-only warning).
+    let ref r_dup = ref c
+    let ^mut s_dup = ^mut c
+    s_dup.count += 1
+    let ref vn_dup = View.{ ref item: ref c }
+    let mut h_dup = Holder.{ ^mut item: ^mut c }
+    h_dup.item.count += 1
+    let mut sh = Shelf.{ var ref view: c, var ^mut target: c2 }
+    sh.view = ref c2
+    sh.target = ^mut c
+    sh.target.count += 1
+    let mut u = .{ var ref item: c }
     u.item = ref c2
-    e.x + len(ref e.buf) + v.item.count + vr.item.count + u.item.count
+    e.x + len(ref e.buf) + b._.count + v.item.count + vn.item.count + h.item.count +
+        r_dup.count + vn_dup.item.count + h_dup.item.count + sh.view.count + u.item.count
 }

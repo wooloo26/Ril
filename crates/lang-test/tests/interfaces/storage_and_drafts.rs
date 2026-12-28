@@ -20,7 +20,7 @@ pub type ReplaceBatch = fn(mut Batch) -> ()
 pub type Extend = fn() &up -> ()
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 pub fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
-pub mut fn swap(mut holder: Holder) -> () { holder.slot = Slot.{ action: count } }
+pub mut fn swap(mut holder: Holder) -> () { holder.slot = Slot.{ var action: count } }
 mut fn paint(mut slot: Slot) -> () { slot.action = freeze }
 pub mut fn write_after(mut holder: Holder, replace: Swap) -> () {
     replace(mut holder)
@@ -139,13 +139,13 @@ pub mut fn append_pair(mut items: []Storage::Action) -> () { Storage::append_pai
                 "use library/storage
 use relay/forwarding
 fn observe() -> int {{
-    let mut original = Storage::Slot.{{ action: Storage::count }}
+    let mut original = Storage::Slot.{{ var action: Storage::count }}
     original.action = Storage::count
-    let mut holder = Storage::Holder.{{ slot: ^mut original }}
+    let mut holder = Storage::Holder.{{ var ^mut slot: original }}
     {write}(mut holder, Storage::swap)
-    let mut live = Storage::Cell.{{ count: 1 }}
+    let mut live = Storage::Cell.{{ var count: 1 }}
     live.count += 1
-    let _ = {target}.action(Storage::Shelf.{{ item: ^mut live }})
+    let _ = {target}.action(Storage::Shelf.{{ ^mut item: live }})
     live.count
 }}"
             );
@@ -217,12 +217,12 @@ fn observe() -> int {{
                 "use library/storage
 use relay/forwarding
 fn observe() -> int {{
-    let mut batch = Storage::Batch.{{ items: [Storage::count, Storage::count, Storage::count] }}
+    let mut batch = Storage::Batch.{{ var ^mut items: [Storage::count, Storage::count, Storage::count] }}
     {setup}
-    let mut live = Storage::Cell.{{ count: 1 }}
+    let mut live = Storage::Cell.{{ var count: 1 }}
     live.count += 1
     if len(ref batch.items) > 3 {{
-        let _ = {target}(Storage::Shelf.{{ item: ^mut live }})
+        let _ = {target}(Storage::Shelf.{{ ^mut item: live }})
     }}
     live.count
 }}"
@@ -298,10 +298,10 @@ use relay/forwarding
 fn observe(times: int) -> int {{
     let mut items = [Storage::count]
     {setup}
-    let mut live = Storage::Cell.{{ count: 1 }}
+    let mut live = Storage::Cell.{{ var count: 1 }}
     live.count += 1
     if len(ref items) > 3 {{
-        let _ = {target}(Storage::Shelf.{{ item: ^mut live }})
+        let _ = {target}(Storage::Shelf.{{ ^mut item: live }})
     }}
     live.count
 }}"
@@ -476,7 +476,7 @@ pub fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
 pub fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 pub fn duplicate(actions: []Action) -> new []Action { clone(actions) }
 pub fn twice(actions: []Action) -> new []Action { duplicate(duplicate(actions)) }
-pub fn pair() -> new Pair { clone(Pair.{ item: Cell.{ count: 1 }, tag: 0 }) }
+pub fn pair() -> new Pair { clone(Pair.{ item: Cell.{ var count: 1 }, var tag: 0 }) }
 pub mut fn append_count(mut actions: []Action) -> () { Array::push(mut actions, count) }
 pub mut fn append_freeze(mut actions: []Action) -> () { Array::push(mut actions, freeze) }
 pub mut fn after(mut actions: []Action, edit: fn(mut []Action) -> ()) -> new []Action {
@@ -552,11 +552,11 @@ fn run() -> int {
                     format!(
                         "use library/copies
 fn run() -> int {{
-    let mut live = Copies::Cell.{{ count: 1 }}
+    let mut live = Copies::Cell.{{ var count: 1 }}
     live.count += 1
     {copy}
     if len(copied) > {index} {{
-        let _ = copied[{index}](Copies::Shelf.{{ item: ^mut live }})
+        let _ = copied[{index}](Copies::Shelf.{{ ^mut item: live }})
     }}
     live.count
 }}"
@@ -697,10 +697,10 @@ fn observe() -> int {{
     let shared = [Updates::count]
     let base = Updates::Pair.{{ left: shared, right: shared }}
     let next = {update}
-    let mut live = Updates::Cell.{{ count: len(base.left) }}
+    let mut live = Updates::Cell.{{ var count: len(base.left) }}
     live.count += 1
     if len(next.left) > 3 && len(next.right) > 0 {{
-        let _ = next.{target}(Updates::Shelf.{{ item: ^mut live }})
+        let _ = next.{target}(Updates::Shelf.{{ ^mut item: live }})
     }}
     live.count
 }}"
@@ -747,11 +747,11 @@ fn observe() -> int {{
 use relay/forwarding
 fn freeze(new shelf: Updates::Shelf) -> new Updates::Out {{ Updates::Out::Frozen(shelf) }}
 fn observe() -> int {{
-    let mut slot = Updates::Slot.{{ action: {initial} }}
+    let mut slot = Updates::Slot.{{ var action: {initial} }}
     let numbers = {update}
-    let mut live = Updates::Cell.{{ count: len(numbers) }}
+    let mut live = Updates::Cell.{{ var count: len(numbers) }}
     live.count += 1
-    let _ = slot.action(Updates::Shelf.{{ item: ^mut live }})
+    let _ = slot.action(Updates::Shelf.{{ ^mut item: live }})
     live.count
 }}"
                 );
@@ -986,7 +986,7 @@ pub with fn run_tick(bias: int) @with(Tick) -> () {
 }
 
 pub with mut fn open_scope(mut log: []str) -> mut Scope {
-    let mut s = Scope.{ count: 0 }
+    let mut s = Scope.{ var count: 0 }
     defer Array::push(mut log, "closed")
     s
 }
@@ -1090,7 +1090,7 @@ pub type(sub) PlainWrap(.{ x: int, tags: []str })
 
 pub fn make_counter() &env -> new Counter {
     var n = 0
-    Counter::(.{ next: \-> { n += 1; n } })
+    Counter::(.{ ^mut next: \-> { n += 1; n } })
 }
 
 pub mut fn step_counter(mut c: Counter) -> int {
@@ -1098,7 +1098,7 @@ pub mut fn step_counter(mut c: Counter) -> int {
 }
 
 pub ^mut fn make_holder<T>(^mut item: T) -> new(^mut item) Holder<T> {
-    Holder::(.{ items: [^mut item] })
+    Holder::(.{ mut items: [^mut item] })
 }
 
 pub mut fn bump_holder(mut h: Holder<Box>) -> () {
@@ -1145,7 +1145,7 @@ pub fn wrap_counter() &env -> new PolishIface::Counter {
 pub fn run() -> int {
     let mut c = wrap_counter()
     let a = PolishIface::step_counter(mut c)
-    let mut b = PolishIface::Box.{ n: 1 }
+    let mut b = PolishIface::Box.{ var n: 1 }
     let mut h = PolishIface::make_holder(^mut b)
     PolishIface::bump_holder(mut h)
     let _p = PolishIface::make_plain()

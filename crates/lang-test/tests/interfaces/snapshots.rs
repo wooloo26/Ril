@@ -78,7 +78,7 @@ pub type Shelf = .{ var ^mut item: Cell }
 pub type Out { Frozen(Shelf); Count(int) }
 pub fn freeze(new input: Shelf) -> new Out { Out::Frozen(input) }
 pub fn replace(new input: Shelf) -> new Out {
-    input.item = ^mut Cell.{ count: 42 }
+    input.item = ^mut Cell.{ var count: 42 }
     Out::Frozen(input)
 }
 "#;
@@ -108,16 +108,16 @@ pub fn replace(new input: Shelf) -> new Out {
     ] {
         for (name, alias, accepted) in [
             ("freeze", "live", false),
-            ("freeze", "Snapshot::Cell.{ count: 1 }", true),
+            ("freeze", "Snapshot::Cell.{ var count: 1 }", true),
             ("replace", "live", true),
         ] {
             let client_source = format!(
                 "use library/snapshot
 fn run() -> int {{
-    let mut live = Snapshot::Cell.{{ count: 1 }}
+    let mut live = Snapshot::Cell.{{ var count: 1 }}
     live.count += 1
     let transform = Snapshot::{name}
-    let frozen = transform(Snapshot::Shelf.{{ item: ^mut {alias} }})
+    let frozen = transform(Snapshot::Shelf.{{ var ^mut item: {alias} }})
     live.count += 8
     match frozen {{ Snapshot::Out::Frozen(s) -> s.item.count + live.count; Snapshot::Out::Count(n) -> n + live.count }}
 }}"
@@ -149,17 +149,17 @@ pub type Cell = .{ var count: int }
 pub type Shelf = .{ var ref item: Cell }
 pub type Out { Frozen(Shelf); Count(int) }
 pub ref fn apply(action: fn(new Shelf) -> new Out, ref item: Cell) -> int {
-    let _ = action(Shelf.{ item: ref item })
+    let _ = action(Shelf.{ var ref item })
     0
 }
 pub fn apply_fresh(action: fn(new Shelf) -> new Out) -> int {
-    let _ = action(Shelf.{ item: ref Cell.{ count: 42 } })
+    let _ = action(Shelf.{ var ref item: Cell.{ var count: 42 } })
     0
 }
 pub ref fn replace_then_apply(action: fn(new Shelf) -> new Out, ref item: Cell) -> int {
     let _ = action({
-        let mut shelf = Shelf.{ item: ref item }
-        shelf.item = ref Cell.{ count: 42 }
+        let mut shelf = Shelf.{ var ref item }
+        shelf.item = ref Cell.{ var count: 42 }
         shelf
     })
     0
@@ -202,11 +202,11 @@ pub fn apply_via(action: fn(via Shelf) -> int, via source: Shelf) -> int {
             ("Snapshot::apply_fresh(freeze)", true),
             ("Snapshot::replace_then_apply(freeze, ref live)", true),
             (
-                "Snapshot::apply_via(count_via, Snapshot::Shelf.{ item: ref live })",
+                "Snapshot::apply_via(count_via, Snapshot::Shelf.{ var ref item: live })",
                 true,
             ),
             (
-                "Snapshot::apply_via(count_via, Snapshot::Shelf.{ item: ref Snapshot::Cell.{ count: 42 } })",
+                "Snapshot::apply_via(count_via, Snapshot::Shelf.{ var ref item: Snapshot::Cell.{ var count: 42 } })",
                 true,
             ),
         ] {
@@ -216,7 +216,7 @@ fn count(new source: Snapshot::Shelf) -> new Snapshot::Out {{ Snapshot::Out::Cou
 fn count_via(via source: Snapshot::Shelf) -> int {{ source.item.count }}
 fn freeze(new source: Snapshot::Shelf) -> new Snapshot::Out {{ Snapshot::Out::Frozen(source) }}
 fn run() -> int {{
-    let mut live = Snapshot::Cell.{{ count: 1 }}
+    let mut live = Snapshot::Cell.{{ var count: 1 }}
     live.count += 1
     let cnt = {call_expr}
     live.count += 8
@@ -251,7 +251,7 @@ pub type Leaf = fn(new Shelf) -> Out
 pub type Relay = fn(Leaf, ref Cell) -> int
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 ref fn relay(action: Leaf, ref cell: Cell) -> int {
-    let _ = action(Shelf.{ item: ref cell })
+    let _ = action(Shelf.{ ref item: cell })
     0
 }
 pub ref fn supply(action: fn(Relay, Leaf, ref Cell) -> int, ref cell: Cell) -> int {
@@ -282,7 +282,7 @@ pub ref fn supply_closure(action: fn(Leaf, ref Cell) -> int, ref cell: Cell) -> 
         client.insert(mount.into(), bytes.to_vec());
         client.insert(client.entry.clone(), br#"
 use library/snapshot
-fn test() -> new Snapshot::Out { Snapshot::freeze(Snapshot::Shelf.{ item: ref Snapshot::Cell.{ count: 42 } }) }
+fn test() -> new Snapshot::Out { Snapshot::freeze(Snapshot::Shelf.{ ref item: Snapshot::Cell.{ var count: 42 } }) }
 "#.to_vec());
         let diagnostics = Driver.analyze(&client).err().unwrap();
         assert!(
@@ -295,7 +295,7 @@ fn test() -> new Snapshot::Out { Snapshot::freeze(Snapshot::Shelf.{ item: ref Sn
                 (
                     false,
                     format!(
-                        "let mut live = Snapshot::Cell.{{ count: 1 }}
+                        "let mut live = Snapshot::Cell.{{ var count: 1 }}
     live.count += 1
     let count = Snapshot::{method}({callable}, ref live)
     live.count += 8
@@ -305,7 +305,7 @@ fn test() -> new Snapshot::Out { Snapshot::freeze(Snapshot::Shelf.{ item: ref Sn
                 (
                     true,
                     format!(
-                        "let mut fresh = Snapshot::Cell.{{ count: 42 }}
+                        "let mut fresh = Snapshot::Cell.{{ var count: 42 }}
     fresh.count += 1
     Snapshot::{method}(dispatch_fresh, ref fresh)"
                     ),
@@ -314,8 +314,8 @@ fn test() -> new Snapshot::Out { Snapshot::freeze(Snapshot::Shelf.{ item: ref Sn
                 let source = format!(
                     "use library/snapshot
 type Leaf = fn(new Snapshot::Shelf) -> Snapshot::Out
-ref fn dispatch(action: Leaf, ref cell: Snapshot::Cell) -> int {{ let _ = action(Snapshot::Shelf.{{ item: ref cell }}); 0 }}
-ref fn dispatch_fresh(action: Leaf, ref _cell: Snapshot::Cell) -> int {{ let _ = action(Snapshot::Shelf.{{ item: ref Snapshot::Cell.{{ count: 42 }} }}); 0 }}
+ref fn dispatch(action: Leaf, ref cell: Snapshot::Cell) -> int {{ let _ = action(Snapshot::Shelf.{{ ref item: cell }}); 0 }}
+ref fn dispatch_fresh(action: Leaf, ref _cell: Snapshot::Cell) -> int {{ let _ = action(Snapshot::Shelf.{{ ref item: Snapshot::Cell.{{ var count: 42 }} }}); 0 }}
 ref fn forward(relay: fn(Leaf, ref Snapshot::Cell) -> int, action: Leaf, ref cell: Snapshot::Cell) -> int {{
     relay(action, ref cell)
 }}
@@ -327,11 +327,11 @@ fn test() -> int {{
                     let source = "use library/snapshot
 type Leaf = fn(new Snapshot::Shelf) -> Snapshot::Out
 ref fn forward_fresh(_relay: fn(Leaf, ref Snapshot::Cell) -> int, action: Leaf, ref _cell: Snapshot::Cell) -> int {
-    let _ = action(Snapshot::Shelf.{ item: ref Snapshot::Cell.{ count: 42 } })
+    let _ = action(Snapshot::Shelf.{ ref item: Snapshot::Cell.{ var count: 42 } })
     0
 }
 fn test() -> int {
-    let mut fresh = Snapshot::Cell.{ count: 42 }
+    let mut fresh = Snapshot::Cell.{ var count: 42 }
     fresh.count += 1
     Snapshot::supply(forward_fresh, ref fresh)
 }"
@@ -385,11 +385,11 @@ pub ref fn read(action: fn(Leaf, ref Cell) -> int, ref cell: Cell) -> int { acti
             let source = format!(
                 "use library/snapshot
 ref fn dispatch(action: Snapshot::Leaf, ref live: Snapshot::Cell) -> int {{
-    let _ = action(Snapshot::View.{{ item: ref live }})
+    let _ = action(Snapshot::View.{{ ref item: live }})
     0
 }}
 fn run() -> int {{
-    let mut live = Snapshot::Cell.{{ count: 1 }}
+    let mut live = Snapshot::Cell.{{ var count: 1 }}
     live.count += 1
     Snapshot::{method}(dispatch, ref live)
 }}"
@@ -511,7 +511,7 @@ pub ^mut fn copy_to(^mut slot: Slot, action: Leaf) &env -> new(^mut slot) Writer
 pub ^mut fn controls(^mut slot: Slot, initial: Leaf, next: Leaf) &env -> new(^mut slot) Controls {
     var action: Leaf = count
     action = initial
-    Controls.{ select: \-> { action = next }, store: \-> { slot.action = action } }
+    Controls.{ ^mut select: \-> { action = next }, ^mut store: \-> { slot.action = action } }
 }
 pub fn build_array() -> []Leaf {
     let fixed: []Leaf = {
@@ -602,11 +602,11 @@ pub ^mut fn controls(^mut slot: Snapshot::Slot, initial: Snapshot::Leaf, next: S
                 true,
             ),
             (
-                "{ let mut slot = Snapshot::Slot.{ action: freeze }; let ^mut store = Snapshot::copy_to(^mut slot, count); store(); slot.action }",
+                "{ let mut slot = Snapshot::Slot.{ var action: freeze }; let ^mut store = Snapshot::copy_to(^mut slot, count); store(); slot.action }",
                 false,
             ),
             (
-                "{ let mut slot = Snapshot::Slot.{ action: count }; let ^mut store = Snapshot::copy_to(^mut slot, freeze); store(); slot.action }",
+                "{ let mut slot = Snapshot::Slot.{ var action: count }; let ^mut store = Snapshot::copy_to(^mut slot, freeze); store(); slot.action }",
                 true,
             ),
             (
@@ -626,47 +626,47 @@ pub ^mut fn controls(^mut slot: Snapshot::Slot, initial: Snapshot::Leaf, next: S
                 true,
             ),
             (
-                "{ let mut slot = Snapshot::Slot.{ action: count }; Snapshot::reset(mut slot, install); slot.action }",
+                "{ let mut slot = Snapshot::Slot.{ var action: count }; Snapshot::reset(mut slot, install); slot.action }",
                 false,
             ),
             (
-                "{ let mut slot = Snapshot::Slot.{ action: count }; Snapshot::reset_then_install(mut slot, install); slot.action }",
+                "{ let mut slot = Snapshot::Slot.{ var action: count }; Snapshot::reset_then_install(mut slot, install); slot.action }",
                 true,
             ),
             (
-                "{ let mut slot = Snapshot::Slot.{ action: count }; Snapshot::read_after(mut slot, install) }",
+                "{ let mut slot = Snapshot::Slot.{ var action: count }; Snapshot::read_after(mut slot, install) }",
                 true,
             ),
             (
-                "{ let mut slot = Snapshot::Slot.{ action: freeze }; Snapshot::read_after(mut slot, clear) }",
+                "{ let mut slot = Snapshot::Slot.{ var action: freeze }; Snapshot::read_after(mut slot, clear) }",
                 false,
             ),
             (
-                "{ let mut slot = Snapshot::Slot.{ action: count }; Snapshot::read_before(mut slot, install) }",
+                "{ let mut slot = Snapshot::Slot.{ var action: count }; Snapshot::read_before(mut slot, install) }",
                 false,
             ),
             (
-                "{ let mut slot = Snapshot::Slot.{ action: count }; Snapshot::read_between(mut slot, install) }",
+                "{ let mut slot = Snapshot::Slot.{ var action: count }; Snapshot::read_between(mut slot, install) }",
                 true,
             ),
             (
-                "{ let mut slot = Snapshot::Slot.{ action: count }; Snapshot::destructure_after(mut slot, install) }",
+                "{ let mut slot = Snapshot::Slot.{ var action: count }; Snapshot::destructure_after(mut slot, install) }",
                 true,
             ),
             (
-                "{ let mut slot = Snapshot::Slot.{ action: freeze }; Snapshot::read_either(mut slot, clear, true) }",
+                "{ let mut slot = Snapshot::Slot.{ var action: freeze }; Snapshot::read_either(mut slot, clear, true) }",
                 true,
             ),
             (
-                "{ let mut slot = Snapshot::Slot.{ action: count }; Forwarding::read_after(mut slot, install) }",
+                "{ let mut slot = Snapshot::Slot.{ var action: count }; Forwarding::read_after(mut slot, install) }",
                 true,
             ),
             (
-                "{ let mut slot = Snapshot::Slot.{ action: freeze }; Forwarding::read_after(mut slot, clear) }",
+                "{ let mut slot = Snapshot::Slot.{ var action: freeze }; Forwarding::read_after(mut slot, clear) }",
                 false,
             ),
             (
-                "{ let mut slot = Snapshot::Slot.{ action: count }; Snapshot::make_reader()(mut slot, install) }",
+                "{ let mut slot = Snapshot::Slot.{ var action: count }; Snapshot::make_reader()(mut slot, install) }",
                 true,
             ),
             (
@@ -682,19 +682,19 @@ pub ^mut fn controls(^mut slot: Snapshot::Slot, initial: Snapshot::Leaf, next: S
                 true,
             ),
             (
-                "{ let mut slot = Snapshot::Slot.{ action: freeze }; let ^mut store = Forwarding::copy_to(^mut slot, count); store(); slot.action }",
+                "{ let mut slot = Snapshot::Slot.{ var action: freeze }; let ^mut store = Forwarding::copy_to(^mut slot, count); store(); slot.action }",
                 false,
             ),
             (
-                "{ let mut slot = Snapshot::Slot.{ action: count }; let mut controls = Snapshot::controls(^mut slot, count, freeze); controls.select(); controls.store(); slot.action }",
+                "{ let mut slot = Snapshot::Slot.{ var action: count }; let mut controls = Snapshot::controls(^mut slot, count, freeze); controls.select(); controls.store(); slot.action }",
                 true,
             ),
             (
-                "{ let mut slot = Snapshot::Slot.{ action: freeze }; let mut controls = Forwarding::controls(^mut slot, freeze, count); controls.select(); controls.store(); slot.action }",
+                "{ let mut slot = Snapshot::Slot.{ var action: freeze }; let mut controls = Forwarding::controls(^mut slot, freeze, count); controls.select(); controls.store(); slot.action }",
                 false,
             ),
             (
-                "{ let mut first = Snapshot::Slot.{ action: count }; let mut second = Snapshot::Slot.{ action: count }; let mut controls = Snapshot::controls(^mut first, count, freeze); let mut other = Snapshot::controls(^mut second, count, freeze); controls.select(); controls.store(); other.store(); second.action }",
+                "{ let mut first = Snapshot::Slot.{ var action: count }; let mut second = Snapshot::Slot.{ var action: count }; let mut controls = Snapshot::controls(^mut first, count, freeze); let mut other = Snapshot::controls(^mut second, count, freeze); controls.select(); controls.store(); other.store(); second.action }",
                 false,
             ),
             (
@@ -710,23 +710,23 @@ pub ^mut fn controls(^mut slot: Snapshot::Slot, initial: Snapshot::Leaf, next: S
             ("Snapshot::from_callback(make)", true),
             ("Snapshot::from_callback_with(keep)", true),
             (
-                "Snapshot::stamp(Snapshot::Frame.{ action: freeze, stamp: 1 }).action",
+                "Snapshot::stamp(Snapshot::Frame.{ var action: freeze, stamp: 1 }).action",
                 true,
             ),
             (
-                "{ let base: Snapshot::Frame = { let mut draft_base = Snapshot::Frame.{ action: freeze, stamp: 1 }; draft_base.action = count; draft_base }; Snapshot::freeze_frame(base).action }",
+                "{ let base: Snapshot::Frame = { let mut draft_base = Snapshot::Frame.{ var action: freeze, stamp: 1 }; draft_base.action = count; draft_base }; Snapshot::freeze_frame(base).action }",
                 true,
             ),
             (
-                "{ let base: Snapshot::Frame = { let mut draft_base = Snapshot::Frame.{ action: count, stamp: 1 }; draft_base.action = freeze; draft_base }; Snapshot::read_frame(base).action }",
+                "{ let base: Snapshot::Frame = { let mut draft_base = Snapshot::Frame.{ var action: count, stamp: 1 }; draft_base.action = freeze; draft_base }; Snapshot::read_frame(base).action }",
                 false,
             ),
             (
-                "{ let mut slot = Snapshot::Slot.{ action: count }; Snapshot::install(mut slot); slot.action }",
+                "{ let mut slot = Snapshot::Slot.{ var action: count }; Snapshot::install(mut slot); slot.action }",
                 true,
             ),
         ] {
-            for (item, live) in [("live", true), ("Snapshot::Cell.{ count: 42 }", false)] {
+            for (item, live) in [("live", true), ("Snapshot::Cell.{ var count: 42 }", false)] {
                 let source = format!(
                     "use library/snapshot
 use relay/forwarding
@@ -737,10 +737,10 @@ fn keep(action: Snapshot::Leaf) -> Snapshot::Leaf {{ action }}
 mut fn install(mut slot: Snapshot::Slot) -> () {{ slot.action = freeze }}
 mut fn clear(mut slot: Snapshot::Slot) -> () {{ slot.action = count }}
 fn observe() -> int {{
-    let mut live = Snapshot::Cell.{{ count: 1 }}
+    let mut live = Snapshot::Cell.{{ var count: 1 }}
     live.count += 1
     let action = {pick}
-    let _ = action(Snapshot::Shelf.{{ item: ^mut {item} }})
+    let _ = action(Snapshot::Shelf.{{ ^mut item: {item} }})
     live.count += 8
     live.count
 }}"
@@ -777,13 +777,13 @@ pub type Boxed(.{ items: []int })
 pub type Wrap = .{ var tag: int, items: []int }
 let global_items = [1, 2, 3]
 pub fn wrap_global() -> new Wrap {
-    Wrap.{ tag: 0, items: global_items }
+    Wrap.{ var tag: 0, items: global_items }
 }
 pub fn wrap_plain(xs: []int) -> new Wrap {
-    Wrap.{ tag: 0, items: xs }
+    Wrap.{ var tag: 0, items: xs }
 }
 pub fn wrap_plain_nominal(b: Boxed) -> new Wrap {
-    Wrap.{ tag: 0, items: b.items }
+    Wrap.{ var tag: 0, items: b.items }
 }
 "#;
     let mut provider = VirtualPackage::new(Unit::Lib);

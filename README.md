@@ -33,7 +33,7 @@ type Counter = .{ var n: int }
 
 -- Plain `fn` stays pure; `new` marks a freshly created writable value
 fn fresh(n: int) -> new Counter {
-    Counter.{ n }
+    Counter.{ var n }
 }
 
 -- Function prefixes (`ref fn`, `mut fn`, `^mut fn`) announce the access role up front

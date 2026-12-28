@@ -446,6 +446,8 @@ impl Analyzer<'_> {
                 prior_holds,
                 prior_defers: 0,
                 exiting_function: true,
+                tail_return: true,
+                in_tail_branch: false,
             },
         );
         let body_span = self.ast(ctx.file).expr(body).span;
@@ -563,6 +565,22 @@ impl Analyzer<'_> {
         }
         let returned_new = !ctx.return_values.is_empty()
             && ctx.return_values.iter().all(|value| value.requires_new);
+        if ctx.runtime
+            && ctx.expected == Mode::Plain
+            && !self.program.is_linear_root(&callable.result)
+            && !ctx.return_values.is_empty()
+            && ctx
+                .return_values
+                .iter()
+                .all(|value| value.requires_new || value.trivially_fresh)
+            && ctx.return_values.iter().any(|value| value.requires_new)
+        {
+            self.error(
+                Code::E0544,
+                ctx.owner,
+                "fresh writable return must declare -> new",
+            );
+        }
         let all_value_params = callable
             .parameters
             .iter()

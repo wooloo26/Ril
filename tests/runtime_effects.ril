@@ -240,14 +240,14 @@ fn member(via box: .{ via item: Cell, var stamp: int }) -> Cell {
     derive(box.item, draft) { draft.count += 1 }
 }
 fn replace(via box: .{ via item: Cell, var stamp: int }) -> []Cell {
-    let base = [Cell.{ count: 1 }]
+    let base = [Cell.{ var count: 1 }]
     derive(base, draft) {
         draft[0] = box.item
     }
 }
 fn main() -> () {
-    let item = Cell.{ count: 4 }
-    let fixed = .{ mut item: Cell.{ count: 6 }, var stamp: 0 }
+    let item = Cell.{ var count: 4 }
+    let fixed = .{ mut item: Cell.{ var count: 6 }, var stamp: 0 }
     let mut writer = .{ item, var stamp: 0 }
     writer.stamp += 1
     assert(forward(member, fixed).count == 7 && fixed.item.count == 6)
@@ -382,7 +382,7 @@ type Tick = fn() &up -> int
     \-> { state.count += 1; state.count }
 }
 fn main() -> () {
-    let mut state = Counter.{ count: 0 }
+    let mut state = Counter.{ var count: 0 }
     let ^mut tick = counter(^mut state)
     assert(tick() == 1 && tick() == 2 && state.count == 2)
 }
@@ -390,7 +390,7 @@ fn main() -> () {
 -- @case invoking_a_stored_closure_exercises_its_container_and_captures run-pass backend=both
 type Counter = .{ var count: int }
 fn main() -> () {
-    let mut state = Counter.{ count: 0 }
+    let mut state = Counter.{ var count: 0 }
     let ^mut current = state
     let mut callbacks = .{ ^mut tick: \-> { current.count += 1; current.count } }
     assert((callbacks.tick)() == 1 && current.count == 1 && state.count == 1)
@@ -564,7 +564,7 @@ mut fn scope(mut handle: Handle) -> () {
     assert(before == 41)
 }
 fn main() -> () {
-    let mut handle = Handle::(.{ id: 41 })
+    let mut handle = Handle::(.{ var id: 41 })
     scope(mut handle)
     assert(handle.id == 42)
 }
@@ -1041,8 +1041,8 @@ type ClockWrap(.{ now_ms: fn() -> int |> Nat })
 fn new_ledger(label: str) &env -> new LedgerHandle {
     let mut state = .{ var total: 0 }
     LedgerHandle.{
-        record: append,
-        total: ref read_total,
+        ^mut record: append,
+        ref total: ref read_total,
         label,
     }
 where
@@ -1100,8 +1100,8 @@ fn main() -> () {
     var sv = "a"
     let gen_out = {
         with {
-            Boxed<int> = .{ get: ^mut \-> iv, set: ^mut \v -> { iv = v } }
-            Boxed<str> = .{ get: ^mut \-> sv, set: ^mut \v -> { sv = v } }
+            Boxed<int> = .{ ^mut get: \-> iv, ^mut set: \v -> { iv = v } }
+            Boxed<str> = .{ ^mut get: \-> sv, ^mut set: \v -> { sv = v } }
         }
         Boxed<int>::set(Boxed<int>::get() + 41)
         Boxed<str>::set("{Boxed<str>::get()}b")
@@ -1150,7 +1150,7 @@ sub Ops {
     }
 
     pub with mut fn open_acc(start: int, mut trace: []int) -> mut Acc {
-        let mut a = Acc.{ total: start }
+        let mut a = Acc.{ var total: start }
         defer Array::push(mut trace, a.total)
         a
     }

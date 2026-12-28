@@ -461,9 +461,9 @@ pkg fn pattern_var_span(id: PatternId) @Parser -> ?Span {
     }
 }
 
-fn mode_forbidden_in_let(mode: Mode, allow_ref: bool) -> bool {
-    mode == Mode::Mut || mode == Mode::Shared || mode == Mode::Via ||
-        (!allow_ref && mode == Mode::Ref)
+fn mode_forbidden_in_let(mode: Mode, allow_read_mode: bool) -> bool {
+    mode == Mode::Mut || mode == Mode::Shared ||
+        (!allow_read_mode && (mode == Mode::Ref || mode == Mode::Via))
 }
 
 fn pattern_list_forbidden_mode_span(items: []PatternId, allow_ref: bool) @Parser -> ?Span {

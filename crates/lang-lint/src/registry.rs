@@ -1235,6 +1235,16 @@ pub const REDUNDANT_TYPE_FN_GENERIC: LintDescriptor = LintDescriptor {
     tags: UNNECESSARY,
     is_pedantic: false,
 };
+pub const REDUNDANT_BINDING_MODE: LintDescriptor = LintDescriptor {
+    id: "redundant_binding_mode",
+    category: LintCategory::Style,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Syntax,
+    summary: "Binding or record field already declares `ref` or `^mut`; repeating the access mode on the right-hand expression is redundant",
+    fix_safety: Some(FixSafety::Safe),
+    tags: UNNECESSARY,
+    is_pedantic: false,
+};
 
 pub const ALL_LINTS: &[&LintDescriptor] = &[
     &CANNOT_SUPPRESS_ERROR,
@@ -1355,6 +1365,7 @@ pub const ALL_LINTS: &[&LintDescriptor] = &[
     &PREFER_RECUR_IN,
     &PREFER_PRECONDITION_OVER_PANIC_GUARD,
     &REDUNDANT_TYPE_FN_GENERIC,
+    &REDUNDANT_BINDING_MODE,
 ];
 
 pub fn find_rule(id: &str) -> Option<&'static LintDescriptor> {

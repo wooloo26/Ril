@@ -229,7 +229,7 @@ mut fn parse_scalar(mut c: Bytes::Cursor, ch: int, pos: int) -> !<Value, str> {
 }
 
 mut fn parse_value(mut c: Bytes::Cursor) -> !<Value, str> {
-    let mut ps = ParseState.{ frames: [], val_stack: [], key_stack: [] }
+    let mut ps = ParseState.{ mut frames: [], mut val_stack: [], mut key_stack: [] }
     let max_steps = 2 * (len(c.data) - Bytes::pos(ref c)) + 4
     recur 0..max_steps as step, ParseStep::WantValue as state {
         let next = match state {
@@ -845,181 +845,164 @@ fn wrap_sum_payload<T |> Meta::SumTarget, Payload>(
 -- lint: allow(may_diverge) -- type-directed recursion over acyclic Json::Value and target schema T
 fn from_value_at<T>(val: Value, path: str, strict: bool) -> !<T, str> {
     meta match <T> {
-        <bool> ->
-            return match val {
-                Bool(b) -> Ok(b)
-                _ -> Err("{path}: expected bool, got {kind_name(val)}")
+        <bool> -> match val {
+            Bool(b) -> Ok(b)
+            _ -> Err("{path}: expected bool, got {kind_name(val)}")
+        }
+        <int> -> match val {
+            Int(n) -> Ok(n)
+            _ -> Err("{path}: expected int, got {kind_name(val)}")
+        }
+        <f64> -> match val {
+            Float(f) -> Ok(f)
+            Int(n) -> Ok(Numeric::to_float<f64>(n))
+            _ -> Err("{path}: expected f64, got {kind_name(val)}")
+        }
+        <str> -> match val {
+            Str(s) -> Ok(s)
+            _ -> Err("{path}: expected str, got {kind_name(val)}")
+        }
+        <()> -> match val {
+            Null -> {
+                let u: () = ()
+                Ok(u)
             }
-        <int> ->
-            return match val {
-                Int(n) -> Ok(n)
-                _ -> Err("{path}: expected int, got {kind_name(val)}")
-            }
-        <f64> ->
-            return match val {
-                Float(f) -> Ok(f)
-                Int(n) -> Ok(Numeric::to_float<f64>(n))
-                _ -> Err("{path}: expected f64, got {kind_name(val)}")
-            }
-        <str> ->
-            return match val {
-                Str(s) -> Ok(s)
-                _ -> Err("{path}: expected str, got {kind_name(val)}")
-            }
-        <()> ->
-            return match val {
-                Null -> {
-                    let u: () = ()
-                    Ok(u)
-                }
-                _ -> Err("{path}: expected null, got {kind_name(val)}")
-            }
-        <Value> -> return Ok(val)
-        <?let U> ->
-            return match val {
-                Null -> Ok(None)
-                _ -> Ok(Some(from_value_at<U>(val, path, strict)?))
-            }
-        <Patch<let U>> ->
-            return match val {
-                Null -> Ok(Patch::Null)
-                _ -> Ok(Patch::Set(from_value_at<U>(val, path, strict)?))
-            }
-        <Set<let E>> ->
-            return match val {
-                Array(items) -> {
-                    let frozen = {
-                        let mut out: Set<E> = StdSet::empty<E>()
-                        recur in(0..len(items)) as i {
-                            let elem = from_value_at<E>(items[i], "{path}[{i}]", strict)?
-                            StdSet::insert(mut out, elem)
-                        }
-                        out
+            _ -> Err("{path}: expected null, got {kind_name(val)}")
+        }
+        <Value> -> Ok(val)
+        <?let U> -> match val {
+            Null -> Ok(None)
+            _ -> Ok(Some(from_value_at<U>(val, path, strict)?))
+        }
+        <Patch<let U>> -> match val {
+            Null -> Ok(Patch::Null)
+            _ -> Ok(Patch::Set(from_value_at<U>(val, path, strict)?))
+        }
+        <Set<let E>> -> match val {
+            Array(items) -> {
+                let frozen = {
+                    let mut out: Set<E> = StdSet::empty<E>()
+                    recur in(0..len(items)) as i {
+                        let elem = from_value_at<E>(items[i], "{path}[{i}]", strict)?
+                        StdSet::insert(mut out, elem)
                     }
-                    Ok(frozen)
+                    out
                 }
-                _ -> Err("{path}: expected array, got {kind_name(val)}")
+                Ok(frozen)
             }
-        <[]let E> ->
-            return match val {
-                Array(items) -> {
-                    let frozen = {
-                        let mut out: []E = []
-                        recur in(0..len(items)) as i {
-                            StdArray::push(
-                                mut out,
-                                from_value_at<E>(items[i], "{path}[{i}]", strict)?,
-                            )
-                        }
-                        out
-                    }
-                    Ok(frozen)
-                }
-                _ -> Err("{path}: expected array, got {kind_name(val)}")
-            }
-        <[str: let V]> ->
-            return match val {
-                Object(obj) -> {
-                    let frozen = {
-                        let mut out: [str: V] = [:]
-                        recur in(obj) as (k, v) {
-                            out[k] = from_value_at<V>(v, "{path}.{k}", strict)?
-                        }
-                        out
-                    }
-                    Ok(frozen)
-                }
-                _ -> Err("{path}: expected object, got {kind_name(val)}")
-            }
-        <(..)> ->
-            return match val {
-                Array(items) -> {
-                    let expected_len = meta Meta::tuple_len(<T>)
-                    if len(items) != expected_len {
-                        return Err(
-                            "{path}: expected {expected_len}-element array, got {len(items)}",
+            _ -> Err("{path}: expected array, got {kind_name(val)}")
+        }
+        <[]let E> -> match val {
+            Array(items) -> {
+                let frozen = {
+                    let mut out: []E = []
+                    recur in(0..len(items)) as i {
+                        StdArray::push(
+                            mut out,
+                            from_value_at<E>(items[i], "{path}[{i}]", strict)?,
                         )
                     }
-                    let tup = (in(0..Meta::tuple_len(<T>)) as i -> {
-                        let Some(elem_val) = items?[i] else {
-                            return Err("{path}[{i}]: missing tuple element")
-                        }
-                        from_value_at<T.[i]>(elem_val, "{path}[{i}]", strict)?
-                    })
-                    Ok(tup)
+                    out
                 }
-                _ -> Err("{path}: expected array, got {kind_name(val)}")
+                Ok(frozen)
             }
-        <_::(.{ .. })> ->
-            return match val {
-                Object(obj) -> {
-                    let enforce_strict = strict || meta attr_has_strict(Meta::attrs(<T>, <Attr>))
-                    if enforce_strict {
-                        let allowed = meta nominal_allowed_keys(<T>)
-                        check_unknown_keys(obj, allowed, path)?
+            _ -> Err("{path}: expected array, got {kind_name(val)}")
+        }
+        <[str: let V]> -> match val {
+            Object(obj) -> {
+                let frozen = {
+                    let mut out: [str: V] = [:]
+                    recur in(obj) as (k, v) {
+                        out[k] = from_value_at<V>(v, "{path}.{k}", strict)?
                     }
-                    let raw = .{ in(Meta::fields(<T>)) as f -> (f.key): {
-                        let wire_key = meta attr_rename(
-                            Meta::attrs(<T.[f.key]>, <Attr>),
-                            f.key,
-                        )
-                        let field_path = "{path}.{wire_key}"
-                        meta if attr_has_skip(Meta::attrs(<T.[f.key]>, <Attr>)) {
-                            meta if f.has_default {
-                                match meta Meta::default_value(<T>, f.key) {
-                                    Some(d) -> d
-                                    None ->
-                                        return Err(
-                                            "{field_path}: skipped field requires a default value",
-                                        )
-                                }
-                            } else {
-                                decode_missing_field<T.[f.key]>(field_path)?
+                    out
+                }
+                Ok(frozen)
+            }
+            _ -> Err("{path}: expected object, got {kind_name(val)}")
+        }
+        <(..)> -> match val {
+            Array(items) -> {
+                let expected_len = meta Meta::tuple_len(<T>)
+                if len(items) != expected_len {
+                    return Err("{path}: expected {expected_len}-element array, got {len(items)}")
+                }
+                let tup = (in(0..Meta::tuple_len(<T>)) as i -> {
+                    let Some(elem_val) = items?[i] else {
+                        return Err("{path}[{i}]: missing tuple element")
+                    }
+                    from_value_at<T.[i]>(elem_val, "{path}[{i}]", strict)?
+                })
+                Ok(tup)
+            }
+            _ -> Err("{path}: expected array, got {kind_name(val)}")
+        }
+        <_::(.{ .. })> -> match val {
+            Object(obj) -> {
+                let enforce_strict = strict || meta attr_has_strict(Meta::attrs(<T>, <Attr>))
+                if enforce_strict {
+                    let allowed = meta nominal_allowed_keys(<T>)
+                    check_unknown_keys(obj, allowed, path)?
+                }
+                let raw = .{ in(Meta::fields(<T>)) as f -> (f.key): {
+                    let wire_key = meta attr_rename(
+                        Meta::attrs(<T.[f.key]>, <Attr>),
+                        f.key,
+                    )
+                    let field_path = "{path}.{wire_key}"
+                    meta if attr_has_skip(Meta::attrs(<T.[f.key]>, <Attr>)) {
+                        meta if f.has_default {
+                            match meta Meta::default_value(<T>, f.key) {
+                                Some(d) -> d
+                                None ->
+                                    return Err(
+                                        "{field_path}: skipped field requires a default value",
+                                    )
                             }
                         } else {
-                            let aliases = meta attr_aliases(Meta::attrs(<T.[f.key]>, <Attr>))
-                            match lookup_field(obj, wire_key, aliases) {
-                                Some(field_val) ->
-                                    from_value_at<T.[f.key]>(field_val, field_path, strict)?
-                                None ->
-                                    meta if f.has_default {
-                                        match meta Meta::default_value(<T>, f.key) {
-                                            Some(d) -> d
-                                            None ->
-                                                return Err("{field_path}: missing default value")
-                                        }
-                                    } else {
-                                        decode_missing_field<T.[f.key]>(field_path)?
-                                    }
-                            }
+                            decode_missing_field<T.[f.key]>(field_path)?
                         }
-                    } }
-                    Ok(T::(raw))
-                }
-                _ -> Err("{path}: expected object, got {kind_name(val)}")
-            }
-        <.{ .. }> ->
-            return match val {
-                Object(obj) -> {
-                    if strict {
-                        let allowed = meta Meta::field_keys(<T>)
-                        check_unknown_keys(obj, allowed, path)?
-                    }
-                    let raw = .{ in(Meta::fields(<T>)) as f -> (f.key): {
-                        let field_path = "{path}.{f.key}"
-                        match obj?[f.key] {
+                    } else {
+                        let aliases = meta attr_aliases(Meta::attrs(<T.[f.key]>, <Attr>))
+                        match lookup_field(obj, wire_key, aliases) {
                             Some(field_val) ->
                                 from_value_at<T.[f.key]>(field_val, field_path, strict)?
-                            None -> decode_missing_field<T.[f.key]>(field_path)?
+                            None ->
+                                meta if f.has_default {
+                                    match meta Meta::default_value(<T>, f.key) {
+                                        Some(d) -> d
+                                        None -> return Err("{field_path}: missing default value")
+                                    }
+                                } else {
+                                    decode_missing_field<T.[f.key]>(field_path)?
+                                }
                         }
-                    } }
-                    Ok(raw)
-                }
-                _ -> Err("{path}: expected object, got {kind_name(val)}")
+                    }
+                } }
+                Ok(T::(raw))
             }
+            _ -> Err("{path}: expected object, got {kind_name(val)}")
+        }
+        <.{ .. }> -> match val {
+            Object(obj) -> {
+                if strict {
+                    let allowed = meta Meta::field_keys(<T>)
+                    check_unknown_keys(obj, allowed, path)?
+                }
+                let raw = .{ in(Meta::fields(<T>)) as f -> (f.key): {
+                    let field_path = "{path}.{f.key}"
+                    match obj?[f.key] {
+                        Some(field_val) -> from_value_at<T.[f.key]>(field_val, field_path, strict)?
+                        None -> decode_missing_field<T.[f.key]>(field_path)?
+                    }
+                } }
+                Ok(raw)
+            }
+            _ -> Err("{path}: expected object, got {kind_name(val)}")
+        }
         <_::(let Inner)> -> {
             let inner = from_value_at<Inner>(val, path, strict)?
-            return Ok(T::(inner))
+            Ok(T::(inner))
         }
         <_::{ .. }> -> {
             meta recur in(Meta::sum_cases(<T>)) as c {

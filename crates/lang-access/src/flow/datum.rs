@@ -21,6 +21,7 @@ impl Datum {
                 return_allocation: None,
                 reception: Vec::new(),
                 new,
+                trivially_fresh: false,
                 opaque_new: false,
                 explicit_share: false,
                 from_variable: false,
@@ -161,6 +162,13 @@ impl Datum {
         }
     }
 
+    pub(crate) fn set_trivially_fresh(&mut self, value: bool) {
+        self.trivially_fresh = value;
+        for root in &mut self.roots {
+            root.trivially_fresh = value;
+        }
+    }
+
     pub(crate) fn promote_trivially_fresh(&mut self) {
         if !self.trivially_fresh {
             return;
@@ -170,6 +178,7 @@ impl Datum {
         for root in &mut self.roots {
             root.fix_mode(Access::Mut);
             root.new = true;
+            root.trivially_fresh = false;
         }
         for member in self.members.values_mut() {
             member.promote_trivially_fresh();
@@ -438,7 +447,15 @@ impl Datum {
                 member.trivially_fresh = keep_trivially_fresh;
             } else {
                 member.transform(&mut |origin| {
-                    origin.fix_mode(Access::Ref.project(origin.mode));
+                    if origin.inherits_mode || !origin.reception.is_empty() {
+                        origin.project_mode(Mode::Ref);
+                        origin.explicit_share = false;
+                        if let Some(result) = &mut origin.callback_result {
+                            result.cap = Some(Access::Ref.project(origin.mode));
+                        }
+                    } else {
+                        origin.fix_mode(Access::Ref.project(origin.mode));
+                    }
                     origin.new = false;
                 });
                 member.requires_new = false;

@@ -678,11 +678,11 @@ impl Analyzer<'_> {
                     } else if matches!(elem_mode, Mode::Via | Mode::Ref | Mode::Shared) {
                         let mut d = Datum::source_in(span, Access::Mut, true, ctx.active_region);
                         d.requires_new = false;
-                        d.trivially_fresh = elem_mode == Mode::Via;
+                        d.set_trivially_fresh(elem_mode == Mode::Via);
                         d
                     } else {
                         let mut d = Datum::immutable_alloc(span, ctx.active_region);
-                        d.trivially_fresh = true;
+                        d.set_trivially_fresh(true);
                         d
                     }
                 };

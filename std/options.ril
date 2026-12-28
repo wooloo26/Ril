@@ -11,16 +11,16 @@ use std/prim::(Err, None, Ok, Some)
 -- ```
 pub fn map<T, U>(via opt: ?T, f: fn(via T) @& -> via U) -> via(f) ?U {
     match via opt {
-        Some(v) -> return Some(f(v))
-        None -> return None
+        Some(v) -> Some(f(v))
+        None -> None
     }
 }
 
 -- Chains an optional computation `f` onto `opt`, avoiding nested `??U`.
 pub fn and_then<T, U>(via opt: ?T, f: fn(via T) @& -> via ?U) -> via(f) ?U {
     match via opt {
-        Some(v) -> return f(v)
-        None -> return None
+        Some(v) -> f(v)
+        None -> None
     }
 }
 
@@ -29,42 +29,42 @@ pub fn filter<T>(via opt: ?T, pred: fn(ref T) @& -> bool) -> via(opt) ?T {
     match via opt {
         Some(v) ->
             if pred(ref v) {
-                return Some(v)
+                Some(v)
             } else {
-                return None
+                None
             }
-        None -> return None
+        None -> None
     }
 }
 
 -- Converts `Some(v)` into `Ok(v)` and `None` into `Err(err)`.
 pub fn ok_or<T, E>(via opt: ?T, via err: E) -> via(opt | err) !<T, E> {
     match via opt {
-        Some(v) -> return Ok(v)
-        None -> return Err(err)
+        Some(v) -> Ok(v)
+        None -> Err(err)
     }
 }
 
 -- Converts `Some(v)` into `Ok(v)`, lazily evaluating `f()` on `None` to produce `Err(f())`.
 pub fn ok_or_else<T, E>(via opt: ?T, f: fn() @& -> via E) -> via(opt | f) !<T, E> {
     match via opt {
-        Some(v) -> return Ok(v)
-        None -> return Err(f())
+        Some(v) -> Ok(v)
+        None -> Err(f())
     }
 }
 
 -- Returns `opt` if it is `Some`, otherwise lazily evaluates `f()`.
 pub fn or_else<T>(via opt: ?T, f: fn() @& -> via ?T) -> via(opt | f) ?T {
     match via opt {
-        Some(v) -> return Some(v)
-        None -> return f()
+        Some(v) -> Some(v)
+        None -> f()
     }
 }
 
 -- Removes one layer of nesting from `??T`.
 pub fn flatten<T>(via opt: ??T) -> via(opt) ?T {
     match via opt {
-        Some(Some(v)) -> return Some(v)
-        _ -> return None
+        Some(Some(v)) -> Some(v)
+        _ -> None
     }
 }

@@ -1321,7 +1321,7 @@ mut fn hash_pat(via ast: Ast, mut h: Hasher, id: PatternId) -> () {
 
 -- Computes the canonical 64-bit dual-lane FNV-1a structural digest of `ast`.
 pub fn hash_ast(via ast: Ast) -> str {
-    let mut h = Hasher.{ h1: 2166136261, h2: 3326293297 }
+    let mut h = Hasher.{ var h1: 2166136261, var h2: 3326293297 }
     hash_stmts(ast, mut h, Arena::items(ast))
     "{h.h1}_{h.h2}"
 }

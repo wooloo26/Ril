@@ -297,7 +297,7 @@ pub type(sub) Builder(.{ mut chunks: []bytes })
 
 -- Creates an empty `Bytes::Builder`.
 pub fn builder() @gc -> new Builder {
-    Builder::(.{ chunks: [] })
+    Builder::(.{ mut chunks: [] })
 }
 
 -- Appends `chunk` to `b`.

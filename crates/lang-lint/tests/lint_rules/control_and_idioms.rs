@@ -1144,3 +1144,135 @@ fn redundant_type_fn_generic_lint_and_autofix() -> Result<(), String> {
     );
     Ok(())
 }
+
+#[test]
+fn needless_return_checks_tail_match_and_if_else_while_exempting_ctl_and_recur()
+-> Result<(), String> {
+    let src = concat!(
+        "eff Stop {\n",
+        "    fn abort() @ctl -> never\n",
+        "}\n",
+        "pub fn match_returns(opt: ?int) -> ?int {\n",
+        "    match opt {\n",
+        "        Some(v) -> return Some(v + 1)\n",
+        "        None -> return None\n",
+        "    }\n",
+        "}\n",
+        "pub fn if_else_returns(flag: bool) -> int {\n",
+        "    if flag {\n",
+        "        return 1\n",
+        "    } else {\n",
+        "        return 2\n",
+        "    }\n",
+        "}\n",
+        "pub fn with_ctl_exempt(flag: bool) -> int {\n",
+        "    with @ctl Stop::abort = \\-> 0\n",
+        "    if flag {\n",
+        "        return 1\n",
+        "    } else {\n",
+        "        return 2\n",
+        "    }\n",
+        "}\n",
+        "pub fn recur_early_return_exempt(xs: []int) -> int {\n",
+        "    recur in(xs) as x {\n",
+        "        if x > 0 {\n",
+        "            return x\n",
+        "        }\n",
+        "    }\n",
+        "    0\n",
+        "}\n",
+    );
+    let report = run(src, &LintConfig::default())?;
+    let hits: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "needless_return")
+        .collect();
+    assert_eq!(
+        hits.len(),
+        4,
+        "expected 4 needless_return hits (2 match arms + 2 if-else branches), got: {hits:?}"
+    );
+    let fixed = super::apply_safe_fixes(src, &report);
+    assert!(
+        fixed.contains("Some(v) -> Some(v + 1)") && fixed.contains("None -> None"),
+        "expected match arms cleaned:\n{fixed}"
+    );
+    let after = run(&fixed, &LintConfig::default())?;
+    let remaining: Vec<_> = after
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "needless_return")
+        .collect();
+    assert!(
+        remaining.is_empty(),
+        "expected 0 needless_return after safe fix, got: {remaining:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn redundant_binding_mode_lint_and_autofix() -> Result<(), String> {
+    let src = concat!(
+        "type Cell = .{ var count: int }\n",
+        "type View = .{ ref item: Cell }\n",
+        "type Holder = .{ ^mut item: Cell }\n",
+        "type Shelf = .{ var ref view: Cell, var ^mut target: Cell }\n",
+        "pub fn demo() -> int {\n",
+        "    let mut c = Cell.{ var count: 1 }\n",
+        "    let mut c2 = Cell.{ var count: 2 }\n",
+        "    c.count += 1\n",
+        "    c2.count += 1\n",
+        "    let ref r = ref c\n",
+        "    let ^mut s = ^mut c\n",
+        "    s.count += 1\n",
+        "    var ref vr = ref c\n",
+        "    vr = ref c2\n",
+        "    let ref v = View.{ ref item: ref c }\n",
+        "    let mut h = Holder.{ ^mut item: ^mut c }\n",
+        "    h.item.count += 1\n",
+        "    let mut sh = Shelf.{ var ref view: ref c, var ^mut target: ^mut c2 }\n",
+        "    sh.view = ref c2\n",
+        "    sh.target = ^mut c\n",
+        "    sh.target.count += 1\n",
+        "    let mut xs: [mut]Cell = [Cell.{ var count: 3 }]\n",
+        "    xs[0].count += 1\n",
+        "    let ref first = Array::first(ref xs)\n",
+        "    r.count + vr.count + v.item.count + h.item.count + sh.view.count + match first { Some(x) -> x.count; None -> 0 }\n",
+        "}\n",
+    );
+    let report = run(src, &LintConfig::default())?;
+    let hits: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "redundant_binding_mode")
+        .collect();
+    assert_eq!(
+        hits.len(),
+        7,
+        "expected 7 redundant_binding_mode hits (let ref, let ^mut, var ref, View, Holder, Shelf.view, Shelf.target), got: {hits:?}"
+    );
+    let fixed = super::apply_safe_fixes(src, &report);
+    assert!(
+        fixed.contains("let ref r = c\n")
+            && fixed.contains("let ^mut s = c\n")
+            && fixed.contains("var ref vr = c\n")
+            && fixed.contains("vr = ref c2\n")
+            && fixed.contains("View.{ ref item: c }\n")
+            && fixed.contains("Holder.{ ^mut item: c }\n")
+            && fixed.contains("Shelf.{ var ref view: c, var ^mut target: c2 }\n")
+            && fixed.contains("let ref first = Array::first(ref xs)\n"),
+        "unexpected fixed output:\n{fixed}"
+    );
+    let after = run(&fixed, &LintConfig::default())?;
+    let remaining: Vec<_> = after
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "redundant_binding_mode")
+        .collect();
+    assert!(
+        remaining.is_empty(),
+        "expected 0 redundant_binding_mode after safe fix, got: {remaining:?}"
+    );
+    Ok(())
+}

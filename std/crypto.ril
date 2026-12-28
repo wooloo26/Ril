@@ -1225,7 +1225,7 @@ type SeededPrngState = .{ var s: U64 }
 -- Installs a deterministic seeded PRNG implementing `Crypto::Entropy` (zero `@io`).
 -- Intended for reproducible tests and simulation, never for production cryptographic keys.
 pub with fn seeded_entropy(seed: U64) @with(Entropy) -> () {
-    let mut st = SeededPrngState.{ s: seed }
+    let mut st = SeededPrngState.{ var s: seed }
     with Entropy::random_bytes = \n -> {
         let mut out: []U8 = [in(0..n) as _ -> 0]
         recur 0..n as pos {

@@ -64,7 +64,7 @@ fn test_par_join_multicore_gc_tlab_alloc_and_merge() -> () {
 meta(Testing::Test, Testing::tag("io"))
 fn test_shared_cell_rcu_derive_par_cas_and_panic_rollback() @io -> () {
     with Sync::host()
-    let cell = Sync::SharedCell::create(CounterSnap.{ count: 0, events: [] })
+    let cell = Sync::SharedCell::create(CounterSnap.{ var count: 0, var events: [] })
     let _ = Par::join(
         \-> {
             recur 0..200 as i {
@@ -108,7 +108,7 @@ fn test_shared_cell_rcu_derive_par_cas_and_panic_rollback() @io -> () {
     Testing::eq(Sync::SharedCell::load(cell).count, 400)
 
     -- Direct `store` replaces snapshot atomically.
-    Sync::SharedCell::store(cell, CounterSnap.{ count: 777, events: [7, 7] })
+    Sync::SharedCell::store(cell, CounterSnap.{ var count: 777, var events: [7, 7] })
     let final_snap = Sync::SharedCell::load(cell)
     Testing::eq(final_snap.count, 777)
     Testing::eq(final_snap.events, [7, 7])
@@ -127,7 +127,7 @@ meta(Testing::Test)
 fn test_conc_sim_race_net_sim_timeout_scope_cancel_and_determinism() -> () {
     -- Zero `@io`: deterministic `Conc::sim` + `Net::sim` + `Conc::race` + `Conc::scope`.
     Conc::sim(2026, 0, \-> {
-        let trace_cell = Sync::SharedCell::create(CounterSnap.{ count: 0, events: [] })
+        let trace_cell = Sync::SharedCell::create(CounterSnap.{ var count: 0, var events: [] })
 
         {
             let cfg = Net::SimConfig::(.{ latency_ms: 500 })
@@ -175,7 +175,10 @@ fn test_conc_sim_race_net_sim_timeout_scope_cancel_and_determinism() -> () {
                 Testing::eq(Sync::SharedCell::load(trace_cell).events, [2, 1])
 
                 -- `Conc::scope` cancels unfinished sibling tasks LIFO on early return.
-                let scope_cell = Sync::SharedCell::create(CounterSnap.{ count: 0, events: [] })
+                let scope_cell = Sync::SharedCell::create(CounterSnap.{
+                    var count: 0,
+                    var events: [],
+                })
                 let scope_res: !<int, str> = {
                     with Conc::scope() as mut s
                     let _slow = Conc::spawn(mut s, \-> {
@@ -206,7 +209,7 @@ fn test_conc_sim_race_net_sim_timeout_scope_cancel_and_determinism() -> () {
 
         -- Same seed produces 100% deterministic interleaving across repeated runs.
         let run_seeded = \-> {
-            let log = Sync::SharedCell::create(CounterSnap.{ count: 0, events: [] })
+            let log = Sync::SharedCell::create(CounterSnap.{ var count: 0, var events: [] })
             Conc::sim(42, 0, \-> {
                 with Conc::scope() as mut s
                 let a = Conc::spawn(mut s, \-> {
@@ -307,7 +310,7 @@ fn test_conc_with_host_fibers_tcp_race_and_blocking_pool() @io -> () {
         Testing::eq(echo, "ping_pong")
 
         -- 2. Race a stalled real OS socket read against a 30ms timer -> clean cancel!
-        let cancel_log = Sync::SharedCell::create(CounterSnap.{ count: 0, events: [] })
+        let cancel_log = Sync::SharedCell::create(CounterSnap.{ var count: 0, var events: [] })
         let raced = {
             with Conc::scope() as mut s
             let l2 = match Net::tcp_listen(Net::SocketAddr::(.{
@@ -660,7 +663,7 @@ fn test_conc_channel_watch_race_any_timeout_and_signal_sim() -> () {
     -- Zero `@io`: `Conc::sim` bridges `@Sync` automatically!
     Conc::sim(2026, 0, \-> {
         -- 1. Bounded adaptive `Sync::Channel` backpressure, `defer close_rx`, and `send` -> `recv_new` isolation.
-        let shared_msg = MsgBox.{ id: 10, label: "shared" }
+        let shared_msg = MsgBox.{ var id: 10, label: "shared" }
         let chan_sum = {
             let Ok((tx, rx)) = Sync::Channel::bounded<MsgBox>(2) else {
                 panic("bounded channel oom")
@@ -672,11 +675,11 @@ fn test_conc_channel_watch_race_any_timeout_and_signal_sim() -> () {
                     Ok(()) -> ()
                     Err(_) -> panic("send shared failed")
                 }
-                match Sync::Channel::send_new(tx, MsgBox.{ id: 20, label: "owned" }) {
+                match Sync::Channel::send_new(tx, MsgBox.{ var id: 20, label: "owned" }) {
                     Ok(()) -> ()
                     Err(_) -> panic("send_new owned failed")
                 }
-                match Sync::Channel::send(tx, MsgBox.{ id: 30, label: "backpressure" }) {
+                match Sync::Channel::send(tx, MsgBox.{ var id: 30, label: "backpressure" }) {
                     Ok(()) -> ()
                     Err(_) -> panic("send backpressure failed")
                 }
@@ -707,7 +710,7 @@ fn test_conc_channel_watch_race_any_timeout_and_signal_sim() -> () {
         Testing::eq(chan_sum, 1049)
 
         -- 2. `Conc::timeout` cancelling blocked channel recv + MPMC wakeup relay.
-        let timeout_log = Sync::SharedCell::create(CounterSnap.{ count: 0, events: [] })
+        let timeout_log = Sync::SharedCell::create(CounterSnap.{ var count: 0, var events: [] })
         {
             let Ok((tx, rx)) = Sync::Channel::bounded<int>(1) else {
                 panic("bounded channel oom")
@@ -774,7 +777,7 @@ fn test_conc_channel_watch_race_any_timeout_and_signal_sim() -> () {
         }
 
         -- 4. `Conc::race_any` with 3 tasks + LIFO `defer` unwind of all losing branches.
-        let race_log = Sync::SharedCell::create(CounterSnap.{ count: 0, events: [] })
+        let race_log = Sync::SharedCell::create(CounterSnap.{ var count: 0, var events: [] })
         let tasks: []Conc::TaskFn<str, @Time::Sleep @Sync> = [
             \-> {
                 defer push_event(race_log, 10)
@@ -899,7 +902,7 @@ fn test_piped_child_wait_fd_poll_fds_and_host_signal() @io -> () {
             Sys::Io::PollFd.{
                 fd: Sys::Io::fd_raw(ref out_fd),
                 events: Sys::Io::POLLIN,
-                revents: 0,
+                var revents: 0,
             },
         ]
         let ready_n = match Sys::Io::poll_fds(mut pfds, 100) {

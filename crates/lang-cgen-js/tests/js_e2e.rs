@@ -128,7 +128,7 @@ fn main() @io -> () {
     }
 
     -- 3. Edge-independent CoW `derive` on diamond-shared object
-    let shared_leaf = Leaf.{ x: 10 }
+    let shared_leaf = Leaf.{ var x: 10 }
     let root = .{ a: shared_leaf, b: shared_leaf }
     let updated = derive(root, d) {
         d.a.x = 99
@@ -306,12 +306,12 @@ use js/node as Host {
 fn main() @io @Ffi::Async -> () {
     with Io::host()
     -- 1. `let` frozen immutable argument rejects host mutation
-    let c1 = Config.{ score: 50, name: "ro" }
+    let c1 = Config.{ var score: 50, name: "ro" }
     let let_blocked = Host::try_mutate_let(c1)
     Io::println("let_blocked={let_blocked} score={c1.score}")
 
     -- 2. `ref` is revoked immediately when host call returns
-    let mut c2 = Config.{ score: 10, name: "ref" }
+    let mut c2 = Config.{ var score: 10, name: "ref" }
     Host::escape_ref(ref c2)
     let ref_revoked = Host::probe_escaped_ref()
     Io::println("ref_revoked={ref_revoked}")
@@ -326,7 +326,7 @@ fn main() @io @Ffi::Async -> () {
     }
 
     -- 4. `^mut` persistent live validating proxy enforces 0..=100 across calls!
-    let mut c3 = Config.{ score: 20, name: "shared" }
+    let mut c3 = Config.{ var score: 20, name: "shared" }
     Host::register_shared(^mut c3)
     let ok_write = Host::write_shared(77)
     let bad_write = Host::write_shared(999)
@@ -339,7 +339,7 @@ fn main() @io @Ffi::Async -> () {
     }
 
     -- 6. Escaped call-scoped callback rejected after call returns
-    let mut counter = Counter.{ n: 0 }
+    let mut counter = Counter.{ var n: 0 }
     Host::escape_cb(\ -> { counter.n = counter.n + 1 })
     let cb_escaped_blocked = Host::call_escaped_cb()
     Io::println("cb_escaped={cb_escaped_blocked} counter={counter.n}")
@@ -684,7 +684,7 @@ mut fn inner_fill(n |> U32, mut log: Log) -> U32 {
 
 fn main() @io -> () {
     let mut small: [32]U8 = [in(0..32) as _ -> 0]
-    let mut log: Log = Log.{ a: 0, b: 0 }
+    let mut log: Log = Log.{ var a: 0, var b: 0 }
     let oom_res: !<U32, Sys::AllocErr> = Sys::Arena::fixed(mut small, \ref _ -> {
         defer { log.b = 8 }
         inner_fill(32, mut log)
@@ -790,7 +790,7 @@ fn main() @io -> () {
     }
     let sibling_ran = if ok_p { Sync::SharedCell::load(cell) } else { 0 }
 
-    let mval = match Sync::Mutex::scoped(Counter.{ total: 10 }, \ref m -> {
+    let mval = match Sync::Mutex::scoped(Counter.{ var total: 10 }, \ref m -> {
         let _ = Par::join(
             \-> Sync::Mutex::lock(ref m, \mut c -> { c.total += 5 }),
             \-> Sync::Mutex::lock(ref m, \mut c -> { c.total += 7 }),
@@ -1034,7 +1034,7 @@ fn log_ev(cell: Sync::SharedCell::Cell<State>, v: int) @Sync -> () {
 
 fn main() @io -> () {
     -- 1. `SharedCell` RCU `derive` update + panic rollback.
-    let cell = Sync::SharedCell::create(State.{ count: 10, trace: [] })
+    let cell = Sync::SharedCell::create(State.{ var count: 10, var trace: [] })
     let (rb_ok, c_val) = {
         with Sync::host()
         let _ = Sync::SharedCell::update(cell, \snap -> (derive(snap, d) { d.count += 5 }, ()))
@@ -1051,7 +1051,7 @@ fn main() @io -> () {
 
     -- 2. Deterministic `Conc::sim` + `Net::sim` + `Conc::race` + `defer` LIFO unwind.
     let sim_res = Conc::sim(2026, 0, \-> {
-        let log = Sync::SharedCell::create(State.{ count: 0, trace: [] })
+        let log = Sync::SharedCell::create(State.{ var count: 0, var trace: [] })
         let cfg = Net::SimConfig::(.{ latency_ms: 500 })
         Net::sim(cfg, \-> {
             let l = match Net::tcp_listen(Net::SocketAddr::(.{ host: "127.0.0.1", port: 0 })) {
@@ -1110,7 +1110,7 @@ fn main() @io -> () {
     -- 4. Multi-hop `Conc::sim` exact runnable accounting: sibling yields + nested joins must
     --    all finish at `now_ms == 0` BEFORE the 50ms timer wakes, deterministically across runs.
     let run_det = \-> Conc::sim(77, 0, \-> {
-        let log = Sync::SharedCell::create(State.{ count: 0, trace: [] })
+        let log = Sync::SharedCell::create(State.{ var count: 0, var trace: [] })
         with Conc::scope() as mut s
         let sleeper = Conc::spawn(mut s, \-> {
             Time::sleep_ms(50)
@@ -1310,7 +1310,7 @@ fn main() @io -> () {
             Conc::await(obs)
         }
 
-        let rlog = Sync::SharedCell::create(Log.{ trace: [] })
+        let rlog = Sync::SharedCell::create(Log.{ var trace: [] })
         let tasks: []Conc::TaskFn<int, @Time::Sleep @Sync> = [
             \-> { defer push_ev(rlog, 1); Time::sleep_ms(100); 100 },
             \-> { Time::sleep_ms(20); 7 },

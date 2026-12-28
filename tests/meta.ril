@@ -1391,7 +1391,7 @@ meta let _ = Meta::assert(len(STATIC_MAP) == 2 && STATIC_MAP?[0] == Some(20) && 
 fn main() -> () {
     let idx: Indexed = .{ in(0..3) as i -> ("f{i}"): i * 10 }
     assert(idx.f0 == 0 && idx.f1 == 10 && idx.f2 == 20)
-    let u = User.{ id: 7, name: "ada" }
+    let u = User.{ var id: 7, name: "ada" }
     let r: Renamed<User> = .{ in(Meta::fields(<User>)) as f -> ("raw_{f.key}"): u.[f.key] }
     assert(r.raw_id == 7 && r.raw_name == "ada")
 }
@@ -1748,14 +1748,14 @@ fn bump_cell(c: Cell) -> Cell {
 }
 
 fn main() -> () {
-    let a = Cell::One(Boxed.{ n: 5 })
+    let a = Cell::One(Boxed.{ var n: 5 })
     assert(read_cell(a) == 5)
     let a2 = bump_cell(a)
-    assert(a2 == Cell::One(Boxed.{ n: 15 }))
-    let b = Cell::Two(Boxed.{ n: 10 }, Boxed.{ n: 20 })
+    assert(a2 == Cell::One(Boxed.{ var n: 15 }))
+    let b = Cell::Two(Boxed.{ var n: 10 }, Boxed.{ var n: 20 })
     assert(read_cell(b) == 30)
     let b2 = bump_cell(b)
-    assert(b2 == Cell::Two(Boxed.{ n: 11 }, Boxed.{ n: 22 }))
+    assert(b2 == Cell::Two(Boxed.{ var n: 11 }, Boxed.{ var n: 22 }))
 }
 
 -- @case meta_recur_rejects_state_init_e0120 compile-fail E0120

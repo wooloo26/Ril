@@ -724,6 +724,8 @@ impl Analyzer<'_> {
                 prior_holds,
                 prior_defers: 0,
                 exiting_function: true,
+                tail_return: false,
+                in_tail_branch: false,
             },
         );
         let implicit = self.ty(self.ast(ctx.file).expr(*body).span) != &Ty::Never;

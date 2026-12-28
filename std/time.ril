@@ -93,7 +93,7 @@ pub fn sleep_budget<T, @E>(
     ms: U62,
     action: fn() @Sleep @E &.. -> via T,
 ) @Sleep @E @gc -> new Timeout<T> {
-    let mut budget = Budget.{ remaining: ms }
+    let mut budget = Budget.{ var remaining: ms }
     with @ctl Sleep::sleep_ms = \wait_ms, k -> {
         defer(k) Ctl::unwind(k)
         if wait_ms > budget.remaining {
@@ -149,10 +149,10 @@ pub type FakeClock = .{
 
 -- Constructs a deterministic `Time::Clock` handler record advancing by `step_ns` per call.
 pub fn fake_clock(start_ns: U62, step_ns: U62) @gc &env -> new FakeClock {
-    let mut state = ClockState.{ current: start_ns }
+    let mut state = ClockState.{ var current: start_ns }
     FakeClock.{
-        now_ns: ^mut next_ns,
-        now_ms: ^mut next_ms,
+        ^mut now_ns: next_ns,
+        ^mut now_ms: next_ms,
     }
 where
     type ClockState = .{ var current: U62 }
@@ -188,7 +188,7 @@ pub with fn clock_fake(start_ns: U62, step_ns: U62) @gc @with(Clock) -> () {
 -- Installs a deterministic virtual clock and suspendable sleep simulator (no `@io`).
 -- `Sleep::sleep_ms(ms)` advances the virtual clock by `ms` instantaneously without blocking OS threads.
 pub with fn sim(start_ms: U62 = 0) @with(Timer) -> () {
-    let mut state = SimClock.{ current_ms: start_ms }
+    let mut state = SimClock.{ var current_ms: start_ms }
     with {
         Clock::now_ms = ^mut \-> state.current_ms
         Clock::now_ns = ^mut \-> {

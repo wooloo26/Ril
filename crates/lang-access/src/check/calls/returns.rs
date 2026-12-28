@@ -65,7 +65,7 @@ impl Analyzer<'_> {
                     let mut d = Datum::default();
                     d.roots.push(origin.clone());
                     d.requires_new = template.requires_new;
-                    d.trivially_fresh = template.trivially_fresh;
+                    d.set_trivially_fresh(template.trivially_fresh || origin.trivially_fresh);
                     return Some(d);
                 }
                 if let Some(result) = origin.callback_result
@@ -242,9 +242,10 @@ impl Analyzer<'_> {
                         mapped.draft = None;
                     }
                     let mut d = Datum::default();
+                    let is_triv = template.trivially_fresh || mapped.trivially_fresh;
                     d.roots.push(mapped);
                     d.requires_new = template.requires_new;
-                    d.trivially_fresh = template.trivially_fresh;
+                    d.set_trivially_fresh(is_triv);
                     Some(d)
                 }
             })
@@ -284,7 +285,7 @@ impl Analyzer<'_> {
                     root.new = true;
                 }
                 output.requires_new = true;
-                output.trivially_fresh = false;
+                output.set_trivially_fresh(false);
             } else if matches!(
                 self.ty(entry.span).base_ty(),
                 Ty::Adt(adt) if adt.kind == lang_ty::AdtKind::Sum
@@ -299,16 +300,17 @@ impl Analyzer<'_> {
                         root.mode = Access::Immutable;
                         root.new = false;
                     }
-                    output.trivially_fresh =
+                    let all_triv =
                         writable_output && output.members.values().all(|m| m.trivially_fresh);
+                    output.set_trivially_fresh(all_triv);
                 } else if !output.members.values().any(|m| m.writers()) {
                     for root in &mut output.roots {
                         root.mode = Access::Ref;
                         root.new = false;
                     }
-                    output.trivially_fresh = false;
+                    output.set_trivially_fresh(false);
                 } else {
-                    output.trivially_fresh = false;
+                    output.set_trivially_fresh(false);
                 }
             }
         }

@@ -45,7 +45,7 @@ pub type(sub) DocArena(.{ mut nodes: []Doc, mut items: []DocId })
 pub fn new_arena() -> new DocArena {
     let mut nodes: []Doc = []
     Array::push(mut nodes, Doc::Empty)
-    DocArena::(.{ nodes, items: [] })
+    DocArena::(.{ mut nodes, mut items: [] })
 }
 
 -- Appends a raw `Doc` node to `arena` and returns its `DocId`.
@@ -355,13 +355,13 @@ pub ref fn render(ref arena: DocArena, root: DocId) -> str {
 
     let init_sp = buf_push_u62(mut stack_buf, 0, pack_cmd(0, MODE_BREAK, root._))
     let mut st = RenderState.{
-        chunks: [],
-        stack_len: init_sp,
-        suffix_len: 0,
-        col: 0,
-        emitted_any: false,
-        pending_newlines: 0,
-        pending_indent: 0,
+        mut chunks: [],
+        var stack_len: init_sp,
+        var suffix_len: 0,
+        var col: 0,
+        var emitted_any: false,
+        var pending_newlines: 0,
+        var pending_indent: 0,
     }
     let max_steps = 2 * (len(ref arena._.nodes) + len(ref arena._.items)) + 2
 

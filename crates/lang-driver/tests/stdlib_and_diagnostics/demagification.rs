@@ -464,7 +464,7 @@ sub Custom {
 }
 type Box = .{ var n: int }
 fn main() -> () {
-    let mut outer = Box.{ n: 1 }
+    let mut outer = Box.{ var n: 1 }
     let base: Custom::Bag<Box> = Custom::empty()
     let _ = derive(base, d) {
         Custom::put(mut d, mut outer)

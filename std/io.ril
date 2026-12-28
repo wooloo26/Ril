@@ -72,12 +72,12 @@ pub fn capture(stdin_data: bytes) @gc &env -> new ConsoleCapture {
     let mut err_buf = String::builder()
     let mut cursor = Bytes::cursor(stdin_data)
     ConsoleCapture.{
-        print: ^mut \text -> String::push(mut out_buf, text),
-        eprint: ^mut \text -> String::push(mut err_buf, text),
-        read_stdin_bytes: ^mut do_read_all,
-        read_stdin_line: ^mut do_read_line,
-        read_stdin_exact: ^mut do_read_exact,
-        finish: ref do_finish,
+        ^mut print: \text -> String::push(mut out_buf, text),
+        ^mut eprint: \text -> String::push(mut err_buf, text),
+        ^mut read_stdin_bytes: do_read_all,
+        ^mut read_stdin_line: do_read_line,
+        ^mut read_stdin_exact: do_read_exact,
+        ref finish: do_finish,
     }
 where
     mut fn do_read_all() &up(mut cursor) -> !<bytes, str> {

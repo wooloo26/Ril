@@ -12,18 +12,18 @@ fn out_val(o: Out) -> int { match o { Out::Frozen(s) -> s.item.count + 100; Out:
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
 fn main() -> () {
-    let mut live = Cell.{ count: 1 }
+    let mut live = Cell.{ var count: 1 }
     live.count += 1
     let base: []fn(new Shelf) -> new Out = {
         let mut actions = [count]
         Array::push(mut actions, freeze)
-        assert(out_val(actions[0](Shelf.{ item: ^mut live })) == 2)
-        assert(out_val(actions[1](Shelf.{ item: ^mut Cell.{ count: 3 } })) == 103)
+        assert(out_val(actions[0](Shelf.{ ^mut item: ^mut live })) == 2)
+        assert(out_val(actions[1](Shelf.{ ^mut item: ^mut Cell.{ var count: 3 } })) == 103)
         actions
     }
     let next = derive(base, draft) { Array::push(mut draft, count) }
     assert(len(base) == 2 && len(next) == 3)
-    assert(out_val(next[2](Shelf.{ item: ^mut Cell.{ count: 4 } })) == 4)
+    assert(out_val(next[2](Shelf.{ ^mut item: ^mut Cell.{ var count: 4 } })) == 4)
     live.count += 8
     assert(live.count == 10)
 }
@@ -36,17 +36,17 @@ fn out_val(o: Out) -> int { match o { Out::Frozen(s) -> s.item.count + 100; Out:
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
 fn main() -> () {
-    let mut live = Cell.{ count: 41 }
+    let mut live = Cell.{ var count: 41 }
     live.count += 1
     let actions = [freeze, count, freeze]
     let section = actions[1..2]
     let [_, ..middle, _] = actions else { panic("missing middle") }
-    assert(out_val(section[0](Shelf.{ item: ^mut live })) == 42)
-    assert(out_val(middle[0](Shelf.{ item: ^mut live })) == 42)
+    assert(out_val(section[0](Shelf.{ ^mut item: ^mut live })) == 42)
+    assert(out_val(middle[0](Shelf.{ ^mut item: ^mut live })) == 42)
     match actions?[1..=1] {
         Some(selected) -> {
             assert(len(selected) > 0)
-            assert(out_val(selected[0](Shelf.{ item: ^mut live })) == 42)
+            assert(out_val(selected[0](Shelf.{ ^mut item: ^mut live })) == 42)
         }
         None -> panic("missing section")
     }
@@ -62,7 +62,7 @@ fn out_val(o: Out) -> int { match o { Out::Frozen(s) -> s.item.count + 100; Out:
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
 fn main() -> () {
-    let mut live = Cell.{ count: 41 }
+    let mut live = Cell.{ var count: 41 }
     live.count += 1
     var mut actions = [freeze]
     var action = freeze
@@ -71,8 +71,8 @@ fn main() -> () {
     action = count
     append()
     assert(len(ref actions) == 3)
-    assert(out_val(actions[0](Shelf.{ item: ^mut live })) == 42)
-    assert(out_val(actions[2](Shelf.{ item: ^mut live })) == 42)
+    assert(out_val(actions[0](Shelf.{ ^mut item: ^mut live })) == 42)
+    assert(out_val(actions[2](Shelf.{ ^mut item: ^mut live })) == 42)
     live.count += 1
     assert(live.count == 43)
 }
@@ -91,16 +91,16 @@ fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
 ^mut fn controls(^mut slot: Slot, initial: Action) &env -> new(^mut slot) Controls {
     var action: Action = count
     action = initial
-    Controls.{ select: \-> { action = count }, store: \-> { slot.action = action } }
+    Controls.{ ^mut select: \-> { action = count }, ^mut store: \-> { slot.action = action } }
 }
 fn main() -> () {
-    let mut slot = Slot.{ action: freeze }
+    let mut slot = Slot.{ var action: freeze }
     let mut writer = controls(^mut slot, freeze)
     writer.select()
     writer.store()
-    let mut live = Cell.{ count: 41 }
+    let mut live = Cell.{ var count: 41 }
     live.count += 1
-    assert(out_val(slot.action(Shelf.{ item: ^mut live })) == 42)
+    assert(out_val(slot.action(Shelf.{ ^mut item: ^mut live })) == 42)
     live.count += 1
     assert(live.count == 43)
 }
@@ -120,11 +120,11 @@ mut fn reset(mut slot: Slot, write: fn(mut Slot) -> ()) -> () {
     slot.action = count
 }
 fn main() -> () {
-    let mut slot = Slot.{ action: count }
+    let mut slot = Slot.{ var action: count }
     reset(mut slot, install)
-    let mut live = Cell.{ count: 41 }
+    let mut live = Cell.{ var count: 41 }
     live.count += 1
-    assert(out_val(slot.action(Shelf.{ item: ^mut live })) == 42)
+    assert(out_val(slot.action(Shelf.{ ^mut item: ^mut live })) == 42)
     live.count += 1
     assert(live.count == 43)
 }
@@ -153,22 +153,22 @@ mut fn read_between(mut slot: Slot, write: fn(mut Slot) -> ()) -> Action {
 }
 mut fn invoke_after_fresh(mut slot: Slot, write: fn(mut Slot) -> (), value: int) -> int {
     write(mut slot)
-    out_val(slot.action(Shelf.{ item: ^mut Cell.{ count: value } }))
+    out_val(slot.action(Shelf.{ ^mut item: ^mut Cell.{ var count: value } }))
 }
 mut fn read_after(mut slot: Slot, write: fn(mut Slot) -> ()) -> Action {
     write(mut slot)
     slot.action
 }
 fn main() -> () {
-    let mut slot = Slot.{ action: count }
+    let mut slot = Slot.{ var action: count }
     let before = read_before(mut slot, install)
-    let mut live = Cell.{ count: 41 }
+    let mut live = Cell.{ var count: 41 }
     live.count += 1
-    assert(out_val(before(Shelf.{ item: ^mut live })) == 42)
+    assert(out_val(before(Shelf.{ ^mut item: ^mut live })) == 42)
     let during = read_between(mut slot, install)
-    assert(out_val(during(Shelf.{ item: ^mut Cell.{ count: 2 } })) == 102)
+    assert(out_val(during(Shelf.{ ^mut item: ^mut Cell.{ var count: 2 } })) == 102)
     assert(invoke_after_fresh(mut slot, install, 3) == 103)
-    assert(out_val(read_after(mut slot, clear)(Shelf.{ item: ^mut live })) == 42)
+    assert(out_val(read_after(mut slot, clear)(Shelf.{ ^mut item: ^mut live })) == 42)
 }
 
 -- @case callback_writes_follow_the_object_selected_at_each_read run-pass backend=both
@@ -181,7 +181,7 @@ type Swap = fn(mut Holder) -> ()
 fn out_val(o: Out) -> int { match o { Out::Frozen(s) -> s.item.count + 100; Out::Count(n) -> n } }
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
-mut fn swap(mut holder: Holder) -> () { holder.slot = Slot.{ action: count } }
+mut fn swap(mut holder: Holder) -> () { holder.slot = Slot.{ var action: count } }
 mut fn write_after(mut holder: Holder, replace: Swap) -> () {
     replace(mut holder)
     holder.slot.action = freeze
@@ -198,19 +198,19 @@ mut fn write_between(mut holder: Holder, replace: Swap) -> () {
     saved.action = freeze
 }
 fn main() -> () {
-    let mut live = Cell.{ count: 41 }
+    let mut live = Cell.{ var count: 41 }
     live.count += 1
-    let mut original = Slot.{ action: count }
-    let mut holder = Holder.{ slot: ^mut original }
+    let mut original = Slot.{ var action: count }
+    let mut holder = Holder.{ var ^mut slot: ^mut original }
     write_after(mut holder, swap)
-    assert(out_val(original.action(Shelf.{ item: ^mut live })) == 42)
-    assert(out_val(holder.slot.action(Shelf.{ item: ^mut Cell.{ count: 3 } })) == 103)
+    assert(out_val(original.action(Shelf.{ ^mut item: ^mut live })) == 42)
+    assert(out_val(holder.slot.action(Shelf.{ ^mut item: ^mut Cell.{ var count: 3 } })) == 103)
     holder.slot = ^mut original
     write_saved(mut holder, swap)
-    assert(out_val(original.action(Shelf.{ item: ^mut Cell.{ count: 4 } })) == 104)
-    assert(out_val(holder.slot.action(Shelf.{ item: ^mut live })) == 42)
+    assert(out_val(original.action(Shelf.{ ^mut item: ^mut Cell.{ var count: 4 } })) == 104)
+    assert(out_val(holder.slot.action(Shelf.{ ^mut item: ^mut live })) == 42)
     write_between(mut holder, swap)
-    assert(out_val(holder.slot.action(Shelf.{ item: ^mut live })) == 42)
+    assert(out_val(holder.slot.action(Shelf.{ ^mut item: ^mut live })) == 42)
 }
 
 -- @case forwarded_drafts_sample_the_committed_graph run-pass backend=both
@@ -226,17 +226,17 @@ mut fn append_count(mut draft: []Action) -> () { Array::push(mut draft, count) }
 mut fn append_freeze(mut draft: []Action) -> () { Array::push(mut draft, freeze) }
 fn forward(base: []Action, edit: Update) -> []Action { derive(base, draft) { edit(mut draft) } }
 fn main() -> () {
-    let mut live = Cell.{ count: 41 }
+    let mut live = Cell.{ var count: 41 }
     live.count += 1
     let base = [count]
     let first = forward(base, append_count)
     let second = forward(first, append_freeze)
     assert(len(base) == 1 && len(first) == 2 && len(second) == 3)
-    assert(out_val(second[0](Shelf.{ item: ^mut live })) == 42)
-    assert(out_val(second[1](Shelf.{ item: ^mut live })) == 42)
-    assert(out_val(second[2](Shelf.{ item: ^mut Cell.{ count: 3 } })) == 103)
+    assert(out_val(second[0](Shelf.{ ^mut item: ^mut live })) == 42)
+    assert(out_val(second[1](Shelf.{ ^mut item: ^mut live })) == 42)
+    assert(out_val(second[2](Shelf.{ ^mut item: ^mut Cell.{ var count: 3 } })) == 103)
     let next = forward(base, append_count)
-    assert(len(next) == 2 && out_val(next[1](Shelf.{ item: ^mut live })) == 42)
+    assert(len(next) == 2 && out_val(next[1](Shelf.{ ^mut item: ^mut live })) == 42)
 }
 
 -- @case derive_updates_captured_fields_and_bindings run-pass backend=both
@@ -249,9 +249,9 @@ fn out_val(o: Out) -> int { match o { Out::Frozen(s) -> s.item.count + 100; Out:
 fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 fn main() -> () {
-    let mut live = Cell.{ count: 41 }
+    let mut live = Cell.{ var count: 41 }
     live.count += 1
-    let mut slot = Slot.{ action: freeze }
+    let mut slot = Slot.{ var action: freeze }
     var action: Action = freeze
     let saved = slot.action
     let base = [1]
@@ -261,9 +261,9 @@ fn main() -> () {
         action = count
     }
     assert(base == [1] && next == [1, 2])
-    assert(out_val(saved(Shelf.{ item: ^mut Cell.{ count: 3 } })) == 103)
-    assert(out_val(slot.action(Shelf.{ item: ^mut live })) == 42)
-    assert(out_val(action(Shelf.{ item: ^mut live })) == 42)
+    assert(out_val(saved(Shelf.{ ^mut item: ^mut Cell.{ var count: 3 } })) == 103)
+    assert(out_val(slot.action(Shelf.{ ^mut item: ^mut live })) == 42)
+    assert(out_val(action(Shelf.{ ^mut item: ^mut live })) == 42)
 }
 
 -- @case draft_appends_follow_the_current_path_and_preserve_other_occurrences run-pass backend=both
@@ -276,7 +276,7 @@ fn out_val(o: Out) -> int { match o { Out::Frozen(s) -> s.item.count + 100; Out:
 fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 fn main() -> () {
-    let mut live = Cell.{ count: 41 }
+    let mut live = Cell.{ var count: 41 }
     live.count += 1
     let shared = [count]
     let seed = [count, count]
@@ -290,11 +290,11 @@ fn main() -> () {
     let second = derive(first, draft) { Array::push(mut draft.left, count) }
     assert(len(base.left) == 1 && len(base.right) == 1 && len(seed) == 2)
     assert(len(first.left) == 4 && len(second.left) == 5 && len(second.right) == 1)
-    assert(out_val(second.right[0](Shelf.{ item: ^mut live })) == 42)
-    assert(out_val(second.left[1](Shelf.{ item: ^mut live })) == 42)
-    assert(out_val(second.left[2](Shelf.{ item: ^mut live })) == 42)
-    assert(out_val(second.left[3](Shelf.{ item: ^mut Cell.{ count: 3 } })) == 103)
-    assert(out_val(second.left[4](Shelf.{ item: ^mut live })) == 42)
+    assert(out_val(second.right[0](Shelf.{ ^mut item: ^mut live })) == 42)
+    assert(out_val(second.left[1](Shelf.{ ^mut item: ^mut live })) == 42)
+    assert(out_val(second.left[2](Shelf.{ ^mut item: ^mut live })) == 42)
+    assert(out_val(second.left[3](Shelf.{ ^mut item: ^mut Cell.{ var count: 3 } })) == 103)
+    assert(out_val(second.left[4](Shelf.{ ^mut item: ^mut live })) == 42)
 }
 
 -- @case calls_and_captured_writers_keep_append_order run-pass backend=both
@@ -315,21 +315,21 @@ mut fn extend(mut items: []Action) -> () {
     Array::push(mut items, freeze)
 }
 fn main() -> () {
-    let mut live = Cell.{ count: 41 }
+    let mut live = Cell.{ var count: 41 }
     live.count += 1
     let mut direct = [count]
     extend(mut direct)
     assert(len(ref direct) == 4)
-    assert(out_val(direct[1](Shelf.{ item: ^mut live })) == 42)
-    assert(out_val(direct[2](Shelf.{ item: ^mut live })) == 42)
-    assert(out_val(direct[3](Shelf.{ item: ^mut Cell.{ count: 3 } })) == 103)
+    assert(out_val(direct[1](Shelf.{ ^mut item: ^mut live })) == 42)
+    assert(out_val(direct[2](Shelf.{ ^mut item: ^mut live })) == 42)
+    assert(out_val(direct[3](Shelf.{ ^mut item: ^mut Cell.{ var count: 3 } })) == 103)
     var mut captured = [freeze]
     let ^mut append = \-> { Array::push(mut captured, count); Array::push(mut captured, freeze) }
     captured = [count, count]
     append()
     assert(len(ref captured) == 4)
-    assert(out_val(captured[2](Shelf.{ item: ^mut live })) == 42)
-    assert(out_val(captured[3](Shelf.{ item: ^mut Cell.{ count: 4 } })) == 104)
+    assert(out_val(captured[2](Shelf.{ ^mut item: ^mut live })) == 42)
+    assert(out_val(captured[3](Shelf.{ ^mut item: ^mut Cell.{ var count: 4 } })) == 104)
 }
 
 -- @case consecutive_appends_follow_the_length_of_the_replacement_array run-pass backend=both
@@ -351,18 +351,18 @@ mut fn append_twice(mut batch: Batch, replace: Replace) -> () {
     Array::push(mut batch.items, freeze)
 }
 fn main() -> () {
-    let mut live = Cell.{ count: 41 }
+    let mut live = Cell.{ var count: 41 }
     live.count += 1
-    let mut batch = Batch.{ items: [freeze, freeze, freeze] }
+    let mut batch = Batch.{ var ^mut items: [freeze, freeze, freeze] }
     append_twice(mut batch, replace_one)
     assert(len(ref batch.items) == 3)
-    assert(out_val(batch.items[0](Shelf.{ item: ^mut live })) == 42)
-    assert(out_val(batch.items[1](Shelf.{ item: ^mut live })) == 42)
-    assert(out_val(batch.items[2](Shelf.{ item: ^mut Cell.{ count: 3 } })) == 103)
+    assert(out_val(batch.items[0](Shelf.{ ^mut item: ^mut live })) == 42)
+    assert(out_val(batch.items[1](Shelf.{ ^mut item: ^mut live })) == 42)
+    assert(out_val(batch.items[2](Shelf.{ ^mut item: ^mut Cell.{ var count: 3 } })) == 103)
     append_twice(mut batch, replace_two)
     assert(len(ref batch.items) == 4)
-    assert(out_val(batch.items[2](Shelf.{ item: ^mut live })) == 42)
-    assert(out_val(batch.items[3](Shelf.{ item: ^mut Cell.{ count: 4 } })) == 104)
+    assert(out_val(batch.items[2](Shelf.{ ^mut item: ^mut live })) == 42)
+    assert(out_val(batch.items[3](Shelf.{ ^mut item: ^mut Cell.{ var count: 4 } })) == 104)
 }
 
 -- @case aliased_shared_formals_preserve_identity_through_a_nested_mut_call run-pass backend=both
@@ -371,10 +371,10 @@ type Pair = .{ ^mut left: Cell, ^mut right: Cell }
 mut fn edit(mut cell: Cell) -> () { cell.count += 1 }
 ^mut fn retain(^mut left: Cell, ^mut right: Cell) -> new(^mut left, ^mut right) Pair {
     edit(mut left)
-    Pair.{ left: ^mut left, right: ^mut right }
+    Pair.{ ^mut left: ^mut left, ^mut right: ^mut right }
 }
 fn main() -> () {
-    let mut cell = Cell.{ count: 40 }
+    let mut cell = Cell.{ var count: 40 }
     let mut pair = retain(^mut cell, ^mut cell)
     pair.right.count += 1
     assert(pair.left.count == 42 && cell.count == 42)
@@ -416,13 +416,13 @@ fn main() -> () {
 type Cell = .{ var count: int }
 mut fn copy(mut target: Cell, ref reader: Cell) -> () { target.count = reader.count }
 fn main() -> () {
-    let mut initial = Cell.{ count: 0 }
+    let mut initial = Cell.{ var count: 0 }
     initial.count += 1
     var ^mut previous = initial
     recur 0..4 as i..end {
         if i < end {
             let mut moved = {
-                let mut fresh = Cell.{ count: i }
+                let mut fresh = Cell.{ var count: i }
                 copy(mut fresh, ref previous)
                 fresh
             }
@@ -456,21 +456,21 @@ fn main() -> () {
 type Node(.{ var value: int, var ^mut next: ?Node })
 mut fn copy(mut target: Node, ref reader: Node) -> () { target.value = reader.value }
 fn read(count: int) -> int {
-    let mut tail = Node::(.{ value: 4, next: None })
+    let mut tail = Node::(.{ var value: 4, var ^mut next: None })
     tail.value += 1
-    let mut initial = Node::(.{ value: 7, next: Some(^mut tail) })
+    let mut initial = Node::(.{ var value: 7, var ^mut next: Some(^mut tail) })
     initial.value += 1
     var ^mut head = initial
     recur 0..count as i..end {
         if i < end {
-            let mut node = Node::(.{ value: i, next: Some(^mut head) })
+            let mut node = Node::(.{ var value: i, var ^mut next: Some(^mut head) })
             node.value += 1
             head = ^mut node
             recur((i + 1)..end)
         }
     }
     head.value += 1
-    let mut spare = Node::(.{ value: 0, next: None })
+    let mut spare = Node::(.{ var value: 0, var ^mut next: None })
     match ref head.next {
         Some(first) -> match ref first.next {
             Some(second) -> copy(mut spare, ref second)
@@ -488,14 +488,14 @@ type Link(.{ var value: int, var ^mut next: ?Link })
     var ^mut head = tail
     recur 0..count as i..end {
         if i < end {
-            let mut node = Link::(.{ value: i, next: Some(^mut head) })
+            let mut node = Link::(.{ var value: i, var ^mut next: Some(^mut head) })
             node.value += 1
             head = ^mut node
             recur((i + 1)..end)
         }
     }
     head.value += 1
-    Link::(.{ value: 0, next: Some(^mut head) })
+    Link::(.{ var value: 0, var ^mut next: Some(^mut head) })
 }
 ^mut fn forward(action: fn(via Link) @& -> via Link, ^mut tail: Link, count: int) -> via(action) Link {
     action(build(^mut tail, count))
@@ -510,7 +510,7 @@ ref fn read(ref head: Link, depth: int) -> int {
     }
 }
 fn main() -> () {
-    let mut tail = Link::(.{ value: 41, next: None })
+    let mut tail = Link::(.{ var value: 41, var ^mut next: None })
     let mut head = forward(identity, ^mut tail, 8)
     head.value += 1
     tail.value += 1
@@ -520,8 +520,8 @@ fn main() -> () {
 -- @case a_cyclic_graph_can_be_cloned_compared_and_inspected run-pass backend=both
 type Node(.{ var value: int, var ^mut next: ?Node })
 fn main() -> () {
-    let mut first = Node::(.{ value: 20, next: None })
-    let mut second = Node::(.{ value: 22, next: None })
+    let mut first = Node::(.{ var value: 20, var ^mut next: None })
+    let mut second = Node::(.{ var value: 22, var ^mut next: None })
     first.next = ^mut Some(^mut second)
     second.next = ^mut Some(^mut first)
     let snapshot = clone(ref first)
@@ -537,9 +537,9 @@ fn main() -> () {
 type Cell = .{ var count: int }
 type Pair = .{ ^mut first: Cell, ^mut second: Cell }
 fn main() -> () {
-    let mut state = Cell.{ count: 40 }
+    let mut state = Cell.{ var count: 40 }
     state.count += 1
-    let mut pair = Pair.{ first: ^mut state, second: ^mut state }
+    let mut pair = Pair.{ ^mut first: ^mut state, ^mut second: ^mut state }
     pair.first.count += 1
     let mut copied = clone(ref pair)
     copied.first.count += 1
@@ -556,7 +556,7 @@ ref fn select(ref holder: .{ via child: Cell }) -> via(holder) Cell {
 }
 mut fn change(mut holder: .{ via child: Cell }) -> () { holder.child.count += 1 }
 fn main() -> () {
-    let mut holder = .{ mut child: Cell.{ count: 41 } }
+    let mut holder = .{ mut child: Cell.{ var count: 41 } }
     let ref selected = select(ref holder)
     change(mut holder)
     assert(selected.count == 42)
@@ -567,11 +567,11 @@ fn main() -> () {
 type Cell = .{ var count: int }
 fn main() -> () {
     let relay = \via cell: Cell -> { let via alias = cell; alias }
-    let mut cell = Cell.{ count: 40 }
+    let mut cell = Cell.{ var count: 40 }
     let ref view = relay(ref cell)
     cell.count += 1
     assert(view.count == 41)
-    let mut moved = relay(Cell.{ count: 41 })
+    let mut moved = relay(Cell.{ var count: 41 })
     moved.count += 1
     assert(moved.count == 42)
 }
@@ -583,9 +583,9 @@ fn relay(action: fn(via Cell) @& -> int, via cell: Cell) -> int { apply(action, 
 mut fn change(via cell: Cell) -> int { cell.count += 1; cell.count }
 fn read(via cell: Cell) -> int { cell.count }
 fn main() -> () {
-    let snapshot = Cell.{ count: 4 }
+    let snapshot = Cell.{ var count: 4 }
     assert(relay(read, snapshot) == 4)
-    let mut live = Cell.{ count: 41 }
+    let mut live = Cell.{ var count: 41 }
     assert(relay(change, mut live) == 42)
     assert(live.count == 42 && snapshot.count == 4)
 }
@@ -597,11 +597,11 @@ fn relay(action: fn(via Cell) @& -> via Cell, via cell: Cell) -> via(action) Cel
 fn make(action: fn() @& -> via Cell) -> via(action) Cell { action() }
 fn main() -> () {
     let identity = \via value: Cell -> value
-    let mut original = make(\-> Cell.{ count: 40 })
+    let mut original = make(\-> Cell.{ var count: 40 })
     let ref view = relay(identity, ref original)
     original.count += 1
     assert(view.count == 41)
-    let mut owned = relay(identity, Cell.{ count: 41 })
+    let mut owned = relay(identity, Cell.{ var count: 41 })
     owned.count += 1
     assert(owned.count == 42)
 }
@@ -616,11 +616,11 @@ fn apply(action: fn(via Cell) @& -> via Cell, via cell: Cell) -> via(action) Cel
 mut fn bump(via cell: Cell) -> via(cell) Cell { cell.count += 1; cell }
 fn read(via cell: Cell) -> via(cell) Cell { cell }
 fn main() -> () {
-    let mut original = Cell.{ count: 41 }
+    let mut original = Cell.{ var count: 41 }
     let ref observer = apply(read, ref original)
     original.count += 1
     assert(observer.count == 42)
-    let mut owned = apply(bump, Cell.{ count: 40 })
+    let mut owned = apply(bump, Cell.{ var count: 40 })
     owned.count += 1
     assert(owned.count == 42)
 }
@@ -629,12 +629,12 @@ fn main() -> () {
 type Cell = .{ var count: int }
 type Shelf = .{ var ^mut item: Cell }
 ^mut fn make(^mut source: Cell) -> new(^mut source) Shelf {
-    let mut shelf = Shelf.{ item: ^mut Cell.{ count: 0 } }
+    let mut shelf = Shelf.{ var ^mut item: ^mut Cell.{ var count: 0 } }
     shelf.item = ^mut source
     shelf
 }
 fn main() -> () {
-    let mut source = Cell.{ count: 40 }
+    let mut source = Cell.{ var count: 40 }
     source.count += 1
     let mut shelf = make(^mut source)
     shelf.item.count += 1
@@ -650,11 +650,11 @@ type Shelf = .{ var ^mut item: Cell }
     previous
 }
 fn main() -> () {
-    let mut old = Cell.{ count: 0 }
+    let mut old = Cell.{ var count: 0 }
     old.count += 1
-    let mut next = Cell.{ count: 40 }
+    let mut next = Cell.{ var count: 40 }
     next.count += 1
-    let mut shelf = Shelf.{ item: ^mut old }
+    let mut shelf = Shelf.{ var ^mut item: ^mut old }
     let ref previous = replace(mut shelf, ^mut next)
     shelf.item.count += 1
     assert(previous.count == 1 && next.count == 42)
@@ -663,9 +663,9 @@ fn main() -> () {
 -- @case local_callee_rebinds_the_captured_slot_and_preserves_the_old_view run-pass backend=both
 type Cell = .{ var count: int }
 fn main() -> () {
-    let mut old = Cell.{ count: 0 }
+    let mut old = Cell.{ var count: 0 }
     old.count += 1
-    let mut next = Cell.{ count: 41 }
+    let mut next = Cell.{ var count: 41 }
     var ^mut saved = ^mut old
     saved.count += 1
     let ref previous = ref old
@@ -688,11 +688,11 @@ type Shelf = .{ var ^mut item: Cell }
     }
 }
 fn main() -> () {
-    let mut old = Cell.{ count: 0 }
+    let mut old = Cell.{ var count: 0 }
     old.count += 1
-    let mut next = Cell.{ count: 40 }
+    let mut next = Cell.{ var count: 40 }
     next.count += 1
-    let mut shelf = Shelf.{ item: ^mut old }
+    let mut shelf = Shelf.{ var ^mut item: ^mut old }
     let ref previous = replace(mut shelf, ^mut next, 3)
     shelf.item.count += 1
     assert(previous.count == 1 && next.count == 42)
@@ -703,11 +703,11 @@ type Cell = .{ var count: int }
 type Shelf = .{ var ^mut item: Cell }
 fn main() -> () {
     let store = \mut dst: Shelf, ^mut value: Cell -> { dst.item = ^mut value }
-    let mut old = Cell.{ count: 0 }
+    let mut old = Cell.{ var count: 0 }
     old.count += 1
-    let mut next = Cell.{ count: 40 }
+    let mut next = Cell.{ var count: 40 }
     next.count += 1
-    let mut shelf = Shelf.{ item: ^mut old }
+    let mut shelf = Shelf.{ var ^mut item: ^mut old }
     store(mut shelf, ^mut next)
     shelf.item.count += 1
     assert(old.count == 1 && next.count == 42)
@@ -723,11 +723,11 @@ type Shelf = .{ var ^mut item: Cell }
 }
 fn main() -> () {
     let write = replace
-    let mut old = Cell.{ count: 0 }
+    let mut old = Cell.{ var count: 0 }
     old.count += 1
-    let mut next = Cell.{ count: 40 }
+    let mut next = Cell.{ var count: 40 }
     next.count += 1
-    let mut shelf = Shelf.{ item: ^mut old }
+    let mut shelf = Shelf.{ var ^mut item: ^mut old }
     let ref previous = write(mut shelf, ^mut next)
     shelf.item.count += 1
     assert(previous.count == 1 && next.count == 42)
@@ -872,7 +872,7 @@ use std/io
 type Cell = .{ var count: int }
 fn main() @io -> () {
     with Io::host()
-    let snap = Cell.{ count: 1 }
+    let snap = Cell.{ var count: 1 }
     let mut cell = clone(snap)
     cell.count += 10
     Io::println("{cell.count}:{snap.count}")
@@ -917,7 +917,7 @@ fn count<T: Counter | int>(value: T) -> int {
     }
 }
 fn main() -> () {
-    let copied = duplicate(Counter.{ count: 42 })
+    let copied = duplicate(Counter.{ var count: 42 })
     assert(copied.count == 42)
     assert(duplicate([3, 7]) == [3, 7])
     assert(count(copied) == 42 && count(3) == 3)
@@ -955,7 +955,7 @@ type Counter = .{ var count: int }
 type Read = fn() -> int
 fn count() -> int { 42 }
 fn main() -> () {
-    let captured = Counter.{ count: count() }
+    let captured = Counter.{ var count: count() }
     let holder = .{ var tag: 0, item: captured, read: \-> captured.count }
     let mut copied: .{ var tag: int, mut item: Counter, read: Read } = clone(holder)
     copied.item.count += 1
@@ -1275,13 +1275,13 @@ fn relay(via cell: Cell) -> via(cell) Cell {
     identity({ let via local = cell; local })
 }
 fn main() -> () {
-    let frozen = Cell.{ count: 7 }
+    let frozen = Cell.{ var count: 7 }
     let selected = relay(frozen)
-    let mut live = Cell.{ count: 40 }
+    let mut live = Cell.{ var count: 40 }
     let ref observer = relay(ref live)
     live.count += 1
     assert(selected.count == 7 && observer.count == 41)
-    let mut moved = relay(Cell.{ count: 41 })
+    let mut moved = relay(Cell.{ var count: 41 })
     moved.count += 1
     assert(moved.count == 42)
 }
@@ -1295,7 +1295,7 @@ mut fn adjust(via cell: Cell) -> via(cell) Cell {
     relay(cell)
 }
 fn main() -> () {
-    let updated = adjust(Cell.{ count: 41 })
+    let updated = adjust(Cell.{ var count: 41 })
     assert(updated.count == 42)
 }
 
@@ -1309,10 +1309,10 @@ type Shelf = .{ var ^mut item: Cell }
     store(^mut value, mut shelf)
 }
 fn main() -> () {
-    let mut previous = Cell.{ count: 0 }
+    let mut previous = Cell.{ var count: 0 }
     previous.count += 1
-    let mut shelf = Shelf.{ item: ^mut previous }
-    let mut selected = Cell.{ count: 41 }
+    let mut shelf = Shelf.{ var ^mut item: ^mut previous }
+    let mut selected = Cell.{ var count: 41 }
     relay(^mut selected, mut shelf)
     selected.count += 1
     shelf.item.count += 1
@@ -1326,7 +1326,7 @@ type Holder = .{ var ^mut item: Cell }
 type Out { Frozen(Holder) }
 
 fn replace(new input: Holder) -> new Out {
-    input.item = ^mut Cell.{ count: 14 }
+    input.item = ^mut Cell.{ var count: 14 }
     Out::Frozen(input)
 }
 
@@ -1335,10 +1335,10 @@ fn freeze(new input: Holder) -> new Out {
 }
 
 fn main() -> () {
-    let mut live = Cell.{ count: 12 }
+    let mut live = Cell.{ var count: 12 }
     live.count += 1
-    let Out::Frozen(replaced) = replace(Holder.{ item: ^mut live })
-    let Out::Frozen(fresh) = freeze(Holder.{ item: ^mut Cell.{ count: 36 } })
+    let Out::Frozen(replaced) = replace(Holder.{ var ^mut item: live })
+    let Out::Frozen(fresh) = freeze(Holder.{ var ^mut item: Cell.{ var count: 36 } })
     live.count += 2
     assert(replaced.item.count == 14 && fresh.item.count == 36 && live.count == 15)
 }
@@ -1350,14 +1350,14 @@ type Node(.{ ^mut value: Cell, mut next: ?Node })
 type Out { Frozen(Node) }
 fn freeze(new source: Node) -> new Out { Out::Frozen(source) }
 fn build(depth: int) -> new Node {
-    if depth == 0 { Node::(.{ value: ^mut Cell.{ count: 2 }, next: None }) }
+    if depth == 0 { Node::(.{ ^mut value: Cell.{ var count: 2 }, mut next: None }) }
     else {
-        let outer = Cell.{ count: 5 }
-        Node::(.{ value: ^mut Cell.{ count: outer.count }, next: Some(build(depth - 1)) })
+        let outer = Cell.{ var count: 5 }
+        Node::(.{ ^mut value: Cell.{ var count: outer.count }, mut next: Some(build(depth - 1)) })
     }
 }
 fn main() -> () {
-    let mut live = Cell.{ count: 1 }
+    let mut live = Cell.{ var count: 1 }
     live.count += 1
     let Out::Frozen(observed) = freeze(build(1))
     live.count += 8
@@ -1375,7 +1375,7 @@ fn keep(action: Action) -> Action { action }
 fn make() -> Action { keep(freeze) }
 fn select(make_action: fn() -> Action) -> int {
     let action = make_action()
-    let Out::Frozen(s) = action(Shelf.{ item: ^mut Cell.{ count: 42 } })
+    let Out::Frozen(s) = action(Shelf.{ ^mut item: Cell.{ var count: 42 } })
     s.item.count
 }
 fn main() -> () {
@@ -1405,7 +1405,7 @@ fn main() -> () {
     let UserId::(raw_id) = uid
     let alias = AliasRec.{ tag: "ok", count: 5 }
     let .{ tag, count } = alias
-    let tok = Token::(.{ code: 9 })
+    let tok = Token::(.{ var code: 9 })
     defer drop_token(tok)
     let matched = match u2 {
         User::(.{ id: 2, name }) -> name
@@ -1489,7 +1489,7 @@ fn main() -> () {
 sub Resources {
     pub linear type(sub) File(.{ path: str, var written: int })
     pub fn open(p: str) -> new !<File, str> {
-        Ok(File::(.{ path: p, written: 0 }))
+        Ok(File::(.{ path: p, var written: 0 }))
     }
     pub ref fn path(ref f: File) -> str { f._.path }
     pub mut fn write(mut f: File, n: int) -> () {
@@ -1511,10 +1511,10 @@ sub Net {
     pub type Disconnected
     pub type Connected
     pub linear type(sub) Conn<S>(.{ id: int, var sent: int })
-    pub fn create(conn_id: int) -> Conn<Disconnected> { Conn::(.{ id: conn_id, sent: 0 }) }
+    pub fn create(conn_id: int) -> Conn<Disconnected> { Conn::(.{ id: conn_id, var sent: 0 }) }
     pub fn connect(c: Conn<Disconnected>) -> Conn<Connected> {
         let Conn::(.{ id: conn_id, sent }) = c
-        Conn::(.{ id: conn_id, sent })
+        Conn::(.{ id: conn_id, var sent })
     }
     pub ref fn id(ref c: Conn<Connected>) -> int { c._.id }
     pub mut fn send(mut c: Conn<Connected>, n: int) -> () {
@@ -2055,8 +2055,8 @@ fn tuple_flattened_fib(n: int) -> int {
 }
 
 fn moded_slot_runtime() -> int {
-    let a = BoxVal.{ v: 10 }
-    let b = BoxVal.{ v: 20 }
+    let a = BoxVal.{ var v: 10 }
+    let b = BoxVal.{ var v: 20 }
     let r = recur 0..2 as i, ref a as ref cur {
         if i == 0 {
             recur(i: i + 1, cur: ref b)
@@ -2066,14 +2066,14 @@ fn moded_slot_runtime() -> int {
     } else {
         0
     }
-    let m = recur 0..4 as i, mut BoxVal.{ v: 0 } as mut acc {
+    let m = recur 0..4 as i, mut BoxVal.{ var v: 0 } as mut acc {
         acc.v += i
         recur(i: i + 1)
     } else {
         acc.v
     }
-    let mut sa0 = BoxVal.{ v: 1 }
-    let mut sb0 = BoxVal.{ v: 2 }
+    let mut sa0 = BoxVal.{ var v: 1 }
+    let mut sb0 = BoxVal.{ var v: 2 }
     let ^mut sa = sa0
     let ^mut sb = sb0
     let s = recur 0..2 as i, ^mut sa as ^mut cur {
@@ -2244,11 +2244,11 @@ fn main() -> () {
     assert(in(0, ..=0))
 
     -- Single evaluation of LHS & short-circuit RHS
-    let mut c1 = Counter.{ n: 0 }
+    let mut c1 = Counter.{ var n: 0 }
     assert(in(bump(mut c1, 5), 0..10))
     assert(c1.n == 1)
 
-    let mut c2 = Counter.{ n: 0 }
+    let mut c2 = Counter.{ var n: 0 }
     assert(!in(-1, 0..bump(mut c2, 10)))
     assert(c2.n == 0)
 
@@ -2412,13 +2412,13 @@ meta mut fn meta_bump_draft(mut d: Counter) -> () {
 }
 
 meta fn static_named_derive() -> int {
-    let base = Counter.{ n: 5 }
+    let base = Counter.{ var n: 5 }
     let updated = derive base { meta_bump_draft(mut base) }
     updated.n
 }
 
 fn build_mut_map() -> new [str: mut Counter] {
-    let mut c = Counter.{ n: 7 }
+    let mut c = Counter.{ var n: 7 }
     c.n += 1
     ["only": c]
 }
@@ -2432,7 +2432,7 @@ fn main() -> () {
     } else {
         assert(false)
     }
-    let updated = Counter.{ n: 2 } |> derive(d) { bump_draft(mut d) }
+    let updated = Counter.{ var n: 2 } |> derive(d) { bump_draft(mut d) }
     assert(updated.n == 12)
 }
 
@@ -3211,7 +3211,7 @@ fn main() -> () {
 type Box = .{ var n: int }
 
 fn main() -> () {
-    let mut xs: [mut]Box = [Box.{ n: 30 }, Box.{ n: 10 }, Box.{ n: 20 }]
+    let mut xs: [mut]Box = [Box.{ var n: 30 }, Box.{ var n: 10 }, Box.{ var n: 20 }]
     assert(Array::any(ref xs, \ref b -> b.n == 20))
     assert(Array::all(ref xs, \ref b -> b.n > 0))
     assert(Array::count(ref xs, \ref b -> b.n >= 20) == 2)
@@ -3237,9 +3237,9 @@ fn main() -> () {
     xs[0].n += 5
     assert(xs[0].n == 15)
 
-    let imm_xs: []Box = [Box.{ n: 7 }, Box.{ n: 9 }]
+    let imm_xs: []Box = [Box.{ var n: 7 }, Box.{ var n: 9 }]
     let imm_hit: ?Box = Array::find(imm_xs, \b -> b.n == 9)
-    assert(imm_hit == Some(Box.{ n: 9 }))
+    assert(imm_hit == Some(Box.{ var n: 9 }))
 
     let (mut evens, mut odds) = [1, 2, 3, 4] |> Array::partition(\x -> x % 2 == 0)
     Array::push(mut evens, 6)
@@ -3247,8 +3247,8 @@ fn main() -> () {
     assert(evens == [2, 4, 6] && odds == [1, 3, 5])
 
     let mut m: [str: mut Box] = [:]
-    Map::insert(mut m, "a", Box.{ n: 3 })
-    Map::insert(mut m, "b", Box.{ n: 4 })
+    Map::insert(mut m, "a", Box.{ var n: 3 })
+    Map::insert(mut m, "b", Box.{ var n: 4 })
     var msum = 0
     Map::each(ref m, \_k, ref v -> { msum += v.n })
     assert(msum == 7)
@@ -3262,7 +3262,7 @@ fn main() -> () {
 type Box = .{ var n: int }
 
 fn main() -> () {
-    let mut mapped = Some(10) |> Options::map(\n -> Box.{ n })
+    let mut mapped = Some(10) |> Options::map(\n -> Box.{ var n })
     match mut mapped {
         Some(b) -> {
             b.n += 5
@@ -3270,7 +3270,7 @@ fn main() -> () {
         }
         None -> panic("expected Some")
     }
-    let mut filtered = Some(Box.{ n: 20 }) |> Options::filter(\ref b -> b.n > 10)
+    let mut filtered = Some(Box.{ var n: 20 }) |> Options::filter(\ref b -> b.n > 10)
     match mut filtered {
         Some(b) -> {
             b.n += 1
@@ -3280,7 +3280,7 @@ fn main() -> () {
     }
     assert((Some(42) |> Options::filter(\x -> x > 10)) == Some(42))
 
-    let mut flat = Some(Some(Box.{ n: 3 })) |> Options::flatten()
+    let mut flat = Some(Some(Box.{ var n: 3 })) |> Options::flatten()
     match mut flat {
         Some(b) -> {
             b.n += 4
@@ -3289,7 +3289,7 @@ fn main() -> () {
         None -> panic("expected Some")
     }
 
-    let mut ok_opt = Some(Box.{ n: 5 })
+    let mut ok_opt = Some(Box.{ var n: 5 })
         |> Options::ok_or("missing")
         |> Results::map(\new b -> { b.n += 2; b })
         |> Results::ok()
@@ -3301,9 +3301,21 @@ fn main() -> () {
         None -> panic("expected Some")
     }
 
-    let imm_box = Box.{ n: 99 }
+    let imm_box = Box.{ var n: 99 }
     let imm_opt: ?Box = Some(1) |> Options::map(\_ -> imm_box)
-    assert(imm_opt == Some(Box.{ n: 99 }))
+    assert(imm_opt == Some(Box.{ var n: 99 }))
     let imm_res: !<Box, str> = Ok(1) |> Results::map(\_ -> imm_box)
-    assert(imm_res == Ok(Box.{ n: 99 }))
+    assert(imm_res == Ok(Box.{ var n: 99 }))
+
+    let mut via_boxes: [mut]Box = [Box.{ var n: 2 }, Box.{ var n: 3 }]
+    via_boxes[0].n += 1
+    let doubled = Array::map(ref via_boxes, \ref b -> b.n * 2)
+    assert(doubled == [6, 6])
+    let mut via_map: [str: mut Box] = ["x": Box.{ var n: 4 }, "y": Box.{ var n: 5 }]
+    via_map["x"].n += 1
+    let mapped_vals = Map::map_values(ref via_map, \ref b -> b.n + 10)
+    assert(mapped_vals?["x"] == Some(15) && mapped_vals?["y"] == Some(15))
+    var seen_sum = 0
+    Map::each(ref via_map, \k, ref v -> { seen_sum += len(k) + v.n })
+    assert(seen_sum == 12)
 }

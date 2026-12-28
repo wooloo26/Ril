@@ -23,8 +23,8 @@ pub type Cell = .{ var count: int }
 mut fn edit(mut writer: Cell, ref reader: Cell) -> () { writer.count += reader.count }
 pub mut fn combine(via left: Cell, via right: Cell) -> () { edit(mut left, ref right) }
 pub fn dispatch(action: fn(via Cell, via Cell) -> (), flag: bool) -> int {
-    let mut left = Cell.{ count: 1 }
-    let mut right = Cell.{ count: 2 }
+    let mut left = Cell.{ var count: 1 }
+    let mut right = Cell.{ var count: 2 }
     left.count += 1
     right.count += 1
     if flag { action(^mut left, ref right) }
@@ -41,7 +41,7 @@ pub fn relay(action: fn(via Cell, via Cell) -> (), via left: Cell, via right: Ce
 pub type Node(.{ action: fn(via Cell, via Cell) -> (), next: ?Node })
 pub fn observe(via left: Cell, via right: Cell) -> () { if left.count != right.count { panic("mismatch") } }
 pub fn visit(node: Node) -> int {
-    let mut cell = Cell.{ count: 1 }
+    let mut cell = Cell.{ var count: 1 }
     let ^mut alias = cell
     alias.count += 1
     node.action(^mut cell, ^mut alias)
@@ -86,8 +86,8 @@ pub fn visit(node: Node) -> int {
                 "use library/adapter
 fn run(flag: bool) -> int {{
     let value = Adapter::dispatch(Adapter::combine, flag)
-    let mut left = Adapter::Cell.{{ count: 1 }}
-    let mut right = Adapter::Cell.{{ count: 2 }}
+    let mut left = Adapter::Cell.{{ var count: 1 }}
+    let mut right = Adapter::Cell.{{ var count: 2 }}
     left.count += 1
     right.count += 1
     let checked = {{ {call} }}
@@ -183,10 +183,10 @@ pub fn member(via box: .{ via item: Update::Cell, var stamp: int }) -> Update::C
             let source = format!(
                 "{forwarding}
 fn run() -> int {{
-    let snapshot = Update::Cell.{{ count: 1 }}
-    let fixed = .{{ mut item: Update::Cell.{{ count: 2 }}, var stamp: 0 }}
+    let snapshot = Update::Cell.{{ var count: 1 }}
+    let fixed = .{{ mut item: Update::Cell.{{ var count: 2 }}, var stamp: 0 }}
     let mut copy = .{{ item: snapshot, var stamp: 0 }}
-    let mut live = .{{ mut item: Update::Cell.{{ count: 3 }}, var stamp: 0 }}
+    let mut live = .{{ mut item: Update::Cell.{{ var count: 3 }}, var stamp: 0 }}
     copy.stamp += 1
     live.stamp += 1
     {call}.count
@@ -257,8 +257,8 @@ pub mut fn relay(via left: Provider::Cell, via right: Provider::Cell) -> () {
             let source = format!(
                 "{relay}
 fn run() -> int {{
-    let mut left = Provider::Cell.{{ count: 1 }}
-    let mut other = Provider::Cell.{{ count: 2 }}
+    let mut left = Provider::Cell.{{ var count: 1 }}
+    let mut other = Provider::Cell.{{ var count: 2 }}
     let ^mut right = other
     right.count += 1
     {call}
@@ -429,14 +429,14 @@ pub ^mut fn build(^mut tail: Node, count: int) -> new(^mut tail) Node {
     var ^mut head = tail
     recur 0..count as i..end {
         if i < end {
-            let mut node = Node::(.{ value: i, next: Some(^mut head) })
+            let mut node = Node::(.{ var value: i, var ^mut next: Some(^mut head) })
             node.value += 1
             head = ^mut node
             recur((i + 1)..end)
         }
     }
     head.value += 1
-    Node::(.{ value: 0, next: Some(^mut head) })
+    Node::(.{ var value: 0, var ^mut next: Some(^mut head) })
 }
 pub ^mut fn store(mut shelf: Shelf, ^mut tail: Node, count: int) -> () {
     shelf.head = build(^mut tail, count)
@@ -546,7 +546,7 @@ pub ^mut fn choose(action: fn(via Node) @& -> via Node, ^mut tail: Node, count: 
                 "head",
             ),
             (
-                "let mut shelf = Chain::Shelf.{ head: Chain::Node::(.{ value: 0, next: None }) }\nChain::store(mut shelf, ^mut tail, count)",
+                "let mut shelf = Chain::Shelf.{ var mut head: Chain::Node::(.{ var value: 0, var ^mut next: None }) }\nChain::store(mut shelf, ^mut tail, count)",
                 "shelf.head",
             ),
             (
@@ -558,7 +558,7 @@ pub ^mut fn choose(action: fn(via Node) @& -> via Node, ^mut tail: Node, count: 
                 ("tail", "", vec![Some(Code::E0524)]),
                 (
                     "spare",
-                    "let mut spare = Chain::Node::(.{ value: 0, next: None })",
+                    "let mut spare = Chain::Node::(.{ var value: 0, var ^mut next: None })",
                     Vec::new(),
                 ),
             ] {
@@ -568,7 +568,7 @@ pub ^mut fn choose(action: fn(via Node) @& -> via Node, ^mut tail: Node, count: 
                      fn identity(via node: Chain::Node) -> via(node) Chain::Node {{ node }}\n\
                      mut fn copy(mut target: Chain::Node, ref reader: Chain::Node) -> () {{ target.value = reader.value }}\n\
                      fn run(count: int) -> () {{\n\
-                        let mut tail = Chain::Node::(.{{ value: 1, next: None }})\n\
+                        let mut tail = Chain::Node::(.{{ var value: 1, var ^mut next: None }})\n\
                         {setup}\n{spare}\n{read}\n\
                      }}"
                 );
@@ -588,7 +588,7 @@ pub ^mut fn choose(action: fn(via Node) @& -> via Node, ^mut tail: Node, count: 
             ("tail", "", vec![Some(Code::E0524)]),
             (
                 "spare",
-                "let mut spare = Chain::Node::(.{ value: 0, next: None })",
+                "let mut spare = Chain::Node::(.{ var value: 0, var ^mut next: None })",
                 Vec::new(),
             ),
         ]
@@ -600,7 +600,7 @@ pub ^mut fn choose(action: fn(via Node) @& -> via Node, ^mut tail: Node, count: 
                  fn project(via head: Chain::Node) -> via(head) Chain::Node {{ {projection} }}\n\
                  mut fn copy(mut target: Chain::Node, ref reader: Chain::Node) -> () {{ target.value = reader.value }}\n\
                  fn run(count: int) -> () {{\n\
-                    let mut tail = Chain::Node::(.{{ value: 1, next: None }})\n\
+                    let mut tail = Chain::Node::(.{{ var value: 1, var ^mut next: None }})\n\
                     let ref found = ref Chain::relay(project, ^mut tail, count)\n\
                     {spare}\n\
                     copy(mut {target}, ref found)\n\
@@ -629,12 +629,12 @@ pub ^mut fn choose(action: fn(via Node) @& -> via Node, ^mut tail: Node, count: 
 use library/chain
 mut fn copy(mut target: Chain::Node, ref reader: Chain::Node) -> () { target.value = reader.value }
 fn run(count: int) -> () {
-    let mut tail = Chain::Node::(.{ value: 1, next: None })
-    let mut first = Chain::Node::(.{ value: 2, next: None })
-    let mut second = Chain::Node::(.{ value: 3, next: None })
+    let mut tail = Chain::Node::(.{ var value: 1, var ^mut next: None })
+    let mut first = Chain::Node::(.{ var value: 2, var ^mut next: None })
+    let mut second = Chain::Node::(.{ var value: 3, var ^mut next: None })
     first.value += 1
     second.value += 1
-    let mut pair = Chain::Pair.{ left: ^mut first, right: ^mut second }
+    let mut pair = Chain::Pair.{ var ^mut left: first, var ^mut right: second }
     Chain::publish(mut pair, ^mut tail, count)
     copy(mut pair.left, ref pair.right)
 }
@@ -721,7 +721,7 @@ pub mut fn change_member(mut shelf: .{ var tag: int, via item: Cell }) -> () { s
     ref shelf.item
 }
 fn check_new() -> int {
-    let mut received = Store::identity(Store::Cell.{ count: 41 })
+    let mut received = Store::identity(Store::Cell.{ var count: 41 })
     Store::change(mut received)
     received.count += 1
     received.count
@@ -820,13 +820,13 @@ fn relay(action: fn(via Store::Cell) @& -> via Store::Cell, via cell: Store::Cel
 }
 fn run() -> int {
     let identity = \via value: Store::Cell -> value
-    let mut cell = Store::Cell.{ count: 40 }
+    let mut cell = Store::Cell.{ var count: 40 }
     let ref view = relay(identity, ref cell)
     cell.count += 1
     if view.count != 41 { panic("mismatch") }
-    let mut handed = Store::apply(identity, Store::Cell.{ count: 41 })
+    let mut handed = Store::apply(identity, Store::Cell.{ var count: 41 })
     handed.count += 1
-    let mut again = Store::apply(Store::identity, Store::Cell.{ count: handed.count })
+    let mut again = Store::apply(Store::identity, Store::Cell.{ var count: handed.count })
     again.count += 1
     again.count
 }
@@ -844,7 +844,7 @@ ref fn invalid(ref cell: Store::Cell) -> int { Store::apply(change, ref cell).co
             r#"
 mut fn relay(mut shelf: .{ var tag: int, via item: Store::Cell }) -> () { Store::change_member(mut shelf) }
 fn invalid() -> () {
-    let mut shelf = .{ var tag: 0, item: Store::Cell.{ count: 42 } }
+    let mut shelf = .{ var tag: 0, item: Store::Cell.{ var count: 42 } }
     relay(mut shelf)
 }
 "#,

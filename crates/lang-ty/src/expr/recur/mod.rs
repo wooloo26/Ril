@@ -924,23 +924,31 @@ impl Checker<'_> {
         let node = ast.pattern(pattern);
         match &node.value {
             syntax::Pattern::Binding(storage, name) => {
-                let explicit_ref = storage.mode == Mode::Ref;
                 let effective = if storage.mode == Mode::Plain {
                     inherited
                 } else {
                     storage.mode
                 };
-                if effective == Mode::Ref
+                if matches!(effective, Mode::Ref | Mode::Via)
                     && let Some(def) = self.resolve(name.span)
                     && let Some(bty) = self.bindings.get(&def).cloned()
                 {
+                    let explicit = storage.mode == effective;
                     if self.is_non_writable_ty(env, &bty) {
-                        if explicit_ref {
-                            self.error(
-                                Code::E0410,
-                                storage.mode_span.unwrap_or(name.span),
-                                "access modes require a writable type",
-                            );
+                        if explicit {
+                            if effective == Mode::Via {
+                                self.error(
+                                    Code::E0550,
+                                    storage.mode_span.unwrap_or(name.span),
+                                    "via is invalid on a non-writable binding",
+                                );
+                            } else {
+                                self.error(
+                                    Code::E0410,
+                                    storage.mode_span.unwrap_or(name.span),
+                                    "access modes require a writable type",
+                                );
+                            }
                         }
                     } else {
                         self.locals.live.insert(def);
@@ -983,18 +991,26 @@ impl Checker<'_> {
                     };
                     if let Some(sub) = field.pattern {
                         self.check_in_pattern_modes(env, sub, next_mode);
-                    } else if next_mode == Mode::Ref
+                    } else if matches!(next_mode, Mode::Ref | Mode::Via)
                         && let Some(def) = self.resolve(field.name.span)
                         && let Some(bty) = self.bindings.get(&def).cloned()
                     {
-                        let explicit_ref = field.storage.mode == Mode::Ref;
+                        let explicit = field.storage.mode == next_mode;
                         if self.is_non_writable_ty(env, &bty) {
-                            if explicit_ref {
-                                self.error(
-                                    Code::E0410,
-                                    field.storage.mode_span.unwrap_or(field.name.span),
-                                    "access modes require a writable type",
-                                );
+                            if explicit {
+                                if next_mode == Mode::Via {
+                                    self.error(
+                                        Code::E0550,
+                                        field.storage.mode_span.unwrap_or(field.name.span),
+                                        "via is invalid on a non-writable binding",
+                                    );
+                                } else {
+                                    self.error(
+                                        Code::E0410,
+                                        field.storage.mode_span.unwrap_or(field.name.span),
+                                        "access modes require a writable type",
+                                    );
+                                }
                             }
                         } else {
                             self.locals.live.insert(def);
@@ -1051,6 +1067,12 @@ impl Checker<'_> {
                 Code::E0410,
                 mode_span.unwrap_or(pat_span),
                 "access modes require a writable type",
+            );
+        } else if mode == Mode::Via && self.is_non_writable_ty(env, &effective_ty) {
+            self.error(
+                Code::E0550,
+                mode_span.unwrap_or(pat_span),
+                "via is invalid on a non-writable binding",
             );
         }
         if !matches!(effective_ty, Ty::Unknown | Ty::Never) {
