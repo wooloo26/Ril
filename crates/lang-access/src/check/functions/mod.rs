@@ -63,14 +63,6 @@ impl Analyzer<'_> {
             .iter()
             .map(|p| p.name.as_ref().map(|name| name.span))
             .collect();
-        ctx.plain_formals = fun
-            .signature
-            .params
-            .iter()
-            .zip(&callable.parameters)
-            .filter(|(_, p)| p.mode == Mode::Plain && !p.is_open_state_callback())
-            .filter_map(|(p, _)| p.name.as_ref().map(|name| name.span))
-            .collect();
         ctx.returns = fun
             .signature
             .result_sources
@@ -286,6 +278,12 @@ impl Analyzer<'_> {
             let param_via = param.is_via_like();
             if param_via {
                 ctx.via.insert(span);
+            }
+            if param
+                .ty
+                .any_nested_callable(&|c| c.result_mode == Mode::Via)
+            {
+                ctx.via_callback_formals.insert(span);
             }
             if param.mode == Mode::Via
                 && (self.program.is_writable(&param.ty) == Some(false)
@@ -514,19 +512,42 @@ impl Analyzer<'_> {
         }
         if ctx.runtime && ctx.expected != Mode::Via && !ctx.return_values.is_empty() {
             let excess = ctx.declared_contained.iter().any(|&(mode, source)| {
-                ctx.formals
-                    .iter()
-                    .position(|decl| *decl == Some(source))
-                    .is_none_or(|index| {
-                        !return_sources.iter().any(|entry| {
-                            entry.formal == index
-                                && entry.access == mode
-                                && !entry.result_path.is_empty()
+                mode == Access::Immutable
+                    || ctx
+                        .formals
+                        .iter()
+                        .position(|decl| *decl == Some(source))
+                        .is_none_or(|index| {
+                            !return_sources.iter().any(|entry| {
+                                entry.formal == index
+                                    && entry.access == mode
+                                    && !entry.result_path.is_empty()
+                            })
                         })
-                    })
             });
             if excess {
-                self.error(Code::E0529, ctx.owner, "unused contained return source");
+                self.error(
+                    Code::E0529,
+                    ctx.owner,
+                    "unused or immutable-only contained return source",
+                );
+            }
+        }
+        if ctx.runtime
+            && ctx.expected == Mode::Via
+            && !ctx.returns.is_empty()
+            && !ctx.return_values.is_empty()
+        {
+            let mut used_via = BTreeSet::new();
+            for value in &ctx.return_values {
+                used_via.extend(self.collect_via_return_sources(&ctx, value));
+            }
+            if ctx.returns.iter().any(|src| !used_via.contains(src)) {
+                self.error(
+                    Code::E0529,
+                    ctx.owner,
+                    "unused return source in '-> via(...)'",
+                );
             }
         }
         let exits = self.storage_exits.remove(&ctx.owner).unwrap_or_default();
@@ -810,6 +831,34 @@ impl Analyzer<'_> {
                 }
             }
         }
+    }
+
+    pub(in crate::check) fn collect_via_return_sources(
+        &self,
+        ctx: &Context,
+        datum: &Datum,
+    ) -> BTreeSet<Span> {
+        let mut out = BTreeSet::new();
+        datum.visit_origins(&mut Vec::new(), &mut |result_path, origin| {
+            if let Some(cb) = &origin.callback_result {
+                if let Some(record) = self.callback_results.get(cb.template) {
+                    for r in record.receiver.origins() {
+                        if ctx.formals.contains(&Some(r.region.source)) {
+                            out.insert(r.region.source);
+                        }
+                    }
+                }
+            } else if !origin.new && ctx.formals.contains(&Some(origin.region.source)) {
+                let is_via_source = origin.forwarded_mode().is_some()
+                    || ctx.via.contains(&origin.region.source)
+                    || ctx.via_callback_formals.contains(&origin.region.source);
+                let is_live_root = result_path.is_empty() && origin.mode != Access::Immutable;
+                if is_via_source || is_live_root {
+                    out.insert(origin.region.source);
+                }
+            }
+        });
+        out
     }
 
     pub(in crate::check) fn declared_sources(&self, signature: &Signature) -> Vec<(Access, Span)> {

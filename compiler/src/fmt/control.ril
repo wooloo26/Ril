@@ -189,17 +189,32 @@ pkg fn print_recur_loop(
         _ -> ()
     }
     if has_where {
-        Stmt::append_where_clause(mut parts, spec.helpers, spec.invariants, body_start, true)
-    } else {
-        let (leading_body, had_lb) = Fmt::emit_leading(body_start, false)
-        match {
-            had_lb -> {
-                Array::push(mut parts, Context::hard_line())
-                Array::push(mut parts, leading_body)
-            }
-            len(ref inits) <= 1 -> Array::push(mut parts, Context::text(" "))
-            _ -> ()
+        let header_doc = Context::group_concat(ref parts)
+        let (prefix_sep, where_doc) = Stmt::build_where_clause(
+            spec.helpers,
+            spec.invariants,
+            body_start,
+            true,
+        )
+        let body_doc = print_block(body, true)
+        let mut out: []DocId = [
+            Context::group_concat([header_doc, prefix_sep, where_doc]),
+            body_doc,
+        ]
+        if let Some(ex) = exit {
+            Array::push(mut out, Context::text(" else "))
+            Array::push(mut out, print_block(ex, true))
         }
+        return Context::concat(ref out)
+    }
+    let (leading_body, had_lb) = Fmt::emit_leading(body_start, false)
+    match {
+        had_lb -> {
+            Array::push(mut parts, Context::hard_line())
+            Array::push(mut parts, leading_body)
+        }
+        len(ref inits) <= 1 -> Array::push(mut parts, Context::text(" "))
+        _ -> ()
     }
     Array::push(mut parts, print_block(body, true))
     if let Some(ex) = exit {
@@ -209,7 +224,7 @@ pkg fn print_recur_loop(
     Context::concat(ref parts)
 }
 
-fn append_recur_init(mut parts: []DocId, init: RecurInit) @Fmt -> () {
+mut fn append_recur_init(mut parts: []DocId, init: RecurInit) @Fmt -> () {
     if init.is_iter {
         Array::push(mut parts, Context::text("in("))
         Array::push(mut parts, FmtExpr::print_expr(init.value))

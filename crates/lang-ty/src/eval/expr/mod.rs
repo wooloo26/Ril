@@ -117,6 +117,49 @@ impl Checker<'_> {
                                 {
                                     return Ok(Value::Entity(QuotedEntity::Def(id)));
                                 }
+                                Some(lang_hir::Resolution::Definition(id))
+                                    if matches!(
+                                        self.hir.definition(id).kind,
+                                        DefinitionKind::Variant(_)
+                                    ) =>
+                                {
+                                    let DefinitionKind::Variant(sum_id) =
+                                        self.hir.definition(id).kind
+                                    else {
+                                        unreachable!()
+                                    };
+                                    let tag = self.hir.definition(id).name.value.clone();
+                                    let path = path.clone();
+                                    let parent_args = path
+                                        .segments
+                                        .len()
+                                        .checked_sub(2)
+                                        .and_then(|i| path.segments.get(i))
+                                        .map_or(&[][..], |seg| seg.arguments.as_slice());
+                                    let mut quoted = env.clone();
+                                    quoted.flags.allow_domain = true;
+                                    quoted.generics_mut().values.extend(
+                                        slots.locals.iter().map(|(&k, value)| {
+                                            (k, GenericValue::Data(value.clone()))
+                                        }),
+                                    );
+                                    let Some(adt) = self.resolve_variant_adt(
+                                        &mut quoted,
+                                        sum_id,
+                                        parent_args,
+                                        span,
+                                    ) else {
+                                        return Err(nonstatic(span));
+                                    };
+                                    if !self.is_fully_accessible_in(&adt, env.effective_scope()) {
+                                        return Err(Signal::Error(
+                                            lang_source::diag::Code::E0308,
+                                            span,
+                                            "type representation is sealed",
+                                        ));
+                                    }
+                                    return Ok(Value::Entity(QuotedEntity::Variant(adt, tag)));
+                                }
                                 _ => {}
                             }
                         }
@@ -172,6 +215,64 @@ impl Checker<'_> {
                                         "unknown effect operation",
                                     )),
                                 }
+                            }
+                            Some(lang_hir::Resolution::Definition(id))
+                                if matches!(
+                                    self.hir.definition(id).kind,
+                                    DefinitionKind::Sum(_)
+                                        | DefinitionKind::Type
+                                        | DefinitionKind::Generic
+                                ) =>
+                            {
+                                let path = path.clone();
+                                let mut quoted = env.clone();
+                                quoted.flags.allow_domain = true;
+                                quoted.generics_mut().values.extend(
+                                    slots
+                                        .locals
+                                        .iter()
+                                        .map(|(&k, value)| (k, GenericValue::Data(value.clone()))),
+                                );
+                                let ty = self.named_type(&mut quoted, &path);
+                                let norm = self.normalize(&ty);
+                                if matches!(
+                                    norm,
+                                    Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown
+                                ) {
+                                    return Err(Signal::Dependent(span));
+                                }
+                                let Ty::Adt(adt) = norm else {
+                                    return Err(Signal::Error(
+                                        lang_source::diag::Code::E0301,
+                                        span,
+                                        "dynamic sum case quotation requires a sum type",
+                                    ));
+                                };
+                                if adt.kind != crate::AdtKind::Sum {
+                                    return Err(Signal::Error(
+                                        lang_source::diag::Code::E0301,
+                                        span,
+                                        "dynamic sum case quotation requires a sum type",
+                                    ));
+                                }
+                                if !self.is_fully_accessible_in(&adt, env.effective_scope()) {
+                                    return Err(Signal::Error(
+                                        lang_source::diag::Code::E0308,
+                                        span,
+                                        "type representation is sealed",
+                                    ));
+                                }
+                                if self
+                                    .variant_metadata(&adt, &name, &mut Default::default())
+                                    .is_none()
+                                {
+                                    return Err(Signal::Error(
+                                        lang_source::diag::Code::E0323,
+                                        span,
+                                        "invalid metadata coordinate",
+                                    ));
+                                }
+                                Ok(Value::Entity(QuotedEntity::Variant(adt, name)))
                             }
                             res => {
                                 let scope = match res {

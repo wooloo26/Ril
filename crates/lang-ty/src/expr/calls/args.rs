@@ -181,7 +181,19 @@ impl Checker<'_> {
                 if matches!(self.normalize(&param_ty), Ty::Callable(cb) if cb.has_via_inputs()) {
                     env.flags.allow_concrete_via_callback = true;
                 }
-                let found = self.expr(env, arg.value, Some(&param_ty));
+                let found = if index == 0
+                    && def_id.is_some_and(|id| {
+                        self.hir.intrinsic(id) == Some(lang_hir::Intrinsic::ReflectAttrs)
+                    })
+                    && let Expr::Quote(lang_syntax::syntax::QuoteTarget::Type(ty_id)) =
+                        &self.ast(env.ctx.file).expr(arg.value).value
+                    && let lang_syntax::syntax::Type::Project { base, field } =
+                        self.ast(env.ctx.file).ty(*ty_id).value.clone()
+                {
+                    self.quote_field_entity(env, base, &field, arg_span)
+                } else {
+                    self.expr(env, arg.value, Some(&param_ty))
+                };
                 let coerced_view =
                     self.try_coerce_borrowed_slice_view(env, &found, &param_ty, effective_mode);
                 if let Some(kind) = coerced_view {
@@ -481,13 +493,17 @@ impl Checker<'_> {
                 };
                 match self.hir.definition(id).kind {
                     DefinitionKind::Local => {
-                        self.locals.live_mode_defs.contains(&id) || is_borrowable_linear
+                        self.locals.live_mode_defs.contains(&id)
+                            || is_borrowable_linear
+                            || self.carries_live_callable_ty(env, arg_ty)
                     }
-                    DefinitionKind::Constant => is_borrowable_linear,
+                    DefinitionKind::Constant => {
+                        is_borrowable_linear || self.carries_live_callable_ty(env, arg_ty)
+                    }
                     DefinitionKind::Function => {
                         matches!(
                             self.normalize(arg_ty).base_ty(),
-                            Ty::Callable(cb) if cb.has_live_up()
+                            Ty::Callable(cb) if cb.has_live_state()
                         )
                     }
                     _ => false,
@@ -515,7 +531,10 @@ impl Checker<'_> {
                 if matches!(field_mode, Some(Mode::Ref | Mode::Shared)) {
                     return true;
                 }
-                if field_mode == Some(Mode::Plain) && !is_borrowable_linear {
+                if field_mode == Some(Mode::Plain)
+                    && !is_borrowable_linear
+                    && self.carries_inherent_live_authority_ty(env, arg_ty) != Some(true)
+                {
                     return false;
                 }
                 self.arg_requires_call_site_ref(env, *base, &base_ty)
@@ -540,10 +559,50 @@ impl Checker<'_> {
                 if matches!(elem_mode, Some(Mode::Ref | Mode::Shared)) {
                     return true;
                 }
-                if elem_mode == Some(Mode::Plain) && !is_borrowable_linear {
+                if elem_mode == Some(Mode::Plain)
+                    && !is_borrowable_linear
+                    && self.carries_inherent_live_authority_ty(env, arg_ty) != Some(true)
+                {
                     return false;
                 }
                 self.arg_requires_call_site_ref(env, *base, &base_ty)
+            }
+            Expr::Call { callee, .. } => {
+                let callee_span = self.ast(env.ctx.file).expr(*callee).span;
+                self.types.get(&callee_span).cloned().is_some_and(|cty| {
+                    match self.normalize(&cty).base_ty() {
+                        Ty::Callable(cb) => {
+                            matches!(cb.result_mode, Mode::Ref | Mode::Mut | Mode::Shared)
+                        }
+                        _ => false,
+                    }
+                })
+            }
+            Expr::Pipeline { target, .. } => {
+                let target_expr = match &self.ast(env.ctx.file).expr(*target).value {
+                    Expr::Call { callee, .. } => *callee,
+                    _ => *target,
+                };
+                let target_span = self.ast(env.ctx.file).expr(target_expr).span;
+                self.types.get(&target_span).cloned().is_some_and(|cty| {
+                    match self.normalize(&cty).base_ty() {
+                        Ty::Callable(cb) => {
+                            matches!(cb.result_mode, Mode::Ref | Mode::Mut | Mode::Shared)
+                        }
+                        _ => false,
+                    }
+                })
+            }
+            Expr::Block { statements, .. } => statements
+                .last()
+                .and_then(|stmt| match self.ast(env.ctx.file).stmt(*stmt).value.kind {
+                    lang_syntax::syntax::StmtKind::Expr(tail) => Some(tail),
+                    _ => None,
+                })
+                .is_some_and(|tail| self.arg_requires_call_site_ref(env, tail, arg_ty)),
+            Expr::If { yes, no, .. } => {
+                self.arg_requires_call_site_ref(env, *yes, arg_ty)
+                    || no.is_some_and(|eb| self.arg_requires_call_site_ref(env, eb, arg_ty))
             }
             _ => false,
         }
@@ -574,7 +633,7 @@ impl Checker<'_> {
                 self.error(
                     Code::E0401,
                     arg_span,
-                    "non-borrowable linear type cannot carry live authority",
+                    "consume-only linear type cannot carry live authority",
                 );
                 emitted_non_writable_e0401 = true;
             } else if matches!(arg.mode, Mode::Mut | Mode::Shared | Mode::Ref) {
@@ -582,7 +641,7 @@ impl Checker<'_> {
                     self.error(
                         Code::E0401,
                         arg_span,
-                        "non-borrowable linear type cannot carry live authority",
+                        "consume-only linear type cannot carry live authority",
                     );
                     emitted_non_writable_e0401 = true;
                 } else if is_user_linear && arg.mode == Mode::Shared {
@@ -1251,14 +1310,14 @@ impl Checker<'_> {
                             self.error(
                                 Code::E0405,
                                 arg_span,
-                                "String::repr cannot consume a must-consume value; pass ref for borrowable linear types",
+                                "String::repr cannot consume a must-consume value; pass ref for non-consume-only linear types",
                             );
                         }
                     } else if self.is_no_borrow_ty(env, &first) {
                         self.error(
                             Code::E0401,
                             arg_span,
-                            "no-borrow value cannot carry live authority",
+                            "consume-only value cannot carry live authority",
                         );
                     } else if self.is_non_writable_ty(env, &first)
                         && !self.is_must_consume_ty(env, &first)

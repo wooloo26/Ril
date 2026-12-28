@@ -92,7 +92,7 @@ pub fn parse_document(path: str, text: str) -> Document {
                 )
             }
         where
-            fn handle_fence_line(fl: FenceLine, line_no: int) &up(mut doc, mut sc) -> bool {
+            mut fn handle_fence_line(fl: FenceLine, line_no: int) &up(mut doc, mut sc) -> bool {
                 match {
                     !sc.in_fence -> {
                         let next_lang = match String::split_once(fl.info, " ") {
@@ -141,7 +141,7 @@ pub fn parse_document(path: str, text: str) -> Document {
                 }
             }
 
-            fn pop_sections_to(level: int) &up(mut sc) -> () {
+            mut fn pop_sections_to(level: int) &up(mut sc) -> () {
                 let max_pops = len(ref sc.sections)
                 recur 0..max_pops as step {
                     let slen = len(ref sc.sections)
@@ -154,7 +154,7 @@ pub fn parse_document(path: str, text: str) -> Document {
                 }
             }
 
-            fn handle_heading(tdata: bytes, line_no: int) &up(mut doc, mut sc) -> () {
+            mut fn handle_heading(tdata: bytes, line_no: int) &up(mut doc, mut sc) -> () {
                 let tlen = len(tdata)
                 if tlen == 0 || tdata[0] != '#' {
                     return ()
@@ -187,7 +187,7 @@ pub fn parse_document(path: str, text: str) -> Document {
         }
 }
 
-fn doc_has_anchor(
+mut fn doc_has_anchor(
     resolved: str,
     frag: str,
     docs: [str: Document],

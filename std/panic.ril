@@ -2,7 +2,7 @@
 
 -- Sealed value-backed diagnostic report produced when `Panic::recover` catches a panic.
 -- Extract its message with `Panic::message`.
-pub type Report sub (str)
+pub type sub Report(str)
 
 -- Error sum returned by `Panic::recover` when the guarded action panics.
 pub type Error {
@@ -24,7 +24,9 @@ pub type Error {
 -- }
 -- ```
 -- lint: allow(explicit_forbid_implicit_behavior) -- Panic::recover explicitly discharges panics
-pub fn recover<T>(action: fn() @.. @no(ctl, io) &detach -> via T) @gc @no(panic) -> via !<T, Error>
+pub fn recover<T>(action: fn() @.. @no(ctl, io) &detach -> via T)
+    @gc @no(panic)
+    -> via(action) !<T, Error>
 
 -- Extracts the diagnostic message text from a `Panic::Report`.
 pub fn message(report: Report) -> str {

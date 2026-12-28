@@ -24,8 +24,7 @@ fn main() @io -> () {
         }
     }
 
-    let count = recur 0..200000 as i, 0 as acc
-    where 0 <= acc && acc <= i {
+    let count = recur 0..200000 as i, 0 as acc where 0 <= acc && acc <= i {
         let next = if is_prime[i] != 0 { acc + 1 } else { acc }
         recur(i + 1, next)
     } else {

@@ -7,13 +7,13 @@ pub use std/prim::Set
 -- Creates a new empty `Set<T>`.
 pub fn empty<T>() @gc -> new Set<T> |> LenEq<0>
 
-fn raw_insert<T>(mut set: Set<T>, value: T, unit: ()) -> ?()
+mut fn raw_insert<T>(mut set: Set<T>, value: T, unit: ()) -> ?()
 where
     -> in(value, set) && Prim::Len<Prim::Pre<set>> <= Prim::Len<set> &&
         Prim::Len<set> <= Prim::Len<Prim::Pre<set>> + 1
 
 -- Inserts `value` into `set` in place (no-op if already present).
-pub fn insert<T>(mut set: Set<T>, value: T) @gc -> ()
+pub mut fn insert<T>(mut set: Set<T>, value: T) @gc -> ()
 where
     -> in(value, set) && Prim::Len<Prim::Pre<set>> <= Prim::Len<set> &&
         Prim::Len<set> <= Prim::Len<Prim::Pre<set>> + 1
@@ -21,13 +21,13 @@ where
     let _ = raw_insert(mut set, value, ())
 }
 
-fn raw_remove<T>(mut set: Set<T>, value: T) -> ?()
+mut fn raw_remove<T>(mut set: Set<T>, value: T) -> ?()
 where
     -> !in(value, set) && Prim::Len<Prim::Pre<set>> - 1 <= Prim::Len<set> &&
         Prim::Len<set> <= Prim::Len<Prim::Pre<set>>
 
 -- Removes `value` from `set` in place, returning `true` if it was present.
-pub fn remove<T>(mut set: Set<T>, value: T) @gc -> bool
+pub mut fn remove<T>(mut set: Set<T>, value: T) @gc -> bool
 where
     -> !in(value, set) && Prim::Len<Prim::Pre<set>> - 1 <= Prim::Len<set> &&
         Prim::Len<set> <= Prim::Len<Prim::Pre<set>>
@@ -35,11 +35,10 @@ where
     raw_remove(mut set, value) != None
 }
 
-fn raw_pop_entry<T>(mut set: Set<T>) -> ?(T, ()) |> PopResult<set>
+mut fn raw_pop_entry<T>(mut set: Set<T>) -> ?(T, ()) |> PopResult<set>
 
 -- Removes every element from `set` in place.
-pub fn clear<T>(mut set: Set<T>) @gc -> ()
-where -> Prim::Len<set> == 0 {
+pub mut fn clear<T>(mut set: Set<T>) @gc -> () where -> Prim::Len<set> == 0 {
     recur {
         if let Some(_) = raw_pop_entry(mut set) {
             recur()
@@ -57,7 +56,7 @@ pub fn from_array<T>(ref items: []T) @gc -> new Set<T> {
 }
 
 -- Returns a new array containing all elements of `set` in insertion order.
-pub fn to_array<T>(ref set: Set<T>) @gc -> new(set) []T |> SameLen<set>
+pub fn to_array<T>(ref set: Set<T>) @gc -> new []T |> SameLen<set>
 
 -- Returns a new `Set<T>` containing all elements present in either `a` or `b`.
 pub fn union<T>(ref a: Set<T>, ref b: Set<T>) @gc -> new Set<T> {

@@ -195,7 +195,7 @@ eff Abort {
     fn stop() @ctl -> never
 }
 
-fn early(mut log: []str) -> int {
+mut fn early(mut log: []str) -> int {
     defer Array::push(mut log, "r1")
     defer Array::push(mut log, "r2")
     return 7

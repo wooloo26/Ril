@@ -100,7 +100,7 @@ where
         Diag::make(path, tok.line, tok.col, "EBNF001", "invalid EBNF in {prod_name}: {detail}")
     }
 
-    fn expect_close(
+    mut fn expect_close(
         expected: Closer,
         label: str,
         expect_atom: bool,
@@ -132,7 +132,7 @@ fn match_production_header(line: str) -> ?(str, str, int) {
     None
 }
 
-fn parse_block(block: Diag::CodeBlock, mut prods: []Production) @Diag::Report -> () {
+mut fn parse_block(block: Diag::CodeBlock, mut prods: []Production) @Diag::Report -> () {
     let lines = String::lines(block.content)
     let n = len(lines)
     var mut cur_body = String::builder()
@@ -196,7 +196,7 @@ fn parse_block(block: Diag::CodeBlock, mut prods: []Production) @Diag::Report ->
         finish_production(body, cur_line, cur_col, cur_name)
     }
 where
-    fn finish_production(
+    mut fn finish_production(
         body: str,
         line: int,
         col: int,

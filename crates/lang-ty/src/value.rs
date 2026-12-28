@@ -1,4 +1,4 @@
-use std::{cmp::Ordering, collections::BTreeMap, fmt::Write as _};
+use std::{cmp::Ordering, collections::BTreeMap, fmt::Write as _, sync::Arc};
 
 use lang_hir::{DefinitionId, ScopeId};
 use lang_source::span::FileId;
@@ -6,7 +6,7 @@ use lang_syntax::syntax::{ExprId, Literal, LiteralKind};
 use num_bigint::BigInt;
 use num_traits::{Signed, ToPrimitive, Zero};
 
-use super::{GenericValue, Ty};
+use super::{Adt, GenericValue, Ty};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum StaticCallable {
@@ -20,10 +20,12 @@ pub enum StaticCallable {
     Fn(DefinitionId),
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum QuotedEntity {
     Def(DefinitionId),
     Module(ScopeId),
+    Field(Arc<Adt>, String),
+    Variant(Arc<Adt>, String),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

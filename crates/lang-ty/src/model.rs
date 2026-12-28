@@ -707,6 +707,18 @@ pub enum AdtKind {
 pub enum WritableKind {
     No,
     Yes,
+    Conditional {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        any_writable: Vec<usize>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        any_inherent: Vec<usize>,
+    },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum InherentLiveKind {
+    No,
+    Yes,
     AnyOf(Vec<usize>),
 }
 
@@ -732,6 +744,8 @@ pub enum FlatLayoutMeta {
 pub struct ImportedTypeMeta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub writable: Option<WritableKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inherent_live: Option<InherentLiveKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub composite: Option<CompositeKind>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -874,6 +888,7 @@ pub enum StateClause {
     NoUp,
     Detach,
     DetachBindings(Vec<StateBinding>),
+    Env,
 }
 
 impl StateClause {
@@ -917,7 +932,7 @@ impl StateClause {
                     Some(1)
                 }
             }
-            Self::Detach | Self::DetachBindings(_) => None,
+            Self::Detach | Self::DetachBindings(_) | Self::Env => None,
         }
     }
 
@@ -944,6 +959,7 @@ impl StateClause {
             Self::NoUp => true,
             Self::Detach => !expected.contains(&Self::NoUp),
             Self::DetachBindings(_) => true,
+            Self::Env => expected.contains(&Self::Env),
         }
     }
 }
@@ -976,6 +992,7 @@ impl std::fmt::Display for StateClause {
                 }
                 f.write_str(")")
             }
+            Self::Env => f.write_str("env"),
         }
     }
 }
@@ -1077,6 +1094,10 @@ impl Callable {
 
     pub fn has_live_up(&self) -> bool {
         self.state.iter().any(StateClause::is_up)
+    }
+
+    pub fn has_env(&self) -> bool {
+        self.state.contains(&StateClause::Env)
     }
 
     /// Returns `true` if this callable's non-payload postconditions statically assert

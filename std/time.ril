@@ -148,7 +148,7 @@ pub type FakeClock = .{
 }
 
 -- Constructs a deterministic `Time::Clock` handler record advancing by `step_ns` per call.
-pub fn fake_clock(start_ns |> U62, step_ns |> U62) @gc -> new FakeClock {
+pub fn fake_clock(start_ns |> U62, step_ns |> U62) @gc &env -> new FakeClock {
     let mut state = ClockState.{ current: start_ns }
     FakeClock.{
         now_ns: ^mut next_ns,
@@ -157,7 +157,7 @@ pub fn fake_clock(start_ns |> U62, step_ns |> U62) @gc -> new FakeClock {
 where
     type ClockState = .{ var current |> U62 }
 
-    fn next_ns() &up(mut state) -> U62 {
+    mut fn next_ns() &up(mut state) -> U62 {
         let now = state.current
         let max_size: int = 4611686018427387903
         if now <= max_size - step_ns {
@@ -168,7 +168,7 @@ where
         now
     }
 
-    fn next_ms() &up(mut state) -> U62 {
+    mut fn next_ms() &up(mut state) -> U62 {
         let now = state.current
         let max_size: int = 4611686018427387903
         if now <= max_size - step_ns {

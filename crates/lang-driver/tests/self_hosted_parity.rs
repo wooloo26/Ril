@@ -127,6 +127,7 @@ impl AstHasher {
             StateKind::Environment => 0,
             StateKind::NoUp => 1,
             StateKind::Detach => 2,
+            StateKind::Env => 3,
         });
     }
 
@@ -490,6 +491,7 @@ impl AstHasher {
                 self.mix_name(&f.name);
                 self.mix_bool(f.is_meta);
                 self.mix_bool(f.is_with);
+                self.mix_mode(f.write_mode);
                 self.hash_generic_params(ast, &f.generics);
                 self.hash_signature(ast, &f.signature);
                 self.hash_stmts(ast, &f.helpers);
@@ -573,14 +575,9 @@ impl AstHasher {
                 self.hash_generic_params(ast, generics);
                 self.hash_paths(ast, items);
             }
-            StmtKind::Sub {
-                name,
-                forbids,
-                items,
-            } => {
+            StmtKind::Sub { name, items } => {
                 self.mix(4);
                 self.mix_name(name);
-                self.hash_paths(ast, forbids);
                 self.hash_stmts(ast, items);
             }
             StmtKind::ModuleForbids(forbids) => {

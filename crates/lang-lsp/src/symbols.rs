@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use lang_source::span::{FileId, SourceFile};
 use lang_syntax::{
     directive, lexer, parser,
-    syntax::{Ast, Pattern, StmtId, StmtKind, TypeDefinition, Variant},
+    syntax::{Ast, Mode, Pattern, StmtId, StmtKind, TypeDefinition, Variant},
 };
 use serde_json::{Value, json};
 
@@ -76,7 +76,17 @@ fn collect_stmt_symbols(source: &SourceFile, ast: &Ast, items: &[StmtId]) -> Vec
             StmtKind::Function(fun) => {
                 let sel =
                     span_to_file_range(source, fun.name.span).unwrap_or_else(|| full_range.clone());
-                let detail = if fun.is_meta { "meta fn" } else { "fn" };
+                let detail = match (fun.is_meta, fun.is_with, fun.write_mode) {
+                    (true, _, Mode::Shared) => "meta ^mut fn",
+                    (true, _, Mode::Mut) => "meta mut fn",
+                    (true, _, _) => "meta fn",
+                    (_, true, Mode::Shared) => "with ^mut fn",
+                    (_, true, Mode::Mut) => "with mut fn",
+                    (_, true, _) => "with fn",
+                    (_, _, Mode::Shared) => "^mut fn",
+                    (_, _, Mode::Mut) => "mut fn",
+                    _ => "fn",
+                };
                 out.push(json!({
                     "name": fun.name.value,
                     "detail": detail,

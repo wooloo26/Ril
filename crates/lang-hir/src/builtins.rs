@@ -142,11 +142,11 @@ pub const PRIMITIVE_TYPES: &[PrimitiveTypeSpec] = {
         ptype("Meta", "Slot", Slot, None),
         ptype("Meta", "Field", Field, None),
         ptype("Prim", "AttrSpec", AttrSpec, None),
-        ptype("Prim", "ThreadLocal", MetaThreadLocal, None),
+        ptype("Prim", "ThreadPinned", MetaThreadPinned, None),
         ptype("Prim", "Owns", MetaOwns, None),
-        ptype("Prim", "MustInspect", MetaMustInspect, None),
+        ptype("Prim", "MustHandle", MetaMustHandle, None),
         ptype("Prim", "Opaque", MetaOpaque, None),
-        ptype("Prim", "NoBorrow", MetaNoBorrow, None),
+        ptype("Prim", "ConsumeOnly", MetaConsumeOnly, None),
         ptype("Prim", "StaticInit", MetaStaticInit, None),
         ptype("Platform", "Targets", PlatformTargets, None),
         ptype("Prim", "Set", Set, Some(PrimitivePhase::Runtime)),
@@ -966,14 +966,6 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             NONE,
         ),
         prim("Meta", "attrs", Static, None, Some(ReflectAttrs), NONE),
-        prim(
-            "Meta",
-            "member_attrs",
-            Static,
-            None,
-            Some(ReflectMemberAttrs),
-            NONE,
-        ),
         prim("Meta", "ops", Static, None, Some(ReflectOps), NONE),
         prim("Meta", "fns", Static, None, Some(ReflectFns), NONE),
         prim(
@@ -1574,13 +1566,13 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Some(SysExit),
             NONE,
         ),
-        // Meta thread-locality classification
+        // Meta cross-thread portability classification
         prim(
             "Meta",
-            "is_thread_local",
+            "is_portable",
             Static,
             None,
-            Some(MetaIsThreadLocal),
+            Some(MetaIsPortable),
             NONE,
         ),
         // Sys::Atomic (generic Cell<T |> AtomicTarget>)
@@ -2521,7 +2513,6 @@ mod tests {
             | Intrinsic::BytesFromHex
             | Intrinsic::ReflectTupleLen
             | Intrinsic::ReflectAttrs
-            | Intrinsic::ReflectMemberAttrs
             | Intrinsic::ReflectOps
             | Intrinsic::ReflectFns
             | Intrinsic::ReflectDefaultValue
@@ -2596,7 +2587,7 @@ mod tests {
             | Intrinsic::NetUdpRecvFrom
             | Intrinsic::NetUdpClose
             | Intrinsic::NetUdpLocalAddr
-            | Intrinsic::MetaIsThreadLocal
+            | Intrinsic::MetaIsPortable
             | Intrinsic::SyncFenceRaw
             | Intrinsic::AtomicScoped
             | Intrinsic::AtomicAlloc

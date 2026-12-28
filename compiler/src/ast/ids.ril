@@ -47,11 +47,12 @@ pub type Mode {
     Via
 }
 
--- State/provenance clause kind (`&up`, `&no(up)`, `&detach`).
+-- State/provenance clause kind (`&up`, `&no(up)`, `&detach`, `&env`).
 pub type StateKind {
     Environment
     NoUp
     Detach
+    Env
 }
 
 -- Type declaration flavor (alias vs nominal).

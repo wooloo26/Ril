@@ -470,16 +470,16 @@ impl TypedProgram {
         if retains_or_returns {
             return false;
         }
-        let param_is_ref_or_via = arg_name
+        let param_is_ref = arg_name
             .and_then(|name| {
                 sig.parameters
                     .iter()
                     .find(|p| p.label.as_deref() == Some(name))
             })
             .or_else(|| sig.parameters.get(arg_index))
-            .is_some_and(|p| matches!(p.mode, Mode::Ref | Mode::Via));
-        if is_ref_or_mut || param_is_ref_or_via {
-            return sig.result_mode != Mode::Ref && sig.result_mode != Mode::Shared;
+            .is_some_and(|p| p.mode == Mode::Ref);
+        if is_ref_or_mut || param_is_ref {
+            return !matches!(sig.result_mode, Mode::Ref | Mode::Shared | Mode::Via);
         }
         !sig.open_state
             && sig

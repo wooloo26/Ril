@@ -379,6 +379,7 @@ pub enum StateKind {
     Environment,
     NoUp,
     Detach,
+    Env,
 }
 
 #[derive(Clone, Debug)]
@@ -479,6 +480,7 @@ pub struct Function {
     pub name: Name,
     pub is_meta: bool,
     pub is_with: bool,
+    pub write_mode: Mode,
     pub generics: Vec<GenericParam>,
     pub signature: Signature,
     pub helpers: Vec<StmtId>,
@@ -496,10 +498,11 @@ pub struct TypeDecl {
     pub name: Name,
     pub kind: TypeKind,
     pub rep_vis: RepVisibility,
+    pub rep_vis_span: Option<Span>,
     pub is_linear: bool,
     pub generics: Vec<GenericParam>,
     pub definition: TypeDefinition,
-    /// Span covering the representation body (`(...)` for nominal data types, `[sub|pkg] { ... }` for sum types).
+    /// Span covering the representation body (`(...)` for nominal data types, `{ ... }` for sum types).
     pub body_span: Option<Span>,
 }
 
@@ -581,7 +584,6 @@ pub enum StmtKind {
     },
     Sub {
         name: Name,
-        forbids: Vec<Path>,
         items: Vec<StmtId>,
     },
     ForeignUse {

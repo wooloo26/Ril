@@ -515,12 +515,14 @@ impl Checker<'_> {
                 if let Some(bound_ty) = self.bindings.get(&id).cloned() {
                     self.seed_type_invariants(env, &crate::solver::Place::local(id), &bound_ty);
                     let norm_ty = self.normalize(&bound_ty);
+                    let live_callable = self.carries_live_callable_ty(env, &norm_ty);
                     let bound_live = storage.variable
                         || storage.mode != Mode::Plain
-                        || norm_ty.contains_live_member_schema();
+                        || norm_ty.contains_live_member_schema()
+                        || live_callable;
                     if bound_live {
                         self.locals.live.insert(id);
-                        if storage.mode != Mode::Plain {
+                        if storage.mode != Mode::Plain || live_callable {
                             self.locals.live_mode_defs.insert(id);
                         }
                         let shared_escaped = self.locals.shared_escaped_locals.contains(&id);

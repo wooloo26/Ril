@@ -27,7 +27,7 @@ pub fn count_byte_run(data: bytes, start: int, target: int) -> (int, int) {
     }
 }
 
-fn push_stripped_range(data: bytes, lo: int, hi: int, mut b: String::Builder) -> () {
+mut fn push_stripped_range(data: bytes, lo: int, hi: int, mut b: String::Builder) -> () {
     let n = len(data)
     recur in(lo..hi) as p {
         if in(p, 0..n) {
@@ -68,7 +68,7 @@ pub fn strip_heading_inline(text: str) -> str {
 }
 
 -- GitHub-style heading anchor slugifier.
-pub fn heading_anchor(raw_heading: str, mut used: Set<str>) -> str {
+pub mut fn heading_anchor(raw_heading: str, mut used: Set<str>) -> str {
     let plain = String::to_ascii_lower(strip_heading_inline(raw_heading))
     let data = String::encode_utf8(plain)
     let n = len(data)
@@ -99,7 +99,7 @@ pub fn heading_anchor(raw_heading: str, mut used: Set<str>) -> str {
 }
 
 -- Extracts HTML `id="..."` and `<a name="...">` anchors from a non-code Markdown line.
-pub fn scan_html_anchors(line: str, mut anchors: Set<str>) -> () {
+pub mut fn scan_html_anchors(line: str, mut anchors: Set<str>) -> () {
     let data = String::encode_utf8(line)
     let n = len(data)
     recur 0..n as i..end_n {
@@ -177,7 +177,7 @@ fn scan_link_target(data: bytes, start_pos: int) -> (int, str) {
 }
 
 -- Extracts `[text](target)` and `![alt](target)` links from a line outside inline code spans.
-pub fn scan_links(line: str, line_no: int, mut links: []Link) -> () {
+pub mut fn scan_links(line: str, line_no: int, mut links: []Link) -> () {
     let data = String::encode_utf8(line)
     let n = len(data)
     recur 0..n as i..end_n {

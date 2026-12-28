@@ -885,51 +885,80 @@ impl Builder<'_, '_> {
         target: IndexElemTarget,
         safe: bool,
         proved: bool,
+        elem_ty: Option<Ty>,
     ) -> Result<Register> {
         let key = self.expr(index)?;
-        match target {
-            IndexElemTarget::SysBuf(kind) => {
-                if !safe {
-                    return Ok(self.load_sys_buf_elem(base, key, &kind));
+        if safe && !matches!(target, IndexElemTarget::Generic) {
+            let names: Vec<_> = self.locals.keys().copied().collect();
+            let zero = self.integer("0");
+            let ge0 = self.instruction(Instruction::IntBinOp {
+                op: IntBinOp::Ge,
+                left: key,
+                right: zero,
+            });
+            let check_hi = self.block(0);
+            let in_bounds = self.block(0);
+            let oob = self.block(0);
+            let join = self.block(1 + names.len());
+            self.terminate(Terminator::Branch {
+                condition: ge0,
+                yes: check_hi,
+                no: oob,
+            });
+            self.current = Some(check_hi);
+            let len_op = if matches!(target, IndexElemTarget::SysBuf(_)) {
+                RuntimeOp::SysBufLen
+            } else {
+                RuntimeOp::Len
+            };
+            let len_reg = self.runtime(len_op, vec![base]);
+            let lt_len = self.instruction(Instruction::IntBinOp {
+                op: IntBinOp::Lt,
+                left: key,
+                right: len_reg,
+            });
+            self.terminate(Terminator::Branch {
+                condition: lt_len,
+                yes: in_bounds,
+                no: oob,
+            });
+            self.current = Some(in_bounds);
+            let elem = match &target {
+                IndexElemTarget::SysBuf(kind) => self.load_sys_buf_elem(base, key, kind),
+                IndexElemTarget::FloatArray => {
+                    let raw = self.runtime(RuntimeOp::F64ArrayGetProved, vec![base, key]);
+                    self.instruction(Instruction::BoxF64(raw))
                 }
-                let names: Vec<_> = self.locals.keys().copied().collect();
-                let zero = self.integer("0");
-                let ge0 = self.instruction(Instruction::IntBinOp {
-                    op: IntBinOp::Ge,
-                    left: key,
-                    right: zero,
-                });
-                let check_hi = self.block(0);
-                let in_bounds = self.block(0);
-                let oob = self.block(0);
-                let join = self.block(1 + names.len());
-                self.terminate(Terminator::Branch {
-                    condition: ge0,
-                    yes: check_hi,
-                    no: oob,
-                });
-                self.current = Some(check_hi);
-                let len_reg = self.runtime(RuntimeOp::SysBufLen, vec![base]);
-                let lt_len = self.instruction(Instruction::IntBinOp {
-                    op: IntBinOp::Lt,
-                    left: key,
-                    right: len_reg,
-                });
-                self.terminate(Terminator::Branch {
-                    condition: lt_len,
-                    yes: in_bounds,
-                    no: oob,
-                });
-                self.current = Some(in_bounds);
-                let elem = self.load_sys_buf_elem(base, key, &kind);
-                let some = self.tag("Some", vec![elem]);
-                self.join_with(join, &names, some);
-                self.current = Some(oob);
-                let none = self.tag("None", Vec::new());
-                self.join_with(join, &names, none);
-                Ok(self.join_result(join, &names))
-            }
-            IndexElemTarget::FloatArray if !safe => {
+                IndexElemTarget::Raw64Array(elem) => {
+                    let raw = self.runtime(RuntimeOp::Raw64ArrayGetProved, vec![base, key]);
+                    match elem {
+                        crate::StackArrayElem::I64 => {
+                            if let Some(slot) = self.function.reg_types.get_mut(raw.0) {
+                                *slot = MirTy::IntI64;
+                            }
+                            self.instruction(Instruction::BoxI64(raw))
+                        }
+                        _ => {
+                            if let Some(slot) = self.function.reg_types.get_mut(raw.0) {
+                                *slot = MirTy::IntU64;
+                            }
+                            self.instruction(Instruction::BoxU64(raw))
+                        }
+                    }
+                }
+                IndexElemTarget::Array => self.runtime(RuntimeOp::ArrayGetProved, vec![base, key]),
+                IndexElemTarget::Generic => unreachable!(),
+            };
+            let some = self.tag_in_typed("Some", vec![elem], &[elem_ty], self.arena_depth > 0);
+            self.join_with(join, &names, some);
+            self.current = Some(oob);
+            let none = self.tag("None", Vec::new());
+            self.join_with(join, &names, none);
+            return Ok(self.join_result(join, &names));
+        }
+        match target {
+            IndexElemTarget::SysBuf(kind) => Ok(self.load_sys_buf_elem(base, key, &kind)),
+            IndexElemTarget::FloatArray => {
                 let op = if proved {
                     RuntimeOp::F64ArrayGetProved
                 } else {
@@ -938,7 +967,7 @@ impl Builder<'_, '_> {
                 let raw = self.runtime(op, vec![base, key]);
                 Ok(self.instruction(Instruction::BoxF64(raw)))
             }
-            IndexElemTarget::Raw64Array(elem) if !safe => {
+            IndexElemTarget::Raw64Array(elem) => {
                 let op = if proved {
                     RuntimeOp::Raw64ArrayGetProved
                 } else {
@@ -960,7 +989,7 @@ impl Builder<'_, '_> {
                     }
                 }
             }
-            IndexElemTarget::Array if !safe => {
+            IndexElemTarget::Array => {
                 let op = if proved {
                     RuntimeOp::ArrayGetProved
                 } else {
@@ -968,10 +997,7 @@ impl Builder<'_, '_> {
                 };
                 Ok(self.runtime(op, vec![base, key]))
             }
-            IndexElemTarget::FloatArray
-            | IndexElemTarget::Raw64Array(_)
-            | IndexElemTarget::Array
-            | IndexElemTarget::Generic => Ok(self.runtime(
+            IndexElemTarget::Generic => Ok(self.runtime(
                 if safe {
                     RuntimeOp::SafeLoad
                 } else {
@@ -1090,13 +1116,9 @@ impl Builder<'_, '_> {
                     span: step_span,
                 } => {
                     let sys_buf = self.sys_buf_elem_kind_ty(receiver);
-                    let is_f64_arr = !*safe && self.is_f64_array_ty(receiver);
-                    let raw64_arr = if *safe {
-                        None
-                    } else {
-                        self.raw64_array_elem_ty(receiver)
-                    };
-                    let is_arr = !*safe && self.is_generic_array_ty(receiver);
+                    let is_f64_arr = self.is_f64_array_ty(receiver);
+                    let raw64_arr = self.raw64_array_elem_ty(receiver);
+                    let is_arr = self.is_generic_array_ty(receiver);
                     let proved = !*safe && self.global.typed.proofs.proved_ops.contains(step_span);
                     if *safe {
                         if receiver
@@ -1107,12 +1129,14 @@ impl Builder<'_, '_> {
                             last_was_safe_index_on_non_option = true;
                         }
                     }
+                    let elem_ty = step_ty.as_ref().map(|ty| self.concrete(ty));
                     value = self.index_elem(
                         value,
                         *index,
                         IndexElemTarget::from_flags(sys_buf, is_f64_arr, raw64_arr, is_arr),
                         *safe,
                         proved,
+                        elem_ty,
                     )?;
                     if *safe {
                         value = self.navigation_payload(value, join, &names);
@@ -1151,7 +1175,8 @@ impl Builder<'_, '_> {
                 .get(&span)
                 .is_some_and(|ty| self.concrete(ty).is_option(&self.global.typed.hir))
         {
-            value = self.tag("Some", vec![value]);
+            let payload_ty = receiver.map(|ty| self.concrete(ty));
+            value = self.tag_in_typed("Some", vec![value], &[payload_ty], self.arena_depth > 0);
         }
         self.join_with(join, &names, value);
         Ok(self.join_result(join, &names))

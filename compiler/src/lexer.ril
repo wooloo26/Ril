@@ -39,7 +39,7 @@ type LexerState = .{
     mut modes: []LexMode,
 }
 
-fn emit(mut st: LexerState, kind: Kind, start: int) -> () {
+mut fn emit(mut st: LexerState, kind: Kind, start: int) -> () {
     let end = st.pos
     let n = len(ref st.tokens)
     let tight_left = if n > 0 {
@@ -58,7 +58,7 @@ fn emit(mut st: LexerState, kind: Kind, start: int) -> () {
     )
 }
 
-fn emit_trivia(mut st: LexerState, kind: TriviaKind, start: int) -> () {
+mut fn emit_trivia(mut st: LexerState, kind: TriviaKind, start: int) -> () {
     Array::push(
         mut st.trivia,
         Trivia::(.{
@@ -92,7 +92,7 @@ fn top_mode(ref st: LexerState) -> ?LexMode {
     }
 }
 
-fn set_top_mode(mut st: LexerState, mode: LexMode) -> () {
+mut fn set_top_mode(mut st: LexerState, mode: LexMode) -> () {
     let n = len(ref st.modes)
     if n > 0 {
         st.modes[n - 1] = mode
@@ -184,8 +184,7 @@ fn bytes_match_at(data: bytes, p: int, pat: bytes) @no(gc) -> bool {
     if m > n || !in(p, 0..=n - m) {
         return false
     }
-    recur 0..m as i, p as j
-    where j >= 0 && j <= n - (m - i) {
+    recur 0..m as i, p as j where j >= 0 && j <= n - (m - i) {
         if j < n && data[j] != pat[i] {
             return false
         }
@@ -258,12 +257,12 @@ fn peek_byte_raw(ref st: LexerState) @no(gc) -> int {
     byte_at_raw(st.data, st.pos)
 }
 
-fn advance(mut st: LexerState, delta: int) -> () {
+mut fn advance(mut st: LexerState, delta: int) -> () {
     let next = st.pos + delta
     st.pos = if next < st.n { next } else { st.n }
 }
 
-fn eat(mut st: LexerState, pat: bytes) -> bool {
+mut fn eat(mut st: LexerState, pat: bytes) -> bool {
     let p = st.pos
     if bytes_match_at(st.data, p, pat) {
         st.pos = p + len(pat)
@@ -273,7 +272,7 @@ fn eat(mut st: LexerState, pat: bytes) -> bool {
     }
 }
 
-fn eat_byte(mut st: LexerState, b: int) -> bool {
+mut fn eat_byte(mut st: LexerState, b: int) -> bool {
     let p = st.pos
     if in(p, 0..len(st.data)) && st.data[p] == b {
         st.pos = p + 1
@@ -288,7 +287,7 @@ fn peek_cp_raw(ref st: LexerState) @no(gc) -> int {
     if packed == 0 { -1 } else { packed % 16777216 }
 }
 
-fn bump_scalar(mut st: LexerState) -> int {
+mut fn bump_scalar(mut st: LexerState) -> int {
     let p = st.pos
     let packed = decode_utf8_packed(st.data, p)
     if packed == 0 {
@@ -299,13 +298,13 @@ fn bump_scalar(mut st: LexerState) -> int {
     packed % 16777216
 }
 
-fn emit_chunk(mut st: LexerState, start: int) -> () {
+mut fn emit_chunk(mut st: LexerState, start: int) -> () {
     if start < st.pos {
         emit(mut st, Kind::StringChunk, start)
     }
 }
 
-fn fail_err(mut st: LexerState, code: Code, start: int, message: str) -> bool {
+mut fn fail_err(mut st: LexerState, code: Code, start: int, message: str) -> bool {
     Array::push(
         mut st.diagnostics,
         Diag::error(code, Spans::span(st.source, start, st.pos), message),
@@ -313,7 +312,7 @@ fn fail_err(mut st: LexerState, code: Code, start: int, message: str) -> bool {
     false
 }
 
-fn check_literal_newline(mut st: LexerState) -> bool {
+mut fn check_literal_newline(mut st: LexerState) -> bool {
     if mode_tag(ref st) != 2 {
         return true
     }
@@ -329,8 +328,7 @@ fn leading_hashes_at(data: bytes, offset: int) @no(gc) -> int |> Nat {
     if !in(offset, 0..n) {
         return 0
     }
-    recur offset..n as i, 0 as count
-    where count >= 0 && count <= i - offset {
+    recur offset..n as i, 0 as count where count >= 0 && count <= i - offset {
         if data[i] == '#' {
             recur(i + 1, count + 1)
         } else {
@@ -342,7 +340,7 @@ fn leading_hashes_at(data: bytes, offset: int) @no(gc) -> int |> Nat {
 }
 
 -- Returns: 1 = found digits, 0 = no digits, -1 = error emitted.
-fn scan_digits(mut st: LexerState, base: int, start: int) -> int {
+mut fn scan_digits(mut st: LexerState, base: int, start: int) -> int {
     let data = st.data
     let n = len(data)
     let start_pos = st.pos
@@ -370,7 +368,7 @@ fn scan_digits(mut st: LexerState, base: int, start: int) -> int {
     found
 }
 
-fn scan_number(mut st: LexerState, start: int) -> bool {
+mut fn scan_number(mut st: LexerState, start: int) -> bool {
     let b0 = peek_byte_raw(ref st)
     let b1 = peek_byte_at_raw(ref st, 1)
     let base = match {
@@ -423,7 +421,7 @@ fn scan_number(mut st: LexerState, start: int) -> bool {
     true
 }
 
-fn scan_escape(mut st: LexerState, start: int, kind: EscapeKind) -> bool {
+mut fn scan_escape(mut st: LexerState, start: int, kind: EscapeKind) -> bool {
     let code = if kind == EscapeKind::Bytes { Code::E0110 } else { Code::E0108 }
     let cp = bump_scalar(mut st)
     if cp == '\\' || cp == '"' || cp == 'n' || cp == 'r' || cp == 't' || cp == '0' {
@@ -448,7 +446,7 @@ fn scan_escape(mut st: LexerState, start: int, kind: EscapeKind) -> bool {
     }
     fail_err(mut st, code, start, "invalid escape")
 where
-    fn scan_unicode() &up(mut st) -> bool {
+    mut fn scan_unicode() &up(mut st) -> bool {
         let data = st.data
         let n = len(data)
         let start_pos = st.pos
@@ -475,7 +473,7 @@ where
     }
 }
 
-fn scan_raw(mut st: LexerState, start: int, hashes |> Nat, is_bytes: bool) -> bool {
+mut fn scan_raw(mut st: LexerState, start: int, hashes |> Nat, is_bytes: bool) -> bool {
     let end_pat = String::encode_utf8("\"{String::repeat("#", hashes)}")
     let max_steps = st.n - st.pos + 1
     recur in(0..max_steps) as _ {
@@ -498,7 +496,7 @@ fn scan_raw(mut st: LexerState, start: int, hashes |> Nat, is_bytes: bool) -> bo
     fail_err(mut st, Code::E0107, start, "unterminated raw literal")
 }
 
-fn scan_bytes(mut st: LexerState, start: int) -> bool {
+mut fn scan_bytes(mut st: LexerState, start: int) -> bool {
     let max_steps = st.n - st.pos + 1
     recur 0..max_steps as step {
         let offset = st.pos
@@ -530,7 +528,7 @@ fn scan_bytes(mut st: LexerState, start: int) -> bool {
     fail_err(mut st, Code::E0107, start, "unterminated byte literal")
 }
 
-fn scan_char_lit(mut st: LexerState, start: int) -> bool {
+mut fn scan_char_lit(mut st: LexerState, start: int) -> bool {
     if is_eof(ref st) {
         return fail_err(mut st, Code::E0107, start, "unterminated character literal")
     }
@@ -597,7 +595,7 @@ fn scan_char_lit(mut st: LexerState, start: int) -> bool {
     )
 }
 
-fn scan_string_mode(mut st: LexerState) -> bool {
+mut fn scan_string_mode(mut st: LexerState) -> bool {
     let chunk = st.pos
     let max_steps = st.n - chunk + 1
     recur 0..max_steps as step {
@@ -804,7 +802,7 @@ fn word_tag_to_kind(tag: int) -> Kind {
     }
 }
 
-fn scan_ident_or_bytes(mut st: LexerState, start: int, cp: int) -> bool {
+mut fn scan_ident_or_bytes(mut st: LexerState, start: int, cp: int) -> bool {
     let data = st.data
     if cp == 'b' && bytes_match_at(data, start, bytes"bytes") {
         let hashes = leading_hashes_at(data, start + 5)
@@ -826,7 +824,7 @@ fn scan_ident_or_bytes(mut st: LexerState, start: int, cp: int) -> bool {
     true
 }
 
-fn try_multi_char(mut st: LexerState, start: int, cp: int) -> bool {
+mut fn try_multi_char(mut st: LexerState, start: int, cp: int) -> bool {
     let data = st.data
     let b1 = byte_at_raw(data, start + 1)
     match cp {
@@ -1003,7 +1001,7 @@ fn single_char_kind(cp: int) -> Kind {
 }
 
 -- Returns: 1 = emitted InterpolationEnd, 0 = continue normal code scan, -1 = error emitted.
-fn update_interpolation_mode(mut st: LexerState, start: int, cp: int) -> int {
+mut fn update_interpolation_mode(mut st: LexerState, start: int, cp: int) -> int {
     if mode_tag(ref st) != 2 {
         return 0
     }
@@ -1030,7 +1028,7 @@ fn update_interpolation_mode(mut st: LexerState, start: int, cp: int) -> int {
     0
 }
 
-fn scan_code_mode(mut st: LexerState) -> bool {
+mut fn scan_code_mode(mut st: LexerState) -> bool {
     let start = st.pos
     if is_eof(ref st) {
         return true
@@ -1097,7 +1095,7 @@ fn scan_code_mode(mut st: LexerState) -> bool {
     true
 }
 
-fn recover_after_error(mut st: LexerState, before: int) -> () {
+mut fn recover_after_error(mut st: LexerState, before: int) -> () {
     let cp = peek_cp_raw(ref st)
     let at_eol = cp < 0 || cp == '\n' || cp == '\r'
     match mode_tag(ref st) {

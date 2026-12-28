@@ -307,10 +307,9 @@ impl Checker<'_> {
             } else {
                 item.mode
             };
-            if mode != Mode::Plain
-                && let Some(Some(pid)) = closure_param_ids.last()
-            {
-                self.locals.live_mode_defs.insert(*pid);
+            if let Some(Some(pid)) = closure_param_ids.last() {
+                let pid = *pid;
+                self.mark_live_mode_if_needed(&local, pid, mode, &ty);
             }
             parameters.push(Parameter {
                 label: item.name.as_ref().map(|name| name.value.clone()),

@@ -89,7 +89,7 @@ fn incremental_invalidates_on_dependency_interface_change_and_reuses_same_abi_ha
     dep_v2.entry = PathBuf::from("pkg/cell.ril");
     dep_v2.insert(
         dep_v2.entry.clone(),
-        b"pub type Cell = .{ var count: int }\npub fn read(via c: Cell) -> int { c.count += 1; c.count }\n"
+        b"pub type Cell = .{ var count: int }\npub mut fn read(via c: Cell) -> int { c.count += 1; c.count }\n"
             .to_vec(),
     );
     let iface_v2 = Driver.interface(&dep_v2).unwrap().encode().unwrap();

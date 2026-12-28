@@ -393,17 +393,15 @@ impl Analyzer<'_> {
                     });
                     let source = axis(formals, origin)
                         .filter(|_| observation.is_some() || carries_callable());
-                    if provider.is_none()
-                        && source.is_none()
-                        && observation.is_none()
-                        && !node.live_callable_state
+                    let live_env = node.contains_live_callable_environment();
+                    if provider.is_none() && source.is_none() && observation.is_none() && !live_env
                     {
                         continue;
                     }
                     projections.insert(SnapshotProjection {
                         path: path.to_vec(),
                         qualified: node.requires_new,
-                        live_callable_state: node.live_callable_state,
+                        live_callable_state: live_env,
                         allocation: origin.return_allocation.map(|identity| identity.index),
                         observation,
                         origin: SnapshotOrigin {

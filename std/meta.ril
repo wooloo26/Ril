@@ -6,12 +6,12 @@ use std/prim::(Nat, Positive, len)
 pub use std/prim::(
     AttrSpec,
     AttrTarget,
-    MustInspect,
-    NoBorrow,
+    ConsumeOnly,
+    MustHandle,
     Opaque,
     Owns,
     StaticInit,
-    ThreadLocal,
+    ThreadPinned,
 )
 
 -- Aborts compilation at static evaluation time with diagnostic `E0832` and `message`.
@@ -126,14 +126,14 @@ pub type Writable = \T -> is_writable(<T>)
 -- payload sums, and nominals over them).
 pub type Composite = \T -> is_composite(<T>)
 
--- Reports whether `target` is thread-local and cannot safely cross OS thread boundaries
--- (for example `Sys::Region`, `Sys::RegionToken`, `Ffi::Handle`, `Ctl<...>`, `^mut` graphs,
--- or closures capturing mutable/shared state).
-pub meta fn is_thread_local<T>(target: Type<T>) -> bool
+-- Reports whether `target` may safely cross OS thread boundaries (returns `false` for
+-- `Meta::ThreadPinned` handles such as `Sys::Region`, `Sys::RegionToken`, `Ffi::Handle`, `Ctl<...>`,
+-- `^mut` graphs, or closures capturing mutable/shared state).
+pub meta fn is_portable<T>(target: Type<T>) -> bool
 
 -- Static check accepting types that may safely cross OS thread boundaries
--- (`Par::join`, `Mutex`, `Channel`). Rejects thread-local handles, continuations, and `^mut` graphs.
-pub type Portable = \T -> !is_thread_local(<T>)
+-- (`Par::join`, `Mutex`, `Channel`). Rejects thread-pinned handles, continuations, and `^mut` graphs.
+pub type Portable = \T -> is_portable(<T>)
 
 -- Static check accepting declared nominal or sum types (targets that may carry `meta(...)`).
 pub type DeclaredTarget = \T ->
@@ -255,27 +255,18 @@ pub meta fn sum_cases<T |> SumTarget>(target: Type<T>) -> []SumCase
 -- Static value check verifying that `tag` is a declared case tag of sum type `T` (`E0323`).
 pub type SumTagOf = \tag: str, T |> SumTarget -> str_contains(sum_tags(<T>), tag)
 
--- Returns all declaration-level metadata attributes of type `A` attached to quoted
--- declaration `target` (`<T>`, `<fn>`, `<@Eff>`, `<Eff::op>`, `<Eff::["op"]>`, `<Sub>`,
--- or `<Sub::["fn"]>`) in source order.
+-- Returns all metadata attributes of type `A` attached to quoted declaration or member
+-- `target` (`<T>`, `<T.field>`, `<T.[key]>`, `<Sum::Case>`, `<Sum::[tag]>`, `<fn>`,
+-- `<@Eff>`, `<Eff::op>`, `<Eff::["op"]>`, `<Sub>`, or `<Sub::["fn"]>`) in source order.
 --
 -- ```ril
 -- type Doc(str)
 -- meta(Doc::("user"))
--- type User(.{ id: int })
+-- type User(.{ meta(Doc::("pk")) id: int })
 -- meta let DOCS = Meta::attrs(<User>, <Doc>)
+-- meta let ID_DOCS = Meta::attrs(<User.id>, <Doc>)
 -- ```
 pub meta fn attrs<E, A>(target: E, attr: Type<A>) -> []A
-
--- Returns all member-level metadata attributes of type `A` attached to root field `member`
--- on nominal record `target` or case tag `member` on sum `target`.
---
--- ```ril
--- type Tag(str)
--- type User(.{ meta(Tag::("pk")) id: int })
--- meta let TAGS = Meta::member_attrs(<User>, "id", <Tag>)
--- ```
-pub meta fn member_attrs<T, A>(target: Type<T>, meta member: str, attr: Type<A>) -> []A
 
 -- Enumerates the declared operation names of quoted effect `<@Eff>` in UTF-8 byte order.
 pub meta fn ops<E>(target: E) -> []str

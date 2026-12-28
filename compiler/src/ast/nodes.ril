@@ -188,6 +188,7 @@ pub type Function = .{
     name: Name,
     is_meta: bool,
     is_with: bool,
+    write_mode: Mode,
     generics: []GenericParam,
     signature: Signature,
     helpers: []StmtId,
@@ -266,7 +267,7 @@ pub type StmtKind {
     TypeDeclStmt(TypeDecl)
     Effect(Name, RepVisibility, bool, []GenericParam, []StmtId)
     EffectAlias(Name, []GenericParam, []Path)
-    Sub(Name, []Path, []StmtId)
+    Sub(Name, []StmtId)
     ForeignUse(Name, []Name, Span, ?(str, Span), []StmtId)
     ModuleForbids([]Path)
     Import(Import)

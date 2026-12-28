@@ -15,7 +15,7 @@ pub type AstLen(.{
 })
 
 -- Arena-allocated syntax tree for a single Ril source file (`sub`-sealed for encapsulated mutation).
-pub type Ast sub (.{
+pub type sub Ast(.{
     mut exprs: []Spanned<Expr>,
     mut types: []Spanned<TypeNode>,
     mut patterns: []Spanned<Pattern>,
@@ -54,7 +54,7 @@ pub fn items(via ast: Ast) -> new []StmtId {
 }
 
 -- Appends top-level statement IDs to `ast`.
-pub fn extend_items(mut ast: Ast, via ids: []StmtId) -> () {
+pub mut fn extend_items(mut ast: Ast, via ids: []StmtId) -> () {
     Array::extend(mut ast._.items, ref ids)
 }
 
@@ -74,7 +74,7 @@ pub fn snapshot_len(via ast: Ast) -> AstLen {
     })
 }
 
-fn pop_to<T>(mut xs: []T, target: int) -> () {
+mut fn pop_to<T>(mut xs: []T, target: int) -> () {
     let cur = len(ref xs)
     if cur > target {
         let count = cur - target
@@ -85,7 +85,7 @@ fn pop_to<T>(mut xs: []T, target: int) -> () {
 }
 
 -- Rolls the arena back to `saved`.
-pub fn truncate(mut ast: Ast, saved: AstLen) -> () {
+pub mut fn truncate(mut ast: Ast, saved: AstLen) -> () {
     pop_to(mut ast._.exprs, saved.exprs)
     pop_to(mut ast._.types, saved.types)
     pop_to(mut ast._.patterns, saved.patterns)
@@ -94,35 +94,35 @@ pub fn truncate(mut ast: Ast, saved: AstLen) -> () {
 }
 
 -- Allocates a new expression node and returns its `ExprId`.
-pub fn add_expr(mut ast: Ast, span: Span, value: Expr) -> ExprId {
+pub mut fn add_expr(mut ast: Ast, span: Span, value: Expr) -> ExprId {
     let id = len(ref ast._.exprs)
     Array::push(mut ast._.exprs, Ids::spanned(value, span))
     ExprId::(id)
 }
 
 -- Allocates a new type node and returns its `TypeId`.
-pub fn add_ty(mut ast: Ast, span: Span, value: TypeNode) -> TypeId {
+pub mut fn add_ty(mut ast: Ast, span: Span, value: TypeNode) -> TypeId {
     let id = len(ref ast._.types)
     Array::push(mut ast._.types, Ids::spanned(value, span))
     TypeId::(id)
 }
 
 -- Allocates a new pattern node and returns its `PatternId`.
-pub fn add_pattern(mut ast: Ast, span: Span, value: Pattern) -> PatternId {
+pub mut fn add_pattern(mut ast: Ast, span: Span, value: Pattern) -> PatternId {
     let id = len(ref ast._.patterns)
     Array::push(mut ast._.patterns, Ids::spanned(value, span))
     PatternId::(id)
 }
 
 -- Allocates a new statement node and returns its `StmtId`.
-pub fn add_stmt(mut ast: Ast, span: Span, value: Stmt) -> StmtId {
+pub mut fn add_stmt(mut ast: Ast, span: Span, value: Stmt) -> StmtId {
     let id = len(ref ast._.statements)
     Array::push(mut ast._.statements, Ids::spanned(value, span))
     StmtId::(id)
 }
 
 -- Replaces an existing statement node in place.
-pub fn set_stmt(mut ast: Ast, id: StmtId, node: Spanned<Stmt>) -> () {
+pub mut fn set_stmt(mut ast: Ast, id: StmtId, node: Spanned<Stmt>) -> () {
     let idx = id._
     if in(idx, 0..len(ref ast._.statements)) {
         ast._.statements[idx] = node
@@ -166,7 +166,7 @@ pub fn stmt(via ast: Ast, id: StmtId) -> Spanned<Stmt> {
 }
 
 -- Updates `inner`'s span to cover its enclosing parentheses and marks it grouped.
-pub fn add_group(mut ast: Ast, span: Span, inner: ExprId) -> ExprId {
+pub mut fn add_group(mut ast: Ast, span: Span, inner: ExprId) -> ExprId {
     let idx = inner._
     if !in(idx, 0..len(ref ast._.exprs)) {
         panic("invalid expr id")

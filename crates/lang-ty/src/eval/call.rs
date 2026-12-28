@@ -410,14 +410,36 @@ impl Checker<'_> {
                         }
                         Some(intrinsic) => {
                             fuel.step(span)?;
-                            let raw_args = self.eval_args(env, slots, args, fuel)?;
+                            let raw_args = if intrinsic == Intrinsic::ReflectAttrs {
+                                let mut evaluated = Vec::with_capacity(args.len());
+                                for (idx, arg) in args.iter().enumerate() {
+                                    let is_target_arg =
+                                        arg.name.as_ref().map_or(idx == 0, |n| n.value == "target");
+                                    let val = if is_target_arg
+                                        && let Expr::Quote(syntax::QuoteTarget::Type(ty_id)) =
+                                            &self.ast(env.ctx.file).expr(arg.value).value
+                                        && let syntax::Type::Project { base, field } =
+                                            self.ast(env.ctx.file).ty(*ty_id).value.clone()
+                                    {
+                                        self.eval_field_entity(
+                                            env, slots, base, &field, span, fuel,
+                                        )?
+                                    } else {
+                                        self.evaluate(env, slots, arg.value, fuel)?
+                                    };
+                                    evaluated
+                                        .push((arg.name.as_ref().map(|n| n.value.clone()), val));
+                                }
+                                evaluated
+                            } else {
+                                self.eval_args(env, slots, args, fuel)?
+                            };
                             let ordered = self.order_primitive_args(id, raw_args, span)?;
                             if let Some(result) = eval_text(intrinsic, &ordered, span) {
                                 return result;
                             }
                             match intrinsic {
                                 Intrinsic::ReflectAttrs
-                                | Intrinsic::ReflectMemberAttrs
                                 | Intrinsic::ReflectOps
                                 | Intrinsic::ReflectFns => {
                                     self.eval_reflect(env, intrinsic, &ordered, span)

@@ -688,7 +688,7 @@ fn redundant_prelude_import_and_safe_fix_boundaries() -> Result<(), String> {
         "    pub fn keys_of(m: [str: int]) -> new []str { Map::keys(m) }\n",
         "}\n",
         "\n",
-        "pub fn demo(mut xs: []int, s: Set<int>) -> int {\n",
+        "pub mut fn demo(mut xs: []int, s: Set<int>) -> int {\n",
         "    push(mut xs, 1)\n",
         "    let _ = MathMod::floor(1.5)\n",
         "    let _ = Inner::keys_of([\"a\": 1])\n",
@@ -953,7 +953,7 @@ fn nested_angle_generic_arg_lint() -> Result<(), String> {
 fn prefer_recur_in_detects_simple_range_and_container_loops_without_false_positives()
 -> Result<(), String> {
     let src = concat!(
-        "pub fn demo(xs: []int, mut ys: []int, n: int) -> int {\n",
+        "pub mut fn demo(xs: []int, mut ys: []int, n: int) -> int {\n",
         "    let mut out: []int = []\n",
         "    -- 1. Container form candidate: only reads xs[i]\n",
         "    recur 0..len(xs) as i {\n",

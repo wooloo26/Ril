@@ -67,7 +67,7 @@ pub type ConsoleCapture = .{
 }
 
 -- Constructs an in-memory `Io::Console` handler record backed by string buffers and fixed `stdin_data`.
-pub fn capture(stdin_data: bytes) @gc -> new ConsoleCapture {
+pub fn capture(stdin_data: bytes) @gc &env -> new ConsoleCapture {
     let mut out_buf = String::builder()
     let mut err_buf = String::builder()
     let mut cursor = Bytes::cursor(stdin_data)
@@ -80,11 +80,11 @@ pub fn capture(stdin_data: bytes) @gc -> new ConsoleCapture {
         finish: ref do_finish,
     }
 where
-    fn do_read_all() &up(mut cursor) -> !<bytes, str> {
+    mut fn do_read_all() &up(mut cursor) -> !<bytes, str> {
         Ok(Bytes::take_rest(mut cursor))
     }
 
-    fn do_read_line() &up(mut cursor) -> !<?str, str> {
+    mut fn do_read_line() &up(mut cursor) -> !<?str, str> {
         if Bytes::is_eof(ref cursor) {
             return Ok(None)
         }
@@ -101,7 +101,7 @@ where
         }
     }
 
-    fn do_read_exact(count: int) &up(mut cursor) -> !<bytes, str> {
+    mut fn do_read_exact(count: int) &up(mut cursor) -> !<bytes, str> {
         match Bytes::take_exact(mut cursor, count) {
             Some(chunk) -> Ok(chunk)
             None -> Err("unexpected EOF")

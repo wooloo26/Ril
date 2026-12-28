@@ -12,7 +12,7 @@ fn eval_a(i |> 0..200, j |> 0..200) -> f64 {
     1.0 / denom
 }
 
-fn mul_av(ref v: [200]f64, mut out: [200]f64) -> () {
+mut fn mul_av(ref v: [200]f64, mut out: [200]f64) -> () {
     recur in(0..200) as i {
         let sum = recur 0..200 as j, 0.0 as acc {
             recur(j + 1, acc + eval_a(i, j) * v[j])
@@ -23,7 +23,7 @@ fn mul_av(ref v: [200]f64, mut out: [200]f64) -> () {
     }
 }
 
-fn mul_atv(ref v: [200]f64, mut out: [200]f64) -> () {
+mut fn mul_atv(ref v: [200]f64, mut out: [200]f64) -> () {
     recur in(0..200) as i {
         let sum = recur 0..200 as j, 0.0 as acc {
             recur(j + 1, acc + eval_a(j, i) * v[j])

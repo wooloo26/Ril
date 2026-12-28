@@ -139,13 +139,13 @@ impl Analyzer<'_> {
                 self.error(
                     Code::E0532,
                     name.span,
-                    "non-borrowable linear value cannot be stored in a reassignable slot",
+                    "consume-only linear value cannot be stored in a reassignable slot",
                 );
             } else if binding_is_no_borrow && mode != Mode::Plain {
                 self.error(
                     Code::E0402,
                     name.span,
-                    "non-borrowable linear value cannot carry an access mode",
+                    "consume-only linear value cannot carry an access mode",
                 );
             } else if binding_is_must_consume
                 && !ctx.in_function

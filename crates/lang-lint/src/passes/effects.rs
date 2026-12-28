@@ -41,7 +41,7 @@ pub fn run(ctx: &mut LintContext<'_>) {
             src,
         };
         for &stmt_id in &ast.items {
-            walk_stmt(ctx, env, stmt_id, false, false, &ctl_handlers);
+            walk_stmt(ctx, env, stmt_id, false, false, false, &ctl_handlers);
         }
     }
 }
@@ -51,6 +51,7 @@ fn walk_stmt(
     env: TypedEnv<'_>,
     stmt_id: StmtId,
     in_effect: bool,
+    in_sub: bool,
     inherited_tag: bool,
     ctl_handlers: &HashMap<DefinitionId, Vec<ExprId>>,
 ) {
@@ -77,7 +78,7 @@ fn walk_stmt(
                 );
             }
             for &h in &fun.helpers {
-                walk_stmt(ctx, env, h, false, inherited_tag, ctl_handlers);
+                walk_stmt(ctx, env, h, false, in_sub, inherited_tag, ctl_handlers);
             }
             if let Some(body) = fun.body {
                 walk_expr_for_nested_decls(ctx, env, body, inherited_tag, ctl_handlers);
@@ -160,25 +161,22 @@ fn walk_stmt(
                 }
             }
             for &op in operations {
-                walk_stmt(ctx, env, op, true, inherited_tag, ctl_handlers);
+                walk_stmt(ctx, env, op, true, in_sub, inherited_tag, ctl_handlers);
             }
         }
-        StmtKind::Sub { forbids, items, .. } => {
-            if !forbids.is_empty() {
-                check_forbid_paths(ctx, typed, src, forbids, false);
-            }
+        StmtKind::Sub { items, .. } => {
             let sub_tagged =
                 inherited_tag || attrs_have_testing_tag(typed, ast, &spanned.value.attrs);
             for &item in items {
-                walk_stmt(ctx, env, item, false, sub_tagged, ctl_handlers);
+                walk_stmt(ctx, env, item, false, true, sub_tagged, ctl_handlers);
             }
         }
         StmtKind::ModuleForbids(paths) => {
-            check_forbid_paths(ctx, typed, src, paths, true);
+            check_forbid_paths(ctx, typed, src, paths, !in_sub);
         }
         StmtKind::ForeignUse { items, .. } => {
             for &item in items {
-                walk_stmt(ctx, env, item, false, inherited_tag, ctl_handlers);
+                walk_stmt(ctx, env, item, false, in_sub, inherited_tag, ctl_handlers);
             }
         }
         _ => {}
@@ -205,7 +203,7 @@ fn walk_expr_for_nested_decls(
             for &s in statements.iter().chain(helpers) {
                 match &ast.stmt(s).value.kind {
                     StmtKind::Function(_) | StmtKind::Effect { .. } | StmtKind::Sub { .. } => {
-                        walk_stmt(ctx, env, s, false, inherited_tag, ctl_handlers);
+                        walk_stmt(ctx, env, s, false, false, inherited_tag, ctl_handlers);
                     }
                     StmtKind::Expr(e) | StmtKind::Defer { body: e, .. } => {
                         walk_expr_for_nested_decls(ctx, env, *e, inherited_tag, ctl_handlers);

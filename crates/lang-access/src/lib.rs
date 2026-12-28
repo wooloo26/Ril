@@ -72,6 +72,7 @@ pub struct InferredSignature {
     pub needs_mut: bool,
     pub needs_shared_mut: bool,
     pub needs_capture: bool,
+    pub required_write_mode: Mode,
     pub up_captures: Vec<InferredUpCapture>,
     pub return_mode: Option<InferredReturnMode>,
     pub return_contained: Vec<(Access, String)>,

@@ -829,6 +829,7 @@ impl<'a> Builder<'_, 'a> {
                     ops::IndexElemTarget::from_flags(sys_buf, is_f64_arr, raw64_arr, is_arr),
                     false,
                     proved,
+                    None,
                 )
             }
             TirExpr::Slice {

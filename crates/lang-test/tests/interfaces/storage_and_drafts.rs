@@ -20,22 +20,22 @@ pub type ReplaceBatch = fn(mut Batch) -> ()
 pub type Extend = fn() &up -> ()
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 pub fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
-pub fn swap(mut holder: Holder) -> () { holder.slot = Slot.{ action: count } }
-fn paint(mut slot: Slot) -> () { slot.action = freeze }
-pub fn write_after(mut holder: Holder, replace: Swap) -> () {
+pub mut fn swap(mut holder: Holder) -> () { holder.slot = Slot.{ action: count } }
+mut fn paint(mut slot: Slot) -> () { slot.action = freeze }
+pub mut fn write_after(mut holder: Holder, replace: Swap) -> () {
     replace(mut holder)
     holder.slot.action = freeze
 }
-pub fn delegate(mut holder: Holder, replace: Swap) -> () {
+pub mut fn delegate(mut holder: Holder, replace: Swap) -> () {
     replace(mut holder)
     paint(mut holder.slot)
 }
-pub fn write_saved(mut holder: Holder, replace: Swap) -> () {
+pub mut fn write_saved(mut holder: Holder, replace: Swap) -> () {
     let ^mut saved = holder.slot
     replace(mut holder)
     saved.action = freeze
 }
-pub fn write_between(mut holder: Holder, replace: Swap) -> () {
+pub mut fn write_between(mut holder: Holder, replace: Swap) -> () {
     replace(mut holder)
     let ^mut saved = holder.slot
     replace(mut holder)
@@ -45,33 +45,33 @@ pub fn writer() -> Edit {
     \mut holder: Holder, replace: Swap -> { replace(mut holder); holder.slot.action = freeze }
 }
 fn one() -> new []Action { [count] }
-pub fn replace_one(mut batch: Batch) -> () { batch.items = one() }
-pub fn replace_two(mut batch: Batch) -> () { batch.items = [count, count] }
-pub fn append_twice(mut batch: Batch, replace: ReplaceBatch) -> () {
+pub mut fn replace_one(mut batch: Batch) -> () { batch.items = one() }
+pub mut fn replace_two(mut batch: Batch) -> () { batch.items = [count, count] }
+pub mut fn append_twice(mut batch: Batch, replace: ReplaceBatch) -> () {
     replace(mut batch)
     Array::push(mut batch.items, count)
     Array::push(mut batch.items, freeze)
 }
-pub fn unrelated(mut batch: Batch, replace: ReplaceBatch) -> Action {
+pub mut fn unrelated(mut batch: Batch, replace: ReplaceBatch) -> Action {
     let mut local = [count]
     replace(mut batch)
     Array::push(mut local, count)
     Array::push(mut local, freeze)
     local[1]
 }
-pub fn append_pair(mut items: []Action) -> () {
+pub mut fn append_pair(mut items: []Action) -> () {
     Array::push(mut items, count)
     Array::push(mut items, freeze)
 }
-pub fn append_selected(mut items: []Action) -> Action {
+pub mut fn append_selected(mut items: []Action) -> Action {
     append_pair(mut items)
     if len(ref items) > 1 { items[1] } else { count }
 }
-pub fn append_branch(mut items: []Action, flag: bool) -> () {
+pub mut fn append_branch(mut items: []Action, flag: bool) -> () {
     if flag { Array::push(mut items, count) } else { Array::push(mut items, freeze) }
     Array::push(mut items, count)
 }
-pub fn append_fixed(mut items: []Action) -> () {
+pub mut fn append_fixed(mut items: []Action) -> () {
     recur 0..2 as i..end {
         if i < end {
             Array::push(mut items, count)
@@ -80,7 +80,7 @@ pub fn append_fixed(mut items: []Action) -> () {
     }
     Array::push(mut items, freeze)
 }
-pub fn append_variable(mut items: []Action, times: int) -> () {
+pub mut fn append_variable(mut items: []Action, times: int) -> () {
     recur 0..times as i..end {
         if i < end {
             Array::push(mut items, count)
@@ -89,7 +89,7 @@ pub fn append_variable(mut items: []Action, times: int) -> () {
     }
     Array::push(mut items, freeze)
 }
-pub fn extender(^mut items: []Action) -> new(^mut items) Extend {
+pub ^mut fn extender(^mut items: []Action) &env -> new(^mut items) Extend {
     \-> { Array::push(mut items, count); Array::push(mut items, freeze) }
 }
 "#;
@@ -103,17 +103,17 @@ pub fn extender(^mut items: []Action) -> new(^mut items) Extend {
         forwarding.entry.clone(),
         br#"
 use library/storage
-pub fn write_after(mut holder: Storage::Holder, replace: Storage::Swap) -> () {
+pub mut fn write_after(mut holder: Storage::Holder, replace: Storage::Swap) -> () {
     Storage::write_after(mut holder, replace)
 }
-pub fn write_between(mut holder: Storage::Holder, replace: Storage::Swap) -> () {
+pub mut fn write_between(mut holder: Storage::Holder, replace: Storage::Swap) -> () {
     Storage::write_between(mut holder, replace)
 }
 pub fn writer() -> Storage::Edit { Storage::writer() }
-pub fn append_twice(mut batch: Storage::Batch, replace: Storage::ReplaceBatch) -> () {
+pub mut fn append_twice(mut batch: Storage::Batch, replace: Storage::ReplaceBatch) -> () {
     Storage::append_twice(mut batch, replace)
 }
-pub fn append_pair(mut items: []Storage::Action) -> () { Storage::append_pair(mut items) }
+pub mut fn append_pair(mut items: []Storage::Action) -> () { Storage::append_pair(mut items) }
 "#
         .to_vec(),
     );
@@ -338,7 +338,7 @@ fn clone_rejects_live_callable_state_from_an_imported_factory() {
     let source = br#"
 pub eff Clock { fn now() -> int; fn tick() -> int }
 pub fn now() @Clock -> int { Clock::now() }
-pub fn make() -> new fn() &up -> int {
+pub fn make() &env -> new fn() &up -> int {
     var counter = 0
     counter = 1
     \-> { counter += 1; counter }
@@ -388,7 +388,7 @@ fn k_iface_no_ctl_params_and_opaque_must_consume_survive_separate_compilation() 
     use lang_source::diag::Code;
 
     let source = br#"
-pub linear type Token sub (.{ k: Ctl<fn() -> ()> })
+pub linear type sub Token(.{ k: Ctl<fn() -> ()> })
 pub fn make_token(k: Ctl<fn() -> ()>) -> Token { Token::(.{ k }) }
 pub fn consume_token(t: Token) -> () {
     let Token::(.{ k }) = t
@@ -477,9 +477,9 @@ pub fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 pub fn duplicate(actions: []Action) -> new []Action { clone(actions) }
 pub fn twice(actions: []Action) -> new []Action { duplicate(duplicate(actions)) }
 pub fn pair() -> new Pair { clone(Pair.{ item: Cell.{ count: 1 }, tag: 0 }) }
-pub fn append_count(mut actions: []Action) -> () { Array::push(mut actions, count) }
-pub fn append_freeze(mut actions: []Action) -> () { Array::push(mut actions, freeze) }
-pub fn after(mut actions: []Action, edit: fn(mut []Action) -> ()) -> new []Action {
+pub mut fn append_count(mut actions: []Action) -> () { Array::push(mut actions, count) }
+pub mut fn append_freeze(mut actions: []Action) -> () { Array::push(mut actions, freeze) }
+pub mut fn after(mut actions: []Action, edit: fn(mut []Action) -> ()) -> new []Action {
     edit(mut actions)
     clone(ref actions)
 }
@@ -588,26 +588,26 @@ pub type Slot = .{ var action: Action }
 pub type StateUpdate = fn(mut []int) &up -> ()
 pub fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
-pub fn extend(mut left: []Action) -> () {
+pub mut fn extend(mut left: []Action) -> () {
     Array::push(mut left, count)
     Array::push(mut left, freeze)
 }
-pub fn extend_safe(mut left: []Action) -> () {
+pub mut fn extend_safe(mut left: []Action) -> () {
     Array::push(mut left, count)
 }
 pub fn forward(base: Pair, edit: Update) -> Pair { derive(base, draft) { edit(mut draft.left) } }
 pub fn twice(base: Pair, first: Update, second: Update) -> Pair {
     forward(forward(base, first), second)
 }
-fn update_draft(mut left: []Action, edit: Update) -> () { edit(mut left) }
+mut fn update_draft(mut left: []Action, edit: Update) -> () { edit(mut left) }
 pub fn forward_inside(base: Pair, edit: Update) -> Pair {
     derive(base, draft) {
         Array::push(mut draft.left, count)
         update_draft(mut draft.left, edit)
     }
 }
-pub fn append_freeze(mut items: []Action) -> () { Array::push(mut items, freeze) }
-fn update_items(mut left: []Action, edit: EditItems) -> () {
+pub mut fn append_freeze(mut items: []Action) -> () { Array::push(mut items, freeze) }
+mut fn update_items(mut left: []Action, edit: EditItems) -> () {
     Array::push(mut left, count)
     edit(mut left)
 }
@@ -624,16 +624,16 @@ pub fn finished() -> Pair {
     let shared = [count]
     derive(Pair.{ left: shared, right: shared }, draft) { extend(mut draft.left) }
 }
-pub fn slot_updater(^mut slot: Slot, action: Action) -> new(^mut slot, action) StateUpdate {
+pub ^mut fn slot_updater(^mut slot: Slot, action: Action) &env -> new(^mut slot) StateUpdate {
     \mut draft: []int -> { Array::push(mut draft, 2); slot.action = action }
 }
-pub fn edit_slot(mut slot: Slot, action: Action) -> []int {
+pub mut fn edit_slot(mut slot: Slot, action: Action) -> []int {
     derive([1], draft) { Array::push(mut draft, 2); slot.action = action }
 }
-pub fn edit_through(mut slot: Slot, edit: fn(mut Slot) -> ()) -> []int {
+pub mut fn edit_through(mut slot: Slot, edit: fn(mut Slot) -> ()) -> []int {
     derive([1], draft) { Array::push(mut draft, 2); edit(mut slot) }
 }
-pub fn forward_state(base: []int, mut edit: StateUpdate) -> []int {
+pub mut fn forward_state(base: []int, mut edit: StateUpdate) -> []int {
     derive(base, draft) { edit(mut draft) }
 }
 "#;
@@ -653,7 +653,7 @@ pub fn updater(first: Updates::Action) -> Updates::Update {
 pub fn forward(base: Updates::Pair, edit: Updates::Update) -> Updates::Pair {
     Updates::forward(base, edit)
 }
-pub fn slot_updater(^mut slot: Updates::Slot, action: Updates::Action) -> new(^mut slot, action) Updates::StateUpdate {
+pub ^mut fn slot_updater(^mut slot: Updates::Slot, action: Updates::Action) &env -> new(^mut slot) Updates::StateUpdate {
     Updates::slot_updater(^mut slot, action)
 }
 "#
@@ -781,12 +781,12 @@ fn sealed_portability_and_flat_layout_survive_separate_compilation() {
 use std/ffi
 use std/meta
 
-pub type Leak sub (Ffi::Handle)
+pub type sub Leak(Ffi::Handle)
 
 meta(Meta::Owns<T>)
-pub type Handle<T> sub (I64)
+pub type sub Handle<T>(I64)
 
-pub type OpaqueFlat sub (.{ x |> U32, y |> U32 })
+pub type sub OpaqueFlat(.{ x |> U32, y |> U32 })
 
 pub fn check_portable<T |> Meta::Portable>(_x: T) -> () {}
 "#;
@@ -807,9 +807,9 @@ pub fn check_portable<T |> Meta::Portable>(_x: T) -> () {}
 use library/sealed_meta
 use std/meta
 
-meta let _ = Meta::assert(Meta::is_thread_local(<SealedMeta::Leak>))
-meta let _ = Meta::assert(!Meta::is_thread_local(<SealedMeta::Handle<int>>))
-meta let _ = Meta::assert(Meta::is_thread_local(<SealedMeta::Handle<SealedMeta::Leak>>))
+meta let _ = Meta::assert(!Meta::is_portable(<SealedMeta::Leak>))
+meta let _ = Meta::assert(Meta::is_portable(<SealedMeta::Handle<int>>))
+meta let _ = Meta::assert(!Meta::is_portable(<SealedMeta::Handle<SealedMeta::Leak>>))
 meta let _ = Meta::assert(Meta::is_flat(<SealedMeta::OpaqueFlat>))
 meta let _ = Meta::assert(Meta::size_of(<SealedMeta::OpaqueFlat>) == 8)
 meta let _ = Meta::assert(Meta::align_of(<SealedMeta::OpaqueFlat>) == 4)
@@ -977,7 +977,7 @@ pub type Scope = .{ var count: int }
 
 fn helper(n: int) -> int { n + 10 }
 
-pub with fn run_log(mut out: []str) @with(Log) -> () {
+pub with mut fn run_log(mut out: []str) @with(Log) -> () {
     with Log::emit = \m -> { Array::push(mut out, m) }
 }
 
@@ -985,7 +985,7 @@ pub with fn run_tick(bias: int) @with(Tick) -> () {
     with @ctl Tick::step = \x, k -> Ctl::resume(k, helper(x) + bias)
 }
 
-pub with fn open_scope(mut log: []str) -> mut Scope {
+pub with mut fn open_scope(mut log: []str) -> mut Scope {
     let mut s = Scope.{ count: 0 }
     defer Array::push(mut log, "closed")
     s
@@ -1072,6 +1072,128 @@ fn bad() -> WithIface::Scope {
         assert!(
             d_esc.iter().any(|d| d.code == Some(Code::E0528)),
             "{mount}: expected E0528 for escaping mut handle from with fn, got {d_esc:?}"
+        );
+    }
+}
+
+#[test]
+fn rili_preserves_writable_inherent_live_and_env() {
+    use lang_source::diag::Code;
+    let lib_src = br#"
+pub type Box = .{ var n: int }
+pub type Step = fn() &up -> int
+pub type sub Counter(.{ ^mut next: Step })
+pub type sub Holder<T>(.{ mut items: [^mut]T })
+pub type sub LivePlain(.{ f: Step })
+pub type sub LiveItems<T>(.{ items: [^mut]T })
+pub type sub PlainWrap(.{ x: int, tags: []str })
+
+pub fn make_counter() &env -> new Counter {
+    var n = 0
+    Counter::(.{ ^mut next: \-> { n += 1; n } })
+}
+
+pub mut fn step_counter(mut c: Counter) -> int {
+    (c._.next)()
+}
+
+pub ^mut fn make_holder<T>(^mut item: T) -> new(^mut item) Holder<T> {
+    Holder::(.{ mut items: [^mut item] })
+}
+
+pub mut fn bump_holder(mut h: Holder<Box>) -> () {
+    if len(ref h._.items) > 0 {
+        h._.items[0].n += 1
+    }
+}
+
+pub fn make_plain() -> PlainWrap {
+    PlainWrap::(.{ x: 1, tags: ["ok"] })
+}
+"#;
+    let mut lib = VirtualPackage::new(Unit::Lib);
+    lib.entry = "pkg/polish_iface.ril".into();
+    lib.insert(lib.entry.clone(), lib_src.to_vec());
+    let iface = Driver
+        .interface(&lib)
+        .expect("polish interface library should compile");
+    let encoded = iface.encode().expect("encode .rili");
+
+    for (mount, bytes) in [
+        ("library/polish_iface.ril", lib_src.as_slice()),
+        ("library/polish_iface.rili", encoded.as_slice()),
+    ] {
+        // 1. Valid client: Counter & Holder<Box> are writable; PlainWrap is !Writable;
+        //    make_counter propagates &env.
+        let mut ok_client = VirtualPackage::new(Unit::Lib);
+        ok_client.insert(mount.into(), bytes.to_vec());
+        ok_client.insert(
+            ok_client.entry.clone(),
+            br#"
+use library/polish_iface
+
+meta let _ = Meta::assert(Meta::is_writable(<PolishIface::Counter>))
+meta let _ = Meta::assert(Meta::is_writable(<PolishIface::Holder<PolishIface::Box>>))
+meta let _ = Meta::assert(Meta::is_writable(<PolishIface::LivePlain>))
+meta let _ = Meta::assert(Meta::is_writable(<PolishIface::LiveItems<PolishIface::Box>>))
+meta let _ = Meta::assert(!Meta::is_writable(<PolishIface::PlainWrap>))
+
+pub fn wrap_counter() &env -> new PolishIface::Counter {
+    PolishIface::make_counter()
+}
+
+pub fn run() -> int {
+    let mut c = wrap_counter()
+    let a = PolishIface::step_counter(mut c)
+    let mut b = PolishIface::Box.{ n: 1 }
+    let mut h = PolishIface::make_holder(^mut b)
+    PolishIface::bump_holder(mut h)
+    let _p = PolishIface::make_plain()
+    a + b.n
+}
+"#
+            .to_vec(),
+        );
+        if let Err(diags) = Driver.analyze(&ok_client) {
+            panic!("{mount}: valid polish client failed: {diags:#?}");
+        }
+
+        // 2. Omitting &env when wrapping imported &env factory fails E0510.
+        let mut bad_env = VirtualPackage::new(Unit::Lib);
+        bad_env.insert(mount.into(), bytes.to_vec());
+        bad_env.insert(
+            bad_env.entry.clone(),
+            br#"
+use library/polish_iface
+pub fn bad_wrap() -> new PolishIface::Counter {
+    PolishIface::make_counter()
+}
+"#
+            .to_vec(),
+        );
+        let d_env = Driver.analyze(&bad_env).err().unwrap_or_default();
+        assert!(
+            d_env.iter().any(|d| d.code == Some(Code::E0510)),
+            "{mount}: expected E0510 for missing &env across interface, got {d_env:?}"
+        );
+
+        // 3. Returning PlainWrap with `-> new` fails E0546 (non-writable across interface).
+        let mut bad_new = VirtualPackage::new(Unit::Lib);
+        bad_new.insert(mount.into(), bytes.to_vec());
+        bad_new.insert(
+            bad_new.entry.clone(),
+            br#"
+use library/polish_iface
+pub fn bad_new() -> new PolishIface::PlainWrap {
+    PolishIface::make_plain()
+}
+"#
+            .to_vec(),
+        );
+        let d_new = Driver.analyze(&bad_new).err().unwrap_or_default();
+        assert!(
+            d_new.iter().any(|d| d.code == Some(Code::E0546)),
+            "{mount}: expected E0546 for -> new on non-writable PlainWrap across interface, got {d_new:?}"
         );
     }
 }

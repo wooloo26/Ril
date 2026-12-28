@@ -203,7 +203,8 @@ fn parse_statement(context: DeclContext) @Parser -> !<StmtId, Diagnostic> {
         return Err(Diag::error(Code::E0905, start, "executable root declarations are private"))
     }
     let next_t = State::next_text()
-    let is_meta = State::is_text("meta") && (next_t == "let" || next_t == "fn")
+    let is_meta = State::is_text("meta") &&
+        (next_t == "let" || Decl::is_fn_decl_start_at(Parser::pos() + 1))
     if is_meta {
         let _ = State::bump_span()
     }
@@ -215,8 +216,9 @@ fn parse_statement(context: DeclContext) @Parser -> !<StmtId, Diagnostic> {
     let is_linear_type = type_mod == Some(ContextualTypeModifier::Linear)
     let cur_t = State::text()
     let is_type_decl = cur_t == "type" || is_linear_type
-    let is_with_fn = cur_t == "with" && State::next_text() == "fn"
-    let is_decl = cur_t == "fn" || cur_t == "eff" || cur_t == "sub" || is_type_decl || is_with_fn
+    let is_with_fn = cur_t == "with" && Decl::is_fn_decl_start_at(Parser::pos() + 1)
+    let is_fn_decl = Decl::is_fn_decl_start_at(Parser::pos())
+    let is_decl = is_fn_decl || cur_t == "eff" || cur_t == "sub" || is_type_decl || is_with_fn
     if context == DeclContext::Block && is_decl {
         return Err(Diag::error(
             Code::E0703,
@@ -228,8 +230,7 @@ fn parse_statement(context: DeclContext) @Parser -> !<StmtId, Diagnostic> {
         return Err(Diag::error(Code::E0702, start, "invalid declaration in block where clause"))
     }
     if context == DeclContext::SignatureWhere &&
-        (!is_decl || cur_t == "sub" || cur_t == "eff" || (cur_t == "fn" && !is_meta) ||
-            is_with_fn) {
+        (!is_decl || cur_t == "sub" || cur_t == "eff" || (is_fn_decl && !is_meta) || is_with_fn) {
         return Err(Diag::error(Code::E0704, start, "invalid declaration in signature where clause"))
     }
     if context == DeclContext::LoopWhere && !is_type_decl {
@@ -249,6 +250,7 @@ fn parse_statement(context: DeclContext) @Parser -> !<StmtId, Diagnostic> {
                 ))
             }
             let _ = State::bump_span()
+            let write_mode = Decl::parse_fn_write_mode()?
             if State::next_text() == "main" {
                 return Err(Diag::error(
                     Code::E0904,
@@ -256,11 +258,12 @@ fn parse_statement(context: DeclContext) @Parser -> !<StmtId, Diagnostic> {
                     "main must be an ordinary function in the executable root",
                 ))
             }
-            StmtKind::Function(Decl::parse_function(false, false, true)?)
+            StmtKind::Function(Decl::parse_function(false, false, true, write_mode)?)
         }
-        cur_t == "fn" -> {
+        is_fn_decl -> {
+            let write_mode = Decl::parse_fn_write_mode()?
             if State::next_text() == "main" &&
-                (is_meta || context == DeclContext::Sub ||
+                (is_meta || write_mode != Mode::Plain || context == DeclContext::Sub ||
                     (context == DeclContext::Module && Parser::kind() != FileKind::Executable)) {
                 return Err(Diag::error(
                     Code::E0904,
@@ -268,7 +271,7 @@ fn parse_statement(context: DeclContext) @Parser -> !<StmtId, Diagnostic> {
                     "main must be an ordinary function in the executable root",
                 ))
             }
-            StmtKind::Function(Decl::parse_function(is_meta, false, false)?)
+            StmtKind::Function(Decl::parse_function(is_meta, false, false, write_mode)?)
         }
         cur_t == "type" -> StmtKind::TypeDeclStmt(Decl::parse_type_decl(false)?)
         cur_t == "linear" && is_linear_type -> {
@@ -278,25 +281,10 @@ fn parse_statement(context: DeclContext) @Parser -> !<StmtId, Diagnostic> {
         cur_t == "sub" -> {
             let _ = State::bump_span()
             let name = State::parse_name(Some(Word::Pascal), false)?
-            let mut forbids: []Path = []
-            recur @diverge {
-                let is_no = State::is_text("@") &&
-                    match State::peek_token(1) {
-                        Some(t) ->
-                            t.tight_left && t.kind == Kind::Ident(IdentKind::Value) &&
-                                Token::token_text(Parser::source(), t) == "no"
-                        None -> false
-                    }
-                if is_no {
-                    let at_span = State::bump_span()
-                    Decl::parse_no_clause(at_span, mut forbids)?
-                    recur()
-                }
-            }
             let _ = State::open_delim("{{", "}}", Layout::Block)?
             let items = parse_sequence(Some("}}"), DeclContext::Sub)?
             State::close_delim("}}")?
-            StmtKind::Sub(name, forbids, items)
+            StmtKind::Sub(name, items)
         }
         cur_t == "@" &&
             match State::peek_token(1) {
@@ -305,18 +293,12 @@ fn parse_statement(context: DeclContext) @Parser -> !<StmtId, Diagnostic> {
                         Token::token_text(Parser::source(), t) == "no"
                 None -> false
             } -> {
-            if context == DeclContext::Sub {
+            if context != DeclContext::Module && context != DeclContext::Sub &&
+                context != DeclContext::Snippet {
                 return Err(Diag::error(
                     Code::E0120,
                     start,
-                    "place '@no(...)' on the 'sub Name @no(...) {{ ... }}' header instead",
-                ))
-            }
-            if context != DeclContext::Module && context != DeclContext::Snippet {
-                return Err(Diag::error(
-                    Code::E0120,
-                    start,
-                    "'@no(...)' directive is only allowed at file top level or on a 'sub' header",
+                    "'@no(...)' directive is only allowed at the top of a file or 'sub' block",
                 ))
             }
             if visibility != Visibility::Private || is_meta {

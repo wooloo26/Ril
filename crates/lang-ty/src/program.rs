@@ -9,9 +9,9 @@ use lang_source::span::Span;
 use lang_syntax::syntax::{Mode, RepVisibility, StmtKind, Type, TypeDefinition, TypeKind, Variant};
 
 use crate::{
-    Adt, AdtKind, Callable, CompositeKind, GenericValue, ImportedTypeMeta, MemberMode, Parameter,
-    StateClause, Ty, Value, WritableKind, check, effects, nested_type_argument, proofs, reception,
-    staging,
+    Adt, AdtKind, Callable, CompositeKind, GenericValue, ImportedTypeMeta, InherentLiveKind,
+    MemberMode, Parameter, StateClause, Ty, Value, WritableKind, check, effects,
+    nested_type_argument, proofs, reception, staging,
 };
 
 pub(crate) fn is_pure_tag_sum_def(
@@ -225,7 +225,7 @@ pub struct LayoutAttrs {
 }
 
 /// Parsed compiler-recognized metadata attributes on a nominal/sum declaration
-/// (`Meta::ThreadLocal`, `Meta::Owns<T>`, `Meta::MustInspect`, `Meta::Opaque`, `Meta::NoBorrow`).
+/// (`Meta::ThreadPinned`, `Meta::Owns<T>`, `Meta::MustHandle`, `Meta::Opaque`, `Meta::ConsumeOnly`).
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct PortabilityAttrs {
     pub thread_local: bool,
@@ -548,9 +548,253 @@ impl TypedProgram {
         false
     }
 
+    /// Reports whether `ty` carries live authority that does not depend on an enclosing
+    /// mutable slot (capturing/open callables, collections with live element modes, open/live-mode
+    /// records/tuples, or composites containing them). Plain own-slot `var` fields and plain
+    /// `[]T` collections are excluded because an enclosing plain record/tuple freezes them.
+    pub fn carries_inherent_live_authority(&self, ty: &Ty) -> Option<bool> {
+        self.carries_inherent_live_authority_inner(ty, &mut Vec::new())
+    }
+
+    fn carries_inherent_live_authority_inner(
+        &self,
+        ty: &Ty,
+        active: &mut Vec<Arc<Adt>>,
+    ) -> Option<bool> {
+        match ty {
+            Ty::Refined(base, _) => self.carries_inherent_live_authority_inner(base, active),
+            Ty::Literal(_)
+            | Ty::Unit
+            | Ty::Bool
+            | Ty::Int
+            | Ty::F32
+            | Ty::F64
+            | Ty::Str
+            | Ty::Bytes
+            | Ty::Never
+            | Ty::TypeFn { .. }
+            | Ty::TypeValue(_)
+            | Ty::Entity(_) => Some(false),
+            Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => None,
+            Ty::Domain(members) => {
+                let (head, rest) = members.split_first()?;
+                let first = self.carries_inherent_live_authority_inner(head, active)?;
+                for m in rest {
+                    if self.carries_inherent_live_authority_inner(m, active)? != first {
+                        return None;
+                    }
+                }
+                Some(first)
+            }
+            Ty::Callable(sig) => Some(sig.open_state || sig.state.iter().any(StateClause::is_up)),
+            Ty::Array(member) => {
+                if matches!(member.mode.mode, Mode::Ref | Mode::Shared | Mode::Via) {
+                    Some(true)
+                } else {
+                    self.carries_inherent_live_authority_inner(&member.ty, active)
+                }
+            }
+            Ty::Map(key, val) => {
+                if matches!(val.mode.mode, Mode::Ref | Mode::Shared | Mode::Via) {
+                    Some(true)
+                } else {
+                    match (
+                        self.carries_inherent_live_authority_inner(key, active),
+                        self.carries_inherent_live_authority_inner(&val.ty, active),
+                    ) {
+                        (Some(true), _) | (_, Some(true)) => Some(true),
+                        (None, _) | (_, None) => None,
+                        (Some(false), Some(false)) => Some(false),
+                    }
+                }
+            }
+            Ty::Set(elem) => self.carries_inherent_live_authority_inner(elem, active),
+            Ty::Tuple(items) => {
+                if items
+                    .iter()
+                    .any(|m| matches!(m.mode.mode, Mode::Ref | Mode::Shared | Mode::Via))
+                {
+                    return Some(true);
+                }
+                let mut saw_unknown = false;
+                for item in items {
+                    match self.carries_inherent_live_authority_inner(&item.ty, active) {
+                        Some(true) => return Some(true),
+                        None => saw_unknown = true,
+                        Some(false) => {}
+                    }
+                }
+                if saw_unknown { None } else { Some(false) }
+            }
+            Ty::Record(fields, open) => {
+                if *open
+                    || fields
+                        .values()
+                        .any(|m| matches!(m.mode.mode, Mode::Ref | Mode::Shared | Mode::Via))
+                {
+                    return Some(true);
+                }
+                let mut saw_unknown = false;
+                for member in fields.values() {
+                    match self.carries_inherent_live_authority_inner(&member.ty, active) {
+                        Some(true) => return Some(true),
+                        None => saw_unknown = true,
+                        Some(false) => {}
+                    }
+                }
+                if saw_unknown { None } else { Some(false) }
+            }
+            Ty::Adt(adt) => match adt.kind {
+                AdtKind::Sum => {
+                    if self.is_pure_tag_sum(adt.definition) {
+                        return Some(false);
+                    }
+                    if active
+                        .iter()
+                        .rev()
+                        .find(|outer| outer.definition == adt.definition)
+                        .is_some_and(|outer| !nested_type_argument(outer, adt))
+                    {
+                        return Some(false);
+                    }
+                    active.push(Arc::clone(adt));
+                    let res = if let Some(variants) = self.sum_variants_ref(adt)
+                        && !variants.is_empty()
+                    {
+                        let mut saw_unknown = false;
+                        let mut found_true = false;
+                        'outer: for payloads in variants.values() {
+                            for payload in payloads {
+                                match self.carries_inherent_live_authority_inner(payload, active) {
+                                    Some(true) => {
+                                        found_true = true;
+                                        break 'outer;
+                                    }
+                                    None => saw_unknown = true,
+                                    Some(false) => {}
+                                }
+                            }
+                        }
+                        if found_true {
+                            Some(true)
+                        } else if saw_unknown {
+                            None
+                        } else {
+                            Some(false)
+                        }
+                    } else if let Some(meta) = self.imported.type_meta.get(&adt.definition) {
+                        self.eval_imported_inherent_live(meta, adt, active)
+                    } else {
+                        None
+                    };
+                    active.pop();
+                    res
+                }
+                AdtKind::Nominal => {
+                    if self.hir.unit_constructor(adt.definition) {
+                        return Some(false);
+                    }
+                    if active
+                        .iter()
+                        .rev()
+                        .find(|outer| outer.definition == adt.definition)
+                        .is_some_and(|outer| !nested_type_argument(outer, adt))
+                    {
+                        return Some(false);
+                    }
+                    active.push(Arc::clone(adt));
+                    let res = if let Some(rep) = self.nominal_layout_ref(adt) {
+                        self.carries_inherent_live_authority_inner(&rep, active)
+                    } else if let Some(meta) = self.imported.type_meta.get(&adt.definition) {
+                        self.eval_imported_inherent_live(meta, adt, active)
+                    } else {
+                        None
+                    };
+                    active.pop();
+                    res
+                }
+            },
+        }
+    }
+
+    fn eval_imported_inherent_live(
+        &self,
+        meta: &ImportedTypeMeta,
+        adt: &Adt,
+        active: &mut Vec<Arc<Adt>>,
+    ) -> Option<bool> {
+        match &meta.inherent_live {
+            Some(InherentLiveKind::No) => Some(false),
+            Some(InherentLiveKind::Yes) => Some(true),
+            Some(InherentLiveKind::AnyOf(indices)) => {
+                let mut saw_unknown = false;
+                for &idx in indices {
+                    match adt.arguments.get(idx) {
+                        Some(GenericValue::Type(arg)) => {
+                            match self.carries_inherent_live_authority_inner(arg, active) {
+                                Some(true) => return Some(true),
+                                None => saw_unknown = true,
+                                Some(false) => {}
+                            }
+                        }
+                        _ => saw_unknown = true,
+                    }
+                }
+                if saw_unknown { None } else { Some(false) }
+            }
+            None => None,
+        }
+    }
+
+    fn eval_imported_writable(
+        &self,
+        meta: &ImportedTypeMeta,
+        adt: &Adt,
+        active: &mut Vec<Arc<Adt>>,
+    ) -> Option<bool> {
+        match &meta.writable {
+            Some(WritableKind::No) => Some(false),
+            Some(WritableKind::Yes) => Some(true),
+            Some(WritableKind::Conditional {
+                any_writable,
+                any_inherent,
+            }) => {
+                let mut saw_unknown = false;
+                for &idx in any_writable {
+                    match adt.arguments.get(idx) {
+                        Some(GenericValue::Type(arg)) => {
+                            match self.is_writable_inner(arg, active) {
+                                Some(true) => return Some(true),
+                                None => saw_unknown = true,
+                                Some(false) => {}
+                            }
+                        }
+                        _ => saw_unknown = true,
+                    }
+                }
+                for &idx in any_inherent {
+                    match adt.arguments.get(idx) {
+                        Some(GenericValue::Type(arg)) => {
+                            match self.carries_inherent_live_authority_inner(arg, active) {
+                                Some(true) => return Some(true),
+                                None => saw_unknown = true,
+                                Some(false) => {}
+                            }
+                        }
+                        _ => saw_unknown = true,
+                    }
+                }
+                if saw_unknown { None } else { Some(false) }
+            }
+            None => None,
+        }
+    }
+
     /// Reports whether `ty` is structurally writable: a mutable collection (`[]U`, `[K: V]`,
-    /// `Set<U>`), an open or live-field record, a live-slot tuple, a capturing/open callable,
-    /// a sum with any writable variant payload, or a nominal wrapping a writable representation.
+    /// `Set<U>`), an open or live-field record, a live-slot tuple, a plain record/tuple carrying
+    /// inherent live authority (`&up` callables or live-element collections), a capturing/open
+    /// callable, a sum with any writable variant payload, or a nominal wrapping a writable
+    /// representation.
     pub fn is_writable(&self, ty: &Ty) -> Option<bool> {
         self.is_writable_inner(ty, &mut Vec::new())
     }
@@ -582,9 +826,33 @@ impl TypedProgram {
                 Some(first)
             }
             Ty::Array(_) | Ty::Map(..) | Ty::Set(_) => Some(true),
-            Ty::Tuple(items) => Some(items.iter().any(|m| m.mode != MemberMode::PLAIN)),
+            Ty::Tuple(items) => {
+                if items.iter().any(|m| m.mode != MemberMode::PLAIN) {
+                    return Some(true);
+                }
+                let mut saw_unknown = false;
+                for item in items {
+                    match self.carries_inherent_live_authority_inner(&item.ty, active) {
+                        Some(true) => return Some(true),
+                        None => saw_unknown = true,
+                        Some(false) => {}
+                    }
+                }
+                if saw_unknown { None } else { Some(false) }
+            }
             Ty::Record(fields, open) => {
-                Some(*open || fields.values().any(|m| m.mode != MemberMode::PLAIN))
+                if *open || fields.values().any(|m| m.mode != MemberMode::PLAIN) {
+                    return Some(true);
+                }
+                let mut saw_unknown = false;
+                for member in fields.values() {
+                    match self.carries_inherent_live_authority_inner(&member.ty, active) {
+                        Some(true) => return Some(true),
+                        None => saw_unknown = true,
+                        Some(false) => {}
+                    }
+                }
+                if saw_unknown { None } else { Some(false) }
             }
             Ty::Callable(sig) => Some(sig.open_state || sig.state.iter().any(StateClause::is_up)),
             Ty::Adt(adt) => match adt.kind {
@@ -626,37 +894,7 @@ impl TypedProgram {
                             Some(false)
                         }
                     } else if let Some(meta) = self.imported.type_meta.get(&adt.definition) {
-                        match &meta.writable {
-                            Some(WritableKind::No) => Some(false),
-                            Some(WritableKind::Yes) => Some(true),
-                            Some(WritableKind::AnyOf(indices)) => {
-                                let mut saw_unknown = false;
-                                let mut found_true = false;
-                                for &idx in indices {
-                                    match adt.arguments.get(idx) {
-                                        Some(GenericValue::Type(arg)) => {
-                                            match self.is_writable_inner(arg, active) {
-                                                Some(true) => {
-                                                    found_true = true;
-                                                    break;
-                                                }
-                                                None => saw_unknown = true,
-                                                Some(false) => {}
-                                            }
-                                        }
-                                        _ => saw_unknown = true,
-                                    }
-                                }
-                                if found_true {
-                                    Some(true)
-                                } else if saw_unknown {
-                                    None
-                                } else {
-                                    Some(false)
-                                }
-                            }
-                            None => None,
-                        }
+                        self.eval_imported_writable(meta, adt, active)
                     } else {
                         None
                     };
@@ -679,37 +917,7 @@ impl TypedProgram {
                     let res = if let Some(rep) = self.nominal_layout_ref(adt) {
                         self.is_writable_inner(&rep, active)
                     } else if let Some(meta) = self.imported.type_meta.get(&adt.definition) {
-                        match &meta.writable {
-                            Some(WritableKind::No) => Some(false),
-                            Some(WritableKind::Yes) => Some(true),
-                            Some(WritableKind::AnyOf(indices)) => {
-                                let mut saw_unknown = false;
-                                let mut found_true = false;
-                                for &idx in indices {
-                                    match adt.arguments.get(idx) {
-                                        Some(GenericValue::Type(arg)) => {
-                                            match self.is_writable_inner(arg, active) {
-                                                Some(true) => {
-                                                    found_true = true;
-                                                    break;
-                                                }
-                                                None => saw_unknown = true,
-                                                Some(false) => {}
-                                            }
-                                        }
-                                        _ => saw_unknown = true,
-                                    }
-                                }
-                                if found_true {
-                                    Some(true)
-                                } else if saw_unknown {
-                                    None
-                                } else {
-                                    Some(false)
-                                }
-                            }
-                            None => None,
-                        }
+                        self.eval_imported_writable(meta, adt, active)
                     } else {
                         None
                     };
@@ -941,7 +1149,7 @@ impl TypedProgram {
         }
     }
 
-    /// Returns `true` if `def_id` carries `meta(Meta::MustInspect)` (including `Result<T, E>`).
+    /// Returns `true` if `def_id` carries `meta(Meta::MustHandle)` (including `Result<T, E>`).
     pub fn is_must_inspect_def(&self, def_id: DefinitionId) -> bool {
         self.hir.std_type(def_id) == Some(lang_hir::StdType::Result)
             || self
@@ -956,7 +1164,7 @@ impl TypedProgram {
                 .is_some_and(|m| m.must_inspect)
     }
 
-    /// Returns `true` if `ty` (peeling refinements) is a `meta(Meta::MustInspect)` type.
+    /// Returns `true` if `ty` (peeling refinements) is a `meta(Meta::MustHandle)` type.
     pub fn is_must_inspect(&self, mut ty: &Ty) -> bool {
         while let Ty::Refined(base, _) = ty {
             ty = base;
@@ -979,7 +1187,7 @@ impl TypedProgram {
                 .is_some_and(|m| m.opaque)
     }
 
-    /// Returns `true` if `def_id` carries `meta(Meta::NoBorrow)` (including `Ctl<F>`).
+    /// Returns `true` if `def_id` carries `meta(Meta::ConsumeOnly)` (including `Ctl<F>`).
     pub fn is_no_borrow_def(&self, def_id: DefinitionId) -> bool {
         self.hir.is_ctl_type(def_id)
             || self
@@ -994,7 +1202,7 @@ impl TypedProgram {
                 .is_some_and(|m| m.no_borrow)
     }
 
-    /// Returns `true` if `ty` unwraps through nominal wrappers to a `meta(Meta::NoBorrow)` type.
+    /// Returns `true` if `ty` unwraps through nominal wrappers to a `meta(Meta::ConsumeOnly)` type.
     pub fn is_no_borrow_ty(&self, ty: &Ty) -> bool {
         let mut cur = ty.clone();
         let mut active: Vec<DefinitionId> = Vec::new();

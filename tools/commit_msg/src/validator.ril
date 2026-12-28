@@ -50,8 +50,7 @@ where
         if line_end - pos < slen {
             return false
         }
-        recur 0..slen as i, pos as j: int
-        where j >= 0 && j <= n - (slen - i) {
+        recur 0..slen as i, pos as j: int where j >= 0 && j <= n - (slen - i) {
             if data[j] != scissors[i] {
                 return false
             }
@@ -62,8 +61,7 @@ where
     }
 
     fn trim_end(pos |> 0..n, line_end |> pos..=n) @no(gc) -> int |> pos..=line_end {
-        recur line_end as e
-        where e >= pos && e <= line_end {
+        recur line_end as e where e >= pos && e <= line_end {
             if e > pos {
                 let b = data[e - 1]
                 if b == ' ' || b == '\t' || b == '\r' {

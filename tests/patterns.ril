@@ -444,7 +444,7 @@ fn bad(t: Tok) -> int {
 -- @case positional_rest_mut_suffix_slot_rejected compile-fail E0551 stage=access
 type Counter = .{ var n: int }
 type Triple { Pack(int, int, Counter) }
-fn bump(mut t: Triple) -> int {
+mut fn bump(mut t: Triple) -> int {
     match mut t {
         Triple::Pack(.., mut c) -> {
             c.n += 1

@@ -149,7 +149,7 @@ pub fn pos(ref c: Cursor) -> int |> WithinLen<c.data> {
 }
 
 -- Sets the byte offset of `c` to `offset` (`0 <= offset <= Len<c.data>`).
-pub fn set_pos(mut c: Cursor, offset |> WithinLen<c.data>) -> () {
+pub mut fn set_pos(mut c: Cursor, offset |> WithinLen<c.data>) -> () {
     c.pos = offset
 }
 
@@ -191,7 +191,7 @@ pub fn peek_matches(ref c: Cursor, prefix: bytes) -> bool {
 }
 
 -- Consumes and returns the byte at `c.pos`, advancing `c.pos` by 1 if not at EOF.
-pub fn next(mut c: Cursor) -> ?U8 {
+pub mut fn next(mut c: Cursor) -> ?U8 {
     let data = c.data
     let cur = c.pos
     if cur < len(data) {
@@ -203,7 +203,7 @@ pub fn next(mut c: Cursor) -> ?U8 {
 }
 
 -- Advances `c.pos` by `count` bytes (clamped to `len(c.data)`).
-pub fn advance(mut c: Cursor, count |> Nat = 1) -> () {
+pub mut fn advance(mut c: Cursor, count |> Nat = 1) -> () {
     let limit = len(c.data)
     if count >= limit - c.pos {
         c.pos = limit
@@ -213,7 +213,7 @@ pub fn advance(mut c: Cursor, count |> Nat = 1) -> () {
 }
 
 -- Consumes `expected` and returns `true` iff `c.pos` currently holds `expected`.
-pub fn eat_byte(mut c: Cursor, expected: int) -> bool {
+pub mut fn eat_byte(mut c: Cursor, expected: int) -> bool {
     let data = c.data
     let cur = c.pos
     if cur < len(data) && data[cur] == expected {
@@ -225,7 +225,7 @@ pub fn eat_byte(mut c: Cursor, expected: int) -> bool {
 }
 
 -- Consumes `prefix` and returns `true` iff `c.data` matches `prefix` at `c.pos`.
-pub fn eat(mut c: Cursor, prefix: bytes) -> bool {
+pub mut fn eat(mut c: Cursor, prefix: bytes) -> bool {
     if matches_at(c.data, c.pos, prefix) {
         c.pos = c.pos + len(prefix)
         true
@@ -235,11 +235,10 @@ pub fn eat(mut c: Cursor, prefix: bytes) -> bool {
 }
 
 -- Advances `c.pos` until reaching `target` (leaving `c.pos` on `target`) or EOF.
-pub fn skip_until_byte(mut c: Cursor, target: int) -> () {
+pub mut fn skip_until_byte(mut c: Cursor, target: int) -> () {
     let data = c.data
     let n = len(data)
-    recur c.pos as cur
-    where 0 <= cur && cur <= n {
+    recur c.pos as cur where 0 <= cur && cur <= n {
         if cur < n && data[cur] != target {
             recur(cur + 1)
         }
@@ -293,7 +292,7 @@ pub fn to_hex(data: bytes) @gc -> str
 pub fn from_hex(hex: str) @gc -> ?bytes
 
 -- Mutable incremental byte buffer backed by a chunk list (`sub`-sealed).
-pub type Builder sub (.{ mut chunks: []bytes })
+pub type sub Builder(.{ mut chunks: []bytes })
 
 -- Creates an empty `Bytes::Builder`.
 pub fn builder() @gc -> new Builder {
@@ -301,12 +300,12 @@ pub fn builder() @gc -> new Builder {
 }
 
 -- Appends `chunk` to `b`.
-pub fn push(mut b: Builder, chunk: bytes) @gc -> () {
+pub mut fn push(mut b: Builder, chunk: bytes) @gc -> () {
     Array::push(mut b.chunks, chunk)
 }
 
 -- Appends a single byte (`0..=255`) to `b`.
-pub fn push_byte(mut b: Builder, byte |> 0..=255) @gc -> () {
+pub mut fn push_byte(mut b: Builder, byte |> 0..=255) @gc -> () {
     if let Some(chunk) = from_array([byte]) {
         Array::push(mut b.chunks, chunk)
     }
@@ -342,11 +341,10 @@ pub fn slice_bytes_from(ref c: Cursor, start: int) @gc -> bytes {
 }
 
 -- Advances `c.pos` past all consecutive bytes satisfying `pred`.
-pub fn skip_while(mut c: Cursor, pred: fn(int) @& -> bool) -> () {
+pub mut fn skip_while(mut c: Cursor, pred: fn(int) @& -> bool) -> () {
     let data = c.data
     let n = len(data)
-    recur c.pos as cur
-    where 0 <= cur && cur <= n {
+    recur c.pos as cur where 0 <= cur && cur <= n {
         if cur < n && pred(data[cur]) {
             recur(cur + 1)
         }
@@ -356,21 +354,21 @@ pub fn skip_while(mut c: Cursor, pred: fn(int) @& -> bool) -> () {
 }
 
 -- Advances `c.pos` past all consecutive bytes satisfying `pred` and decodes the consumed UTF-8 slice.
-pub fn take_while_utf8(mut c: Cursor, pred: fn(int) @& -> bool) @gc -> str {
+pub mut fn take_while_utf8(mut c: Cursor, pred: fn(int) @& -> bool) @gc -> str {
     let start = c.pos
     skip_while(mut c, pred)
     slice_utf8(c.data, start, c.pos)
 }
 
 -- Advances `c.pos` until `target` or EOF and decodes the consumed UTF-8 slice.
-pub fn take_until_utf8(mut c: Cursor, target: int) @gc -> str {
+pub mut fn take_until_utf8(mut c: Cursor, target: int) @gc -> str {
     let start = c.pos
     skip_until_byte(mut c, target)
     slice_utf8(c.data, start, c.pos)
 }
 
 -- Consumes and returns all remaining bytes from `c.pos` to EOF.
-pub fn take_rest(mut c: Cursor) @gc -> bytes {
+pub mut fn take_rest(mut c: Cursor) @gc -> bytes {
     let start = c.pos
     let total = len(c.data)
     c.pos = total
@@ -378,7 +376,7 @@ pub fn take_rest(mut c: Cursor) @gc -> bytes {
 }
 
 -- Consumes and returns exactly `count` bytes from `c`, or `None` if fewer bytes remain.
-pub fn take_exact(mut c: Cursor, count: int) @gc -> ?bytes {
+pub mut fn take_exact(mut c: Cursor, count: int) @gc -> ?bytes {
     let start = c.pos
     if count < 0 || start + count > len(c.data) {
         return None

@@ -91,7 +91,7 @@ fn sealed_panic(xs: []int) -> !<int, Panic::Error> {
     Panic::recover(\-> read_head(xs))
 }
 
-fn safe_defer(mut buf: []int, idx: int) -> int {
+mut fn safe_defer(mut buf: []int, idx: int) -> int {
     defer Array::clear(mut buf)
     buf?[idx] ?? 0
 }
@@ -150,7 +150,7 @@ fn main() -> () {
     // Hard error E0628 statically prevents panic inside `defer` (implicit `@no(ctl, panic)`)
     let bad_defer_src = r#"
 use std/testing::assert
-fn dangerous_defer(mut buf: []int) -> () {
+mut fn dangerous_defer(mut buf: []int) -> () {
     defer assert(len(ref buf) == 0, "not empty")
     Array::clear(mut buf)
 }
@@ -180,11 +180,11 @@ eff Emit {
     fn send(v: int) @ctl -> ()
 }
 
-fn pick<T>(via xs: []T) -> via ?T {
+fn pick<T>(via xs: []T) -> via(xs) ?T {
     xs?[0]
 }
 
-fn run(mut items: []int) -> int {
+mut fn run(mut items: []int) -> int {
     var total = 0
     with @ctl Emit::send = \v, k -> {
         total += v
@@ -581,7 +581,7 @@ fn main() -> () {
 #[test]
 fn recur_container_draining_and_cursor_postcondition_soundness() {
     let src = r#"
-fn drain_array(mut xs: []int) -> int {
+mut fn drain_array(mut xs: []int) -> int {
     var acc = 0
     recur {
         if let Some(v) = Array::pop(mut xs) {
@@ -592,7 +592,7 @@ fn drain_array(mut xs: []int) -> int {
     acc
 }
 
-fn drain_let_else(mut xs: []int) -> int {
+mut fn drain_let_else(mut xs: []int) -> int {
     var acc = 0
     recur {
         let Some(v) = Array::pop(mut xs) else {
@@ -603,7 +603,7 @@ fn drain_let_else(mut xs: []int) -> int {
     }
 }
 
-fn drain_map(mut m: [str: int]) -> int {
+mut fn drain_map(mut m: [str: int]) -> int {
     var acc = 0
     recur {
         match Map::pop_entry(mut m) {
@@ -616,7 +616,7 @@ fn drain_map(mut m: [str: int]) -> int {
     }
 }
 
-fn defer_refill_unsound_probe(mut xs: []int) -> () {
+mut fn defer_refill_unsound_probe(mut xs: []int) -> () {
     recur @diverge {
         if let Some(v) = Array::pop(mut xs) {
             defer {
@@ -636,14 +636,14 @@ fn where_capture_refill_probe(init: int) -> () {
         }
     }
 where
-    fn refill(v: int) &up(mut work) -> () {
+    mut fn refill(v: int) &up(mut work) -> () {
         Array::push(mut work, v)
     }
 }
 
 type SharedBox = .{ ^mut items: []int }
 
-fn shared_drain_probe(^mut xs: []int) -> new(^mut xs) SharedBox {
+^mut fn shared_drain_probe(^mut xs: []int) -> new(^mut xs) SharedBox {
     recur @diverge {
         if let Some(_) = Array::pop(mut xs) {
             recur()
@@ -652,7 +652,7 @@ fn shared_drain_probe(^mut xs: []int) -> new(^mut xs) SharedBox {
     SharedBox.{ items: ^mut xs }
 }
 
-fn refutable_pop_probe(mut xs: []int) -> int {
+mut fn refutable_pop_probe(mut xs: []int) -> int {
     if let Some(0) = Array::pop(mut xs) {
         0
     } else {

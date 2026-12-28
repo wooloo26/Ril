@@ -389,13 +389,13 @@ theorem sameMembers_iff [DecidableEq α] {left right : List α} :
 def Summary.requiredNamedReads (pureSources : List Source) (summary : Summary) : List SourceInstance :=
   summary.namedReads.filter (fun srcInst => !isPureInstance pureSources srcInst)
 
-/-- Only live environment captures require an explicit state clause; pure immutable
-factories need no `&capture` clause. -/
+/-- Only live environment captures require an explicit `&env` state clause; pure immutable
+factories need no `&env` clause. -/
 def Summary.requiredEnvironments (pureSources : List Source) (summary : Summary) : List SourceInstance :=
   summary.createdEnvironments.filter (fun srcInst => !isPureInstance pureSources srcInst)
 
-/-- Only live contained sources require `-> new(...)` on named signatures; deeply
-immutable plain parameters may omit `-> new(...)` while remaining in the summary. -/
+/-- Only live contained sources belong in `-> new(...)` on named signatures; deeply
+immutable plain parameters are omitted from `-> new(...)` while remaining in the summary. -/
 def Summary.requiredContained (pureSources : List Source) (summary : Summary) : List SourceInstance :=
   summary.contained.filter (fun srcInst => !isPureInstance pureSources srcInst)
 
@@ -404,8 +404,7 @@ def Summary.requiredContained (pureSources : List Source) (summary : Summary) : 
 def Summary.exactSignature (pureSources : List Source) (declared actual : Summary) : Bool :=
   sameMembers declared.effects actual.effects &&
   sameMembers declared.rootReturn actual.rootReturn &&
-  (actual.requiredContained pureSources).all (fun item => decide (item ∈ declared.contained)) &&
-  declared.contained.all (fun item => decide (item ∈ actual.contained)) &&
+  sameMembers declared.contained (actual.requiredContained pureSources) &&
   sameMembers declared.writes actual.writes &&
   sameMembers declared.retained actual.retained &&
   sameMembers declared.createdEnvironments (actual.requiredEnvironments pureSources) &&
@@ -414,8 +413,8 @@ def Summary.exactSignature (pureSources : List Source) (declared actual : Summar
 structure SummaryExactSignature (pureSources : List Source) (declared actual : Summary) : Prop where
   effects : ∀ effect, effect ∈ declared.effects ↔ effect ∈ actual.effects
   rootReturn : ∀ srcInst, srcInst ∈ declared.rootReturn ↔ srcInst ∈ actual.rootReturn
-  containedRequired : ∀ srcInst, srcInst ∈ actual.requiredContained pureSources → srcInst ∈ declared.contained
-  containedSound : ∀ srcInst, srcInst ∈ declared.contained → srcInst ∈ actual.contained
+  contained : ∀ srcInst,
+    srcInst ∈ declared.contained ↔ srcInst ∈ actual.requiredContained pureSources
   writes : ∀ srcInst, srcInst ∈ declared.writes ↔ srcInst ∈ actual.writes
   retained : ∀ srcInst, srcInst ∈ declared.retained ↔ srcInst ∈ actual.retained
   createdEnvironments : ∀ srcInst,
@@ -426,14 +425,24 @@ structure SummaryExactSignature (pureSources : List Source) (declared actual : S
 theorem summary_exactSignature_iff {pureSources : List Source} {declared actual : Summary} :
     Summary.exactSignature pureSources declared actual = true ↔
       SummaryExactSignature pureSources declared actual := by
-  simp only [Summary.exactSignature, Bool.and_eq_true, sameMembers_iff, List.all_eq_true,
-    decide_eq_true_eq]
+  simp only [Summary.exactSignature, Bool.and_eq_true, sameMembers_iff]
   constructor
-  · rintro ⟨⟨⟨⟨⟨⟨⟨effects, roots⟩, containedReq⟩, containedSnd⟩, writes⟩, retained⟩, environments⟩, reads⟩
-    exact ⟨effects, roots, containedReq, containedSnd, writes, retained, environments, reads⟩
+  · rintro ⟨⟨⟨⟨⟨⟨effects, roots⟩, contained⟩, writes⟩, retained⟩, environments⟩, reads⟩
+    exact ⟨effects, roots, contained, writes, retained, environments, reads⟩
   · intro h
-    exact ⟨⟨⟨⟨⟨⟨⟨h.effects, h.rootReturn⟩, h.containedRequired⟩, h.containedSound⟩, h.writes⟩,
+    exact ⟨⟨⟨⟨⟨⟨h.effects, h.rootReturn⟩, h.contained⟩, h.writes⟩,
       h.retained⟩, h.createdEnvironments⟩, h.namedReads⟩
+
+theorem exactSignature_rejects_pure_contained {pureSources : List Source}
+    {declared actual : Summary} {o : SourceInstance}
+    (hpure : isPureInstance pureSources o = true)
+    (hdecl : o ∈ declared.contained) :
+    Summary.exactSignature pureSources declared actual = false := by
+  cases hex : Summary.exactSignature pureSources declared actual with
+  | false => rfl
+  | true =>
+    have hmem := ((summary_exactSignature_iff.mp hex).contained o).mp hdecl
+    simp [Summary.requiredContained, hpure] at hmem
 
 theorem exactSignature_rejects_excess_write {pureSources : List Source}
     {declared actual : Summary} {o : SourceInstance}

@@ -815,6 +815,16 @@ impl<'program> Analyzer<'program> {
             }
         }
         self.instantiate_call_regions(ctx, fun.name.span, values, &mut result);
+        if fun
+            .signature
+            .obligations
+            .state
+            .iter()
+            .any(|c| c.kind == StateKind::Env)
+            && !self.program.is_value(self.ty(span))
+        {
+            result.live_callable_state = true;
+        }
         result
     }
 

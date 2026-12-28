@@ -237,14 +237,17 @@ fn print_return_mode(
                 }
                 Context::delimited_list("new(", ")", ref items, bounds, false)
             }
-        Mode::Via -> Context::text("via")
         Mode::Mut -> Context::text("mut")
-        Mode::Ref | Mode::Shared -> {
+        Mode::Ref | Mode::Shared | Mode::Via -> {
+            let label = match mode {
+                Mode::Ref -> "ref"
+                Mode::Shared -> "^mut"
+                _ -> "via"
+            }
             if len(ref sources) == 0 {
-                Context::text(if mode == Mode::Ref { "ref" } else { "^mut" })
+                Context::text(label)
             } else {
-                let kw = if mode == Mode::Ref { "ref(" } else { "^mut(" }
-                let mut parts: []DocId = [Context::text(kw)]
+                let mut parts: []DocId = [Context::text("{label}(")]
                 recur in(0..len(ref sources)) as i {
                     if i > 0 {
                         Array::push(mut parts, Context::text(" | "))
@@ -283,6 +286,11 @@ pkg fn print_function(vis: DocId, fun: Function, stmt_span: Span) @Fmt -> DocId 
     if fun.is_with {
         Array::push(mut header, Context::text("with "))
     }
+    match fun.write_mode {
+        Mode::Mut -> Array::push(mut header, Context::text("mut "))
+        Mode::Shared -> Array::push(mut header, Context::text("^mut "))
+        _ -> ()
+    }
     Array::push(mut header, Context::text("fn "))
     Array::push(mut header, Context::text(fun.name.value))
 
@@ -308,20 +316,25 @@ pkg fn print_function(vis: DocId, fun: Function, stmt_span: Span) @Fmt -> DocId 
     let sig_doc = print_signature_parts(fun.signature, params_start)
     Array::push(mut header, sig_doc)
 
-    let mut parts: []DocId = [Context::group_concat(ref header)]
+    let header_doc = Context::group_concat(ref header)
+    let mut parts: []DocId = []
 
     match fun.body {
         Some(body_id) -> {
             let body_start = Arena::expr(Fmt::ast(), body_id).span.start
             if has_sig_where {
-                Stmt::append_where_clause(
-                    mut parts,
+                let (prefix_sep, where_doc) = Stmt::build_where_clause(
                     fun.helpers,
                     fun.signature.where_proofs,
                     body_start,
                     true,
                 )
+                Array::push(
+                    mut parts,
+                    Context::group_concat([header_doc, prefix_sep, where_doc]),
+                )
             } else {
+                Array::push(mut parts, header_doc)
                 let (leading_body, had_lb) = Fmt::emit_leading(body_start, false)
                 if had_lb {
                     Array::push(mut parts, Context::hard_line())
@@ -347,12 +360,17 @@ pkg fn print_function(vis: DocId, fun: Function, stmt_span: Span) @Fmt -> DocId 
                     }
                 }
                 let limit = if where_end > 0 { where_end } else { stmt_span.end }
-                Stmt::append_where_clause(
-                    mut parts,
+                let (prefix_sep, where_doc) = Stmt::build_where_clause(
                     fun.helpers,
                     fun.signature.where_proofs,
                     limit,
                 )
+                Array::push(
+                    mut parts,
+                    Context::group_concat([header_doc, prefix_sep, where_doc]),
+                )
+            } else {
+                Array::push(mut parts, header_doc)
             }
     }
 
@@ -365,6 +383,9 @@ pkg fn print_type_decl(vis: DocId, td: TypeDecl, stmt_span: Span) @Fmt -> DocId 
         Array::push(mut parts, Context::text("linear "))
     }
     Array::push(mut parts, Context::text("type "))
+    if let Some(vis_str) = Ids::rep_as_str(td.rep_vis) {
+        Array::push(mut parts, Context::text("{vis_str} "))
+    }
     Array::push(mut parts, Context::text(td.name.value))
     let ng = len(td.generics)
     if ng > 0 {
@@ -381,8 +402,7 @@ pkg fn print_type_decl(vis: DocId, td: TypeDecl, stmt_span: Span) @Fmt -> DocId 
     }
 
     match td.definition {
-        TypeDefinition::Unit -> ()
-        TypeDefinition::Sealed -> Array::push(mut parts, Context::text(" sub"))
+        TypeDefinition::Unit | TypeDefinition::Sealed -> ()
         TypeDefinition::BuiltinFunction(params, ret_id) -> {
             if len(params) > 0 {
                 let gen_limit = Tokens::find_angle_close(
@@ -405,10 +425,6 @@ pkg fn print_type_decl(vis: DocId, td: TypeDecl, stmt_span: Span) @Fmt -> DocId 
             parts = [fn_doc]
         }
         TypeDefinition::Sum(variants) -> {
-            if let Some(vis_str) = Ids::rep_as_str(td.rep_vis) {
-                Array::push(mut parts, Context::text(" "))
-                Array::push(mut parts, Context::text(vis_str))
-            }
             let close_byte = match Tokens::find_bracket_span(
                 Fmt::tokens(),
                 td.name.span.end,
@@ -428,7 +444,7 @@ pkg fn print_type_decl(vis: DocId, td: TypeDecl, stmt_span: Span) @Fmt -> DocId 
     Context::concat(ref parts)
 }
 
-fn print_type_data_def(
+mut fn print_type_data_def(
     mut parts: []DocId,
     td: TypeDecl,
     ty_id: TypeId,
@@ -463,9 +479,6 @@ fn print_type_data_def(
         td.generics[ng - 1].name.span.end
     } else {
         td.name.span.end
-    }
-    if let Some(vis_str) = Ids::rep_as_str(td.rep_vis) {
-        Array::push(mut parts, Context::text(" {vis_str} "))
     }
     let (inner_ty_id, tail_preds) = match Arena::ty(Fmt::ast(), ty_id).value {
         TypeNode::Refined(Some(b), preds) -> (b, preds)
@@ -675,11 +688,13 @@ fn print_sum_variants_block(
 }
 
 pkg fn print_effect(vis: DocId, spec: EffectSpec) @Fmt -> DocId {
-    let mut parts: []DocId = [
-        vis,
-        Context::text("eff "),
-        Context::text(spec.name.value),
-    ]
+    let mut parts: []DocId = [vis, Context::text("eff ")]
+    match spec.rep_vis {
+        RepVisibility::Sub -> Array::push(mut parts, Context::text("sub "))
+        RepVisibility::Package -> Array::push(mut parts, Context::text("pkg "))
+        RepVisibility::Transparent -> ()
+    }
+    Array::push(mut parts, Context::text(spec.name.value))
     if len(spec.generics) > 0 {
         let gen_limit = Tokens::find_angle_close(
             Fmt::tokens(),
@@ -695,11 +710,6 @@ pkg fn print_effect(vis: DocId, spec: EffectSpec) @Fmt -> DocId {
                 gen_limit,
             ),
         )
-    }
-    match spec.rep_vis {
-        RepVisibility::Sub -> Array::push(mut parts, Context::text(" sub"))
-        RepVisibility::Package -> Array::push(mut parts, Context::text(" pkg"))
-        RepVisibility::Transparent -> ()
     }
     if spec.is_ctl {
         Array::push(mut parts, Context::text(" @ctl"))
@@ -817,7 +827,6 @@ pkg fn print_effect_alias(
 pkg fn print_sub(
     vis: DocId,
     name: Name,
-    via forbids: []Path,
     via items: []StmtId,
     stmt_span: Span,
 ) @Fmt -> DocId {
@@ -826,10 +835,6 @@ pkg fn print_sub(
         Context::text("sub "),
         Context::text(name.value),
     ]
-    if len(ref forbids) > 0 {
-        Array::push(mut parts, Context::text(" "))
-        Array::push(mut parts, Ty::print_forbids(forbids))
-    }
     let header_end = name.span.end
     let close_byte = match Tokens::find_bracket_span(
         Fmt::tokens(),

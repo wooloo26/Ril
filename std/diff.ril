@@ -12,7 +12,7 @@ pub type LineOp {
     Insert(str)
 }
 
-fn fill_dp_buf(
+mut fn fill_dp_buf(
     mut dp: Sys::Buffer<U32>,
     left: []str,
     right: []str,

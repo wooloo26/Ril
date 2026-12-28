@@ -51,7 +51,7 @@ fn invalid() -> Left { Right::(1) }
 -- ^ E0305
 
 -- @case opaque_converts_inside_scope compile-pass
-type Weight sub (int)
+type sub Weight(int)
 fn wrap(n: int) -> Weight { Weight::(n) }
 fn unwrap(w: Weight) -> int { w._ }
 
@@ -63,7 +63,7 @@ fn read(item: Vault::Token) -> int { item.code }
 -- @forbid E0301, E0336
 fn main() -> () {}
 -- @file pkg/vault.ril
-pub type Token sub (.{ code: int })
+pub type sub Token(.{ code: int })
 
 -- @case cyclic_transparent_aliases compile-fail E0313
 type First = Second
@@ -141,7 +141,7 @@ fn broken() -> int {
 
 -- @case open_state_call_invalidates_live_fact compile-fail E0533
 type Box = .{ var item: ?int }
-fn broken(^mut box: Box, hook: fn() &.. -> ()) -> int {
+^mut fn broken(^mut box: Box, hook: fn() &.. -> ()) -> int {
     if box.item == None { return 0 }
     hook()
     box.item + 1
@@ -273,7 +273,7 @@ fn port(route: ?Route) -> int { (route?.pair).1 }
 fn read(values: [str: int]) -> int { values["key"] }
 
 -- @case map_compound_assignment_is_rejected compile-fail E0362
-fn update(mut values: [str: int]) -> () { values["key"] += 1 }
+mut fn update(mut values: [str: int]) -> () { values["key"] += 1 }
 
 -- @case clone_rejects_a_callable_root compile-fail E0301
 fn count() -> int { 42 }
@@ -686,7 +686,7 @@ pub type Color {
     Red
     Green
 }
-pub fn bad(mut c: Color) -> Color {
+pub mut fn bad(mut c: Color) -> Color {
     --     ^ E0401
     c
 }
@@ -713,7 +713,7 @@ pub fn bad(via s: Span) -> int {
 
 -- @case non_writable_forbids_mut_param compile-fail E0401 unit=lib
 pub type Span(.{ start: int, end: int })
-pub fn bad(mut s: Span) -> int {
+pub mut fn bad(mut s: Span) -> int {
     --     ^ E0401
     s.start
 }
@@ -824,7 +824,7 @@ fn bad() -> int {
 fn bad() -> int { ... }
 
 -- @case mutable_parameter_forbids_default_value_e0404 compile-fail E0404
-fn bad(mut xs: []int = [1]) -> () {
+mut fn bad(mut xs: []int = [1]) -> () {
     Array::push(mut xs, 2)
 }
 
@@ -844,7 +844,7 @@ fn bad(p: Pt) -> ?int { p?.x }
 -- @case pack_unpack_closure_mut_param_violation_e0323 compile-fail E0323
 sub ClosureBad {
     pub type Balanced(.{ sub var a: int, sub var b: int }) |> (a + b == 10)
-    fn run(mut b: Balanced, f: fn(mut Balanced) -> ()) -> () {
+    mut fn run(mut b: Balanced, f: fn(mut Balanced) -> ()) -> () {
         f(mut b)
     }
     pub fn bad() -> () {
@@ -858,7 +858,7 @@ sub ClosureBad {
 -- @case pack_unpack_closure_mut_param_restored_compile_pass compile-pass
 sub ClosureOk {
     pub type Balanced(.{ sub var a: int, sub var b: int }) |> (a + b == 10)
-    fn run(mut b: Balanced, f: fn(mut Balanced) -> ()) -> () {
+    mut fn run(mut b: Balanced, f: fn(mut Balanced) -> ()) -> () {
         f(mut b)
     }
     pub fn ok() -> () {
@@ -874,7 +874,7 @@ sub ClosureOk {
 sub NestedFieldBad {
     pub type Account(.{ sub var a: int, sub var b: int }) |> (a + b == 10)
     pub type State = .{ mut acc: Account }
-    pub fn bad(mut s: State) -> () {
+    pub mut fn bad(mut s: State) -> () {
         s.acc.a -= 5
     }
 }
@@ -882,7 +882,7 @@ sub NestedFieldBad {
 -- @case pack_unpack_nested_index_element_invariant_violation_e0323 compile-fail E0323
 sub NestedIndexBad {
     pub type NonNegList(.{ sub mut items: []int }) |> (All<items, Nat>)
-    pub fn bad(mut xs: NonNegList) -> () {
+    pub mut fn bad(mut xs: NonNegList) -> () {
         if len(ref xs.items) > 0 {
             xs.items[0] = -1
         }
@@ -893,7 +893,7 @@ sub NestedIndexBad {
 sub SortByBad {
     pub type Balanced(.{ sub var a: int, sub var b: int }) |> (a + b == 10)
     fn read_sum(ref x: Balanced) -> int { x.a + x.b }
-    pub fn bad(mut b: Balanced, mut nums: []int) -> () {
+    pub mut fn bad(mut b: Balanced, mut nums: []int) -> () {
         b.a += 5
         Array::sort_by(mut nums, \x, y -> {
             let _ = read_sum(ref b)

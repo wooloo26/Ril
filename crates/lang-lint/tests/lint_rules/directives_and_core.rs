@@ -66,7 +66,7 @@ fn f64_nan_self_comparison_is_exempt_while_int_flags() -> Result<(), String> {
 #[test]
 fn phantom_generic_on_opaque_type_is_exempt_while_alias_flags() -> Result<(), String> {
     let src = concat!(
-        "pub type Conn<State> sub (.{ fd: int })\n",
+        "pub type sub Conn<State>(.{ fd: int })\n",
         "pub type UnusedAlias<T, U> = T\n",
     );
     let report = run(src, &LintConfig::default())?;
@@ -150,13 +150,13 @@ fn proof_placement_signature_mode_checks_param_and_lightweight_exit() -> Result<
         "{\n",
         "    100 / x\n",
         "}\n",
-        "pub fn ok_where_exit(mut xs: []int, v: int) -> ()\n",
+        "pub mut fn ok_where_exit(mut xs: []int, v: int) -> ()\n",
         "where\n",
         "    -> NonEmpty<xs>\n",
         "{\n",
         "    Array::push(mut xs, v)\n",
         "}\n",
-        "pub fn ok_multi_where_exit(mut xs: []int, mut ys: []int, v: int) -> ()\n",
+        "pub mut fn ok_multi_where_exit(mut xs: []int, mut ys: []int, v: int) -> ()\n",
         "where\n",
         "    -> NonEmpty<xs>\n",
         "    -> NonEmpty<ys>\n",
@@ -210,7 +210,7 @@ fn proof_placement_where_multi_and_any_modes() -> Result<(), String> {
         "{\n",
         "    m[k]\n",
         "}\n",
-        "pub fn exit_where(mut m: [str: int], k: str) -> ()\n",
+        "pub mut fn exit_where(mut m: [str: int], k: str) -> ()\n",
         "where\n",
         "    -> in(k, m)\n",
         "{\n",
@@ -514,7 +514,7 @@ fn explicit_implicit_behavior_and_redundant_forbid_effect_lints() -> Result<(), 
         "pub fn hof_ok(via f: fn() @.. @no(io) -> ()) @no(io) -> () {\n",
         "    f()\n",
         "}\n",
-        "pub sub Pure @no(io) {\n",
+        "pub sub Pure { @no(io);\n",
         "    pub fn inside_sub() -> () { () }\n",
         "}\n",
     );

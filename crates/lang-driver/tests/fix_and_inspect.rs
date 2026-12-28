@@ -95,7 +95,7 @@ fn fix_repairs_callsite_mode_pipeline_and_mut_signature_multipass() -> Result<()
         "fn make_items() -> []int {\n",
         "    [1, 2]\n",
         "}\n\n",
-        "fn push_one(mut xs: []int) -> () {\n",
+        "mut fn push_one(mut xs: []int) -> () {\n",
         "    Array::push(xs, 3)\n",
         "}\n\n",
         "fn main() -> () {\n",
@@ -125,7 +125,7 @@ fn fix_repairs_callsite_mode_pipeline_and_mut_signature_multipass() -> Result<()
         "expected -> new on make_items:\n{updated}"
     );
     assert!(
-        updated.contains("fn push_one(mut xs: []int) -> ()"),
+        updated.contains("mut fn push_one(mut xs: []int) -> ()"),
         "expected push_one signature:\n{updated}"
     );
     assert!(

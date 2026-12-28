@@ -82,24 +82,34 @@ impl Checker<'_> {
             }
             let sub_chain = self.hir.enclosing_sub_stmts(def.scope);
             for (sub_scope, sub_file, sub_stmt) in sub_chain {
-                let forbids = match &self.ast(sub_file).stmt(sub_stmt).value.kind {
-                    StmtKind::Sub { forbids, .. } if !forbids.is_empty() => forbids.clone(),
+                let sub_forbids: Vec<_> = match &self.ast(sub_file).stmt(sub_stmt).value.kind {
+                    StmtKind::Sub { items, .. } => items
+                        .iter()
+                        .filter_map(|&sid| match &self.ast(sub_file).stmt(sid).value.kind {
+                            StmtKind::ModuleForbids(forbids) if !forbids.is_empty() => {
+                                Some(forbids.clone())
+                            }
+                            _ => None,
+                        })
+                        .collect(),
                     _ => continue,
                 };
-                let mut sub_env = Env::new(sub_file, sub_scope);
-                let (frow, fbs, fall) =
-                    self.expand_effect_paths(&mut sub_env, &forbids, true, true);
-                if fall.is_some() {
-                    call_val.forbid_all_effects = true;
-                }
-                for (b, _) in fbs {
-                    if !call_val.forbid_behaviors.contains(&b) {
-                        call_val.forbid_behaviors.push(b);
+                for forbids in sub_forbids {
+                    let mut sub_env = Env::new(sub_file, sub_scope);
+                    let (frow, fbs, fall) =
+                        self.expand_effect_paths(&mut sub_env, &forbids, true, true);
+                    if fall.is_some() {
+                        call_val.forbid_all_effects = true;
                     }
-                }
-                for eff in frow.concrete {
-                    if !call_val.forbid_effects.contains(&eff) {
-                        call_val.forbid_effects.push(eff);
+                    for (b, _) in fbs {
+                        if !call_val.forbid_behaviors.contains(&b) {
+                            call_val.forbid_behaviors.push(b);
+                        }
+                    }
+                    for eff in frow.concrete {
+                        if !call_val.forbid_effects.contains(&eff) {
+                            call_val.forbid_effects.push(eff);
+                        }
                     }
                 }
             }
@@ -178,6 +188,68 @@ impl Checker<'_> {
             );
         }
         let call = Arc::new(call_val);
+        {
+            let has_shared_param = call.parameters.iter().any(|p| p.mode == Mode::Shared);
+            let has_mut_param = call.parameters.iter().any(|p| p.mode == Mode::Mut);
+            let mut env_bindings = function
+                .signature
+                .obligations
+                .state
+                .iter()
+                .filter(|c| c.kind == lang_syntax::syntax::StateKind::Environment)
+                .flat_map(|c| &c.bindings);
+            let has_shared_up = env_bindings.clone().any(|(st, _)| st.mode == Mode::Shared);
+            let has_mut_or_var_up = env_bindings.any(|(st, _)| st.mode == Mode::Mut || st.variable);
+            let has_root_via = call.parameters.iter().any(|p| p.mode == Mode::Via);
+            let sig_required = if has_shared_param || has_shared_up {
+                Mode::Shared
+            } else if has_mut_param || has_mut_or_var_up {
+                Mode::Mut
+            } else {
+                Mode::Plain
+            };
+            match (sig_required, function.write_mode) {
+                (Mode::Shared, Mode::Shared)
+                | (Mode::Mut, Mode::Mut)
+                | (Mode::Plain, Mode::Plain) => {}
+                (Mode::Shared, _) => {
+                    self.error(
+                        Code::E0510,
+                        function.name.span,
+                        "function takes '^mut' parameter or '&up(^mut ...)' capture and requires '^mut fn'",
+                    );
+                }
+                (Mode::Mut, Mode::Plain) => {
+                    self.error(
+                        Code::E0510,
+                        function.name.span,
+                        "function takes 'mut' parameter or '&up(mut/var ...)' capture and requires 'mut fn'",
+                    );
+                }
+                (Mode::Mut, Mode::Shared) => {
+                    self.error(
+                        Code::E0529,
+                        function.name.span,
+                        "excessive '^mut fn' prefix; use 'mut fn'",
+                    );
+                }
+                (Mode::Plain, Mode::Shared) => {
+                    self.error(
+                        Code::E0529,
+                        function.name.span,
+                        "excessive '^mut fn' prefix on function without '^mut' parameter or '&up(^mut ...)' capture",
+                    );
+                }
+                (Mode::Plain, Mode::Mut) if !has_root_via => {
+                    self.error(
+                        Code::E0529,
+                        function.name.span,
+                        "excessive 'mut fn' prefix on function without 'mut' parameter, '&up(mut/var ...)' capture, or mutating 'via' parameter",
+                    );
+                }
+                _ => {}
+            }
+        }
         if call.open_effects || call.open_state {
             self.error(
                 Code::E0547,
@@ -423,11 +495,14 @@ impl Checker<'_> {
                 {
                     self.locals.formal_callback_params.insert(param_id);
                 }
-                if (p.mode != Mode::Plain || param_norm.contains_live_member_schema())
+                let live_callable = self.carries_live_callable_ty(&local, &param_norm);
+                if (p.mode != Mode::Plain
+                    || param_norm.contains_live_member_schema()
+                    || live_callable)
                     && let Some(param_id) = self.resolve(name.span)
                 {
                     self.locals.live.insert(param_id);
-                    if p.mode != Mode::Plain {
+                    if p.mode != Mode::Plain || live_callable {
                         self.locals.live_mode_defs.insert(param_id);
                     }
                     if p.mode == Mode::Shared
@@ -1137,7 +1212,13 @@ impl Checker<'_> {
                             &bound_ty,
                         );
                     }
+                    let live_callable = self
+                        .bindings
+                        .get(&id)
+                        .cloned()
+                        .is_some_and(|t| self.carries_live_callable_ty(local, &t));
                     let bound_live = force_live
+                        || live_callable
                         || self
                             .bindings
                             .get(&id)
@@ -1145,7 +1226,7 @@ impl Checker<'_> {
                             .is_some_and(|t| self.normalize(&t).contains_live_member_schema());
                     if bound_live {
                         self.locals.live.insert(id);
-                        if storage.mode != Mode::Plain {
+                        if storage.mode != Mode::Plain || live_callable {
                             self.locals.live_mode_defs.insert(id);
                         }
                         let shared_escaped = self.locals.shared_escaped_locals.contains(&id);

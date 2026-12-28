@@ -351,7 +351,7 @@ use std/testing::assert
             Code::E0520,
         ),
         (
-            "fn f(mut xs: []int) &mut -> () { Array::sort(mut xs) }\n",
+            "mut fn f(mut xs: []int) &mut -> () { Array::sort(mut xs) }\n",
             Code::E0120,
         ),
         (

@@ -380,7 +380,7 @@ fn test_conc_with_host_fibers_tcp_race_and_blocking_pool() @io -> () {
     })
 }
 
-fn fill_ascii(mut buf: Sys::Buffer<U8>, text: bytes) -> () {
+mut fn fill_ascii(mut buf: Sys::Buffer<U8>, text: bytes) -> () {
     let n = if len(text) < len(ref buf) { len(text) } else { len(ref buf) }
     recur in(0..n) as i {
         buf[i] = text[i]
@@ -564,7 +564,7 @@ fn sum_u32_seq(ref xs: []U32) -> int {
     }
 }
 
-fn inc_u32_seq(mut xs: [k]U32) -> () {
+mut fn inc_u32_seq(mut xs: [k]U32) -> () {
     let n = len(ref xs)
     if n <= 2 {
         recur 0..n as i {
@@ -594,8 +594,7 @@ fn test_seq_mut_seq_and_split_mut_on_sys_buffer() -> () {
 }
 
 -- lint: allow(may_abort) -- bounded binary fork-join tree recursion (depth <= 9)
-fn par_tree_sum(depth |> 0..=9) -> int
-where recur(depth) {
+fn par_tree_sum(depth |> 0..=9) -> int where recur(depth) {
     if depth == 0 {
         1
     } else {
@@ -1007,7 +1006,7 @@ fn test_sync_channel_and_watch_cross_pool_host_interop() @io -> () {
 
 type FloatPair = .{ x: f64, y: f64 }
 
-type NominalFloatPair sub (.{ x: f64, y: f64 })
+type sub NominalFloatPair(.{ x: f64, y: f64 })
 
 type MixedFloat32Rec = .{ f: f32, n: U32 }
 

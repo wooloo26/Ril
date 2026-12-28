@@ -609,7 +609,7 @@ impl Checker<'_> {
                     self.error(
                         Code::E0401,
                         arg_span,
-                        "non-borrowable linear type cannot carry live authority",
+                        "consume-only linear type cannot carry live authority",
                     );
                 } else if is_user_linear && arg.mode == Mode::Shared {
                     self.error(
@@ -772,6 +772,30 @@ impl Checker<'_> {
                                 DefinitionKind::Function | DefinitionKind::Namespace(_) => {
                                     return Ty::Entity(Some(QuotedEntity::Def(id)));
                                 }
+                                DefinitionKind::Variant(sum_id) => {
+                                    let tag = self.hir.definition(id).name.value.clone();
+                                    let parent_args = path
+                                        .segments
+                                        .len()
+                                        .checked_sub(2)
+                                        .and_then(|i| path.segments.get(i))
+                                        .map_or(&[][..], |seg| seg.arguments.as_slice());
+                                    if let Some(adt) =
+                                        self.resolve_variant_adt(env, sum_id, parent_args, span)
+                                    {
+                                        if !self.is_fully_accessible_in(&adt, env.effective_scope())
+                                        {
+                                            self.error(
+                                                Code::E0308,
+                                                span,
+                                                "type representation is sealed",
+                                            );
+                                            return Ty::Unknown;
+                                        }
+                                        return Ty::Entity(Some(QuotedEntity::Variant(adt, tag)));
+                                    }
+                                    return Ty::Entity(None);
+                                }
                                 DefinitionKind::Effect(_) | DefinitionKind::EffectAlias => {
                                     self.error(
                                         Code::E0301,
@@ -847,6 +871,9 @@ impl Checker<'_> {
                                     DefinitionKind::Effect(_)
                                         | DefinitionKind::EffectAlias
                                         | DefinitionKind::Namespace(_)
+                                        | DefinitionKind::Sum(_)
+                                        | DefinitionKind::Type
+                                        | DefinitionKind::Generic
                                 )
                             })
                 };
@@ -857,13 +884,128 @@ impl Checker<'_> {
                         if *is_effect {
                             "dynamic effect quotation requires a declared effect or effect alias"
                         } else {
-                            "dynamic declaration quotation requires an effect, sub, or module namespace"
+                            "dynamic declaration quotation requires an effect, sum type, sub, or module namespace"
                         },
                     );
+                } else if !*is_effect
+                    && res
+                        .and_then(lang_hir::Resolution::definition)
+                        .is_some_and(|id| {
+                            matches!(
+                                self.hir.definition(id).kind,
+                                DefinitionKind::Sum(_) | DefinitionKind::Type
+                            )
+                        })
+                {
+                    let raw_sum = self.named_type(env, path);
+                    let sum_ty = self.normalize(&raw_sum);
+                    match sum_ty {
+                        Ty::Adt(adt) if adt.kind == crate::AdtKind::Sum => {
+                            if !self.is_fully_accessible_in(&adt, env.effective_scope()) {
+                                self.error(Code::E0308, path.span, "type representation is sealed");
+                            }
+                        }
+                        Ty::Param(_) | Ty::Infer(_) | Ty::Unknown => {}
+                        _ => {
+                            self.error(
+                                Code::E0301,
+                                path.span,
+                                "dynamic declaration quotation requires an effect, sum type, sub, or module namespace",
+                            );
+                        }
+                    }
                 }
                 Ty::Entity(None)
             }
         }
+    }
+
+    pub(crate) fn resolve_variant_adt(
+        &mut self,
+        env: &mut Env,
+        sum_id: lang_hir::DefinitionId,
+        parent_args: &[lang_syntax::syntax::GenericArg],
+        span: Span,
+    ) -> Option<std::sync::Arc<crate::Adt>> {
+        let def = self.hir.definition(sum_id);
+        let stmt = def.stmt?;
+        let decl = match &self.ast(def.name.span.file).stmt(stmt).value.kind {
+            lang_syntax::syntax::StmtKind::Type(decl) => decl.clone(),
+            _ => return None,
+        };
+        let (arguments, _) = self.type_arguments(env, sum_id, &decl.generics, parent_args, span);
+        match self.adt(sum_id, &decl, arguments) {
+            Ty::Adt(adt) => Some(adt),
+            _ => None,
+        }
+    }
+
+    pub(super) fn quote_field_entity(
+        &mut self,
+        env: &mut Env,
+        base: lang_syntax::syntax::TypeId,
+        field: &lang_syntax::syntax::Member,
+        span: Span,
+    ) -> Ty {
+        use crate::value::QuotedEntity;
+        let raw_base = self.type_expr(env, base);
+        let base_ty = self.normalize(&raw_base);
+        let static_key = match field {
+            lang_syntax::syntax::Member::Name(name) => Some(name.value.clone()),
+            lang_syntax::syntax::Member::Computed(expr) => {
+                self.expect(env, *expr, &Ty::Str);
+                let mut meta_env = env.clone();
+                meta_env.ctx.phase = Phase::MetaValue;
+                match self.eval_root(&meta_env, *expr, false) {
+                    Some(crate::Value::Str(s)) => Some(s),
+                    _ => None,
+                }
+            }
+            lang_syntax::syntax::Member::Index(_) => {
+                self.error(
+                    Code::E0301,
+                    span,
+                    "Meta::attrs field target requires a nominal record type",
+                );
+                return Ty::Entity(None);
+            }
+        };
+        let ty = match base_ty {
+            Ty::Adt(adt) => {
+                if !self.is_fully_accessible_in(&adt, env.effective_scope()) {
+                    self.error(Code::E0308, span, "type representation is sealed");
+                    Ty::Entity(None)
+                } else if !self.is_nominal_record(&adt) {
+                    self.error(
+                        Code::E0301,
+                        span,
+                        "Meta::attrs field target requires a nominal record type",
+                    );
+                    Ty::Entity(None)
+                } else if let Some(key) = static_key {
+                    let has_field = self.nominal_record_has_field(&adt, &key);
+                    if !has_field {
+                        self.error(Code::E0323, span, "invalid metadata coordinate");
+                        Ty::Entity(None)
+                    } else {
+                        Ty::Entity(Some(QuotedEntity::Field(adt, key)))
+                    }
+                } else {
+                    Ty::Entity(None)
+                }
+            }
+            Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => Ty::Entity(None),
+            _ => {
+                self.error(
+                    Code::E0301,
+                    span,
+                    "Meta::attrs field target requires a nominal record type",
+                );
+                Ty::Entity(None)
+            }
+        };
+        self.types.insert(span, ty.clone());
+        ty
     }
 
     pub(super) fn validate_reflect_call(
@@ -883,10 +1025,7 @@ impl Checker<'_> {
         };
         if !matches!(
             intrinsic,
-            Intrinsic::ReflectAttrs
-                | Intrinsic::ReflectMemberAttrs
-                | Intrinsic::ReflectOps
-                | Intrinsic::ReflectFns
+            Intrinsic::ReflectAttrs | Intrinsic::ReflectOps | Intrinsic::ReflectFns
         ) || env.flags.shadow
         {
             return;
@@ -912,7 +1051,7 @@ impl Checker<'_> {
                         self.error(
                             Code::E0301,
                             target_span,
-                            "Meta::attrs requires a declared type, function, effect, effect operation, or sub target",
+                            "Meta::attrs requires a declared type, member, function, effect, effect operation, or sub target",
                         );
                     }
                 }
@@ -920,40 +1059,10 @@ impl Checker<'_> {
                     self.error(
                         Code::E0301,
                         target_span,
-                        "Meta::attrs requires a quoted declaration target",
+                        "Meta::attrs requires a quoted declaration or member target",
                     );
                 }
             },
-            Intrinsic::ReflectMemberAttrs => {
-                if let Ty::TypeValue(Some(inner)) = target_ty {
-                    let base = self.normalize(&inner);
-                    match base {
-                        Ty::Adt(adt) => {
-                            if !self.is_fully_accessible_in(&adt, env.effective_scope()) {
-                                self.error(
-                                    Code::E0308,
-                                    target_span,
-                                    "type representation is sealed",
-                                );
-                            } else if !self.is_nominal_record_or_sum(&adt) {
-                                self.error(
-                                    Code::E0301,
-                                    target_span,
-                                    "Meta::member_attrs requires a nominal record or sum type",
-                                );
-                            }
-                        }
-                        Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => {}
-                        _ => {
-                            self.error(
-                                Code::E0301,
-                                target_span,
-                                "Meta::member_attrs requires a nominal record or sum type",
-                            );
-                        }
-                    }
-                }
-            }
             Intrinsic::ReflectOps => match target_ty {
                 Ty::Entity(Some(QuotedEntity::Def(eff_id))) => {
                     if let Err(sig) =
@@ -996,27 +1105,41 @@ impl Checker<'_> {
         }
     }
 
-    fn is_nominal_record_or_sum(&self, adt: &crate::Adt) -> bool {
+    fn is_nominal_record(&self, adt: &crate::Adt) -> bool {
         let def = self.hir.definition(adt.definition);
         let Some(stmt) = def.stmt else {
-            return adt.kind == crate::AdtKind::Sum;
+            return false;
         };
         let file = def.name.span.file;
         let ast = self.ast(file);
-        if let lang_syntax::syntax::StmtKind::Type(decl) = &ast.stmt(stmt).value.kind {
-            match &decl.definition {
-                lang_syntax::syntax::TypeDefinition::Sum(_) => true,
-                lang_syntax::syntax::TypeDefinition::Data(rep) => {
-                    let peeled = lang_hir::Program::peel_refined_ty(ast, *rep);
-                    matches!(
-                        ast.ty(peeled).value,
-                        lang_syntax::syntax::Type::Record { .. }
-                    )
-                }
-                _ => false,
-            }
+        if let lang_syntax::syntax::StmtKind::Type(decl) = &ast.stmt(stmt).value.kind
+            && let lang_syntax::syntax::TypeDefinition::Data(rep) = &decl.definition
+        {
+            let peeled = lang_hir::Program::peel_refined_ty(ast, *rep);
+            matches!(
+                ast.ty(peeled).value,
+                lang_syntax::syntax::Type::Record { .. }
+            )
         } else {
             false
         }
+    }
+
+    fn nominal_record_has_field(&self, adt: &crate::Adt, key: &str) -> bool {
+        let def = self.hir.definition(adt.definition);
+        let Some(stmt) = def.stmt else {
+            return false;
+        };
+        let file = def.name.span.file;
+        let ast = self.ast(file);
+        if let lang_syntax::syntax::StmtKind::Type(decl) = &ast.stmt(stmt).value.kind
+            && let lang_syntax::syntax::TypeDefinition::Data(rep) = &decl.definition
+        {
+            let peeled = lang_hir::Program::peel_refined_ty(ast, *rep);
+            if let lang_syntax::syntax::Type::Record { fields, .. } = &ast.ty(peeled).value {
+                return fields.iter().any(|field| field.name.value == key);
+            }
+        }
+        false
     }
 }

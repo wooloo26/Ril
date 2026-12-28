@@ -293,9 +293,9 @@ use js/node as Host {
     fn try_mutate_let(cfg: Config) @io -> bool
     fn escape_ref(ref cfg: Config) @io -> ()
     fn probe_escaped_ref() @io -> bool
-    fn mut_ok(mut cfg: Config) @io -> ()
-    fn mut_throw(mut cfg: Config) @io -> !<(), Ffi::Error>
-    fn register_shared(^mut cfg: Config) @io -> ()
+    mut fn mut_ok(mut cfg: Config) @io -> ()
+    mut fn mut_throw(mut cfg: Config) @io -> !<(), Ffi::Error>
+    ^mut fn register_shared(^mut cfg: Config) @io -> ()
     fn write_shared(val: int) @io -> bool
     fn bad_return() @io -> !<int, Ffi::Error>
     fn escape_cb(cb: fn() &up -> ()) @io -> ()
@@ -673,7 +673,7 @@ use std/sys
 
 type Log = .{ var a |> U8, var b |> U8 }
 
-fn inner_fill(n |> U32, mut log: Log) -> U32 {
+mut fn inner_fill(n |> U32, mut log: Log) -> U32 {
     defer { log.a = 9 }
     let mut xs: []U32 = Array::with_capacity(n)
     recur in(0..n) as i {
@@ -753,7 +753,7 @@ use std/sys
 
 type Counter = .{ var total: int }
 
-fn par_double(mut xs: [n]int) @no(Eff::Suspend) -> () {
+mut fn par_double(mut xs: [n]int) @no(Eff::Suspend) -> () {
     let m = len(ref xs)
     if m <= 2 {
         recur 0..m as i {
@@ -840,7 +840,7 @@ use std/sys
 
 type Point = .{ x |> U32, y |> U32 }
 
-fn scale_seq(mut xs: [k]U32, factor |> U32) -> () {
+mut fn scale_seq(mut xs: [k]U32, factor |> U32) -> () {
     let n = len(ref xs)
     if n <= 2 {
         recur 0..n as i {
@@ -1492,11 +1492,11 @@ use std/sys
 type Vec2 = .{ x |> I32, y |> I32 }
 
 use js as AudioJs {
-    fn scale_pcm(mut pcm: Sys::Buffer<f32>, factor: f64) @io -> bool
+    mut fn scale_pcm(mut pcm: Sys::Buffer<f32>, factor: f64) @io -> bool
     fn inspect_frame(ref frame: Sys::Buffer<U8>) @io -> int
-    fn throw_after_write(mut pcm: Sys::Buffer<f32>) @io -> !<(), Ffi::Error>
+    mut fn throw_after_write(mut pcm: Sys::Buffer<f32>) @io -> !<(), Ffi::Error>
     fn check_detached_aliases() @io -> bool
-    fn touch_i64(mut xs: Sys::Buffer<I64>) @io -> bool
+    mut fn touch_i64(mut xs: Sys::Buffer<I64>) @io -> bool
     fn touch_recs(ref recs: Sys::Buffer<Vec2>) @io -> bool
 }
 
@@ -1650,7 +1650,7 @@ pub fn sum_u8(ref buf: Sys::Buffer<U8>) -> int {
     }
 }
 
-pub fn double_f32(mut buf: Sys::Buffer<f32>) -> () {
+pub mut fn double_f32(mut buf: Sys::Buffer<f32>) -> () {
     let n = len(ref buf)
     recur 0..n as i {
         buf[i] = buf[i] * 2.0

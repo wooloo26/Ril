@@ -13,15 +13,15 @@ fn opaque_pkg_transparency_sealing_invariants_and_formatter() -> Result<(), Stri
         PathBuf::from("pkg/types.ril"),
         br#"
 pkg type InternalTag = str
-pub type Token pkg (.{ id: int, tag: InternalTag })
-pub type Port pkg (int) |> Between<1, 65535>
-pub type Mode pkg {
+pub type pkg Token(.{ id: int, tag: InternalTag })
+pub type pkg Port(int) |> Between<1, 65535>
+pub type pkg Mode {
     Fast
     Slow(int)
 }
-pub linear type Handle pkg (int)
+pub linear type pkg Handle(int)
 pub sub StrictSub {
-    pub type Sealed sub (int)
+    pub type sub Sealed(int)
 }
 "#
         .to_vec(),
@@ -107,7 +107,7 @@ fn main() -> () {
     let mut bad_inv = VirtualPackage::new(Unit::Bin);
     bad_inv.insert(
         PathBuf::from("pkg/types.ril"),
-        b"pub type Port pkg (int) |> Between<1, 65535>\n".to_vec(),
+        b"pub type pkg Port(int) |> Between<1, 65535>\n".to_vec(),
     );
     bad_inv.insert(
         bad_inv.entry.clone(),
@@ -127,7 +127,7 @@ fn main() -> () {
     let mut bad_coerce = VirtualPackage::new(Unit::Bin);
     bad_coerce.insert(
         PathBuf::from("pkg/types.ril"),
-        b"pub type Port pkg (int) |> Between<1, 65535>\n".to_vec(),
+        b"pub type pkg Port(int) |> Between<1, 65535>\n".to_vec(),
     );
     bad_coerce.insert(
         bad_coerce.entry.clone(),
@@ -146,8 +146,8 @@ fn main() -> () {
 
     // 3. Cross-package sealing: external package cannot unwrap, construct, match, or reflect opaque(pkg).
     let dep_src = br#"
-pub type Token pkg (.{ id: int })
-pub type Mode pkg {
+pub type pkg Token(.{ id: int })
+pub type pkg Mode {
     Fast
     Slow(int)
 }
@@ -223,7 +223,7 @@ fn main() -> () {
     bad_leak.entry = PathBuf::from("pkg/types.ril");
     bad_leak.insert(
         bad_leak.entry.clone(),
-        b"type FilePrivate = .{ x: int }\npub type Leaked pkg (FilePrivate)\n".to_vec(),
+        b"type FilePrivate = .{ x: int }\npub type pkg Leaked(FilePrivate)\n".to_vec(),
     );
     let checked = Driver.check(&bad_leak, Stage::Hir);
     assert!(
@@ -251,8 +251,8 @@ fn main() -> () {
 
     // 5. Syntax diagnostics (E0120) and formatter round-trip.
     for bad_syntax in [
-        "pub type Bad pkg\n",
-        "pub type Bad sub (.{ sub x: int })\n",
+        "pub type pkg Bad\n",
+        "pub type sub Bad(.{ sub x: int })\n",
         "pub type Bad = .{ sub x: int }\n",
         "pub type Bad(.{ var sub x: int })\n",
     ] {
@@ -271,7 +271,7 @@ fn main() -> () {
         );
     }
 
-    let fmt_src = "pub type Set<T> pkg ([T: ()])\npub linear type Handle pkg (int)\npub type Cursor(.{ data: bytes, sub var pos: int = 0 })\n";
+    let fmt_src = "pub type pkg Set<T>([T: ()])\npub linear type pkg Handle(int)\npub type Cursor(.{ data: bytes, sub var pos: int = 0 })\n";
     let source = SourceFile::from_bytes(
         FileId(0),
         PathBuf::from("pkg/types.ril"),

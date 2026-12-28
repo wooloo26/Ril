@@ -122,7 +122,7 @@ fn cli_incremental_cache_reuses_and_invalidates_on_source_dep_and_option_changes
     // Update dep/cell.rili to require mutation -> client check must invalidate and fail with E0520.
     fs::write(
         &dep_src,
-        "pub type Cell = .{ var count: int }\npub fn read(via c: Cell) -> int { c.count += 1; c.count }\n",
+        "pub type Cell = .{ var count: int }\npub mut fn read(via c: Cell) -> int { c.count += 1; c.count }\n",
     )
     .unwrap();
     let emit_v2 = Command::new(ril_bin())
@@ -603,7 +603,7 @@ fn cli_inspect_behavioral_facts_and_on_disk_rili_packages() {
     fs::write(prov.join("ril.toml"), "[package]\nname = \"provider\"\n").unwrap();
     fs::write(
         prov.join("src/token.ril"),
-        "pub type Token pkg (.{ id: int })\npub fn make(id: int) -> Token { Token::(.{ id }) }\n",
+        "pub type pkg Token(.{ id: int })\npub fn make(id: int) -> Token { Token::(.{ id }) }\n",
     )
     .unwrap();
     fs::write(
@@ -668,7 +668,7 @@ fn cli_inspect_behavioral_facts_and_on_disk_rili_packages() {
         p_dir.join("src/lib.ril"),
         "pub type Counter = .{ var value: int }\n\
          pub type Port(int) |> Between<1, 65535>\n\
-         pub fn bump(mut c: Counter, delta: int |> Positive) -> () { c.value += delta }\n\
+         pub mut fn bump(mut c: Counter, delta: int |> Positive) -> () { c.value += delta }\n\
          pub fn peek(via c: Counter) -> int { c.value }\n\
          pub fn make_port(n: int |> Between<1, 65535>) -> Port { Port::(n) }\n",
     )

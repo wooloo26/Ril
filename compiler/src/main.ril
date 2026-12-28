@@ -23,7 +23,7 @@ fn escape_diag_msg(msg: str) -> str {
     msg |> String::replace("\n", "\\n") |> String::replace("\t", "\\t")
 }
 
-fn collect_ril_files(root: str, mut out: []str) @Fs::Read -> !<(), str> {
+mut fn collect_ril_files(root: str, mut out: []str) @Fs::Read -> !<(), str> {
     let walked = Fs::walk(
         root,
         \name -> name == ".git" || name == "target" || name == "node_modules",

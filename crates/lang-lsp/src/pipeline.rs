@@ -839,11 +839,18 @@ fn format_pipe_signature(
         }
         let full_sig = lang_driver::inspect::format_expanded_signature(typed, None, cand.def_id)
             .map(|sig| {
-                sig.strip_prefix(&format!("fn {}", def.name.value))
-                    .map_or_else(
-                        || sig.clone(),
-                        |rest| format!("fn {}{rest}", cand.call_path),
-                    )
+                let needle = format!("fn {}", def.name.value);
+                sig.find(&needle).map_or_else(
+                    || sig.clone(),
+                    |idx| {
+                        format!(
+                            "{}fn {}{}",
+                            &sig[..idx],
+                            cand.call_path,
+                            &sig[idx + needle.len()..]
+                        )
+                    },
+                )
             })
             .unwrap_or_else(|| {
                 let full_ty = Ty::Callable(callable.clone())

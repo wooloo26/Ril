@@ -605,11 +605,11 @@ impl Checker<'_> {
                     None => Err(Signal::Dependent(span)),
                 }
             }
-            (MetaIsThreadLocal, [Value::Type(ty)]) => {
+            (MetaIsPortable, [Value::Type(ty)]) => {
                 let target = self.normalize(ty);
                 let mut active = Vec::new();
                 match self.is_thread_local_ty(env, &target, &mut active) {
-                    Some(v) => Ok(Value::Bool(v)),
+                    Some(v) => Ok(Value::Bool(!v)),
                     None => Err(Signal::Dependent(span)),
                 }
             }
@@ -796,7 +796,7 @@ impl Checker<'_> {
                     return Err(Signal::Error(
                         Code::E0301,
                         span,
-                        "Meta::attrs requires a declared type, function, effect, effect operation, or sub target",
+                        "Meta::attrs requires a declared type, member, function, effect, effect operation, or sub target",
                     ));
                 };
                 let def = self.hir.definition(adt.definition);
@@ -823,100 +823,91 @@ impl Checker<'_> {
                         Ok(Value::Array(collect_attrs(self, &local, exprs, attr_ty)))
                     }
                     QuotedEntity::Module(_) => Ok(Value::Array(Vec::new())),
+                    QuotedEntity::Field(adt, key) => {
+                        let def = self.hir.definition(adt.definition);
+                        let Some(stmt) = def.stmt else {
+                            return Err(Signal::Error(
+                                Code::E0323,
+                                span,
+                                "invalid metadata coordinate",
+                            ));
+                        };
+                        if !self.is_fully_accessible_in(adt, env.effective_scope()) {
+                            return Err(Signal::Error(
+                                Code::E0308,
+                                span,
+                                "type representation is sealed",
+                            ));
+                        }
+                        let local = self.instantiate_adt(adt);
+                        let exprs = match &self.ast(local.ctx.file).stmt(stmt).value.kind {
+                            StmtKind::Type(declaration) => match &declaration.definition {
+                                TypeDefinition::Data(rep) => {
+                                    let ast = self.ast(local.ctx.file);
+                                    let peeled = lang_hir::Program::peel_refined_ty(ast, *rep);
+                                    if let Type::Record { fields, .. } = &ast.ty(peeled).value {
+                                        if let Some(field) =
+                                            fields.iter().find(|field| field.name.value == *key)
+                                        {
+                                            field.attrs.clone()
+                                        } else {
+                                            return Err(Signal::Error(
+                                                Code::E0323,
+                                                span,
+                                                "invalid metadata coordinate",
+                                            ));
+                                        }
+                                    } else {
+                                        return Err(Signal::Error(
+                                            Code::E0301,
+                                            span,
+                                            "Meta::attrs field target requires a nominal record type",
+                                        ));
+                                    }
+                                }
+                                _ => {
+                                    return Err(Signal::Error(
+                                        Code::E0301,
+                                        span,
+                                        "Meta::attrs field target requires a nominal record type",
+                                    ));
+                                }
+                            },
+                            _ => {
+                                return Err(Signal::Error(
+                                    Code::E0301,
+                                    span,
+                                    "Meta::attrs field target requires a nominal record type",
+                                ));
+                            }
+                        };
+                        Ok(Value::Array(collect_attrs(self, &local, exprs, attr_ty)))
+                    }
+                    QuotedEntity::Variant(adt, tag) => {
+                        if !self.is_fully_accessible_in(adt, env.effective_scope()) {
+                            return Err(Signal::Error(
+                                Code::E0308,
+                                span,
+                                "type representation is sealed",
+                            ));
+                        }
+                        let Some((attr_env, exprs)) =
+                            self.variant_metadata(adt, tag, &mut Default::default())
+                        else {
+                            return Err(Signal::Error(
+                                Code::E0323,
+                                span,
+                                "invalid metadata coordinate",
+                            ));
+                        };
+                        Ok(Value::Array(collect_attrs(self, &attr_env, exprs, attr_ty)))
+                    }
                 }
             }
             (Intrinsic::ReflectAttrs, _) => Err(Signal::Error(
                 Code::E0301,
                 span,
-                "Meta::attrs requires a quoted declaration target and attribute type <A>",
-            )),
-            (
-                Intrinsic::ReflectMemberAttrs,
-                [Value::Type(target), Value::Str(key), Value::Type(attr_ty)],
-            ) => {
-                let norm = self.normalize(target);
-                let Ty::Adt(adt) = norm else {
-                    return Err(Signal::Error(
-                        Code::E0301,
-                        span,
-                        "Meta::member_attrs requires a nominal record or sum type",
-                    ));
-                };
-                let def = self.hir.definition(adt.definition);
-                let Some(stmt) = def.stmt else {
-                    return Err(Signal::Error(
-                        Code::E0323,
-                        span,
-                        "invalid metadata coordinate",
-                    ));
-                };
-                if !self.is_fully_accessible_in(&adt, env.effective_scope()) {
-                    return Err(Signal::Error(
-                        Code::E0308,
-                        span,
-                        "type representation is sealed",
-                    ));
-                }
-                let local = self.instantiate_adt(&adt);
-                let (attr_env, exprs) = match &self.ast(local.ctx.file).stmt(stmt).value.kind {
-                    StmtKind::Type(declaration) => match &declaration.definition {
-                        TypeDefinition::Data(rep) => {
-                            let ast = self.ast(local.ctx.file);
-                            let peeled = lang_hir::Program::peel_refined_ty(ast, *rep);
-                            if let Type::Record { fields, .. } = &ast.ty(peeled).value {
-                                if let Some(field) =
-                                    fields.iter().find(|field| field.name.value == *key)
-                                {
-                                    (local, field.attrs.clone())
-                                } else {
-                                    return Err(Signal::Error(
-                                        Code::E0323,
-                                        span,
-                                        "invalid metadata coordinate",
-                                    ));
-                                }
-                            } else {
-                                return Err(Signal::Error(
-                                    Code::E0301,
-                                    span,
-                                    "Meta::member_attrs requires a nominal record or sum type",
-                                ));
-                            }
-                        }
-                        TypeDefinition::Sum(_) => {
-                            let Some(source) =
-                                self.variant_metadata(&adt, key, &mut Default::default())
-                            else {
-                                return Err(Signal::Error(
-                                    Code::E0323,
-                                    span,
-                                    "invalid metadata coordinate",
-                                ));
-                            };
-                            source
-                        }
-                        _ => {
-                            return Err(Signal::Error(
-                                Code::E0301,
-                                span,
-                                "Meta::member_attrs requires a nominal record or sum type",
-                            ));
-                        }
-                    },
-                    _ => {
-                        return Err(Signal::Error(
-                            Code::E0301,
-                            span,
-                            "Meta::member_attrs requires a nominal record or sum type",
-                        ));
-                    }
-                };
-                Ok(Value::Array(collect_attrs(self, &attr_env, exprs, attr_ty)))
-            }
-            (Intrinsic::ReflectMemberAttrs, _) => Err(Signal::Error(
-                Code::E0301,
-                span,
-                "Meta::member_attrs requires a nominal record or sum type",
+                "Meta::attrs requires a quoted declaration or member target and attribute type <A>",
             )),
             (Intrinsic::ReflectOps, [Value::Entity(QuotedEntity::Def(eff_id))]) => {
                 let leaves = self.eval_effect_leaves_by_id(env.effective_scope(), *eff_id, span)?;
@@ -945,6 +936,7 @@ impl Checker<'_> {
                         DefinitionKind::Namespace(s) => Some(s),
                         _ => None,
                     },
+                    QuotedEntity::Field(..) | QuotedEntity::Variant(..) => None,
                 };
                 let Some(scope) = scope else {
                     return Err(Signal::Error(
@@ -1044,7 +1036,63 @@ impl Checker<'_> {
         }
     }
 
-    fn variant_metadata(
+    pub(super) fn eval_field_entity(
+        &mut self,
+        env: &mut Env,
+        slots: &mut super::Frame,
+        base: lang_syntax::syntax::TypeId,
+        field: &lang_syntax::syntax::Member,
+        span: Span,
+        fuel: &mut super::Budget,
+    ) -> Eval {
+        use crate::value::QuotedEntity;
+        let mut quoted = env.clone();
+        quoted.flags.allow_domain = true;
+        quoted.generics_mut().values.extend(
+            slots
+                .locals
+                .iter()
+                .map(|(&k, value)| (k, crate::GenericValue::Data(value.clone()))),
+        );
+        let raw_base = self.type_expr(&mut quoted, base);
+        let base_ty = self.normalize(&raw_base);
+        if matches!(
+            base_ty,
+            Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown
+        ) {
+            return Err(Signal::Dependent(span));
+        }
+        let Ty::Adt(adt) = base_ty else {
+            return Err(Signal::Error(
+                Code::E0301,
+                span,
+                "Meta::attrs field target requires a nominal record type",
+            ));
+        };
+        let key = match field {
+            lang_syntax::syntax::Member::Name(name) => name.value.clone(),
+            lang_syntax::syntax::Member::Computed(expr) => {
+                let Value::Str(s) = self.evaluate(env, slots, *expr, fuel)? else {
+                    return Err(Signal::Error(
+                        Code::E0323,
+                        span,
+                        "invalid metadata coordinate",
+                    ));
+                };
+                s
+            }
+            lang_syntax::syntax::Member::Index(_) => {
+                return Err(Signal::Error(
+                    Code::E0301,
+                    span,
+                    "Meta::attrs field target requires a nominal record type",
+                ));
+            }
+        };
+        Ok(Value::Entity(QuotedEntity::Field(adt, key)))
+    }
+
+    pub(super) fn variant_metadata(
         &mut self,
         adt: &Adt,
         tag: &str,

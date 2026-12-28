@@ -50,15 +50,14 @@ fn is_inline_ws(b: int) -> bool {
     b == ' ' || b == '\t'
 }
 
-fn skip_inline_ws(mut c: Bytes::Cursor) -> () {
+mut fn skip_inline_ws(mut c: Bytes::Cursor) -> () {
     Bytes::skip_while(mut c, is_inline_ws)
 }
 
 fn skip_to_newline(data: bytes, start |> WithinLen<data>)
     -> int |> AtLeast<start> |> WithinLen<data> {
     let n = len(data)
-    recur start..n as pos..hi
-    where pos <= hi {
+    recur start..n as pos..hi where pos <= hi {
         if pos < hi && data[pos] != '\n' {
             recur((pos + 1)..hi)
         } else {
@@ -67,11 +66,10 @@ fn skip_to_newline(data: bytes, start |> WithinLen<data>)
     }
 }
 
-fn skip_ws_and_comments(mut c: Bytes::Cursor) -> () {
+mut fn skip_ws_and_comments(mut c: Bytes::Cursor) -> () {
     let data = c.data
     let n = len(data)
-    recur Bytes::pos(ref c) as pos
-    where 0 <= pos && pos <= n {
+    recur Bytes::pos(ref c) as pos where 0 <= pos && pos <= n {
         if pos < n {
             let b = data[pos]
             match b {
@@ -89,7 +87,7 @@ fn skip_ws_and_comments(mut c: Bytes::Cursor) -> () {
     }
 }
 
-fn skip_rest_of_line(mut c: Bytes::Cursor) -> !<(), str> {
+mut fn skip_rest_of_line(mut c: Bytes::Cursor) -> !<(), str> {
     skip_inline_ws(mut c)
     if Bytes::is_eof(ref c) {
         return Ok()
@@ -113,15 +111,14 @@ fn is_bare_key_byte(b: int) -> bool {
     in(b, 'A'..='Z') || in(b, 'a'..='z') || in(b, '0'..='9') || b == '-' || b == '_'
 }
 
-fn parse_multiline_quoted(mut c: Bytes::Cursor, delim: bytes, err_msg: str) -> !<str, str> {
+mut fn parse_multiline_quoted(mut c: Bytes::Cursor, delim: bytes, err_msg: str) -> !<str, str> {
     let data = c.data
     let n = len(data)
     if !Bytes::eat(mut c, bytes"\r\n") {
         let _ = Bytes::eat_byte(mut c, '\n')
     }
     let body_start = Bytes::pos(ref c)
-    recur body_start as cur
-    where 0 <= cur && cur <= n {
+    recur body_start as cur where 0 <= cur && cur <= n {
         if cur + 2 < n {
             if Bytes::matches_at(data, cur, delim) {
                 Bytes::set_pos(mut c, cur + 3)
@@ -135,7 +132,7 @@ fn parse_multiline_quoted(mut c: Bytes::Cursor, delim: bytes, err_msg: str) -> !
     }
 }
 
-fn parse_basic_string(mut c: Bytes::Cursor) -> !<str, str> {
+mut fn parse_basic_string(mut c: Bytes::Cursor) -> !<str, str> {
     if Bytes::eat(mut c, bytes"\"\"\"") {
         return parse_multiline_quoted(
             mut c,
@@ -148,8 +145,7 @@ fn parse_basic_string(mut c: Bytes::Cursor) -> !<str, str> {
     Bytes::advance(mut c)
     let mut b = String::builder()
     let init_cur = Bytes::pos(ref c)
-    recur init_cur as cur, init_cur as seg
-    where 0 <= cur && cur <= n {
+    recur init_cur as cur, init_cur as seg where 0 <= cur && cur <= n {
         if cur < n {
             let ch = data[cur]
             match ch {
@@ -185,7 +181,7 @@ fn parse_basic_string(mut c: Bytes::Cursor) -> !<str, str> {
     }
 }
 
-fn parse_literal_string(mut c: Bytes::Cursor) -> !<str, str> {
+mut fn parse_literal_string(mut c: Bytes::Cursor) -> !<str, str> {
     if Bytes::eat(mut c, bytes"'''") {
         return parse_multiline_quoted(
             mut c,
@@ -197,8 +193,7 @@ fn parse_literal_string(mut c: Bytes::Cursor) -> !<str, str> {
     let n = len(data)
     Bytes::advance(mut c)
     let start = Bytes::pos(ref c)
-    recur start as cur
-    where 0 <= cur && cur <= n {
+    recur start as cur where 0 <= cur && cur <= n {
         if cur < n {
             match data[cur] {
                 '\'' -> {
@@ -214,7 +209,7 @@ fn parse_literal_string(mut c: Bytes::Cursor) -> !<str, str> {
     }
 }
 
-fn parse_key_part(mut c: Bytes::Cursor) -> !<str, str> {
+mut fn parse_key_part(mut c: Bytes::Cursor) -> !<str, str> {
     skip_inline_ws(mut c)
     match Bytes::peek(ref c) {
         Some('"') -> return parse_basic_string(mut c)
@@ -229,7 +224,7 @@ fn parse_key_part(mut c: Bytes::Cursor) -> !<str, str> {
     Ok(part)
 }
 
-fn parse_dotted_key(mut c: Bytes::Cursor) -> new !<[]str, str> {
+mut fn parse_dotted_key(mut c: Bytes::Cursor) -> new !<[]str, str> {
     let mut parts: []str = []
     Array::push(mut parts, parse_key_part(mut c)?)
     let max_steps = len(c.data) - Bytes::pos(ref c) + 1
@@ -249,7 +244,7 @@ fn is_value_delim(b: int) -> bool {
     b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == ',' || b == ']' || b == '}' || b == '#'
 }
 
-fn parse_scalar(mut c: Bytes::Cursor, pos: int) -> !<Value, str> {
+mut fn parse_scalar(mut c: Bytes::Cursor, pos: int) -> !<Value, str> {
     match Bytes::peek(ref c) {
         Some('"') -> return Ok(Value::Str(parse_basic_string(mut c)?))
         Some('\'') -> return Ok(Value::Str(parse_literal_string(mut c)?))
@@ -272,7 +267,7 @@ fn parse_scalar(mut c: Bytes::Cursor, pos: int) -> !<Value, str> {
     Err("invalid TOML value '{raw}' at byte {pos}")
 }
 
-fn parse_value(mut c: Bytes::Cursor) -> !<Value, str> {
+mut fn parse_value(mut c: Bytes::Cursor) -> !<Value, str> {
     let mut ps = ParseState.{ frames: [], val_stack: [], key_stack: [] }
     let max_steps = 2 * (len(c.data) - Bytes::pos(ref c)) + 4
     recur 0..max_steps as step, ParseStep::WantValue as state {
@@ -295,7 +290,7 @@ where
         mut key_stack: []str,
     }
 
-    fn step_want_value() &up(mut c, mut ps) -> !<ParseStep, str> {
+    mut fn step_want_value() &up(mut c, mut ps) -> !<ParseStep, str> {
         skip_inline_ws(mut c)
         let pos = Bytes::pos(ref c)
         match Bytes::peek(ref c) {
@@ -340,7 +335,7 @@ where
         }
     }
 
-    fn finish_array(val_start: int) &up(mut ps) -> Value {
+    mut fn finish_array(val_start: int) &up(mut ps) -> Value {
         let n = len(ref ps.val_stack)
         if in(val_start, 0..=n) {
             let items = ps.val_stack[val_start..n]
@@ -351,7 +346,7 @@ where
         Value::Array(empty)
     }
 
-    fn finish_table(val_start: int, key_start: int) &up(mut ps) -> Value {
+    mut fn finish_table(val_start: int, key_start: int) &up(mut ps) -> Value {
         let nv = len(ref ps.val_stack)
         let nk = len(ref ps.key_stack)
         let frozen = {
@@ -372,7 +367,7 @@ where
         Value::Table(frozen)
     }
 
-    fn step_after_value(val: Value) &up(mut c, mut ps) -> !<ParseStep, str> {
+    mut fn step_after_value(val: Value) &up(mut c, mut ps) -> !<ParseStep, str> {
         let nf = len(ref ps.frames)
         if nf == 0 {
             return Err("unexpected TOML value")
@@ -414,7 +409,7 @@ where
     }
 }
 
-fn build_node_table(
+mut fn build_node_table(
     id: int,
     scalars: []ScalarEdge,
     children: []ChildEdge,
@@ -534,7 +529,9 @@ pub fn parse(text: str) @gc -> !<[str: Value], str> {
         }
         (node_count, scalars, children, arr_elems)
     where
-        fn walk_path(start: int, path: []str, count: int) &up(var node_count, mut children) -> int {
+        mut fn walk_path(start: int, path: []str, count: int)
+            &up(var node_count, mut children)
+            -> int {
             let limit = if count < len(path) { count } else { len(path) }
             recur 0..limit as i, start as cur {
                 let key = path[i]
@@ -631,7 +628,7 @@ pub fn get_str_array(ref tbl: [str: Value], key: str) @gc -> new ?[]str {
 }
 
 -- Helper extracting an array of TOML tables (`[[section]]`).
-pub fn get_table_array(ref tbl: [str: Value], key: str) @gc -> new(tbl) ?[][str: Value] {
+pub fn get_table_array(ref tbl: [str: Value], key: str) @gc -> new ?[][str: Value] {
     match tbl?[key] {
         Some(Value::Array(items)) -> {
             let mut out: [][str: Value] = []

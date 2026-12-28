@@ -75,7 +75,7 @@ struct CapturedBindings {
 
 #[derive(Clone, Eq, PartialEq)]
 pub(super) struct CallbackResult {
-    receiver: Datum,
+    pub(in crate::check) receiver: Datum,
     arguments: Vec<(usize, Mode, Datum)>,
     spans: Vec<Span>,
     site: Vec<InvocationSite>,

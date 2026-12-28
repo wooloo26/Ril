@@ -874,30 +874,44 @@ impl Analyzer<'_> {
         let all_returns_fresh = (!implicit || output.requires_new)
             && inner.return_values.iter().all(|value| value.requires_new);
         closure.result_fresh = (implicit || !inner.return_values.is_empty()) && all_returns_fresh;
-        if let Ty::Callable(sig) = self.ty(node.span).base_ty()
-            && sig.result_mode == Mode::New
-        {
-            if !all_returns_fresh {
+        if let Ty::Callable(sig) = self.ty(node.span).base_ty() {
+            let escapes_live_env = (implicit && output.contains_live_callable_environment())
+                || inner
+                    .return_values
+                    .iter()
+                    .any(Datum::contains_live_callable_environment);
+            if escapes_live_env && !sig.has_env() && !sig.open_state {
                 self.error(
-                    Code::E0546,
+                    Code::E0510,
                     node.span,
-                    "return does not have new qualification",
+                    "closure escapes a live closure environment and requires '&env'",
                 );
             }
-            if sig.return_contained.is_empty() {
-                let leaks_live = |datum: &Datum| {
-                    datum
-                        .members
-                        .values()
-                        .flat_map(Datum::origins)
-                        .any(|origin| !origin.new && origin.mode != Access::Immutable)
-                };
-                if (implicit && leaks_live(&output)) || inner.return_values.iter().any(leaks_live) {
+            if sig.result_mode == Mode::New {
+                if !all_returns_fresh {
                     self.error(
-                        Code::E0510,
+                        Code::E0546,
                         node.span,
-                        "anonymous '-> new' closure cannot return contained live 'ref' or '^mut' references without '-> new(...)'",
+                        "return does not have new qualification",
                     );
+                }
+                if sig.return_contained.is_empty() {
+                    let leaks_live = |datum: &Datum| {
+                        datum
+                            .members
+                            .values()
+                            .flat_map(Datum::origins)
+                            .any(|origin| !origin.new && origin.mode != Access::Immutable)
+                    };
+                    if (implicit && leaks_live(&output))
+                        || inner.return_values.iter().any(leaks_live)
+                    {
+                        self.error(
+                            Code::E0510,
+                            node.span,
+                            "anonymous '-> new' closure cannot return contained live 'ref' or '^mut' references without '-> new(...)'",
+                        );
+                    }
                 }
             }
         }
@@ -975,7 +989,7 @@ impl Analyzer<'_> {
                     self.error(
                         Code::E0625,
                         node.span,
-                        "closure cannot capture a non-borrowable or reassignable must-consume value",
+                        "closure cannot capture a consume-only or reassignable must-consume value",
                     );
                 }
             }

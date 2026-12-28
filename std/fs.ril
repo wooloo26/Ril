@@ -253,7 +253,7 @@ pub fn walk(root: str, should_skip_dir: fn(str) @& -> bool) @Read @gc -> new !<[
 
 -- Must-consume linear handle owning a unique temporary directory on disk.
 -- Consume with `Fs::remove_temp_dir`, `Fs::cleanup_temp_dir` (safe in `defer`), or `Fs::keep_temp_dir`.
-pub linear type TempDir sub (str)
+pub linear type sub TempDir(str)
 
 -- Allocates a new unique temporary directory prefixed with `prefix` (`@io`).
 meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
@@ -368,7 +368,7 @@ pub type MemoryFs = .{
 }
 
 -- Constructs an in-memory `Fs::FileSystem` handler record initialized with `initial` files.
-pub fn memory_fs(initial: [str: bytes]) @gc -> new MemoryFs {
+pub fn memory_fs(initial: [str: bytes]) @gc &env -> new MemoryFs {
     let mut state = MemFsState.{ store: [:], symlinks: [:], modes: [:] }
     recur in(initial) as (k, v) {
         Map::insert(mut state.store, Path::normalize(k), v)
@@ -500,14 +500,14 @@ where
         }
     }
 
-    fn mem_write_bytes(p: str, data: bytes) &up(mut state) -> !<(), str> {
+    mut fn mem_write_bytes(p: str, data: bytes) &up(mut state) -> !<(), str> {
         let norm = Path::normalize(p)
         let _ = Map::remove(mut state.symlinks, norm)
         Map::insert(mut state.store, norm, data)
         Ok()
     }
 
-    fn mem_remove_file(p: str) &up(mut state) -> !<(), str> {
+    mut fn mem_remove_file(p: str) &up(mut state) -> !<(), str> {
         let norm = Path::normalize(p)
         let _ = Map::remove(mut state.modes, norm)
         match Map::remove(mut state.symlinks, norm) {
@@ -519,7 +519,7 @@ where
         }
     }
 
-    fn mem_remove_dir_all(p: str) &up(mut state) -> !<(), str> {
+    mut fn mem_remove_dir_all(p: str) &up(mut state) -> !<(), str> {
         let norm = Path::normalize(p)
         let prefix = dir_prefix(norm)
         let ks = Map::keys(ref state.store)
@@ -538,7 +538,7 @@ where
         Ok()
     }
 
-    fn mem_rename(src: str, dst: str) &up(mut state) -> !<(), str> {
+    mut fn mem_rename(src: str, dst: str) &up(mut state) -> !<(), str> {
         let norm_src = Path::normalize(src)
         let norm_dst = Path::normalize(dst)
         match Map::remove(mut state.symlinks, norm_src) {
@@ -565,7 +565,7 @@ where
         }
     }
 
-    fn mem_symlink(target: str, link: str) &up(mut state) -> !<(), str> {
+    mut fn mem_symlink(target: str, link: str) &up(mut state) -> !<(), str> {
         let norm = Path::normalize(link)
         if state.store?[norm] != None || state.symlinks?[norm] != None {
             return Err("already exists: {link}")
@@ -594,7 +594,7 @@ where
         Err("not found: {p}")
     }
 
-    fn mem_set_mode(p: str, mode |> U32) &up(mut state) -> !<(), str> {
+    mut fn mem_set_mode(p: str, mode |> U32) &up(mut state) -> !<(), str> {
         let resolved = resolve_mem_links(ref state.symlinks, p)?
         if state.store?[resolved] == None {
             return Err("not found: {p}")

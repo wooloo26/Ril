@@ -87,14 +87,14 @@ pub meta let STDERR_FD: int = 2
 
 -- Must-consume linear handle to a manually managed, non-GC bump arena.
 -- Release with `Sys::Arena::free` (typically via `defer Sys::Arena::free(arena)`).
-meta(Meta::ThreadLocal)
-pub linear type Region pkg (I64)
+meta(Meta::ThreadPinned)
+pub linear type pkg Region(I64)
 
 -- Scoped linear token representing the parent allocation region passed into
 -- `Sys::Arena::{fixed, frame, scoped}` for dual-arena allocation switching via
 -- `Sys::Arena::in_region`.
-meta(Meta::ThreadLocal)
-pub linear type RegionToken pkg (I64)
+meta(Meta::ThreadPinned)
+pub linear type pkg RegionToken(I64)
 
 -- Terminates the process immediately with exit status `code` without touching the GC runtime.
 meta(Platform::Targets::(Platform::NATIVE_SYS_TARGETS))
@@ -205,14 +205,14 @@ pub sub Buf {
 
     -- Splits `buf` into two disjoint mutable `Sys::Buffer<T>` views `[0..mid)` and `[mid..len)`
     -- for the duration of `body` (supports both scalar and AoS flat-record buffers).
-    pub fn split_mut<T, R, @E>(
+    pub mut fn split_mut<T, R, @E>(
         mut buf: Super::Buffer<T>,
         mid |> WithinLen<buf>,
         body: linear fn(
             mut Super::Buffer<T> |> LenEq<mid>,
             mut Super::Buffer<T> |> LenEq<Len<buf> - mid>,
         ) @E @no(ctl) &.. -> via R,
-    ) @E @no(ctl) -> via R
+    ) @E @no(ctl) -> via(body) R
     where -> Len<buf> == Len<Pre<buf>>
 
     -- Consumes and frees `buf`, returning its backing memory to the host allocator.
@@ -222,7 +222,7 @@ pub sub Buf {
     }
 
     -- Writes `val` to element `idx` of `buf`. Returns `true` if `idx` was in bounds.
-    pub fn set<T>(mut buf: Super::Buffer<T>, idx |> Super::U62, val: T) -> bool
+    pub mut fn set<T>(mut buf: Super::Buffer<T>, idx |> Super::U62, val: T) -> bool
     where -> Len<buf> == Len<Pre<buf>> {
         if idx >= len(ref buf) {
             return false
@@ -232,14 +232,13 @@ pub sub Buf {
     }
 
     -- Overwrites every element of `buf` with `val`.
-    pub fn fill<T>(mut buf: Super::Buffer<T>, val: T) -> ()
-    where -> Len<buf> == Len<Pre<buf>> {
+    pub mut fn fill<T>(mut buf: Super::Buffer<T>, val: T) -> () where -> Len<buf> == Len<Pre<buf>> {
         raw_fill(buf._, val)
     }
 
     -- Copies `count` elements from `src[src_off..]` into `dst[dst_off..]`.
     -- Returns `false` without mutating `dst` if either range is out of bounds.
-    pub fn copy_from<T>(
+    pub mut fn copy_from<T>(
         mut dst: Super::Buffer<T>,
         dst_off |> Super::U62,
         ref src: Super::Buffer<T>,
@@ -252,7 +251,7 @@ pub sub Buf {
 
     -- Moves `count` elements within `buf` from `src_off` to `dst_off`, handling overlapping ranges.
     -- Returns `false` without mutating `buf` if either range is out of bounds.
-    pub fn copy_within<T>(
+    pub mut fn copy_within<T>(
         mut buf: Super::Buffer<T>,
         src_off |> Super::U62,
         dst_off |> Super::U62,
@@ -270,7 +269,7 @@ pub sub Buf {
 
     -- Resizes `buf` in place to `new_len` elements, filling any newly grown tail with `fill_val`.
     -- Returns `false` leaving `buf` unchanged if the host allocator fails.
-    pub fn resize<T>(
+    pub mut fn resize<T>(
         mut buf: Super::Buffer<T>,
         new_len |> Super::U62,
         fill_val: T,
@@ -279,7 +278,7 @@ pub sub Buf {
     }
 }
 
-fn write_inner<T |> Meta::FlatTarget>(
+mut fn write_inner<T |> Meta::FlatTarget>(
     val: T,
     mut dst: [k]U8,
     off |> U62,
@@ -373,8 +372,7 @@ where -> Len<dst> == Len<Pre<dst>> {
                 Meta::align_of(<Elem>))
             let n = len(val)
             if stride > 0 && off <= total {
-                recur 0..n as i, off as cur
-                where 0 <= cur && cur <= total {
+                recur 0..n as i, off as cur where 0 <= cur && cur <= total {
                     -- lint: allow(may_abort) -- bounded by finite compile-time type nesting depth
                     -- lint: allow(may_diverge) -- bounded by finite compile-time type nesting depth
                     write_inner<Elem>(val[i], mut dst, cur)
@@ -394,7 +392,7 @@ where -> Len<dst> == Len<Pre<dst>> {
 -- layout order (respecting `Sys::Layout`), deterministically zero-initializing every padding
 -- byte before writing fields.
 -- Returns `Ok(size)` on success, or `Err(FmtErr::BufferTooSmall)` if `dst` is too small.
-pub fn write_bytes<T |> Meta::FlatTarget>(
+pub mut fn write_bytes<T |> Meta::FlatTarget>(
     val: T,
     mut dst: [n]U8,
     off |> U62,
@@ -466,7 +464,7 @@ pub sub Arena {
     -- Exclusively locks `backing`, discharges `gc`/`alloc`/OOM without touching the OS
     -- allocator, and returns `Err(AllocErr::OutOfMemory)` after LIFO `defer` unwind on OOM.
     -- lint: allow(explicit_forbid_alloc_gc) -- discharges inner gc/alloc into fixed caller buffer
-    pub fn fixed<T, @E>(
+    pub mut fn fixed<T, @E>(
         mut backing: [n]U8,
         action: linear fn(ref Super::RegionToken) @E @no(ctl) &.. -> via T,
     ) @E @no(alloc, ctl) -> new !<T, Super::AllocErr>
@@ -476,7 +474,7 @@ pub sub Arena {
     -- Discharges `gc`/OOM, rewinds `arena` in `O(1)` (freeing overflow chunks) on exit or
     -- unwind, and returns `Err(AllocErr::OutOfMemory)` on allocation failure.
     -- lint: allow(explicit_forbid_alloc_gc) -- discharges inner gc into reusable bump arena
-    pub fn frame<T, @E>(
+    pub mut fn frame<T, @E>(
         mut arena: Super::Region,
         action: linear fn(ref Super::RegionToken) @E @no(ctl) &.. -> via T,
     ) @E @alloc @no(gc, ctl) -> new !<T, Super::AllocErr>
@@ -495,7 +493,7 @@ pub sub Arena {
     pub fn in_region<T, @E>(
         ref token: Super::RegionToken,
         action: linear fn() @E @no(ctl) &.. -> via T,
-    ) @E @no(ctl) -> via T
+    ) @E @no(ctl) -> via(action) T
 }
 
 -- Pure fixed-width wrapping, saturating, rotation, bit-reversal, bitfield, and bit-counting operations.
@@ -751,21 +749,21 @@ pub sub Endian {
     }
 
     -- Writes a big-endian `U16` into `buf[off..off + 2]`.
-    pub fn write_u16_be(mut buf: [n]U8, off |> 0..=(Len<buf> - 2), val |> U16) -> ()
+    pub mut fn write_u16_be(mut buf: [n]U8, off |> 0..=(Len<buf> - 2), val |> U16) -> ()
     where -> Len<buf> == Len<Pre<buf>> {
         buf[off] = (val >> 8) & 0xFF
         buf[off + 1] = val & 0xFF
     }
 
     -- Writes a little-endian `U16` into `buf[off..off + 2]`.
-    pub fn write_u16_le(mut buf: [n]U8, off |> 0..=(Len<buf> - 2), val |> U16) -> ()
+    pub mut fn write_u16_le(mut buf: [n]U8, off |> 0..=(Len<buf> - 2), val |> U16) -> ()
     where -> Len<buf> == Len<Pre<buf>> {
         buf[off] = val & 0xFF
         buf[off + 1] = (val >> 8) & 0xFF
     }
 
     -- Writes a big-endian `U32` into `buf[off..off + 4]`.
-    pub fn write_u32_be(mut buf: [n]U8, off |> 0..=(Len<buf> - 4), val |> U32) -> ()
+    pub mut fn write_u32_be(mut buf: [n]U8, off |> 0..=(Len<buf> - 4), val |> U32) -> ()
     where -> Len<buf> == Len<Pre<buf>> {
         buf[off] = (val >> 24) & 0xFF
         buf[off + 1] = (val >> 16) & 0xFF
@@ -774,7 +772,7 @@ pub sub Endian {
     }
 
     -- Writes a little-endian `U32` into `buf[off..off + 4]`.
-    pub fn write_u32_le(mut buf: [n]U8, off |> 0..=(Len<buf> - 4), val |> U32) -> ()
+    pub mut fn write_u32_le(mut buf: [n]U8, off |> 0..=(Len<buf> - 4), val |> U32) -> ()
     where -> Len<buf> == Len<Pre<buf>> {
         buf[off] = val & 0xFF
         buf[off + 1] = (val >> 8) & 0xFF
@@ -783,7 +781,7 @@ pub sub Endian {
     }
 
     -- Writes a big-endian `U64` into `buf[off..off + 8]`.
-    pub fn write_u64_be(mut buf: [n]U8, off |> 0..=(Len<buf> - 8), val |> U64) -> ()
+    pub mut fn write_u64_be(mut buf: [n]U8, off |> 0..=(Len<buf> - 8), val |> U64) -> ()
     where -> Len<buf> == Len<Pre<buf>> {
         buf[off] = (val >> 56) & 0xFF
         buf[off + 1] = (val >> 48) & 0xFF
@@ -796,7 +794,7 @@ pub sub Endian {
     }
 
     -- Writes a little-endian `U64` into `buf[off..off + 8]`.
-    pub fn write_u64_le(mut buf: [n]U8, off |> 0..=(Len<buf> - 8), val |> U64) -> ()
+    pub mut fn write_u64_le(mut buf: [n]U8, off |> 0..=(Len<buf> - 8), val |> U64) -> ()
     where -> Len<buf> == Len<Pre<buf>> {
         buf[off] = val & 0xFF
         buf[off + 1] = (val >> 8) & 0xFF
@@ -829,25 +827,25 @@ pub sub Endian {
     }
 
     -- Writes a big-endian IEEE-754 `f32` into `buf[off..off + 4]`.
-    pub fn write_f32_be(mut buf: [n]U8, off |> 0..=(Len<buf> - 4), val: f32) -> ()
+    pub mut fn write_f32_be(mut buf: [n]U8, off |> 0..=(Len<buf> - 4), val: f32) -> ()
     where -> Len<buf> == Len<Pre<buf>> {
         write_u32_be(mut buf, off, Numeric::f32_to_bits(val))
     }
 
     -- Writes a little-endian IEEE-754 `f32` into `buf[off..off + 4]`.
-    pub fn write_f32_le(mut buf: [n]U8, off |> 0..=(Len<buf> - 4), val: f32) -> ()
+    pub mut fn write_f32_le(mut buf: [n]U8, off |> 0..=(Len<buf> - 4), val: f32) -> ()
     where -> Len<buf> == Len<Pre<buf>> {
         write_u32_le(mut buf, off, Numeric::f32_to_bits(val))
     }
 
     -- Writes a big-endian IEEE-754 `f64` into `buf[off..off + 8]`.
-    pub fn write_f64_be(mut buf: [n]U8, off |> 0..=(Len<buf> - 8), val: f64) -> ()
+    pub mut fn write_f64_be(mut buf: [n]U8, off |> 0..=(Len<buf> - 8), val: f64) -> ()
     where -> Len<buf> == Len<Pre<buf>> {
         write_u64_be(mut buf, off, Numeric::f64_to_bits(val))
     }
 
     -- Writes a little-endian IEEE-754 `f64` into `buf[off..off + 8]`.
-    pub fn write_f64_le(mut buf: [n]U8, off |> 0..=(Len<buf> - 8), val: f64) -> ()
+    pub mut fn write_f64_le(mut buf: [n]U8, off |> 0..=(Len<buf> - 8), val: f64) -> ()
     where -> Len<buf> == Len<Pre<buf>> {
         write_u64_le(mut buf, off, Numeric::f64_to_bits(val))
     }
@@ -888,7 +886,7 @@ pub sub Fmt {
 
     -- Formats `x` in base 10 into `dst[0..count]` and returns `Ok(count)`,
     -- or `Err(FmtErr::BufferTooSmall)` if `dst` does not have enough capacity.
-    pub fn write_u32(
+    pub mut fn write_u32(
         mut dst: [n]U8,
         x |> U32,
     ) -> !<Super::U62, Super::FmtErr>
@@ -924,7 +922,7 @@ pub sub Fmt {
 
     -- Formats 64-bit unsigned `x` in base 10 into `dst[0..count]` and returns `Ok(count)`,
     -- or `Err(FmtErr::BufferTooSmall)` if `dst` does not have enough capacity.
-    pub fn write_u64(
+    pub mut fn write_u64(
         mut dst: [n]U8,
         x |> U64,
     ) -> !<Super::U62, Super::FmtErr>
@@ -1039,13 +1037,13 @@ pub sub Io {
 
     -- Linear opened OS file descriptor handle (for opened files, sockets, or devices — never stdio).
     -- Must be closed with `Sys::Io::close` (typically via `defer Sys::Io::close(fd)`).
-    pub linear type Fd sub (I32)
+    pub linear type sub Fd(I32)
 
     -- Linear zero-alloc memory-mapped region handle (e.g., V4L2/device ring buffers).
     -- Unmap via `Sys::Io::munmap` (typically via `defer Sys::Io::munmap(m)`).
     -- Reads and writes go through explicit `@io` `mmap_read_into`/`mmap_write_from` primitives
     -- so DMA/device writes never violate `let` deep immutability.
-    pub linear type Mmap sub (I64)
+    pub linear type sub Mmap(I64)
 
     -- Open flag: read-only access.
     pub meta let O_RDONLY: int = 0
@@ -1093,7 +1091,7 @@ pub sub Io {
     fn raw_mmap_fd(fd |> I32, offset |> U64, len |> Positive, writable: bool) @io -> I64
     fn raw_munmap(id |> I64) @io -> I32
     fn raw_mmap_len(id |> I64) -> Super::U62
-    fn raw_mmap_write_from(
+    mut fn raw_mmap_write_from(
         mut m: Mmap,
         off |> Super::U62,
         ref src: []U8,
@@ -1167,7 +1165,7 @@ pub sub Io {
         if raw >= 0 { Ok(raw) } else { Err(decode_io_err(raw)) }
     }
 
-    fn raw_read_bytes(
+    mut fn raw_read_bytes(
         fd |> I32,
         mut buf: [n]U8,
         off |> Super::U62,
@@ -1176,7 +1174,7 @@ pub sub Io {
     where -> Len<buf> == Len<Pre<buf>>
     -- Reads up to `count` bytes from an opened `Fd` into `buf[off..]`.
     -- Returns the number of bytes read (`Ok(0)` on EOF) or a structured `Sys::IoErr`.
-    pub fn read_fd(
+    pub mut fn read_fd(
         ref fd: Fd,
         mut buf: [n]U8,
         off |> Super::U62,
@@ -1201,12 +1199,12 @@ pub sub Io {
         if raw >= 0 { Ok() } else { Err(decode_io_err(raw)) }
     }
 
-    fn raw_fd_poll_many(mut fds: []PollFd, timeout_ms |> I32) @io -> I32
+    mut fn raw_fd_poll_many(mut fds: []PollFd, timeout_ms |> I32) @io -> I32
     where -> Len<fds> == Len<Pre<fds>>
     -- Synchronously polls a slice of `PollFd` entries for up to `timeout_ms` ms
     -- (`0` = immediate check, `-1` = wait indefinitely), updating each entry's `revents` in place
     -- and returning the count of ready descriptors. Works under `@no(gc)`.
-    pub fn poll_fds(mut fds: []PollFd, timeout_ms |> I32) @io -> !<U32, Super::IoErr>
+    pub mut fn poll_fds(mut fds: []PollFd, timeout_ms |> I32) @io -> !<U32, Super::IoErr>
     where -> Len<fds> == Len<Pre<fds>> {
         let raw = raw_fd_poll_many(mut fds, timeout_ms)
         if raw >= 0 { Ok(raw) } else { Err(decode_io_err(raw)) }
@@ -1230,11 +1228,11 @@ pub sub Io {
         if raw >= 0 { Ok() } else { Err(decode_io_err(raw)) }
     }
 
-    fn raw_fd_ioctl_bytes(fd |> I32, request |> U64, mut buf: [n]U8) @io -> I32
+    mut fn raw_fd_ioctl_bytes(fd |> I32, request |> U64, mut buf: [n]U8) @io -> I32
     where -> Len<buf> == Len<Pre<buf>>
     -- Performs a structured-buffer `ioctl(fd, request, buf_ptr)` call on `fd`, allowing the kernel
     -- driver (e.g., `termios`, `V4L2`, `SPI`, `I2C`) to read and mutate `mut buf` in place.
-    pub fn ioctl_bytes(
+    pub mut fn ioctl_bytes(
         ref fd: Fd,
         request |> U64,
         mut buf: [n]U8,
@@ -1271,7 +1269,7 @@ pub sub Io {
         raw_mmap_len(m._)
     }
 
-    fn raw_mmap_read_into(
+    mut fn raw_mmap_read_into(
         id |> I64,
         off |> Super::U62,
         mut dst: [n]U8,
@@ -1279,7 +1277,7 @@ pub sub Io {
     ) @io -> int |> -2147483648..=4611686018427387903
     where -> Len<dst> == Len<Pre<dst>>
     -- Copies `count` volatile bytes from `m[off..]` into `dst[0..count]`.
-    pub fn mmap_read_into(
+    pub mut fn mmap_read_into(
         ref m: Mmap,
         off |> Super::U62,
         mut dst: [n]U8,
@@ -1292,7 +1290,7 @@ pub sub Io {
 
     -- Copies `count` volatile bytes from `src[0..count]` into writable mapping `m[off..]`.
     -- Returns `Err(IoErr::PermissionDenied)` if `m` was mapped read-only.
-    pub fn mmap_write_from(
+    pub mut fn mmap_write_from(
         mut m: Mmap,
         off |> Super::U62,
         ref src: []U8,
@@ -1315,7 +1313,7 @@ pub sub Io {
 
     -- Reads up to `count` bytes from raw fd `fd` (`0` = stdin) into `buf[off..]`.
     -- Returns the number of bytes read (`>= 0`, `0` on EOF) or a negative OS error code.
-    pub fn read_bytes(
+    pub mut fn read_bytes(
         fd |> I32,
         mut buf: [n]U8,
         off |> Super::U62,
@@ -1331,11 +1329,9 @@ pub sub Io {
 pub sub Random {
     use std/prim::(Err, I32, Len, Ok, Pre, U8)
 
-    fn raw_fill(mut dst: [n]U8) @io -> I32
-    where -> Len<dst> == Len<Pre<dst>>
+    mut fn raw_fill(mut dst: [n]U8) @io -> I32 where -> Len<dst> == Len<Pre<dst>>
     -- Fills every byte of `dst` with cryptographically secure random bytes from the host OS.
-    pub fn fill(mut dst: [n]U8) @io -> !<(), Super::IoErr>
-    where -> Len<dst> == Len<Pre<dst>> {
+    pub mut fn fill(mut dst: [n]U8) @io -> !<(), Super::IoErr> where -> Len<dst> == Len<Pre<dst>> {
         let raw = raw_fill(mut dst)
         if raw >= 0 { Ok() } else { Err(Super::Io::decode_io_err(raw)) }
     }
@@ -1373,7 +1369,7 @@ pub sub Atomic {
     -- Must-consume portable width-specialized hardware atomic memory cell handle.
     -- Free heap-allocated cells with `Sys::Atomic::free` (typically via `defer`).
     -- Immortal `.bss` cells created by `static_cell` are `ref`-only and cannot be freed.
-    pub linear type Cell<T> pkg (I64)
+    pub linear type pkg Cell<T>(I64)
 
     meta fn load_order_code(o: Order) -> 0..=4 {
         match o {
@@ -1442,7 +1438,7 @@ pub sub Atomic {
     pub fn scoped<T |> AtomicTarget, R, @E>(
         init: T,
         action: linear fn(ref Cell<T>) @E @no(ctl) &.. -> via R,
-    ) @E @no(ctl) -> via R
+    ) @E @no(ctl) -> via(action) R
 
     -- Allocates a must-consume heap-backed `Cell<T>` initialized to `init`.
     pub fn create<T |> AtomicTarget>(init: T)
@@ -1564,10 +1560,10 @@ pub sub Static {
 
     -- Handle to a statically allocated `.bss` critical-section cell holding a flat value `T`.
     meta(Meta::Owns<T>)
-    pub type CriticalCell<T> pkg (I64)
+    pub type pkg CriticalCell<T>(I64)
 
     -- Handle to a statically allocated `.bss` IRQ-safe byte ring buffer.
-    pub type IrqRing pkg (I64)
+    pub type pkg IrqRing(I64)
 
     -- Declares a `.bss` static critical-section cell initialized to compile-time constant `init`.
     meta(Meta::StaticInit)
@@ -1583,7 +1579,7 @@ pub sub Static {
     pub fn lock<T |> Meta::FlatRecord, R, @E>(
         cell: CriticalCell<T>,
         body: linear fn(mut T) @E @no(Eff::Suspend, panic) &.. -> via R,
-    ) @Sync @E @no(Eff::Suspend) -> via R
+    ) @Sync @E @no(Eff::Suspend) -> via(body) R
 
     -- Atomically snapshots the value stored in `cell` inside a critical section.
     pub fn get<T |> Meta::FlatTarget>(cell: CriticalCell<T>) @Sync @no(Eff::Suspend) -> T

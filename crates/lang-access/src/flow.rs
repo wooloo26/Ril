@@ -271,6 +271,9 @@ pub(super) struct Origin {
     // A functional update retains the source for opaque projections. Its
     // materialized members describe the copied graph independently.
     pub detached_snapshot: bool,
+    // Destructive extraction from a container member axis (`Array::pop`, `Map::remove`, etc.)
+    // detaches exclusive `mut` elements into fresh `new` authority on instantiation.
+    pub detached_member: bool,
     pub return_allocation: Option<AllocationIdentity>,
     pub reception: Vec<Reception>,
     pub new: bool,

@@ -584,7 +584,8 @@ impl Checker<'_> {
                             .bindings
                             .iter()
                             .any(|(_, path)| !path.segments.is_empty()),
-                        lang_syntax::syntax::StateKind::NoUp => false,
+                        lang_syntax::syntax::StateKind::NoUp
+                        | lang_syntax::syntax::StateKind::Env => false,
                     };
                     if invalid {
                         self.error(

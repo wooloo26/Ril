@@ -16,8 +16,7 @@ type FeWide = -140737488355328..=140737488355328
 
 fn crc16_byte(crc |> U16, b |> U8) -> U16 {
     let x0 = crc ^ (b << 8)
-    recur 0..8 as bit, x0 as c
-    where 0 <= c && c <= 0xFFFF {
+    recur 0..8 as bit, x0 as c where 0 <= c && c <= 0xFFFF {
         let shifted = (c & 0x7FFF) << 1
         let c1 = if (c & 0x8000) != 0 { shifted ^ 0x1021 } else { shifted }
         recur(bit + 1, c1)
@@ -30,8 +29,7 @@ fn crc16_byte(crc |> U16, b |> U8) -> U16 {
 -- Suitable for framing/UART integrity checks (`crc16_ccitt(bytes"123456789") == 0x29B1`).
 pub fn crc16_ccitt(ref data: []U8, init |> U16 = 0xFFFF) -> U16 {
     let n = len(ref data)
-    recur 0..n as i, init as crc
-    where 0 <= crc && crc <= 0xFFFF {
+    recur 0..n as i, init as crc where 0 <= crc && crc <= 0xFFFF {
         recur(i + 1, crc16_byte(crc, data[i]))
     } else {
         crc
@@ -40,8 +38,7 @@ pub fn crc16_ccitt(ref data: []U8, init |> U16 = 0xFFFF) -> U16 {
 
 fn crc32_byte(crc |> U32, b |> U8) -> U32 {
     let x0 = crc ^ b
-    recur 0..8 as bit, x0 as c
-    where 0 <= c && c <= 0xFFFFFFFF {
+    recur 0..8 as bit, x0 as c where 0 <= c && c <= 0xFFFFFFFF {
         let c1 = if (c & 1) != 0 { (c >> 1) ^ 0xEDB88320 } else { c >> 1 }
         recur(bit + 1, c1)
     } else {
@@ -54,8 +51,7 @@ fn crc32_byte(crc |> U32, b |> U8) -> U32 {
 pub fn crc32(ref data: []U8, init |> U32 = 0) -> U32 {
     let n = len(ref data)
     let seed = init ^ 0xFFFFFFFF
-    recur 0..n as i, seed as crc
-    where 0 <= crc && crc <= 0xFFFFFFFF {
+    recur 0..n as i, seed as crc where 0 <= crc && crc <= 0xFFFFFFFF {
         recur(i + 1, crc32_byte(crc, data[i]))
     } else {
         crc ^ 0xFFFFFFFF
@@ -68,8 +64,7 @@ pub fn constant_time_eq(ref a: []U8, ref b: []U8) -> bool {
     if n != len(ref b) {
         return false
     }
-    let diff = recur 0..n as i, 0 as acc
-    where 0 <= acc && acc <= 255 {
+    let diff = recur 0..n as i, 0 as acc where 0 <= acc && acc <= 255 {
         recur(i + 1, acc | (a[i] ^ b[i]))
     } else {
         acc
@@ -164,7 +159,7 @@ fn sha256_k(idx |> 0..64) -> U32 {
     }
 }
 
-fn sha256_compress(mut h: [8]U32, ref block: [64]U8) -> () {
+mut fn sha256_compress(mut h: [8]U32, ref block: [64]U8) -> () {
     let mut w: [64]U32 = [in(0..64) as _ -> 0]
     recur in(0..16) as i {
         let off = i * 4
@@ -209,10 +204,9 @@ fn sha256_compress(mut h: [8]U32, ref block: [64]U8) -> () {
     }
 }
 
-fn sha256_absorb(ref data: []U8, mut h: [8]U32, mut block: [64]U8) -> 0..64 {
+mut fn sha256_absorb(ref data: []U8, mut h: [8]U32, mut block: [64]U8) -> 0..64 {
     let n = len(ref data)
-    recur 0..n as i, 0 as pos
-    where 0 <= pos && pos < 64 {
+    recur 0..n as i, 0 as pos where 0 <= pos && pos < 64 {
         block[pos] = data[i]
         let next_pos = pos + 1
         if next_pos == 64 {
@@ -226,7 +220,7 @@ fn sha256_absorb(ref data: []U8, mut h: [8]U32, mut block: [64]U8) -> 0..64 {
 }
 
 -- Computes the 32-byte SHA-256 digest of `data` directly into `out[0..32]` with zero GC allocation.
-pub fn sha256_into(
+pub mut fn sha256_into(
     ref data: []U8,
     mut out: [m]U8,
 ) -> ()
@@ -375,7 +369,7 @@ fn sha512_k(idx |> 0..80) -> U64 {
     }
 }
 
-fn sha512_compress(mut h: [8]U64, ref block: [128]U8) -> () {
+mut fn sha512_compress(mut h: [8]U64, ref block: [128]U8) -> () {
     let mut w: [80]U64 = [in(0..80) as _ -> 0]
     recur in(0..16) as i {
         w[i] = read_u64_be(ref block, i * 8)
@@ -429,7 +423,7 @@ fn sha512_compress(mut h: [8]U64, ref block: [128]U8) -> () {
 }
 
 -- Streams `sig[0..32] || pubkey[0..32] || msg` into SHA-512 with zero heap allocation.
-fn sha512_ed25519_hash(
+mut fn sha512_ed25519_hash(
     ref sig: [64]U8,
     ref pubkey: [32]U8,
     ref msg: []U8,
@@ -453,8 +447,7 @@ fn sha512_ed25519_hash(
         block[32 + i] = pubkey[i]
     }
     let n = len(ref msg)
-    let rem = recur 0..n as i, 64 as pos
-    where 0 <= pos && pos < 128 {
+    let rem = recur 0..n as i, 64 as pos where 0 <= pos && pos < 128 {
         block[pos] = msg[i]
         let next_pos = pos + 1
         if next_pos == 128 {
@@ -536,36 +529,36 @@ fn floor_div_16(v |> FeLimb) -> -65536..=65536 {
     (shifted / 16) - 65536
 }
 
-fn fe_zero(mut o: [16]FeLimb) -> () {
+mut fn fe_zero(mut o: [16]FeLimb) -> () {
     recur in(0..16) as i {
         o[i] = 0
     }
 }
 
-fn fe_one(mut o: [16]FeLimb) -> () {
+mut fn fe_one(mut o: [16]FeLimb) -> () {
     fe_zero(mut o)
     o[0] = 1
 }
 
-fn fe_copy(mut o: [16]FeLimb, ref a: [16]FeLimb) -> () {
+mut fn fe_copy(mut o: [16]FeLimb, ref a: [16]FeLimb) -> () {
     recur in(0..16) as i {
         o[i] = a[i]
     }
 }
 
-fn fe_add(mut o: [16]FeLimb, ref a: [16]FeLimb, ref b: [16]FeLimb) -> () {
+mut fn fe_add(mut o: [16]FeLimb, ref a: [16]FeLimb, ref b: [16]FeLimb) -> () {
     recur in(0..16) as i {
         o[i] = fe_clamp(a[i] + b[i])
     }
 }
 
-fn fe_sub(mut o: [16]FeLimb, ref a: [16]FeLimb, ref b: [16]FeLimb) -> () {
+mut fn fe_sub(mut o: [16]FeLimb, ref a: [16]FeLimb, ref b: [16]FeLimb) -> () {
     recur in(0..16) as i {
         o[i] = fe_clamp(a[i] - b[i])
     }
 }
 
-fn fe_carry_wide(mut o: [16]FeWide) -> () {
+mut fn fe_carry_wide(mut o: [16]FeWide) -> () {
     recur in(0..16) as i {
         let oi = o[i]
         let v = fe_wide_clamp(oi + 65536)
@@ -582,7 +575,7 @@ fn fe_carry_wide(mut o: [16]FeWide) -> () {
     }
 }
 
-fn fe_carry(mut o: [16]FeLimb) -> () {
+mut fn fe_carry(mut o: [16]FeLimb) -> () {
     recur in(0..16) as i {
         let oi = o[i]
         let v = oi + 65536
@@ -599,7 +592,7 @@ fn fe_carry(mut o: [16]FeLimb) -> () {
     }
 }
 
-fn fe_mul(mut o: [16]FeLimb, ref a: [16]FeLimb, ref b: [16]FeLimb) -> () {
+mut fn fe_mul(mut o: [16]FeLimb, ref a: [16]FeLimb, ref b: [16]FeLimb) -> () {
     let mut t: [31]FeWide = [in(0..31) as _ -> 0]
     recur in(0..16) as i {
         let ai = a[i]
@@ -618,7 +611,7 @@ fn fe_mul(mut o: [16]FeLimb, ref a: [16]FeLimb, ref b: [16]FeLimb) -> () {
     }
 }
 
-fn fe_inv(mut o: [16]FeLimb, ref i_val: [16]FeLimb) -> () {
+mut fn fe_inv(mut o: [16]FeLimb, ref i_val: [16]FeLimb) -> () {
     let mut c: [16]FeLimb = [in(0..16) as k -> i_val[k]]
     let mut tmp: [16]FeLimb = [in(0..16) as _ -> 0]
     recur in(0..254) as step {
@@ -633,7 +626,7 @@ fn fe_inv(mut o: [16]FeLimb, ref i_val: [16]FeLimb) -> () {
     fe_copy(mut o, ref c)
 }
 
-fn fe_pow2523(mut o: [16]FeLimb, ref i_val: [16]FeLimb) -> () {
+mut fn fe_pow2523(mut o: [16]FeLimb, ref i_val: [16]FeLimb) -> () {
     let mut c: [16]FeLimb = [in(0..16) as k -> i_val[k]]
     let mut tmp: [16]FeLimb = [in(0..16) as _ -> 0]
     recur in(0..251) as step {
@@ -648,7 +641,7 @@ fn fe_pow2523(mut o: [16]FeLimb, ref i_val: [16]FeLimb) -> () {
     fe_copy(mut o, ref c)
 }
 
-fn fe_cswap(mut p: [16]FeLimb, mut q: [16]FeLimb, b |> 0..=1) -> () {
+mut fn fe_cswap(mut p: [16]FeLimb, mut q: [16]FeLimb, b |> 0..=1) -> () {
     if b == 1 {
         recur in(0..16) as i {
             let t = p[i]
@@ -658,7 +651,7 @@ fn fe_cswap(mut p: [16]FeLimb, mut q: [16]FeLimb, b |> 0..=1) -> () {
     }
 }
 
-fn fe_pack(mut o: [32]U8, ref n: [16]FeLimb) -> () {
+mut fn fe_pack(mut o: [32]U8, ref n: [16]FeLimb) -> () {
     let mut t: [16]FeLimb = [in(0..16) as i -> n[i]]
     let mut m: [16]FeLimb = [in(0..16) as _ -> 0]
     fe_carry(mut t)
@@ -702,7 +695,7 @@ fn fe_par(ref a: [16]FeLimb) -> 0..=1 {
     d[0] & 1
 }
 
-fn fe_unpack(mut o: [16]FeLimb, ref n: [32]U8) -> () {
+mut fn fe_unpack(mut o: [16]FeLimb, ref n: [32]U8) -> () {
     recur in(0..15) as i {
         o[i] = n[2 * i] + (n[2 * i + 1] << 8)
     }
@@ -711,7 +704,7 @@ fn fe_unpack(mut o: [16]FeLimb, ref n: [32]U8) -> () {
     o[15] = lo15 + (hi15 << 8)
 }
 
-fn fe_const_d(mut o: [16]FeLimb) -> () {
+mut fn fe_const_d(mut o: [16]FeLimb) -> () {
     o[0] = 0x78a3
     o[1] = 0x1359
     o[2] = 0x4dca
@@ -730,7 +723,7 @@ fn fe_const_d(mut o: [16]FeLimb) -> () {
     o[15] = 0x5203
 }
 
-fn fe_const_d2(mut o: [16]FeLimb) -> () {
+mut fn fe_const_d2(mut o: [16]FeLimb) -> () {
     o[0] = 0xf159
     o[1] = 0x26b2
     o[2] = 0x9b94
@@ -749,7 +742,7 @@ fn fe_const_d2(mut o: [16]FeLimb) -> () {
     o[15] = 0x2406
 }
 
-fn fe_const_sqrt_m1(mut o: [16]FeLimb) -> () {
+mut fn fe_const_sqrt_m1(mut o: [16]FeLimb) -> () {
     o[0] = 0xa0b0
     o[1] = 0x4a0e
     o[2] = 0x1b27
@@ -768,7 +761,7 @@ fn fe_const_sqrt_m1(mut o: [16]FeLimb) -> () {
     o[15] = 0x2b83
 }
 
-fn fe_const_bx(mut o: [16]FeLimb) -> () {
+mut fn fe_const_bx(mut o: [16]FeLimb) -> () {
     o[0] = 0xd51a
     o[1] = 0x8f25
     o[2] = 0x2d60
@@ -787,7 +780,7 @@ fn fe_const_bx(mut o: [16]FeLimb) -> () {
     o[15] = 0x2169
 }
 
-fn fe_const_by(mut o: [16]FeLimb) -> () {
+mut fn fe_const_by(mut o: [16]FeLimb) -> () {
     o[0] = 0x6658
     recur in(1..16) as i {
         o[i] = 0x6666
@@ -796,21 +789,21 @@ fn fe_const_by(mut o: [16]FeLimb) -> () {
 
 -- Extended Edwards point `(X, Y, Z, T)` packed into a flat `[64]FeLimb`:
 -- `0..16 = X`, `16..32 = Y`, `32..48 = Z`, `48..64 = T`.
-fn pt_get_fe(ref pt: [64]FeLimb, slot |> 0..4, mut out: [16]FeLimb) -> () {
+mut fn pt_get_fe(ref pt: [64]FeLimb, slot |> 0..4, mut out: [16]FeLimb) -> () {
     let base = slot * 16
     recur in(0..16) as i {
         out[i] = pt[base + i]
     }
 }
 
-fn pt_set_fe(mut pt: [64]FeLimb, slot |> 0..4, ref src: [16]FeLimb) -> () {
+mut fn pt_set_fe(mut pt: [64]FeLimb, slot |> 0..4, ref src: [16]FeLimb) -> () {
     let base = slot * 16
     recur in(0..16) as i {
         pt[base + i] = src[i]
     }
 }
 
-fn pt_set_neutral(mut pt: [64]FeLimb) -> () {
+mut fn pt_set_neutral(mut pt: [64]FeLimb) -> () {
     recur in(0..64) as i {
         pt[i] = 0
     }
@@ -818,7 +811,7 @@ fn pt_set_neutral(mut pt: [64]FeLimb) -> () {
     pt[32] = 1
 }
 
-fn pt_cswap(mut p: [64]FeLimb, mut q: [64]FeLimb, b |> 0..=1) -> () {
+mut fn pt_cswap(mut p: [64]FeLimb, mut q: [64]FeLimb, b |> 0..=1) -> () {
     if b == 1 {
         recur in(0..64) as i {
             let t = p[i]
@@ -828,7 +821,7 @@ fn pt_cswap(mut p: [64]FeLimb, mut q: [64]FeLimb, b |> 0..=1) -> () {
     }
 }
 
-fn pt_add(mut p: [64]FeLimb, ref q: [64]FeLimb) -> () {
+mut fn pt_add(mut p: [64]FeLimb, ref q: [64]FeLimb) -> () {
     let mut px: [16]FeLimb = [in(0..16) as i -> p[i]]
     let mut py: [16]FeLimb = [in(0..16) as i -> p[16 + i]]
     let mut pz: [16]FeLimb = [in(0..16) as i -> p[32 + i]]
@@ -886,12 +879,12 @@ fn pt_add(mut p: [64]FeLimb, ref q: [64]FeLimb) -> () {
     }
 }
 
-fn pt_double(mut p: [64]FeLimb) -> () {
+mut fn pt_double(mut p: [64]FeLimb) -> () {
     let q: [64]FeLimb = [in(0..64) as i -> p[i]]
     pt_add(mut p, q)
 }
 
-fn pt_scalarmult(mut out: [64]FeLimb, ref base: [64]FeLimb, ref scalar: [32]U8) -> () {
+mut fn pt_scalarmult(mut out: [64]FeLimb, ref base: [64]FeLimb, ref scalar: [32]U8) -> () {
     pt_set_neutral(mut out)
     let mut q: [64]FeLimb = [in(0..64) as i -> base[i]]
     recur in(0..256) as step {
@@ -906,7 +899,7 @@ fn pt_scalarmult(mut out: [64]FeLimb, ref base: [64]FeLimb, ref scalar: [32]U8) 
     }
 }
 
-fn pt_pack(mut r: [32]U8, ref p: [64]FeLimb) -> () {
+mut fn pt_pack(mut r: [32]U8, ref p: [64]FeLimb) -> () {
     let mut px: [16]FeLimb = [in(0..16) as _ -> 0]
     let mut py: [16]FeLimb = [in(0..16) as _ -> 0]
     let mut pz: [16]FeLimb = [in(0..16) as _ -> 0]
@@ -925,7 +918,7 @@ fn pt_pack(mut r: [32]U8, ref p: [64]FeLimb) -> () {
     r[31] = (r[31] ^ (parity << 7)) & 0xFF
 }
 
-fn pt_unpack_neg(mut out: [64]FeLimb, ref pk: [32]U8) -> bool {
+mut fn pt_unpack_neg(mut out: [64]FeLimb, ref pk: [32]U8) -> bool {
     let zero: [16]FeLimb = [in(0..16) as _ -> 0]
     let mut one: [16]FeLimb = [in(0..16) as _ -> 0]
     fe_one(mut one)
@@ -1046,7 +1039,7 @@ fn modl_clamp28(v |> -2199023255552..=2199023255552) -> -268435456..=268435456 {
     }
 }
 
-fn modl_pass1_step(
+mut fn modl_pass1_step(
     mut x: [64]FeLimb,
     start |> 0..32,
     k_end |> 20..52,
@@ -1054,8 +1047,7 @@ fn modl_pass1_step(
 ) -> FeLimb
 where start <= k_end && k_end - start == 20 {
     let xi16 = 16 * xi
-    recur start..k_end as j, 0 as carry
-    where -1048576 <= carry && carry <= 1048576 {
+    recur start..k_end as j, 0 as carry where -1048576 <= carry && carry <= 1048576 {
         let lb = ed25519_order_byte(j - start)
         let prod = xi16 * lb
         let xj = x[j]
@@ -1068,9 +1060,8 @@ where start <= k_end && k_end - start == 20 {
     }
 }
 
-fn modl_pass2(mut x: [64]FeLimb) -> FeLimb {
-    recur 0..32 as j, 0 as carry
-    where -1048576 <= carry && carry <= 1048576 {
+mut fn modl_pass2(mut x: [64]FeLimb) -> FeLimb {
+    recur 0..32 as j, 0 as carry where -1048576 <= carry && carry <= 1048576 {
         let x31 = x[31]
         let q = floor_div_16(x31)
         let lb = ed25519_order_byte(j)
@@ -1086,7 +1077,7 @@ fn modl_pass2(mut x: [64]FeLimb) -> FeLimb {
 }
 
 -- Reduces a 64-byte little-endian integer modulo the Ed25519 group order `L`.
-fn reduce_mod_l(ref hash: [64]U8, mut out: [32]U8) -> () {
+mut fn reduce_mod_l(ref hash: [64]U8, mut out: [32]U8) -> () {
     let mut x: [64]FeLimb = [in(0..64) as i -> hash[i]]
     recur in(0..32) as step {
         let i = 63 - step

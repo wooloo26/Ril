@@ -9,7 +9,7 @@ fn eval_a(i: int, j: int) -> f64 {
     1.0 / denom
 }
 
-fn mul_av(ref v: []f64, mut out: []f64) -> () {
+mut fn mul_av(ref v: []f64, mut out: []f64) -> () {
     let n = len(ref v)
     if len(ref out) < n {
         return ()
@@ -24,7 +24,7 @@ fn mul_av(ref v: []f64, mut out: []f64) -> () {
     }
 }
 
-fn mul_atv(ref v: []f64, mut out: []f64) -> () {
+mut fn mul_atv(ref v: []f64, mut out: []f64) -> () {
     let n = len(ref v)
     if len(ref out) < n {
         return ()

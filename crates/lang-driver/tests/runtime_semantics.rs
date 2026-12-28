@@ -50,7 +50,7 @@ eff Log {
 
 use std/io
 
-type Res sub (.{ var id: int })
+type sub Res(.{ var id: int })
 
 fn close_res(ref r: Res) @Log -> () {
     Log::emit("{Log::tag()}:{r.id}")
@@ -308,7 +308,7 @@ fn sum_combinators(xs: []int) -> int {
     total
 }
 
-fn find_with_abort_ctl(limit: int, xs: []int, mut log: []str) -> int {
+mut fn find_with_abort_ctl(limit: int, xs: []int, mut log: []str) -> int {
     with @ctl Stop::halt = \v -> v
     defer Array::push(mut log, "outer")
     defer Array::push(mut log, "inner")
@@ -498,13 +498,13 @@ type CounterHandle = .{
     ^mut add3: fn(int, int, int) &up -> int,
 }
 
-fn new_counter() -> new CounterHandle {
+fn new_counter() &env -> new CounterHandle {
     let mut state = .{ var acc: 0 }
     CounterHandle.{ get: ref get, add: add, add3: add3 }
 where
     fn get() &up(ref state) -> int { state.acc }
-    fn add(d: int) &up(mut state) -> () { state.acc += d }
-    fn add3(a: int, b: int, c: int) &up(mut state) -> int {
+    mut fn add(d: int) &up(mut state) -> () { state.acc += d }
+    mut fn add3(a: int, b: int, c: int) &up(mut state) -> int {
         state.acc += a + b + c
         state.acc
     }
@@ -539,7 +539,7 @@ type WideHandle = .{
     ^mut bump: fn(int) &up -> (),
 }
 
-fn new_wide() -> new WideHandle {
+fn new_wide() &env -> new WideHandle {
     let mut st = .{ var v: 1 }
     WideHandle.{
         a: ref fa,
@@ -561,7 +561,7 @@ where
     fn ff() &up(ref st) -> int { st.v + 5 }
     fn fg() &up(ref st) -> int { st.v + 6 }
     fn fh() &up(ref st) -> int { st.v + 7 }
-    fn fbump(x: int) &up(mut st) -> () { st.v += x }
+    mut fn fbump(x: int) &up(mut st) -> () { st.v += x }
 }
 
 fn use_wide() @Wide -> int {

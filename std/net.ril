@@ -62,19 +62,19 @@ pub type SocketAddr(.{ host: str, port: int }) |> 0 <= port && port <= 65535
 pub type UdpPacket(.{ data: bytes, from: SocketAddr })
 
 -- Must-consume linear TCP stream handle. Close with `Net::Tcp::close_stream` (typically via `defer`).
-pub linear type TcpStream sub (U64)
+pub linear type sub TcpStream(U64)
 
 -- Must-consume linear TCP listener handle. Close with `Net::Tcp::close_listener` (typically via `defer`).
-pub linear type TcpListener sub (U64)
+pub linear type sub TcpListener(U64)
 
 -- Must-consume linear UDP socket handle. Close with `Net::Udp::close_socket` (typically via `defer`).
-pub linear type UdpSocket sub (U64)
+pub linear type sub UdpSocket(U64)
 
 -- Must-consume linear Unix domain stream socket handle. Close with `Net::Unix::close_stream`.
-pub linear type UnixStream sub (U64)
+pub linear type sub UnixStream(U64)
 
 -- Must-consume linear Unix domain listener handle. Close with `Net::Unix::close_listener`.
-pub linear type UnixListener sub (U64)
+pub linear type sub UnixListener(U64)
 
 -- TCP stream socket options applied via `Net::tcp_set_options` / `Net::Tcp::set_options`.
 pub type TcpOptions(.{
@@ -303,7 +303,7 @@ pub fn unix_listen(path: str) @Unix -> !<UnixListener, Error> {
 }
 
 -- Reads up to `count` bytes from `stream` directly into `dst[off..]`.
-pub fn unix_read_into(
+pub mut fn unix_read_into(
     ref stream: UnixStream,
     mut dst: [n]U8,
     off |> U62 = 0,
@@ -348,7 +348,7 @@ pub fn unix_into_fd(
 
 -- Reads up to `count` bytes from `stream` directly into `dst[off..]` (works over `[N]U8`,
 -- `[]U8`, and `Sys::Buffer<U8>`). Returns the byte count written (`0` on EOF).
-pub fn tcp_read_into(
+pub mut fn tcp_read_into(
     ref stream: TcpStream,
     mut dst: [n]U8,
     off |> U62 = 0,
@@ -606,7 +606,7 @@ type SimNetState = .{
     mut unix_rx: [U64: bytes],
 }
 
-fn alloc_id(mut st: SimNetState) -> U64 {
+mut fn alloc_id(mut st: SimNetState) -> U64 {
     let id = st.next_id
     if in(id, 0..=18446744073709551615) {
         if id < 18446744073709551615 {
@@ -619,7 +619,7 @@ fn alloc_id(mut st: SimNetState) -> U64 {
     }
 }
 
-fn alloc_port(mut st: SimNetState, req |> U16) -> U16 {
+mut fn alloc_port(mut st: SimNetState, req |> U16) -> U16 {
     if req != 0 {
         req
     } else {
@@ -642,7 +642,7 @@ fn alloc_port(mut st: SimNetState, req |> U16) -> U16 {
 pub fn sim<T, @E>(
     config: SimConfig = SimConfig::(.{}),
     action: fn() @Network @Unix @E &.. -> via T,
-) @Time::Sleep @E @gc -> via T {
+) @Time::Sleep @E @gc -> via(action) T {
     let mut s: SimNetState = SimNetState.{
         next_id: 1,
         next_port: 40000,

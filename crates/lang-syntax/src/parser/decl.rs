@@ -168,15 +168,18 @@ impl Parser<'_> {
                 "executable root declarations are private",
             ));
         }
-        let meta = self.is("meta") && matches!(self.next_text(), "let" | "fn");
+        let meta = self.is("meta")
+            && (self.next_text() == "let" || self.is_fn_decl_start_at(self.pos + 1));
         if meta {
             self.bump();
         }
         let type_modifier = contextual_type_modifier_at(self.tokens, self.file.text(), self.pos);
         let is_linear_type = type_modifier == Some(ContextualTypeModifier::Linear);
         let is_type_decl = self.is("type") || is_linear_type;
-        let is_with_fn = self.is("with") && self.next_text() == "fn";
-        let declaration = matches!(self.text(), "fn" | "eff" | "sub") || is_type_decl || is_with_fn;
+        let is_with_fn = self.is("with") && self.is_fn_decl_start_at(self.pos + 1);
+        let is_fn_decl = self.is_fn_decl_start_at(self.pos);
+        let declaration =
+            is_fn_decl || matches!(self.text(), "eff" | "sub") || is_type_decl || is_with_fn;
         if context == Context::Block && declaration {
             return Err(self.error(
                 Code::E0703,
@@ -194,7 +197,7 @@ impl Parser<'_> {
         if context == Context::SignatureWhere
             && (!declaration
                 || matches!(self.text(), "sub" | "eff")
-                || (self.is("fn") && !meta)
+                || (is_fn_decl && !meta)
                 || is_with_fn)
         {
             return Err(self.error(
@@ -220,6 +223,7 @@ impl Parser<'_> {
                     ));
                 }
                 self.bump();
+                let write_mode = self.parse_fn_write_mode()?;
                 if self.next_text() == "main" {
                     return Err(self.error(
                         Code::E0904,
@@ -227,11 +231,13 @@ impl Parser<'_> {
                         "main must be an ordinary function in the executable root",
                     ));
                 }
-                StmtKind::Function(Box::new(self.function(false, false, true)?))
+                StmtKind::Function(Box::new(self.function(false, false, true, write_mode)?))
             }
-            "fn" => {
+            _ if is_fn_decl => {
+                let write_mode = self.parse_fn_write_mode()?;
                 if self.next_text() == "main"
                     && (meta
+                        || write_mode != Mode::Plain
                         || context == Context::Sub
                         || context == Context::Module && self.kind != FileKind::Executable)
                 {
@@ -241,7 +247,7 @@ impl Parser<'_> {
                         "main must be an ordinary function in the executable root",
                     ));
                 }
-                StmtKind::Function(Box::new(self.function(meta, false, false)?))
+                StmtKind::Function(Box::new(self.function(meta, false, false, write_mode)?))
             }
             "type" => StmtKind::Type(Box::new(self.type_decl(false)?)),
             "linear" if is_linear_type => {
@@ -251,42 +257,20 @@ impl Parser<'_> {
             "sub" => {
                 self.bump();
                 let name = self.name(Some(Word::Pascal), false)?;
-                let mut forbids = Vec::new();
-                while self.is("@")
-                    && self.peek_token(1).is_some_and(|t| {
-                        t.tight_left
-                            && t.kind == Kind::Ident(IdentKind::Value)
-                            && t.text(self.file) == "no"
-                    })
-                {
-                    let at_span = self.bump().span;
-                    self.parse_no_clause(at_span, &mut forbids)?;
-                }
                 self.open("{", "}", Layout::Block)?;
                 let items = self.sequence(Some("}"), Context::Sub)?;
                 self.close("}")?;
-                StmtKind::Sub {
-                    name,
-                    forbids,
-                    items,
-                }
+                StmtKind::Sub { name, items }
             }
             "@" if self.peek_token(1).is_some_and(|t| {
                 t.tight_left && t.kind == Kind::Ident(IdentKind::Value) && t.text(self.file) == "no"
             }) =>
             {
-                if context == Context::Sub {
+                if !matches!(context, Context::Module | Context::Sub | Context::Snippet) {
                     return Err(self.error(
                         Code::E0120,
                         start,
-                        "place '@no(...)' on the 'sub Name @no(...) { ... }' header instead",
-                    ));
-                }
-                if !matches!(context, Context::Module | Context::Snippet) {
-                    return Err(self.error(
-                        Code::E0120,
-                        start,
-                        "'@no(...)' directive is only allowed at file top level or on a 'sub' header",
+                        "'@no(...)' directive is only allowed at the top of a file or 'sub' block",
                     ));
                 }
                 if visibility != Visibility::Private || meta {
@@ -496,7 +480,58 @@ impl Parser<'_> {
         Ok(attrs)
     }
 
-    fn function(&mut self, meta: bool, operation: bool, is_with: bool) -> Result<Function> {
+    fn is_fn_decl_start_at(&self, idx: usize) -> bool {
+        let Some(tok) = self.tokens.get(idx) else {
+            return false;
+        };
+        let text = tok.text(self.file);
+        if text == "fn" {
+            return true;
+        }
+        if matches!(text, "mut" | "ref") {
+            return self
+                .tokens
+                .get(idx + 1)
+                .is_some_and(|next| next.text(self.file) == "fn");
+        }
+        if tok.kind == Kind::Caret
+            && self
+                .tokens
+                .get(idx + 1)
+                .is_some_and(|t| t.tight_left && t.kind == Kind::Keyword(Kw::Mut))
+        {
+            return self
+                .tokens
+                .get(idx + 2)
+                .is_some_and(|next| next.text(self.file) == "fn");
+        }
+        false
+    }
+
+    fn parse_fn_write_mode(&mut self) -> Result<Mode> {
+        if self.at_shared_mut() {
+            self.eat_shared_mut();
+            Ok(Mode::Shared)
+        } else if self.eat("mut") {
+            Ok(Mode::Mut)
+        } else if self.is("ref") && self.next_text() == "fn" {
+            Err(self.error(
+                Code::E0120,
+                self.current().span,
+                "function declarations only use 'fn', 'mut fn', or '^mut fn' ('ref fn' is only for record methods)",
+            ))
+        } else {
+            Ok(Mode::Plain)
+        }
+    }
+
+    fn function(
+        &mut self,
+        meta: bool,
+        operation: bool,
+        is_with: bool,
+        write_mode: Mode,
+    ) -> Result<Function> {
         self.require("fn")?;
         let name = self.name(Some(Word::Value), false)?;
         let generics = self.generics()?;
@@ -565,6 +600,7 @@ impl Parser<'_> {
             name,
             is_meta: meta,
             is_with,
+            write_mode,
             generics,
             signature,
             helpers,
@@ -831,7 +867,9 @@ impl Parser<'_> {
         let (result_mode, result_mode_start) = self.mode_spanned(allowed_modes);
         let mut result_sources = Vec::new();
         let mut result_contained = Vec::new();
-        if matches!(result_mode, Mode::Ref | Mode::Shared) && (!is_with || self.tight("(")) {
+        if (matches!(result_mode, Mode::Ref | Mode::Shared) && (!is_with || self.tight("(")))
+            || (result_mode == Mode::Via && self.tight("("))
+        {
             self.open("(", ")", Layout::List)?;
             loop {
                 self.skip_lines();
@@ -842,6 +880,12 @@ impl Parser<'_> {
                 }
             }
             self.close(")")?;
+        } else if result_mode == Mode::Via && named && !is_with {
+            return Err(self.error(
+                Code::E0545,
+                result_mode_start.unwrap_or(arrow_span),
+                "named '-> via' return requires explicit source parameter(s), e.g. '-> via(x) T'",
+            ));
         } else if result_mode == Mode::New && self.tight("(") {
             let start_p = self.current().span;
             self.open("(", ")", Layout::List)?;
@@ -1069,6 +1113,7 @@ impl Parser<'_> {
                             "up" => Some(StateKind::Environment),
                             "no" => Some(StateKind::NoUp),
                             "detach" => Some(StateKind::Detach),
+                            "env" => Some(StateKind::Env),
                             _ => None,
                         },
                         _ => None,
@@ -1108,6 +1153,21 @@ impl Parser<'_> {
                     }
                     self.skip_lines();
                     self.close(")")?;
+                    obligations.state.push(StateClause {
+                        kind,
+                        bindings: Vec::new(),
+                        span: start.join(self.last),
+                    });
+                    continue;
+                }
+                if kind == StateKind::Env {
+                    if self.tight("(") {
+                        return Err(self.error(
+                            Code::E0120,
+                            self.current().span,
+                            "'&env' does not take arguments",
+                        ));
+                    }
                     obligations.state.push(StateClause {
                         kind,
                         bindings: Vec::new(),
@@ -1173,15 +1233,28 @@ impl Parser<'_> {
 
     fn type_decl(&mut self, is_linear: bool) -> Result<TypeDecl> {
         self.require("type")?;
+        let (rep_vis, rep_vis_span) = if self.eat("sub") {
+            (crate::syntax::RepVisibility::Sub, Some(self.last))
+        } else if self.eat("pkg") {
+            (crate::syntax::RepVisibility::Package, Some(self.last))
+        } else {
+            (crate::syntax::RepVisibility::Transparent, None)
+        };
         let name = self.name(Some(Word::Pascal), false)?;
         let mut generics = self.generics()?;
-        let (kind, rep_vis, definition, body_span) = if !is_linear && self.eat("->") {
+        let (kind, definition, body_span) = if !is_linear && self.eat("->") {
+            if rep_vis.is_sealed() {
+                return Err(self.error(
+                    Code::E0120,
+                    rep_vis_span.unwrap_or(self.last),
+                    "type functions cannot be sealed with 'sub' or 'pkg'",
+                ));
+            }
             self.skip_lines();
             let ret = self.ty()?;
             let params = std::mem::take(&mut generics);
             (
                 TypeKind::Alias,
-                crate::syntax::RepVisibility::Transparent,
                 TypeDefinition::BuiltinFunction(params, ret),
                 None,
             )
@@ -1197,6 +1270,13 @@ impl Parser<'_> {
                     Code::E0120,
                     self.last,
                     "linear type does not use '='; write 'linear type Name(Underlying)' or 'linear type Name { ... }'",
+                ));
+            }
+            if rep_vis.is_sealed() {
+                return Err(self.error(
+                    Code::E0120,
+                    rep_vis_span.unwrap_or(self.last),
+                    "type aliases cannot be sealed with 'sub' or 'pkg'; use a nominal or sum type",
                 ));
             }
             self.skip_lines();
@@ -1252,154 +1332,122 @@ impl Parser<'_> {
                 }
                 def
             };
-            (
-                TypeKind::Alias,
-                crate::syntax::RepVisibility::Transparent,
-                definition,
-                None,
-            )
-        } else if self.is("{") || matches!(self.text(), "sub" | "pkg") {
+            (TypeKind::Alias, definition, None)
+        } else if matches!(self.text(), "sub" | "pkg") {
+            return Err(self.error(
+                Code::E0120,
+                self.current().span,
+                "place 'sub'/'pkg' right after 'type', e.g. 'type sub Name(...)' or 'type sub Name { ... }'",
+            ));
+        } else if self.is("{") {
             let body_start = self.current().span;
-            let rep_vis = if self.eat("sub") {
-                crate::syntax::RepVisibility::Sub
-            } else if self.eat("pkg") {
-                crate::syntax::RepVisibility::Package
-            } else {
-                crate::syntax::RepVisibility::Transparent
-            };
-            if self.is("{") {
-                self.open("{", "}", Layout::Block)?;
-                let mut variants = Vec::new();
-                self.separators();
-                while !self.is("}") {
-                    let attrs = self.attributes()?;
-                    let variant = if self.eat("..") {
-                        Variant::Spread(self.ty()?)
+            self.open("{", "}", Layout::Block)?;
+            let mut variants = Vec::new();
+            self.separators();
+            while !self.is("}") {
+                let attrs = self.attributes()?;
+                let variant = if self.eat("..") {
+                    Variant::Spread(self.ty()?)
+                } else {
+                    let name = self.name(Some(Word::Pascal), false)?;
+                    let payload = if self.tight("(") {
+                        let opening = self.open("(", ")", Layout::List)?;
+                        let mut fields = self.list(")", Self::ty)?;
+                        if fields.is_empty() {
+                            fields.push(
+                                self.ast
+                                    .add_ty(opening.join(self.last), crate::syntax::Type::Unit),
+                            );
+                        }
+                        Some(fields)
                     } else {
-                        let name = self.name(Some(Word::Pascal), false)?;
-                        let payload = if self.tight("(") {
-                            let opening = self.open("(", ")", Layout::List)?;
-                            let mut fields = self.list(")", Self::ty)?;
-                            if fields.is_empty() {
-                                fields.push(
-                                    self.ast
-                                        .add_ty(opening.join(self.last), crate::syntax::Type::Unit),
-                                );
-                            }
-                            Some(fields)
-                        } else {
-                            None
-                        };
-                        if matches!(self.text(), "@" | "&") {
-                            return Err(self.error(
-                                Code::E0332,
-                                self.current().span,
-                                "variant payload cannot have effect or state clauses",
-                            ));
-                        }
-                        Variant::Constructor {
-                            name,
-                            payload,
-                            attrs,
-                        }
+                        None
                     };
-                    variants.push(variant);
-                    if !self.separators() {
-                        break;
-                    }
-                }
-                self.close("}")?;
-                let sum_body_span = body_start.join(self.last);
-                if self.is("|>") {
-                    return Err(self.error(
-                        Code::E0120,
-                        self.current().span,
-                        "sum types cannot carry static invariants",
-                    ));
-                }
-                (
-                    TypeKind::Alias,
-                    rep_vis,
-                    TypeDefinition::Sum(variants),
-                    Some(sum_body_span),
-                )
-            } else if self.is("(") {
-                self.parse_nominal_payload(body_start, rep_vis, is_linear)?
-            } else if matches!(self.current().kind, Kind::Newline | Kind::Eof)
-                || matches!(self.text(), ";" | "}")
-            {
-                let full_span = body_start;
-                match rep_vis {
-                    crate::syntax::RepVisibility::Sub => {
-                        if self.kind != FileKind::Interface {
-                            return Err(self.error(
-                                Code::E0120,
-                                full_span,
-                                "bodyless sealed 'sub' type declarations are only permitted in interface files",
-                            ));
-                        }
-                        (
-                            TypeKind::Nominal,
-                            rep_vis,
-                            TypeDefinition::Sealed,
-                            Some(full_span),
-                        )
-                    }
-                    crate::syntax::RepVisibility::Package => {
+                    if matches!(self.text(), "@" | "&") {
                         return Err(self.error(
-                            Code::E0120,
-                            full_span,
-                            "bodyless sealed type must use 'sub', not 'pkg'",
+                            Code::E0332,
+                            self.current().span,
+                            "variant payload cannot have effect or state clauses",
                         ));
                     }
-                    crate::syntax::RepVisibility::Transparent => unreachable!(),
+                    Variant::Constructor {
+                        name,
+                        payload,
+                        attrs,
+                    }
+                };
+                variants.push(variant);
+                if !self.separators() {
+                    break;
                 }
-            } else if self.is("|>") {
+            }
+            self.close("}")?;
+            let sum_body_span = body_start.join(self.last);
+            if self.is("|>") {
                 return Err(self.error(
                     Code::E0120,
                     self.current().span,
-                    "bodyless sealed types cannot carry static invariants",
-                ));
-            } else {
-                return Err(self.error(
-                    Code::E0120,
-                    self.current().span,
-                    "expected '(...)' or '{ ... }' after 'sub'/'pkg' in sealed type declaration",
+                    "sum types cannot carry static invariants",
                 ));
             }
+            (
+                TypeKind::Alias,
+                TypeDefinition::Sum(variants),
+                Some(sum_body_span),
+            )
         } else if self.tight("(") {
             let body_start = self.current().span;
-            self.parse_nominal_payload(
-                body_start,
-                crate::syntax::RepVisibility::Transparent,
-                is_linear,
-            )?
+            let (kind, _, def, bspan) =
+                self.parse_nominal_payload(body_start, rep_vis, is_linear)?;
+            (kind, def, bspan)
         } else if self.is("|>") {
             return Err(self.error(
                 Code::E0120,
                 self.current().span,
-                "unit types cannot carry static invariants",
+                if rep_vis.is_sealed() {
+                    "bodyless sealed types cannot carry static invariants"
+                } else {
+                    "unit types cannot carry static invariants"
+                },
             ));
         } else if matches!(self.current().kind, Kind::Newline | Kind::Eof)
             || matches!(self.text(), ";" | "}")
         {
-            (
-                TypeKind::Nominal,
-                crate::syntax::RepVisibility::Transparent,
-                TypeDefinition::Unit,
-                None,
-            )
+            match rep_vis {
+                crate::syntax::RepVisibility::Transparent => {
+                    (TypeKind::Nominal, TypeDefinition::Unit, None)
+                }
+                crate::syntax::RepVisibility::Sub => {
+                    let full_span = rep_vis_span.unwrap_or(name.span);
+                    if self.kind != FileKind::Interface {
+                        return Err(self.error(
+                            Code::E0120,
+                            full_span,
+                            "bodyless sealed 'sub' type declarations are only permitted in interface files",
+                        ));
+                    }
+                    (TypeKind::Nominal, TypeDefinition::Sealed, Some(full_span))
+                }
+                crate::syntax::RepVisibility::Package => {
+                    return Err(self.error(
+                        Code::E0120,
+                        rep_vis_span.unwrap_or(name.span),
+                        "bodyless sealed type must use 'sub', not 'pkg'",
+                    ));
+                }
+            }
         } else {
             return Err(self.error(
                 Code::E0120,
                 self.current().span,
-                "nominal representations require tight parentheses, e.g. 'type Name(Underlying)' or 'type Name(.{ ... })'",
+                "nominal representations require tight parentheses, e.g. 'type Name(Underlying)' or 'type sub Name(.{ ... })'",
             ));
         };
         Ok(TypeDecl {
             name,
             kind,
             rep_vis,
+            rep_vis_span,
             is_linear,
             generics,
             definition,
@@ -1424,7 +1472,7 @@ impl Parser<'_> {
             return Err(self.error(
                 Code::E0120,
                 self.current().span,
-                "write 'sub'/'pkg' outside the parentheses, e.g. 'type Name sub (...)'",
+                "place 'sub'/'pkg' right after 'type', e.g. 'type sub Name(...)'",
             ));
         }
         let mut elements = self.list(")", |p| {
@@ -1666,8 +1714,6 @@ impl Parser<'_> {
 
     fn effect(&mut self) -> Result<StmtKind> {
         self.require("eff")?;
-        let name = self.name(Some(Word::Pascal), false)?;
-        let generics = self.generics()?;
         let rep_vis = if self.eat("sub") {
             crate::syntax::RepVisibility::Sub
         } else if self.eat("pkg") {
@@ -1675,6 +1721,15 @@ impl Parser<'_> {
         } else {
             crate::syntax::RepVisibility::Transparent
         };
+        let name = self.name(Some(Word::Pascal), false)?;
+        let generics = self.generics()?;
+        if matches!(self.text(), "sub" | "pkg") {
+            return Err(self.error(
+                Code::E0120,
+                self.current().span,
+                "place 'sub'/'pkg' right after 'eff', e.g. 'eff sub Name { ... }' or 'eff pkg Name'",
+            ));
+        }
         let is_ctl = if self.is("@")
             && self
                 .tokens
@@ -1783,7 +1838,8 @@ impl Parser<'_> {
             }
             let start = self.current().span;
             let attrs = self.attributes()?;
-            let function = self.function(false, true, false)?;
+            let write_mode = self.parse_fn_write_mode()?;
+            let function = self.function(false, true, false, write_mode)?;
             operations.push(self.ast.add_stmt(
                 start.join(self.last),
                 Stmt {
@@ -1972,6 +2028,7 @@ impl Parser<'_> {
     }
 
     fn decl_function(&mut self) -> Result<Function> {
+        let write_mode = self.parse_fn_write_mode()?;
         let fn_span = self.require("fn")?.span;
         let name = self.name(Some(Word::Value), false)?;
         if name.value == "main" {
@@ -2013,6 +2070,7 @@ impl Parser<'_> {
             name,
             is_meta: false,
             is_with: false,
+            write_mode,
             generics,
             signature,
             helpers,

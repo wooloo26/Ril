@@ -39,7 +39,7 @@ pub type Doc {
 }
 
 -- Append-only, bottom-up `Doc` arena guaranteeing acyclic layout trees by construction.
-pub type DocArena sub (.{ mut nodes: []Doc, mut items: []DocId })
+pub type sub DocArena(.{ mut nodes: []Doc, mut items: []DocId })
 
 -- Creates a new `DocArena` initialized with `Doc::Empty` at index `0`.
 pub fn new_arena() -> new DocArena {
@@ -49,7 +49,7 @@ pub fn new_arena() -> new DocArena {
 }
 
 -- Appends a raw `Doc` node to `arena` and returns its `DocId`.
-pub fn push_node(mut arena: DocArena, doc: Doc) -> DocId {
+pub mut fn push_node(mut arena: DocArena, doc: Doc) -> DocId {
     let id = len(ref arena._.nodes)
     Array::push(mut arena._.nodes, doc)
     DocId::(id)
@@ -61,67 +61,67 @@ pub fn empty() -> DocId {
 }
 
 -- Interns a text node (or `EMPTY` if `s == ""`).
-pub fn text(mut arena: DocArena, s: str) -> DocId {
+pub mut fn text(mut arena: DocArena, s: str) -> DocId {
     if s == "" { EMPTY } else { push_node(mut arena, Doc::Text(s)) }
 }
 
 -- Interns a raw multi-line literal text node (preserving internal newlines verbatim).
-pub fn raw_text(mut arena: DocArena, s: str) -> DocId {
+pub mut fn raw_text(mut arena: DocArena, s: str) -> DocId {
     if s == "" { EMPTY } else { push_node(mut arena, Doc::RawText(s)) }
 }
 
 -- Interns a breakable space (`" "` when flat, newline + indent when broken).
-pub fn line(mut arena: DocArena) -> DocId {
+pub mut fn line(mut arena: DocArena) -> DocId {
     push_node(mut arena, Doc::Line)
 }
 
 -- Interns a soft break (`""` when flat, newline + indent when broken).
-pub fn soft_line(mut arena: DocArena) -> DocId {
+pub mut fn soft_line(mut arena: DocArena) -> DocId {
     push_node(mut arena, Doc::SoftLine)
 }
 
 -- Interns a mandatory line break.
-pub fn hard_line(mut arena: DocArena) -> DocId {
+pub mut fn hard_line(mut arena: DocArena) -> DocId {
     push_node(mut arena, Doc::HardLine)
 }
 
 -- Interns a mandatory blank line (capped at 1 empty line).
-pub fn blank_line(mut arena: DocArena) -> DocId {
+pub mut fn blank_line(mut arena: DocArena) -> DocId {
     push_node(mut arena, Doc::BlankLine)
 }
 
 -- Indents `body` by `INDENT_WIDTH` spaces when broken.
-pub fn indent(mut arena: DocArena, body: DocId) -> DocId {
+pub mut fn indent(mut arena: DocArena, body: DocId) -> DocId {
     if body == EMPTY { EMPTY } else { push_node(mut arena, Doc::Indent(body)) }
 }
 
 -- Emits `broken` in break mode and `flat` in flat/force-flat mode.
-pub fn if_break(mut arena: DocArena, broken: DocId, flat: DocId) -> DocId {
+pub mut fn if_break(mut arena: DocArena, broken: DocId, flat: DocId) -> DocId {
     push_node(mut arena, Doc::IfBreak(broken, flat))
 }
 
 -- Wraps `body` in a Wadler-Lindig group.
-pub fn group(mut arena: DocArena, body: DocId) -> DocId {
+pub mut fn group(mut arena: DocArena, body: DocId) -> DocId {
     push_node(mut arena, Doc::Group(body, false))
 }
 
 -- Wraps `body` in a group with optional forced break.
-pub fn group_forced(mut arena: DocArena, body: DocId, force_break: bool) -> DocId {
+pub mut fn group_forced(mut arena: DocArena, body: DocId, force_break: bool) -> DocId {
     push_node(mut arena, Doc::Group(body, force_break))
 }
 
 -- Schedules `body` to emit right before the next line break (for trailing comments).
-pub fn line_suffix(mut arena: DocArena, body: DocId) -> DocId {
+pub mut fn line_suffix(mut arena: DocArena, body: DocId) -> DocId {
     push_node(mut arena, Doc::LineSuffix(body))
 }
 
 -- Forces `body` to print flat regardless of enclosing group mode.
-pub fn force_flat(mut arena: DocArena, body: DocId) -> DocId {
+pub mut fn force_flat(mut arena: DocArena, body: DocId) -> DocId {
     push_node(mut arena, Doc::ForceFlat(body))
 }
 
 -- Concatenates `parts`, skipping `EMPTY` entries without allocating a temporary array.
-pub fn concat(mut arena: DocArena, via parts: []DocId) -> DocId {
+pub mut fn concat(mut arena: DocArena, via parts: []DocId) -> DocId {
     var count = 0
     var first = EMPTY
     recur in(parts) as part {
@@ -148,19 +148,20 @@ pub fn concat(mut arena: DocArena, via parts: []DocId) -> DocId {
 }
 
 -- Concatenates `parts` and wraps them in a group.
-pub fn group_concat(mut arena: DocArena, via parts: []DocId) -> DocId {
+pub mut fn group_concat(mut arena: DocArena, via parts: []DocId) -> DocId {
     let c = concat(mut arena, parts)
     group(mut arena, c)
 }
 
 -- Concatenates `parts` and wraps them in a possibly force-broken group.
-pub fn group_concat_forced(mut arena: DocArena, via parts: []DocId, force_break: bool) -> DocId {
+pub mut fn group_concat_forced(mut arena: DocArena, via parts: []DocId, force_break: bool)
+    -> DocId {
     let c = concat(mut arena, parts)
     group_forced(mut arena, c, force_break)
 }
 
 -- Concatenates `parts` and indents them by `INDENT_WIDTH`.
-pub fn indent_concat(mut arena: DocArena, via parts: []DocId) -> DocId {
+pub mut fn indent_concat(mut arena: DocArena, via parts: []DocId) -> DocId {
     let c = concat(mut arena, parts)
     indent(mut arena, c)
 }
@@ -199,7 +200,7 @@ fn cmd_doc(c |> U62) @no(gc) -> 0..=0xFFFFFFF {
     c & 0xFFFFFFF
 }
 
-fn buf_push_u62(mut buf: Sys::Buffer<U62>, sp: int, val |> U62) @no(gc) -> Nat {
+mut fn buf_push_u62(mut buf: Sys::Buffer<U62>, sp: int, val |> U62) @no(gc) -> Nat {
     if sp < 0 {
         return 0
     }
@@ -222,7 +223,7 @@ fn pack_range(start: int, count: int) @no(gc) -> U62 {
     (s << 28) | c
 }
 
-fn push_concat_rev_buf(
+mut fn push_concat_rev_buf(
     ref arena: DocArena,
     mut buf: Sys::Buffer<U62>,
     sp: int,
@@ -277,7 +278,7 @@ fn trim_end_spaces(s: str) -> str {
     }
 }
 
-fn strip_trailing_spaces(mut chunks: []str) -> () {
+mut fn strip_trailing_spaces(mut chunks: []str) -> () {
     recur 0..len(ref chunks) as step {
         let n = len(ref chunks)
         if n == 0 {
@@ -437,7 +438,7 @@ where
         var pending_indent: int,
     }
 
-    fn flush_pending() &up(mut st) -> () {
+    mut fn flush_pending() &up(mut st) -> () {
         if st.pending_newlines == 0 {
             return ()
         }
@@ -453,14 +454,14 @@ where
         st.pending_newlines = 0
     }
 
-    fn emit_text(s: str) &up(mut st) -> () {
+    mut fn emit_text(s: str) &up(mut st) -> () {
         flush_pending()
         Array::push(mut st.chunks, s)
         st.col += len(s)
         st.emitted_any = true
     }
 
-    fn emit_raw_text(s: str) &up(mut st) -> () {
+    mut fn emit_raw_text(s: str) &up(mut st) -> () {
         flush_pending()
         Array::push(mut st.chunks, s)
         match String::split_last_once(s, "\n") {
@@ -470,7 +471,7 @@ where
         st.emitted_any = true
     }
 
-    fn requeue_suffixes(mut sb: Sys::Buffer<U62>, ref sfx: Sys::Buffer<U62>) &up(mut st) -> () {
+    mut fn requeue_suffixes(mut sb: Sys::Buffer<U62>, ref sfx: Sys::Buffer<U62>) &up(mut st) -> () {
         let n = st.suffix_len
         let cap = len(ref sfx)
         recur in(0..n) as offset {
@@ -482,7 +483,7 @@ where
         st.suffix_len = 0
     }
 
-    fn schedule_break(
+    mut fn schedule_break(
         mut sb: Sys::Buffer<U62>,
         ref sfx: Sys::Buffer<U62>,
         trigger |> U62,
@@ -504,11 +505,11 @@ where
         }
     }
 
-    fn push_cmd(mut sb: Sys::Buffer<U62>, ind: int, mode |> 0..=2, doc: int) &up(mut st) -> () {
+    mut fn push_cmd(mut sb: Sys::Buffer<U62>, ind: int, mode |> 0..=2, doc: int) &up(mut st) -> () {
         st.stack_len = buf_push_u62(mut sb, st.stack_len, pack_cmd(ind, mode, doc))
     }
 
-    fn fits(
+    mut fn fits(
         start_rem: int,
         ref outer: Sys::Buffer<U62>,
         outer_len: int,
@@ -631,7 +632,7 @@ where
         }
     }
 
-    fn push_group(
+    mut fn push_group(
         mut sb: Sys::Buffer<U62>,
         mut fb: Sys::Buffer<U62>,
         cmd |> U62,

@@ -49,7 +49,7 @@ pub fn infer_file_kind(source: &SourceFile, tokens: &[Token]) -> FileKind {
                 brace_depth = brace_depth.saturating_sub(1);
                 prev_was_meta = false;
             }
-            Kind::Keyword(Kw::Meta | Kw::With) if at_top => {
+            Kind::Keyword(Kw::Meta | Kw::With | Kw::Mut) | Kind::Caret if at_top => {
                 prev_was_meta = true;
             }
             Kind::Keyword(Kw::Fn) if at_top && !prev_was_meta => {
@@ -1131,9 +1131,9 @@ mod tests {
             "fn f() -> int { with { E::op = \\-> 1\n E::op() } }\n",
             FileKind::Module,
         );
-        must_parse("type Token pkg (int)\n", FileKind::Module);
-        must_parse("type Opaque<T> sub\n", FileKind::Interface);
-        must_fail_parse("type Opaque<T> sub\n", FileKind::Module);
+        must_parse("type pkg Token(int)\n", FileKind::Module);
+        must_parse("type sub Opaque<T>\n", FileKind::Interface);
+        must_fail_parse("type sub Opaque<T>\n", FileKind::Module);
         must_fail_parse("type Bad(sub int)\n", FileKind::Module);
         must_parse(
             "fn f(u: User) -> User { derive u { u.x = 1 } }\n",
@@ -1180,7 +1180,7 @@ mod tests {
             FileKind::Module,
         );
         must_fail_parse("fn f() -> User { derive _ {} }\n", FileKind::Module);
-        must_parse("type Secret sub { A; B(int) }\n", FileKind::Module);
+        must_parse("type sub Secret { A; B(int) }\n", FileKind::Module);
         must_parse(
             "type Marker\nsub Helpers { fn f() -> int { 1 } }\n",
             FileKind::Module,
@@ -1189,9 +1189,9 @@ mod tests {
             "type Cursor(.{ data: bytes, sub var pos: int = 0 })\n",
             FileKind::Module,
         );
-        must_fail_parse("type Bad sub (.{ sub x: int })\n", FileKind::Module);
+        must_fail_parse("type sub Bad(.{ sub x: int })\n", FileKind::Module);
         must_fail_parse("type Bad = .{ sub x: int }\n", FileKind::Module);
-        must_fail_parse("type Bad pkg\n", FileKind::Module);
+        must_fail_parse("type pkg Bad\n", FileKind::Module);
         must_parse("type V2<T1> = T1\n", FileKind::Module);
         must_parse("fn f(a: ?int, b: int) -> int { a??b }\n", FileKind::Module);
         must_parse(

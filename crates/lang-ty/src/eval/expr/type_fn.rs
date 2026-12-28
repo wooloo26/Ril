@@ -47,7 +47,7 @@ impl Checker<'_> {
                 })
             }
             Value::Type(inner) => Ty::TypeValue(Some(inner.clone())),
-            Value::Entity(entity) => Ty::Entity(Some(*entity)),
+            Value::Entity(entity) => Ty::Entity(Some(entity.clone())),
             _ => Ty::Unknown,
         }
     }

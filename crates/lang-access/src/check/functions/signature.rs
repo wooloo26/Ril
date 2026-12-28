@@ -180,13 +180,7 @@ impl Analyzer<'_> {
             if entry.result_path.is_empty() {
                 continue;
             }
-            if entry.access == Access::Immutable
-                && fun
-                    .declared
-                    .parameters
-                    .get(entry.formal)
-                    .is_some_and(|p| p.mode == Mode::Plain)
-            {
+            if entry.access == Access::Immutable {
                 continue;
             }
             if let Some(Some(formal_span)) = fun.formals.get(entry.formal)
@@ -197,6 +191,28 @@ impl Analyzer<'_> {
             }
         }
         let return_contained: Vec<_> = return_contained_set.into_iter().collect();
+
+        let has_shared = fun
+            .declared
+            .parameters
+            .iter()
+            .any(|p| p.mode == Mode::Shared)
+            || up_captures.iter().any(|u| u.mode == Mode::Shared);
+        let has_mut = fun.declared.parameters.iter().any(|p| p.mode == Mode::Mut)
+            || up_captures
+                .iter()
+                .any(|u| u.mode == Mode::Mut || u.variable)
+            || fun.declared.parameters.iter().enumerate().any(|(i, p)| {
+                p.mode == Mode::Via
+                    && (summary.writes.contains(&i) || summary.retained.contains(&i))
+            });
+        let required_write_mode = if has_shared {
+            Mode::Shared
+        } else if has_mut {
+            Mode::Mut
+        } else {
+            Mode::Plain
+        };
 
         crate::InferredSignature {
             def_id: fun.id,
@@ -213,6 +229,7 @@ impl Analyzer<'_> {
             needs_mut,
             needs_shared_mut,
             needs_capture,
+            required_write_mode,
             up_captures,
             return_mode,
             return_contained,

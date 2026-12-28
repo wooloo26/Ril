@@ -22,7 +22,7 @@ pub type Comment(.{
 })
 
 -- Sealed monotonic cursor over all `--` line comments in a source file.
-pub type CommentStore sub (.{ comments: []Comment, var cursor: int })
+pub type sub CommentStore(.{ comments: []Comment, var cursor: int })
 
 fn trim_end_horiz_ws(s: str) -> str {
     let data = String::encode_utf8(s)
@@ -151,7 +151,7 @@ pub fn build(
     }
     CommentStore::(.{ comments, cursor: 0 })
 where
-    fn add_code_line(line: int) &up(mut code_lines) -> () {
+    mut fn add_code_line(line: int) &up(mut code_lines) -> () {
         let n = len(ref code_lines)
         if n == 0 || line > code_lines[n - 1] {
             Array::push(mut code_lines, line)
@@ -200,7 +200,7 @@ pub fn has_comment_in(ref store: CommentStore, start_byte: int, end_byte: int) -
 
 -- Consumes and formats all leading comments before `before_byte`.
 -- Returns `(doc, had_comments)`.
-pub fn emit_leading(
+pub mut fn emit_leading(
     mut store: CommentStore,
     mut arena: DocArena,
     before_byte: int,
@@ -241,7 +241,7 @@ pub fn emit_leading(
     finish_leading(mut arena, ref parts, count, last_blank_after)
 }
 
-fn finish_leading(
+mut fn finish_leading(
     mut arena: DocArena,
     ref parts: []DocId,
     count: int,
@@ -263,7 +263,7 @@ fn finish_leading(
 
 -- If the next unconsumed comment is a trailing inline comment on `node_end_line`
 -- starting before `limit_byte`, consumes it and returns `LineSuffix(" " + comment)`.
-pub fn emit_trailing_on_line(
+pub mut fn emit_trailing_on_line(
     mut store: CommentStore,
     mut arena: DocArena,
     node_end_line: int,
@@ -284,7 +284,7 @@ pub fn emit_trailing_on_line(
 
 -- If the node's own line ends with a trailing `-- lint:` directive before `limit_byte`,
 -- consumes and returns it so the caller can hoist it cleanly above a wrapped node.
-pub fn take_trailing_directive_on_line(
+pub mut fn take_trailing_directive_on_line(
     mut store: CommentStore,
     node_end_line: int,
     limit_byte: int,
@@ -301,7 +301,7 @@ pub fn take_trailing_directive_on_line(
 }
 
 -- Consumes all remaining comments before `before_byte` (e.g. before `}`, `]`, `)`, or EOF).
-pub fn emit_dangling(
+pub mut fn emit_dangling(
     mut store: CommentStore,
     mut arena: DocArena,
     before_byte: int,

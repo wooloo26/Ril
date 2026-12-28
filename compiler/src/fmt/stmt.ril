@@ -106,15 +106,14 @@ pkg fn print_handler(handler: Handler) @Fmt -> DocId {
     Context::concat(ref parts)
 }
 
-pkg fn append_where_clause(
-    mut parts: []DocId,
+pkg fn build_where_clause(
     via helpers: []StmtId,
     via proofs: []WhereProof,
     end_limit: int,
     inline_brace_sep: bool = false,
-) @Fmt -> () {
+) @Fmt -> (DocId, DocId) {
     if len(ref helpers) == 0 && len(ref proofs) == 0 {
-        return ()
+        return (Docs::EMPTY, Docs::EMPTY)
     }
     let mut entries: []WhereEntry = []
     recur in(helpers) as h {
@@ -134,9 +133,10 @@ pkg fn append_where_clause(
     }
     let where_kw_limit = Tokens::prev_where_keyword_start(Fmt::tokens(), first_start) ?? first_start
     let (leading_where, had_lw) = Fmt::emit_leading(where_kw_limit, false)
-    Array::push(mut parts, Context::hard_line())
-    if had_lw {
-        Array::push(mut parts, leading_where)
+    let prefix_sep = if had_lw {
+        Context::concat([Context::hard_line(), leading_where])
+    } else {
+        Context::line()
     }
 
     let mut body_parts: []DocId = []
@@ -202,17 +202,39 @@ pkg fn append_where_clause(
         Array::push(mut body_parts, dangling)
     }
     let items_doc = Context::concat(ref body_parts)
-    let block_where = Context::indent_concat([Context::line(), items_doc])
+    let inner_sep = if len(ref helpers) > 0 { Context::hard_line() } else { Context::line() }
+    let block_where = Context::indent_concat([inner_sep, items_doc])
     let kw = Context::text("where")
-    if inline_brace_sep {
+    let where_doc = if inline_brace_sep {
         let sep = Context::if_break(Context::hard_line(), Context::text(" "))
-        Array::push(mut parts, Context::group_concat([kw, block_where, sep]))
+        Context::group_concat([kw, block_where, sep])
     } else {
-        Array::push(mut parts, Context::group_concat([kw, block_where]))
+        Context::group_concat([kw, block_where])
     }
+    (prefix_sep, where_doc)
 }
 
-pkg fn append_where_helpers(
+pkg mut fn append_where_clause(
+    mut parts: []DocId,
+    via helpers: []StmtId,
+    via proofs: []WhereProof,
+    end_limit: int,
+    inline_brace_sep: bool = false,
+) @Fmt -> () {
+    if len(ref helpers) == 0 && len(ref proofs) == 0 {
+        return ()
+    }
+    let (prefix_sep, where_doc) = build_where_clause(
+        helpers,
+        proofs,
+        end_limit,
+        inline_brace_sep,
+    )
+    Array::push(mut parts, prefix_sep)
+    Array::push(mut parts, where_doc)
+}
+
+pkg mut fn append_where_helpers(
     mut parts: []DocId,
     via helpers: []StmtId,
     helpers_start: int,
@@ -241,7 +263,7 @@ fn where_entry_span(entry: WhereEntry) -> Span {
     }
 }
 
-fn sort_where_entries(mut entries: []WhereEntry) -> () {
+mut fn sort_where_entries(mut entries: []WhereEntry) -> () {
     let n = len(ref entries)
     recur in(1..n) as i {
         let key = entries[i]
@@ -293,7 +315,7 @@ pkg fn print_stmt(id: StmtId) @Fmt -> DocId {
             )
         StmtKind::EffectAlias(name, generics, items) ->
             Decl::print_effect_alias(vis, name, generics, items, stmt_span)
-        StmtKind::Sub(name, forbids, items) -> Decl::print_sub(vis, name, forbids, items, stmt_span)
+        StmtKind::Sub(name, items) -> Decl::print_sub(vis, name, items, stmt_span)
         StmtKind::ForeignUse(name, target, _, module_override, items) ->
             Decl::print_decl(
                 vis,

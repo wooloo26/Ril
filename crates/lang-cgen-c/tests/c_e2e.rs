@@ -314,7 +314,7 @@ use c as Host {
     fn sum_bytes(ref buf: Sys::Buffer<U8>) @no(all) -> U32
     fn checked_score(mode |> U32) @no(io, panic, abort, diverge) -> !<0..=100, Ffi::Fault>
     fn checked_float(bad: bool) @no(io, panic, abort, diverge) -> !<f64 |> Finite, Ffi::Fault>
-    fn mutate_buf(mut buf: Sys::Buffer<U8>, fail: bool) @no(io, panic, abort, diverge) -> !<(), Ffi::Fault>
+    mut fn mutate_buf(mut buf: Sys::Buffer<U8>, fail: bool) @no(io, panic, abort, diverge) -> !<(), Ffi::Fault>
     fn open_box(val |> I32) @io @no(panic, abort, diverge) -> new !<Ffi::Handle, Ffi::Fault>
     fn read_box(ref h: Ffi::Handle) @io @no(panic, abort, diverge) -> !<I32, Ffi::Fault>
     fn close_box(ref h: Ffi::Handle) @io @no(panic, abort, diverge) -> !<(), Ffi::Fault>
@@ -649,7 +649,7 @@ use std/sys
 
 type ImuSample(.{ ax: f64, ay: f64, az: f64, ts |> U62 })
 
-fn push_imu(
+mut fn push_imu(
     mut ring: Sys::Buffer<ImuSample>,
     idx |> U62,
     ax: f64,
@@ -958,14 +958,14 @@ use std/sys
 
 pub type Vec2(.{ x: f64, y: f64 })
 
-pub type MotorCtrl sub (.{ var pos: f64, var ticks |> U32 })
+pub type sub MotorCtrl(.{ var pos: f64, var ticks |> U32 })
 
 pub fn motor_init(start_pos: f64) -> new MotorCtrl {
     let z |> U32 = 0
     MotorCtrl::(.{ pos: start_pos, ticks: z })
 }
 
-pub fn motor_step(mut ctrl: MotorCtrl, vel: f64, dt: f64) @no(gc, panic, abort, diverge) -> f64 {
+pub mut fn motor_step(mut ctrl: MotorCtrl, vel: f64, dt: f64) @no(gc, panic, abort, diverge) -> f64 {
     ctrl._.pos = ctrl._.pos + vel * dt
     let t = ctrl._.ticks
     if t >= 0 && t < 1000000 {
@@ -988,7 +988,7 @@ pub fn parse_crc_frame(ref buf: Sys::Buffer<U8>) -> !<Vec2, Ffi::Fault> {
     Ok(Vec2::(.{ x: Numeric::to_float(crc), y: Numeric::to_float(n) }))
 }
 
-pub fn scale_inplace(mut samples: Sys::Buffer<f64>, gain: f64) @no(gc, panic, abort, diverge) -> () {
+pub mut fn scale_inplace(mut samples: Sys::Buffer<f64>, gain: f64) @no(gc, panic, abort, diverge) -> () {
     let n = len(ref samples)
     recur in(0..n) as i {
         samples[i] = samples[i] * gain
@@ -1255,7 +1255,7 @@ use c as NativeBridge {
     fn greet(name: str) @io -> !<str, Ffi::Fault>
     fn bad_utf8() @io -> !<str, Ffi::Fault>
     fn xor_bytes(data: bytes) @io -> bytes
-    fn bump_slice(mut xs: []I32, delta |> I32) @io -> ()
+    mut fn bump_slice(mut xs: []I32, delta |> I32) @io -> ()
     fn transform_event(ev: SensorEvent) @io -> SensorEvent
     fn feed_frame(
         cb: fn(ref Sys::Buffer<U8>) @no(panic) -> U32,
@@ -1605,7 +1605,7 @@ fn cdylib_hot_reload_and_rili_compat_verification() -> Result<(), String> {
     // 1. Verify `--unit cdylib` rejects `^mut` shared-mutable parameters across the C ABI boundary.
     let bad_plugin = r#"
 pub type Cell = .{ var v |> I32 }
-pub fn bad_export(^mut c: Cell) -> () {
+pub ^mut fn bad_export(^mut c: Cell) -> () {
     c.v = 1
 }
 "#;
@@ -1639,13 +1639,13 @@ pub fn bad_export(^mut c: Cell) -> () {
 
     // 2. Build v1 plugin (`--unit cdylib`): emits libpolicy.so + policy.h + policy.rili
     let v1_src = r#"
-pub type PolicyState sub (.{ var step_count |> U32, var bias |> I32 })
+pub type sub PolicyState(.{ var step_count |> U32, var bias |> I32 })
 
 pub fn init_state(bias |> I32) -> new PolicyState {
     PolicyState::(.{ step_count: 0, bias })
 }
 
-pub fn eval_policy(mut st: PolicyState, sensor |> 0..=100) @no(gc, panic, abort, diverge) -> I32 {
+pub mut fn eval_policy(mut st: PolicyState, sensor |> 0..=100) @no(gc, panic, abort, diverge) -> I32 {
     let sc = st._.step_count
     if sc >= 0 && sc < 4294967295 {
         st._.step_count = sc + 1
@@ -1663,13 +1663,13 @@ pub fn steps_taken(ref st: PolicyState) @no(gc, panic, abort, diverge) -> U32 {
     // 3. Compatible v2 plugin: keeps all v1 exports with compatible proofs (even widens input `0..=200`),
     //    changes implementation (`sensor * 2 + bias`), and adds a new export.
     let v2_src = r#"
-pub type PolicyState sub (.{ var step_count |> U32, var bias |> I32 })
+pub type sub PolicyState(.{ var step_count |> U32, var bias |> I32 })
 
 pub fn init_state(bias |> I32) -> new PolicyState {
     PolicyState::(.{ step_count: 0, bias })
 }
 
-pub fn eval_policy(mut st: PolicyState, sensor |> 0..=200) @no(gc, panic, abort, diverge) -> I32 {
+pub mut fn eval_policy(mut st: PolicyState, sensor |> 0..=200) @no(gc, panic, abort, diverge) -> I32 {
     let sc = st._.step_count
     if sc >= 0 && sc < 4294967295 {
         st._.step_count = sc + 1
@@ -1690,13 +1690,13 @@ pub fn v2_marker() @no(gc, panic, abort, diverge) -> I32 {
 
     // 4. Breaking v3 plugin: narrows `sensor` precondition `0..=100` -> `10..=100` (must fail E0552!).
     let v3_breaking_src = r#"
-pub type PolicyState sub (.{ var step_count |> U32, var bias |> I32 })
+pub type sub PolicyState(.{ var step_count |> U32, var bias |> I32 })
 
 pub fn init_state(bias |> I32) -> new PolicyState {
     PolicyState::(.{ step_count: 0, bias })
 }
 
-pub fn eval_policy(mut st: PolicyState, sensor |> 10..=100) @no(gc, panic, abort, diverge) -> I32 {
+pub mut fn eval_policy(mut st: PolicyState, sensor |> 10..=100) @no(gc, panic, abort, diverge) -> I32 {
     st._.step_count = 0
     sensor
 }
@@ -1987,7 +1987,7 @@ fn guard_val(v |> U8) @Bail -> () {
     }
 }
 
-fn run_case(v |> U8, mut trace: Sys::Buffer<U8>) -> U8 {
+mut fn run_case(v |> U8, mut trace: Sys::Buffer<U8>) -> U8 {
     with @ctl Bail::fail = \code -> code
     defer {
         if len(ref trace) >= 1 {
@@ -2668,7 +2668,7 @@ use std/sys
 
 type Log = .{ var a |> U8, var b |> U8, var c |> U8 }
 
-fn inner_alloc(n |> U32, mut log: Log) @no(panic, abort, diverge) -> U32 {
+mut fn inner_alloc(n |> U32, mut log: Log) @no(panic, abort, diverge) -> U32 {
     defer { log.b = 2 }
     let mut xs: []U32 = Array::with_capacity(n)
     recur in(0..n) as i {
@@ -2740,7 +2740,7 @@ use std/sys
 
 type Log = .{ var a |> U8, var b |> U8, var c |> U8 }
 
-fn inner_alloc(n |> U32, mut log: Log) -> U32 {
+mut fn inner_alloc(n |> U32, mut log: Log) -> U32 {
     defer { log.b = 2 }
     let mut xs: []U32 = Array::with_capacity(n)
     recur in(0..n) as i {
@@ -3093,7 +3093,7 @@ use std/sys
 type Counter = .{ var total |> U32, var hits |> U32 }
 type Packet = .{ a |> U32, b |> U32 }
 
-fn par_scale(mut xs: [n]U32, factor |> U32) @no(alloc, Eff::Suspend, panic) -> () {
+mut fn par_scale(mut xs: [n]U32, factor |> U32) @no(alloc, Eff::Suspend, panic) -> () {
     let m = len(ref xs)
     if m <= 32 {
         recur 0..m as i {
@@ -3112,7 +3112,7 @@ fn par_scale(mut xs: [n]U32, factor |> U32) @no(alloc, Eff::Suspend, panic) -> (
     }
 }
 
-fn par_scale_seq(mut xs: [n]U32, factor |> U32) @no(alloc, Eff::Suspend, panic) -> () {
+mut fn par_scale_seq(mut xs: [n]U32, factor |> U32) @no(alloc, Eff::Suspend, panic) -> () {
     let m = len(ref xs)
     if m <= 32 {
         recur 0..m as i {
@@ -4309,5 +4309,62 @@ fn isr_param(x: int) -> () { let _ = x; () }
             ),
         }
     }
+    Ok(())
+}
+
+#[test]
+fn c_safe_index_and_array_first_last_no_gc() -> Result<(), String> {
+    let source = r#"
+use std/sys
+
+fn check_arr(ref xs: [3]I32) @no(gc) -> I32 {
+    let a: I32 = xs?[0] ?? -1
+    let b: I32 = xs?[9] ?? -2
+    let f: I32 = Array::first(ref xs) ?? -3
+    let l: I32 = Array::last(ref xs) ?? -4
+    if a == 10 && b == -2 && f == 10 && l == 30 { 48 } else { 0 }
+}
+
+fn main() @io @no(gc) -> () {
+    let xs: [3]I32 = [10, 20, 30]
+    let total = check_arr(xs)
+    if total != 48 {
+        Sys::exit(1)
+    }
+    let Ok(mut out) = Sys::Buf::alloc<U8>(16, 0) else { Sys::exit(12) }
+    defer Sys::Buf::free(out)
+    match Sys::Fmt::write_u32(mut out, 48) {
+        Ok(n) -> {
+            let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, ref out, 0, n)
+            let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, bytes"\n", 0, 1)
+        }
+        Err(_) -> ()
+    }
+}
+"#;
+    let mut pkg = VirtualPackage::new(Unit::Bin);
+    pkg.target = CompileTarget::C;
+    pkg.no = NoProfile::NOGC;
+    pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
+
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let opts = CEmitOptions {
+        is_executable: true,
+        emit_header: false,
+        inline_runtime: false,
+        freestanding: false,
+        module_stem: "safe_idx_demo".to_owned(),
+    };
+    let artifacts = Compiler::default()
+        .build_c_to_dir(&pkg, dir.path(), None, &opts)
+        .map_err(|diags| format!("build_c_to_dir failed: {diags:?}"))?;
+    let output = strict_compile_and_run(dir.path(), &[&artifacts.c_path], "safe_idx_demo")?;
+    assert!(
+        output.status.success(),
+        "safe_idx_demo exited {:?}, stderr: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "48");
     Ok(())
 }

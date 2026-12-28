@@ -38,12 +38,14 @@ struct ReconciledEffects {
 
 struct ReconciledState {
     target_up: Vec<String>,
+    target_env: bool,
     target_return: Vec<String>,
 }
 
 struct ObligationSpec<'a> {
     effects: &'a [String],
     up_items: &'a [String],
+    has_env: bool,
 }
 
 /// Phase B1: Synthesizes signature synchronization fixes from `Analysis.fix_meta`.
@@ -124,6 +126,31 @@ fn synthesize_function_signature_fix(
     // 2. State clauses reconciliation.
     let state = reconcile_state_clauses(fun, inferred, can_strip, &mut added, &mut removed);
 
+    // 2b. `mut fn` / `^mut fn` declaration prefix reconciliation.
+    let target_write_mode = if can_strip || inferred.required_write_mode != Mode::Plain {
+        inferred.required_write_mode
+    } else {
+        fun.write_mode
+    };
+    let write_mode_changed = target_write_mode != fun.write_mode;
+    if write_mode_changed {
+        let mode_label = |m: Mode| match m {
+            Mode::Shared => "^mut fn",
+            Mode::Mut => "mut fn",
+            _ => "fn",
+        };
+        let rank = |m: Mode| match m {
+            Mode::Shared => 2,
+            Mode::Mut => 1,
+            _ => 0,
+        };
+        if rank(target_write_mode) > rank(fun.write_mode) {
+            added.push(mode_label(target_write_mode).to_owned());
+        } else {
+            removed.push(mode_label(fun.write_mode).to_owned());
+        }
+    }
+
     // 3. `-> new` return mode addition (only when needed by a diagnostic / caller).
     let has_arrow = fun.signature.arrow_span.end > fun.signature.arrow_span.start;
     let want_add_new = inferred.return_mode == Some(InferredReturnMode::New)
@@ -141,16 +168,27 @@ fn synthesize_function_signature_fix(
     // Build exact edits.
     let mut edits = effects.extra_imports;
 
+    if write_mode_changed
+        && let Some(wm_edit) =
+            build_write_mode_edit(file.source(), &file.ast, stmt_id, fun, target_write_mode)
+    {
+        edits.push(wm_edit);
+    }
+
+    let is_write_mode_tag = |s: &str| matches!(s, "mut fn" | "^mut fn" | "fn");
     let return_changed = added.iter().any(|s| s.starts_with("new("))
         || removed.iter().any(|s| s.starts_with("new("));
     let obligations_changed = added
         .iter()
-        .any(|s| s != "-> new" && !s.starts_with("new("))
-        || removed.iter().any(|s| !s.starts_with("new("));
+        .any(|s| s != "-> new" && !s.starts_with("new(") && !is_write_mode_tag(s))
+        || removed
+            .iter()
+            .any(|s| !s.starts_with("new(") && !is_write_mode_tag(s));
     if obligations_changed {
         let spec = ObligationSpec {
             effects: &effects.target_effects,
             up_items: &state.target_up,
+            has_env: state.target_env,
         };
         if let Some(ob_edit) = build_obligation_edit(file.source(), &file.ast, fun, body_id, &spec)
         {
@@ -451,10 +489,65 @@ fn reconcile_state_clauses(
         }
     }
 
+    let declared_env = fun
+        .signature
+        .obligations
+        .state
+        .iter()
+        .any(|c| c.kind == StateKind::Env);
+    let target_env = inferred.needs_capture || (!can_strip && declared_env);
+    if target_env && !declared_env {
+        added.push("&env".to_owned());
+    } else if !target_env && declared_env {
+        removed.push("&env".to_owned());
+    }
+
     ReconciledState {
         target_up,
+        target_env,
         target_return,
     }
+}
+
+fn build_write_mode_edit(
+    sf: &SourceFile,
+    ast: &Ast,
+    stmt_id: lang_syntax::syntax::StmtId,
+    fun: &Function,
+    target: Mode,
+) -> Option<TextEdit> {
+    let stmt_start = ast.stmt(stmt_id).span.start;
+    let name_start = fun.name.span.start;
+    if stmt_start > name_start || name_start > sf.text().len() {
+        return None;
+    }
+    let header = sf.text().get(stmt_start..name_start)?;
+    let trimmed = header.trim_end();
+    let fn_rel = trimmed.strip_suffix("fn")?.len();
+    let fn_pos = stmt_start + fn_rel;
+    let before_fn = sf.text().get(stmt_start..fn_pos)?;
+    let prefix_start = match fun.write_mode {
+        Mode::Shared => {
+            let t = before_fn.trim_end();
+            let rel = t.strip_suffix("^mut")?.len();
+            stmt_start + rel
+        }
+        Mode::Mut => {
+            let t = before_fn.trim_end();
+            let rel = t.strip_suffix("mut")?.len();
+            stmt_start + rel
+        }
+        _ => fn_pos,
+    };
+    let replacement = match target {
+        Mode::Shared => "^mut ",
+        Mode::Mut => "mut ",
+        _ => "",
+    };
+    Some(TextEdit {
+        span: Span::new(sf.id(), prefix_start, fn_pos),
+        replacement: replacement.to_owned(),
+    })
 }
 
 fn build_obligation_edit(
@@ -508,6 +601,9 @@ fn build_obligation_edit(
     }
     if !spec.up_items.is_empty() {
         parts.push(format!("&up({})", spec.up_items.join(", ")));
+    }
+    if spec.has_env {
+        parts.push("&env".to_owned());
     }
     let replacement = if parts.is_empty() {
         " ".to_owned()

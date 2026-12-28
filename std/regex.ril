@@ -18,7 +18,7 @@ type Inst {
 }
 
 -- Compiled linear-time NFA regular expression (`O(N * M)` matching, immune to catastrophic backtracking).
-pub type Regex sub (.{
+pub type sub Regex(.{
     insts: []Inst,
     ignore_case: bool,
 })
@@ -147,13 +147,13 @@ fn parse_class(pat: bytes, start: int) -> !<(Node, int), str> {
     }
 }
 
-fn push_node(mut nodes: []Node, node: Node) -> int {
+mut fn push_node(mut nodes: []Node, node: Node) -> int {
     let id = len(ref nodes)
     Array::push(mut nodes, node)
     id
 }
 
-fn finish_seq(mut nodes: []Node, seq: []int) -> int {
+mut fn finish_seq(mut nodes: []Node, seq: []int) -> int {
     match {
         len(seq) == 0 -> push_node(mut nodes, Node::Empty)
         len(seq) == 1 -> seq[0]
@@ -161,7 +161,7 @@ fn finish_seq(mut nodes: []Node, seq: []int) -> int {
     }
 }
 
-fn finish_alts(mut nodes: []Node, alts: []int) -> int {
+mut fn finish_alts(mut nodes: []Node, alts: []int) -> int {
     match {
         len(alts) == 0 -> push_node(mut nodes, Node::Empty)
         len(alts) == 1 -> alts[0]
@@ -269,7 +269,7 @@ fn parse_pattern(pat: bytes) -> !<([]Node, int), str> {
     let root = finish_alts(mut nodes, cur_alts[0..len(ref cur_alts)])
     Ok(nodes, root)
 where
-    fn emit_atom(node: Node) &up(mut nodes, mut cur_seq) -> () {
+    mut fn emit_atom(node: Node) &up(mut nodes, mut cur_seq) -> () {
         let id = push_node(mut nodes, node)
         Array::push(mut cur_seq, id)
     }
@@ -328,7 +328,7 @@ fn emit_all(nodes: []Node, root: int) -> new []Inst {
     Array::push(mut out, Inst::Match)
     out
 where
-    fn emit_visit(id: int) &up(mut out, mut work) -> () {
+    mut fn emit_visit(id: int) &up(mut out, mut work) -> () {
         if !in(id, 0..len(nodes)) {
             return ()
         }
@@ -375,7 +375,7 @@ where
         }
     }
 
-    fn emit_alt_branch(alt_id: int, idx: int) &up(mut out, mut work) -> () {
+    mut fn emit_alt_branch(alt_id: int, idx: int) &up(mut out, mut work) -> () {
         if !in(alt_id, 0..len(nodes)) {
             return ()
         }
@@ -484,7 +484,7 @@ pub fn is_match(re: Regex, text: str) @gc -> bool {
         false
     }
 where
-    fn push_stack(val: int, sp |> Nat) &up(mut stack) -> () {
+    mut fn push_stack(val: int, sp |> Nat) &up(mut stack) -> () {
         if in(sp, 0..len(ref stack)) {
             stack[sp] = val
         } else {
@@ -492,7 +492,9 @@ where
         }
     }
 
-    fn add_state(start_pc: int, pos: int, mut list: []int) &up(mut visited, mut stack, gen) -> () {
+    mut fn add_state(start_pc: int, pos: int, mut list: []int)
+        &up(mut visited, mut stack, gen)
+        -> () {
         push_stack(start_pc, 0)
         recur 1 as sp, n_insts as rem
         where

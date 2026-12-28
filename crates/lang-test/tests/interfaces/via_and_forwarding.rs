@@ -20,8 +20,8 @@ fn correlated_callback_mode_offers_survive_interface_only_calls() {
     };
     let provider_source = br#"
 pub type Cell = .{ var count: int }
-fn edit(mut writer: Cell, ref reader: Cell) -> () { writer.count += reader.count }
-pub fn combine(via left: Cell, via right: Cell) -> () { edit(mut left, ref right) }
+mut fn edit(mut writer: Cell, ref reader: Cell) -> () { writer.count += reader.count }
+pub mut fn combine(via left: Cell, via right: Cell) -> () { edit(mut left, ref right) }
 pub fn dispatch(action: fn(via Cell, via Cell) -> (), flag: bool) -> int {
     let mut left = Cell.{ count: 1 }
     let mut right = Cell.{ count: 2 }
@@ -215,8 +215,8 @@ fn joint_via_restrictions_survive_interface_only_forwarding() {
 
     let provider_source = br#"
 pub type Cell = .{ var count: int }
-fn edit(mut writer: Cell, ref reader: Cell) -> () { writer.count += reader.count }
-pub fn combine(via left: Cell, via right: Cell) -> () { edit(mut left, ref right) }
+mut fn edit(mut writer: Cell, ref reader: Cell) -> () { writer.count += reader.count }
+pub mut fn combine(via left: Cell, via right: Cell) -> () { edit(mut left, ref right) }
 "#;
     let mut provider = VirtualPackage::new(Unit::Lib);
     provider.entry = "pkg/provider.ril".into();
@@ -228,7 +228,7 @@ pub fn combine(via left: Cell, via right: Cell) -> () { edit(mut left, ref right
     ] {
         let relay = r#"
 use library/provider
-pub fn relay(via left: Provider::Cell, via right: Provider::Cell) -> () {
+pub mut fn relay(via left: Provider::Cell, via right: Provider::Cell) -> () {
     let combine = Provider::combine
     combine(left, right)
 }
@@ -294,7 +294,7 @@ pub fn varying_batch(flag: bool) -> new []!<int, str> {
 }
 pub fn lookup_table() -> new [str: !<int, str>] { ["first": get(1), "second": get(2)] }
 pub type Key = .{ id: int }
-pub fn all_keys(table: [[]int: int]) -> new(table) [][]int { Map::keys(table) }
+pub fn all_keys(table: [[]int: int]) -> new [][]int { Map::keys(table) }
 pub fn first_key(table: [Key: int]) -> ?Key {
     let ks = Map::keys(table)
     if len(ks) > 0 { Some(ks[0]) } else { None }
@@ -425,7 +425,7 @@ fn recursive_allocation_graphs_survive_interface_replay() {
 pub type Node(.{ var value: int, var ^mut next: ?Node })
 pub type Shelf = .{ var mut head: Node }
 pub type Pair = .{ var ^mut left: Node, var ^mut right: Node }
-pub fn build(^mut tail: Node, count: int) -> new(^mut tail) Node {
+pub ^mut fn build(^mut tail: Node, count: int) -> new(^mut tail) Node {
     var ^mut head = tail
     recur 0..count as i..end {
         if i < end {
@@ -438,22 +438,22 @@ pub fn build(^mut tail: Node, count: int) -> new(^mut tail) Node {
     head.value += 1
     Node::(.{ value: 0, next: Some(^mut head) })
 }
-pub fn store(mut shelf: Shelf, ^mut tail: Node, count: int) -> () {
+pub ^mut fn store(mut shelf: Shelf, ^mut tail: Node, count: int) -> () {
     shelf.head = build(^mut tail, count)
 }
-pub fn publish(mut pair: Pair, ^mut tail: Node, count: int) -> () {
+pub ^mut fn publish(mut pair: Pair, ^mut tail: Node, count: int) -> () {
     let mut head = build(^mut tail, count)
     head.value += 1
     pair.left = ^mut head
     pair.right = ^mut head
 }
-pub fn through(action: fn(via Node) @& -> via Node, ^mut tail: Node, count: int) -> via Node {
+pub ^mut fn through(action: fn(via Node) @& -> via Node, ^mut tail: Node, count: int) -> via(action) Node {
     action(build(^mut tail, count))
 }
-pub fn relay(action: fn(via Node) @& -> via Node, ^mut tail: Node, count: int) -> via Node {
+pub ^mut fn relay(action: fn(via Node) @& -> via Node, ^mut tail: Node, count: int) -> via(action) Node {
     through(action, ^mut tail, count)
 }
-pub fn choose(action: fn(via Node) @& -> via Node, ^mut tail: Node, count: int, first: bool) -> via Node {
+pub ^mut fn choose(action: fn(via Node) @& -> via Node, ^mut tail: Node, count: int, first: bool) -> via(action) Node {
     if first { action(build(^mut tail, count)) } else { action(build(^mut tail, count)) }
 }
 "#;
@@ -565,8 +565,8 @@ pub fn choose(action: fn(via Node) @& -> via Node, ^mut tail: Node, count: int, 
                 let read = read_chain(head, format!("copy(mut {target}, ref link9)"), "()");
                 let source = format!(
                     "use library/chain\n\
-                     fn identity(via node: Chain::Node) -> via Chain::Node {{ node }}\n\
-                     fn copy(mut target: Chain::Node, ref reader: Chain::Node) -> () {{ target.value = reader.value }}\n\
+                     fn identity(via node: Chain::Node) -> via(node) Chain::Node {{ node }}\n\
+                     mut fn copy(mut target: Chain::Node, ref reader: Chain::Node) -> () {{ target.value = reader.value }}\n\
                      fn run(count: int) -> () {{\n\
                         let mut tail = Chain::Node::(.{{ value: 1, next: None }})\n\
                         {setup}\n{spare}\n{read}\n\
@@ -597,8 +597,8 @@ pub fn choose(action: fn(via Node) @& -> via Node, ^mut tail: Node, count: int, 
         {
             let source = format!(
                 "use library/chain\n\
-                 fn project(via head: Chain::Node) -> via Chain::Node {{ {projection} }}\n\
-                 fn copy(mut target: Chain::Node, ref reader: Chain::Node) -> () {{ target.value = reader.value }}\n\
+                 fn project(via head: Chain::Node) -> via(head) Chain::Node {{ {projection} }}\n\
+                 mut fn copy(mut target: Chain::Node, ref reader: Chain::Node) -> () {{ target.value = reader.value }}\n\
                  fn run(count: int) -> () {{\n\
                     let mut tail = Chain::Node::(.{{ value: 1, next: None }})\n\
                     let ref found = ref Chain::relay(project, ^mut tail, count)\n\
@@ -627,7 +627,7 @@ pub fn choose(action: fn(via Node) @& -> via Node, ^mut tail: Node, count: int, 
             client.entry.clone(),
             br#"
 use library/chain
-fn copy(mut target: Chain::Node, ref reader: Chain::Node) -> () { target.value = reader.value }
+mut fn copy(mut target: Chain::Node, ref reader: Chain::Node) -> () { target.value = reader.value }
 fn run(count: int) -> () {
     let mut tail = Chain::Node::(.{ value: 1, next: None })
     let mut first = Chain::Node::(.{ value: 2, next: None })
@@ -672,31 +672,31 @@ use pkg/model
 pub type Cell = Model::Cell
 pub type Shelf = Model::Shelf
 pub type ReadShelf = .{ var ref item: Cell }
-pub fn store_ref(ref source: Cell, mut shelf: ReadShelf) -> () { shelf.item = source }
-pub fn replace(mut shelf: Shelf, ^mut next: Cell) -> ref(shelf) Cell {
+pub mut fn store_ref(ref source: Cell, mut shelf: ReadShelf) -> () { shelf.item = source }
+pub ^mut fn replace(mut shelf: Shelf, ^mut next: Cell) -> ref(shelf) Cell {
     let ref previous = ref shelf.item
     shelf.item = ^mut next
     previous
 }
-pub fn change(via cell: Cell) -> () { cell.count += 1 }
-pub fn identity(via cell: Cell) -> via Cell { cell }
+pub mut fn change(via cell: Cell) -> () { cell.count += 1 }
+pub fn identity(via cell: Cell) -> via(cell) Cell { cell }
 pub fn never_returns() -> () { panic("ended") }
 pub eff Meter { fn read() -> int; fn reset() -> () }
 pub fn read_meter() @Meter -> int { Meter::read() }
 pub eff Extra { fn record() -> () }
 pub eff Extended = Meter + Extra
 pub fn read_extended() @Extended -> int { Extra::record(); Meter::read() }
-pub eff SealedTok sub
+pub eff sub SealedTok
 pub fn use_sealed(cb: fn() @SealedTok -> int) @SealedTok -> int { cb() }
-pub type Handle sub (.{ id: int })
+pub type sub Handle(.{ id: int })
 pub fn open() -> Handle { Handle::(.{ id: 1 }) }
 pub fn close(_handle: Handle) @Meter -> () { let _ = Meter::read() }
-pub fn apply(action: fn(via Cell) @& -> via Cell, via cell: Cell) -> via Cell { action(cell) }
+pub fn apply(action: fn(via Cell) @& -> via Cell, via cell: Cell) -> via(action) Cell { action(cell) }
 pub fn observe_after(action: fn(via Cell) @& -> int, via cell: Cell) -> int {
     let result = action(cell)
     result + cell.count
 }
-pub fn change_member(mut shelf: .{ var tag: int, via item: Cell }) -> () { shelf.item.count += 1 }
+pub mut fn change_member(mut shelf: .{ var tag: int, via item: Cell }) -> () { shelf.item.count += 1 }
 "#
         .to_vec(),
     );
@@ -714,7 +714,7 @@ pub fn change_member(mut shelf: .{ var tag: int, via item: Cell }) -> () { shelf
     for (source, expected) in [
         (
             r#"
-fn replace_and_read(mut shelf: Store::Shelf, ^mut next: Store::Cell) -> ref(next) Store::Cell {
+^mut fn replace_and_read(mut shelf: Store::Shelf, ^mut next: Store::Cell) -> ref(next) Store::Cell {
     let replace = Store::replace
     let ref previous = replace(mut shelf, ^mut next)
     if previous.count < 0 { panic("neg") }
@@ -731,7 +731,7 @@ fn check_new() -> int {
         ),
         (
             r#"
-fn relay(ref source: Store::Cell, mut shelf: Store::ReadShelf) -> () {
+mut fn relay(ref source: Store::Cell, mut shelf: Store::ReadShelf) -> () {
     Store::store_ref(ref source, mut shelf)
 }
 "#,
@@ -739,7 +739,7 @@ fn relay(ref source: Store::Cell, mut shelf: Store::ReadShelf) -> () {
         ),
         (
             r#"
-fn relay(mut source: Store::Cell, mut shelf: Store::ReadShelf) -> () {
+mut fn relay(mut source: Store::Cell, mut shelf: Store::ReadShelf) -> () {
     source.count += 1
     let store = Store::store_ref
     store(ref source, mut shelf)
@@ -749,7 +749,7 @@ fn relay(mut source: Store::Cell, mut shelf: Store::ReadShelf) -> () {
         ),
         (
             r#"
-fn after_call(mut shelf: Store::Shelf, ^mut next: Store::Cell) -> ref(next) Store::Cell {
+^mut fn after_call(mut shelf: Store::Shelf, ^mut next: Store::Cell) -> ref(next) Store::Cell {
     Store::replace(mut shelf, ^mut next)
 }
 "#,
@@ -757,7 +757,7 @@ fn after_call(mut shelf: Store::Shelf, ^mut next: Store::Cell) -> ref(next) Stor
         ),
         (
             r#"
-fn replace_twice(mut shelf: Store::Shelf, ^mut discarded: Store::Cell, ^mut next: Store::Cell) -> () {
+^mut fn replace_twice(mut shelf: Store::Shelf, ^mut discarded: Store::Cell, ^mut next: Store::Cell) -> () {
     shelf.item = ^mut discarded
     let _ = Store::replace(mut shelf, ^mut next)
 }
@@ -772,7 +772,7 @@ fn incompatible(ref cell: Store::Cell) -> () { Store::change(ref cell) }
         ),
         (
             r#"
-fn unreachable_write(mut cell: Store::Cell) -> () {
+mut fn unreachable_write(mut cell: Store::Cell) -> () {
     Store::never_returns()
     cell.count += 1
 }
@@ -815,7 +815,7 @@ fn read() -> int {
         ),
         (
             r#"
-fn relay(action: fn(via Store::Cell) @& -> via Store::Cell, via cell: Store::Cell) -> via Store::Cell {
+fn relay(action: fn(via Store::Cell) @& -> via Store::Cell, via cell: Store::Cell) -> via(action) Store::Cell {
     Store::apply(action, cell)
 }
 fn run() -> int {
@@ -835,14 +835,14 @@ fn run() -> int {
         ),
         (
             r#"
-fn change(via cell: Store::Cell) -> via Store::Cell { cell.count += 1; cell }
+mut fn change(via cell: Store::Cell) -> via(cell) Store::Cell { cell.count += 1; cell }
 fn invalid(ref cell: Store::Cell) -> int { Store::apply(change, ref cell).count }
 "#,
             Some(Code::E0520),
         ),
         (
             r#"
-fn relay(mut shelf: .{ var tag: int, via item: Store::Cell }) -> () { Store::change_member(mut shelf) }
+mut fn relay(mut shelf: .{ var tag: int, via item: Store::Cell }) -> () { Store::change_member(mut shelf) }
 fn invalid() -> () {
     let mut shelf = .{ var tag: 0, item: Store::Cell.{ count: 42 } }
     relay(mut shelf)
@@ -929,7 +929,7 @@ pub fn pick_first(
     via g: Box,
     via h: Box,
     via i: Box,
-) -> via Box {
+) -> via(a) Box {
     let _ = b.value + c.value + d.value + e.value + f.value + g.value + h.value + i.value
     a
 }

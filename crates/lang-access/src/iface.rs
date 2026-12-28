@@ -336,6 +336,13 @@ impl Interface {
                                 | TypeDefinition::Function(..)
                                 | TypeDefinition::BuiltinFunction(..) => None,
                             };
+                            let inherent_probe = lang_ty::Ty::Array(Box::new(lang_ty::Member {
+                                mode: lang_ty::MemberMode {
+                                    variable: false,
+                                    mode: lang_syntax::syntax::Mode::Shared,
+                                },
+                                ty: lang_ty::Ty::Int,
+                            }));
                             let writable_kind = match &decl.definition {
                                 TypeDefinition::Data(_) | TypeDefinition::Sum(_) => {
                                     match program.is_writable(&self_ty) {
@@ -347,6 +354,64 @@ impl Interface {
                                                     mode: lang_ty::MemberMode::PLAIN,
                                                     ty: lang_ty::Ty::Int,
                                                 }));
+                                            let mut any_writable = Vec::new();
+                                            let mut any_inherent = Vec::new();
+                                            for (idx, opt_pid) in param_ids.iter().enumerate() {
+                                                if opt_pid.is_none() {
+                                                    continue;
+                                                }
+                                                let make_probe = |probe_ty: lang_ty::Ty| {
+                                                    let probe_args: Vec<_> = param_ids
+                                                        .iter()
+                                                        .enumerate()
+                                                        .map(|(j, _)| {
+                                                            lang_ty::GenericValue::Type(
+                                                                if j == idx {
+                                                                    probe_ty.clone()
+                                                                } else {
+                                                                    lang_ty::Ty::Int
+                                                                },
+                                                            )
+                                                        })
+                                                        .collect();
+                                                    let mut probe_adt = self_adt.clone();
+                                                    probe_adt.arguments = probe_args;
+                                                    lang_ty::Ty::Adt(std::sync::Arc::new(probe_adt))
+                                                };
+                                                if program.is_writable(&make_probe(
+                                                    writable_probe.clone(),
+                                                )) == Some(true)
+                                                {
+                                                    any_writable.push(idx);
+                                                } else if program.is_writable(&make_probe(
+                                                    inherent_probe.clone(),
+                                                )) == Some(true)
+                                                {
+                                                    any_inherent.push(idx);
+                                                }
+                                            }
+                                            if any_writable.is_empty() && any_inherent.is_empty() {
+                                                Some(WritableKind::No)
+                                            } else {
+                                                Some(WritableKind::Conditional {
+                                                    any_writable,
+                                                    any_inherent,
+                                                })
+                                            }
+                                        }
+                                    }
+                                }
+                                TypeDefinition::Unit => Some(WritableKind::No),
+                                TypeDefinition::Sealed
+                                | TypeDefinition::Function(..)
+                                | TypeDefinition::BuiltinFunction(..) => None,
+                            };
+                            let inherent_live_kind = match &decl.definition {
+                                TypeDefinition::Data(_) | TypeDefinition::Sum(_) => {
+                                    match program.carries_inherent_live_authority(&self_ty) {
+                                        Some(true) => Some(lang_ty::InherentLiveKind::Yes),
+                                        Some(false) => Some(lang_ty::InherentLiveKind::No),
+                                        None => {
                                             let mut indices = Vec::new();
                                             for (idx, opt_pid) in param_ids.iter().enumerate() {
                                                 if opt_pid.is_none() {
@@ -357,7 +422,7 @@ impl Interface {
                                                     .enumerate()
                                                     .map(|(j, _)| {
                                                         lang_ty::GenericValue::Type(if j == idx {
-                                                            writable_probe.clone()
+                                                            inherent_probe.clone()
                                                         } else {
                                                             lang_ty::Ty::Int
                                                         })
@@ -368,19 +433,22 @@ impl Interface {
                                                 let probe_ty = lang_ty::Ty::Adt(
                                                     std::sync::Arc::new(probe_adt),
                                                 );
-                                                if program.is_writable(&probe_ty) == Some(true) {
+                                                if program
+                                                    .carries_inherent_live_authority(&probe_ty)
+                                                    == Some(true)
+                                                {
                                                     indices.push(idx);
                                                 }
                                             }
                                             if indices.is_empty() {
-                                                Some(WritableKind::No)
+                                                Some(lang_ty::InherentLiveKind::No)
                                             } else {
-                                                Some(WritableKind::AnyOf(indices))
+                                                Some(lang_ty::InherentLiveKind::AnyOf(indices))
                                             }
                                         }
                                     }
                                 }
-                                TypeDefinition::Unit => Some(WritableKind::No),
+                                TypeDefinition::Unit => Some(lang_ty::InherentLiveKind::No),
                                 TypeDefinition::Sealed
                                 | TypeDefinition::Function(..)
                                 | TypeDefinition::BuiltinFunction(..) => None,
@@ -432,6 +500,7 @@ impl Interface {
                                 || port_attrs.no_borrow)
                                 .then(|| ImportedTypeMeta {
                                     writable: writable_kind.clone(),
+                                    inherent_live: inherent_live_kind.clone(),
                                     composite: composite_kind,
                                     has_sealed_fields,
                                     key_eligible: compute_key_eligible(program, &self_ty),
@@ -459,8 +528,17 @@ impl Interface {
                                     }
                                     (TypeDefinition::Sum(_), _, _) => "sealed sum".into(),
                                     (_, Some(WritableKind::Yes), _) => "sealed writable".into(),
-                                    (_, Some(WritableKind::AnyOf(idxs)), _) => {
-                                        format!("sealed writable({idxs:?})")
+                                    (
+                                        _,
+                                        Some(WritableKind::Conditional {
+                                            any_writable,
+                                            any_inherent,
+                                        }),
+                                        _,
+                                    ) => {
+                                        format!(
+                                            "sealed writable({any_writable:?},{any_inherent:?})"
+                                        )
                                     }
                                     (_, _, Some(CompositeKind::No)) => "sealed value".into(),
                                     (_, _, Some(CompositeKind::Param(idx))) => {
@@ -1012,19 +1090,26 @@ fn declaration_source(
                         }
                     }
                 }
-                StmtKind::Type(decl) if decl.rep_vis.is_sealed() => match decl.definition {
-                    TypeDefinition::Data(_) => {
-                        if let Some(body_span) = decl.body_span {
-                            replacements.push((body_span, "sub".to_owned()));
-                        }
+                StmtKind::Type(decl) if decl.rep_vis.is_sealed() => {
+                    if decl.rep_vis == RepVisibility::Package
+                        && let Some(vis_span) = decl.rep_vis_span
+                    {
+                        replacements.push((vis_span, "sub".to_owned()));
                     }
-                    TypeDefinition::Sum(_) => {
-                        if let Some(body_span) = decl.body_span {
-                            replacements.push((body_span, "sub {}".to_owned()));
+                    match decl.definition {
+                        TypeDefinition::Data(_) => {
+                            if let Some(body_span) = decl.body_span {
+                                replacements.push((body_span, String::new()));
+                            }
                         }
+                        TypeDefinition::Sum(_) => {
+                            if let Some(body_span) = decl.body_span {
+                                replacements.push((body_span, "{}".to_owned()));
+                            }
+                        }
+                        _ => {}
                     }
-                    _ => {}
-                },
+                }
                 StmtKind::Type(decl) => {
                     if let TypeDefinition::Data(ty) = decl.definition {
                         let peeled = lang_hir::Program::peel_refined_ty(ast, ty);
@@ -1108,10 +1193,15 @@ fn seal_opaque_representations(path: &str, text: &str) -> String {
                     }
                 }
                 StmtKind::Type(decl) if decl.rep_vis.is_sealed() => {
+                    if decl.rep_vis == RepVisibility::Package
+                        && let Some(vis_span) = decl.rep_vis_span
+                    {
+                        replacements.push((vis_span, "sub"));
+                    }
                     if let TypeDefinition::Data(_) = decl.definition
                         && let Some(body_span) = decl.body_span
                     {
-                        replacements.push((body_span, "sub"));
+                        replacements.push((body_span, ""));
                     }
                 }
                 StmtKind::Sub { items, .. } => {

@@ -11,11 +11,11 @@ Ril uses familiar keywords (`let`, `mut`, `ref`, `match`) with **different seman
 | Rust concept | Ril reality |
 | :--- | :--- |
 | Ownership & lifetimes (`'a`) | **No memory ownership or lifetimes.** Access modes govern static read/write authority, not allocation or deallocation. |
-| `&T` / `&mut T` reference types | `ref`, `mut`, `^mut` are **access modes** (no `*x`, no pointer types). In signatures, `&up`/`&no(up)`/`&detach`/`&..`/`@&` are **state clauses** and `-> new(...)` / `ref(...)` / `^mut(...)` express return provenance. |
+| `&T` / `&mut T` reference types | `ref`, `mut`, `^mut` are **access modes** (no `*x`, no pointer types). Declarations prefix `mut fn` / `^mut fn` when mutating or sharing; in signatures, `&up`/`&env`/`&no(up)`/`&detach`/`&..`/`@&` are **state clauses** and `-> new(...)` / `ref(...)` / `^mut(...)` / `via(...)` express return provenance. |
 | Move semantics | Plain `let y = x` shares a deeply immutable snapshot without invalidating `x`. `new` marks an unbound newly created writable `SharedObject` (plus scope-exit promotion of pinned `let mut` locals). |
 | Affine `Drop` destructors | Reclamation never runs user code (under GC or `@no(gc)`). Deterministic cleanup uses LIFO `defer` paired with must-consume `linear type`s (`E0625`). |
 | `for` / `while` / `loop` | Single construct `recur` (`recur in(xs) as x`, `recur lo..hi as i, acc`, `recur @diverge`), checked for termination by default (`E0709`). |
-| `struct` / `enum` / `trait` | Single keyword `type`: aliases (`type A = B`), records (`.{...}`), sums (`S::Case(...)`), nominals (`T::(...)` / `._`), `sub`/`pkg` visibility (`type T sub (...)`), `linear type`, and erased `type` predicates. |
+| `struct` / `enum` / `trait` | Single keyword `type`: aliases (`type A = B`), records (`.{...}`), sums (`S::Case(...)`), nominals (`T::(...)` / `._`), `sub`/`pkg` visibility (`type sub T(...)`), `linear type`, and erased `type` predicates. |
 | Exceptions / `async` coloring | One-shot algebraic effects (`eff`, `@ctl`, `Ctl<fn(...) -> ...>`, `with`, `with fn`, `@with(...)`), dynamically dispatched along the stack; fallible values `!<T, E>` must be inspected (`E0720`). |
 | GC vs. manual memory worlds | **Uncolored mixing**: ordinary code uses GC automatically; `@no(gc)` / `@no(alloc)` opt out per function, `sub`, file (`@no(gc)`), or package (`ril.toml`) while sharing one language. |
 
@@ -26,19 +26,20 @@ Ril uses familiar keywords (`let`, `mut`, `ref`, `match`) with **different seman
 ### Bindings, access modes, `new`, `via`, and `derive`
 
 - `let` pins a slot; `var` allows slot reassignment (must be reassigned). Plain bindings hold deeply immutable snapshots.
-- `ref` observes read-only; `mut` grants unshared write access (also written at call sites); `^mut` acknowledges retained shared writers (`-> new(^mut x)` / `-> ^mut(x)`).
-- `via` binds a static mode template and `-> via T` forwards the caller's mode/provenance.
-- `-> new` is written only on writable (`Writable(T)`) return types; records and nominals without `var`/`mut`/`^mut` fields are deeply immutable by default and return plain `T`.
+- `ref` observes read-only; `mut` grants unshared write access (also written at call sites and on `mut fn` headers); `^mut` acknowledges retained shared writers (`^mut fn`, `-> new(^mut x)` / `-> ^mut(x)`).
+- `via` binds a static mode template and `-> via(x | y) T` forwards the caller's mode/provenance from the named source parameter(s).
+- `-> new` is written only on writable (`Writable(T)`) return types (`-> new(...)` names only live `ref`/`^mut` contained sources, never immutable-only parameters); records and nominals without `var`/`mut`/`^mut` fields or inherently live callables/members are deeply immutable by default and return plain `T`.
+- `&env` marks functions that escape a live (mutable/shared/ref) closure environment; pure immutable captures need no `&env`.
 - `derive` edits an immutable snapshot through a confined mutable draft, leaving the base unchanged and re-verifying invariants on exit.
 
 ```ril
 type Box = .{ var n: int }
 
-fn first_elem<T>(via xs: []T |> NonEmpty) -> via T {
+fn first_elem<T>(via xs: []T |> NonEmpty) -> via(xs) T {
     xs[0]
 }
 
-fn bump(mut b: Box, delta: int) -> () {
+mut fn bump(mut b: Box, delta: int) -> () {
     b.n += delta
 }
 
@@ -56,7 +57,7 @@ fn modes_demo() -> (int, int) {
 ### Types, nominals, `sub`/`pkg` visibility, and `linear type`
 
 - Records attach `.{ ... }`; payload nominals wrap with tight `T::(...)` and unwrap with postfix `._`; sum variants qualify as `Sum::Case(...)` (prelude `Some`, `None`, `Ok`, `Err`).
-- Outer `sub` (`type T sub (...)`, `type S sub { ... }`) seals a nominal payload, root record field, or sum outside its defining file/`sub`; outer `pkg` seals outside the defining package (`E0308`).
+- Outer `sub` (`type sub T(...)`, `type sub S { ... }`) seals a nominal payload, root record field, or sum outside its defining file/`sub`; outer `pkg` seals outside the defining package (`E0308`).
 - Nominal and record types without `var`, `mut`, or `^mut` fields are deeply immutable by default (`!Writable`), so they are constructed and returned as plain values without `-> new`.
 - `linear type` enforces explicit consumption on every path (`E0625`), while still allowing call-scoped `ref`/`mut` access, unconditional `defer` cleanup, and guarded `defer(x) body` (which disarms statically at zero cost if `x` is consumed or returned early).
 
@@ -64,7 +65,7 @@ fn modes_demo() -> (int, int) {
 type Tag(.{ label: str })
 
 sub Handle {
-    pub linear type Fd sub (.{ raw: int })
+    pub linear type sub Fd(.{ raw: int })
 
     pub fn open(raw: int) -> Fd {
         Fd::(.{ raw })
@@ -198,13 +199,13 @@ fn proof_idioms_demo() -> int {
 
 ```ril
 sub Ledger {
-    pub type State sub (.{ var total: int, mut entries: []int })
+    pub type sub State(.{ var total: int, mut entries: []int })
 
     pub fn create() -> new State {
         State::(.{ total: 0, entries: [] })
     }
 
-    pub fn record(mut s: State, delta: int) -> () {
+    pub mut fn record(mut s: State, delta: int) -> () {
         s._.total += delta
         Array::push(mut s._.entries, delta)
     }
@@ -236,7 +237,7 @@ type Ledger = .{
     ref fn count() -> int,
 }
 
-fn new_ledger() -> new Ledger {
+fn new_ledger() &env -> new Ledger {
     let mut state = State.{ total: 0, entries: [] }
 
     Ledger.{
@@ -247,7 +248,7 @@ fn new_ledger() -> new Ledger {
 where
     type State = .{ var total: int, mut entries: []int }
 
-    fn append_entry(delta: int) &up(mut state) -> () {
+    mut fn append_entry(delta: int) &up(mut state) -> () {
         state.total += delta
         Array::push(mut state.entries, delta)
     }
@@ -343,7 +344,8 @@ Ordinary GC code and `@no(gc)` code mix freely without function coloring. Opt ou
 Because pure helpers share one language, narrow range refinements (`U16`, `U32`) or `Sys::Bits` let the exact same logic run cleanly in both GC and `@no(gc)` callers without duplicating functions or inserting dummy runtime caps:
 
 ```ril
-sub SharedMath @no(gc) {
+sub SharedMath {
+    @no(gc)
     use std/sys
 
     pub type Point = .{ x: int |> U32, y: int |> U32 }
@@ -369,7 +371,8 @@ fn gc_caller() -> new []int {
 }
 
 -- `@no(gc)` caller: combines `derive`, abort-only `@ctl`, linear `Sys::Buffer`, and `defer`.
-sub Kernel @no(gc) {
+sub Kernel {
+    @no(gc)
     use std/sys
 
     eff Bail {
@@ -404,14 +407,14 @@ sub Kernel @no(gc) {
 
 ### Structured parallelism and synchronization (`Par`, `Sync`)
 
-Borrowed contiguous views (`ref []T` and fixed-length `mut [n]T`) accept arrays, `bytes`, and scalar `Sys::Buffer<T>` directly with zero heap allocation. Combine `Array::split_mut` (or `Sys::Buf::split_mut` for `Sys::Buffer<T>` including AoS flat-record buffers) and `Par::join` for race-free fork-join parallelism without lifetimes, and use `Sys::Atomic`, `Sync::Mutex` (`@no(Eff::Suspend, panic)`), and `Sync::Channel::bounded` for portable cross-thread coordination across GC and `@no(gc)`:
+Scoped contiguous views (`ref []T` and fixed-length `mut [n]T`) accept arrays, `bytes`, and scalar `Sys::Buffer<T>` directly with zero heap allocation. Combine `Array::split_mut` (or `Sys::Buf::split_mut` for `Sys::Buffer<T>` including AoS flat-record buffers) and `Par::join` for race-free fork-join parallelism without lifetimes, and use `Sys::Atomic`, `Sync::Mutex` (`@no(Eff::Suspend, panic)`), and `Sync::Channel::bounded` for portable cross-thread coordination across GC and `@no(gc)`:
 
 ```ril
 use std/eff
 use std/par
 use std/sync
 
-fn par_scale(mut xs: [n]int, factor: int) @no(Eff::Suspend) -> () {
+mut fn par_scale(mut xs: [n]int, factor: int) @no(Eff::Suspend) -> () {
     let m = len(ref xs)
     if m <= 16 {
         recur 0..m as i {

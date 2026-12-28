@@ -655,7 +655,7 @@ impl Checker<'_> {
                 self.error(
                     Code::E0402,
                     span,
-                    "no-borrow member cannot carry live access",
+                    "consume-only linear member cannot carry live access",
                 );
             } else if matches!(mode.mode, Mode::Mut | Mode::Shared | Mode::Ref)
                 && self.is_non_writable_ty(env, &typed)
@@ -732,11 +732,11 @@ impl Checker<'_> {
                     | StdType::Slot
                     | StdType::Field
                     | StdType::AttrSpec
-                    | StdType::MetaThreadLocal
+                    | StdType::MetaThreadPinned
                     | StdType::MetaOwns
-                    | StdType::MetaMustInspect
+                    | StdType::MetaMustHandle
                     | StdType::MetaOpaque
-                    | StdType::MetaNoBorrow
+                    | StdType::MetaConsumeOnly
                     | StdType::MetaStaticInit
                     | StdType::PlatformTargets
                     | StdType::PanicReport

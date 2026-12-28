@@ -270,6 +270,7 @@ impl Checker<'_> {
                             (Mode::Plain, None, None)
                         };
                     if let Some(d) = simple_def {
+                        let live_callable = self.carries_live_callable_ty(env, &norm_ann);
                         if matches!(slot_mode, Mode::Mut | Mode::Ref | Mode::Shared | Mode::Via) {
                             self.locals.live.insert(d);
                             self.locals.live_mode_defs.insert(d);
@@ -283,6 +284,9 @@ impl Checker<'_> {
                                     "access modes require a writable type",
                                 );
                             }
+                        } else if live_callable {
+                            self.locals.live.insert(d);
+                            self.locals.live_mode_defs.insert(d);
                         }
                         init_constraints.push((d, init.value));
                         self.seed_ty_refinements(&mut loop_env, &Place::local(d), &norm_ann);
@@ -325,6 +329,7 @@ impl Checker<'_> {
                             (Mode::Plain, None, None)
                         };
                     if let Some(d) = simple_def {
+                        let live_callable = self.carries_live_callable_ty(env, &state_ty);
                         if matches!(slot_mode, Mode::Mut | Mode::Ref | Mode::Shared | Mode::Via) {
                             self.locals.live.insert(d);
                             self.locals.live_mode_defs.insert(d);
@@ -338,6 +343,9 @@ impl Checker<'_> {
                                     "access modes require a writable type",
                                 );
                             }
+                        } else if live_callable {
+                            self.locals.live.insert(d);
+                            self.locals.live_mode_defs.insert(d);
                         }
                         init_constraints.push((d, init.value));
                         self.seed_ty_refinements(&mut loop_env, &Place::local(d), &state_ty);

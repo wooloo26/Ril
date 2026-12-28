@@ -154,12 +154,12 @@ struct ContextInner {
     scope: Span,
     hir_scope: Option<lang_hir::ScopeId>,
     formals: Vec<Option<Span>>,
-    plain_formals: BTreeSet<Span>,
     caller_slots: BTreeSet<Span>,
     caller_sources: BTreeSet<Span>,
     capture_modes: Option<BTreeMap<Span, Mode>>,
     new_formals: BTreeSet<Span>,
     via: BTreeSet<Span>,
+    via_callback_formals: BTreeSet<Span>,
     member_via: bool,
     handlers: BTreeMap<Operation, Datum>,
     handled_effects: BTreeSet<String>,
@@ -199,12 +199,12 @@ impl ContextInner {
             scope: owner,
             hir_scope: None,
             formals: Vec::new(),
-            plain_formals: BTreeSet::new(),
             caller_slots: BTreeSet::new(),
             caller_sources: BTreeSet::new(),
             capture_modes: None,
             new_formals: BTreeSet::new(),
             via: BTreeSet::new(),
+            via_callback_formals: BTreeSet::new(),
             member_via: false,
             handlers: BTreeMap::new(),
             handled_effects: BTreeSet::new(),
@@ -1415,7 +1415,7 @@ mod stdlib_verification_tests {
              \x20   noop()\n\
              \x20   state.n\n\
              where\n\
-             \x20   fn noop() &up(mut state) -> () { () }\n\
+             \x20   mut fn noop() &up(mut state) -> () { () }\n\
              }\n",
         );
         assert!(
@@ -1529,13 +1529,13 @@ mod stdlib_verification_tests {
              \x20   ^mut bump: fn(int) &up -> (),\n\
              \x20   ^mut spin: fn() &up -> int,\n\
              }\n\
-             fn make_handle() -> new Handle {\n\
+             fn make_handle() &env -> new Handle {\n\
              \x20   let mut st = State.{ n: 1 }\n\
              \x20   Handle.{ read: ref read, bump: ^mut bump, spin: ^mut spin }\n\
              where\n\
              \x20   fn read() &up(ref st) -> int { st.n }\n\
-             \x20   fn bump(d: int) &up(mut st) -> () { st.n += d }\n\
-             \x20   fn spin() &up(mut st) -> int {\n\
+             \x20   mut fn bump(d: int) &up(mut st) -> () { st.n += d }\n\
+             \x20   mut fn spin() &up(mut st) -> int {\n\
              \x20       st.n += 1\n\
              \x20       recur @diverge st.n as k {\n\
              \x20           if k == 0 { 0 } else { recur(k + 1) }\n\
@@ -1615,7 +1615,7 @@ mod stdlib_verification_tests {
              \x20   ^mut fn spin() -> int,\n\
              \x20   fn apply(cb: fn() -> int) -> int,\n\
              }\n\
-             fn make_handle() -> new Handle {\n\
+             fn make_handle() &env -> new Handle {\n\
              \x20   let mut st = State.{ n: 1 }\n\
              \x20   Handle.{\n\
              \x20       read: ref \\-> st.n,\n\

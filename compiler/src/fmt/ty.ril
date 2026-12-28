@@ -412,7 +412,7 @@ pkg fn print_storage(storage: Storage, trailing_space: bool) @Fmt -> DocId {
     Context::concat(ref parts)
 }
 
-fn push_spaced(mut parts: []DocId, doc: DocId) @Fmt -> () {
+mut fn push_spaced(mut parts: []DocId, doc: DocId) @Fmt -> () {
     if len(ref parts) > 0 {
         Array::push(mut parts, Context::text(" "))
     }
@@ -508,6 +508,7 @@ fn print_state_clause(clause: StateClause) @Fmt -> DocId {
             )
         }
         StateKind::NoUp -> Context::text("&no(up)")
+        StateKind::Env -> Context::text("&env")
         StateKind::Detach -> {
             if len(clause.bindings) == 0 {
                 return Context::text("&detach")

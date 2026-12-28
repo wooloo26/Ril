@@ -71,7 +71,7 @@ pkg fn load_baseline(path: str) @Fs::Read -> new [str: (f64, f64)] {
     out
 }
 
-pkg fn summarize_samples(mut samples: []int) -> SampleStats {
+pkg mut fn summarize_samples(mut samples: []int) -> SampleStats {
     Array::sort(mut samples)
     let n = len(ref samples)
     if n == 0 {

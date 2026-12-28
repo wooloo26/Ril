@@ -88,7 +88,7 @@ type Controls = .{ ^mut select: Writer, ^mut store: Writer }
 fn out_val(o: Out) -> int { match o { Out::Frozen(s) -> s.item.count + 100; Out::Count(n) -> n } }
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
-fn controls(^mut slot: Slot, initial: Action) -> new(^mut slot, initial) Controls {
+^mut fn controls(^mut slot: Slot, initial: Action) &env -> new(^mut slot) Controls {
     var action: Action = count
     action = initial
     Controls.{ select: \-> { action = count }, store: \-> { slot.action = action } }
@@ -114,8 +114,8 @@ type Slot = .{ var action: Action }
 fn out_val(o: Out) -> int { match o { Out::Frozen(s) -> s.item.count + 100; Out::Count(n) -> n } }
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
-fn install(mut slot: Slot) -> () { slot.action = freeze }
-fn reset(mut slot: Slot, write: fn(mut Slot) -> ()) -> () {
+mut fn install(mut slot: Slot) -> () { slot.action = freeze }
+mut fn reset(mut slot: Slot, write: fn(mut Slot) -> ()) -> () {
     write(mut slot)
     slot.action = count
 }
@@ -138,24 +138,24 @@ type Slot = .{ var action: Action }
 fn out_val(o: Out) -> int { match o { Out::Frozen(s) -> s.item.count + 100; Out::Count(n) -> n } }
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
-fn install(mut slot: Slot) -> () { slot.action = freeze }
-fn clear(mut slot: Slot) -> () { slot.action = count }
-fn read_before(mut slot: Slot, write: fn(mut Slot) -> ()) -> Action {
+mut fn install(mut slot: Slot) -> () { slot.action = freeze }
+mut fn clear(mut slot: Slot) -> () { slot.action = count }
+mut fn read_before(mut slot: Slot, write: fn(mut Slot) -> ()) -> Action {
     let saved = slot.action
     write(mut slot)
     saved
 }
-fn read_between(mut slot: Slot, write: fn(mut Slot) -> ()) -> Action {
+mut fn read_between(mut slot: Slot, write: fn(mut Slot) -> ()) -> Action {
     write(mut slot)
     let saved = slot.action
     slot.action = count
     saved
 }
-fn invoke_after_fresh(mut slot: Slot, write: fn(mut Slot) -> (), value: int) -> int {
+mut fn invoke_after_fresh(mut slot: Slot, write: fn(mut Slot) -> (), value: int) -> int {
     write(mut slot)
     out_val(slot.action(Shelf.{ item: ^mut Cell.{ count: value } }))
 }
-fn read_after(mut slot: Slot, write: fn(mut Slot) -> ()) -> Action {
+mut fn read_after(mut slot: Slot, write: fn(mut Slot) -> ()) -> Action {
     write(mut slot)
     slot.action
 }
@@ -181,17 +181,17 @@ type Swap = fn(mut Holder) -> ()
 fn out_val(o: Out) -> int { match o { Out::Frozen(s) -> s.item.count + 100; Out::Count(n) -> n } }
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
-fn swap(mut holder: Holder) -> () { holder.slot = Slot.{ action: count } }
-fn write_after(mut holder: Holder, replace: Swap) -> () {
+mut fn swap(mut holder: Holder) -> () { holder.slot = Slot.{ action: count } }
+mut fn write_after(mut holder: Holder, replace: Swap) -> () {
     replace(mut holder)
     holder.slot.action = freeze
 }
-fn write_saved(mut holder: Holder, replace: Swap) -> () {
+mut fn write_saved(mut holder: Holder, replace: Swap) -> () {
     let ^mut saved = holder.slot
     replace(mut holder)
     saved.action = freeze
 }
-fn write_between(mut holder: Holder, replace: Swap) -> () {
+mut fn write_between(mut holder: Holder, replace: Swap) -> () {
     replace(mut holder)
     let ^mut saved = holder.slot
     replace(mut holder)
@@ -222,8 +222,8 @@ type Update = fn(mut []Action) -> ()
 fn out_val(o: Out) -> int { match o { Out::Frozen(s) -> s.item.count + 100; Out::Count(n) -> n } }
 fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
-fn append_count(mut draft: []Action) -> () { Array::push(mut draft, count) }
-fn append_freeze(mut draft: []Action) -> () { Array::push(mut draft, freeze) }
+mut fn append_count(mut draft: []Action) -> () { Array::push(mut draft, count) }
+mut fn append_freeze(mut draft: []Action) -> () { Array::push(mut draft, freeze) }
 fn forward(base: []Action, edit: Update) -> []Action { derive(base, draft) { edit(mut draft) } }
 fn main() -> () {
     let mut live = Cell.{ count: 41 }
@@ -305,7 +305,7 @@ type Action = fn(new Shelf) -> new Out
 fn out_val(o: Out) -> int { match o { Out::Frozen(s) -> s.item.count + 100; Out::Count(n) -> n } }
 fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
-fn extend(mut items: []Action) -> () {
+mut fn extend(mut items: []Action) -> () {
     recur 0..2 as i..end {
         if i < end {
             Array::push(mut items, count)
@@ -343,9 +343,9 @@ fn out_val(o: Out) -> int { match o { Out::Frozen(s) -> s.item.count + 100; Out:
 fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 fn one() -> new []Action { [count] }
-fn replace_one(mut batch: Batch) -> () { batch.items = one() }
-fn replace_two(mut batch: Batch) -> () { batch.items = [count, count] }
-fn append_twice(mut batch: Batch, replace: Replace) -> () {
+mut fn replace_one(mut batch: Batch) -> () { batch.items = one() }
+mut fn replace_two(mut batch: Batch) -> () { batch.items = [count, count] }
+mut fn append_twice(mut batch: Batch, replace: Replace) -> () {
     replace(mut batch)
     Array::push(mut batch.items, count)
     Array::push(mut batch.items, freeze)
@@ -368,8 +368,8 @@ fn main() -> () {
 -- @case aliased_shared_formals_preserve_identity_through_a_nested_mut_call run-pass backend=both
 type Cell = .{ var count: int }
 type Pair = .{ ^mut left: Cell, ^mut right: Cell }
-fn edit(mut cell: Cell) -> () { cell.count += 1 }
-fn retain(^mut left: Cell, ^mut right: Cell) -> new(^mut left, ^mut right) Pair {
+mut fn edit(mut cell: Cell) -> () { cell.count += 1 }
+^mut fn retain(^mut left: Cell, ^mut right: Cell) -> new(^mut left, ^mut right) Pair {
     edit(mut left)
     Pair.{ left: ^mut left, right: ^mut right }
 }
@@ -414,7 +414,7 @@ fn main() -> () {
 
 -- @case loop_allocations_are_fresh_and_promote_at_block_exit_each_iteration run-pass backend=both
 type Cell = .{ var count: int }
-fn copy(mut target: Cell, ref reader: Cell) -> () { target.count = reader.count }
+mut fn copy(mut target: Cell, ref reader: Cell) -> () { target.count = reader.count }
 fn main() -> () {
     let mut initial = Cell.{ count: 0 }
     initial.count += 1
@@ -454,7 +454,7 @@ fn main() -> () {
 
 -- @case loops_can_grow_shared_recursive_data run-pass backend=both
 type Node(.{ var value: int, var ^mut next: ?Node })
-fn copy(mut target: Node, ref reader: Node) -> () { target.value = reader.value }
+mut fn copy(mut target: Node, ref reader: Node) -> () { target.value = reader.value }
 fn read(count: int) -> int {
     let mut tail = Node::(.{ value: 4, next: None })
     tail.value += 1
@@ -484,7 +484,7 @@ fn main() -> () { assert(read(80) == 78) }
 
 -- @case callback_forwarded_chain_keeps_the_callers_tail run-pass backend=both
 type Link(.{ var value: int, var ^mut next: ?Link })
-fn build(^mut tail: Link, count: int) -> new(^mut tail) Link {
+^mut fn build(^mut tail: Link, count: int) -> new(^mut tail) Link {
     var ^mut head = tail
     recur 0..count as i..end {
         if i < end {
@@ -497,10 +497,10 @@ fn build(^mut tail: Link, count: int) -> new(^mut tail) Link {
     head.value += 1
     Link::(.{ value: 0, next: Some(^mut head) })
 }
-fn forward(action: fn(via Link) @& -> via Link, ^mut tail: Link, count: int) -> via Link {
+^mut fn forward(action: fn(via Link) @& -> via Link, ^mut tail: Link, count: int) -> via(action) Link {
     action(build(^mut tail, count))
 }
-fn identity(via chain: Link) -> via Link { chain }
+fn identity(via chain: Link) -> via(chain) Link { chain }
 fn read(ref head: Link, depth: int) -> int {
     if depth == 0 { head.value } else {
         match ref head.next {
@@ -549,12 +549,12 @@ fn main() -> () {
 
 -- @case via_record_schema_changes_the_selected_live_member run-pass backend=both
 type Cell = .{ var count: int }
-fn identity(via value: Cell) -> via Cell { value }
-fn select(ref holder: .{ via child: Cell }) -> via Cell {
+fn identity(via value: Cell) -> via(value) Cell { value }
+fn select(ref holder: .{ via child: Cell }) -> via(holder) Cell {
     let via child = identity(holder.child)
     child
 }
-fn change(mut holder: .{ via child: Cell }) -> () { holder.child.count += 1 }
+mut fn change(mut holder: .{ via child: Cell }) -> () { holder.child.count += 1 }
 fn main() -> () {
     let mut holder = .{ mut child: Cell.{ count: 41 } }
     let ref selected = select(ref holder)
@@ -580,7 +580,7 @@ fn main() -> () {
 type Cell = .{ var count: int }
 fn apply(action: fn(via Cell) @& -> int, via cell: Cell) -> int { action(cell) }
 fn relay(action: fn(via Cell) @& -> int, via cell: Cell) -> int { apply(action, cell) }
-fn change(via cell: Cell) -> int { cell.count += 1; cell.count }
+mut fn change(via cell: Cell) -> int { cell.count += 1; cell.count }
 fn read(via cell: Cell) -> int { cell.count }
 fn main() -> () {
     let snapshot = Cell.{ count: 4 }
@@ -592,9 +592,9 @@ fn main() -> () {
 
 -- @case higher_order_inferred_results_preserve_live_and_new_qualified_values run-pass backend=both
 type Cell = .{ var count: int }
-fn apply(action: fn(via Cell) @& -> via Cell, via cell: Cell) -> via Cell { action(cell) }
-fn relay(action: fn(via Cell) @& -> via Cell, via cell: Cell) -> via Cell { apply(action, cell) }
-fn make(action: fn() @& -> via Cell) -> via Cell { action() }
+fn apply(action: fn(via Cell) @& -> via Cell, via cell: Cell) -> via(action) Cell { action(cell) }
+fn relay(action: fn(via Cell) @& -> via Cell, via cell: Cell) -> via(action) Cell { apply(action, cell) }
+fn make(action: fn() @& -> via Cell) -> via(action) Cell { action() }
 fn main() -> () {
     let identity = \via value: Cell -> value
     let mut original = make(\-> Cell.{ count: 40 })
@@ -608,13 +608,13 @@ fn main() -> () {
 
 -- @case higher_order_callbacks_keep_the_returned_handoff_path_live run-pass backend=both
 type Cell = .{ var count: int }
-fn apply(action: fn(via Cell) @& -> via Cell, via cell: Cell) -> via Cell {
+fn apply(action: fn(via Cell) @& -> via Cell, via cell: Cell) -> via(action) Cell {
     let via result = action(cell)
     assert(result.count == 41)
     result
 }
-fn bump(via cell: Cell) -> via Cell { cell.count += 1; cell }
-fn read(via cell: Cell) -> via Cell { cell }
+mut fn bump(via cell: Cell) -> via(cell) Cell { cell.count += 1; cell }
+fn read(via cell: Cell) -> via(cell) Cell { cell }
 fn main() -> () {
     let mut original = Cell.{ count: 41 }
     let ref observer = apply(read, ref original)
@@ -628,7 +628,7 @@ fn main() -> () {
 -- @case returned_storage_preserves_the_final_shared_member run-pass backend=both
 type Cell = .{ var count: int }
 type Shelf = .{ var ^mut item: Cell }
-fn make(^mut source: Cell) -> new(^mut source) Shelf {
+^mut fn make(^mut source: Cell) -> new(^mut source) Shelf {
     let mut shelf = Shelf.{ item: ^mut Cell.{ count: 0 } }
     shelf.item = ^mut source
     shelf
@@ -644,7 +644,7 @@ fn main() -> () {
 -- @case callee_store_keeps_prepared_return_source_and_updates_the_caller run-pass backend=both
 type Cell = .{ var count: int }
 type Shelf = .{ var ^mut item: Cell }
-fn replace(mut shelf: Shelf, ^mut next: Cell) -> ref(shelf) Cell {
+^mut fn replace(mut shelf: Shelf, ^mut next: Cell) -> ref(shelf) Cell {
     let ref previous = ref shelf.item
     shelf.item = ^mut next
     previous
@@ -673,13 +673,13 @@ fn main() -> () {
     saved.count += 1
     assert(previous.count == 2 && next.count == 42)
     where
-        fn publish(^mut source: Cell) &up(var ^mut saved) -> () { saved = ^mut source }
+        ^mut fn publish(^mut source: Cell) &up(var ^mut saved) -> () { saved = ^mut source }
 }
 
 -- @case recursive_store_preserves_the_call_entry_view run-pass backend=both
 type Cell = .{ var count: int }
 type Shelf = .{ var ^mut item: Cell }
-fn replace(mut shelf: Shelf, ^mut next: Cell, depth: int) -> ref(shelf) Cell {
+^mut fn replace(mut shelf: Shelf, ^mut next: Cell, depth: int) -> ref(shelf) Cell {
     if depth > 0 { replace(mut shelf, ^mut next, depth - 1) }
     else {
         let ref previous = ref shelf.item
@@ -716,7 +716,7 @@ fn main() -> () {
 -- @case named_callable_alias_keeps_the_entry_view_and_writes_the_caller_slot run-pass backend=both
 type Cell = .{ var count: int }
 type Shelf = .{ var ^mut item: Cell }
-fn replace(mut shelf: Shelf, ^mut next: Cell) -> ref(shelf) Cell {
+^mut fn replace(mut shelf: Shelf, ^mut next: Cell) -> ref(shelf) Cell {
     let ref previous = ref shelf.item
     shelf.item = ^mut next
     previous
@@ -1109,7 +1109,7 @@ fn main() -> () {
 
 -- @case contextual_opaque_constructor_instantiates_generic_type run-pass backend=both
 type Open
-type Resource<Flag> sub (.{ value: int })
+type sub Resource<Flag>(.{ value: int })
 fn make() -> Resource<Open> { Resource::(.{ value: 42 }) }
 fn main() -> () { assert(make().value == 42) }
 
@@ -1178,7 +1178,7 @@ fn total(flag: bool) -> int {
 fn main() -> () { assert(total(true) == 3 && total(false) == 0) }
 
 -- @case static_coordinate_specializes_generic_getter run-pass backend=both
-fn read<T: .{ .. }>(via item: T, meta key: str |> Meta::KeyOf<T>) -> via T.[key] {
+fn read<T: .{ .. }>(via item: T, meta key: str |> Meta::KeyOf<T>) -> via(item) T.[key] {
     item.[key]
 }
 fn main() -> () {
@@ -1189,8 +1189,8 @@ fn main() -> () {
 
 -- @case inspection_obeys_opaque_boundaries_in_nested_values run-pass backend=both
 -- @file pkg/secret.ril
-pub type Token sub (int)
-pub type Packet sub { Hidden(int) }
+pub type sub Token(int)
+pub type sub Packet { Hidden(int) }
 pub fn token(value: int) -> Token { Token::(value) }
 pub fn packet() -> Packet { Packet::Hidden(72) }
 pub fn inside() -> str { String::repr(token(42)) }
@@ -1251,10 +1251,10 @@ fn accumulate(meta n: int) -> int {
 fn main() -> () { assert(accumulate(5) == 15) }
 
 -- @case guarded_static_coordinate_keeps_its_dependent_return_through_a_call run-pass backend=both
-fn read<T: .{ .. }>(via item: T, meta key: str |> Meta::KeyOf<T>) -> via T.[key] {
+fn read<T: .{ .. }>(via item: T, meta key: str |> Meta::KeyOf<T>) -> via(item) T.[key] {
     item.[key]
 }
-fn relay<T: .{ .. }>(via item: T, meta key: str |> Meta::KeyOf<T>) -> via T.[key] {
+fn relay<T: .{ .. }>(via item: T, meta key: str |> Meta::KeyOf<T>) -> via(item) T.[key] {
     read(item, key)
 }
 fn main() -> () {
@@ -1270,8 +1270,8 @@ fn main() -> () { assert(terminates(3)) }
 
 -- @case via_forwarding_preserves_snapshot_ref_and_new_reception run-pass backend=both
 type Cell = .{ var count: int }
-fn identity(via cell: Cell) -> via Cell { cell }
-fn relay(via cell: Cell) -> via Cell {
+fn identity(via cell: Cell) -> via(cell) Cell { cell }
+fn relay(via cell: Cell) -> via(cell) Cell {
     identity({ let via local = cell; local })
 }
 fn main() -> () {
@@ -1288,9 +1288,9 @@ fn main() -> () {
 
 -- @case via_fresh_returns_live_new_qualified_path_after_nested_forwarding run-pass backend=both
 type Cell = .{ var count: int }
-fn identity(via cell: Cell) -> via Cell { cell }
-fn relay(via cell: Cell) -> via Cell { identity(cell) }
-fn adjust(via cell: Cell) -> via Cell {
+fn identity(via cell: Cell) -> via(cell) Cell { cell }
+fn relay(via cell: Cell) -> via(cell) Cell { identity(cell) }
+mut fn adjust(via cell: Cell) -> via(cell) Cell {
     cell.count += 1
     relay(cell)
 }
@@ -1302,10 +1302,10 @@ fn main() -> () {
 -- @case via_forwarding_propagates_shared_retention_to_the_caller run-pass backend=both
 type Cell = .{ var count: int }
 type Shelf = .{ var ^mut item: Cell }
-fn store(^mut value: Cell, mut shelf: Shelf) -> () {
+^mut fn store(^mut value: Cell, mut shelf: Shelf) -> () {
     shelf.item = ^mut value
 }
-fn relay(^mut value: Cell, mut shelf: Shelf) -> () {
+^mut fn relay(^mut value: Cell, mut shelf: Shelf) -> () {
     store(^mut value, mut shelf)
 }
 fn main() -> () {
@@ -1389,7 +1389,7 @@ type UserId(int)
 type Point(int, int)
 type User(.{ id: int, name: str = "anon" })
 type AliasRec = .{ tag: str, count: int }
-type Token sub (.{ var code: int })
+type sub Token(.{ var code: int })
 fn drop_token(ref _t: Token) -> () {}
 fn main() -> () {
     let u1 = User::(.{ id: 1 })
@@ -1446,7 +1446,7 @@ fn main() -> () {
 type UserId(int)
 type Point(int, int)
 type Bag([]int)
-type Weight sub (int)
+type sub Weight(int)
 type Shape { Circle(int); Square(int) }
 fn next_id(id: UserId) -> UserId { UserId::(id._ + 1) }
 fn weight_a() -> Weight { Weight::(1) }
@@ -1487,12 +1487,12 @@ fn main() -> () {
 
 -- @case linear_types_scoped_access_and_map_drain_runtime run-pass backend=both
 sub Resources {
-    pub linear type File sub (.{ path: str, var written: int })
+    pub linear type sub File(.{ path: str, var written: int })
     pub fn open(p: str) -> new !<File, str> {
         Ok(File::(.{ path: p, written: 0 }))
     }
     pub fn path(ref f: File) -> str { f._.path }
-    pub fn write(mut f: File, n: int) -> () {
+    pub mut fn write(mut f: File, n: int) -> () {
         f._.written = f._.written + n
     }
     pub fn close(f: File) -> int {
@@ -1500,24 +1500,24 @@ sub Resources {
         written
     }
 
-    pub linear type Fd sub (int)
+    pub linear type sub Fd(int)
     pub fn make_fd(n: int) -> Fd { Fd::(n) }
     pub fn raw_fd(ref f: Fd) -> int { f._ }
-    pub fn touch_fd(mut f: Fd) -> int { f._ + 1 }
+    pub mut fn touch_fd(mut f: Fd) -> int { f._ + 1 }
     pub fn close_fd(f: Fd) -> int { f._ }
 }
 
 sub Net {
     pub type Disconnected
     pub type Connected
-    pub linear type Conn<S> sub (.{ id: int, var sent: int })
+    pub linear type sub Conn<S>(.{ id: int, var sent: int })
     pub fn create(conn_id: int) -> Conn<Disconnected> { Conn::(.{ id: conn_id, sent: 0 }) }
     pub fn connect(c: Conn<Disconnected>) -> Conn<Connected> {
         let Conn::(.{ id: conn_id, sent }) = c
         Conn::(.{ id: conn_id, sent })
     }
     pub fn id(ref c: Conn<Connected>) -> int { c._.id }
-    pub fn send(mut c: Conn<Connected>, n: int) -> () {
+    pub mut fn send(mut c: Conn<Connected>, n: int) -> () {
         c._.sent = c._.sent + n
     }
     pub fn close(c: Conn<Connected>) -> int {
@@ -2193,7 +2193,7 @@ fn main() -> () {
 linear type Handle(int)
 type Counter = .{ var n: int }
 
-fn bump(mut c: Counter, val: int) -> int {
+mut fn bump(mut c: Counter, val: int) -> int {
     c.n += 1
     val
 }
@@ -2403,11 +2403,11 @@ fn main() -> () {
 -- @case batch_e_exit_map_promotion_and_static_named_derive run-pass backend=both
 type Counter = .{ var n: int }
 
-fn bump_draft(mut d: Counter) -> () {
+mut fn bump_draft(mut d: Counter) -> () {
     d.n += 10
 }
 
-meta fn meta_bump_draft(mut d: Counter) -> () {
+meta mut fn meta_bump_draft(mut d: Counter) -> () {
     d.n += 10
 }
 
@@ -2745,7 +2745,7 @@ fn run_derive(base: Counter) -> Counter {
         push_val(peek() + 5)
     where
         fn peek() &up(ref c) -> int { c.total }
-        fn push_val(n: int) &up(mut c, var bonus) -> () {
+        mut fn push_val(n: int) &up(mut c, var bonus) -> () {
             c.total += n + bonus
             bonus += 1
             Array::push(mut c.log, n)
@@ -3185,4 +3185,24 @@ fn main() -> () {
         acc
     }
     assert(total_len == 5)
+}
+
+-- @case polish_no_gc_safe_index_and_first_last_ok run-pass
+fn inspect_arr(ref xs: [3]I32) @no(gc) -> (I32, I32, I32) {
+    let a: I32 = xs?[0] ?? -1
+    let b: I32 = xs?[5] ?? -2
+    let first_v: I32 = Array::first(ref xs) ?? -3
+    let last_v: I32 = Array::last(ref xs) ?? -4
+    let c: I32 = if first_v == 10 && last_v == 30 { 40 } else { 0 }
+    (a, b, c)
+}
+
+fn run_no_gc() @no(gc) -> (I32, I32, I32) {
+    let xs: [3]I32 = [10, 20, 30]
+    inspect_arr(xs)
+}
+
+fn main() -> () {
+    let (a, b, c) = run_no_gc()
+    assert(a == 10 && b == -2 && c == 40)
 }

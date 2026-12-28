@@ -280,12 +280,17 @@ impl<'program> Analyzer<'program> {
                 }
                 if summary.writes.contains(position) {
                     self.mutate(ctx, &frozen, argument, argument_span);
-                    if *mode == Mode::New {
-                        for origin in argument
-                            .origins()
-                            .filter(|origin| origin.mode.writes() && !origin.new)
-                        {
+                    if matches!(mode, Mode::Mut | Mode::Shared | Mode::New | Mode::Via) {
+                        for origin in argument.origins().filter(|origin| {
+                            origin.mode.writes()
+                                && (!origin.new
+                                    || *mode == Mode::New
+                                        && ctx.formals.contains(&Some(origin.region.source)))
+                        }) {
                             self.seed(ctx, Obligation::WriteExisting(origin.region.source));
+                            for dep in origin.dependency_spans() {
+                                self.seed(ctx, Obligation::Write(dep));
+                            }
                         }
                     }
                 }

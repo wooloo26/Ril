@@ -27,15 +27,26 @@ impl<'program> Analyzer<'program> {
         span: Span,
     ) -> Datum {
         // Recursive calls may precede completion of their own return template.
-        // Keep every possible formal source and avoid promising fresh new qualification.
+        // Keep declared via sources (or every via formal if omitted) without promising fresh new.
+        let declared_spans: Vec<Span> = fun
+            .signature
+            .result_sources
+            .iter()
+            .filter_map(|n| self.declaration(n.span))
+            .collect();
         values
             .iter()
             .filter_map(|(index, _, value)| {
-                fun.signature
-                    .params
-                    .get(*index)
-                    .filter(|formal| formal.mode == Mode::Via)
-                    .map(|_| value.clone())
+                let formal = fun.signature.params.get(*index)?;
+                let selected = if !declared_spans.is_empty() {
+                    formal
+                        .name
+                        .as_ref()
+                        .is_some_and(|n| declared_spans.contains(&n.span))
+                } else {
+                    formal.mode == Mode::Via
+                };
+                selected.then(|| value.clone())
             })
             .reduce(Datum::joined)
             .map_or_else(

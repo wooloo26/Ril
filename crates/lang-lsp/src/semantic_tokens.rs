@@ -322,6 +322,7 @@ fn collect_lexical_tokens(
                         SigilModifier::SharedMut
                         | SigilModifier::StateUp
                         | SigilModifier::StateDetach
+                        | SigilModifier::StateEnv
                         | SigilModifier::StateNo => {
                             insert_token(tokens_by_start, text, merged, TT_MODIFIER, 0);
                         }
@@ -823,8 +824,8 @@ mod tests {
             "-- ```ril\n",
             "-- let example = 42\n",
             "-- ```\n",
-            "pub linear type Box sub (int)\n",
-            "pub fn f(mut x: int, ^mut y: int) @io &detach -> str {\n",
+            "pub linear type sub Box(int)\n",
+            "pub ^mut fn f(mut x: int, ^mut y: int) @io &detach &env -> str {\n",
             "    let s = #\"line1\n",
             "line2\"#\n",
             "    \"hi {x + 1}\"\n",
@@ -874,6 +875,7 @@ mod tests {
                 .iter()
                 .any(|t| t.3 == TT_MODIFIER && t.5 == "&detach")
         );
+        assert!(decoded.iter().any(|t| t.3 == TT_MODIFIER && t.5 == "&env"));
         // 5. Multiline raw string emits per-line `string` tokens.
         assert!(
             decoded
@@ -954,7 +956,7 @@ mod tests {
     #[test]
     fn shared_lexer_helpers_highlight_linear_and_at_amp_up() {
         let text = concat!(
-            "pub linear type Handle pkg (int)\n",
+            "pub linear type pkg Handle(int)\n",
             "let linear = 1\n",
             "type Cb = fn() @&up -> ()\n",
         );

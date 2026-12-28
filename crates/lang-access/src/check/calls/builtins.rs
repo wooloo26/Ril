@@ -24,9 +24,11 @@ impl Analyzer<'_> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn extract_callback_return(
-        &self,
+        &mut self,
         ctx: &Context,
+        sig: Option<&lang_ty::Callable>,
         args: &[(usize, Mode, Datum)],
         syntax: &[Argument],
         param_idx: usize,
@@ -46,6 +48,23 @@ impl Analyzer<'_> {
         }
         if callback.result_fresh {
             Datum::source_in(span, Access::Mut, true, fresh_region)
+        } else if sig.is_some_and(|s| s.result_mode == Mode::Via)
+            && callback
+                .roots
+                .iter()
+                .any(|r| ctx.via_callback_formals.contains(&r.region.source))
+            && !self.program.is_value(self.ty(span))
+        {
+            self.defer_callback_result(
+                CallbackResult {
+                    receiver: callback.clone(),
+                    arguments: Vec::new(),
+                    spans: Vec::new(),
+                    site: vec![InvocationSite { span, ordinal: 0 }],
+                    ordinal: 0,
+                },
+                span,
+            )
         } else {
             self.snapshot_value(span)
         }
@@ -88,7 +107,7 @@ impl Analyzer<'_> {
                 );
             }
         }
-        self.extract_callback_return(ctx, args, syntax, param_idx, fresh_region, span)
+        self.extract_callback_return(ctx, sig, args, syntax, param_idx, fresh_region, span)
     }
 
     pub(super) fn primitive(
@@ -334,6 +353,7 @@ impl Analyzer<'_> {
             Some(Intrinsic::ParJoin) => {
                 let left_payload = self.extract_callback_return(
                     ctx,
+                    sig,
                     args,
                     syntax,
                     0,
@@ -342,6 +362,7 @@ impl Analyzer<'_> {
                 );
                 let right_payload = self.extract_callback_return(
                     ctx,
+                    sig,
                     args,
                     syntax,
                     1,
@@ -413,6 +434,7 @@ impl Analyzer<'_> {
                 if intr == Intrinsic::ConcBlocking {
                     return self.extract_callback_return(
                         ctx,
+                        sig,
                         args,
                         syntax,
                         0,
@@ -501,6 +523,7 @@ impl Analyzer<'_> {
                 // from `Panic::recover`'s signature via `check_detach_call_arguments` and `lang-ty`.
                 let payload = self.extract_callback_return(
                     ctx,
+                    sig,
                     args,
                     syntax,
                     0,
@@ -569,35 +592,133 @@ impl Analyzer<'_> {
                 self.prune_immutable_members(&out_ty, &mut out);
                 return out;
             }
+            Some(
+                intr @ (Intrinsic::ArrayPop
+                | Intrinsic::MapRemove
+                | Intrinsic::MapReplace
+                | Intrinsic::MapPopEntry),
+            ) => {
+                if self.program.is_value(self.ty(span))
+                    && !self.program.is_must_consume(self.ty(span))
+                {
+                    return Datum::default();
+                }
+                let container_ty = syntax
+                    .first()
+                    .map(|arg| self.ty(self.ast(ctx.file).expr(arg.value).span).clone())
+                    .unwrap_or(Ty::Unknown);
+                let elem_member = self.schema_member(&container_ty, &Coordinate::Dynamic);
+                let elem_mode = elem_member.as_ref().map_or(Mode::Plain, |m| m.mode.mode);
+                let elem_ty = elem_member.map_or(Ty::Unknown, |m| m.ty);
+                let val_datum = match elem_mode {
+                    Mode::Mut => Datum::source_in(span, Access::Mut, true, ctx.active_region),
+                    Mode::Shared => {
+                        if let Some(c) = first {
+                            self.project_observed(
+                                ctx,
+                                ledger,
+                                c,
+                                (Coordinate::Dynamic, Mode::Shared, span),
+                            )
+                        } else {
+                            self.snapshot_value(span)
+                        }
+                    }
+                    Mode::Ref => {
+                        if let Some(c) = first {
+                            self.project_observed(
+                                ctx,
+                                ledger,
+                                c,
+                                (Coordinate::Dynamic, Mode::Ref, span),
+                            )
+                        } else {
+                            self.snapshot_value(span)
+                        }
+                    }
+                    Mode::Via => {
+                        let mut d = if let Some(c) = first {
+                            self.project_observed(
+                                ctx,
+                                ledger,
+                                c,
+                                (Coordinate::Dynamic, Mode::Via, span),
+                            )
+                        } else {
+                            self.snapshot_value(span)
+                        };
+                        for root in &mut d.roots {
+                            root.detached_member = true;
+                            root.call_scoped_access = false;
+                        }
+                        d
+                    }
+                    Mode::Plain | Mode::New => {
+                        if self.program.is_must_consume(&elem_ty) {
+                            Datum::source_in(span, Access::Mut, true, ctx.active_region)
+                        } else {
+                            let mut d = if let Some(c) = first {
+                                self.project_observed(
+                                    ctx,
+                                    ledger,
+                                    c,
+                                    (Coordinate::Dynamic, Mode::Plain, span),
+                                )
+                            } else {
+                                self.snapshot_value(span)
+                            };
+                            d.freeze();
+                            d
+                        }
+                    }
+                };
+                let make_shell = |val_req_new: bool| {
+                    if val_req_new {
+                        Datum::source_in(span, Access::Mut, true, ctx.active_region)
+                    } else if matches!(elem_mode, Mode::Via | Mode::Ref | Mode::Shared) {
+                        let mut d = Datum::source_in(span, Access::Mut, true, ctx.active_region);
+                        d.requires_new = false;
+                        d.trivially_fresh = elem_mode == Mode::Via;
+                        d
+                    } else {
+                        let mut d = Datum::immutable_alloc(span, ctx.active_region);
+                        d.trivially_fresh = true;
+                        d
+                    }
+                };
+                if intr == Intrinsic::MapPopEntry {
+                    let mut key_datum = first.map_or_else(Datum::default, |c| {
+                        let mut k = ledger.project_schema(c, Coordinate::MapKey, Mode::Plain);
+                        k.freeze();
+                        k.clear_linear();
+                        k
+                    });
+                    if self.program.is_value(match &container_ty {
+                        Ty::Map(k, _) => k.as_ref(),
+                        _ => &Ty::Unknown,
+                    }) {
+                        key_datum = Datum::default();
+                    }
+                    let mut pair = make_shell(val_datum.requires_new);
+                    pair.members
+                        .insert(Coordinate::Index("0".into()), key_datum);
+                    pair.members
+                        .insert(Coordinate::Index("1".into()), val_datum);
+                    let mut out = make_shell(pair.requires_new);
+                    out.members.insert(Coordinate::Index("0".into()), pair);
+                    return out;
+                }
+                let mut out = make_shell(val_datum.requires_new);
+                out.members.insert(Coordinate::Index("0".into()), val_datum);
+                return out;
+            }
             _ => {}
         }
         if sig.is_some_and(|sig| sig.result_mode == Mode::New)
             && (!self.program.is_value(self.ty(span))
                 || self.program.is_must_consume(self.ty(span)))
         {
-            let extracts_writable_member = matches!(
-                intrinsic,
-                Some(
-                    Intrinsic::ArrayPop
-                        | Intrinsic::MapRemove
-                        | Intrinsic::MapReplace
-                        | Intrinsic::MapPopEntry
-                        | Intrinsic::SetRawRemove
-                        | Intrinsic::SetRawInsert
-                        | Intrinsic::SetRawPopEntry,
-                )
-            ) && syntax.first().is_some_and(|arg| {
-                let container_ty = self.ty(self.ast(ctx.file).expr(arg.value).span);
-                matches!(
-                    self.schema_mode(container_ty, &Coordinate::Dynamic).0,
-                    Mode::Mut | Mode::Shared
-                )
-            });
-            return if extracts_writable_member {
-                Datum::source(span, Access::Mut, true)
-            } else {
-                Datum::opaque_new(span)
-            };
+            return Datum::opaque_new(span);
         }
         self.snapshot_value(span)
     }

@@ -55,7 +55,7 @@ pub fn analyze_traceability(
         let rf = scan_files(rust_test_paths, false)
         (sf, rf, state)
     where
-        fn scan_files(paths: []str, flag_unknown: bool) @Fs::Read &up(mut state) -> int {
+        mut fn scan_files(paths: []str, flag_unknown: bool) @Fs::Read &up(mut state) -> int {
             recur in(paths) as path {
                 match Fs::read_text(path) {
                     Ok(text) -> {

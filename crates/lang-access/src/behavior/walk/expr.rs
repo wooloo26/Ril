@@ -349,16 +349,18 @@ impl<'a> Collector<'a> {
                 self.walk_expr(ctx, *base, all_fns);
                 self.walk_expr(ctx, *index, all_fns);
                 let is_slice = matches!(self.ast(ctx.file).expr(*index).value, Expr::Range { .. });
-                let is_sys_buf = self
+                let base_ty = self
                     .program
                     .types
                     .get(&self.ast(ctx.file).expr(*base).span)
-                    .is_some_and(|bt| {
-                        matches!(
-                            bt.erased_base(),
-                            Ty::Adt(adt) if self.program.hir.is_sys_buffer(adt.definition)
-                        )
-                    });
+                    .map(Ty::erased_base);
+                let is_sys_buf = base_ty.as_ref().is_some_and(|bt| {
+                    matches!(
+                        bt,
+                        Ty::Adt(adt) if self.program.hir.is_sys_buffer(adt.definition)
+                    )
+                });
+                let is_inline_safe = is_sys_buf || matches!(base_ty, Some(Ty::Array(_)));
                 if is_slice {
                     self.seed_gc(
                         ctx,
@@ -366,20 +368,33 @@ impl<'a> Collector<'a> {
                         WitnessCause::GcAlloc,
                         "slicing allocates a new GC array/str/bytes copy",
                     );
-                } else if *safe
-                    && self
-                        .program
-                        .types
-                        .get(&span)
-                        .and_then(|t| self.program.flat_sret_bytes(t))
-                        .is_none()
-                {
-                    self.seed_gc(
-                        ctx,
-                        span,
-                        WitnessCause::GcAlloc,
-                        "safe index result allocates a non-flat Option on the GC heap",
-                    );
+                } else if *safe {
+                    if !is_inline_safe {
+                        self.seed_gc(
+                            ctx,
+                            span,
+                            WitnessCause::GcAlloc,
+                            "safe index on map/dynamic collection allocates Option on the GC heap",
+                        );
+                    } else if let Some(t) = self.program.types.get(&span)
+                        && self.program.flat_sret_bytes(t).is_none()
+                    {
+                        match self.program.is_flat_nogc_layout(t) {
+                            Some(true) => self.seed_gc_alloc(
+                                ctx,
+                                span,
+                                WitnessCause::GcAlloc,
+                                "safe index Option exceeds 512-byte stack sret limit outside Sys::Arena",
+                            ),
+                            Some(false) => self.seed_gc(
+                                ctx,
+                                span,
+                                WitnessCause::GcAlloc,
+                                "safe index result allocates a non-flat Option on the GC heap",
+                            ),
+                            None => {}
+                        }
+                    }
                 } else if !*safe
                     && is_sys_buf
                     && self

@@ -54,7 +54,7 @@ pub fn new_printer(
     ast: Ast,
     tokens: []Token,
     trivia: []Trivia,
-) -> new PrinterHandle {
+) &env -> new PrinterHandle {
     let mut st = PrinterState.{
         source,
         ast,
@@ -268,7 +268,7 @@ pkg fn delimited_list(
     group_forced(body, force_break || had_dangling)
 }
 
-pkg fn push_braced_entry_prefix(
+pkg mut fn push_braced_entry_prefix(
     mut inner: []DocId,
     item_start: int,
     prev_end: ?int,
@@ -291,7 +291,7 @@ pkg fn push_braced_entry_prefix(
     }
 }
 
-pkg fn finish_braced_block(
+pkg mut fn finish_braced_block(
     mut inner: []DocId,
     close_byte: int,
     has_items: bool,

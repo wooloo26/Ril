@@ -987,7 +987,7 @@ impl Analyzer<'_> {
         span: Span,
     ) -> Datum {
         let ast = self.ast(ctx.file);
-        let writable = self.program.is_writable(self.ty(span)) != Some(false);
+        let writable = self.program.is_writable(self.ty(span)) == Some(true);
         let mut record = if writable {
             Datum::source_in(span, Access::Mut, true, ctx.active_region)
         } else {
@@ -1036,7 +1036,7 @@ impl Analyzer<'_> {
             return Datum::default();
         }
         let ast = self.ast(ctx.file);
-        let writable = self.program.is_writable(self.ty(span)) != Some(false);
+        let writable = self.program.is_writable(self.ty(span)) == Some(true);
         let mut tuple = if writable {
             Datum::source_in(span, Access::Mut, true, ctx.active_region)
         } else {
@@ -1200,7 +1200,7 @@ impl Analyzer<'_> {
         span: Span,
     ) -> Datum {
         let ast = self.ast(ctx.file);
-        let writable = self.program.is_writable(self.ty(span)) != Some(false);
+        let writable = self.program.is_writable(self.ty(span)) == Some(true);
         let mut record = if writable {
             Datum::source_in(span, Access::Mut, true, ctx.active_region)
         } else {
@@ -1285,7 +1285,7 @@ impl Analyzer<'_> {
         span: Span,
     ) -> Datum {
         let ast = self.ast(ctx.file);
-        let writable = self.program.is_writable(self.ty(span)) != Some(false);
+        let writable = self.program.is_writable(self.ty(span)) == Some(true);
         let mut sequence = if writable {
             Datum::source_in(span, Access::Mut, true, ctx.active_region)
         } else {

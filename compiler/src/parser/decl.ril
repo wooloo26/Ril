@@ -55,10 +55,48 @@ use pkg/spans
 use pkg/token
 use pkg/token::(IdentKind, Kind, Kw, Word)
 
+pkg fn is_fn_decl_start_at(idx: int) @Parser -> bool {
+    let toks = Parser::tokens()
+    let n = len(toks)
+    if !in(idx, 0..n) {
+        return false
+    }
+    let tok = toks[idx]
+    let text = Token::token_text(Parser::source(), tok)
+    if text == "fn" {
+        return true
+    }
+    if text == "mut" || text == "ref" {
+        return in(idx + 1, 0..n) && Token::token_text(Parser::source(), toks[idx + 1]) == "fn"
+    }
+    if tok.kind == Kind::Caret && in(idx + 1, 0..n) && toks[idx + 1].tight_left &&
+        toks[idx + 1].kind == Kind::Keyword(Kw::Mut) {
+        return in(idx + 2, 0..n) && Token::token_text(Parser::source(), toks[idx + 2]) == "fn"
+    }
+    false
+}
+
+pkg fn parse_fn_write_mode() @Parser -> !<Mode, Diagnostic> {
+    match {
+        State::at_shared_mut() -> {
+            let _ = State::eat_shared_mut()
+            Ok(Mode::Shared)
+        }
+        State::eat_text("mut") -> Ok(Mode::Mut)
+        State::is_text("ref") && State::next_text() == "fn" -> Err(Diag::error(
+            Code::E0120,
+            State::cur_span(),
+            "function declarations only use 'fn', 'mut fn', or '^mut fn' ('ref fn' is only for record methods)",
+        ))
+        _ -> Ok(Mode::Plain)
+    }
+}
+
 pkg fn parse_function(
     is_meta: bool,
     operation: bool,
     is_with: bool,
+    write_mode: Mode,
 ) @Parser -> !<Function, Diagnostic> {
     State::require_text("fn")?
     let name = State::parse_name(Some(Word::Value), false)?
@@ -122,7 +160,7 @@ pkg fn parse_function(
     } else {
         None
     }
-    Ok(Function.{ name, is_meta, is_with, generics, signature, helpers, body })
+    Ok(Function.{ name, is_meta, is_with, write_mode, generics, signature, helpers, body })
 }
 
 fn is_where_proof_start() @Parser -> bool {
@@ -262,8 +300,9 @@ pkg fn parse_signature(
     let mut result_sources: []Name = []
     var result_contained: [](Storage, Path) = []
     match {
-        (result_mode == Mode::Ref || result_mode == Mode::Shared) &&
-            (!is_with || State::tight_text("(")) -> {
+        ((result_mode == Mode::Ref || result_mode == Mode::Shared) &&
+            (!is_with || State::tight_text("("))) ||
+            (result_mode == Mode::Via && State::tight_text("(")) -> {
             let _ = State::open_delim("(", ")", Layout::List)?
             recur @diverge {
                 State::skip_lines()
@@ -275,6 +314,11 @@ pkg fn parse_signature(
             }
             State::close_delim(")")?
         }
+        result_mode == Mode::Via && named && !is_with -> return Err(Diag::error(
+            Code::E0545,
+            result_mode_start ?? arrow_span,
+            "named '-> via' return requires explicit source parameter(s), e.g. '-> via(x) T'",
+        ))
         result_mode == Mode::New && State::tight_text("(") -> {
             let start_p = State::cur_span()
             let _ = State::open_delim("(", ")", Layout::List)?
@@ -510,6 +554,7 @@ pkg fn parse_obligations(allow_with: bool = false) @Parser -> !<Obligations, Dia
                     Kind::Ident(IdentKind::Value) if State::text() == "no" -> Some(StateKind::NoUp)
                     Kind::Ident(IdentKind::Value) if State::text() == "detach" ->
                         Some(StateKind::Detach)
+                    Kind::Ident(IdentKind::Value) if State::text() == "env" -> Some(StateKind::Env)
                     _ -> None
                 }
                 if k != None {
@@ -547,6 +592,20 @@ pkg fn parse_obligations(allow_with: bool = false) @Parser -> !<Obligations, Dia
                 }
                 State::skip_lines()
                 State::close_delim(")")?
+                Array::push(
+                    mut state,
+                    StateClause.{ kind: sk, bindings: [], span: State::join_last(start) },
+                )
+                recur()
+            }
+            if sk == StateKind::Env {
+                if State::tight_text("(") {
+                    return Err(Diag::error(
+                        Code::E0120,
+                        State::cur_span(),
+                        "'&env' does not take arguments",
+                    ))
+                }
                 Array::push(
                     mut state,
                     StateClause.{ kind: sk, bindings: [], span: State::join_last(start) },
@@ -620,22 +679,30 @@ fn starts_with_ascii_lower(s: str) -> bool {
 
 pkg fn parse_type_decl(is_linear: bool) @Parser -> !<TypeDecl, Diagnostic> {
     State::require_text("type")?
+    let rep_vis_start = State::cur_span()
+    let rep_vis = match {
+        State::eat_text("sub") -> RepVisibility::Sub
+        State::eat_text("pkg") -> RepVisibility::Package
+        _ -> RepVisibility::Transparent
+    }
     let name = State::parse_name(Some(Word::Pascal), false)?
     var generics = ParsePath::parse_generics()?
     let cur_t = State::text()
-    let (kind, rep_vis, definition): (
-        TypeKind,
-        RepVisibility,
-        TypeDefinition,
-    ) = match {
+    let (kind, definition): (TypeKind, TypeDefinition) = match {
         !is_linear && State::eat_text("->") -> {
+            if rep_vis != RepVisibility::Transparent {
+                return Err(Diag::error(
+                    Code::E0120,
+                    rep_vis_start,
+                    "type functions cannot be sealed with 'sub' or 'pkg'",
+                ))
+            }
             State::skip_lines()
             let ret = Ty::parse_ty()?
             let params = generics
             generics = []
             (
                 TypeKind::Alias,
-                RepVisibility::Transparent,
                 TypeDefinition::BuiltinFunction(params, ret),
             )
         }
@@ -650,6 +717,13 @@ pkg fn parse_type_decl(is_linear: bool) @Parser -> !<TypeDecl, Diagnostic> {
                     Code::E0120,
                     State::last_span(),
                     "linear type does not use '='; write 'linear type Name(Underlying)' or 'linear type Name {{ ... }}'",
+                ))
+            }
+            if rep_vis != RepVisibility::Transparent {
+                return Err(Diag::error(
+                    Code::E0120,
+                    rep_vis_start,
+                    "type aliases cannot be sealed with 'sub' or 'pkg'; use a nominal or sum type",
                 ))
             }
             State::skip_lines()
@@ -701,77 +775,63 @@ pkg fn parse_type_decl(is_linear: bool) @Parser -> !<TypeDecl, Diagnostic> {
                 }
                 d
             }
-            (TypeKind::Alias, RepVisibility::Transparent, def)
+            (TypeKind::Alias, def)
         }
-        cur_t == "{{" || cur_t == "sub" || cur_t == "pkg" -> {
-            let body_start = State::cur_span()
-            let rv = match {
-                State::eat_text("sub") -> RepVisibility::Sub
-                State::eat_text("pkg") -> RepVisibility::Package
-                _ -> RepVisibility::Transparent
-            }
-            let after_t = State::text()
-            match {
-                after_t == "{{" -> {
-                    let _ = State::open_delim("{{", "}}", Layout::Block)?
-                    let variants = parse_sum_variants()?
-                    State::close_delim("}}")?
-                    if State::is_text("|>") {
-                        return Err(Diag::error(
-                            Code::E0120,
-                            State::cur_span(),
-                            "sum types cannot carry static invariants",
-                        ))
-                    }
-                    (TypeKind::Alias, rv, TypeDefinition::Sum(variants))
-                }
-                after_t == "(" -> parse_nominal_type_payload(rv, is_linear)?
-                State::at_kind(Kind::Newline) || State::at_kind(Kind::Eof) || after_t == ";" ||
-                    after_t == "}}" -> {
-                    match rv {
-                        RepVisibility::Sub -> {
-                            if Parser::kind() != FileKind::Interface {
-                                return Err(Diag::error(
-                                    Code::E0120,
-                                    body_start,
-                                    "bodyless sealed 'sub' type declarations are only permitted in interface files",
-                                ))
-                            }
-                            (TypeKind::Nominal, rv, TypeDefinition::Sealed)
-                        }
-                        RepVisibility::Package ->
-                            return Err(Diag::error(
-                                Code::E0120,
-                                body_start,
-                                "bodyless sealed type must use 'sub', not 'pkg'",
-                            ))
-                        RepVisibility::Transparent -> (TypeKind::Nominal, rv, TypeDefinition::Unit)
-                    }
-                }
-                State::is_text("|>") -> return Err(Diag::error(
+        cur_t == "sub" || cur_t == "pkg" -> return Err(Diag::error(
+            Code::E0120,
+            State::cur_span(),
+            "place 'sub'/'pkg' right after 'type', e.g. 'type sub Name(...)' or 'type sub Name {{ ... }}'",
+        ))
+        cur_t == "{{" -> {
+            let _ = State::open_delim("{{", "}}", Layout::Block)?
+            let variants = parse_sum_variants()?
+            State::close_delim("}}")?
+            if State::is_text("|>") {
+                return Err(Diag::error(
                     Code::E0120,
                     State::cur_span(),
-                    "bodyless sealed types cannot carry static invariants",
-                ))
-                _ -> return Err(Diag::error(
-                    Code::E0120,
-                    State::cur_span(),
-                    "expected '(...)' or '{{ ... }}' after 'sub'/'pkg' in sealed type declaration",
+                    "sum types cannot carry static invariants",
                 ))
             }
+            (TypeKind::Alias, TypeDefinition::Sum(variants))
         }
-        State::tight_text("(") -> parse_nominal_type_payload(RepVisibility::Transparent, is_linear)?
+        State::tight_text("(") -> {
+            let (k, _, d) = parse_nominal_type_payload(rep_vis, is_linear)?
+            (k, d)
+        }
         State::is_text("|>") -> return Err(Diag::error(
             Code::E0120,
             State::cur_span(),
-            "unit types cannot carry static invariants",
+            if rep_vis != RepVisibility::Transparent {
+                "bodyless sealed types cannot carry static invariants"
+            } else {
+                "unit types cannot carry static invariants"
+            },
         ))
         State::at_kind(Kind::Newline) || State::at_kind(Kind::Eof) || cur_t == ";" ||
-            cur_t == "}}" -> (TypeKind::Nominal, RepVisibility::Transparent, TypeDefinition::Unit)
+            cur_t == "}}" -> match rep_vis {
+            RepVisibility::Transparent -> (TypeKind::Nominal, TypeDefinition::Unit)
+            RepVisibility::Sub -> {
+                if Parser::kind() != FileKind::Interface {
+                    return Err(Diag::error(
+                        Code::E0120,
+                        rep_vis_start,
+                        "bodyless sealed 'sub' type declarations are only permitted in interface files",
+                    ))
+                }
+                (TypeKind::Nominal, TypeDefinition::Sealed)
+            }
+            RepVisibility::Package ->
+                return Err(Diag::error(
+                    Code::E0120,
+                    rep_vis_start,
+                    "bodyless sealed type must use 'sub', not 'pkg'",
+                ))
+        }
         _ -> return Err(Diag::error(
             Code::E0120,
             State::cur_span(),
-            "nominal representations require tight parentheses, e.g. 'type Name(Underlying)' or 'type Name(.{{ ... }})'",
+            "nominal representations require tight parentheses, e.g. 'type Name(Underlying)' or 'type sub Name(.{{ ... }})'",
         ))
     }
     Ok(TypeDecl.{ name, kind, rep_vis, is_linear, generics, definition })
@@ -786,7 +846,7 @@ fn parse_nominal_type_payload(rv: RepVisibility, is_linear: bool)
         return Err(Diag::error(
             Code::E0120,
             State::cur_span(),
-            "write 'sub'/'pkg' outside the parentheses, e.g. 'type Name sub (...)'",
+            "place 'sub'/'pkg' right after 'type', e.g. 'type sub Name(...)'",
         ))
     }
     let elements = State::parse_list(")", \-> {
@@ -912,7 +972,7 @@ fn parse_forbid_item() @Parser -> !<Path, Diagnostic> {
     ParsePath::parse_path(Angle::TypeAngle, true)
 }
 
-pkg fn parse_no_clause(at_span: Span, mut forbids: []Path) @Parser -> !<(), Diagnostic> {
+pkg mut fn parse_no_clause(at_span: Span, mut forbids: []Path) @Parser -> !<(), Diagnostic> {
     let no_span = State::bump_span()
     if !State::tight_text("(") {
         return Err(Diag::error(
@@ -954,7 +1014,7 @@ pkg fn parse_no_clause(at_span: Span, mut forbids: []Path) @Parser -> !<(), Diag
     Ok()
 }
 
-fn parse_with_clause(
+mut fn parse_with_clause(
     at_span: Span,
     mut with_effects: []Path,
     mut with_effect_spans: []Span,
@@ -1069,9 +1129,16 @@ fn parse_effect_alias_items() @Parser -> new !<[]Path, Diagnostic> {
 
 pkg fn parse_effect() @Parser -> !<StmtKind, Diagnostic> {
     State::require_text("eff")?
+    let rep_vis = parse_effect_seal()?
     let name = State::parse_name(Some(Word::Pascal), false)?
     let generics = ParsePath::parse_generics()?
-    let rep_vis = parse_effect_seal()?
+    if State::is_text("sub") || State::is_text("pkg") {
+        return Err(Diag::error(
+            Code::E0120,
+            State::cur_span(),
+            "place 'sub'/'pkg' right after 'eff', e.g. 'eff sub Name {{ ... }}' or 'eff pkg Name'",
+        ))
+    }
     let next_tight_ctl = match State::peek_token(1) {
         Some(t) -> t.tight_left && Token::token_text(Parser::source(), t) == "ctl"
         None -> false
@@ -1121,7 +1188,8 @@ pkg fn parse_effect() @Parser -> !<StmtKind, Diagnostic> {
                 }
                 let start = State::cur_span()
                 let attrs = ParseStmt::parse_attributes()?
-                let func = parse_function(false, true, false)?
+                let write_mode = parse_fn_write_mode()?
+                let func = parse_function(false, true, false, write_mode)?
                 let stmt = Parser::add_stmt(
                     State::join_last(start),
                     Stmt.{
@@ -1155,6 +1223,7 @@ fn parse_decl_target_segment() @Parser -> !<Name, Diagnostic> {
 }
 
 fn parse_decl_function() @Parser -> !<Function, Diagnostic> {
+    let write_mode = parse_fn_write_mode()?
     let fn_span = State::require_text("fn")?
     let name = State::parse_name(Some(Word::Value), false)?
     if name.value == "main" {
@@ -1200,7 +1269,16 @@ fn parse_decl_function() @Parser -> !<Function, Diagnostic> {
             "foreign 'use' functions cannot have a body",
         ))
     }
-    Ok(Function.{ name, is_meta: false, is_with: false, generics, signature, helpers, body: None })
+    Ok(Function.{
+        name,
+        is_meta: false,
+        is_with: false,
+        write_mode,
+        generics,
+        signature,
+        helpers,
+        body: None,
+    })
 }
 
 -- Lookahead distinguishing `use <target> ["mod"] as Name { ... }` from ordinary `use` imports.

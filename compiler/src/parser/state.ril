@@ -148,7 +148,7 @@ pub type ParserHandle = .{
     ref fn finish() -> ParseOutput,
 }
 
-fn pop_to_len<T>(mut xs: []T, target: int) -> () {
+mut fn pop_to_len<T>(mut xs: []T, target: int) -> () {
     let cur = len(ref xs)
     if cur > target {
         let count = cur - target
@@ -164,7 +164,7 @@ pub fn new_parser(
     tokens: []Token,
     kind: FileKind,
     recover: bool,
-) -> new ParserHandle {
+) &env -> new ParserHandle {
     let mut st = ParserState.{
         source,
         tokens,
@@ -232,13 +232,13 @@ where
         if n > 0 { Some(st.delimiters[n - 1]) } else { None }
     }
 
-    fn do_swap_allow_record_field_vis(v: bool) &up(mut st) -> bool {
+    mut fn do_swap_allow_record_field_vis(v: bool) &up(mut st) -> bool {
         let prev = st.allow_record_field_vis
         st.allow_record_field_vis = v
         prev
     }
 
-    fn do_checkpoint() &up(mut st) -> AstCheckpoint {
+    mut fn do_checkpoint() &up(mut st) -> AstCheckpoint {
         let prev_recover = st.recover
         st.recover = false
         AstCheckpoint::(.{
@@ -251,7 +251,7 @@ where
         })
     }
 
-    fn do_rollback(cp: AstCheckpoint) &up(mut st) -> () {
+    mut fn do_rollback(cp: AstCheckpoint) &up(mut st) -> () {
         Cursor::set_pos(mut st.cur, cp.pos)
         st.last = cp.last
         pop_to_len(mut st.delimiters, cp.delimiters)

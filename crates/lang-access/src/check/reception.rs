@@ -606,7 +606,7 @@ impl Analyzer<'_> {
                 result
             }
             Expr::Record { fields, spread, .. } => {
-                let writable = self.program.is_writable(self.ty(span)) != Some(false);
+                let writable = self.program.is_writable(self.ty(span)) == Some(true);
                 let mut record = if writable {
                     Datum::source(span, Access::Mut, true)
                 } else {
@@ -701,7 +701,7 @@ impl Analyzer<'_> {
                 record
             }
             Expr::Tuple(items) | Expr::Array(items) => {
-                let writable = self.program.is_writable(self.ty(span)) != Some(false);
+                let writable = self.program.is_writable(self.ty(span)) == Some(true);
                 let mut sequence = if writable {
                     Datum::source(span, Access::Mut, true)
                 } else {
@@ -1019,8 +1019,16 @@ impl Analyzer<'_> {
                     .collect();
                 let (req_new, triv_fresh) =
                     self.sum_variant_freshness(self.ty(span), &arg_spans, &arg_refs, packed_tuple);
+                let has_via_arg = !packed_tuple
+                    && self.program.is_writable(self.ty(span)) != Some(false)
+                    && arg_refs.iter().any(|&(m, _, _)| m == Mode::Via);
                 let mut result = if req_new {
                     Datum::source(span, Access::Mut, true)
+                } else if has_via_arg {
+                    let mut d = Datum::source_in(span, Access::Mut, true, ctx.active_region);
+                    d.requires_new = false;
+                    d.trivially_fresh = triv_fresh;
+                    d
                 } else {
                     let mut d = Datum::immutable_alloc(span, ctx.active_region);
                     d.trivially_fresh = triv_fresh;
@@ -1198,7 +1206,7 @@ impl Analyzer<'_> {
             self.check_return_static_proof_liveness(ctx, ledger, return_ty);
         }
         self.storage_exit(ctx, ledger);
-        if value.creates_environment() {
+        if value.contains_live_callable_environment() {
             self.seed(ctx, Obligation::Capture);
         }
         if !(ctx.is_with_fn && matches!(ctx.expected, Mode::Mut | Mode::Ref | Mode::Shared))
@@ -1282,6 +1290,16 @@ impl Analyzer<'_> {
                     "shared return requires an existing shared writer",
                 );
             }
+            Mode::Via if !ctx.returns.is_empty() => {
+                let actual_via = self.collect_via_return_sources(ctx, &value);
+                if actual_via.iter().any(|src| !ctx.returns.contains(src)) {
+                    self.error(
+                        Code::E0545,
+                        span,
+                        "return does not select its declared via source",
+                    );
+                }
+            }
             _ => {}
         }
         if ctx.expected == Mode::Shared {
@@ -1303,10 +1321,8 @@ impl Analyzer<'_> {
             .collect();
         if ctx.expected != Mode::Via
             && actual.iter().any(|source| {
-                let (mode, decl) = *source;
-                let omit_plain_immutable =
-                    mode == Access::Immutable && ctx.plain_formals.contains(&decl);
-                !omit_plain_immutable && !ctx.declared_contained.contains(source)
+                let (mode, _) = *source;
+                mode != Access::Immutable && !ctx.declared_contained.contains(source)
             })
         {
             self.error(Code::E0510, ctx.owner, "missing contained return source");
@@ -1331,39 +1347,55 @@ impl Analyzer<'_> {
                     }
                 }
             }
-            let mut escaping_invocations = Vec::new();
-            fn collect_invocations<'a>(
-                datum: &'a Datum,
-                out: &mut Vec<(Span, &'a BTreeMap<Span, BTreeSet<Span>>)>,
-            ) {
-                for (&owner, bindings) in &datum.invocations {
-                    out.push((owner, bindings));
-                }
-                for member in datum.members.values() {
-                    collect_invocations(member, out);
-                }
+            self.propagate_escaping_closure_obligations(ctx, &value);
+        }
+        ctx.return_values.push(value);
+    }
+
+    fn propagate_escaping_closure_obligations(&mut self, ctx: &Context, value: &Datum) {
+        let mut escaping_invocations = Vec::new();
+        fn collect_invocations<'a>(
+            datum: &'a Datum,
+            out: &mut Vec<(Span, &'a BTreeMap<Span, BTreeSet<Span>>)>,
+        ) {
+            for (&owner, bindings) in &datum.invocations {
+                out.push((owner, bindings));
             }
-            collect_invocations(&value, &mut escaping_invocations);
-            for (closure_owner, bindings) in escaping_invocations {
-                for (&binding, sources) in bindings {
-                    for dep in std::iter::once(binding).chain(sources.iter().copied()) {
-                        if !ctx.formals.contains(&Some(dep)) {
-                            self.rules.push(Rule {
-                                premises: vec![Fact {
-                                    owner: closure_owner,
-                                    obligation: Obligation::Write(binding),
-                                }],
-                                conclusion: Fact {
-                                    owner: ctx.owner,
-                                    obligation: Obligation::Write(dep),
-                                },
-                            });
-                        }
+            for member in datum.members.values() {
+                collect_invocations(member, out);
+            }
+        }
+        collect_invocations(value, &mut escaping_invocations);
+        for (closure_owner, bindings) in escaping_invocations {
+            for (&binding, sources) in bindings {
+                if !ctx.formals.contains(&Some(binding)) {
+                    self.rules.push(Rule {
+                        premises: vec![Fact {
+                            owner: closure_owner,
+                            obligation: Obligation::Replace(binding),
+                        }],
+                        conclusion: Fact {
+                            owner: ctx.owner,
+                            obligation: Obligation::Replace(binding),
+                        },
+                    });
+                }
+                for dep in std::iter::once(binding).chain(sources.iter().copied()) {
+                    if !ctx.formals.contains(&Some(dep)) {
+                        self.rules.push(Rule {
+                            premises: vec![Fact {
+                                owner: closure_owner,
+                                obligation: Obligation::Write(binding),
+                            }],
+                            conclusion: Fact {
+                                owner: ctx.owner,
+                                obligation: Obligation::Write(dep),
+                            },
+                        });
                     }
                 }
             }
         }
-        ctx.return_values.push(value);
     }
 
     pub(super) fn storage_exit(&mut self, ctx: &Context, ledger: &Ledger) {
@@ -1396,9 +1428,10 @@ impl Analyzer<'_> {
             let caller_root = !ctx.new_formals.contains(&slot.decl);
             let value = ledger.snapshot(&slot.value);
             value.surviving_publications(ctx.owner, caller_root, &mut |stored| {
-                if stored.creates_environment() {
+                if stored.contains_live_callable_environment() {
                     self.seed(ctx, Obligation::Capture);
                 }
+                self.propagate_escaping_closure_obligations(ctx, stored);
                 for origin in stored
                     .origins()
                     .filter(|origin| origin.mode == Access::Shared)

@@ -13,7 +13,7 @@ pub type FileKind {
 }
 
 -- Mutable token cursor (`SharedObject`) enforcing `0 <= pos <= Len<tokens>` via Pack/Unpack.
-pub type TokenCursor sub (.{ tokens: []Token, var pos: int = 0 }) |> 0 <= pos && pos <= Len<tokens>
+pub type sub TokenCursor(.{ tokens: []Token, var pos: int = 0 }) |> 0 <= pos && pos <= Len<tokens>
 
 -- Creates a `TokenCursor` starting at token index `0`.
 pub fn make_cursor(tokens: []Token) -> new TokenCursor {
@@ -26,7 +26,7 @@ pub fn pos(via c: TokenCursor) -> int |> Nat {
 }
 
 -- Sets the token index of `c` (clamped to `0..=len`).
-pub fn set_pos(mut c: TokenCursor, target: int) -> () {
+pub mut fn set_pos(mut c: TokenCursor, target: int) -> () {
     let n = len(c._.tokens)
     let clamped = match {
         target < 0 -> 0
@@ -37,7 +37,7 @@ pub fn set_pos(mut c: TokenCursor, target: int) -> () {
 }
 
 -- Advances `c` by 1 token if not at EOF.
-pub fn advance(mut c: TokenCursor) -> () {
+pub mut fn advance(mut c: TokenCursor) -> () {
     let n = len(c._.tokens)
     let cur = c._.pos
     if cur < n {
@@ -103,7 +103,10 @@ pub fn infer_file_kind(source: SourceFile, via tokens: []Token) -> FileKind {
                 }
                 prev_was_meta = false
             }
-            Kind::Keyword(Kw::Meta) | Kind::Keyword(Kw::With) if at_top -> {
+            | Kind::Keyword(Kw::Meta)
+            | Kind::Keyword(Kw::With)
+            | Kind::Keyword(Kw::Mut)
+            | Kind::Caret if at_top -> {
                 prev_was_meta = true
             }
             Kind::Keyword(Kw::Fn) if at_top && !prev_was_meta -> {

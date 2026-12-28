@@ -183,7 +183,7 @@ def examples : List (String × Bool) :=
       !Summary.exactSignature pureTable retainedSummary writeSummary),
    ("named fn signature: retained state cannot hide an unexercised write (E0529)",
       !Summary.exactSignature pureTable { retainedSummary with writes := [liveVar] } retainedSummary),
-   ("named fn signature: pure immutable factory capture needs no &capture while live environment capture requires tracking (E0510)",
+   ("named fn signature: pure immutable factory capture needs no &env while live environment capture requires &env (E0510)",
       Summary.exactSignature pureTable emptySummary pureReadSummary &&
       !Summary.exactSignature pureTable emptySummary { emptySummary with createdEnvironments := [liveVar] } &&
       !Summary.exactSignature pureTable factorySummary emptySummary),
@@ -197,10 +197,11 @@ def examples : List (String × Bool) :=
       Summary.exactSignature pureTable
         { emptySummary with writes := [liveVar, liveVar], effects := [6, 7] }
         { emptySummary with writes := [liveVar], effects := [7, 6, 7] }),
-   ("named fn signature: return and effect rows remain exact for live sources while pure contained sources may omit -> new(...)",
+   ("named fn signature: return and effect rows remain exact for live sources while pure contained sources are omitted from -> new(...)",
       !Summary.exactSignature pureTable emptySummary { emptySummary with rootReturn := [saved] } &&
       !Summary.exactSignature pureTable emptySummary { emptySummary with contained := [saved] } &&
       Summary.exactSignature pureTable emptySummary { emptySummary with contained := [pureConst] } &&
+      !Summary.exactSignature pureTable { emptySummary with contained := [pureConst] } { emptySummary with contained := [pureConst] } &&
       !Summary.exactSignature pureTable { emptySummary with contained := [pureConst] } emptySummary &&
       !Summary.exactSignature pureTable emptySummary { emptySummary with effects := [6] }),
    ("phase 3: Plain <: Ref contravariance and linear fn subtyping",

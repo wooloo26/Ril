@@ -8,7 +8,7 @@ use pkg/spans
 use pkg/token::(Kind, Kw, Token)
 
 -- Deeply immutable indexed view of non-newline, non-EOF code tokens with precomputed bracket matching.
-pub type TokenIndex sub (.{
+pub type sub TokenIndex(.{
     code_tokens: []Token,
     starts: []int,
     matching_close: []int,
@@ -461,7 +461,7 @@ pub fn meta_attr_groups(
     break_with_tail(final_cursor)
     groups
 where
-    fn break_with_tail(attr_cursor: int) &up(mut groups) -> () {
+    mut fn break_with_tail(attr_cursor: int) &up(mut groups) -> () {
         if attr_cursor < na {
             let rest = slice_expr_ids(attrs, attr_cursor, na)
             Array::push(

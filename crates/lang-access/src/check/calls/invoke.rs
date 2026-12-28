@@ -445,13 +445,17 @@ impl<'p> Analyzer<'p> {
             .zip(arg_spans)
             .any(|(&(mode, d, was_fresh), &s)| {
                 self.program.is_writable(self.ty(s)) != Some(false)
-                    && (mode != Mode::Plain || d.requires_new || was_fresh)
+                    && (matches!(mode, Mode::New | Mode::Ref | Mode::Mut | Mode::Shared)
+                        || d.requires_new
+                        || was_fresh)
             });
         if any_writable_fresh {
             return (true, false);
         }
-        let all_trivially_fresh = args.iter().zip(arg_spans).all(|(&(_, d, _), &s)| {
-            self.program.is_writable(self.ty(s)) == Some(false) || d.trivially_fresh
+        let all_trivially_fresh = args.iter().zip(arg_spans).all(|(&(mode, d, _), &s)| {
+            self.program.is_writable(self.ty(s)) == Some(false)
+                || d.trivially_fresh
+                || mode == Mode::Via
         });
         if all_trivially_fresh {
             return (false, true);
@@ -829,14 +833,18 @@ impl<'p> Analyzer<'p> {
                     }
                 }
             }
+            let has_via_arg = !packed_tuple
+                && self.program.is_writable(self.ty(span)) != Some(false)
+                && fields.iter().any(|&(_, m, _)| m == Mode::Via);
             let fields = if packed_tuple {
                 let tuple = constructor(span, fields, true);
                 vec![(0, Mode::Plain, tuple)]
             } else {
                 fields
             };
-            let mut result = constructor(span, fields, !req_new);
+            let mut result = constructor(span, fields, !req_new && !has_via_arg);
             if !req_new {
+                result.requires_new = false;
                 result.trivially_fresh = triv_fresh;
             }
             for root in &mut result.roots {
@@ -1896,10 +1904,22 @@ impl<'p> Analyzer<'p> {
                     }
                     _ => {}
                 }
+                if sig.has_env() {
+                    result.live_callable_state = true;
+                }
                 return result;
             }
             if sig.result_mode == Mode::New {
-                return Datum::opaque_new(span);
+                let mut result = Datum::opaque_new(span);
+                if sig.has_env() && !self.program.is_value(self.ty(span)) {
+                    result.live_callable_state = true;
+                }
+                return result;
+            }
+            if sig.has_env() && !self.program.is_value(self.ty(span)) {
+                let mut result = self.snapshot_value(span);
+                result.live_callable_state = true;
+                return result;
             }
         }
         self.snapshot_value(span)

@@ -416,6 +416,80 @@ impl Analyzer<'_> {
                 self.diagnostics.push(diag);
             }
         }
+        if summary.captures && !sig.has_env() {
+            let mut diag = Diagnostic::error(
+                Code::E0510,
+                name,
+                "function escapes a live closure environment and requires '&env'",
+            );
+            diag = diag.with_help("add '&env' to the function signature");
+            self.diagnostics.push(diag);
+        } else if !summary.captures && sig.has_env() {
+            let mut diag = Diagnostic::error(
+                Code::E0529,
+                name,
+                "unused '&env' clause on function that does not escape a live closure environment",
+            );
+            if let Some(syntax) = fn_syntax
+                && let Some(clause) = syntax
+                    .signature
+                    .obligations
+                    .state
+                    .iter()
+                    .find(|c| c.kind == StateKind::Env)
+                && clause.span != name
+            {
+                diag = diag.with_label(clause.span, "remove unused '&env' here");
+            }
+            self.diagnostics.push(diag);
+        }
+        if let Some(syntax) = fn_syntax
+            && syntax.body.is_some()
+            && !fun.is_meta
+        {
+            let has_sig_shared = sig.parameters.iter().any(|p| p.mode == Mode::Shared)
+                || syntax
+                    .signature
+                    .obligations
+                    .state
+                    .iter()
+                    .filter(|c| c.kind == StateKind::Environment)
+                    .flat_map(|c| &c.bindings)
+                    .any(|(st, _)| st.mode == Mode::Shared);
+            let has_sig_mut = sig.parameters.iter().any(|p| p.mode == Mode::Mut)
+                || syntax
+                    .signature
+                    .obligations
+                    .state
+                    .iter()
+                    .filter(|c| c.kind == StateKind::Environment)
+                    .flat_map(|c| &c.bindings)
+                    .any(|(st, _)| st.mode == Mode::Mut || st.variable);
+            let has_root_via = sig.parameters.iter().any(|p| p.mode == Mode::Via);
+            if !has_sig_shared && !has_sig_mut && has_root_via {
+                let via_unconditional_write = sig.parameters.iter().enumerate().any(|(i, p)| {
+                    p.mode == Mode::Via
+                        && (summary.writes.contains(&i) || summary.retained.contains(&i))
+                });
+                if via_unconditional_write && syntax.write_mode == Mode::Plain {
+                    let mut diag = Diagnostic::error(
+                        Code::E0510,
+                        name,
+                        "function unconditionally mutates a 'via' parameter and requires 'mut fn'",
+                    );
+                    diag = diag.with_help("prefix this function declaration with 'mut fn'");
+                    self.diagnostics.push(diag);
+                } else if !via_unconditional_write && syntax.write_mode == Mode::Mut {
+                    let mut diag = Diagnostic::error(
+                        Code::E0529,
+                        name,
+                        "unused 'mut fn' prefix on function that does not unconditionally mutate a 'via' parameter",
+                    );
+                    diag = diag.with_help("remove 'mut' from the function declaration");
+                    self.diagnostics.push(diag);
+                }
+            }
+        }
         if let Some(syntax) = self.function_syntax(fun.id)
             && let Some(body) = syntax.body
             && !syntax.generics.is_empty()

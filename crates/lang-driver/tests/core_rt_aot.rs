@@ -716,9 +716,9 @@ fn hardened_sys_buf_f64_proved_ops_bits_and_endian_in_nogc_aot() -> Result<(), S
 use std/meta
 use std/sys
 
-type Score sub (f64)
-type ByteTag sub (U8)
-type WordId sub (U64)
+type sub Score(f64)
+type sub ByteTag(U8)
+type sub WordId(U64)
 type PairF64 = .{ x: f64, y: f64 }
 
 fn read_pair_field(
@@ -1029,7 +1029,7 @@ use std/sys
 use c as Host {
     fn sum_bytes(ref buf: Sys::Buffer<U8>) @no(all) -> U32
     fn checked_score(mode |> U32) @no(io, panic, abort, diverge) -> !<0..=100, Ffi::Fault>
-    fn mutate_buf(mut buf: Sys::Buffer<U8>, fail: bool) @no(io, panic, abort, diverge) -> !<(), Ffi::Fault>
+    mut fn mutate_buf(mut buf: Sys::Buffer<U8>, fail: bool) @no(io, panic, abort, diverge) -> !<(), Ffi::Fault>
     fn open_box(val |> I32) @io @no(panic, abort, diverge) -> new !<Ffi::Handle, Ffi::Fault>
     fn read_box(ref h: Ffi::Handle) @io @no(panic, abort, diverge) -> !<I32, Ffi::Fault>
     fn close_box(ref h: Ffi::Handle) @io @no(panic, abort, diverge) -> !<(), Ffi::Fault>
@@ -1793,7 +1793,7 @@ fn check_val(v |> U8) @Bail -> () {
     }
 }
 
-fn run_case(v |> U8, mut trace: Sys::Buffer<U8>) @io -> U8 {
+mut fn run_case(v |> U8, mut trace: Sys::Buffer<U8>) @io -> U8 {
     with @ctl Bail::fail = \code -> code
     let Ok(scratch) = Sys::Buf::alloc<U8>(4, 0) else { Sys::exit(12) }
     defer Sys::Buf::free(scratch)
@@ -2508,7 +2508,7 @@ use std/sys
 type Pt = .{ x |> U32, y |> U32 }
 type Log = .{ var a |> U8, var b |> U8, var c |> U8, var d |> U8 }
 
-fn push_many(n |> U32, mut log: Log) @no(panic, abort, diverge) -> U32 {
+mut fn push_many(n |> U32, mut log: Log) @no(panic, abort, diverge) -> U32 {
     defer { log.b = 2 }
     let mut xs: []U32 = Array::with_capacity(n)
     recur in(0..n) as i {
@@ -2517,7 +2517,7 @@ fn push_many(n |> U32, mut log: Log) @no(panic, abort, diverge) -> U32 {
     if len(ref xs) == n && n > 0 { xs[n - 1] } else { 0 }
 }
 
-fn outer_helper(n |> U32, mut log: Log) @no(panic, abort, diverge) -> U32 {
+mut fn outer_helper(n |> U32, mut log: Log) @no(panic, abort, diverge) -> U32 {
     defer { log.c = 3 }
     log.a = 1
     push_many(n, mut log)
@@ -2532,7 +2532,7 @@ fn run_fixed_ok() @no(Eff::Unbounded) -> !<U32, Sys::AllocErr> {
     })
 }
 
-fn run_fixed_oom(mut log: Log) @no(Eff::Unbounded) -> !<U32, Sys::AllocErr> {
+mut fn run_fixed_oom(mut log: Log) @no(Eff::Unbounded) -> !<U32, Sys::AllocErr> {
     let mut backing: [64]U8 = [in(0..64) as _ -> 0]
     Sys::Arena::fixed(mut backing, \ref _ -> {
         defer { log.d = 4 }
@@ -2709,7 +2709,7 @@ fn main() -> () {
             r#"
 use std/sys
 
-fn push_one(mut dst: []U32, x |> U32) -> () {
+mut fn push_one(mut dst: []U32, x |> U32) -> () {
     Array::push(mut dst, x)
 }
 
@@ -3044,7 +3044,7 @@ use std/sys
 type Counter = .{ var total |> U64, var hits |> U32 }
 type Packet = .{ a |> U32, b |> U32 }
 
-fn par_scale(mut xs: [n]U32, factor |> U32) @no(alloc, Eff::Suspend, panic) -> () {
+mut fn par_scale(mut xs: [n]U32, factor |> U32) @no(alloc, Eff::Suspend, panic) -> () {
     let m = len(ref xs)
     if m <= 32 {
         recur 0..m as i {
@@ -3063,7 +3063,7 @@ fn par_scale(mut xs: [n]U32, factor |> U32) @no(alloc, Eff::Suspend, panic) -> (
     }
 }
 
-fn par_scale_seq(mut xs: [n]U32, factor |> U32) @no(alloc, Eff::Suspend, panic) -> () {
+mut fn par_scale_seq(mut xs: [n]U32, factor |> U32) @no(alloc, Eff::Suspend, panic) -> () {
     let m = len(ref xs)
     if m <= 32 {
         recur 0..m as i {
@@ -3386,7 +3386,7 @@ fn main() -> () {
             r#"
 use std/par
 type Cell = .{ var v: int }
-fn f(^mut c: Cell) -> () {
+^mut fn f(^mut c: Cell) -> () {
     let _ = Par::join(\-> { c.v = 1 }, \-> 2)
     ()
 }

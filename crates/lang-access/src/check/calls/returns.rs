@@ -126,23 +126,72 @@ impl Analyzer<'_> {
                         }
                     } else {
                         let mut ty = self.ty(argument_span).clone();
+                        let mut last_mode = Mode::Plain;
                         for coordinate in &origin.region.selection {
                             let member = self.schema_member(&ty, coordinate);
                             let mode = member
                                 .as_ref()
                                 .map_or(Mode::Plain, |member| member.mode.mode);
+                            last_mode = mode;
                             actual = entry
                                 .ledger
                                 .project_schema(&actual, coordinate.clone(), mode);
                             ty = member.map_or(Ty::Unknown, |member| member.ty);
                         }
-                        for projected in &mut actual.roots {
-                            if !origin.mode.writes() {
-                                projected.project_mode(origin.mode.as_mode());
+                        if origin.detached_member {
+                            match last_mode {
+                                Mode::Mut => {
+                                    actual.roots = Datum::source_in(
+                                        entry.span,
+                                        Access::Mut,
+                                        true,
+                                        AllocRegion::StaticOrGc,
+                                    )
+                                    .roots
+                                    .clone();
+                                    actual.requires_new = true;
+                                }
+                                Mode::Plain if self.program.is_must_consume(&ty) => {
+                                    actual.roots = Datum::source_in(
+                                        entry.span,
+                                        Access::Mut,
+                                        true,
+                                        AllocRegion::StaticOrGc,
+                                    )
+                                    .roots
+                                    .clone();
+                                    actual.requires_new = true;
+                                }
+                                Mode::Plain => {
+                                    actual.freeze();
+                                }
+                                Mode::Via => {
+                                    for projected in &mut actual.roots {
+                                        projected.detached_member = true;
+                                        projected.call_scoped_access = false;
+                                        projected.new &= origin.new;
+                                    }
+                                    actual.requires_new &= origin.new;
+                                }
+                                Mode::Ref | Mode::Shared | Mode::New => {
+                                    for projected in &mut actual.roots {
+                                        if !origin.mode.writes() {
+                                            projected.project_mode(origin.mode.as_mode());
+                                        }
+                                        projected.new &= origin.new;
+                                    }
+                                    actual.requires_new &= origin.new;
+                                }
                             }
-                            projected.new &= origin.new;
+                        } else {
+                            for projected in &mut actual.roots {
+                                if !origin.mode.writes() {
+                                    projected.project_mode(origin.mode.as_mode());
+                                }
+                                projected.new &= origin.new;
+                            }
+                            actual.requires_new &= origin.new;
                         }
-                        actual.requires_new &= origin.new;
                     }
                     if via && origin.new {
                         actual.detach_handed_off_paths();
@@ -219,6 +268,21 @@ impl Analyzer<'_> {
                     }
                 }
             }
+        }
+        if output_path.is_empty()
+            && !output.requires_new
+            && !template.roots.is_empty()
+            && template.roots.iter().all(|r| {
+                r.callback_result.is_none() && formals.iter().all(|f| *f != Some(r.region.source))
+            })
+            && output.members.values().any(|m| m.requires_new)
+            && self.program.is_writable(self.ty(entry.span)) != Some(false)
+        {
+            for root in &mut output.roots {
+                root.mode = Access::Mut;
+                root.new = true;
+            }
+            output.requires_new = true;
         }
         output.array_len = template.array_len;
         output

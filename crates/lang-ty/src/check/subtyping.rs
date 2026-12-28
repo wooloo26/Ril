@@ -903,7 +903,76 @@ impl Checker<'_> {
         if expected.is_detach() && !(actual.is_no_up() || actual.is_detach()) {
             return false;
         }
+        if actual.has_env() && !(expected.has_env() || expected.open_state) {
+            return false;
+        }
         actual.capture_level() <= expected.capture_level()
+    }
+
+    fn member_via_all_plain(&self, actual_ty: &Ty, expected_ty: &Ty) -> bool {
+        let a = self.normalize(actual_ty);
+        let b = self.normalize(expected_ty);
+        match (&a, &b) {
+            (Ty::Refined(base, _), _) => self.member_via_all_plain(base, &b),
+            (_, Ty::Refined(base, _)) => self.member_via_all_plain(&a, base),
+            (Ty::Array(am), Ty::Array(bm)) | (Ty::Map(_, am), Ty::Map(_, bm)) => {
+                (am.mode.mode != Mode::Via || bm.mode.mode == Mode::Plain)
+                    && self.member_via_all_plain(&am.ty, &bm.ty)
+            }
+            (Ty::Tuple(at), Ty::Tuple(bt)) => {
+                at.len() == bt.len()
+                    && at.iter().zip(bt).all(|(am, bm)| {
+                        (am.mode.mode != Mode::Via || bm.mode.mode == Mode::Plain)
+                            && self.member_via_all_plain(&am.ty, &bm.ty)
+                    })
+            }
+            (Ty::Record(af, _), Ty::Record(bf, _)) => af.iter().all(|(k, am)| {
+                bf.get(k).is_some_and(|bm| {
+                    (am.mode.mode != Mode::Via || bm.mode.mode == Mode::Plain)
+                        && self.member_via_all_plain(&am.ty, &bm.ty)
+                })
+            }),
+            (Ty::Adt(aa), Ty::Adt(ba)) if aa.definition == ba.definition => {
+                aa.arguments.len() == ba.arguments.len()
+                    && aa
+                        .arguments
+                        .iter()
+                        .zip(&ba.arguments)
+                        .all(|(x, y)| match (x, y) {
+                            (crate::GenericValue::Type(tx), crate::GenericValue::Type(ty)) => {
+                                self.member_via_all_plain(tx, ty)
+                            }
+                            _ => true,
+                        })
+            }
+            _ => !a.has_via_members(),
+        }
+    }
+
+    fn via_inputs_all_plain(&mut self, env: &Env, actual: &Callable, expected: &Callable) -> bool {
+        actual
+            .parameters
+            .iter()
+            .zip(&expected.parameters)
+            .all(|(a, b)| {
+                let am = self.parameter_callable_mode(env, a);
+                let bm = self.parameter_callable_mode(env, b);
+                if am == Mode::Via && bm != Mode::Plain {
+                    return false;
+                }
+                if a.ty.has_via_members() && !self.member_via_all_plain(&a.ty, &b.ty) {
+                    return false;
+                }
+                if a.ty.any_nested_callable(&|c| c.result_mode == Mode::Via) {
+                    return match (a.ty.base_ty(), b.ty.base_ty()) {
+                        (Ty::Callable(ac), Ty::Callable(bc)) if ac.result_mode == Mode::Via => {
+                            bc.result_mode == Mode::Plain
+                        }
+                        _ => false,
+                    };
+                }
+                true
+            })
     }
 
     fn callable_fits(
@@ -924,7 +993,11 @@ impl Checker<'_> {
         }
         if !(actual.result_mode == expected.result_mode
             || expected.result_mode == Mode::Via
-            || actual.result_mode == Mode::New && expected.result_mode == Mode::Plain)
+            || actual.result_mode == Mode::New && expected.result_mode == Mode::Plain
+            || (allow_via_coercion
+                && actual.result_mode == Mode::Via
+                && expected.result_mode == Mode::Plain
+                && self.via_inputs_all_plain(env, actual, expected)))
         {
             return false;
         }
@@ -1230,17 +1303,28 @@ impl Checker<'_> {
                 if let (Ty::Callable(a), Ty::Callable(e)) = (&norm_actual, &norm_expected)
                     && a.parameters.len() == e.parameters.len()
                     && a.parameters.iter().zip(&e.parameters).any(|(ap, ep)| {
-                        self.parameter_callable_mode(env, ap) == Mode::Via
+                        (self.parameter_callable_mode(env, ap) == Mode::Via
                             && matches!(
                                 self.parameter_callable_mode(env, ep),
                                 Mode::Plain | Mode::Ref
-                            )
+                            ))
+                            || (ap.ty.has_via_members() && !ep.ty.has_via_members())
                     })
                 {
-                    let expected_modes = e
+                    let expected_modes = a
                         .parameters
                         .iter()
-                        .map(|ep| self.parameter_callable_mode(env, ep))
+                        .zip(&e.parameters)
+                        .map(|(ap, ep)| {
+                            if ap.ty.has_via_members()
+                                && !ep.ty.has_via_members()
+                                && self.member_via_all_plain(&ap.ty, &ep.ty)
+                            {
+                                Mode::Plain
+                            } else {
+                                self.parameter_callable_mode(env, ep)
+                            }
+                        })
                         .collect();
                     self.via_callable_coercions.insert(span, expected_modes);
                 }
@@ -1441,6 +1525,13 @@ impl Checker<'_> {
             }
         }
         if !Self::callable_state_fits(actual, expected) {
+            if actual.has_env() && !(expected.has_env() || expected.open_state) {
+                return Diagnostic::error(
+                    Code::E0534,
+                    span,
+                    "callable with '&env' is not permitted by target signature without '&env' or '&..'",
+                );
+            }
             if expected.is_no_up() {
                 return Diagnostic::error(
                     Code::E0534,
@@ -1492,6 +1583,9 @@ impl Checker<'_> {
         if actual.result_mode != expected.result_mode
             && expected.result_mode != Mode::Via
             && !(actual.result_mode == Mode::New && expected.result_mode == Mode::Plain)
+            && !(actual.result_mode == Mode::Via
+                && expected.result_mode == Mode::Plain
+                && self.via_inputs_all_plain(env, actual, expected))
         {
             let mut diag = Diagnostic::error(
                 Code::E0534,

@@ -133,7 +133,7 @@ pub fn stderr_text(out: Output) @gc -> str {
 
 -- Must-consume linear handle for a running child subprocess.
 -- Consume via `Process::wait`, `Process::kill`, or `Process::cleanup` (safe in `defer`).
-pub linear type Child sub (int)
+pub linear type sub Child(int)
 
 -- Spawns `cmd` asynchronously and returns a linear `Child` handle (`@io`).
 meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
@@ -271,7 +271,7 @@ pub fn wait_signal(sig: Sig) @Signal -> () {
 -- integrated into the `@Conc` reactor (works on Native, Node, and Python). Pair with `Conc::race`
 -- to cancel running tasks and unwind all `defer` cleanups LIFO on `SIGTERM`/`SIGINT`.
 meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
-pub fn signal_host<T, @E>(action: fn() @Signal @E &.. -> via T) @Conc @io @E @gc -> via T {
+pub fn signal_host<T, @E>(action: fn() @Signal @E &.. -> via T) @Conc @io @E @gc -> via(action) T {
     let tok = signal_host_enter_raw()
     defer signal_host_exit_raw(tok)
     with @ctl Signal::wait = \sig, k -> {
@@ -288,7 +288,7 @@ pub fn signal_host<T, @E>(action: fn() @Signal @E &.. -> via T) @Conc @io @E @gc
 pub fn signal_sim<T, @E>(
     script: [](U62, Sig),
     action: fn() @Signal @E &.. -> via T,
-) @Conc @Time::Sleep @Sync @E @gc -> via T {
+) @Conc @Time::Sleep @Sync @E @gc -> via(action) T {
     let sorted: [](U62, Sig) = {
         let mut arr: [](U62, Sig) = []
         recur in(script) as entry {
@@ -375,7 +375,7 @@ where
         }
     }
 
-    fn bump_count(mut c: SigCounts, sig: Sig) -> () {
+    mut fn bump_count(mut c: SigCounts, sig: Sig) -> () {
         match sig {
             Sig::Int -> c.int_c += 1
             Sig::Term -> c.term_c += 1
@@ -396,7 +396,7 @@ pub with fn host() @io @with(Runner) -> () {
 pub fn fake<T, @E>(
     handler: fn(Command) @& @no(ctl) -> !<Output, str>,
     action: fn() @Runner @E &.. -> via T,
-) @E -> via T {
+) @E -> via(action) T {
     with Runner::run = \cmd -> {
         let out = handler(cmd)?
         Ok(out)

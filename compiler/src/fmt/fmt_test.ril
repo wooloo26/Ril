@@ -57,9 +57,9 @@ fn preserves_strings_tight_nominals_and_operators() -> () {
         "type UserId(int)",
         "type Point(int, int)",
         "type User(.{{ id: int }})",
-        "type Conn<S> sub (.{{ fd: int }})",
+        "type sub Conn<S>(.{{ fd: int }})",
         "type Cursor(.{{ data: bytes, sub var pos: int = 0 }})",
-        "type Secret sub {{",
+        "type sub Secret {{",
         "    A",
         "    B(int)",
         "}}",
@@ -722,4 +722,44 @@ fn formats_at_ctl_ops_and_handlers_canonically() -> () {
         "}}",
     ])
     Testing::eq(fmt_idempotent(with_fn_src), with_fn_src)
+
+    -- Polish syntax formatting: inline single-proof header where, type sub, eff pkg,
+    -- sub { @no(...) }, &env, -> via(a | b), mut fn / ^mut fn.
+    let polish_src = lines([
+        "pub sub PureMath {{",
+        "    @no(all)",
+        "",
+        "    pub linear type sub Fd(int)",
+        "",
+        "    pub eff pkg Sync",
+        "",
+        "    pub mut fn bump(mut x: Box) -> () where -> (x.n > 0) {{",
+        "        x.n += 1",
+        "    }}",
+        "",
+        "    pub ^mut fn keep(^mut x: Box) &env -> new(^mut x) Step {{",
+        "        \\-> {{",
+        "            x.n += 1",
+        "            x.n",
+        "        }}",
+        "    }}",
+        "",
+        "    pub fn pick(cond: bool, via a: Box, via b: Box) -> via(a | b) Box {{",
+        "        if cond {{ a }} else {{ b }}",
+        "    }}",
+        "}}",
+    ])
+    Testing::eq(fmt_idempotent(polish_src), polish_src)
+
+    -- Multi-proof header where wraps onto multiple lines.
+    let multi_where_src = lines([
+        "fn bounded(n: int) -> int",
+        "where",
+        "    (n >= 0)",
+        "    -> (n >= 0)",
+        "{{",
+        "    n",
+        "}}",
+    ])
+    Testing::eq(fmt_idempotent(multi_where_src), multi_where_src)
 }

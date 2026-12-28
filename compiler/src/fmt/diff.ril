@@ -19,7 +19,7 @@ fn split_rust_lines(text: str) -> new []str {
 }
 
 -- lint: allow(explicit_forbid_alloc_gc) -- hot-path LCS DP inner loop over Sys::Buffer<U32> statically verified zero-GC
-fn fill_lcs_dp(
+mut fn fill_lcs_dp(
     mut dp: Sys::Buffer<U32>,
     ref old_mid: []str,
     ref new_mid: []str,
@@ -58,7 +58,7 @@ fn fill_lcs_dp(
     }
 }
 
-fn push_lcs_ops(mut ops: []DiffOp, ref old_mid: []str, ref new_mid: []str) -> () {
+mut fn push_lcs_ops(mut ops: []DiffOp, ref old_mid: []str, ref new_mid: []str) -> () {
     let m = len(ref old_mid)
     let n = len(ref new_mid)
     if m == 0 || n == 0 || m > 250000 || n > 250000 || m * n > 250000 {
@@ -219,7 +219,7 @@ where
         (old_c, new_c)
     }
 
-    fn emit_hunk(h: Hunk) &up(mut sb, ref ops) -> () {
+    mut fn emit_hunk(h: Hunk) &up(mut sb, ref ops) -> () {
         let n = len(ref ops)
         let hs0 = if h.start < 0 { 0 } else { h.start }
         let hs = if hs0 < n { hs0 } else { n }

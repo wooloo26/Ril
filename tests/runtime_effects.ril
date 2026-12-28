@@ -56,7 +56,7 @@ fn main() -> () {
 -- @expect-stdout second
 -- @expect-stdout first
 use std/io
-type Resource sub (.{ message: str })
+type sub Resource(.{ message: str })
 fn acquire(message: str) -> Resource { Resource::(.{ message }) }
 fn close(resource: Resource) @Io::Console -> () { Io::println(resource.message) }
 fn main() @io -> () {
@@ -70,7 +70,7 @@ fn main() @io -> () {
 -- @case panic_runs_cleanup run-panic "failure" backend=both
 -- @expect-stdout cleanup
 use std/io
-type Resource sub (.{ id: int })
+type sub Resource(.{ id: int })
 fn close(_resource: Resource) @Io::Console -> () { Io::println("cleanup") }
 fn main() @io -> () {
     with Io::host()
@@ -84,7 +84,7 @@ fn main() @io -> () {
 -- @expect-stdout first
 use std/io
 eff Finalize { fn report(message: str) -> () }
-type Resource sub (.{ message: str })
+type sub Resource(.{ message: str })
 fn close(resource: Resource) @Finalize -> () { Finalize::report(resource.message) }
 fn main() @io -> () {
     with Io::host()
@@ -207,7 +207,7 @@ fn total(n: int) -> int {
     add(n)
     sum
 where
-    fn add(value: int) &up(var sum) -> () { sum += value }
+    mut fn add(value: int) &up(var sum) -> () { sum += value }
 }
 fn main() @io -> () {
     with Io::host()
@@ -378,7 +378,7 @@ fn main() -> () {
 -- @case escaping_closure_writes_its_callers_actual_capture run-pass backend=both
 type Counter = .{ var count: int }
 type Tick = fn() &up -> int
-fn counter(^mut state: Counter) -> new(^mut state) Tick {
+^mut fn counter(^mut state: Counter) &env -> new(^mut state) Tick {
     \-> { state.count += 1; state.count }
 }
 fn main() -> () {
@@ -398,7 +398,7 @@ fn main() -> () {
 
 -- @case abstract_mutable_callable_writes_its_formal run-pass backend=both
 type Tick = fn() &up -> int
-fn tick(mut callback: Tick) -> int { callback() }
+mut fn tick(mut callback: Tick) -> int { callback() }
 fn main() -> () {
     var count = 0
     let ^mut callback = \-> { count += 1; count }
@@ -523,7 +523,7 @@ fn main() -> () {
 -- @expect-stdout 5:8
 use std/io
 eff Report { fn emit(value: int) -> () }
-type Event sub (.{ value: int })
+type sub Event(.{ value: int })
 fn record(event: Event) @Report -> () { Report::emit(event.value) }
 fn main() @io -> () {
     with Io::host()
@@ -556,9 +556,9 @@ fn main() -> () {
 }
 
 -- @case mutable_cleanup_changes_the_callers_resource run-pass backend=both
-type Handle sub (.{ var id: int })
-fn close(mut handle: Handle) -> () { handle.id = 42 }
-fn scope(mut handle: Handle) -> () {
+type sub Handle(.{ var id: int })
+mut fn close(mut handle: Handle) -> () { handle.id = 42 }
+mut fn scope(mut handle: Handle) -> () {
     defer close(mut handle)
     let before = handle.id
     assert(before == 41)
@@ -863,7 +863,7 @@ fn main() -> () {
 type User = .{ age: int, tags: []str }
 type State = .{ user: User }
 
-fn maybe_update(user: User, fallback: User, abort: bool, mut log: []int) -> User {
+mut fn maybe_update(user: User, fallback: User, abort: bool, mut log: []int) -> User {
     derive user {
         defer Array::push(mut log, 1)
         user.age = 999
@@ -875,7 +875,7 @@ fn maybe_update(user: User, fallback: User, abort: bool, mut log: []int) -> User
     }
 }
 
-fn prop_update(user: User, fail: bool, mut log: []int) -> !<User, str> {
+mut fn prop_update(user: User, fail: bool, mut log: []int) -> !<User, str> {
     let next = derive(user, u) {
         defer Array::push(mut log, 2)
         u.age = 777
@@ -1038,7 +1038,7 @@ type LedgerHandle = .{
 
 type ClockWrap(.{ now_ms: fn() -> int |> Nat })
 
-fn new_ledger(label: str) -> new LedgerHandle {
+fn new_ledger(label: str) &env -> new LedgerHandle {
     let mut state = .{ var total: 0 }
     LedgerHandle.{
         record: append,
@@ -1046,7 +1046,7 @@ fn new_ledger(label: str) -> new LedgerHandle {
         label,
     }
 where
-    fn append(delta: int) &up(mut state) -> () {
+    mut fn append(delta: int) &up(mut state) -> () {
         state.total += delta
     }
     fn read_total() &up(ref state) -> int {
@@ -1139,35 +1139,35 @@ sub Ops {
 
     pub type Acc = .{ var total: int }
 
-    pub with fn capture_log(mut out: []int) @with(Log) -> () {
+    pub with mut fn capture_log(mut out: []int) @with(Log) -> () {
         defer Array::push(mut out, -1)
         with Log::push_val = \v -> { Array::push(mut out, v) }
     }
 
-    pub with fn scale_by(factor: int, mut trace: []int) @with(Scale) -> () {
+    pub with mut fn scale_by(factor: int, mut trace: []int) @with(Scale) -> () {
         defer Array::push(mut trace, -2)
         with @ctl Scale::scale = \x, k -> Ctl::resume(k, x * factor)
     }
 
-    pub with fn open_acc(start: int, mut trace: []int) -> mut Acc {
+    pub with mut fn open_acc(start: int, mut trace: []int) -> mut Acc {
         let mut a = Acc.{ total: start }
         defer Array::push(mut trace, a.total)
         a
     }
 
-    pub with fn checked_tag(r: !<int, str>, mut trace: []int) -> !<int, str> {
+    pub with mut fn checked_tag(r: !<int, str>, mut trace: []int) -> !<int, str> {
         let init = r?
         defer Array::push(mut trace, init + 1000)
         Ok(init)
     }
 }
 
-fn try_err_path(mut trace: []int) -> !<int, str> {
+mut fn try_err_path(mut trace: []int) -> !<int, str> {
     with Ops::checked_tag(Err("fail"), mut trace)? as v
     Ok(v + 1)
 }
 
-fn try_ok_path(mut trace: []int) -> !<int, str> {
+mut fn try_ok_path(mut trace: []int) -> !<int, str> {
     with Ops::checked_tag(Ok(7), mut trace)? as v
     Ok(v + 5)
 }

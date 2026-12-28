@@ -48,7 +48,7 @@ pub fn concat(a: str, b: str) @gc -> str {
 }
 
 -- Mutable incremental string builder backed by a chunk list.
-pub type Builder sub (.{ mut chunks: []str })
+pub type sub Builder(.{ mut chunks: []str })
 
 -- Creates an empty `String::Builder`.
 pub fn builder() @gc -> new Builder {
@@ -56,12 +56,12 @@ pub fn builder() @gc -> new Builder {
 }
 
 -- Appends `chunk` to `b`.
-pub fn push(mut b: Builder, chunk: str) @gc -> () {
+pub mut fn push(mut b: Builder, chunk: str) @gc -> () {
     Array::push(mut b.chunks, chunk)
 }
 
 -- Appends `line` followed by `\n` to `b`.
-pub fn push_line(mut b: Builder, line: str) @gc -> () {
+pub mut fn push_line(mut b: Builder, line: str) @gc -> () {
     Array::push(mut b.chunks, line)
     Array::push(mut b.chunks, "\n")
 }

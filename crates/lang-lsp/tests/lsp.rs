@@ -871,7 +871,7 @@ fn lsp_hover_inlay_and_e0627_surface_implicit_behavior_and_provenance() -> Resul
         "    if n < 0 { panic(\"neg\") }\n",
         "    if n == 0 { 0 } else { 1 + strict_rec(n + 1) }\n",
         "}\n",
-        "fn flush_batch(mut buf: []int, idx: int) -> int {\n",
+        "mut fn flush_batch(mut buf: []int, idx: int) -> int {\n",
         "    defer if len(ref buf) != 0 { panic(\"unflushed\") }\n",
         "    let head = buf?[idx] ?? 0\n",
         "    Array::clear(mut buf)\n",
@@ -1085,7 +1085,7 @@ fn lsp_semantic_tokens_full_coverage_legend_and_stale_buffer_guard()
     let valid_source = "\
 -- Header comment
 pub type Boxed = .{ count: int }
-pub fn bump(mut b: Boxed) -> str {
+pub mut fn bump(mut b: Boxed) -> str {
   b.count = b.count + 1
   \"val={b.count}\"
 }

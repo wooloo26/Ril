@@ -44,6 +44,13 @@ pub fn format_expanded_signature(
     } else if is_with {
         out.push_str("with ");
     }
+    if let Some((_, fun)) = ast_fun {
+        match fun.write_mode {
+            Mode::Mut => out.push_str("mut "),
+            Mode::Shared => out.push_str("^mut "),
+            _ => {}
+        }
+    }
     out.push_str("fn ");
     out.push_str(&def.name.value);
     out.push('(');
@@ -165,11 +172,29 @@ pub fn format_expanded_signature(
     } else {
         match callable.result_mode {
             Mode::Plain => {}
-            Mode::Ref => out.push_str("ref "),
+            Mode::Ref | Mode::Shared | Mode::Via => {
+                let label = match callable.result_mode {
+                    Mode::Ref => "ref",
+                    Mode::Shared => "^mut",
+                    _ => "via",
+                };
+                out.push_str(label);
+                if let Some((_, fun)) = ast_fun
+                    && !fun.signature.result_sources.is_empty()
+                {
+                    out.push('(');
+                    for (i, s) in fun.signature.result_sources.iter().enumerate() {
+                        if i > 0 {
+                            out.push_str(" | ");
+                        }
+                        out.push_str(&s.value);
+                    }
+                    out.push(')');
+                }
+                out.push(' ');
+            }
             Mode::Mut => out.push_str("mut "),
-            Mode::Shared => out.push_str("^mut "),
             Mode::New => out.push_str("new "),
-            Mode::Via => out.push_str("via "),
         }
     }
     out.push_str(&callable.result.display(&typed.hir).to_string());

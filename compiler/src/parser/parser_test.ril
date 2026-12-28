@@ -56,8 +56,8 @@ fn parses_core_declarations_types_effects_and_submodules() -> () {
     let text = lines([
         "use std/array",
         "pub type Port(1..=65535)",
-        "pub linear type Handle sub (int)",
-        "pub type Tree<T> sub {{",
+        "pub linear type sub Handle(int)",
+        "pub type sub Tree<T> {{",
         "    Leaf(T)",
         "    Node(Tree<T>, Tree<T>)",
         "}}",
@@ -69,7 +69,7 @@ fn parses_core_declarations_types_effects_and_submodules() -> () {
         "pub sub Inner {{",
         "    pub meta let LIMIT: int = 10",
         "}}",
-        "pub fn run(via xs: []int) @Ask<int> -> new(xs) []int",
+        "pub fn run(via xs: []int) @Ask<int> -> new(ref xs) []int",
         "where (len(xs) >= 0)",
         "{{",
         "    xs",
@@ -289,8 +289,8 @@ fn parses_three_derive_forms_and_rejects_invalid_forms() -> () {
         FileKind::Module,
     )
     Testing::eq(len(Arena::items(ast)), 1)
-    Testing::eq(parse_err_code(32, "type Box sub\n", FileKind::Module), Code::E0120)
-    let ok_iface = parse_ok(33, "pub type Box sub\n", FileKind::Interface)
+    Testing::eq(parse_err_code(32, "type sub Box\n", FileKind::Module), Code::E0120)
+    let ok_iface = parse_ok(33, "pub type sub Box\n", FileKind::Interface)
     Testing::eq(len(Arena::items(ok_iface)), 1)
     Testing::eq(
         parse_err_code(

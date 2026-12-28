@@ -460,6 +460,8 @@ pub enum SigilModifier {
     StateUp,
     /// `&detach` (2 tokens)
     StateDetach,
+    /// `&env` (2 tokens)
+    StateEnv,
     /// `&no` before tight `(` (2 tokens, e.g. `&no(up)`)
     StateNo,
     /// `@io` (2 tokens)
@@ -496,6 +498,7 @@ pub fn sigil_modifier_at(
             Kind::Ident(IdentKind::Value) => match tok_slice(tokens, text, idx + 1)? {
                 "up" => Some((SigilModifier::StateUp, 2)),
                 "detach" => Some((SigilModifier::StateDetach, 2)),
+                "env" => Some((SigilModifier::StateEnv, 2)),
                 "no" if tokens
                     .get(idx + 2)
                     .is_some_and(|third| third.tight_left && third.kind == Kind::LParen) =>

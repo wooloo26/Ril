@@ -17,6 +17,7 @@ impl Datum {
                 snapshot_provider: None,
                 clone_member: false,
                 detached_snapshot: false,
+                detached_member: false,
                 return_allocation: None,
                 reception: Vec::new(),
                 new,

@@ -1245,6 +1245,379 @@ impl<'a> Checker<'a> {
         MemberMode { variable, mode }
     }
 
+    pub(crate) fn carries_inherent_live_authority_ty(
+        &mut self,
+        env: &Env,
+        ty: &Ty,
+    ) -> Option<bool> {
+        let target = self.normalize(ty);
+        match &target {
+            Ty::Literal(_)
+            | Ty::Unit
+            | Ty::Bool
+            | Ty::Int
+            | Ty::F32
+            | Ty::F64
+            | Ty::Str
+            | Ty::Bytes
+            | Ty::Never
+            | Ty::TypeFn { .. }
+            | Ty::TypeValue(_)
+            | Ty::Entity(_) => Some(false),
+            Ty::Refined(base, _) => self.carries_inherent_live_authority_ty(env, base),
+            Ty::Param(id) => {
+                if let Some(GenericValue::Type(specialized)) = env.generics.values.get(id).cloned()
+                    && specialized != target
+                {
+                    return self.carries_inherent_live_authority_ty(env, &specialized);
+                }
+                if let Some(dom) = env.generics.domains.get(id).cloned()
+                    && let Some((head, rest)) = dom.split_first()
+                {
+                    let first = self.carries_inherent_live_authority_ty(env, head)?;
+                    for m in rest {
+                        if self.carries_inherent_live_authority_ty(env, m)? != first {
+                            return None;
+                        }
+                    }
+                    return Some(first);
+                }
+                None
+            }
+            Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => None,
+            Ty::Domain(members) => {
+                let (head, rest) = members.split_first()?;
+                let first = self.carries_inherent_live_authority_ty(env, head)?;
+                for m in rest {
+                    if self.carries_inherent_live_authority_ty(env, m)? != first {
+                        return None;
+                    }
+                }
+                Some(first)
+            }
+            Ty::Callable(sig) => {
+                Some(sig.open_state || sig.state.iter().any(crate::StateClause::is_up))
+            }
+            Ty::Array(member) => {
+                if matches!(
+                    member.mode.mode,
+                    lang_syntax::syntax::Mode::Ref
+                        | lang_syntax::syntax::Mode::Shared
+                        | lang_syntax::syntax::Mode::Via
+                ) {
+                    Some(true)
+                } else {
+                    self.carries_inherent_live_authority_ty(env, &member.ty)
+                }
+            }
+            Ty::Map(key, val) => {
+                if matches!(
+                    val.mode.mode,
+                    lang_syntax::syntax::Mode::Ref
+                        | lang_syntax::syntax::Mode::Shared
+                        | lang_syntax::syntax::Mode::Via
+                ) {
+                    Some(true)
+                } else {
+                    match (
+                        self.carries_inherent_live_authority_ty(env, key),
+                        self.carries_inherent_live_authority_ty(env, &val.ty),
+                    ) {
+                        (Some(true), _) | (_, Some(true)) => Some(true),
+                        (None, _) | (_, None) => None,
+                        (Some(false), Some(false)) => Some(false),
+                    }
+                }
+            }
+            Ty::Set(elem) => self.carries_inherent_live_authority_ty(env, elem),
+            Ty::Tuple(items) => {
+                if items.iter().any(|m| {
+                    matches!(
+                        m.mode.mode,
+                        lang_syntax::syntax::Mode::Ref
+                            | lang_syntax::syntax::Mode::Shared
+                            | lang_syntax::syntax::Mode::Via
+                    )
+                }) {
+                    return Some(true);
+                }
+                let mut saw_unknown = false;
+                for item in items {
+                    match self.carries_inherent_live_authority_ty(env, &item.ty) {
+                        Some(true) => return Some(true),
+                        None => saw_unknown = true,
+                        Some(false) => {}
+                    }
+                }
+                if saw_unknown { None } else { Some(false) }
+            }
+            Ty::Record(fields, open) => {
+                if *open
+                    || fields.values().any(|m| {
+                        matches!(
+                            m.mode.mode,
+                            lang_syntax::syntax::Mode::Ref
+                                | lang_syntax::syntax::Mode::Shared
+                                | lang_syntax::syntax::Mode::Via
+                        )
+                    })
+                {
+                    return Some(true);
+                }
+                let mut saw_unknown = false;
+                for member in fields.values() {
+                    match self.carries_inherent_live_authority_ty(env, &member.ty) {
+                        Some(true) => return Some(true),
+                        None => saw_unknown = true,
+                        Some(false) => {}
+                    }
+                }
+                if saw_unknown { None } else { Some(false) }
+            }
+            Ty::Adt(adt) => match adt.kind {
+                super::AdtKind::Sum => {
+                    if crate::program::is_pure_tag_sum_def(
+                        self.hir,
+                        &self.imported.type_meta,
+                        adt.definition,
+                    ) {
+                        return Some(false);
+                    }
+                    if self
+                        .guards
+                        .rep_active
+                        .iter()
+                        .any(|outer| outer.definition == adt.definition)
+                    {
+                        return None;
+                    }
+                    if self
+                        .guards
+                        .writable_active
+                        .iter()
+                        .rev()
+                        .find(|outer| outer.definition == adt.definition)
+                        .is_some_and(|outer| !crate::nested_type_argument(outer, adt))
+                    {
+                        return Some(false);
+                    }
+                    self.guards.writable_active.push(Arc::clone(adt));
+                    let variants = self.sum_variants(adt);
+                    let res = if !variants.is_empty() {
+                        let mut saw_unknown = false;
+                        let mut found_true = false;
+                        'outer: for payloads in variants.values() {
+                            for payload in payloads {
+                                match self.carries_inherent_live_authority_ty(env, payload) {
+                                    Some(true) => {
+                                        found_true = true;
+                                        break 'outer;
+                                    }
+                                    None => saw_unknown = true,
+                                    Some(false) => {}
+                                }
+                            }
+                        }
+                        if found_true {
+                            Some(true)
+                        } else if saw_unknown {
+                            None
+                        } else {
+                            Some(false)
+                        }
+                    } else if let Some(meta) = self.imported.type_meta.get(&adt.definition).cloned()
+                    {
+                        self.eval_imported_inherent_live_ty(env, &meta, adt)
+                    } else {
+                        None
+                    };
+                    self.guards.writable_active.pop();
+                    res
+                }
+                super::AdtKind::Nominal => {
+                    if self.hir.unit_constructor(adt.definition) {
+                        return Some(false);
+                    }
+                    if self
+                        .guards
+                        .rep_active
+                        .iter()
+                        .any(|outer| outer.definition == adt.definition)
+                    {
+                        return None;
+                    }
+                    if self
+                        .guards
+                        .writable_active
+                        .iter()
+                        .rev()
+                        .find(|outer| outer.definition == adt.definition)
+                        .is_some_and(|outer| !crate::nested_type_argument(outer, adt))
+                    {
+                        return Some(false);
+                    }
+                    self.guards.writable_active.push(Arc::clone(adt));
+                    let res = if let Some(rep) = self.representation(env, adt) {
+                        self.carries_inherent_live_authority_ty(env, &rep)
+                    } else if let Some(meta) = self.imported.type_meta.get(&adt.definition).cloned()
+                    {
+                        self.eval_imported_inherent_live_ty(env, &meta, adt)
+                    } else {
+                        None
+                    };
+                    self.guards.writable_active.pop();
+                    res
+                }
+            },
+        }
+    }
+
+    fn eval_imported_inherent_live_ty(
+        &mut self,
+        env: &Env,
+        meta: &crate::ImportedTypeMeta,
+        adt: &crate::Adt,
+    ) -> Option<bool> {
+        match &meta.inherent_live {
+            Some(crate::InherentLiveKind::No) => Some(false),
+            Some(crate::InherentLiveKind::Yes) => Some(true),
+            Some(crate::InherentLiveKind::AnyOf(indices)) => {
+                let mut saw_unknown = false;
+                for &idx in indices {
+                    match adt.arguments.get(idx).cloned() {
+                        Some(GenericValue::Type(arg)) => {
+                            match self.carries_inherent_live_authority_ty(env, &arg) {
+                                Some(true) => return Some(true),
+                                None => saw_unknown = true,
+                                Some(false) => {}
+                            }
+                        }
+                        _ => saw_unknown = true,
+                    }
+                }
+                if saw_unknown { None } else { Some(false) }
+            }
+            None => None,
+        }
+    }
+
+    fn eval_imported_writable_ty(
+        &mut self,
+        env: &Env,
+        meta: &crate::ImportedTypeMeta,
+        adt: &crate::Adt,
+    ) -> Option<bool> {
+        match &meta.writable {
+            Some(crate::WritableKind::No) => Some(false),
+            Some(crate::WritableKind::Yes) => Some(true),
+            Some(crate::WritableKind::Conditional {
+                any_writable,
+                any_inherent,
+            }) => {
+                let mut saw_unknown = false;
+                for &idx in any_writable {
+                    match adt.arguments.get(idx).cloned() {
+                        Some(GenericValue::Type(arg)) => match self.is_writable_ty(env, &arg) {
+                            Some(true) => return Some(true),
+                            None => saw_unknown = true,
+                            Some(false) => {}
+                        },
+                        _ => saw_unknown = true,
+                    }
+                }
+                for &idx in any_inherent {
+                    match adt.arguments.get(idx).cloned() {
+                        Some(GenericValue::Type(arg)) => {
+                            match self.carries_inherent_live_authority_ty(env, &arg) {
+                                Some(true) => return Some(true),
+                                None => saw_unknown = true,
+                                Some(false) => {}
+                            }
+                        }
+                        _ => saw_unknown = true,
+                    }
+                }
+                if saw_unknown { None } else { Some(false) }
+            }
+            None => None,
+        }
+    }
+
+    /// Reports whether `ty` contains a live callable (`&up` / `&..`), which cannot be frozen
+    /// into a pure data snapshot by a plain `let` binding.
+    pub(crate) fn carries_live_callable_ty(&mut self, env: &Env, ty: &Ty) -> bool {
+        let target = self.normalize(ty);
+        match &target {
+            Ty::Refined(base, _) => self.carries_live_callable_ty(env, base),
+            Ty::Param(id) => {
+                if let Some(GenericValue::Type(specialized)) = env.generics.values.get(id).cloned()
+                    && specialized != target
+                {
+                    return self.carries_live_callable_ty(env, &specialized);
+                }
+                false
+            }
+            Ty::Domain(members) => members
+                .iter()
+                .any(|m| self.carries_live_callable_ty(env, m)),
+            Ty::Callable(sig) => sig.open_state || sig.state.iter().any(crate::StateClause::is_up),
+            Ty::Array(m) => self.carries_live_callable_ty(env, &m.ty),
+            Ty::Map(k, v) => {
+                self.carries_live_callable_ty(env, k) || self.carries_live_callable_ty(env, &v.ty)
+            }
+            Ty::Set(e) => self.carries_live_callable_ty(env, e),
+            Ty::Tuple(items) => items
+                .iter()
+                .any(|m| self.carries_live_callable_ty(env, &m.ty)),
+            Ty::Record(fields, _) => fields
+                .values()
+                .any(|m| self.carries_live_callable_ty(env, &m.ty)),
+            Ty::Adt(adt) => {
+                if self
+                    .guards
+                    .rep_active
+                    .iter()
+                    .any(|outer| outer.definition == adt.definition)
+                    || self
+                        .guards
+                        .writable_active
+                        .iter()
+                        .rev()
+                        .find(|outer| outer.definition == adt.definition)
+                        .is_some_and(|outer| !crate::nested_type_argument(outer, adt))
+                {
+                    return false;
+                }
+                self.guards.writable_active.push(Arc::clone(adt));
+                let res = match adt.kind {
+                    super::AdtKind::Sum => self.sum_variants(adt).values().any(|payloads| {
+                        payloads
+                            .iter()
+                            .any(|p| self.carries_live_callable_ty(env, p))
+                    }),
+                    super::AdtKind::Nominal => self
+                        .representation(env, adt)
+                        .is_some_and(|rep| self.carries_live_callable_ty(env, &rep)),
+                };
+                self.guards.writable_active.pop();
+                res
+            }
+            _ => false,
+        }
+    }
+
+    pub(crate) fn mark_live_mode_if_needed(
+        &mut self,
+        env: &Env,
+        id: DefinitionId,
+        mode: lang_syntax::syntax::Mode,
+        ty: &Ty,
+    ) {
+        if mode != lang_syntax::syntax::Mode::Plain || self.carries_live_callable_ty(env, ty) {
+            self.locals.live_mode_defs.insert(id);
+        }
+    }
+
     pub(crate) fn is_writable_ty(&mut self, env: &Env, ty: &Ty) -> Option<bool> {
         let target = self.normalize(ty);
         match &target {
@@ -1292,9 +1665,33 @@ impl<'a> Checker<'a> {
                 Some(first)
             }
             Ty::Array(_) | Ty::Map(..) | Ty::Set(_) => Some(true),
-            Ty::Tuple(items) => Some(items.iter().any(|m| m.mode != MemberMode::PLAIN)),
+            Ty::Tuple(items) => {
+                if items.iter().any(|m| m.mode != MemberMode::PLAIN) {
+                    return Some(true);
+                }
+                let mut saw_unknown = false;
+                for item in items {
+                    match self.carries_inherent_live_authority_ty(env, &item.ty) {
+                        Some(true) => return Some(true),
+                        None => saw_unknown = true,
+                        Some(false) => {}
+                    }
+                }
+                if saw_unknown { None } else { Some(false) }
+            }
             Ty::Record(fields, open) => {
-                Some(*open || fields.values().any(|m| m.mode != MemberMode::PLAIN))
+                if *open || fields.values().any(|m| m.mode != MemberMode::PLAIN) {
+                    return Some(true);
+                }
+                let mut saw_unknown = false;
+                for member in fields.values() {
+                    match self.carries_inherent_live_authority_ty(env, &member.ty) {
+                        Some(true) => return Some(true),
+                        None => saw_unknown = true,
+                        Some(false) => {}
+                    }
+                }
+                if saw_unknown { None } else { Some(false) }
             }
             Ty::Callable(sig) => {
                 Some(sig.open_state || sig.state.iter().any(crate::StateClause::is_up))
@@ -1352,37 +1749,7 @@ impl<'a> Checker<'a> {
                         }
                     } else if let Some(meta) = self.imported.type_meta.get(&adt.definition).cloned()
                     {
-                        match meta.writable {
-                            Some(crate::WritableKind::No) => Some(false),
-                            Some(crate::WritableKind::Yes) => Some(true),
-                            Some(crate::WritableKind::AnyOf(indices)) => {
-                                let mut saw_unknown = false;
-                                let mut found_true = false;
-                                for idx in indices {
-                                    match adt.arguments.get(idx).cloned() {
-                                        Some(GenericValue::Type(arg)) => {
-                                            match self.is_writable_ty(env, &arg) {
-                                                Some(true) => {
-                                                    found_true = true;
-                                                    break;
-                                                }
-                                                None => saw_unknown = true,
-                                                Some(false) => {}
-                                            }
-                                        }
-                                        _ => saw_unknown = true,
-                                    }
-                                }
-                                if found_true {
-                                    Some(true)
-                                } else if saw_unknown {
-                                    None
-                                } else {
-                                    Some(false)
-                                }
-                            }
-                            None => None,
-                        }
+                        self.eval_imported_writable_ty(env, &meta, adt)
                     } else {
                         None
                     };
@@ -1416,37 +1783,7 @@ impl<'a> Checker<'a> {
                         self.is_writable_ty(env, &rep)
                     } else if let Some(meta) = self.imported.type_meta.get(&adt.definition).cloned()
                     {
-                        match meta.writable {
-                            Some(crate::WritableKind::No) => Some(false),
-                            Some(crate::WritableKind::Yes) => Some(true),
-                            Some(crate::WritableKind::AnyOf(indices)) => {
-                                let mut saw_unknown = false;
-                                let mut found_true = false;
-                                for idx in indices {
-                                    match adt.arguments.get(idx).cloned() {
-                                        Some(GenericValue::Type(arg)) => {
-                                            match self.is_writable_ty(env, &arg) {
-                                                Some(true) => {
-                                                    found_true = true;
-                                                    break;
-                                                }
-                                                None => saw_unknown = true,
-                                                Some(false) => {}
-                                            }
-                                        }
-                                        _ => saw_unknown = true,
-                                    }
-                                }
-                                if found_true {
-                                    Some(true)
-                                } else if saw_unknown {
-                                    None
-                                } else {
-                                    Some(false)
-                                }
-                            }
-                            None => None,
-                        }
+                        self.eval_imported_writable_ty(env, &meta, adt)
                     } else {
                         None
                     };
@@ -1639,16 +1976,16 @@ impl<'a> Checker<'a> {
                         continue;
                     };
                     match self.hir.std_type(adt.definition) {
-                        Some(lang_hir::StdType::MetaThreadLocal) => {
+                        Some(lang_hir::StdType::MetaThreadPinned) => {
                             attrs.thread_local = true;
                         }
-                        Some(lang_hir::StdType::MetaMustInspect) => {
+                        Some(lang_hir::StdType::MetaMustHandle) => {
                             attrs.must_inspect = true;
                         }
                         Some(lang_hir::StdType::MetaOpaque) => {
                             attrs.opaque = true;
                         }
-                        Some(lang_hir::StdType::MetaNoBorrow) => {
+                        Some(lang_hir::StdType::MetaConsumeOnly) => {
                             attrs.no_borrow = true;
                         }
                         Some(lang_hir::StdType::MetaOwns) => {

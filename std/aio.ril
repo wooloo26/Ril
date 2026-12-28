@@ -17,8 +17,8 @@ use std/time
 -- Borrow via `ref op` across `Aio::wait(ref op)` while `defer(op) Aio::cancel_and_reclaim(op)`
 -- remains armed; synchronously consume via `Aio::finish(op)` to disarm `defer` and recover
 -- the linear `Sys::Buffer<U8>`.
-meta(Meta::ThreadLocal)
-pub linear type IoOp sub (U64)
+meta(Meta::ThreadPinned)
+pub linear type sub IoOp(U64)
 
 -- Successful async I/O completion returning the byte count transferred and the reclaimed buffer.
 pub type Completion = .{ n |> U62, buf: Sys::Buffer<U8> }
@@ -80,7 +80,7 @@ pub fn sim<T, @E>(
     latency_ms |> U62 = 0,
     payload: bytes = bytes"",
     action: fn() @Aio @E &.. -> via T,
-) @Time::Sleep @E @gc -> via T {
+) @Time::Sleep @E @gc -> via(action) T {
     let mut next_id = IdGen.{ cur: 1 }
     let mut bufs: [U64: I64] = [:]
     let mut counts: [U64: U62] = [:]
@@ -141,7 +141,7 @@ pub fn sim<T, @E>(
 where
     type IdGen = .{ var cur |> U64 }
 
-    fn alloc_op_id(mut g: IdGen) -> U64 {
+    mut fn alloc_op_id(mut g: IdGen) -> U64 {
         let id = g.cur
         if id < 18446744073709551615 {
             g.cur = id + 1
@@ -150,7 +150,7 @@ where
     }
 }
 
-fn drain_sim_bufs(mut m: [U64: I64]) -> () {
+mut fn drain_sim_bufs(mut m: [U64: I64]) -> () {
     recur @diverge {
         let Some(_, h) = Map::pop_entry(mut m) else {
             return ()

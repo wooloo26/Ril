@@ -305,10 +305,17 @@ impl Checker<'_> {
                 let expected_state = self.state_clauses_from_obligations(env, obligations);
                 let req_detach = expected_state.contains(&crate::StateClause::Detach);
                 let req_no_up = expected_state.contains(&crate::StateClause::NoUp);
+                let req_env = expected_state.contains(&crate::StateClause::Env);
                 if req_no_up && (!target_call.is_no_up() || target_call.has_live_state()) {
                     return Ok(false);
                 }
                 if req_detach && !(target_call.is_no_up() || target_call.is_detach()) {
+                    return Ok(false);
+                }
+                if req_env && !target_call.has_env() {
+                    return Ok(false);
+                }
+                if !req_env && !obligations.open_state && target_call.has_env() {
                     return Ok(false);
                 }
                 let expected_up_level = expected_state

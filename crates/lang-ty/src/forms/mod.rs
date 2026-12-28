@@ -380,6 +380,7 @@ impl Checker<'_> {
                     }
                 }
                 StateKind::NoUp => crate::StateClause::NoUp,
+                StateKind::Env => crate::StateClause::Env,
                 StateKind::Detach => {
                     if clause.bindings.is_empty() {
                         crate::StateClause::Detach
@@ -525,7 +526,7 @@ impl Checker<'_> {
                         Code::E0401,
                         span,
                         if is_no_borrow {
-                            "non-borrowable linear type cannot carry an access mode"
+                            "consume-only linear type cannot carry an access mode"
                         } else if is_user_linear {
                             "linear type cannot carry shared ^mut access"
                         } else {
@@ -539,7 +540,7 @@ impl Checker<'_> {
                         Code::E0411,
                         span,
                         if is_no_borrow {
-                            "non-borrowable linear type does not use new mode"
+                            "consume-only linear type does not use new mode"
                         } else if is_linear_root {
                             "linear type does not use new mode"
                         } else {
@@ -567,7 +568,7 @@ impl Checker<'_> {
                             if is_auto_poly_cb {
                                 "open '&' or '&up(mut)' callback parameter is already mode-polymorphic; omit 'via'"
                             } else if is_no_borrow {
-                                "via is invalid on a non-borrowable linear parameter"
+                                "via is invalid on a consume-only linear parameter"
                             } else if is_user_linear {
                                 "via is invalid on a linear parameter"
                             } else {
@@ -702,6 +703,7 @@ impl Checker<'_> {
             signature.obligations.open_state || state.iter().any(crate::StateClause::has_shared_up);
         for clause in &signature.obligations.state {
             match clause.kind {
+                StateKind::Env => {}
                 StateKind::NoUp => {
                     if has_any_up || has_detach {
                         self.error(
@@ -769,7 +771,7 @@ impl Checker<'_> {
                 self.error(
                     Code::E0546,
                     result_span,
-                    "non-borrowable linear type cannot carry a return access mode",
+                    "consume-only linear type cannot carry a return access mode",
                 );
             } else if !is_user_linear && self.is_non_writable_ty(env, &result) {
                 self.error(

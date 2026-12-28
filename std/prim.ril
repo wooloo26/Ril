@@ -11,8 +11,8 @@ pub type Option<T> {
 pub use Option::(Some, None)
 
 -- Fallible result representing either success (`Ok(value)`) or error (`Err(error)`).
--- Written with shorthand syntax `!<T, E>` and must be inspected, handled, or propagated (`E0720`).
-meta(MustInspect)
+-- Written with shorthand syntax `!<T, E>` and must be handled or propagated (`E0720`).
+meta(MustHandle)
 pub type Result<T, E> {
     Ok(T)
     Err(E)
@@ -62,26 +62,26 @@ pub type AttrSpec(.{
     unique: bool = false,
 })
 
--- Marks a nominal or sum type as thread-local (cannot safely cross OS thread boundaries).
+-- Marks a nominal or sum type as pinned to its OS thread (not `Meta::Portable`).
 meta(AttrSpec::(.{ targets: [AttrTarget::TypeDecl], unique: true }))
-pub type ThreadLocal
+pub type ThreadPinned
 
 -- Marks a generic nominal or sum type as logically owning values of type parameter `T`
--- (propagating `Meta::is_thread_local` from `T` even through an opaque handle representation).
+-- (propagating `Meta::is_portable` from `T` even through an opaque handle representation).
 meta(AttrSpec::(.{ targets: [AttrTarget::TypeDecl], unique: false }))
 pub type Owns<T>
 
--- Marks a sum type as must-inspect (`E0720` if discarded without matching, testing, or returning).
+-- Marks a sum type as must-handle (`E0720` if discarded without matching, testing, or returning).
 meta(AttrSpec::(.{ targets: [AttrTarget::TypeDecl], unique: true }))
-pub type MustInspect
+pub type MustHandle
 
 -- Marks a nominal or sum type as opaque to structural value operations (`==`, `!=`, `clone`, `derive`).
 meta(AttrSpec::(.{ targets: [AttrTarget::TypeDecl], unique: true }))
 pub type Opaque
 
--- Marks a `linear type` as non-borrowable (forbids `ref`/`mut` scoped borrows and `let mut` bindings).
+-- Marks a `linear type` as consume-only (forbids `ref`/`mut` scoped access and `let mut` bindings).
 meta(AttrSpec::(.{ targets: [AttrTarget::TypeDecl], unique: true }))
-pub type NoBorrow
+pub type ConsumeOnly
 
 -- Marks a static-slot constructor primitive that may only initialize a module-level `let` binding (`E0906`).
 meta(AttrSpec::(.{ targets: [AttrTarget::Fn], unique: true }))
@@ -90,7 +90,7 @@ pub type StaticInit
 -- Must-consume linear handle to a manually managed, non-GC heap buffer of `T`.
 -- Re-exported by `std/sys` as `Sys::Buffer<T>`; supports `len` / `Len`, with operations in `Sys::Buf`.
 meta(Owns<T>)
-pub linear type Buffer<T> pkg (I64)
+pub linear type pkg Buffer<T>(I64)
 
 -- Static check accepting types that support `len`: `str`, `bytes`, `Set<T>`, `Buffer<T>`, arrays, and maps.
 pub type LenTarget = \T -> match <T> {
@@ -278,4 +278,4 @@ pub sub Range {
 -- Capability effect governing cross-thread shared synchronization operations (`Sys::Atomic`,
 -- `Sync::Mutex`, `Sync::Channel`) so observational purity is preserved across thread boundaries.
 -- Package-sealed to `std`; bridged to `@io` via `Sync::host` or deterministically via `Conc::sim`.
-pub eff Sync pkg
+pub eff pkg Sync

@@ -8,7 +8,7 @@ use std/sys
 
 type Pt = .{ x |> U32, y |> U32 }
 
-fn run_batch(mut arena: Sys::Region) -> !<U32, Sys::AllocErr> {
+mut fn run_batch(mut arena: Sys::Region) -> !<U32, Sys::AllocErr> {
     Sys::Arena::frame(mut arena, \ref _ -> {
         let mut pts: []Pt = []
         recur in(0..1000) as k {
@@ -18,8 +18,7 @@ fn run_batch(mut arena: Sys::Region) -> !<U32, Sys::AllocErr> {
         if n != 1000 {
             0
         } else {
-            recur 0..1000 as i, 0 as acc
-            where 0 <= acc && acc <= 10000000 {
+            recur 0..1000 as i, 0 as acc where 0 <= acc && acc <= 10000000 {
                 let p = pts[i]
                 let sum = (p.x + p.y) & 0xFFFF
                 let next = acc + sum
@@ -40,8 +39,7 @@ fn main() @io -> () {
     }
     defer Sys::Arena::free(arena)
 
-    let total = recur 0..100 as r, 0 as acc
-    where 0 <= acc && acc <= 0xFFFFFFFF {
+    let total = recur 0..100 as r, 0 as acc where 0 <= acc && acc <= 0xFFFFFFFF {
         let batch = Results::ok(run_batch(mut arena)) ?? 0
         recur(r + 1, Sys::Bits::wrapping_add_u32(acc, batch))
     } else {

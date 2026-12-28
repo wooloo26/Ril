@@ -143,8 +143,8 @@ use std/testing::assert
 
         fn make_box() -> new Box { .{ var v: 7 } }
         fn take_plain(f: fn() -> Box) -> int { f().v }
-        fn make_ref_reader(ref b: Box) -> new(ref b) fn() &up(ref) -> int { \-> b.v }
-        fn take_up(mut f: fn() &up -> int) -> int { f() }
+        fn make_ref_reader(ref b: Box) &env -> new(ref b) fn() &up(ref) -> int { \-> b.v }
+        mut fn take_up(mut f: fn() &up -> int) -> int { f() }
         fn ref_alias(ref a: Box, ref b: Box = a) -> int { b.v }
         fn take_eff(f: fn() @Tag -> int) -> bool {
             let _ = f
@@ -427,7 +427,7 @@ use std/testing::assert
             Code::E0301,
         ),
         (
-            "meta let BAD = Meta::member_attrs(<.{ a: int }>, \"a\", <str>)\nfn main() -> () {}\n",
+            "meta let BAD = Meta::attrs(<.{ a: int }.a>, <str>)\nfn main() -> () {}\n",
             Stage::Type,
             Code::E0301,
         ),
@@ -452,12 +452,12 @@ use std/testing::assert
             Code::E0301,
         ),
         (
-            "type Color { Red; Blue }\nmeta let BAD = Meta::member_attrs(<Color>, \"Missing\", <str>)\nfn main() -> () {}\n",
+            "type Color { Red; Blue }\nmeta let BAD = Meta::attrs(<Color::[\"Missing\"]>, <str>)\nfn main() -> () {}\n",
             Stage::Type,
             Code::E0323,
         ),
         (
-            "sub Secret { pub type Hidden sub (.{ x: int }) }\nmeta let BAD = Meta::fields(<Secret::Hidden>)\nfn main() -> () {}\n",
+            "sub Secret { pub type sub Hidden(.{ x: int }) }\nmeta let BAD = Meta::fields(<Secret::Hidden>)\nfn main() -> () {}\n",
             Stage::Type,
             Code::E0308,
         ),

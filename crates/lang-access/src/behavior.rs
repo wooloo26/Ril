@@ -259,6 +259,7 @@ pub fn is_pure(callable: &Callable, summary: &Summary) -> bool {
         && summary.writes.is_empty()
         && summary.retained.is_empty()
         && !summary.captures
+        && !callable.has_env()
         && !has_live_up
 }
 

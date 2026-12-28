@@ -89,7 +89,7 @@ fn make_bodies() -> new [mut]Body {
     bodies
 }
 
-fn advance(mut bodies: [mut]Body, dt: f64) -> () {
+mut fn advance(mut bodies: [mut]Body, dt: f64) -> () {
     let n = len(ref bodies)
     recur in(0..n) as i {
         recur in((i + 1)..n) as j {
