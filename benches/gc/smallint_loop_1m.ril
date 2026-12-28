@@ -2,8 +2,8 @@
 
 -- Benchmark: SmallInt tight arithmetic loop (1,000,000 iterations).
 fn main() -> () {
-    let total = recur 0..1000000 as i, 0 as acc {
-        recur(i + 1, acc + (i & 7) - (i & 3))
+    let total = recur in(0..1000000) as i, 0 as acc {
+        recur(acc + (i & 7) - (i & 3))
     } else {
         acc
     }

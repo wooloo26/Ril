@@ -142,6 +142,58 @@ pub(in crate::passes::typed) fn walk_expr(
                 );
             }
 
+            // `prefer_compound_assign`: `x = x <op> e` -> `x <op>= e`
+            if op.value == "="
+                && is_simple_place(ast, *left)
+                && !l_txt.is_empty()
+                && ctx.may_fire(&registry::PREFER_COMPOUND_ASSIGN)
+                && let Expr::Binary {
+                    op: rhs_op,
+                    left: bin_l,
+                    right: bin_r,
+                } = &ast.expr(*right).value
+                && matches!(
+                    rhs_op.value.as_str(),
+                    "+" | "-" | "*" | "/" | "%" | "&" | "|" | "^" | "<<" | ">>"
+                )
+                && is_simple_place(ast, *bin_l)
+            {
+                let bin_l_span = ast.expr(*bin_l).span;
+                let bin_r_span = ast.expr(*bin_r).span;
+                let bin_l_txt = src
+                    .get(bin_l_span.start..bin_l_span.end)
+                    .unwrap_or("")
+                    .trim();
+                let bin_r_txt = src
+                    .get(bin_r_span.start..bin_r_span.end)
+                    .unwrap_or("")
+                    .trim();
+                if bin_l_txt == l_txt
+                    && !bin_r_txt.is_empty()
+                    && !src
+                        .get(span.start..span.end)
+                        .is_some_and(|s| s.contains("--"))
+                {
+                    let repl = format!("{l_txt} {}= {bin_r_txt}", rhs_op.value);
+                    ctx.report(
+                        &registry::PREFER_COMPOUND_ASSIGN,
+                        span,
+                        format!("assignment can use compound operator `{}=`", rhs_op.value),
+                    )
+                    .with_help(format!("use `{repl}`"))
+                    .with_fix(Fix {
+                        id: format!("prefer_compound_assign:{}:{}", file_id.0, span.start),
+                        title: format!("Replace with `{repl}`"),
+                        safety: FixSafety::Safe,
+                        kind: FixKind::Lint,
+                        is_preferred: true,
+                        is_organize_imports: false,
+                        edits: vec![TextEdit::new(span, repl)],
+                        delta: None,
+                    });
+                }
+            }
+
             // `string_concat_in_loop`: `s = "{s}..."` on outer var str in loop.
             if clean_flags.in_loop
                 && op.value == "="
@@ -490,17 +542,47 @@ pub(in crate::passes::typed) fn walk_expr(
         } => {
             if !*is_meta {
                 super::recur::check_recur_lints(ctx, env, clean_flags.file_path, expr_id);
+                for init in inits.iter().filter(|i| i.is_iter) {
+                    super::recur::check_direct_iter_alloc(ctx, env, init.value, &[*body]);
+                }
             }
             for init in inits {
                 walk_pattern(ctx, env, init.pattern);
                 walk_expr(ctx, env, init.value, clean_flags);
             }
+            let byte_iter_def = inits
+                .iter()
+                .find_map(|init| {
+                    if !init.is_iter {
+                        return None;
+                    }
+                    let src_span = ast.expr(init.value).span;
+                    if !matches!(
+                        typed.types.get(&src_span).map(unwrap_refined_ty),
+                        Some(Ty::Bytes)
+                    ) {
+                        return None;
+                    }
+                    let pat_id = match &ast.pattern(init.pattern).value {
+                        lang_syntax::syntax::Pattern::Typed { pattern, .. } => *pattern,
+                        _ => init.pattern,
+                    };
+                    if let lang_syntax::syntax::Pattern::Binding(_, name) =
+                        &ast.pattern(pat_id).value
+                    {
+                        typed.hir.resolve(name.span).and_then(|r| r.definition())
+                    } else {
+                        None
+                    }
+                })
+                .or(clean_flags.byte_iter_def);
             let loop_flags = if *is_meta {
                 clean_flags
             } else {
                 WalkFlags {
                     in_loop: true,
                     in_recur_body_direct: true,
+                    byte_iter_def,
                     ..clean_flags
                 }
             };
@@ -522,6 +604,7 @@ pub(in crate::passes::typed) fn walk_expr(
             body,
             ..
         } => {
+            super::recur::check_direct_iter_alloc(ctx, env, *source, &[*body]);
             walk_pattern(ctx, env, *pattern);
             walk_expr(ctx, env, *source, clean_flags);
             let loop_flags = WalkFlags {
@@ -537,6 +620,7 @@ pub(in crate::passes::typed) fn walk_expr(
             value,
             ..
         } => {
+            super::recur::check_direct_iter_alloc(ctx, env, *source, &[*key, *value]);
             walk_pattern(ctx, env, *pattern);
             walk_expr(ctx, env, *source, clean_flags);
             let loop_flags = WalkFlags {
@@ -567,6 +651,15 @@ pub(in crate::passes::typed) fn walk_expr(
                     arms,
                     clean_flags,
                 );
+                if ctx.may_fire(&registry::PREFER_CHAR_LITERAL) {
+                    ranges::check_prefer_char_literal_match(
+                        ctx,
+                        env,
+                        *value,
+                        arms,
+                        clean_flags.byte_iter_def,
+                    );
+                }
             }
             walk_expr(ctx, env, *value, clean_flags);
             fn walk_match_arms(
@@ -673,17 +766,22 @@ pub(in crate::passes::typed) fn walk_expr(
                 && !obligations.open_effects
                 && !obligations.open_state;
 
-            // `prefer_accessor_shorthand`: `\x -> x.a.b` → `\.a.b`
+            // `prefer_accessor_shorthand`: `\x -> x.a.b` / `\ref x -> x.a.b` / `\via x -> x.a.b` → `\.a.b`
             if params.len() == 1
                 && empty_obligations
                 && let Some(p) = params.first()
-                && p.mode == Mode::Plain
+                && matches!(p.mode, Mode::Plain | Mode::Ref | Mode::Via)
                 && p.ty.is_none()
                 && p.default.is_none()
                 && !p.is_meta
                 && let Some(p_name) = &p.name
                 && ctx.may_fire(&registry::PREFER_ACCESSOR_SHORTHAND)
                 && let Some(chain) = extract_accessor_chain(ast, *body, &p_name.value)
+                && (p.mode != Mode::Ref
+                    || typed
+                        .types
+                        .get(&ast.expr(*body).span)
+                        .is_some_and(|t| typed.is_writable(t) == Some(false)))
             {
                 let fix = Fix {
                     id: format!("prefer_accessor_shorthand:{}:{}", file_id.0, span.start),
@@ -701,6 +799,9 @@ pub(in crate::passes::typed) fn walk_expr(
                     format!("projection closure can use shorthand `\\{chain}`"),
                 )
                 .with_fix(fix);
+            }
+            if matches!(ast.expr(*body).value, Expr::Block { .. }) {
+                super::control_flow::check_needless_return(ctx, file_id, ast, src, *body);
             }
 
             // `redundant_closure`: `\-> f()`, `\x -> f(x)`, `\a, b -> f(a, b)` → `f`
@@ -966,6 +1067,62 @@ pub(in crate::passes::typed) fn walk_expr(
                     "checked `?[...]` access is already statically proved in bounds by Ril's DBM prover",
                 )
                 .with_help("direct `[...]` indexing is statically safe here");
+            }
+            // `redundant_slice_bounds`: `xs[0..len(xs)]` -> `xs[..]`, `xs[0..hi]` -> `xs[..hi]`, `xs[lo..len(xs)]` -> `xs[lo..]`
+            if !*safe
+                && ctx.may_fire(&registry::REDUNDANT_SLICE_BOUNDS)
+                && matches!(
+                    typed
+                        .types
+                        .get(&ast.expr(*base).span)
+                        .map(unwrap_refined_ty),
+                    Some(Ty::Array(_) | Ty::Str | Ty::Bytes)
+                )
+                && let Expr::Range {
+                    start,
+                    end,
+                    inclusive: false,
+                } = &ast.expr(*index).value
+            {
+                let zero_start = start.is_some_and(|s| is_zero_int(ast, s));
+                let len_end = end.is_some_and(|e| {
+                    super::recur::len_of_expr_mode(typed, ast, src, e, *base).is_some()
+                });
+                if zero_start || len_end {
+                    let idx_span = ast.expr(*index).span;
+                    let repl = match (zero_start, len_end, start, end) {
+                        (true, true, _, _) => Some("..".to_owned()),
+                        (true, false, _, Some(e)) => {
+                            let es = ast.expr(*e).span;
+                            src.get(es.start..es.end).map(|t| format!("..{t}"))
+                        }
+                        (true, false, _, None) => Some("..".to_owned()),
+                        (false, true, Some(s), _) => {
+                            let ss = ast.expr(*s).span;
+                            src.get(ss.start..ss.end).map(|t| format!("{t}.."))
+                        }
+                        (false, true, None, _) => Some("..".to_owned()),
+                        (false, false, _, _) => None,
+                    };
+                    if let Some(repl) = repl {
+                        ctx.report(
+                            &registry::REDUNDANT_SLICE_BOUNDS,
+                            idx_span,
+                            format!("redundant slice bound(s); write `[{repl}]` directly"),
+                        )
+                        .with_help(format!("simplify slice range to `{repl}`"))
+                        .with_fix(Fix {
+                            id: format!("redundant_slice_bounds:{}:{}", file_id.0, idx_span.start),
+                            title: format!("Simplify slice bounds to `{repl}`"),
+                            safety: FixSafety::Safe,
+                            kind: FixKind::Lint,
+                            is_preferred: true,
+                            is_organize_imports: false,
+                            edits: vec![TextEdit::new(idx_span, repl)],
+                            delta: None,
+                        });
+                    }
+                }
             }
             walk_expr(ctx, env, *base, clean_flags);
             walk_expr(ctx, env, *index, clean_flags);

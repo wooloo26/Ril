@@ -419,10 +419,10 @@ fn parse_record_pattern() @Parser -> new !<Pattern, Diagnostic> {
 
 fn pattern_list_var_span(items: []PatternId) @Parser -> ?Span {
     let n = len(items)
-    recur 0..n as i {
+    recur in(0..n) as i {
         match pattern_var_span(items[i]) {
             Some(sp) -> Some(sp)
-            None -> recur(i + 1)
+            None -> recur()
         }
     } else {
         None
@@ -440,7 +440,7 @@ pkg fn pattern_var_span(id: PatternId) @Parser -> ?Span {
         Pattern::DynamicConstructor(.., Some(pid)) -> pattern_var_span(pid)
         Pattern::RecordPat(fields, _) -> {
             let n = len(fields)
-            recur 0..n as i {
+            recur in(0..n) as i {
                 let f = fields[i]
                 if f.storage.variable {
                     return Some(f.storage.keyword_span ?? f.name.span)
@@ -448,9 +448,9 @@ pkg fn pattern_var_span(id: PatternId) @Parser -> ?Span {
                 match f.pattern {
                     Some(pid) -> match pattern_var_span(pid) {
                         Some(sp) -> Some(sp)
-                        None -> recur(i + 1)
+                        None -> recur()
                     }
-                    None -> recur(i + 1)
+                    None -> recur()
                 }
             } else {
                 None

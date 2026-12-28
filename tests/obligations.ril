@@ -5109,3 +5109,35 @@ with fn bad() @with(io) -> () {
     -- ^ E0620
     ()
 }
+
+-- @case recur_in_range_snapshots_length_before_pop_e0362 compile-fail E0362 stage=type
+fn bad() -> int {
+    let mut xs = [10, 20, 30]
+    var total = 0
+    recur in(0..len(ref xs)) as i {
+        let _ = Array::pop(mut xs)
+        total += xs[i]
+    }
+    total
+}
+
+-- @case array_comp_in_range_snapshots_length_before_pop_e0362 compile-fail E0362 stage=type
+fn bad() -> []int {
+    let mut xs = [10, 20, 30]
+    [in(0..len(ref xs)) as i -> {
+        let _ = Array::pop(mut xs)
+        xs[i]
+    }]
+}
+
+-- @case compound_assign_proves_relational_i64_and_refinement_pass compile-pass
+type Cursor = .{ var pos: U62, limit: U62 }
+
+mut fn advance_and_debit(mut c: Cursor, step: U64) @no(gc) -> () {
+    if step < c.limit - c.pos {
+        c.pos += step
+    }
+    if step <= c.pos {
+        c.pos -= step
+    }
+}

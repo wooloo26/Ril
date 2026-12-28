@@ -53,10 +53,10 @@ pub fn file_id_from_path(path: str) -> FileId {
     let raw = String::encode_utf8(path)
     let mask = 0xFFFF_FFFF_FFFF_FFFF
     let prime = 0x0000_0100_0000_01B3
-    let hash = recur 0..len(raw) as i, 0xCBF2_9CE4_8422_2325 as h {
-        let b = if raw[i] == '\\' { '/' } else { raw[i] }
+    let hash = recur in(raw) as ch, 0xCBF2_9CE4_8422_2325 as h {
+        let b = if ch == '\\' { '/' } else { ch }
         let next = ((h ^ b) * prime) & mask
-        recur(i + 1, next)
+        recur(next)
     } else {
         h
     }

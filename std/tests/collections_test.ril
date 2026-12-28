@@ -201,6 +201,7 @@ fn f32_literals_math_endian_packed_and_meta_eval() -> () {
     let diff: f32 = a - 2.0
     eq(sum, 1.5)
     eq(diff, -1.5)
+    -- lint: allow(prefer_in_range) -- intentionally tests chained f32 comparisons alongside `in(a, 0.0..=1.0)`
     assert(0.0 <= a && a <= 1.0)
     assert(in(a, 0.0..=1.0))
     eq(

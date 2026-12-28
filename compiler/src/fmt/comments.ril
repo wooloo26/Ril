@@ -37,7 +37,7 @@ fn trim_end_horiz_ws(s: str) -> str {
     }
     match {
         end == n -> s
-        in(end, 0..=n) -> String::decode_utf8(data[0..end]) ?? ""
+        in(end, 0..=n) -> String::decode_utf8(data[..end]) ?? ""
         _ -> ""
     }
 }
@@ -68,14 +68,14 @@ fn has_blank_line_before(data: bytes, start: int) -> bool {
 fn has_blank_line_after(data: bytes, end: int) -> bool {
     let n = len(data)
     let start = if end < 0 { 0 } else { end }
-    recur start..n as i, 0 as nl {
+    recur in(start..n) as i, 0 as nl {
         let b = data[i]
         match {
             b == '\n' -> {
                 let next_nl = nl + 1
-                if next_nl >= 2 { true } else { recur(i + 1, next_nl) }
+                if next_nl >= 2 { true } else { recur(next_nl) }
             }
-            b == ' ' || b == '\t' || b == '\r' -> recur(i + 1, nl)
+            b == ' ' || b == '\t' || b == '\r' -> recur(nl)
             _ -> false
         }
     } else {
@@ -161,11 +161,11 @@ where
             return ()
         }
         Array::push(mut code_lines, line)
-        recur 0..n as step {
+        recur in(0..n) as step {
             let pos = n - step
             if in(pos, 1..len(ref code_lines)) && code_lines[pos - 1] > code_lines[pos] {
                 Array::swap(mut code_lines, pos - 1, pos)
-                recur(step + 1)
+                recur()
             }
             return ()
         }
@@ -186,12 +186,12 @@ pub ref fn peek(ref store: CommentStore) -> ?Comment {
 pub ref fn has_comment_in(ref store: CommentStore, start_byte: int, end_byte: int) -> bool {
     let n = len(store._.comments)
     let cur = if store._.cursor < 0 { 0 } else { store._.cursor }
-    recur cur..n as i {
+    recur in(cur..n) as i {
         let c = store._.comments[i]
         match {
             c.span.start >= end_byte -> false
             c.span.start >= start_byte -> true
-            _ -> recur(i + 1)
+            _ -> recur()
         }
     } else {
         false

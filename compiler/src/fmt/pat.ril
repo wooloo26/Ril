@@ -200,7 +200,16 @@ fn print_record_pattern(
 ) @Fmt -> DocId {
     let mut items: []SpannedDoc = []
     recur in(fields) as f {
-        let fsp = f.name.span
+        var fsp = f.name.span
+        if let Some(ksp) = f.storage.keyword_span {
+            fsp = Spans::join(ksp, fsp)
+        }
+        if let Some(msp) = f.storage.mode_span {
+            fsp = Spans::join(msp, fsp)
+        }
+        if let Some(pat_id) = f.pattern {
+            fsp = Spans::join(fsp, Arena::pattern(Fmt::ast(), pat_id).span)
+        }
         let fdoc = print_pattern_field(f)
         Array::push(mut items, SpannedDoc::(.{ span: fsp, doc: fdoc }))
     }

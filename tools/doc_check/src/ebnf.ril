@@ -33,62 +33,61 @@ fn validate_tokens(
     let mut closers: []Closer = []
     let frozen: []RefUse = {
         let mut refs: []RefUse = []
-        recur 0..n as idx, true as expect_atom {
+        recur in(0..n) as idx, true as expect_atom {
             let tok = toks[idx]
             match tok.kind {
                 EbnfLexer::TokKind::Eof -> {
                     if expect_atom || len(ref closers) > 0 {
                         return Err(ebnf_err(tok, "expected a valid expression or delimiter"))
                     }
-                    recur(idx + 1, expect_atom)
+                    recur(expect_atom)
                 }
                 EbnfLexer::TokKind::Name(name) -> {
                     Array::push(mut refs, RefUse::(.{ name, line: tok.line, col: tok.col }))
-                    recur(idx + 1, false)
+                    recur(false)
                 }
-                EbnfLexer::TokKind::StrLit | EbnfLexer::TokKind::CharClass(_) ->
-                    recur(idx + 1, false)
+                EbnfLexer::TokKind::StrLit | EbnfLexer::TokKind::CharClass(_) -> recur(false)
                 EbnfLexer::TokKind::LeftBracket -> {
                     Array::push(mut closers, Closer::Bracket)
-                    recur(idx + 1, true)
+                    recur(true)
                 }
                 EbnfLexer::TokKind::LeftBrace -> {
                     Array::push(mut closers, Closer::Brace)
-                    recur(idx + 1, true)
+                    recur(true)
                 }
                 EbnfLexer::TokKind::LeftParen -> {
                     Array::push(mut closers, Closer::Paren)
-                    recur(idx + 1, true)
+                    recur(true)
                 }
                 EbnfLexer::TokKind::RightBracket -> {
                     expect_close(Closer::Bracket, "']'", expect_atom, tok)?
-                    recur(idx + 1, false)
+                    recur(false)
                 }
                 EbnfLexer::TokKind::RightBrace -> {
                     expect_close(Closer::Brace, "'}}'", expect_atom, tok)?
-                    recur(idx + 1, false)
+                    recur(false)
                 }
                 EbnfLexer::TokKind::RightParen -> {
                     expect_close(Closer::Paren, "')'", expect_atom, tok)?
-                    recur(idx + 1, false)
+                    recur(false)
                 }
                 EbnfLexer::TokKind::Pipe -> {
                     if expect_atom {
                         return Err(ebnf_err(tok, "unexpected '|'"))
                     }
-                    recur(idx + 1, true)
+                    recur(true)
                 }
                 EbnfLexer::TokKind::Star -> {
                     if expect_atom {
                         return Err(ebnf_err(tok, "unexpected '*'"))
                     }
-                    recur(idx + 1, expect_atom)
+                    recur(expect_atom)
                 }
                 EbnfLexer::TokKind::Plus -> {
                     if expect_atom {
                         return Err(ebnf_err(tok, "unexpected '+'"))
                     }
-                    recur(idx + 1, expect_atom)
+                    recur(expect_atom)
                 }
             }
         }

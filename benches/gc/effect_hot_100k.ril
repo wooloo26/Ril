@@ -18,16 +18,16 @@ eff Yield {
 }
 
 fn run_fn_effect(n: int) @Counter -> int {
-    recur 0..n as i, 0 as acc {
-        recur(i + 1, acc + Counter::step(i & 7))
+    recur in(0..n) as i, 0 as acc {
+        recur(acc + Counter::step(i & 7))
     } else {
         acc
     }
 }
 
 fn run_tail_ctl(n: int) @TailAcc -> int {
-    recur 0..n as i, 0 as acc {
-        recur(i + 1, acc + TailAcc::add(i & 7))
+    recur in(0..n) as i, 0 as acc {
+        recur(acc + TailAcc::add(i & 7))
     } else {
         acc
     }

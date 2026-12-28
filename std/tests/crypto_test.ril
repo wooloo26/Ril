@@ -101,8 +101,8 @@ fn ed25519_verify_matches_rfc8032_test_vectors_and_rejects_forgeries() -> () {
 
 meta(Testing::Test)
 fn sys_bits_and_endian_64_bit_operations() -> () {
-    let hi |> U64 = 0xFFFFFFFFFFFFFFFF
-    let v |> U64 = 0x0123456789ABCDEF
+    let hi: U64 = 0xFFFFFFFFFFFFFFFF
+    let v: U64 = 0x0123456789ABCDEF
 
     -- Runtime + compile-time `meta` evaluation of 64-bit `Sys::Bits` primitives
     Testing::eq<int>(Sys::Bits::clz_u64(0), 64)
@@ -148,8 +148,8 @@ fn sys_bits_and_endian_64_bit_operations() -> () {
     Array::reverse(mut uarr)
     Testing::eq<int>(uarr[0], hi)
 
-    let min_i64 |> I64 = -9223372036854775808
-    let max_i64 |> I64 = 9223372036854775807
+    let min_i64: I64 = -9223372036854775808
+    let max_i64: I64 = 9223372036854775807
     let mut iarr: []I64 = [max_i64, -1, min_i64, 0]
     Array::sort(mut iarr)
     Testing::eq<int>(iarr[0], min_i64)

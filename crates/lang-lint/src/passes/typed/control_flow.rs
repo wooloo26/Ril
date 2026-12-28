@@ -109,6 +109,12 @@ fn check_needless_return_expr(
                 check_needless_return_expr(ctx, file_id, ast, src, arm_body);
             }
         }
+        Expr::RecurLoop {
+            exit: Some(exit_expr),
+            ..
+        } => {
+            check_needless_return_expr(ctx, file_id, ast, src, *exit_expr);
+        }
         _ => {}
     }
 }
@@ -117,7 +123,7 @@ fn expr_ends_in_return(ast: &Ast, expr_id: ExprId) -> bool {
     match &ast.expr(expr_id).value {
         Expr::Transfer {
             kind: Transfer::Return,
-            value: Some(_),
+            ..
         } => true,
         Expr::Block { statements, .. } => {
             let has_with_ctl = statements.iter().any(|&s| {
@@ -126,6 +132,32 @@ fn expr_ends_in_return(ast: &Ast, expr_id: ExprId) -> bool {
             !has_with_ctl
                 && statements.last().is_some_and(|&s| {
                     matches!(ast.stmt(s).value.kind, StmtKind::Expr(e) if expr_ends_in_return(ast, e))
+                })
+        }
+        Expr::If {
+            yes,
+            no: Some(no_expr),
+            ..
+        } => expr_ends_in_return(ast, *yes) && expr_ends_in_return(ast, *no_expr),
+        Expr::Match { arms, .. } => {
+            let mut has_case = false;
+            let mut all_return = true;
+            for arm in arms {
+                arm.for_each_case(&mut |_, _, arm_body| {
+                    has_case = true;
+                    all_return &= expr_ends_in_return(ast, arm_body);
+                });
+            }
+            has_case && all_return
+        }
+        Expr::GuardMatch { arms, .. } => {
+            !arms.is_empty()
+                && arms.iter().all(|arm| {
+                    let b = match arm {
+                        lang_syntax::syntax::GuardArm::Wildcard(b)
+                        | lang_syntax::syntax::GuardArm::Cond { body: b, .. } => *b,
+                    };
+                    expr_ends_in_return(ast, b)
                 })
         }
         _ => false,
@@ -155,6 +187,7 @@ pub(super) fn check_block_statements(
         in_recur_body_direct: false,
         ..flags
     };
+    super::recur::check_block_comprehension_and_iter_alloc(ctx, env, statements);
 
     for (idx, &stmt_id) in statements.iter().enumerate() {
         let s_span = ast.stmt(stmt_id).span;

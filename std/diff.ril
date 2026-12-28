@@ -56,10 +56,7 @@ pub fn lines(left: []str, right: []str) @gc -> new []LineOp {
     let n = len(left)
     let m = len(right)
     if n == 0 || m == 0 || n > 1000000 || m > 1000000 {
-        let mut fallback: []LineOp = []
-        recur in(left) as l {
-            Array::push(mut fallback, LineOp::Delete(l))
-        }
+        let mut fallback: []LineOp = [in(left) as l -> LineOp::Delete(l)]
         recur in(right) as r {
             Array::push(mut fallback, LineOp::Insert(r))
         }
@@ -68,10 +65,7 @@ pub fn lines(left: []str, right: []str) @gc -> new []LineOp {
     let stride = m + 1
     let total = (n + 1) * stride
     let Ok(mut dp) = Sys::Buf::alloc<U32>(total, 0) else {
-        let mut fallback: []LineOp = []
-        recur in(left) as l {
-            Array::push(mut fallback, LineOp::Delete(l))
-        }
+        let mut fallback: []LineOp = [in(left) as l -> LineOp::Delete(l)]
         recur in(right) as r {
             Array::push(mut fallback, LineOp::Insert(r))
         }

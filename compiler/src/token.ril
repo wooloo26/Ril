@@ -314,11 +314,11 @@ pub fn word_kind(word: str) -> ?Word {
     if n == 0 {
         return None
     }
-    let all_ident = recur 0..n as i {
+    let all_ident = recur in(0..n) as i {
         if !is_ascii_ident_char(raw[i]) {
             false
         } else {
-            recur(i + 1)
+            recur()
         }
     } else {
         true
@@ -341,13 +341,13 @@ fn all_lower_or_digit_parts(raw: bytes, start: Nat) -> bool {
     if start >= n || !is_ascii_lower(raw[start]) {
         return false
     }
-    recur start..n as i, true as need_char {
+    recur in(start..n) as i, true as need_char {
         let b = raw[i]
         match {
             b == '_' -> {
-                if need_char { false } else { recur(i + 1, true) }
+                if need_char { false } else { recur(true) }
             }
-            is_ascii_lower(b) || is_ascii_digit(b) -> recur(i + 1, false)
+            is_ascii_lower(b) || is_ascii_digit(b) -> recur(false)
             _ -> false
         }
     } else {
@@ -362,13 +362,13 @@ pub fn is_canonical_constant(word: str) -> bool {
     if n == 0 || !is_ascii_upper(raw[0]) {
         return false
     }
-    recur 0..n as i, true as need_char {
+    recur in(0..n) as i, true as need_char {
         let b = raw[i]
         match {
             b == '_' -> {
-                if need_char { false } else { recur(i + 1, true) }
+                if need_char { false } else { recur(true) }
             }
-            is_ascii_upper(b) || is_ascii_digit(b) -> recur(i + 1, false)
+            is_ascii_upper(b) || is_ascii_digit(b) -> recur(false)
             _ -> false
         }
     } else {
@@ -381,10 +381,10 @@ fn is_canonical_pascal(raw: bytes) -> bool {
     if n == 0 || !is_ascii_upper(raw[0]) {
         return false
     }
-    recur 0..n as i {
+    recur in(0..n) as i {
         let b = raw[i]
         if is_ascii_upper(b) || is_ascii_lower(b) || is_ascii_digit(b) {
-            recur(i + 1)
+            recur()
         }
         false
     } else {

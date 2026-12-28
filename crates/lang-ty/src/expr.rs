@@ -97,7 +97,7 @@ impl Checker<'_> {
                 helpers,
             } => self.check_block(env, statements, helpers, &mut ctx),
             Expr::Unary { op, value } => self.unary(env, op, *value, expected),
-            Expr::Binary { op, left, right } => self.binary(env, op, *left, *right, expected, span),
+            Expr::Binary { op, left, right } => self.binary(env, id, op, *left, *right, expected),
             Expr::Cast { value, target } => {
                 let actual = self.expr(env, *value, None);
                 let target = self.type_expr(env, *target);
@@ -486,12 +486,21 @@ impl Checker<'_> {
                 self.closure(env, (span, params), obligations, *body, expected)
             }
             Expr::Accessor(segments) => {
-                let label = match expected {
-                    Some(Ty::Callable(call)) => call.parameters.first().map(|p| p.ty.clone()),
-                    _ => None,
-                }
-                .unwrap_or(Ty::Unknown);
+                let (label, expected_param_mode) = match expected {
+                    Some(Ty::Callable(call)) => (
+                        call.parameters
+                            .first()
+                            .map_or(Ty::Unknown, |p| p.ty.clone()),
+                        call.parameters.first().map(|p| p.mode),
+                    ),
+                    _ => (Ty::Unknown, None),
+                };
                 let mut base = self.normalize(&label);
+                let param_mode = match expected_param_mode {
+                    Some(Mode::Ref) if !self.is_non_writable_ty(env, &base) => Mode::Ref,
+                    Some(Mode::Via) if !self.is_non_writable_ty(env, &base) => Mode::Via,
+                    _ => Mode::Plain,
+                };
                 let mut optional = false;
                 let mut flattens = Vec::with_capacity(segments.len());
                 for (safe, step) in segments {
@@ -521,7 +530,7 @@ impl Checker<'_> {
                 Ty::Callable(Arc::new(Callable {
                     parameters: vec![Parameter {
                         label: None,
-                        mode: Mode::Plain,
+                        mode: param_mode,
                         ty: label,
                         optional: false,
                         is_meta: false,
@@ -544,20 +553,12 @@ impl Checker<'_> {
         };
         let ty = self.apply_refinement(env, id, ty);
         self.types.insert(span, ty.clone());
-        if !env.flags.shadow && env.ctx.phase == Phase::Runtime {
-            let is_int_or_compound = self.normalize(&ty).erased_base() == Ty::Int
-                || matches!(
-                    &self.ast(env.ctx.file).expr(id).value,
-                    Expr::Binary { op, left, .. }
-                        if matches!(op.value.as_str(), "+=" | "-=" | "*=" | "/=" | "%=")
-                            && self
-                                .types
-                                .get(&self.ast(env.ctx.file).expr(*left).span)
-                                .is_some_and(|lt| self.normalize(lt).erased_base() == Ty::Int)
-                );
-            if is_int_or_compound && let Some(bounds) = self.compute_expr_int_bounds(env, id, &ty) {
-                self.proofs.expr_int_bounds.insert(span, bounds);
-            }
+        if !env.flags.shadow
+            && env.ctx.phase == Phase::Runtime
+            && self.normalize(&ty).erased_base() == Ty::Int
+            && let Some(bounds) = self.compute_expr_int_bounds(env, id, &ty)
+        {
+            self.proofs.expr_int_bounds.insert(span, bounds);
         }
         if ctx.check_tail && !ctx.tail_checked_inside {
             self.verify_fn_return_proofs(env, Some(id), span);
@@ -736,7 +737,7 @@ impl Checker<'_> {
                                 );
                             }
                         }
-                        "%" if rl > 0 => {
+                        "%" | "%=" if rl > 0 => {
                             let m = rh - 1;
                             let r_lo = if ll >= 0 { 0 } else { -m };
                             let r_hi = if lh <= 0 { 0 } else { m };

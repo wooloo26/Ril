@@ -233,12 +233,12 @@ pub fn has_url_scheme(target: str) -> bool {
     if n == 0 || !String::is_ascii_alpha(data[0]) {
         return false
     }
-    recur 1..n as i {
+    recur in(1..n) as i {
         let c = data[i]
         match {
             c == ':' -> true
             !String::is_ascii_alnum(c) && c != '+' && c != '-' && c != '.' -> false
-            _ -> recur(i + 1)
+            _ -> recur()
         }
     } else {
         false

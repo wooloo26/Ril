@@ -558,6 +558,7 @@ impl Analyzer<'_> {
                 ClosureModes {
                     formals: inner.formals.clone(),
                     via,
+                    implicit_via: false,
                     member_axes: axes,
                     returns: Vec::new(),
                     updates: BTreeMap::new(),

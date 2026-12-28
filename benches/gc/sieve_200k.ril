@@ -9,7 +9,7 @@ fn main() -> () {
     is_prime[0] = false
     is_prime[1] = false
 
-    recur 2..limit as p {
+    recur in(2..limit) as p {
         if p * p < limit {
             if is_prime[p] {
                 recur (p * p)..limit as m {
@@ -17,15 +17,15 @@ fn main() -> () {
                     recur(m + p)
                 }
             }
-            recur(p + 1)
+            recur()
         }
     } else {
         ()
     }
 
-    let count = recur 0..limit as i, 0 as acc {
+    let count = recur in(0..limit) as i, 0 as acc {
         let next = if is_prime[i] { acc + 1 } else { acc }
-        recur(i + 1, next)
+        recur(next)
     } else {
         acc
     }

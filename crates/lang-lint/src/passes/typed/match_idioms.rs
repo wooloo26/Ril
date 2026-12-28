@@ -286,12 +286,23 @@ pub(super) fn check_match_idioms(
             }
         }
 
-        // `manual_safe_nav`: `match opt { Some(v) -> Some(v.f); None -> None }`
+        // `manual_safe_nav`: `match opt { Some(v) -> Some(v.f); None -> None }` (either arm order)
         let mut fired_safe_nav = false;
-        if is_ctor_name(ast, a1_pat, "None")
-            && is_path_name(ast, a1_body, "None")
-            && let Some(bound_name) = single_ctor_binding_name(ast, a0_pat, "Some")
-            && let Expr::Call { callee, args } = &ast.expr(a0_body).value
+        let safe_nav_pair = if is_ctor_unit_pat(ast, a1_pat, "None")
+            && is_ctor_path_name(ast, unwrap_single_block_expr(ast, a1_body), "None")
+        {
+            Some((a0_pat, a0_body))
+        } else if is_ctor_unit_pat(ast, a0_pat, "None")
+            && is_ctor_path_name(ast, unwrap_single_block_expr(ast, a0_body), "None")
+        {
+            Some((a1_pat, a1_body))
+        } else {
+            None
+        };
+        if let Some((some_pat, some_body)) = safe_nav_pair
+            && let Some(bound_name) = single_ctor_binding_name(ast, some_pat, "Some")
+            && let Expr::Call { callee, args } =
+                &ast.expr(unwrap_single_block_expr(ast, some_body)).value
             && is_path_name(ast, *callee, "Some")
             && args.len() == 1
             && let Some(arg0) = args.first()
@@ -328,10 +339,117 @@ pub(super) fn check_match_idioms(
             .with_fix(fix);
         }
 
-        // `manual_option_combinator`: `match opt { Some(v) -> Some(expr); None -> None }`
+        // `match opt { Some(_) -> true; None -> false }` → `opt != None` (and flipped → `opt == None`)
+        if !fired_safe_nav
+            && match_mode == Mode::Plain
+            && scr_ty.is_some_and(|t| !ty_contains_callable(t))
+            && ctx.may_fire(&registry::REDUNDANT_BOOL_BRANCH)
+        {
+            let some_wild = |pat: lang_syntax::syntax::PatternId| {
+                matches!(
+                    &ast.pattern(pat).value,
+                    Pattern::Constructor(p, Some(args))
+                        if p.segments.last().is_some_and(|s| s.name.value == "Some")
+                            && args.len() == 1
+                            && args
+                                .first()
+                                .is_some_and(|&a| matches!(ast.pattern(a).value, Pattern::Wildcard))
+                )
+            };
+            let bool_lit =
+                |expr_id: ExprId| match &ast.expr(unwrap_single_block_expr(ast, expr_id)).value {
+                    Expr::Literal(lit) if lit.kind == lang_syntax::syntax::LiteralKind::Bool => {
+                        Some(lit.text == "true")
+                    }
+                    _ => None,
+                };
+            let is_some_check = if some_wild(a0_pat) && is_ctor_unit_pat(ast, a1_pat, "None") {
+                match (bool_lit(a0_body), bool_lit(a1_body)) {
+                    (Some(true), Some(false)) => Some(true),
+                    (Some(false), Some(true)) => Some(false),
+                    _ => None,
+                }
+            } else if is_ctor_unit_pat(ast, a0_pat, "None") && some_wild(a1_pat) {
+                match (bool_lit(a0_body), bool_lit(a1_body)) {
+                    (Some(false), Some(true)) => Some(true),
+                    (Some(true), Some(false)) => Some(false),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            if let Some(check_some) = is_some_check {
+                let op = if check_some { "!=" } else { "==" };
+                let repl = format!("{scr_txt} {op} None");
+                ctx.report(
+                    &registry::REDUNDANT_BOOL_BRANCH,
+                    match_span,
+                    format!("`Option` boolean `match` can be written as `{repl}`"),
+                )
+                .with_fix(Fix {
+                    id: format!("redundant_bool_branch:{}:{}", file_id.0, match_span.start),
+                    title: format!("Simplify to `{repl}`"),
+                    safety: FixSafety::Safe,
+                    kind: FixKind::Lint,
+                    is_preferred: true,
+                    is_organize_imports: false,
+                    edits: vec![TextEdit::new(match_span, repl)],
+                    delta: None,
+                });
+            }
+        }
+
+        // `match opt { Some(v) -> Ok(v); None -> Err(pure_e) }` → `Options::ok_or(opt, pure_e)`
         if !fired_safe_nav
             && !is_std
-            && match_mode == Mode::Plain
+            && matches!(match_mode, Mode::Plain | Mode::Via)
+            && ctx.may_fire(&registry::MANUAL_OPTION_COMBINATOR)
+        {
+            let ok_or_pair = if is_ctor_unit_pat(ast, a1_pat, "None") {
+                Some((a0_pat, a0_body, a1_body))
+            } else if is_ctor_unit_pat(ast, a0_pat, "None") {
+                Some((a1_pat, a1_body, a0_body))
+            } else {
+                None
+            };
+            if let Some((some_pat, some_body, none_body)) = ok_or_pair
+                && let Some(bound_name) = single_ctor_binding_name(ast, some_pat, "Some")
+                && let Expr::Call {
+                    callee: ok_c,
+                    args: ok_a,
+                } = &ast.expr(unwrap_single_block_expr(ast, some_body)).value
+                && is_ctor_path_name(ast, *ok_c, "Ok")
+                && ok_a.len() == 1
+                && let Some(ok_arg) = ok_a.first()
+                && ok_arg.name.is_none()
+                && ok_arg.mode == Mode::Plain
+                && is_path_name(ast, ok_arg.value, &bound_name)
+                && let Expr::Call {
+                    callee: err_c,
+                    args: err_a,
+                } = &ast.expr(unwrap_single_block_expr(ast, none_body)).value
+                && is_ctor_path_name(ast, *err_c, "Err")
+                && err_a.len() == 1
+                && let Some(err_arg) = err_a.first()
+                && err_arg.name.is_none()
+                && err_arg.mode == Mode::Plain
+                && is_non_allocating_pure_expr(ast, err_arg.value)
+            {
+                let err_span = ast.expr(err_arg.value).span;
+                let err_txt = src.get(err_span.start..err_span.end).unwrap_or("...");
+                ctx.report(
+                    &registry::MANUAL_OPTION_COMBINATOR,
+                    match_span,
+                    "manual `Option` to `Result` `match` can use `Options::ok_or`",
+                )
+                .with_help(format!("consider `Options::ok_or({scr_txt}, {err_txt})`"));
+            }
+        }
+
+        // `manual_option_combinator`: `match [via] opt { Some(v) -> Some(expr); None -> None }`
+        if !fired_safe_nav
+            && !is_std
+            && matches!(match_mode, Mode::Plain | Mode::Via)
             && ctx.may_fire(&registry::MANUAL_OPTION_COMBINATOR)
         {
             let opt_map_pair = if is_ctor_unit_pat(ast, a1_pat, "None")
@@ -368,13 +486,18 @@ pub(super) fn check_match_idioms(
                 if !is_bare_v && !is_v_field && !contains_control_transfer(ast, inner) {
                     let inner_span = ast.expr(inner).span;
                     let inner_txt = src.get(inner_span.start..inner_span.end).unwrap_or("...");
+                    let cb_param = if match_mode == Mode::Via {
+                        format!("via {bound_name}")
+                    } else {
+                        bound_name.clone()
+                    };
                     ctx.report(
                         &registry::MANUAL_OPTION_COMBINATOR,
                         match_span,
                         "manual `Option` mapping `match` can use `Options::map`",
                     )
                     .with_help(format!(
-                        "consider `Options::map({scr_txt}, \\{bound_name} -> {inner_txt})`"
+                        "consider `Options::map({scr_txt}, \\{cb_param} -> {inner_txt})`"
                     ));
                 }
             }
@@ -426,9 +549,9 @@ pub(super) fn check_match_idioms(
         }
     }
 
-    // `manual_result_combinator`: `match r { Ok(v) -> Ok(expr); Err(e) -> Err(e) }`
+    // `manual_result_combinator`: `match [via] r { Ok(v) -> Ok(expr); Err(e) -> Err(e) }`
     if !is_std
-        && match_mode == Mode::Plain
+        && matches!(match_mode, Mode::Plain | Mode::Via)
         && plain_cases.len() == 2
         && plain_cases.iter().all(|(_, g, _)| g.is_none())
         && scr_ty.is_some_and(|t| t.is_result(&typed.hir) && !typed.is_must_consume(t))
@@ -457,7 +580,12 @@ pub(super) fn check_match_idioms(
             if !is_path_name(ast, inner, &bound_name) && !contains_control_transfer(ast, inner) {
                 let inner_span = ast.expr(inner).span;
                 let inner_txt = src.get(inner_span.start..inner_span.end).unwrap_or("...");
-                let repl = format!("Results::map({scr_txt}, \\{bound_name} -> {inner_txt})");
+                let cb_param = if match_mode == Mode::Via {
+                    format!("via {bound_name}")
+                } else {
+                    bound_name.clone()
+                };
+                let repl = format!("Results::map({scr_txt}, \\{cb_param} -> {inner_txt})");
                 ctx.report(
                     &registry::MANUAL_RESULT_COMBINATOR,
                     match_span,
@@ -528,6 +656,56 @@ pub(super) fn check_match_idioms(
             .with_help(format!("consider replacing with `{scr_txt}?`"));
     }
 
+    // `match v { UnitCtor -> true; _ -> false }` → `v == UnitCtor` (and flipped → `v != UnitCtor`)
+    if match_mode == Mode::Plain
+        && plain_cases.len() == 2
+        && plain_cases.iter().all(|(_, g, _)| g.is_none())
+        && scr_ty.is_some_and(|t| {
+            matches!(t.erased_base(), Ty::Adt(_))
+                && !t.is_option(&typed.hir)
+                && !typed.is_must_consume(t)
+                && !ty_contains_callable(t)
+        })
+        && ctx.may_fire(&registry::REDUNDANT_BOOL_BRANCH)
+        && let (Some(&(a0_pat, _, a0_body)), Some(&(a1_pat, _, a1_body))) =
+            (plain_cases.first(), plain_cases.get(1))
+        && matches!(ast.pattern(a1_pat).value, Pattern::Wildcard)
+        && let Pattern::Constructor(ctor_p, None) = &ast.pattern(a0_pat).value
+    {
+        let bool_lit =
+            |expr_id: ExprId| match &ast.expr(unwrap_single_block_expr(ast, expr_id)).value {
+                Expr::Literal(lit) if lit.kind == lang_syntax::syntax::LiteralKind::Bool => {
+                    Some(lit.text == "true")
+                }
+                _ => None,
+            };
+        let eq_op = match (bool_lit(a0_body), bool_lit(a1_body)) {
+            (Some(true), Some(false)) => Some("=="),
+            (Some(false), Some(true)) => Some("!="),
+            _ => None,
+        };
+        if let Some(op) = eq_op
+            && let Some(ctor_txt) = src.get(ctor_p.span.start..ctor_p.span.end)
+        {
+            let repl = format!("{scr_txt} {op} {ctor_txt}");
+            ctx.report(
+                &registry::REDUNDANT_BOOL_BRANCH,
+                match_span,
+                format!("unit-variant boolean `match` can be written as `{repl}`"),
+            )
+            .with_fix(Fix {
+                id: format!("redundant_bool_branch:{}:{}", file_id.0, match_span.start),
+                title: format!("Simplify to `{repl}`"),
+                safety: FixSafety::Safe,
+                kind: FixKind::Lint,
+                is_preferred: true,
+                is_organize_imports: false,
+                edits: vec![TextEdit::new(match_span, repl)],
+                delta: None,
+            });
+        }
+    }
+
     // `identical_branches` across adjacent match arms (when neither binds new names).
     if plain_cases.len() >= 2 && ctx.may_fire(&registry::IDENTICAL_BRANCHES) {
         let mut seen: Vec<(Span, &str)> = Vec::new();
@@ -551,5 +729,32 @@ pub(super) fn check_match_idioms(
             }
             seen.push((b_span, b_txt));
         }
+    }
+}
+
+fn ty_contains_callable(ty: &Ty) -> bool {
+    match ty {
+        Ty::Callable(_) => true,
+        Ty::Refined(inner, _) => ty_contains_callable(inner),
+        Ty::Array(m) => ty_contains_callable(&m.ty),
+        Ty::Map(k, v) => ty_contains_callable(k) || ty_contains_callable(&v.ty),
+        Ty::Set(e) => ty_contains_callable(e),
+        Ty::Tuple(items) => items.iter().any(|m| ty_contains_callable(&m.ty)),
+        Ty::Record(fields, _) => fields.values().any(|m| ty_contains_callable(&m.ty)),
+        Ty::Adt(adt) => adt.arguments.iter().any(|arg| match arg {
+            lang_ty::GenericValue::Type(t) => ty_contains_callable(t),
+            _ => false,
+        }),
+        _ => false,
+    }
+}
+
+fn is_non_allocating_pure_expr(ast: &Ast, expr_id: ExprId) -> bool {
+    match &ast.expr(expr_id).value {
+        Expr::Literal(_) | Expr::Unit | Expr::Path(_) => true,
+        Expr::Unary { op, value } if matches!(op.value.as_str(), "-" | "!" | "~") => {
+            is_non_allocating_pure_expr(ast, *value)
+        }
+        _ => false,
     }
 }

@@ -598,40 +598,7 @@ impl Checker<'_> {
                     found.ty = ty;
                 }
                 let explicit = self.member_mode(env, &field.storage);
-                if found.mode.mode == Mode::Via {
-                    if explicit.variable != found.mode.variable {
-                        self.error(
-                            Code::E0357,
-                            field.name.span,
-                            "incompatible field slot replaceability",
-                        );
-                    }
-                    found.mode = explicit;
-                } else if explicit != found.mode {
-                    let expected = match (found.mode.variable, found.mode.mode) {
-                        (true, Mode::Plain) => Some("var"),
-                        (true, Mode::Mut) => Some("var mut"),
-                        (true, Mode::Ref) => Some("var ref"),
-                        (true, Mode::Shared) => Some("var ^mut"),
-                        (false, Mode::Mut) => Some("mut"),
-                        (false, Mode::Ref) => Some("ref"),
-                        (false, Mode::Shared) => Some("^mut"),
-                        _ => None,
-                    };
-                    let msg = if let Some(req) = expected {
-                        if explicit == MemberMode::PLAIN
-                            || (found.mode.variable && !explicit.variable)
-                            || (found.mode.mode != Mode::Plain && explicit.mode != found.mode.mode)
-                        {
-                            format!("record literal requires explicit '{req}' field modifier")
-                        } else {
-                            "incompatible field mode".to_owned()
-                        }
-                    } else {
-                        "incompatible field mode".to_owned()
-                    };
-                    self.error(Code::E0357, field.name.span, msg);
-                }
+                self.check_record_field_mode(field.name.span, explicit, found);
             }
             provided.insert(field.name.value.clone());
         }
@@ -702,19 +669,7 @@ impl Checker<'_> {
                             );
                         }
                         found.mode = smem.mode;
-                    } else if !named_schema && found.mode.variable && !smem.mode.variable {
-                        self.error(
-                            Code::E0357,
-                            spread_span,
-                            "anonymous record literal does not synthesize var storage",
-                        );
-                    } else if (!named_schema && smem.mode != found.mode)
-                        || (named_schema
-                            && smem.mode != MemberMode::PLAIN
-                            && smem.mode != found.mode
-                            && !(!matches!(smem.mode.mode, Mode::Mut | Mode::Shared)
-                                && found.mode.mode == Mode::Plain))
-                    {
+                    } else if smem.mode != found.mode {
                         self.error(Code::E0357, spread_span, "incompatible field mode");
                     }
                 }
@@ -829,11 +784,44 @@ impl Checker<'_> {
         }
     }
 
+    fn check_record_field_mode(&mut self, span: Span, explicit: MemberMode, found: &mut Member) {
+        if found.mode.mode == Mode::Via {
+            if explicit.variable != found.mode.variable {
+                self.error(Code::E0357, span, "incompatible field slot replaceability");
+            }
+            found.mode = explicit;
+        } else if explicit != found.mode {
+            let expected = match (found.mode.variable, found.mode.mode) {
+                (true, Mode::Plain) => Some("var"),
+                (true, Mode::Mut) => Some("var mut"),
+                (true, Mode::Ref) => Some("var ref"),
+                (true, Mode::Shared) => Some("var ^mut"),
+                (false, Mode::Mut) => Some("mut"),
+                (false, Mode::Ref) => Some("ref"),
+                (false, Mode::Shared) => Some("^mut"),
+                _ => None,
+            };
+            let msg = if let Some(req) = expected {
+                if explicit == MemberMode::PLAIN
+                    || (found.mode.variable && !explicit.variable)
+                    || (found.mode.mode != Mode::Plain && explicit.mode != found.mode.mode)
+                {
+                    format!("record literal requires explicit '{req}' field modifier")
+                } else {
+                    "incompatible field mode".to_owned()
+                }
+            } else {
+                "incompatible field mode".to_owned()
+            };
+            self.error(Code::E0357, span, msg);
+        }
+    }
+
     fn field_expr(&mut self, env: &mut Env, field: &ValueField, expected: Option<&Ty>) -> Ty {
         if let Some(expr) = field.value {
             self.expr(env, expr, expected)
         } else if let Some(id) = self.resolve(field.name.span) {
-            self.def_type(env, id, field.name.span, None, false)
+            self.def_type(env, id, field.name.span, expected, false)
         } else {
             Ty::Unknown
         }
@@ -1043,6 +1031,8 @@ impl Checker<'_> {
                     if fits && name.is_none() && found.ty.has_via_members() && ty != Ty::Never {
                         found.ty = ty.clone();
                     }
+                    let explicit = self.member_mode(&local, storage);
+                    self.check_record_field_mode(key_span, explicit, found);
                 }
             } else {
                 let mode = self.member_mode(&local, storage);

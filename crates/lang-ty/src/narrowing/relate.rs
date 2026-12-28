@@ -25,7 +25,13 @@ impl Checker<'_> {
         dbm: &Dbm,
         expr: ExprId,
     ) -> Option<LinExpr<Atom>> {
-        if !self.is_int_expr_in(dctx.file, expr) {
+        let is_int_compound = matches!(
+            &self.ast(dctx.file).expr(expr).value,
+            Expr::Binary { op, left, .. }
+                if matches!(op.value.as_str(), "+=" | "-=" | "*=")
+                    && self.is_int_expr_in(dctx.file, *left)
+        );
+        if !is_int_compound && !self.is_int_expr_in(dctx.file, expr) {
             return None;
         }
         if let Some(c) = self.const_int_in_dbm(dctx, dbm, expr) {
@@ -109,10 +115,12 @@ impl Checker<'_> {
             Expr::Unary { op, value } if op.value == "-" => {
                 self.lower_expr_to_lin(dctx, dbm, *value)?.neg()
             }
-            Expr::Binary { op, left, right } if matches!(op.value.as_str(), "+" | "-") => {
+            Expr::Binary { op, left, right }
+                if matches!(op.value.as_str(), "+" | "-" | "+=" | "-=") =>
+            {
                 let l = self.lower_expr_to_lin(dctx, dbm, *left)?;
                 let r = self.lower_expr_to_lin(dctx, dbm, *right)?;
-                if op.value == "+" {
+                if matches!(op.value.as_str(), "+" | "+=") {
                     if let (
                         LinExpr::Pos {
                             atom: a,
@@ -133,7 +141,7 @@ impl Checker<'_> {
                     l.sub(r)
                 }
             }
-            Expr::Binary { op, left, right } if op.value == "*" => {
+            Expr::Binary { op, left, right } if matches!(op.value.as_str(), "*" | "*=") => {
                 let l = self.lower_expr_to_lin(dctx, dbm, *left)?;
                 let r = self.lower_expr_to_lin(dctx, dbm, *right)?;
                 match (l, r) {

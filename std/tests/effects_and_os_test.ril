@@ -238,9 +238,8 @@ fn host_ota_fs_mmap_ioctl_bytes_and_csprng() @io -> !<(), str> {
     -- 2. Host `Sys::Io::{sync_fd, datasync_fd, mmap_fd, mmap_read_into, mmap_write_from, munmap}`.
     let mmap_file = Path::join(root, "frame.bin")
     Fs::write_bytes(mmap_file, bytes"0123456789ABCDEF")?
-    let fd = match Sys::Io::open(String::encode_utf8(mmap_file), Sys::Io::O_RDWR, 0) {
-        Ok(f) -> f
-        Err(_) -> return Err("open mmap_file failed")
+    let Ok(fd) = Sys::Io::open(String::encode_utf8(mmap_file), Sys::Io::O_RDWR, 0) else {
+        return Err("open mmap_file failed")
     }
     defer Sys::Io::close(fd)
     match Sys::Io::sync_fd(ref fd) {
@@ -254,13 +253,10 @@ fn host_ota_fs_mmap_ioctl_bytes_and_csprng() @io -> !<(), str> {
     -- `Sys::Io::ioctl_bytes`: query Linux `FIONREAD` (`0x541B`) on 16-byte regular file.
     let mut fionread_buf: [4]U8 = [0, 0, 0, 0]
     match Sys::Io::ioctl_bytes(ref fd, 0x541B, mut fionread_buf) {
-        Ok(_) ->
-            if len(ref fionread_buf) == 4 {
-                let unread = Sys::Endian::read_u32_le(ref fionread_buf, 0)
-                eq(unread, 16)
-            } else {
-                return Err("fionread_buf length mismatch")
-            }
+        Ok(_) -> {
+            let unread = Sys::Endian::read_u32_le(ref fionread_buf, 0)
+            eq(unread, 16)
+        }
         Err(_) -> return Err("ioctl_bytes FIONREAD failed")
     }
     -- Read-only mapping rejects `mmap_write_from` with `PermissionDenied`.
@@ -281,15 +277,13 @@ fn host_ota_fs_mmap_ioctl_bytes_and_csprng() @io -> !<(), str> {
             return Err("rw mmap_fd failed")
         }
         defer Sys::Io::munmap(rw)
-        let nw = match Sys::Io::mmap_write_from(mut rw, 4, bytes"WXYZ", 4) {
-            Ok(n) -> n
-            Err(_) -> return Err("mmap_write_from failed")
+        let Ok(nw) = Sys::Io::mmap_write_from(mut rw, 4, bytes"WXYZ", 4) else {
+            return Err("mmap_write_from failed")
         }
         eq(nw, 4)
         let mut out_arr: [8]U8 = [0, 0, 0, 0, 0, 0, 0, 0]
-        let nr = match Sys::Io::mmap_read_into(ref rw, 2, mut out_arr, 8) {
-            Ok(n) -> n
-            Err(_) -> return Err("mmap_read_into failed")
+        let Ok(nr) = Sys::Io::mmap_read_into(ref rw, 2, mut out_arr, 8) else {
+            return Err("mmap_read_into failed")
         }
         eq(nr, 8)
         eq(out_arr?[2], Some(87)) -- 'W'

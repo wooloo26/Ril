@@ -236,6 +236,7 @@ impl Analyzer<'_> {
             ClosureModes {
                 formals: probe_ctx.formals,
                 via: BTreeSet::new(),
+                implicit_via: false,
                 member_axes: Vec::new(),
                 returns: Vec::new(),
                 updates,

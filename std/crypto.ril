@@ -16,11 +16,11 @@ type FeWide = -140737488355328..=140737488355328
 
 fn crc16_byte(crc: U16, b: U8) -> U16 {
     let x0 = crc ^ (b << 8)
-    recur 0..8 as bit, x0 as c
+    recur in(0..8) as _, x0 as c
     where 0 <= c && c <= 0xFFFF {
         let shifted = (c & 0x7FFF) << 1
         let c1 = if (c & 0x8000) != 0 { shifted ^ 0x1021 } else { shifted }
-        recur(bit + 1, c1)
+        recur(c1)
     } else {
         c
     }
@@ -30,9 +30,9 @@ fn crc16_byte(crc: U16, b: U8) -> U16 {
 -- Suitable for framing/UART integrity checks (`crc16_ccitt(bytes"123456789") == 0x29B1`).
 pub ref fn crc16_ccitt(ref data: []U8, init: U16 = 0xFFFF) -> U16 {
     let n = len(ref data)
-    recur 0..n as i, init as crc
+    recur in(0..n) as i, init as crc
     where 0 <= crc && crc <= 0xFFFF {
-        recur(i + 1, crc16_byte(crc, data[i]))
+        recur(crc16_byte(crc, data[i]))
     } else {
         crc
     }
@@ -40,10 +40,10 @@ pub ref fn crc16_ccitt(ref data: []U8, init: U16 = 0xFFFF) -> U16 {
 
 fn crc32_byte(crc: U32, b: U8) -> U32 {
     let x0 = crc ^ b
-    recur 0..8 as bit, x0 as c
+    recur in(0..8) as _, x0 as c
     where 0 <= c && c <= 0xFFFFFFFF {
         let c1 = if (c & 1) != 0 { (c >> 1) ^ 0xEDB88320 } else { c >> 1 }
-        recur(bit + 1, c1)
+        recur(c1)
     } else {
         c
     }
@@ -54,9 +54,9 @@ fn crc32_byte(crc: U32, b: U8) -> U32 {
 pub ref fn crc32(ref data: []U8, init: U32 = 0) -> U32 {
     let n = len(ref data)
     let seed = init ^ 0xFFFFFFFF
-    recur 0..n as i, seed as crc
+    recur in(0..n) as i, seed as crc
     where 0 <= crc && crc <= 0xFFFFFFFF {
-        recur(i + 1, crc32_byte(crc, data[i]))
+        recur(crc32_byte(crc, data[i]))
     } else {
         crc ^ 0xFFFFFFFF
     }
@@ -68,9 +68,9 @@ pub ref fn constant_time_eq(ref a: []U8, ref b: []U8) -> bool {
     if n != len(ref b) {
         return false
     }
-    let diff = recur 0..n as i, 0 as acc
+    let diff = recur in(0..n) as i, 0 as acc
     where 0 <= acc && acc <= 255 {
-        recur(i + 1, acc | (a[i] ^ b[i]))
+        recur(acc | (a[i] ^ b[i]))
     } else {
         acc
     }
@@ -211,15 +211,15 @@ mut fn sha256_compress(mut h: [8]U32, ref block: [64]U8) -> () {
 
 mut fn sha256_absorb(ref data: []U8, mut h: [8]U32, mut block: [64]U8) -> 0..64 {
     let n = len(ref data)
-    recur 0..n as i, 0 as pos
+    recur in(0..n) as i, 0 as pos
     where 0 <= pos && pos < 64 {
         block[pos] = data[i]
         let next_pos = pos + 1
         if next_pos == 64 {
             sha256_compress(mut h, ref block)
-            recur(i + 1, 0)
+            recur(0)
         }
-        recur(i + 1, next_pos)
+        recur(next_pos)
     } else {
         pos
     }
@@ -453,15 +453,15 @@ mut fn sha512_ed25519_hash(
         block[32 + i] = pubkey[i]
     }
     let n = len(ref msg)
-    let rem = recur 0..n as i, 64 as pos
+    let rem = recur in(0..n) as i, 64 as pos
     where 0 <= pos && pos < 128 {
         block[pos] = msg[i]
         let next_pos = pos + 1
         if next_pos == 128 {
             sha512_compress(mut h, ref block)
-            recur(i + 1, 0)
+            recur(0)
         }
-        recur(i + 1, next_pos)
+        recur(next_pos)
     } else {
         pos
     }
@@ -1054,7 +1054,7 @@ mut fn modl_pass1_step(
 ) -> FeLimb
 where start <= k_end && k_end - start == 20 {
     let xi16 = 16 * xi
-    recur start..k_end as j, 0 as carry
+    recur in(start..k_end) as j, 0 as carry
     where -1048576 <= carry && carry <= 1048576 {
         let lb = ed25519_order_byte(j - start)
         let prod = xi16 * lb
@@ -1062,14 +1062,14 @@ where start <= k_end && k_end - start == 20 {
         let v = modl_clamp28(xj + carry - prod)
         let c = floor_div_256(modl_clamp28(v + 128))
         x[j] = fe_clamp(v - c * 256)
-        recur(j + 1, c)
+        recur(c)
     } else {
         carry
     }
 }
 
 mut fn modl_pass2(mut x: [64]FeLimb) -> FeLimb {
-    recur 0..32 as j, 0 as carry
+    recur in(0..32) as j, 0 as carry
     where -1048576 <= carry && carry <= 1048576 {
         let x31 = x[31]
         let q = floor_div_16(x31)
@@ -1079,7 +1079,7 @@ mut fn modl_pass2(mut x: [64]FeLimb) -> FeLimb {
         let v = modl_clamp28(xj + carry - prod)
         let c = floor_div_256(v)
         x[j] = fe_clamp(v - c * 256)
-        recur(j + 1, c)
+        recur(c)
     } else {
         carry
     }

@@ -263,7 +263,7 @@ where
     ref fn do_finish() &up(ref st) -> ParseOutput {
         ParseOutput.{
             ast: Arena::snapshot(ref st.ast),
-            diagnostics: st.diagnostics[0..len(ref st.diagnostics)],
+            diagnostics: st.diagnostics[..],
         }
     }
 }
@@ -293,9 +293,9 @@ pub fn skip_newlines_from(idx: int) @Parser -> Nat {
     let toks = Parser::tokens()
     let n = len(toks)
     let start = if idx < 0 { 0 } else { idx }
-    recur start..n as i {
+    recur in(start..n) as i {
         if toks[i].kind == Kind::Newline {
-            recur(i + 1)
+            recur()
         }
         i
     } else {
@@ -433,8 +433,8 @@ pub fn bump_text_span() @Parser -> (str, Span) {
 -- Consumes `count` tokens (`count >= 1`) and returns their joined span.
 pub fn bump_tokens(count: 1..) @Parser -> Span {
     let first = bump_span()
-    let last_sp = recur 1..count as i, first as acc {
-        recur(i + 1, bump_span())
+    let last_sp = recur in(1..count) as _, first as acc {
+        recur(bump_span())
     } else {
         acc
     }
@@ -510,10 +510,10 @@ pub fn continue_lines(accepts: fn(int) @Parser &.. -> bool) @Parser -> () {
 pub fn separators() @Parser -> bool {
     let toks = Parser::tokens()
     let initial = Parser::pos()
-    let end = recur initial..len(toks) as i {
+    let end = recur in(initial..len(toks)) as i {
         let k = toks[i].kind
         if k == Kind::Semi || k == Kind::Newline {
-            recur(i + 1)
+            recur()
         }
         i
     } else {

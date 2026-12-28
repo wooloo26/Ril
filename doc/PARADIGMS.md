@@ -417,9 +417,8 @@ use std/sync
 mut fn par_scale(mut xs: [n]int, factor: int) @no(Eff::Suspend) -> () {
     let m = len(ref xs)
     if m <= 16 {
-        recur 0..m as i {
-            xs[i] = xs[i] * factor
-            recur(i + 1)
+        recur in(0..m) as i {
+            xs[i] *= factor
         }
     } else {
         let mid = m / 2
@@ -446,10 +445,7 @@ fn parallel_demo() @io -> int {
         )
         Sync::Mutex::get(ref m).total
     })
-    let mtotal = match res {
-        Ok(v) -> v
-        Err(_) -> 0
-    }
+    let mtotal = Results::unwrap_or(res, 0)
     xs[0] + mtotal
 }
 ```

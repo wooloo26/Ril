@@ -446,12 +446,13 @@ impl Checker<'_> {
     pub(super) fn binary(
         &mut self,
         env: &mut Env,
+        id: ExprId,
         op: &syntax::Name,
         left: ExprId,
         right: ExprId,
         expected: Option<&Ty>,
-        span: Span,
     ) -> Ty {
+        let span = self.ast(env.ctx.file).expr(id).span;
         let name = op.value.as_str();
         let assignment = matches!(
             name,
@@ -771,6 +772,18 @@ impl Checker<'_> {
                         ast.expr(right).span,
                     );
                 }
+            }
+            // Compute arithmetic bounds for compound assignments BEFORE `assign_place`
+            // mutates/invalidates the LHS place in the DBM, so relational guards like
+            // `count < limit - c.pos` prove `c.pos += count` fits in I64 identically to
+            // `c.pos = c.pos + count`.
+            if !env.flags.shadow
+                && env.ctx.phase == Phase::Runtime
+                && matches!(name, "+=" | "-=" | "*=" | "/=" | "%=")
+                && norm_a.erased_base() == Ty::Int
+                && let Some(bounds) = self.compute_expr_int_bounds(env, id, &Ty::Int)
+            {
+                self.proofs.expr_int_bounds.insert(span, bounds);
             }
             self.assign_place(env, name, left, right, ast.expr(left).span);
             if name == "="

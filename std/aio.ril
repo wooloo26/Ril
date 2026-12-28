@@ -8,7 +8,7 @@ use std/ctl
 use std/map
 use std/meta
 use std/prim
-use std/prim::(Err, I64, None, Ok, Some, U8, U62, U64)
+use std/prim::(Err, I64, None, Ok, Some, U8, U62, U64, len)
 use std/sys
 pub use std/sys::IoErr
 use std/time
@@ -89,8 +89,8 @@ pub fn sim<T, @E>(
         Aio::submit_read = ^mut \ref _fd, buf -> {
             let id = alloc_op_id(mut next_id)
             let mut b = buf
-            let blen = Prim::len(ref b)
-            let plen = Prim::len(payload)
+            let blen = len(ref b)
+            let plen = len(payload)
             let n = if plen < blen { plen } else { blen }
             recur in(0..n) as i {
                 b[i] = payload[i]
@@ -102,7 +102,7 @@ pub fn sim<T, @E>(
         }
         Aio::submit_write = ^mut \ref _fd, buf -> {
             let id = alloc_op_id(mut next_id)
-            let n = Prim::len(ref buf)
+            let n = len(ref buf)
             let Sys::Buffer::(h) = buf
             bufs[id] = h
             counts[id] = n

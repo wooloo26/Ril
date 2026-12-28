@@ -358,7 +358,7 @@ pub type GuardArm {
     Cond(Condition, ExprId)
 }
 
--- Slot initializer in `recur init as pat` or `recur in(source) as [ref] pat`.
+-- Slot initializer in `recur init as pat` or `recur in(source) as [ref | via] pat`.
 pub type RecurInit = .{
     is_iter: bool,
     value: ExprId,

@@ -673,9 +673,8 @@ impl Analyzer<'_> {
                 Datum::default()
             }
             Expr::Meta(inner) => self.eval_meta_access(ctx, *inner, span),
-            Expr::Quote(_) | Expr::Literal(_) | Expr::Unit | Expr::Accessor(_) | Expr::Hole => {
-                Datum::default()
-            }
+            Expr::Accessor(segments) => self.check_accessor_expr(ctx, ledger, segments, span),
+            Expr::Quote(_) | Expr::Literal(_) | Expr::Unit | Expr::Hole => Datum::default(),
         };
         ctx.reachable &= !ledger.no_continuation;
         if ctx.reachable
@@ -1518,5 +1517,128 @@ impl Analyzer<'_> {
         ctx.return_values
             .extend(local_ctx.return_values.into_iter().skip(start_returns));
         result
+    }
+
+    fn check_accessor_expr(
+        &mut self,
+        ctx: &mut Context,
+        ledger: &mut Ledger,
+        segments: &[(bool, lang_syntax::syntax::AccessorStep)],
+        span: Span,
+    ) -> Datum {
+        let mut closure = Datum::source(span, Access::Immutable, false);
+        for root in &mut closure.roots {
+            root.snapshot_provider = Some(span);
+        }
+        let Ty::Callable(sig) = self.ty(span).base_ty().clone() else {
+            return closure;
+        };
+        let Some(param) = sig.parameters.first() else {
+            return closure;
+        };
+        let param_mode = param.mode;
+        let mut cur_ty = param.ty.clone();
+        let mut cur = if self.program.is_writable(&cur_ty) == Some(false)
+            && !self.program.is_must_consume(&cur_ty)
+        {
+            Datum::default()
+        } else {
+            let mut d = Datum::source(span, Access::from_mode(param_mode), false);
+            d.transform(&mut |origin| {
+                origin.dependencies.insert(span.into());
+                origin.enter_formal(span, param_mode);
+            });
+            d
+        };
+        let mut optional = false;
+        for (safe, step) in segments {
+            optional |= *safe;
+            let mut inner_ty = cur_ty.clone();
+            if optional && let Some(opt_inner) = inner_ty.as_option(&self.program.hir).cloned() {
+                inner_ty = opt_inner;
+            }
+            match step {
+                lang_syntax::syntax::AccessorStep::Member(member) => {
+                    let coord = self.coordinate(ctx, ledger, member);
+                    let field_mode = self.schema_mode(&inner_ty, &coord).0;
+                    let next_ty = match self.program.unwrap_wrapper(&inner_ty).erased_base() {
+                        Ty::Record(fields, _) => match &coord {
+                            Coordinate::Field(name) => {
+                                fields.get(name).map_or(Ty::Unknown, |m| m.ty.clone())
+                            }
+                            _ => Ty::Unknown,
+                        },
+                        Ty::Tuple(items) => match &coord {
+                            Coordinate::Index(idx) => idx
+                                .parse::<usize>()
+                                .ok()
+                                .and_then(|i| items.get(i))
+                                .map_or(Ty::Unknown, |m| m.ty.clone()),
+                            _ => Ty::Unknown,
+                        },
+                        _ => Ty::Unknown,
+                    };
+                    cur = self.project_observed_with_ty(
+                        ctx,
+                        ledger,
+                        &cur,
+                        (coord, field_mode, span),
+                        &next_ty,
+                    );
+                    cur_ty = next_ty;
+                }
+                lang_syntax::syntax::AccessorStep::Raw => {
+                    let unwrapped = self.program.unwrap_wrapper(&inner_ty).clone();
+                    cur = self.finalize_immutable_projection(&cur, cur.clone(), &unwrapped, span);
+                    cur_ty = unwrapped;
+                }
+            }
+        }
+        let ret = if self.program.is_writable(&sig.result) == Some(false)
+            && !self.program.is_must_consume(&sig.result)
+        {
+            Datum::default()
+        } else {
+            let mut inner = cur;
+            if optional {
+                let mut wrapped = Datum::source_in(span, Access::Mut, true, ctx.active_region);
+                wrapped.members.insert(Coordinate::Dynamic, inner);
+                inner = wrapped;
+            }
+            inner
+        };
+        let mut via = BTreeSet::new();
+        if param_mode == Mode::Via {
+            via.insert(span);
+        }
+        if matches!(param_mode, Mode::Ref | Mode::Via) && sig.result_mode == Mode::Plain {
+            let mut inner_ctx = ctx.clone();
+            inner_ctx.owner = span;
+            inner_ctx.formals = vec![Some(span)];
+            inner_ctx.via = via.clone();
+            inner_ctx.in_function = true;
+            self.require_snapshot(
+                (&inner_ctx, ledger),
+                &ret,
+                Code::E0535,
+                span,
+                "live authority cannot enter an immutable return",
+            );
+        }
+        self.closure_modes.insert(
+            span,
+            ClosureModes {
+                formals: vec![Some(span)],
+                via,
+                implicit_via: true,
+                member_axes: Vec::new(),
+                returns: vec![ret],
+                updates: BTreeMap::new(),
+                storage_flow: None,
+                models_publication: false,
+                captures: Vec::new(),
+            },
+        );
+        closure
     }
 }

@@ -328,15 +328,19 @@ use std/testing::assert
     "#;
     run_aot(source, "wave-b-ok\n")?;
 
-    // Unified len() rejects non-LenTarget values and removed module-specific len() fails resolution.
+    // Unified len() rejects non-LenTarget values and module-specific len() is not exported.
     for (src, code) in [
         (
             "fn main() -> () { let _ = Map::contains([\"a\": 1], \"a\") }\n",
             Code::E0209,
         ),
         (
-            "fn main() -> () { let _ = Array::len([1, 2]) }\n",
+            "fn main() -> () { let _ = Map::len([\"a\": 1]) }\n",
             Code::E0209,
+        ),
+        (
+            "fn main() -> () { let _ = Array::len([1, 2]) }\n",
+            Code::E0201,
         ),
         (
             "fn main() -> () { let _ = len(ref \"abc\") }\n",

@@ -4,9 +4,9 @@
 type Pair = .{ a: int, b: int }
 
 fn main() -> () {
-    let sum = recur 0..100000 as i, 0 as acc {
+    let sum = recur in(0..100000) as i, 0 as acc {
         let p = Pair.{ a: i, b: i + 1 }
-        recur(i + 1, acc + p.a)
+        recur(acc + p.a)
     } else {
         acc
     }

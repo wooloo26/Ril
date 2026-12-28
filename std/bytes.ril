@@ -46,11 +46,11 @@ pub ref fn matches_at(
     if !in(offset, 0..=n) || m > n - offset {
         return false
     }
-    recur 0..m as i {
+    recur in(0..m) as i {
         if data[offset + i] != needle[i] {
             false
         } else {
-            recur(i + 1)
+            recur()
         }
     } else {
         true
@@ -90,11 +90,11 @@ pub ref fn index_of(
         return None
     }
     let limit = n - m
-    recur 0..limit as i {
+    recur in(0..limit) as i {
         if matches_at(ref data, i, ref needle) {
             Some(i)
         } else {
-            recur(i + 1)
+            recur()
         }
     } else {
         if matches_at(ref data, limit, ref needle) {
@@ -137,10 +137,7 @@ pub ref fn contains(
     if len(ref needle) > len(ref data) {
         return false
     }
-    match index_of(ref data, ref needle) {
-        Some(_) -> true
-        None -> false
-    }
+    index_of(ref data, ref needle) != None
 }
 
 -- Returns the current byte offset of `c` (`0 <= pos <= Len<c.data>`).
@@ -208,7 +205,7 @@ pub mut fn advance(mut c: Cursor, count: Nat = 1) -> () {
     if count >= limit - c.pos {
         c.pos = limit
     } else {
-        c.pos = c.pos + count
+        c.pos += count
     }
 }
 
@@ -227,7 +224,7 @@ pub mut fn eat_byte(mut c: Cursor, expected: int) -> bool {
 -- Consumes `prefix` and returns `true` iff `c.data` matches `prefix` at `c.pos`.
 pub mut fn eat(mut c: Cursor, prefix: bytes) -> bool {
     if matches_at(c.data, c.pos, prefix) {
-        c.pos = c.pos + len(prefix)
+        c.pos += len(prefix)
         true
     } else {
         false

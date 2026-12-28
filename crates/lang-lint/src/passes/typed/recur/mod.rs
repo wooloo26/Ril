@@ -1,9 +1,13 @@
 mod array_and_accum;
+mod idioms;
 mod prefer_in;
 mod single_cursor;
 
 pub(in crate::passes::typed) use array_and_accum::{
     check_recur_array_concat, check_recur_string_accum,
+};
+pub(in crate::passes::typed) use idioms::{
+    check_block_comprehension_and_iter_alloc, check_direct_iter_alloc,
 };
 
 use lang_hir::{DefinitionId, Intrinsic};
@@ -18,7 +22,7 @@ use crate::{LintContext, passes::util::TypedEnv, registry};
 
 use super::util::is_one_int;
 
-pub(super) fn is_path_to_def(
+pub(in crate::passes::typed) fn is_path_to_def(
     typed: &TypedProgram,
     ast: &Ast,
     id: ExprId,
@@ -51,7 +55,11 @@ pub(super) fn is_low_layer_array_stdlib(file_path: &str) -> bool {
         || file_path.ends_with("std/array.ril")
 }
 
-pub(super) fn is_array_push_callee(typed: &TypedProgram, ast: &Ast, callee: ExprId) -> bool {
+pub(in crate::passes::typed) fn is_array_push_callee(
+    typed: &TypedProgram,
+    ast: &Ast,
+    callee: ExprId,
+) -> bool {
     let Expr::Path(p) = &ast.expr(callee).value else {
         return false;
     };
@@ -70,7 +78,7 @@ pub(super) fn is_array_push_callee(typed: &TypedProgram, ast: &Ast, callee: Expr
                 .ends_with("std/array.ril"))
 }
 
-pub(super) fn len_of_expr_mode(
+pub(in crate::passes::typed) fn len_of_expr_mode(
     typed: &TypedProgram,
     ast: &Ast,
     src: &str,
@@ -563,20 +571,16 @@ pub(in crate::passes::typed) fn check_recur_lints(
         exit,
         jumps: &jumps,
     };
-    let reported_array_copy_loop = if has_iters {
-        false
-    } else {
-        array_and_accum::check_manual_array_copy_loop(
-            ctx,
-            &loop_ctx,
-            want_array_extend,
-            want_array_slice,
-        )
-    };
+    let reported_array_copy_loop = array_and_accum::check_manual_array_copy_loop(
+        ctx,
+        &loop_ctx,
+        want_array_extend,
+        want_array_slice,
+    );
     if want_single_cursor && !has_iters && !reported_array_copy_loop {
         single_cursor::check_recur_single_cursor(ctx, &loop_ctx);
     }
-    if want_prefer_in && !has_iters && !reported_array_copy_loop {
+    if want_prefer_in && !reported_array_copy_loop {
         prefer_in::check_prefer_recur_in(ctx, &loop_ctx, allow_diverge);
     }
 
@@ -629,7 +633,7 @@ pub(in crate::passes::typed) fn check_recur_lints(
             .collect();
 
         for &(jump_span, args) in &jumps {
-            if args.iter().any(|a| a.name.is_some()) || args.len() != inits.len() {
+            if args.iter().any(|a| a.name.is_some()) || args.len() != state_inits.len() {
                 continue;
             }
             let mut unchanged = 0usize;

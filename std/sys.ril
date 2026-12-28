@@ -372,13 +372,13 @@ where -> Len<dst> == Len<Pre<dst>> {
                 Meta::align_of(<Elem>))
             let n = len(val)
             if stride > 0 && off <= total {
-                recur 0..n as i, off as cur
+                recur in(0..n) as i, off as cur
                 where 0 <= cur && cur <= total {
                     -- lint: allow(may_abort) -- bounded by finite compile-time type nesting depth
                     -- lint: allow(may_diverge) -- bounded by finite compile-time type nesting depth
                     write_inner<Elem>(val[i], mut dst, cur)
                     if stride <= total - cur {
-                        recur(i + 1, cur + stride)
+                        recur(cur + stride)
                     }
                 } else {
                     ()

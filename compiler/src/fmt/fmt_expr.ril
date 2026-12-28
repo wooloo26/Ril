@@ -515,7 +515,16 @@ fn print_record_expr(
     }
     let mut items: []SpannedDoc = []
     recur in(fields) as f {
-        let fsp = f.name.span
+        var fsp = f.name.span
+        if let Some(ksp) = f.storage.keyword_span {
+            fsp = Spans::join(ksp, fsp)
+        }
+        if let Some(msp) = f.storage.mode_span {
+            fsp = Spans::join(msp, fsp)
+        }
+        if let Some(val_id) = f.value {
+            fsp = Spans::join(fsp, Arena::expr(Fmt::ast(), val_id).span)
+        }
         let fdoc = print_value_field(f)
         Array::push(mut items, SpannedDoc::(.{ span: fsp, doc: fdoc }))
     }
@@ -596,7 +605,7 @@ fn print_map_expr(via entries: [](ExprId, ExprId), sp: Span) @Fmt -> DocId {
 fn print_pipeline_chain(top: ExprId) @Fmt -> DocId {
     let mut rev_steps: []PipeStep = []
     let max_chain = Arena::expr_count(Fmt::ast()) + 1
-    let root_id = recur 0..max_chain as iter, top as cur {
+    let root_id = recur in(0..max_chain) as _, top as cur {
         if cur != top &&
             Tokens::paren_depth(Fmt::tokens(), Arena::expr(Fmt::ast(), cur).span, false) > 0 {
             cur
@@ -610,7 +619,7 @@ fn print_pipeline_chain(top: ExprId) @Fmt -> DocId {
                             pipe_span,
                         }),
                     )
-                    recur(iter + 1, value)
+                    recur(value)
                 }
                 Expr::InExpr(value, target, Some(pipe_span)) -> {
                     Array::push(
@@ -620,7 +629,7 @@ fn print_pipeline_chain(top: ExprId) @Fmt -> DocId {
                             pipe_span,
                         }),
                     )
-                    recur(iter + 1, value)
+                    recur(value)
                 }
                 Expr::DeriveExpr(base, draft, body, _, Some(pipe_span)) -> {
                     Array::push(
@@ -630,7 +639,7 @@ fn print_pipeline_chain(top: ExprId) @Fmt -> DocId {
                             pipe_span,
                         }),
                     )
-                    recur(iter + 1, base)
+                    recur(base)
                 }
                 _ -> cur
             }

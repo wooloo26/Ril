@@ -648,9 +648,16 @@ impl Analyzer<'_> {
         }
         let redundant: Vec<Span> = domains
             .tables
-            .values()
-            .filter(|domain| domain.local && !domain.is_empty())
-            .flat_map(|domain| {
+            .iter()
+            .filter(|(owner, domain)| {
+                domain.local
+                    && !domain.is_empty()
+                    && !self
+                        .closure_modes
+                        .get(owner)
+                        .is_some_and(|c| c.implicit_via)
+            })
+            .flat_map(|(_, domain)| {
                 domain
                     .axes
                     .iter()

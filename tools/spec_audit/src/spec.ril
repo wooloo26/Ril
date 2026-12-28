@@ -98,15 +98,15 @@ pub fn audit_spec(spec_text: str) -> SpecReport {
             let mut code_seen: Set<str> = Set::empty<str>()
             let mut fence = FenceState.{ var in_fence: false, var ticks: 0, var open_line: 0 }
 
-            recur 0..len(lines) as li {
+            recur in(0..len(lines)) as li {
                 let line_no = li + 1
                 let trimmed = String::trim_start(lines[li])
                 if String::starts_with(trimmed, "```") {
                     handle_fence(trimmed, line_no)
-                    recur(li + 1)
+                    recur()
                 }
                 if fence.in_fence {
-                    recur(li + 1)
+                    recur()
                 }
                 if String::starts_with(trimmed, "| **`E0") &&
                     let Some(code) = code_at(String::encode_utf8(trimmed), 5) {
@@ -120,7 +120,7 @@ pub fn audit_spec(spec_text: str) -> SpecReport {
                         Array::push(mut rep.codes, code)
                     }
                 }
-                recur(li + 1)
+                recur()
             }
 
             if fence.in_fence {
@@ -169,20 +169,20 @@ pub fn audit_spec(spec_text: str) -> SpecReport {
 pub fn audit_std_docs(path: str, src: str) -> new []str {
     let lines = String::lines(src)
     let mut errors: []str = []
-    recur 0..len(lines) as li, false as prev_is_doc, 0 as meta_depth {
+    recur in(0..len(lines)) as li, false as prev_is_doc, 0 as meta_depth {
         let raw = lines[li]
         let line_no = li + 1
         let trimmed = String::trim(raw)
         if meta_depth > 0 {
             let next_depth = paren_delta(trimmed, meta_depth)
-            recur(li + 1, prev_is_doc, if next_depth > 0 { next_depth } else { 0 })
+            recur(prev_is_doc, if next_depth > 0 { next_depth } else { 0 })
         }
         if String::starts_with(trimmed, "--") {
-            recur(li + 1, true, 0)
+            recur(true, 0)
         }
         if String::starts_with(trimmed, "meta(") {
             let next_depth = paren_delta(trimmed, 0)
-            recur(li + 1, prev_is_doc, if next_depth > 0 { next_depth } else { 0 })
+            recur(prev_is_doc, if next_depth > 0 { next_depth } else { 0 })
         }
         let is_pub_decl = String::starts_with(trimmed, "pub fn ") ||
             String::starts_with(trimmed, "pub ref fn ") ||
@@ -207,7 +207,7 @@ pub fn audit_std_docs(path: str, src: str) -> new []str {
                 "{path}:{line_no}: public stdlib item missing leading '--' doc comment",
             )
         }
-        recur(li + 1, false, 0)
+        recur(false, 0)
     }
     errors
 where
@@ -216,8 +216,8 @@ where
         var d = init
         recur in(bs) as b {
             match b {
-                40 -> d += 1
-                41 -> d -= 1
+                '(' -> d += 1
+                ')' -> d -= 1
                 _ -> ()
             }
         }

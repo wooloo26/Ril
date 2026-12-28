@@ -382,9 +382,8 @@ fn test_net_host_unix_tcp_options_and_into_fd() @io -> () {
             panic("alloc tbuf failed")
         }
         defer Sys::Buf::free(tbuf)
-        let tn = match Sys::Io::read_fd(ref ts_fd, mut tbuf, 0, 5) {
-            Ok(n) -> n
-            Err(_) -> panic("read_fd on tcp_into_fd failed")
+        let Ok(tn) = Sys::Io::read_fd(ref ts_fd, mut tbuf, 0, 5) else {
+            panic("read_fd on tcp_into_fd failed")
         }
         Testing::eq(tn, 5)
         Testing::eq(tbuf?[0], Some(102)) -- 'f'
@@ -429,9 +428,8 @@ fn test_net_host_unix_tcp_options_and_into_fd() @io -> () {
             panic("alloc ubuf failed")
         }
         defer Sys::Buf::free(ubuf)
-        let un = match Sys::Io::read_fd(ref us_fd, mut ubuf, 0, 8) {
-            Ok(n) -> n
-            Err(_) -> panic("read_fd on unix_into_fd failed")
+        let Ok(un) = Sys::Io::read_fd(ref us_fd, mut ubuf, 0, 8) else {
+            panic("read_fd on unix_into_fd failed")
         }
         Testing::eq(un, 8)
         let _ = match Sys::Io::write_fd(ref us_fd, ref ubuf, 0, 8) {

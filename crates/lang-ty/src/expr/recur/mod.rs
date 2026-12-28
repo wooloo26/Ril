@@ -57,7 +57,13 @@ impl Checker<'_> {
 
         for init in inits {
             if init.is_iter {
-                let (elem_ty, facts) = self.resolve_in_source(env, init.value);
+                let (elem_ty, mut facts) = self.resolve_in_source(env, init.value);
+                self.snapshot_in_range_bounds(
+                    env,
+                    &mut loop_env.flow.refinements.dbm,
+                    &mut facts,
+                    Some(&mut loop_bound_ids),
+                );
                 iter_inits.push((init, elem_ty, facts));
                 continue;
             }
@@ -869,6 +875,7 @@ impl Checker<'_> {
                         start: s,
                         end: e,
                         inclusive,
+                        snapped: None,
                     },
                 );
             }
@@ -1105,10 +1112,17 @@ impl Checker<'_> {
                 start,
                 end,
                 inclusive,
+                snapped,
             } => {
                 if let Some(def) = simple_def {
-                    let lo = self.expr_to_atom(env.dbm_ctx(), &mut d, *start);
-                    let hi = self.expr_to_atom(env.dbm_ctx(), &mut d, *end);
+                    let (lo, hi) = if let Some((lo_snap, hi_snap)) = snapped {
+                        (lo_snap.clone(), hi_snap.clone())
+                    } else {
+                        (
+                            self.expr_to_atom(env.dbm_ctx(), &mut d, *start),
+                            self.expr_to_atom(env.dbm_ctx(), &mut d, *end),
+                        )
+                    };
                     let var = Atom::Val(Place::local(def));
                     d.add_le(lo, var.clone(), 0);
                     d.add_le(var, hi, if *inclusive { 0 } else { -1 });
@@ -1210,7 +1224,7 @@ impl Checker<'_> {
         span: Span,
     ) -> Ty {
         let mode = (mode, mode_span);
-        let (elem_ty, facts) = self.resolve_in_source(env, source);
+        let (elem_ty, mut facts) = self.resolve_in_source(env, source);
         let expected_elem = expected.and_then(|t| {
             let mut cur = self.normalize(t);
             while let Ty::Refined(base, _) = cur {
@@ -1228,6 +1242,7 @@ impl Checker<'_> {
             "mutable invariant must be restored before entering array comprehension",
         );
         let mut body_env = env.clone();
+        self.snapshot_in_range_bounds(env, &mut body_env.flow.refinements.dbm, &mut facts, None);
         self.invalidate_loop_mutations(&mut body_env, body);
         body_env.frame.recur_frame = None;
         let _bound = self.bind_in_pattern(&mut body_env, mode, pattern, &elem_ty, &facts);
@@ -1271,7 +1286,7 @@ impl Checker<'_> {
         span: Span,
     ) -> Ty {
         let mode = (mode, mode_span);
-        let (elem_ty, facts) = self.resolve_in_source(env, source);
+        let (elem_ty, mut facts) = self.resolve_in_source(env, source);
         let expected_map = expected.and_then(|t| {
             let mut cur = self.normalize(t);
             while let Ty::Refined(base, _) = cur {
@@ -1289,6 +1304,7 @@ impl Checker<'_> {
             "mutable invariant must be restored before entering map comprehension",
         );
         let mut body_env = env.clone();
+        self.snapshot_in_range_bounds(env, &mut body_env.flow.refinements.dbm, &mut facts, None);
         self.invalidate_loop_mutations(&mut body_env, key);
         self.invalidate_loop_mutations(&mut body_env, value);
         body_env.frame.recur_frame = None;
@@ -1426,6 +1442,36 @@ impl Checker<'_> {
         self.proofs.proved_terminating_loops.insert(span);
         Ty::Unit
     }
+
+    fn snapshot_in_range_bounds(
+        &self,
+        env: &Env,
+        target_dbm: &mut crate::solver::Dbm,
+        facts: &mut InSourceFacts,
+        bound_ids: Option<&mut HashSet<u32>>,
+    ) {
+        if let InSourceFacts::Range {
+            start,
+            end,
+            snapped,
+            ..
+        } = facts
+        {
+            let a_0 = self.expr_to_atom(env.dbm_ctx(), target_dbm, *start);
+            let b_0 = self.expr_to_atom(env.dbm_ctx(), target_dbm, *end);
+            let (lo_id, lo_snap) = target_dbm.fresh_loop_bound();
+            target_dbm.add_le(lo_snap.clone(), a_0.clone(), 0);
+            target_dbm.add_le(a_0, lo_snap.clone(), 0);
+            let (hi_id, hi_snap) = target_dbm.fresh_loop_bound();
+            target_dbm.add_le(hi_snap.clone(), b_0.clone(), 0);
+            target_dbm.add_le(b_0, hi_snap.clone(), 0);
+            if let Some(ids) = bound_ids {
+                ids.insert(lo_id);
+                ids.insert(hi_id);
+            }
+            *snapped = Some((lo_snap, hi_snap));
+        }
+    }
 }
 
 enum InSourceFacts {
@@ -1434,6 +1480,7 @@ enum InSourceFacts {
         start: ExprId,
         end: ExprId,
         inclusive: bool,
+        snapped: Option<(crate::solver::Atom, crate::solver::Atom)>,
     },
     Array {
         place: Option<crate::solver::Place>,

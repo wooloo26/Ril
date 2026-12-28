@@ -386,6 +386,7 @@ struct ModeUse {
 struct ClosureModes {
     formals: Vec<Option<Span>>,
     via: BTreeSet<Span>,
+    implicit_via: bool,
     member_axes: Vec<(usize, Region)>,
     returns: Vec<Datum>,
     updates: BTreeMap<Region, Replacement>,

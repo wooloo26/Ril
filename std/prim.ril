@@ -266,9 +266,9 @@ pub sub Range {
     }
 
     -- Folds `f(acc, i)` left-to-right over each integer `i` in `lo..hi` (`lo <= i < hi`).
-    pub fn fold<Acc>(lo: int, hi: int, init: Acc, f: fn(Acc, lo..hi) @& -> Acc) @gc -> Acc {
-        recur lo..hi as i, init as acc {
-            recur(i + 1, f(acc, i))
+    pub fn fold<Acc>(lo: int, hi: int, init: Acc, f: fn(Acc, lo..hi) @& -> Acc) -> Acc {
+        recur in(lo..hi) as i, init as acc {
+            recur(f(acc, i))
         } else {
             acc
         }

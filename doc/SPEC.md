@@ -1141,10 +1141,10 @@ AtomExpr                 ::= Literal
                            | ArrayExpr
                            | MapExpr
                            | TypeQuoteExpr
-                           | IfExpr | MatchExpr | RecurInExpr | RecurLoopExpr | RecurJumpExpr
+                           | IfExpr | MatchExpr | MetaRecurExpr | RecurLoopExpr | RecurJumpExpr
                            | "(" Expression ")"
 InExpr                   ::= "in" "(" Expression "," ( RangeExpr | Expression ) ")"
-InGenClause              ::= "in" "(" ( RangeExpr | Expression ) ")" "as" [ "ref" ] Pattern [ ":" TypeExpression | StaticProof { StaticProof } ]
+InGenClause              ::= "in" "(" ( RangeExpr | Expression ) ")" "as" [ "ref" | "via" ] Pattern [ ":" TypeExpression | StaticProof { StaticProof } ]
 DeriveExpr               ::= "derive" ( ValueName | "(" Expression "," ( ValueName | Wildcard ) [ "," ] ")" ) Block
 WrapExpr                 ::= TypeReference "::(" [ ArgumentList ] ")"
 HoleExpr                 ::= "..."
@@ -1434,8 +1434,8 @@ let _: bool = find_odd_sum() == 16 && binary_search([2, 5, 9], 5) == Some(1)
   - **Loop invariants, termination gate (`E0709`), & `recur @diverge`**:
     - `recur` admits optional inline named predicates and a braceless `where` clause (`RefinementPred`, `recur(e1, ...)`, and local `type` declarations; `->` exit syntax is forbidden, `E0120`) verified on entry and every `recur(...)` back-edge (`E0323`).
     - Every `recur` loop must be proved terminating by explicit `where recur(...)` or automatic termination checking (bounded/doubling cursors, linear upper/lower bounds, collection draining via `pop`/`pop_front`/`pop_entry`/`remove`, and deeply immutable algebraic substructures); otherwise it fails `E0709` unless opted out via tight `recur @diverge` (forbidden inside erased `type` functions `E0810`, and still tracked as `@diverge`). See [Static Refinements, Termination, and Static Proof Guarantees](#static-refinements-termination-and-static-proof-guarantees).
-  - **Generator `recur in(source) as [ref | via] pat [LoopSpec] { ... }`, `meta recur`, & container comprehensions (`[in(source) as pat -> elem]`, `[in(source) as pat -> k: v]`)**:
-    - Unified data-first `in(source) as [ref | via] pat [: T | |> Guard]` iterates over integer ranges (`a..b`, `a..=b`), arrays (`[]T`), `bytes`, maps (`[K: V]` yielding `(k, v)`), and sets (`Set<T>` yielding `k`) in deterministic order. All generator forms are terminating (no `recur @diverge` needed) and hold an active read-only iteration lock over `source` (`E0537` on concurrent mutation of `source`, `E0548` on containers of must-consume `linear` values). `pat` must be irrefutable (`E0345`), forbids `var`/`mut`/`^mut` anywhere inside (`E0120`), supports read-only `ref` and mode-polymorphic `via` (including nested sub-bindings such as `recur in(map) as (k, via v)` and `[in(xs) as via x -> f(x)]`; `via` requires a writable mode-dependent source in a `via` scope, `E0412`/`E0550`) alongside optional `: T` / `|> Guard` (statically verified against element facts, `E0323`), and recursively seeds element refinements and invariants (`a <= i < b`, `Byte`, `All<P>`, `KeyIn`) into the solver. `recur in` returns `()` and forbids explicit `recur(...)` jumps targeting it (`E0707`).
+  - **Generator `recur in(source) as [ref | via] pat [, state_inits...] [LoopSpec] { ... } [else { ... }]`, `meta recur`, & container comprehensions (`[in(source) as pat -> elem]`, `[in(source) as pat -> k: v]`)**:
+    - Unified data-first `in(source) as [ref | via] pat [: T | |> Guard]` iterates over integer ranges (`a..b`, `a..=b`), arrays (`[]T`), `bytes`, maps (`[K: V]` yielding `(k, v)`), and sets (`Set<T>` yielding `k`) in deterministic order. All generator forms are terminating (no `recur @diverge` needed) and hold an active read-only iteration lock over `source` for the duration of the loop body (`E0537` on concurrent mutation of `source`, `E0548` on containers of must-consume `linear` values; released upon entering any `else` block). `pat` must be irrefutable (`E0345`), forbids `var`/`mut`/`^mut` anywhere inside (`E0120`), supports read-only `ref` and mode-polymorphic `via` (including nested sub-bindings such as `recur in(map) as (k, via v)` and `[in(xs) as via x -> f(x)]`; `via` requires a writable mode-dependent source in a `via` scope, `E0412`/`E0550`) alongside optional `: T` / `|> Guard` (statically verified against element facts, `E0323`), and recursively seeds element refinements and invariants (`a <= i < b`, `Byte`, `All<P>`, `KeyIn`) into the solver. A `recur` header may combine `in(...)` with additional loop state slots (`recur in(xs) as x, 0 as acc { ... recur(acc + x) } else { acc }`); `recur(...)` arguments update only the non-generator state slots (`recur()` advances a stateless generator loop to the next element), while a stateless `recur in` without `else` auto-steps on fallthrough and returns `()`.
     - Compile-time `meta recur in(source) as pat { ... }` unrolls over a compile-time known collection or range inside runtime blocks (binding `pat` as a compile-time constant per iteration) and inside `match` blocks (`meta recur in(Meta::sum_cases(<T>)) as c { S::[c.tag](payload) -> ... }`, alongside `meta if` arm blocks) to generate statically specialized statements or exhaustive `match` arms.
     - Single-layer container comprehensions uniformly replace a literal's element with `in(source) as [ref | via] pat -> <Elem>`:
       - Array comprehension `[in(source) as [ref | via] pat -> expr]` allocates a fresh `new []U` (preserving exact length proofs `SameLen<source>` / `[n]U` for arrays, `bytes`, and nonnegative integer ranges), checks `expr` under a multi-iteration fixpoint (catching outer linear double-consumption `E0549` and `mut` aliasing `E0510`), and guards must-consume element types against early-exit leaks (`E0625`).
@@ -1449,10 +1449,11 @@ IfExpr          ::= [ "meta" ] "if" ConditionChain Block
 ConditionChain  ::= ConditionItem { "&&" ConditionItem }
 ConditionItem   ::= "let" [ "mut" | "ref" | "^mut" | "via" ] UnmodifiedPattern "=" Expression
                   | Expression
-RecurInExpr     ::= [ "meta" ] "recur" InGenClause [ LoopSpec ] Block
+MetaRecurExpr   ::= "meta" "recur" InGenClause Block
 RecurLoopExpr   ::= "recur" [ "@diverge" ] [ RecurInitList ] [ LoopSpec ] Block [ "else" Block ]
 RecurInitList   ::= RecurInit { "," RecurInit } [ "," ]
-RecurInit       ::= [ "mut" | "ref" | "^mut" ] RecurArgExpr "as" RecurPattern
+RecurInit       ::= InGenClause
+                  | [ "mut" | "ref" | "^mut" ] RecurArgExpr "as" RecurPattern
 RecurPattern    ::= SinglePattern [ ":" TypeExpression | StaticProof { StaticProof } ]
 RecurArgExpr    ::= RangeExpr | Expression
 LoopSpec        ::= { QualifiedName [ GenericArgs ] } [ "where" LoopWhereList ]
@@ -2570,7 +2571,7 @@ Every binding, parameter, collection/record member, and return validates its inc
 | Plain immutable | Plain deeply immutable value, or `new` result with freezable `new` subgraphs and deeply immutable existing-source boundaries | `E0535` (surviving writers or `ref` mode/sources) |
 | Persistent `mut` (`let mut`, `mut` field, `[mut]T`) | Unshared writable authority or `new` subgraphs free of `^mut` constituents | `E0510` (unacknowledged alias), `E0522` (element mode escalation), `E0520` (immutable/`ref`) |
 | Call-scoped `mut` parameter (`fn(mut p: T)`) | `mut` or `^mut` path under `mut path` / `\|> mut` | `E0406` (marker mismatch), `E0523`/`E0524` (call overlap) |
-| Shared `^mut` (`let`/`var ^mut`, `^mut` field, `[^mut]T`) | Writable source with `^mut` acknowledgment on existing roots, or `new` `&up` closure retaining a `^mut` source | `E0510` |
+| Shared `^mut` (`let`/`var ^mut`, `^mut` field, `[^mut]T`) | Writable source (LHS `^mut` on bindings and record fields directly acknowledges sharing; `[^mut]T` elements and `var ^mut` reassignments mark `^mut` on the expression), or `new` `&up` closure retaining a `^mut` source | `E0510` |
 | `let ref` / `var ref` | Pinned `let mut` source, non-`var` `ref` view, immutable shared object, or (`let ref` only) `new`-qualified composite / `&up(ref)` closure carrying live `ref` sources | `E0531` (`var`/`var ref` root), `E0543` (unanchored pure temporary), `E0604` (scope does not enclose `var ref`) |
 | `new` target | Unbound `new`-qualified `SharedObject` expression (or exiting-scope promotion of a pinned `let mut` local or `new` parameter); chooses modes only for `new` subgraphs while preserving existing sources | `E0548`, `E0549` |
 

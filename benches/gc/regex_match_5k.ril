@@ -16,14 +16,14 @@ fn main() -> () {
         "user123@sub-domain.io",
         "invalid@@double.net",
     ]
-    let hits = recur 0..1000 as round, 0 as acc {
-        let round_hits = recur 0..len(samples) as i, 0 as h {
-            let inc = if Regex::is_match(email_re, samples[i]) { 1 } else { 0 }
-            recur(i + 1, h + inc)
+    let hits = recur in(0..1000) as _, 0 as acc {
+        let round_hits = recur in(samples) as sample, 0 as h {
+            let inc = if Regex::is_match(email_re, sample) { 1 } else { 0 }
+            recur(h + inc)
         } else {
             h
         }
-        recur(round + 1, acc + round_hits)
+        recur(acc + round_hits)
     } else {
         acc
     }

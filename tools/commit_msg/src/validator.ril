@@ -39,8 +39,8 @@ pkg fn validate_bytes(data: bytes, strip_comments: bool) @no(gc) -> 0..=2 {
     }
 where
     fn find_nl(start: 0..n) @no(gc) -> start..=n {
-        recur start..n as p {
-            if data[p] == '\n' { p } else { recur(p + 1) }
+        recur in(start..n) as p {
+            if data[p] == '\n' { p } else { recur() }
         } else {
             n
         }
@@ -75,11 +75,11 @@ where
     }
 
     fn has_colon(pos: 0..n, end: pos..=n) @no(gc) -> bool {
-        recur pos..end as k {
+        recur in(pos..end) as k {
             if data[k] == ':' {
                 return true
             }
-            recur(k + 1)
+            recur()
         } else {
             false
         }

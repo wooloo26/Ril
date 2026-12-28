@@ -404,7 +404,7 @@ fn parse_condition() @Parser -> !<Condition, Diagnostic> {
         ConditionItem::LetCond(.., e, _) -> e
     }
     let n_ops = len(ref op_spans)
-    let folded = recur 0..n_ops as i, first_expr as acc {
+    let folded = recur in(0..n_ops) as i, first_expr as acc {
         let right = match items[i + 1] {
             ConditionItem::ExprCond(e) -> e
             ConditionItem::LetCond(.., e, _) -> e
@@ -415,7 +415,7 @@ fn parse_condition() @Parser -> !<Condition, Diagnostic> {
             Parser::expr(right).span,
         )
         let next = Parser::add_expr(sp, Expr::Binary(op, acc, right))
-        recur(i + 1, next)
+        recur(next)
     } else {
         acc
     }

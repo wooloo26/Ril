@@ -8,6 +8,7 @@ use std/meta
 use std/numeric
 use std/options
 use std/prim::(Err, None, Ok, Set, Some, len)
+use std/results
 use std/set as StdSet
 use std/string
 
@@ -82,12 +83,12 @@ mut fn parse_hex4(mut c: Bytes::Cursor) -> !<int, str> {
     if pos + 4 > len(data) {
         return Err("unterminated \\u escape in JSON string")
     }
-    recur 0..4 as k, 0 as acc {
+    recur in(0..4) as k, 0 as acc {
         let d = hex_val(data[pos + k])
         if d < 0 {
             Err("invalid hex digit in \\u escape")
         } else {
-            recur(k + 1, acc * 16 + d)
+            recur(acc * 16 + d)
         }
     } else {
         Bytes::set_pos(mut c, pos + 4)
@@ -124,7 +125,7 @@ mut fn parse_string(mut c: Bytes::Cursor) -> !<str, str> {
     let mut b = String::builder()
     let init_pos = Bytes::pos(ref c)
     let max_steps = n - init_pos + 1
-    recur 0..max_steps as step, init_pos as pos, init_pos as seg_start {
+    recur in(0..max_steps) as _, init_pos as pos, init_pos as seg_start {
         if !in(pos, 0..n) {
             return Err("unterminated JSON string")
         }
@@ -163,10 +164,10 @@ mut fn parse_string(mut c: Bytes::Cursor) -> !<str, str> {
                     }
                     _ -> return Err("invalid JSON escape sequence at byte {next_pos}")
                 }
-                recur(step + 1, next_pos, next_pos)
+                recur(next_pos, next_pos)
             }
             ch < ' ' -> return Err("unescaped control byte in JSON string at byte {pos}")
-            _ -> recur(step + 1, pos + 1, seg_start)
+            _ -> recur(pos + 1, seg_start)
         }
     }
     Err("unterminated JSON string")
@@ -231,7 +232,7 @@ mut fn parse_scalar(mut c: Bytes::Cursor, ch: int, pos: int) -> !<Value, str> {
 mut fn parse_value(mut c: Bytes::Cursor) -> !<Value, str> {
     let mut ps = ParseState.{ mut frames: [], mut val_stack: [], mut key_stack: [] }
     let max_steps = 2 * (len(c.data) - Bytes::pos(ref c)) + 4
-    recur 0..max_steps as step, ParseStep::WantValue as state {
+    recur in(0..max_steps) as _, ParseStep::WantValue as state {
         let next = match state {
             ParseStep::WantValue -> step_want_value()?
             ParseStep::AfterValue(val) -> {
@@ -241,7 +242,7 @@ mut fn parse_value(mut c: Bytes::Cursor) -> !<Value, str> {
                 step_after_value(val)?
             }
         }
-        recur(step + 1, next)
+        recur(next)
     }
     Err("unexpected end of JSON input")
 where
@@ -382,12 +383,12 @@ pub fn parse(text: str) @gc -> !<Value, str> {
 pub fn escape_str(text: str) @gc -> str {
     let data = String::encode_utf8(text)
     let n = len(data)
-    let first_esc = recur 0..n as i {
+    let first_esc = recur in(0..n) as i {
         let ch = data[i]
         if ch == '"' || ch == '\\' || ch < ' ' {
             i
         } else {
-            recur(i + 1)
+            recur()
         }
     } else {
         n
@@ -400,7 +401,7 @@ pub fn escape_str(text: str) @gc -> str {
     if first_esc > 0 {
         String::push(mut b, Bytes::slice_utf8(data, 0, first_esc))
     }
-    let seg_start = recur first_esc..n as i, first_esc as start {
+    let seg_start = recur in(first_esc..n) as i, first_esc as start {
         let ch = data[i]
         if ch == '"' || ch == '\\' || ch < ' ' {
             if in(start, 0..i) {
@@ -417,9 +418,9 @@ pub fn escape_str(text: str) @gc -> str {
                     String::push(mut b, "\\u{h}")
                 }
             }
-            recur(i + 1, i + 1)
+            recur(i + 1)
         }
-        recur(i + 1, start)
+        recur(start)
     } else {
         start
     }
@@ -660,36 +661,9 @@ pub fn from<T>(val: T, omit_none: bool = false) @gc -> Value {
             Patch::Set(inner) -> from<U>(inner, omit_none: omit_none)
             Patch::Null | Patch::Absent -> Null
         }
-        <Set<let E>> -> {
-            let frozen = {
-                let mut items: []Value = []
-                recur in(val) as elem {
-                    StdArray::push(mut items, from<E>(elem, omit_none: omit_none))
-                }
-                items
-            }
-            Array(frozen)
-        }
-        <[]let E> -> {
-            let frozen = {
-                let mut items: []Value = []
-                recur in(val) as elem {
-                    StdArray::push(mut items, from<E>(elem, omit_none: omit_none))
-                }
-                items
-            }
-            Array(frozen)
-        }
-        <[str: let V]> -> {
-            let frozen = {
-                let mut obj: [str: Value] = [:]
-                recur in(val) as (k, v) {
-                    obj[k] = from<V>(v, omit_none: omit_none)
-                }
-                obj
-            }
-            Object(frozen)
-        }
+        <Set<let E>> -> Array([in(val) as elem -> from<E>(elem, omit_none: omit_none)])
+        <[]let E> -> Array([in(val) as elem -> from<E>(elem, omit_none: omit_none)])
+        <[str: let V]> -> Object([in(val) as (k, v) -> k: from<V>(v, omit_none: omit_none)])
         <(..)> -> {
             let frozen = {
                 let mut items: []Value = []
@@ -893,32 +867,12 @@ fn from_value_at<T>(val: Value, path: str, strict: bool) -> !<T, str> {
             _ -> Err("{path}: expected array, got {kind_name(val)}")
         }
         <[]let E> -> match val {
-            Array(items) -> {
-                let frozen = {
-                    let mut out: []E = []
-                    recur in(0..len(items)) as i {
-                        StdArray::push(
-                            mut out,
-                            from_value_at<E>(items[i], "{path}[{i}]", strict)?,
-                        )
-                    }
-                    out
-                }
-                Ok(frozen)
-            }
+            Array(items) ->
+                Ok([in(0..len(items)) as i -> from_value_at<E>(items[i], "{path}[{i}]", strict)?])
             _ -> Err("{path}: expected array, got {kind_name(val)}")
         }
         <[str: let V]> -> match val {
-            Object(obj) -> {
-                let frozen = {
-                    let mut out: [str: V] = [:]
-                    recur in(obj) as (k, v) {
-                        out[k] = from_value_at<V>(v, "{path}.{k}", strict)?
-                    }
-                    out
-                }
-                Ok(frozen)
-            }
+            Object(obj) -> Ok([in(obj) as (k, v) -> k: from_value_at<V>(v, "{path}.{k}", strict)?])
             _ -> Err("{path}: expected object, got {kind_name(val)}")
         }
         <(..)> -> match val {
@@ -1076,15 +1030,15 @@ pub fn at(val: Value, pointer: str) @gc -> ?Value {
         return None
     }
     let parts = String::split(rest, "/")
-    recur 0..len(parts) as i, val as cur {
-        let seg = unescape_pointer_token(parts[i])
+    recur in(parts) as part, val as cur {
+        let seg = unescape_pointer_token(part)
         let next = match cur {
             Object(obj) -> obj?[seg]
             Array(items) -> Options::and_then(Numeric::parse_int(seg), \idx -> items?[idx])
             _ -> None
         }
         match next {
-            Some(found) -> recur(i + 1, found)
+            Some(found) -> recur(found)
             None -> None
         }
     } else {
@@ -1093,33 +1047,24 @@ pub fn at(val: Value, pointer: str) @gc -> ?Value {
 }
 
 -- Looks up field `key` on `val` and decodes it directly into `?T`.
-pub fn get_as<T>(val: Value, key: str) @gc -> ?T {
+pub fn get_as<T>(val: Value, key: str) @gc -> new ?T {
     let Some(found) = get(val, key) else {
         return None
     }
-    match from_value<T>(found) {
-        Ok(decoded) -> Some(decoded)
-        Err(_) -> None
-    }
+    Results::ok(from_value<T>(found))
 }
 
 -- Navigates `val` via RFC 6901 JSON Pointer `pointer` and decodes the target into `?T`.
-pub fn query<T>(val: Value, pointer: str) @gc -> ?T {
+pub fn query<T>(val: Value, pointer: str) @gc -> new ?T {
     let Some(found) = at(val, pointer) else {
         return None
     }
-    match from_value<T>(found) {
-        Ok(decoded) -> Some(decoded)
-        Err(_) -> None
-    }
+    Results::ok(from_value<T>(found))
 }
 
 -- Reports whether `val` is `Json::Null`.
 pub ref fn is_null(ref val: Value) -> bool {
-    match val {
-        Value::Null -> true
-        _ -> false
-    }
+    val == Value::Null
 }
 
 -- Extracts an `int` from `Json::Int`.

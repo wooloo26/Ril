@@ -60,15 +60,7 @@ impl Analyzer<'_> {
                     );
                 }
             }
-            let item_storage = if site == BindingSite::ScopedPattern
-                && matches!(storage.mode, Mode::Ref | Mode::Mut | Mode::Via)
-                && self.program.is_writable(item_ty) == Some(false)
-                && !self.program.is_must_consume(item_ty)
-            {
-                Storage::default()
-            } else {
-                storage.clone()
-            };
+            let item_storage = self.scoped_child_storage(site, storage, item_ty);
             if let Pattern::Binding(own, name) = &self.ast(ctx.file).pattern(item).value {
                 let requested = if own.mode == Mode::Plain {
                     item_storage.mode
@@ -143,26 +135,22 @@ impl Analyzer<'_> {
         let (before, rest, after) = ast.slice_parts(elements);
         let mode = self.schema_mode(self.ty(span), &Coordinate::Dynamic).0;
         for (index, &item) in before.iter().enumerate() {
+            let item_span = ast.pattern(item).span;
             let child = self.project_observed(
                 ctx,
                 ledger,
                 &value,
-                (
-                    Coordinate::Index(index.to_string()),
-                    mode,
-                    ast.pattern(item).span,
-                ),
+                (Coordinate::Index(index.to_string()), mode, item_span),
             );
-            self.bind(ctx, ledger, item, storage, child, site);
+            let item_storage = self.scoped_child_storage(site, storage, self.ty(item_span));
+            self.bind(ctx, ledger, item, &item_storage, child, site);
         }
         for &item in after {
-            let child = self.project_observed(
-                ctx,
-                ledger,
-                &value,
-                (Coordinate::Dynamic, mode, ast.pattern(item).span),
-            );
-            self.bind(ctx, ledger, item, storage, child, site);
+            let item_span = ast.pattern(item).span;
+            let child =
+                self.project_observed(ctx, ledger, &value, (Coordinate::Dynamic, mode, item_span));
+            let item_storage = self.scoped_child_storage(site, storage, self.ty(item_span));
+            self.bind(ctx, ledger, item, &item_storage, child, site);
         }
         if let Some(rest) = rest
             && let Pattern::Rest(Some(name)) = &ast.pattern(rest).value
@@ -249,13 +237,15 @@ impl Analyzer<'_> {
                             );
                         }
                     }
+                    let inner_ty = self.ty(inner_span);
                     let value = self.finalize_immutable_projection(
                         &value,
                         value.clone(),
-                        self.ty(inner_span),
+                        inner_ty,
                         inner_span,
                     );
-                    self.bind(ctx, ledger, inner, storage, value, site);
+                    let item_storage = self.scoped_child_storage(site, storage, inner_ty);
+                    self.bind(ctx, ledger, inner, &item_storage, value, site);
                 } else if let (Some(rest_span), Some(skipped_ty)) = (rest_span, skipped.first()) {
                     if linear_destruct {
                         value.linear.clear();
@@ -303,9 +293,11 @@ impl Analyzer<'_> {
                             );
                         }
                     }
+                    let item_ty = self.ty(span);
+                    let item_storage = self.scoped_child_storage(site, storage, item_ty);
                     if let Pattern::Binding(own, name) = &self.ast(ctx.file).pattern(item).value {
                         let requested = if own.mode == Mode::Plain {
-                            storage.mode
+                            item_storage.mode
                         } else {
                             own.mode
                         };
@@ -322,7 +314,7 @@ impl Analyzer<'_> {
                             );
                         }
                     }
-                    self.bind(ctx, ledger, item, storage, child, site);
+                    self.bind(ctx, ledger, item, &item_storage, child, site);
                 }
                 if let Some(rest_span) = rest_span {
                     for (offset, skipped_ty) in skipped.iter().enumerate() {
@@ -527,15 +519,7 @@ impl Analyzer<'_> {
                 }
             }
             let item_ty = self.ty(item_span);
-            let item_storage = if site == BindingSite::ScopedPattern
-                && matches!(storage.mode, Mode::Ref | Mode::Mut | Mode::Via)
-                && self.program.is_writable(item_ty) == Some(false)
-                && !self.program.is_must_consume(item_ty)
-            {
-                Storage::default()
-            } else {
-                storage.clone()
-            };
+            let item_storage = self.scoped_child_storage(site, storage, item_ty);
             if total_arity > 1
                 && let Pattern::Binding(own, name) = &self.ast(ctx.file).pattern(item).value
             {
@@ -660,17 +644,24 @@ impl Analyzer<'_> {
             let span = field.pattern.map_or(field.name.span, |item| {
                 self.ast(ctx.file).pattern(item).span
             });
-            let mut child = self.project_observed(ctx, ledger, &value, (coordinate, mode, span));
-            let field_ty = self.ty(span);
+            let field_ty = if field.pattern.is_some() {
+                self.ty(span).clone()
+            } else {
+                self.definition(field.name.span)
+                    .and_then(|id| self.program.bindings.get(&id))
+                    .cloned()
+                    .unwrap_or_else(|| self.ty(span).clone())
+            };
+            let mut child = self.project_observed_with_ty(
+                ctx,
+                ledger,
+                &value,
+                (coordinate, mode, span),
+                &field_ty,
+            );
             let mut received = field.storage.clone();
             if received.mode == Mode::Plain {
-                let downgrade_inherited_ref = site == BindingSite::ScopedPattern
-                    && matches!(storage.mode, Mode::Ref | Mode::Mut)
-                    && self.program.is_writable(field_ty) == Some(false)
-                    && !self.program.is_must_consume(field_ty);
-                if !downgrade_inherited_ref {
-                    received.mode = storage.mode;
-                }
+                received.mode = self.scoped_child_storage(site, storage, &field_ty).mode;
             }
             let requested = field
                 .pattern
@@ -684,8 +675,8 @@ impl Analyzer<'_> {
             let linear_field_mut_ok = record_is_linear
                 && storage.mode == Mode::Plain
                 && requested == Mode::Mut
-                && self.program.is_linear_root(field_ty)
-                && !self.program.is_no_borrow_ty(field_ty);
+                && self.program.is_linear_root(&field_ty)
+                && !self.program.is_no_borrow_ty(&field_ty);
             if matches!(requested, Mode::Mut | Mode::Shared)
                 && !linear_field_mut_ok
                 && !(child.writers()
@@ -797,6 +788,18 @@ impl Analyzer<'_> {
                     value: rest_datum,
                 },
             );
+        }
+    }
+
+    fn scoped_child_storage(&self, site: BindingSite, storage: &Storage, item_ty: &Ty) -> Storage {
+        if site == BindingSite::ScopedPattern
+            && matches!(storage.mode, Mode::Ref | Mode::Mut | Mode::Via)
+            && self.program.is_writable(item_ty) == Some(false)
+            && !self.program.is_must_consume(item_ty)
+        {
+            Storage::default()
+        } else {
+            storage.clone()
         }
     }
 }

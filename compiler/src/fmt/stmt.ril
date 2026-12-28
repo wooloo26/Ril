@@ -269,11 +269,11 @@ mut fn sort_where_entries(mut entries: []WhereEntry) -> () {
     recur in(1..n) as i {
         let key = entries[i]
         let key_start = where_entry_span(key).start
-        let pos = recur 0..i as step {
+        let pos = recur in(0..i) as step {
             let j = i - 1 - step
             if in(j, 0..len(ref entries)) && where_entry_span(entries[j]).start > key_start {
                 entries[j + 1] = entries[j]
-                recur(step + 1)
+                recur()
             }
             j + 1
         } else {

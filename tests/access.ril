@@ -6145,3 +6145,54 @@ fn ok() -> int {
     e.x + len(ref e.buf) + b._.count + v.item.count + vn.item.count + h.item.count +
         r_dup.count + vn_dup.item.count + h_dup.item.count + sh.view.count + u.item.count
 }
+
+-- @case named_record_spread_does_not_synthesize_var_or_mut_e0357 compile-fail E0357
+type Boxed = .{ var n: int, mut buf: []int }
+fn bad() -> new Boxed {
+    let plain = .{ n: 1, buf: [] }
+    Boxed.{ ..plain }
+}
+
+-- @case mapped_record_requires_explicit_mode_e0357 compile-fail E0357
+type TwoVars = .{ var a: int, var b: int }
+fn bad() -> TwoVars {
+    .{ in(["a", "b"]) as k -> (k): 1 }
+}
+
+-- @case shorthand_record_field_propagates_expected_detach_fn_pass compile-pass
+type Ops = .{ f: fn(int) &detach -> int }
+fn f(x: int) -> int { x + 1 }
+fn ok() -> Ops {
+    Ops.{ f }
+}
+
+-- @case recur_in_else_releases_iteration_hold_pass compile-pass
+fn ok(target: int) -> int {
+    let mut xs: []int = [1, 2, 3]
+    recur in(xs) as x {
+        if x == target {
+            x
+        } else {
+            recur()
+        }
+    } else {
+        Array::push(mut xs, target)
+        target
+    }
+}
+
+-- @case recur_in_body_keeps_iteration_hold_e0537 compile-fail E0537
+fn bad(target: int) -> int {
+    let mut xs: []int = [1, 2, 3]
+    recur in(xs) as x {
+        if x == target {
+            Array::push(mut xs, target)
+            --              ^ E0537
+            x
+        } else {
+            recur()
+        }
+    } else {
+        target
+    }
+}

@@ -863,13 +863,7 @@ fn parse_paren_type_or_static_expr(pattern: bool) @Parser -> !<TypeNode, Diagnos
             }
             Ok(Parser::ty(only).value)
         }
-        _ -> {
-            let mut items: [](Storage, TypeId) = []
-            recur in(elements) as (_, st, ty) {
-                Array::push(mut items, (st, ty))
-            }
-            Ok(TypeNode::Tuple(items))
-        }
+        _ -> Ok(TypeNode::Tuple([in(elements) as (_, st, ty) -> (st, ty)]))
     }
 }
 
@@ -884,13 +878,10 @@ fn parse_nominal_or_sum_pattern(outer: ?Name) @Parser -> new !<TypeNode, Diagnos
             0 -> Parser::add_ty(sp, TypeNode::Unit)
             1 -> items[0]
             _ -> {
-                let elems = {
-                    let mut elems: [](Storage, TypeId) = []
-                    recur in(items) as item {
-                        Array::push(mut elems, (Nodes::plain_storage(), item))
-                    }
-                    elems
-                }
+                let elems: [](Storage, TypeId) = [in(items) as item -> (
+                    Nodes::plain_storage(),
+                    item,
+                )]
                 Parser::add_ty(sp, TypeNode::Tuple(elems))
             }
         }

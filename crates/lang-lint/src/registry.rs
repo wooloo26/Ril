@@ -928,7 +928,7 @@ pub const MISSING_OPEN_EFFECT_ON_CALLBACK: LintDescriptor = LintDescriptor {
     category: LintCategory::Idiom,
     default_level: LintLevel::Warn,
     stage: LintStage::Typed,
-    summary: "Public `via` callback parameter omits `@` / `<@E>`, locking callers out of effectful closures",
+    summary: "Public callback parameter (`via` or `&..`) omits `@..` / `@&` / `<@E>`, locking callers out of effectful closures",
     fix_safety: Some(FixSafety::Assist),
     tags: NO_TAGS,
     is_pedantic: false,
@@ -1210,8 +1210,8 @@ pub const PREFER_RECUR_IN: LintDescriptor = LintDescriptor {
     category: LintCategory::Idiom,
     default_level: LintLevel::Warn,
     stage: LintStage::Typed,
-    summary: "Simple unit-typed range `recur lo..hi as i` with `+1` step can use `recur in(...) as ...`",
-    fix_safety: None,
+    summary: "Range `recur lo..hi as i` with `+1` step (or `recur in(0..len(xs)) as i` only indexing `xs[i]`) can use `recur in(...) as ...`",
+    fix_safety: Some(FixSafety::Safe),
     tags: NO_TAGS,
     is_pedantic: false,
 };
@@ -1243,6 +1243,46 @@ pub const REDUNDANT_BINDING_MODE: LintDescriptor = LintDescriptor {
     summary: "Binding or record field already declares `ref` or `^mut`; repeating the access mode on the right-hand expression is redundant",
     fix_safety: Some(FixSafety::Safe),
     tags: UNNECESSARY,
+    is_pedantic: false,
+};
+pub const PREFER_COMPREHENSION: LintDescriptor = LintDescriptor {
+    id: "prefer_comprehension",
+    category: LintCategory::Idiom,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Typed,
+    summary: "Empty mutable collection populated unconditionally by a `recur in` loop can use an array or map comprehension",
+    fix_safety: None,
+    tags: NO_TAGS,
+    is_pedantic: false,
+};
+pub const REDUNDANT_SLICE_BOUNDS: LintDescriptor = LintDescriptor {
+    id: "redundant_slice_bounds",
+    category: LintCategory::Idiom,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Typed,
+    summary: "Redundant `0` start or `len(xs)` end in slice (`xs[0..len(xs)]` → `xs[..]`, `xs[0..hi]` → `xs[..hi]`, `xs[lo..len(xs)]` → `xs[lo..]`)",
+    fix_safety: Some(FixSafety::Safe),
+    tags: UNNECESSARY,
+    is_pedantic: false,
+};
+pub const REDUNDANT_ITER_ALLOCATION: LintDescriptor = LintDescriptor {
+    id: "redundant_iter_allocation",
+    category: LintCategory::Perf,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Typed,
+    summary: "Allocating `Map::entries`/`Map::keys`/`Set::to_array` solely to iterate without mutating the source can iterate directly with `in(...)`",
+    fix_safety: None,
+    tags: UNNECESSARY,
+    is_pedantic: false,
+};
+pub const PREFER_COMPOUND_ASSIGN: LintDescriptor = LintDescriptor {
+    id: "prefer_compound_assign",
+    category: LintCategory::Style,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Typed,
+    summary: "Assignment `x = x <op> e` can use compound assignment `x <op>= e`",
+    fix_safety: Some(FixSafety::Safe),
+    tags: NO_TAGS,
     is_pedantic: false,
 };
 
@@ -1366,6 +1406,10 @@ pub const ALL_LINTS: &[&LintDescriptor] = &[
     &PREFER_PRECONDITION_OVER_PANIC_GUARD,
     &REDUNDANT_TYPE_FN_GENERIC,
     &REDUNDANT_BINDING_MODE,
+    &PREFER_COMPREHENSION,
+    &REDUNDANT_SLICE_BOUNDS,
+    &REDUNDANT_ITER_ALLOCATION,
+    &PREFER_COMPOUND_ASSIGN,
 ];
 
 pub fn find_rule(id: &str) -> Option<&'static LintDescriptor> {

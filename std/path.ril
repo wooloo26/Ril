@@ -26,17 +26,16 @@ pub fn normalize(path: str) @gc -> str {
     let abs = String::starts_with(p, "/")
     let b = String::encode_utf8(p)
     let (drive, body) = if len(b) >= 2 && String::is_ascii_alpha(b[0]) && b[1] == ':' {
-        (String::decode_utf8(b[0..2]) ?? "", String::decode_utf8(b[2..]) ?? "")
+        (String::decode_utf8(b[..2]) ?? "", String::decode_utf8(b[2..]) ?? "")
     } else {
         ("", p)
     }
     let drive_abs = drive != "" && String::starts_with(body, "/")
     let parts = String::split(body, "/")
     let mut stack: []str = []
-    recur 0..len(parts) as i {
-        let seg = parts[i]
+    recur in(parts) as seg {
         if seg == "" || seg == "." {
-            recur(i + 1)
+            recur()
         }
         if seg == ".." {
             let slen = len(ref stack)
@@ -50,7 +49,6 @@ pub fn normalize(path: str) @gc -> str {
         } else {
             Array::push(mut stack, seg)
         }
-        recur(i + 1)
     }
     let joined = String::join(ref stack, "/")
     match {
@@ -84,8 +82,8 @@ pub fn join(base: str, child: str) @gc -> str {
 
 -- Joins an array of path segments from left to right.
 pub ref fn join_all(ref segments: []str) @gc -> str {
-    recur 0..len(ref segments) as i, "" as acc {
-        recur(i + 1, join(acc, segments[i]))
+    recur in(segments) as seg, "" as acc {
+        recur(join(acc, seg))
     } else {
         acc
     }

@@ -25,6 +25,7 @@ pub(super) struct WalkFlags<'a> {
     in_option_fn: bool,
     pub(super) file_path: &'a str,
     suppress_checked_index_span: Option<Span>,
+    pub(super) byte_iter_def: Option<lang_hir::DefinitionId>,
 }
 
 impl<'a> WalkFlags<'a> {
@@ -44,6 +45,7 @@ impl<'a> WalkFlags<'a> {
             in_option_fn: false,
             file_path: self.file_path,
             suppress_checked_index_span: None,
+            byte_iter_def: None,
         }
     }
 }
@@ -85,6 +87,7 @@ pub fn run(ctx: &mut LintContext<'_>) {
             in_option_fn: false,
             file_path: &file_path,
             suppress_checked_index_span: None,
+            byte_iter_def: None,
         };
         for &stmt_id in &ast.items {
             walk_stmt(ctx, env, stmt_id, root_flags);
@@ -146,6 +149,7 @@ pub(super) fn walk_stmt(
                     in_option_fn: fn_option,
                     file_path: flags.file_path,
                     suppress_checked_index_span: None,
+                    byte_iter_def: None,
                 };
                 exprs::walk_expr(ctx, env, body, body_flags);
             }
@@ -175,6 +179,7 @@ pub(super) fn walk_stmt(
         }
         StmtKind::Binding(binding) if let Some(val_id) = binding.value => {
             let lang_syntax::syntax::Binding {
+                storage,
                 pattern,
                 ty,
                 fallback,
@@ -231,8 +236,10 @@ pub(super) fn walk_stmt(
                 }
             }
             // `prefer_let_else`: `let x = match e { Pat(v) -> v; (_ | None | Err(_)) -> <never> }`
-            // Skip if `manual_question_mark` already covers this `match`.
-            if let Pattern::Binding(_, bind_name) = &ast.pattern(*pattern).value
+            // Skip if `manual_question_mark` already covers this `match`, or if `var` binding (which `let ... else` cannot declare).
+            if let Pattern::Binding(bind_storage, bind_name) = &ast.pattern(*pattern).value
+                && !storage.variable
+                && !bind_storage.variable
                 && fallback.is_none()
                 && ctx.may_fire(&registry::PREFER_LET_ELSE)
                 && let Expr::Match {
@@ -259,6 +266,11 @@ pub(super) fn walk_stmt(
                 )
                 .is_none()
             {
+                let eff_mode = if bind_storage.mode != Mode::Plain {
+                    bind_storage.mode
+                } else {
+                    storage.mode
+                };
                 let mut builder = ctx.report(
                     &registry::PREFER_LET_ELSE,
                     spanned.span,
@@ -277,15 +289,21 @@ pub(super) fn walk_stmt(
                     && let Pattern::Constructor(_, Some(pat_args)) = &ast.pattern(a0_pat).value
                     && pat_args.len() == 1
                     && let Some(&arg_pat) = pat_args.first()
-                    && let Pattern::Binding(_, inner_bind) = &ast.pattern(arg_pat).value
+                    && let Pattern::Binding(inner_st, inner_bind) = &ast.pattern(arg_pat).value
                     && inner_bind.value == ret_name
+                    && !inner_st.variable
+                    && (eff_mode == Mode::Plain || inner_st.mode == Mode::Plain)
                 {
                     let pat_span = ast.pattern(a0_pat).span;
                     let rel_start = inner_bind.span.start.saturating_sub(pat_span.start);
                     let rel_end = inner_bind.span.end.saturating_sub(pat_span.start);
                     if rel_end <= pat_txt.len() {
                         let mut rewritten_pat = pat_txt.to_owned();
-                        rewritten_pat.replace_range(rel_start..rel_end, &bind_name.value);
+                        let replacement_bind = match eff_mode.as_str() {
+                            Some(m) => format!("{m} {}", bind_name.value),
+                            None => bind_name.value.clone(),
+                        };
+                        rewritten_pat.replace_range(rel_start..rel_end, &replacement_bind);
                         let else_block = if matches!(ast.expr(a1_body).value, Expr::Block { .. }) {
                             else_txt.trim().to_owned()
                         } else {

@@ -463,3 +463,70 @@ pub(super) fn check_prefer_char_literal(
         delta: None,
     });
 }
+
+pub(super) fn check_prefer_char_literal_match(
+    ctx: &mut LintContext<'_>,
+    env: TypedEnv<'_>,
+    scrutinee: ExprId,
+    arms: &[lang_syntax::syntax::MatchArm],
+    byte_iter_def: Option<lang_hir::DefinitionId>,
+) {
+    let TypedEnv {
+        typed,
+        file_id,
+        ast,
+        ..
+    } = env;
+    let is_byte_iter_path = byte_iter_def.is_some_and(|bdef| {
+        matches!(
+            &ast.expr(scrutinee).value,
+            Expr::Path(p)
+                if typed.hir.resolve(p.span).and_then(|r| r.definition()) == Some(bdef)
+        )
+    });
+    if !is_byte_iter_path && !is_bytes_indexed_expr(typed, ast, scrutinee) {
+        return;
+    }
+    fn check_pat(
+        ctx: &mut LintContext<'_>,
+        file_id: lang_source::span::FileId,
+        ast: &lang_syntax::syntax::Ast,
+        pat_id: lang_syntax::syntax::PatternId,
+    ) {
+        match &ast.pattern(pat_id).value {
+            lang_syntax::syntax::Pattern::Literal(lit) if lit.kind == LiteralKind::Int => {
+                if let Some(ch) = ascii_char_literal(&lit.text) {
+                    let pat_span = ast.pattern(pat_id).span;
+                    let raw = lit.text.as_str();
+                    ctx.report(
+                        &registry::PREFER_CHAR_LITERAL,
+                        pat_span,
+                        format!(
+                            "byte pattern with raw ASCII code `{raw}` can use character literal `{ch}`"
+                        ),
+                    )
+                    .with_help(format!("use `{ch}`"))
+                    .with_fix(Fix {
+                        id: format!("prefer_char_literal:{}:{}", file_id.0, pat_span.start),
+                        title: format!("Replace `{raw}` with `{ch}`"),
+                        safety: FixSafety::Assist,
+                        kind: FixKind::Lint,
+                        is_preferred: true,
+                        is_organize_imports: false,
+                        edits: vec![TextEdit::new(pat_span, ch)],
+                        delta: None,
+                    });
+                }
+            }
+            lang_syntax::syntax::Pattern::Or(items) => {
+                for &p in items {
+                    check_pat(ctx, file_id, ast, p);
+                }
+            }
+            _ => {}
+        }
+    }
+    for arm in arms {
+        arm.for_each_case(&mut |pat, _, _| check_pat(ctx, file_id, ast, pat));
+    }
+}

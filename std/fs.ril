@@ -6,8 +6,7 @@ use std/map
 use std/path
 use std/platform
 use std/prelude::clone
-use std/prim
-use std/prim::(Err, None, Ok, Some, U32)
+use std/prim::(Err, None, Ok, Some, U32, len)
 use std/results
 use std/set
 use std/set::Set
@@ -71,11 +70,7 @@ fn decode_kind(tag: int) -> FileKind {
 
 fn read_dir_host(path: str) @io -> new !<[]DirEntry, str> {
     let raw = read_dir_raw(path)?
-    let mut out: []DirEntry = []
-    recur in(raw) as (name, tag) {
-        Array::push(mut out, DirEntry::(.{ name, kind: decode_kind(tag) }))
-    }
-    Ok(out)
+    Ok([in(raw) as (name, tag) -> DirEntry::(.{ name, kind: decode_kind(tag) })])
 }
 
 fn metadata_host(path: str) @io -> !<Metadata, str> {
@@ -205,8 +200,8 @@ pub fn copy_dir_all(src: str, dst: str) @FileSystem @gc -> !<(), str> {
                 _ -> ()
             }
         }
-        recur (Prim::len(ref subdirs) - 1) as si {
-            if in(si, 0..Prim::len(ref subdirs)) {
+        recur (len(ref subdirs) - 1) as si {
+            if in(si, 0..len(ref subdirs)) {
                 Array::push(mut work, subdirs[si])
                 recur(si - 1)
             }
@@ -241,8 +236,8 @@ pub fn walk(root: str, should_skip_dir: fn(str) @& -> bool) @Read @gc -> new !<[
                 _ -> ()
             }
         }
-        recur (Prim::len(ref subdirs) - 1) as si {
-            if in(si, 0..Prim::len(ref subdirs)) {
+        recur (len(ref subdirs) - 1) as si {
+            if in(si, 0..len(ref subdirs)) {
                 Array::push(mut work, subdirs[si])
                 recur(si - 1)
             }
@@ -324,7 +319,7 @@ fn dir_prefix(norm: str) -> str {
 }
 
 ref fn resolve_mem_links(ref symlinks: [str: str], p: str) -> !<str, str> {
-    recur 0..16 as depth, Path::normalize(p) as cur {
+    recur in(0..16) as _, Path::normalize(p) as cur {
         match symlinks?[cur] {
             None -> return Ok(cur)
             Some(target) -> {
@@ -336,7 +331,7 @@ ref fn resolve_mem_links(ref symlinks: [str: str], p: str) -> !<str, str> {
                         None -> Path::normalize(target)
                     }
                 }
-                recur(depth + 1, next)
+                recur(next)
             }
         }
     }
@@ -468,7 +463,7 @@ where
                 }
                 Ok(Metadata::(.{
                     kind: FileKind::File,
-                    size: Prim::len(data),
+                    size: len(data),
                     readonly: ro,
                     modified_ms: 0,
                 }))

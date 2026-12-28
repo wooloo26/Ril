@@ -181,8 +181,8 @@ fn parse_pattern(pat: bytes) -> !<([]Node, int), str> {
         let ch = pat[pos]
         match ch {
             '(' -> {
-                Array::push(mut alt_stack, cur_alts[0..len(ref cur_alts)])
-                Array::push(mut seq_stack, cur_seq[0..len(ref cur_seq)])
+                Array::push(mut alt_stack, cur_alts[..])
+                Array::push(mut seq_stack, cur_seq[..])
                 cur_alts = []
                 cur_seq = []
                 let next_pos = pos + 1
@@ -192,15 +192,15 @@ fn parse_pattern(pat: bytes) -> !<([]Node, int), str> {
                 recur(next_pos)
             }
             '|' -> {
-                let seq_id = finish_seq(mut nodes, cur_seq[0..len(ref cur_seq)])
+                let seq_id = finish_seq(mut nodes, cur_seq[..])
                 Array::push(mut cur_alts, seq_id)
                 cur_seq = []
                 recur(pos + 1)
             }
             ')' -> {
-                let seq_id = finish_seq(mut nodes, cur_seq[0..len(ref cur_seq)])
+                let seq_id = finish_seq(mut nodes, cur_seq[..])
                 Array::push(mut cur_alts, seq_id)
-                let group_id = finish_alts(mut nodes, cur_alts[0..len(ref cur_alts)])
+                let group_id = finish_alts(mut nodes, cur_alts[..])
                 match (Array::pop(mut alt_stack), Array::pop(mut seq_stack)) {
                     (Some(parent_alts), Some(parent_seq)) -> {
                         cur_alts = []
@@ -264,9 +264,9 @@ fn parse_pattern(pat: bytes) -> !<([]Node, int), str> {
     if len(ref alt_stack) > 0 {
         return Err("unclosed '(' in regex")
     }
-    let last_seq = finish_seq(mut nodes, cur_seq[0..len(ref cur_seq)])
+    let last_seq = finish_seq(mut nodes, cur_seq[..])
     Array::push(mut cur_alts, last_seq)
-    let root = finish_alts(mut nodes, cur_alts[0..len(ref cur_alts)])
+    let root = finish_alts(mut nodes, cur_alts[..])
     Ok(nodes, root)
 where
     mut fn emit_atom(node: Node) &up(mut nodes, mut cur_seq) -> () {
@@ -280,7 +280,7 @@ fn emit_all(nodes: []Node, root: int) -> new []Inst {
     let mut work: []EmitOp = [EmitOp::Visit(root)]
     let max_steps = 4 * len(nodes) + 4
 
-    recur 0..max_steps as step {
+    recur in(0..max_steps) as _ {
         if let Some(op) = Array::pop(mut work) {
             match op {
                 EmitOp::Visit(id) -> emit_visit(id)
@@ -319,7 +319,7 @@ fn emit_all(nodes: []Node, root: int) -> new []Inst {
                     Array::push(mut out, Inst::Split(body_start, end_idx))
                 }
             }
-            recur(step + 1)
+            recur()
         }
     } else {
         ()
@@ -407,14 +407,13 @@ pub fn compile(pattern: str, ignore_case: bool = false) @gc -> !<Regex, str> {
 
 fn matches_class(b: int, neg: bool, ranges: []CharRange, ignore_case: bool) -> bool {
     let c = if ignore_case { lower_ascii(b) } else { b }
-    let hit = recur 0..len(ranges) as i {
-        let r = ranges[i]
+    let hit = recur in(ranges) as r {
         let lo = if ignore_case { lower_ascii(r.lo) } else { r.lo }
         let hi = if ignore_case { lower_ascii(r.hi) } else { r.hi }
         if in(c, lo..=hi) {
             true
         } else {
-            recur(i + 1)
+            recur()
         }
     } else {
         false
@@ -423,12 +422,11 @@ fn matches_class(b: int, neg: bool, ranges: []CharRange, ignore_case: bool) -> b
 }
 
 fn has_match(insts: []Inst, states: []int) -> bool {
-    recur 0..len(states) as i {
-        let pc = states[i]
+    recur in(states) as pc {
         if pc >= 0 && pc < len(insts) && let Inst::Match = insts[pc] {
             return true
         }
-        recur(i + 1)
+        recur()
     } else {
         false
     }
@@ -453,7 +451,7 @@ pub fn is_match(re: Regex, text: str) @gc -> bool {
     } else {
         n
     }
-    recur 0..=max_start as start_pos {
+    recur in(0..=max_start) as start_pos {
         let init_cur: []int = {
             let mut init: []int = []
             add_state(0, start_pos, mut init)
@@ -479,7 +477,7 @@ pub fn is_match(re: Regex, text: str) @gc -> bool {
         if matched {
             return true
         }
-        recur(start_pos + 1)
+        recur()
     } else {
         false
     }

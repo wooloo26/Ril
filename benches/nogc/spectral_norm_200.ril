@@ -14,8 +14,8 @@ fn eval_a(i: 0..200, j: 0..200) -> f64 {
 
 mut fn mul_av(ref v: [200]f64, mut out: [200]f64) -> () {
     recur in(0..200) as i {
-        let sum = recur 0..200 as j, 0.0 as acc {
-            recur(j + 1, acc + eval_a(i, j) * v[j])
+        let sum = recur in(0..200) as j, 0.0 as acc {
+            recur(acc + eval_a(i, j) * v[j])
         } else {
             acc
         }
@@ -25,8 +25,8 @@ mut fn mul_av(ref v: [200]f64, mut out: [200]f64) -> () {
 
 mut fn mul_atv(ref v: [200]f64, mut out: [200]f64) -> () {
     recur in(0..200) as i {
-        let sum = recur 0..200 as j, 0.0 as acc {
-            recur(j + 1, acc + eval_a(j, i) * v[j])
+        let sum = recur in(0..200) as j, 0.0 as acc {
+            recur(acc + eval_a(j, i) * v[j])
         } else {
             acc
         }
@@ -49,8 +49,8 @@ fn main() @io -> () {
     var vbv = 0.0
     var vv = 0.0
     recur in(0..200) as i {
-        vbv = vbv + u[i] * v[i]
-        vv = vv + v[i] * v[i]
+        vbv += u[i] * v[i]
+        vv += v[i] * v[i]
     }
     let ans = Math::sqrt(vbv / vv)
     if !(ans > 1.27422 && ans < 1.27423) {

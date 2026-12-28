@@ -233,11 +233,11 @@ mut fn parse_dotted_key(mut c: Bytes::Cursor) -> new !<[]str, str> {
     let mut parts: []str = []
     Array::push(mut parts, parse_key_part(mut c)?)
     let max_steps = len(c.data) - Bytes::pos(ref c) + 1
-    recur 0..max_steps as step {
+    recur in(0..max_steps) as _ {
         skip_inline_ws(mut c)
         if Bytes::eat_byte(mut c, '.') {
             Array::push(mut parts, parse_key_part(mut c)?)
-            recur(step + 1)
+            recur()
         }
     } else {
         ()
@@ -275,7 +275,7 @@ mut fn parse_scalar(mut c: Bytes::Cursor, pos: int) -> !<Value, str> {
 mut fn parse_value(mut c: Bytes::Cursor) -> !<Value, str> {
     let mut ps = ParseState.{ mut frames: [], mut val_stack: [], mut key_stack: [] }
     let max_steps = 2 * (len(c.data) - Bytes::pos(ref c)) + 4
-    recur 0..max_steps as step, ParseStep::WantValue as state {
+    recur in(0..max_steps) as _, ParseStep::WantValue as state {
         let next = match state {
             ParseStep::WantValue -> step_want_value()?
             ParseStep::AfterValue(val) -> {
@@ -285,7 +285,7 @@ mut fn parse_value(mut c: Bytes::Cursor) -> !<Value, str> {
                 step_after_value(val)?
             }
         }
-        recur(step + 1, next)
+        recur(next)
     }
     Err("unexpected end of TOML value")
 where
@@ -477,7 +477,7 @@ pub fn parse(text: str) @gc -> !<[str: Value], str> {
         let mut children: []ChildEdge = []
         let mut arr_elems: []ArrElemEdge = []
         let max_steps = len(c.data) + 1
-        recur 0..max_steps as step, 0 as current_node {
+        recur in(0..max_steps) as _, 0 as current_node {
             skip_ws_and_comments(mut c)
             if !Bytes::is_eof(ref c) {
                 if Bytes::eat(mut c, bytes"[[") {
@@ -500,7 +500,7 @@ pub fn parse(text: str) @gc -> !<[str: Value], str> {
                     } else {
                         0
                     }
-                    recur(step + 1, next_node)
+                    recur(next_node)
                 }
                 if Bytes::eat_byte(mut c, '[') {
                     let header = parse_dotted_key(mut c)?
@@ -510,7 +510,7 @@ pub fn parse(text: str) @gc -> !<[str: Value], str> {
                     }
                     skip_rest_of_line(mut c)?
                     let next_node = walk_path(0, header, len(header))
-                    recur(step + 1, next_node)
+                    recur(next_node)
                 }
                 let key_parts = parse_dotted_key(mut c)?
                 skip_inline_ws(mut c)
@@ -527,7 +527,7 @@ pub fn parse(text: str) @gc -> !<[str: Value], str> {
                         ScalarEdge::(.{ node: target, key: key_parts[pn - 1], val }),
                     )
                 }
-                recur(step + 1, current_node)
+                recur(current_node)
             }
         } else {
             ()
@@ -538,14 +538,13 @@ pub fn parse(text: str) @gc -> !<[str: Value], str> {
             &up(var node_count, mut children)
             -> int {
             let limit = if count < len(path) { count } else { len(path) }
-            recur 0..limit as i, start as cur {
+            recur in(0..limit) as i, start as cur {
                 let key = path[i]
-                let next_id = recur 0..len(ref children) as j {
-                    let e = children[j]
+                let next_id = recur in(children) as e {
                     if e.parent == cur && e.key == key {
                         e.child
                     } else {
-                        recur(j + 1)
+                        recur()
                     }
                 } else {
                     let cid = node_count
@@ -553,7 +552,7 @@ pub fn parse(text: str) @gc -> !<[str: Value], str> {
                     Array::push(mut children, ChildEdge::(.{ parent: cur, key, child: cid }))
                     cid
                 }
-                recur(i + 1, next_id)
+                recur(next_id)
             } else {
                 cur
             }

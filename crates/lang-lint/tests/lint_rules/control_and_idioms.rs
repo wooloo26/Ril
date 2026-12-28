@@ -970,7 +970,7 @@ fn prefer_recur_in_detects_simple_range_and_container_loops_without_false_positi
         "        Array::push(mut out, 0)\n",
         "        recur(k + 1)\n",
         "    }\n",
-        "    -- 4. Exempt: accumulator slot\n",
+        "    -- 4. Accumulator slot with `else`: NOW suggests `recur in(xs) as elem`\n",
         "    let sum = recur 0..len(xs) as i, 0 as acc {\n",
         "        recur(i + 1, acc + xs[i])\n",
         "    } else {\n",
@@ -988,7 +988,25 @@ fn prefer_recur_in_detects_simple_range_and_container_loops_without_false_positi
         "        }\n",
         "        recur(i + 1)\n",
         "    }\n",
-        "    sum + len(ref out)\n",
+        "    -- 7. Exempt: `where` invariant references cursor `i`\n",
+        "    let cnt = recur 0..len(xs) as i, 0 as acc\n",
+        "    where 0 <= acc && acc <= i {\n",
+        "        let next = if xs[i] > 0 { acc + 1 } else { acc }\n",
+        "        recur(i + 1, next)\n",
+        "    } else {\n",
+        "        acc\n",
+        "    }\n",
+        "    -- 8. Exempt: `else` references cursor `i`\n",
+        "    let end_i = recur 0..len(xs) as i {\n",
+        "        if xs[i] == 99 {\n",
+        "            i\n",
+        "        } else {\n",
+        "            recur(i + 1)\n",
+        "        }\n",
+        "    } else {\n",
+        "        i\n",
+        "    }\n",
+        "    sum + cnt + end_i + len(ref out)\n",
         "}\n",
     );
     let report = run(src, &LintConfig::default())?;
@@ -999,8 +1017,8 @@ fn prefer_recur_in_detects_simple_range_and_container_loops_without_false_positi
         .collect();
     assert_eq!(
         hits.len(),
-        3,
-        "expected exactly 3 prefer_recur_in hits, got: {hits:?}"
+        4,
+        "expected exactly 4 prefer_recur_in hits, got: {hits:?}"
     );
     assert!(
         hits[0].message.contains("recur in(xs) as elem"),
@@ -1016,6 +1034,11 @@ fn prefer_recur_in_detects_simple_range_and_container_loops_without_false_positi
         hits[2].message.contains("recur in(0..n) as _"),
         "unused cursor should suggest wildcard, got: {:?}",
         hits[2]
+    );
+    assert!(
+        hits[3].message.contains("recur in(xs) as elem"),
+        "accumulator loop indexing xs should suggest container form, got: {:?}",
+        hits[3]
     );
     Ok(())
 }
@@ -1273,6 +1296,166 @@ fn redundant_binding_mode_lint_and_autofix() -> Result<(), String> {
     assert!(
         remaining.is_empty(),
         "expected 0 redundant_binding_mode after safe fix, got: {remaining:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn new_idiom_lints_comprehension_slice_iter_alloc_and_compound_assign() -> Result<(), String> {
+    let src = concat!(
+        "type Counter = .{ var n: int }\n",
+        "pub fn demo(xs: []int, mp: [str: int], mut m2: [str: int]) -> int {\n",
+        "    -- 1. prefer_comprehension (array + map)\n",
+        "    let mut doubled: []int = []\n",
+        "    recur in(xs) as x {\n",
+        "        Array::push(mut doubled, x * 2)\n",
+        "    }\n",
+        "    let mut bumped: [str: int] = [:]\n",
+        "    recur in(mp) as (k, v) {\n",
+        "        bumped[k] = v + 1\n",
+        "    }\n",
+        "    -- Exempt: conditional push (filter)\n",
+        "    let mut evens: []int = []\n",
+        "    recur in(xs) as x {\n",
+        "        if x % 2 == 0 {\n",
+        "            Array::push(mut evens, x)\n",
+        "        }\n",
+        "    }\n",
+        "    -- 2. redundant_slice_bounds\n",
+        "    let s_all = xs[0..len(xs)]\n",
+        "    let s_head = if len(xs) >= 1 { xs[0..1] } else { xs }\n",
+        "    let s_tail = if len(xs) >= 1 { xs[1..len(xs)] } else { xs }\n",
+        "    -- 3. redundant_iter_allocation (read-only fires; mutated exempt)\n",
+        "    var total = 0\n",
+        "    let entries = Map::entries(mp)\n",
+        "    recur in(entries) as (k, v) {\n",
+        "        total = total + v\n",
+        "        let _ = len(k)\n",
+        "    }\n",
+        "    let keys = Map::keys(ref m2)\n",
+        "    recur in(keys) as k {\n",
+        "        Map::remove(mut m2, k)\n",
+        "    }\n",
+        "    -- 4. prefer_compound_assign\n",
+        "    let mut c = Counter.{ var n: 1 }\n",
+        "    c.n = c.n + 5\n",
+        "    len(ref doubled) + len(ref bumped) + len(ref evens) + len(s_all) + len(s_head) + len(s_tail) + total + c.n\n",
+        "}\n",
+    );
+    let report = run(src, &LintConfig::default())?;
+    let count = |rule: &str| {
+        report
+            .diagnostics
+            .iter()
+            .filter(|d| d.rule == rule)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        count("prefer_comprehension").len(),
+        2,
+        "expected 2 prefer_comprehension hits, got: {:?}",
+        count("prefer_comprehension")
+    );
+    assert_eq!(
+        count("redundant_slice_bounds").len(),
+        3,
+        "expected 3 redundant_slice_bounds hits, got: {:?}",
+        count("redundant_slice_bounds")
+    );
+    assert_eq!(
+        count("redundant_iter_allocation").len(),
+        1,
+        "expected 1 redundant_iter_allocation hit (mutated m2 exempt), got: {:?}",
+        count("redundant_iter_allocation")
+    );
+    assert_eq!(
+        count("prefer_compound_assign").len(),
+        2,
+        "expected 2 prefer_compound_assign hits (total and c.n), got: {:?}",
+        count("prefer_compound_assign")
+    );
+    let fixed = super::apply_safe_fixes(src, &report);
+    assert!(
+        fixed.contains("xs[..]")
+            && fixed.contains("xs[..1]")
+            && fixed.contains("xs[1..]")
+            && fixed.contains("c.n += 5"),
+        "expected safe fixes applied:\n{fixed}"
+    );
+    Ok(())
+}
+
+#[test]
+fn p2_fixes_prefer_let_else_modes_and_open_state_callback_and_via_recur_in() -> Result<(), String> {
+    let src = concat!(
+        "type Cell = .{ var count: int }\n",
+        "pub fn open_state_only(f: fn(int) &.. -> int) -> int {\n",
+        "    f(1)\n",
+        "}\n",
+        "pub fn let_else_preserves_mut(new opt: ?Cell) -> int {\n",
+        "    let mut c = match opt {\n",
+        "        Some(v) -> v\n",
+        "        None -> return 0\n",
+        "    }\n",
+        "    c.count += 1\n",
+        "    c.count\n",
+        "}\n",
+        "pub fn let_else_skips_var(opt: ?int) -> int {\n",
+        "    var x = match opt {\n",
+        "        Some(v) -> v\n",
+        "        None -> return 0\n",
+        "    }\n",
+        "    x += 1\n",
+        "    x\n",
+        "}\n",
+        "pub ref fn via_iter_suggests_via(ref xs: [via]Cell, f: fn(via Cell) @& -> int) -> int {\n",
+        "    var total = 0\n",
+        "    recur in(0..len(ref xs)) as i {\n",
+        "        total += f(xs[i])\n",
+        "    }\n",
+        "    total\n",
+        "}\n",
+    );
+    let report = run(src, &LintConfig::default())?;
+    let count = |rule: &str| {
+        report
+            .diagnostics
+            .iter()
+            .filter(|d| d.rule == rule)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        count("missing_open_effect_on_callback").len(),
+        1,
+        "expected missing_open_effect_on_callback on `&..` param, got: {:?}",
+        count("missing_open_effect_on_callback")
+    );
+    assert_eq!(
+        count("prefer_let_else").len(),
+        1,
+        "expected prefer_let_else on `let mut` only (skipping `var`), got: {:?}",
+        count("prefer_let_else")
+    );
+    let via_hits = count("prefer_recur_in");
+    assert_eq!(via_hits.len(), 1, "expected 1 prefer_recur_in on via array");
+    assert!(
+        via_hits[0].message.contains("recur in(xs) as via elem"),
+        "expected `via elem` suggestion, got: {:?}",
+        via_hits[0]
+    );
+    let fixed = super::apply_safe_fixes(src, &report);
+    assert!(
+        fixed.contains("let Some(mut c) = opt else { return 0 }"),
+        "prefer_let_else must preserve `mut` mode:\n{fixed}"
+    );
+    let after = run(&fixed, &LintConfig::default())?;
+    assert!(
+        after
+            .diagnostics
+            .iter()
+            .all(|d| d.rule != "prefer_let_else"),
+        "fixed code must compile cleanly and clear prefer_let_else: {:?}",
+        after.diagnostics
     );
     Ok(())
 }

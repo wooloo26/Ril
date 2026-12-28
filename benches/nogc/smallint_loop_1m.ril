@@ -6,12 +6,12 @@
 use std/sys
 
 fn main() @io -> () {
-    let total = recur 0..1000000 as i, 0 as acc
+    let total = recur in(0..1000000) as i, 0 as acc
     where 0 <= acc && acc <= 4000000 {
         let step = (i & 7) - (i & 3)
         let next = acc + step
         if in(next, 0..=4000000) {
-            recur(i + 1, next)
+            recur(next)
         }
         acc
     } else {

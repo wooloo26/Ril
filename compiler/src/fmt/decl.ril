@@ -486,8 +486,7 @@ mut fn print_type_data_def(
     if let TypeNode::Tuple(elems) = ty_val &&
         Tokens::nominal_tuple_is_unwrapped(Fmt::tokens(), payload_start) {
         let mut items: []SpannedDoc = []
-        recur in(0..len(elems)) as idx {
-            let (st, tid) = elems[idx]
+        recur in(elems) as (st, tid) {
             let s = Ty::print_storage(st, true)
             let t = Ty::print_type(tid)
             let doc = Context::concat([s, t])
@@ -603,10 +602,7 @@ fn variant_span(variant: Variant) @Fmt -> Span {
 }
 
 fn is_unit_type(t: TypeId) @Fmt -> bool {
-    match Arena::ty(Fmt::ast(), t).value {
-        TypeNode::Unit -> true
-        _ -> false
-    }
+    Arena::ty(Fmt::ast(), t).value == TypeNode::Unit
 }
 
 fn print_variant(variant: Variant, next_limit: int) @Fmt -> DocId {

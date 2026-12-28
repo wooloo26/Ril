@@ -1881,3 +1881,56 @@ ref fn bad<T>(ref _dummy: [via]T, ref xs: [mut]Cell) -> int {
     }
     total
 }
+
+-- @case in_as_via_record_destructuring_downgrades_non_writable_pass compile-pass
+type Item = .{ id: int, mut cell: Cell }
+ref fn sum_items(ref xs: [via]Item) -> int {
+    var total = 0
+    recur in(xs) as via .{ id, cell } {
+        total += id + cell.count
+    }
+    total
+}
+fn ok() -> int {
+    let mut xs: [mut]Item = [Item.{ id: 1, mut cell: Cell.{ var count: 10 } }]
+    xs[0].cell.count += 2
+    sum_items(ref xs)
+}
+
+-- @case accessor_shorthand_supports_ref_and_via_callbacks_pass compile-pass
+type Holder = .{ mut items: []int }
+type Tagged = .{ var n: int, tags: []int }
+ref fn observe_cell(ref c: Cell, f: fn(ref Cell) -> int) -> int {
+    f(ref c)
+}
+fn ok() -> int {
+    let mut xs: [mut]Cell = [Cell.{ var count: 3 }, Cell.{ var count: 4 }]
+    xs[0].count += 1
+    let counts = Array::map(ref xs, \.count)
+    let mut c = Cell.{ var count: 7 }
+    c.count += 1
+    let v = observe_cell(ref c, \.count)
+    let mut mp: [str: mut Cell] = ["a": Cell.{ var count: 9 }]
+    mp["a"].count += 1
+    let mv = Map::map_values(ref mp, \.count)
+    let imm_holders: []Holder = [Holder.{ mut items: [1, 2] }]
+    let items_list = Array::map(imm_holders, \.items)
+    let mut tagged: [mut]Tagged = [Tagged.{ var n: 1, tags: [10] }]
+    tagged[0].n += 1
+    let tags_list = Array::map(ref tagged, \.tags)
+    len(counts) + v + len(mv) + len(items_list) + len(tags_list)
+}
+
+-- @case accessor_shorthand_rejects_freezing_writable_field_from_mut_array_e0520 compile-fail E0520
+type Holder = .{ mut items: []int }
+fn bad() -> new [][]int {
+    let mut xs: [mut]Holder = [Holder.{ mut items: [1, 2] }]
+    Array::push(mut xs[0].items, 3)
+    Array::map(ref xs, \.items)
+}
+
+-- @case accessor_shorthand_rejects_freezing_writable_field_from_ref_fn_e0535 compile-fail E0535
+type Holder = .{ mut items: []int }
+fn bad() -> fn(ref Holder) -> []int {
+    \.items
+}

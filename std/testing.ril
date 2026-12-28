@@ -5,8 +5,7 @@ use std/array
 use std/diff
 use std/math
 use std/panic
-use std/prim
-use std/prim::(Err, Ok, Some, panic)
+use std/prim::(Err, Ok, Some, len, panic)
 use std/string
 
 -- Marks a private zero-argument runtime function as an executable test case (`meta(Testing::Test)`).
@@ -202,8 +201,8 @@ pub fn collect_checks<@E>(body: fn() @Check @E &.. -> ()) @E @gc -> () {
         }
         body()
     }
-    if Prim::len(ref failures) > 0 {
+    if len(ref failures) > 0 {
         let joined = String::join(ref failures, "\n  - ")
-        panic("multiple check failures ({Prim::len(ref failures)}):\n  - {joined}")
+        panic("multiple check failures ({len(ref failures)}):\n  - {joined}")
     }
 }

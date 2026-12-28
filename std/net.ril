@@ -9,8 +9,7 @@ use std/ctl
 use std/map
 use std/platform
 use std/prelude::clone
-use std/prim
-use std/prim::(Err, I32, Nat, None, Ok, Some, U8, U16, U32, U62, U64)
+use std/prim::(Err, I32, Nat, None, Ok, Some, U8, U16, U32, U62, U64, len)
 use std/string
 use std/sys
 use std/time
@@ -309,7 +308,7 @@ pub mut fn unix_read_into(
     off: U62 = 0,
     count: U62 = 4611686018427387903,
 ) @Unix -> !<U62, Error> {
-    let total = Prim::len(ref dst)
+    let total = len(ref dst)
     if off > total {
         return Err(Error::InvalidInput)
     }
@@ -319,7 +318,7 @@ pub mut fn unix_read_into(
         return Ok(0)
     }
     let chunk = Unix::read(ref stream, want)?
-    let clen = Prim::len(chunk)
+    let clen = len(chunk)
     let copy_n = if clen < want { clen } else { want }
     recur in(0..copy_n) as i {
         dst[off + i] = chunk[i]
@@ -354,7 +353,7 @@ pub mut fn tcp_read_into(
     off: U62 = 0,
     count: U62 = 4611686018427387903,
 ) @Tcp -> !<U62, Error> {
-    let total = Prim::len(ref dst)
+    let total = len(ref dst)
     if off > total {
         return Err(Error::InvalidInput)
     }
@@ -364,7 +363,7 @@ pub mut fn tcp_read_into(
         return Ok(0)
     }
     let chunk = Tcp::read(ref stream, want)?
-    let clen = Prim::len(chunk)
+    let clen = len(chunk)
     let copy_n = if clen < want { clen } else { want }
     recur in(0..copy_n) as i {
         dst[off + i] = chunk[i]
@@ -744,11 +743,11 @@ pub fn sim<T, @E>(
             let res = match s.tcp_accept_queues?[lid] {
                 None -> Err(Error::Closed)
                 Some(existing) -> {
-                    if Prim::len(existing) == 0 {
+                    if len(existing) == 0 {
                         Err(Error::WouldBlock)
                     } else {
                         let first = existing[0]
-                        let rest = existing[1..Prim::len(existing)]
+                        let rest = existing[1..]
                         s.tcp_accept_queues[lid] = rest
                         let (sid, peer_addr) = first
                         Ok(TcpStream::(sid), peer_addr)
@@ -770,7 +769,7 @@ pub fn sim<T, @E>(
                         None -> Err(Error::BrokenPipe)
                         Some(prev) -> {
                             s.tcp_rx[peer_id] = Bytes::concat_all([prev, data])
-                            clamp_u62(Prim::len(data))
+                            clamp_u62(len(data))
                         }
                     }
                 }
@@ -786,9 +785,9 @@ pub fn sim<T, @E>(
             let res = match s.tcp_rx?[sid] {
                 None -> Err(Error::Closed)
                 Some(buf) -> {
-                    let n = Prim::len(buf)
+                    let n = len(buf)
                     let take = if max_bytes < n { max_bytes } else { n }
-                    let chunk = buf[0..take]
+                    let chunk = buf[..take]
                     let rem = buf[take..n]
                     s.tcp_rx[sid] = rem
                     Ok(chunk)
@@ -841,17 +840,17 @@ pub fn sim<T, @E>(
             if config.latency_ms > 0 {
                 Time::sleep_ms(config.latency_ms)
             }
-            s.udp_sent_count = s.udp_sent_count + 1
+            s.udp_sent_count += 1
             let dropped = config.drop_udp_every > 0 && s.udp_sent_count % config.drop_udp_every == 0
             let res = if dropped {
-                clamp_u62(Prim::len(data))
+                clamp_u62(len(data))
             } else {
                 match s.udp_addrs?[sid] {
                     None -> Err(Error::Closed)
                     Some(from_addr) -> {
                         let key = addr_key(addr)
                         match s.udp_by_addr?[key] {
-                            None -> clamp_u62(Prim::len(data))
+                            None -> clamp_u62(len(data))
                             Some(dst_id) -> {
                                 let next_q = {
                                     let mut q = match s.udp_queues?[dst_id] {
@@ -862,7 +861,7 @@ pub fn sim<T, @E>(
                                     q
                                 }
                                 s.udp_queues[dst_id] = next_q
-                                clamp_u62(Prim::len(data))
+                                clamp_u62(len(data))
                             }
                         }
                     }
@@ -879,14 +878,14 @@ pub fn sim<T, @E>(
             let res = match s.udp_queues?[sid] {
                 None -> Err(Error::Closed)
                 Some(existing) -> {
-                    if Prim::len(existing) == 0 {
+                    if len(existing) == 0 {
                         Err(Error::WouldBlock)
                     } else {
                         let pkt = existing[0]
-                        s.udp_queues[sid] = existing[1..Prim::len(existing)]
+                        s.udp_queues[sid] = existing[1..]
                         let d = pkt.data
-                        let take = if max_bytes < Prim::len(d) { max_bytes } else { Prim::len(d) }
-                        Ok(UdpPacket::(.{ data: d[0..take], from: pkt.from }))
+                        let take = if max_bytes < len(d) { max_bytes } else { len(d) }
+                        Ok(UdpPacket::(.{ data: d[..take], from: pkt.from }))
                     }
                 }
             }
@@ -954,11 +953,11 @@ pub fn sim<T, @E>(
             let res = match s.unix_accept_queues?[lid] {
                 None -> Err(Error::Closed)
                 Some(existing) -> {
-                    if Prim::len(existing) == 0 {
+                    if len(existing) == 0 {
                         Err(Error::WouldBlock)
                     } else {
                         let sid = existing[0]
-                        s.unix_accept_queues[lid] = existing[1..Prim::len(existing)]
+                        s.unix_accept_queues[lid] = existing[1..]
                         Ok(UnixStream::(sid))
                     }
                 }
@@ -978,7 +977,7 @@ pub fn sim<T, @E>(
                         None -> Err(Error::BrokenPipe)
                         Some(prev) -> {
                             s.unix_rx[peer_id] = Bytes::concat_all([prev, data])
-                            clamp_u62(Prim::len(data))
+                            clamp_u62(len(data))
                         }
                     }
                 }
@@ -994,9 +993,9 @@ pub fn sim<T, @E>(
             let res = match s.unix_rx?[sid] {
                 None -> Err(Error::Closed)
                 Some(buf) -> {
-                    let n = Prim::len(buf)
+                    let n = len(buf)
                     let take = if max_bytes < n { max_bytes } else { n }
-                    let chunk = buf[0..take]
+                    let chunk = buf[..take]
                     s.unix_rx[sid] = buf[take..n]
                     Ok(chunk)
                 }

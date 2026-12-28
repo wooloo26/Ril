@@ -228,19 +228,14 @@ fn discover_suite_dir(
             if ok { Some(stem) } else { None }
         })
     Array::sort(mut stems)
-    let mut out: []BenchEntry = []
-    recur in(ref stems) as stem {
-        Array::push(
-            mut out,
-            BenchEntry::(.{
-                suite,
-                stem,
-                key: "{suite}/{stem}",
-                path: Path::join(dir, "{stem}.ril"),
-            }),
-        )
-    }
-    Ok(out)
+    Ok(
+        [in(ref stems) as stem -> BenchEntry::(.{
+            suite,
+            stem,
+            key: "{suite}/{stem}",
+            path: Path::join(dir, "{stem}.ril"),
+        })],
+    )
 }
 
 pkg fn discover_benches(

@@ -39,18 +39,18 @@ pub fn empty() -> new Ast {
 -- Returns a detached shallow snapshot of `ast` (copies the 6 node-ID arrays, not node payloads).
 pub ref fn snapshot(ref ast: Ast) -> new Ast {
     Ast::(.{
-        mut exprs: ast._.exprs[0..len(ref ast._.exprs)],
-        mut types: ast._.types[0..len(ref ast._.types)],
-        mut patterns: ast._.patterns[0..len(ref ast._.patterns)],
-        mut statements: ast._.statements[0..len(ref ast._.statements)],
-        mut grouped: ast._.grouped[0..len(ref ast._.grouped)],
-        mut items: ast._.items[0..len(ref ast._.items)],
+        mut exprs: ast._.exprs[..],
+        mut types: ast._.types[..],
+        mut patterns: ast._.patterns[..],
+        mut statements: ast._.statements[..],
+        mut grouped: ast._.grouped[..],
+        mut items: ast._.items[..],
     })
 }
 
 -- Returns a snapshot of the top-level statement IDs in `ast`.
 pub fn items(via ast: Ast) -> new []StmtId {
-    ast._.items[0..len(ref ast._.items)]
+    ast._.items[..]
 }
 
 -- Appends top-level statement IDs to `ast`.
@@ -210,5 +210,5 @@ pub fn slice_parts(
         ) else {
         return (pats, None, [])
     }
-    (pats[0..idx], Some(pats[idx]), pats[(idx + 1)..n])
+    (pats[..idx], Some(pats[idx]), pats[(idx + 1)..n])
 }

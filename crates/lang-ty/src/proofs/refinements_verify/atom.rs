@@ -338,7 +338,9 @@ impl Checker<'_> {
         }
         let mut scratch = env.flow.refinements.dbm.clone();
         let old_atom = if let Some(place) = self.resolve_place(env, left) {
-            Atom::Val(place)
+            let a = Atom::Val(place);
+            self.constrain_atom_from_ty(env.dbm_ctx(), &mut scratch, &a, expected_ty);
+            a
         } else {
             let t = scratch.fresh_temp();
             self.constrain_atom_from_ty(env.dbm_ctx(), &mut scratch, &t, expected_ty);
@@ -357,6 +359,25 @@ impl Checker<'_> {
                         scratch.add_eq(new_atom.clone(), old_atom, delta);
                     }
                 } else if sign_add {
+                    if let Some((hi, bonus)) = scratch.find_diff_eq_sum(&old_atom, &r_atom) {
+                        scratch.add_eq(new_atom.clone(), hi, bonus);
+                    }
+                    scratch.add_lin_le(
+                        &[
+                            (new_atom.clone(), 1),
+                            (old_atom.clone(), -1),
+                            (r_atom.clone(), -1),
+                        ],
+                        0,
+                    );
+                    scratch.add_lin_le(
+                        &[
+                            (new_atom.clone(), -1),
+                            (old_atom.clone(), 1),
+                            (r_atom.clone(), 1),
+                        ],
+                        0,
+                    );
                     if let Some(lb) = scratch.lb(&r_atom)
                         && let Some(neg) = lb.checked_neg()
                     {
@@ -366,6 +387,29 @@ impl Checker<'_> {
                         scratch.add_le(new_atom.clone(), old_atom, ub);
                     }
                 } else {
+                    scratch.add_diff_eq(new_atom.clone(), old_atom.clone(), r_atom.clone(), 0);
+                    scratch.add_lin_le(
+                        &[
+                            (new_atom.clone(), 1),
+                            (old_atom.clone(), -1),
+                            (r_atom.clone(), 1),
+                        ],
+                        0,
+                    );
+                    scratch.add_lin_le(
+                        &[
+                            (new_atom.clone(), -1),
+                            (old_atom.clone(), 1),
+                            (r_atom.clone(), -1),
+                        ],
+                        0,
+                    );
+                    if let Some(du) = scratch.diff_ub(&old_atom, &r_atom) {
+                        scratch.add_le(new_atom.clone(), Atom::Zero, du);
+                    }
+                    if let Some(dl) = scratch.diff_ub(&r_atom, &old_atom) {
+                        scratch.add_le(Atom::Zero, new_atom.clone(), dl);
+                    }
                     if let Some(lb) = scratch.lb(&r_atom)
                         && let Some(neg) = lb.checked_neg()
                     {

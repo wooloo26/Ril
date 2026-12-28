@@ -353,11 +353,11 @@ fn find_byte(raw: bytes, start: int, target: int) -> int {
     if !in(start, 0..n) {
         return -1
     }
-    recur start..n as i {
+    recur in(start..n) as i {
         if raw[i] == target {
             i
         } else {
-            recur(i + 1)
+            recur()
         }
     } else {
         -1

@@ -92,17 +92,17 @@ pub fn is_range_pattern() @Parser -> bool {
     }
     let toks = Parser::tokens()
     let total = len(toks)
-    recur idx0..total as idx, 0 as depth {
+    recur in(idx0..total) as idx, 0 as depth {
         let k = toks[idx].kind
         match k {
             Kind::Eof -> false
             Kind::Newline if depth == 0 -> false
-            Kind::LeftParen | Kind::LeftBracket | Kind::DotLeftBrace -> recur(idx + 1, depth + 1)
+            Kind::LeftParen | Kind::LeftBracket | Kind::DotLeftBrace -> recur(depth + 1)
             Kind::RightParen | Kind::RightBracket | Kind::RightBrace -> {
                 if depth == 0 {
                     false
                 } else {
-                    recur(idx + 1, depth - 1)
+                    recur(depth - 1)
                 }
             }
             Kind::DotDot | Kind::DotDotEq if depth == 0 -> true
@@ -116,7 +116,7 @@ pub fn is_range_pattern() @Parser -> bool {
             | Kind::PipeGt
             | Kind::Colon
             | Kind::LeftBrace if depth == 0 -> false
-            _ -> recur(idx + 1, depth)
+            _ -> recur(depth)
         }
     } else {
         false
@@ -127,19 +127,19 @@ fn skip_angle_group(start: int) @Parser -> int {
     let toks = Parser::tokens()
     let total = len(toks)
     let lo = if start < 0 { 0 } else { start }
-    recur lo..total as idx, 0 as depth {
+    recur in(lo..total) as idx, 0 as depth {
         match toks[idx].kind {
-            Kind::Lt -> recur(idx + 1, depth + 1)
+            Kind::Lt -> recur(depth + 1)
             Kind::Gt -> {
                 let next_d = depth - 1
                 if next_d == 0 {
                     idx + 1
                 } else {
-                    recur(idx + 1, next_d)
+                    recur(next_d)
                 }
             }
             Kind::Eof -> -1
-            _ -> recur(idx + 1, depth)
+            _ -> recur(depth)
         }
     } else {
         -1
@@ -153,7 +153,7 @@ pub fn is_handler_arm() @Parser -> bool {
     }
     let toks = Parser::tokens()
     let start = Parser::pos()
-    recur 0..len(toks) as step, start as idx, false as seen_sep {
+    recur in(0..len(toks)) as _, start as idx, false as seen_sep {
         let Some(tok) = toks?[idx] else {
             return false
         }
@@ -169,7 +169,7 @@ pub fn is_handler_arm() @Parser -> bool {
                     return false
                 }
                 match kind_at(next_idx) {
-                    Some(Kind::ColonColon) -> recur(step + 1, next_idx + 1, true)
+                    Some(Kind::ColonColon) -> recur(next_idx + 1, true)
                     Some(Kind::Eq) -> true
                     _ -> false
                 }
@@ -187,20 +187,20 @@ pub fn paren_followed_by_range() @Parser -> bool {
     let toks = Parser::tokens()
     let start = Parser::pos()
     let total = len(toks)
-    recur start..total as idx, 0 as depth {
+    recur in(start..total) as idx, 0 as depth {
         match toks[idx].kind {
-            Kind::LeftParen -> recur(idx + 1, depth + 1)
+            Kind::LeftParen -> recur(depth + 1)
             Kind::RightParen -> {
                 let next_d = if depth > 0 { depth - 1 } else { 0 }
                 if next_d == 0 {
                     let nk = kind_at(idx + 1)
                     nk == Some(Kind::DotDot) || nk == Some(Kind::DotDotEq)
                 } else {
-                    recur(idx + 1, next_d)
+                    recur(next_d)
                 }
             }
             Kind::Eof -> false
-            _ -> recur(idx + 1, depth)
+            _ -> recur(depth)
         }
     } else {
         false
@@ -248,7 +248,7 @@ pub fn starts_float_range() @Parser -> bool {
     false
 }
 
--- Zero-backtracking lookahead for data-first `in(source) as [ref] pat` generator clauses:
+-- Zero-backtracking lookahead for data-first `in(source) as [ref | via] pat` generator clauses:
 -- `Kw::In`, tight `(`, balanced single argument (no depth-0 `,` except trailing before `)`),
 -- matching `)`, optional newlines, `Kw::As`.
 pub fn at_in_gen_clause() @Parser -> bool {
@@ -263,20 +263,19 @@ pub fn at_in_gen_clause() @Parser -> bool {
     }
     let toks = Parser::tokens()
     let total = len(toks)
-    recur Parser::pos() + 2..total as idx, 0 as depth {
+    recur in(Parser::pos() + 2..total) as idx, 0 as depth {
         let k = toks[idx].kind
         match k {
             Kind::Eof -> false
             Kind::LeftParen | Kind::LeftBracket | Kind::LeftBrace | Kind::DotLeftBrace ->
-                recur(idx + 1, depth + 1)
-            Kind::RightBracket | Kind::RightBrace ->
-                recur(idx + 1, if depth > 0 { depth - 1 } else { 0 })
+                recur(depth + 1)
+            Kind::RightBracket | Kind::RightBrace -> recur(if depth > 0 { depth - 1 } else { 0 })
             Kind::RightParen -> {
                 if depth == 0 {
                     let after = State::skip_newlines_from(idx + 1)
                     kind_at(after) == Some(Kind::Keyword(Kw::As))
                 } else {
-                    recur(idx + 1, depth - 1)
+                    recur(depth - 1)
                 }
             }
             Kind::Comma if depth == 0 -> {
@@ -284,10 +283,10 @@ pub fn at_in_gen_clause() @Parser -> bool {
                 if kind_at(after) != Some(Kind::RightParen) {
                     false
                 } else {
-                    recur(idx + 1, depth)
+                    recur(depth)
                 }
             }
-            _ -> recur(idx + 1, depth)
+            _ -> recur(depth)
         }
     } else {
         false
@@ -376,20 +375,20 @@ fn is_generic_call_after_lt(lt_pos: int) @Parser -> bool {
     if !in(start, 0..total) {
         return false
     }
-    recur start..total as idx, 1 as a_depth {
+    recur in(start..total) as idx, 1 as a_depth {
         match toks[idx].kind {
-            Kind::Lt -> recur(idx + 1, a_depth + 1)
+            Kind::Lt -> recur(a_depth + 1)
             Kind::Gt -> {
                 let next_d = a_depth - 1
                 if next_d == 0 {
                     let nk = kind_at(idx + 1)
                     nk == Some(Kind::LeftParen) || nk == Some(Kind::ColonColon)
                 } else {
-                    recur(idx + 1, next_d)
+                    recur(next_d)
                 }
             }
             Kind::Semi | Kind::RightBrace | Kind::RightParen | Kind::Eof -> false
-            _ -> recur(idx + 1, a_depth)
+            _ -> recur(a_depth)
         }
     } else {
         false
@@ -452,7 +451,7 @@ pkg fn prescan_paren_type(pattern: bool) @Parser -> ParenScan {
     var has_expr_op = false
     var has_type_only = false
     var depth = 0
-    recur first_pos..total as idx {
+    recur in(first_pos..total) as idx {
         let Some(tok) = toks?[idx] else {
             return ParenScan::(.{ has_comma, has_expr_op, has_type_only })
         }
@@ -491,14 +490,14 @@ pkg fn prescan_paren_type(pattern: bool) @Parser -> ParenScan {
                         prev_k == Some(Kind::Bang)
                     if tok.kind == Kind::Lt && tok.tight_left && prev_pascal_or_bang {
                         depth += 1
-                        recur(idx + 1)
+                        recur()
                     }
                     if tok.kind == Kind::Lt && tok.tight_left &&
                         prev_k == Some(Kind::Ident(IdentKind::Value)) &&
                         is_generic_call_after_lt(idx) {
                         has_expr_op = true
                         depth += 1
-                        recur(idx + 1)
+                        recur()
                     }
                     has_expr_op = true
                 }
@@ -530,7 +529,7 @@ pkg fn prescan_paren_type(pattern: bool) @Parser -> ParenScan {
             }
             _ -> ()
         }
-        recur(idx + 1)
+        recur()
     }
     ParenScan::(.{ has_comma, has_expr_op, has_type_only })
 }

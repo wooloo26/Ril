@@ -2,7 +2,7 @@
 -- structural introspection, declaration metadata, and static diagnostics.
 -- Layer 1 of the standard library DAG.
 
-use std/prim::(Nat, Positive, len)
+use std/prim::(Nat, Positive)
 pub use std/prim::(
     AttrSpec,
     AttrTarget,
@@ -183,11 +183,11 @@ pub type FieldKey = \T -> match <T> {
 }
 
 meta fn str_contains(items: []str, needle: str) -> bool {
-    recur 0..len(items) as i {
-        if items[i] == needle {
+    recur in(items) as item {
+        if item == needle {
             true
         } else {
-            recur(i + 1)
+            recur()
         }
     } else {
         false
@@ -281,12 +281,11 @@ pub meta fn has_default<T |> NominalRecordTarget>(
     meta key: str |> KeyOf<T>,
 ) -> bool {
     let fs = fields(target)
-    recur 0..len(fs) as i {
-        let f = fs[i]
+    recur in(fs) as f {
         if f.key == key {
             f.has_default
         } else {
-            recur(i + 1)
+            recur()
         }
     } else {
         false

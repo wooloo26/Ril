@@ -227,7 +227,7 @@ impl<'a> Parser<'a> {
         Lookahead::new(self.tokens, self.pos)
     }
 
-    /// Zero-backtracking lookahead for data-first `in(source) as [ref] pat` generator clauses:
+    /// Zero-backtracking lookahead for data-first `in(source) as [ref | via] pat` generator clauses:
     /// `Kw::In`, tight `(`, balanced single argument (no depth-0 `,` except trailing before `)`),
     /// matching `)`, optional newlines, `Kw::As`.
     pub(in crate::parser) fn at_in_gen_clause(&self) -> bool {
@@ -286,8 +286,8 @@ impl<'a> Parser<'a> {
         false
     }
 
-    /// Parses data-first `in(source) as [ref] pat`.
-    /// When `allow_mode` is `true`, permits optional `ref` (rejecting `mut`/`^mut`/`via` under
+    /// Parses data-first `in(source) as [ref | via] pat`.
+    /// When `allow_mode` is `true`, permits optional `ref` or `via` (rejecting `mut`/`^mut` under
     /// read-only iteration); when `false`, forbids mode modifiers before `pat`.
     pub(in crate::parser) fn parse_in_gen_clause(
         &mut self,

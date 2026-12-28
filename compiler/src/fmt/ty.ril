@@ -612,10 +612,7 @@ fn print_nominal_pattern(outer: ?Name, payload: TypeId) @Fmt -> DocId {
         None -> Array::push(mut parts, Context::text("_"))
     }
     Array::push(mut parts, Context::text("::("))
-    let is_unit = match Arena::ty(Fmt::ast(), payload).value {
-        TypeNode::Unit -> true
-        _ -> false
-    }
+    let is_unit = Arena::ty(Fmt::ast(), payload).value == TypeNode::Unit
     if !is_unit {
         Array::push(mut parts, print_type(payload))
     }

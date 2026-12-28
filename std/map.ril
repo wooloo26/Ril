@@ -49,11 +49,7 @@ pub ref fn from_entries<K, V>(ref pairs: [](K, V)) @gc -> new [K: V] {
 
 -- Returns a new map with the same keys and each value transformed by `f`.
 pub ref fn map_values<K, V, U>(ref map: [K: via V], f: fn(via V) @& -> U) @gc -> new [K: U] {
-    let mut out: [K: U] = [:]
-    recur in(map) as (k, via v) {
-        out[k] = f(v)
-    }
-    out
+    [in(map) as (k, via v) -> k: f(v)]
 }
 
 -- Returns a new map formed by transforming each `(key, value)` entry with `f` (later duplicate keys overwrite earlier ones).
@@ -81,10 +77,7 @@ pub ref fn filter<K, V>(ref map: [K: V], pred: fn(K, V) @& -> bool) @gc -> new [
 
 -- Returns a new map combining `base` and `overrides`, with `overrides` taking precedence on shared keys.
 pub ref fn merge<K, V>(ref base: [K: V], ref overrides: [K: V]) @gc -> new [K: V] {
-    let mut out: [K: V] = [:]
-    recur in(base) as (k, v) {
-        out[k] = v
-    }
+    let mut out: [K: V] = [in(base) as (k, v) -> k: v]
     recur in(overrides) as (k, v) {
         out[k] = v
     }

@@ -13,6 +13,7 @@ struct RecurLoopSpec<'a> {
     state_inits: &'a [&'a lang_syntax::syntax::RecurInit],
     slot_infos: &'a [RecurSlotAccess],
     iter_inits: &'a [IterInitInfo],
+    prior_holds: usize,
     body: ExprId,
     exit: Option<ExprId>,
     span: Span,
@@ -912,6 +913,7 @@ impl Analyzer<'_> {
                                 state_inits: &state_inits,
                                 slot_infos: &slot_infos,
                                 iter_inits: &iter_inits,
+                                prior_holds,
                                 body,
                                 exit,
                                 span,
@@ -944,6 +946,7 @@ impl Analyzer<'_> {
                         state_inits: &state_inits,
                         slot_infos: &slot_infos,
                         iter_inits: &iter_inits,
+                        prior_holds,
                         body,
                         exit,
                         span,
@@ -963,6 +966,7 @@ impl Analyzer<'_> {
                 state_inits: &state_inits,
                 slot_infos: &slot_infos,
                 iter_inits: &iter_inits,
+                prior_holds,
                 body,
                 exit,
                 span,
@@ -987,6 +991,7 @@ impl Analyzer<'_> {
             state_inits,
             slot_infos,
             iter_inits,
+            prior_holds,
             body,
             exit,
             span,
@@ -1190,6 +1195,9 @@ impl Analyzer<'_> {
 
             if has_auto_exit {
                 let mut guard_exit_ledger = (*head).clone();
+                // The `else` block runs only after `recur in(...)` has exhausted all elements,
+                // so this loop's `HoldKind::Iteration` holds are released before evaluating it.
+                guard_exit_ledger.holds.truncate(prior_holds);
                 let guard_exit_val = if let Some(exit_expr) = exit {
                     let mut exit_ctx = Box::new(ctx.clone());
                     exit_ctx.scope = ast.expr(exit_expr).span;

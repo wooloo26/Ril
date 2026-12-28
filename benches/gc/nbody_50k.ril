@@ -77,9 +77,8 @@ fn make_bodies() -> new [mut]Body {
             mass: 0.0000515138902046611451 * sm,
         },
     ]
-    let (px, py, pz) = recur 0..len(ref bodies) as i, 0.0 as px, 0.0 as py, 0.0 as pz {
-        let ref b = bodies[i]
-        recur(i + 1, px + b.vx * b.mass, py + b.vy * b.mass, pz + b.vz * b.mass)
+    let (px, py, pz) = recur in(bodies) as ref b, 0.0 as px, 0.0 as py, 0.0 as pz {
+        recur(px + b.vx * b.mass, py + b.vy * b.mass, pz + b.vz * b.mass)
     } else {
         (px, py, pz)
     }
@@ -118,20 +117,20 @@ mut fn advance(mut bodies: [mut]Body, dt: f64) -> () {
 
 ref fn energy(ref bodies: [mut]Body) -> f64 {
     let n = len(ref bodies)
-    recur 0..n as i, 0.0 as e {
+    recur in(0..n) as i, 0.0 as e {
         let ref bi = bodies[i]
         let ke = 0.5 * bi.mass * (bi.vx * bi.vx + bi.vy * bi.vy + bi.vz * bi.vz)
-        let pe = recur (i + 1)..n as j, 0.0 as p {
+        let pe = recur in((i + 1)..n) as j, 0.0 as p {
             let ref bj = bodies[j]
             let dx = bi.x - bj.x
             let dy = bi.y - bj.y
             let dz = bi.z - bj.z
             let dist = Math::sqrt(dx * dx + dy * dy + dz * dz)
-            recur(j + 1, p + (bi.mass * bj.mass) / dist)
+            recur(p + (bi.mass * bj.mass) / dist)
         } else {
             p
         }
-        recur(i + 1, e + ke - pe)
+        recur(e + ke - pe)
     } else {
         e
     }

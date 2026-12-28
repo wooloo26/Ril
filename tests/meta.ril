@@ -1392,7 +1392,7 @@ fn main() -> () {
     let idx: Indexed = .{ in(0..3) as i -> ("f{i}"): i * 10 }
     assert(idx.f0 == 0 && idx.f1 == 10 && idx.f2 == 20)
     let u = User.{ var id: 7, name: "ada" }
-    let r: Renamed<User> = .{ in(Meta::fields(<User>)) as f -> ("raw_{f.key}"): u.[f.key] }
+    let r: Renamed<User> = .{ in(Meta::fields(<User>)) as f -> f.slot ("raw_{f.key}"): u.[f.key] }
     assert(r.raw_id == 7 && r.raw_name == "ada")
 }
 

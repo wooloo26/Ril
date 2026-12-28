@@ -646,12 +646,15 @@ fn walk_stmt(
             if let Some(fb) = fallback {
                 walk_expr(ctx, env, *fb, referenced_defs, outer_live);
             }
-            // Check unused local bindings (plain `let` / `let ref` only; `var`/`mut`/`^mut` are E0527)
+            // Check unused local bindings (plain `let` / `let ref` / `let via`; `var`/`mut`/`^mut` are E0527)
             // and `shadowed_live_binding` when inner block shadows an outer live binding.
             let is_plain_or_ref =
-                !storage.variable && matches!(storage.mode, Mode::Plain | Mode::Ref);
-            let is_live =
-                storage.variable || matches!(storage.mode, Mode::Mut | Mode::Shared | Mode::Ref);
+                !storage.variable && matches!(storage.mode, Mode::Plain | Mode::Ref | Mode::Via);
+            let is_live = storage.variable
+                || matches!(
+                    storage.mode,
+                    Mode::Mut | Mode::Shared | Mode::Ref | Mode::Via
+                );
             check_pattern_binders(
                 ctx,
                 env,
@@ -709,7 +712,7 @@ fn check_pattern_binders(
         Pattern::Binding(st, name) => {
             let live = outer_is_live
                 || st.variable
-                || matches!(st.mode, Mode::Mut | Mode::Shared | Mode::Ref);
+                || matches!(st.mode, Mode::Mut | Mode::Shared | Mode::Ref | Mode::Via);
             if let Some(&prev_span) = outer_live.get(&name.value)
                 && prev_span != name.span
                 && ctx.may_fire(&registry::SHADOWED_LIVE_BINDING)
@@ -724,8 +727,9 @@ fn check_pattern_binders(
             if live {
                 outer_live.insert(name.value.clone(), name.span);
             }
-            let local_plain_or_ref =
-                check_unused && !st.variable && matches!(st.mode, Mode::Plain | Mode::Ref);
+            let local_plain_or_ref = check_unused
+                && !st.variable
+                && matches!(st.mode, Mode::Plain | Mode::Ref | Mode::Via);
             if local_plain_or_ref
                 && !name.value.starts_with('_')
                 && ctx.may_fire(&registry::UNUSED_BINDING)
@@ -820,7 +824,10 @@ fn check_pattern_binders(
                 } else {
                     let live = outer_is_live
                         || f.storage.variable
-                        || matches!(f.storage.mode, Mode::Mut | Mode::Shared | Mode::Ref);
+                        || matches!(
+                            f.storage.mode,
+                            Mode::Mut | Mode::Shared | Mode::Ref | Mode::Via
+                        );
                     if let Some(&prev_span) = outer_live.get(&f.name.value)
                         && prev_span != f.name.span
                         && ctx.may_fire(&registry::SHADOWED_LIVE_BINDING)
@@ -837,7 +844,7 @@ fn check_pattern_binders(
                     }
                     let local_plain_or_ref = check_unused
                         && !f.storage.variable
-                        && matches!(f.storage.mode, Mode::Plain | Mode::Ref);
+                        && matches!(f.storage.mode, Mode::Plain | Mode::Ref | Mode::Via);
                     if local_plain_or_ref
                         && !f.name.value.starts_with('_')
                         && ctx.may_fire(&registry::UNUSED_BINDING)
@@ -921,12 +928,13 @@ fn walk_expr(
                         ..
                     } => {
                         walk_expr(ctx, env, *value, referenced_defs, &yes_live);
-                        let is_live = matches!(mode, Mode::Mut | Mode::Shared | Mode::Ref);
+                        let is_live =
+                            matches!(mode, Mode::Mut | Mode::Shared | Mode::Ref | Mode::Via);
                         check_pattern_binders(
                             ctx,
                             env,
                             *pattern,
-                            !is_live,
+                            !matches!(mode, Mode::Mut | Mode::Shared),
                             is_live,
                             referenced_defs,
                             &mut yes_live,
@@ -963,12 +971,13 @@ fn walk_expr(
             }
             let mut body_live = exit_live.clone();
             for init in inits.iter().filter(|i| i.is_iter) {
+                let iter_live = matches!(init.mode, Mode::Ref | Mode::Via);
                 check_pattern_binders(
                     ctx,
                     env,
                     init.pattern,
                     true,
-                    false,
+                    iter_live,
                     referenced_defs,
                     &mut body_live,
                 );
@@ -1066,13 +1075,13 @@ fn walk_expr(
                                             walk_expr(ctx, env, *value, referenced_defs, &arm_live);
                                             let is_live = matches!(
                                                 mode,
-                                                Mode::Mut | Mode::Shared | Mode::Ref
+                                                Mode::Mut | Mode::Shared | Mode::Ref | Mode::Via
                                             );
                                             check_pattern_binders(
                                                 ctx,
                                                 env,
                                                 *pattern,
-                                                !is_live,
+                                                !matches!(mode, Mode::Mut | Mode::Shared),
                                                 is_live,
                                                 referenced_defs,
                                                 &mut arm_live,
@@ -1118,13 +1127,15 @@ fn walk_expr(
                                         ..
                                     } => {
                                         walk_expr(ctx, env, *value, referenced_defs, &yes_live);
-                                        let is_live =
-                                            matches!(mode, Mode::Mut | Mode::Shared | Mode::Ref);
+                                        let is_live = matches!(
+                                            mode,
+                                            Mode::Mut | Mode::Shared | Mode::Ref | Mode::Via
+                                        );
                                         check_pattern_binders(
                                             ctx,
                                             env,
                                             *pattern,
-                                            !is_live,
+                                            !matches!(mode, Mode::Mut | Mode::Shared),
                                             is_live,
                                             referenced_defs,
                                             &mut yes_live,
