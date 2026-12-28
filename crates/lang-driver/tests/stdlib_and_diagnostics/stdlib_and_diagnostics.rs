@@ -7,14 +7,14 @@ use super::run_aot;
 #[test]
 fn self_hosted_stdlib_combinators_execute_under_gc_stress() -> Result<(), String> {
     let source = r#"
-use std/testing::assert
+use std/test::assert
         use std/io
         fn main() @io -> () {
             with Io::host()
-            assert(Numeric::abs(-42) == 42)
-            assert(Numeric::min(42, 6) == 6)
-            assert(Numeric::max(42, 6) == 42)
-            assert(Numeric::clamp(43, 0, 40) == 40)
+            assert(Int::abs(-42) == 42)
+            assert(Int::min(42, 6) == 6)
+            assert(Int::max(42, 6) == 42)
+            assert(Int::clamp(43, 0, 40) == 40)
 
             let xs = [10, 20, 30, 40]
             assert(xs?[2] == Some(30))
@@ -82,7 +82,7 @@ fn private_stdlib_intrinsics_are_hidden_and_array_get_is_removed() {
 #[test]
 fn top_level_monomorphization_projects_out_unrelated_caller_type_params() -> Result<(), String> {
     let source = r#"
-use std/testing::assert
+use std/test::assert
         use std/io
         fn helper(x: int) -> int { x + 1 }
         fn identity<U>(x: U) -> U { x }
@@ -178,12 +178,11 @@ fn access_diagnostics_attach_secondary_labels_and_help() -> Result<(), String> {
 #[test]
 fn prelude_real_sums_platform_math_and_removed_aliases() -> Result<(), String> {
     let source = r#"
-use std/testing::assert
+use std/test::assert
         use std/io
         use std/bytes
         use std/math
-        use std/panic
-        use std/platform
+                use std/platform
 
         fn check_set_sig(s: Set<int>) -> int { len(s) }
 
@@ -202,19 +201,19 @@ use std/testing::assert
             let caught = Panic::recover(\-> { panic("oops"); 1 })
             match caught {
                 Result::Ok(_) -> panic("expected panic")
-                Result::Err(Panic::Error::Panicked(info)) -> assert(Panic::message(info) == "oops")
+                Result::Err((info)) -> assert(Panic::message(info) == "oops")
             }
 
             assert(len(Platform::OS) > 0)
             assert(len(Platform::ARCH) > 0)
             assert(Platform::HAS_OPENAT || !Platform::HAS_OPENAT)
 
-            assert(Numeric::abs(-9) == 9)
-            assert(Math::abs(-2.5) == 2.5)
-            assert(Numeric::min(3, 7) == 3 && Math::min(3.0, 7.0) == 3.0)
-            assert(Numeric::max(3, 7) == 7 && Math::max(3.0, 7.0) == 7.0)
-            assert(Numeric::clamp(15, 0, 10) == 10 && Math::clamp(15.0, 0.0, 10.0) == 10.0)
-            assert(Math::PI > 3.14 && Math::EULER > 2.71)
+            assert(Int::abs(-9) == 9)
+            assert(Float::abs(-2.5) == 2.5)
+            assert(Int::min(3, 7) == 3 && Float::min(3.0, 7.0) == 3.0)
+            assert(Int::max(3, 7) == 7 && Float::max(3.0, 7.0) == 7.0)
+            assert(Int::clamp(15, 0, 10) == 10 && Float::clamp(15.0, 0.0, 10.0) == 10.0)
+            assert(Math::PI > 3.14 && Math::E > 2.71)
             assert(len(String::encode_utf8("ab")) == 2)
             let _ = check_set_sig
             Io::println("wave-a-ok")
@@ -224,7 +223,7 @@ use std/testing::assert
     run_aot(source, "wave-a-ok\n")?;
 
     for bad in [
-        "fn main() -> () { let _ = Numeric::to_int(1.0) }\n",
+        "fn main() -> () { let _ = Float::to_int(1.0) }\n",
         "fn main() -> () { let _ = String::from_bytes(bytes\"a\") }\n",
         "fn main() -> () { let _ = Bytes::from_str(\"a\") }\n",
     ] {
@@ -247,7 +246,7 @@ use std/testing::assert
 #[test]
 fn wave_b_stdlib_primitives_set_sort_first_class_and_named_args() -> Result<(), String> {
     let source = r#"
-use std/testing::assert
+use std/test::assert
         use std/io
         fn sub_named(left: int, right: int) -> int { left - right }
 
@@ -311,14 +310,14 @@ use std/testing::assert
             let joined = String::join(separator: "-", parts: parts)
             assert(joined == "alpha-beta-gamma")
 
-            let f_to_f64: fn(int) -> f64 = Numeric::to_float<f64>
+            let f_to_f64: fn(int) -> f64 = Int::to_float<f64>
             let floats = Array::map([1, 2, 3], f_to_f64)
             assert(floats == [1.0, 2.0, 3.0])
 
             -- BigInt to_float overflow returns +-infinity rather than panicking
             let huge = 1 << 2000
-            let inf = Numeric::to_float<f64>(huge)
-            assert(inf > 1.0e300 && Numeric::to_int_trunc(inf) == None)
+            let inf = Int::to_float<f64>(huge)
+            assert(inf > 1.0e300 && Float::to_int_truncating(inf) == None)
 
             let f_sub: fn(left: int, right: int) -> int = sub_named
             assert(f_sub(right: 3, left: 10) == 7)
@@ -328,7 +327,7 @@ use std/testing::assert
     "#;
     run_aot(source, "wave-b-ok\n")?;
 
-    // Unified len() rejects non-LenTarget values and module-specific len() is not exported.
+    // Unified len() rejects non-HasLen values and module-specific len() is not exported.
     for (src, code) in [
         (
             "fn main() -> () { let _ = Map::contains([\"a\": 1], \"a\") }\n",

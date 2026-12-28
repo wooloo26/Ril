@@ -168,7 +168,7 @@ crate::__define_runtime_functions! {
                     .then(|| s.parse::<f64>().ok().filter(|v| v.is_finite()))
                     .flatten()
             }
-            _ => return rt.checked(Err("Numeric::parse_f64 requires str")),
+            _ => return rt.checked(Err("Float::parse requires str")),
         };
         let item = parsed.map(|v| rt.gc.alloc_f64(v.to_bits()));
         text::option(&mut rt.gc, item)
@@ -180,21 +180,45 @@ crate::__define_runtime_functions! {
                     .then(|| s.parse::<f32>().ok().filter(|v| v.is_finite()))
                     .flatten()
             }
-            _ => return rt.checked(Err("Numeric::parse_f32 requires str")),
+            _ => return rt.checked(Err("Float::parse requires str")),
         };
         let item = parsed.map(Value::from_f32);
         text::option(&mut rt.gc, item)
     }
+    fn lrt_parse_f64_raw(rt, value: Value) -> f64 {
+        match borrow_str(rt, value) {
+            Some(s) => (!s.is_empty() && !s.as_bytes().iter().any(u8::is_ascii_whitespace))
+                .then(|| s.parse::<f64>().ok().filter(|v| v.is_finite()))
+                .flatten()
+                .unwrap_or(f64::NAN),
+            None => {
+                rt.raise("Float::parse requires str");
+                f64::NAN
+            }
+        }
+    }
+    fn lrt_parse_f32_raw(rt, text: Value) -> f32 {
+        match borrow_str(rt, text) {
+            Some(s) => (!s.is_empty() && !s.as_bytes().iter().any(u8::is_ascii_whitespace))
+                .then(|| s.parse::<f32>().ok().filter(|v| v.is_finite()))
+                .flatten()
+                .unwrap_or(f32::NAN),
+            None => {
+                rt.raise("Float::parse requires str");
+                f32::NAN
+            }
+        }
+    }
     fn lrt_parse_int_radix(rt, text: Value, radix: Value) -> Value {
         let Some(r) = rt.gc.integer(radix).and_then(|v| v.to_u32()) else {
-            return rt.checked(Err("Numeric::parse_int_radix invalid radix"));
+            return rt.checked(Err("Int::parse invalid radix"));
         };
         if !(2..=36).contains(&r) {
-            return rt.checked(Err("Numeric::parse_int_radix radix out of range"));
+            return rt.checked(Err("Int::parse radix out of range"));
         }
         let parsed = match borrow_str(rt, text) {
             Some(s) => parse_int_radix_str(s, r),
-            None => return rt.checked(Err("Numeric::parse_int_radix requires str")),
+            None => return rt.checked(Err("Int::parse requires str")),
         };
         let item = parsed.map(|num| match num {
             ParsedInt::Small(n) => rt.gc.int_i64(n),
@@ -204,17 +228,17 @@ crate::__define_runtime_functions! {
     }
     fn lrt_format_int_radix(rt, value: Value, radix: Value) -> Value {
         let Some(r) = rt.gc.integer(radix).and_then(|v| v.to_u32()) else {
-            return rt.checked(Err("Numeric::format_int_radix invalid radix"));
+            return rt.checked(Err("Int::format invalid radix"));
         };
         if !(2..=36).contains(&r) {
-            return rt.checked(Err("Numeric::format_int_radix radix out of range"));
+            return rt.checked(Err("Int::format radix out of range"));
         }
         let formatted = if let Some(n) = value.small_int() {
             format_i64_radix(n, r)
         } else if let Some(ObjRef::Int(big)) = rt.gc.object(value) {
             big.to_str_radix(r)
         } else {
-            return rt.checked(Err("Numeric::format_int_radix requires int"));
+            return rt.checked(Err("Int::format requires int"));
         };
         rt.gc.alloc(Object::Str(RtStr::new(formatted)))
     }
@@ -326,7 +350,7 @@ crate::__define_runtime_functions! {
         let mut out = String::with_capacity(total_len);
         for &item in items {
             if let Some(ObjRef::Str(s)) = rt.gc.object(item) {
-                out.push_str(s);
+                out.push_str(s.as_str());
             }
         }
         rt.gc.alloc(Object::Str(RtStr::new(out)))
@@ -383,6 +407,36 @@ crate::__define_runtime_functions! {
         };
         let item = found.map(|idx| rt.gc.int_i64(idx as i64));
         text::option(&mut rt.gc, item)
+    }
+    fn lrt_str_index_of_raw(rt, value: Value, needle: Value) -> Value {
+        let found = match (rt.gc.object(value), borrow_str(rt, needle)) {
+            (Some(ObjRef::Str(text)), Some(needle)) => text.as_str().find(needle).map(|byte_idx| {
+                if text.is_ascii() {
+                    byte_idx
+                } else {
+                    text.as_str()
+                        .get(..byte_idx)
+                        .map_or(0, |prefix| prefix.chars().count())
+                }
+            }),
+            _ => return rt.checked(Err("expected str")),
+        };
+        rt.gc.int_i64(found.map_or(-1, |idx| idx as i64))
+    }
+    fn lrt_str_last_index_of_raw(rt, value: Value, needle: Value) -> Value {
+        let found = match (rt.gc.object(value), borrow_str(rt, needle)) {
+            (Some(ObjRef::Str(text)), Some(needle)) => text.as_str().rfind(needle).map(|byte_idx| {
+                if text.is_ascii() {
+                    byte_idx
+                } else {
+                    text.as_str()
+                        .get(..byte_idx)
+                        .map_or(0, |prefix| prefix.chars().count())
+                }
+            }),
+            _ => return rt.checked(Err("expected str")),
+        };
+        rt.gc.int_i64(found.map_or(-1, |idx| idx as i64))
     }
     fn lrt_str_trim(rt, value: Value) -> Value {
         let trimmed = match borrow_str(rt, value) {
@@ -471,7 +525,7 @@ crate::__define_runtime_functions! {
                 out.push_str(sep_str);
             }
             if let Some(ObjRef::Str(s)) = rt.gc.object(item) {
-                out.push_str(s);
+                out.push_str(s.as_str());
             }
         }
         rt.gc.alloc(Object::Str(RtStr::new(out)))

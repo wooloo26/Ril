@@ -462,14 +462,14 @@ fn redundant_checked_access_and_fallback_use_proved_checked_ops_without_duplicat
 #[test]
 fn set_len_via_to_array_flags_and_preserves_callee_and_mode() -> Result<(), String> {
     let src = concat!(
-        "use std/prim\n",
+        "use std/core\n",
         "use std/set\n",
         "use std/set::Set\n",
         "pub fn check(s: Set<int>) -> (int, int, int) {\n",
         "    let mut ms: Set<int> = Set::empty<int>()\n",
         "    Set::insert(mut ms, 1)\n",
         "    let a = len(Set::to_array(s))\n",
-        "    let b = Prim::len(Set::to_array(ref ms))\n",
+        "    let b = Core::len(Set::to_array(ref ms))\n",
         "    let c = len(s)\n",
         "    (a, b, c)\n",
         "}\n",
@@ -495,7 +495,7 @@ fn set_len_via_to_array_flags_and_preserves_callee_and_mode() -> Result<(), Stri
                 .map(|e| e.replacement.clone())
         })
         .collect();
-    assert_eq!(repls, vec!["len(s)", "Prim::len(ref ms)"]);
+    assert_eq!(repls, vec!["len(s)", "Core::len(ref ms)"]);
     Ok(())
 }
 
@@ -677,11 +677,11 @@ fn redundant_prelude_import_and_safe_fix_boundaries() -> Result<(), String> {
         "use std/array\n",
         "use std/string -- keep trailing comment\n",
         "use std/set::Set\n",
-        "use std/prim\n",
+        "use std/core\n",
         "use std/array::(push)\n",
         "use std/math as MathMod\n",
         "pub use std/bytes\n",
-        "pkg use std/options\n",
+        "pkg use std/option\n",
         "\n",
         "sub Inner {\n",
         "    use std/map\n",
@@ -690,7 +690,7 @@ fn redundant_prelude_import_and_safe_fix_boundaries() -> Result<(), String> {
         "\n",
         "pub mut fn demo(mut xs: []int, s: Set<int>) -> int {\n",
         "    push(mut xs, 1)\n",
-        "    let _ = MathMod::floor(1.5)\n",
+        "    let _ = MathMod::sqrt(4.0)\n",
         "    let _ = Inner::keys_of([\"a\": 1])\n",
         "    let _ = String::trim(\"hi\")\n",
         "    len(ref xs) + len(s)\n",

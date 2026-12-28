@@ -41,7 +41,9 @@ pub(crate) fn is_pure_tag_sum_def(
         if decl.kind == TypeKind::Alias
             && let TypeDefinition::Data(ty_id) = &decl.definition
             && let Type::Named(path) = &ast.ty(*ty_id).value
-            && let Some(lang_hir::Resolution::Definition(target_id)) = hir.resolve(path.span)
+            && let Some(target_id) = hir
+                .resolve(path.span)
+                .and_then(lang_hir::Resolution::definition)
         {
             if !active.insert(id) {
                 return false;
@@ -71,7 +73,9 @@ pub(crate) fn is_pure_tag_sum_def(
                 let Type::Named(path) = &ast.ty(*ty_id).value else {
                     return false;
                 };
-                let Some(lang_hir::Resolution::Definition(target_id)) = hir.resolve(path.span)
+                let Some(target_id) = hir
+                    .resolve(path.span)
+                    .and_then(lang_hir::Resolution::definition)
                 else {
                     return false;
                 };

@@ -1,0 +1,287 @@
+-- Test metadata attributes, assertions, panic checks, and soft-check collection.
+
+use std/array
+use std/core::(Err, Ok, Panic, Some, len, panic)
+use std/float
+use std/string
+
+-- Marks a private zero-argument runtime function as an executable test case.
+pub type Case
+
+-- Overrides the display name of a test.
+pub type Name(str)
+
+-- Marks a test as skipped with an optional reason.
+pub type Skip(str)
+
+-- Expects a test to panic with an optional required substring.
+pub type ShouldPanic(str)
+
+-- Attaches a filterable tag to a test or enclosing `sub`.
+pub type Tag(str)
+
+-- Runs the test under GC stress testing.
+pub type GcStress
+
+-- Sets a custom per-test timeout in milliseconds.
+pub type TimeoutMs(int)
+
+-- Constructs a `Test::Name` metadata attribute.
+pub meta fn name(label: str) -> Name {
+    Name::(label)
+}
+
+-- Constructs a `Test::Skip` metadata attribute.
+pub meta fn skip(reason: str = "") -> Skip {
+    Skip::(reason)
+}
+
+-- Constructs a `Test::ShouldPanic` metadata attribute.
+pub meta fn should_panic(expected: str = "") -> ShouldPanic {
+    ShouldPanic::(expected)
+}
+
+-- Constructs a `Test::Tag` metadata attribute.
+pub meta fn tag(label: str) -> Tag {
+    Tag::(label)
+}
+
+-- Constructs a `Test::TimeoutMs` metadata attribute.
+pub meta fn timeout_ms(ms: int) -> TimeoutMs {
+    TimeoutMs::(ms)
+}
+
+-- Unconditionally fails the current test with `message`.
+pub fn fail(message: str) -> never {
+    panic(message)
+}
+
+-- Fails the current test with `message` when `condition` is `false`.
+pub fn assert(condition: bool, message: str = "Test::assert failed") -> () where -> condition {
+    if !condition {
+        panic(message)
+    }
+}
+
+-- Unwraps `Some(value)`, failing the current test on `None`.
+pub fn expect_some<T>(via opt: ?T, message: str = "Test::expect_some failed: got None")
+    -> via(opt) T {
+    opt ?? panic(message)
+}
+
+fn fail_header(op: str, message: str) -> str {
+    if message == "" { "Test::{op} failed" } else { "Test::{op} failed ({message})" }
+}
+
+fn unified_diff(expected: str, actual: str) -> str {
+    let left = String::lines(expected)
+    let right = String::lines(actual)
+    let n = len(left)
+    let m = len(right)
+    let mut b = String::Builder::create()
+    String::Builder::push_line(mut b, "--- expected")
+    String::Builder::push_line(mut b, "+++ actual")
+    if n == 0 || m == 0 || n * m > 250000 {
+        recur in(left) as l {
+            String::Builder::push_line(mut b, "-{l}")
+        }
+        recur in(right) as r {
+            String::Builder::push_line(mut b, "+{r}")
+        }
+        return String::Builder::finish(ref b)
+    }
+    let stride = m + 1
+    let total = (n + 1) * stride
+    let mut dp: []int = Array::repeat(0, total)
+    recur in(0..n) as ri {
+        let i = n - 1 - ri
+        let row_off = i * stride
+        let next_off = (i + 1) * stride
+        let left_line = left[i]
+        recur in(0..m) as rj {
+            let j = m - 1 - rj
+            let idx = row_off + j
+            let diag = next_off + j + 1
+            let down = next_off + j
+            let right_i = row_off + j + 1
+            if in(idx, 0..total) && in(diag, 0..total) && in(down, 0..total) &&
+                in(right_i, 0..total) {
+                dp[idx] =
+                    match {
+                        left_line == right[j] -> dp[diag] + 1
+                        dp[down] >= dp[right_i] -> dp[down]
+                        _ -> dp[right_i]
+                    }
+            }
+        }
+    }
+    recur 0 as a, 0 as c {
+        if a >= 0 && c >= 0 && (a < n || c < m) {
+            match {
+                a < n && c < m && left[a] == right[c] -> {
+                    String::Builder::push_line(mut b, " {left[a]}")
+                    recur(a + 1, c + 1)
+                }
+                c < m -> {
+                    let down = (a + 1) * stride + c
+                    let right_i = a * stride + (c + 1)
+                    if a >= n || !in(down, 0..total) || !in(right_i, 0..total) ||
+                        dp[right_i] >= dp[down] {
+                        String::Builder::push_line(mut b, "+{right[c]}")
+                        recur(a, c + 1)
+                    }
+                    String::Builder::push_line(mut b, "-{left[a]}")
+                    recur(a + 1, c)
+                }
+                a < n -> {
+                    String::Builder::push_line(mut b, "-{left[a]}")
+                    recur(a + 1, c)
+                }
+                _ -> ()
+            }
+        }
+    }
+    String::Builder::finish(ref b)
+}
+
+-- Fails with a formatted comparison (or unified diff for strings/multiline values) when `actual != expected`.
+pub ref fn assert_eq<T>(ref actual: T, ref expected: T, message: str = "") @gc -> () {
+    if actual != expected {
+        let header = fail_header("assert_eq", message)
+        meta match <T> {
+            <str> -> {
+                if String::contains(actual, "\n") || String::contains(expected, "\n") {
+                    let d = unified_diff(expected, actual)
+                    panic("{header}:\n{d}")
+                }
+            }
+            _ -> ()
+        }
+        let a = String::repr(ref actual)
+        let e = String::repr(ref expected)
+        if String::contains(a, "\n") || String::contains(e, "\n") {
+            let d = unified_diff(e, a)
+            panic("{header}:\n{d}")
+        }
+        panic("{header}:\n  expected: {e}\n    actual: {a}")
+    }
+}
+
+-- Fails when `actual == unexpected`.
+pub ref fn assert_ne<T>(ref actual: T, ref unexpected: T, message: str = "") @gc -> () {
+    if actual == unexpected {
+        let a = String::repr(ref actual)
+        let header = fail_header("assert_ne", message)
+        panic("{header}: both values equal {a}")
+    }
+}
+
+-- Fails when `|actual - expected| > epsilon`, or when either value is `NaN`.
+pub fn assert_approx_eq(
+    actual: f64,
+    expected: f64,
+    epsilon: f64 = 1.0e-9,
+    message: str = "",
+) @gc -> () {
+    let diff = Float::abs(actual - expected)
+    if Float::is_nan(actual) || Float::is_nan(expected) || !(diff <= epsilon) {
+        let header = fail_header("assert_approx_eq", message)
+        panic("{header}: expected {expected} +/- {epsilon}, got {actual}")
+    }
+}
+
+-- Fails when `haystack` does not contain `needle`.
+pub fn assert_contains(haystack: str, needle: str, message: str = "") @gc -> () {
+    if !String::contains(haystack, needle) {
+        let header = fail_header("assert_contains", message)
+        panic("{header}: '{needle}' not found in '{haystack}'")
+    }
+}
+
+-- Unwraps `Ok(value)`, failing the test on `Err(err)`.
+pub fn expect_ok<T, E>(via res: !<T, E>, message: str = "") @gc -> via(res) T {
+    match via res {
+        Ok(v) -> v
+        Err(e) -> {
+            let detail = String::repr(ref e)
+            let header = fail_header("expect_ok", message)
+            panic("{header}: expected Ok, got Err({detail})")
+        }
+    }
+}
+
+-- Unwraps `Err(err)`, failing the test on `Ok(value)`.
+pub fn expect_err<T, E>(via res: !<T, E>, message: str = "") @gc -> via(res) E {
+    match via res {
+        Ok(v) -> {
+            let detail = String::repr(ref v)
+            let header = fail_header("expect_err", message)
+            panic("{header}: expected Err, got Ok({detail})")
+        }
+        Err(e) -> e
+    }
+}
+
+-- Fails if `opt` is `Some(value)`.
+pub ref fn assert_none<T>(ref opt: ?T, message: str = "") @gc -> () {
+    if let Some(v) = opt {
+        let detail = String::repr(v)
+        let header = fail_header("assert_none", message)
+        panic("{header}: expected None, got Some({detail})")
+    }
+}
+
+-- Verifies `action` panics with a message containing `expected_substring`.
+pub fn assert_panics(
+    action: fn() @.. @no(ctl, io) &detach -> (),
+    expected_substring: str = "",
+) @gc -> () {
+    match Panic::recover(action) {
+        Ok(_) -> panic("expected panic containing '{expected_substring}', but action succeeded")
+        Err(report) -> {
+            let msg = Panic::message(report)
+            if expected_substring != "" && !String::contains(msg, expected_substring) {
+                panic("panic message '{msg}' did not contain '{expected_substring}'")
+            }
+        }
+    }
+}
+
+-- Soft-assertion effect for table-driven tests reporting all failing checks together.
+pub eff Check {
+    fn record(passed: bool, message: str) -> ()
+}
+
+-- Records a boolean soft check under `Test::Check`.
+pub fn check(condition: bool, message: str = "check failed") @Check -> () {
+    Check::record(condition, if condition { "" } else { message })
+}
+
+-- Records an equality soft check under `Test::Check`.
+pub ref fn check_eq<T>(ref actual: T, ref expected: T, label: str = "") @Check @gc -> () {
+    if actual != expected {
+        let a = String::repr(ref actual)
+        let e = String::repr(ref expected)
+        let prefix = if label == "" { "check_eq" } else { label }
+        Check::record(false, "{prefix}: expected {e}, got {a}")
+    } else {
+        Check::record(true, "")
+    }
+}
+
+-- Runs `body`, collecting all `Test::Check` failures and panicking once with a summary.
+pub fn collect_checks<@E>(body: fn() @Check @E &.. -> ()) @E @gc -> () {
+    let mut failures: []str = []
+    {
+        with Check::record = \passed, msg -> {
+            if !passed {
+                Array::push(mut failures, msg)
+            }
+        }
+        body()
+    }
+    if len(ref failures) > 0 {
+        let joined = String::join(ref failures, "\n  - ")
+        panic("multiple check failures ({len(ref failures)}):\n  - {joined}")
+    }
+}

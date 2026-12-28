@@ -452,7 +452,9 @@ impl TypedProgram {
             return Ok(self.staging.concrete_dynamic_targets.get(&span).copied());
         };
         let namespace_scope = match self.hir.resolve(plan.path.span) {
-            Some(lang_hir::Resolution::Module(scope)) => Some(scope),
+            Some(
+                lang_hir::Resolution::Module(scope) | lang_hir::Resolution::TypeAndModule(_, scope),
+            ) => Some(scope),
             Some(lang_hir::Resolution::Definition(def_id)) => {
                 match self.hir.definition(def_id).kind {
                     lang_hir::DefinitionKind::Namespace(scope) => Some(scope),

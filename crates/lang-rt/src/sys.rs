@@ -1238,7 +1238,7 @@ pub(crate) fn proc_signal_wait(rt: &mut Runtime, code_val: Value) -> Value {
                 return Value::UNIT;
             }
             if !crate::conc::is_in_host_fiber(rt) {
-                rt.raise("Process::signal_host requires Conc::host");
+                rt.raise("Process::signal_host requires Task::host");
                 return Value::UNIT;
             }
             if crate::conc::yield_wait_fd(rt, rfd, 1) {

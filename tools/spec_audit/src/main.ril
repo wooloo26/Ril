@@ -1,14 +1,14 @@
 -- Standalone native Ril specification, codes.rs parity, E0xxx traceability, and stdlib doc auditor.
 
-use std/cli
 use std/env
 use std/fs
 use std/io
-use std/json
 use std/os
 use std/path
 use std/process
 use std/time
+use cli/cli
+use json/json
 use pkg/coverage
 use pkg/spec
 
@@ -44,7 +44,7 @@ fn run_audit(
     root: str,
     json_mode: bool,
     check_std_docs: bool,
-) @Fs::Read @Io::Console -> !<bool, str> {
+) @Fs::Read @Io::Output -> !<bool, str> {
     let spec_path = Path::join(root, "doc/SPEC.md")
     let codes_path = Path::join(root, "crates/lang-source/src/codes.rs")
     let spec_text = match Fs::read_text(spec_path) {
@@ -152,7 +152,7 @@ fn main() @io -> () {
         Io::println("Usage: spec_audit [--root DIR] [--json] [--no-std-docs]")
         return
     }
-    let root = Cli::get_opt(parsed, "root") ?? "."
+    let root = Cli::option(parsed, "root") ?? "."
     let json_mode = Cli::has_flag(parsed, "json")
     let check_std_docs = !Cli::has_flag(parsed, "no-std-docs")
 

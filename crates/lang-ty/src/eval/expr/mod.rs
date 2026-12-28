@@ -276,7 +276,10 @@ impl Checker<'_> {
                             }
                             res => {
                                 let scope = match res {
-                                    Some(lang_hir::Resolution::Module(s)) => Some(s),
+                                    Some(
+                                        lang_hir::Resolution::Module(s)
+                                        | lang_hir::Resolution::TypeAndModule(_, s),
+                                    ) => Some(s),
                                     Some(lang_hir::Resolution::Definition(id)) => {
                                         match self.hir.definition(id).kind {
                                             DefinitionKind::Namespace(s) => Some(s),
@@ -288,32 +291,71 @@ impl Checker<'_> {
                                 let Some(scope) = scope else {
                                     return Err(nonstatic(span));
                                 };
-                                let found = self.hir.scope_entries(scope).into_iter().find_map(
+                                let found_fn = self.hir.scope_entries(scope).into_iter().find_map(
                                     |(entry_name, entry_res, vis)| {
                                         let def_id = entry_res.definition()?;
                                         if entry_name == name
                                             && self.hir.definition(def_id).kind
                                                 == DefinitionKind::Function
-                                            && self.hir.is_visible(
-                                                scope,
-                                                env.effective_scope(),
-                                                vis,
-                                            )
                                         {
-                                            Some(def_id)
+                                            Some((def_id, vis))
                                         } else {
                                             None
                                         }
                                     },
                                 );
-                                match found {
-                                    Some(fid) => Ok(Value::Entity(QuotedEntity::Def(fid))),
-                                    None => Err(Signal::Error(
-                                        lang_source::diag::Code::E0202,
-                                        span,
-                                        "unknown or invisible sub function",
-                                    )),
+                                if let Some((def_id, vis)) = found_fn {
+                                    if !self.hir.is_visible(scope, env.effective_scope(), vis) {
+                                        return Err(Signal::Error(
+                                            lang_source::diag::Code::E0201,
+                                            span,
+                                            "cannot access private declaration",
+                                        ));
+                                    }
+                                    return Ok(Value::Entity(QuotedEntity::Def(def_id)));
                                 }
+                                if let Some(lang_hir::Resolution::TypeAndModule(id, _)) = res
+                                    && matches!(
+                                        self.hir.definition(id).kind,
+                                        DefinitionKind::Sum(_) | DefinitionKind::Type
+                                    )
+                                {
+                                    let path = path.clone();
+                                    let mut quoted = env.clone();
+                                    quoted.flags.allow_domain = true;
+                                    quoted.generics_mut().values.extend(
+                                        slots.locals.iter().map(|(&k, value)| {
+                                            (k, GenericValue::Data(value.clone()))
+                                        }),
+                                    );
+                                    let ty = self.named_type(&mut quoted, &path);
+                                    let norm = self.normalize(&ty);
+                                    if let Ty::Adt(adt) = norm
+                                        && adt.kind == crate::AdtKind::Sum
+                                    {
+                                        if !self.is_fully_accessible_in(&adt, env.effective_scope())
+                                        {
+                                            return Err(Signal::Error(
+                                                lang_source::diag::Code::E0308,
+                                                span,
+                                                "type representation is sealed",
+                                            ));
+                                        }
+                                        if self
+                                            .variant_metadata(&adt, &name, &mut Default::default())
+                                            .is_some()
+                                        {
+                                            return Ok(Value::Entity(QuotedEntity::Variant(
+                                                adt, name,
+                                            )));
+                                        }
+                                    }
+                                }
+                                Err(Signal::Error(
+                                    lang_source::diag::Code::E0202,
+                                    span,
+                                    "unknown or invisible sub function",
+                                ))
                             }
                         }
                     }

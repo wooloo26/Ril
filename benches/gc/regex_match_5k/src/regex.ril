@@ -1,8 +1,4 @@
--- Standard Regex module: pure-Ril linear-time Thompson NFA regular expression engine.
-
-use std/array
-use std/prim::(Err, Nat, Ok, Some, len)
-use std/string
+-- Pure-Ril linear-time Thompson NFA regular expression engine for benchmarks.
 
 type CharRange = .{ lo: int, hi: int }
 
@@ -17,7 +13,7 @@ type Inst {
     Match
 }
 
--- Compiled linear-time NFA regular expression (`O(N * M)` matching, immune to catastrophic backtracking).
+-- Compiled linear-time NFA regular expression.
 pub type(sub) Regex(.{
     insts: []Inst,
     ignore_case: bool,
@@ -398,7 +394,7 @@ where
 }
 
 -- Compiles `pattern` into a linear-time NFA `Regex`.
-pub fn compile(pattern: str, ignore_case: bool = false) @gc -> !<Regex, str> {
+pub fn compile(pattern: str, ignore_case: bool = false) -> !<Regex, str> {
     let pat = String::encode_utf8(pattern)
     let (nodes, root) = parse_pattern(pat)?
     let insts = emit_all(nodes, root)
@@ -432,8 +428,8 @@ fn has_match(insts: []Inst, states: []int) -> bool {
     }
 }
 
--- Reports whether `re` matches anywhere inside `text` (`O(len(text) * len(re))`).
-pub fn is_match(re: Regex, text: str) @gc -> bool {
+-- Reports whether `re` matches anywhere inside `text`.
+pub fn is_match(re: Regex, text: str) -> bool {
     let inner = re._
     let insts = inner.insts
     let ic = inner.ignore_case

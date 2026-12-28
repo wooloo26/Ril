@@ -74,6 +74,19 @@ registerOps({
         const a = $unwrapDraft(arr);
         return a.e.length === 0 ? $NONE : $some(a.e.pop());
     },
+    arrayTruncate(rt, arr, newLen) {
+        const a = $unwrapDraft(arr);
+        if ($isRilObj(a) && a.k === K_VIEW) {
+            rt.raise("cannot resize a fixed split slice view");
+            return $UNIT;
+        }
+        const ar = a;
+        const limit = Number(newLen);
+        if (limit >= 0 && limit < ar.e.length) {
+            ar.e.length = limit;
+        }
+        return $UNIT;
+    },
     arraySwap(rt, arr, i, j) {
         const a = $unwrapDraft(arr);
         const ia = Number(i);

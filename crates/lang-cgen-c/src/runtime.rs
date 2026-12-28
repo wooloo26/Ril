@@ -20,6 +20,14 @@ const C_RUNTIME_MODULES: &[CRuntimeModule] = &[
         source: include_str!("../runtime/include/ril_rt_core.h"),
     },
     CRuntimeModule {
+        feature: RuntimeFeatures::STR_BYTES,
+        source: include_str!("../runtime/include/ril_rt_str.h"),
+    },
+    CRuntimeModule {
+        feature: RuntimeFeatures::STDIO,
+        source: include_str!("../runtime/include/ril_rt_stdio.h"),
+    },
+    CRuntimeModule {
         feature: RuntimeFeatures::MATH_FMT,
         source: include_str!("../runtime/include/ril_rt_math_fmt.h"),
     },

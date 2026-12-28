@@ -25,13 +25,13 @@ pub fn code_at(data: bytes, pos: int) -> ?str {
     }
     if pos > 0 {
         let prev = data[pos - 1]
-        if String::is_ascii_alnum(prev) || prev == '_' {
+        if String::is_ascii_alphanumeric(prev) || prev == '_' {
             return None
         }
     }
     if pos + 5 < n {
         let next = data[pos + 5]
-        if String::is_ascii_alnum(next) || next == '_' {
+        if String::is_ascii_alphanumeric(next) || next == '_' {
             return None
         }
     }
@@ -138,7 +138,9 @@ pub fn audit_spec(spec_text: str) -> SpecReport {
                 } else {
                     t
                 }
-                let info = String::trim(Bytes::slice_utf8(data, ticks, len(data)))
+                let info = String::trim(
+                    String::decode_utf8(data?[ticks..len(data)] ?? bytes"") ?? "",
+                )
                 match {
                     !fence.in_fence -> {
                         match fence_language(info) {
@@ -177,6 +179,9 @@ pub fn audit_std_docs(path: str, src: str) -> new []str {
             let next_depth = paren_delta(trimmed, meta_depth)
             recur(prev_is_doc, if next_depth > 0 { next_depth } else { 0 })
         }
+        if String::starts_with(trimmed, "-- lint:") {
+            recur(prev_is_doc, 0)
+        }
         if String::starts_with(trimmed, "--") {
             recur(true, 0)
         }
@@ -197,8 +202,11 @@ pub fn audit_std_docs(path: str, src: str) -> new []str {
             String::starts_with(trimmed, "pub meta mut fn ") ||
             String::starts_with(trimmed, "pub meta ^mut fn ") ||
             String::starts_with(trimmed, "pub type ") ||
+            String::starts_with(trimmed, "pub type(") ||
             String::starts_with(trimmed, "pub linear ") ||
             String::starts_with(trimmed, "pub eff ") ||
+            String::starts_with(trimmed, "pub eff(") ||
+            String::starts_with(trimmed, "pub sub ") ||
             String::starts_with(trimmed, "pub let ") ||
             String::starts_with(trimmed, "pub meta let ")
         if is_pub_decl && !prev_is_doc {

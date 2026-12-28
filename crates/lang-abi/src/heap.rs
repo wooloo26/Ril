@@ -12,6 +12,8 @@ pub const KIND_TUPLE: u8 = 9;
 pub const KIND_TAG_N: u8 = 10;
 pub const KIND_STATIC_BYTES: u8 = 11;
 pub const KIND_PACKED_ARRAY: u8 = 12;
+/// Static rodata UTF-8 string (`StaticBytes` layout; `header.aux` caches Unicode scalar count, or `u32::MAX` if >= `u32::MAX`).
+pub const KIND_STATIC_STR: u8 = 13;
 
 /// Element kind stored in `GcHeader::aux` for `KIND_PACKED_ARRAY`.
 pub const PACKED_U64: u32 = 1;

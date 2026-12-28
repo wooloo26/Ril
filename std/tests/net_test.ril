@@ -2,15 +2,15 @@
 -- with `@Time::Sleep` latency, `Time::sleep_budget` cancellation, zero-copy `Net::tcp_read_into`,
 -- periodic UDP drops, flat `Net::Error`, plus real OS loopback `Net::host`).
 
-use std/conc
+use std/task
 use std/fs
 use std/net
 use std/path
 use std/sys
-use std/testing
+use std/test
 use std/time
 
-meta(Testing::Test)
+meta(Test::Case)
 fn test_net_sim_dns_tcp_udp_timeout_and_drop() -> () {
     let cfg = Net::SimConfig::(.{
         dns: ["wei.local": ["127.0.0.1"]],
@@ -21,119 +21,111 @@ fn test_net_sim_dns_tcp_udp_timeout_and_drop() -> () {
         with Time::sim(1000)
         Net::sim(cfg, \-> {
             let t0 = Time::now_ms()
-            Testing::eq(t0, 1000)
+            Test::assert_eq(t0, 1000)
 
             let ips = match Net::resolve("wei.local") {
                 Ok(xs) -> xs
-                Err(e) -> panic(Net::err_message(e))
+                Err(e) -> panic(Net::message(e))
             }
-            Testing::eq(len(ips), 1)
+            Test::assert_eq(len(ips), 1)
             if len(ips) == 1 {
-                Testing::eq(ips[0], "127.0.0.1")
+                Test::assert_eq(ips[0], "127.0.0.1")
             }
             -- `Dns::resolve` advanced virtual clock by 10ms latency:
-            Testing::eq(Time::now_ms(), 1010)
+            Test::assert_eq(Time::now_ms(), 1010)
 
             match Net::resolve("missing.local") {
                 Ok(_) -> panic("expected NotFound")
                 Err(Net::Error::NotFound) -> ()
-                Err(e) -> panic("unexpected error: {Net::err_message(e)}")
+                Err(e) -> panic("unexpected error: {Net::message(e)}")
             }
-            Testing::eq(Time::now_ms(), 1020)
+            Test::assert_eq(Time::now_ms(), 1020)
 
-            let listener = match Net::tcp_listen(Net::SocketAddr::(.{
+            let listener = match Net::Tcp::listen(Net::SocketAddress::(.{
                 host: "127.0.0.1",
                 port: 0,
             })) {
                 Ok(l) -> l
-                Err(e) -> panic(Net::err_message(e))
+                Err(e) -> panic(Net::message(e))
             }
             defer Net::Tcp::close_listener(listener)
 
-            let bound = match Net::Tcp::local_addr(ref listener) {
+            let bound = match Net::Tcp::local_address(ref listener) {
                 Ok(a) -> a
-                Err(e) -> panic(Net::err_message(e))
+                Err(e) -> panic(Net::message(e))
             }
-            let client = match Net::tcp_connect(bound) {
+            let client = match Net::Tcp::connect(bound) {
                 Ok(s) -> s
-                Err(e) -> panic(Net::err_message(e))
+                Err(e) -> panic(Net::message(e))
             }
             defer Net::Tcp::close_stream(client)
 
             let (server, _) = match Net::Tcp::accept(ref listener) {
                 Ok(pair) -> pair
-                Err(e) -> panic(Net::err_message(e))
+                Err(e) -> panic(Net::message(e))
             }
             defer Net::Tcp::close_stream(server)
 
             let sent = match Net::Tcp::write(ref client, String::encode_utf8("ping!")) {
                 Ok(n) -> n
-                Err(e) -> panic(Net::err_message(e))
+                Err(e) -> panic(Net::message(e))
             }
-            Testing::eq(sent, 5)
+            Test::assert_eq(sent, 5)
 
-            -- Zero-copy read directly into a mutable `[8]U8` buffer:
-            let mut buf: [8]U8 = [0, 0, 0, 0, 0, 0, 0, 0]
-            let nread = match Net::tcp_read_into(ref server, mut buf, 1, 5) {
-                Ok(n) -> n
-                Err(e) -> panic(Net::err_message(e))
+            let received = match Net::Tcp::read(ref server, 5) {
+                Ok(b) -> b
+                Err(e) -> panic(Net::message(e))
             }
-            Testing::eq(nread, 5)
-            Testing::eq(buf?[0], Some(0))
-            Testing::eq(buf?[1], Some(112))
-            Testing::eq(buf?[2], Some(105))
-            Testing::eq(buf?[3], Some(110))
-            Testing::eq(buf?[4], Some(103))
-            Testing::eq(buf?[5], Some(33))
+            Test::assert_eq(received, bytes"ping!")
 
             -- UDP with `drop_udp_every: 2`: pkt #1 delivered, pkt #2 dropped, pkt #3 delivered
-            let u1 = match Net::udp_bind(Net::SocketAddr::(.{ host: "127.0.0.1", port: 0 })) {
+            let u1 = match Net::Udp::bind(Net::SocketAddress::(.{ host: "127.0.0.1", port: 0 })) {
                 Ok(s) -> s
-                Err(e) -> panic(Net::err_message(e))
+                Err(e) -> panic(Net::message(e))
             }
             defer Net::Udp::close_socket(u1)
-            let u2 = match Net::udp_bind(Net::SocketAddr::(.{ host: "127.0.0.1", port: 0 })) {
+            let u2 = match Net::Udp::bind(Net::SocketAddress::(.{ host: "127.0.0.1", port: 0 })) {
                 Ok(s) -> s
-                Err(e) -> panic(Net::err_message(e))
+                Err(e) -> panic(Net::message(e))
             }
             defer Net::Udp::close_socket(u2)
-            let u2_addr = match Net::Udp::socket_addr(ref u2) {
+            let u2_addr = match Net::Udp::local_address(ref u2) {
                 Ok(a) -> a
-                Err(e) -> panic(Net::err_message(e))
+                Err(e) -> panic(Net::message(e))
             }
 
             let un1 = match Net::Udp::send_to(ref u1, String::encode_utf8("one"), u2_addr) {
                 Ok(n) -> n
-                Err(e) -> panic(Net::err_message(e))
+                Err(e) -> panic(Net::message(e))
             }
-            Testing::eq(un1, 3)
-            let pkt1 = match Net::Udp::recv_from(ref u2, 64) {
+            Test::assert_eq(un1, 3)
+            let pkt1 = match Net::Udp::receive_from(ref u2, 64) {
                 Ok(p) -> p
-                Err(e) -> panic(Net::err_message(e))
+                Err(e) -> panic(Net::message(e))
             }
-            Testing::eq(String::decode_utf8(pkt1.data), Some("one"))
+            Test::assert_eq(String::decode_utf8(pkt1.data), Some("one"))
 
             -- Packet #2 is dropped by `drop_udp_every: 2`
             let _ = match Net::Udp::send_to(ref u1, String::encode_utf8("two"), u2_addr) {
                 Ok(n) -> n
-                Err(e) -> panic(Net::err_message(e))
+                Err(e) -> panic(Net::message(e))
             }
-            match Net::Udp::recv_from(ref u2, 64) {
+            match Net::Udp::receive_from(ref u2, 64) {
                 Ok(_) -> panic("expected dropped packet to yield WouldBlock")
                 Err(Net::Error::WouldBlock) -> ()
-                Err(e) -> panic("unexpected error: {Net::err_message(e)}")
+                Err(e) -> panic("unexpected error: {Net::message(e)}")
             }
 
             -- Packet #3 is delivered
             let _ = match Net::Udp::send_to(ref u1, String::encode_utf8("three"), u2_addr) {
                 Ok(n) -> n
-                Err(e) -> panic(Net::err_message(e))
+                Err(e) -> panic(Net::message(e))
             }
-            let pkt3 = match Net::Udp::recv_from(ref u2, 64) {
+            let pkt3 = match Net::Udp::receive_from(ref u2, 64) {
                 Ok(p) -> p
-                Err(e) -> panic(Net::err_message(e))
+                Err(e) -> panic(Net::message(e))
             }
-            Testing::eq(String::decode_utf8(pkt3.data), Some("three"))
+            Test::assert_eq(String::decode_utf8(pkt3.data), Some("three"))
         })
     }
 
@@ -144,12 +136,12 @@ fn test_net_sim_dns_tcp_udp_timeout_and_drop() -> () {
         let mut cleanup_log: []int = []
         let timed = Time::sleep_budget(5, \-> {
             Net::sim(cfg, \-> {
-                let listener = match Net::tcp_listen(Net::SocketAddr::(.{
+                let listener = match Net::Tcp::listen(Net::SocketAddress::(.{
                     host: "127.0.0.1",
                     port: 0,
                 })) {
                     Ok(l) -> l
-                    Err(e) -> panic(Net::err_message(e))
+                    Err(e) -> panic(Net::message(e))
                 }
                 defer {
                     Array::push(mut cleanup_log, 1)
@@ -168,148 +160,142 @@ fn test_net_sim_dns_tcp_udp_timeout_and_drop() -> () {
             Time::Timeout::TimedOut -> ()
             Time::Timeout::Completed(_) -> panic("expected TimedOut")
         }
-        Testing::eq(len(ref cleanup_log), 1)
-        Testing::eq(cleanup_log?[0], Some(1))
-        Testing::eq(Time::now_ms(), 2005)
+        Test::assert_eq(len(ref cleanup_log), 1)
+        Test::assert_eq(cleanup_log?[0], Some(1))
+        Test::assert_eq(Time::now_ms(), 2005)
     }
 }
 
-meta(Testing::Test, Testing::tag("io"))
+meta(Test::Case, Test::tag("io"))
 fn test_net_host_loopback_tcp_and_udp() @io -> () {
     with Net::host()
-    let listener = match Net::tcp_listen(Net::SocketAddr::(.{ host: "127.0.0.1", port: 0 })) {
+    let listener = match Net::Tcp::listen(Net::SocketAddress::(.{ host: "127.0.0.1", port: 0 })) {
         Ok(l) -> l
-        Err(e) -> panic(Net::err_message(e))
+        Err(e) -> panic(Net::message(e))
     }
     defer Net::Tcp::close_listener(listener)
-    let bound = match Net::Tcp::local_addr(ref listener) {
+    let bound = match Net::Tcp::local_address(ref listener) {
         Ok(a) -> a
-        Err(e) -> panic(Net::err_message(e))
+        Err(e) -> panic(Net::message(e))
     }
-    let client = match Net::tcp_connect(bound) {
+    let client = match Net::Tcp::connect(bound) {
         Ok(s) -> s
-        Err(e) -> panic(Net::err_message(e))
+        Err(e) -> panic(Net::message(e))
     }
     defer Net::Tcp::close_stream(client)
     let (server, _) = match Net::Tcp::accept(ref listener) {
         Ok(pair) -> pair
-        Err(e) -> panic(Net::err_message(e))
+        Err(e) -> panic(Net::message(e))
     }
     defer Net::Tcp::close_stream(server)
 
     let written = match Net::Tcp::write(ref client, String::encode_utf8("hello_tcp")) {
         Ok(n) -> n
-        Err(e) -> panic(Net::err_message(e))
+        Err(e) -> panic(Net::message(e))
     }
-    Testing::eq(written, 9)
-    let mut dst: [16]U8 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-    let nread = match Net::tcp_read_into(ref server, mut dst, 0, 9) {
-        Ok(n) -> n
-        Err(e) -> panic(Net::err_message(e))
+    Test::assert_eq(written, 9)
+    let got = match Net::Tcp::read(ref server, 9) {
+        Ok(b) -> b
+        Err(e) -> panic(Net::message(e))
     }
-    Testing::eq(nread, 9)
-    Testing::eq(dst?[0], Some(104))
-    Testing::eq(dst?[8], Some(112))
+    Test::assert_eq(got, bytes"hello_tcp")
 
-    let u1 = match Net::udp_bind(Net::SocketAddr::(.{ host: "127.0.0.1", port: 0 })) {
+    let u1 = match Net::Udp::bind(Net::SocketAddress::(.{ host: "127.0.0.1", port: 0 })) {
         Ok(s) -> s
-        Err(e) -> panic(Net::err_message(e))
+        Err(e) -> panic(Net::message(e))
     }
     defer Net::Udp::close_socket(u1)
-    let u2 = match Net::udp_bind(Net::SocketAddr::(.{ host: "127.0.0.1", port: 0 })) {
+    let u2 = match Net::Udp::bind(Net::SocketAddress::(.{ host: "127.0.0.1", port: 0 })) {
         Ok(s) -> s
-        Err(e) -> panic(Net::err_message(e))
+        Err(e) -> panic(Net::message(e))
     }
     defer Net::Udp::close_socket(u2)
-    let u2_addr = match Net::Udp::socket_addr(ref u2) {
+    let u2_addr = match Net::Udp::local_address(ref u2) {
         Ok(a) -> a
-        Err(e) -> panic(Net::err_message(e))
+        Err(e) -> panic(Net::message(e))
     }
     let _ = match Net::Udp::send_to(ref u1, String::encode_utf8("udp_ok"), u2_addr) {
         Ok(n) -> n
-        Err(e) -> panic(Net::err_message(e))
+        Err(e) -> panic(Net::message(e))
     }
-    let pkt = match Net::Udp::recv_from(ref u2, 64) {
+    let pkt = match Net::Udp::receive_from(ref u2, 64) {
         Ok(p) -> p
-        Err(e) -> panic(Net::err_message(e))
+        Err(e) -> panic(Net::message(e))
     }
-    Testing::eq(String::decode_utf8(pkt.data), Some("udp_ok"))
+    Test::assert_eq(String::decode_utf8(pkt.data), Some("udp_ok"))
 }
 
-meta(Testing::Test)
+meta(Test::Case)
 fn test_net_sim_unix_tcp_options_and_into_fd_rejects_sim() -> () {
     with Time::sim(100)
     Net::sim(Net::SimConfig::(.{ latency_ms: 5 }), \-> {
         -- 1. Simulated `Tcp::listen_with_options` and `Tcp::set_options`.
-        let l = match Net::tcp_listen_with_options(
-            Net::SocketAddr::(.{ host: "127.0.0.1", port: 9100 }),
-            Net::TcpListenOptions::(.{ reuse_addr: true }),
+        let l = match Net::Tcp::listen_with(
+            Net::SocketAddress::(.{ host: "127.0.0.1", port: 9100 }),
+            Net::TcpListenOptions::(.{ reuse_address: true }),
         ) {
             Ok(x) -> x
-            Err(e) -> panic(Net::err_message(e))
+            Err(e) -> panic(Net::message(e))
         }
         defer Net::Tcp::close_listener(l)
-        let c = match Net::tcp_connect(Net::SocketAddr::(.{ host: "127.0.0.1", port: 9100 })) {
+        let c = match Net::Tcp::connect(Net::SocketAddress::(.{ host: "127.0.0.1", port: 9100 })) {
             Ok(x) -> x
-            Err(e) -> panic(Net::err_message(e))
+            Err(e) -> panic(Net::message(e))
         }
         defer Net::Tcp::close_stream(c)
-        match Net::tcp_set_options(ref c, Net::TcpOptions::(.{ nodelay: true })) {
+        match Net::Tcp::set_options(ref c, Net::TcpOptions::(.{ no_delay: true })) {
             Ok() -> ()
-            Err(e) -> panic(Net::err_message(e))
+            Err(e) -> panic(Net::message(e))
         }
         let (srv, _) = match Net::Tcp::accept(ref l) {
             Ok(p) -> p
-            Err(e) -> panic(Net::err_message(e))
+            Err(e) -> panic(Net::message(e))
         }
         defer Net::Tcp::close_stream(srv)
 
         -- 2. Simulated `Net::Unix` (`AF_UNIX`) stream round-trip.
-        let ul = match Net::unix_listen("/run/wei/sim.sock") {
+        let ul = match Net::Unix::listen("/run/wei/sim.sock") {
             Ok(x) -> x
-            Err(e) -> panic(Net::err_message(e))
+            Err(e) -> panic(Net::message(e))
         }
         defer Net::Unix::close_listener(ul)
-        let uc = match Net::unix_connect("/run/wei/sim.sock") {
+        let uc = match Net::Unix::connect("/run/wei/sim.sock") {
             Ok(x) -> x
-            Err(e) -> panic(Net::err_message(e))
+            Err(e) -> panic(Net::message(e))
         }
         defer Net::Unix::close_stream(uc)
         let us = match Net::Unix::accept(ref ul) {
             Ok(x) -> x
-            Err(e) -> panic(Net::err_message(e))
+            Err(e) -> panic(Net::message(e))
         }
         defer Net::Unix::close_stream(us)
         let nw = match Net::Unix::write(ref uc, bytes"ipc_ping") {
             Ok(n) -> n
-            Err(e) -> panic(Net::err_message(e))
+            Err(e) -> panic(Net::message(e))
         }
-        Testing::eq(nw, 8)
-        let mut dst: [8]U8 = [0, 0, 0, 0, 0, 0, 0, 0]
-        let nr = match Net::unix_read_into(ref us, mut dst, 0, 8) {
-            Ok(n) -> n
-            Err(e) -> panic(Net::err_message(e))
+        Test::assert_eq(nw, 8)
+        let got_ipc = match Net::Unix::read(ref us, 8) {
+            Ok(b) -> b
+            Err(e) -> panic(Net::message(e))
         }
-        Testing::eq(nr, 8)
-        Testing::eq(dst?[0], Some(105)) -- 'i'
-        Testing::eq(dst?[7], Some(103)) -- 'g'
+        Test::assert_eq(got_ipc, bytes"ipc_ping")
     })
 }
 
-meta(Testing::Test, Testing::tag("io"))
+meta(Test::Case, Test::tag("io"))
 fn test_net_host_unix_tcp_options_and_into_fd() @io -> () {
     -- Verify simulated handles are rejected by `tcp_into_fd` / `unix_into_fd` via host bit-60 tag!
     {
         with Time::sim(0)
         Net::sim(Net::SimConfig::(.{ latency_ms: 0 }), \-> {
-            let ul = match Net::unix_listen("/sim/reject.sock") {
+            let ul = match Net::Unix::listen("/sim/reject.sock") {
                 Ok(x) -> x
-                Err(e) -> panic(Net::err_message(e))
+                Err(e) -> panic(Net::message(e))
             }
             defer Net::Unix::close_listener(ul)
-            let uc = match Net::unix_connect("/sim/reject.sock") {
+            let uc = match Net::Unix::connect("/sim/reject.sock") {
                 Ok(x) -> x
-                Err(e) -> panic(Net::err_message(e))
+                Err(e) -> panic(Net::message(e))
             }
             match Net::unix_into_fd(uc) {
                 Err(Net::Error::Unsupported) -> ()
@@ -322,120 +308,120 @@ fn test_net_host_unix_tcp_options_and_into_fd() @io -> () {
         })
     }
 
-    let td = match Fs::temp_dir("ril_net_b2_") {
+    let td = match Fs::TempDir::create("ril_net_b2_") {
         Ok(d) -> d
         Err(e) -> panic(e)
     }
-    defer Fs::cleanup_temp_dir(td)
-    let sock_path = Path::join(Fs::temp_dir_path(ref td), "wei.sock")
+    defer Fs::TempDir::cleanup(td)
+    let sock_path = Path::join(Fs::TempDir::path(ref td), "wei.sock")
 
-    Conc::host(\-> {
+    Task::host(\-> {
         with Net::host()
 
         -- 1. Host `Tcp::listen_with_options` + `Tcp::set_options` + `Net::tcp_into_fd`.
-        let tl = match Net::tcp_listen_with_options(
-            Net::SocketAddr::(.{ host: "127.0.0.1", port: 0 }),
-            Net::TcpListenOptions::(.{ reuse_addr: true }),
+        let tl = match Net::Tcp::listen_with(
+            Net::SocketAddress::(.{ host: "127.0.0.1", port: 0 }),
+            Net::TcpListenOptions::(.{ reuse_address: true }),
         ) {
             Ok(l) -> l
-            Err(e) -> panic(Net::err_message(e))
+            Err(e) -> panic(Net::message(e))
         }
         defer Net::Tcp::close_listener(tl)
-        let bound = match Net::Tcp::local_addr(ref tl) {
+        let bound = match Net::Tcp::local_address(ref tl) {
             Ok(a) -> a
-            Err(e) -> panic(Net::err_message(e))
+            Err(e) -> panic(Net::message(e))
         }
-        let tc = match Net::tcp_connect(bound) {
+        let tc = match Net::Tcp::connect(bound) {
             Ok(s) -> s
-            Err(e) -> panic(Net::err_message(e))
+            Err(e) -> panic(Net::message(e))
         }
         defer Net::Tcp::close_stream(tc)
-        match Net::tcp_set_options(
+        match Net::Tcp::set_options(
             ref tc,
             Net::TcpOptions::(.{
-                nodelay: true,
-                send_buf_bytes: Some(65536),
-                recv_buf_bytes: Some(65536),
+                no_delay: true,
+                send_buffer_bytes: Some(65536),
+                receive_buffer_bytes: Some(65536),
             }),
         ) {
             Ok() -> ()
-            Err(e) -> panic(Net::err_message(e))
+            Err(e) -> panic(Net::message(e))
         }
         let (ts, _) = match Net::Tcp::accept(ref tl) {
             Ok(p) -> p
-            Err(e) -> panic(Net::err_message(e))
+            Err(e) -> panic(Net::message(e))
         }
         let ts_fd = match Net::tcp_into_fd(ts, nonblocking: true) {
             Ok(f) -> f
-            Err(e) -> panic(Net::err_message(e))
+            Err(e) -> panic(Net::message(e))
         }
         defer Sys::Io::close(ts_fd)
         let _ = match Net::Tcp::write(ref tc, bytes"fd_ok") {
             Ok(n) -> n
-            Err(e) -> panic(Net::err_message(e))
+            Err(e) -> panic(Net::message(e))
         }
-        let _ = match Conc::timeout(1000, \-> Conc::wait_fd(ref ts_fd, Sys::Io::POLLIN)) {
+        let _ = match Task::timeout(1000, \-> Task::wait_fd(ref ts_fd, Sys::Io::POLLIN)) {
             Time::Timeout::Completed(Ok(r)) -> r
             _ -> panic("expected ts_fd POLLIN")
         }
-        let Ok(mut tbuf) = Sys::Buf::alloc<U8>(8, 0) else {
+        let Ok(mut tbuf) = Sys::Buffer::alloc<U8>(8, 0) else {
             panic("alloc tbuf failed")
         }
-        defer Sys::Buf::free(tbuf)
-        let Ok(tn) = Sys::Io::read_fd(ref ts_fd, mut tbuf, 0, 5) else {
+        defer Sys::Buffer::free(tbuf)
+        let Ok(tn) = Sys::Io::read(ref ts_fd, mut tbuf, 0, 5) else {
             panic("read_fd on tcp_into_fd failed")
         }
-        Testing::eq(tn, 5)
-        Testing::eq(tbuf?[0], Some(102)) -- 'f'
+        Test::assert_eq(tn, 5)
+        Test::assert_eq(tbuf?[0], Some(102)) -- 'f'
 
-        -- 2. Host `Net::Unix` under `Conc::scope` + `Net::unix_into_fd`.
-        let ul = match Net::unix_listen(sock_path) {
+        -- 2. Host `Net::Unix` under `Task::scope` + `Net::unix_into_fd`.
+        let ul = match Net::Unix::listen(sock_path) {
             Ok(l) -> l
-            Err(e) -> panic(Net::err_message(e))
+            Err(e) -> panic(Net::message(e))
         }
         defer Net::Unix::close_listener(ul)
-        with Conc::scope() as mut s
-        let cli_task = Conc::spawn(mut s, \-> {
-            let uc = match Net::unix_connect(sock_path) {
+        with Task::scope() as mut s
+        let cli_task = Task::spawn(mut s, \-> {
+            let uc = match Net::Unix::connect(sock_path) {
                 Ok(x) -> x
-                Err(e) -> panic(Net::err_message(e))
+                Err(e) -> panic(Net::message(e))
             }
             defer Net::Unix::close_stream(uc)
             let _ = match Net::Unix::write(ref uc, bytes"AF_UNIX!") {
                 Ok(n) -> n
-                Err(e) -> panic(Net::err_message(e))
+                Err(e) -> panic(Net::message(e))
             }
             let echo = match Net::Unix::read(ref uc, 16) {
                 Ok(b) -> b
-                Err(e) -> panic(Net::err_message(e))
+                Err(e) -> panic(Net::message(e))
             }
             String::decode_utf8(echo) ?? ""
         })
         let us = match Net::Unix::accept(ref ul) {
             Ok(x) -> x
-            Err(e) -> panic(Net::err_message(e))
+            Err(e) -> panic(Net::message(e))
         }
         let us_fd = match Net::unix_into_fd(us, nonblocking: true) {
             Ok(f) -> f
-            Err(e) -> panic(Net::err_message(e))
+            Err(e) -> panic(Net::message(e))
         }
         defer Sys::Io::close(us_fd)
-        let _ = match Conc::timeout(1000, \-> Conc::wait_fd(ref us_fd, Sys::Io::POLLIN)) {
+        let _ = match Task::timeout(1000, \-> Task::wait_fd(ref us_fd, Sys::Io::POLLIN)) {
             Time::Timeout::Completed(Ok(r)) -> r
             _ -> panic("expected us_fd POLLIN")
         }
-        let Ok(mut ubuf) = Sys::Buf::alloc<U8>(16, 0) else {
+        let Ok(mut ubuf) = Sys::Buffer::alloc<U8>(16, 0) else {
             panic("alloc ubuf failed")
         }
-        defer Sys::Buf::free(ubuf)
-        let Ok(un) = Sys::Io::read_fd(ref us_fd, mut ubuf, 0, 8) else {
+        defer Sys::Buffer::free(ubuf)
+        let Ok(un) = Sys::Io::read(ref us_fd, mut ubuf, 0, 8) else {
             panic("read_fd on unix_into_fd failed")
         }
-        Testing::eq(un, 8)
-        let _ = match Sys::Io::write_fd(ref us_fd, ref ubuf, 0, 8) {
+        Test::assert_eq(un, 8)
+        let _ = match Sys::Io::write(ref us_fd, ref ubuf, 0, 8) {
             Ok(n) -> n
             Err(_) -> panic("write_fd on unix_into_fd failed")
         }
-        Testing::eq(Conc::await(cli_task), "AF_UNIX!")
+        Test::assert_eq(Task::await(cli_task), "AF_UNIX!")
     })
 }

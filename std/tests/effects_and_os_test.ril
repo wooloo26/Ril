@@ -1,15 +1,26 @@
--- Native tests for pure algebraic effect mocks (`Io`, `Env`, `Time`, `Fs`, `Process`),
--- `Testing::panics` / `should_panic` / `skip`, and real `@io` OS integration via `Os::host`.
+-- Native tests for pure algebraic effect mocks (`Io`, `Env`, `Time`, `Fs`, `Process`, `Random`),
+-- `Test::assert_panics` / `should_panic` / `skip`, and real `@io` OS integration via `Os::host`.
 
-use std/crypto
+use std/endian
 use std/env
 use std/fs
 use std/io
 use std/os
 use std/path
 use std/process
+use std/random
 use std/sys
-use std/testing::(Test, contains, eq, fail, ok, panics, should_panic, skip, tag)
+use std/test::(
+    Case,
+    assert_contains,
+    assert_eq,
+    assert_panics,
+    expect_ok,
+    fail,
+    should_panic,
+    skip,
+    tag,
+)
 use std/time
 
 -- Pure helper using stdlib capability effects directly (ZERO `@io`).
@@ -22,7 +33,7 @@ fn render_banner() @Io::Console @Env::Environment @Time::Clock -> str {
     msg
 }
 
-meta(Test, tag("effects"))
+meta(Case, tag("effects"))
 fn pure_effect_mocks_run_without_io() -> () {
     let vars: [str: str] = ["TEST_USER": "ada"]
     let (res, captured) = Io::captured \-> {
@@ -30,32 +41,32 @@ fn pure_effect_mocks_run_without_io() -> () {
         with Time::clock_fake(1000, 250)
         render_banner()
     }
-    eq(res, "hello ada dt=250")
-    eq(captured.stdout, "hello ada dt=250\n")
-    eq(captured.stderr, "")
+    assert_eq(res, "hello ada dt=250")
+    assert_eq(captured.stdout, "hello ada dt=250\n")
+    assert_eq(captured.stderr, "")
 }
 
-meta(Test, tag("effects"))
+meta(Case, tag("effects"))
 fn pure_in_memory_fs_mock_reads_writes_and_lists() -> !<(), str> {
     let initial: [str: bytes] = [
         "/app/a.txt": bytes"alpha",
         "/app/sub/b.txt": bytes"beta",
     ]
     let (read_val, final_files) = Fs::memory(initial) \-> {
-        ok(Fs::write_bytes("/app/c.txt", bytes"gamma"))
-        let raw = ok(Fs::read_bytes("/app/a.txt"))
-        let entries = ok(Fs::read_dir("/app"))
-        let meta_dir = ok(Fs::metadata("/app/sub"))
+        expect_ok(Fs::write_bytes("/app/c.txt", bytes"gamma"))
+        let raw = expect_ok(Fs::read_bytes("/app/a.txt"))
+        let entries = expect_ok(Fs::read_dir("/app"))
+        let meta_dir = expect_ok(Fs::metadata("/app/sub"))
         (raw, len(entries), meta_dir.kind)
     }
-    eq(read_val.0, bytes"alpha")
-    eq(read_val.1, 3)
-    eq(read_val.2, Fs::FileKind::Dir)
-    eq(final_files?["/app/c.txt"], Some(bytes"gamma"))
+    assert_eq(read_val.0, bytes"alpha")
+    assert_eq(read_val.1, 3)
+    assert_eq(read_val.2, Fs::FileKind::Dir)
+    assert_eq(final_files?["/app/c.txt"], Some(bytes"gamma"))
     Ok()
 }
 
-meta(Test, tag("effects"))
+meta(Case, tag("effects"))
 fn direct_record_handler_constructors_compose_without_nesting() -> !<(), str> {
     let vars: [str: str] = ["TEST_USER": "grace"]
     let initial: [str: bytes] = ["/cfg/name.txt": bytes"ril"]
@@ -64,10 +75,10 @@ fn direct_record_handler_constructors_compose_without_nesting() -> !<(), str> {
     let res = {
         with {
             Io::Console = mut cap
-            Env::Environment = Env::fake_env(["prog"], vars, "/virtual")
-            Time::Clock = Time::fake_clock(5000, 100)
+            Env::Environment = Env::fake_environment(["prog"], vars, "/virtual")
             Fs::FileSystem = mut mem
         }
+        with Time::clock_fake(5000, 100)
         let banner = render_banner()
         let raw = Fs::read_bytes("/cfg/name.txt")?
         Fs::write_bytes("/cfg/out.txt", raw)?
@@ -75,13 +86,13 @@ fn direct_record_handler_constructors_compose_without_nesting() -> !<(), str> {
     }
     let captured = cap.finish()
     let files = mem.snapshot()
-    eq(res, "hello grace dt=100")
-    eq(captured.stdout, "hello grace dt=100\n")
-    eq(files?["/cfg/out.txt"], Some(bytes"ril"))
+    assert_eq(res, "hello grace dt=100")
+    assert_eq(captured.stdout, "hello grace dt=100\n")
+    assert_eq(files?["/cfg/out.txt"], Some(bytes"ril"))
     Ok()
 }
 
-meta(Test, tag("effects"))
+meta(Case, tag("effects"))
 fn pure_fake_process_and_sleep_run_without_io() -> () {
     with Time::sim(1000)
     Process::fake(
@@ -95,7 +106,7 @@ fn pure_fake_process_and_sleep_run_without_io() -> () {
             })),
         \-> {
             Time::sleep_ms(5000)
-            eq(Time::now_ms(), 6000)
+            assert_eq(Time::now_ms(), 6000)
             let mut cleaned: []int = []
             let res = Time::sleep_budget(100, \-> {
                 defer Array::push(mut cleaned, 1)
@@ -107,28 +118,31 @@ fn pure_fake_process_and_sleep_run_without_io() -> () {
                 Time::Timeout::TimedOut -> ()
                 Time::Timeout::Completed(_) -> fail("expected timeout")
             }
-            eq(len(ref cleaned), 1)
-            eq(cleaned?[0], Some(1))
-            eq(Time::now_ms(), 6100)
+            assert_eq(len(ref cleaned), 1)
+            assert_eq(cleaned?[0], Some(1))
+            assert_eq(Time::now_ms(), 6100)
             let ok_res = Time::sleep_budget(100, \-> {
                 Time::sleep_ms(30)
                 42
             })
             match ok_res {
-                Time::Timeout::Completed(v) -> eq(v, 42)
+                Time::Timeout::Completed(v) -> assert_eq(v, 42)
                 Time::Timeout::TimedOut -> fail("expected completed")
             }
-            let out = ok(Process::run_args("demo", ["--fast"]))
-            eq(Process::is_ok(out), true)
-            eq(Process::stdout_text(out), "ran:demo")
+            let out = expect_ok(Process::run(Process::Command::(.{
+                program: "demo",
+                args: ["--fast"],
+            })))
+            assert_eq(Process::is_ok(out), true)
+            assert_eq(Process::stdout_text(out), Some("ran:demo"))
         },
     )
 }
 
-meta(Test)
+meta(Case)
 fn panics_helper_captures_immutable_bindings() -> () {
     let expected = "custom-boom"
-    panics(
+    assert_panics(
         \-> {
             panic("fatal: {expected}")
         },
@@ -136,88 +150,88 @@ fn panics_helper_captures_immutable_bindings() -> () {
     )
 }
 
-meta(Test, should_panic("intentional-test-panic"))
+meta(Case, should_panic("intentional-test-panic"))
 fn should_panic_attribute_verifies_panic_message() -> () {
     panic("intentional-test-panic from attribute")
 }
 
-meta(Test, skip("demonstrates skipped test metadata"))
+meta(Case, skip("demonstrates skipped test metadata"))
 fn skipped_test_is_not_run_by_default() -> () {
     fail("skipped test should not execute unless --include-skipped is passed")
 }
 
-meta(Test, tag("os"))
+meta(Case, tag("os"))
 fn temp_dir_and_process_io_integration() @io -> !<(), str> {
-    let td = Fs::temp_dir("std_fs_test_")?
-    defer Fs::cleanup_temp_dir(td)
-    let root = Fs::temp_dir_path(ref td)
+    let td = Fs::TempDir::create("std_fs_test_")?
+    defer Fs::TempDir::cleanup(td)
+    let root = Fs::TempDir::path(ref td)
     with Os::host()
     let file = Path::join(root, "note.txt")
     Fs::write_text(file, "hello-fs")?
-    eq(Fs::read_text(file)?, "hello-fs")
-    eq(Fs::is_file(file), true)
+    assert_eq(Fs::read_text(file)?, "hello-fs")
+    assert_eq(Fs::is_file(file), true)
 
     let out = Process::run(Process::Command::(.{
         program: "sh",
         args: ["-c", "printf 'proc-ok'"],
     }))?
-    eq(out.status, 0)
-    eq(Process::stdout_text(out), "proc-ok")
+    assert_eq(out.status, 0)
+    assert_eq(Process::stdout_text(out), Some("proc-ok"))
 
     let (_, elapsed) = Time::measure_ms(\-> 1 + 1)
-    eq(elapsed >= 0, true)
-    eq(Env::get_or("__MISSING_TEST_ENV__", "fallback"), "fallback")
-    contains("ril-test-system", "test")
+    assert_eq(elapsed >= 0, true)
+    assert_eq(Env::get("__MISSING_TEST_ENV__") ?? "fallback", "fallback")
+    assert_contains("ril-test-system", "test")
     Ok()
 }
 
-meta(Test, tag("effects"))
+meta(Case, tag("effects"))
 fn fs_atomic_ota_symlinks_and_seeded_entropy_pure() -> !<(), str> {
-    -- 1. Pure in-memory atomic OTA: write_atomic, symlink, atomic symlink swap, set_executable.
+    -- 1. Pure in-memory atomic OTA: write_atomic, symlink, atomic symlink swap, set_mode.
     let (read_after_swap, final_files) = Fs::memory([:]) \-> {
         Fs::write_atomic("/ota/v1/bin", bytes"v1_payload")?
         Fs::write_atomic("/ota/v2/bin", bytes"v2_payload")?
-        Fs::set_executable("/ota/v2/bin")?
+        Fs::set_mode("/ota/v2/bin", 0o755)?
         Fs::symlink("/ota/v1/bin", "/ota/current")?
-        eq(Fs::read_link("/ota/current")?, "/ota/v1/bin")
-        eq(Fs::read_bytes("/ota/current")?, bytes"v1_payload")
+        assert_eq(Fs::read_link("/ota/current")?, "/ota/v1/bin")
+        assert_eq(Fs::read_bytes("/ota/current")?, bytes"v1_payload")
         -- Atomic symlink flip via sibling link + rename:
         Fs::symlink("/ota/v2/bin", "/ota/current.next")?
         Fs::rename("/ota/current.next", "/ota/current")?
-        eq(Fs::read_link("/ota/current")?, "/ota/v2/bin")
-        eq(Fs::canonicalize("/ota/current")?, "/ota/v2/bin")
+        assert_eq(Fs::read_link("/ota/current")?, "/ota/v2/bin")
+        assert_eq(Fs::canonicalize("/ota/current")?, "/ota/v2/bin")
         Fs::sync("/ota")?
         Fs::read_bytes("/ota/current")
     }
-    eq(read_after_swap?, bytes"v2_payload")
-    eq(final_files?["/ota/v2/bin"], Some(bytes"v2_payload"))
+    assert_eq(read_after_swap?, bytes"v2_payload")
+    assert_eq(final_files?["/ota/v2/bin"], Some(bytes"v2_payload"))
 
-    -- 2. Deterministic `Crypto::seeded_entropy` (zero `@io`, identical across runs).
+    -- 2. Deterministic `Random::seeded` (zero `@io`, identical across runs).
     let (a1, u1) = {
-        with Crypto::seeded_entropy(0xDEADBEEF)
-        let b = Crypto::random_bytes(16)?
-        let u = Crypto::random_u64()?
+        with Random::seeded(0xDEADBEEF)
+        let b = Random::next_bytes(16)
+        let u = Random::next_u64()
         (b, u)
     }
     let (a2, u2) = {
-        with Crypto::seeded_entropy(0xDEADBEEF)
-        let b = Crypto::random_bytes(16)?
-        let u = Crypto::random_u64()?
+        with Random::seeded(0xDEADBEEF)
+        let b = Random::next_bytes(16)
+        let u = Random::next_u64()
         (b, u)
     }
-    eq(len(a1), 16)
-    eq(a1, a2)
-    eq(u1, u2)
+    assert_eq(len(a1), 16)
+    assert_eq(a1, a2)
+    assert_eq(u1, u2)
     Ok()
 }
 
-meta(Test, tag("os"))
+meta(Case, tag("os"))
 fn host_ota_fs_mmap_ioctl_bytes_and_csprng() @io -> !<(), str> {
-    let td = Fs::temp_dir("ril_b2_ota_")?
-    defer Fs::cleanup_temp_dir(td)
-    let root = Fs::temp_dir_path(ref td)
+    let td = Fs::TempDir::create("ril_b2_ota_")?
+    defer Fs::TempDir::cleanup(td)
+    let root = Fs::TempDir::path(ref td)
 
-    -- 1. Host FS atomic write, symlink, read_link, sync, set_executable.
+    -- 1. Host FS atomic write, symlink, read_link, sync, set_mode.
     with Fs::host()
     let v1 = Path::join(root, "v1.bin")
     let v2 = Path::join(root, "v2.bin")
@@ -225,85 +239,85 @@ fn host_ota_fs_mmap_ioctl_bytes_and_csprng() @io -> !<(), str> {
     let cur_next = Path::join(root, "current.next")
     Fs::write_atomic(v1, bytes"RELEASE_1")?
     Fs::write_atomic(v2, bytes"RELEASE_2")?
-    Fs::set_executable(v2)?
+    Fs::set_mode(v2, 0o755)?
     Fs::symlink(v1, cur)?
-    eq(Fs::read_link(cur)?, v1)
-    eq(Fs::read_bytes(cur)?, bytes"RELEASE_1")
+    assert_eq(Fs::read_link(cur)?, v1)
+    assert_eq(Fs::read_bytes(cur)?, bytes"RELEASE_1")
     Fs::symlink(v2, cur_next)?
     Fs::rename(cur_next, cur)?
     Fs::sync(root)?
-    eq(Fs::read_link(cur)?, v2)
-    eq(Fs::read_bytes(cur)?, bytes"RELEASE_2")
+    assert_eq(Fs::read_link(cur)?, v2)
+    assert_eq(Fs::read_bytes(cur)?, bytes"RELEASE_2")
 
-    -- 2. Host `Sys::Io::{sync_fd, datasync_fd, mmap_fd, mmap_read_into, mmap_write_from, munmap}`.
+    -- 2. Host `Sys::Io::{sync, datasync}`, `Sys::Mmap::{map, read_into, write_from, unmap}`.
     let mmap_file = Path::join(root, "frame.bin")
     Fs::write_bytes(mmap_file, bytes"0123456789ABCDEF")?
     let Ok(fd) = Sys::Io::open(String::encode_utf8(mmap_file), Sys::Io::O_RDWR, 0) else {
         return Err("open mmap_file failed")
     }
     defer Sys::Io::close(fd)
-    match Sys::Io::sync_fd(ref fd) {
+    match Sys::Io::sync(ref fd) {
         Ok() -> ()
-        Err(_) -> return Err("sync_fd failed")
+        Err(_) -> return Err("sync failed")
     }
-    match Sys::Io::datasync_fd(ref fd) {
+    match Sys::Io::datasync(ref fd) {
         Ok() -> ()
-        Err(_) -> return Err("datasync_fd failed")
+        Err(_) -> return Err("datasync failed")
     }
     -- `Sys::Io::ioctl_bytes`: query Linux `FIONREAD` (`0x541B`) on 16-byte regular file.
     let mut fionread_buf: [4]U8 = [0, 0, 0, 0]
     match Sys::Io::ioctl_bytes(ref fd, 0x541B, mut fionread_buf) {
         Ok(_) -> {
-            let unread = Sys::Endian::read_u32_le(ref fionread_buf, 0)
-            eq(unread, 16)
+            let unread = Endian::read_u32_le(ref fionread_buf, 0)
+            assert_eq(unread, 16)
         }
         Err(_) -> return Err("ioctl_bytes FIONREAD failed")
     }
-    -- Read-only mapping rejects `mmap_write_from` with `PermissionDenied`.
+    -- Read-only mapping rejects `write_from` with `PermissionDenied`.
     {
-        let Ok(mut ro) = Sys::Io::mmap_fd(ref fd, 0, 16, writable: false) else {
-            return Err("ro mmap_fd failed")
+        let Ok(mut ro) = Sys::Mmap::map(ref fd, 0, 16, writable: false) else {
+            return Err("ro mmap failed")
         }
-        defer Sys::Io::munmap(ro)
-        eq(Sys::Io::mmap_len(ref ro), 16)
-        match Sys::Io::mmap_write_from(mut ro, 0, bytes"XXXX", 4) {
-            Err(Sys::IoErr::PermissionDenied) -> ()
+        defer Sys::Mmap::unmap(ro)
+        assert_eq(Sys::Mmap::len(ref ro), 16)
+        match Sys::Mmap::write_from(mut ro, 0, bytes"XXXX", 4) {
+            Err(Sys::IoError::PermissionDenied) -> ()
             _ -> return Err("expected PermissionDenied on read-only mmap")
         }
     }
     -- Writable mapping updates underlying file bytes cleanly.
     {
-        let Ok(mut rw) = Sys::Io::mmap_fd(ref fd, 0, 16, writable: true) else {
-            return Err("rw mmap_fd failed")
+        let Ok(mut rw) = Sys::Mmap::map(ref fd, 0, 16, writable: true) else {
+            return Err("rw mmap failed")
         }
-        defer Sys::Io::munmap(rw)
-        let Ok(nw) = Sys::Io::mmap_write_from(mut rw, 4, bytes"WXYZ", 4) else {
-            return Err("mmap_write_from failed")
+        defer Sys::Mmap::unmap(rw)
+        let Ok(nw) = Sys::Mmap::write_from(mut rw, 4, bytes"WXYZ", 4) else {
+            return Err("write_from failed")
         }
-        eq(nw, 4)
+        assert_eq(nw, 4)
         let mut out_arr: [8]U8 = [0, 0, 0, 0, 0, 0, 0, 0]
-        let Ok(nr) = Sys::Io::mmap_read_into(ref rw, 2, mut out_arr, 8) else {
-            return Err("mmap_read_into failed")
+        let Ok(nr) = Sys::Mmap::read_into(ref rw, 2, mut out_arr, 8) else {
+            return Err("read_into failed")
         }
-        eq(nr, 8)
-        eq(out_arr?[2], Some(87)) -- 'W'
-        eq(out_arr?[5], Some(90)) -- 'Z'
+        assert_eq(nr, 8)
+        assert_eq(out_arr?[2], Some(87)) -- 'W'
+        assert_eq(out_arr?[5], Some(90)) -- 'Z'
     }
-    eq(Fs::read_bytes(mmap_file)?, bytes"0123WXYZ89ABCDEF")
+    assert_eq(Fs::read_bytes(mmap_file)?, bytes"0123WXYZ89ABCDEF")
 
-    -- 3. `Sys::Random::fill` across `[N]U8`, `Sys::Buffer<U8>` & `Crypto::host_entropy`.
-    let mut r_fixed: [32]U8 = [in(0..32) as _ -> 0]
-    match Sys::Random::fill(mut r_fixed) {
+    -- 3. `Random::fill` across `[N]U8`, `Sys::Buffer<U8>` & `Random::host`.
+    let mut r_fixed: [32]U8 = [in(0..32) -> 0]
+    match Random::fill(mut r_fixed) {
         Ok() -> ()
-        Err(_) -> return Err("Sys::Random::fill fixed failed")
+        Err(_) -> return Err("Random::fill fixed failed")
     }
-    let Ok(mut r_buf) = Sys::Buf::alloc<U8>(32, 0) else {
-        return Err("Sys::Buf::alloc failed")
+    let Ok(mut r_buf) = Sys::Buffer::alloc<U8>(32, 0) else {
+        return Err("Sys::Buffer::alloc failed")
     }
-    defer Sys::Buf::free(r_buf)
-    match Sys::Random::fill(mut r_buf) {
+    defer Sys::Buffer::free(r_buf)
+    match Random::fill(mut r_buf) {
         Ok() -> ()
-        Err(_) -> return Err("Sys::Random::fill Sys::Buf failed")
+        Err(_) -> return Err("Random::fill Sys::Buffer failed")
     }
     var any_nonzero = false
     recur in(0..32) as i {
@@ -311,10 +325,10 @@ fn host_ota_fs_mmap_ioctl_bytes_and_csprng() @io -> !<(), str> {
             any_nonzero = true
         }
     }
-    eq(any_nonzero, true)
-    with Crypto::host_entropy()
-    let rb = Crypto::random_bytes(24)?
-    eq(len(rb), 24)
-    let _u = Crypto::random_u64()?
+    assert_eq(any_nonzero, true)
+    with Random::host()
+    let rb = Random::next_bytes(24)
+    assert_eq(len(rb), 24)
+    let _u = Random::next_u64()
     Ok()
 }

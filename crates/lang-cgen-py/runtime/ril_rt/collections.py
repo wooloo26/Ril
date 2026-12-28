@@ -89,6 +89,17 @@ def _op_array_pop(rt: _RilRuntime, arr: Any) -> Any:
     return _some(items.pop()) if items else _NONE
 
 
+def _op_array_truncate(rt: _RilRuntime, arr: Any, new_len: int) -> Any:
+    a = _unwrap_draft(arr)
+    if type(a) is _RilSliceView:
+        rt.raise_panic("cannot resize a fixed split slice view")
+        return _UNIT
+    limit = int(new_len)
+    if limit >= 0 and limit < len(a.items):
+        del a.items[limit:]
+    return _UNIT
+
+
 def _op_array_swap(rt: _RilRuntime, arr: Any, i: int, j: int) -> Any:
     a = _unwrap_draft(arr)
     if type(a) is _RilSliceView:
@@ -431,6 +442,7 @@ _register_ops(
     array_set=_op_array_set,
     array_push=_op_array_push,
     array_pop=_op_array_pop,
+    array_truncate=_op_array_truncate,
     array_swap=_op_array_swap,
     array_reverse=_op_array_reverse,
     array_sort=_op_array_sort,

@@ -119,7 +119,9 @@ impl Checker<'_> {
 
         // Check if `path` refers to a `sub` or `module` namespace (for `Api::[name]`).
         let namespace_scope = match self.hir.resolve(path.span) {
-            Some(lang_hir::Resolution::Module(scope)) => Some(scope),
+            Some(
+                lang_hir::Resolution::Module(scope) | lang_hir::Resolution::TypeAndModule(_, scope),
+            ) => Some(scope),
             Some(lang_hir::Resolution::Definition(def_id)) => {
                 match self.hir.definition(def_id).kind {
                     DefinitionKind::Namespace(scope) => Some(scope),
@@ -880,20 +882,25 @@ impl Checker<'_> {
                             )
                         })
                 } else {
-                    matches!(res, Some(lang_hir::Resolution::Module(_)))
-                        || res
-                            .and_then(lang_hir::Resolution::definition)
-                            .is_some_and(|id| {
-                                matches!(
-                                    self.hir.definition(id).kind,
-                                    DefinitionKind::Effect(_)
-                                        | DefinitionKind::EffectAlias
-                                        | DefinitionKind::Namespace(_)
-                                        | DefinitionKind::Sum(_)
-                                        | DefinitionKind::Type
-                                        | DefinitionKind::Generic
-                                )
-                            })
+                    matches!(
+                        res,
+                        Some(
+                            lang_hir::Resolution::Module(_)
+                                | lang_hir::Resolution::TypeAndModule(_, _)
+                        )
+                    ) || res
+                        .and_then(lang_hir::Resolution::definition)
+                        .is_some_and(|id| {
+                            matches!(
+                                self.hir.definition(id).kind,
+                                DefinitionKind::Effect(_)
+                                    | DefinitionKind::EffectAlias
+                                    | DefinitionKind::Namespace(_)
+                                    | DefinitionKind::Sum(_)
+                                    | DefinitionKind::Type
+                                    | DefinitionKind::Generic
+                            )
+                        })
                 };
                 if !valid {
                     self.error(
@@ -906,6 +913,7 @@ impl Checker<'_> {
                         },
                     );
                 } else if !*is_effect
+                    && !matches!(res, Some(lang_hir::Resolution::TypeAndModule(_, _)))
                     && res
                         .and_then(lang_hir::Resolution::definition)
                         .is_some_and(|id| {

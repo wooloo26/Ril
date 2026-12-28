@@ -4,7 +4,7 @@ use num_bigint::BigInt;
 
 use super::{BLOCK_SIZE, FIRST_USABLE_OFFSET};
 
-use crate::map::{RtMap, RtStr};
+use crate::map::{RtMap, RtStr, StrRef};
 
 pub(crate) use lang_abi::heap::{
     FLAG_UNMANAGED, KIND_PACKED_ARRAY, PACKED_F32, PACKED_I8, PACKED_I16, PACKED_I32, PACKED_I64,
@@ -805,7 +805,7 @@ pub enum Object {
 pub enum ObjRef<'a> {
     Int(&'a BigInt),
     F64(u64),
-    Str(&'a RtStr),
+    Str(StrRef<'a>),
     Bytes(&'a [u8]),
     Array(&'a [Value]),
     FloatArray(&'a [f64]),

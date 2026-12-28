@@ -1,48 +1,54 @@
--- Target platform metadata constants and declarative target-gating attribute.
+-- Target platform constants and declarative target gating.
 
-use std/prim::(AttrSpec, AttrTarget)
+use std/core::(AttributeSpec, AttributeTarget)
 
 pkg meta fn target_os() -> str
 pkg meta fn target_arch() -> str
 pkg meta fn target_name() -> str
+pkg meta fn target_is_little_endian() -> bool
+pkg meta fn target_pointer_width() -> int
 
--- Restricts a function or submodule to compilation targets matching at least one target path
--- prefix in `targets` (for example `["native", "c"]` or `["native", "js/node", "py"]`).
--- Live references on an incompatible target fail `E0911` after `meta if` branch pruning.
-meta(AttrSpec::(.{ targets: [AttrTarget::Fn, AttrTarget::Sub], unique: true }))
+-- Restricts a function or `sub` to compilation targets matching at least one prefix in `targets`.
+meta(AttributeSpec::(.{ targets: [AttributeTarget::Fn, AttributeTarget::Sub], unique: true }))
 pub type Targets([]str)
 
--- Canonical target list for OS host capabilities (`native`, `js/node`, `py`).
+-- Target prefixes providing OS host capabilities.
 pub meta let OS_HOST_TARGETS: []str = ["native", "js/node", "py"]
 
--- Canonical target list for native system capabilities (`native`, `c`).
+-- Target prefixes providing native system capabilities.
 pub meta let NATIVE_SYS_TARGETS: []str = ["native", "c"]
 
--- Canonical compilation target path (for example, "native", "c", "js/node", or "js/browser").
+-- Canonical compilation target path (for example `"native"`, `"c"`, `"js/node"`, or `"js/browser"`).
 pub meta let TARGET: str = target_name()
 
--- Whether the active compilation target is C-family (`native` or `c`).
+-- Whether the target is C-family (`"native"` or `"c"`).
 pub meta let IS_C_FAMILY: bool = TARGET == "native" || TARGET == "c"
 
--- Whether the active compilation target is JavaScript (`js/node` or `js/browser`).
+-- Whether the target is JavaScript (`"js/node"` or `"js/browser"`).
 pub meta let IS_JS: bool = TARGET == "js/node" || TARGET == "js/browser"
 
--- Whether the active compilation target is Python (`py`).
+-- Whether the target is Python (`"py"`).
 pub meta let IS_PY: bool = TARGET == "py"
 
--- Whether the active target provides OS host capabilities (`fs`, `env`, `process`, `os`).
+-- Whether the target provides OS host capabilities.
 pub meta let HAS_OS_HOST: bool = TARGET == "native" || TARGET == "js/node" || TARGET == "py"
 
--- Whether the active target supports host-native `@Ffi::Async` entrypoints.
+-- Whether the target supports host-native `@Ffi::Async` entrypoints.
 pub meta let HAS_ASYNC_HOST: bool = IS_JS || IS_PY
 
--- Operating system identifier of the compilation target (for example, "linux", "macos", "windows", "js/node", or "js/browser").
+-- Target operating system identifier (for example `"linux"`, `"macos"`, `"windows"`, or `"none"`).
 pub meta let OS: str = target_os()
 
--- CPU architecture identifier of the compilation target (for example, "x86_64", "aarch64", or "js").
+-- Target CPU architecture identifier (for example `"x86_64"`, `"aarch64"`, `"js"`, or `"py"`).
 pub meta let ARCH: str = target_arch()
 
--- Whether the target platform supports POSIX `openat` directory-relative file operations.
+-- Whether the target byte order is little-endian.
+pub meta let IS_LITTLE_ENDIAN: bool = target_is_little_endian()
+
+-- Target pointer width in bits (`32` or `64`).
+pub meta let POINTER_WIDTH: int = target_pointer_width()
+
+-- Whether the target OS supports POSIX `openat` directory-relative operations.
 pub meta let HAS_OPENAT: bool = match OS {
     | "linux"
     | "macos"

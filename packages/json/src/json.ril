@@ -1,16 +1,4 @@
--- Standard Json module: pure-Ril RFC 8259 JSON parser, serializer, compile-time
--- reflection codec (`decode<T>` / `encode<T>` / `from<T>`), and dynamic query helpers.
-
-use std/array as StdArray
-use std/bytes
-use std/map
-use std/meta
-use std/numeric
-use std/options
-use std/prim::(Err, None, Ok, Set, Some, len)
-use std/results
-use std/set as StdSet
-use std/string
+-- Pure-Ril RFC 8259 JSON parser, serializer, reflection codec, and dynamic navigation helpers.
 
 -- Dynamic JSON value tree.
 pub type Value {
@@ -23,10 +11,7 @@ pub type Value {
     Object([str: Value])
 }
 
-pub use Value::(Null, Bool, Int, Float, Str, Array, Object)
-
--- Tri-state field wrapper for JSON PATCH semantics, distinguishing an omitted
--- key (`Absent`), an explicit JSON `null` (`Null`), and a present value (`Set`).
+-- Tri-state field wrapper for JSON PATCH semantics (`Absent`, `Null`, `Set`).
 pub type Patch<T> {
     Absent
     Null
@@ -35,8 +20,12 @@ pub type Patch<T> {
 
 -- Passive `meta(...)` attribute controlling JSON type, field, and sum-case serialization.
 meta(
-    Meta::AttrSpec::(.{
-        targets: [Meta::AttrTarget::TypeDecl, Meta::AttrTarget::Field, Meta::AttrTarget::SumCase],
+    Meta::AttributeSpec::(.{
+        targets: [
+            Meta::AttributeTarget::TypeDecl,
+            Meta::AttributeTarget::Field,
+            Meta::AttributeTarget::SumCase,
+        ],
     }),
 )
 pub type Attr {
@@ -49,6 +38,9 @@ pub type Attr {
 
 pub use Attr::(Rename, Alias, OmitNone, Skip, Strict)
 
+meta let BACKSPACE: str = String::from_scalar(8) ?? ""
+meta let FORM_FEED: str = String::from_scalar(12) ?? ""
+
 type Frame(.{
     is_obj: bool,
     val_start: int,
@@ -60,12 +52,16 @@ type ParseStep {
     AfterValue(Value)
 }
 
-fn is_ws(b: int) -> bool {
+fn slice_utf8(data: bytes, start: int, end: int) -> str {
+    String::decode_utf8(data?[start..end] ?? bytes"") ?? ""
+}
+
+fn is_ws(b: U8) -> bool {
     b == ' ' || b == '\t' || b == '\n' || b == '\r'
 }
 
 mut fn skip_ws(mut c: Bytes::Cursor) -> () {
-    Bytes::skip_while(mut c, is_ws)
+    Bytes::Cursor::skip_while(mut c, is_ws)
 }
 
 fn hex_val(b: int) -> int {
@@ -79,7 +75,7 @@ fn hex_val(b: int) -> int {
 
 mut fn parse_hex4(mut c: Bytes::Cursor) -> !<int, str> {
     let data = c.data
-    let pos = Bytes::pos(ref c)
+    let pos = Bytes::Cursor::position(ref c)
     if pos + 4 > len(data) {
         return Err("unterminated \\u escape in JSON string")
     }
@@ -91,7 +87,7 @@ mut fn parse_hex4(mut c: Bytes::Cursor) -> !<int, str> {
             recur(acc * 16 + d)
         }
     } else {
-        Bytes::set_pos(mut c, pos + 4)
+        Bytes::Cursor::set_position(mut c, pos + 4)
         Ok(acc)
     }
 }
@@ -104,7 +100,7 @@ mut fn parse_unicode_escape(mut c: Bytes::Cursor) -> !<str, str> {
         }
         return Ok(s)
     }
-    if !Bytes::eat(mut c, bytes"\\u") {
+    if !Bytes::Cursor::consume(mut c, bytes"\\u") {
         return Err("unpaired high surrogate in JSON string")
     }
     let lo = parse_hex4(mut c)?
@@ -116,14 +112,14 @@ mut fn parse_unicode_escape(mut c: Bytes::Cursor) -> !<str, str> {
 }
 
 mut fn parse_string(mut c: Bytes::Cursor) -> !<str, str> {
-    let start = Bytes::pos(ref c)
-    if !Bytes::eat_byte(mut c, '"') {
+    let start = Bytes::Cursor::position(ref c)
+    if !Bytes::Cursor::consume_byte(mut c, '"') {
         return Err("expected '\"' at byte {start}")
     }
     let data = c.data
     let n = len(data)
-    let mut b = String::builder()
-    let init_pos = Bytes::pos(ref c)
+    let mut b = String::Builder::create()
+    let init_pos = Bytes::Cursor::position(ref c)
     let max_steps = n - init_pos + 1
     recur in(0..max_steps), init_pos as pos, init_pos as seg_start {
         if !in(pos, 0..n) {
@@ -133,14 +129,14 @@ mut fn parse_string(mut c: Bytes::Cursor) -> !<str, str> {
         match {
             ch == '"' -> {
                 if pos > seg_start {
-                    String::push(mut b, Bytes::slice_utf8(data, seg_start, pos))
+                    String::Builder::push(mut b, slice_utf8(data, seg_start, pos))
                 }
-                Bytes::set_pos(mut c, pos + 1)
-                return Ok(String::finish(ref b))
+                Bytes::Cursor::set_position(mut c, pos + 1)
+                return Ok(String::Builder::finish(ref b))
             }
             ch == '\\' -> {
                 if pos > seg_start {
-                    String::push(mut b, Bytes::slice_utf8(data, seg_start, pos))
+                    String::Builder::push(mut b, slice_utf8(data, seg_start, pos))
                 }
                 let esc_pos = pos + 1
                 if esc_pos >= n {
@@ -149,18 +145,18 @@ mut fn parse_string(mut c: Bytes::Cursor) -> !<str, str> {
                 let esc = data[esc_pos]
                 var next_pos = esc_pos + 1
                 match esc {
-                    '"' -> String::push(mut b, "\"")
-                    '\\' -> String::push(mut b, "\\")
-                    '/' -> String::push(mut b, "/")
-                    'b' -> String::push(mut b, String::from_scalar(8) ?? "")
-                    'f' -> String::push(mut b, String::from_scalar(12) ?? "")
-                    'n' -> String::push(mut b, "\n")
-                    'r' -> String::push(mut b, "\r")
-                    't' -> String::push(mut b, "\t")
+                    '"' -> String::Builder::push(mut b, "\"")
+                    '\\' -> String::Builder::push(mut b, "\\")
+                    '/' -> String::Builder::push(mut b, "/")
+                    'b' -> String::Builder::push(mut b, BACKSPACE)
+                    'f' -> String::Builder::push(mut b, FORM_FEED)
+                    'n' -> String::Builder::push(mut b, "\n")
+                    'r' -> String::Builder::push(mut b, "\r")
+                    't' -> String::Builder::push(mut b, "\t")
                     'u' -> {
-                        Bytes::set_pos(mut c, next_pos)
-                        String::push(mut b, parse_unicode_escape(mut c)?)
-                        next_pos = Bytes::pos(ref c)
+                        Bytes::Cursor::set_position(mut c, next_pos)
+                        String::Builder::push(mut b, parse_unicode_escape(mut c)?)
+                        next_pos = Bytes::Cursor::position(ref c)
                     }
                     _ -> return Err("invalid JSON escape sequence at byte {next_pos}")
                 }
@@ -174,30 +170,30 @@ mut fn parse_string(mut c: Bytes::Cursor) -> !<str, str> {
 }
 
 mut fn parse_number(mut c: Bytes::Cursor) -> !<Value, str> {
-    let start = Bytes::pos(ref c)
+    let start = Bytes::Cursor::position(ref c)
     var is_float = false
-    let _ = Bytes::eat_byte(mut c, '-')
-    Bytes::skip_while(mut c, String::is_ascii_digit)
-    if Bytes::eat_byte(mut c, '.') {
+    let _ = Bytes::Cursor::consume_byte(mut c, '-')
+    Bytes::Cursor::skip_while(mut c, String::is_ascii_digit)
+    if Bytes::Cursor::consume_byte(mut c, '.') {
         is_float = true
-        Bytes::skip_while(mut c, String::is_ascii_digit)
+        Bytes::Cursor::skip_while(mut c, String::is_ascii_digit)
     }
-    if Bytes::eat_byte(mut c, 'e') || Bytes::eat_byte(mut c, 'E') {
+    if Bytes::Cursor::consume_byte(mut c, 'e') || Bytes::Cursor::consume_byte(mut c, 'E') {
         is_float = true
-        if !Bytes::eat_byte(mut c, '+') {
-            let _ = Bytes::eat_byte(mut c, '-')
+        if !Bytes::Cursor::consume_byte(mut c, '+') {
+            let _ = Bytes::Cursor::consume_byte(mut c, '-')
         }
-        Bytes::skip_while(mut c, String::is_ascii_digit)
+        Bytes::Cursor::skip_while(mut c, String::is_ascii_digit)
     }
-    let text = Bytes::slice_from(ref c, start)
+    let text = String::decode_utf8(Bytes::Cursor::slice_from(ref c, start)) ?? ""
     if is_float {
-        match Numeric::parse_float<f64>(text) {
-            Some(f) -> Ok(Float(f))
+        match Float::parse<f64>(text) {
+            Some(f) -> Ok(Value::Float(f))
             None -> Err("invalid JSON float '{text}'")
         }
     } else {
-        match Numeric::parse_int(text) {
-            Some(num) -> Ok(Int(num))
+        match Int::parse(text) {
+            Some(num) -> Ok(Value::Int(num))
             None -> Err("invalid JSON integer '{text}'")
         }
     }
@@ -206,24 +202,24 @@ mut fn parse_number(mut c: Bytes::Cursor) -> !<Value, str> {
 mut fn parse_scalar(mut c: Bytes::Cursor, ch: int, pos: int) -> !<Value, str> {
     match ch {
         'n' ->
-            if Bytes::eat(mut c, bytes"null") {
-                Ok(Null)
+            if Bytes::Cursor::consume(mut c, bytes"null") {
+                Ok(Value::Null)
             } else {
                 Err("invalid literal at byte {pos}")
             }
         't' ->
-            if Bytes::eat(mut c, bytes"true") {
-                Ok(Bool(true))
+            if Bytes::Cursor::consume(mut c, bytes"true") {
+                Ok(Value::Bool(true))
             } else {
                 Err("invalid literal at byte {pos}")
             }
         'f' ->
-            if Bytes::eat(mut c, bytes"false") {
-                Ok(Bool(false))
+            if Bytes::Cursor::consume(mut c, bytes"false") {
+                Ok(Value::Bool(false))
             } else {
                 Err("invalid literal at byte {pos}")
             }
-        '"' -> Ok(Str(parse_string(mut c)?))
+        '"' -> Ok(Value::Str(parse_string(mut c)?))
         '-' | '0'..='9' -> parse_number(mut c)
         _ -> Err("unexpected JSON token at byte {pos}")
     }
@@ -231,7 +227,7 @@ mut fn parse_scalar(mut c: Bytes::Cursor, ch: int, pos: int) -> !<Value, str> {
 
 mut fn parse_value(mut c: Bytes::Cursor) -> !<Value, str> {
     let mut ps = ParseState.{ mut frames: [], mut val_stack: [], mut key_stack: [] }
-    let max_steps = 2 * (len(c.data) - Bytes::pos(ref c)) + 4
+    let max_steps = 2 * (len(c.data) - Bytes::Cursor::position(ref c)) + 4
     recur in(0..max_steps), ParseStep::WantValue as state {
         let next = match state {
             ParseStep::WantValue -> step_want_value()?
@@ -254,19 +250,19 @@ where
 
     mut fn step_want_value() &up(mut c, mut ps) -> !<ParseStep, str> {
         skip_ws(mut c)
-        let pos = Bytes::pos(ref c)
-        let Some(ch) = Bytes::peek(ref c) else {
+        let pos = Bytes::Cursor::position(ref c)
+        let Some(ch) = Bytes::Cursor::peek(ref c) else {
             return Err("unexpected JSON token at byte {pos}")
         }
         match ch {
             '[' -> {
-                Bytes::advance(mut c)
+                Bytes::Cursor::advance(mut c)
                 skip_ws(mut c)
-                if Bytes::eat_byte(mut c, ']') {
+                if Bytes::Cursor::consume_byte(mut c, ']') {
                     let empty: []Value = []
-                    return Ok(ParseStep::AfterValue(Array(empty)))
+                    return Ok(ParseStep::AfterValue(Value::Array(empty)))
                 }
-                StdArray::push(
+                Array::push(
                     mut ps.frames,
                     Frame::(.{
                         is_obj: false,
@@ -277,20 +273,22 @@ where
                 Ok(ParseStep::WantValue)
             }
             '{' -> {
-                Bytes::advance(mut c)
+                Bytes::Cursor::advance(mut c)
                 skip_ws(mut c)
-                if Bytes::eat_byte(mut c, '}') {
+                if Bytes::Cursor::consume_byte(mut c, '}') {
                     let empty: [str: Value] = [:]
-                    return Ok(ParseStep::AfterValue(Object(empty)))
+                    return Ok(ParseStep::AfterValue(Value::Object(empty)))
                 }
                 let key = parse_string(mut c)?
                 skip_ws(mut c)
-                if !Bytes::eat_byte(mut c, ':') {
-                    return Err("expected ':' after JSON object key at byte {Bytes::pos(ref c)}")
+                if !Bytes::Cursor::consume_byte(mut c, ':') {
+                    return Err(
+                        "expected ':' after JSON object key at byte {Bytes::Cursor::position(ref c)}",
+                    )
                 }
                 let ks = len(ref ps.key_stack)
-                StdArray::push(mut ps.key_stack, key)
-                StdArray::push(
+                Array::push(mut ps.key_stack, key)
+                Array::push(
                     mut ps.frames,
                     Frame::(.{ is_obj: true, val_start: len(ref ps.val_stack), key_start: ks }),
                 )
@@ -304,11 +302,11 @@ where
         let n = len(ref ps.val_stack)
         if in(val_start, 0..=n) {
             let items = ps.val_stack[val_start..n]
-            StdArray::truncate(mut ps.val_stack, val_start)
-            return Array(items)
+            Array::truncate(mut ps.val_stack, val_start)
+            return Value::Array(items)
         }
         let empty: []Value = []
-        Array(empty)
+        Value::Array(empty)
     }
 
     mut fn finish_object(val_start: int, key_start: int) &up(mut ps) -> Value {
@@ -324,12 +322,12 @@ where
                         obj[k] = v
                     }
                 }
-                StdArray::truncate(mut ps.val_stack, val_start)
-                StdArray::truncate(mut ps.key_stack, key_start)
+                Array::truncate(mut ps.val_stack, val_start)
+                Array::truncate(mut ps.key_stack, key_start)
             }
             obj
         }
-        Object(frozen)
+        Value::Object(frozen)
     }
 
     mut fn step_after_value(val: Value) &up(mut c, mut ps) -> !<ParseStep, str> {
@@ -338,49 +336,51 @@ where
             return Err("unexpected JSON value")
         }
         let top = ps.frames[nf - 1]
-        StdArray::push(mut ps.val_stack, val)
+        Array::push(mut ps.val_stack, val)
         skip_ws(mut c)
         if !top.is_obj {
-            if Bytes::eat_byte(mut c, ',') {
+            if Bytes::Cursor::consume_byte(mut c, ',') {
                 return Ok(ParseStep::WantValue)
             }
-            if Bytes::eat_byte(mut c, ']') {
-                let _ = StdArray::pop(mut ps.frames)
+            if Bytes::Cursor::consume_byte(mut c, ']') {
+                let _ = Array::pop(mut ps.frames)
                 return Ok(ParseStep::AfterValue(finish_array(top.val_start)))
             }
-            return Err("expected ',' or ']' in JSON array at byte {Bytes::pos(ref c)}")
+            return Err("expected ',' or ']' in JSON array at byte {Bytes::Cursor::position(ref c)}")
         }
-        if Bytes::eat_byte(mut c, ',') {
+        if Bytes::Cursor::consume_byte(mut c, ',') {
             skip_ws(mut c)
             let next_key = parse_string(mut c)?
             skip_ws(mut c)
-            if !Bytes::eat_byte(mut c, ':') {
-                return Err("expected ':' after JSON object key at byte {Bytes::pos(ref c)}")
+            if !Bytes::Cursor::consume_byte(mut c, ':') {
+                return Err(
+                    "expected ':' after JSON object key at byte {Bytes::Cursor::position(ref c)}",
+                )
             }
-            StdArray::push(mut ps.key_stack, next_key)
+            Array::push(mut ps.key_stack, next_key)
             return Ok(ParseStep::WantValue)
         }
-        if Bytes::eat_byte(mut c, '}') {
-            let _ = StdArray::pop(mut ps.frames)
+        if Bytes::Cursor::consume_byte(mut c, '}') {
+            let _ = Array::pop(mut ps.frames)
             return Ok(ParseStep::AfterValue(finish_object(top.val_start, top.key_start)))
         }
-        Err("expected ',' or '}}' in JSON object at byte {Bytes::pos(ref c)}")
+        Err("expected ',' or '}}' in JSON object at byte {Bytes::Cursor::position(ref c)}")
     }
 }
 
 -- Parses a UTF-8 JSON document into `Json::Value`.
-pub fn parse(text: str) @gc -> !<Value, str> {
-    let mut c = Bytes::cursor_str(text)
+pub fn parse(text: str) -> !<Value, str> {
+    let mut c = Bytes::Cursor::create(String::encode_utf8(text))
     let val = parse_value(mut c)?
     skip_ws(mut c)
-    if !Bytes::is_eof(ref c) {
-        return Err("trailing characters in JSON at byte {Bytes::pos(ref c)}")
+    if !Bytes::Cursor::is_eof(ref c) {
+        return Err("trailing characters in JSON at byte {Bytes::Cursor::position(ref c)}")
     }
     Ok(val)
 }
 
 -- Escapes `text` as a double-quoted JSON string literal.
-pub fn escape_str(text: str) @gc -> str {
+pub fn escape_str(text: str) -> str {
     let data = String::encode_utf8(text)
     let n = len(data)
     let first_esc = recur in(0..n) as i {
@@ -396,26 +396,26 @@ pub fn escape_str(text: str) @gc -> str {
     if !in(first_esc, 0..n) {
         return "\"{text}\""
     }
-    let mut b = String::builder()
-    String::push(mut b, "\"")
+    let mut b = String::Builder::create()
+    String::Builder::push(mut b, "\"")
     if first_esc > 0 {
-        String::push(mut b, Bytes::slice_utf8(data, 0, first_esc))
+        String::Builder::push(mut b, slice_utf8(data, 0, first_esc))
     }
     let seg_start = recur in(first_esc..n) as i, first_esc as start {
         let ch = data[i]
         if ch == '"' || ch == '\\' || ch < ' ' {
             if in(start, 0..i) {
-                String::push(mut b, Bytes::slice_utf8(data, start, i))
+                String::Builder::push(mut b, slice_utf8(data, start, i))
             }
             match ch {
-                '"' -> String::push(mut b, "\\\"")
-                '\\' -> String::push(mut b, "\\\\")
-                '\n' -> String::push(mut b, "\\n")
-                '\r' -> String::push(mut b, "\\r")
-                '\t' -> String::push(mut b, "\\t")
+                '"' -> String::Builder::push(mut b, "\\\"")
+                '\\' -> String::Builder::push(mut b, "\\\\")
+                '\n' -> String::Builder::push(mut b, "\\n")
+                '\r' -> String::Builder::push(mut b, "\\r")
+                '\t' -> String::Builder::push(mut b, "\\t")
                 _ -> {
-                    let h = String::pad_left(Numeric::format_hex(ch), 4, "0")
-                    String::push(mut b, "\\u{h}")
+                    let h = String::pad_start(Int::format(ch, 16), 4, "0")
+                    String::Builder::push(mut b, "\\u{h}")
                 }
             }
             recur(i + 1)
@@ -425,10 +425,10 @@ pub fn escape_str(text: str) @gc -> str {
         start
     }
     if in(seg_start, 0..n) {
-        String::push(mut b, Bytes::slice_utf8(data, seg_start, n))
+        String::Builder::push(mut b, slice_utf8(data, seg_start, n))
     }
-    String::push(mut b, "\"")
-    String::finish(ref b)
+    String::Builder::push(mut b, "\"")
+    String::Builder::finish(ref b)
 }
 
 type WriteFrame {
@@ -437,54 +437,54 @@ type WriteFrame {
 }
 
 fn stringify_with_indent(val: Value, pretty: bool) -> str {
-    let mut b = String::builder()
+    let mut b = String::Builder::create()
     let mut frames: []WriteFrame = []
     push_value(val)
     recur @diverge {
-        let Some(frame) = StdArray::pop(mut frames) else {
-            return String::finish(ref b)
+        let Some(frame) = Array::pop(mut frames) else {
+            return String::Builder::finish(ref b)
         }
         let depth = len(ref frames)
         match frame {
             WriteFrame::ArrayFrame(items, idx) -> {
                 if in(idx, 0..len(items)) {
                     if idx > 0 {
-                        String::push(mut b, ",")
+                        String::Builder::push(mut b, ",")
                     }
                     if pretty {
-                        String::push(mut b, "\n")
+                        String::Builder::push(mut b, "\n")
                         write_indent(depth + 1)
                     }
-                    StdArray::push(mut frames, WriteFrame::ArrayFrame(items, idx + 1))
+                    Array::push(mut frames, WriteFrame::ArrayFrame(items, idx + 1))
                     push_value(items[idx])
                 } else {
                     if pretty {
-                        String::push(mut b, "\n")
+                        String::Builder::push(mut b, "\n")
                         write_indent(depth)
                     }
-                    String::push(mut b, "]")
+                    String::Builder::push(mut b, "]")
                 }
             }
             WriteFrame::ObjectFrame(es, idx) -> {
                 if in(idx, 0..len(es)) {
                     if idx > 0 {
-                        String::push(mut b, ",")
+                        String::Builder::push(mut b, ",")
                     }
                     if pretty {
-                        String::push(mut b, "\n")
+                        String::Builder::push(mut b, "\n")
                         write_indent(depth + 1)
                     }
                     let (k, item) = es[idx]
-                    String::push(mut b, escape_str(k))
-                    String::push(mut b, if pretty { ": " } else { ":" })
-                    StdArray::push(mut frames, WriteFrame::ObjectFrame(es, idx + 1))
+                    String::Builder::push(mut b, escape_str(k))
+                    String::Builder::push(mut b, if pretty { ": " } else { ":" })
+                    Array::push(mut frames, WriteFrame::ObjectFrame(es, idx + 1))
                     push_value(item)
                 } else {
                     if pretty {
-                        String::push(mut b, "\n")
+                        String::Builder::push(mut b, "\n")
                         write_indent(depth)
                     }
-                    String::push(mut b, "}}")
+                    String::Builder::push(mut b, "}}")
                 }
             }
         }
@@ -494,39 +494,35 @@ where
     mut fn write_indent(depth: int) &up(mut b) -> () {
         if depth > 0 {
             let count = depth * 2
-            String::push(mut b, String::repeat(" ", count))
+            String::Builder::push(mut b, String::repeat(" ", count))
         }
     }
 
     mut fn push_value(v: Value) &up(mut b, mut frames) -> () {
         match v {
-            Null -> String::push(mut b, "null")
-            Bool(flag) -> String::push(mut b, if flag { "true" } else { "false" })
-            Int(n) -> String::push(mut b, "{n}")
-            Float(f) -> String::push(mut b, "{f}")
-            Str(s) -> String::push(mut b, escape_str(s))
-            Array(items) ->
+            Value::Null -> String::Builder::push(mut b, "null")
+            Value::Bool(flag) -> String::Builder::push(mut b, if flag { "true" } else { "false" })
+            Value::Int(n) -> String::Builder::push(mut b, "{n}")
+            Value::Float(f) -> String::Builder::push(mut b, "{f}")
+            Value::Str(s) -> String::Builder::push(mut b, escape_str(s))
+            Value::Array(items) ->
                 if len(items) == 0 {
-                    String::push(mut b, "[]")
+                    String::Builder::push(mut b, "[]")
                 } else {
-                    String::push(mut b, "[")
-                    StdArray::push(mut frames, WriteFrame::ArrayFrame(items, 0))
+                    String::Builder::push(mut b, "[")
+                    Array::push(mut frames, WriteFrame::ArrayFrame(items, 0))
                 }
-            Object(obj) ->
+            Value::Object(obj) ->
                 if len(obj) == 0 {
-                    String::push(mut b, "{{}}")
+                    String::Builder::push(mut b, "{{}}")
                 } else {
-                    String::push(mut b, "{{")
+                    String::Builder::push(mut b, "{{")
                     let es = Map::entries(obj)
-                    StdArray::push(mut frames, WriteFrame::ObjectFrame(es, 0))
+                    Array::push(mut frames, WriteFrame::ObjectFrame(es, 0))
                 }
         }
     }
 }
-
--- ============================================================================
--- Compile-time reflection helpers for `encode<T>`, `decode<T>`, `from<T>`, `from_value<T>`
--- ============================================================================
 
 meta fn attr_rename(attrs: []Attr, default_name: str) -> str {
     recur in(attrs) as a {
@@ -541,7 +537,7 @@ meta fn attr_aliases(attrs: []Attr) -> []str {
     let mut out: []str = []
     recur in(attrs) as a {
         if let Alias(name) = a {
-            StdArray::push(mut out, name)
+            Array::push(mut out, name)
         }
     }
     out
@@ -574,13 +570,13 @@ meta fn attr_has_strict(attrs: []Attr) -> bool {
     false
 }
 
-meta fn nominal_allowed_keys<T |> Meta::NominalRecordTarget>(target: Type<T>) -> []str {
+meta fn nominal_allowed_keys<T |> Meta::NominalRecord>(target: Type<T>) -> []str {
     let mut allowed: []str = []
     recur in(Meta::fields(target)) as f {
-        let attrs = Meta::attrs(<T.[f.key]>, <Attr>)
+        let attrs = Meta::attributes(<T.[f.key]>, <Attr>)
         if !attr_has_skip(attrs) {
-            StdArray::push(mut allowed, attr_rename(attrs, f.key))
-            StdArray::extend(mut allowed, attr_aliases(attrs))
+            Array::push(mut allowed, attr_rename(attrs, f.key))
+            Array::extend(mut allowed, attr_aliases(attrs))
         }
     }
     allowed
@@ -588,13 +584,13 @@ meta fn nominal_allowed_keys<T |> Meta::NominalRecordTarget>(target: Type<T>) ->
 
 ref fn kind_name(ref val: Value) -> str {
     match val {
-        Null -> "null"
-        Bool(_) -> "bool"
-        Int(_) -> "int"
-        Float(_) -> "f64"
-        Str(_) -> "str"
-        Array(_) -> "array"
-        Object(_) -> "object"
+        Value::Null -> "null"
+        Value::Bool(_) -> "bool"
+        Value::Int(_) -> "int"
+        Value::Float(_) -> "f64"
+        Value::Str(_) -> "str"
+        Value::Array(_) -> "array"
+        Value::Object(_) -> "object"
     }
 }
 
@@ -624,68 +620,69 @@ mut fn encode_record_field<FieldTy>(
             let pv: Patch<U> = fval
             match pv {
                 Patch::Absent -> ()
-                Patch::Null -> obj[wire_key] = Null
-                Patch::Set(inner) -> obj[wire_key] = from<U>(inner, omit_none: child_omit)
+                Patch::Null -> obj[wire_key] = Value::Null
+                Patch::Set(inner) -> obj[wire_key] = to_value<U>(inner, omit_none: child_omit)
             }
         }
         <?let U> -> {
             let ov: ?U = fval
             match ov {
-                Some(inner) -> obj[wire_key] = from<U>(inner, omit_none: child_omit)
+                Some(inner) -> obj[wire_key] = to_value<U>(inner, omit_none: child_omit)
                 None ->
                     if !field_omit {
-                        obj[wire_key] = Null
+                        obj[wire_key] = Value::Null
                     }
             }
         }
-        _ -> obj[wire_key] = from<FieldTy>(fval, omit_none: child_omit)
+        _ -> obj[wire_key] = to_value<FieldTy>(fval, omit_none: child_omit)
     }
 }
 
 -- Converts any supported Ril value into a dynamic `Json::Value` tree.
 -- lint: allow(may_abort) -- type-directed recursion bounded by finite runtime value depth
--- lint: allow(may_diverge) -- type-directed recursion over arbitrary generic T (may contain cyclic graphs)
-pub fn from<T>(val: T, omit_none: bool = false) @gc -> Value {
+-- lint: allow(may_diverge) -- type-directed recursion over arbitrary generic T
+pub fn to_value<T>(val: T, omit_none: bool = false) -> Value {
     meta match <T> {
-        <bool> -> Bool(val)
-        <int> -> Int(val)
-        <f64> -> Float(val)
-        <str> -> Str(val)
-        <()> -> Null
+        <bool> -> Value::Bool(val)
+        <int> -> Value::Int(val)
+        <f64> -> Value::Float(val)
+        <str> -> Value::Str(val)
+        <()> -> Value::Null
         <Value> -> val
         <?let U> -> match val {
-            Some(inner) -> from<U>(inner, omit_none: omit_none)
-            None -> Null
+            Some(inner) -> to_value<U>(inner, omit_none: omit_none)
+            None -> Value::Null
         }
         <Patch<let U>> -> match val {
-            Patch::Set(inner) -> from<U>(inner, omit_none: omit_none)
-            Patch::Null | Patch::Absent -> Null
+            Patch::Set(inner) -> to_value<U>(inner, omit_none: omit_none)
+            Patch::Null | Patch::Absent -> Value::Null
         }
-        <Set<let E>> -> Array([in(val) as elem -> from<E>(elem, omit_none: omit_none)])
-        <[]let E> -> Array([in(val) as elem -> from<E>(elem, omit_none: omit_none)])
-        <[str: let V]> -> Object([in(val) as (k, v) -> k: from<V>(v, omit_none: omit_none)])
+        <Set<let E>> -> Value::Array([in(val) as elem -> to_value<E>(elem, omit_none: omit_none)])
+        <[]let E> -> Value::Array([in(val) as elem -> to_value<E>(elem, omit_none: omit_none)])
+        <[str: let V]> ->
+            Value::Object([in(val) as (k, v) -> k: to_value<V>(v, omit_none: omit_none)])
         <(..)> -> {
             let frozen = {
                 let mut items: []Value = []
-                meta recur in(0..Meta::tuple_len(<T>)) as i {
-                    StdArray::push(mut items, from<T.[i]>(val.[i], omit_none: omit_none))
+                meta recur in(0..Meta::tuple_arity(<T>)) as i {
+                    Array::push(mut items, to_value<T.[i]>(val.[i], omit_none: omit_none))
                 }
                 items
             }
-            Array(frozen)
+            Value::Array(frozen)
         }
         <_::(.{ .. })> -> {
-            let type_omit = omit_none || meta attr_has_omit_none(Meta::attrs(<T>, <Attr>))
+            let type_omit = omit_none || meta attr_has_omit_none(Meta::attributes(<T>, <Attr>))
             let frozen = {
                 let mut obj: [str: Value] = [:]
                 meta recur in(Meta::fields(<T>)) as f {
-                    meta if !attr_has_skip(Meta::attrs(<T.[f.key]>, <Attr>)) {
+                    meta if !attr_has_skip(Meta::attributes(<T.[f.key]>, <Attr>)) {
                         let wire_key = meta attr_rename(
-                            Meta::attrs(<T.[f.key]>, <Attr>),
+                            Meta::attributes(<T.[f.key]>, <Attr>),
                             f.key,
                         )
                         let field_omit = type_omit ||
-                            meta attr_has_omit_none(Meta::attrs(<T.[f.key]>, <Attr>))
+                            meta attr_has_omit_none(Meta::attributes(<T.[f.key]>, <Attr>))
                         encode_record_field<T.[f.key]>(
                             mut obj,
                             wire_key,
@@ -697,7 +694,7 @@ pub fn from<T>(val: T, omit_none: bool = false) @gc -> Value {
                 }
                 obj
             }
-            Object(frozen)
+            Value::Object(frozen)
         }
         <.{ .. }> -> {
             let frozen = {
@@ -713,42 +710,37 @@ pub fn from<T>(val: T, omit_none: bool = false) @gc -> Value {
                 }
                 obj
             }
-            Object(frozen)
+            Value::Object(frozen)
         }
         <_::(let Inner)> -> {
             let inner: Inner = val._
-            from<Inner>(inner, omit_none: omit_none)
+            to_value<Inner>(inner, omit_none: omit_none)
         }
         <_::{ .. }> -> match val {
             meta recur in(Meta::sum_cases(<T>)) as c {
                 T::[c.tag](payload) -> {
                     let wire_tag = meta attr_rename(
-                        Meta::attrs(<T::[c.tag]>, <Attr>),
+                        Meta::attributes(<T::[c.tag]>, <Attr>),
                         c.tag,
                     )
                     meta if c.arity == 0 {
-                        Str(wire_tag)
+                        Value::Str(wire_tag)
                     } else {
-                        let obj = [wire_tag: from<T.[c.tag]>(payload, omit_none: omit_none)]
-                        Object(obj)
+                        let obj = [wire_tag: to_value<T.[c.tag]>(payload, omit_none: omit_none)]
+                        Value::Object(obj)
                     }
                 }
             }
         }
-        _ -> meta Meta::compile_error("Json::from does not support this type")
+        _ -> meta Meta::compile_error("Json::to_value does not support this type")
     }
 }
 
--- Converts any nominal or anonymous record into a `Json::Object` value.
-pub fn object<T |> Meta::RecordTarget>(val: T, omit_none: bool = false) @gc -> Value {
-    from<T>(val, omit_none: omit_none)
-}
-
 -- Serializes any supported Ril value (including `Json::Value`) to JSON text.
-pub fn encode<T>(val: T, pretty: bool = false, omit_none: bool = false) @gc -> str {
+pub fn encode<T>(val: T, pretty: bool = false, omit_none: bool = false) -> str {
     meta match <T> {
         <Value> -> stringify_with_indent(val, pretty)
-        _ -> stringify_with_indent(from<T>(val, omit_none: omit_none), pretty)
+        _ -> stringify_with_indent(to_value<T>(val, omit_none: omit_none), pretty)
     }
 }
 
@@ -768,18 +760,18 @@ fn decode_missing_field<FieldTy>(field_path: str) -> !<FieldTy, str> {
 
 ref fn check_unknown_keys(obj: [str: Value], ref allowed: []str, path: str) -> !<(), str> {
     recur in(obj) as (k, _) {
-        if !StdArray::contains(ref allowed, k) {
+        if !Array::contains(ref allowed, k) {
             return Err("{path}.{k}: unknown field")
         }
     }
     Ok()
 }
 
-fn tuple_at<P |> Meta::TupleTarget>(tup: P, meta idx: int |> Meta::KeyOf<P>) -> P.[idx] {
+fn tuple_at<P |> Meta::Tuple>(tup: P, meta idx: int |> Meta::KeyOf<P>) -> P.[idx] {
     tup.[idx]
 }
 
-fn wrap_sum_payload<T |> Meta::SumTarget, Payload>(
+fn wrap_sum_payload<T |> Meta::Sum, Payload>(
     meta tag |> Meta::SumTagOf<T>,
     meta arity: int,
     payload: Payload,
@@ -820,24 +812,24 @@ fn wrap_sum_payload<T |> Meta::SumTarget, Payload>(
 fn from_value_at<T>(val: Value, path: str, strict: bool) -> !<T, str> {
     meta match <T> {
         <bool> -> match val {
-            Bool(b) -> Ok(b)
+            Value::Bool(b) -> Ok(b)
             _ -> Err("{path}: expected bool, got {kind_name(val)}")
         }
         <int> -> match val {
-            Int(n) -> Ok(n)
+            Value::Int(n) -> Ok(n)
             _ -> Err("{path}: expected int, got {kind_name(val)}")
         }
         <f64> -> match val {
-            Float(f) -> Ok(f)
-            Int(n) -> Ok(Numeric::to_float<f64>(n))
+            Value::Float(f) -> Ok(f)
+            Value::Int(n) -> Ok(Int::to_float<f64>(n))
             _ -> Err("{path}: expected f64, got {kind_name(val)}")
         }
         <str> -> match val {
-            Str(s) -> Ok(s)
+            Value::Str(s) -> Ok(s)
             _ -> Err("{path}: expected str, got {kind_name(val)}")
         }
         <()> -> match val {
-            Null -> {
+            Value::Null -> {
                 let u: () = ()
                 Ok(u)
             }
@@ -845,20 +837,20 @@ fn from_value_at<T>(val: Value, path: str, strict: bool) -> !<T, str> {
         }
         <Value> -> Ok(val)
         <?let U> -> match val {
-            Null -> Ok(None)
+            Value::Null -> Ok(None)
             _ -> Ok(Some(from_value_at<U>(val, path, strict)?))
         }
         <Patch<let U>> -> match val {
-            Null -> Ok(Patch::Null)
+            Value::Null -> Ok(Patch::Null)
             _ -> Ok(Patch::Set(from_value_at<U>(val, path, strict)?))
         }
         <Set<let E>> -> match val {
-            Array(items) -> {
+            Value::Array(items) -> {
                 let frozen = {
-                    let mut out: Set<E> = StdSet::empty<E>()
+                    let mut out: Set<E> = Set::empty<E>()
                     recur in(0..len(items)) as i {
                         let elem = from_value_at<E>(items[i], "{path}[{i}]", strict)?
-                        StdSet::insert(mut out, elem)
+                        Set::insert(mut out, elem)
                     }
                     out
                 }
@@ -867,21 +859,22 @@ fn from_value_at<T>(val: Value, path: str, strict: bool) -> !<T, str> {
             _ -> Err("{path}: expected array, got {kind_name(val)}")
         }
         <[]let E> -> match val {
-            Array(items) ->
+            Value::Array(items) ->
                 Ok([in(0..len(items)) as i -> from_value_at<E>(items[i], "{path}[{i}]", strict)?])
             _ -> Err("{path}: expected array, got {kind_name(val)}")
         }
         <[str: let V]> -> match val {
-            Object(obj) -> Ok([in(obj) as (k, v) -> k: from_value_at<V>(v, "{path}.{k}", strict)?])
+            Value::Object(obj) ->
+                Ok([in(obj) as (k, v) -> k: from_value_at<V>(v, "{path}.{k}", strict)?])
             _ -> Err("{path}: expected object, got {kind_name(val)}")
         }
         <(..)> -> match val {
-            Array(items) -> {
-                let expected_len = meta Meta::tuple_len(<T>)
+            Value::Array(items) -> {
+                let expected_len = meta Meta::tuple_arity(<T>)
                 if len(items) != expected_len {
                     return Err("{path}: expected {expected_len}-element array, got {len(items)}")
                 }
-                let tup = (in(0..Meta::tuple_len(<T>)) as i -> {
+                let tup = (in(0..Meta::tuple_arity(<T>)) as i -> {
                     let Some(elem_val) = items?[i] else {
                         return Err("{path}[{i}]: missing tuple element")
                     }
@@ -892,19 +885,19 @@ fn from_value_at<T>(val: Value, path: str, strict: bool) -> !<T, str> {
             _ -> Err("{path}: expected array, got {kind_name(val)}")
         }
         <_::(.{ .. })> -> match val {
-            Object(obj) -> {
-                let enforce_strict = strict || meta attr_has_strict(Meta::attrs(<T>, <Attr>))
+            Value::Object(obj) -> {
+                let enforce_strict = strict || meta attr_has_strict(Meta::attributes(<T>, <Attr>))
                 if enforce_strict {
                     let allowed = meta nominal_allowed_keys(<T>)
                     check_unknown_keys(obj, allowed, path)?
                 }
                 let raw = .{ in(Meta::fields(<T>)) as f -> (f.key): {
                     let wire_key = meta attr_rename(
-                        Meta::attrs(<T.[f.key]>, <Attr>),
+                        Meta::attributes(<T.[f.key]>, <Attr>),
                         f.key,
                     )
                     let field_path = "{path}.{wire_key}"
-                    meta if attr_has_skip(Meta::attrs(<T.[f.key]>, <Attr>)) {
+                    meta if attr_has_skip(Meta::attributes(<T.[f.key]>, <Attr>)) {
                         meta if f.has_default {
                             match meta Meta::default_value(<T>, f.key) {
                                 Some(d) -> d
@@ -917,7 +910,7 @@ fn from_value_at<T>(val: Value, path: str, strict: bool) -> !<T, str> {
                             decode_missing_field<T.[f.key]>(field_path)?
                         }
                     } else {
-                        let aliases = meta attr_aliases(Meta::attrs(<T.[f.key]>, <Attr>))
+                        let aliases = meta attr_aliases(Meta::attributes(<T.[f.key]>, <Attr>))
                         match lookup_field(obj, wire_key, aliases) {
                             Some(field_val) ->
                                 from_value_at<T.[f.key]>(field_val, field_path, strict)?
@@ -938,7 +931,7 @@ fn from_value_at<T>(val: Value, path: str, strict: bool) -> !<T, str> {
             _ -> Err("{path}: expected object, got {kind_name(val)}")
         }
         <.{ .. }> -> match val {
-            Object(obj) -> {
+            Value::Object(obj) -> {
                 if strict {
                     let allowed = meta Meta::field_keys(<T>)
                     check_unknown_keys(obj, allowed, path)?
@@ -960,13 +953,13 @@ fn from_value_at<T>(val: Value, path: str, strict: bool) -> !<T, str> {
         }
         <_::{ .. }> -> {
             meta recur in(Meta::sum_cases(<T>)) as c {
-                let wire_tag = meta attr_rename(Meta::attrs(<T::[c.tag]>, <Attr>), c.tag)
+                let wire_tag = meta attr_rename(Meta::attributes(<T::[c.tag]>, <Attr>), c.tag)
                 meta if c.arity == 0 {
-                    if let Str(s) = val && s == wire_tag {
+                    if let Value::Str(s) = val && s == wire_tag {
                         return Ok(T::[c.tag])
                     }
                 } else {
-                    if let Object(obj) = val &&
+                    if let Value::Object(obj) = val &&
                         len(obj) == 1 &&
                         let Some(payload_val) = obj?[wire_tag] {
                         let field_path = "{path}.{wire_tag}"
@@ -981,13 +974,13 @@ fn from_value_at<T>(val: Value, path: str, strict: bool) -> !<T, str> {
     }
 }
 
--- Decodes a dynamic `Json::Value` tree into a concrete Ril type `T`.
-pub fn from_value<T>(val: Value, strict: bool = false) @gc -> !<T, str> {
+-- Decodes a dynamic `Json::Value` tree into concrete Ril type `T`.
+pub fn from_value<T>(val: Value, strict: bool = false) -> !<T, str> {
     from_value_at<T>(val, "$", strict)
 }
 
--- Parses a UTF-8 JSON document directly into a concrete Ril type `T`.
-pub fn decode<T>(text: str, strict: bool = false) @gc -> !<T, str> {
+-- Parses a UTF-8 JSON document directly into concrete Ril type `T`.
+pub fn decode<T>(text: str, strict: bool = false) -> !<T, str> {
     meta match <T> {
         <Value> -> parse(text)
         _ -> {
@@ -997,22 +990,18 @@ pub fn decode<T>(text: str, strict: bool = false) @gc -> !<T, str> {
     }
 }
 
--- ============================================================================
--- Dynamic navigation, typed projection, and functional snapshot updates
--- ============================================================================
-
--- Looks up field `key` on a `Json::Object`, returning `None` otherwise.
-pub ref fn get(ref val: Value, key: str) @gc -> ?Value {
+-- Looks up field `key` on a `Json::Value::Object`, returning `None` otherwise.
+pub ref fn get(ref val: Value, key: str) -> ?Value {
     match val {
-        Object(obj) -> obj?[key]
+        Value::Object(obj) -> obj?[key]
         _ -> None
     }
 }
 
--- Looks up element `idx` on a `Json::Array`, returning `None` if out of bounds or not an array.
-pub ref fn index(ref val: Value, idx: int) @gc -> ?Value {
+-- Looks up element `idx` on a `Json::Value::Array`, returning `None` if out of bounds.
+pub ref fn index(ref val: Value, idx: int) -> ?Value {
     match val {
-        Array(items) -> items?[idx]
+        Value::Array(items) -> items?[idx]
         _ -> None
     }
 }
@@ -1022,7 +1011,7 @@ fn unescape_pointer_token(token: str) -> str {
 }
 
 -- Navigates `val` using an RFC 6901 JSON Pointer (e.g. `"/benchmarks/0/name"`).
-pub fn at(val: Value, pointer: str) @gc -> ?Value {
+pub fn at(val: Value, pointer: str) -> ?Value {
     if pointer == "" {
         return Some(val)
     }
@@ -1033,8 +1022,8 @@ pub fn at(val: Value, pointer: str) @gc -> ?Value {
     recur in(parts) as part, val as cur {
         let seg = unescape_pointer_token(part)
         let next = match cur {
-            Object(obj) -> obj?[seg]
-            Array(items) -> Options::and_then(Numeric::parse_int(seg), \idx -> items?[idx])
+            Value::Object(obj) -> obj?[seg]
+            Value::Array(items) -> Option::and_then(Int::parse(seg), \idx -> items?[idx])
             _ -> None
         }
         match next {
@@ -1046,36 +1035,20 @@ pub fn at(val: Value, pointer: str) @gc -> ?Value {
     }
 }
 
--- Looks up field `key` on `val` and decodes it directly into `?T`.
-pub fn get_as<T>(val: Value, key: str) @gc -> new ?T {
-    let Some(found) = get(val, key) else {
-        return None
-    }
-    Results::ok(from_value<T>(found))
-}
-
--- Navigates `val` via RFC 6901 JSON Pointer `pointer` and decodes the target into `?T`.
-pub fn query<T>(val: Value, pointer: str) @gc -> new ?T {
-    let Some(found) = at(val, pointer) else {
-        return None
-    }
-    Results::ok(from_value<T>(found))
-}
-
--- Reports whether `val` is `Json::Null`.
+-- Reports whether `val` is `Json::Value::Null`.
 pub ref fn is_null(ref val: Value) -> bool {
     val == Value::Null
 }
 
--- Extracts an `int` from `Json::Int`.
-pub ref fn as_int(ref val: Value) @gc -> ?int {
+-- Extracts an `int` from `Json::Value::Int`.
+pub ref fn as_int(ref val: Value) -> ?int {
     match val {
         Value::Int(n) -> Some(n)
         _ -> None
     }
 }
 
--- Extracts a `bool` from `Json::Bool`.
+-- Extracts a `bool` from `Json::Value::Bool`.
 pub ref fn as_bool(ref val: Value) -> ?bool {
     match val {
         Value::Bool(v) -> Some(v)
@@ -1083,54 +1056,52 @@ pub ref fn as_bool(ref val: Value) -> ?bool {
     }
 }
 
--- Extracts an `f64` from `Json::Float` (or promotes `Json::Int`).
+-- Extracts an `f64` from `Json::Value::Float` (or promotes `Json::Value::Int`).
 pub ref fn as_f64(ref val: Value) -> ?f64 {
     match val {
         Value::Float(f) -> Some(f)
-        Value::Int(n) -> Some(Numeric::to_float(n))
+        Value::Int(n) -> Some(Int::to_float<f64>(n))
         _ -> None
     }
 }
 
--- Extracts a `str` from `Json::Str`.
-pub ref fn as_str(ref val: Value) @gc -> ?str {
+-- Extracts a `str` from `Json::Value::Str`.
+pub ref fn as_str(ref val: Value) -> ?str {
     match val {
-        Str(s) -> Some(s)
+        Value::Str(s) -> Some(s)
         _ -> None
     }
 }
 
--- Extracts a `[]Value` from `Json::Array`.
-pub ref fn as_array(ref val: Value) @gc -> ?[]Value {
+-- Extracts a `[]Value` from `Json::Value::Array`.
+pub ref fn as_array(ref val: Value) -> ?[]Value {
     match val {
-        Array(items) -> Some(items)
+        Value::Array(items) -> Some(items)
         _ -> None
     }
 }
 
--- Extracts a `[str: Value]` from `Json::Object`.
-pub ref fn as_object(ref val: Value) @gc -> ?[str: Value] {
+-- Extracts a `[str: Value]` from `Json::Value::Object`.
+pub ref fn as_object(ref val: Value) -> ?[str: Value] {
     match val {
-        Object(obj) -> Some(obj)
+        Value::Object(obj) -> Some(obj)
         _ -> None
     }
 }
 
--- Returns a new `Json::Object` snapshot with `key` set to `Json::from(val)`
--- (returns `obj` unchanged if `obj` is not a `Json::Object`).
-pub fn set<T>(obj: Value, key: str, val: T) @gc -> Value {
+-- Returns a new `Json::Value::Object` snapshot with `key` set to `Json::to_value(val)`.
+pub fn set<T>(obj: Value, key: str, val: T) -> Value {
     match obj {
-        Object(m) -> Object(m |> derive(d) { d[key] = from<T>(val) })
+        Value::Object(m) -> Value::Object(m |> derive(d) { d[key] = to_value<T>(val) })
         _ -> obj
     }
 }
 
--- Returns a new `Json::Object` snapshot with `key` removed
--- (returns `obj` unchanged if `obj` is not a `Json::Object`).
-pub fn remove(obj: Value, key: str) @gc -> Value {
+-- Returns a new `Json::Value::Object` snapshot with `key` removed.
+pub fn remove(obj: Value, key: str) -> Value {
     match obj {
-        Object(m) ->
-            Object(
+        Value::Object(m) ->
+            Value::Object(
                 m
                     |> derive(d) {
                         let _ = Map::remove(mut d, key)
@@ -1140,11 +1111,11 @@ pub fn remove(obj: Value, key: str) @gc -> Value {
     }
 }
 
--- Returns a new `Json::Array` snapshot with `Json::from(val)` appended
--- (returns `arr` unchanged if `arr` is not a `Json::Array`).
-pub fn push<T>(arr: Value, val: T) @gc -> Value {
+-- Returns a new `Json::Value::Array` snapshot with `Json::to_value(val)` appended.
+pub fn push<T>(arr: Value, val: T) -> Value {
     match arr {
-        Array(items) -> Array(items |> derive(d) { StdArray::push(mut d, from<T>(val)) })
+        Value::Array(items) ->
+            Value::Array(items |> derive(d) { Array::push(mut d, to_value<T>(val)) })
         _ -> arr
     }
 }

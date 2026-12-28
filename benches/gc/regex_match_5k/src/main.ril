@@ -1,9 +1,9 @@
 --! lint: allow(unhandled_panic_in_main) -- benchmark asserts expected result via panic
 
--- Benchmark: Stdlib Thompson NFA Regex compilation and matching (5,000 matches).
--- Exercises std/regex pattern compile, NFA state stepping, array/string ops.
+-- Benchmark: Thompson NFA Regex compilation and matching (5,000 matches).
+-- Exercises pattern compile, NFA state stepping, array/string ops.
 
-use std/regex
+use pkg/regex
 
 fn main() -> () {
     let Ok(email_re) = Regex::compile("^[a-zA-Z0-9._-]+@[a-zA-Z0-9-]+\\.[a-zA-Z]+$") else {

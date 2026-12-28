@@ -322,7 +322,7 @@ pub(in crate::passes::typed) fn check_recur_string_accum(
                         ),
                     )
                     .with_help(
-                        "use `let mut b = String::builder()`, `String::push(mut b, ...)`, and `String::finish(ref b)`",
+                        "use `let mut b = String::Builder::create()`, `String::Builder::push(mut b, ...)`, and `String::Builder::finish(ref b)`",
                     );
                     return;
                 }

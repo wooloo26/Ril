@@ -1,0 +1,309 @@
+-- Irreducible language primitives, refinements, effect aliases, and panic recovery.
+
+-- Unsigned integer maximum bounds.
+pub meta let U8_MAX: int = 255
+-- Maximum unsigned 16-bit integer.
+pub meta let U16_MAX: int = 65535
+-- Maximum unsigned 32-bit integer.
+pub meta let U32_MAX: int = 4294967295
+-- Maximum unboxed non-negative 62-bit integer.
+pub meta let U62_MAX: int = 4611686018427387903
+-- Maximum unsigned 64-bit integer.
+pub meta let U64_MAX: int = 18446744073709551615
+
+-- Minimum signed 8-bit integer.
+pub meta let I8_MIN: int = -128
+-- Maximum signed 8-bit integer.
+pub meta let I8_MAX: int = 127
+-- Minimum signed 16-bit integer.
+pub meta let I16_MIN: int = -32768
+-- Maximum signed 16-bit integer.
+pub meta let I16_MAX: int = 32767
+-- Minimum signed 32-bit integer.
+pub meta let I32_MIN: int = -2147483648
+-- Maximum signed 32-bit integer.
+pub meta let I32_MAX: int = 2147483647
+-- Minimum signed 64-bit integer.
+pub meta let I64_MIN: int = -9223372036854775808
+-- Maximum signed 64-bit integer.
+pub meta let I64_MAX: int = 9223372036854775807
+
+-- Maximum valid Unicode scalar value (`U+10FFFF`).
+pub meta let MAX_SCALAR: int = 0x10FFFF
+
+-- Optional value, written with shorthand `?T`.
+pub type Option<T> {
+    Some(T)
+    None
+}
+
+pub use Option::(Some, None)
+
+-- Must-handle fallible result, written with shorthand `!<T, E>`.
+meta(MustHandle)
+pub type Result<T, E> {
+    Ok(T)
+    Err(E)
+}
+
+pub use Result::(Ok, Err)
+
+-- Three-way total ordering outcome.
+pub type Ordering {
+    Less
+    Equal
+    Greater
+}
+
+-- Failure from a manual zero-GC allocation.
+pub type AllocError {
+    -- Host allocator could not satisfy the request.
+    OutOfMemory
+    -- Requested element or byte count was zero.
+    ZeroLength
+}
+
+-- Built-in totally ordered primitive types.
+pub type Orderable = int | f32 | f64 | str | bytes
+
+-- Built-in IEEE-754 floating-point types.
+pub type Float = f32 | f64
+
+-- Ordered set of unique keys supporting stable equality.
+pub type Set<T>
+
+-- Declaration kinds that may carry passive `meta(...)` attributes.
+pub type AttributeTarget {
+    TypeDecl
+    Field
+    SumCase
+    Fn
+    Effect
+    EffectOp
+    Sub
+}
+
+-- Passive attribute specification declaring allowed targets and uniqueness.
+pub type AttributeSpec(.{
+    targets: []AttributeTarget,
+    unique: bool = false,
+})
+
+-- Marks a nominal or sum type as pinned to its OS thread (not `Meta::Portable`).
+meta(AttributeSpec::(.{ targets: [AttributeTarget::TypeDecl], unique: true }))
+pub type ThreadPinned
+
+-- Propagates `Meta::is_portable` from owned type parameter `T` through an opaque handle.
+meta(AttributeSpec::(.{ targets: [AttributeTarget::TypeDecl], unique: false }))
+pub type Owns<T>
+
+-- Marks a sum type as must-handle when discarded.
+meta(AttributeSpec::(.{ targets: [AttributeTarget::TypeDecl], unique: true }))
+pub type MustHandle
+
+-- Opts a nominal or sum type out of structural equality, `clone`, and `derive`.
+meta(AttributeSpec::(.{ targets: [AttributeTarget::TypeDecl], unique: true }))
+pub type Opaque
+
+-- Restricts a `linear type` to direct consumption without `ref`/`mut` scoped access.
+meta(AttributeSpec::(.{ targets: [AttributeTarget::TypeDecl], unique: true }))
+pub type ConsumeOnly
+
+-- Restricts a static-slot constructor to module-level `let` initializers.
+meta(AttributeSpec::(.{ targets: [AttributeTarget::Fn], unique: true }))
+pub type StaticInit
+
+-- Linear handle to a manually managed, zero-GC heap buffer.
+meta(Owns<T>)
+pub linear type(pkg) Buffer<T>(I64)
+
+-- Types that support `len` and `Len`.
+pub type HasLen = \T -> match <T> {
+    <str> | <bytes> | <Set<_>> | <Buffer<_>> -> true
+    <[]_> -> true
+    <[_: _]> -> true
+    _ -> false
+}
+
+-- Erased symbolic length of a `HasLen` value.
+pub type Len<xs: T, T |> HasLen> -> int
+
+-- Erased parameter value at call entry in postconditions.
+pub type Pre<x: T, T> -> T
+
+-- Erased predicate asserting sum value `x` holds constructor `tag`.
+pub type IsTag<x: T, tag: str, T> -> bool
+
+-- Erased universal predicate asserting every element of `xs` satisfies `p`.
+pub type All<xs: []T, p: type(T) -> bool, T> -> bool
+
+-- Asserts `x` is `Some(...)`.
+pub type IsSome = \x: Option<T>, T -> IsTag<x, "Some">
+
+-- Postcondition relating a pop outcome to collection length before and after removal.
+pub type PopResult = \res: Option<E>, xs: C, E, C |> HasLen ->
+    (!IsSome<res> && Len<Pre<xs>> == 0 && Len<xs> == 0) ||
+        (IsSome<res> && Len<Pre<xs>> >= 1 && Len<xs> == Len<Pre<xs>> - 1)
+
+-- Asserts `x` is `Ok(...)`.
+pub type IsOk = \x: Result<T, E>, T, E -> IsTag<x, "Ok">
+
+-- Predicate negation.
+pub type Not = \x: T, p: type(T) -> bool, T -> !p<x>
+
+-- Predicate conjunction.
+pub type And = \x: T, p: type(T) -> bool, q: type(T) -> bool, T -> p<x> && q<x>
+
+-- Predicate disjunction.
+pub type Or = \x: T, p: type(T) -> bool, q: type(T) -> bool, T -> p<x> || q<x>
+
+-- Logical implication (`p` implies `q`).
+pub type Implies = \p: bool, q: bool -> !p || q
+
+-- Membership postcondition (`ok == in(k, c)`).
+pub type IffIn = \ok: bool, k: K, c: C, K, C -> if ok { in(k, c) } else { !in(k, c) }
+
+-- Non-zero integer predicate.
+pub type NonZero = \n: int -> n != 0
+
+-- Non-negative integer.
+pub type Nat = 0..
+
+-- Strictly positive integer.
+pub type Positive = 1..
+
+-- Unsigned 8-bit integer.
+pub type U8 = 0..=U8_MAX
+
+-- Unsigned 16-bit integer.
+pub type U16 = 0..=U16_MAX
+
+-- Unsigned 32-bit integer.
+pub type U32 = 0..=U32_MAX
+
+-- Unsigned 62-bit integer fitting unboxed `SmallInt`.
+pub type U62 = 0..=U62_MAX
+
+-- Unsigned 64-bit integer.
+pub type U64 = 0..=U64_MAX
+
+-- Signed 8-bit integer.
+pub type I8 = I8_MIN..=I8_MAX
+
+-- Signed 16-bit integer.
+pub type I16 = I16_MIN..=I16_MAX
+
+-- Signed 32-bit integer.
+pub type I32 = I32_MIN..=I32_MAX
+
+-- Signed 64-bit integer.
+pub type I64 = I64_MIN..=I64_MAX
+
+-- Valid Unicode scalar code point (excluding UTF-16 surrogates).
+pub type UnicodeScalar = int |> Or<0..=0xD7FF, 0xE000..=MAX_SCALAR>
+
+-- Integer lower bound predicate (`n >= lo`).
+pub type AtLeast = \n: int, lo: int -> n >= lo
+
+-- Integer upper bound predicate (`n <= hi`).
+pub type AtMost = \n: int, hi: int -> n <= hi
+
+-- Closed integer interval predicate (`lo <= n <= hi`).
+pub type Between = \n: int, lo: int, hi: int -> in(n, lo..=hi)
+
+-- Non-empty container predicate.
+pub type NonEmpty = \xs: T, T |> HasLen -> Len<xs> > 0
+
+-- Exact container length predicate.
+pub type LenEq = \xs: T, n: int, T |> HasLen -> Len<xs> == n
+
+-- Equal length predicate across two containers.
+pub type SameLen = \xs: A, ys: B, A |> HasLen, B |> HasLen -> Len<xs> == Len<ys>
+
+-- Valid 0-based element index (`0 <= i < Len<xs>`).
+pub type InBounds = \i: int, xs: T, T |> HasLen -> in(i, 0..Len<xs>)
+
+-- Valid cursor or slice boundary (`0 <= i <= Len<xs>`).
+pub type WithinLen = \i: int, xs: T, T |> HasLen -> in(i, 0..=Len<xs>)
+
+-- Non-NaN floating-point predicate.
+pub type NonNaN = \x: Float -> x == x
+
+-- Finite floating-point predicate (neither NaN nor infinite).
+pub type Finite = \x: Float -> (x - x) == 0.0
+
+-- Finiteness biconditional postcondition.
+pub type IffFinite = \ok: bool, x: Float -> if ok { Finite<x> } else { !Finite<x> }
+
+-- NaN biconditional postcondition.
+pub type IffNaN = \ok: bool, x: Float -> if ok { !NonNaN<x> } else { NonNaN<x> }
+
+-- Non-NaN, non-zero floating-point predicate.
+pub type NonZeroFloat = \x: Float -> NonNaN<x> && x != 0.0
+
+-- Finite strictly positive floating-point predicate.
+pub type PositiveFloat = \x: Float -> Finite<x> && x > 0.0
+
+-- Finite non-negative floating-point predicate.
+pub type NonNegativeFloat = \x: Float -> Finite<x> && x >= 0.0
+
+-- Finite closed floating-point interval predicate.
+pub type BetweenFloat = \x: F, lo: F, hi: F, F: Float -> in(x, lo..=hi)
+
+-- Finite floating-point value in `[0.0, 1.0]`.
+pub type UnitInterval = \x: Float -> Finite<x> && 0.0 <= x && x <= 1.0
+
+-- Length comparison predicate (`Len<a> >= Len<b>`).
+pub type AtLeastLen = \a: A, b: B, A |> HasLen, B |> HasLen -> Len<a> >= Len<b>
+
+-- Implies `Len<a> >= Len<b>` whenever the boolean result is `true`.
+pub type ImpliesAtLeastLen = \ok: bool, a: A, b: B, A |> HasLen, B |> HasLen ->
+    if ok { AtLeastLen<a, b> } else { true }
+
+-- Returns scalar count for `str`, byte count for `bytes`, or element count for collections and buffers.
+pub ref fn len<T |> HasLen>(ref item: T) -> int
+
+-- Unwinds active `defer` blocks and aborts normal execution with `message`.
+pub fn panic(message: str) -> never
+
+-- Capability governing cross-thread synchronization to preserve observational purity.
+pub eff(pkg) Sync
+
+-- Standard composite behavior-effect aliases for `@no(...)` and `@...` clauses.
+pub sub Effect {
+    -- Operations that may suspend via `ctl` or block an OS thread.
+    pub eff Suspend = ctl + block
+
+    -- Managed runtime behaviors (GC, delimited `ctl`, and `panic`).
+    pub eff Managed = gc + ctl + panic
+
+    -- All unbounded runtime behaviors.
+    pub eff Unbounded = alloc + ctl + block + panic + abort + diverge
+}
+
+-- Panic recovery boundary and diagnostic reports.
+pub sub Panic {
+    -- Diagnostic report produced when `Panic::recover` catches a panic.
+    pub type(sub) Report(str)
+
+    -- Runs `action` inside a panic boundary, unwinding `defer` cleanups into `Err(report)` on panic.
+    --
+    -- ```ril
+    -- use std/io
+    -- fn safe_run() @Io::Console -> () {
+    --     match Panic::recover(\-> panic("boom")) {
+    --         Ok(_) -> ()
+    --         Err(report) -> Io::println(Panic::message(report))
+    --     }
+    -- }
+    -- ```
+    -- lint: allow(explicit_forbid_implicit_behavior) -- Panic::recover explicitly discharges panics
+    pub fn recover<T>(action: fn() @.. @no(ctl, io) &detach -> via T)
+        @gc @no(panic)
+        -> via(action) !<T, Report>
+
+    -- Returns the panic message text from `report`.
+    pub fn message(report: Report) -> str {
+        report._
+    }
+}

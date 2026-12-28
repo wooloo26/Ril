@@ -1,58 +1,54 @@
--- Standard Map module: minimal map primitives plus self-hosted Ril operations.
+-- Insertion-ordered map operations.
 
-use std/prim
-use std/prim::(PopResult, SameLen, Some)
+use std/core
+use std/core::(PopResult, SameLen, Some)
 
--- Inserts or overwrites the entry for `key` with `value` in `map`.
+-- Inserts or overwrites the entry for `key` in `map`.
 pub mut fn insert<K, V>(mut map: [K: via V], key: K, via value: V) @gc -> ()
 where
-    -> in(key, map) && Prim::Len<Prim::Pre<map>> <= Prim::Len<map> &&
-        Prim::Len<map> <= Prim::Len<Prim::Pre<map>> + 1
+    -> in(key, map) && Core::Len<Core::Pre<map>> <= Core::Len<map> &&
+        Core::Len<map> <= Core::Len<Core::Pre<map>> + 1
 {
     let _ = replace(mut map, key, value)
 }
 
 -- Inserts `value` for `key` in `map`, returning the previous value (`Some(old)`) if present.
--- Supports linear must-consume values without silently dropping overwritten entries.
 pub mut fn replace<K, V>(mut map: [K: via V], key: K, via value: V) @gc -> via(map) ?V
 where
-    -> in(key, map) && Prim::Len<Prim::Pre<map>> <= Prim::Len<map> &&
-        Prim::Len<map> <= Prim::Len<Prim::Pre<map>> + 1
+    -> in(key, map) && Core::Len<Core::Pre<map>> <= Core::Len<map> &&
+        Core::Len<map> <= Core::Len<Core::Pre<map>> + 1
 
--- Removes the entry for `key` from `map` and returns its previous value, or `None` if absent.
--- Supports destructive extraction from maps holding must-consume values.
+-- Removes the entry for `key` from `map`, returning its value if present.
 pub mut fn remove<K, V>(mut map: [K: via V], key: K) @gc -> via(map) ?V
 where
-    -> !in(key, map) && Prim::Len<Prim::Pre<map>> - 1 <= Prim::Len<map> &&
-        Prim::Len<map> <= Prim::Len<Prim::Pre<map>>
+    -> !in(key, map) && Core::Len<Core::Pre<map>> - 1 <= Core::Len<map> &&
+        Core::Len<map> <= Core::Len<Core::Pre<map>>
 
--- Removes and returns the last inserted `(key, value)` entry from `map`, or `None` if empty.
--- Supports draining maps holding must-consume values in a `recur` loop.
+-- Removes and returns the most recently inserted `(key, value)` entry, or `None` if empty.
 pub mut fn pop_entry<K, V>(mut map: [K: via V]) @gc -> via(map) ?(K, via V) |> PopResult<map>
 
--- Returns a new array of all keys in `map` in insertion order.
--- Supports maps holding must-consume values without copying or projecting entries.
+-- Returns all keys of `map` in insertion order.
 pub ref fn keys<K, V>(ref map: [K: via V]) @gc -> new []K |> SameLen<map>
 
--- Returns a new array of all `(key, value)` entries in `map` in insertion order.
+-- Returns all `(key, value)` pairs of `map` in insertion order.
 pub ref fn entries<K, V>(ref map: [K: V]) @gc -> new [](K, V) |> SameLen<map>
 
--- Returns a new array of all values in `map` in insertion order.
+-- Returns all values of `map` in insertion order.
 pub ref fn values<K, V>(ref map: [K: V]) @gc -> new []V |> SameLen<map> {
     [in(map) as (_, v) -> v]
 }
 
--- Builds a new map from an array of `(key, value)` pairs (later duplicates overwrite earlier ones).
+-- Builds a map from `(key, value)` pairs; later duplicate keys overwrite earlier ones.
 pub ref fn from_entries<K, V>(ref pairs: [](K, V)) @gc -> new [K: V] {
     [in(pairs) as (k, v) -> k: v]
 }
 
--- Returns a new map with the same keys and each value transformed by `f`.
+-- Transforms each value of `map` with `f`, preserving keys and insertion order.
 pub ref fn map_values<K, V, U>(ref map: [K: via V], f: fn(via V) @& -> U) @gc -> new [K: U] {
     [in(map) as (k, via v) -> k: f(v)]
 }
 
--- Returns a new map formed by transforming each `(key, value)` entry with `f` (later duplicate keys overwrite earlier ones).
+-- Transforms each `(key, value)` entry with `f`; later duplicate keys overwrite earlier ones.
 pub ref fn map_entries<K, V, K2, V2>(ref map: [K: via V], f: fn(K, via V) @& -> (K2, V2))
     @gc
     -> new [K2: V2] {
@@ -64,7 +60,7 @@ pub ref fn map_entries<K, V, K2, V2>(ref map: [K: via V], f: fn(K, via V) @& -> 
     out
 }
 
--- Returns a new map containing only entries for which `pred(k, v)` returns `true`.
+-- Retains only entries of `map` satisfying `pred(k, v)`.
 pub ref fn filter<K, V>(ref map: [K: V], pred: fn(K, V) @& -> bool) @gc -> new [K: V] {
     let mut out: [K: V] = [:]
     recur in(map) as (k, v) {
@@ -75,7 +71,7 @@ pub ref fn filter<K, V>(ref map: [K: V], pred: fn(K, V) @& -> bool) @gc -> new [
     out
 }
 
--- Returns a new map combining `base` and `overrides`, with `overrides` taking precedence on shared keys.
+-- Combines `base` and `overrides`, with `overrides` winning on duplicate keys.
 pub ref fn merge<K, V>(ref base: [K: V], ref overrides: [K: V]) @gc -> new [K: V] {
     let mut out: [K: V] = [in(base) as (k, v) -> k: v]
     recur in(overrides) as (k, v) {
@@ -84,18 +80,13 @@ pub ref fn merge<K, V>(ref base: [K: V], ref overrides: [K: V]) @gc -> new [K: V
     out
 }
 
--- Removes every entry from `map` in place without allocating an intermediate key array.
-pub mut fn clear<K, V>(mut map: [K: via V]) @gc -> () where -> Prim::Len<map> == 0 {
+-- Removes every entry from `map` in place.
+pub mut fn clear<K, V>(mut map: [K: via V]) @gc -> () where -> Core::Len<map> == 0 {
     recur {
         if let Some(_) = pop_entry(mut map) {
             recur()
         }
     }
-}
-
--- Returns the value stored under `key` in `map`, or `fallback` if absent.
-pub ref fn get_or<K, V>(ref map: [K: via V], key: K, via fallback: V) @gc -> via(map | fallback) V {
-    map?[key] ?? fallback
 }
 
 -- Calls `f(k, v)` for each entry of `map` in insertion order.

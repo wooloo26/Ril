@@ -1,0 +1,24 @@
+-- Unit tests for `packages/cli`.
+
+use pkg/cli
+use std/test::(Case, assert_contains, assert_eq, expect_err, expect_ok)
+
+meta(Case)
+fn cli_flag_option_and_error_parsing() -> () {
+    let spec = Cli::Spec::(.{
+        flags: ["verbose", "v"],
+        options: ["out"],
+        multi_options: ["tag"],
+    })
+    let parsed = expect_ok(Cli::parse(
+        ["--verbose", "--out", "a.txt", "--tag=x", "--tag", "y", "--", "-pos"],
+        spec,
+    ))
+    assert_eq(Cli::has_flag(parsed, "verbose"), true)
+    assert_eq(Cli::option(parsed, "out"), Some("a.txt"))
+    assert_eq(Cli::multi_option(parsed, "tag"), ["x", "y"])
+    assert_eq(parsed.positionals, ["-pos"])
+
+    let bad = expect_err(Cli::parse(["--unknown-flag"], spec))
+    assert_contains(bad, "unknown")
+}

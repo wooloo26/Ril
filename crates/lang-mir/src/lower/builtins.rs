@@ -477,13 +477,6 @@ impl Builder<'_, '_> {
                         .types
                         .get(&span)
                         .is_some_and(|t| self.concrete(t).erased_base() == Ty::F32),
-                    Intrinsic::NumericParseFloat => {
-                        self.global.typed.types.get(&span).is_some_and(|t| {
-                            self.concrete(t)
-                                .as_option(&self.global.typed.hir)
-                                .is_some_and(|inner| inner.erased_base() == Ty::F32)
-                        })
-                    }
                     _ => args
                         .first()
                         .and_then(|a| self.tir().expr(a.value).ty.as_ref())
@@ -1044,8 +1037,7 @@ impl Builder<'_, '_> {
         self.terminate(Terminator::Jump(join, vec![ok]));
         self.current = Some(caught);
         let message = self.runtime(RuntimeOp::PanicTake, Vec::new());
-        let info = self.tag("Panicked", vec![message]);
-        let error = self.tag("Err", vec![info]);
+        let error = self.tag("Err", vec![message]);
         self.terminate(Terminator::Jump(join, vec![error]));
         self.current = Some(join);
         self.params(join)
@@ -1374,7 +1366,7 @@ impl Builder<'_, '_> {
         values: &[Register],
     ) -> Option<Register> {
         let export = self.global.typed.hir.export_name(id);
-        let (_, fn_name) = export.rsplit_once("::Bits::")?;
+        let fn_name = export.strip_prefix("std/bits.ril::")?;
         match (fn_name, values) {
             ("wrapping_add_u32", [a, b]) => {
                 let ra = self.instruction(Instruction::UnboxU32(*a));
@@ -1426,7 +1418,7 @@ impl Builder<'_, '_> {
                 });
                 Some(self.instruction(Instruction::U32ToSmallInt(res)))
             }
-            ("rotl_u32", [x, n]) => {
+            ("rotate_left_u32", [x, n]) => {
                 let rx = self.instruction(Instruction::UnboxU32(*x));
                 let rn = self.instruction(Instruction::UnboxU32(*n));
                 let res = self.instruction(Instruction::U32WrapOp {
@@ -1436,7 +1428,7 @@ impl Builder<'_, '_> {
                 });
                 Some(self.instruction(Instruction::U32ToSmallInt(res)))
             }
-            ("rotr_u32", [x, n]) => {
+            ("rotate_right_u32", [x, n]) => {
                 let rx = self.instruction(Instruction::UnboxU32(*x));
                 let rn = self.instruction(Instruction::UnboxU32(*n));
                 let res = self.instruction(Instruction::U32WrapOp {
@@ -1446,7 +1438,7 @@ impl Builder<'_, '_> {
                 });
                 Some(self.instruction(Instruction::U32ToSmallInt(res)))
             }
-            ("bswap_u32", [x]) => {
+            ("swap_bytes_u32", [x]) => {
                 let rx = self.instruction(Instruction::UnboxU32(*x));
                 let res = self.instruction(Instruction::U32BitUnary {
                     op: BitUnaryOp::Bswap,
@@ -2534,13 +2526,13 @@ impl Builder<'_, '_> {
                     self.instruction(Instruction::BoxF64(res))
                 }
             }
-            (Intrinsic::NumericParseFloat, [x]) => {
-                let op = if is_f32 {
-                    RuntimeOp::ParseF32
-                } else {
-                    RuntimeOp::ParseF64
-                };
-                self.runtime(op, vec![*x])
+            (Intrinsic::FloatParseF64Raw, [x]) => {
+                let raw = self.runtime(RuntimeOp::ParseF64Raw, vec![*x]);
+                self.instruction(Instruction::BoxF64(raw))
+            }
+            (Intrinsic::FloatParseF32Raw, [x]) => {
+                let raw = self.runtime(RuntimeOp::ParseF32Raw, vec![*x]);
+                self.instruction(Instruction::BoxF32(raw))
             }
             (Intrinsic::NumericTrunc, [x]) => {
                 let val = if is_f32 {

@@ -1,18 +1,15 @@
--- Standard Process module: capability-based subprocess execution (`Process::Runner`),
--- cooperative OS signal handling (`Process::Signal`), streaming child pipes (`Process::spawn_piped`),
--- in-place image replacement (`Process::exec`), clean exit unwinding, and linear `Child` handles.
+-- Capability-based subprocess execution, streaming linear child handles, and cooperative OS signals.
 
 use std/array
-use std/conc
+use std/core::(Err, I32, None, Ok, Some, Sync, U62, U62_MAX, len)
 use std/ctl
 use std/platform
-use std/prim::(Err, I32, None, Ok, Some, Sync, U62, len)
-use std/results
 use std/string
 use std/sys
+use std/task
 use std/time
 
--- Structured command configuration passed to `Process::run` and `Process::spawn`.
+-- Structured command configuration passed to `Process::run`, `Process::exec`, and `Process::Child::spawn`.
 pub type Command(.{
     program: str,
     args: []str = [],
@@ -23,7 +20,7 @@ pub type Command(.{
     timeout_ms: ?int = None,
 })
 
--- Captured result of a completed subprocess.
+-- Captured exit status and output streams of a completed subprocess.
 pub type Output(.{
     status: int,
     signal: ?int,
@@ -42,7 +39,7 @@ fn run_raw(
     timeout_ms: ?int,
 ) @io -> !<(int, ?int, bool, bytes, bytes), str>
 
--- Unwinds active `defer` cleanups LIFO and exits the process with status `code` (`@io`).
+-- Unwinds active `defer` cleanups LIFO and exits the process with status `code`.
 meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
 pub fn exit(code: int) @io @gc -> never
 
@@ -56,9 +53,7 @@ fn spawn_raw(
 ) @io -> !<int, str>
 
 fn wait_raw(handle: int, timeout_ms: ?int) @io -> !<(int, ?int, bool, bytes, bytes), str>
-
 fn try_wait_raw(handle: int) @io -> !<?(int, ?int, bool, bytes, bytes), str>
-
 fn kill_raw(handle: int) @io -> !<(), str>
 
 fn spawn_piped_raw(
@@ -80,8 +75,8 @@ fn exec_raw(
 
 fn signal_host_enter_raw() @io -> I32
 
--- lint: allow(mixed_ambient_io_and_capability) -- bridges host OS signal self-pipe onto `@Conc`
-fn signal_host_wait_raw(code: 0..=4) @Conc::Conc @io -> ()
+-- lint: allow(mixed_ambient_io_and_capability) -- bridges host OS signal self-pipe onto `@Task`
+fn signal_host_wait_raw(code: 0..=4) @Task::Task @io -> ()
 
 fn signal_host_exit_raw(token: I32) @io -> ()
 
@@ -110,135 +105,134 @@ pub eff Runner {
 
 pub use Runner::*
 
--- Convenience helper running `program` with `args` and default environment (`@Process::Runner`).
-pub fn run_args(program: str, args: []str) @Runner @gc -> !<Output, str> {
-    Runner::run(Command::(.{ program, args }))
-}
-
--- Reports whether `out` completed normally with exit code `0`.
+-- Reports whether `out` exited normally with status `0`.
 pub fn is_ok(out: Output) -> bool {
     !out.timed_out && out.signal == None && out.status == 0
 }
 
--- Decodes `out.stdout` as UTF-8, returning `""` on invalid UTF-8.
-pub fn stdout_text(out: Output) @gc -> str {
-    String::decode_utf8(out.stdout) ?? ""
+-- Decodes `out.stdout` as UTF-8, returning `None` on invalid UTF-8.
+pub fn stdout_text(out: Output) @gc -> ?str {
+    String::decode_utf8(out.stdout)
 }
 
--- Decodes `out.stderr` as UTF-8, returning `""` on invalid UTF-8.
-pub fn stderr_text(out: Output) @gc -> str {
-    String::decode_utf8(out.stderr) ?? ""
+-- Decodes `out.stderr` as UTF-8, returning `None` on invalid UTF-8.
+pub fn stderr_text(out: Output) @gc -> ?str {
+    String::decode_utf8(out.stderr)
 }
 
--- Must-consume linear handle for a running child subprocess.
--- Consume via `Process::wait`, `Process::kill`, or `Process::cleanup` (safe in `defer`).
-pub linear type(sub) Child(int)
+-- Linear child subprocess handles and lifecycle operations.
+pub sub Child {
+    use std/core::(None, Ok, Some)
+    use std/platform
+    use std/result
+    use std/sys
 
--- Spawns `cmd` asynchronously and returns a linear `Child` handle (`@io`).
-meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
-pub fn spawn(cmd: Command) @io @gc -> !<Child, str> {
-    let id = spawn_raw(
-        cmd.program,
-        cmd.args,
-        cmd.cwd,
-        cmd.env,
-        cmd.clear_env,
-        cmd.stdin,
-    )?
-    Ok(Child::(id))
-}
+    -- Must-consume handle for a running child process; consume with `wait`, `kill`, or `cleanup`.
+    pub linear type(sub) Child(int)
 
--- Consumes `child` and waits for it to finish (with optional `timeout_ms`) (`@io`).
-meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
-pub fn wait(child: Child, timeout_ms: ?int = None) @io @gc -> !<Output, str> {
-    let Child::(id) = child
-    let raw = wait_raw(id, timeout_ms)?
-    Ok(decode_output(raw))
-}
+    -- Linear bundle pairing a running `Child` with optional streaming pipe descriptors.
+    pub type PipedChild = .{
+        child: Child,
+        stdin: ?Sys::Io::Fd,
+        stdout: ?Sys::Io::Fd,
+        stderr: ?Sys::Io::Fd,
+    }
 
--- Non-blocking poll on `child`: returns `Some(Output)` if exited, or `None` if still running.
--- Borrows `ref child`; the linear handle remains open and must still be consumed via `wait`, `kill`, or `cleanup`.
-meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
-pub ref fn try_wait(ref child: Child) @io @gc -> !<?Output, str> {
-    match try_wait_raw(child._)? {
-        Some(raw) -> Ok(Some(decode_output(raw)))
-        None -> Ok(None)
+    -- Spawns `cmd` asynchronously and returns a linear `Child` handle.
+    meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
+    pub fn spawn(cmd: Super::Command) @io @gc -> !<Child, str> {
+        let id = Super::spawn_raw(
+            cmd.program,
+            cmd.args,
+            cmd.cwd,
+            cmd.env,
+            cmd.clear_env,
+            cmd.stdin,
+        )?
+        Ok(Child::(id))
+    }
+
+    -- Consumes `child` and waits for completion, optionally bounded by `timeout_ms`.
+    meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
+    pub fn wait(child: Child, timeout_ms: ?int = None) @io @gc -> !<Super::Output, str> {
+        let Child::(id) = child
+        let raw = Super::wait_raw(id, timeout_ms)?
+        Ok(Super::decode_output(raw))
+    }
+
+    -- Non-blocking poll on `child`, returning `Some(output)` if exited without consuming `child`.
+    meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
+    pub ref fn try_wait(ref child: Child) @io @gc -> !<?Super::Output, str> {
+        match Super::try_wait_raw(child._)? {
+            Some(raw) -> Ok(Some(Super::decode_output(raw)))
+            None -> Ok(None)
+        }
+    }
+
+    -- Consumes `child`, forcibly terminating and reaping it if still running.
+    meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
+    pub fn kill(child: Child) @io @gc -> !<(), str> {
+        let Child::(id) = child
+        Super::kill_raw(id)
+    }
+
+    -- Consumes `child`, terminating and reaping it while discarding errors for `defer` cleanup.
+    meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
+    pub fn cleanup(child: Child) @io @gc -> () {
+        let Child::(id) = child
+        Result::ignore(Super::kill_raw(id))
+    }
+
+    -- Spawns `cmd` with selectable streaming `Sys::Io::Fd` pipe endpoints.
+    meta(Platform::Targets::(Platform::NATIVE_SYS_TARGETS))
+    pub fn spawn_piped(
+        cmd: Super::Command,
+        pipe_stdin: bool = false,
+        pipe_stdout: bool = true,
+        pipe_stderr: bool = false,
+    ) @io @gc -> !<PipedChild, str> {
+        let f_in = if pipe_stdin { 1 } else { 0 }
+        let f_out = if pipe_stdout { 2 } else { 0 }
+        let f_err = if pipe_stderr { 4 } else { 0 }
+        let (id, raw_in, raw_out, raw_err) = Super::spawn_piped_raw(
+            cmd.program,
+            cmd.args,
+            cmd.cwd,
+            cmd.env,
+            cmd.clear_env,
+            f_in | f_out | f_err,
+        )?
+        let stdin = match raw_in {
+            Some(fd) -> Some(Sys::Io::from_raw_fd(fd))
+            None -> None
+        }
+        let stdout = match raw_out {
+            Some(fd) -> Some(Sys::Io::from_raw_fd(fd))
+            None -> None
+        }
+        let stderr = match raw_err {
+            Some(fd) -> Some(Sys::Io::from_raw_fd(fd))
+            None -> None
+        }
+        Ok(PipedChild.{
+            child: Child::(id),
+            stdin,
+            stdout,
+            stderr,
+        })
     }
 }
 
--- Consumes `child`, forcibly killing and reaping it if still running (`@io`).
-meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
-pub fn kill(child: Child) @io @gc -> !<(), str> {
-    let Child::(id) = child
-    kill_raw(id)
-}
+pub use Child::(Child, PipedChild)
 
--- Best-effort `defer`-safe cleanup that consumes `child` and terminates/reaps it (`@io`).
-meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
-pub fn cleanup(child: Child) @io @gc -> () {
-    let Child::(id) = child
-    Results::ignore(kill_raw(id))
-}
-
--- Linear handle bundle returned by `Process::spawn_piped`, exposing streaming `Sys::Io::Fd`
--- pipe endpoints alongside the must-consume `Child` handle.
-pub type PipedChild = .{
-    child: Child,
-    stdin: ?Sys::Io::Fd,
-    stdout: ?Sys::Io::Fd,
-    stderr: ?Sys::Io::Fd,
-}
-
--- Spawns `cmd` with selectable streaming `stdin`/`stdout`/`stderr` OS pipe file descriptors
--- (`Sys::Io::Fd`), directly usable with `Sys::Io::{read_fd, write_fd}`, `Aio`, and `Conc::wait_fd`.
-meta(Platform::Targets::(Platform::NATIVE_SYS_TARGETS))
-pub fn spawn_piped(
-    cmd: Command,
-    pipe_stdin: bool = false,
-    pipe_stdout: bool = true,
-    pipe_stderr: bool = false,
-) @io @gc -> !<PipedChild, str> {
-    let f_in = if pipe_stdin { 1 } else { 0 }
-    let f_out = if pipe_stdout { 2 } else { 0 }
-    let f_err = if pipe_stderr { 4 } else { 0 }
-    let (id, raw_in, raw_out, raw_err) = spawn_piped_raw(
-        cmd.program,
-        cmd.args,
-        cmd.cwd,
-        cmd.env,
-        cmd.clear_env,
-        f_in | f_out | f_err,
-    )?
-    let stdin = match raw_in {
-        Some(fd) -> Some(Sys::Io::from_raw_fd(fd))
-        None -> None
-    }
-    let stdout = match raw_out {
-        Some(fd) -> Some(Sys::Io::from_raw_fd(fd))
-        None -> None
-    }
-    let stderr = match raw_err {
-        Some(fd) -> Some(Sys::Io::from_raw_fd(fd))
-        None -> None
-    }
-    Ok(PipedChild.{
-        child: Child::(id),
-        stdin,
-        stdout,
-        stderr,
-    })
-}
-
--- Replaces the current process image with `cmd` (Unix `execvp`/`execve`). Never returns on success;
--- returns `Err(msg)` if spawning fails or on platforms without `exec`. Call at an outer boundary
--- after critical `defer` cleanups and flushes have completed.
+-- Replaces the current process image with `cmd` (Unix `execvp`/`execve`), returning `Err` only on failure.
 meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
 pub fn exec(cmd: Command) @io @gc -> !<never, str> {
     exec_raw(cmd.program, cmd.args, cmd.cwd, cmd.env, cmd.clear_env)
 }
 
--- OS signal identifier handled cooperatively via `Process::Signal`.
-pub type Sig {
+-- OS signal kind handled cooperatively via `Process::Signal`.
+pub type SignalKind {
     Int
     Term
     Hup
@@ -246,50 +240,41 @@ pub type Sig {
     Usr2
 }
 
-fn sig_code(sig: Sig) -> 0..=4 {
+fn signal_code(sig: SignalKind) -> 0..=4 {
     match sig {
-        Sig::Int -> 0
-        Sig::Term -> 1
-        Sig::Hup -> 2
-        Sig::Usr1 -> 3
-        Sig::Usr2 -> 4
+        SignalKind::Int -> 0
+        SignalKind::Term -> 1
+        SignalKind::Hup -> 2
+        SignalKind::Usr1 -> 3
+        SignalKind::Usr2 -> 4
     }
 }
 
--- Cooperative OS signal capability effect (`@ctl` suspendable and cancellable via `Conc::race`).
+-- Cooperative OS signal capability effect.
 pub eff Signal {
-    fn wait(sig: Sig) @ctl -> ()
+    fn wait(sig: SignalKind) @ctl -> ()
 }
 
--- Cooperatively suspends until OS signal `sig` is delivered (`@Process::Signal`).
-pub fn wait_signal(sig: Sig) @Signal -> () {
-    Signal::wait(sig)
-}
-
--- Executes `action` with `Process::Signal` bridged to OS signals via a signal-safe self-pipe
--- integrated into the `@Conc` reactor (works on Native, Node, and Python). Pair with `Conc::race`
--- to cancel running tasks and unwind all `defer` cleanups LIFO on `SIGTERM`/`SIGINT`.
+-- Runs `action` with `Process::Signal` bridged to OS signals via the `@Task` reactor.
 meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
-pub fn signal_host<T, @E>(action: fn() @Signal @E &.. -> via T) @Conc @io @E @gc -> via(action) T {
+pub fn signal_host<T, @E>(action: fn() @Signal @E &.. -> via T) @Task @io @E @gc -> via(action) T {
     let tok = signal_host_enter_raw()
     defer signal_host_exit_raw(tok)
     with @ctl Signal::wait = \sig, k -> {
         defer(k) Ctl::unwind(k)
-        signal_host_wait_raw(sig_code(sig))
+        signal_host_wait_raw(signal_code(sig))
         Ctl::resume(k)
     }
     action()
 }
 
--- Executes `action` under a deterministic scripted `@Process::Signal` simulator (zero `@io`).
--- `script` is a list of `(at_ms, sig)` timestamps; signals fire at their virtual timestamps
--- under `Conc::sim`, buffering pre-arrived deliveries until consumed by `wait_signal`.
+-- Runs `action` with `Process::Signal` driven by a deterministic `(at_ms, sig)` schedule.
 pub fn signal_sim<T, @E>(
-    script: [](U62, Sig),
+    script: [](U62, SignalKind),
     action: fn() @Signal @E &.. -> via T,
-) @Conc @Time::Sleep @Sync @E @gc -> via(action) T {
-    let sorted: [](U62, Sig) = {
-        let mut arr: [](U62, Sig) = []
+) @Task @Time::Sleep @Sync @E @gc -> via(action) T {
+    let sorted: [](U62, SignalKind) = {
+        let mut arr: [](U62, SignalKind) = []
         Array::extend(mut arr, script)
         let n = len(ref arr)
         recur in(1..n) as i {
@@ -316,8 +301,8 @@ pub fn signal_sim<T, @E>(
         var usr1_c: 0,
         var usr2_c: 0,
     }
-    let (tx, rx) = Conc::Watch::create<SigCounts>(zero_counts)
-    defer Conc::Watch::close(tx)
+    let (tx, rx) = Task::Watch::create<SigCounts>(zero_counts)
+    defer Task::Watch::close(tx)
     let mut consumed = SigCounts.{
         var int_c: 0,
         var term_c: 0,
@@ -325,32 +310,32 @@ pub fn signal_sim<T, @E>(
         var usr1_c: 0,
         var usr2_c: 0,
     }
-    with Conc::scope() as mut s
-    let _ = Conc::spawn(mut s, \-> {
+    with Task::scope() as mut s
+    let _ = Task::spawn(mut s, \-> {
         var elapsed: int = 0
         recur in(sorted) as (at_ms, sig) {
             if at_ms > elapsed {
                 let dt = at_ms - elapsed
-                if in(dt, 0..=4611686018427387903) {
+                if in(dt, 0..=U62_MAX) {
                     Time::sleep_ms(dt)
                 }
                 elapsed = at_ms
             }
-            let (counts, _) = Conc::Watch::latest(rx)
+            let (counts, _) = Task::Watch::latest(rx)
             let next = derive(counts, d) {
                 bump_count(mut d, sig)
             }
-            Conc::Watch::send(tx, next)
+            Task::Watch::send(tx, next)
         }
     })
     with @ctl Signal::wait = \sig, k -> {
         defer(k) Ctl::unwind(k)
-        let (cur_counts, start_ver) = Conc::Watch::latest(rx)
+        let (cur_counts, start_ver) = Task::Watch::latest(rx)
         if get_count(cur_counts, sig) > get_count(ref consumed, sig) {
             bump_count(mut consumed, sig)
         } else {
             recur @diverge start_ver as ver {
-                match Conc::Watch::changed_since(rx, ver) {
+                match Task::Watch::changed_since(rx, ver) {
                     Ok(counts, next_ver) -> {
                         if get_count(counts, sig) > get_count(ref consumed, sig) {
                             bump_count(mut consumed, sig)
@@ -374,34 +359,34 @@ where
         var usr2_c: int,
     }
 
-    ref fn get_count(ref c: SigCounts, sig: Sig) -> int {
+    ref fn get_count(ref c: SigCounts, sig: SignalKind) -> int {
         match sig {
-            Sig::Int -> c.int_c
-            Sig::Term -> c.term_c
-            Sig::Hup -> c.hup_c
-            Sig::Usr1 -> c.usr1_c
-            Sig::Usr2 -> c.usr2_c
+            SignalKind::Int -> c.int_c
+            SignalKind::Term -> c.term_c
+            SignalKind::Hup -> c.hup_c
+            SignalKind::Usr1 -> c.usr1_c
+            SignalKind::Usr2 -> c.usr2_c
         }
     }
 
-    mut fn bump_count(mut c: SigCounts, sig: Sig) -> () {
+    mut fn bump_count(mut c: SigCounts, sig: SignalKind) -> () {
         match sig {
-            Sig::Int -> c.int_c += 1
-            Sig::Term -> c.term_c += 1
-            Sig::Hup -> c.hup_c += 1
-            Sig::Usr1 -> c.usr1_c += 1
-            Sig::Usr2 -> c.usr2_c += 1
+            SignalKind::Int -> c.int_c += 1
+            SignalKind::Term -> c.term_c += 1
+            SignalKind::Hup -> c.hup_c += 1
+            SignalKind::Usr1 -> c.usr1_c += 1
+            SignalKind::Usr2 -> c.usr2_c += 1
         }
     }
 }
 
--- Installs `Process::Runner` bridged to host subprocess execution (`@io`).
+-- Bridges `Process::Runner` to host subprocess execution.
 meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
 pub with fn host() @io @with(Runner) -> () {
     with Runner::run = run_host
 }
 
--- Executes `action` with `Process::Runner` handled by deterministic fake `handler` (no `@io`).
+-- Runs `action` with `Process::Runner` handled by deterministic `handler`.
 pub fn fake<T, @E>(
     handler: fn(Command) @& @no(ctl) -> !<Output, str>,
     action: fn() @Runner @E &.. -> via T,

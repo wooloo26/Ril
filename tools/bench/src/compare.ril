@@ -1,14 +1,14 @@
 -- Cross-language benchmark harness comparing Ril AOT against C (gcc -O3),
 -- Rust (rustc -O), and Python 3.
 
-use std/cli
 use std/env
 use std/fs
 use std/io
-use std/json
 use std/path
 use std/process
 use std/time
+use cli/cli
+use json/json
 use pkg/common
 
 type ToolAvailability(.{
@@ -47,7 +47,7 @@ pkg type CompareRecord(.{
 })
 
 fn probe_tool(tool: str) @Process::Runner -> bool {
-    match Process::run_args(tool, ["--version"]) {
+    match Process::run(Process::Command::(.{ program: tool, args: ["--version"] })) {
         Ok(out) -> Process::is_ok(out)
         Err(_) -> false
     }
@@ -81,9 +81,12 @@ fn run_compiled_ref(
     if !spec.available || !Fs::is_file(spec.src) {
         return Ok(None)
     }
-    let out = Process::run_args(spec.compiler, spec.compile_args)?
+    let out = Process::run(Process::Command::(.{
+        program: spec.compiler,
+        args: spec.compile_args,
+    }))?
     if !Process::is_ok(out) {
-        let err = Process::stderr_text(out)
+        let err = Process::stderr_text(out) ?? ""
         return Err("failed compiling {spec.lang} reference {spec.src}: {err}")
     }
     let stats = Common::run_timed_cmd(spec.exe, [], cfg.warmup, cfg.runs, "{name} ({spec.lang})")?
@@ -146,7 +149,7 @@ fn run_python_ref(
         cfg.warmup - 1 > 1 -> cfg.warmup - 1
         _ -> 1
     }
-    let py_runs = Numeric::min(cfg.runs, 5)
+    let py_runs = Int::min(cfg.runs, 5)
     let stats = Common::run_timed_cmd("python3", [py_src], py_warmup, py_runs, "{name} (Python)")?
     Ok(Some(stats.median_ms))
 }
@@ -230,17 +233,17 @@ pkg fn format_compare_header(markdown: bool) -> str {
     if markdown {
         "| Benchmark | Ril(ms) | Ril-C(ms) | Bin(KB) | Base | C -O3 | Rust -O | Py3 | Ril/C | Allocs | GC(ms) |"
     } else {
-        let c0 = String::pad_right("Benchmark", 26)
-        let c1 = String::pad_left("Ril(ms)", 9)
-        let cc = String::pad_left("Ril-C(ms)", 10)
-        let cb = String::pad_left("Bin(KB)", 8)
-        let c2 = String::pad_left("Base", 10)
-        let c3 = String::pad_left("C -O3", 9)
-        let c4 = String::pad_left("Rust -O", 9)
-        let c5 = String::pad_left("Py3", 9)
-        let c6 = String::pad_left("Ril/C", 8)
-        let c7 = String::pad_left("Allocs", 10)
-        let c8 = String::pad_left("GC(ms)", 10)
+        let c0 = String::pad_end("Benchmark", 26)
+        let c1 = String::pad_start("Ril(ms)", 9)
+        let cc = String::pad_start("Ril-C(ms)", 10)
+        let cb = String::pad_start("Bin(KB)", 8)
+        let c2 = String::pad_start("Base", 10)
+        let c3 = String::pad_start("C -O3", 9)
+        let c4 = String::pad_start("Rust -O", 9)
+        let c5 = String::pad_start("Py3", 9)
+        let c6 = String::pad_start("Ril/C", 8)
+        let c7 = String::pad_start("Allocs", 10)
+        let c8 = String::pad_start("GC(ms)", 10)
         "{c0} {c1} {cc} {cb} {c2} {c3} {c4} {c5} {c6} {c7} {c8}"
     }
 }
@@ -282,17 +285,17 @@ pkg fn format_compare_row(
     if markdown {
         "| `{rec.name}` | {ril_txt} | {ril_c_txt} | {bin_txt} | {base_txt} | {c_txt} | {rs_txt} | {py_txt} | {ratio_txt} | {allocs_txt} | {gc_ms_txt} |"
     } else {
-        let c0 = String::pad_right(rec.name, 26)
-        let c1 = String::pad_left(ril_txt, 9)
-        let cc = String::pad_left(ril_c_txt, 10)
-        let cb = String::pad_left(bin_txt, 8)
-        let c2 = String::pad_left(base_txt, 10)
-        let c3 = String::pad_left(c_txt, 9)
-        let c4 = String::pad_left(rs_txt, 9)
-        let c5 = String::pad_left(py_txt, 9)
-        let c6 = String::pad_left(ratio_txt, 8)
-        let c7 = String::pad_left(allocs_txt, 10)
-        let c8 = String::pad_left(gc_ms_txt, 10)
+        let c0 = String::pad_end(rec.name, 26)
+        let c1 = String::pad_start(ril_txt, 9)
+        let cc = String::pad_start(ril_c_txt, 10)
+        let cb = String::pad_start(bin_txt, 8)
+        let c2 = String::pad_start(base_txt, 10)
+        let c3 = String::pad_start(c_txt, 9)
+        let c4 = String::pad_start(rs_txt, 9)
+        let c5 = String::pad_start(py_txt, 9)
+        let c6 = String::pad_start(ratio_txt, 8)
+        let c7 = String::pad_start(allocs_txt, 10)
+        let c8 = String::pad_start(gc_ms_txt, 10)
         "{c0} {c1} {cc} {cb} {c2} {c3} {c4} {c5} {c6} {c7} {c8}"
     }
 }
@@ -338,7 +341,7 @@ pkg fn run_compare_cli(
         return 2
     }
 
-    let fmt_opt = Cli::get_opt(parsed, "format") ?? "table"
+    let fmt_opt = Cli::option(parsed, "format") ?? "table"
     let markdown = match fmt_opt {
         "table" -> false
         "markdown" -> true
@@ -348,22 +351,22 @@ pkg fn run_compare_cli(
         }
     }
 
-    let root = Cli::get_opt(parsed, "root") ?? "."
-    let compiler_bin = Common::resolve_compiler(root, Cli::get_opt(parsed, "compiler"))
+    let root = Cli::option(parsed, "root") ?? "."
+    let compiler_bin = Common::resolve_compiler(root, Cli::option(parsed, "compiler"))
     if !Fs::exists(compiler_bin) {
         Io::eprintln("bench compare: ril binary not found at {compiler_bin}")
         return 2
     }
 
-    let flags_str = Cli::get_opt(parsed, "flags") ?? Env::get("BENCH_BUILD_FLAGS") ?? "--release"
+    let flags_str = Cli::option(parsed, "flags") ?? Env::get("BENCH_BUILD_FLAGS") ?? "--release"
     let build_flags = String::split_whitespace(flags_str)
-    let warmup = Options::and_then(Cli::get_opt(parsed, "warmup"), Numeric::parse_int) ?? 2
-    let runs = Options::and_then(Cli::get_opt(parsed, "runs"), Numeric::parse_int) ?? 7
-    let filter_substr = Cli::get_opt(parsed, "filter") ?? ""
-    let suite = Cli::get_opt(parsed, "suite") ?? "all"
+    let warmup = Option::and_then(Cli::option(parsed, "warmup"), \s -> Int::parse(s)) ?? 2
+    let runs = Option::and_then(Cli::option(parsed, "runs"), \s -> Int::parse(s)) ?? 7
+    let filter_substr = Cli::option(parsed, "filter") ?? ""
+    let suite = Cli::option(parsed, "suite") ?? "all"
     let ril_only = Cli::has_flag(parsed, "ril-only")
     let gc_stats = !Cli::has_flag(parsed, "no-gc-stats")
-    let baseline: [str: (f64, f64)] = match Cli::get_opt(parsed, "compare") {
+    let baseline: [str: (f64, f64)] = match Cli::option(parsed, "compare") {
         Some(path) -> Common::load_baseline(path)
         None -> [:]
     }
@@ -427,7 +430,7 @@ pkg fn run_compare_cli(
         out
     }
 
-    if let Some(json_out) = Cli::get_opt(parsed, "json") {
+    if let Some(json_out) = Cli::option(parsed, "json") {
         let payload = compare_records_to_json(records)
         match Common::write_json_file(json_out, payload) {
             Ok() -> Io::println("Saved JSON report to {json_out}")

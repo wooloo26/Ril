@@ -485,6 +485,17 @@ impl GenericLinearityWalker<'_> {
                 }
             }
             Expr::Call { callee, args } => {
+                if let Some(callee_def) = self.analyzer.definition(self.ast.expr(*callee).span)
+                    && self.analyzer.program.hir.intrinsic(callee_def)
+                        == Some(lang_hir::Intrinsic::ArrayTruncate)
+                    && let Some(first_arg) = args.first()
+                    && let Ty::Array(member) = self
+                        .analyzer
+                        .ty(self.ast.expr(first_arg.value).span)
+                        .erased_base()
+                {
+                    self.mark_drop(&member.ty);
+                }
                 merge_read_sum(&mut reads, self.walk_expr(*callee));
                 for arg in args {
                     merge_read_sum(&mut reads, self.walk_expr(arg.value));

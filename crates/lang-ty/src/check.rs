@@ -1135,7 +1135,7 @@ impl<'a> Checker<'a> {
     pub(super) fn value_as_access(value: &Value) -> Option<Mode> {
         match value {
             Value::Tag(tag, args) if args.is_empty() => match tag.as_str() {
-                "Immut" => Some(Mode::Plain),
+                "Immutable" => Some(Mode::Plain),
                 "Ref" => Some(Mode::Ref),
                 "Mut" => Some(Mode::Mut),
                 "SharedMut" => Some(Mode::Shared),

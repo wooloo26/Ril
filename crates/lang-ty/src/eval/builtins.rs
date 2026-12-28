@@ -27,19 +27,6 @@ pub(super) fn eval_text(intrinsic: Intrinsic, args: &[Value], span: Span) -> Opt
             })
             .map(|scalar| Value::Int(u32::from(scalar).into()))
             .ok_or_else(|| defect(span, "static String::scalar_at index is out of bounds")),
-        (StringConcatMany, [Value::Array(items)]) => {
-            let mut out = String::new();
-            for item in items {
-                let Value::Str(part) = item else {
-                    return Some(Err(defect(
-                        span,
-                        "static String::concat_all requires []str",
-                    )));
-                };
-                out.push_str(part);
-            }
-            Ok(Value::Str(out))
-        }
         (BytesFromArray, [Value::Array(items)]) => {
             let bytes = items
                 .iter()
@@ -65,29 +52,27 @@ pub(super) fn eval_text(intrinsic: Intrinsic, args: &[Value], span: Span) -> Opt
         (StringContains, [Value::Str(text), Value::Str(needle)]) => {
             Ok(Value::Bool(text.contains(needle.as_str())))
         }
-        (StringIndexOf, [Value::Str(text), Value::Str(needle)]) => {
+        (StringIndexOfRaw, [Value::Str(text), Value::Str(needle)]) => {
             let found = text.find(needle.as_str()).map(|byte_idx| {
-                let idx = if text.is_ascii() {
-                    byte_idx
+                if text.is_ascii() {
+                    byte_idx as i64
                 } else {
                     text.get(..byte_idx)
-                        .map_or(0, |prefix| prefix.chars().count())
-                };
-                integer(idx)
+                        .map_or(0, |prefix| prefix.chars().count()) as i64
+                }
             });
-            Ok(option(found))
+            Ok(Value::Int(BigInt::from(found.unwrap_or(-1))))
         }
-        (StringLastIndexOf, [Value::Str(text), Value::Str(needle)]) => {
+        (StringLastIndexOfRaw, [Value::Str(text), Value::Str(needle)]) => {
             let found = text.rfind(needle.as_str()).map(|byte_idx| {
-                let idx = if text.is_ascii() {
-                    byte_idx
+                if text.is_ascii() {
+                    byte_idx as i64
                 } else {
                     text.get(..byte_idx)
-                        .map_or(0, |prefix| prefix.chars().count())
-                };
-                integer(idx)
+                        .map_or(0, |prefix| prefix.chars().count()) as i64
+                }
             });
-            Ok(option(found))
+            Ok(Value::Int(BigInt::from(found.unwrap_or(-1))))
         }
         (StringTrim, [Value::Str(text)]) => Ok(Value::Str(text.trim().to_owned())),
         (StringTrimStart, [Value::Str(text)]) => Ok(Value::Str(text.trim_start().to_owned())),
@@ -158,15 +143,6 @@ pub(super) fn eval_text(intrinsic: Intrinsic, args: &[Value], span: Span) -> Opt
             }
             Ok(Value::Bytes(out))
         }
-        (BytesSliceUtf8, [Value::Bytes(data), Value::Int(lo), Value::Int(hi)]) => {
-            let s = lo
-                .to_usize()
-                .zip(hi.to_usize())
-                .and_then(|(s, e)| data.get(s..e))
-                .and_then(|slice| std::str::from_utf8(slice).ok())
-                .unwrap_or("");
-            Ok(Value::Str(s.to_owned()))
-        }
         (BytesToHex, [Value::Bytes(data)]) => {
             let hex_nibble = |n: u8| char::from(if n < 10 { b'0' + n } else { b'a' + (n - 10) });
             let mut out = String::with_capacity(data.len() * 2);
@@ -209,23 +185,34 @@ pub(super) fn eval_text(intrinsic: Intrinsic, args: &[Value], span: Span) -> Opt
         (NumericF32ToBits, [Value::F32(bits)]) => Ok(Value::Int(BigInt::from(*bits))),
         (NumericF32FromBits, [Value::Int(n)]) => {
             let Some(bits) = n.to_u32() else {
-                return Some(Err(defect(span, "Numeric::f32_from_bits requires U32")));
+                return Some(Err(defect(span, "Float::from_bits_u32 requires U32")));
             };
             Ok(Value::F32(bits))
         }
         (NumericF64ToBits, [Value::F64(bits)]) => Ok(Value::Int(BigInt::from(*bits))),
         (NumericF64FromBits, [Value::Int(n)]) => {
             let Some(bits) = n.to_u64() else {
-                return Some(Err(defect(span, "Numeric::f64_from_bits requires U64")));
+                return Some(Err(defect(span, "Float::from_bits_u64 requires U64")));
             };
             Ok(Value::F64(bits))
         }
+        (FloatParseF64Raw, [Value::Str(text)]) => {
+            let v = (!text.is_empty() && !text.as_bytes().iter().any(u8::is_ascii_whitespace))
+                .then(|| text.parse::<f64>().ok().filter(|v| v.is_finite()))
+                .flatten()
+                .unwrap_or(f64::NAN);
+            Ok(Value::F64(v.to_bits()))
+        }
+        (FloatParseF32Raw, [Value::Str(text)]) => {
+            let v = (!text.is_empty() && !text.as_bytes().iter().any(u8::is_ascii_whitespace))
+                .then(|| text.parse::<f32>().ok().filter(|v| v.is_finite()))
+                .flatten()
+                .unwrap_or(f32::NAN);
+            Ok(Value::F32(v.to_bits()))
+        }
         (NumericParseIntRadix, [Value::Str(text), Value::Int(radix)]) => {
             let Some(r) = radix.to_u32().filter(|r| (2..=36).contains(r)) else {
-                return Some(Err(defect(
-                    span,
-                    "static Numeric::parse_int_radix invalid radix",
-                )));
+                return Some(Err(defect(span, "static Int::parse invalid radix")));
             };
             let parsed = (|| {
                 let (&first, rest) = text.as_bytes().split_first()?;
@@ -255,10 +242,7 @@ pub(super) fn eval_text(intrinsic: Intrinsic, args: &[Value], span: Span) -> Opt
         }
         (NumericFormatIntRadix, [Value::Int(value), Value::Int(radix)]) => {
             let Some(r) = radix.to_u32().filter(|r| (2..=36).contains(r)) else {
-                return Some(Err(defect(
-                    span,
-                    "static Numeric::format_int_radix invalid radix",
-                )));
+                return Some(Err(defect(span, "static Int::format invalid radix")));
             };
             Ok(Value::Str(value.to_str_radix(r)))
         }
@@ -410,15 +394,14 @@ pub(super) fn eval_text(intrinsic: Intrinsic, args: &[Value], span: Span) -> Opt
         }
         (
             StringAt
-            | StringConcatMany
             | BytesFromArray
             | StringEncodeUtf8
             | StringDecodeUtf8
             | StringStartsWith
             | StringEndsWith
             | StringContains
-            | StringIndexOf
-            | StringLastIndexOf
+            | StringIndexOfRaw
+            | StringLastIndexOfRaw
             | StringTrim
             | StringTrimStart
             | StringTrimEnd
@@ -431,9 +414,10 @@ pub(super) fn eval_text(intrinsic: Intrinsic, args: &[Value], span: Span) -> Opt
             | StringScalars
             | StringFromScalars
             | BytesConcatAll
-            | BytesSliceUtf8
             | BytesToHex
             | BytesFromHex
+            | FloatParseF64Raw
+            | FloatParseF32Raw
             | NumericF32ToF64
             | NumericF64ToF32
             | NumericF32ToBits
@@ -498,7 +482,24 @@ impl Checker<'_> {
                     .to_owned(),
             )),
             (PlatformTargetName, []) => Ok(Value::Str(self.hir.target.as_str().to_owned())),
-            (PlatformTargetOs | PlatformTargetArch | PlatformTargetName, _) => Err(nonstatic(span)),
+            (PlatformTargetIsLittleEndian, []) => {
+                Ok(Value::Bool(self.hir.target.platform_is_little_endian_for(
+                    self.hir.target_triple.as_deref(),
+                )))
+            }
+            (PlatformTargetPointerWidth, []) => Ok(Value::Int(BigInt::from(
+                self.hir
+                    .target
+                    .platform_pointer_width_for(self.hir.target_triple.as_deref()),
+            ))),
+            (
+                PlatformTargetOs
+                | PlatformTargetArch
+                | PlatformTargetName
+                | PlatformTargetIsLittleEndian
+                | PlatformTargetPointerWidth,
+                _,
+            ) => Err(nonstatic(span)),
             (CompileError, [Value::Str(message)]) => Err(Signal::CompileError {
                 code: Code::E0832,
                 span,
@@ -719,31 +720,6 @@ impl Checker<'_> {
                             .to_bits(),
                     ))
                 }
-            }
-            (NumericParseFloat, [Value::Str(text)]) => {
-                let is_f32 = self.types.get(&span).is_some_and(|t| {
-                    let concrete = crate::subst::substitute(t, &env.generics.values);
-                    self.normalize(&concrete)
-                        .as_option(self.hir)
-                        .is_some_and(|inner| self.normalize(inner).erased_base() == Ty::F32)
-                });
-                let non_ws =
-                    !text.is_empty() && !text.as_bytes().iter().any(u8::is_ascii_whitespace);
-                let parsed = if is_f32 {
-                    non_ws
-                        .then(|| text.parse::<f32>().ok().filter(|v| v.is_finite()))
-                        .flatten()
-                        .map(|v| Value::F32(v.to_bits()))
-                } else {
-                    non_ws
-                        .then(|| text.parse::<f64>().ok().filter(|v| v.is_finite()))
-                        .flatten()
-                        .map(|v| Value::F64(v.to_bits()))
-                };
-                Ok(parsed.map_or_else(
-                    || Value::Tag("None".into(), Vec::new()),
-                    |v| Value::Tag("Some".into(), vec![v]),
-                ))
             }
             (NumericTrunc, [Value::F64(value)]) => {
                 let value = f64::from_bits(*value);
@@ -1163,7 +1139,7 @@ impl Checker<'_> {
                     syntax::Mode::Ref => "Ref",
                     syntax::Mode::Mut => "Mut",
                     syntax::Mode::Shared => "SharedMut",
-                    _ => "Immut",
+                    _ => "Immutable",
                 }
                 .into(),
                 Vec::new(),

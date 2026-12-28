@@ -686,7 +686,7 @@ impl GcRuntime {
             _ => match self.object(value) {
                 Some(ObjRef::Int(i)) => i.to_string(),
                 Some(ObjRef::F64(f)) => format!("{:?}", f64::from_bits(f)),
-                Some(ObjRef::Str(value)) => text::inspect_string(value),
+                Some(ObjRef::Str(value)) => text::inspect_string(value.as_str()),
                 Some(ObjRef::Closure { .. }) => "<fn>".into(),
                 Some(ObjRef::Continuation(_)) => "<ctl>".into(),
                 Some(ObjRef::Draft { .. }) => "<Derived>".into(),

@@ -160,7 +160,6 @@ fn bad(b: Box) -> Box {
 }
 
 -- @case panic_recover_forbids_outer_ctl_handler compile-fail E0616
-use std/panic
 eff Yield { fn emit() @ctl -> () }
 fn bad() -> () {
     with @ctl Yield::emit = \k -> Ctl::resume(k)
@@ -233,46 +232,46 @@ fn bad(k: Ctl<fn() @io -> ()>) -> () {
 }
 
 -- @case conc_spawn_rejects_capturing_linear_rx_e0534 compile-fail E0534
-use std/conc
+use std/task
 use std/sync
-fn bad() @Conc @gc -> () {
-    let Ok((tx, rx)) = Sync::Channel::bounded<int>(1) else { return () }
-    defer Sync::Channel::close_rx(rx)
-    with Conc::scope() as mut s
-    let _t = Conc::spawn(mut s, \-> {
+fn bad() @Task @gc -> () {
+    let Ok((tx, rx)) = Sync::Channel::create<int>(1) else { return () }
+    defer Sync::Channel::close_receiver(rx)
+    with Task::scope() as mut s
+    let _t = Task::spawn(mut s, \-> {
         --                      ^ E0534
-        match Sync::Channel::try_recv(ref rx) {
+        match Sync::Channel::try_receive(ref rx) {
             Ok(v) -> v
             Err(_) -> 0
         }
     })
-    Sync::Channel::close_tx(tx)
+    Sync::Channel::close_sender(tx)
 }
 
 -- @case conc_timeout_rejects_consuming_scoped_linear_e0625 compile-fail E0625
-use std/conc
-use std/prim::Sync
+use std/task
+use std/core::Sync
 use std/sync as SyncMod
 use std/time
-fn bad() @Conc @Time::Sleep @Sync @gc -> () {
-    let Ok((tx, rx)) = SyncMod::Channel::bounded<int>(1) else { return () }
-    defer SyncMod::Channel::close_rx(rx)
-    let _ = Conc::timeout(10, \-> SyncMod::Channel::close_rx(rx))
+fn bad() @Task @Time::Sleep @Sync @gc -> () {
+    let Ok(tx, rx) = SyncMod::Channel::create<int>(1) else { return () }
+    defer SyncMod::Channel::close_receiver(rx)
+    let _ = Task::timeout(10, \-> SyncMod::Channel::close_receiver(rx))
     --                        ^ E0625
-    SyncMod::Channel::close_tx(tx)
+    SyncMod::Channel::close_sender(tx)
 }
 
 -- @case escaping_closure_rejects_capturing_linear_e0535 compile-fail E0535
-use std/conc
-use std/prim::Sync
+use std/task
+use std/core::Sync
 use std/sync as SyncMod
 fn bad() @Sync @gc -> () {
-    let Ok((tx, rx)) = SyncMod::Channel::bounded<int>(1) else { return () }
-    defer SyncMod::Channel::close_rx(rx)
-    let f = \-> match SyncMod::Channel::try_recv(ref rx) { Ok(v) -> v; Err(_) -> 0 }
+    let Ok(tx, rx) = SyncMod::Channel::create<int>(1) else { return () }
+    defer SyncMod::Channel::close_receiver(rx)
+    let f = \-> match SyncMod::Channel::try_receive(ref rx) { Ok(v) -> v; Err(_) -> 0 }
     --  ^ E0535
     let _ = f()
-    SyncMod::Channel::close_tx(tx)
+    SyncMod::Channel::close_sender(tx)
 }
 
 -- @case detach_and_no_up_lattice_and_user_fns compile-pass
@@ -402,7 +401,7 @@ fn bad(work: fn() &up(mut) &detach -> int) -> int {
 -- @case user_detach_value_rejects_local_arena_e0607 compile-fail E0607
 use std/sys
 fn user_send<T>(x: T) &detach(x) -> () { let _ = x }
-fn bad() @io -> !<(), Sys::AllocErr> {
+fn bad() @io -> !<(), Sys::AllocError> {
     let Ok(mut arena) = Sys::Arena::create(4096) else {
         Sys::exit(12)
     }

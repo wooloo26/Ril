@@ -1710,10 +1710,6 @@ impl<'a> Builder<'_, 'a> {
                         lang_hir::Intrinsic::NumericToFloat => {
                             self.concrete(&c.result).erased_base() == Ty::F32
                         }
-                        lang_hir::Intrinsic::NumericParseFloat => self
-                            .concrete(&c.result)
-                            .as_option(&self.global.typed.hir)
-                            .is_some_and(|inner| inner.erased_base() == Ty::F32),
                         _ => c
                             .parameters
                             .first()

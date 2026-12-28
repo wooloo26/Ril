@@ -110,12 +110,12 @@ def _op_str_from_scalars(rt: _RilRuntime, arr: Any) -> Any:
     return _some(_RilStr("".join(chars)))
 
 
-def _op_str_at(rt: _RilRuntime, s: Any, idx: int) -> _RilStr:
+def _op_str_at(rt: _RilRuntime, s: Any, idx: int) -> int:
     sv = _unwrap_draft(s).v
     if 0 <= idx < len(sv):
-        return _RilStr(sv[idx])
+        return ord(sv[idx])
     rt.raise_panic("string index out of bounds")
-    return _RilStr("")
+    return 0
 
 
 def _op_bytes_from_array(rt: _RilRuntime, arr: Any) -> Any:

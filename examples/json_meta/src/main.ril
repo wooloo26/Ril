@@ -2,8 +2,8 @@
 -- generic `T::(raw)` nominal construction, Sum `::[tag]` reflection, and `derive`.
 
 use std/io
-use std/json
-use std/testing
+use std/test
+use json/json
 
 type Schema(str)
 
@@ -25,7 +25,7 @@ meta let TYPE_NAME = Meta::type_name(<ServiceConfig>)
 meta let FIELD_KEYS = Meta::field_keys(<ServiceConfig>)
 meta let HAS_PORT_DEFAULT = Meta::has_default(<ServiceConfig>, "port")
 meta let DEFAULT_PORT = Meta::default_value(<ServiceConfig>, "port")
-meta let SCHEMAS = Meta::attrs(<ServiceConfig>, <Schema>)
+meta let SCHEMAS = Meta::attributes(<ServiceConfig>, <Schema>)
 
 fn decode_field<T>(val: Json::Value, field: str) -> new !<T, str> {
     meta match <T> {
@@ -58,7 +58,7 @@ fn decode_field<T>(val: Json::Value, field: str) -> new !<T, str> {
 }
 
 fn config_to_json(cfg: ServiceConfig) -> Json::Value {
-    Json::object(.{
+    Json::to_value(.{
         name: cfg.name,
         port: cfg.port,
         tls: cfg.tls,
@@ -92,7 +92,7 @@ fn rewrap_nominal<T>(x: T) -> T {
     }
 }
 
-fn describe_mode<T |> Meta::SumTarget>(m: T) -> str {
+fn describe_mode<T |> Meta::Sum>(m: T) -> str {
     match m {
         meta recur in(Meta::sum_cases(<T>)) as c {
             T::[c.tag](_) -> "{c.tag}/{c.arity}"
@@ -103,17 +103,17 @@ fn describe_mode<T |> Meta::SumTarget>(m: T) -> str {
 -- lint: allow(unhandled_panic_in_main) -- example self-verification assertions
 fn main() @io -> () {
     with Io::host()
-    Testing::assert(String::contains(TYPE_NAME, "ServiceConfig"))
-    Testing::assert(len(FIELD_KEYS) == 4)
-    Testing::assert(HAS_PORT_DEFAULT)
-    Testing::assert(DEFAULT_PORT == Some(8080))
-    Testing::assert(SCHEMAS?[0] == Some(Schema::("service.config.v1")))
+    Test::assert(String::contains(TYPE_NAME, "ServiceConfig"))
+    Test::assert(len(FIELD_KEYS) == 4)
+    Test::assert(HAS_PORT_DEFAULT)
+    Test::assert(DEFAULT_PORT == Some(8080))
+    Test::assert(SCHEMAS?[0] == Some(Schema::("service.config.v1")))
 
     let base = ServiceConfig::(.{
         name: "gateway",
         tags: ["edge", "ril"],
     })
-    Testing::assert(base.port == 8080 && base.tls)
+    Test::assert(base.port == 8080 && base.tls)
 
     -- Functional snapshot update via `derive` leaves `base` untouched.
     let canary = base
@@ -121,8 +121,8 @@ fn main() @io -> () {
             draft.port = 9090
             Array::push(mut draft.tags, "canary")
         }
-    Testing::assert(base.port == 8080 && len(base.tags) == 2)
-    Testing::assert(canary.port == 9090 && len(canary.tags) == 3)
+    Test::assert(base.port == 8080 && len(base.tags) == 2)
+    Test::assert(canary.port == 9090 && len(canary.tags) == 3)
 
     let encoded = Json::encode(canary)
     let decoded = match Json::decode<ServiceConfig>(encoded) {
@@ -138,22 +138,22 @@ fn main() @io -> () {
         Ok(c) -> c
         Err(e) -> panic("manual decode failed: {e}")
     }
-    Testing::assert(manual.name == decoded.name && manual.port == decoded.port)
+    Test::assert(manual.name == decoded.name && manual.port == decoded.port)
     let manual_encoded = Json::encode(config_to_json(canary))
-    Testing::assert(len(manual_encoded) > 0)
+    Test::assert(len(manual_encoded) > 0)
     let wrapped = rewrap_nominal(decoded)
-    Testing::assert(wrapped.name == "gateway")
-    Testing::assert(wrapped.port == 9090)
-    Testing::assert(wrapped.tls)
-    Testing::assert(len(wrapped.tags) == 3 && wrapped.tags[2] == "canary")
+    Test::assert(wrapped.name == "gateway")
+    Test::assert(wrapped.port == 9090)
+    Test::assert(wrapped.tls)
+    Test::assert(len(wrapped.tags) == 3 && wrapped.tags[2] == "canary")
 
     -- Sum dynamic variant construction and `meta [...]` match expansion.
     let m0 = Mode::["Standby"]
     let m1 = Mode::["Active"](42)
     let m2 = Mode::["Canary"]("v2", 10)
-    Testing::assert(describe_mode(m0) == "Standby/0")
-    Testing::assert(describe_mode(m1) == "Active/1")
-    Testing::assert(describe_mode(m2) == "Canary/2")
+    Test::assert(describe_mode(m0) == "Standby/0")
+    Test::assert(describe_mode(m1) == "Active/1")
+    Test::assert(describe_mode(m2) == "Canary/2")
 
     Io::println("json-meta-ok ({TYPE_NAME}, {len(FIELD_KEYS)} fields)")
 }

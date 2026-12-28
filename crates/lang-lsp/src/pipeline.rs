@@ -1135,7 +1135,7 @@ fn ast_type_matches_concrete_depth(
                 "bytes" => matches!(actual, Ty::Bytes),
                 "never" => matches!(actual, Ty::Never),
                 _ => {
-                    if let Some(Resolution::Definition(def_id)) = hir.resolve(path.span) {
+                    if let Some(def_id) = hir.resolve(path.span).and_then(Resolution::definition) {
                         let def = hir.definition(def_id);
                         if let Some(stmt_id) = def.stmt {
                             let def_file = hir.file(def.name.span.file);

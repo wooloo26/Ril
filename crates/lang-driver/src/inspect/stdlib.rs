@@ -157,12 +157,14 @@ fn stdlib_qualified_name(typed: &TypedProgram, mod_pascal: &str, def_id: Definit
     while scope != mod_scope {
         if let Some(parent) = typed.hir.scope_parent(scope) {
             for (name, res, _) in typed.hir.scope_entries(parent) {
-                if let Some(ns_id) = res.definition()
-                    && matches!(
-                        typed.hir.definition(ns_id).kind,
-                        DefinitionKind::Namespace(s) if s == scope
-                    )
-                {
+                let matches_scope = res.module() == Some(scope)
+                    || res.definition().is_some_and(|ns_id| {
+                        matches!(
+                            typed.hir.definition(ns_id).kind,
+                            DefinitionKind::Namespace(s) if s == scope
+                        )
+                    });
+                if matches_scope {
                     parts.push(name);
                     break;
                 }

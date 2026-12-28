@@ -1,12 +1,13 @@
--- White-box unit tests for `doc_check` Markdown and EBNF validation.
+-- White-box unit tests for `doc_check` Markdown, EBNF, and TOML validation.
 
-use std/testing::(Test, eq)
+use std/test::(Case, assert_eq, expect_err, expect_some)
 
 use pkg/diag
 use pkg/ebnf
 use pkg/markdown
+use pkg/toml
 
-meta(Test)
+meta(Case)
 fn markdown_parses_headings_anchors_and_code_blocks() -> () {
     let src = String::join(
         [
@@ -25,15 +26,15 @@ fn markdown_parses_headings_anchors_and_code_blocks() -> () {
         "\n",
     )
     let doc = Markdown::parse_document("doc/sample.md", src)
-    eq(len(doc.diagnostics), 0)
-    eq(in("top-heading", doc.anchors), true)
-    eq(in("grammar-rules", doc.anchors), true)
-    eq(in("see-foo-bar", doc.anchors), true)
-    eq(len(doc.blocks), 1)
-    eq(len(doc.links), 2)
+    assert_eq(len(doc.diagnostics), 0)
+    assert_eq(in("top-heading", doc.anchors), true)
+    assert_eq(in("grammar-rules", doc.anchors), true)
+    assert_eq(in("see-foo-bar", doc.anchors), true)
+    assert_eq(len(doc.blocks), 1)
+    assert_eq(len(doc.links), 2)
 }
 
-meta(Test)
+meta(Case)
 fn ebnf_accepts_valid_grammar_and_detects_undefined_and_duplicate_rules() -> () {
     let good = String::join(
         [
@@ -51,7 +52,7 @@ fn ebnf_accepts_valid_grammar_and_detects_undefined_and_duplicate_rules() -> () 
     let (_, good_diags) = Diag::collect(
         \-> Ebnf::check_grammar(good_doc.blocks, externals, notation, roots),
     )
-    eq(len(good_diags), 0)
+    assert_eq(len(good_diags), 0)
 
     let bad = String::join(
         [
@@ -67,6 +68,72 @@ fn ebnf_accepts_valid_grammar_and_detects_undefined_and_duplicate_rules() -> () 
     let (_, bad_diags) = Diag::collect(
         \-> Ebnf::check_grammar(bad_doc.blocks, externals, notation, roots),
     )
-    eq(len(bad_diags) >= 3, true)
-    eq(Array::any(bad_diags, \d -> d.code == "EBNF004"), true)
+    assert_eq(len(bad_diags) >= 3, true)
+    assert_eq(Array::any(bad_diags, \d -> d.code == "EBNF004"), true)
+}
+
+meta(Case)
+fn toml_tables_arrays_and_errors() -> !<(), str> {
+    let src = String::join(
+        [
+            "# Comment line",
+            "name = \"ril\"",
+            "port = 8080",
+            "ratio = 1.25",
+            "nums = [1, 2]",
+            "",
+            "[tool.doc_check]",
+            "strict = true",
+            "files = [\"a.md\", \"b.md\"]",
+            "",
+            "[tool.doc_check.externals]",
+            "EOF = \"end of source\"",
+            "",
+            "[[items]]",
+            "id = 1",
+            "",
+            "[[items]]",
+            "id = 2",
+        ],
+        "\n",
+    )
+    let t = Toml::parse(src)?
+    assert_eq(Toml::get_str(t, "name"), Some("ril"))
+    assert_eq(Toml::get_int(t, "port"), Some(8080))
+    assert_eq(Toml::get_float(t, "ratio"), Some(1.25))
+    assert_eq(len(expect_some(Toml::get_array(t, "nums"))), 2)
+    let tool = expect_some(Toml::get_table(t, "tool"))
+    let dc = expect_some(Toml::get_table(tool, "doc_check"))
+    assert_eq(Toml::get_bool(dc, "strict"), Some(true))
+    assert_eq(Toml::get_str_array(dc, "files"), Some(["a.md", "b.md"]))
+    let exts = expect_some(Toml::get_table(dc, "externals"))
+    assert_eq(Toml::get_str(exts, "EOF"), Some("end of source"))
+    let items = expect_some(Toml::get_table_array(t, "items"))
+    assert_eq(len(items), 2)
+    if len(items) == 2 {
+        assert_eq(Toml::get_int(items[0], "id"), Some(1))
+        assert_eq(Toml::get_int(items[1], "id"), Some(2))
+    }
+
+    let _ = expect_err(Toml::parse("bad = [1, 2"))
+
+    let deep_toml = String::join(
+        [
+            "[a.b.c.d.e]",
+            "v = 42",
+            "inline = {{ x = [1, [2, 3],], y = {{ z = \"ok\" }} }}",
+        ],
+        "\n",
+    )
+    let dt = Toml::parse(deep_toml)?
+    let ta = expect_some(Toml::get_table(dt, "a"))
+    let tb = expect_some(Toml::get_table(ta, "b"))
+    let tc = expect_some(Toml::get_table(tb, "c"))
+    let td = expect_some(Toml::get_table(tc, "d"))
+    let te = expect_some(Toml::get_table(td, "e"))
+    assert_eq(Toml::get_int(te, "v"), Some(42))
+    let inl = expect_some(Toml::get_table(te, "inline"))
+    let inl_y = expect_some(Toml::get_table(inl, "y"))
+    assert_eq(Toml::get_str(inl_y, "z"), Some("ok"))
+    Ok()
 }

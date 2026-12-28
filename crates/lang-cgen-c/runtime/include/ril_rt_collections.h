@@ -30,6 +30,19 @@ static inline uint64_t ril_len(RilCoreRuntime *rt, uint64_t obj) {
     if (h->kind == RIL_KIND_STATIC_BYTES) {
         return ril_tag_int((int64_t)((const RilStaticBytes *)(uintptr_t)obj)->len);
     }
+    if (h->kind == RIL_KIND_STATIC_STR) {
+        const RilStaticBytes *sb = (const RilStaticBytes *)(uintptr_t)obj;
+        if (h->aux != UINT32_MAX) {
+            return ril_tag_int((int64_t)h->aux);
+        }
+        size_t count = 0;
+        for (size_t i = 0; i < sb->len; i++) {
+            if ((sb->ptr[i] & 0xC0u) != 0x80u) {
+                count++;
+            }
+        }
+        return ril_tag_int((int64_t)count);
+    }
     if (h->kind == RIL_KIND_RECORD || h->kind == RIL_KIND_TUPLE || h->kind == RIL_KIND_TAG_N) {
         return ril_tag_int((int64_t)((const RilSeqHeader *)(uintptr_t)obj)->len);
     }
@@ -299,6 +312,34 @@ static inline uint64_t ril_raw64_array_set(RilCoreRuntime *rt, uint64_t arr, uin
         return RIL_TAG_UNIT;
     }
     v->ptr[(size_t)idx] = val;
+    return RIL_TAG_UNIT;
+}
+
+static inline uint64_t ril_array_truncate(RilCoreRuntime *rt, uint64_t arr, uint64_t new_len_v) {
+    if (arr == 0 || (arr & 7u) != 0) {
+        return RIL_TAG_UNIT;
+    }
+    int64_t limit_i = ril_untag_int(new_len_v);
+    if (limit_i < 0) {
+        return RIL_TAG_UNIT;
+    }
+    size_t limit = (size_t)limit_i;
+    RilHeader *h = (RilHeader *)(uintptr_t)arr;
+    if ((h->flags & RIL_FLAG_SLICE_VIEW) != 0u) {
+        rt->unwinding = 1;
+        return RIL_TAG_UNIT;
+    }
+    if (h->kind == RIL_KIND_ARRAY || h->kind == RIL_KIND_PACKED_ARRAY) {
+        RilRawVec *v = (RilRawVec *)(uintptr_t)arr;
+        if (limit < v->len) {
+            v->len = limit;
+        }
+    } else if (h->kind == RIL_KIND_FLOAT_ARRAY) {
+        RilF64Vec *v = (RilF64Vec *)(uintptr_t)arr;
+        if (limit < v->len) {
+            v->len = limit;
+        }
+    }
     return RIL_TAG_UNIT;
 }
 

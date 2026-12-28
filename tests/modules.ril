@@ -3,7 +3,7 @@
 
 -- @case imports_and_reexports compile-pass unit=bin
 -- @file pkg/main.ril
-use std/testing::assert
+use std/test::assert
 use pkg/math/circle
 use pkg/utility::answer
 fn main() -> () {
@@ -189,8 +189,8 @@ pub fn host<T, @E>(via action: fn() @Console @E &.. -> via T) @io @E -> via(acti
 
 -- @case registered_core_primitive_signature_must_match compile-fail E0909 unit=lib
 -- @file pkg/main.ril
-use std/prim
--- @file std/prim.ril
+use std/core
+-- @file std/core.ril
 pub fn panic(message: int) -> never
 -- ^ E0909
 
@@ -257,9 +257,9 @@ pub fn value() -> int { 42 }
 -- @file pkg/main.ril
 use std/array
 -- @file std/array.ril
-use std/prim
+use std/core
 pub mut fn push<T>(mut xs: [via]T, via item: T) @gc -> ()
-where -> Prim::Len<xs> == Prim::Len<Prim::Pre<xs>> + 1
+where -> Core::Len<xs> == Core::Len<Core::Pre<xs>> + 1
 pub fn bad() -> new []int {
     let mut out: []int = []
     Array::push(mut out, 1)

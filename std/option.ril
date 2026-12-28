@@ -1,13 +1,14 @@
--- Standard Options module: pure pipeline combinators for `Option<T>` (`?T`).
+-- Combinators for `Option<T>` (`?T`).
 
-use std/prim::(Err, None, Ok, Some)
+pub use std/core::(None, Option, Some)
+use std/core::(Err, Ok)
 
--- Applies `f` to the inner value of `opt`, returning `None` if `opt` is `None`.
+-- Transforms the inner value of `opt`, leaving `None` unchanged.
 --
 -- ```ril
--- use std/testing
--- let x = Some(21) |> Options::map(\n -> n * 2)
--- Testing::assert(x == Some(42))
+-- use std/test
+-- let x = Some(21) |> Option::map(\n -> n * 2)
+-- Test::assert(x == Some(42))
 -- ```
 pub fn map<T, U>(via opt: ?T, f: fn(via T) @& -> via U) -> via(f) ?U {
     match via opt {
@@ -16,7 +17,7 @@ pub fn map<T, U>(via opt: ?T, f: fn(via T) @& -> via U) -> via(f) ?U {
     }
 }
 
--- Chains an optional computation `f` onto `opt`, avoiding nested `??U`.
+-- Chains an optional computation onto `opt`, avoiding nested `??U`.
 pub fn and_then<T, U>(via opt: ?T, f: fn(via T) @& -> via ?U) -> via(f) ?U {
     match via opt {
         Some(v) -> f(v)
@@ -24,7 +25,7 @@ pub fn and_then<T, U>(via opt: ?T, f: fn(via T) @& -> via ?U) -> via(f) ?U {
     }
 }
 
--- Keeps `Some(v)` when `pred(ref v)` holds; otherwise returns `None`.
+-- Keeps `Some(v)` when `pred(ref v)` holds, otherwise returns `None`.
 pub fn filter<T>(via opt: ?T, pred: fn(ref T) @& -> bool) -> via(opt) ?T {
     match via opt {
         Some(v) ->
@@ -37,23 +38,23 @@ pub fn filter<T>(via opt: ?T, pred: fn(ref T) @& -> bool) -> via(opt) ?T {
     }
 }
 
--- Converts `Some(v)` into `Ok(v)` and `None` into `Err(err)`.
-pub fn ok_or<T, E>(via opt: ?T, via err: E) -> via(opt | err) !<T, E> {
+-- Converts `Some(v)` to `Ok(v)` and `None` to `Err(error)`.
+pub fn to_result<T, E>(via opt: ?T, via error: E) -> via(opt | error) !<T, E> {
     match via opt {
         Some(v) -> Ok(v)
-        None -> Err(err)
+        None -> Err(error)
     }
 }
 
--- Converts `Some(v)` into `Ok(v)`, lazily evaluating `f()` on `None` to produce `Err(f())`.
-pub fn ok_or_else<T, E>(via opt: ?T, f: fn() @& -> via E) -> via(opt | f) !<T, E> {
+-- Converts `Some(v)` to `Ok(v)`, lazily evaluating `f()` to produce `Err(...)` on `None`.
+pub fn to_result_else<T, E>(via opt: ?T, f: fn() @& -> via E) -> via(opt | f) !<T, E> {
     match via opt {
         Some(v) -> Ok(v)
         None -> Err(f())
     }
 }
 
--- Returns `opt` if it is `Some`, otherwise lazily evaluates `f()`.
+-- Returns `opt` when `Some`, otherwise lazily evaluates `f()`.
 pub fn or_else<T>(via opt: ?T, f: fn() @& -> via ?T) -> via(opt | f) ?T {
     match via opt {
         Some(v) -> Some(v)

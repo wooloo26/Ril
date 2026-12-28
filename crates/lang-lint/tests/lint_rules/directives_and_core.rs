@@ -307,10 +307,10 @@ fn duplicate_import_module_distinguishes_module_and_member_imports() -> Result<(
 #[test]
 fn meta_param_redundant_proof_base_type_flags_variant_of_but_not_key_of() -> Result<(), String> {
     let src = concat!(
-        "pub meta fn bad_variant<T |> Meta::SumTarget>(meta tag: str |> Meta::SumTagOf<T>) -> str {\n",
+        "pub meta fn bad_variant<T |> Meta::Sum>(meta tag: str |> Meta::SumTagOf<T>) -> str {\n",
         "    tag\n",
         "}\n",
-        "pub meta fn ok_key<T |> Meta::NominalRecordTarget>(meta key: str |> Meta::KeyOf<T>) -> str {\n",
+        "pub meta fn ok_key<T |> Meta::NominalRecord>(meta key: str |> Meta::KeyOf<T>) -> str {\n",
         "    key\n",
         "}\n",
     );

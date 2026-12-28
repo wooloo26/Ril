@@ -1,177 +1,163 @@
--- Standard Sync module: multi-core synchronization primitives (`Mutex`, `Channel`) and
--- the `@Sync` capability bridge (`Sync::host`). Works uniformly across GC and `@no(gc)`
--- on Native and Hosted C11 (as well as single-threaded JS and Python); `Mutex` and `Channel`
--- are statically rejected on `--target c --freestanding`.
+-- Multi-core synchronization primitives (`Mutex`, `Channel`, `SharedCell`) and `@Sync` host bridge.
 
-use std/eff
-use std/prim::(I64, Positive)
+use std/core::Effect
+pub use std/core::Sync
 pub use std/meta::Portable
-pub use std/prim::Sync
 
-fn sync_fence_raw() @io @no(Eff::Suspend) -> ()
+fn sync_fence_raw() @io @no(Effect::Suspend) -> ()
 
--- Bridges the `@Sync` synchronization capability effect to ambient host `@io`.
+-- Bridges the `@Sync` synchronization capability to ambient host `@io`.
 pub with fn host() @io @with(Sync) -> () {
     sync_fence_raw()
     with Sync = .{}
 }
 
--- Mutual-exclusion lock guarding a portable value with a panic-free, non-suspending critical
--- section (`@no(Eff::Suspend, panic)`), eliminating lock poisoning and preserving static invariants.
+-- Mutual-exclusion lock guarding a portable value with panic-free, non-suspending critical sections.
 pub sub Mutex {
-    use std/eff
-    use std/prim::(AllocErr, I64, Sync)
+    use std/core::(AllocError, Effect, I64, Sync)
     use std/meta
 
-    -- Must-consume portable handle to a mutex-guarded value of type `T`.
-    -- Free heap-allocated locks with `Sync::Mutex::free` (typically via `defer`).
+    -- Must-consume handle to a mutex-guarded value; release with `Sync::Mutex::free`.
     meta(Meta::Owns<T>)
-    pub linear type(pkg) Lock<T>(I64)
+    pub linear type(pkg) Mutex<T>(I64)
 
-    -- Allocates a new must-consume mutex initialized with `init`. Requires `T` to satisfy `Portable`
-    -- and `init` to originate from static, GC, or owned-heap storage (`E0607` on local arena values).
+    -- Allocates a heap mutex initialized with `init`.
     pub fn create<T |> Super::Portable>(init: T)
-        @alloc @no(Eff::Suspend) &detach(init)
-        -> !<Lock<T>, AllocErr>
+        @alloc @no(Effect::Suspend) &detach(init)
+        -> !<Mutex<T>, AllocError>
 
-    -- Runs `body` with a scoped `ref Lock<T>` initialized to `init`, automatically freeing the mutex on exit.
+    -- Runs `body` with a scoped `ref Mutex<T>`, freeing it automatically on exit.
     pub fn scoped<T |> Super::Portable, R, @E>(
         init: T,
-        body: fn(ref Lock<T>) @E @no(ctl) &.. -> via R,
-    ) @E @alloc @no(ctl) &detach(init) -> new !<R, AllocErr>
+        body: fn(ref Mutex<T>) @E @no(ctl) &.. -> via R,
+    ) @E @alloc @no(ctl) &detach(init) -> new !<R, AllocError>
 
-    -- Acquires `m`, invokes `body(mut guarded)` inside a panic-free, non-suspending critical
-    -- section, releases `m`, and returns `body`'s result.
+    -- Acquires `m`, invokes `body(mut guarded)` inside a critical section, and releases `m`.
     pub ref fn lock<T |> Meta::Writable, R, @E>(
-        ref m: Lock<T>,
-        body: linear fn(mut T) @E @no(Eff::Suspend, panic) &.. -> via R,
-    ) @Sync @E @no(Eff::Suspend) -> via(body) R
+        ref m: Mutex<T>,
+        body: linear fn(mut T) @E @no(Effect::Suspend, panic) &.. -> via R,
+    ) @Sync @E @no(Effect::Suspend) -> via(body) R
 
-    -- Attempts to acquire `m` without blocking. Returns `Some(result)` if acquired,
-    -- or `None` if another thread currently holds `m`.
+    -- Attempts to acquire `m` without blocking, returning `None` if already locked.
     pub ref fn try_lock<T |> Meta::Writable, R, @E>(
-        ref m: Lock<T>,
-        body: fn(mut T) @E @no(Eff::Suspend, panic) &.. -> via R,
-    ) @Sync @E @no(Eff::Suspend) -> new ?R
+        ref m: Mutex<T>,
+        body: fn(mut T) @E @no(Effect::Suspend, panic) &.. -> via R,
+    ) @Sync @E @no(Effect::Suspend) -> new ?R
 
-    -- Acquires `m`, copies out a value-typed or immutable snapshot, and releases `m`.
-    pub ref fn get<T>(ref m: Lock<T>) @Sync @no(Eff::Suspend) -> T
+    -- Acquires `m`, copies out a snapshot value, and releases `m`.
+    pub ref fn get<T>(ref m: Mutex<T>) @Sync @no(Effect::Suspend) -> T
 
-    -- Acquires `m`, replaces the stored value with `val`, and releases `m`.
-    pub ref fn set<T>(ref m: Lock<T>, val: T) @Sync @no(Eff::Suspend) &detach(val) -> ()
+    -- Acquires `m`, replaces the stored value with `value`, and releases `m`.
+    pub ref fn set<T>(ref m: Mutex<T>, value: T) @Sync @no(Effect::Suspend) &detach(value) -> ()
 
-    -- Consumes and frees a mutex created by `Mutex::create`.
-    pub fn free<T>(m: Lock<T>) @Sync @no(Eff::Suspend) -> ()
+    -- Consumes and frees a heap mutex allocated by `create`.
+    pub fn free<T>(m: Mutex<T>) @Sync @no(Effect::Suspend) -> ()
 }
 
--- Adaptive bounded MPSC/MPMC message-passing channel with backpressure and strict `new` transfer.
--- Blocks OS threads under `Sync::host` / `@no(gc)` / `Conc::blocking` and cooperatively suspends
--- fibers under `Conc::host` / `Conc::sim`, enabling seamless cross-pool communication on one type.
--- When `T` is must-consume (`linear`), `Channel::Rx<T>` automatically becomes must-consume.
+pub use Mutex::Mutex
+
+-- Adaptive bounded MPSC/MPMC channel supporting OS-thread blocking and cooperative fiber suspension.
 pub sub Channel {
-    use std/eff
+    use std/core::(AllocError, Effect, I64, Positive, Sync)
     use std/meta
-    use std/prim::(AllocErr, I64, Positive, Sync)
 
-    -- Deeply immutable portable sender handle, freely shared across threads via plain `let`.
+    -- Immutable portable sender handle, freely shared via plain `let`.
     meta(Meta::Owns<T>)
-    pub type(pkg) Tx<T>(I64)
+    pub type(pkg) Sender<T>(I64)
 
-    -- Must-consume portable receiver handle (`defer Channel::close_rx(rx)`).
+    -- Must-consume portable receiver handle; release with `Sync::Channel::close_receiver`.
     meta(Meta::Owns<T>)
-    pub linear type(pkg) Rx<T>(I64)
+    pub linear type(pkg) Receiver<T>(I64)
 
-    -- Error returned when sending into a closed channel, returning the unsent payload `T`.
-    pub type SendErr<T> {
+    -- Failure when sending into a closed channel, returning the unsent payload.
+    pub type SendError<T> {
         Closed(T)
     }
 
-    -- Error returned by non-blocking `try_send` / `try_send_new`.
-    pub type TrySendErr<T> {
+    -- Failure from non-blocking `try_send` / `try_send_new`.
+    pub type TrySendError<T> {
         Full(T)
         Closed(T)
     }
 
-    -- Error returned when receiving from an empty, closed channel.
-    pub type RecvErr {
+    -- Failure when receiving from an empty, closed channel.
+    pub type ReceiveError {
         Closed
     }
 
-    -- Error returned by non-blocking `try_recv`.
-    pub type TryRecvErr {
+    -- Failure from non-blocking `try_receive`.
+    pub type TryReceiveError {
         Empty
         Closed
     }
 
-    -- Creates a bounded channel with buffer capacity `cap >= 1`.
-    pub fn bounded<T |> Super::Portable>(cap: Positive)
-        @alloc @no(Eff::Suspend)
-        -> !<(Tx<T>, Rx<T>), AllocErr>
+    -- Creates a bounded channel with buffer capacity `capacity >= 1`.
+    pub fn create<T |> Super::Portable>(capacity: Positive)
+        @alloc @no(Effect::Suspend)
+        -> !<(Sender<T>, Receiver<T>), AllocError>
 
-    -- Sends `value` into `tx`, blocking if the channel buffer is full.
-    pub fn send<T>(tx: Tx<T>, value: T) @Sync @no(ctl) &detach(value) -> new !<(), SendErr<T>>
+    -- Sends `value` into `tx`, waiting if the buffer is full.
+    pub fn send<T>(tx: Sender<T>, value: T) @Sync @no(ctl) &detach(value) -> new !<(), SendError<T>>
 
-    -- Sends an isolated `new` value into `tx`, blocking if the channel buffer is full.
-    -- Rejects `opaque_new` and local-arena values (`E0607`).
+    -- Sends an isolated `new` value into `tx`, waiting if the buffer is full.
     pub fn send_new<T>(
-        tx: Tx<T>,
+        tx: Sender<T>,
         new value: T,
-    ) @Sync @no(ctl) &detach(value) -> new !<(), SendErr<T>>
+    ) @Sync @no(ctl) &detach(value) -> new !<(), SendError<T>>
 
-    -- Attempts to send `value` into `tx` without blocking.
+    -- Attempts to send `value` into `tx` without waiting.
     pub fn try_send<T>(
-        tx: Tx<T>,
+        tx: Sender<T>,
         value: T,
-    ) @Sync @no(Eff::Suspend) &detach(value) -> new !<(), TrySendErr<T>>
+    ) @Sync @no(Effect::Suspend) &detach(value) -> new !<(), TrySendError<T>>
 
-    -- Attempts to send an isolated `new` value into `tx` without blocking.
+    -- Attempts to send an isolated `new` value into `tx` without waiting.
     pub fn try_send_new<T>(
-        tx: Tx<T>,
+        tx: Sender<T>,
         new value: T,
-    ) @Sync @no(Eff::Suspend) &detach(value) -> new !<(), TrySendErr<T>>
+    ) @Sync @no(Effect::Suspend) &detach(value) -> new !<(), TrySendError<T>>
 
-    -- Receives the next value from `rx`, blocking until an item arrives or all senders close.
-    pub ref fn recv<T>(ref rx: Rx<T>) @Sync @no(ctl) -> new !<T, RecvErr>
+    -- Receives the next value from `rx`, waiting until available or all senders close.
+    pub ref fn receive<T>(ref rx: Receiver<T>) @Sync @no(ctl) -> new !<T, ReceiveError>
 
-    -- Receives the next isolated `new` value from `rx`, blocking until an item arrives or closes.
-    pub ref fn recv_new<T>(ref rx: Rx<T>) @Sync @no(ctl) -> new !<T, RecvErr>
+    -- Receives the next isolated `new` value from `rx`, waiting until available or closed.
+    pub ref fn receive_new<T>(ref rx: Receiver<T>) @Sync @no(ctl) -> new !<T, ReceiveError>
 
-    -- Attempts to receive the next value from `rx` without blocking.
-    pub ref fn try_recv<T>(ref rx: Rx<T>) @Sync @no(Eff::Suspend) -> new !<T, TryRecvErr>
+    -- Attempts to receive the next value from `rx` without waiting.
+    pub ref fn try_receive<T>(ref rx: Receiver<T>)
+        @Sync @no(Effect::Suspend)
+        -> new !<T, TryReceiveError>
 
-    -- Closes the sending side `tx`, waking any blocked receivers.
-    pub fn close_tx<T>(tx: Tx<T>) @Sync @no(Eff::Suspend) -> ()
+    -- Closes sender `tx`, waking waiting receivers.
+    pub fn close_sender<T>(tx: Sender<T>) @Sync @no(Effect::Suspend) -> ()
 
-    -- Closes and consumes the receiving side `rx`, waking any blocked senders.
-    pub fn close_rx<T>(rx: Rx<T>) @Sync @no(Eff::Suspend) -> ()
+    -- Closes and consumes receiver `rx`, waking waiting senders.
+    pub fn close_receiver<T>(rx: Receiver<T>) @Sync @no(Effect::Suspend) -> ()
 }
 
--- Lock-free RCU atomic snapshot cell (`@gc` required). Readers perform lock-free `Acquire`
--- loads of deeply immutable snapshots; writers atomically swap updated snapshots (typically
--- constructed via `derive`) in a CAS-retry loop with automatic rollback on panic.
+-- Lock-free RCU atomic snapshot cell with CAS-retry updates.
 pub sub SharedCell {
-    use std/prim::(I64, Sync)
+    use std/core::(I64, Sync)
     use std/meta
 
-    -- Deeply immutable portable handle to an RCU-guarded snapshot of type `T`.
+    -- Immutable portable handle to an RCU-guarded snapshot.
     meta(Meta::Owns<T>)
-    pub type(pkg) Cell<T>(I64)
+    pub type(pkg) SharedCell<T>(I64)
 
-    -- Allocates a new `SharedCell` initialized with immutable snapshot `init` (`@gc` required).
-    pub fn create<T |> Super::Portable>(init: T) @gc &detach(init) -> Cell<T>
+    -- Allocates a `SharedCell` initialized with immutable snapshot `init`.
+    pub fn create<T |> Super::Portable>(init: T) @gc &detach(init) -> SharedCell<T>
 
-    -- Lock-free `Acquire` load of the current immutable snapshot.
-    pub fn load<T>(cell: Cell<T>) @Sync @gc -> T
+    -- Lock-free `Acquire` load of the current snapshot.
+    pub fn load<T>(cell: SharedCell<T>) @Sync @gc -> T
 
-    -- `Release` atomic swap replacing the stored snapshot with `val`.
-    pub fn store<T>(cell: Cell<T>, val: T) @Sync @gc &detach(val) -> ()
+    -- `Release` atomic swap replacing the stored snapshot with `value`.
+    pub fn store<T>(cell: SharedCell<T>, value: T) @Sync @gc &detach(value) -> ()
 
-    fn cas_raw<T>(cell: Cell<T>, expected: T, next: T) @Sync &detach(next) -> bool
+    fn cas_raw<T>(cell: SharedCell<T>, expected: T, next: T) @Sync &detach(next) -> bool
 
-    -- Atomically transforms the snapshot via a CAS-retry loop. Typically constructs the new
-    -- snapshot via `derive(cur, d) { ... }`. If `body` panics, the cell remains unchanged.
+    -- Atomically transforms the snapshot via CAS retry; leaves the cell unchanged if `body` panics.
     pub fn update<T |> Meta::Composite, R, @E>(
-        cell: Cell<T>,
+        cell: SharedCell<T>,
         body: fn(T) @E @no(ctl) &.. -> (T, R),
     ) @Sync @E @gc @no(ctl) -> R {
         recur @diverge {
@@ -185,3 +171,5 @@ pub sub SharedCell {
         }
     }
 }
+
+pub use SharedCell::SharedCell

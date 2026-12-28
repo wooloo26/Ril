@@ -1011,6 +1011,16 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         RuntimeOp::Trunc => format!("_Ops.trunc(_rt, {a0})"),
         RuntimeOp::ParseF64 => format!("_parse_f64({a0})"),
         RuntimeOp::ParseF32 => format!("_parse_f32({a0})"),
+        RuntimeOp::ParseF64Raw => {
+            format!(
+                "(lambda __p: __p.payloads[0] if __p.tag_id == 1 else float('nan'))(_parse_f64({a0}))"
+            )
+        }
+        RuntimeOp::ParseF32Raw => {
+            format!(
+                "(lambda __p: __p.payloads[0] if __p.tag_id == 1 else float('nan'))(_parse_f32({a0}))"
+            )
+        }
         RuntimeOp::ParseIntRadix => format!("_Ops.parse_int_radix(_rt, {a0}, {a1})"),
         RuntimeOp::FormatIntRadix => format!("_Ops.format_int_radix(_rt, {a0}, {a1})"),
         RuntimeOp::MathFloor => format!("_f64_floor({a0})"),
@@ -1048,6 +1058,12 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         RuntimeOp::StrContains => format!("_Ops.str_contains(_rt, {a0}, {a1})"),
         RuntimeOp::StrIndexOf => format!("_Ops.str_index_of(_rt, {a0}, {a1})"),
         RuntimeOp::StrLastIndexOf => format!("_Ops.str_last_index_of(_rt, {a0}, {a1})"),
+        RuntimeOp::StrIndexOfRaw => format!(
+            "(lambda __o: __o.payloads[0] if __o.tag_id == 1 else -1)(_Ops.str_index_of(_rt, {a0}, {a1}))"
+        ),
+        RuntimeOp::StrLastIndexOfRaw => format!(
+            "(lambda __o: __o.payloads[0] if __o.tag_id == 1 else -1)(_Ops.str_last_index_of(_rt, {a0}, {a1}))"
+        ),
         RuntimeOp::StrTrim => format!("_Ops.str_trim(_rt, {a0})"),
         RuntimeOp::StrTrimStart => format!("_Ops.str_trim_start(_rt, {a0})"),
         RuntimeOp::StrTrimEnd => format!("_Ops.str_trim_end(_rt, {a0})"),
@@ -1113,6 +1129,7 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
             format!("_Ops.array_push(_rt, {a0}, {a1})")
         }
         RuntimeOp::ArrayPop => format!("_Ops.array_pop(_rt, {a0})"),
+        RuntimeOp::ArrayTruncate => format!("_Ops.array_truncate(_rt, {a0}, {a1})"),
         RuntimeOp::ArraySwap => format!("_Ops.array_swap(_rt, {a0}, {a1}, {a2})"),
         RuntimeOp::ArrayReverse => format!("_Ops.array_reverse(_rt, {a0})"),
         RuntimeOp::ArraySort => format!("_Ops.array_sort(_rt, {a0})"),
@@ -1357,7 +1374,9 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         | RuntimeOp::AioWait
         | RuntimeOp::AioFinish
         | RuntimeOp::AioCancel => {
-            format!("_rt.raise_panic('native-only std/aio op {op:?} is unsupported on py target')")
+            format!(
+                "_rt.raise_panic('native-only std/async_io op {op:?} is unsupported on py target')"
+            )
         }
 
         RuntimeOp::CallFnHandler0

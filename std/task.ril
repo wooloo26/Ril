@@ -1,0 +1,291 @@
+-- Structured M:N cooperative concurrency, host runtime bridge, and deterministic discrete-event simulation.
+
+use std/core::(Err, I32, I64, InBounds, NonEmpty, Ok, Sync, U32, U62, U62_MAX, U64)
+use std/ctl
+use std/meta
+pub use std/meta::Portable
+use std/platform
+use std/sync as SyncMod
+pub use std/sync::SharedCell
+use std/sys
+use std/time
+
+-- Cooperative concurrency capability effect.
+pub eff(sub) Task {
+    fn yield_now() @ctl -> ()
+}
+
+-- Lexical structured-concurrency scope handle returned by `Task::scope`.
+meta(Meta::ThreadPinned)
+pub type(sub) Scope(.{ var id: U64 })
+
+-- Scope-managed handle for a spawned child fiber.
+meta(Meta::Owns<T>)
+pub type(pkg) Handle<T>(I64)
+
+-- Outcome of racing two concurrent tasks via `Task::race`.
+pub type Winner<A, B> {
+    First(A)
+    Second(B)
+}
+
+-- Task closure type accepted by `Task::race_any`.
+pub type TaskFn<T, @E> = fn() @Task @E &detach -> T
+
+fn scope_enter_raw() @Task -> U64
+fn scope_exit_raw(sid: U64) -> ()
+
+-- lint: allow(mixed_ambient_io_and_capability) -- bridges OS fd polling onto the `@Task` reactor
+fn wait_fd_raw(fd: I32, events: I32) @Task @io -> I32
+
+fn sim_enter_raw(seed: U64, start_ms: U62) -> I64
+fn sim_exit_raw(prev: I64) -> ()
+fn host_enter_raw() @io -> I64
+fn host_exit_raw(prev: I64) @io -> ()
+fn clock_ms_raw() -> U62
+fn clock_ns_raw() -> U62
+fn sleep_ms_raw(ms: U62) -> ()
+fn yield_raw() -> ()
+
+pub use Task::*
+
+-- Enters a structured-concurrency scope; unfinished child fibers are cancelled and unwound LIFO on scope exit.
+pub with fn scope() @Task @gc -> mut Scope {
+    let sid = scope_enter_raw()
+    defer scope_exit_raw(sid)
+    let mut s = Scope::(.{ var id: sid })
+    s
+}
+
+-- Spawns `task` as a child fiber inside `s`.
+pub mut fn spawn<T |> Portable, @E>(
+    mut s: Scope,
+    task: fn() @Task @E &detach -> T,
+) @Task @E @gc -> Handle<T>
+
+-- Suspends until `task` completes and returns its result, propagating panics.
+pub fn await<T>(task: Handle<T>) @Task @gc -> T
+
+-- Runs `left` and `right` concurrently in a structured scope and returns both results.
+pub fn join<A |> Portable, B |> Portable, @E1, @E2>(
+    left: fn() @Task @E1 &detach -> A,
+    right: fn() @Task @E2 &detach -> B,
+) @Task @E1 @E2 @gc -> (A, B) {
+    with scope() as mut s
+    let t1 = spawn(mut s, left)
+    let t2 = spawn(mut s, right)
+    (await(t1), await(t2))
+}
+
+-- Races `first` and `second` concurrently, cancelling and unwinding the losing branch immediately.
+pub fn race<A |> Portable, B |> Portable, @E1, @E2>(
+    first: fn() @Task @E1 &up(ref) &detach -> A,
+    second: fn() @Task @E2 &up(ref) &detach -> B,
+) @Task @E1 @E2 @gc -> Winner<A, B>
+
+-- Races all `tasks` concurrently, returning `(winner_index, value)` and cancelling all siblings.
+pub fn race_any<T |> Portable, @E>(tasks: []TaskFn<T, @E> |> NonEmpty)
+    @Task @E @gc
+    -> (int |> InBounds<tasks>, T)
+
+-- Runs `action` with a cooperative deadline of `ms` milliseconds, unwinding armed `defer` cleanups on timeout.
+pub fn timeout<T |> Portable, @E>(
+    ms: U62,
+    action: fn() @Task @E &up(ref) &detach -> T,
+) @Task @Time::Sleep @E @gc -> Time::Timeout<T> {
+    match race(action, \-> Time::sleep_ms(ms)) {
+        Winner::First(v) -> Time::Timeout::Completed(v)
+        Winner::Second() -> Time::Timeout::TimedOut
+    }
+}
+
+-- Suspends the current fiber until OS file descriptor `fd` is ready for `events`.
+-- lint: allow(mixed_ambient_io_and_capability) -- bridges OS fd polling onto the `@Task` reactor
+meta(Platform::Targets::(Platform::NATIVE_SYS_TARGETS))
+pub ref fn wait_fd(ref fd: Sys::Io::Fd, events: I32) @Task @io @gc -> !<U32, Sys::IoError> {
+    let raw = wait_fd_raw(Sys::Io::raw_fd(ref fd), events)
+    if raw >= 0 { Ok(raw) } else { Err(Sys::Io::decode_io_error(raw)) }
+}
+
+-- Offloads blocking non-`ctl` work onto the runtime's blocking pool without starving cooperative fibers.
+pub fn blocking<T |> Portable, @E>(work: linear fn() @E @no(ctl) &detach -> T) @Task @E @gc -> T
+
+-- Epoch-based cooperative wake notification carrying zero payload values.
+pub sub Notify {
+    use std/core::(I64, Sync)
+
+    -- Immutable portable notification handle.
+    pub type(pkg) Notify(I64)
+
+    -- Allocates a notification primitive initialized at epoch `0`.
+    pub fn create() @gc -> Notify
+
+    -- Returns the current epoch (`>= 0`), or `-1` if closed.
+    pub fn epoch(n: Notify) @Sync @gc -> I64
+
+    -- Increments the epoch and wakes all fibers waiting in `wait_since`.
+    pub fn notify_all(n: Notify) @Sync @gc -> ()
+
+    -- Suspends until `n`'s epoch exceeds `since`, returning the new epoch or `-1` if closed.
+    pub fn wait_since(n: Notify, since: I64) @Super::Task @Sync @gc -> I64
+
+    -- Marks `n` closed and wakes all waiting fibers.
+    pub fn close(n: Notify) @Sync @gc -> ()
+}
+
+pub use Notify::Notify
+
+-- Latest-snapshot cooperative state slot combining `Sync::SharedCell` with `Task::Notify`.
+pub sub Watch {
+    use std/core::(Err, Ok, Sync, U62, U62_MAX)
+    use std/meta
+    use std/sync as SyncMod
+
+    type Slot<T> = .{ value: T, version: U62, closed: bool }
+
+    -- Immutable portable publisher handle.
+    meta(Meta::Owns<T>)
+    pub type(sub) Sender<T>(.{
+        cell: SyncMod::SharedCell<Slot<T>>,
+        notify: Super::Notify,
+    })
+
+    -- Immutable stateless observer handle, freely shared via plain `let`.
+    meta(Meta::Owns<T>)
+    pub type(sub) Receiver<T>(.{
+        cell: SyncMod::SharedCell<Slot<T>>,
+        notify: Super::Notify,
+    })
+
+    -- Monotonically increasing snapshot version token.
+    pub type(sub) Version(U62)
+
+    -- Failure returned by `changed_since` after the publisher closes without a newer value.
+    pub type ClosedError {
+        Closed
+    }
+
+    -- Creates a watch initialized with immutable snapshot `init`.
+    pub fn create<T |> Super::Portable>(init: T) @gc &detach(init) -> (Sender<T>, Receiver<T>) {
+        let slot: Slot<T> = .{ value: init, version: 0, closed: false }
+        let cell = SyncMod::SharedCell::create(slot)
+        let notify = Super::Notify::create()
+        (Sender::(.{ cell, notify }), Receiver::(.{ cell, notify }))
+    }
+
+    -- Creates an additional observer handle subscribed to `tx`.
+    pub fn subscribe<T>(tx: Sender<T>) -> Receiver<T> {
+        Receiver::(tx._)
+    }
+
+    -- Publishes `value` as the latest snapshot and wakes all waiting observers.
+    pub fn send<T>(tx: Sender<T>, value: T) @Sync @gc &detach(value) -> () {
+        let cur_snap = SyncMod::SharedCell::load(tx._.cell)
+        if cur_snap.closed {
+            return
+        }
+        let wrote = SyncMod::SharedCell::update(tx._.cell, \cur -> {
+            if cur.closed {
+                (cur, false)
+            } else {
+                let next_ver = if cur.version < U62_MAX {
+                    cur.version + 1
+                } else {
+                    cur.version
+                }
+                (.{ value, version: next_ver, closed: false }, true)
+            }
+        })
+        if wrote {
+            Super::Notify::notify_all(tx._.notify)
+        }
+    }
+
+    -- Returns `(current_snapshot, current_version)` immediately without suspending.
+    pub fn latest<T>(rx: Receiver<T>) @Sync @gc -> (T, Version) {
+        let snap = SyncMod::SharedCell::load(rx._.cell)
+        (snap.value, Version::(snap.version))
+    }
+
+    -- Suspends until a version strictly greater than `since` is published, or `ClosedError::Closed`.
+    pub fn changed_since<T>(
+        rx: Receiver<T>,
+        since: Version,
+    ) @Super::Task @Sync @gc -> !<(T, Version), ClosedError> {
+        recur @diverge {
+            let ep = Super::Notify::epoch(rx._.notify)
+            let snap = SyncMod::SharedCell::load(rx._.cell)
+            match {
+                snap.version > since._ -> Ok(snap.value, Version::(snap.version))
+                snap.closed || ep < 0 -> Err(ClosedError::Closed)
+                Super::Notify::wait_since(rx._.notify, ep) < 0 -> {
+                    let final_snap = SyncMod::SharedCell::load(rx._.cell)
+                    if final_snap.version > since._ {
+                        Ok(final_snap.value, Version::(final_snap.version))
+                    } else {
+                        Err(ClosedError::Closed)
+                    }
+                }
+                _ -> recur()
+            }
+        }
+    }
+
+    -- Closes `tx`, waking all fibers waiting in `changed_since`.
+    pub fn close<T>(tx: Sender<T>) @Sync @gc -> () {
+        SyncMod::SharedCell::update(tx._.cell, \cur -> {
+            (.{ value: cur.value, version: cur.version, closed: true }, ())
+        })
+        Super::Notify::close(tx._.notify)
+    }
+}
+
+-- Runs `action` under the host M:N concurrency runtime (`@Task` + `@Time::Timer` + `@Sync`).
+pub fn host<T, @E>(action: fn() @Task @Time::Timer @Sync @E &.. -> via T)
+    @io @E @gc
+    -> via(action) T {
+    with SyncMod::host()
+    let prev = host_enter_raw()
+    defer host_exit_raw(prev)
+    with {
+        Time::Clock::now_ms = \-> clock_ms_raw()
+        Time::Clock::now_ns = \-> clock_ns_raw()
+        @ctl Time::Sleep::sleep_ms = \ms, k -> {
+            defer(k) Ctl::unwind(k)
+            sleep_ms_raw(ms)
+            Ctl::resume(k)
+        }
+        @ctl Task::yield_now = \k -> {
+            defer(k) Ctl::unwind(k)
+            yield_raw()
+            Ctl::resume(k)
+        }
+    }
+    action()
+}
+
+-- Runs `action` under a seeded deterministic discrete-event concurrency and virtual-time simulator.
+pub fn sim<T, @E>(
+    seed: U64 = 1,
+    start_ms: U62 = 0,
+    action: fn() @Task @Time::Timer @Sync @E &.. -> via T,
+) @E @gc -> via(action) T {
+    with Sync = .{}
+    let prev = sim_enter_raw(seed, start_ms)
+    defer sim_exit_raw(prev)
+    with {
+        Time::Clock::now_ms = \-> clock_ms_raw()
+        Time::Clock::now_ns = \-> clock_ns_raw()
+        @ctl Time::Sleep::sleep_ms = \ms, k -> {
+            defer(k) Ctl::unwind(k)
+            sleep_ms_raw(ms)
+            Ctl::resume(k)
+        }
+        @ctl Task::yield_now = \k -> {
+            defer(k) Ctl::unwind(k)
+            yield_raw()
+            Ctl::resume(k)
+        }
+    }
+    action()
+}

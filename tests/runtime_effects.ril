@@ -2,7 +2,7 @@
 -- @default_stage run
 
 -- @prelude
-use std/testing::assert
+use std/test::assert
 
 -- @case static_proofs_and_proved_stdlib_runtime run-pass backend=both
 linear type Token(int)
@@ -23,8 +23,8 @@ fn lower_bound(xs: []int, target: int) -> int |> WithinLen<xs> {
 }
 fn main() -> () {
     assert(div_shift(25, 5, 2) == 20)
-    assert(Numeric::abs(-7) == 7 && Numeric::min(3, 9) == 3 && Numeric::max(3, 9) == 9)
-    assert(Numeric::clamp(15, 0, 10) == 10)
+    assert(Int::abs(-7) == 7 && Int::min(3, 9) == 3 && Int::max(3, 9) == 9)
+    assert(Int::clamp(15, 0, 10) == 10)
     let raw = bytes"ril"
     assert(raw[0] == 114 && raw[2] == 108 && raw?[9] == None)
     let arr = Bytes::to_array(raw)
@@ -97,7 +97,6 @@ fn main() @io -> () {
 }
 
 -- @case double_panic_statically_prevented compile-fail E0628
-use std/panic
 fn main() -> () {
     let outcome = Panic::recover \-> {
         defer panic("second")
@@ -120,7 +119,6 @@ fn main() @io -> () {
 -- @case panic_recovery run-pass backend=both
 -- @expect-stdout survived
 use std/io
-use std/panic
 fn main() @io -> () {
     with Io::host()
     let outcome = Panic::recover \-> { panic("caught") }
@@ -316,15 +314,14 @@ fn main() -> () {
 -- @case panic_boundary_accepts_first_class_action_and_opaque_info run-pass backend=both
 -- @expect-stdout expected failure
 use std/io
-use std/panic
 fn fail() -> int { panic("expected failure") }
 fn main() @io -> () {
     with Io::host()
     let action: fn() &detach -> int = fail
-    let caught: !<int, Panic::Error> = Panic::recover(action)
+    let caught: !<int, Panic::Report> = Panic::recover(action)
     match caught {
         Ok(_) -> panic("panic should have been recovered")
-        Err(Panic::Error::Panicked(info)) -> {
+        Err(info) -> {
             assert(String::repr(info) == "<Report>")
             Io::println(Panic::message(info))
         }
@@ -406,8 +403,7 @@ fn main() -> () {
 }
 
 -- @case isolated_closure_in_new_return_handles_its_own_panic run-pass backend=both
-use std/panic
-fn protected(values: []int) -> !<int, Panic::Error> {
+fn protected(values: []int) -> !<int, Panic::Report> {
     Panic::recover \-> {
         match values?[1] {
             Some(v) -> v
@@ -416,7 +412,7 @@ fn protected(values: []int) -> !<int, Panic::Error> {
     }
 }
 fn main() -> () {
-    let Err(Panic::Error::Panicked(info)) = protected([1]) else { panic("expected error") }
+    let Err(info) = protected([1]) else { panic("expected error") }
     assert(len(Panic::message(info)) > 0)
 }
 
@@ -487,7 +483,6 @@ fn main() @io -> () {
 -- @case aborted_derive_preserves_the_base_and_inserted_source run-pass backend=both
 -- @expect-stdout 2:1:7:7
 use std/io
-use std/panic
 type Cell = .{ count: int }
 fn main() @io -> () {
     with Io::host()
@@ -501,7 +496,7 @@ fn main() @io -> () {
             panic("aborted derive")
         }
     }
-    let Err(Panic::Error::Panicked(_)) = caught else { panic("derive unexpectedly published") }
+    let Err(_) = caught else { panic("derive unexpectedly published") }
     Io::println("{len(base.0)}:{base.0[0].count}:{base.0[1].count}:{outside.count}")
 }
 

@@ -855,7 +855,7 @@ fn cli_workspace_multi_target_check_build_test_fmt_lint() {
     .unwrap();
     fs::write(
         core_dir.join("src/lib_test.ril"),
-        "use std/testing::(Test, eq)\nuse pkg/lib\n\nmeta(Test)\nfn core_clamp_works() -> () {\n    eq(Lib::clamp_u16(-5), 0)\n    eq(Lib::clamp_u16(42), 42)\n    eq(Lib::clamp_u16(70000), 65535)\n}\n",
+        "use std/test::(Case, assert_eq)\nuse pkg/lib\n\nmeta(Case)\nfn core_clamp_works() -> () {\n    assert_eq(Lib::clamp_u16(-5), 0)\n    assert_eq(Lib::clamp_u16(42), 42)\n    assert_eq(Lib::clamp_u16(70000), 65535)\n}\n",
     )
     .unwrap();
 
@@ -874,7 +874,7 @@ fn cli_workspace_multi_target_check_build_test_fmt_lint() {
     .unwrap();
     fs::write(
         sim_dir.join("src/sim_test.ril"),
-        "use std/testing::(Test, eq)\nuse core/lib\n\nmeta(Test)\nfn sim_uses_core() -> () {\n    eq(Lib::clamp_u16(123), 123)\n}\n",
+        "use std/test::(Case, assert_eq)\nuse core/lib\n\nmeta(Case)\nfn sim_uses_core() -> () {\n    assert_eq(Lib::clamp_u16(123), 123)\n}\n",
     )
     .unwrap();
 
@@ -893,7 +893,7 @@ fn cli_workspace_multi_target_check_build_test_fmt_lint() {
     .unwrap();
     fs::write(
         cloud_dir.join("src/cloud_test.ril"),
-        "use std/testing::(Test, eq)\nuse core/lib\n\nmeta(Test)\nfn cloud_uses_core() -> () {\n    eq(Lib::clamp_u16(456), 456)\n}\n",
+        "use std/test::(Case, assert_eq)\nuse core/lib\n\nmeta(Case)\nfn cloud_uses_core() -> () {\n    assert_eq(Lib::clamp_u16(456), 456)\n}\n",
     )
     .unwrap();
 
@@ -912,7 +912,7 @@ fn cli_workspace_multi_target_check_build_test_fmt_lint() {
     .unwrap();
     fs::write(
         edge_dir.join("src/edge_test.ril"),
-        "use std/testing::(Test, eq)\nuse core/lib\n\nmeta(Test)\nfn edge_uses_core() -> () {\n    eq(Lib::clamp_u16(789), 789)\n}\n",
+        "use std/test::(Case, assert_eq)\nuse core/lib\n\nmeta(Case)\nfn edge_uses_core() -> () {\n    assert_eq(Lib::clamp_u16(789), 789)\n}\n",
     )
     .unwrap();
 
@@ -931,7 +931,7 @@ fn cli_workspace_multi_target_check_build_test_fmt_lint() {
     .unwrap();
     fs::write(
         fw_dir.join("src/fw_test.ril"),
-        "use std/testing::(Test)\nuse core/lib\n\nmeta(Test)\nfn fw_no_alloc_check() -> () {\n    if Lib::clamp_u16(99999) != 65535 {\n        panic(\"clamp failed\")\n    }\n}\n",
+        "use std/test::(Case)\nuse core/lib\n\nmeta(Case)\nfn fw_no_alloc_check() -> () {\n    if Lib::clamp_u16(99999) != 65535 {\n        panic(\"clamp failed\")\n    }\n}\n",
     )
     .unwrap();
 
@@ -1208,7 +1208,7 @@ fn cli_target_build_rt_check_rt_and_native_manifest_options() {
     .unwrap();
     fs::write(
         pkg_dir.join("src/main.ril"),
-        "use std/crypto\nuse std/sys\n\nfn main() @no(gc) -> () {\n    match Sys::Buf::alloc<U8>(4, 7) {\n        Ok(b) -> {\n            defer Sys::Buf::free(b)\n            let _ = Crypto::crc32(ref b)\n        }\n        Err(_) -> ()\n    }\n}\n",
+        "use std/bits\nuse std/sys\n\nfn main() @no(gc) -> () {\n    match Sys::Buffer::alloc<U8>(4, 7) {\n        Ok(b) -> {\n            defer Sys::Buffer::free(b)\n            let _ = Bits::rotate_left_u32(b[0], 3)\n        }\n        Err(_) -> ()\n    }\n}\n",
     )
     .unwrap();
     let build_pkg = Command::new(ril_bin())

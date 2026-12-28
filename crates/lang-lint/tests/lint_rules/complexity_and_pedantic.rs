@@ -305,8 +305,8 @@ fn string_concat_in_loop_detects_recur_accumulator_and_recommends_builder() -> R
         hits[0]
             .help
             .iter()
-            .any(|h| h.contains("String::builder()") && h.contains("String::push")),
-        "help should mention String::builder()/String::push, got: {:?}",
+            .any(|h| h.contains("String::Builder::create()") && h.contains("String::Builder::push")),
+        "help should mention String::Builder::create()/String::Builder::push, got: {:?}",
         hits[0].help
     );
     Ok(())

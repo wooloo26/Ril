@@ -1,9 +1,11 @@
 mod arena;
 mod collections;
+mod str_ops;
 mod sync;
 
 pub use arena::*;
 pub use collections::*;
+pub use str_ops::*;
 pub use sync::*;
 
 use core::ffi::c_void;

@@ -1,26 +1,19 @@
--- Standard Ffi module: target-scoped foreign function boundary handles, structured
--- runtime validation errors, async host suspension effect, and symbol/module metadata.
+-- Foreign function handles, structured boundary errors, and host async suspension.
 
+use std/core::(I32, U32, U62)
 use std/meta
-use std/prim::(I32, U32, U62)
 
--- Sealed opaque host object reference (writable, non-clonable, non-derivable,
--- non-equatable) backed by a generation-checked handle table `(slot, gen)`.
--- Wrap in a `sub`-sealed nominal or `linear type` to define typed host handles.
+-- Generation-checked opaque host object reference; wrap in a sealed nominal or linear type for typed handles.
 meta(Meta::ThreadPinned, Meta::Opaque)
 pub type(sub) Handle(.{ var slot: U32, var gen: U32 })
 
--- 8-byte register-passed must-consume linear handle for manually managed `use c` resources.
--- Marshals directly as an opaque 64-bit `RilOwnedHandle` with zero GC and static leak /
--- use-after-close prevention (`E0625` / `E0549`).
+-- Must-consume 64-bit register-passed handle for manually managed `use c` resources.
 pub linear type(pkg) OwnedHandle<Tag>(U62)
 
--- Reports whether `a` and `b` reference the same underlying host object identity.
+-- Reports whether `a` and `b` reference the same underlying host object.
 pub ref fn same_handle(ref a: Handle, ref b: Handle) -> bool
 
--- Zero-GC flat structured boundary fault returned by fallible `decl c` functions
--- (`-> new !<T, Ffi::Fault>`). Captures range/float/tag/handle/length/OOM boundary
--- violations and host error codes as values without introducing implicit `@panic`.
+-- Zero-GC structured boundary fault returned by fallible `decl c` functions.
 pub type Fault {
     OutOfRange
     NonFinite
@@ -31,25 +24,22 @@ pub type Fault {
     HostError(I32)
 }
 
--- Structured boundary validation mismatch reported when a host value violates a `decl` contract.
+-- Contract violation detail reported when a host value fails boundary validation.
 pub type Mismatch(.{
     path: str,
     expected: str,
     actual: str,
 })
 
--- Structured error returned by fallible `decl` functions (`-> new !<T, Ffi::Error>`).
--- Declaring `Ffi::Error` as the error channel catches host exceptions and contract mismatches
--- as values without introducing implicit `@panic` (safe inside `defer`).
+-- Structured error capturing host exceptions and contract mismatches in fallible `decl` functions.
 pub type Error {
     HostThrow(.{ name: str, message: str })
     TypeMismatch(Mismatch)
 }
 
--- System one-shot control effect marking asynchronous host `decl` calls (for example, JS Promises).
--- Sealed to `std/ffi` and serviced by the host target runtime.
+-- System one-shot control effect marking asynchronous host `decl` calls.
 pub eff(sub) Async @ctl
 
--- Overrides the external symbol name bound by a foreign `use` function declaration.
-meta(Meta::AttrSpec::(.{ targets: [Meta::AttrTarget::Fn], unique: true }))
+-- Overrides the external symbol name bound by a foreign `use` declaration.
+meta(Meta::AttributeSpec::(.{ targets: [Meta::AttributeTarget::Fn], unique: true }))
 pub type Symbol(str)

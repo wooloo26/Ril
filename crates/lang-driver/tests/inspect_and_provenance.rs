@@ -74,7 +74,6 @@ fn main() -> () {
 #[test]
 fn panic_propagation_defer_double_panic_and_recover_panic_sealing() {
     let src = r#"
-use std/panic
 
 fn read_head(xs: []int) -> int {
     match xs?[0] {
@@ -87,7 +86,7 @@ fn caller_panics(xs: []int) -> int {
     read_head(xs)
 }
 
-fn sealed_panic(xs: []int) -> !<int, Panic::Error> {
+fn sealed_panic(xs: []int) -> !<int, Panic::Report> {
     Panic::recover(\-> read_head(xs))
 }
 
@@ -149,7 +148,7 @@ fn main() -> () {
 
     // Hard error E0628 statically prevents panic inside `defer` (implicit `@no(ctl, panic)`)
     let bad_defer_src = r#"
-use std/testing::assert
+use std/test::assert
 mut fn dangerous_defer(mut buf: []int) -> () {
     defer assert(len(ref buf) == 0, "not empty")
     Array::clear(mut buf)

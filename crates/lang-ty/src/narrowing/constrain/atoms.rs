@@ -482,7 +482,7 @@ impl Checker<'_> {
                     if self.hir.is_stdlib_file(def.name.span.file) {
                         let module = self.hir.primitive_module(id);
                         match (module, def.name.value.as_str()) {
-                            (Some("Numeric" | "Numeric::NoGc"), "to_float") => {
+                            (Some("Int"), "to_float") => {
                                 if let [arg] = args.as_slice() {
                                     let a = self.expr_to_atom(dctx, dbm, arg.value);
                                     return FloatFacts::from_int_range_with(
@@ -492,19 +492,19 @@ impl Checker<'_> {
                                     );
                                 }
                             }
-                            (Some("Numeric" | "Numeric::NoGc"), "f32_to_f64") => {
+                            (Some("Float"), "to_f64") => {
                                 if let [arg] = args.as_slice() {
                                     return self.eval_f64_facts(dctx, dbm, arg.value);
                                 }
                             }
-                            (Some("Numeric" | "Numeric::NoGc"), "f64_to_f32") => {
+                            (Some("Float"), "to_f32") => {
                                 if let [arg] = args.as_slice() {
                                     return self
                                         .eval_f64_facts(dctx, dbm, arg.value)
                                         .narrow_to_f32();
                                 }
                             }
-                            (Some("Math"), "abs") => {
+                            (Some("Float"), "abs") => {
                                 if let [arg] = args.as_slice() {
                                     return self.eval_f64_facts(dctx, dbm, arg.value).abs();
                                 }
@@ -516,21 +516,21 @@ impl Checker<'_> {
                                         .sqrt_with(width);
                                 }
                             }
-                            (Some("Math"), "min") => {
+                            (Some("Float"), "min") => {
                                 if let [a, b] = args.as_slice() {
                                     let fa = self.eval_f64_facts(dctx, dbm, a.value);
                                     let fb = self.eval_f64_facts(dctx, dbm, b.value);
                                     return fa.min(&fb);
                                 }
                             }
-                            (Some("Math"), "max") => {
+                            (Some("Float"), "max") => {
                                 if let [a, b] = args.as_slice() {
                                     let fa = self.eval_f64_facts(dctx, dbm, a.value);
                                     let fb = self.eval_f64_facts(dctx, dbm, b.value);
                                     return fa.max(&fb);
                                 }
                             }
-                            (Some("Math"), "clamp") => {
+                            (Some("Float"), "clamp") => {
                                 if let [x, lo, hi] = args.as_slice() {
                                     let fx = self.eval_f64_facts(dctx, dbm, x.value);
                                     let flo = self.eval_f64_facts(dctx, dbm, lo.value);

@@ -1,31 +1,44 @@
--- Standard Net module: native suspendable capability-based networking (`Net::Dns`,
--- `Net::Tcp`, `Net::Udp`, `Net::Network`), flat zero-GC `Net::Error`, must-consume linear
--- socket handles, zero-copy `Net::tcp_read_into`, host async bridges (`Net::host`),
--- and deterministic latency/drop network simulation (`Net::sim`).
+-- Capability-based DNS, TCP, UDP, and Unix domain networking with host bridges and virtual simulation.
 
 use std/array
 use std/bytes
+use std/core::(
+    Err,
+    I32,
+    I32_MAX,
+    I32_MIN,
+    Nat,
+    None,
+    Ok,
+    Some,
+    U16,
+    U16_MAX,
+    U32,
+    U62,
+    U62_MAX,
+    U64,
+    U64_MAX,
+    len,
+)
 use std/ctl
 use std/map
 use std/platform
 use std/prelude::clone
-use std/prim::(Err, I32, Nat, None, Ok, Some, U8, U16, U32, U62, U64, len)
-use std/string
 use std/sys
 use std/time
 
--- Flat zero-GC networking error enum (zero heap string allocation).
+-- Zero-GC networking error enum.
 pub type Error {
     ConnectionRefused
     ConnectionReset
     BrokenPipe
-    AddrInUse
-    AddrNotAvailable
+    AddressInUse
+    AddressNotAvailable
     NotFound
     TimedOut
     PermissionDenied
     InvalidInput
-    InvalidAddr
+    InvalidAddress
     Closed
     WouldBlock
     UnexpectedEof
@@ -33,19 +46,19 @@ pub type Error {
     IoFailed(I32)
 }
 
--- Returns a human-readable diagnostic message for `err`.
-pub fn err_message(err: Error) @gc -> str {
-    match err {
+-- Returns a human-readable diagnostic message for `error`.
+pub fn message(error: Error) @gc -> str {
+    match error {
         Error::ConnectionRefused -> "connection refused"
         Error::ConnectionReset -> "connection reset"
         Error::BrokenPipe -> "broken pipe"
-        Error::AddrInUse -> "address already in use"
-        Error::AddrNotAvailable -> "address not available"
+        Error::AddressInUse -> "address already in use"
+        Error::AddressNotAvailable -> "address not available"
         Error::NotFound -> "host or resource not found"
         Error::TimedOut -> "operation timed out"
         Error::PermissionDenied -> "permission denied"
         Error::InvalidInput -> "invalid input"
-        Error::InvalidAddr -> "invalid network address"
+        Error::InvalidAddress -> "invalid network address"
         Error::Closed -> "socket handle closed"
         Error::WouldBlock -> "operation would block"
         Error::UnexpectedEof -> "unexpected end of stream"
@@ -54,37 +67,37 @@ pub fn err_message(err: Error) @gc -> str {
     }
 }
 
--- IP/hostname and TCP/UDP port address.
-pub type SocketAddr(.{ host: str, port: int }) |> 0 <= port && port <= 65535
+-- Host/IP and TCP/UDP port address.
+pub type SocketAddress(.{ host: str, port: U16 })
 
--- Received UDP datagram payload paired with the sender's `SocketAddr`.
-pub type UdpPacket(.{ data: bytes, from: SocketAddr })
+-- Received UDP datagram payload paired with the sender's address.
+pub type UdpPacket(.{ data: bytes, from: SocketAddress })
 
--- Must-consume linear TCP stream handle. Close with `Net::Tcp::close_stream` (typically via `defer`).
+-- Must-consume TCP stream handle; close with `Net::Tcp::close_stream`.
 pub linear type(sub) TcpStream(U64)
 
--- Must-consume linear TCP listener handle. Close with `Net::Tcp::close_listener` (typically via `defer`).
+-- Must-consume TCP listener handle; close with `Net::Tcp::close_listener`.
 pub linear type(sub) TcpListener(U64)
 
--- Must-consume linear UDP socket handle. Close with `Net::Udp::close_socket` (typically via `defer`).
+-- Must-consume UDP socket handle; close with `Net::Udp::close_socket`.
 pub linear type(sub) UdpSocket(U64)
 
--- Must-consume linear Unix domain stream socket handle. Close with `Net::Unix::close_stream`.
+-- Must-consume Unix domain stream socket handle; close with `Net::Unix::close_stream`.
 pub linear type(sub) UnixStream(U64)
 
--- Must-consume linear Unix domain listener handle. Close with `Net::Unix::close_listener`.
+-- Must-consume Unix domain listener handle; close with `Net::Unix::close_listener`.
 pub linear type(sub) UnixListener(U64)
 
--- TCP stream socket options applied via `Net::tcp_set_options` / `Net::Tcp::set_options`.
+-- TCP stream socket options applied via `Net::Tcp::set_options`.
 pub type TcpOptions(.{
-    nodelay: bool = false,
-    send_buf_bytes: ?U32 = None,
-    recv_buf_bytes: ?U32 = None,
+    no_delay: bool = false,
+    send_buffer_bytes: ?U32 = None,
+    receive_buffer_bytes: ?U32 = None,
 })
 
--- TCP listener socket options applied prior to `bind` via `Net::tcp_listen_with_options`.
+-- TCP listener socket options applied prior to binding via `Net::Tcp::listen`.
 pub type TcpListenOptions(.{
-    reuse_addr: bool = true,
+    reuse_address: bool = true,
 })
 
 -- Configuration for the deterministic virtual network simulator (`Net::sim`).
@@ -95,91 +108,61 @@ pub type SimConfig(.{
 })
 
 fn dns_resolve_raw(hostname: str) @io -> new !<[]str, int>
-
 fn tcp_connect_raw(hostname: str, port: U16) @io -> !<int, int>
-
-fn tcp_listen_raw(hostname: str, port: U16) @io -> !<int, int>
-
+fn tcp_listen_opts_raw(hostname: str, port: U16, reuse_address: bool) @io -> !<int, int>
 fn tcp_accept_raw(listener_id: U64) @io -> !<(int, str, int), int>
-
 fn tcp_read_raw(stream_id: U64, max_bytes: Nat) @io -> !<bytes, int>
-
 fn tcp_write_raw(stream_id: U64, data: bytes) @io -> !<int, int>
-
 fn tcp_close_raw(stream_id: U64) @io -> ()
-
 fn tcp_listener_close_raw(listener_id: U64) @io -> ()
-
 fn tcp_local_addr_raw(listener_id: U64) @io -> !<(str, int), int>
-
-fn udp_bind_raw(hostname: str, port: U16) @io -> !<int, int>
-
-fn udp_send_to_raw(
-    sock_id: U64,
-    data: bytes,
-    hostname: str,
-    port: U16,
-) @io -> !<int, int>
-
-fn udp_recv_from_raw(sock_id: U64, max_bytes: Nat) @io -> !<(bytes, str, int), int>
-
-fn udp_close_raw(sock_id: U64) @io -> ()
-
-fn udp_local_addr_raw(sock_id: U64) @io -> !<(str, int), int>
-
-fn tcp_listen_opts_raw(hostname: str, port: U16, reuse_addr: bool) @io -> !<int, int>
-
 fn tcp_set_options_raw(
     stream_id: U64,
-    nodelay: bool,
-    send_buf: int,
-    recv_buf: int,
+    no_delay: bool,
+    send_buffer: int,
+    receive_buffer: int,
 ) @io -> !<(), int>
-
 fn tcp_into_fd_raw(stream_id: U64, nonblocking: bool) @io -> !<int, int>
-
+fn udp_bind_raw(hostname: str, port: U16) @io -> !<int, int>
+fn udp_send_to_raw(sock_id: U64, data: bytes, hostname: str, port: U16) @io -> !<int, int>
+fn udp_recv_from_raw(sock_id: U64, max_bytes: Nat) @io -> !<(bytes, str, int), int>
+fn udp_close_raw(sock_id: U64) @io -> ()
+fn udp_local_addr_raw(sock_id: U64) @io -> !<(str, int), int>
 fn unix_connect_raw(path: str) @io -> !<int, int>
-
 fn unix_listen_raw(path: str) @io -> !<int, int>
-
 fn unix_accept_raw(listener_id: U64) @io -> !<int, int>
-
 fn unix_read_raw(stream_id: U64, max_bytes: Nat) @io -> !<bytes, int>
-
 fn unix_write_raw(stream_id: U64, data: bytes) @io -> !<int, int>
-
 fn unix_close_raw(stream_id: U64) @io -> ()
-
 fn unix_listener_close_raw(listener_id: U64) @io -> ()
-
 fn unix_into_fd_raw(stream_id: U64, nonblocking: bool) @io -> !<int, int>
 
-fn decode_err(code: int) -> Error {
+fn decode_error(code: int) -> Error {
     match code {
         0 -> Error::ConnectionRefused
         1 -> Error::ConnectionReset
         2 -> Error::BrokenPipe
-        3 -> Error::AddrInUse
-        4 -> Error::AddrNotAvailable
+        3 -> Error::AddressInUse
+        4 -> Error::AddressNotAvailable
         5 -> Error::NotFound
         6 -> Error::TimedOut
         7 -> Error::PermissionDenied
         8 -> Error::InvalidInput
-        9 -> Error::InvalidAddr
+        9 -> Error::InvalidAddress
         10 -> Error::Closed
         11 -> Error::WouldBlock
         12 -> Error::UnexpectedEof
         13 -> Error::Unsupported
         _ -> {
             let raw = if code < 0 { -code } else { code }
-            let clamped = if in(raw, -2147483648..=2147483647) { raw } else { 1 }
+            let clamped = if in(raw, I32_MIN..=I32_MAX) { raw } else { 1 }
             Error::IoFailed(clamped)
         }
     }
 }
 
 fn clamp_u64(raw: int) -> !<U64, Error> {
-    if in(raw, 0..=18446744073709551615) {
+    if in(raw, 0..=U64_MAX) {
         Ok(raw)
     } else {
         Err(Error::InvalidInput)
@@ -187,53 +170,50 @@ fn clamp_u64(raw: int) -> !<U64, Error> {
 }
 
 fn clamp_u62(raw: int) -> !<U62, Error> {
-    if in(raw, 0..=4611686018427387903) {
+    if in(raw, 0..=U62_MAX) {
         Ok(raw)
     } else {
         Err(Error::InvalidInput)
     }
 }
 
-fn make_socket_addr(hostname: str, raw_port: int) -> !<SocketAddr, Error> {
-    if in(raw_port, 0..=65535) {
-        Ok(SocketAddr::(.{ host: hostname, port: raw_port }))
+fn make_socket_address(hostname: str, raw_port: int) -> !<SocketAddress, Error> {
+    if in(raw_port, 0..=U16_MAX) {
+        Ok(SocketAddress::(.{ host: hostname, port: raw_port }))
     } else {
-        Err(Error::InvalidAddr)
+        Err(Error::InvalidAddress)
     }
 }
 
--- DNS resolution capability effect (suspendable `@ctl`).
+-- DNS resolution capability effect.
 pub eff Dns {
     fn resolve(hostname: str) @ctl -> new !<[]str, Error>
 }
 
 -- TCP stream and listener capability effect.
--- Blocking I/O operations (`connect`, `accept`, `read`, `write`) are native suspendable
--- `@ctl` operations taking read-only `ref` on immutable linear handles so `defer` cleanup
--- stays armed across suspension and cancellation.
 pub eff Tcp {
-    fn connect(addr: SocketAddr) @ctl -> !<TcpStream, Error>
-    fn listen(addr: SocketAddr) -> !<TcpListener, Error>
-    fn listen_with_options(addr: SocketAddr, opts: TcpListenOptions) -> !<TcpListener, Error>
-    ref fn accept(ref listener: TcpListener) @ctl -> !<(TcpStream, SocketAddr), Error>
+    fn connect(address: SocketAddress) @ctl -> !<TcpStream, Error>
+    fn listen(address: SocketAddress) -> !<TcpListener, Error>
+    fn listen_with(address: SocketAddress, options: TcpListenOptions) -> !<TcpListener, Error>
+    ref fn accept(ref listener: TcpListener) @ctl -> !<(TcpStream, SocketAddress), Error>
     ref fn read(ref stream: TcpStream, max_bytes: Nat) @ctl -> !<bytes, Error>
     ref fn write(ref stream: TcpStream, data: bytes) @ctl -> !<U62, Error>
-    ref fn set_options(ref stream: TcpStream, opts: TcpOptions) -> !<(), Error>
+    ref fn set_options(ref stream: TcpStream, options: TcpOptions) -> !<(), Error>
     fn close_stream(stream: TcpStream) -> ()
     fn close_listener(listener: TcpListener) -> ()
-    ref fn local_addr(ref listener: TcpListener) -> !<SocketAddr, Error>
+    ref fn local_address(ref listener: TcpListener) -> !<SocketAddress, Error>
 }
 
--- UDP datagram socket capability effect (suspendable `@ctl` for `send_to` and `recv_from`).
+-- UDP datagram socket capability effect.
 pub eff Udp {
-    fn bind(addr: SocketAddr) -> !<UdpSocket, Error>
-    ref fn send_to(ref sock: UdpSocket, data: bytes, addr: SocketAddr) @ctl -> !<U62, Error>
-    ref fn recv_from(ref sock: UdpSocket, max_bytes: Nat) @ctl -> !<UdpPacket, Error>
+    fn bind(address: SocketAddress) -> !<UdpSocket, Error>
+    ref fn send_to(ref sock: UdpSocket, data: bytes, address: SocketAddress) @ctl -> !<U62, Error>
+    ref fn receive_from(ref sock: UdpSocket, max_bytes: Nat) @ctl -> !<UdpPacket, Error>
     fn close_socket(sock: UdpSocket) -> ()
-    ref fn socket_addr(ref sock: UdpSocket) -> !<SocketAddr, Error>
+    ref fn local_address(ref sock: UdpSocket) -> !<SocketAddress, Error>
 }
 
--- Unix domain stream socket capability effect (`AF_UNIX`, suspendable `@ctl` I/O).
+-- Unix domain stream socket capability effect.
 pub eff Unix {
     fn connect(path: str) @ctl -> !<UnixStream, Error>
     fn listen(path: str) -> !<UnixListener, Error>
@@ -249,31 +229,7 @@ pub eff Network = Dns + Tcp + Udp
 
 pub use Dns::resolve
 
--- Connects a TCP stream to `addr` using the active `Tcp` handler.
-pub fn tcp_connect(addr: SocketAddr) @Tcp -> !<TcpStream, Error> {
-    Tcp::connect(addr)
-}
-
--- Binds a TCP listener to `addr` using the active `Tcp` handler.
-pub fn tcp_listen(addr: SocketAddr) @Tcp -> !<TcpListener, Error> {
-    Tcp::listen(addr)
-}
-
--- Binds a TCP listener to `addr` with `opts` (e.g. `reuse_addr`) applied prior to `bind`.
-pub fn tcp_listen_with_options(
-    addr: SocketAddr,
-    opts: TcpListenOptions = TcpListenOptions::(.{}),
-) @Tcp -> !<TcpListener, Error> {
-    Tcp::listen_with_options(addr, opts)
-}
-
--- Configures TCP stream socket options (`TCP_NODELAY`, `SO_SNDBUF`, `SO_RCVBUF`).
-pub ref fn tcp_set_options(ref stream: TcpStream, opts: TcpOptions) @Tcp -> !<(), Error> {
-    Tcp::set_options(ref stream, opts)
-}
-
--- Transfers ownership of a host `TcpStream` into a raw linear `Sys::Io::Fd` for low-level
--- reactor / `Aio` integration. Rejects simulated streams with `Err(Error::Unsupported)`.
+-- Transfers a host `TcpStream` into a linear `Sys::Io::Fd`; fails with `Error::Unsupported` on simulated streams.
 meta(Platform::Targets::(Platform::NATIVE_SYS_TARGETS))
 pub fn tcp_into_fd(
     stream: TcpStream,
@@ -282,52 +238,16 @@ pub fn tcp_into_fd(
     let TcpStream::(id) = stream
     match tcp_into_fd_raw(id, nonblocking) {
         Ok(raw) ->
-            if in(raw, 0..=2147483647) {
+            if in(raw, 0..=I32_MAX) {
                 Ok(Sys::Io::from_raw_fd(raw))
             } else {
                 Err(Error::InvalidInput)
             }
-        Err(code) -> Err(decode_err(code))
+        Err(code) -> Err(decode_error(code))
     }
 }
 
--- Connects a Unix domain stream socket to filesystem path `path` (`@Net::Unix`).
-pub fn unix_connect(path: str) @Unix -> !<UnixStream, Error> {
-    Unix::connect(path)
-}
-
--- Binds a Unix domain listener socket at filesystem path `path` (`@Net::Unix`).
-pub fn unix_listen(path: str) @Unix -> !<UnixListener, Error> {
-    Unix::listen(path)
-}
-
--- Reads up to `count` bytes from `stream` directly into `dst[off..]`.
-pub mut fn unix_read_into(
-    ref stream: UnixStream,
-    mut dst: [n]U8,
-    off: U62 = 0,
-    count: U62 = 4611686018427387903,
-) @Unix -> !<U62, Error> {
-    let total = len(ref dst)
-    if off > total {
-        return Err(Error::InvalidInput)
-    }
-    let avail = total - off
-    let want = if count < avail { count } else { avail }
-    if want == 0 {
-        return Ok(0)
-    }
-    let chunk = Unix::read(ref stream, want)?
-    let clen = len(chunk)
-    let copy_n = if clen < want { clen } else { want }
-    recur in(0..copy_n) as i {
-        dst[off + i] = chunk[i]
-    }
-    Ok(copy_n)
-}
-
--- Transfers ownership of a host `UnixStream` into a raw linear `Sys::Io::Fd`.
--- Rejects simulated streams with `Err(Error::Unsupported)`.
+-- Transfers a host `UnixStream` into a linear `Sys::Io::Fd`; fails with `Error::Unsupported` on simulated streams.
 meta(Platform::Targets::(Platform::NATIVE_SYS_TARGETS))
 pub fn unix_into_fd(
     stream: UnixStream,
@@ -336,123 +256,92 @@ pub fn unix_into_fd(
     let UnixStream::(id) = stream
     match unix_into_fd_raw(id, nonblocking) {
         Ok(raw) ->
-            if in(raw, 0..=2147483647) {
+            if in(raw, 0..=I32_MAX) {
                 Ok(Sys::Io::from_raw_fd(raw))
             } else {
                 Err(Error::InvalidInput)
             }
-        Err(code) -> Err(decode_err(code))
+        Err(code) -> Err(decode_error(code))
     }
 }
 
--- Reads up to `count` bytes from `stream` directly into `dst[off..]` (works over `[N]U8`,
--- `[]U8`, and `Sys::Buffer<U8>`). Returns the byte count written (`0` on EOF).
-pub mut fn tcp_read_into(
-    ref stream: TcpStream,
-    mut dst: [n]U8,
-    off: U62 = 0,
-    count: U62 = 4611686018427387903,
-) @Tcp -> !<U62, Error> {
-    let total = len(ref dst)
-    if off > total {
-        return Err(Error::InvalidInput)
-    }
-    let avail = total - off
-    let want = if count < avail { count } else { avail }
-    if want == 0 {
-        return Ok(0)
-    }
-    let chunk = Tcp::read(ref stream, want)?
-    let clen = len(chunk)
-    let copy_n = if clen < want { clen } else { want }
-    recur in(0..copy_n) as i {
-        dst[off + i] = chunk[i]
-    }
-    Ok(copy_n)
-}
-
--- Binds a UDP socket to `addr` using the active `Udp` handler.
-pub fn udp_bind(addr: SocketAddr) @Udp -> !<UdpSocket, Error> {
-    Udp::bind(addr)
-}
-
--- Installs the OS host DNS resolver (`@io`).
+-- Bridges `Net::Dns` to the host resolver.
 meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
 pub with fn dns_host() @io @with(Dns) -> () {
     with @ctl Dns::resolve = \hostname, k -> {
         let res = match dns_resolve_raw(hostname) {
             Ok(ips) -> Ok(ips)
-            Err(code) -> Err(decode_err(code))
+            Err(code) -> Err(decode_error(code))
         }
         Ctl::resume(k, res)
     }
 }
 
--- Installs the OS host TCP stack (`@io`).
+-- Bridges `Net::Tcp` to the host TCP stack.
 meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
 pub with fn tcp_host() @io @with(Tcp) -> () {
     with {
-        @ctl Tcp::connect = \addr, k -> {
-            let res = match tcp_connect_raw(addr.host, addr.port) {
+        @ctl Tcp::connect = \address, k -> {
+            let res = match tcp_connect_raw(address.host, address.port) {
                 Ok(raw) -> match clamp_u64(raw) {
                     Ok(id) -> Ok(TcpStream::(id))
                     Err(e) -> Err(e)
                 }
-                Err(code) -> Err(decode_err(code))
+                Err(code) -> Err(decode_error(code))
             }
             Ctl::resume(k, res)
         }
-        Tcp::listen = \addr -> {
-            match tcp_listen_raw(addr.host, addr.port) {
+        Tcp::listen = \address -> {
+            match tcp_listen_opts_raw(address.host, address.port, true) {
                 Ok(raw) -> match clamp_u64(raw) {
                     Ok(id) -> Ok(TcpListener::(id))
                     Err(e) -> Err(e)
                 }
-                Err(code) -> Err(decode_err(code))
+                Err(code) -> Err(decode_error(code))
             }
         }
-        Tcp::listen_with_options = \addr, opts -> {
-            match tcp_listen_opts_raw(addr.host, addr.port, opts.reuse_addr) {
+        Tcp::listen_with = \address, options -> {
+            match tcp_listen_opts_raw(address.host, address.port, options.reuse_address) {
                 Ok(raw) -> match clamp_u64(raw) {
                     Ok(id) -> Ok(TcpListener::(id))
                     Err(e) -> Err(e)
                 }
-                Err(code) -> Err(decode_err(code))
+                Err(code) -> Err(decode_error(code))
             }
         }
         @ctl Tcp::accept = \ref listener, k -> {
             let res = match tcp_accept_raw(listener._) {
                 Ok(raw_id, hostname, raw_port) -> match clamp_u64(raw_id) {
-                    Ok(id) -> match make_socket_addr(hostname, raw_port) {
+                    Ok(id) -> match make_socket_address(hostname, raw_port) {
                         Ok(peer) -> Ok(TcpStream::(id), peer)
                         Err(e) -> Err(e)
                     }
                     Err(e) -> Err(e)
                 }
-                Err(code) -> Err(decode_err(code))
+                Err(code) -> Err(decode_error(code))
             }
             Ctl::resume(k, res)
         }
         @ctl Tcp::read = \ref stream, max_bytes, k -> {
             let res = match tcp_read_raw(stream._, max_bytes) {
                 Ok(data) -> Ok(data)
-                Err(code) -> Err(decode_err(code))
+                Err(code) -> Err(decode_error(code))
             }
             Ctl::resume(k, res)
         }
         @ctl Tcp::write = \ref stream, data, k -> {
             let res = match tcp_write_raw(stream._, data) {
                 Ok(n) -> clamp_u62(n)
-                Err(code) -> Err(decode_err(code))
+                Err(code) -> Err(decode_error(code))
             }
             Ctl::resume(k, res)
         }
-        Tcp::set_options = \ref stream, opts -> {
-            let sbuf = opts.send_buf_bytes ?? -1
-            let rbuf = opts.recv_buf_bytes ?? -1
-            match tcp_set_options_raw(stream._, opts.nodelay, sbuf, rbuf) {
+        Tcp::set_options = \ref stream, options -> {
+            let sbuf = options.send_buffer_bytes ?? -1
+            let rbuf = options.receive_buffer_bytes ?? -1
+            match tcp_set_options_raw(stream._, options.no_delay, sbuf, rbuf) {
                 Ok() -> Ok()
-                Err(code) -> Err(decode_err(code))
+                Err(code) -> Err(decode_error(code))
             }
         }
         Tcp::close_stream = \stream -> {
@@ -463,42 +352,42 @@ pub with fn tcp_host() @io @with(Tcp) -> () {
             let TcpListener::(id) = listener
             tcp_listener_close_raw(id)
         }
-        Tcp::local_addr = \ref listener -> {
+        Tcp::local_address = \ref listener -> {
             match tcp_local_addr_raw(listener._) {
-                Ok(hostname, raw_port) -> make_socket_addr(hostname, raw_port)
-                Err(code) -> Err(decode_err(code))
+                Ok(hostname, raw_port) -> make_socket_address(hostname, raw_port)
+                Err(code) -> Err(decode_error(code))
             }
         }
     }
 }
 
--- Installs the OS host UDP stack (`@io`).
+-- Bridges `Net::Udp` to the host UDP stack.
 meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
 pub with fn udp_host() @io @with(Udp) -> () {
     with {
-        Udp::bind = \addr -> {
-            match udp_bind_raw(addr.host, addr.port) {
+        Udp::bind = \address -> {
+            match udp_bind_raw(address.host, address.port) {
                 Ok(raw) -> match clamp_u64(raw) {
                     Ok(id) -> Ok(UdpSocket::(id))
                     Err(e) -> Err(e)
                 }
-                Err(code) -> Err(decode_err(code))
+                Err(code) -> Err(decode_error(code))
             }
         }
-        @ctl Udp::send_to = \ref sock, data, addr, k -> {
-            let res = match udp_send_to_raw(sock._, data, addr.host, addr.port) {
+        @ctl Udp::send_to = \ref sock, data, address, k -> {
+            let res = match udp_send_to_raw(sock._, data, address.host, address.port) {
                 Ok(n) -> clamp_u62(n)
-                Err(code) -> Err(decode_err(code))
+                Err(code) -> Err(decode_error(code))
             }
             Ctl::resume(k, res)
         }
-        @ctl Udp::recv_from = \ref sock, max_bytes, k -> {
+        @ctl Udp::receive_from = \ref sock, max_bytes, k -> {
             let res = match udp_recv_from_raw(sock._, max_bytes) {
-                Ok(data, hostname, raw_port) -> match make_socket_addr(hostname, raw_port) {
+                Ok(data, hostname, raw_port) -> match make_socket_address(hostname, raw_port) {
                     Ok(from) -> Ok(UdpPacket::(.{ data, from }))
                     Err(e) -> Err(e)
                 }
-                Err(code) -> Err(decode_err(code))
+                Err(code) -> Err(decode_error(code))
             }
             Ctl::resume(k, res)
         }
@@ -506,16 +395,16 @@ pub with fn udp_host() @io @with(Udp) -> () {
             let UdpSocket::(id) = sock
             udp_close_raw(id)
         }
-        Udp::socket_addr = \ref sock -> {
+        Udp::local_address = \ref sock -> {
             match udp_local_addr_raw(sock._) {
-                Ok(hostname, raw_port) -> make_socket_addr(hostname, raw_port)
-                Err(code) -> Err(decode_err(code))
+                Ok(hostname, raw_port) -> make_socket_address(hostname, raw_port)
+                Err(code) -> Err(decode_error(code))
             }
         }
     }
 }
 
--- Installs the OS host Unix domain socket stack (`@io`).
+-- Bridges `Net::Unix` to the host Unix domain socket stack.
 meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
 pub with fn unix_host() @io @with(Unix) -> () {
     with {
@@ -525,7 +414,7 @@ pub with fn unix_host() @io @with(Unix) -> () {
                     Ok(id) -> Ok(UnixStream::(id))
                     Err(e) -> Err(e)
                 }
-                Err(code) -> Err(decode_err(code))
+                Err(code) -> Err(decode_error(code))
             }
             Ctl::resume(k, res)
         }
@@ -535,7 +424,7 @@ pub with fn unix_host() @io @with(Unix) -> () {
                     Ok(id) -> Ok(UnixListener::(id))
                     Err(e) -> Err(e)
                 }
-                Err(code) -> Err(decode_err(code))
+                Err(code) -> Err(decode_error(code))
             }
         }
         @ctl Unix::accept = \ref listener, k -> {
@@ -544,21 +433,21 @@ pub with fn unix_host() @io @with(Unix) -> () {
                     Ok(id) -> Ok(UnixStream::(id))
                     Err(e) -> Err(e)
                 }
-                Err(code) -> Err(decode_err(code))
+                Err(code) -> Err(decode_error(code))
             }
             Ctl::resume(k, res)
         }
         @ctl Unix::read = \ref stream, max_bytes, k -> {
             let res = match unix_read_raw(stream._, max_bytes) {
                 Ok(data) -> Ok(data)
-                Err(code) -> Err(decode_err(code))
+                Err(code) -> Err(decode_error(code))
             }
             Ctl::resume(k, res)
         }
         @ctl Unix::write = \ref stream, data, k -> {
             let res = match unix_write_raw(stream._, data) {
                 Ok(n) -> clamp_u62(n)
-                Err(code) -> Err(decode_err(code))
+                Err(code) -> Err(decode_error(code))
             }
             Ctl::resume(k, res)
         }
@@ -573,7 +462,7 @@ pub with fn unix_host() @io @with(Unix) -> () {
     }
 }
 
--- Installs the OS host DNS, TCP, UDP, and Unix domain networking stack (`@io`).
+-- Bridges `Net::Network` and `Net::Unix` to the host networking stack.
 meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
 pub with fn host() @io @with(Network, Unix) -> () {
     with dns_host()
@@ -582,8 +471,8 @@ pub with fn host() @io @with(Network, Unix) -> () {
     with unix_host()
 }
 
-fn addr_key(addr: SocketAddr) -> str {
-    "{addr.host}:{addr.port}"
+fn address_key(address: SocketAddress) -> str {
+    "{address.host}:{address.port}"
 }
 
 type SimNetState = .{
@@ -591,12 +480,12 @@ type SimNetState = .{
     var next_port: int,
     var udp_sent_count: int,
     mut tcp_listeners: [str: U64],
-    mut tcp_listener_addrs: [U64: SocketAddr],
-    mut tcp_accept_queues: [U64: [](U64, SocketAddr)],
+    mut tcp_listener_addrs: [U64: SocketAddress],
+    mut tcp_accept_queues: [U64: [](U64, SocketAddress)],
     mut tcp_peers: [U64: U64],
     mut tcp_rx: [U64: bytes],
     mut udp_by_addr: [str: U64],
-    mut udp_addrs: [U64: SocketAddr],
+    mut udp_addrs: [U64: SocketAddress],
     mut udp_queues: [U64: []UdpPacket],
     mut unix_listeners: [str: U64],
     mut unix_listener_paths: [U64: str],
@@ -607,8 +496,8 @@ type SimNetState = .{
 
 mut fn alloc_id(mut st: SimNetState) -> U64 {
     let id = st.next_id
-    if in(id, 0..=18446744073709551615) {
-        if id < 18446744073709551615 {
+    if in(id, 0..=U64_MAX) {
+        if id < U64_MAX {
             st.next_id = id + 1
         }
         id
@@ -623,7 +512,7 @@ mut fn alloc_port(mut st: SimNetState, req: U16) -> U16 {
         req
     } else {
         let p = st.next_port
-        if in(p, 1..=65535) {
+        if in(p, 1..=U16_MAX) {
             if p < 65000 {
                 st.next_port = p + 1
             }
@@ -635,9 +524,7 @@ mut fn alloc_port(mut st: SimNetState, req: U16) -> U16 {
     }
 }
 
--- Runs `action` against the deterministic virtual network simulator (DNS table, loopback
--- TCP listeners/streams, UDP datagrams, configurable `@Time::Sleep` latency, and optional
--- periodic UDP packet drops). Available on every compilation target without `@io`.
+-- Runs `action` against a deterministic virtual network simulator with optional latency and UDP drops.
 pub fn sim<T, @E>(
     config: SimConfig = SimConfig::(.{}),
     action: fn() @Network @Unix @E &.. -> via T,
@@ -673,12 +560,12 @@ pub fn sim<T, @E>(
             }
             Ctl::resume(k, res)
         }
-        Tcp::listen = ^mut \addr -> {
-            let port = alloc_port(mut s, addr.port)
-            let bound = SocketAddr::(.{ host: addr.host, port })
-            let key = addr_key(bound)
+        Tcp::listen = ^mut \address -> {
+            let port = alloc_port(mut s, address.port)
+            let bound = SocketAddress::(.{ host: address.host, port })
+            let key = address_key(bound)
             match s.tcp_listeners?[key] {
-                Some(_) -> Err(Error::AddrInUse)
+                Some(_) -> Err(Error::AddressInUse)
                 None -> {
                     let lid = alloc_id(mut s)
                     s.tcp_listeners[key] = lid
@@ -688,12 +575,12 @@ pub fn sim<T, @E>(
                 }
             }
         }
-        Tcp::listen_with_options = ^mut \addr, _opts -> {
-            let port = alloc_port(mut s, addr.port)
-            let bound = SocketAddr::(.{ host: addr.host, port })
-            let key = addr_key(bound)
+        Tcp::listen_with = ^mut \address, _options -> {
+            let port = alloc_port(mut s, address.port)
+            let bound = SocketAddress::(.{ host: address.host, port })
+            let key = address_key(bound)
             match s.tcp_listeners?[key] {
-                Some(_) -> Err(Error::AddrInUse)
+                Some(_) -> Err(Error::AddressInUse)
                 None -> {
                     let lid = alloc_id(mut s)
                     s.tcp_listeners[key] = lid
@@ -703,23 +590,23 @@ pub fn sim<T, @E>(
                 }
             }
         }
-        @ctl Tcp::connect = ^mut \addr, k -> {
+        @ctl Tcp::connect = ^mut \address, k -> {
             defer(k) Ctl::unwind(k)
             if config.latency_ms > 0 {
                 Time::sleep_ms(config.latency_ms)
             }
-            let key = addr_key(addr)
+            let key = address_key(address)
             let res = match s.tcp_listeners?[key] {
                 None -> Err(Error::ConnectionRefused)
                 Some(lid) -> {
                     let cid = alloc_id(mut s)
                     let sid = alloc_id(mut s)
                     let cport = alloc_port(mut s, 0)
-                    let caddr = SocketAddr::(.{ host: "127.0.0.1", port: cport })
+                    let caddr = SocketAddress::(.{ host: "127.0.0.1", port: cport })
                     s.tcp_peers[cid] = sid
                     s.tcp_peers[sid] = cid
-                    s.tcp_rx[cid] = String::encode_utf8("")
-                    s.tcp_rx[sid] = String::encode_utf8("")
+                    s.tcp_rx[cid] = bytes""
+                    s.tcp_rx[sid] = bytes""
                     let next_q = {
                         let mut q = match s.tcp_accept_queues?[lid] {
                             Some(existing) -> clone(existing)
@@ -803,28 +690,28 @@ pub fn sim<T, @E>(
         Tcp::close_listener = ^mut \listener -> {
             let TcpListener::(id) = listener
             if let Some(bound) = Map::remove(mut s.tcp_listener_addrs, id) {
-                let _ = Map::remove(mut s.tcp_listeners, addr_key(bound))
+                let _ = Map::remove(mut s.tcp_listeners, address_key(bound))
             }
             let _ = Map::remove(mut s.tcp_accept_queues, id)
         }
-        Tcp::local_addr = ^mut \ref listener -> {
+        Tcp::local_address = ^mut \ref listener -> {
             match s.tcp_listener_addrs?[listener._] {
                 Some(bound) -> Ok(bound)
                 None -> Err(Error::Closed)
             }
         }
-        Tcp::set_options = ^mut \ref stream, _opts -> {
+        Tcp::set_options = ^mut \ref stream, _options -> {
             match s.tcp_peers?[stream._] {
                 Some(_) -> Ok()
                 None -> Err(Error::Closed)
             }
         }
-        Udp::bind = ^mut \addr -> {
-            let port = alloc_port(mut s, addr.port)
-            let bound = SocketAddr::(.{ host: addr.host, port })
-            let key = addr_key(bound)
+        Udp::bind = ^mut \address -> {
+            let port = alloc_port(mut s, address.port)
+            let bound = SocketAddress::(.{ host: address.host, port })
+            let key = address_key(bound)
             match s.udp_by_addr?[key] {
-                Some(_) -> Err(Error::AddrInUse)
+                Some(_) -> Err(Error::AddressInUse)
                 None -> {
                     let sid = alloc_id(mut s)
                     s.udp_by_addr[key] = sid
@@ -834,7 +721,7 @@ pub fn sim<T, @E>(
                 }
             }
         }
-        @ctl Udp::send_to = ^mut \ref sock, data, addr, k -> {
+        @ctl Udp::send_to = ^mut \ref sock, data, address, k -> {
             defer(k) Ctl::unwind(k)
             let sid = sock._
             if config.latency_ms > 0 {
@@ -848,7 +735,7 @@ pub fn sim<T, @E>(
                 match s.udp_addrs?[sid] {
                     None -> Err(Error::Closed)
                     Some(from_addr) -> {
-                        let key = addr_key(addr)
+                        let key = address_key(address)
                         match s.udp_by_addr?[key] {
                             None -> clamp_u62(len(data))
                             Some(dst_id) -> {
@@ -869,7 +756,7 @@ pub fn sim<T, @E>(
             }
             Ctl::resume(k, res)
         }
-        @ctl Udp::recv_from = ^mut \ref sock, max_bytes, k -> {
+        @ctl Udp::receive_from = ^mut \ref sock, max_bytes, k -> {
             defer(k) Ctl::unwind(k)
             let sid = sock._
             if config.latency_ms > 0 {
@@ -894,11 +781,11 @@ pub fn sim<T, @E>(
         Udp::close_socket = ^mut \sock -> {
             let UdpSocket::(id) = sock
             if let Some(bound) = Map::remove(mut s.udp_addrs, id) {
-                let _ = Map::remove(mut s.udp_by_addr, addr_key(bound))
+                let _ = Map::remove(mut s.udp_by_addr, address_key(bound))
             }
             let _ = Map::remove(mut s.udp_queues, id)
         }
-        Udp::socket_addr = ^mut \ref sock -> {
+        Udp::local_address = ^mut \ref sock -> {
             match s.udp_addrs?[sock._] {
                 Some(bound) -> Ok(bound)
                 None -> Err(Error::Closed)
@@ -906,7 +793,7 @@ pub fn sim<T, @E>(
         }
         Unix::listen = ^mut \path -> {
             match s.unix_listeners?[path] {
-                Some(_) -> Err(Error::AddrInUse)
+                Some(_) -> Err(Error::AddressInUse)
                 None -> {
                     let lid = alloc_id(mut s)
                     s.unix_listeners[path] = lid
@@ -928,8 +815,8 @@ pub fn sim<T, @E>(
                     let sid = alloc_id(mut s)
                     s.unix_peers[cid] = sid
                     s.unix_peers[sid] = cid
-                    s.unix_rx[cid] = String::encode_utf8("")
-                    s.unix_rx[sid] = String::encode_utf8("")
+                    s.unix_rx[cid] = bytes""
+                    s.unix_rx[sid] = bytes""
                     let next_q = {
                         let mut q = match s.unix_accept_queues?[lid] {
                             Some(existing) -> clone(existing)

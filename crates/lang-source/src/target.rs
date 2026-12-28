@@ -408,35 +408,102 @@ impl CompileTarget {
     /// Value reported by `Platform::ARCH` for an optional explicit target triple.
     pub fn platform_arch_for(self, triple: Option<&str>) -> &'static str {
         match self {
-            Self::Native | Self::C => triple
-                .and_then(|t| parse_triple_os_arch(t).ok().map(|(_, arch)| arch))
+            Self::Native => triple
+                .and_then(|t| parse_triple_info(t, false).ok().map(|i| i.arch))
+                .unwrap_or(std::env::consts::ARCH),
+            Self::C => triple
+                .and_then(|t| parse_triple_info(t, true).ok().map(|i| i.arch))
                 .unwrap_or(std::env::consts::ARCH),
             Self::JsNode | Self::JsBrowser => "js",
             Self::Py => "py",
         }
     }
+
+    /// Value reported by `Platform::IS_LITTLE_ENDIAN` for an optional explicit target triple.
+    pub fn platform_is_little_endian_for(self, triple: Option<&str>) -> bool {
+        match self {
+            Self::Native => triple
+                .and_then(|t| parse_triple_info(t, false).ok().map(|i| i.is_little_endian))
+                .unwrap_or(cfg!(target_endian = "little")),
+            Self::C => triple
+                .and_then(|t| parse_triple_info(t, true).ok().map(|i| i.is_little_endian))
+                .unwrap_or(cfg!(target_endian = "little")),
+            Self::JsNode | Self::JsBrowser | Self::Py => true,
+        }
+    }
+
+    /// Value reported by `Platform::POINTER_WIDTH` (in bits) for an optional explicit target triple.
+    pub fn platform_pointer_width_for(self, triple: Option<&str>) -> i64 {
+        match self {
+            Self::Native => triple
+                .and_then(|t| parse_triple_info(t, false).ok().map(|i| i.pointer_width))
+                .unwrap_or(i64::from(usize::BITS)),
+            Self::C => triple
+                .and_then(|t| parse_triple_info(t, true).ok().map(|i| i.pointer_width))
+                .unwrap_or(i64::from(usize::BITS)),
+            Self::JsNode | Self::JsBrowser | Self::Py => 64,
+        }
+    }
+}
+
+/// Parsed target-triple properties for compile-time `Platform::*` evaluation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TripleInfo {
+    pub os: &'static str,
+    pub arch: &'static str,
+    pub is_little_endian: bool,
+    pub pointer_width: i64,
 }
 
 /// Parses a standard Rust/LLVM target triple (`<arch>-<vendor>-<os>(-<env>)?`) into canonical
-/// `(Platform::OS, Platform::ARCH)` values, rejecting 32-bit architectures for the 64-bit native ABI.
-pub fn parse_triple_os_arch(triple: &str) -> Result<(&'static str, &'static str), String> {
+/// target metadata, optionally allowing 32-bit architectures (for `--target c`).
+pub fn parse_triple_info(triple: &str, allow_32bit: bool) -> Result<TripleInfo, String> {
     let parts: Vec<&str> = triple.split('-').collect();
     let [arch_raw, _, os_raw, ..] = parts.as_slice() else {
         return Err(format!(
             "invalid target triple {triple:?} (expected '<arch>-<vendor>-<os>[-<env>]', e.g. 'aarch64-unknown-linux-gnu')"
         ));
     };
-    let arch = match *arch_raw {
-        "x86_64" | "x86_64h" | "amd64" => "x86_64",
-        "aarch64" | "arm64" | "aarch64_be" => "aarch64",
-        "riscv64" | "riscv64gc" | "riscv64imac" => "riscv64",
-        "s390x" => "s390x",
-        "i386" | "i586" | "i686" | "arm" | "armv6" | "armv7" | "armv7a" | "thumbv6m"
-        | "thumbv7em" | "thumbv7m" | "thumbv8m" | "riscv32" | "riscv32i" | "riscv32imac"
-        | "riscv32imc" | "wasm32" => {
-            return Err(format!(
-                "the Ril native Cranelift ABI requires a 64-bit target triple (got '{triple}'); use '--target c --freestanding' for 32-bit MCUs"
-            ));
+    let (arch, is_little_endian, pointer_width) = match *arch_raw {
+        "x86_64" | "x86_64h" | "amd64" => ("x86_64", true, 64),
+        "aarch64" | "arm64" => ("aarch64", true, 64),
+        "aarch64_be" => ("aarch64", false, 64),
+        "riscv64" | "riscv64gc" | "riscv64imac" => ("riscv64", true, 64),
+        "s390x" => ("s390x", false, 64),
+        "powerpc64" => ("powerpc64", false, 64),
+        "powerpc64le" => ("powerpc64le", true, 64),
+        "i386" | "i586" | "i686" => {
+            if !allow_32bit {
+                return Err(format!(
+                    "the Ril native Cranelift ABI requires a 64-bit target triple (got '{triple}'); use '--target c --freestanding' for 32-bit MCUs"
+                ));
+            }
+            ("x86", true, 32)
+        }
+        "arm" | "armv6" | "armv7" | "armv7a" | "thumbv6m" | "thumbv7em" | "thumbv7m"
+        | "thumbv8m" => {
+            if !allow_32bit {
+                return Err(format!(
+                    "the Ril native Cranelift ABI requires a 64-bit target triple (got '{triple}'); use '--target c --freestanding' for 32-bit MCUs"
+                ));
+            }
+            ("arm", true, 32)
+        }
+        "riscv32" | "riscv32i" | "riscv32imac" | "riscv32imc" => {
+            if !allow_32bit {
+                return Err(format!(
+                    "the Ril native Cranelift ABI requires a 64-bit target triple (got '{triple}'); use '--target c --freestanding' for 32-bit MCUs"
+                ));
+            }
+            ("riscv32", true, 32)
+        }
+        "wasm32" => {
+            if !allow_32bit {
+                return Err(format!(
+                    "the Ril native Cranelift ABI requires a 64-bit target triple (got '{triple}'); use '--target c --freestanding' for 32-bit MCUs"
+                ));
+            }
+            ("wasm32", true, 32)
         }
         other => {
             return Err(format!(
@@ -464,7 +531,18 @@ pub fn parse_triple_os_arch(triple: &str) -> Result<(&'static str, &'static str)
             "unsupported operating system {os_raw:?} in target triple {triple:?}"
         ));
     };
-    Ok((os, arch))
+    Ok(TripleInfo {
+        os,
+        arch,
+        is_little_endian,
+        pointer_width,
+    })
+}
+
+/// Parses a standard Rust/LLVM target triple (`<arch>-<vendor>-<os>(-<env>)?`) into canonical
+/// `(Platform::OS, Platform::ARCH)` values, rejecting 32-bit architectures for the 64-bit native ABI.
+pub fn parse_triple_os_arch(triple: &str) -> Result<(&'static str, &'static str), String> {
+    parse_triple_info(triple, false).map(|info| (info.os, info.arch))
 }
 
 impl fmt::Display for CompileTarget {

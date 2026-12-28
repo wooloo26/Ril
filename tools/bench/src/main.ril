@@ -10,15 +10,15 @@ use pkg/compare
 
 fn main() @io -> () {
     with Os::host()
-    let td = match Fs::temp_dir("bench_") {
+    let td = match Fs::TempDir::create("bench_") {
         Ok(d) -> d
         Err(e) -> {
             Io::eprintln("bench: failed to create temp dir: {e}")
             Process::exit(2)
         }
     }
-    defer Fs::cleanup_temp_dir(td)
-    let tmp_root = Fs::temp_dir_path(ref td)
+    defer Fs::TempDir::cleanup(td)
+    let tmp_root = Fs::TempDir::path(ref td)
 
     let code = match Env::args() {
         [_, "compare", ..sub_argv] -> Compare::run_compare_cli(sub_argv, tmp_root)

@@ -5,6 +5,8 @@
 #define RIL_RT_H
 
 #include "ril_rt_core.h"        /* IWYU pragma: export */
+#include "ril_rt_str.h"         /* IWYU pragma: export */
+#include "ril_rt_stdio.h"       /* IWYU pragma: export */
 #include "ril_rt_math_fmt.h"    /* IWYU pragma: export */
 #include "ril_rt_ffi.h"         /* IWYU pragma: export */
 #include "ril_rt_sys_buf.h"     /* IWYU pragma: export */

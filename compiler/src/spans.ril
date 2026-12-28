@@ -163,12 +163,12 @@ pub fn span(source: SourceFile, start: int, end: int) -> Span {
 
 -- Extracts the UTF-8 substring covered by byte range `[start, end)` in `source`.
 pub fn slice(source: SourceFile, start: int, end: int) -> str {
-    Bytes::slice_utf8(source.data, start, end)
+    String::decode_utf8(source.data?[start..end] ?? bytes"") ?? ""
 }
 
 -- Extracts the UTF-8 substring covered by `sp` in `source`.
 pub fn slice_span(source: SourceFile, sp: Span) -> str {
-    Bytes::slice_utf8(source.data, sp.start, sp.end)
+    String::decode_utf8(source.data?[sp.start..sp.end] ?? bytes"") ?? ""
 }
 
 -- Resolves byte `offset` to a 1-based `(line, column)` location in `source`.

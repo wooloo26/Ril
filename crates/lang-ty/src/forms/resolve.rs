@@ -740,7 +740,6 @@ impl Checker<'_> {
                     | StdType::MetaStaticInit
                     | StdType::PlatformTargets
                     | StdType::PanicReport
-                    | StdType::PanicError
                     | StdType::FfiHandle
                     | StdType::FfiOwnedHandle
                     | StdType::FfiError

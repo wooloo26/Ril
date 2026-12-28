@@ -1,0 +1,215 @@
+-- Fixed-width wrapping, saturating, rotation, byte-swap, bit-reversal, and bit-count operations.
+
+use std/core::(I32_MAX, U8, U8_MAX, U16, U16_MAX, U32, U32_MAX, U64, U64_MAX)
+
+meta let U32_MOD: int = U32_MAX + 1
+
+-- Counts leading zero bits in `x`.
+pub fn leading_zeros_u32(x: U32) -> 0..=32
+
+-- Counts trailing zero bits in `x`.
+pub fn trailing_zeros_u32(x: U32) -> 0..=32
+
+-- Counts set (`1`) bits in `x`.
+pub fn count_ones_u32(x: U32) -> 0..=32
+
+-- Counts leading zero bits in `x`.
+pub fn leading_zeros_u64(x: U64) -> 0..=64
+
+-- Counts trailing zero bits in `x`.
+pub fn trailing_zeros_u64(x: U64) -> 0..=64
+
+-- Counts set (`1`) bits in `x`.
+pub fn count_ones_u64(x: U64) -> 0..=64
+
+-- Computes `(a + b) mod 2^64`.
+pub fn wrapping_add_u64(a: U64, b: U64) -> U64
+
+-- Computes `(a - b) mod 2^64`.
+pub fn wrapping_sub_u64(a: U64, b: U64) -> U64
+
+-- Computes `(a * b) mod 2^64`.
+pub fn wrapping_mul_u64(a: U64, b: U64) -> U64
+
+-- Computes `min(a + b, U64_MAX)`.
+pub fn saturating_add_u64(a: U64, b: U64) -> U64
+
+-- Computes `max(a - b, 0)`.
+pub fn saturating_sub_u64(a: U64, b: U64) -> U64
+
+-- Rotates `x` left by `n` bits.
+pub fn rotate_left_u64(x: U64, n: 0..64) -> U64
+
+-- Rotates `x` right by `n` bits.
+pub fn rotate_right_u64(x: U64, n: 0..64) -> U64
+
+-- Reverses the byte order of `x`.
+pub fn swap_bytes_u64(x: U64) -> U64
+
+-- Reverses all 64 bits of `x`.
+pub fn reverse_bits_u64(x: U64) -> U64
+
+-- Computes `(a + b) mod 2^32`.
+pub fn wrapping_add_u32(a: U32, b: U32) -> U32 {
+    (a + b) & U32_MAX
+}
+
+-- Computes `(a - b) mod 2^32`.
+pub fn wrapping_sub_u32(a: U32, b: U32) -> U32 {
+    (a - b + U32_MOD) & U32_MAX
+}
+
+-- Computes `(a * b) mod 2^32`.
+pub fn wrapping_mul_u32(a: U32, b: U32) -> U32 {
+    (a * b) & U32_MAX
+}
+
+-- Computes `min(a + b, U32_MAX)`.
+pub fn saturating_add_u32(a: U32, b: U32) -> U32 {
+    let s = a + b
+    if s > U32_MAX { U32_MAX } else { s }
+}
+
+-- Computes `max(a - b, 0)`.
+pub fn saturating_sub_u32(a: U32, b: U32) -> U32 {
+    if a > b { a - b } else { 0 }
+}
+
+-- Rotates `x` left by `n` bits.
+pub fn rotate_left_u32(x: U32, n: 0..32) -> U32 {
+    if n == 0 {
+        return x
+    }
+    let shift_r = 32 - n
+    let mask = ((1 << shift_r) - 1) & I32_MAX
+    let hi = ((x & mask) << n) & U32_MAX
+    let lo = x >> shift_r
+    hi | lo
+}
+
+-- Rotates `x` right by `n` bits.
+pub fn rotate_right_u32(x: U32, n: 0..32) -> U32 {
+    if n == 0 {
+        return x
+    }
+    let shift_l = 32 - n
+    let mask = ((1 << n) - 1) & I32_MAX
+    let lo = x >> n
+    let hi = ((x & mask) << shift_l) & U32_MAX
+    hi | lo
+}
+
+-- Reverses the byte order of `x`.
+pub fn swap_bytes_u16(x: U16) -> U16 {
+    let lo = x & U8_MAX
+    let hi = (x >> 8) & U8_MAX
+    (lo << 8) | hi
+}
+
+-- Reverses the byte order of `x`.
+pub fn swap_bytes_u32(x: U32) -> U32 {
+    let b0 = x & U8_MAX
+    let b1 = (x >> 8) & U8_MAX
+    let b2 = (x >> 16) & U8_MAX
+    let b3 = (x >> 24) & U8_MAX
+    (b0 << 24) | (b1 << 16) | (b2 << 8) | b3
+}
+
+-- Rotates `x` left by `n` bits.
+pub fn rotate_left_u8(x: U8, n: 0..8) -> U8 {
+    if n == 0 {
+        return x
+    }
+    ((x << n) | (x >> (8 - n))) & U8_MAX
+}
+
+-- Rotates `x` right by `n` bits.
+pub fn rotate_right_u8(x: U8, n: 0..8) -> U8 {
+    if n == 0 {
+        return x
+    }
+    ((x >> n) | (x << (8 - n))) & U8_MAX
+}
+
+-- Rotates `x` left by `n` bits.
+pub fn rotate_left_u16(x: U16, n: 0..16) -> U16 {
+    if n == 0 {
+        return x
+    }
+    ((x << n) | (x >> (16 - n))) & U16_MAX
+}
+
+-- Rotates `x` right by `n` bits.
+pub fn rotate_right_u16(x: U16, n: 0..16) -> U16 {
+    if n == 0 {
+        return x
+    }
+    ((x >> n) | (x << (16 - n))) & U16_MAX
+}
+
+-- Reverses all 8 bits of `x`.
+pub fn reverse_bits_u8(x: U8) -> U8 {
+    let a = ((x & 0xF0) >> 4) | ((x & 0x0F) << 4)
+    let b = ((a & 0xCC) >> 2) | ((a & 0x33) << 2)
+    (((b & 0xAA) >> 1) | ((b & 0x55) << 1)) & U8_MAX
+}
+
+-- Reverses all 16 bits of `x`.
+pub fn reverse_bits_u16(x: U16) -> U16 {
+    let lo = reverse_bits_u8(x & U8_MAX)
+    let hi = reverse_bits_u8((x >> 8) & U8_MAX)
+    (lo << 8) | hi
+}
+
+-- Reverses all 32 bits of `x`.
+pub fn reverse_bits_u32(x: U32) -> U32 {
+    let a = ((x & 0xFFFF0000) >> 16) | ((x & 0x0000FFFF) << 16)
+    let b = ((a & 0xFF00FF00) >> 8) | ((a & 0x00FF00FF) << 8)
+    let c = ((b & 0xF0F0F0F0) >> 4) | ((b & 0x0F0F0F0F) << 4)
+    let d = ((c & 0xCCCCCCCC) >> 2) | ((c & 0x33333333) << 2)
+    (((d & 0xAAAAAAAA) >> 1) | ((d & 0x55555555) << 1)) & U32_MAX
+}
+
+-- Extracts `width` bits starting at bit offset `shift` from `x`.
+pub fn extract_u32(x: U32, shift: 0..32, width: 1..=32) -> U32 {
+    let shifted = x >> shift
+    if width == 32 {
+        shifted
+    } else {
+        let mask = ((1 << width) - 1) & I32_MAX
+        shifted & mask
+    }
+}
+
+-- Replaces `width` bits starting at bit offset `shift` in `x` with the low bits of `bits`.
+pub fn insert_u32(x: U32, bits: U32, shift: 0..32, width: 1..=32) -> U32 {
+    if shift == 0 {
+        if width == 32 {
+            return bits
+        }
+        let mask = ((1 << width) - 1) & I32_MAX
+        return (x & (U32_MAX ^ mask)) | (bits & mask)
+    }
+    let w = if width >= 32 { 31 } else { width }
+    let mask = ((1 << w) - 1) & I32_MAX
+    let shifted_mask = (mask << shift) & U32_MAX
+    let cleared = x & (U32_MAX ^ shifted_mask)
+    let inserted = ((bits & mask) << shift) & U32_MAX
+    cleared | inserted
+}
+
+-- Extracts `width` bits starting at bit offset `shift` from `x`.
+pub fn extract_u64(x: U64, shift: 0..64, width: 1..=64) -> U64 {
+    let shifted = x >> shift
+    let mask = U64_MAX >> (64 - width)
+    shifted & mask
+}
+
+-- Replaces `width` bits starting at bit offset `shift` in `x` with the low bits of `bits`.
+pub fn insert_u64(x: U64, bits: U64, shift: 0..64, width: 1..=64) -> U64 {
+    let eff_w = if shift + width > 64 { 64 - shift } else { width }
+    let mask = U64_MAX >> (64 - eff_w)
+    let r = rotate_right_u64(x, shift)
+    let replaced = (r & (U64_MAX ^ mask)) | (bits & mask)
+    rotate_left_u64(replaced, shift)
+}

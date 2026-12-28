@@ -1,10 +1,4 @@
--- Standard Cli module: pure command-line argument parser (no `@io`).
-
-use std/array
-use std/prelude::clone
-use std/prim::(Err, Nat, None, Ok, Some, len)
-use std/set
-use std/string
+-- Pure command-line argument parser.
 
 -- Specification of known boolean flags and value-taking options.
 pub type Spec(.{
@@ -27,12 +21,12 @@ pub fn has_flag(p: Parsed, name: str) -> bool {
 }
 
 -- Returns the single value for option `name`, or `None`.
-pub fn get_opt(p: Parsed, name: str) @gc -> ?str {
+pub fn option(p: Parsed, name: str) -> ?str {
     p.options?[name]
 }
 
 -- Returns all values recorded for repeatable option `name`.
-pub fn get_multi(p: Parsed, name: str) @gc -> new []str {
+pub fn multi_option(p: Parsed, name: str) -> new []str {
     match p.multi?[name] {
         Some(xs) -> clone(xs)
         None -> []
@@ -47,7 +41,7 @@ type ParseState = .{
 }
 
 -- Parses `argv` (excluding program name `argv[0]`) according to `spec`.
-pub fn parse(argv: []str, spec: Spec) @gc -> !<Parsed, str> {
+pub fn parse(argv: []str, spec: Spec) -> !<Parsed, str> {
     let flag_set = Set::from_array(spec.flags)
     let opt_set = Set::from_array(spec.options)
     let multi_set = Set::from_array(spec.multi_options)

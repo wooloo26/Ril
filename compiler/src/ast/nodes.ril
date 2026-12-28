@@ -235,7 +235,7 @@ pub type ImportTarget {
     Glob
 }
 
--- Effect handler binding (`[ctl] Eff::op = [mode] expr`).
+-- Effect handler binding (`[ctl] Effect::op = [mode] expr`).
 pub type Handler = .{
     is_ctl: bool,
     operation: Path,

@@ -276,7 +276,7 @@ fn area(s: Shape) -> int {
 }
 
 -- @case record_spread_and_named_rest_runtime run-pass
-use std/testing::assert
+use std/test::assert
 type Cfg = .{ host: str, port: int, tls: bool }
 fn main() -> () {
     let base = .{ host: "localhost", port: 80, tls: false, tag: 7 }

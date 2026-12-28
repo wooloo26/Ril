@@ -369,14 +369,14 @@ fn check_between_guard(
         return;
     };
     let def = typed.hir.definition(tf_id);
-    if !matches!(def.name.value.as_str(), "Between" | "BetweenF")
+    if !matches!(def.name.value.as_str(), "Between" | "BetweenFloat")
         || !typed
             .hir
             .file(def.name.span.file)
             .path
             .to_string_lossy()
             .replace('\\', "/")
-            .ends_with("std/prim.ril")
+            .ends_with("std/core.ril")
     {
         return;
     }
@@ -667,7 +667,7 @@ pub(super) fn check_between_in_where_proofs(
         .path
         .to_string_lossy()
         .replace('\\', "/");
-    if file_path.ends_with("std/prim.ril") {
+    if file_path.ends_with("std/core.ril") {
         return;
     }
     for wp in proofs {
@@ -689,7 +689,7 @@ pub(super) fn check_type_level_proof_lints(ctx: &mut LintContext<'_>, env: Typed
             .path
             .to_string_lossy()
             .replace('\\', "/")
-            .ends_with("std/prim.ril");
+            .ends_with("std/core.ril");
     if !want_redundant && !want_between {
         return;
     }
@@ -1324,7 +1324,7 @@ fn attrs_have_test_attr(typed: &TypedProgram, ast: &Ast, attrs: &[ExprId]) -> bo
             return false;
         };
         let def = typed.hir.definition(def_id);
-        def.name.value == "Test" && typed.hir.is_testing_stdlib_file(def.name.span.file)
+        def.name.value == "Case" && typed.hir.is_testing_stdlib_file(def.name.span.file)
     })
 }
 

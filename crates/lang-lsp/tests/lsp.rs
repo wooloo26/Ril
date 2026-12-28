@@ -297,10 +297,9 @@ fn lsp_prelude_definitions_jump_to_std_prelude_ril() -> Result<(), String> {
     let root_uri = format!("file://{}", repo_root.display());
     let doc_uri = format!("file://{}/pkg/prelude_jump.ril", repo_root.display());
     let source = concat!(
-        "use std/panic\n",
         "type Rec(.{ a: int })\n",
         "type S = Rec |> Meta::Composite\n",
-        "fn check<T |> LenTarget>(via t: T, x: Option<int>, y: Result<int, Panic::Error>) -> int {\n",
+        "fn check<T |> HasLen>(via t: T, x: Option<int>, y: Result<int, Panic::Report>) -> int {\n",
         "    let _ = len(ref t)\n",
         "    let fallback = match y {\n",
         "        Ok(n) -> n\n",
@@ -323,10 +322,10 @@ fn lsp_prelude_definitions_jump_to_std_prelude_ril() -> Result<(), String> {
     };
     let (opt_line, opt_col) = locate("Option")?;
     let (res_line, res_col) = locate("Result")?;
-    let (panic_line, panic_col) = locate("Error")?;
+    let (panic_line, panic_col) = locate("Report")?;
     let (len_line, len_col) = locate("len(")?;
     let (so_line, so_col) = locate("Composite")?;
-    let (lt_line, lt_col) = locate("LenTarget")?;
+    let (lt_line, lt_col) = locate("HasLen")?;
 
     let mut input = Vec::new();
     input.extend(frame_lsp(&json!({
@@ -391,12 +390,12 @@ fn lsp_prelude_definitions_jump_to_std_prelude_ril() -> Result<(), String> {
     );
 
     for (idx, label, expected_suffix) in [
-        (2, "Option", "std/prim.ril"),
-        (3, "Result", "std/prim.ril"),
-        (4, "Panic::Error", "std/panic.ril"),
-        (5, "len", "std/prim.ril"),
+        (2, "Option", "std/core.ril"),
+        (3, "Result", "std/core.ril"),
+        (4, "Panic::Report", "std/core.ril"),
+        (5, "len", "std/core.ril"),
         (6, "Composite", "std/meta.ril"),
-        (7, "LenTarget", "std/prim.ril"),
+        (7, "HasLen", "std/core.ril"),
     ] {
         let uri = frames
             .get(idx)
@@ -433,7 +432,7 @@ fn lsp_stdlib_bodyless_primitives_have_zero_diagnostics() -> Result<(), String> 
         "std/io.ril",
         "std/fs.ril",
         "std/os.ril",
-        "std/panic.ril",
+        "std/core.ril",
     ];
     for rel in std_files {
         let path = repo_root.join(rel);
@@ -1354,7 +1353,6 @@ fn semantic_tokens_color_panic_abort_and_diverge_functions()
 -> Result<(), Box<dyn std::error::Error>> {
     let uri = "file:///behavior_colors.ril";
     let source = concat!(
-        "use std/panic\n",
         "pub fn pure_add(a: int, b: int) -> int { a + b }\n",
         "pub fn may_boom(x: int) -> int {\n",
         "    if x < 0 { panic(\"neg\") } else { x }\n",

@@ -1201,6 +1201,7 @@ export interface RilRuntimeOps {
   arraySet(rt: RilRuntime, arr: RilValue, idx: RilValue, val: RilValue): RilValue;
   arrayPush(rt: RilRuntime, arr: RilValue, val: RilValue): RilValue;
   arrayPop(rt: RilRuntime, arr: RilValue): RilSum;
+  arrayTruncate(rt: RilRuntime, arr: RilValue, newLen: RilValue): RilValue;
   arraySwap(rt: RilRuntime, arr: RilValue, i: RilValue, j: RilValue): RilValue;
   arrayReverse(rt: RilRuntime, arr: RilValue): RilValue;
   arraySort(rt: RilRuntime, arr: RilValue): RilValue;

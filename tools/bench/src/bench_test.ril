@@ -1,38 +1,38 @@
 -- Pure in-memory unit & integration tests for `tools/bench` (`bench` and `bench compare`).
 
+use json/json
 use std/env
 use std/fs
 use std/io
-use std/json
 use std/process
-use std/testing
+use std/test
 use std/time
 use pkg/bench
 use pkg/common
 use pkg/compare
 
-meta(Testing::Test)
+meta(Test::Case)
 fn test_summarize_samples_and_gc_parse() -> () {
     let mut odd = [3000000, 1000000, 2000000]
     let s1 = Common::summarize_samples(mut odd)
-    Testing::eq(s1.min_ms, 1.0)
-    Testing::eq(s1.median_ms, 2.0)
-    Testing::eq(s1.mean_ms, 2.0)
+    Test::assert_eq(s1.min_ms, 1.0)
+    Test::assert_eq(s1.median_ms, 2.0)
+    Test::assert_eq(s1.mean_ms, 2.0)
 
     let mut even = [4000000, 1000000, 2000000, 3000000]
     let s2 = Common::summarize_samples(mut even)
-    Testing::eq(s2.median_ms, 2.5)
+    Test::assert_eq(s2.median_ms, 2.5)
 
     let stderr = #"noise
 RIL_GC_STATS {"allocs": 42, "gc_cycles": 2, "gc_pause_ms": 0.75, "gc_max_pause_ms": 0.5, "peak_live": 12, "peak_slots": 8}
 more"#
-    let gc = Testing::some(Common::parse_gc_stats(stderr))
-    Testing::eq(gc.allocs, 42)
-    Testing::eq(gc.gc_cycles, 2)
-    Testing::eq(gc.peak_live, 12)
+    let gc = Test::expect_some(Common::parse_gc_stats(stderr))
+    Test::assert_eq(gc.allocs, 42)
+    Test::assert_eq(gc.gc_cycles, 2)
+    Test::assert_eq(gc.peak_live, 12)
 }
 
-meta(Testing::Test)
+meta(Test::Case)
 fn test_load_baseline_both_schemas() -> () {
     let files: [str: bytes] = [
         "/base_compare.json": String::encode_utf8(
@@ -46,11 +46,11 @@ fn test_load_baseline_both_schemas() -> () {
         with Fs::FileSystem = Fs::memory_fs(files)
         (Common::load_baseline("/base_compare.json"), Common::load_baseline("/base_default.json"))
     }
-    Testing::eq(b1?["nbody"], Some((10.0, 18.0)))
-    Testing::eq(b2?["sieve"], Some((5.0, 9.5)))
+    Test::assert_eq(b1?["nbody"], Some((10.0, 18.0)))
+    Test::assert_eq(b2?["sieve"], Some((5.0, 9.5)))
 }
 
-meta(Testing::Test)
+meta(Test::Case)
 fn test_compare_end_to_end_with_fakes() -> () {
     let init_files: [str: bytes] = [
         "/repo/target/release/ril": bytes"bin",
@@ -65,10 +65,10 @@ fn test_compare_end_to_end_with_fakes() -> () {
     let mut mem = Fs::memory_fs(init_files)
     let mut cap = Io::capture(bytes"")
     let code = {
+        with Time::clock_fake(1000000, 5000000)
         with {
             Fs::FileSystem = mut mem
-            Env::Environment = Env::fake_env([], [:], "/repo")
-            Time::Clock = Time::fake_clock(1000000, 5000000)
+            Env::Environment = Env::fake_environment([], [:], "/repo")
             Process::Runner::run = fake_run
             Io::Console = mut cap
         }
@@ -92,17 +92,20 @@ fn test_compare_end_to_end_with_fakes() -> () {
     }
     let captured = cap.finish()
     let final_files = mem.snapshot()
-    Testing::eq(code, 0)
-    Testing::eq(captured.stderr, "")
-    Testing::contains(
+    Test::assert_eq(code, 0)
+    Test::assert_eq(captured.stderr, "")
+    Test::assert_contains(
         captured.stdout,
         "| `gc/nbody` | 5.00 | - | - | 4.00x | 5.00 | 5.00 | 5.00 | 1.0x | 100 | 0.25(1) |",
     )
-    let raw_bytes = Testing::some(final_files?["/out/report.json"])
-    let raw_json = Testing::some(String::decode_utf8(raw_bytes))
-    let parsed = Testing::ok(Json::parse(raw_json))
-    let arr = Testing::some(Json::get_as<[]Json::Value>(parsed, "benchmarks"))
-    Testing::eq(len(arr), 1)
+    let raw_bytes = Test::expect_some(final_files?["/out/report.json"])
+    let raw_json = Test::expect_some(String::decode_utf8(raw_bytes))
+    let parsed = Test::expect_ok(Json::parse(raw_json))
+    let arr = Test::expect_some(Option::and_then(
+        Json::get(parsed, "benchmarks"),
+        \v -> Json::as_array(v),
+    ))
+    Test::assert_eq(len(arr), 1)
 where
     fn fake_run(cmd: Process::Command) -> !<Process::Output, str> {
         if cmd.env?["RIL_GC_STATS"] == Some("1") {
@@ -126,7 +129,7 @@ where
     }
 }
 
-meta(Testing::Test)
+meta(Test::Case)
 fn test_compare_missing_compilers_and_ril_only() -> () {
     let init_files: [str: bytes] = [
         "/repo/target/release/ril": bytes"bin",
@@ -136,10 +139,10 @@ fn test_compare_missing_compilers_and_ril_only() -> () {
     let mut invoked: []str = []
     let mut cap = Io::capture(bytes"")
     let code = {
+        with Time::clock_fake(0, 2000000)
         with {
             Fs::FileSystem = Fs::memory_fs(init_files)
-            Env::Environment = Env::fake_env([], [:], "/repo")
-            Time::Clock = Time::fake_clock(0, 2000000)
+            Env::Environment = Env::fake_environment([], [:], "/repo")
             Process::Runner::run = fake_run
             Io::Console = mut cap
         }
@@ -158,11 +161,11 @@ fn test_compare_missing_compilers_and_ril_only() -> () {
         )
     }
     let captured = cap.finish()
-    Testing::eq(code, 0)
-    Testing::contains(captured.stdout, "nogc/sieve")
-    Testing::assert(!Array::contains(ref invoked, "gcc"))
-    Testing::assert(!Array::contains(ref invoked, "rustc"))
-    Testing::assert(!Array::contains(ref invoked, "python3"))
+    Test::assert_eq(code, 0)
+    Test::assert_contains(captured.stdout, "nogc/sieve")
+    Test::assert(!Array::contains(ref invoked, "gcc"))
+    Test::assert(!Array::contains(ref invoked, "rustc"))
+    Test::assert(!Array::contains(ref invoked, "python3"))
 where
     mut fn fake_run(cmd: Process::Command) &up(mut invoked) -> !<Process::Output, str> {
         Array::push(mut invoked, cmd.program)
@@ -180,7 +183,7 @@ where
     }
 }
 
-meta(Testing::Test)
+meta(Test::Case)
 fn test_bench_cli_end_to_end_with_fakes() -> () {
     let init_files: [str: bytes] = [
         "/repo/target/release/ril": bytes"bin",
@@ -192,10 +195,10 @@ fn test_bench_cli_end_to_end_with_fakes() -> () {
     let mut mem = Fs::memory_fs(init_files)
     let mut cap = Io::capture(bytes"")
     let code = {
+        with Time::clock_fake(0, 5000000)
         with {
             Fs::FileSystem = mut mem
-            Env::Environment = Env::fake_env([], [:], "/repo")
-            Time::Clock = Time::fake_clock(0, 5000000)
+            Env::Environment = Env::fake_environment([], [:], "/repo")
             Process::Runner::run = fake_run
             Io::Console = mut cap
         }
@@ -218,15 +221,15 @@ fn test_bench_cli_end_to_end_with_fakes() -> () {
     }
     let cap_out = cap.finish()
     let final_files = mem.snapshot()
-    Testing::eq(code, 0)
-    Testing::eq(cap_out.stderr, "")
-    Testing::contains(cap_out.stdout, "gc/fib")
-    Testing::contains(cap_out.stdout, "allocs=50")
-    let raw_bytes = Testing::some(final_files?["/out/bench.json"])
-    let raw_json = Testing::some(String::decode_utf8(raw_bytes))
-    let parsed = Testing::ok(Json::parse(raw_json))
-    let arr = Testing::some(Json::as_array(parsed))
-    Testing::eq(len(arr), 1)
+    Test::assert_eq(code, 0)
+    Test::assert_eq(cap_out.stderr, "")
+    Test::assert_contains(cap_out.stdout, "gc/fib")
+    Test::assert_contains(cap_out.stdout, "allocs=50")
+    let raw_bytes = Test::expect_some(final_files?["/out/bench.json"])
+    let raw_json = Test::expect_some(String::decode_utf8(raw_bytes))
+    let parsed = Test::expect_ok(Json::parse(raw_json))
+    let arr = Test::expect_some(Json::as_array(parsed))
+    Test::assert_eq(len(arr), 1)
 where
     fn fake_run(cmd: Process::Command) -> !<Process::Output, str> {
         if cmd.env?["RIL_GC_STATS"] == Some("1") {

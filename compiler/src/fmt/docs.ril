@@ -207,7 +207,7 @@ mut fn buf_push_u62(mut buf: Sys::Buffer<U62>, sp: int, val: U62) @no(gc) -> Nat
     let cap = len(ref buf)
     if sp >= cap {
         let next_cap = if in(cap, 1..=1073741824) { cap * 2 } else { 256 }
-        let _ = Sys::Buf::resize<U62>(mut buf, next_cap, 0)
+        let _ = Sys::Buffer::resize<U62>(mut buf, next_cap, 0)
     }
     if in(sp, 0..len(ref buf)) {
         buf[sp] = val
@@ -333,25 +333,25 @@ fn trim_end_spaces_and_newlines(s: str) -> str {
 }
 
 ref fn finalize_output(ref chunks: []str) -> str {
-    let joined = String::concat_all(ref chunks)
+    let joined = String::join(ref chunks)
     let trimmed = trim_end_spaces_and_newlines(joined)
     if trimmed == "" { "" } else { "{trimmed}\n" }
 }
 
 -- Renders `root` from `arena` into canonical LF-terminated text.
 pub ref fn render(ref arena: DocArena, root: DocId) -> str {
-    let Ok(mut stack_buf) = Sys::Buf::alloc<U62>(256, 0) else {
+    let Ok(mut stack_buf) = Sys::Buffer::alloc<U62>(256, 0) else {
         return ""
     }
-    defer Sys::Buf::free(stack_buf)
-    let Ok(mut fits_buf) = Sys::Buf::alloc<U62>(256, 0) else {
+    defer Sys::Buffer::free(stack_buf)
+    let Ok(mut fits_buf) = Sys::Buffer::alloc<U62>(256, 0) else {
         return ""
     }
-    defer Sys::Buf::free(fits_buf)
-    let Ok(mut suffix_buf) = Sys::Buf::alloc<U62>(32, 0) else {
+    defer Sys::Buffer::free(fits_buf)
+    let Ok(mut suffix_buf) = Sys::Buffer::alloc<U62>(32, 0) else {
         return ""
     }
-    defer Sys::Buf::free(suffix_buf)
+    defer Sys::Buffer::free(suffix_buf)
 
     let init_sp = buf_push_u62(mut stack_buf, 0, pack_cmd(0, MODE_BREAK, root._))
     let mut st = RenderState.{
@@ -464,7 +464,7 @@ where
     mut fn emit_raw_text(s: str) &up(mut st) -> () {
         flush_pending()
         Array::push(mut st.chunks, s)
-        match String::split_last_once(s, "\n") {
+        match String::last_split_once(s, "\n") {
             Some(_, tail) -> st.col = len(tail)
             None -> st.col += len(s)
         }

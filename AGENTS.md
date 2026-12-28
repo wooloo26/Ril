@@ -18,18 +18,17 @@ Ril is a statically typed, expression-oriented language with static access modes
 
 ## Repository structure
 
-- `doc/` — [`doc/PARADIGMS.md`](doc/PARADIGMS.md) (concise Ril guide, Rust contrasts, core cheat sheet, state paradigms, and stdlib map), [`doc/SPEC.md`](doc/SPEC.md) (canonical language specification, targets/manifest, and 171-code diagnostic summary), and `doc/doc_check.toml`.
-- `std/` — embedded standard library (37 modules in a strict acyclic DAG, plus `std/tests/`):
-  - **Layer 0 (zero imports)**: `prim`, `ctl`, `eff`, `panic`, `platform`.
-  - **Prelude-reexported (12 modules → `prelude`)**: `prim`, `ctl`, `meta`, `array`, `bytes`, `map`, `math`, `numeric`, `options`, `results`, `set`, `string` (`prelude` also defines `clone`).
-  - **Opt-in effect aliases, systems & concurrency**: `eff`, `ffi`, `sys`, `par`, `sync`, `conc`, `aio`.
-  - **Opt-in host/capability modules**: `io`, `time`, `env`, `path`, `fs`, `net`, `process`, `os`.
-  - **Opt-in pure libraries & testing**: `cli`, `crypto`, `diff`, `json`, `toml`, `regex`, `testing`.
+- `doc/` — [`doc/PARADIGMS.md`](doc/PARADIGMS.md) (concise Ril guide, Rust contrasts, core cheat sheet, state paradigms, and stdlib map), [`doc/SPEC.md`](doc/SPEC.md) (canonical language specification, targets/manifest, and 171-code diagnostic summary), [`doc/STD_GUIDELINES.md`](doc/STD_GUIDELINES.md) (normative standard-library design rules), and `doc/doc_check.toml`.
+- `std/` — embedded standard library (33 modules in a strict acyclic DAG, plus `std/tests/`):
+  - **Layer 0 (zero imports)**: `core`, `ctl`, `platform`.
+  - **Prelude-reexported (13 modules → `prelude`)**: `core`, `ctl`, `meta`, `array`, `bytes`, `float`, `int`, `map`, `math`, `option`, `result`, `set`, `string` (`prelude` also defines `clone`).
+  - **Opt-in low-level, systems & concurrency**: `bits`, `endian`, `ffi`, `sys`, `parallel`, `sync`, `task`, `async_io`.
+  - **Opt-in host/capability modules & testing**: `io`, `time`, `env`, `path`, `fs`, `net`, `process`, `random`, `os`, `test`.
 - `crates/` — 21 workspace crates in pipeline order:
   - Core compiler: `lang-source` → `lang-abi` → `lang-std-embed` → `lang-syntax` → `lang-hir` → `lang-solver` → `lang-ty` → `lang-access` → `lang-mir`.
   - Backends & runtimes: `lang-cgen-native` (Cranelift), `lang-cgen-c` (C11), `lang-cgen-js` (ESM + `npm/`), `lang-cgen-py` (Python 3), `lang-rt-core` (`no_std` zero-GC runtime + `runtime/lang-rt-core-static`), `lang-rt` (Immix GC + `corosensei` + `runtime/lang-rt-static`).
   - Tooling & harness: `lang-session`, `lang-lint`, `lang-driver`, `lang-lsp` (+ `editors/vscode/`), `lang-cli` (`ril`), `lang-test`.
-- `compiler/` (self-hosted Ril frontend), `tests/` (`.ril` suites), `examples/` (`hello`, `json_meta`, `dag_check`), `formal/` (Lean 4 proofs & oracle), `tools/` (`commit_msg`, `doc_check`, `spec_audit`, `formal_check`, `bench`), `fuzz/` (7 libFuzzer targets), `benches/`, `ril.toml`, `justfile`, `prek.toml`.
+- `compiler/` (self-hosted Ril frontend), `packages/` (`cli`, `json`), `tests/` (`.ril` suites), `examples/` (`hello`, `json_meta`, `dag_check`), `formal/` (Lean 4 proofs & oracle), `tools/` (`commit_msg`, `doc_check`, `spec_audit`, `formal_check`, `bench`), `fuzz/` (7 libFuzzer targets), `benches/`, `ril.toml`, `justfile`, `prek.toml`.
 
 ## Ril is not Rust
 

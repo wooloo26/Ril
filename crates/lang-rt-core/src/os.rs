@@ -250,6 +250,15 @@ mod imp {
         }
     }
 
+    pub(crate) fn write_stdout_all(mut data: &[u8]) {
+        while !data.is_empty() {
+            match write_fd(1, data) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => data = &data[n..],
+            }
+        }
+    }
+
     pub(crate) fn write_stderr_all(mut data: &[u8]) {
         while !data.is_empty() {
             match write_fd(2, data) {
@@ -412,8 +421,16 @@ mod imp {
         res.map_err(|e| e.raw_os_error().unwrap_or(5))
     }
 
+    pub(crate) fn write_stdout_all(data: &[u8]) {
+        let mut out = std::io::stdout();
+        let _ = out.write_all(data);
+        let _ = out.flush();
+    }
+
     pub(crate) fn write_stderr_all(data: &[u8]) {
-        let _ = std::io::stderr().write_all(data);
+        let mut err = std::io::stderr();
+        let _ = err.write_all(data);
+        let _ = err.flush();
     }
 
     pub(crate) fn monotonic_now_ns() -> u128 {
@@ -599,7 +616,7 @@ pub(crate) use imp::{
     OsCondvar, OsMutex, alloc, available_parallelism, current_thread_id, dealloc, last_os_error,
     math_atan2, math_cos, math_exp, math_ln, math_pow, math_round, math_sin, math_tan,
     monotonic_now_ns, os_exit, read_fd, realloc_mem, sleep_ms, spawn_detached, write_fd,
-    write_stderr_all,
+    write_stderr_all, write_stdout_all,
 };
 
 /// Zero-allocation in-place O(n log n) heapsort for `#![no_std]` array sorting.

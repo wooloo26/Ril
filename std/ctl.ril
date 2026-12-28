@@ -1,25 +1,19 @@
--- Standard Ctl module: linear one-shot delimited continuation handle (`Ctl<fn(...) -> ...>`)
--- and symmetric consumption primitives (`Ctl::resume`, `Ctl::unwind`).
--- Layer 1 of the standard library DAG (imports only `std/prim`; re-exported in `std/prelude`).
+-- Linear one-shot delimited continuations (`Ctl<F>`) and consumption primitives.
 
-use std/prim::(ConsumeOnly, ThreadPinned)
+use std/core::(ConsumeOnly, ThreadPinned)
 
--- Static type check accepting zero- or single-parameter plain-mode function types
--- (`fn() @& -> R` or `fn(V) @& -> R`) eligible for `Ctl<F>`.
-pub type Sig = \F -> match <F> {
+-- Accepts zero- or single-parameter plain-mode function types eligible for `Ctl<F>`.
+pub type Signature = \F -> match <F> {
     <fn() @& -> _> | <fn(_) @& -> _> -> true
     _ -> false
 }
 
--- Must-consume linear handle for a one-shot delimited continuation captured by `with @ctl`.
--- Consumed by `Ctl::resume` (to resume the suspended computation) or `Ctl::unwind`
--- (to unwind its suspended frames and run armed `defer` cleanups in LIFO order).
+-- Must-consume one-shot delimited continuation captured by `with @ctl`.
+-- Consume with `Ctl::resume` or `Ctl::unwind`.
 meta(ThreadPinned, ConsumeOnly)
-pub linear type(sub) Ctl<F |> Sig>(F)
+pub linear type(sub) Ctl<F |> Signature>(F)
 
--- Resumes a one-shot delimited continuation `k` with the operation's return value
--- (`Ctl::resume(k)` when resuming a `()` operation, or `Ctl::resume(k, value)` otherwise),
--- consuming `k` and statically disarming any armed `defer(k) Ctl::unwind(k)`.
+-- Resumes continuation `k` with `value`, disarming any armed `defer(k) Ctl::unwind(k)`.
 --
 -- ```ril
 -- eff Ask { fn ask() @ctl -> int }
@@ -30,8 +24,7 @@ pub linear type(sub) Ctl<F |> Sig>(F)
 -- ```
 pub fn resume<F, V, R>(k: Ctl<F>, value: V) -> R
 
--- Synchronously discards a one-shot delimited continuation `k` by unwinding its suspended
--- frames and running their registered `defer` cleanups in LIFO order, consuming `k`.
+-- Unwinds continuation `k` and runs its suspended `defer` cleanups in LIFO order.
 --
 -- ```ril
 -- eff Pause { fn pause() @ctl -> () }

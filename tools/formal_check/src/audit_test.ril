@@ -3,10 +3,10 @@
 use std/fs
 use std/io
 use std/process
-use std/testing::(Test, contains, eq, err, ok)
+use std/test::(Case, assert_contains, assert_eq, expect_err, expect_ok)
 use pkg/audit
 
-meta(Test)
+meta(Case)
 fn extracts_audited_modules_and_verifies_imports() -> () {
     let output = String::join(
         [
@@ -18,16 +18,16 @@ fn extracts_audited_modules_and_verifies_imports() -> () {
         "\n",
     )
     let mods = Audit::extract_audited_modules(output)
-    eq(in("AccessModel", mods), true)
-    eq(in("AccessModel.Core", mods), true)
-    eq(in("Audit", mods), true)
+    assert_eq(in("AccessModel", mods), true)
+    assert_eq(in("AccessModel.Core", mods), true)
+    assert_eq(in("Audit", mods), true)
 
     let files_ok: [str: bytes] = ["/formal/AccessModel/Core.lean": bytes"def x := 0"]
     let res_ok = {
         with Fs::FileSystem = Fs::memory_fs(files_ok)
         Audit::verify_imports(output, "/formal")
     }
-    let () = ok(res_ok)
+    let () = expect_ok(res_ok)
 
     let files_missing: [str: bytes] = [
         "/formal/AccessModel/Core.lean": bytes"def x := 0",
@@ -37,10 +37,10 @@ fn extracts_audited_modules_and_verifies_imports() -> () {
         with Fs::FileSystem = Fs::memory_fs(files_missing)
         Audit::verify_imports(output, "/formal")
     }
-    contains(err(res_bad), "AccessModel.Orphan")
+    assert_contains(expect_err(res_bad), "AccessModel.Orphan")
 }
 
-meta(Test)
+meta(Case)
 fn run_all_executes_full_audit_pipeline_with_fakes() -> () {
     let init_files: [str: bytes] = ["/formal/AccessModel/Core.lean": bytes"def x := 0"]
     let mut cap = Io::capture(bytes"")
@@ -53,9 +53,9 @@ fn run_all_executes_full_audit_pipeline_with_fakes() -> () {
         Audit::run_all("/formal", "/tmp/scratch")
     }
     let captured = cap.finish()
-    let () = ok(res)
-    contains(captured.stdout, "PASS audit rejects declaration after source-local audit")
-    contains(captured.stdout, "PASS audit rejects unaudited source module")
+    let () = expect_ok(res)
+    assert_contains(captured.stdout, "PASS audit rejects declaration after source-local audit")
+    assert_contains(captured.stdout, "PASS audit rejects unaudited source module")
 where
     fn fake_lake(cmd: Process::Command) -> !<Process::Output, str> {
         let arg_line = String::join(cmd.args, " ")

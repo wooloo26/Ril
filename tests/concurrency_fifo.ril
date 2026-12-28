@@ -2,7 +2,7 @@
 -- @default_stage run
 
 -- @prelude
-use std/testing::assert
+use std/test::assert
 
 -- @case fifo_scheduler_runs_spawned_tasks_in_deterministic_order run-pass backend=both
 -- @expect-stdout a1
@@ -43,7 +43,8 @@ fn run_fifo(entry: fn() @Scheduler @Io::Console -> ()) @Io::Console -> () {
     let mut ready: []TaskItem = [TaskItem::Fresh(entry)]
     defer {
         recur {
-            if let Some(item) = Array::pop_front(mut ready) {
+            if len(ref ready) > 0 {
+                let item = Array::remove(mut ready, 0)
                 match item {
                     TaskItem::Cont(k) -> Ctl::unwind(k)
                     TaskItem::Fresh(_) -> ()
@@ -53,7 +54,8 @@ fn run_fifo(entry: fn() @Scheduler @Io::Console -> ()) @Io::Console -> () {
         }
     }
     recur @diverge {
-        if let Some(item) = Array::pop_front(mut ready) {
+        if len(ref ready) > 0 {
+            let item = Array::remove(mut ready, 0)
             let outcome = match item {
                 TaskItem::Fresh(f) -> step_fresh(f)
                 TaskItem::Cont(k) -> Ctl::resume(k)
@@ -190,7 +192,6 @@ fn main() @io -> () {
 -- @expect-stdout p-caught
 -- @expect-stdout a2:a1
 use std/io
-use std/panic
 eff Abort {
     fn stop() @ctl -> never
 }

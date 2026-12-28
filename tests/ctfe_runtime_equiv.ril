@@ -2,7 +2,7 @@
 -- @default_stage run
 
 -- @prelude
-use std/testing::assert
+use std/test::assert
 
 -- @case ctfe_runtime_int_arithmetic_and_bigint run-pass backend=both
 meta fn calc_arith_m(a: int, b: int) -> int {

@@ -1,0 +1,218 @@
+-- IEEE-754 floating-point representation, rounding, ordering, conversions, parsing, and formatting.
+
+pub use std/core::Float
+use std/core::(
+    Finite,
+    IffFinite,
+    IffNaN,
+    Implies,
+    NonNaN,
+    None,
+    Ordering,
+    Some,
+    U32,
+    U64,
+    len,
+)
+use std/int
+
+-- Postcondition asserting finiteness is preserved.
+pub type FinitePreserving = \res: Float, x: Float -> Implies<Finite<x>, Finite<res>>
+
+-- Postcondition asserting non-negative result for non-NaN input and preserved finiteness.
+pub type AbsPost = \res: Float, x: Float ->
+    Implies<NonNaN<x>, (NonNaN<res> && res >= 0.0)> && Implies<Finite<x>, Finite<res>>
+
+-- Postcondition asserting finiteness is preserved across two inputs.
+pub type MinMaxPost = \res: Float, a: Float, b: Float ->
+    Implies<(Finite<a> && Finite<b>), Finite<res>>
+
+-- Postcondition asserting clamped result stays in `[lo, hi]` for non-NaN ordered bounds.
+pub type ClampPost = \res: F, x: F, lo: F, hi: F, F: Float ->
+    Implies<(NonNaN<x> && NonNaN<lo> && NonNaN<hi> && lo <= hi), (lo <= res && res <= hi)>
+
+-- IEEE-754 quiet `NaN` in `f64`.
+pub meta let NAN: f64 = 0.0 / 0.0
+
+-- IEEE-754 positive infinity in `f64`.
+pub meta let INFINITY: f64 = 1.0 / 0.0
+
+-- IEEE-754 negative infinity in `f64`.
+pub meta let NEG_INFINITY: f64 = -1.0 / 0.0
+
+-- Machine epsilon for `f32` (`2^-23`).
+pub meta let EPSILON_F32: f32 = from_bits_u32(0x34000000)
+
+-- Machine epsilon for `f64` (`2^-52`).
+pub meta let EPSILON_F64: f64 = from_bits_u64(0x3CB0000000000000)
+
+-- Losslessly widens `f32` to `f64`.
+pub fn to_f64(x: f32) -> f64
+
+-- Rounds `f64` to `f32` using round-to-nearest-even.
+pub fn to_f32(x: f64) -> f32
+
+-- Converts an `f64` value to floating-point precision `F` (`f32` or `f64`).
+pub fn from_f64<F: Float>(x: f64) -> F {
+    meta match <F> {
+        <f32> -> to_f32(x)
+        <f64> -> x
+    }
+}
+
+-- Reinterprets the binary32 bit pattern of `x` as `U32`.
+pub fn to_bits_u32(x: f32) -> U32
+
+-- Reinterprets a raw 32-bit IEEE-754 pattern as `f32`.
+pub fn from_bits_u32(bits: U32) -> f32
+
+-- Reinterprets the binary64 bit pattern of `x` as `U64`.
+pub fn to_bits_u64(x: f64) -> U64
+
+-- Reinterprets a raw 64-bit IEEE-754 pattern as `f64`.
+pub fn from_bits_u64(bits: U64) -> f64
+
+-- Largest integer value less than or equal to `x`.
+pub fn floor<F: Float>(x: F) -> F |> FinitePreserving<x>
+
+-- Smallest integer value greater than or equal to `x`.
+pub fn ceil<F: Float>(x: F) -> F |> FinitePreserving<x>
+
+-- Nearest integer value to `x`, rounding ties away from zero.
+pub fn round<F: Float>(x: F) -> F |> FinitePreserving<x>
+
+-- Integer part of `x`, truncating toward zero.
+pub fn trunc<F: Float>(x: F) -> F |> FinitePreserving<x>
+
+-- Reports whether `x` is IEEE-754 `NaN`.
+pub fn is_nan<F: Float>(x: F) -> bool |> IffNaN<x> {
+    x != x
+}
+
+-- Reports whether `x` is `+inf` or `-inf`.
+pub fn is_infinite<F: Float>(x: F) -> bool {
+    x == x && (x - x) != 0.0
+}
+
+-- Reports whether `x` is neither `NaN` nor infinite.
+pub fn is_finite<F: Float>(x: F) -> bool |> IffFinite<x> {
+    (x - x) == 0.0
+}
+
+-- Total ordering with `NaN` sorting after all finite and infinite values (`NaN == NaN`).
+pub fn compare<F: Float>(a: F, b: F) -> Ordering {
+    match {
+        a < b || (a == a && !(b == b)) -> Ordering::Less
+        a > b || (b == b && !(a == a)) -> Ordering::Greater
+        _ -> Ordering::Equal
+    }
+}
+
+-- Returns the absolute value of `x`.
+pub fn abs<F: Float>(x: F) -> F |> AbsPost<x> {
+    if x < 0.0 { -x } else { x }
+}
+
+-- Returns the smaller of `a` and `b`.
+pub fn min<F: Float>(a: F, b: F) -> F |> MinMaxPost<a, b> {
+    if a < b { a } else { b }
+}
+
+-- Returns the larger of `a` and `b`.
+pub fn max<F: Float>(a: F, b: F) -> F |> MinMaxPost<a, b> {
+    if a > b { a } else { b }
+}
+
+-- Clamps `x` into `[lo, hi]`.
+pub fn clamp<F: Float>(x: F, lo: F, hi: F) -> F |> ClampPost<x, lo, hi> {
+    match {
+        x < lo -> lo
+        x > hi -> hi
+        _ -> x
+    }
+}
+
+fn parse_f64_raw(text: str) -> f64
+fn parse_f32_raw(text: str) -> f32
+
+-- Parses a finite decimal or scientific literal without surrounding whitespace.
+pub fn parse<F: Float>(text: str) -> ?(F |> Finite) {
+    meta match <F> {
+        <f32> -> {
+            let x = parse_f32_raw(text)
+            if is_finite(x) { Some(x) } else { None }
+        }
+        <f64> -> {
+            let x = parse_f64_raw(text)
+            if is_finite(x) { Some(x) } else { None }
+        }
+    }
+}
+
+-- Truncates finite `x` toward zero into `Some(int)`, returning `None` for `NaN` or `±inf`.
+pub fn to_int_truncating<F: Float>(x: F) @gc -> ?int
+
+-- Converts finite integer-valued `x` to `Some(int)`, returning `None` if non-finite or fractional.
+pub fn to_int_exact<F: Float>(x: F) @gc -> ?int {
+    if let Some(n) = to_int_truncating(x) {
+        if Int::to_float<F>(n) == x {
+            Some(n)
+        } else {
+            None
+        }
+    } else {
+        None
+    }
+}
+
+meta let LEADING_ZEROS: []str = [
+    "",
+    "0",
+    "00",
+    "000",
+    "0000",
+    "00000",
+    "000000",
+    "0000000",
+    "00000000",
+    "000000000",
+    "0000000000",
+    "00000000000",
+    "000000000000",
+]
+
+fn pad_leading_zeros(text: str, width: 0..=12) -> str {
+    let missing = width - len(text)
+    if in(missing, 1..=12) {
+        "{LEADING_ZEROS[missing]}{text}"
+    } else {
+        text
+    }
+}
+
+-- Formats finite `value` with exactly `decimals` digits after the decimal point.
+pub fn format_fixed<F: Float>(value: F |> Finite, decimals: 0..=12) @gc -> str {
+    let v64: f64 = meta match <F> {
+        <f32> -> to_f64(value)
+        <f64> -> value
+    }
+    let scale = Int::pow(10, decimals)
+    if scale <= 0 {
+        return "0"
+    }
+    let scaled_f = round(v64 * Int::to_float<f64>(scale))
+    let scaled = to_int_truncating(scaled_f) ?? 0
+    let neg = scaled < 0
+    let abs_scaled = Int::abs(scaled)
+    let whole = abs_scaled / scale
+    if decimals == 0 {
+        return if neg { "-{whole}" } else { "{whole}" }
+    }
+    let frac = abs_scaled % scale
+    let frac_str = pad_leading_zeros("{frac}", decimals)
+    if neg {
+        "-{whole}.{frac_str}"
+    } else {
+        "{whole}.{frac_str}"
+    }
+}

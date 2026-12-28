@@ -109,7 +109,6 @@ pub enum Intrinsic {
     NumericF64ToBits,
     NumericF64FromBits,
     NumericTrunc,
-    NumericParseFloat,
     NumericParseIntRadix,
     NumericFormatIntRadix,
     MathFloor,
@@ -142,15 +141,12 @@ pub enum Intrinsic {
     SetRawPopEntry,
     SetToArray,
     StringRepr,
-    StringConcatMany,
     StringAt,
     StringEncodeUtf8,
     StringDecodeUtf8,
     StringStartsWith,
     StringEndsWith,
     StringContains,
-    StringIndexOf,
-    StringLastIndexOf,
     StringTrim,
     StringTrimStart,
     StringTrimEnd,
@@ -164,7 +160,6 @@ pub enum Intrinsic {
     StringFromScalars,
     BytesFromArray,
     BytesConcatAll,
-    BytesSliceUtf8,
     BytesToHex,
     BytesFromHex,
     ReflectTupleLen,
@@ -231,7 +226,6 @@ pub enum Intrinsic {
     SysExit,
     NetDnsResolve,
     NetTcpConnect,
-    NetTcpListen,
     NetTcpAccept,
     NetTcpRead,
     NetTcpWrite,
@@ -346,6 +340,13 @@ pub enum Intrinsic {
     AioWait,
     AioFinish,
     AioCancel,
+    PlatformTargetIsLittleEndian,
+    PlatformTargetPointerWidth,
+    ArrayTruncate,
+    StringIndexOfRaw,
+    StringLastIndexOfRaw,
+    FloatParseF64Raw,
+    FloatParseF32Raw,
 }
 
 impl Intrinsic {
@@ -359,11 +360,12 @@ impl Intrinsic {
             | FsRename | FsMakeTempDir | FsReadLink | FsSymlink | FsSync | FsSetMode | ProcRun
             | ProcExit | ProcSpawn | ProcWait | ProcTryWait | ProcKill | ProcExec
             | ProcSignalEnter | ProcSignalWait | ProcSignalExit | NetDnsResolve | NetTcpConnect
-            | NetTcpListen | NetTcpListenOpts | NetTcpSetOptions | NetTcpAccept | NetTcpRead
-            | NetTcpWrite | NetTcpClose | NetTcpListenerClose | NetTcpLocalAddr | NetUdpBind
-            | NetUdpSendTo | NetUdpRecvFrom | NetUdpClose | NetUdpLocalAddr | NetUnixConnect
-            | NetUnixListen | NetUnixAccept | NetUnixRead | NetUnixWrite | NetUnixClose
-            | NetUnixListenerClose => TargetCapability::OsHost,
+            | NetTcpListenOpts | NetTcpSetOptions | NetTcpAccept | NetTcpRead | NetTcpWrite
+            | NetTcpClose | NetTcpListenerClose | NetTcpLocalAddr | NetUdpBind | NetUdpSendTo
+            | NetUdpRecvFrom | NetUdpClose | NetUdpLocalAddr | NetUnixConnect | NetUnixListen
+            | NetUnixAccept | NetUnixRead | NetUnixWrite | NetUnixClose | NetUnixListenerClose => {
+                TargetCapability::OsHost
+            }
             TimeSleepMs => TargetCapability::SyncSleep,
             SysBufFree | SysBufGet | SysBufSet | SysBufFill | SysBufCopyFrom | SysBufCopyWithin
             | SysBufEqual | SysBufResize | SysWriteBuf | SysReadBuf | SysFdOpen | SysFdClose
@@ -401,7 +403,6 @@ pub enum StdType {
     MetaOwns,
     PlatformTargets,
     PanicReport,
-    PanicError,
     Len,
     Pre,
     IsTag,
@@ -1290,23 +1291,46 @@ impl Program {
             ));
         }
         if let Some(&existing) = self.scope(scope).names.get(&name.value) {
+            let is_pun_type = |def: DefinitionId| {
+                matches!(
+                    self.definition(def).kind,
+                    DefinitionKind::Type | DefinitionKind::Primitive(_) | DefinitionKind::Sum(_)
+                )
+            };
+            let scope_exposes_def = |ns: ScopeId, def: DefinitionId| {
+                self.definition(def).scope == ns
+                    || self.scope(ns).names.get(&name.value).is_some_and(|e| {
+                        matches!(
+                            e.target,
+                            Target::Def(id) | Target::TypeAndModule(id, _) if id == def
+                        )
+                    })
+            };
             let merged = match (existing.target, entry.target) {
                 (Target::Module(module), Target::Def(def))
                 | (Target::Def(def), Target::Module(module))
-                    if (self.definition(def).scope == module
-                        || self.scope(module).names.get(&name.value).is_some_and(|e| {
-                            matches!(
-                                e.target,
-                                Target::Def(id) | Target::TypeAndModule(id, _) if id == def
-                            )
-                        }))
-                        && matches!(
-                            self.definition(def).kind,
-                            DefinitionKind::Type | DefinitionKind::Primitive(_)
-                        ) =>
+                    if scope_exposes_def(module, def) && is_pun_type(def) =>
                 {
                     Some(Entry {
                         target: Target::TypeAndModule(def, module),
+                        visibility: existing.visibility.max(entry.visibility),
+                    })
+                }
+                (Target::Def(a), Target::Def(b)) => {
+                    let pair = match (self.definition(a).kind, self.definition(b).kind) {
+                        (DefinitionKind::Namespace(sub_scope), _) if is_pun_type(b) => {
+                            Some((b, sub_scope))
+                        }
+                        (_, DefinitionKind::Namespace(sub_scope)) if is_pun_type(a) => {
+                            Some((a, sub_scope))
+                        }
+                        _ => None,
+                    };
+                    pair.filter(|&(def, sub_scope)| {
+                        self.definition(def).scope == scope || scope_exposes_def(sub_scope, def)
+                    })
+                    .map(|(def, sub_scope)| Entry {
+                        target: Target::TypeAndModule(def, sub_scope),
                         visibility: existing.visibility.max(entry.visibility),
                     })
                 }
@@ -1617,13 +1641,13 @@ impl Program {
         ))
     }
 
-    /// Returns `true` if `file` is the embedded or overlaid `std/testing.ril` module.
+    /// Returns `true` if `file` is the embedded or overlaid `std/test.ril` module.
     pub fn is_testing_stdlib_file(&self, file: FileId) -> bool {
         self.is_stdlib_file(file)
-            && self.file(file).path.file_name().and_then(|n| n.to_str()) == Some("testing.ril")
+            && self.file(file).path.file_name().and_then(|n| n.to_str()) == Some("test.ril")
     }
 
-    /// Returns `true` if `stmt` carries a `meta(...)` attribute resolving to `Testing::Test`.
+    /// Returns `true` if `stmt` carries a `meta(...)` attribute resolving to `Test::Case`.
     pub fn stmt_has_test_attr(&self, file: FileId, stmt: &lang_syntax::syntax::Stmt) -> bool {
         let ast = &self.file(file).ast;
         stmt.attrs.iter().any(|&attr_id| {
@@ -1635,7 +1659,7 @@ impl Program {
                 return false;
             };
             let def = self.definition(def_id);
-            def.name.value == "Test" && self.is_testing_stdlib_file(def.name.span.file)
+            def.name.value == "Case" && self.is_testing_stdlib_file(def.name.span.file)
         })
     }
 }

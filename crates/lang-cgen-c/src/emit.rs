@@ -81,6 +81,7 @@ fn runtime_op_c_name(op: RuntimeOp) -> Result<&'static str, Diagnostic> {
         RuntimeOp::Raw64ArraySet => "ril_raw64_array_set",
         RuntimeOp::Raw64ArraySetProved => "ril_raw64_array_set_proved",
         RuntimeOp::ArraySwap => "ril_array_swap",
+        RuntimeOp::ArrayTruncate => "ril_array_truncate",
         RuntimeOp::ArrayReverse => "ril_array_reverse",
         RuntimeOp::ArraySort => "ril_array_sort",
         RuntimeOp::RecordGet => "ril_record_get",
@@ -174,6 +175,16 @@ fn runtime_op_c_name(op: RuntimeOp) -> Result<&'static str, Diagnostic> {
         RuntimeOp::AioWait => "ril_aio_wait",
         RuntimeOp::AioFinish => "ril_aio_finish",
         RuntimeOp::AioCancel => "ril_aio_cancel",
+        RuntimeOp::Print => "ril_print",
+        RuntimeOp::Eprint => "ril_eprint",
+        RuntimeOp::StrStartsWith => "ril_str_starts_with",
+        RuntimeOp::StrEndsWith => "ril_str_ends_with",
+        RuntimeOp::StrContains => "ril_str_contains",
+        RuntimeOp::StrAt => "ril_str_at",
+        RuntimeOp::StrIndexOfRaw => "ril_str_index_of_raw",
+        RuntimeOp::StrLastIndexOfRaw => "ril_str_last_index_of_raw",
+        RuntimeOp::ParseF64Raw => "ril_parse_f64_raw",
+        RuntimeOp::ParseF32Raw => "ril_parse_f32_raw",
         RuntimeOp::F64RemRaw => "ril_f64_rem_raw",
         RuntimeOp::F32RemRaw => "ril_f32_rem_raw",
         RuntimeOp::ToF32Raw => "ril_to_f32_raw",
@@ -252,7 +263,7 @@ fn runtime_op_c_name(op: RuntimeOp) -> Result<&'static str, Diagnostic> {
     })
 }
 
-fn emit_bytes_array(out: &mut String, name: &str, bytes: &[u8]) {
+fn emit_bytes_array(out: &mut String, name: &str, bytes: &[u8], is_str: bool) {
     let _ = write!(out, "static const uint8_t {name}_data[] = {{");
     if bytes.is_empty() {
         out.push('0');
@@ -265,9 +276,17 @@ fn emit_bytes_array(out: &mut String, name: &str, bytes: &[u8]) {
         }
     }
     let _ = writeln!(out, "}};");
+    let (kind, aux) = if is_str {
+        let sc = std::str::from_utf8(bytes).map_or(0u32, |s| {
+            u32::try_from(s.chars().count()).unwrap_or(u32::MAX)
+        });
+        ("RIL_KIND_STATIC_STR", sc)
+    } else {
+        ("RIL_KIND_STATIC_BYTES", 0u32)
+    };
     let _ = writeln!(
         out,
-        "static const RilStaticBytes {name} = {{ {{ NULL, RIL_KIND_STATIC_BYTES, RIL_FLAG_UNMANAGED, 0u, 0u }}, {name}_data, {}u }};",
+        "static const RilStaticBytes {name} = {{ {{ NULL, {kind}, RIL_FLAG_UNMANAGED, 0u, {aux}u }}, {name}_data, {}u }};",
         bytes.len()
     );
 }
@@ -647,11 +666,8 @@ pub(crate) fn emit_program(
 
     // Collect static byte/text literals referenced by reachable functions.
     let mut inline_blobs: BTreeMap<(usize, usize, usize), String> = BTreeMap::new();
+    let mut rodata_used_as_text: BTreeSet<usize> = BTreeSet::new();
     let mut blob_idx = 0usize;
-    for (idx, blob) in program.rodata.iter().enumerate() {
-        let name = format!("ril_rodata_{idx}");
-        emit_bytes_array(&mut out, &name, &blob.bytes);
-    }
     for (fid, func) in program.functions.iter().enumerate() {
         if !reachable.get(fid).copied().unwrap_or(false) {
             continue;
@@ -661,13 +677,39 @@ pub(crate) fn emit_program(
                 continue;
             };
             for (iidx, (_, inst)) in block.instructions.iter().enumerate() {
-                if let Instruction::Text(bytes) | Instruction::Bytes(bytes) = inst {
-                    let name = format!("ril_lit_{blob_idx}");
-                    blob_idx += 1;
-                    emit_bytes_array(&mut out, &name, bytes);
-                    inline_blobs.insert((fid, bid.0, iidx), name);
+                match inst {
+                    Instruction::StaticText(idx) => {
+                        rodata_used_as_text.insert(*idx);
+                    }
+                    Instruction::Text(bytes) => {
+                        let name = format!("ril_lit_{blob_idx}");
+                        blob_idx += 1;
+                        emit_bytes_array(&mut out, &name, bytes, true);
+                        inline_blobs.insert((fid, bid.0, iidx), name);
+                    }
+                    Instruction::Bytes(bytes) => {
+                        let name = format!("ril_lit_{blob_idx}");
+                        blob_idx += 1;
+                        emit_bytes_array(&mut out, &name, bytes, false);
+                        inline_blobs.insert((fid, bid.0, iidx), name);
+                    }
+                    _ => {}
                 }
             }
+        }
+    }
+    for (idx, blob) in program.rodata.iter().enumerate() {
+        let name = format!("ril_rodata_{idx}");
+        emit_bytes_array(&mut out, &name, &blob.bytes, false);
+        if rodata_used_as_text.contains(&idx) {
+            let sc = std::str::from_utf8(&blob.bytes).map_or(0u32, |s| {
+                u32::try_from(s.chars().count()).unwrap_or(u32::MAX)
+            });
+            let _ = writeln!(
+                out,
+                "static const RilStaticBytes ril_rodata_str_{idx} = {{ {{ NULL, RIL_KIND_STATIC_STR, RIL_FLAG_UNMANAGED, 0u, {sc}u }}, {name}_data, {}u }};",
+                blob.bytes.len()
+            );
         }
     }
     if !program.rodata.is_empty() || !inline_blobs.is_empty() {
@@ -1505,7 +1547,10 @@ fn emit_instruction(
             };
             assign(out, &format!("(uint64_t)(uintptr_t)stk_sret_{sid}"));
         }
-        Instruction::StaticText(idx) | Instruction::StaticBytes(idx) => {
+        Instruction::StaticText(idx) => {
+            assign(out, &format!("(uint64_t)(uintptr_t)&ril_rodata_str_{idx}"));
+        }
+        Instruction::StaticBytes(idx) => {
             assign(out, &format!("(uint64_t)(uintptr_t)&ril_rodata_{idx}"));
         }
         Instruction::Text(_) | Instruction::Bytes(_) => {

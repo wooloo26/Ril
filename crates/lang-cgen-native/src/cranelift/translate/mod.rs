@@ -1124,19 +1124,19 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                 self.handle(builder, "lrt_f64_literal", &[rt, bits])
             }
             Instruction::StaticText(blob_id) | Instruction::StaticBytes(blob_id) => {
-                let (id, byte_len) = self
+                let (id, byte_len, scalar_len) = self
                     .rodata_ids
                     .get(*blob_id)
                     .copied()
                     .ok_or_else(|| diagnostic(format!("invalid rodata blob id {blob_id}")))?;
-                if self.use_core_rt
-                    || (fn_strict_flat && matches!(instruction, Instruction::StaticBytes(_)))
-                {
-                    return self.emit_nogc_static_bytes(builder, id, byte_len);
+                let is_str = matches!(instruction, Instruction::StaticText(_));
+                if self.use_core_rt || fn_strict_flat {
+                    return self.emit_nogc_static_bytes(builder, id, byte_len, is_str, scalar_len);
                 }
-                let name = match instruction {
-                    Instruction::StaticText(_) => "lrt_static_string",
-                    _ => "lrt_static_bytes",
+                let name = if is_str {
+                    "lrt_static_string"
+                } else {
+                    "lrt_static_bytes"
                 };
                 let global = self.module.declare_data_in_func(id, builder.func);
                 let addr = builder.ins().symbol_value(types::I64, global);
@@ -1163,10 +1163,24 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                     self.data_pool.insert(data.clone(), id);
                     id
                 };
-                if (self.use_core_rt && !matches!(instruction, Instruction::Integer(_)))
-                    || (fn_strict_flat && matches!(instruction, Instruction::Bytes(_)))
+                let is_str = matches!(instruction, Instruction::Text(_));
+                if !matches!(instruction, Instruction::Integer(_))
+                    && (self.use_core_rt || fn_strict_flat)
                 {
-                    return self.emit_nogc_static_bytes(builder, id, data.len());
+                    let scalar_len = if is_str {
+                        core::str::from_utf8(data).map_or(0u32, |s| {
+                            u32::try_from(s.chars().count()).unwrap_or(u32::MAX)
+                        })
+                    } else {
+                        0
+                    };
+                    return self.emit_nogc_static_bytes(
+                        builder,
+                        id,
+                        data.len(),
+                        is_str,
+                        scalar_len,
+                    );
                 }
                 let name = match instruction {
                     Instruction::Integer(_) => "lrt_int_literal",
@@ -1186,6 +1200,8 @@ impl<M: Module> MirToClifTranslator<'_, M> {
         builder: &mut FunctionBuilder<'_>,
         data_id: cranelift_module::DataId,
         byte_len: usize,
+        is_str: bool,
+        scalar_len: u32,
     ) -> Result<Value> {
         let desc_id = self
             .module
@@ -1194,9 +1210,14 @@ impl<M: Module> MirToClifTranslator<'_, M> {
         let mut desc = DataDescription::new();
         desc.set_align(8);
         let mut buf = [0u8; 32];
-        // ObjHeader: next=0 (0..8), kind=KIND_STATIC_BYTES (8), flags=FLAG_UNMANAGED (9)
-        buf[8] = lang_abi::heap::KIND_STATIC_BYTES;
+        // ObjHeader: next=0 (0..8), kind (8), flags=FLAG_UNMANAGED (9), age=0 (10..12), aux (12..16)
+        buf[8] = if is_str {
+            lang_abi::heap::KIND_STATIC_STR
+        } else {
+            lang_abi::heap::KIND_STATIC_BYTES
+        };
         buf[9] = lang_abi::heap::FLAG_UNMANAGED;
+        buf[12..16].copy_from_slice(&scalar_len.to_ne_bytes());
         // len at offset 24..32
         buf[24..32].copy_from_slice(&(byte_len as u64).to_ne_bytes());
         desc.define(Box::new(buf));

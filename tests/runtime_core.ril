@@ -2,7 +2,7 @@
 -- @default_stage run
 
 -- @prelude
-use std/testing::assert
+use std/test::assert
 
 -- @case appended_callbacks_keep_their_positions_in_arrays_and_drafts run-pass backend=both
 type Cell = .{ var count: int }
@@ -839,10 +839,10 @@ fn main() -> () {
     assert((min << 62) >> 62 == min)
     assert(min >> 500 == -1 && max >> 500 == 0)
     assert(~min == max && (high | 3) ^ high == 3)
-    assert(Numeric::abs(min) == high && Numeric::min(min, max) == min && Numeric::max(min, max) == max)
-    assert(Numeric::clamp(high, min, max) == max)
-    assert(Numeric::to_float<f64>(max) == Numeric::to_float<f64>(high))
-    assert(Numeric::to_int_trunc(-3.5) == Some(-3))
+    assert(Int::abs(min) == high && Int::min(min, max) == min && Int::max(min, max) == max)
+    assert(Int::clamp(high, min, max) == max)
+    assert(Int::to_float<f64>(max) == Int::to_float<f64>(high))
+    assert(Float::to_int_truncating(-3.5) == Some(-3))
     let keys = [max: "small", high: "large"]
     assert(keys?[high - 1] == Some("small") && keys?[max + 1] == Some("large"))
     let values = clone([min, max, high])
@@ -1090,7 +1090,7 @@ type Role(str)
 meta(Role::("admin"))
 type Request(.{ email: str })
 fn main() -> () {
-    let roles = meta Meta::attrs(<Request>, <Role>)
+    let roles = meta Meta::attributes(<Request>, <Role>)
     assert(len(roles) == 1 && roles[0]._ == "admin")
 }
 
@@ -1320,7 +1320,7 @@ fn main() -> () {
 }
 
 -- @case freezing_the_selected_entry_graph_preserves_unrelated_aliases run-pass backend=both no-prelude
-use std/testing::assert
+use std/test::assert
 type Cell = .{ var count: int }
 type Holder = .{ var ^mut item: Cell }
 type Out { Frozen(Holder) }
@@ -1344,7 +1344,7 @@ fn main() -> () {
 }
 
 -- @case recursively_wrapping_a_complete_new_graph_preserves_snapshot_reception run-pass backend=both no-prelude
-use std/testing::assert
+use std/test::assert
 type Cell = .{ var count: int }
 type Node(.{ ^mut value: Cell, mut next: ?Node })
 type Out { Frozen(Node) }
@@ -1365,7 +1365,7 @@ fn main() -> () {
 }
 
 -- @case returned_snapshot_callbacks_call_their_runtime_targets run-pass backend=both no-prelude
-use std/testing::assert
+use std/test::assert
 type Cell = .{ var count: int }
 type Shelf = .{ ^mut item: Cell }
 type Out { Frozen(Shelf) }
@@ -1618,7 +1618,7 @@ fn main() @io -> () {
     with Time::host()
     let t0 = Time::now_ms()
     Time::sleep_ms(1)
-    Time::sleep_s(0)
+    Time::sleep_ms(0)
     let dt = Time::elapsed_ms(t0)
     assert(t0 >= 0 && dt >= 0)
     let (val, took) = Time::measure_ms(\-> {
@@ -1670,92 +1670,92 @@ fn main() -> () {
 
 -- @case prelude_options_and_results_combinators run-pass backend=both
 fn parse_even(s: str) -> ?int {
-    Numeric::parse_int(s) |> Options::filter(\n -> n % 2 == 0)
+    Int::parse(s) |> Option::filter(\n -> n % 2 == 0)
 }
 
 fn main() -> () {
-    let mapped = Some(21) |> Options::map(\n -> n * 2)
+    let mapped = Some(21) |> Option::map(\n -> n * 2)
     assert(mapped == Some(42))
-    assert(None |> Options::map(\n: int -> n + 1) == None)
+    assert(None |> Option::map(\n: int -> n + 1) == None)
 
-    let chained = Some("10") |> Options::and_then(parse_even)
+    let chained = Some("10") |> Option::and_then(parse_even)
     assert(chained == Some(10))
-    assert(Some("11") |> Options::and_then(parse_even) == None)
+    assert(Some("11") |> Option::and_then(parse_even) == None)
 
-    let fallback = None |> Options::or_else(\-> Some(99))
+    let fallback = None |> Option::or_else(\-> Some(99))
     assert(fallback == Some(99))
-    assert((Some(7) |> Options::or_else(\-> Some(99))) == Some(7))
+    assert((Some(7) |> Option::or_else(\-> Some(99))) == Some(7))
 
     let nested: ??int = Some(Some(5))
-    assert(Options::flatten(nested) == Some(5))
+    assert(Option::flatten(nested) == Some(5))
     let nested_none: ??int = Some(None)
-    assert(Options::flatten(nested_none) == None)
+    assert(Option::flatten(nested_none) == None)
 
-    let r_lazy: !<int, str> = None |> Options::ok_or_else(\-> "computed")
+    let r_lazy: !<int, str> = None |> Option::to_result_else(\-> "computed")
     assert(r_lazy == Err("computed"))
-    let r_ok: !<int, str> = Some(10) |> Options::ok_or("missing")
-    let r_err: !<int, str> = None |> Options::ok_or("missing")
+    let r_ok: !<int, str> = Some(10) |> Option::to_result("missing")
+    let r_err: !<int, str> = None |> Option::to_result("missing")
     assert(r_ok == Ok(10) && r_err == Err("missing"))
 
-    let r1: !<int, str> = r_ok |> Results::map(\n -> n + 5) |> Results::and_then(\n -> Ok(n * 2))
+    let r1: !<int, str> = r_ok |> Result::map(\n -> n + 5) |> Result::and_then(\n -> Ok(n * 2))
     assert(r1 == Ok(30))
-    let r2: !<int, int> = r_err |> Results::map_err(\e -> len(e))
+    let r2: !<int, int> = r_err |> Result::map_error(\e -> len(e))
     assert(r2 == Err(7))
-    let r3: !<int, str> = r_err |> Results::or_else(\_ -> Ok(123))
+    let r3: !<int, str> = r_err |> Result::or_else(\_ -> Ok(123))
     assert(r3 == Ok(123))
-    assert(Results::ok(r1) == Some(30))
-    assert(Results::ok(r2) == None)
+    assert(Result::to_option(r1) == Some(30))
+    assert(Result::to_option(r2) == None)
 
     let good_list: []!<int, str> = [Ok(1), Ok(2), Ok(3)]
     let bad_list: []!<int, str> = [Ok(1), Err("first"), Err("second")]
-    assert(Results::collect(good_list) == Ok([1, 2, 3]))
-    assert(Results::collect(bad_list) == Err("first"))
+    assert(Result::collect(good_list) == Ok([1, 2, 3]))
+    assert(Result::collect(bad_list) == Err("first"))
     let u_err: !<(), str> = Err("ignored")
-    Results::ignore(u_err)
+    Result::ignore(u_err)
 }
 
 -- @case prelude_math_and_numeric_dual_phase run-pass backend=both
 fn main() -> () {
     -- Math in prelude without `use std/math`
-    assert(Math::floor(2.9) == 2.0 && Math::floor(-2.1) == -3.0)
-    assert(Math::ceil(2.1) == 3.0 && Math::trunc(-2.9) == -2.0)
-    assert(Math::round(2.5) == 3.0 && Math::round(-2.5) == -3.0)
+    assert(Float::floor(2.9) == 2.0 && Float::floor(-2.1) == -3.0)
+    assert(Float::ceil(2.1) == 3.0 && Float::trunc(-2.9) == -2.0)
+    assert(Float::round(2.5) == 3.0 && Float::round(-2.5) == -3.0)
     assert(Math::sqrt(9.0) == 3.0 && Math::pow(2.0, 10.0) == 1024.0)
-    assert(Math::abs(Math::exp(0.0) - 1.0) < 1e-12)
-    assert(Math::abs(Math::ln(Math::EULER) - 1.0) < 1e-12)
-    assert(Math::abs(Math::sin(0.0)) < 1e-12 && Math::abs(Math::cos(0.0) - 1.0) < 1e-12)
-    assert(Math::abs(Math::tan(0.0)) < 1e-12)
-    assert(Math::abs(Math::atan2(0.0, 1.0)) < 1e-12)
+    assert(Float::abs(Math::exp(0.0) - 1.0) < 1e-12)
+    assert(Float::abs(Math::ln(Math::E) - 1.0) < 1e-12)
+    assert(Float::abs(Math::sin(0.0)) < 1e-12 && Float::abs(Math::cos(0.0) - 1.0) < 1e-12)
+    assert(Float::abs(Math::tan(0.0)) < 1e-12)
+    assert(Float::abs(Math::atan2(0.0, 1.0)) < 1e-12)
 
     let nan = 0.0 / 0.0
     let inf = 1.0 / 0.0
-    assert(Math::is_nan(nan) && !Math::is_finite(nan) && !Math::is_infinite(nan))
-    assert(Math::is_infinite(inf) && !Math::is_finite(inf) && !Math::is_nan(inf))
-    assert(Math::is_finite(42.0) && !Math::is_nan(42.0) && !Math::is_infinite(42.0))
-    assert(Math::cmp(1.0, 2.0) == Ordering::Less)
-    assert(Math::cmp(1.0, nan) == Ordering::Less)
-    assert(Math::cmp(nan, 1.0) == Ordering::Greater)
-    assert(Math::cmp(nan, nan) == Ordering::Equal)
+    assert(Float::is_nan(nan) && !Float::is_finite(nan) && !Float::is_infinite(nan))
+    assert(Float::is_infinite(inf) && !Float::is_finite(inf) && !Float::is_nan(inf))
+    assert(Float::is_finite(42.0) && !Float::is_nan(42.0) && !Float::is_infinite(42.0))
+    assert(Float::compare(1.0, 2.0) == Ordering::Less)
+    assert(Float::compare(1.0, nan) == Ordering::Less)
+    assert(Float::compare(nan, 1.0) == Ordering::Greater)
+    assert(Float::compare(nan, nan) == Ordering::Equal)
 
-    -- Numeric parsing, pow, cmp, Euclidean div/rem
-    assert(Numeric::cmp(1, 2) == Ordering::Less && Numeric::cmp(2, 2) == Ordering::Equal)
-    assert(Numeric::parse_int("0") == Some(0))
-    assert(Numeric::parse_int("+42") == Some(42))
-    assert(Numeric::parse_int("-123456789012345678901234567890") == Some(-123456789012345678901234567890))
-    assert(Numeric::parse_int("") == None && Numeric::parse_int("-") == None && Numeric::parse_int(" 1") == None)
-    assert(Numeric::parse_float<f64>("3.5") == Some(3.5))
-    assert(Numeric::parse_float<f64>("-1.25e2") == Some(-125.0))
-    assert(Numeric::parse_float<f64>("NaN") == None && Numeric::parse_float<f64>("inf") == None && Numeric::parse_float<f64>(" 1.0") == None)
-    assert(Numeric::pow(2, 10) == 1024 && Numeric::pow(0, 0) == 1 && Numeric::pow(-3, 3) == -27)
-    assert(Numeric::div_euclid(-7, 3) == -3 && Numeric::rem_euclid(-7, 3) == 2)
-    assert(Numeric::div_euclid(-7, -3) == 3 && Numeric::rem_euclid(-7, -3) == 2)
-    assert(Numeric::div_euclid(7, -3) == -2 && Numeric::rem_euclid(7, -3) == 1)
+    -- Int parsing, pow, compare, Euclidean div/rem
+    assert(Int::compare(1, 2) == Ordering::Less && Int::compare(2, 2) == Ordering::Equal)
+    assert(Int::parse("0") == Some(0))
+    assert(Int::parse("+42") == Some(42))
+    assert(Int::parse("-123456789012345678901234567890") == Some(-123456789012345678901234567890))
+    assert(Int::parse("") == None && Int::parse("-") == None && Int::parse(" 1") == None)
+    assert(Float::parse<f64>("3.5") == Some(3.5))
+    assert(Float::parse<f64>("-1.25e2") == Some(-125.0))
+    assert(Float::parse<f64>("NaN") == None && Float::parse<f64>("inf") == None && Float::parse<f64>(" 1.0") == None)
+    assert(Int::pow(2, 10) == 1024 && Int::pow(0, 0) == 1 && Int::pow(-3, 3) == -27)
+    assert(Int::div_euclidean(-7, 3) == -3 && Int::rem_euclidean(-7, 3) == 2)
+    assert(Int::div_euclidean(-7, -3) == 3 && Int::rem_euclidean(-7, -3) == 2)
+    assert(Int::div_euclidean(7, -3) == -2 && Int::rem_euclidean(7, -3) == 1)
 
     -- Dual-phase `meta` evaluation of Math and Numeric primitives
     let static_ok = meta {
-        let a = Math::sqrt(16.0) == 4.0 && Math::floor(3.7) == 3.0
-        let b = Numeric::parse_int("-99") == Some(-99) && Numeric::parse_float<f64>("2.25") == Some(2.25)
-        let c = Numeric::pow(3, 4) == 81 && Numeric::rem_euclid(-7, 3) == 2
+        let a = Math::sqrt(16.0) == 4.0 && Float::floor(3.7) == 3.0
+        let b = Int::parse("-99") == Some(-99) && Float::parse<f64>("2.25") == Some(2.25)
+        let c = Int::pow(3, 4) == 81 && Int::rem_euclidean(-7, 3) == 2
         a && b && c
     }
     assert(static_ok)
@@ -1763,7 +1763,7 @@ fn main() -> () {
 
 -- @case prelude_string_and_bytes_helpers run-pass backend=both
 fn main() -> () {
-    assert(String::cmp("abc", "abd") == Ordering::Less)
+    assert(String::compare("abc", "abd") == Ordering::Less)
     assert(String::trim("  \t\r\nhello world\u{3000} ") == "hello world")
     assert(String::trim_start("  hi  ") == "hi  ")
     assert(String::trim_end("  hi  ") == "  hi")
@@ -1791,9 +1791,8 @@ fn main() -> () {
     let b1 = String::encode_utf8("ab")
     let b2 = String::encode_utf8("cd")
     let joined = Bytes::concat_all([b1, b2])
-    assert(Bytes::concat(b1, b2) == joined)
     assert(joined == String::encode_utf8("abcd"))
-    assert(Bytes::cmp(b1, b2) == Ordering::Less)
+    assert(Bytes::compare(b1, b2) == Ordering::Less)
     assert(Bytes::starts_with(joined, b1) && Bytes::ends_with(joined, b2))
     assert(Bytes::contains(joined, String::encode_utf8("bc")))
     assert(Bytes::index_of(joined, String::encode_utf8("bc")) == Some(1))
@@ -1810,7 +1809,7 @@ fn main() -> () {
     let nan = 0.0 / 0.0
     let mut floats = [3.0, nan, 1.0, 2.0]
     Array::sort(mut floats)
-    assert(floats[0] == 1.0 && floats[1] == 2.0 && floats[2] == 3.0 && Math::is_nan(floats[3]))
+    assert(floats[0] == 1.0 && floats[1] == 2.0 && floats[2] == 3.0 && Float::is_nan(floats[3]))
 
     let mut recs = [
         .{ k: 2, tag: "a" },
@@ -1818,7 +1817,7 @@ fn main() -> () {
         .{ k: 2, tag: "c" },
         .{ k: 1, tag: "d" },
     ]
-    Array::sort_by(mut recs, \x, y -> Numeric::cmp(x.k, y.k))
+    Array::sort_by(mut recs, \x, y -> Int::compare(x.k, y.k))
     -- Length preserved statically in DBM after sort_by + reverse
     assert(recs[0].tag == "b" && recs[1].tag == "d" && recs[2].tag == "a" && recs[3].tag == "c")
     Array::reverse(mut recs)
@@ -1826,11 +1825,11 @@ fn main() -> () {
 
     -- Binary search (DBM InBounds on Ok) & index_of (DBM InBounds on Some)
     let sorted = [10, 20, 30, 40, 50]
-    match Array::binary_search_by(sorted, \x -> Numeric::cmp(x, 30)) {
+    match Array::binary_search_by(sorted, \x -> Int::compare(x, 30)) {
         Ok(idx) -> assert(idx == 2 && sorted[idx] == 30)
         Err(_) -> panic("expected Ok")
     }
-    match Array::binary_search_by(sorted, \x -> Numeric::cmp(x, 25)) {
+    match Array::binary_search_by(sorted, \x -> Int::compare(x, 25)) {
         Ok(_) -> panic("expected Err")
         Err(pos) -> assert(pos == 2)
     }
@@ -1849,7 +1848,7 @@ fn main() -> () {
     Array::extend(mut dst, [2, 3])
     assert(dst == [1, 2, 3])
     assert(Array::flat_map([1, 2, 3], \n -> [n, n * 10]) == [1, 10, 2, 20, 3, 30])
-    assert(Array::filter_map(["1", "x", "3"], Numeric::parse_int) == [1, 3])
+    assert(Array::filter_map(["1", "x", "3"], \s -> Int::parse(s)) == [1, 3])
     assert(Array::zip([1, 2, 3], ["a", "b"]) == [(1, "a"), (2, "b")])
 
     -- Set algebra
@@ -1983,18 +1982,19 @@ fn main() -> () {
     -- Verify per-iteration LIFO defer ordering on every recur(...) jump:
     assert(recur_defer_lifo() == [0, 2, 1, 10, 12, 11, 20, 22, 21])
 
-    -- Verify Range::{each, each_inclusive, fold}, Array::{each, each_indexed, build}, Map::each:
-    assert(Range::fold(1, 6, 0, \acc, x -> acc + x) == 15)
+    -- Verify range recur, array comprehensions, Array::each_indexed, Map::each:
+    let range_sum = recur in(1..6) as x, 0 as acc { recur(acc + x) } else { acc }
+    assert(range_sum == 15)
 
     let mut visited: []int = []
-    Range::each(0, 4, \i -> Array::push(mut visited, i))
+    recur in(0..4) as i { Array::push(mut visited, i) }
     assert(visited == [0, 1, 2, 3])
 
     let mut inc: []int = []
-    Range::each_inclusive(1, 3, \i -> Array::push(mut inc, i))
+    recur in(1..=3) as i { Array::push(mut inc, i) }
     assert(inc == [1, 2, 3])
 
-    let squares = Array::build(4, \i -> i * i)
+    let squares = [in(0..4) as i -> i * i]
     assert(squares == [0, 1, 4, 9])
 
     var weighted = 0
@@ -2368,7 +2368,7 @@ where
 fn use_user_assert_and_math(x: int, a: f64, b: f64) -> int {
     require_true(x > 0)
     let q = 100 / x
-    let bonus = if Math::is_finite(a) && !Math::is_nan(b) {
+    let bonus = if Float::is_finite(a) && !Float::is_nan(b) {
         let _: f64 |> Finite = a
         let _: f64 |> NonNaN = b
         1
@@ -2765,17 +2765,33 @@ fn main() -> () {
 }
 
 -- @case via_readonly_fn_passed_as_callback_runtime run-pass
-use std/json
+type Val {
+    Null
+    Str(str)
+    Num(int)
+    Arr([]Val)
+}
+
+fn as_array(via v: Val) -> via(v) ?[]Val {
+    match via v {
+        Val::Arr(xs) -> Some(xs)
+        _ -> None
+    }
+}
+
+fn as_str(via v: Val) -> ?str {
+    match via v {
+        Val::Str(s) -> Some(s)
+        _ -> None
+    }
+}
 
 fn main() -> () {
-    let parsed = match Json::parse("[\"hi\", 42]") {
-        Ok(v) -> v
-        Err(_) -> Json::Null
-    }
-    let arr = Options::and_then(Some(parsed), Json::as_array)
+    let parsed = Val::Arr([Val::Str("hi"), Val::Num(42)])
+    let arr = Option::and_then(Some(parsed), as_array)
     let first = arr
-        |> Options::and_then(Array::first<Json::Value>)
-        |> Options::and_then(Json::as_str)
+        |> Option::and_then(Array::first<Val>)
+        |> Option::and_then(as_str)
     assert(first == Some("hi"))
     let lens = Array::map([[1, 2], [3, 4, 5]], len<[]int>)
     assert(lens == [2, 3])
@@ -3057,7 +3073,7 @@ type Shape {
 
 type Boxed = .{ x: int, y: int }
 
-fn read_opt_field<T |> Meta::RecordTarget>(opt: ?T, meta key: str |> Meta::KeyOf<T>) -> ?T.[key] {
+fn read_opt_field<T |> Meta::Record>(opt: ?T, meta key: str |> Meta::KeyOf<T>) -> ?T.[key] {
     opt?.[key]
 }
 
@@ -3262,7 +3278,7 @@ fn main() -> () {
 type Box = .{ var n: int }
 
 fn main() -> () {
-    let mut mapped = Some(10) |> Options::map(\n -> Box.{ var n })
+    let mut mapped = Some(10) |> Option::map(\n -> Box.{ var n })
     match mut mapped {
         Some(b) -> {
             b.n += 5
@@ -3270,7 +3286,7 @@ fn main() -> () {
         }
         None -> panic("expected Some")
     }
-    let mut filtered = Some(Box.{ var n: 20 }) |> Options::filter(\ref b -> b.n > 10)
+    let mut filtered = Some(Box.{ var n: 20 }) |> Option::filter(\ref b -> b.n > 10)
     match mut filtered {
         Some(b) -> {
             b.n += 1
@@ -3278,9 +3294,9 @@ fn main() -> () {
         }
         None -> panic("expected Some")
     }
-    assert((Some(42) |> Options::filter(\x -> x > 10)) == Some(42))
+    assert((Some(42) |> Option::filter(\x -> x > 10)) == Some(42))
 
-    let mut flat = Some(Some(Box.{ var n: 3 })) |> Options::flatten()
+    let mut flat = Some(Some(Box.{ var n: 3 })) |> Option::flatten()
     match mut flat {
         Some(b) -> {
             b.n += 4
@@ -3290,9 +3306,9 @@ fn main() -> () {
     }
 
     let mut ok_opt = Some(Box.{ var n: 5 })
-        |> Options::ok_or("missing")
-        |> Results::map(\new b -> { b.n += 2; b })
-        |> Results::ok()
+        |> Option::to_result("missing")
+        |> Result::map(\new b -> { b.n += 2; b })
+        |> Result::to_option()
     match mut ok_opt {
         Some(b) -> {
             b.n += 3
@@ -3302,9 +3318,9 @@ fn main() -> () {
     }
 
     let imm_box = Box.{ var n: 99 }
-    let imm_opt: ?Box = Some(1) |> Options::map(\_ -> imm_box)
+    let imm_opt: ?Box = Some(1) |> Option::map(\_ -> imm_box)
     assert(imm_opt == Some(Box.{ var n: 99 }))
-    let imm_res: !<Box, str> = Ok(1) |> Results::map(\_ -> imm_box)
+    let imm_res: !<Box, str> = Ok(1) |> Result::map(\_ -> imm_box)
     assert(imm_res == Ok(Box.{ var n: 99 }))
 
     let mut via_boxes: [mut]Box = [Box.{ var n: 2 }, Box.{ var n: 3 }]

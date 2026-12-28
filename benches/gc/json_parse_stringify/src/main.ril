@@ -1,25 +1,25 @@
 --! lint: allow(unhandled_panic_in_main) -- benchmark asserts expected result via panic
 
--- Benchmark: Stdlib JSON parse + stringify roundtrip over a realistic nested payload.
--- Exercises Bytes::Cursor, String::Builder, Map, Array, Record, Sum, and std/json.
+-- Benchmark: JSON parse + stringify roundtrip over a realistic nested payload.
+-- Exercises Bytes::Cursor, String::Builder, Map, Array, Record, Sum, and packages/json.
 
-use std/json
+use json/json
 
 fn build_payload(count: int) -> str {
-    let mut b = String::builder()
-    String::push(mut b, "{{\"service\":\"ril-bench\",\"version\":1,\"items\":[")
+    let mut b = String::Builder::create()
+    String::Builder::push(mut b, "{{\"service\":\"ril-bench\",\"version\":1,\"items\":[")
     recur in(0..count) as i {
         if i > 0 {
-            String::push(mut b, ",")
+            String::Builder::push(mut b, ",")
         }
         let active = if (i & 1) == 0 { "true" } else { "false" }
-        String::push(
+        String::Builder::push(
             mut b,
             "{{\"id\":{i},\"name\":\"item_{i}_alpha\",\"score\":{i}.5,\"active\":{active},\"tags\":[\"fast\",\"gc\",\"ril_{i}\"]}}",
         )
     }
-    String::push(mut b, "]}}")
-    String::finish(ref b)
+    String::Builder::push(mut b, "]}}")
+    String::Builder::finish(ref b)
 }
 
 fn main() -> () {

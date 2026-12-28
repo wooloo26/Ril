@@ -1,146 +1,46 @@
--- Standard Math module: pure dual-phase IEEE-754 (`f32` and `f64`) constants, primitives, and helpers.
+-- Mathematical constants and transcendental floating-point functions.
 
-use std/prim::(Finite, Float, IffFinite, IffNaN, Implies, NonNaN, Ordering)
+use std/core::(Finite, Float, Implies, NonNaN)
 
--- Static postcondition asserting `res` is finite whenever `x` is finite.
-pub type FinitePreserving = \res: Float, x: Float -> Implies<Finite<x>, Finite<res>>
-
--- Static postcondition for `sqrt`: finite non-negative input yields finite non-negative result.
+-- Postcondition for `sqrt`: finite non-negative input yields finite non-negative output.
 pub type SqrtPost = \res: Float, x: Float ->
     Implies<(Finite<x> && x >= 0.0), (Finite<res> && res >= 0.0)>
 
--- Static postcondition for bounded trig functions (`sin`, `cos`) on finite inputs.
+-- Postcondition for bounded trig functions (`sin`, `cos`) on finite inputs.
 pub type UnitTrigPost = \res: Float, x: Float -> Implies<Finite<x>, (-1.0 <= res && res <= 1.0)>
 
--- Static postcondition for `exp`: non-NaN input yields non-NaN non-negative result.
+-- Postcondition for `exp`: non-NaN input yields non-NaN non-negative output.
 pub type ExpPost = \res: Float, x: Float -> Implies<NonNaN<x>, (NonNaN<res> && res >= 0.0)>
 
--- Static postcondition for `abs`: preserves finiteness and yields non-negative result for non-NaN input.
-pub type AbsPost = \res: Float, x: Float ->
-    Implies<NonNaN<x>, (NonNaN<res> && res >= 0.0)> && Implies<Finite<x>, Finite<res>>
-
--- Static postcondition for `min` and `max`: finite inputs yield finite result.
-pub type MinMaxPost = \res: Float, a: Float, b: Float ->
-    Implies<(Finite<a> && Finite<b>), Finite<res>>
-
--- Static postcondition for `clamp`: non-NaN inputs with `lo <= hi` yield `lo <= res <= hi`.
-pub type ClampPost = \res: F, x: F, lo: F, hi: F, F: Float ->
-    Implies<(NonNaN<x> && NonNaN<lo> && NonNaN<hi> && lo <= hi), (lo <= res && res <= hi)>
-
--- Ratio of a circle's circumference to its diameter (π) in `f64`.
+-- Circle circumference-to-diameter ratio (π).
 pub meta let PI: f64 = 3.141592653589793
 
--- Base of natural logarithms (e) in `f64`.
-pub meta let EULER: f64 = 2.718281828459045
+-- Base of natural logarithms (e).
+pub meta let E: f64 = 2.718281828459045
 
--- Returns π at floating-point precision `F` (`f32` or `f64`).
-pub fn pi<F: Float>() -> F {
-    meta match <F> {
-        <f32> -> 3.1415927
-        <f64> -> 3.141592653589793
-    }
-}
+-- Full-turn constant (2π).
+pub meta let TAU: f64 = 2.0 * PI
 
--- Returns Euler's constant `e` at floating-point precision `F` (`f32` or `f64`).
-pub fn euler<F: Float>() -> F {
-    meta match <F> {
-        <f32> -> 2.7182817
-        <f64> -> 2.718281828459045
-    }
-}
-
--- Returns the largest integer value less than or equal to `x`.
-pub fn floor<F: Float>(x: F) -> F |> FinitePreserving<x>
-
--- Returns the smallest integer value greater than or equal to `x`.
-pub fn ceil<F: Float>(x: F) -> F |> FinitePreserving<x>
-
--- Returns the nearest integer value to `x` (ties rounded away from zero).
-pub fn round<F: Float>(x: F) -> F |> FinitePreserving<x>
-
--- Returns the integer part of `x`, truncating toward zero.
-pub fn trunc<F: Float>(x: F) -> F |> FinitePreserving<x>
-
--- Returns the square root of `x` (`NaN` for negative finite `x`).
+-- Square root of `x` (`NaN` for negative finite `x`).
 pub fn sqrt<F: Float>(x: F) -> F |> SqrtPost<x>
 
--- Raises `base` to the floating-point power `exponent`.
+-- Raises `base` to floating-point power `exponent`.
 pub fn pow<F: Float>(base: F, exponent: F) -> F
 
--- Returns `e^x`.
+-- Exponential function `e^x`.
 pub fn exp<F: Float>(x: F) -> F |> ExpPost<x>
 
--- Returns the natural logarithm of `x`.
+-- Natural logarithm of `x`.
 pub fn ln<F: Float>(x: F) -> F
 
--- Returns the sine of `x` (radians).
+-- Sine of `x` in radians.
 pub fn sin<F: Float>(x: F) -> F |> UnitTrigPost<x>
 
--- Returns the cosine of `x` (radians).
+-- Cosine of `x` in radians.
 pub fn cos<F: Float>(x: F) -> F |> UnitTrigPost<x>
 
--- Returns the tangent of `x` (radians).
+-- Tangent of `x` in radians.
 pub fn tan<F: Float>(x: F) -> F
 
--- Returns the four-quadrant arctangent of `y` and `x` in radians (`[-π, π]`).
+-- Four-quadrant arctangent of `y` and `x` in radians (`[-π, π]`).
 pub fn atan2<F: Float>(y: F, x: F) -> F
-
--- Reports whether `x` is IEEE-754 `NaN`.
-pub fn is_nan<F: Float>(x: F) -> bool |> IffNaN<x> {
-    x != x
-}
-
--- Reports whether `x` is `+inf` or `-inf`.
-pub fn is_infinite<F: Float>(x: F) -> bool {
-    x == x && (x - x) != 0.0
-}
-
--- Reports whether `x` is neither `NaN` nor infinite.
-pub fn is_finite<F: Float>(x: F) -> bool |> IffFinite<x> {
-    (x - x) == 0.0
-}
-
--- Total ordering on `f32`/`f64` with `NaN` sorting after all non-`NaN` values (`NaN == NaN`).
-pub fn cmp<F: Float>(a: F, b: F) -> Ordering {
-    match {
-        a < b || (a == a && !(b == b)) -> Ordering::Less
-        a > b || (b == b && !(a == a)) -> Ordering::Greater
-        _ -> Ordering::Equal
-    }
-}
-
--- Returns the absolute value of `x`.
-pub fn abs<F: Float>(x: F) -> F |> AbsPost<x> {
-    if x < 0.0 {
-        -x
-    } else {
-        x
-    }
-}
-
--- Returns the smaller of `a` and `b`.
-pub fn min<F: Float>(a: F, b: F) -> F |> MinMaxPost<a, b> {
-    if a < b {
-        a
-    } else {
-        b
-    }
-}
-
--- Returns the larger of `a` and `b`.
-pub fn max<F: Float>(a: F, b: F) -> F |> MinMaxPost<a, b> {
-    if a > b {
-        a
-    } else {
-        b
-    }
-}
-
--- Restricts `x` to the inclusive range `[lo, hi]`.
-pub fn clamp<F: Float>(x: F, lo: F, hi: F) -> F |> ClampPost<x, lo, hi> {
-    match {
-        x < lo -> lo
-        x > hi -> hi
-        _ -> x
-    }
-}

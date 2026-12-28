@@ -534,7 +534,7 @@ impl GcRuntime {
                     let p = &*hdr.cast::<GcPackedArray>();
                     Some(ObjRef::PackedArray(p))
                 }
-                lang_abi::heap::KIND_STATIC_BYTES => {
+                lang_abi::heap::KIND_STATIC_BYTES | lang_abi::heap::KIND_STATIC_STR => {
                     let base = hdr.cast::<u8>();
                     let ptr = std::ptr::read(
                         base.add(lang_abi::layout::STATIC_BYTES_PTR_OFF)
@@ -549,13 +549,19 @@ impl GcRuntime {
                     } else {
                         std::slice::from_raw_parts(ptr, len)
                     };
-                    Some(ObjRef::Bytes(slice))
+                    if kind == lang_abi::heap::KIND_STATIC_STR {
+                        let aux = std::ptr::read(&raw const (*hdr).aux);
+                        let s = std::str::from_utf8(slice).unwrap_or("");
+                        Some(ObjRef::Str(crate::map::StrRef::from_static(s, aux)))
+                    } else {
+                        Some(ObjRef::Bytes(slice))
+                    }
                 }
                 KIND_BOXED => {
                     let p = &*hdr.cast::<GcBoxed>();
                     match &p.payload {
                         BoxedObj::Int(n) => Some(ObjRef::Int(n)),
-                        BoxedObj::Str(s) => Some(ObjRef::Str(s)),
+                        BoxedObj::Str(s) => Some(ObjRef::Str(crate::map::StrRef::from_rt(s))),
                         BoxedObj::Bytes(b) => Some(ObjRef::Bytes(b.as_ref())),
                         BoxedObj::Map(m) => Some(ObjRef::Map(m)),
                         BoxedObj::Continuation(id) => Some(ObjRef::Continuation(*id)),

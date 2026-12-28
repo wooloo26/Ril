@@ -2,10 +2,10 @@
 
 use std/env
 use std/fs
-use std/json
 use std/path
 use std/process
 use std/time
+use json/json
 
 pkg type GcReport(.{
     allocs: int = 0,
@@ -24,12 +24,12 @@ pkg type SampleStats(.{
 })
 
 pkg fn ns_to_ms(ns: int) -> f64 {
-    Numeric::to_float<f64>(ns) / 1000000.0
+    Int::to_float<f64>(ns) / 1000000.0
 }
 
 pkg fn fmt_fixed_safe(v: f64, decimals: 0..=12) -> str {
-    if Math::is_finite(v) {
-        Numeric::format_fixed(v, decimals)
+    if Float::is_finite(v) {
+        Float::format_fixed(v, decimals)
     } else {
         "NaN"
     }
@@ -45,6 +45,13 @@ pkg fn parse_gc_stats(stderr_text: str) -> ?GcReport {
     None
 }
 
+fn json_get_as<T>(val: Json::Value, key: str) -> new ?T {
+    let Some(found) = Json::get(val, key) else {
+        return None
+    }
+    Result::to_option(Json::from_value<T>(found))
+}
+
 pkg fn load_baseline(path: str) @Fs::Read -> new [str: (f64, f64)] {
     let mut out: [str: (f64, f64)] = [:]
     let Ok(text) = Fs::read_text(path) else {
@@ -53,16 +60,16 @@ pkg fn load_baseline(path: str) @Fs::Read -> new [str: (f64, f64)] {
     let Ok(root) = Json::parse(text) else {
         return out
     }
-    let items = Json::as_array(root) ?? Json::get_as<[]Json::Value>(root, "benchmarks") ?? []
+    let items = Json::as_array(root) ?? json_get_as<[]Json::Value>(root, "benchmarks") ?? []
     recur in(items) as item {
-        let name = Json::get_as<str>(item, "name") ?? ""
-        let c_ms = Json::get_as<f64>(item, "compile_ms") ?? 0.0
-        let r_med = Json::get_as<f64>(item, "ril_median_ms") ?? 0.0
-        let med = Json::get_as<f64>(item, "median_ms") ?? 0.0
+        let name = json_get_as<str>(item, "name") ?? ""
+        let c_ms = json_get_as<f64>(item, "compile_ms") ?? 0.0
+        let r_med = json_get_as<f64>(item, "ril_median_ms") ?? 0.0
+        let med = json_get_as<f64>(item, "median_ms") ?? 0.0
         let r_ms = match {
             r_med > 0.0 -> r_med
             med > 0.0 -> med
-            _ -> Json::get_as<f64>(item, "run_ms") ?? 0.0
+            _ -> json_get_as<f64>(item, "run_ms") ?? 0.0
         }
         if name != "" {
             out[name] = (c_ms, r_ms)
@@ -87,7 +94,7 @@ pkg mut fn summarize_samples(mut samples: []int) -> SampleStats {
     let p95_idx = ((n - 1) * 95) / 100
     let p95_ms = ns_to_ms(samples[p95_idx])
     let total_ns = Array::fold(ref samples, 0, \acc, s -> acc + s)
-    let mean_ms = ns_to_ms(total_ns) / Numeric::to_float<f64>(n)
+    let mean_ms = ns_to_ms(total_ns) / Int::to_float<f64>(n)
     SampleStats::(.{ median_ms, min_ms, p95_ms, mean_ms })
 }
 
@@ -100,9 +107,9 @@ pkg fn run_timed_cmd(
 ) @Time::Clock @Process::Runner -> !<SampleStats, str> {
     let warmup_count = if warmup < 0 { 0 } else { warmup }
     recur in(0..warmup_count) {
-        let warm_out = Process::run_args(program, args)?
+        let warm_out = Process::run(Process::Command::(.{ program, args }))?
         if !Process::is_ok(warm_out) {
-            let err_text = Process::stderr_text(warm_out)
+            let err_text = Process::stderr_text(warm_out) ?? ""
             return Err("benchmark {label} failed in warmup (exit {warm_out.status}): {err_text}")
         }
     }
@@ -111,10 +118,10 @@ pkg fn run_timed_cmd(
     let mut samples: []int = []
     recur in(0..iter_count) {
         let rt0 = Time::now_ns()
-        let run_out = Process::run_args(program, args)?
+        let run_out = Process::run(Process::Command::(.{ program, args }))?
         let rt1 = Time::now_ns()
         if !Process::is_ok(run_out) {
-            let err_text = Process::stderr_text(run_out)
+            let err_text = Process::stderr_text(run_out) ?? ""
             return Err("benchmark {label} failed (exit {run_out.status}): {err_text}")
         }
         Array::push(mut samples, rt1 - rt0)
@@ -127,10 +134,10 @@ pkg fn collect_gc_stats(exe: str, label: str) @Process::Runner -> !<?GcReport, s
     let stats_cmd = Process::Command::(.{ program: exe, env: ["RIL_GC_STATS": "1"] })
     let stats_out = Process::run(stats_cmd)?
     if !Process::is_ok(stats_out) {
-        let err_text = Process::stderr_text(stats_out)
+        let err_text = Process::stderr_text(stats_out) ?? ""
         return Err("benchmark {label} failed in gc-stats run: {err_text}")
     }
-    Ok(parse_gc_stats(Process::stderr_text(stats_out)))
+    Ok(parse_gc_stats(Process::stderr_text(stats_out) ?? ""))
 }
 
 pkg fn build_ril_bench(
@@ -148,10 +155,10 @@ pkg fn build_ril_bench(
         args
     }
     let t0 = Time::now_ns()
-    let build_out = Process::run_args(ril_bin, frozen_args)?
+    let build_out = Process::run(Process::Command::(.{ program: ril_bin, args: frozen_args }))?
     let t1 = Time::now_ns()
     if !Process::is_ok(build_out) {
-        let err_text = Process::stderr_text(build_out)
+        let err_text = Process::stderr_text(build_out) ?? ""
         return Err("failed to compile {bench_file}: {err_text}")
     }
     Ok(ns_to_ms(t1 - t0))
@@ -189,7 +196,7 @@ pkg fn build_flags_for_suite(build_flags: []str, suite: str) -> new []str {
 
 pkg fn binary_size_kb(exe: str) @Fs::Read -> f64 {
     match Fs::metadata(exe) {
-        Ok(meta_info) -> Numeric::to_float<f64>(meta_info.size) / 1024.0
+        Ok(meta_info) -> Int::to_float<f64>(meta_info.size) / 1024.0
         Err(_) -> 0.0
     }
 }
@@ -217,23 +224,34 @@ fn discover_suite_dir(
                 return Ok([])
             }
     }
-    let mut stems = entries
+    let mut found: [](str, str) = entries
         |> Array::filter_map(\entry -> {
             let full = Path::join(dir, entry.name)
-            let stem = Path::file_stem(full) ?? entry.name
-            let key = "{suite}/{stem}"
-            let ok = Path::extension(full) == Some("ril") &&
-                (filter_substr == "" || String::contains(stem, filter_substr) ||
-                    String::contains(key, filter_substr))
-            if ok { Some(stem) } else { None }
+            match entry.kind {
+                Fs::FileKind::File if Path::extension(full) == Some("ril") -> {
+                    let stem = Path::file_stem(full) ?? entry.name
+                    let key = "{suite}/{stem}"
+                    let ok = filter_substr == "" || String::contains(stem, filter_substr) ||
+                        String::contains(key, filter_substr)
+                    if ok { Some(stem, full) } else { None }
+                }
+                Fs::FileKind::Dir if Fs::is_file(Path::join(full, "ril.toml")) -> {
+                    let stem = entry.name
+                    let key = "{suite}/{stem}"
+                    let ok = filter_substr == "" || String::contains(stem, filter_substr) ||
+                        String::contains(key, filter_substr)
+                    if ok { Some(stem, full) } else { None }
+                }
+                _ -> None
+            }
         })
-    Array::sort(mut stems)
+    Array::sort_by(mut found, \a, b -> String::compare(a.0, b.0))
     Ok(
-        [in(ref stems) as stem -> BenchEntry::(.{
+        [in(ref found) as (stem, path) -> BenchEntry::(.{
             suite,
             stem,
             key: "{suite}/{stem}",
-            path: Path::join(dir, "{stem}.ril"),
+            path,
         })],
     )
 }

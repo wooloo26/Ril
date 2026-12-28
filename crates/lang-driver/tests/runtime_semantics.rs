@@ -42,7 +42,6 @@ fn run_aot(source: &str, expected_stdout: &str) -> Result<(), String> {
 #[test]
 fn b1_defer_unwinds_in_lifo_order_with_sibling_handlers() -> Result<(), String> {
     let source = r#"
-use std/panic
 eff Log {
     fn tag() -> str
     fn emit(msg: str) -> ()
@@ -93,7 +92,6 @@ fn main() @io -> () {
 fn b2_derive_abort_under_panic_preserves_base_and_recovers() -> Result<(), String> {
     let source = r#"
 use std/io
-use std/panic
 type Box = .{ x: int }
 
 fn main() @io -> () {
@@ -192,7 +190,7 @@ fn main() @io -> () {
 fn b6_ctl_continuations_abort_cleanly_and_run_lifo_defers() -> Result<(), String> {
     let source = r#"
 use std/io
-use std/testing::assert
+use std/test::assert
 eff Stop {
     fn halt(v: int) @ctl -> never
 }
@@ -289,7 +287,6 @@ fn abort_only_ctl_with_combinator_specializes_mir_and_unwinds_defer_and_derive_u
 -> Result<(), String> {
     let source = r#"
 use std/io
-use std/panic
 
 eff Stop {
     fn halt(val: int) @ctl -> never
@@ -297,9 +294,15 @@ eff Stop {
 
 type Cell = .{ val: int }
 
+fn each_range(lo: int, hi: int, f: fn(int) @& -> ()) -> () {
+    recur in(lo..hi) as i {
+        f(i)
+    }
+}
+
 fn sum_combinators(xs: []int) -> int {
     var total = 0
-    Range::each(0, 10, \i -> {
+    each_range(0, 10, \i -> {
         total += i
     })
     Array::each(xs, \x -> {
@@ -312,7 +315,7 @@ mut fn find_with_abort_ctl(limit: int, xs: []int, mut log: []str) -> int {
     with @ctl Stop::halt = \v -> v
     defer Array::push(mut log, "outer")
     defer Array::push(mut log, "inner")
-    Range::each(0, limit, \i -> {
+    each_range(0, limit, \i -> {
         if i == 17 {
             Stop::halt(i * 10)
         }
@@ -329,7 +332,7 @@ fn derive_with_specialized_ctl_and_abort(base: Cell) -> (int, int) {
     let updated = derive(base, d) {
         d.val = {
             with @ctl Stop::halt = \v -> v
-            Range::each(0, 50, \i -> {
+            each_range(0, 50, \i -> {
                 if i == 17 {
                     Stop::halt(i * 10)
                 }
@@ -342,7 +345,7 @@ fn derive_with_specialized_ctl_and_abort(base: Cell) -> (int, int) {
             d.val = 999
             let hit = {
                 with @ctl Stop::halt = \v -> v
-                Range::each(0, 50, \i -> {
+                each_range(0, 50, \i -> {
                     if i == 17 {
                         Stop::halt(i * 10)
                     }
@@ -401,11 +404,11 @@ fn main() @io -> () {
                 "{label} expected combinator closures devirtualized & eliminated in sum_combinators, got runtime calls: {sum_rt:?}"
             ));
         }
-        if has_reachable_named_call(&mir, sum_fn, "::Range::each")
+        if has_reachable_named_call(&mir, sum_fn, "::each_range")
             || has_reachable_named_call(&mir, sum_fn, "::each")
         {
             return Err(format!(
-                "{label} expected Range::each and Array::each inlined in sum_combinators"
+                "{label} expected each_range and Array::each inlined in sum_combinators"
             ));
         }
 
@@ -419,11 +422,11 @@ fn main() @io -> () {
                 "{label} expected abort-only ctl specialized away in find_with_abort_ctl, got runtime calls: {find_rt:?}"
             ));
         }
-        if has_reachable_named_call(&mir, find_fn, "::Range::each")
+        if has_reachable_named_call(&mir, find_fn, "::each_range")
             || has_reachable_named_call(&mir, find_fn, "::each")
         {
             return Err(format!(
-                "{label} expected Range::each and Array::each inlined in find_with_abort_ctl"
+                "{label} expected each_range and Array::each inlined in find_with_abort_ctl"
             ));
         }
 
@@ -437,9 +440,9 @@ fn main() @io -> () {
                 "{label} expected local abort-only ctl specialized away in derive_with_specialized_ctl_and_abort, got runtime calls: {derive_rt:?}"
             ));
         }
-        if has_reachable_named_call(&mir, derive_fn, "::Range::each") {
+        if has_reachable_named_call(&mir, derive_fn, "::each_range") {
             return Err(format!(
-                "{label} expected Range::each inlined in derive_with_specialized_ctl_and_abort"
+                "{label} expected each_range inlined in derive_with_specialized_ctl_and_abort"
             ));
         }
     }

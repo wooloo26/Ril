@@ -398,7 +398,7 @@ pub fn snapshot_aliases() -> (!<int, str>, !<int, str>) {
         ] {
             let mut client = VirtualPackage::new(Unit::Lib);
             let source = format!(
-                "use std/testing::assert\nuse library/fallible\nfn run(flag: bool) -> () {{ {body} }}"
+                "use std/test::assert\nuse library/fallible\nfn run(flag: bool) -> () {{ {body} }}"
             );
             client.insert(client.entry.clone(), source.into_bytes());
             client.insert(mount.into(), bytes.to_vec());

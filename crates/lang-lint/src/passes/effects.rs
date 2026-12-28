@@ -552,12 +552,12 @@ fn check_function_effects(
             &registry::IO_IN_UNTAGGED_TEST,
             fun.name.span,
             format!(
-                "test `{}` declares `@io` without a `Testing::tag(...)` attribute",
+                "test `{}` declares `@io` without a `Test::tag(...)` attribute",
                 fun.name.value
             ),
         )
         .with_help(
-            "prefer pure capability mocks (`Io::captured`, `Fs::memory`, `Env::fake`) or tag real I/O tests with `meta(Test, tag(\"...\"))`",
+            "prefer pure capability mocks (`Io::captured`, `Fs::memory`, `Env::fake`) or tag real I/O tests with `meta(Test::Case, Test::tag(\"...\"))`",
         );
     }
 
@@ -736,7 +736,7 @@ fn attrs_have_test_attr(typed: &TypedProgram, ast: &Ast, attrs: &[ExprId]) -> bo
             return false;
         };
         let def = typed.hir.definition(def_id);
-        def.name.value == "Test" && typed.hir.is_testing_stdlib_file(def.name.span.file)
+        def.name.value == "Case" && typed.hir.is_testing_stdlib_file(def.name.span.file)
     })
 }
 

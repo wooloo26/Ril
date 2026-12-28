@@ -440,9 +440,9 @@ pub(super) fn check_match_idioms(
                 ctx.report(
                     &registry::MANUAL_OPTION_COMBINATOR,
                     match_span,
-                    "manual `Option` to `Result` `match` can use `Options::ok_or`",
+                    "manual `Option` to `Result` `match` can use `Option::ok_or`",
                 )
-                .with_help(format!("consider `Options::ok_or({scr_txt}, {err_txt})`"));
+                .with_help(format!("consider `Option::ok_or({scr_txt}, {err_txt})`"));
             }
         }
 
@@ -494,10 +494,10 @@ pub(super) fn check_match_idioms(
                     ctx.report(
                         &registry::MANUAL_OPTION_COMBINATOR,
                         match_span,
-                        "manual `Option` mapping `match` can use `Options::map`",
+                        "manual `Option` mapping `match` can use `Option::map`",
                     )
                     .with_help(format!(
-                        "consider `Options::map({scr_txt}, \\{cb_param} -> {inner_txt})`"
+                        "consider `Option::map({scr_txt}, \\{cb_param} -> {inner_txt})`"
                     ));
                 }
             }
@@ -543,9 +543,11 @@ pub(super) fn check_match_idioms(
             ctx.report(
                 &registry::MANUAL_FALLBACK,
                 match_span,
-                "manual `Result` fallback `match` can use `Results::ok(...) ?? ...`",
+                "manual `Result` fallback `match` can use `Result::to_option(...) ?? ...`",
             )
-            .with_help(format!("consider `Results::ok({scr_txt}) ?? {fb_txt}`"));
+            .with_help(format!(
+                "consider `Result::to_option({scr_txt}) ?? {fb_txt}`"
+            ));
         }
     }
 
@@ -585,11 +587,11 @@ pub(super) fn check_match_idioms(
                 } else {
                     bound_name.clone()
                 };
-                let repl = format!("Results::map({scr_txt}, \\{cb_param} -> {inner_txt})");
+                let repl = format!("Result::map({scr_txt}, \\{cb_param} -> {inner_txt})");
                 ctx.report(
                     &registry::MANUAL_RESULT_COMBINATOR,
                     match_span,
-                    "manual `Result` mapping `match` can use `Results::map`",
+                    "manual `Result` mapping `match` can use `Result::map`",
                 )
                 .with_help(format!("consider `{repl}`"))
                 .with_fix(Fix {

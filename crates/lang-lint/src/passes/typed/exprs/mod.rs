@@ -217,7 +217,7 @@ pub(in crate::passes::typed) fn walk_expr(
                         "repeated string interpolation onto an outer `var` in a loop is O(n²)",
                     )
                     .with_help(
-                        "use `let mut b = String::builder()`, `String::push(mut b, ...)`, and `String::finish(ref b)`",
+                        "use `let mut b = String::Builder::create()`, `String::Builder::push(mut b, ...)`, and `String::Builder::finish(ref b)`",
                     );
                 }
             }

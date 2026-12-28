@@ -226,6 +226,31 @@ impl Checker<'_> {
                                 .pop()
                                 .map_or_else(none, |item| Value::Tag("Some".into(), vec![item])))
                         }
+                        Some(Intrinsic::ArrayTruncate) => {
+                            let [array, new_len_arg] = args else {
+                                return Err(nonstatic(span));
+                            };
+                            fuel.step(span)?;
+                            let place = self.eval_place(env, slots, array.value, fuel)?;
+                            let Value::Int(new_len) =
+                                self.evaluate(env, slots, new_len_arg.value, fuel)?
+                            else {
+                                return Err(defect(
+                                    span,
+                                    "static Array::truncate length must be int",
+                                ));
+                            };
+                            let Value::Array(items) = place.slot(slots, false)? else {
+                                return Err(defect(
+                                    span,
+                                    "static Array::truncate requires an array",
+                                ));
+                            };
+                            if let Some(limit) = num_traits::ToPrimitive::to_usize(&new_len) {
+                                items.truncate(limit);
+                            }
+                            Ok(Value::Unit)
+                        }
                         Some(Intrinsic::ArraySwap) => {
                             let [array, i_arg, j_arg] = args else {
                                 return Err(nonstatic(span));
@@ -653,7 +678,7 @@ impl Checker<'_> {
                                     syntax::Mode::Ref => "Ref",
                                     syntax::Mode::Mut => "Mut",
                                     syntax::Mode::Shared => "SharedMut",
-                                    _ => "Immut",
+                                    _ => "Immutable",
                                 }
                             };
                             Some(Value::Tag(name.into(), Vec::new()))

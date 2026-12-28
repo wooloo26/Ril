@@ -48,7 +48,6 @@ fn run_py(main_py: &str, extra_files: &[(&str, &str)]) -> (i32, String, String) 
 fn py_e2e_core_semantics_trunc_div_nan_derive_recover_and_ctl() {
     let src = r#"
 use std/io
-use std/panic
 use std/platform
 
 eff Log {
@@ -97,7 +96,7 @@ fn main() @io -> () {
     })
     let rec_str = match rec {
         Ok(_) -> "ok"
-        Err(Panic::Error::Panicked(r)) -> Panic::message(r)
+        Err((r)) -> Panic::message(r)
     }
     let mut ctl_log: []str = []
     let ctl_res = run_ctl(mut ctl_log)
@@ -292,7 +291,7 @@ fn main() @io -> () {
         Net::sim(cfg, \ -> {
             let ips = match Net::resolve("bot.local") {
                 Ok(xs) -> xs
-                Err(e) -> panic(Net::err_message(e))
+                Err(e) -> panic(Net::message(e))
             }
             let ip = if len(ips) == 1 { ips[0] } else { "bad" }
             let t = Time::now_ms()
@@ -321,32 +320,32 @@ fn main() @io -> () {
 
     let host_out = {
         with Net::host()
-        let listener = match Net::tcp_listen(Net::SocketAddr::(.{ host: "127.0.0.1", port: 0 })) {
+        let listener = match Net::Tcp::listen(Net::SocketAddress::(.{ host: "127.0.0.1", port: 0 })) {
             Ok(l) -> l
-            Err(e) -> panic(Net::err_message(e))
+            Err(e) -> panic(Net::message(e))
         }
         defer Net::Tcp::close_listener(listener)
-        let bound = match Net::Tcp::local_addr(ref listener) {
+        let bound = match Net::Tcp::local_address(ref listener) {
             Ok(a) -> a
-            Err(e) -> panic(Net::err_message(e))
+            Err(e) -> panic(Net::message(e))
         }
-        let client = match Net::tcp_connect(bound) {
+        let client = match Net::Tcp::connect(bound) {
             Ok(s) -> s
-            Err(e) -> panic(Net::err_message(e))
+            Err(e) -> panic(Net::message(e))
         }
         defer Net::Tcp::close_stream(client)
         let (server, _) = match Net::Tcp::accept(ref listener) {
             Ok(pair) -> pair
-            Err(e) -> panic(Net::err_message(e))
+            Err(e) -> panic(Net::message(e))
         }
         defer Net::Tcp::close_stream(server)
         let _ = match Net::Tcp::write(ref client, String::encode_utf8("py_tcp")) {
             Ok(n) -> n
-            Err(e) -> panic(Net::err_message(e))
+            Err(e) -> panic(Net::message(e))
         }
         let got = match Net::Tcp::read(ref server, 32) {
             Ok(b) -> b
-            Err(e) -> panic(Net::err_message(e))
+            Err(e) -> panic(Net::message(e))
         }
         String::decode_utf8(got) ?? "bad"
     }
@@ -437,20 +436,22 @@ asyncio.run(driver())
 fn py_target_u64_i64_bitops_and_endian_parity() {
     let source = r#"
 use std/io
+use std/bits
+use std/endian
 use std/sys
 
 fn main() @io -> () {
     let a |> U64 = 0xFEDCBA9876543210
     let b |> U64 = 0x0123456789ABCDEF
-    let s0 = Sys::Bits::wrapping_add_u64(a, b)
-    let s1 = Sys::Bits::wrapping_mul_u64(s0, 0x9E3779B97F4A7C15)
-    let r = Sys::Bits::rotr_u64(b, 13)
-    let bs = Sys::Bits::bswap_u64(a)
-    let c = Sys::Bits::popcount_u64(s1) + Sys::Bits::clz_u64(bs) + Sys::Bits::ctz_u64(r)
-    let out = Sys::Bits::wrapping_add_u64(s1 ^ bs, c)
+    let s0 = Bits::wrapping_add_u64(a, b)
+    let s1 = Bits::wrapping_mul_u64(s0, 0x9E3779B97F4A7C15)
+    let r = Bits::rotate_right_u64(b, 13)
+    let bs = Bits::swap_bytes_u64(a)
+    let c = Bits::count_ones_u64(s1) + Bits::leading_zeros_u64(bs) + Bits::trailing_zeros_u64(r)
+    let out = Bits::wrapping_add_u64(s1 ^ bs, c)
     let mut raw: [8]U8 = [in(0..8) as _ -> 0]
-    Sys::Endian::write_u64_be(mut raw, 0, out)
-    let roundtrip = Sys::Endian::read_u64_be(ref raw, 0)
+    Endian::write_u64_be(mut raw, 0, out)
+    let roundtrip = Endian::read_u64_be(ref raw, 0)
     let min_i64 |> I64 = -9223372036854775808
     let shifted = min_i64 >> 3
     with Io::output_host()
@@ -477,17 +478,18 @@ fn main() @io -> () {
 fn py_target_f32_rounding_bitcast_and_math_parity() {
     let source = r#"
 use std/io
+use std/endian
 use std/sys
 
 fn main() @io -> () {
     let p24: f32 = 16777216.0
     let rounded = p24 + 1.0 == p24
     let r = Math::sqrt<f32>(9.0) + 1.5
-    let bits = Numeric::f32_to_bits(r)
+    let bits = Float::to_bits_u32(r)
     let mut raw: [4]U8 = [in(0..4) as _ -> 0]
-    Sys::Endian::write_f32_le(mut raw, 0, Numeric::f32_from_bits(bits))
-    let rt_bits = Numeric::f32_to_bits(Sys::Endian::read_f32_le(ref raw, 0))
-    let f64_bits = Numeric::f64_to_bits(Numeric::f32_to_f64(r))
+    Endian::write_f32_le(mut raw, 0, Float::from_bits_u32(bits))
+    let rt_bits = Float::to_bits_u32(Endian::read_f32_le(ref raw, 0))
+    let f64_bits = Float::to_bits_u64(Float::to_f64(r))
     with Io::output_host()
     Io::println("{rounded}:{rt_bits}:{f64_bits}")
 }
@@ -522,12 +524,12 @@ mut fn inner_fill(n |> U32, mut log: Log) -> U32 {
 fn main() @io -> () {
     let mut small: [32]U8 = [in(0..32) as _ -> 0]
     let mut log: Log = Log.{ var a: 0, var b: 0 }
-    let oom_res: !<U32, Sys::AllocErr> = Sys::Arena::fixed(mut small, \ref _ -> {
+    let oom_res: !<U32, Sys::AllocError> = Sys::Arena::fixed(mut small, \ref _ -> {
         defer { log.b = 8 }
         inner_fill(32, mut log)
     })
     let oom_ok = match oom_res {
-        Err(Sys::AllocErr::OutOfMemory) -> log.a == 9 && log.b == 8
+        Err(Sys::AllocError::OutOfMemory) -> log.a == 9 && log.b == 8
         _ -> false
     }
 
@@ -578,16 +580,14 @@ print(py_custom_add(19, 23))
 #[test]
 fn py_target_par_join_split_mut_atomic_mutex_and_channel() {
     let source = r#"
-use std/eff
 use std/io
-use std/panic
-use std/par
+use std/parallel
 use std/sync
 use std/sys
 
 type Counter = .{ var total: int }
 
-mut fn par_double(mut xs: [n]int) @no(Eff::Suspend) -> () {
+mut fn par_double(mut xs: [n]int) @no(ctl, block) -> () {
     let m = len(ref xs)
     if m <= 2 {
         recur 0..m as i {
@@ -597,7 +597,7 @@ mut fn par_double(mut xs: [n]int) @no(Eff::Suspend) -> () {
     } else {
         let mid = m / 2
         Array::split_mut(mut xs, mid, \mut left, mut right -> {
-            let _ = Par::join(\-> par_double(mut left), \-> par_double(mut right))
+            let _ = Parallel::join(\-> par_double(mut left), \-> par_double(mut right))
             ()
         })
     }
@@ -612,7 +612,7 @@ fn main() @io -> () {
 
     let cell = Sync::SharedCell::create(0)
     let res = Panic::recover(\-> {
-        let _ = Par::join<int, int>(
+        let _ = Parallel::join<int, int>(
             \-> { panic("left_boom"); 0 },
             \-> { Sync::SharedCell::store(cell, 7); 1 },
         )
@@ -625,7 +625,7 @@ fn main() @io -> () {
     let sibling_ran = if ok_p { Sync::SharedCell::load(cell) } else { 0 }
 
     let mval = match Sync::Mutex::scoped(Counter.{ var total: 10 }, \ref m -> {
-        let _ = Par::join(
+        let _ = Parallel::join(
             \-> Sync::Mutex::lock(ref m, \mut c -> { c.total += 5 }),
             \-> Sync::Mutex::lock(ref m, \mut c -> { c.total += 7 }),
         )
@@ -635,26 +635,26 @@ fn main() @io -> () {
         Err(_) -> 0
     }
 
-    let (tx, rx) = match Sync::Channel::bounded<[]int>(4) {
+    let (tx, rx) = match Sync::Channel::create<[]int>(4) {
         Ok(p) -> p
         Err(_) -> panic("oom")
     }
-    defer Sync::Channel::close_rx(rx)
+    defer Sync::Channel::close_receiver(rx)
     let shared = [1, 2]
     match Sync::Channel::try_send(tx, shared) { Ok(()) -> (); Err(_) -> () }
     match Sync::Channel::try_send_new(tx, [3, 4]) { Ok(()) -> (); Err(_) -> () }
-    Sync::Channel::close_tx(tx)
-    let Ok(mut g1) = Sync::Channel::recv_new(ref rx) else {
+    Sync::Channel::close_sender(tx)
+    let Ok(mut g1) = Sync::Channel::receive_new(ref rx) else {
         panic("closed")
     }
     if len(ref g1) > 0 { g1[0] = 88 }
-    let Ok(mut g2) = Sync::Channel::recv_new(ref rx) else {
+    let Ok(mut g2) = Sync::Channel::receive_new(ref rx) else {
         panic("closed")
     }
     if len(ref g2) > 0 { g2[0] = 99 }
     let g1_0 = g1?[0] ?? 0
     let g2_0 = g2?[0] ?? 0
-    let cpus = Par::available_parallelism()
+    let cpus = Parallel::available_parallelism()
     Io::println("{sum}:{sibling_ran}:{mval}:{shared[0]}:{g1_0}:{g2_0}:{cpus}")
 }
 "#;
@@ -669,8 +669,8 @@ fn main() @io -> () {
 fn py_e2e_seq_and_split_mut_on_sys_buffer() {
     let source = r#"
 use std/io
-use std/panic
-use std/par
+use std/parallel
+use std/bits
 use std/sys
 
 type Point = .{ x |> U32, y |> U32 }
@@ -679,13 +679,13 @@ mut fn scale_seq(mut xs: [k]U32, factor |> U32) -> () {
     let n = len(ref xs)
     if n <= 2 {
         recur 0..n as i {
-            xs[i] = Sys::Bits::wrapping_mul_u32(xs[i], factor)
+            xs[i] = Bits::wrapping_mul_u32(xs[i], factor)
             recur(i + 1)
         }
     } else {
         let mid = n / 2
         Array::split_mut(mut xs, mid, \mut left, mut right -> {
-            let _ = Par::join(
+            let _ = Parallel::join(
                 \-> scale_seq(mut left, factor),
                 \-> scale_seq(mut right, factor),
             )
@@ -705,8 +705,8 @@ ref fn sum_seq(ref xs: []U32) -> int {
 
 fn main() @io -> () {
     with Io::host()
-    let Ok(mut buf) = Sys::Buf::alloc<U32>(8, 0) else { return () }
-    defer Sys::Buf::free(buf)
+    let Ok(mut buf) = Sys::Buffer::alloc<U32>(8, 0) else { return () }
+    defer Sys::Buffer::free(buf)
     recur 0..8 as i {
         buf[i] = i + 1
         recur(i + 1)
@@ -714,19 +714,19 @@ fn main() @io -> () {
     scale_seq(mut buf, 2)
     let s1 = sum_seq(ref buf)
     -- Verify Python memoryview views are released on normal exit so resize succeeds without BufferError.
-    let r1 = Sys::Buf::resize(mut buf, 10, 5)
+    let r1 = Sys::Buffer::resize(mut buf, 10, 5)
     let s2 = sum_seq(ref buf)
 
     -- Verify memoryview views are also released on unwind (panic recovery) so defer resize succeeds without BufferError!
     let rec = Panic::recover(\-> {
-        let Ok(mut ubuf) = Sys::Buf::alloc<U32>(4, 3) else {
+        let Ok(mut ubuf) = Sys::Buffer::alloc<U32>(4, 3) else {
             return 0
         }
         defer {
-            let _ = Sys::Buf::resize(mut ubuf, 6, 1)
-            Sys::Buf::free(ubuf)
+            let _ = Sys::Buffer::resize(mut ubuf, 6, 1)
+            Sys::Buffer::free(ubuf)
         }
-        Sys::Buf::split_mut(mut ubuf, 2, \mut l, mut r -> {
+        Sys::Buffer::split_mut(mut ubuf, 2, \mut l, mut r -> {
             l[0] = 11
             r[0] = 22
             if r[0] == 22 {
@@ -741,9 +741,9 @@ fn main() @io -> () {
         Ok(_) -> false
     }
 
-    let Ok(mut pts) = Sys::Buf::alloc<Point>(4, Point.{ x: 1, y: 2 }) else { return () }
-    defer Sys::Buf::free(pts)
-    Sys::Buf::split_mut(mut pts, 2, \mut l, mut r -> {
+    let Ok(mut pts) = Sys::Buffer::alloc<Point>(4, Point.{ x: 1, y: 2 }) else { return () }
+    defer Sys::Buffer::free(pts)
+    Sys::Buffer::split_mut(mut pts, 2, \mut l, mut r -> {
         l[0] = Point.{ x: 10, y: 20 }
         r[1] = Point.{ x: 30, y: 40 }
     })
@@ -761,16 +761,15 @@ fn main() @io -> () {
 #[test]
 fn py_e2e_conc_sim_host_race_scope_blocking_and_shared_cell() {
     let source = r#"
-use std/conc
+use std/task
 use std/io
 use std/net
-use std/panic
 use std/sync
 use std/time
 
 type State = .{ var count: int, var trace: []int }
 
-fn log_ev(cell: Sync::SharedCell::Cell<State>, v: int) @Sync -> () {
+fn log_ev(cell: Sync::SharedCell<State>, v: int) @Sync -> () {
     let _ = Sync::SharedCell::update(cell, \snap -> {
         let next = derive(snap, d) {
             d.count += 1
@@ -797,25 +796,25 @@ fn main() @io -> () {
         (rb_ok, Sync::SharedCell::load(cell).count)
     }
 
-    -- 2. Deterministic `Conc::sim` + `Net::sim` + `Conc::race` + `defer` LIFO unwind.
-    let sim_res = Conc::sim(2026, 0, \-> {
+    -- 2. Deterministic `Task::sim` + `Net::sim` + `Task::race` + `defer` LIFO unwind.
+    let sim_res = Task::sim(2026, 0, \-> {
         let log = Sync::SharedCell::create(State.{ var count: 0, var trace: [] })
         let cfg = Net::SimConfig::(.{ latency_ms: 500 })
         Net::sim(cfg, \-> {
-            let l = match Net::tcp_listen(Net::SocketAddr::(.{ host: "127.0.0.1", port: 0 })) {
+            let l = match Net::Tcp::listen(Net::SocketAddress::(.{ host: "127.0.0.1", port: 0 })) {
                 Ok(x) -> x
-                Err(e) -> panic(Net::err_message(e))
+                Err(e) -> panic(Net::message(e))
             }
             defer Net::Tcp::close_listener(l)
-            let addr = match Net::Tcp::local_addr(ref l) {
+            let addr = match Net::Tcp::local_address(ref l) {
                 Ok(a) -> a
-                Err(e) -> panic(Net::err_message(e))
+                Err(e) -> panic(Net::message(e))
             }
-            let w = Conc::race(
+            let w = Task::race(
                 \-> {
                     defer log_ev(log, 1)
                     defer log_ev(log, 2)
-                    match Net::tcp_connect(addr) {
+                    match Net::Tcp::connect(addr) {
                         Ok(s) -> {
                             defer Net::Tcp::close_stream(s)
                             "ok"
@@ -828,7 +827,7 @@ fn main() @io -> () {
                     77
                 },
             )
-            let wv = match w { Conc::Winner::Second(n) -> n; Conc::Winner::First(_) -> 0 }
+            let wv = match w { Task::Winner::Second(n) -> n; Task::Winner::First(_) -> 0 }
             let evs = Sync::SharedCell::load(log).trace
             let e0 = evs?[0] ?? 0
             let e1 = evs?[1] ?? 0
@@ -837,53 +836,53 @@ fn main() @io -> () {
         })
     })
 
-    -- 3. `Conc::host` + `asyncio` `Conc::scope`/`spawn`/`join`/`race` + `to_thread` `Conc::blocking`.
-    let host_res = Conc::host(\-> {
-        with Conc::scope() as mut s
-        let t1 = Conc::spawn(mut s, \-> {
-            Conc::yield_now()
+    -- 3. `Task::host` + `asyncio` `Task::scope`/`spawn`/`join`/`race` + `to_thread` `Task::blocking`.
+    let host_res = Task::host(\-> {
+        with Task::scope() as mut s
+        let t1 = Task::spawn(mut s, \-> {
+            Task::yield_now()
             Time::sleep_ms(5)
             20
         })
-        let t2 = Conc::spawn(mut s, \-> Conc::blocking(\-> 22))
-        let sum = Conc::await(t1) + Conc::await(t2)
-        let rw = Conc::race(
+        let t2 = Task::spawn(mut s, \-> Task::blocking(\-> 22))
+        let sum = Task::await(t1) + Task::await(t2)
+        let rw = Task::race(
             \-> { Time::sleep_ms(200); "slow" },
             \-> { Time::sleep_ms(5); "fast" },
         )
-        let r_s = match rw { Conc::Winner::Second(x) -> x; Conc::Winner::First(x) -> x }
+        let r_s = match rw { Task::Winner::Second(x) -> x; Task::Winner::First(x) -> x }
         "{sum}:{r_s}"
     })
 
-    -- 4. Multi-hop `Conc::sim` exact runnable accounting: sibling yields + nested joins must
+    -- 4. Multi-hop `Task::sim` exact runnable accounting: sibling yields + nested joins must
     --    all finish at `now_ms == 0` BEFORE the 50ms timer wakes, deterministically across runs.
-    let run_det = \-> Conc::sim(77, 0, \-> {
+    let run_det = \-> Task::sim(77, 0, \-> {
         let log = Sync::SharedCell::create(State.{ var count: 0, var trace: [] })
-        with Conc::scope() as mut s
-        let sleeper = Conc::spawn(mut s, \-> {
+        with Task::scope() as mut s
+        let sleeper = Task::spawn(mut s, \-> {
             Time::sleep_ms(50)
             log_ev(log, 999)
             Time::now_ms()
         })
-        let worker = Conc::spawn(mut s, \-> {
+        let worker = Task::spawn(mut s, \-> {
             {
-                with Conc::scope() as mut inner
-                let c1 = Conc::spawn(mut inner, \-> {
-                    Conc::yield_now()
-                    Conc::yield_now()
+                with Task::scope() as mut inner
+                let c1 = Task::spawn(mut inner, \-> {
+                    Task::yield_now()
+                    Task::yield_now()
                     log_ev(log, Time::now_ms() + 1)
                 })
-                let c2 = Conc::spawn(mut inner, \-> {
-                    Conc::yield_now()
+                let c2 = Task::spawn(mut inner, \-> {
+                    Task::yield_now()
                     log_ev(log, Time::now_ms() + 2)
                 })
-                Conc::await(c1)
-                Conc::await(c2)
+                Task::await(c1)
+                Task::await(c2)
             }
             log_ev(log, Time::now_ms() + 3)
         })
-        Conc::await(worker)
-        let wake_t = Conc::await(sleeper)
+        Task::await(worker)
+        let wake_t = Task::await(sleeper)
         let tr = Sync::SharedCell::load(log).trace
         let last = tr?[len(tr) - 1] ?? 0
         "{wake_t}:{len(tr)}:{last}:{tr?[0] ?? 0}:{tr?[1] ?? 0}:{tr?[2] ?? 0}"
@@ -1030,7 +1029,7 @@ fn main() -> () {
 #[test]
 fn py_e2e_conc_channel_watch_race_any_timeout_signal_sim_and_nested_scope_cancel() {
     let source = r#"
-use std/conc
+use std/task
 use std/io
 use std/process
 use std/sync
@@ -1038,69 +1037,69 @@ use std/time
 
 type Log = .{ var trace: []int }
 
-fn push_ev(cell: Sync::SharedCell::Cell<Log>, v: int) @Sync -> () {
+fn push_ev(cell: Sync::SharedCell<Log>, v: int) @Sync -> () {
     let _ = Sync::SharedCell::update(cell, \s -> (derive(s, d) { Array::push(mut d.trace, v) }, ()))
 }
 
 fn main() @io -> () {
-    let res = Conc::sim(2026, 0, \-> {
-        let Ok((tx, rx)) = Sync::Channel::bounded<int>(1) else { panic("oom") }
-        defer Sync::Channel::close_rx(rx)
+    let res = Task::sim(2026, 0, \-> {
+        let Ok((tx, rx)) = Sync::Channel::create<int>(1) else { panic("oom") }
+        defer Sync::Channel::close_receiver(rx)
         let chan_sum = {
-            with Conc::scope() as mut s
-            let p = Conc::spawn(mut s, \-> {
+            with Task::scope() as mut s
+            let p = Task::spawn(mut s, \-> {
                 match Sync::Channel::send(tx, 10) { Ok(()) -> (); Err(_) -> () }
                 match Sync::Channel::send(tx, 25) { Ok(()) -> (); Err(_) -> () }
-                Sync::Channel::close_tx(tx)
+                Sync::Channel::close_sender(tx)
             })
-            let a = match Sync::Channel::recv(ref rx) { Ok(v) -> v; Err(_) -> 0 }
-            let b = match Sync::Channel::recv(ref rx) { Ok(v) -> v; Err(_) -> 0 }
-            Conc::await(p)
+            let a = match Sync::Channel::receive(ref rx) { Ok(v) -> v; Err(_) -> 0 }
+            let b = match Sync::Channel::receive(ref rx) { Ok(v) -> v; Err(_) -> 0 }
+            Task::await(p)
             a + b
         }
 
-        let (wtx, wrx) = Conc::Watch::create<int>(1)
-        let (_, v0) = Conc::Watch::latest(wrx)
+        let (wtx, wrx) = Task::Watch::create<int>(1)
+        let (_, v0) = Task::Watch::latest(wrx)
         let watch_val = {
-            with Conc::scope() as mut s
-            let obs = Conc::spawn(mut s, \-> {
-                match Conc::Watch::changed_since(wrx, v0) {
+            with Task::scope() as mut s
+            let obs = Task::spawn(mut s, \-> {
+                match Task::Watch::changed_since(wrx, v0) {
                     Ok(v, _) -> v
                     Err(_) -> -1
                 }
             })
             Time::sleep_ms(10)
-            Conc::Watch::send(wtx, 99)
-            Conc::Watch::close(wtx)
-            Conc::await(obs)
+            Task::Watch::send(wtx, 99)
+            Task::Watch::close(wtx)
+            Task::await(obs)
         }
 
-        -- Nested `Conc::scope` inside `Conc::timeout`: exercises Python async unwind `_drain()`.
+        -- Nested `Task::scope` inside `Task::timeout`: exercises Python async unwind `_drain()`.
         let nlog = Sync::SharedCell::create(Log.{ var trace: [] })
-        let nested_to = match Conc::timeout(15, \-> {
-            with Conc::scope() as mut inner
-            let child = Conc::spawn(mut inner, \-> {
+        let nested_to = match Task::timeout(15, \-> {
+            with Task::scope() as mut inner
+            let child = Task::spawn(mut inner, \-> {
                 defer push_ev(nlog, 88)
                 Time::sleep_ms(200)
                 1
             })
-            Conc::await(child)
+            Task::await(child)
         }) {
             Time::Timeout::TimedOut -> 1
             Time::Timeout::Completed(_) -> 0
         }
         let ntr = Sync::SharedCell::load(nlog).trace
 
-        let tasks: []Conc::TaskFn<int, @Time::Sleep> = [
+        let tasks: []Task::TaskFn<int, @Time::Sleep> = [
             \-> { Time::sleep_ms(100); 100 },
             \-> { Time::sleep_ms(20); 7 },
             \-> { Time::sleep_ms(150); 300 },
         ]
-        let (widx, wval) = Conc::race_any(tasks)
+        let (widx, wval) = Task::race_any(tasks)
 
-        let sig_ok = Process::signal_sim([(25, Process::Sig::Term)], \-> {
-            match Conc::timeout(100, \-> {
-                Process::wait_signal(Process::Sig::Term)
+        let sig_ok = Process::signal_sim([(25, Process::SignalKind::Term)], \-> {
+            match Task::timeout(100, \-> {
+                Process::Signal::wait(Process::SignalKind::Term)
                 1
             }) {
                 Time::Timeout::Completed(x) -> x
@@ -1124,8 +1123,8 @@ fn main() @io -> () {
 #[test]
 fn py_e2e_fs_atomic_ota_unix_sockets_and_csprng() {
     let source = r#"
-use std/conc
-use std/crypto
+use std/task
+use std/random
 use std/fs
 use std/io
 use std/net
@@ -1133,53 +1132,53 @@ use std/path
 use std/sys
 
 fn main() @io -> () {
-    let td = match Fs::temp_dir("ril_py_b2_") {
+    let td = match Fs::TempDir::create("ril_py_b2_") {
         Ok(d) -> d
         Err(e) -> panic(e)
     }
-    defer Fs::cleanup_temp_dir(td)
-    let root = Fs::temp_dir_path(ref td)
+    defer Fs::TempDir::cleanup(td)
+    let root = Fs::TempDir::path(ref td)
 
     let fs_ok = {
         with Fs::host()
         let p1 = Path::join(root, "a.bin")
         let lnk = Path::join(root, "cur")
         match Fs::write_atomic(p1, bytes"PY_OTA") { Ok() -> (); Err(e) -> panic(e) }
-        match Fs::set_executable(p1) { Ok() -> (); Err(e) -> panic(e) }
+        match Fs::set_mode(p1, 0o755) { Ok() -> (); Err(e) -> panic(e) }
         match Fs::symlink(p1, lnk) { Ok() -> (); Err(e) -> panic(e) }
         let tgt = match Fs::read_link(lnk) { Ok(t) -> t; Err(e) -> panic(e) }
         let data = match Fs::read_bytes(lnk) { Ok(d) -> d; Err(e) -> panic(e) }
         if tgt == p1 && data == bytes"PY_OTA" { 1 } else { 0 }
     }
 
-    let unix_msg = Conc::host(\-> {
+    let unix_msg = Task::host(\-> {
         with Net::host()
         let sp = Path::join(root, "py.sock")
-        let ul = match Net::unix_listen(sp) { Ok(l) -> l; Err(e) -> panic(Net::err_message(e)) }
+        let ul = match Net::Unix::listen(sp) { Ok(l) -> l; Err(e) -> panic(Net::message(e)) }
         defer Net::Unix::close_listener(ul)
-        with Conc::scope() as mut s
-        let cli = Conc::spawn(mut s, \-> {
-            let uc = match Net::unix_connect(sp) { Ok(c) -> c; Err(e) -> panic(Net::err_message(e)) }
+        with Task::scope() as mut s
+        let cli = Task::spawn(mut s, \-> {
+            let uc = match Net::Unix::connect(sp) { Ok(c) -> c; Err(e) -> panic(Net::message(e)) }
             defer Net::Unix::close_stream(uc)
-            match Net::Unix::write(ref uc, bytes"py_unix") { Ok(_) -> (); Err(e) -> panic(Net::err_message(e)) }
+            match Net::Unix::write(ref uc, bytes"py_unix") { Ok(_) -> (); Err(e) -> panic(Net::message(e)) }
         })
-        let srv = match Net::Unix::accept(ref ul) { Ok(a) -> a; Err(e) -> panic(Net::err_message(e)) }
+        let srv = match Net::Unix::accept(ref ul) { Ok(a) -> a; Err(e) -> panic(Net::message(e)) }
         defer Net::Unix::close_stream(srv)
-        let got = match Net::Unix::read(ref srv, 16) { Ok(b) -> b; Err(e) -> panic(Net::err_message(e)) }
-        Conc::await(cli)
+        let got = match Net::Unix::read(ref srv, 16) { Ok(b) -> b; Err(e) -> panic(Net::message(e)) }
+        Task::await(cli)
         String::decode_utf8(got) ?? ""
     })
 
     let mut rbuf: [16]U8 = [in(0..16) as _ -> 0]
-    match Sys::Random::fill(mut rbuf) { Ok() -> (); Err(_) -> panic("random failed") }
+    match Random::fill(mut rbuf) { Ok() -> (); Err(_) -> panic("random failed") }
     let seeded_ok = {
-        with Crypto::seeded_entropy(42)
-        let b1 = match Crypto::random_bytes(8) { Ok(b) -> b; Err(e) -> panic(e) }
+        with Random::seeded(42)
+        let b1 = Random::next_bytes(8)
         len(b1) == 8
     }
     let host_ok = {
-        with Crypto::host_entropy()
-        let b2 = match Crypto::random_bytes(12) { Ok(b) -> b; Err(e) -> panic(e) }
+        with Random::host()
+        let b2 = Random::next_bytes(12)
         len(b2) == 12
     }
     with Io::host()
@@ -1241,6 +1240,7 @@ fn py_e2e_sys_buffer_zerocopy_memoryview_ffi() {
     let source = r#"
 use std/ffi
 use std/io
+use std/random
 use std/sys
 
 type Vec2 = .{ x |> I32, y |> I32 }
@@ -1257,11 +1257,11 @@ use py as AudioPy {
 fn main() @io -> () {
     with Io::host()
 
-    let mut pcm = match Sys::Buf::alloc<f32>(4, 1.5) {
+    let mut pcm = match Sys::Buffer::alloc<f32>(4, 1.5) {
         Ok(b) -> b
         Err(_) -> panic("alloc pcm failed")
     }
-    defer Sys::Buf::free(pcm)
+    defer Sys::Buffer::free(pcm)
     if len(ref pcm) < 4 { panic("bad pcm len") }
     pcm[1] = 2.5
     let sync_ok = AudioPy::scale_pcm(mut pcm, 2.0)
@@ -1270,43 +1270,43 @@ fn main() @io -> () {
         Ok() -> false
     }
 
-    let mut frame = match Sys::Buf::alloc<U8>(4, 10) {
+    let mut frame = match Sys::Buffer::alloc<U8>(4, 10) {
         Ok(b) -> b
         Err(_) -> panic("alloc frame failed")
     }
-    defer Sys::Buf::free(frame)
+    defer Sys::Buffer::free(frame)
     if len(ref frame) < 4 { panic("bad frame len") }
     frame[2] = 42
     let frame_sum = AudioPy::inspect_frame(ref frame)
     let frame_untouched = frame[0] == 10 && frame[2] == 42
 
-    let mut frame2 = match Sys::Buf::alloc<U8>(4, 0) {
+    let mut frame2 = match Sys::Buffer::alloc<U8>(4, 0) {
         Ok(b) -> b
         Err(_) -> panic("alloc frame2 failed")
     }
-    defer Sys::Buf::free(frame2)
-    let copied = Sys::Buf::copy_from(mut frame2, 0, ref frame, 0, 4)
-    let eq_ok = Sys::Buf::equal(ref frame, ref frame2)
-    let resized = Sys::Buf::resize(mut frame2, 6, 77)
+    defer Sys::Buffer::free(frame2)
+    let copied = Sys::Buffer::copy_from(mut frame2, 0, ref frame, 0, 4)
+    let eq_ok = Sys::Buffer::equal(ref frame, ref frame2)
+    let resized = Sys::Buffer::resize(mut frame2, 6, 77)
     let resize_ok = resized && len(ref frame2) == 6 && frame2[5] == 77
-    let rand_ok = match Sys::Random::fill(mut frame2) {
+    let rand_ok = match Random::fill(mut frame2) {
         Ok() -> true
         Err(_) -> false
     }
 
-    let mut i64s = match Sys::Buf::alloc<I64>(2, -100) {
+    let mut i64s = match Sys::Buffer::alloc<I64>(2, -100) {
         Ok(b) -> b
         Err(_) -> panic("alloc i64s failed")
     }
-    defer Sys::Buf::free(i64s)
+    defer Sys::Buffer::free(i64s)
     if len(ref i64s) < 2 { panic("bad i64s len") }
     let i64_ok = AudioPy::touch_i64(mut i64s) && len(ref i64s) >= 2 && i64s[0] == -50 && i64s[1] == 9007199254740995
 
-    let mut recs = match Sys::Buf::alloc<Vec2>(2, Vec2.{ x: 3, y: 4 }) {
+    let mut recs = match Sys::Buffer::alloc<Vec2>(2, Vec2.{ x: 3, y: 4 }) {
         Ok(b) -> b
         Err(_) -> panic("alloc recs failed")
     }
-    defer Sys::Buf::free(recs)
+    defer Sys::Buffer::free(recs)
     if len(ref recs) < 2 { panic("bad recs len") }
     recs[1] = Vec2.{ x: 7, y: 8 }
     let rec_opaque_ok = AudioPy::touch_recs(ref recs) && recs[0].x == 3 && recs[1].y == 8

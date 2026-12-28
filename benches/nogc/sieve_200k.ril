@@ -7,10 +7,10 @@
 use std/sys
 
 fn main() @io -> () {
-    let Ok(mut is_prime) = Sys::Buf::alloc<U8>(200000, 1) else {
+    let Ok(mut is_prime) = Sys::Buffer::alloc<U8>(200000, 1) else {
         Sys::exit(12)
     }
-    defer Sys::Buf::free(is_prime)
+    defer Sys::Buffer::free(is_prime)
     is_prime[0] = 0
     is_prime[1] = 0
 

@@ -1322,7 +1322,7 @@ pub(crate) fn conc_spawn(rt: &mut Runtime, scope_id: Value, task_clo: Value) -> 
 
 pub(crate) fn conc_join(rt: &mut Runtime, task_id: Value) -> Value {
     let Some(tid) = task_id.small_int().map(|v| v as u64) else {
-        rt.raise("invalid Conc::Task handle");
+        rt.raise("invalid Task::Task handle");
         return Value::UNIT;
     };
     #[cfg(not(miri))]
@@ -1345,7 +1345,7 @@ pub(crate) fn conc_join(rt: &mut Runtime, task_id: Value) -> Value {
                     return Value::UNIT;
                 }
                 None => {
-                    rt.raise("Conc::Task handle no longer exists");
+                    rt.raise("Task::Task handle no longer exists");
                     return Value::UNIT;
                 }
                 Some((0, _, _)) => {
@@ -1354,7 +1354,7 @@ pub(crate) fn conc_join(rt: &mut Runtime, task_id: Value) -> Value {
                             return Value::UNIT;
                         }
                     } else if !drive_scheduler_step(rt, None) {
-                        rt.raise("deadlock: Conc::await has no runnable fibers");
+                        rt.raise("deadlock: Task::await has no runnable fibers");
                         return Value::UNIT;
                     }
                 }
@@ -1375,7 +1375,7 @@ pub(crate) fn conc_join(rt: &mut Runtime, task_id: Value) -> Value {
 )]
 unsafe fn race_closures(rt: &mut Runtime, closures: &[Value], out_slot: u64) -> Value {
     if closures.is_empty() {
-        rt.raise("Conc::race_any requires a non-empty task array");
+        rt.raise("Task::race_any requires a non-empty task array");
         return rt.gc.int_i64(0);
     }
     #[cfg(not(miri))]
@@ -1420,7 +1420,7 @@ unsafe fn race_closures(rt: &mut Runtime, closures: &[Value], out_slot: u64) -> 
                 cleanup_fiber_slot(rt, id);
             }
             if deadlocked {
-                rt.raise("deadlock in Conc::race");
+                rt.raise("deadlock in Task::race");
             }
             return rt.gc.int_i64(0);
         }
@@ -1451,7 +1451,7 @@ unsafe fn race_closures(rt: &mut Runtime, closures: &[Value], out_slot: u64) -> 
                 rt.gc.int_i64(winner_pos as i64)
             }
             _ => {
-                rt.raise("Conc::race winner was cancelled");
+                rt.raise("Task::race winner was cancelled");
                 rt.gc.int_i64(winner_pos as i64)
             }
         }
@@ -1489,7 +1489,7 @@ pub(crate) unsafe fn conc_race_any(rt: &mut Runtime, tasks_arr: Value, out_slot:
     let closures = match rt.gc.object(tasks_arr) {
         Some(ObjRef::Array(items)) => items.to_vec(),
         _ => {
-            rt.raise("Conc::race_any expects an array of task closures");
+            rt.raise("Task::race_any expects an array of task closures");
             return rt.gc.int_i64(0);
         }
     };
@@ -1929,13 +1929,13 @@ pub(crate) fn conc_notify_wait_since(rt: &mut Runtime, handle: Value, since_val:
                             return rt.gc.int_i64(-1);
                         }
                     } else if !drive_scheduler_step(rt, None) {
-                        rt.raise("deadlock in Conc::Notify::wait_since");
+                        rt.raise("deadlock in Task::Notify::wait_since");
                         return rt.gc.int_i64(-1);
                     }
                 }
                 #[cfg(miri)]
                 {
-                    rt.raise("deadlock in Conc::Notify::wait_since");
+                    rt.raise("deadlock in Task::Notify::wait_since");
                     return rt.gc.int_i64(-1);
                 }
             }

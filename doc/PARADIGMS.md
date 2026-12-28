@@ -12,7 +12,7 @@ Ril uses familiar keywords (`let`, `mut`, `ref`, `match`) with **different seman
 | :--- | :--- |
 | Ownership & lifetimes (`'a`) | **No memory ownership or lifetimes.** Access modes govern static read/write authority, not allocation or deallocation. |
 | `&T` / `&mut T` reference types | `ref`, `mut`, `^mut` are **access modes** (no `*x`, no pointer types). Declarations prefix `ref fn` / `mut fn` / `^mut fn` when observing, mutating, or sharing; in signatures, `&up`/`&env`/`&no(up)`/`&detach`/`&..`/`@&` are **state clauses** and `-> new(...)` / `ref(...)` / `^mut(...)` / `via(...)` express return provenance. |
-| Move semantics | Plain `let y = x` shares a deeply immutable snapshot without invalidating `x`. `new` marks an unbound newly created writable `SharedObject` (plus scope-exit promotion of pinned `let mut` locals and single-capturer closures). |
+| Move semantics | Plain `let y = x` shares a deeply immutable snapshot without invalidating `x`. `new` marks an unbound newly created writable (`Writable`) value (plus scope-exit promotion of pinned `let mut` locals and single-capturer closures). |
 | Affine `Drop` destructors | Reclamation never runs user code (under GC or `@no(gc)`). Deterministic cleanup uses LIFO `defer` paired with must-consume `linear type`s (`E0625`). |
 | `for` / `while` / `loop` | Single construct `recur` (`recur in(xs) as x`, `recur lo..hi as i, acc`, `recur @diverge`), checked for termination by default (`E0709`). |
 | `struct` / `enum` / `trait` | Single keyword `type`: aliases (`type A = B`), records (`.{...}`), sums (`S::Case(...)`), nominals (`T::(...)` / `._`), `sub`/`pkg` visibility (`type(sub) T(...)`), `linear type`, and erased `type` predicates. |
@@ -92,12 +92,12 @@ fn nominal_demo() -> (str, int) {
 
 - `eff` declares direct `fn` ops and one-shot delimited `@ctl` ops (`fn op(...) @ctl -> ...`). `@io` is the sole built-in system effect.
 - `with [@ctl] Eff::op = expr` and `with { ... }` (multi-arm handler group) are statements governing the rest of the enclosing block; wrap in `{ with ...; body }` to limit scope.
-- `with fn` declares a reusable scoped handler (`pub with fn host() @io @with(Console) -> ()`) invoked via `with Io::host()` (and optionally binding a scoped capability via `with Conc::scope() as mut scope`); `@with(...)` composes handler bundles in signatures.
+- `with fn` declares a reusable scoped handler (`pub with fn host() @io @with(Console) -> ()`) invoked via `with Io::host()` (and optionally binding a scoped capability via `with Task::scope() as mut scope`); `@with(...)` composes handler bundles in signatures.
 - A `@ctl` arm receives a `sub`-sealed linear handle `k: Ctl<fn(...) -> R>`, discharged once by `Ctl::resume(k)` / `Ctl::resume(k, val)` or `Ctl::unwind(k)` (direct `k(...)` fails `E0338`). Abort-only `fn op(...) @ctl -> never` omits `k`.
-- Open polymorphism uses `@..` (effects), `&..` (state), or `@&` (both); implicit behaviors (`gc`, `alloc`, `ctl`, `block`, `panic`, `abort`, `diverge`) are inferred interprocedurally and restricted via `@no(...)` or `std/eff` aliases (`Eff::Suspend`, `Eff::Managed`, `Eff::Unbounded`).
+- Open polymorphism uses `@..` (effects), `&..` (state), or `@&` (both); implicit behaviors (`gc`, `alloc`, `ctl`, `block`, `panic`, `abort`, `diverge`) are inferred interprocedurally and restricted via `@no(...)` or transparent `eff` behavior aliases (`eff Managed = gc + ctl + panic`).
 
 ```ril
-use std/eff
+eff Managed = gc + ctl + panic
 
 eff Emit {
     fn send(v: int) @ctl -> ()
@@ -117,7 +117,7 @@ fn collect_two() -> new []int {
     out
 }
 
-fn pure_add(a: U32, b: U32) @no(Eff::Managed) -> int {
+fn pure_add(a: U32, b: U32) @no(Managed) -> int {
     a + b
 }
 ```
@@ -160,11 +160,11 @@ When the static prover reports `E0323` (unproved refinement), `E0362` (unproved 
 
 1. **Push the contract to the signature** (default for internal helpers): tighten parameter types/refinements (`i |> InBounds<xs>`, `a: U16`), range types (`0..=65535`), or `where` preconditions so callers discharge the proof statically.
 2. **Expose fallibility in the return type** (default at public or untrusted boundaries): use checked access (`xs?[i]`, `m?[k]`), `?T`, or `!<T, E>` and propagate with `?`.
-3. **Use explicit domain arithmetic** when saturation or wrap-around is part of the specification (`Sys::Bits` wrapping/saturating ops, `Math::clamp`, explicit `Numeric` conversions).
+3. **Use explicit domain arithmetic** when saturation or wrap-around is part of the specification (`Bits` wrapping/saturating ops in `std/bits`, `Int::clamp` / `Float::clamp`, explicit `Int` / `Float` conversions).
 
 **Avoid proof-silencing anti-patterns** — never fabricate dummy runtime branches just to satisfy the solver:
 - Do not write `if i < len(xs) { xs[i] } else { 0 }` or `xs?[i] ?? 0` when an out-of-bounds index is a caller bug.
-- Do not invent arbitrary magic caps (`if x <= 100000 { a + x } else { 0 }`) to silence `@no(gc)` overflow proofs; bound parameters accurately or use `Sys::Bits`.
+- Do not invent arbitrary magic caps (`if x <= 100000 { a + x } else { 0 }`) to silence `@no(gc)` overflow proofs; bound parameters accurately or use `Bits`.
 - Do not write leading `if cond { panic(...) }` guards on private helpers when a refinement or `where` precondition expresses the same invariant statically (flagged by `prefer_precondition_over_panic_guard`).
 
 ```ril
@@ -331,22 +331,22 @@ where
 
 Ordinary GC code and `@no(gc)` code mix freely without function coloring. Opt out per package (`ril.toml`), file (`@no(gc)`), `sub`, or function.
 
-**Shared language guarantee**: Everything outside the five heap/suspension boundaries below works **identically** in GC, `@no(gc)`, and `@no(alloc)` code — including all access modes (`let`/`var`/`ref`/`mut`/`^mut`/`new`/`via`/`derive`), `type`/`linear type`, `sub`/`pkg` representation visibility, `recur` + termination proofs, static refinements and `where` proofs, `eff fn` direct handlers, abort-only (`-> never`) and strictly tail-resumptive `@ctl` handlers (e.g. `Aio::host`), non-escaping closures (including `&up(mut)`), escaping pure/read-only closures, `meta` evaluation, `defer`, `Par::join` (outside thread-local `Sys::Arena` within the 512-byte flat `sret` cap), and `Sys::Atomic` (including zero-allocation `.bss` `Sys::Atomic::static_cell`).
+**Shared language guarantee**: Everything outside the five heap/suspension boundaries below works **identically** in GC, `@no(gc)`, and `@no(alloc)` code — including all access modes (`let`/`var`/`ref`/`mut`/`^mut`/`new`/`via`/`derive`), `type`/`linear type`, `sub`/`pkg` representation visibility, `recur` + termination proofs, static refinements and `where` proofs, `eff fn` direct handlers, abort-only (`-> never`) and strictly tail-resumptive `@ctl` handlers (e.g. `AsyncIo::host`), non-escaping closures (including `&up(mut)`), escaping pure/read-only closures, `meta` evaluation, `defer`, `Parallel::join` (outside thread-local `Sys::Arena` within the 512-byte flat `sret` cap), and `Sys::Atomic` (including zero-allocation `.bss` `Sys::Atomic::static_cell`).
 
 | Boundary | Default (GC) | `@no(gc)` (`@alloc`) | `@no(gc, alloc)` / `--freestanding` |
 | :--- | :--- | :--- | :--- |
 | **Collections & strings** | GC `[]T`, `[K: V]`, `Set<T>`, `str`, `bytes` | Linear `Sys::Buffer<T>`, fixed `[N]T`, `Sys::Arena` (`fixed`/`frame`/`scoped`), static `str`/`bytes` literals | Fixed `[N]T` (flat ≤ 512 B), caller-provided `Sys::Buffer<T>` / `Sys::Arena::fixed`, static literals |
-| **Integer bounds (`int`)** | Arbitrary-precision `BigInt` fallback on overflow | Must statically prove 64-bit fit (`I64` or `U64`) or use `Sys::Bits` (`E0628`) | Same 64-bit proof (lowered to 8/16/32-bit C registers on 32-bit `--freestanding`) |
+| **Integer bounds (`int`)** | Arbitrary-precision `BigInt` fallback on overflow | Must statically prove 64-bit fit (`I64` or `U64`) or use `Bits` (`E0628`) | Same 64-bit proof (lowered to 8/16/32-bit C registers on 32-bit `--freestanding`) |
 | **Closures & composites** | Any closure, cyclic graphs, arbitrary-size structs | Non-escaping closures (incl. `&up(mut)`), escaping pure/read-only closures, flat composites ≤ 512 B (no escaping mutable closures, `E0628`) | Same as `@no(gc)` (stack/value-only) |
-| **Effects & `@ctl`** | Direct `eff fn`, arbitrary stackful `@ctl` (incl. `Conc` M:N fibers) | Direct `eff fn`, abort-only `@ctl -> never`, strictly tail-resumptive `@ctl` (e.g. `Aio::host`; stackful suspension fails `E0628`) | Same as `@no(gc)` |
-| **Sync & concurrency** | `Sync::SharedCell`, `Sync::Mutex`, `Sync::Channel`, `Conc`, `Par::join`, `Aio`, `Sys::Atomic` | `Sync::Mutex`, `Sync::Channel`, `Par::join` (flat ≤ 512 B, outside `Sys::Arena`), `Aio`, `Sys::Atomic` (no `Sync::SharedCell` / `Conc`) | `Sys::Atomic::{scoped, static_cell}`, `Sys::Mmio`, `Sys::Static`, `Aio` |
+| **Effects & `@ctl`** | Direct `eff fn`, arbitrary stackful `@ctl` (incl. `Task` M:N fibers) | Direct `eff fn`, abort-only `@ctl -> never`, strictly tail-resumptive `@ctl` (e.g. `AsyncIo::host`; stackful suspension fails `E0628`) | Same as `@no(gc)` |
+| **Sync & concurrency** | `Sync::SharedCell`, `Sync::Mutex`, `Sync::Channel`, `Task`, `Parallel::join`, `AsyncIo`, `Sys::Atomic` | `Sync::Mutex`, `Sync::Channel`, `Parallel::join` (flat ≤ 512 B, outside `Sys::Arena`), `AsyncIo`, `Sys::Atomic` (no `Sync::SharedCell` / `Task`) | `Sys::Atomic::{scoped, static_cell}`, `Sys::Mmio`, `Sys::Static`, `AsyncIo` |
 
-Because pure helpers share one language, narrow range refinements (`U16`, `U32`) or `Sys::Bits` let the exact same logic run cleanly in both GC and `@no(gc)` callers without duplicating functions or inserting dummy runtime caps:
+Because pure helpers share one language, narrow range refinements (`U16`, `U32`) or `Bits` (`std/bits`) let the exact same logic run cleanly in both GC and `@no(gc)` callers without duplicating functions or inserting dummy runtime caps:
 
 ```ril
 sub SharedMath {
     @no(gc)
-    use std/sys
+    use std/bits
 
     pub type Point = .{ x: U32, y: U32 }
 
@@ -358,7 +358,7 @@ sub SharedMath {
     -- `derive` works identically on flat composites under `@no(gc)`.
     pub fn shift_x(base: Point, dx: U32) -> Point {
         derive base {
-            base.x = Sys::Bits::wrapping_add_u32(base.x, dx)
+            base.x = Bits::wrapping_add_u32(base.x, dx)
         }
     }
 }
@@ -385,16 +385,17 @@ sub Kernel {
 
         let code = {
             with @ctl Bail::fail = \c -> c
-            let Ok(mut buf) = Sys::Buf::alloc<U8>(16, 0) else {
+            let Ok(mut buf) = Sys::Buffer::alloc<U8>(16, 0) else {
                 Bail::fail(12)
             }
-            defer Sys::Buf::free(buf)
+            defer Sys::Buffer::free(buf)
             if moved.x > 20 {
                 Bail::fail(1)
             }
-            match Sys::Fmt::write_u32(mut buf, moved.x) {
-                Ok(n) -> {
-                    let _ = Sys::Io::write_bytes(Sys::STDOUT_FD, ref buf, 0, n)
+            match Sys::Format::write_u32(mut buf, moved.x) {
+                Ok(n) -> match Sys::Io::write_stdout(ref buf, 0, n) {
+                    Ok(_) -> ()
+                    Err(_) -> ()
                 }
                 Err(_) -> ()
             }
@@ -405,16 +406,15 @@ sub Kernel {
 }
 ```
 
-### Structured parallelism and synchronization (`Par`, `Sync`)
+### Structured parallelism and synchronization (`Parallel`, `Sync`)
 
-Scoped contiguous views (`ref []T` and fixed-length `mut [n]T`) accept arrays, `bytes`, and scalar `Sys::Buffer<T>` directly with zero heap allocation. Combine `Array::split_mut` (or `Sys::Buf::split_mut` for `Sys::Buffer<T>` including AoS flat-record buffers) and `Par::join` for race-free fork-join parallelism without lifetimes, and use `Sys::Atomic`, `Sync::Mutex` (`@no(Eff::Suspend, panic)`), and `Sync::Channel::bounded` for portable cross-thread coordination across GC and `@no(gc)`:
+Scoped contiguous views (`ref []T` and fixed-length `mut [n]T`) accept arrays, `bytes`, and scalar `Sys::Buffer<T>` directly with zero heap allocation. Combine `Array::split_mut` (or `Sys::Buffer::split_mut` for `Sys::Buffer<T>` including AoS flat-record buffers) and `Parallel::join` for race-free fork-join parallelism without lifetimes, and use `Sys::Atomic`, `Sync::Mutex` (`@no(ctl, block, panic)`), and `Sync::Channel::create` for portable cross-thread coordination across GC and `@no(gc)`:
 
 ```ril
-use std/eff
-use std/par
+use std/parallel
 use std/sync
 
-mut fn par_scale(mut xs: [n]int, factor: int) @no(Eff::Suspend) -> () {
+mut fn par_scale(mut xs: [n]int, factor: int) @no(ctl, block) -> () {
     let m = len(ref xs)
     if m <= 16 {
         recur in(0..m) as i {
@@ -423,7 +423,7 @@ mut fn par_scale(mut xs: [n]int, factor: int) @no(Eff::Suspend) -> () {
     } else {
         let mid = m / 2
         Array::split_mut(mut xs, mid, \mut left, mut right -> {
-            let _ = Par::join(
+            let _ = Parallel::join(
                 \-> par_scale(mut left, factor),
                 \-> par_scale(mut right, factor),
             )
@@ -439,32 +439,32 @@ fn parallel_demo() @io -> int {
     let mut xs = [1, 2, 3, 4]
     par_scale(mut xs, 2)
     let res = Sync::Mutex::scoped(Counter.{ var total: 0 }, \ref m -> {
-        let _ = Par::join(
+        let _ = Parallel::join(
             \-> Sync::Mutex::lock(ref m, \mut c -> { c.total += 10 }),
             \-> Sync::Mutex::lock(ref m, \mut c -> { c.total += 20 }),
         )
         Sync::Mutex::get(ref m).total
     })
-    let mtotal = Results::unwrap_or(res, 0)
+    let mtotal = Result::value_or(res, 0)
     xs[0] + mtotal
 }
 ```
 
-### Structured concurrency, `SharedCell`, and zero-copy `Aio`
+### Structured concurrency, `SharedCell`, and zero-copy `AsyncIo`
 
-Use `std/conc` (`Conc::{scope, spawn, await, join, race, yield_now, blocking, host, sim}`) for M:N fiber concurrency with deterministic LIFO `defer` cancellation, `Sync::SharedCell` (`@gc`) for lock-free RCU snapshot updates via `derive`, and `std/aio` (`linear Aio::IoOp`) for zero-copy async I/O compatible with `@no(gc, alloc)`:
+Use `std/task` (`Task::{scope, spawn, await, join, race, yield_now, blocking, host, sim}`) for M:N fiber concurrency with deterministic LIFO `defer` cancellation, `Sync::SharedCell` (`@gc`) for lock-free RCU snapshot updates via `derive`, and `std/async_io` (`linear AsyncIo::Operation`) for zero-copy async I/O compatible with `@no(gc, alloc)`:
 
 ```ril
-use std/conc
 use std/sync
+use std/task
 use std/time
 
 type Stats = .{ var hits: int }
 
 fn simulated_race_demo() -> int {
-    Conc::sim(2026, 0, \-> {
+    Task::sim(2026, 0, \-> {
         let stats = Sync::SharedCell::create(Stats.{ var hits: 0 })
-        let winner = Conc::race(
+        let winner = Task::race(
             \-> {
                 defer {
                     let _ = Sync::SharedCell::update(stats, \s -> (
@@ -481,8 +481,8 @@ fn simulated_race_demo() -> int {
             },
         )
         let out = match winner {
-            Conc::Winner::Second(v) -> v
-            Conc::Winner::First(v) -> v
+            Task::Winner::Second(v) -> v
+            Task::Winner::First(v) -> v
         }
         out + Sync::SharedCell::load(stats).hits
     })
@@ -491,13 +491,14 @@ fn simulated_race_demo() -> int {
 
 ---
 
-## 5. Standard library map (37 modules)
+## 5. Standard library map (33 modules)
 
-- **Layer 0 (zero imports)**: `prim` (erased `Len`/`Pre`/`IsTag`/`All`, `Option`, `Result`, `Ordering`, `AllocErr`, `Buffer`, `Set`, `StaticInit`, `U8`–`U64`/`I8`–`I64`, `Range`, `@Sync`), `ctl` (`Ctl::Sig`, `Ctl<F |> Sig>`, `Ctl::resume`, `Ctl::unwind`), `eff` (`Eff::{Suspend, Managed, Unbounded}`), `panic` (`Panic::recover`), `platform` (`TARGET`, `OS`, `ARCH`, `IS_*`, `HAS_*`).
-- **Prelude-reexported (12 modules → `prelude`)**: `prim`, `ctl`, `meta`, `array`, `bytes`, `map`, `math`, `numeric`, `options`, `results`, `set`, `string` (plus `clone`).
-- **Systems, FFI & concurrency**: `ffi` (`Error`, `Fault`, `Handle`, `OwnedHandle`, `Symbol`, `@Ffi::Async`), `sys` (`Buffer`, `Arena`, `Atomic`, `Mmio`, `Static`, `Interrupt`, `Random`, `Layout`, `Bits`, `Endian`, `Fmt`, `Io`), `par` (`join`, `available_parallelism`), `sync` (`Mutex`, `Channel`, `SharedCell`), `conc` (M:N fibers + `Conc::sim`), `aio` (zero-copy `IoOp` + `Aio::sim`).
-- **Host/capability modules** (bridged to `@io` via `host` or deterministic simulators): `io`, `time` (`sim`, `sleep_budget`), `env`, `path`, `fs` (`memory`), `net` (`sim`), `process`, `os`.
-- **Pure libraries & testing**: `cli`, `crypto`, `diff`, `json`, `toml`, `regex`, `testing` (`assert`, `Test`, `tag`).
+Design and naming rules for the standard library are specified in [STD_GUIDELINES.md](STD_GUIDELINES.md).
+
+- **Layer 0 (zero imports)**: `core` (erased `Len`/`Pre`/`IsTag`/`All`, `Option`, `Result`, `Ordering`, `Panic`, `AllocError`, `Buffer`, `Set`, `StaticInit`, `U8`–`U64`/`I8`–`I64`, `@Sync`), `ctl` (`Ctl::Signature`, `Ctl<F |> Signature>`, `Ctl::resume`, `Ctl::unwind`), `platform` (`TARGET`, `OS`, `ARCH`, `ENDIAN`, `POINTER_WIDTH`, `IS_*`, `HAS_*`).
+- **Prelude-reexported (13 modules → `prelude`)**: `core`, `ctl`, `meta`, `array`, `bytes`, `float`, `int`, `map`, `math`, `option`, `result`, `set`, `string` (plus `clone`).
+- **Low-level, systems, FFI & concurrency**: `bits`, `endian`, `ffi` (`Error`, `Fault`, `Handle`, `OwnedHandle`, `Symbol`, `@Ffi::Async`), `sys` (`Buffer`, `Arena`, `Atomic`, `Mmio`, `Static`, `Interrupt`, `Layout`, `Format`, `Io`, `Mmap`), `parallel` (`join`, `available_parallelism`), `sync` (`Mutex`, `Channel`, `SharedCell`), `task` (M:N fibers + `Task::sim`), `async_io` (zero-copy `Operation` + `AsyncIo::sim`).
+- **Host/capability modules & testing** (bridged to `@io` via `host` or deterministic simulators): `io`, `time` (`sim`, `sleep_budget`), `env`, `path`, `fs` (`memory`, `TempDir`), `net` (`sim`), `process` (`Child`, `Signal`), `random` (`Entropy`, `host`, `seeded`, `fill`), `os`, `test` (`Case`, `assert`, `assert_eq`, `tag`).
 
 Query exact public signatures and memory tiers (`no_alloc` / `alloc` / `poly` / `gc`) from the CLI, orchestrate multi-target workspaces (`[workspace]` in `ril.toml`), and prepare native cross-compilation runtimes:
 

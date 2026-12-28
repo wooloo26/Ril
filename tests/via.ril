@@ -2,7 +2,7 @@
 -- @default_stage access
 
 -- @prelude
-use std/testing::assert
+use std/test::assert
 pub type Cell = .{ var count: int }
 
 -- @case changing_published_result_array_length_breaks_compatibility compat-fail E0552
@@ -1374,17 +1374,32 @@ pub type(sub) Token(str)
 pub fn make() -> Token { Token::("one") }
 
 -- @case via_readonly_fn_coerced_to_plain_and_ref_callbacks compile-pass
-use std/json
+type Val {
+    Str(str)
+    Arr([]Val)
+}
+fn as_str(via v: Val) -> ?str {
+    match via v {
+        Val::Str(s) -> Some(s)
+        _ -> None
+    }
+}
+fn as_array(via v: Val) -> via(v) ?[]Val {
+    match via v {
+        Val::Arr(xs) -> Some(xs)
+        _ -> None
+    }
+}
 fn read_count(via c: Cell) -> int { c.count }
 fn apply_plain(c: Cell, f: fn(Cell) -> int) -> int { f(c) }
 ref fn apply_ref(ref c: Cell, f: fn(ref Cell) -> int) -> int { f(ref c) }
-fn check(v: ?Json::Value, xs: [][]int) -> () {
+fn check(v: ?Val, xs: [][]int) -> () {
     let mut cell = Cell.{ var count: 7 }
     let _ = apply_plain(Cell.{ var count: 1 }, read_count)
     let _ = apply_ref(ref cell, read_count)
     cell.count += 1
-    let _ = Options::and_then(v, Json::as_str)
-    let _ = Options::and_then(v, Json::as_array)
+    let _ = Option::and_then(v, as_str)
+    let _ = Option::and_then(v, as_array)
     let _ = Array::map(xs, len<[]int>)
 }
 
@@ -1394,7 +1409,7 @@ fn bump(via c: Cell) -> ?int {
     Some(c.count)
 }
 fn bad(opt: ?Cell) -> ?int {
-    Options::and_then(opt, bump)
+    Option::and_then(opt, bump)
     --                     ^ E0520
 }
 
@@ -1633,23 +1648,23 @@ fn bad() -> int {
 }
 
 -- @case c3_linear_fn_par_join_consumes_portable_handles_ok compile-pass
-use std/par
+use std/parallel
 linear type(sub) Ticket(int)
 fn redeem(t: Ticket) -> int { let Ticket::(n) = t; n }
 fn ok() -> int {
     let t1 = Ticket::(10)
     let t2 = Ticket::(32)
-    let (a, b) = Par::join(\-> redeem(t1), \-> redeem(t2))
+    let (a, b) = Parallel::join(\-> redeem(t1), \-> redeem(t2))
     a + b
 }
 
 -- @case c3_linear_fn_par_join_double_consume_rejected_e0549 compile-fail E0549
-use std/par
+use std/parallel
 linear type(sub) Ticket(int)
 fn redeem(t: Ticket) -> int { let Ticket::(n) = t; n }
 fn bad() -> (int, int) {
     let t = Ticket::(10)
-    Par::join(\-> redeem(t), \-> redeem(t))
+    Parallel::join(\-> redeem(t), \-> redeem(t))
     --                       ^ E0549
 }
 
@@ -1689,7 +1704,6 @@ fn bad() @Sync -> int {
 }
 
 -- @case c3_linear_fn_panic_recover_rejects_consuming_linear_e0625 compile-fail E0625
-use std/panic
 linear type(sub) Ticket(int)
 fn redeem(t: Ticket) -> int { let Ticket::(n) = t; n }
 fn bad() -> int {
@@ -1814,7 +1828,7 @@ fn bad() -> bool {
 type Box = .{ var n: int }
 fn bad() -> () {
     let imm_box = Box.{ var n: 1 }
-    let mut opt: ?Box = Some(1) |> Options::map(\_ -> imm_box)
+    let mut opt: ?Box = Some(1) |> Option::map(\_ -> imm_box)
     match mut opt {
         Some(b) -> { b.n += 1 }
         None -> ()
@@ -1825,7 +1839,7 @@ fn bad() -> () {
 type Box = .{ var n: int }
 fn bad() -> () {
     let mut saved: [mut]Box = []
-    let mut kept = Some(Box.{ var n: 1 }) |> Options::filter(\new b -> {
+    let mut kept = Some(Box.{ var n: 1 }) |> Option::filter(\new b -> {
         Array::push(mut saved, b)
         true
     })

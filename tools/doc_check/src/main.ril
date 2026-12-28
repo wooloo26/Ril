@@ -1,16 +1,16 @@
 -- Pure-Ril Markdown and EBNF documentation validator (IO001, MD001-MD004, EBNF001-EBNF004).
 
-use std/cli
 use std/env
 use std/fs
 use std/io
 use std/os
 use std/path
 use std/process
-use std/toml
+use cli/cli
 use pkg/diag
 use pkg/ebnf
 use pkg/markdown
+use pkg/toml
 
 fn should_skip_dir(name: str) -> bool {
     String::starts_with(name, ".") || name == "node_modules" || name == "target" ||
@@ -20,7 +20,7 @@ fn should_skip_dir(name: str) -> bool {
 }
 
 fn find_root(start: str) @Fs::Read -> str {
-    let initial = Fs::canonicalize(start) |> Results::unwrap_or(start)
+    let initial = Fs::canonicalize(start) |> Result::value_or(start)
     recur in(0..16), initial as cur {
         if Fs::is_file(Path::join(cur, "doc/SPEC.md")) {
             cur
@@ -52,18 +52,18 @@ fn load_doc_check_config(root: str) @Fs::Read -> !<(Set<str>, Set<str>, Set<str>
         Err(e) -> return Err("invalid TOML in {cfg_path}: {e}")
     }
     let not_sec = Toml::get_str_array(tbl, "notation-sections")
-        |> Options::map(\xs -> Set::from_array(xs))
+        |> Option::map(\xs -> Set::from_array(xs))
         ?? Set::empty<str>()
-    let roots = Toml::get_str_array(tbl, "roots") |> Options::map(\xs -> Set::from_array(xs))
+    let roots = Toml::get_str_array(tbl, "roots") |> Option::map(\xs -> Set::from_array(xs))
         ?? Set::empty<str>()
     let ext = Toml::get_table(tbl, "externals")
-        |> Options::map(\t -> Map::keys(t) |> Set::from_array)
+        |> Option::map(\t -> Map::keys(t) |> Set::from_array)
         ?? Set::empty<str>()
     Ok(ext, not_sec, roots)
 }
 
 mut fn add_unique_path(path: str, mut seen: Set<str>, mut out: []str) @Fs::Read -> () {
-    let canon = Fs::canonicalize(path) |> Results::unwrap_or_else(\_ -> Path::normalize(path))
+    let canon = Fs::canonicalize(path) |> Result::value_or_else(\_ -> Path::normalize(path))
     if !in(canon, seen) {
         Set::insert(mut seen, canon)
         Array::push(mut out, canon)
@@ -127,9 +127,9 @@ fn main() @io -> () {
         Io::println("Usage: doc_check [--root DIR] [PATH...]")
         return
     }
-    let cwd = Env::current_dir() |> Results::unwrap_or(".")
-    let root = match Cli::get_opt(parsed, "root") {
-        Some(r) -> Fs::canonicalize(r) |> Results::unwrap_or(r)
+    let cwd = Env::current_dir() |> Result::value_or(".")
+    let root = match Cli::option(parsed, "root") {
+        Some(r) -> Fs::canonicalize(r) |> Result::value_or(r)
         None -> find_root(cwd)
     }
     let default_inputs: []str = [root]

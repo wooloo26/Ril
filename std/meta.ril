@@ -1,11 +1,9 @@
--- Standard Meta module: orthogonal compile-time type classification, storage modes,
--- structural introspection, declaration metadata, and static diagnostics.
--- Layer 1 of the standard library DAG.
+-- Compile-time type classification, structural reflection, and static diagnostics.
 
-use std/prim::(Nat, Positive)
-pub use std/prim::(
-    AttrSpec,
-    AttrTarget,
+use std/core::(Nat, Positive)
+pub use std/core::(
+    AttributeSpec,
+    AttributeTarget,
     ConsumeOnly,
     MustHandle,
     Opaque,
@@ -14,29 +12,28 @@ pub use std/prim::(
     ThreadPinned,
 )
 
--- Aborts compilation at static evaluation time with diagnostic `E0832` and `message`.
+-- Aborts compilation with `message`.
 pub meta fn compile_error(message: str) -> never
 
--- Compile-time static assertion that aborts compilation with `E0830` and `message`
--- when `condition` is `false`.
+-- Aborts compilation with `message` when `condition` is `false`.
 pub meta fn assert(condition: bool, message: str = "static assertion failed") -> ()
 where -> condition
 
--- Value access mode of a collection element or record field.
+-- Access mode of a record field or collection element.
 pub type Access {
-    Immut
+    Immutable
     Ref
     Mut
     SharedMut
 }
 
--- Slot replaceability mode of a record field.
+-- Replaceability mode of a record field slot.
 pub type Slot {
     Let
     Var
 }
 
--- Structural descriptor of a single record field returned by `Meta::fields`.
+-- Structural descriptor of a record field.
 pub type Field = .{
     key: str,
     slot: Slot,
@@ -44,137 +41,113 @@ pub type Field = .{
     has_default: bool,
 }
 
--- Structural descriptor of a single sum case returned by `Meta::sum_cases`.
+-- Structural descriptor of a sum variant.
 pub type SumCase = .{
     tag: str,
     arity: int,
 }
 
--- Scope-invariant structural classification of any Ril type, returned by `Meta::type_kind`.
--- Transparent aliases normalize first; sealed nominal and sum types preserve their kind.
+-- Scope-invariant structural kind of a type after normalizing transparent aliases.
 pub type TypeKind {
-    -- Copy-by-value scalar primitive (`bool`, `int`, `f64`, `str`, `bytes`).
     Primitive
-    -- Zero-information unit type `()`.
     Unit
-    -- Uninhabited bottom type `never`.
     Never
-    -- Structural record type `.{ ... }`.
     Record
-    -- Nonempty tuple type `(A, B, ...)`.
     Tuple
-    -- Dynamic array type `[A]T`.
     Array
-    -- Ordered map type `[K: A V]`.
     Map
-    -- Ordered set type `Set<T>`.
     Set
-    -- Declared sum type (transparent or sealed).
     Sum
-    -- Declared nominal wrapper or unit nominal type (transparent or sealed).
     Nominal
-    -- Function type `fn(...) -> ...`.
     Fn
-    -- Purely static type (`Type`, `Type<T>`, or closed type set).
     Meta
 }
 
--- Returns the coarse compile-time `TypeKind` classification of `target` (scope-invariant).
+-- Returns the structural `TypeKind` of `target`.
 pub meta fn type_kind<T>(target: Type<T>) -> TypeKind
 
--- Reports whether `target` is structurally writable (mutable collection, open or live-field
--- record, live-slot tuple, capturing/open callable, writable-payload sum, or nominal over one).
+-- Reports whether `target` permits interior mutation or live capture.
 pub meta fn is_writable<T>(target: Type<T>) -> bool
 
--- Reports whether `target` is a composite data structure eligible for `derive` (records,
--- nonempty tuples, collections, payload sums, and nominals wrapping them).
+-- Reports whether `target` is a composite data structure eligible for `derive`.
 pub meta fn is_composite<T>(target: Type<T>) -> bool
 
--- Reports whether `target` is must-consume linear (scope-invariant).
+-- Reports whether `target` is must-consume linear.
 pub meta fn is_linear<T>(target: Type<T>) -> bool
 
--- Reports whether `target` has a zero-GC flat value/inline layout (scope-invariant).
+-- Reports whether `target` has a zero-GC flat inline layout.
 pub meta fn is_flat<T>(target: Type<T>) -> bool
 
--- Static check accepting zero-GC flat layout types (value scalars, pure-tag sums,
--- non-recursive flat records, constant-length flat arrays, and concrete flat
--- `Option`/`Result` types).
-pub type FlatTarget = \T -> is_flat(<T>)
+-- Accepts types with a zero-GC flat inline layout.
+pub type Flat = \T -> is_flat(<T>)
 
--- Returns the target-dependent byte size of a flat zero-GC type.
-pub meta fn size_of<T |> FlatTarget>(target: Type<T>) -> Nat
+-- Returns the target-dependent byte size of a flat type.
+pub meta fn size_of<T |> Flat>(target: Type<T>) -> Nat
 
--- Returns the target-dependent byte alignment of a flat zero-GC type.
-pub meta fn align_of<T |> FlatTarget>(target: Type<T>) -> Positive
+-- Returns the target-dependent byte alignment of a flat type.
+pub meta fn align_of<T |> Flat>(target: Type<T>) -> Positive
 
--- Static check accepting fully accessible flat zero-GC record types
--- (or nominal wrappers over flat zero-GC records).
-pub type FlatRecord = \T -> RecordTarget<T> && is_flat(<T>)
+-- Accepts accessible flat records (or nominal wrappers over them).
+pub type FlatRecord = \T -> Record<T> && is_flat(<T>)
 
--- Returns the target-dependent byte offset of field `key` within flat zero-GC record `target`.
--- Respects `Sys::Layout` attributes on nominal record declarations.
+-- Returns the byte offset of field `key` within `target`, respecting `Sys::Layout`.
 pub meta fn offset_of<T |> FlatRecord>(
     target: Type<T>,
     meta key: str |> KeyOf<T>,
 ) -> Nat
 
--- Static check accepting structurally writable types (mutable collections, live/open records,
--- live tuples, capturing/open callables, writable-payload sums, and nominals over them).
+-- Accepts structurally writable types.
 pub type Writable = \T -> is_writable(<T>)
 
--- Static check accepting composite data types (records, nonempty tuples, arrays, maps,
--- payload sums, and nominals over them).
+-- Accepts composite data types eligible for `derive`.
 pub type Composite = \T -> is_composite(<T>)
 
--- Reports whether `target` may safely cross OS thread boundaries (returns `false` for
--- `Meta::ThreadPinned` handles such as `Sys::Region`, `Sys::RegionToken`, `Ffi::Handle`, `Ctl<...>`,
--- `^mut` graphs, or closures capturing mutable/shared state).
+-- Accepts must-consume linear types.
+pub type Linear = \T -> is_linear(<T>)
+
+-- Reports whether `target` may safely cross OS thread boundaries.
 pub meta fn is_portable<T>(target: Type<T>) -> bool
 
--- Static check accepting types that may safely cross OS thread boundaries
--- (`Par::join`, `Mutex`, `Channel`). Rejects thread-pinned handles, continuations, and `^mut` graphs.
+-- Accepts types safe to send or share across OS threads.
 pub type Portable = \T -> is_portable(<T>)
 
--- Static check accepting declared nominal or sum types (targets that may carry `meta(...)`).
-pub type DeclaredTarget = \T ->
-    type_kind(<T>) == TypeKind::Nominal || type_kind(<T>) == TypeKind::Sum
+-- Accepts declared nominal or sum types.
+pub type Declared = \T -> type_kind(<T>) == TypeKind::Nominal || type_kind(<T>) == TypeKind::Sum
 
--- Static check accepting fully accessible structural records or nominal wrappers over records.
-pub type RecordTarget = \T -> match <T> {
+-- Accepts accessible structural records or nominal wrappers over records.
+pub type Record = \T -> match <T> {
     <.{ .. }> -> true
-    <_::(let Payload)> -> RecordTarget<Payload>
+    <_::(let Payload)> -> Record<Payload>
     _ -> false
 }
 
--- Static check accepting fully accessible nominal record types (the sole types whose
--- root fields may declare `meta(...)` attributes or `= default` values).
-pub type NominalRecordTarget = \T -> match <T> {
+-- Accepts accessible nominal record types whose root fields may declare attributes or defaults.
+pub type NominalRecord = \T -> match <T> {
     <_::(.{ .. })> -> true
     _ -> false
 }
 
--- Static check accepting `()`, nonempty tuples, or fully accessible nominal wrappers over tuples.
-pub type TupleTarget = \T -> match <T> {
+-- Accepts `()`, nonempty tuples, or accessible nominal wrappers over tuples.
+pub type Tuple = \T -> match <T> {
     <()> | <(..)> -> true
-    <_::(let Payload)> -> TupleTarget<Payload>
+    <_::(let Payload)> -> Tuple<Payload>
     _ -> false
 }
 
--- Static check accepting nonempty tuples (arity >= 2) or fully accessible wrappers over them.
-pub type NonEmptyTupleTarget = \T -> match <T> {
+-- Accepts nonempty tuples or accessible wrappers over them.
+pub type NonEmptyTuple = \T -> match <T> {
     <(..)> -> true
-    <_::(let Payload)> -> NonEmptyTupleTarget<Payload>
+    <_::(let Payload)> -> NonEmptyTuple<Payload>
     _ -> false
 }
 
--- Static check accepting fully accessible sum types (`E0308` on sealed sums, `E0301` on non-sums).
-pub type SumTarget = \T -> match <T> {
+-- Accepts accessible sum types.
+pub type Sum = \T -> match <T> {
     <_::{ .. }> -> true
     _ -> false
 }
 
--- Computes the field coordinate type of `T` (`str` for records, `int` for tuples and `()`).
--- Fails with `E0308` on sealed types and `E0832` otherwise.
+-- Computes the field coordinate type of `T` (`str` for records, `int` for tuples).
 pub type FieldKey = \T -> match <T> {
     <.{ .. }> -> <str>
     <(..)> | <()> -> <int>
@@ -194,89 +167,82 @@ meta fn str_contains(items: []str, needle: str) -> bool {
     }
 }
 
--- Static value check verifying that `key` is a valid field label (`str`) or tuple index
--- (`int`) of accessible record or tuple `T` (`E0323`). Enables `T.[key]` and `x.[key]`.
+-- Verifies `key` is a valid field label or tuple index of `T`.
 pub type KeyOf = \key: T |> FieldKey, T -> match <T> {
     <.{ .. }> -> str_contains(field_keys(<T>), key)
-    <(..)> -> key >= 0 && key < tuple_len(<T>)
+    <(..)> -> key >= 0 && key < tuple_arity(<T>)
     <_::(let Payload)> -> KeyOf<key, Payload>
     _ -> false
 }
 
--- Returns the canonical display name of `target` as a compile-time `str`.
+-- Returns the canonical display name of `target`.
 pub meta fn type_name<T>(target: Type<T>) -> str
 
--- Enumerates the field names of an accessible record type in UTF-8 byte order.
--- Purely self-hosted over `Meta::fields`.
+-- Lists field names of an accessible record in UTF-8 byte order.
 --
 -- ```ril
 -- type Point(.{ x: int, var y: int })
--- meta let KEYS = Meta::field_keys(<Point>) -- ["x", "y"]
+-- meta let KEYS = Meta::field_keys(<Point>)
 -- ```
-pub meta fn field_keys<T |> RecordTarget>(target: Type<T>) -> []str {
+pub meta fn field_keys<T |> Record>(target: Type<T>) -> []str {
     [in(fields(target)) as f -> f.key]
 }
 
--- Enumerates `Field` descriptors (`key`, `slot`, `access`, `has_default`) for an accessible
--- record type in UTF-8 byte order.
+-- Lists `Field` descriptors of an accessible record in UTF-8 byte order.
 --
 -- ```ril
 -- type Point(.{ x: int, var y: int })
 -- meta let FIELDS = Meta::fields(<Point>)
 -- ```
-pub meta fn fields<T |> RecordTarget>(target: Type<T>) -> []Field
+pub meta fn fields<T |> Record>(target: Type<T>) -> []Field
 
--- Returns the number of elements in an accessible tuple type (`0` for `()`).
+-- Returns the element count of an accessible tuple type (`0` for `()`).
 --
 -- ```ril
--- meta let ARITY = Meta::tuple_len(<(int, str, bool)>) -- 3
+-- meta let ARITY = Meta::tuple_arity(<(int, str, bool)>)
 -- ```
-pub meta fn tuple_len<T |> TupleTarget>(target: Type<T>) -> int
+pub meta fn tuple_arity<T |> Tuple>(target: Type<T>) -> int
 
--- Enumerates the deduplicated variant tag names of an accessible sum type in UTF-8 byte order.
--- Purely self-hosted over `Meta::sum_cases`.
+-- Lists deduplicated variant tag names of an accessible sum type in UTF-8 byte order.
 --
 -- ```ril
 -- type Shape { Circle(f64); Rect(f64, f64); Origin }
--- meta let TAGS = Meta::sum_tags(<Shape>) -- ["Circle", "Origin", "Rect"]
+-- meta let TAGS = Meta::sum_tags(<Shape>)
 -- ```
-pub meta fn sum_tags<T |> SumTarget>(target: Type<T>) -> []str {
+pub meta fn sum_tags<T |> Sum>(target: Type<T>) -> []str {
     [in(sum_cases(target)) as c -> c.tag]
 }
 
--- Enumerates the structural descriptors of all cases of an accessible sum type in UTF-8 byte order.
+-- Lists `SumCase` descriptors of an accessible sum type in UTF-8 byte order.
 --
 -- ```ril
 -- type Shape { Circle(f64); Rect(f64, f64); Origin }
 -- meta let CASES = Meta::sum_cases(<Shape>)
 -- ```
-pub meta fn sum_cases<T |> SumTarget>(target: Type<T>) -> []SumCase
+pub meta fn sum_cases<T |> Sum>(target: Type<T>) -> []SumCase
 
--- Static value check verifying that `tag` is a declared case tag of sum type `T` (`E0323`).
-pub type SumTagOf = \tag: str, T |> SumTarget -> str_contains(sum_tags(<T>), tag)
+-- Verifies `tag` is a declared variant tag of sum type `T`.
+pub type SumTagOf = \tag: str, T |> Sum -> str_contains(sum_tags(<T>), tag)
 
--- Returns all metadata attributes of type `A` attached to quoted declaration or member
--- `target` (`<T>`, `<T.field>`, `<T.[key]>`, `<Sum::Case>`, `<Sum::[tag]>`, `<fn>`,
--- `<@Eff>`, `<Eff::op>`, `<Eff::["op"]>`, `<Sub>`, or `<Sub::["fn"]>`) in source order.
+-- Returns metadata attributes of type `A` attached to quoted declaration or member `target` in source order.
 --
 -- ```ril
 -- type Doc(str)
 -- meta(Doc::("user"))
 -- type User(.{ meta(Doc::("pk")) id: int })
--- meta let DOCS = Meta::attrs(<User>, <Doc>)
--- meta let ID_DOCS = Meta::attrs(<User.id>, <Doc>)
+-- meta let DOCS = Meta::attributes(<User>, <Doc>)
+-- meta let ID_DOCS = Meta::attributes(<User.id>, <Doc>)
 -- ```
-pub meta fn attrs<E, A>(target: E, attr: Type<A>) -> []A
+pub meta fn attributes<E, A>(target: E, attr: Type<A>) -> []A
 
--- Enumerates the declared operation names of quoted effect `<@Eff>` in UTF-8 byte order.
-pub meta fn ops<E>(target: E) -> []str
+-- Lists declared operation names of quoted effect `<@Eff>` in UTF-8 byte order.
+pub meta fn operations<E>(target: E) -> []str
 
--- Enumerates the visible function names declared inside quoted `sub` or module `<Sub>`
--- in UTF-8 byte order.
-pub meta fn fns<S>(target: S) -> []str
+-- Lists visible function names declared inside quoted `sub` or module `<Sub>` in UTF-8 byte order.
+pub meta fn functions<S>(target: S) -> []str
 
 -- Reports whether root field `key` on nominal record `target` declares a default value.
-pub meta fn has_default<T |> NominalRecordTarget>(
+pub meta fn has_default<T |> NominalRecord>(
     target: Type<T>,
     meta key: str |> KeyOf<T>,
 ) -> bool {
@@ -292,22 +258,20 @@ pub meta fn has_default<T |> NominalRecordTarget>(
     }
 }
 
--- Evaluates and returns the static default value of root field `key` on nominal record
--- `target`, returning `None` if no default is declared.
+-- Evaluates the default value of root field `key` on nominal record `target`, or `None` if undeclared.
 --
 -- ```ril
 -- type Config(.{ host: str, port: int = 8080 })
--- meta let PORT = Meta::default_value(<Config>, "port") -- Some(8080)
--- meta let HOST = Meta::default_value(<Config>, "host") -- None
+-- meta let PORT = Meta::default_value(<Config>, "port")
+-- meta let HOST = Meta::default_value(<Config>, "host")
 -- ```
-pub meta fn default_value<T |> NominalRecordTarget>(
+pub meta fn default_value<T |> NominalRecord>(
     target: Type<T>,
     meta key: str |> KeyOf<T>,
 ) -> ?T.[key]
 
--- Embeds a UTF-8 text file relative to the package's allowed `[resources]` roots at compile time
--- with CRLF (`\r\n`) normalized to LF (`\n`).
-pub meta fn embed_str(path: str) -> str
+-- Embeds a UTF-8 text file from configured `[resources]` roots with CRLF normalized to LF.
+pub meta fn embed_text(path: str) -> str
 
--- Embeds raw bytes from a file relative to the package's allowed `[resources]` roots at compile time.
+-- Embeds raw bytes from a file under configured `[resources]` roots.
 pub meta fn embed_bytes(path: str) -> bytes

@@ -528,7 +528,7 @@ impl<'a> Lowering<'a> {
                 let node = self.tir.expr(expr);
                 let body = match &node.kind {
                     TirExpr::Closure { body, .. } => NativeBody::Expression(*body),
-                    _ => return Err(Diagnostic::unsupported("invalid Par::join thunk body")),
+                    _ => return Err(Diagnostic::unsupported("invalid Parallel::join thunk body")),
                 };
                 let tag = if alloc_mode == AllocMode::Stack {
                     "par_thunk_stack"

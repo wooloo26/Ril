@@ -127,6 +127,85 @@ static inline float ril_math_round_f32_raw(RilCoreRuntime *rt, float a) {
 }
 #endif
 
+#ifndef RIL_FREESTANDING
+static inline bool ril_is_strict_float_ascii(const uint8_t *p, size_t n) {
+    if (p == NULL || n == 0u || n >= 128u) {
+        return false;
+    }
+    size_t i = 0u;
+    if (p[i] == '+' || p[i] == '-') {
+        i++;
+    }
+    size_t int_digits = 0u;
+    while (i < n && p[i] >= '0' && p[i] <= '9') {
+        int_digits++;
+        i++;
+    }
+    size_t frac_digits = 0u;
+    if (i < n && p[i] == '.') {
+        i++;
+        while (i < n && p[i] >= '0' && p[i] <= '9') {
+            frac_digits++;
+            i++;
+        }
+    }
+    if (int_digits == 0u && frac_digits == 0u) {
+        return false;
+    }
+    if (i < n && (p[i] == 'e' || p[i] == 'E')) {
+        i++;
+        if (i < n && (p[i] == '+' || p[i] == '-')) {
+            i++;
+        }
+        size_t exp_digits = 0u;
+        while (i < n && p[i] >= '0' && p[i] <= '9') {
+            exp_digits++;
+            i++;
+        }
+        if (exp_digits == 0u) {
+            return false;
+        }
+    }
+    return i == n;
+}
+
+static inline double ril_parse_f64_raw(RilCoreRuntime *rt, uint64_t obj) {
+    (void)rt;
+    if (obj == 0u || (obj & 7u) != 0u) {
+        return ril_u64_to_f64(UINT64_C(0x7FF8000000000000));
+    }
+    const RilHeader *h = (const RilHeader *)(uintptr_t)obj;
+    if (h->kind != RIL_KIND_STATIC_STR && h->kind != RIL_KIND_STATIC_BYTES) {
+        return ril_u64_to_f64(UINT64_C(0x7FF8000000000000));
+    }
+    const RilStaticBytes *sb = (const RilStaticBytes *)(uintptr_t)obj;
+    if (!ril_is_strict_float_ascii(sb->ptr, sb->len)) {
+        return ril_u64_to_f64(UINT64_C(0x7FF8000000000000));
+    }
+    char buf[128];
+    ril_memcpy(buf, sb->ptr, sb->len);
+    buf[sb->len] = '\0';
+    char *end = NULL;
+    double val = strtod(buf, &end);
+    if (end != buf + sb->len || (val - val) != 0.0) {
+        return ril_u64_to_f64(UINT64_C(0x7FF8000000000000));
+    }
+    return val;
+}
+
+static inline float ril_parse_f32_raw(RilCoreRuntime *rt, uint64_t obj) {
+    double d = ril_parse_f64_raw(rt, obj);
+    if ((d - d) != 0.0) {
+        return ril_u32_to_f32(UINT32_C(0x7FC00000));
+    }
+    float f = (float)d;
+    if ((f - f) != 0.0f) {
+        return ril_u32_to_f32(UINT32_C(0x7FC00000));
+    }
+    return f;
+}
+#endif
+
 #ifdef __cplusplus
 }
 #endif

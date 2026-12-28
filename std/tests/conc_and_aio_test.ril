@@ -1,18 +1,18 @@
--- Unit tests for Stage 4B: multi-core per-core TLAB GC `Par::join`, lock-free RCU
+-- Unit tests for Stage 4B: multi-core per-core TLAB GC `Parallel::join`, lock-free RCU
 -- `Sync::SharedCell` + `derive` + panic rollback, structured M:N fiber concurrency
--- (`Conc::sim`, `Conc::host`, `Conc::scope`, `Conc::spawn`, `Conc::await`, `Conc::join`,
--- `Conc::race`, `Conc::yield_now`, `Conc::blocking`), and zero-copy asynchronous I/O
--- (`Aio::sim`, `Aio::host`, `linear Aio::IoOp`, static defer auto-disarm).
+-- (`Task::sim`, `Task::host`, `Task::scope`, `Task::spawn`, `Task::await`, `Task::join`,
+-- `Task::race`, `Task::yield_now`, `Task::blocking`), and zero-copy asynchronous I/O
+-- (`AsyncIo::sim`, `AsyncIo::host`, `linear AsyncIo::Operation`, static defer auto-disarm).
 
-use std/aio
-use std/conc
+use std/async_io
+use std/bits
+use std/task
 use std/net
-use std/panic
-use std/par
+use std/parallel
 use std/process
 use std/sync
 use std/sys
-use std/testing
+use std/test
 use std/time
 
 type BoxedItem = .{ id: int, tag: str }
@@ -28,40 +28,40 @@ fn alloc_gc_batch(start: int, n: 0..=4096) -> new []BoxedItem {
     out
 }
 
-meta(Testing::Test)
+meta(Test::Case)
 fn test_par_join_multicore_gc_tlab_alloc_and_merge() -> () {
     -- Allocate heavy GC records, strings, and arrays concurrently across OS threads
     -- (exceeding per-core 64 KiB TLABs) and verify every object survives merge intact.
-    let ((a, b), (c, d)) = Par::join(
-        \-> Par::join(\-> alloc_gc_batch(0, 600), \-> alloc_gc_batch(1000, 600)),
-        \-> Par::join(\-> alloc_gc_batch(2000, 600), \-> alloc_gc_batch(3000, 600)),
+    let ((a, b), (c, d)) = Parallel::join(
+        \-> Parallel::join(\-> alloc_gc_batch(0, 600), \-> alloc_gc_batch(1000, 600)),
+        \-> Parallel::join(\-> alloc_gc_batch(2000, 600), \-> alloc_gc_batch(3000, 600)),
     )
-    Testing::eq(len(a), 600)
-    Testing::eq(len(b), 600)
-    Testing::eq(len(c), 600)
-    Testing::eq(len(d), 600)
+    Test::assert_eq(len(a), 600)
+    Test::assert_eq(len(b), 600)
+    Test::assert_eq(len(c), 600)
+    Test::assert_eq(len(d), 600)
     let Some(first_a) = a?[0] else {
         panic("missing a[0]")
     }
-    Testing::eq(first_a.id, 0)
-    Testing::eq(first_a.tag, "item_0")
+    Test::assert_eq(first_a.id, 0)
+    Test::assert_eq(first_a.tag, "item_0")
     let Some(last_b) = b?[599] else {
         panic("missing b[599]")
     }
-    Testing::eq(last_b.id, 1599)
-    Testing::eq(last_b.tag, "item_1599")
+    Test::assert_eq(last_b.id, 1599)
+    Test::assert_eq(last_b.tag, "item_1599")
     let Some(last_d) = d?[599] else {
         panic("missing d[599]")
     }
-    Testing::eq(last_d.id, 3599)
-    Testing::eq(last_d.tag, "item_3599")
+    Test::assert_eq(last_d.id, 3599)
+    Test::assert_eq(last_d.tag, "item_3599")
 }
 
-meta(Testing::Test, Testing::tag("io"))
+meta(Test::Case, Test::tag("io"))
 fn test_shared_cell_rcu_derive_par_cas_and_panic_rollback() @io -> () {
     with Sync::host()
     let cell = Sync::SharedCell::create(CounterSnap.{ var count: 0, var events: [] })
-    let _ = Par::join(
+    let _ = Parallel::join(
         \-> {
             recur in(0..200) as _ {
                 let _ = Sync::SharedCell::update(cell, \snap -> {
@@ -83,10 +83,10 @@ fn test_shared_cell_rcu_derive_par_cas_and_panic_rollback() @io -> () {
             }
         },
     )
-    Testing::eq(Sync::SharedCell::load(cell).count, 400)
+    Test::assert_eq(Sync::SharedCell::load(cell).count, 400)
 
     -- Panic inside `SharedCell::update` leaves the cell completely unchanged (rollback).
-    let recovered: !<int, Panic::Error> = Panic::recover(\-> {
+    let recovered: !<int, Panic::Report> = Panic::recover(\-> {
         Sync::SharedCell::update(cell, \snap -> {
             let _ = derive(snap, d) {
                 d.count += 999
@@ -98,16 +98,16 @@ fn test_shared_cell_rcu_derive_par_cas_and_panic_rollback() @io -> () {
         Ok(_) -> panic("expected panic rollback")
         Err(_) -> ()
     }
-    Testing::eq(Sync::SharedCell::load(cell).count, 400)
+    Test::assert_eq(Sync::SharedCell::load(cell).count, 400)
 
     -- Direct `store` replaces snapshot atomically.
     Sync::SharedCell::store(cell, CounterSnap.{ var count: 777, var events: [7, 7] })
     let final_snap = Sync::SharedCell::load(cell)
-    Testing::eq(final_snap.count, 777)
-    Testing::eq(final_snap.events, [7, 7])
+    Test::assert_eq(final_snap.count, 777)
+    Test::assert_eq(final_snap.events, [7, 7])
 }
 
-fn push_event(cell: Sync::SharedCell::Cell<CounterSnap>, code: int) @Sync -> () {
+fn push_event(cell: Sync::SharedCell<CounterSnap>, code: int) @Sync -> () {
     Sync::SharedCell::update(cell, \snap -> {
         let next = derive(snap, d) {
             Array::push(mut d.events, code)
@@ -116,33 +116,33 @@ fn push_event(cell: Sync::SharedCell::Cell<CounterSnap>, code: int) @Sync -> () 
     })
 }
 
-meta(Testing::Test)
+meta(Test::Case)
 fn test_conc_sim_race_net_sim_timeout_scope_cancel_and_determinism() -> () {
-    -- Zero `@io`: deterministic `Conc::sim` + `Net::sim` + `Conc::race` + `Conc::scope`.
-    Conc::sim(2026, 0, \-> {
+    -- Zero `@io`: deterministic `Task::sim` + `Net::sim` + `Task::race` + `Task::scope`.
+    Task::sim(2026, 0, \-> {
         let trace_cell = Sync::SharedCell::create(CounterSnap.{ var count: 0, var events: [] })
 
         {
             let cfg = Net::SimConfig::(.{ latency_ms: 500 })
             Net::sim(cfg, \-> {
-                let listener = match Net::tcp_listen(Net::SocketAddr::(.{
+                let listener = match Net::Tcp::listen(Net::SocketAddress::(.{
                     host: "127.0.0.1",
                     port: 0,
                 })) {
                     Ok(l) -> l
-                    Err(e) -> panic(Net::err_message(e))
+                    Err(e) -> panic(Net::message(e))
                 }
                 defer Net::Tcp::close_listener(listener)
-                let bound = match Net::Tcp::local_addr(ref listener) {
+                let bound = match Net::Tcp::local_address(ref listener) {
                     Ok(a) -> a
-                    Err(e) -> panic(Net::err_message(e))
+                    Err(e) -> panic(Net::message(e))
                 }
 
-                let winner = Conc::race(
+                let winner = Task::race(
                     \-> {
                         defer push_event(trace_cell, 1)
                         defer push_event(trace_cell, 2)
-                        match Net::tcp_connect(bound) {
+                        match Net::Tcp::connect(bound) {
                             Ok(s) -> {
                                 defer Net::Tcp::close_stream(s)
                                 match Net::Tcp::read(ref s, 64) {
@@ -159,32 +159,32 @@ fn test_conc_sim_race_net_sim_timeout_scope_cancel_and_determinism() -> () {
                     },
                 )
                 match winner {
-                    Conc::Winner::Second(v) -> Testing::eq(v, 42)
-                    Conc::Winner::First(s) -> panic("expected timeout win, got {s}")
+                    Task::Winner::Second(v) -> Test::assert_eq(v, 42)
+                    Task::Winner::First(s) -> panic("expected timeout win, got {s}")
                 }
                 -- Virtual clock advanced strictly to 100ms (never waited for 500ms connect).
-                Testing::eq(Time::now_ms(), 100)
+                Test::assert_eq(Time::now_ms(), 100)
                 -- Loser's `defer` cleanups ran in strict LIFO order: [2, 1].
-                Testing::eq(Sync::SharedCell::load(trace_cell).events, [2, 1])
+                Test::assert_eq(Sync::SharedCell::load(trace_cell).events, [2, 1])
 
-                -- `Conc::scope` cancels unfinished sibling tasks LIFO on early return.
+                -- `Task::scope` cancels unfinished sibling tasks LIFO on early return.
                 let scope_cell = Sync::SharedCell::create(CounterSnap.{
                     var count: 0,
                     var events: [],
                 })
                 let scope_res: !<int, str> = {
-                    with Conc::scope() as mut s
-                    let _slow = Conc::spawn(mut s, \-> {
+                    with Task::scope() as mut s
+                    let _slow = Task::spawn(mut s, \-> {
                         defer push_event(scope_cell, 10)
                         defer push_event(scope_cell, 20)
                         Time::sleep_ms(1000)
                         99
                     })
-                    let fast = Conc::spawn(mut s, \-> {
+                    let fast = Task::spawn(mut s, \-> {
                         Time::sleep_ms(15)
                         7
                     })
-                    let v = Conc::await(fast)
+                    let v = Task::await(fast)
                     if v == 7 {
                         Err("early_exit")
                     } else {
@@ -192,44 +192,44 @@ fn test_conc_sim_race_net_sim_timeout_scope_cancel_and_determinism() -> () {
                     }
                 }
                 match scope_res {
-                    Err(msg) -> Testing::eq(msg, "early_exit")
+                    Err(msg) -> Test::assert_eq(msg, "early_exit")
                     Ok(_) -> panic("expected early_exit")
                 }
-                Testing::eq(Time::now_ms(), 115)
-                Testing::eq(Sync::SharedCell::load(scope_cell).events, [20, 10])
+                Test::assert_eq(Time::now_ms(), 115)
+                Test::assert_eq(Sync::SharedCell::load(scope_cell).events, [20, 10])
             })
         }
 
         -- Same seed produces 100% deterministic interleaving across repeated runs.
         let run_seeded = \-> {
             let log = Sync::SharedCell::create(CounterSnap.{ var count: 0, var events: [] })
-            Conc::sim(42, 0, \-> {
-                with Conc::scope() as mut s
-                let a = Conc::spawn(mut s, \-> {
+            Task::sim(42, 0, \-> {
+                with Task::scope() as mut s
+                let a = Task::spawn(mut s, \-> {
                     recur in(0..5) as i {
                         push_event(log, 100 + i)
-                        Conc::yield_now()
+                        Task::yield_now()
                     }
                 })
-                let b = Conc::spawn(mut s, \-> {
+                let b = Task::spawn(mut s, \-> {
                     recur in(0..5) as i {
                         push_event(log, 200 + i)
-                        Conc::yield_now()
+                        Task::yield_now()
                     }
                 })
-                Conc::await(a)
-                Conc::await(b)
+                Task::await(a)
+                Task::await(b)
             })
             Sync::SharedCell::load(log).events
         }
         let r1 = run_seeded()
         let r2 = run_seeded()
-        Testing::eq(len(r1), 10)
-        Testing::eq(r1, r2)
+        Test::assert_eq(len(r1), 10)
+        Test::assert_eq(r1, r2)
 
-        -- Structured 2-branch Conc::join(a, b) mirrors Par::join(a, b).
-        Conc::sim(7, 0, \-> {
-            let (x, y) = Conc::join(
+        -- Structured 2-branch Task::join(a, b) mirrors Parallel::join(a, b).
+        Task::sim(7, 0, \-> {
+            let (x, y) = Task::join(
                 \-> {
                     Time::sleep_ms(10)
                     20
@@ -239,89 +239,89 @@ fn test_conc_sim_race_net_sim_timeout_scope_cancel_and_determinism() -> () {
                     22
                 },
             )
-            Testing::eq(x + y, 42)
-            Testing::eq(Time::now_ms(), 10)
+            Test::assert_eq(x + y, 42)
+            Test::assert_eq(Time::now_ms(), 10)
         })
     })
 }
 
-meta(Testing::Test, Testing::tag("io"))
+meta(Test::Case, Test::tag("io"))
 fn test_conc_with_host_fibers_tcp_race_and_blocking_pool() @io -> () {
-    Conc::host(\-> {
+    Task::host(\-> {
         with Net::host()
         with Sync::host()
 
         -- 1. Concurrent TCP client/server as sibling fibers on Pool 1.
         let echo = {
-            with Conc::scope() as mut s
-            let listener = match Net::tcp_listen(Net::SocketAddr::(.{
+            with Task::scope() as mut s
+            let listener = match Net::Tcp::listen(Net::SocketAddress::(.{
                 host: "127.0.0.1",
                 port: 0,
             })) {
                 Ok(l) -> l
-                Err(e) -> panic(Net::err_message(e))
+                Err(e) -> panic(Net::message(e))
             }
             defer Net::Tcp::close_listener(listener)
-            let bound = match Net::Tcp::local_addr(ref listener) {
+            let bound = match Net::Tcp::local_address(ref listener) {
                 Ok(a) -> a
-                Err(e) -> panic(Net::err_message(e))
+                Err(e) -> panic(Net::message(e))
             }
-            let client_task = Conc::spawn(mut s, \-> {
-                let client = match Net::tcp_connect(bound) {
+            let client_task = Task::spawn(mut s, \-> {
+                let client = match Net::Tcp::connect(bound) {
                     Ok(c) -> c
-                    Err(e) -> panic(Net::err_message(e))
+                    Err(e) -> panic(Net::message(e))
                 }
                 defer Net::Tcp::close_stream(client)
                 let _ = match Net::Tcp::write(ref client, String::encode_utf8("ping")) {
                     Ok(n) -> n
-                    Err(e) -> panic(Net::err_message(e))
+                    Err(e) -> panic(Net::message(e))
                 }
                 let resp = match Net::Tcp::read(ref client, 32) {
                     Ok(b) -> b
-                    Err(e) -> panic(Net::err_message(e))
+                    Err(e) -> panic(Net::message(e))
                 }
                 String::decode_utf8(resp) ?? "bad"
             })
             let (server, _) = match Net::Tcp::accept(ref listener) {
                 Ok(p) -> p
-                Err(e) -> panic(Net::err_message(e))
+                Err(e) -> panic(Net::message(e))
             }
             defer Net::Tcp::close_stream(server)
             let req = match Net::Tcp::read(ref server, 32) {
                 Ok(b) -> b
-                Err(e) -> panic(Net::err_message(e))
+                Err(e) -> panic(Net::message(e))
             }
             let req_s = String::decode_utf8(req) ?? "bad"
             let _ = match Net::Tcp::write(ref server, String::encode_utf8("{req_s}_pong")) {
                 Ok(n) -> n
-                Err(e) -> panic(Net::err_message(e))
+                Err(e) -> panic(Net::message(e))
             }
-            Conc::await(client_task)
+            Task::await(client_task)
         }
-        Testing::eq(echo, "ping_pong")
+        Test::assert_eq(echo, "ping_pong")
 
         -- 2. Race a stalled real OS socket read against a 30ms timer -> clean cancel!
         let cancel_log = Sync::SharedCell::create(CounterSnap.{ var count: 0, var events: [] })
         let raced = {
-            with Conc::scope() as mut s
-            let l2 = match Net::tcp_listen(Net::SocketAddr::(.{
+            with Task::scope() as mut s
+            let l2 = match Net::Tcp::listen(Net::SocketAddress::(.{
                 host: "127.0.0.1",
                 port: 0,
             })) {
                 Ok(l) -> l
-                Err(e) -> panic(Net::err_message(e))
+                Err(e) -> panic(Net::message(e))
             }
             defer Net::Tcp::close_listener(l2)
-            let b2 = match Net::Tcp::local_addr(ref l2) {
+            let b2 = match Net::Tcp::local_address(ref l2) {
                 Ok(a) -> a
-                Err(e) -> panic(Net::err_message(e))
+                Err(e) -> panic(Net::message(e))
             }
-            let race_task = Conc::spawn(mut s, \-> {
-                Conc::race(
+            let race_task = Task::spawn(mut s, \-> {
+                Task::race(
                     \-> {
-                        let cli = match Net::tcp_connect(b2) {
+                        let cli = match Net::Tcp::connect(b2) {
                             Ok(c) -> c
-                            Err(e) -> panic(Net::err_message(e))
+                            Err(e) -> panic(Net::message(e))
                         }
                         defer push_event(cancel_log, 9)
                         defer Net::Tcp::close_stream(cli)
@@ -339,22 +339,22 @@ fn test_conc_with_host_fibers_tcp_race_and_blocking_pool() @io -> () {
             })
             let (srv, _) = match Net::Tcp::accept(ref l2) {
                 Ok(p) -> p
-                Err(e) -> panic(Net::err_message(e))
+                Err(e) -> panic(Net::message(e))
             }
             defer Net::Tcp::close_stream(srv)
-            Conc::await(race_task)
+            Task::await(race_task)
         }
         match raced {
-            Conc::Winner::Second(s) -> Testing::eq(s, "timed_out")
-            Conc::Winner::First(s) -> panic("expected timed_out, got {s}")
+            Task::Winner::Second(s) -> Test::assert_eq(s, "timed_out")
+            Task::Winner::First(s) -> panic("expected timed_out, got {s}")
         }
-        Testing::eq(Sync::SharedCell::load(cancel_log).events, [9])
+        Test::assert_eq(Sync::SharedCell::load(cancel_log).events, [9])
 
-        -- 3. `Conc::blocking` runs on Pool 3 while sibling fiber runs on Pool 1.
+        -- 3. `Task::blocking` runs on Pool 3 while sibling fiber runs on Pool 1.
         let sum = {
-            with Conc::scope() as mut s
-            let t_blk = Conc::spawn(mut s, \-> {
-                Conc::blocking(\-> {
+            with Task::scope() as mut s
+            let t_blk = Task::spawn(mut s, \-> {
+                Task::blocking(\-> {
                     var acc = 0
                     recur in(0..1000) as i {
                         acc += i
@@ -362,14 +362,14 @@ fn test_conc_with_host_fibers_tcp_race_and_blocking_pool() @io -> () {
                     acc
                 })
             })
-            let t_coop = Conc::spawn(mut s, \-> {
-                Conc::yield_now()
+            let t_coop = Task::spawn(mut s, \-> {
+                Task::yield_now()
                 Time::sleep_ms(5)
                 500
             })
-            Conc::await(t_blk) + Conc::await(t_coop)
+            Task::await(t_blk) + Task::await(t_coop)
         }
-        Testing::eq(sum, 500000)
+        Test::assert_eq(sum, 500000)
     })
 }
 
@@ -380,67 +380,67 @@ mut fn fill_ascii(mut buf: Sys::Buffer<U8>, text: bytes) -> () {
     }
 }
 
-fn open_path(text: bytes, flags: I32, mode: U32) @io -> !<Sys::Io::Fd, Sys::IoErr> {
+fn open_path(text: bytes, flags: I32, mode: U32) @io -> !<Sys::Io::Fd, Sys::IoError> {
     let n = len(text)
-    let Ok(mut path) = Sys::Buf::alloc<U8>(n, 0) else {
-        return Err(Sys::IoErr::InvalidInput)
+    let Ok(mut path) = Sys::Buffer::alloc<U8>(n, 0) else {
+        return Err(Sys::IoError::InvalidInput)
     }
-    defer Sys::Buf::free(path)
+    defer Sys::Buffer::free(path)
     fill_ascii(mut path, text)
     Sys::Io::open(ref path, flags, mode)
 }
 
-meta(Testing::Test, Testing::tag("io"))
+meta(Test::Case, Test::tag("io"))
 fn test_ring_with_sim_normal_and_timeout_cancel_zero_leak() @io -> () {
     with Time::sim(0)
 
-    Aio::sim(50, bytes"ring_dma", \-> {
-        -- 1. Normal completion: `Aio::finish(op)` disarms `defer(op) Aio::cancel_and_reclaim(op)`.
+    AsyncIo::sim(50, bytes"ring_dma", \-> {
+        -- 1. Normal completion: `AsyncIo::finish(op)` disarms `defer(op) AsyncIo::cancel(op)`.
         let Ok(fd) = open_path(bytes"/dev/null", Sys::Io::O_RDONLY, 0) else {
             panic("failed to open /dev/null")
         }
         defer Sys::Io::close(fd)
-        let Ok(buf) = Sys::Buf::alloc<U8>(16, 0) else {
+        let Ok(buf) = Sys::Buffer::alloc<U8>(16, 0) else {
             panic("alloc buf failed")
         }
-        let op = Aio::submit_read(ref fd, buf)
-        defer(op) Aio::cancel_and_reclaim(op)
-        Aio::wait(ref op)
-        match Aio::finish(op) {
-            Ok(.{ n, buf: out_buf }) -> {
-                defer Sys::Buf::free(out_buf)
-                Testing::eq(n, 8)
-                Testing::eq(out_buf?[0], Some(114))
-                Testing::eq(out_buf?[7], Some(97))
+        let op = AsyncIo::submit_read(ref fd, buf)
+        defer(op) AsyncIo::cancel(op)
+        AsyncIo::wait(ref op)
+        match AsyncIo::finish(op) {
+            Ok(.{ count: n, buffer: out_buf }) -> {
+                defer Sys::Buffer::free(out_buf)
+                Test::assert_eq(n, 8)
+                Test::assert_eq(out_buf?[0], Some(114))
+                Test::assert_eq(out_buf?[7], Some(97))
             }
-            Err(.{ buf: err_buf, .. }) -> {
-                Sys::Buf::free(err_buf)
+            Err(.{ buffer: err_buf, .. }) -> {
+                Sys::Buffer::free(err_buf)
                 panic("unexpected ring sim error")
             }
         }
-        Testing::eq(Time::now_ms(), 50)
+        Test::assert_eq(Time::now_ms(), 50)
     })
 
-    -- 2. Timeout unwind: `defer(op) Aio::cancel_and_reclaim(op)` reclaims & frees `buf`!
+    -- 2. Timeout unwind: `defer(op) AsyncIo::cancel(op)` reclaims & frees `buf`!
     let timed = Time::sleep_budget(10, \-> {
-        Aio::sim(50, bytes"ring_dma", \-> {
+        AsyncIo::sim(50, bytes"ring_dma", \-> {
             let Ok(fd2) = open_path(bytes"/dev/null", Sys::Io::O_RDONLY, 0) else {
                 panic("failed to open /dev/null")
             }
             defer Sys::Io::close(fd2)
-            let Ok(buf2) = Sys::Buf::alloc<U8>(16, 0) else {
+            let Ok(buf2) = Sys::Buffer::alloc<U8>(16, 0) else {
                 panic("alloc buf2 failed")
             }
-            let op2 = Aio::submit_read(ref fd2, buf2)
-            defer(op2) Aio::cancel_and_reclaim(op2)
-            Aio::wait(ref op2)
-            match Aio::finish(op2) {
-                Ok(.{ n, buf: b }) -> {
-                    Sys::Buf::free(b)
+            let op2 = AsyncIo::submit_read(ref fd2, buf2)
+            defer(op2) AsyncIo::cancel(op2)
+            AsyncIo::wait(ref op2)
+            match AsyncIo::finish(op2) {
+                Ok(.{ count: n, buffer: b }) -> {
+                    Sys::Buffer::free(b)
                     n
                 }
-                Err(.{ buf: b, .. }) -> {
-                    Sys::Buf::free(b)
+                Err(.{ buffer: b, .. }) -> {
+                    Sys::Buffer::free(b)
                     0
                 }
             }
@@ -450,33 +450,33 @@ fn test_ring_with_sim_normal_and_timeout_cancel_zero_leak() @io -> () {
         Time::Timeout::TimedOut -> ()
         Time::Timeout::Completed(_) -> panic("expected TimedOut")
     }
-    Testing::eq(Time::now_ms(), 60)
+    Test::assert_eq(Time::now_ms(), 60)
 }
 
-meta(Testing::Test, Testing::tag("io"))
+meta(Test::Case, Test::tag("io"))
 fn test_ring_with_host_real_file_write_and_read() @io -> () {
     let flags = meta (Sys::Io::O_RDWR + Sys::Io::O_CREAT + Sys::Io::O_TRUNC)
-    with Aio::host()
+    with AsyncIo::host()
 
     {
         let Ok(wfd) = open_path(bytes"/tmp/ril_aio_host_test.bin", flags, 420) else {
             panic("open write failed")
         }
         defer Sys::Io::close(wfd)
-        let Ok(mut wbuf) = Sys::Buf::alloc<U8>(8, 0) else {
+        let Ok(mut wbuf) = Sys::Buffer::alloc<U8>(8, 0) else {
             panic("alloc wbuf failed")
         }
         fill_ascii(mut wbuf, bytes"RING_OK!")
-        let wop = Aio::submit_write(ref wfd, wbuf)
-        defer(wop) Aio::cancel_and_reclaim(wop)
-        Aio::wait(ref wop)
-        match Aio::finish(wop) {
-            Ok(.{ n, buf }) -> {
-                defer Sys::Buf::free(buf)
-                Testing::eq(n, 8)
+        let wop = AsyncIo::submit_write(ref wfd, wbuf)
+        defer(wop) AsyncIo::cancel(wop)
+        AsyncIo::wait(ref wop)
+        match AsyncIo::finish(wop) {
+            Ok(.{ count: n, buffer: buf }) -> {
+                defer Sys::Buffer::free(buf)
+                Test::assert_eq(n, 8)
             }
-            Err(.{ buf, .. }) -> {
-                Sys::Buf::free(buf)
+            Err(.{ buffer: buf, .. }) -> {
+                Sys::Buffer::free(buf)
                 panic("ring write failed")
             }
         }
@@ -487,28 +487,28 @@ fn test_ring_with_host_real_file_write_and_read() @io -> () {
             panic("open read failed")
         }
         defer Sys::Io::close(rfd)
-        let Ok(rbuf) = Sys::Buf::alloc<U8>(8, 0) else {
+        let Ok(rbuf) = Sys::Buffer::alloc<U8>(8, 0) else {
             panic("alloc rbuf failed")
         }
-        let rop = Aio::submit_read(ref rfd, rbuf)
-        defer(rop) Aio::cancel_and_reclaim(rop)
-        Aio::wait(ref rop)
-        match Aio::finish(rop) {
-            Ok(.{ n, buf }) -> {
-                defer Sys::Buf::free(buf)
-                Testing::eq(n, 8)
-                Testing::eq(buf?[0], Some(82))
-                Testing::eq(buf?[7], Some(33))
+        let rop = AsyncIo::submit_read(ref rfd, rbuf)
+        defer(rop) AsyncIo::cancel(rop)
+        AsyncIo::wait(ref rop)
+        match AsyncIo::finish(rop) {
+            Ok(.{ count: n, buffer: buf }) -> {
+                defer Sys::Buffer::free(buf)
+                Test::assert_eq(n, 8)
+                Test::assert_eq(buf?[0], Some(82))
+                Test::assert_eq(buf?[7], Some(33))
             }
-            Err(.{ buf, .. }) -> {
-                Sys::Buf::free(buf)
+            Err(.{ buffer: buf, .. }) -> {
+                Sys::Buffer::free(buf)
                 panic("ring read failed")
             }
         }
     }
 }
 
-fn stacked_mutex_helper() @Sync -> !<int, Sys::AllocErr> {
+fn stacked_mutex_helper() @Sync -> !<int, Sys::AllocError> {
     Sync::Mutex::scoped(10, \ref m1 -> {
         Sync::Mutex::scoped(32, \ref m2 -> {
             Ok(Sync::Mutex::get(ref m1) + Sync::Mutex::get(ref m2))
@@ -516,27 +516,27 @@ fn stacked_mutex_helper() @Sync -> !<int, Sys::AllocErr> {
     })?
 }
 
-meta(Testing::Test)
+meta(Test::Case)
 fn test_with_as_parameterized_and_fallible_sugar() -> () {
-    Conc::sim(1, 0, \-> {
+    Task::sim(1, 0, \-> {
         let mut xs: [4]int = [1, 2, 3, 4]
         Array::split_mut(mut xs, 2, \mut left, mut right -> {
             left[0] = 10
             right[1] = 40
         })
-        Testing::eq(xs?[0], Some(10))
-        Testing::eq(xs?[1], Some(2))
-        Testing::eq(xs?[2], Some(3))
-        Testing::eq(xs?[3], Some(40))
+        Test::assert_eq(xs?[0], Some(10))
+        Test::assert_eq(xs?[1], Some(2))
+        Test::assert_eq(xs?[2], Some(3))
+        Test::assert_eq(xs?[3], Some(40))
 
         let atomic_val = Sys::Atomic::scoped<U64>(5, \ref a -> {
             let _ = Sys::Atomic::fetch_add(ref a, 7)
             Sys::Atomic::load(ref a)
         })
-        Testing::eq(atomic_val, 12)
+        Test::assert_eq(atomic_val, 12)
 
         match stacked_mutex_helper() {
-            Ok(v) -> Testing::eq(v, 42)
+            Ok(v) -> Test::assert_eq(v, 42)
             Err(_) -> panic("unexpected AllocErr")
         }
     })
@@ -551,60 +551,60 @@ ref fn sum_u32_seq(ref xs: []U32) -> int {
     }
 }
 
--- lint: allow(may_abort, may_diverge) -- divide-and-conquer recursion halves n > 2 via Par::join closures
+-- lint: allow(may_abort, may_diverge) -- divide-and-conquer recursion halves n > 2 via Parallel::join closures
 mut fn inc_u32_seq(mut xs: [k]U32) -> () {
     let n = len(ref xs)
     if n <= 2 {
         recur in(0..n) as i {
-            xs[i] = Sys::Bits::wrapping_add_u32(xs[i], 1)
+            xs[i] = Bits::wrapping_add_u32(xs[i], 1)
         }
     } else {
         let mid = n / 2
         Array::split_mut(mut xs, mid, \mut left, mut right -> {
-            let _ = Par::join(\-> inc_u32_seq(mut left), \-> inc_u32_seq(mut right))
+            let _ = Parallel::join(\-> inc_u32_seq(mut left), \-> inc_u32_seq(mut right))
         })
     }
 }
 
-meta(Testing::Test)
+meta(Test::Case)
 fn test_seq_mut_seq_and_split_mut_on_sys_buffer() -> () {
     let mut arr: [4]U32 = [1, 2, 3, 4]
     inc_u32_seq(mut arr)
-    Testing::eq(sum_u32_seq(ref arr), 14)
+    Test::assert_eq(sum_u32_seq(ref arr), 14)
 
-    let Ok(mut buf) = Sys::Buf::alloc<U32>(6, 10) else {
+    let Ok(mut buf) = Sys::Buffer::alloc<U32>(6, 10) else {
         panic("alloc failed")
     }
-    defer Sys::Buf::free(buf)
+    defer Sys::Buffer::free(buf)
     inc_u32_seq(mut buf)
-    Testing::eq(sum_u32_seq(ref buf), 66)
+    Test::assert_eq(sum_u32_seq(ref buf), 66)
 }
 
--- lint: allow(may_abort, may_diverge) -- bounded binary fork-join tree recursion via Par::join closures (depth <= 9)
+-- lint: allow(may_abort, may_diverge) -- bounded binary fork-join tree recursion via Parallel::join closures (depth <= 9)
 fn par_tree_sum(depth: 0..=9) -> int where recur(depth) {
     if depth == 0 {
         1
     } else {
-        let (a, b) = Par::join(\-> par_tree_sum(depth - 1), \-> par_tree_sum(depth - 1))
+        let (a, b) = Parallel::join(\-> par_tree_sum(depth - 1), \-> par_tree_sum(depth - 1))
         a + b
     }
 }
 
-meta(Testing::Test)
+meta(Test::Case)
 fn test_deep_par_join_thread_cap_and_inline_fallback() -> () {
-    -- Depth 9 spawns 511 recursive Par::join calls (far above the active worker cap)
+    -- Depth 9 spawns 511 recursive Parallel::join calls (far above the active worker cap)
     -- and exercises both parallel TLAB workers and deterministic inline fallback.
-    Testing::eq(par_tree_sum(9), 512)
+    Test::assert_eq(par_tree_sum(9), 512)
 }
 
-meta(Testing::Test, Testing::tag("io"))
+meta(Test::Case, Test::tag("io"))
 fn test_ring_with_host_cooperative_in_conc() @io -> () {
-    Conc::host(\-> {
-        with Aio::host()
-        with Conc::scope() as mut s
+    Task::host(\-> {
+        with AsyncIo::host()
+        with Task::scope() as mut s
 
-        let bg = Conc::spawn(mut s, \-> {
-            Conc::yield_now()
+        let bg = Task::spawn(mut s, \-> {
+            Task::yield_now()
             Time::sleep_ms(10)
             99
         })
@@ -615,43 +615,43 @@ fn test_ring_with_host_cooperative_in_conc() @io -> () {
             0o644,
         ) else { panic("open write failed") }
         defer Sys::Io::close(wfd)
-        let Ok(mut wbuf) = Sys::Buf::alloc<U8>(6, 0) else {
+        let Ok(mut wbuf) = Sys::Buffer::alloc<U8>(6, 0) else {
             panic("alloc wbuf failed")
         }
         fill_ascii(mut wbuf, bytes"COOP!!")
-        let wop = Aio::submit_write(ref wfd, wbuf)
-        defer(wop) Aio::cancel_and_reclaim(wop)
-        Aio::wait(ref wop)
-        match Aio::finish(wop) {
-            Ok(.{ n, buf }) -> {
-                defer Sys::Buf::free(buf)
-                Testing::eq(n, 6)
+        let wop = AsyncIo::submit_write(ref wfd, wbuf)
+        defer(wop) AsyncIo::cancel(wop)
+        AsyncIo::wait(ref wop)
+        match AsyncIo::finish(wop) {
+            Ok(.{ count: n, buffer: buf }) -> {
+                defer Sys::Buffer::free(buf)
+                Test::assert_eq(n, 6)
             }
-            Err(.{ buf, .. }) -> {
-                Sys::Buf::free(buf)
+            Err(.{ buffer: buf, .. }) -> {
+                Sys::Buffer::free(buf)
                 panic("coop ring write failed")
             }
         }
 
-        Testing::eq(Conc::await(bg), 99)
+        Test::assert_eq(Task::await(bg), 99)
     })
 }
 
 type MsgBox = .{ var id: int, label: str }
 
-meta(Testing::Test)
+meta(Test::Case)
 fn test_conc_channel_watch_race_any_timeout_and_signal_sim() -> () {
-    -- Zero `@io`: `Conc::sim` bridges `@Sync` automatically!
-    Conc::sim(2026, 0, \-> {
+    -- Zero `@io`: `Task::sim` bridges `@Sync` automatically!
+    Task::sim(2026, 0, \-> {
         -- 1. Bounded adaptive `Sync::Channel` backpressure, `defer close_rx`, and `send` -> `recv_new` isolation.
         let shared_msg = MsgBox.{ var id: 10, label: "shared" }
         let chan_sum = {
-            let Ok(tx, rx) = Sync::Channel::bounded<MsgBox>(2) else {
+            let Ok(tx, rx) = Sync::Channel::create<MsgBox>(2) else {
                 panic("bounded channel oom")
             }
-            defer Sync::Channel::close_rx(rx)
-            with Conc::scope() as mut s
-            let prod = Conc::spawn(mut s, \-> {
+            defer Sync::Channel::close_receiver(rx)
+            with Task::scope() as mut s
+            let prod = Task::spawn(mut s, \-> {
                 match Sync::Channel::send(tx, shared_msg) {
                     Ok() -> ()
                     Err(_) -> panic("send shared failed")
@@ -664,36 +664,36 @@ fn test_conc_channel_watch_race_any_timeout_and_signal_sim() -> () {
                     Ok() -> ()
                     Err(_) -> panic("send backpressure failed")
                 }
-                Sync::Channel::close_tx(tx)
+                Sync::Channel::close_sender(tx)
             })
             -- First item sent via `send(shared)` and received via `recv_new`: mutating it must NOT
             -- mutate `shared_msg`!
-            let Ok(mut first) = Sync::Channel::recv_new(ref rx) else {
+            let Ok(mut first) = Sync::Channel::receive_new(ref rx) else {
                 panic("expected first msg")
             }
             first.id = 999
-            Testing::eq(shared_msg.id, 10)
-            let Ok(second) = Sync::Channel::recv(ref rx) else { panic("expected second msg") }
-            let Ok(third) = Sync::Channel::recv(ref rx) else { panic("expected third msg") }
-            match Sync::Channel::recv(ref rx) {
-                Err(Sync::Channel::RecvErr::Closed) -> ()
+            Test::assert_eq(shared_msg.id, 10)
+            let Ok(second) = Sync::Channel::receive(ref rx) else { panic("expected second msg") }
+            let Ok(third) = Sync::Channel::receive(ref rx) else { panic("expected third msg") }
+            match Sync::Channel::receive(ref rx) {
+                Err(Sync::Channel::ReceiveError::Closed) -> ()
                 Ok(_) -> panic("expected Closed after close_tx")
             }
-            Conc::await(prod)
+            Task::await(prod)
             first.id + second.id + third.id
         }
-        Testing::eq(chan_sum, 1049)
+        Test::assert_eq(chan_sum, 1049)
 
-        -- 2. `Conc::timeout` cancelling blocked channel recv + MPMC wakeup relay.
+        -- 2. `Task::timeout` cancelling blocked channel recv + MPMC wakeup relay.
         let timeout_log = Sync::SharedCell::create(CounterSnap.{ var count: 0, var events: [] })
         {
-            let Ok(tx, rx) = Sync::Channel::bounded<int>(1) else {
+            let Ok(tx, rx) = Sync::Channel::create<int>(1) else {
                 panic("bounded channel oom")
             }
-            defer Sync::Channel::close_rx(rx)
-            let timed = Conc::timeout(25, \-> {
+            defer Sync::Channel::close_receiver(rx)
+            let timed = Task::timeout(25, \-> {
                 defer push_event(timeout_log, 77)
-                Sync::Channel::recv(ref rx)
+                Sync::Channel::receive(ref rx)
             })
             match timed {
                 Time::Timeout::TimedOut -> ()
@@ -704,56 +704,56 @@ fn test_conc_channel_watch_race_any_timeout_and_signal_sim() -> () {
                     }
                 }
             }
-            Testing::eq(Time::now_ms(), 25)
-            Testing::eq(Sync::SharedCell::load(timeout_log).events, [77])
+            Test::assert_eq(Time::now_ms(), 25)
+            Test::assert_eq(Sync::SharedCell::load(timeout_log).events, [77])
             -- Channel remains completely usable after a receiver timed out.
             match Sync::Channel::try_send(tx, 123) {
                 Ok() -> ()
                 Err(_) -> panic("expected try_send ok")
             }
-            match Sync::Channel::try_recv(ref rx) {
-                Ok(v) -> Testing::eq(v, 123)
+            match Sync::Channel::try_receive(ref rx) {
+                Ok(v) -> Test::assert_eq(v, 123)
                 Err(_) -> panic("expected try_recv 123")
             }
-            Sync::Channel::close_tx(tx)
+            Sync::Channel::close_sender(tx)
         }
 
-        -- 3. Stateless-`Rx` `Conc::Watch` with explicit `Version` tokens & multiple observers.
+        -- 3. Stateless-`Rx` `Task::Watch` with explicit `Version` tokens & multiple observers.
         {
-            let (wtx, wrx1) = Conc::Watch::create<BoxedItem>(BoxedItem.{ id: 1, tag: "v0" })
-            let wrx2 = Conc::Watch::subscribe(wtx)
-            let (init_val, v0) = Conc::Watch::latest(wrx1)
-            Testing::eq(init_val.id, 1)
+            let (wtx, wrx1) = Task::Watch::create<BoxedItem>(BoxedItem.{ id: 1, tag: "v0" })
+            let wrx2 = Task::Watch::subscribe(wtx)
+            let (init_val, v0) = Task::Watch::latest(wrx1)
+            Test::assert_eq(init_val.id, 1)
 
-            with Conc::scope() as mut s
-            let obs1 = Conc::spawn(mut s, \-> {
-                match Conc::Watch::changed_since(wrx1, v0) {
+            with Task::scope() as mut s
+            let obs1 = Task::spawn(mut s, \-> {
+                match Task::Watch::changed_since(wrx1, v0) {
                     Ok(item, v1) -> {
-                        match Conc::Watch::changed_since(wrx1, v1) {
-                            Err(Conc::Watch::ClosedErr::Closed) -> item.id
+                        match Task::Watch::changed_since(wrx1, v1) {
+                            Err(Task::Watch::ClosedError::Closed) -> item.id
                             Ok(item2, _) -> item.id + item2.id
                         }
                     }
                     Err(_) -> -1
                 }
             })
-            let obs2 = Conc::spawn(mut s, \-> {
-                match Conc::Watch::changed_since(wrx2, v0) {
+            let obs2 = Task::spawn(mut s, \-> {
+                match Task::Watch::changed_since(wrx2, v0) {
                     Ok(item, _) -> item.tag
                     Err(_) -> "closed"
                 }
             })
             Time::sleep_ms(10)
-            Conc::Watch::send(wtx, BoxedItem.{ id: 42, tag: "pose_v1" })
+            Task::Watch::send(wtx, BoxedItem.{ id: 42, tag: "pose_v1" })
             Time::sleep_ms(10)
-            Conc::Watch::close(wtx)
-            Testing::eq(Conc::await(obs1), 42)
-            Testing::eq(Conc::await(obs2), "pose_v1")
+            Task::Watch::close(wtx)
+            Test::assert_eq(Task::await(obs1), 42)
+            Test::assert_eq(Task::await(obs2), "pose_v1")
         }
 
-        -- 4. `Conc::race_any` with 3 tasks + LIFO `defer` unwind of all losing branches.
+        -- 4. `Task::race_any` with 3 tasks + LIFO `defer` unwind of all losing branches.
         let race_log = Sync::SharedCell::create(CounterSnap.{ var count: 0, var events: [] })
-        let tasks: []Conc::TaskFn<str, @Time::Sleep @Sync> = [
+        let tasks: []Task::TaskFn<str, @Time::Sleep @Sync> = [
             \-> {
                 defer push_event(race_log, 10)
                 Time::sleep_ms(200)
@@ -769,26 +769,26 @@ fn test_conc_channel_watch_race_any_timeout_and_signal_sim() -> () {
                 "slow_2"
             },
         ]
-        let (win_idx, win_val) = Conc::race_any(tasks)
-        Testing::eq(win_idx, 1)
-        Testing::eq(win_val, "fast_1")
+        let (win_idx, win_val) = Task::race_any(tasks)
+        Test::assert_eq(win_idx, 1)
+        Test::assert_eq(win_val, "fast_1")
         -- Losers cancelled in reverse index order: index 2 then index 0 -> [30, 10].
-        Testing::eq(Sync::SharedCell::load(race_log).events, [30, 10])
+        Test::assert_eq(Sync::SharedCell::load(race_log).events, [30, 10])
 
         -- 5. Deterministic scripted `Process::signal_sim` (unsorted script + pre-arrival + timeout).
         let sig_events = Process::signal_sim(
             [
-                (80, Process::Sig::Term),
-                (30, Process::Sig::Usr1),
+                (80, Process::SignalKind::Term),
+                (30, Process::SignalKind::Usr1),
             ],
             \-> {
                 -- Sleep past 30ms so `Usr1` arrives BEFORE `wait_signal` is called (pre-arrival buffering).
                 Time::sleep_ms(40)
-                Process::wait_signal(Process::Sig::Usr1)
+                Process::Signal::wait(Process::SignalKind::Usr1)
                 let t_usr1 = Time::now_ms()
                 -- Wait for `Term` at 80ms (40ms from now) with a 100ms timeout -> completes at t_start + 80.
-                let term_res = Conc::timeout(100, \-> {
-                    Process::wait_signal(Process::Sig::Term)
+                let term_res = Task::timeout(100, \-> {
+                    Process::Signal::wait(Process::SignalKind::Term)
                     Time::now_ms()
                 })
                 let t_term = match term_res {
@@ -796,9 +796,9 @@ fn test_conc_channel_watch_race_any_timeout_and_signal_sim() -> () {
                     Time::Timeout::TimedOut -> -1
                 }
                 -- Waiting for an unsent `Hup` under a 20ms timeout cancels cleanly.
-                let hup_timed = match Conc::timeout(
+                let hup_timed = match Task::timeout(
                     20,
-                    \-> Process::wait_signal(Process::Sig::Hup),
+                    \-> Process::Signal::wait(Process::SignalKind::Hup),
                 ) {
                     Time::Timeout::TimedOut -> 1
                     Time::Timeout::Completed() -> 0
@@ -806,16 +806,16 @@ fn test_conc_channel_watch_race_any_timeout_and_signal_sim() -> () {
                 (t_term - t_usr1, hup_timed)
             },
         )
-        Testing::eq(sig_events.0, 40)
-        Testing::eq(sig_events.1, 1)
+        Test::assert_eq(sig_events.0, 40)
+        Test::assert_eq(sig_events.1, 1)
     })
 }
 
-meta(Testing::Test, Testing::tag("io"))
+meta(Test::Case, Test::tag("io"))
 fn test_piped_child_wait_fd_poll_fds_and_host_signal() @io -> () {
-    Conc::host(\-> {
-        -- 1. `Process::spawn_piped` + `Sys::Io::set_nonblocking` + `Conc::wait_fd` + `Conc::timeout` + `poll_fds`.
-        let piped = match Process::spawn_piped(
+    Task::host(\-> {
+        -- 1. `Process::spawn_piped` + `Sys::Io::set_nonblocking` + `Task::wait_fd` + `Task::timeout` + `poll_fds`.
+        let piped = match Process::Child::spawn_piped(
             Process::Command::(.{
                 program: "sh",
                 args: ["-c", "IFS= read -r line; printf 'echo:%s' \"$line\""],
@@ -827,7 +827,7 @@ fn test_piped_child_wait_fd_poll_fds_and_host_signal() @io -> () {
             Err(e) -> panic("spawn_piped failed: {e}")
         }
         let .{ child, stdin: opt_in, stdout: opt_out, stderr: opt_err } = piped
-        defer(child) Process::cleanup(child)
+        defer(child) Process::Child::cleanup(child)
         if let Some(efd) = opt_err {
             Sys::Io::close(efd)
         }
@@ -840,8 +840,8 @@ fn test_piped_child_wait_fd_poll_fds_and_host_signal() @io -> () {
             Ok() -> ()
             Err(_) -> panic("set_nonblocking failed")
         }
-        -- Before writing to stdin, stdout is not readable; `Conc::timeout` cancels `Conc::wait_fd`!
-        match Conc::timeout(30, \-> Conc::wait_fd(ref out_fd, Sys::Io::POLLIN)) {
+        -- Before writing to stdin, stdout is not readable; `Task::timeout` cancels `Task::wait_fd`!
+        match Task::timeout(30, \-> Task::wait_fd(ref out_fd, Sys::Io::POLLIN)) {
             Time::Timeout::TimedOut -> ()
             Time::Timeout::Completed(r) -> {
                 match r {
@@ -852,56 +852,56 @@ fn test_piped_child_wait_fd_poll_fds_and_host_signal() @io -> () {
         }
 
         -- Send payload into child's stdin and close write end so `read` finishes.
-        let _ = match Sys::Io::write_fd(ref in_fd, bytes"hello_pipe\n", 0, 11) {
+        let _ = match Sys::Io::write(ref in_fd, bytes"hello_pipe\n", 0, 11) {
             Ok(n) -> n
             Err(_) -> panic("write_fd to stdin pipe failed")
         }
         Sys::Io::close(in_fd)
 
         -- Wait cooperatively for child's stdout to become readable.
-        let rev = match Conc::timeout(2000, \-> Conc::wait_fd(ref out_fd, Sys::Io::POLLIN)) {
+        let rev = match Task::timeout(2000, \-> Task::wait_fd(ref out_fd, Sys::Io::POLLIN)) {
             Time::Timeout::Completed(Ok(r)) -> r
             Time::Timeout::Completed(Err(_)) -> panic("wait_fd returned io err")
             Time::Timeout::TimedOut -> panic("wait_fd timed out waiting for child stdout")
         }
-        Testing::eq((rev & Sys::Io::POLLIN) != 0, true)
+        Test::assert_eq((rev & Sys::Io::POLLIN) != 0, true)
 
         -- Also verify synchronous batch `Sys::Io::poll_fds` sees `POLLIN` on `out_fd`.
         let mut pfds: []Sys::Io::PollFd = [
             Sys::Io::PollFd.{
-                fd: Sys::Io::fd_raw(ref out_fd),
+                fd: Sys::Io::raw_fd(ref out_fd),
                 events: Sys::Io::POLLIN,
                 var revents: 0,
             },
         ]
-        let Ok(ready_n) = Sys::Io::poll_fds(mut pfds, 100) else { panic("poll_fds failed") }
-        Testing::eq(ready_n, 1)
+        let Ok(ready_n) = Sys::Io::poll_many(mut pfds, 100) else { panic("poll_fds failed") }
+        Test::assert_eq(ready_n, 1)
         let Some(entry) = pfds?[0] else {
             panic("missing pfds[0]")
         }
-        Testing::eq((entry.revents & Sys::Io::POLLIN) != 0, true)
+        Test::assert_eq((entry.revents & Sys::Io::POLLIN) != 0, true)
 
-        let Ok(mut rbuf) = Sys::Buf::alloc<U8>(32, 0) else {
+        let Ok(mut rbuf) = Sys::Buffer::alloc<U8>(32, 0) else {
             panic("alloc rbuf failed")
         }
-        defer Sys::Buf::free(rbuf)
-        let Ok(got_n) = Sys::Io::read_fd(ref out_fd, mut rbuf, 0, 32) else {
+        defer Sys::Buffer::free(rbuf)
+        let Ok(got_n) = Sys::Io::read(ref out_fd, mut rbuf, 0, 32) else {
             panic("read_fd from stdout pipe failed")
         }
-        Testing::eq(got_n, 15)
-        Testing::eq(rbuf?[0], Some(101)) -- 'e'
-        Testing::eq(rbuf?[14], Some(101)) -- 'e'
+        Test::assert_eq(got_n, 15)
+        Test::assert_eq(rbuf?[0], Some(101)) -- 'e'
+        Test::assert_eq(rbuf?[14], Some(101)) -- 'e'
 
-        let out = match Process::wait(child) {
+        let out = match Process::Child::wait(child) {
             Ok(o) -> o
             Err(e) -> panic("wait piped child failed: {e}")
         }
-        Testing::eq(out.status, 0)
+        Test::assert_eq(out.status, 0)
 
         -- 2. Host OS signal delivery (`Process::signal_host` via self-pipe + `SIGUSR1`).
         let got_usr1 = Process::signal_host(\-> {
-            with Conc::scope() as mut s
-            let _sender = Conc::spawn(mut s, \-> {
+            with Task::scope() as mut s
+            let _sender = Task::spawn(mut s, \-> {
                 with Process::host()
                 match Process::run(Process::Command::(.{
                     program: "sh",
@@ -911,29 +911,29 @@ fn test_piped_child_wait_fd_poll_fds_and_host_signal() @io -> () {
                     Err(_) -> ()
                 }
             })
-            match Conc::timeout(2000, \-> Process::wait_signal(Process::Sig::Usr1)) {
+            match Task::timeout(2000, \-> Process::Signal::wait(Process::SignalKind::Usr1)) {
                 Time::Timeout::Completed() -> true
                 Time::Timeout::TimedOut -> false
             }
         })
-        Testing::eq(got_usr1, true)
+        Test::assert_eq(got_usr1, true)
     })
 }
 
-meta(Testing::Test, Testing::tag("io"))
+meta(Test::Case, Test::tag("io"))
 fn test_sync_channel_and_watch_cross_pool_host_interop() @io -> () {
-    Conc::host(\-> {
-        -- Pool 3 (`Conc::blocking` OS thread) <-> Pool 1 (`Conc::host` cooperative fiber) on ONE `Sync::Channel`
-        let Ok(tx, rx) = Sync::Channel::bounded<int>(1) else {
+    Task::host(\-> {
+        -- Pool 3 (`Task::blocking` OS thread) <-> Pool 1 (`Task::host` cooperative fiber) on ONE `Sync::Channel`
+        let Ok(tx, rx) = Sync::Channel::create<int>(1) else {
             panic("bounded channel oom")
         }
-        defer Sync::Channel::close_rx(rx)
-        let (wtx, wrx) = Conc::Watch::create<int>(0)
-        let (_, v0) = Conc::Watch::latest(wrx)
+        defer Sync::Channel::close_receiver(rx)
+        let (wtx, wrx) = Task::Watch::create<int>(0)
+        let (_, v0) = Task::Watch::latest(wrx)
 
-        with Conc::scope() as mut s
-        let worker = Conc::spawn(mut s, \-> {
-            Conc::blocking(\-> {
+        with Task::scope() as mut s
+        let worker = Task::spawn(mut s, \-> {
+            Task::blocking(\-> {
                 match Sync::Channel::send(tx, 100) {
                     Ok() -> ()
                     Err(_) -> panic("cross-pool send 1 failed")
@@ -942,26 +942,26 @@ fn test_sync_channel_and_watch_cross_pool_host_interop() @io -> () {
                     Ok() -> ()
                     Err(_) -> panic("cross-pool send 2 failed")
                 }
-                Sync::Channel::close_tx(tx)
-                Conc::Watch::send(wtx, 777)
-                Conc::Watch::close(wtx)
+                Sync::Channel::close_sender(tx)
+                Task::Watch::send(wtx, 777)
+                Task::Watch::close(wtx)
             })
         })
-        let obs = Conc::spawn(mut s, \-> {
-            match Conc::Watch::changed_since(wrx, v0) {
+        let obs = Task::spawn(mut s, \-> {
+            match Task::Watch::changed_since(wrx, v0) {
                 Ok(val, _) -> val
                 Err(_) -> -1
             }
         })
-        let Ok(a) = Sync::Channel::recv(ref rx) else { panic("cross-pool recv 1 failed") }
-        let Ok(b) = Sync::Channel::recv(ref rx) else { panic("cross-pool recv 2 failed") }
-        match Sync::Channel::recv(ref rx) {
-            Err(Sync::Channel::RecvErr::Closed) -> ()
+        let Ok(a) = Sync::Channel::receive(ref rx) else { panic("cross-pool recv 1 failed") }
+        let Ok(b) = Sync::Channel::receive(ref rx) else { panic("cross-pool recv 2 failed") }
+        match Sync::Channel::receive(ref rx) {
+            Err(Sync::Channel::ReceiveError::Closed) -> ()
             Ok(_) -> panic("expected cross-pool Closed")
         }
-        Conc::await(worker)
-        Testing::eq(a + b, 334)
-        Testing::eq(Conc::await(obs), 777)
+        Task::await(worker)
+        Test::assert_eq(a + b, 334)
+        Test::assert_eq(Task::await(obs), 777)
     })
 }
 
@@ -971,87 +971,87 @@ type(sub) NominalFloatPair(.{ x: f64, y: f64 })
 
 type MixedFloat32Rec = .{ f: f32, n: U32 }
 
-meta(Testing::Test)
+meta(Test::Case)
 fn test_sys_buf_equal_ieee754_float_records() -> () {
     let nan = 0.0 / 0.0
     let neg_zero = -0.0
 
     -- Structural flat record with f64 fields: +0.0 == -0.0 is true, NaN == NaN is false.
-    let Ok(a1) = Sys::Buf::alloc<FloatPair>(2, FloatPair.{ x: 0.0, y: 1.5 }) else {
+    let Ok(a1) = Sys::Buffer::alloc<FloatPair>(2, FloatPair.{ x: 0.0, y: 1.5 }) else {
         panic("alloc a1")
     }
-    defer Sys::Buf::free(a1)
-    let Ok(b1) = Sys::Buf::alloc<FloatPair>(2, FloatPair.{ x: neg_zero, y: 1.5 }) else {
+    defer Sys::Buffer::free(a1)
+    let Ok(b1) = Sys::Buffer::alloc<FloatPair>(2, FloatPair.{ x: neg_zero, y: 1.5 }) else {
         panic("alloc b1")
     }
-    defer Sys::Buf::free(b1)
-    Testing::eq(Sys::Buf::equal(ref a1, ref b1), true)
+    defer Sys::Buffer::free(b1)
+    Test::assert_eq(Sys::Buffer::equal(ref a1, ref b1), true)
 
-    let Ok(na1) = Sys::Buf::alloc<FloatPair>(1, FloatPair.{ x: nan, y: 2.0 }) else {
+    let Ok(na1) = Sys::Buffer::alloc<FloatPair>(1, FloatPair.{ x: nan, y: 2.0 }) else {
         panic("alloc na1")
     }
-    defer Sys::Buf::free(na1)
-    let Ok(nb1) = Sys::Buf::alloc<FloatPair>(1, FloatPair.{ x: nan, y: 2.0 }) else {
+    defer Sys::Buffer::free(na1)
+    let Ok(nb1) = Sys::Buffer::alloc<FloatPair>(1, FloatPair.{ x: nan, y: 2.0 }) else {
         panic("alloc nb1")
     }
-    defer Sys::Buf::free(nb1)
-    Testing::eq(Sys::Buf::equal(ref na1, ref nb1), false)
+    defer Sys::Buffer::free(nb1)
+    Test::assert_eq(Sys::Buffer::equal(ref na1, ref nb1), false)
 
     -- Nominal sub-wrapped flat record with f64 fields.
-    let Ok(p1) = Sys::Buf::alloc<NominalFloatPair>(
+    let Ok(p1) = Sys::Buffer::alloc<NominalFloatPair>(
         1,
         NominalFloatPair::(.{ x: 0.0, y: 3.0 }),
     ) else {
         panic("alloc p1")
     }
-    defer Sys::Buf::free(p1)
-    let Ok(p2) = Sys::Buf::alloc<NominalFloatPair>(
+    defer Sys::Buffer::free(p1)
+    let Ok(p2) = Sys::Buffer::alloc<NominalFloatPair>(
         1,
         NominalFloatPair::(.{ x: neg_zero, y: 3.0 }),
     ) else {
         panic("alloc p2")
     }
-    defer Sys::Buf::free(p2)
-    Testing::eq(Sys::Buf::equal(ref p1, ref p2), true)
+    defer Sys::Buffer::free(p2)
+    Test::assert_eq(Sys::Buffer::equal(ref p1, ref p2), true)
 
-    let Ok(np1) = Sys::Buf::alloc<NominalFloatPair>(
+    let Ok(np1) = Sys::Buffer::alloc<NominalFloatPair>(
         1,
         NominalFloatPair::(.{ x: nan, y: 3.0 }),
     ) else {
         panic("alloc np1")
     }
-    defer Sys::Buf::free(np1)
-    Testing::eq(Sys::Buf::equal(ref np1, ref np1), false)
+    defer Sys::Buffer::free(np1)
+    Test::assert_eq(Sys::Buffer::equal(ref np1, ref np1), false)
 
     -- Flat record with f32 + integer fields.
     let z32: f32 = 0.0
     let nz32: f32 = -0.0
     let nan32: f32 = z32 / z32
-    let Ok(m1) = Sys::Buf::alloc<MixedFloat32Rec>(1, MixedFloat32Rec.{ f: z32, n: 7 }) else {
+    let Ok(m1) = Sys::Buffer::alloc<MixedFloat32Rec>(1, MixedFloat32Rec.{ f: z32, n: 7 }) else {
         panic("alloc m1")
     }
-    defer Sys::Buf::free(m1)
-    let Ok(m2) = Sys::Buf::alloc<MixedFloat32Rec>(1, MixedFloat32Rec.{ f: nz32, n: 7 }) else {
+    defer Sys::Buffer::free(m1)
+    let Ok(m2) = Sys::Buffer::alloc<MixedFloat32Rec>(1, MixedFloat32Rec.{ f: nz32, n: 7 }) else {
         panic("alloc m2")
     }
-    defer Sys::Buf::free(m2)
-    Testing::eq(Sys::Buf::equal(ref m1, ref m2), true)
-    let Ok(mn) = Sys::Buf::alloc<MixedFloat32Rec>(1, MixedFloat32Rec.{ f: nan32, n: 7 }) else {
+    defer Sys::Buffer::free(m2)
+    Test::assert_eq(Sys::Buffer::equal(ref m1, ref m2), true)
+    let Ok(mn) = Sys::Buffer::alloc<MixedFloat32Rec>(1, MixedFloat32Rec.{ f: nan32, n: 7 }) else {
         panic("alloc mn")
     }
-    defer Sys::Buf::free(mn)
-    Testing::eq(Sys::Buf::equal(ref mn, ref mn), false)
+    defer Sys::Buffer::free(mn)
+    Test::assert_eq(Sys::Buffer::equal(ref mn, ref mn), false)
 }
 
-meta(Testing::Test)
+meta(Test::Case)
 fn test_channel_stale_tx_close_tx_wake_and_watch_post_close_send() -> () {
-    Conc::sim(7, 0, \-> {
+    Task::sim(7, 0, \-> {
         -- 1. Dropping/closing rx without close_tx: stale tx copy returns Closed cleanly (no UAF/leak).
         let tx_stale = {
-            let Ok(tx, rx) = Sync::Channel::bounded<int>(1) else {
+            let Ok(tx, rx) = Sync::Channel::create<int>(1) else {
                 panic("bounded")
             }
-            defer Sync::Channel::close_rx(rx)
+            defer Sync::Channel::close_receiver(rx)
             match Sync::Channel::try_send(tx, 42) {
                 Ok() -> ()
                 Err(_) -> panic("try_send 42")
@@ -1059,48 +1059,48 @@ fn test_channel_stale_tx_close_tx_wake_and_watch_post_close_send() -> () {
             tx
         }
         match Sync::Channel::send(tx_stale, 99) {
-            Err(Sync::Channel::SendErr::Closed(v)) -> Testing::eq(v, 99)
+            Err(Sync::Channel::SendError::Closed(v)) -> Test::assert_eq(v, 99)
             Ok() -> panic("expected Closed on stale tx")
         }
-        Sync::Channel::close_tx(tx_stale)
+        Sync::Channel::close_sender(tx_stale)
 
         -- 2. Blocked sender on full channel is woken when another tx copy calls close_tx.
-        let Ok(tx2, rx2) = Sync::Channel::bounded<int>(1) else {
+        let Ok(tx2, rx2) = Sync::Channel::create<int>(1) else {
             panic("bounded 2")
         }
-        defer Sync::Channel::close_rx(rx2)
+        defer Sync::Channel::close_receiver(rx2)
         match Sync::Channel::try_send(tx2, 1) {
             Ok() -> ()
             Err(_) -> panic("fill tx2")
         }
         {
-            with Conc::scope() as mut s
-            let blocked_sender = Conc::spawn(mut s, \-> {
+            with Task::scope() as mut s
+            let blocked_sender = Task::spawn(mut s, \-> {
                 match Sync::Channel::send(tx2, 2) {
-                    Err(Sync::Channel::SendErr::Closed(v)) -> v
+                    Err(Sync::Channel::SendError::Closed(v)) -> v
                     Ok() -> -1
                 }
             })
-            let closer = Conc::spawn(mut s, \-> {
-                Conc::yield_now()
-                Sync::Channel::close_tx(tx2)
+            let closer = Task::spawn(mut s, \-> {
+                Task::yield_now()
+                Sync::Channel::close_sender(tx2)
             })
-            Conc::await(closer)
-            Testing::eq(Conc::await(blocked_sender), 2)
+            Task::await(closer)
+            Test::assert_eq(Task::await(blocked_sender), 2)
         }
 
-        -- 3. Conc::Watch::send after close does not publish a newer version.
-        let (wtx, wrx) = Conc::Watch::create<int>(10)
-        Conc::Watch::send(wtx, 20)
-        let (v_before, ver_before) = Conc::Watch::latest(wrx)
-        Testing::eq(v_before, 20)
-        Conc::Watch::close(wtx)
-        Conc::Watch::send(wtx, 30)
-        let (v_after, ver_after) = Conc::Watch::latest(wrx)
-        Testing::eq(v_after, 20)
-        Testing::eq(ver_after == ver_before, true)
-        match Conc::Watch::changed_since(wrx, ver_before) {
-            Err(Conc::Watch::ClosedErr::Closed) -> ()
+        -- 3. Task::Watch::send after close does not publish a newer version.
+        let (wtx, wrx) = Task::Watch::create<int>(10)
+        Task::Watch::send(wtx, 20)
+        let (v_before, ver_before) = Task::Watch::latest(wrx)
+        Test::assert_eq(v_before, 20)
+        Task::Watch::close(wtx)
+        Task::Watch::send(wtx, 30)
+        let (v_after, ver_after) = Task::Watch::latest(wrx)
+        Test::assert_eq(v_after, 20)
+        Test::assert_eq(ver_after == ver_before, true)
+        match Task::Watch::changed_since(wrx, ver_before) {
+            Err(Task::Watch::ClosedError::Closed) -> ()
             Ok(_) -> panic("expected ClosedErr after Watch::close")
         }
     })

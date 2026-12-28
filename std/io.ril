@@ -1,51 +1,49 @@
--- Standard Io module: capability-based console I/O (`Io::Console`) plus host and capture handlers.
+-- Capability-based console I/O (`Output`, `Input`, `Console`) with host and in-memory capture handlers.
 
 use std/bytes
+use std/core::(Err, Nat, None, Ok, Some)
 use std/platform
-use std/prim::(Err, None, Ok, Some)
 use std/string
 
 fn print_raw(text: str) @io -> ()
-
 fn eprint_raw(text: str) @io -> ()
-
 fn read_stdin_bytes_raw() @io -> !<bytes, str>
-
 fn read_stdin_line_raw() @io -> !<?str, str>
+fn read_stdin_exact_raw(count: Nat) @io -> !<bytes, str>
 
-fn read_stdin_exact_raw(count: int) @io -> !<bytes, str>
-
--- Console output capability effect for stdout and stderr (available on all targets).
+-- Console output capability for stdout and stderr.
 pub eff Output {
     fn print(text: str) -> ()
     fn eprint(text: str) -> ()
 }
 
--- Console input capability effect for synchronous stdin reading.
+-- Console input capability for synchronous stdin reading.
 pub eff Input {
     fn read_stdin_bytes() -> !<bytes, str>
     fn read_stdin_line() -> !<?str, str>
-    fn read_stdin_exact(count: int) -> !<bytes, str>
+    fn read_stdin_exact(count: Nat) -> !<bytes, str>
 }
 
--- Composite console I/O capability effect for stdout, stderr, and stdin.
+-- Composite console capability combining `Output` and `Input`.
 pub eff Console = Output + Input
 
 pub use Input::*
 pub use Output::*
 
--- Writes `text` followed by a newline (`\n`) to standard output (`@Io::Output`).
-pub fn println(text: str) @Output @gc -> () {
-    Output::print("{text}\n")
+-- Writes `text` followed by `\n` to stdout.
+pub fn println(text: str) @Output -> () {
+    Output::print(text)
+    Output::print("\n")
 }
 
--- Writes `text` followed by a newline (`\n`) to standard error (`@Io::Output`).
-pub fn eprintln(text: str) @Output @gc -> () {
-    Output::eprint("{text}\n")
+-- Writes `text` followed by `\n` to stderr.
+pub fn eprintln(text: str) @Output -> () {
+    Output::eprint(text)
+    Output::eprint("\n")
 }
 
--- Reads all remaining UTF-8 text from standard input until EOF (`@Io::Input`).
-pub fn read_stdin() @Input @gc -> !<str, str> {
+-- Reads all remaining stdin bytes and decodes them as UTF-8, failing on invalid UTF-8.
+pub fn read_stdin_text() @Input @gc -> !<str, str> {
     let raw = Input::read_stdin_bytes()?
     match String::decode_utf8(raw) {
         Some(text) -> Ok(text)
@@ -53,27 +51,27 @@ pub fn read_stdin() @Input @gc -> !<str, str> {
     }
 }
 
--- Captured output returned by `Io::capture`, `Io::captured`, and `Io::captured_stdin`.
+-- Captured stdout and stderr produced by `Io::capture` or `Io::captured`.
 pub type Captured(.{ stdout: str, stderr: str })
 
--- Stateful in-memory handler record for `Io::Console` with captured output access.
+-- Stateful in-memory handler record for `Io::Console`.
 pub type ConsoleCapture = .{
     ^mut print: fn(text: str) &up -> (),
     ^mut eprint: fn(text: str) &up -> (),
     ^mut read_stdin_bytes: fn() &up -> !<bytes, str>,
     ^mut read_stdin_line: fn() &up -> !<?str, str>,
-    ^mut read_stdin_exact: fn(count: int) &up -> !<bytes, str>,
+    ^mut read_stdin_exact: fn(count: Nat) &up -> !<bytes, str>,
     ref finish: fn() &up(ref) -> Captured,
 }
 
--- Constructs an in-memory `Io::Console` handler record backed by string buffers and fixed `stdin_data`.
-pub fn capture(stdin_data: bytes) @gc &env -> new ConsoleCapture {
-    let mut out_buf = String::builder()
-    let mut err_buf = String::builder()
-    let mut cursor = Bytes::cursor(stdin_data)
+-- Constructs an in-memory `Io::Console` handler backed by buffers and fixed `stdin_data`.
+pub fn capture(stdin_data: bytes = bytes"") @gc &env -> new ConsoleCapture {
+    let mut out_buf = String::Builder::create()
+    let mut err_buf = String::Builder::create()
+    let mut cursor = Bytes::Cursor::create(stdin_data)
     ConsoleCapture.{
-        ^mut print: \text -> String::push(mut out_buf, text),
-        ^mut eprint: \text -> String::push(mut err_buf, text),
+        ^mut print: \text -> String::Builder::push(mut out_buf, text),
+        ^mut eprint: \text -> String::Builder::push(mut err_buf, text),
         ^mut read_stdin_bytes: do_read_all,
         ^mut read_stdin_line: do_read_line,
         ^mut read_stdin_exact: do_read_exact,
@@ -81,17 +79,17 @@ pub fn capture(stdin_data: bytes) @gc &env -> new ConsoleCapture {
     }
 where
     mut fn do_read_all() &up(mut cursor) -> !<bytes, str> {
-        Ok(Bytes::take_rest(mut cursor))
+        Ok(Bytes::Cursor::take_rest(mut cursor))
     }
 
     mut fn do_read_line() &up(mut cursor) -> !<?str, str> {
-        if Bytes::is_eof(ref cursor) {
+        if Bytes::Cursor::is_eof(ref cursor) {
             return Ok(None)
         }
-        let start = Bytes::pos(ref cursor)
-        Bytes::skip_until_byte(mut cursor, '\n')
-        let _ = Bytes::eat_byte(mut cursor, '\n')
-        let end = Bytes::pos(ref cursor)
+        let start = Bytes::Cursor::position(ref cursor)
+        Bytes::Cursor::skip_until_byte(mut cursor, '\n')
+        let _ = Bytes::Cursor::consume_byte(mut cursor, '\n')
+        let end = Bytes::Cursor::position(ref cursor)
         match stdin_data?[start..end] {
             Some(chunk) -> match String::decode_utf8(chunk) {
                 Some(line) -> Ok(Some(line))
@@ -101,8 +99,8 @@ where
         }
     }
 
-    mut fn do_read_exact(count: int) &up(mut cursor) -> !<bytes, str> {
-        match Bytes::take_exact(mut cursor, count) {
+    mut fn do_read_exact(count: Nat) &up(mut cursor) -> !<bytes, str> {
+        match Bytes::Cursor::take_exact(mut cursor, count) {
             Some(chunk) -> Ok(chunk)
             None -> Err("unexpected EOF")
         }
@@ -110,20 +108,19 @@ where
 
     ref fn do_finish() &up(ref out_buf, ref err_buf) -> Captured {
         Captured::(.{
-            stdout: String::finish(ref out_buf),
-            stderr: String::finish(ref err_buf),
+            stdout: String::Builder::finish(ref out_buf),
+            stderr: String::Builder::finish(ref err_buf),
         })
     }
 }
 
--- Installs `Io::Output` bridged to host stdout and stderr (`@io`).
--- Available on all targets including `js/browser`.
+-- Bridges `Io::Output` to host stdout and stderr.
 pub with fn output_host() @io @with(Output) -> () {
     with Output::print = print_raw
     with Output::eprint = eprint_raw
 }
 
--- Installs `Io::Console` bridged to host stdout, stderr, and stdin (`@io`).
+-- Bridges `Io::Console` to host stdout, stderr, and stdin.
 meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
 pub with fn host() @io @with(Console) -> () {
     with Output::print = print_raw
@@ -133,17 +130,12 @@ pub with fn host() @io @with(Console) -> () {
     with Input::read_stdin_exact = read_stdin_exact_raw
 }
 
--- Executes `action` with `Io::Console` captured into in-memory strings and empty stdin (no `@io`).
-pub fn captured<T, @E>(action: fn() @Console @E &.. -> T) @E @gc -> (T, Captured) {
-    captured_stdin(bytes"", action)
-}
-
--- Executes `action` with `Io::Console` captured into in-memory strings and fixed `stdin_data` (no `@io`).
-pub fn captured_stdin<T, @E>(
-    stdin_data: bytes,
+-- Runs `action` with `Io::Console` captured in memory and optional `stdin` bytes.
+pub fn captured<T, @E>(
     action: fn() @Console @E &.. -> T,
+    stdin: bytes = bytes"",
 ) @E @gc -> (T, Captured) {
-    let mut cap = capture(stdin_data)
+    let mut cap = capture(stdin)
     let res = {
         with Console = mut cap
         action()

@@ -2,7 +2,7 @@
 -- @default_stage type
 
 -- @prelude
-use std/testing::assert
+use std/test::assert
 
 -- @case static_clone_requires_a_proven_root_in_an_unconstrained_generic compile-fail E0301
 meta fn duplicate<T>(value: T) -> T {
@@ -78,12 +78,12 @@ meta let BAD = runtime_impure()
 -- ^ E0810
 
 -- @case dual_phase_pure_fn_in_meta compile-pass
-use std/sys
+use std/bits
 fn align_up(n: int, align: Positive = 4096) -> int {
     ((n + align - 1) / align) * align
 }
 meta let PAGE = align_up(3000)
-meta let CLZ32 = Sys::Bits::clz_u32(1)
+meta let CLZ32 = Bits::leading_zeros_u32(1)
 meta let _ = Meta::assert(PAGE == 4096 && CLZ32 == 31)
 fn check_rt() -> bool { align_up(5000) == 8192 }
 
@@ -213,11 +213,11 @@ meta(Role::("admin"), "ignored", Role::("writer"))
 type Request(.{ meta(Role::("private")) email: str })
 type ApiError { meta(Role::("log")) Missing; Unused }
 type NestedError { ..ApiError; Bad }
-meta let ROLES = Meta::attrs(<Request>, <Role>)
-meta let FIELD_ROLES = Meta::attrs(<Request.email>, <Role>)
-meta let DYN_FIELD_ROLES = Meta::attrs(<Request.["email"]>, <Role>)
-meta let DIRECT_VARIANT_ROLES = Meta::attrs(<ApiError::Missing>, <Role>)
-meta let VARIANT_ROLES = Meta::attrs(<NestedError::["Missing"]>, <Role>)
+meta let ROLES = Meta::attributes(<Request>, <Role>)
+meta let FIELD_ROLES = Meta::attributes(<Request.email>, <Role>)
+meta let DYN_FIELD_ROLES = Meta::attributes(<Request.["email"]>, <Role>)
+meta let DIRECT_VARIANT_ROLES = Meta::attributes(<ApiError::Missing>, <Role>)
+meta let VARIANT_ROLES = Meta::attributes(<NestedError::["Missing"]>, <Role>)
 meta let _ = Meta::assert(ROLES == [Role::("admin"), Role::("writer")])
 meta let _ = Meta::assert(FIELD_ROLES == [Role::("private")])
 meta let _ = Meta::assert(DYN_FIELD_ROLES == [Role::("private")])
@@ -231,7 +231,7 @@ type Request(.{ email: str })
 
 -- @case field_metadata_requires_a_valid_key compile-fail E0323
 type Request(.{ email: str })
-meta let INVALID = Meta::attrs(<Request.unknown>, <str>)
+meta let INVALID = Meta::attributes(<Request.unknown>, <str>)
 -- ^ E0323
 
 -- @case static_map_updates_use_structural_keys_and_ordered_operands compile-pass
@@ -439,7 +439,7 @@ meta let _ = Meta::assert(<Pick<int>> == <int> && <Pick<bool>> == <str>)
 meta fn is_valid_port(n: int) -> bool {
     Between<n, 1, 65535>
 }
-meta fn has_key<T |> Meta::RecordTarget>(k: str) -> bool {
+meta fn has_key<T |> Meta::Record>(k: str) -> bool {
     Meta::KeyOf<k, T>
 }
 type User = .{ id: int, name: str }
@@ -471,7 +471,7 @@ type Box = \T -> <.{ value: T }>
 type Model = .{ id: int, var title: str, mut rows: []int }
 type Patch = Model |> Select<["title", "rows"]>
 type PatchKey = Model |> Select<["title", "rows"]> |> Meta::FieldKey
-type CheckedModel = Model |> Meta::RecordTarget
+type CheckedModel = Model |> Meta::Record
 type BoxedPort = (int |> Between<1, 65535>) |> Box
 meta let _ = Meta::assert(<Patch> == <.{ var title: str, mut rows: []int }>)
 meta let _ = Meta::assert(<PatchKey> == <str>)
@@ -696,10 +696,10 @@ meta let META_FOLD = {
 }
 
 meta let META_OPT_RES = {
-    let o = Options::and_then(Some(20), \x -> Some(x * 2))
-        |> Options::filter(\x -> x > 10)
-        |> Options::or_else(\-> Some(0))
-    let r: !<int, str> = Results::map(Ok(2), \x -> x + 1)
+    let o = Option::and_then(Some(20), \x -> Some(x * 2))
+        |> Option::filter(\x -> x > 10)
+        |> Option::or_else(\-> Some(0))
+    let r: !<int, str> = Result::map(Ok(2), \x -> x + 1)
     let rv = match r {
         Ok(v) -> v
         Err(_) -> 0
@@ -861,7 +861,7 @@ fn main() -> () {
 -- @case mapped_tuple_type_and_value_synthesis run-pass
 type Triple = (in(0..3) as _ -> int)
 type Empty = (in(0..0) as _ -> int)
-type Mirrored<T |> Meta::TupleTarget> = (in(0..Meta::tuple_len(<T>)) as i -> T.[i])
+type Mirrored<T |> Meta::Tuple> = (in(0..Meta::tuple_arity(<T>)) as i -> T.[i])
 
 meta let _ = Meta::assert(<Triple> == <(int, int, int)>)
 meta let _ = Meta::assert(<Empty> == <()>)
@@ -980,7 +980,7 @@ fn describe_shape(s: Shape) -> str {
     }
 }
 
-fn tag_of<T |> Meta::SumTarget>(val: T) -> str {
+fn tag_of<T |> Meta::Sum>(val: T) -> str {
     match val {
         meta recur in(Meta::sum_cases(<T>)) as c {
             T::[c.tag](_) -> "{c.tag}({c.arity})"
@@ -988,7 +988,7 @@ fn tag_of<T |> Meta::SumTarget>(val: T) -> str {
     }
 }
 
-mut fn push_tag<T |> Meta::SumTarget>(val: T, mut out: []str) -> () {
+mut fn push_tag<T |> Meta::Sum>(val: T, mut out: []str) -> () {
     match val {
         meta recur in(Meta::sum_cases(<T>)) as c {
             T::[c.tag](_) -> Array::push(mut out, c.tag)
@@ -1079,12 +1079,12 @@ fn bad(c: Color) -> str {
 
 -- @case resource_embedding_str_bytes_len_proof_and_static_parsing run-pass
 -- @file pkg/main.ril
-meta let ROUTES = Meta::embed_str("assets/routes.txt")
+meta let ROUTES = Meta::embed_text("assets/routes.txt")
 meta let MAGIC = Meta::embed_bytes("assets/magic.bin")
-meta let CRLF_TEXT = Meta::embed_str("assets/crlf.txt")
+meta let CRLF_TEXT = Meta::embed_text("assets/crlf.txt")
 
 meta fn load_asset(name: str) -> str {
-    Meta::embed_str("assets/{name}.txt")
+    Meta::embed_text("assets/{name}.txt")
 }
 
 meta fn split_lines_nonempty(s: str) -> []str {
@@ -1128,7 +1128,7 @@ metrics
 -- @case resource_embedding_runtime_call_rejected_e0810 compile-fail E0810
 -- @file pkg/main.ril
 fn bad() -> str {
-    Meta::embed_str("assets/a.txt")
+    Meta::embed_text("assets/a.txt")
     -- ^ E0810
 }
 -- @resource assets/a.txt
@@ -1137,35 +1137,35 @@ ok
 -- @case resource_embedding_denylist_dotenv_rejected_e0208 compile-fail E0208
 -- @resource-roots .env assets
 -- @file pkg/main.ril
-meta let SECRET = Meta::embed_str(".env")
+meta let SECRET = Meta::embed_text(".env")
 --                                ^ E0208
 -- @resource .env
 TOKEN=123
 
 -- @case resource_embedding_denylist_ril_source_rejected_e0208 compile-fail E0208
 -- @file pkg/main.ril
-meta let SRC = Meta::embed_str("assets/leak.ril")
+meta let SRC = Meta::embed_text("assets/leak.ril")
 --                             ^ E0208
 -- @resource assets/leak.ril
 fn f() -> () {}
 
 -- @case resource_embedding_outside_allowed_roots_rejected_e0208 compile-fail E0208
 -- @file pkg/main.ril
-meta let KEY = Meta::embed_str("secrets/key.txt")
+meta let KEY = Meta::embed_text("secrets/key.txt")
 --                             ^ E0208
 -- @resource secrets/key.txt
 secret
 
 -- @case resource_embedding_invalid_utf8_rejected_e0815 compile-fail E0815
 -- @file pkg/main.ril
-meta let BAD = Meta::embed_str("assets/bad.txt")
+meta let BAD = Meta::embed_text("assets/bad.txt")
 --                             ^ E0815
 -- @resource assets/bad.txt
 -- @bytes-hex FF FE 00
 
 -- @case resource_embedding_privacy_closure_rejected_e0201 compile-fail E0201 unit=lib
 -- @file pkg/main.ril
-meta let SECRET = Meta::embed_str("assets/secret.txt")
+meta let SECRET = Meta::embed_text("assets/secret.txt")
 pub meta fn leak() -> str {
     SECRET
     -- ^ E0201
@@ -1211,7 +1211,7 @@ fn bad(x: Option<<int>>) -> () {
 }
 
 -- @case meta_attr_spec_wrong_target_rejected_e0708 compile-fail E0708
-meta(Meta::AttrSpec::(.{ targets: [Meta::AttrTarget::Fn], unique: true }))
+meta(Meta::AttributeSpec::(.{ targets: [Meta::AttributeTarget::Fn], unique: true }))
 type Route(str)
 
 meta(Route::("/users"))
@@ -1219,7 +1219,7 @@ meta(Route::("/users"))
 type User(.{ id: int })
 
 -- @case meta_attr_spec_duplicate_unique_rejected_e0708 compile-fail E0708
-meta(Meta::AttrSpec::(.{ targets: [Meta::AttrTarget::Fn], unique: true }))
+meta(Meta::AttributeSpec::(.{ targets: [Meta::AttributeTarget::Fn], unique: true }))
 type Route(str)
 
 meta(Route::("/a"))
@@ -1229,12 +1229,12 @@ fn handler() -> () {}
 
 -- @case meta_fn_eff_sub_reflection_and_dynamic_dispatch run-pass
 -- @file pkg/defs.ril
-meta(Meta::AttrSpec::(.{
+meta(Meta::AttributeSpec::(.{
     targets: [
-        Meta::AttrTarget::Fn,
-        Meta::AttrTarget::Effect,
-        Meta::AttrTarget::EffectOp,
-        Meta::AttrTarget::Sub,
+        Meta::AttributeTarget::Fn,
+        Meta::AttributeTarget::Effect,
+        Meta::AttributeTarget::EffectOp,
+        Meta::AttributeTarget::Sub,
     ],
     unique: true,
 }))
@@ -1265,19 +1265,19 @@ sub Api {
 }
 
 meta fn query_routes<E>(target: E) -> []Route {
-    Meta::attrs(target, <Route>)
+    Meta::attributes(target, <Route>)
 }
 
-meta let HEALTH_ROUTES = Meta::attrs(<health>, <Route>)
+meta let HEALTH_ROUTES = Meta::attributes(<health>, <Route>)
 meta let STORE_ROUTES = query_routes(<@Store>)
-meta let STORE_OPS = Meta::ops(<@Store>)
-meta let GET_ROUTES = Meta::attrs(<Store::["get"]>, <Route>)
-meta let GET_ROUTES_DIRECT = Meta::attrs(<Store::get>, <Route>)
-meta let GET_ROUTES_AT = Meta::attrs(<@Store::["get"]>, <Route>)
-meta let API_ROUTES = Meta::attrs(<Api>, <Route>)
-meta let API_FNS = Meta::fns(<Api>)
-meta let PING_ROUTES = Meta::attrs(<Api::["ping"]>, <Route>)
-meta let PING_ROUTES_DIRECT = Meta::attrs(<Api::ping>, <Route>)
+meta let STORE_OPS = Meta::operations(<@Store>)
+meta let GET_ROUTES = Meta::attributes(<Store::["get"]>, <Route>)
+meta let GET_ROUTES_DIRECT = Meta::attributes(<Store::get>, <Route>)
+meta let GET_ROUTES_AT = Meta::attributes(<@Store::["get"]>, <Route>)
+meta let API_ROUTES = Meta::attributes(<Api>, <Route>)
+meta let API_FNS = Meta::functions(<Api>)
+meta let PING_ROUTES = Meta::attributes(<Api::["ping"]>, <Route>)
+meta let PING_ROUTES_DIRECT = Meta::attributes(<Api::ping>, <Route>)
 
 meta Meta::assert(HEALTH_ROUTES == [Route::("/health")])
 meta Meta::assert(STORE_ROUTES == [Route::("eff.store")])
@@ -1496,15 +1496,17 @@ fn main() -> () {
     let _: FdWrap<Disconnected> = FdWrap::(0)
 }
 
--- @case json_object_rejects_non_record_e0301 compile-fail E0301
-use std/json
-fn bad() -> new Json::Value {
-    Json::object([1, 2, 3])
+-- @case record_target_rejects_non_record_e0301 compile-fail E0301
+fn require_record<T |> Meta::Record>(val: T) -> T {
+    val
+}
+fn bad() -> []int {
+    require_record([1, 2, 3])
 }
 
 -- @case meta_eff_ops_expands_effect_aliases compile-pass
 use std/io
-meta let CONSOLE_OPS = Meta::ops(<@Io::Console>)
+meta let CONSOLE_OPS = Meta::operations(<@Io::Console>)
 meta Meta::assert(
     CONSOLE_OPS == ["eprint", "print", "read_stdin_bytes", "read_stdin_exact", "read_stdin_line"],
 )
@@ -1513,7 +1515,7 @@ meta Meta::assert(
 sub SecretMod {
     pub eff(sub) Secret { fn ping() -> () }
 }
-meta let OPS = Meta::ops(<@SecretMod::Secret>)
+meta let OPS = Meta::operations(<@SecretMod::Secret>)
 --                       ^ E0308
 
 -- @case meta_eff_ops_rejects_sealed_leaf_in_alias_e0308 compile-fail E0308
@@ -1522,7 +1524,7 @@ sub SecretMod {
 }
 eff Open { fn pong() -> () }
 eff Mixed = SecretMod::Secret + Open
-meta let OPS = Meta::ops(<@Mixed>)
+meta let OPS = Meta::operations(<@Mixed>)
 --                       ^ E0308
 
 -- @case meta_thread_pinned_and_owns_declarative_portability compile-pass
@@ -1630,7 +1632,7 @@ meta fn count_int_fields<T>() -> int {
 meta let INT_FIELDS = count_int_fields<Point>()
 meta let _ = Meta::assert(INT_FIELDS == 2)
 
-fn sum_ints<T |> Meta::RecordTarget>(rec: T) -> int {
+fn sum_ints<T |> Meta::Record>(rec: T) -> int {
     var acc = 0
     meta recur in(Meta::fields(<T>)) as f {
         meta if <T.[f.key]> == <int> {
@@ -1792,13 +1794,13 @@ linear type OneShot(int)
 meta(Meta::MustHandle)
 type MustCheck { OkVal(int); ErrVal(str) }
 
-meta let _ = Meta::assert(Meta::attrs(<User>, <Tag>) == [Tag::("user")])
-meta let _ = Meta::assert(Meta::attrs(<User.id>, <Tag>) == [Tag::("pk")])
-meta let _ = Meta::assert(Meta::attrs(<User.["id"]>, <Tag>) == [Tag::("pk")])
-meta let _ = Meta::assert(Meta::attrs(<User.name>, <Tag>) == [])
-meta let _ = Meta::assert(Meta::attrs(<Shape::Circle>, <Tag>) == [Tag::("round")])
-meta let _ = Meta::assert(Meta::attrs(<Shape::["Circle"]>, <Tag>) == [Tag::("round")])
-meta let _ = Meta::assert(Meta::attrs(<Shape::Unit>, <Tag>) == [])
+meta let _ = Meta::assert(Meta::attributes(<User>, <Tag>) == [Tag::("user")])
+meta let _ = Meta::assert(Meta::attributes(<User.id>, <Tag>) == [Tag::("pk")])
+meta let _ = Meta::assert(Meta::attributes(<User.["id"]>, <Tag>) == [Tag::("pk")])
+meta let _ = Meta::assert(Meta::attributes(<User.name>, <Tag>) == [])
+meta let _ = Meta::assert(Meta::attributes(<Shape::Circle>, <Tag>) == [Tag::("round")])
+meta let _ = Meta::assert(Meta::attributes(<Shape::["Circle"]>, <Tag>) == [Tag::("round")])
+meta let _ = Meta::assert(Meta::attributes(<Shape::Unit>, <Tag>) == [])
 meta let _ = Meta::assert(!Meta::is_portable(<LocalHandle>))
 meta let _ = Meta::assert(Meta::is_portable(<User>))
 

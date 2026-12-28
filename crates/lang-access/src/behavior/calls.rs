@@ -200,7 +200,7 @@ impl<'a> Collector<'a> {
                 if let Some(owner) = cb_owner {
                     let origin = RuleOrigin {
                         at: Some(call_span),
-                        call: Some("Par::join".into()),
+                        call: Some("Parallel::join".into()),
                         cause: None,
                         detail: None,
                         follow_premise: Some(0),
@@ -246,7 +246,7 @@ impl<'a> Collector<'a> {
                         span: branch_node.span,
                         behavior: lang_syntax::syntax::ForbiddenBehavior::Block,
                         target,
-                        message: "callable argument does not satisfy `@no(block)` required by `Par::join`"
+                        message: "callable argument does not satisfy `@no(block)` required by `Parallel::join`"
                             .into(),
                         is_coercion: true,
                     });
@@ -262,7 +262,7 @@ impl<'a> Collector<'a> {
                             ctx,
                             call_span,
                             WitnessCause::GcAlloc,
-                            "Par::join result tuple exceeds 512-byte stack sret limit outside Sys::Arena",
+                            "Parallel::join result tuple exceeds 512-byte stack sret limit outside Sys::Arena",
                         );
                     }
                     Some(false) => {
@@ -270,7 +270,7 @@ impl<'a> Collector<'a> {
                             ctx,
                             call_span,
                             WitnessCause::GcAlloc,
-                            "Par::join result tuple allocates on the GC heap",
+                            "Parallel::join result tuple allocates on the GC heap",
                         );
                     }
                     None => {}
@@ -1136,73 +1136,44 @@ impl<'a> Collector<'a> {
             detail: None,
             follow_premise: Some(0),
         };
-        // Call-site specialization for stdlib `Range::{each, each_inclusive, fold}`: when both
-        // range endpoints are proved within `I64` (`hi <= I64_MAX - 1`), the loop index `i + 1`
-        // never overflows to `BigInt`, so do not taint the caller with `Range::*`'s `BKind::Gc`
-        // (callback `BKind::Gc` is still linked polymorphically below).
-        let is_bounded_range_call = if let [lo_arg, hi_arg, ..] = args {
-            self.program.hir.is_stdlib_file(def.name.span.file)
-                && matches!(def.name.value.as_str(), "each" | "each_inclusive" | "fold")
-                && callee_name.contains("Range::")
-                && self.expr_fits_machine_int(self.ast(ctx.file).expr(*lo_arg).span)
-                && self
-                    .program
-                    .proofs
-                    .expr_int_bounds
-                    .get(&self.ast(ctx.file).expr(*hi_arg).span)
-                    .is_some_and(|&(lo, hi)| lo >= -(1i128 << 62) && hi < (1i128 << 62) - 1)
-        } else {
-            false
-        };
         let ctl_handled = self.callee_ctl_all_handled(ctx, def_id);
-        if is_bounded_range_call {
-            self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::Alloc, origin.clone());
-            if !ctl_handled {
-                self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::Ctl, origin.clone());
-            }
-            self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::Block, origin.clone());
-            self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::Panic, origin.clone());
-            self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::Abort, origin.clone());
-            self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::Diverge, origin);
-        } else {
-            self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::Gc, origin.clone());
-            if ctx.arena_depth == 0 {
-                self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::GcAlloc, origin.clone());
-            }
-            self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::Alloc, origin.clone());
-            if !ctl_handled {
-                self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::Ctl, origin.clone());
-            }
-            self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::Block, origin.clone());
-            self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::Panic, origin.clone());
-            self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::Abort, origin.clone());
-            self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::Diverge, origin.clone());
-            // When calling a generic/allocating helper inside `Sys::Arena::{fixed, frame, scoped}` with a
-            // non-flat concrete return type (e.g. `Array::repeat("hi", 4)`), do NOT absorb its
-            // `GcAlloc` — propagate it as non-replaceable `BKind::Gc`.
-            if ctx.arena_depth > 0
-                && let Some(ret_ty) = self.program.types.get(&call_span)
-            {
-                let arena_ok = match ret_ty.base_ty() {
-                    lang_ty::Ty::Int => self.expr_fits_machine_int(call_span),
-                    lang_ty::Ty::Array(m) => self.program.is_flat_nogc_layout(&m.ty) == Some(true),
-                    _ => self.program.is_flat_nogc_layout(ret_ty) == Some(true),
-                };
-                if !arena_ok {
-                    self.push_rule(
-                        horn::Rule {
-                            premises: vec![BFact {
-                                owner: Owner::Fn(def_id),
-                                kind: BKind::GcAlloc,
-                            }],
-                            conclusion: BFact {
-                                owner: ctx.owner,
-                                kind: BKind::Gc,
-                            },
+        self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::Gc, origin.clone());
+        if ctx.arena_depth == 0 {
+            self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::GcAlloc, origin.clone());
+        }
+        self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::Alloc, origin.clone());
+        if !ctl_handled {
+            self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::Ctl, origin.clone());
+        }
+        self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::Block, origin.clone());
+        self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::Panic, origin.clone());
+        self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::Abort, origin.clone());
+        self.link_in_ctx(Owner::Fn(def_id), ctx, BKind::Diverge, origin.clone());
+        // When calling a generic/allocating helper inside `Sys::Arena::{fixed, frame, scoped}` with a
+        // non-flat concrete return type (e.g. `Array::repeat("hi", 4)`), do NOT absorb its
+        // `GcAlloc` — propagate it as non-replaceable `BKind::Gc`.
+        if ctx.arena_depth > 0
+            && let Some(ret_ty) = self.program.types.get(&call_span)
+        {
+            let arena_ok = match ret_ty.base_ty() {
+                lang_ty::Ty::Int => self.expr_fits_machine_int(call_span),
+                lang_ty::Ty::Array(m) => self.program.is_flat_nogc_layout(&m.ty) == Some(true),
+                _ => self.program.is_flat_nogc_layout(ret_ty) == Some(true),
+            };
+            if !arena_ok {
+                self.push_rule(
+                    horn::Rule {
+                        premises: vec![BFact {
+                            owner: Owner::Fn(def_id),
+                            kind: BKind::GcAlloc,
+                        }],
+                        conclusion: BFact {
+                            owner: ctx.owner,
+                            kind: BKind::Gc,
                         },
-                        origin,
-                    );
-                }
+                    },
+                    origin,
+                );
             }
         }
         // Check generic composite-returning callees instantiated at a concrete non-flat (`GcOnly`)

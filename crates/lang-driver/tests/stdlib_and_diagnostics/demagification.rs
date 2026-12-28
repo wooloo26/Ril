@@ -8,7 +8,7 @@ use super::run_aot;
 fn de_magification_self_hosted_set_stdlib_convert_compile_error_and_wrapper_syntax()
 -> Result<(), String> {
     let source = r#"
-use std/testing::assert
+use std/test::assert
         use std/io
         eff Ask { fn value() @ctl -> int }
 
@@ -69,9 +69,9 @@ use std/testing::assert
             assert(len(s1) == 2 && !in(10, s1) && in(30, s1))
             assert(String::repr(s1) == "Set([20, 30])")
 
-            -- Self-hosted Numeric::to_int_exact
-            assert(Numeric::to_int_exact(3.5) == None)
-            assert(Numeric::to_int_exact(4.0) == Some(4))
+            -- Self-hosted Float::to_int_exact
+            assert(Float::to_int_exact(3.5) == None)
+            assert(Float::to_int_exact(4.0) == Some(4))
 
             -- Self-hosted Array::sort (including NaN), Map, String, Bytes under Draft too
             let a0 = [3, 1, 2]
@@ -89,9 +89,9 @@ use std/testing::assert
             assert(String::split("", ",") == [""])
             assert(Bytes::to_array(bytes"AZ") == [65, 90])
 
-            -- First-class Array::pop_front & ctl effect resumption
+            -- First-class Array::remove & ctl effect resumption
             let mut q = [41, 99]
-            let head = Array::pop_front(mut q) ?? 0
+            let head = Array::remove(mut q, 0)
             let result = {
                 with @ctl Ask::value = \k -> Ctl::resume(k, head + 1)
                 Ask::value()
@@ -252,7 +252,7 @@ use std/testing::assert
             Code::E0301,
         ),
         (
-            "use std/panic\nfn f<T |> Meta::Writable>(x: T) -> T { x }\nfn g(r: Panic::Report) -> Panic::Report { f(r) }\nfn main() -> () {}\n",
+            "fn f<T |> Meta::Writable>(x: T) -> T { x }\nfn g(r: Panic::Report) -> Panic::Report { f(r) }\nfn main() -> () {}\n",
             Stage::Type,
             Code::E0301,
         ),
@@ -283,7 +283,7 @@ use std/testing::assert
 
     // Positive self-hosted type-function, ._, <_::(let P)>, <_::{ .. }>, & Reflect soundness tests
     let self_hosted_ok = r#"
-use std/testing::assert
+use std/test::assert
         use std/io
 
         type UserId(int)
@@ -303,7 +303,7 @@ use std/testing::assert
         fn unwrap_box<T>(b: Box<T>) -> Box<T>._ { b._ }
         fn check_writable<T |> Meta::Writable>(x: T) -> T { x }
         fn check_composite<T |> Meta::Composite>(x: T) -> T { x }
-        fn check_len<T |> LenTarget>(via x: T) -> int { len(ref x) }
+        fn check_len<T |> HasLen>(via x: T) -> int { len(ref x) }
         fn generic_kind<T>(x: Option<T>) -> int {
             let _ = x
             meta assert(Meta::type_kind(<Option<T>>) == Meta::TypeKind::Sum)
@@ -408,7 +408,7 @@ use std/testing::assert
 
         fn main() @io -> () {
             with Io::host()
-            -- ._ projection & Meta::FieldKey / LenTarget
+            -- ._ projection & Meta::FieldKey / HasLen
             let u: UserId._ = 42
             assert(u == 42)
             assert(unwrap_box(Box::(7)) == 7)

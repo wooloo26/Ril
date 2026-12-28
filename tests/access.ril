@@ -2,7 +2,7 @@
 -- @default_stage access
 
 -- @prelude
-use std/testing::assert
+use std/test::assert
 type Cell = .{ var count: int }
 
 -- @case immutable_record_can_be_read compile-pass
@@ -3058,7 +3058,7 @@ fn run() -> int {
 fn copy(values: []int) -> new []int { values[..] }
 
 -- @case clone_rejects_a_contained_live_closure compile-fail E0530 no-prelude
-use std/testing::assert
+use std/test::assert
 type Cell = .{ var count: int }
 fn run() -> () {
     let mut cell = Cell.{ var count: 1 }
@@ -3081,7 +3081,7 @@ fn run() -> int {
 }
 
 -- @case clone_rejects_a_live_closure_installed_by_replacement compile-fail E0530 no-prelude
-use std/testing::assert
+use std/test::assert
 type Cell = .{ var count: int }
 type Step = fn() &up -> int
 type Holder = .{ var ^mut step: Step }
@@ -3433,7 +3433,7 @@ fn bad() -> () {
         -- ^ E0548
     }
     recur {
-        if let Some(k) = Array::pop_front(mut ready) {
+        if let Some(k) = Array::pop(mut ready) {
             Ctl::unwind(k)
             recur()
         }
@@ -4228,7 +4228,7 @@ ref fn copy_spans(ref src: []Span) -> new []Span {
 ref fn map_keys_and_get_or(ref m: [Span: Span], fallback: Span) -> ([]Span, [](Span, Span), Span) {
     let ks = Map::keys(ref m)
     let es = Map::entries(ref m)
-    let v = Map::get_or(ref m, fallback, fallback)
+    let v = m?[fallback] ?? fallback
     (ks, es, v)
 }
 
@@ -5128,13 +5128,13 @@ mut fn bad(mut log: []int) -> Handle {
 -- @case empty_sys_buffer_not_silently_drained_e0625 compile-fail E0625
 use std/sys
 fn bad() -> () {
-    let Ok(b) = Sys::Buf::alloc<U8>(0, 0) else {
+    let Ok(b) = Sys::Buffer::alloc<U8>(0, 0) else {
         return ()
     }
     if len(ref b) == 0 {
         return ()
     }
-    Sys::Buf::free(b)
+    Sys::Buffer::free(b)
 }
 
 -- @case ctl_op_ref_immutable_value_linear_ok run-pass
@@ -5216,23 +5216,23 @@ fn bad() @no(gc) -> () {
 }
 
 -- @case conc_spawn_rejects_mut_capture_e0523 compile-fail E0523
-use std/conc
+use std/task
 
-fn bad() @Conc::Conc -> () {
+fn bad() @Task::Task -> () {
     let mut cell = .{ var n: 0 }
-    with Conc::scope() as mut s
-    let t = Conc::spawn(mut s, \-> {
+    with Task::scope() as mut s
+    let t = Task::spawn(mut s, \-> {
         cell.n += 1
         cell.n
     })
-    let _ = Conc::await(t)
+    let _ = Task::await(t)
 }
 
 -- @case shared_cell_rejects_local_arena_e0607 compile-fail E0607
 use std/sync
 use std/sys
 
-fn bad() @io -> !<int, Sys::AllocErr> {
+fn bad() @io -> !<int, Sys::AllocError> {
     let Ok(mut arena) = Sys::Arena::create(4096) else {
         Sys::exit(12)
     }
@@ -5245,22 +5245,22 @@ fn bad() @io -> !<int, Sys::AllocErr> {
 }
 
 -- @case conc_blocking_rejects_ctl_e0616 compile-fail E0616
-use std/conc
+use std/task
 
-fn bad() @Conc::Conc -> () {
-    Conc::blocking(\-> Conc::yield_now())
+fn bad() @Task::Task -> () {
+    Task::blocking(\-> Task::yield_now())
 }
 
 -- @case aio_unconsumed_io_op_e0625 compile-fail E0625
-use std/aio
+use std/async_io
 use std/sys
 
-ref fn bad(ref fd: Sys::Io::Fd) @Aio::Aio @io -> () {
-    let Ok(buf) = Sys::Buf::alloc<U8>(8, 0) else {
+ref fn bad(ref fd: Sys::Io::Fd) @AsyncIo::AsyncIo @io -> () {
+    let Ok(buf) = Sys::Buffer::alloc<U8>(8, 0) else {
         Sys::exit(12)
     }
-    let op = Aio::submit_read(ref fd, buf)
-    Aio::wait(ref op)
+    let op = AsyncIo::submit_read(ref fd, buf)
+    AsyncIo::wait(ref op)
 }
 
 -- @case d1_recur_in_diverge_rejected_e0120 compile-fail E0120
@@ -5536,9 +5536,9 @@ fn main() -> () {
     assert(Array::first(nested) == Some([1, 2]))
     assert(Array::last(nested) == Some([3, 4]))
 
-    -- Options::and_then(Array::first) coercion on immutable array
+    -- Option::and_then(Array::first) coercion on immutable array
     let opt_arr: ?[]int = Some([7, 8])
-    assert((opt_arr |> Options::and_then(Array::first<int>)) == Some(7))
+    assert((opt_arr |> Option::and_then(Array::first<int>)) == Some(7))
 
     -- [mut]Box: first/last give ref, pop/pop_front/remove yield detached new!
     let mut mut_boxes: [mut]Box = [Box.{ var n: 1 }, Box.{ var n: 2 }, Box.{ var n: 3 }]
@@ -5554,7 +5554,7 @@ fn main() -> () {
     let Some(mut popped) = Array::pop(mut mut_boxes) else { panic("expected pop") }
     popped.n += 10
     assert(popped.n == 13)
-    let Some(mut shifted) = Array::pop_front(mut mut_boxes) else { panic("expected pop_front") }
+    let mut shifted = Array::remove(mut mut_boxes, 0)
     shifted.n += 20
     assert(shifted.n == 21)
     let mut removed = Array::remove(mut mut_boxes, 0)

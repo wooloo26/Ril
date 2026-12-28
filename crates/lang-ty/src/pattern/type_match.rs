@@ -25,7 +25,7 @@ impl Checker<'_> {
                     Mode::Ref => "Ref",
                     Mode::Mut => "Mut",
                     Mode::Shared => "SharedMut",
-                    _ => "Immut",
+                    _ => "Immutable",
                 }
                 .into(),
                 Vec::new(),

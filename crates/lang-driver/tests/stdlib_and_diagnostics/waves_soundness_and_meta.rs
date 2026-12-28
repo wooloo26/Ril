@@ -7,7 +7,7 @@ use super::run_aot;
 #[test]
 fn wave_c_soundness_static_checks_narrowing_patterns_and_nominals() -> Result<(), String> {
     let source = r#"
-use std/testing::assert
+use std/test::assert
         use std/io
         type UserId(int)
         type Config(.{ host: str = "localhost", port: int = 8080 })
@@ -79,7 +79,7 @@ use std/testing::assert
         ("fn main() -> () { let _ = 1._ }\n", Code::E0301),
         ("fn main() -> () { let _ = len(1) }\n", Code::E0301),
         (
-            "fn f<T |> LenTarget>(x: T) -> T { x }\nfn main() -> () { let _ = f(1) }\n",
+            "fn f<T |> HasLen>(x: T) -> T { x }\nfn main() -> () { let _ = f(1) }\n",
             Code::E0301,
         ),
         (
@@ -135,7 +135,7 @@ use std/testing::assert
 #[test]
 fn wave_d_effects_guards_recover_panic_and_ctl() -> Result<(), String> {
     let source = r#"
-use std/testing::assert
+use std/test::assert
         use std/io
         type Box = .{ var v: int }
         eff Tag { fn mark() -> int }
@@ -199,22 +199,22 @@ use std/testing::assert
             Code::E0306,
         ),
         (
-            "use std/panic\nfn main() -> () { let _ = Panic::recover(42) }\n",
+            "fn main() -> () { let _ = Panic::recover(42) }\n",
             Stage::Type,
             Code::E0301,
         ),
         (
-            "use std/panic\nfn main() -> () { let _ = Panic::recover(\\x: int -> x) }\n",
+            "fn main() -> () { let _ = Panic::recover(\\x: int -> x) }\n",
             Stage::Type,
             Code::E0314,
         ),
         (
-            "use std/panic\neff Y { fn step() @ctl -> () }\nfn main() -> () { with @ctl Y::step = \\k -> { let _ = Panic::recover(\\-> Ctl::unwind(k)); () }; Y::step() }\n",
+            "eff Y { fn step() @ctl -> () }\nfn main() -> () { with @ctl Y::step = \\k -> { let _ = Panic::recover(\\-> Ctl::unwind(k)); () }; Y::step() }\n",
             Stage::Type,
             Code::E0625,
         ),
         (
-            "use std/panic\neff Y { fn step() @ctl -> () }\nfn main() -> () { with @ctl Y::step = \\k -> Ctl::resume(k); let _ = Panic::recover(\\-> Y::step()); () }\n",
+            "eff Y { fn step() @ctl -> () }\nfn main() -> () { with @ctl Y::step = \\k -> Ctl::resume(k); let _ = Panic::recover(\\-> Y::step()); () }\n",
             Stage::Type,
             Code::E0616,
         ),
@@ -253,10 +253,9 @@ use std/testing::assert
 #[test]
 fn wave_e_introspection_type_patterns_and_parser_conformance() -> Result<(), String> {
     let source = r#"
-use std/testing::assert
+use std/test::assert
         use std/io
-        use std/panic
-        type Pair(int, str)
+                type Pair(int, str)
         type Config(.{ host: str = "localhost", port: int })
         type Box<T>(.{ item: T })
         type Shape { Circle(f64); Rect(f64, f64); Unit }
@@ -277,7 +276,7 @@ use std/testing::assert
 
         fn main() @io -> () {
             with Io::host()
-            -- Self-hosted LenTarget in std/prelude.ril
+            -- Self-hosted HasLen in std/prelude.ril
             assert(len("hello") == 5)
             assert(len([1, 2, 3]) == 3)
             assert(len(["a": 1]) == 1)
@@ -289,15 +288,15 @@ use std/testing::assert
             let kv: UnwrapBox<[str: int]> = ("k", 7)
             let rest: DropHost<.{ host: str, port: int }> = .{ port: 80 }
             let r: CirclePayload = 3.5
-            let d: Dict<str, Meta::Access::Immut, int> = ["x": 1]
-            let fr: FieldRec<Meta::Slot::Let, Meta::Access::Immut, int> = .{ item: 5 }
+            let d: Dict<str, Meta::Access::Immutable, int> = ["x": 1]
+            let fr: FieldRec<Meta::Slot::Let, Meta::Access::Immutable, int> = .{ item: 5 }
             assert(b == "unboxed" && s == 99 && kv.0 == "k" && kv.1 == 7 && rest.port == 80)
             assert(r == 3.5 && d?["x"] == Some(1) && fr.item == 5)
 
             -- Runtime static folding of Meta::{type_name, field_keys, fields, tuple_len, sum_tags, type_kind, has_default, default_value}
             assert(meta Meta::type_name(<int>) == "int")
-            assert(meta Meta::tuple_len(<()>) == 0)
-            assert(meta Meta::tuple_len(<Pair>) == 2)
+            assert(meta Meta::tuple_arity(<()>) == 0)
+            assert(meta Meta::tuple_arity(<Pair>) == 2)
             assert(meta Meta::field_keys(<Config>) == ["host", "port"])
             assert(len(meta Meta::fields(<Config>)) == 2)
             assert(len(meta Meta::sum_tags(<Shape>)) == 3)
@@ -417,17 +416,17 @@ use std/testing::assert
             Code::E0323,
         ),
         (
-            "meta let BAD = Meta::attrs(<int>, <str>)\nfn main() -> () {}\n",
+            "meta let BAD = Meta::attributes(<int>, <str>)\nfn main() -> () {}\n",
             Stage::Type,
             Code::E0301,
         ),
         (
-            "meta let BAD = Meta::attrs(<.{ a: int }>, <str>)\nfn main() -> () {}\n",
+            "meta let BAD = Meta::attributes(<.{ a: int }>, <str>)\nfn main() -> () {}\n",
             Stage::Type,
             Code::E0301,
         ),
         (
-            "meta let BAD = Meta::attrs(<.{ a: int }.a>, <str>)\nfn main() -> () {}\n",
+            "meta let BAD = Meta::attributes(<.{ a: int }.a>, <str>)\nfn main() -> () {}\n",
             Stage::Type,
             Code::E0301,
         ),
@@ -447,12 +446,12 @@ use std/testing::assert
             Code::E0301,
         ),
         (
-            "meta let BAD = Meta::tuple_len(<.{ a: int }>)\nfn main() -> () {}\n",
+            "meta let BAD = Meta::tuple_arity(<.{ a: int }>)\nfn main() -> () {}\n",
             Stage::Type,
             Code::E0301,
         ),
         (
-            "type Color { Red; Blue }\nmeta let BAD = Meta::attrs(<Color::[\"Missing\"]>, <str>)\nfn main() -> () {}\n",
+            "type Color { Red; Blue }\nmeta let BAD = Meta::attributes(<Color::[\"Missing\"]>, <str>)\nfn main() -> () {}\n",
             Stage::Type,
             Code::E0323,
         ),

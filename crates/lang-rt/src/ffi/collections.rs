@@ -584,6 +584,41 @@ crate::__define_runtime_functions! {
         };
         text::option(&mut rt.gc, item)
     }
+    fn lrt_array_truncate(rt, target: Value, new_len: Value) -> Value {
+        let target = rt.gc.draft_read(target).unwrap_or(target);
+        if let Some(p) = target.as_ptr() {
+            // SAFETY: live heap or stack-view array header.
+            let flags = unsafe { std::ptr::read(&raw const (*p).flags) };
+            if (flags & lang_abi::heap::FLAG_SLICE_VIEW) != 0 {
+                rt.raise("cannot resize a fixed split slice view");
+                return Value::UNIT;
+            }
+        }
+        let Some(limit) = rt.gc.integer(new_len).and_then(|n| n.to_usize()) else {
+            return Value::UNIT;
+        };
+        match rt.gc.object_mut(target) {
+            Some(ObjMut::Array(values)) => {
+                if limit < values.len {
+                    values.len = limit;
+                }
+                Value::UNIT
+            }
+            Some(ObjMut::FloatArray(values)) => {
+                if limit < values.len {
+                    values.len = limit;
+                }
+                Value::UNIT
+            }
+            Some(ObjMut::PackedArray(values)) => {
+                if limit < values.len {
+                    values.len = limit;
+                }
+                Value::UNIT
+            }
+            _ => rt.checked(Err("Array::truncate requires an array")),
+        }
+    }
     fn lrt_array_swap(rt, target: Value, i: Value, j: Value) -> Value {
         let target = rt.gc.draft_read(target).unwrap_or(target);
         let (Some(i), Some(j)) = (

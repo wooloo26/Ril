@@ -41,7 +41,7 @@ fn detect_fence_line(tdata: bytes) -> FenceLine {
     if run < 3 {
         return FenceLine.{ is_fence: false, ch: 0, run: 0, info: "" }
     }
-    let info = String::trim(Bytes::slice_utf8(tdata, run, tlen))
+    let info = String::trim(MarkdownInline::slice_utf8(tdata, run, tlen))
     FenceLine.{ is_fence: true, ch: c0, run, info }
 }
 
@@ -64,7 +64,7 @@ pub fn parse_document(path: str, text: str) -> Document {
                 var fence_len: 0,
                 var fence_line: 0,
                 var fence_lang: "",
-                var mut fence_body: String::builder(),
+                var mut fence_body: String::Builder::create(),
             }
 
             recur in(0..len(lines)) as li {
@@ -76,7 +76,7 @@ pub fn parse_document(path: str, text: str) -> Document {
                     recur()
                 }
                 if sc.in_fence {
-                    String::push_line(mut sc.fence_body, raw)
+                    String::Builder::push_line(mut sc.fence_body, raw)
                     recur()
                 }
                 handle_heading(tdata, line_no)
@@ -116,11 +116,11 @@ pub fn parse_document(path: str, text: str) -> Document {
                         sc.fence_len = fl.run
                         sc.fence_line = line_no
                         sc.fence_lang = next_lang
-                        sc.fence_body = String::builder()
+                        sc.fence_body = String::Builder::create()
                         true
                     }
                     fl.ch == sc.fence_char && fl.run >= sc.fence_len && fl.info == "" -> {
-                        let content = String::finish(ref sc.fence_body)
+                        let content = String::Builder::finish(ref sc.fence_body)
                         let sections = Array::map(ref sc.sections, \.1)
                         Array::push(
                             mut doc.blocks,
@@ -172,7 +172,7 @@ pub fn parse_document(path: str, text: str) -> Document {
                 if level < tlen && tdata[level] != ' ' && tdata[level] != '\t' {
                     return
                 }
-                let heading = String::trim(Bytes::slice_utf8(tdata, level, tlen))
+                let heading = String::trim(MarkdownInline::slice_utf8(tdata, level, tlen))
                 let _ = MarkdownInline::heading_anchor(heading, mut doc.anchors)
                 if level > sc.prev_level + 1 {
                     Array::push(
@@ -235,7 +235,7 @@ pub fn check_links(docs: [str: Document], root: str) @Fs::Read @Diag::Report -> 
                 }
                 _ -> Path::join(doc_dir, clean_path_part)
             }
-            let resolved = Results::ok(Fs::canonicalize(resolved_raw))
+            let resolved = Result::to_option(Fs::canonicalize(resolved_raw))
                 ?? Path::normalize(resolved_raw)
             if !Fs::exists(resolved) {
                 Diag::emit(doc_path, link.line, 1, "MD004", "missing local link target: {target}")

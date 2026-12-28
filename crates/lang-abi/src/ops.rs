@@ -172,6 +172,10 @@ macro_rules! define_runtime_ops {
                     Self::TimeNowNs
                         | Self::TimeNowMs
                         | Self::TimeSleepMs
+                        | Self::Print
+                        | Self::Eprint
+                        | Self::ParseF64Raw
+                        | Self::ParseF32Raw
                         | Self::SysWriteBuf
                         | Self::SysReadBuf
                         | Self::SysFdOpen
@@ -315,7 +319,7 @@ define_runtime_ops! {
     TimeNowMs => { sym: "lrt_time_now_ms", takes_rt: true, params: [], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: TIME, core_rt: true },
     TimeNowNs => { sym: "lrt_time_now_ns", takes_rt: true, params: [], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: TIME, core_rt: true },
     TimeSleepMs => { sym: "lrt_time_sleep_ms", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: TIME, core_rt: true },
-    Eprint => { sym: "lrt_eprint", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: STDIO, core_rt: false },
+    Eprint => { sym: "lrt_eprint", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: STDIO, core_rt: true },
     ReadStdinBytes => { sym: "lrt_read_stdin_bytes", takes_rt: true, params: [], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: STDIO, core_rt: false },
     ReadStdinLine => { sym: "lrt_read_stdin_line", takes_rt: true, params: [], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: STDIO, core_rt: false },
     ReadStdinExact => { sym: "lrt_read_stdin_exact", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: STDIO, core_rt: false },
@@ -355,6 +359,8 @@ define_runtime_ops! {
     Trunc => { sym: "lrt_trunc", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: Pure, inline: None, feat: MATH_FMT, core_rt: false },
     ParseF64 => { sym: "lrt_parse_f64", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: Pure, inline: None, feat: MATH_FMT, core_rt: false },
     ParseF32 => { sym: "lrt_parse_f32", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: Pure, inline: None, feat: MATH_FMT, core_rt: false },
+    ParseF64Raw => { sym: "lrt_parse_f64_raw", takes_rt: true, params: [I64], ret: F64, nounwind: false, may_alloc: false, mem: Pure, inline: None, feat: MATH_FMT, core_rt: true },
+    ParseF32Raw => { sym: "lrt_parse_f32_raw", takes_rt: true, params: [I64], ret: F32, nounwind: false, may_alloc: false, mem: Pure, inline: None, feat: MATH_FMT, core_rt: true },
     ParseIntRadix => { sym: "lrt_parse_int_radix", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: Pure, inline: None, feat: MATH_FMT, core_rt: false },
     FormatIntRadix => { sym: "lrt_format_int_radix", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: Pure, inline: None, feat: MATH_FMT, core_rt: false },
     MathFloor => { sym: "lrt_math_floor", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: Pure, inline: None, feat: MATH_FMT, core_rt: false },
@@ -371,7 +377,7 @@ define_runtime_ops! {
     MathAtan2 => { sym: "lrt_math_atan2", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: Pure, inline: None, feat: MATH_FMT, core_rt: false },
 
     // Core I/O, panic, strings & bytes
-    Print => { sym: "lrt_print", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: STDIO, core_rt: false },
+    Print => { sym: "lrt_print", takes_rt: true, params: [I64], ret: I64, nounwind: true, may_alloc: false, mem: ClobberAll, inline: None, feat: STDIO, core_rt: true },
     Panic => { sym: "lrt_panic", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: CORE, core_rt: true },
     PanicTake => { sym: "lrt_panic_take", takes_rt: true, params: [], ret: I64, nounwind: false, may_alloc: true, mem: ClobberAll, inline: None, feat: CORE, core_rt: false },
     Len => { sym: "lrt_len", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: false, mem: Pure, inline: FastNoAlloc, feat: COLLECTIONS, core_rt: true },
@@ -380,11 +386,13 @@ define_runtime_ops! {
     Text => { sym: "lrt_text", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: Pure, inline: None, feat: CORE, core_rt: false },
     Concat => { sym: "lrt_concat", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: Pure, inline: None, feat: STR_BYTES, core_rt: false },
     ConcatMany => { sym: "lrt_concat_many", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: Pure, inline: None, feat: STR_BYTES, core_rt: false },
-    StrStartsWith => { sym: "lrt_str_starts_with", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: false, mem: Pure, inline: None, feat: STR_BYTES, core_rt: false },
-    StrEndsWith => { sym: "lrt_str_ends_with", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: false, mem: Pure, inline: None, feat: STR_BYTES, core_rt: false },
-    StrContains => { sym: "lrt_str_contains", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: false, mem: Pure, inline: None, feat: STR_BYTES, core_rt: false },
+    StrStartsWith => { sym: "lrt_str_starts_with", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: false, mem: Pure, inline: None, feat: STR_BYTES, core_rt: true },
+    StrEndsWith => { sym: "lrt_str_ends_with", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: false, mem: Pure, inline: None, feat: STR_BYTES, core_rt: true },
+    StrContains => { sym: "lrt_str_contains", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: false, mem: Pure, inline: None, feat: STR_BYTES, core_rt: true },
     StrIndexOf => { sym: "lrt_str_index_of", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: Pure, inline: None, feat: STR_BYTES, core_rt: false },
     StrLastIndexOf => { sym: "lrt_str_last_index_of", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: Pure, inline: None, feat: STR_BYTES, core_rt: false },
+    StrIndexOfRaw => { sym: "lrt_str_index_of_raw", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: false, mem: Pure, inline: None, feat: STR_BYTES, core_rt: true },
+    StrLastIndexOfRaw => { sym: "lrt_str_last_index_of_raw", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: false, mem: Pure, inline: None, feat: STR_BYTES, core_rt: true },
     StrTrim => { sym: "lrt_str_trim", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: Pure, inline: None, feat: STR_BYTES, core_rt: false },
     StrTrimStart => { sym: "lrt_str_trim_start", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: Pure, inline: None, feat: STR_BYTES, core_rt: false },
     StrTrimEnd => { sym: "lrt_str_trim_end", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: Pure, inline: None, feat: STR_BYTES, core_rt: false },
@@ -396,7 +404,7 @@ define_runtime_ops! {
     StrToAsciiUpper => { sym: "lrt_str_to_ascii_upper", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: Pure, inline: None, feat: STR_BYTES, core_rt: false },
     StrScalars => { sym: "lrt_str_scalars", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: Pure, inline: None, feat: STR_BYTES, core_rt: false },
     StrFromScalars => { sym: "lrt_str_from_scalars", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: Pure, inline: None, feat: STR_BYTES, core_rt: false },
-    StrAt => { sym: "lrt_str_at", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: Pure, inline: None, feat: STR_BYTES, core_rt: false },
+    StrAt => { sym: "lrt_str_at", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: false, mem: Pure, inline: None, feat: STR_BYTES, core_rt: true },
     BytesFromArray => { sym: "lrt_bytes_from_array", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: Pure, inline: None, feat: STR_BYTES, core_rt: false },
     BytesConcatAll => { sym: "lrt_bytes_concat_all", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: Pure, inline: None, feat: STR_BYTES, core_rt: false },
     BytesSliceUtf8 => { sym: "lrt_bytes_slice_utf8", takes_rt: true, params: [I64, I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: Pure, inline: None, feat: STR_BYTES, core_rt: false },
@@ -447,6 +455,7 @@ define_runtime_ops! {
     RecordSet => { sym: "lrt_record_set", takes_rt: true, params: [I64, I64, I64], ret: I64, nounwind: false, may_alloc: true, mem: WriteRecord, inline: ColdSafepoint, feat: COLLECTIONS, core_rt: true },
     MapNew => { sym: "lrt_map", takes_rt: true, params: [], ret: I64, nounwind: true, may_alloc: true, mem: Pure, inline: None, feat: COLLECTIONS, core_rt: false },
     ArrayPop => { sym: "lrt_array_pop", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: true, mem: WriteArrayLen, inline: None, feat: COLLECTIONS, core_rt: false },
+    ArrayTruncate => { sym: "lrt_array_truncate", takes_rt: true, params: [I64, I64], ret: I64, nounwind: false, may_alloc: false, mem: WriteArrayLen, inline: None, feat: COLLECTIONS, core_rt: true },
     ArraySwap => { sym: "lrt_array_swap", takes_rt: true, params: [I64, I64, I64], ret: I64, nounwind: false, may_alloc: false, mem: WriteArrayLen, inline: None, feat: COLLECTIONS, core_rt: true },
     ArrayReverse => { sym: "lrt_array_reverse", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: false, mem: WriteArrayLen, inline: None, feat: COLLECTIONS, core_rt: true },
     ArraySort => { sym: "lrt_array_sort", takes_rt: true, params: [I64], ret: I64, nounwind: false, may_alloc: false, mem: WriteArrayLen, inline: None, feat: COLLECTIONS, core_rt: true },

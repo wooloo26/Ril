@@ -114,18 +114,18 @@ where
 
 -- Matches a production header `Name ::= ...` at the start of a line.
 fn match_production_header(line: str) -> ?(str, str, int) {
-    let mut c = Bytes::cursor_str(line)
-    let Some(first) = Bytes::peek(ref c) else {
+    let mut c = Bytes::Cursor::create(String::encode_utf8(line))
+    let Some(first) = Bytes::Cursor::peek(ref c) else {
         return None
     }
     if !EbnfLexer::is_ident_start(first) {
         return None
     }
-    let name = Bytes::take_while_utf8(mut c, EbnfLexer::is_ident_cont)
-    Bytes::skip_while(mut c, \b -> b == ' ' || b == '\t')
-    if Bytes::eat(mut c, bytes"::=") {
-        let p = Bytes::pos(ref c)
-        let rest = Bytes::slice_utf8(c.data, p, len(c.data))
+    let name = String::decode_utf8(Bytes::Cursor::take_while(mut c, EbnfLexer::is_ident_cont)) ?? ""
+    Bytes::Cursor::skip_while(mut c, \b -> b == ' ' || b == '\t')
+    if Bytes::Cursor::consume(mut c, bytes"::=") {
+        let p = Bytes::Cursor::position(ref c)
+        let rest = String::decode_utf8(Bytes::Cursor::take_rest(mut c)) ?? ""
         return Some(name, rest, p + 1)
     }
     None
@@ -134,7 +134,7 @@ fn match_production_header(line: str) -> ?(str, str, int) {
 mut fn parse_block(block: Diag::CodeBlock, mut prods: []Production) @Diag::Report -> () {
     let lines = String::lines(block.content)
     let n = len(lines)
-    var mut cur_body = String::builder()
+    var mut cur_body = String::Builder::create()
 
     let (has_any, saw_prefix_content, cur_name, cur_line, cur_col, active) = recur
         0..n as i,
@@ -150,11 +150,11 @@ mut fn parse_block(block: Diag::CodeBlock, mut prods: []Production) @Diag::Repor
         match match_production_header(line) {
             Some(name, rest, start_col) -> {
                 if active {
-                    let body = String::finish(ref cur_body)
+                    let body = String::Builder::finish(ref cur_body)
                     finish_production(body, cur_line, cur_col, cur_name)
                 }
-                cur_body = String::builder()
-                String::push(mut cur_body, rest)
+                cur_body = String::Builder::create()
+                String::Builder::push(mut cur_body, rest)
                 recur(
                     i: i + 1,
                     has_any: true,
@@ -166,8 +166,8 @@ mut fn parse_block(block: Diag::CodeBlock, mut prods: []Production) @Diag::Repor
             }
             None -> {
                 if active {
-                    String::push(mut cur_body, "\n")
-                    String::push(mut cur_body, line)
+                    String::Builder::push(mut cur_body, "\n")
+                    String::Builder::push(mut cur_body, line)
                     recur(i: i + 1)
                 }
                 recur(
@@ -191,7 +191,7 @@ mut fn parse_block(block: Diag::CodeBlock, mut prods: []Production) @Diag::Repor
     }
 
     if active {
-        let body = String::finish(ref cur_body)
+        let body = String::Builder::finish(ref cur_body)
         finish_production(body, cur_line, cur_col, cur_name)
     }
 where

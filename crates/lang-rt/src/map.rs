@@ -88,6 +88,85 @@ impl From<String> for RtStr {
     }
 }
 
+/// Borrowed view over either a GC-allocated [`RtStr`] or a zero-GC `KIND_STATIC_STR`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct StrRef<'a> {
+    text: &'a str,
+    scalar_len: usize,
+    is_ascii: bool,
+}
+
+impl<'a> StrRef<'a> {
+    #[inline]
+    pub fn from_rt(s: &'a RtStr) -> Self {
+        Self {
+            text: s.as_str(),
+            scalar_len: s.scalar_len(),
+            is_ascii: s.is_ascii(),
+        }
+    }
+
+    #[inline]
+    pub fn from_static(text: &'a str, cached_scalar_len: u32) -> Self {
+        let scalar_len = if cached_scalar_len == u32::MAX {
+            text.chars().count()
+        } else {
+            cached_scalar_len as usize
+        };
+        let is_ascii = scalar_len == text.len();
+        Self {
+            text,
+            scalar_len,
+            is_ascii,
+        }
+    }
+
+    #[inline]
+    pub const fn as_str(&self) -> &'a str {
+        self.text
+    }
+
+    #[inline]
+    pub const fn scalar_len(&self) -> usize {
+        self.scalar_len
+    }
+
+    #[inline]
+    pub const fn is_ascii(&self) -> bool {
+        self.is_ascii
+    }
+
+    pub fn scalar_at(&self, index: usize) -> Option<char> {
+        if index >= self.scalar_len {
+            return None;
+        }
+        if self.is_ascii {
+            self.text.as_bytes().get(index).map(|&b| char::from(b))
+        } else {
+            self.text.chars().nth(index)
+        }
+    }
+
+    pub fn slice_scalars(&self, start: usize, end: usize) -> Option<String> {
+        if start > end || end > self.scalar_len {
+            return None;
+        }
+        if self.is_ascii {
+            self.text.get(start..end).map(str::to_owned)
+        } else {
+            Some(self.text.chars().skip(start).take(end - start).collect())
+        }
+    }
+}
+
+impl Deref for StrRef<'_> {
+    type Target = str;
+
+    fn deref(&self) -> &Self::Target {
+        self.text
+    }
+}
+
 impl From<&str> for RtStr {
     fn from(text: &str) -> Self {
         Self::new(text.to_owned())

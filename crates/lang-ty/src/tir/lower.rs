@@ -149,10 +149,10 @@ impl<'a> TirLowerer<'a> {
     }
 
     fn resolve(&self, span: Span) -> Option<DefinitionId> {
-        match self.typed.hir.resolve(span) {
-            Some(Resolution::Definition(id)) => Some(id),
-            _ => None,
-        }
+        self.typed
+            .hir
+            .resolve(span)
+            .and_then(Resolution::definition)
     }
 
     fn push_expr(&mut self, node: TirExprNode) -> TirExprId {

@@ -1260,6 +1260,12 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         RuntimeOp::ParseF32 => format!(
             "((__p) => (__p && __p.tag === 1 && Number.isFinite(Math.fround(__p.value))) ? {{ tag: 1, value: Math.fround(__p.value) }} : {{ tag: 0 }})($parseF64({a0}))"
         ),
+        RuntimeOp::ParseF64Raw => {
+            format!("((__p) => (__p && __p.tag === 1) ? __p.f[0] : NaN)($parseF64({a0}))")
+        }
+        RuntimeOp::ParseF32Raw => format!(
+            "((__p) => (__p && __p.tag === 1 && Number.isFinite(Math.fround(__p.f[0]))) ? Math.fround(__p.f[0]) : NaN)($parseF64({a0}))"
+        ),
         RuntimeOp::ParseIntRadix => format!("$ops.parseIntRadix($rt, {a0}, {a1})"),
         RuntimeOp::FormatIntRadix => format!("$ops.formatIntRadix($rt, {a0}, {a1})"),
         RuntimeOp::MathFloor => format!("Math.floor({a0})"),
@@ -1297,6 +1303,12 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         RuntimeOp::StrContains => format!("$ops.strContains($rt, {a0}, {a1})"),
         RuntimeOp::StrIndexOf => format!("$ops.strIndexOf($rt, {a0}, {a1})"),
         RuntimeOp::StrLastIndexOf => format!("$ops.strLastIndexOf($rt, {a0}, {a1})"),
+        RuntimeOp::StrIndexOfRaw => format!(
+            "((__o) => (__o && __o.tag === 1) ? __o.f[0] : -1n)($ops.strIndexOf($rt, {a0}, {a1}))"
+        ),
+        RuntimeOp::StrLastIndexOfRaw => format!(
+            "((__o) => (__o && __o.tag === 1) ? __o.f[0] : -1n)($ops.strLastIndexOf($rt, {a0}, {a1}))"
+        ),
         RuntimeOp::StrTrim => format!("$ops.strTrim($rt, {a0})"),
         RuntimeOp::StrTrimStart => format!("$ops.strTrimStart($rt, {a0})"),
         RuntimeOp::StrTrimEnd => format!("$ops.strTrimEnd($rt, {a0})"),
@@ -1365,6 +1377,7 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
             format!("$ops.arrayPush($rt, {a0}, {a1})")
         }
         RuntimeOp::ArrayPop => format!("$ops.arrayPop($rt, {a0})"),
+        RuntimeOp::ArrayTruncate => format!("$ops.arrayTruncate($rt, {a0}, {a1})"),
         RuntimeOp::ArraySwap => format!("$ops.arraySwap($rt, {a0}, {a1}, {a2})"),
         RuntimeOp::ArrayReverse => format!("$ops.arrayReverse($rt, {a0})"),
         RuntimeOp::ArraySort => format!("$ops.arraySort($rt, {a0})"),
@@ -1626,7 +1639,7 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         | RuntimeOp::AioFinish
         | RuntimeOp::AioCancel => {
             format!(
-                "(() => {{ throw new Error('native-only std/aio op {op:?} is unsupported on JS targets'); }})()"
+                "(() => {{ throw new Error('native-only std/async_io op {op:?} is unsupported on JS targets'); }})()"
             )
         }
 

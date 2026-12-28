@@ -1878,16 +1878,16 @@ fn main() @io -> () {
 
         // 2. NoGc program targeting aarch64-unknown-linux-musl.
         let nogc_src = r#"
-use std/crypto
+use std/bits
 use std/platform
 use std/sys
 
 fn main() @no(gc) -> () {
     meta if Platform::ARCH == "aarch64" {
-        match Sys::Buf::alloc<U8>(4, 42) {
+        match Sys::Buffer::alloc<U8>(4, 42) {
             Ok(buf) -> {
-                defer Sys::Buf::free(buf)
-                let _ = Crypto::crc32(ref buf)
+                defer Sys::Buffer::free(buf)
+                let _ = Bits::count_ones_u32(buf[0])
             }
             Err(_) -> ()
         }

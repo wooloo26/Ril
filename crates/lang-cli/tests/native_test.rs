@@ -63,21 +63,21 @@ fn main() @io -> () {
         &root.join("src/lib_test.ril"),
         r#"
 use pkg/lib
-use std/testing::(GcStress, Test, eq, fail, should_panic, skip, tag)
+use std/test::(Case, GcStress, assert_eq, fail, should_panic, skip, tag)
 
-meta(Test, tag("fast"))
+meta(Case, tag("fast"))
 fn whitebox_accesses_pkg_and_opaque_pkg() -> () {
-    eq(Lib::secret_double(5), 10)
+    assert_eq(Lib::secret_double(5), 10)
     let tok = Lib::make_token(7)
-    eq(tok._, 14)
+    assert_eq(tok._, 14)
 }
 
-meta(Test, GcStress, should_panic("expected boom"))
+meta(Case, GcStress, should_panic("expected boom"))
 fn expected_panic_passes() -> () {
     panic("fatal: expected boom here")
 }
 
-meta(Test, skip("deferred"))
+meta(Case, skip("deferred"))
 fn skipped_case() -> () {
     fail("must not run unless --include-skipped")
 }
@@ -88,12 +88,12 @@ fn skipped_case() -> () {
         &root.join("tests/api_test.ril"),
         r#"
 use demo/lib
-use std/testing::(Test, eq, tag)
+use std/test::(Case, assert_eq, tag)
 
-meta(Test, tag("integration"))
+meta(Case, tag("integration"))
 fn public_api_roundtrip() -> () {
     let tok = Lib::make_token(9)
-    eq(Lib::token_value(tok), 18)
+    assert_eq(Lib::token_value(tok), 18)
 }
 "#,
     );
@@ -217,12 +217,12 @@ pub fn make() -> Secret { Secret::(99) }
         &root.join("tests/seal_test.ril"),
         r#"
 use seal/lib
-use std/testing::(Test, eq)
+use std/test::(Case, assert_eq)
 
-meta(Test)
+meta(Case)
 fn tries_to_break_seal() -> () {
     let s = Lib::make()
-    eq(s._, 99)
+    assert_eq(s._, 99)
 }
 "#,
     );
@@ -284,14 +284,14 @@ fn invalid_test_visibility_and_signature_emit_diagnostics() {
     write_file(
         &root.join("src/bad_test.ril"),
         r#"
-use std/testing::(Test)
+use std/test::(Case)
 
-meta(Test)
+meta(Case)
 pub fn must_be_private() -> () {
     ()
 }
 
-meta(Test)
+meta(Case)
 fn must_take_zero_args(x: int) -> () {
     let _ = x
 }
@@ -322,16 +322,16 @@ fn err_return_and_unexpected_panic_report_failures_with_exit_code_1() {
     write_file(
         &root.join("src/fail_test.ril"),
         r#"
-use std/testing::(Test, eq)
+use std/test::(Case, assert_eq)
 
-meta(Test)
+meta(Case)
 fn returns_err() -> !<(), str> {
     Err("custom error message")
 }
 
-meta(Test)
+meta(Case)
 fn assertion_fails() -> () {
-    eq(1 + 1, 3)
+    assert_eq(1 + 1, 3)
 }
 "#,
     );

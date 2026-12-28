@@ -1,7 +1,7 @@
 -- Multi-module Ril example showcasing stdlib combinators, algebraic `ctl` effects, and `defer`.
 
 use std/io
-use std/testing
+use std/test
 use pkg/math as Calc
 
 eff Emit {
@@ -19,12 +19,12 @@ fn main() @io -> () {
     with Io::host()
     let nums = [2, 3, 4, 5]
     let squares = Array::map(nums, Calc::square)
-    Testing::assert(squares[2] == 16)
-    Testing::assert(Calc::safe_ratio(42, 6) == Some(7))
-    Testing::assert(Calc::safe_ratio(42, 0) == None)
+    Test::assert(squares[2] == 16)
+    Test::assert(Calc::safe_ratio(42, 6) == Some(7))
+    Test::assert(Calc::safe_ratio(42, 0) == None)
 
     let raw = String::encode_utf8("hello-ril")
-    Testing::assert(String::decode_utf8(raw) == Some("hello-ril"))
+    Test::assert(String::decode_utf8(raw) == Some("hello-ril"))
 
     var cleaned = false
     let done: []int = {
@@ -45,7 +45,7 @@ fn main() @io -> () {
         }
         collected
     }
-    Testing::assert(cleaned)
-    Testing::assert(done?[3] == Some(25))
+    Test::assert(cleaned)
+    Test::assert(done?[3] == Some(25))
     Io::println("hello-ok")
 }

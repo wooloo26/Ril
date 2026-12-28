@@ -83,15 +83,15 @@ pub fn lex_cst(source: SourceFile) -> CstFile {
 
 -- Reconstructs the exact source text from the concrete syntax stream.
 pub fn reconstruct(cst: CstFile, source: SourceFile) -> str {
-    let mut sb = String::builder()
+    let mut sb = String::Builder::create()
     let total = len(source.data)
     let end_cursor = recur in(0..len(cst.elements)) as i, 0 as cursor {
         let sp = element_span(cst.elements[i])
         if sp.start > cursor {
-            String::push(mut sb, Spans::slice(source, cursor, sp.start))
+            String::Builder::push(mut sb, Spans::slice(source, cursor, sp.start))
         }
         let next_cur = if sp.end > sp.start {
-            String::push(mut sb, Spans::slice(source, sp.start, sp.end))
+            String::Builder::push(mut sb, Spans::slice(source, sp.start, sp.end))
             sp.end
         } else {
             cursor
@@ -101,9 +101,9 @@ pub fn reconstruct(cst: CstFile, source: SourceFile) -> str {
         cursor
     }
     if end_cursor < total {
-        String::push(mut sb, Spans::slice(source, end_cursor, total))
+        String::Builder::push(mut sb, Spans::slice(source, end_cursor, total))
     }
-    String::finish(ref sb)
+    String::Builder::finish(ref sb)
 }
 
 -- Returns `true` if `trimmed_line` is a lint directive comment (`-- lint:` or `--! lint:`).

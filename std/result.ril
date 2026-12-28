@@ -1,14 +1,15 @@
--- Standard Results module: pure `E0720`-native combinators for `Result<T, E>` (`!<T, E>`).
+-- Combinators for `Result<T, E>` (`!<T, E>`).
 
 use std/array
-use std/prim::(Err, None, Ok, Some)
+pub use std/core::(Err, Ok, Result)
+use std/core::(None, Some)
 
--- Applies `f` to the `Ok` payload of `res`, leaving `Err` unchanged.
+-- Transforms the `Ok` value of `res`, leaving `Err` unchanged.
 --
 -- ```ril
--- use std/testing
--- let r: !<int, str> = Ok(21) |> Results::map(\n -> n * 2)
--- Testing::assert(r == Ok(42))
+-- use std/test
+-- let r: !<int, str> = Ok(21) |> Result::map(\n -> n * 2)
+-- Test::assert(r == Ok(42))
 -- ```
 pub fn map<T, U, E>(via res: !<T, E>, f: fn(via T) @& -> via U) -> via(res | f) !<U, E> {
     match via res {
@@ -17,15 +18,15 @@ pub fn map<T, U, E>(via res: !<T, E>, f: fn(via T) @& -> via U) -> via(res | f) 
     }
 }
 
--- Applies `f` to the `Err` payload of `res`, leaving `Ok` unchanged.
-pub fn map_err<T, E, F>(via res: !<T, E>, f: fn(via E) @& -> via F) -> via(res | f) !<T, F> {
+-- Transforms the `Err` value of `res`, leaving `Ok` unchanged.
+pub fn map_error<T, E, F>(via res: !<T, E>, f: fn(via E) @& -> via F) -> via(res | f) !<T, F> {
     match via res {
         Ok(v) -> Ok(v)
         Err(e) -> Err(f(e))
     }
 }
 
--- Chains a fallible computation `f` onto the `Ok` payload of `res`.
+-- Chains a fallible computation onto the `Ok` value of `res`.
 pub fn and_then<T, U, E>(via res: !<T, E>, f: fn(via T) @& -> via !<U, E>) -> via(res | f) !<U, E> {
     match via res {
         Ok(v) -> f(v)
@@ -41,39 +42,47 @@ pub fn or_else<T, E, F>(via res: !<T, E>, f: fn(via E) @& -> via !<T, F>) -> via
     }
 }
 
--- Converts `Ok(v)` into `Some(v)` and discards `Err(_)` as `None`.
-pub fn ok<T, E>(via res: !<T, E>) -> via(res) ?T {
+-- Converts `Ok(v)` to `Some(v)` and discards `Err(_)` as `None`.
+pub fn to_option<T, E>(via res: !<T, E>) -> via(res) ?T {
     match via res {
         Ok(v) -> Some(v)
         Err(_) -> None
     }
 }
 
--- Converts `Err(e)` into `Some(e)` and discards `Ok(_)` as `None`.
-pub fn err<T, E>(via res: !<T, E>) -> via(res) ?E {
+-- Converts `Err(e)` to `Some(e)` and discards `Ok(_)` as `None`.
+pub fn error<T, E>(via res: !<T, E>) -> via(res) ?E {
     match via res {
         Ok(_) -> None
         Err(e) -> Some(e)
     }
 }
 
--- Returns the `Ok` payload of `res`, or `fallback` when `res` is `Err(_)`.
+-- Returns the `Ok` value of `res`, or `fallback` when `Err`.
 --
 -- ```ril
--- use std/testing
+-- use std/test
 -- let good: !<int, str> = Ok(42)
 -- let bad: !<int, str> = Err("nope")
--- Testing::assert((good |> Results::unwrap_or(0)) == 42)
--- Testing::assert((bad |> Results::unwrap_or(99)) == 99)
+-- Test::assert((good |> Result::value_or(0)) == 42)
+-- Test::assert((bad |> Result::value_or(99)) == 99)
 -- ```
-pub fn unwrap_or<T, E>(via res: !<T, E>, via fallback: T) -> via(res | fallback) T {
+pub fn value_or<T, E>(via res: !<T, E>, via fallback: T) -> via(res | fallback) T {
     match via res {
         Ok(v) -> v
         Err(_) -> fallback
     }
 }
 
--- Explicitly discards a unit-payload fallible result (useful for best-effort `defer` cleanup).
+-- Returns the `Ok` value of `res`, or lazily computes `f(e)` when `Err(e)`.
+pub fn value_or_else<T, E>(via res: !<T, E>, f: fn(via E) @& -> via T) -> via(res | f) T {
+    match via res {
+        Ok(v) -> v
+        Err(e) -> f(e)
+    }
+}
+
+-- Discards a unit-payload fallible result, for best-effort `defer` cleanup.
 pub fn ignore<E>(via res: !<(), E>) -> () {
     match res {
         Ok() -> ()
@@ -81,16 +90,7 @@ pub fn ignore<E>(via res: !<(), E>) -> () {
     }
 }
 
--- Returns the `Ok` payload of `res`, or lazily computes `f(e)` when `res` is `Err(e)`.
-pub fn unwrap_or_else<T, E>(via res: !<T, E>, f: fn(via E) @& -> via T) -> via(res | f) T {
-    match via res {
-        Ok(v) -> v
-        Err(e) -> f(e)
-    }
-}
-
--- Collects an array of fallible results into `Ok(values)`, or returns the first `Err(e)`,
--- inspecting every element to satisfy `E0720`.
+-- Collects `xs` into `Ok(values)` or returns the first `Err(e)`, inspecting every element.
 pub fn collect<T, E>(via xs: []!<T, E>) @gc -> !<[]T, E> {
     let values = {
         let mut out: []T = []

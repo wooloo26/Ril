@@ -87,7 +87,7 @@ _build-tool name: _ensure-compiler
         fi
     fi
     bin="{{tools_dir}}/$1"
-    if [ ! -x "$bin" ] || [ "$ril_bin" -nt "$bin" ] || [ -n "$(find "tools/$1" -type f -newer "$bin" -print -quit)" ]; then
+    if [ ! -x "$bin" ] || [ "$ril_bin" -nt "$bin" ] || [ -n "$(find "tools/$1" packages -type f -newer "$bin" -print -quit)" ]; then
         tmp="{{tools_dir}}/.$1.tmp.$$"
         trap 'rm -f "$tmp"' EXIT
         echo "[tools] building $1 -> $bin" >&2

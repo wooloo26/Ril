@@ -8,12 +8,12 @@ fn effects_default_lints_cover_mixed_io_unnecessary_ctl_untagged_test_and_callba
     let src = concat!(
         "use std/fs\n",
         "use std/io\n",
-        "use std/testing::(Test, tag)\n",
+        "use std/test::(Case, tag)\n",
         "\n",
         "-- 1. mixed_ambient_io_and_capability: fires on helper, exempts *_host\n",
         "pub fn bad_mix() @io @Io::Console -> () {\n",
-        "    let td = Fs::temp_dir(\"x_\")\n",
-        "    match td { Ok(d) -> Fs::cleanup_temp_dir(d); Err(_) -> () }\n",
+        "    let td = Fs::TempDir::create(\"x_\")\n",
+        "    match td { Ok(d) -> Fs::TempDir::cleanup(d); Err(_) -> () }\n",
         "    Io::println(\"hi\")\n",
         "}\n",
         "pub fn custom_host<T, @E>(via action: fn() @Io::Console @E &.. -> via T) @io @E -> via(action) T {\n",
@@ -48,19 +48,19 @@ fn effects_default_lints_cover_mixed_io_unnecessary_ctl_untagged_test_and_callba
         "}\n",
         "\n",
         "-- 3. io_in_untagged_test: fires on untagged @io test, exempts tagged & sub-tagged\n",
-        "meta(Test)\n",
+        "meta(Case)\n",
         "fn untagged_io_test() @io -> () {\n",
         "    with Io::host()\n",
         "    Io::println(\"untagged\")\n",
         "}\n",
-        "meta(Test, tag(\"os\"))\n",
+        "meta(Case, tag(\"os\"))\n",
         "fn tagged_io_test() @io -> () {\n",
         "    with Io::host()\n",
         "    Io::println(\"tagged\")\n",
         "}\n",
         "meta(tag(\"integration\"))\n",
         "sub SubTagged {\n",
-        "    meta(Test)\n",
+        "    meta(Case)\n",
         "    fn inherited_tag_io_test() @io -> () {\n",
         "        with Io::host()\n",
         "        Io::println(\"inherited\")\n",
@@ -374,7 +374,6 @@ fn unhandled_panic_in_main_warns_requires_reason_and_exempts_recover_and_abort()
 
     // 2. Isolated with `Panic::recover` -> clean.
     let recovered = concat!(
-        "use std/panic\n",
         "fn boom(x: int) -> int {\n",
         "    if x < 0 { panic(\"neg\") } else { x }\n",
         "}\n",
@@ -609,7 +608,7 @@ fn explicit_alloc_gc_and_forbid_justification_lints() -> Result<(), String> {
         "use std/sys\n",
         "pub fn is_zero(n: int) -> bool { n == 0 }\n",
         "pub fn gc_wrap(x: int) -> new []int { [x] }\n",
-        "pub fn os_buf() -> !<Sys::Buffer<U8>, Sys::AllocErr> { Sys::Buf::alloc<U8>(8, 0) }\n",
+        "pub fn os_buf() -> !<Sys::Buffer<U8>, Sys::AllocError> { Sys::Buffer::alloc<U8>(8, 0) }\n",
         "pub fn poly_hof<@E>(f: fn() @E -> int) @E -> int { f() }\n",
     );
 
@@ -642,7 +641,7 @@ fn explicit_alloc_gc_and_forbid_justification_lints() -> Result<(), String> {
     );
     let fixed = crate::apply_safe_fixes(mixed, &report);
     assert!(fixed.contains("pub fn gc_wrap(x: int) @gc -> new []int"));
-    assert!(fixed.contains("pub fn os_buf() @alloc -> !<Sys::Buffer<U8>, Sys::AllocErr>"));
+    assert!(fixed.contains("pub fn os_buf() @alloc -> !<Sys::Buffer<U8>, Sys::AllocError>"));
     let clean_report = run(&fixed, &cfg)?;
     assert!(
         clean_report
@@ -655,17 +654,18 @@ fn explicit_alloc_gc_and_forbid_justification_lints() -> Result<(), String> {
 
     // 3. `explicit_forbid_implicit_behavior` and `explicit_forbid_alloc_gc` default to Warn,
     //    require `-- <reason>` on allow directives, expand behavior aliases, and exempt
-    //    callback parameter types and `@no(ctl|block|Eff::Suspend)`.
+    //    callback parameter types and `@no(ctl|block|ctl, block)`.
     let forbid_src = concat!(
-        "use std/eff\n",
+        "eff Unbounded = alloc + ctl + block + panic + abort + diverge\n",
+        "eff Suspend = ctl + block\n",
         "pub fn no_gc_unjustified(n: int) @no(gc) -> bool { n == 0 }\n",
         "pub fn no_panic_unjustified(n: int) @no(panic) -> bool { n == 0 }\n",
-        "pub fn no_unbounded(n: int) @no(Eff::Unbounded) -> bool { n == 0 }\n",
+        "pub fn no_unbounded(n: int) @no(Unbounded) -> bool { n == 0 }\n",
         "-- lint: allow(explicit_forbid_alloc_gc)\n",
         "pub fn missing_reason(n: int) @no(gc) -> bool { n == 0 }\n",
         "-- lint: allow(explicit_forbid_alloc_gc) -- hot-path scanner\n",
         "pub fn justified_nogc(n: int) @no(gc) -> bool { n == 0 }\n",
-        "pub fn exempt_suspend(via f: fn() @no(Eff::Suspend, panic) -> int) @no(Eff::Suspend) -> int {\n",
+        "pub fn exempt_suspend(via f: fn() @no(Suspend, panic) -> int) @no(Suspend) -> int {\n",
         "    f()\n",
         "}\n",
     );

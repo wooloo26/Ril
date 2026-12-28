@@ -1,0 +1,124 @@
+-- Integer limits, ordering, arithmetic, parsing, formatting, and float conversion.
+
+use std/core::(
+    AtLeast,
+    AtMost,
+    Between,
+    Float,
+    Implies,
+    Nat,
+    NonZero,
+    Ordering,
+    U62,
+)
+pub use std/core::(
+    I8_MAX,
+    I8_MIN,
+    I16_MAX,
+    I16_MIN,
+    I32_MAX,
+    I32_MIN,
+    I64_MAX,
+    I64_MIN,
+    U8_MAX,
+    U16_MAX,
+    U32_MAX,
+    U62_MAX,
+    U64_MAX,
+)
+
+-- Converts `n` to IEEE-754 `f32` or `f64`, saturating to `±inf` on overflow.
+pub fn to_float<F: Float>(n: int) -> F
+
+-- Total ordering on `int`.
+pub fn compare(a: int, b: int) -> Ordering {
+    match {
+        a < b -> Ordering::Less
+        a > b -> Ordering::Greater
+        _ -> Ordering::Equal
+    }
+}
+
+-- Returns the smaller of `a` and `b`.
+pub fn min(a: int, b: int) -> int |> AtMost<a> |> AtMost<b> {
+    if a < b { a } else { b }
+}
+
+-- Returns the larger of `a` and `b`.
+pub fn max(a: int, b: int) -> int |> AtLeast<a> |> AtLeast<b> {
+    if a > b { a } else { b }
+}
+
+-- Clamps `x` into `[lo, hi]`.
+pub fn clamp(x: int, lo: int, hi |> AtLeast<lo>) -> int |> Between<lo, hi> {
+    match {
+        x < lo -> lo
+        x > hi -> hi
+        _ -> x
+    }
+}
+
+-- Exact integer absolute-value postcondition.
+pub type AbsOf = \res: int, x: int ->
+    res >= 0 && Implies<(x >= 0), res == x> && Implies<(x < 0), res == -x>
+
+-- Returns the non-negative absolute value of `x`.
+pub fn abs(x: int) @gc -> int |> AbsOf<x> {
+    if x < 0 { -x } else { x }
+}
+
+-- Returns the zero-GC absolute value of a bounded unboxed signed integer.
+pub fn abs_u62(x: -U62_MAX..=U62_MAX) -> U62 |> AbsOf<x> {
+    if x < 0 { -x } else { x }
+}
+
+-- Raises `base` to non-negative integer power `exponent` (`pow(0, 0) == 1`).
+pub fn pow(base: int, exponent: Nat) @gc -> int {
+    recur 1 as result, base as factor, exponent as e {
+        if e > 0 {
+            let next_result = if (e & 1) == 1 { result * factor } else { result }
+            let next_e = e >> 1
+            let next_factor = if next_e > 0 { factor * factor } else { factor }
+            recur(next_result, next_factor, next_e)
+        } else {
+            result
+        }
+    }
+}
+
+-- Euclidean quotient satisfying `a == div_euclidean(a, b) * b + rem_euclidean(a, b)`.
+pub fn div_euclidean(a: int, b |> NonZero) @gc -> int {
+    let q = a / b
+    let r = a % b
+    if r < 0 {
+        if b > 0 { q - 1 } else { q + 1 }
+    } else {
+        q
+    }
+}
+
+-- Non-negative Euclidean remainder (`0 <= rem < abs(b)`).
+pub fn rem_euclidean(a: int, b |> NonZero) @gc -> Nat {
+    let r = a % b
+    if r < 0 { r + abs(b) } else { r }
+}
+
+fn raw_parse(text: str, radix: 2..=36) -> ?int
+fn raw_format(value: int, radix: 2..=36) -> str
+
+-- Parses a signed integer in `radix` (default 10) without surrounding whitespace.
+--
+-- ```ril
+-- use std/test
+-- Test::assert(Int::parse("-42") == Some(-42))
+-- Test::assert(Int::parse("ff", 16) == Some(255))
+-- Test::assert(Int::parse("abc") == None)
+-- ```
+pub fn parse(text: str, radix: 2..=36 = 10) @gc -> ?int {
+    raw_parse(text, radix)
+}
+
+-- Formats `value` in lowercase digits of `radix` (default 10) without base prefix.
+pub fn format(value: int, radix: 2..=36 = 10) @gc -> str {
+    raw_format(value, radix)
+}

@@ -400,16 +400,38 @@ impl Program {
                 if let Some(vis) = entry_vis {
                     path_vis = path_vis.min(vis);
                     let is_same_file_inline_sub = import.file.is_none()
-                        && matches!(target, Target::Def(def_id) if {
-                            let def = self.definition(def_id);
-                            matches!(def.kind, DefinitionKind::Namespace(_))
-                                && def.stmt.is_some_and(|stmt_id| {
-                                    matches!(
-                                        self.file(def.name.span.file).ast.stmt(stmt_id).value.kind,
-                                        StmtKind::Sub { .. }
-                                    )
+                        && match target {
+                            Target::Def(def_id) => {
+                                let def = self.definition(def_id);
+                                matches!(def.kind, DefinitionKind::Namespace(_))
+                                    && def.stmt.is_some_and(|stmt_id| {
+                                        matches!(
+                                            self.file(def.name.span.file)
+                                                .ast
+                                                .stmt(stmt_id)
+                                                .value
+                                                .kind,
+                                            StmtKind::Sub { .. }
+                                        )
+                                    })
+                            }
+                            Target::TypeAndModule(_, sub_scope) => {
+                                self.namespace_owner.get(&sub_scope).is_some_and(|&owner| {
+                                    let def = self.definition(owner);
+                                    def.stmt.is_some_and(|stmt_id| {
+                                        matches!(
+                                            self.file(def.name.span.file)
+                                                .ast
+                                                .stmt(stmt_id)
+                                                .value
+                                                .kind,
+                                            StmtKind::Sub { .. }
+                                        )
+                                    })
                                 })
-                        })
+                            }
+                            Target::Module(_) => false,
+                        }
                         && self.scope(next_ns).file == self.scope(scope).file;
                     if !is_same_file_inline_sub {
                         item_path_vis = item_path_vis.min(vis);
@@ -452,7 +474,12 @@ impl Program {
             }
             ImportTarget::Items(items) => {
                 for (name, alias) in items {
-                    let target = self.lookup(scope, namespace, name, Code::E0209)?;
+                    let mut target = self.lookup(scope, namespace, name, Code::E0209)?;
+                    if let Target::TypeAndModule(def, ns) = target
+                        && self.is_same_or_ancestor(ns, scope)
+                    {
+                        target = Target::Def(def);
+                    }
                     if self.namespace(target) == Some(scope) {
                         return Err(Diagnostic::error(
                             Code::E0208,

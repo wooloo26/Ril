@@ -9,10 +9,10 @@
 /// Embedded stdlib module descriptor `(module_name, import_key, virtual_path, source_text)`.
 pub const STD_SOURCES: &[(&str, &str, &str, &str)] = &[
     (
-        "Prim",
-        "std/prim",
-        "std/prim.ril",
-        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/prim.ril")),
+        "Core",
+        "std/core",
+        "std/core.ril",
+        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/core.ril")),
     ),
     (
         "Ctl",
@@ -21,34 +21,67 @@ pub const STD_SOURCES: &[(&str, &str, &str, &str)] = &[
         include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/ctl.ril")),
     ),
     (
-        "Eff",
-        "std/eff",
-        "std/eff.ril",
-        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/eff.ril")),
-    ),
-    (
         "Meta",
         "std/meta",
         "std/meta.ril",
         include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/meta.ril")),
     ),
     (
-        "Prelude",
-        "std/prelude",
-        "std/prelude.ril",
+        "Platform",
+        "std/platform",
+        "std/platform.ril",
         include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../std/prelude.ril"
+            "/../../std/platform.ril"
         )),
     ),
     (
-        "Numeric",
-        "std/numeric",
-        "std/numeric.ril",
-        include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../std/numeric.ril"
-        )),
+        "Ffi",
+        "std/ffi",
+        "std/ffi.ril",
+        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/ffi.ril")),
+    ),
+    (
+        "Option",
+        "std/option",
+        "std/option.ril",
+        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/option.ril")),
+    ),
+    (
+        "Result",
+        "std/result",
+        "std/result.ril",
+        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/result.ril")),
+    ),
+    (
+        "Bits",
+        "std/bits",
+        "std/bits.ril",
+        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/bits.ril")),
+    ),
+    (
+        "Int",
+        "std/int",
+        "std/int.ril",
+        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/int.ril")),
+    ),
+    (
+        "Float",
+        "std/float",
+        "std/float.ril",
+        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/float.ril")),
+    ),
+    (
+        "Math",
+        "std/math",
+        "std/math.ril",
+        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/math.ril")),
+    ),
+    (
+        "Endian",
+        "std/endian",
+        "std/endian.ril",
+        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/endian.ril")),
     ),
     (
         "Array",
@@ -81,46 +114,25 @@ pub const STD_SOURCES: &[(&str, &str, &str, &str)] = &[
         include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/bytes.ril")),
     ),
     (
-        "Io",
-        "std/io",
-        "std/io.ril",
-        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/io.ril")),
+        "Path",
+        "std/path",
+        "std/path.ril",
+        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/path.ril")),
     ),
     (
-        "Math",
-        "std/math",
-        "std/math.ril",
-        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/math.ril")),
-    ),
-    (
-        "Options",
-        "std/options",
-        "std/options.ril",
+        "Prelude",
+        "std/prelude",
+        "std/prelude.ril",
         include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../std/options.ril"
+            "/../../std/prelude.ril"
         )),
     ),
     (
-        "Results",
-        "std/results",
-        "std/results.ril",
-        include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../std/results.ril"
-        )),
-    ),
-    (
-        "Panic",
-        "std/panic",
-        "std/panic.ril",
-        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/panic.ril")),
-    ),
-    (
-        "Ffi",
-        "std/ffi",
-        "std/ffi.ril",
-        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/ffi.ril")),
+        "Random",
+        "std/random",
+        "std/random.ril",
+        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/random.ril")),
     ),
     (
         "Sys",
@@ -129,10 +141,13 @@ pub const STD_SOURCES: &[(&str, &str, &str, &str)] = &[
         include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/sys.ril")),
     ),
     (
-        "Par",
-        "std/par",
-        "std/par.ril",
-        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/par.ril")),
+        "Parallel",
+        "std/parallel",
+        "std/parallel.ril",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../std/parallel.ril"
+        )),
     ),
     (
         "Sync",
@@ -141,31 +156,10 @@ pub const STD_SOURCES: &[(&str, &str, &str, &str)] = &[
         include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/sync.ril")),
     ),
     (
-        "Time",
-        "std/time",
-        "std/time.ril",
-        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/time.ril")),
-    ),
-    (
-        "Conc",
-        "std/conc",
-        "std/conc.ril",
-        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/conc.ril")),
-    ),
-    (
-        "Aio",
-        "std/aio",
-        "std/aio.ril",
-        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/aio.ril")),
-    ),
-    (
-        "Platform",
-        "std/platform",
-        "std/platform.ril",
-        include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../std/platform.ril"
-        )),
+        "Io",
+        "std/io",
+        "std/io.ril",
+        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/io.ril")),
     ),
     (
         "Env",
@@ -174,16 +168,31 @@ pub const STD_SOURCES: &[(&str, &str, &str, &str)] = &[
         include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/env.ril")),
     ),
     (
-        "Path",
-        "std/path",
-        "std/path.ril",
-        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/path.ril")),
+        "Time",
+        "std/time",
+        "std/time.ril",
+        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/time.ril")),
     ),
     (
         "Fs",
         "std/fs",
         "std/fs.ril",
         include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/fs.ril")),
+    ),
+    (
+        "Task",
+        "std/task",
+        "std/task.ril",
+        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/task.ril")),
+    ),
+    (
+        "AsyncIo",
+        "std/async_io",
+        "std/async_io.ril",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../std/async_io.ril"
+        )),
     ),
     (
         "Process",
@@ -195,60 +204,21 @@ pub const STD_SOURCES: &[(&str, &str, &str, &str)] = &[
         )),
     ),
     (
-        "Os",
-        "std/os",
-        "std/os.ril",
-        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/os.ril")),
-    ),
-    (
-        "Cli",
-        "std/cli",
-        "std/cli.ril",
-        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/cli.ril")),
-    ),
-    (
-        "Crypto",
-        "std/crypto",
-        "std/crypto.ril",
-        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/crypto.ril")),
-    ),
-    (
-        "Diff",
-        "std/diff",
-        "std/diff.ril",
-        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/diff.ril")),
-    ),
-    (
         "Net",
         "std/net",
         "std/net.ril",
         include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/net.ril")),
     ),
     (
-        "Json",
-        "std/json",
-        "std/json.ril",
-        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/json.ril")),
+        "Os",
+        "std/os",
+        "std/os.ril",
+        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/os.ril")),
     ),
     (
-        "Toml",
-        "std/toml",
-        "std/toml.ril",
-        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/toml.ril")),
-    ),
-    (
-        "Regex",
-        "std/regex",
-        "std/regex.ril",
-        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/regex.ril")),
-    ),
-    (
-        "Testing",
-        "std/testing",
-        "std/testing.ril",
-        include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../std/testing.ril"
-        )),
+        "Test",
+        "std/test",
+        "std/test.ril",
+        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/test.ril")),
     ),
 ];

@@ -146,7 +146,7 @@ fn skip_angle_group(start: int) @Parser -> int {
     }
 }
 
--- Reports whether the upcoming tokens form a `with` handler arm (`[@ctl] Eff::op = ...`).
+-- Reports whether the upcoming tokens form a `with` handler arm (`[@ctl] Effect::op = ...`).
 pub fn is_handler_arm() @Parser -> bool {
     if State::at_kind(Kind::At) {
         return true

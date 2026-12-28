@@ -3,11 +3,11 @@
 use std/env
 use std/fs
 use std/io
-use std/testing::(Test, contains, eq, err, ok)
+use std/test::(Case, assert_contains, assert_eq, expect_err, expect_ok)
 
 use pkg/validator
 
-meta(Test)
+meta(Case)
 fn accepts_valid_uppercase_message_and_strips_git_comments() -> () {
     let msg = String::join(
         [
@@ -20,26 +20,26 @@ fn accepts_valid_uppercase_message_and_strips_git_comments() -> () {
         ],
         "\n",
     )
-    ok(Validator::validate(msg, true))
+    expect_ok(Validator::validate(msg, true))
 }
 
-meta(Test)
+meta(Case)
 fn rejects_lowercase_colons_and_empty_messages() -> () {
-    let e_lower = err(Validator::validate("add feature", true))
-    contains(e_lower, "uppercase")
+    let e_lower = expect_err(Validator::validate("add feature", true))
+    assert_contains(e_lower, "uppercase")
 
-    let e_colon = err(Validator::validate("Feat: add colon", true))
-    contains(e_colon, "colons")
+    let e_colon = expect_err(Validator::validate("Feat: add colon", true))
+    assert_contains(e_colon, "colons")
 
-    let e_empty = err(Validator::validate("# only comment\n   \n", true))
-    contains(e_empty, "uppercase")
+    let e_empty = expect_err(Validator::validate("# only comment\n   \n", true))
+    assert_contains(e_empty, "uppercase")
 
     -- With `strip_comments = false` (e.g. `GIT_EDITOR=:`), `#` is not stripped.
-    let e_raw = err(Validator::validate("# Header", false))
-    contains(e_raw, "uppercase")
+    let e_raw = expect_err(Validator::validate("# Header", false))
+    assert_contains(e_raw, "uppercase")
 }
 
-meta(Test)
+meta(Case)
 fn cli_runner_executes_purely_with_memory_fs_and_fake_env() -> () {
     let files: [str: bytes] = [
         "/tmp/ok.msg": bytes"Implement native test system\n",
@@ -48,23 +48,23 @@ fn cli_runner_executes_purely_with_memory_fs_and_fake_env() -> () {
     let empty_env: [str: str] = [:]
 
     let (ok_code, ok_io) = run_case(["commit_msg", "/tmp/ok.msg"])
-    eq(ok_code, 0)
-    eq(ok_io.stderr, "")
+    assert_eq(ok_code, 0)
+    assert_eq(ok_io.stderr, "")
 
     let (bad_code, bad_io) = run_case(["commit_msg", "/tmp/bad.msg"])
-    eq(bad_code, 1)
-    contains(bad_io.stderr, "colons")
+    assert_eq(bad_code, 1)
+    assert_contains(bad_io.stderr, "colons")
 
     let (usage_code, usage_io) = run_case(["commit_msg"])
-    eq(usage_code, 2)
-    contains(usage_io.stderr, "Usage")
+    assert_eq(usage_code, 2)
+    assert_contains(usage_io.stderr, "Usage")
 where
     fn run_case(args: []str) -> (int, Io::Captured) {
         let mut cap = Io::capture(bytes"")
         let code = {
             with {
                 Io::Console = mut cap
-                Env::Environment = Env::fake_env(args, empty_env, "/tmp")
+                Env::Environment = Env::fake_environment(args, empty_env, "/tmp")
                 Fs::FileSystem = Fs::memory_fs(files)
             }
             Validator::run_cli()

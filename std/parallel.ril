@@ -1,0 +1,13 @@
+-- Structured fork-join data parallelism across GC and zero-GC targets.
+
+use std/core::(Effect, Positive)
+use std/meta
+
+-- Executes `left` and `right` in parallel, waiting for both to finish before returning or unwinding panics.
+pub fn join<A |> Meta::Portable, B |> Meta::Portable, @E1, @E2>(
+    left: linear fn() @E1 @no(Effect::Suspend) &up(mut) &detach -> via A,
+    right: linear fn() @E2 @no(Effect::Suspend) &up(mut) &detach -> via B,
+) @E1 @E2 @no(Effect::Suspend) -> (A, B)
+
+-- Returns the number of hardware threads available for parallel execution (`>= 1`).
+pub fn available_parallelism() @io @no(Effect::Suspend) -> Positive

@@ -164,6 +164,7 @@ static inline void ril_free_mem(void *p) {
 #define RIL_KIND_TAG_N ((uint8_t)10)
 #define RIL_KIND_STATIC_BYTES ((uint8_t)11)
 #define RIL_KIND_PACKED_ARRAY ((uint8_t)12)
+#define RIL_KIND_STATIC_STR ((uint8_t)13)
 #define RIL_PACKED_U64 ((uint32_t)1)
 #define RIL_PACKED_I64 ((uint32_t)2)
 #define RIL_PACKED_U8 ((uint32_t)3)

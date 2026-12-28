@@ -72,7 +72,7 @@ mut fn push_lcs_ops(mut ops: []DiffOp, ref old_mid: []str, ref new_mid: []str) -
     }
     let stride = n + 1
     let total = (m + 1) * stride
-    let Ok(mut dp) = Sys::Buf::alloc<U32>(total, 0) else {
+    let Ok(mut dp) = Sys::Buffer::alloc<U32>(total, 0) else {
         recur in(ref old_mid) as line {
             Array::push(mut ops, DiffOp::Delete(line))
         }
@@ -81,7 +81,7 @@ mut fn push_lcs_ops(mut ops: []DiffOp, ref old_mid: []str, ref new_mid: []str) -
         }
         return
     }
-    defer Sys::Buf::free(dp)
+    defer Sys::Buffer::free(dp)
     fill_lcs_dp(mut dp, ref old_mid, ref new_mid, m, n)
     let cap = len(ref dp)
     let max_steps = m + n
@@ -194,12 +194,12 @@ pub fn unified_diff(label: str, original: str, revised: str) -> str {
     if len(hunks) == 0 {
         return ""
     }
-    let mut sb = String::builder()
-    String::push(mut sb, "--- a/{label}\n+++ b/{label}\n")
+    let mut sb = String::Builder::create()
+    String::Builder::push(mut sb, "--- a/{label}\n+++ b/{label}\n")
     recur in(ref hunks) as h {
         emit_hunk(h)
     }
-    String::finish(ref sb)
+    String::Builder::finish(ref sb)
 where
     ref fn count_range(lo: int, hi: int) &up(ref ops) -> (int, int) {
         var old_c = 0
@@ -229,13 +229,13 @@ where
         let (old_count, new_count) = count_range(hs, he)
         let old_line = 1 + pre_old
         let new_line = 1 + pre_new
-        String::push(mut sb, "@@ -{old_line},{old_count} +{new_line},{new_count} @@\n")
+        String::Builder::push(mut sb, "@@ -{old_line},{old_count} +{new_line},{new_count} @@\n")
         recur in(hs..he) as i {
             if in(i, 0..len(ref ops)) {
                 match ops[i] {
-                    DiffOp::Equal(l) -> String::push(mut sb, " {l}\n")
-                    DiffOp::Delete(l) -> String::push(mut sb, "-{l}\n")
-                    DiffOp::Insert(l) -> String::push(mut sb, "+{l}\n")
+                    DiffOp::Equal(l) -> String::Builder::push(mut sb, " {l}\n")
+                    DiffOp::Delete(l) -> String::Builder::push(mut sb, "-{l}\n")
+                    DiffOp::Insert(l) -> String::Builder::push(mut sb, "+{l}\n")
                 }
             }
         }

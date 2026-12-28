@@ -300,7 +300,7 @@ impl Checker<'_> {
                                 lang_syntax::syntax::Mode::Ref => "Ref",
                                 lang_syntax::syntax::Mode::Mut => "Mut",
                                 lang_syntax::syntax::Mode::Shared => "SharedMut",
-                                _ => "Immut",
+                                _ => "Immutable",
                             };
                             Some(Value::Tag(name.into(), Vec::new()))
                         }

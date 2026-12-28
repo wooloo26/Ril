@@ -1,0 +1,84 @@
+-- Cryptographically secure host entropy and deterministic seeded randomness.
+
+use std/bits
+use std/bytes
+use std/core::(Err, I32, I32_MAX, Len, Nat, Ok, Pre, U8, U8_MAX, U64, len, panic)
+use std/endian
+
+-- Failure returned when the host entropy source is unavailable.
+pub type Error {
+    Unsupported
+    OsError(I32)
+}
+
+mut fn raw_fill(mut dst: [n]U8) @io -> I32 where -> Len<dst> == Len<Pre<dst>>
+
+-- Fills `dst` with cryptographically secure random bytes from the host OS.
+pub mut fn fill(mut dst: [n]U8) @io -> !<(), Error> where -> Len<dst> == Len<Pre<dst>> {
+    let raw = raw_fill(mut dst)
+    match {
+        raw >= 0 -> Ok()
+        raw == -9 -> Err(Error::Unsupported)
+        in(raw, (-I32_MAX)..=-100) -> Err(Error::OsError((0 - raw) - 100))
+        raw >= -I32_MAX -> Err(Error::OsError(0 - raw))
+        _ -> Err(Error::OsError(0))
+    }
+}
+
+-- Capability effect providing random bytes.
+pub eff Entropy {
+    fn next_bytes(count: Nat) -> bytes
+}
+
+pub use Entropy::next_bytes
+
+-- Generates a random unsigned 64-bit integer from `Random::Entropy`.
+pub fn next_u64() @Entropy -> U64 {
+    let raw = Entropy::next_bytes(8)
+    if len(raw) >= 8 { Endian::read_u64_le(raw, 0) } else { 0 }
+}
+
+-- Bridges `Random::Entropy` to the host CSPRNG.
+pub with fn host() @io @with(Entropy) -> () {
+    with Entropy::next_bytes = \count -> {
+        let mut buf: []U8 = [in(0..count) -> 0]
+        match fill(mut buf) {
+            Ok() -> Bytes::from_array(ref buf) ?? bytes""
+            Err(_) -> panic("host entropy source unavailable")
+        }
+    }
+}
+
+-- Installs a deterministic SplitMix64 `Random::Entropy` handler seeded by `seed`.
+pub with fn seeded(seed: U64) @with(Entropy) -> () {
+    let mut state = SeedState.{ var cur: seed }
+    with Entropy::next_bytes = ^mut \count -> {
+        let mut buf: []U8 = [in(0..count) -> 0]
+        var offset: int = 0
+        recur @diverge {
+            if offset >= count {
+                return Bytes::from_array(ref buf) ?? bytes""
+            }
+            let next_s = Bits::wrapping_add_u64(state.cur, 0x9E3779B97F4A7C15)
+            state.cur = next_s
+            let z0 = Bits::wrapping_mul_u64(next_s ^ (next_s >> 30), 0xBF58476D1CE4E5B9)
+            let z1 = Bits::wrapping_mul_u64(z0 ^ (z0 >> 27), 0x94D049BB133111EB)
+            let word = z1 ^ (z1 >> 31)
+            let n = len(ref buf)
+            if in(offset, 0..=n) && n - offset >= 8 {
+                Endian::write_u64_le(mut buf, offset, word)
+                offset += 8
+            } else {
+                recur in(0..8) as i {
+                    let idx = offset + i
+                    if in(idx, 0..n) {
+                        buf[idx] = (word >> (i * 8)) & U8_MAX
+                    }
+                }
+                offset = count
+            }
+            recur()
+        }
+    }
+where type SeedState = .{ var cur: U64 }
+}

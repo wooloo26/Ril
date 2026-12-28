@@ -1,11 +1,4 @@
--- Standard Toml module: pure-Ril TOML parser for repository configs, manifests, and profiles.
-
-use std/array
-use std/bytes
-use std/map
-use std/numeric
-use std/prim::(AtLeast, Err, None, Ok, Some, WithinLen, len)
-use std/string
+-- Pure-Ril TOML parser for `doc_check` configuration manifests.
 
 -- Dynamically typed TOML value.
 pub type Value {
@@ -46,12 +39,20 @@ type ArrElemEdge(.{
     elem: int,
 })
 
-fn is_inline_ws(b: int) -> bool {
+fn slice_utf8(data: bytes, start: int, end: int) -> str {
+    String::decode_utf8(data?[start..end] ?? bytes"") ?? ""
+}
+
+mut fn take_while_utf8(mut c: Bytes::Cursor, pred: fn(U8) @& -> bool) -> str {
+    String::decode_utf8(Bytes::Cursor::take_while(mut c, pred)) ?? ""
+}
+
+fn is_inline_ws(b: U8) -> bool {
     b == ' ' || b == '\t'
 }
 
 mut fn skip_inline_ws(mut c: Bytes::Cursor) -> () {
-    Bytes::skip_while(mut c, is_inline_ws)
+    Bytes::Cursor::skip_while(mut c, is_inline_ws)
 }
 
 fn skip_to_newline(data: bytes, start |> WithinLen<data>)
@@ -70,7 +71,7 @@ fn skip_to_newline(data: bytes, start |> WithinLen<data>)
 mut fn skip_ws_and_comments(mut c: Bytes::Cursor) -> () {
     let data = c.data
     let n = len(data)
-    recur Bytes::pos(ref c) as pos
+    recur Bytes::Cursor::position(ref c) as pos
     where 0 <= pos && pos <= n {
         if pos < n {
             let b = data[pos]
@@ -78,12 +79,12 @@ mut fn skip_ws_and_comments(mut c: Bytes::Cursor) -> () {
                 ' ' | '\t' | '\n' | '\r' -> recur(pos + 1)
                 '#' -> recur(skip_to_newline(data, pos + 1))
                 _ -> {
-                    Bytes::set_pos(mut c, pos)
+                    Bytes::Cursor::set_position(mut c, pos)
                     ()
                 }
             }
         } else {
-            Bytes::set_pos(mut c, pos)
+            Bytes::Cursor::set_position(mut c, pos)
             ()
         }
     }
@@ -91,41 +92,41 @@ mut fn skip_ws_and_comments(mut c: Bytes::Cursor) -> () {
 
 mut fn skip_rest_of_line(mut c: Bytes::Cursor) -> !<(), str> {
     skip_inline_ws(mut c)
-    if Bytes::is_eof(ref c) {
+    if Bytes::Cursor::is_eof(ref c) {
         return Ok()
     }
-    if Bytes::eat_byte(mut c, '#') {
-        Bytes::skip_until_byte(mut c, '\n')
-        let _ = Bytes::eat_byte(mut c, '\n')
+    if Bytes::Cursor::consume_byte(mut c, '#') {
+        Bytes::Cursor::skip_until_byte(mut c, '\n')
+        let _ = Bytes::Cursor::consume_byte(mut c, '\n')
         return Ok()
     }
-    if Bytes::eat_byte(mut c, '\r') {
-        let _ = Bytes::eat_byte(mut c, '\n')
+    if Bytes::Cursor::consume_byte(mut c, '\r') {
+        let _ = Bytes::Cursor::consume_byte(mut c, '\n')
         return Ok()
     }
-    if Bytes::eat_byte(mut c, '\n') {
+    if Bytes::Cursor::consume_byte(mut c, '\n') {
         return Ok()
     }
-    Err("unexpected trailing content in TOML at byte {Bytes::pos(ref c)}")
+    Err("unexpected trailing content in TOML at byte {Bytes::Cursor::position(ref c)}")
 }
 
-fn is_bare_key_byte(b: int) -> bool {
+fn is_bare_key_byte(b: U8) -> bool {
     in(b, 'A'..='Z') || in(b, 'a'..='z') || in(b, '0'..='9') || b == '-' || b == '_'
 }
 
 mut fn parse_multiline_quoted(mut c: Bytes::Cursor, delim: bytes, err_msg: str) -> !<str, str> {
     let data = c.data
     let n = len(data)
-    if !Bytes::eat(mut c, bytes"\r\n") {
-        let _ = Bytes::eat_byte(mut c, '\n')
+    if !Bytes::Cursor::consume(mut c, bytes"\r\n") {
+        let _ = Bytes::Cursor::consume_byte(mut c, '\n')
     }
-    let body_start = Bytes::pos(ref c)
+    let body_start = Bytes::Cursor::position(ref c)
     recur body_start as cur
     where 0 <= cur && cur <= n {
         if cur + 2 < n {
             if Bytes::matches_at(data, cur, delim) {
-                Bytes::set_pos(mut c, cur + 3)
-                Ok(Bytes::slice_utf8(data, body_start, cur))
+                Bytes::Cursor::set_position(mut c, cur + 3)
+                Ok(slice_utf8(data, body_start, cur))
             } else {
                 recur(cur + 1)
             }
@@ -136,7 +137,7 @@ mut fn parse_multiline_quoted(mut c: Bytes::Cursor, delim: bytes, err_msg: str) 
 }
 
 mut fn parse_basic_string(mut c: Bytes::Cursor) -> !<str, str> {
-    if Bytes::eat(mut c, bytes"\"\"\"") {
+    if Bytes::Cursor::consume(mut c, bytes"\"\"\"") {
         return parse_multiline_quoted(
             mut c,
             bytes"\"\"\"",
@@ -145,21 +146,21 @@ mut fn parse_basic_string(mut c: Bytes::Cursor) -> !<str, str> {
     }
     let data = c.data
     let n = len(data)
-    Bytes::advance(mut c)
-    let mut b = String::builder()
-    let init_cur = Bytes::pos(ref c)
+    Bytes::Cursor::advance(mut c)
+    let mut b = String::Builder::create()
+    let init_cur = Bytes::Cursor::position(ref c)
     recur init_cur as cur, init_cur as seg
     where 0 <= cur && cur <= n {
         if cur < n {
             let ch = data[cur]
             match ch {
                 '"' -> {
-                    String::push(mut b, Bytes::slice_utf8(data, seg, cur))
-                    Bytes::set_pos(mut c, cur + 1)
-                    Ok(String::finish(ref b))
+                    String::Builder::push(mut b, slice_utf8(data, seg, cur))
+                    Bytes::Cursor::set_position(mut c, cur + 1)
+                    Ok(String::Builder::finish(ref b))
                 }
                 '\\' -> {
-                    String::push(mut b, Bytes::slice_utf8(data, seg, cur))
+                    String::Builder::push(mut b, slice_utf8(data, seg, cur))
                     let esc_pos = cur + 1
                     if esc_pos >= n {
                         return Err("unterminated escape in TOML string")
@@ -167,11 +168,11 @@ mut fn parse_basic_string(mut c: Bytes::Cursor) -> !<str, str> {
                     let esc = data[esc_pos]
                     let next_cur = esc_pos + 1
                     match esc {
-                        '"' -> String::push(mut b, "\"")
-                        '\\' -> String::push(mut b, "\\")
-                        'n' -> String::push(mut b, "\n")
-                        'r' -> String::push(mut b, "\r")
-                        't' -> String::push(mut b, "\t")
+                        '"' -> String::Builder::push(mut b, "\"")
+                        '\\' -> String::Builder::push(mut b, "\\")
+                        'n' -> String::Builder::push(mut b, "\n")
+                        'r' -> String::Builder::push(mut b, "\r")
+                        't' -> String::Builder::push(mut b, "\t")
                         _ -> return Err("unsupported escape in TOML string at byte {next_cur}")
                     }
                     recur(next_cur, next_cur)
@@ -186,7 +187,7 @@ mut fn parse_basic_string(mut c: Bytes::Cursor) -> !<str, str> {
 }
 
 mut fn parse_literal_string(mut c: Bytes::Cursor) -> !<str, str> {
-    if Bytes::eat(mut c, bytes"'''") {
+    if Bytes::Cursor::consume(mut c, bytes"'''") {
         return parse_multiline_quoted(
             mut c,
             bytes"'''",
@@ -195,15 +196,15 @@ mut fn parse_literal_string(mut c: Bytes::Cursor) -> !<str, str> {
     }
     let data = c.data
     let n = len(data)
-    Bytes::advance(mut c)
-    let start = Bytes::pos(ref c)
+    Bytes::Cursor::advance(mut c)
+    let start = Bytes::Cursor::position(ref c)
     recur start as cur
     where 0 <= cur && cur <= n {
         if cur < n {
             match data[cur] {
                 '\'' -> {
-                    Bytes::set_pos(mut c, cur + 1)
-                    Ok(Bytes::slice_utf8(data, start, cur))
+                    Bytes::Cursor::set_position(mut c, cur + 1)
+                    Ok(slice_utf8(data, start, cur))
                 }
                 '\n' -> Err("unterminated TOML literal string at newline")
                 _ -> recur(cur + 1)
@@ -216,14 +217,14 @@ mut fn parse_literal_string(mut c: Bytes::Cursor) -> !<str, str> {
 
 mut fn parse_key_part(mut c: Bytes::Cursor) -> !<str, str> {
     skip_inline_ws(mut c)
-    match Bytes::peek(ref c) {
+    match Bytes::Cursor::peek(ref c) {
         Some('"') -> return parse_basic_string(mut c)
         Some('\'') -> return parse_literal_string(mut c)
         _ -> ()
     }
-    let start = Bytes::pos(ref c)
-    let part = Bytes::take_while_utf8(mut c, is_bare_key_byte)
-    if Bytes::pos(ref c) == start {
+    let start = Bytes::Cursor::position(ref c)
+    let part = take_while_utf8(mut c, is_bare_key_byte)
+    if Bytes::Cursor::position(ref c) == start {
         return Err("expected TOML key at byte {start}")
     }
     Ok(part)
@@ -232,10 +233,10 @@ mut fn parse_key_part(mut c: Bytes::Cursor) -> !<str, str> {
 mut fn parse_dotted_key(mut c: Bytes::Cursor) -> new !<[]str, str> {
     let mut parts: []str = []
     Array::push(mut parts, parse_key_part(mut c)?)
-    let max_steps = len(c.data) - Bytes::pos(ref c) + 1
+    let max_steps = len(c.data) - Bytes::Cursor::position(ref c) + 1
     recur in(0..max_steps) {
         skip_inline_ws(mut c)
-        if Bytes::eat_byte(mut c, '.') {
+        if Bytes::Cursor::consume_byte(mut c, '.') {
             Array::push(mut parts, parse_key_part(mut c)?)
             recur()
         }
@@ -245,17 +246,17 @@ mut fn parse_dotted_key(mut c: Bytes::Cursor) -> new !<[]str, str> {
     Ok(parts)
 }
 
-fn is_value_delim(b: int) -> bool {
+fn is_value_delim(b: U8) -> bool {
     b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == ',' || b == ']' || b == '}' || b == '#'
 }
 
 mut fn parse_scalar(mut c: Bytes::Cursor, pos: int) -> !<Value, str> {
-    match Bytes::peek(ref c) {
+    match Bytes::Cursor::peek(ref c) {
         Some('"') -> return Ok(Value::Str(parse_basic_string(mut c)?))
         Some('\'') -> return Ok(Value::Str(parse_literal_string(mut c)?))
         _ -> ()
     }
-    let raw = Bytes::take_while_utf8(mut c, \b -> !is_value_delim(b))
+    let raw = take_while_utf8(mut c, \b -> !is_value_delim(b))
     if raw == "true" {
         return Ok(Value::Bool(true))
     }
@@ -263,10 +264,10 @@ mut fn parse_scalar(mut c: Bytes::Cursor, pos: int) -> !<Value, str> {
         return Ok(Value::Bool(false))
     }
     let cleaned = String::replace(raw, "_", "")
-    if let Some(iv) = Numeric::parse_int(cleaned) {
+    if let Some(iv) = Int::parse(cleaned) {
         return Ok(Value::Int(iv))
     }
-    if let Some(fv) = Numeric::parse_float<f64>(cleaned) {
+    if let Some(fv) = Float::parse<f64>(cleaned) {
         return Ok(Value::Float(fv))
     }
     Err("invalid TOML value '{raw}' at byte {pos}")
@@ -274,7 +275,7 @@ mut fn parse_scalar(mut c: Bytes::Cursor, pos: int) -> !<Value, str> {
 
 mut fn parse_value(mut c: Bytes::Cursor) -> !<Value, str> {
     let mut ps = ParseState.{ mut frames: [], mut val_stack: [], mut key_stack: [] }
-    let max_steps = 2 * (len(c.data) - Bytes::pos(ref c)) + 4
+    let max_steps = 2 * (len(c.data) - Bytes::Cursor::position(ref c)) + 4
     recur in(0..max_steps), ParseStep::WantValue as state {
         let next = match state {
             ParseStep::WantValue -> step_want_value()?
@@ -297,12 +298,12 @@ where
 
     mut fn step_want_value() &up(mut c, mut ps) -> !<ParseStep, str> {
         skip_inline_ws(mut c)
-        let pos = Bytes::pos(ref c)
-        match Bytes::peek(ref c) {
+        let pos = Bytes::Cursor::position(ref c)
+        match Bytes::Cursor::peek(ref c) {
             Some('[') -> {
-                Bytes::advance(mut c)
+                Bytes::Cursor::advance(mut c)
                 skip_ws_and_comments(mut c)
-                if Bytes::eat_byte(mut c, ']') {
+                if Bytes::Cursor::consume_byte(mut c, ']') {
                     let empty: []Value = []
                     return Ok(ParseStep::AfterValue(Value::Array(empty)))
                 }
@@ -317,16 +318,18 @@ where
                 Ok(ParseStep::WantValue)
             }
             Some('{') -> {
-                Bytes::advance(mut c)
+                Bytes::Cursor::advance(mut c)
                 skip_inline_ws(mut c)
-                if Bytes::eat_byte(mut c, '}') {
+                if Bytes::Cursor::consume_byte(mut c, '}') {
                     let empty: [str: Value] = [:]
                     return Ok(ParseStep::AfterValue(Value::Table(empty)))
                 }
                 let key = parse_key_part(mut c)?
                 skip_inline_ws(mut c)
-                if !Bytes::eat_byte(mut c, '=') {
-                    return Err("expected '=' in TOML inline table at byte {Bytes::pos(ref c)}")
+                if !Bytes::Cursor::consume_byte(mut c, '=') {
+                    return Err(
+                        "expected '=' in TOML inline table at byte {Bytes::Cursor::position(ref c)}",
+                    )
                 }
                 let ks = len(ref ps.key_stack)
                 Array::push(mut ps.key_stack, key)
@@ -381,36 +384,38 @@ where
         Array::push(mut ps.val_stack, val)
         if !top.is_table {
             skip_ws_and_comments(mut c)
-            if Bytes::eat_byte(mut c, ',') {
+            if Bytes::Cursor::consume_byte(mut c, ',') {
                 skip_ws_and_comments(mut c)
-                if Bytes::eat_byte(mut c, ']') {
+                if Bytes::Cursor::consume_byte(mut c, ']') {
                     let _ = Array::pop(mut ps.frames)
                     return Ok(ParseStep::AfterValue(finish_array(top.val_start)))
                 }
                 return Ok(ParseStep::WantValue)
             }
-            if Bytes::eat_byte(mut c, ']') {
+            if Bytes::Cursor::consume_byte(mut c, ']') {
                 let _ = Array::pop(mut ps.frames)
                 return Ok(ParseStep::AfterValue(finish_array(top.val_start)))
             }
-            return Err("expected ',' or ']' in TOML array at byte {Bytes::pos(ref c)}")
+            return Err("expected ',' or ']' in TOML array at byte {Bytes::Cursor::position(ref c)}")
         }
         skip_inline_ws(mut c)
-        if Bytes::eat_byte(mut c, ',') {
+        if Bytes::Cursor::consume_byte(mut c, ',') {
             skip_inline_ws(mut c)
             let next_key = parse_key_part(mut c)?
             skip_inline_ws(mut c)
-            if !Bytes::eat_byte(mut c, '=') {
-                return Err("expected '=' in TOML inline table at byte {Bytes::pos(ref c)}")
+            if !Bytes::Cursor::consume_byte(mut c, '=') {
+                return Err(
+                    "expected '=' in TOML inline table at byte {Bytes::Cursor::position(ref c)}",
+                )
             }
             Array::push(mut ps.key_stack, next_key)
             return Ok(ParseStep::WantValue)
         }
-        if Bytes::eat_byte(mut c, '}') {
+        if Bytes::Cursor::consume_byte(mut c, '}') {
             let _ = Array::pop(mut ps.frames)
             return Ok(ParseStep::AfterValue(finish_table(top.val_start, top.key_start)))
         }
-        Err("expected ',' or '}}' in TOML inline table at byte {Bytes::pos(ref c)}")
+        Err("expected ',' or '}}' in TOML inline table at byte {Bytes::Cursor::position(ref c)}")
     }
 }
 
@@ -469,8 +474,8 @@ fn freeze_tables(
 }
 
 -- Parses TOML source text into a root `[str: Toml::Value]` table.
-pub fn parse(text: str) @gc -> !<[str: Value], str> {
-    let mut c = Bytes::cursor_str(text)
+pub fn parse(text: str) -> !<[str: Value], str> {
+    let mut c = Bytes::Cursor::create(String::encode_utf8(text))
     let (node_count, scalars, children, arr_elems) = {
         var node_count = 1
         let mut scalars: []ScalarEdge = []
@@ -479,11 +484,11 @@ pub fn parse(text: str) @gc -> !<[str: Value], str> {
         let max_steps = len(c.data) + 1
         recur in(0..max_steps), 0 as current_node {
             skip_ws_and_comments(mut c)
-            if !Bytes::is_eof(ref c) {
-                if Bytes::eat(mut c, bytes"[[") {
+            if !Bytes::Cursor::is_eof(ref c) {
+                if Bytes::Cursor::consume(mut c, bytes"[[") {
                     let header = parse_dotted_key(mut c)?
                     skip_inline_ws(mut c)
-                    if !Bytes::eat(mut c, bytes"]]") {
+                    if !Bytes::Cursor::consume(mut c, bytes"]]") {
                         return Err("expected ']]' closing TOML array-of-tables header")
                     }
                     skip_rest_of_line(mut c)?
@@ -502,10 +507,10 @@ pub fn parse(text: str) @gc -> !<[str: Value], str> {
                     }
                     recur(next_node)
                 }
-                if Bytes::eat_byte(mut c, '[') {
+                if Bytes::Cursor::consume_byte(mut c, '[') {
                     let header = parse_dotted_key(mut c)?
                     skip_inline_ws(mut c)
-                    if !Bytes::eat_byte(mut c, ']') {
+                    if !Bytes::Cursor::consume_byte(mut c, ']') {
                         return Err("expected ']' closing TOML table header")
                     }
                     skip_rest_of_line(mut c)?
@@ -514,8 +519,10 @@ pub fn parse(text: str) @gc -> !<[str: Value], str> {
                 }
                 let key_parts = parse_dotted_key(mut c)?
                 skip_inline_ws(mut c)
-                if !Bytes::eat_byte(mut c, '=') {
-                    return Err("expected '=' after TOML key at byte {Bytes::pos(ref c)}")
+                if !Bytes::Cursor::consume_byte(mut c, '=') {
+                    return Err(
+                        "expected '=' after TOML key at byte {Bytes::Cursor::position(ref c)}",
+                    )
                 }
                 let val = parse_value(mut c)?
                 skip_rest_of_line(mut c)?
@@ -563,57 +570,57 @@ pub fn parse(text: str) @gc -> !<[str: Value], str> {
     }
 }
 
--- Helper extracting a `str` field from a TOML table.
-pub ref fn get_str(ref tbl: [str: Value], key: str) @gc -> ?str {
+-- Extracts a `str` field from a TOML table.
+pub ref fn get_str(ref tbl: [str: Value], key: str) -> ?str {
     match tbl?[key] {
         Some(Value::Str(s)) -> Some(s)
         _ -> None
     }
 }
 
--- Helper extracting an `int` field from a TOML table.
-pub ref fn get_int(ref tbl: [str: Value], key: str) @gc -> ?int {
+-- Extracts an `int` field from a TOML table.
+pub ref fn get_int(ref tbl: [str: Value], key: str) -> ?int {
     match tbl?[key] {
         Some(Value::Int(n)) -> Some(n)
         _ -> None
     }
 }
 
--- Helper extracting an `f64` field from a TOML table (or promoting an `int`).
-pub ref fn get_float(ref tbl: [str: Value], key: str) @gc -> ?f64 {
+-- Extracts an `f64` field from a TOML table (or promotes an `int`).
+pub ref fn get_float(ref tbl: [str: Value], key: str) -> ?f64 {
     match tbl?[key] {
         Some(Value::Float(f)) -> Some(f)
-        Some(Value::Int(n)) -> Some(Numeric::to_float(n))
+        Some(Value::Int(n)) -> Some(Int::to_float<f64>(n))
         _ -> None
     }
 }
 
--- Helper extracting a `bool` field from a TOML table.
-pub ref fn get_bool(ref tbl: [str: Value], key: str) @gc -> ?bool {
+-- Extracts a `bool` field from a TOML table.
+pub ref fn get_bool(ref tbl: [str: Value], key: str) -> ?bool {
     match tbl?[key] {
         Some(Value::Bool(v)) -> Some(v)
         _ -> None
     }
 }
 
--- Helper extracting a raw `[]Value` array from a TOML table.
-pub ref fn get_array(ref tbl: [str: Value], key: str) @gc -> ?[]Value {
+-- Extracts a raw `[]Value` array from a TOML table.
+pub ref fn get_array(ref tbl: [str: Value], key: str) -> ?[]Value {
     match tbl?[key] {
         Some(Value::Array(items)) -> Some(items)
         _ -> None
     }
 }
 
--- Helper extracting a nested `[str: Value]` subtable from a TOML table.
-pub ref fn get_table(ref tbl: [str: Value], key: str) @gc -> ?[str: Value] {
+-- Extracts a nested `[str: Value]` subtable from a TOML table.
+pub ref fn get_table(ref tbl: [str: Value], key: str) -> ?[str: Value] {
     match tbl?[key] {
         Some(Value::Table(sub_t)) -> Some(sub_t)
         _ -> None
     }
 }
 
--- Helper extracting a `[]str` array from a TOML table.
-pub ref fn get_str_array(ref tbl: [str: Value], key: str) @gc -> new ?[]str {
+-- Extracts a `[]str` array from a TOML table.
+pub ref fn get_str_array(ref tbl: [str: Value], key: str) -> new ?[]str {
     match tbl?[key] {
         Some(Value::Array(items)) -> {
             let mut out: []str = []
@@ -629,8 +636,8 @@ pub ref fn get_str_array(ref tbl: [str: Value], key: str) @gc -> new ?[]str {
     }
 }
 
--- Helper extracting an array of TOML tables (`[[section]]`).
-pub ref fn get_table_array(ref tbl: [str: Value], key: str) @gc -> new ?[][str: Value] {
+-- Extracts an array of TOML tables (`[[section]]`).
+pub ref fn get_table_array(ref tbl: [str: Value], key: str) -> new ?[][str: Value] {
     match tbl?[key] {
         Some(Value::Array(items)) -> {
             let mut out: [][str: Value] = []

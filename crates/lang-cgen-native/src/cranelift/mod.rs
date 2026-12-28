@@ -996,7 +996,7 @@ struct MirToClifTranslator<'a, M> {
     fn_nounwind: Vec<bool>,
     fn_may_alloc: Vec<bool>,
     data_pool: HashMap<Box<[u8]>, DataId>,
-    rodata_ids: Vec<(DataId, usize)>,
+    rodata_ids: Vec<(DataId, usize, u32)>,
     static_ids: Vec<DataId>,
     emit_text: bool,
     use_core_rt: bool,
@@ -1105,7 +1105,10 @@ impl<'a, M: Module> MirToClifTranslator<'a, M> {
                     .map_err(diagnostic)?;
                 id
             };
-            compiler.rodata_ids.push((id, blob.bytes.len()));
+            let scalar_len = core::str::from_utf8(&blob.bytes).map_or(0u32, |s| {
+                u32::try_from(s.chars().count()).unwrap_or(u32::MAX)
+            });
+            compiler.rodata_ids.push((id, blob.bytes.len(), scalar_len));
         }
         for (idx, slot) in program.statics.iter().enumerate() {
             let is_owner = cgu_partition.is_none_or(|(_, cgu)| cgu == 0);

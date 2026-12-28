@@ -1,27 +1,18 @@
--- Standard Prelude module: top-level ambient facade for every Ril compilation unit.
--- Layer 5 of the standard library DAG.
+-- Ambient top-level facade automatically in scope for every Ril module.
 
 pub use std/array
 pub use std/bytes
-pub use std/ctl
-pub use std/ctl::Ctl
-pub use std/map
-pub use std/math
-pub use std/meta
-pub use std/numeric
-pub use std/options
-pub use std/prim::(
+pub use std/core::(
     All,
     And,
     AtLeast,
     AtLeastLen,
     AtMost,
     Between,
-    BetweenF,
-    Byte,
-    Err,
+    BetweenFloat,
+    Effect,
     Finite,
-    Float,
+    HasLen,
     I8,
     I16,
     I32,
@@ -37,28 +28,22 @@ pub use std/prim::(
     IsTag,
     Len,
     LenEq,
-    LenTarget,
     Nat,
     NonEmpty,
     NonNaN,
-    NonNegF,
+    NonNegativeFloat,
     NonZero,
-    NonZeroF,
-    None,
+    NonZeroFloat,
     Not,
-    Ok,
-    Option,
     Or,
     Orderable,
     Ordering,
+    Panic,
     PopResult,
     Positive,
-    PositiveF,
+    PositiveFloat,
     Pre,
-    Range,
-    Result,
     SameLen,
-    Some,
     U8,
     U16,
     U32,
@@ -70,18 +55,27 @@ pub use std/prim::(
     len,
     panic,
 )
-pub use std/results
+pub use std/ctl
+pub use std/ctl::Ctl
+pub use std/float
+pub use std/float::Float
+pub use std/int
+pub use std/map
+pub use std/math
+pub use std/meta
+pub use std/option
+pub use std/option::(None, Option, Some)
+pub use std/result
+pub use std/result::(Err, Ok, Result)
 pub use std/set
 pub use std/set::Set
 pub use std/string
 
--- Dual-phase deep copy of a clonable writable graph into an isolated `new T`,
--- preserving internal aliases and cycles. Rejects non-writable roots, callables, and graphs
--- containing `Ctl<...>` continuations or confined `derive` drafts.
+-- Deeply copies a writable graph into an isolated `new T`, preserving internal aliases and cycles.
 --
 -- ```ril
 -- let base = [1, 2, 3]
 -- let mut copy = clone(base)
--- Array::push(mut copy, 4) -- base remains [1, 2, 3]
+-- Array::push(mut copy, 4)
 -- ```
 pub ref fn clone<T |> Meta::Writable>(ref value: T) @gc -> new T

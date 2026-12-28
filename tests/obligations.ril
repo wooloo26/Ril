@@ -2,7 +2,7 @@
 -- @default_stage access
 
 -- @prelude
-use std/testing::assert
+use std/test::assert
 
 -- @case exact_io_asserted compile-pass
 use std/io
@@ -2209,7 +2209,7 @@ fn lerp(a: f64 |> Finite, b: f64 |> Finite, t: f64 |> UnitInterval) -> f64 {
 }
 
 fn safe_blend(a: f64, b: f64, t: f64) -> f64 {
-    if Math::is_finite(a) && Math::is_finite(b) && Math::is_finite(t) && t >= 0.0 && t <= 1.0 {
+    if Float::is_finite(a) && Float::is_finite(b) && Float::is_finite(t) && t >= 0.0 && t <= 1.0 {
         lerp(a, b, t)
     } else {
         0.0
@@ -3121,8 +3121,8 @@ fn pass_pos_map(m: [int: int |> Pos]) -> int { take_pos_map(m) }
 -- @case cross_file_named_guard_enforced_and_seeded compile-fail E0323 unit=lib
 -- @file pkg/defs.ril
 pub type Pos = \n: int -> n > 0
-pub type PosInt = int |> Pos
-pub fn use_pos(x: PosInt) -> int { 10 / x }
+pub type PosVal = int |> Pos
+pub fn use_pos(x: PosVal) -> int { 10 / x }
 -- @file pkg/main.ril
 use pkg/defs
 pub fn ok_call() -> int { Defs::use_pos(5) }
@@ -3381,7 +3381,7 @@ fn check_pos(x: int) -> bool |> ImpliesPos<x> {
     x > 0
 }
 
-fn take_byte(b |> Byte) -> int { b }
+fn take_byte(b |> U8) -> int { b }
 fn take_scalar(cp |> UnicodeScalar) -> int { cp }
 
 fn unwrap_some<T>(x: ?T) -> T
@@ -3567,7 +3567,7 @@ fn median_and_p95(xs: []int) -> int {
 use std/string
 
 fn shift_and_concat(a: str, b: str, x |> Between<0, 100>) -> Nat {
-    let c = String::concat(a, b)
+    let c = "{a}{b}"
     let half = x >> 1
     let dbl = half << 1
     let rem = x % 4
@@ -3597,12 +3597,10 @@ fn no_half_int(x |> Nat) -> Nat {
 
 -- @case stage2_f64_intervals_and_math_implies compile-pass
 use std/math
-use std/numeric
-
 fn bounded_f64(n |> Between<0, 100>) -> f64 |> Finite {
-    let f = Numeric::to_float<f64>(n)
+    let f = Int::to_float<f64>(n)
     let r = Math::sqrt(f)
-    Math::abs(r)
+    Float::abs(r)
 }
 
 -- @case stage2_f64_overflow_not_finite_rejected compile-fail E0323
@@ -3682,7 +3680,7 @@ fn sum_all(xs: []int) -> int {
     }
 }
 
-fn use_covariant(bs: []Byte, idxs: [](0..10)) -> int {
+fn use_covariant(bs: []U8, idxs: [](0..10)) -> int {
     sum_all(bs) + sum_all(idxs)
 }
 
@@ -3691,7 +3689,7 @@ mut fn push_neg(mut xs: []int) -> () {
     Array::push(mut xs, -5)
 }
 
-mut fn bad_mut_elem(mut bs: []Byte) -> () {
+mut fn bad_mut_elem(mut bs: []U8) -> () {
     push_neg(mut bs)
     --           ^ E0306
 }
@@ -3967,7 +3965,8 @@ fn decrement_to_negative_const() -> int {
 
 mut fn drain_fifo(mut q: []int) -> int {
     recur 0 as sum {
-        if let Some(v) = Array::pop_front(mut q) {
+        if len(ref q) > 0 {
+            let v = Array::remove(mut q, 0)
             recur(sum + v)
         } else {
             sum
@@ -4307,9 +4306,9 @@ fn bad() @no(diverge) -> never {
 fn bad(f: fn(int) -> int) @no(gc) -> int { f(1) }
 
 -- @case forbid_behavior_all_four_passes_on_bounded_u32 compile-pass
-use std/sys
+use std/bits
 fn add_wrap(a |> U32, b |> U32) @no(gc, panic, abort, diverge) -> int |> U32 {
-    Sys::Bits::wrapping_add_u32(a, b)
+    Bits::wrapping_add_u32(a, b)
 }
 fn main() -> () {
     let _ = add_wrap(1, 2)
@@ -4429,18 +4428,18 @@ fn main() @io -> () { run_no_io(loud) }
 use std/sys
 
 fn ok_nogc() @no(gc) -> U8 {
-    let Ok(mut b) = Sys::Buf::alloc<U8>(4, 7) else {
+    let Ok(mut b) = Sys::Buffer::alloc<U8>(4, 7) else {
         return 0
     }
-    defer Sys::Buf::free(b)
+    defer Sys::Buffer::free(b)
     b[0]
 }
 
 fn bad_noalloc() @no(alloc) -> U8 {
-    let Ok(mut b) = Sys::Buf::alloc<U8>(4, 7) else {
+    let Ok(mut b) = Sys::Buffer::alloc<U8>(4, 7) else {
         return 0
     }
-    defer Sys::Buf::free(b)
+    defer Sys::Buffer::free(b)
     b[0]
 }
 
@@ -4450,42 +4449,37 @@ fn bad(x: int) @no(alloc) -> str {
 }
 
 -- @case no_suspend_rejects_unhandled_ctl_e0628 compile-fail E0628
-use std/eff
 eff Yield { fn pause() @ctl -> () }
-fn bad() @Yield @no(Eff::Suspend) -> () {
+fn bad() @Yield @no(Effect::Suspend) -> () {
     Yield::pause()
 }
 
 -- @case no_suspend_allows_locally_handled_ctl_and_pure_math compile-pass
-use std/eff
 eff Yield { fn pause(v |> U32) @ctl -> U32 }
 fn helper() @Yield -> U32 { Yield::pause(41) }
-fn ok() @no(Eff::Suspend) -> U32 {
+fn ok() @no(Effect::Suspend) -> U32 {
     with @ctl Yield::pause = \v, k -> Ctl::resume(k, v)
     helper()
 }
 
 -- @case no_suspend_rejects_blocking_io_e0628 compile-fail E0628
-use std/eff
 use std/io
-fn bad() @io @no(Eff::Suspend) -> () {
+fn bad() @io @no(Effect::Suspend) -> () {
     with Io::host()
     Io::println("blocking")
 }
 
 -- @case no_unbounded_rejects_alloc_and_blocking_e0628 compile-fail E0628
-use std/eff
 use std/sys
-fn bad() @no(Eff::Unbounded) -> () {
-    let Ok(b) = Sys::Buf::alloc<U8>(4, 0) else {
+fn bad() @no(Effect::Unbounded) -> () {
+    let Ok(b) = Sys::Buffer::alloc<U8>(4, 0) else {
         return ()
     }
-    Sys::Buf::free(b)
+    Sys::Buffer::free(b)
 }
 
 -- @case no_unbounded_allows_stack_flat_dsp compile-pass
-use std/eff
-mut fn dsp_gain(mut buf: [4]f32, g: f32) @no(Eff::Unbounded) -> f32 {
+mut fn dsp_gain(mut buf: [4]f32, g: f32) @no(Effect::Unbounded) -> f32 {
     var acc: f32 = 0.0
     recur 0..4 as i {
         buf[i] = buf[i] * g
@@ -4496,8 +4490,7 @@ mut fn dsp_gain(mut buf: [4]f32, g: f32) @no(Eff::Unbounded) -> f32 {
 }
 
 -- @case no_managed_alias_forbids_gc_ctl_panic compile-pass
-use std/eff
-fn kernel(x |> U32) @no(Eff::Managed) -> U32 {
+fn kernel(x |> U32) @no(Effect::Managed) -> U32 {
     x
 }
 
@@ -4749,11 +4742,11 @@ fn bad() -> () {
 }
 
 -- @case sealed_sub_conc_yield_rejected_outside_std_e0308 compile-fail E0308
-use std/conc
+use std/task
 fn bad() -> () {
-    with @ctl Conc::Conc::yield_now = \k -> Ctl::resume(k)
+    with @ctl Task::Task::yield_now = \k -> Ctl::resume(k)
     --        ^ E0308
-    Conc::yield_now()
+    Task::yield_now()
 }
 
 -- @case zero_op_sealed_ctl_effect_forbids_defer_e0616 compile-fail E0616
@@ -4902,10 +4895,9 @@ fn bad() -> fn(fn() @Yield -> ()) @Yield -> () {
 }
 
 -- @case panic_recover_allows_direct_capability_effect_and_user_no_panic_wrapper compile-pass
-use std/panic
 eff Clock { fn now() -> int }
 -- lint: allow(explicit_forbid_implicit_behavior) -- user panic discharge wrapper
-fn try_run<T>(f: fn() @.. @no(ctl, io) &detach -> via T) @gc @no(panic) -> via(f) !<T, Panic::Error> {
+fn try_run<T>(f: fn() @.. @no(ctl, io) &detach -> via T) @gc @no(panic) -> via(f) !<T, Panic::Report> {
     Panic::recover(f)
 }
 -- lint: allow(explicit_forbid_implicit_behavior) -- verifies panic discharge propagation
@@ -4925,7 +4917,6 @@ fn caller() @Clock @gc @no(panic) -> int {
 }
 
 -- @case panic_recover_rejects_io_e0534 compile-fail E0534 stage=type
-use std/panic
 use std/io
 fn bad() @io -> () {
     let _ = Panic::recover(\-> {
@@ -4936,7 +4927,6 @@ fn bad() @io -> () {
 }
 
 -- @case panic_recover_rejects_stateful_outer_handler_e0523 compile-fail E0523
-use std/panic
 eff Tick { fn inc() -> int }
 fn bad() -> () {
     var n = 0
@@ -4946,9 +4936,8 @@ fn bad() -> () {
 }
 
 -- @case user_no_panic_wrapper_still_rejected_in_defer_e0628 compile-fail E0628
-use std/panic
 -- lint: allow(explicit_forbid_implicit_behavior) -- user panic discharge wrapper
-fn try_run<T>(f: fn() @.. @no(ctl, io) &detach -> T) @gc @no(panic) -> !<T, Panic::Error> {
+fn try_run<T>(f: fn() @.. @no(ctl, io) &detach -> T) @gc @no(panic) -> !<T, Panic::Report> {
     Panic::recover(f)
 }
 fn bad() -> () {

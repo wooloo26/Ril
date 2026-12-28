@@ -203,7 +203,7 @@ fn in_process_jit_reentrant_execution() -> Result<(), String> {
     let compiler = Compiler::incremental(CompileOptions::default());
     for n in [10, 20, 30] {
         let pkg = bin_package(&format!(
-            "use std/testing::assert\nfn main() -> () {{\n    let x = {n} + {n}\n    assert(x == {})\n}}\n",
+            "use std/test::assert\nfn main() -> () {{\n    let x = {n} + {n}\n    assert(x == {})\n}}\n",
             n * 2
         ));
         let status = compiler
@@ -234,7 +234,7 @@ fn ril_toml_manifest_dependency_resolution() -> Result<(), String> {
     .map_err(|e| e.to_string())?;
     fs::write(
         app_dir.join("src/main.ril"),
-        "use std/testing::assert\nuse mathlib/calc\nfn main() -> () {\n    assert(Calc::triple(14) == 42)\n}\n",
+        "use std/test::assert\nuse mathlib/calc\nfn main() -> () {\n    assert(Calc::triple(14) == 42)\n}\n",
     )
     .map_err(|e| e.to_string())?;
 
@@ -641,8 +641,8 @@ fn main() -> () {
 fn rili_triple_hash_separates_abi_and_eval_and_embeds_pub_resources() -> Result<(), String> {
     let mut lib_v1 = lib_package(
         r#"
-pub meta let GREETING = Meta::embed_str("assets/greeting.txt")
-meta let HIDDEN = Meta::embed_str("assets/private.txt")
+pub meta let GREETING = Meta::embed_text("assets/greeting.txt")
+meta let HIDDEN = Meta::embed_text("assets/private.txt")
 pub meta fn factor() -> int { 2 }
 pub fn runtime_api(x: int) -> int { x + len(HIDDEN) }
 "#,
@@ -687,8 +687,8 @@ pub fn runtime_api(x: int) -> int { x + len(HIDDEN) }
     // while keeping `abi_hash` identical (no false ABI break).
     let mut lib_v2 = lib_package(
         r#"
-pub meta let GREETING = Meta::embed_str("assets/greeting.txt")
-meta let HIDDEN = Meta::embed_str("assets/private.txt")
+pub meta let GREETING = Meta::embed_text("assets/greeting.txt")
+meta let HIDDEN = Meta::embed_text("assets/private.txt")
 pub meta fn factor() -> int { 3 }
 pub fn runtime_api(x: int) -> int { x + len(HIDDEN) }
 "#,
@@ -733,7 +733,7 @@ pub fn runtime_api(x: int) -> int { x + len(HIDDEN) }
     let bin = iface_v2.encode().map_err(|e| e.to_string())?;
     let mut consumer = bin_package(
         r#"
-use std/testing::assert
+use std/test::assert
 use dep/lib
 meta let TOTAL_LEN = Lib::factor() + len(Lib::GREETING)
 fn main() -> () {

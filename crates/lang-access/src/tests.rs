@@ -142,7 +142,7 @@ impl TestCollector<'_> {
                             continue;
                         };
                         match kind {
-                            "Test" => is_test = true,
+                            "Case" => is_test = true,
                             "Name" => {
                                 if let Some(s) = extract_str(value) {
                                     display_name = Some(s);
@@ -171,7 +171,7 @@ impl TestCollector<'_> {
                                 None => diagnostics.push(Diagnostic::error(
                                     Code::E0904,
                                     attr_span,
-                                    "Testing::timeout_ms must be a positive integer",
+                                    "Test::timeout_ms must be a positive integer",
                                 )),
                             },
                             _ => {}

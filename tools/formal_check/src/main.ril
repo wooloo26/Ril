@@ -1,11 +1,11 @@
 -- Pure-Ril Lean 4 formal verification and negative-audit runner for `formal/`.
 
-use std/cli
 use std/env
 use std/fs
 use std/io
 use std/os
 use std/process
+use cli/cli
 use pkg/audit
 
 fn main() @io -> () {
@@ -29,19 +29,19 @@ fn main() @io -> () {
         Io::println("Usage: formal_check [--formal-dir DIR]")
         return
     }
-    let cwd = Env::current_dir() |> Results::unwrap_or(".")
-    let formal_dir = Cli::get_opt(parsed, "formal-dir") ?? Audit::find_formal_dir(cwd)
+    let cwd = Env::current_dir() |> Result::value_or(".")
+    let formal_dir = Cli::option(parsed, "formal-dir") ?? Audit::find_formal_dir(cwd)
 
-    let td = match Fs::temp_dir("formal_check_") {
+    let td = match Fs::TempDir::create("formal_check_") {
         Ok(d) -> d
         Err(e) -> {
             Io::eprintln("formal_check: failed to create temp dir: {e}")
             Process::exit(2)
         }
     }
-    defer Fs::cleanup_temp_dir(td)
+    defer Fs::TempDir::cleanup(td)
 
-    match Audit::run_all(formal_dir, Fs::temp_dir_path(ref td)) {
+    match Audit::run_all(formal_dir, Fs::TempDir::path(ref td)) {
         Ok() -> ()
         Err(msg) -> {
             Io::eprintln("formal_check: {msg}")

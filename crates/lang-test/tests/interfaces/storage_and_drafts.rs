@@ -367,7 +367,7 @@ pub fn make() &env -> new fn() &up -> int {
         client.insert(
             client.entry.clone(),
             br#"
-use std/testing::assert
+use std/test::assert
 use library/clock as Provider
 fn run() -> () {
     var counter = 0
@@ -939,7 +939,7 @@ fn bad(f: fn() -> int) -> int { DetachIface::run_detach(f) }
             br#"
 use library/detach_iface
 use std/sys
-fn bad() @io -> !<(), Sys::AllocErr> {
+fn bad() @io -> !<(), Sys::AllocError> {
     let Ok(mut arena) = Sys::Arena::create(4096) else { Sys::exit(12) }
     defer Sys::Arena::free(arena)
     Sys::Arena::frame(mut arena, \ref _ -> {

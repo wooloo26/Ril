@@ -509,6 +509,14 @@ impl Program {
                     .or_default()
                     .push((span, id));
             }
+            if let crate::Resolution::TypeAndModule(_, sub_scope) = resolved
+                && let Some(&owner_id) = self.namespace_owner.get(&sub_scope)
+            {
+                self.resolutions_by_file
+                    .entry(span.file)
+                    .or_default()
+                    .push((span, owner_id));
+            }
         }
         for entries in self.resolutions_by_file.values_mut() {
             entries.sort_unstable_by_key(|(span, _)| (span.start, span.end));
@@ -672,6 +680,8 @@ impl Program {
                     let same_target = match (entry.target, prelude_entry.target) {
                         (Target::Def(a), Target::Def(b)) => a == b,
                         (Target::Module(a), Target::Module(b)) => a == b,
+                        (Target::Module(a), Target::TypeAndModule(_, mb)) => a == mb,
+                        (Target::Def(a), Target::TypeAndModule(db, _)) => a == db,
                         (Target::TypeAndModule(da, ma), Target::TypeAndModule(db, mb)) => {
                             da == db && ma == mb
                         }

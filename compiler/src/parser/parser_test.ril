@@ -1,7 +1,7 @@
 -- White-box unit tests for the self-hosted Ril v0.1.0 AST and recursive-descent parser.
 
 use std/string
-use std/testing
+use std/test
 use pkg/ast/arena
 use pkg/ast/ids::(Mode)
 use pkg/ast/nodes::(Expr, StmtKind, TypeDefinition, TypeNode)
@@ -18,7 +18,7 @@ fn make_src(id: int, path: str, text: str) -> Spans::SourceFile {
 
 fn parse_ok(id: int, text: str, kind: FileKind) -> Arena::Ast {
     let src = make_src(id, "pkg/test.ril", text)
-    let tokens = Testing::ok(Lexer::lex(src))
+    let tokens = Test::expect_ok(Lexer::lex(src))
     match Parser::parse(src, tokens, kind) {
         Ok(ast) -> ast
         Err(d) -> panic("parse failed: {d.message}")
@@ -27,8 +27,8 @@ fn parse_ok(id: int, text: str, kind: FileKind) -> Arena::Ast {
 
 fn parse_err_code(id: int, text: str, kind: FileKind) -> Code {
     let src = make_src(id, "pkg/err.ril", text)
-    let tokens = Testing::ok(Lexer::lex(src))
-    let diag = Testing::err(Parser::parse(src, tokens, kind))
+    let tokens = Test::expect_ok(Lexer::lex(src))
+    let diag = Test::expect_err(Parser::parse(src, tokens, kind))
     diag.code
 }
 
@@ -36,22 +36,22 @@ fn lines(parts: []str) -> str {
     String::join(parts, "\n")
 }
 
-meta(Testing::Test)
+meta(Test::Case)
 fn infer_file_kind_distinguishes_executable_from_module() -> () {
     let exe_src = make_src(1, "pkg/exe.ril", "fn main() -> () {{ () }}\n")
-    let exe_toks = Testing::ok(Lexer::lex(exe_src))
-    Testing::eq(Parser::infer_file_kind(exe_src, exe_toks), FileKind::Executable)
+    let exe_toks = Test::expect_ok(Lexer::lex(exe_src))
+    Test::assert_eq(Parser::infer_file_kind(exe_src, exe_toks), FileKind::Executable)
 
     let mod_src = make_src(2, "pkg/mod.ril", "pub fn helper() -> int {{ 1 }}\n")
-    let mod_toks = Testing::ok(Lexer::lex(mod_src))
-    Testing::eq(Parser::infer_file_kind(mod_src, mod_toks), FileKind::Module)
+    let mod_toks = Test::expect_ok(Lexer::lex(mod_src))
+    Test::assert_eq(Parser::infer_file_kind(mod_src, mod_toks), FileKind::Module)
 
     let priv_src = make_src(3, "pkg/priv.ril", "fn helper() -> int {{ 1 }}\n")
-    let priv_toks = Testing::ok(Lexer::lex(priv_src))
-    Testing::eq(Parser::infer_file_kind(priv_src, priv_toks), FileKind::Module)
+    let priv_toks = Test::expect_ok(Lexer::lex(priv_src))
+    Test::assert_eq(Parser::infer_file_kind(priv_src, priv_toks), FileKind::Module)
 }
 
-meta(Testing::Test)
+meta(Test::Case)
 fn parses_core_declarations_types_effects_and_submodules() -> () {
     let text = lines([
         "use std/array",
@@ -78,32 +78,32 @@ fn parses_core_declarations_types_effects_and_submodules() -> () {
     ])
     let ast = parse_ok(10, text, FileKind::Module)
     let items = Arena::items(ast)
-    Testing::assert(len(items) == 8)
+    Test::assert(len(items) == 8)
     let port_stmt = Arena::stmt(ast, items[1]).value
     let StmtKind::TypeDeclStmt(port_decl) = port_stmt.kind else {
-        Testing::fail("expected TypeDeclStmt for Port")
+        Test::fail("expected TypeDeclStmt for Port")
         return ()
     }
-    Testing::eq(port_decl.name.value, "Port")
+    Test::assert_eq(port_decl.name.value, "Port")
     let handle_stmt = Arena::stmt(ast, items[2]).value
     let StmtKind::TypeDeclStmt(handle_decl) = handle_stmt.kind else {
-        Testing::fail("expected TypeDeclStmt for Handle")
+        Test::fail("expected TypeDeclStmt for Handle")
         return ()
     }
-    Testing::assert(handle_decl.is_linear)
+    Test::assert(handle_decl.is_linear)
     let tree_stmt = Arena::stmt(ast, items[3]).value
     let StmtKind::TypeDeclStmt(tree_decl) = tree_stmt.kind else {
-        Testing::fail("expected TypeDeclStmt for Tree")
+        Test::fail("expected TypeDeclStmt for Tree")
         return ()
     }
     let TypeDefinition::Sum(variants) = tree_decl.definition else {
-        Testing::fail("expected Sum for Tree")
+        Test::fail("expected Sum for Tree")
         return ()
     }
-    Testing::eq(len(variants), 2)
+    Test::assert_eq(len(variants), 2)
 }
 
-meta(Testing::Test)
+meta(Test::Case)
 fn parses_expressions_control_flow_handlers_and_interpolation() -> () {
     let text = lines([
         "fn demo(xs: []int, opt: ?.{{ name: str }}) -> str {{",
@@ -122,12 +122,12 @@ fn parses_expressions_control_flow_handlers_and_interpolation() -> () {
     ])
     let ast = parse_ok(11, text, FileKind::Module)
     let counts = Arena::snapshot_len(ast)
-    Testing::assert(len(Arena::items(ast)) == 1)
-    Testing::assert(counts.exprs > 10)
-    Testing::assert(counts.statements >= 6)
+    Test::assert(len(Arena::items(ast)) == 1)
+    Test::assert(counts.exprs > 10)
+    Test::assert(counts.statements >= 6)
 }
 
-meta(Testing::Test)
+meta(Test::Case)
 fn parses_type_functions_refinements_and_sized_arrays() -> () {
     let text = lines([
         "pub type Pair = \\T -> (T, T)",
@@ -137,40 +137,40 @@ fn parses_type_functions_refinements_and_sized_arrays() -> () {
     ])
     let ast = parse_ok(12, text, FileKind::Module)
     let items = Arena::items(ast)
-    Testing::assert(len(items) == 3)
+    Test::assert(len(items) == 3)
     let pair_stmt = Arena::stmt(ast, items[0]).value
     let StmtKind::TypeDeclStmt(pair_decl) = pair_stmt.kind else {
-        Testing::fail("expected TypeDeclStmt for Pair")
+        Test::fail("expected TypeDeclStmt for Pair")
         return ()
     }
     let TypeDefinition::TypeFunction(params, body_id) = pair_decl.definition else {
-        Testing::fail("expected TypeFunction for Pair")
+        Test::fail("expected TypeFunction for Pair")
         return ()
     }
-    Testing::eq(len(params), 1)
+    Test::assert_eq(len(params), 1)
     let _ = Arena::expr(ast, body_id)
 }
 
-meta(Testing::Test)
+meta(Test::Case)
 fn parses_with_expression_desugaring_and_block_handlers() -> () {
     let text = lines([
         "fn f(mut h: .{{ op: fn(int) -> int }}, g: .{{ get: fn() -> int }}) -> int {{",
-        "    with Eff::op = \\x -> x + 1",
+        "    with Effect::op = \\x -> x + 1",
         "    with Ops = mut h",
         "    with Boxed<int> = ref g",
         "    with {{",
         "        Ops = .{{ op: \\x -> x }}",
-        "        @ctl Eff::ask = \\_, k -> Ctl::resume(k, 42)",
+        "        @ctl Effect::ask = \\_, k -> Ctl::resume(k, 42)",
         "    }}",
         "    1",
         "}}",
         "",
     ])
     let ast = parse_ok(13, text, FileKind::Module)
-    Testing::assert(len(Arena::items(ast)) == 1)
+    Test::assert(len(Arena::items(ast)) == 1)
 }
 
-meta(Testing::Test)
+meta(Test::Case)
 fn parse_with_recovery_collects_multiple_errors_and_continues() -> () {
     let text = lines([
         "fn bad1( -> int {{ 1 }}",
@@ -179,42 +179,45 @@ fn parse_with_recovery_collects_multiple_errors_and_continues() -> () {
         "",
     ])
     let src = make_src(14, "pkg/recover.ril", text)
-    let tokens = Testing::ok(Lexer::lex(src))
+    let tokens = Test::expect_ok(Lexer::lex(src))
     let out = Parser::parse_with_recovery(src, tokens, FileKind::Module)
-    Testing::assert(len(out.diagnostics) >= 2)
-    Testing::assert(len(Arena::items(out.ast)) >= 3)
+    Test::assert(len(out.diagnostics) >= 2)
+    Test::assert(len(Arena::items(out.ast)) >= 3)
 }
 
-meta(Testing::Test)
+meta(Test::Case)
 fn rejects_invalid_syntax_with_expected_diagnostic_codes() -> () {
-    Testing::eq(parse_err_code(20, "type Bad(3.14)\n", FileKind::Module), Code::E0318)
-    Testing::eq(parse_err_code(21, "type Bad(@io)\n", FileKind::Module), Code::E0330)
-    Testing::eq(parse_err_code(22, "type Bad(&up)\n", FileKind::Module), Code::E0331)
-    Testing::eq(
+    Test::assert_eq(parse_err_code(20, "type Bad(3.14)\n", FileKind::Module), Code::E0318)
+    Test::assert_eq(parse_err_code(21, "type Bad(@io)\n", FileKind::Module), Code::E0330)
+    Test::assert_eq(parse_err_code(22, "type Bad(&up)\n", FileKind::Module), Code::E0331)
+    Test::assert_eq(
         parse_err_code(23, "type Bad {{\n    A(int) @io\n}}\n", FileKind::Module),
         Code::E0332,
     )
-    Testing::eq(parse_err_code(24, "type F = \\T @io -> T\n", FileKind::Module), Code::E0335)
-    Testing::eq(parse_err_code(25, "type Bad(mut []int)\n", FileKind::Module), Code::E0356)
-    Testing::eq(parse_err_code(26, "type F = \\n -> int\n", FileKind::Module), Code::E0544)
-    Testing::eq(
+    Test::assert_eq(parse_err_code(24, "type F = \\T @io -> T\n", FileKind::Module), Code::E0335)
+    Test::assert_eq(parse_err_code(25, "type Bad(mut []int)\n", FileKind::Module), Code::E0356)
+    Test::assert_eq(parse_err_code(26, "type F = \\n -> int\n", FileKind::Module), Code::E0544)
+    Test::assert_eq(
         parse_err_code(27, "fn f() -> int {{ recur 0 as var i {{ i }} }}\n", FileKind::Module),
         Code::E0120,
     )
-    Testing::eq(parse_err_code(28, "type Bad()\n", FileKind::Module), Code::E0120)
-    Testing::eq(parse_err_code(29, "fn f() -> int {{ (1 + 2 }}\n", FileKind::Module), Code::E0123)
-    Testing::eq(parse_err_code(31, "fn f() -> int {{ (1 + 2\n", FileKind::Module), Code::E0122)
-    Testing::eq(
+    Test::assert_eq(parse_err_code(28, "type Bad()\n", FileKind::Module), Code::E0120)
+    Test::assert_eq(
+        parse_err_code(29, "fn f() -> int {{ (1 + 2 }}\n", FileKind::Module),
+        Code::E0123,
+    )
+    Test::assert_eq(parse_err_code(31, "fn f() -> int {{ (1 + 2\n", FileKind::Module), Code::E0122)
+    Test::assert_eq(
         parse_err_code(32, "fn f() -> int {{ recur @other {{ 1 }} }}\n", FileKind::Module),
         Code::E0120,
     )
-    Testing::eq(
+    Test::assert_eq(
         parse_err_code(33, "fn f() -> int {{ recur @diverge() }}\n", FileKind::Module),
         Code::E0120,
     )
 }
 
-meta(Testing::Test)
+meta(Test::Case)
 fn parses_recur_diverge_modifier() -> () {
     let ast = parse_ok(
         34,
@@ -222,32 +225,32 @@ fn parses_recur_diverge_modifier() -> () {
         FileKind::Module,
     )
     let items = Arena::items(ast)
-    Testing::assert(len(items) == 1)
+    Test::assert(len(items) == 1)
     let StmtKind::Function(fun) = Arena::stmt(ast, items[0]).value.kind else {
-        Testing::fail("expected Function")
+        Test::fail("expected Function")
         return ()
     }
     let Some(body_id) = fun.body else {
-        Testing::fail("expected function body")
+        Test::fail("expected function body")
         return ()
     }
     let Expr::Block(stmts, _) = Arena::expr(ast, body_id).value else {
-        Testing::fail("expected Block")
+        Test::fail("expected Block")
         return ()
     }
-    Testing::assert(len(stmts) == 1)
+    Test::assert(len(stmts) == 1)
     let StmtKind::ExprStmt(loop_id) = Arena::stmt(ast, stmts[0]).value.kind else {
-        Testing::fail("expected Expr stmt")
+        Test::fail("expected Expr stmt")
         return ()
     }
     let Expr::RecurLoop(is_meta, allow_diverge, ..) = Arena::expr(ast, loop_id).value else {
-        Testing::fail("expected RecurLoop")
+        Test::fail("expected RecurLoop")
         return ()
     }
-    Testing::assert(!is_meta && allow_diverge)
+    Test::assert(!is_meta && allow_diverge)
 }
 
-meta(Testing::Test)
+meta(Test::Case)
 fn parses_snippet_expressions_and_record_types() -> () {
     let ast = parse_ok(
         30,
@@ -255,44 +258,44 @@ fn parses_snippet_expressions_and_record_types() -> () {
         FileKind::Snippet,
     )
     let items = Arena::items(ast)
-    Testing::assert(len(items) == 1)
+    Test::assert(len(items) == 1)
     let st = Arena::stmt(ast, items[0]).value
     let StmtKind::Binding(let_s) = st.kind else {
-        Testing::fail("expected Binding")
+        Test::fail("expected Binding")
         return ()
     }
     let Some(ty_id) = let_s.ty else {
-        Testing::fail("expected type annotation on let")
+        Test::fail("expected type annotation on let")
         return ()
     }
     let TypeNode::Record(fields, _) = Arena::ty(ast, ty_id).value else {
-        Testing::fail("expected Record type")
+        Test::fail("expected Record type")
         return ()
     }
-    Testing::eq(len(fields), 2)
+    Test::assert_eq(len(fields), 2)
     let Some(val_id) = let_s.value else {
-        Testing::fail("expected initializer value on let")
+        Test::fail("expected initializer value on let")
         return ()
     }
     let Expr::Record(_, expr_fields, _) = Arena::expr(ast, val_id).value else {
-        Testing::fail("expected Record")
+        Test::fail("expected Record")
         return ()
     }
-    Testing::eq(len(expr_fields), 2)
+    Test::assert_eq(len(expr_fields), 2)
 }
 
-meta(Testing::Test)
+meta(Test::Case)
 fn parses_three_derive_forms_and_rejects_invalid_forms() -> () {
     let ast = parse_ok(
         31,
         "fn f(user: User, state: State) -> User {{\n    let a = derive user {{ user.x = 1 }}\n    let b = derive(state.user, u) {{ u.x = 2 }}\n    state.user |> derive(u) {{ u.x = 3 }}\n}}\n",
         FileKind::Module,
     )
-    Testing::eq(len(Arena::items(ast)), 1)
-    Testing::eq(parse_err_code(32, "type(sub) Box\n", FileKind::Module), Code::E0120)
+    Test::assert_eq(len(Arena::items(ast)), 1)
+    Test::assert_eq(parse_err_code(32, "type(sub) Box\n", FileKind::Module), Code::E0120)
     let ok_iface = parse_ok(33, "pub type(sub) Box\n", FileKind::Interface)
-    Testing::eq(len(Arena::items(ok_iface)), 1)
-    Testing::eq(
+    Test::assert_eq(len(Arena::items(ok_iface)), 1)
+    Test::assert_eq(
         parse_err_code(
             34,
             "fn f(s: S) -> S {{ derive s.user {{ s.x = 1 }} }}\n",
@@ -300,7 +303,7 @@ fn parses_three_derive_forms_and_rejects_invalid_forms() -> () {
         ),
         Code::E0120,
     )
-    Testing::eq(
+    Test::assert_eq(
         parse_err_code(
             35,
             "fn f(u: U) -> U {{ u |> derive u {{ u.x = 1 }} }}\n",
@@ -310,17 +313,17 @@ fn parses_three_derive_forms_and_rejects_invalid_forms() -> () {
     )
 }
 
-meta(Testing::Test)
+meta(Test::Case)
 fn parses_positional_rest_and_leading_pipe_or_patterns() -> () {
     let ast = parse_ok(
         36,
         "type Method =\n    | \"GET\"\n    | \"POST\"\nfn f(e: E, t: (int, int, int)) -> bool {{\n    let (a, .., z) = t\n    let (..) = t\n    match e {{\n        | E::Block(..)\n        | E::Derive(.., None)\n        | E::Wrap::(.., 0) -> a == z\n        _ -> false\n    }}\n}}\n",
         FileKind::Module,
     )
-    Testing::eq(len(Arena::items(ast)), 2)
+    Test::assert_eq(len(Arena::items(ast)), 2)
 }
 
-meta(Testing::Test)
+meta(Test::Case)
 fn parses_separators_recovery_and_mapped_storage() -> () {
     let text = lines([
         ";;;",
@@ -341,10 +344,10 @@ fn parses_separators_recovery_and_mapped_storage() -> () {
         "",
     ])
     let ast = parse_ok(37, text, FileKind::Module)
-    Testing::eq(len(Arena::items(ast)), 6)
+    Test::assert_eq(len(Arena::items(ast)), 6)
 }
 
-meta(Testing::Test)
+meta(Test::Case)
 fn parses_record_callable_fields_and_rejects_method_syntax() -> () {
     let valid_src = lines([
         "type Handle = .{{",
@@ -357,43 +360,43 @@ fn parses_record_callable_fields_and_rejects_method_syntax() -> () {
     ])
     let ast = parse_ok(38, valid_src, FileKind::Module)
     let items = Arena::items(ast)
-    Testing::assert(len(items) == 1)
+    Test::assert(len(items) == 1)
     let StmtKind::TypeDeclStmt(td) = Arena::stmt(ast, items[0]).value.kind else {
-        Testing::fail("expected TypeDeclStmt")
+        Test::fail("expected TypeDeclStmt")
         return ()
     }
     let TypeDefinition::Data(ty_id) = td.definition else {
-        Testing::fail("expected Data type definition")
+        Test::fail("expected Data type definition")
         return ()
     }
     let TypeNode::Record(fields, _) = Arena::ty(ast, ty_id).value else {
-        Testing::fail("expected Record type")
+        Test::fail("expected Record type")
         return ()
     }
-    Testing::assert(len(fields) == 4)
-    Testing::eq(fields[0].storage.mode, Mode::Plain)
-    Testing::eq(fields[1].storage.mode, Mode::Ref)
-    Testing::eq(fields[2].storage.mode, Mode::Shared)
-    Testing::eq(fields[3].storage.variable, true)
-    Testing::eq(fields[3].storage.mode, Mode::Mut)
+    Test::assert(len(fields) == 4)
+    Test::assert_eq(fields[0].storage.mode, Mode::Plain)
+    Test::assert_eq(fields[1].storage.mode, Mode::Ref)
+    Test::assert_eq(fields[2].storage.mode, Mode::Shared)
+    Test::assert_eq(fields[3].storage.variable, true)
+    Test::assert_eq(fields[3].storage.mode, Mode::Mut)
 
-    Testing::eq(
+    Test::assert_eq(
         parse_err_code(39, "type B = .{{ ref fn read() -> int }}\n", FileKind::Module),
         Code::E0113,
     )
-    Testing::eq(
+    Test::assert_eq(
         parse_err_code(40, "type B = .{{ fn f() -> () }}\n", FileKind::Module),
         Code::E0113,
     )
-    Testing::eq(
+    Test::assert_eq(
         parse_err_code(41, "type sub Bad(int)\n", FileKind::Module),
         Code::E0120,
     )
-    Testing::eq(
+    Test::assert_eq(
         parse_err_code(42, "eff pkg Bad\n", FileKind::Module),
         Code::E0120,
     )
-    Testing::eq(
+    Test::assert_eq(
         parse_err_code(44, "type B = fn() &capture -> ()\n", FileKind::Module),
         Code::E0120,
     )
@@ -401,7 +404,7 @@ fn parses_record_callable_fields_and_rejects_method_syntax() -> () {
     let _ = parse_ok(46, "type C = fn() &up(^mut) -> ()\n", FileKind::Module)
 }
 
-meta(Testing::Test)
+meta(Test::Case)
 fn parses_bare_where_and_refinement_predicates_and_rejects_compound_range_lhs() -> () {
     let valid_src = lines([
         "type Box<T> = .{{ v: T }}",
@@ -427,9 +430,9 @@ fn parses_bare_where_and_refinement_predicates_and_rejects_compound_range_lhs() 
         "",
     ])
     let ast = parse_ok(45, valid_src, FileKind::Module)
-    Testing::eq(len(Arena::items(ast)), 4)
+    Test::assert_eq(len(Arena::items(ast)), 4)
 
-    Testing::eq(
+    Test::assert_eq(
         parse_err_code(
             46,
             "fn bad(a: int, n: int, x: int |> a + 1..n) -> int {{ x }}\n",
@@ -439,7 +442,7 @@ fn parses_bare_where_and_refinement_predicates_and_rejects_compound_range_lhs() 
     )
 }
 
-meta(Testing::Test)
+meta(Test::Case)
 fn parses_at_ctl_and_contextual_ctl_identifier_and_rejects_invalid_forms() -> () {
     let valid_src = lines([
         "eff E {{",
@@ -458,21 +461,21 @@ fn parses_at_ctl_and_contextual_ctl_identifier_and_rejects_invalid_forms() -> ()
         "",
     ])
     let ast = parse_ok(47, valid_src, FileKind::Module)
-    Testing::eq(len(Arena::items(ast)), 2)
+    Test::assert_eq(len(Arena::items(ast)), 2)
 
-    Testing::eq(
+    Test::assert_eq(
         parse_err_code(48, "eff E {{ fn op() @ctl @ctl -> () }}\n", FileKind::Module),
         Code::E0120,
     )
-    Testing::eq(
+    Test::assert_eq(
         parse_err_code(49, "eff E {{ ctl op() -> () }}\n", FileKind::Module),
         Code::E0120,
     )
-    Testing::eq(
+    Test::assert_eq(
         parse_err_code(50, "fn f() -> () {{ with @foo E::op = \\-> (); () }}\n", FileKind::Module),
         Code::E0120,
     )
-    Testing::eq(
+    Test::assert_eq(
         parse_err_code(
             51,
             "fn f() -> () {{ with {{ @foo E::op = \\-> () }}; () }}\n",
@@ -480,7 +483,7 @@ fn parses_at_ctl_and_contextual_ctl_identifier_and_rejects_invalid_forms() -> ()
         ),
         Code::E0120,
     )
-    Testing::eq(
+    Test::assert_eq(
         parse_err_code(
             52,
             "fn f() -> () {{ with ctl E::op = \\k -> Ctl::resume(k); () }}\n",
@@ -490,7 +493,7 @@ fn parses_at_ctl_and_contextual_ctl_identifier_and_rejects_invalid_forms() -> ()
     )
 }
 
-meta(Testing::Test)
+meta(Test::Case)
 fn parses_linear_fn_types_and_generic_args() -> () {
     let src = lines([
         "type Once = linear fn(int) &up(mut) -> int",
@@ -501,10 +504,10 @@ fn parses_linear_fn_types_and_generic_args() -> () {
         "",
     ])
     let ast = parse_ok(53, src, FileKind::Module)
-    Testing::eq(len(Arena::items(ast)), 2)
+    Test::assert_eq(len(Arena::items(ast)), 2)
 }
 
-meta(Testing::Test)
+meta(Test::Case)
 fn parses_data_first_in_gen_and_merged_recur_in() -> () {
     let src = lines([
         "fn demo(xs: []int, ys: []int) -> int {{",
@@ -530,8 +533,8 @@ fn parses_data_first_in_gen_and_merged_recur_in() -> () {
         "",
     ])
     let ast = parse_ok(54, src, FileKind::Module)
-    Testing::eq(len(Arena::items(ast)), 1)
-    Testing::eq(
+    Test::assert_eq(len(Arena::items(ast)), 1)
+    Test::assert_eq(
         parse_err_code(
             55,
             "fn f() -> () {{ recur @diverge in(0..3) as i {{ () }} }}\n",
@@ -539,7 +542,7 @@ fn parses_data_first_in_gen_and_merged_recur_in() -> () {
         ),
         Code::E0120,
     )
-    Testing::eq(
+    Test::assert_eq(
         parse_err_code(
             56,
             "fn f(xs: []int) -> () {{ recur in(xs) as mut x {{ () }} }}\n",
@@ -549,7 +552,7 @@ fn parses_data_first_in_gen_and_merged_recur_in() -> () {
     )
 }
 
-meta(Testing::Test)
+meta(Test::Case)
 fn parses_meta_recur_in_blocks_and_match() -> () {
     let src = lines([
         "fn demo<T>(v: T) -> str {{",
@@ -569,12 +572,12 @@ fn parses_meta_recur_in_blocks_and_match() -> () {
         "",
     ])
     let ast = parse_ok(57, src, FileKind::Module)
-    Testing::eq(len(Arena::items(ast)), 1)
-    Testing::eq(
+    Test::assert_eq(len(Arena::items(ast)), 1)
+    Test::assert_eq(
         parse_err_code(58, "fn f() -> () {{ meta recur 0 as i {{ () }} }}\n", FileKind::Module),
         Code::E0120,
     )
-    Testing::eq(
+    Test::assert_eq(
         parse_err_code(
             59,
             "fn f() -> () {{ meta recur in(0..2) as i {{ () }} else {{ () }} }}\n",
@@ -584,7 +587,7 @@ fn parses_meta_recur_in_blocks_and_match() -> () {
     )
 }
 
-meta(Testing::Test)
+meta(Test::Case)
 fn parses_open_rows_and_rejects_bare_or_redundant_syntax() -> () {
     let valid_src = lines([
         "fn a(f: fn(int) @.. -> int) -> int {{ f(1) }}",
@@ -595,22 +598,22 @@ fn parses_open_rows_and_rejects_bare_or_redundant_syntax() -> () {
         "",
     ])
     let ast = parse_ok(60, valid_src, FileKind::Module)
-    Testing::eq(len(Arena::items(ast)), 5)
-    Testing::eq(
+    Test::assert_eq(len(Arena::items(ast)), 5)
+    Test::assert_eq(
         parse_err_code(61, "fn bad(f: fn() @ -> ()) -> () {{ f() }}\n", FileKind::Module),
         Code::E0120,
     )
-    Testing::eq(
+    Test::assert_eq(
         parse_err_code(62, "fn bad(f: fn() & -> ()) -> () {{ f() }}\n", FileKind::Module),
         Code::E0120,
     )
-    Testing::eq(
+    Test::assert_eq(
         parse_err_code(63, "fn bad(f: fn() @&.. -> ()) -> () {{ f() }}\n", FileKind::Module),
         Code::E0120,
     )
 }
 
-meta(Testing::Test)
+meta(Test::Case)
 fn parses_with_fn_declarations_with_clause_and_with_calls() -> () {
     let valid_src = lines([
         "pub eff Out {{ fn write(s: str) -> () }}",
@@ -632,28 +635,28 @@ fn parses_with_fn_declarations_with_clause_and_with_calls() -> () {
     ])
     let ast = parse_ok(64, valid_src, FileKind::Module)
     let items = Arena::items(ast)
-    Testing::eq(len(items), 5)
+    Test::assert_eq(len(items), 5)
     let Some(host_id) = items?[2] else {
-        Testing::fail("expected item 2")
+        Test::fail("expected item 2")
         return ()
     }
     let StmtKind::Function(host_fn) = Arena::stmt(ast, host_id).value.kind else {
-        Testing::fail("expected Function for host")
+        Test::fail("expected Function for host")
         return ()
     }
-    Testing::eq(host_fn.is_with, true)
-    Testing::eq(len(host_fn.signature.obligations.with_effects), 1)
-    Testing::eq(
+    Test::assert_eq(host_fn.is_with, true)
+    Test::assert_eq(len(host_fn.signature.obligations.with_effects), 1)
+    Test::assert_eq(
         parse_err_code(65, "fn bad() -> () {{ with Io::host }}\n", FileKind::Module),
         Code::E0120,
     )
-    Testing::eq(
+    Test::assert_eq(
         parse_err_code(66, "with fn bad() @with() -> () {{}}\n", FileKind::Module),
         Code::E0120,
     )
 }
 
-meta(Testing::Test)
+meta(Test::Case)
 fn parses_omitted_as_wildcard_in_generators() -> () {
     let src = lines([
         "fn demo(n: int) -> () {{",
@@ -668,5 +671,5 @@ fn parses_omitted_as_wildcard_in_generators() -> () {
         "",
     ])
     let ast = parse_ok(67, src, FileKind::Module)
-    Testing::eq(len(Arena::items(ast)), 1)
+    Test::assert_eq(len(Arena::items(ast)), 1)
 }

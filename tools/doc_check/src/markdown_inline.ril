@@ -5,6 +5,10 @@ pub type Link(.{
     line: int,
 })
 
+pub fn slice_utf8(data: bytes, lo: int, hi: int) -> str {
+    String::decode_utf8(data?[lo..hi] ?? bytes"") ?? ""
+}
+
 fn find_byte(data: bytes, start: int, target: int) -> int {
     let n = len(data)
     recur start..n as cur..hi {
@@ -27,13 +31,13 @@ pub fn count_byte_run(data: bytes, start: int, target: int) -> (int, int) {
     }
 }
 
-mut fn push_stripped_range(data: bytes, lo: int, hi: int, mut b: String::Builder) -> () {
+mut fn push_stripped_range(data: bytes, lo: int, hi: int, mut b: Bytes::Builder) -> () {
     let n = len(data)
     recur in(lo..hi) as p {
         if in(p, 0..n) {
             let lc = data[p]
             if lc != '`' && lc != '*' {
-                String::push(mut b, Bytes::slice_utf8(data, p, p + 1))
+                Bytes::Builder::push_byte(mut b, lc)
             }
         }
     }
@@ -43,7 +47,7 @@ mut fn push_stripped_range(data: bytes, lo: int, hi: int, mut b: String::Builder
 pub fn strip_heading_inline(text: str) -> str {
     let data = String::encode_utf8(text)
     let n = len(data)
-    let mut b = String::builder()
+    let mut b = Bytes::Builder::create()
     recur 0..n as i {
         let c = data[i]
         if c == '`' || c == '*' {
@@ -60,10 +64,10 @@ pub fn strip_heading_inline(text: str) -> str {
                 }
             }
         }
-        String::push(mut b, Bytes::slice_utf8(data, i, i + 1))
+        Bytes::Builder::push_byte(mut b, c)
         recur(i + 1)
     } else {
-        String::finish(ref b)
+        String::decode_utf8(Bytes::Builder::finish(ref b)) ?? ""
     }
 }
 
@@ -72,17 +76,17 @@ pub mut fn heading_anchor(raw_heading: str, mut used: Set<str>) -> str {
     let plain = String::to_ascii_lower(strip_heading_inline(raw_heading))
     let data = String::encode_utf8(plain)
     let n = len(data)
-    let mut b = String::builder()
+    let mut b = Bytes::Builder::create()
     recur in(0..n) as i {
         let c = data[i]
         match {
-            c == ' ' -> String::push(mut b, "-")
+            c == ' ' -> Bytes::Builder::push_byte(mut b, '-')
             in(c, 'a'..='z') || in(c, '0'..='9') || c == '-' || c == '_' ||
-                c >= 128 -> String::push(mut b, Bytes::slice_utf8(data, i, i + 1))
+                c >= 128 -> Bytes::Builder::push_byte(mut b, c)
             _ -> ()
         }
     }
-    let base = String::finish(ref b)
+    let base = String::decode_utf8(Bytes::Builder::finish(ref b)) ?? ""
     let limit = len(ref used) + 1
     let anchor = recur 0..=limit as suffix, base as cand {
         if in(cand, ref used) {
@@ -110,7 +114,7 @@ pub mut fn scan_html_anchors(line: str, mut anchors: Set<str>) -> () {
             let start = i + 4
             let end = find_byte(data, start, '"')
             if in(end, start..n) {
-                Set::insert(mut anchors, Bytes::slice_utf8(data, start, end))
+                Set::insert(mut anchors, slice_utf8(data, start, end))
                 recur((end + 1)..end_n)
             }
         }
@@ -120,7 +124,7 @@ pub mut fn scan_html_anchors(line: str, mut anchors: Set<str>) -> () {
             let start = i + 6
             let end = find_byte(data, start, '"')
             if in(end, start..n) {
-                Set::insert(mut anchors, Bytes::slice_utf8(data, start, end))
+                Set::insert(mut anchors, slice_utf8(data, start, end))
                 recur((end + 1)..end_n)
             }
         }
@@ -168,7 +172,7 @@ fn scan_link_target(data: bytes, start_pos: int) -> (int, str) {
             _ -> recur(end + 1, depth)
         }
     }
-    let raw_target = Bytes::slice_utf8(data, start, end)
+    let raw_target = slice_utf8(data, start, end)
     let target = match raw_target {
         str["<", ..inner, ">"] -> inner
         _ -> raw_target
@@ -209,35 +213,35 @@ pub mut fn scan_links(line: str, line_no: int, mut links: []Link) -> () {
 pub fn percent_decode(s: str) -> str {
     let data = String::encode_utf8(s)
     let n = len(data)
-    let mut b = String::builder()
+    let mut b = Bytes::Builder::create()
     recur 0..n as i..end_n {
         if i < end_n {
             if data[i] == '%' && i + 2 < end_n {
-                let hex = Bytes::slice_utf8(data, i + 1, i + 3)
-                if let Some(code) = Numeric::parse_int_radix(hex, 16) &&
+                let hex = slice_utf8(data, i + 1, i + 3)
+                if let Some(code) = Int::parse(hex, 16) &&
                     let Some(ch) = String::from_scalar(code) {
-                    String::push(mut b, ch)
+                    Bytes::Builder::push(mut b, String::encode_utf8(ch))
                     recur((i + 3)..end_n)
                 }
             }
-            String::push(mut b, Bytes::slice_utf8(data, i, i + 1))
+            Bytes::Builder::push_byte(mut b, data[i])
             recur((i + 1)..end_n)
         }
     }
-    String::finish(ref b)
+    String::decode_utf8(Bytes::Builder::finish(ref b)) ?? ""
 }
 
 pub fn has_url_scheme(target: str) -> bool {
     let data = String::encode_utf8(target)
     let n = len(data)
-    if n == 0 || !String::is_ascii_alpha(data[0]) {
+    if n == 0 || !String::is_ascii_alphabetic(data[0]) {
         return false
     }
     recur in(1..n) as i {
         let c = data[i]
         match {
             c == ':' -> true
-            !String::is_ascii_alnum(c) && c != '+' && c != '-' && c != '.' -> false
+            !String::is_ascii_alphanumeric(c) && c != '+' && c != '-' && c != '.' -> false
             _ -> recur()
         }
     } else {

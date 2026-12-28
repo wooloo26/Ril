@@ -51,7 +51,7 @@ fn collect_sorted_ril_files(via paths: []str) @Fs::Read @Io::Console -> new !<[]
     Ok(files)
 }
 
-fn read_source_simple(file_path: str) @Fs::Read @Io::Console -> !<Spans::SourceFile, int> {
+fn read_source_simple(file_path: str) @Fs::Read @Io::Output -> !<Spans::SourceFile, int> {
     let Ok(raw) = Fs::read_bytes(file_path) else {
         Io::eprintln("error: failed to read {file_path}")
         return Err(2)
@@ -66,7 +66,7 @@ fn read_source_simple(file_path: str) @Fs::Read @Io::Console -> !<Spans::SourceF
     }
 }
 
-fn cmd_lex(file_path: str) @Fs::Read @Io::Console -> int {
+fn cmd_lex(file_path: str) @Fs::Read @Io::Output -> int {
     let src = match read_source_simple(file_path) {
         Ok(s) -> s
         Err(code) -> return code
@@ -84,7 +84,7 @@ fn cmd_lex(file_path: str) @Fs::Read @Io::Console -> int {
     if len(out.diagnostics) > 0 { 1 } else { 0 }
 }
 
-fn cmd_cst_check(paths: []str) @Fs::Read @Io::Console -> int {
+fn cmd_cst_check(paths: []str) @Fs::Read @Io::Output -> int {
     let files = match collect_sorted_ril_files(paths) {
         Ok(fs) -> fs
         Err(code) -> return code
@@ -130,7 +130,7 @@ fn cmd_cst_check(paths: []str) @Fs::Read @Io::Console -> int {
     if failed > 0 { 1 } else { 0 }
 }
 
-fn cmd_parse(file_path: str) @Fs::Read @Io::Console -> int {
+fn cmd_parse(file_path: str) @Fs::Read @Io::Output -> int {
     let src = match read_source_simple(file_path) {
         Ok(s) -> s
         Err(code) -> return code
@@ -166,7 +166,7 @@ fn cmd_parse(file_path: str) @Fs::Read @Io::Console -> int {
     }
 }
 
-fn cmd_parse_check(paths: []str) @Fs::Read @Io::Console -> int {
+fn cmd_parse_check(paths: []str) @Fs::Read @Io::Output -> int {
     let files = match collect_sorted_ril_files(paths) {
         Ok(fs) -> fs
         Err(code) -> return code
@@ -184,7 +184,7 @@ fn cmd_parse_check(paths: []str) @Fs::Read @Io::Console -> int {
     if failed > 0 { 1 } else { 0 }
 }
 
-fn check_single_parse_file(f: str) @Fs::Read @Io::Console -> bool {
+fn check_single_parse_file(f: str) @Fs::Read @Io::Output -> bool {
     let raw = match Fs::read_bytes(f) {
         Ok(b) -> b
         Err(msg) -> {
@@ -242,7 +242,7 @@ fn format_source_by_kind(
     src: Spans::SourceFile,
     kind_name: str,
     diag_exit: int,
-) @Io::Console -> !<str, int> {
+) @Io::Output -> !<str, int> {
     let formatted = if kind_name == "auto" {
         Fmt::format_source_auto(src)
     } else {
@@ -307,7 +307,7 @@ fn format_single_file(
     kind_name: str,
     check_only: bool,
     show_diff: bool,
-) @Fs::Read @Fs::Write @Io::Console -> int {
+) @Fs::Read @Fs::Write @Io::Output -> int {
     let raw = match Fs::read_bytes(f) {
         Ok(b) -> b
         Err(msg) -> {
@@ -364,7 +364,7 @@ fn find_byte(raw: bytes, start: int, target: int) -> int {
     }
 }
 
-fn format_batch_item(kind_name: str, label: str, slice: bytes) @Io::Console -> () {
+fn format_batch_item(kind_name: str, label: str, slice: bytes) @Io::Output -> () {
     let id = Spans::file_id_from_path(label)
     let src = match Spans::from_bytes(id, label, slice) {
         Ok(s) -> s
@@ -425,7 +425,7 @@ fn cmd_fmt_worker() @Io::Console -> int {
         }
         let kind_name = parts[0]
         let label = parts[1]
-        let Some(byte_len) = Numeric::parse_int(parts[2]) else {
+        let Some(byte_len) = Int::parse(parts[2]) else {
             Io::eprintln("error: invalid worker length: {header}")
             return 2
         }
@@ -460,7 +460,7 @@ fn cmd_fmt_stdin_batch() @Io::Console -> int {
             Io::eprintln("error: malformed batch header")
             return 2
         }
-        let header = Bytes::slice_utf8(raw, pos, nl)
+        let header = String::decode_utf8(raw[pos..nl]) ?? ""
         let parts = String::split(header, "\t")
         if len(parts) < 3 {
             Io::eprintln("error: malformed batch header: {header}")
@@ -468,7 +468,7 @@ fn cmd_fmt_stdin_batch() @Io::Console -> int {
         }
         let kind_name = parts[0]
         let label = parts[1]
-        let Some(byte_len) = Numeric::parse_int(parts[2]) else {
+        let Some(byte_len) = Int::parse(parts[2]) else {
             Io::eprintln("error: invalid batch length: {header}")
             return 2
         }
@@ -555,7 +555,7 @@ fn cmd_fmt(rest: []str) @Fs::Read @Fs::Write @Io::Console -> int {
     }
 }
 
-fn parity_check_item(kind_name: str, label: str, slice: bytes) @Io::Console -> () {
+fn parity_check_item(kind_name: str, label: str, slice: bytes) @Io::Output -> () {
     let id = Spans::file_id_from_path(label)
     let src = match Spans::from_bytes(id, label, slice) {
         Ok(s) -> s
@@ -611,7 +611,7 @@ fn cmd_parity_check() @Io::Console -> int {
             Io::eprintln("error: malformed parity header")
             return 2
         }
-        let header = Bytes::slice_utf8(raw, pos, nl)
+        let header = String::decode_utf8(raw[pos..nl]) ?? ""
         let parts = String::split(header, "\t")
         if len(parts) < 3 {
             Io::eprintln("error: malformed parity header: {header}")
@@ -619,7 +619,7 @@ fn cmd_parity_check() @Io::Console -> int {
         }
         let kind_name = parts[0]
         let label = parts[1]
-        let Some(byte_len) = Numeric::parse_int(parts[2]) else {
+        let Some(byte_len) = Int::parse(parts[2]) else {
             Io::eprintln("error: invalid parity length: {header}")
             return 2
         }

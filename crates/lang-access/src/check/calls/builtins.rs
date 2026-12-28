@@ -301,7 +301,7 @@ impl Analyzer<'_> {
                 let api_name = if intr == Intrinsic::ArraySplitMut {
                     "Array::split_mut"
                 } else {
-                    "Sys::Buf::split_mut"
+                    "Sys::Buffer::split_mut"
                 };
                 if let (Some(xs), Some((_, _, callback))) =
                     (first, args.iter().find(|(i, _, _)| *i == 2))
@@ -503,6 +503,21 @@ impl Analyzer<'_> {
                 let mut res = Datum::source_in(span, Access::Mut, true, ctx.active_region);
                 res.members.insert(Coordinate::Index("0".into()), payload);
                 return res;
+            }
+            Some(Intrinsic::ArrayTruncate) => {
+                if let Some(arg) = syntax.first() {
+                    let arg_span = self.ast(ctx.file).expr(arg.value).span;
+                    if let Ty::Array(member) = self.ty(arg_span).erased_base()
+                        && self.program.is_must_consume(&member.ty)
+                    {
+                        self.error(
+                            Code::E0625,
+                            span,
+                            "cannot truncate or clear an array holding must-consume linear elements (extract elements with Array::pop instead)",
+                        );
+                    }
+                }
+                return Datum::default();
             }
             Some(Intrinsic::ArrayWithCapacity) => {
                 return Datum::source_in(span, Access::Mut, true, ctx.active_region);

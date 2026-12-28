@@ -3,10 +3,10 @@ use core::alloc::Layout;
 use lang_abi::{
     ctl::UNWIND_OOM,
     heap::{
-        FLAG_ARENA, KIND_ARRAY, KIND_FLOAT_ARRAY, KIND_PACKED_ARRAY, KIND_RECORD,
-        KIND_STATIC_BYTES, KIND_TAG_N, KIND_TAG1, KIND_TAG2, KIND_TUPLE, PACKED_F32, PACKED_I8,
-        PACKED_I16, PACKED_I32, PACKED_I64, PACKED_U8, PACKED_U16, PACKED_U32, PACKED_U64,
-        packed_elem_size,
+        FLAG_ARENA, FLAG_SLICE_VIEW, KIND_ARRAY, KIND_FLOAT_ARRAY, KIND_PACKED_ARRAY, KIND_RECORD,
+        KIND_STATIC_BYTES, KIND_STATIC_STR, KIND_TAG_N, KIND_TAG1, KIND_TAG2, KIND_TUPLE,
+        PACKED_F32, PACKED_I8, PACKED_I16, PACKED_I32, PACKED_I64, PACKED_U8, PACKED_U16,
+        PACKED_U32, PACKED_U64, packed_elem_size,
     },
     value::{IMM_TAG_MASK, TAG_FALSE, TAG_TRUE, TAG_UNIT, UNIT_TAG_BITS, tag_f32, untag_f32},
 };
@@ -36,6 +36,18 @@ pub unsafe extern "C" fn lrt_len(_rt: *mut CoreRuntime, obj: u64) -> u64 {
                 tag_small_int((*(obj as *const ObjSeqHeader)).len as i64)
             }
             KIND_STATIC_BYTES => tag_small_int((*(obj as *const StaticBytes)).len as i64),
+            KIND_STATIC_STR => {
+                let sb = &*(obj as *const StaticBytes);
+                let count = if hdr.aux != u32::MAX {
+                    hdr.aux as usize
+                } else if sb.len == 0 || sb.ptr.is_null() {
+                    0
+                } else {
+                    let bytes = core::slice::from_raw_parts(sb.ptr, sb.len);
+                    bytes.iter().filter(|&&b| (b & 0xC0) != 0x80).count()
+                };
+                tag_small_int(count as i64)
+            }
             _ => tag_small_int(0),
         }
     }
@@ -494,6 +506,44 @@ pub unsafe extern "C" fn lrt_f64_array_set(
             return lrt_core_panic(rt, msg.as_ptr(), msg.len());
         }
         vec.ptr.add(i).write(val);
+    }
+    TAG_UNIT
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lrt_array_truncate(rt: *mut CoreRuntime, arr: u64, new_len: u64) -> u64 {
+    if arr == 0 || (arr & 7) != 0 {
+        return TAG_UNIT;
+    }
+    let Some(limit) = untag_small_int(new_len) else {
+        return TAG_UNIT;
+    };
+    if limit < 0 {
+        return TAG_UNIT;
+    }
+    let limit = limit as usize;
+    // SAFETY: `arr` is a live `ObjRawVec`.
+    unsafe {
+        let hdr = &*(arr as *const ObjHeader);
+        if (hdr.flags & FLAG_SLICE_VIEW) != 0 {
+            let msg = b"cannot resize a fixed split slice view";
+            return lrt_core_panic(rt, msg.as_ptr(), msg.len());
+        }
+        match hdr.kind {
+            KIND_ARRAY | KIND_PACKED_ARRAY => {
+                let vec = &mut *(arr as *mut ObjRawVec<u64>);
+                if limit < vec.len {
+                    vec.len = limit;
+                }
+            }
+            KIND_FLOAT_ARRAY => {
+                let vec = &mut *(arr as *mut ObjRawVec<f64>);
+                if limit < vec.len {
+                    vec.len = limit;
+                }
+            }
+            _ => {}
+        }
     }
     TAG_UNIT
 }

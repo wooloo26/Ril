@@ -1,13 +1,13 @@
 -- Default Ril-only benchmark runner over `benches/*.ril`.
 
-use std/cli
 use std/env
 use std/fs
 use std/io
-use std/json
 use std/path
 use std/process
 use std/time
+use cli/cli
+use json/json
 use pkg/common
 
 type BenchResult(.{
@@ -134,8 +134,8 @@ pkg fn run_bench_cli(
         return 2
     }
 
-    let root = Cli::get_opt(parsed, "root") ?? "."
-    let compiler_bin = Common::resolve_compiler(root, Cli::get_opt(parsed, "compiler"))
+    let root = Cli::option(parsed, "root") ?? "."
+    let compiler_bin = Common::resolve_compiler(root, Cli::option(parsed, "compiler"))
     if !Fs::exists(compiler_bin) {
         Io::eprintln(
             "bench: compiler binary not found: {compiler_bin} (pass --compiler or set RIL_BIN)",
@@ -143,14 +143,14 @@ pkg fn run_bench_cli(
         return 2
     }
 
-    let flags_str = Cli::get_opt(parsed, "flags") ?? Env::get("BENCH_BUILD_FLAGS") ?? "--release"
+    let flags_str = Cli::option(parsed, "flags") ?? Env::get("BENCH_BUILD_FLAGS") ?? "--release"
     let build_flags = String::split_whitespace(flags_str)
-    let warmup = Options::and_then(Cli::get_opt(parsed, "warmup"), Numeric::parse_int) ?? 1
-    let runs = Options::and_then(Cli::get_opt(parsed, "runs"), Numeric::parse_int) ?? 5
-    let filter_substr = Cli::get_opt(parsed, "filter") ?? ""
-    let suite = Cli::get_opt(parsed, "suite") ?? "all"
+    let warmup = Option::and_then(Cli::option(parsed, "warmup"), \s -> Int::parse(s)) ?? 1
+    let runs = Option::and_then(Cli::option(parsed, "runs"), \s -> Int::parse(s)) ?? 5
+    let filter_substr = Cli::option(parsed, "filter") ?? ""
+    let suite = Cli::option(parsed, "suite") ?? "all"
     let gc_stats = Cli::has_flag(parsed, "gc-stats")
-    let baseline: [str: (f64, f64)] = match Cli::get_opt(parsed, "compare") {
+    let baseline: [str: (f64, f64)] = match Cli::option(parsed, "compare") {
         Some(path) -> Common::load_baseline(path)
         None -> [:]
     }
@@ -172,11 +172,11 @@ pkg fn run_bench_cli(
         recur in(bench_entries) as entry {
             match run_one(cfg, entry) {
                 Ok(res) -> {
-                    let c_txt = String::pad_left(Common::fmt_fixed_safe(res.compile_ms, 1), 7)
-                    let m_txt = String::pad_left(Common::fmt_fixed_safe(res.median_ms, 2), 8)
-                    let min_txt = String::pad_left(Common::fmt_fixed_safe(res.min_ms, 2), 8)
-                    let bin_txt = String::pad_left(Common::fmt_fixed_safe(res.bin_kb, 0), 5)
-                    let name_col = String::pad_right(res.name, 28)
+                    let c_txt = String::pad_start(Common::fmt_fixed_safe(res.compile_ms, 1), 7)
+                    let m_txt = String::pad_start(Common::fmt_fixed_safe(res.median_ms, 2), 8)
+                    let min_txt = String::pad_start(Common::fmt_fixed_safe(res.min_ms, 2), 8)
+                    let bin_txt = String::pad_start(Common::fmt_fixed_safe(res.bin_kb, 0), 5)
+                    let name_col = String::pad_end(res.name, 28)
                     let delta = match Common::lookup_baseline(baseline, entry.key, entry.stem) {
                         Some(_, base_run) -> format_delta(res.median_ms, base_run)
                         None -> ""
@@ -196,7 +196,7 @@ pkg fn run_bench_cli(
         out
     }
 
-    if let Some(json_out) = Cli::get_opt(parsed, "json") {
+    if let Some(json_out) = Cli::option(parsed, "json") {
         let payload = results_to_json(results)
         match Common::write_json_file(json_out, payload) {
             Ok() -> Io::println("wrote benchmark JSON to {json_out}")

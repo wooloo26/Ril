@@ -136,12 +136,13 @@ fn redundant_prelude_import_label(imp: &Import) -> Option<String> {
                 "array"
                     | "bytes"
                     | "ctl"
+                    | "float"
+                    | "int"
                     | "map"
                     | "math"
                     | "meta"
-                    | "numeric"
-                    | "options"
-                    | "results"
+                    | "option"
+                    | "result"
                     | "set"
                     | "string"
             ) =>
@@ -159,6 +160,24 @@ fn redundant_prelude_import_label(imp: &Import) -> Option<String> {
                 && matches!(items.as_slice(), [(name, None)] if name.value == "Ctl") =>
         {
             Some("std/ctl::Ctl".to_owned())
+        }
+        ImportTarget::Items(items)
+            if module.value == "float"
+                && matches!(items.as_slice(), [(name, None)] if name.value == "Float") =>
+        {
+            Some("std/float::Float".to_owned())
+        }
+        ImportTarget::Items(items)
+            if module.value == "option"
+                && matches!(items.as_slice(), [(name, None)] if name.value == "Option") =>
+        {
+            Some("std/option::Option".to_owned())
+        }
+        ImportTarget::Items(items)
+            if module.value == "result"
+                && matches!(items.as_slice(), [(name, None)] if name.value == "Result") =>
+        {
+            Some("std/result::Result".to_owned())
         }
         _ => None,
     }
@@ -1387,6 +1406,11 @@ fn collect_reexported_pub_defs(hir: &Program, file_id: FileId) -> BTreeSet<Defin
                         stack.push(sub_scope);
                     }
                 }
+            }
+            if let lang_hir::Resolution::TypeAndModule(_, sub_scope) = res
+                && hir.scope_file(sub_scope) == file_id
+            {
+                stack.push(sub_scope);
             }
         }
     }

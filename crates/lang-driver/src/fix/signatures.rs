@@ -721,7 +721,7 @@ fn format_effect_for_scope(
                     import: None,
                 };
             }
-            if let Resolution::Module(mod_scope) = res {
+            if let Resolution::Module(mod_scope) | Resolution::TypeAndModule(_, mod_scope) = res {
                 for (sub_name, sub_res, _) in typed.hir.scope_entries(mod_scope) {
                     if sub_res == Resolution::Definition(eff_def_id) {
                         let prefix = "Super::".repeat(super_depth);
