@@ -2,7 +2,7 @@
 
 ## Project overview
 
-Ril is a statically typed, expression-oriented language with static access modes (`ref`, `mut`, `^mut`, `new`), modular provenance tracking, one-shot algebraic effects (`eff`, `@ctl`, `Ctl<fn(...) -> ...>`, `with`), LIFO `defer`, must-consume `linear` types, `sub`/`pkg` representation visibility, compile-time `meta` evaluation, zero-cost erased `type`-level refinements, and uncolored mixing of automatic GC and `@no(gc)` code. The `ril` toolchain targets Cranelift JIT/AOT, strict C11, JS ESM, and Python 3, paired with Lean 4 formal proofs (`formal/`).
+Ril is a statically typed, expression-oriented language with static access modes (`ref`, `mut`, `^mut`, `new`, `via`), a 4-level declaration prefix ladder (`fn` / `ref fn` / `mut fn` / `^mut fn`), modular provenance tracking, one-shot algebraic effects (`eff`, `@ctl`, `Ctl<fn(...) -> ...>`, statement-level `with`), LIFO `defer`, must-consume `linear` types, `type(sub)`/`type(pkg)` and `eff(sub)`/`eff(pkg)` visibility, compile-time `meta` evaluation, zero-cost erased `type`-level refinements, and uncolored mixing of automatic GC and `@no(gc)` code. The `ril` toolchain targets Cranelift JIT/AOT, strict C11, JS ESM, and Python 3, paired with Lean 4 formal proofs (`formal/`).
 
 ## Repository rules
 
@@ -13,7 +13,7 @@ Ril is a statically typed, expression-oriented language with static access modes
 ## Verification gates
 
 - **Fast inner loop**: `just ci-fast` (Rust/Ril formatting, Clippy, `ril lint`, crate unit tests, native Ril tests).
-- **Docs & spec**: `just doc-check`, `just spec-audit`, `just verify-lang` (examples, stdlib doc tests, and `ril test --sync-spec-md --stage access` on `SPEC.md` and `PARADIGMS.md`).
+- **Docs & spec**: `just doc-check`, `just spec-audit`, `just verify-lang` (examples, stdlib doc tests, and `ril test --sync-spec-md --stage access` on `SPEC.md`, `PARADIGMS.md`, and `README.md`).
 - **Full suites & proofs**: `just test-suites`, `just ci-compiler`, and `just formal-verify` (when changing access/Horn semantics).
 
 ## Repository structure
@@ -35,7 +35,7 @@ Ril is a statically typed, expression-oriented language with static access modes
 
 Do not project Rust's ownership, borrowing, lifetime, move, or affine-`Drop` vocabulary onto Ril:
 
-- **No ownership or lifetimes**: `ref`, `mut`, `^mut`, and `new` are static **access modes** (never pointer/reference types; no `*x`, no `'a`), `&up`/`&no(up)`/`&detach`/`&..`/`@&` are static **state clauses**, and `-> new(...)`/`ref(...)`/`^mut(...)` express return provenance.
-- **Snapshots, not moves**: Plain `let y = x` shares a deeply immutable snapshot without invalidating `x`; `new` marks unbound newly created shared objects (plus scope-exit promotion), never mid-scope Rust moves.
+- **No ownership or lifetimes**: `ref`, `mut`, `^mut`, `new`, and `via` are static **access modes** (never pointer/reference types; no `*x`, no `'a`), `fn`/`ref fn`/`mut fn`/`^mut fn` declare a function's access role, `&up`/`&no(up)`/`&env`/`&detach`/`&..`/`@&` are static **state clauses**, and `-> new(...)`/`ref(...)`/`^mut(...)`/`via(...)` express return provenance (including `-> ref(...)` attenuation on immutable inputs and tuple/variant slot modes).
+- **Snapshots, not moves**: Plain `let y = x` shares a deeply immutable snapshot without invalidating `x`; `!Writable` types are deeply immutable by default without `-> new`; `new` marks unbound newly created `Writable` objects (plus scope-exit promotion, including single-capturer closure exit promotion into `mut` slots), never mid-scope Rust moves.
 - **No hidden `Drop`**: Neither GC nor `@no(gc)` runs destructors on reclamation. Deterministic cleanup uses `defer` paired with must-consume `linear type`s (`E0625`).
 - **Read [`doc/PARADIGMS.md`](doc/PARADIGMS.md) first** for the full Ril-vs-Rust table, core feature cheat sheet, and verified idioms; consult [`doc/SPEC.md`](doc/SPEC.md) for exact rules and error codes.

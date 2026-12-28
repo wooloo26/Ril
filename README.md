@@ -2,9 +2,9 @@
 
 A language made for my eyes to read and AI to write.
 
-I built Ril partly to keep AI-written code in check, and partly for my own taste. I want reading and reviewing code to feel good. Really, it is a big mashup of language ideas I like, thrown into one pot around a single rule: data access should always be traceable. Even GC and manual memory management can live in the same program, clearly separated at the boundary and still easy on the eyes.
+I designed Ril partly to keep AI-written code in check, and partly for my own taste. I want reading and reviewing code to feel good. It is not just a mashup of ideas I like; it also deliberately strips away language traditions I dislike, all around a single rule: data access should always be traceable. Even GC and manual memory management can live in the same program, clearly separated at the boundary and still easy on the eyes.
 
-It cares about the big things and skips the rest. There are no lifetimes or pointer syntax to wrestle with. Instead, the compiler stops mutation, aliasing, side effects, errors, and infinite loops from quietly spreading across functions. Everything shows up right where you are reading. If a design gets messy, the signatures start looking ugly on their own, so you notice right away.
+It cares about the big things and cuts out the noise. There are no lifetimes, borrow-checker gymnastics, pointer syntax, hidden destructors, class hierarchies, trait boilerplate, or async/sync function coloring to wrestle with. Instead, the compiler stops mutation, aliasing, side effects, errors, and infinite loops from quietly spreading across functions. Everything shows up right where you are reading. If a design gets messy, the signatures start looking ugly on their own, so you notice right away.
 
 Access modes, refinements, and static proofs are all erased at compile time, so all of this does not have to be slow:
 
@@ -13,57 +13,59 @@ Access modes, refinements, and static proofs are all erased at compile time, so 
 | `@no(gc)` (native / C11) | ~1x to 2x |
 | GC (native) | ~1x to 5x |
 
-## 26 keywords
+## 25 keywords
 
-Throwing this many ideas into one language only works if the syntax stays small. Ril has 26 reserved keywords and folds a lot of separate concepts together:
+Throwing this many ideas into one language only works if the syntax stays small. Ril has 25 reserved keywords and folds a lot of separate concepts together:
 
-- `type` handles aliases, nominals, records, sums, invariants, and type functions. No `struct`, `enum`, `class`, or `trait`.
+- `type` handles aliases, nominals, records, sums, refinements, and type functions. No `struct`, `enum`, `class`, or `trait`.
 - `recur` handles every loop and tail jump, making terminating loops natural to write. No `for`, `while`, `loop`, `break`, or `continue`.
 - `eff` and `with` handle dependency injection, local state, and resumable control flow. No hidden exceptions or colored functions.
 - `meta` and `<T>` handle both compile-time code and type-level programming. No macros and no separate type-level language.
 
 ## Mutation, aliasing, and `derive`
 
-`let` is deeply immutable, and `let type` declares types that stay immutable from creation with no mode annotations. To update an immutable value, `derive` lets you write normal local edits on a draft instead of nested spreads, leaving the original untouched and re-checking invariants on exit. `mut` and `ref` appear in both the signature and the call site, so you can see what changes without jumping to another file.
+Deep immutability is the default: plain `let` values and types with no `var`, `mut`, or `^mut` fields stay immutable automatically, with no extra keywords or annotations. To update an immutable value, `derive` lets you write normal local edits on a draft instead of nested spreads, leaving the original untouched and re-checking invariants on exit. Function headers carry a 4-level access prefix (`fn`, `ref fn`, `mut fn`, `^mut fn`), and live arguments mark `ref`, `mut`, or `^mut` at the call site too (while immutable values pass bare), so you can tell what only reads and what writes without jumping to another file.
 
-Shared mutation is still allowed, but it is loud on purpose. When a function keeps a shared mutable reference, `^mut`, `&^mut`, and `&return(...)` pile up in the signature so the coupling stands out during review.
+Shared mutation and stateful closures are still allowed, but they are loud on purpose. When a function keeps a shared mutable reference or returns a closure over live state, `^mut fn`, `-> new(^mut ...)`, and `&env` show up right in the signature so the coupling stands out during review.
 
 ```ril
 type Counter = .{ var n: int }
 
--- Normal local code stays short and easy to read
+-- Plain `fn` stays pure; `new` marks a freshly created writable value
 fn fresh(n: int) -> new Counter {
     Counter.{ n }
 }
 
-fn add_from(mut dst: Counter, ref src: Counter) -> () {
+-- Function prefixes (`ref fn`, `mut fn`, `^mut fn`) announce the access role up front
+mut fn add_from(mut dst: Counter, ref src: Counter) -> () {
     dst.n += src.n
 }
 
--- Shared mutable aliasing is allowed, but the signature gets noisy on purpose
--- so bad coupling stands out right away
-fn share(^mut c: Counter) &^mut &return(^mut c) -> new [^mut; 1]Counter {
+-- Shared mutable aliasing is allowed, but `^mut` stays visible from header to return type
+^mut fn share(^mut c: Counter) -> new(^mut c) [^mut; 1]Counter {
     [^mut c]
 }
 
-pub fn demo() -> new (int, int, int) {
+pub fn demo() -> (int, int, int) {
     let frozen = fresh(1)
     let next = frozen |> derive(draft) { draft.n += 1 } -- `frozen.n` is still 1
 
     let mut a = fresh(2)
-    add_from(mut a, ref next) -- call site shows who writes and who only reads (a.n == 4)
+    let mut b = fresh(3)
+    add_from(mut b, next) -- immutable `next` passes bare; `mut` marks writes (b.n == 5)
+    add_from(mut a, ref b) -- live `b` requires `ref` at the call site (a.n == 7)
 
     let mut alias = share(^mut a) -- `^mut` stays visible wherever shared mutation goes
-    alias[0].n += 10 -- a.n == 14
+    alias[0].n += 10 -- a.n == 17
     -- add_from(mut a, ref alias[0]) -- compile error: `alias[0]` aliases `a`
 
-    (frozen.n, next.n, a.n) -- (1, 2, 14)
+    (frozen.n, next.n, a.n) -- (1, 2, 17)
 }
 ```
 
 ## Effects and `with`
 
-Functions cannot quietly do I/O, touch ambient state, or jump out of control flow. Every effect goes in the signature, and the compiler requires the list to be exact (nothing missing, nothing left over). In real Ril code, host capabilities are split finely (like `@Fs::Read` or `@Io::Console`), so you can see at a glance that a function only reads files, and swap in an in-memory handler like `Fs::with_memory` in tests without mocks. If a function grows too many `@` tags, you can tell right away it is doing too much.
+Functions cannot quietly do I/O, touch ambient state, or jump out of control flow. Every effect goes in the signature, and the compiler requires the list to be exact (nothing missing, nothing left over). In real Ril code, host capabilities are split finely (like `@Fs::Read` or `@Io::Console`), so you can see at a glance that a function only reads files, and swap in an in-memory handler like `with Fs::memory()` in tests without mocks. If a function grows too many `@` tags, you can tell right away it is doing too much.
 
 ```ril
 eff Clock {
@@ -81,11 +83,13 @@ fn charge(amount: int) @Clock @Audit -> int {
     amount
 }
 
-pub fn run_charge() -> new (int, []str) {
+pub fn run_charge() -> (int, []str) {
     let mut logs: []str = []
-    let paid = with {
-        Clock::now_ms = \-> 1700
-        Audit::log = \msg -> Array::push(mut logs, msg)
+    let paid = {
+        with {
+            Clock::now_ms = \-> 1700
+            Audit::log = \msg -> Array::push(mut logs, msg)
+        }
         charge(50)
     }
     (paid, logs)
@@ -98,14 +102,14 @@ Nothing runs a hidden destructor when a scope ends. Resources that must be close
 
 ```ril
 sub File {
-    pub linear type Handle(sub .{ id: int })
+    pub linear type(sub) Handle(.{ id: int })
 
-    pub fn open(id: int) -> Handle { Handle::(.{ id: id }) }
-    pub fn read_size(ref h: Handle) -> int { h._.id * 64 }
+    pub fn open(id: int) -> Handle { Handle::(.{ id }) }
+    pub ref fn read_size(ref h: Handle) -> int { h._.id * 64 }
     pub fn close(h: Handle) -> () { let Handle::(.{ id: _ }) = h }
 }
 
-pub fn inspect_file(id: int) -> new !<int, str> {
+pub fn inspect_file(id: int) -> !<int, str> {
     if id <= 0 {
         Err("invalid id")
     } else {
@@ -125,20 +129,15 @@ pub type Span = .{ lo: int, hi: int }
 pub type ValidSpan = \s: Span -> s.lo < s.hi
 
 -- Custom refinement predicates and preconditions are plain `type` and `where` expressions
-pub fn make_span(lo: int, hi: int) -> new |> ValidSpan
-where
-    lo < hi
-{
+pub fn make_span(lo: int, hi: int) -> Span |> ValidSpan where lo < hi {
     Span.{ lo, hi }
 }
 
 -- A loop invariant in `where` proves the returned array has exact length `n`
-pub fn build_range(n |> Nat) -> new [n]int {
+pub fn build_range(n: Nat) -> new [n]int {
     let mut out: []int = []
     recur 0..n as i
-    where
-        (Len<out> == i)
-    {
+    where Len<out> == i {
         Array::push(mut out, i)
         recur(i + 1)
     }
@@ -146,7 +145,7 @@ pub fn build_range(n |> Nat) -> new [n]int {
 }
 
 -- `n` is proved to stay in bounds, so `xs[i]` needs no runtime check
-pub fn sum_prefix(xs: []int, n |> 0..=Len<xs>) -> int {
+pub fn sum_prefix(xs: []int, n: 0..=Len<xs>) -> int {
     recur 0..n as i, 0 as acc {
         recur(i + 1, acc + xs[i])
     } else {
@@ -165,7 +164,7 @@ pub type U24 = 0..=0xFFFFFF
 
 -- `meta fn` runs normal Ril at compile time
 pub meta fn has_field(fields: []Meta::Field, name: str) -> bool {
-    recur in(let f, fields) {
+    recur in(fields) as f {
         if f.key == name {
             return true
         }
@@ -186,7 +185,7 @@ pub type ContainerKey = \C -> match <C> {
 pub fn describe<T>(x: T) -> str {
     meta match <T> {
         <int> -> "int:{x}"
-        _     -> String::repr(x)
+        _ -> String::repr(x)
     }
 }
 ```

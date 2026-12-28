@@ -188,10 +188,11 @@ test-std *args:
 test-lang *args:
     just compiler="{{compiler}}" _run-ril test "$@"
 
-# Validate SPEC.md and PARADIGMS.md snippets (full parse + type + access checking)
+# Validate SPEC.md, PARADIGMS.md, and README.md snippets (full parse + type + access checking)
 spec-sync:
     just compiler="{{compiler}}" _run-ril test --sync-spec-md --stage access
     just compiler="{{compiler}}" _run-ril test --sync-spec-md --stage access doc/PARADIGMS.md
+    just compiler="{{compiler}}" _run-ril test --sync-spec-md --stage access README.md
 
 # Run combined examples, doctests, and SPEC snippet verification
 verify-lang: examples doc-test spec-sync
