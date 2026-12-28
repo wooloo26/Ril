@@ -453,10 +453,8 @@ impl<'p> Analyzer<'p> {
         if any_writable_fresh {
             return (true, false);
         }
-        let all_trivially_fresh = args.iter().zip(arg_spans).all(|(&(mode, d, _), &s)| {
-            self.program.is_writable(self.ty(s)) == Some(false)
-                || d.trivially_fresh
-                || mode == Mode::Via
+        let all_trivially_fresh = args.iter().zip(arg_spans).all(|(&(_, d, _), &s)| {
+            self.program.is_writable(self.ty(s)) == Some(false) || d.trivially_fresh
         });
         if all_trivially_fresh {
             return (false, true);
@@ -1153,6 +1151,7 @@ impl<'p> Analyzer<'p> {
                     Mode::Plain
                         if (meta.syntax.is_some_and(|fun| fun.body.is_some())
                             || (meta.primitive && meta.name != "derive")
+                            || meta.is_constructor
                             || meta
                                 .id
                                 .is_some_and(|id| self.imports.functions.contains_key(&id))

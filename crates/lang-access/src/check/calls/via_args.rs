@@ -312,9 +312,7 @@ impl Analyzer<'_> {
     pub(in crate::check) fn forwards_via(ctx: &Context, value: &Datum) -> bool {
         !value.roots.is_empty()
             && value.roots.iter().all(|origin| {
-                (origin.inherits_mode
-                    && origin.region.selection.is_empty()
-                    && ctx.via.contains(&origin.region.source))
+                (origin.inherits_mode && ctx.via.contains(&origin.region.source))
                     || (ctx.member_via && !origin.reception.is_empty())
                     || origin
                         .callback_result

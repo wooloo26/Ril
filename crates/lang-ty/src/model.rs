@@ -1039,7 +1039,7 @@ impl Parameter {
     pub(crate) fn callable_mode_with(&self, is_value: bool) -> Mode {
         if self.is_via_like() && !is_value {
             Mode::Via
-        } else if self.mode == Mode::Via && is_value {
+        } else if matches!(self.mode, Mode::Via | Mode::Ref) && is_value {
             Mode::Plain
         } else {
             self.mode

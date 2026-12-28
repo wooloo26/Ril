@@ -439,6 +439,7 @@ pub(super) fn check_redundant_where_params(
                 };
                 if param_ty(typed, index, Some(helper_def_id), p_idx, param).is_some_and(|ty| {
                     typed.is_must_consume(&ty)
+                        || ty.has_via_members()
                         || matches!(
                             ty.base_ty(),
                             lang_ty::Ty::Callable(cb) if cb.open_state || cb.is_up_mut() || cb.is_up_ref()

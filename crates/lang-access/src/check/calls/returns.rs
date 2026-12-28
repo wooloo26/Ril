@@ -275,14 +275,42 @@ impl Analyzer<'_> {
             && template.roots.iter().all(|r| {
                 r.callback_result.is_none() && formals.iter().all(|f| *f != Some(r.region.source))
             })
-            && output.members.values().any(|m| m.requires_new)
-            && self.program.is_writable(self.ty(entry.span)) != Some(false)
+            && !output.members.is_empty()
         {
-            for root in &mut output.roots {
-                root.mode = Access::Mut;
-                root.new = true;
+            let writable_output = self.program.is_writable(self.ty(entry.span)) != Some(false);
+            if writable_output && output.members.values().any(|m| m.requires_new) {
+                for root in &mut output.roots {
+                    root.mode = Access::Mut;
+                    root.new = true;
+                }
+                output.requires_new = true;
+                output.trivially_fresh = false;
+            } else if matches!(
+                self.ty(entry.span).base_ty(),
+                Ty::Adt(adt) if adt.kind == lang_ty::AdtKind::Sum
+            ) && output.roots.iter().any(|r| r.mode == Access::Mut && r.new)
+            {
+                if output
+                    .members
+                    .values()
+                    .all(|m| !m.requires_new && m.roots.iter().all(|r| r.mode == Access::Immutable))
+                {
+                    for root in &mut output.roots {
+                        root.mode = Access::Immutable;
+                        root.new = false;
+                    }
+                    output.trivially_fresh =
+                        writable_output && output.members.values().all(|m| m.trivially_fresh);
+                } else if !output.members.values().any(|m| m.writers()) {
+                    for root in &mut output.roots {
+                        root.mode = Access::Ref;
+                        root.new = false;
+                    }
+                    output.trivially_fresh = false;
+                } else {
+                    output.trivially_fresh = false;
+                }
             }
-            output.requires_new = true;
         }
         output.array_len = template.array_len;
         output
@@ -610,7 +638,41 @@ impl Analyzer<'_> {
                 }
                 return None;
             };
-            if matches!(fun.signature.result_mode, Mode::Ref | Mode::Shared) {
+            if fun.signature.result_mode == Mode::Ref && !fun.is_with {
+                result.requires_new = false;
+                result.trivially_fresh = false;
+                for member in result.members.values_mut() {
+                    member.requires_new = false;
+                    member.trivially_fresh = false;
+                    member.transform(&mut |origin| {
+                        origin.fix_mode(origin.mode.project(Access::Ref));
+                        origin.new = false;
+                    });
+                }
+                let has_live_member = result
+                    .members
+                    .values()
+                    .flat_map(Datum::origins)
+                    .any(|o| o.mode != Access::Immutable);
+                let all_fresh_or_immutable_roots = !result.roots.is_empty()
+                    && result
+                        .roots
+                        .iter()
+                        .all(|root| root.new || root.mode == Access::Immutable);
+                for root in &mut result.roots {
+                    let next = if all_fresh_or_immutable_roots {
+                        if has_live_member {
+                            Access::Ref
+                        } else {
+                            Access::Immutable
+                        }
+                    } else {
+                        root.mode.project(Access::Ref)
+                    };
+                    root.fix_mode(next);
+                    root.new = false;
+                }
+            } else if matches!(fun.signature.result_mode, Mode::Ref | Mode::Shared) {
                 result.requires_new = false;
                 for root in &mut result.roots {
                     root.fix_mode(Access::from_mode(fun.signature.result_mode));

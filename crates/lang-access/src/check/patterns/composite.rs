@@ -493,12 +493,22 @@ impl Analyzer<'_> {
             let slot_mode = variant_name.map_or(Mode::Plain, |v| {
                 self.program.sum_variant_slot_mode(&sum_ty, v, i).mode
             });
-            let mut child = self.project_observed(
-                ctx,
-                ledger,
-                &source_value,
-                (Coordinate::Index(i.to_string()), slot_mode, item_span),
-            );
+            let coord = Coordinate::Index(i.to_string());
+            let transparent_via_payload = !packed_tuple
+                && total_arity == 1
+                && slot_mode == Mode::Plain
+                && self.program.is_writable(self.ty(item_span)) != Some(false)
+                && !source_value.roots.is_empty()
+                && source_value
+                    .roots
+                    .iter()
+                    .all(|r| r.inherits_mode || !r.reception.is_empty());
+            let mut child = if transparent_via_payload && !source_value.members.contains_key(&coord)
+            {
+                source_value.transparent_payload_projection(coord)
+            } else {
+                self.project_observed(ctx, ledger, &source_value, (coord, slot_mode, item_span))
+            };
             if linear_destruct {
                 child.clear_linear();
                 child.transform(&mut |origin| {

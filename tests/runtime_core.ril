@@ -3206,3 +3206,104 @@ fn main() -> () {
     let (a, b, c) = run_no_gc()
     assert(a == 10 && b == -2 && c == 40)
 }
+
+-- @case std_array_and_map_via_combinators_pass run-pass
+type Box = .{ var n: int }
+
+fn main() -> () {
+    let mut xs: [mut]Box = [Box.{ n: 30 }, Box.{ n: 10 }, Box.{ n: 20 }]
+    assert(Array::any(ref xs, \ref b -> b.n == 20))
+    assert(Array::all(ref xs, \ref b -> b.n > 0))
+    assert(Array::count(ref xs, \ref b -> b.n >= 20) == 2)
+    assert(Array::find_index(ref xs, \ref b -> b.n == 10) == Some(1))
+    let ref hit = Array::find(ref xs, \ref b -> b.n == 20)
+    match ref hit {
+        Some(b) -> assert(b.n == 20)
+        None -> panic("expected Some")
+    }
+    var sum = 0
+    Array::each(ref xs, \ref b -> { sum += b.n })
+    assert(sum == 60)
+    let doubled = Array::map(ref xs, \ref b -> b.n * 2)
+    assert(doubled == [60, 20, 40])
+    let folded = Array::fold(ref xs, 0, \acc, ref b -> acc + b.n)
+    assert(folded == 60)
+    Array::sort_by(mut xs, \ref a, ref b -> match {
+        a.n < b.n -> Ordering::Less
+        a.n > b.n -> Ordering::Greater
+        _ -> Ordering::Equal
+    })
+    assert(xs[0].n == 10 && xs[1].n == 20 && xs[2].n == 30)
+    xs[0].n += 5
+    assert(xs[0].n == 15)
+
+    let imm_xs: []Box = [Box.{ n: 7 }, Box.{ n: 9 }]
+    let imm_hit: ?Box = Array::find(imm_xs, \b -> b.n == 9)
+    assert(imm_hit == Some(Box.{ n: 9 }))
+
+    let (mut evens, mut odds) = [1, 2, 3, 4] |> Array::partition(\x -> x % 2 == 0)
+    Array::push(mut evens, 6)
+    Array::push(mut odds, 5)
+    assert(evens == [2, 4, 6] && odds == [1, 3, 5])
+
+    let mut m: [str: mut Box] = [:]
+    Map::insert(mut m, "a", Box.{ n: 3 })
+    Map::insert(mut m, "b", Box.{ n: 4 })
+    var msum = 0
+    Map::each(ref m, \_k, ref v -> { msum += v.n })
+    assert(msum == 7)
+    let mv = Map::map_values(ref m, \ref v -> v.n * 10)
+    assert(mv == ["a": 30, "b": 40])
+    let me = Map::map_entries(ref m, \k, ref v -> ("{k}!", v.n + 1))
+    assert(me == ["a!": 4, "b!": 5])
+}
+
+-- @case std_options_and_results_via_combinators_pass run-pass
+type Box = .{ var n: int }
+
+fn main() -> () {
+    let mut mapped = Some(10) |> Options::map(\n -> Box.{ n })
+    match mut mapped {
+        Some(b) -> {
+            b.n += 5
+            assert(b.n == 15)
+        }
+        None -> panic("expected Some")
+    }
+    let mut filtered = Some(Box.{ n: 20 }) |> Options::filter(\ref b -> b.n > 10)
+    match mut filtered {
+        Some(b) -> {
+            b.n += 1
+            assert(b.n == 21)
+        }
+        None -> panic("expected Some")
+    }
+    assert((Some(42) |> Options::filter(\x -> x > 10)) == Some(42))
+
+    let mut flat = Some(Some(Box.{ n: 3 })) |> Options::flatten()
+    match mut flat {
+        Some(b) -> {
+            b.n += 4
+            assert(b.n == 7)
+        }
+        None -> panic("expected Some")
+    }
+
+    let mut ok_opt = Some(Box.{ n: 5 })
+        |> Options::ok_or("missing")
+        |> Results::map(\new b -> { b.n += 2; b })
+        |> Results::ok()
+    match mut ok_opt {
+        Some(b) -> {
+            b.n += 3
+            assert(b.n == 10)
+        }
+        None -> panic("expected Some")
+    }
+
+    let imm_box = Box.{ n: 99 }
+    let imm_opt: ?Box = Some(1) |> Options::map(\_ -> imm_box)
+    assert(imm_opt == Some(Box.{ n: 99 }))
+    let imm_res: !<Box, str> = Ok(1) |> Results::map(\_ -> imm_box)
+    assert(imm_res == Ok(Box.{ n: 99 }))
+}

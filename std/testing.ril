@@ -122,10 +122,10 @@ pub fn contains(haystack: str, needle: str, msg: str = "") @gc -> () {
 
 -- Inspects and unwraps `Ok(value)`, failing the test on `Err(err)`.
 pub fn ok<T, E>(via res: !<T, E>, msg: str = "") @gc -> via(res) T {
-    match res {
+    match via res {
         Ok(v) -> v
         Err(e) -> {
-            let detail = String::repr(e)
+            let detail = String::repr(ref e)
             let header = fail_header("ok", msg)
             panic("{header}: expected Ok, got Err({detail})")
         }
@@ -134,9 +134,9 @@ pub fn ok<T, E>(via res: !<T, E>, msg: str = "") @gc -> via(res) T {
 
 -- Inspects and unwraps `Err(err)`, failing the test on `Ok(value)`.
 pub fn err<T, E>(via res: !<T, E>, msg: str = "") @gc -> via(res) E {
-    match res {
+    match via res {
         Ok(v) -> {
-            let detail = String::repr(v)
+            let detail = String::repr(ref v)
             let header = fail_header("err", msg)
             panic("{header}: expected Err, got Ok({detail})")
         }

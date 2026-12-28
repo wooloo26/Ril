@@ -462,6 +462,24 @@ impl Datum {
         slot
     }
 
+    pub(crate) fn transparent_payload_projection(&self, coordinate: Coordinate) -> Self {
+        let mut roots = self.roots.clone();
+        for root in &mut roots {
+            root.region.selection.push(coordinate.clone());
+            root.snapshot_provider = None;
+            root.variant = None;
+            root.from_variable = false;
+        }
+        let mut member = Self::from_inner(DatumInner {
+            requires_new: self.requires_new,
+            trivially_fresh: self.trivially_fresh,
+            roots,
+            ..DatumInner::default()
+        });
+        self.project_capture_paths(&coordinate, &mut member, false);
+        member
+    }
+
     pub(super) fn project_capture_paths(
         &self,
         coordinate: &Coordinate,

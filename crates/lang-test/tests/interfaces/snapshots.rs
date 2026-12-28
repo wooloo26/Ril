@@ -777,13 +777,13 @@ pub type Boxed(.{ items: []int })
 pub type Wrap = .{ var tag: int, items: []int }
 let global_items = [1, 2, 3]
 pub fn wrap_global() -> new Wrap {
-    Wrap.{ var tag: 0, items: global_items }
+    Wrap.{ tag: 0, items: global_items }
 }
 pub fn wrap_plain(xs: []int) -> new Wrap {
-    Wrap.{ var tag: 0, items: xs }
+    Wrap.{ tag: 0, items: xs }
 }
 pub fn wrap_plain_nominal(b: Boxed) -> new Wrap {
-    Wrap.{ var tag: 0, items: b.items }
+    Wrap.{ tag: 0, items: b.items }
 }
 "#;
     let mut provider = VirtualPackage::new(Unit::Lib);

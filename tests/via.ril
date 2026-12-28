@@ -1793,3 +1793,44 @@ fn check_ok() -> () {
     a.n = 11
     b.n = 21
 }
+
+-- @case std_array_any_rejects_plain_cb_on_mut_elements_e0520 compile-fail E0520
+type Box = .{ var n: int }
+fn bad() -> bool {
+    let mut xs: [mut]Box = [Box.{ n: 1 }]
+    xs[0].n += 1
+    Array::any(ref xs, \b -> b.n > 0)
+}
+
+-- @case std_array_any_rejects_mut_cb_on_mut_elements_e0520 compile-fail E0520
+type Box = .{ var n: int }
+fn bad() -> bool {
+    let mut xs: [mut]Box = [Box.{ n: 1 }]
+    xs[0].n += 1
+    Array::any(ref xs, \mut b -> { b.n += 1; true })
+}
+
+-- @case std_options_map_rejects_mut_on_immutable_payload_e0520 compile-fail E0520
+type Box = .{ var n: int }
+fn bad() -> () {
+    let imm_box = Box.{ n: 1 }
+    let mut opt: ?Box = Some(1) |> Options::map(\_ -> imm_box)
+    match mut opt {
+        Some(b) -> { b.n += 1 }
+        None -> ()
+    }
+}
+
+-- @case std_options_filter_rejects_new_consuming_predicate_e0407 compile-fail E0407
+type Box = .{ var n: int }
+fn bad() -> () {
+    let mut saved: [mut]Box = []
+    let mut kept = Some(Box.{ n: 1 }) |> Options::filter(\new b -> {
+        Array::push(mut saved, b)
+        true
+    })
+    match mut kept {
+        Some(b) -> { b.n += 1 }
+        None -> ()
+    }
+}

@@ -12,6 +12,7 @@ import AccessModel.Examples.ResolvedProvenance
 import AccessModel.Examples.RecursiveStorage
 import AccessModel.Examples.Results
 import AccessModel.Examples.Composition
+import AccessModel.Examples.StackEscape
 
 namespace AccessModel.Examples
 
@@ -22,6 +23,7 @@ def allExamples : List (String × Bool) :=
     Draft.Examples.loweringExamples ++
     ScopedExamples.examples ++ VisibilityExamples.examples ++
     CoreCtl.Examples.examples ++ ResultInspection.Examples.examples ++
-    Provenance.Examples.examples ++ Provenance.Examples.compositionExamples
+    Provenance.Examples.examples ++ Provenance.Examples.compositionExamples ++
+    StackEscapeExamples.examples
 
 end AccessModel.Examples

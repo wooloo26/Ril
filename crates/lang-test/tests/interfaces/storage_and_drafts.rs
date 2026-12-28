@@ -1090,7 +1090,7 @@ pub type(sub) PlainWrap(.{ x: int, tags: []str })
 
 pub fn make_counter() &env -> new Counter {
     var n = 0
-    Counter::(.{ ^mut next: \-> { n += 1; n } })
+    Counter::(.{ next: \-> { n += 1; n } })
 }
 
 pub mut fn step_counter(mut c: Counter) -> int {
@@ -1098,7 +1098,7 @@ pub mut fn step_counter(mut c: Counter) -> int {
 }
 
 pub ^mut fn make_holder<T>(^mut item: T) -> new(^mut item) Holder<T> {
-    Holder::(.{ mut items: [^mut item] })
+    Holder::(.{ items: [^mut item] })
 }
 
 pub mut fn bump_holder(mut h: Holder<Box>) -> () {

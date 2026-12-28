@@ -1132,108 +1132,6 @@ pub(crate) fn verify_mem_contracts(program: &Program) -> Result<(), Diagnostic> 
                     }
                 }
             }
-        } else if func.mem_policy == crate::MemPolicy::Managed && func.sret_bytes == 0 {
-            let dom_of = |r: Register| {
-                func.reg_domains
-                    .get(r.0)
-                    .copied()
-                    .unwrap_or(crate::MemDomain::Any)
-            };
-            let check_no_stack_in_gc = |op: lang_abi::ops::RuntimeOp,
-                                        args: &[Register]|
-             -> Result<(), Diagnostic> {
-                use lang_abi::ops::RuntimeOp;
-                match op {
-                    RuntimeOp::Record1
-                    | RuntimeOp::Record2
-                    | RuntimeOp::Record3
-                    | RuntimeOp::Record4 => {
-                        for &val in args.iter().skip(1) {
-                            if dom_of(val) == crate::MemDomain::Stack {
-                                return Err(err(
-                                    func,
-                                    format!(
-                                        "Managed function stores Stack register {val:?} into GC record"
-                                    ),
-                                ));
-                            }
-                        }
-                    }
-                    RuntimeOp::Tuple1
-                    | RuntimeOp::Tuple2
-                    | RuntimeOp::Tuple3
-                    | RuntimeOp::Tuple4 => {
-                        for &val in args {
-                            if dom_of(val) == crate::MemDomain::Stack {
-                                return Err(err(
-                                    func,
-                                    format!(
-                                        "Managed function stores Stack register {val:?} into GC tuple"
-                                    ),
-                                ));
-                            }
-                        }
-                    }
-                    RuntimeOp::Tag1 | RuntimeOp::Tag2 | RuntimeOp::Tag3 | RuntimeOp::Tag4 => {
-                        for &val in args.iter().skip(1) {
-                            if dom_of(val) == crate::MemDomain::Stack {
-                                return Err(err(
-                                    func,
-                                    format!(
-                                        "Managed function stores Stack register {val:?} into GC tag"
-                                    ),
-                                ));
-                            }
-                        }
-                    }
-                    RuntimeOp::RecordSet | RuntimeOp::Store => {
-                        if let [container, _, val] = args
-                            && dom_of(*container) == crate::MemDomain::GcHeap
-                            && dom_of(*val) == crate::MemDomain::Stack
-                        {
-                            return Err(err(
-                                func,
-                                format!(
-                                    "Managed function stores Stack register {val:?} into GcHeap container {container:?}"
-                                ),
-                            ));
-                        }
-                    }
-                    RuntimeOp::Append => {
-                        if let [container, val] = args
-                            && dom_of(*container) == crate::MemDomain::GcHeap
-                            && dom_of(*val) == crate::MemDomain::Stack
-                        {
-                            return Err(err(
-                                func,
-                                format!(
-                                    "Managed function appends Stack register {val:?} into GcHeap array {container:?}"
-                                ),
-                            ));
-                        }
-                    }
-                    _ => {}
-                }
-                Ok(())
-            };
-            for bid in &live_blocks {
-                let Some(block) = func.blocks.get(bid.0) else {
-                    continue;
-                };
-                for (_, inst) in &block.instructions {
-                    if let Instruction::RuntimeCall { op, arguments } = inst {
-                        check_no_stack_in_gc(*op, arguments)?;
-                    }
-                }
-                if let Some(Terminator::Invoke {
-                    target: Target::Runtime(op),
-                    arguments,
-                    ..
-                }) = &block.terminator
-                {
-                    check_no_stack_in_gc(*op, arguments)?;
-                }
-            }
         }
         if func.sret_bytes == 0 {
             let mut may_be_stack = vec![false; func.registers];
@@ -1254,7 +1152,10 @@ pub(crate) fn verify_mem_contracts(program: &Program) -> Result<(), Diagnostic> 
                         | lang_abi::ops::RuntimeOp::SliceViewFromSysBuf
                 )
             };
-            let max_iters = live_blocks.len().saturating_add(2);
+            let max_iters = func
+                .registers
+                .saturating_add(func.stack_slots.len())
+                .saturating_add(1);
             for _ in 0..max_iters {
                 let mut changed = false;
                 for bid in &live_blocks {
@@ -1341,6 +1242,113 @@ pub(crate) fn verify_mem_contracts(program: &Program) -> Result<(), Diagnostic> 
                 }
                 if !changed {
                     break;
+                }
+            }
+            if func.mem_policy == crate::MemPolicy::Managed {
+                let dom_of = |r: Register| {
+                    func.reg_domains
+                        .get(r.0)
+                        .copied()
+                        .unwrap_or(crate::MemDomain::Any)
+                };
+                let is_stack = |r: Register| {
+                    dom_of(r) == crate::MemDomain::Stack
+                        || may_be_stack.get(r.0).copied().unwrap_or(false)
+                };
+                let check_no_stack_in_gc = |op: lang_abi::ops::RuntimeOp,
+                                            args: &[Register]|
+                 -> Result<(), Diagnostic> {
+                    use lang_abi::ops::RuntimeOp;
+                    match op {
+                        RuntimeOp::Record1
+                        | RuntimeOp::Record2
+                        | RuntimeOp::Record3
+                        | RuntimeOp::Record4 => {
+                            for &val in args.iter().skip(1) {
+                                if is_stack(val) {
+                                    return Err(err(
+                                        func,
+                                        format!(
+                                            "Managed function stores Stack register {val:?} into GC record"
+                                        ),
+                                    ));
+                                }
+                            }
+                        }
+                        RuntimeOp::Tuple1
+                        | RuntimeOp::Tuple2
+                        | RuntimeOp::Tuple3
+                        | RuntimeOp::Tuple4 => {
+                            for &val in args {
+                                if is_stack(val) {
+                                    return Err(err(
+                                        func,
+                                        format!(
+                                            "Managed function stores Stack register {val:?} into GC tuple"
+                                        ),
+                                    ));
+                                }
+                            }
+                        }
+                        RuntimeOp::Tag1 | RuntimeOp::Tag2 | RuntimeOp::Tag3 | RuntimeOp::Tag4 => {
+                            for &val in args.iter().skip(1) {
+                                if is_stack(val) {
+                                    return Err(err(
+                                        func,
+                                        format!(
+                                            "Managed function stores Stack register {val:?} into GC tag"
+                                        ),
+                                    ));
+                                }
+                            }
+                        }
+                        RuntimeOp::RecordSet | RuntimeOp::Store => {
+                            if let [container, _, val] = args
+                                && dom_of(*container) == crate::MemDomain::GcHeap
+                                && is_stack(*val)
+                            {
+                                return Err(err(
+                                    func,
+                                    format!(
+                                        "Managed function stores Stack register {val:?} into GcHeap container {container:?}"
+                                    ),
+                                ));
+                            }
+                        }
+                        RuntimeOp::Append => {
+                            if let [container, val] = args
+                                && dom_of(*container) == crate::MemDomain::GcHeap
+                                && is_stack(*val)
+                            {
+                                return Err(err(
+                                    func,
+                                    format!(
+                                        "Managed function appends Stack register {val:?} into GcHeap array {container:?}"
+                                    ),
+                                ));
+                            }
+                        }
+                        _ => {}
+                    }
+                    Ok(())
+                };
+                for bid in &live_blocks {
+                    let Some(block) = func.blocks.get(bid.0) else {
+                        continue;
+                    };
+                    for (_, inst) in &block.instructions {
+                        if let Instruction::RuntimeCall { op, arguments } = inst {
+                            check_no_stack_in_gc(*op, arguments)?;
+                        }
+                    }
+                    if let Some(Terminator::Invoke {
+                        target: Target::Runtime(op),
+                        arguments,
+                        ..
+                    }) = &block.terminator
+                    {
+                        check_no_stack_in_gc(*op, arguments)?;
+                    }
                 }
             }
             for bid in &live_blocks {
@@ -1767,6 +1775,151 @@ mod contract_tests {
         f_sret_ok.sret_bytes = 40;
         verify_mem_contracts(&make_program(vec![f_sret_ok]))
             .expect("StrictFlat with sret_bytes>0 permits returning StackCompositeInit");
+    }
+
+    #[test]
+    fn rejects_managed_merged_stack_into_gc_and_deep_reverse_slot_chain() {
+        let mut f_gc_merged = make_fn(
+            "bad_managed_merged_gc_store",
+            MemPolicy::Managed,
+            vec![
+                MirTy::Bool,
+                MirTy::Obj,
+                MirTy::Obj,
+                MirTy::Obj,
+                MirTy::Obj,
+                MirTy::Obj,
+            ],
+            vec![
+                MemDomain::Scalar,
+                MemDomain::Any,
+                MemDomain::Stack,
+                MemDomain::Any,
+                MemDomain::Scalar,
+                MemDomain::GcHeap,
+            ],
+            vec![
+                Block {
+                    params: vec![Register(0), Register(1)],
+                    instructions: Vec::new(),
+                    terminator: Some(Terminator::Branch {
+                        condition: Register(0),
+                        yes: BlockId(1),
+                        no: BlockId(2),
+                    }),
+                    source_loc: None,
+                },
+                Block {
+                    params: Vec::new(),
+                    instructions: vec![(
+                        Register(2),
+                        Instruction::StackCompositeInit {
+                            kind: StackCompositeKind::Tuple,
+                            len: 2,
+                            aux: 0,
+                            ptr_mask: 0,
+                        },
+                    )],
+                    terminator: Some(Terminator::Jump(BlockId(3), vec![Register(2)])),
+                    source_loc: None,
+                },
+                Block {
+                    params: Vec::new(),
+                    instructions: Vec::new(),
+                    terminator: Some(Terminator::Jump(BlockId(3), vec![Register(1)])),
+                    source_loc: None,
+                },
+                Block {
+                    params: vec![Register(3)],
+                    instructions: vec![
+                        (Register(4), Instruction::Handle(0)),
+                        (
+                            Register(5),
+                            Instruction::RuntimeCall {
+                                op: RuntimeOp::Record1,
+                                arguments: vec![Register(4), Register(3)],
+                            },
+                        ),
+                    ],
+                    terminator: Some(Terminator::Return(Register(5))),
+                    source_loc: None,
+                },
+            ],
+        );
+        f_gc_merged.arity = 2;
+        f_gc_merged.param_abi = vec![ScalarAbi::Value, ScalarAbi::Value];
+        let err = verify_mem_contracts(&make_program(vec![f_gc_merged]))
+            .expect_err("Managed must reject merged Any+Stack register stored into GC record");
+        assert!(err.message.contains("stores Stack register"), "{err:?}");
+
+        let mut f_deep_slots = make_fn(
+            "bad_deep_reverse_slot_chain",
+            MemPolicy::StrictFlat,
+            vec![MirTy::Obj; 6],
+            vec![
+                MemDomain::Stack,
+                MemDomain::Any,
+                MemDomain::Any,
+                MemDomain::Any,
+                MemDomain::Any,
+                MemDomain::Any,
+            ],
+            vec![Block {
+                params: Vec::new(),
+                instructions: vec![
+                    (Register(5), Instruction::StackLoad(3)),
+                    (
+                        Register(4),
+                        Instruction::StackStore {
+                            slot: 3,
+                            value: Register(3),
+                        },
+                    ),
+                    (Register(3), Instruction::StackLoad(2)),
+                    (
+                        Register(4),
+                        Instruction::StackStore {
+                            slot: 2,
+                            value: Register(2),
+                        },
+                    ),
+                    (Register(2), Instruction::StackLoad(1)),
+                    (
+                        Register(4),
+                        Instruction::StackStore {
+                            slot: 1,
+                            value: Register(1),
+                        },
+                    ),
+                    (Register(1), Instruction::StackLoad(0)),
+                    (
+                        Register(0),
+                        Instruction::StackCompositeInit {
+                            kind: StackCompositeKind::Tuple,
+                            len: 2,
+                            aux: 0,
+                            ptr_mask: 0,
+                        },
+                    ),
+                    (
+                        Register(4),
+                        Instruction::StackStore {
+                            slot: 0,
+                            value: Register(0),
+                        },
+                    ),
+                ],
+                terminator: Some(Terminator::Return(Register(5))),
+                source_loc: None,
+            }],
+        );
+        f_deep_slots.stack_slots = vec![MirTy::Obj; 4];
+        let err = verify_mem_contracts(&make_program(vec![f_deep_slots]))
+            .expect_err("1-block reverse-ordered 4-slot chain must reach fixpoint and fail");
+        assert!(
+            err.message.contains("returns escaping Stack register"),
+            "{err:?}"
+        );
     }
 
     #[test]

@@ -12,6 +12,7 @@ import AccessModel.Reference.Provenance.Limits
 import AccessModel.Provenance.MachineProofs
 import AccessModel.Provenance.Module
 import AccessModel.Provenance.Cleanup
+import AccessModel.StackEscape
 
 /-! Principal interface results, grouped by semantics. This bundle is not a
 refinement theorem for an unrestricted language combining every model. All
@@ -420,6 +421,65 @@ structure CtlGuarantees : Prop where
     CoreCtl.armDefer st targetId deferScope = some armed →
       CoreCtl.canReturnAfterDefer armed targetId = false
 
+structure StackEscapeGuarantees : Prop where
+  joinMasksAny : StackEscape.MemDomain.stack.join .any = .any ∧ StackEscape.MemDomain.any.join .stack = .any
+  joinMasksNonScalar : ∀ (d : StackEscape.MemDomain), d ≠ .stack → d ≠ .scalar →
+    StackEscape.MemDomain.stack.join d = .any
+  naiveDomainCheckUnsound :
+    (StackEscape.mergedStackFn.domainOf 3 != .stack) = true ∧
+    (∃ st0, StackEscape.ValidEntryState StackEscape.mergedStackFn st0 ∧
+      StackEscape.Returns {} StackEscape.mergedStackFn st0 .stackFrame) ∧
+    StackEscape.verifyStackEscape {} StackEscape.mergedStackFn = false
+  liveBlocksExact : ∀ (fn : StackEscape.MirFn) b, b ∈ StackEscape.liveBlocks fn ↔ StackEscape.CfgReach fn b
+  mayBeStackExact : ∀ (prog : StackEscape.MirProg) (fn : StackEscape.MirFn) f,
+    f ∈ StackEscape.mayBeStackFacts prog fn ↔ Derives (StackEscape.stackRules prog fn) f
+  mayBeStackLeast : ∀ (prog : StackEscape.MirProg) (fn : StackEscape.MirFn) facts,
+    Closed (StackEscape.stackRules prog fn) facts →
+    ∀ f ∈ StackEscape.mayBeStackFacts prog fn, f ∈ facts
+  returnSound : ∀ (prog : StackEscape.MirProg) (fn : StackEscape.MirFn) st0 v,
+    StackEscape.verifyStackEscape prog fn = true → fn.sretBytes = 0 →
+    StackEscape.ValidEntryState fn st0 → StackEscape.Returns prog fn st0 v →
+    v = .nonStack
+  managedGcStoreSound : ∀ (prog : StackEscape.MirProg) (fn : StackEscape.MirFn)
+    st0 st blk prefixInsts suffixInsts dst val,
+    StackEscape.verifyManagedGcStores prog fn = true → fn.policy = .managed →
+    fn.sretBytes = 0 → StackEscape.ValidEntryState fn st0 →
+    StackEscape.ReachState prog fn st0 st → fn.blocks[st.pc]? = some blk →
+    blk.insts = prefixInsts ++ (dst, .gcStore val) :: suffixInsts →
+    (StackEscape.execInsts fn.policy prefixInsts st.regs st.slots).1 val = .nonStack
+  branchMergePropagates : ∀ (prog : StackEscape.MirProg) (fn : StackEscape.MirFn)
+    bFrom bMerge rStack pMerge blkFrom blkMerge args,
+    StackEscape.CfgReach fn bFrom → fn.blocks[bFrom]? = some blkFrom →
+    blkFrom.term = .jump bMerge args → fn.blocks[bMerge]? = some blkMerge →
+    (rStack, pMerge) ∈ args.zip blkMerge.params →
+    .reg rStack ∈ StackEscape.mayBeStackFacts prog fn →
+    .reg pMerge ∈ StackEscape.mayBeStackFacts prog fn
+  slotStoreLoadPropagates : ∀ (prog : StackEscape.MirProg) (fn : StackEscape.MirFn)
+    bStore bLoad s v dst dStore blkStore blkLoad,
+    StackEscape.CfgReach fn bStore → fn.blocks[bStore]? = some blkStore →
+    (dStore, .stackStore s v) ∈ blkStore.insts →
+    StackEscape.CfgReach fn bLoad → fn.blocks[bLoad]? = some blkLoad →
+    (dst, .stackLoad s) ∈ blkLoad.insts →
+    .reg v ∈ StackEscape.mayBeStackFacts prog fn →
+    .slot s ∈ StackEscape.mayBeStackFacts prog fn ∧ .reg dst ∈ StackEscape.mayBeStackFacts prog fn
+  sretInvokePropagates : ∀ (prog : StackEscape.MirProg) (fn : StackEscape.MirFn)
+    bCall cid normal unwind bufReg resReg blkCall blkNormal args,
+    StackEscape.CfgReach fn bCall → fn.blocks[bCall]? = some blkCall →
+    blkCall.term = .invoke (.fnCall cid) args normal unwind true →
+    prog.calleeHasSret cid = true → args.getLast? = some bufReg →
+    fn.blocks[normal]? = some blkNormal → blkNormal.params.head? = some resReg →
+    .reg bufReg ∈ StackEscape.mayBeStackFacts prog fn →
+    .reg resReg ∈ StackEscape.mayBeStackFacts prog fn
+  sretNonzeroPermits : ∀ (prog : StackEscape.MirProg) (fn : StackEscape.MirFn),
+    fn.sretBytes > 0 → StackEscape.verifyStackEscape prog fn = true
+  strictBoxF64Taints : ∀ (prog : StackEscape.MirProg) (fn : StackEscape.MirFn) bid dst blk,
+    fn.policy.isStrict = true → StackEscape.CfgReach fn bid → fn.blocks[bid]? = some blk →
+    (dst, .boxF64) ∈ blk.insts → .reg dst ∈ StackEscape.mayBeStackFacts prog fn
+  strictArenaForbids : ∀ (fn : StackEscape.MirFn) bid dst blk inst,
+    StackEscape.verifyStrictArenaInsts fn = true → fn.policy = .strictArena →
+    StackEscape.CfgReach fn bid → fn.blocks[bid]? = some blk →
+    (dst, inst) ∈ blk.insts → inst ≠ .boxF64 ∧ inst ≠ .stackCompositeInit
+
 structure Guarantees : Prop where
   solver : SolverGuarantees
   provenance : ProvenanceGuarantees
@@ -433,6 +493,7 @@ structure Guarantees : Prop where
   draft : DraftGuarantees
   scopedClose : ScopedGuarantees
   visibility : VisibilityGuarantees
+  stackEscape : StackEscapeGuarantees
 
 theorem verified : Guarantees where
   solver := by
@@ -531,5 +592,23 @@ theorem verified : Guarantees where
     fun _ _ _ _ hrep hout => VisibilityModel.subScope_sum_blocks_outside_scope_match hrep hout,
     VisibilityModel.pkg_anchor_isolates_package_visibility,
     fun _ _ _ _ hmem => VisibilityModel.enclosing_sub_caps_pathVisibility hmem⟩
+  stackEscape := ⟨StackEscape.memDomain_stack_join_any_masks,
+    StackEscape.memDomain_stack_join_non_scalar_masks,
+    StackEscape.naive_domain_check_unsound_witness,
+    StackEscape.liveBlocks_iff_cfgReach,
+    StackEscape.mayBeStack_sound_and_complete,
+    StackEscape.mayBeStack_least,
+    fun _ _ _ _ hver hsret hentry hret => StackEscape.verifyStackEscape_sound hver hsret hentry hret,
+    fun _ _ _ _ _ _ _ _ _ hver hpol hsret hentry hsteps hblk hsplit =>
+      StackEscape.verifyManagedGcStores_sound hver hpol hsret hentry hsteps hblk hsplit,
+    fun _ _ _ _ _ _ _ _ _ hr hb ht hm hp hs =>
+      StackEscape.branch_merge_propagates_stack hr hb ht hm hp hs,
+    fun _ _ _ _ _ _ _ _ _ _ hrS hbS hst hrL hbL hld hv =>
+      StackEscape.stack_slot_store_load_propagates_stack hrS hbS hst hrL hbL hld hv,
+    fun _ _ _ _ _ _ _ _ _ _ _ hr hb ht hcs hl hn hh hbuf =>
+      StackEscape.sret_invoke_propagates_stack hr hb ht hcs hl hn hh hbuf,
+    StackEscape.sret_nonzero_permits_stack_return,
+    fun _ _ _ _ _ hs hr hb hi => StackEscape.strict_boxF64_taints_reg hs hr hb hi,
+    fun _ _ _ _ _ hv hp hr hb hi => StackEscape.strictArena_forbids_stack_insts hv hp hr hb hi⟩
 
 end AccessModel.CoreVerification

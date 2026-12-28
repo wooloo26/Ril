@@ -10,50 +10,50 @@ use std/prim::(Err, None, Ok, Some)
 -- let r: !<int, str> = Ok(21) |> Results::map(\n -> n * 2)
 -- Testing::assert(r == Ok(42))
 -- ```
-pub fn map<T, U, E>(via res: !<T, E>, f: fn(T) @& -> U) -> !<U, E> {
-    match res {
-        Ok(v) -> Ok(f(v))
-        Err(e) -> Err(e)
+pub fn map<T, U, E>(via res: !<T, E>, f: fn(via T) @& -> via U) -> via(res | f) !<U, E> {
+    match via res {
+        Ok(v) -> return Ok(f(v))
+        Err(e) -> return Err(e)
     }
 }
 
 -- Applies `f` to the `Err` payload of `res`, leaving `Ok` unchanged.
-pub fn map_err<T, E, F>(via res: !<T, E>, f: fn(E) @& -> F) -> !<T, F> {
-    match res {
-        Ok(v) -> Ok(v)
-        Err(e) -> Err(f(e))
+pub fn map_err<T, E, F>(via res: !<T, E>, f: fn(via E) @& -> via F) -> via(res | f) !<T, F> {
+    match via res {
+        Ok(v) -> return Ok(v)
+        Err(e) -> return Err(f(e))
     }
 }
 
 -- Chains a fallible computation `f` onto the `Ok` payload of `res`.
-pub fn and_then<T, U, E>(via res: !<T, E>, f: fn(T) @& -> !<U, E>) -> !<U, E> {
-    match res {
-        Ok(v) -> f(v)
-        Err(e) -> Err(e)
+pub fn and_then<T, U, E>(via res: !<T, E>, f: fn(via T) @& -> via !<U, E>) -> via(res | f) !<U, E> {
+    match via res {
+        Ok(v) -> return f(v)
+        Err(e) -> return Err(e)
     }
 }
 
 -- Recovers from `Err(e)` by invoking `f(e)`, leaving `Ok` unchanged.
-pub fn or_else<T, E, F>(via res: !<T, E>, f: fn(E) @& -> !<T, F>) -> !<T, F> {
-    match res {
-        Ok(v) -> Ok(v)
-        Err(e) -> f(e)
+pub fn or_else<T, E, F>(via res: !<T, E>, f: fn(via E) @& -> via !<T, F>) -> via(res | f) !<T, F> {
+    match via res {
+        Ok(v) -> return Ok(v)
+        Err(e) -> return f(e)
     }
 }
 
 -- Converts `Ok(v)` into `Some(v)` and discards `Err(_)` as `None`.
-pub fn ok<T, E>(via res: !<T, E>) -> ?T {
-    match res {
-        Ok(v) -> Some(v)
-        Err(_) -> None
+pub fn ok<T, E>(via res: !<T, E>) -> via(res) ?T {
+    match via res {
+        Ok(v) -> return Some(v)
+        Err(_) -> return None
     }
 }
 
 -- Converts `Err(e)` into `Some(e)` and discards `Ok(_)` as `None`.
-pub fn err<T, E>(via res: !<T, E>) -> ?E {
-    match res {
-        Ok(_) -> None
-        Err(e) -> Some(e)
+pub fn err<T, E>(via res: !<T, E>) -> via(res) ?E {
+    match via res {
+        Ok(_) -> return None
+        Err(e) -> return Some(e)
     }
 }
 
@@ -67,7 +67,7 @@ pub fn err<T, E>(via res: !<T, E>) -> ?E {
 -- Testing::assert((bad |> Results::unwrap_or(99)) == 99)
 -- ```
 pub fn unwrap_or<T, E>(via res: !<T, E>, via fallback: T) -> via(res | fallback) T {
-    match res {
+    match via res {
         Ok(v) -> v
         Err(_) -> fallback
     }
@@ -82,8 +82,8 @@ pub fn ignore<E>(via res: !<(), E>) -> () {
 }
 
 -- Returns the `Ok` payload of `res`, or lazily computes `f(e)` when `res` is `Err(e)`.
-pub fn unwrap_or_else<T, E>(via res: !<T, E>, f: fn(E) @& -> via T) -> via(res | f) T {
-    match res {
+pub fn unwrap_or_else<T, E>(via res: !<T, E>, f: fn(via E) @& -> via T) -> via(res | f) T {
+    match via res {
         Ok(v) -> v
         Err(e) -> f(e)
     }

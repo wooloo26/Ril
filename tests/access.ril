@@ -879,7 +879,7 @@ fn pack(source: Cell) &return(source) -> (Cell, int) { (source, 0) }
 
 -- @case live_return_source_requires_a_contained_dependency compile-fail E0510
 type View = .{ ref item: Cell }
-ref fn pack(ref source: Cell) -> new View { View.{ ref item: ref source } }
+ref fn pack(ref source: Cell) -> new View { View.{ item: ref source } }
 -- ^ E0510
 
 -- @case retaining_a_writer_compiles_with_new_containment compile-pass
@@ -4139,7 +4139,7 @@ fn run_with_ctl(flag: bool) -> Span {
 
 -- @case plain_let_return_omission_still_blocks_direct_mut_retarget compile-fail E0522
 type Wrap = .{ var tag: int, a: Cell }
-fn wrap(c: Cell) -> new Wrap { Wrap.{ var tag: 0, a: c } }
+fn wrap(c: Cell) -> new Wrap { Wrap.{ tag: 0, a: c } }
 fn bad(c: Cell) -> int {
     let mut w: .{ var tag: int, mut a: Cell } = wrap(c)
     --                                          ^ E0522
@@ -4205,7 +4205,7 @@ fn bad() -> int {
 -- @case global_constant_inside_new_return_blocks_retarget compile-fail E0522
 let global_items: []int = [1, 2, 3]
 type Holder = .{ var tag: int, items: []int }
-fn leak() -> new Holder { Holder.{ var tag: 0, items: global_items } }
+fn leak() -> new Holder { Holder.{ tag: 0, items: global_items } }
 fn bad() -> int {
     let mut h: .{ var tag: int, mut items: []int } = leak()
     --                                               ^ E0522
@@ -5305,11 +5305,11 @@ meta let _ = Meta::assert(!Meta::is_writable(<(Box, int)>))
 
 fn make_counter() &env -> new Counter {
     var n = 0
-    Counter::(.{ ^mut next: \-> { n += 1; n } })
+    Counter::(.{ next: \-> { n += 1; n } })
 }
 
 ^mut fn make_holder(^mut b: Box) -> new(^mut b) Holder {
-    Holder::(.{ mut items: [^mut b] })
+    Holder::(.{ items: [^mut b] })
 }
 
 fn main() -> () {
@@ -5833,12 +5833,12 @@ type Stepper {
 
 fn make_counter() &env -> new Counter {
     var n = 0
-    Counter::(.{ mut next: \-> { n += 1; n } })
+    Counter::(.{ next: \-> { n += 1; n } })
 }
 
 fn make_box_counter() &env -> new Counter {
     let mut b = Box.{ x: 10 }
-    Counter::(.{ mut next: \-> { b.x += 2; b.x } })
+    Counter::(.{ next: \-> { b.x += 2; b.x } })
 }
 
 fn make_tagged() &env -> new (str, mut fn() &up(mut) -> int) {
@@ -5858,7 +5858,7 @@ fn main() -> () {
 
     let mut c2 = {
         var k = 10
-        Counter::(.{ mut next: \-> { k += 5; k } })
+        Counter::(.{ next: \-> { k += 5; k } })
     }
     assert((c2._.next)() == 15)
     assert((c2._.next)() == 20)
@@ -5874,7 +5874,7 @@ fn main() -> () {
     assert(st_name == "step" && step_fn() == 101 && step_fn() == 102)
 
     let mut mid_from_block = Counter::(.{
-        mut next: {
+        next: {
             var m = 0
             \-> { m += 3; m }
         },
@@ -5901,7 +5901,7 @@ type Counter(.{ mut next: fn() &up(mut) -> int })
 fn bad() -> () {
     var n = 0
     let mut c = {
-        Counter::(.{ mut next: \-> { n += 1; n } })
+        Counter::(.{ next: \-> { n += 1; n } })
     }
     let _ = (c._.next)()
     n += 1
@@ -5912,16 +5912,25 @@ type Counter(.{ mut next: fn() &up(mut) -> int })
 fn bad() &env -> new Counter {
     var n = 0
     defer { n += 1 }
-    Counter::(.{ mut next: \-> { n += 1; n } })
+    Counter::(.{ next: \-> { n += 1; n } })
 }
 
 -- @case closure_exit_promotion_mid_scope_rejected_e0510 compile-fail E0510
 type Counter(.{ mut next: fn() &up(mut) -> int })
 fn bad() &env -> new Counter {
     var n = 0
-    let mut c = Counter::(.{ mut next: \-> { n += 1; n } })
+    let mut c = Counter::(.{ next: \-> { n += 1; n } })
     n += 1
     c
+}
+
+-- @case closure_exit_promotion_local_binding_rejected_e0510 compile-fail E0510
+type Counter(.{ mut next: fn() &up(mut) -> int })
+fn bad() &env -> new Counter {
+    var n = 0
+    let mut step = \-> { n += 1; n }
+    let _ = step()
+    Counter::(.{ next: step })
 }
 
 -- @case closure_exit_promotion_effect_retained_rejected_e0510 compile-fail E0510
@@ -5933,7 +5942,7 @@ fn bad() @Store &env -> new Counter {
     var n = 0
     let ^mut f: fn() &up -> int = \-> { n += 1; n }
     Store::save(^mut f)
-    Counter::(.{ mut next: \-> { n += 1; n } })
+    Counter::(.{ next: \-> { n += 1; n } })
 }
 
 -- @case closure_exit_promotion_variant_mid_scope_rejected_e0510 compile-fail E0510
@@ -5996,4 +6005,65 @@ fn main() -> () {
     assert(a == 1 && b == 2 && c == 3)
     assert(ok_none() == None)
     assert(len(ok_id([10, 20])) == 2)
+}
+
+-- @case named_record_rejects_redundant_var_storage_e0357 compile-fail E0357
+type Entry = .{ var x: int }
+fn bad() -> new Entry {
+    Entry.{ var x: 1 }
+}
+
+-- @case nominal_record_rejects_redundant_mut_storage_e0357 compile-fail E0357
+type Box(.{ mut buf: []int })
+fn bad() -> new Box {
+    Box::(.{ mut buf: [] })
+}
+
+-- @case named_record_rejects_redundant_ref_storage_e0357 compile-fail E0357
+type View = .{ ref item: Cell }
+ref fn bad(ref c: Cell) -> new(ref c) View {
+    View.{ ref item: ref c }
+}
+
+-- @case anon_record_does_not_synthesize_mut_storage_e0357 compile-fail E0357
+type Entry = .{ var x: int, mut buf: []int }
+fn bad() -> new Entry {
+    .{ var x: 1, buf: [] }
+}
+
+-- @case anon_record_does_not_synthesize_ref_storage_e0357 compile-fail E0357
+fn bad(snap: Cell) -> int {
+    let ref v: .{ ref item: Cell } = .{ item: snap }
+    v.item.count
+}
+
+-- @case anon_record_does_not_synthesize_shared_storage_e0357 compile-fail E0357
+fn bad() -> int {
+    let mut c = Cell.{ count: 1 }
+    let mut s: .{ ^mut item: Cell } = .{ item: c }
+    s.item.count
+}
+
+-- @case anon_record_spread_does_not_synthesize_mut_storage_e0357 compile-fail E0357
+fn bad() -> new .{ mut buf: []int } {
+    let plain = .{ buf: [] }
+    .{ ..plain }
+}
+
+-- @case anon_record_explicit_modes_and_var_ref_pass compile-pass
+type Entry = .{ var x: int, mut buf: []int }
+fn ok() -> int {
+    let mut e: Entry = .{ var x: 1, mut buf: [10] }
+    e.x += 1
+    Array::push(mut e.buf, 20)
+    let mut c = Cell.{ count: 7 }
+    let mut c2 = Cell.{ count: 9 }
+    c.count += 1
+    c2.count += 1
+    let ref v: .{ ref item: Cell } = .{ item: ref c }
+    let mut vr: .{ var ref item: Cell } = .{ var item: ref c }
+    vr.item = ref c2
+    let mut u = .{ var item: ref c }
+    u.item = ref c2
+    e.x + len(ref e.buf) + v.item.count + vr.item.count + u.item.count
 }
