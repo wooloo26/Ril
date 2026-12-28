@@ -975,6 +975,32 @@ impl Checker<'_> {
             })
     }
 
+    fn ref_inputs_all_immutable(
+        &mut self,
+        env: &Env,
+        actual: &Callable,
+        expected: &Callable,
+    ) -> bool {
+        if actual.is_with || actual.has_live_up() {
+            return false;
+        }
+        self.via_inputs_all_plain(env, actual, expected)
+            && actual
+                .parameters
+                .iter()
+                .zip(&expected.parameters)
+                .all(|(a, b)| {
+                    let am = self.parameter_callable_mode(env, a);
+                    let bm = self.parameter_callable_mode(env, b);
+                    if am == Mode::Plain && !a.ty.has_via_members() {
+                        true
+                    } else {
+                        bm == Mode::Plain
+                            && self.carries_inherent_live_authority_ty(env, &b.ty) == Some(false)
+                    }
+                })
+    }
+
     fn callable_fits(
         &mut self,
         env: &Env,
@@ -997,7 +1023,10 @@ impl Checker<'_> {
             || (allow_via_coercion
                 && actual.result_mode == Mode::Via
                 && expected.result_mode == Mode::Plain
-                && self.via_inputs_all_plain(env, actual, expected)))
+                && self.via_inputs_all_plain(env, actual, expected))
+            || (actual.result_mode == Mode::Ref
+                && expected.result_mode == Mode::Plain
+                && self.ref_inputs_all_immutable(env, actual, expected)))
         {
             return false;
         }

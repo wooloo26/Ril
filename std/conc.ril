@@ -15,18 +15,18 @@ use std/sys
 use std/time
 
 -- Cooperative concurrency capability effect (sealed to `std/conc`).
-pub eff sub Conc {
+pub eff(sub) Conc {
     fn yield_now() @ctl -> ()
 }
 
 -- Lexical structured-concurrency scope handle (passed as `mut s: Scope` to `Conc::scope`).
 meta(Meta::ThreadPinned)
-pub type sub Scope(.{ var id |> U64 })
+pub type(sub) Scope(.{ var id: U64 })
 
 -- Scope-managed handle for a spawned task (non-linear: unfinished sibling tasks are
 -- automatically cancelled and unwound LIFO when the enclosing `Conc::scope` exits).
 meta(Meta::Owns<T>)
-pub type pkg Task<T>(I64)
+pub type(pkg) Task<T>(I64)
 
 -- Outcome of racing two concurrent tasks (`Conc::race`).
 pub type Winner<A, B> {
@@ -39,24 +39,24 @@ pub type TaskFn<T, @E> = fn() @Conc @E &detach -> T
 
 fn scope_enter_raw() @Conc -> U64
 
-fn scope_exit_raw(sid |> U64) -> ()
+fn scope_exit_raw(sid: U64) -> ()
 
 -- lint: allow(mixed_ambient_io_and_capability) -- bridges OS fd polling onto the `@Conc` reactor
-fn wait_fd_raw(fd |> I32, events |> I32) @Conc @io -> I32
+fn wait_fd_raw(fd: I32, events: I32) @Conc @io -> I32
 
-fn sim_enter_raw(seed |> U64, start_ms |> U62) -> I64
+fn sim_enter_raw(seed: U64, start_ms: U62) -> I64
 
-fn sim_exit_raw(prev |> I64) -> ()
+fn sim_exit_raw(prev: I64) -> ()
 
 fn host_enter_raw() @io -> I64
 
-fn host_exit_raw(prev |> I64) @io -> ()
+fn host_exit_raw(prev: I64) @io -> ()
 
 fn clock_ms_raw() -> U62
 
 fn clock_ns_raw() -> U62
 
-fn sleep_ms_raw(ms |> U62) -> ()
+fn sleep_ms_raw(ms: U62) -> ()
 
 fn yield_raw() -> ()
 
@@ -112,7 +112,7 @@ pub fn race_any<T |> Portable, @E>(tasks: []TaskFn<T, @E> |> NonEmpty)
 -- `@Conc` operation (`Net`, `Aio`, `Sync::Channel`, `Conc::Watch`, `Conc::Notify`, `Conc::wait_fd`,
 -- `Time::sleep_ms`, `Process::Signal`) and unwinding armed `defer` cleanups LIFO on timeout.
 pub fn timeout<T |> Portable, @E>(
-    ms |> U62,
+    ms: U62,
     action: fn() @Conc @E &up(ref) &detach -> T,
 ) @Conc @Time::Sleep @E @gc -> Time::Timeout<T> {
     match race(action, \-> Time::sleep_ms(ms)) {
@@ -126,7 +126,7 @@ pub fn timeout<T |> Portable, @E>(
 -- Cancellable via `Conc::timeout`, `Conc::race`, `Conc::race_any`, and `Conc::scope`.
 -- lint: allow(mixed_ambient_io_and_capability) -- bridges OS fd polling onto the `@Conc` reactor
 meta(Platform::Targets::(Platform::NATIVE_SYS_TARGETS))
-pub fn wait_fd(ref fd: Sys::Io::Fd, events |> I32) @Conc @io @gc -> !<U32, Sys::IoErr> {
+pub ref fn wait_fd(ref fd: Sys::Io::Fd, events: I32) @Conc @io @gc -> !<U32, Sys::IoErr> {
     let raw = wait_fd_raw(Sys::Io::fd_raw(ref fd), events)
     if raw >= 0 { Ok(raw) } else { Err(Sys::Io::decode_io_err(raw)) }
 }
@@ -142,7 +142,7 @@ pub sub Notify {
     use std/prim::(I64, Sync)
 
     -- Deeply immutable portable notification handle.
-    pub type pkg Handle(I64)
+    pub type(pkg) Handle(I64)
 
     -- Allocates a new notification primitive initialized at epoch `0`.
     pub fn create() @gc -> Handle
@@ -171,24 +171,24 @@ pub sub Watch {
     use std/prim::(Err, Ok, Sync, U62)
     use std/sync as SyncMod
 
-    type Slot<T> = .{ value: T, version |> U62, closed: bool }
+    type Slot<T> = .{ value: T, version: U62, closed: bool }
 
     -- Deeply immutable portable publisher handle.
     meta(Meta::Owns<T>)
-    pub type sub Tx<T>(.{
+    pub type(sub) Tx<T>(.{
         cell: SyncMod::SharedCell::Cell<Slot<T>>,
         notify: Super::Notify::Handle,
     })
 
     -- Deeply immutable stateless observer handle (freely shared via plain `let`).
     meta(Meta::Owns<T>)
-    pub type sub Rx<T>(.{
+    pub type(sub) Rx<T>(.{
         cell: SyncMod::SharedCell::Cell<Slot<T>>,
         notify: Super::Notify::Handle,
     })
 
     -- Monotonically increasing snapshot version token returned by `latest` and `changed_since`.
-    pub type sub Version(U62)
+    pub type(sub) Version(U62)
 
     -- Error returned by `changed_since` after the publisher closes the watch without a newer value.
     pub type ClosedErr {
@@ -302,8 +302,8 @@ pub fn host<T, @E>(action: fn() @Conc @Time::Timer @Sync @E &.. -> via T)
 -- when all ready fibers are parked in `Time::sleep_ms`, making timeouts, races, channels, watches,
 -- and schedules 100% reproducible from `seed`.
 pub fn sim<T, @E>(
-    seed |> U64 = 1,
-    start_ms |> U62 = 0,
+    seed: U64 = 1,
+    start_ms: U62 = 0,
     action: fn() @Conc @Time::Timer @Sync @E &.. -> via T,
 ) @E @gc -> via(action) T {
     with Sync = .{}

@@ -84,4 +84,4 @@ pub use std/string
 -- let mut copy = clone(base)
 -- Array::push(mut copy, 4) -- base remains [1, 2, 3]
 -- ```
-pub fn clone<T |> Meta::Writable>(ref value: T) @gc -> new T
+pub ref fn clone<T |> Meta::Writable>(ref value: T) @gc -> new T

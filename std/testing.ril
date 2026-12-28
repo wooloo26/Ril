@@ -72,7 +72,7 @@ fn fail_header(op: str, msg: str) -> str {
 }
 
 -- Fails with a formatted comparison (or unified diff if multiline) when `actual != expected`.
-pub fn eq<T>(ref actual: T, ref expected: T, msg: str = "") @gc -> () {
+pub ref fn eq<T>(ref actual: T, ref expected: T, msg: str = "") @gc -> () {
     if actual != expected {
         let a = String::repr(ref actual)
         let e = String::repr(ref expected)
@@ -86,7 +86,7 @@ pub fn eq<T>(ref actual: T, ref expected: T, msg: str = "") @gc -> () {
 }
 
 -- Fails when `actual == unexpected`.
-pub fn ne<T>(ref actual: T, ref unexpected: T, msg: str = "") @gc -> () {
+pub ref fn ne<T>(ref actual: T, ref unexpected: T, msg: str = "") @gc -> () {
     if actual == unexpected {
         let a = String::repr(ref actual)
         let header = fail_header("ne", msg)
@@ -150,7 +150,7 @@ pub fn some<T>(via opt: ?T, msg: str = "") @gc -> via(opt) T {
 }
 
 -- Fails the test if `opt` is `Some(value)`.
-pub fn none<T>(ref opt: ?T, msg: str = "") @gc -> () {
+pub ref fn none<T>(ref opt: ?T, msg: str = "") @gc -> () {
     if let Some(v) = opt {
         let detail = String::repr(v)
         let header = fail_header("none", msg)
@@ -180,7 +180,7 @@ pub eff Check {
 }
 
 -- Records an equality check under `Testing::Check` without aborting remaining rows.
-pub fn check_eq<T>(ref actual: T, ref expected: T, label: str = "") @Check @gc -> () {
+pub ref fn check_eq<T>(ref actual: T, ref expected: T, label: str = "") @Check @gc -> () {
     if actual != expected {
         let a = String::repr(ref actual)
         let e = String::repr(ref expected)

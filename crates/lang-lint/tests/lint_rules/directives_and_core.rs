@@ -66,7 +66,7 @@ fn f64_nan_self_comparison_is_exempt_while_int_flags() -> Result<(), String> {
 #[test]
 fn phantom_generic_on_opaque_type_is_exempt_while_alias_flags() -> Result<(), String> {
     let src = concat!(
-        "pub type sub Conn<State>(.{ fd: int })\n",
+        "pub type(sub) Conn<State>(.{ fd: int })\n",
         "pub type UnusedAlias<T, U> = T\n",
     );
     let report = run(src, &LintConfig::default())?;
@@ -473,6 +473,17 @@ fn redundant_proof_base_type_uses_colon_for_ranges_and_pipe_for_predicates() -> 
         "pub fn pred_param(x: int |> NonZero) -> int |> NonZero {\n",
         "    x\n",
         "}\n",
+        "pub fn pipe_pure_range(n |> Nat, r |> 2..=36, m |> U64 |> NonZero) -> int |> Nat {\n",
+        "    let _ = (r, m)\n",
+        "    n\n",
+        "}\n",
+        "pub fn return_raw_range(n: Nat) -> int |> 0..=n {\n",
+        "    n\n",
+        "}\n",
+        "pub ref fn keep_chained_and_generic<F: Float>(a |> NonZero |> Nat, b |> NonZero |> 0..=10, v: F |> 0.0..=1.0, ref xs: []int) -> int {\n",
+        "    let _ = (b, v, xs)\n",
+        "    a\n",
+        "}\n",
         "pub fn ok_direct(a: U32, b: 0..=10, c |> NonZero) -> U32 {\n",
         "    let _ = (b, c)\n",
         "    a\n",
@@ -484,16 +495,38 @@ fn redundant_proof_base_type_uses_colon_for_ranges_and_pipe_for_predicates() -> 
         .iter()
         .filter(|d| d.rule == "redundant_proof_base_type")
         .collect();
-    assert_eq!(redundant.len(), 2, "expected 2 diagnostics: {redundant:?}");
+    assert_eq!(redundant.len(), 7, "expected 7 diagnostics: {redundant:#?}");
     assert!(
-        redundant[0].message.contains("x: U32"),
-        "range alias should suggest colon syntax: {}",
-        redundant[0].message
+        redundant.iter().any(|d| d.message.contains("x: U32")),
+        "range alias should suggest colon syntax: {redundant:#?}"
     );
     assert!(
-        redundant[1].message.contains("x |> NonZero"),
-        "predicate should suggest pipe syntax: {}",
-        redundant[1].message
+        redundant.iter().any(|d| d.message.contains("x |> NonZero")),
+        "predicate should suggest pipe syntax: {redundant:#?}"
+    );
+    assert!(
+        redundant.iter().any(|d| d.message.contains("n: Nat")),
+        "guard-only pure range alias should suggest colon syntax: {redundant:#?}"
+    );
+    assert!(
+        redundant.iter().any(|d| d.message.contains("r: 2..=36")),
+        "guard-only raw range should suggest colon syntax: {redundant:#?}"
+    );
+    assert!(
+        redundant.iter().any(|d| d.message.contains("m: U64")),
+        "leading pure range alias before chained proof should suggest colon syntax: {redundant:#?}"
+    );
+    assert!(
+        redundant
+            .iter()
+            .any(|d| d.message.contains("write `Nat` directly")),
+        "return `-> int |> Nat` should suggest `Nat`: {redundant:#?}"
+    );
+    assert!(
+        redundant
+            .iter()
+            .any(|d| d.message.contains("write `0..=n` directly")),
+        "return `-> int |> 0..=n` should suggest `0..=n`: {redundant:#?}"
     );
     Ok(())
 }

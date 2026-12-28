@@ -57,7 +57,8 @@ mut fn skip_inline_ws(mut c: Bytes::Cursor) -> () {
 fn skip_to_newline(data: bytes, start |> WithinLen<data>)
     -> int |> AtLeast<start> |> WithinLen<data> {
     let n = len(data)
-    recur start..n as pos..hi where pos <= hi {
+    recur start..n as pos..hi
+    where pos <= hi {
         if pos < hi && data[pos] != '\n' {
             recur((pos + 1)..hi)
         } else {
@@ -69,7 +70,8 @@ fn skip_to_newline(data: bytes, start |> WithinLen<data>)
 mut fn skip_ws_and_comments(mut c: Bytes::Cursor) -> () {
     let data = c.data
     let n = len(data)
-    recur Bytes::pos(ref c) as pos where 0 <= pos && pos <= n {
+    recur Bytes::pos(ref c) as pos
+    where 0 <= pos && pos <= n {
         if pos < n {
             let b = data[pos]
             match b {
@@ -118,7 +120,8 @@ mut fn parse_multiline_quoted(mut c: Bytes::Cursor, delim: bytes, err_msg: str) 
         let _ = Bytes::eat_byte(mut c, '\n')
     }
     let body_start = Bytes::pos(ref c)
-    recur body_start as cur where 0 <= cur && cur <= n {
+    recur body_start as cur
+    where 0 <= cur && cur <= n {
         if cur + 2 < n {
             if Bytes::matches_at(data, cur, delim) {
                 Bytes::set_pos(mut c, cur + 3)
@@ -145,7 +148,8 @@ mut fn parse_basic_string(mut c: Bytes::Cursor) -> !<str, str> {
     Bytes::advance(mut c)
     let mut b = String::builder()
     let init_cur = Bytes::pos(ref c)
-    recur init_cur as cur, init_cur as seg where 0 <= cur && cur <= n {
+    recur init_cur as cur, init_cur as seg
+    where 0 <= cur && cur <= n {
         if cur < n {
             let ch = data[cur]
             match ch {
@@ -193,7 +197,8 @@ mut fn parse_literal_string(mut c: Bytes::Cursor) -> !<str, str> {
     let n = len(data)
     Bytes::advance(mut c)
     let start = Bytes::pos(ref c)
-    recur start as cur where 0 <= cur && cur <= n {
+    recur start as cur
+    where 0 <= cur && cur <= n {
         if cur < n {
             match data[cur] {
                 '\'' -> {
@@ -449,7 +454,7 @@ mut fn build_node_table(
 }
 
 fn freeze_tables(
-    node_count |> 1..,
+    node_count: 1..,
     scalars: []ScalarEdge,
     children: []ChildEdge,
     arr_elems: []ArrElemEdge,
@@ -562,7 +567,7 @@ pub fn parse(text: str) @gc -> !<[str: Value], str> {
 }
 
 -- Helper extracting a `str` field from a TOML table.
-pub fn get_str(ref tbl: [str: Value], key: str) @gc -> ?str {
+pub ref fn get_str(ref tbl: [str: Value], key: str) @gc -> ?str {
     match tbl?[key] {
         Some(Value::Str(s)) -> Some(s)
         _ -> None
@@ -570,7 +575,7 @@ pub fn get_str(ref tbl: [str: Value], key: str) @gc -> ?str {
 }
 
 -- Helper extracting an `int` field from a TOML table.
-pub fn get_int(ref tbl: [str: Value], key: str) @gc -> ?int {
+pub ref fn get_int(ref tbl: [str: Value], key: str) @gc -> ?int {
     match tbl?[key] {
         Some(Value::Int(n)) -> Some(n)
         _ -> None
@@ -578,7 +583,7 @@ pub fn get_int(ref tbl: [str: Value], key: str) @gc -> ?int {
 }
 
 -- Helper extracting an `f64` field from a TOML table (or promoting an `int`).
-pub fn get_float(ref tbl: [str: Value], key: str) @gc -> ?f64 {
+pub ref fn get_float(ref tbl: [str: Value], key: str) @gc -> ?f64 {
     match tbl?[key] {
         Some(Value::Float(f)) -> Some(f)
         Some(Value::Int(n)) -> Some(Numeric::to_float(n))
@@ -587,7 +592,7 @@ pub fn get_float(ref tbl: [str: Value], key: str) @gc -> ?f64 {
 }
 
 -- Helper extracting a `bool` field from a TOML table.
-pub fn get_bool(ref tbl: [str: Value], key: str) @gc -> ?bool {
+pub ref fn get_bool(ref tbl: [str: Value], key: str) @gc -> ?bool {
     match tbl?[key] {
         Some(Value::Bool(v)) -> Some(v)
         _ -> None
@@ -595,7 +600,7 @@ pub fn get_bool(ref tbl: [str: Value], key: str) @gc -> ?bool {
 }
 
 -- Helper extracting a raw `[]Value` array from a TOML table.
-pub fn get_array(ref tbl: [str: Value], key: str) @gc -> ?[]Value {
+pub ref fn get_array(ref tbl: [str: Value], key: str) @gc -> ?[]Value {
     match tbl?[key] {
         Some(Value::Array(items)) -> Some(items)
         _ -> None
@@ -603,7 +608,7 @@ pub fn get_array(ref tbl: [str: Value], key: str) @gc -> ?[]Value {
 }
 
 -- Helper extracting a nested `[str: Value]` subtable from a TOML table.
-pub fn get_table(ref tbl: [str: Value], key: str) @gc -> ?[str: Value] {
+pub ref fn get_table(ref tbl: [str: Value], key: str) @gc -> ?[str: Value] {
     match tbl?[key] {
         Some(Value::Table(sub_t)) -> Some(sub_t)
         _ -> None
@@ -611,7 +616,7 @@ pub fn get_table(ref tbl: [str: Value], key: str) @gc -> ?[str: Value] {
 }
 
 -- Helper extracting a `[]str` array from a TOML table.
-pub fn get_str_array(ref tbl: [str: Value], key: str) @gc -> new ?[]str {
+pub ref fn get_str_array(ref tbl: [str: Value], key: str) @gc -> new ?[]str {
     match tbl?[key] {
         Some(Value::Array(items)) -> {
             let mut out: []str = []
@@ -628,7 +633,7 @@ pub fn get_str_array(ref tbl: [str: Value], key: str) @gc -> new ?[]str {
 }
 
 -- Helper extracting an array of TOML tables (`[[section]]`).
-pub fn get_table_array(ref tbl: [str: Value], key: str) @gc -> new ?[][str: Value] {
+pub ref fn get_table_array(ref tbl: [str: Value], key: str) @gc -> new ?[][str: Value] {
     match tbl?[key] {
         Some(Value::Array(items)) -> {
             let mut out: [][str: Value] = []

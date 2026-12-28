@@ -185,6 +185,17 @@ impl Ledger {
         }
     }
 
+    pub(crate) fn mark_retained(&mut self, value: &Datum) {
+        let mut retained = Vec::new();
+        for origin in value.origins() {
+            retained.push(origin.region.source);
+            retained.extend(origin.dependency_spans());
+        }
+        if !retained.is_empty() {
+            self.retained_sources.extend(retained);
+        }
+    }
+
     pub(crate) fn merge(&mut self, prior: &Self, alternatives: &[Self]) {
         let alternatives: Vec<_> = alternatives
             .iter()
@@ -199,6 +210,7 @@ impl Ledger {
             self.obligations.clone_from(&prior.obligations);
         }
         self.lost_results = prior.lost_results.clone();
+        self.retained_sources = prior.retained_sources.clone();
         self.linear_obligations.clear();
         if alternatives.is_empty() {
             self.linear_obligations
@@ -212,6 +224,7 @@ impl Ledger {
             }
             self.obligations.extend(branch.obligations.iter().cloned());
             self.lost_results.extend(&branch.lost_results);
+            self.retained_sources.extend(&branch.retained_sources);
             self.linear_obligations
                 .extend(branch.linear_obligations.iter().cloned());
         }

@@ -200,7 +200,7 @@ impl Region {
         self.invocation.extend_from_slice(invocation);
     }
 
-    fn summarized(&self) -> bool {
+    pub(super) fn summarized(&self) -> bool {
         self.instance == RegionInstance::PriorAllocations
             || self.returned.is_some_and(|identity| identity.summarized)
     }
@@ -648,6 +648,10 @@ pub(super) struct LedgerInner {
     // Length evidence for array objects. Result iteration separately
     // tracks the immutable layout it needs to discharge obligations.
     pub(super) array_extents: BTreeMap<Region, ArrayExtent>,
+    // Local allocations or bindings passed via `^mut` to an effect, indirect, foreign,
+    // or independently-retaining call; they may have escaped to an unseen writer and
+    // cannot be promoted to exclusive `new` at scope exit.
+    pub retained_sources: BTreeSet<Span>,
 }
 
 /// Copy-on-Write 8-byte `Arc<LedgerInner>` handle with process-wide empty singleton.

@@ -23,8 +23,8 @@ mut fn fill_lcs_dp(
     mut dp: Sys::Buffer<U32>,
     ref old_mid: []str,
     ref new_mid: []str,
-    m |> 0..=250000,
-    n |> 0..=250000,
+    m: 0..=250000,
+    n: 0..=250000,
 ) @no(gc) -> () {
     let stride = n + 1
     let cap = len(ref dp)
@@ -116,14 +116,14 @@ mut fn push_lcs_ops(mut ops: []DiffOp, ref old_mid: []str, ref new_mid: []str) -
     }
 }
 
-fn slice_str_range(ref xs: []str, start: int, end: int) -> new []str {
+ref fn slice_str_range(ref xs: []str, start: int, end: int) -> new []str {
     let n = len(ref xs)
     let lo = if start < 0 { 0 } else { start }
     let hi = if end > n { n } else { end }
     if lo < hi { xs[lo..hi] } else { [] }
 }
 
-fn collect_hunks(ref ops: []DiffOp, context: int) -> new []Hunk {
+ref fn collect_hunks(ref ops: []DiffOp, context: int) -> new []Hunk {
     let n = len(ref ops)
     let mut hunks: []Hunk = []
     recur in(0..n) as idx {
@@ -201,7 +201,7 @@ pub fn unified_diff(label: str, original: str, revised: str) -> str {
     }
     String::finish(ref sb)
 where
-    fn count_range(lo: int, hi: int) &up(ref ops) -> (int, int) {
+    ref fn count_range(lo: int, hi: int) &up(ref ops) -> (int, int) {
         var old_c = 0
         var new_c = 0
         recur in(lo..hi) as i {

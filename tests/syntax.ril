@@ -469,9 +469,9 @@ eff Bad
 -- ^ E0120
 
 -- @case sealed_bodyless_effect_and_ctl_parse compile-pass stage=parse
-pub eff pkg Token
-pub eff sub AsyncHost @ctl
-pub eff sub Yielder {
+pub eff(pkg) Token
+pub eff(sub) AsyncHost @ctl
+pub eff(sub) Yielder {
     fn yield_now() @ctl -> ()
 }
 pub eff Combined = Token + Yielder

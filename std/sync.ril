@@ -26,7 +26,7 @@ pub sub Mutex {
     -- Must-consume portable handle to a mutex-guarded value of type `T`.
     -- Free heap-allocated locks with `Sync::Mutex::free` (typically via `defer`).
     meta(Meta::Owns<T>)
-    pub linear type pkg Lock<T>(I64)
+    pub linear type(pkg) Lock<T>(I64)
 
     -- Allocates a new must-consume mutex initialized with `init`. Requires `T` to satisfy `Portable`
     -- and `init` to originate from static, GC, or owned-heap storage (`E0607` on local arena values).
@@ -42,23 +42,23 @@ pub sub Mutex {
 
     -- Acquires `m`, invokes `body(mut guarded)` inside a panic-free, non-suspending critical
     -- section, releases `m`, and returns `body`'s result.
-    pub fn lock<T |> Meta::Writable, R, @E>(
+    pub ref fn lock<T |> Meta::Writable, R, @E>(
         ref m: Lock<T>,
         body: linear fn(mut T) @E @no(Eff::Suspend, panic) &.. -> via R,
     ) @Sync @E @no(Eff::Suspend) -> via(body) R
 
     -- Attempts to acquire `m` without blocking. Returns `Some(result)` if acquired,
     -- or `None` if another thread currently holds `m`.
-    pub fn try_lock<T |> Meta::Writable, R, @E>(
+    pub ref fn try_lock<T |> Meta::Writable, R, @E>(
         ref m: Lock<T>,
         body: fn(mut T) @E @no(Eff::Suspend, panic) &.. -> via R,
     ) @Sync @E @no(Eff::Suspend) -> new ?R
 
     -- Acquires `m`, copies out a value-typed or immutable snapshot, and releases `m`.
-    pub fn get<T>(ref m: Lock<T>) @Sync @no(Eff::Suspend) -> T
+    pub ref fn get<T>(ref m: Lock<T>) @Sync @no(Eff::Suspend) -> T
 
     -- Acquires `m`, replaces the stored value with `val`, and releases `m`.
-    pub fn set<T>(ref m: Lock<T>, val: T) @Sync @no(Eff::Suspend) &detach(val) -> ()
+    pub ref fn set<T>(ref m: Lock<T>, val: T) @Sync @no(Eff::Suspend) &detach(val) -> ()
 
     -- Consumes and frees a mutex created by `Mutex::create`.
     pub fn free<T>(m: Lock<T>) @Sync @no(Eff::Suspend) -> ()
@@ -75,11 +75,11 @@ pub sub Channel {
 
     -- Deeply immutable portable sender handle, freely shared across threads via plain `let`.
     meta(Meta::Owns<T>)
-    pub type pkg Tx<T>(I64)
+    pub type(pkg) Tx<T>(I64)
 
     -- Must-consume portable receiver handle (`defer Channel::close_rx(rx)`).
     meta(Meta::Owns<T>)
-    pub linear type pkg Rx<T>(I64)
+    pub linear type(pkg) Rx<T>(I64)
 
     -- Error returned when sending into a closed channel, returning the unsent payload `T`.
     pub type SendErr<T> {
@@ -104,7 +104,7 @@ pub sub Channel {
     }
 
     -- Creates a bounded channel with buffer capacity `cap >= 1`.
-    pub fn bounded<T |> Super::Portable>(cap |> Positive)
+    pub fn bounded<T |> Super::Portable>(cap: Positive)
         @alloc @no(Eff::Suspend)
         -> !<(Tx<T>, Rx<T>), AllocErr>
 
@@ -131,13 +131,13 @@ pub sub Channel {
     ) @Sync @no(Eff::Suspend) &detach(value) -> new !<(), TrySendErr<T>>
 
     -- Receives the next value from `rx`, blocking until an item arrives or all senders close.
-    pub fn recv<T>(ref rx: Rx<T>) @Sync @no(ctl) -> new !<T, RecvErr>
+    pub ref fn recv<T>(ref rx: Rx<T>) @Sync @no(ctl) -> new !<T, RecvErr>
 
     -- Receives the next isolated `new` value from `rx`, blocking until an item arrives or closes.
-    pub fn recv_new<T>(ref rx: Rx<T>) @Sync @no(ctl) -> new !<T, RecvErr>
+    pub ref fn recv_new<T>(ref rx: Rx<T>) @Sync @no(ctl) -> new !<T, RecvErr>
 
     -- Attempts to receive the next value from `rx` without blocking.
-    pub fn try_recv<T>(ref rx: Rx<T>) @Sync @no(Eff::Suspend) -> new !<T, TryRecvErr>
+    pub ref fn try_recv<T>(ref rx: Rx<T>) @Sync @no(Eff::Suspend) -> new !<T, TryRecvErr>
 
     -- Closes the sending side `tx`, waking any blocked receivers.
     pub fn close_tx<T>(tx: Tx<T>) @Sync @no(Eff::Suspend) -> ()
@@ -155,7 +155,7 @@ pub sub SharedCell {
 
     -- Deeply immutable portable handle to an RCU-guarded snapshot of type `T`.
     meta(Meta::Owns<T>)
-    pub type pkg Cell<T>(I64)
+    pub type(pkg) Cell<T>(I64)
 
     -- Allocates a new `SharedCell` initialized with immutable snapshot `init` (`@gc` required).
     pub fn create<T |> Super::Portable>(init: T) @gc &detach(init) -> Cell<T>

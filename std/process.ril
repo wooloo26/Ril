@@ -68,7 +68,7 @@ fn spawn_piped_raw(
     cwd: ?str,
     env: [str: str],
     clear_env: bool,
-    pipe_flags |> I32,
+    pipe_flags: I32,
 ) @io -> !<(int, ?I32, ?I32, ?I32), str>
 
 fn exec_raw(
@@ -82,9 +82,9 @@ fn exec_raw(
 fn signal_host_enter_raw() @io -> I32
 
 -- lint: allow(mixed_ambient_io_and_capability) -- bridges host OS signal self-pipe onto `@Conc`
-fn signal_host_wait_raw(code |> 0..=4) @Conc::Conc @io -> ()
+fn signal_host_wait_raw(code: 0..=4) @Conc::Conc @io -> ()
 
-fn signal_host_exit_raw(token |> I32) @io -> ()
+fn signal_host_exit_raw(token: I32) @io -> ()
 
 fn decode_output(raw: (int, ?int, bool, bytes, bytes)) -> Output {
     let (status, signal, timed_out, stdout, stderr) = raw
@@ -133,7 +133,7 @@ pub fn stderr_text(out: Output) @gc -> str {
 
 -- Must-consume linear handle for a running child subprocess.
 -- Consume via `Process::wait`, `Process::kill`, or `Process::cleanup` (safe in `defer`).
-pub linear type sub Child(int)
+pub linear type(sub) Child(int)
 
 -- Spawns `cmd` asynchronously and returns a linear `Child` handle (`@io`).
 meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
@@ -160,7 +160,7 @@ pub fn wait(child: Child, timeout_ms: ?int = None) @io @gc -> !<Output, str> {
 -- Non-blocking poll on `child`: returns `Some(Output)` if exited, or `None` if still running.
 -- Borrows `ref child`; the linear handle remains open and must still be consumed via `wait`, `kill`, or `cleanup`.
 meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
-pub fn try_wait(ref child: Child) @io @gc -> !<?Output, str> {
+pub ref fn try_wait(ref child: Child) @io @gc -> !<?Output, str> {
     match try_wait_raw(child._)? {
         Some(raw) -> Ok(Some(decode_output(raw)))
         None -> Ok(None)
@@ -365,7 +365,7 @@ where
         var usr2_c: int,
     }
 
-    fn get_count(ref c: SigCounts, sig: Sig) -> int {
+    ref fn get_count(ref c: SigCounts, sig: Sig) -> int {
         match sig {
             Sig::Int -> c.int_c
             Sig::Term -> c.term_c

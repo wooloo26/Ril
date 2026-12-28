@@ -57,9 +57,9 @@ fn preserves_strings_tight_nominals_and_operators() -> () {
         "type UserId(int)",
         "type Point(int, int)",
         "type User(.{{ id: int }})",
-        "type sub Conn<S>(.{{ fd: int }})",
+        "type(sub) Conn<S>(.{{ fd: int }})",
         "type Cursor(.{{ data: bytes, sub var pos: int = 0 }})",
-        "type sub Secret {{",
+        "type(sub) Secret {{",
         "    A",
         "    B(int)",
         "}}",
@@ -377,18 +377,33 @@ fn comments_multiline_tokens_and_where_sorting_and_multi_hunk_diff() -> () {
 }
 
 meta(Testing::Test)
-fn formats_record_fn_method_fields_and_preserves_classic_style() -> () {
+fn formats_record_callable_fields_and_recur_where_newline() -> () {
     let src = lines([
         "pub type Handle = .{{",
-        "    fn tag() -> str,",
-        "    ref fn read(path: str) -> !<bytes, str>,",
-        "    ^mut fn write(path: str, data: bytes) -> !<(), str>,",
-        "    var mut fn step(delta: int) -> (),",
-        "    ref classic_read: fn(str) &up(ref) -> int,",
-        "    ^mut classic_write: fn(int) &up -> (),",
+        "    tag: fn() -> str,",
+        "    ref read: fn(path: str) &up(ref) -> !<bytes, str>,",
+        "    ^mut write: fn(path: str, data: bytes) &up -> !<(), str>,",
+        "    var mut step: fn(delta: int) &up -> (),",
         "}}",
     ])
     Testing::eq(fmt_idempotent(src), src)
+
+    let recur_where_in = lines([
+        "fn run(n: int) -> int {{",
+        "    recur 1 as width, 0 as left where (width > 0) {{",
+        "        if left < n {{ recur(width, left + 1) }} else {{ width }}",
+        "    }}",
+        "}}",
+    ])
+    let recur_where_expected = lines([
+        "fn run(n: int) -> int {{",
+        "    recur 1 as width, 0 as left",
+        "    where (width > 0) {{",
+        "        if left < n {{ recur(width, left + 1) }} else {{ width }}",
+        "    }}",
+        "}}",
+    ])
+    Testing::eq(fmt_idempotent(recur_where_in), recur_where_expected)
 }
 
 meta(Testing::Test)
@@ -729,9 +744,9 @@ fn formats_at_ctl_ops_and_handlers_canonically() -> () {
         "pub sub PureMath {{",
         "    @no(all)",
         "",
-        "    pub linear type sub Fd(int)",
+        "    pub linear type(sub) Fd(int)",
         "",
-        "    pub eff pkg Sync",
+        "    pub eff(pkg) Sync",
         "",
         "    pub mut fn bump(mut x: Box) -> () where -> (x.n > 0) {{",
         "        x.n += 1",

@@ -465,13 +465,39 @@ impl Analyzer<'_> {
                     .filter(|c| c.kind == StateKind::Environment)
                     .flat_map(|c| &c.bindings)
                     .any(|(st, _)| st.mode == Mode::Mut || st.variable);
-            let has_root_via = sig.parameters.iter().any(|p| p.mode == Mode::Via);
-            if !has_sig_shared && !has_sig_mut && has_root_via {
-                let via_unconditional_write = sig.parameters.iter().enumerate().any(|(i, p)| {
-                    p.mode == Mode::Via
-                        && (summary.writes.contains(&i) || summary.retained.contains(&i))
+            let has_live_bare_up = syntax
+                .signature
+                .obligations
+                .state
+                .iter()
+                .filter(|c| c.kind == StateKind::Environment)
+                .flat_map(|c| &c.bindings)
+                .any(|(st, ident)| {
+                    st.mode == Mode::Plain
+                        && !st.variable
+                        && self
+                            .declaration(ident.span)
+                            .and_then(|decl| fun.outer_slots.get(&decl))
+                            .is_some_and(|slot| slot.live)
                 });
-                if via_unconditional_write && syntax.write_mode == Mode::Plain {
+            let has_sig_ref = sig.parameters.iter().any(|p| p.mode == Mode::Ref)
+                || syntax
+                    .signature
+                    .obligations
+                    .state
+                    .iter()
+                    .filter(|c| c.kind == StateKind::Environment)
+                    .flat_map(|c| &c.bindings)
+                    .any(|(st, _)| st.mode == Mode::Ref)
+                || has_live_bare_up;
+            let has_root_via = sig.parameters.iter().any(|p| p.mode == Mode::Via);
+            if !has_sig_shared && !has_sig_mut {
+                let via_unconditional_write = has_root_via
+                    && sig.parameters.iter().enumerate().any(|(i, p)| {
+                        p.mode == Mode::Via
+                            && (summary.writes.contains(&i) || summary.retained.contains(&i))
+                    });
+                if via_unconditional_write && matches!(syntax.write_mode, Mode::Plain | Mode::Ref) {
                     let mut diag = Diagnostic::error(
                         Code::E0510,
                         name,
@@ -479,13 +505,41 @@ impl Analyzer<'_> {
                     );
                     diag = diag.with_help("prefix this function declaration with 'mut fn'");
                     self.diagnostics.push(diag);
-                } else if !via_unconditional_write && syntax.write_mode == Mode::Mut {
+                } else if !via_unconditional_write && syntax.write_mode == Mode::Mut && has_root_via
+                {
+                    let expected = if has_sig_ref { "'ref fn'" } else { "'fn'" };
                     let mut diag = Diagnostic::error(
                         Code::E0529,
                         name,
-                        "unused 'mut fn' prefix on function that does not unconditionally mutate a 'via' parameter",
+                        format!(
+                            "unused 'mut fn' prefix on function that does not unconditionally mutate a 'via' parameter; use {expected}"
+                        ),
                     );
-                    diag = diag.with_help("remove 'mut' from the function declaration");
+                    diag = diag.with_help(if has_sig_ref {
+                        "replace 'mut fn' with 'ref fn'"
+                    } else {
+                        "remove 'mut' from the function declaration"
+                    });
+                    self.diagnostics.push(diag);
+                } else if !via_unconditional_write
+                    && has_live_bare_up
+                    && syntax.write_mode == Mode::Plain
+                {
+                    let mut diag = Diagnostic::error(
+                        Code::E0510,
+                        name,
+                        "function reads live outer binding via '&up(...)' and requires 'ref fn'",
+                    );
+                    diag = diag.with_help("prefix this function declaration with 'ref fn'");
+                    self.diagnostics.push(diag);
+                } else if !via_unconditional_write && !has_sig_ref && syntax.write_mode == Mode::Ref
+                {
+                    let mut diag = Diagnostic::error(
+                        Code::E0529,
+                        name,
+                        "excessive 'ref fn' prefix on function without 'ref' parameter or live '&up(...)' read capture",
+                    );
+                    diag = diag.with_help("remove 'ref' from the function declaration");
                     self.diagnostics.push(diag);
                 }
             }

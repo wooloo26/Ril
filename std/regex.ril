@@ -18,7 +18,7 @@ type Inst {
 }
 
 -- Compiled linear-time NFA regular expression (`O(N * M)` matching, immune to catastrophic backtracking).
-pub type sub Regex(.{
+pub type(sub) Regex(.{
     insts: []Inst,
     ignore_case: bool,
 })
@@ -484,7 +484,7 @@ pub fn is_match(re: Regex, text: str) @gc -> bool {
         false
     }
 where
-    mut fn push_stack(val: int, sp |> Nat) &up(mut stack) -> () {
+    mut fn push_stack(val: int, sp: Nat) &up(mut stack) -> () {
         if in(sp, 0..len(ref stack)) {
             stack[sp] = val
         } else {

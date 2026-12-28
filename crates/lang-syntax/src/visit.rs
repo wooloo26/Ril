@@ -277,8 +277,9 @@ pub fn walk_type_decl<'ast, V: AstVisitor<'ast> + ?Sized>(
                             v.visit_expr(ast, attr);
                         }
                         if let Some(tys) = payload {
-                            for &ty in tys {
-                                v.visit_ty(ast, ty);
+                            for (storage, ty) in tys {
+                                v.visit_storage(ast, storage);
+                                v.visit_ty(ast, *ty);
                             }
                         }
                     }

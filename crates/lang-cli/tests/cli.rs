@@ -100,7 +100,7 @@ fn cli_incremental_cache_reuses_and_invalidates_on_source_dep_and_option_changes
     let client = pkg_dir.join("main.ril");
     fs::write(
         &client,
-        "use dep/cell\nfn use_cell(ref c: Cell::Cell) -> int { Cell::read(ref c) }\n",
+        "use dep/cell\nref fn use_cell(ref c: Cell::Cell) -> int { Cell::read(ref c) }\n",
     )
     .unwrap();
 
@@ -603,7 +603,7 @@ fn cli_inspect_behavioral_facts_and_on_disk_rili_packages() {
     fs::write(prov.join("ril.toml"), "[package]\nname = \"provider\"\n").unwrap();
     fs::write(
         prov.join("src/token.ril"),
-        "pub type pkg Token(.{ id: int })\npub fn make(id: int) -> Token { Token::(.{ id }) }\n",
+        "pub type(pkg) Token(.{ id: int })\npub fn make(id: int) -> Token { Token::(.{ id }) }\n",
     )
     .unwrap();
     fs::write(

@@ -100,7 +100,60 @@ def signatureCases : List (String × Bool × Bool) :=
    ("c3_linear_fn_rejected_by_reusable_fn_e0625",
      CallableLinearity.linear.fits .reusable, false),
    ("user_detach_with_mut_scope_rejects_linear_e0534",
-     CallableStateSpec.fits ⟨.upRef, false⟩ ⟨.pure, true⟩, false)]
+     CallableStateSpec.fits { level := .upRef, detach := false } { level := .pure, detach := true },
+     false),
+   ("polish_env_missing_on_private_factory_e0510",
+     !requiresEnvClause pureTable [⟨[saved], true, false⟩] [], false),
+   ("polish_env_missing_on_published_hook_e0510",
+     !requiresEnvClause pureTable [⟨[saved], false, true⟩] [], false),
+   ("polish_env_excess_on_immutable_capture_e0529",
+     requiresEnvClause pureTable [⟨[pureLocal], true, false⟩] [], false),
+   ("polish_env_excess_on_local_non_escaping_e0529",
+     requiresEnvClause pureTable [⟨[saved], false, false⟩] [], false),
+   ("polish_env_missing_on_wrapper_propagation_e0510",
+     !requiresEnvClause pureTable [] [true], false),
+   ("polish_env_subtyping_rejects_env_into_pure_e0534",
+     CallableStateSpec.fits { level := .pure, hasEnv := true } { level := .pure, hasEnv := false },
+     false),
+   ("polish_env_propagation_and_subtyping_ok",
+     requiresEnvClause pureTable [] [true] &&
+       CallableStateSpec.fits { level := .pure, hasEnv := true } { level := .open, hasEnv := false },
+     true),
+   ("polish_mut_fn_missing_e0510",
+     validNamedFnPrefix .plain { paramModes := [.mutable] }, false),
+   ("polish_shared_mut_fn_missing_e0510",
+     validNamedFnPrefix .mut { paramModes := [.retained] }, false),
+   ("polish_mut_fn_excess_e0529",
+     validNamedFnPrefix .mut { paramModes := [.immutable] }, false),
+   ("polish_shared_mut_fn_excess_e0529",
+     validNamedFnPrefix .shared { paramModes := [.mutable] }, false),
+   ("polish_ref_fn_missing_e0510",
+     validNamedFnPrefix .plain { paramModes := [.observe] }, false),
+   ("polish_ref_fn_excess_e0529",
+     validNamedFnPrefix .ref { paramModes := [.immutable] }, false),
+   ("polish_ref_fn_up_var_read_ok",
+     validNamedFnPrefix .ref { hasLiveBareUp := true }, true),
+   ("polish_via_writer_requires_mut_fn_e0510",
+     validNamedFnPrefix .plain { viaRootWrites := true }, false),
+   ("polish_is_writable_inherent_live_ok",
+     isWritable (.composite false [(.plain, .callable true)]) &&
+       isWritable (.composite false [(.plain, .collection .shared .scalar)]) &&
+       !isWritable (.composite false [(.plain, .scalar), (.plain, .collection .plain .scalar)]),
+     true),
+   ("polish_is_writable_plain_record_new_rejected_e0546",
+     isWritable (.composite false [(.plain, .scalar), (.plain, .collection .plain .scalar)]), false),
+   ("non_writable_forbids_mut_param",
+     isWritable (.nominal (.composite false [(.plain, .scalar)])), false),
+   ("non_writable_forbids_new_return",
+     isWritable (.nominal (.composite false [(.plain, .scalar)])), false),
+   ("ref_return_attenuates_on_immutable_inputs_ok",
+     decide (refUnionReturnAccess [.immutable, .immutable] = [.immutable, .immutable]) &&
+       decide (refUnionReturnAccess [.immutable, .mut] = [.immutable, .ref]),
+     true),
+   ("polish_array_first_coercion_rejects_ref_elem_e0534",
+     viaReturnCoercionFits .via .plain [.via] [.ref], false),
+   ("polish_via_return_multi_source_and_cb_run_ok",
+     viaReturnCoercionFits .via .plain [.via, .via] [.plain, .plain], true)]
 
 def examples : List (String × Bool) :=
   [("core entry: cyclic graph closure includes exactly both entry objects",
@@ -210,10 +263,23 @@ def examples : List (String × Bool) :=
       !callableParamModeFits .mutable .immutable &&
       CallableLinearity.reusable.fits .linear &&
       !CallableLinearity.linear.fits .reusable &&
-      CallableStateSpec.fits ⟨.noUp, false⟩ ⟨.pure, true⟩ &&
-      CallableStateSpec.fits ⟨.upMut, true⟩ ⟨.upMut, true⟩ &&
-      !CallableStateSpec.fits ⟨.upRef, false⟩ ⟨.pure, true⟩ &&
-      !CallableStateSpec.fits ⟨.up, false⟩ ⟨.upMut, false⟩)] ++
+      CallableStateSpec.fits { level := .noUp, detach := false } { level := .pure, detach := true } &&
+      CallableStateSpec.fits { level := .upMut, detach := true } { level := .upMut, detach := true } &&
+      !CallableStateSpec.fits { level := .upRef, detach := false } { level := .pure, detach := true } &&
+      !CallableStateSpec.fits { level := .up, detach := false } { level := .upMut, detach := false } &&
+      !CallableStateSpec.fits { level := .pure, hasEnv := true } { level := .pure, hasEnv := false } &&
+      CallableStateSpec.fits { level := .pure, hasEnv := true } { level := .open, hasEnv := false }),
+   ("phase 4: 4-level named fn prefix ladder, Writable, ref attenuation, and pure via coercion",
+      validNamedFnPrefix .plain {} &&
+      validNamedFnPrefix .ref { paramModes := [.observe] } &&
+      validNamedFnPrefix .mut { paramModes := [.mutable] } &&
+      validNamedFnPrefix .shared { paramModes := [.retained] } &&
+      !validNamedFnPrefix .plain { paramModes := [.observe] } &&
+      isWritable (.sum [[(.plain, .scalar), (.mut, .scalar)]]) &&
+      !isWritable (.sum [[(.plain, .scalar), (.plain, .scalar)]]) &&
+      decide (refUnionReturnAccess [.immutable, .shared] = [.immutable, .ref]) &&
+      viaReturnCoercionFits .via .plain [.via] [.plain] &&
+      !viaReturnCoercionFits .via .plain [.via] [.shared])] ++
   (signatureCases.map fun (name, verdict, expected) => (name, verdict == expected))
 
 theorem examples_all_pass : examples.all Prod.snd = true := by decide +kernel

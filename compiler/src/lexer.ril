@@ -68,7 +68,7 @@ mut fn emit_trivia(mut st: LexerState, kind: TriviaKind, start: int) -> () {
     )
 }
 
-fn mode_tag(ref st: LexerState) @no(gc) -> int {
+ref fn mode_tag(ref st: LexerState) @no(gc) -> int {
     let n = len(ref st.modes)
     if n > 0 {
         match st.modes[n - 1] {
@@ -80,7 +80,7 @@ fn mode_tag(ref st: LexerState) @no(gc) -> int {
     }
 }
 
-fn top_mode(ref st: LexerState) -> ?LexMode {
+ref fn top_mode(ref st: LexerState) -> ?LexMode {
     let n = len(ref st.modes)
     if n > 0 {
         match st.modes[n - 1] {
@@ -184,7 +184,8 @@ fn bytes_match_at(data: bytes, p: int, pat: bytes) @no(gc) -> bool {
     if m > n || !in(p, 0..=n - m) {
         return false
     }
-    recur 0..m as i, p as j where j >= 0 && j <= n - (m - i) {
+    recur 0..m as i, p as j
+    where j >= 0 && j <= n - (m - i) {
         if j < n && data[j] != pat[i] {
             return false
         }
@@ -245,15 +246,15 @@ fn scan_until_byte_end(data: bytes, start: int, target: int) @no(gc) -> int {
     }
 }
 
-fn is_eof(ref st: LexerState) @no(gc) -> bool {
+ref fn is_eof(ref st: LexerState) @no(gc) -> bool {
     st.pos >= st.n
 }
 
-fn peek_byte_at_raw(ref st: LexerState, offset: int) -> int {
+ref fn peek_byte_at_raw(ref st: LexerState, offset: int) -> int {
     byte_at_raw(st.data, st.pos + offset)
 }
 
-fn peek_byte_raw(ref st: LexerState) @no(gc) -> int {
+ref fn peek_byte_raw(ref st: LexerState) @no(gc) -> int {
     byte_at_raw(st.data, st.pos)
 }
 
@@ -282,7 +283,7 @@ mut fn eat_byte(mut st: LexerState, b: int) -> bool {
     }
 }
 
-fn peek_cp_raw(ref st: LexerState) @no(gc) -> int {
+ref fn peek_cp_raw(ref st: LexerState) @no(gc) -> int {
     let packed = decode_utf8_packed(st.data, st.pos)
     if packed == 0 { -1 } else { packed % 16777216 }
 }
@@ -323,12 +324,13 @@ mut fn check_literal_newline(mut st: LexerState) -> bool {
     }
 }
 
-fn leading_hashes_at(data: bytes, offset: int) @no(gc) -> int |> Nat {
+fn leading_hashes_at(data: bytes, offset: int) @no(gc) -> Nat {
     let n = len(data)
     if !in(offset, 0..n) {
         return 0
     }
-    recur offset..n as i, 0 as count where count >= 0 && count <= i - offset {
+    recur offset..n as i, 0 as count
+    where count >= 0 && count <= i - offset {
         if data[i] == '#' {
             recur(i + 1, count + 1)
         } else {
@@ -473,7 +475,7 @@ where
     }
 }
 
-mut fn scan_raw(mut st: LexerState, start: int, hashes |> Nat, is_bytes: bool) -> bool {
+mut fn scan_raw(mut st: LexerState, start: int, hashes: Nat, is_bytes: bool) -> bool {
     let end_pat = String::encode_utf8("\"{String::repeat("#", hashes)}")
     let max_steps = st.n - st.pos + 1
     recur in(0..max_steps) as _ {

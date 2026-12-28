@@ -71,8 +71,8 @@ fn use_number() -> () { use number = 0 }
 
 -- @case synchronous_cleanup compile-pass
 use std/io
-type sub Handle(.{ var id: int })
-fn close(ref _resource: Handle) @Io::Console -> () { Io::println("closed") }
+type(sub) Handle(.{ var id: int })
+ref fn close(ref _resource: Handle) @Io::Console -> () { Io::println("closed") }
 fn acquire() -> new Handle { Handle::(.{ id: 42 }) }
 fn scoped() @Io::Console -> int {
     let handle = acquire()
@@ -81,8 +81,8 @@ fn scoped() @Io::Console -> int {
 }
 
 -- @case synchronous_cleanup_may_diverge compile-pass
-type sub Handle(.{ var id: int })
-fn close(ref _resource: Handle) -> () { recur @diverge { recur() } }
+type(sub) Handle(.{ var id: int })
+ref fn close(ref _resource: Handle) -> () { recur @diverge { recur() } }
 fn scoped() -> () {
     let handle = Handle::(.{ id: 1 })
     defer close(handle)
@@ -91,8 +91,8 @@ fn scoped() -> () {
 -- @case a_cleanup_handler_write_exercises_mut_parameter compile-pass
 type Cell = .{ var count: int }
 eff Finalize { fn record(id: int) -> () }
-type sub Handle(.{ var id: int })
-fn close(ref resource: Handle) @Finalize -> () { Finalize::record(resource.id) }
+type(sub) Handle(.{ var id: int })
+ref fn close(ref resource: Handle) @Finalize -> () { Finalize::record(resource.id) }
 mut fn scoped(mut target: Cell) -> () {
     with Finalize::record = \id: int -> { target.count += id }
     let handle = Handle::(.{ id: 1 })
@@ -100,7 +100,7 @@ mut fn scoped(mut target: Cell) -> () {
 }
 
 -- @case defer_blocks_exit_constructor_promotion_while_referenced compile-fail E0535
-type sub Handle(.{ var id: int })
+type(sub) Handle(.{ var id: int })
 mut fn close(mut h: Handle) -> () { h.id = 0 }
 fn scoped() -> new ?Handle {
     let mut handle = Handle::(.{ id: 42 })
@@ -111,8 +111,8 @@ fn scoped() -> new ?Handle {
 
 -- @case cleanup_cannot_perform_unhandled_ctl compile-fail E0616
 eff Yield { fn step() @ctl -> () }
-type sub Handle(.{ var id: int })
-fn close(ref _resource: Handle) @Yield -> () { Yield::step() }
+type(sub) Handle(.{ var id: int })
+ref fn close(ref _resource: Handle) @Yield -> () { Yield::step() }
 fn acquire() -> new Handle { Handle::(.{ id: 42 }) }
 fn scoped() @Yield -> int {
     let handle = acquire()
@@ -259,8 +259,8 @@ fn read() -> int {
 
 -- @case defer_requires_covering_handler_before_defer compile-fail E0612
 eff Notify { fn stop() -> () }
-type sub Handle(.{ var id: int })
-fn close(ref _resource: Handle) @Notify -> () { Notify::stop() }
+type(sub) Handle(.{ var id: int })
+ref fn close(ref _resource: Handle) @Notify -> () { Notify::stop() }
 fn acquire() -> new Handle { Handle::(.{ id: 42 }) }
 fn read() -> int {
     let handle = acquire()
@@ -271,7 +271,7 @@ fn read() -> int {
 
 -- @case derive_cannot_open_a_sealed_root compile-fail E0308
 -- @file pkg/secret.ril
-pub type sub Secret(.{ value: int })
+pub type(sub) Secret(.{ value: int })
 pub let hidden: Secret = Secret::(.{ value: 42 })
 -- @file pkg/main.ril
 use pkg/secret
@@ -283,7 +283,7 @@ fn update() -> Secret::Secret {
 }
 
 -- @case derive_rejects_an_opaque_value_representation compile-fail E0536
-type sub Scalar(int)
+type(sub) Scalar(int)
 fn update(value: Scalar) -> Scalar {
     derive(value, _) {}
     -- ^ E0536
@@ -345,7 +345,7 @@ fn read() -> int {
 -- @case derive_requires_immutable_reception_compile_ref compile-fail E0536
 -- @forbid E0535
 type Cell = .{ var count: int }
-fn update(ref base: Cell) -> Cell {
+ref fn update(ref base: Cell) -> Cell {
     derive(base, _) {}
     -- ^ E0536
 }
@@ -368,7 +368,7 @@ fn create() -> () {
 
 -- @case derive_rejects_inserting_a_live_value compile-fail E0535
 type Cell = .{ var count: int }
-fn insert(ref live: Cell) -> []Cell {
+ref fn insert(ref live: Cell) -> []Cell {
     let base = [Cell.{ count: 1 }]
     derive(base, draft) {
         if len(ref draft) > 0 {
@@ -419,9 +419,9 @@ fn update() -> []int {
 }
 
 -- @case defer_resource_can_be_observed_and_mutated_by_helpers compile-pass
-type sub Handle(.{ var id: int })
+type(sub) Handle(.{ var id: int })
 mut fn close(mut handle: Handle) -> () { handle.id = 0 }
-fn observe(ref handle: Handle) -> int { handle.id }
+ref fn observe(ref handle: Handle) -> int { handle.id }
 mut fn update(mut handle: Handle) -> () { handle.id += 1 }
 fn work() -> int {
     let mut handle = Handle::(.{ id: 41 })
@@ -431,7 +431,7 @@ fn work() -> int {
 }
 
 -- @case defer_mutation_satisfies_mut_use compile-pass
-type sub Handle(.{ var id: int })
+type(sub) Handle(.{ var id: int })
 mut fn close(mut handle: Handle) -> () { handle.id = 0 }
 fn work() -> () {
     let mut handle = Handle::(.{ id: 42 })
@@ -439,8 +439,8 @@ fn work() -> () {
 }
 
 -- @case defer_read_only_binding_cannot_write compile-fail E0520
-type sub Handle(.{ var id: int })
-fn close(ref _handle: Handle) -> () {}
+type(sub) Handle(.{ var id: int })
+ref fn close(ref _handle: Handle) -> () {}
 fn work() -> () {
     let handle = Handle::(.{ id: 42 })
     defer close(handle)
@@ -555,7 +555,7 @@ fn work() -> () {
 }
 
 -- @case defer_mutation_requires_writable_binding compile-fail E0520
-type sub Handle(.{ var id: int })
+type(sub) Handle(.{ var id: int })
 mut fn close(mut handle: Handle) -> () { handle.id = 42 }
 fn work() -> () {
     let frozen = Handle::(.{ id: 41 })
@@ -1340,7 +1340,7 @@ type Port(int) |> Between<1, 65535>
 type Span(.{ lo: int, hi: int }) |> ValidSpan
 type Pair(int, int) |> Ordered
 type NonEmptyList<T>([]T) |> NonEmpty
-type sub NonZeroId(int) |> NonZero
+type(sub) NonZeroId(int) |> NonZero
 
 fn make_nz(x: int) -> ?NonZeroId {
     if x != 0 { Some(NonZeroId::(x)) } else { None }
@@ -1390,7 +1390,7 @@ fn bad() -> Pair {
 }
 
 -- @case type_invariant_opaque_no_implicit_bypass compile-fail E0301
-type sub Port(int) |> Between<1, 65535>
+type(sub) Port(int) |> Between<1, 65535>
 fn forge(x: int) -> Port { x }
 -- ^ E0301
 
@@ -1417,7 +1417,7 @@ fn bad(s: Span) -> Span {
 -- @case type_invariant_derive_dirty_draft_ref_is_e0536 compile-fail E0536
 type ValidSpan = \s: .{ lo: int, hi: int } -> s.lo <= s.hi
 type Span(.{ lo: int, hi: int }) |> ValidSpan
-fn read_span(ref s: Span) -> int { s.hi - s.lo }
+ref fn read_span(ref s: Span) -> int { s.hi - s.lo }
 fn bad(s: Span) -> Span {
     derive(s, d) {
         d.lo = 100
@@ -1606,7 +1606,7 @@ fn bad() -> () {
 fn outer(cb: fn() @.. -> ()) -> () {
     helper()
 where
-    fn helper() &up(cb) -> () { cb() }
+    ref fn helper() &up(cb) -> () { cb() }
     --              ^ E0547
 }
 
@@ -1816,7 +1816,7 @@ type NextState = \S: ConnState -> match <S> {
     <Connected> -> <Closed>
     <Closed> -> <never>
 }
-linear type sub Conn<S: ConnState>(int)
+linear type(sub) Conn<S: ConnState>(int)
 linear type AnyConn {
     Pending(Conn<Disconnected>)
     Live(Conn<Connected>)
@@ -1930,7 +1930,7 @@ where
     {
         Array::push(mut xs, 42)
     }
-    fn read_first() &up(ref xs) -> int
+    ref fn read_first() &up(ref xs) -> int
     where
         NonEmpty<xs>
     {
@@ -2425,7 +2425,7 @@ fn bad_colon_refinement_alias(n: EvenInt) -> int {
 }
 
 -- @case phase2_bool_singleton_return_narrows_slice_compile_pass compile-pass
-fn valid_slice(ref xs: [n]int, lo: int, hi: int) -> (0 <= lo && lo <= hi && hi <= n) {
+ref fn valid_slice(ref xs: [n]int, lo: int, hi: int) -> (0 <= lo && lo <= hi && hi <= n) {
     0 <= lo && lo <= hi && hi <= len(ref xs)
 }
 
@@ -2700,7 +2700,7 @@ fn bad_named_shadowed() -> int {
 -- @case recur_moded_slots_compile_pass compile-pass
 type Cell = .{ var v: int }
 
-fn walk_ref_slot(ref a: Cell, ref b: Cell) -> int {
+ref fn walk_ref_slot(ref a: Cell, ref b: Cell) -> int {
     recur 0..2 as i, ref a as ref cur {
         if i == 0 {
             recur(i: i + 1, cur: ref b)
@@ -4123,7 +4123,7 @@ type LedgerRec = .{
     ^mut record: fn(int) &up -> (),
     ref total: fn() &up(ref) -> int,
 }
-fn bad(ref h: LedgerRec) -> int {
+ref fn bad(ref h: LedgerRec) -> int {
     with Ledger = ref h
     --                ^ E0520
     Ledger::record(1)
@@ -4185,7 +4185,7 @@ type FdFor = \S: ConnState -> match <S> {
     <Disconnected> -> <-1>
     <Connected>    -> <Nat>
 }
-linear type sub Conn<State: ConnState>(.{ fd: FdFor<State> })
+linear type(sub) Conn<State: ConnState>(.{ fd: FdFor<State> })
 fn open_raw() -> Conn<Disconnected> { Conn::(.{ fd: -1 }) }
 fn main() -> () {
     let _c = open_raw()
@@ -4540,7 +4540,7 @@ mut fn exclusive_mut_param(mut xs: []int) @Log -> int {
     }
 }
 
-fn exclusive_ref_param(ref xs: []int) @Log -> int {
+ref fn exclusive_ref_param(ref xs: []int) @Log -> int {
     if len(ref xs) > 0 {
         Log::emit("ref")
         xs[0]
@@ -4701,7 +4701,7 @@ fn bad() -> int {
 
 -- @case sealed_sub_effect_single_op_rejected_e0308 compile-fail E0308
 sub SecretMod {
-    pub eff sub Secret { fn ping() -> () }
+    pub eff(sub) Secret { fn ping() -> () }
 }
 fn bad() -> () {
     with SecretMod::Secret::ping = \-> ()
@@ -4711,7 +4711,7 @@ fn bad() -> () {
 
 -- @case sealed_sub_effect_record_handler_rejected_e0308 compile-fail E0308
 sub SecretMod {
-    pub eff sub Secret { fn ping() -> () }
+    pub eff(sub) Secret { fn ping() -> () }
 }
 fn bad() -> () {
     with SecretMod::Secret = .{ ping: \-> () }
@@ -4721,7 +4721,7 @@ fn bad() -> () {
 
 -- @case sealed_sub_effect_via_alias_rejected_e0308 compile-fail E0308
 sub SecretMod {
-    pub eff sub Secret { fn ping() -> () }
+    pub eff(sub) Secret { fn ping() -> () }
 }
 eff Open { fn pong() -> () }
 eff Mixed = SecretMod::Secret + Open
@@ -4758,7 +4758,7 @@ fn bad() -> () {
 
 -- @case zero_op_sealed_ctl_effect_forbids_defer_e0616 compile-fail E0616
 sub Host {
-    pub eff sub Suspend @ctl
+    pub eff(sub) Suspend @ctl
 }
 fn bad(cb: fn() @Host::Suspend -> ()) @Host::Suspend -> () {
     defer cb()
@@ -4766,7 +4766,7 @@ fn bad(cb: fn() @Host::Suspend -> ()) @Host::Suspend -> () {
 }
 
 -- @case zero_op_sealed_ctl_effect_forbids_record_handler_e0623 compile-fail E0623
-eff sub Suspend @ctl
+eff(sub) Suspend @ctl
 fn bad() -> () {
     with Suspend = .{}
     --   ^ E0623

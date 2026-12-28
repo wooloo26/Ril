@@ -36,6 +36,15 @@ impl Analyzer<'_> {
         }
     }
 
+    pub(super) fn has_unpromoted_writable_capture(value: &Datum) -> bool {
+        !value.environments.is_empty()
+            && value
+                .members
+                .values()
+                .flat_map(Datum::origins)
+                .any(|capture| capture.mode.writes() && !capture.new)
+    }
+
     pub(super) fn receive_member(
         &mut self,
         ctx: &Context,
@@ -69,14 +78,7 @@ impl Analyzer<'_> {
             if value.trivially_fresh && mode != Access::Immutable {
                 value.promote_trivially_fresh();
             }
-            if mode == Access::Mut
-                && inline_closure
-                && value
-                    .members
-                    .values()
-                    .flat_map(Datum::origins)
-                    .any(|capture| capture.mode.writes())
-            {
+            if mode == Access::Mut && Self::has_unpromoted_writable_capture(&value) {
                 self.error(
                     Code::E0510,
                     span,
@@ -385,7 +387,7 @@ impl Analyzer<'_> {
                     && !ctx.caller_slots.contains(&src)
                     && !ctx.formals.contains(&Some(src))
             };
-            if !local_to_exit {
+            if !local_to_exit || ledger.retained_sources.contains(&src) {
                 return false;
             }
             for dep in &root.dependencies {
@@ -394,6 +396,9 @@ impl Analyzer<'_> {
                         return false;
                     }
                     if defer_refs.is_some_and(|refs| refs.contains(&dep.span)) {
+                        return false;
+                    }
+                    if ledger.retained_sources.contains(&dep.span) {
                         return false;
                     }
                 }
@@ -431,6 +436,134 @@ impl Analyzer<'_> {
         true
     }
 
+    pub(super) fn can_promote_exit_closure(
+        &self,
+        ctx: &Context,
+        ledger: &Ledger,
+        value: &Datum,
+        exit: ExitContext<'_>,
+        defer_refs: Option<&BTreeSet<Span>>,
+    ) -> Option<Vec<Origin>> {
+        let ExitContext {
+            prior_slots,
+            prior_holds,
+            exiting_function,
+            ..
+        } = exit;
+        if !Self::has_unpromoted_writable_capture(value) {
+            return None;
+        }
+        if value
+            .roots
+            .iter()
+            .any(|r| r.draft.is_some() || r.call_scoped_access)
+        {
+            return None;
+        }
+        if ledger
+            .loop_snapshot(value)
+            .origins()
+            .any(|o| o.draft.is_some())
+        {
+            return None;
+        }
+        let is_local_to_exit = |src: Span| {
+            if exiting_function {
+                !ctx.caller_slots.contains(&src)
+                    && (!ctx.formals.contains(&Some(src)) || ctx.new_formals.contains(&src))
+            } else {
+                !prior_slots.contains(&src)
+                    && !ctx.caller_slots.contains(&src)
+                    && !ctx.formals.contains(&Some(src))
+            }
+        };
+        let mut writable_captures = Vec::new();
+        for member in value.members.values() {
+            for origin in member.origins() {
+                if !origin.mode.writes() || origin.new {
+                    continue;
+                }
+                if origin.mode != Access::Mut
+                    || origin.draft.is_some()
+                    || origin.call_scoped_access
+                    || origin.region.summarized()
+                {
+                    return None;
+                }
+                let src = origin.region.source;
+                if !is_local_to_exit(src)
+                    || defer_refs.is_some_and(|refs| refs.contains(&src))
+                    || ledger.retained_sources.contains(&src)
+                {
+                    return None;
+                }
+                for dep in &origin.dependencies {
+                    if !dep.prior_iteration {
+                        if !is_local_to_exit(dep.span) {
+                            return None;
+                        }
+                        if defer_refs.is_some_and(|refs| refs.contains(&dep.span)) {
+                            return None;
+                        }
+                        if ledger.retained_sources.contains(&dep.span) {
+                            return None;
+                        }
+                    }
+                }
+                if ledger
+                    .holds
+                    .iter()
+                    .take(prior_holds)
+                    .any(|(_, _, held, _)| {
+                        ledger
+                            .loop_snapshot(held)
+                            .origins()
+                            .any(|active| origin.overlaps(active))
+                    })
+                {
+                    return None;
+                }
+                for (decl, slot) in &ledger.slots {
+                    let outer_slot = if exiting_function {
+                        ctx.caller_slots.contains(decl)
+                            || (ctx.formals.contains(&Some(*decl))
+                                && !ctx.new_formals.contains(decl))
+                    } else {
+                        prior_slots.contains(decl)
+                    };
+                    if outer_slot
+                        && ledger
+                            .loop_snapshot(&slot.value)
+                            .origins()
+                            .any(|retained| origin.overlaps(retained))
+                    {
+                        return None;
+                    }
+                }
+                writable_captures.push(origin.clone());
+            }
+        }
+        (!writable_captures.is_empty()).then_some(writable_captures)
+    }
+
+    pub(super) fn promote_exit_closure_to_new(value: &mut Datum) {
+        value.requires_new = true;
+        for root in &mut value.roots {
+            root.new = true;
+            root.mode = Access::Mut;
+            root.explicit_share = false;
+        }
+        for member in value.members.values_mut() {
+            member.transform(&mut |origin| {
+                if origin.mode.writes() && !origin.new {
+                    origin.new = true;
+                    origin.mode = Access::Mut;
+                    origin.explicit_share = false;
+                }
+            });
+        }
+    }
+
     pub(super) fn promote_datum_to_new(value: &mut Datum) {
         value.requires_new = true;
         for root in &mut value.roots {
@@ -456,19 +589,19 @@ impl Analyzer<'_> {
         {
             return;
         }
-        if self.can_promote_exit_local(
-            ctx,
-            ledger,
-            value,
-            ExitContext {
-                prior_slots,
-                prior_holds,
-                prior_defers: 0,
-                exiting_function,
-            },
-            None,
-        ) {
+        let exit = ExitContext {
+            prior_slots,
+            prior_holds,
+            prior_defers: 0,
+            exiting_function,
+        };
+        if self.can_promote_exit_local(ctx, ledger, value, exit, None) {
             Self::promote_datum_to_new(value);
+        } else if self
+            .can_promote_exit_closure(ctx, ledger, value, exit, None)
+            .is_some()
+        {
+            Self::promote_exit_closure_to_new(value);
         }
     }
 
@@ -626,9 +759,21 @@ impl Analyzer<'_> {
                         self.record_via_callable_coercion(ctx, field.name.span, &val);
                         val
                     };
+                    let access = self.member_schema(span, &coordinate).0;
                     if self.can_promote_exit_local(ctx, ledger, &value, exit, Some(&defer_refs)) {
                         promoted_origins.push((idx, value.roots.clone()));
                         Self::promote_datum_to_new(&mut value);
+                    } else if access == Access::Mut
+                        && let Some(cap_origins) = self.can_promote_exit_closure(
+                            ctx,
+                            ledger,
+                            &value,
+                            exit,
+                            Some(&defer_refs),
+                        )
+                    {
+                        promoted_origins.push((idx, cap_origins));
+                        Self::promote_exit_closure_to_new(&mut value);
                     } else if value.requires_new {
                         let new_origins: Vec<_> =
                             value.origins().filter(|o| o.new).cloned().collect();
@@ -640,7 +785,6 @@ impl Analyzer<'_> {
                     if field_is_linear {
                         self.consume_linear(ctx, ledger, &mut value);
                     }
-                    let access = self.member_schema(span, &coordinate).0;
                     let value = self.receive_member(ctx, ledger, value, access, field_span);
                     evaluated.push((coordinate, value, field_span));
                 }
@@ -721,9 +865,21 @@ impl Analyzer<'_> {
                     let coordinate = Coordinate::Index(i.to_string());
                     let item_span = ast.expr(item).span;
                     let mut value = self.eval_exit_expr(ctx, ledger, item, exit);
+                    let access = self.member_schema(span, &coordinate).0;
                     if self.can_promote_exit_local(ctx, ledger, &value, exit, Some(&defer_refs)) {
                         promoted_origins.push((i, value.roots.clone()));
                         Self::promote_datum_to_new(&mut value);
+                    } else if access == Access::Mut
+                        && let Some(cap_origins) = self.can_promote_exit_closure(
+                            ctx,
+                            ledger,
+                            &value,
+                            exit,
+                            Some(&defer_refs),
+                        )
+                    {
+                        promoted_origins.push((i, cap_origins));
+                        Self::promote_exit_closure_to_new(&mut value);
                     } else if value.requires_new {
                         let new_origins: Vec<_> =
                             value.origins().filter(|o| o.new).cloned().collect();
@@ -734,7 +890,6 @@ impl Analyzer<'_> {
                     if self.program.is_must_consume(self.ty(item_span)) {
                         self.consume_linear(ctx, ledger, &mut value);
                     }
-                    let access = self.member_schema(span, &coordinate).0;
                     let value = self.receive_member(ctx, ledger, value, access, item_span);
                     evaluated.push((coordinate, value, item_span));
                 }
@@ -784,9 +939,21 @@ impl Analyzer<'_> {
                         .unwrap_or(Coordinate::Dynamic);
                     let val_span = ast.expr(val_expr).span;
                     let mut value = self.eval_exit_expr(ctx, ledger, val_expr, exit);
+                    let access = self.member_schema(span, &coordinate).0;
                     if self.can_promote_exit_local(ctx, ledger, &value, exit, Some(&defer_refs)) {
                         promoted_origins.push((index, value.roots.clone()));
                         Self::promote_datum_to_new(&mut value);
+                    } else if access == Access::Mut
+                        && let Some(cap_origins) = self.can_promote_exit_closure(
+                            ctx,
+                            ledger,
+                            &value,
+                            exit,
+                            Some(&defer_refs),
+                        )
+                    {
+                        promoted_origins.push((index, cap_origins));
+                        Self::promote_exit_closure_to_new(&mut value);
                     } else if value.requires_new {
                         let new_origins: Vec<_> =
                             value.origins().filter(|o| o.new).cloned().collect();
@@ -800,7 +967,6 @@ impl Analyzer<'_> {
                     if keys.is_none() && index + 1 < entries.len() {
                         value.forget_results();
                     }
-                    let access = self.member_schema(span, &coordinate).0;
                     let value = self.receive_member(ctx, ledger, value, access, val_span);
                     evaluated.push((coordinate, value, val_span));
                 }
@@ -826,10 +992,23 @@ impl Analyzer<'_> {
                 if let [arg] = args.as_slice() {
                     let arg_span = ast.expr(arg.value).span;
                     let mut value = self.eval_exit_expr(ctx, ledger, arg.value, exit);
-                    if arg.mode == Mode::Plain
-                        && self.can_promote_exit_local(ctx, ledger, &value, exit, Some(&defer_refs))
-                    {
-                        Self::promote_datum_to_new(&mut value);
+                    if arg.mode == Mode::Plain {
+                        if self.can_promote_exit_local(ctx, ledger, &value, exit, Some(&defer_refs))
+                        {
+                            Self::promote_datum_to_new(&mut value);
+                        } else if !is_non_writable_target
+                            && self
+                                .can_promote_exit_closure(
+                                    ctx,
+                                    ledger,
+                                    &value,
+                                    exit,
+                                    Some(&defer_refs),
+                                )
+                                .is_some()
+                        {
+                            Self::promote_exit_closure_to_new(&mut value);
+                        }
                     }
                     let mut result = if is_non_writable_target {
                         let mut val =
@@ -956,6 +1135,12 @@ impl Analyzer<'_> {
                         _ => None,
                     });
                 let packed_tuple = self.program.packed_tuple_payloads.contains(&span);
+                let variant_has_live = def.is_some_and(|d| {
+                    matches!(d.kind, DefinitionKind::Variant(_))
+                        && self
+                            .program
+                            .sum_variant_has_live_slot(self.ty(span), &d.name.value)
+                });
                 let mut evaluated = Vec::with_capacity(args.len());
                 let mut eval_modes = Vec::with_capacity(args.len());
                 let mut promoted_origins: Vec<(usize, Vec<Origin>)> = Vec::new();
@@ -967,23 +1152,23 @@ impl Analyzer<'_> {
                         .roots
                         .iter()
                         .any(|r| ctx.new_formals.contains(&r.region.source));
-                    if arg.mode == Mode::Plain
-                        && self.can_promote_exit_local(ctx, ledger, &value, exit, Some(&defer_refs))
-                    {
-                        promoted_origins.push((index, value.roots.clone()));
-                        Self::promote_datum_to_new(&mut value);
-                    } else if arg.mode == Mode::Plain && value.requires_new {
-                        let new_origins: Vec<_> =
-                            value.origins().filter(|o| o.new).cloned().collect();
-                        if !new_origins.is_empty() {
-                            promoted_origins.push((index, new_origins));
-                        }
-                    }
-                    let inferred = !packed_tuple
+                    let inferred = (!packed_tuple || variant_has_live)
                         && sig
                             .and_then(|s| s.parameters.get(index))
                             .is_some_and(|p| p.mode == Mode::Via);
-                    let effective_mode = if packed_tuple {
+                    let promoted_local = arg.mode == Mode::Plain
+                        && self.can_promote_exit_local(
+                            ctx,
+                            ledger,
+                            &value,
+                            exit,
+                            Some(&defer_refs),
+                        );
+                    if promoted_local {
+                        promoted_origins.push((index, value.roots.clone()));
+                        Self::promote_datum_to_new(&mut value);
+                    }
+                    let effective_mode = if packed_tuple && !variant_has_live {
                         Mode::Plain
                     } else if inferred {
                         match arg.mode {
@@ -999,9 +1184,44 @@ impl Analyzer<'_> {
                         sig.and_then(|s| s.parameters.get(index))
                             .map_or(arg.mode, |p| p.mode)
                     };
+                    if !promoted_local && arg.mode == Mode::Plain {
+                        if effective_mode == Mode::New
+                            && let Some(cap_origins) = self.can_promote_exit_closure(
+                                ctx,
+                                ledger,
+                                &value,
+                                exit,
+                                Some(&defer_refs),
+                            )
+                        {
+                            promoted_origins.push((index, cap_origins));
+                            Self::promote_exit_closure_to_new(&mut value);
+                        } else if value.requires_new {
+                            let new_origins: Vec<_> =
+                                value.origins().filter(|o| o.new).cloned().collect();
+                            if !new_origins.is_empty() {
+                                promoted_origins.push((index, new_origins));
+                            }
+                        }
+                    }
                     let was_fresh = value.requires_new;
                     let mut value =
                         self.prepare_argument(ctx, ledger, arg, value, arg_span, effective_mode);
+                    if let Some(d) = def
+                        && matches!(d.kind, DefinitionKind::Variant(_))
+                        && self
+                            .program
+                            .sum_variant_slot_mode(self.ty(span), &d.name.value, index)
+                            .mode
+                            == Mode::Mut
+                        && Self::has_unpromoted_writable_capture(&value)
+                    {
+                        self.error(
+                            Code::E0510,
+                            arg_span,
+                            "a closure retaining a writer needs shared writable storage",
+                        );
+                    }
                     if self.program.is_must_consume(self.ty(arg_span))
                         && !matches!(arg.mode, Mode::Ref | Mode::Mut | Mode::Shared)
                     {
@@ -1017,14 +1237,27 @@ impl Analyzer<'_> {
                     .zip(&evaluated)
                     .map(|(&(m, _, f), (_, d, _))| (m, d, f))
                     .collect();
-                let (req_new, triv_fresh) =
-                    self.sum_variant_freshness(self.ty(span), &arg_spans, &arg_refs, packed_tuple);
-                let has_via_arg = !packed_tuple
+                let (req_new, triv_fresh) = self.sum_variant_freshness(
+                    self.ty(span),
+                    &arg_spans,
+                    &arg_refs,
+                    packed_tuple,
+                    variant_has_live,
+                );
+                let has_via_arg = (!packed_tuple || variant_has_live)
                     && self.program.is_writable(self.ty(span)) != Some(false)
                     && arg_refs.iter().any(|&(m, _, _)| m == Mode::Via);
+                let has_live_slot_arg = variant_has_live
+                    && arg_refs.iter().any(|&(m, d, _)| {
+                        matches!(
+                            m,
+                            Mode::Ref | Mode::Shared | Mode::Mut | Mode::New | Mode::Via
+                        ) || d.requires_new
+                            || d.origins().any(|o| o.mode != Access::Immutable)
+                    });
                 let mut result = if req_new {
                     Datum::source(span, Access::Mut, true)
-                } else if has_via_arg {
+                } else if has_via_arg || has_live_slot_arg {
                     let mut d = Datum::source_in(span, Access::Mut, true, ctx.active_region);
                     d.requires_new = false;
                     d.trivially_fresh = triv_fresh;
@@ -1036,7 +1269,15 @@ impl Analyzer<'_> {
                 };
                 let is_non_writable_sum = self.program.is_writable(self.ty(span)) == Some(false);
                 if packed_tuple {
-                    let mut tuple = Datum::immutable_alloc(span, ctx.active_region);
+                    let mut tuple = if req_new {
+                        Datum::source_in(span, Access::Mut, true, ctx.active_region)
+                    } else if has_live_slot_arg {
+                        let mut d = Datum::source_in(span, Access::Mut, true, ctx.active_region);
+                        d.requires_new = false;
+                        d
+                    } else {
+                        Datum::immutable_alloc(span, ctx.active_region)
+                    };
                     for (coord, mut val, arg_span) in evaluated {
                         if is_non_writable_sum
                             && (val.requires_new
@@ -1270,7 +1511,51 @@ impl Analyzer<'_> {
                     );
                 }
             }
-            Mode::Ref | Mode::Shared
+            Mode::Ref => {
+                let has_undeclared_live = value.roots.iter().any(|root| {
+                    !root.new
+                        && root.mode != Access::Immutable
+                        && !ctx.returns.contains(&root.region.source)
+                }) || value
+                    .members
+                    .values()
+                    .flat_map(Datum::origins)
+                    .any(|origin| {
+                        !origin.new
+                            && origin.mode != Access::Immutable
+                            && !ctx.returns.contains(&origin.region.source)
+                    });
+                let direct_ok = !value.roots.is_empty()
+                    && value
+                        .roots
+                        .iter()
+                        .all(|root| ctx.returns.contains(&root.region.source));
+                let wrapper_roots = !value.roots.is_empty()
+                    && value
+                        .roots
+                        .iter()
+                        .all(|root| root.new || root.mode == Access::Immutable);
+                let has_declared_member = value
+                    .members
+                    .values()
+                    .flat_map(Datum::origins)
+                    .any(|origin| !origin.new && ctx.returns.contains(&origin.region.source));
+                let is_empty_sum_variant = value.known_variant().is_some()
+                    && value.members.is_empty()
+                    && value
+                        .roots
+                        .iter()
+                        .all(|root| root.mode == Access::Immutable);
+                let wrapper_ok = wrapper_roots && (has_declared_member || is_empty_sum_variant);
+                if has_undeclared_live || (!direct_ok && !wrapper_ok) {
+                    self.error(
+                        Code::E0545,
+                        span,
+                        "return does not select its declared entry source",
+                    );
+                }
+            }
+            Mode::Shared
                 if value.roots.is_empty()
                     || value
                         .roots
@@ -1321,8 +1606,12 @@ impl Analyzer<'_> {
             .collect();
         if ctx.expected != Mode::Via
             && actual.iter().any(|source| {
-                let (mode, _) = *source;
-                mode != Access::Immutable && !ctx.declared_contained.contains(source)
+                let (mode, src) = *source;
+                mode != Access::Immutable
+                    && !ctx.declared_contained.contains(source)
+                    && !(ctx.expected == Mode::Ref
+                        && mode != Access::Shared
+                        && ctx.returns.contains(&src))
             })
         {
             self.error(Code::E0510, ctx.owner, "missing contained return source");

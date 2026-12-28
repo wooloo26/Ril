@@ -46,6 +46,7 @@ pub fn format_expanded_signature(
     }
     if let Some((_, fun)) = ast_fun {
         match fun.write_mode {
+            Mode::Ref => out.push_str("ref "),
             Mode::Mut => out.push_str("mut "),
             Mode::Shared => out.push_str("^mut "),
             _ => {}

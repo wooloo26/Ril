@@ -17,6 +17,16 @@ impl<'a> Collector<'a> {
         args: &[ExprId],
         all_fns: &mut Vec<DefinitionId>,
     ) {
+        if let Some(call_ret_ty) = self.program.types.get(&call_span)
+            && (self
+                .program
+                .flat_sret_bytes(call_ret_ty)
+                .is_some_and(|b| b > 0)
+                || (self.program.is_composite(call_ret_ty) == Some(true)
+                    && self.program.is_flat_nogc_layout(call_ret_ty).is_none()))
+        {
+            ctx.may_produce_stack_composite = true;
+        }
         let callee_node = self.ast(ctx.file).expr(callee_expr);
         // Special-case `Sys::Arena::{fixed, frame, scoped, in_region}` BEFORE walking `args` so
         // the inline `action` closure body is walked with the target `arena_depth`.
@@ -164,6 +174,7 @@ impl<'a> Collector<'a> {
             && let Some(def_id) = self.resolve_def(path.span)
             && self.program.hir.intrinsic(def_id) == Some(Intrinsic::ParJoin)
         {
+            ctx.may_produce_stack_composite = true;
             for &branch_arg in args.iter().take(2) {
                 let branch_node = self.ast(ctx.file).expr(branch_arg);
                 if let Expr::Closure {
@@ -762,6 +773,9 @@ impl<'a> Collector<'a> {
                 def.kind,
                 DefinitionKind::Variant(_) | DefinitionKind::Type | DefinitionKind::Sum(_)
             ) {
+                if matches!(def.kind, DefinitionKind::Variant(_)) && !args.is_empty() {
+                    ctx.may_produce_stack_composite = true;
+                }
                 if matches!(def.kind, DefinitionKind::Variant(_))
                     && !args.is_empty()
                     && let Some(ty) = self.program.types.get(&call_span)
@@ -1095,7 +1109,7 @@ impl<'a> Collector<'a> {
 
     fn link_named_function_call(
         &mut self,
-        ctx: &WalkCtx,
+        ctx: &mut WalkCtx,
         call_span: Span,
         def_id: DefinitionId,
         args: &[ExprId],
@@ -1190,6 +1204,32 @@ impl<'a> Collector<'a> {
                     );
                 }
             }
+        }
+        // Check generic composite-returning callees instantiated at a concrete non-flat (`GcOnly`)
+        // composite return type outside `Sys::Arena` (e.g. `wrap<int>(x) -> ?int`): the generic
+        // body had `TypeLayout::Unknown`, so its instantiated `sret_bytes == 0` return requires GC.
+        if ctx.arena_depth == 0
+            && let Some(callee_sig) = self.program.callables.get(&def_id)
+            && matches!(
+                callee_sig.result_mode,
+                lang_syntax::syntax::Mode::Plain | lang_syntax::syntax::Mode::New
+            )
+            && self.program.is_composite(&callee_sig.result) == Some(true)
+            && self
+                .program
+                .is_flat_nogc_layout(&callee_sig.result)
+                .is_none()
+            && let Some(inst_ret_ty) = self.program.types.get(&call_span)
+            && self.is_non_flat_gc_composite_return(inst_ret_ty)
+        {
+            self.seed_gc(
+                ctx,
+                call_span,
+                WitnessCause::GcAlloc,
+                format!(
+                    "calling `{callee_name}` at non-flat composite return type requires GC heap"
+                ),
+            );
         }
         // Check `@no(...)` contracts required on callable parameters of `callee`.
         if let Some(callee_sig) = self.program.callables.get(&def_id) {

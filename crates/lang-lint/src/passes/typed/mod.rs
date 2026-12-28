@@ -118,8 +118,6 @@ pub(super) fn walk_stmt(
             let fn_callable = fn_def.and_then(|id| typed.callables.get(&id));
             let fn_fallible = fn_callable.is_some_and(|c| c.result.is_result(&typed.hir));
             let fn_option = fn_callable.is_some_and(|c| c.result.is_option(&typed.hir));
-            proofs::check_redundant_proof_base_types(ctx, env, fun);
-            proofs::check_redundant_generic_proof_base_types(ctx, env, &fun.generics);
             proofs::check_proof_placement(ctx, typed, ast, src, fun);
             proofs::check_prefer_precondition_over_panic_guard(
                 ctx,
@@ -153,9 +151,7 @@ pub(super) fn walk_stmt(
             }
         }
         StmtKind::Type(decl) => {
-            proofs::check_redundant_generic_proof_base_types(ctx, env, &decl.generics);
             if let TypeDefinition::Function(params, body) = &decl.definition {
-                proofs::check_redundant_generic_proof_base_types(ctx, env, params);
                 proofs::check_redundant_type_fn_generic(
                     ctx,
                     env,
@@ -165,12 +161,7 @@ pub(super) fn walk_stmt(
                 );
             }
         }
-        StmtKind::Effect {
-            generics,
-            operations,
-            ..
-        } => {
-            proofs::check_redundant_generic_proof_base_types(ctx, env, generics);
+        StmtKind::Effect { operations, .. } => {
             let op_flags = clean_flags.reset_fn();
             for &op in operations {
                 walk_stmt(ctx, env, op, op_flags);
@@ -191,7 +182,6 @@ pub(super) fn walk_stmt(
             } = binding.as_ref();
             let val_id = &val_id;
             exprs::walk_pattern(ctx, env, *pattern);
-            proofs::check_redundant_binding_proof_base_type(ctx, env, *pattern, *ty);
             // `zero_binding_let`: non-wildcard irrefutable `let` pattern that introduces no names
             // (exempting unit must-consume linear types consumed by pattern, e.g. `let Token = ...`).
             if fallback.is_none()

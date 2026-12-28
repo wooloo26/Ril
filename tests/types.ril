@@ -51,7 +51,7 @@ fn invalid() -> Left { Right::(1) }
 -- ^ E0305
 
 -- @case opaque_converts_inside_scope compile-pass
-type sub Weight(int)
+type(sub) Weight(int)
 fn wrap(n: int) -> Weight { Weight::(n) }
 fn unwrap(w: Weight) -> int { w._ }
 
@@ -63,7 +63,7 @@ fn read(item: Vault::Token) -> int { item.code }
 -- @forbid E0301, E0336
 fn main() -> () {}
 -- @file pkg/vault.ril
-pub type sub Token(.{ code: int })
+pub type(sub) Token(.{ code: int })
 
 -- @case cyclic_transparent_aliases compile-fail E0313
 type First = Second
@@ -285,7 +285,7 @@ fn copied() -> new fn() -> int {
 -- @case clone_rejects_ctl_through_nested_generic_payloads compile-fail E0301
 type Box<T>(.{ mut item: T })
 type Message { Empty; Full(Box<Box<Ctl<fn() -> ()>>>) }
-fn duplicate(ref value: Message) -> new Message {
+ref fn duplicate(ref value: Message) -> new Message {
     clone(ref value)
     -- ^ E0301
 }
@@ -303,7 +303,7 @@ fn duplicate<T>(value: T) -> new T {
 
 -- @case clone_requires_proof_for_every_member_of_a_generic_domain compile-fail E0301
 type Parcel<T>(.{ mut item: T })
-fn duplicate<T: int | Ctl<fn() -> ()>>(ref value: Parcel<T>) -> new Parcel<T> {
+ref fn duplicate<T: int | Ctl<fn() -> ()>>(ref value: Parcel<T>) -> new Parcel<T> {
     clone(ref value)
     -- ^ E0301
 }
@@ -380,7 +380,7 @@ fn next(id: UserId) -> new UserId {
 
 -- @case zero_cost_value_nominal_forbids_ref_mode compile-fail E0401
 type UserId(int)
-fn bad(ref id: UserId) -> int {
+ref fn bad(ref id: UserId) -> int {
 -- ^ E0401
     id._
 }
@@ -603,7 +603,7 @@ pub fn bad_named() -> new !<(int, int), str> {
 }
 
 -- @case packed_tuple_variant_rejects_non_plain_mode compile-fail E0406 unit=lib
-pub fn bad_mode(ref xs: []int) -> new !<([]int, int), str> {
+pub ref fn bad_mode(ref xs: []int) -> new !<([]int, int), str> {
     Ok(ref xs, 2)
     --     ^ E0406
 }
@@ -892,7 +892,7 @@ sub NestedIndexBad {
 -- @case pack_unpack_sort_by_callback_observes_unpacked_e0323 compile-fail E0323
 sub SortByBad {
     pub type Balanced(.{ sub var a: int, sub var b: int }) |> (a + b == 10)
-    fn read_sum(ref x: Balanced) -> int { x.a + x.b }
+    ref fn read_sum(ref x: Balanced) -> int { x.a + x.b }
     pub mut fn bad(mut b: Balanced, mut nums: []int) -> () {
         b.a += 5
         Array::sort_by(mut nums, \x, y -> {

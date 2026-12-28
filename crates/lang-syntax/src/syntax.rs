@@ -520,7 +520,7 @@ pub enum TypeDefinition {
 pub enum Variant {
     Constructor {
         name: Name,
-        payload: Option<Vec<TypeId>>,
+        payload: Option<Vec<(Storage, TypeId)>>,
         attrs: Vec<ExprId>,
     },
     Spread(TypeId),
@@ -617,7 +617,6 @@ pub struct TypeField {
     pub ty: TypeId,
     pub default: Option<ExprId>,
     pub attrs: Vec<ExprId>,
-    pub is_method: bool,
 }
 
 #[derive(Clone, Debug)]

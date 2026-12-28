@@ -348,7 +348,7 @@ fn good() -> int {
 
 -- @case record_rest_linear_from_ref_rejected compile-fail E0528 stage=access
 linear type Tok(int)
-fn bad(ref r: .{ tok: Tok, x: int }) -> int {
+ref fn bad(ref r: .{ tok: Tok, x: int }) -> int {
     let ref .{ x, ..rest } = ref r
     let _ = rest
     x
@@ -464,7 +464,7 @@ fn peek_last(via t: Triple) -> int {
 
 -- @case positional_rest_ref_linear_allowed compile-pass stage=access
 linear type Tok(int)
-fn peek(ref pair: (int, Tok)) -> int {
+ref fn peek(ref pair: (int, Tok)) -> int {
     match ref pair {
         (a, ..) -> a
     }

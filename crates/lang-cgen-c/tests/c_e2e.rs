@@ -311,13 +311,13 @@ use std/ffi
 use std/sys
 
 use c as Host {
-    fn sum_bytes(ref buf: Sys::Buffer<U8>) @no(all) -> U32
+    ref fn sum_bytes(ref buf: Sys::Buffer<U8>) @no(all) -> U32
     fn checked_score(mode |> U32) @no(io, panic, abort, diverge) -> !<0..=100, Ffi::Fault>
     fn checked_float(bad: bool) @no(io, panic, abort, diverge) -> !<f64 |> Finite, Ffi::Fault>
     mut fn mutate_buf(mut buf: Sys::Buffer<U8>, fail: bool) @no(io, panic, abort, diverge) -> !<(), Ffi::Fault>
     fn open_box(val |> I32) @io @no(panic, abort, diverge) -> new !<Ffi::Handle, Ffi::Fault>
-    fn read_box(ref h: Ffi::Handle) @io @no(panic, abort, diverge) -> !<I32, Ffi::Fault>
-    fn close_box(ref h: Ffi::Handle) @io @no(panic, abort, diverge) -> !<(), Ffi::Fault>
+    ref fn read_box(ref h: Ffi::Handle) @io @no(panic, abort, diverge) -> !<I32, Ffi::Fault>
+    ref fn close_box(ref h: Ffi::Handle) @io @no(panic, abort, diverge) -> !<(), Ffi::Fault>
     fn forged_handle() @no(io, panic, abort, diverge) -> new !<Ffi::Handle, Ffi::Fault>
 }
 
@@ -661,7 +661,7 @@ mut fn push_imu(
     ring[idx] = ImuSample::(.{ ax: ax, ay: ay, az: az, ts: ts })
 }
 
-fn read_sum(ref ring: Sys::Buffer<ImuSample>) @no(gc, panic, abort, diverge) -> U32 {
+ref fn read_sum(ref ring: Sys::Buffer<ImuSample>) @no(gc, panic, abort, diverge) -> U32 {
     let n = len(ref ring)
     recur 0..n as i, 0 as total
     where 0 <= total && total <= 1000000 {
@@ -958,7 +958,7 @@ use std/sys
 
 pub type Vec2(.{ x: f64, y: f64 })
 
-pub type sub MotorCtrl(.{ var pos: f64, var ticks |> U32 })
+pub type(sub) MotorCtrl(.{ var pos: f64, var ticks |> U32 })
 
 pub fn motor_init(start_pos: f64) -> new MotorCtrl {
     let z |> U32 = 0
@@ -974,12 +974,12 @@ pub mut fn motor_step(mut ctrl: MotorCtrl, vel: f64, dt: f64) @no(gc, panic, abo
     ctrl._.pos
 }
 
-pub fn motor_ticks(ref ctrl: MotorCtrl) @no(gc, panic, abort, diverge) -> U32 {
+pub ref fn motor_ticks(ref ctrl: MotorCtrl) @no(gc, panic, abort, diverge) -> U32 {
     let t = ctrl._.ticks
     if t >= 0 && t <= 4294967295 { t } else { 0 }
 }
 
-pub fn parse_crc_frame(ref buf: Sys::Buffer<U8>) -> !<Vec2, Ffi::Fault> {
+pub ref fn parse_crc_frame(ref buf: Sys::Buffer<U8>) -> !<Vec2, Ffi::Fault> {
     let n = len(ref buf)
     if n < 4 {
         return Err(Ffi::Fault::LengthMismatch)
@@ -1639,7 +1639,7 @@ pub ^mut fn bad_export(^mut c: Cell) -> () {
 
     // 2. Build v1 plugin (`--unit cdylib`): emits libpolicy.so + policy.h + policy.rili
     let v1_src = r#"
-pub type sub PolicyState(.{ var step_count |> U32, var bias |> I32 })
+pub type(sub) PolicyState(.{ var step_count |> U32, var bias |> I32 })
 
 pub fn init_state(bias |> I32) -> new PolicyState {
     PolicyState::(.{ step_count: 0, bias })
@@ -1654,7 +1654,7 @@ pub mut fn eval_policy(mut st: PolicyState, sensor |> 0..=100) @no(gc, panic, ab
     if out >= -2147483648 && out <= 2147483647 { out } else { 0 }
 }
 
-pub fn steps_taken(ref st: PolicyState) @no(gc, panic, abort, diverge) -> U32 {
+pub ref fn steps_taken(ref st: PolicyState) @no(gc, panic, abort, diverge) -> U32 {
     let sc = st._.step_count
     if sc >= 0 && sc <= 4294967295 { sc } else { 0 }
 }
@@ -1663,7 +1663,7 @@ pub fn steps_taken(ref st: PolicyState) @no(gc, panic, abort, diverge) -> U32 {
     // 3. Compatible v2 plugin: keeps all v1 exports with compatible proofs (even widens input `0..=200`),
     //    changes implementation (`sensor * 2 + bias`), and adds a new export.
     let v2_src = r#"
-pub type sub PolicyState(.{ var step_count |> U32, var bias |> I32 })
+pub type(sub) PolicyState(.{ var step_count |> U32, var bias |> I32 })
 
 pub fn init_state(bias |> I32) -> new PolicyState {
     PolicyState::(.{ step_count: 0, bias })
@@ -1678,7 +1678,7 @@ pub mut fn eval_policy(mut st: PolicyState, sensor |> 0..=200) @no(gc, panic, ab
     if out >= -2147483648 && out <= 2147483647 { out } else { 0 }
 }
 
-pub fn steps_taken(ref st: PolicyState) @no(gc, panic, abort, diverge) -> U32 {
+pub ref fn steps_taken(ref st: PolicyState) @no(gc, panic, abort, diverge) -> U32 {
     let sc = st._.step_count
     if sc >= 0 && sc <= 4294967295 { sc } else { 0 }
 }
@@ -1690,7 +1690,7 @@ pub fn v2_marker() @no(gc, panic, abort, diverge) -> I32 {
 
     // 4. Breaking v3 plugin: narrows `sensor` precondition `0..=100` -> `10..=100` (must fail E0552!).
     let v3_breaking_src = r#"
-pub type sub PolicyState(.{ var step_count |> U32, var bias |> I32 })
+pub type(sub) PolicyState(.{ var step_count |> U32, var bias |> I32 })
 
 pub fn init_state(bias |> I32) -> new PolicyState {
     PolicyState::(.{ step_count: 0, bias })
@@ -1701,7 +1701,7 @@ pub mut fn eval_policy(mut st: PolicyState, sensor |> 10..=100) @no(gc, panic, a
     sensor
 }
 
-pub fn steps_taken(ref st: PolicyState) @no(gc, panic, abort, diverge) -> U32 {
+pub ref fn steps_taken(ref st: PolicyState) @no(gc, panic, abort, diverge) -> U32 {
     let sc = st._.step_count
     if sc >= 0 && sc <= 4294967295 { sc } else { 0 }
 }
@@ -2279,7 +2279,7 @@ pub fn verify_write_bytes_zero_padding() -> U32 {
     }
 }
 
-pub fn sum_u64_slice(ref xs: Sys::Buffer<U64>) -> U64 {
+pub ref fn sum_u64_slice(ref xs: Sys::Buffer<U64>) -> U64 {
     let n = len(ref xs)
     recur 0..n as i, 0 as acc |> U64 {
         recur(i + 1, Sys::Bits::wrapping_add_u64(acc, xs[i]))
@@ -2288,7 +2288,7 @@ pub fn sum_u64_slice(ref xs: Sys::Buffer<U64>) -> U64 {
     }
 }
 
-pub fn first_i64_or_zero(ref xs: Sys::Buffer<I64>) -> I64 {
+pub ref fn first_i64_or_zero(ref xs: Sys::Buffer<I64>) -> I64 {
     if len(ref xs) > 0 { xs[0] } else { 0 }
 }
 "#;
@@ -2435,7 +2435,7 @@ pub fn verify_vertex_layout() @no(gc, panic, abort, diverge) -> int |> U32 {
     }
 }
 
-pub fn sum_f32_slice(ref xs: Sys::Buffer<f32>) @no(gc, panic, abort, diverge) -> f32 {
+pub ref fn sum_f32_slice(ref xs: Sys::Buffer<f32>) @no(gc, panic, abort, diverge) -> f32 {
     let n = len(ref xs)
     let zero: f32 = 0.0
     recur 0..n as i, zero as acc: f32 {
@@ -2862,7 +2862,7 @@ type CounterTag
 
 use c as Host {
     fn open_counter(init |> U32) @io @no(panic, abort, diverge) -> !<Ffi::OwnedHandle<CounterTag>, Ffi::Fault>
-    fn read_counter(ref h: Ffi::OwnedHandle<CounterTag>) @io @no(panic, abort, diverge) -> U32
+    ref fn read_counter(ref h: Ffi::OwnedHandle<CounterTag>) @io @no(panic, abort, diverge) -> U32
     fn close_counter(h: Ffi::OwnedHandle<CounterTag>) @io @no(panic, abort, diverge) -> ()
     fn apply_pair(a |> U32, b |> U32, f: fn(U32, U32) @no(Eff::Managed) &no(up) -> U32) @no(io, Eff::Managed) -> U32
 }
@@ -2990,7 +2990,7 @@ use std/ffi
 use std/sys
 
 meta(Ffi::Symbol::("custom_c_sum"))
-pub fn sum_words(ref xs: []U32) @no(io, panic, abort, diverge) -> !<U32, Ffi::Fault> {
+pub ref fn sum_words(ref xs: []U32) @no(io, panic, abort, diverge) -> !<U32, Ffi::Fault> {
     let n = len(ref xs)
     let s = recur 0..n as i, 0 as acc
     where 0 <= acc && acc <= 0xFFFFFFFF {
@@ -3131,7 +3131,7 @@ mut fn par_scale_seq(mut xs: [n]U32, factor |> U32) @no(alloc, Eff::Suspend, pan
     }
 }
 
-fn sum_seq(ref xs: [n]U32) @no(alloc, panic, abort, diverge) -> U32 {
+ref fn sum_seq(ref xs: [n]U32) @no(alloc, panic, abort, diverge) -> U32 {
     let m = len(ref xs)
     recur 0..m as i, 0 as acc
     where 0 <= acc && acc <= 0xFFFFFFFF {
@@ -3141,14 +3141,14 @@ fn sum_seq(ref xs: [n]U32) @no(alloc, panic, abort, diverge) -> U32 {
     }
 }
 
-fn bump_atomic(ref a: Sys::Atomic::Cell<U64>, n |> U32) @Sync @no(alloc, Eff::Suspend, panic, abort, diverge) -> () {
+ref fn bump_atomic(ref a: Sys::Atomic::Cell<U64>, n |> U32) @Sync @no(alloc, Eff::Suspend, panic, abort, diverge) -> () {
     recur 0..n as i {
         let _ = Sys::Atomic::fetch_add(ref a, 1)
         recur(i + 1)
     }
 }
 
-fn bump_mutex(ref m: Sync::Mutex::Lock<Counter>, n |> U32) @Sync @no(alloc, Eff::Suspend, panic, abort, diverge) -> () {
+ref fn bump_mutex(ref m: Sync::Mutex::Lock<Counter>, n |> U32) @Sync @no(alloc, Eff::Suspend, panic, abort, diverge) -> () {
     recur 0..n as i {
         Sync::Mutex::lock(ref m, \mut c -> {
             c.total = Sys::Bits::wrapping_add_u32(c.total, 2)
@@ -4317,7 +4317,7 @@ fn c_safe_index_and_array_first_last_no_gc() -> Result<(), String> {
     let source = r#"
 use std/sys
 
-fn check_arr(ref xs: [3]I32) @no(gc) -> I32 {
+ref fn check_arr(ref xs: [3]I32) @no(gc) -> I32 {
     let a: I32 = xs?[0] ?? -1
     let b: I32 = xs?[9] ?? -2
     let f: I32 = Array::first(ref xs) ?? -3

@@ -28,27 +28,27 @@ where
 
 -- Removes and returns the last inserted `(key, value)` entry from `map`, or `None` if empty.
 -- Supports draining maps holding must-consume values in a `recur` loop.
-pub mut fn pop_entry<K, V>(mut map: [K: via V]) @gc -> via(map) ?(K, V) |> PopResult<map>
+pub mut fn pop_entry<K, V>(mut map: [K: via V]) @gc -> via(map) ?(K, via V) |> PopResult<map>
 
 -- Returns a new array of all keys in `map` in insertion order.
 -- Supports maps holding must-consume values without copying or projecting entries.
-pub fn keys<K, V>(ref map: [K: via V]) @gc -> new []K |> SameLen<map>
+pub ref fn keys<K, V>(ref map: [K: via V]) @gc -> new []K |> SameLen<map>
 
 -- Returns a new array of all `(key, value)` entries in `map` in insertion order.
-pub fn entries<K, V>(ref map: [K: V]) @gc -> new [](K, V) |> SameLen<map>
+pub ref fn entries<K, V>(ref map: [K: V]) @gc -> new [](K, V) |> SameLen<map>
 
 -- Returns a new array of all values in `map` in insertion order.
-pub fn values<K, V>(ref map: [K: V]) @gc -> new []V |> SameLen<map> {
+pub ref fn values<K, V>(ref map: [K: V]) @gc -> new []V |> SameLen<map> {
     [in(map) as (_, v) -> v]
 }
 
 -- Builds a new map from an array of `(key, value)` pairs (later duplicates overwrite earlier ones).
-pub fn from_entries<K, V>(ref pairs: [](K, V)) @gc -> new [K: V] {
+pub ref fn from_entries<K, V>(ref pairs: [](K, V)) @gc -> new [K: V] {
     [in(pairs) as (k, v) -> k: v]
 }
 
 -- Returns a new map with the same keys and each value transformed by `f`.
-pub fn map_values<K, V, U>(ref map: [K: V], f: fn(V) @& -> U) @gc -> new [K: U] {
+pub ref fn map_values<K, V, U>(ref map: [K: V], f: fn(V) @& -> U) @gc -> new [K: U] {
     let mut out: [K: U] = [:]
     recur in(map) as (k, v) {
         out[k] = f(v)
@@ -57,7 +57,9 @@ pub fn map_values<K, V, U>(ref map: [K: V], f: fn(V) @& -> U) @gc -> new [K: U] 
 }
 
 -- Returns a new map formed by transforming each `(key, value)` entry with `f` (later duplicate keys overwrite earlier ones).
-pub fn map_entries<K, V, K2, V2>(ref map: [K: V], f: fn(K, V) @& -> (K2, V2)) @gc -> new [K2: V2] {
+pub ref fn map_entries<K, V, K2, V2>(ref map: [K: V], f: fn(K, V) @& -> (K2, V2))
+    @gc
+    -> new [K2: V2] {
     let mut out: [K2: V2] = [:]
     recur in(map) as (k, v) {
         let (k2, v2) = f(k, v)
@@ -67,7 +69,7 @@ pub fn map_entries<K, V, K2, V2>(ref map: [K: V], f: fn(K, V) @& -> (K2, V2)) @g
 }
 
 -- Returns a new map containing only entries for which `pred(k, v)` returns `true`.
-pub fn filter<K, V>(ref map: [K: V], pred: fn(K, V) @& -> bool) @gc -> new [K: V] {
+pub ref fn filter<K, V>(ref map: [K: V], pred: fn(K, V) @& -> bool) @gc -> new [K: V] {
     let mut out: [K: V] = [:]
     recur in(map) as (k, v) {
         if pred(k, v) {
@@ -78,7 +80,7 @@ pub fn filter<K, V>(ref map: [K: V], pred: fn(K, V) @& -> bool) @gc -> new [K: V
 }
 
 -- Returns a new map combining `base` and `overrides`, with `overrides` taking precedence on shared keys.
-pub fn merge<K, V>(ref base: [K: V], ref overrides: [K: V]) @gc -> new [K: V] {
+pub ref fn merge<K, V>(ref base: [K: V], ref overrides: [K: V]) @gc -> new [K: V] {
     let mut out: [K: V] = [:]
     recur in(base) as (k, v) {
         out[k] = v
@@ -99,12 +101,12 @@ pub mut fn clear<K, V>(mut map: [K: via V]) @gc -> () where -> Prim::Len<map> ==
 }
 
 -- Returns the value stored under `key` in `map`, or `fallback` if absent.
-pub fn get_or<K, V>(via map: [K: V], key: K, via fallback: V) @gc -> via(map | fallback) V {
+pub ref fn get_or<K, V>(ref map: [K: via V], key: K, via fallback: V) @gc -> via(map | fallback) V {
     map?[key] ?? fallback
 }
 
 -- Calls `f(k, v)` for each entry of `map` in insertion order.
-pub fn each<K, V>(ref map: [K: V], f: fn(K, V) @& -> ()) -> () {
+pub ref fn each<K, V>(ref map: [K: V], f: fn(K, V) @& -> ()) -> () {
     recur in(map) as (k, v) {
         f(k, v)
     }

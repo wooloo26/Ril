@@ -191,6 +191,7 @@ impl Checker<'_> {
         {
             let has_shared_param = call.parameters.iter().any(|p| p.mode == Mode::Shared);
             let has_mut_param = call.parameters.iter().any(|p| p.mode == Mode::Mut);
+            let has_ref_param = call.parameters.iter().any(|p| p.mode == Mode::Ref);
             let mut env_bindings = function
                 .signature
                 .obligations
@@ -199,18 +200,25 @@ impl Checker<'_> {
                 .filter(|c| c.kind == lang_syntax::syntax::StateKind::Environment)
                 .flat_map(|c| &c.bindings);
             let has_shared_up = env_bindings.clone().any(|(st, _)| st.mode == Mode::Shared);
-            let has_mut_or_var_up = env_bindings.any(|(st, _)| st.mode == Mode::Mut || st.variable);
+            let has_mut_or_var_up = env_bindings
+                .clone()
+                .any(|(st, _)| st.mode == Mode::Mut || st.variable);
+            let has_ref_up = env_bindings.clone().any(|(st, _)| st.mode == Mode::Ref);
+            let has_bare_up = env_bindings.any(|(st, _)| st.mode == Mode::Plain && !st.variable);
             let has_root_via = call.parameters.iter().any(|p| p.mode == Mode::Via);
             let sig_required = if has_shared_param || has_shared_up {
                 Mode::Shared
             } else if has_mut_param || has_mut_or_var_up {
                 Mode::Mut
+            } else if has_ref_param || has_ref_up {
+                Mode::Ref
             } else {
                 Mode::Plain
             };
             match (sig_required, function.write_mode) {
                 (Mode::Shared, Mode::Shared)
                 | (Mode::Mut, Mode::Mut)
+                | (Mode::Ref, Mode::Ref)
                 | (Mode::Plain, Mode::Plain) => {}
                 (Mode::Shared, _) => {
                     self.error(
@@ -219,7 +227,7 @@ impl Checker<'_> {
                         "function takes '^mut' parameter or '&up(^mut ...)' capture and requires '^mut fn'",
                     );
                 }
-                (Mode::Mut, Mode::Plain) => {
+                (Mode::Mut, Mode::Plain | Mode::Ref) => {
                     self.error(
                         Code::E0510,
                         function.name.span,
@@ -231,6 +239,27 @@ impl Checker<'_> {
                         Code::E0529,
                         function.name.span,
                         "excessive '^mut fn' prefix; use 'mut fn'",
+                    );
+                }
+                (Mode::Ref, Mode::Plain) => {
+                    self.error(
+                        Code::E0510,
+                        function.name.span,
+                        "function takes 'ref' parameter or '&up(ref ...)' / '&up(var)' read capture and requires 'ref fn'",
+                    );
+                }
+                (Mode::Ref, Mode::Shared) => {
+                    self.error(
+                        Code::E0529,
+                        function.name.span,
+                        "excessive '^mut fn' prefix; use 'ref fn'",
+                    );
+                }
+                (Mode::Ref, Mode::Mut) if !has_root_via => {
+                    self.error(
+                        Code::E0529,
+                        function.name.span,
+                        "excessive 'mut fn' prefix; use 'ref fn'",
                     );
                 }
                 (Mode::Plain, Mode::Shared) => {
@@ -245,6 +274,13 @@ impl Checker<'_> {
                         Code::E0529,
                         function.name.span,
                         "excessive 'mut fn' prefix on function without 'mut' parameter, '&up(mut/var ...)' capture, or mutating 'via' parameter",
+                    );
+                }
+                (Mode::Plain, Mode::Ref) if !has_bare_up => {
+                    self.error(
+                        Code::E0529,
+                        function.name.span,
+                        "excessive 'ref fn' prefix on function without 'ref' parameter or '&up(ref ...)' / '&up(var)' read capture",
                     );
                 }
                 _ => {}
@@ -1476,7 +1512,7 @@ impl Checker<'_> {
                                     }) || decl_variants.iter().any(|v| match v {
                                         syntax::Variant::Constructor {
                                             payload: Some(tys), ..
-                                        } => tys.iter().any(|&t| {
+                                        } => tys.iter().any(|&(_, t)| {
                                             self.ty_depends_on_static_eval(
                                                 local.ctx.file,
                                                 t,

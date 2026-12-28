@@ -72,6 +72,18 @@ def handedOffBeforeStore : Graph :=
 def handedOffAfterStore : Graph :=
   { handedOffBeforeStore with edges := [⟨0, 0, 3, variableMode .shared, .shared⟩] }
 
+def detachMutGraph : Graph :=
+  ⟨[⟨0, 0, .mut⟩], [⟨0, 0, 1, fixed .mut, .mut⟩]⟩
+
+def detachSharedGraph : Graph :=
+  ⟨[⟨0, 0, .mut⟩, ⟨1, 1, .shared⟩], [⟨0, 0, 1, fixed .shared, .shared⟩]⟩
+
+def detachRefGraph : Graph :=
+  ⟨[⟨0, 0, .mut⟩, ⟨1, 1, .ref⟩], [⟨0, 0, 1, fixed .ref, .ref⟩]⟩
+
+def detachReadonlyContainerGraph : Graph :=
+  ⟨[⟨0, 0, .ref⟩], [⟨0, 0, 1, fixed .mut, .mut⟩]⟩
+
 def examples : List (String × Bool) :=
   [("graph: cyclic authority closure", decide (Fact.mk 0 1 .mut ∈ analyze cycle)),
    ("graph: cycle returns to original identity", decide (resolvePath cycle.edges 0 .mut [0, 0] = some (0, .mut))),
@@ -140,7 +152,21 @@ def examples : List (String × Bool) :=
       immutableConsistent frozenSelected && hasWriter frozenSelected 2),
    ("graph: freezing after replacement no longer reaches the previous writer",
       !immutableConsistent handedOffBeforeStore && immutableConsistent handedOffAfterStore &&
-      hasWriter handedOffAfterStore 2)]
+      hasWriter handedOffAfterStore 2),
+   ("graph: destructive detach from exclusive [mut] restores unique new authority",
+      match detachMember detachMutGraph 0 [] 0 with
+      | some res => res.access == .mut && res.restoresNew && res.nextGraph.edges.isEmpty
+      | none => false),
+   ("graph: destructive detach from [^mut] stays shared and cannot restore new",
+      match detachMember detachSharedGraph 0 [] 0 with
+      | some res => res.access == .shared && !res.restoresNew
+      | none => false),
+   ("graph: destructive detach from [ref] stays read-only and cannot escalate to writable",
+      match detachMember detachRefGraph 0 [] 0 with
+      | some res => !res.access.writes && !res.restoresNew
+      | none => false),
+   ("graph: destructive detach rejects non-writable container",
+      (detachMember detachReadonlyContainerGraph 0 [] 0).isNone)]
 
 theorem examples_all_pass : examples.all Prod.snd = true := by decide +kernel
 

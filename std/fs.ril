@@ -58,7 +58,7 @@ fn symlink_raw(target: str, link: str) @io -> !<(), str>
 
 fn sync_raw(path: str) @io -> !<(), str>
 
-fn set_mode_raw(path: str, mode |> U32) @io -> !<(), str>
+fn set_mode_raw(path: str, mode: U32) @io -> !<(), str>
 
 fn decode_kind(tag: int) -> FileKind {
     match tag {
@@ -106,7 +106,7 @@ pub eff Write {
     fn rename(src: str, dst: str) -> !<(), str>
     fn symlink(target: str, link: str) -> !<(), str>
     fn sync(path: str) -> !<(), str>
-    fn set_mode(path: str, mode |> U32) -> !<(), str>
+    fn set_mode(path: str, mode: U32) -> !<(), str>
 }
 
 -- Composite read/write filesystem capability effect.
@@ -253,7 +253,7 @@ pub fn walk(root: str, should_skip_dir: fn(str) @& -> bool) @Read @gc -> new !<[
 
 -- Must-consume linear handle owning a unique temporary directory on disk.
 -- Consume with `Fs::remove_temp_dir`, `Fs::cleanup_temp_dir` (safe in `defer`), or `Fs::keep_temp_dir`.
-pub linear type sub TempDir(str)
+pub linear type(sub) TempDir(str)
 
 -- Allocates a new unique temporary directory prefixed with `prefix` (`@io`).
 meta(Platform::Targets::(Platform::OS_HOST_TARGETS))
@@ -263,7 +263,7 @@ pub fn temp_dir(prefix: str = "tmp-") @io @gc -> !<TempDir, str> {
 }
 
 -- Observes the path of a linear `TempDir` without consuming it.
-pub fn temp_dir_path(ref d: TempDir) -> str {
+pub ref fn temp_dir_path(ref d: TempDir) -> str {
     d._
 }
 
@@ -323,7 +323,7 @@ fn dir_prefix(norm: str) -> str {
     if norm == "/" { "/" } else { "{norm}/" }
 }
 
-fn resolve_mem_links(ref symlinks: [str: str], p: str) -> !<str, str> {
+ref fn resolve_mem_links(ref symlinks: [str: str], p: str) -> !<str, str> {
     recur 0..16 as depth, Path::normalize(p) as cur {
         match symlinks?[cur] {
             None -> return Ok(cur)
@@ -351,20 +351,20 @@ type MemFsState = .{
 
 -- Stateful in-memory handler record for `Fs::FileSystem` with snapshot inspection.
 pub type MemoryFs = .{
-    ref fn read_bytes(path: str) -> !<bytes, str>,
-    ref fn read_dir(path: str) -> new !<[]DirEntry, str>,
-    ref fn metadata(path: str) -> !<Metadata, str>,
-    ref fn canonicalize(path: str) -> !<str, str>,
-    ref fn read_link(path: str) -> !<str, str>,
-    ^mut fn write_bytes(path: str, data: bytes) -> !<(), str>,
-    fn create_dir_all(path: str) -> !<(), str>,
-    ^mut fn remove_file(path: str) -> !<(), str>,
-    ^mut fn remove_dir_all(path: str) -> !<(), str>,
-    ^mut fn rename(src: str, dst: str) -> !<(), str>,
-    ^mut fn symlink(target: str, link: str) -> !<(), str>,
-    ref fn sync(path: str) -> !<(), str>,
-    ^mut fn set_mode(path: str, mode |> U32) -> !<(), str>,
-    ref fn snapshot() -> new [str: bytes],
+    ref read_bytes: fn(path: str) &up(ref) -> !<bytes, str>,
+    ref read_dir: fn(path: str) &up(ref) -> new !<[]DirEntry, str>,
+    ref metadata: fn(path: str) &up(ref) -> !<Metadata, str>,
+    ref canonicalize: fn(path: str) &up(ref) -> !<str, str>,
+    ref read_link: fn(path: str) &up(ref) -> !<str, str>,
+    ^mut write_bytes: fn(path: str, data: bytes) &up -> !<(), str>,
+    create_dir_all: fn(path: str) -> !<(), str>,
+    ^mut remove_file: fn(path: str) &up -> !<(), str>,
+    ^mut remove_dir_all: fn(path: str) &up -> !<(), str>,
+    ^mut rename: fn(src: str, dst: str) &up -> !<(), str>,
+    ^mut symlink: fn(target: str, link: str) &up -> !<(), str>,
+    ref sync: fn(path: str) &up(ref) -> !<(), str>,
+    ^mut set_mode: fn(path: str, mode: U32) &up -> !<(), str>,
+    ref snapshot: fn() &up(ref) -> new [str: bytes],
 }
 
 -- Constructs an in-memory `Fs::FileSystem` handler record initialized with `initial` files.
@@ -390,22 +390,22 @@ pub fn memory_fs(initial: [str: bytes]) @gc &env -> new MemoryFs {
         snapshot: ref mem_snapshot,
     }
 where
-    fn mem_snapshot() &up(ref state) -> new [str: bytes] {
+    ref fn mem_snapshot() &up(ref state) -> new [str: bytes] {
         clone(ref state.store)
     }
 
-    fn mem_canonicalize(p: str) &up(ref state) -> !<str, str> {
+    ref fn mem_canonicalize(p: str) &up(ref state) -> !<str, str> {
         resolve_mem_links(ref state.symlinks, p)
     }
 
-    fn mem_read_link(p: str) &up(ref state) -> !<str, str> {
+    ref fn mem_read_link(p: str) &up(ref state) -> !<str, str> {
         match state.symlinks?[Path::normalize(p)] {
             Some(target) -> Ok(target)
             None -> Err("not a symlink: {p}")
         }
     }
 
-    fn mem_read_bytes(p: str) &up(ref state) -> !<bytes, str> {
+    ref fn mem_read_bytes(p: str) &up(ref state) -> !<bytes, str> {
         let resolved = resolve_mem_links(ref state.symlinks, p)?
         match state.store?[resolved] {
             Some(data) -> Ok(data)
@@ -413,7 +413,7 @@ where
         }
     }
 
-    fn mem_read_dir(p: str) &up(ref state) -> new !<[]DirEntry, str> {
+    ref fn mem_read_dir(p: str) &up(ref state) -> new !<[]DirEntry, str> {
         let norm = resolve_mem_links(ref state.symlinks, p)?
         let prefix = match norm {
             "." | "" -> ""
@@ -458,7 +458,7 @@ where
         Ok(entries)
     }
 
-    fn mem_metadata(p: str) &up(ref state) -> !<Metadata, str> {
+    ref fn mem_metadata(p: str) &up(ref state) -> !<Metadata, str> {
         let resolved = resolve_mem_links(ref state.symlinks, p)?
         match state.store?[resolved] {
             Some(data) -> {
@@ -574,7 +574,7 @@ where
         Ok()
     }
 
-    fn mem_sync(p: str) &up(ref state) -> !<(), str> {
+    ref fn mem_sync(p: str) &up(ref state) -> !<(), str> {
         let norm = Path::normalize(p)
         if norm == "." || norm == "/" || state.store?[norm] != None ||
             state.symlinks?[norm] != None {
@@ -594,7 +594,7 @@ where
         Err("not found: {p}")
     }
 
-    mut fn mem_set_mode(p: str, mode |> U32) &up(mut state) -> !<(), str> {
+    mut fn mem_set_mode(p: str, mode: U32) &up(mut state) -> !<(), str> {
         let resolved = resolve_mem_links(ref state.symlinks, p)?
         if state.store?[resolved] == None {
             return Err("not found: {p}")

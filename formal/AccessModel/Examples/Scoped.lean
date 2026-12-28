@@ -108,6 +108,23 @@ def refScopeCases : List (String × List (List Nat) × List Nat × Bool) :=
    ("a_block_result_keeps_its_ref_source_scope", [[0], [0, 1]], [0], false),
    ("ref_slot_can_receive_an_enclosing_source_from_a_nested_block", [[0]], [0], true)]
 
+def exitLocalCell : SourceInstance := ⟨⟨.allocation, 10⟩, 1, 10, 2⟩
+def outerLocalCell : SourceInstance := ⟨⟨.allocation, 11⟩, 1, 11, 1⟩
+
+def singleCapturerOk : Bool :=
+  singleCapturerExitUnique 1 2 exitLocalCell 0 [⟨0, true, [exitLocalCell]⟩]
+
+def twoSiblingCapturersRejected : Bool :=
+  singleCapturerExitUnique 1 2 exitLocalCell 0
+    [⟨0, true, [exitLocalCell]⟩, ⟨1, true, [exitLocalCell]⟩]
+
+def outerScopeVarRejected : Bool :=
+  singleCapturerExitUnique 1 2 outerLocalCell 0 [⟨0, true, [outerLocalCell]⟩]
+
+def midScopeSurvivingVarRejected : Bool :=
+  singleCapturerExitUnique 1 2 exitLocalCell 0
+    [⟨0, true, [exitLocalCell]⟩, ⟨1, false, [exitLocalCell]⟩]
+
 def examples : List (String × Bool) :=
   [("resource: exclusive host handle permits scope exit without mandatory E0721 handoff", accepted resourceImplicitDropOk),
    ("resource: chained new handoff transfers exclusive handle", accepted resourceChainedHandoff),
@@ -137,7 +154,10 @@ def examples : List (String × Bool) :=
       !validDeferBody { returnsUnit := false } &&
       !validDeferBody { hasUnhandledCtl := true } &&
       !validDeferBody { escapesControlFlow := true } &&
-      !validDeferBody { handlersPrecededDefer := false })] ++
+      !validDeferBody { handlersPrecededDefer := false }),
+   ("scoped: single-capturer closure exit promotion succeeds uniquely and rejects siblings, outer locals, and surviving outer handles",
+      singleCapturerOk && !twoSiblingCapturersRejected &&
+      !outerScopeVarRejected && !midScopeSurvivingVarRejected)] ++
   refScopeCases.map fun (name, anchors, slot, expected) =>
     (name, refSourcesEnclose anchors slot == expected)
 

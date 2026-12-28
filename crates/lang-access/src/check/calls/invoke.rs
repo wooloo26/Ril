@@ -427,11 +427,12 @@ impl<'p> Analyzer<'p> {
         arg_spans: &[Span],
         args: &[(Mode, &Datum, bool)],
         packed_tuple: bool,
+        variant_has_live: bool,
     ) -> (bool, bool) {
         if self.program.is_writable(sum_ty) == Some(false) {
             return (false, false);
         }
-        if packed_tuple {
+        if packed_tuple && !variant_has_live {
             return (false, true);
         }
         let all_payloads_non_writable = arg_spans
@@ -816,13 +817,38 @@ impl<'p> Analyzer<'p> {
             }
         }
         if let Some(mut fields) = fields {
+            if def.is_some_and(|def| matches!(def.kind, DefinitionKind::Variant(_))) {
+                for ((idx, _, d), &arg_span) in fields.iter().zip(&value_spans) {
+                    if self
+                        .program
+                        .sum_variant_slot_mode(self.ty(span), name, *idx)
+                        .mode
+                        == Mode::Mut
+                        && Self::has_unpromoted_writable_capture(d)
+                    {
+                        self.error(
+                            Code::E0510,
+                            arg_span,
+                            "a closure retaining a writer needs shared writable storage",
+                        );
+                    }
+                }
+            }
+            let variant_has_live = def
+                .is_some_and(|def| matches!(def.kind, DefinitionKind::Variant(_)))
+                && self.program.sum_variant_has_live_slot(self.ty(span), name);
             let arg_refs: Vec<(Mode, &Datum, bool)> = fields
                 .iter()
                 .zip(&arg_fresh)
                 .map(|((_, m, d), &f)| (*m, d, f))
                 .collect();
-            let (req_new, triv_fresh) =
-                self.sum_variant_freshness(self.ty(span), &value_spans, &arg_refs, packed_tuple);
+            let (req_new, triv_fresh) = self.sum_variant_freshness(
+                self.ty(span),
+                &value_spans,
+                &arg_refs,
+                packed_tuple,
+                variant_has_live,
+            );
             if self.program.is_writable(self.ty(span)) == Some(false) {
                 for ((_, _, d), &arg_span) in fields.iter_mut().zip(&value_spans) {
                     if d.requires_new
@@ -833,16 +859,28 @@ impl<'p> Analyzer<'p> {
                     }
                 }
             }
-            let has_via_arg = !packed_tuple
+            let has_via_arg = (!packed_tuple || variant_has_live)
                 && self.program.is_writable(self.ty(span)) != Some(false)
                 && fields.iter().any(|&(_, m, _)| m == Mode::Via);
+            let has_live_slot_arg = variant_has_live
+                && fields.iter().any(|(_, m, d)| {
+                    matches!(
+                        m,
+                        Mode::Ref | Mode::Shared | Mode::Mut | Mode::New | Mode::Via
+                    ) || d.requires_new
+                        || d.origins().any(|o| o.mode != Access::Immutable)
+                });
             let fields = if packed_tuple {
-                let tuple = constructor(span, fields, true);
+                let mut tuple = constructor(span, fields, !req_new && !has_live_slot_arg);
+                if !req_new {
+                    tuple.requires_new = false;
+                }
                 vec![(0, Mode::Plain, tuple)]
             } else {
                 fields
             };
-            let mut result = constructor(span, fields, !req_new && !has_via_arg);
+            let mut result =
+                constructor(span, fields, !req_new && !has_via_arg && !has_live_slot_arg);
             if !req_new {
                 result.requires_new = false;
                 result.trivially_fresh = triv_fresh;
@@ -888,7 +926,10 @@ impl<'p> Analyzer<'p> {
                 span,
                 None,
             );
-            for (_, _, value) in &values {
+            for (_, mode, value) in &values {
+                if *mode == Mode::Shared {
+                    ledger.mark_retained(value);
+                }
                 if !value.invocations.is_empty() {
                     self.link_invocation(ctx, value);
                 }
@@ -1860,6 +1901,9 @@ impl<'p> Analyzer<'p> {
                 if matches!(mode, Mode::Mut | Mode::Shared) {
                     self.mutate(ctx, ledger, value, span);
                 }
+                if *mode == Mode::Shared {
+                    ledger.mark_retained(value);
+                }
             }
             if (sig.result_mode == Mode::Via || carries_callable)
                 && let Some(receiver) = target
@@ -1897,9 +1941,14 @@ impl<'p> Analyzer<'p> {
                         }
                         result.requires_new = true;
                     }
-                    Mode::Ref | Mode::Shared => {
+                    Mode::Ref => {
                         for root in &mut result.roots {
-                            root.fix_mode(Access::from_mode(sig.result_mode));
+                            root.fix_mode(root.mode.project(Access::Ref));
+                        }
+                    }
+                    Mode::Shared => {
+                        for root in &mut result.roots {
+                            root.fix_mode(Access::Shared);
                         }
                     }
                     _ => {}

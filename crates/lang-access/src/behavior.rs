@@ -410,6 +410,9 @@ struct WalkCtx {
     non_zero_locals: BTreeSet<DefinitionId>,
     active_post_defers: Vec<Owner>,
     handlers: Vec<HandlerBinding>,
+    /// True if walking this body encountered any composite construction or sret-returning call
+    /// that could materialize a stack-backed composite in `@no(gc)` (`StrictFlat`) mode.
+    may_produce_stack_composite: bool,
     /// Closures found in user files for site reporting.
     user_file: bool,
 }

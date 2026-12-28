@@ -686,9 +686,9 @@ pub fn read_meter() @Meter -> int { Meter::read() }
 pub eff Extra { fn record() -> () }
 pub eff Extended = Meter + Extra
 pub fn read_extended() @Extended -> int { Extra::record(); Meter::read() }
-pub eff sub SealedTok
+pub eff(sub) SealedTok
 pub fn use_sealed(cb: fn() @SealedTok -> int) @SealedTok -> int { cb() }
-pub type sub Handle(.{ id: int })
+pub type(sub) Handle(.{ id: int })
 pub fn open() -> Handle { Handle::(.{ id: 1 }) }
 pub fn close(_handle: Handle) @Meter -> () { let _ = Meter::read() }
 pub fn apply(action: fn(via Cell) @& -> via Cell, via cell: Cell) -> via(action) Cell { action(cell) }
@@ -766,7 +766,7 @@ mut fn relay(mut source: Store::Cell, mut shelf: Store::ReadShelf) -> () {
         ),
         (
             r#"
-fn incompatible(ref cell: Store::Cell) -> () { Store::change(ref cell) }
+ref fn incompatible(ref cell: Store::Cell) -> () { Store::change(ref cell) }
 "#,
             Some(Code::E0520),
         ),
@@ -836,7 +836,7 @@ fn run() -> int {
         (
             r#"
 mut fn change(via cell: Store::Cell) -> via(cell) Store::Cell { cell.count += 1; cell }
-fn invalid(ref cell: Store::Cell) -> int { Store::apply(change, ref cell).count }
+ref fn invalid(ref cell: Store::Cell) -> int { Store::apply(change, ref cell).count }
 "#,
             Some(Code::E0520),
         ),

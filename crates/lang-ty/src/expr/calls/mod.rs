@@ -540,6 +540,12 @@ impl Checker<'_> {
                 env.flow.refinements.dbm.forget_temps();
             }
         }
+        if result.has_via_members()
+            && let Some(actual_mode) =
+                self.infer_call_via_member_mode(env, &call, &bound.arg_by_formal)
+        {
+            result = Self::instantiate_via_member_modes(&result, actual_mode);
+        }
 
         // 4. Effects, direct-only effect bounds, and built-in callee constraints.
         self.record_call_effects_and_constraints(
@@ -607,6 +613,144 @@ impl Checker<'_> {
             }
         }
         self.finalize(&result)
+    }
+
+    fn extract_via_member_mode(param_ty: &Ty, arg_ty: &Ty) -> Option<crate::MemberMode> {
+        match (param_ty, arg_ty) {
+            (Ty::Refined(p, _), a) => Self::extract_via_member_mode(p, a),
+            (p, Ty::Refined(a, _)) => Self::extract_via_member_mode(p, a),
+            (Ty::Array(pm), Ty::Array(am)) | (Ty::Map(_, pm), Ty::Map(_, am)) => {
+                if pm.mode.mode == Mode::Via {
+                    Some(crate::MemberMode {
+                        variable: false,
+                        mode: am.mode.mode,
+                    })
+                } else {
+                    Self::extract_via_member_mode(&pm.ty, &am.ty)
+                }
+            }
+            (Ty::Tuple(ps), Ty::Tuple(as_)) if ps.len() == as_.len() => {
+                for (pm, am) in ps.iter().zip(as_) {
+                    if pm.mode.mode == Mode::Via {
+                        return Some(crate::MemberMode {
+                            variable: false,
+                            mode: am.mode.mode,
+                        });
+                    }
+                    if let Some(m) = Self::extract_via_member_mode(&pm.ty, &am.ty) {
+                        return Some(m);
+                    }
+                }
+                None
+            }
+            (Ty::Record(pf, _), Ty::Record(af, _)) => {
+                for (k, pm) in pf {
+                    let Some(am) = af.get(k) else { continue };
+                    if pm.mode.mode == Mode::Via {
+                        return Some(crate::MemberMode {
+                            variable: false,
+                            mode: am.mode.mode,
+                        });
+                    }
+                    if let Some(m) = Self::extract_via_member_mode(&pm.ty, &am.ty) {
+                        return Some(m);
+                    }
+                }
+                None
+            }
+            (Ty::Adt(pa), Ty::Adt(aa))
+                if pa.definition == aa.definition && pa.arguments.len() == aa.arguments.len() =>
+            {
+                for (p, a) in pa.arguments.iter().zip(&aa.arguments) {
+                    if let (crate::GenericValue::Type(pt), crate::GenericValue::Type(at)) = (p, a)
+                        && let Some(m) = Self::extract_via_member_mode(pt, at)
+                    {
+                        return Some(m);
+                    }
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    fn instantiate_via_member_modes(ty: &Ty, actual: crate::MemberMode) -> Ty {
+        let map_member = |m: &crate::Member| crate::Member {
+            mode: if m.mode.mode == Mode::Via {
+                actual
+            } else {
+                m.mode
+            },
+            ty: Self::instantiate_via_member_modes(&m.ty, actual),
+        };
+        match ty {
+            Ty::Refined(base, refs) => Ty::Refined(
+                Box::new(Self::instantiate_via_member_modes(base, actual)),
+                refs.clone(),
+            ),
+            Ty::Array(m) => Ty::Array(Box::new(map_member(m))),
+            Ty::Map(k, v) => Ty::Map(
+                Box::new(Self::instantiate_via_member_modes(k, actual)),
+                Box::new(map_member(v)),
+            ),
+            Ty::Tuple(items) => Ty::Tuple(items.iter().map(map_member).collect()),
+            Ty::Record(fields, open) => Ty::Record(
+                fields
+                    .iter()
+                    .map(|(k, v)| (k.clone(), map_member(v)))
+                    .collect(),
+                *open,
+            ),
+            Ty::Adt(adt) => {
+                let mut next = (**adt).clone();
+                next.arguments = next
+                    .arguments
+                    .into_iter()
+                    .map(|arg| match arg {
+                        crate::GenericValue::Type(t) => crate::GenericValue::Type(
+                            Self::instantiate_via_member_modes(&t, actual),
+                        ),
+                        other => other,
+                    })
+                    .collect();
+                Ty::Adt(Arc::new(next))
+            }
+            _ => ty.clone(),
+        }
+    }
+
+    fn infer_call_via_member_mode(
+        &self,
+        env: &Env,
+        call: &Callable,
+        arg_by_formal: &[Option<ExprId>],
+    ) -> Option<crate::MemberMode> {
+        let mut found: Option<crate::MemberMode> = None;
+        for (param, arg_opt) in call.parameters.iter().zip(arg_by_formal) {
+            let Some(arg_expr) = arg_opt else {
+                continue;
+            };
+            if !param.ty.has_via_members() {
+                continue;
+            }
+            let arg_span = self.ast(env.ctx.file).expr(*arg_expr).span;
+            let Some(arg_ty) = self.types.get(&arg_span) else {
+                continue;
+            };
+            let param_norm = self.normalize(&param.ty);
+            let arg_norm = self.normalize(arg_ty);
+            if let Some(m) = Self::extract_via_member_mode(&param_norm, &arg_norm) {
+                found = Some(match found {
+                    None => m,
+                    Some(prev) if prev == m => prev,
+                    Some(_) => crate::MemberMode {
+                        variable: false,
+                        mode: Mode::Via,
+                    },
+                });
+            }
+        }
+        found
     }
 
     pub(super) fn resolve_call_callee(

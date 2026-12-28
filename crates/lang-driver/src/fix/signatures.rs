@@ -126,24 +126,27 @@ fn synthesize_function_signature_fix(
     // 2. State clauses reconciliation.
     let state = reconcile_state_clauses(fun, inferred, can_strip, &mut added, &mut removed);
 
-    // 2b. `mut fn` / `^mut fn` declaration prefix reconciliation.
-    let target_write_mode = if can_strip || inferred.required_write_mode != Mode::Plain {
-        inferred.required_write_mode
-    } else {
-        fun.write_mode
+    // 2b. `ref fn` / `mut fn` / `^mut fn` declaration prefix reconciliation.
+    let mode_label = |m: Mode| match m {
+        Mode::Shared => "^mut fn",
+        Mode::Mut => "mut fn",
+        Mode::Ref => "ref fn",
+        _ => "fn",
     };
+    let rank = |m: Mode| match m {
+        Mode::Shared => 3,
+        Mode::Mut => 2,
+        Mode::Ref => 1,
+        _ => 0,
+    };
+    let target_write_mode =
+        if can_strip || rank(inferred.required_write_mode) > rank(fun.write_mode) {
+            inferred.required_write_mode
+        } else {
+            fun.write_mode
+        };
     let write_mode_changed = target_write_mode != fun.write_mode;
     if write_mode_changed {
-        let mode_label = |m: Mode| match m {
-            Mode::Shared => "^mut fn",
-            Mode::Mut => "mut fn",
-            _ => "fn",
-        };
-        let rank = |m: Mode| match m {
-            Mode::Shared => 2,
-            Mode::Mut => 1,
-            _ => 0,
-        };
         if rank(target_write_mode) > rank(fun.write_mode) {
             added.push(mode_label(target_write_mode).to_owned());
         } else {
@@ -175,7 +178,7 @@ fn synthesize_function_signature_fix(
         edits.push(wm_edit);
     }
 
-    let is_write_mode_tag = |s: &str| matches!(s, "mut fn" | "^mut fn" | "fn");
+    let is_write_mode_tag = |s: &str| matches!(s, "ref fn" | "mut fn" | "^mut fn" | "fn");
     let return_changed = added.iter().any(|s| s.starts_with("new("))
         || removed.iter().any(|s| s.starts_with("new("));
     let obligations_changed = added
@@ -537,11 +540,17 @@ fn build_write_mode_edit(
             let rel = t.strip_suffix("mut")?.len();
             stmt_start + rel
         }
+        Mode::Ref => {
+            let t = before_fn.trim_end();
+            let rel = t.strip_suffix("ref")?.len();
+            stmt_start + rel
+        }
         _ => fn_pos,
     };
     let replacement = match target {
         Mode::Shared => "^mut ",
         Mode::Mut => "mut ",
+        Mode::Ref => "ref ",
         _ => "",
     };
     Some(TextEdit {

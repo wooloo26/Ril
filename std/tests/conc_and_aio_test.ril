@@ -555,7 +555,7 @@ fn test_with_as_parameterized_and_fallible_sugar() -> () {
     })
 }
 
-fn sum_u32_seq(ref xs: []U32) -> int {
+ref fn sum_u32_seq(ref xs: []U32) -> int {
     let n = len(ref xs)
     recur 0..n as i, 0 as acc {
         recur(i + 1, acc + xs[i])
@@ -1006,7 +1006,7 @@ fn test_sync_channel_and_watch_cross_pool_host_interop() @io -> () {
 
 type FloatPair = .{ x: f64, y: f64 }
 
-type sub NominalFloatPair(.{ x: f64, y: f64 })
+type(sub) NominalFloatPair(.{ x: f64, y: f64 })
 
 type MixedFloat32Rec = .{ f: f32, n: U32 }
 

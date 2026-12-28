@@ -79,12 +79,15 @@ fn collect_stmt_symbols(source: &SourceFile, ast: &Ast, items: &[StmtId]) -> Vec
                 let detail = match (fun.is_meta, fun.is_with, fun.write_mode) {
                     (true, _, Mode::Shared) => "meta ^mut fn",
                     (true, _, Mode::Mut) => "meta mut fn",
+                    (true, _, Mode::Ref) => "meta ref fn",
                     (true, _, _) => "meta fn",
                     (_, true, Mode::Shared) => "with ^mut fn",
                     (_, true, Mode::Mut) => "with mut fn",
+                    (_, true, Mode::Ref) => "with ref fn",
                     (_, true, _) => "with fn",
                     (_, _, Mode::Shared) => "^mut fn",
                     (_, _, Mode::Mut) => "mut fn",
+                    (_, _, Mode::Ref) => "ref fn",
                     _ => "fn",
                 };
                 out.push(json!({

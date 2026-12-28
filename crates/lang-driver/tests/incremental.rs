@@ -99,7 +99,7 @@ fn incremental_invalidates_on_dependency_interface_change_and_reuses_same_abi_ha
     client.insert(PathBuf::from("dep/cell.rili"), iface_v1);
     client.insert(
         client.entry.clone(),
-        b"use dep/cell\nfn use_cell(ref c: Cell::Cell) -> int { Cell::read(ref c) }\n".to_vec(),
+        b"use dep/cell\nref fn use_cell(ref c: Cell::Cell) -> int { Cell::read(ref c) }\n".to_vec(),
     );
 
     assert!(

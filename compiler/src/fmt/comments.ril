@@ -22,7 +22,7 @@ pub type Comment(.{
 })
 
 -- Sealed monotonic cursor over all `--` line comments in a source file.
-pub type sub CommentStore(.{ comments: []Comment, var cursor: int })
+pub type(sub) CommentStore(.{ comments: []Comment, var cursor: int })
 
 fn trim_end_horiz_ws(s: str) -> str {
     let data = String::encode_utf8(s)
@@ -83,7 +83,7 @@ fn has_blank_line_after(data: bytes, end: int) -> bool {
     }
 }
 
-fn contains_sorted(ref lines: []int, target: int) -> bool {
+ref fn contains_sorted(ref lines: []int, target: int) -> bool {
     let n = len(ref lines)
     recur 0..n as lo..hi {
         if lo < hi {
@@ -173,7 +173,7 @@ where
 }
 
 -- Peeks at the next unconsumed comment without advancing the cursor.
-pub fn peek(ref store: CommentStore) -> ?Comment {
+pub ref fn peek(ref store: CommentStore) -> ?Comment {
     let idx = store._.cursor
     if in(idx, 0..len(store._.comments)) {
         Some(store._.comments[idx])
@@ -183,7 +183,7 @@ pub fn peek(ref store: CommentStore) -> ?Comment {
 }
 
 -- Returns true if any unconsumed comment starts in `[start_byte, end_byte)`.
-pub fn has_comment_in(ref store: CommentStore, start_byte: int, end_byte: int) -> bool {
+pub ref fn has_comment_in(ref store: CommentStore, start_byte: int, end_byte: int) -> bool {
     let n = len(store._.comments)
     let cur = if store._.cursor < 0 { 0 } else { store._.cursor }
     recur cur..n as i {
@@ -341,6 +341,6 @@ pub mut fn emit_dangling(
 }
 
 -- Returns true if every comment in the input stream has been emitted.
-pub fn is_exhausted(ref store: CommentStore) -> bool {
+pub ref fn is_exhausted(ref store: CommentStore) -> bool {
     store._.cursor == len(store._.comments)
 }

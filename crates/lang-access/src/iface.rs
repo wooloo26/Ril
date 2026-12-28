@@ -606,8 +606,16 @@ impl Interface {
                                                         |types| {
                                                             let fields: Vec<_> = types
                                                                 .iter()
-                                                                .map(|&ty| {
-                                                                    type_shape(program, ast, ty)
+                                                                .map(|(st, ty)| {
+                                                                    let prefix = storage_shape(st);
+                                                                    let t = type_shape(
+                                                                        program, ast, *ty,
+                                                                    );
+                                                                    if prefix.is_empty() {
+                                                                        t
+                                                                    } else {
+                                                                        format!("{prefix} {t}")
+                                                                    }
                                                                 })
                                                                 .collect();
                                                             format!(
@@ -1234,6 +1242,23 @@ fn seal_opaque_representations(path: &str, text: &str) -> String {
         out.replace_range(span.start..span.end, repl);
     }
     out
+}
+
+fn storage_shape(st: &lang_syntax::syntax::Storage) -> &'static str {
+    match (st.variable, st.mode) {
+        (true, Mode::Plain) => "var",
+        (true, Mode::Mut) => "var mut",
+        (true, Mode::Shared) => "var ^mut",
+        (true, Mode::Ref) => "var ref",
+        (true, Mode::Via) => "var via",
+        (true, Mode::New) => "var new",
+        (false, Mode::Plain) => "",
+        (false, Mode::Mut) => "mut",
+        (false, Mode::Shared) => "^mut",
+        (false, Mode::Ref) => "ref",
+        (false, Mode::Via) => "via",
+        (false, Mode::New) => "new",
+    }
 }
 
 fn type_shape(program: &TypedProgram, ast: &Ast, id: TypeId) -> String {

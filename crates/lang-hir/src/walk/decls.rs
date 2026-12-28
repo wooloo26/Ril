@@ -59,7 +59,7 @@ impl Walk<'_> {
                                     for &attr in attrs {
                                         self.expr(attr);
                                     }
-                                    for &ty in payload.iter().flatten() {
+                                    for &(_, ty) in payload.iter().flatten() {
                                         self.ty(ty);
                                     }
                                 }

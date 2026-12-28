@@ -315,6 +315,7 @@ impl<'program> Analyzer<'program> {
                     }
                 }
                 if summary.independent_retention.contains(position) {
+                    ledger.mark_retained(argument);
                     for source in argument.root_dependencies() {
                         self.seed(ctx, Obligation::Retain(source));
                         self.seed(ctx, Obligation::Share(source));
@@ -376,7 +377,41 @@ impl<'program> Analyzer<'program> {
                 }
             }
         }
-        if function.is_with
+        if function.signature.result_mode == Mode::Ref && !function.is_with {
+            out.requires_new = false;
+            out.trivially_fresh = false;
+            for member in out.members.values_mut() {
+                member.requires_new = false;
+                member.trivially_fresh = false;
+                member.transform(&mut |origin| {
+                    origin.fix_mode(origin.mode.project(Access::Ref));
+                    origin.new = false;
+                });
+            }
+            let has_live_member = out
+                .members
+                .values()
+                .flat_map(Datum::origins)
+                .any(|o| o.mode != Access::Immutable);
+            let all_fresh_or_immutable_roots = !out.roots.is_empty()
+                && out
+                    .roots
+                    .iter()
+                    .all(|root| root.new || root.mode == Access::Immutable);
+            for root in &mut out.roots {
+                let next = if all_fresh_or_immutable_roots {
+                    if has_live_member {
+                        Access::Ref
+                    } else {
+                        Access::Immutable
+                    }
+                } else {
+                    root.mode.project(Access::Ref)
+                };
+                root.fix_mode(next);
+                root.new = false;
+            }
+        } else if function.is_with
             && matches!(
                 function.signature.result_mode,
                 Mode::Mut | Mode::Ref | Mode::Shared

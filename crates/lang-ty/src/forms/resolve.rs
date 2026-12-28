@@ -32,11 +32,11 @@ impl Checker<'_> {
                         .iter()
                         .map(|(mode, ty)| {
                             let member = self.member(env, mode, *ty);
-                            if !mode.is_plain() {
+                            if member.mode.variable {
                                 self.error(
                                     Code::E0356,
                                     self.ast(env.ctx.file).ty(*ty).span,
-                                    "tuple elements cannot carry member storage modes",
+                                    "tuple elements cannot be var",
                                 );
                             }
                             member
@@ -630,7 +630,7 @@ impl Checker<'_> {
         Ty::Record(fields, false)
     }
 
-    fn member(&mut self, env: &mut Env, mode: &syntax::Storage, ty: TypeId) -> Member {
+    pub(crate) fn member(&mut self, env: &mut Env, mode: &syntax::Storage, ty: TypeId) -> Member {
         let typed = self.type_expr(env, ty);
         let mode = self.member_mode(env, mode);
         if mode.variable || mode.mode != Mode::Plain {
@@ -1248,16 +1248,24 @@ impl Checker<'_> {
                 return if let Some(payload) = payload {
                     let params = payload
                         .iter()
-                        .map(|&ty| {
-                            let param_ty = self.type_expr(&mut local, ty);
-                            let param_mode = if self.is_non_writable_ty(&local, &param_ty) {
-                                Mode::Plain
-                            } else {
-                                Mode::Via
+                        .map(|(storage, ty)| {
+                            let member = self.member(&mut local, storage, *ty);
+                            let param_mode = match member.mode.mode {
+                                Mode::Shared => Mode::Shared,
+                                Mode::Ref => Mode::Ref,
+                                Mode::Mut | Mode::New => Mode::New,
+                                Mode::Via => Mode::Via,
+                                Mode::Plain => {
+                                    if self.is_non_writable_ty(&local, &member.ty) {
+                                        Mode::Plain
+                                    } else {
+                                        Mode::Via
+                                    }
+                                }
                             };
                             Parameter {
                                 label: None,
-                                ty: param_ty,
+                                ty: member.ty,
                                 mode: param_mode,
                                 optional: false,
                                 is_meta: false,

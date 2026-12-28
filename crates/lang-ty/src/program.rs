@@ -240,6 +240,7 @@ pub struct PortabilityAttrs {
 pub struct AdtTables {
     pub nominal_layouts: HashMap<DefinitionId, Ty>,
     pub sum_variant_payloads: HashMap<DefinitionId, SumVariantMap>,
+    pub sum_variant_member_modes: HashMap<DefinitionId, BTreeMap<String, Vec<MemberMode>>>,
     pub dependent_adts: HashSet<DefinitionId>,
     pub(crate) instantiated_nominal_layouts: HashMap<DefinitionId, InstantiatedNominalLayouts>,
     pub(crate) instantiated_sum_variants: HashMap<DefinitionId, InstantiatedSumVariants>,
@@ -328,11 +329,27 @@ impl TypedProgram {
                     .and_then(|rep| project_concrete(program, &rep, key)),
                 (Ty::Adt(adt), Value::Str(tag)) if adt.kind == AdtKind::Sum => {
                     program.sum_variants_ref(adt).and_then(|variants| {
-                        variants.get(tag).map(|payload| match payload.as_slice() {
-                            [] => Ty::Unit,
-                            [one] => one.clone(),
-                            many => {
-                                Ty::Tuple(many.iter().cloned().map(crate::Member::plain).collect())
+                        variants.get(tag).map(|payload| {
+                            let modes = program
+                                .adts
+                                .sum_variant_member_modes
+                                .get(&adt.definition)
+                                .and_then(|m| m.get(tag));
+                            match payload.as_slice() {
+                                [] => Ty::Unit,
+                                [one] => one.clone(),
+                                many => Ty::Tuple(
+                                    many.iter()
+                                        .enumerate()
+                                        .map(|(i, ty)| crate::Member {
+                                            mode: modes
+                                                .and_then(|ms| ms.get(i))
+                                                .copied()
+                                                .unwrap_or(MemberMode::PLAIN),
+                                            ty: ty.clone(),
+                                        })
+                                        .collect(),
+                                ),
                             }
                         })
                     })
@@ -657,6 +674,19 @@ impl TypedProgram {
                     {
                         return Some(false);
                     }
+                    if self
+                        .adts
+                        .sum_variant_member_modes
+                        .get(&adt.definition)
+                        .is_some_and(|variants| {
+                            variants
+                                .values()
+                                .flatten()
+                                .any(|m| matches!(m.mode, Mode::Ref | Mode::Shared | Mode::Via))
+                        })
+                    {
+                        return Some(true);
+                    }
                     active.push(Arc::clone(adt));
                     let res = if let Some(variants) = self.sum_variants_ref(adt)
                         && !variants.is_empty()
@@ -867,6 +897,16 @@ impl TypedProgram {
                         .is_some_and(|outer| !nested_type_argument(outer, adt))
                     {
                         return Some(false);
+                    }
+                    if self
+                        .adts
+                        .sum_variant_member_modes
+                        .get(&adt.definition)
+                        .is_some_and(|variants| {
+                            variants.values().flatten().any(|m| *m != MemberMode::PLAIN)
+                        })
+                    {
+                        return Some(true);
                     }
                     active.push(Arc::clone(adt));
                     let res = if let Some(variants) = self.sum_variants_ref(adt)
@@ -1783,6 +1823,36 @@ impl TypedProgram {
             .get(&owner)
             .and_then(|variants| variants.get(&def.name.value))
             .is_some_and(Vec::is_empty)
+    }
+
+    pub fn sum_variant_slot_mode(&self, ty: &Ty, variant: &str, index: usize) -> MemberMode {
+        let Ty::Adt(adt) = ty.base_ty() else {
+            return MemberMode::PLAIN;
+        };
+        if adt.kind != AdtKind::Sum {
+            return MemberMode::PLAIN;
+        }
+        self.adts
+            .sum_variant_member_modes
+            .get(&adt.definition)
+            .and_then(|variants| variants.get(variant))
+            .and_then(|modes| modes.get(index))
+            .copied()
+            .unwrap_or(MemberMode::PLAIN)
+    }
+
+    pub fn sum_variant_has_live_slot(&self, ty: &Ty, variant: &str) -> bool {
+        let Ty::Adt(adt) = ty.base_ty() else {
+            return false;
+        };
+        if adt.kind != AdtKind::Sum {
+            return false;
+        }
+        self.adts
+            .sum_variant_member_modes
+            .get(&adt.definition)
+            .and_then(|variants| variants.get(variant))
+            .is_some_and(|modes| modes.iter().any(|m| *m != MemberMode::PLAIN))
     }
 
     pub fn sum_variant_payloads_instantiated(&self, adt: &Adt) -> Option<Vec<Ty>> {

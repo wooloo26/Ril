@@ -88,6 +88,14 @@ theorem attenuate_write (hw : (attenuate outer member).writes = true) :
     outer.writes = true ∧ member.writes = true := by
   cases outer <;> cases member <;> simp_all [attenuate, Access.writes]
 
+theorem attenuate_immutable_ref : attenuate .immutable .ref = .immutable := rfl
+
+theorem attenuate_ref_comm (a : Access) : attenuate a .ref = attenuate .ref a := by
+  cases a <;> rfl
+
+theorem attenuate_ref_no_write (a : Access) : (attenuate a .ref).writes = false := by
+  cases a <;> rfl
+
 def SourceKind.admitsPureSource : SourceKind → Bool
   | .parameter | .module | .capture => true
   | .allocation => false

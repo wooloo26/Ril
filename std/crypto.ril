@@ -14,9 +14,10 @@ type FeLimb = -1048576..=1048576
 -- Wide intermediate accumulator limb for `fe_mul` (`+-2^47`, well inside 62-bit `SmallInt`).
 type FeWide = -140737488355328..=140737488355328
 
-fn crc16_byte(crc |> U16, b |> U8) -> U16 {
+fn crc16_byte(crc: U16, b: U8) -> U16 {
     let x0 = crc ^ (b << 8)
-    recur 0..8 as bit, x0 as c where 0 <= c && c <= 0xFFFF {
+    recur 0..8 as bit, x0 as c
+    where 0 <= c && c <= 0xFFFF {
         let shifted = (c & 0x7FFF) << 1
         let c1 = if (c & 0x8000) != 0 { shifted ^ 0x1021 } else { shifted }
         recur(bit + 1, c1)
@@ -27,18 +28,20 @@ fn crc16_byte(crc |> U16, b |> U8) -> U16 {
 
 -- Computes CRC-16/CCITT-FALSE (polynomial `0x1021`, default seed `0xFFFF`).
 -- Suitable for framing/UART integrity checks (`crc16_ccitt(bytes"123456789") == 0x29B1`).
-pub fn crc16_ccitt(ref data: []U8, init |> U16 = 0xFFFF) -> U16 {
+pub ref fn crc16_ccitt(ref data: []U8, init: U16 = 0xFFFF) -> U16 {
     let n = len(ref data)
-    recur 0..n as i, init as crc where 0 <= crc && crc <= 0xFFFF {
+    recur 0..n as i, init as crc
+    where 0 <= crc && crc <= 0xFFFF {
         recur(i + 1, crc16_byte(crc, data[i]))
     } else {
         crc
     }
 }
 
-fn crc32_byte(crc |> U32, b |> U8) -> U32 {
+fn crc32_byte(crc: U32, b: U8) -> U32 {
     let x0 = crc ^ b
-    recur 0..8 as bit, x0 as c where 0 <= c && c <= 0xFFFFFFFF {
+    recur 0..8 as bit, x0 as c
+    where 0 <= c && c <= 0xFFFFFFFF {
         let c1 = if (c & 1) != 0 { (c >> 1) ^ 0xEDB88320 } else { c >> 1 }
         recur(bit + 1, c1)
     } else {
@@ -48,10 +51,11 @@ fn crc32_byte(crc |> U32, b |> U8) -> U32 {
 
 -- Computes standard IEEE 802.3 CRC-32 (reflected polynomial `0xEDB88320`, default seed `0`).
 -- (`crc32(bytes"123456789") == 0xCBF43926`).
-pub fn crc32(ref data: []U8, init |> U32 = 0) -> U32 {
+pub ref fn crc32(ref data: []U8, init: U32 = 0) -> U32 {
     let n = len(ref data)
     let seed = init ^ 0xFFFFFFFF
-    recur 0..n as i, seed as crc where 0 <= crc && crc <= 0xFFFFFFFF {
+    recur 0..n as i, seed as crc
+    where 0 <= crc && crc <= 0xFFFFFFFF {
         recur(i + 1, crc32_byte(crc, data[i]))
     } else {
         crc ^ 0xFFFFFFFF
@@ -59,12 +63,13 @@ pub fn crc32(ref data: []U8, init |> U32 = 0) -> U32 {
 }
 
 -- Compares two byte sequences in constant time over equal lengths without early exit.
-pub fn constant_time_eq(ref a: []U8, ref b: []U8) -> bool {
+pub ref fn constant_time_eq(ref a: []U8, ref b: []U8) -> bool {
     let n = len(ref a)
     if n != len(ref b) {
         return false
     }
-    let diff = recur 0..n as i, 0 as acc where 0 <= acc && acc <= 255 {
+    let diff = recur 0..n as i, 0 as acc
+    where 0 <= acc && acc <= 255 {
         recur(i + 1, acc | (a[i] ^ b[i]))
     } else {
         acc
@@ -76,21 +81,21 @@ pub fn constant_time_eq(ref a: []U8, ref b: []U8) -> bool {
 -- SHA-256 (FIPS 180-4) — Pure zero-GC (`@no(gc)`)
 -- ============================================================================
 
-fn add32(a |> U32, b |> U32) -> U32 {
+fn add32(a: U32, b: U32) -> U32 {
     (a + b) & 0xFFFFFFFF
 }
 
-fn xor32(a |> U32, b |> U32) -> U32 {
+fn xor32(a: U32, b: U32) -> U32 {
     a ^ b
 }
 
-fn rotr32(x |> U32, n |> 1..32) -> U32 {
+fn rotr32(x: U32, n: 1..32) -> U32 {
     let mask = ((1 << n) - 1) & 0x7FFFFFFF
     let hi = ((x & mask) << (32 - n)) & 0xFFFFFFFF
     (x >> n) | hi
 }
 
-fn sha256_k(idx |> 0..64) -> U32 {
+fn sha256_k(idx: 0..64) -> U32 {
     match idx {
         0 -> 0x428a2f98
         1 -> 0x71374491
@@ -206,7 +211,8 @@ mut fn sha256_compress(mut h: [8]U32, ref block: [64]U8) -> () {
 
 mut fn sha256_absorb(ref data: []U8, mut h: [8]U32, mut block: [64]U8) -> 0..64 {
     let n = len(ref data)
-    recur 0..n as i, 0 as pos where 0 <= pos && pos < 64 {
+    recur 0..n as i, 0 as pos
+    where 0 <= pos && pos < 64 {
         block[pos] = data[i]
         let next_pos = pos + 1
         if next_pos == 64 {
@@ -284,7 +290,7 @@ where
 -- SHA-512 (FIPS 180-4) using native unboxed 64-bit `U64` — Pure zero-GC (`@no(gc)`)
 -- ============================================================================
 
-fn sha512_k(idx |> 0..80) -> U64 {
+fn sha512_k(idx: 0..80) -> U64 {
     match idx {
         0 -> 0x428a2f98d728ae22
         1 -> 0x7137449123ef65cd
@@ -447,7 +453,8 @@ mut fn sha512_ed25519_hash(
         block[32 + i] = pubkey[i]
     }
     let n = len(ref msg)
-    let rem = recur 0..n as i, 64 as pos where 0 <= pos && pos < 128 {
+    let rem = recur 0..n as i, 64 as pos
+    where 0 <= pos && pos < 128 {
         block[pos] = msg[i]
         let next_pos = pos + 1
         if next_pos == 128 {
@@ -495,7 +502,7 @@ mut fn sha512_ed25519_hash(
 -- Clamp bound `+-10^16` (well inside 62-bit `SmallInt` `+-4.6e18`).
 type FeSafe = -10000000000000000..=10000000000000000
 
-fn fe_clamp(v |> FeSafe) -> FeLimb {
+fn fe_clamp(v: FeSafe) -> FeLimb {
     match {
         v < -1048576 -> -1048576
         v > 1048576 -> 1048576
@@ -503,7 +510,7 @@ fn fe_clamp(v |> FeSafe) -> FeLimb {
     }
 }
 
-fn fe_wide_clamp(v |> FeSafe) -> FeWide {
+fn fe_wide_clamp(v: FeSafe) -> FeWide {
     match {
         v < -140737488355328 -> -140737488355328
         v > 140737488355328 -> 140737488355328
@@ -512,19 +519,19 @@ fn fe_wide_clamp(v |> FeSafe) -> FeWide {
 }
 
 -- Exact mathematical `floor(v / 65536)` over `FeWide` without signed bit ops.
-fn floor_div_65536(v |> FeWide) -> -2147483648..=2147483648 {
+fn floor_div_65536(v: FeWide) -> -2147483648..=2147483648 {
     let shifted = v + 140737488355328
     (shifted / 65536) - 2147483648
 }
 
 -- Exact mathematical `floor(v / 256)` over `[-2^28, 2^28]` without signed bit ops.
-fn floor_div_256(v |> -268435456..=268435456) -> -1048576..=1048576 {
+fn floor_div_256(v: -268435456..=268435456) -> -1048576..=1048576 {
     let shifted = v + 268435456
     (shifted / 256) - 1048576
 }
 
 -- Exact mathematical `floor(v / 16)` over `FeLimb` without signed bit ops.
-fn floor_div_16(v |> FeLimb) -> -65536..=65536 {
+fn floor_div_16(v: FeLimb) -> -65536..=65536 {
     let shifted = v + 1048576
     (shifted / 16) - 65536
 }
@@ -641,7 +648,7 @@ mut fn fe_pow2523(mut o: [16]FeLimb, ref i_val: [16]FeLimb) -> () {
     fe_copy(mut o, ref c)
 }
 
-mut fn fe_cswap(mut p: [16]FeLimb, mut q: [16]FeLimb, b |> 0..=1) -> () {
+mut fn fe_cswap(mut p: [16]FeLimb, mut q: [16]FeLimb, b: 0..=1) -> () {
     if b == 1 {
         recur in(0..16) as i {
             let t = p[i]
@@ -689,7 +696,7 @@ mut fn fe_pack(mut o: [32]U8, ref n: [16]FeLimb) -> () {
     }
 }
 
-fn fe_par(ref a: [16]FeLimb) -> 0..=1 {
+ref fn fe_par(ref a: [16]FeLimb) -> 0..=1 {
     let mut d: [32]U8 = [in(0..32) as _ -> 0]
     fe_pack(mut d, ref a)
     d[0] & 1
@@ -789,14 +796,14 @@ mut fn fe_const_by(mut o: [16]FeLimb) -> () {
 
 -- Extended Edwards point `(X, Y, Z, T)` packed into a flat `[64]FeLimb`:
 -- `0..16 = X`, `16..32 = Y`, `32..48 = Z`, `48..64 = T`.
-mut fn pt_get_fe(ref pt: [64]FeLimb, slot |> 0..4, mut out: [16]FeLimb) -> () {
+mut fn pt_get_fe(ref pt: [64]FeLimb, slot: 0..4, mut out: [16]FeLimb) -> () {
     let base = slot * 16
     recur in(0..16) as i {
         out[i] = pt[base + i]
     }
 }
 
-mut fn pt_set_fe(mut pt: [64]FeLimb, slot |> 0..4, ref src: [16]FeLimb) -> () {
+mut fn pt_set_fe(mut pt: [64]FeLimb, slot: 0..4, ref src: [16]FeLimb) -> () {
     let base = slot * 16
     recur in(0..16) as i {
         pt[base + i] = src[i]
@@ -811,7 +818,7 @@ mut fn pt_set_neutral(mut pt: [64]FeLimb) -> () {
     pt[32] = 1
 }
 
-mut fn pt_cswap(mut p: [64]FeLimb, mut q: [64]FeLimb, b |> 0..=1) -> () {
+mut fn pt_cswap(mut p: [64]FeLimb, mut q: [64]FeLimb, b: 0..=1) -> () {
     if b == 1 {
         recur in(0..64) as i {
             let t = p[i]
@@ -993,7 +1000,7 @@ mut fn pt_unpack_neg(mut out: [64]FeLimb, ref pk: [32]U8) -> bool {
     true
 }
 
-fn ed25519_order_byte(idx |> 0..32) -> U8 {
+fn ed25519_order_byte(idx: 0..32) -> U8 {
     match idx {
         0 -> 0xed
         1 -> 0xd3
@@ -1016,7 +1023,7 @@ fn ed25519_order_byte(idx |> 0..32) -> U8 {
 }
 
 -- Checks canonical RFC 8032 scalar bound `S < L` on `sig[32..64]`.
-fn scalar_s_is_canonical(ref sig: [64]U8) -> bool {
+ref fn scalar_s_is_canonical(ref sig: [64]U8) -> bool {
     recur in(0..32) as step {
         let i = 31 - step
         let sb = sig[32 + i]
@@ -1031,7 +1038,7 @@ fn scalar_s_is_canonical(ref sig: [64]U8) -> bool {
     false
 }
 
-fn modl_clamp28(v |> -2199023255552..=2199023255552) -> -268435456..=268435456 {
+fn modl_clamp28(v: -2199023255552..=2199023255552) -> -268435456..=268435456 {
     match {
         v < -268435456 -> -268435456
         v > 268435456 -> 268435456
@@ -1041,13 +1048,14 @@ fn modl_clamp28(v |> -2199023255552..=2199023255552) -> -268435456..=268435456 {
 
 mut fn modl_pass1_step(
     mut x: [64]FeLimb,
-    start |> 0..32,
-    k_end |> 20..52,
-    xi |> FeLimb,
+    start: 0..32,
+    k_end: 20..52,
+    xi: FeLimb,
 ) -> FeLimb
 where start <= k_end && k_end - start == 20 {
     let xi16 = 16 * xi
-    recur start..k_end as j, 0 as carry where -1048576 <= carry && carry <= 1048576 {
+    recur start..k_end as j, 0 as carry
+    where -1048576 <= carry && carry <= 1048576 {
         let lb = ed25519_order_byte(j - start)
         let prod = xi16 * lb
         let xj = x[j]
@@ -1061,7 +1069,8 @@ where start <= k_end && k_end - start == 20 {
 }
 
 mut fn modl_pass2(mut x: [64]FeLimb) -> FeLimb {
-    recur 0..32 as j, 0 as carry where -1048576 <= carry && carry <= 1048576 {
+    recur 0..32 as j, 0 as carry
+    where -1048576 <= carry && carry <= 1048576 {
         let x31 = x[31]
         let q = floor_div_16(x31)
         let lb = ed25519_order_byte(j)
@@ -1114,7 +1123,7 @@ mut fn reduce_mod_l(ref hash: [64]U8, mut out: [32]U8) -> () {
 -- Verifies an RFC 8032 Ed25519 signature over `msg` using 32-byte `pubkey` and 64-byte `sig`.
 -- Enforces canonical scalar `S < L` and runs completely zero-GC (`@no(gc)`).
 -- lint: allow(parameter_trampoline) -- RFC 8032 pipeline passes fixed-size pubkey/sig views to independent stage helpers
-pub fn ed25519_verify(
+pub ref fn ed25519_verify(
     ref pubkey: [32]U8,
     ref msg: []U8,
     ref sig: [64]U8,
@@ -1165,7 +1174,7 @@ pub fn ed25519_verify(
 }
 
 -- Computes the 32-byte SHA-256 digest of `data` and returns it as `bytes`.
-pub fn sha256(ref data: []U8) @gc -> bytes {
+pub ref fn sha256(ref data: []U8) @gc -> bytes {
     let mut out: [32]U8 = [in(0..32) as _ -> 0]
     sha256_into(ref data, mut out)
     Bytes::from_array(ref out) ?? bytes""
@@ -1178,7 +1187,7 @@ pub fn sha256(ref data: []U8) @gc -> bytes {
 -- Cryptographic randomness capability effect. Bridge to the OS CSPRNG via
 -- `Crypto::host_entropy` or to a deterministic test PRNG via `Crypto::seeded_entropy`.
 pub eff Entropy {
-    fn random_bytes(n |> U62) -> !<bytes, str>
+    fn random_bytes(n: U62) -> !<bytes, str>
 }
 
 pub use Entropy::*
@@ -1203,7 +1212,7 @@ pub with fn host_entropy() @io @with(Entropy) -> () {
     }
 }
 
-fn splitmix64_next(state |> U64) -> (U64, U64) {
+fn splitmix64_next(state: U64) -> (U64, U64) {
     let next = wrapping_add_u64(state, 0x9e3779b97f4a7c15)
     let z1 = wrapping_mul_u64(next ^ (next >> 30), 0xbf58476d1ce4e5b9)
     let z2 = wrapping_mul_u64(z1 ^ (z1 >> 27), 0x94d049bb133111eb)
@@ -1211,11 +1220,11 @@ fn splitmix64_next(state |> U64) -> (U64, U64) {
     (next, out)
 }
 
-type SeededPrngState = .{ var s |> U64 }
+type SeededPrngState = .{ var s: U64 }
 
 -- Installs a deterministic seeded PRNG implementing `Crypto::Entropy` (zero `@io`).
 -- Intended for reproducible tests and simulation, never for production cryptographic keys.
-pub with fn seeded_entropy(seed |> U64) @with(Entropy) -> () {
+pub with fn seeded_entropy(seed: U64) @with(Entropy) -> () {
     let mut st = SeededPrngState.{ s: seed }
     with Entropy::random_bytes = \n -> {
         let mut out: []U8 = [in(0..n) as _ -> 0]

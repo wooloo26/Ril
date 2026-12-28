@@ -88,17 +88,17 @@ pub meta let STDERR_FD: int = 2
 -- Must-consume linear handle to a manually managed, non-GC bump arena.
 -- Release with `Sys::Arena::free` (typically via `defer Sys::Arena::free(arena)`).
 meta(Meta::ThreadPinned)
-pub linear type pkg Region(I64)
+pub linear type(pkg) Region(I64)
 
 -- Scoped linear token representing the parent allocation region passed into
 -- `Sys::Arena::{fixed, frame, scoped}` for dual-arena allocation switching via
 -- `Sys::Arena::in_region`.
 meta(Meta::ThreadPinned)
-pub linear type pkg RegionToken(I64)
+pub linear type(pkg) RegionToken(I64)
 
 -- Terminates the process immediately with exit status `code` without touching the GC runtime.
 meta(Platform::Targets::(Platform::NATIVE_SYS_TARGETS))
-pub fn exit(code |> I32) @io -> never
+pub fn exit(code: I32) @io -> never
 
 -- Manual non-GC heap buffer operations.
 pub sub Buf {
@@ -176,30 +176,30 @@ pub sub Buf {
     -- by `Sys::Buffer<T>`. Rejects heap-allocated types, pointers, and payload sums.
     pub type ElemTarget = \T -> is_flat_scalar_ty<T>() || is_flat_record_ty<T>()
 
-    fn raw_free(handle |> I64) -> ()
-    fn raw_get<T>(handle |> I64, idx |> Super::U62) -> T
-    fn raw_set<T>(handle |> I64, idx |> Super::U62, val: T) -> ()
-    fn raw_fill<T>(handle |> I64, val: T) -> ()
+    fn raw_free(handle: I64) -> ()
+    fn raw_get<T>(handle: I64, idx: Super::U62) -> T
+    fn raw_set<T>(handle: I64, idx: Super::U62, val: T) -> ()
+    fn raw_fill<T>(handle: I64, val: T) -> ()
     fn raw_copy_from(
-        dst |> I64,
-        dst_off |> Super::U62,
-        src |> I64,
-        src_off |> Super::U62,
-        count |> Super::U62,
+        dst: I64,
+        dst_off: Super::U62,
+        src: I64,
+        src_off: Super::U62,
+        count: Super::U62,
     ) -> bool
     fn raw_copy_within(
-        handle |> I64,
-        src_off |> Super::U62,
-        dst_off |> Super::U62,
-        count |> Super::U62,
+        handle: I64,
+        src_off: Super::U62,
+        dst_off: Super::U62,
+        count: Super::U62,
     ) -> bool
-    fn raw_equal(a |> I64, b |> I64) -> bool
-    fn raw_resize<T>(handle |> I64, new_len |> Super::U62, fill_val: T) -> bool
+    fn raw_equal(a: I64, b: I64) -> bool
+    fn raw_resize<T>(handle: I64, new_len: Super::U62, fill_val: T) -> bool
 
     -- Allocates a zero-GC heap buffer of `n` elements initialized to `init`.
     -- `n == 0` succeeds with zero backing allocation (for example, `SoA<T, 0>`).
     pub fn alloc<T |> ElemTarget>(
-        n |> Super::U62,
+        n: Super::U62,
         init: T,
     ) @alloc -> !<Super::Buffer<T> |> LenEq<n>, Super::AllocErr>
 
@@ -222,7 +222,7 @@ pub sub Buf {
     }
 
     -- Writes `val` to element `idx` of `buf`. Returns `true` if `idx` was in bounds.
-    pub mut fn set<T>(mut buf: Super::Buffer<T>, idx |> Super::U62, val: T) -> bool
+    pub mut fn set<T>(mut buf: Super::Buffer<T>, idx: Super::U62, val: T) -> bool
     where -> Len<buf> == Len<Pre<buf>> {
         if idx >= len(ref buf) {
             return false
@@ -240,10 +240,10 @@ pub sub Buf {
     -- Returns `false` without mutating `dst` if either range is out of bounds.
     pub mut fn copy_from<T>(
         mut dst: Super::Buffer<T>,
-        dst_off |> Super::U62,
+        dst_off: Super::U62,
         ref src: Super::Buffer<T>,
-        src_off |> Super::U62,
-        count |> Super::U62,
+        src_off: Super::U62,
+        count: Super::U62,
     ) -> bool
     where -> Len<dst> == Len<Pre<dst>> {
         raw_copy_from(dst._, dst_off, src._, src_off, count)
@@ -253,9 +253,9 @@ pub sub Buf {
     -- Returns `false` without mutating `buf` if either range is out of bounds.
     pub mut fn copy_within<T>(
         mut buf: Super::Buffer<T>,
-        src_off |> Super::U62,
-        dst_off |> Super::U62,
-        count |> Super::U62,
+        src_off: Super::U62,
+        dst_off: Super::U62,
+        count: Super::U62,
     ) -> bool
     where -> Len<buf> == Len<Pre<buf>> {
         raw_copy_within(buf._, src_off, dst_off, count)
@@ -263,7 +263,7 @@ pub sub Buf {
 
     -- Compares two buffers for element-wise equality, honoring IEEE-754 float semantics
     -- (`NaN != NaN`, `+0.0 == -0.0`) across both scalars and flat records containing floats.
-    pub fn equal<T>(ref a: Super::Buffer<T>, ref b: Super::Buffer<T>) -> bool {
+    pub ref fn equal<T>(ref a: Super::Buffer<T>, ref b: Super::Buffer<T>) -> bool {
         raw_equal(a._, b._)
     }
 
@@ -271,7 +271,7 @@ pub sub Buf {
     -- Returns `false` leaving `buf` unchanged if the host allocator fails.
     pub mut fn resize<T>(
         mut buf: Super::Buffer<T>,
-        new_len |> Super::U62,
+        new_len: Super::U62,
         fill_val: T,
     ) @alloc -> bool {
         raw_resize(buf._, new_len, fill_val)
@@ -281,7 +281,7 @@ pub sub Buf {
 mut fn write_inner<T |> Meta::FlatTarget>(
     val: T,
     mut dst: [k]U8,
-    off |> U62,
+    off: U62,
 ) -> ()
 where -> Len<dst> == Len<Pre<dst>> {
     let total = len(ref dst)
@@ -323,8 +323,8 @@ where -> Len<dst> == Len<Pre<dst>> {
             }
         <I64> ->
             if total >= 8 && off <= total - 8 {
-                let u |> U64 = if val < 0 {
-                    let mag |> U64 = if val == -9223372036854775808 {
+                let u: U64 = if val < 0 {
+                    let mag: U64 = if val == -9223372036854775808 {
                         9223372036854775808
                     } else {
                         -val
@@ -372,7 +372,8 @@ where -> Len<dst> == Len<Pre<dst>> {
                 Meta::align_of(<Elem>))
             let n = len(val)
             if stride > 0 && off <= total {
-                recur 0..n as i, off as cur where 0 <= cur && cur <= total {
+                recur 0..n as i, off as cur
+                where 0 <= cur && cur <= total {
                     -- lint: allow(may_abort) -- bounded by finite compile-time type nesting depth
                     -- lint: allow(may_diverge) -- bounded by finite compile-time type nesting depth
                     write_inner<Elem>(val[i], mut dst, cur)
@@ -395,7 +396,7 @@ where -> Len<dst> == Len<Pre<dst>> {
 pub mut fn write_bytes<T |> Meta::FlatTarget>(
     val: T,
     mut dst: [n]U8,
-    off |> U62,
+    off: U62,
 ) -> !<U62, FmtErr>
 where -> Len<dst> == Len<Pre<dst>> {
     let total = len(ref dst)
@@ -426,13 +427,13 @@ where -> Len<dst> == Len<Pre<dst>> {
 pub sub Arena {
     use std/prim::(Err, I64, Nat, Ok, U8)
 
-    fn raw_new(size |> Super::U62) -> I64
-    fn raw_used(handle |> I64) -> Nat
-    fn raw_cap(handle |> I64) -> Nat
-    fn raw_free(handle |> I64) -> ()
+    fn raw_new(size: Super::U62) -> I64
+    fn raw_used(handle: I64) -> Nat
+    fn raw_cap(handle: I64) -> Nat
+    fn raw_free(handle: I64) -> ()
 
     -- Allocates a zero-GC bump arena with `capacity` bytes of backing storage.
-    pub fn create(capacity |> Super::U62) @alloc -> !<Super::Region, Super::AllocErr> {
+    pub fn create(capacity: Super::U62) @alloc -> !<Super::Region, Super::AllocErr> {
         if capacity == 0 {
             return Err(Super::AllocErr::ZeroLength)
         }
@@ -444,12 +445,12 @@ pub sub Arena {
     }
 
     -- Returns the number of bytes currently used in `arena`.
-    pub fn used(ref arena: Super::Region) -> Nat {
+    pub ref fn used(ref arena: Super::Region) -> Nat {
         raw_used(arena._)
     }
 
     -- Returns the total byte capacity of `arena`.
-    pub fn cap(ref arena: Super::Region) -> Nat {
+    pub ref fn cap(ref arena: Super::Region) -> Nat {
         raw_cap(arena._)
     }
 
@@ -485,12 +486,12 @@ pub sub Arena {
     -- on allocation failure.
     -- lint: allow(explicit_forbid_alloc_gc) -- discharges inner gc into temporary bump arena
     pub fn scoped<T, @E>(
-        capacity |> Nat,
+        capacity: Nat,
         action: fn(ref Super::RegionToken) @E @no(ctl) &.. -> via T,
     ) @E @alloc @no(gc, ctl) -> new !<T, Super::AllocErr>
 
     -- Temporarily switches the active allocation region inside `action` to `token`.
-    pub fn in_region<T, @E>(
+    pub ref fn in_region<T, @E>(
         ref token: Super::RegionToken,
         action: linear fn() @E @no(ctl) &.. -> via T,
     ) @E @no(ctl) -> via(action) T
@@ -501,78 +502,78 @@ pub sub Bits {
     use std/prim::(U8, U16, U32, U64)
 
     -- Counts leading zero bits in the 32-bit unsigned value `x`.
-    pub fn clz_u32(x |> U32) -> 0..=32
+    pub fn clz_u32(x: U32) -> 0..=32
 
     -- Counts trailing zero bits in the 32-bit unsigned value `x`.
-    pub fn ctz_u32(x |> U32) -> 0..=32
+    pub fn ctz_u32(x: U32) -> 0..=32
 
     -- Counts set (`1`) bits in the 32-bit unsigned value `x`.
-    pub fn popcount_u32(x |> U32) -> 0..=32
+    pub fn popcount_u32(x: U32) -> 0..=32
 
     -- Counts leading zero bits in the 64-bit unsigned value `x`.
-    pub fn clz_u64(x |> U64) -> 0..=64
+    pub fn clz_u64(x: U64) -> 0..=64
 
     -- Counts trailing zero bits in the 64-bit unsigned value `x`.
-    pub fn ctz_u64(x |> U64) -> 0..=64
+    pub fn ctz_u64(x: U64) -> 0..=64
 
     -- Counts set (`1`) bits in the 64-bit unsigned value `x`.
-    pub fn popcount_u64(x |> U64) -> 0..=64
+    pub fn popcount_u64(x: U64) -> 0..=64
 
     -- Computes `(a + b) mod 2^64`.
-    pub fn wrapping_add_u64(a |> U64, b |> U64) -> U64
+    pub fn wrapping_add_u64(a: U64, b: U64) -> U64
 
     -- Computes `(a - b) mod 2^64`.
-    pub fn wrapping_sub_u64(a |> U64, b |> U64) -> U64
+    pub fn wrapping_sub_u64(a: U64, b: U64) -> U64
 
     -- Computes `(a * b) mod 2^64`.
-    pub fn wrapping_mul_u64(a |> U64, b |> U64) -> U64
+    pub fn wrapping_mul_u64(a: U64, b: U64) -> U64
 
     -- Computes `min(a + b, 0xFFFFFFFFFFFFFFFF)`.
-    pub fn saturating_add_u64(a |> U64, b |> U64) -> U64
+    pub fn saturating_add_u64(a: U64, b: U64) -> U64
 
     -- Computes `max(a - b, 0)`.
-    pub fn saturating_sub_u64(a |> U64, b |> U64) -> U64
+    pub fn saturating_sub_u64(a: U64, b: U64) -> U64
 
     -- Rotates the 64-bit unsigned value `x` left by `n` bits (`0 <= n < 64`).
-    pub fn rotl_u64(x |> U64, n |> 0..64) -> U64
+    pub fn rotl_u64(x: U64, n: 0..64) -> U64
 
     -- Rotates the 64-bit unsigned value `x` right by `n` bits (`0 <= n < 64`).
-    pub fn rotr_u64(x |> U64, n |> 0..64) -> U64
+    pub fn rotr_u64(x: U64, n: 0..64) -> U64
 
     -- Reverses the byte order of the 64-bit unsigned value `x`.
-    pub fn bswap_u64(x |> U64) -> U64
+    pub fn bswap_u64(x: U64) -> U64
 
     -- Reverses the 64 bits of `x`.
-    pub fn reverse_bits_u64(x |> U64) -> U64
+    pub fn reverse_bits_u64(x: U64) -> U64
 
     -- Computes `(a + b) mod 2^32`.
-    pub fn wrapping_add_u32(a |> U32, b |> U32) -> U32 {
+    pub fn wrapping_add_u32(a: U32, b: U32) -> U32 {
         (a + b) & 0xFFFFFFFF
     }
 
     -- Computes `(a - b) mod 2^32`.
-    pub fn wrapping_sub_u32(a |> U32, b |> U32) -> U32 {
+    pub fn wrapping_sub_u32(a: U32, b: U32) -> U32 {
         (a - b + 0x100000000) & 0xFFFFFFFF
     }
 
     -- Computes `(a * b) mod 2^32`.
-    pub fn wrapping_mul_u32(a |> U32, b |> U32) -> U32 {
+    pub fn wrapping_mul_u32(a: U32, b: U32) -> U32 {
         (a * b) & 0xFFFFFFFF
     }
 
     -- Computes `min(a + b, 0xFFFFFFFF)`.
-    pub fn saturating_add_u32(a |> U32, b |> U32) -> U32 {
+    pub fn saturating_add_u32(a: U32, b: U32) -> U32 {
         let s = a + b
         if s > 0xFFFFFFFF { 0xFFFFFFFF } else { s }
     }
 
     -- Computes `max(a - b, 0)`.
-    pub fn saturating_sub_u32(a |> U32, b |> U32) -> U32 {
+    pub fn saturating_sub_u32(a: U32, b: U32) -> U32 {
         if a > b { a - b } else { 0 }
     }
 
     -- Rotates the 32-bit unsigned value `x` left by `n` bits (`0 <= n < 32`).
-    pub fn rotl_u32(x |> U32, n |> 0..32) -> U32 {
+    pub fn rotl_u32(x: U32, n: 0..32) -> U32 {
         if n == 0 {
             return x
         }
@@ -584,7 +585,7 @@ pub sub Bits {
     }
 
     -- Rotates the 32-bit unsigned value `x` right by `n` bits (`0 <= n < 32`).
-    pub fn rotr_u32(x |> U32, n |> 0..32) -> U32 {
+    pub fn rotr_u32(x: U32, n: 0..32) -> U32 {
         if n == 0 {
             return x
         }
@@ -596,14 +597,14 @@ pub sub Bits {
     }
 
     -- Reverses the byte order of the 16-bit unsigned value `x`.
-    pub fn bswap_u16(x |> U16) -> U16 {
+    pub fn bswap_u16(x: U16) -> U16 {
         let lo = x & 0xFF
         let hi = (x >> 8) & 0xFF
         (lo << 8) | hi
     }
 
     -- Reverses the byte order of the 32-bit unsigned value `x`.
-    pub fn bswap_u32(x |> U32) -> U32 {
+    pub fn bswap_u32(x: U32) -> U32 {
         let b0 = x & 0xFF
         let b1 = (x >> 8) & 0xFF
         let b2 = (x >> 16) & 0xFF
@@ -612,7 +613,7 @@ pub sub Bits {
     }
 
     -- Rotates the 8-bit unsigned value `x` left by `n` bits (`0 <= n < 8`).
-    pub fn rotl_u8(x |> U8, n |> 0..8) -> U8 {
+    pub fn rotl_u8(x: U8, n: 0..8) -> U8 {
         if n == 0 {
             return x
         }
@@ -620,7 +621,7 @@ pub sub Bits {
     }
 
     -- Rotates the 8-bit unsigned value `x` right by `n` bits (`0 <= n < 8`).
-    pub fn rotr_u8(x |> U8, n |> 0..8) -> U8 {
+    pub fn rotr_u8(x: U8, n: 0..8) -> U8 {
         if n == 0 {
             return x
         }
@@ -628,7 +629,7 @@ pub sub Bits {
     }
 
     -- Rotates the 16-bit unsigned value `x` left by `n` bits (`0 <= n < 16`).
-    pub fn rotl_u16(x |> U16, n |> 0..16) -> U16 {
+    pub fn rotl_u16(x: U16, n: 0..16) -> U16 {
         if n == 0 {
             return x
         }
@@ -636,7 +637,7 @@ pub sub Bits {
     }
 
     -- Rotates the 16-bit unsigned value `x` right by `n` bits (`0 <= n < 16`).
-    pub fn rotr_u16(x |> U16, n |> 0..16) -> U16 {
+    pub fn rotr_u16(x: U16, n: 0..16) -> U16 {
         if n == 0 {
             return x
         }
@@ -644,14 +645,14 @@ pub sub Bits {
     }
 
     -- Reverses the 8 bits of `x`.
-    pub fn reverse_bits_u8(x |> U8) -> U8 {
+    pub fn reverse_bits_u8(x: U8) -> U8 {
         let a = ((x & 0xF0) >> 4) | ((x & 0x0F) << 4)
         let b = ((a & 0xCC) >> 2) | ((a & 0x33) << 2)
         (((b & 0xAA) >> 1) | ((b & 0x55) << 1)) & 0xFF
     }
 
     -- Reverses the 32 bits of `x`.
-    pub fn reverse_bits_u32(x |> U32) -> U32 {
+    pub fn reverse_bits_u32(x: U32) -> U32 {
         let a = ((x & 0xFFFF0000) >> 16) | ((x & 0x0000FFFF) << 16)
         let b = ((a & 0xFF00FF00) >> 8) | ((a & 0x00FF00FF) << 8)
         let c = ((b & 0xF0F0F0F0) >> 4) | ((b & 0x0F0F0F0F) << 4)
@@ -660,7 +661,7 @@ pub sub Bits {
     }
 
     -- Extracts `width` bits starting at bit offset `shift` from `x`.
-    pub fn extract_u32(x |> U32, shift |> 0..32, width |> 1..=32) -> U32 {
+    pub fn extract_u32(x: U32, shift: 0..32, width: 1..=32) -> U32 {
         let shifted = x >> shift
         if width == 32 {
             shifted
@@ -671,7 +672,7 @@ pub sub Bits {
     }
 
     -- Replaces `width` bits starting at bit offset `shift` in `x` with the low `width` bits of `bits`.
-    pub fn insert_u32(x |> U32, bits |> U32, shift |> 0..32, width |> 1..=32) -> U32 {
+    pub fn insert_u32(x: U32, bits: U32, shift: 0..32, width: 1..=32) -> U32 {
         if shift == 0 {
             if width == 32 {
                 return bits
@@ -688,14 +689,14 @@ pub sub Bits {
     }
 
     -- Extracts `width` bits starting at bit offset `shift` from `x`.
-    pub fn extract_u64(x |> U64, shift |> 0..64, width |> 1..=64) -> U64 {
+    pub fn extract_u64(x: U64, shift: 0..64, width: 1..=64) -> U64 {
         let shifted = x >> shift
         let mask = 0xFFFFFFFFFFFFFFFF >> (64 - width)
         shifted & mask
     }
 
     -- Replaces `width` bits starting at bit offset `shift` in `x` with the low `width` bits of `bits`.
-    pub fn insert_u64(x |> U64, bits |> U64, shift |> 0..64, width |> 1..=64) -> U64 {
+    pub fn insert_u64(x: U64, bits: U64, shift: 0..64, width: 1..=64) -> U64 {
         let eff_w = if shift + width > 64 { 64 - shift } else { width }
         let mask = 0xFFFFFFFFFFFFFFFF >> (64 - eff_w)
         let r = rotr_u64(x, shift)
@@ -711,27 +712,27 @@ pub sub Endian {
     use std/numeric
 
     -- Reads a big-endian `U16` at `buf[off..off + 2]`.
-    pub fn read_u16_be(ref buf: []U8, off |> 0..=(Len<buf> - 2)) -> U16 {
+    pub ref fn read_u16_be(ref buf: []U8, off: 0..=(Len<buf> - 2)) -> U16 {
         (buf[off] << 8) | buf[off + 1]
     }
 
     -- Reads a little-endian `U16` at `buf[off..off + 2]`.
-    pub fn read_u16_le(ref buf: []U8, off |> 0..=(Len<buf> - 2)) -> U16 {
+    pub ref fn read_u16_le(ref buf: []U8, off: 0..=(Len<buf> - 2)) -> U16 {
         buf[off] | (buf[off + 1] << 8)
     }
 
     -- Reads a big-endian `U32` at `buf[off..off + 4]`.
-    pub fn read_u32_be(ref buf: []U8, off |> 0..=(Len<buf> - 4)) -> U32 {
+    pub ref fn read_u32_be(ref buf: []U8, off: 0..=(Len<buf> - 4)) -> U32 {
         (buf[off] << 24) | (buf[off + 1] << 16) | (buf[off + 2] << 8) | buf[off + 3]
     }
 
     -- Reads a little-endian `U32` at `buf[off..off + 4]`.
-    pub fn read_u32_le(ref buf: []U8, off |> 0..=(Len<buf> - 4)) -> U32 {
+    pub ref fn read_u32_le(ref buf: []U8, off: 0..=(Len<buf> - 4)) -> U32 {
         buf[off] | (buf[off + 1] << 8) | (buf[off + 2] << 16) | (buf[off + 3] << 24)
     }
 
     -- Reads a big-endian `U64` at `buf[off..off + 8]`.
-    pub fn read_u64_be(ref buf: []U8, off |> 0..=(Len<buf> - 8)) -> U64 {
+    pub ref fn read_u64_be(ref buf: []U8, off: 0..=(Len<buf> - 8)) -> U64 {
         (buf[off] << 56) | (buf[off + 1] << 48) | (buf[off + 2] << 40) | (buf[off + 3] << 32) |
             (buf[off + 4] << 24) |
             (buf[off + 5] << 16) |
@@ -740,7 +741,7 @@ pub sub Endian {
     }
 
     -- Reads a little-endian `U64` at `buf[off..off + 8]`.
-    pub fn read_u64_le(ref buf: []U8, off |> 0..=(Len<buf> - 8)) -> U64 {
+    pub ref fn read_u64_le(ref buf: []U8, off: 0..=(Len<buf> - 8)) -> U64 {
         buf[off] | (buf[off + 1] << 8) | (buf[off + 2] << 16) | (buf[off + 3] << 24) |
             (buf[off + 4] << 32) |
             (buf[off + 5] << 40) |
@@ -749,21 +750,21 @@ pub sub Endian {
     }
 
     -- Writes a big-endian `U16` into `buf[off..off + 2]`.
-    pub mut fn write_u16_be(mut buf: [n]U8, off |> 0..=(Len<buf> - 2), val |> U16) -> ()
+    pub mut fn write_u16_be(mut buf: [n]U8, off: 0..=(Len<buf> - 2), val: U16) -> ()
     where -> Len<buf> == Len<Pre<buf>> {
         buf[off] = (val >> 8) & 0xFF
         buf[off + 1] = val & 0xFF
     }
 
     -- Writes a little-endian `U16` into `buf[off..off + 2]`.
-    pub mut fn write_u16_le(mut buf: [n]U8, off |> 0..=(Len<buf> - 2), val |> U16) -> ()
+    pub mut fn write_u16_le(mut buf: [n]U8, off: 0..=(Len<buf> - 2), val: U16) -> ()
     where -> Len<buf> == Len<Pre<buf>> {
         buf[off] = val & 0xFF
         buf[off + 1] = (val >> 8) & 0xFF
     }
 
     -- Writes a big-endian `U32` into `buf[off..off + 4]`.
-    pub mut fn write_u32_be(mut buf: [n]U8, off |> 0..=(Len<buf> - 4), val |> U32) -> ()
+    pub mut fn write_u32_be(mut buf: [n]U8, off: 0..=(Len<buf> - 4), val: U32) -> ()
     where -> Len<buf> == Len<Pre<buf>> {
         buf[off] = (val >> 24) & 0xFF
         buf[off + 1] = (val >> 16) & 0xFF
@@ -772,7 +773,7 @@ pub sub Endian {
     }
 
     -- Writes a little-endian `U32` into `buf[off..off + 4]`.
-    pub mut fn write_u32_le(mut buf: [n]U8, off |> 0..=(Len<buf> - 4), val |> U32) -> ()
+    pub mut fn write_u32_le(mut buf: [n]U8, off: 0..=(Len<buf> - 4), val: U32) -> ()
     where -> Len<buf> == Len<Pre<buf>> {
         buf[off] = val & 0xFF
         buf[off + 1] = (val >> 8) & 0xFF
@@ -781,7 +782,7 @@ pub sub Endian {
     }
 
     -- Writes a big-endian `U64` into `buf[off..off + 8]`.
-    pub mut fn write_u64_be(mut buf: [n]U8, off |> 0..=(Len<buf> - 8), val |> U64) -> ()
+    pub mut fn write_u64_be(mut buf: [n]U8, off: 0..=(Len<buf> - 8), val: U64) -> ()
     where -> Len<buf> == Len<Pre<buf>> {
         buf[off] = (val >> 56) & 0xFF
         buf[off + 1] = (val >> 48) & 0xFF
@@ -794,7 +795,7 @@ pub sub Endian {
     }
 
     -- Writes a little-endian `U64` into `buf[off..off + 8]`.
-    pub mut fn write_u64_le(mut buf: [n]U8, off |> 0..=(Len<buf> - 8), val |> U64) -> ()
+    pub mut fn write_u64_le(mut buf: [n]U8, off: 0..=(Len<buf> - 8), val: U64) -> ()
     where -> Len<buf> == Len<Pre<buf>> {
         buf[off] = val & 0xFF
         buf[off + 1] = (val >> 8) & 0xFF
@@ -807,45 +808,45 @@ pub sub Endian {
     }
 
     -- Reads a big-endian IEEE-754 `f32` at `buf[off..off + 4]`.
-    pub fn read_f32_be(ref buf: []U8, off |> 0..=(Len<buf> - 4)) -> f32 {
+    pub ref fn read_f32_be(ref buf: []U8, off: 0..=(Len<buf> - 4)) -> f32 {
         Numeric::f32_from_bits(read_u32_be(ref buf, off))
     }
 
     -- Reads a little-endian IEEE-754 `f32` at `buf[off..off + 4]`.
-    pub fn read_f32_le(ref buf: []U8, off |> 0..=(Len<buf> - 4)) -> f32 {
+    pub ref fn read_f32_le(ref buf: []U8, off: 0..=(Len<buf> - 4)) -> f32 {
         Numeric::f32_from_bits(read_u32_le(ref buf, off))
     }
 
     -- Reads a big-endian IEEE-754 `f64` at `buf[off..off + 8]`.
-    pub fn read_f64_be(ref buf: []U8, off |> 0..=(Len<buf> - 8)) -> f64 {
+    pub ref fn read_f64_be(ref buf: []U8, off: 0..=(Len<buf> - 8)) -> f64 {
         Numeric::f64_from_bits(read_u64_be(ref buf, off))
     }
 
     -- Reads a little-endian IEEE-754 `f64` at `buf[off..off + 8]`.
-    pub fn read_f64_le(ref buf: []U8, off |> 0..=(Len<buf> - 8)) -> f64 {
+    pub ref fn read_f64_le(ref buf: []U8, off: 0..=(Len<buf> - 8)) -> f64 {
         Numeric::f64_from_bits(read_u64_le(ref buf, off))
     }
 
     -- Writes a big-endian IEEE-754 `f32` into `buf[off..off + 4]`.
-    pub mut fn write_f32_be(mut buf: [n]U8, off |> 0..=(Len<buf> - 4), val: f32) -> ()
+    pub mut fn write_f32_be(mut buf: [n]U8, off: 0..=(Len<buf> - 4), val: f32) -> ()
     where -> Len<buf> == Len<Pre<buf>> {
         write_u32_be(mut buf, off, Numeric::f32_to_bits(val))
     }
 
     -- Writes a little-endian IEEE-754 `f32` into `buf[off..off + 4]`.
-    pub mut fn write_f32_le(mut buf: [n]U8, off |> 0..=(Len<buf> - 4), val: f32) -> ()
+    pub mut fn write_f32_le(mut buf: [n]U8, off: 0..=(Len<buf> - 4), val: f32) -> ()
     where -> Len<buf> == Len<Pre<buf>> {
         write_u32_le(mut buf, off, Numeric::f32_to_bits(val))
     }
 
     -- Writes a big-endian IEEE-754 `f64` into `buf[off..off + 8]`.
-    pub mut fn write_f64_be(mut buf: [n]U8, off |> 0..=(Len<buf> - 8), val: f64) -> ()
+    pub mut fn write_f64_be(mut buf: [n]U8, off: 0..=(Len<buf> - 8), val: f64) -> ()
     where -> Len<buf> == Len<Pre<buf>> {
         write_u64_be(mut buf, off, Numeric::f64_to_bits(val))
     }
 
     -- Writes a little-endian IEEE-754 `f64` into `buf[off..off + 8]`.
-    pub mut fn write_f64_le(mut buf: [n]U8, off |> 0..=(Len<buf> - 8), val: f64) -> ()
+    pub mut fn write_f64_le(mut buf: [n]U8, off: 0..=(Len<buf> - 8), val: f64) -> ()
     where -> Len<buf> == Len<Pre<buf>> {
         write_u64_le(mut buf, off, Numeric::f64_to_bits(val))
     }
@@ -856,7 +857,7 @@ pub sub Endian {
 pub sub Fmt {
     use std/prim::(Err, Len, Ok, Pre, U8, U32, U64, len)
 
-    fn count_digits_u32(x |> U32) -> 1..=10 {
+    fn count_digits_u32(x: U32) -> 1..=10 {
         recur x as v, 1 as d
         where
             0 <= v && v <= 0xFFFFFFFF && 1 <= d && d <= 10
@@ -870,7 +871,7 @@ pub sub Fmt {
         }
     }
 
-    fn count_digits_u64(x |> U64) -> 1..=20 {
+    fn count_digits_u64(x: U64) -> 1..=20 {
         recur x as v, 1 as d
         where
             0 <= v && v <= 0xFFFFFFFFFFFFFFFF && 1 <= d && d <= 20
@@ -888,7 +889,7 @@ pub sub Fmt {
     -- or `Err(FmtErr::BufferTooSmall)` if `dst` does not have enough capacity.
     pub mut fn write_u32(
         mut dst: [n]U8,
-        x |> U32,
+        x: U32,
     ) -> !<Super::U62, Super::FmtErr>
     where -> Len<dst> == Len<Pre<dst>> {
         let cap = len(ref dst)
@@ -924,7 +925,7 @@ pub sub Fmt {
     -- or `Err(FmtErr::BufferTooSmall)` if `dst` does not have enough capacity.
     pub mut fn write_u64(
         mut dst: [n]U8,
-        x |> U64,
+        x: U64,
     ) -> !<Super::U62, Super::FmtErr>
     where -> Len<dst> == Len<Pre<dst>> {
         let cap = len(ref dst)
@@ -957,10 +958,10 @@ pub sub Fmt {
     }
 
     -- Parses an unsigned base-10 ASCII `U32` from `buf[off..off + count]`.
-    pub fn parse_u32(
+    pub ref fn parse_u32(
         ref buf: []U8,
-        off |> Super::U62,
-        count |> Super::U62,
+        off: Super::U62,
+        count: Super::U62,
     ) -> !<U32, Super::FmtErr> {
         let total = len(ref buf)
         if count == 0 || off >= total || count > total - off {
@@ -993,10 +994,10 @@ pub sub Fmt {
     }
 
     -- Parses an unsigned base-10 ASCII `U62` from `buf[off..off + count]`.
-    pub fn parse_u62(
+    pub ref fn parse_u62(
         ref buf: []U8,
-        off |> Super::U62,
-        count |> Super::U62,
+        off: Super::U62,
+        count: Super::U62,
     ) -> !<Super::U62, Super::FmtErr> {
         let total = len(ref buf)
         if count == 0 || off >= total || count > total - off {
@@ -1037,13 +1038,13 @@ pub sub Io {
 
     -- Linear opened OS file descriptor handle (for opened files, sockets, or devices — never stdio).
     -- Must be closed with `Sys::Io::close` (typically via `defer Sys::Io::close(fd)`).
-    pub linear type sub Fd(I32)
+    pub linear type(sub) Fd(I32)
 
     -- Linear zero-alloc memory-mapped region handle (e.g., V4L2/device ring buffers).
     -- Unmap via `Sys::Io::munmap` (typically via `defer Sys::Io::munmap(m)`).
     -- Reads and writes go through explicit `@io` `mmap_read_into`/`mmap_write_from` primitives
     -- so DMA/device writes never violate `let` deep immutability.
-    pub linear type sub Mmap(I64)
+    pub linear type(sub) Mmap(I64)
 
     -- Open flag: read-only access.
     pub meta let O_RDONLY: int = 0
@@ -1075,41 +1076,41 @@ pub sub Io {
     -- Poll event bit: peer hung up.
     pub meta let POLLHUP: int = 16
 
-    fn raw_write_bytes(
-        fd |> I32,
+    ref fn raw_write_bytes(
+        fd: I32,
         ref buf: []U8,
-        off |> Super::U62,
-        count |> Super::U62,
-    ) @io -> int |> -2147483648..=4611686018427387903
-    fn raw_fd_open(ref path: []U8, flags |> I32, mode |> U32) @io -> I32
-    fn raw_fd_close(fd |> I32) @io -> I32
-    fn raw_fd_poll(fd |> I32, events |> I32, timeout_ms |> I32) @io -> I32
-    fn raw_fd_set_nonblocking(fd |> I32, enabled: bool) @io -> I32
-    fn raw_fd_ioctl(fd |> I32, request |> U64, arg |> I64) @io -> I64
-    fn raw_fd_sync(fd |> I32) @io -> I32
-    fn raw_fd_datasync(fd |> I32) @io -> I32
-    fn raw_mmap_fd(fd |> I32, offset |> U64, len |> Positive, writable: bool) @io -> I64
-    fn raw_munmap(id |> I64) @io -> I32
-    fn raw_mmap_len(id |> I64) -> Super::U62
+        off: Super::U62,
+        count: Super::U62,
+    ) @io -> -2147483648..=4611686018427387903
+    ref fn raw_fd_open(ref path: []U8, flags: I32, mode: U32) @io -> I32
+    fn raw_fd_close(fd: I32) @io -> I32
+    fn raw_fd_poll(fd: I32, events: I32, timeout_ms: I32) @io -> I32
+    fn raw_fd_set_nonblocking(fd: I32, enabled: bool) @io -> I32
+    fn raw_fd_ioctl(fd: I32, request: U64, arg: I64) @io -> I64
+    fn raw_fd_sync(fd: I32) @io -> I32
+    fn raw_fd_datasync(fd: I32) @io -> I32
+    fn raw_mmap_fd(fd: I32, offset: U64, len: Positive, writable: bool) @io -> I64
+    fn raw_munmap(id: I64) @io -> I32
+    fn raw_mmap_len(id: I64) -> Super::U62
     mut fn raw_mmap_write_from(
         mut m: Mmap,
-        off |> Super::U62,
+        off: Super::U62,
         ref src: []U8,
-        count |> Super::U62,
-    ) @io -> int |> -2147483648..=4611686018427387903
+        count: Super::U62,
+    ) @io -> -2147483648..=4611686018427387903
 
     -- Poll descriptor passed to `Sys::Io::poll_fds` for zero-GC multi-fd readiness polling.
     pub type PollFd = .{
-        fd |> I32,
-        events |> I32,
-        var revents |> I32,
+        fd: I32,
+        events: I32,
+        var revents: I32,
     }
 
-    pkg fn from_raw_fd(raw |> I32) -> Fd {
+    pkg fn from_raw_fd(raw: I32) -> Fd {
         Fd::(raw)
     }
 
-    pkg fn decode_io_err(code |> -2147483648..=-1) -> Super::IoErr {
+    pkg fn decode_io_err(code: -2147483648..=-1) -> Super::IoErr {
         match code {
             -1 -> Super::IoErr::NotFound
             -2 -> Super::IoErr::PermissionDenied
@@ -1133,10 +1134,10 @@ pub sub Io {
 
     -- Opens a file or device path stored in `path` (UTF-8 bytes; no NUL terminator required).
     -- Returns a must-consume linear `Fd` on success or a structured `Sys::IoErr`.
-    pub fn open(
+    pub ref fn open(
         ref path: []U8,
-        flags |> I32,
-        mode |> U32,
+        flags: I32,
+        mode: U32,
     ) @io -> !<Fd, Super::IoErr> {
         let raw = raw_fd_open(ref path, flags, mode)
         if raw >= 0 { Ok(Fd::(raw)) } else { Err(decode_io_err(raw)) }
@@ -1149,36 +1150,36 @@ pub sub Io {
     }
 
     -- Returns the raw OS file descriptor integer without consuming `fd`.
-    pub fn fd_raw(ref fd: Fd) -> I32 {
+    pub ref fn fd_raw(ref fd: Fd) -> I32 {
         fd._
     }
 
     -- Writes `count` bytes from `buf[off..]` to an opened `Fd`.
     -- Returns the number of bytes written (`U62`) or a structured `Sys::IoErr`.
-    pub fn write_fd(
+    pub ref fn write_fd(
         ref fd: Fd,
         ref buf: []U8,
-        off |> Super::U62,
-        count |> Super::U62,
+        off: Super::U62,
+        count: Super::U62,
     ) @io -> !<Super::U62, Super::IoErr> {
         let raw = raw_write_bytes(fd._, ref buf, off, count)
         if raw >= 0 { Ok(raw) } else { Err(decode_io_err(raw)) }
     }
 
     mut fn raw_read_bytes(
-        fd |> I32,
+        fd: I32,
         mut buf: [n]U8,
-        off |> Super::U62,
-        count |> Super::U62,
-    ) @io -> int |> -2147483648..=4611686018427387903
+        off: Super::U62,
+        count: Super::U62,
+    ) @io -> -2147483648..=4611686018427387903
     where -> Len<buf> == Len<Pre<buf>>
     -- Reads up to `count` bytes from an opened `Fd` into `buf[off..]`.
     -- Returns the number of bytes read (`Ok(0)` on EOF) or a structured `Sys::IoErr`.
     pub mut fn read_fd(
         ref fd: Fd,
         mut buf: [n]U8,
-        off |> Super::U62,
-        count |> Super::U62,
+        off: Super::U62,
+        count: Super::U62,
     ) @io -> !<Super::U62, Super::IoErr>
     where -> Len<buf> == Len<Pre<buf>> {
         let raw = raw_read_bytes(fd._, mut buf, off, count)
@@ -1188,23 +1189,23 @@ pub sub Io {
     -- Polls `fd` for readiness matching `events` (`POLLIN` / `POLLOUT`) up to `timeout_ms` ms
     -- (`0` = immediate non-blocking check, `-1` = wait indefinitely).
     -- Returns the ready revents bitmask (`U32`) or a structured `Sys::IoErr`.
-    pub fn poll_fd(ref fd: Fd, events |> I32, timeout_ms |> I32) @io -> !<U32, Super::IoErr> {
+    pub ref fn poll_fd(ref fd: Fd, events: I32, timeout_ms: I32) @io -> !<U32, Super::IoErr> {
         let raw = raw_fd_poll(fd._, events, timeout_ms)
         if raw >= 0 { Ok(raw) } else { Err(decode_io_err(raw)) }
     }
 
     -- Enables or disables `O_NONBLOCK` on an opened `Fd`.
-    pub fn set_nonblocking(ref fd: Fd, enabled: bool) @io -> !<(), Super::IoErr> {
+    pub ref fn set_nonblocking(ref fd: Fd, enabled: bool) @io -> !<(), Super::IoErr> {
         let raw = raw_fd_set_nonblocking(fd._, enabled)
         if raw >= 0 { Ok() } else { Err(decode_io_err(raw)) }
     }
 
-    mut fn raw_fd_poll_many(mut fds: []PollFd, timeout_ms |> I32) @io -> I32
+    mut fn raw_fd_poll_many(mut fds: []PollFd, timeout_ms: I32) @io -> I32
     where -> Len<fds> == Len<Pre<fds>>
     -- Synchronously polls a slice of `PollFd` entries for up to `timeout_ms` ms
     -- (`0` = immediate check, `-1` = wait indefinitely), updating each entry's `revents` in place
     -- and returning the count of ready descriptors. Works under `@no(gc)`.
-    pub mut fn poll_fds(mut fds: []PollFd, timeout_ms |> I32) @io -> !<U32, Super::IoErr>
+    pub mut fn poll_fds(mut fds: []PollFd, timeout_ms: I32) @io -> !<U32, Super::IoErr>
     where -> Len<fds> == Len<Pre<fds>> {
         let raw = raw_fd_poll_many(mut fds, timeout_ms)
         if raw >= 0 { Ok(raw) } else { Err(decode_io_err(raw)) }
@@ -1212,29 +1213,29 @@ pub sub Io {
 
     -- Performs a low-level integer `ioctl(fd, request, arg)` device control call.
     -- Returns a non-negative status on success or a negative OS error code.
-    pub fn ioctl_int(ref fd: Fd, request |> U64, arg |> I64) @io -> I64 {
+    pub ref fn ioctl_int(ref fd: Fd, request: U64, arg: I64) @io -> I64 {
         raw_fd_ioctl(fd._, request, arg)
     }
 
     -- Flushes all buffered data and metadata for `fd` to durable storage (`fsync(2)`).
-    pub fn sync_fd(ref fd: Fd) @io -> !<(), Super::IoErr> {
+    pub ref fn sync_fd(ref fd: Fd) @io -> !<(), Super::IoErr> {
         let raw = raw_fd_sync(fd._)
         if raw >= 0 { Ok() } else { Err(decode_io_err(raw)) }
     }
 
     -- Flushes buffered data for `fd` to durable storage (`fdatasync(2)`, falling back to `fsync` on macOS).
-    pub fn datasync_fd(ref fd: Fd) @io -> !<(), Super::IoErr> {
+    pub ref fn datasync_fd(ref fd: Fd) @io -> !<(), Super::IoErr> {
         let raw = raw_fd_datasync(fd._)
         if raw >= 0 { Ok() } else { Err(decode_io_err(raw)) }
     }
 
-    mut fn raw_fd_ioctl_bytes(fd |> I32, request |> U64, mut buf: [n]U8) @io -> I32
+    mut fn raw_fd_ioctl_bytes(fd: I32, request: U64, mut buf: [n]U8) @io -> I32
     where -> Len<buf> == Len<Pre<buf>>
     -- Performs a structured-buffer `ioctl(fd, request, buf_ptr)` call on `fd`, allowing the kernel
     -- driver (e.g., `termios`, `V4L2`, `SPI`, `I2C`) to read and mutate `mut buf` in place.
     pub mut fn ioctl_bytes(
         ref fd: Fd,
-        request |> U64,
+        request: U64,
         mut buf: [n]U8,
     ) @io -> !<I32, Super::IoErr>
     where -> Len<buf> == Len<Pre<buf>> {
@@ -1244,10 +1245,10 @@ pub sub Io {
 
     -- Maps `len` bytes starting at `offset` from opened descriptor `fd` into a linear zero-alloc
     -- `Mmap` handle (`MAP_SHARED`). Release with `Sys::Io::munmap` (typically via `defer`).
-    pub fn mmap_fd(
+    pub ref fn mmap_fd(
         ref fd: Fd,
-        offset |> U64,
-        len |> Positive,
+        offset: U64,
+        len: Positive,
         writable: bool = false,
     ) @io -> !<Mmap, Super::IoErr> {
         let raw = raw_mmap_fd(fd._, offset, len, writable)
@@ -1265,23 +1266,23 @@ pub sub Io {
     }
 
     -- Returns the byte length of `m` without consuming it.
-    pub fn mmap_len(ref m: Mmap) -> Super::U62 {
+    pub ref fn mmap_len(ref m: Mmap) -> Super::U62 {
         raw_mmap_len(m._)
     }
 
     mut fn raw_mmap_read_into(
-        id |> I64,
-        off |> Super::U62,
+        id: I64,
+        off: Super::U62,
         mut dst: [n]U8,
-        count |> Super::U62,
-    ) @io -> int |> -2147483648..=4611686018427387903
+        count: Super::U62,
+    ) @io -> -2147483648..=4611686018427387903
     where -> Len<dst> == Len<Pre<dst>>
     -- Copies `count` volatile bytes from `m[off..]` into `dst[0..count]`.
     pub mut fn mmap_read_into(
         ref m: Mmap,
-        off |> Super::U62,
+        off: Super::U62,
         mut dst: [n]U8,
-        count |> Super::U62,
+        count: Super::U62,
     ) @io -> !<Super::U62, Super::IoErr>
     where -> Len<dst> == Len<Pre<dst>> {
         let raw = raw_mmap_read_into(m._, off, mut dst, count)
@@ -1292,9 +1293,9 @@ pub sub Io {
     -- Returns `Err(IoErr::PermissionDenied)` if `m` was mapped read-only.
     pub mut fn mmap_write_from(
         mut m: Mmap,
-        off |> Super::U62,
+        off: Super::U62,
         ref src: []U8,
-        count |> Super::U62,
+        count: Super::U62,
     ) @io -> !<Super::U62, Super::IoErr> {
         let raw = raw_mmap_write_from(mut m, off, ref src, count)
         if raw >= 0 { Ok(raw) } else { Err(decode_io_err(raw)) }
@@ -1302,11 +1303,11 @@ pub sub Io {
 
     -- Writes `count` bytes from `buf[off..]` to raw fd `fd` (`1` = stdout, `2` = stderr).
     -- Returns the number of bytes written (`>= 0`) or a negative OS error code.
-    pub fn write_bytes(
-        fd |> I32,
+    pub ref fn write_bytes(
+        fd: I32,
         ref buf: []U8,
-        off |> Super::U62,
-        count |> Super::U62,
+        off: Super::U62,
+        count: Super::U62,
     ) @io -> I64 {
         raw_write_bytes(fd, ref buf, off, count)
     }
@@ -1314,10 +1315,10 @@ pub sub Io {
     -- Reads up to `count` bytes from raw fd `fd` (`0` = stdin) into `buf[off..]`.
     -- Returns the number of bytes read (`>= 0`, `0` on EOF) or a negative OS error code.
     pub mut fn read_bytes(
-        fd |> I32,
+        fd: I32,
         mut buf: [n]U8,
-        off |> Super::U62,
-        count |> Super::U62,
+        off: Super::U62,
+        count: Super::U62,
     ) @io -> I64
     where -> Len<buf> == Len<Pre<buf>> {
         raw_read_bytes(fd, mut buf, off, count)
@@ -1369,7 +1370,7 @@ pub sub Atomic {
     -- Must-consume portable width-specialized hardware atomic memory cell handle.
     -- Free heap-allocated cells with `Sys::Atomic::free` (typically via `defer`).
     -- Immortal `.bss` cells created by `static_cell` are `ref`-only and cannot be freed.
-    pub linear type pkg Cell<T>(I64)
+    pub linear type(pkg) Cell<T>(I64)
 
     meta fn load_order_code(o: Order) -> 0..=4 {
         match o {
@@ -1412,20 +1413,20 @@ pub sub Atomic {
     }
 
     fn raw_alloc<T |> AtomicTarget>(init: T) -> I64
-    fn raw_free(handle |> I64) @Sync -> ()
-    fn raw_load<T |> AtomicTarget>(handle |> I64, order |> 0..=4) @Sync -> T
-    fn raw_store<T |> AtomicTarget>(handle |> I64, val: T, order |> 0..=4) @Sync -> ()
-    fn raw_swap<T |> AtomicTarget>(handle |> I64, val: T, order |> 0..=4) @Sync -> T
-    fn raw_fetch_add<T |> AtomicInt>(handle |> I64, delta: T, order |> 0..=4) @Sync -> T
-    fn raw_fetch_sub<T |> AtomicInt>(handle |> I64, delta: T, order |> 0..=4) @Sync -> T
+    fn raw_free(handle: I64) @Sync -> ()
+    fn raw_load<T |> AtomicTarget>(handle: I64, order: 0..=4) @Sync -> T
+    fn raw_store<T |> AtomicTarget>(handle: I64, val: T, order: 0..=4) @Sync -> ()
+    fn raw_swap<T |> AtomicTarget>(handle: I64, val: T, order: 0..=4) @Sync -> T
+    fn raw_fetch_add<T |> AtomicInt>(handle: I64, delta: T, order: 0..=4) @Sync -> T
+    fn raw_fetch_sub<T |> AtomicInt>(handle: I64, delta: T, order: 0..=4) @Sync -> T
     fn raw_cas<T |> AtomicTarget>(
-        handle |> I64,
+        handle: I64,
         expected: T,
         desired: T,
-        succ |> 0..=4,
-        fail |> 0..=4,
+        succ: 0..=4,
+        fail: 0..=4,
     ) @Sync -> new !<T, T>
-    fn raw_fence(order |> 0..=4) @Sync -> ()
+    fn raw_fence(order: 0..=4) @Sync -> ()
 
     -- Declares an immortal `.bss` static atomic cell initialized to compile-time constant `init`.
     -- May only initialize a module-level `let` binding (`E0906`); the resulting binding is
@@ -1459,7 +1460,7 @@ pub sub Atomic {
     }
 
     -- Atomically loads the current `T` value from `a` using `order` (default `SeqCst`).
-    pub fn load<T |> AtomicTarget>(
+    pub ref fn load<T |> AtomicTarget>(
         ref a: Cell<T>,
         meta order: Order = Order::SeqCst,
     ) @Sync @no(Eff::Suspend) -> T {
@@ -1467,7 +1468,7 @@ pub sub Atomic {
     }
 
     -- Atomically stores `val` into `a` using `order` (default `SeqCst`).
-    pub fn store<T |> AtomicTarget>(
+    pub ref fn store<T |> AtomicTarget>(
         ref a: Cell<T>,
         val: T,
         meta order: Order = Order::SeqCst,
@@ -1476,7 +1477,7 @@ pub sub Atomic {
     }
 
     -- Atomically replaces `a` with `val` and returns the previous value.
-    pub fn swap<T |> AtomicTarget>(
+    pub ref fn swap<T |> AtomicTarget>(
         ref a: Cell<T>,
         val: T,
         meta order: Order = Order::SeqCst,
@@ -1485,7 +1486,7 @@ pub sub Atomic {
     }
 
     -- Atomically adds `delta` to `a` (wrapping at the element width) and returns the previous value.
-    pub fn fetch_add<T |> AtomicInt>(
+    pub ref fn fetch_add<T |> AtomicInt>(
         ref a: Cell<T>,
         delta: T,
         meta order: Order = Order::SeqCst,
@@ -1494,7 +1495,7 @@ pub sub Atomic {
     }
 
     -- Atomically subtracts `delta` from `a` (wrapping at the element width) and returns the previous value.
-    pub fn fetch_sub<T |> AtomicInt>(
+    pub ref fn fetch_sub<T |> AtomicInt>(
         ref a: Cell<T>,
         delta: T,
         meta order: Order = Order::SeqCst,
@@ -1504,7 +1505,7 @@ pub sub Atomic {
 
     -- Atomically compares `a` against `expected` and swaps in `desired` on match.
     -- Returns `Ok(expected)` on exchange or `Err(actual)` on mismatch.
-    pub fn compare_exchange<T |> AtomicTarget>(
+    pub ref fn compare_exchange<T |> AtomicTarget>(
         ref a: Cell<T>,
         expected: T,
         desired: T,
@@ -1544,10 +1545,10 @@ pub sub Mmio {
     pub type Aligned = \addr: int, T |> Meta::FlatTarget -> (addr & (Meta::align_of(<T>) - 1)) == 0
 
     -- Performs a volatile load of register type `T` (`U8`, `U16`, or `U32`) from naturally aligned `addr`.
-    pub fn read<T |> MmioTarget>(addr |> U64 |> Aligned<T>) @io @no(Eff::Suspend) -> T
+    pub fn read<T |> MmioTarget>(addr: U64 |> Aligned<T>) @io @no(Eff::Suspend) -> T
 
     -- Performs a volatile store of `val: T` (`U8`, `U16`, or `U32`) to naturally aligned `addr`.
-    pub fn write<T |> MmioTarget>(addr |> U64 |> Aligned<T>, val: T) @io @no(Eff::Suspend) -> ()
+    pub fn write<T |> MmioTarget>(addr: U64 |> Aligned<T>, val: T) @io @no(Eff::Suspend) -> ()
 }
 
 -- Controlled `.bss` static storage slots for bare-metal MCU firmware and host synchronization.
@@ -1560,10 +1561,10 @@ pub sub Static {
 
     -- Handle to a statically allocated `.bss` critical-section cell holding a flat value `T`.
     meta(Meta::Owns<T>)
-    pub type pkg CriticalCell<T>(I64)
+    pub type(pkg) CriticalCell<T>(I64)
 
     -- Handle to a statically allocated `.bss` IRQ-safe byte ring buffer.
-    pub type pkg IrqRing(I64)
+    pub type(pkg) IrqRing(I64)
 
     -- Declares a `.bss` static critical-section cell initialized to compile-time constant `init`.
     meta(Meta::StaticInit)
@@ -1571,7 +1572,7 @@ pub sub Static {
 
     -- Declares a `.bss` static IRQ-safe byte ring buffer of capacity `cap` bytes (`1..=65536`).
     meta(Meta::StaticInit)
-    pub fn ring_u8(meta cap |> 1..=65536) -> IrqRing
+    pub fn ring_u8(meta cap: 1..=65536) -> IrqRing
 
     -- Runs `body` inside an IRQ-masked (freestanding) or mutex-guarded (hosted) critical section
     -- with exclusive `mut` access to the static flat record inside `cell`.
@@ -1591,7 +1592,7 @@ pub sub Static {
     ) @Sync @no(Eff::Suspend) -> ()
 
     -- Pushes `byte` into `ring` inside an IRQ-safe critical section. Returns `false` if full.
-    pub fn ring_push(ring: IrqRing, byte |> U8) @Sync @no(Eff::Suspend) -> bool
+    pub fn ring_push(ring: IrqRing, byte: U8) @Sync @no(Eff::Suspend) -> bool
 
     fn ring_pop_raw(ring: IrqRing) @Sync @no(Eff::Suspend) -> -1..=255
 

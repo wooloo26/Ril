@@ -31,13 +31,13 @@ pub fn f64_to_f32(x: f64) -> f32
 pub fn f32_to_bits(x: f32) -> U32
 
 -- Reinterprets a raw 32-bit IEEE-754 binary32 bit pattern as `f32`.
-pub fn f32_from_bits(bits |> U32) -> f32
+pub fn f32_from_bits(bits: U32) -> f32
 
 -- Reinterprets the raw IEEE-754 binary64 bit pattern of `x` as `U64`.
 pub fn f64_to_bits(x: f64) -> U64
 
 -- Reinterprets a raw 64-bit IEEE-754 binary64 bit pattern as `f64`.
-pub fn f64_from_bits(bits |> U64) -> f64
+pub fn f64_from_bits(bits: U64) -> f64
 
 -- Total ordering on `int`.
 pub fn cmp(a: int, b: int) -> Ordering {
@@ -97,7 +97,7 @@ pub fn to_int_exact<F: Float>(x: F) @gc -> ?int {
 }
 
 -- Parses a signed arbitrary-precision `int` in base `radix` (`2..=36`) without surrounding whitespace.
-pub fn parse_int_radix(text: str, radix |> 2..=36) @gc -> ?int
+pub fn parse_int_radix(text: str, radix: 2..=36) @gc -> ?int
 
 -- Parses a signed base-10 arbitrary-precision `int` without surrounding whitespace.
 --
@@ -111,7 +111,7 @@ pub fn parse_int(text: str) @gc -> ?int {
 }
 
 -- Formats integer `value` in base `radix` (`2..=36`, lowercase digits).
-pub fn format_int_radix(value: int, radix |> 2..=36) @gc -> str
+pub fn format_int_radix(value: int, radix: 2..=36) @gc -> str
 
 -- Formats integer `value` in lowercase hexadecimal (without `0x` prefix).
 pub fn format_hex(value: int) @gc -> str {
@@ -124,7 +124,7 @@ pub fn format_bin(value: int) @gc -> str {
 }
 
 -- Formats finite `value` with exactly `decimals` (`0..=12`) digits after the decimal point.
-pub fn format_fixed<F: Float>(value: F |> Finite, decimals |> 0..=12) @gc -> str {
+pub fn format_fixed<F: Float>(value: F |> Finite, decimals: 0..=12) @gc -> str {
     let v64: f64 = meta match <F> {
         <f32> -> f32_to_f64(value)
         <f64> -> value
@@ -151,7 +151,7 @@ pub fn format_fixed<F: Float>(value: F |> Finite, decimals |> 0..=12) @gc -> str
 }
 
 -- Raises `base` to the non-negative integer power `exp` (`pow(0, 0) == 1`).
-pub fn pow(base: int, exp |> Nat) @gc -> int {
+pub fn pow(base: int, exp: Nat) @gc -> int {
     recur 1 as result, base as factor, exp as e {
         if e > 0 {
             let next_result = if (e & 1) == 1 { result * factor } else { result }
@@ -193,7 +193,7 @@ pub fn div_euclid(a: int, b |> NonZero) @gc -> int {
 }
 
 -- Euclidean remainder satisfying `0 <= rem_euclid(a, b) < abs(b)`.
-pub fn rem_euclid(a: int, b |> NonZero) @gc -> int |> Nat {
+pub fn rem_euclid(a: int, b |> NonZero) @gc -> Nat {
     let r = a % b
     if r < 0 {
         r + abs(b)

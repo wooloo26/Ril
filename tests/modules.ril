@@ -98,7 +98,7 @@ pub fn leak() -> new Hidden { Hidden.{ value: 1 } }
 
 -- @case opaque_hides_representation compile-pass unit=lib
 type Hidden = .{ value: int }
-pub type sub Wrapper(Hidden)
+pub type(sub) Wrapper(Hidden)
 
 -- @case helper_capture_before_initialization compile-fail E0207 unit=lib
 fn count() -> int {
@@ -108,7 +108,7 @@ fn count() -> int {
     early
 where
     fn outer() -> int { inner_helper() }
-    fn inner_helper() &up(base) -> int { base }
+    ref fn inner_helper() &up(base) -> int { base }
 }
 
 -- @case downward_from_signature_where compile-fail E0705 unit=lib
@@ -170,7 +170,7 @@ pub type Sig = \F -> match <F> {
     <fn() @& -> _> | <fn(_) @& -> _> -> true
     _ -> false
 }
-pub linear type sub Ctl<F |> Sig>(F)
+pub linear type(sub) Ctl<F |> Sig>(F)
 pub fn unwind(x: int) -> ()
 -- ^ E0909
 
@@ -294,7 +294,7 @@ pub eff State<T: LocalDom> {
 }
 
 -- @case signature_obligations_typo_is_e0204 compile-fail E0204 unit=lib
-pub fn bad_up() &up(typo) -> int { 0 }
+pub ref fn bad_up() &up(typo) -> int { 0 }
 --                  ^ E0204
 
 -- @case signature_result_source_typo_is_e0204 compile-fail E0204 unit=lib
@@ -491,7 +491,7 @@ pub sub Inner {
 
 -- @case child_sub_accesses_parent_sub_sealed_and_mutable_invariant compile-pass stage=type unit=lib
 sub Inner {
-    pub fn read_token(ref t: Super::Token) -> int { t._ }
+    pub ref fn read_token(ref t: Super::Token) -> int { t._ }
     pub mut fn step(mut c: Super::Cursor) -> () {
         if c.pos < len(c.data) {
             c.pos = c.pos + 1
@@ -499,7 +499,7 @@ sub Inner {
     }
 }
 pub use Inner::(read_token, step)
-pub linear type sub Token(int)
+pub linear type(sub) Token(int)
 pub type Cursor(.{ data: bytes, sub var pos: int = 0 } |> 0 <= pos && pos <= Len<data>)
 
 -- @case child_sub_mutable_invariant_violation_rejected compile-fail E0323 stage=type unit=lib
@@ -513,7 +513,7 @@ pub type Cursor(.{ data: bytes, sub var pos: int = 0 } |> 0 <= pos && pos <= Len
 
 -- @case parent_cannot_unwrap_child_sub_sealed_type compile-fail E0308 stage=type unit=lib
 pub sub Inner {
-    pub type sub Secret(int)
+    pub type(sub) Secret(int)
 }
 pub fn leak(s: Inner::Secret) -> int {
     s._
@@ -522,7 +522,7 @@ pub fn leak(s: Inner::Secret) -> int {
 
 -- @case sibling_cannot_unwrap_sibling_sub_sealed_type compile-fail E0308 stage=type unit=lib
 pub sub A {
-    pub type sub Secret(int)
+    pub type(sub) Secret(int)
 }
 pub sub B {
     pub fn leak(s: Super::A::Secret) -> int {

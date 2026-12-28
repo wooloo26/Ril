@@ -121,7 +121,7 @@ fn ok() -> bool {
 
 -- @case user_opaque_forbids_eq compile-fail E0327
 meta(Meta::Opaque)
-type sub Handle(int)
+type(sub) Handle(int)
 fn bad(a: Handle, b: Handle) -> bool {
     a == b
     -- ^ E0327
@@ -129,15 +129,15 @@ fn bad(a: Handle, b: Handle) -> bool {
 
 -- @case user_consume_only_forbids_ref compile-fail E0401
 meta(Meta::ConsumeOnly)
-linear type sub Ticket(int)
-fn bad(ref t: Ticket) -> () {
+linear type(sub) Ticket(int)
+ref fn bad(ref t: Ticket) -> () {
     --     ^ E0401
     let _ = t
 }
 
 -- @case sealed_phantom_handle_stays_invariant compile-fail E0301
 sub Phantom {
-    pub type sub Boxed<T>(int)
+    pub type(sub) Boxed<T>(int)
     pub fn make<T>() -> Boxed<T> { Boxed::(0) }
 }
 fn bad() -> Phantom::Boxed<int> {
@@ -281,7 +281,7 @@ type Invalid = .{ in(["key", "key"]) as key -> (key): int }
 
 -- @case static_inspection_obeys_opaque_boundaries_in_nested_values compile-pass unit=lib
 -- @file pkg/secret.ril
-pub type sub Token(int)
+pub type(sub) Token(int)
 pub meta fn token(value: int) -> Token { Token::(value) }
 pub meta fn inside() -> str { String::repr(token(42)) }
 -- @file pkg/main.ril
@@ -340,7 +340,7 @@ fn spin(meta n: int) -> int {
 fn start() -> int { spin(0) }
 
 -- @case inferred_type_values_keep_opaque_declaration_identity compile-fail E0301
-type sub Weight(int)
+type(sub) Weight(int)
 fn read(meta kind: Type<Weight>) -> int { if kind == <Weight> { 42 } else { 0 } }
 fn invalid() -> int { read(<int>) }
 -- ^ E0301
@@ -527,7 +527,7 @@ fn bad<T>(x: T) -> int {
 }
 
 -- @case opaque_value_wrapper_and_aliased_variant_ctfe compile-pass
-type sub Weight(int)
+type(sub) Weight(int)
 type Shape { Circle(int); Square(int) }
 meta fn make_a() -> Weight { Weight::(1) }
 meta fn make_b() -> Weight { Weight::(1) }
@@ -1041,7 +1041,7 @@ fn bad(x: int) -> str {
 
 -- @case match_meta_recur_rejects_sealed_opaque_sum_e0308 compile-fail E0308
 sub Secret {
-    pub type sub Hidden {
+    pub type(sub) Hidden {
         A
         B(int)
     }
@@ -1411,7 +1411,7 @@ type NumFor = \S: ConnState -> match <S> {
     <Connected>    -> <int>
 }
 
-linear type sub Conn<State: ConnState>(.{ fd: FdFor<State> })
+linear type(sub) Conn<State: ConnState>(.{ fd: FdFor<State> })
 type FdWrap<State: ConnState>(FdFor<State>)
 type NumBox<State: ConnState>(.{ val: NumFor<State> })
 type ConnMsg<State: ConnState> {
@@ -1429,8 +1429,8 @@ fn dial(c: Conn<Disconnected>, fd |> Nat) -> Conn<Connected> {
     let Conn::(.{ fd: _ }) = c
     Conn::(.{ fd })
 }
-fn read_fd(ref c: Conn<Connected>) -> Nat { c.fd }
-fn read_disc(ref c: Conn<Disconnected>) -> -1 { c.fd }
+ref fn read_fd(ref c: Conn<Connected>) -> Nat { c.fd }
+ref fn read_disc(ref c: Conn<Disconnected>) -> -1 { c.fd }
 fn close_conn(c: Conn<Connected>) -> () {
     let Conn::(_) = c
 }
@@ -1463,7 +1463,7 @@ type FdFor = \S: ConnState -> match <S> {
     <Disconnected> -> <-1>
     <Connected>    -> <Nat>
 }
-linear type sub Conn<State: ConnState>(.{ fd: FdFor<State> })
+linear type(sub) Conn<State: ConnState>(.{ fd: FdFor<State> })
 fn bad_disc() -> Conn<Disconnected> { Conn::(.{ fd: 0 }) }
 fn main() -> () {
     let Conn::(_) = bad_disc()
@@ -1477,7 +1477,7 @@ type FdFor = \S: ConnState -> match <S> {
     <Disconnected> -> <-1>
     <Connected>    -> <Nat>
 }
-linear type sub Conn<State: ConnState>(.{ fd: FdFor<State> })
+linear type(sub) Conn<State: ConnState>(.{ fd: FdFor<State> })
 fn bad_conn() -> Conn<Connected> { Conn::(.{ fd: -1 }) }
 fn main() -> () {
     let Conn::(_) = bad_conn()
@@ -1511,14 +1511,14 @@ meta Meta::assert(
 
 -- @case meta_eff_ops_rejects_sealed_effect_e0308 compile-fail E0308
 sub SecretMod {
-    pub eff sub Secret { fn ping() -> () }
+    pub eff(sub) Secret { fn ping() -> () }
 }
 meta let OPS = Meta::ops(<@SecretMod::Secret>)
 --                       ^ E0308
 
 -- @case meta_eff_ops_rejects_sealed_leaf_in_alias_e0308 compile-fail E0308
 sub SecretMod {
-    pub eff sub Secret { fn ping() -> () }
+    pub eff(sub) Secret { fn ping() -> () }
 }
 eff Open { fn pong() -> () }
 eff Mixed = SecretMod::Secret + Open
@@ -1529,14 +1529,14 @@ meta let OPS = Meta::ops(<@Mixed>)
 use std/ffi
 
 meta(Meta::ThreadPinned)
-type sub MyLocal(I64)
+type(sub) MyLocal(I64)
 
 meta(Meta::Owns<T>)
-type sub MyHandle<T>(I64)
+type(sub) MyHandle<T>(I64)
 
 sub Secret {
     use std/ffi
-    pub type sub Leak(Ffi::Handle)
+    pub type(sub) Leak(Ffi::Handle)
 }
 
 meta let _ = Meta::assert(!Meta::is_portable(<MyLocal>))
@@ -1549,7 +1549,7 @@ meta let _ = Meta::assert(Meta::size_of(<MyHandle<int>>) == 8)
 -- @case meta_owns_rejects_concrete_type_arg_e0708 compile-fail E0708
 meta(Meta::Owns<int>)
 --   ^ E0708
-type sub BadOwns(I64)
+type(sub) BadOwns(I64)
 
 -- @case platform_targets_gates_user_fn_and_prunes_dead_branch compile-pass
 use std/platform
@@ -1597,7 +1597,7 @@ fn take_const_sized(xs: [MAX_LEN]int, ys: Bounded<MAX_LEN>, k |> Between<LO, HI>
 
 -- @case user_static_check_sealed_pattern_emits_e0308 compile-fail E0308
 sub Vault {
-    pub type sub Secret(.{ code: int })
+    pub type(sub) Secret(.{ code: int })
 }
 
 type HasInnerRecord = \T -> match <T> {
@@ -1710,7 +1710,7 @@ type Cell {
     Two(Boxed, Boxed)
 }
 
-fn read_cell(ref c: Cell) -> int {
+ref fn read_cell(ref c: Cell) -> int {
     match ref c {
         meta recur in(Meta::sum_cases(<Cell>)) as k {
             meta if k.arity == 0 {
@@ -1822,7 +1822,7 @@ fn main() -> () {
 -- @case polish_meta_consume_only_rejects_ref_e0401 compile-fail E0401
 meta(Meta::ConsumeOnly)
 linear type OneShot(int)
-fn bad(ref x: OneShot) -> int { x._ }
+ref fn bad(ref x: OneShot) -> int { x._ }
 
 -- @case polish_meta_must_handle_rejects_discard_e0720 compile-fail E0720 stage=access
 meta(Meta::MustHandle)

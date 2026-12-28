@@ -450,7 +450,19 @@ def graphCases : List (String × Bool) :=
    ("publication_survives_in_a_caller_member", checkedShared.isSome),
    ("replaced_member_is_not_from_old_formal_entry", decide (2 ∈ entryObjects mutableSlot 0)),
    ("replaced_member_is_in_new_call_entry", (checkedShared.map fun graph =>
-      decide (2 ∈ entryObjects graph 0)).getD false)]
+      decide (2 ∈ entryObjects graph 0)).getD false),
+   ("polish_array_map_via_first_last_pop_remove_ok",
+      (detachMember detachMutGraph 0 [] 0).isSome &&
+      (detachMember detachSharedGraph 0 [] 0).isSome &&
+      (detachMember detachRefGraph 0 [] 0).isSome),
+   ("map_pop_entry_ref_cannot_decompose_mut_e0551",
+      match detachMember detachRefGraph 0 [] 0 with
+      | some res => res.access.writes
+      | none => false),
+   ("map_pop_entry_shared_cannot_freeze_e0535",
+      match detachMember detachSharedGraph 0 [] 0 with
+      | some res => res.restoresNew || res.access == .immutable
+      | none => false)]
 
 open AccessModel.Provenance AccessModel.Provenance.Examples in
 def cleanupCompositionCases : List (String × Bool) :=
@@ -525,7 +537,11 @@ def scopedCases : List (String × Bool) :=
    ("defer_read_only_binding_cannot_write", accepted scopedReadOnlyRejectsWrite),
    ("defer_forbids_unhandled_ctl", validDeferBody { hasUnhandledCtl := true }),
    ("defer_forbids_escaping_return", validDeferBody { escapesControlFlow := true }),
-   ("defer_body_must_be_unit", validDeferBody { returnsUnit := false })] ++
+   ("defer_body_must_be_unit", validDeferBody { returnsUnit := false }),
+   ("closure_exit_promotion_single_capturer_ok", singleCapturerOk),
+   ("closure_exit_promotion_two_siblings_rejected_e0510", twoSiblingCapturersRejected),
+   ("closure_exit_promotion_outer_var_rejected_e0510", outerScopeVarRejected),
+   ("closure_exit_promotion_mid_scope_rejected_e0510", midScopeSurvivingVarRejected)] ++
   refScopeCases.map fun (name, anchors, slot, _) => (name, refSourcesEnclose anchors slot)
 
 open AccessModel.VisibilityModel AccessModel.Examples.VisibilityExamples in

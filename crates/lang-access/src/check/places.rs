@@ -500,12 +500,13 @@ impl<'a> Analyzer<'a> {
         }
     }
 
-    pub(super) fn project_index(
+    pub(super) fn project_index_with_ty(
         &mut self,
         ctx: &Context,
         ledger: &mut Ledger,
         value: &Datum,
         (ty, index, span): (&Ty, ExprId, Span),
+        projected_ty: &Ty,
     ) -> Datum {
         if let Expr::Range {
             start,
@@ -529,7 +530,7 @@ impl<'a> Analyzer<'a> {
         }
         let coordinate = self.collection_coordinate(ctx, ty, index);
         let mode = self.schema_mode(ty, &coordinate).0;
-        self.project_observed(ctx, ledger, value, (coordinate, mode, span))
+        self.project_observed_with_ty(ctx, ledger, value, (coordinate, mode, span), projected_ty)
     }
 
     pub(super) fn finalize_immutable_projection(

@@ -111,11 +111,23 @@ impl<'a> Checker<'a> {
             }
         }
         let span = self.hir.definition(adt.definition).name.span;
-        let out: BTreeMap<String, Vec<Ty>> = self
-            .sum_variant_shapes(adt, &mut HashSet::new(), span)
-            .into_iter()
-            .map(|(name, payload)| (name, payload.unwrap_or_default()))
-            .collect();
+        let shapes = self.sum_variant_shapes(adt, &mut HashSet::new(), span);
+        let mut out: BTreeMap<String, Vec<Ty>> = BTreeMap::new();
+        let mut modes: BTreeMap<String, Vec<crate::MemberMode>> = BTreeMap::new();
+        for (name, payload) in shapes {
+            let members = payload.unwrap_or_default();
+            modes.insert(name.clone(), members.iter().map(|m| m.mode).collect());
+            out.insert(name, members.into_iter().map(|m| m.ty).collect());
+        }
+        if !self
+            .adts
+            .sum_variant_member_modes
+            .contains_key(&adt.definition)
+        {
+            self.adts
+                .sum_variant_member_modes
+                .insert(adt.definition, modes);
+        }
         if is_dependent && crate::check::Checker::has_concrete_args(&adt.arguments) {
             let norm_args = self.finalize_generic_values(&adt.arguments);
             let mut entries = self
@@ -141,7 +153,7 @@ impl<'a> Checker<'a> {
         adt: &Adt,
         active: &mut HashSet<DefinitionId>,
         at: Span,
-    ) -> BTreeMap<String, Option<Vec<Ty>>> {
+    ) -> BTreeMap<String, Option<Vec<crate::Member>>> {
         if !active.insert(adt.definition) {
             self.error(Code::E0313, at, "cyclic sum spread");
             return BTreeMap::new();
@@ -177,7 +189,17 @@ impl<'a> Checker<'a> {
                     let payload = payload.as_ref().map(|items| {
                         items
                             .iter()
-                            .map(|&ty| self.type_expr(&mut local, ty))
+                            .map(|(storage, ty)| {
+                                let member = self.member(&mut local, storage, *ty);
+                                if member.mode.variable {
+                                    self.error(
+                                        Code::E0356,
+                                        self.ast(local.ctx.file).ty(*ty).span,
+                                        "variant payload elements cannot be var",
+                                    );
+                                }
+                                member
+                            })
                             .collect()
                     });
                     self.merge_sum_variant(&mut all, name.value.clone(), payload, name.span);
@@ -205,9 +227,9 @@ impl<'a> Checker<'a> {
 
     fn merge_sum_variant(
         &mut self,
-        variants: &mut BTreeMap<String, Option<Vec<Ty>>>,
+        variants: &mut BTreeMap<String, Option<Vec<crate::Member>>>,
         name: String,
-        payload: Option<Vec<Ty>>,
+        payload: Option<Vec<crate::Member>>,
         span: Span,
     ) {
         match variants.entry(name) {

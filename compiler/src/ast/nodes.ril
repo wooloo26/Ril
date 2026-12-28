@@ -217,7 +217,7 @@ pub type TypeDefinition {
 
 -- Variant or spread inside a sum type declaration.
 pub type Variant {
-    Constructor(Name, ?[]TypeId, []ExprId)
+    Constructor(Name, ?[](Storage, TypeId), []ExprId)
     Spread(TypeId)
 }
 
@@ -287,7 +287,6 @@ pub type TypeField = .{
     ty: TypeId,
     default: ?ExprId,
     attrs: []ExprId,
-    is_method: bool,
 }
 
 -- Open or named rest tail in a record type pattern (`..` or `..R`).

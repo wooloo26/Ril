@@ -265,7 +265,9 @@ impl Checker<'_> {
             return Ty::Unknown;
         };
         if !env.flags.shadow {
-            self.staging.concrete_dynamic_tags.insert(span, tag_str);
+            self.staging
+                .concrete_dynamic_tags
+                .insert(span, tag_str.clone());
         }
         match args {
             None => {
@@ -298,7 +300,23 @@ impl Checker<'_> {
                         self.expect(env, single.value, one);
                     }
                     many => {
-                        let tuple_ty = Ty::Tuple(many.iter().cloned().map(Member::plain).collect());
+                        let modes = self
+                            .adts
+                            .sum_variant_member_modes
+                            .get(&adt.definition)
+                            .and_then(|m| m.get(&tag_str));
+                        let tuple_ty = Ty::Tuple(
+                            many.iter()
+                                .enumerate()
+                                .map(|(i, ty)| Member {
+                                    mode: modes
+                                        .and_then(|ms| ms.get(i))
+                                        .copied()
+                                        .unwrap_or(crate::MemberMode::PLAIN),
+                                    ty: ty.clone(),
+                                })
+                                .collect(),
+                        );
                         self.expect(env, single.value, &tuple_ty);
                         if !env.flags.shadow {
                             self.tuple_payloads.insert(span, many.len());

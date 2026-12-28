@@ -3,8 +3,7 @@ use lang_source::diag::Code;
 use crate::{
     lexer::{IdentKind, Kind, Kw, Word},
     syntax::{
-        Expr, ExprId, FieldTail, GenericArg, GenericParam, Mode, StateKind, Storage, Type,
-        TypeField, TypeId,
+        Expr, ExprId, FieldTail, GenericArg, GenericParam, Mode, Storage, Type, TypeField, TypeId,
     },
 };
 
@@ -93,122 +92,6 @@ impl Parser<'_> {
                     "write 'sub' or 'pkg' before 'var' or access mode",
                 ));
             }
-            if self.is("fn") {
-                let fn_span = self.current().span;
-                if storage.mode == Mode::Via
-                    || storage.mode_path.is_some()
-                    || storage.slot_path.is_some()
-                    || storage.bind_slot
-                    || storage.bind_mode
-                    || (!storage.variable && storage.keyword_span.is_some())
-                {
-                    return Err(self.error(
-                        Code::E0120,
-                        storage
-                            .mode_span
-                            .or(storage.keyword_span)
-                            .unwrap_or(fn_span),
-                        "record `fn` method fields only allow `[var] [ref | mut | ^mut] fn`",
-                    ));
-                }
-                self.bump();
-                let name = self.name(Some(Word::Value), false)?;
-                let mode_span = storage.mode_span.unwrap_or(fn_span);
-                let desugared_up = matches!(storage.mode, Mode::Ref | Mode::Mut | Mode::Shared)
-                    .then(|| crate::syntax::StateClause {
-                        kind: StateKind::Environment,
-                        bindings: vec![(
-                            Storage {
-                                mode: storage.mode,
-                                mode_span: storage.mode_span,
-                                ..Storage::default()
-                            },
-                            crate::syntax::Path {
-                                span: mode_span,
-                                segments: Vec::new(),
-                            },
-                        )],
-                        span: mode_span,
-                    });
-                let ty_node = if pattern {
-                    let mut pat_ty = self.callable_pattern_after_fn()?;
-                    if let Type::CallablePattern { obligations, .. } = &mut pat_ty {
-                        if let Some(up_clause) = obligations
-                            .state
-                            .iter()
-                            .find(|c| c.kind == StateKind::Environment)
-                        {
-                            return Err(self.error(
-                                Code::E0538,
-                                up_clause.span,
-                                "record `fn` method fields declare capture mode on the left (`ref fn`, `mut fn`, `^mut fn`) instead of `&up(...)`",
-                            ));
-                        }
-                        if let Some(clause) = desugared_up {
-                            obligations.state.push(clause);
-                        }
-                    }
-                    pat_ty
-                } else {
-                    let mut sig = self.signature(false, true, false)?;
-                    let ty_end = self.last;
-                    if sig.obligations.open_state {
-                        return Err(self.error(
-                            Code::E0547,
-                            fn_span.join(ty_end),
-                            "record `fn` method fields cannot use open `&` or `@&` state clauses; declare mode on the left (`ref fn`, `mut fn`, `^mut fn`)",
-                        ));
-                    }
-                    if let Some(up_clause) = sig
-                        .obligations
-                        .state
-                        .iter()
-                        .find(|c| c.kind == StateKind::Environment)
-                    {
-                        return Err(self.error(
-                            Code::E0538,
-                            up_clause.span,
-                            "record `fn` method fields declare capture mode on the left (`ref fn`, `mut fn`, `^mut fn`) instead of `&up(...)`",
-                        ));
-                    }
-                    if let Some(clause) = desugared_up {
-                        sig.obligations.state.push(clause);
-                    }
-                    Type::Callable(Box::new(sig))
-                };
-                let ty_end = self.last;
-                self.skip_lines();
-                if matches!(self.text(), "@" | "&") {
-                    return Err(self.error(
-                        Code::E0333,
-                        self.current().span,
-                        "field effect/state belongs on a callable type",
-                    ));
-                }
-                if self.is("=") {
-                    return Err(self.error(
-                        Code::E0120,
-                        self.current().span,
-                        "record `fn` method fields cannot declare default values",
-                    ));
-                }
-                let ty = self.ast.add_ty(fn_span.join(ty_end), ty_node);
-                fields.push(TypeField {
-                    name,
-                    visibility,
-                    storage,
-                    ty,
-                    default: None,
-                    attrs,
-                    is_method: true,
-                });
-                self.skip_lines();
-                if !self.eat(",") {
-                    break;
-                }
-                self.skip_lines();
-                continue;
-            }
             let name = self.name(Some(Word::Value), false)?;
             let ty = if !pattern && self.is("|>") {
                 self.guard_only_type()?
@@ -236,7 +119,6 @@ impl Parser<'_> {
                 ty,
                 default,
                 attrs,
-                is_method: false,
             });
             self.skip_lines();
             if !self.eat(",") {

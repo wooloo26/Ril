@@ -50,9 +50,9 @@ eff Log {
 
 use std/io
 
-type sub Res(.{ var id: int })
+type(sub) Res(.{ var id: int })
 
-fn close_res(ref r: Res) @Log -> () {
+ref fn close_res(ref r: Res) @Log -> () {
     Log::emit("{Log::tag()}:{r.id}")
 }
 
@@ -137,7 +137,7 @@ fn main() @io -> () {
     with Io::host()
     Io::println(String::repr(p.x + p.y + sum))
     where
-        fn read_n() &up(ref counter) -> int {
+        ref fn read_n() &up(ref counter) -> int {
             counter.n
         }
 }
@@ -502,7 +502,7 @@ fn new_counter() &env -> new CounterHandle {
     let mut state = .{ var acc: 0 }
     CounterHandle.{ get: ref get, add: add, add3: add3 }
 where
-    fn get() &up(ref state) -> int { state.acc }
+    ref fn get() &up(ref state) -> int { state.acc }
     mut fn add(d: int) &up(mut state) -> () { state.acc += d }
     mut fn add3(a: int, b: int, c: int) &up(mut state) -> int {
         state.acc += a + b + c
@@ -553,14 +553,14 @@ fn new_wide() &env -> new WideHandle {
         bump: fbump,
     }
 where
-    fn fa() &up(ref st) -> int { st.v }
-    fn fb() &up(ref st) -> int { st.v + 1 }
-    fn fc() &up(ref st) -> int { st.v + 2 }
-    fn fd() &up(ref st) -> int { st.v + 3 }
-    fn fe() &up(ref st) -> int { st.v + 4 }
-    fn ff() &up(ref st) -> int { st.v + 5 }
-    fn fg() &up(ref st) -> int { st.v + 6 }
-    fn fh() &up(ref st) -> int { st.v + 7 }
+    ref fn fa() &up(ref st) -> int { st.v }
+    ref fn fb() &up(ref st) -> int { st.v + 1 }
+    ref fn fc() &up(ref st) -> int { st.v + 2 }
+    ref fn fd() &up(ref st) -> int { st.v + 3 }
+    ref fn fe() &up(ref st) -> int { st.v + 4 }
+    ref fn ff() &up(ref st) -> int { st.v + 5 }
+    ref fn fg() &up(ref st) -> int { st.v + 6 }
+    ref fn fh() &up(ref st) -> int { st.v + 7 }
     mut fn fbump(x: int) &up(mut st) -> () { st.v += x }
 }
 

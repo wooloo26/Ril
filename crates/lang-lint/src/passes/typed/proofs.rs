@@ -304,6 +304,9 @@ fn is_plain_unrefined_base_type(typed: &TypedProgram, ast: &Ast, ty_id: TypeId) 
                 && decl.kind == lang_syntax::syntax::TypeKind::Alias
                 && let TypeDefinition::Data(inner) = &decl.definition
             {
+                if is_pure_range_type_alias(typed, def_id, &mut std::collections::HashSet::new()) {
+                    return false;
+                }
                 return !matches!(
                     file.ast.ty(*inner).value,
                     Type::Range { .. } | Type::Refined(..) | Type::Option(_) | Type::Result(_, _)
@@ -313,6 +316,16 @@ fn is_plain_unrefined_base_type(typed: &TypedProgram, ast: &Ast, ty_id: TypeId) 
         }
         _ => true,
     }
+}
+
+fn is_default_range_scalar_base(ast: &Ast, ty_id: TypeId) -> bool {
+    let Type::Named(path) = &ast.ty(ty_id).value else {
+        return false;
+    };
+    path.segments.len() == 1
+        && path.segments.first().is_some_and(|seg| {
+            matches!(seg.name.value.as_str(), "int" | "f64") && seg.arguments.is_empty()
+        })
 }
 
 fn is_compound_range_bound(ast: &Ast, expr_id: ExprId) -> bool {
@@ -428,17 +441,180 @@ fn check_between_guard(
     });
 }
 
-fn leading_named_guard_for_slot(
+#[derive(Clone, Copy)]
+enum RedundantLeadingKind {
+    RedundantBaseForPredicate,
+    RedundantBaseForRange,
+    PipeOnPureRange,
+}
+
+fn classify_leading_refined_type(
+    typed: &TypedProgram,
     ast: &Ast,
-    ty: Option<TypeId>,
-) -> Option<(TypeId, &lang_syntax::syntax::Path)> {
-    if let Some(ty_id) = ty
-        && let Type::Refined(Some(base_id), preds) = &ast.ty(ty_id).value
-        && let Some(RefinementPred::Named(first_guard)) = preds.first()
-    {
-        return Some((*base_id, first_guard));
+    ty_id: TypeId,
+    allow_non_range_predicate: bool,
+) -> Option<(RedundantLeadingKind, Span)> {
+    let Type::Refined(base_opt, preds) = &ast.ty(ty_id).value else {
+        return None;
+    };
+    let first = preds.first()?;
+    match (base_opt, first) {
+        (None, RefinementPred::Range { span, .. }) => {
+            Some((RedundantLeadingKind::PipeOnPureRange, *span))
+        }
+        (None, RefinementPred::Named(path)) => {
+            let tf_id = typed.hir.resolve_static_proof_guard(path)?;
+            if is_pure_range_type_alias(typed, tf_id, &mut std::collections::HashSet::new()) {
+                Some((RedundantLeadingKind::PipeOnPureRange, path.span))
+            } else {
+                None
+            }
+        }
+        (Some(base_id), RefinementPred::Range { span, .. }) => {
+            if is_default_range_scalar_base(ast, *base_id) {
+                Some((RedundantLeadingKind::RedundantBaseForRange, *span))
+            } else {
+                None
+            }
+        }
+        (Some(base_id), RefinementPred::Named(path)) => {
+            if !is_plain_unrefined_base_type(typed, ast, *base_id) {
+                return None;
+            }
+            let tf_id = typed.hir.resolve_static_proof_guard(path)?;
+            if !static_proof_uniquely_determines_subject(typed, tf_id) {
+                return None;
+            }
+            if is_pure_range_type_alias(typed, tf_id, &mut std::collections::HashSet::new()) {
+                Some((RedundantLeadingKind::RedundantBaseForRange, path.span))
+            } else if allow_non_range_predicate {
+                Some((RedundantLeadingKind::RedundantBaseForPredicate, path.span))
+            } else {
+                None
+            }
+        }
+        _ => None,
     }
-    None
+}
+
+fn report_redundant_named_slot(
+    ctx: &mut LintContext<'_>,
+    env: TypedEnv<'_>,
+    slot_span: Span,
+    slot_txt: &str,
+    ty_id: TypeId,
+) {
+    let Some((kind, guard_span)) = classify_leading_refined_type(env.typed, env.ast, ty_id, true)
+    else {
+        return;
+    };
+    let Some(guard_txt) = env.src.get(guard_span.start..guard_span.end) else {
+        return;
+    };
+    let sep = match kind {
+        RedundantLeadingKind::RedundantBaseForPredicate => " |> ",
+        RedundantLeadingKind::RedundantBaseForRange | RedundantLeadingKind::PipeOnPureRange => ": ",
+    };
+    let replace_span = Span::new(env.file_id, slot_span.end, guard_span.end);
+    let full_span = Span::new(env.file_id, slot_span.start, guard_span.end);
+    let message = match kind {
+        RedundantLeadingKind::PipeOnPureRange => format!(
+            "pure range `{guard_txt}` is a type; write `{slot_txt}: {guard_txt}` instead of `|> {guard_txt}`"
+        ),
+        RedundantLeadingKind::RedundantBaseForRange
+        | RedundantLeadingKind::RedundantBaseForPredicate => format!(
+            "redundant base type before `|> {guard_txt}`; write `{slot_txt}{sep}{guard_txt}` directly"
+        ),
+    };
+    let fix = Fix {
+        id: format!(
+            "redundant_proof_base_type:{}:{}",
+            env.file_id.0, full_span.start
+        ),
+        title: format!("Simplify to `{slot_txt}{sep}{guard_txt}`"),
+        safety: FixSafety::Safe,
+        kind: FixKind::Lint,
+        is_preferred: true,
+        is_organize_imports: false,
+        edits: vec![TextEdit::new(replace_span, format!("{sep}{guard_txt}"))],
+        delta: None,
+    };
+    ctx.report(&registry::REDUNDANT_PROOF_BASE_TYPE, full_span, message)
+        .with_fix(fix);
+}
+
+fn report_redundant_standalone_type(
+    ctx: &mut LintContext<'_>,
+    env: TypedEnv<'_>,
+    ty_id: TypeId,
+    allow_non_range_predicate: bool,
+) {
+    let Some((kind, guard_span)) =
+        classify_leading_refined_type(env.typed, env.ast, ty_id, allow_non_range_predicate)
+    else {
+        return;
+    };
+    let Some(guard_txt) = env.src.get(guard_span.start..guard_span.end) else {
+        return;
+    };
+    let ty_span = env.ast.ty(ty_id).span;
+    let full_span = Span::new(env.file_id, ty_span.start, guard_span.end);
+    let replacement = match kind {
+        RedundantLeadingKind::RedundantBaseForPredicate => format!("|> {guard_txt}"),
+        RedundantLeadingKind::RedundantBaseForRange | RedundantLeadingKind::PipeOnPureRange => {
+            guard_txt.to_owned()
+        }
+    };
+    let message = match kind {
+        RedundantLeadingKind::PipeOnPureRange => format!(
+            "pure range `{guard_txt}` is a type; write `{replacement}` instead of `|> {guard_txt}`"
+        ),
+        RedundantLeadingKind::RedundantBaseForRange
+        | RedundantLeadingKind::RedundantBaseForPredicate => {
+            format!("redundant base type before `|> {guard_txt}`; write `{replacement}` directly")
+        }
+    };
+    let fix = Fix {
+        id: format!(
+            "redundant_proof_base_type:{}:{}",
+            env.file_id.0, full_span.start
+        ),
+        title: format!("Simplify to `{replacement}`"),
+        safety: FixSafety::Safe,
+        kind: FixKind::Lint,
+        is_preferred: true,
+        is_organize_imports: false,
+        edits: vec![TextEdit::new(full_span, replacement)],
+        delta: None,
+    };
+    ctx.report(&registry::REDUNDANT_PROOF_BASE_TYPE, full_span, message)
+        .with_fix(fix);
+}
+
+fn is_nominal_redundant_range_payload(
+    ast: &Ast,
+    decl: &lang_syntax::syntax::TypeDecl,
+) -> Option<TypeId> {
+    if decl.kind != lang_syntax::syntax::TypeKind::Nominal {
+        return None;
+    }
+    let TypeDefinition::Data(data_ty) = decl.definition else {
+        return None;
+    };
+    let Type::Refined(Some(base_id), preds) = &ast.ty(data_ty).value else {
+        return None;
+    };
+    let [RefinementPred::Range { .. }] = preds.as_slice() else {
+        return None;
+    };
+    let Type::Named(base_path) = &ast.ty(*base_id).value else {
+        return None;
+    };
+    let is_prim_num = base_path.segments.len() == 1
+        && base_path.segments.first().is_some_and(|s| {
+            matches!(s.name.value.as_str(), "int" | "f32" | "f64") && s.arguments.is_empty()
+        });
+    is_prim_num.then_some(data_ty)
 }
 
 fn is_pure_range_type_alias(
@@ -523,93 +699,130 @@ pub(super) fn check_type_level_proof_lints(ctx: &mut LintContext<'_>, env: Typed
         env: TypedEnv<'a>,
         want_redundant: bool,
         want_between: bool,
+        handled_types: std::collections::HashSet<TypeId>,
+        in_type_pattern: bool,
     }
     impl<'ast> lang_syntax::visit::AstVisitor<'ast> for TypeProofVisitor<'_, '_> {
+        fn visit_stmt(&mut self, ast: &'ast Ast, stmt_id: lang_syntax::syntax::StmtId) {
+            let node = ast.stmt(stmt_id);
+            if !self.ctx.is_in_pruned_meta_branch(node.span) {
+                match &node.value.kind {
+                    StmtKind::Function(fun) => {
+                        if self.want_between {
+                            check_between_in_where_proofs(
+                                self.ctx,
+                                self.env,
+                                &fun.signature.where_proofs,
+                            );
+                        }
+                        if self.want_redundant {
+                            check_redundant_param_proof_base_types(
+                                self.ctx,
+                                self.env,
+                                &fun.signature.params,
+                                &mut self.handled_types,
+                            );
+                            check_redundant_generic_proof_base_types(
+                                self.ctx,
+                                self.env,
+                                &fun.generics,
+                                &mut self.handled_types,
+                            );
+                        }
+                    }
+                    StmtKind::Type(decl) if self.want_redundant => {
+                        check_redundant_generic_proof_base_types(
+                            self.ctx,
+                            self.env,
+                            &decl.generics,
+                            &mut self.handled_types,
+                        );
+                        if let TypeDefinition::Function(params, _) = &decl.definition {
+                            check_redundant_generic_proof_base_types(
+                                self.ctx,
+                                self.env,
+                                params,
+                                &mut self.handled_types,
+                            );
+                        }
+                        if let Some(skip_ty) = is_nominal_redundant_range_payload(ast, decl) {
+                            self.handled_types.insert(skip_ty);
+                        }
+                    }
+                    StmtKind::Effect { generics, .. } if self.want_redundant => {
+                        check_redundant_generic_proof_base_types(
+                            self.ctx,
+                            self.env,
+                            generics,
+                            &mut self.handled_types,
+                        );
+                    }
+                    StmtKind::Binding(binding) if self.want_redundant => {
+                        if let Some(ty_id) = binding.ty {
+                            self.handled_types.insert(ty_id);
+                            let pat_span = ast.pattern(binding.pattern).span;
+                            let pat_txt = self
+                                .env
+                                .src
+                                .get(pat_span.start..pat_span.end)
+                                .unwrap_or("_");
+                            report_redundant_named_slot(
+                                self.ctx, self.env, pat_span, pat_txt, ty_id,
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            lang_syntax::visit::walk_stmt(self, ast, stmt_id);
+        }
+
         fn visit_ty(&mut self, ast: &'ast Ast, ty_id: TypeId) {
             let node = ast.ty(ty_id);
             if !self.ctx.is_in_pruned_meta_branch(node.span) {
                 match &node.value {
                     Type::Callable(sig) => {
                         if self.want_redundant {
-                            check_redundant_param_proof_base_types(self.ctx, self.env, &sig.params);
+                            check_redundant_param_proof_base_types(
+                                self.ctx,
+                                self.env,
+                                &sig.params,
+                                &mut self.handled_types,
+                            );
                         }
                     }
                     Type::Record { fields, .. } if self.want_redundant => {
                         for f in fields {
-                            if f.is_method {
-                                continue;
-                            }
-                            if let Some((base_id, first_guard)) =
-                                leading_named_guard_for_slot(ast, Some(f.ty))
-                                && is_plain_unrefined_base_type(self.env.typed, ast, base_id)
-                                && let Some(tf_id) =
-                                    self.env.typed.hir.resolve_static_proof_guard(first_guard)
-                                && static_proof_uniquely_determines_subject(self.env.typed, tf_id)
-                                && let Some(guard_txt) = self
-                                    .env
-                                    .src
-                                    .get(first_guard.span.start..first_guard.span.end)
-                            {
-                                let is_range = is_pure_range_type_alias(
-                                    self.env.typed,
-                                    tf_id,
-                                    &mut std::collections::HashSet::new(),
-                                );
-                                let sep = if is_range { ": " } else { " |> " };
-                                let replace_span = Span::new(
-                                    self.env.file_id,
-                                    f.name.span.end,
-                                    first_guard.span.end,
-                                );
-                                let full_span = Span::new(
-                                    self.env.file_id,
-                                    f.name.span.start,
-                                    first_guard.span.end,
-                                );
-                                let fix = Fix {
-                                    id: format!(
-                                        "redundant_proof_base_type:{}:{}",
-                                        self.env.file_id.0, full_span.start
-                                    ),
-                                    title: format!(
-                                        "Simplify to `{}{sep}{guard_txt}`",
-                                        f.name.value
-                                    ),
-                                    safety: FixSafety::Safe,
-                                    kind: FixKind::Lint,
-                                    is_preferred: true,
-                                    is_organize_imports: false,
-                                    edits: vec![TextEdit::new(
-                                        replace_span,
-                                        format!("{sep}{guard_txt}"),
-                                    )],
-                                    delta: None,
-                                };
-                                self.ctx
-                                    .report(
-                                        &registry::REDUNDANT_PROOF_BASE_TYPE,
-                                        full_span,
-                                        format!(
-                                            "redundant base type before `|> {guard_txt}`; write `{}{sep}{guard_txt}` directly",
-                                            f.name.value
-                                        ),
-                                    )
-                                    .with_fix(fix);
-                            }
+                            self.handled_types.insert(f.ty);
+                            report_redundant_named_slot(
+                                self.ctx,
+                                self.env,
+                                f.name.span,
+                                &f.name.value,
+                                f.ty,
+                            );
                         }
                     }
-                    Type::Refined(_, preds) if self.want_between => {
-                        for pred in preds {
-                            if let RefinementPred::Named(path) = pred {
-                                check_between_guard(
-                                    self.ctx,
-                                    self.env.typed,
-                                    self.env.file_id,
-                                    ast,
-                                    self.env.src,
-                                    path,
-                                    false,
-                                );
+                    Type::Refined(_, preds) => {
+                        if self.want_redundant
+                            && !self.in_type_pattern
+                            && !self.handled_types.contains(&ty_id)
+                        {
+                            report_redundant_standalone_type(self.ctx, self.env, ty_id, false);
+                        }
+                        if self.want_between {
+                            for pred in preds {
+                                if let RefinementPred::Named(path) = pred {
+                                    check_between_guard(
+                                        self.ctx,
+                                        self.env.typed,
+                                        self.env.file_id,
+                                        ast,
+                                        self.env.src,
+                                        path,
+                                        false,
+                                    );
+                                }
                             }
                         }
                     }
@@ -621,54 +834,27 @@ pub(super) fn check_type_level_proof_lints(ctx: &mut LintContext<'_>, env: Typed
 
         fn visit_pattern(&mut self, ast: &'ast Ast, pat_id: lang_syntax::syntax::PatternId) {
             let node = ast.pattern(pat_id);
-            if self.want_redundant
-                && !self.ctx.is_in_pruned_meta_branch(node.span)
-                && let Pattern::Typed { pattern: inner, ty } = &node.value
-                && let Some((base_id, first_guard)) = leading_named_guard_for_slot(ast, Some(*ty))
-                && is_plain_unrefined_base_type(self.env.typed, ast, base_id)
-                && let Some(tf_id) = self.env.typed.hir.resolve_static_proof_guard(first_guard)
-                && static_proof_uniquely_determines_subject(self.env.typed, tf_id)
-                && let Some(guard_txt) = self
-                    .env
-                    .src
-                    .get(first_guard.span.start..first_guard.span.end)
-            {
-                let is_range = is_pure_range_type_alias(
-                    self.env.typed,
-                    tf_id,
-                    &mut std::collections::HashSet::new(),
-                );
-                let sep = if is_range { ": " } else { " |> " };
-                let inner_sp = ast.pattern(*inner).span;
-                let inner_txt = self
-                    .env
-                    .src
-                    .get(inner_sp.start..inner_sp.end)
-                    .unwrap_or("_");
-                let replace_span = Span::new(self.env.file_id, inner_sp.end, first_guard.span.end);
-                let full_span = Span::new(self.env.file_id, inner_sp.start, first_guard.span.end);
-                let fix = Fix {
-                    id: format!(
-                        "redundant_proof_base_type:{}:{}",
-                        self.env.file_id.0, full_span.start
-                    ),
-                    title: format!("Simplify to `{inner_txt}{sep}{guard_txt}`"),
-                    safety: FixSafety::Safe,
-                    kind: FixKind::Lint,
-                    is_preferred: true,
-                    is_organize_imports: false,
-                    edits: vec![TextEdit::new(replace_span, format!("{sep}{guard_txt}"))],
-                    delta: None,
-                };
-                self.ctx
-                    .report(
-                        &registry::REDUNDANT_PROOF_BASE_TYPE,
-                        full_span,
-                        format!(
-                            "redundant base type before `|> {guard_txt}`; write `{inner_txt}{sep}{guard_txt}` directly"
-                        ),
-                    )
-                    .with_fix(fix);
+            if !self.ctx.is_in_pruned_meta_branch(node.span) {
+                match &node.value {
+                    Pattern::Type(_) => {
+                        let prev = self.in_type_pattern;
+                        self.in_type_pattern = true;
+                        lang_syntax::visit::walk_pattern(self, ast, pat_id);
+                        self.in_type_pattern = prev;
+                        return;
+                    }
+                    Pattern::Typed { pattern: inner, ty } if self.want_redundant => {
+                        self.handled_types.insert(*ty);
+                        let inner_sp = ast.pattern(*inner).span;
+                        let inner_txt = self
+                            .env
+                            .src
+                            .get(inner_sp.start..inner_sp.end)
+                            .unwrap_or("_");
+                        report_redundant_named_slot(self.ctx, self.env, inner_sp, inner_txt, *ty);
+                    }
+                    _ => {}
+                }
             }
             lang_syntax::visit::walk_pattern(self, ast, pat_id);
         }
@@ -678,7 +864,12 @@ pub(super) fn check_type_level_proof_lints(ctx: &mut LintContext<'_>, env: Typed
             if !self.ctx.is_in_pruned_meta_branch(node.span) {
                 match &node.value {
                     Expr::Closure { params, .. } if self.want_redundant => {
-                        check_redundant_param_proof_base_types(self.ctx, self.env, params);
+                        check_redundant_param_proof_base_types(
+                            self.ctx,
+                            self.env,
+                            params,
+                            &mut self.handled_types,
+                        );
                     }
                     Expr::RecurLoop { spec, .. } if self.want_between => {
                         check_between_in_where_proofs(self.ctx, self.env, &spec.invariants);
@@ -695,6 +886,8 @@ pub(super) fn check_type_level_proof_lints(ctx: &mut LintContext<'_>, env: Typed
         env,
         want_redundant,
         want_between,
+        handled_types: std::collections::HashSet::new(),
+        in_type_pattern: false,
     };
     lang_syntax::visit::walk_ast(&mut visitor, env.ast);
 }
@@ -703,189 +896,31 @@ fn check_redundant_param_proof_base_types(
     ctx: &mut LintContext<'_>,
     env: TypedEnv<'_>,
     params: &[lang_syntax::syntax::Parameter],
+    handled_types: &mut std::collections::HashSet<TypeId>,
 ) {
-    let TypedEnv {
-        typed,
-        file_id,
-        ast,
-        src,
-    } = env;
     for param in params {
-        let Some((base_id, first_guard)) = leading_named_guard_for_slot(ast, param.ty) else {
+        let Some(ty_id) = param.ty else {
             continue;
         };
-        if !is_plain_unrefined_base_type(typed, ast, base_id) {
-            continue;
-        }
-        let Some(tf_id) = typed.hir.resolve_static_proof_guard(first_guard) else {
-            continue;
-        };
-        if !static_proof_uniquely_determines_subject(typed, tf_id) {
-            continue;
-        }
-        let guard_span = first_guard.span;
-        let Some(guard_txt) = src.get(guard_span.start..guard_span.end) else {
-            continue;
-        };
-        let is_range =
-            is_pure_range_type_alias(typed, tf_id, &mut std::collections::HashSet::new());
+        handled_types.insert(ty_id);
         if let Some(name) = &param.name {
-            let sep = if is_range { ": " } else { " |> " };
-            let replace_span = Span::new(file_id, name.span.end, guard_span.end);
-            let full_span = Span::new(file_id, name.span.start, guard_span.end);
-            let fix = Fix {
-                id: format!(
-                    "redundant_proof_base_type:{}:{}",
-                    file_id.0, full_span.start
-                ),
-                title: format!("Simplify to `{}{sep}{guard_txt}`", name.value),
-                safety: FixSafety::Safe,
-                kind: FixKind::Lint,
-                is_preferred: true,
-                is_organize_imports: false,
-                edits: vec![TextEdit::new(replace_span, format!("{sep}{guard_txt}"))],
-                delta: None,
-            };
-            ctx.report(
-                &registry::REDUNDANT_PROOF_BASE_TYPE,
-                full_span,
-                format!(
-                    "redundant base type before `|> {guard_txt}`; write `{}{sep}{guard_txt}` directly",
-                    name.value
-                ),
-            )
-            .with_fix(fix);
+            report_redundant_named_slot(ctx, env, name.span, &name.value, ty_id);
+        } else if let Some(pat_id) = param.pattern {
+            let pat_span = env.ast.pattern(pat_id).span;
+            let pat_txt = env.src.get(pat_span.start..pat_span.end).unwrap_or("_");
+            report_redundant_named_slot(ctx, env, pat_span, pat_txt, ty_id);
         } else {
-            let replacement = if is_range {
-                guard_txt.to_owned()
-            } else {
-                format!("|> {guard_txt}")
-            };
-            let ty_span = ast.ty(base_id).span;
-            let full_span = Span::new(file_id, ty_span.start, guard_span.end);
-            let fix = Fix {
-                id: format!(
-                    "redundant_proof_base_type:{}:{}",
-                    file_id.0, full_span.start
-                ),
-                title: format!("Simplify to `{replacement}`"),
-                safety: FixSafety::Safe,
-                kind: FixKind::Lint,
-                is_preferred: true,
-                is_organize_imports: false,
-                edits: vec![TextEdit::new(full_span, replacement.clone())],
-                delta: None,
-            };
-            ctx.report(
-                &registry::REDUNDANT_PROOF_BASE_TYPE,
-                full_span,
-                format!(
-                    "redundant base type before `|> {guard_txt}`; write `{replacement}` directly"
-                ),
-            )
-            .with_fix(fix);
+            report_redundant_standalone_type(ctx, env, ty_id, true);
         }
     }
 }
 
-pub(super) fn check_redundant_proof_base_types(
-    ctx: &mut LintContext<'_>,
-    env: TypedEnv<'_>,
-    fun: &Function,
-) {
-    let TypedEnv { typed, file_id, .. } = env;
-    if ctx.may_fire(&registry::PREFER_RANGE_TYPE_OVER_BETWEEN) {
-        let file_path = typed
-            .hir
-            .file(file_id)
-            .path
-            .to_string_lossy()
-            .replace('\\', "/");
-        if !file_path.ends_with("std/prim.ril") {
-            check_between_in_where_proofs(ctx, env, &fun.signature.where_proofs);
-        }
-    }
-
-    if !ctx.may_fire(&registry::REDUNDANT_PROOF_BASE_TYPE) {
-        return;
-    }
-    check_redundant_param_proof_base_types(ctx, env, &fun.signature.params);
-}
-
-pub(super) fn check_redundant_binding_proof_base_type(
-    ctx: &mut LintContext<'_>,
-    env: TypedEnv<'_>,
-    pattern: lang_syntax::syntax::PatternId,
-    ty: Option<lang_syntax::syntax::TypeId>,
-) {
-    let TypedEnv {
-        typed,
-        file_id,
-        ast,
-        src,
-    } = env;
-    if !ctx.may_fire(&registry::REDUNDANT_PROOF_BASE_TYPE) {
-        return;
-    }
-    let Some((base_id, first_guard)) = leading_named_guard_for_slot(ast, ty) else {
-        return;
-    };
-    if !is_plain_unrefined_base_type(typed, ast, base_id) {
-        return;
-    }
-    let Some(tf_id) = typed.hir.resolve_static_proof_guard(first_guard) else {
-        return;
-    };
-    if !static_proof_uniquely_determines_subject(typed, tf_id) {
-        return;
-    }
-    let guard_span = first_guard.span;
-    let Some(guard_txt) = src.get(guard_span.start..guard_span.end) else {
-        return;
-    };
-    let is_range = is_pure_range_type_alias(typed, tf_id, &mut std::collections::HashSet::new());
-    let sep = if is_range { ": " } else { " |> " };
-    let pat_span = ast.pattern(pattern).span;
-    let pat_txt = src.get(pat_span.start..pat_span.end).unwrap_or("_");
-    let replace_span = Span::new(file_id, pat_span.end, guard_span.end);
-    let full_span = Span::new(file_id, pat_span.start, guard_span.end);
-    let fix = Fix {
-        id: format!(
-            "redundant_proof_base_type:{}:{}",
-            file_id.0, full_span.start
-        ),
-        title: format!("Simplify to `{pat_txt}{sep}{guard_txt}`"),
-        safety: FixSafety::Safe,
-        kind: FixKind::Lint,
-        is_preferred: true,
-        is_organize_imports: false,
-        edits: vec![TextEdit::new(replace_span, format!("{sep}{guard_txt}"))],
-        delta: None,
-    };
-    ctx.report(
-        &registry::REDUNDANT_PROOF_BASE_TYPE,
-        full_span,
-        format!(
-            "redundant base type before `|> {guard_txt}`; write `{pat_txt}{sep}{guard_txt}` directly"
-        ),
-    )
-    .with_fix(fix);
-}
-
-pub(super) fn check_redundant_generic_proof_base_types(
+fn check_redundant_generic_proof_base_types(
     ctx: &mut LintContext<'_>,
     env: TypedEnv<'_>,
     params: &[lang_syntax::syntax::GenericParam],
+    handled_types: &mut std::collections::HashSet<TypeId>,
 ) {
-    let TypedEnv {
-        typed,
-        file_id,
-        ast,
-        src,
-    } = env;
-    if !ctx.may_fire(&registry::REDUNDANT_PROOF_BASE_TYPE) {
-        return;
-    }
     for param in params {
         // Only value generic parameters (`x: T |> Proof`); type parameters (`T |> Check`)
         // have no base value type to omit.
@@ -899,51 +934,11 @@ pub(super) fn check_redundant_generic_proof_base_types(
         if param.bound.len() != 1 {
             continue;
         }
-        let Some((base_id, first_guard)) =
-            leading_named_guard_for_slot(ast, param.bound.first().copied())
-        else {
+        let Some(&ty_id) = param.bound.first() else {
             continue;
         };
-        if !is_plain_unrefined_base_type(typed, ast, base_id) {
-            continue;
-        }
-        let Some(tf_id) = typed.hir.resolve_static_proof_guard(first_guard) else {
-            continue;
-        };
-        if !static_proof_uniquely_determines_subject(typed, tf_id) {
-            continue;
-        }
-        let guard_span = first_guard.span;
-        let Some(guard_txt) = src.get(guard_span.start..guard_span.end) else {
-            continue;
-        };
-        let is_range =
-            is_pure_range_type_alias(typed, tf_id, &mut std::collections::HashSet::new());
-        let sep = if is_range { ": " } else { " |> " };
-        let replace_span = Span::new(file_id, param.name.span.end, guard_span.end);
-        let full_span = Span::new(file_id, param.name.span.start, guard_span.end);
-        let fix = Fix {
-            id: format!(
-                "redundant_proof_base_type:{}:{}",
-                file_id.0, full_span.start
-            ),
-            title: format!("Simplify to `{}{sep}{guard_txt}`", param.name.value),
-            safety: FixSafety::Safe,
-            kind: FixKind::Lint,
-            is_preferred: true,
-            is_organize_imports: false,
-            edits: vec![TextEdit::new(replace_span, format!("{sep}{guard_txt}"))],
-            delta: None,
-        };
-        ctx.report(
-            &registry::REDUNDANT_PROOF_BASE_TYPE,
-            full_span,
-            format!(
-                "redundant base type before `|> {guard_txt}`; write `{}{sep}{guard_txt}` directly",
-                param.name.value
-            ),
-        )
-        .with_fix(fix);
+        handled_types.insert(ty_id);
+        report_redundant_named_slot(ctx, env, param.name.span, &param.name.value, ty_id);
     }
 }
 

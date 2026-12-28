@@ -206,10 +206,16 @@ impl Analyzer<'_> {
                 p.mode == Mode::Via
                     && (summary.writes.contains(&i) || summary.retained.contains(&i))
             });
+        let has_ref = fun.declared.parameters.iter().any(|p| p.mode == Mode::Ref)
+            || up_captures
+                .iter()
+                .any(|u| u.mode == Mode::Ref || (u.mode == Mode::Plain && !u.variable));
         let required_write_mode = if has_shared {
             Mode::Shared
         } else if has_mut {
             Mode::Mut
+        } else if has_ref {
+            Mode::Ref
         } else {
             Mode::Plain
         };

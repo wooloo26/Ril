@@ -56,7 +56,7 @@ fn main() -> () {
 -- @expect-stdout second
 -- @expect-stdout first
 use std/io
-type sub Resource(.{ message: str })
+type(sub) Resource(.{ message: str })
 fn acquire(message: str) -> Resource { Resource::(.{ message }) }
 fn close(resource: Resource) @Io::Console -> () { Io::println(resource.message) }
 fn main() @io -> () {
@@ -70,7 +70,7 @@ fn main() @io -> () {
 -- @case panic_runs_cleanup run-panic "failure" backend=both
 -- @expect-stdout cleanup
 use std/io
-type sub Resource(.{ id: int })
+type(sub) Resource(.{ id: int })
 fn close(_resource: Resource) @Io::Console -> () { Io::println("cleanup") }
 fn main() @io -> () {
     with Io::host()
@@ -84,7 +84,7 @@ fn main() @io -> () {
 -- @expect-stdout first
 use std/io
 eff Finalize { fn report(message: str) -> () }
-type sub Resource(.{ message: str })
+type(sub) Resource(.{ message: str })
 fn close(resource: Resource) @Finalize -> () { Finalize::report(resource.message) }
 fn main() @io -> () {
     with Io::host()
@@ -523,7 +523,7 @@ fn main() -> () {
 -- @expect-stdout 5:8
 use std/io
 eff Report { fn emit(value: int) -> () }
-type sub Event(.{ value: int })
+type(sub) Event(.{ value: int })
 fn record(event: Event) @Report -> () { Report::emit(event.value) }
 fn main() @io -> () {
     with Io::host()
@@ -556,7 +556,7 @@ fn main() -> () {
 }
 
 -- @case mutable_cleanup_changes_the_callers_resource run-pass backend=both
-type sub Handle(.{ var id: int })
+type(sub) Handle(.{ var id: int })
 mut fn close(mut handle: Handle) -> () { handle.id = 42 }
 mut fn scope(mut handle: Handle) -> () {
     defer close(mut handle)
@@ -1049,7 +1049,7 @@ where
     mut fn append(delta: int) &up(mut state) -> () {
         state.total += delta
     }
-    fn read_total() &up(ref state) -> int {
+    ref fn read_total() &up(ref state) -> int {
         state.total
     }
 }

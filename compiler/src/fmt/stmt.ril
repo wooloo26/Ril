@@ -111,6 +111,7 @@ pkg fn build_where_clause(
     via proofs: []WhereProof,
     end_limit: int,
     inline_brace_sep: bool = false,
+    force_where_newline: bool = false,
 ) @Fmt -> (DocId, DocId) {
     if len(ref helpers) == 0 && len(ref proofs) == 0 {
         return (Docs::EMPTY, Docs::EMPTY)
@@ -133,10 +134,10 @@ pkg fn build_where_clause(
     }
     let where_kw_limit = Tokens::prev_where_keyword_start(Fmt::tokens(), first_start) ?? first_start
     let (leading_where, had_lw) = Fmt::emit_leading(where_kw_limit, false)
-    let prefix_sep = if had_lw {
-        Context::concat([Context::hard_line(), leading_where])
-    } else {
-        Context::line()
+    let prefix_sep = match {
+        had_lw -> Context::concat([Context::hard_line(), leading_where])
+        force_where_newline -> Context::hard_line()
+        _ -> Context::line()
     }
 
     let mut body_parts: []DocId = []

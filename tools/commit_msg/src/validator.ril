@@ -38,7 +38,7 @@ pkg fn validate_bytes(data: bytes, strip_comments: bool) @no(gc) -> 0..=2 {
         if saw_first { 0 } else { 1 }
     }
 where
-    fn find_nl(start |> 0..n) @no(gc) -> int |> start..=n {
+    fn find_nl(start: 0..n) @no(gc) -> start..=n {
         recur start..n as p {
             if data[p] == '\n' { p } else { recur(p + 1) }
         } else {
@@ -46,11 +46,12 @@ where
         }
     }
 
-    fn is_scissors(pos |> 0..n, line_end |> pos..=n) @no(gc) -> bool {
+    fn is_scissors(pos: 0..n, line_end: pos..=n) @no(gc) -> bool {
         if line_end - pos < slen {
             return false
         }
-        recur 0..slen as i, pos as j: int where j >= 0 && j <= n - (slen - i) {
+        recur 0..slen as i, pos as j: int
+        where j >= 0 && j <= n - (slen - i) {
             if data[j] != scissors[i] {
                 return false
             }
@@ -60,8 +61,9 @@ where
         }
     }
 
-    fn trim_end(pos |> 0..n, line_end |> pos..=n) @no(gc) -> int |> pos..=line_end {
-        recur line_end as e where e >= pos && e <= line_end {
+    fn trim_end(pos: 0..n, line_end: pos..=n) @no(gc) -> pos..=line_end {
+        recur line_end as e
+        where e >= pos && e <= line_end {
             if e > pos {
                 let b = data[e - 1]
                 if b == ' ' || b == '\t' || b == '\r' {
@@ -72,7 +74,7 @@ where
         }
     }
 
-    fn has_colon(pos |> 0..n, end |> pos..=n) @no(gc) -> bool {
+    fn has_colon(pos: 0..n, end: pos..=n) @no(gc) -> bool {
         recur pos..end as k {
             if data[k] == ':' {
                 return true

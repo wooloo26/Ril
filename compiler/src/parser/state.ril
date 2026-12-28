@@ -83,7 +83,7 @@ pub eff Parser {
     fn source() -> SourceFile
     fn tokens() -> []Token
     fn kind() -> FileKind
-    fn pos() -> int |> Nat
+    fn pos() -> Nat
     fn last() -> Span
     fn recover() -> bool
     fn depth() -> int
@@ -114,38 +114,38 @@ pub eff Parser {
 
 -- Stateful handler record for `State::Parser` with top-level item installation and finalization.
 pub type ParserHandle = .{
-    ref fn source() -> SourceFile,
-    ref fn tokens() -> []Token,
-    ref fn kind() -> FileKind,
-    ref fn pos() -> int |> Nat,
-    ref fn last() -> Span,
-    ref fn recover() -> bool,
-    ref fn depth() -> int,
-    ref fn delimiters_len() -> int,
-    ref fn top_delimiter() -> ?Delimiter,
-    ref fn expr(id: ExprId) -> Spanned<Expr>,
-    ref fn ty(id: TypeId) -> Spanned<TypeNode>,
-    ref fn pattern(id: PatternId) -> Spanned<Pattern>,
-    ref fn stmt(id: StmtId) -> Spanned<Stmt>,
-    ref fn is_grouped(id: ExprId) -> bool,
-    ^mut fn set_pos(target: int) -> (),
-    ^mut fn set_last(sp: Span) -> (),
-    ^mut fn set_depth(d: int) -> (),
-    ^mut fn push_delimiter(d: Delimiter) -> (),
-    ^mut fn truncate_delimiters(depth: int) -> (),
-    ^mut fn swap_allow_record_field_vis(v: bool) -> bool,
-    ^mut fn push_diag(diag: Diagnostic) -> (),
-    ^mut fn checkpoint() -> AstCheckpoint,
-    ^mut fn commit(cp: AstCheckpoint) -> (),
-    ^mut fn rollback(cp: AstCheckpoint) -> (),
-    ^mut fn add_expr(span: Span, value: Expr) -> ExprId,
-    ^mut fn add_ty(span: Span, value: TypeNode) -> TypeId,
-    ^mut fn add_pattern(span: Span, value: Pattern) -> PatternId,
-    ^mut fn add_stmt(span: Span, value: Stmt) -> StmtId,
-    ^mut fn set_stmt(id: StmtId, node: Spanned<Stmt>) -> (),
-    ^mut fn add_group(span: Span, inner: ExprId) -> ExprId,
-    ^mut fn extend_items(ref items: []StmtId) -> (),
-    ref fn finish() -> ParseOutput,
+    ref source: fn() &up(ref) -> SourceFile,
+    ref tokens: fn() &up(ref) -> []Token,
+    ref kind: fn() &up(ref) -> FileKind,
+    ref pos: fn() &up(ref) -> Nat,
+    ref last: fn() &up(ref) -> Span,
+    ref recover: fn() &up(ref) -> bool,
+    ref depth: fn() &up(ref) -> int,
+    ref delimiters_len: fn() &up(ref) -> int,
+    ref top_delimiter: fn() &up(ref) -> ?Delimiter,
+    ref expr: fn(id: ExprId) &up(ref) -> Spanned<Expr>,
+    ref ty: fn(id: TypeId) &up(ref) -> Spanned<TypeNode>,
+    ref pattern: fn(id: PatternId) &up(ref) -> Spanned<Pattern>,
+    ref stmt: fn(id: StmtId) &up(ref) -> Spanned<Stmt>,
+    ref is_grouped: fn(id: ExprId) &up(ref) -> bool,
+    ^mut set_pos: fn(target: int) &up -> (),
+    ^mut set_last: fn(sp: Span) &up -> (),
+    ^mut set_depth: fn(d: int) &up -> (),
+    ^mut push_delimiter: fn(d: Delimiter) &up -> (),
+    ^mut truncate_delimiters: fn(depth: int) &up -> (),
+    ^mut swap_allow_record_field_vis: fn(v: bool) &up -> bool,
+    ^mut push_diag: fn(diag: Diagnostic) &up -> (),
+    ^mut checkpoint: fn() &up -> AstCheckpoint,
+    ^mut commit: fn(cp: AstCheckpoint) &up -> (),
+    ^mut rollback: fn(cp: AstCheckpoint) &up -> (),
+    ^mut add_expr: fn(span: Span, value: Expr) &up -> ExprId,
+    ^mut add_ty: fn(span: Span, value: TypeNode) &up -> TypeId,
+    ^mut add_pattern: fn(span: Span, value: Pattern) &up -> PatternId,
+    ^mut add_stmt: fn(span: Span, value: Stmt) &up -> StmtId,
+    ^mut set_stmt: fn(id: StmtId, node: Spanned<Stmt>) &up -> (),
+    ^mut add_group: fn(span: Span, inner: ExprId) &up -> ExprId,
+    ^mut extend_items: fn(ref items: []StmtId) &up -> (),
+    ref finish: fn() &up(ref) -> ParseOutput,
 }
 
 mut fn pop_to_len<T>(mut xs: []T, target: int) -> () {
@@ -227,7 +227,7 @@ where
         mut diagnostics: []Diagnostic,
     }
 
-    fn get_top_delimiter() &up(ref st) -> ?Delimiter {
+    ref fn get_top_delimiter() &up(ref st) -> ?Delimiter {
         let n = len(ref st.delimiters)
         if n > 0 { Some(st.delimiters[n - 1]) } else { None }
     }
@@ -260,7 +260,7 @@ where
         st.recover = cp.recover
     }
 
-    fn do_finish() &up(ref st) -> ParseOutput {
+    ref fn do_finish() &up(ref st) -> ParseOutput {
         ParseOutput.{
             ast: Arena::snapshot(ref st.ast),
             diagnostics: st.diagnostics[0..len(ref st.diagnostics)],
@@ -289,7 +289,7 @@ pub fn rollback(cp: AstCheckpoint) @Parser -> () {
 }
 
 -- Skips consecutive `Kind::Newline` tokens starting from absolute index `idx`.
-pub fn skip_newlines_from(idx: int) @Parser -> int |> Nat {
+pub fn skip_newlines_from(idx: int) @Parser -> Nat {
     let toks = Parser::tokens()
     let n = len(toks)
     let start = if idx < 0 { 0 } else { idx }
@@ -431,7 +431,7 @@ pub fn bump_text_span() @Parser -> (str, Span) {
 }
 
 -- Consumes `count` tokens (`count >= 1`) and returns their joined span.
-pub fn bump_tokens(count |> 1..) @Parser -> Span {
+pub fn bump_tokens(count: 1..) @Parser -> Span {
     let first = bump_span()
     let last_sp = recur 1..count as i, first as acc {
         recur(i + 1, bump_span())

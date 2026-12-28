@@ -15,7 +15,7 @@ pub type AstLen(.{
 })
 
 -- Arena-allocated syntax tree for a single Ril source file (`sub`-sealed for encapsulated mutation).
-pub type sub Ast(.{
+pub type(sub) Ast(.{
     mut exprs: []Spanned<Expr>,
     mut types: []Spanned<TypeNode>,
     mut patterns: []Spanned<Pattern>,
@@ -37,7 +37,7 @@ pub fn empty() -> new Ast {
 }
 
 -- Returns a detached shallow snapshot of `ast` (copies the 6 node-ID arrays, not node payloads).
-pub fn snapshot(ref ast: Ast) -> new Ast {
+pub ref fn snapshot(ref ast: Ast) -> new Ast {
     Ast::(.{
         exprs: ast._.exprs[0..len(ref ast._.exprs)],
         types: ast._.types[0..len(ref ast._.types)],

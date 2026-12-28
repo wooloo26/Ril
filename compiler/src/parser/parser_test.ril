@@ -56,8 +56,8 @@ fn parses_core_declarations_types_effects_and_submodules() -> () {
     let text = lines([
         "use std/array",
         "pub type Port(1..=65535)",
-        "pub linear type sub Handle(int)",
-        "pub type sub Tree<T> {{",
+        "pub linear type(sub) Handle(int)",
+        "pub type(sub) Tree<T> {{",
         "    Leaf(T)",
         "    Node(Tree<T>, Tree<T>)",
         "}}",
@@ -289,8 +289,8 @@ fn parses_three_derive_forms_and_rejects_invalid_forms() -> () {
         FileKind::Module,
     )
     Testing::eq(len(Arena::items(ast)), 1)
-    Testing::eq(parse_err_code(32, "type sub Box\n", FileKind::Module), Code::E0120)
-    let ok_iface = parse_ok(33, "pub type sub Box\n", FileKind::Interface)
+    Testing::eq(parse_err_code(32, "type(sub) Box\n", FileKind::Module), Code::E0120)
+    let ok_iface = parse_ok(33, "pub type(sub) Box\n", FileKind::Interface)
     Testing::eq(len(Arena::items(ok_iface)), 1)
     Testing::eq(
         parse_err_code(
@@ -345,13 +345,13 @@ fn parses_separators_recovery_and_mapped_storage() -> () {
 }
 
 meta(Testing::Test)
-fn parses_record_fn_method_fields_and_rejects_invalid_forms() -> () {
+fn parses_record_callable_fields_and_rejects_method_syntax() -> () {
     let valid_src = lines([
         "type Handle = .{{",
-        "    fn tag() -> str,",
-        "    ref fn read(key: str) -> int,",
-        "    ^mut fn write(key: str, val: int) -> (),",
-        "    var mut fn step(n: int) -> (),",
+        "    tag: fn() -> str,",
+        "    ref read: fn(key: str) &up(ref) -> int,",
+        "    ^mut write: fn(key: str, val: int) &up -> (),",
+        "    var mut step: fn(n: int) &up -> (),",
         "}}",
         "",
     ])
@@ -371,34 +371,26 @@ fn parses_record_fn_method_fields_and_rejects_invalid_forms() -> () {
         return ()
     }
     Testing::assert(len(fields) == 4)
-    Testing::eq(fields[0].is_method, true)
     Testing::eq(fields[0].storage.mode, Mode::Plain)
-    Testing::eq(fields[1].is_method, true)
     Testing::eq(fields[1].storage.mode, Mode::Ref)
-    Testing::eq(fields[2].is_method, true)
     Testing::eq(fields[2].storage.mode, Mode::Shared)
-    Testing::eq(fields[3].is_method, true)
     Testing::eq(fields[3].storage.variable, true)
     Testing::eq(fields[3].storage.mode, Mode::Mut)
 
     Testing::eq(
-        parse_err_code(39, "type B = .{{ ^mut fn f() &up(^mut) -> () }}\n", FileKind::Module),
-        Code::E0538,
+        parse_err_code(39, "type B = .{{ ref fn read() -> int }}\n", FileKind::Module),
+        Code::E0113,
     )
     Testing::eq(
-        parse_err_code(40, "type B = .{{ fn f() &up -> () }}\n", FileKind::Module),
-        Code::E0538,
+        parse_err_code(40, "type B = .{{ fn f() -> () }}\n", FileKind::Module),
+        Code::E0113,
     )
     Testing::eq(
-        parse_err_code(41, "type B = .{{ fn f() &up(x) -> () }}\n", FileKind::Module),
-        Code::E0538,
+        parse_err_code(41, "type sub Bad(int)\n", FileKind::Module),
+        Code::E0120,
     )
     Testing::eq(
-        parse_err_code(42, "type B = .{{ fn f() &.. -> () }}\n", FileKind::Module),
-        Code::E0547,
-    )
-    Testing::eq(
-        parse_err_code(43, "type B(.{{ fn f() -> int = g }})\n", FileKind::Module),
+        parse_err_code(42, "eff pkg Bad\n", FileKind::Module),
         Code::E0120,
     )
     Testing::eq(

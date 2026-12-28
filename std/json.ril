@@ -585,7 +585,7 @@ meta fn nominal_allowed_keys<T |> Meta::NominalRecordTarget>(target: Type<T>) ->
     allowed
 }
 
-fn kind_name(ref val: Value) -> str {
+ref fn kind_name(ref val: Value) -> str {
     match val {
         Null -> "null"
         Bool(_) -> "bool"
@@ -792,7 +792,7 @@ fn decode_missing_field<FieldTy>(field_path: str) -> !<FieldTy, str> {
     }
 }
 
-fn check_unknown_keys(obj: [str: Value], ref allowed: []str, path: str) -> !<(), str> {
+ref fn check_unknown_keys(obj: [str: Value], ref allowed: []str, path: str) -> !<(), str> {
     recur in(obj) as (k, _) {
         if !StdArray::contains(ref allowed, k) {
             return Err("{path}.{k}: unknown field")
@@ -1065,7 +1065,7 @@ pub fn decode<T>(text: str, strict: bool = false) @gc -> !<T, str> {
 -- ============================================================================
 
 -- Looks up field `key` on a `Json::Object`, returning `None` otherwise.
-pub fn get(ref val: Value, key: str) @gc -> ?Value {
+pub ref fn get(ref val: Value, key: str) @gc -> ?Value {
     match val {
         Object(obj) -> obj?[key]
         _ -> None
@@ -1073,7 +1073,7 @@ pub fn get(ref val: Value, key: str) @gc -> ?Value {
 }
 
 -- Looks up element `idx` on a `Json::Array`, returning `None` if out of bounds or not an array.
-pub fn index(ref val: Value, idx: int) @gc -> ?Value {
+pub ref fn index(ref val: Value, idx: int) @gc -> ?Value {
     match val {
         Array(items) -> items?[idx]
         _ -> None
@@ -1132,7 +1132,7 @@ pub fn query<T>(val: Value, pointer: str) @gc -> ?T {
 }
 
 -- Reports whether `val` is `Json::Null`.
-pub fn is_null(ref val: Value) -> bool {
+pub ref fn is_null(ref val: Value) -> bool {
     match val {
         Value::Null -> true
         _ -> false
@@ -1140,7 +1140,7 @@ pub fn is_null(ref val: Value) -> bool {
 }
 
 -- Extracts an `int` from `Json::Int`.
-pub fn as_int(ref val: Value) @gc -> ?int {
+pub ref fn as_int(ref val: Value) @gc -> ?int {
     match val {
         Value::Int(n) -> Some(n)
         _ -> None
@@ -1148,7 +1148,7 @@ pub fn as_int(ref val: Value) @gc -> ?int {
 }
 
 -- Extracts a `bool` from `Json::Bool`.
-pub fn as_bool(ref val: Value) -> ?bool {
+pub ref fn as_bool(ref val: Value) -> ?bool {
     match val {
         Value::Bool(v) -> Some(v)
         _ -> None
@@ -1156,7 +1156,7 @@ pub fn as_bool(ref val: Value) -> ?bool {
 }
 
 -- Extracts an `f64` from `Json::Float` (or promotes `Json::Int`).
-pub fn as_f64(ref val: Value) -> ?f64 {
+pub ref fn as_f64(ref val: Value) -> ?f64 {
     match val {
         Value::Float(f) -> Some(f)
         Value::Int(n) -> Some(Numeric::to_float(n))
@@ -1165,7 +1165,7 @@ pub fn as_f64(ref val: Value) -> ?f64 {
 }
 
 -- Extracts a `str` from `Json::Str`.
-pub fn as_str(ref val: Value) @gc -> ?str {
+pub ref fn as_str(ref val: Value) @gc -> ?str {
     match val {
         Str(s) -> Some(s)
         _ -> None
@@ -1173,7 +1173,7 @@ pub fn as_str(ref val: Value) @gc -> ?str {
 }
 
 -- Extracts a `[]Value` from `Json::Array`.
-pub fn as_array(ref val: Value) @gc -> ?[]Value {
+pub ref fn as_array(ref val: Value) @gc -> ?[]Value {
     match val {
         Array(items) -> Some(items)
         _ -> None
@@ -1181,7 +1181,7 @@ pub fn as_array(ref val: Value) @gc -> ?[]Value {
 }
 
 -- Extracts a `[str: Value]` from `Json::Object`.
-pub fn as_object(ref val: Value) @gc -> ?[str: Value] {
+pub ref fn as_object(ref val: Value) @gc -> ?[str: Value] {
     match val {
         Object(obj) -> Some(obj)
         _ -> None

@@ -62,6 +62,7 @@ impl<'a> Collector<'a> {
             Expr::Derive { base, body, .. } => {
                 self.walk_expr(ctx, *base, all_fns);
                 self.walk_expr(ctx, *body, all_fns);
+                ctx.may_produce_stack_composite = true;
                 let fits_stack = self
                     .program
                     .types
@@ -369,6 +370,7 @@ impl<'a> Collector<'a> {
                         "slicing allocates a new GC array/str/bytes copy",
                     );
                 } else if *safe {
+                    ctx.may_produce_stack_composite = true;
                     if !is_inline_safe {
                         self.seed_gc(
                             ctx,
@@ -441,6 +443,7 @@ impl<'a> Collector<'a> {
                     self.walk_expr(ctx, arg.value, all_fns);
                 }
                 if args.len() >= 2 {
+                    ctx.may_produce_stack_composite = true;
                     let ty = self.program.types.get(&span);
                     if ty.and_then(|t| self.program.flat_sret_bytes(t)).is_some()
                         || self.expr_flat_sret_bytes(ctx.file, expr_id).is_some()
@@ -478,6 +481,7 @@ impl<'a> Collector<'a> {
                 if let Some(spread_id) = spread {
                     self.walk_expr(ctx, *spread_id, all_fns);
                 }
+                ctx.may_produce_stack_composite = true;
                 let ty = self.program.types.get(&span);
                 if ty.and_then(|t| self.program.flat_sret_bytes(t)).is_some()
                     || self.expr_flat_sret_bytes(ctx.file, expr_id).is_some()
@@ -551,6 +555,7 @@ impl<'a> Collector<'a> {
                     self.walk_expr(ctx, item, all_fns);
                 }
                 if !items.is_empty() {
+                    ctx.may_produce_stack_composite = true;
                     let ty = self.program.types.get(&span);
                     if ty.and_then(|t| self.program.flat_sret_bytes(t)).is_some()
                         || self.expr_flat_sret_bytes(ctx.file, expr_id).is_some()
@@ -810,6 +815,7 @@ impl<'a> Collector<'a> {
             } => {
                 self.walk_expr(ctx, *iterable, all_fns);
                 self.walk_expr(ctx, *value, all_fns);
+                ctx.may_produce_stack_composite = true;
                 let ty = self.program.types.get(&span);
                 let val_span = self.ast(ctx.file).expr(*value).span;
                 let val_ty = self.program.types.get(&val_span);
@@ -1272,9 +1278,30 @@ impl<'a> Collector<'a> {
             non_zero_locals: BTreeSet::new(),
             active_post_defers: Vec::new(),
             handlers: Vec::new(),
+            may_produce_stack_composite: false,
             user_file: ctx.user_file,
         };
         self.walk_expr(&mut closure_ctx, body, all_fns);
+        if arena_depth == 0
+            && closure_ctx.may_produce_stack_composite
+            && let Some(Ty::Callable(call)) = self.program.types.get(&span)
+            && matches!(call.result_mode, Mode::Plain | Mode::New)
+            && self.is_non_flat_gc_composite_return(&call.result)
+        {
+            self.seed(
+                closure_owner,
+                BKind::Gc,
+                RuleOrigin {
+                    at: Some(span),
+                    call: None,
+                    cause: Some(WitnessCause::GcAlloc),
+                    detail: Some(
+                        "returning non-flat composite type requires GC heap (cannot use stack sret; refine int fields e.g. I32/U32)".into(),
+                    ),
+                    follow_premise: None,
+                },
+            );
+        }
 
         if ctx.user_file {
             let captures = self.collect_closure_captures(span);

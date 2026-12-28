@@ -608,6 +608,19 @@ impl<'program> Analyzer<'program> {
                 }
             }
             if matches!(mode, Mode::Mut | Mode::Shared | Mode::New | Mode::Via) {
+                if *mode == Mode::Shared
+                    && (!has_body
+                        || !modeled_stores
+                        || sig.is_some_and(|s| {
+                            !s.effects.is_empty()
+                                || s.open_effects
+                                || !s.effect_vars.is_empty()
+                                || !s.state.is_empty()
+                                || s.open_state
+                        }))
+                {
+                    ledger.mark_retained(value);
+                }
                 let origins: BTreeSet<_> = value.root_dependencies().collect();
                 for source in origins {
                     if let Some(formal) = formal
@@ -707,7 +720,50 @@ impl<'program> Analyzer<'program> {
                 }),
             };
             if let Some(mut result) = self.return_template(fun, &entry) {
-                if matches!(
+                if !fun.generics.is_empty() {
+                    let result_ty = self
+                        .program
+                        .propagation_inputs
+                        .get(&span)
+                        .unwrap_or_else(|| self.ty(span))
+                        .clone();
+                    self.prune_immutable_members(&result_ty, &mut result);
+                }
+                if fun.signature.result_mode == Mode::Ref && !fun.is_with {
+                    result.requires_new = false;
+                    result.trivially_fresh = false;
+                    for member in result.members.values_mut() {
+                        member.requires_new = false;
+                        member.trivially_fresh = false;
+                        member.transform(&mut |origin| {
+                            origin.fix_mode(origin.mode.project(Access::Ref));
+                            origin.new = false;
+                        });
+                    }
+                    let has_live_member = result
+                        .members
+                        .values()
+                        .flat_map(Datum::origins)
+                        .any(|o| o.mode != Access::Immutable);
+                    let all_fresh_or_immutable_roots = !result.roots.is_empty()
+                        && result
+                            .roots
+                            .iter()
+                            .all(|root| root.new || root.mode == Access::Immutable);
+                    for root in &mut result.roots {
+                        let next = if all_fresh_or_immutable_roots {
+                            if has_live_member {
+                                Access::Ref
+                            } else {
+                                Access::Immutable
+                            }
+                        } else {
+                            root.mode.project(Access::Ref)
+                        };
+                        root.fix_mode(next);
+                        root.new = false;
+                    }
+                } else if matches!(
                     fun.signature.result_mode,
                     Mode::Ref | Mode::Shared | Mode::Mut
                 ) {
@@ -736,15 +792,6 @@ impl<'program> Analyzer<'program> {
                             }
                         }
                     }
-                }
-                if !fun.generics.is_empty() {
-                    let result_ty = self
-                        .program
-                        .propagation_inputs
-                        .get(&span)
-                        .unwrap_or_else(|| self.ty(span))
-                        .clone();
-                    self.prune_immutable_members(&result_ty, &mut result);
                 }
                 self.instantiate_call_regions(ctx, fun.name.span, values, &mut result);
                 return result;
@@ -787,7 +834,11 @@ impl<'program> Analyzer<'program> {
                     );
                 }
                 result.transform(&mut |origin| {
-                    origin.fix_mode(Access::from_mode(fun.signature.result_mode));
+                    if fun.signature.result_mode == Mode::Ref && !fun.is_with {
+                        origin.fix_mode(origin.mode.project(Access::Ref));
+                    } else {
+                        origin.fix_mode(Access::from_mode(fun.signature.result_mode));
+                    }
                     origin.new = false;
                     if fun.is_with && fun.signature.result_mode == Mode::Ref {
                         origin.call_scoped_access = true;

@@ -87,6 +87,25 @@ impl Checker<'_> {
                     equivalent
                 })
             }
+            (Ty::Adt(a), Ty::Adt(b))
+                if a.definition == b.definition
+                    && a.arguments.len() == b.arguments.len()
+                    && (actual.is_option(self.hir) || actual.is_result(self.hir)) =>
+            {
+                a.arguments
+                    .iter()
+                    .zip(&b.arguments)
+                    .enumerate()
+                    .all(|(idx, (fa, tb))| match (fa, tb) {
+                        (crate::GenericValue::Type(ft), crate::GenericValue::Type(tt)) => {
+                            path.push(Step::Position(idx));
+                            let ok = self.adjustments(env, ft, tt, path, adjustments);
+                            path.pop();
+                            ok
+                        }
+                        _ => fa == tb,
+                    })
+            }
             _ => self.fits(env, actual, expected),
         }
     }

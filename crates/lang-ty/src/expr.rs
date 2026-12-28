@@ -354,9 +354,10 @@ impl Checker<'_> {
                         );
                     }
                     members.push(Member {
-                        mode: member.map_or(super::MemberMode::PLAIN, |m| {
-                            self.literal_element(env, Some(item), m).mode
-                        }),
+                        mode: member.map_or_else(
+                            || self.literal_element_mode(env, Some(item)),
+                            |m| self.literal_element(env, Some(item), m).mode,
+                        ),
                         ty,
                     });
                 }

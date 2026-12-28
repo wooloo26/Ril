@@ -307,20 +307,8 @@ pkg fn print_forbids(via items: []Path) @Fmt -> DocId {
     Context::concat(ref parts)
 }
 
-pkg fn print_obligations(
-    ob: Obligations,
-    skip_method_up: bool = false,
-    is_ctl: bool = false,
-) @Fmt -> DocId {
-    let has_visible_state = recur 0..len(ob.state) as si {
-        if !(skip_method_up && ob.state[si].kind == StateKind::Environment) {
-            true
-        } else {
-            recur(si + 1)
-        }
-    } else {
-        false
-    }
+pkg fn print_obligations(ob: Obligations, is_ctl: bool = false) @Fmt -> DocId {
+    let has_visible_state = len(ob.state) > 0
     if !is_ctl && ob.open_effects && ob.open_state && len(ob.effects) == 0 && !has_visible_state &&
         len(ob.forbids) == 0 &&
         len(ob.with_effects) == 0 {
@@ -358,10 +346,8 @@ pkg fn print_obligations(
         push_spaced(mut parts, Context::text("&.."))
     }
     recur in(ob.state) as clause {
-        if !(skip_method_up && clause.kind == StateKind::Environment) {
-            let clause_doc = print_state_clause(clause)
-            push_spaced(mut parts, clause_doc)
-        }
+        let clause_doc = print_state_clause(clause)
+        push_spaced(mut parts, clause_doc)
     }
     Context::concat(ref parts)
 }
@@ -578,11 +564,11 @@ fn callable_pattern_mode_text(m: Mode) -> str {
 
 fn print_callable_pattern(spec: CallablePatSpec) @Fmt -> DocId {
     let kw = Context::text("fn")
-    let rest = print_callable_pattern_parts(spec, false)
+    let rest = print_callable_pattern_parts(spec)
     Context::concat([kw, rest])
 }
 
-fn print_callable_pattern_parts(spec: CallablePatSpec, skip_method_up: bool) @Fmt -> DocId {
+fn print_callable_pattern_parts(spec: CallablePatSpec) @Fmt -> DocId {
     let mut parts: []DocId = [Context::text("(")]
     if spec.any_params {
         Array::push(mut parts, Context::text(".."))
@@ -600,7 +586,7 @@ fn print_callable_pattern_parts(spec: CallablePatSpec, skip_method_up: bool) @Fm
         }
     }
     Array::push(mut parts, Context::text(")"))
-    let ob_doc = print_obligations(spec.obligations, skip_method_up)
+    let ob_doc = print_obligations(spec.obligations)
     if ob_doc != Docs::EMPTY {
         Array::push(mut parts, Context::text(" "))
         Array::push(mut parts, ob_doc)
@@ -767,42 +753,14 @@ fn print_record_type(
             Array::push(mut fparts, Context::text(vis_str))
             Array::push(mut fparts, Context::text(" "))
         }
-        if f.is_method {
-            Array::push(mut fparts, print_storage(f.storage, true))
-            Array::push(mut fparts, Context::text("fn "))
-            Array::push(mut fparts, Context::text(f.name.value))
-            match Arena::ty(Fmt::ast(), f.ty).value {
-                TypeNode::Callable(sig) ->
-                    Array::push(
-                        mut fparts,
-                        Decl::print_signature_parts(sig, f.name.span.end, true),
-                    )
-                TypeNode::CallablePattern(any_p, params, obligations, rm, res) ->
-                    Array::push(
-                        mut fparts,
-                        print_callable_pattern_parts(
-                            CallablePatSpec::(.{
-                                any_params: any_p,
-                                params,
-                                obligations,
-                                result_mode: rm,
-                                result: res,
-                            }),
-                            true,
-                        ),
-                    )
-                _ -> ()
-            }
-        } else {
-            Array::push(mut fparts, print_storage(f.storage, true))
-            Array::push(mut fparts, Context::text(f.name.value))
-            let sep = if Context::is_bare_refinement(f.ty) { " " } else { ": " }
-            Array::push(mut fparts, Context::text(sep))
-            Array::push(mut fparts, print_type(f.ty))
-            if let Some(def) = f.default {
-                Array::push(mut fparts, Context::text(" = "))
-                Array::push(mut fparts, FmtExpr::print_expr(def))
-            }
+        Array::push(mut fparts, print_storage(f.storage, true))
+        Array::push(mut fparts, Context::text(f.name.value))
+        let sep = if Context::is_bare_refinement(f.ty) { " " } else { ": " }
+        Array::push(mut fparts, Context::text(sep))
+        Array::push(mut fparts, print_type(f.ty))
+        if let Some(def) = f.default {
+            Array::push(mut fparts, Context::text(" = "))
+            Array::push(mut fparts, FmtExpr::print_expr(def))
         }
         Array::push(
             mut items,

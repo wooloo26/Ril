@@ -529,7 +529,7 @@ fn known_factory_record_fields_are_total_while_var_slots_and_fields_stay_conserv
         "    mut fn bump(delta: int) &up(mut st) -> () {\n",
         "        st.count += delta\n",
         "    }\n",
-        "    fn read() &up(ref st) -> int {\n",
+        "    ref fn read() &up(ref st) -> int {\n",
         "        st.count\n",
         "    }\n",
         "}\n",

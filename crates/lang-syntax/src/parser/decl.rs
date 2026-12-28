@@ -514,12 +514,8 @@ impl Parser<'_> {
             Ok(Mode::Shared)
         } else if self.eat("mut") {
             Ok(Mode::Mut)
-        } else if self.is("ref") && self.next_text() == "fn" {
-            Err(self.error(
-                Code::E0120,
-                self.current().span,
-                "function declarations only use 'fn', 'mut fn', or '^mut fn' ('ref fn' is only for record methods)",
-            ))
+        } else if self.eat("ref") {
+            Ok(Mode::Ref)
         } else {
             Ok(Mode::Plain)
         }
@@ -1231,15 +1227,42 @@ impl Parser<'_> {
         Ok(obligations)
     }
 
+    fn parse_decl_rep_vis(
+        &mut self,
+        kw: &str,
+    ) -> Result<(crate::syntax::RepVisibility, Option<Span>)> {
+        if self.tight("(") {
+            self.open("(", ")", Layout::List)?;
+            self.skip_lines();
+            let vis = if self.eat("sub") {
+                (crate::syntax::RepVisibility::Sub, Some(self.last))
+            } else if self.eat("pkg") {
+                (crate::syntax::RepVisibility::Package, Some(self.last))
+            } else {
+                return Err(self.error(
+                    Code::E0120,
+                    self.current().span,
+                    format!("expected 'sub' or 'pkg' inside '{kw}(...)'"),
+                ));
+            };
+            self.skip_lines();
+            self.close(")")?;
+            Ok(vis)
+        } else if matches!(self.text(), "sub" | "pkg") {
+            let found = self.text();
+            Err(self.error(
+                Code::E0120,
+                self.current().span,
+                format!("write '{kw}({found})' instead of '{kw} {found}'"),
+            ))
+        } else {
+            Ok((crate::syntax::RepVisibility::Transparent, None))
+        }
+    }
+
     fn type_decl(&mut self, is_linear: bool) -> Result<TypeDecl> {
         self.require("type")?;
-        let (rep_vis, rep_vis_span) = if self.eat("sub") {
-            (crate::syntax::RepVisibility::Sub, Some(self.last))
-        } else if self.eat("pkg") {
-            (crate::syntax::RepVisibility::Package, Some(self.last))
-        } else {
-            (crate::syntax::RepVisibility::Transparent, None)
-        };
+        let (rep_vis, rep_vis_span) = self.parse_decl_rep_vis("type")?;
         let name = self.name(Some(Word::Pascal), false)?;
         let mut generics = self.generics()?;
         let (kind, definition, body_span) = if !is_linear && self.eat("->") {
@@ -1337,7 +1360,7 @@ impl Parser<'_> {
             return Err(self.error(
                 Code::E0120,
                 self.current().span,
-                "place 'sub'/'pkg' right after 'type', e.g. 'type sub Name(...)' or 'type sub Name { ... }'",
+                "place '(sub)'/'(pkg)' right after 'type', e.g. 'type(sub) Name(...)' or 'type(sub) Name { ... }'",
             ));
         } else if self.is("{") {
             let body_start = self.current().span;
@@ -1352,12 +1375,17 @@ impl Parser<'_> {
                     let name = self.name(Some(Word::Pascal), false)?;
                     let payload = if self.tight("(") {
                         let opening = self.open("(", ")", Layout::List)?;
-                        let mut fields = self.list(")", Self::ty)?;
+                        let mut fields = self.list(")", |p| {
+                            let storage = p.storage(false)?;
+                            let ty = p.ty()?;
+                            Ok((storage, ty))
+                        })?;
                         if fields.is_empty() {
-                            fields.push(
+                            fields.push((
+                                Storage::default(),
                                 self.ast
                                     .add_ty(opening.join(self.last), crate::syntax::Type::Unit),
-                            );
+                            ));
                         }
                         Some(fields)
                     } else {
@@ -1440,7 +1468,7 @@ impl Parser<'_> {
             return Err(self.error(
                 Code::E0120,
                 self.current().span,
-                "nominal representations require tight parentheses, e.g. 'type Name(Underlying)' or 'type sub Name(.{ ... })'",
+                "nominal representations require tight parentheses, e.g. 'type Name(Underlying)' or 'type(sub) Name(.{ ... })'",
             ));
         };
         Ok(TypeDecl {
@@ -1472,7 +1500,7 @@ impl Parser<'_> {
             return Err(self.error(
                 Code::E0120,
                 self.current().span,
-                "place 'sub'/'pkg' right after 'type', e.g. 'type sub Name(...)'",
+                "place 'sub'/'pkg' right after 'type', e.g. 'type(sub) Name(...)'",
             ));
         }
         let mut elements = self.list(")", |p| {
@@ -1714,20 +1742,14 @@ impl Parser<'_> {
 
     fn effect(&mut self) -> Result<StmtKind> {
         self.require("eff")?;
-        let rep_vis = if self.eat("sub") {
-            crate::syntax::RepVisibility::Sub
-        } else if self.eat("pkg") {
-            crate::syntax::RepVisibility::Package
-        } else {
-            crate::syntax::RepVisibility::Transparent
-        };
+        let (rep_vis, _) = self.parse_decl_rep_vis("eff")?;
         let name = self.name(Some(Word::Pascal), false)?;
         let generics = self.generics()?;
         if matches!(self.text(), "sub" | "pkg") {
             return Err(self.error(
                 Code::E0120,
                 self.current().span,
-                "place 'sub'/'pkg' right after 'eff', e.g. 'eff sub Name { ... }' or 'eff pkg Name'",
+                "place '(sub)'/'(pkg)' right after 'eff', e.g. 'eff(sub) Name { ... }' or 'eff(pkg) Name'",
             ));
         }
         let is_ctl = if self.is("@")

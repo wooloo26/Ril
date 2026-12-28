@@ -116,7 +116,7 @@ mut fn advance(mut bodies: [mut]Body, dt: f64) -> () {
     }
 }
 
-fn energy(ref bodies: [mut]Body) -> f64 {
+ref fn energy(ref bodies: [mut]Body) -> f64 {
     let n = len(ref bodies)
     recur 0..n as i, 0.0 as e {
         let ref bi = ref bodies[i]

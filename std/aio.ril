@@ -18,29 +18,29 @@ use std/time
 -- remains armed; synchronously consume via `Aio::finish(op)` to disarm `defer` and recover
 -- the linear `Sys::Buffer<U8>`.
 meta(Meta::ThreadPinned)
-pub linear type sub IoOp(U64)
+pub linear type(sub) IoOp(U64)
 
 -- Successful async I/O completion returning the byte count transferred and the reclaimed buffer.
-pub type Completion = .{ n |> U62, buf: Sys::Buffer<U8> }
+pub type Completion = .{ n: U62, buf: Sys::Buffer<U8> }
 
 -- Failed async I/O completion returning the error and the reclaimed buffer (zero leak on error).
 pub type FailedOp = .{ err: IoErr, buf: Sys::Buffer<U8> }
 
-fn submit_read_raw(ref fd: Sys::Io::Fd, buf: Sys::Buffer<U8>) @io -> U64
+ref fn submit_read_raw(ref fd: Sys::Io::Fd, buf: Sys::Buffer<U8>) @io -> U64
 
-fn submit_write_raw(ref fd: Sys::Io::Fd, buf: Sys::Buffer<U8>) @io -> U64
+ref fn submit_write_raw(ref fd: Sys::Io::Fd, buf: Sys::Buffer<U8>) @io -> U64
 
-fn wait_raw(op_id |> U64) @io -> ()
+fn wait_raw(op_id: U64) @io -> ()
 
-fn finish_raw(op_id |> U64) @io -> (int |> -2147483648..=4611686018427387903, Sys::Buffer<U8>)
+fn finish_raw(op_id: U64) @io -> (-2147483648..=4611686018427387903, Sys::Buffer<U8>)
 
-fn cancel_raw(op_id |> U64) @io -> ()
+fn cancel_raw(op_id: U64) @io -> ()
 
 -- Asynchronous zero-copy I/O capability effect.
 pub eff Aio {
-    fn submit_read(ref fd: Sys::Io::Fd, buf: Sys::Buffer<U8>) -> IoOp
-    fn submit_write(ref fd: Sys::Io::Fd, buf: Sys::Buffer<U8>) -> IoOp
-    fn wait(ref op: IoOp) @ctl -> ()
+    ref fn submit_read(ref fd: Sys::Io::Fd, buf: Sys::Buffer<U8>) -> IoOp
+    ref fn submit_write(ref fd: Sys::Io::Fd, buf: Sys::Buffer<U8>) -> IoOp
+    ref fn wait(ref op: IoOp) @ctl -> ()
     fn finish(op: IoOp) -> !<Completion, FailedOp>
     fn cancel_and_reclaim(op: IoOp) -> ()
 }
@@ -77,7 +77,7 @@ pub with fn host() @io @with(Aio) -> () {
 -- + configurable `@Time::Sleep` `latency_ms`) with zero `@io`. Works cleanly with `Time::sleep_budget`
 -- and `Conc::race` to test zero-leak cancellation and `defer(op) Aio::cancel_and_reclaim(op)`.
 pub fn sim<T, @E>(
-    latency_ms |> U62 = 0,
+    latency_ms: U62 = 0,
     payload: bytes = bytes"",
     action: fn() @Aio @E &.. -> via T,
 ) @Time::Sleep @E @gc -> via(action) T {
@@ -139,7 +139,7 @@ pub fn sim<T, @E>(
     }
     action()
 where
-    type IdGen = .{ var cur |> U64 }
+    type IdGen = .{ var cur: U64 }
 
     mut fn alloc_op_id(mut g: IdGen) -> U64 {
         let id = g.cur

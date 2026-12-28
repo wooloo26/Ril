@@ -149,6 +149,7 @@ fn check_impl(
             )
         })
         .collect();
+    let sum_variant_member_modes = ck.adts.sum_variant_member_modes.take_owned();
     ck.finalize_fn_sct();
     let static_generic_arguments = ck
         .generic_arguments
@@ -271,6 +272,7 @@ fn check_impl(
     staging.static_budget = budget;
     adts.nominal_layouts = nominal_layouts;
     adts.sum_variant_payloads = sum_variant_payloads;
+    adts.sum_variant_member_modes = sum_variant_member_modes;
     adts.instantiated_nominal_layouts = instantiated_nominal_layouts;
     adts.instantiated_sum_variants = instantiated_sum_variants;
     let mut program = TypedProgram {
@@ -525,6 +527,8 @@ impl<'a> CheckerProofTables<'a> {
 pub(super) struct CheckerAdtTables<'a> {
     pub(super) nominal_layouts: CowMap<'a, DefinitionId, Ty>,
     pub(super) sum_variant_payloads: CowMap<'a, DefinitionId, BTreeMap<String, Vec<Ty>>>,
+    pub(super) sum_variant_member_modes:
+        CowMap<'a, DefinitionId, BTreeMap<String, Vec<MemberMode>>>,
     pub(super) dependent_adts: CowSet<'a, DefinitionId>,
     pub(super) instantiated_nominal_layouts:
         CowMap<'a, DefinitionId, super::program::InstantiatedNominalLayouts>,
@@ -545,6 +549,7 @@ impl<'a> CheckerAdtTables<'a> {
         Self {
             nominal_layouts: CowMap::borrowed(&src.nominal_layouts),
             sum_variant_payloads: CowMap::borrowed(&src.sum_variant_payloads),
+            sum_variant_member_modes: CowMap::borrowed(&src.sum_variant_member_modes),
             dependent_adts: CowSet::borrowed(&src.dependent_adts),
             instantiated_nominal_layouts: CowMap::borrowed(&src.instantiated_nominal_layouts),
             instantiated_sum_variants: CowMap::borrowed(&src.instantiated_sum_variants),
@@ -560,6 +565,7 @@ impl<'a> CheckerAdtTables<'a> {
         AdtTables {
             nominal_layouts: self.nominal_layouts.into_owned(),
             sum_variant_payloads: self.sum_variant_payloads.into_owned(),
+            sum_variant_member_modes: self.sum_variant_member_modes.into_owned(),
             dependent_adts: self.dependent_adts.into_owned(),
             instantiated_nominal_layouts: self.instantiated_nominal_layouts.into_owned(),
             instantiated_sum_variants: self.instantiated_sum_variants.into_owned(),
@@ -1403,7 +1409,23 @@ impl<'a> Checker<'a> {
                     }
                     self.guards.writable_active.push(Arc::clone(adt));
                     let variants = self.sum_variants(adt);
-                    let res = if !variants.is_empty() {
+                    let has_inherent_live_slot = self
+                        .adts
+                        .sum_variant_member_modes
+                        .get(&adt.definition)
+                        .is_some_and(|vs| {
+                            vs.values().flatten().any(|m| {
+                                matches!(
+                                    m.mode,
+                                    lang_syntax::syntax::Mode::Ref
+                                        | lang_syntax::syntax::Mode::Shared
+                                        | lang_syntax::syntax::Mode::Via
+                                )
+                            })
+                        });
+                    let res = if has_inherent_live_slot {
+                        Some(true)
+                    } else if !variants.is_empty() {
                         let mut saw_unknown = false;
                         let mut found_true = false;
                         'outer: for payloads in variants.values() {
@@ -1725,7 +1747,14 @@ impl<'a> Checker<'a> {
                     }
                     self.guards.writable_active.push(Arc::clone(adt));
                     let variants = self.sum_variants(adt);
-                    let res = if !variants.is_empty() {
+                    let has_non_plain_slot = self
+                        .adts
+                        .sum_variant_member_modes
+                        .get(&adt.definition)
+                        .is_some_and(|vs| vs.values().flatten().any(|m| *m != MemberMode::PLAIN));
+                    let res = if has_non_plain_slot {
+                        Some(true)
+                    } else if !variants.is_empty() {
                         let mut saw_unknown = false;
                         let mut found_true = false;
                         'outer: for payloads in variants.values() {

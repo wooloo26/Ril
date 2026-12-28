@@ -58,9 +58,9 @@ use pkg/ast/nodes::(
 )
 use pkg/spans::Span
 
-type Hasher = .{ var h1 |> U32, var h2 |> U32 }
+type Hasher = .{ var h1: U32, var h2: U32 }
 
-mut fn mix_u32(mut h: Hasher, v |> U32) @no(gc) -> () {
+mut fn mix_u32(mut h: Hasher, v: U32) @no(gc) -> () {
     h.h1 = ((h.h1 ^ v) * 16777619) & 0xFFFFFFFF
     h.h2 = ((h.h2 ^ v) * 33554467) & 0xFFFFFFFF
 }
@@ -530,7 +530,6 @@ mut fn hash_type_field(via ast: Ast, mut h: Hasher, f: TypeField) -> () {
     hash_ty(ast, mut h, f.ty)
     hash_opt_expr(ast, mut h, f.default)
     hash_exprs(ast, mut h, f.attrs)
-    mix_bool(mut h, f.is_method)
 }
 
 mut fn hash_variant(via ast: Ast, mut h: Hasher, v: Variant) -> () {
@@ -541,7 +540,11 @@ mut fn hash_variant(via ast: Ast, mut h: Hasher, v: Variant) -> () {
             match pl {
                 Some(ts) -> {
                     mix(mut h, 1)
-                    hash_tys(ast, mut h, ts)
+                    mix(mut h, len(ts))
+                    recur in(ts) as (st, t) {
+                        hash_storage(ast, mut h, st)
+                        hash_ty(ast, mut h, t)
+                    }
                 }
                 None -> mix(mut h, 0)
             }

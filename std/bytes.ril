@@ -36,7 +36,7 @@ pub fn cmp(a: bytes, b: bytes) -> Ordering {
 }
 
 -- Reports whether `needle` matches `data` starting at byte offset `offset`.
-pub fn matches_at(
+pub ref fn matches_at(
     ref data: []U8,
     offset: int,
     ref needle: []U8,
@@ -58,7 +58,7 @@ pub fn matches_at(
 }
 
 -- Reports whether `data` begins with `prefix`.
-pub fn starts_with(
+pub ref fn starts_with(
     ref data: []U8,
     ref prefix: []U8,
 ) -> bool |> ImpliesAtLeastLen<data, prefix> {
@@ -69,7 +69,7 @@ pub fn starts_with(
 }
 
 -- Reports whether `data` ends with `suffix`.
-pub fn ends_with(
+pub ref fn ends_with(
     ref data: []U8,
     ref suffix: []U8,
 ) -> bool |> ImpliesAtLeastLen<data, suffix> {
@@ -80,7 +80,7 @@ pub fn ends_with(
 }
 
 -- Returns the 0-based byte index of the first occurrence of `needle` in `data`, or `None`.
-pub fn index_of(
+pub ref fn index_of(
     ref data: []U8,
     ref needle: []U8,
 ) -> ?(U62 |> SliceFitAt<data, needle>) {
@@ -106,7 +106,7 @@ pub fn index_of(
 }
 
 -- Returns the 0-based byte index of the last occurrence of `needle` in `data`, or `None`.
-pub fn last_index_of(
+pub ref fn last_index_of(
     ref data: []U8,
     ref needle: []U8,
 ) -> ?(U62 |> SliceFitAt<data, needle>) {
@@ -130,7 +130,7 @@ pub fn last_index_of(
 }
 
 -- Reports whether `needle` occurs anywhere inside `data`.
-pub fn contains(
+pub ref fn contains(
     ref data: []U8,
     ref needle: []U8,
 ) -> bool |> ImpliesAtLeastLen<data, needle> {
@@ -144,7 +144,7 @@ pub fn contains(
 }
 
 -- Returns the current byte offset of `c` (`0 <= pos <= Len<c.data>`).
-pub fn pos(ref c: Cursor) -> int |> WithinLen<c.data> {
+pub ref fn pos(ref c: Cursor) -> int |> WithinLen<c.data> {
     c.pos
 }
 
@@ -154,17 +154,17 @@ pub mut fn set_pos(mut c: Cursor, offset |> WithinLen<c.data>) -> () {
 }
 
 -- Reports whether `c` has reached or passed the end of its underlying byte buffer.
-pub fn is_eof(ref c: Cursor) -> bool {
+pub ref fn is_eof(ref c: Cursor) -> bool {
     c.pos >= len(c.data)
 }
 
 -- Returns the number of unread bytes remaining in `c` (`>= 0`).
-pub fn remaining(ref c: Cursor) -> int |> Nat {
+pub ref fn remaining(ref c: Cursor) -> Nat {
     len(c.data) - c.pos
 }
 
 -- Peeks the byte at `c.pos` without advancing, returning `None` at EOF.
-pub fn peek(ref c: Cursor) -> ?U8 {
+pub ref fn peek(ref c: Cursor) -> ?U8 {
     let data = c.data
     let cur = c.pos
     if cur < len(data) {
@@ -175,7 +175,7 @@ pub fn peek(ref c: Cursor) -> ?U8 {
 }
 
 -- Peeks the byte at `c.pos + offset` without advancing, returning `None` if out of bounds.
-pub fn peek_at(ref c: Cursor, offset |> Nat) -> ?U8 {
+pub ref fn peek_at(ref c: Cursor, offset: Nat) -> ?U8 {
     let data = c.data
     let n = len(data)
     if offset < n - c.pos {
@@ -186,7 +186,7 @@ pub fn peek_at(ref c: Cursor, offset |> Nat) -> ?U8 {
 }
 
 -- Reports whether `c.data` matches `prefix` starting at `c.pos`.
-pub fn peek_matches(ref c: Cursor, prefix: bytes) -> bool {
+pub ref fn peek_matches(ref c: Cursor, prefix: bytes) -> bool {
     matches_at(c.data, c.pos, prefix)
 }
 
@@ -203,7 +203,7 @@ pub mut fn next(mut c: Cursor) -> ?U8 {
 }
 
 -- Advances `c.pos` by `count` bytes (clamped to `len(c.data)`).
-pub mut fn advance(mut c: Cursor, count |> Nat = 1) -> () {
+pub mut fn advance(mut c: Cursor, count: Nat = 1) -> () {
     let limit = len(c.data)
     if count >= limit - c.pos {
         c.pos = limit
@@ -238,7 +238,8 @@ pub mut fn eat(mut c: Cursor, prefix: bytes) -> bool {
 pub mut fn skip_until_byte(mut c: Cursor, target: int) -> () {
     let data = c.data
     let n = len(data)
-    recur c.pos as cur where 0 <= cur && cur <= n {
+    recur c.pos as cur
+    where 0 <= cur && cur <= n {
         if cur < n && data[cur] != target {
             recur(cur + 1)
         }
@@ -248,7 +249,7 @@ pub mut fn skip_until_byte(mut c: Cursor, target: int) -> () {
 }
 
 -- Builds `bytes` from an array of byte integers, returning `None` if any element is outside `0..=255`.
-pub fn from_array(ref values: []int) @gc -> ?(bytes |> SameLen<values>)
+pub ref fn from_array(ref values: []int) @gc -> ?(bytes |> SameLen<values>)
 
 -- Copies every byte of `data` into a new `[]int` (`0..=255`).
 pub fn to_array(data: bytes) @gc -> new []int |> SameLen<data> {
@@ -261,7 +262,7 @@ pub fn concat(a: bytes, b: bytes) @gc -> bytes {
 }
 
 -- Concatenates all byte chunks in `parts` into a single `bytes` value.
-pub fn concat_all(ref parts: []bytes) @gc -> bytes
+pub ref fn concat_all(ref parts: []bytes) @gc -> bytes
 
 -- Decodes the byte slice `data?[lo..hi]` as UTF-8, returning `""` if out of bounds or invalid UTF-8.
 pub fn slice_utf8(data: bytes, lo: int, hi: int) @gc -> str
@@ -292,7 +293,7 @@ pub fn to_hex(data: bytes) @gc -> str
 pub fn from_hex(hex: str) @gc -> ?bytes
 
 -- Mutable incremental byte buffer backed by a chunk list (`sub`-sealed).
-pub type sub Builder(.{ mut chunks: []bytes })
+pub type(sub) Builder(.{ mut chunks: []bytes })
 
 -- Creates an empty `Bytes::Builder`.
 pub fn builder() @gc -> new Builder {
@@ -305,14 +306,14 @@ pub mut fn push(mut b: Builder, chunk: bytes) @gc -> () {
 }
 
 -- Appends a single byte (`0..=255`) to `b`.
-pub mut fn push_byte(mut b: Builder, byte |> 0..=255) @gc -> () {
+pub mut fn push_byte(mut b: Builder, byte: 0..=255) @gc -> () {
     if let Some(chunk) = from_array([byte]) {
         Array::push(mut b.chunks, chunk)
     }
 }
 
 -- Materializes all pushed chunks in `b` into a single `bytes` value.
-pub fn finish(ref b: Builder) @gc -> bytes {
+pub ref fn finish(ref b: Builder) @gc -> bytes {
     concat_all(ref b.chunks)
 }
 
@@ -331,12 +332,12 @@ pub fn cursor_str(text: str) @gc -> new Cursor {
 }
 
 -- Decodes the UTF-8 slice `c.data[start..c.pos]` (or `""` if out of bounds or invalid UTF-8).
-pub fn slice_from(ref c: Cursor, start: int) @gc -> str {
+pub ref fn slice_from(ref c: Cursor, start: int) @gc -> str {
     slice_utf8(c.data, start, c.pos)
 }
 
 -- Returns the raw byte slice `c.data[start..c.pos]` (or empty `bytes` if out of bounds).
-pub fn slice_bytes_from(ref c: Cursor, start: int) @gc -> bytes {
+pub ref fn slice_bytes_from(ref c: Cursor, start: int) @gc -> bytes {
     c.data?[start..c.pos] ?? bytes""
 }
 
@@ -344,7 +345,8 @@ pub fn slice_bytes_from(ref c: Cursor, start: int) @gc -> bytes {
 pub mut fn skip_while(mut c: Cursor, pred: fn(int) @& -> bool) -> () {
     let data = c.data
     let n = len(data)
-    recur c.pos as cur where 0 <= cur && cur <= n {
+    recur c.pos as cur
+    where 0 <= cur && cur <= n {
         if cur < n && pred(data[cur]) {
             recur(cur + 1)
         }

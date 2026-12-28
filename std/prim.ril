@@ -90,7 +90,7 @@ pub type StaticInit
 -- Must-consume linear handle to a manually managed, non-GC heap buffer of `T`.
 -- Re-exported by `std/sys` as `Sys::Buffer<T>`; supports `len` / `Len`, with operations in `Sys::Buf`.
 meta(Owns<T>)
-pub linear type pkg Buffer<T>(I64)
+pub linear type(pkg) Buffer<T>(I64)
 
 -- Static check accepting types that support `len`: `str`, `bytes`, `Set<T>`, `Buffer<T>`, arrays, and maps.
 pub type LenTarget = \T -> match <T> {
@@ -243,7 +243,7 @@ pub type ImpliesAtLeastLen = \ok: bool, a: A, b: B, A |> LenTarget, B |> LenTarg
 -- Dual-phase length query returning scalar count for `str`, byte count for `bytes`,
 -- or element/entry count for arrays, maps, `Set<T>`, `Sys::Buffer<T>`, and `Derived` collections.
 -- Accepts plain or `ref` access on collections and `Sys::Buffer<T>` (`E0401` on `ref str` / `ref bytes`).
-pub fn len<T |> LenTarget>(ref item: T) -> int
+pub ref fn len<T |> LenTarget>(ref item: T) -> int
 
 -- Dual-phase defect trap that unwinds active `defer` cleanups (or fails static evaluation
 -- with `E0831`) and never completes normally.
@@ -278,4 +278,4 @@ pub sub Range {
 -- Capability effect governing cross-thread shared synchronization operations (`Sys::Atomic`,
 -- `Sync::Mutex`, `Sync::Channel`) so observational purity is preserved across thread boundaries.
 -- Package-sealed to `std`; bridged to `@io` via `Sync::host` or deterministically via `Conc::sim`.
-pub eff pkg Sync
+pub eff(pkg) Sync

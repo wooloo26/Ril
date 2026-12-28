@@ -27,7 +27,7 @@ pkg fn ns_to_ms(ns: int) -> f64 {
     Numeric::to_float<f64>(ns) / 1000000.0
 }
 
-pkg fn fmt_fixed_safe(v: f64, decimals |> 0..=12) -> str {
+pkg fn fmt_fixed_safe(v: f64, decimals: 0..=12) -> str {
     if Math::is_finite(v) {
         Numeric::format_fixed(v, decimals)
     } else {

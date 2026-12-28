@@ -717,7 +717,7 @@ pub const REDUNDANT_PROOF_BASE_TYPE: LintDescriptor = LintDescriptor {
     category: LintCategory::Style,
     default_level: LintLevel::Warn,
     stage: LintStage::Typed,
-    summary: "Base type before `|>` is redundant when the leading static proof uniquely determines it (excluding function return types)",
+    summary: "Base type before `|>` is redundant, or a leading pure range / range alias should use `:` instead of `|>`",
     fix_safety: Some(FixSafety::Safe),
     tags: UNNECESSARY,
     is_pedantic: false,

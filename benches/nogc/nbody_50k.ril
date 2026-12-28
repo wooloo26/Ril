@@ -47,7 +47,7 @@ mut fn advance(mut s: [35]f64, dt: f64) -> () {
     }
 }
 
-fn energy(ref s: [35]f64) -> f64 {
+ref fn energy(ref s: [35]f64) -> f64 {
     recur 0..5 as i, 0.0 as e {
         let mi = s[30 + i]
         let vxi = s[15 + i]

@@ -824,7 +824,7 @@ mod tests {
             "-- ```ril\n",
             "-- let example = 42\n",
             "-- ```\n",
-            "pub linear type sub Box(int)\n",
+            "pub linear type(sub) Box(int)\n",
             "pub ^mut fn f(mut x: int, ^mut y: int) @io &detach &env -> str {\n",
             "    let s = #\"line1\n",
             "line2\"#\n",
@@ -956,7 +956,7 @@ mod tests {
     #[test]
     fn shared_lexer_helpers_highlight_linear_and_at_amp_up() {
         let text = concat!(
-            "pub linear type pkg Handle(int)\n",
+            "pub linear type(pkg) Handle(int)\n",
             "let linear = 1\n",
             "type Cb = fn() @&up -> ()\n",
         );

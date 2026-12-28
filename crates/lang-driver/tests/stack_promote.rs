@@ -202,7 +202,7 @@ fn stack_promotion_preserves_compile_diagnostics_identically() {
         (
             Unit::Lib,
             Stage::Access,
-            "type Cell = .{ var count: int }\nfn bad(ref c: Cell) -> () { c.count += 1 }",
+            "type Cell = .{ var count: int }\nref fn bad(ref c: Cell) -> () { c.count += 1 }",
         ),
         (
             Unit::Lib,

@@ -463,7 +463,7 @@ impl Analyzer<'_> {
                 }
                 projected
             }
-            Expr::Index { base, index, .. } => {
+            Expr::Index { base, index, safe } => {
                 let value = self.expr(ctx, ledger, *base);
                 self.expr(ctx, ledger, *index);
                 let ty = self.ty(ast.expr(*base).span);
@@ -479,8 +479,23 @@ impl Analyzer<'_> {
                         "cannot index or slice a container of must-consume values; use destructive extraction",
                     );
                 }
-                let mut projected = self.project_index(ctx, ledger, &value, (ty, *index, span));
+                let projected_ty = if *safe {
+                    self.ty(span)
+                        .as_option(&self.program.hir)
+                        .cloned()
+                        .unwrap_or_else(|| self.ty(span).clone())
+                } else {
+                    self.ty(span).clone()
+                };
+                let mut projected = self.project_index_with_ty(
+                    ctx,
+                    ledger,
+                    &value,
+                    (ty, *index, span),
+                    &projected_ty,
+                );
                 if ctx.reachable
+                    && !*safe
                     && let Some(trav) = &ctx.recur_traversal
                     && let Expr::Path(base_path) = &ast.expr(*base).value
                     && self.declaration(base_path.span) == Some(trav.coll_decl)
@@ -507,7 +522,30 @@ impl Analyzer<'_> {
                         }
                     }
                 }
-                projected
+                if *safe {
+                    let is_live = projected.requires_new
+                        || projected.origins().any(|o| {
+                            o.mode != Access::Immutable
+                                || o.forwarded_mode().is_some()
+                                || o.callback_result.is_some()
+                        })
+                        || !projected.all_linear().is_empty()
+                        || !projected.results().is_empty();
+                    let mut wrapped = if is_live {
+                        let mut d = Datum::source_in(span, Access::Mut, true, ctx.active_region);
+                        d.requires_new = projected.requires_new;
+                        d.trivially_fresh = false;
+                        d
+                    } else {
+                        Datum::immutable_alloc(span, ctx.active_region)
+                    };
+                    wrapped
+                        .members
+                        .insert(Coordinate::Index("0".into()), projected);
+                    wrapped
+                } else {
+                    projected
+                }
             }
             Expr::Block {
                 statements,
@@ -1098,7 +1136,7 @@ impl Analyzer<'_> {
             .map(|(&(m, f), (_, d))| (m, d, f))
             .collect();
         let (req_new, triv_fresh) =
-            self.sum_variant_freshness(self.ty(span), &eval_spans, &arg_refs, false);
+            self.sum_variant_freshness(self.ty(span), &eval_spans, &arg_refs, false, false);
         let mut result = if req_new {
             Datum::source_in(span, Access::Mut, true, ctx.active_region)
         } else {

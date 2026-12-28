@@ -16,8 +16,8 @@ mut fn fill_dp_buf(
     mut dp: Sys::Buffer<U32>,
     left: []str,
     right: []str,
-    n |> 0..=1000000,
-    m |> 0..=1000000,
+    n: 0..=1000000,
+    m: 0..=1000000,
 ) -> () {
     let stride = m + 1
     let cap = len(ref dp)

@@ -165,6 +165,12 @@ impl<'a> Collector<'a> {
         });
     }
 
+    pub(in crate::behavior) fn is_non_flat_gc_composite_return(&self, ty: &Ty) -> bool {
+        self.program.is_composite(ty) == Some(true)
+            && self.program.flat_sret_bytes(ty).is_none()
+            && self.program.is_flat_nogc_layout(ty) == Some(false)
+    }
+
     pub(in crate::behavior) fn expr_fits_small_int(&self, span: Span) -> bool {
         const SMALL_INT_MIN: i128 = -(1i128 << 62);
         const SMALL_INT_MAX: i128 = (1i128 << 62) - 1;
@@ -915,6 +921,7 @@ impl<'a> Collector<'a> {
             non_zero_locals: BTreeSet::new(),
             active_post_defers: Vec::new(),
             handlers: Vec::new(),
+            may_produce_stack_composite: false,
             user_file,
         };
 
@@ -984,12 +991,54 @@ impl<'a> Collector<'a> {
                         self.with_fn_ops.insert(def_id, recorded_ops);
                     }
                     let ret_ty = call.result.clone();
+                    if ctx.may_produce_stack_composite
+                        && matches!(
+                            call.result_mode,
+                            lang_syntax::syntax::Mode::Plain | lang_syntax::syntax::Mode::New
+                        )
+                        && self.is_non_flat_gc_composite_return(&ret_ty)
+                    {
+                        self.seed(
+                            owner,
+                            BKind::Gc,
+                            RuleOrigin {
+                                at: Some(function.name.span),
+                                call: None,
+                                cause: Some(WitnessCause::GcAlloc),
+                                detail: Some(
+                                    "returning non-flat composite type requires GC heap (cannot use stack sret; refine int fields e.g. I32/U32)".into(),
+                                ),
+                                follow_premise: None,
+                            },
+                        );
+                    }
                     self.check_callable_coercion(&ctx, body, &ret_ty, "function return type");
                 }
             } else {
                 self.walk_expr(&mut ctx, body, all_fns);
                 if let Some(call) = self.program.callables.get(&def_id) {
                     let ret_ty = call.result.clone();
+                    if ctx.may_produce_stack_composite
+                        && matches!(
+                            call.result_mode,
+                            lang_syntax::syntax::Mode::Plain | lang_syntax::syntax::Mode::New
+                        )
+                        && self.is_non_flat_gc_composite_return(&ret_ty)
+                    {
+                        self.seed(
+                            owner,
+                            BKind::Gc,
+                            RuleOrigin {
+                                at: Some(function.name.span),
+                                call: None,
+                                cause: Some(WitnessCause::GcAlloc),
+                                detail: Some(
+                                    "returning non-flat composite type requires GC heap (cannot use stack sret; refine int fields e.g. I32/U32)".into(),
+                                ),
+                                follow_premise: None,
+                            },
+                        );
+                    }
                     self.check_callable_coercion(&ctx, body, &ret_ty, "function return type");
                 }
             }

@@ -37,8 +37,9 @@ impl Analyzer<'_> {
                 self.bind_slice(&args, ledger, *text, elements, value);
             }
             Pattern::Wrap(_, items) => self.bind_wrap(&args, ledger, items, value),
-            Pattern::Constructor(_, payload) => {
-                self.bind_constructor(&args, ledger, payload.as_deref(), value);
+            Pattern::Constructor(path, payload) => {
+                let variant_name = path.segments.last().map(|s| s.name.value.as_str());
+                self.bind_constructor(&args, ledger, variant_name, payload.as_deref(), value);
             }
             Pattern::DynamicConstructor { payload, .. } => {
                 self.bind_dynamic_constructor(&args, ledger, *payload, value);

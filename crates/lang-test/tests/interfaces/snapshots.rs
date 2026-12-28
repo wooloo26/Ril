@@ -4,7 +4,7 @@ use lang_test::{Stage, Unit, VirtualPackage};
 
 #[test]
 fn hidden_clone_restrictions_survive_separate_compilation() {
-    let source = b"pub linear type sub Parcel(.{ cont: Ctl<fn() -> ()> })";
+    let source = b"pub linear type(sub) Parcel(.{ cont: Ctl<fn() -> ()> })";
     let mut library = VirtualPackage::new(Unit::Lib);
     library.entry = "pkg/vault.ril".into();
     library.insert(library.entry.clone(), source.to_vec());
@@ -17,7 +17,7 @@ fn hidden_clone_restrictions_survive_separate_compilation() {
         client.insert(mount.into(), bytes.to_vec());
         client.insert(
             client.entry.clone(),
-            b"use library/vault\nfn duplicate(ref value: Vault::Parcel) -> Vault::Parcel { clone(ref value) }"
+            b"use library/vault\nref fn duplicate(ref value: Vault::Parcel) -> Vault::Parcel { clone(ref value) }"
                 .to_vec(),
         );
         let checked = Driver.check(&client, Stage::Type);
@@ -148,7 +148,7 @@ fn snapshot_callback_arguments_survive_separate_compilation() {
 pub type Cell = .{ var count: int }
 pub type Shelf = .{ var ref item: Cell }
 pub type Out { Frozen(Shelf); Count(int) }
-pub fn apply(action: fn(new Shelf) -> new Out, ref item: Cell) -> int {
+pub ref fn apply(action: fn(new Shelf) -> new Out, ref item: Cell) -> int {
     let _ = action(Shelf.{ item: ref item })
     0
 }
@@ -156,7 +156,7 @@ pub fn apply_fresh(action: fn(new Shelf) -> new Out) -> int {
     let _ = action(Shelf.{ item: ref Cell.{ count: 42 } })
     0
 }
-pub fn replace_then_apply(action: fn(new Shelf) -> new Out, ref item: Cell) -> int {
+pub ref fn replace_then_apply(action: fn(new Shelf) -> new Out, ref item: Cell) -> int {
     let _ = action({
         let mut shelf = Shelf.{ item: ref item }
         shelf.item = ref Cell.{ count: 42 }
@@ -250,14 +250,14 @@ pub type Out { Frozen(Shelf); Count(int) }
 pub type Leaf = fn(new Shelf) -> Out
 pub type Relay = fn(Leaf, ref Cell) -> int
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
-fn relay(action: Leaf, ref cell: Cell) -> int {
+ref fn relay(action: Leaf, ref cell: Cell) -> int {
     let _ = action(Shelf.{ item: ref cell })
     0
 }
-pub fn supply(action: fn(Relay, Leaf, ref Cell) -> int, ref cell: Cell) -> int {
+pub ref fn supply(action: fn(Relay, Leaf, ref Cell) -> int, ref cell: Cell) -> int {
     action(relay, freeze, ref cell)
 }
-pub fn supply_closure(action: fn(Leaf, ref Cell) -> int, ref cell: Cell) -> int {
+pub ref fn supply_closure(action: fn(Leaf, ref Cell) -> int, ref cell: Cell) -> int {
     action(\new input: Shelf -> Out::Frozen(input), ref cell)
 }
 "#;
@@ -314,9 +314,9 @@ fn test() -> new Snapshot::Out { Snapshot::freeze(Snapshot::Shelf.{ item: ref Sn
                 let source = format!(
                     "use library/snapshot
 type Leaf = fn(new Snapshot::Shelf) -> Snapshot::Out
-fn dispatch(action: Leaf, ref cell: Snapshot::Cell) -> int {{ let _ = action(Snapshot::Shelf.{{ item: ref cell }}); 0 }}
-fn dispatch_fresh(action: Leaf, ref _cell: Snapshot::Cell) -> int {{ let _ = action(Snapshot::Shelf.{{ item: ref Snapshot::Cell.{{ count: 42 }} }}); 0 }}
-fn forward(relay: fn(Leaf, ref Snapshot::Cell) -> int, action: Leaf, ref cell: Snapshot::Cell) -> int {{
+ref fn dispatch(action: Leaf, ref cell: Snapshot::Cell) -> int {{ let _ = action(Snapshot::Shelf.{{ item: ref cell }}); 0 }}
+ref fn dispatch_fresh(action: Leaf, ref _cell: Snapshot::Cell) -> int {{ let _ = action(Snapshot::Shelf.{{ item: ref Snapshot::Cell.{{ count: 42 }} }}); 0 }}
+ref fn forward(relay: fn(Leaf, ref Snapshot::Cell) -> int, action: Leaf, ref cell: Snapshot::Cell) -> int {{
     relay(action, ref cell)
 }}
 fn test() -> int {{
@@ -326,7 +326,7 @@ fn test() -> int {{
                 if method == "supply" && accepted {
                     let source = "use library/snapshot
 type Leaf = fn(new Snapshot::Shelf) -> Snapshot::Out
-fn forward_fresh(_relay: fn(Leaf, ref Snapshot::Cell) -> int, action: Leaf, ref _cell: Snapshot::Cell) -> int {
+ref fn forward_fresh(_relay: fn(Leaf, ref Snapshot::Cell) -> int, action: Leaf, ref _cell: Snapshot::Cell) -> int {
     let _ = action(Snapshot::Shelf.{ item: ref Snapshot::Cell.{ count: 42 } })
     0
 }
@@ -370,8 +370,8 @@ pub type Out { Frozen(View); Count(int) }
 pub type Leaf = fn(new View) -> new Out
 fn freeze(new view: View) -> new Out { Out::Frozen(view) }
 fn count(new view: View) -> new Out { Out::Count(view.item.count) }
-pub fn check(action: fn(Leaf, ref Cell) -> int, ref cell: Cell) -> int { action(freeze, ref cell) }
-pub fn read(action: fn(Leaf, ref Cell) -> int, ref cell: Cell) -> int { action(count, ref cell) }
+pub ref fn check(action: fn(Leaf, ref Cell) -> int, ref cell: Cell) -> int { action(freeze, ref cell) }
+pub ref fn read(action: fn(Leaf, ref Cell) -> int, ref cell: Cell) -> int { action(count, ref cell) }
 "#;
     let mut provider = VirtualPackage::new(Unit::Lib);
     provider.entry = "pkg/snapshot.ril".into();
@@ -384,7 +384,7 @@ pub fn read(action: fn(Leaf, ref Cell) -> int, ref cell: Cell) -> int { action(c
         for (method, accepted) in [("read", true), ("check", false)] {
             let source = format!(
                 "use library/snapshot
-fn dispatch(action: Snapshot::Leaf, ref live: Snapshot::Cell) -> int {{
+ref fn dispatch(action: Snapshot::Leaf, ref live: Snapshot::Cell) -> int {{
     let _ = action(Snapshot::View.{{ item: ref live }})
     0
 }}

@@ -501,7 +501,7 @@ type Link(.{ var value: int, var ^mut next: ?Link })
     action(build(^mut tail, count))
 }
 fn identity(via chain: Link) -> via(chain) Link { chain }
-fn read(ref head: Link, depth: int) -> int {
+ref fn read(ref head: Link, depth: int) -> int {
     if depth == 0 { head.value } else {
         match ref head.next {
             Some(next) -> read(ref next, depth - 1)
@@ -550,7 +550,7 @@ fn main() -> () {
 -- @case via_record_schema_changes_the_selected_live_member run-pass backend=both
 type Cell = .{ var count: int }
 fn identity(via value: Cell) -> via(value) Cell { value }
-fn select(ref holder: .{ via child: Cell }) -> via(holder) Cell {
+ref fn select(ref holder: .{ via child: Cell }) -> via(holder) Cell {
     let via child = identity(holder.child)
     child
 }
@@ -1109,7 +1109,7 @@ fn main() -> () {
 
 -- @case contextual_opaque_constructor_instantiates_generic_type run-pass backend=both
 type Open
-type sub Resource<Flag>(.{ value: int })
+type(sub) Resource<Flag>(.{ value: int })
 fn make() -> Resource<Open> { Resource::(.{ value: 42 }) }
 fn main() -> () { assert(make().value == 42) }
 
@@ -1189,8 +1189,8 @@ fn main() -> () {
 
 -- @case inspection_obeys_opaque_boundaries_in_nested_values run-pass backend=both
 -- @file pkg/secret.ril
-pub type sub Token(int)
-pub type sub Packet { Hidden(int) }
+pub type(sub) Token(int)
+pub type(sub) Packet { Hidden(int) }
 pub fn token(value: int) -> Token { Token::(value) }
 pub fn packet() -> Packet { Packet::Hidden(72) }
 pub fn inside() -> str { String::repr(token(42)) }
@@ -1389,8 +1389,8 @@ type UserId(int)
 type Point(int, int)
 type User(.{ id: int, name: str = "anon" })
 type AliasRec = .{ tag: str, count: int }
-type sub Token(.{ var code: int })
-fn drop_token(ref _t: Token) -> () {}
+type(sub) Token(.{ var code: int })
+ref fn drop_token(ref _t: Token) -> () {}
 fn main() -> () {
     let u1 = User::(.{ id: 1 })
     let raw = .{ id: 2, name: "ada" }
@@ -1446,7 +1446,7 @@ fn main() -> () {
 type UserId(int)
 type Point(int, int)
 type Bag([]int)
-type sub Weight(int)
+type(sub) Weight(int)
 type Shape { Circle(int); Square(int) }
 fn next_id(id: UserId) -> UserId { UserId::(id._ + 1) }
 fn weight_a() -> Weight { Weight::(1) }
@@ -1487,11 +1487,11 @@ fn main() -> () {
 
 -- @case linear_types_scoped_access_and_map_drain_runtime run-pass backend=both
 sub Resources {
-    pub linear type sub File(.{ path: str, var written: int })
+    pub linear type(sub) File(.{ path: str, var written: int })
     pub fn open(p: str) -> new !<File, str> {
         Ok(File::(.{ path: p, written: 0 }))
     }
-    pub fn path(ref f: File) -> str { f._.path }
+    pub ref fn path(ref f: File) -> str { f._.path }
     pub mut fn write(mut f: File, n: int) -> () {
         f._.written = f._.written + n
     }
@@ -1500,9 +1500,9 @@ sub Resources {
         written
     }
 
-    pub linear type sub Fd(int)
+    pub linear type(sub) Fd(int)
     pub fn make_fd(n: int) -> Fd { Fd::(n) }
-    pub fn raw_fd(ref f: Fd) -> int { f._ }
+    pub ref fn raw_fd(ref f: Fd) -> int { f._ }
     pub mut fn touch_fd(mut f: Fd) -> int { f._ + 1 }
     pub fn close_fd(f: Fd) -> int { f._ }
 }
@@ -1510,13 +1510,13 @@ sub Resources {
 sub Net {
     pub type Disconnected
     pub type Connected
-    pub linear type sub Conn<S>(.{ id: int, var sent: int })
+    pub linear type(sub) Conn<S>(.{ id: int, var sent: int })
     pub fn create(conn_id: int) -> Conn<Disconnected> { Conn::(.{ id: conn_id, sent: 0 }) }
     pub fn connect(c: Conn<Disconnected>) -> Conn<Connected> {
         let Conn::(.{ id: conn_id, sent }) = c
         Conn::(.{ id: conn_id, sent })
     }
-    pub fn id(ref c: Conn<Connected>) -> int { c._.id }
+    pub ref fn id(ref c: Conn<Connected>) -> int { c._.id }
     pub mut fn send(mut c: Conn<Connected>, n: int) -> () {
         c._.sent = c._.sent + n
     }
@@ -2579,7 +2579,7 @@ fn pick_color(n: int) -> Color {
     }
 }
 
-fn extract_tok(ref toks: []Tok, i |> InBounds<toks>) -> Tok {
+ref fn extract_tok(ref toks: []Tok, i |> InBounds<toks>) -> Tok {
     toks[i]
 }
 
@@ -2744,7 +2744,7 @@ fn run_derive(base: Counter) -> Counter {
         push_val(10)
         push_val(peek() + 5)
     where
-        fn peek() &up(ref c) -> int { c.total }
+        ref fn peek() &up(ref c) -> int { c.total }
         mut fn push_val(n: int) &up(mut c, var bonus) -> () {
             c.total += n + bonus
             bonus += 1
@@ -3188,7 +3188,7 @@ fn main() -> () {
 }
 
 -- @case polish_no_gc_safe_index_and_first_last_ok run-pass
-fn inspect_arr(ref xs: [3]I32) @no(gc) -> (I32, I32, I32) {
+ref fn inspect_arr(ref xs: [3]I32) @no(gc) -> (I32, I32, I32) {
     let a: I32 = xs?[0] ?? -1
     let b: I32 = xs?[5] ?? -2
     let first_v: I32 = Array::first(ref xs) ?? -3

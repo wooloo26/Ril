@@ -16,7 +16,7 @@ use std/testing::assert
         type AliasInt = int
         type Marker
         type BoxRec(.{ label: str = "def", count: int })
-        type sub SecretTag(str)
+        type(sub) SecretTag(str)
 
         fn make_secret(s: str) -> SecretTag { SecretTag::(s) }
         fn read_secret(t: SecretTag) -> str { t._ }
@@ -222,22 +222,22 @@ use std/testing::assert
             Code::E0306,
         ),
         (
-            "sub Secret { pub type sub Hidden(int) }\ntype U = Secret::Hidden._\nfn main() -> () {}\n",
+            "sub Secret { pub type(sub) Hidden(int) }\ntype U = Secret::Hidden._\nfn main() -> () {}\n",
             Stage::Type,
             Code::E0308,
         ),
         (
-            "sub Secret { pub type sub Hidden(.{ x: int }) }\ntype K = Meta::FieldKey<Secret::Hidden>\nfn main() -> () {}\n",
+            "sub Secret { pub type(sub) Hidden(.{ x: int }) }\ntype K = Meta::FieldKey<Secret::Hidden>\nfn main() -> () {}\n",
             Stage::Type,
             Code::E0308,
         ),
         (
-            "type sub LocalInt(int)\ntype K = Meta::FieldKey<LocalInt>\nfn main() -> () {}\n",
+            "type(sub) LocalInt(int)\ntype K = Meta::FieldKey<LocalInt>\nfn main() -> () {}\n",
             Stage::Type,
             Code::E0832,
         ),
         (
-            "sub Secret { pub type sub Hook(fn() -> ()) }\nfn f<T |> Meta::Writable>(x: T) -> T { x }\nfn g(h: Secret::Hook) -> Secret::Hook { f(h) }\nfn main() -> () {}\n",
+            "sub Secret { pub type(sub) Hook(fn() -> ()) }\nfn f<T |> Meta::Writable>(x: T) -> T { x }\nfn g(h: Secret::Hook) -> Secret::Hook { f(h) }\nfn main() -> () {}\n",
             Stage::Type,
             Code::E0301,
         ),
@@ -290,13 +290,13 @@ use std/testing::assert
         type Box<T>(T)
         type Marker
         type Node(.{ val: int, next: ?Node })
-        type sub LocalRec(.{ host: str })
+        type(sub) LocalRec(.{ host: str })
         sub Secret {
-            pub type sub HiddenWritable(.{ var n: int })
-            pub type sub HiddenComposite(.{ n: int })
-            pub type sub HiddenValue(int)
-            pub type sub Hook(fn() -> ())
-            pub linear type sub Ticket(int)
+            pub type(sub) HiddenWritable(.{ var n: int })
+            pub type(sub) HiddenComposite(.{ n: int })
+            pub type(sub) HiddenValue(int)
+            pub type(sub) Hook(fn() -> ())
+            pub linear type(sub) Ticket(int)
         }
         type Shape { Circle(f64); Rect(f64, f64); Origin }
 
@@ -396,7 +396,7 @@ use std/testing::assert
 
         -- Generalized Derived<T> receiver for third-party sealed container
         sub Custom {
-            pub type sub Queue<T>([]T)
+            pub type(sub) Queue<T>([]T)
             pub fn empty<T>() -> new Queue<T> { Queue::([]) }
             pub mut fn push<T>(mut q: Queue<T>, item: T) -> () {
                 Array::push(mut q._, item)
@@ -458,7 +458,7 @@ use std/testing::assert
         bad_draft_insert.entry.clone(),
         br#"
 sub Custom {
-    pub type sub Bag<T>([mut]T)
+    pub type(sub) Bag<T>([mut]T)
     pub fn empty<T>() -> new Bag<T> { Bag::([]) }
     pub mut fn put<T>(mut b: Bag<T>, mut x: T) -> () { Array::push(mut b._, mut x) }
 }

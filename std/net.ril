@@ -62,19 +62,19 @@ pub type SocketAddr(.{ host: str, port: int }) |> 0 <= port && port <= 65535
 pub type UdpPacket(.{ data: bytes, from: SocketAddr })
 
 -- Must-consume linear TCP stream handle. Close with `Net::Tcp::close_stream` (typically via `defer`).
-pub linear type sub TcpStream(U64)
+pub linear type(sub) TcpStream(U64)
 
 -- Must-consume linear TCP listener handle. Close with `Net::Tcp::close_listener` (typically via `defer`).
-pub linear type sub TcpListener(U64)
+pub linear type(sub) TcpListener(U64)
 
 -- Must-consume linear UDP socket handle. Close with `Net::Udp::close_socket` (typically via `defer`).
-pub linear type sub UdpSocket(U64)
+pub linear type(sub) UdpSocket(U64)
 
 -- Must-consume linear Unix domain stream socket handle. Close with `Net::Unix::close_stream`.
-pub linear type sub UnixStream(U64)
+pub linear type(sub) UnixStream(U64)
 
 -- Must-consume linear Unix domain listener handle. Close with `Net::Unix::close_listener`.
-pub linear type sub UnixListener(U64)
+pub linear type(sub) UnixListener(U64)
 
 -- TCP stream socket options applied via `Net::tcp_set_options` / `Net::Tcp::set_options`.
 pub type TcpOptions(.{
@@ -91,69 +91,69 @@ pub type TcpListenOptions(.{
 -- Configuration for the deterministic virtual network simulator (`Net::sim`).
 pub type SimConfig(.{
     dns: [str: []str] = [:],
-    latency_ms |> U62 = 0,
-    drop_udp_every |> Nat = 0,
+    latency_ms: U62 = 0,
+    drop_udp_every: Nat = 0,
 })
 
 fn dns_resolve_raw(hostname: str) @io -> new !<[]str, int>
 
-fn tcp_connect_raw(hostname: str, port |> U16) @io -> !<int, int>
+fn tcp_connect_raw(hostname: str, port: U16) @io -> !<int, int>
 
-fn tcp_listen_raw(hostname: str, port |> U16) @io -> !<int, int>
+fn tcp_listen_raw(hostname: str, port: U16) @io -> !<int, int>
 
-fn tcp_accept_raw(listener_id |> U64) @io -> !<(int, str, int), int>
+fn tcp_accept_raw(listener_id: U64) @io -> !<(int, str, int), int>
 
-fn tcp_read_raw(stream_id |> U64, max_bytes |> Nat) @io -> !<bytes, int>
+fn tcp_read_raw(stream_id: U64, max_bytes: Nat) @io -> !<bytes, int>
 
-fn tcp_write_raw(stream_id |> U64, data: bytes) @io -> !<int, int>
+fn tcp_write_raw(stream_id: U64, data: bytes) @io -> !<int, int>
 
-fn tcp_close_raw(stream_id |> U64) @io -> ()
+fn tcp_close_raw(stream_id: U64) @io -> ()
 
-fn tcp_listener_close_raw(listener_id |> U64) @io -> ()
+fn tcp_listener_close_raw(listener_id: U64) @io -> ()
 
-fn tcp_local_addr_raw(listener_id |> U64) @io -> !<(str, int), int>
+fn tcp_local_addr_raw(listener_id: U64) @io -> !<(str, int), int>
 
-fn udp_bind_raw(hostname: str, port |> U16) @io -> !<int, int>
+fn udp_bind_raw(hostname: str, port: U16) @io -> !<int, int>
 
 fn udp_send_to_raw(
-    sock_id |> U64,
+    sock_id: U64,
     data: bytes,
     hostname: str,
-    port |> U16,
+    port: U16,
 ) @io -> !<int, int>
 
-fn udp_recv_from_raw(sock_id |> U64, max_bytes |> Nat) @io -> !<(bytes, str, int), int>
+fn udp_recv_from_raw(sock_id: U64, max_bytes: Nat) @io -> !<(bytes, str, int), int>
 
-fn udp_close_raw(sock_id |> U64) @io -> ()
+fn udp_close_raw(sock_id: U64) @io -> ()
 
-fn udp_local_addr_raw(sock_id |> U64) @io -> !<(str, int), int>
+fn udp_local_addr_raw(sock_id: U64) @io -> !<(str, int), int>
 
-fn tcp_listen_opts_raw(hostname: str, port |> U16, reuse_addr: bool) @io -> !<int, int>
+fn tcp_listen_opts_raw(hostname: str, port: U16, reuse_addr: bool) @io -> !<int, int>
 
 fn tcp_set_options_raw(
-    stream_id |> U64,
+    stream_id: U64,
     nodelay: bool,
     send_buf: int,
     recv_buf: int,
 ) @io -> !<(), int>
 
-fn tcp_into_fd_raw(stream_id |> U64, nonblocking: bool) @io -> !<int, int>
+fn tcp_into_fd_raw(stream_id: U64, nonblocking: bool) @io -> !<int, int>
 
 fn unix_connect_raw(path: str) @io -> !<int, int>
 
 fn unix_listen_raw(path: str) @io -> !<int, int>
 
-fn unix_accept_raw(listener_id |> U64) @io -> !<int, int>
+fn unix_accept_raw(listener_id: U64) @io -> !<int, int>
 
-fn unix_read_raw(stream_id |> U64, max_bytes |> Nat) @io -> !<bytes, int>
+fn unix_read_raw(stream_id: U64, max_bytes: Nat) @io -> !<bytes, int>
 
-fn unix_write_raw(stream_id |> U64, data: bytes) @io -> !<int, int>
+fn unix_write_raw(stream_id: U64, data: bytes) @io -> !<int, int>
 
-fn unix_close_raw(stream_id |> U64) @io -> ()
+fn unix_close_raw(stream_id: U64) @io -> ()
 
-fn unix_listener_close_raw(listener_id |> U64) @io -> ()
+fn unix_listener_close_raw(listener_id: U64) @io -> ()
 
-fn unix_into_fd_raw(stream_id |> U64, nonblocking: bool) @io -> !<int, int>
+fn unix_into_fd_raw(stream_id: U64, nonblocking: bool) @io -> !<int, int>
 
 fn decode_err(code: int) -> Error {
     match code {
@@ -216,31 +216,31 @@ pub eff Tcp {
     fn connect(addr: SocketAddr) @ctl -> !<TcpStream, Error>
     fn listen(addr: SocketAddr) -> !<TcpListener, Error>
     fn listen_with_options(addr: SocketAddr, opts: TcpListenOptions) -> !<TcpListener, Error>
-    fn accept(ref listener: TcpListener) @ctl -> !<(TcpStream, SocketAddr), Error>
-    fn read(ref stream: TcpStream, max_bytes |> Nat) @ctl -> !<bytes, Error>
-    fn write(ref stream: TcpStream, data: bytes) @ctl -> !<U62, Error>
-    fn set_options(ref stream: TcpStream, opts: TcpOptions) -> !<(), Error>
+    ref fn accept(ref listener: TcpListener) @ctl -> !<(TcpStream, SocketAddr), Error>
+    ref fn read(ref stream: TcpStream, max_bytes: Nat) @ctl -> !<bytes, Error>
+    ref fn write(ref stream: TcpStream, data: bytes) @ctl -> !<U62, Error>
+    ref fn set_options(ref stream: TcpStream, opts: TcpOptions) -> !<(), Error>
     fn close_stream(stream: TcpStream) -> ()
     fn close_listener(listener: TcpListener) -> ()
-    fn local_addr(ref listener: TcpListener) -> !<SocketAddr, Error>
+    ref fn local_addr(ref listener: TcpListener) -> !<SocketAddr, Error>
 }
 
 -- UDP datagram socket capability effect (suspendable `@ctl` for `send_to` and `recv_from`).
 pub eff Udp {
     fn bind(addr: SocketAddr) -> !<UdpSocket, Error>
-    fn send_to(ref sock: UdpSocket, data: bytes, addr: SocketAddr) @ctl -> !<U62, Error>
-    fn recv_from(ref sock: UdpSocket, max_bytes |> Nat) @ctl -> !<UdpPacket, Error>
+    ref fn send_to(ref sock: UdpSocket, data: bytes, addr: SocketAddr) @ctl -> !<U62, Error>
+    ref fn recv_from(ref sock: UdpSocket, max_bytes: Nat) @ctl -> !<UdpPacket, Error>
     fn close_socket(sock: UdpSocket) -> ()
-    fn socket_addr(ref sock: UdpSocket) -> !<SocketAddr, Error>
+    ref fn socket_addr(ref sock: UdpSocket) -> !<SocketAddr, Error>
 }
 
 -- Unix domain stream socket capability effect (`AF_UNIX`, suspendable `@ctl` I/O).
 pub eff Unix {
     fn connect(path: str) @ctl -> !<UnixStream, Error>
     fn listen(path: str) -> !<UnixListener, Error>
-    fn accept(ref listener: UnixListener) @ctl -> !<UnixStream, Error>
-    fn read(ref stream: UnixStream, max_bytes |> Nat) @ctl -> !<bytes, Error>
-    fn write(ref stream: UnixStream, data: bytes) @ctl -> !<U62, Error>
+    ref fn accept(ref listener: UnixListener) @ctl -> !<UnixStream, Error>
+    ref fn read(ref stream: UnixStream, max_bytes: Nat) @ctl -> !<bytes, Error>
+    ref fn write(ref stream: UnixStream, data: bytes) @ctl -> !<U62, Error>
     fn close_stream(stream: UnixStream) -> ()
     fn close_listener(listener: UnixListener) -> ()
 }
@@ -269,7 +269,7 @@ pub fn tcp_listen_with_options(
 }
 
 -- Configures TCP stream socket options (`TCP_NODELAY`, `SO_SNDBUF`, `SO_RCVBUF`).
-pub fn tcp_set_options(ref stream: TcpStream, opts: TcpOptions) @Tcp -> !<(), Error> {
+pub ref fn tcp_set_options(ref stream: TcpStream, opts: TcpOptions) @Tcp -> !<(), Error> {
     Tcp::set_options(ref stream, opts)
 }
 
@@ -306,8 +306,8 @@ pub fn unix_listen(path: str) @Unix -> !<UnixListener, Error> {
 pub mut fn unix_read_into(
     ref stream: UnixStream,
     mut dst: [n]U8,
-    off |> U62 = 0,
-    count |> U62 = 4611686018427387903,
+    off: U62 = 0,
+    count: U62 = 4611686018427387903,
 ) @Unix -> !<U62, Error> {
     let total = Prim::len(ref dst)
     if off > total {
@@ -351,8 +351,8 @@ pub fn unix_into_fd(
 pub mut fn tcp_read_into(
     ref stream: TcpStream,
     mut dst: [n]U8,
-    off |> U62 = 0,
-    count |> U62 = 4611686018427387903,
+    off: U62 = 0,
+    count: U62 = 4611686018427387903,
 ) @Tcp -> !<U62, Error> {
     let total = Prim::len(ref dst)
     if off > total {
@@ -619,7 +619,7 @@ mut fn alloc_id(mut st: SimNetState) -> U64 {
     }
 }
 
-mut fn alloc_port(mut st: SimNetState, req |> U16) -> U16 {
+mut fn alloc_port(mut st: SimNetState, req: U16) -> U16 {
     if req != 0 {
         req
     } else {

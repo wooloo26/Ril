@@ -120,6 +120,7 @@ impl<'a> Collector<'a> {
                         non_zero_locals: ctx.non_zero_locals.clone(),
                         active_post_defers: Vec::new(),
                         handlers: ctx.handlers.clone(),
+                        may_produce_stack_composite: false,
                         user_file: ctx.user_file,
                     };
                     self.walk_expr(&mut defer_ctx, *body, all_fns);

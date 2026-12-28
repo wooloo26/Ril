@@ -11,11 +11,11 @@ Ril uses familiar keywords (`let`, `mut`, `ref`, `match`) with **different seman
 | Rust concept | Ril reality |
 | :--- | :--- |
 | Ownership & lifetimes (`'a`) | **No memory ownership or lifetimes.** Access modes govern static read/write authority, not allocation or deallocation. |
-| `&T` / `&mut T` reference types | `ref`, `mut`, `^mut` are **access modes** (no `*x`, no pointer types). Declarations prefix `mut fn` / `^mut fn` when mutating or sharing; in signatures, `&up`/`&env`/`&no(up)`/`&detach`/`&..`/`@&` are **state clauses** and `-> new(...)` / `ref(...)` / `^mut(...)` / `via(...)` express return provenance. |
-| Move semantics | Plain `let y = x` shares a deeply immutable snapshot without invalidating `x`. `new` marks an unbound newly created writable `SharedObject` (plus scope-exit promotion of pinned `let mut` locals). |
+| `&T` / `&mut T` reference types | `ref`, `mut`, `^mut` are **access modes** (no `*x`, no pointer types). Declarations prefix `ref fn` / `mut fn` / `^mut fn` when observing, mutating, or sharing; in signatures, `&up`/`&env`/`&no(up)`/`&detach`/`&..`/`@&` are **state clauses** and `-> new(...)` / `ref(...)` / `^mut(...)` / `via(...)` express return provenance. |
+| Move semantics | Plain `let y = x` shares a deeply immutable snapshot without invalidating `x`. `new` marks an unbound newly created writable `SharedObject` (plus scope-exit promotion of pinned `let mut` locals and single-capturer closures). |
 | Affine `Drop` destructors | Reclamation never runs user code (under GC or `@no(gc)`). Deterministic cleanup uses LIFO `defer` paired with must-consume `linear type`s (`E0625`). |
 | `for` / `while` / `loop` | Single construct `recur` (`recur in(xs) as x`, `recur lo..hi as i, acc`, `recur @diverge`), checked for termination by default (`E0709`). |
-| `struct` / `enum` / `trait` | Single keyword `type`: aliases (`type A = B`), records (`.{...}`), sums (`S::Case(...)`), nominals (`T::(...)` / `._`), `sub`/`pkg` visibility (`type sub T(...)`), `linear type`, and erased `type` predicates. |
+| `struct` / `enum` / `trait` | Single keyword `type`: aliases (`type A = B`), records (`.{...}`), sums (`S::Case(...)`), nominals (`T::(...)` / `._`), `sub`/`pkg` visibility (`type(sub) T(...)`), `linear type`, and erased `type` predicates. |
 | Exceptions / `async` coloring | One-shot algebraic effects (`eff`, `@ctl`, `Ctl<fn(...) -> ...>`, `with`, `with fn`, `@with(...)`), dynamically dispatched along the stack; fallible values `!<T, E>` must be inspected (`E0720`). |
 | GC vs. manual memory worlds | **Uncolored mixing**: ordinary code uses GC automatically; `@no(gc)` / `@no(alloc)` opt out per function, `sub`, file (`@no(gc)`), or package (`ril.toml`) while sharing one language. |
 
@@ -26,7 +26,7 @@ Ril uses familiar keywords (`let`, `mut`, `ref`, `match`) with **different seman
 ### Bindings, access modes, `new`, `via`, and `derive`
 
 - `let` pins a slot; `var` allows slot reassignment (must be reassigned). Plain bindings hold deeply immutable snapshots.
-- `ref` observes read-only; `mut` grants unshared write access (also written at call sites and on `mut fn` headers); `^mut` acknowledges retained shared writers (`^mut fn`, `-> new(^mut x)` / `-> ^mut(x)`).
+- `ref` observes read-only (`ref fn`, `-> ref(x) T` attenuating to deeply immutable on immutable inputs, e.g. `Array::first`/`Array::last`); `mut` grants unshared write access (also written at call sites and on `mut fn` headers); `^mut` acknowledges retained shared writers (`^mut fn`, `-> new(^mut x)` / `-> ^mut(x)`). Tuples and multi-arg sum variants admit per-slot `mut`/`^mut`/`ref`/`via` modes (e.g. `Map::pop_entry -> via(map) ?(K, via V)`).
 - `via` binds a static mode template and `-> via(x | y) T` forwards the caller's mode/provenance from the named source parameter(s).
 - `-> new` is written only on writable (`Writable(T)`) return types (`-> new(...)` names only live `ref`/`^mut` contained sources, never immutable-only parameters); records and nominals without `var`/`mut`/`^mut` fields or inherently live callables/members are deeply immutable by default and return plain `T`.
 - `&env` marks functions that escape a live (mutable/shared/ref) closure environment; pure immutable captures need no `&env`.
@@ -57,7 +57,7 @@ fn modes_demo() -> (int, int) {
 ### Types, nominals, `sub`/`pkg` visibility, and `linear type`
 
 - Records attach `.{ ... }`; payload nominals wrap with tight `T::(...)` and unwrap with postfix `._`; sum variants qualify as `Sum::Case(...)` (prelude `Some`, `None`, `Ok`, `Err`).
-- Outer `sub` (`type sub T(...)`, `type sub S { ... }`) seals a nominal payload, root record field, or sum outside its defining file/`sub`; outer `pkg` seals outside the defining package (`E0308`).
+- Outer `sub` (`type(sub) T(...)`, `type(sub) S { ... }`) seals a nominal payload, root record field, or sum outside its defining file/`sub`; outer `pkg` seals outside the defining package (`E0308`).
 - Nominal and record types without `var`, `mut`, or `^mut` fields are deeply immutable by default (`!Writable`), so they are constructed and returned as plain values without `-> new`.
 - `linear type` enforces explicit consumption on every path (`E0625`), while still allowing call-scoped `ref`/`mut` access, unconditional `defer` cleanup, and guarded `defer(x) body` (which disarms statically at zero cost if `x` is consumed or returned early).
 
@@ -65,13 +65,13 @@ fn modes_demo() -> (int, int) {
 type Tag(.{ label: str })
 
 sub Handle {
-    pub linear type sub Fd(.{ raw: int })
+    pub linear type(sub) Fd(.{ raw: int })
 
     pub fn open(raw: int) -> Fd {
         Fd::(.{ raw })
     }
 
-    pub fn id(ref fd: Fd) -> int {
+    pub ref fn id(ref fd: Fd) -> int {
         fd._.raw
     }
 
@@ -117,7 +117,7 @@ fn collect_two() -> new []int {
     out
 }
 
-fn pure_add(a |> U32, b |> U32) @no(Eff::Managed) -> int {
+fn pure_add(a: U32, b: U32) @no(Eff::Managed) -> int {
     a + b
 }
 ```
@@ -138,7 +138,7 @@ meta fn type_tag<T>(t: Type<T>) -> str {
     }
 }
 
-fn sum_prefix(xs: []int, n |> 0..=Len<xs>) -> int {
+fn sum_prefix(xs: []int, n: 0..=Len<xs>) -> int {
     recur 0..n as i, 0 as acc {
         recur(i + 1, acc + xs[i])
     } else {
@@ -158,7 +158,7 @@ fn phases_demo() -> (Port, str, int) {
 
 When the static prover reports `E0323` (unproved refinement), `E0362` (unproved index/slice/key), or `@no(gc)` `E0628` (unproved 64-bit integer bound), choose one of three canonical resolutions:
 
-1. **Push the contract to the signature** (default for internal helpers): tighten parameter refinements (`i |> InBounds<xs>`, `a |> U16`), range types (`0..=65535`), or `where` preconditions so callers discharge the proof statically.
+1. **Push the contract to the signature** (default for internal helpers): tighten parameter types/refinements (`i |> InBounds<xs>`, `a: U16`), range types (`0..=65535`), or `where` preconditions so callers discharge the proof statically.
 2. **Expose fallibility in the return type** (default at public or untrusted boundaries): use checked access (`xs?[i]`, `m?[k]`), `?T`, or `!<T, E>` and propagate with `?`.
 3. **Use explicit domain arithmetic** when saturation or wrap-around is part of the specification (`Sys::Bits` wrapping/saturating ops, `Math::clamp`, explicit `Numeric` conversions).
 
@@ -191,7 +191,7 @@ fn proof_idioms_demo() -> int {
 | Paradigm | State shape | When to prefer |
 | :--- | :--- | :--- |
 | **1. Explicit context passing** | Record or `sub`-sealed nominal | Default choice: direct `mut`/`ref` data flow, zero closures, zero `^mut` |
-| **2. Encapsulated closures (`where`)** | Private local object | Object-style capability handle returning a record of `ref fn` / `mut fn` / `^mut fn` methods |
+| **2. Encapsulated closures (`where`)** | Private local object | Object-style capability handle returning a record of `ref` / `mut` / `^mut` callable fields |
 | **3. Immutable values + `derive`** | Immutable `let` snapshots | Value-oriented domain state, checkpoints, snapshots, and `SharedCell` |
 | **4. Effect-scoped state (`eff` + `with`)** | Local state behind `eff` | Context shared across deep call trees or higher-order callbacks |
 
@@ -199,7 +199,7 @@ fn proof_idioms_demo() -> int {
 
 ```ril
 sub Ledger {
-    pub type sub State(.{ var total: int, mut entries: []int })
+    pub type(sub) State(.{ var total: int, mut entries: []int })
 
     pub fn create() -> new State {
         State::(.{ total: 0, entries: [] })
@@ -210,11 +210,11 @@ sub Ledger {
         Array::push(mut s._.entries, delta)
     }
 
-    pub fn total(ref s: State) -> int {
+    pub ref fn total(ref s: State) -> int {
         s._.total
     }
 
-    pub fn count(ref s: State) -> int {
+    pub ref fn count(ref s: State) -> int {
         len(ref s._.entries)
     }
 }
@@ -232,9 +232,9 @@ fn run_batch(deltas: []int) -> int {
 
 ```ril
 type Ledger = .{
-    ^mut fn record(delta: int) -> (),
-    ref fn total() -> int,
-    ref fn count() -> int,
+    ^mut record: fn(delta: int) &up -> (),
+    ref total: fn() &up(ref) -> int,
+    ref count: fn() &up(ref) -> int,
 }
 
 fn new_ledger() &env -> new Ledger {
@@ -348,7 +348,7 @@ sub SharedMath {
     @no(gc)
     use std/sys
 
-    pub type Point = .{ x: int |> U32, y: int |> U32 }
+    pub type Point = .{ x: U32, y: U32 }
 
     -- Narrow input refinements prove `base + x` fits `U32` with zero runtime branches.
     pub fn make_adder(base: U16) -> fn(U16) @no(gc) -> U32 {
@@ -356,7 +356,7 @@ sub SharedMath {
     }
 
     -- `derive` works identically on flat composites under `@no(gc)`.
-    pub fn shift_x(base: Point, dx |> U32) -> Point {
+    pub fn shift_x(base: Point, dx: U32) -> Point {
         derive base {
             base.x = Sys::Bits::wrapping_add_u32(base.x, dx)
         }
@@ -376,7 +376,7 @@ sub Kernel {
     use std/sys
 
     eff Bail {
-        fn fail(code |> U8) @ctl -> never
+        fn fail(code: U8) @ctl -> never
     }
 
     pub fn run_sys() @io -> () {

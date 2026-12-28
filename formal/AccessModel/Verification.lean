@@ -1,5 +1,6 @@
 import AccessModel.Call.Proofs
 import AccessModel.Call.Summary
+import AccessModel.Graph.Authority
 import AccessModel.Reference.Provenance.Identity
 import AccessModel.Effects.Boundary
 import AccessModel.Effects.Ctl
@@ -106,6 +107,37 @@ structure AccessGuarantees : Prop where
     argument.mode = .retained →
       ∃ token, Calls.parameterToken entry argument.formal = some token ∧
         ∃ world ∈ frontier, Calls.retainedBeyond token world = true
+  detachMemberSeversLink : ∀ {Node : Type} [DecidableEq Node] (graph : GraphAuthority.Graph Node)
+    containerView parentPath field parent acc res,
+    GraphAuthority.resolveView graph containerView parentPath = some (parent, acc) →
+    GraphAuthority.detachMember graph containerView parentPath field = some res →
+    ∀ e ∈ res.nextGraph.edges, e.parent ≠ parent ∨ e.field ≠ field
+  detachMemberMutRestoresUnique : ∀ {Node : Type} [DecidableEq Node] (graph : GraphAuthority.Graph Node)
+    containerView parentPath field res,
+    GraphAuthority.detachMember graph containerView parentPath field = some res →
+    res.restoresNew = true →
+    res.access = .mut ∧
+      ∀ root ∈ res.nextGraph.roots,
+        ¬ Heap.Reaches (GraphAuthority.eraseEdges res.nextGraph.edges) [root.object] res.object
+  detachMemberSharedStaysShared : ∀ {Node : Type} [DecidableEq Node] (graph : GraphAuthority.Graph Node)
+    containerView parentPath field parent acc edge res,
+    GraphAuthority.resolveView graph containerView parentPath = some (parent, acc) →
+    graph.edges.find? (fun e => decide (e.parent = parent ∧ e.field = field)) = some edge →
+    edge.member.access = .shared →
+    GraphAuthority.detachMember graph containerView parentPath field = some res →
+    res.access = .shared ∧ res.restoresNew = false
+  detachMemberRefNoEscalate : ∀ {Node : Type} [DecidableEq Node] (graph : GraphAuthority.Graph Node)
+    containerView parentPath field parent acc edge res,
+    GraphAuthority.resolveView graph containerView parentPath = some (parent, acc) →
+    graph.edges.find? (fun e => decide (e.parent = parent ∧ e.field = field)) = some edge →
+    (edge.member.access = .ref ∨ edge.member.access = .immutable) →
+    GraphAuthority.detachMember graph containerView parentPath field = some res →
+    res.access.writes = false ∧ res.restoresNew = false
+  detachMemberRequiresWritable : ∀ {Node : Type} [DecidableEq Node] (graph : GraphAuthority.Graph Node)
+    containerView parentPath field parent acc,
+    GraphAuthority.resolveView graph containerView parentPath = some (parent, acc) →
+    acc.writes = false →
+    GraphAuthority.detachMember graph containerView parentPath field = none
 
 structure EntryGuarantees : Prop where
   physical : ∀ (frozen : CoreEntry.Frozen) entry object,
@@ -216,6 +248,17 @@ structure ScopedGuarantees : Prop where
     Integrated.validDeferBody body = true ↔
       body.returnsUnit = true ∧ body.hasUnhandledCtl = false ∧
       body.escapesControlFlow = false ∧ body.handlersPrecededDefer = true
+  singleCapturerNoSecondWriter : ∀ act scope capId obj handles h,
+    Integrated.singleCapturerExitUnique act scope obj capId handles = true →
+    h ∈ handles → obj ∈ h.reachable → h.id = capId
+  singleCapturerZeroOutsideRefs : ∀ act scope capId obj handles outer,
+    Integrated.singleCapturerExitUnique act scope obj capId handles = true →
+    outer ∈ handles → outer.isExitingClosure = false →
+    (∀ c ∈ handles, c.id = capId → c.isExitingClosure = true) →
+    obj ∉ outer.reachable
+  twoCapturersRejectUnique : ∀ act scope c1 c2 obj handles h2,
+    h2 ∈ handles → h2.id = c2 → c1 ≠ c2 → obj ∈ h2.reachable →
+    Integrated.singleCapturerExitUnique act scope obj c1 handles = false
 
 structure VisibilityGuarantees : Prop where
   subScopeAndPkgScopeBoundary :
@@ -285,8 +328,66 @@ structure CallableMatchGuarantees : Prop where
       expected.access.writes = true
   linearCannotSatisfyReusable : CallableLinearity.linear.fits .reusable = false
   liveBorrowBlocksPlainDetach : ∀ (actual : CallableStateSpec),
-    (actual.level = .upRef ∨ actual.level = .upMut ∨ actual.level = .up) →
-      actual.fits ⟨.pure, true⟩ = false
+    (actual.level = .upRef ∨ actual.level = .upMut ∨ actual.level = .up ∨ actual.level = .open) →
+      actual.fits { level := .pure, detach := true } = false
+  pureCapturesNoEnv : ∀ pureSources localClosures escapingCalleeEnvs,
+    (∀ c ∈ localClosures, ∀ o ∈ c.captures, isPureInstance pureSources o = true) →
+    (∀ b ∈ escapingCalleeEnvs, b = false) →
+    requiresEnvClause pureSources localClosures escapingCalleeEnvs = false
+  nonEscapingClosuresNoEnv : ∀ pureSources localClosures escapingCalleeEnvs,
+    (∀ c ∈ localClosures, c.escapesViaReturn = false ∧ c.escapesViaPublish = false) →
+    (∀ b ∈ escapingCalleeEnvs, b = false) →
+    requiresEnvClause pureSources localClosures escapingCalleeEnvs = false
+  escapingLiveRequiresEnv : ∀ pureSources localClosures escapingCalleeEnvs c o,
+    c ∈ localClosures → o ∈ c.captures → isPureInstance pureSources o = false →
+    (c.escapesViaReturn = true ∨ c.escapesViaPublish = true) →
+    requiresEnvClause pureSources localClosures escapingCalleeEnvs = true
+  calleeEnvPropagates : ∀ pureSources localClosures escapingCalleeEnvs,
+    true ∈ escapingCalleeEnvs →
+    requiresEnvClause pureSources localClosures escapingCalleeEnvs = true
+  envSubtypingRejectsPure :
+    CallableStateSpec.fits { level := .pure, hasEnv := true } { level := .pure, hasEnv := false } = false
+  namedFnPrefixExact : ∀ (declared : DeclPrefix) (obs : FnDeclObligations),
+    validNamedFnPrefix declared obs = true ↔
+      (declared = .shared ∧
+        ((∃ m ∈ obs.paramModes, m = .retained) ∨ (∃ u ∈ obs.upCaptures, u.access = .shared))) ∨
+      (declared = .mut ∧
+        (∀ m ∈ obs.paramModes, m ≠ .retained) ∧ (∀ u ∈ obs.upCaptures, u.access ≠ .shared) ∧
+        ((∃ m ∈ obs.paramModes, m = .mutable) ∨
+          (∃ u ∈ obs.upCaptures, u.access = .mut ∨ u.replaceable = true) ∨
+          obs.viaRootWrites = true)) ∨
+      (declared = .ref ∧
+        (∀ m ∈ obs.paramModes, m ≠ .retained) ∧ (∀ u ∈ obs.upCaptures, u.access ≠ .shared) ∧
+        (∀ m ∈ obs.paramModes, m ≠ .mutable) ∧
+        (∀ u ∈ obs.upCaptures, u.access ≠ .mut ∧ u.replaceable = false) ∧
+        obs.viaRootWrites = false ∧
+        ((∃ m ∈ obs.paramModes, m = .observe) ∨
+          (∃ u ∈ obs.upCaptures, u.access = .ref) ∨
+          obs.hasLiveBareUp = true)) ∨
+      (declared = .plain ∧
+        (∀ m ∈ obs.paramModes, m ≠ .retained ∧ m ≠ .mutable ∧ m ≠ .observe) ∧
+        (∀ u ∈ obs.upCaptures, u.access ≠ .shared ∧ u.access ≠ .mut ∧ u.replaceable = false ∧ u.access ≠ .ref) ∧
+        obs.viaRootWrites = false ∧ obs.hasLiveBareUp = false)
+  notWritableSound : ∀ (t : TypeShape),
+    isWritable t = false → ¬ HasWritablePath t ∧ ¬ HasLiveCallableEnv t ∧ carriesInherentLive t = false
+  refUnionNoWrites : ∀ (sources : List Access),
+    ∀ acc ∈ refUnionReturnAccess sources, acc.writes = false
+  refUnionPreservesImmutable : ∀ (sources : List Access),
+    (∀ s ∈ sources, s = .immutable) →
+    ∀ acc ∈ refUnionReturnAccess sources, acc = .immutable
+  refUnionLiveAttenuates : ∀ (sources : List Access) (s : Access),
+    s ∈ sources → s ≠ .immutable → .ref ∈ refUnionReturnAccess sources
+  viaCoercionViaToPlainIff : ∀ (actualAxes expectedAxes : List ViaAxisMode),
+    viaReturnCoercionFits .via .plain actualAxes expectedAxes = true ↔
+      actualAxes.length = expectedAxes.length ∧
+        ∀ pair ∈ actualAxes.zip expectedAxes, pair.1 = .via → pair.2 = .plain
+  viaDomainPureInstantiation : ∀ (Sig : Type) (subsumes : Sig → Sig → Bool)
+    (actualAxes expectedAxes : List ViaAxisMode) (expectedSig : Sig)
+    (domain : List (List ViaAxisMode × Sig)),
+    viaDomainSubsumes subsumes [(expectedAxes, expectedSig)] domain = true →
+    viaAxesAllPlain actualAxes expectedAxes = true →
+    viaReturnCoercionFits .via .plain actualAxes expectedAxes = true ∧
+      ∃ actualSig, (expectedAxes, actualSig) ∈ domain ∧ subsumes expectedSig actualSig = true
 
 structure CtlGuarantees : Prop where
   projectedCtlRejected : ∀ (st : CoreCtl.LinearState) targetId,
@@ -358,7 +459,12 @@ theorem verified : Guarantees where
     fun _ _ _ _ => Integrated.handoff_preserves_identity,
     fun _ _ _ _ _ _ _ _ => Integrated.handoff_ends_derived_access,
     fun _ _ _ h hr => Calls.check_reachable_uses h hr,
-    fun _ _ _ h hm => Calls.retained_mode_needs_survival h hm⟩
+    fun _ _ _ h hm => Calls.retained_mode_needs_survival h hm,
+    fun _ _ _ _ _ _ _ hr hd => GraphAuthority.detachMember_severs_link hr hd,
+    fun _ _ _ _ _ hd hnew => GraphAuthority.detachMember_mut_restores_unique_new hd hnew,
+    fun _ _ _ _ _ _ _ _ hr hf hs hd => GraphAuthority.detachMember_shared_stays_shared hr hf hs hd,
+    fun _ _ _ _ _ _ _ _ hr hf hro hd => GraphAuthority.detachMember_ref_cannot_escalate hr hf hro hd,
+    fun _ _ _ _ _ _ hr hno => GraphAuthority.detachMember_requires_writable_container hr hno⟩
   entry := ⟨fun _ _ _ => CoreEntry.snapshot_objects,
     fun _ _ _ _ _ _ _ => CoreSummary.checked_at_entry_parameter_is_reachable,
     fun _ _ _ _ h => ⟨CoreSummary.checked_facts h, (CoreSummary.checked_valid h).2⟩⟩
@@ -372,7 +478,19 @@ theorem verified : Guarantees where
     fun _ _ _ _ hlive hactual hmissing => exactSignature_rejects_missing_live_read hlive hactual hmissing,
     fun _ _ h hw => callableParamModeFits_no_write_forgery h hw,
     linear_cannot_satisfy_reusable,
-    fun _ h => live_borrow_cannot_satisfy_plain_detach h⟩
+    fun _ h => live_borrow_cannot_satisfy_plain_detach h,
+    fun _ _ _ hp hc => pure_captures_never_require_env hp hc,
+    fun _ _ _ hl hc => non_escaping_closures_never_require_env hl hc,
+    fun _ _ _ _ _ hc ho hlive hesc => escaping_live_closure_requires_env hc ho hlive hesc,
+    fun _ _ _ hmem => callee_env_propagates hmem,
+    env_subtyping_rejects_env_into_pure,
+    validNamedFnPrefix_iff,
+    fun _ hf => not_writable_sound hf,
+    fun _ => refUnionReturn_no_writes,
+    fun _ h => refUnionReturn_preserves_immutable h,
+    fun _ _ hm hne => refUnionReturn_live_attenuates_to_ref hm hne,
+    fun _ _ => viaReturnCoercion_via_to_plain_iff,
+    fun _ _ _ _ _ _ hdom hpure => viaDomain_pure_instantiation_sound hdom hpure⟩
   effects := ⟨CoreBoundary.handled_effects_exact,
     fun _ _ _ _ => CoreBoundary.outer_environment_blocks_containment,
     fun _ _ _ _ _ _ h hr hi hd => CoreBoundary.complete_fn_op_revokes_call_binding h hr hi hd,
@@ -402,7 +520,10 @@ theorem verified : Guarantees where
     fun _ h hr => Integrated.scoped_cannot_retain h hr,
     fun _ _ _ _ hlook hsc => Integrated.scoped_rejects_reassignment hlook hsc,
     fun _ _ _ _ h hf hp hinner => Integrated.leaveScope_deactivates_inner_binding h hf hp hinner,
-    Integrated.defer_body_contract_iff⟩
+    Integrated.defer_body_contract_iff,
+    fun _ _ _ _ _ _ hu hm hr => Integrated.singleCapturerExitUnique_no_second_writer hu hm hr,
+    fun _ _ _ _ _ _ hu hm hout hd => Integrated.singleCapturerExitUnique_zero_outside_refs hu hm hout hd,
+    fun _ _ _ _ _ _ _ hm2 hid2 hne hr2 => Integrated.two_capturers_reject_unique_promotion hm2 hid2 hne hr2⟩
   visibility := ⟨VisibilityModel.subScope_and_pkgScope_boundary,
     VisibilityModel.signature_visibility_iff,
     VisibilityModel.topLevel_rejects_mutable_and_live_state,

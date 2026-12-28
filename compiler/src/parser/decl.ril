@@ -83,11 +83,7 @@ pkg fn parse_fn_write_mode() @Parser -> !<Mode, Diagnostic> {
             Ok(Mode::Shared)
         }
         State::eat_text("mut") -> Ok(Mode::Mut)
-        State::is_text("ref") && State::next_text() == "fn" -> Err(Diag::error(
-            Code::E0120,
-            State::cur_span(),
-            "function declarations only use 'fn', 'mut fn', or '^mut fn' ('ref fn' is only for record methods)",
-        ))
+        State::eat_text("ref") -> Ok(Mode::Ref)
         _ -> Ok(Mode::Plain)
     }
 }
@@ -677,14 +673,40 @@ fn starts_with_ascii_lower(s: str) -> bool {
     len(raw) > 0 && in(raw[0], 'a'..='z')
 }
 
+fn parse_decl_rep_vis(kw: str) @Parser -> !<RepVisibility, Diagnostic> {
+    match {
+        State::tight_text("(") -> {
+            let _ = State::open_delim("(", ")", Layout::List)?
+            State::skip_lines()
+            let vis = match {
+                State::eat_text("sub") -> RepVisibility::Sub
+                State::eat_text("pkg") -> RepVisibility::Package
+                _ -> return Err(Diag::error(
+                    Code::E0120,
+                    State::cur_span(),
+                    "expected 'sub' or 'pkg' inside '{kw}(...)'",
+                ))
+            }
+            State::skip_lines()
+            State::close_delim(")")?
+            Ok(vis)
+        }
+        State::is_text("sub") || State::is_text("pkg") -> {
+            let found = State::text()
+            Err(Diag::error(
+                Code::E0120,
+                State::cur_span(),
+                "write '{kw}({found})' instead of '{kw} {found}'",
+            ))
+        }
+        _ -> Ok(RepVisibility::Transparent)
+    }
+}
+
 pkg fn parse_type_decl(is_linear: bool) @Parser -> !<TypeDecl, Diagnostic> {
     State::require_text("type")?
     let rep_vis_start = State::cur_span()
-    let rep_vis = match {
-        State::eat_text("sub") -> RepVisibility::Sub
-        State::eat_text("pkg") -> RepVisibility::Package
-        _ -> RepVisibility::Transparent
-    }
+    let rep_vis = parse_decl_rep_vis("type")?
     let name = State::parse_name(Some(Word::Pascal), false)?
     var generics = ParsePath::parse_generics()?
     let cur_t = State::text()
@@ -780,7 +802,7 @@ pkg fn parse_type_decl(is_linear: bool) @Parser -> !<TypeDecl, Diagnostic> {
         cur_t == "sub" || cur_t == "pkg" -> return Err(Diag::error(
             Code::E0120,
             State::cur_span(),
-            "place 'sub'/'pkg' right after 'type', e.g. 'type sub Name(...)' or 'type sub Name {{ ... }}'",
+            "place '(sub)'/'(pkg)' right after 'type', e.g. 'type(sub) Name(...)' or 'type(sub) Name {{ ... }}'",
         ))
         cur_t == "{{" -> {
             let _ = State::open_delim("{{", "}}", Layout::Block)?
@@ -831,7 +853,7 @@ pkg fn parse_type_decl(is_linear: bool) @Parser -> !<TypeDecl, Diagnostic> {
         _ -> return Err(Diag::error(
             Code::E0120,
             State::cur_span(),
-            "nominal representations require tight parentheses, e.g. 'type Name(Underlying)' or 'type sub Name(.{{ ... }})'",
+            "nominal representations require tight parentheses, e.g. 'type Name(Underlying)' or 'type(sub) Name(.{{ ... }})'",
         ))
     }
     Ok(TypeDecl.{ name, kind, rep_vis, is_linear, generics, definition })
@@ -846,7 +868,7 @@ fn parse_nominal_type_payload(rv: RepVisibility, is_linear: bool)
         return Err(Diag::error(
             Code::E0120,
             State::cur_span(),
-            "place 'sub'/'pkg' right after 'type', e.g. 'type sub Name(...)'",
+            "place 'sub'/'pkg' right after 'type', e.g. 'type(sub) Name(...)'",
         ))
     }
     let elements = State::parse_list(")", \-> {
@@ -1061,15 +1083,6 @@ mut fn parse_with_clause(
     Ok()
 }
 
-fn parse_effect_seal() @Parser -> !<RepVisibility, Diagnostic> {
-    let vis = match {
-        State::eat_text("sub") -> RepVisibility::Sub
-        State::eat_text("pkg") -> RepVisibility::Package
-        _ -> RepVisibility::Transparent
-    }
-    Ok(vis)
-}
-
 fn parse_effect_alias_items() @Parser -> new !<[]Path, Diagnostic> {
     if State::is_text("|") {
         return Err(Diag::error(
@@ -1129,14 +1142,14 @@ fn parse_effect_alias_items() @Parser -> new !<[]Path, Diagnostic> {
 
 pkg fn parse_effect() @Parser -> !<StmtKind, Diagnostic> {
     State::require_text("eff")?
-    let rep_vis = parse_effect_seal()?
+    let rep_vis = parse_decl_rep_vis("eff")?
     let name = State::parse_name(Some(Word::Pascal), false)?
     let generics = ParsePath::parse_generics()?
     if State::is_text("sub") || State::is_text("pkg") {
         return Err(Diag::error(
             Code::E0120,
             State::cur_span(),
-            "place 'sub'/'pkg' right after 'eff', e.g. 'eff sub Name {{ ... }}' or 'eff pkg Name'",
+            "place '(sub)'/'(pkg)' right after 'eff', e.g. 'eff(sub) Name {{ ... }}' or 'eff(pkg) Name'",
         ))
     }
     let next_tight_ctl = match State::peek_token(1) {
@@ -1548,11 +1561,11 @@ fn parse_sum_constructor(attrs: []ExprId) @Parser -> !<Variant, Diagnostic> {
     let vname = State::parse_name(Some(Word::Pascal), false)?
     let payload = if State::tight_text("(") {
         let opening = State::open_delim("(", ")", Layout::List)?
-        let mut fields = State::parse_list(")", Ty::parse_ty)?
+        let mut fields = State::parse_list(")", parse_variant_payload_item)?
         if len(ref fields) == 0 {
             Array::push(
                 mut fields,
-                Parser::add_ty(State::join_last(opening), TypeNode::Unit),
+                (Nodes::plain_storage(), Parser::add_ty(State::join_last(opening), TypeNode::Unit)),
             )
         }
         Some(fields)
@@ -1568,6 +1581,12 @@ fn parse_sum_constructor(attrs: []ExprId) @Parser -> !<Variant, Diagnostic> {
         ))
     }
     Ok(Variant::Constructor(vname, payload, attrs))
+}
+
+fn parse_variant_payload_item() @Parser -> !<(Storage, TypeId), Diagnostic> {
+    let st = ParsePath::parse_storage(false)?
+    let ty = Ty::parse_ty()?
+    Ok(st, ty)
 }
 
 fn check_tuple_elem_record_vis(elem_ty: TypeId) @Parser -> !<(), Diagnostic> {

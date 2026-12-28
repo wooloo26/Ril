@@ -600,7 +600,7 @@ use std/io
 use std/sys
 use std/testing::assert
 
-fn hash_slice(ref arr: [16]U32, seed |> U32) @no(gc) -> U32 {
+ref fn hash_slice(ref arr: [16]U32, seed |> U32) @no(gc) -> U32 {
     recur 0..16 as i, seed as acc
     where 0 <= acc && acc <= 0xFFFFFFFF {
         recur(i + 1, Sys::Bits::wrapping_add_u32(Sys::Bits::rotl_u32(acc, 3), arr[i]))

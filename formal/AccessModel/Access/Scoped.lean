@@ -111,4 +111,54 @@ theorem defer_body_contract_iff (body : DeferBodyContract) :
       body.escapesControlFlow = false ∧ body.handlersPrecededDefer = true := by
   simp [validDeferBody, Bool.and_eq_true, and_assoc]
 
+/-- Post-exit handle surviving a lexical scope exit (either an exiting closure in a `mut` slot
+or an outer/sibling surviving reference). -/
+structure PostExitHandle where
+  id : Nat
+  isExitingClosure : Bool
+  reachable : List SourceInstance
+  deriving Repr, DecidableEq
+
+/-- Single-capturer closure scope-exit promotion uniqueness: an allocation created in the
+exiting `(activation, scope)` is captured by exactly one exiting closure `capturerId` with
+zero surviving outside or sibling references. -/
+def singleCapturerExitUnique (activation scope : Nat) (obj : SourceInstance)
+    (capturerId : Nat) (handles : List PostExitHandle) : Bool :=
+  allocatedIn activation scope obj &&
+    handles.any (fun h => decide (h.id = capturerId) && h.isExitingClosure && decide (obj ∈ h.reachable)) &&
+    handles.all (fun h => decide (h.id = capturerId) || decide (obj ∉ h.reachable))
+
+theorem singleCapturerExitUnique_no_second_writer {act scope capId : Nat} {obj : SourceInstance}
+    {handles : List PostExitHandle} {h : PostExitHandle}
+    (hu : singleCapturerExitUnique act scope obj capId handles = true)
+    (hmem : h ∈ handles) (hreach : obj ∈ h.reachable) :
+    h.id = capId := by
+  simp only [singleCapturerExitUnique, Bool.and_eq_true, List.all_eq_true, Bool.or_eq_true,
+    decide_eq_true_eq] at hu
+  rcases hu.2 h hmem with hid | hnot
+  · exact hid
+  · exact False.elim (hnot hreach)
+
+theorem singleCapturerExitUnique_zero_outside_refs {act scope capId : Nat} {obj : SourceInstance}
+    {handles : List PostExitHandle} {outer : PostExitHandle}
+    (hu : singleCapturerExitUnique act scope obj capId handles = true)
+    (hmem : outer ∈ handles) (hout : outer.isExitingClosure = false)
+    (hdistinct : ∀ c ∈ handles, c.id = capId → c.isExitingClosure = true) :
+    obj ∉ outer.reachable := by
+  intro hreach
+  have hid := singleCapturerExitUnique_no_second_writer hu hmem hreach
+  have hcl := hdistinct outer hmem hid
+  simp [hout] at hcl
+
+theorem two_capturers_reject_unique_promotion {act scope c1 c2 : Nat} {obj : SourceInstance}
+    {handles : List PostExitHandle} {h2 : PostExitHandle}
+    (hm2 : h2 ∈ handles) (hid2 : h2.id = c2) (hne : c1 ≠ c2)
+    (hr2 : obj ∈ h2.reachable) :
+    singleCapturerExitUnique act scope obj c1 handles = false := by
+  cases hu : singleCapturerExitUnique act scope obj c1 handles with
+  | false => rfl
+  | true =>
+    have heq := singleCapturerExitUnique_no_second_writer hu hm2 hr2
+    exact False.elim (hne (hid2 ▸ heq.symm))
+
 end AccessModel.Integrated

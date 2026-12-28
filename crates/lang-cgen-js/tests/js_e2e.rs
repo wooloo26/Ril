@@ -291,7 +291,7 @@ type Counter = .{ var n: int }
 
 use js/node as Host {
     fn try_mutate_let(cfg: Config) @io -> bool
-    fn escape_ref(ref cfg: Config) @io -> ()
+    ref fn escape_ref(ref cfg: Config) @io -> ()
     fn probe_escaped_ref() @io -> bool
     mut fn mut_ok(mut cfg: Config) @io -> ()
     mut fn mut_throw(mut cfg: Config) @io -> !<(), Ffi::Error>
@@ -859,7 +859,7 @@ mut fn scale_seq(mut xs: [k]U32, factor |> U32) -> () {
     }
 }
 
-fn sum_seq(ref xs: []U32) -> int {
+ref fn sum_seq(ref xs: []U32) -> int {
     let n = len(ref xs)
     recur 0..n as i, 0 as acc {
         recur(i + 1, acc + xs[i])
@@ -1493,11 +1493,11 @@ type Vec2 = .{ x |> I32, y |> I32 }
 
 use js as AudioJs {
     mut fn scale_pcm(mut pcm: Sys::Buffer<f32>, factor: f64) @io -> bool
-    fn inspect_frame(ref frame: Sys::Buffer<U8>) @io -> int
+    ref fn inspect_frame(ref frame: Sys::Buffer<U8>) @io -> int
     mut fn throw_after_write(mut pcm: Sys::Buffer<f32>) @io -> !<(), Ffi::Error>
     fn check_detached_aliases() @io -> bool
     mut fn touch_i64(mut xs: Sys::Buffer<I64>) @io -> bool
-    fn touch_recs(ref recs: Sys::Buffer<Vec2>) @io -> bool
+    ref fn touch_recs(ref recs: Sys::Buffer<Vec2>) @io -> bool
 }
 
 fn main() @io -> () {
@@ -1641,7 +1641,7 @@ export function touch_recs(recs) {
     let lib_src = r#"
 use std/sys
 
-pub fn sum_u8(ref buf: Sys::Buffer<U8>) -> int {
+pub ref fn sum_u8(ref buf: Sys::Buffer<U8>) -> int {
     let n = len(ref buf)
     recur 0..n as i, 0 as acc {
         recur(i + 1, acc + buf[i])

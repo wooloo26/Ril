@@ -171,7 +171,7 @@ pub(super) fn walk_stmt(
                         if let lang_syntax::syntax::Variant::Constructor { name, payload, .. } = v {
                             check_decl_name(ctx, name, Word::Pascal);
                             if let Some(tys) = payload {
-                                for &t in tys {
+                                for &(_, t) in tys {
                                     walk_type(ctx, file_id, ast, src, t, false);
                                 }
                             }

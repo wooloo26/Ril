@@ -15,7 +15,7 @@ pub type Sig = \F -> match <F> {
 -- Consumed by `Ctl::resume` (to resume the suspended computation) or `Ctl::unwind`
 -- (to unwind its suspended frames and run armed `defer` cleanups in LIFO order).
 meta(ThreadPinned, ConsumeOnly)
-pub linear type sub Ctl<F |> Sig>(F)
+pub linear type(sub) Ctl<F |> Sig>(F)
 
 -- Resumes a one-shot delimited continuation `k` with the operation's return value
 -- (`Ctl::resume(k)` when resuming a `()` operation, or `Ctl::resume(k, value)` otherwise),

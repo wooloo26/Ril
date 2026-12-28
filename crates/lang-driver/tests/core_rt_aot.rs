@@ -236,7 +236,7 @@ fn packed_sys_buf_and_proved_ops_in_nogc_aot() -> Result<(), String> {
     let source = r#"
 use std/sys
 
-fn sum_proved(n |> 1..=16, ref xs: [n]U32) @no(gc, panic, abort, diverge) -> U32 {
+ref fn sum_proved(n |> 1..=16, ref xs: [n]U32) @no(gc, panic, abort, diverge) -> U32 {
     recur 0..n as i, 0 as acc
     where 0 <= acc && acc <= 16000 {
         let v = xs[i]
@@ -716,12 +716,12 @@ fn hardened_sys_buf_f64_proved_ops_bits_and_endian_in_nogc_aot() -> Result<(), S
 use std/meta
 use std/sys
 
-type sub Score(f64)
-type sub ByteTag(U8)
-type sub WordId(U64)
+type(sub) Score(f64)
+type(sub) ByteTag(U8)
+type(sub) WordId(U64)
 type PairF64 = .{ x: f64, y: f64 }
 
-fn read_pair_field(
+ref fn read_pair_field(
     ref buf: Sys::Buffer<PairF64> |> NonEmpty,
     meta k: str |> Meta::KeyOf<PairF64>,
 ) @no(gc, panic, abort, diverge) -> PairF64.[k] {
@@ -1027,12 +1027,12 @@ use std/ffi
 use std/sys
 
 use c as Host {
-    fn sum_bytes(ref buf: Sys::Buffer<U8>) @no(all) -> U32
+    ref fn sum_bytes(ref buf: Sys::Buffer<U8>) @no(all) -> U32
     fn checked_score(mode |> U32) @no(io, panic, abort, diverge) -> !<0..=100, Ffi::Fault>
     mut fn mutate_buf(mut buf: Sys::Buffer<U8>, fail: bool) @no(io, panic, abort, diverge) -> !<(), Ffi::Fault>
     fn open_box(val |> I32) @io @no(panic, abort, diverge) -> new !<Ffi::Handle, Ffi::Fault>
-    fn read_box(ref h: Ffi::Handle) @io @no(panic, abort, diverge) -> !<I32, Ffi::Fault>
-    fn close_box(ref h: Ffi::Handle) @io @no(panic, abort, diverge) -> !<(), Ffi::Fault>
+    ref fn read_box(ref h: Ffi::Handle) @io @no(panic, abort, diverge) -> !<I32, Ffi::Fault>
+    ref fn close_box(ref h: Ffi::Handle) @io @no(panic, abort, diverge) -> !<(), Ffi::Fault>
 }
 
 fn bit(ok: bool, v |> U16) @no(gc, panic, abort, diverge) -> U16 {
@@ -1241,7 +1241,7 @@ meta fn tag_of<T>() -> int {
     }
 }
 
-fn check_len(ref buf: Sys::Buffer<U8>) @no(gc, panic, abort, diverge) -> 0..=1000
+ref fn check_len(ref buf: Sys::Buffer<U8>) @no(gc, panic, abort, diverge) -> 0..=1000
 where
     Len<buf> == 4
 {
@@ -1309,7 +1309,7 @@ use std/sys
 
 meta let STEP: int = 2
 
-fn check_prefix(ref buf: Sys::Buffer<U8>, n |> U62, pos |> 0..n) -> bool
+ref fn check_prefix(ref buf: Sys::Buffer<U8>, n |> U62, pos |> 0..n) -> bool
 where n <= len(ref buf) {
     let needle = bytes"RI"
     let m = len(needle)
@@ -2394,7 +2394,7 @@ fn main() @io -> () {
     let gc_src = r#"
 use std/io
 
-fn sum_ints(ref xs: []int) -> int {
+ref fn sum_ints(ref xs: []int) -> int {
     let n = len(ref xs)
     recur 0..n as i, 0 as acc {
         recur(i + 1, acc + xs[i])
@@ -2933,7 +2933,7 @@ use std/eff
 use std/ffi
 
 meta(Ffi::Symbol::("ril_native_sum_u32"))
-pub fn sum_u32(ref xs: []U32) @no(Eff::Managed) -> U32 {
+pub ref fn sum_u32(ref xs: []U32) @no(Eff::Managed) -> U32 {
     let n = len(ref xs)
     recur 0..n as i, 0 as acc
     where 0 <= acc && acc <= 0xFFFFFFFF {
@@ -3082,7 +3082,7 @@ mut fn par_scale_seq(mut xs: [n]U32, factor |> U32) @no(alloc, Eff::Suspend, pan
     }
 }
 
-fn sum_seq(ref xs: [n]U32) @no(alloc, panic, abort, diverge) -> U32 {
+ref fn sum_seq(ref xs: [n]U32) @no(alloc, panic, abort, diverge) -> U32 {
     let m = len(ref xs)
     recur 0..m as i, 0 as acc
     where 0 <= acc && acc <= 0xFFFFFFFF {
@@ -3092,7 +3092,7 @@ fn sum_seq(ref xs: [n]U32) @no(alloc, panic, abort, diverge) -> U32 {
     }
 }
 
-fn bump_atomic(ref a: Sys::Atomic::Cell<U64>, n |> U32) @Sync @no(alloc, Eff::Suspend, panic, abort, diverge) -> U32 {
+ref fn bump_atomic(ref a: Sys::Atomic::Cell<U64>, n |> U32) @Sync @no(alloc, Eff::Suspend, panic, abort, diverge) -> U32 {
     recur 0..n as i {
         let _ = Sys::Atomic::fetch_add(ref a, 1)
         recur(i + 1)
@@ -3101,7 +3101,7 @@ fn bump_atomic(ref a: Sys::Atomic::Cell<U64>, n |> U32) @Sync @no(alloc, Eff::Su
     }
 }
 
-fn bump_mutex(ref m: Sync::Mutex::Lock<Counter>, n |> U32) @Sync @no(alloc, Eff::Suspend, panic, abort, diverge) -> () {
+ref fn bump_mutex(ref m: Sync::Mutex::Lock<Counter>, n |> U32) @Sync @no(alloc, Eff::Suspend, panic, abort, diverge) -> () {
     recur 0..n as i {
         Sync::Mutex::lock(ref m, \mut c -> {
             c.total = Sys::Bits::wrapping_add_u64(c.total, 3)

@@ -551,6 +551,18 @@ impl TypedProgram {
                         if self.is_pure_tag_sum(adt.definition) {
                             return Some(0);
                         }
+                        if self
+                            .adts
+                            .sum_variant_member_modes
+                            .get(&adt.definition)
+                            .is_some_and(|vs| {
+                                vs.values().flatten().any(|m| {
+                                    m.mode != lang_syntax::syntax::Mode::Plain || m.variable
+                                })
+                            })
+                        {
+                            return None;
+                        }
                         let Some(variants) = self.sum_variants_instantiated(adt) else {
                             return match self
                                 .imported
@@ -872,6 +884,22 @@ impl TypedProgram {
                                 .map_or(1, BTreeMap::len);
                             let base = if n <= 256 { (1, 1) } else { (2, 2) };
                             return Some(Self::apply_layout_attrs(base.0, base.1, attrs));
+                        }
+                        if self
+                            .adts
+                            .sum_variant_member_modes
+                            .get(&adt.definition)
+                            .is_some_and(|vs| {
+                                vs.values().flatten().any(|m| {
+                                    matches!(
+                                        m.mode,
+                                        lang_syntax::syntax::Mode::Ref
+                                            | lang_syntax::syntax::Mode::Shared
+                                    )
+                                })
+                            })
+                        {
+                            return Some(None);
                         }
                         let Some(variants) = self.sum_variants_instantiated(adt) else {
                             return match self

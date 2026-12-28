@@ -359,7 +359,7 @@ fn provenance_examples_agree_with_lean() -> Result<(), Box<dyn std::error::Error
 #[test]
 #[ignore = "requires HORN_ORACLE; run via `just formal-verify`"]
 fn graph_authority_examples_agree_with_lean() -> Result<(), Box<dyn std::error::Error>> {
-    check_access_examples("graph", 23)
+    check_access_examples("graph", 26)
 }
 
 #[test]
@@ -371,13 +371,13 @@ fn cleanup_composition_examples_agree_with_lean() -> Result<(), Box<dyn std::err
 #[test]
 #[ignore = "requires HORN_ORACLE; run via `just formal-verify`"]
 fn scoped_resource_examples_agree_with_lean() -> Result<(), Box<dyn std::error::Error>> {
-    check_access_examples("scoped", 8)
+    check_access_examples("scoped", 12)
 }
 
 #[test]
 #[ignore = "requires HORN_ORACLE; run via `just formal-verify`"]
 fn summary_signatures_agree_with_lean() -> Result<(), Box<dyn std::error::Error>> {
-    check_access_examples("summary-signatures", 25)
+    check_access_examples("summary-signatures", 47)
 }
 
 #[test]

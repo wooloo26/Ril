@@ -58,12 +58,12 @@ pub type Captured(.{ stdout: str, stderr: str })
 
 -- Stateful in-memory handler record for `Io::Console` with captured output access.
 pub type ConsoleCapture = .{
-    ^mut fn print(text: str) -> (),
-    ^mut fn eprint(text: str) -> (),
-    ^mut fn read_stdin_bytes() -> !<bytes, str>,
-    ^mut fn read_stdin_line() -> !<?str, str>,
-    ^mut fn read_stdin_exact(count: int) -> !<bytes, str>,
-    ref fn finish() -> Captured,
+    ^mut print: fn(text: str) &up -> (),
+    ^mut eprint: fn(text: str) &up -> (),
+    ^mut read_stdin_bytes: fn() &up -> !<bytes, str>,
+    ^mut read_stdin_line: fn() &up -> !<?str, str>,
+    ^mut read_stdin_exact: fn(count: int) &up -> !<bytes, str>,
+    ref finish: fn() &up(ref) -> Captured,
 }
 
 -- Constructs an in-memory `Io::Console` handler record backed by string buffers and fixed `stdin_data`.
@@ -108,7 +108,7 @@ where
         }
     }
 
-    fn do_finish() &up(ref out_buf, ref err_buf) -> Captured {
+    ref fn do_finish() &up(ref out_buf, ref err_buf) -> Captured {
         Captured::(.{
             stdout: String::finish(ref out_buf),
             stderr: String::finish(ref err_buf),

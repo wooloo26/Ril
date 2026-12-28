@@ -405,8 +405,13 @@ impl Analyzer<'_> {
             }
             Mode::Ref => {
                 let requires_new = value.requires_new;
+                let explicit_ref = arg.mode == Mode::Ref;
                 for root in &mut value.roots {
-                    root.fix_mode(Access::Ref);
+                    if explicit_ref {
+                        root.fix_mode(Access::Ref);
+                    } else {
+                        root.fix_mode(root.mode.project(Access::Ref));
+                    }
                     root.new &= requires_new;
                 }
                 value.requires_new = false;

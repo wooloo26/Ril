@@ -1225,23 +1225,138 @@ pub(crate) fn verify_mem_contracts(program: &Program) -> Result<(), Diagnostic> 
                         check_no_stack_in_gc(*op, arguments)?;
                     }
                 }
-                match &block.terminator {
-                    Some(Terminator::Return(r)) if dom_of(*r) == crate::MemDomain::Stack => {
-                        return Err(err(
-                            func,
-                            format!(
-                                "Managed function returns escaping Stack register {r:?} without PromoteToGc"
-                            ),
-                        ));
+                if let Some(Terminator::Invoke {
+                    target: Target::Runtime(op),
+                    arguments,
+                    ..
+                }) = &block.terminator
+                {
+                    check_no_stack_in_gc(*op, arguments)?;
+                }
+            }
+        }
+        if func.sret_bytes == 0 {
+            let mut may_be_stack = vec![false; func.registers];
+            let mut slot_may_be_stack = vec![false; func.stack_slots.len()];
+            for (r, &dom) in func.reg_domains.iter().enumerate() {
+                if dom == crate::MemDomain::Stack
+                    && let Some(slot) = may_be_stack.get_mut(r)
+                {
+                    *slot = true;
+                }
+            }
+            let is_stack_runtime_op = |op: lang_abi::ops::RuntimeOp| {
+                matches!(
+                    op,
+                    lang_abi::ops::RuntimeOp::SretCopy
+                        | lang_abi::ops::RuntimeOp::ArraySplitView
+                        | lang_abi::ops::RuntimeOp::SliceViewFromBytes
+                        | lang_abi::ops::RuntimeOp::SliceViewFromSysBuf
+                )
+            };
+            let max_iters = live_blocks.len().saturating_add(2);
+            for _ in 0..max_iters {
+                let mut changed = false;
+                for bid in &live_blocks {
+                    let Some(block) = func.blocks.get(bid.0) else {
+                        continue;
+                    };
+                    for &(dst, ref inst) in &block.instructions {
+                        let sets_stack = match inst {
+                            Instruction::StackCompositeInit { .. }
+                            | Instruction::StackArrayInit { .. }
+                            | Instruction::StackSretBuf(_) => true,
+                            Instruction::BoxF64(_) if func.mem_policy.is_strict() => true,
+                            Instruction::RuntimeCall { op, .. } if is_stack_runtime_op(*op) => true,
+                            Instruction::StackLoad(slot) => {
+                                slot_may_be_stack.get(*slot).copied().unwrap_or(false)
+                            }
+                            Instruction::StackStore { slot, value } => {
+                                if may_be_stack.get(value.0).copied().unwrap_or(false)
+                                    && let Some(entry) = slot_may_be_stack.get_mut(*slot)
+                                    && !*entry
+                                {
+                                    *entry = true;
+                                    changed = true;
+                                }
+                                false
+                            }
+                            _ => false,
+                        };
+                        if sets_stack
+                            && let Some(entry) = may_be_stack.get_mut(dst.0)
+                            && !*entry
+                        {
+                            *entry = true;
+                            changed = true;
+                        }
                     }
-                    Some(Terminator::Invoke {
-                        target: Target::Runtime(op),
-                        arguments,
-                        ..
-                    }) => {
-                        check_no_stack_in_gc(*op, arguments)?;
+                    match &block.terminator {
+                        Some(Terminator::Jump(target, args)) => {
+                            if let Some(target_block) = func.blocks.get(target.0) {
+                                for (&arg, &param) in args.iter().zip(&target_block.params) {
+                                    if may_be_stack.get(arg.0).copied().unwrap_or(false)
+                                        && let Some(entry) = may_be_stack.get_mut(param.0)
+                                        && !*entry
+                                    {
+                                        *entry = true;
+                                        changed = true;
+                                    }
+                                }
+                            }
+                        }
+                        Some(Terminator::Invoke {
+                            target,
+                            arguments,
+                            normal,
+                            keep_result: true,
+                            ..
+                        }) => {
+                            let produces_stack = match target {
+                                Target::Runtime(op) => is_stack_runtime_op(*op),
+                                Target::Function(fid)
+                                | Target::FunctionWithEnv { function: fid, .. } => {
+                                    program
+                                        .functions
+                                        .get(fid.0)
+                                        .is_some_and(|callee| callee.sret_bytes > 0)
+                                        && arguments.last().is_some_and(|arg| {
+                                            may_be_stack.get(arg.0).copied().unwrap_or(false)
+                                        })
+                                }
+                                _ => false,
+                            };
+                            if produces_stack
+                                && let Some(&res) =
+                                    func.blocks.get(normal.0).and_then(|b| b.params.first())
+                                && let Some(entry) = may_be_stack.get_mut(res.0)
+                                && !*entry
+                            {
+                                *entry = true;
+                                changed = true;
+                            }
+                        }
+                        _ => {}
                     }
-                    _ => {}
+                }
+                if !changed {
+                    break;
+                }
+            }
+            for bid in &live_blocks {
+                let Some(block) = func.blocks.get(bid.0) else {
+                    continue;
+                };
+                if let Some(Terminator::Return(r)) = &block.terminator
+                    && may_be_stack.get(r.0).copied().unwrap_or(false)
+                {
+                    return Err(err(
+                        func,
+                        format!(
+                            "{} function (sret_bytes=0) returns escaping Stack register {r:?}",
+                            func.mem_policy.label()
+                        ),
+                    ));
                 }
             }
         }
@@ -1540,6 +1655,118 @@ mod contract_tests {
                 .contains("appends Stack register Register(1) into GcHeap array"),
             "{err:?}"
         );
+    }
+
+    #[test]
+    fn strict_flat_sret_zero_rejects_escaping_stack_return_direct_and_merged() {
+        let f_direct = make_fn(
+            "bad_strict_flat_ret",
+            MemPolicy::StrictFlat,
+            vec![MirTy::Obj],
+            vec![MemDomain::Stack],
+            vec![Block {
+                params: Vec::new(),
+                instructions: vec![(
+                    Register(0),
+                    Instruction::StackCompositeInit {
+                        kind: StackCompositeKind::Tuple,
+                        len: 2,
+                        aux: 0,
+                        ptr_mask: 0,
+                    },
+                )],
+                terminator: Some(Terminator::Return(Register(0))),
+                source_loc: None,
+            }],
+        );
+        let err = verify_mem_contracts(&make_program(vec![f_direct]))
+            .expect_err("StrictFlat with sret_bytes=0 must reject returning StackCompositeInit");
+        assert!(
+            err.message.contains("returns escaping Stack register"),
+            "{err:?}"
+        );
+
+        let mut f_merged = make_fn(
+            "bad_strict_flat_merged_ret",
+            MemPolicy::StrictFlat,
+            vec![MirTy::Bool, MirTy::Obj, MirTy::Obj, MirTy::Obj],
+            vec![
+                MemDomain::Scalar,
+                MemDomain::Any,
+                MemDomain::Stack,
+                MemDomain::Any,
+            ],
+            vec![
+                Block {
+                    params: vec![Register(0), Register(1)],
+                    instructions: Vec::new(),
+                    terminator: Some(Terminator::Branch {
+                        condition: Register(0),
+                        yes: BlockId(1),
+                        no: BlockId(2),
+                    }),
+                    source_loc: None,
+                },
+                Block {
+                    params: Vec::new(),
+                    instructions: vec![(
+                        Register(2),
+                        Instruction::StackCompositeInit {
+                            kind: StackCompositeKind::Tuple,
+                            len: 2,
+                            aux: 0,
+                            ptr_mask: 0,
+                        },
+                    )],
+                    terminator: Some(Terminator::Jump(BlockId(3), vec![Register(2)])),
+                    source_loc: None,
+                },
+                Block {
+                    params: Vec::new(),
+                    instructions: Vec::new(),
+                    terminator: Some(Terminator::Jump(BlockId(3), vec![Register(1)])),
+                    source_loc: None,
+                },
+                Block {
+                    params: vec![Register(3)],
+                    instructions: Vec::new(),
+                    terminator: Some(Terminator::Return(Register(3))),
+                    source_loc: None,
+                },
+            ],
+        );
+        f_merged.arity = 2;
+        f_merged.param_abi = vec![ScalarAbi::Value, ScalarAbi::Value];
+        let err = verify_mem_contracts(&make_program(vec![f_merged]))
+            .expect_err("StrictFlat with sret_bytes=0 must reject mixed Any+Stack merge at Return");
+        assert!(
+            err.message.contains("returns escaping Stack register"),
+            "{err:?}"
+        );
+
+        let mut f_sret_ok = make_fn(
+            "ok_strict_flat_sret",
+            MemPolicy::StrictFlat,
+            vec![MirTy::Obj],
+            vec![MemDomain::Stack],
+            vec![Block {
+                params: Vec::new(),
+                instructions: vec![(
+                    Register(0),
+                    Instruction::StackCompositeInit {
+                        kind: StackCompositeKind::Tuple,
+                        len: 2,
+                        aux: 0,
+                        ptr_mask: 0,
+                    },
+                )],
+                terminator: Some(Terminator::Return(Register(0))),
+                source_loc: None,
+            }],
+        );
+        f_sret_ok.sret_bytes = 40;
+        verify_mem_contracts(&make_program(vec![f_sret_ok]))
+            .expect("StrictFlat with sret_bytes>0 permits returning StackCompositeInit");
     }
 
     #[test]

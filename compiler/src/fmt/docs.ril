@@ -39,7 +39,7 @@ pub type Doc {
 }
 
 -- Append-only, bottom-up `Doc` arena guaranteeing acyclic layout trees by construction.
-pub type sub DocArena(.{ mut nodes: []Doc, mut items: []DocId })
+pub type(sub) DocArena(.{ mut nodes: []Doc, mut items: []DocId })
 
 -- Creates a new `DocArena` initialized with `Doc::Empty` at index `0`.
 pub fn new_arena() -> new DocArena {
@@ -166,7 +166,7 @@ pub mut fn indent_concat(mut arena: DocArena, via parts: []DocId) -> DocId {
     indent(mut arena, c)
 }
 
-fn get_doc(ref arena: DocArena, id: DocId) -> Doc {
+ref fn get_doc(ref arena: DocArena, id: DocId) -> Doc {
     let idx = id._
     if in(idx, 0..len(ref arena._.nodes)) {
         arena._.nodes[idx]
@@ -181,26 +181,26 @@ meta let MODE_FORCE_FLAT: int = 2
 
 -- Packs `(indent, mode, doc_id)` into a single 54-bit unboxed `U62` word:
 -- bits 0..28 = doc_id (up to 268M nodes), bits 28..30 = mode, bits 30..54 = indent.
-fn pack_cmd(ind_val: int, mode |> 0..=2, doc: int) @no(gc) -> U62 {
+fn pack_cmd(ind_val: int, mode: 0..=2, doc: int) @no(gc) -> U62 {
     let ind = if in(ind_val, 0..=0xFFFFFF) { ind_val } else { 0 }
     let d = if in(doc, 0..=0xFFFFFFF) { doc } else { 0 }
     (ind << 30) | (mode << 28) | d
 }
 
-fn cmd_indent(c |> U62) @no(gc) -> 0..=0xFFFFFF {
+fn cmd_indent(c: U62) @no(gc) -> 0..=0xFFFFFF {
     (c >> 30) & 0xFFFFFF
 }
 
-fn cmd_mode(c |> U62) @no(gc) -> 0..=2 {
+fn cmd_mode(c: U62) @no(gc) -> 0..=2 {
     let m = (c >> 28) & 3
     if m <= 2 { m } else { 1 }
 }
 
-fn cmd_doc(c |> U62) @no(gc) -> 0..=0xFFFFFFF {
+fn cmd_doc(c: U62) @no(gc) -> 0..=0xFFFFFFF {
     c & 0xFFFFFFF
 }
 
-mut fn buf_push_u62(mut buf: Sys::Buffer<U62>, sp: int, val |> U62) @no(gc) -> Nat {
+mut fn buf_push_u62(mut buf: Sys::Buffer<U62>, sp: int, val: U62) @no(gc) -> Nat {
     if sp < 0 {
         return 0
     }
@@ -227,8 +227,8 @@ mut fn push_concat_rev_buf(
     ref arena: DocArena,
     mut buf: Sys::Buffer<U62>,
     sp: int,
-    range_u62 |> U62,
-    base_cmd |> U62,
+    range_u62: U62,
+    base_cmd: U62,
 ) @no(gc) -> int {
     let start = (range_u62 >> 28) & 0xFFFFFFF
     let count = range_u62 & 0xFFFFFFF
@@ -253,7 +253,7 @@ mut fn push_concat_rev_buf(
     }
 }
 
-fn fits_raw_text(s: str, remaining: int, mode |> 0..=2) -> int {
+fn fits_raw_text(s: str, remaining: int, mode: 0..=2) -> int {
     match String::split_once(s, "\n") {
         Some(prefix, _) ->
             if mode == MODE_FORCE_FLAT && remaining - len(prefix) >= 0 { 1 } else { 0 }
@@ -332,14 +332,14 @@ fn trim_end_spaces_and_newlines(s: str) -> str {
     }
 }
 
-fn finalize_output(ref chunks: []str) -> str {
+ref fn finalize_output(ref chunks: []str) -> str {
     let joined = String::concat_all(ref chunks)
     let trimmed = trim_end_spaces_and_newlines(joined)
     if trimmed == "" { "" } else { "{trimmed}\n" }
 }
 
 -- Renders `root` from `arena` into canonical LF-terminated text.
-pub fn render(ref arena: DocArena, root: DocId) -> str {
+pub ref fn render(ref arena: DocArena, root: DocId) -> str {
     let Ok(mut stack_buf) = Sys::Buf::alloc<U62>(256, 0) else {
         return ""
     }
@@ -486,7 +486,7 @@ where
     mut fn schedule_break(
         mut sb: Sys::Buffer<U62>,
         ref sfx: Sys::Buffer<U62>,
-        trigger |> U62,
+        trigger: U62,
         ind: int,
         min_newlines: int,
     ) &up(mut st) -> () {
@@ -505,7 +505,7 @@ where
         }
     }
 
-    mut fn push_cmd(mut sb: Sys::Buffer<U62>, ind: int, mode |> 0..=2, doc: int) &up(mut st) -> () {
+    mut fn push_cmd(mut sb: Sys::Buffer<U62>, ind: int, mode: 0..=2, doc: int) &up(mut st) -> () {
         st.stack_len = buf_push_u62(mut sb, st.stack_len, pack_cmd(ind, mode, doc))
     }
 
@@ -514,7 +514,7 @@ where
         ref outer: Sys::Buffer<U62>,
         outer_len: int,
         mut fb: Sys::Buffer<U62>,
-        extra |> U62,
+        extra: U62,
     ) &up(ref arena) -> bool {
         let init_sp: int = buf_push_u62(mut fb, 0, extra)
         let init_outer = if outer_len >= 0 { outer_len } else { 0 }
@@ -635,7 +635,7 @@ where
     mut fn push_group(
         mut sb: Sys::Buffer<U62>,
         mut fb: Sys::Buffer<U62>,
-        cmd |> U62,
+        cmd: U62,
         body: int,
         force_break: bool,
     ) &up(mut st) -> () {

@@ -415,6 +415,7 @@ impl Analyzer<'_> {
         &mut self,
         args: &BindArgs<'_>,
         ledger: &mut Ledger,
+        variant_name: Option<&str>,
         payload: Option<&[PatternId]>,
         mut value: Datum,
     ) {
@@ -446,13 +447,25 @@ impl Analyzer<'_> {
         if linear_destruct {
             self.consume_linear(ctx, ledger, &mut value);
         }
+        let sum_ty = self.ty(span).clone();
+        let variant_has_live =
+            variant_name.is_some_and(|v| self.program.sum_variant_has_live_slot(&sum_ty, v));
         let packed_tuple = self.program.packed_tuple_patterns.contains(&span);
         let source_value = if packed_tuple {
+            let wrapper_mode = if variant_has_live {
+                if !value.roots.is_empty() && value.roots.iter().all(|r| r.mode == Access::Shared) {
+                    Mode::Shared
+                } else {
+                    Mode::Mut
+                }
+            } else {
+                Mode::Plain
+            };
             self.project_observed_with_ty(
                 ctx,
                 ledger,
                 &value,
-                (Coordinate::Index("0".to_owned()), Mode::Plain, span),
+                (Coordinate::Index("0".to_owned()), wrapper_mode, span),
                 &Ty::Unknown,
             )
         } else {
@@ -477,11 +490,14 @@ impl Analyzer<'_> {
         );
         for (i, item) in indexed {
             let item_span = self.ast(ctx.file).pattern(item).span;
+            let slot_mode = variant_name.map_or(Mode::Plain, |v| {
+                self.program.sum_variant_slot_mode(&sum_ty, v, i).mode
+            });
             let mut child = self.project_observed(
                 ctx,
                 ledger,
                 &source_value,
-                (Coordinate::Index(i.to_string()), Mode::Plain, item_span),
+                (Coordinate::Index(i.to_string()), slot_mode, item_span),
             );
             if linear_destruct {
                 child.clear_linear();
@@ -500,20 +516,32 @@ impl Analyzer<'_> {
                     );
                 }
             }
+            let item_ty = self.ty(item_span);
+            let item_storage = if site == BindingSite::ScopedPattern
+                && matches!(storage.mode, Mode::Ref | Mode::Mut)
+                && self.program.is_writable(item_ty) == Some(false)
+                && !self.program.is_must_consume(item_ty)
+            {
+                Storage::default()
+            } else {
+                storage.clone()
+            };
             if total_arity > 1
                 && let Pattern::Binding(own, name) = &self.ast(ctx.file).pattern(item).value
             {
                 let requested = if own.mode == Mode::Plain {
-                    storage.mode
+                    item_storage.mode
                 } else {
                     own.mode
                 };
-                let item_ty = self.ty(item_span);
+                let member_mode = Access::from_mode(slot_mode);
                 let linear_mut_ok = linear_destruct
                     && requested == Mode::Mut
                     && self.program.is_linear_root(item_ty)
                     && !self.program.is_no_borrow_ty(item_ty);
                 if matches!(requested, Mode::Mut | Mode::Shared)
+                    && slot_mode != Mode::Via
+                    && !member_mode.writes()
                     && !child.origins().any(|origin| origin.draft.is_some())
                     && !linear_mut_ok
                 {
@@ -524,7 +552,7 @@ impl Analyzer<'_> {
                     );
                 }
             }
-            self.bind(ctx, ledger, item, storage, child, site);
+            self.bind(ctx, ledger, item, &item_storage, child, site);
         }
         if let Some(rest_span) = rest_span {
             for (offset, skipped_ty) in skipped.iter().enumerate() {

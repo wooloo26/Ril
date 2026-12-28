@@ -477,6 +477,10 @@ impl Ty {
             Self::Array(member) | Self::Map(_, member) => has_via(member),
             Self::Tuple(members) => members.iter().any(has_via),
             Self::Record(fields, _) => fields.values().any(has_via),
+            Self::Adt(adt) => adt
+                .arguments
+                .iter()
+                .any(|arg| matches!(arg, GenericValue::Type(t) if t.has_via_members())),
             _ => false,
         }
     }

@@ -143,9 +143,9 @@ use std/testing::assert
 
         fn make_box() -> new Box { .{ var v: 7 } }
         fn take_plain(f: fn() -> Box) -> int { f().v }
-        fn make_ref_reader(ref b: Box) &env -> new(ref b) fn() &up(ref) -> int { \-> b.v }
+        ref fn make_ref_reader(ref b: Box) &env -> new(ref b) fn() &up(ref) -> int { \-> b.v }
         mut fn take_up(mut f: fn() &up -> int) -> int { f() }
-        fn ref_alias(ref a: Box, ref b: Box = a) -> int { b.v }
+        ref fn ref_alias(ref a: Box, ref b: Box = a) -> int { b.v }
         fn take_eff(f: fn() @Tag -> int) -> bool {
             let _ = f
             true
@@ -189,7 +189,7 @@ use std/testing::assert
             Code::E0534,
         ),
         (
-            "type Box = .{ var v: int }\nfn f(ref a: Box, n: int = a.v) -> int { n }\nfn main() -> () {}\n",
+            "type Box = .{ var v: int }\nref fn f(ref a: Box, n: int = a.v) -> int { n }\nfn main() -> () {}\n",
             Stage::Type,
             Code::E0409,
         ),
@@ -392,7 +392,7 @@ use std/testing::assert
             Code::E0402,
         ),
         (
-            "fn f(x: (mut []int, int)) -> () { let _ = x }\nfn main() -> () {}\n",
+            "fn f(x: (var []int, int)) -> () { let _ = x }\nfn main() -> () {}\n",
             Stage::Type,
             Code::E0356,
         ),
@@ -457,7 +457,7 @@ use std/testing::assert
             Code::E0323,
         ),
         (
-            "sub Secret { pub type sub Hidden(.{ x: int }) }\nmeta let BAD = Meta::fields(<Secret::Hidden>)\nfn main() -> () {}\n",
+            "sub Secret { pub type(sub) Hidden(.{ x: int }) }\nmeta let BAD = Meta::fields(<Secret::Hidden>)\nfn main() -> () {}\n",
             Stage::Type,
             Code::E0308,
         ),

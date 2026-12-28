@@ -476,7 +476,6 @@ impl AstHasher {
         self.hash_ty(ast, f.ty);
         self.hash_opt_expr(ast, f.default);
         self.hash_exprs(ast, &f.attrs);
-        self.mix_bool(f.is_method);
     }
 
     fn hash_stmt(&mut self, ast: &Ast, id: StmtId) {
@@ -534,7 +533,11 @@ impl AstHasher {
                                     match payload {
                                         Some(ts) => {
                                             self.mix(1);
-                                            self.hash_tys(ast, ts);
+                                            self.mix(ts.len());
+                                            for (st, t) in ts {
+                                                self.hash_storage(ast, st);
+                                                self.hash_ty(ast, *t);
+                                            }
                                         }
                                         None => self.mix(0),
                                     }

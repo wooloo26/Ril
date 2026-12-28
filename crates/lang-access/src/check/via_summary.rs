@@ -330,11 +330,23 @@ impl Analyzer<'_> {
                 if safe {
                     missing.push(ledger.clone());
                 }
-                self.project_index(&present_ctx, ledger, &value, (ty, index, step.span))
+                self.project_index_with_ty(
+                    &present_ctx,
+                    ledger,
+                    &value,
+                    (ty, index, step.span),
+                    step_out_ty,
+                )
             } else if let Expr::Member { member, .. } = &step.value {
                 let coordinate = self.coordinate(&mut present_ctx, ledger, member);
                 let mode = self.schema_mode(ty, &coordinate).0;
-                self.project_observed(&present_ctx, ledger, &value, (coordinate, mode, step.span))
+                self.project_observed_with_ty(
+                    &present_ctx,
+                    ledger,
+                    &value,
+                    (coordinate, mode, step.span),
+                    step_out_ty,
+                )
             } else if matches!(step.value, Expr::Raw { .. }) {
                 if self.program.is_must_consume(step_out_ty)
                     && value
@@ -360,14 +372,26 @@ impl Analyzer<'_> {
         ctx.reachable &= !ledger.no_continuation;
         if ty.is_option(&self.program.hir) {
             value
-        } else if self.program.is_writable(self.ty(span)) == Some(false) || !value.requires_new {
-            let mut option = Datum::source(span, Access::Immutable, false);
-            option.members.insert(payload, value);
-            option
         } else {
-            let mut option = Datum::source(span, Access::Mut, true);
-            option.members.insert(payload, value);
-            option
+            let value_is_live = value.requires_new
+                || value.origins().any(|o| {
+                    o.mode != Access::Immutable
+                        || o.forwarded_mode().is_some()
+                        || o.callback_result.is_some()
+                })
+                || !value.all_linear().is_empty()
+                || !value.results().is_empty();
+            if self.program.is_writable(self.ty(span)) == Some(false) || !value_is_live {
+                let mut option = Datum::source(span, Access::Immutable, false);
+                option.members.insert(payload, value);
+                option
+            } else {
+                let mut option = Datum::source_in(span, Access::Mut, true, ctx.active_region);
+                option.requires_new = value.requires_new;
+                option.trivially_fresh = false;
+                option.members.insert(payload, value);
+                option
+            }
         }
     }
 }

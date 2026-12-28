@@ -8,7 +8,7 @@ use pkg/spans
 use pkg/token::(Kind, Kw, Token)
 
 -- Deeply immutable indexed view of non-newline, non-EOF code tokens with precomputed bracket matching.
-pub type sub TokenIndex(.{
+pub type(sub) TokenIndex(.{
     code_tokens: []Token,
     starts: []int,
     matching_close: []int,
@@ -94,7 +94,7 @@ fn match_close(ti: TokenIndex, idx: int) -> ?int {
 }
 
 -- Index of the first code token starting at or after `byte_offset`.
-pub fn first_at_or_after(ti: TokenIndex, byte_offset: int) -> int |> Nat {
+pub fn first_at_or_after(ti: TokenIndex, byte_offset: int) -> Nat {
     let n = len(ti._.starts)
     recur 0..n as lo..hi {
         if lo < hi {
@@ -214,7 +214,7 @@ fn step_angle_outside(k: Kind, depth: int, prev_comma: bool) -> AngleStep {
     }
 }
 
-fn angle_has_trailing_comma(ti: TokenIndex, open_idx |> Nat, limit_end: int) -> bool {
+fn angle_has_trailing_comma(ti: TokenIndex, open_idx: Nat, limit_end: int) -> bool {
     let mut groups: []Kind = []
     let n = len(ti._.code_tokens)
     recur open_idx..n as idx, 0 as depth, false as prev_comma {
@@ -275,7 +275,7 @@ pub fn find_angle_close(ti: TokenIndex, search_start: int, limit_end: int) -> ?i
     }
 }
 
-fn angle_close_byte(ti: TokenIndex, open_idx |> Nat, limit_end: int) -> ?int {
+fn angle_close_byte(ti: TokenIndex, open_idx: Nat, limit_end: int) -> ?int {
     let mut groups: []Kind = []
     let n = len(ti._.code_tokens)
     recur open_idx..n as idx, 0 as depth {

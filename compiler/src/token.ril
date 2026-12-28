@@ -336,7 +336,7 @@ pub fn word_kind(word: str) -> ?Word {
     None
 }
 
-fn all_lower_or_digit_parts(raw: bytes, start |> Nat) -> bool {
+fn all_lower_or_digit_parts(raw: bytes, start: Nat) -> bool {
     let n = len(raw)
     if start >= n || !is_ascii_lower(raw[start]) {
         return false

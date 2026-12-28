@@ -1131,9 +1131,9 @@ mod tests {
             "fn f() -> int { with { E::op = \\-> 1\n E::op() } }\n",
             FileKind::Module,
         );
-        must_parse("type pkg Token(int)\n", FileKind::Module);
-        must_parse("type sub Opaque<T>\n", FileKind::Interface);
-        must_fail_parse("type sub Opaque<T>\n", FileKind::Module);
+        must_parse("type(pkg) Token(int)\n", FileKind::Module);
+        must_parse("type(sub) Opaque<T>\n", FileKind::Interface);
+        must_fail_parse("type(sub) Opaque<T>\n", FileKind::Module);
         must_fail_parse("type Bad(sub int)\n", FileKind::Module);
         must_parse(
             "fn f(u: User) -> User { derive u { u.x = 1 } }\n",
@@ -1180,7 +1180,7 @@ mod tests {
             FileKind::Module,
         );
         must_fail_parse("fn f() -> User { derive _ {} }\n", FileKind::Module);
-        must_parse("type sub Secret { A; B(int) }\n", FileKind::Module);
+        must_parse("type(sub) Secret { A; B(int) }\n", FileKind::Module);
         must_parse(
             "type Marker\nsub Helpers { fn f() -> int { 1 } }\n",
             FileKind::Module,
@@ -1189,9 +1189,9 @@ mod tests {
             "type Cursor(.{ data: bytes, sub var pos: int = 0 })\n",
             FileKind::Module,
         );
-        must_fail_parse("type sub Bad(.{ sub x: int })\n", FileKind::Module);
+        must_fail_parse("type(sub) Bad(.{ sub x: int })\n", FileKind::Module);
         must_fail_parse("type Bad = .{ sub x: int }\n", FileKind::Module);
-        must_fail_parse("type pkg Bad\n", FileKind::Module);
+        must_fail_parse("type(pkg) Bad\n", FileKind::Module);
         must_parse("type V2<T1> = T1\n", FileKind::Module);
         must_parse("fn f(a: ?int, b: int) -> int { a??b }\n", FileKind::Module);
         must_parse(

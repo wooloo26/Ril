@@ -353,4 +353,185 @@ theorem entry_object_covered (hr : root ∈ graph.roots)
     List.mem_map.mpr ⟨root, List.mem_filter.mpr ⟨hr, by simp⟩, rfl⟩
   exact (path_erases hp).extend (.root member)
 
+def removeEdge (graph : Graph Node) (parent : Node) (field : Nat) : Graph Node :=
+  { graph with edges := graph.edges.filter fun e => decide (e.parent ≠ parent ∨ e.field ≠ field) }
+
+structure DetachedResult (Node : Type := Nat) where
+  object : Node
+  access : Access
+  restoresNew : Bool
+  nextGraph : Graph Node
+  deriving Repr, DecidableEq
+
+/-- Destructive member extraction (`Array::{pop, pop_front, remove}`, `Map::{remove, replace, pop_entry}`):
+removing an element from a writable container severs the container edge and restores unique `new`
+authority iff the member is exclusively `mut` and unreachable from any surviving root. -/
+def detachMember (graph : Graph Node) (containerView : Nat) (parentPath : List Nat) (field : Nat) :
+    Option (DetachedResult Node) := do
+  let (parent, containerAccess) ← resolveView graph containerView parentPath
+  if !containerAccess.writes then none
+  let edge ← graph.edges.find? fun e => decide (e.parent = parent ∧ e.field = field)
+  let nextGraph := removeEdge graph parent field
+  match edge.member.access with
+  | .mut =>
+    let unique :=
+      !(Heap.reachable (eraseEdges nextGraph.edges) (nextGraph.roots.map Root.object)).contains
+        edge.child
+    if unique && edge.held.writes then some ⟨edge.child, .mut, true, nextGraph⟩ else none
+  | .shared => some ⟨edge.child, .shared, false, nextGraph⟩
+  | .ref => some ⟨edge.child, .ref, false, nextGraph⟩
+  | .immutable => some ⟨edge.child, .immutable, false, nextGraph⟩
+
+/-- Call-site `via` instantiation rule for `detached_member`. -/
+def detachMemberMode : Access → Access × Bool
+  | .mut => (.mut, true)
+  | .shared => (.shared, false)
+  | .ref => (.ref, false)
+  | .immutable => (.immutable, false)
+
+omit [DecidableEq Node] in
+theorem reaches_of_roots_subset {rawEdges : List (RawEdge Node)} {rs1 rs2 : List Node} {target : Node}
+    (hsub : ∀ x ∈ rs1, x ∈ rs2) (hr : Heap.Reaches rawEdges rs1 target) :
+    Heap.Reaches rawEdges rs2 target := by
+  induction hr with
+  | root hm => exact .root (hsub _ hm)
+  | edge he _ ih => exact .edge he ih
+
+theorem detachMember_requires_writable_container
+    (hr : resolveView graph containerView parentPath = some (parent, acc))
+    (hno : acc.writes = false) :
+    detachMember graph containerView parentPath field = none := by
+  simp [detachMember, hr, hno]
+
+theorem detachMember_severs_link
+    (hr : resolveView graph containerView parentPath = some (parent, acc))
+    (hd : detachMember graph containerView parentPath field = some res) :
+    ∀ e ∈ res.nextGraph.edges, e.parent ≠ parent ∨ e.field ≠ field := by
+  unfold detachMember at hd
+  rw [hr] at hd
+  simp only [option_bind_some] at hd
+  cases hw : acc.writes with
+  | false => simp [hw] at hd
+  | true =>
+    simp only [hw, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hd
+    cases hf : graph.edges.find? (fun e => decide (e.parent = parent ∧ e.field = field)) with
+    | none => rw [hf] at hd; contradiction
+    | some edge =>
+      rw [hf] at hd
+      simp only [option_bind_some] at hd
+      cases hm : edge.member.access with
+      | «mut» =>
+        simp only [hm] at hd
+        split at hd
+        · cases hd
+          intro e he
+          simp only [removeEdge, List.mem_filter, decide_eq_true_eq] at he
+          exact he.2
+        · contradiction
+      | shared =>
+        simp only [hm] at hd
+        cases hd
+        intro e he
+        simp only [removeEdge, List.mem_filter, decide_eq_true_eq] at he
+        exact he.2
+      | ref =>
+        simp only [hm] at hd
+        cases hd
+        intro e he
+        simp only [removeEdge, List.mem_filter, decide_eq_true_eq] at he
+        exact he.2
+      | immutable =>
+        simp only [hm] at hd
+        cases hd
+        intro e he
+        simp only [removeEdge, List.mem_filter, decide_eq_true_eq] at he
+        exact he.2
+
+theorem detachMember_mut_restores_unique_new
+    (hd : detachMember graph containerView parentPath field = some res)
+    (hnew : res.restoresNew = true) :
+    res.access = .mut ∧
+      ∀ root ∈ res.nextGraph.roots,
+        ¬ Heap.Reaches (eraseEdges res.nextGraph.edges) [root.object] res.object := by
+  unfold detachMember at hd
+  cases hr : resolveView graph containerView parentPath with
+  | none => rw [hr] at hd; contradiction
+  | some pair =>
+    obtain ⟨parent, acc⟩ := pair
+    rw [hr] at hd
+    simp only [option_bind_some] at hd
+    cases hw : acc.writes with
+    | false => simp [hw] at hd
+    | true =>
+      simp only [hw, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hd
+      cases hf : graph.edges.find? (fun e => decide (e.parent = parent ∧ e.field = field)) with
+      | none => rw [hf] at hd; contradiction
+      | some edge =>
+        rw [hf] at hd
+        simp only [option_bind_some] at hd
+        cases hm : edge.member.access with
+        | «mut» =>
+          simp only [hm] at hd
+          split at hd
+          · rename_i hcond
+            cases hd
+            refine ⟨rfl, ?_⟩
+            simp only [Bool.and_eq_true, Bool.not_eq_true'] at hcond
+            intro root hroot hreach
+            have hmem : edge.child ∈
+                Heap.reachable (eraseEdges (removeEdge graph parent field).edges)
+                  ((removeEdge graph parent field).roots.map Root.object) := by
+              apply Heap.reachable_exact.mpr
+              refine reaches_of_roots_subset ?_ hreach
+              intro x hx
+              have hx' := List.mem_singleton.mp hx
+              subst x
+              exact List.mem_map.mpr ⟨root, hroot, rfl⟩
+            have hnot := hcond.1
+            simp [hmem] at hnot
+          · contradiction
+        | shared =>
+          simp only [hm] at hd; cases hd; simp at hnew
+        | ref =>
+          simp only [hm] at hd; cases hd; simp at hnew
+        | immutable =>
+          simp only [hm] at hd; cases hd; simp at hnew
+
+theorem detachMember_shared_stays_shared
+    (hr : resolveView graph containerView parentPath = some (parent, acc))
+    (hf : graph.edges.find? (fun e => decide (e.parent = parent ∧ e.field = field)) = some edge)
+    (hshared : edge.member.access = .shared)
+    (hd : detachMember graph containerView parentPath field = some res) :
+    res.access = .shared ∧ res.restoresNew = false := by
+  unfold detachMember at hd
+  rw [hr] at hd
+  simp only [option_bind_some] at hd
+  cases hw : acc.writes with
+  | false => simp [hw] at hd
+  | true =>
+    simp only [hw, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hd
+    rw [hf] at hd
+    simp only [option_bind_some, hshared] at hd
+    cases hd
+    exact ⟨rfl, rfl⟩
+
+theorem detachMember_ref_cannot_escalate
+    (hr : resolveView graph containerView parentPath = some (parent, acc))
+    (hf : graph.edges.find? (fun e => decide (e.parent = parent ∧ e.field = field)) = some edge)
+    (hro : edge.member.access = .ref ∨ edge.member.access = .immutable)
+    (hd : detachMember graph containerView parentPath field = some res) :
+    res.access.writes = false ∧ res.restoresNew = false := by
+  unfold detachMember at hd
+  rw [hr] at hd
+  simp only [option_bind_some] at hd
+  cases hw : acc.writes with
+  | false => simp [hw] at hd
+  | true =>
+    simp only [hw, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hd
+    rw [hf] at hd
+    rcases hro with hmem | hmem <;>
+      · simp only [option_bind_some, hmem] at hd
+        cases hd
+        exact ⟨rfl, rfl⟩
+
 end AccessModel.GraphAuthority

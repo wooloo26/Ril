@@ -11,7 +11,7 @@ fn now_ms_raw() @io -> U62
 
 fn now_ns_raw() @io -> U62
 
-fn sleep_ms_raw(ms |> U62) @io -> ()
+fn sleep_ms_raw(ms: U62) @io -> ()
 
 -- Monotonic clock capability effect (synchronous, `@no(gc)`-compatible).
 pub eff Clock {
@@ -22,7 +22,7 @@ pub eff Clock {
 -- Suspendable sleep capability effect (`@ctl` op). Suspends cooperatively under host
 -- async/fiber runtimes and advances virtual time deterministically under `Time::sim`.
 pub eff Sleep {
-    fn sleep_ms(ms |> U62) @ctl -> ()
+    fn sleep_ms(ms: U62) @ctl -> ()
 }
 
 -- Composite monotonic clock and suspendable sleep capability effect.
@@ -38,13 +38,13 @@ pub use Clock::*
 pub use Sleep::*
 
 -- Suspends the current execution for at least `s` seconds (`@Time::Sleep`).
-pub fn sleep_s(s |> 0..=4611686018427387) @Sleep -> () {
+pub fn sleep_s(s: 0..=4611686018427387) @Sleep -> () {
     let ms = s * 1000
     Sleep::sleep_ms(ms)
 }
 
 -- Returns milliseconds elapsed since `since_ms`, clamped to `0` (`@Time::Clock`).
-pub fn elapsed_ms(since_ms |> U62) @Clock -> U62 {
+pub fn elapsed_ms(since_ms: U62) @Clock -> U62 {
     let now = Clock::now_ms()
     if now <= since_ms {
         0
@@ -54,7 +54,7 @@ pub fn elapsed_ms(since_ms |> U62) @Clock -> U62 {
 }
 
 -- Returns nanoseconds elapsed since `since_ns`, clamped to `0` (`@Time::Clock`).
-pub fn elapsed_ns(since_ns |> U62) @Clock -> U62 {
+pub fn elapsed_ns(since_ns: U62) @Clock -> U62 {
     let now = Clock::now_ns()
     if now <= since_ns {
         0
@@ -90,7 +90,7 @@ pub fn measure_ns<T>(action: fn() @& -> T) @Clock -> (T, U62) {
 -- If `action` attempts to sleep past `ms`, forwards the remaining budget, unwinds `action`'s
 -- armed `defer` cleanup blocks via `Ctl::unwind`, and returns `Time::Timeout::TimedOut`.
 pub fn sleep_budget<T, @E>(
-    ms |> U62,
+    ms: U62,
     action: fn() @Sleep @E &.. -> via T,
 ) @Sleep @E @gc -> new Timeout<T> {
     let mut budget = Budget.{ remaining: ms }
@@ -111,7 +111,7 @@ pub fn sleep_budget<T, @E>(
         }
     }
     Timeout::Completed(action())
-where type Budget = .{ var remaining |> U62 }
+where type Budget = .{ var remaining: U62 }
 }
 
 -- Installs `Time::Clock` bridged to the host monotonic clock (`@io`).
@@ -143,19 +143,19 @@ pub with fn host() @io @with(Timer) -> () {
 
 -- Stateful deterministic handler record for `Time::Clock`.
 pub type FakeClock = .{
-    ^mut fn now_ns() -> U62,
-    ^mut fn now_ms() -> U62,
+    ^mut now_ns: fn() &up -> U62,
+    ^mut now_ms: fn() &up -> U62,
 }
 
 -- Constructs a deterministic `Time::Clock` handler record advancing by `step_ns` per call.
-pub fn fake_clock(start_ns |> U62, step_ns |> U62) @gc &env -> new FakeClock {
+pub fn fake_clock(start_ns: U62, step_ns: U62) @gc &env -> new FakeClock {
     let mut state = ClockState.{ current: start_ns }
     FakeClock.{
         now_ns: ^mut next_ns,
         now_ms: ^mut next_ms,
     }
 where
-    type ClockState = .{ var current |> U62 }
+    type ClockState = .{ var current: U62 }
 
     mut fn next_ns() &up(mut state) -> U62 {
         let now = state.current
@@ -181,13 +181,13 @@ where
 }
 
 -- Installs a deterministic monotonic clock advancing by `step_ns` per call (no `@io`).
-pub with fn clock_fake(start_ns |> U62, step_ns |> U62) @gc @with(Clock) -> () {
+pub with fn clock_fake(start_ns: U62, step_ns: U62) @gc @with(Clock) -> () {
     with Clock = fake_clock(start_ns, step_ns)
 }
 
 -- Installs a deterministic virtual clock and suspendable sleep simulator (no `@io`).
 -- `Sleep::sleep_ms(ms)` advances the virtual clock by `ms` instantaneously without blocking OS threads.
-pub with fn sim(start_ms |> U62 = 0) @with(Timer) -> () {
+pub with fn sim(start_ms: U62 = 0) @with(Timer) -> () {
     let mut state = SimClock.{ current_ms: start_ms }
     with {
         Clock::now_ms = ^mut \-> state.current_ms
@@ -210,5 +210,5 @@ pub with fn sim(start_ms |> U62 = 0) @with(Timer) -> () {
             Ctl::resume(k)
         }
     }
-where type SimClock = .{ var current_ms |> U62 }
+where type SimClock = .{ var current_ms: U62 }
 }

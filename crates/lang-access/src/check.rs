@@ -1533,7 +1533,7 @@ mod stdlib_verification_tests {
              \x20   let mut st = State.{ n: 1 }\n\
              \x20   Handle.{ read: ref read, bump: ^mut bump, spin: ^mut spin }\n\
              where\n\
-             \x20   fn read() &up(ref st) -> int { st.n }\n\
+             \x20   ref fn read() &up(ref st) -> int { st.n }\n\
              \x20   mut fn bump(d: int) &up(mut st) -> () { st.n += d }\n\
              \x20   mut fn spin() &up(mut st) -> int {\n\
              \x20       st.n += 1\n\
@@ -1610,10 +1610,10 @@ mod stdlib_verification_tests {
     fn inline_closure_factory_fields_track_termination_and_guard_hof_callbacks() {
         let src = "type State = .{ var n: int }\n\
              type Handle = .{\n\
-             \x20   ref fn read() -> int,\n\
-             \x20   ^mut fn bump(d: int) -> (),\n\
-             \x20   ^mut fn spin() -> int,\n\
-             \x20   fn apply(cb: fn() -> int) -> int,\n\
+             \x20   ref read: fn() &up(ref) -> int,\n\
+             \x20   ^mut bump: fn(d: int) &up -> (),\n\
+             \x20   ^mut spin: fn() &up -> int,\n\
+             \x20   apply: fn(cb: fn() -> int) -> int,\n\
              }\n\
              fn make_handle() &env -> new Handle {\n\
              \x20   let mut st = State.{ n: 1 }\n\

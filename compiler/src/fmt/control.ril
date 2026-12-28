@@ -195,10 +195,13 @@ pkg fn print_recur_loop(
             spec.invariants,
             body_start,
             true,
+            true,
         )
         let body_doc = print_block(body, true)
         let mut out: []DocId = [
-            Context::group_concat([header_doc, prefix_sep, where_doc]),
+            header_doc,
+            prefix_sep,
+            Context::group(where_doc),
             body_doc,
         ]
         if let Some(ex) = exit {

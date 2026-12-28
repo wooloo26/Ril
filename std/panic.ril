@@ -2,7 +2,7 @@
 
 -- Sealed value-backed diagnostic report produced when `Panic::recover` catches a panic.
 -- Extract its message with `Panic::message`.
-pub type sub Report(str)
+pub type(sub) Report(str)
 
 -- Error sum returned by `Panic::recover` when the guarded action panics.
 pub type Error {

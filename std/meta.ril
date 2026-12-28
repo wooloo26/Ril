@@ -102,10 +102,10 @@ pub meta fn is_flat<T>(target: Type<T>) -> bool
 pub type FlatTarget = \T -> is_flat(<T>)
 
 -- Returns the target-dependent byte size of a flat zero-GC type.
-pub meta fn size_of<T |> FlatTarget>(target: Type<T>) -> int |> Nat
+pub meta fn size_of<T |> FlatTarget>(target: Type<T>) -> Nat
 
 -- Returns the target-dependent byte alignment of a flat zero-GC type.
-pub meta fn align_of<T |> FlatTarget>(target: Type<T>) -> int |> Positive
+pub meta fn align_of<T |> FlatTarget>(target: Type<T>) -> Positive
 
 -- Static check accepting fully accessible flat zero-GC record types
 -- (or nominal wrappers over flat zero-GC records).
@@ -116,7 +116,7 @@ pub type FlatRecord = \T -> RecordTarget<T> && is_flat(<T>)
 pub meta fn offset_of<T |> FlatRecord>(
     target: Type<T>,
     meta key: str |> KeyOf<T>,
-) -> int |> Nat
+) -> Nat
 
 -- Static check accepting structurally writable types (mutable collections, live/open records,
 -- live tuples, capturing/open callables, writable-payload sums, and nominals over them).
