@@ -303,6 +303,7 @@ pub(super) fn walk_stmt(
                 )
                 .with_fix(fix);
             }
+            check_redundant_parens_on(ctx, file_id, ast, src, *e, "defer body");
             walk_expr(ctx, env, *e, nesting);
         }
         StmtKind::With(handlers) => {
@@ -932,6 +933,16 @@ fn walk_expr(ctx: &mut LintContext<'_>, env: SyntaxEnv<'_>, expr_id: ExprId, nes
                         ))
                         .with_fix(fix);
                     }
+                }
+                if !init.is_iter && !expr_has_top_level_as(ast, init.value, true) {
+                    check_redundant_parens_on(
+                        ctx,
+                        file_id,
+                        ast,
+                        src,
+                        init.value,
+                        "recur initializer",
+                    );
                 }
                 walk_expr(ctx, env, init.value, nesting);
                 walk_pattern(ctx, file_id, ast, src, init.pattern);
@@ -1610,6 +1621,32 @@ fn expr_has_top_level_gt(ast: &Ast, expr_id: ExprId, ignore_outer_group: bool) -
                 || expr_has_top_level_gt(ast, *right, false)
         }
         Expr::Unary { value, .. } => expr_has_top_level_gt(ast, *value, false),
+        _ => false,
+    }
+}
+
+fn expr_has_top_level_as(ast: &Ast, expr_id: ExprId, ignore_outer_group: bool) -> bool {
+    if !ignore_outer_group && ast.is_grouped(expr_id) {
+        return false;
+    }
+    match &ast.expr(expr_id).value {
+        Expr::Cast { .. } => true,
+        Expr::Binary { left, right, .. } => {
+            expr_has_top_level_as(ast, *left, false) || expr_has_top_level_as(ast, *right, false)
+        }
+        Expr::Unary { value, .. } | Expr::Meta(value) => expr_has_top_level_as(ast, *value, false),
+        Expr::Pipeline { value, target, .. } => {
+            expr_has_top_level_as(ast, *value, false) || expr_has_top_level_as(ast, *target, false)
+        }
+        Expr::In { value, .. } => expr_has_top_level_as(ast, *value, false),
+        Expr::Derive { base, .. }
+        | Expr::Member { base, .. }
+        | Expr::Raw { base, .. }
+        | Expr::Index { base, .. } => expr_has_top_level_as(ast, *base, false),
+        Expr::Range { start, end, .. } => {
+            start.is_some_and(|e| expr_has_top_level_as(ast, e, false))
+                || end.is_some_and(|e| expr_has_top_level_as(ast, e, false))
+        }
         _ => false,
     }
 }

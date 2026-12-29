@@ -4333,12 +4333,12 @@ fn bad() @no(gc) -> int |> U32 {
 
 -- @case meta_is_flat_and_size_of_work compile-pass
 type new Pair(.{ a: int |> U32, b: int |> U32 })
-meta let _ = Meta::assert(Meta::is_flat(<U8>))
-meta let _ = Meta::assert(Meta::is_flat(<Pair>))
-meta let _ = Meta::assert(Meta::is_flat(<[4]U8>))
-meta let _ = Meta::assert(!Meta::is_flat(<str>))
-meta let _ = Meta::assert(Meta::size_of(<Pair>) == 8)
-meta let _ = Meta::assert(Meta::align_of(<Pair>) == 4)
+meta Meta::assert(Meta::is_flat(<U8>))
+meta Meta::assert(Meta::is_flat(<Pair>))
+meta Meta::assert(Meta::is_flat(<[4]U8>))
+meta Meta::assert(!Meta::is_flat(<str>))
+meta Meta::assert(Meta::size_of(<Pair>) == 8)
+meta Meta::assert(Meta::align_of(<Pair>) == 4)
 fn main() -> () { () }
 
 -- @case effect_alias_transparent_positive_and_negative compile-pass

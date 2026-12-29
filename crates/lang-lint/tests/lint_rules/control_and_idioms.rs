@@ -1541,3 +1541,62 @@ fn redundant_in_wildcard_unit_return_and_recur_unit_else_autofix() -> Result<(),
     }
     Ok(())
 }
+
+#[test]
+fn redundant_parens_flags_recur_init_and_defer_body_and_meta_let_discard_rewrites_to_meta_expr()
+-> Result<(), String> {
+    let src = concat!(
+        "meta let _ = Meta::assert(1 + 1 == 2)\n",
+        "meta let _ = 1 + 2\n",
+        "pub fn demo(n: 1..100) -> int {\n",
+        "    meta let _ = Meta::assert(true)\n",
+        "    defer (noop())\n",
+        "    recur (n - 1) as i\n",
+        "    where 0 <= i && i <= n\n",
+        "    recur(i)\n",
+        "    {\n",
+        "        if i == 0 { 0 } else { recur(i - 1) }\n",
+        "    }\n",
+        "}\n",
+        "fn noop() -> () { () }\n",
+    );
+    let report = run(src, &LintConfig::default())?;
+    let parens: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "redundant_parens")
+        .collect();
+    assert_eq!(
+        parens.len(),
+        2,
+        "expected 2 redundant_parens hits, got: {parens:?}"
+    );
+    let discards: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "redundant_let_discard")
+        .collect();
+    assert_eq!(
+        discards.len(),
+        2,
+        "expected 2 redundant_let_discard hits (top-level + runtime meta let _ = Meta::assert, NOT non-unit 1 + 2), got: {discards:?}"
+    );
+    let fixed = super::apply_safe_fixes(src, &report);
+    assert!(
+        fixed.contains("meta Meta::assert(1 + 1 == 2)\n")
+            && fixed.contains("    meta Meta::assert(true)\n")
+            && fixed.contains("    defer noop()\n")
+            && fixed.contains("    recur n - 1 as i\n"),
+        "unexpected fixed output:\n{fixed}"
+    );
+    let after = run(&fixed, &LintConfig::default())?;
+    for rule in ["redundant_parens", "redundant_let_discard"] {
+        let rem: Vec<_> = after
+            .diagnostics
+            .iter()
+            .filter(|d| d.rule == rule)
+            .collect();
+        assert!(rem.is_empty(), "expected 0 {rule} after fix, got: {rem:?}");
+    }
+    Ok(())
+}

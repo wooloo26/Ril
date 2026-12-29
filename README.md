@@ -13,11 +13,11 @@ Access modes, refinements, and static proofs are all erased at compile time, so 
 | `@no(gc)` (native / C11) | ~1x to 2x |
 | GC (native) | ~1x to 5x |
 
-## 29 keywords
+## 26 keywords
 
-Throwing this many ideas into one language only works if the syntax stays small. Ril has 29 reserved keywords and folds related concepts cleanly without blurring distinct ones:
+Throwing this many ideas into one language only works if the syntax stays small. Ril has 26 reserved keywords and folds related concepts cleanly without blurring distinct ones:
 
-- `type` / `type fn` handle transparent aliases, refinements, and erased type functions; `newtype` and `enum` declare nominal wrappers and algebraic sums; `attr(...)` attaches metadata and `extern` declares FFI bindings. No `class`, `trait`, or macro language.
+- `type` unifies every type declaration (`type A = B` aliases, `type fn` erased type functions, `type new` nominal wrappers, and `type sum` algebraic sums); `meta[...]` attaches metadata and `ffi(...)` declares foreign boundary namespaces. No `class`, `trait`, or macro language.
 - `recur` handles every loop and tail jump, making terminating loops natural to write. No `for`, `while`, `loop`, `break`, or `continue`.
 - `eff` and `with` handle dependency injection, local state, and resumable control flow. No hidden exceptions or colored functions.
 - `meta` and `<T>` handle compile-time code and type reflection in normal Ril syntax. No macros and no separate type-level language.
@@ -98,11 +98,11 @@ pub fn run_charge() -> (int, []str) {
 
 ## Cleanup and errors
 
-Nothing runs a hidden destructor when a scope ends. Resources that must be closed are marked `linear newtype` (or `linear enum`), so the compiler will not let you forget them, and `defer` puts the cleanup right next to where the resource is opened. Fallible results (`!<T, E>`) cannot be ignored either.
+Nothing runs a hidden destructor when a scope ends. Resources that must be closed are marked `linear type new` (or `linear type sum`), so the compiler will not let you forget them, and `defer` puts the cleanup right next to where the resource is opened. Fallible results (`!<T, E>`) cannot be ignored either.
 
 ```ril
 sub File {
-    pub linear newtype(sub) Handle(.{ id: int })
+    pub linear type(sub) new Handle(.{ id: int })
 
     pub fn open(id: int) -> Handle { Handle::(.{ id }) }
     pub ref fn read_size(ref h: Handle) -> int { h._.id * 64 }

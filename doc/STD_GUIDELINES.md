@@ -38,7 +38,7 @@ Normative design, naming, allocation, and documentation principles for `std/`.
 - **Explicit fallibility & resources**: return `?T` for a single unambiguous absence and `!<T, Error>` for structured failures; never collapse errors into `None` or `""`. Represent manual handles as `linear` types with explicit consumers (`free`, `close`, `unmap`, `cancel`) and `defer`-safe `cleanup` when needed.
 - **Constants & staging**: expose compile-time constants as `pub meta let` without duplicating literals; keep pure runtime-useful functions as regular `fn` (dual-phase) and reserve `meta fn` for compile-time-only work.
 - **Zero-GC by default**: omitting `@gc` already means zero GC allocation in the function's own body (and allocation-polymorphic for higher-order/effectful functions). Annotate `@gc` only when the body allocates on the GC heap and `@alloc` only for non-GC OS heap allocation; restrict `@no(gc)` / `@no(alloc)` to genuine region-discharge boundaries (e.g., arenas).
-- **Capabilities**: model host I/O with `eff` paired with `with fn host()` and deterministic in-memory `sim()` / `fake()` / `memory()` / `capture()` handlers; gate target-specific items with `attr(Platform::Targets::(...))`.
+- **Capabilities**: model host I/O with `eff` paired with `with fn host()` and deterministic in-memory `sim()` / `fake()` / `memory()` / `capture()` handlers; gate target-specific items with `meta[Platform::Targets::(...)]`.
 
 ## 4. Documentation Comments
 

@@ -1,4 +1,4 @@
--- Unit tests for Stage 4B: multi-core per-core TLAB GC `Parallel::join`, lock-free RCU
+-- Unit tests for multi-core per-core TLAB GC `Parallel::join`, lock-free RCU
 -- `Sync::SharedCell` + `derive` + panic rollback, structured M:N fiber concurrency
 -- (`Task::sim`, `Task::host`, `Task::scope`, `Task::spawn`, `Task::await`, `Task::join`,
 -- `Task::race`, `Task::yield_now`, `Task::blocking`), and zero-copy asynchronous I/O
@@ -643,7 +643,7 @@ meta[Test::Case]
 fn test_conc_channel_watch_race_any_timeout_and_signal_sim() -> () {
     -- Zero `@io`: `Task::sim` bridges `@Sync` automatically!
     Task::sim(2026, 0, \-> {
-        -- 1. Bounded adaptive `Sync::Channel` backpressure, `defer close_rx`, and `send` -> `recv_new` isolation.
+        -- 1. Bounded adaptive `Sync::Channel` backpressure, `defer close_receiver`, and `send` -> `receive_new` isolation.
         let shared_msg = MsgBox.{ var id: 10, label: "shared" }
         let chan_sum = {
             let Ok(tx, rx) = Sync::Channel::create<MsgBox>(2) else {
@@ -666,7 +666,7 @@ fn test_conc_channel_watch_race_any_timeout_and_signal_sim() -> () {
                 }
                 Sync::Channel::close_sender(tx)
             })
-            -- First item sent via `send(shared)` and received via `recv_new`: mutating it must NOT
+            -- First item sent via `send(shared)` and received via `receive_new`: mutating it must NOT
             -- mutate `shared_msg`!
             let Ok(mut first) = Sync::Channel::receive_new(ref rx) else {
                 panic("expected first msg")
@@ -677,7 +677,7 @@ fn test_conc_channel_watch_race_any_timeout_and_signal_sim() -> () {
             let Ok(third) = Sync::Channel::receive(ref rx) else { panic("expected third msg") }
             match Sync::Channel::receive(ref rx) {
                 Err(Sync::Channel::ReceiveError::Closed) -> ()
-                Ok(_) -> panic("expected Closed after close_tx")
+                Ok(_) -> panic("expected Closed after close_sender")
             }
             Task::await(prod)
             first.id + second.id + third.id
@@ -713,7 +713,7 @@ fn test_conc_channel_watch_race_any_timeout_and_signal_sim() -> () {
             }
             match Sync::Channel::try_receive(ref rx) {
                 Ok(v) -> Test::assert_eq(v, 123)
-                Err(_) -> panic("expected try_recv 123")
+                Err(_) -> panic("expected try_receive 123")
             }
             Sync::Channel::close_sender(tx)
         }
@@ -782,7 +782,7 @@ fn test_conc_channel_watch_race_any_timeout_and_signal_sim() -> () {
                 (30, Process::SignalKind::Usr1),
             ],
             \-> {
-                -- Sleep past 30ms so `Usr1` arrives BEFORE `wait_signal` is called (pre-arrival buffering).
+                -- Sleep past 30ms so `Usr1` arrives BEFORE `Os::Signal::wait` is called (pre-arrival buffering).
                 Time::sleep_ms(40)
                 Process::Signal::wait(Process::SignalKind::Usr1)
                 let t_usr1 = Time::now_ms()
@@ -812,9 +812,9 @@ fn test_conc_channel_watch_race_any_timeout_and_signal_sim() -> () {
 }
 
 meta[Test::Case, Test::tag("io")]
-fn test_piped_child_wait_fd_poll_fds_and_host_signal() @io -> () {
+fn test_piped_child_wait_fd_poll_many_and_host_signal() @io -> () {
     Task::host(\-> {
-        -- 1. `Process::spawn_piped` + `Sys::Io::set_nonblocking` + `Task::wait_fd` + `Task::timeout` + `poll_fds`.
+        -- 1. `Process::spawn_piped` + `Sys::Io::set_nonblocking` + `Task::wait_fd` + `Task::timeout` + `poll_many`.
         let piped = match Process::Child::spawn_piped(
             Process::Command::(.{
                 program: "sh",
@@ -854,7 +854,7 @@ fn test_piped_child_wait_fd_poll_fds_and_host_signal() @io -> () {
         -- Send payload into child's stdin and close write end so `read` finishes.
         let _ = match Sys::Io::write(ref in_fd, bytes"hello_pipe\n", 0, 11) {
             Ok(n) -> n
-            Err(_) -> panic("write_fd to stdin pipe failed")
+            Err(_) -> panic("Sys::Io::write to stdin pipe failed")
         }
         Sys::Io::close(in_fd)
 
@@ -866,7 +866,7 @@ fn test_piped_child_wait_fd_poll_fds_and_host_signal() @io -> () {
         }
         Test::assert_eq((rev & Sys::Io::POLLIN) != 0, true)
 
-        -- Also verify synchronous batch `Sys::Io::poll_fds` sees `POLLIN` on `out_fd`.
+        -- Also verify synchronous batch `Sys::Io::poll_many` sees `POLLIN` on `out_fd`.
         let mut pfds: []Sys::Io::PollFd = [
             Sys::Io::PollFd.{
                 fd: Sys::Io::raw_fd(ref out_fd),
@@ -874,7 +874,9 @@ fn test_piped_child_wait_fd_poll_fds_and_host_signal() @io -> () {
                 var revents: 0,
             },
         ]
-        let Ok(ready_n) = Sys::Io::poll_many(mut pfds, 100) else { panic("poll_fds failed") }
+        let Ok(ready_n) = Sys::Io::poll_many(mut pfds, 100) else {
+            panic("Sys::Io::poll_many failed")
+        }
         Test::assert_eq(ready_n, 1)
         let Some(entry) = pfds?[0] else {
             panic("missing pfds[0]")
@@ -886,7 +888,7 @@ fn test_piped_child_wait_fd_poll_fds_and_host_signal() @io -> () {
         }
         defer Sys::Buffer::free(rbuf)
         let Ok(got_n) = Sys::Io::read(ref out_fd, mut rbuf, 0, 32) else {
-            panic("read_fd from stdout pipe failed")
+            panic("Sys::Io::read from stdout pipe failed")
         }
         Test::assert_eq(got_n, 15)
         Test::assert_eq(rbuf?[0], Some(101)) -- 'e'
@@ -1044,9 +1046,9 @@ fn test_sys_buf_equal_ieee754_float_records() -> () {
 }
 
 meta[Test::Case]
-fn test_channel_stale_tx_close_tx_wake_and_watch_post_close_send() -> () {
+fn test_channel_stale_sender_close_wake_and_watch_post_close_send() -> () {
     Task::sim(7, 0, \-> {
-        -- 1. Dropping/closing rx without close_tx: stale tx copy returns Closed cleanly (no UAF/leak).
+        -- 1. Dropping/closing receiver without close_sender: stale sender copy returns Closed cleanly (no UAF/leak).
         let tx_stale = {
             let Ok(tx, rx) = Sync::Channel::create<int>(1) else {
                 panic("bounded")
@@ -1064,7 +1066,7 @@ fn test_channel_stale_tx_close_tx_wake_and_watch_post_close_send() -> () {
         }
         Sync::Channel::close_sender(tx_stale)
 
-        -- 2. Blocked sender on full channel is woken when another tx copy calls close_tx.
+        -- 2. Blocked sender on full channel is woken when another sender copy calls close_sender.
         let Ok(tx2, rx2) = Sync::Channel::create<int>(1) else {
             panic("bounded 2")
         }

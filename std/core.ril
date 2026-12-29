@@ -72,7 +72,7 @@ pub type Float = f32 | f64
 -- Ordered set of unique keys supporting stable equality.
 pub type new Set<T>
 
--- Declaration kinds that may carry passive `meta(...)` attributes.
+-- Declaration kinds that may carry passive `meta[...]` attributes.
 pub type sum AttributeTarget {
     TypeDecl
     Field
@@ -105,7 +105,7 @@ pub type new MustHandle
 meta[AttributeSpec::(.{ targets: [AttributeTarget::TypeDecl], unique: true })]
 pub type new Opaque
 
--- Restricts a `linear type` to direct consumption without `ref`/`mut` scoped access.
+-- Restricts a `linear type new` or `linear type sum` to direct consumption without `ref`/`mut` scoped access.
 meta[AttributeSpec::(.{ targets: [AttributeTarget::TypeDecl], unique: true })]
 pub type new ConsumeOnly
 

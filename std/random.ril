@@ -118,7 +118,7 @@ pub mut fn shuffle<T>(mut xs: [via]T) @Entropy -> () where -> Len<xs> == Len<Pre
     if n <= 1 {
         return
     }
-    recur (n - 1) as i
+    recur n - 1 as i
     where
         0 <= i && i < n
         Len<xs> == n

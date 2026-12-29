@@ -66,7 +66,7 @@ pub ref fn from_array<T: Orderable>(ref values: []T) @gc -> new Heap<T> {
     Array::extend(mut items, ref values)
     let n = len(ref items)
     if n > 1 {
-        recur (n / 2) as rem
+        recur n / 2 as rem
         where
             0 <= rem && rem <= n / 2
             Len<items> == n

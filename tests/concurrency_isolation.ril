@@ -290,10 +290,10 @@ fn take_up_mut_detach(
 }
 fn user_send<T>(x: T) &detach(x) -> () { let _ = x }
 
-meta let _ = Meta::assert(Meta::is_portable(<fn(int) &no(up) -> int>))
-meta let _ = Meta::assert(Meta::is_portable(<fn(int) &detach -> int>))
-meta let _ = Meta::assert(!Meta::is_portable(<fn(int) &up(mut) &detach -> int>))
-meta let _ = Meta::assert(!Meta::is_portable(<fn(int) -> int>))
+meta Meta::assert(Meta::is_portable(<fn(int) &no(up) -> int>))
+meta Meta::assert(Meta::is_portable(<fn(int) &detach -> int>))
+meta Meta::assert(!Meta::is_portable(<fn(int) &up(mut) &detach -> int>))
+meta Meta::assert(!Meta::is_portable(<fn(int) -> int>))
 
 fn ok(f_noup: fn(int) &no(up) -> int, f_det: fn(int) &detach -> int) -> int {
     let base = 10

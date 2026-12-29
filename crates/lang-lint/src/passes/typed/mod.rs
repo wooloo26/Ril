@@ -23,6 +23,8 @@ pub(super) struct WalkFlags<'a> {
     in_recur_body_direct: bool,
     in_fallible_fn: bool,
     in_option_fn: bool,
+    at_top_level: bool,
+    in_meta_fn: bool,
     pub(super) file_path: &'a str,
     suppress_checked_index_span: Option<Span>,
     pub(super) byte_iter_def: Option<lang_hir::DefinitionId>,
@@ -43,6 +45,8 @@ impl<'a> WalkFlags<'a> {
             in_recur_body_direct: false,
             in_fallible_fn: false,
             in_option_fn: false,
+            at_top_level: false,
+            in_meta_fn: false,
             file_path: self.file_path,
             suppress_checked_index_span: None,
             byte_iter_def: None,
@@ -85,6 +89,8 @@ pub fn run(ctx: &mut LintContext<'_>) {
             in_recur_body_direct: false,
             in_fallible_fn: false,
             in_option_fn: false,
+            at_top_level: true,
+            in_meta_fn: false,
             file_path: &file_path,
             suppress_checked_index_span: None,
             byte_iter_def: None,
@@ -147,6 +153,8 @@ pub(super) fn walk_stmt(
                     in_recur_body_direct: false,
                     in_fallible_fn: fn_fallible,
                     in_option_fn: fn_option,
+                    at_top_level: false,
+                    in_meta_fn: fun.is_meta,
                     file_path: flags.file_path,
                     suppress_checked_index_span: None,
                     byte_iter_def: None,
@@ -173,7 +181,10 @@ pub(super) fn walk_stmt(
             }
         }
         StmtKind::Sub { items, .. } => {
-            let sub_flags = clean_flags.reset_fn();
+            let sub_flags = WalkFlags {
+                at_top_level: true,
+                ..clean_flags.reset_fn()
+            };
             for &item in items {
                 walk_stmt(ctx, env, item, sub_flags);
             }
@@ -209,13 +220,58 @@ pub(super) fn walk_stmt(
                     .with_help("use `let _ = ...` or evaluate the expression directly");
                 }
             }
-            // `redundant_let_discard`: `let _ = expr` where `ty(expr) == Ty::Unit`.
+            // `redundant_let_discard`:
+            // - `let _ = expr` (non-top-level) where `ty(expr) == Ty::Unit` -> `expr`
+            // - `meta let _ = expr` (outside `meta fn`) where `ty(expr) == () | never` -> `meta expr`
             if matches!(ast.pattern(*pattern).value, Pattern::Wildcard)
                 && fallback.is_none()
+                && ty.is_none()
                 && ctx.may_fire(&registry::REDUNDANT_LET_DISCARD)
             {
                 let val_span = ast.expr(*val_id).span;
-                if let Some(Ty::Unit) = typed.types.get(&val_span)
+                let val_ty = typed.types.get(&val_span);
+                if binding.is_meta {
+                    if !flags.in_meta_fn
+                        && matches!(val_ty, Some(Ty::Unit | Ty::Never))
+                        && let Some(val_txt) = src.get(val_span.start..val_span.end)
+                    {
+                        let needs_parens = !flags.at_top_level
+                            && matches!(
+                                ast.expr(*val_id).value,
+                                Expr::Binary { .. }
+                                    | Expr::Pipeline { .. }
+                                    | Expr::If { is_meta: false, .. }
+                                    | Expr::Match { is_meta: false, .. }
+                                    | Expr::GuardMatch { is_meta: false, .. }
+                                    | Expr::RecurLoop { is_meta: false, .. }
+                            );
+                        let replacement = if needs_parens {
+                            format!("meta ({val_txt})")
+                        } else {
+                            format!("meta {val_txt}")
+                        };
+                        let fix = Fix {
+                            id: format!(
+                                "redundant_let_discard:{}:{}",
+                                file_id.0, spanned.span.start
+                            ),
+                            title: "Replace with `meta` expression".to_owned(),
+                            safety: FixSafety::Safe,
+                            kind: FixKind::Lint,
+                            is_preferred: true,
+                            is_organize_imports: false,
+                            edits: vec![TextEdit::new(spanned.span, replacement)],
+                            delta: None,
+                        };
+                        ctx.report(
+                            &registry::REDUNDANT_LET_DISCARD,
+                            spanned.span,
+                            "redundant `meta let _ =` on a compile-time expression; write `meta ...` directly",
+                        )
+                        .with_fix(fix);
+                    }
+                } else if !flags.at_top_level
+                    && let Some(Ty::Unit) = val_ty
                     && let Some(val_txt) = src.get(val_span.start..val_span.end)
                 {
                     let fix = Fix {

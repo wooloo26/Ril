@@ -4738,9 +4738,9 @@ meta fn check_pat<T>() -> bool {
 type R1 = .{ read: fn() -> int }
 type R2 = .{ ref read: fn() &up(ref) -> int }
 type R3 = .{ ^mut bump: fn(x: int) &up -> () }
-meta let _ = Meta::assert(check_pat<R1>())
-meta let _ = Meta::assert(check_pat<R2>())
-meta let _ = Meta::assert(check_pat<R3>())
+meta Meta::assert(check_pat<R1>())
+meta Meta::assert(check_pat<R2>())
+meta Meta::assert(check_pat<R3>())
 
 -- @case standalone_callable_type_accepts_up_mut_and_shared compile-pass
 fn run_pair(a: fn() &up(mut) -> int, b: fn() &up(mut) -> int) -> int { a() + b() }
@@ -5303,12 +5303,12 @@ type PlainFieldLiveItems = .{ items: [^mut]Box }
 type PlainPair = .{ a: int, b: str }
 type ParseOutput = .{ pair: PlainPair, tags: []str }
 
-meta let _ = Meta::assert(Meta::is_writable(<Counter>))
-meta let _ = Meta::assert(Meta::is_writable(<Holder>))
-meta let _ = Meta::assert(Meta::is_writable(<PlainFieldLiveCall>))
-meta let _ = Meta::assert(Meta::is_writable(<PlainFieldLiveItems>))
-meta let _ = Meta::assert(!Meta::is_writable(<ParseOutput>))
-meta let _ = Meta::assert(!Meta::is_writable(<(Box, int)>))
+meta Meta::assert(Meta::is_writable(<Counter>))
+meta Meta::assert(Meta::is_writable(<Holder>))
+meta Meta::assert(Meta::is_writable(<PlainFieldLiveCall>))
+meta Meta::assert(Meta::is_writable(<PlainFieldLiveItems>))
+meta Meta::assert(!Meta::is_writable(<ParseOutput>))
+meta Meta::assert(!Meta::is_writable(<(Box, int)>))
 
 fn make_counter() &env -> new Counter {
     var n = 0

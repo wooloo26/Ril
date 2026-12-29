@@ -219,7 +219,7 @@ fn fs_atomic_ota_symlinks_and_seeded_entropy_pure() -> () {
 
 meta[Case, tag("os")]
 fn host_ota_fs_mmap_ioctl_bytes_and_csprng() @io -> !<(), str> {
-    let td = Result::map_error(Fs::TempDir::create("ril_b2_ota_"), Fs::message)?
+    let td = Result::map_error(Fs::TempDir::create("ril_os_temp_"), Fs::message)?
     defer Fs::TempDir::cleanup(td)
     let root = Fs::TempDir::path(ref td)
 

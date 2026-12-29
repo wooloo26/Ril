@@ -13,7 +13,7 @@ use std/time
 meta[Test::Case]
 fn test_net_sim_dns_tcp_udp_timeout_and_drop() -> () {
     let cfg = Net::SimConfig::(.{
-        dns: ["wei.local": ["127.0.0.1"]],
+        dns: ["ril.local": ["127.0.0.1"]],
         latency_ms: 10,
         drop_udp_every: 2,
     })
@@ -23,7 +23,7 @@ fn test_net_sim_dns_tcp_udp_timeout_and_drop() -> () {
             let t0 = Time::now_ms()
             Test::assert_eq(t0, 1000)
 
-            let ips = match Net::resolve("wei.local") {
+            let ips = match Net::resolve("ril.local") {
                 Ok(xs) -> xs
                 Err(e) -> panic(Net::message(e))
             }
@@ -229,7 +229,7 @@ meta[Test::Case]
 fn test_net_sim_unix_tcp_options_and_into_fd_rejects_sim() -> () {
     with Time::sim(100)
     Net::sim(Net::SimConfig::(.{ latency_ms: 5 }), \-> {
-        -- 1. Simulated `Tcp::listen_with_options` and `Tcp::set_options`.
+        -- 1. Simulated `Tcp::listen_options` and `Tcp::set_options`.
         let l = match Net::Tcp::listen_with(
             Net::SocketAddress::(.{ host: "127.0.0.1", port: 9100 }),
             Net::TcpListenOptions::(.{ reuse_address: true }),
@@ -254,12 +254,12 @@ fn test_net_sim_unix_tcp_options_and_into_fd_rejects_sim() -> () {
         defer Net::Tcp::close_stream(srv)
 
         -- 2. Simulated `Net::Unix` (`AF_UNIX`) stream round-trip.
-        let ul = match Net::Unix::listen("/run/wei/sim.sock") {
+        let ul = match Net::Unix::listen("/run/ril/sim.sock") {
             Ok(x) -> x
             Err(e) -> panic(Net::message(e))
         }
         defer Net::Unix::close_listener(ul)
-        let uc = match Net::Unix::connect("/run/wei/sim.sock") {
+        let uc = match Net::Unix::connect("/run/ril/sim.sock") {
             Ok(x) -> x
             Err(e) -> panic(Net::message(e))
         }
@@ -308,17 +308,17 @@ fn test_net_host_unix_tcp_options_and_into_fd() @io -> () {
         })
     }
 
-    let td = match Fs::TempDir::create("ril_net_b2_") {
+    let td = match Fs::TempDir::create("ril_net_test_") {
         Ok(d) -> d
         Err(e) -> panic(Fs::message(e))
     }
     defer Fs::TempDir::cleanup(td)
-    let sock_path = Path::join(Fs::TempDir::path(ref td), "wei.sock")
+    let sock_path = Path::join(Fs::TempDir::path(ref td), "ril.sock")
 
     Task::host(\-> {
         with Net::host()
 
-        -- 1. Host `Tcp::listen_with_options` + `Tcp::set_options` + `Net::tcp_into_fd`.
+        -- 1. Host `Tcp::listen_options` + `Tcp::set_options` + `Net::tcp_into_fd`.
         let tl = match Net::Tcp::listen_with(
             Net::SocketAddress::(.{ host: "127.0.0.1", port: 0 }),
             Net::TcpListenOptions::(.{ reuse_address: true }),
@@ -369,7 +369,7 @@ fn test_net_host_unix_tcp_options_and_into_fd() @io -> () {
         }
         defer Sys::Buffer::free(tbuf)
         let Ok(tn) = Sys::Io::read(ref ts_fd, mut tbuf, 0, 5) else {
-            panic("read_fd on tcp_into_fd failed")
+            panic("Sys::Io::read on tcp_into_fd failed")
         }
         Test::assert_eq(tn, 5)
         Test::assert_eq(tbuf?[0], Some(102)) -- 'f'
@@ -415,12 +415,12 @@ fn test_net_host_unix_tcp_options_and_into_fd() @io -> () {
         }
         defer Sys::Buffer::free(ubuf)
         let Ok(un) = Sys::Io::read(ref us_fd, mut ubuf, 0, 8) else {
-            panic("read_fd on unix_into_fd failed")
+            panic("Sys::Io::read on unix_into_fd failed")
         }
         Test::assert_eq(un, 8)
         let _ = match Sys::Io::write(ref us_fd, ref ubuf, 0, 8) {
             Ok(n) -> n
-            Err(_) -> panic("write_fd on unix_into_fd failed")
+            Err(_) -> panic("Sys::Io::write on unix_into_fd failed")
         }
         Test::assert_eq(Task::await(cli_task), "AF_UNIX!")
     })

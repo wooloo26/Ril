@@ -18,7 +18,7 @@ pub type sum Patch<T> {
     Set(T)
 }
 
--- Passive `meta(...)` attribute controlling JSON type, field, and sum-case serialization.
+-- Passive `meta[...]` attribute controlling JSON type, field, and sum-case serialization.
 meta[
     Meta::AttributeSpec::(.{
         targets: [

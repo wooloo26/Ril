@@ -7,13 +7,13 @@ use std/meta
 meta[Meta::ThreadPinned, Meta::Opaque]
 pub type(sub) new Handle(.{ var slot: U32, var gen: U32 })
 
--- Must-consume 64-bit register-passed handle for manually managed `use c` resources.
+-- Must-consume 64-bit register-passed handle for manually managed `ffi(c)` resources.
 pub linear type(pkg) new OwnedHandle<Tag>(U62)
 
 -- Reports whether `a` and `b` reference the same underlying host object.
 pub ref fn same_handle(ref a: Handle, ref b: Handle) -> bool
 
--- Zero-GC structured boundary fault returned by fallible `decl c` functions.
+-- Zero-GC structured boundary fault returned by fallible `ffi(c)` functions.
 pub type sum Fault {
     OutOfRange
     NonFinite
@@ -31,15 +31,15 @@ pub type new Mismatch(.{
     actual: str,
 })
 
--- Structured error capturing host exceptions and contract mismatches in fallible `decl` functions.
+-- Structured error capturing host exceptions and contract mismatches in fallible `ffi` functions.
 pub type sum Error {
     HostThrow(.{ name: str, message: str })
     TypeMismatch(Mismatch)
 }
 
--- System one-shot control effect marking asynchronous host `decl` calls.
+-- System one-shot control effect marking asynchronous host `ffi` calls.
 pub eff(sub) Async @ctl
 
--- Overrides the external symbol name bound by a foreign `use` declaration.
+-- Overrides the external symbol name bound by an `ffi` declaration or library export.
 meta[Meta::AttributeSpec::(.{ targets: [Meta::AttributeTarget::Fn], unique: true })]
 pub type new Symbol(str)

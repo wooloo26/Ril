@@ -336,7 +336,7 @@ where
             Node::Start -> Array::push(mut out, Inst::AnchorStart)
             Node::End -> Array::push(mut out, Inst::AnchorEnd)
             Node::Seq(items) -> {
-                recur (len(items) - 1) as i {
+                recur len(items) - 1 as i {
                     if in(i, 0..len(items)) {
                         Array::push(mut work, EmitOp::Visit(items[i]))
                         recur(i - 1)

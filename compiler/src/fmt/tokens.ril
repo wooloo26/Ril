@@ -14,7 +14,7 @@ pub type(sub) new TokenIndex(.{
     matching_close: []int,
 })
 
--- Deeply immutable `meta(...)` attribute group recovered from the token stream.
+-- Deeply immutable `meta[...]` attribute group recovered from the token stream.
 pub type new AttrGroup(.{
     group_start: int,
     group_end: int,

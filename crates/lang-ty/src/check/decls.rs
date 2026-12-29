@@ -1755,7 +1755,7 @@ impl Checker<'_> {
                     self.error(
                         Code::E0620,
                         eff.span,
-                        format!("decl {target_name} function forbids '@Ffi::Async'"),
+                        format!("ffi({target_name}) function forbids '@Ffi::Async'"),
                     );
                 } else {
                     has_async = true;
@@ -1764,7 +1764,7 @@ impl Checker<'_> {
                 self.error(
                     Code::E0620,
                     eff.span,
-                    "decl function only admits '@io' and '@Ffi::Async' effects",
+                    "ffi function only admits '@io' and '@Ffi::Async' effects",
                 );
             }
         }
@@ -1772,7 +1772,7 @@ impl Checker<'_> {
             self.error(
                 Code::E0547,
                 fun.name.span,
-                "open effect or state annotations are prohibited on decl functions",
+                "open effect or state annotations are prohibited on ffi functions",
             );
         }
 
@@ -1782,7 +1782,7 @@ impl Checker<'_> {
                 self.error(
                     Code::E0538,
                     clause.span,
-                    "'&up' clauses are prohibited on decl functions",
+                    "'&up' clauses are prohibited on ffi functions",
                 );
             }
         }
@@ -1790,21 +1790,21 @@ impl Checker<'_> {
             self.error(
                 Code::E0412,
                 sig.result_mode_span.unwrap_or(sig.arrow_span),
-                "'via' return mode is prohibited on decl functions",
+                "'via' return mode is prohibited on ffi functions",
             );
         }
         if !caps.allows_shared_mut && sig.result_mode == Mode::Shared {
             self.error(
                 Code::E0546,
                 sig.result_mode_span.unwrap_or(sig.arrow_span),
-                format!("decl {target_name} function forbids '^mut' shared return mode"),
+                format!("ffi({target_name}) function forbids '^mut' shared return mode"),
             );
         }
         if has_async && matches!(sig.result_mode, Mode::Ref | Mode::Shared) {
             self.error(
                 Code::E0546,
                 sig.result_mode_span.unwrap_or(sig.arrow_span),
-                "async decl function cannot return a 'ref(...)' or '^mut(...)' root view",
+                "async ffi function cannot return a 'ref(...)' or '^mut(...)' root view",
             );
         }
         for param in &sig.params {
@@ -1812,21 +1812,21 @@ impl Checker<'_> {
                 self.error(
                     Code::E0412,
                     param.mode_span.unwrap_or(fun.name.span),
-                    "'via' parameter mode is prohibited on decl functions",
+                    "'via' parameter mode is prohibited on ffi functions",
                 );
             }
             if !caps.allows_shared_mut && param.mode == Mode::Shared {
                 self.error(
                     Code::E0401,
                     param.mode_span.unwrap_or(fun.name.span),
-                    format!("decl {target_name} function forbids '^mut' shared parameters"),
+                    format!("ffi({target_name}) function forbids '^mut' shared parameters"),
                 );
             }
             if has_async && matches!(param.mode, Mode::Ref | Mode::Mut) {
                 self.error(
                     Code::E0401,
                     param.mode_span.unwrap_or(fun.name.span),
-                    "async decl function forbids call-scoped 'ref' and 'mut' parameters",
+                    "async ffi function forbids call-scoped 'ref' and 'mut' parameters",
                 );
             }
         }
@@ -1843,11 +1843,11 @@ impl Checker<'_> {
                 self.error(
                     Code::E0620,
                     fun.name.span,
-                    "decl function must explicitly declare '@io' (or '@no(io)' for pure foreign helpers)",
+                    "ffi function must explicitly declare '@io' (or '@no(io)' for pure foreign helpers)",
                 );
             }
 
-            // Soundness guard: `@no(panic)` on a `decl` function is valid ONLY when boundary
+            // Soundness guard: `@no(panic)` on an `ffi` function is valid ONLY when boundary
             // mismatches are surfaced via `!<T, Ffi::Fault>` / `!<T, Ffi::Error>`, OR when
             // every C return bit-pattern and `mut` out-parameter is total (cannot fail validation).
             if callable.forbids_behavior(syntax::ForbiddenBehavior::Panic) {
@@ -1862,7 +1862,7 @@ impl Checker<'_> {
                         self.error(
                             Code::E0628,
                             fun.name.span,
-                            "decl function with '@no(panic)' must return '!<T, Ffi::Fault>' (or '!<T, Ffi::Error>') or use only total unrefined C boundary types",
+                            "ffi function with '@no(panic)' must return '!<T, Ffi::Fault>' (or '!<T, Ffi::Error>') or use only total unrefined C boundary types",
                         );
                     }
                 }
@@ -1918,13 +1918,13 @@ impl Checker<'_> {
                     self.error(
                         Code::E0301,
                         param_span,
-                        format!("decl {target_name} does not support callable/closure parameters"),
+                        format!("ffi({target_name}) does not support callable/closure parameters"),
                     );
                 } else if has_ctl_ty(&param.ty) {
                     self.error(
                         Code::E0301,
                         param_span,
-                        "Ctl<F> continuations cannot cross a decl FFI boundary",
+                        "Ctl<F> continuations cannot cross an ffi boundary",
                     );
                 }
                 if caps.allows_callables
@@ -1934,7 +1934,7 @@ impl Checker<'_> {
                         self.error(
                             Code::E0547,
                             param_span,
-                            "decl callback parameters must not carry open ctl effects (use '@.. @no(ctl)' or closed direct effects)",
+                            "ffi callback parameters must not carry open ctl effects (use '@.. @no(ctl)' or closed direct effects)",
                         );
                     }
                     if cb.effects.iter().any(|eff| {
@@ -1945,7 +1945,7 @@ impl Checker<'_> {
                         self.error(
                             Code::E0616,
                             param_span,
-                            "decl callback parameters cannot carry user ctl effects across a foreign stack frame",
+                            "ffi callback parameters cannot carry user ctl effects across a foreign stack frame",
                         );
                     }
                     if is_c_decl {
@@ -1953,7 +1953,7 @@ impl Checker<'_> {
                             self.error(
                                 Code::E0628,
                                 param_span,
-                                "decl c callback parameter must declare '@no(panic)' (panics cannot unwind across C stack frames)",
+                                "ffi(c) callback parameter must declare '@no(panic)' (panics cannot unwind across C stack frames)",
                             );
                         }
                         if cb.effects.iter().any(|eff| {
@@ -1964,7 +1964,7 @@ impl Checker<'_> {
                             self.error(
                                 Code::E0620,
                                 param_span,
-                                "decl c callback parameter forbids '@Ffi::Async'",
+                                "ffi(c) callback parameter forbids '@Ffi::Async'",
                             );
                         }
                         if cb.parameters.iter().any(|p| p.mode == Mode::Shared)
@@ -1973,7 +1973,7 @@ impl Checker<'_> {
                             self.error(
                                 Code::E0401,
                                 param_span,
-                                "decl c callback parameter forbids '^mut' shared modes",
+                                "ffi(c) callback parameter forbids '^mut' shared modes",
                             );
                         }
                     }
@@ -1983,13 +1983,13 @@ impl Checker<'_> {
                 self.error(
                     Code::E0301,
                     sig.arrow_span,
-                    format!("decl {target_name} does not support returning callables/closures"),
+                    format!("ffi({target_name}) does not support returning callables/closures"),
                 );
             } else if has_ctl_ty(&callable.result) {
                 self.error(
                     Code::E0301,
                     sig.arrow_span,
-                    "Ctl<F> continuations cannot be returned from a decl FFI boundary",
+                    "Ctl<F> continuations cannot be returned from an ffi boundary",
                 );
             }
         }

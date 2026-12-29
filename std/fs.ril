@@ -264,7 +264,7 @@ pub fn copy_dir_all(src: str, dst: str) @FileSystem @gc -> !<(), Error> {
                 _ -> ()
             }
         }
-        recur (len(ref subdirs) - 1) as si {
+        recur len(ref subdirs) - 1 as si {
             if in(si, 0..len(ref subdirs)) {
                 Array::push(mut work, subdirs[si])
                 recur(si - 1)
@@ -299,7 +299,7 @@ pub fn walk(root: str, should_skip_dir: fn(str) @& -> bool) @Read @gc -> new !<[
                 _ -> ()
             }
         }
-        recur (len(ref subdirs) - 1) as si {
+        recur len(ref subdirs) - 1 as si {
             if in(si, 0..len(ref subdirs)) {
                 Array::push(mut work, subdirs[si])
                 recur(si - 1)

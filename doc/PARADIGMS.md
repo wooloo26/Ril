@@ -13,9 +13,9 @@ Ril uses familiar keywords (`let`, `mut`, `ref`, `match`) with **different seman
 | Ownership & lifetimes (`'a`) | **No memory ownership or lifetimes.** Access modes govern static read/write authority, not allocation or deallocation. |
 | `&T` / `&mut T` reference types | `ref`, `mut`, `^mut` are **access modes** (no `*x`, no pointer types). Declarations prefix `ref fn` / `mut fn` / `^mut fn` when observing, mutating, or sharing; in signatures, `&up`/`&env`/`&no(up)`/`&detach`/`&..`/`@&` are **state clauses** and `-> new(...)` / `ref(...)` / `^mut(...)` / `via(...)` express return provenance. |
 | Move semantics | Plain `let y = x` shares a deeply immutable snapshot without invalidating `x`. `new` marks an unbound newly created writable (`Writable`) value (plus scope-exit promotion of pinned `let mut` locals and single-capturer closures). |
-| Affine `Drop` destructors | Reclamation never runs user code (under GC or `@no(gc)`). Deterministic cleanup uses LIFO `defer` paired with must-consume `linear` types (`linear newtype` / `linear enum`, `E0625`). |
+| Affine `Drop` destructors | Reclamation never runs user code (under GC or `@no(gc)`). Deterministic cleanup uses LIFO `defer` paired with must-consume `linear` types (`linear type new` / `linear type sum`, `E0625`). |
 | `for` / `while` / `loop` | Single construct `recur` (`recur in(xs) as x`, `recur lo..hi as i, acc`, `recur @diverge`), checked for termination by default (`E0709`). |
-| `struct` / `enum` / `trait` | Transparent aliases & erased type functions (`type`, `type fn`), nominal wrappers (`newtype`, `T::(...)` / `._`), algebraic sums (`enum`, `S::Case(...)`), `sub`/`pkg` visibility (`newtype(sub)`, `enum(sub)`), and `linear newtype` / `linear enum`. |
+| `struct` / `enum` / `trait` | Unified `type` family: transparent aliases & erased type functions (`type`, `type fn`), nominal wrappers (`type new`, `T::(...)` / `._`), algebraic sums (`type sum`, `S::Case(...)`), `sub`/`pkg` visibility (`type(sub) new`, `type(sub) sum`), and `linear type new` / `linear type sum`. |
 | Exceptions / `async` coloring | One-shot algebraic effects (`eff`, `@ctl`, `Ctl<fn(...) -> ...>`, `with`, `with fn`, `@with(...)`), dynamically dispatched along the stack; fallible values `!<T, E>` must be inspected (`E0720`). |
 | GC vs. manual memory worlds | **Uncolored mixing**: ordinary code uses GC automatically; `@no(gc)` / `@no(alloc)` opt out per function, `sub`, file (`@no(gc)`), or package (`ril.toml`) while sharing one language. |
 
@@ -54,18 +54,18 @@ fn modes_demo() -> (int, int) {
 }
 ```
 
-### Types, `newtype`, `enum`, `sub`/`pkg` visibility, and `linear` types
+### Types, `type new`, `type sum`, `sub`/`pkg` visibility, and `linear` types
 
-- Records attach `.{ ... }`; nominal wrappers (`newtype`) wrap with tight `T::(...)` and unwrap with postfix `._`; algebraic sums (`enum`) qualify variants as `Sum::Case(...)` (prelude `Some`, `None`, `Ok`, `Err`).
-- Outer `sub` (`newtype(sub) T(...)`, `enum(sub) S { ... }`) seals a nominal payload, root record field, or sum outside its defining file/`sub`; outer `pkg` seals outside the defining package (`E0308`).
+- Records attach `.{ ... }`; nominal wrappers (`type new`) wrap with tight `T::(...)` and unwrap with postfix `._`; algebraic sums (`type sum`) qualify variants as `Sum::Case(...)` (prelude `Some`, `None`, `Ok`, `Err`).
+- Outer `sub` (`type(sub) new T(...)`, `type(sub) sum S { ... }`) seals a nominal payload, root record field, or sum outside its defining file/`sub`; outer `pkg` seals outside the defining package (`E0308`).
 - Nominal and record types without `var`, `mut`, or `^mut` fields are deeply immutable by default (`!Writable`), so they are constructed and returned as plain values without `-> new`.
-- `linear newtype` and `linear enum` enforce explicit consumption on every path (`E0625`), while still allowing call-scoped `ref`/`mut` access, unconditional `defer` cleanup, and guarded `defer(x) body` (which disarms statically at zero cost if `x` is consumed or returned early).
+- `linear type new` and `linear type sum` enforce explicit consumption on every path (`E0625`), while still allowing call-scoped `ref`/`mut` access, unconditional `defer` cleanup, and guarded `defer(x) body` (which disarms statically at zero cost if `x` is consumed or returned early).
 
 ```ril
-newtype Tag(.{ label: str })
+type new Tag(.{ label: str })
 
 sub Handle {
-    pub linear newtype(sub) Fd(.{ raw: int })
+    pub linear type(sub) new Fd(.{ raw: int })
 
     pub fn open(raw: int) -> Fd {
         Fd::(.{ raw })
@@ -129,7 +129,7 @@ fn pure_add(a: U32, b: U32) @no(Managed) -> int {
 - `recur` checks termination by default; intentionally unbounded loops must write `recur @diverge`.
 
 ```ril
-newtype Port(1..=65535)
+type new Port(1..=65535)
 
 meta fn type_tag<T>(t: Type<T>) -> str {
     meta match t {
@@ -199,7 +199,7 @@ fn proof_idioms_demo() -> int {
 
 ```ril
 sub Ledger {
-    pub newtype(sub) State(.{ var total: int, mut entries: []int })
+    pub type(sub) new State(.{ var total: int, mut entries: []int })
 
     pub fn create() -> new State {
         State::(.{ var total: 0, mut entries: [] })
@@ -266,7 +266,7 @@ fn run_batch(deltas: []int) -> int {
 ### 3.3 Immutable values and `derive`
 
 ```ril
-newtype Ledger(.{ total: int, entries: []int })
+type new Ledger(.{ total: int, entries: []int })
 
 fn empty_ledger() -> Ledger {
     Ledger::(.{ total: 0, entries: [] })
@@ -331,7 +331,7 @@ where
 
 Ordinary GC code and `@no(gc)` code mix freely without function coloring. Opt out per package (`ril.toml`), file (`@no(gc)`), `sub`, or function.
 
-**Shared language guarantee**: Everything outside the five heap/suspension boundaries below works **identically** in GC, `@no(gc)`, and `@no(alloc)` code — including all access modes (`let`/`var`/`ref`/`mut`/`^mut`/`new`/`via`/`derive`), `type`/`newtype`/`enum`/`linear`, `sub`/`pkg` representation visibility, `recur` + termination proofs, static refinements and `where` proofs, `eff fn` direct handlers, abort-only (`-> never`) and strictly tail-resumptive `@ctl` handlers (e.g. `AsyncIo::host`), non-escaping closures (including `&up(mut)`), escaping pure/read-only closures, `meta` evaluation, `defer`, `Parallel::join` (outside thread-local `Sys::Arena` within the 512-byte flat `sret` cap), and `Sys::Atomic` (including zero-allocation `.bss` `Sys::Atomic::static_cell`).
+**Shared language guarantee**: Everything outside the five heap/suspension boundaries below works **identically** in GC, `@no(gc)`, and `@no(alloc)` code — including all access modes (`let`/`var`/`ref`/`mut`/`^mut`/`new`/`via`/`derive`), `type`/`type new`/`type sum`/`linear`, `sub`/`pkg` representation visibility, `recur` + termination proofs, static refinements and `where` proofs, `eff fn` direct handlers, abort-only (`-> never`) and strictly tail-resumptive `@ctl` handlers (e.g. `AsyncIo::host`), non-escaping closures (including `&up(mut)`), escaping pure/read-only closures, `meta` evaluation, `defer`, `Parallel::join` (outside thread-local `Sys::Arena` within the 512-byte flat `sret` cap), and `Sys::Atomic` (including zero-allocation `.bss` `Sys::Atomic::static_cell`).
 
 | Boundary | Default (GC) | `@no(gc)` (`@alloc`) | `@no(gc, alloc)` / `--freestanding` |
 | :--- | :--- | :--- | :--- |
