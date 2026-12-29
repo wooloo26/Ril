@@ -67,6 +67,7 @@ pub(crate) fn bytes(gc: &GcRuntime, values: Value) -> Option<Vec<u8>> {
                 (0..arr.len()).map(|i| arr.get_i128(i)?.to_u8()).collect()
             }
         }
+        ObjRef::Bytes(b) => Some(b.to_vec()),
         _ => None,
     }
 }

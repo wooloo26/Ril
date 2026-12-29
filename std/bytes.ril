@@ -142,6 +142,9 @@ pub ref fn contains(
 -- Builds `bytes` from byte integers, returning `None` if any value is outside `0..=255`.
 pub ref fn from_array(ref values: []int) @gc -> ?(bytes |> SameLen<values>)
 
+-- Builds `bytes` directly from a `[]U8` slice without range validation.
+pub ref fn from_u8(ref values: []U8) @gc -> bytes |> SameLen<values>
+
 -- Copies every byte of `data` into a new `[]int`.
 pub fn to_array(data: bytes) @gc -> new []int |> SameLen<data> {
     [in(data) as b -> b]

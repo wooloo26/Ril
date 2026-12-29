@@ -171,6 +171,7 @@ pub enum Intrinsic {
     StringScalars,
     StringFromScalars,
     BytesFromArray,
+    BytesFromU8,
     BytesConcatAll,
     BytesToHex,
     BytesFromHex,

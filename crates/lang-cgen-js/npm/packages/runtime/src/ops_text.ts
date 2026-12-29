@@ -21,6 +21,32 @@ import {
 } from "./values.ts";
 import { type RilRuntime, registerOps } from "./vm_core.ts";
 
+// @ril-section: STR_BYTES
+function extractBytes(arr: RilValue): Uint8Array | null {
+  const raw = $unwrapDraft(arr);
+  if ($isRilObj(raw) && raw.k === K_VIEW) {
+    if (raw.kind === "bytes" && $isRilObj(raw.target)) {
+      return (raw.target as RilBytes).b.slice(raw.off, raw.off + raw.len);
+    }
+    const out = new Uint8Array(raw.len);
+    for (let i = 0; i < raw.len; i++) {
+      const b = raw.get(raw.off + i);
+      if (typeof b !== "bigint" || b < 0n || b > 255n) return null;
+      out[i] = Number(b);
+    }
+    return out;
+  }
+  const a = raw as RilArray;
+  const out = new Uint8Array(a.e.length);
+  for (let i = 0; i < a.e.length; i++) {
+    const b = a.e[i];
+    if (typeof b !== "bigint" || b < 0n || b > 255n) return null;
+    out[i] = Number(b);
+  }
+  return out;
+}
+// @ril-end-section
+
 // @ril-section: STR_BYTES | MATH_FMT
 function copyBytesToSysDst(rt: RilRuntime, dst: RilValue, bytes: Uint8Array): bigint {
   const n = bytes.length;
@@ -194,14 +220,16 @@ registerOps({
     return BigInt(cps[idx]!);
   },
   bytesFromArray(_rt: RilRuntime, arr: RilValue): RilSum {
-    const a = $unwrapDraft(arr) as RilArray;
-    const out = new Uint8Array(a.e.length);
-    for (let i = 0; i < a.e.length; i++) {
-      const b = a.e[i];
-      if (typeof b !== "bigint" || b < 0n || b > 255n) return $NONE;
-      out[i] = Number(b);
+    const out = extractBytes(arr);
+    return out ? $some($mkBytes(out)) : $NONE;
+  },
+  bytesFromU8(rt: RilRuntime, arr: RilValue): RilBytes {
+    const out = extractBytes(arr);
+    if (!out) {
+      rt.raise("Bytes::from_u8 requires U8 values");
+      return $mkBytes(new Uint8Array(0));
     }
-    return $some($mkBytes(out));
+    return $mkBytes(out);
   },
   bytesConcatAll(_rt: RilRuntime, arr: RilValue): RilBytes {
     const a = $unwrapDraft(arr) as RilArray;

@@ -368,12 +368,8 @@ pub with fn read_host() @io @with(Read) -> () {
 -- Bridges `Fs::FileSystem` to the host filesystem.
 meta[Platform::Targets::(Platform::OS_HOST_TARGETS)]
 pub with fn host() @io @with(FileSystem) -> () {
+    with read_host()
     with {
-        Read::read_bytes = read_bytes_host
-        Read::read_dir = read_dir_host
-        Read::metadata = metadata_host
-        Read::canonicalize = canonicalize_host
-        Read::read_link = read_link_host
         Write::write_bytes = write_bytes_host
         Write::create_dir_all = create_dir_all_host
         Write::remove_file = remove_file_host
@@ -423,7 +419,7 @@ pub sub Memory {
 
     -- Returns an immutable snapshot of all files currently stored in `mem`.
     pub ref fn snapshot(ref mem: Memory) @gc -> new [str: bytes] {
-        clone(ref mem._.store)
+        clone(ref mem.store)
     }
 }
 
@@ -433,7 +429,7 @@ pub use Memory::Memory
 pub with fn memory(initial: [str: bytes] = [:]) @gc @with(FileSystem) -> ref Memory {
     let mut state = Memory::(.{ mut store: [:], mut symlinks: [:], mut modes: [:] })
     recur in(initial) as (k, v) {
-        Map::insert(mut state._.store, Path::normalize(k), v)
+        Map::insert(mut state.store, Path::normalize(k), v)
     }
     with {
         Read::read_bytes = ^mut mem_read_bytes
@@ -453,33 +449,33 @@ pub with fn memory(initial: [str: bytes] = [:]) @gc @with(FileSystem) -> ref Mem
     state
 where
     ref fn mem_canonicalize(p: str) &up(ref state) -> !<str, Error> {
-        resolve_mem_links(ref state._.symlinks, p)
+        resolve_mem_links(ref state.symlinks, p)
     }
 
     ref fn mem_read_link(p: str) &up(ref state) -> !<str, Error> {
-        match state._.symlinks?[Path::normalize(p)] {
+        match state.symlinks?[Path::normalize(p)] {
             Some(target) -> Ok(target)
             None -> Err(Error::InvalidInput)
         }
     }
 
     ref fn mem_read_bytes(p: str) &up(ref state) -> !<bytes, Error> {
-        let resolved = resolve_mem_links(ref state._.symlinks, p)?
-        match state._.store?[resolved] {
+        let resolved = resolve_mem_links(ref state.symlinks, p)?
+        match state.store?[resolved] {
             Some(data) -> Ok(data)
             None -> Err(Error::NotFound)
         }
     }
 
     ref fn mem_read_dir(p: str) &up(ref state) -> new !<[]DirEntry, Error> {
-        let norm = resolve_mem_links(ref state._.symlinks, p)?
+        let norm = resolve_mem_links(ref state.symlinks, p)?
         let prefix = match norm {
             "." | "" -> ""
             _ -> dir_prefix(norm)
         }
         let mut seen: Set<str> = Set::empty<str>()
         let mut entries: []DirEntry = []
-        recur in(ref state._.store) as (k, _) {
+        recur in(ref state.store) as (k, _) {
             let rel = if prefix == "" { Some(k) } else { String::strip_prefix(k, prefix) }
             if let Some(rest) = rel && rest != "" {
                 let (name, kind) = match String::split_once(rest, "/") {
@@ -492,7 +488,7 @@ where
                 }
             }
         }
-        recur in(ref state._.symlinks) as (k, _) {
+        recur in(ref state.symlinks) as (k, _) {
             let rel = if prefix == "" { Some(k) } else { String::strip_prefix(k, prefix) }
             if let Some(rest) = rel && rest != "" {
                 let (name, kind) = match String::split_once(rest, "/") {
@@ -509,10 +505,10 @@ where
     }
 
     ref fn mem_metadata(p: str) &up(ref state) -> !<Metadata, Error> {
-        let resolved = resolve_mem_links(ref state._.symlinks, p)?
-        match state._.store?[resolved] {
+        let resolved = resolve_mem_links(ref state.symlinks, p)?
+        match state.store?[resolved] {
             Some(data) -> {
-                let ro = match state._.modes?[resolved] {
+                let ro = match state.modes?[resolved] {
                     Some(m) -> (m & 0o222) == 0
                     None -> false
                 }
@@ -525,7 +521,7 @@ where
             }
             None -> {
                 let prefix = dir_prefix(resolved)
-                recur in(ref state._.store) as (k, _) {
+                recur in(ref state.store) as (k, _) {
                     if String::starts_with(k, prefix) {
                         return Ok(Metadata::(.{
                             kind: FileKind::Dir,
@@ -535,7 +531,7 @@ where
                         }))
                     }
                 }
-                recur in(ref state._.symlinks) as (k, _) {
+                recur in(ref state.symlinks) as (k, _) {
                     if String::starts_with(k, prefix) {
                         return Ok(Metadata::(.{
                             kind: FileKind::Dir,
@@ -552,17 +548,17 @@ where
 
     mut fn mem_write_bytes(p: str, data: bytes) &up(mut state) -> !<(), Error> {
         let norm = Path::normalize(p)
-        let _ = Map::remove(mut state._.symlinks, norm)
-        Map::insert(mut state._.store, norm, data)
+        let _ = Map::remove(mut state.symlinks, norm)
+        Map::insert(mut state.store, norm, data)
         Ok()
     }
 
     mut fn mem_remove_file(p: str) &up(mut state) -> !<(), Error> {
         let norm = Path::normalize(p)
-        let _ = Map::remove(mut state._.modes, norm)
-        match Map::remove(mut state._.symlinks, norm) {
+        let _ = Map::remove(mut state.modes, norm)
+        match Map::remove(mut state.symlinks, norm) {
             Some(_) -> Ok()
-            None -> match Map::remove(mut state._.store, norm) {
+            None -> match Map::remove(mut state.store, norm) {
                 Some(_) -> Ok()
                 None -> Err(Error::NotFound)
             }
@@ -572,17 +568,17 @@ where
     mut fn mem_remove_dir_all(p: str) &up(mut state) -> !<(), Error> {
         let norm = Path::normalize(p)
         let prefix = dir_prefix(norm)
-        let ks = Map::keys(ref state._.store)
+        let ks = Map::keys(ref state.store)
         recur in(ks) as k {
             if k == norm || String::starts_with(k, prefix) {
-                let _ = Map::remove(mut state._.store, k)
-                let _ = Map::remove(mut state._.modes, k)
+                let _ = Map::remove(mut state.store, k)
+                let _ = Map::remove(mut state.modes, k)
             }
         }
-        let lks = Map::keys(ref state._.symlinks)
+        let lks = Map::keys(ref state.symlinks)
         recur in(lks) as k {
             if k == norm || String::starts_with(k, prefix) {
-                let _ = Map::remove(mut state._.symlinks, k)
+                let _ = Map::remove(mut state.symlinks, k)
             }
         }
         Ok()
@@ -591,21 +587,21 @@ where
     mut fn mem_rename(src: str, dst: str) &up(mut state) -> !<(), Error> {
         let norm_src = Path::normalize(src)
         let norm_dst = Path::normalize(dst)
-        match Map::remove(mut state._.symlinks, norm_src) {
+        match Map::remove(mut state.symlinks, norm_src) {
             Some(target) -> {
-                let _ = Map::remove(mut state._.store, norm_dst)
-                let _ = Map::remove(mut state._.modes, norm_dst)
-                Map::insert(mut state._.symlinks, norm_dst, target)
+                let _ = Map::remove(mut state.store, norm_dst)
+                let _ = Map::remove(mut state.modes, norm_dst)
+                Map::insert(mut state.symlinks, norm_dst, target)
                 Ok()
             }
-            None -> match Map::remove(mut state._.store, norm_src) {
+            None -> match Map::remove(mut state.store, norm_src) {
                 Some(data) -> {
-                    let _ = Map::remove(mut state._.symlinks, norm_dst)
-                    Map::insert(mut state._.store, norm_dst, data)
-                    match Map::remove(mut state._.modes, norm_src) {
-                        Some(m) -> Map::insert(mut state._.modes, norm_dst, m)
+                    let _ = Map::remove(mut state.symlinks, norm_dst)
+                    Map::insert(mut state.store, norm_dst, data)
+                    match Map::remove(mut state.modes, norm_src) {
+                        Some(m) -> Map::insert(mut state.modes, norm_dst, m)
                         None -> {
-                            let _ = Map::remove(mut state._.modes, norm_dst)
+                            let _ = Map::remove(mut state.modes, norm_dst)
                         }
                     }
                     Ok()
@@ -617,26 +613,26 @@ where
 
     mut fn mem_symlink(target: str, link: str) &up(mut state) -> !<(), Error> {
         let norm = Path::normalize(link)
-        if state._.store?[norm] != None || state._.symlinks?[norm] != None {
+        if state.store?[norm] != None || state.symlinks?[norm] != None {
             return Err(Error::AlreadyExists)
         }
-        Map::insert(mut state._.symlinks, norm, target)
+        Map::insert(mut state.symlinks, norm, target)
         Ok()
     }
 
     ref fn mem_sync(p: str) &up(ref state) -> !<(), Error> {
         let norm = Path::normalize(p)
-        if norm == "." || norm == "/" || state._.store?[norm] != None ||
-            state._.symlinks?[norm] != None {
+        if norm == "." || norm == "/" || state.store?[norm] != None ||
+            state.symlinks?[norm] != None {
             return Ok()
         }
         let prefix = dir_prefix(norm)
-        recur in(ref state._.store) as (k, _) {
+        recur in(ref state.store) as (k, _) {
             if String::starts_with(k, prefix) {
                 return Ok()
             }
         }
-        recur in(ref state._.symlinks) as (k, _) {
+        recur in(ref state.symlinks) as (k, _) {
             if String::starts_with(k, prefix) {
                 return Ok()
             }
@@ -645,11 +641,11 @@ where
     }
 
     mut fn mem_set_mode(p: str, mode: U32) &up(mut state) -> !<(), Error> {
-        let resolved = resolve_mem_links(ref state._.symlinks, p)?
-        if state._.store?[resolved] == None {
+        let resolved = resolve_mem_links(ref state.symlinks, p)?
+        if state.store?[resolved] == None {
             return Err(Error::NotFound)
         }
-        Map::insert(mut state._.modes, resolved, mode)
+        Map::insert(mut state.modes, resolved, mode)
         Ok()
     }
 }

@@ -1,29 +1,36 @@
 -- Test metadata attributes, assertions, panic checks, and soft-check collection.
 
 use std/array
-use std/core::(Err, Ok, Panic, Some, len, panic)
+use std/core::(AttributeSpec, AttributeTarget, Err, Ok, Panic, Some, len, panic)
 use std/float
 use std/string
 
 -- Marks a private zero-argument runtime function as an executable test case.
+meta[AttributeSpec::(.{ targets: [AttributeTarget::Fn], unique: true })]
 pub type nom Case
 
 -- Overrides the display name of a test.
+meta[AttributeSpec::(.{ targets: [AttributeTarget::Fn], unique: true })]
 pub type nom Name(str)
 
 -- Marks a test as skipped with an optional reason.
+meta[AttributeSpec::(.{ targets: [AttributeTarget::Fn], unique: true })]
 pub type nom Skip(str)
 
 -- Expects a test to panic with an optional required substring.
+meta[AttributeSpec::(.{ targets: [AttributeTarget::Fn], unique: true })]
 pub type nom ShouldPanic(str)
 
 -- Attaches a filterable tag to a test or enclosing `sub`.
+meta[AttributeSpec::(.{ targets: [AttributeTarget::Fn, AttributeTarget::Sub], unique: false })]
 pub type nom Tag(str)
 
 -- Runs the test under GC stress testing.
+meta[AttributeSpec::(.{ targets: [AttributeTarget::Fn], unique: true })]
 pub type nom GcStress
 
 -- Sets a custom per-test timeout in milliseconds.
+meta[AttributeSpec::(.{ targets: [AttributeTarget::Fn], unique: true })]
 pub type nom TimeoutMs(int)
 
 -- Constructs a `Test::Name` metadata attribute.

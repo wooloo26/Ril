@@ -1350,6 +1350,7 @@ fn emit_sync_runtime_expr(op: RuntimeOp, args: &[Register]) -> String {
         RuntimeOp::StrFromScalars => format!("$ops.strFromScalars($rt, {a0})"),
         RuntimeOp::StrAt => format!("$ops.strAt($rt, {a0}, {a1})"),
         RuntimeOp::BytesFromArray => format!("$ops.bytesFromArray($rt, {a0})"),
+        RuntimeOp::BytesFromU8 => format!("$ops.bytesFromU8($rt, {a0})"),
         RuntimeOp::BytesConcatAll => format!("$ops.bytesConcatAll($rt, {a0})"),
         RuntimeOp::BytesSliceUtf8 => format!("$ops.bytesSliceUtf8($rt, {a0}, {a1}, {a2})"),
         RuntimeOp::BytesToHex => format!("$ops.bytesToHex($rt, {a0})"),

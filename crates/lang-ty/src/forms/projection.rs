@@ -66,7 +66,7 @@ impl Checker<'_> {
                         }
                     }
                     if let Some(rep) = self.representation(env, adt) {
-                        ty = self.normalize(&rep).erased_base();
+                        ty = self.normalize(&rep).base_ty().clone();
                     }
                 }
                 AdtKind::Sum if type_level => {

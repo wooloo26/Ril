@@ -98,11 +98,11 @@ pub fn collect<T, E>(via xs: []!<T, E>) @gc -> !<[]T, E> {
         recur in(xs) as res {
             match res {
                 Ok(v) ->
-                    if first_err == None {
+                    if let None = first_err {
                         Array::push(mut out, v)
                     }
                 Err(e) ->
-                    if first_err == None {
+                    if let None = first_err {
                         first_err = Some(e)
                     }
             }

@@ -248,6 +248,16 @@ meta fn stride_of<T |> Meta::Flat>() -> Nat {
     ((Meta::size_of(<T>) + align - 1) / align) * align
 }
 
+meta fn flat_align<T |> Meta::Flat>() -> 1..=U62_MAX {
+    let a = Meta::align_of(<T>)
+    if a <= U62_MAX { a } else { 1 }
+}
+
+meta fn flat_size<T |> Meta::Flat>() -> U62 {
+    let s = Meta::size_of(<T>)
+    if s <= U62_MAX { s } else { 0 }
+}
+
 mut fn write_inner<T |> Meta::Flat>(
     val: T,
     mut dst: [k]U8,
@@ -286,6 +296,10 @@ where -> Len<dst> == Len<Pre<dst>> {
             if total >= 4 && offset <= total - 4 {
                 let u32 = if val < 0 { val + (U32_MAX + 1) } else { val }
                 Endian::write_u32_le(mut dst, offset, u32)
+            }
+        <U62> ->
+            if total >= 8 && offset <= total - 8 {
+                Endian::write_u64_le(mut dst, offset, val)
             }
         <U64> ->
             if total >= 8 && offset <= total - 8 {
@@ -350,7 +364,28 @@ where -> Len<dst> == Len<Pre<dst>> {
                 }
             }
         }
-        _ -> ()
+        <(..)> -> {
+            var field_off: U62 = 0
+            meta recur in(0..Meta::tuple_arity(<T>)) as i {
+                let align: 1..=U62_MAX = meta flat_align<T.[i]>()
+                let elem_sz: U62 = meta flat_size<T.[i]>()
+                let rem = field_off % align
+                let pad = if rem == 0 { 0 } else { align - rem }
+                if in(pad, 0..=U62_MAX - field_off) {
+                    let aligned: U62 = field_off + pad
+                    if in(aligned, 0..=total) && offset <= total - aligned {
+                        -- lint: allow(may_abort) -- bounded by finite compile-time type nesting depth
+                        -- lint: allow(may_diverge) -- bounded by finite compile-time type nesting depth
+                        write_inner<T.[i]>(val.[i], mut dst, offset + aligned)
+                    }
+                    if in(elem_sz, 0..=U62_MAX - aligned) {
+                        field_off = aligned + elem_sz
+                    }
+                }
+            }
+            let _ = field_off
+        }
+        _ -> meta Meta::compile_error("Sys::write_bytes does not support this flat type")
     }
 }
 
@@ -479,6 +514,14 @@ pub sub Format {
     meta let U64_DIV10: int = U64_MAX / 10
     meta let U64_MOD10: int = U64_MAX % 10
     meta let U64_HEX_LIMIT: int = U64_MAX >> 4
+
+    -- Returns a human-readable message for `error`.
+    pub fn message(error: Super::FormatError) -> str {
+        match error {
+            Super::FormatError::BufferTooSmall -> "destination buffer too small"
+            Super::FormatError::InvalidNumber -> "invalid number format"
+        }
+    }
 
     fn count_digits_u32(x: U32) -> 1..=10 {
         recur x as v, 1 as d
@@ -1043,6 +1086,25 @@ pub sub Io {
 
     pkg fn from_raw_fd(raw: I32) -> Fd {
         Fd::(raw)
+    }
+
+    -- Returns a human-readable message for `error`.
+    pub fn message(error: Super::IoError) -> str {
+        match error {
+            Super::IoError::NotFound -> "not found"
+            Super::IoError::PermissionDenied -> "permission denied"
+            Super::IoError::AlreadyExists -> "already exists"
+            Super::IoError::BrokenPipe -> "broken pipe"
+            Super::IoError::Interrupted -> "interrupted"
+            Super::IoError::WouldBlock -> "operation would block"
+            Super::IoError::InvalidFd -> "invalid file descriptor"
+            Super::IoError::InvalidInput -> "invalid input"
+            Super::IoError::Unsupported -> "unsupported"
+            Super::IoError::Cancelled -> "operation cancelled"
+            Super::IoError::Closed -> "descriptor closed"
+            Super::IoError::UnexpectedEof -> "unexpected EOF"
+            Super::IoError::OsError(_) -> "OS I/O error"
+        }
     }
 
     pkg fn decode_io_error(code: I32_MIN..=-1) -> Super::IoError {

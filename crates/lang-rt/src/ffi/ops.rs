@@ -635,6 +635,13 @@ crate::__define_runtime_functions! {
             .map(|bytes| rt.gc.alloc(Object::Bytes(std::borrow::Cow::Owned(bytes))));
         text::option(&mut rt.gc, result)
     }
+    fn lrt_bytes_from_u8(rt, values: Value) -> Value {
+        let values = rt.gc.draft_read(values).unwrap_or(values);
+        let Some(bytes) = text::bytes(&rt.gc, values) else {
+            return rt.checked(Err("Bytes::from_u8 requires a U8 slice"));
+        };
+        rt.gc.alloc(Object::Bytes(std::borrow::Cow::Owned(bytes)))
+    }
     fn lrt_bytes_concat_all(rt, parts: Value) -> Value {
         let parts = rt.gc.draft_read(parts).unwrap_or(parts);
         let Some(ObjRef::Array(items)) = rt.gc.object(parts) else {

@@ -1764,3 +1764,58 @@ fn main() @io -> () {
     assert_eq!(code, 0, "stderr:\n{stderr}\nstdout:\n{stdout}");
     assert_eq!(stdout.trim(), "true|true|true|true|true|true|true");
 }
+
+#[test]
+fn js_phase5_bytes_from_u8_slice_view_map_mut_and_channel_spread() {
+    let source = r#"
+use std/deque
+use std/heap
+use std/io
+use std/sync
+use std/sys
+
+fn main() @io -> () {
+    with Io::output_host()
+    with Sync::host()
+    let raw_arr: []U8 = [72, 105]
+    let b1 = Bytes::from_u8(raw_arr)
+    let b2 = Bytes::from_u8(b1)
+    let Ok(mut sbuf) = Sys::Buffer::alloc<U8>(2, 65) else { panic("alloc") }
+    defer Sys::Buffer::free(sbuf)
+    sbuf[1] = 66
+    let b3 = Bytes::from_u8(ref sbuf)
+    let bytes_ok = b1 == bytes"Hi" && b2 == bytes"Hi" && b3 == bytes"AB"
+
+    let mut groups: [str: mut []int] = [:]
+    let m0 = Map::modify(mut groups, "k", \mut xs -> Array::push(mut xs, 1))
+    Map::upsert_mut(mut groups, "k", \-> [], \mut xs -> Array::push(mut xs, 7))
+    let m1 = Map::modify(mut groups, "k", \mut xs -> Array::push(mut xs, 9))
+    let map_ok = !m0 && m1 && groups?["k"] == Some([7, 9])
+
+    let mut dq = Deque::from_array([1, 2])
+    Deque::push_back(mut dq, 3)
+    let mut hp = Heap::from_array([3, 1, 2])
+    Heap::push(mut hp, 0)
+    let col_ok = Deque::len(ref dq) == 3 && Heap::len(ref hp) == 4
+
+    let chan_ok = match Sync::Channel::create<int>(1) {
+        Ok(tx, rx) -> {
+            Sync::Channel::close_sender(tx)
+            let r_closed = match Sync::Channel::try_receive(ref rx) {
+                Err(Sync::Channel::ReceiveError::Closed) -> true
+                _ -> false
+            }
+            Sync::Channel::close_receiver(rx)
+            r_closed
+        }
+        Err(_) -> false
+    }
+    Io::println("{bytes_ok}|{map_ok}|{col_ok}|{chan_ok}")
+}
+"#;
+    let out = compile_ril_to_js(source, CompileTarget::JsNode, Unit::Bin, "phase5_js.ril")
+        .unwrap_or_else(|diags| panic!("compile failed: {diags:#?}"));
+    let (code, stdout, stderr) = run_js_in_node(&out.js, &[]);
+    assert_eq!(code, 0, "stderr:\n{stderr}\nstdout:\n{stdout}");
+    assert_eq!(stdout.trim(), "true|true|true|true");
+}

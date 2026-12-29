@@ -994,6 +994,9 @@ fn analyze_with_mode_inner(
                 let mut mentioned = BTreeSet::new();
                 program.collect_type_params(concrete, &mut mentioned);
                 for pid in mentioned {
+                    if !program.type_param_in_must_consume_position(concrete, pid) {
+                        continue;
+                    }
                     if let Some(&caller_idx) = caller_generics.get(&pid) {
                         if callee_summary.forbids_linear_drop.contains(&idx) {
                             add_drop.push(caller_idx);

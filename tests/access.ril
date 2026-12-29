@@ -4940,14 +4940,14 @@ fn bad() -> new [int: Token] {
     -- ^ E0625
 }
 
--- @case map_comp_rejects_generic_linear_value_e0548 compile-fail E0553
+-- @case map_comp_rejects_generic_linear_value_e0625 compile-fail E0625
 linear type nom Token(int)
 fn build_map<V>(n: int, make: fn(int) -> V) -> new [int: V] {
     [in(0..n) as i -> i % 2: make(i)]
 }
 fn bad() -> new [int: Token] {
     build_map(3, \i -> Token::(i))
-    -- ^ E0553
+    -- ^ E0625
 }
 
 -- @case map_comp_forbids_mutation_during_iteration_e0537 compile-fail E0537
@@ -6238,4 +6238,80 @@ mut fn bad(mut c: Cell) -> () {
     run_mut(mut c, \x -> {
         x.count += 1
     })
+}
+
+-- @case phase5_generic_linearity_match_and_callable_preserve_linear compile-pass
+use std/result
+
+linear type nom LinearTicket(int)
+
+fn spend_ticket(t: LinearTicket) -> int {
+    t._
+}
+
+fn map_err_return<T, E, F>(via res: !<T, E>, f: fn(via E) @& -> via F) -> via(res | f) !<T, F> {
+    match via res {
+        Ok(v) -> return Ok(v)
+        Err(e) -> return Err(f(e))
+    }
+}
+
+fn unwrap_or_else_early<T>(opt: ?T, f: fn() -> T) -> T {
+    let Some(v) = opt else { return f() }
+    v
+}
+
+fn ok(flag: bool) -> int {
+    let r1: !<LinearTicket, int> = if flag { Ok(LinearTicket::(7)) } else { Err(1) }
+    let r2 = Result::map_error(r1, \e -> e + 1)
+    let r3 = map_err_return(r2, \e -> e * 2)
+    let t = match r3 {
+        Ok(tk) -> tk
+        Err(_) -> LinearTicket::(0)
+    }
+    let t2 = unwrap_or_else_early(Some(t), \-> LinearTicket::(9))
+    spend_ticket(t2)
+}
+
+-- @case phase5_generic_linearity_match_unused_binding_rejects_e0625 compile-fail E0625
+linear type nom LinearTicket(int)
+
+fn drop_ok<T, E>(via res: !<T, E>) -> !<int, E> {
+    match via res {
+        Ok(v) -> Ok(0)
+        Err(e) -> Err(e)
+    }
+}
+
+fn bad() -> !<int, str> {
+    drop_ok(Ok(LinearTicket::(1)))
+    -- ^ E0625
+}
+
+-- @case phase5_generic_linearity_try_leak_rejects_e0625 compile-fail E0625
+linear type nom LinearTicket(int)
+
+fn leak_on_try<T, E>(x: T, other: !<int, E>) -> !<T, E> {
+    let _ = other?
+    Ok(x)
+}
+
+fn bad(other: !<int, str>) -> !<LinearTicket, str> {
+    let t = LinearTicket::(1)
+    leak_on_try(t, other)
+    -- ^ E0625
+}
+
+-- @case phase5_generic_linearity_else_fallback_leak_rejects_e0625 compile-fail E0625
+linear type nom LinearTicket(int)
+
+fn leak_on_else<T>(x: T, opt: ?int) -> ?T {
+    let Some(_) = opt else { return None }
+    Some(x)
+}
+
+fn bad(opt: ?int) -> ?LinearTicket {
+    let t = LinearTicket::(1)
+    leak_on_else(t, opt)
+    -- ^ E0625
 }

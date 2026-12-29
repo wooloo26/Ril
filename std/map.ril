@@ -3,6 +3,7 @@
 use std/array
 use std/core
 use std/core::(LenEq, Nat, None, PopResult, SameLen, Some)
+use std/meta
 
 -- Allocates an empty map with reserved space for at least `capacity` entries.
 pub fn with_capacity<K, V>(capacity: Nat) @gc -> new [K: V] |> LenEq<0>
@@ -119,6 +120,34 @@ pub mut fn update<K, V>(mut map: [K: V], key: K, f: fn(?V) @& -> ?V) @gc -> () {
             let _ = remove(mut map, key)
         }
     }
+}
+
+-- Mutates the writable entry for `key` in place if present, returning whether `key` existed.
+pub mut fn modify<K, V |> Meta::Writable>(
+    mut map: [K: mut V],
+    key: K,
+    f: fn(mut V) @& -> (),
+) -> bool {
+    if in(key, map) {
+        f(mut map[key])
+        true
+    } else {
+        false
+    }
+}
+
+-- Mutates the writable entry for `key` in place, inserting `default()` first when absent.
+pub mut fn upsert_mut<K, V |> Meta::Writable>(
+    mut map: [K: mut V],
+    key: K,
+    default: fn() @& -> new V,
+    f: fn(mut V) @& -> (),
+) @gc -> () {
+    if !in(key, map) {
+        let mut v = default()
+        insert(mut map, key, mut v)
+    }
+    f(mut map[key])
 }
 
 -- Retains only entries of `map` satisfying `pred(k, v)` in place.

@@ -1,6 +1,33 @@
 // @ril/runtime/ops_text — String, Bytes, UTF-8, Math, and Numeric radix runtime ops.
 import { $codePoints, $decodeUtf8, $encodeUtf8, $isRilObj, $mkArr, $mkBytes, $mkStr, $NONE, $some, $unwrapDraft, K_ARR, K_VIEW, } from "./values.js";
 import { registerOps } from "./vm_core.js";
+// @ril-section: STR_BYTES
+function extractBytes(arr) {
+    const raw = $unwrapDraft(arr);
+    if ($isRilObj(raw) && raw.k === K_VIEW) {
+        if (raw.kind === "bytes" && $isRilObj(raw.target)) {
+            return raw.target.b.slice(raw.off, raw.off + raw.len);
+        }
+        const out = new Uint8Array(raw.len);
+        for (let i = 0; i < raw.len; i++) {
+            const b = raw.get(raw.off + i);
+            if (typeof b !== "bigint" || b < 0n || b > 255n)
+                return null;
+            out[i] = Number(b);
+        }
+        return out;
+    }
+    const a = raw;
+    const out = new Uint8Array(a.e.length);
+    for (let i = 0; i < a.e.length; i++) {
+        const b = a.e[i];
+        if (typeof b !== "bigint" || b < 0n || b > 255n)
+            return null;
+        out[i] = Number(b);
+    }
+    return out;
+}
+// @ril-end-section
 // @ril-section: STR_BYTES | MATH_FMT
 function copyBytesToSysDst(rt, dst, bytes) {
     const n = bytes.length;
@@ -180,15 +207,16 @@ registerOps({
         return BigInt(cps[idx]);
     },
     bytesFromArray(_rt, arr) {
-        const a = $unwrapDraft(arr);
-        const out = new Uint8Array(a.e.length);
-        for (let i = 0; i < a.e.length; i++) {
-            const b = a.e[i];
-            if (typeof b !== "bigint" || b < 0n || b > 255n)
-                return $NONE;
-            out[i] = Number(b);
+        const out = extractBytes(arr);
+        return out ? $some($mkBytes(out)) : $NONE;
+    },
+    bytesFromU8(rt, arr) {
+        const out = extractBytes(arr);
+        if (!out) {
+            rt.raise("Bytes::from_u8 requires U8 values");
+            return $mkBytes(new Uint8Array(0));
         }
-        return $some($mkBytes(out));
+        return $mkBytes(out);
     },
     bytesConcatAll(_rt, arr) {
         const a = $unwrapDraft(arr);

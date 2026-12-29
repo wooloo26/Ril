@@ -44,7 +44,7 @@ pub type Field = .{
 -- Structural descriptor of a sum variant.
 pub type SumCase = .{
     tag: str,
-    arity: int,
+    arity: Nat,
 }
 
 -- Scope-invariant structural kind of a type after normalizing transparent aliases.
@@ -217,7 +217,7 @@ pub meta fn fields<T |> Record>(target: type<T>) -> []Field
 -- ```ril
 -- meta let ARITY = Meta::tuple_arity(<(int, str, bool)>)
 -- ```
-pub meta fn tuple_arity<T |> Tuple>(target: type<T>) -> int
+pub meta fn tuple_arity<T |> Tuple>(target: type<T>) -> Nat
 
 -- Lists deduplicated variant tag names of an accessible sum type in UTF-8 byte order.
 --

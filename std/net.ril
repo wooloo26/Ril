@@ -524,6 +524,22 @@ mut fn alloc_port(mut st: SimNetState, req: U16) -> U16 {
     }
 }
 
+mut fn sim_tcp_listen(mut s: SimNetState, address: SocketAddress) -> !<TcpListener, Error> {
+    let port = alloc_port(mut s, address.port)
+    let bound = SocketAddress::(.{ host: address.host, port })
+    let key = address_key(bound)
+    match s.tcp_listeners?[key] {
+        Some(_) -> Err(Error::AddressInUse)
+        None -> {
+            let lid = alloc_id(mut s)
+            s.tcp_listeners[key] = lid
+            s.tcp_listener_addrs[lid] = bound
+            s.tcp_accept_queues[lid] = []
+            Ok(TcpListener::(lid))
+        }
+    }
+}
+
 -- Runs `action` against a deterministic virtual network simulator with optional latency and UDP drops.
 pub fn sim<T, @E>(
     config: SimConfig = SimConfig::(.{}),
@@ -560,36 +576,8 @@ pub fn sim<T, @E>(
             }
             Ctl::resume(k, res)
         }
-        Tcp::listen = ^mut \address -> {
-            let port = alloc_port(mut s, address.port)
-            let bound = SocketAddress::(.{ host: address.host, port })
-            let key = address_key(bound)
-            match s.tcp_listeners?[key] {
-                Some(_) -> Err(Error::AddressInUse)
-                None -> {
-                    let lid = alloc_id(mut s)
-                    s.tcp_listeners[key] = lid
-                    s.tcp_listener_addrs[lid] = bound
-                    s.tcp_accept_queues[lid] = []
-                    Ok(TcpListener::(lid))
-                }
-            }
-        }
-        Tcp::listen_with = ^mut \address, _options -> {
-            let port = alloc_port(mut s, address.port)
-            let bound = SocketAddress::(.{ host: address.host, port })
-            let key = address_key(bound)
-            match s.tcp_listeners?[key] {
-                Some(_) -> Err(Error::AddressInUse)
-                None -> {
-                    let lid = alloc_id(mut s)
-                    s.tcp_listeners[key] = lid
-                    s.tcp_listener_addrs[lid] = bound
-                    s.tcp_accept_queues[lid] = []
-                    Ok(TcpListener::(lid))
-                }
-            }
-        }
+        Tcp::listen = ^mut \address -> sim_tcp_listen(mut s, address)
+        Tcp::listen_with = ^mut \address, _options -> sim_tcp_listen(mut s, address)
         @ctl Tcp::connect = ^mut \address, k -> {
             defer(k) Ctl::unwind(k)
             if config.latency_ms > 0 {

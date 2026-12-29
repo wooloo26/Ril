@@ -37,6 +37,24 @@ pub(super) fn eval_text(intrinsic: Intrinsic, args: &[Value], span: Span) -> Opt
                 .collect::<Option<Vec<_>>>();
             Ok(option(bytes.map(Value::Bytes)))
         }
+        (BytesFromArray, [Value::Bytes(raw)]) => Ok(option(Some(Value::Bytes(raw.clone())))),
+        (BytesFromU8, [Value::Array(items)]) => {
+            let Some(bytes) = items
+                .iter()
+                .map(|value| match value {
+                    Value::Int(value) => value.to_u8(),
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>()
+            else {
+                return Some(Err(defect(
+                    span,
+                    "static Bytes::from_u8 element out of U8 range",
+                )));
+            };
+            Ok(Value::Bytes(bytes))
+        }
+        (BytesFromU8, [Value::Bytes(raw)]) => Ok(Value::Bytes(raw.clone())),
         (StringEncodeUtf8, [Value::Str(text)]) => Ok(Value::Bytes(text.as_bytes().to_vec())),
         (StringDecodeUtf8, [Value::Bytes(bytes)]) => Ok(option(
             std::str::from_utf8(bytes)
@@ -427,6 +445,7 @@ pub(super) fn eval_text(intrinsic: Intrinsic, args: &[Value], span: Span) -> Opt
         (
             StringAt
             | BytesFromArray
+            | BytesFromU8
             | StringEncodeUtf8
             | StringDecodeUtf8
             | StringStartsWith

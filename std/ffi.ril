@@ -24,6 +24,19 @@ pub type sum Fault {
     HostError(I32)
 }
 
+-- Returns a human-readable message for `fault`.
+pub fn fault_message(fault: Fault) -> str {
+    match fault {
+        Fault::OutOfRange -> "value out of range at FFI boundary"
+        Fault::NonFinite -> "non-finite float at FFI boundary"
+        Fault::InvalidTag -> "invalid sum tag at FFI boundary"
+        Fault::InvalidHandle -> "invalid or stale FFI handle"
+        Fault::LengthMismatch -> "length mismatch at FFI boundary"
+        Fault::OutOfMemory -> "out of memory at FFI boundary"
+        Fault::HostError(_) -> "host FFI error"
+    }
+}
+
 -- Contract violation detail reported when a host value fails boundary validation.
 pub type nom Mismatch(.{
     path: str,
@@ -35,6 +48,15 @@ pub type nom Mismatch(.{
 pub type sum Error {
     HostThrow(.{ name: str, message: str })
     TypeMismatch(Mismatch)
+}
+
+-- Returns a human-readable message for `error`.
+pub fn message(error: Error) @gc -> str {
+    match error {
+        Error::HostThrow(.{ name, message: msg }) -> if name == "" { msg } else { "{name}: {msg}" }
+        Error::TypeMismatch(m) ->
+            "FFI type mismatch at {m._.path}: expected {m._.expected}, got {m._.actual}"
+    }
 }
 
 -- System one-shot control effect marking asynchronous host `ffi` calls.

@@ -119,8 +119,8 @@ pub sub Capture {
     -- Materializes the stdout and stderr captured so far.
     pub ref fn finish(ref cap: Capture) @gc -> Super::Captured {
         Super::Captured::(.{
-            stdout: String::Builder::finish(ref cap._.out_buf),
-            stderr: String::Builder::finish(ref cap._.err_buf),
+            stdout: String::Builder::finish(ref cap.out_buf),
+            stderr: String::Builder::finish(ref cap.err_buf),
         })
     }
 }
@@ -135,8 +135,8 @@ pub with fn capture(stdin_data: bytes = bytes"") @gc @with(Console) -> ref Captu
     })
     let mut cursor = Bytes::Cursor::create(stdin_data)
     with {
-        Output::print = ^mut \text -> String::Builder::push(mut cap._.out_buf, text)
-        Output::eprint = ^mut \text -> String::Builder::push(mut cap._.err_buf, text)
+        Output::print = ^mut \text -> String::Builder::push(mut cap.out_buf, text)
+        Output::eprint = ^mut \text -> String::Builder::push(mut cap.err_buf, text)
         Input::read_stdin_bytes = ^mut do_read_all
         Input::read_stdin_line = ^mut do_read_line
         Input::read_stdin_exact = ^mut do_read_exact
@@ -181,8 +181,7 @@ pub with fn output_host() @io @with(Output) -> () {
 -- Bridges `Io::Console` to host stdout, stderr, and stdin.
 meta[Platform::Targets::(Platform::OS_HOST_TARGETS)]
 pub with fn host() @io @with(Console) -> () {
-    with Output::print = print_raw
-    with Output::eprint = eprint_raw
+    with output_host()
     with Input::read_stdin_bytes = read_stdin_bytes_host
     with Input::read_stdin_line = read_stdin_line_host
     with Input::read_stdin_exact = read_stdin_exact_host

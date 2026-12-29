@@ -3204,7 +3204,7 @@ fn main() @io @no(gc) -> () {
                     match Sync::Channel::try_send(tx, b) {
                         Ok(()) -> ()
                         Err(Sync::Channel::TrySendError::Full(ret_b)) -> Sys::Buffer::free(ret_b)
-                        Err(Sync::Channel::TrySendError::Closed(ret_b)) -> Sys::Buffer::free(ret_b)
+                        Err(Sync::Channel::SendError::Closed(ret_b)) -> Sys::Buffer::free(ret_b)
                     }
                     Sync::Channel::close_sender(tx)
                     match Sync::Channel::receive(ref rx) {

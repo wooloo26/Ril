@@ -2,7 +2,10 @@
 
 use std/deque
 use std/endian
+use std/ffi
 use std/heap
+use std/random
+use std/sys
 use std/test::(
     Case,
     GcStress,
@@ -16,6 +19,7 @@ use std/test::(
     expect_err,
     expect_ok,
     expect_some,
+    fail,
 )
 
 meta[Case]
@@ -336,7 +340,7 @@ fn array_map_set_deque_heap_and_copysign_additions() -> () {
     Deque::push_front(mut dq, 1)
     Deque::push_back(mut dq, 3)
     Deque::push_front(mut dq, 0)
-    assert_eq(Deque::length(ref dq), 4)
+    assert_eq(Deque::len(ref dq), 4)
     assert_eq(Deque::front(ref dq), Some(0))
     assert_eq(Deque::back(ref dq), Some(3))
     assert_eq(Deque::to_array(ref dq), [0, 1, 2, 3])
@@ -353,7 +357,7 @@ fn array_map_set_deque_heap_and_copysign_additions() -> () {
 
     -- Heap
     let mut hp = Heap::from_array([5, 1, 4, 2, 3])
-    assert_eq(Heap::length(ref hp), 5)
+    assert_eq(Heap::len(ref hp), 5)
     assert_eq(Heap::peek(ref hp), Some(1))
     Heap::push(mut hp, 0)
     assert_eq(Heap::to_sorted_array(ref hp), [0, 1, 2, 3, 4, 5])
@@ -369,4 +373,55 @@ fn array_map_set_deque_heap_and_copysign_additions() -> () {
     assert_eq(Float::to_bits_u64(Float::copysign(0.0, -1.0)), Float::to_bits_u64(-0.0))
     let f32_neg: f32 = Float::copysign<f32>(2.5, -0.0)
     assert_eq(f32_neg, -2.5)
+}
+
+meta[Case]
+fn phase5_stdlib_refactors_and_helpers() -> () {
+    -- Bytes::from_u8 on []U8, bytes slice view, and Sys::Buffer<U8> slice view
+    let arr: []U8 = [72, 105, 33]
+    let b1 = Bytes::from_u8(arr)
+    assert_eq(b1, bytes"Hi!")
+    assert_eq(Bytes::from_u8(b1), bytes"Hi!")
+    let Ok(mut sbuf) = Sys::Buffer::alloc<U8>(3, 0) else {
+        fail("alloc failed")
+    }
+    defer Sys::Buffer::free(sbuf)
+    sbuf[0] = 'O'
+    sbuf[1] = 'K'
+    sbuf[2] = '!'
+    assert_eq(Bytes::from_u8(ref sbuf), bytes"OK!")
+
+    -- Map::modify (zero-GC) & Map::upsert_mut (@gc)
+    let mut groups: [str: mut []int] = [:]
+    assert_eq(Map::modify(mut groups, "a", \mut xs -> Array::push(mut xs, 1)), false)
+    Map::upsert_mut(mut groups, "a", \-> [], \mut xs -> Array::push(mut xs, 10))
+    assert_eq(Map::modify(mut groups, "a", \mut xs -> Array::push(mut xs, 20)), true)
+    assert_eq(groups?["a"], Some([10, 20]))
+
+    -- Error message helpers
+    assert(len(Sys::Format::message(Sys::FormatError::BufferTooSmall)) > 0)
+    assert(len(Sys::Io::message(Sys::IoError::NotFound)) > 0)
+    assert(len(Random::message(Random::Error::Unsupported)) > 0)
+    assert(len(Ffi::fault_message(Ffi::Fault::InvalidHandle)) > 0)
+    assert_eq(
+        Ffi::message(Ffi::Error::HostThrow(.{ name: "TypeError", message: "bad" })),
+        "TypeError: bad",
+    )
+
+    -- Sys::write_bytes on U62 and flat tuple
+    let mut raw: [16]U8 = [in(0..16) -> 0]
+    let u62_val: U62 = 0x1122334455
+    let Ok(w1) = Sys::write_bytes(u62_val, mut raw, 0) else {
+        fail("write_bytes U62 failed")
+    }
+    assert_eq(w1, 8)
+    assert_eq(Endian::read_u64_le(ref raw, 0), 0x1122334455)
+
+    let tup: (U8, U32) = (0xAB, 0x01020304)
+    let Ok(w2) = Sys::write_bytes(tup, mut raw, 0) else {
+        fail("write_bytes flat tuple failed")
+    }
+    assert_eq(w2, 8)
+    assert_eq(raw[0], 0xAB)
+    assert_eq(Endian::read_u32_le(ref raw, 4), 0x01020304)
 }

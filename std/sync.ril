@@ -80,7 +80,7 @@ pub sub Channel {
     -- Failure from non-blocking `try_send` / `try_send_new`.
     pub type sum TrySendError<T> {
         Full(T)
-        Closed(T)
+        ..SendError<T>
     }
 
     -- Failure when receiving from an empty, closed channel.
@@ -91,7 +91,7 @@ pub sub Channel {
     -- Failure from non-blocking `try_receive`.
     pub type sum TryReceiveError {
         Empty
-        Closed
+        ..ReceiveError
     }
 
     -- Creates a bounded channel with buffer capacity `capacity >= 1`.

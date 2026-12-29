@@ -1,7 +1,8 @@
 -- Binary min-heap priority queue for totally ordered elements.
 
 use std/array
-use std/core::(InBounds, Len, Nat, None, Orderable, Pre, Some, len)
+use std/core
+use std/core::(InBounds, Len, Nat, None, Orderable, Pre, Some)
 
 -- Binary min-heap (`NaN` sorts last).
 pub type(sub) nom Heap<T: Orderable>(.{ mut items: []T })
@@ -25,7 +26,7 @@ where -> Len<items> == Len<Pre<items>> {
 
 mut fn sift_down<T: Orderable>(mut items: []T, start |> InBounds<items>) -> ()
 where -> Len<items> == Len<Pre<items>> {
-    let n = len(ref items)
+    let n = Core::len(ref items)
     recur start..n as idx {
         let left = idx * 2 + 1
         if left < n {
@@ -58,7 +59,7 @@ pub fn create<T: Orderable>() @gc -> new Heap<T> {
 pub ref fn from_array<T: Orderable>(ref values: []T) @gc -> new Heap<T> {
     let mut items: []T = []
     Array::extend(mut items, ref values)
-    let n = len(ref items)
+    let n = Core::len(ref items)
     if n > 1 {
         recur n / 2 as rem
         where 0 <= rem && rem <= n / 2 {
@@ -72,49 +73,49 @@ pub ref fn from_array<T: Orderable>(ref values: []T) @gc -> new Heap<T> {
 }
 
 -- Returns the number of elements in `h`.
-pub ref fn length<T: Orderable>(ref h: Heap<T>) -> Nat {
-    len(ref h._.items)
+pub ref fn len<T: Orderable>(ref h: Heap<T>) -> Nat {
+    Core::len(ref h.items)
 }
 
 -- Reports whether `h` contains no elements.
 pub ref fn is_empty<T: Orderable>(ref h: Heap<T>) -> bool {
-    len(ref h._.items) == 0
+    Core::len(ref h.items) == 0
 }
 
 -- Returns the smallest element in `h` without removing it, or `None` if empty.
 pub ref fn peek<T: Orderable>(ref h: Heap<T>) -> ?T {
-    Array::first(ref h._.items)
+    Array::first(ref h.items)
 }
 
 -- Inserts `item` into `h` in O(log n) time.
 pub mut fn push<T: Orderable>(mut h: Heap<T>, item: T) @gc -> () {
-    let idx = len(ref h._.items)
-    Array::push(mut h._.items, item)
-    sift_up(mut h._.items, idx)
+    let idx = Core::len(ref h.items)
+    Array::push(mut h.items, item)
+    sift_up(mut h.items, idx)
 }
 
 -- Removes and returns the smallest element in `h` in O(log n) time, or `None` if empty.
 pub mut fn pop<T: Orderable>(mut h: Heap<T>) @gc -> ?T {
-    let n = len(ref h._.items)
+    let n = Core::len(ref h.items)
     if n == 0 {
         return None
     }
-    let top = Array::swap_remove(mut h._.items, 0)
-    if len(ref h._.items) > 0 {
-        sift_down(mut h._.items, 0)
+    let top = Array::swap_remove(mut h.items, 0)
+    if Core::len(ref h.items) > 0 {
+        sift_down(mut h.items, 0)
     }
     Some(top)
 }
 
 -- Removes all elements from `h` in place.
 pub mut fn clear<T: Orderable>(mut h: Heap<T>) -> () {
-    Array::clear(mut h._.items)
+    Array::clear(mut h.items)
 }
 
 -- Returns all elements of `h` in ascending sorted order without modifying `h`.
 pub ref fn to_sorted_array<T: Orderable>(ref h: Heap<T>) @gc -> new []T {
-    let mut copy = from_array(ref h._.items)
-    let total = length(ref copy)
+    let mut copy = from_array(ref h.items)
+    let total = len(ref copy)
     let mut out: []T = Array::with_capacity(total)
     recur in(0..total) {
         if let Some(v) = pop(mut copy) {

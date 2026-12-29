@@ -13,6 +13,14 @@ pub type sum Error {
     OsError(I32)
 }
 
+-- Returns a human-readable message for `error`.
+pub fn message(error: Error) -> str {
+    match error {
+        Error::Unsupported -> "host entropy source unsupported"
+        Error::OsError(_) -> "host entropy OS error"
+    }
+}
+
 mut fn raw_fill(mut dst: [n]U8) @io -> I32 where -> Len<dst> == Len<Pre<dst>>
 
 -- Fills `dst` with cryptographically secure random bytes from the host OS.
@@ -132,7 +140,7 @@ pub with fn host() @io @with(Entropy) -> () {
     with Entropy::next_bytes = \count -> {
         let mut buf: []U8 = [in(0..count) -> 0]
         match fill(mut buf) {
-            Ok() -> Bytes::from_array(ref buf) ?? bytes""
+            Ok() -> Bytes::from_u8(ref buf)
             Err(_) -> panic("host entropy source unavailable")
         }
     }
@@ -146,7 +154,7 @@ pub with fn seeded(seed: U64) @with(Entropy) -> () {
         var offset: int = 0
         recur {
             if offset >= count {
-                return Bytes::from_array(ref buf) ?? bytes""
+                return Bytes::from_u8(ref buf)
             }
             let next_s = Bits::wrapping_add_u64(state.cur, 0x9E3779B97F4A7C15)
             state.cur = next_s

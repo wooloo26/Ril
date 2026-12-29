@@ -23,10 +23,13 @@ impl Analyzer<'_> {
             generic_index: &generic_index,
             forbids_drop: BTreeSet::new(),
             forbids_dup: BTreeSet::new(),
-            local_generics: BTreeMap::new(),
+            tracked: BTreeMap::new(),
+            guarded_counts: BTreeMap::new(),
+            loop_outer_stack: Vec::new(),
         };
 
-        let mut param_defs: BTreeMap<DefinitionId, (Mode, BTreeSet<usize>)> = BTreeMap::new();
+        let mut live: BTreeSet<DefinitionId> = BTreeSet::new();
+        let mut param_modes: Vec<(Mode, BTreeSet<usize>)> = Vec::new();
         for p in &fun.signature.params {
             if p.is_meta {
                 continue;
@@ -43,29 +46,18 @@ impl Analyzer<'_> {
                         }
                     } else {
                         if matches!(p.mode, Mode::Plain | Mode::New | Mode::Via) {
-                            walker.local_generics.insert(def_id, indices.clone());
+                            walker.tracked.insert(def_id, indices.clone());
+                            live.insert(def_id);
                         }
-                        param_defs.insert(def_id, (p.mode, indices));
+                        param_modes.push((p.mode, indices));
                     }
                 }
             }
         }
 
-        let reads = walker.walk_expr(body);
-        for (def_id, (mode, indices)) in &param_defs {
-            let count = reads.get(def_id).copied().unwrap_or(0);
-            if matches!(mode, Mode::Plain | Mode::New | Mode::Via) {
-                if count == 0 {
-                    walker.forbids_drop.extend(indices.iter().copied());
-                } else if count > 1 {
-                    walker.forbids_dup.extend(indices.iter().copied());
-                }
-            }
-        }
-        for (def_id, indices) in &walker.local_generics {
-            if reads.get(def_id).copied().unwrap_or(0) > 1 {
-                walker.forbids_dup.extend(indices.iter().copied());
-            }
+        let diverged = walker.walk_expr(body, &mut live);
+        if !diverged {
+            walker.mark_unguarded_live_drops(&live);
         }
 
         let mut forbids_suspend = BTreeSet::new();
@@ -74,7 +66,7 @@ impl Analyzer<'_> {
             .iter()
             .any(|eff| self.program.effect_has_ctl(eff));
         if has_ctl {
-            for (mode, indices) in param_defs.values() {
+            for (mode, indices) in &param_modes {
                 if matches!(mode, Mode::Plain | Mode::New) {
                     forbids_suspend.extend(indices.iter().copied());
                 }
@@ -94,7 +86,9 @@ struct GenericLinearityWalker<'a> {
     generic_index: &'a BTreeMap<DefinitionId, usize>,
     forbids_drop: BTreeSet<usize>,
     forbids_dup: BTreeSet<usize>,
-    local_generics: BTreeMap<DefinitionId, BTreeSet<usize>>,
+    tracked: BTreeMap<DefinitionId, BTreeSet<usize>>,
+    guarded_counts: BTreeMap<DefinitionId, usize>,
+    loop_outer_stack: Vec<BTreeSet<DefinitionId>>,
 }
 
 impl GenericLinearityWalker<'_> {
@@ -103,6 +97,13 @@ impl GenericLinearityWalker<'_> {
         self.analyzer.program.collect_type_params(ty, &mut params);
         params
             .into_iter()
+            .filter(|pid| {
+                self.generic_index.contains_key(pid)
+                    && self
+                        .analyzer
+                        .program
+                        .type_param_in_must_consume_position(ty, *pid)
+            })
             .filter_map(|pid| self.generic_index.get(&pid).copied())
             .collect()
     }
@@ -115,59 +116,187 @@ impl GenericLinearityWalker<'_> {
         self.forbids_dup.extend(self.collect_generic_indices(ty));
     }
 
-    fn record_local_binding(&mut self, id: DefinitionId) {
-        if let Some(ty) = self.analyzer.program.bindings.get(&id) {
-            let set = self.collect_generic_indices(ty);
-            if !set.is_empty() {
-                self.local_generics.insert(id, set);
-            }
+    fn mark_drop_def(&mut self, def_id: DefinitionId) {
+        if let Some(indices) = self.tracked.get(&def_id) {
+            self.forbids_drop.extend(indices.iter().copied());
         }
     }
 
-    fn is_defined_inside(&self, def_id: DefinitionId, span: Span) -> bool {
-        let dspan = self.analyzer.program.hir.definition(def_id).name.span;
-        dspan.file == span.file && dspan.start >= span.start && dspan.end <= span.end
+    fn mark_dup_def(&mut self, def_id: DefinitionId) {
+        if let Some(indices) = self.tracked.get(&def_id) {
+            self.forbids_dup.extend(indices.iter().copied());
+        }
     }
 
-    fn mark_outer_drop_if_absent(
+    fn is_guarded(&self, def_id: DefinitionId) -> bool {
+        self.guarded_counts.get(&def_id).copied().unwrap_or(0) > 0
+    }
+
+    fn mark_unguarded_live_drops(&mut self, live: &BTreeSet<DefinitionId>) {
+        let unguarded: Vec<DefinitionId> = live
+            .iter()
+            .copied()
+            .filter(|&id| !self.is_guarded(id))
+            .collect();
+        for def_id in unguarded {
+            self.mark_drop_def(def_id);
+        }
+    }
+
+    fn consume_def(&mut self, def_id: DefinitionId, live: &mut BTreeSet<DefinitionId>) {
+        if self.tracked.contains_key(&def_id) && !live.remove(&def_id) {
+            self.mark_dup_def(def_id);
+        }
+    }
+
+    fn record_binding(
         &mut self,
-        branch: &BTreeMap<DefinitionId, usize>,
-        other: Option<&BTreeMap<DefinitionId, usize>>,
-        branch_span: Span,
+        id: DefinitionId,
+        storage: &Storage,
+        owning: bool,
+        live: &mut BTreeSet<DefinitionId>,
+        introduced: &mut Vec<DefinitionId>,
     ) {
-        for &def_id in branch.keys() {
-            if other.is_some_and(|o| o.contains_key(&def_id)) {
-                continue;
-            }
-            if !self.is_defined_inside(def_id, branch_span)
-                && self.local_generics.contains_key(&def_id)
-                && let Some(ty) = self.analyzer.program.bindings.get(&def_id)
-            {
-                self.mark_drop(ty);
+        let Some(ty) = self.analyzer.program.bindings.get(&id) else {
+            return;
+        };
+        let indices = self.collect_generic_indices(ty);
+        if indices.is_empty() {
+            return;
+        }
+        if storage.variable {
+            self.forbids_dup.extend(indices.iter().copied());
+        }
+        if owning && matches!(storage.mode, Mode::Plain | Mode::New | Mode::Via) {
+            self.tracked.insert(id, indices);
+            if live.insert(id) {
+                introduced.push(id);
             }
         }
     }
 
-    fn walk_pattern(&mut self, pat: PatternId) {
+    fn finish_scope(
+        &mut self,
+        live: &mut BTreeSet<DefinitionId>,
+        introduced: &[DefinitionId],
+        block_guarded: &BTreeSet<DefinitionId>,
+    ) {
+        for &def_id in introduced {
+            if live.remove(&def_id) && !block_guarded.contains(&def_id) && !self.is_guarded(def_id)
+            {
+                self.mark_drop_def(def_id);
+            }
+        }
+        for &def_id in block_guarded {
+            live.remove(&def_id);
+            if let Some(cnt) = self.guarded_counts.get_mut(&def_id) {
+                *cnt = cnt.saturating_sub(1);
+                if *cnt == 0 {
+                    self.guarded_counts.remove(&def_id);
+                }
+            }
+        }
+    }
+
+    fn release_guards(&mut self, block_guarded: &BTreeSet<DefinitionId>) {
+        for &def_id in block_guarded {
+            if let Some(cnt) = self.guarded_counts.get_mut(&def_id) {
+                *cnt = cnt.saturating_sub(1);
+                if *cnt == 0 {
+                    self.guarded_counts.remove(&def_id);
+                }
+            }
+        }
+    }
+
+    fn merge_branches(
+        &mut self,
+        base_live: &BTreeSet<DefinitionId>,
+        surviving: &[BTreeSet<DefinitionId>],
+        live: &mut BTreeSet<DefinitionId>,
+    ) -> bool {
+        if surviving.is_empty() {
+            live.clear();
+            return true;
+        }
+        let mut next_live = BTreeSet::new();
+        for &def_id in base_live {
+            let live_count = surviving.iter().filter(|b| b.contains(&def_id)).count();
+            if live_count == surviving.len() {
+                next_live.insert(def_id);
+            } else if live_count > 0 {
+                // Consumed on some surviving branches and left unconsumed on others.
+                self.mark_drop_def(def_id);
+            }
+        }
+        *live = next_live;
+        false
+    }
+
+    fn mark_refutable_pattern_mismatch_drops(&mut self, pat: PatternId, val_ty: &Ty) {
+        let pnode = self.ast.pattern(pat);
+        match &pnode.value {
+            Pattern::Constructor(path, _) => {
+                let matched_variant = self
+                    .analyzer
+                    .definition(path.span)
+                    .map(|id| self.analyzer.program.hir.definition(id).name.value.clone())
+                    .or_else(|| path.segments.last().map(|s| s.name.value.clone()));
+                if let Ty::Adt(adt) = val_ty.base_ty()
+                    && let Some(variants) = self.analyzer.program.sum_variants_ref(adt)
+                    && let Some(vname) = matched_variant
+                {
+                    for (name, payloads) in variants.iter() {
+                        if name != &vname {
+                            for pty in payloads {
+                                self.mark_drop(pty);
+                            }
+                        }
+                    }
+                    return;
+                }
+                self.mark_drop(val_ty);
+            }
+            Pattern::Binding(_, _) | Pattern::Wildcard | Pattern::Unit => {}
+            _ => {
+                self.mark_drop(val_ty);
+            }
+        }
+    }
+
+    fn walk_pattern(
+        &mut self,
+        pat: PatternId,
+        owning: bool,
+        live: &mut BTreeSet<DefinitionId>,
+        introduced: &mut Vec<DefinitionId>,
+    ) {
         let node = self.ast.pattern(pat);
         match &node.value {
-            Pattern::Wildcard => self.mark_drop(self.analyzer.ty(node.span)),
+            Pattern::Wildcard => {
+                if owning {
+                    self.mark_drop(self.analyzer.ty(node.span));
+                }
+            }
             Pattern::Rest(None) => {
-                if let Some(skipped) = self.analyzer.program.rest_pattern_skipped.get(&node.span) {
+                if owning
+                    && let Some(skipped) =
+                        self.analyzer.program.rest_pattern_skipped.get(&node.span)
+                {
                     for ty in skipped {
                         self.mark_drop(ty);
                     }
                 }
             }
-            Pattern::Binding(_, name) => {
+            Pattern::Binding(storage, name) => {
                 if let Some(id) = self.analyzer.definition(name.span) {
-                    self.record_local_binding(id);
+                    self.record_binding(id, storage, owning, live, introduced);
                 }
             }
             Pattern::DynamicConstructor {
                 payload: Some(p), ..
             } => {
-                self.walk_pattern(*p);
+                self.walk_pattern(*p, owning, live, introduced);
             }
             Pattern::Tuple(items)
             | Pattern::Wrap(_, items)
@@ -177,109 +306,189 @@ impl GenericLinearityWalker<'_> {
                 elements: items, ..
             } => {
                 for &item in items {
-                    self.walk_pattern(item);
+                    self.walk_pattern(item, owning, live, introduced);
                 }
             }
             Pattern::Record { fields, rest } => {
                 for field in fields {
                     if let Some(p) = field.pattern {
-                        self.walk_pattern(p);
+                        self.walk_pattern(p, owning, live, introduced);
                     } else if let Some(id) = self.analyzer.definition(field.name.span) {
-                        self.record_local_binding(id);
+                        self.record_binding(id, &field.storage, owning, live, introduced);
                     }
                 }
                 if let Some(rest_name) = rest.binding()
                     && let Some(id) = self.analyzer.definition(rest_name.span)
                 {
-                    self.record_local_binding(id);
+                    self.record_binding(id, &Storage::default(), owning, live, introduced);
                 }
             }
             Pattern::Subset { binding, .. }
             | Pattern::Typed {
                 pattern: binding, ..
-            } => self.walk_pattern(*binding),
+            } => self.walk_pattern(*binding, owning, live, introduced),
             _ => {}
+        }
+    }
+
+    fn walk_borrowed_place(&mut self, expr: ExprId, live: &mut BTreeSet<DefinitionId>) -> bool {
+        let node = self.ast.expr(expr);
+        match &node.value {
+            Expr::Path(_) => false,
+            Expr::Member { base, member, .. } => {
+                let d = self.walk_borrowed_place(*base, live);
+                if d {
+                    return true;
+                }
+                if let lang_syntax::syntax::Member::Computed(idx) = member {
+                    return self.walk_expr(*idx, live);
+                }
+                false
+            }
+            Expr::Raw { base, .. } => self.walk_borrowed_place(*base, live),
+            Expr::Index { base, index, .. } => {
+                if self.walk_borrowed_place(*base, live) {
+                    return true;
+                }
+                self.walk_expr(*index, live)
+            }
+            Expr::Unary { op, value } if matches!(op.value.as_str(), "ref" | "mut" | "^mut") => {
+                self.walk_borrowed_place(*value, live)
+            }
+            _ => {
+                let d = self.walk_expr(expr, live);
+                if !d {
+                    self.mark_drop(self.analyzer.ty(node.span));
+                }
+                d
+            }
         }
     }
 
     fn walk_condition(
         &mut self,
         condition: &lang_syntax::syntax::Condition,
-        reads: &mut BTreeMap<DefinitionId, usize>,
-    ) {
+        live: &mut BTreeSet<DefinitionId>,
+        introduced: &mut Vec<DefinitionId>,
+    ) -> bool {
         for item in &condition.items {
             match item {
                 lang_syntax::syntax::ConditionItem::Expr(e) => {
-                    merge_read_sum(reads, self.walk_expr(*e));
+                    if self.walk_expr(*e, live) {
+                        return true;
+                    }
                 }
-                lang_syntax::syntax::ConditionItem::Let { pattern, value, .. } => {
-                    merge_read_sum(reads, self.walk_expr(*value));
-                    self.walk_pattern(*pattern);
+                lang_syntax::syntax::ConditionItem::Let {
+                    mode,
+                    pattern,
+                    value,
+                    ..
+                } => {
+                    let owning = matches!(mode, Mode::Plain | Mode::New | Mode::Via);
+                    if owning {
+                        if self.walk_expr(*value, live) {
+                            return true;
+                        }
+                        let val_ty = self.analyzer.ty(self.ast.expr(*value).span);
+                        self.mark_refutable_pattern_mismatch_drops(*pattern, val_ty);
+                    } else if self.walk_borrowed_place(*value, live) {
+                        return true;
+                    }
+                    self.walk_pattern(*pattern, owning, live, introduced);
+                }
+            }
+        }
+        false
+    }
+
+    fn mark_container_iter_dup(&mut self, src_ty: &Ty) {
+        match src_ty {
+            Ty::Array(item) => self.mark_dup(&item.ty),
+            Ty::Map(k, v) => {
+                self.mark_dup(k);
+                self.mark_dup(&v.ty);
+            }
+            _ => {
+                if let Some(elem) = src_ty.as_set(&self.analyzer.program.hir) {
+                    self.mark_dup(elem);
                 }
             }
         }
     }
 
-    fn mark_all_outer_unconsumed_drops(
-        &mut self,
-        consumed: &BTreeMap<DefinitionId, usize>,
-        span: Span,
-    ) {
-        let candidates: Vec<DefinitionId> = self.local_generics.keys().copied().collect();
-        for def_id in candidates {
-            if !consumed.contains_key(&def_id)
-                && !self.is_defined_inside(def_id, span)
-                && let Some(ty) = self.analyzer.program.bindings.get(&def_id)
-            {
-                self.mark_drop(ty);
-            }
-        }
+    fn is_defined_inside(&self, def_id: DefinitionId, span: Span) -> bool {
+        let dspan = self.analyzer.program.hir.definition(def_id).name.span;
+        dspan.file == span.file && dspan.start >= span.start && dspan.end <= span.end
     }
 
-    fn walk_expr(&mut self, id: ExprId) -> BTreeMap<DefinitionId, usize> {
+    fn walk_expr(&mut self, id: ExprId, live: &mut BTreeSet<DefinitionId>) -> bool {
         let node = self.ast.expr(id);
-        let mut reads = BTreeMap::new();
         match &node.value {
             Expr::Path(path) => {
                 if let Some(def_id) = self.analyzer.definition(path.span) {
-                    *reads.entry(def_id).or_insert(0) += 1;
+                    self.consume_def(def_id, live);
+                }
+                false
+            }
+            Expr::Unary { op, value } => {
+                if matches!(op.value.as_str(), "ref" | "mut" | "^mut") {
+                    self.walk_borrowed_place(*value, live)
+                } else {
+                    let d = self.walk_expr(*value, live);
+                    if !d && op.value == "?" {
+                        self.mark_unguarded_live_drops(live);
+                    }
+                    d
                 }
             }
-            Expr::Unary { value, .. } | Expr::Cast { value, .. } | Expr::Meta(value) => {
-                reads = self.walk_expr(*value);
-            }
+            Expr::Cast { value, .. } | Expr::Meta(value) => self.walk_expr(*value, live),
             Expr::Binary { op, left, right } => {
                 if op.value == "=" {
                     self.mark_drop(self.analyzer.ty(self.ast.expr(*left).span));
-                    // Only walk subexpressions of the LHS (e.g. index/base), not a direct `var` target write.
                     match &self.ast.expr(*left).value {
                         Expr::Path(_) => {}
                         Expr::Index { base, index, .. } => {
-                            if !matches!(self.ast.expr(*base).value, Expr::Path(_)) {
-                                merge_read_sum(&mut reads, self.walk_expr(*base));
+                            if self.walk_borrowed_place(*base, live) {
+                                return true;
                             }
-                            merge_read_sum(&mut reads, self.walk_expr(*index));
+                            if self.walk_expr(*index, live) {
+                                return true;
+                            }
                         }
                         Expr::Member { base, member, .. } => {
-                            if !matches!(self.ast.expr(*base).value, Expr::Path(_)) {
-                                merge_read_sum(&mut reads, self.walk_expr(*base));
+                            if self.walk_borrowed_place(*base, live) {
+                                return true;
                             }
-                            if let lang_syntax::syntax::Member::Computed(idx) = member {
-                                merge_read_sum(&mut reads, self.walk_expr(*idx));
+                            if let lang_syntax::syntax::Member::Computed(idx) = member
+                                && self.walk_expr(*idx, live)
+                            {
+                                return true;
                             }
                         }
-                        _ => merge_read_sum(&mut reads, self.walk_expr(*left)),
+                        _ => {
+                            if self.walk_expr(*left, live) {
+                                return true;
+                            }
+                        }
                     }
-                    merge_read_sum(&mut reads, self.walk_expr(*right));
+                    self.walk_expr(*right, live)
                 } else if matches!(op.value.as_str(), "??" | "&&" | "||") {
-                    merge_read_sum(&mut reads, self.walk_expr(*left));
-                    let right_reads = self.walk_expr(*right);
-                    let right_span = self.ast.expr(*right).span;
-                    self.mark_outer_drop_if_absent(&right_reads, None, right_span);
-                    merge_read_sum(&mut reads, right_reads);
+                    if self.walk_expr(*left, live) {
+                        return true;
+                    }
+                    let base_live = live.clone();
+                    let mut right_live = base_live.clone();
+                    let right_div = self.walk_expr(*right, &mut right_live);
+                    let mut surviving = vec![base_live.clone()];
+                    if !right_div {
+                        surviving.push(right_live);
+                    }
+                    self.merge_branches(&base_live, &surviving, live)
                 } else {
-                    merge_read_sum(&mut reads, self.walk_expr(*left));
-                    merge_read_sum(&mut reads, self.walk_expr(*right));
+                    if self.walk_expr(*left, live) {
+                        return true;
+                    }
+                    self.walk_expr(*right, live)
                 }
             }
             Expr::Block {
@@ -303,101 +512,248 @@ impl GenericLinearityWalker<'_> {
                         }
                     }
                 }
+                let mut block_local = Vec::new();
+                let mut block_guarded = BTreeSet::new();
+                let mut diverged = false;
                 for (i, &stmt_id) in statements.iter().enumerate() {
                     let is_tail = i + 1 == statements.len();
                     match &self.ast.stmt(stmt_id).value.kind {
                         StmtKind::Binding(binding) => {
+                            let owning =
+                                matches!(binding.storage.mode, Mode::Plain | Mode::New | Mode::Via);
                             if let Some(expr) = binding.value {
-                                merge_read_sum(&mut reads, self.walk_expr(expr));
+                                let v_div = if owning {
+                                    self.walk_expr(expr, live)
+                                } else {
+                                    self.walk_borrowed_place(expr, live)
+                                };
+                                if v_div {
+                                    diverged = true;
+                                    break;
+                                }
                             }
-                            self.walk_pattern(binding.pattern);
                             if let Some(fb) = binding.fallback {
-                                let fb_reads = self.walk_expr(fb);
-                                let fb_span = self.ast.expr(fb).span;
-                                let mut combined = reads.clone();
-                                merge_read_sum(&mut combined, fb_reads.clone());
-                                self.mark_all_outer_unconsumed_drops(&combined, fb_span);
-                                self.mark_outer_drop_if_absent(&fb_reads, None, fb_span);
-                                merge_read_sum(&mut reads, fb_reads);
+                                if owning && let Some(expr) = binding.value {
+                                    let val_ty = self.analyzer.ty(self.ast.expr(expr).span);
+                                    self.mark_refutable_pattern_mismatch_drops(
+                                        binding.pattern,
+                                        val_ty,
+                                    );
+                                }
+                                let mut fb_live = live.clone();
+                                let fb_div = self.walk_expr(fb, &mut fb_live);
+                                if !fb_div {
+                                    let base = live.clone();
+                                    let _ =
+                                        self.merge_branches(&base, &[base.clone(), fb_live], live);
+                                }
                             }
+                            self.walk_pattern(binding.pattern, owning, live, &mut block_local);
                         }
                         StmtKind::Expr(expr) => {
-                            merge_read_sum(&mut reads, self.walk_expr(*expr));
+                            if self.walk_expr(*expr, live) {
+                                diverged = true;
+                                break;
+                            }
                             if !is_tail {
                                 self.mark_drop(self.analyzer.ty(self.ast.expr(*expr).span));
                             }
                         }
-                        StmtKind::Defer { body: expr, .. } => {
-                            merge_read_sum(&mut reads, self.walk_expr(*expr));
+                        StmtKind::Defer { guard, body: expr } => {
+                            if let Some(t_name) = guard
+                                && let Some(t_def) = self.analyzer.definition(t_name.span)
+                            {
+                                if block_guarded.insert(t_def) {
+                                    *self.guarded_counts.entry(t_def).or_insert(0) += 1;
+                                }
+                                let mut defer_live = live.clone();
+                                let _ = self.walk_expr(*expr, &mut defer_live);
+                                // Any binding other than `t_def` consumed by the guarded defer
+                                // would be conditionally consumed depending on disarm.
+                                for &d in live.iter() {
+                                    if d != t_def && !defer_live.contains(&d) {
+                                        self.mark_drop_def(d);
+                                        self.mark_dup_def(d);
+                                    }
+                                }
+                            } else {
+                                let _ = self.walk_expr(*expr, live);
+                            }
                         }
                         StmtKind::With(handlers) => {
                             for h in handlers {
-                                merge_read_sum(&mut reads, self.walk_expr(h.value));
+                                if self.walk_expr(h.value, live) {
+                                    diverged = true;
+                                    break;
+                                }
+                            }
+                            if diverged {
+                                break;
                             }
                         }
                         StmtKind::WithCall { call, binding } => {
-                            merge_read_sum(&mut reads, self.walk_expr(*call));
+                            if self.walk_expr(*call, live) {
+                                diverged = true;
+                                break;
+                            }
                             if let Some(pat) = binding {
-                                self.walk_pattern(*pat);
+                                self.walk_pattern(*pat, true, live, &mut block_local);
                             }
                         }
                         _ => {}
                     }
                 }
+                if diverged {
+                    self.release_guards(&block_guarded);
+                    true
+                } else {
+                    self.finish_scope(live, &block_local, &block_guarded);
+                    false
+                }
             }
             Expr::If {
                 condition, yes, no, ..
             } => {
-                self.walk_condition(condition, &mut reads);
-                let mut branch_reads = self.walk_expr(*yes);
-                let yes_span = self.ast.expr(*yes).span;
-                if let Some(no_expr) = no {
-                    let no_reads = self.walk_expr(*no_expr);
-                    let no_span = self.ast.expr(*no_expr).span;
-                    self.mark_outer_drop_if_absent(&branch_reads, Some(&no_reads), yes_span);
-                    self.mark_outer_drop_if_absent(&no_reads, Some(&branch_reads), no_span);
-                    merge_read_max(&mut branch_reads, no_reads);
-                } else {
-                    self.mark_outer_drop_if_absent(&branch_reads, None, yes_span);
+                let mut cond_local = Vec::new();
+                let mut fail_lives: Vec<BTreeSet<DefinitionId>> = Vec::new();
+                for (idx, item) in condition.items.iter().enumerate() {
+                    if idx > 0 {
+                        // A later condition item may fail after earlier `let` items already bound
+                        // owning values, dropping any unconsumed earlier condition bindings.
+                        for &d in &cond_local {
+                            if live.contains(&d) && !self.is_guarded(d) {
+                                self.mark_drop_def(d);
+                            }
+                        }
+                    }
+                    match item {
+                        lang_syntax::syntax::ConditionItem::Expr(e) => {
+                            if self.walk_expr(*e, live) {
+                                return true;
+                            }
+                            let mut fl = live.clone();
+                            for &d in &cond_local {
+                                fl.remove(&d);
+                            }
+                            fail_lives.push(fl);
+                        }
+                        lang_syntax::syntax::ConditionItem::Let {
+                            mode,
+                            pattern,
+                            value,
+                            ..
+                        } => {
+                            let owning = matches!(mode, Mode::Plain | Mode::New | Mode::Via);
+                            if owning {
+                                if self.walk_expr(*value, live) {
+                                    return true;
+                                }
+                                let val_ty = self.analyzer.ty(self.ast.expr(*value).span);
+                                self.mark_refutable_pattern_mismatch_drops(*pattern, val_ty);
+                            } else if self.walk_borrowed_place(*value, live) {
+                                return true;
+                            }
+                            let mut fl = live.clone();
+                            for &d in &cond_local {
+                                fl.remove(&d);
+                            }
+                            fail_lives.push(fl);
+                            self.walk_pattern(*pattern, owning, live, &mut cond_local);
+                        }
+                    }
                 }
-                merge_read_sum(&mut reads, branch_reads);
+                let mut base_live = fail_lives.first().cloned().unwrap_or_else(|| live.clone());
+                for fl in &fail_lives {
+                    base_live.extend(fl.iter().copied());
+                }
+
+                let mut yes_live = live.clone();
+                let yes_div = self.walk_expr(*yes, &mut yes_live);
+                let mut surviving = Vec::new();
+                if !yes_div {
+                    for &d in &cond_local {
+                        if yes_live.remove(&d) && !self.is_guarded(d) {
+                            self.mark_drop_def(d);
+                        }
+                    }
+                    surviving.push(yes_live);
+                }
+
+                if let Some(no_expr) = no {
+                    for fl in fail_lives {
+                        let mut no_live = fl;
+                        let no_div = self.walk_expr(*no_expr, &mut no_live);
+                        if !no_div {
+                            surviving.push(no_live);
+                        }
+                    }
+                } else {
+                    surviving.extend(fail_lives);
+                }
+
+                self.merge_branches(&base_live, &surviving, live)
             }
             Expr::RecurLoop {
                 inits, body, exit, ..
             } => {
+                let has_iter = inits.iter().any(|init| init.is_iter);
+                let mut loop_local = Vec::new();
                 for init in inits {
-                    merge_read_sum(&mut reads, self.walk_expr(init.value));
+                    if self.walk_expr(init.value, live) {
+                        return true;
+                    }
                     if init.is_iter {
                         let src_ty = self.analyzer.ty(self.ast.expr(init.value).span);
-                        match src_ty {
-                            Ty::Array(item) => self.mark_dup(&item.ty),
-                            Ty::Map(k, v) => {
-                                self.mark_dup(k);
-                                self.mark_dup(&v.ty);
-                            }
-                            _ => {
-                                if let Some(elem) = src_ty.as_set(&self.analyzer.program.hir) {
-                                    self.mark_dup(elem);
-                                }
-                            }
+                        self.mark_container_iter_dup(src_ty);
+                    }
+                }
+                let before_body = live.clone();
+                let mut body_live = before_body.clone();
+                for init in inits {
+                    self.walk_pattern(init.pattern, !init.is_iter, &mut body_live, &mut loop_local);
+                }
+                self.loop_outer_stack.push(before_body.clone());
+                let body_div = self.walk_expr(*body, &mut body_live);
+                self.loop_outer_stack.pop();
+
+                if !body_div {
+                    for &d in &loop_local {
+                        if body_live.remove(&d) && !self.is_guarded(d) {
+                            self.mark_drop_def(d);
                         }
                     }
-                    self.walk_pattern(init.pattern);
-                }
-                let loop_reads = self.walk_expr(*body);
-                for &def_id in loop_reads.keys() {
-                    if !self.is_defined_inside(def_id, node.span)
-                        && self.local_generics.contains_key(&def_id)
-                        && let Some(ty) = self.analyzer.program.bindings.get(&def_id)
-                    {
-                        self.mark_drop(ty);
-                        self.mark_dup(ty);
+                    for &d in &before_body {
+                        if !body_live.contains(&d) {
+                            self.mark_drop_def(d);
+                            self.mark_dup_def(d);
+                        }
                     }
                 }
-                merge_read_sum(&mut reads, loop_reads);
-                if let Some(exit) = exit {
-                    merge_read_sum(&mut reads, self.walk_expr(*exit));
+                if let Some(exit_expr) = exit {
+                    let mut exit_live = before_body.clone();
+                    let exit_div = self.walk_expr(*exit_expr, &mut exit_live);
+                    if !exit_div {
+                        let mut surviving = vec![exit_live];
+                        if !body_div {
+                            surviving.push(body_live);
+                        }
+                        return self.merge_branches(&before_body, &surviving, live);
+                    }
+                    if body_div && !has_iter {
+                        live.clear();
+                        return true;
+                    }
                 }
+                if has_iter {
+                    *live = before_body;
+                    return false;
+                }
+                if body_div {
+                    live.clear();
+                    return true;
+                }
+                *live = body_live;
+                false
             }
             Expr::ArrayComp {
                 pattern,
@@ -405,32 +761,25 @@ impl GenericLinearityWalker<'_> {
                 body,
                 ..
             } => {
-                merge_read_sum(&mut reads, self.walk_expr(*source));
+                if self.walk_expr(*source, live) {
+                    return true;
+                }
                 let src_ty = self.analyzer.ty(self.ast.expr(*source).span);
-                match src_ty {
-                    Ty::Array(item) => self.mark_dup(&item.ty),
-                    Ty::Map(k, v) => {
-                        self.mark_dup(k);
-                        self.mark_dup(&v.ty);
-                    }
-                    _ => {
-                        if let Some(elem) = src_ty.as_set(&self.analyzer.program.hir) {
-                            self.mark_dup(elem);
+                self.mark_container_iter_dup(src_ty);
+                let before_body = live.clone();
+                let mut body_live = before_body.clone();
+                let mut local = Vec::new();
+                self.walk_pattern(*pattern, false, &mut body_live, &mut local);
+                let body_div = self.walk_expr(*body, &mut body_live);
+                if !body_div {
+                    for &d in &before_body {
+                        if !body_live.contains(&d) {
+                            self.mark_drop_def(d);
+                            self.mark_dup_def(d);
                         }
                     }
                 }
-                self.walk_pattern(*pattern);
-                let loop_reads = self.walk_expr(*body);
-                for &def_id in loop_reads.keys() {
-                    if !self.is_defined_inside(def_id, node.span)
-                        && self.local_generics.contains_key(&def_id)
-                        && let Some(ty) = self.analyzer.program.bindings.get(&def_id)
-                    {
-                        self.mark_drop(ty);
-                        self.mark_dup(ty);
-                    }
-                }
-                merge_read_sum(&mut reads, loop_reads);
+                false
             }
             Expr::MapComp {
                 pattern,
@@ -439,35 +788,32 @@ impl GenericLinearityWalker<'_> {
                 value,
                 ..
             } => {
-                merge_read_sum(&mut reads, self.walk_expr(*source));
+                if self.walk_expr(*source, live) {
+                    return true;
+                }
                 let src_ty = self.analyzer.ty(self.ast.expr(*source).span);
-                match src_ty {
-                    Ty::Array(item) => self.mark_dup(&item.ty),
-                    Ty::Map(k, v) => {
-                        self.mark_dup(k);
-                        self.mark_dup(&v.ty);
-                    }
-                    _ => {
-                        if let Some(elem) = src_ty.as_set(&self.analyzer.program.hir) {
-                            self.mark_dup(elem);
+                self.mark_container_iter_dup(src_ty);
+                self.mark_drop(self.analyzer.ty(self.ast.expr(*key).span));
+                self.mark_drop(self.analyzer.ty(self.ast.expr(*value).span));
+                let before_body = live.clone();
+                let mut body_live = before_body.clone();
+                let mut local = Vec::new();
+                self.walk_pattern(*pattern, false, &mut body_live, &mut local);
+                let d1 = self.walk_expr(*key, &mut body_live);
+                let d2 = if d1 {
+                    true
+                } else {
+                    self.walk_expr(*value, &mut body_live)
+                };
+                if !d2 {
+                    for &d in &before_body {
+                        if !body_live.contains(&d) {
+                            self.mark_drop_def(d);
+                            self.mark_dup_def(d);
                         }
                     }
                 }
-                self.mark_drop(self.analyzer.ty(self.ast.expr(*key).span));
-                self.mark_drop(self.analyzer.ty(self.ast.expr(*value).span));
-                self.walk_pattern(*pattern);
-                let mut loop_reads = self.walk_expr(*key);
-                merge_read_sum(&mut loop_reads, self.walk_expr(*value));
-                for &def_id in loop_reads.keys() {
-                    if !self.is_defined_inside(def_id, node.span)
-                        && self.local_generics.contains_key(&def_id)
-                        && let Some(ty) = self.analyzer.program.bindings.get(&def_id)
-                    {
-                        self.mark_drop(ty);
-                        self.mark_dup(ty);
-                    }
-                }
-                merge_read_sum(&mut reads, loop_reads);
+                false
             }
             Expr::MappedRecord {
                 pattern,
@@ -476,20 +822,28 @@ impl GenericLinearityWalker<'_> {
                 value,
                 ..
             } => {
-                merge_read_sum(&mut reads, self.walk_expr(*iterable));
-                self.walk_pattern(*pattern);
-                let mut loop_reads = self.walk_expr(*key);
-                merge_read_sum(&mut loop_reads, self.walk_expr(*value));
-                for &def_id in loop_reads.keys() {
-                    if !self.is_defined_inside(def_id, node.span)
-                        && self.local_generics.contains_key(&def_id)
-                        && let Some(ty) = self.analyzer.program.bindings.get(&def_id)
-                    {
-                        self.mark_drop(ty);
-                        self.mark_dup(ty);
+                if self.walk_expr(*iterable, live) {
+                    return true;
+                }
+                let before_body = live.clone();
+                let mut body_live = before_body.clone();
+                let mut local = Vec::new();
+                self.walk_pattern(*pattern, false, &mut body_live, &mut local);
+                let d1 = self.walk_expr(*key, &mut body_live);
+                let d2 = if d1 {
+                    true
+                } else {
+                    self.walk_expr(*value, &mut body_live)
+                };
+                if !d2 {
+                    for &d in &before_body {
+                        if !body_live.contains(&d) {
+                            self.mark_drop_def(d);
+                            self.mark_dup_def(d);
+                        }
                     }
                 }
-                merge_read_sum(&mut reads, loop_reads);
+                false
             }
             Expr::MappedTuple {
                 pattern,
@@ -497,158 +851,248 @@ impl GenericLinearityWalker<'_> {
                 value,
                 ..
             } => {
-                merge_read_sum(&mut reads, self.walk_expr(*iterable));
-                self.walk_pattern(*pattern);
-                let loop_reads = self.walk_expr(*value);
-                for &def_id in loop_reads.keys() {
-                    if !self.is_defined_inside(def_id, node.span)
-                        && self.local_generics.contains_key(&def_id)
-                        && let Some(ty) = self.analyzer.program.bindings.get(&def_id)
-                    {
-                        self.mark_drop(ty);
-                        self.mark_dup(ty);
+                if self.walk_expr(*iterable, live) {
+                    return true;
+                }
+                let before_body = live.clone();
+                let mut body_live = before_body.clone();
+                let mut local = Vec::new();
+                self.walk_pattern(*pattern, false, &mut body_live, &mut local);
+                let body_div = self.walk_expr(*value, &mut body_live);
+                if !body_div {
+                    for &d in &before_body {
+                        if !body_live.contains(&d) {
+                            self.mark_drop_def(d);
+                            self.mark_dup_def(d);
+                        }
                     }
                 }
-                merge_read_sum(&mut reads, loop_reads);
+                false
             }
             Expr::RecurJump { args } => {
                 for arg in args {
-                    merge_read_sum(&mut reads, self.walk_expr(arg.value));
+                    if self.walk_expr(arg.value, live) {
+                        return true;
+                    }
                 }
+                if let Some(outer) = self.loop_outer_stack.last().cloned() {
+                    for &d in live.iter() {
+                        if !outer.contains(&d) && !self.is_guarded(d) {
+                            self.mark_drop_def(d);
+                        }
+                    }
+                    for &d in &outer {
+                        if !live.contains(&d) {
+                            self.mark_drop_def(d);
+                            self.mark_dup_def(d);
+                        }
+                    }
+                } else {
+                    self.mark_unguarded_live_drops(live);
+                }
+                live.clear();
+                true
             }
-            Expr::Match { value, arms, .. } => {
-                merge_read_sum(&mut reads, self.walk_expr(*value));
-                let mut per_arm: Vec<(BTreeMap<DefinitionId, usize>, Span)> = Vec::new();
+            Expr::Match {
+                mode, value, arms, ..
+            } => {
+                let owning = matches!(mode, Mode::Plain | Mode::Via | Mode::New);
+                if owning {
+                    if self.walk_expr(*value, live) {
+                        return true;
+                    }
+                } else if self.walk_borrowed_place(*value, live) {
+                    return true;
+                }
+                let base_live = live.clone();
+                let mut surviving = Vec::new();
                 for arm in arms {
                     arm.for_each_case(&mut |pat, guard, body| {
-                        self.walk_pattern(pat);
-                        let mut one = BTreeMap::new();
+                        let mut arm_live = base_live.clone();
+                        let mut arm_local = Vec::new();
+                        self.walk_pattern(pat, owning, &mut arm_live, &mut arm_local);
                         if let Some(g) = guard {
-                            self.walk_condition(g, &mut one);
+                            let before_guard = arm_live.clone();
+                            let g_div = self.walk_condition(g, &mut arm_live, &mut arm_local);
+                            for &d in &base_live {
+                                if before_guard.contains(&d) && !arm_live.contains(&d) {
+                                    self.mark_drop_def(d);
+                                    self.mark_dup_def(d);
+                                }
+                            }
+                            if g_div {
+                                return;
+                            }
                         }
-                        merge_read_sum(&mut one, self.walk_expr(body));
-                        per_arm.push((one, self.ast.expr(body).span));
+                        let arm_div = self.walk_expr(body, &mut arm_live);
+                        if !arm_div {
+                            for &d in &arm_local {
+                                if arm_live.remove(&d) && !self.is_guarded(d) {
+                                    self.mark_drop_def(d);
+                                }
+                            }
+                            surviving.push(arm_live);
+                        }
                     });
                 }
-                let mut arm_reads = BTreeMap::new();
-                for (i, (ri, _)) in per_arm.iter().enumerate() {
-                    for (j, (rj, span_j)) in per_arm.iter().enumerate() {
-                        if i != j {
-                            self.mark_outer_drop_if_absent(rj, Some(ri), *span_j);
-                        }
-                    }
-                }
-                for (one, _) in per_arm {
-                    merge_read_max(&mut arm_reads, one);
-                }
-                merge_read_sum(&mut reads, arm_reads);
+                self.merge_branches(&base_live, &surviving, live)
             }
             Expr::GuardMatch { arms, .. } => {
-                let mut per_arm: Vec<(BTreeMap<DefinitionId, usize>, Span)> = Vec::new();
+                let base_live = live.clone();
+                let mut surviving = Vec::new();
                 for arm in arms {
-                    let mut one = BTreeMap::new();
-                    let arm_span = match arm {
+                    let mut arm_live = base_live.clone();
+                    let mut arm_local = Vec::new();
+                    let arm_div = match arm {
                         lang_syntax::syntax::GuardArm::Wildcard(body) => {
-                            merge_read_sum(&mut one, self.walk_expr(*body));
-                            self.ast.expr(*body).span
+                            self.walk_expr(*body, &mut arm_live)
                         }
                         lang_syntax::syntax::GuardArm::Cond { condition, body } => {
-                            self.walk_condition(condition, &mut one);
-                            merge_read_sum(&mut one, self.walk_expr(*body));
-                            self.ast.expr(*body).span
+                            if self.walk_condition(condition, &mut arm_live, &mut arm_local) {
+                                true
+                            } else {
+                                self.walk_expr(*body, &mut arm_live)
+                            }
                         }
                     };
-                    per_arm.push((one, arm_span));
-                }
-                let mut arm_reads = BTreeMap::new();
-                for (i, (ri, _)) in per_arm.iter().enumerate() {
-                    for (j, (rj, span_j)) in per_arm.iter().enumerate() {
-                        if i != j {
-                            self.mark_outer_drop_if_absent(rj, Some(ri), *span_j);
+                    if !arm_div {
+                        for &d in &arm_local {
+                            if arm_live.remove(&d) && !self.is_guarded(d) {
+                                self.mark_drop_def(d);
+                            }
                         }
+                        surviving.push(arm_live);
                     }
                 }
-                for (one, _) in per_arm {
-                    merge_read_max(&mut arm_reads, one);
-                }
-                merge_read_sum(&mut reads, arm_reads);
+                self.merge_branches(&base_live, &surviving, live)
             }
             Expr::Member { base, member, .. } => {
                 self.mark_dup(self.analyzer.ty(node.span));
                 self.mark_drop(self.analyzer.ty(self.ast.expr(*base).span));
-                merge_read_sum(&mut reads, self.walk_expr(*base));
-                if let lang_syntax::syntax::Member::Computed(idx) = member {
-                    merge_read_sum(&mut reads, self.walk_expr(*idx));
+                if self.walk_expr(*base, live) {
+                    return true;
                 }
+                if let lang_syntax::syntax::Member::Computed(idx) = member {
+                    return self.walk_expr(*idx, live);
+                }
+                false
             }
             Expr::Raw { base, .. } => {
                 self.mark_dup(self.analyzer.ty(node.span));
                 self.mark_drop(self.analyzer.ty(self.ast.expr(*base).span));
-                merge_read_sum(&mut reads, self.walk_expr(*base));
+                self.walk_expr(*base, live)
             }
             Expr::Derive {
                 base, draft, body, ..
             } => {
-                merge_read_sum(&mut reads, self.walk_expr(*base));
-                if let Some(id) = self.analyzer.definition(draft.span) {
-                    self.record_local_binding(id);
+                if self.walk_expr(*base, live) {
+                    return true;
                 }
-                merge_read_sum(&mut reads, self.walk_expr(*body));
+                let mut local = Vec::new();
+                if let Some(id) = self.analyzer.definition(draft.span) {
+                    self.record_binding(id, &Storage::default(), true, live, &mut local);
+                }
+                let d = self.walk_expr(*body, live);
+                if !d {
+                    for &def_id in &local {
+                        if live.remove(&def_id) && !self.is_guarded(def_id) {
+                            self.mark_drop_def(def_id);
+                        }
+                    }
+                }
+                d
             }
             Expr::DynamicMember { member, args, .. } => {
-                merge_read_sum(&mut reads, self.walk_expr(*member));
-                for arg in args.iter().flatten() {
-                    merge_read_sum(&mut reads, self.walk_expr(arg.value));
+                if self.walk_expr(*member, live) {
+                    return true;
                 }
+                for arg in args.iter().flatten() {
+                    let arg_div = if matches!(arg.mode, Mode::Ref | Mode::Mut | Mode::Shared) {
+                        self.walk_borrowed_place(arg.value, live)
+                    } else {
+                        self.walk_expr(arg.value, live)
+                    };
+                    if arg_div {
+                        return true;
+                    }
+                }
+                false
             }
             Expr::Range { start, end, .. } => {
-                if let Some(s) = start {
-                    merge_read_sum(&mut reads, self.walk_expr(*s));
+                if let Some(s) = start
+                    && self.walk_expr(*s, live)
+                {
+                    return true;
                 }
                 if let Some(e) = end {
-                    merge_read_sum(&mut reads, self.walk_expr(*e));
+                    return self.walk_expr(*e, live);
                 }
+                false
             }
             Expr::Interpolated(parts) => {
                 for part in parts {
-                    if let lang_syntax::syntax::StringPart::Interpolation(e) = part {
-                        merge_read_sum(&mut reads, self.walk_expr(*e));
+                    if let lang_syntax::syntax::StringPart::Interpolation(e) = part
+                        && self.walk_expr(*e, live)
+                    {
+                        return true;
                     }
                 }
+                false
             }
             Expr::Index { base, index, .. } => {
                 match self.analyzer.ty(self.ast.expr(*base).span) {
                     Ty::Array(item) | Ty::Map(_, item) => self.mark_dup(&item.ty),
                     _ => self.mark_dup(self.analyzer.ty(node.span)),
                 }
-                // Indexing observes `base` without consuming or duplicating a direct binding.
-                if !matches!(self.ast.expr(*base).value, Expr::Path(_)) {
-                    merge_read_sum(&mut reads, self.walk_expr(*base));
+                if self.walk_borrowed_place(*base, live) {
+                    return true;
                 }
-                merge_read_sum(&mut reads, self.walk_expr(*index));
+                self.walk_expr(*index, live)
             }
             Expr::Tuple(items) | Expr::Array(items) => {
                 for &item in items {
-                    merge_read_sum(&mut reads, self.walk_expr(item));
-                }
-            }
-            Expr::Record { fields, spread, .. } => {
-                for f in fields {
-                    if let Some(expr) = f.value {
-                        merge_read_sum(&mut reads, self.walk_expr(expr));
-                    } else if let Some(def_id) = self.analyzer.definition(f.name.span) {
-                        *reads.entry(def_id).or_insert(0) += 1;
+                    if self.walk_expr(item, live) {
+                        return true;
                     }
                 }
+                false
+            }
+            Expr::Record { fields, spread, .. } => {
                 if let Some(spread_id) = spread {
-                    merge_read_sum(&mut reads, self.walk_expr(*spread_id));
+                    if let Ty::Record(rfields, _) =
+                        self.analyzer.ty(self.ast.expr(*spread_id).span).base_ty()
+                    {
+                        for f in fields {
+                            if let Some(rf) = rfields.get(&f.name.value) {
+                                self.mark_drop(&rf.ty);
+                            }
+                        }
+                    }
+                    if self.walk_expr(*spread_id, live) {
+                        return true;
+                    }
                 }
+                for f in fields {
+                    if let Some(expr) = f.value {
+                        if self.walk_expr(expr, live) {
+                            return true;
+                        }
+                    } else if let Some(def_id) = self.analyzer.definition(f.name.span) {
+                        self.consume_def(def_id, live);
+                    }
+                }
+                false
             }
             Expr::Map(entries) => {
                 for &(k, v) in entries {
-                    merge_read_sum(&mut reads, self.walk_expr(k));
-                    merge_read_sum(&mut reads, self.walk_expr(v));
+                    if self.walk_expr(k, live) {
+                        return true;
+                    }
+                    if self.walk_expr(v, live) {
+                        return true;
+                    }
                 }
+                false
             }
             Expr::Call { callee, args } => {
                 if let Some(callee_def) = self.analyzer.definition(self.ast.expr(*callee).span)
@@ -662,45 +1106,100 @@ impl GenericLinearityWalker<'_> {
                 {
                     self.mark_drop(&member.ty);
                 }
-                merge_read_sum(&mut reads, self.walk_expr(*callee));
-                for arg in args {
-                    merge_read_sum(&mut reads, self.walk_expr(arg.value));
+                if self.walk_expr(*callee, live) {
+                    return true;
                 }
+                for arg in args {
+                    let arg_div = if matches!(arg.mode, Mode::Ref | Mode::Mut | Mode::Shared) {
+                        self.walk_borrowed_place(arg.value, live)
+                    } else {
+                        self.walk_expr(arg.value, live)
+                    };
+                    if arg_div {
+                        return true;
+                    }
+                }
+                false
             }
             Expr::Wrap { args, .. } => {
                 for arg in args {
-                    merge_read_sum(&mut reads, self.walk_expr(arg.value));
+                    let arg_div = if matches!(arg.mode, Mode::Ref | Mode::Mut | Mode::Shared) {
+                        self.walk_borrowed_place(arg.value, live)
+                    } else {
+                        self.walk_expr(arg.value, live)
+                    };
+                    if arg_div {
+                        return true;
+                    }
                 }
+                false
             }
-            Expr::Pipeline { value, target, .. } => {
-                merge_read_sum(&mut reads, self.walk_expr(*value));
-                merge_read_sum(&mut reads, self.walk_expr(*target));
+            Expr::Pipeline {
+                value,
+                mode,
+                target,
+                propagate,
+                ..
+            } => {
+                let v_div = if matches!(mode, Mode::Ref | Mode::Mut | Mode::Shared) {
+                    self.walk_borrowed_place(*value, live)
+                } else {
+                    self.walk_expr(*value, live)
+                };
+                if v_div {
+                    return true;
+                }
+                if self.walk_expr(*target, live) {
+                    return true;
+                }
+                if *propagate {
+                    self.mark_unguarded_live_drops(live);
+                }
+                false
             }
             Expr::Transfer { value, .. } => {
-                if let Some(expr) = value {
-                    merge_read_sum(&mut reads, self.walk_expr(*expr));
+                if let Some(expr) = value
+                    && self.walk_expr(*expr, live)
+                {
+                    return true;
                 }
-                self.mark_all_outer_unconsumed_drops(&reads, node.span);
+                self.mark_unguarded_live_drops(live);
+                live.clear();
+                true
             }
             Expr::TailJump { args, .. } => {
                 for arg in args {
-                    merge_read_sum(&mut reads, self.walk_expr(arg.value));
+                    let arg_div = if matches!(arg.mode, Mode::Ref | Mode::Mut | Mode::Shared) {
+                        self.walk_borrowed_place(arg.value, live)
+                    } else {
+                        self.walk_expr(arg.value, live)
+                    };
+                    if arg_div {
+                        return true;
+                    }
                 }
-                self.mark_all_outer_unconsumed_drops(&reads, node.span);
+                self.mark_unguarded_live_drops(live);
+                live.clear();
+                true
             }
             Expr::In { value, target, .. } => {
-                merge_read_sum(&mut reads, self.walk_expr(*value));
+                if self.walk_expr(*value, live) {
+                    return true;
+                }
                 match target {
                     lang_syntax::syntax::InTarget::Expr(target_expr) => {
-                        merge_read_sum(&mut reads, self.walk_expr(*target_expr));
+                        self.walk_expr(*target_expr, live)
                     }
                     lang_syntax::syntax::InTarget::Range { start, end, .. } => {
-                        if let Some(lo) = start {
-                            merge_read_sum(&mut reads, self.walk_expr(*lo));
+                        if let Some(lo) = start
+                            && self.walk_expr(*lo, live)
+                        {
+                            return true;
                         }
                         if let Some(hi) = end {
-                            merge_read_sum(&mut reads, self.walk_expr(*hi));
+                            return self.walk_expr(*hi, live);
                         }
+                        false
                     }
                 }
             }
@@ -717,22 +1216,9 @@ impl GenericLinearityWalker<'_> {
                         self.mark_drop(ty);
                     }
                 }
+                false
             }
-            _ => {}
+            _ => false,
         }
-        reads
-    }
-}
-
-fn merge_read_sum(dst: &mut BTreeMap<DefinitionId, usize>, src: BTreeMap<DefinitionId, usize>) {
-    for (k, v) in src {
-        *dst.entry(k).or_insert(0) += v;
-    }
-}
-
-fn merge_read_max(dst: &mut BTreeMap<DefinitionId, usize>, src: BTreeMap<DefinitionId, usize>) {
-    for (k, v) in src {
-        let entry = dst.entry(k).or_insert(0);
-        *entry = (*entry).max(v);
     }
 }

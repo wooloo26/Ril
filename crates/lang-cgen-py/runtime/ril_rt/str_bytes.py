@@ -4,7 +4,16 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from .values import _NONE, _RilArr, _RilBytes, _RilStr, _some, _text, _unwrap_draft
+from .values import (
+    _NONE,
+    _RilArr,
+    _RilBytes,
+    _RilSliceView,
+    _RilStr,
+    _some,
+    _text,
+    _unwrap_draft,
+)
 from .vm import _copy_bytes_to_sys_dst, _register_ops
 
 if TYPE_CHECKING:
@@ -118,13 +127,39 @@ def _op_str_at(rt: _RilRuntime, s: Any, idx: int) -> int:
     return 0
 
 
-def _op_bytes_from_array(rt: _RilRuntime, arr: Any) -> Any:
+def _extract_bytes(arr: Any) -> bytes | None:
+    raw = _unwrap_draft(arr)
+    if type(raw) is _RilSliceView:
+        if raw.kind == "bytes":
+            return bytes(raw.target.v[raw.off : raw.off + raw.length])
+        out = bytearray()
+        for i in range(raw.length):
+            b = raw.get_elem(raw.off + i)
+            if type(b) is not int or b < 0 or b > 255:
+                return None
+            out.append(b)
+        return bytes(out)
     out = bytearray()
-    for b in _unwrap_draft(arr).items:
+    for b in raw.items:
         if type(b) is not int or b < 0 or b > 255:
-            return _NONE
+            return None
         out.append(b)
-    return _some(_RilBytes(bytes(out)))
+    return bytes(out)
+
+
+def _op_bytes_from_array(rt: _RilRuntime, arr: Any) -> Any:
+    raw = _extract_bytes(arr)
+    if raw is None:
+        return _NONE
+    return _some(_RilBytes(raw))
+
+
+def _op_bytes_from_u8(rt: _RilRuntime, arr: Any) -> _RilBytes:
+    raw = _extract_bytes(arr)
+    if raw is None:
+        rt.raise_panic("Bytes::from_u8 requires U8 values")
+        return _RilBytes(b"")
+    return _RilBytes(raw)
 
 
 def _op_bytes_concat_all(rt: _RilRuntime, arr: Any) -> _RilBytes:
@@ -180,6 +215,7 @@ _register_ops(
     str_from_scalars=_op_str_from_scalars,
     str_at=_op_str_at,
     bytes_from_array=_op_bytes_from_array,
+    bytes_from_u8=_op_bytes_from_u8,
     bytes_concat_all=_op_bytes_concat_all,
     bytes_slice_utf8=_op_bytes_slice_utf8,
     bytes_to_hex=_op_bytes_to_hex,

@@ -223,12 +223,8 @@ pub with fn sleep_host() @io @with(Sleep) -> () {
 -- Bridges `Time::Timer` to the host monotonic clock and timer suspension.
 meta[Platform::Targets::(Platform::OS_HOST_TARGETS)]
 pub with fn host() @io @with(Timer) -> () {
-    with Clock::now_ms = \-> now_ms_raw()
-    with Clock::now_ns = \-> now_ns_raw()
-    with @ctl Sleep::sleep_ms = \ms, k -> {
-        sleep_ms_raw(ms)
-        Ctl::resume(k)
-    }
+    with clock_host()
+    with sleep_host()
 }
 
 -- Installs a deterministic monotonic clock advancing by `step_ns` per query.

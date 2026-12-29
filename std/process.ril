@@ -1,8 +1,9 @@
 -- Capability-based subprocess execution, streaming linear child handles, and cooperative OS signals.
 
 use std/array
-use std/core::(Err, I32, None, Ok, Some, Sync, U62, U62_MAX, len)
+use std/core::(Err, I32, None, Ok, Some, Sync, U62, U62_MAX)
 use std/ctl
+use std/int
 use std/platform
 use std/result
 use std/string
@@ -326,22 +327,7 @@ pub fn signal_sim<T, @E>(
     let sorted: [](U62, SignalKind) = {
         let mut arr: [](U62, SignalKind) = []
         Array::extend(mut arr, script)
-        let n = len(ref arr)
-        recur in(1..n) as i {
-            let cur = arr[i]
-            let (cur_t, _) = cur
-            recur i as j {
-                if j > 0 {
-                    let prev = arr[j - 1]
-                    let (prev_t, _) = prev
-                    if prev_t > cur_t {
-                        arr[j] = prev
-                        arr[j - 1] = cur
-                        recur(j - 1)
-                    }
-                }
-            }
-        }
+        Array::sort_by(mut arr, \a, b -> Int::compare(a.0, b.0))
         arr
     }
     let zero_counts = SigCounts.{

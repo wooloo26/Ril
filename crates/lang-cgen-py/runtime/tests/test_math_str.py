@@ -23,6 +23,7 @@ from ril_rt.str_bytes import (
     _op_bytes_concat_all,
     _op_bytes_from_array,
     _op_bytes_from_hex,
+    _op_bytes_from_u8,
     _op_bytes_slice_utf8,
     _op_bytes_to_hex,
     _op_concat,
@@ -84,6 +85,12 @@ def test_unicode_strings_and_bytes() -> None:
     assert _decode_utf8(_mk_bytes(b"\xff\xfe")) is _NONE
     assert _op_bytes_from_array(rt, _mk_arr([65, 66])).payloads[0].v == b"AB"
     assert _op_bytes_from_array(rt, _mk_arr([256])) is _NONE
+    assert _op_bytes_from_u8(rt, _mk_arr([72, 105])).v == b"Hi"
+    from ril_rt.collections import _op_slice_view_from_bytes
+
+    bview = _op_slice_view_from_bytes(rt, _mk_bytes(b"XYZ"))
+    assert _op_bytes_from_u8(rt, bview).v == b"XYZ"
+    assert _op_bytes_from_array(rt, bview).payloads[0].v == b"XYZ"
     joined = _op_bytes_concat_all(rt, _mk_arr([_mk_bytes(b"Hi"), _mk_bytes(b"!")]))
     assert _op_bytes_to_hex(rt, joined).v == "486921"
     assert _op_bytes_from_hex(rt, _mk_str("4869")).payloads[0].v == b"Hi"

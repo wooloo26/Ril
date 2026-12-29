@@ -36,6 +36,11 @@ describe("@ril/runtime text, math & collection ops", () => {
     assert.equal($ops.isTagId(rt, valid, 1n), true);
     const invalid = $ops.bytesFromArray(rt, $mkArr([256n]));
     assert.equal($ops.isTagId(rt, invalid, 0n), true);
+    const fromU8 = $ops.bytesFromU8(rt, $mkArr([72n, 105n]));
+    assert.deepEqual(Array.from(fromU8.b), [72, 105]);
+    const view = $ops.sliceViewFromBytes(rt, $mkBytes(new Uint8Array([65, 66, 67])));
+    assert.deepEqual(Array.from($ops.bytesFromU8(rt, view).b), [65, 66, 67]);
+    assert.equal($ops.isTagId(rt, $ops.bytesFromArray(rt, view), 1n), true);
     assert.equal($ops.bytesToHex(rt, $mkBytes(new Uint8Array([0x48, 0x69]))).s, "4869");
     assert.deepEqual(
       Array.from((($ops.bytesFromHex(rt, $mkStr("4869")) as RilSum).f[0] as RilBytes).b),

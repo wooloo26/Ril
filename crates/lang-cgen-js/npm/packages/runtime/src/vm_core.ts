@@ -1198,6 +1198,7 @@ export interface RilRuntimeOps {
   strFromScalars(rt: RilRuntime, arr: RilValue): RilSum;
   strAt(rt: RilRuntime, s: RilValue, i: RilValue): bigint;
   bytesFromArray(rt: RilRuntime, arr: RilValue): RilSum;
+  bytesFromU8(rt: RilRuntime, arr: RilValue): RilBytes;
   bytesConcatAll(rt: RilRuntime, arr: RilValue): RilBytes;
   bytesSliceUtf8(rt: RilRuntime, data: RilValue, lo: RilValue, hi: RilValue): RilStr;
   bytesToHex(rt: RilRuntime, data: RilValue): RilStr;

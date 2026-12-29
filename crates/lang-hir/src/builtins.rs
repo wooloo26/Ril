@@ -969,6 +969,14 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Bytes",
+            "from_u8",
+            Both,
+            Some(Op::BytesFromU8),
+            Some(BytesFromU8),
+            GC,
+        ),
+        prim(
+            "Bytes",
             "concat_all",
             Both,
             Some(Op::BytesConcatAll),
@@ -2646,6 +2654,7 @@ mod tests {
             | Intrinsic::StringScalars
             | Intrinsic::StringFromScalars
             | Intrinsic::BytesFromArray
+            | Intrinsic::BytesFromU8
             | Intrinsic::BytesConcatAll
             | Intrinsic::BytesToHex
             | Intrinsic::BytesFromHex
