@@ -535,7 +535,7 @@ impl<'a> TirLowerer<'a> {
                 helpers,
             } => TirExpr::Block {
                 stmts: self.lower_stmt_list(file, statements, Some(span)),
-                has_helpers: !helpers.is_empty(),
+                helper_spans: helpers.iter().map(|&h| ast.stmt(h).span).collect(),
             },
             Expr::Closure { params, body, .. } => TirExpr::Closure {
                 params: self.lower_params(file, params),
@@ -588,7 +588,7 @@ impl<'a> TirLowerer<'a> {
                                 kind: TirStmt::Expr(inner),
                                 span,
                             })],
-                            has_helpers: false,
+                            helper_spans: Vec::new(),
                         }
                     }
                     "?" => TirExpr::Unary {

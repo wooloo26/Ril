@@ -1,17 +1,21 @@
 //! Flow-sensitive closure defunctionalization and unified `pending_sret_bytes` upgrade pass.
 //!
-//! For closures created inside `@no(gc)` / `--no gc` / `--target c` functions whose
-//! reaching closure-site sets at every call site are finite, closed, and non-cyclic:
-//! 1. Each creation site `RuntimeOp::Closure(FunctionAddress(target), arity, env)` is lowered
-//!    into a flat stack tagged union `StackCompositeInit { kind: Tag, len: 1, aux: tag_id, ptr_mask }`
+//! For closures (and read-only flat records holding closures) created inside `@no(gc)` /
+//! `--no gc` / `--target c` functions whose reaching closure-site sets at every call site
+//! are finite, closed, and non-cyclic:
+//! 1. Zero-capture creation sites (`env == Handle(0)`) are lowered into immediate unit tags
+//!    `Instruction::Handle((tag_id << 3) | 4)` occupying 0 stack bytes (matching `layout.rs`'s
+//!    `ImmediateScalar` classification of `&no(up)` callables).
+//! 2. Capturing creation sites `RuntimeOp::Closure(FunctionAddress(target), arity, env)` are
+//!    lowered into a flat stack tagged union `StackCompositeInit { kind: Tag, len: 1, aux: tag_id, ptr_mask: 1 }`
 //!    with slot `0` holding `env` (so `lrt_sret_copy` deep-copies both tag and flat env tuple).
-//! 2. Each indirect invocation (`ClosureAddress` + `ClosureEnvironment` + `Target::Indirect`) is
-//!    lowered into `Load(cls, 0)` + direct `Target::FunctionWithEnv` (for 1-site) or a static
-//!    `IsTagId` dispatch chain (for multi-site factories such as `pick(flag)`), eliminating both
-//!    heap `lrt_closure` allocation and `Target::Indirect`.
-//! 3. Functions returning defunctionalized closures (and `@no(gc)` closures returning flat
-//!    composites via `pending_sret_bytes`) are upgraded uniformly with a hidden `sret` buffer
-//!    parameter and caller-side `StackSretBuf`.
+//! 3. Each indirect invocation (`ClosureAddress` + `ClosureEnvironment` + `Target::Indirect`) is
+//!    lowered into direct `Target::FunctionWithEnv` (for 1-site) or a static `IsTagId` dispatch
+//!    chain (for multi-site factories such as `pick(flag)`), loading slot `0` only on capturing
+//!    arms and passing `Handle(0)` on zero-capture arms.
+//! 4. Functions returning defunctionalized closures, read-only closure records, or `@no(gc)`
+//!    closures/`where fn`s returning flat composites via `pending_sret_bytes` are upgraded
+//!    uniformly with an exact-sized hidden `sret` buffer parameter and caller-side `StackSretBuf`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
@@ -30,12 +34,20 @@ struct ClosureSite {
     arity: usize,
     env_reg: Register,
     env_is_ptr: bool,
-    site_bytes: u32,
+}
+
+#[derive(Clone, Debug)]
+struct RecordSite {
+    creator_fn: FunctionId,
+    dst_reg: Register,
+    len: usize,
+    ptr_mask: u64,
 }
 
 #[derive(Clone, Default)]
 struct RegFlow {
     sites: BTreeSet<usize>,
+    rec_sites: BTreeSet<usize>,
     unknown: bool,
 }
 
@@ -51,10 +63,15 @@ impl RegFlow {
                 changed = true;
             }
         }
+        for &r in &other.rec_sites {
+            if self.rec_sites.insert(r) {
+                changed = true;
+            }
+        }
         changed
     }
 
-    fn is_closed_known(&self) -> bool {
+    fn is_closed_known_closures(&self) -> bool {
         !self.unknown && !self.sites.is_empty()
     }
 }
@@ -166,13 +183,13 @@ const fn round_up_8(n: u32) -> u32 {
     (n + 7) & !7
 }
 
-fn collect_sites(program: &Program) -> Vec<ClosureSite> {
+fn collect_sites(program: &Program) -> (Vec<ClosureSite>, Vec<RecordSite>) {
     let mut sites = Vec::new();
+    let mut rec_sites = Vec::new();
     for (fidx, func) in program.functions.iter().enumerate() {
         let mut fn_addrs: HashMap<Register, FunctionId> = HashMap::new();
         let mut raw_u64: HashMap<Register, u64> = HashMap::new();
         let mut unit_regs: BTreeSet<Register> = BTreeSet::new();
-        let mut stack_tuple_info: HashMap<Register, (usize, u64)> = HashMap::new();
 
         for block in &func.blocks {
             for (reg, inst) in &block.instructions {
@@ -187,12 +204,17 @@ fn collect_sites(program: &Program) -> Vec<ClosureSite> {
                         unit_regs.insert(*reg);
                     }
                     Instruction::StackCompositeInit {
-                        kind: StackCompositeKind::Tuple,
+                        kind: StackCompositeKind::Record,
                         len,
                         ptr_mask,
                         ..
-                    } => {
-                        stack_tuple_info.insert(*reg, (*len, *ptr_mask));
+                    } if *len <= 64 => {
+                        rec_sites.push(RecordSite {
+                            creator_fn: FunctionId(fidx),
+                            dst_reg: *reg,
+                            len: *len,
+                            ptr_mask: *ptr_mask,
+                        });
                     }
                     _ => {}
                 }
@@ -211,15 +233,6 @@ fn collect_sites(program: &Program) -> Vec<ClosureSite> {
                     && let Ok(arity) = usize::try_from(arity_u64)
                 {
                     let env_is_ptr = !unit_regs.contains(env_reg);
-                    let env_bytes = if !env_is_ptr {
-                        0u32
-                    } else if let Some(&(len, ptr_mask)) = stack_tuple_info.get(env_reg) {
-                        let base = (32 + len.saturating_mul(8)) as u32;
-                        if ptr_mask == 0 { base } else { base + 512 }
-                    } else {
-                        512
-                    };
-                    let site_bytes = round_up_8(32 + env_bytes);
                     sites.push(ClosureSite {
                         creator_fn: FunctionId(fidx),
                         block: BlockId(bidx),
@@ -229,19 +242,19 @@ fn collect_sites(program: &Program) -> Vec<ClosureSite> {
                         arity,
                         env_reg: *env_reg,
                         env_is_ptr,
-                        site_bytes,
                     });
                 }
             }
         }
     }
-    sites
+    (sites, rec_sites)
 }
 
 struct IndirectSite {
     addr_block: BlockId,
     addr_normal: BlockId,
     env_block: BlockId,
+    env_normal: BlockId,
     call_block: BlockId,
     cls_reg: Register,
     env_reg: Register,
@@ -255,7 +268,7 @@ struct StandaloneAddrSite {
 
 fn find_indirect_sites(func: &Function) -> (Vec<IndirectSite>, Vec<StandaloneAddrSite>) {
     let mut addr_defs: HashMap<Register, (BlockId, Register, BlockId)> = HashMap::new();
-    let mut env_defs: HashMap<Register, (BlockId, Register)> = HashMap::new();
+    let mut env_defs: HashMap<Register, (BlockId, Register, BlockId)> = HashMap::new();
     for (bidx, block) in func.blocks.iter().enumerate() {
         let Some(Terminator::Invoke {
             target: Target::Runtime(op),
@@ -279,7 +292,7 @@ fn find_indirect_sites(func: &Function) -> (Vec<IndirectSite>, Vec<StandaloneAdd
                 addr_defs.insert(res_reg, (BlockId(bidx), *cls_reg, *normal));
             }
             (RuntimeOp::ClosureEnvironment, [cls_reg]) => {
-                env_defs.insert(res_reg, (BlockId(bidx), *cls_reg));
+                env_defs.insert(res_reg, (BlockId(bidx), *cls_reg, *normal));
             }
             _ => {}
         }
@@ -299,7 +312,7 @@ fn find_indirect_sites(func: &Function) -> (Vec<IndirectSite>, Vec<StandaloneAdd
         else {
             continue;
         };
-        if let (Some(&(addr_block, cls_a, addr_normal)), Some(&(env_block, cls_e))) =
+        if let (Some(&(addr_block, cls_a, addr_normal)), Some(&(env_block, cls_e, env_normal))) =
             (addr_defs.get(address), env_defs.get(environment))
             && cls_a == cls_e
         {
@@ -308,6 +321,7 @@ fn find_indirect_sites(func: &Function) -> (Vec<IndirectSite>, Vec<StandaloneAdd
                 addr_block,
                 addr_normal,
                 env_block,
+                env_normal,
                 call_block: BlockId(bidx),
                 cls_reg: cls_a,
                 env_reg: *environment,
@@ -326,10 +340,318 @@ fn find_indirect_sites(func: &Function) -> (Vec<IndirectSite>, Vec<StandaloneAdd
     (out, standalone)
 }
 
-/// Flow-sensitively defunctionalizes closed finite non-cyclic `@no(gc)` closures into
-/// stack-allocated tagged unions + static `IsTagId` dispatch chains.
+/// Computes exact transitive stack byte upper bounds for every defunctionalized closure site
+/// and read-only closure record site (eliminating hardcoded `+ 512` guesses).
+#[allow(clippy::too_many_arguments)]
+fn compute_exact_bytes(
+    program: &Program,
+    sites: &[ClosureSite],
+    rec_sites: &[RecordSite],
+    defunc_sites: &BTreeSet<usize>,
+    defunc_recs: &BTreeSet<usize>,
+    reg_flow: &[Vec<RegFlow>],
+    const_ints: &[HashMap<Register, usize>],
+    const_u64s: &[HashMap<Register, u64>],
+) -> (Vec<u32>, Vec<u32>) {
+    const FALLBACK_UNKNOWN_STACK_BYTES: u32 = 512;
+
+    let fn_count = program.functions.len();
+    let mut site_bytes: Vec<u32> = sites
+        .iter()
+        .map(|s| if s.env_is_ptr { 32 } else { 0 })
+        .collect();
+    let mut rec_bytes: Vec<u32> = rec_sites
+        .iter()
+        .map(|r| {
+            let hdr = if r.ptr_mask != 0 { 32u32 } else { 24u32 };
+            round_up_8(hdr.saturating_add((r.len as u32).saturating_mul(8)))
+        })
+        .collect();
+
+    // Per-function composite metadata: dst -> (kind, len, ptr_mask) and written child regs by slot.
+    let mut fn_composites: Vec<HashMap<Register, (StackCompositeKind, usize, u64)>> =
+        Vec::with_capacity(fn_count);
+    let mut fn_slot_writes: Vec<HashMap<(Register, usize), Vec<Register>>> =
+        Vec::with_capacity(fn_count);
+    let mut fn_base_reg_bytes: Vec<Vec<Option<u32>>> = Vec::with_capacity(fn_count);
+
+    for (fidx, func) in program.functions.iter().enumerate() {
+        let mut composites = HashMap::new();
+        let mut slot_writes: HashMap<(Register, usize), Vec<Register>> = HashMap::new();
+        let mut base_bytes = vec![None; func.registers];
+
+        for block in &func.blocks {
+            for (dst, inst) in &block.instructions {
+                match inst {
+                    Instruction::StackSretBuf(b) => {
+                        if let Some(slot) = base_bytes.get_mut(dst.0) {
+                            *slot = Some(*b);
+                        }
+                    }
+                    Instruction::BoxF64(_) => {
+                        if let Some(slot) = base_bytes.get_mut(dst.0) {
+                            *slot = Some(24);
+                        }
+                    }
+                    Instruction::StackCompositeInit {
+                        kind,
+                        len,
+                        ptr_mask,
+                        ..
+                    } => {
+                        composites.insert(*dst, (*kind, *len, *ptr_mask));
+                    }
+                    Instruction::Handle(_)
+                    | Instruction::ConstSmallInt(_)
+                    | Instruction::ConstU64(_)
+                    | Instruction::ConstI64(_)
+                    | Instruction::BoxU64(_)
+                    | Instruction::BoxI64(_)
+                    | Instruction::BoxF32(_)
+                    | Instruction::FloatConst(_)
+                    | Instruction::F32Const(_)
+                    | Instruction::RawU64(_)
+                    | Instruction::FunctionAddress(_)
+                    | Instruction::Text(_)
+                    | Instruction::Bytes(_) => {
+                        if let Some(slot) = base_bytes.get_mut(dst.0) {
+                            *slot = Some(0);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(Terminator::Invoke {
+                target,
+                arguments,
+                normal,
+                keep_result,
+                ..
+            }) = &block.terminator
+            {
+                match target {
+                    Target::Function(callee)
+                    | Target::FunctionWithEnv {
+                        function: callee, ..
+                    } => {
+                        if *keep_result
+                            && let Some(res_reg) = func
+                                .blocks
+                                .get(normal.0)
+                                .and_then(|b| b.params.first().copied())
+                            && let Some(cf) = program.functions.get(callee.0)
+                        {
+                            let b = cf.sret_bytes.max(cf.pending_sret_bytes);
+                            if b > 0
+                                && let Some(slot) = base_bytes.get_mut(res_reg.0)
+                            {
+                                *slot = Some(b);
+                            }
+                        }
+                    }
+                    Target::Runtime(RuntimeOp::Store) => {
+                        if let [obj, idx_reg, val_reg] = arguments.as_slice()
+                            && let Some(&slot) = const_ints.get(fidx).and_then(|m| m.get(idx_reg))
+                        {
+                            slot_writes.entry((*obj, slot)).or_default().push(*val_reg);
+                        }
+                    }
+                    Target::Runtime(RuntimeOp::RecordSet) => {
+                        if let [obj, idx_reg, val_reg] = arguments.as_slice()
+                            && let Some(&slot_u64) =
+                                const_u64s.get(fidx).and_then(|m| m.get(idx_reg))
+                            && let Ok(slot) = usize::try_from(slot_u64)
+                        {
+                            slot_writes.entry((*obj, slot)).or_default().push(*val_reg);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        fn_composites.push(composites);
+        fn_slot_writes.push(slot_writes);
+        fn_base_reg_bytes.push(base_bytes);
+    }
+
+    // Iterate to exact fixed point across nested composites, closure envs, and closure records.
+    for _ in 0..16 {
+        let mut changed = false;
+
+        let mut reg_exact = fn_base_reg_bytes.clone();
+        for fidx in 0..fn_count {
+            let Some(func) = program.functions.get(fidx) else {
+                continue;
+            };
+            // Seed registers whose flow is known closures or known closure records.
+            for r in 0..func.registers {
+                let reg = Register(r);
+                if let Some(rf) = flow_of(reg_flow, fidx, reg)
+                    && !rf.unknown
+                {
+                    let mut flow_max = 0u32;
+                    let mut any = false;
+                    if !rf.sites.is_empty() && rf.sites.iter().all(|s| defunc_sites.contains(s)) {
+                        for &s in &rf.sites {
+                            if let Some(&b) = site_bytes.get(s) {
+                                flow_max = flow_max.max(b);
+                                any = true;
+                            }
+                        }
+                    }
+                    if !rf.rec_sites.is_empty()
+                        && rf.rec_sites.iter().all(|r| defunc_recs.contains(r))
+                    {
+                        for &rs in &rf.rec_sites {
+                            if let Some(&b) = rec_bytes.get(rs) {
+                                flow_max = flow_max.max(b);
+                                any = true;
+                            }
+                        }
+                    }
+                    if any && let Some(slot) = reg_exact.get_mut(fidx).and_then(|v| v.get_mut(r)) {
+                        *slot = Some(slot.unwrap_or(0).max(flow_max));
+                    }
+                }
+            }
+
+            // Compute exact sizes of local StackCompositeInit nodes bottom-up within this function.
+            let Some(composites) = fn_composites.get(fidx) else {
+                continue;
+            };
+            let Some(slot_writes) = fn_slot_writes.get(fidx) else {
+                continue;
+            };
+            for _ in 0..8 {
+                let mut local_changed = false;
+                for (&dst, &(kind, len, ptr_mask)) in composites {
+                    let hdr: u32 = match kind {
+                        StackCompositeKind::Tag if len == 1 => {
+                            if ptr_mask != 0 {
+                                32
+                            } else {
+                                24
+                            }
+                        }
+                        StackCompositeKind::Tag if len == 2 => {
+                            if ptr_mask != 0 {
+                                40
+                            } else {
+                                32
+                            }
+                        }
+                        _ => {
+                            let h = if ptr_mask != 0 { 32u32 } else { 24u32 };
+                            h.saturating_add((len as u32).saturating_mul(8))
+                        }
+                    };
+                    let mut child_sum = 0u32;
+                    if ptr_mask != 0 {
+                        for slot in 0..len.min(64) {
+                            if ((ptr_mask >> slot) & 1) == 0 {
+                                continue;
+                            }
+                            let mut slot_max = 0u32;
+                            if let Some(vals) = slot_writes.get(&(dst, slot)) {
+                                for &val_reg in vals {
+                                    let b = reg_exact
+                                        .get(fidx)
+                                        .and_then(|v| v.get(val_reg.0))
+                                        .copied()
+                                        .flatten()
+                                        .unwrap_or_else(|| {
+                                            match func.reg_types.get(val_reg.0).copied() {
+                                                Some(
+                                                    MirTy::Unit
+                                                    | MirTy::Bool
+                                                    | MirTy::SmallInt
+                                                    | MirTy::F32
+                                                    | MirTy::RawF32
+                                                    | MirTy::RawF64
+                                                    | MirTy::RawU64
+                                                    | MirTy::IntU64
+                                                    | MirTy::IntI64
+                                                    | MirTy::RawFnPtr
+                                                    | MirTy::Never,
+                                                ) => 0,
+                                                _ => FALLBACK_UNKNOWN_STACK_BYTES,
+                                            }
+                                        });
+                                    slot_max = slot_max.max(b);
+                                }
+                            } else {
+                                slot_max = FALLBACK_UNKNOWN_STACK_BYTES;
+                            }
+                            child_sum = child_sum.saturating_add(slot_max);
+                        }
+                    }
+                    let total = round_up_8(hdr.saturating_add(child_sum));
+                    if let Some(cell) = reg_exact.get_mut(fidx).and_then(|v| v.get_mut(dst.0))
+                        && *cell != Some(total)
+                    {
+                        *cell = Some(total);
+                        local_changed = true;
+                    }
+                }
+                if !local_changed {
+                    break;
+                }
+            }
+        }
+
+        for (sidx, site) in sites.iter().enumerate() {
+            if !defunc_sites.contains(&sidx) {
+                continue;
+            }
+            let exact = if !site.env_is_ptr {
+                0
+            } else {
+                let env_b = reg_exact
+                    .get(site.creator_fn.0)
+                    .and_then(|v| v.get(site.env_reg.0))
+                    .copied()
+                    .flatten()
+                    .unwrap_or(FALLBACK_UNKNOWN_STACK_BYTES);
+                round_up_8(32u32.saturating_add(env_b))
+            };
+            if let Some(slot) = site_bytes.get_mut(sidx)
+                && *slot != exact
+            {
+                *slot = exact;
+                changed = true;
+            }
+        }
+
+        for (ridx, rec) in rec_sites.iter().enumerate() {
+            if !defunc_recs.contains(&ridx) {
+                continue;
+            }
+            if let Some(exact) = reg_exact
+                .get(rec.creator_fn.0)
+                .and_then(|v| v.get(rec.dst_reg.0))
+                .copied()
+                .flatten()
+                && let Some(slot) = rec_bytes.get_mut(ridx)
+                && *slot != exact
+            {
+                *slot = exact;
+                changed = true;
+            }
+        }
+
+        if !changed {
+            break;
+        }
+    }
+
+    (site_bytes, rec_bytes)
+}
+
+/// Flow-sensitively defunctionalizes closed finite non-cyclic `@no(gc)` closures (and read-only
+/// records containing them) into immediate unit tags / stack tagged unions + static `IsTagId`
+/// dispatch chains.
 pub(crate) fn defunctionalize_program(program: &mut Program) -> BTreeSet<FunctionId> {
-    let sites = collect_sites(program);
+    let (sites, rec_sites) = collect_sites(program);
     if sites.is_empty() {
         return BTreeSet::new();
     }
@@ -349,6 +671,11 @@ pub(crate) fn defunctionalize_program(program: &mut Program) -> BTreeSet<Functio
                 .or_default()
                 .push(sidx);
         }
+    }
+
+    let mut rec_by_def: HashMap<(usize, Register), usize> = HashMap::new();
+    for (ridx, rsite) in rec_sites.iter().enumerate() {
+        rec_by_def.insert((rsite.creator_fn.0, rsite.dst_reg), ridx);
     }
 
     let const_ints: Vec<HashMap<Register, usize>> = program
@@ -379,6 +706,22 @@ pub(crate) fn defunctionalize_program(program: &mut Program) -> BTreeSet<Functio
         })
         .collect();
 
+    let const_u64s: Vec<HashMap<Register, u64>> = program
+        .functions
+        .iter()
+        .map(|f| {
+            let mut m = HashMap::new();
+            for block in &f.blocks {
+                for (r, inst) in &block.instructions {
+                    if let Instruction::RawU64(v) = inst {
+                        m.insert(*r, *v);
+                    }
+                }
+            }
+            m
+        })
+        .collect();
+
     let env_inst_regs: Vec<BTreeSet<Register>> = program
         .functions
         .iter()
@@ -395,6 +738,35 @@ pub(crate) fn defunctionalize_program(program: &mut Program) -> BTreeSet<Functio
         })
         .collect();
 
+    // Pre-scan RecordSet writes inside each creator_fn to ensure each record slot is
+    // initialized at most once with a constant index (read-only constructor discipline).
+    let mut rec_init_slot_counts: HashMap<(usize, usize), usize> = HashMap::new();
+    let mut bad_recs: BTreeSet<usize> = BTreeSet::new();
+    for (fidx, func) in program.functions.iter().enumerate() {
+        for block in &func.blocks {
+            if let Some(Terminator::Invoke {
+                target: Target::Runtime(RuntimeOp::RecordSet),
+                arguments,
+                ..
+            }) = &block.terminator
+                && let [obj, idx_reg, _] = arguments.as_slice()
+                && let Some(&ridx) = rec_by_def.get(&(fidx, *obj))
+            {
+                if let Some(&slot_u64) = const_u64s.get(fidx).and_then(|m| m.get(idx_reg))
+                    && let Ok(slot) = usize::try_from(slot_u64)
+                {
+                    let c = rec_init_slot_counts.entry((ridx, slot)).or_insert(0);
+                    *c += 1;
+                    if *c > 1 {
+                        bad_recs.insert(ridx);
+                    }
+                } else {
+                    bad_recs.insert(ridx);
+                }
+            }
+        }
+    }
+
     let (indirect_sites, standalone_addr_sites): (Vec<_>, Vec<_>) =
         program.functions.iter().map(find_indirect_sites).unzip();
 
@@ -405,6 +777,7 @@ pub(crate) fn defunctionalize_program(program: &mut Program) -> BTreeSet<Functio
         .collect();
     let mut ret_flow: Vec<RegFlow> = vec![RegFlow::default(); fn_count];
     let mut env_slot_flow: HashMap<(usize, usize), RegFlow> = HashMap::new();
+    let mut rec_slot_flow: HashMap<(usize, usize), RegFlow> = HashMap::new();
 
     let mut site_by_def: HashMap<(usize, Register), usize> = HashMap::new();
     for (sidx, site) in sites.iter().enumerate() {
@@ -414,6 +787,14 @@ pub(crate) fn defunctionalize_program(program: &mut Program) -> BTreeSet<Functio
             .and_then(|v| v.get_mut(site.dst_reg.0))
         {
             rf.sites.insert(sidx);
+        }
+    }
+    for (ridx, rsite) in rec_sites.iter().enumerate() {
+        if let Some(rf) = reg_flow
+            .get_mut(rsite.creator_fn.0)
+            .and_then(|v| v.get_mut(rsite.dst_reg.0))
+        {
+            rf.rec_sites.insert(ridx);
         }
     }
 
@@ -435,7 +816,8 @@ pub(crate) fn defunctionalize_program(program: &mut Program) -> BTreeSet<Functio
     for (fidx, func) in program.functions.iter().enumerate() {
         for block in &func.blocks {
             for (dst, inst) in &block.instructions {
-                if site_by_def.contains_key(&(fidx, *dst)) {
+                if site_by_def.contains_key(&(fidx, *dst)) || rec_by_def.contains_key(&(fidx, *dst))
+                {
                     continue;
                 }
                 if matches!(
@@ -452,7 +834,7 @@ pub(crate) fn defunctionalize_program(program: &mut Program) -> BTreeSet<Functio
         }
     }
 
-    // Fixed-point propagation.
+    // Fixed-point propagation across closures and read-only closure records.
     let mut changed = true;
     while changed {
         changed = false;
@@ -635,6 +1017,53 @@ pub(crate) fn defunctionalize_program(program: &mut Program) -> BTreeSet<Functio
                                     }
                                 }
                             }
+                            Target::Runtime(RuntimeOp::RecordSet) => {
+                                if let [obj, idx_reg, val_reg] = arguments.as_slice()
+                                    && let Some(&ridx) = rec_by_def.get(&(fidx, *obj))
+                                    && let Some(&slot_u64) =
+                                        const_u64s.get(fidx).and_then(|m| m.get(idx_reg))
+                                    && let Ok(slot) = usize::try_from(slot_u64)
+                                {
+                                    let vf = clone_flow(&reg_flow, fidx, *val_reg);
+                                    let entry = rec_slot_flow.entry((ridx, slot)).or_default();
+                                    if entry.merge_from(&vf) {
+                                        changed = true;
+                                    }
+                                }
+                                if let Some(rp) = res_param
+                                    && mark_reg_unknown(&mut reg_flow, fidx, rp)
+                                {
+                                    changed = true;
+                                }
+                            }
+                            Target::Runtime(RuntimeOp::RecordGet) => {
+                                if let Some(rp) = res_param {
+                                    if let [obj, idx_reg] = arguments.as_slice()
+                                        && let Some(obj_flow) =
+                                            flow_of(&reg_flow, fidx, *obj).cloned()
+                                        && !obj_flow.unknown
+                                        && !obj_flow.rec_sites.is_empty()
+                                        && let Some(&slot_u64) =
+                                            const_u64s.get(fidx).and_then(|m| m.get(idx_reg))
+                                        && let Ok(slot) = usize::try_from(slot_u64)
+                                    {
+                                        for &ridx in &obj_flow.rec_sites {
+                                            if let Some(sf) = rec_slot_flow.get(&(ridx, slot)) {
+                                                if merge_reg_flow(&mut reg_flow, fidx, rp, sf) {
+                                                    changed = true;
+                                                }
+                                            } else if !rec_init_slot_counts
+                                                .contains_key(&(ridx, slot))
+                                                && mark_reg_unknown(&mut reg_flow, fidx, rp)
+                                            {
+                                                changed = true;
+                                            }
+                                        }
+                                    } else if mark_reg_unknown(&mut reg_flow, fidx, rp) {
+                                        changed = true;
+                                    }
+                                }
+                            }
                             Target::Runtime(_) | Target::Draft(_) | Target::Foreign(_) => {
                                 if let Some(rp) = res_param
                                     && mark_reg_unknown(&mut reg_flow, fidx, rp)
@@ -666,11 +1095,13 @@ pub(crate) fn defunctionalize_program(program: &mut Program) -> BTreeSet<Functio
         }
     };
 
-    let mark_reg_bad = |bad: &mut BTreeSet<usize>, fidx: usize, reg: Register| {
-        if let Some(rf) = flow_of(&reg_flow, fidx, reg) {
-            bad.extend(&rf.sites);
-        }
-    };
+    let mark_reg_bad =
+        |bad_s: &mut BTreeSet<usize>, bad_r: &mut BTreeSet<usize>, fidx: usize, reg: Register| {
+            if let Some(rf) = flow_of(&reg_flow, fidx, reg) {
+                bad_s.extend(&rf.sites);
+                bad_r.extend(&rf.rec_sites);
+            }
+        };
 
     for fidx in 0..fn_count {
         let Some(func) = program.functions.get(fidx) else {
@@ -683,12 +1114,15 @@ pub(crate) fn defunctionalize_program(program: &mut Program) -> BTreeSet<Functio
                 }
             }
         }
-        if let Some(rf) = ret_flow.get(fidx)
-            && !rf.sites.is_empty()
-        {
-            link_set(&rf.sites, &mut adj);
-            if rf.unknown || external_roots.contains(&fidx) {
-                bad_sites.extend(&rf.sites);
+        if let Some(rf) = ret_flow.get(fidx) {
+            if !rf.sites.is_empty() {
+                link_set(&rf.sites, &mut adj);
+                if rf.unknown || external_roots.contains(&fidx) {
+                    bad_sites.extend(&rf.sites);
+                }
+            }
+            if !rf.rec_sites.is_empty() && (rf.unknown || external_roots.contains(&fidx)) {
+                bad_recs.extend(&rf.rec_sites);
             }
         }
 
@@ -703,20 +1137,20 @@ pub(crate) fn defunctionalize_program(program: &mut Program) -> BTreeSet<Functio
                 ) {
                     continue;
                 }
-                inst.visit_reads(|r| mark_reg_bad(&mut bad_sites, fidx, r));
+                inst.visit_reads(|r| mark_reg_bad(&mut bad_sites, &mut bad_recs, fidx, r));
             }
             if let Some(term) = &block.terminator {
                 match term {
                     Terminator::Jump(_, _) | Terminator::Return(_) | Terminator::Unreachable => {}
                     Terminator::Branch { condition, .. } => {
-                        mark_reg_bad(&mut bad_sites, fidx, *condition);
+                        mark_reg_bad(&mut bad_sites, &mut bad_recs, fidx, *condition);
                     }
                     Terminator::Invoke {
                         target, arguments, ..
                     } => match target {
                         Target::Function(_) | Target::FunctionWithEnv { .. } => {
                             if let Target::FunctionWithEnv { environment, .. } = target {
-                                mark_reg_bad(&mut bad_sites, fidx, *environment);
+                                mark_reg_bad(&mut bad_sites, &mut bad_recs, fidx, *environment);
                             }
                         }
                         Target::Indirect {
@@ -741,10 +1175,10 @@ pub(crate) fn defunctionalize_program(program: &mut Program) -> BTreeSet<Functio
                                     }
                                 }
                             } else {
-                                mark_reg_bad(&mut bad_sites, fidx, *address);
-                                mark_reg_bad(&mut bad_sites, fidx, *environment);
+                                mark_reg_bad(&mut bad_sites, &mut bad_recs, fidx, *address);
+                                mark_reg_bad(&mut bad_sites, &mut bad_recs, fidx, *environment);
                                 for &arg in arguments {
-                                    mark_reg_bad(&mut bad_sites, fidx, arg);
+                                    mark_reg_bad(&mut bad_sites, &mut bad_recs, fidx, arg);
                                 }
                             }
                         }
@@ -766,21 +1200,48 @@ pub(crate) fn defunctionalize_program(program: &mut Program) -> BTreeSet<Functio
                         }
                         Target::Runtime(RuntimeOp::Store) => {
                             if let [obj, idx_reg, val_reg] = arguments.as_slice() {
-                                mark_reg_bad(&mut bad_sites, fidx, *obj);
-                                mark_reg_bad(&mut bad_sites, fidx, *idx_reg);
+                                mark_reg_bad(&mut bad_sites, &mut bad_recs, fidx, *obj);
+                                mark_reg_bad(&mut bad_sites, &mut bad_recs, fidx, *idx_reg);
                                 let is_env_store = env_tuple_sites
                                     .contains_key(&(FunctionId(fidx), *obj))
                                     && const_ints
                                         .get(fidx)
                                         .is_some_and(|m| m.contains_key(idx_reg));
                                 if !is_env_store {
-                                    mark_reg_bad(&mut bad_sites, fidx, *val_reg);
+                                    mark_reg_bad(&mut bad_sites, &mut bad_recs, fidx, *val_reg);
+                                }
+                            }
+                        }
+                        Target::Runtime(RuntimeOp::RecordSet) => {
+                            if let [obj, idx_reg, val_reg] = arguments.as_slice() {
+                                mark_reg_bad(&mut bad_sites, &mut bad_recs, fidx, *idx_reg);
+                                let is_ctor_set = rec_by_def
+                                    .get(&(fidx, *obj))
+                                    .is_some_and(|ridx| !bad_recs.contains(ridx))
+                                    && const_u64s
+                                        .get(fidx)
+                                        .is_some_and(|m| m.contains_key(idx_reg));
+                                if !is_ctor_set {
+                                    mark_reg_bad(&mut bad_sites, &mut bad_recs, fidx, *obj);
+                                    mark_reg_bad(&mut bad_sites, &mut bad_recs, fidx, *val_reg);
+                                }
+                            }
+                        }
+                        Target::Runtime(RuntimeOp::RecordGet) => {
+                            if let [obj, idx_reg] = arguments.as_slice() {
+                                mark_reg_bad(&mut bad_sites, &mut bad_recs, fidx, *idx_reg);
+                                let ok_get = const_u64s
+                                    .get(fidx)
+                                    .is_some_and(|m| m.contains_key(idx_reg))
+                                    && flow_of(&reg_flow, fidx, *obj).is_some_and(|rf| !rf.unknown);
+                                if !ok_get {
+                                    mark_reg_bad(&mut bad_sites, &mut bad_recs, fidx, *obj);
                                 }
                             }
                         }
                         Target::Runtime(_) | Target::Draft(_) | Target::Foreign(_) => {
                             for &arg in arguments {
-                                mark_reg_bad(&mut bad_sites, fidx, arg);
+                                mark_reg_bad(&mut bad_sites, &mut bad_recs, fidx, arg);
                             }
                         }
                     },
@@ -789,23 +1250,69 @@ pub(crate) fn defunctionalize_program(program: &mut Program) -> BTreeSet<Functio
         }
     }
 
-    // Reject capture cycles.
-    let mut capture_edges: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); sites.len()];
-    for (&(sidx, _slot), rf) in &env_slot_flow {
-        if let Some(edges) = capture_edges.get_mut(sidx) {
-            edges.extend(&rf.sites);
+    // Propagate `bad_recs` downwards into any nested `rec_sites` and `sites` stored inside them.
+    let mut rec_work: VecDeque<usize> = bad_recs.iter().copied().collect();
+    while let Some(ridx) = rec_work.pop_front() {
+        for (&(r, _slot), rf) in &rec_slot_flow {
+            if r == ridx {
+                bad_sites.extend(&rf.sites);
+                for &child_r in &rf.rec_sites {
+                    if bad_recs.insert(child_r) {
+                        rec_work.push_back(child_r);
+                    }
+                }
+            }
         }
     }
-    for start in 0..sites.len() {
+
+    // Reject capture / record-field cycles across combined ClosureSite + RecordSite graph.
+    let total_nodes = sites.len() + rec_sites.len();
+    let mut graph_edges: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); total_nodes];
+    for (&(sidx, _slot), rf) in &env_slot_flow {
+        if let Some(edges) = graph_edges.get_mut(sidx) {
+            edges.extend(&rf.sites);
+            for &r in &rf.rec_sites {
+                edges.insert(sites.len() + r);
+            }
+        }
+    }
+    for (&(ridx, _slot), rf) in &rec_slot_flow {
+        if let Some(edges) = graph_edges.get_mut(sites.len() + ridx) {
+            edges.extend(&rf.sites);
+            for &r in &rf.rec_sites {
+                edges.insert(sites.len() + r);
+            }
+        }
+    }
+    for start in 0..total_nodes {
         let mut seen = BTreeSet::new();
         let mut stack = vec![start];
         while let Some(cur) = stack.pop() {
-            if let Some(edges) = capture_edges.get(cur) {
+            if let Some(edges) = graph_edges.get(cur) {
                 for &next in edges {
                     if next == start {
-                        bad_sites.insert(start);
+                        if start < sites.len() {
+                            bad_sites.insert(start);
+                        } else {
+                            bad_recs.insert(start - sites.len());
+                        }
                     } else if seen.insert(next) {
                         stack.push(next);
+                    }
+                }
+            }
+        }
+    }
+
+    // Re-propagate any newly discovered cyclic `bad_recs` into `bad_sites`.
+    let mut rec_work2: VecDeque<usize> = bad_recs.iter().copied().collect();
+    while let Some(ridx) = rec_work2.pop_front() {
+        for (&(r, _slot), rf) in &rec_slot_flow {
+            if r == ridx {
+                bad_sites.extend(&rf.sites);
+                for &child_r in &rf.rec_sites {
+                    if bad_recs.insert(child_r) {
+                        rec_work2.push_back(child_r);
                     }
                 }
             }
@@ -865,6 +1372,59 @@ pub(crate) fn defunctionalize_program(program: &mut Program) -> BTreeSet<Functio
         return BTreeSet::new();
     }
 
+    // Identify valid read-only closure records (transitively holding at least one defunc closure
+    // and no bad/non-defunc closures).
+    let mut defunc_recs: BTreeSet<usize> = BTreeSet::new();
+    loop {
+        let mut grew = false;
+        for ridx in 0..rec_sites.len() {
+            if bad_recs.contains(&ridx) || defunc_recs.contains(&ridx) {
+                continue;
+            }
+            let mut has_defunc_field = false;
+            let mut valid = true;
+            for (&(r, _slot), rf) in &rec_slot_flow {
+                if r != ridx {
+                    continue;
+                }
+                if !rf.sites.is_empty() {
+                    if rf.sites.iter().all(|s| defunc_sites.contains(s)) {
+                        has_defunc_field = true;
+                    } else {
+                        valid = false;
+                        break;
+                    }
+                }
+                if !rf.rec_sites.is_empty() {
+                    if rf.rec_sites.iter().all(|cr| defunc_recs.contains(cr)) {
+                        has_defunc_field = true;
+                    } else if rf.rec_sites.iter().any(|cr| bad_recs.contains(cr)) {
+                        valid = false;
+                        break;
+                    }
+                }
+            }
+            if valid && has_defunc_field {
+                defunc_recs.insert(ridx);
+                grew = true;
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+
+    let (site_bytes, rec_bytes) = compute_exact_bytes(
+        program,
+        &sites,
+        &rec_sites,
+        &defunc_sites,
+        &defunc_recs,
+        &reg_flow,
+        &const_ints,
+        &const_u64s,
+    );
+
     let mut site_tags: HashMap<usize, u32> = HashMap::new();
     for &sidx in &defunc_sites {
         let tag_id = u32::try_from(program.tag_names.len()).unwrap_or(u32::MAX);
@@ -874,19 +1434,24 @@ pub(crate) fn defunctionalize_program(program: &mut Program) -> BTreeSet<Functio
 
     let mut dirty = BTreeSet::new();
 
-    // Rewrite 1 (before block splits): indirect call sites -> `Load(cls, 0)` + direct / `IsTagId` dispatch.
+    // Rewrite 1 (before block splits): indirect call sites -> direct / `IsTagId` dispatch,
+    // emitting `Load(cls, 0)` ONLY for capturing sites and `Handle(0)` for zero-capture sites.
     for (fidx, isites) in indirect_sites.into_iter().enumerate() {
         for isite in isites {
             let Some(rf) = flow_of(&reg_flow, fidx, isite.cls_reg) else {
                 continue;
             };
-            if !rf.is_closed_known() || !rf.sites.iter().all(|s| defunc_sites.contains(s)) {
+            if !rf.is_closed_known_closures() || !rf.sites.iter().all(|s| defunc_sites.contains(s))
+            {
                 continue;
             }
-            let targets: Vec<(u32, FunctionId)> = rf
+            let targets: Vec<(u32, FunctionId, bool)> = rf
                 .sites
                 .iter()
-                .filter_map(|&sidx| Some((*site_tags.get(&sidx)?, sites.get(sidx)?.target_fn)))
+                .filter_map(|&sidx| {
+                    let site = sites.get(sidx)?;
+                    Some((*site_tags.get(&sidx)?, site.target_fn, site.env_is_ptr))
+                })
                 .collect();
             if targets.is_empty() {
                 continue;
@@ -894,6 +1459,9 @@ pub(crate) fn defunctionalize_program(program: &mut Program) -> BTreeSet<Functio
             let Some(func) = program.functions.get_mut(fidx) else {
                 continue;
             };
+
+            let all_need_env = targets.iter().all(|&(_, _, env_is_ptr)| env_is_ptr);
+            let none_need_env = targets.iter().all(|&(_, _, env_is_ptr)| !env_is_ptr);
 
             let unit_reg = alloc_reg(func, MirTy::Unit);
             if let Some(addr_blk) = func.blocks.get_mut(isite.addr_block.0) {
@@ -903,17 +1471,27 @@ pub(crate) fn defunctionalize_program(program: &mut Program) -> BTreeSet<Functio
                 addr_blk.terminator = Some(Terminator::Jump(isite.addr_normal, vec![unit_reg]));
             }
 
-            let zero_reg = alloc_reg(func, MirTy::SmallInt);
-            if let Some(env_blk) = func.blocks.get_mut(isite.env_block.0) {
-                env_blk
-                    .instructions
-                    .push((zero_reg, Instruction::ConstSmallInt(0)));
-                if let Some(Terminator::Invoke {
-                    target, arguments, ..
-                }) = &mut env_blk.terminator
-                {
-                    *target = Target::Runtime(RuntimeOp::Load);
-                    *arguments = vec![isite.cls_reg, zero_reg];
+            if all_need_env {
+                let zero_reg = alloc_reg(func, MirTy::SmallInt);
+                if let Some(env_blk) = func.blocks.get_mut(isite.env_block.0) {
+                    env_blk
+                        .instructions
+                        .push((zero_reg, Instruction::ConstSmallInt(0)));
+                    if let Some(Terminator::Invoke {
+                        target, arguments, ..
+                    }) = &mut env_blk.terminator
+                    {
+                        *target = Target::Runtime(RuntimeOp::Load);
+                        *arguments = vec![isite.cls_reg, zero_reg];
+                    }
+                }
+            } else {
+                let unit_env = alloc_reg(func, MirTy::Unit);
+                if let Some(env_blk) = func.blocks.get_mut(isite.env_block.0) {
+                    env_blk
+                        .instructions
+                        .push((unit_env, Instruction::Handle(0)));
+                    env_blk.terminator = Some(Terminator::Jump(isite.env_normal, vec![unit_env]));
                 }
             }
 
@@ -932,38 +1510,70 @@ pub(crate) fn defunctionalize_program(program: &mut Program) -> BTreeSet<Functio
                 continue;
             };
 
-            if let [(_, target_fn)] = targets.as_slice() {
-                if let Some(call_blk) = func.blocks.get_mut(isite.call_block.0) {
-                    call_blk.terminator = Some(Terminator::Invoke {
-                        target: Target::FunctionWithEnv {
-                            function: *target_fn,
-                            environment: isite.env_reg,
-                        },
-                        arguments,
-                        normal,
-                        unwind,
-                        cleanup,
-                        keep_result,
+            let emit_arm_call = |func: &mut Function,
+                                 blk_id: BlockId,
+                                 target_fn: FunctionId,
+                                 env_is_ptr: bool,
+                                 args: Vec<Register>| {
+                if all_need_env || !env_is_ptr {
+                    if let Some(blk) = func.blocks.get_mut(blk_id.0) {
+                        blk.terminator = Some(Terminator::Invoke {
+                            target: Target::FunctionWithEnv {
+                                function: target_fn,
+                                environment: isite.env_reg,
+                            },
+                            arguments: args,
+                            normal,
+                            unwind,
+                            cleanup,
+                            keep_result,
+                        });
+                    }
+                } else {
+                    // Mixed dispatch: load env slot 0 only on this capturing arm.
+                    let zero_reg = alloc_reg(func, MirTy::SmallInt);
+                    let loaded_env = alloc_reg(func, MirTy::Any);
+                    let call_arm_block = BlockId(func.blocks.len());
+                    if let Some(blk) = func.blocks.get_mut(blk_id.0) {
+                        blk.instructions
+                            .push((zero_reg, Instruction::ConstSmallInt(0)));
+                        blk.terminator = Some(Terminator::Invoke {
+                            target: Target::Runtime(RuntimeOp::Load),
+                            arguments: vec![isite.cls_reg, zero_reg],
+                            normal: call_arm_block,
+                            unwind,
+                            cleanup: false,
+                            keep_result: true,
+                        });
+                    }
+                    func.blocks.push(Block {
+                        params: vec![loaded_env],
+                        instructions: Vec::new(),
+                        terminator: Some(Terminator::Invoke {
+                            target: Target::FunctionWithEnv {
+                                function: target_fn,
+                                environment: loaded_env,
+                            },
+                            arguments: args,
+                            normal,
+                            unwind,
+                            cleanup,
+                            keep_result,
+                        }),
+                        source_loc: None,
                     });
                 }
+            };
+
+            let _ = none_need_env;
+            if let [(_, target_fn, env_is_ptr)] = targets.as_slice() {
+                emit_arm_call(func, isite.call_block, *target_fn, *env_is_ptr, arguments);
             } else {
                 let mut cur_block = isite.call_block;
-                for (i, &(tag_id, target_fn)) in targets.iter().enumerate() {
+                for (i, &(tag_id, target_fn, env_is_ptr)) in targets.iter().enumerate() {
                     let is_last = i + 1 == targets.len();
                     if is_last {
-                        if let Some(blk) = func.blocks.get_mut(cur_block.0) {
-                            blk.terminator = Some(Terminator::Invoke {
-                                target: Target::FunctionWithEnv {
-                                    function: target_fn,
-                                    environment: isite.env_reg,
-                                },
-                                arguments: arguments.clone(),
-                                normal,
-                                unwind,
-                                cleanup,
-                                keep_result,
-                            });
-                        }
+                        emit_arm_call(func, cur_block, target_fn, env_is_ptr, arguments.clone());
                     } else {
                         let tag_reg = alloc_reg(func, MirTy::RawU64);
                         let cond_reg = alloc_reg(func, MirTy::Bool);
@@ -988,17 +1598,7 @@ pub(crate) fn defunctionalize_program(program: &mut Program) -> BTreeSet<Functio
                         func.blocks.push(Block {
                             params: Vec::new(),
                             instructions: Vec::new(),
-                            terminator: Some(Terminator::Invoke {
-                                target: Target::FunctionWithEnv {
-                                    function: target_fn,
-                                    environment: isite.env_reg,
-                                },
-                                arguments: arguments.clone(),
-                                normal,
-                                unwind,
-                                cleanup,
-                                keep_result,
-                            }),
+                            terminator: None,
                             source_loc: None,
                         });
                         func.blocks.push(Block {
@@ -1007,6 +1607,7 @@ pub(crate) fn defunctionalize_program(program: &mut Program) -> BTreeSet<Functio
                             terminator: None,
                             source_loc: None,
                         });
+                        emit_arm_call(func, arm_block, target_fn, env_is_ptr, arguments.clone());
                         cur_block = next_block;
                     }
                 }
@@ -1022,7 +1623,8 @@ pub(crate) fn defunctionalize_program(program: &mut Program) -> BTreeSet<Functio
             let Some(rf) = flow_of(&reg_flow, fidx, asite.cls_reg) else {
                 continue;
             };
-            if !rf.is_closed_known() || !rf.sites.iter().all(|s| defunc_sites.contains(s)) {
+            if !rf.is_closed_known_closures() || !rf.sites.iter().all(|s| defunc_sites.contains(s))
+            {
                 continue;
             }
             let targets: Vec<(u32, FunctionId)> = rf
@@ -1097,7 +1699,8 @@ pub(crate) fn defunctionalize_program(program: &mut Program) -> BTreeSet<Functio
         }
     }
 
-    // Rewrite 2: creation sites `RuntimeOp::Closure` -> `StackCompositeInit { Tag, len: 1 }` + `Store`.
+    // Rewrite 2: creation sites `RuntimeOp::Closure` -> immediate unit tag (zero-capture)
+    // or `StackCompositeInit { Tag, len: 1, ptr_mask: 1 }` + `Store` (capturing).
     let mut sites_by_fn_block: BTreeMap<(usize, BlockId), Vec<usize>> = BTreeMap::new();
     for &sidx in &defunc_sites {
         if let Some(s) = sites.get(sidx) {
@@ -1116,7 +1719,7 @@ pub(crate) fn defunctionalize_program(program: &mut Program) -> BTreeSet<Functio
         let Some(func) = program.functions.get_mut(fidx) else {
             continue;
         };
-        let fail_block = find_or_create_fail_block(func);
+        let mut fail_block_cache: Option<BlockId> = None;
         for sidx in block_sites {
             let Some(site) = sites.get(sidx) else {
                 continue;
@@ -1124,7 +1727,19 @@ pub(crate) fn defunctionalize_program(program: &mut Program) -> BTreeSet<Functio
             let Some(&tag_id) = site_tags.get(&sidx) else {
                 continue;
             };
-            let ptr_mask = u64::from(site.env_is_ptr);
+            if !site.env_is_ptr {
+                if let Some(blk) = func.blocks.get_mut(bid.0)
+                    && let Some(slot) = blk.instructions.get_mut(site.inst_idx)
+                {
+                    *slot = (
+                        site.dst_reg,
+                        Instruction::Handle((u64::from(tag_id) << 3) | 4),
+                    );
+                }
+                continue;
+            }
+            let fail_block =
+                *fail_block_cache.get_or_insert_with(|| find_or_create_fail_block(func));
             let zero_reg = alloc_reg(func, MirTy::SmallInt);
             let tail_block = BlockId(func.blocks.len());
             let Some(blk) = func.blocks.get_mut(bid.0) else {
@@ -1139,7 +1754,7 @@ pub(crate) fn defunctionalize_program(program: &mut Program) -> BTreeSet<Functio
                     kind: StackCompositeKind::Tag,
                     len: 1,
                     aux: tag_id,
-                    ptr_mask,
+                    ptr_mask: 1,
                 },
             );
             let tail_insts = blk.instructions.split_off(site.inst_idx + 1);
@@ -1164,21 +1779,36 @@ pub(crate) fn defunctionalize_program(program: &mut Program) -> BTreeSet<Functio
         dirty.insert(FunctionId(fidx));
     }
 
-    // Mark closure-returning functions with `pending_sret_bytes`.
+    // Mark closure-returning and closure-record-returning functions with exact `pending_sret_bytes`.
     for (fidx, rf) in ret_flow.iter().enumerate() {
-        if rf.is_closed_known() && rf.sites.iter().all(|s| defunc_sites.contains(s)) {
-            let max_bytes = rf
+        if rf.unknown {
+            continue;
+        }
+        let mut needed = 0u32;
+        if !rf.sites.is_empty() && rf.sites.iter().all(|s| defunc_sites.contains(s)) {
+            let max_cls = rf
                 .sites
                 .iter()
-                .filter_map(|&sidx| sites.get(sidx).map(|s| s.site_bytes))
+                .filter_map(|&sidx| site_bytes.get(sidx).copied())
                 .max()
                 .unwrap_or(0);
-            if max_bytes > 0
-                && let Some(func) = program.functions.get_mut(fidx)
-            {
-                func.pending_sret_bytes = func.pending_sret_bytes.max(max_bytes);
-                dirty.insert(FunctionId(fidx));
-            }
+            needed = needed.max(max_cls);
+        }
+        if !rf.rec_sites.is_empty() && rf.rec_sites.iter().all(|r| defunc_recs.contains(r)) {
+            let max_rec = rf
+                .rec_sites
+                .iter()
+                .filter_map(|&ridx| rec_bytes.get(ridx).copied())
+                .max()
+                .unwrap_or(0);
+            needed = needed.max(max_rec);
+        }
+        if needed > 0
+            && let Some(func) = program.functions.get_mut(fidx)
+            && func.sret_bytes == 0
+        {
+            func.pending_sret_bytes = func.pending_sret_bytes.max(needed);
+            dirty.insert(FunctionId(fidx));
         }
     }
 
@@ -1282,7 +1912,7 @@ pub(crate) fn apply_pending_sret(program: &mut Program) -> BTreeSet<FunctionId> 
             continue;
         };
         let (arena_depths, _) = crate::domains::compute_arena_depths(caller);
-        let caller_needs_gc_clone = !caller.mem_policy.is_unmanaged();
+        let caller_needs_gc_clone = !caller.mem_policy.is_strict();
         for (bid, bytes) in call_sites {
             let buf_reg = alloc_reg(caller, MirTy::RawU64);
             if let Some(entry) = caller.blocks.first_mut() {

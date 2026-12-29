@@ -41,7 +41,7 @@ impl<'a> Collector<'a> {
         let saved_record_fields = ctx.local_record_fields.clone();
         let saved_non_zero = ctx.non_zero_locals.clone();
 
-        for &stmt_id in statements {
+        for (stmt_idx, &stmt_id) in statements.iter().enumerate() {
             let stmt = self.ast(ctx.file).stmt(stmt_id);
             let stmt_span = stmt.span;
             match &stmt.value.kind {
@@ -59,7 +59,38 @@ impl<'a> Collector<'a> {
                     let value = &binding.value;
                     let fallback = &binding.fallback;
                     if let Some(expr) = value {
-                        self.walk_expr(ctx, *expr, all_fns);
+                        let local_with_record = if let Pattern::Binding(pat_storage, name) =
+                            &self.ast(ctx.file).pattern(*pattern).value
+                            && !binding.storage.variable
+                            && binding.storage.mode == lang_syntax::syntax::Mode::Plain
+                            && binding.storage.slot_path.is_none()
+                            && binding.storage.slot_expr.is_none()
+                            && binding.storage.mode_path.is_none()
+                            && !pat_storage.variable
+                            && pat_storage.mode == lang_syntax::syntax::Mode::Plain
+                            && pat_storage.slot_path.is_none()
+                            && pat_storage.slot_expr.is_none()
+                            && pat_storage.mode_path.is_none()
+                            && let Some(binding_id) = self.resolve_def(name.span)
+                            && let Some(field_exprs) =
+                                self.inline_record_field_exprs(ctx.file, *expr)
+                            && self.binding_used_only_by_block_with_handlers(
+                                ctx.file,
+                                binding_id,
+                                statements.get(stmt_idx + 1..).unwrap_or(&[]),
+                                helpers,
+                            ) {
+                            Some(field_exprs)
+                        } else {
+                            None
+                        };
+                        if let Some(field_exprs) = local_with_record {
+                            for fexpr in field_exprs {
+                                self.walk_expr(ctx, fexpr, all_fns);
+                            }
+                        } else {
+                            self.walk_expr(ctx, *expr, all_fns);
+                        }
                         if let Some(ty_id) = binding.ty {
                             let ty_span = self.ast(ctx.file).ty(ty_id).span;
                             if let Some(expected_ty) = self.program.types.get(&ty_span).cloned() {
@@ -304,7 +335,23 @@ impl<'a> Collector<'a> {
                 self.ctl_handler_k_params.insert(k_id);
             }
         }
-        self.walk_expr(ctx, handler.value, all_fns);
+        let is_whole_effect = self
+            .resolve_def(handler.operation.span)
+            .is_some_and(|eff_def| {
+                matches!(
+                    self.program.hir.definition(eff_def).kind,
+                    DefinitionKind::Effect(_) | DefinitionKind::EffectAlias
+                )
+            });
+        if is_whole_effect
+            && let Some(field_exprs) = self.inline_record_field_exprs(ctx.file, handler.value)
+        {
+            for fexpr in field_exprs {
+                self.walk_expr(ctx, fexpr, all_fns);
+            }
+        } else {
+            self.walk_expr(ctx, handler.value, all_fns);
+        }
         if let Some(eff_def) = self.resolve_def(handler.operation.span)
             && matches!(
                 self.program.hir.definition(eff_def).kind,
@@ -437,11 +484,86 @@ impl<'a> Collector<'a> {
             .all(|(_, def)| def != target)
     }
 
+    fn inline_record_field_exprs(&self, file: FileId, expr_id: ExprId) -> Option<Vec<ExprId>> {
+        let ast = self.ast(file);
+        let mut cur = expr_id;
+        while let Expr::Unary { op, value } = &ast.expr(cur).value
+            && matches!(op.value.as_str(), "ref" | "^mut" | "mut")
+        {
+            cur = *value;
+        }
+        let Expr::Record {
+            fields,
+            spread: None,
+            ..
+        } = &ast.expr(cur).value
+        else {
+            return None;
+        };
+        Some(fields.iter().filter_map(|f| f.value).collect())
+    }
+
+    fn binding_used_only_by_block_with_handlers(
+        &self,
+        file: FileId,
+        binding_id: DefinitionId,
+        remaining: &[StmtId],
+        helpers: &[StmtId],
+    ) -> bool {
+        let ast = self.ast(file);
+        for &h in helpers {
+            if !self.span_free_of_def(ast.stmt(h).span, binding_id) {
+                return false;
+            }
+        }
+        for &sid in remaining {
+            let stmt = ast.stmt(sid);
+            if self.span_free_of_def(stmt.span, binding_id) {
+                continue;
+            }
+            let StmtKind::With(handlers) = &stmt.value.kind else {
+                return false;
+            };
+            let mut allowed_spans = Vec::new();
+            for h in handlers {
+                let is_whole_eff = self.resolve_def(h.operation.span).is_some_and(|eff_def| {
+                    matches!(
+                        self.program.hir.definition(eff_def).kind,
+                        DefinitionKind::Effect(_) | DefinitionKind::EffectAlias
+                    )
+                });
+                let mut cur = h.value;
+                while let Expr::Unary { op, value } = &ast.expr(cur).value
+                    && matches!(op.value.as_str(), "ref" | "^mut" | "mut")
+                {
+                    cur = *value;
+                }
+                if is_whole_eff
+                    && let Expr::Path(p) = &ast.expr(cur).value
+                    && self.resolve_def(p.span) == Some(binding_id)
+                {
+                    allowed_spans.push(p.span);
+                } else if !self.span_free_of_def(ast.expr(h.value).span, binding_id) {
+                    return false;
+                }
+            }
+            if allowed_spans.is_empty() {
+                return false;
+            }
+            for (ref_span, def) in self.program.hir.references_within(stmt.span) {
+                if def == binding_id && !allowed_spans.contains(&ref_span) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
     fn is_strictly_tail_resumptive_ctl_handler(&self, file: FileId, expr_id: ExprId) -> bool {
         let ast = self.ast(file);
         let mut cur = expr_id;
         while let Expr::Unary { op, value } = &ast.expr(cur).value
-            && matches!(op.value.as_str(), "ref" | "^mut")
+            && matches!(op.value.as_str(), "ref" | "^mut" | "mut")
         {
             cur = *value;
         }
@@ -494,7 +616,10 @@ impl<'a> Collector<'a> {
                 statements,
                 helpers,
             } => {
-                if !helpers.is_empty() {
+                if helpers
+                    .iter()
+                    .any(|&h| !self.span_free_of_def(ast.stmt(h).span, k_id))
+                {
                     return false;
                 }
                 let Some((&last, init)) = statements.split_last() else {
@@ -504,7 +629,7 @@ impl<'a> Collector<'a> {
                     let stmt = ast.stmt(stmt_id);
                     if matches!(
                         &stmt.value.kind,
-                        StmtKind::Defer { .. } | StmtKind::With { .. }
+                        StmtKind::Defer { .. } | StmtKind::With(_) | StmtKind::WithCall { .. }
                     ) || matches!(&stmt.value.kind, StmtKind::Binding(b) if b.fallback.is_some())
                     {
                         return false;

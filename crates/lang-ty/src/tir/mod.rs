@@ -256,7 +256,7 @@ pub enum TirExpr {
     },
     Block {
         stmts: Vec<TirStmtId>,
-        has_helpers: bool,
+        helper_spans: Vec<Span>,
     },
     Closure {
         params: Vec<TirParam>,

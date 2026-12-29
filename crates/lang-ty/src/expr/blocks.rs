@@ -283,7 +283,10 @@ impl Checker<'_> {
                 statements,
                 helpers,
             } => {
-                if !helpers.is_empty() {
+                if helpers
+                    .iter()
+                    .any(|&h| !self.span_free_of_def(ast.stmt(h).span, k_id))
+                {
                     return false;
                 }
                 let Some((&last, init)) = statements.split_last() else {

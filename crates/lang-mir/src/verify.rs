@@ -1244,7 +1244,7 @@ pub(crate) fn verify_mem_contracts(program: &Program) -> Result<(), Diagnostic> 
                     break;
                 }
             }
-            if func.mem_policy == crate::MemPolicy::Managed {
+            if !func.mem_policy.is_strict() {
                 let dom_of = |r: Register| {
                     func.reg_domains
                         .get(r.0)
@@ -1300,6 +1300,18 @@ pub(crate) fn verify_mem_contracts(program: &Program) -> Result<(), Diagnostic> 
                                         ),
                                     ));
                                 }
+                            }
+                        }
+                        RuntimeOp::Closure => {
+                            if let [_, _, env] = args
+                                && is_stack(*env)
+                            {
+                                return Err(err(
+                                    func,
+                                    format!(
+                                        "Managed function stores Stack environment {env:?} into GC closure"
+                                    ),
+                                ));
                             }
                         }
                         RuntimeOp::RecordSet | RuntimeOp::Store => {

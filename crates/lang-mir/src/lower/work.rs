@@ -706,9 +706,14 @@ impl<'a> Lowering<'a> {
                     .unwrap_or(0)
             }
         });
-        let pending_sret_bytes =
-            if par_thunk_sret.is_none() && fn_alloc_mode == AllocMode::Stack && named_def.is_none()
-            {
+        let pending_sret_bytes = if par_thunk_sret.is_none() && fn_alloc_mode == AllocMode::Stack {
+            if let Some(id) = named_def {
+                if named_for_addr_taken {
+                    self.named_sret_bytes(id, &types, fn_alloc_mode)
+                } else {
+                    0
+                }
+            } else {
                 closure_expr_id
                     .and_then(|eid| self.tir.expr(eid).ty.as_ref())
                     .and_then(|ty| match self.typed.specialize_ty(ty, &statics, &types) {
@@ -717,9 +722,10 @@ impl<'a> Lowering<'a> {
                     })
                     .filter(|&b| b > 0)
                     .map_or(0, |b| b as u32)
-            } else {
-                0
-            };
+            }
+        } else {
+            0
+        };
         let total_arity = if par_thunk_sret.is_some() {
             1
         } else {

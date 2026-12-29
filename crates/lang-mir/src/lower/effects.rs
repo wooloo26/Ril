@@ -1,6 +1,35 @@
 use super::*;
 
 impl<'a> Builder<'_, 'a> {
+    pub(super) fn eval_inline_whole_effect_record(
+        &mut self,
+        expr_id: TirExprId,
+    ) -> Result<Option<BTreeMap<String, Register>>> {
+        let peeled = self.peel_transparent(expr_id);
+        let TirExpr::Record {
+            defaults_def,
+            fields,
+            spread: None,
+        } = &self.tir().expr(peeled).kind
+        else {
+            return Ok(None);
+        };
+        let defaults_def = *defaults_def;
+        let fields = fields.clone();
+        let mut provided = BTreeMap::new();
+        for field in &fields {
+            let value = self.expr(field.value)?;
+            provided.insert(field.name.clone(), value);
+        }
+        for field in &fields {
+            self.disarm_consumed_expr(field.value);
+        }
+        if let Some(def) = defaults_def {
+            self.defaults(def, &mut provided)?;
+        }
+        Ok(Some(provided))
+    }
+
     pub(super) fn append_whole_effect_entries(
         &mut self,
         handler: &TirHandler,
@@ -14,6 +43,22 @@ impl<'a> Builder<'_, 'a> {
         else {
             return Ok(false);
         };
+        if let Some(mut provided) = self.eval_inline_whole_effect_record(handler.value)? {
+            for (op_name, op_label) in ops {
+                let op_id = self.global.effect_op_id(&op_label);
+                let op_key = self.integer(&op_id.to_string());
+                let tag = if tag_is_bool {
+                    self.boolean(false)
+                } else {
+                    self.integer("0")
+                };
+                let field_val = provided.remove(&op_name).unwrap_or_else(|| self.unit());
+                self.runtime(RuntimeOp::Append, vec![entries, op_key]);
+                self.runtime(RuntimeOp::Append, vec![entries, tag]);
+                self.runtime(RuntimeOp::Append, vec![entries, field_val]);
+            }
+            return Ok(true);
+        }
         let rec_ty = self
             .tir()
             .expr(handler.value)
@@ -160,8 +205,11 @@ impl<'a> Builder<'_, 'a> {
                 }
                 false
             }
-            TirExpr::Block { stmts, has_helpers } => {
-                if *has_helpers {
+            TirExpr::Block {
+                stmts,
+                helper_spans,
+            } => {
+                if helper_spans.iter().any(|&s| !self.span_free_of(s, k_id)) {
                     return false;
                 }
                 let Some((&last, init)) = stmts.split_last() else {

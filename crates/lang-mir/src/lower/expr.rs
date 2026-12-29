@@ -994,19 +994,30 @@ impl<'a> Builder<'_, 'a> {
             {
                 match ops.as_slice() {
                     [] => {
-                        let _ = self.expr(handler.value)?;
+                        if self
+                            .eval_inline_whole_effect_record(handler.value)?
+                            .is_none()
+                        {
+                            let _ = self.expr(handler.value)?;
+                        }
                     }
                     [(op_name, op_label)] => {
-                        let rec_ty = self
-                            .tir()
-                            .expr(handler.value)
-                            .ty
-                            .as_ref()
-                            .map(|ty| self.concrete(ty));
-                        let rec_val = self.expr(handler.value)?;
                         let op_id = self.global.effect_op_id(op_label);
                         let key = self.instruction(Instruction::RawU64(op_id));
-                        let field_val = self.read_record_field(rec_val, rec_ty.as_ref(), op_name);
+                        let field_val = if let Some(mut provided) =
+                            self.eval_inline_whole_effect_record(handler.value)?
+                        {
+                            provided.remove(op_name).unwrap_or_else(|| self.unit())
+                        } else {
+                            let rec_ty = self
+                                .tir()
+                                .expr(handler.value)
+                                .ty
+                                .as_ref()
+                                .map(|ty| self.concrete(ty));
+                            let rec_val = self.expr(handler.value)?;
+                            self.read_record_field(rec_val, rec_ty.as_ref(), op_name)
+                        };
                         let push_blk = self.current;
                         self.runtime(RuntimeOp::HandlerPushFn, vec![key, field_val]);
                         self.scopes.push(ScopeAction::PopHandler(push_blk));
@@ -1639,12 +1650,7 @@ impl<'a> Builder<'_, 'a> {
                 let captures = self.named_captures(source);
                 let environment = self.environment(&captures);
                 let (types, statics) = self.project_callee_env(source, span, BTreeMap::new());
-                let (alloc_mode, caller_strict_flat) = if self.function.mem_policy.is_strict()
-                    && self
-                        .global
-                        .named_sret_bytes(source, &types, super::AllocMode::Stack)
-                        == 0
-                {
+                let (alloc_mode, caller_strict_flat) = if self.function.mem_policy.is_strict() {
                     (super::AllocMode::Stack, true)
                 } else {
                     (super::AllocMode::Gc, false)
@@ -1661,7 +1667,7 @@ impl<'a> Builder<'_, 'a> {
                 let arity = self
                     .global
                     .declaration(source)
-                    .map_or(0, |f| f.params.len());
+                    .map_or(0, |f| f.params.iter().filter(|p| !p.is_meta).count());
                 Ok(self.box_closure(id, arity, environment))
             }
             DefinitionKind::Primitive(_)

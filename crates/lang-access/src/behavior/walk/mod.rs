@@ -165,7 +165,119 @@ impl<'a> Collector<'a> {
         });
     }
 
+    pub(in crate::behavior) fn is_readonly_defunc_callable(call: &lang_ty::Callable) -> bool {
+        call.forbids_behavior(lang_syntax::syntax::ForbiddenBehavior::Gc)
+            && !call.open_state
+            && !call.state.iter().any(|c| {
+                matches!(
+                    c,
+                    lang_ty::StateClause::Up
+                        | lang_ty::StateClause::UpRef
+                        | lang_ty::StateClause::UpMut
+                        | lang_ty::StateClause::UpBindings(_)
+                        | lang_ty::StateClause::Env
+                )
+            })
+    }
+
+    pub(in crate::behavior) fn is_readonly_closure_record_ty(&self, ty: &Ty, depth: usize) -> bool {
+        if depth >= 8 {
+            return false;
+        }
+        let unwrapped = self.program.unwrap_wrapper(ty.base_ty());
+        let Ty::Record(fields, false) = unwrapped.base_ty() else {
+            return false;
+        };
+        if fields.is_empty() || fields.len() > 64 {
+            return false;
+        }
+        let mut has_callable = false;
+        for member in fields.values() {
+            if member.mode.variable || member.mode.mode != lang_syntax::syntax::Mode::Plain {
+                return false;
+            }
+            if self.program.flat_sret_bytes(&member.ty).is_some() {
+                continue;
+            }
+            match member.ty.base_ty() {
+                Ty::Callable(cb) if Self::is_readonly_defunc_callable(cb) => {
+                    has_callable = true;
+                }
+                _ if self.is_readonly_closure_record_ty(&member.ty, depth + 1) => {
+                    has_callable = true;
+                }
+                _ => return false,
+            }
+        }
+        has_callable
+    }
+
+    pub(in crate::behavior) fn is_readonly_closure_record_expr(
+        &self,
+        file: FileId,
+        expr_id: ExprId,
+        depth: usize,
+    ) -> bool {
+        if depth >= 8 {
+            return false;
+        }
+        let ast = self.ast(file);
+        let node = ast.expr(expr_id);
+        let Expr::Record {
+            fields,
+            spread: None,
+            ..
+        } = &node.value
+        else {
+            return false;
+        };
+        if fields.is_empty() || fields.len() > 64 {
+            return false;
+        }
+        let Some(ty) = self.program.types.get(&node.span) else {
+            return false;
+        };
+        let unwrapped = self.program.unwrap_wrapper(ty.base_ty());
+        let Ty::Record(rec_fields, false) = unwrapped.base_ty() else {
+            return false;
+        };
+        let mut has_callable = false;
+        for f in fields {
+            let Some(member) = rec_fields.get(&f.name.value) else {
+                return false;
+            };
+            if member.mode.variable || member.mode.mode != lang_syntax::syntax::Mode::Plain {
+                return false;
+            }
+            let flat_ok = if let Some(v) = f.value {
+                self.expr_flat_sret_bytes(file, v).is_some()
+            } else {
+                self.expr_fits_small_int(f.name.span)
+                    || self.program.flat_sret_bytes(&member.ty).is_some()
+            };
+            if flat_ok {
+                continue;
+            }
+            match member.ty.base_ty() {
+                Ty::Callable(cb) if Self::is_readonly_defunc_callable(cb) => {
+                    has_callable = true;
+                }
+                _ if f
+                    .value
+                    .is_some_and(|v| self.is_readonly_closure_record_expr(file, v, depth + 1)) =>
+                {
+                    has_callable = true;
+                }
+                _ => return false,
+            }
+        }
+        has_callable
+    }
+
     pub(in crate::behavior) fn is_non_flat_gc_composite_return(&self, ty: &Ty) -> bool {
+        if self.is_readonly_closure_record_ty(ty, 0) {
+            return false;
+        }
         self.program.is_composite(ty) == Some(true)
             && self.program.flat_sret_bytes(ty).is_none()
             && self.program.is_flat_nogc_layout(ty) == Some(false)

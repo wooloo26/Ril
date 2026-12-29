@@ -3808,3 +3808,193 @@ fn main() @io -> () {
     );
     Ok(())
 }
+
+#[test]
+fn nogc_aot_with_records_where_fn_and_closure_records_and_rejects_mut_closure_record()
+-> Result<(), String> {
+    let source = r#"
+@no(gc)
+
+use std/sys
+
+type Pair = .{ a |> U32, b |> U32 }
+
+eff Arith {
+    fn add(x |> U32, y |> U32) -> U32
+    fn mul(x |> U32, y |> U32) -> U32
+}
+
+eff Step {
+    fn next(x |> U32) @ctl -> U32
+}
+
+eff PairEff {
+    fn make(x |> U32) -> Pair
+}
+
+fn clamp_add(a |> U32, b |> U32) -> U32 {
+    if a <= 100000 && b <= 100000 { a + b } else { 0 }
+}
+
+fn clamp_mul(a |> U32, b |> U32) -> U32 {
+    if a <= 1000 && b <= 1000 { a * b } else { 0 }
+}
+
+fn run_math_inline() @Arith -> U32 {
+    with Arith = .{
+        add: \a, b -> clamp_add(a, b),
+        mul: \a, b -> Arith::add(a, b),
+    }
+    Arith::mul(2, 3)
+}
+
+fn run_math_local() -> U32 {
+    let h = .{
+        add: \a, b -> clamp_add(clamp_add(a, b), 1),
+        mul: \a, b -> clamp_mul(a, b),
+    }
+    with Arith = h
+    clamp_add(Arith::add(2, 3), Arith::mul(2, 3))
+}
+
+fn run_ctl_where() -> U32 {
+    with @ctl Step::next = \x, k -> {
+        Ctl::resume(k, bump(x))
+        where fn bump(v |> U32) -> U32 {
+            clamp_add(v, 7)
+        }
+    }
+    Step::next(3)
+}
+
+fn run_where_sret_handler() -> U32 {
+    with PairEff::make = mk
+    let p = PairEff::make(4)
+    clamp_add(p.a, p.b)
+    where fn mk(x |> U32) -> Pair {
+        .{ a: x, b: clamp_add(x, x) }
+    }
+}
+
+fn pick_pure(flag: bool) -> fn(U32) @no(gc) &no(up) -> U32 {
+    if flag {
+        \x -> clamp_add(x, 1)
+    } else {
+        \x -> clamp_add(x, x)
+    }
+}
+
+fn pick_mixed(flag: bool, k |> U32) -> fn(U32) @no(gc) -> U32 {
+    if flag {
+        \x -> clamp_add(x, k)
+    } else {
+        \x -> clamp_add(x, x)
+    }
+}
+
+fn make_ops(flag: bool, base |> U32) -> .{ add: fn(U32) @no(gc) -> U32, diff: fn(U32) @no(gc) -> U32, tag |> U32 } {
+    if flag {
+        .{
+            add: \x -> clamp_add(base, x),
+            diff: \x -> if base >= x { base - x } else { 0 },
+            tag: base,
+        }
+    } else {
+        .{
+            add: \x -> clamp_add(clamp_add(base, x), 1),
+            diff: \x -> clamp_add(x, 2),
+            tag: clamp_add(base, 5),
+        }
+    }
+}
+
+fn main() @io -> () {
+    let r1 = {
+        with Arith = .{
+            add: \a, b -> clamp_add(clamp_add(a, b), 100),
+            mul: \a, b -> clamp_mul(a, b),
+        }
+        run_math_inline()
+    }
+    let r2 = run_math_local()
+    let r3 = run_ctl_where()
+    let r4 = run_where_sret_handler()
+    let p1 = pick_pure(true)(5)
+    let p2 = pick_pure(false)(5)
+    let m1 = pick_mixed(true, 9)(4)
+    let m2 = pick_mixed(false, 9)(4)
+    let ops1 = make_ops(true, 20)
+    let ops2 = make_ops(false, 20)
+    let r5 = clamp_add(clamp_add(ops1.add(5), ops1.diff(3)), ops1.tag)
+    let r6 = clamp_add(clamp_add(ops2.add(5), ops2.diff(3)), ops2.tag)
+    let total = clamp_add(
+        clamp_add(clamp_add(r1, r2), clamp_add(r3, r4)),
+        clamp_add(
+            clamp_add(clamp_add(p1, p2), clamp_add(m1, m2)),
+            clamp_add(r5, r6),
+        ),
+    )
+    let Ok(mut out) = Sys::Buffer::alloc<U8>(16, 0) else { Sys::exit(12) }
+    defer Sys::Buffer::free(out)
+    match Sys::Format::write_u32(mut out, total) {
+        Ok(n) -> {
+            let _ = Result::to_option(Sys::Io::write_stdout(ref out, 0, n))
+            let _ = Result::to_option(Sys::Io::write_stdout(bytes"\n", 0, 1))
+        }
+        Err(_) -> ()
+    }
+}
+"#;
+    let mut pkg = VirtualPackage::new(Unit::Bin);
+    pkg.no = NoProfile::NOGC;
+    pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
+    let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let exe = dir.path().join("nogc_with_closure_recs");
+    Driver
+        .compile_aot(&pkg, &exe)
+        .map_err(|diags| format!("nogc AOT build failed: {diags:#?}"))?;
+    let out = std::process::Command::new(&exe)
+        .output()
+        .map_err(|e| e.to_string())?;
+    assert!(
+        out.status.success(),
+        "nogc AOT failed status={:?} stderr={}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "294");
+
+    // Negative soundness guard: escaping record holding a mutable `&up` closure still fails E0628 in `@no(gc)`.
+    let bad_src = r#"
+@no(gc)
+
+fn make_counter() &env -> new .{ step: fn() &up(mut) -> U32 } {
+    var n: U32 = 0
+    .{
+        step: \-> {
+            n = if n < 1000 { n + 1 } else { n }
+            n
+        },
+    }
+}
+
+fn main() -> () {
+    let mut c = make_counter()
+    let _ = c.step()
+}
+"#;
+    let mut bad_pkg = VirtualPackage::new(Unit::Bin);
+    bad_pkg.no = NoProfile::NOGC;
+    bad_pkg.insert(bad_pkg.entry.clone(), bad_src.as_bytes().to_vec());
+    let checked = Driver.check(&bad_pkg, Stage::Access);
+    assert!(
+        checked
+            .result
+            .diagnostics
+            .iter()
+            .any(|d| d.code == Some(Code::E0628)),
+        "expected E0628 rejecting escaping mutable closure record in @no(gc), got: {:?}",
+        checked.result.diagnostics
+    );
+    Ok(())
+}

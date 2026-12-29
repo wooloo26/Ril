@@ -183,6 +183,25 @@ impl KnownValues {
                 continue;
             };
             for &(dst, ref inst) in &block.instructions {
+                match inst {
+                    Instruction::StackCompositeInit {
+                        kind: crate::StackCompositeKind::Tuple,
+                        len,
+                        ..
+                    } if !tuple_bad_use.contains(&dst) && *len <= 64 => {
+                        tuple_slots.insert(dst, vec![None; *len]);
+                        continue;
+                    }
+                    Instruction::StackCompositeInit {
+                        kind: crate::StackCompositeKind::Record,
+                        len,
+                        ..
+                    } if !rec_bad_use.contains(&dst) && *len <= 64 => {
+                        record_fields.insert(dst, vec![None; *len]);
+                        continue;
+                    }
+                    _ => {}
+                }
                 let Instruction::RuntimeCall { op, arguments } = inst else {
                     continue;
                 };

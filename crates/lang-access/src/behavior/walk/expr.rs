@@ -485,8 +485,11 @@ impl<'a> Collector<'a> {
                 let ty = self.program.types.get(&span);
                 if ty.and_then(|t| self.program.flat_sret_bytes(t)).is_some()
                     || self.expr_flat_sret_bytes(ctx.file, expr_id).is_some()
+                    || (spread.is_none()
+                        && (ty.is_some_and(|t| self.is_readonly_closure_record_ty(t, 0))
+                            || self.is_readonly_closure_record_expr(ctx.file, expr_id, 0)))
                 {
-                    // Zero-GC flat stack/`sret` record (`<= 512` bytes).
+                    // Zero-GC flat stack/`sret` record (`<= 512` bytes) or read-only defunctionalized closure record.
                 } else {
                     match ty.and_then(|t| self.program.is_flat_arena_layout(t)) {
                         Some(true) => {
