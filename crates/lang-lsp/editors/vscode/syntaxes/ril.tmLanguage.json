@@ -155,6 +155,10 @@
           }
         },
         {
+          "name": "storage.modifier.ril",
+          "match": "\\bsum(?=\\s*\\{)"
+        },
+        {
           "name": "support.type.primitive.ril",
           "match": "\\btype(?=<)"
         },

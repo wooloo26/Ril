@@ -478,6 +478,46 @@ impl AstHasher {
         self.hash_exprs(ast, &f.attrs);
     }
 
+    fn hash_type_fn_return(&mut self, ast: &Ast, ret: &lang_syntax::syntax::TypeFnReturn) {
+        match ret {
+            lang_syntax::syntax::TypeFnReturn::Type(t) => {
+                self.mix(1);
+                self.hash_ty(ast, *t);
+            }
+            lang_syntax::syntax::TypeFnReturn::Nominal => self.mix(2),
+            lang_syntax::syntax::TypeFnReturn::Sum => self.mix(3),
+        }
+    }
+
+    fn hash_variant(&mut self, ast: &Ast, v: &Variant) {
+        match v {
+            Variant::Constructor {
+                name,
+                payload,
+                attrs,
+            } => {
+                self.mix(1);
+                self.mix_name(name);
+                match payload {
+                    Some(ts) => {
+                        self.mix(1);
+                        self.mix(ts.len());
+                        for (st, t) in ts {
+                            self.hash_storage(ast, st);
+                            self.hash_ty(ast, *t);
+                        }
+                    }
+                    None => self.mix(0),
+                }
+                self.hash_exprs(ast, attrs);
+            }
+            Variant::Spread(t) => {
+                self.mix(2);
+                self.hash_ty(ast, *t);
+            }
+        }
+    }
+
     fn hash_stmt(&mut self, ast: &Ast, id: StmtId) {
         let node = ast.stmt(id);
         self.mix_span(node.span);
@@ -511,44 +551,19 @@ impl AstHasher {
                     TypeDefinition::Function(ps, ret, body) => {
                         self.mix(2);
                         self.hash_generic_params(ast, ps);
-                        self.hash_ty(ast, *ret);
+                        self.hash_type_fn_return(ast, ret);
                         self.hash_expr(ast, *body);
                     }
                     TypeDefinition::BuiltinFunction(ps, ret) => {
                         self.mix(3);
                         self.hash_generic_params(ast, ps);
-                        self.hash_ty(ast, *ret);
+                        self.hash_type_fn_return(ast, ret);
                     }
                     TypeDefinition::Sum(vs) => {
                         self.mix(4);
                         self.mix(vs.len());
                         for v in vs {
-                            match v {
-                                Variant::Constructor {
-                                    name,
-                                    payload,
-                                    attrs,
-                                } => {
-                                    self.mix(1);
-                                    self.mix_name(name);
-                                    match payload {
-                                        Some(ts) => {
-                                            self.mix(1);
-                                            self.mix(ts.len());
-                                            for (st, t) in ts {
-                                                self.hash_storage(ast, st);
-                                                self.hash_ty(ast, *t);
-                                            }
-                                        }
-                                        None => self.mix(0),
-                                    }
-                                    self.hash_exprs(ast, attrs);
-                                }
-                                Variant::Spread(t) => {
-                                    self.mix(2);
-                                    self.hash_ty(ast, *t);
-                                }
-                            }
+                            self.hash_variant(ast, v);
                         }
                     }
                     TypeDefinition::Unit => self.mix(5),
@@ -909,6 +924,40 @@ impl AstHasher {
             Type::TypeValue(inner) => {
                 self.mix(29);
                 self.hash_opt_ty(ast, *inner);
+            }
+            Type::SumLiteral(items) => {
+                self.mix(30);
+                self.mix(items.len());
+                for item in items {
+                    match item {
+                        lang_syntax::syntax::SumLiteralItem::Static(v) => {
+                            self.mix(1);
+                            self.hash_variant(ast, v);
+                        }
+                        lang_syntax::syntax::SumLiteralItem::Mapped {
+                            pattern,
+                            iterable,
+                            tag,
+                            payload,
+                        } => {
+                            self.mix(2);
+                            self.hash_pat(ast, *pattern);
+                            self.hash_expr(ast, *iterable);
+                            self.hash_expr(ast, *tag);
+                            match payload {
+                                Some(ts) => {
+                                    self.mix(1);
+                                    self.mix(ts.len());
+                                    for (st, t) in ts {
+                                        self.hash_storage(ast, st);
+                                        self.hash_ty(ast, *t);
+                                    }
+                                }
+                                None => self.mix(0),
+                            }
+                        }
+                    }
+                }
             }
         }
     }

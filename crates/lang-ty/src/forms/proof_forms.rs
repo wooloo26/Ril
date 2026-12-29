@@ -853,7 +853,12 @@ impl Checker<'_> {
                             .unwrap_or(Ty::Unknown),
                     );
                 }
-                let result = self.type_expr(&mut tf_env, ret);
+                let result = match ret {
+                    syntax::TypeFnReturn::Type(ret_ty) => self.type_expr(&mut tf_env, ret_ty),
+                    syntax::TypeFnReturn::Nominal | syntax::TypeFnReturn::Sum => {
+                        Ty::TypeValue(None)
+                    }
+                };
                 Some(Ty::TypeFn {
                     params: param_tys,
                     result: Box::new(result),
@@ -889,7 +894,12 @@ impl Checker<'_> {
                             .unwrap_or(Ty::Unknown),
                     );
                 }
-                let result = self.type_expr(&mut tf_env, ret);
+                let result = match ret {
+                    syntax::TypeFnReturn::Type(ret_ty) => self.type_expr(&mut tf_env, ret_ty),
+                    syntax::TypeFnReturn::Nominal | syntax::TypeFnReturn::Sum => {
+                        Ty::TypeValue(None)
+                    }
+                };
                 Some(Ty::TypeFn {
                     params: param_tys,
                     result: Box::new(result),
@@ -919,10 +929,13 @@ impl Checker<'_> {
         if partition_type_fn_params(params).1.is_some() || params.is_empty() {
             return false;
         }
-        if matches!(
-            &self.ast(file).ty(*ret).value,
-            syntax::Type::TypeValue(None)
-        ) {
+        if match ret {
+            syntax::TypeFnReturn::Nominal | syntax::TypeFnReturn::Sum => true,
+            syntax::TypeFnReturn::Type(ret_ty) => matches!(
+                &self.ast(file).ty(*ret_ty).value,
+                syntax::Type::TypeValue(None)
+            ),
+        } {
             return true;
         }
         let body_span = self.ast(file).expr(*body).span;
@@ -1137,8 +1150,11 @@ impl Checker<'_> {
         if partition_type_fn_params(params).1.is_some() {
             return false;
         }
+        let syntax::TypeFnReturn::Type(ret_ty) = ret else {
+            return false;
+        };
         if matches!(
-            &self.ast(file).ty(*ret).value,
+            &self.ast(file).ty(*ret_ty).value,
             syntax::Type::Named(p)
                 if p.segments.len() == 1
                     && p.segments.first().is_some_and(|s| s.name.value == "bool")
@@ -1168,13 +1184,18 @@ impl Checker<'_> {
             {
                 true
             }
-            TypeDefinition::BuiltinFunction(_, _) => true,
+            TypeDefinition::BuiltinFunction(_, ret) => {
+                matches!(ret, syntax::TypeFnReturn::Type(_))
+            }
             TypeDefinition::Function(params, ret, body) => {
                 if partition_type_fn_params(params).1.is_none() {
                     return false;
                 }
+                let syntax::TypeFnReturn::Type(ret_ty) = ret else {
+                    return false;
+                };
                 if matches!(
-                    &self.ast(file).ty(*ret).value,
+                    &self.ast(file).ty(*ret_ty).value,
                     syntax::Type::TypeValue(None)
                 ) {
                     return false;
@@ -1223,17 +1244,24 @@ impl Checker<'_> {
                 true
             }
             TypeDefinition::BuiltinFunction(_, ret) => matches!(
-                &self.ast(file).ty(*ret).value,
-                syntax::Type::Named(p)
-                    if p.segments.len() == 1
-                        && p.segments.first().is_some_and(|s| s.name.value == "bool")
+                ret,
+                syntax::TypeFnReturn::Type(ret_ty)
+                    if matches!(
+                        &self.ast(file).ty(*ret_ty).value,
+                        syntax::Type::Named(p)
+                            if p.segments.len() == 1
+                                && p.segments.first().is_some_and(|s| s.name.value == "bool")
+                    )
             ),
             TypeDefinition::Function(params, ret, body) => {
                 if partition_type_fn_params(params).1.is_none() {
                     return false;
                 }
+                let syntax::TypeFnReturn::Type(ret_ty) = ret else {
+                    return false;
+                };
                 if matches!(
-                    &self.ast(file).ty(*ret).value,
+                    &self.ast(file).ty(*ret_ty).value,
                     syntax::Type::Named(p)
                         if p.segments.len() == 1
                             && p.segments.first().is_some_and(|s| s.name.value == "bool")

@@ -16,6 +16,7 @@ use pkg/ast/nodes::(
     Storage,
     TypeDecl,
     TypeDefinition,
+    TypeFnReturn,
     TypeNode,
     Variant,
 )
@@ -375,10 +376,14 @@ pkg fn print_function(vis: DocId, fun: Function, stmt_span: Span) @Fmt -> DocId 
 
 pkg fn print_type_decl(vis: DocId, td: TypeDecl, stmt_span: Span) @Fmt -> DocId {
     let mut parts: []DocId = [vis]
-    if td.is_linear {
+    let is_type_fn = match td.definition {
+        TypeDefinition::TypeFunction(..) | TypeDefinition::BuiltinFunction(..) -> true
+        _ -> false
+    }
+    if td.is_linear && !is_type_fn {
         Array::push(mut parts, Context::text("linear "))
     }
-    let type_prefix = if let Some(vis_str) = Ids::rep_as_str(td.rep_vis) {
+    let type_prefix = if !is_type_fn && let Some(vis_str) = Ids::rep_as_str(td.rep_vis) {
         "type({vis_str}) "
     } else {
         "type "
@@ -407,7 +412,7 @@ pkg fn print_type_decl(vis: DocId, td: TypeDecl, stmt_span: Span) @Fmt -> DocId 
 
     match td.definition {
         TypeDefinition::Unit | TypeDefinition::Sealed -> ()
-        TypeDefinition::BuiltinFunction(params, ret_id) -> {
+        TypeDefinition::BuiltinFunction(params, ret) -> {
             if len(params) > 0 {
                 let gen_limit = Tokens::find_angle_close(
                     Fmt::tokens(),
@@ -421,10 +426,10 @@ pkg fn print_type_decl(vis: DocId, td: TypeDecl, stmt_span: Span) @Fmt -> DocId 
                 )
             }
             Array::push(mut parts, Context::text(" -> "))
-            Array::push(mut parts, Ty::print_type(ret_id))
+            Array::push(mut parts, print_type_fn_return(td, ret))
         }
         TypeDefinition::Data(ty_id) -> print_type_data_def(mut parts, td, ty_id, stmt_span)
-        TypeDefinition::TypeFunction(params, ret_id, body_id) -> {
+        TypeDefinition::TypeFunction(params, ret, body_id) -> {
             if len(params) > 0 {
                 let gen_limit = Tokens::find_angle_close(
                     Fmt::tokens(),
@@ -438,7 +443,7 @@ pkg fn print_type_decl(vis: DocId, td: TypeDecl, stmt_span: Span) @Fmt -> DocId 
                 )
             }
             Array::push(mut parts, Context::text(" -> "))
-            Array::push(mut parts, Ty::print_type(ret_id))
+            Array::push(mut parts, print_type_fn_return(td, ret))
             Array::push(mut parts, Context::text(" "))
             Array::push(mut parts, FmtExpr::print_expr(body_id))
         }
@@ -460,6 +465,21 @@ pkg fn print_type_decl(vis: DocId, td: TypeDecl, stmt_span: Span) @Fmt -> DocId 
     }
 
     Context::concat(ref parts)
+}
+
+fn print_type_fn_return(td: TypeDecl, ret: TypeFnReturn) @Fmt -> DocId {
+    match ret {
+        TypeFnReturn::RetType(ret_id) -> Ty::print_type(ret_id)
+        TypeFnReturn::RetNominal | TypeFnReturn::RetSum -> {
+            let lin = if td.is_linear { "linear " } else { "" }
+            let vis = if let Some(v) = Ids::rep_as_str(td.rep_vis) { "({v})" } else { "" }
+            let kind = match ret {
+                TypeFnReturn::RetNominal -> "nom"
+                _ -> "sum"
+            }
+            Context::text("{lin}type{vis} {kind}")
+        }
+    }
 }
 
 mut fn print_type_data_def(
@@ -578,7 +598,7 @@ fn is_unit_type(t: TypeId) @Fmt -> bool {
     Arena::ty(Fmt::ast(), t).value == TypeNode::Unit
 }
 
-fn print_variant(variant: Variant, next_limit: int) @Fmt -> DocId {
+pkg fn print_variant(variant: Variant, next_limit: int) @Fmt -> DocId {
     match variant {
         Variant::Constructor(name, payload, attrs) -> {
             let mut parts: []DocId = []

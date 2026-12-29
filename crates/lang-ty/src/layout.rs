@@ -1,8 +1,6 @@
 //! Unified compile-time value layout classification (`TypeLayout`) and flat zero-GC
 //! stack/arena layout queries shared across `lang-ty`, `lang-access`, and `lang-mir`.
 
-use std::collections::BTreeMap;
-
 use lang_hir::DefinitionId;
 
 use crate::{
@@ -240,6 +238,7 @@ impl TypedProgram {
             | Ty::Callable(_)
             | Ty::TypeFn { .. }
             | Ty::TypeValue(_)
+            | Ty::SumSpec(_)
             | Ty::Entity(_) => TypeLayout::GcOnly,
             Ty::Refined(base, refs) => {
                 if matches!(base.as_ref(), Ty::Int) {
@@ -323,7 +322,7 @@ impl TypedProgram {
                 active.pop();
                 inner
             }
-            Ty::Adt(adt) if self.is_pure_tag_sum(adt.definition) => TypeLayout::ImmediateScalar,
+            Ty::Adt(adt) if self.is_pure_tag_sum_adt(adt) => TypeLayout::ImmediateScalar,
             Ty::Tuple(items) if items.is_empty() => TypeLayout::ImmediateScalar,
             Ty::Tuple(_) | Ty::Record(..) | Ty::Adt(_) => match self.flat_arena_layout_info(ty) {
                 None => TypeLayout::Unknown,
@@ -397,7 +396,7 @@ impl TypedProgram {
                             )
                         }
                     }
-                    AdtKind::Sum => self.is_pure_tag_sum(adt.definition),
+                    AdtKind::Sum => self.is_pure_tag_sum_adt(adt),
                 }
             }
             _ => false,
@@ -459,6 +458,7 @@ impl TypedProgram {
             | Ty::Callable(_)
             | Ty::TypeFn { .. }
             | Ty::TypeValue(_)
+            | Ty::SumSpec(_)
             | Ty::Entity(_) => None,
             Ty::Unit | Ty::Never | Ty::Bool | Ty::F32 => Some(0),
             Ty::F64 => Some(if allow_unboxed_f64 { 0 } else { 24 }),
@@ -548,19 +548,14 @@ impl TypedProgram {
                         res
                     }
                     AdtKind::Sum => {
-                        if self.is_pure_tag_sum(adt.definition) {
+                        if self.is_pure_tag_sum_adt(adt) {
                             return Some(0);
                         }
-                        if self
-                            .adts
-                            .sum_variant_member_modes
-                            .get(&adt.definition)
-                            .is_some_and(|vs| {
-                                vs.values().flatten().any(|m| {
-                                    m.mode != lang_syntax::syntax::Mode::Plain || m.variable
-                                })
-                            })
-                        {
+                        if self.sum_variant_modes_ref(adt).is_some_and(|vs| {
+                            vs.values()
+                                .flatten()
+                                .any(|m| m.mode != lang_syntax::syntax::Mode::Plain || m.variable)
+                        }) {
                             return None;
                         }
                         let Some(variants) = self.sum_variants_instantiated(adt) else {
@@ -784,6 +779,7 @@ impl TypedProgram {
             | Ty::Callable(_)
             | Ty::TypeFn { .. }
             | Ty::TypeValue(_)
+            | Ty::SumSpec(_)
             | Ty::Entity(_) => Some(None),
             Ty::Refined(base, refs) => {
                 if matches!(base.as_ref(), Ty::Int) {
@@ -876,12 +872,8 @@ impl TypedProgram {
                         }
                     }
                     AdtKind::Sum => {
-                        if self.is_pure_tag_sum(adt.definition) {
-                            let n = self
-                                .adts
-                                .sum_variant_payloads
-                                .get(&adt.definition)
-                                .map_or(1, BTreeMap::len);
+                        if self.is_pure_tag_sum_adt(adt) {
+                            let n = self.sum_variants_ref(adt).map_or(1, |v| v.len());
                             let base = if n <= 256 { (1, 1) } else { (2, 2) };
                             return Some(Self::apply_layout_attrs(base.0, base.1, attrs));
                         }

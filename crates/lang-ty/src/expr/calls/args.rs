@@ -274,11 +274,7 @@ impl Checker<'_> {
         }
         match cur.erased_base() {
             Ty::Unit | Ty::Bool | Ty::Int | Ty::F32 | Ty::F64 => true,
-            Ty::Adt(adt) if adt.kind == crate::AdtKind::Sum => crate::program::is_pure_tag_sum_def(
-                self.hir,
-                &self.imported.type_meta,
-                adt.definition,
-            ),
+            Ty::Adt(adt) if adt.kind == crate::AdtKind::Sum => self.is_pure_tag_sum_adt(&adt),
             _ => false,
         }
     }

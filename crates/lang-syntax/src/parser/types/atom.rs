@@ -31,6 +31,13 @@ impl Parser<'_> {
                 Type::Callable(Box::new(self.signature(false, true, false)?))
             }
             "fn" if pattern => self.callable_pattern()?,
+            "sum"
+                if !pattern
+                    && self.current().kind == Kind::Ident(IdentKind::Value)
+                    && self.next_text() == "{" =>
+            {
+                self.sum_literal_type()?
+            }
             "type" if self.next_text() == "fn" => self.type_fn_type(pattern)?,
             "type" => {
                 self.bump();
@@ -508,5 +515,40 @@ impl Parser<'_> {
             result_mode,
             result,
         })
+    }
+
+    pub(super) fn sum_literal_type(&mut self) -> Result<Type> {
+        self.bump();
+        self.open("{", "}", Layout::Block)?;
+        let mut items = Vec::new();
+        self.separators();
+        while !self.is("}") {
+            let item = if self.at_in_gen_clause() {
+                let (_, _, pattern, iterable) = self.parse_in_gen_clause(false)?;
+                self.skip_lines();
+                self.require("->")?;
+                self.skip_lines();
+                self.open("(", ")", Layout::List)?;
+                self.skip_lines();
+                let tag = self.expr()?;
+                self.skip_lines();
+                self.close(")")?;
+                let payload = self.parse_sum_variant_payload()?;
+                crate::syntax::SumLiteralItem::Mapped {
+                    pattern,
+                    iterable,
+                    tag,
+                    payload,
+                }
+            } else {
+                crate::syntax::SumLiteralItem::Static(self.parse_sum_variant()?)
+            };
+            items.push(item);
+            if !self.separators() {
+                break;
+            }
+        }
+        self.close("}")?;
+        Ok(Type::SumLiteral(items))
     }
 }

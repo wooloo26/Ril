@@ -47,13 +47,6 @@ impl fmt::Display for Display<'_> {
                 }
                 if self.qualified {
                     f.write_str(&self.hir.export_name(adt.definition))?;
-                } else if let Some(owner) = self.hir.type_where_owner(adt.definition) {
-                    write!(
-                        f,
-                        "{}::{}",
-                        self.hir.definition(owner).name.value,
-                        self.hir.definition(adt.definition).name.value
-                    )?;
                 } else {
                     f.write_str(&self.hir.definition(adt.definition).name.value)?;
                 }
@@ -238,6 +231,7 @@ impl fmt::Display for Display<'_> {
             }
             Ty::TypeValue(Some(ty)) => write!(f, "type<{}>", show(ty)),
             Ty::TypeValue(None) => f.write_str("type"),
+            Ty::SumSpec(_) => f.write_str("sum { ... }"),
             Ty::Entity(_) => f.write_str("Entity"),
             Ty::Domain(members) => {
                 for (index, member) in members.iter().enumerate() {

@@ -1162,7 +1162,16 @@ impl<'a> TirLowerer<'a> {
                     .or_else(|| path.segments.last().map(|part| part.name.value.clone()))
                     .unwrap_or_default();
                 let is_unit_variant = payload.as_ref().is_none_or(Vec::is_empty)
-                    && resolved.is_some_and(|def| self.typed.is_unit_variant(def));
+                    && (resolved.is_some_and(|def| self.typed.is_unit_variant(def))
+                        || (resolved.is_none()
+                            && ty.as_ref().map(Ty::base_ty).is_some_and(|base| match base {
+                                Ty::Adt(adt) if adt.kind == crate::AdtKind::Sum => self
+                                    .typed
+                                    .sum_variants_ref(adt)
+                                    .and_then(|vars| vars.get(&tag).map(Vec::is_empty))
+                                    .unwrap_or(false),
+                                _ => false,
+                            })));
                 let packed_tuple = self.typed.packed_tuple_patterns.contains(&span);
                 let lowered_payload = payload
                     .as_ref()

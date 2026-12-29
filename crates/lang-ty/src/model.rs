@@ -193,6 +193,7 @@ pub enum Ty {
     Callable(Arc<Callable>),
     TypeFn { params: Vec<Ty>, result: Box<Ty> },
     TypeValue(Option<Box<Ty>>),
+    SumSpec(BTreeMap<String, Vec<Member>>),
     Entity(Option<crate::value::QuotedEntity>),
     Domain(Vec<Ty>),
     Literal(Value),
@@ -318,6 +319,22 @@ impl Ty {
             Self::TypeValue(inner) => {
                 Self::TypeValue(inner.as_ref().map(|t| Box::new(t.erased_base())))
             }
+            Self::SumSpec(variants) => Self::SumSpec(
+                variants
+                    .iter()
+                    .map(|(k, ms)| {
+                        (
+                            k.clone(),
+                            ms.iter()
+                                .map(|m| Member {
+                                    ty: m.ty.erased_base(),
+                                    mode: m.mode,
+                                })
+                                .collect(),
+                        )
+                    })
+                    .collect(),
+            ),
             Self::Domain(items) => Self::Domain(items.iter().map(Self::erased_base).collect()),
             Self::Projection(inner, id) => Self::Projection(Box::new(inner.erased_base()), *id),
             other => other.clone(),

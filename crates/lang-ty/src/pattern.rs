@@ -299,6 +299,52 @@ impl Checker<'_> {
                             .last()
                             .map_or("", |part| part.name.value.as_str())
                     });
+                if resolved_ctor.is_none()
+                    && path.segments.len() >= 2
+                    && let Some((_, prefix_segs)) = path.segments.split_last()
+                    && let Some(prefix_last) = prefix_segs.last()
+                {
+                    let prefix_span = prefix_last.name.span;
+                    let prefix_path = lang_syntax::syntax::Path {
+                        segments: prefix_segs.to_vec(),
+                        span: prefix_span,
+                    };
+                    let mut base_scrut = &normalized;
+                    while let Ty::Refined(inner, _) = base_scrut {
+                        base_scrut = inner;
+                    }
+                    let prefix_ty = if prefix_last.arguments.is_empty()
+                        && let Ty::Adt(adt) = base_scrut
+                        && self
+                            .resolve(prefix_span)
+                            .is_some_and(|id| id == adt.definition)
+                    {
+                        normalized.clone()
+                    } else {
+                        self.named_type(env, &prefix_path)
+                    };
+                    let prefix_norm = self.normalize(&prefix_ty);
+                    let prefix_base = match &prefix_norm {
+                        Ty::Refined(inner, _) => inner.as_ref(),
+                        other => other,
+                    };
+                    if let (Ty::Adt(prefix_adt), Ty::Adt(scrut_adt)) = (prefix_base, base_scrut)
+                        && prefix_adt.definition != scrut_adt.definition
+                    {
+                        self.error(
+                            Code::E0301,
+                            node.span,
+                            format!(
+                                "constructor {name} does not belong to {}",
+                                normalized.display(self.hir)
+                            ),
+                        );
+                        for &item in items.iter().flatten() {
+                            self.pattern(env, item, &Ty::Unknown);
+                        }
+                        return;
+                    }
+                }
                 let payload =
                     self.pattern_payload(env, name, resolved_ctor, &normalized, node.span);
                 let unit_payload =

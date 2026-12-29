@@ -169,6 +169,28 @@ impl Checker<'_> {
     ) -> Eval {
         let node = self.ast(env.ctx.file).expr(callee);
         if let Expr::Path(path) = &node.value {
+            if let Some((tag, _)) = self.adts.resolved_sum_variants.get(&path.span).cloned() {
+                let mut values: Vec<_> = self
+                    .eval_args(env, slots, args, fuel)?
+                    .into_iter()
+                    .map(|(_, value)| value)
+                    .collect();
+                if values.is_empty()
+                    && matches!(self.types.get(&self.ast(env.ctx.file).expr(callee).span),
+                        Some(Ty::Callable(call)) if matches!(call.parameters.as_slice(), [parameter] if self.normalize(&parameter.ty) == Ty::Unit))
+                {
+                    values.push(Value::Unit);
+                }
+                if self.packed_tuple_payloads.contains(&span) {
+                    return Ok(Value::Tag(tag, vec![Value::Tuple(values)]));
+                } else if self.tuple_payloads.contains_key(&span)
+                    && let [Value::Tuple(items)] = values.as_slice()
+                {
+                    return Ok(Value::Tag(tag, items.clone()));
+                } else {
+                    return Ok(Value::Tag(tag, values));
+                }
+            }
             let id = self.resolve(path.span).ok_or_else(|| nonstatic(span))?;
             let def = self.hir.definition(id);
             let name = def.name.value.as_str();

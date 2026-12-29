@@ -629,8 +629,7 @@ impl Lowering<'_> {
                 }
                 let res = match adt.kind {
                     AdtKind::Nominal => {
-                        if let Some(layout) = self.typed.adts.nominal_layouts.get(&def_id).cloned()
-                        {
+                        if let Some(layout) = self.typed.nominal_layout(adt) {
                             if self.layout_is_ffi_handle(&layout, &mut HashSet::new()) {
                                 FfiSchema::Handle { name }
                             } else {
@@ -679,9 +678,7 @@ impl Lowering<'_> {
                         }
                     }
                     AdtKind::Sum => {
-                        if let Some(variants) =
-                            self.typed.adts.sum_variant_payloads.get(&def_id).cloned()
-                        {
+                        if let Some(variants) = self.typed.sum_variants_instantiated(adt) {
                             let mut ffi_variants = Vec::with_capacity(variants.len());
                             for (vname, payloads) in variants {
                                 let tag_id = self.intern_tag(&vname);
@@ -720,9 +717,9 @@ impl Lowering<'_> {
                 }
                 if adt.kind == AdtKind::Nominal
                     && seen.insert(adt.definition)
-                    && let Some(inner) = self.typed.adts.nominal_layouts.get(&adt.definition)
+                    && let Some(inner) = self.typed.nominal_layout(adt)
                 {
-                    return self.layout_is_ffi_handle(inner, seen);
+                    return self.layout_is_ffi_handle(&inner, seen);
                 }
                 false
             }

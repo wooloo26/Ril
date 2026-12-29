@@ -205,11 +205,18 @@ pub type TypeDecl = .{
     definition: TypeDefinition,
 }
 
+-- Return kind of a `type fn` declaration.
+pub type sum TypeFnReturn {
+    RetType(TypeId)
+    RetNominal
+    RetSum
+}
+
 -- Right-hand side of a `type` declaration.
 pub type sum TypeDefinition {
     Data(TypeId)
-    TypeFunction([]GenericParam, TypeId, ExprId)
-    BuiltinFunction([]GenericParam, TypeId)
+    TypeFunction([]GenericParam, TypeFnReturn, ExprId)
+    BuiltinFunction([]GenericParam, TypeFnReturn)
     Sum([]Variant)
     Unit
     Sealed
@@ -219,6 +226,12 @@ pub type sum TypeDefinition {
 pub type sum Variant {
     Constructor(Name, ?[](Storage, TypeId), []ExprId)
     Spread(TypeId)
+}
+
+-- Item inside a `<sum { ... }>` type literal.
+pub type sum SumLiteralItem {
+    StaticItem(Variant)
+    MappedItem(PatternId, ExprId, ExprId, ?[](Storage, TypeId))
 }
 
 -- `use` import declaration.
@@ -327,6 +340,7 @@ pub type sum TypeNode {
     Callable(Signature)
     TypeFn(bool, []TypeId, TypeId)
     TypeValue(?TypeId)
+    SumLiteral([]SumLiteralItem)
     CallablePattern(bool, [](Mode, TypeId), Obligations, ?Mode, TypeId)
     Project(TypeId, Member)
     Raw(TypeId)

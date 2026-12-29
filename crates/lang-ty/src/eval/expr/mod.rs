@@ -160,6 +160,48 @@ impl Checker<'_> {
                                     }
                                     return Ok(Value::Entity(QuotedEntity::Variant(adt, tag)));
                                 }
+                                None => {
+                                    if path.segments.len() >= 2
+                                        && let Some((last, prefix_segs)) =
+                                            path.segments.split_last()
+                                        && let Some(prefix_last) = prefix_segs.last()
+                                        && lang_syntax::lexer::word_kind(&last.name.value)
+                                            == Some(lang_syntax::lexer::Word::Pascal)
+                                    {
+                                        let prefix_span = prefix_last.name.span;
+                                        let prefix_path = lang_syntax::syntax::Path {
+                                            segments: prefix_segs.to_vec(),
+                                            span: prefix_span,
+                                        };
+                                        let tag = last.name.value.clone();
+                                        let mut quoted = env.clone();
+                                        quoted.flags.allow_domain = true;
+                                        quoted.generics_mut().values.extend(
+                                            slots.locals.iter().map(|(&k, value)| {
+                                                (k, GenericValue::Data(value.clone()))
+                                            }),
+                                        );
+                                        let prefix_ty = self.named_type(&mut quoted, &prefix_path);
+                                        if let Ty::Adt(adt) =
+                                            self.normalize(&prefix_ty).erased_base()
+                                            && adt.kind == crate::AdtKind::Sum
+                                            && self.sum_variants(&adt).contains_key(&tag)
+                                        {
+                                            if !self
+                                                .is_fully_accessible_in(&adt, env.effective_scope())
+                                            {
+                                                return Err(Signal::Error(
+                                                    lang_source::diag::Code::E0308,
+                                                    span,
+                                                    "type representation is sealed",
+                                                ));
+                                            }
+                                            return Ok(Value::Entity(QuotedEntity::Variant(
+                                                adt, tag,
+                                            )));
+                                        }
+                                    }
+                                }
                                 _ => {}
                             }
                         }
@@ -1253,6 +1295,11 @@ impl Checker<'_> {
         path: &syntax::Path,
         fuel: &mut Budget,
     ) -> Eval {
+        if let Some((tag, is_unit)) = self.adts.resolved_sum_variants.get(&path.span).cloned()
+            && is_unit
+        {
+            return Ok(Value::Tag(tag, Vec::new()));
+        }
         let id = self
             .resolve(path.span)
             .ok_or_else(|| nonstatic(path.span))?;

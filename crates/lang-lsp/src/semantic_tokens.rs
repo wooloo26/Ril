@@ -256,8 +256,9 @@ fn collect_lexical_tokens(
                 insert_token(tokens_by_start, text, tok.span, TT_TYPE, MOD_DEFAULT_LIB);
             }
             Kind::Ident(IdentKind::Value) => {
-                // Contextual `linear` modifier before `type`, or contextual `nom`/`sum` after `type[(sub|pkg)]`.
-                let is_contextual_type_kind = matches!(tok_txt, "nom" | "sum")
+                // Contextual `linear` modifier before `type`, contextual `nom`/`sum` after `type[(sub|pkg)]`,
+                // or contextual `sum` before `{` in `<sum { ... }>`.
+                let is_contextual_type_kind = (matches!(tok_txt, "nom" | "sum")
                     && (i >= 1
                         && tokens
                             .get(i - 1)
@@ -269,7 +270,9 @@ fn collect_lexical_tokens(
                             && tokens
                                 .get(i - 3)
                                 .is_some_and(|t| t.kind == Kind::LParen && t.tight_left)
-                            && tokens.get(i - 1).is_some_and(|t| t.kind == Kind::RParen));
+                            && tokens.get(i - 1).is_some_and(|t| t.kind == Kind::RParen)))
+                    || (tok_txt == "sum"
+                        && tokens.get(i + 1).is_some_and(|t| t.kind == Kind::LBrace));
                 if is_contextual_type_kind
                     || matches!(
                         contextual_type_modifier_at(tokens, text, i),

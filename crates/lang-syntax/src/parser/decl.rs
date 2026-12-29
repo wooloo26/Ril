@@ -1324,14 +1324,14 @@ impl Parser<'_> {
                 return Err(self.error(
                     Code::E0120,
                     type_span,
-                    "'linear' cannot be applied to 'type fn'; use 'linear type nom' or 'linear type sum'",
+                    "'linear' cannot be placed before 'type fn'; write 'type fn Name<...> -> linear type nom' or '-> linear type sum'",
                 ));
             }
             if rep_vis.is_sealed() {
                 return Err(self.error(
                     Code::E0120,
                     rep_vis_span.unwrap_or(type_span),
-                    "type functions cannot be sealed with '(sub)' or '(pkg)'",
+                    "place '(sub)' or '(pkg)' on the return type, e.g. 'type fn Name<...> -> type(sub) nom' or '-> type(sub) sum'",
                 ));
             }
             return self.type_fn_decl();
@@ -1416,23 +1416,127 @@ impl Parser<'_> {
         }
         self.require("->")?;
         self.skip_lines();
-        let ret = self.ty()?;
-        let definition = if self.is("{") {
+        let (ret, kind, rep_vis, rep_vis_span, is_linear) = self.parse_type_fn_return()?;
+        let body_start = self.current().span;
+        let (definition, body_span) = if self.is("{") {
             let body = self.block()?;
-            TypeDefinition::Function(params, ret, body)
+            let bspan = body_start.join(self.last);
+            (TypeDefinition::Function(params, ret, body), Some(bspan))
         } else {
-            TypeDefinition::BuiltinFunction(params, ret)
+            match ret {
+                crate::syntax::TypeFnReturn::Type(_) => {
+                    (TypeDefinition::BuiltinFunction(params, ret), None)
+                }
+                crate::syntax::TypeFnReturn::Nominal | crate::syntax::TypeFnReturn::Sum => {
+                    match rep_vis {
+                        crate::syntax::RepVisibility::Sub if self.kind == FileKind::Interface => (
+                            TypeDefinition::BuiltinFunction(params, ret),
+                            rep_vis_span.or(Some(name.span)),
+                        ),
+                        crate::syntax::RepVisibility::Package => {
+                            return Err(self.error(
+                                Code::E0120,
+                                rep_vis_span.unwrap_or(name.span),
+                                "bodyless sealed type function must use 'sub', not 'pkg'",
+                            ));
+                        }
+                        _ => {
+                            return Err(self.error(
+                                Code::E0120,
+                                self.current().span,
+                                "type function returning 'type nom' or 'type sum' requires a '{ ... }' body",
+                            ));
+                        }
+                    }
+                }
+            }
         };
         Ok(TypeDecl {
             name,
-            kind: TypeKind::Alias,
-            rep_vis: crate::syntax::RepVisibility::Transparent,
-            rep_vis_span: None,
-            is_linear: false,
+            kind,
+            rep_vis,
+            rep_vis_span,
+            is_linear,
             generics: Vec::new(),
             definition,
-            body_span: None,
+            body_span,
         })
+    }
+
+    fn parse_type_fn_return(
+        &mut self,
+    ) -> Result<(
+        crate::syntax::TypeFnReturn,
+        TypeKind,
+        crate::syntax::RepVisibility,
+        Option<Span>,
+        bool,
+    )> {
+        let is_linear_type = self.current().kind == Kind::Ident(IdentKind::Value)
+            && self.text() == "linear"
+            && self.next_text() == "type";
+        let starts_nom_or_sum_return = if is_linear_type {
+            true
+        } else if self.is("type") {
+            let mut look = self.lookahead();
+            look.advance();
+            if look
+                .current()
+                .is_some_and(|t| t.kind == Kind::LParen && t.tight_left)
+            {
+                true
+            } else {
+                look.current().is_some_and(|t| {
+                    t.kind == Kind::Ident(IdentKind::Value)
+                        && matches!(self.next_text(), "nom" | "sum")
+                })
+            }
+        } else {
+            false
+        };
+        if !starts_nom_or_sum_return {
+            let ret = self.ty()?;
+            return Ok((
+                crate::syntax::TypeFnReturn::Type(ret),
+                TypeKind::Alias,
+                crate::syntax::RepVisibility::Transparent,
+                None,
+                false,
+            ));
+        }
+        let is_linear = if is_linear_type {
+            self.bump();
+            true
+        } else {
+            false
+        };
+        self.require("type")?;
+        let (rep_vis, rep_vis_span) = self.parse_decl_rep_vis("type")?;
+        if self.current().kind == Kind::Ident(IdentKind::Value) && self.text() == "nom" {
+            self.bump();
+            Ok((
+                crate::syntax::TypeFnReturn::Nominal,
+                TypeKind::Nominal,
+                rep_vis,
+                rep_vis_span,
+                is_linear,
+            ))
+        } else if self.current().kind == Kind::Ident(IdentKind::Value) && self.text() == "sum" {
+            self.bump();
+            Ok((
+                crate::syntax::TypeFnReturn::Sum,
+                TypeKind::Alias,
+                rep_vis,
+                rep_vis_span,
+                is_linear,
+            ))
+        } else {
+            Err(self.error(
+                Code::E0120,
+                self.current().span,
+                "expected 'nom' or 'sum' in nominal/sum type function return",
+            ))
+        }
     }
 
     fn nominal_type_decl(
@@ -1543,42 +1647,7 @@ impl Parser<'_> {
         let mut variants = Vec::new();
         self.separators();
         while !self.is("}") {
-            let attrs = self.member_attributes()?;
-            let variant = if self.eat("..") {
-                Variant::Spread(self.ty()?)
-            } else {
-                let name = self.name(Some(Word::Pascal), false)?;
-                let payload = if self.tight("(") {
-                    let opening = self.open("(", ")", Layout::List)?;
-                    let mut fields = self.list(")", |p| {
-                        let storage = p.storage(false)?;
-                        let ty = p.ty()?;
-                        Ok((storage, ty))
-                    })?;
-                    if fields.is_empty() {
-                        fields.push((
-                            Storage::default(),
-                            self.ast
-                                .add_ty(opening.join(self.last), crate::syntax::Type::Unit),
-                        ));
-                    }
-                    Some(fields)
-                } else {
-                    None
-                };
-                if matches!(self.text(), "@" | "&") {
-                    return Err(self.error(
-                        Code::E0332,
-                        self.current().span,
-                        "variant payload cannot have effect or state clauses",
-                    ));
-                }
-                Variant::Constructor {
-                    name,
-                    payload,
-                    attrs,
-                }
-            };
+            let variant = self.parse_sum_variant()?;
             variants.push(variant);
             if !self.separators() {
                 break;
@@ -1603,6 +1672,52 @@ impl Parser<'_> {
             definition: TypeDefinition::Sum(variants),
             body_span: Some(sum_body_span),
         })
+    }
+
+    pub(in crate::parser) fn parse_sum_variant(&mut self) -> Result<Variant> {
+        let attrs = self.member_attributes()?;
+        if self.eat("..") {
+            Ok(Variant::Spread(self.ty()?))
+        } else {
+            let name = self.name(Some(Word::Pascal), false)?;
+            let payload = self.parse_sum_variant_payload()?;
+            Ok(Variant::Constructor {
+                name,
+                payload,
+                attrs,
+            })
+        }
+    }
+
+    pub(in crate::parser) fn parse_sum_variant_payload(
+        &mut self,
+    ) -> Result<Option<Vec<(Storage, crate::syntax::TypeId)>>> {
+        let payload = if self.tight("(") {
+            let opening = self.open("(", ")", Layout::List)?;
+            let mut fields = self.list(")", |p| {
+                let storage = p.storage(false)?;
+                let ty = p.ty()?;
+                Ok((storage, ty))
+            })?;
+            if fields.is_empty() {
+                fields.push((
+                    Storage::default(),
+                    self.ast
+                        .add_ty(opening.join(self.last), crate::syntax::Type::Unit),
+                ));
+            }
+            Some(fields)
+        } else {
+            None
+        };
+        if matches!(self.text(), "@" | "&") {
+            return Err(self.error(
+                Code::E0332,
+                self.current().span,
+                "variant payload cannot have effect or state clauses",
+            ));
+        }
+        Ok(payload)
     }
 
     fn parse_nominal_payload(

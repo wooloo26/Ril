@@ -506,14 +506,59 @@ pub struct TypeDecl {
     pub body_span: Option<Span>,
 }
 
+impl TypeDecl {
+    pub fn type_params(&self) -> &[GenericParam] {
+        match &self.definition {
+            TypeDefinition::Function(params, _, _) | TypeDefinition::BuiltinFunction(params, _) => {
+                params
+            }
+            _ => &self.generics,
+        }
+    }
+
+    pub fn is_nominal_type_fn(&self) -> bool {
+        matches!(
+            self.definition,
+            TypeDefinition::Function(_, TypeFnReturn::Nominal, _)
+                | TypeDefinition::BuiltinFunction(_, TypeFnReturn::Nominal)
+        )
+    }
+
+    pub fn is_sum_type_fn(&self) -> bool {
+        matches!(
+            self.definition,
+            TypeDefinition::Function(_, TypeFnReturn::Sum, _)
+                | TypeDefinition::BuiltinFunction(_, TypeFnReturn::Sum)
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TypeFnReturn {
+    Type(TypeId),
+    Nominal,
+    Sum,
+}
+
 #[derive(Clone, Debug)]
 pub enum TypeDefinition {
     Data(TypeId),
-    Function(Vec<GenericParam>, TypeId, ExprId),
-    BuiltinFunction(Vec<GenericParam>, TypeId),
+    Function(Vec<GenericParam>, TypeFnReturn, ExprId),
+    BuiltinFunction(Vec<GenericParam>, TypeFnReturn),
     Sum(Vec<Variant>),
     Unit,
     Sealed,
+}
+
+#[derive(Clone, Debug)]
+pub enum SumLiteralItem {
+    Static(Variant),
+    Mapped {
+        pattern: PatternId,
+        iterable: ExprId,
+        tag: ExprId,
+        payload: Option<Vec<(Storage, TypeId)>>,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -662,6 +707,7 @@ pub enum Type {
         result: TypeId,
     },
     TypeValue(Option<TypeId>),
+    SumLiteral(Vec<SumLiteralItem>),
     CallablePattern {
         any_params: bool,
         params: Vec<(Mode, TypeId)>,

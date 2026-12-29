@@ -631,7 +631,6 @@ pub struct Program {
     embedded_stdlib_files: BTreeSet<FileId>,
     erased_indices: BTreeSet<DefinitionId>,
     signature_implicit_indices: HashMap<Span, Vec<DefinitionId>>,
-    type_where_owner: HashMap<DefinitionId, DefinitionId>,
     decl_fns: HashMap<DefinitionId, DeclFnInfo>,
     pub target: CompileTarget,
     pub target_triple: Option<String>,
@@ -649,8 +648,39 @@ impl Program {
         self.erased_indices.contains(&id)
     }
 
-    pub fn type_where_owner(&self, id: DefinitionId) -> Option<DefinitionId> {
-        self.type_where_owner.get(&id).copied()
+    pub fn is_sum_type_fn(&self, id: DefinitionId) -> bool {
+        let def = self.definition(id);
+        def.stmt.is_some_and(|stmt| {
+            matches!(
+                &self.file(def.name.span.file).ast.stmt(stmt).value.kind,
+                StmtKind::Type(decl) if decl.is_sum_type_fn()
+            )
+        })
+    }
+
+    pub fn is_nominal_type_fn(&self, id: DefinitionId) -> bool {
+        let def = self.definition(id);
+        def.stmt.is_some_and(|stmt| {
+            matches!(
+                &self.file(def.name.span.file).ast.stmt(stmt).value.kind,
+                StmtKind::Type(decl) if decl.is_nominal_type_fn()
+            )
+        })
+    }
+
+    /// Returns `true` when `id` is a `type fn -> type sum` or transparent type alias
+    /// whose qualified `Name::Variant` lookup is deferred to `lang-ty`.
+    pub fn may_produce_dynamic_sum(&self, id: DefinitionId) -> bool {
+        let def = self.definition(id);
+        def.stmt.is_some_and(|stmt| {
+            matches!(
+                &self.file(def.name.span.file).ast.stmt(stmt).value.kind,
+                StmtKind::Type(decl)
+                    if decl.is_sum_type_fn()
+                        || (decl.kind == lang_syntax::syntax::TypeKind::Alias
+                            && matches!(decl.definition, lang_syntax::syntax::TypeDefinition::Data(_)))
+            )
+        })
     }
 
     pub fn set_resource_context(&mut self, ctx: ResourceContext) {
@@ -822,9 +852,6 @@ impl Program {
             && let Some(effect) = self.operation_effect(id)
         {
             return format!("{}::{}", self.export_name(effect), def.name.value);
-        }
-        if let Some(owner) = self.type_where_owner(id) {
-            return format!("{}::{}", self.export_name(owner), def.name.value);
         }
         let origin = self.scope(def.scope).file;
         let mut chain = vec![def.name.value.as_str()];

@@ -32,6 +32,7 @@ use pkg/ast/nodes::(
     Storage,
     TypeDecl,
     TypeDefinition,
+    TypeFnReturn,
     TypeNode,
     Variant,
     WhereProof,
@@ -760,14 +761,14 @@ pkg fn parse_type_decl(is_linear: bool) @Parser -> !<TypeDecl, Diagnostic> {
             return Err(Diag::error(
                 Code::E0120,
                 type_span,
-                "'linear' cannot be applied to 'type fn'; use 'linear type nom' or 'linear type sum'",
+                "'linear' cannot be placed before 'type fn'; write 'type fn Name<...> -> linear type nom' or '-> linear type sum'",
             ))
         }
         if rep_vis != RepVisibility::Transparent {
             return Err(Diag::error(
                 Code::E0120,
                 rep_vis_start,
-                "type functions cannot be sealed with '(sub)' or '(pkg)'",
+                "place '(sub)' or '(pkg)' on the return type, e.g. 'type fn Name<...> -> type(sub) nom' or '-> type(sub) sum'",
             ))
         }
         return parse_type_fn_decl()
@@ -846,21 +847,96 @@ fn parse_type_fn_decl() @Parser -> !<TypeDecl, Diagnostic> {
     }
     State::require_text("->")?
     State::skip_lines()
-    let ret = Ty::parse_ty()?
+    let (ret, kind, rep_vis, rep_vis_start, is_linear) = parse_type_fn_return()?
     let definition = if State::is_text("{{") {
         let body = Control::parse_block()?
         TypeDefinition::TypeFunction(params, ret, body)
     } else {
-        TypeDefinition::BuiltinFunction(params, ret)
+        match ret {
+            TypeFnReturn::RetType(_) -> TypeDefinition::BuiltinFunction(params, ret)
+            TypeFnReturn::RetNominal | TypeFnReturn::RetSum -> match rep_vis {
+                RepVisibility::Sub if Parser::kind() == FileKind::Interface ->
+                    TypeDefinition::BuiltinFunction(params, ret)
+                RepVisibility::Package ->
+                    return Err(Diag::error(
+                        Code::E0120,
+                        rep_vis_start,
+                        "bodyless sealed type function must use 'sub', not 'pkg'",
+                    ))
+                _ ->
+                    return Err(Diag::error(
+                        Code::E0120,
+                        State::cur_span(),
+                        "type function returning 'type nom' or 'type sum' requires a '{{ ... }}' body",
+                    ))
+            }
+        }
     }
     Ok(TypeDecl.{
         name,
-        kind: TypeKind::Alias,
-        rep_vis: RepVisibility::Transparent,
-        is_linear: false,
+        kind,
+        rep_vis,
+        is_linear,
         generics: [],
         definition,
     })
+}
+
+fn parse_type_fn_return()
+    @Parser
+    -> !<(TypeFnReturn, TypeKind, RepVisibility, Span, bool), Diagnostic> {
+    let is_linear_type = State::current().kind == Kind::Ident(IdentKind::Value) &&
+        State::text() == "linear" &&
+        State::next_text() == "type"
+    let starts_nom_or_sum = match {
+        is_linear_type -> true
+        State::is_text("type") -> {
+            let p1 = State::peek_token(1)
+            match p1 {
+                Some(t) if t.kind == Kind::LeftParen && t.tight_left -> true
+                Some(t) if t.kind == Kind::Ident(IdentKind::Value) -> {
+                    let nt = State::next_text()
+                    nt == "nom" || nt == "sum"
+                }
+                _ -> false
+            }
+        }
+        _ -> false
+    }
+    if !starts_nom_or_sum {
+        let ret = Ty::parse_ty()?
+        return Ok(
+            TypeFnReturn::RetType(ret),
+            TypeKind::Alias,
+            RepVisibility::Transparent,
+            State::cur_span(),
+            false,
+        )
+    }
+    let is_linear = if is_linear_type {
+        let _ = State::bump_span()
+        true
+    } else {
+        false
+    }
+    let _ = State::require_text("type")?
+    let rep_vis_start = State::cur_span()
+    let rep_vis = parse_decl_rep_vis("type")?
+    match {
+        State::current().kind == Kind::Ident(IdentKind::Value) && State::text() == "nom" -> {
+            let _ = State::bump_span()
+            Ok(TypeFnReturn::RetNominal, TypeKind::Nominal, rep_vis, rep_vis_start, is_linear)
+        }
+        State::current().kind == Kind::Ident(IdentKind::Value) && State::text() == "sum" -> {
+            let _ = State::bump_span()
+            Ok(TypeFnReturn::RetSum, TypeKind::Alias, rep_vis, rep_vis_start, is_linear)
+        }
+        _ -> Err(Diag::error(
+            Code::E0120,
+            State::cur_span(),
+            "expected 'nom' or 'sum' in nominal/sum type function return",
+        ))
+    }
 }
 
 fn parse_nominal_type_decl(
@@ -1645,12 +1721,7 @@ fn parse_sum_variants() @Parser -> new !<[]Variant, Diagnostic> {
     let _ = State::separators()
     recur @diverge {
         if !State::is_text("}}") {
-            let attrs = ParseStmt::parse_member_attributes()?
-            let v = if State::eat_text("..") {
-                Variant::Spread(Ty::parse_ty()?)
-            } else {
-                parse_sum_constructor(attrs)?
-            }
+            let v = parse_sum_variant()?
             Array::push(mut variants, v)
             if State::separators() {
                 recur()
@@ -1660,8 +1731,22 @@ fn parse_sum_variants() @Parser -> new !<[]Variant, Diagnostic> {
     Ok(variants)
 }
 
+pkg fn parse_sum_variant() @Parser -> !<Variant, Diagnostic> {
+    let attrs = ParseStmt::parse_member_attributes()?
+    if State::eat_text("..") {
+        Ok(Variant::Spread(Ty::parse_ty()?))
+    } else {
+        parse_sum_constructor(attrs)
+    }
+}
+
 fn parse_sum_constructor(attrs: []ExprId) @Parser -> !<Variant, Diagnostic> {
     let vname = State::parse_name(Some(Word::Pascal), false)?
+    let payload = parse_sum_variant_payload()?
+    Ok(Variant::Constructor(vname, payload, attrs))
+}
+
+pkg fn parse_sum_variant_payload() @Parser -> !<?[](Storage, TypeId), Diagnostic> {
     let payload = if State::tight_text("(") {
         let opening = State::open_delim("(", ")", Layout::List)?
         let mut fields = State::parse_list(")", parse_variant_payload_item)?
@@ -1683,7 +1768,7 @@ fn parse_sum_constructor(attrs: []ExprId) @Parser -> !<Variant, Diagnostic> {
             "variant payload cannot have effect or state clauses",
         ))
     }
-    Ok(Variant::Constructor(vname, payload, attrs))
+    Ok(payload)
 }
 
 fn parse_variant_payload_item() @Parser -> !<(Storage, TypeId), Diagnostic> {

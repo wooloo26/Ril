@@ -385,6 +385,7 @@ pub(super) fn may_contain_f64(ty: &Ty) -> bool {
         | Ty::Callable(_)
         | Ty::TypeFn { .. }
         | Ty::TypeValue(_)
+        | Ty::SumSpec(_)
         | Ty::Entity(_) => false,
     }
 }

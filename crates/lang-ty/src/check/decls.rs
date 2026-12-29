@@ -972,9 +972,9 @@ impl Checker<'_> {
             };
             if let StmtKind::Type(decl) = &node.value.kind {
                 let mut attr_env = env.clone();
-                self.generic_env(&mut attr_env, &decl.generics);
-                let decl_param_ids: Vec<DefinitionId> = decl
-                    .generics
+                let type_params = decl.type_params();
+                self.generic_env(&mut attr_env, type_params);
+                let decl_param_ids: Vec<DefinitionId> = type_params
                     .iter()
                     .filter_map(|p| self.resolve(p.name.span))
                     .collect();
@@ -1596,61 +1596,157 @@ impl Checker<'_> {
                         self.validate_defaults(&local, params);
                         local.flags.allow_bare_type = true;
                         self.generic_env(&mut local, params);
-                        let declared_ret = self.type_expr(&mut local, *ret);
-                        local.flags.allow_bare_type = false;
-                        let decl_norm = self.normalize(&declared_ret).erased_base();
-                        if !matches!(
-                            decl_norm,
-                            Ty::TypeValue(_)
-                                | Ty::TypeFn { .. }
-                                | Ty::Bool
-                                | Ty::Int
-                                | Ty::F32
-                                | Ty::F64
-                                | Ty::Str
-                                | Ty::Bytes
-                                | Ty::Param(_)
-                                | Ty::Never
-                                | Ty::Unknown
-                                | Ty::Infer(_)
-                        ) && !self.is_float_scalar_in(&local.generics, &decl_norm)
-                        {
-                            self.error(
-                                Code::E0306,
-                                self.ast(local.ctx.file).ty(*ret).span,
-                                "type function must return `type`, a static predicate `type fn(...) -> ...`, or an erased scalar value (`bool`, `int`, `f32`, `f64`, `str`, `bytes`)",
-                            );
-                        }
-                        let ty = self.expr(&mut local, *body, Some(&declared_ret));
-                        let norm = self.normalize(&ty).erased_base();
-                        if !matches!(
-                            norm,
-                            Ty::TypeValue(_)
-                                | Ty::TypeFn { .. }
-                                | Ty::Bool
-                                | Ty::Int
-                                | Ty::F32
-                                | Ty::F64
-                                | Ty::Str
-                                | Ty::Bytes
-                                | Ty::Param(_)
-                                | Ty::Never
-                                | Ty::Unknown
-                                | Ty::Infer(_)
-                        ) && !self.is_float_scalar_in(&local.generics, &norm)
-                        {
-                            self.error(
-                                Code::E0306,
-                                self.ast(local.ctx.file).expr(*body).span,
-                                "type function must return `type`, a static predicate `type fn(...) -> ...`, or an erased scalar value (`bool`, `int`, `f32`, `f64`, `str`, `bytes`)",
-                            );
-                        } else if !matches!(decl_norm, Ty::Unknown | Ty::Infer(_)) {
-                            self.require(
-                                &local,
-                                self.ast(local.ctx.file).expr(*body).span,
-                                &ty,
-                                &declared_ret,
-                            );
+                        match ret {
+                            syntax::TypeFnReturn::Type(ret_ty_id) => {
+                                let declared_ret = self.type_expr(&mut local, *ret_ty_id);
+                                local.flags.allow_bare_type = false;
+                                let decl_norm = self.normalize(&declared_ret).erased_base();
+                                if !matches!(
+                                    decl_norm,
+                                    Ty::TypeValue(_)
+                                        | Ty::TypeFn { .. }
+                                        | Ty::Bool
+                                        | Ty::Int
+                                        | Ty::F32
+                                        | Ty::F64
+                                        | Ty::Str
+                                        | Ty::Bytes
+                                        | Ty::Param(_)
+                                        | Ty::Never
+                                        | Ty::Unknown
+                                        | Ty::Infer(_)
+                                ) && !self.is_float_scalar_in(&local.generics, &decl_norm)
+                                {
+                                    self.error(
+                                        Code::E0306,
+                                        self.ast(local.ctx.file).ty(*ret_ty_id).span,
+                                        "type function must return `type`, a static predicate `type fn(...) -> ...`, or an erased scalar value (`bool`, `int`, `f32`, `f64`, `str`, `bytes`)",
+                                    );
+                                }
+                                let ty = self.expr(&mut local, *body, Some(&declared_ret));
+                                let norm = self.normalize(&ty).erased_base();
+                                if !matches!(
+                                    norm,
+                                    Ty::TypeValue(_)
+                                        | Ty::TypeFn { .. }
+                                        | Ty::Bool
+                                        | Ty::Int
+                                        | Ty::F32
+                                        | Ty::F64
+                                        | Ty::Str
+                                        | Ty::Bytes
+                                        | Ty::Param(_)
+                                        | Ty::Never
+                                        | Ty::Unknown
+                                        | Ty::Infer(_)
+                                ) && !self.is_float_scalar_in(&local.generics, &norm)
+                                {
+                                    self.error(
+                                        Code::E0306,
+                                        self.ast(local.ctx.file).expr(*body).span,
+                                        "type function must return `type`, a static predicate `type fn(...) -> ...`, or an erased scalar value (`bool`, `int`, `f32`, `f64`, `str`, `bytes`)",
+                                    );
+                                } else if !matches!(decl_norm, Ty::Unknown | Ty::Infer(_)) {
+                                    self.require(
+                                        &local,
+                                        self.ast(local.ctx.file).expr(*body).span,
+                                        &ty,
+                                        &declared_ret,
+                                    );
+                                }
+                            }
+                            syntax::TypeFnReturn::Nominal => {
+                                local.flags.allow_bare_type = false;
+                                if let Some(id) = self.resolve(decl.name.span) {
+                                    self.adts.dependent_adts.insert(id);
+                                }
+                                let expected_type_val = Ty::TypeValue(None);
+                                let ty = self.expr(&mut local, *body, Some(&expected_type_val));
+                                let norm = self.normalize(&ty).erased_base();
+                                match &norm {
+                                    Ty::TypeValue(Some(inner))
+                                        if matches!(inner.as_ref(), Ty::SumSpec(_)) =>
+                                    {
+                                        self.error(
+                                            Code::E0306,
+                                            self.ast(local.ctx.file).expr(*body).span,
+                                            "'type fn ... -> type nom' cannot return a 'sum { ... }' literal",
+                                        );
+                                    }
+                                    Ty::TypeValue(_) | Ty::Never | Ty::Unknown | Ty::Infer(_) => {}
+                                    _ => {
+                                        self.error(
+                                            Code::E0306,
+                                            self.ast(local.ctx.file).expr(*body).span,
+                                            "'type fn ... -> type nom' must return a quoted payload type '<Payload>'",
+                                        );
+                                    }
+                                }
+                                if params.is_empty()
+                                    && let Some(id) = self.resolve(decl.name.span)
+                                    && let Ty::Adt(adt) = self.adt(id, decl, Vec::new())
+                                    && let Some(rep) = self.representation(&local, &adt)
+                                {
+                                    if matches!(rep.erased_base(), Ty::Record(..)) {
+                                        self.adts.record_adts.insert(id);
+                                    }
+                                    self.adts.nominal_layouts.insert(id, rep.clone());
+                                    if decl.rep_vis.is_sealed()
+                                        && !decl.is_linear
+                                        && self.is_must_consume_ty(&local, &rep)
+                                    {
+                                        self.error(
+                                            Code::E0625,
+                                            decl.name.span,
+                                            "sealed type wrapping a must-consume payload must be declared 'linear type nom' or 'linear type sum'",
+                                        );
+                                    }
+                                }
+                            }
+                            syntax::TypeFnReturn::Sum => {
+                                local.flags.allow_bare_type = false;
+                                local.flags.allow_sum_literal = true;
+                                if let Some(id) = self.resolve(decl.name.span) {
+                                    self.adts.dependent_adts.insert(id);
+                                }
+                                let expected_type_val = Ty::TypeValue(None);
+                                let ty = self.expr(&mut local, *body, Some(&expected_type_val));
+                                local.flags.allow_sum_literal = false;
+                                let norm = self.normalize(&ty).erased_base();
+                                match &norm {
+                                    Ty::TypeValue(Some(inner))
+                                        if matches!(
+                                            inner.as_ref(),
+                                            Ty::SumSpec(_) | Ty::Unknown | Ty::Infer(_)
+                                        ) => {}
+                                    Ty::Never | Ty::Unknown | Ty::Infer(_) => {}
+                                    _ => {
+                                        self.error(
+                                            Code::E0306,
+                                            self.ast(local.ctx.file).expr(*body).span,
+                                            "'type fn ... -> type sum' must return a '<sum { ... }>' type literal",
+                                        );
+                                    }
+                                }
+                                if params.is_empty()
+                                    && let Some(id) = self.resolve(decl.name.span)
+                                    && let Ty::Adt(adt) = self.adt(id, decl, Vec::new())
+                                {
+                                    let variants = self.sum_variants(&adt);
+                                    self.adts.sum_variant_payloads.insert(id, variants);
+                                    if decl.rep_vis.is_sealed()
+                                        && !decl.is_linear
+                                        && self
+                                            .is_must_consume_ty(&local, &Ty::Adt(Arc::clone(&adt)))
+                                    {
+                                        self.error(
+                                            Code::E0625,
+                                            decl.name.span,
+                                            "sealed sum containing a must-consume payload must be declared 'linear type sum'",
+                                        );
+                                    }
+                                }
+                            }
                         }
                     }
                     TypeDefinition::BuiltinFunction(params, ret) => {
@@ -1659,7 +1755,16 @@ impl Checker<'_> {
                         self.validate_defaults(&local, params);
                         local.flags.allow_bare_type = true;
                         self.generic_env(&mut local, params);
-                        let _ = self.type_expr(&mut local, *ret);
+                        match ret {
+                            syntax::TypeFnReturn::Type(ret_ty_id) => {
+                                let _ = self.type_expr(&mut local, *ret_ty_id);
+                            }
+                            syntax::TypeFnReturn::Nominal | syntax::TypeFnReturn::Sum => {
+                                if let Some(id) = self.resolve(decl.name.span) {
+                                    self.adts.dependent_adts.insert(id);
+                                }
+                            }
+                        }
                         local.flags.allow_bare_type = false;
                     }
                     TypeDefinition::Unit => {

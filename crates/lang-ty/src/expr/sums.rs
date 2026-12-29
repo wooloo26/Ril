@@ -66,8 +66,7 @@ impl<'a> Checker<'a> {
     }
 
     pub(crate) fn sum_variants(&mut self, adt: &Adt) -> BTreeMap<String, Vec<Ty>> {
-        let is_dependent =
-            !adt.arguments.is_empty() && self.adts.dependent_adts.contains(&adt.definition);
+        let is_dependent = self.adts.dependent_adts.contains(&adt.definition);
         if is_dependent {
             let norm_args = self.finalize_generic_values(&adt.arguments);
             if let Some(entries) = self.adts.instantiated_sum_variants.get(&adt.definition)
@@ -119,16 +118,17 @@ impl<'a> Checker<'a> {
             modes.insert(name.clone(), members.iter().map(|m| m.mode).collect());
             out.insert(name, members.into_iter().map(|m| m.ty).collect());
         }
-        if !self
-            .adts
-            .sum_variant_member_modes
-            .contains_key(&adt.definition)
-        {
-            self.adts
+        if !is_dependent {
+            if !self
+                .adts
                 .sum_variant_member_modes
-                .insert(adt.definition, modes);
-        }
-        if is_dependent && crate::check::Checker::has_concrete_args(&adt.arguments) {
+                .contains_key(&adt.definition)
+            {
+                self.adts
+                    .sum_variant_member_modes
+                    .insert(adt.definition, modes);
+            }
+        } else if crate::check::Checker::has_concrete_args(&adt.arguments) {
             let norm_args = self.finalize_generic_values(&adt.arguments);
             let mut entries = self
                 .adts
@@ -139,13 +139,49 @@ impl<'a> Checker<'a> {
             if let Some((_, existing)) = entries.iter_mut().find(|(a, _)| *a == norm_args) {
                 *existing = out.clone();
             } else {
-                entries.push((norm_args, out.clone()));
+                entries.push((norm_args.clone(), out.clone()));
             }
             self.adts
                 .instantiated_sum_variants
                 .insert(adt.definition, entries);
+            let mut mode_entries = self
+                .adts
+                .instantiated_sum_variant_modes
+                .get(&adt.definition)
+                .cloned()
+                .unwrap_or_default();
+            if let Some((_, existing)) = mode_entries.iter_mut().find(|(a, _)| *a == norm_args) {
+                *existing = modes;
+            } else {
+                mode_entries.push((norm_args, modes));
+            }
+            self.adts
+                .instantiated_sum_variant_modes
+                .insert(adt.definition, mode_entries);
         }
         out
+    }
+
+    pub(crate) fn sum_variant_modes_for(
+        &self,
+        adt: &Adt,
+    ) -> BTreeMap<String, Vec<crate::MemberMode>> {
+        if self.adts.dependent_adts.contains(&adt.definition)
+            && let Some(entries) = self
+                .adts
+                .instantiated_sum_variant_modes
+                .get(&adt.definition)
+        {
+            let norm_args = self.finalize_generic_values(&adt.arguments);
+            if let Some((_, modes)) = entries.iter().find(|(a, _)| *a == norm_args) {
+                return modes.clone();
+            }
+        }
+        self.adts
+            .sum_variant_member_modes
+            .get(&adt.definition)
+            .cloned()
+            .unwrap_or_default()
     }
 
     fn sum_variant_shapes(
@@ -160,21 +196,69 @@ impl<'a> Checker<'a> {
         }
         let def = self.hir.definition(adt.definition);
         let mut local = Env::new(def.name.span.file, def.scope);
+        let mut fn_sum_body = None;
         if let Some(stmt) = def.stmt
             && let StmtKind::Type(decl) = &self.ast(local.ctx.file).stmt(stmt).value.kind
         {
+            let type_params = decl.type_params();
             if adt
                 .arguments
                 .iter()
                 .any(|a| matches!(a, crate::GenericValue::Type(Ty::Param(_))))
             {
-                self.generic_env(&mut local, &decl.generics);
+                self.generic_env(&mut local, type_params);
             }
-            for (param, arg) in decl.generics.iter().zip(&adt.arguments) {
+            for (param, arg) in type_params.iter().zip(&adt.arguments) {
                 if let Some(id) = self.resolve(param.name.span) {
                     local.generics_mut().values.insert(id, arg.clone());
                 }
             }
+            if let TypeDefinition::Function(_, syntax::TypeFnReturn::Sum, body) = decl.definition {
+                fn_sum_body = Some((body, decl.rep_vis.is_sealed(), decl.is_linear));
+            }
+        }
+        if let Some((body, is_sealed, is_linear)) = fn_sum_body {
+            let mut all = BTreeMap::new();
+            let has_unresolved = adt.arguments.iter().any(
+                |v| matches!(v, crate::GenericValue::Type(ty) if ty.has_unresolved_static_type()),
+            );
+            if !has_unresolved {
+                local.ctx.phase = crate::check::Phase::TypeEval;
+                local.flags.allow_sum_literal = true;
+                match self.evaluate_static(&local, body) {
+                    Ok(crate::Value::Type(ty)) => {
+                        if let Ty::SumSpec(spec) = *ty {
+                            for (name, members) in spec {
+                                let payload = if members.is_empty() {
+                                    None
+                                } else {
+                                    Some(members)
+                                };
+                                all.insert(name, payload);
+                            }
+                        }
+                    }
+                    other => {
+                        let _ = self.finish_eval_unrecorded(at, other, true);
+                    }
+                }
+            }
+            if is_sealed
+                && !is_linear
+                && all
+                    .values()
+                    .flatten()
+                    .flatten()
+                    .any(|m| self.is_must_consume_ty(&local, &m.ty))
+            {
+                self.error(
+                    Code::E0625,
+                    at,
+                    "sealed sum containing a must-consume payload must be declared 'linear type sum'",
+                );
+            }
+            active.remove(&adt.definition);
+            return all;
         }
         let variants = self.sum_declaration(adt).unwrap_or_default();
         let mut all = BTreeMap::new();

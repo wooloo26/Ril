@@ -257,14 +257,18 @@ pub fn walk_type_decl<'ast, V: AstVisitor<'ast> + ?Sized>(
             for param in params {
                 v.visit_generic_param(ast, param);
             }
-            v.visit_ty(ast, *result);
+            if let crate::syntax::TypeFnReturn::Type(ret) = result {
+                v.visit_ty(ast, *ret);
+            }
             v.visit_expr(ast, *body);
         }
         TypeDefinition::BuiltinFunction(params, result) => {
             for param in params {
                 v.visit_generic_param(ast, param);
             }
-            v.visit_ty(ast, *result);
+            if let crate::syntax::TypeFnReturn::Type(ret) = result {
+                v.visit_ty(ast, *ret);
+            }
         }
         TypeDefinition::Sum(variants) => {
             for variant in variants {
@@ -683,6 +687,46 @@ pub fn walk_ty<'ast, V: AstVisitor<'ast> + ?Sized>(v: &mut V, ast: &'ast Ast, id
         Type::TypeValue(inner) => {
             if let Some(inner) = inner {
                 v.visit_ty(ast, *inner);
+            }
+        }
+        Type::SumLiteral(items) => {
+            for item in items {
+                match item {
+                    crate::syntax::SumLiteralItem::Static(variant) => match variant {
+                        Variant::Constructor {
+                            name: _,
+                            payload,
+                            attrs,
+                        } => {
+                            for &attr in attrs {
+                                v.visit_expr(ast, attr);
+                            }
+                            if let Some(tys) = payload {
+                                for (storage, ty) in tys {
+                                    v.visit_storage(ast, storage);
+                                    v.visit_ty(ast, *ty);
+                                }
+                            }
+                        }
+                        Variant::Spread(ty) => v.visit_ty(ast, *ty),
+                    },
+                    crate::syntax::SumLiteralItem::Mapped {
+                        pattern,
+                        iterable,
+                        tag,
+                        payload,
+                    } => {
+                        v.visit_pattern(ast, *pattern);
+                        v.visit_expr(ast, *iterable);
+                        v.visit_expr(ast, *tag);
+                        if let Some(tys) = payload {
+                            for (storage, ty) in tys {
+                                v.visit_storage(ast, storage);
+                                v.visit_ty(ast, *ty);
+                            }
+                        }
+                    }
+                }
             }
         }
         Type::CallablePattern {

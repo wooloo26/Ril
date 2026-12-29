@@ -306,8 +306,17 @@ impl Walk<'_> {
             walk_arg(self, target, idx + first_offset, argument);
         }
         for (seg_idx, segment) in path.segments.iter().enumerate().skip(1) {
+            let is_final_pascal = seg_idx + 1 == seg_count
+                && lang_syntax::lexer::word_kind(&segment.name.value)
+                    == Some(lang_syntax::lexer::Word::Pascal);
             target = target.and_then(|current| {
                 let Some(namespace) = self.program.namespace(current) else {
+                    if is_final_pascal
+                        && let Target::Def(def_id) = current
+                        && self.program.may_produce_dynamic_sum(def_id)
+                    {
+                        return None;
+                    }
                     let msg = if qual_err == Code::E0204 {
                         format!("cannot access {} here", segment.name.value)
                     } else {
@@ -329,6 +338,12 @@ impl Walk<'_> {
                             Some(target)
                         }
                         Err(err) => {
+                            if is_final_pascal
+                                && let Target::TypeAndModule(def_id, _) = current
+                                && self.program.may_produce_dynamic_sum(def_id)
+                            {
+                                return None;
+                            }
                             self.errors.push(err);
                             None
                         }

@@ -17,6 +17,48 @@ impl Walk<'_> {
                     self.ty(*inner);
                 }
             }
+            Type::SumLiteral(items) => {
+                for item in items {
+                    match item {
+                        lang_syntax::syntax::SumLiteralItem::Static(variant) => match variant {
+                            lang_syntax::syntax::Variant::Constructor {
+                                payload, attrs, ..
+                            } => {
+                                let prev_in_ty = std::mem::replace(&mut self.in_type_expr, false);
+                                for &attr in attrs {
+                                    self.expr(attr);
+                                }
+                                self.in_type_expr = prev_in_ty;
+                                for &(ref storage, ty) in payload.iter().flatten() {
+                                    self.storage(storage);
+                                    self.ty(ty);
+                                }
+                            }
+                            lang_syntax::syntax::Variant::Spread(ty) => self.ty(*ty),
+                        },
+                        lang_syntax::syntax::SumLiteralItem::Mapped {
+                            pattern,
+                            iterable,
+                            tag,
+                            payload,
+                        } => {
+                            let prev_in_ty = std::mem::replace(&mut self.in_type_expr, false);
+                            self.expr(*iterable);
+                            self.in_type_expr = prev_in_ty;
+                            self.frames.push(Frame::default());
+                            self.bind_pattern(*pattern, false);
+                            let prev_in_ty = std::mem::replace(&mut self.in_type_expr, false);
+                            self.expr(*tag);
+                            self.in_type_expr = prev_in_ty;
+                            for &(ref storage, ty) in payload.iter().flatten() {
+                                self.storage(storage);
+                                self.ty(ty);
+                            }
+                            self.frames.pop();
+                        }
+                    }
+                }
+            }
             Type::PatternBinding(name) => {
                 self.declare(name, DefinitionKind::Generic, None, false);
             }

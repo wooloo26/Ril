@@ -69,24 +69,26 @@ impl Walk<'_> {
                     }
                     TypeDefinition::Function(params, ret, expr) => {
                         self.generics(params);
-                        self.ty(*ret);
-                        self.expr(*expr);
-                        if let Some(owner_id) = self.definition_at(decl.name.span)
-                            && let Expr::Block { helpers, .. } = &self.ast.expr(*expr).value
-                        {
-                            for &helper in helpers {
-                                if let StmtKind::Type(inner_decl) =
-                                    &self.ast.stmt(helper).value.kind
-                                    && let Some(inner_id) = self.definition_at(inner_decl.name.span)
-                                {
-                                    self.program.type_where_owner.insert(inner_id, owner_id);
+                        match ret {
+                            lang_syntax::syntax::TypeFnReturn::Type(ret_ty) => self.ty(*ret_ty),
+                            lang_syntax::syntax::TypeFnReturn::Nominal
+                            | lang_syntax::syntax::TypeFnReturn::Sum => match decl.rep_vis {
+                                RepVisibility::Transparent => {}
+                                RepVisibility::Package => {
+                                    self.exposure = self.exposure.min(Visibility::Package);
                                 }
-                            }
+                                RepVisibility::Sub => {
+                                    self.exposure = Visibility::Private;
+                                }
+                            },
                         }
+                        self.expr(*expr);
                     }
                     TypeDefinition::BuiltinFunction(params, ret) => {
                         self.generics(params);
-                        self.ty(*ret);
+                        if let lang_syntax::syntax::TypeFnReturn::Type(ret_ty) = ret {
+                            self.ty(*ret_ty);
+                        }
                     }
                     TypeDefinition::Unit | TypeDefinition::Sealed => {}
                 }

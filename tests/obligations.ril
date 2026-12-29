@@ -3754,11 +3754,9 @@ fn bad(s: Slice<int>) -> Slice<int> {
 }
 
 -- @case stage3_matrix_type_fn_zeros_matmul_and_runtime run-pass
-type fn Matrix<r |> Nat, c |> Nat> -> type {
+type fn Matrix<r |> Nat, c |> Nat> -> type nom {
     let total = r * c
-    <Raw |> (\m -> m.rows == r && m.cols == c && Len<m.data> == total)>
-where
-    type nom Raw(.{ rows: int, cols: int, data: []f64 })
+    <.{ rows: int, cols: int, data: []f64 } |> (\m -> m.rows == r && m.cols == c && Len<m.data> == total)>
 }
 
 fn zeros(r |> Nat, c |> Nat) -> Matrix<r, c> {
@@ -3797,11 +3795,9 @@ fn main() -> () {
 }
 
 -- @case stage3_matrix_dimension_mismatch_rejected_e0323 compile-fail E0323
-type fn Matrix<r |> Nat, c |> Nat> -> type {
+type fn Matrix<r |> Nat, c |> Nat> -> type nom {
     let total = r * c
-    <Raw |> (\m -> m.rows == r && m.cols == c && Len<m.data> == total)>
-where
-    type nom Raw(.{ rows: int, cols: int, data: []f64 })
+    <.{ rows: int, cols: int, data: []f64 } |> (\m -> m.rows == r && m.cols == c && Len<m.data> == total)>
 }
 
 fn zeros(r |> Nat, c |> Nat) -> new Matrix<r, c> {
@@ -3817,11 +3813,9 @@ fn bad() -> new Matrix<2, 5> {
 }
 
 -- @case stage3_matrix_constructor_without_expected_type_rejected_e0340 compile-fail E0340
-type fn Matrix<r |> Nat, c |> Nat> -> type {
+type fn Matrix<r |> Nat, c |> Nat> -> type nom {
     let total = r * c
-    <Raw |> (\m -> m.rows == r && m.cols == c && Len<m.data> == total)>
-where
-    type nom Raw(.{ rows: int, cols: int, data: []f64 })
+    <.{ rows: int, cols: int, data: []f64 } |> (\m -> m.rows == r && m.cols == c && Len<m.data> == total)>
 }
 
 fn bad() -> () {

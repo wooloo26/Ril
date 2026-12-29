@@ -49,8 +49,10 @@ use pkg/ast/nodes::(
     StmtKind,
     Storage,
     StringPart,
+    SumLiteralItem,
     TypeDefinition,
     TypeField,
+    TypeFnReturn,
     TypeNode,
     Variant,
     WhereProof,
@@ -532,6 +534,17 @@ mut fn hash_type_field(via ast: Ast, mut h: Hasher, f: TypeField) -> () {
     hash_exprs(ast, mut h, f.attrs)
 }
 
+mut fn hash_type_fn_return(via ast: Ast, mut h: Hasher, ret: TypeFnReturn) -> () {
+    match ret {
+        TypeFnReturn::RetType(t) -> {
+            mix(mut h, 1)
+            hash_ty(ast, mut h, t)
+        }
+        TypeFnReturn::RetNominal -> mix(mut h, 2)
+        TypeFnReturn::RetSum -> mix(mut h, 3)
+    }
+}
+
 mut fn hash_variant(via ast: Ast, mut h: Hasher, v: Variant) -> () {
     match v {
         Variant::Constructor(n, pl, attrs) -> {
@@ -590,13 +603,13 @@ mut fn hash_stmt(via ast: Ast, mut h: Hasher, id: StmtId) -> () {
                 TypeDefinition::TypeFunction(ps, ret, body) -> {
                     mix(mut h, 2)
                     hash_generic_params(ast, mut h, ps)
-                    hash_ty(ast, mut h, ret)
+                    hash_type_fn_return(ast, mut h, ret)
                     hash_expr(ast, mut h, body)
                 }
                 TypeDefinition::BuiltinFunction(ps, ret) -> {
                     mix(mut h, 3)
                     hash_generic_params(ast, mut h, ps)
-                    hash_ty(ast, mut h, ret)
+                    hash_type_fn_return(ast, mut h, ret)
                 }
                 TypeDefinition::Sum(vs) -> {
                     mix(mut h, 4)
@@ -915,6 +928,39 @@ mut fn hash_ty(via ast: Ast, mut h: Hasher, id: TypeId) -> () {
         TypeNode::TypeValue(inner) -> {
             mix(mut h, 29)
             hash_opt_ty(ast, mut h, inner)
+        }
+        TypeNode::SumLiteral(items) -> {
+            mix(mut h, 30)
+            mix(mut h, len(items))
+            recur in(items) as item {
+                hash_sum_literal_item(ast, mut h, item)
+            }
+        }
+    }
+}
+
+mut fn hash_sum_literal_item(via ast: Ast, mut h: Hasher, item: SumLiteralItem) -> () {
+    match item {
+        SumLiteralItem::StaticItem(v) -> {
+            mix(mut h, 1)
+            hash_variant(ast, mut h, v)
+        }
+        SumLiteralItem::MappedItem(pat, iter, tag, pl) -> {
+            mix(mut h, 2)
+            hash_pat(ast, mut h, pat)
+            hash_expr(ast, mut h, iter)
+            hash_expr(ast, mut h, tag)
+            match pl {
+                Some(ts) -> {
+                    mix(mut h, 1)
+                    mix(mut h, len(ts))
+                    recur in(ts) as (st, t) {
+                        hash_storage(ast, mut h, st)
+                        hash_ty(ast, mut h, t)
+                    }
+                }
+                None -> mix(mut h, 0)
+            }
         }
     }
 }

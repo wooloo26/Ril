@@ -680,8 +680,7 @@ impl Checker<'_> {
             };
             if let Some(adt) = base_adt
                 && let Some(resolved) = self.resolve(path.span)
-                && (resolved == adt.definition
-                    || self.hir.type_where_owner(adt.definition) == Some(resolved))
+                && resolved == adt.definition
             {
                 return norm_exp;
             }
@@ -1001,7 +1000,7 @@ impl Checker<'_> {
                 if !self.is_fully_accessible_in(&adt, env.effective_scope()) {
                     self.error(Code::E0308, span, "type representation is sealed");
                     Ty::Entity(None)
-                } else if !self.is_nominal_record(&adt) {
+                } else if !self.is_nominal_record(env, &adt) {
                     self.error(
                         Code::E0301,
                         span,
@@ -1009,7 +1008,7 @@ impl Checker<'_> {
                     );
                     Ty::Entity(None)
                 } else if let Some(key) = static_key {
-                    let has_field = self.nominal_record_has_field(&adt, &key);
+                    let has_field = self.nominal_record_has_field(env, &adt, &key);
                     if !has_field {
                         self.error(Code::E0323, span, "invalid metadata coordinate");
                         Ty::Entity(None)
@@ -1131,39 +1130,64 @@ impl Checker<'_> {
         }
     }
 
-    fn is_nominal_record(&self, adt: &crate::Adt) -> bool {
+    fn is_nominal_record(&mut self, env: &Env, adt: &crate::Adt) -> bool {
         let def = self.hir.definition(adt.definition);
         let Some(stmt) = def.stmt else {
             return false;
         };
         let file = def.name.span.file;
         let ast = self.ast(file);
-        if let lang_syntax::syntax::StmtKind::Type(decl) = &ast.stmt(stmt).value.kind
-            && let lang_syntax::syntax::TypeDefinition::Data(rep) = &decl.definition
-        {
-            let peeled = lang_hir::Program::peel_refined_ty(ast, *rep);
-            matches!(
-                ast.ty(peeled).value,
-                lang_syntax::syntax::Type::Record { .. }
-            )
+        if let lang_syntax::syntax::StmtKind::Type(decl) = &ast.stmt(stmt).value.kind {
+            match &decl.definition {
+                lang_syntax::syntax::TypeDefinition::Data(rep) => {
+                    let peeled = lang_hir::Program::peel_refined_ty(ast, *rep);
+                    matches!(
+                        ast.ty(peeled).value,
+                        lang_syntax::syntax::Type::Record { .. }
+                    )
+                }
+                lang_syntax::syntax::TypeDefinition::Function(
+                    _,
+                    lang_syntax::syntax::TypeFnReturn::Nominal,
+                    _,
+                ) => self
+                    .representation(env, adt)
+                    .is_some_and(|rep| matches!(rep.erased_base(), Ty::Record(..))),
+                _ => false,
+            }
         } else {
             false
         }
     }
 
-    fn nominal_record_has_field(&self, adt: &crate::Adt, key: &str) -> bool {
+    fn nominal_record_has_field(&mut self, env: &Env, adt: &crate::Adt, key: &str) -> bool {
         let def = self.hir.definition(adt.definition);
         let Some(stmt) = def.stmt else {
             return false;
         };
         let file = def.name.span.file;
         let ast = self.ast(file);
-        if let lang_syntax::syntax::StmtKind::Type(decl) = &ast.stmt(stmt).value.kind
-            && let lang_syntax::syntax::TypeDefinition::Data(rep) = &decl.definition
-        {
-            let peeled = lang_hir::Program::peel_refined_ty(ast, *rep);
-            if let lang_syntax::syntax::Type::Record { fields, .. } = &ast.ty(peeled).value {
-                return fields.iter().any(|field| field.name.value == key);
+        if let lang_syntax::syntax::StmtKind::Type(decl) = &ast.stmt(stmt).value.kind {
+            match &decl.definition {
+                lang_syntax::syntax::TypeDefinition::Data(rep) => {
+                    let peeled = lang_hir::Program::peel_refined_ty(ast, *rep);
+                    if let lang_syntax::syntax::Type::Record { fields, .. } = &ast.ty(peeled).value
+                    {
+                        return fields.iter().any(|field| field.name.value == key);
+                    }
+                }
+                lang_syntax::syntax::TypeDefinition::Function(
+                    _,
+                    lang_syntax::syntax::TypeFnReturn::Nominal,
+                    _,
+                ) => {
+                    if let Some(rep) = self.representation(env, adt)
+                        && let Ty::Record(fields, _) = rep.erased_base()
+                    {
+                        return fields.contains_key(key);
+                    }
+                }
+                _ => {}
             }
         }
         false

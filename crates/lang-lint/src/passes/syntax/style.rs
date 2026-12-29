@@ -164,7 +164,9 @@ pub(super) fn walk_stmt(
                             walk_type(ctx, file_id, ast, src, b, false);
                         }
                     }
-                    walk_type(ctx, file_id, ast, src, *ret, false);
+                    if let lang_syntax::syntax::TypeFnReturn::Type(ret_ty) = ret {
+                        walk_type(ctx, file_id, ast, src, *ret_ty, false);
+                    }
                     walk_expr(ctx, env, *e, 0);
                 }
                 lang_syntax::syntax::TypeDefinition::Sum(variants) => {
@@ -185,7 +187,9 @@ pub(super) fn walk_stmt(
                             walk_type(ctx, file_id, ast, src, b, true);
                         }
                     }
-                    walk_type(ctx, file_id, ast, src, *ret, false);
+                    if let lang_syntax::syntax::TypeFnReturn::Type(ret_ty) = ret {
+                        walk_type(ctx, file_id, ast, src, *ret_ty, false);
+                    }
                 }
                 lang_syntax::syntax::TypeDefinition::Unit
                 | lang_syntax::syntax::TypeDefinition::Sealed => {}
@@ -424,6 +428,31 @@ fn walk_type(
         }
         Type::TypeValue(Some(inner)) => walk_type(ctx, file_id, ast, src, *inner, true),
         Type::TypeValue(None) => {}
+        Type::SumLiteral(items) => {
+            for item in items {
+                match item {
+                    lang_syntax::syntax::SumLiteralItem::Static(v) => {
+                        if let lang_syntax::syntax::Variant::Constructor { name, payload, .. } = v {
+                            check_decl_name(ctx, name, Word::Pascal);
+                            if let Some(tys) = payload {
+                                for &(_, t) in tys {
+                                    walk_type(ctx, file_id, ast, src, t, false);
+                                }
+                            }
+                        } else if let lang_syntax::syntax::Variant::Spread(t) = v {
+                            walk_type(ctx, file_id, ast, src, *t, false);
+                        }
+                    }
+                    lang_syntax::syntax::SumLiteralItem::Mapped { payload, .. } => {
+                        if let Some(tys) = payload {
+                            for &(_, t) in tys {
+                                walk_type(ctx, file_id, ast, src, t, false);
+                            }
+                        }
+                    }
+                }
+            }
+        }
         Type::Tuple(elems) => {
             for (_, t) in elems {
                 walk_type(ctx, file_id, ast, src, *t, false);

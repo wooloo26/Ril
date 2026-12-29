@@ -611,6 +611,7 @@ impl Checker<'_> {
                         AdtKind::Sum => "Sum",
                     },
                     Ty::TypeValue(_)
+                    | Ty::SumSpec(_)
                     | Ty::Entity(_)
                     | Ty::TypeFn { .. }
                     | Ty::Domain(_)

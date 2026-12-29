@@ -217,8 +217,10 @@ pub struct EffectTables {
 }
 
 pub(crate) type SumVariantMap = BTreeMap<String, Vec<Ty>>;
+pub(crate) type SumVariantModeMap = BTreeMap<String, Vec<MemberMode>>;
 pub(crate) type InstantiatedNominalLayouts = Vec<(Vec<GenericValue>, Ty)>;
 pub(crate) type InstantiatedSumVariants = Vec<(Vec<GenericValue>, SumVariantMap)>;
+pub(crate) type InstantiatedSumVariantModes = Vec<(Vec<GenericValue>, SumVariantModeMap)>;
 
 /// Parsed `Sys::Layout` attribute on a nominal/sum declaration.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -248,6 +250,9 @@ pub struct AdtTables {
     pub dependent_adts: HashSet<DefinitionId>,
     pub(crate) instantiated_nominal_layouts: HashMap<DefinitionId, InstantiatedNominalLayouts>,
     pub(crate) instantiated_sum_variants: HashMap<DefinitionId, InstantiatedSumVariants>,
+    pub(crate) instantiated_sum_variant_modes: HashMap<DefinitionId, InstantiatedSumVariantModes>,
+    /// Statically resolved variant `(tag, is_unit)` for `type fn -> type sum` or aliased sum paths.
+    pub resolved_sum_variants: HashMap<Span, (String, bool)>,
     pub sum_must_consume: HashSet<DefinitionId>,
     pub(crate) record_adts: HashSet<DefinitionId>,
     pub field_visibilities: HashMap<DefinitionId, BTreeMap<String, RepVisibility>>,
@@ -334,11 +339,7 @@ impl TypedProgram {
                 (Ty::Adt(adt), Value::Str(tag)) if adt.kind == AdtKind::Sum => {
                     program.sum_variants_ref(adt).and_then(|variants| {
                         variants.get(tag).map(|payload| {
-                            let modes = program
-                                .adts
-                                .sum_variant_member_modes
-                                .get(&adt.definition)
-                                .and_then(|m| m.get(tag));
+                            let modes = program.sum_variant_modes_ref(adt).and_then(|m| m.get(tag));
                             match payload.as_slice() {
                                 [] => Ty::Unit,
                                 [one] => one.clone(),
@@ -541,6 +542,16 @@ impl TypedProgram {
         is_pure_tag_sum_def(&self.hir, &self.imported.type_meta, id)
     }
 
+    pub fn is_pure_tag_sum_adt(&self, adt: &Adt) -> bool {
+        if adt.is_linear || adt.kind != AdtKind::Sum {
+            return false;
+        }
+        if let Some(variants) = self.sum_variants_ref(adt) {
+            return !variants.is_empty() && variants.values().all(Vec::is_empty);
+        }
+        self.is_pure_tag_sum(adt.definition)
+    }
+
     pub fn is_value(&self, ty: &Ty) -> bool {
         let unwrapped = self.unwrap_wrapper(ty);
         if unwrapped.is_primitive_value() {
@@ -548,7 +559,7 @@ impl TypedProgram {
         }
         if let Ty::Adt(adt) = unwrapped.erased_base() {
             if adt.kind == AdtKind::Sum {
-                return !adt.is_linear && self.is_pure_tag_sum(adt.definition);
+                return !adt.is_linear && self.is_pure_tag_sum_adt(&adt);
             }
             if adt.kind == AdtKind::Nominal
                 && !self.hir.unit_constructor(adt.definition)
@@ -595,6 +606,7 @@ impl TypedProgram {
             | Ty::Never
             | Ty::TypeFn { .. }
             | Ty::TypeValue(_)
+            | Ty::SumSpec(_)
             | Ty::Entity(_) => Some(false),
             Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => None,
             Ty::Domain(members) => {
@@ -667,7 +679,7 @@ impl TypedProgram {
             }
             Ty::Adt(adt) => match adt.kind {
                 AdtKind::Sum => {
-                    if self.is_pure_tag_sum(adt.definition) {
+                    if self.is_pure_tag_sum_adt(adt) {
                         return Some(false);
                     }
                     if active
@@ -678,17 +690,12 @@ impl TypedProgram {
                     {
                         return Some(false);
                     }
-                    if self
-                        .adts
-                        .sum_variant_member_modes
-                        .get(&adt.definition)
-                        .is_some_and(|variants| {
-                            variants
-                                .values()
-                                .flatten()
-                                .any(|m| matches!(m.mode, Mode::Ref | Mode::Shared | Mode::Via))
-                        })
-                    {
+                    if self.sum_variant_modes_ref(adt).is_some_and(|variants| {
+                        variants
+                            .values()
+                            .flatten()
+                            .any(|m| matches!(m.mode, Mode::Ref | Mode::Shared | Mode::Via))
+                    }) {
                         return Some(true);
                     }
                     active.push(Arc::clone(adt));
@@ -847,6 +854,7 @@ impl TypedProgram {
             | Ty::Never
             | Ty::TypeFn { .. }
             | Ty::TypeValue(_)
+            | Ty::SumSpec(_)
             | Ty::Entity(_) => Some(false),
             Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => None,
             Ty::Domain(members) => {
@@ -891,7 +899,7 @@ impl TypedProgram {
             Ty::Callable(sig) => Some(sig.open_state || sig.state.iter().any(StateClause::is_up)),
             Ty::Adt(adt) => match adt.kind {
                 AdtKind::Sum => {
-                    if self.is_pure_tag_sum(adt.definition) {
+                    if self.is_pure_tag_sum_adt(adt) {
                         return Some(false);
                     }
                     if active
@@ -902,14 +910,9 @@ impl TypedProgram {
                     {
                         return Some(false);
                     }
-                    if self
-                        .adts
-                        .sum_variant_member_modes
-                        .get(&adt.definition)
-                        .is_some_and(|variants| {
-                            variants.values().flatten().any(|m| *m != MemberMode::PLAIN)
-                        })
-                    {
+                    if self.sum_variant_modes_ref(adt).is_some_and(|variants| {
+                        variants.values().flatten().any(|m| *m != MemberMode::PLAIN)
+                    }) {
                         return Some(true);
                     }
                     active.push(Arc::clone(adt));
@@ -994,6 +997,7 @@ impl TypedProgram {
                 | Ty::Callable(_)
                 | Ty::TypeFn { .. }
                 | Ty::TypeValue(_)
+                | Ty::SumSpec(_)
                 | Ty::Entity(_) => return Some(false),
                 Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => return None,
                 Ty::Domain(members) => {
@@ -1009,7 +1013,7 @@ impl TypedProgram {
                 Ty::Record(..) | Ty::Array(_) | Ty::Map(..) | Ty::Set(_) => return Some(true),
                 Ty::Tuple(items) => return Some(!items.is_empty()),
                 Ty::Adt(adt) => match adt.kind {
-                    AdtKind::Sum => return Some(!self.is_pure_tag_sum(adt.definition)),
+                    AdtKind::Sum => return Some(!self.is_pure_tag_sum_adt(adt)),
                     AdtKind::Nominal => {
                         if self.hir.unit_constructor(adt.definition) {
                             return Some(false);
@@ -1077,6 +1081,7 @@ impl TypedProgram {
             | Ty::Callable(_)
             | Ty::TypeFn { .. }
             | Ty::TypeValue(_)
+            | Ty::SumSpec(_)
             | Ty::Entity(_)
             | Ty::Domain(_) => false,
             Ty::Array(m) => {
@@ -1152,7 +1157,7 @@ impl TypedProgram {
                         }
                     }
                     AdtKind::Sum => {
-                        if self.is_pure_tag_sum(adt.definition) {
+                        if self.is_pure_tag_sum_adt(adt) {
                             true
                         } else if let Some(variants) = self.sum_variants_ref(adt) {
                             !variants.is_empty()
@@ -1316,6 +1321,7 @@ impl TypedProgram {
             }
             Ty::Refined(base, _) => self.is_thread_local_inner(base, active),
             Ty::TypeValue(_)
+            | Ty::SumSpec(_)
             | Ty::Entity(_)
             | Ty::TypeFn { .. }
             | Ty::Domain(_)
@@ -1762,8 +1768,7 @@ impl TypedProgram {
     }
 
     pub fn sum_variants_ref(&self, adt: &Adt) -> Option<Cow<'_, BTreeMap<String, Vec<Ty>>>> {
-        if !adt.arguments.is_empty()
-            && let Some(entries) = self.adts.instantiated_sum_variants.get(&adt.definition)
+        if let Some(entries) = self.adts.instantiated_sum_variants.get(&adt.definition)
             && let Some((_, variants)) = entries.iter().find(|(args, _)| *args == adt.arguments)
         {
             return Some(Cow::Borrowed(variants));
@@ -1776,8 +1781,7 @@ impl TypedProgram {
     }
 
     pub fn sum_variants_instantiated(&self, adt: &Adt) -> Option<BTreeMap<String, Vec<Ty>>> {
-        if !adt.arguments.is_empty()
-            && let Some(entries) = self.adts.instantiated_sum_variants.get(&adt.definition)
+        if let Some(entries) = self.adts.instantiated_sum_variants.get(&adt.definition)
             && let Some((_, variants)) = entries.iter().find(|(args, _)| *args == adt.arguments)
         {
             return Some(variants.clone());
@@ -1793,7 +1797,7 @@ impl TypedProgram {
             return None;
         };
         let arguments = decl
-            .generics
+            .type_params()
             .iter()
             .zip(&adt.arguments)
             .filter_map(|(param, value)| {
@@ -1829,6 +1833,18 @@ impl TypedProgram {
             .is_some_and(Vec::is_empty)
     }
 
+    pub fn sum_variant_modes_ref(&self, adt: &Adt) -> Option<&BTreeMap<String, Vec<MemberMode>>> {
+        if let Some(entries) = self
+            .adts
+            .instantiated_sum_variant_modes
+            .get(&adt.definition)
+            && let Some((_, variants)) = entries.iter().find(|(args, _)| *args == adt.arguments)
+        {
+            return Some(variants);
+        }
+        self.adts.sum_variant_member_modes.get(&adt.definition)
+    }
+
     pub fn sum_variant_slot_mode(&self, ty: &Ty, variant: &str, index: usize) -> MemberMode {
         let Ty::Adt(adt) = ty.base_ty() else {
             return MemberMode::PLAIN;
@@ -1836,9 +1852,7 @@ impl TypedProgram {
         if adt.kind != AdtKind::Sum {
             return MemberMode::PLAIN;
         }
-        self.adts
-            .sum_variant_member_modes
-            .get(&adt.definition)
+        self.sum_variant_modes_ref(adt)
             .and_then(|variants| variants.get(variant))
             .and_then(|modes| modes.get(index))
             .copied()
@@ -1852,9 +1866,7 @@ impl TypedProgram {
         if adt.kind != AdtKind::Sum {
             return false;
         }
-        self.adts
-            .sum_variant_member_modes
-            .get(&adt.definition)
+        self.sum_variant_modes_ref(adt)
             .and_then(|variants| variants.get(variant))
             .is_some_and(|modes| modes.iter().any(|m| *m != MemberMode::PLAIN))
     }
@@ -1875,8 +1887,7 @@ impl TypedProgram {
     }
 
     pub fn nominal_layout_ref(&self, adt: &Adt) -> Option<Cow<'_, Ty>> {
-        if !adt.arguments.is_empty()
-            && let Some(entries) = self.adts.instantiated_nominal_layouts.get(&adt.definition)
+        if let Some(entries) = self.adts.instantiated_nominal_layouts.get(&adt.definition)
             && let Some((_, rep)) = entries.iter().find(|(args, _)| *args == adt.arguments)
         {
             return Some(Cow::Borrowed(rep));
@@ -1889,8 +1900,7 @@ impl TypedProgram {
     }
 
     pub fn nominal_layout(&self, adt: &Adt) -> Option<Ty> {
-        if !adt.arguments.is_empty()
-            && let Some(entries) = self.adts.instantiated_nominal_layouts.get(&adt.definition)
+        if let Some(entries) = self.adts.instantiated_nominal_layouts.get(&adt.definition)
             && let Some((_, rep)) = entries.iter().find(|(args, _)| *args == adt.arguments)
         {
             return Some(rep.clone());
@@ -1906,7 +1916,7 @@ impl TypedProgram {
             return None;
         };
         let arguments = decl
-            .generics
+            .type_params()
             .iter()
             .zip(&adt.arguments)
             .filter_map(|(parameter, argument)| {
@@ -1954,7 +1964,7 @@ impl TypedProgram {
                 let def = self.hir.definition(id);
                 let stmt = def.stmt?;
                 match &self.hir.file(def.name.span.file).ast.stmt(stmt).value.kind {
-                    lang_syntax::syntax::StmtKind::Type(decl) if decl.generics.is_empty() => {
+                    lang_syntax::syntax::StmtKind::Type(decl) if decl.type_params().is_empty() => {
                         Some((id, decl.is_linear))
                     }
                     _ => None,

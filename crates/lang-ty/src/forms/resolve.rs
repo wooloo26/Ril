@@ -460,6 +460,7 @@ impl Checker<'_> {
                 iterable,
                 elem,
             } => self.mapped_tuple(env, storage, *pattern, *iterable, *elem, node.span),
+            Type::SumLiteral(items) => self.sum_literal(env, items, node.span),
             Type::PatternBinding(name) if env.flags.reify_pattern_bindings => {
                 self.resolve(name.span).map_or(Ty::Unknown, Ty::Param)
             }
@@ -537,6 +538,216 @@ impl Checker<'_> {
                 "mapped construct requires an iterable of coordinates",
             )),
         }
+    }
+
+    fn sum_literal(&mut self, env: &mut Env, items: &[syntax::SumLiteralItem], span: Span) -> Ty {
+        if !env.flags.allow_sum_literal {
+            self.error(
+                Code::E0318,
+                span,
+                "sum literal 'sum { ... }' is only allowed as the return value of a 'type fn ... -> type sum'",
+            );
+            return Ty::Unknown;
+        }
+        let mut variants: BTreeMap<String, Vec<Member>> = BTreeMap::new();
+        let mut saw_dynamic = false;
+        for item in items {
+            match item {
+                syntax::SumLiteralItem::Static(variant) => match variant {
+                    syntax::Variant::Constructor {
+                        name,
+                        payload,
+                        attrs,
+                    } => {
+                        self.check_attr_specs(env, attrs, Some("SumCase"));
+                        let members = payload
+                            .as_ref()
+                            .map(|tys| {
+                                tys.iter()
+                                    .map(|(storage, ty)| {
+                                        let m = self.member(env, storage, *ty);
+                                        if m.mode.variable {
+                                            self.error(
+                                                Code::E0356,
+                                                self.ast(env.ctx.file).ty(*ty).span,
+                                                "variant payload elements cannot be var",
+                                            );
+                                        }
+                                        m
+                                    })
+                                    .collect::<Vec<_>>()
+                            })
+                            .unwrap_or_default();
+                        if variants.contains_key(&name.value) {
+                            self.error(
+                                Code::E0210,
+                                name.span,
+                                format!("duplicate sum variant '{}'", name.value),
+                            );
+                        } else {
+                            variants.insert(name.value.clone(), members);
+                        }
+                    }
+                    syntax::Variant::Spread(spread_ty) => {
+                        let spread_span = self.ast(env.ctx.file).ty(*spread_ty).span;
+                        match self.type_expr(env, *spread_ty) {
+                            Ty::Adt(subset)
+                                if subset.kind == AdtKind::Sum && !subset.is_sealed() =>
+                            {
+                                let subset_vars = self.sum_variants(&subset);
+                                let subset_modes = self.sum_variant_modes_for(&subset);
+                                for (vname, payload_tys) in subset_vars {
+                                    let vmodes = subset_modes.get(&vname);
+                                    let members: Vec<Member> = payload_tys
+                                        .into_iter()
+                                        .enumerate()
+                                        .map(|(idx, ty)| Member {
+                                            ty,
+                                            mode: vmodes
+                                                .and_then(|ms| ms.get(idx))
+                                                .copied()
+                                                .unwrap_or(crate::MemberMode::PLAIN),
+                                        })
+                                        .collect();
+                                    match variants.entry(vname) {
+                                        std::collections::btree_map::Entry::Occupied(occ) => {
+                                            let dup = occ.key().clone();
+                                            self.error(
+                                                Code::E0210,
+                                                spread_span,
+                                                format!("duplicate sum variant '{dup}'"),
+                                            );
+                                        }
+                                        std::collections::btree_map::Entry::Vacant(vac) => {
+                                            vac.insert(members);
+                                        }
+                                    }
+                                }
+                            }
+                            Ty::Adt(subset)
+                                if subset.kind == AdtKind::Sum && subset.is_sealed() =>
+                            {
+                                self.error(
+                                    Code::E0308,
+                                    spread_span,
+                                    "a sealed sum cannot be spread",
+                                );
+                            }
+                            Ty::Unknown | Ty::Param(_) => {
+                                saw_dynamic = true;
+                            }
+                            _ => self.error(
+                                Code::E0306,
+                                spread_span,
+                                "spread target must be a sum type",
+                            ),
+                        }
+                    }
+                },
+                syntax::SumLiteralItem::Mapped {
+                    pattern,
+                    iterable,
+                    tag,
+                    payload,
+                } => {
+                    saw_dynamic = true;
+                    let evaluated = match self.eval_static_iterable_raw(env, *iterable, span) {
+                        Ok(vs) => vs,
+                        Err(crate::eval::Signal::Dependent(_)) => {
+                            if env.flags.checking_type_template {
+                                continue;
+                            }
+                            return Ty::Unknown;
+                        }
+                        Err(failure) => {
+                            if !env.flags.checking_type_template {
+                                self.diagnostics.push(failure.diagnostic(span));
+                            }
+                            continue;
+                        }
+                    };
+                    let tag_span = self.ast(env.ctx.file).expr(*tag).span;
+                    for elem in evaluated {
+                        let mut local = env.clone();
+                        self.map_static_bindings(&mut local, *pattern, &elem);
+                        let mut tag_env = local.clone();
+                        tag_env.ctx.phase = Phase::MetaValue;
+                        let tag_val = match self.evaluate_static(&tag_env, *tag) {
+                            Ok(val) => val,
+                            Err(crate::eval::Signal::Dependent(_)) => {
+                                if env.flags.checking_type_template {
+                                    break;
+                                }
+                                return Ty::Unknown;
+                            }
+                            Err(failure) => {
+                                if !env.flags.checking_type_template {
+                                    self.diagnostics.push(failure.diagnostic(tag_span));
+                                }
+                                continue;
+                            }
+                        };
+                        let Value::Str(vname) = tag_val else {
+                            self.error(
+                                Code::E0341,
+                                tag_span,
+                                "mapped sum variant tag must evaluate to 'str'",
+                            );
+                            continue;
+                        };
+                        if lang_syntax::lexer::word_kind(&vname)
+                            != Some(lang_syntax::lexer::Word::Pascal)
+                        {
+                            self.error(
+                                Code::E0815,
+                                tag_span,
+                                format!("'{vname}' is not a valid PascalCase sum variant name"),
+                            );
+                            continue;
+                        }
+                        let members = payload
+                            .as_ref()
+                            .map(|tys| {
+                                tys.iter()
+                                    .map(|(storage, ty)| {
+                                        let m = self.member(&mut local, storage, *ty);
+                                        if m.mode.variable {
+                                            self.error(
+                                                Code::E0356,
+                                                self.ast(local.ctx.file).ty(*ty).span,
+                                                "variant payload elements cannot be var",
+                                            );
+                                        }
+                                        m
+                                    })
+                                    .collect::<Vec<_>>()
+                            })
+                            .unwrap_or_default();
+                        match variants.entry(vname) {
+                            std::collections::btree_map::Entry::Occupied(occ) => {
+                                let dup = occ.key().clone();
+                                self.error(
+                                    Code::E0210,
+                                    tag_span,
+                                    format!("duplicate sum variant '{dup}'"),
+                                );
+                            }
+                            std::collections::btree_map::Entry::Vacant(vac) => {
+                                vac.insert(members);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if variants.is_empty() && !(env.flags.checking_type_template && saw_dynamic) {
+            self.error(
+                Code::E0318,
+                span,
+                "sum literal must produce at least one variant",
+            );
+        }
+        Ty::SumSpec(variants)
     }
 
     fn mapped_tuple(
@@ -979,11 +1190,7 @@ impl Checker<'_> {
         let StmtKind::Type(decl) = &self.ast(def.name.span.file).stmt(stmt).value.kind else {
             return Ty::Unknown;
         };
-        let params = if let TypeDefinition::Function(params, _, _) = &decl.definition {
-            params.as_slice()
-        } else {
-            decl.generics.as_slice()
-        };
+        let params = decl.type_params();
         let (arguments, mut local) =
             self.type_arguments(env, id, params, &last.arguments, path.span);
         match &decl.definition {
@@ -1005,7 +1212,107 @@ impl Checker<'_> {
                 }
                 ty
             }
-            TypeDefinition::Function(_, _, body) => {
+            TypeDefinition::BuiltinFunction(
+                _,
+                syntax::TypeFnReturn::Nominal | syntax::TypeFnReturn::Sum,
+            ) => self.adt(id, decl, arguments),
+            TypeDefinition::Function(_, syntax::TypeFnReturn::Sum, _) => {
+                if !local.generics.sym_values.is_empty() {
+                    self.error(
+                        Code::E0814,
+                        path.span,
+                        "sum type function arguments must be compile-time constants",
+                    );
+                    return Ty::Unknown;
+                }
+                self.adt(id, decl, arguments)
+            }
+            TypeDefinition::Function(params, syntax::TypeFnReturn::Nominal, body) => {
+                let has_outer_ref = self.body_has_outer_refinement(def.name.span.file, *body);
+                if !has_outer_ref && local.generics.sym_values.is_empty() {
+                    return self.adt(id, decl, arguments);
+                }
+                if self.type_stack_exceeded() {
+                    self.error(
+                        Code::E0811,
+                        path.span,
+                        "type application exceeded the static step budget",
+                    );
+                    return Ty::Unknown;
+                }
+                let call_span = env.ctx.error_span.unwrap_or(path.span);
+                let sym_preds = local.generics.sym_param_preds.clone();
+                let use_symbolic = !local.generics.sym_values.is_empty()
+                    || arguments.iter().any(
+                        |v| matches!(v, GenericValue::Type(ty) if ty.has_unresolved_static_type()),
+                    );
+                self.guards.stack.push(id);
+                local.ctx.phase = Phase::TypeEval;
+                local.ctx.caller_scope = Some(env.effective_scope());
+                local.ctx.error_span = Some(call_span);
+                let evaluated_ty = if use_symbolic {
+                    self.eval_type_fn_symbolic(&mut local, *body, path.span)
+                } else {
+                    match self.evaluate_static(&local, *body) {
+                        Ok(Value::Type(ty)) => *ty,
+                        other => {
+                            let _ = self.finish_eval_unrecorded(call_span, other, true);
+                            Ty::Unknown
+                        }
+                    }
+                };
+                self.guards.stack.pop();
+                let (base_rep, mut preds) = match evaluated_ty {
+                    Ty::Refined(inner, ps) => (*inner, ps),
+                    other => (other, Vec::new()),
+                };
+                if decl.is_linear && !preds.is_empty() {
+                    self.error(
+                        Code::E0120,
+                        path.span,
+                        "linear types cannot carry static invariants",
+                    );
+                }
+                if !sym_preds.is_empty() {
+                    preds.push(TypeRefinement::Pred(lang_solver::ProofPred::and(sym_preds)));
+                }
+                let adt_args: Vec<GenericValue> = params
+                    .iter()
+                    .zip(arguments)
+                    .map(|(p, arg)| {
+                        if crate::forms::is_value_generic_param(p) {
+                            GenericValue::Data(Value::Unit)
+                        } else {
+                            arg
+                        }
+                    })
+                    .collect();
+                let adt_ty = self.adt(id, decl, adt_args.clone());
+                if base_rep != Ty::Unknown {
+                    if matches!(base_rep.erased_base(), Ty::Record(..)) {
+                        self.adts.record_adts.insert(id);
+                    }
+                    let norm_args = self.finalize_generic_values(&adt_args);
+                    let mut entries = self
+                        .adts
+                        .instantiated_nominal_layouts
+                        .get(&id)
+                        .cloned()
+                        .unwrap_or_default();
+                    if let Some((_, existing)) = entries.iter_mut().find(|(a, _)| *a == norm_args) {
+                        *existing = base_rep;
+                    } else {
+                        entries.push((norm_args, base_rep));
+                    }
+                    self.adts.instantiated_nominal_layouts.insert(id, entries);
+                }
+                if preds.is_empty() {
+                    adt_ty
+                } else {
+                    Ty::Refined(Box::new(adt_ty), preds)
+                }
+            }
+            TypeDefinition::Function(_, syntax::TypeFnReturn::Type(_), body) => {
                 if !local.generics.sym_values.is_empty() {
                     if self.type_stack_exceeded() {
                         self.error(
@@ -1152,7 +1459,9 @@ impl Checker<'_> {
     ) -> Ty {
         let def = self.hir.definition(id);
         let kind = match &decl.definition {
-            TypeDefinition::Sum(_) => AdtKind::Sum,
+            TypeDefinition::Sum(_)
+            | TypeDefinition::Function(_, syntax::TypeFnReturn::Sum, _)
+            | TypeDefinition::BuiltinFunction(_, syntax::TypeFnReturn::Sum) => AdtKind::Sum,
             _ => AdtKind::Nominal,
         };
         Ty::Adt(Arc::new(Adt {
@@ -1196,6 +1505,178 @@ impl Checker<'_> {
             StdType::Result,
             vec![GenericValue::Type(ok), GenericValue::Type(err)],
         )
+    }
+
+    fn body_has_outer_refinement(
+        &self,
+        file: lang_source::span::FileId,
+        expr_id: syntax::ExprId,
+    ) -> bool {
+        let ast = self.ast(file);
+        match &ast.expr(expr_id).value {
+            syntax::Expr::Quote(syntax::QuoteTarget::Type(ty_id)) => {
+                matches!(ast.ty(*ty_id).value, Type::Refined(..))
+            }
+            syntax::Expr::Block { statements, .. } => {
+                statements.last().is_some_and(|&sid| {
+                    matches!(
+                        &ast.stmt(sid).value.kind,
+                        StmtKind::Expr(e) if self.body_has_outer_refinement(file, *e)
+                    )
+                })
+            }
+            syntax::Expr::If { yes, no, .. } => {
+                self.body_has_outer_refinement(file, *yes)
+                    || no.is_some_and(|e| self.body_has_outer_refinement(file, e))
+            }
+            syntax::Expr::Match { arms, .. } => arms.iter().any(|arm| {
+                matches!(
+                    arm,
+                    syntax::MatchArm::Case { body, .. } if self.body_has_outer_refinement(file, *body)
+                )
+            }),
+            syntax::Expr::GuardMatch { arms, .. } => arms.iter().any(|arm| {
+                let b = match arm {
+                    syntax::GuardArm::Wildcard(e) | syntax::GuardArm::Cond { body: e, .. } => *e,
+                };
+                self.body_has_outer_refinement(file, b)
+            }),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn resolve_dynamic_sum_variant(
+        &mut self,
+        env: &mut Env,
+        path: &syntax::Path,
+        expected: Option<&Ty>,
+    ) -> Ty {
+        let Some((last, prefix_segs)) = path.segments.split_last() else {
+            return Ty::Unknown;
+        };
+        let Some(prefix_last) = prefix_segs.last() else {
+            return Ty::Unknown;
+        };
+        if lang_syntax::lexer::word_kind(&last.name.value) != Some(lang_syntax::lexer::Word::Pascal)
+        {
+            return Ty::Unknown;
+        }
+        let prefix_span = prefix_last.name.span;
+        let prefix_path = syntax::Path {
+            segments: prefix_segs.to_vec(),
+            span: prefix_span,
+        };
+        // Resolve the prefix sum ADT (using expected type when arguments are omitted).
+        let prefix_ty = if let Some(exp) = expected
+            && prefix_last.arguments.is_empty()
+            && let norm_exp = self.normalize(exp)
+            && let Some(adt) = match &norm_exp {
+                Ty::Adt(a) => Some(a),
+                Ty::Refined(b, _) => match b.as_ref() {
+                    Ty::Adt(a) => Some(a),
+                    _ => None,
+                },
+                _ => None,
+            }
+            && self
+                .resolve(prefix_span)
+                .is_some_and(|id| id == adt.definition)
+        {
+            norm_exp
+        } else {
+            self.named_type(env, &prefix_path)
+        };
+        let norm_prefix = self.normalize(&prefix_ty);
+        let base_prefix = match &norm_prefix {
+            Ty::Refined(inner, _) => inner.as_ref(),
+            other => other,
+        };
+        let Ty::Adt(adt) = base_prefix else {
+            if !matches!(base_prefix, Ty::Unknown | Ty::Infer(_)) {
+                self.error(
+                    Code::E0209,
+                    last.name.span,
+                    "qualified name requires a module, sum, or effect",
+                );
+            }
+            return Ty::Unknown;
+        };
+        if adt.kind != AdtKind::Sum {
+            self.error(
+                Code::E0209,
+                last.name.span,
+                "qualified name requires a module, sum, or effect",
+            );
+            return Ty::Unknown;
+        }
+        if !adt.is_payload_accessible_in(self.hir, env.ctx.scope) {
+            self.error(Code::E0308, path.span, "sum constructors are sealed");
+            return Ty::Unknown;
+        }
+        let variants = self.sum_variants(adt);
+        let Some(payload_tys) = variants.get(&last.name.value).cloned() else {
+            self.error(
+                Code::E0336,
+                last.name.span,
+                format!(
+                    "unknown variant '{}' on {}",
+                    last.name.value,
+                    Ty::Adt(Arc::clone(adt)).display(self.hir)
+                ),
+            );
+            return Ty::Unknown;
+        };
+        let is_unit = payload_tys.is_empty();
+        self.adts
+            .resolved_sum_variants
+            .insert(path.span, (last.name.value.clone(), is_unit));
+        let adt_ty = Ty::Adt(Arc::clone(adt));
+        if is_unit {
+            return adt_ty;
+        }
+        let modes_map = self.sum_variant_modes_for(adt);
+        let vmodes = modes_map.get(&last.name.value);
+        let result_mode = if self.is_non_writable_ty(env, &adt_ty) {
+            Mode::Plain
+        } else {
+            Mode::New
+        };
+        let params = payload_tys
+            .into_iter()
+            .enumerate()
+            .map(|(idx, ty)| {
+                let m = vmodes
+                    .and_then(|ms| ms.get(idx))
+                    .copied()
+                    .unwrap_or(crate::MemberMode::PLAIN);
+                let param_mode = match m.mode {
+                    Mode::Shared => Mode::Shared,
+                    Mode::Ref => Mode::Ref,
+                    Mode::Mut | Mode::New => Mode::New,
+                    Mode::Via => Mode::Via,
+                    Mode::Plain => {
+                        if self.is_non_writable_ty(env, &ty) {
+                            Mode::Plain
+                        } else {
+                            Mode::Via
+                        }
+                    }
+                };
+                Parameter {
+                    label: None,
+                    ty,
+                    mode: param_mode,
+                    optional: false,
+                    is_meta: false,
+                }
+            })
+            .collect();
+        Ty::Callable(Arc::new(Callable {
+            parameters: params,
+            result: adt_ty,
+            result_mode,
+            ..unknown_callable()
+        }))
     }
 
     pub(crate) fn variant(
@@ -2508,7 +2989,7 @@ impl Checker<'_> {
         }
     }
 
-    fn eval_type_fn_symbolic(
+    pub(crate) fn eval_type_fn_symbolic(
         &mut self,
         local: &mut Env,
         body: syntax::ExprId,

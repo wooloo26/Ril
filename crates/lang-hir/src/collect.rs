@@ -77,7 +77,6 @@ fn lower_impl(
         embedded_stdlib_files: BTreeSet::new(),
         erased_indices: BTreeSet::new(),
         signature_implicit_indices: HashMap::new(),
-        type_where_owner: HashMap::new(),
         decl_fns: HashMap::new(),
         target,
         target_triple: None,
@@ -293,6 +292,16 @@ impl Program {
                     }
                     if matches!(decl.definition, TypeDefinition::BuiltinFunction(_, _))
                         && contract.is_none()
+                        && !(self.file(file).kind == FileKind::Interface
+                            && decl.rep_vis.is_sealed()
+                            && matches!(
+                                decl.definition,
+                                TypeDefinition::BuiltinFunction(
+                                    _,
+                                    lang_syntax::syntax::TypeFnReturn::Nominal
+                                        | lang_syntax::syntax::TypeFnReturn::Sum
+                                )
+                            ))
                     {
                         errors.push(Diagnostic::error(
                             Code::E0902,

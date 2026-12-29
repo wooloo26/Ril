@@ -181,6 +181,16 @@ impl<'a> Lowering<'a> {
                 self.queued.push(work);
                 function
             }
+            Work::TagConstructor(tag, arity, _) => {
+                let key = (tag.clone(), *arity);
+                if let Some(&func) = self.tag_ctor_index.get(&key) {
+                    return func;
+                }
+                let function = FunctionId(self.queued.len());
+                self.tag_ctor_index.insert(key, function);
+                self.queued.push(work);
+                function
+            }
             Work::Primitive(id, _, _) => {
                 if let Some(&func) = self.prim_index.get(id) {
                     return func;
@@ -388,6 +398,19 @@ impl<'a> Lowering<'a> {
                     def.name.span,
                     self.typed.hir.export_name(id),
                     NativeBody::Constructor(&def.name.value, arity),
+                    &[][..],
+                    Vec::new(),
+                    BTreeMap::new(),
+                    BTreeMap::new(),
+                )
+            }
+            Work::TagConstructor(tag, arity, span) => {
+                let export_name = format!("tag_ctor::{tag}#{arity}");
+                (
+                    "ctor",
+                    span,
+                    export_name,
+                    NativeBody::TagConstructor(tag, arity),
                     &[][..],
                     Vec::new(),
                     BTreeMap::new(),
@@ -631,6 +654,7 @@ impl<'a> Lowering<'a> {
             NativeBody::Accessor(_) => 1,
             NativeBody::CtlArmAdapter { .. } => 2,
             NativeBody::Constructor(_, arity)
+            | NativeBody::TagConstructor(_, arity)
             | NativeBody::Primitive(_, arity)
             | NativeBody::FloatIntrinsic(_, _, arity)
             | NativeBody::EffectOp(_, _, arity) => arity,
@@ -862,6 +886,7 @@ impl<'a> Lowering<'a> {
                 builder.project_path(path, value)?
             }
             NativeBody::Constructor(tag, _) => builder.tag(tag, builder.params(entry)),
+            NativeBody::TagConstructor(ref tag, _) => builder.tag(tag, builder.params(entry)),
             NativeBody::Primitive(symbol, _) => builder.runtime(symbol, builder.params(entry)),
             NativeBody::FloatIntrinsic(intr, is_f32, _) => {
                 let args = builder.params(entry);

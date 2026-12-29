@@ -11,6 +11,53 @@ use super::{Builder, Result, Work};
 use crate::{Instruction, Register, RuntimeOp, Target};
 
 impl Builder<'_, '_> {
+    fn lower_variant_call(&mut self, tag: &str, args: &[TirArg], span: Span) -> Result<Register> {
+        let unit_payload = args.is_empty();
+        let mut arg_tys: Vec<Option<Ty>> = args.iter().map(|arg| self.expr_ty(arg.value)).collect();
+        let mut lowered_args = args
+            .iter()
+            .map(|arg| self.expr(arg.value))
+            .collect::<Result<Vec<_>>>()?;
+        self.disarm_consumed_args(args);
+        if unit_payload {
+            lowered_args.push(self.unit());
+            arg_tys.push(Some(Ty::Unit));
+        }
+        if self.lookup_packed_tuple_payload(span) {
+            let tuple_reg = self.build_tuple_in_typed(lowered_args, &arg_tys, false);
+            lowered_args = vec![tuple_reg];
+            arg_tys = vec![None];
+        } else if let Some(arity) = self.lookup_tuple_payload(span)
+            && let [tuple] = lowered_args.as_slice()
+        {
+            let tuple = *tuple;
+            let unpacked_tys = arg_tys
+                .first()
+                .and_then(|t| t.as_ref())
+                .map(|t| self.unwrap_nominal_ty(t))
+                .and_then(|t| match t.base_ty() {
+                    Ty::Tuple(elems) => Some(elems.iter().map(|m| Some(m.ty.clone())).collect()),
+                    _ => None,
+                });
+            arg_tys = unpacked_tys.unwrap_or_else(|| vec![None; arity]);
+            lowered_args = (0..arity)
+                .map(|index| {
+                    let index = self.integer(&index.to_string());
+                    self.runtime(RuntimeOp::Load, vec![tuple, index])
+                })
+                .collect();
+        }
+        let use_arena = self.arena_depth > 0
+            && self
+                .global
+                .typed
+                .types
+                .get(&span)
+                .and_then(|t| self.global.typed.is_flat_nogc_layout(&self.concrete(t)))
+                == Some(true);
+        Ok(self.tag_in_typed(tag, lowered_args, &arg_tys, use_arena))
+    }
+
     pub(super) fn wrap(&mut self, args: &[TirExprId], _span: Span) -> Result<Register> {
         match args {
             [] => Ok(self.unit()),
@@ -59,8 +106,19 @@ impl Builder<'_, '_> {
             self.disarm_consumed_args(args);
             return Ok(self.invoke_closure(value, lowered_args));
         };
-        let id = def.ok_or_else(|| self.unsupported(span, "unresolved call"))?;
         let path_span = *path_span;
+        if def.is_none()
+            && let Some((tag, _)) = self
+                .global
+                .typed
+                .adts
+                .resolved_sum_variants
+                .get(&path_span)
+                .cloned()
+        {
+            return self.lower_variant_call(&tag, args, span);
+        }
+        let id = def.ok_or_else(|| self.unsupported(span, "unresolved call"))?;
         let def_info = self.global.typed.hir.definition(id);
         let name = def_info.name.value.as_str();
         if matches!(def_info.kind, DefinitionKind::Primitive(_)) {
@@ -86,53 +144,7 @@ impl Builder<'_, '_> {
             return Ok(self.invoke_closure(closure, lowered_args));
         }
         if matches!(def_info.kind, DefinitionKind::Variant(_)) {
-            let unit_payload = args.is_empty();
-            let mut arg_tys: Vec<Option<Ty>> =
-                args.iter().map(|arg| self.expr_ty(arg.value)).collect();
-            let mut lowered_args = args
-                .iter()
-                .map(|arg| self.expr(arg.value))
-                .collect::<Result<Vec<_>>>()?;
-            self.disarm_consumed_args(args);
-            if unit_payload {
-                lowered_args.push(self.unit());
-                arg_tys.push(Some(Ty::Unit));
-            }
-            if self.lookup_packed_tuple_payload(span) {
-                let tuple_reg = self.build_tuple_in_typed(lowered_args, &arg_tys, false);
-                lowered_args = vec![tuple_reg];
-                arg_tys = vec![None];
-            } else if let Some(arity) = self.lookup_tuple_payload(span)
-                && let [tuple] = lowered_args.as_slice()
-            {
-                let tuple = *tuple;
-                let unpacked_tys = arg_tys
-                    .first()
-                    .and_then(|t| t.as_ref())
-                    .map(|t| self.unwrap_nominal_ty(t))
-                    .and_then(|t| match t.base_ty() {
-                        Ty::Tuple(elems) => {
-                            Some(elems.iter().map(|m| Some(m.ty.clone())).collect())
-                        }
-                        _ => None,
-                    });
-                arg_tys = unpacked_tys.unwrap_or_else(|| vec![None; arity]);
-                lowered_args = (0..arity)
-                    .map(|index| {
-                        let index = self.integer(&index.to_string());
-                        self.runtime(RuntimeOp::Load, vec![tuple, index])
-                    })
-                    .collect();
-            }
-            let use_arena = self.arena_depth > 0
-                && self
-                    .global
-                    .typed
-                    .types
-                    .get(&span)
-                    .and_then(|t| self.global.typed.is_flat_nogc_layout(&self.concrete(t)))
-                    == Some(true);
-            return Ok(self.tag_in_typed(name, lowered_args, &arg_tys, use_arena));
+            return self.lower_variant_call(name, args, span);
         }
         let Some(function) = self.global.declaration(id) else {
             return Err(self.unsupported(span, "callable value"));

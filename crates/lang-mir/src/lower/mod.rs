@@ -49,6 +49,7 @@ enum NativeBody<'a> {
     },
     Accessor(&'a [(bool, lang_ty::tir::TirAccessorStep)]),
     Constructor(&'a str, usize),
+    TagConstructor(String, usize),
     Primitive(RuntimeOp, usize),
     FloatIntrinsic(lang_hir::Intrinsic, bool, usize),
     EffectOp(DefinitionId, String, usize),
@@ -271,6 +272,7 @@ struct Lowering<'a> {
     queued: Vec<Work>,
     named_index: HashMap<DefinitionId, Vec<FunctionId>>,
     ctor_index: HashMap<(DefinitionId, usize), FunctionId>,
+    tag_ctor_index: HashMap<(String, usize), FunctionId>,
     prim_index: HashMap<DefinitionId, FunctionId>,
     float_intr_index: HashMap<(DefinitionId, bool), FunctionId>,
     effect_op_index: HashMap<(DefinitionId, String), FunctionId>,
@@ -325,6 +327,7 @@ impl<'a> Lowering<'a> {
             queued: Vec::new(),
             named_index: HashMap::new(),
             ctor_index: HashMap::new(),
+            tag_ctor_index: HashMap::new(),
             prim_index: HashMap::new(),
             float_intr_index: HashMap::new(),
             effect_op_index: HashMap::new(),
@@ -414,6 +417,7 @@ pub(super) enum AllocMode {
 #[derive(Clone, PartialEq)]
 enum Work {
     Constructor(DefinitionId, usize),
+    TagConstructor(String, usize, Span),
     Primitive(DefinitionId, RuntimeOp, usize),
     FloatIntrinsic(DefinitionId, lang_hir::Intrinsic, bool, usize),
     EffectOp {

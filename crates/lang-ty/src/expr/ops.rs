@@ -262,6 +262,15 @@ impl Checker<'_> {
         } else {
             if matches!(self.hir.resolve(path.span), Some(Resolution::Module(_))) {
                 self.error(Code::E0319, path.span, "module cannot be used as a value");
+                return Ty::Unknown;
+            }
+            if path.segments.len() >= 2
+                && path.segments.last().is_some_and(|s| {
+                    lang_syntax::lexer::word_kind(&s.name.value)
+                        == Some(lang_syntax::lexer::Word::Pascal)
+                })
+            {
+                return self.resolve_dynamic_sum_variant(env, path, expected);
             }
             Ty::Unknown
         }
@@ -383,7 +392,7 @@ impl Checker<'_> {
                 let _ = self.expect(env, arg_expr, &param_ty);
             }
         }
-        if let Some(ret_id) = builtin_ret {
+        if let Some(syntax::TypeFnReturn::Type(ret_id)) = builtin_ret {
             let ret_ty = self.type_expr(&mut state.tf_env, ret_id);
             let resolved = substitute(&ret_ty, &state.subst);
             return self.normalize(&resolved);

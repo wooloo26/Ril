@@ -110,9 +110,33 @@ impl<'a> Builder<'_, 'a> {
                 self.constant(&f32_val, span)
             }
             TirExpr::Lit(value) => self.constant(value, span),
-            TirExpr::Path { def, .. } => {
-                let def = def.ok_or_else(|| self.unsupported(span, "namespace as a value"))?;
-                self.read(def, span)
+            TirExpr::Path { def, path_span } => {
+                if let Some(def) = def {
+                    self.read(*def, span)
+                } else if let Some((tag, is_unit)) = self
+                    .global
+                    .typed
+                    .adts
+                    .resolved_sum_variants
+                    .get(path_span)
+                    .cloned()
+                {
+                    if is_unit {
+                        Ok(self.tag(&tag, Vec::new()))
+                    } else if let Some(Ty::Callable(signature)) = self.global.typed.types.get(&span)
+                    {
+                        let arity = signature.parameters.len();
+                        let function = self
+                            .global
+                            .queue(Work::TagConstructor(tag, arity, *path_span));
+                        let environment = self.unit();
+                        Ok(self.box_closure(function, arity, environment))
+                    } else {
+                        Ok(self.tag(&tag, Vec::new()))
+                    }
+                } else {
+                    Err(self.unsupported(span, "namespace as a value"))
+                }
             }
             TirExpr::Block { stmts, .. } => self.lower_statements(stmts),
             TirExpr::Derive {

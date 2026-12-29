@@ -565,7 +565,7 @@ impl Checker<'_> {
         if let Some(stmt) = def.stmt
             && let StmtKind::Type(decl) = &self.ast(env.ctx.file).stmt(stmt).value.kind
         {
-            for (param, arg) in decl.generics.iter().zip(&adt.arguments) {
+            for (param, arg) in decl.type_params().iter().zip(&adt.arguments) {
                 if let Some(id) = self.resolve(param.name.span) {
                     env.generics_mut().values.insert(id, arg.clone());
                 }
@@ -782,8 +782,7 @@ impl Checker<'_> {
     }
 
     pub(crate) fn representation(&mut self, _env: &Env, adt: &Adt) -> Option<Ty> {
-        let is_dependent =
-            !adt.arguments.is_empty() && self.adts.dependent_adts.contains(&adt.definition);
+        let is_dependent = self.adts.dependent_adts.contains(&adt.definition);
         if is_dependent {
             let norm_args = self.finalize_generic_values(&adt.arguments);
             if let Some(entries) = self.adts.instantiated_nominal_layouts.get(&adt.definition)
@@ -845,8 +844,44 @@ impl Checker<'_> {
                 let rep = self.type_expr(&mut scope, ty);
                 (rep != Ty::Adt(Arc::new(adt.clone()))).then_some(rep)
             }
+            TypeDefinition::Function(_, lang_syntax::syntax::TypeFnReturn::Nominal, body) => {
+                let has_unresolved = adt.arguments.iter().any(
+                    |v| matches!(v, GenericValue::Type(ty) if ty.has_unresolved_static_type()),
+                );
+                let evaluated = if has_unresolved {
+                    self.eval_type_fn_symbolic(&mut scope, body, def.name.span)
+                } else {
+                    scope.ctx.phase = Phase::TypeEval;
+                    match self.evaluate_static(&scope, body) {
+                        Ok(Value::Type(ty)) => *ty,
+                        _ => Ty::Unknown,
+                    }
+                };
+                let rep = match evaluated {
+                    Ty::Refined(inner, _) => *inner,
+                    other => other,
+                };
+                if rep == Ty::Unknown || rep == Ty::Adt(Arc::new(adt.clone())) {
+                    None
+                } else {
+                    if matches!(rep.erased_base(), Ty::Record(..)) {
+                        self.adts.record_adts.insert(adt.definition);
+                    }
+                    if decl.rep_vis.is_sealed()
+                        && !decl.is_linear
+                        && self.is_must_consume_ty(&scope, &rep)
+                    {
+                        self.error(
+                            Code::E0625,
+                            def.name.span,
+                            "sealed type wrapping a must-consume payload must be declared 'linear type nom' or 'linear type sum'",
+                        );
+                    }
+                    Some(rep)
+                }
+            }
             TypeDefinition::Unit => Some(Ty::Unit),
-            TypeDefinition::Sealed => None,
+            TypeDefinition::Sealed | TypeDefinition::BuiltinFunction(..) => None,
             _ => None,
         };
         self.guards.rep_active.pop();

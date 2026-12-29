@@ -534,6 +534,9 @@ pub(super) struct CheckerAdtTables<'a> {
         CowMap<'a, DefinitionId, super::program::InstantiatedNominalLayouts>,
     pub(super) instantiated_sum_variants:
         CowMap<'a, DefinitionId, super::program::InstantiatedSumVariants>,
+    pub(super) instantiated_sum_variant_modes:
+        CowMap<'a, DefinitionId, super::program::InstantiatedSumVariantModes>,
+    pub(super) resolved_sum_variants: HashMap<Span, (String, bool)>,
     pub(super) sum_must_consume: HashSet<DefinitionId>,
     pub(super) record_adts: CowSet<'a, DefinitionId>,
     pub(super) field_visibilities:
@@ -553,6 +556,7 @@ impl<'a> CheckerAdtTables<'a> {
             dependent_adts: CowSet::borrowed(&src.dependent_adts),
             instantiated_nominal_layouts: CowMap::borrowed(&src.instantiated_nominal_layouts),
             instantiated_sum_variants: CowMap::borrowed(&src.instantiated_sum_variants),
+            instantiated_sum_variant_modes: CowMap::borrowed(&src.instantiated_sum_variant_modes),
             record_adts: CowSet::borrowed(&src.record_adts),
             field_visibilities: CowMap::borrowed(&src.field_visibilities),
             layout_attrs: CowMap::borrowed(&src.layout_attrs),
@@ -569,6 +573,8 @@ impl<'a> CheckerAdtTables<'a> {
             dependent_adts: self.dependent_adts.into_owned(),
             instantiated_nominal_layouts: self.instantiated_nominal_layouts.into_owned(),
             instantiated_sum_variants: self.instantiated_sum_variants.into_owned(),
+            instantiated_sum_variant_modes: self.instantiated_sum_variant_modes.into_owned(),
+            resolved_sum_variants: self.resolved_sum_variants,
             sum_must_consume: self.sum_must_consume,
             record_adts: self.record_adts.into_owned(),
             field_visibilities: self.field_visibilities.into_owned(),
@@ -1269,6 +1275,7 @@ impl<'a> Checker<'a> {
             | Ty::Never
             | Ty::TypeFn { .. }
             | Ty::TypeValue(_)
+            | Ty::SumSpec(_)
             | Ty::Entity(_) => Some(false),
             Ty::Refined(base, _) => self.carries_inherent_live_authority_ty(env, base),
             Ty::Param(id) => {
@@ -1382,11 +1389,7 @@ impl<'a> Checker<'a> {
             }
             Ty::Adt(adt) => match adt.kind {
                 super::AdtKind::Sum => {
-                    if crate::program::is_pure_tag_sum_def(
-                        self.hir,
-                        &self.imported.type_meta,
-                        adt.definition,
-                    ) {
+                    if self.is_pure_tag_sum_adt(adt) {
                         return Some(false);
                     }
                     if self
@@ -1654,6 +1657,7 @@ impl<'a> Checker<'a> {
             | Ty::Never
             | Ty::TypeFn { .. }
             | Ty::TypeValue(_)
+            | Ty::SumSpec(_)
             | Ty::Entity(_) => Some(false),
             Ty::Refined(base, _) => self.is_writable_ty(env, base),
             Ty::Param(id) => {
@@ -1720,11 +1724,7 @@ impl<'a> Checker<'a> {
             }
             Ty::Adt(adt) => match adt.kind {
                 super::AdtKind::Sum => {
-                    if crate::program::is_pure_tag_sum_def(
-                        self.hir,
-                        &self.imported.type_meta,
-                        adt.definition,
-                    ) {
+                    if self.is_pure_tag_sum_adt(adt) {
                         return Some(false);
                     }
                     if self
@@ -1838,6 +1838,7 @@ impl<'a> Checker<'a> {
             | Ty::Callable(_)
             | Ty::TypeFn { .. }
             | Ty::TypeValue(_)
+            | Ty::SumSpec(_)
             | Ty::Entity(_) => Some(false),
             Ty::Refined(base, _) => self.is_composite_ty(env, base),
             Ty::Param(id) => {
@@ -1873,11 +1874,7 @@ impl<'a> Checker<'a> {
             Ty::Record(..) | Ty::Array(_) | Ty::Map(..) | Ty::Set(_) => Some(true),
             Ty::Tuple(items) => Some(!items.is_empty()),
             Ty::Adt(adt) => match adt.kind {
-                super::AdtKind::Sum => Some(!crate::program::is_pure_tag_sum_def(
-                    self.hir,
-                    &self.imported.type_meta,
-                    adt.definition,
-                )),
+                super::AdtKind::Sum => Some(!self.is_pure_tag_sum_adt(adt)),
                 super::AdtKind::Nominal => {
                     let underlying = self.unwrap_wrapper(env, &target);
                     match &underlying {
@@ -1887,11 +1884,7 @@ impl<'a> Checker<'a> {
                         Ty::Record(..) | Ty::Array(_) | Ty::Map(..) | Ty::Set(_) => Some(true),
                         Ty::Tuple(items) => Some(!items.is_empty()),
                         Ty::Adt(inner) if inner.kind == super::AdtKind::Sum => {
-                            Some(!crate::program::is_pure_tag_sum_def(
-                                self.hir,
-                                &self.imported.type_meta,
-                                inner.definition,
-                            ))
+                            Some(!self.is_pure_tag_sum_adt(inner))
                         }
                         Ty::Adt(inner) => {
                             if let Some(meta) = self.imported.type_meta.get(&inner.definition) {
@@ -2220,6 +2213,7 @@ impl<'a> Checker<'a> {
             | Ty::Str
             | Ty::Bytes
             | Ty::TypeValue(_)
+            | Ty::SumSpec(_)
             | Ty::Entity(_)
             | Ty::TypeFn { .. }
             | Ty::Domain(_)
@@ -2559,6 +2553,7 @@ impl<'a> Checker<'a> {
             | Ty::Set(_)
             | Ty::TypeFn { .. }
             | Ty::TypeValue(_)
+            | Ty::SumSpec(_)
             | Ty::Entity(_) => Some(None),
             Ty::Refined(base, refs) => {
                 if matches!(base.as_ref(), Ty::Int) {
@@ -2756,16 +2751,15 @@ impl<'a> Checker<'a> {
                         res
                     }
                     super::AdtKind::Sum => {
-                        if crate::program::is_pure_tag_sum_def(
-                            self.hir,
-                            &self.imported.type_meta,
-                            adt.definition,
-                        ) {
-                            let n = self
-                                .adts
-                                .sum_variant_payloads
-                                .get(&adt.definition)
-                                .map_or(1, std::collections::BTreeMap::len);
+                        if self.is_pure_tag_sum_adt(adt) {
+                            let n = if self.adts.dependent_adts.contains(&adt.definition) {
+                                self.sum_variants(adt).len().max(1)
+                            } else {
+                                self.adts
+                                    .sum_variant_payloads
+                                    .get(&adt.definition)
+                                    .map_or(1, std::collections::BTreeMap::len)
+                            };
                             let base = if n <= 256 { (1, 1) } else { (2, 2) };
                             return Some(crate::TypedProgram::apply_layout_attrs(
                                 base.0, base.1, attrs,
@@ -2876,14 +2870,38 @@ impl<'a> Checker<'a> {
             .collect()
     }
 
+    pub(crate) fn is_pure_tag_sum_adt(&mut self, adt: &super::Adt) -> bool {
+        if adt.kind != super::AdtKind::Sum {
+            return false;
+        }
+        if !self.adts.dependent_adts.contains(&adt.definition) {
+            return crate::program::is_pure_tag_sum_def(
+                self.hir,
+                &self.imported.type_meta,
+                adt.definition,
+            );
+        }
+        if adt.is_linear
+            || !Self::has_concrete_args(&adt.arguments)
+            || self
+                .guards
+                .rep_active
+                .iter()
+                .any(|outer| outer.definition == adt.definition)
+        {
+            return false;
+        }
+        let variants = self.sum_variants(adt);
+        !variants.is_empty() && variants.values().all(Vec::is_empty)
+    }
+
     pub(super) fn has_concrete_args(args: &[GenericValue]) -> bool {
-        !args.is_empty()
-            && args.iter().all(|arg| match arg {
-                GenericValue::Type(ty) => !any_ty(ty, &mut |t| {
-                    matches!(t, Ty::Param(_) | Ty::Infer(_) | Ty::Unknown)
-                }),
-                _ => true,
-            })
+        args.iter().all(|arg| match arg {
+            GenericValue::Type(ty) => !any_ty(ty, &mut |t| {
+                matches!(t, Ty::Param(_) | Ty::Infer(_) | Ty::Unknown)
+            }),
+            _ => true,
+        })
     }
 
     fn populate_dependent_adt_instantiations(
@@ -3133,6 +3151,7 @@ impl<'a> Checker<'a> {
             | Ty::Infer(_)
             | Ty::Projection(..)
             | Ty::TypeValue(_)
+            | Ty::SumSpec(_)
             | Ty::Entity(_)
             | Ty::Unknown => false,
         }

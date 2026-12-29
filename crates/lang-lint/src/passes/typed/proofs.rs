@@ -1592,7 +1592,7 @@ pub(super) fn check_redundant_type_fn_generic(
     env: TypedEnv<'_>,
     visibility: Visibility,
     params: &[GenericParam],
-    ret: TypeId,
+    ret: lang_syntax::syntax::TypeFnReturn,
     body: ExprId,
 ) {
     if !ctx.may_fire(&registry::REDUNDANT_TYPE_FN_GENERIC) {
@@ -1661,7 +1661,9 @@ pub(super) fn check_redundant_type_fn_generic(
                 }
             }
         }
-        collect_refs_in_span(typed, ast.ty(ret).span, tp_def_id, &mut refs);
+        if let lang_syntax::syntax::TypeFnReturn::Type(ret_ty) = ret {
+            collect_refs_in_span(typed, ast.ty(ret_ty).span, tp_def_id, &mut refs);
+        }
         collect_refs_in_span(typed, body_span, tp_def_id, &mut refs);
         if refs.len() != 1 {
             continue;

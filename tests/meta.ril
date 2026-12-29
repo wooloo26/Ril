@@ -1934,3 +1934,200 @@ fn main() -> () {
     let _m: Marker = Marker
     assert(t._ == 7)
 }
+
+-- @case phase2_type_fn_mapped_sum_tag_of_and_lifecycle_run run-pass
+type sum QuestState { Locked; Active(int); Completed(str); Failed(str) }
+
+type fn TagOf<S |> Meta::Sum> -> type sum {
+    <sum {
+        in(Meta::sum_cases(<S>)) as c -> (c.tag)
+    }>
+}
+
+type fn LifecycleEvent<S |> Meta::Sum> -> type sum {
+    <sum {
+        Reset
+        in(Meta::sum_cases(<S>)) as c -> ("Enter{c.tag}")(S.[c.tag])
+        in(Meta::sum_cases(<S>)) as c -> ("Exit{c.tag}")(S.[c.tag])
+    }>
+}
+
+type fn ZeroArgGraph -> type sum {
+    <sum {
+        Start
+        in(["Run", "Stop"]) as name -> (name)(int)
+    }>
+}
+
+type QuestStateTag = TagOf<QuestState>
+type QuestEvent = LifecycleEvent<QuestState>
+
+meta Meta::assert(len(Meta::sum_cases(<QuestStateTag>)) == 4)
+meta Meta::assert(len(Meta::sum_cases(<QuestEvent>)) == 9)
+meta Meta::assert(Meta::is_flat(<QuestStateTag>))
+meta Meta::assert(Meta::size_of(<QuestStateTag>) == 1)
+
+meta fn tag_score(t: QuestStateTag) -> int {
+    match t {
+        QuestStateTag::Locked -> 1
+        QuestStateTag::Active -> 2
+        QuestStateTag::Completed -> 3
+        QuestStateTag::Failed -> 4
+    }
+}
+
+meta Meta::assert(tag_score(TagOf<QuestState>::Active) == 2)
+meta Meta::assert(tag_score(QuestStateTag::["Completed"]) == 3)
+
+fn tag_code(t: QuestStateTag) @no(gc) -> int {
+    match t {
+        TagOf<QuestState>::Locked -> 10
+        TagOf<QuestState>::Active -> 20
+        QuestStateTag::Completed -> 30
+        QuestStateTag::Failed -> 40
+    }
+}
+
+fn event_value(e: QuestEvent) -> int {
+    match e {
+        QuestEvent::Reset -> 0
+        QuestEvent::EnterLocked(_) -> 1
+        QuestEvent::ExitLocked(_) -> 2
+        QuestEvent::EnterActive(n) -> n + 10
+        QuestEvent::ExitActive(n) -> n + 20
+        QuestEvent::EnterCompleted(s) -> len(s)
+        QuestEvent::ExitCompleted(s) -> len(s) + 1
+        QuestEvent::EnterFailed(s) -> len(s) + 2
+        QuestEvent::ExitFailed(s) -> len(s) + 3
+    }
+}
+
+fn graph_step(g: ZeroArgGraph) -> int {
+    match g {
+        ZeroArgGraph::Start -> 0
+        ZeroArgGraph::Run(n) -> n
+        ZeroArgGraph::Stop(n) -> -n
+    }
+}
+
+fn main() -> () {
+    assert(tag_code(TagOf<QuestState>::Locked) == 10)
+    assert(tag_code(QuestStateTag::Active) == 20)
+    assert(tag_code(QuestStateTag::["Failed"]) == 40)
+
+    let mk = QuestEvent::EnterActive
+    assert(event_value(QuestEvent::Reset) == 0)
+    assert(event_value(QuestEvent::EnterLocked(())) == 1)
+    assert(event_value(mk(5)) == 15)
+    assert(event_value(QuestEvent::["ExitActive"](7)) == 27)
+    assert(event_value(QuestEvent::ExitCompleted("done")) == 5)
+
+    assert(graph_step(ZeroArgGraph::Start) == 0)
+    assert(graph_step(ZeroArgGraph::Run(9)) == 9)
+    assert(graph_step(ZeroArgGraph::Stop(4)) == -4)
+}
+
+-- @case phase2_type_fn_nominal_branching_and_linear_sealed_run run-pass
+type nom Disconnected
+type nom Connected
+type ConnState = Disconnected | Connected
+
+sub Net {
+    use Super::(Disconnected, Connected, ConnState)
+
+    pub type fn Conn<S: ConnState> -> linear type(sub) nom {
+        match <S> {
+            <Connected> -> <.{ fd: int }>
+            _ -> <()>
+        }
+    }
+
+    pub fn open(fd: int) -> Conn<Connected> {
+        Conn<Connected>::(.{ fd })
+    }
+
+    pub fn close(c: Conn<Connected>) -> int {
+        let Conn<Connected>::(.{ fd }) = c
+        fd
+    }
+
+    pub type fn Slot<T> -> linear type(sub) sum {
+        <sum {
+            Full(T)
+            Empty
+        }>
+    }
+
+    pub fn wrap(v: int) -> Slot<int> {
+        Slot<int>::Full(v)
+    }
+
+    pub fn unwrap_or(s: Slot<int>, d: int) -> int {
+        match s {
+            Slot<int>::Full(v) -> v
+            Slot<int>::Empty -> d
+        }
+    }
+}
+
+fn main() -> () {
+    let c = Net::open(42)
+    assert(Net::close(c) == 42)
+    let s = Net::wrap(99)
+    assert(Net::unwrap_or(s, 0) == 99)
+}
+
+-- @case phase2_sum_literal_outside_type_sum_e0318 compile-fail E0318
+type Bad = sum { A; B }
+
+-- @case phase2_type_sum_returning_non_sum_e0306 compile-fail E0306
+type fn Bad<T> -> type sum { <T> }
+type X = Bad<int>
+
+-- @case phase2_mapped_sum_non_str_tag_e0341 compile-fail E0341
+type fn Bad -> type sum {
+    <sum { in([1, 2]) as n -> (n) }>
+}
+type X = Bad
+
+-- @case phase2_mapped_sum_non_pascal_tag_e0815 compile-fail E0815
+type fn Bad -> type sum {
+    <sum { in(["bad_tag"]) as s -> (s) }>
+}
+type X = Bad
+
+-- @case phase2_mapped_sum_duplicate_tag_e0210 compile-fail E0210
+type fn Bad -> type sum {
+    <sum {
+        Dup
+        in(["Dup"]) as s -> (s)
+    }>
+}
+type X = Bad
+
+-- @case phase2_type_sum_symbolic_arg_e0814 compile-fail E0814
+type fn DynSum<n: int> -> type sum {
+    <sum { A }>
+}
+fn bad(n: int, x: DynSum<n>) -> () {
+    let _ = x
+}
+
+-- @case phase2_type_fn_sealed_sum_outside_sub_e0308 compile-fail E0308
+sub Secret {
+    pub type fn Boxed<T> -> type(sub) sum {
+        <sum { Item(T) }>
+    }
+}
+fn bad() -> Secret::Boxed<int> {
+    Secret::Boxed<int>::Item(1)
+}
+
+-- @case phase2_type_fn_linear_nom_unconsumed_e0625 compile-fail E0625 stage=access
+sub Net {
+    pub type fn Token<T> -> linear type(sub) nom { <T> }
+    pub fn make() -> Token<int> { Token<int>::(1) }
+}
+fn bad() -> () {
+    let _ = Net::make()
+}

@@ -13,6 +13,7 @@ use pkg/ast/nodes::(
     RefinementPred,
     Signature,
     Storage,
+    SumLiteralItem,
     SumVariantPattern,
     TypeField,
     TypeNode,
@@ -702,6 +703,8 @@ fn parse_type_atom(pattern: bool) @Parser -> !<TypeNode, Diagnostic> {
             Ok(TypeNode::Callable(Decl::parse_signature(false, true)?))
         }
         tok_txt == "fn" && pattern -> parse_callable_pattern()
+        tok_txt == "sum" && !pattern && State::current().kind == Kind::Ident(IdentKind::Value) &&
+            State::next_text() == "{{" -> parse_sum_literal_type()
         tok_txt == "type" && State::next_text() == "fn" -> parse_type_fn_type(pattern)
         tok_txt == "type" -> {
             let _ = State::bump_span()
@@ -1099,4 +1102,36 @@ fn parse_record_data_field(
         None
     }
     Ok(TypeField.{ name, visibility, storage, ty, default, attrs })
+}
+
+fn parse_sum_literal_type() @Parser -> new !<TypeNode, Diagnostic> {
+    let _ = State::bump_span()
+    let _ = State::open_delim("{{", "}}", Layout::Block)?
+    let mut items: []SumLiteralItem = []
+    let _ = State::separators()
+    recur @diverge {
+        if !State::is_text("}}") {
+            let item = if Lookahead::at_in_gen_clause() {
+                let (.., pat, iterable) = ParseExpr::parse_in_gen_clause(false)?
+                State::skip_lines()
+                State::require_text("->")?
+                State::skip_lines()
+                let _ = State::open_delim("(", ")", Layout::List)?
+                State::skip_lines()
+                let tag = ParseExpr::parse_expr()?
+                State::skip_lines()
+                State::close_delim(")")?
+                let payload = Decl::parse_sum_variant_payload()?
+                SumLiteralItem::MappedItem(pat, iterable, tag, payload)
+            } else {
+                SumLiteralItem::StaticItem(Decl::parse_sum_variant()?)
+            }
+            Array::push(mut items, item)
+            if State::separators() {
+                recur()
+            }
+        }
+    }
+    State::close_delim("}}")?
+    Ok(TypeNode::SumLiteral(items))
 }

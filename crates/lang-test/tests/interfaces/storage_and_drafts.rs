@@ -1317,3 +1317,113 @@ pub fn run() -> () {
         );
     }
 }
+
+#[test]
+fn type_fn_nominal_and_mapped_sum_survive_separate_compilation() {
+    use lang_source::diag::Code;
+
+    let source = br#"
+use std/meta
+
+pub type sum Mode { Fast; Slow(int) }
+
+pub type fn TagOf<S |> Meta::Sum> -> type sum {
+    <sum {
+        in(Meta::sum_cases(<S>)) as c -> (c.tag)
+    }>
+}
+
+pub type fn SecretBox<T> -> type(sub) nom { <T> }
+pub fn make_box(v: int) -> SecretBox<int> { SecretBox<int>::(v) }
+pub fn read_box(b: SecretBox<int>) -> int { b._ }
+
+pub type fn LinearToken<T> -> linear type(sub) sum {
+    <sum { Live(T); Dead }>
+}
+pub fn make_tok(v: int) -> LinearToken<int> { LinearToken<int>::Live(v) }
+pub fn drop_tok(t: LinearToken<int>) -> int {
+    match t {
+        LinearToken<int>::Live(v) -> v
+        LinearToken<int>::Dead -> 0
+    }
+}
+"#;
+    let mut provider = VirtualPackage::new(Unit::Lib);
+    provider.entry = "pkg/type_fn_adt.ril".into();
+    provider.insert(provider.entry.clone(), source.to_vec());
+    let encoded = Driver.interface(&provider).unwrap().encode().unwrap();
+
+    for (mount, bytes) in [
+        ("library/type_fn_adt.ril", source.as_slice()),
+        ("library/type_fn_adt.rili", encoded.as_slice()),
+    ] {
+        // 1. Transparent mapped sum + sealed type fn nominal/linear sum work through public API.
+        let mut ok_client = VirtualPackage::new(Unit::Lib);
+        ok_client.insert(mount.into(), bytes.to_vec());
+        ok_client.insert(
+            ok_client.entry.clone(),
+            br#"
+use std/meta
+use library/type_fn_adt
+
+type ModeTag = TypeFnAdt::TagOf<TypeFnAdt::Mode>
+meta Meta::assert(Meta::is_flat(<ModeTag>))
+
+pub fn run() -> int {
+    let t = ModeTag::Fast
+    let code = match t {
+        ModeTag::Fast -> 1
+        ModeTag::Slow -> 2
+    }
+    let b = TypeFnAdt::make_box(10)
+    let tok = TypeFnAdt::make_tok(20)
+    code + TypeFnAdt::read_box(b) + TypeFnAdt::drop_tok(tok)
+}
+"#
+            .to_vec(),
+        );
+        if let Err(diags) = Driver.analyze(&ok_client) {
+            panic!("{mount}: valid client failed: {diags:#?}");
+        }
+
+        // 2. Sealed `type(sub) nom` rejects direct construction outside defining module.
+        let mut sealed_nom_bad = VirtualPackage::new(Unit::Lib);
+        sealed_nom_bad.insert(mount.into(), bytes.to_vec());
+        sealed_nom_bad.insert(
+            sealed_nom_bad.entry.clone(),
+            br#"
+use library/type_fn_adt
+
+pub fn bad() -> TypeFnAdt::SecretBox<int> {
+    TypeFnAdt::SecretBox<int>::(1)
+}
+"#
+            .to_vec(),
+        );
+        let diags = Driver.analyze(&sealed_nom_bad).err().unwrap_or_default();
+        assert!(
+            diags.iter().any(|d| d.code == Some(Code::E0308)),
+            "{mount}: expected E0308 for sealed SecretBox, got {diags:?}"
+        );
+
+        // 3. Sealed `linear type(sub) sum` enforces E0625 on unconsumed value.
+        let mut linear_bad = VirtualPackage::new(Unit::Lib);
+        linear_bad.insert(mount.into(), bytes.to_vec());
+        linear_bad.insert(
+            linear_bad.entry.clone(),
+            br#"
+use library/type_fn_adt
+
+pub fn bad() -> () {
+    let _ = TypeFnAdt::make_tok(5)
+}
+"#
+            .to_vec(),
+        );
+        let diags = Driver.analyze(&linear_bad).err().unwrap_or_default();
+        assert!(
+            diags.iter().any(|d| d.code == Some(Code::E0625)),
+            "{mount}: expected E0625 for unconsumed LinearToken, got {diags:?}"
+        );
+    }
+}
