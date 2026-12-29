@@ -8,8 +8,8 @@ use lang_source::{
     span::{FileId, Span},
 };
 use lang_syntax::syntax::{
-    Ast, Expr, ExprId, ForbiddenBehavior, Function, GuardArm, Mode, Path, Pattern, StmtId,
-    StmtKind, Type, Visibility,
+    Ast, Expr, ExprId, ForbiddenBehavior, Function, GuardArm, Mode, Path, StmtId, StmtKind, Type,
+    Visibility,
 };
 use lang_ty::TypedProgram;
 
@@ -97,7 +97,7 @@ fn walk_stmt(
                         && !arms.is_empty()
                         && arms
                             .iter()
-                            .all(|&arm| is_strictly_tail_resumptive_ctl_arm(typed, ast, arm))
+                            .all(|&arm| typed.hir.tail_resumptive_ctl_k(file_id, arm).is_some())
                     {
                         let ctl_fix = op_fn.signature.ctl_span.map(|ctl_span| {
                             let bytes = src.as_bytes();
@@ -1040,141 +1040,5 @@ fn collect_ctl_handlers_expr(
             }
         }
         _ => {}
-    }
-}
-
-fn span_free_of(typed: &TypedProgram, span: Span, target: DefinitionId) -> bool {
-    typed
-        .hir
-        .references_within(span)
-        .all(|(_, def)| def != target)
-}
-
-fn is_strictly_tail_resumptive_ctl_arm(typed: &TypedProgram, ast: &Ast, expr_id: ExprId) -> bool {
-    let Expr::Closure { params, body, .. } = &ast.expr(expr_id).value else {
-        return false;
-    };
-    let Some(last_param) = params.last() else {
-        return false;
-    };
-    let k_span = if let Some(pat) = last_param.pattern {
-        match &ast.pattern(pat).value {
-            Pattern::Binding(_, name) if name.value != "_" => name.span,
-            _ => return false,
-        }
-    } else if let Some(name) = &last_param.name
-        && name.value != "_"
-    {
-        name.span
-    } else {
-        return false;
-    };
-    let Some(Resolution::Definition(k_id)) = typed.hir.resolve(k_span) else {
-        return false;
-    };
-    expr_is_strictly_tail_resumptive(typed, ast, *body, k_id)
-}
-
-fn expr_is_strictly_tail_resumptive(
-    typed: &TypedProgram,
-    ast: &Ast,
-    expr_id: ExprId,
-    k_id: DefinitionId,
-) -> bool {
-    match &ast.expr(expr_id).value {
-        Expr::Call { callee, args } => {
-            if let Expr::Path(path) = &ast.expr(*callee).value
-                && let Some(Resolution::Definition(callee_def)) = typed.hir.resolve(path.span)
-                && typed.hir.intrinsic(callee_def) == Some(lang_hir::Intrinsic::ResumeCtl)
-                && let Some(first_arg) = args.first()
-                && let Expr::Path(k_path) = &ast.expr(first_arg.value).value
-                && typed.hir.resolve(k_path.span) == Some(Resolution::Definition(k_id))
-            {
-                return args
-                    .iter()
-                    .skip(1)
-                    .all(|a| span_free_of(typed, ast.expr(a.value).span, k_id));
-            }
-            false
-        }
-        Expr::Block {
-            statements,
-            helpers,
-        } => {
-            if !helpers.is_empty() {
-                return false;
-            }
-            let Some((&last, init)) = statements.split_last() else {
-                return false;
-            };
-            for &stmt_id in init {
-                let stmt = ast.stmt(stmt_id);
-                if matches!(
-                    stmt.value.kind,
-                    StmtKind::Defer { .. } | StmtKind::With(_) | StmtKind::WithCall { .. }
-                ) || matches!(&stmt.value.kind, StmtKind::Binding(b) if b.fallback.is_some())
-                {
-                    return false;
-                }
-                if !span_free_of(typed, stmt.span, k_id) {
-                    return false;
-                }
-            }
-            let StmtKind::Expr(tail) = ast.stmt(last).value.kind else {
-                return false;
-            };
-            expr_is_strictly_tail_resumptive(typed, ast, tail, k_id)
-        }
-        Expr::If {
-            condition,
-            yes,
-            no: Some(no),
-            ..
-        } => {
-            span_free_of(typed, condition.span, k_id)
-                && expr_is_strictly_tail_resumptive(typed, ast, *yes, k_id)
-                && expr_is_strictly_tail_resumptive(typed, ast, *no, k_id)
-        }
-        Expr::Match { value, arms, .. } => {
-            fn arms_tail_resumptive(
-                typed: &TypedProgram,
-                ast: &Ast,
-                arms: &[lang_syntax::syntax::MatchArm],
-                k_id: DefinitionId,
-            ) -> bool {
-                !arms.is_empty()
-                    && arms.iter().all(|arm| match arm {
-                        lang_syntax::syntax::MatchArm::Case { guard, body, .. } => {
-                            guard
-                                .as_ref()
-                                .is_none_or(|g| span_free_of(typed, g.span, k_id))
-                                && expr_is_strictly_tail_resumptive(typed, ast, *body, k_id)
-                        }
-                        lang_syntax::syntax::MatchArm::MetaRecur { arms, .. } => {
-                            arms_tail_resumptive(typed, ast, arms, k_id)
-                        }
-                        lang_syntax::syntax::MatchArm::MetaIf {
-                            condition, yes, no, ..
-                        } => {
-                            span_free_of(typed, condition.span, k_id)
-                                && (yes.is_empty() || arms_tail_resumptive(typed, ast, yes, k_id))
-                                && (no.is_empty() || arms_tail_resumptive(typed, ast, no, k_id))
-                        }
-                    })
-            }
-            span_free_of(typed, ast.expr(*value).span, k_id)
-                && arms_tail_resumptive(typed, ast, arms, k_id)
-        }
-        Expr::GuardMatch { arms, .. } => {
-            !arms.is_empty()
-                && arms.iter().all(|arm| match arm {
-                    GuardArm::Wildcard(b) => expr_is_strictly_tail_resumptive(typed, ast, *b, k_id),
-                    GuardArm::Cond { condition, body } => {
-                        span_free_of(typed, condition.span, k_id)
-                            && expr_is_strictly_tail_resumptive(typed, ast, *body, k_id)
-                    }
-                })
-        }
-        _ => false,
     }
 }

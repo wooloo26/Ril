@@ -1109,9 +1109,15 @@ impl<'a> Builder<'_, 'a> {
             .declaration(callee)
             .ok_or_else(|| self.unsupported(stmt_span, "missing with fn declaration"))?;
         let params = function.params.clone();
-        let body_expr = function
-            .body
-            .ok_or_else(|| self.unsupported(stmt_span, "with fn has no body"))?;
+        let body_expr = function.body.ok_or_else(|| {
+            self.unsupported(
+                stmt_span,
+                &format!(
+                    "with fn '{}' from interface (.rili) requires full source to inline",
+                    self.global.typed.hir.definition(callee).name.value
+                ),
+            )
+        })?;
         let metadata = self
             .global
             .typed
@@ -1785,11 +1791,6 @@ impl<'a> Builder<'_, 'a> {
         span: Span,
     ) -> Result<()> {
         let tid = target.ok_or_else(|| self.unsupported(span, "unresolved tail jump"))?;
-        let tinfo = self
-            .tail_targets
-            .get(&tid)
-            .cloned()
-            .ok_or_else(|| self.unsupported(span, "tail jump target outside clique"))?;
         let target_fn = self
             .global
             .declaration(tid)
@@ -1798,28 +1799,92 @@ impl<'a> Builder<'_, 'a> {
         if self.current.is_none() {
             return Ok(());
         }
+        let (target_types, target_statics) = self.project_callee_env(tid, span, BTreeMap::new());
+        let target_node = (tid, target_types.clone());
+        let in_scc = self
+            .tail_targets
+            .iter()
+            .find_map(|(k, v)| (k == &target_node).then(|| v.clone()));
         self.disarm_consumed_args(args);
         self.unwind_scopes_to(0);
         if self.current.is_none() {
             return Ok(());
         }
-        let mut staged = Vec::new();
-        for (idx, buf_opt) in tinfo.flat_bufs.iter().enumerate() {
-            if let Some((canon_buf, b)) = *buf_opt
-                && let Some(&val) = values.get(idx)
+        if let Some(tinfo) = in_scc {
+            let mut staged = Vec::new();
+            for (idx, buf_opt) in tinfo.flat_bufs.iter().enumerate() {
+                if let Some((canon_buf, b)) = *buf_opt
+                    && let Some(&val) = values.get(idx)
+                {
+                    let tmp = self.instruction_at(BlockId(0), Instruction::StackSretBuf(b));
+                    let tmp_val = self.runtime(RuntimeOp::SretCopy, vec![tmp, val]);
+                    staged.push((idx, canon_buf, tmp_val));
+                }
+            }
+            for (idx, canon_buf, tmp_val) in staged {
+                let final_val = self.runtime(RuntimeOp::SretCopy, vec![canon_buf, tmp_val]);
+                if let Some(cell) = values.get_mut(idx) {
+                    *cell = final_val;
+                }
+            }
+            self.terminate(Terminator::Jump(tinfo.entry, values));
+        } else {
+            // Acyclic (DAG-exit) tail jump to a target outside the current SCC.
+            let captures = self.named_tail_captures(tid);
+            let environment = (!captures.is_empty()).then(|| self.environment(&captures));
+            let alloc_mode = if self.arena_depth > 0 {
+                super::AllocMode::Arena
+            } else if self.global.fn_is_nogc(tid, self.alloc_mode) {
+                super::AllocMode::Stack
+            } else {
+                super::AllocMode::Gc
+            };
+            let callee_sret = self.global.named_sret_bytes(tid, &target_types, alloc_mode);
+            let mut reused_sret = false;
+            if callee_sret > 0 {
+                if let Some(sret_reg) = self.sret_param
+                    && callee_sret == self.function.sret_bytes
+                {
+                    values.push(sret_reg);
+                    reused_sret = true;
+                } else {
+                    let sbuf = self.instruction(Instruction::StackSretBuf(callee_sret));
+                    values.push(sbuf);
+                }
+            }
+            let callee_fn = self.global.queue_named_checked(
+                Work::Named {
+                    id: tid,
+                    types: target_types,
+                    captures,
+                    statics: target_statics,
+                    alloc_mode,
+                    for_addr_taken: false,
+                    caller_strict_flat: self.function.mem_policy.is_strict(),
+                },
+                &self.mono_chain,
+                span,
+            )?;
+            let call_target = environment.map_or(Target::Function(callee_fn), |environment| {
+                Target::FunctionWithEnv {
+                    function: callee_fn,
+                    environment,
+                }
+            });
+            let mut ret = self.invoke(call_target, values, false);
+            if callee_sret > 0
+                && !reused_sret
+                && self.alloc_mode == super::AllocMode::Gc
+                && self.arena_depth == 0
             {
-                let tmp = self.instruction_at(BlockId(0), Instruction::StackSretBuf(b));
-                let tmp_val = self.runtime(RuntimeOp::SretCopy, vec![tmp, val]);
-                staged.push((idx, canon_buf, tmp_val));
+                ret = self.runtime(RuntimeOp::PromoteToGc, vec![ret]);
+            }
+            if reused_sret {
+                self.terminate(Terminator::Return(ret));
+            } else {
+                self.return_value(ret)?;
             }
         }
-        for (idx, canon_buf, tmp_val) in staged {
-            let final_val = self.runtime(RuntimeOp::SretCopy, vec![canon_buf, tmp_val]);
-            if let Some(cell) = values.get_mut(idx) {
-                *cell = final_val;
-            }
-        }
-        self.terminate(Terminator::Jump(tinfo.entry, values));
         Ok(())
     }
 

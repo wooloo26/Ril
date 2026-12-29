@@ -224,10 +224,6 @@ impl Checker<'_> {
         };
         let dummy = make_adt(Vec::new());
         let accessible = self.is_fully_accessible_in(&dummy, env.ctx.scope);
-        if !accessible && kind != AdtKind::Nominal {
-            active.remove(&(def_id, param_idx));
-            return false;
-        }
         let Some(param_id) = decl
             .generics
             .get(param_idx)
@@ -286,25 +282,47 @@ impl Checker<'_> {
                 }
             }
             AdtKind::Sum => {
-                let payloads: Vec<Ty> =
-                    if let Some(variants) = self.adts.sum_variant_payloads.get(&def_id) {
-                        variants.values().flatten().cloned().collect()
-                    } else {
-                        let args = decl
-                            .generics
-                            .iter()
-                            .filter_map(|p| self.resolve(p.name.span))
-                            .map(|pid| GenericValue::Type(Ty::Param(pid)))
-                            .collect();
-                        let temp_adt = make_adt(args);
-                        self.sum_variants(&temp_adt)
-                            .into_values()
-                            .flatten()
-                            .collect()
-                    };
-                payloads
-                    .iter()
-                    .all(|ty| self.ty_is_covariant_in(env, ty, param_id, active))
+                let variants = if let Some(variants) = self.adts.sum_variant_payloads.get(&def_id) {
+                    variants.clone()
+                } else {
+                    let args = decl
+                        .generics
+                        .iter()
+                        .filter_map(|p| self.resolve(p.name.span))
+                        .map(|pid| GenericValue::Type(Ty::Param(pid)))
+                        .collect();
+                    let temp_adt = make_adt(args);
+                    self.sum_variants(&temp_adt)
+                };
+                let modes_by_var = self.adts.sum_variant_member_modes.get(&def_id).cloned();
+                let mut mentions = false;
+                let mut all_cov = true;
+                'sum_cov: for (tag, payload_tys) in &variants {
+                    let var_modes = modes_by_var.as_ref().and_then(|m| m.get(tag));
+                    for (p_idx, ty) in payload_tys.iter().enumerate() {
+                        if self.ty_mentions_param(ty, param_id) {
+                            mentions = true;
+                            let is_mut = var_modes.and_then(|ms| ms.get(p_idx)).is_some_and(|m| {
+                                m.variable
+                                    || matches!(
+                                        m.mode,
+                                        lang_syntax::syntax::Mode::Mut
+                                            | lang_syntax::syntax::Mode::Shared
+                                    )
+                            });
+                            if is_mut || !self.ty_is_covariant_in(env, ty, param_id, active) {
+                                all_cov = false;
+                                break 'sum_cov;
+                            }
+                        }
+                    }
+                }
+                if !accessible {
+                    let port = self.adt_portability_attrs(def_id);
+                    mentions && !port.owns_params.contains(&param_idx) && all_cov
+                } else {
+                    all_cov
+                }
             }
         };
         active.remove(&(def_id, param_idx));

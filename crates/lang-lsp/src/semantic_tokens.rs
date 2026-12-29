@@ -26,7 +26,7 @@ pub(crate) const TOKEN_TYPES: &[&str] = &[
     "enumMember",    // 7
     "macro",         // 8 (effects: @io, @Eff, eff decls)
     "keyword",       // 9
-    "modifier",      // 10 (mut, ^mut, ref, new, via, infer, pub, pkg, meta, opaque, linear, &...)
+    "modifier",      // 10 (mut, ^mut, ref, new, via, pub, pkg, meta, linear, &...)
     "comment",       // 11
     "string",        // 12
     "number",        // 13
@@ -565,7 +565,7 @@ fn collect_ast_roles(
                     }
                 }
             }
-            Expr::Call { args, .. } | Expr::Wrap { args, .. } => {
+            Expr::Call { args, .. } | Expr::Wrap { args, .. } | Expr::TailJump { args, .. } => {
                 for arg in args {
                     if let Some(name) = &arg.name
                         && name.span.file == file_id

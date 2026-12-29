@@ -177,6 +177,7 @@ pub struct TirHandler {
     pub op_span: Span,
     pub op_def: Option<DefinitionId>,
     pub value: TirExprId,
+    pub tail_resume_k: Option<DefinitionId>,
 }
 
 #[derive(Clone, Debug)]

@@ -3560,11 +3560,73 @@ fn bad(n: int) -> int {
 fn main() -> () { let _ = bad(1) }
 
 -- @case phase3_tail_jump_outside_target_rejected_e0707 compile-fail E0707
-fn other(n: int) -> int { n }
+fn outer(n: int) -> int { n }
 fn bad(n: int) -> int {
-    return recur other(n)
+    helper(n)
+where
+    fn helper(x: int) -> int {
+        return recur outer(x)
+    }
 }
 fn main() -> () { let _ = bad(1) }
+
+-- @case phase2_top_level_mutual_tail_jump_constant_stack_run run-pass
+fn is_even_top(n: int) @no(abort) -> bool {
+    if n <= 0 { true } else { return recur is_odd_top(n - 1) }
+}
+
+fn is_odd_top(n: int) @no(abort) -> bool {
+    if n <= 0 { false } else { return recur is_even_top(n - 1) }
+}
+
+sub States {
+    pub fn step_a(n: 0..=1000, acc: 0..=10000) @no(gc, abort) -> (U32, U32) {
+        match {
+            n == 0 -> (acc, 1)
+            acc <= 9999 -> return recur Super::step_b(n - 1, acc + 1)
+            _ -> (acc, 9)
+        }
+    }
+}
+
+fn step_b(n: 0..=1000, acc: 0..=10000) @no(gc, abort) -> (U32, U32) {
+    match {
+        n == 0 -> (acc, 2)
+        acc <= 9998 -> return recur States::step_a(n - 1, acc + 2)
+        _ -> (acc, 9)
+    }
+}
+
+fn gen_ping<T>(n: int, x: T) @no(abort) -> T {
+    if n <= 0 { x } else { return recur gen_pong(n - 1, x) }
+}
+
+fn gen_pong<T>(n: int, x: T) @no(abort) -> T {
+    if n <= 0 { x } else { return recur gen_ping(n - 1, x) }
+}
+
+fn dag_finish(v: int) -> int { v + 10 }
+fn dag_start(v: int) -> int { return recur dag_finish(v * 2) }
+
+fn main() -> () {
+    assert(is_even_top(100000))
+    assert(!is_odd_top(100000))
+    assert(is_odd_top(100001))
+    let (sum, tag) = States::step_a(1000, 0)
+    assert(sum == 1500 && tag == 1)
+    assert(gen_ping(5000, "ok") == "ok")
+    assert(gen_pong(5001, 42) == 42)
+    assert(dag_start(7) == 24)
+}
+
+-- @case phase2_top_level_mutual_tail_jump_poly_rejected_e0707 compile-fail E0707
+fn a<T>(x: T, n: int) -> int {
+    if n <= 0 { 0 } else { return recur b<?T>(Some(x), n - 1) }
+}
+fn b<U>(y: U, n: int) -> int {
+    if n <= 0 { 1 } else { return recur a(y, n - 1) }
+}
+fn main() -> () { let _ = a(1, 2) }
 
 -- @case phase3_tail_jump_poly_recursion_rejected_e0707 compile-fail E0707
 fn bad<T>(x: T, n: int) -> int {

@@ -308,11 +308,20 @@ impl<'a> TirLowerer<'a> {
     }
 
     fn lower_handler(&mut self, file: FileId, handler: &Handler) -> TirHandler {
+        let op_def = self.resolve(handler.operation.span);
+        let tail_resume_k = if handler.is_ctl
+            && !op_def.is_some_and(|op| self.typed.hir.is_abort_only_ctl_operation(op))
+        {
+            self.typed.hir.tail_resumptive_ctl_k(file, handler.value)
+        } else {
+            None
+        };
         TirHandler {
             is_ctl: handler.is_ctl,
             op_span: handler.operation.span,
-            op_def: self.resolve(handler.operation.span),
+            op_def,
             value: self.lower_expr(file, handler.value),
+            tail_resume_k,
         }
     }
 

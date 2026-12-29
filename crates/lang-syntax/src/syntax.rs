@@ -663,6 +663,7 @@ pub struct TypeField {
     pub ty: TypeId,
     pub default: Option<ExprId>,
     pub attrs: Vec<ExprId>,
+    pub span: Span,
 }
 
 #[derive(Clone, Debug)]

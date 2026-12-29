@@ -437,7 +437,7 @@ struct Analyzer<'a> {
     generic_linear_calls: Vec<GenericLinearCall>,
 }
 
-type GenericLinearCall = (DefinitionId, Span, Vec<(usize, Mode)>);
+type GenericLinearCall = (Option<DefinitionId>, DefinitionId, Span, Vec<(usize, Mode)>);
 
 struct AnalyzerCheckpoint {
     diagnostics: usize,
@@ -881,65 +881,38 @@ fn analyze_with_mode_inner(
             }
         }
     }
-    for (callee_id, call_span, arg_modes) in std::mem::take(&mut analyzer.generic_linear_calls) {
-        let Some(summary) = analysis.summaries.get(&callee_id) else {
-            continue;
-        };
-        if summary.forbids_linear_drop.is_empty()
-            && summary.forbids_linear_dup.is_empty()
-            && summary.forbids_linear_suspend.is_empty()
-        {
-            continue;
-        }
-        let Some(type_args) = program.type_arguments.get(&call_span) else {
-            continue;
-        };
-        let Some(fun) = analyzer.function_syntax(callee_id) else {
-            continue;
-        };
-        let call_mode_for = |param_idx: usize| -> Option<Mode> {
-            arg_modes
-                .iter()
-                .find_map(|&(idx, mode)| (idx == param_idx).then_some(mode))
-        };
-        let callee_callable = program.callables.get(&callee_id);
-        fn ty_mentions_param(ty: &Ty, target: DefinitionId) -> bool {
-            match ty {
-                Ty::Param(id) => *id == target,
-                Ty::Refined(inner, _) => ty_mentions_param(inner, target),
-                Ty::Array(item) => ty_mentions_param(&item.ty, target),
-                Ty::Map(k, v) => ty_mentions_param(k, target) || ty_mentions_param(&v.ty, target),
-                Ty::Set(e) => ty_mentions_param(e, target),
-                Ty::Tuple(items) => items.iter().any(|i| ty_mentions_param(&i.ty, target)),
-                Ty::Record(fields, _) => fields.values().any(|f| ty_mentions_param(&f.ty, target)),
-                Ty::Adt(adt) => adt.arguments.iter().any(|a| match a {
-                    lang_ty::GenericValue::Type(t) => ty_mentions_param(t, target),
-                    _ => false,
-                }),
-                Ty::Callable(c) => {
-                    c.parameters
-                        .iter()
-                        .any(|p| ty_mentions_param(&p.ty, target))
-                        || ty_mentions_param(&c.result, target)
-                }
-                Ty::Domain(ms) => ms.iter().any(|m| ty_mentions_param(m, target)),
+    let generic_linear_calls = std::mem::take(&mut analyzer.generic_linear_calls);
+    fn ty_mentions_param(ty: &Ty, target: DefinitionId) -> bool {
+        match ty {
+            Ty::Param(id) => *id == target,
+            Ty::Refined(inner, _) => ty_mentions_param(inner, target),
+            Ty::Array(item) => ty_mentions_param(&item.ty, target),
+            Ty::Map(k, v) => ty_mentions_param(k, target) || ty_mentions_param(&v.ty, target),
+            Ty::Set(e) => ty_mentions_param(e, target),
+            Ty::Tuple(items) => items.iter().any(|i| ty_mentions_param(&i.ty, target)),
+            Ty::Record(fields, _) => fields.values().any(|f| ty_mentions_param(&f.ty, target)),
+            Ty::Adt(adt) => adt.arguments.iter().any(|a| match a {
+                lang_ty::GenericValue::Type(t) => ty_mentions_param(t, target),
                 _ => false,
+            }),
+            Ty::Callable(c) => {
+                c.parameters
+                    .iter()
+                    .any(|p| ty_mentions_param(&p.ty, target))
+                    || ty_mentions_param(&c.result, target)
             }
+            Ty::Domain(ms) => ms.iter().any(|m| ty_mentions_param(m, target)),
+            _ => false,
         }
-        for (idx, param) in fun.generics.iter().enumerate() {
-            let Some(param_id) = analyzer.definition(param.name.span) else {
-                continue;
+    }
+    let is_borrowed_only =
+        |callee_id: DefinitionId, param_id: DefinitionId, arg_modes: &[(usize, Mode)]| -> bool {
+            let call_mode_for = |param_idx: usize| -> Option<Mode> {
+                arg_modes
+                    .iter()
+                    .find_map(|&(idx, mode)| (idx == param_idx).then_some(mode))
             };
-            let Some(concrete) = type_args.get(&param_id) else {
-                continue;
-            };
-            if !program.is_must_consume(concrete) {
-                continue;
-            }
-            // If every runtime parameter mentioning `param_id` is borrowed (`ref`/`mut`,
-            // including a `via` parameter called with `ref`/`mut`) and the return type does
-            // not mention `param_id`, the callee never owns or consumes the linear value.
-            let borrowed_only = callee_callable.is_some_and(|call| {
+            program.callables.get(&callee_id).is_some_and(|call| {
                 let mut seen_param = false;
                 let mut all_borrowed = true;
                 for (pidx, cparam) in call.parameters.iter().enumerate() {
@@ -966,8 +939,123 @@ fn analyze_with_mode_inner(
                     }
                 }
                 seen_param && all_borrowed && !ty_mentions_param(&call.result, param_id)
-            });
-            if borrowed_only {
+            })
+        };
+    // Transitive propagation across generic -> generic calls: if generic `outer<T>` passes a
+    // type mentioning `T` into generic `inner<U>` where `U` forbids drop/dup/suspend (and is not
+    // strictly borrowed), propagate those linear restrictions onto `outer`'s `T` summary.
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for (caller_opt, callee_id, call_span, arg_modes) in &generic_linear_calls {
+            let Some(caller_id) = *caller_opt else {
+                continue;
+            };
+            let Some(callee_summary) = analysis.summaries.get(callee_id).cloned() else {
+                continue;
+            };
+            if callee_summary.forbids_linear_drop.is_empty()
+                && callee_summary.forbids_linear_dup.is_empty()
+                && callee_summary.forbids_linear_suspend.is_empty()
+            {
+                continue;
+            }
+            let Some(type_args) = program.type_arguments.get(call_span) else {
+                continue;
+            };
+            let Some(callee_fun) = analyzer.function_syntax(*callee_id) else {
+                continue;
+            };
+            let Some(caller_fun) = analyzer.function_syntax(caller_id) else {
+                continue;
+            };
+            let caller_generics: BTreeMap<DefinitionId, usize> = caller_fun
+                .generics
+                .iter()
+                .enumerate()
+                .filter_map(|(i, g)| analyzer.definition(g.name.span).map(|id| (id, i)))
+                .collect();
+            if caller_generics.is_empty() {
+                continue;
+            }
+            let mut add_drop = Vec::new();
+            let mut add_dup = Vec::new();
+            let mut add_suspend = Vec::new();
+            for (idx, param) in callee_fun.generics.iter().enumerate() {
+                let Some(param_id) = analyzer.definition(param.name.span) else {
+                    continue;
+                };
+                let Some(concrete) = type_args.get(&param_id) else {
+                    continue;
+                };
+                if is_borrowed_only(*callee_id, param_id, arg_modes) {
+                    continue;
+                }
+                let mut mentioned = BTreeSet::new();
+                program.collect_type_params(concrete, &mut mentioned);
+                for pid in mentioned {
+                    if let Some(&caller_idx) = caller_generics.get(&pid) {
+                        if callee_summary.forbids_linear_drop.contains(&idx) {
+                            add_drop.push(caller_idx);
+                        }
+                        if callee_summary.forbids_linear_dup.contains(&idx) {
+                            add_dup.push(caller_idx);
+                        }
+                        if callee_summary.forbids_linear_suspend.contains(&idx) {
+                            add_suspend.push(caller_idx);
+                        }
+                    }
+                }
+            }
+            if let Some(caller_summary) = analysis.summaries.get_mut(&caller_id) {
+                for i in add_drop {
+                    if !caller_summary.forbids_linear_drop.contains(&i) {
+                        caller_summary.forbids_linear_drop.push(i);
+                        changed = true;
+                    }
+                }
+                for i in add_dup {
+                    if !caller_summary.forbids_linear_dup.contains(&i) {
+                        caller_summary.forbids_linear_dup.push(i);
+                        changed = true;
+                    }
+                }
+                for i in add_suspend {
+                    if !caller_summary.forbids_linear_suspend.contains(&i) {
+                        caller_summary.forbids_linear_suspend.push(i);
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+    for (_, callee_id, call_span, arg_modes) in generic_linear_calls {
+        let Some(summary) = analysis.summaries.get(&callee_id) else {
+            continue;
+        };
+        if summary.forbids_linear_drop.is_empty()
+            && summary.forbids_linear_dup.is_empty()
+            && summary.forbids_linear_suspend.is_empty()
+        {
+            continue;
+        }
+        let Some(type_args) = program.type_arguments.get(&call_span) else {
+            continue;
+        };
+        let Some(fun) = analyzer.function_syntax(callee_id) else {
+            continue;
+        };
+        for (idx, param) in fun.generics.iter().enumerate() {
+            let Some(param_id) = analyzer.definition(param.name.span) else {
+                continue;
+            };
+            let Some(concrete) = type_args.get(&param_id) else {
+                continue;
+            };
+            if !program.is_must_consume(concrete) {
+                continue;
+            }
+            if is_borrowed_only(callee_id, param_id, &arg_modes) {
                 continue;
             }
             if summary.forbids_linear_dup.contains(&idx) {

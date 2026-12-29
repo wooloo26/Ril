@@ -295,6 +295,7 @@ struct Lowering<'a> {
     closure_index: HashMap<TirExprId, Vec<FunctionId>>,
     defer_index: HashMap<TirExprId, Vec<FunctionId>>,
     stmt_thunk_index: HashMap<Span, Vec<FunctionId>>,
+    tail_scc_index: HashMap<DefinitionId, Vec<FunctionId>>,
     adapter_index: HashMap<(usize, bool, bool), FunctionId>,
     used_symbols: HashSet<String>,
     source_locs: Vec<SourceLocEntry>,
@@ -351,6 +352,7 @@ impl<'a> Lowering<'a> {
             closure_index: HashMap::new(),
             defer_index: HashMap::new(),
             stmt_thunk_index: HashMap::new(),
+            tail_scc_index: HashMap::new(),
             adapter_index: HashMap::new(),
             used_symbols: HashSet::new(),
             source_locs: Vec::new(),
@@ -399,38 +401,165 @@ impl<'a> Lowering<'a> {
                 .is_some_and(|plan| plan.inferred_unmanaged_fns.contains(&id))
     }
 
-    pub(super) fn tail_jump_closure(&self, entry: DefinitionId) -> (Vec<DefinitionId>, bool) {
-        let mut seen = BTreeSet::new();
-        let mut queue = std::collections::VecDeque::new();
-        let mut has_tail_jump = false;
-        seen.insert(entry);
-        queue.push_back(entry);
-        while let Some(cur) = queue.pop_front() {
-            let Some(fun) = self.tir.function(cur) else {
-                continue;
-            };
-            let Some(body) = fun.body else {
-                continue;
-            };
-            let mut targets = Vec::new();
-            self.collect_tir_tail_jumps(body, &mut targets);
-            if !targets.is_empty() {
-                has_tail_jump = true;
+    pub(super) fn specialize_tail_types(
+        &self,
+        cur_types: &BTreeMap<DefinitionId, Ty>,
+        tid: DefinitionId,
+        jump_span: Span,
+    ) -> BTreeMap<DefinitionId, Ty> {
+        let mut next = if self.is_top_level(tid) {
+            BTreeMap::new()
+        } else {
+            cur_types.clone()
+        };
+        if let Some(arguments) = self.typed.type_arguments.get(&jump_span) {
+            next.extend(arguments.iter().map(|(&param, ty)| {
+                (
+                    param,
+                    self.typed
+                        .specialize_ty(ty, &BTreeMap::new(), cur_types)
+                        .erase_non_layout_refinements(),
+                )
+            }));
+        }
+        next
+    }
+
+    pub(super) fn tail_node_sort_key(
+        &self,
+        node: &TailNode,
+    ) -> (DefinitionId, Vec<(DefinitionId, String)>) {
+        (
+            node.0,
+            node.1
+                .iter()
+                .map(|(&k, v)| (k, v.display(&self.typed.hir).to_string()))
+                .collect(),
+        )
+    }
+
+    /// Computes the monomorphic Tarjan SCC containing `(entry, entry_types)` over
+    /// `return recur` edges. Returns `(canonical_scc_members, has_self_loop)`.
+    pub(super) fn monomorphic_tail_scc(
+        &self,
+        entry: DefinitionId,
+        entry_types: &BTreeMap<DefinitionId, Ty>,
+    ) -> (Vec<TailNode>, bool) {
+        const MAX_NODES: usize = 256;
+        let mut nodes: Vec<TailNode> = vec![(entry, entry_types.clone())];
+        let mut adj: Vec<Vec<usize>> = vec![Vec::new()];
+        let mut cursor = 0usize;
+        while let Some((cur_id, cur_types)) = nodes.get(cursor).cloned() {
+            let mut raw = Vec::new();
+            if let Some(fun) = self.tir.function(cur_id)
+                && let Some(body) = fun.body
+            {
+                self.collect_tir_tail_jumps(body, &mut raw);
             }
-            for t in targets {
-                if seen.insert(t) {
-                    queue.push_back(t);
+            for (tid, jspan) in raw {
+                let next_types = self.specialize_tail_types(&cur_types, tid, jspan);
+                let cand = (tid, next_types);
+                let target_idx = if let Some(pos) = nodes.iter().position(|n| n == &cand) {
+                    pos
+                } else if nodes.len() < MAX_NODES {
+                    let pos = nodes.len();
+                    nodes.push(cand);
+                    adj.push(Vec::new());
+                    pos
+                } else {
+                    continue;
+                };
+                if let Some(edges) = adj.get_mut(cursor)
+                    && !edges.contains(&target_idx)
+                {
+                    edges.push(target_idx);
+                }
+            }
+            cursor += 1;
+        }
+        let has_self_loop = adj.first().is_some_and(|e| e.contains(&0));
+        // Tarjan SCC from root 0.
+        struct Tarjan<'a> {
+            adj: &'a [Vec<usize>],
+            index: usize,
+            indices: Vec<Option<usize>>,
+            lowlink: Vec<usize>,
+            on_stack: Vec<bool>,
+            stack: Vec<usize>,
+            root_scc: Vec<usize>,
+        }
+        impl Tarjan<'_> {
+            fn strongconnect(&mut self, v: usize) {
+                let idx = self.index;
+                self.index += 1;
+                if let Some(slot) = self.indices.get_mut(v) {
+                    *slot = Some(idx);
+                }
+                if let Some(slot) = self.lowlink.get_mut(v) {
+                    *slot = idx;
+                }
+                self.stack.push(v);
+                if let Some(slot) = self.on_stack.get_mut(v) {
+                    *slot = true;
+                }
+                let neighbors = self.adj.get(v).cloned().unwrap_or_default();
+                for w in neighbors {
+                    if self.indices.get(w).copied().flatten().is_none() {
+                        self.strongconnect(w);
+                        let wl = self.lowlink.get(w).copied().unwrap_or(usize::MAX);
+                        if let Some(vl) = self.lowlink.get_mut(v) {
+                            *vl = (*vl).min(wl);
+                        }
+                    } else if self.on_stack.get(w).copied().unwrap_or(false) {
+                        let wi = self.indices.get(w).copied().flatten().unwrap_or(usize::MAX);
+                        if let Some(vl) = self.lowlink.get_mut(v) {
+                            *vl = (*vl).min(wi);
+                        }
+                    }
+                }
+                if self.lowlink.get(v).copied() == self.indices.get(v).copied().flatten() {
+                    let mut comp = Vec::new();
+                    while let Some(w) = self.stack.pop() {
+                        if let Some(slot) = self.on_stack.get_mut(w) {
+                            *slot = false;
+                        }
+                        comp.push(w);
+                        if w == v {
+                            break;
+                        }
+                    }
+                    if comp.contains(&0) {
+                        self.root_scc = comp;
+                    }
                 }
             }
         }
-        (seen.into_iter().collect(), has_tail_jump)
+        let n = nodes.len();
+        let mut tarjan = Tarjan {
+            adj: &adj,
+            index: 0,
+            indices: vec![None; n],
+            lowlink: vec![0; n],
+            on_stack: vec![false; n],
+            stack: Vec::new(),
+            root_scc: Vec::new(),
+        };
+        tarjan.strongconnect(0);
+        let mut scc_members: Vec<TailNode> = tarjan
+            .root_scc
+            .into_iter()
+            .filter_map(|i| nodes.get(i).cloned())
+            .collect();
+        scc_members.sort_by_key(|m| self.tail_node_sort_key(m));
+        (scc_members, has_self_loop)
     }
 
-    fn collect_tir_tail_jumps(&self, expr: TirExprId, out: &mut Vec<DefinitionId>) {
-        match &self.tir.expr(expr).kind {
+    fn collect_tir_tail_jumps(&self, expr: TirExprId, out: &mut Vec<(DefinitionId, Span)>) {
+        let node = self.tir.expr(expr);
+        match &node.kind {
             TirExpr::TailJump { target, args, .. } => {
                 if let Some(t) = target {
-                    out.push(*t);
+                    out.push((*t, node.span));
                 }
                 for a in args {
                     self.collect_tir_tail_jumps(a.value, out);
@@ -621,7 +750,11 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    fn collect_tir_match_arms_tail_jumps(&self, arms: &[TirMatchArm], out: &mut Vec<DefinitionId>) {
+    fn collect_tir_match_arms_tail_jumps(
+        &self,
+        arms: &[TirMatchArm],
+        out: &mut Vec<(DefinitionId, Span)>,
+    ) {
         for arm in arms {
             match arm {
                 TirMatchArm::Case { guard, body, .. } => {
@@ -646,7 +779,7 @@ impl<'a> Lowering<'a> {
         }
     }
 
-    fn collect_tir_stmt_tail_jumps(&self, stmt: TirStmtId, out: &mut Vec<DefinitionId>) {
+    fn collect_tir_stmt_tail_jumps(&self, stmt: TirStmtId, out: &mut Vec<(DefinitionId, Span)>) {
         match &self.tir.stmt(stmt).kind {
             TirStmt::Binding {
                 value, fallback, ..
@@ -750,7 +883,15 @@ enum Work {
         abort_k_first: bool,
         omit_k: bool,
     },
+    TailSccDispatcher {
+        members: Vec<TailNode>,
+        alloc_mode: AllocMode,
+        sret_bytes: u32,
+        caller_strict_flat: bool,
+    },
 }
+
+pub(super) type TailNode = (DefinitionId, BTreeMap<DefinitionId, Ty>);
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(super) enum ScopeAction {
@@ -818,7 +959,7 @@ struct Builder<'b, 'a> {
     pads: HashMap<(BlockId, Vec<ScopeAction>), BlockId>,
     traps: Vec<(usize, BlockId)>,
     recurs: Vec<RecurFrame>,
-    tail_targets: HashMap<DefinitionId, TailJumpTarget>,
+    tail_targets: Vec<(TailNode, TailJumpTarget)>,
     types: BTreeMap<DefinitionId, Ty>,
     statics: BTreeMap<DefinitionId, Value>,
     tail_resume_k: Option<DefinitionId>,

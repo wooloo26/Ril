@@ -220,6 +220,22 @@ impl Checker<'_> {
             }
             return;
         };
+        if self.interrupt_fns.contains_key(&target_id)
+            || env
+                .fn_ctx
+                .current_fn
+                .is_some_and(|cur| self.interrupt_fns.contains_key(&cur))
+        {
+            self.error(
+                Code::E0707,
+                target.span,
+                "'return recur' is not allowed on interrupt handlers",
+            );
+            for arg in args {
+                self.expr(env, arg.value, None);
+            }
+            return;
+        }
         if call.parameters.iter().any(|p| p.is_meta) {
             self.error(
                 Code::E0707,
@@ -245,65 +261,65 @@ impl Checker<'_> {
             .last()
             .map_or(&[][..], |seg| seg.arguments.as_slice());
         let mut generics: HashMap<DefinitionId, crate::GenericValue> = HashMap::new();
+        let is_self = env.fn_ctx.current_fn == Some(target_id);
+        let mut cross_generic = false;
         if !fun_generics.is_empty() || !explicit_args.is_empty() {
-            let is_self = env.fn_ctx.current_fn == Some(target_id);
-            if !is_self {
-                self.error(
-                    Code::E0707,
-                    target.span,
-                    "generic 'where' function cannot be a 'return recur' target",
-                );
-                for arg in args {
-                    self.expr(env, arg.value, None);
-                }
-                return;
-            }
-            if explicit_args.is_empty() {
-                for gp in &fun_generics {
-                    if let Some(pid) = self.resolve(gp.name.span) {
-                        if gp.is_effect {
-                            generics.insert(
-                                pid,
-                                crate::GenericValue::Effects(crate::EffectRow {
-                                    concrete: Vec::new(),
-                                    vars: vec![pid],
-                                    infers: Vec::new(),
-                                    open: false,
-                                }),
-                            );
-                        } else if !super::super::forms::is_value_generic_param(gp) {
-                            generics.insert(pid, crate::GenericValue::Type(Ty::Param(pid)));
+            if is_self {
+                if explicit_args.is_empty() {
+                    for gp in &fun_generics {
+                        if let Some(pid) = self.resolve(gp.name.span) {
+                            if gp.is_effect {
+                                generics.insert(
+                                    pid,
+                                    crate::GenericValue::Effects(crate::EffectRow {
+                                        concrete: Vec::new(),
+                                        vars: vec![pid],
+                                        infers: Vec::new(),
+                                        open: false,
+                                    }),
+                                );
+                            } else if !super::super::forms::is_value_generic_param(gp) {
+                                generics.insert(pid, crate::GenericValue::Type(Ty::Param(pid)));
+                            }
                         }
+                    }
+                } else {
+                    let (vals, _) = self.type_arguments(
+                        env,
+                        target_id,
+                        &fun_generics,
+                        explicit_args,
+                        target.span,
+                    );
+                    let mut poly_rec = false;
+                    for (gp, val) in fun_generics.iter().zip(vals) {
+                        if let Some(pid) = self.resolve(gp.name.span) {
+                            let is_identity = match &val {
+                                crate::GenericValue::Type(ty) => {
+                                    matches!(self.normalize(ty), Ty::Param(p) if p == pid)
+                                }
+                                crate::GenericValue::Effects(row) => {
+                                    row.concrete.is_empty() && !row.open && row.vars == [pid]
+                                }
+                                crate::GenericValue::Data(_) => false,
+                            };
+                            if !is_identity {
+                                poly_rec = true;
+                            }
+                            generics.insert(pid, val);
+                        }
+                    }
+                    if poly_rec {
+                        self.error(
+                            Code::E0707,
+                            target.span,
+                            "polymorphic recursion is not allowed in 'return recur'",
+                        );
                     }
                 }
             } else {
-                let (vals, _) =
-                    self.type_arguments(env, target_id, &fun_generics, explicit_args, target.span);
-                let mut poly_rec = false;
-                for (gp, val) in fun_generics.iter().zip(vals) {
-                    if let Some(pid) = self.resolve(gp.name.span) {
-                        let is_identity = match &val {
-                            crate::GenericValue::Type(ty) => {
-                                matches!(self.normalize(ty), Ty::Param(p) if p == pid)
-                            }
-                            crate::GenericValue::Effects(row) => {
-                                row.concrete.is_empty() && !row.open && row.vars == [pid]
-                            }
-                            crate::GenericValue::Data(_) => false,
-                        };
-                        if !is_identity {
-                            poly_rec = true;
-                        }
-                        generics.insert(pid, val);
-                    }
-                }
-                if poly_rec {
-                    self.error(
-                        Code::E0707,
-                        target.span,
-                        "polymorphic recursion is not allowed in 'return recur'",
-                    );
-                }
+                cross_generic = true;
+                generics = self.call_argument_types(env, target_id, explicit_args, target.span);
             }
         }
         self.types
@@ -314,6 +330,63 @@ impl Checker<'_> {
             self.fits(env, &result, expect);
         }
         let bound = self.check_call_arguments(env, &call, &generics, Some(target_id), args, span);
+        if cross_generic {
+            fn ty_has_param(ty: &Ty) -> bool {
+                match ty {
+                    Ty::Param(_) => true,
+                    Ty::Refined(b, _) | Ty::Set(b) | Ty::Projection(b, _) => ty_has_param(b),
+                    Ty::Array(m) => ty_has_param(&m.ty),
+                    Ty::Map(k, v) => ty_has_param(k) || ty_has_param(&v.ty),
+                    Ty::Tuple(ms) => ms.iter().any(|m| ty_has_param(&m.ty)),
+                    Ty::Record(fs, _) => fs.values().any(|m| ty_has_param(&m.ty)),
+                    Ty::Adt(a) => a.arguments.iter().any(|arg| match arg {
+                        crate::GenericValue::Type(t) => ty_has_param(t),
+                        _ => false,
+                    }),
+                    Ty::Callable(c) => {
+                        c.parameters.iter().any(|p| ty_has_param(&p.ty)) || ty_has_param(&c.result)
+                    }
+                    Ty::Domain(ms) => ms.iter().any(ty_has_param),
+                    Ty::TypeValue(Some(t)) => ty_has_param(t),
+                    _ => false,
+                }
+            }
+            let mut resolved_generics = HashMap::with_capacity(generics.len());
+            let mut poly_rec = false;
+            for (pid, val) in &generics {
+                let norm_val = match val {
+                    crate::GenericValue::Type(ty) => {
+                        let fin = self.finalize(ty);
+                        if !matches!(fin, Ty::Param(_)) && ty_has_param(&fin) {
+                            poly_rec = true;
+                        }
+                        crate::GenericValue::Type(fin)
+                    }
+                    crate::GenericValue::Effects(row) => {
+                        let norm = self.normalize_effect_row(row);
+                        if !norm.vars.is_empty()
+                            && !(norm.concrete.is_empty() && !norm.open && norm.vars.len() == 1)
+                        {
+                            poly_rec = true;
+                        }
+                        crate::GenericValue::Effects(norm)
+                    }
+                    crate::GenericValue::Data(v) => crate::GenericValue::Data(v.clone()),
+                };
+                resolved_generics.insert(*pid, norm_val);
+            }
+            generics = resolved_generics;
+            if poly_rec && !env.flags.shadow {
+                self.error(
+                    Code::E0707,
+                    target.span,
+                    "polymorphic recursion is not allowed in 'return recur'",
+                );
+            }
+            if !env.flags.shadow {
+                self.validate_generic_uses(env, target_id, &generics, target.span);
+            }
+        }
         if !env.flags.shadow && !env.flow.refinements.unpacked.is_empty() {
             let mut exit_env = env.clone();
             let defers = exit_env.frame.active_defers.clone();

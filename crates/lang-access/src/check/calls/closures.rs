@@ -890,6 +890,29 @@ impl Analyzer<'_> {
                     "closure escapes a live closure environment and requires '&env'",
                 );
             }
+            if sig.result_mode == Mode::Shared {
+                let mut check_shared_return = |datum: &Datum| {
+                    if datum.roots.is_empty()
+                        || datum.roots.iter().any(|root| root.mode != Access::Shared)
+                    {
+                        self.error(
+                            Code::E0528,
+                            node.span,
+                            "shared return requires an existing shared writer",
+                        );
+                    } else {
+                        for origin in &datum.roots {
+                            self.seed(&inner, Obligation::Retain(origin.region.source));
+                        }
+                    }
+                };
+                if implicit && inner.reachable {
+                    check_shared_return(&output);
+                }
+                for ret_val in &inner.return_values {
+                    check_shared_return(ret_val);
+                }
+            }
             if sig.result_mode == Mode::New {
                 if !all_returns_fresh {
                     self.error(

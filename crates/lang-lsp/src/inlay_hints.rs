@@ -77,18 +77,26 @@ pub(crate) fn inlay_hints(state: &mut LspState, params: &Value) -> Value {
                     let header_end = function
                         .body
                         .map_or(stmt.span.end, |b| file.ast.expr(b).span.start);
-                    if let Some(behavior) = analysis.behavior.summaries.get(&def_id) {
+                    if let Some(behavior) = analysis.behavior.summaries.get(&def_id)
+                        && let Some(header) = text.get(function.name.span.end..header_end)
+                    {
                         let mut implicit = Vec::new();
                         let fn_forbids_gc = typed.callables.get(&def_id).is_some_and(|c| {
                             c.forbid_behaviors
                                 .contains(&lang_syntax::syntax::ForbiddenBehavior::Gc)
                         });
-                        if behavior.may_gc && (file_in_nogc_context || fn_forbids_gc) {
+                        if behavior.may_gc
+                            && (file_in_nogc_context || fn_forbids_gc)
+                            && !crate::hover::header_has_behavior_tag(header, "@gc")
+                        {
                             implicit.push("@gc");
                         }
-                        implicit.extend(crate::hover::implicit_behavior_tags(behavior));
+                        for tag in crate::hover::implicit_behavior_tags(behavior) {
+                            if !crate::hover::header_has_behavior_tag(header, tag) {
+                                implicit.push(tag);
+                            }
+                        }
                         if !implicit.is_empty()
-                            && let Some(header) = text.get(function.name.span.end..header_end)
                             && let Some((rel, label)) =
                                 crate::hover::effect_row_insert_offset(header)
                                     .map(|pos| (pos, format!(" {}", implicit.join(" "))))

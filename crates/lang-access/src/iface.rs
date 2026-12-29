@@ -499,29 +499,82 @@ impl Interface {
                                 .get(&id)
                                 .cloned()
                                 .unwrap_or_default();
-                            let covariant_params =
-                                if matches!(decl.definition, TypeDefinition::Data(_))
-                                    && !program.adts.dependent_adts.contains(&id)
-                                    && let Some(layout) = program.adts.nominal_layouts.get(&id)
-                                {
-                                    param_ids
-                                        .iter()
-                                        .enumerate()
-                                        .filter_map(|(idx, &pid)| {
-                                            let pid = pid?;
-                                            if !port_attrs.owns_params.contains(&idx)
-                                                && layout_mentions_param(layout, pid)
-                                                && layout_covariant_in(layout, pid)
-                                            {
-                                                Some(idx)
-                                            } else {
-                                                None
+                            let covariant_params = if program.adts.dependent_adts.contains(&id)
+                                || program.adts.gadt_sums.contains(&id)
+                            {
+                                Vec::new()
+                            } else if matches!(
+                                decl.definition,
+                                TypeDefinition::Data(_)
+                                    | TypeDefinition::Function(
+                                        _,
+                                        lang_syntax::syntax::TypeFnReturn::Nominal,
+                                        _
+                                    )
+                            ) && let Some(layout) = program.adts.nominal_layouts.get(&id)
+                            {
+                                param_ids
+                                    .iter()
+                                    .enumerate()
+                                    .filter_map(|(idx, &pid)| {
+                                        let pid = pid?;
+                                        if !port_attrs.owns_params.contains(&idx)
+                                            && layout_mentions_param(layout, pid)
+                                            && layout_covariant_in(layout, pid)
+                                        {
+                                            Some(idx)
+                                        } else {
+                                            None
+                                        }
+                                    })
+                                    .collect()
+                            } else if matches!(
+                                decl.definition,
+                                TypeDefinition::Sum(_)
+                                    | TypeDefinition::Function(
+                                        _,
+                                        lang_syntax::syntax::TypeFnReturn::Sum,
+                                        _
+                                    )
+                            ) && let Some(variants) =
+                                program.adts.sum_variant_payloads.get(&id)
+                            {
+                                let modes_by_var = program.adts.sum_variant_member_modes.get(&id);
+                                param_ids
+                                    .iter()
+                                    .enumerate()
+                                    .filter_map(|(idx, &pid)| {
+                                        let pid = pid?;
+                                        if port_attrs.owns_params.contains(&idx) {
+                                            return None;
+                                        }
+                                        let mut mentions = false;
+                                        for (tag, payload_tys) in variants {
+                                            let var_modes = modes_by_var.and_then(|m| m.get(tag));
+                                            for (p_idx, p_ty) in payload_tys.iter().enumerate() {
+                                                if layout_mentions_param(p_ty, pid) {
+                                                    mentions = true;
+                                                    let is_mut = var_modes
+                                                        .and_then(|ms| ms.get(p_idx))
+                                                        .is_some_and(|m| {
+                                                            m.variable
+                                                                || matches!(
+                                                                    m.mode,
+                                                                    Mode::Mut | Mode::Shared
+                                                                )
+                                                        });
+                                                    if is_mut || !layout_covariant_in(p_ty, pid) {
+                                                        return None;
+                                                    }
+                                                }
                                             }
-                                        })
-                                        .collect()
-                                } else {
-                                    Vec::new()
-                                };
+                                        }
+                                        mentions.then_some(idx)
+                                    })
+                                    .collect()
+                            } else {
+                                Vec::new()
+                            };
                             let meta = (is_sealed_any
                                 || port_attrs.must_inspect
                                 || port_attrs.opaque
@@ -821,7 +874,12 @@ impl Interface {
             .map(|file| {
                 (
                     file.path.display().to_string(),
-                    declaration_source(file, &program.staging.embedded_resources, &mut blobs),
+                    declaration_source(
+                        file,
+                        &program.hir,
+                        &program.staging.embedded_resources,
+                        &mut blobs,
+                    ),
                 )
             })
             .collect();
@@ -999,8 +1057,13 @@ impl Interface {
                     && {
                         let base_beh = self.behavior.get(name);
                         let rev_beh = revision.behavior.get(name);
-                        // Adding GC allocation to a previously zero-GC exported function is a breaking change.
-                        base_beh.is_none_or(|b| b.may_gc || rev_beh.is_none_or(|r| !r.may_gc))
+                        // Adding GC or manual heap allocation to a previously zero-GC/zero-alloc
+                        // exported function is a breaking change; uncolored implicit behaviors
+                        // (panic/abort/diverge) remain governed by explicit `@no(...)` contracts.
+                        let mono = |get: fn(&crate::behavior::BehaviorSummary) -> bool| {
+                            base_beh.is_some_and(get) || !rev_beh.is_some_and(get)
+                        };
+                        mono(|b| b.may_gc) && mono(|b| b.may_alloc)
                     }
                     && (!baseline.forbid_all_effects || export.forbid_all_effects)
                     && baseline
@@ -1034,6 +1097,20 @@ impl Interface {
                             "return static postconditions were weakened relative to the published interface",
                         );
                     }
+                    let base_beh = self.behavior.get(name);
+                    let rev_beh = revision.behavior.get(name);
+                    if !base_beh.is_some_and(|b| b.may_gc) && rev_beh.is_some_and(|b| b.may_gc) {
+                        diag = diag.with_note(
+                            "exported function gained GC allocation relative to the published zero-GC interface",
+                        );
+                    }
+                    if !base_beh.is_some_and(|b| b.may_alloc)
+                        && rev_beh.is_some_and(|b| b.may_alloc)
+                    {
+                        diag = diag.with_note(
+                            "exported function gained heap allocation relative to the published interface",
+                        );
+                    }
                 }
                 diagnostics.push(diag);
             }
@@ -1062,9 +1139,64 @@ impl Interface {
 
 fn declaration_source(
     file: &lang_hir::File,
+    hir: &lang_hir::Program,
     embedded_resources: &std::collections::HashMap<Span, (String, std::sync::Arc<[u8]>)>,
     blobs: &mut BTreeMap<String, Vec<u8>>,
 ) -> String {
+    fn body_touches_stripped_same_file_internals(
+        hir: &lang_hir::Program,
+        file: &lang_hir::File,
+        embedded_resources: &std::collections::HashMap<Span, (String, std::sync::Arc<[u8]>)>,
+        body_span: Span,
+    ) -> bool {
+        hir.references_within(body_span).any(|(_, def_id)| {
+            let def = hir.definition(def_id);
+            if def.name.span.file != file.id {
+                return false;
+            }
+            let Some(stmt_id) = def.stmt else {
+                return false;
+            };
+            let stmt = file.ast.stmt(stmt_id);
+            match &stmt.value.kind {
+                StmtKind::Type(decl) => {
+                    if decl.rep_vis.is_sealed() {
+                        return true;
+                    }
+                    if let TypeDefinition::Data(ty) = decl.definition {
+                        let peeled = lang_hir::Program::peel_refined_ty(&file.ast, ty);
+                        if let Type::Record { fields, .. } = &file.ast.ty(peeled).value
+                            && fields.iter().any(|f| f.visibility.is_sealed())
+                        {
+                            return true;
+                        }
+                    }
+                    false
+                }
+                StmtKind::ForeignUse { .. } => stmt.value.visibility != Visibility::Public,
+                StmtKind::Function(f)
+                    if f.is_meta && stmt.value.visibility != Visibility::Public =>
+                {
+                    embedded_resources.keys().any(|s| {
+                        s.file == stmt.span.file
+                            && s.start >= stmt.span.start
+                            && s.end <= stmt.span.end
+                    })
+                }
+                StmtKind::Binding(b)
+                    if b.is_meta && stmt.value.visibility != Visibility::Public =>
+                {
+                    embedded_resources.keys().any(|s| {
+                        s.file == stmt.span.file
+                            && s.start >= stmt.span.start
+                            && s.end <= stmt.span.end
+                    })
+                }
+                _ => false,
+            }
+        })
+    }
+
     fn span_embedded(
         stmt_span: Span,
         embedded: &std::collections::HashMap<Span, (String, std::sync::Arc<[u8]>)>,
@@ -1093,20 +1225,39 @@ fn declaration_source(
     }
 
     fn omit_bodies(
-        file_text: &str,
-        ast: &Ast,
+        file: &lang_hir::File,
+        hir: &lang_hir::Program,
         embedded_resources: &std::collections::HashMap<Span, (String, std::sync::Arc<[u8]>)>,
         items: &[StmtId],
         replacements: &mut Vec<(Span, String)>,
         blobs: &mut BTreeMap<String, Vec<u8>>,
     ) {
+        let file_text = file.source_text();
+        let ast = &file.ast;
         for &item in items {
             let stmt = ast.stmt(item);
             match &stmt.value.kind {
+                StmtKind::Function(function)
+                    if function.is_with
+                        && stmt.value.visibility == Visibility::Public
+                        && function.body.is_some_and(|b| {
+                            !body_touches_stripped_same_file_internals(
+                                hir,
+                                file,
+                                embedded_resources,
+                                ast.expr(b).span,
+                            )
+                        }) =>
+                {
+                    let embedded = span_embedded(stmt.span, embedded_resources);
+                    if !embedded.is_empty() {
+                        rewrite_embedded(&embedded, replacements, blobs);
+                    }
+                }
                 StmtKind::Function(function) if !function.is_meta => {
                     omit_bodies(
-                        file_text,
-                        ast,
+                        file,
+                        hir,
                         embedded_resources,
                         &function.helpers,
                         replacements,
@@ -1178,14 +1329,8 @@ fn declaration_source(
                                 .iter()
                                 .filter(|f| !f.visibility.is_sealed())
                                 .map(|f| {
-                                    let f_ty_span = ast.ty(f.ty).span;
-                                    let start = f
-                                        .storage
-                                        .keyword_span
-                                        .or(f.storage.mode_span)
-                                        .map_or(f.name.span.start, |s| s.start);
                                     file_text
-                                        .get(start..f_ty_span.end)
+                                        .get(f.span.start..f.span.end)
                                         .unwrap_or_default()
                                         .to_owned()
                                 })
@@ -1200,14 +1345,7 @@ fn declaration_source(
                     }
                 }
                 StmtKind::Sub { items, .. } => {
-                    omit_bodies(
-                        file_text,
-                        ast,
-                        embedded_resources,
-                        items,
-                        replacements,
-                        blobs,
-                    );
+                    omit_bodies(file, hir, embedded_resources, items, replacements, blobs);
                 }
                 StmtKind::Expr(_) => {
                     replacements.push((stmt.span, String::new()));
@@ -1221,8 +1359,8 @@ fn declaration_source(
     }
     let mut replacements = Vec::new();
     omit_bodies(
-        file.source_text(),
-        &file.ast,
+        file,
+        hir,
         embedded_resources,
         &file.ast.items,
         &mut replacements,
@@ -1244,7 +1382,7 @@ fn seal_opaque_representations(path: &str, text: &str) -> String {
     ) {
         for &item in items {
             match &ast.stmt(item).value.kind {
-                StmtKind::Function(function) if function.is_meta => {
+                StmtKind::Function(function) if function.is_meta || function.is_with => {
                     if let Some(body) = function.body {
                         replacements.push((ast.expr(body).span, ""));
                     }

@@ -220,6 +220,22 @@ impl GenericLinearityWalker<'_> {
         }
     }
 
+    fn mark_all_outer_unconsumed_drops(
+        &mut self,
+        consumed: &BTreeMap<DefinitionId, usize>,
+        span: Span,
+    ) {
+        let candidates: Vec<DefinitionId> = self.local_generics.keys().copied().collect();
+        for def_id in candidates {
+            if !consumed.contains_key(&def_id)
+                && !self.is_defined_inside(def_id, span)
+                && let Some(ty) = self.analyzer.program.bindings.get(&def_id)
+            {
+                self.mark_drop(ty);
+            }
+        }
+    }
+
     fn walk_expr(&mut self, id: ExprId) -> BTreeMap<DefinitionId, usize> {
         let node = self.ast.expr(id);
         let mut reads = BTreeMap::new();
@@ -229,25 +245,80 @@ impl GenericLinearityWalker<'_> {
                     *reads.entry(def_id).or_insert(0) += 1;
                 }
             }
-            Expr::Unary { value, .. } | Expr::Cast { value, .. } => {
+            Expr::Unary { value, .. } | Expr::Cast { value, .. } | Expr::Meta(value) => {
                 reads = self.walk_expr(*value);
             }
             Expr::Binary { op, left, right } => {
-                if op.value == "=" && matches!(self.ast.expr(*left).value, Expr::Index { .. }) {
+                if op.value == "=" {
                     self.mark_drop(self.analyzer.ty(self.ast.expr(*left).span));
+                    // Only walk subexpressions of the LHS (e.g. index/base), not a direct `var` target write.
+                    match &self.ast.expr(*left).value {
+                        Expr::Path(_) => {}
+                        Expr::Index { base, index, .. } => {
+                            if !matches!(self.ast.expr(*base).value, Expr::Path(_)) {
+                                merge_read_sum(&mut reads, self.walk_expr(*base));
+                            }
+                            merge_read_sum(&mut reads, self.walk_expr(*index));
+                        }
+                        Expr::Member { base, member, .. } => {
+                            if !matches!(self.ast.expr(*base).value, Expr::Path(_)) {
+                                merge_read_sum(&mut reads, self.walk_expr(*base));
+                            }
+                            if let lang_syntax::syntax::Member::Computed(idx) = member {
+                                merge_read_sum(&mut reads, self.walk_expr(*idx));
+                            }
+                        }
+                        _ => merge_read_sum(&mut reads, self.walk_expr(*left)),
+                    }
+                    merge_read_sum(&mut reads, self.walk_expr(*right));
+                } else if matches!(op.value.as_str(), "??" | "&&" | "||") {
+                    merge_read_sum(&mut reads, self.walk_expr(*left));
+                    let right_reads = self.walk_expr(*right);
+                    let right_span = self.ast.expr(*right).span;
+                    self.mark_outer_drop_if_absent(&right_reads, None, right_span);
+                    merge_read_sum(&mut reads, right_reads);
+                } else {
+                    merge_read_sum(&mut reads, self.walk_expr(*left));
+                    merge_read_sum(&mut reads, self.walk_expr(*right));
                 }
-                merge_read_sum(&mut reads, self.walk_expr(*left));
-                merge_read_sum(&mut reads, self.walk_expr(*right));
             }
-            Expr::Block { statements, .. } => {
+            Expr::Block {
+                statements,
+                helpers,
+            } => {
+                for &helper_id in helpers {
+                    if let StmtKind::Function(helper_fn) = &self.ast.stmt(helper_id).value.kind
+                        && let Some(hbody) = helper_fn.body
+                    {
+                        let hspan = self.ast.expr(hbody).span;
+                        for (_, ref_id) in self.analyzer.program.hir.references_within(hspan) {
+                            let def = self.analyzer.program.hir.definition(ref_id);
+                            if def.kind == DefinitionKind::Local
+                                && !self.is_defined_inside(ref_id, self.ast.stmt(helper_id).span)
+                                && let Some(ty) = self.analyzer.program.bindings.get(&ref_id)
+                            {
+                                self.mark_dup(ty);
+                                self.mark_drop(ty);
+                            }
+                        }
+                    }
+                }
                 for (i, &stmt_id) in statements.iter().enumerate() {
                     let is_tail = i + 1 == statements.len();
                     match &self.ast.stmt(stmt_id).value.kind {
-                        StmtKind::Binding(binding) if let Some(expr) = binding.value => {
-                            merge_read_sum(&mut reads, self.walk_expr(expr));
+                        StmtKind::Binding(binding) => {
+                            if let Some(expr) = binding.value {
+                                merge_read_sum(&mut reads, self.walk_expr(expr));
+                            }
                             self.walk_pattern(binding.pattern);
                             if let Some(fb) = binding.fallback {
-                                merge_read_sum(&mut reads, self.walk_expr(fb));
+                                let fb_reads = self.walk_expr(fb);
+                                let fb_span = self.ast.expr(fb).span;
+                                let mut combined = reads.clone();
+                                merge_read_sum(&mut combined, fb_reads.clone());
+                                self.mark_all_outer_unconsumed_drops(&combined, fb_span);
+                                self.mark_outer_drop_if_absent(&fb_reads, None, fb_span);
+                                merge_read_sum(&mut reads, fb_reads);
                             }
                         }
                         StmtKind::Expr(expr) => {
@@ -258,6 +329,11 @@ impl GenericLinearityWalker<'_> {
                         }
                         StmtKind::Defer { body: expr, .. } => {
                             merge_read_sum(&mut reads, self.walk_expr(*expr));
+                        }
+                        StmtKind::With(handlers) => {
+                            for h in handlers {
+                                merge_read_sum(&mut reads, self.walk_expr(h.value));
+                            }
                         }
                         StmtKind::WithCall { call, binding } => {
                             merge_read_sum(&mut reads, self.walk_expr(*call));
@@ -393,8 +469,35 @@ impl GenericLinearityWalker<'_> {
                 }
                 merge_read_sum(&mut reads, loop_reads);
             }
-            Expr::MappedRecord { pattern, value, .. }
-            | Expr::MappedTuple { pattern, value, .. } => {
+            Expr::MappedRecord {
+                pattern,
+                iterable,
+                key,
+                value,
+                ..
+            } => {
+                merge_read_sum(&mut reads, self.walk_expr(*iterable));
+                self.walk_pattern(*pattern);
+                let mut loop_reads = self.walk_expr(*key);
+                merge_read_sum(&mut loop_reads, self.walk_expr(*value));
+                for &def_id in loop_reads.keys() {
+                    if !self.is_defined_inside(def_id, node.span)
+                        && self.local_generics.contains_key(&def_id)
+                        && let Some(ty) = self.analyzer.program.bindings.get(&def_id)
+                    {
+                        self.mark_drop(ty);
+                        self.mark_dup(ty);
+                    }
+                }
+                merge_read_sum(&mut reads, loop_reads);
+            }
+            Expr::MappedTuple {
+                pattern,
+                iterable,
+                value,
+                ..
+            } => {
+                merge_read_sum(&mut reads, self.walk_expr(*iterable));
                 self.walk_pattern(*pattern);
                 let loop_reads = self.walk_expr(*value);
                 for &def_id in loop_reads.keys() {
@@ -415,7 +518,7 @@ impl GenericLinearityWalker<'_> {
             }
             Expr::Match { value, arms, .. } => {
                 merge_read_sum(&mut reads, self.walk_expr(*value));
-                let mut arm_reads = BTreeMap::new();
+                let mut per_arm: Vec<(BTreeMap<DefinitionId, usize>, Span)> = Vec::new();
                 for arm in arms {
                     arm.for_each_case(&mut |pat, guard, body| {
                         self.walk_pattern(pat);
@@ -424,31 +527,94 @@ impl GenericLinearityWalker<'_> {
                             self.walk_condition(g, &mut one);
                         }
                         merge_read_sum(&mut one, self.walk_expr(body));
-                        merge_read_max(&mut arm_reads, one);
+                        per_arm.push((one, self.ast.expr(body).span));
                     });
                 }
-                merge_read_sum(&mut reads, arm_reads);
-            }
-            Expr::GuardMatch { arms, .. } => {
                 let mut arm_reads = BTreeMap::new();
-                for arm in arms {
-                    let mut one = BTreeMap::new();
-                    match arm {
-                        lang_syntax::syntax::GuardArm::Wildcard(body) => {
-                            merge_read_sum(&mut one, self.walk_expr(*body));
-                        }
-                        lang_syntax::syntax::GuardArm::Cond { condition, body } => {
-                            self.walk_condition(condition, &mut one);
-                            merge_read_sum(&mut one, self.walk_expr(*body));
+                for (i, (ri, _)) in per_arm.iter().enumerate() {
+                    for (j, (rj, span_j)) in per_arm.iter().enumerate() {
+                        if i != j {
+                            self.mark_outer_drop_if_absent(rj, Some(ri), *span_j);
                         }
                     }
+                }
+                for (one, _) in per_arm {
                     merge_read_max(&mut arm_reads, one);
                 }
                 merge_read_sum(&mut reads, arm_reads);
             }
-            Expr::Member { base, .. } => {
+            Expr::GuardMatch { arms, .. } => {
+                let mut per_arm: Vec<(BTreeMap<DefinitionId, usize>, Span)> = Vec::new();
+                for arm in arms {
+                    let mut one = BTreeMap::new();
+                    let arm_span = match arm {
+                        lang_syntax::syntax::GuardArm::Wildcard(body) => {
+                            merge_read_sum(&mut one, self.walk_expr(*body));
+                            self.ast.expr(*body).span
+                        }
+                        lang_syntax::syntax::GuardArm::Cond { condition, body } => {
+                            self.walk_condition(condition, &mut one);
+                            merge_read_sum(&mut one, self.walk_expr(*body));
+                            self.ast.expr(*body).span
+                        }
+                    };
+                    per_arm.push((one, arm_span));
+                }
+                let mut arm_reads = BTreeMap::new();
+                for (i, (ri, _)) in per_arm.iter().enumerate() {
+                    for (j, (rj, span_j)) in per_arm.iter().enumerate() {
+                        if i != j {
+                            self.mark_outer_drop_if_absent(rj, Some(ri), *span_j);
+                        }
+                    }
+                }
+                for (one, _) in per_arm {
+                    merge_read_max(&mut arm_reads, one);
+                }
+                merge_read_sum(&mut reads, arm_reads);
+            }
+            Expr::Member { base, member, .. } => {
                 self.mark_dup(self.analyzer.ty(node.span));
+                self.mark_drop(self.analyzer.ty(self.ast.expr(*base).span));
                 merge_read_sum(&mut reads, self.walk_expr(*base));
+                if let lang_syntax::syntax::Member::Computed(idx) = member {
+                    merge_read_sum(&mut reads, self.walk_expr(*idx));
+                }
+            }
+            Expr::Raw { base, .. } => {
+                self.mark_dup(self.analyzer.ty(node.span));
+                self.mark_drop(self.analyzer.ty(self.ast.expr(*base).span));
+                merge_read_sum(&mut reads, self.walk_expr(*base));
+            }
+            Expr::Derive {
+                base, draft, body, ..
+            } => {
+                merge_read_sum(&mut reads, self.walk_expr(*base));
+                if let Some(id) = self.analyzer.definition(draft.span) {
+                    self.record_local_binding(id);
+                }
+                merge_read_sum(&mut reads, self.walk_expr(*body));
+            }
+            Expr::DynamicMember { member, args, .. } => {
+                merge_read_sum(&mut reads, self.walk_expr(*member));
+                for arg in args.iter().flatten() {
+                    merge_read_sum(&mut reads, self.walk_expr(arg.value));
+                }
+            }
+            Expr::Range { start, end, .. } => {
+                if let Some(s) = start {
+                    merge_read_sum(&mut reads, self.walk_expr(*s));
+                }
+                if let Some(e) = end {
+                    merge_read_sum(&mut reads, self.walk_expr(*e));
+                }
+            }
+            Expr::Interpolated(parts) => {
+                for part in parts {
+                    if let lang_syntax::syntax::StringPart::Interpolation(e) = part {
+                        merge_read_sum(&mut reads, self.walk_expr(*e));
+                    }
+                }
             }
             Expr::Index { base, index, .. } => {
                 match self.analyzer.ty(self.ast.expr(*base).span) {
@@ -510,15 +676,17 @@ impl GenericLinearityWalker<'_> {
                 merge_read_sum(&mut reads, self.walk_expr(*value));
                 merge_read_sum(&mut reads, self.walk_expr(*target));
             }
-            Expr::Transfer {
-                value: Some(expr), ..
-            } => {
-                merge_read_sum(&mut reads, self.walk_expr(*expr));
+            Expr::Transfer { value, .. } => {
+                if let Some(expr) = value {
+                    merge_read_sum(&mut reads, self.walk_expr(*expr));
+                }
+                self.mark_all_outer_unconsumed_drops(&reads, node.span);
             }
             Expr::TailJump { args, .. } => {
                 for arg in args {
                     merge_read_sum(&mut reads, self.walk_expr(arg.value));
                 }
+                self.mark_all_outer_unconsumed_drops(&reads, node.span);
             }
             Expr::In { value, target, .. } => {
                 merge_read_sum(&mut reads, self.walk_expr(*value));
@@ -546,6 +714,7 @@ impl GenericLinearityWalker<'_> {
                         && let Some(ty) = self.analyzer.program.bindings.get(&ref_id)
                     {
                         self.mark_dup(ty);
+                        self.mark_drop(ty);
                     }
                 }
             }

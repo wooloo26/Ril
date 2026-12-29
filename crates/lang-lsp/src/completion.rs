@@ -18,21 +18,51 @@ use crate::{
 
 const KEYWORDS: &[(&str, &str)] = &[
     ("fn", "fn ${1:name}(${2}) -> ${3:()} {\n    $0\n}"),
+    (
+        "ref fn",
+        "ref fn ${1:name}(ref ${2:x}: ${3:T}) -> ${4:()} {\n    $0\n}",
+    ),
+    (
+        "mut fn",
+        "mut fn ${1:name}(mut ${2:x}: ${3:T}) -> ${4:()} {\n    $0\n}",
+    ),
+    (
+        "^mut fn",
+        "^mut fn ${1:name}(^mut ${2:x}: ${3:T}) -> ${4:()} {\n    $0\n}",
+    ),
+    (
+        "with fn",
+        "with fn ${1:name}(${2}) @with(${3:Eff}) -> ${4:()} {\n    $0\n}",
+    ),
     ("let", "let ${1:name} = $0"),
     ("var", "var ${1:name} = $0"),
     ("type", "type ${1:Name} = $0"),
     ("type nom", "type nom ${1:Name}($0)"),
+    ("type(sub) nom", "type(sub) nom ${1:Name}($0)"),
+    ("type(pkg) nom", "type(pkg) nom ${1:Name}($0)"),
     ("type sum", "type sum ${1:Name} {\n    $0\n}"),
+    ("type(sub) sum", "type(sub) sum ${1:Name} {\n    $0\n}"),
+    ("type(pkg) sum", "type(pkg) sum ${1:Name} {\n    $0\n}"),
+    (
+        "type fn",
+        "type fn ${1:Name}<${2:T}> -> ${3:bool} {\n    $0\n}",
+    ),
+    ("linear type nom", "linear type nom ${1:Name}($0)"),
+    ("linear type sum", "linear type sum ${1:Name} {\n    $0\n}"),
     ("ffi", "ffi(${1:c}) ${2:Lib} {\n    $0\n}"),
     ("meta[]", "meta[$0]"),
     ("eff", "eff ${1:Name} {\n    fn ${2:op}(${3}) -> ${4:()}\n}"),
+    ("eff(sub)", "eff(sub) ${1:Name}"),
+    ("eff(pkg)", "eff(pkg) ${1:Name}"),
     ("sub", "sub ${1:Name} {\n    $0\n}"),
     ("if", "if ${1:cond} {\n    $0\n}"),
     ("in", "in(${1:value}, ${2:target})"),
     ("else", "else {\n    $0\n}"),
     ("match", "match ${1:value} {\n    ${2:_} -> $0\n}"),
     ("recur", "recur ${1:0..n} as ${2:i} {\n    $0\n}"),
+    ("recur in", "recur in(${1:xs}) as ${2:x} {\n    $0\n}"),
     ("return", "return $0"),
+    ("return recur", "return recur ${1:target}($0)"),
     ("defer", "defer $0"),
     ("derive", "derive ${1:value} {\n    $0\n}"),
     ("use", "use $0"),
@@ -78,8 +108,13 @@ pub(crate) fn complete(state: &mut LspState, params: &Value) -> Value {
         return json!({ "isIncomplete": false, "items": items });
     }
 
-    // 3. Effect completion (`@io`, `@UserEff`).
+    // 3. Effect completion (`@io`, `@UserEff`, `@with(...)`, `@no(...)`).
     if let Some(items) = try_effect_completion(state, uri, &text, offset) {
+        return json!({ "isIncomplete": false, "items": items });
+    }
+
+    // 3b. State-clause completion (`&up`, `&no(up)`, `&env`, `&detach`, `&..`).
+    if let Some(items) = try_state_completion(&text, offset) {
         return json!({ "isIncomplete": false, "items": items });
     }
 
@@ -116,21 +151,6 @@ fn try_import_path_completion(
     }
 
     let mut items = Vec::new();
-    if rest.is_empty() || "@no(".starts_with(rest) {
-        items.push(json!({
-            "label": "@no(gc)",
-            "kind": 14, // Keyword / directive
-            "detail": "file-level zero-GC constraint",
-            "insertText": "@no(${1:gc})",
-            "insertTextFormat": 2
-        }));
-        items.push(json!({
-            "label": "@no(all)",
-            "kind": 14,
-            "detail": "file-level pure constraint (no gc, io, panic, abort, diverge)",
-            "insertText": "@no(all)"
-        }));
-    }
     if rest.is_empty() || "std/".starts_with(rest) {
         items.push(json!({
             "label": "std/",
@@ -242,6 +262,33 @@ fn try_effect_completion(
             "detail": "Forbid specified effects or behaviors (e.g. @no(gc, panic))",
             "insertText": "no(${1:gc})",
             "insertTextFormat": 2
+        }));
+        items.push(json!({
+            "label": "no(all)",
+            "kind": 14,
+            "detail": "Forbid all implicit behaviors and effects",
+            "insertText": "no(all)"
+        }));
+    }
+    if "with".starts_with(prefix) {
+        items.push(json!({
+            "label": "with(...)",
+            "kind": 14,
+            "detail": "Effects installed by a `with fn` scoped handler",
+            "insertText": "with(${1:Eff})",
+            "insertTextFormat": 2
+        }));
+    }
+    if prefix.is_empty() {
+        items.push(json!({
+            "label": "..",
+            "kind": 14,
+            "detail": "Open effect polymorphism (@..)"
+        }));
+        items.push(json!({
+            "label": "&",
+            "kind": 14,
+            "detail": "Open effect and state polymorphism (@&)"
         }));
     }
     if let Some((ws, typed, _)) = state.best_analysis(uri)
@@ -419,7 +466,8 @@ fn try_member_completion(
     };
 
     let mut items = Vec::new();
-    collect_member_fields(&typed, &receiver_ty, prefix, &mut items);
+    let viewer = typed.hir.module_scope(file_id);
+    collect_member_fields(&typed, viewer, &receiver_ty, prefix, &mut items);
 
     // Optional Dot-to-Pipe postfix suggestions (`xs.map` -> `xs |> Array::map($1)`).
     if state.config.dot_to_pipe && !safe_nav {
@@ -441,8 +489,87 @@ fn try_member_completion(
     Some(items)
 }
 
-fn collect_member_fields(typed: &TypedProgram, ty: &Ty, prefix: &str, out: &mut Vec<Value>) {
-    match ty {
+fn try_state_completion(text: &str, offset: usize) -> Option<Vec<Value>> {
+    let before = text.get(..offset)?;
+    let bytes = before.as_bytes();
+    let mut i = bytes.len();
+    while i > 0 && bytes.get(i - 1).copied().is_some_and(is_ident_byte) {
+        i -= 1;
+    }
+    if i == 0 || bytes.get(i - 1) != Some(&b'&') {
+        return None;
+    }
+    // Avoid triggering on `&&` logical AND or `@&`.
+    if i >= 2 && matches!(bytes.get(i - 2), Some(b'&' | b'@')) {
+        return None;
+    }
+    let prefix = before.get(i..offset)?;
+    let mut items = Vec::new();
+    for (label, insert, snippet, desc) in [
+        ("up", "up", false, "Read/write captured upvars"),
+        ("up(ref)", "up(ref)", false, "Read-only captured upvars"),
+        (
+            "up(mut)",
+            "up(mut)",
+            false,
+            "Exclusive mutable captured upvars",
+        ),
+        (
+            "up(...)",
+            "up(${1:mut x})",
+            true,
+            "Explicit captured upvar list",
+        ),
+        (
+            "no(up)",
+            "no(up)",
+            false,
+            "Stateless callable forbidding captures",
+        ),
+        (
+            "env",
+            "env",
+            false,
+            "Callable retaining a live private environment",
+        ),
+        (
+            "detach",
+            "detach",
+            false,
+            "Portable detached callable safe across threads",
+        ),
+        ("..", "..", false, "Open state polymorphism (&..)"),
+    ] {
+        if label.starts_with(prefix) {
+            if snippet {
+                items.push(json!({
+                    "label": label,
+                    "kind": 14,
+                    "detail": desc,
+                    "insertText": insert,
+                    "insertTextFormat": 2
+                }));
+            } else {
+                items.push(json!({
+                    "label": label,
+                    "kind": 14,
+                    "detail": desc,
+                    "insertText": insert
+                }));
+            }
+        }
+    }
+    Some(items)
+}
+
+fn collect_member_fields(
+    typed: &TypedProgram,
+    viewer: ScopeId,
+    ty: &Ty,
+    prefix: &str,
+    out: &mut Vec<Value>,
+) {
+    match ty.base_ty() {
         Ty::Record(fields, _) => {
             for (name, member) in fields {
                 if !prefix.is_empty() && !name.starts_with(prefix) {
@@ -471,9 +598,35 @@ fn collect_member_fields(typed: &TypedProgram, ty: &Ty, prefix: &str, out: &mut 
                 }));
             }
         }
-        Ty::Adt(adt) => {
+        Ty::Adt(adt) if adt.is_payload_accessible_in(&typed.hir, viewer) => {
             if let Some(layout) = typed.nominal_layout(adt) {
-                collect_member_fields(typed, &layout, prefix, out);
+                if prefix.is_empty() || "_".starts_with(prefix) {
+                    out.push(json!({
+                        "label": "_",
+                        "kind": 5,
+                        "detail": layout.display(&typed.hir).to_string(),
+                        "sortText": "1__"
+                    }));
+                }
+                match layout.base_ty() {
+                    Ty::Record(fields, _) => {
+                        for (name, member) in fields {
+                            if !typed.is_field_accessible_in(adt, name, viewer) {
+                                continue;
+                            }
+                            if !prefix.is_empty() && !name.starts_with(prefix) {
+                                continue;
+                            }
+                            out.push(json!({
+                                "label": name,
+                                "kind": 5,
+                                "detail": member.ty.display(&typed.hir).to_string(),
+                                "sortText": format!("0_{name}")
+                            }));
+                        }
+                    }
+                    _ => collect_member_fields(typed, viewer, &layout, prefix, out),
+                }
             }
         }
         _ => {}
@@ -711,19 +864,19 @@ fn summarize_def_detail_with_analysis(
         let ty = Ty::Callable(callable.clone())
             .display(&typed.hir)
             .to_string();
-        let mut sig = ty
-            .strip_prefix("fn")
-            .map_or_else(|| ty.clone(), |rest| format!("fn {}{rest}", def.name.value));
+        let mut sig = crate::hover::format_callable_with_name(&ty, &def.name.value);
         let explicit_no_gc = callable.forbid_behaviors.contains(&ForbiddenBehavior::Gc);
         if explicit_no_gc {
             if !sig.contains("@no(") {
-                sig.push_str(" [no(gc)]");
+                sig.push_str(" @no(gc)");
             }
         } else if let Some(beh) = analysis.and_then(|a| a.behavior.summaries.get(&id)) {
             if beh.may_gc {
-                sig.push_str(" [@gc]");
-            } else {
-                sig.push_str(" [no(gc)]");
+                if !crate::hover::header_has_behavior_tag(&sig, "@gc") {
+                    sig.push_str(" @gc");
+                }
+            } else if !sig.contains("@no(") {
+                sig.push_str(" @no(gc)");
             }
         }
         return Some(sig);

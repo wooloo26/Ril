@@ -119,11 +119,9 @@ impl<'a> Builder<'_, 'a> {
                     .global
                     .declaration(operation)
                     .map_or(0, |decl| decl.params.iter().filter(|p| !p.is_meta).count());
-                let tail_k = self
-                    .is_tail_resumptive_ctl_arm(handler.value)
-                    .ok_or_else(|| {
-                        self.unsupported(span, "non-tail-resumptive ctl arm in fn handler frame")
-                    })?;
+                let tail_k = handler.tail_resume_k.ok_or_else(|| {
+                    self.unsupported(span, "non-tail-resumptive ctl arm in fn handler frame")
+                })?;
                 let value = self.lift_with_tail_resume(handler.value, None, Some(tail_k))?;
                 if op_arity <= 2 {
                     let direct_tag = match op_arity {
@@ -150,154 +148,6 @@ impl<'a> Builder<'_, 'a> {
             self.runtime(RuntimeOp::Append, vec![arr, stored]);
         }
         Ok(entries)
-    }
-
-    pub(super) fn is_tail_resumptive_ctl_arm(&self, expr_id: TirExprId) -> Option<DefinitionId> {
-        let tir = self.tir();
-        let TirExpr::Closure { params, body } = &tir.expr(expr_id).kind else {
-            return None;
-        };
-        let last_param = params.last()?;
-        let k_id = if let Some(pat) = last_param.pattern {
-            match &tir.pat(pat).kind {
-                TirPat::Binding { def, name } if name != "_" => (*def)?,
-                _ => return None,
-            }
-        } else if last_param.name.as_deref().is_some_and(|n| n != "_") {
-            last_param.def?
-        } else {
-            return None;
-        };
-        self.expr_is_strictly_tail_resumptive(*body, k_id)
-            .then_some(k_id)
-    }
-
-    pub(super) fn span_free_of(&self, span: Span, target: DefinitionId) -> bool {
-        self.global
-            .typed
-            .hir
-            .references_within(span)
-            .all(|(_, def)| def != target)
-    }
-
-    pub(super) fn expr_is_strictly_tail_resumptive(
-        &self,
-        expr_id: TirExprId,
-        k_id: DefinitionId,
-    ) -> bool {
-        let tir = self.tir();
-        let node = tir.expr(expr_id);
-        match &node.kind {
-            TirExpr::Transparent(inner) => self.expr_is_strictly_tail_resumptive(*inner, k_id),
-            TirExpr::Call { callee, args } => {
-                if let TirExpr::Path { def: Some(def), .. } = &tir.expr(*callee).kind
-                    && self.global.typed.hir.intrinsic(*def) == Some(lang_hir::Intrinsic::ResumeCtl)
-                    && let Some(first_arg) = args.first()
-                    && let TirExpr::Path {
-                        def: Some(arg_def), ..
-                    } = &tir.expr(first_arg.value).kind
-                    && *arg_def == k_id
-                {
-                    return args
-                        .iter()
-                        .skip(1)
-                        .all(|a| self.span_free_of(tir.expr(a.value).span, k_id));
-                }
-                false
-            }
-            TirExpr::Block {
-                stmts,
-                helper_spans,
-            } => {
-                if helper_spans.iter().any(|&s| !self.span_free_of(s, k_id)) {
-                    return false;
-                }
-                let Some((&last, init)) = stmts.split_last() else {
-                    return false;
-                };
-                for &stmt_id in init {
-                    let stmt = tir.stmt(stmt_id);
-                    if matches!(
-                        &stmt.kind,
-                        TirStmt::Defer { .. } | TirStmt::With(_) | TirStmt::WithCall { .. }
-                    ) || matches!(
-                        &stmt.kind,
-                        TirStmt::Binding {
-                            fallback: Some(_),
-                            ..
-                        }
-                    ) {
-                        return false;
-                    }
-                    if !self.span_free_of(stmt.span, k_id) {
-                        return false;
-                    }
-                }
-                let TirStmt::Expr(tail) = tir.stmt(last).kind else {
-                    return false;
-                };
-                self.expr_is_strictly_tail_resumptive(tail, k_id)
-            }
-            TirExpr::If {
-                cond_span,
-                yes,
-                no: Some(no),
-                ..
-            } => {
-                self.span_free_of(*cond_span, k_id)
-                    && self.expr_is_strictly_tail_resumptive(*yes, k_id)
-                    && self.expr_is_strictly_tail_resumptive(*no, k_id)
-            }
-            TirExpr::Match { value, arms, .. } => {
-                if !self.span_free_of(tir.expr(*value).span, k_id) || arms.is_empty() {
-                    return false;
-                }
-                self.match_arms_strictly_tail_resumptive(arms, k_id)
-            }
-            TirExpr::GuardMatch { arms, .. } => {
-                if arms.is_empty() {
-                    return false;
-                }
-                arms.iter().all(|arm| match arm {
-                    TirGuardArm::Wildcard(body) => {
-                        self.expr_is_strictly_tail_resumptive(*body, k_id)
-                    }
-                    TirGuardArm::Cond {
-                        cond_span, body, ..
-                    } => {
-                        self.span_free_of(*cond_span, k_id)
-                            && self.expr_is_strictly_tail_resumptive(*body, k_id)
-                    }
-                })
-            }
-            _ => false,
-        }
-    }
-
-    fn match_arms_strictly_tail_resumptive(
-        &self,
-        arms: &[TirMatchArm],
-        k_id: DefinitionId,
-    ) -> bool {
-        !arms.is_empty()
-            && arms.iter().all(|arm| match arm {
-                TirMatchArm::Case {
-                    guard_span, body, ..
-                } => {
-                    guard_span.is_none_or(|s| self.span_free_of(s, k_id))
-                        && self.expr_is_strictly_tail_resumptive(*body, k_id)
-                }
-                TirMatchArm::MetaRecur { arms, .. } => {
-                    self.match_arms_strictly_tail_resumptive(arms, k_id)
-                }
-                TirMatchArm::MetaIf {
-                    cond_span, yes, no, ..
-                } => {
-                    self.span_free_of(*cond_span, k_id)
-                        && (yes.is_empty() || self.match_arms_strictly_tail_resumptive(yes, k_id))
-                        && (no.is_empty() || self.match_arms_strictly_tail_resumptive(no, k_id))
-                }
-            })
     }
 
     pub(super) fn lower_with_ctl(
@@ -328,9 +178,13 @@ impl<'a> Builder<'_, 'a> {
                     .declaration(operation)
                     .map_or(0, |decl| decl.params.iter().filter(|p| !p.is_meta).count());
                 let omit_k = self.global.typed.hir.is_abort_only_ctl_operation(operation);
+                let mut inner_val = handler.value;
+                while let TirExpr::Transparent(inner) = &self.tir().expr(inner_val).kind {
+                    inner_val = *inner;
+                }
                 let abort_k_first = omit_k
                     || matches!(
-                        &self.tir().expr(handler.value).kind,
+                        &self.tir().expr(inner_val).kind,
                         TirExpr::Closure { params, .. }
                             if params.last().is_some_and(|p| {
                                 p.name.as_deref() == Some("_")
@@ -340,7 +194,7 @@ impl<'a> Builder<'_, 'a> {
                             })
                     );
                 let tail_k = if !abort_k_first {
-                    self.is_tail_resumptive_ctl_arm(handler.value)
+                    handler.tail_resume_k
                 } else {
                     None
                 };

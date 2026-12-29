@@ -35,6 +35,7 @@ impl Parser<'_> {
                 self.skip_lines();
                 break;
             }
+            let field_start = self.current().span;
             let attrs = self.member_attributes()?;
             if !pattern && attrs.is_empty() && fields.is_empty() && self.at_in_gen_clause() {
                 let (_, _, pattern, iterable) = self.parse_in_gen_clause(false)?;
@@ -112,6 +113,7 @@ impl Parser<'_> {
             } else {
                 None
             };
+            let span = field_start.join(self.last);
             fields.push(TypeField {
                 name,
                 visibility,
@@ -119,6 +121,7 @@ impl Parser<'_> {
                 ty,
                 default,
                 attrs,
+                span,
             });
             self.skip_lines();
             if !self.eat(",") {

@@ -19,12 +19,15 @@ impl Builder<'_, '_> {
     }
 
     pub(super) fn named_tail_captures(&self, id: DefinitionId) -> Vec<DefinitionId> {
-        let (members, has_tail_jump) = self.global.tail_jump_closure(id);
-        if !has_tail_jump || members.len() <= 1 {
+        if self.global.is_top_level(id) {
+            return Vec::new();
+        }
+        let (members, _) = self.global.monomorphic_tail_scc(id, &self.types);
+        if members.len() <= 1 {
             return self.named_captures(id);
         }
         let mut cap_set = BTreeSet::new();
-        for m in members {
+        for (m, _) in members {
             cap_set.extend(self.named_captures(m));
         }
         cap_set.into_iter().collect()
@@ -139,10 +142,13 @@ impl Builder<'_, '_> {
 
     pub(super) fn lift_with_tail_resume(
         &mut self,
-        id: TirExprId,
+        mut id: TirExprId,
         arguments: Option<&BTreeMap<DefinitionId, Value>>,
         tail_resume_k: Option<DefinitionId>,
     ) -> Result<Register> {
+        while let TirExpr::Transparent(inner) = &self.tir().expr(id).kind {
+            id = *inner;
+        }
         let node = self.tir().expr(id);
         let span = node.span;
         let capture = self.collect_captures_in_spans(std::iter::once(span));

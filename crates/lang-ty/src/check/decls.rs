@@ -1863,6 +1863,7 @@ impl Checker<'_> {
                                         );
                                     }
                                 }
+                                let mut checked_sealed_linear = false;
                                 if params.is_empty()
                                     && let Some(id) = self.resolve(decl.name.span)
                                     && let Ty::Adt(adt) = self.adt(id, decl, Vec::new())
@@ -1872,6 +1873,7 @@ impl Checker<'_> {
                                         self.adts.record_adts.insert(id);
                                     }
                                     self.adts.nominal_layouts.insert(id, rep.clone());
+                                    checked_sealed_linear = true;
                                     if decl.rep_vis.is_sealed()
                                         && !decl.is_linear
                                         && self.is_must_consume_ty(&local, &rep)
@@ -1882,6 +1884,18 @@ impl Checker<'_> {
                                             "sealed type wrapping a must-consume payload must be declared 'linear type nom' or 'linear type sum'",
                                         );
                                     }
+                                }
+                                if !checked_sealed_linear
+                                    && decl.rep_vis.is_sealed()
+                                    && !decl.is_linear
+                                    && self
+                                        .type_fn_body_may_return_must_consume(&local, *body, false)
+                                {
+                                    self.error(
+                                        Code::E0625,
+                                        decl.name.span,
+                                        "sealed type wrapping a must-consume payload must be declared 'linear type nom' or 'linear type sum'",
+                                    );
                                 }
                             }
                             syntax::TypeFnReturn::Sum => {
@@ -1909,12 +1923,14 @@ impl Checker<'_> {
                                         );
                                     }
                                 }
+                                let mut checked_sealed_linear = false;
                                 if params.is_empty()
                                     && let Some(id) = self.resolve(decl.name.span)
                                     && let Ty::Adt(adt) = self.adt(id, decl, Vec::new())
                                 {
                                     let variants = self.sum_variants(&adt);
                                     self.adts.sum_variant_payloads.insert(id, variants);
+                                    checked_sealed_linear = true;
                                     if decl.rep_vis.is_sealed()
                                         && !decl.is_linear
                                         && self
@@ -1926,6 +1942,18 @@ impl Checker<'_> {
                                             "sealed sum containing a must-consume payload must be declared 'linear type sum'",
                                         );
                                     }
+                                }
+                                if !checked_sealed_linear
+                                    && decl.rep_vis.is_sealed()
+                                    && !decl.is_linear
+                                    && self
+                                        .type_fn_body_may_return_must_consume(&local, *body, true)
+                                {
+                                    self.error(
+                                        Code::E0625,
+                                        decl.name.span,
+                                        "sealed sum containing a must-consume payload must be declared 'linear type sum'",
+                                    );
                                 }
                             }
                         }
@@ -3577,6 +3605,85 @@ impl Checker<'_> {
                 !preds.is_empty()
                     || base.is_some_and(|t| self.ty_depends_on_static_eval(file, t, seen_aliases))
             }
+            _ => false,
+        }
+    }
+
+    fn type_fn_body_may_return_must_consume(
+        &mut self,
+        env: &Env,
+        expr_id: syntax::ExprId,
+        is_sum: bool,
+    ) -> bool {
+        let node = self.ast(env.ctx.file).expr(expr_id).clone();
+        if let Some(ty) = self.types.get(&node.span).cloned() {
+            let norm = self.normalize(&ty).erased_base();
+            if let Ty::TypeValue(Some(inner)) = &norm {
+                let hit = if is_sum {
+                    if let Ty::SumSpec(spec) = inner.as_ref() {
+                        spec.values()
+                            .flatten()
+                            .any(|m| self.is_must_consume_ty(env, &m.ty))
+                    } else {
+                        false
+                    }
+                } else {
+                    self.is_must_consume_ty(env, inner)
+                };
+                if hit {
+                    return true;
+                }
+            }
+        }
+        match &node.value {
+            syntax::Expr::Block { statements, .. } => {
+                let mut exprs = Vec::new();
+                for &stmt_id in statements {
+                    if let StmtKind::Expr(e) = self.ast(env.ctx.file).stmt(stmt_id).value.kind
+                        && matches!(
+                            self.ast(env.ctx.file).expr(e).value,
+                            syntax::Expr::Transfer { .. }
+                        )
+                    {
+                        exprs.push(e);
+                    }
+                }
+                for e in exprs {
+                    if self.type_fn_body_may_return_must_consume(env, e, is_sum) {
+                        return true;
+                    }
+                }
+                let last_expr = statements.last().and_then(|&last| {
+                    if let StmtKind::Expr(e) = self.ast(env.ctx.file).stmt(last).value.kind {
+                        Some(e)
+                    } else {
+                        None
+                    }
+                });
+                last_expr.is_some_and(|e| self.type_fn_body_may_return_must_consume(env, e, is_sum))
+            }
+            syntax::Expr::Transfer {
+                value: Some(inner), ..
+            } => self.type_fn_body_may_return_must_consume(env, *inner, is_sum),
+            syntax::Expr::If { yes, no, .. } => {
+                self.type_fn_body_may_return_must_consume(env, *yes, is_sum)
+                    || no.is_some_and(|e| self.type_fn_body_may_return_must_consume(env, e, is_sum))
+            }
+            syntax::Expr::Match { arms, .. } => {
+                let mut bodies = Vec::new();
+                for arm in arms {
+                    arm.for_each_case(&mut |_, _, body| bodies.push(body));
+                }
+                bodies
+                    .into_iter()
+                    .any(|body| self.type_fn_body_may_return_must_consume(env, body, is_sum))
+            }
+            syntax::Expr::GuardMatch { arms, .. } => arms.iter().any(|arm| {
+                let body = match arm {
+                    syntax::GuardArm::Wildcard(b) | syntax::GuardArm::Cond { body: b, .. } => *b,
+                };
+                self.type_fn_body_may_return_must_consume(env, body, is_sum)
+            }),
             _ => false,
         }
     }

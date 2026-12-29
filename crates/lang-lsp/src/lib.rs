@@ -295,7 +295,7 @@ fn dispatch_message<W: Write>(
                                 "workspaceSymbolProvider": true,
                                 "documentFormattingProvider": true,
                                 "completionProvider": {
-                                    "triggerCharacters": [".", ":", ">", "/", "@"]
+                                    "triggerCharacters": [".", ":", ">", "/", "@", "&"]
                                 },
                                 "signatureHelpProvider": {
                                     "triggerCharacters": ["(", ","]

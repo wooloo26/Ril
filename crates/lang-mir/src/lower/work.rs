@@ -379,6 +379,23 @@ impl<'a> Lowering<'a> {
                 self.adapter_index.insert(key, function);
                 function
             }
+            Work::TailSccDispatcher { members, .. } => {
+                let key = members
+                    .first()
+                    .map_or(DefinitionId::SYNTHETIC, |(id, _)| *id);
+                if let Some(bucket) = self.tail_scc_index.get(&key)
+                    && let Some(&func) = bucket
+                        .iter()
+                        .find(|&&f| self.queued.get(f.0) == Some(&work))
+                {
+                    return func;
+                }
+                let function = FunctionId(self.queued.len());
+                self.queued.push(work);
+                self.work_mono_chains.push(caller_chain.to_vec());
+                self.tail_scc_index.entry(key).or_default().push(function);
+                function
+            }
         }
     }
 
@@ -740,6 +757,20 @@ impl<'a> Lowering<'a> {
                 BTreeMap::new(),
                 BTreeMap::new(),
             ),
+            Work::TailSccDispatcher {
+                members,
+                alloc_mode,
+                sret_bytes,
+                caller_strict_flat,
+            } => {
+                return self.lower_tail_scc_dispatcher(
+                    members,
+                    alloc_mode,
+                    sret_bytes,
+                    caller_strict_flat,
+                    mono_chain,
+                );
+            }
         };
         let params: Vec<_> = params.iter().filter(|param| !param.is_meta).collect();
         let is_defer_thunk = matches!(kind_tag, "defer" | "defer_stack");
@@ -785,12 +816,14 @@ impl<'a> Lowering<'a> {
             },
         };
         let initial_arena_depth = usize::from(fn_alloc_mode == AllocMode::Arena);
-        let tail_closure = named_def.map(|id| self.tail_jump_closure(id));
+        let tail_scc = named_def.map(|id| self.monomorphic_tail_scc(id, &types));
         let mem_policy = if !self.supports_stack_flat() {
             crate::MemPolicy::Managed
         } else {
-            let all_unmanaged = |this: &Self| match &tail_closure {
-                Some((members, true)) => members.iter().all(|&m| this.fn_is_inferred_unmanaged(m)),
+            let all_unmanaged = |this: &Self| match &tail_scc {
+                Some((members, has_self)) if members.len() > 1 || *has_self => members
+                    .iter()
+                    .all(|(m, _)| this.fn_is_inferred_unmanaged(*m)),
                 _ => named_def.is_some_and(|id| this.fn_is_inferred_unmanaged(id)),
             };
             let def_strict_flat = named_def.is_some_and(|id| self.fn_is_nogc(id, AllocMode::Gc))
@@ -877,7 +910,7 @@ impl<'a> Lowering<'a> {
             pads: HashMap::new(),
             traps: Vec::new(),
             recurs: Vec::new(),
-            tail_targets: HashMap::new(),
+            tail_targets: Vec::new(),
             types,
             statics,
             tail_resume_k,
@@ -912,6 +945,7 @@ impl<'a> Lowering<'a> {
         let fail_value = builder.instruction_at(fail, Instruction::Handle(0));
         builder.term_at(fail, Terminator::Return(fail_value));
         builder.traps.push((0, fail));
+        let has_captures = !captures.is_empty();
         if is_defer_thunk {
             for (id, value) in captures.into_iter().zip(builder.params(entry)) {
                 builder.mark_def_small_int(id, value);
@@ -927,122 +961,176 @@ impl<'a> Lowering<'a> {
             }
         }
         if let Some(entry_id) = named_def
-            && let Some((tail_members, true)) = tail_closure
+            && let Some((scc_members, has_self_loop)) = tail_scc
             && matches!(body, NativeBody::Expression(_))
+            && (scc_members.len() > 1 || has_self_loop)
         {
-            let base_locals = builder.locals.clone();
-            for &member_id in &tail_members {
-                let member_fn = builder.global.declaration(member_id).ok_or_else(|| {
-                    Diagnostic::unsupported("missing tail-jump clique member definition")
-                })?;
-                let member_params: Vec<_> =
-                    member_fn.params.iter().filter(|p| !p.is_meta).collect();
-                let m_entry = builder.block(member_params.len());
-                let callable_params = builder
-                    .global
-                    .typed
-                    .callables
-                    .get(&member_id)
-                    .map(|c| {
-                        c.parameters
-                            .iter()
-                            .filter(|p| !p.is_meta)
-                            .cloned()
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default();
-                let mut flat_bufs = Vec::with_capacity(member_params.len());
-                for idx in 0..member_params.len() {
-                    let buf = if builder.use_stack_flat()
-                        && let Some(cp) = callable_params.get(idx)
-                        && matches!(
-                            cp.mode,
-                            lang_syntax::syntax::Mode::Plain | lang_syntax::syntax::Mode::New
-                        )
-                        && let concrete_ty = builder.concrete(&cp.ty)
-                        && let Some(b) = builder.global.typed.flat_sret_bytes(&concrete_ty)
-                        && b > 0
-                    {
-                        let b32 = b as u32;
-                        let reg = builder.instruction_at(entry, Instruction::StackSretBuf(b32));
-                        Some((reg, b32))
-                    } else {
-                        None
-                    };
-                    flat_bufs.push(buf);
-                }
-                builder.tail_targets.insert(
-                    member_id,
-                    TailJumpTarget {
-                        entry: m_entry,
-                        flat_bufs,
+            if !has_captures && scc_members.len() > 1 {
+                let entry_node = (entry_id, builder.types.clone());
+                let tag_idx = scc_members
+                    .iter()
+                    .position(|m| m == &entry_node)
+                    .unwrap_or(0);
+                let max_arity = scc_members
+                    .iter()
+                    .filter_map(|(m_id, _)| builder.global.declaration(*m_id))
+                    .map(|f| f.params.iter().filter(|p| !p.is_meta).count())
+                    .max()
+                    .unwrap_or(0);
+                let disp_sret_bytes = if sret_bytes > 0 {
+                    sret_bytes
+                } else if named_for_addr_taken {
+                    pending_sret_bytes
+                } else {
+                    0
+                };
+                let disp_fn = builder.global.queue_inherited(
+                    Work::TailSccDispatcher {
+                        members: scc_members,
+                        alloc_mode: fn_alloc_mode,
+                        sret_bytes: disp_sret_bytes,
+                        caller_strict_flat: builder.function.mem_policy.is_strict(),
                     },
+                    &builder.mono_chain,
                 );
-            }
-            let entry_tinfo = builder
-                .tail_targets
-                .get(&entry_id)
-                .cloned()
-                .unwrap_or_else(|| lang_source::ice!("missing entry tail target"));
-            let mut initial_args: Vec<Register> =
-                builder.params(entry).into_iter().take(arity).collect();
-            for (idx, buf_opt) in entry_tinfo.flat_bufs.iter().enumerate() {
-                if let Some((canon_buf, _)) = *buf_opt
-                    && let Some(&val) = initial_args.get(idx)
-                {
-                    let copied = builder.runtime(RuntimeOp::SretCopy, vec![canon_buf, val]);
-                    if let Some(cell) = initial_args.get_mut(idx) {
-                        *cell = copied;
-                    }
+                let tag_reg = builder.integer(&tag_idx.to_string());
+                let mut call_args =
+                    Vec::with_capacity(1 + max_arity + usize::from(disp_sret_bytes > 0));
+                call_args.push(tag_reg);
+                call_args.extend(builder.params(entry).into_iter().take(arity));
+                while call_args.len() < 1 + max_arity {
+                    let unit = builder.instruction(Instruction::Handle(0));
+                    call_args.push(unit);
                 }
-            }
-            builder.terminate(Terminator::Jump(entry_tinfo.entry, initial_args));
-
-            for &member_id in &tail_members {
-                let member_fn = builder.global.declaration(member_id).ok_or_else(|| {
-                    Diagnostic::unsupported("missing tail-jump clique member definition")
-                })?;
-                let member_body = member_fn.body.ok_or_else(|| {
-                    Diagnostic::unsupported("tail-jump clique member requires a body")
-                })?;
-                let member_params: Vec<_> =
-                    member_fn.params.iter().filter(|p| !p.is_meta).collect();
-                let m_entry = builder
-                    .tail_targets
-                    .get(&member_id)
-                    .map(|t| t.entry)
-                    .unwrap_or_else(|| lang_source::ice!("missing member tail entry"));
-                builder.locals = base_locals.clone();
-                builder.scopes.clear();
-                builder.recurs.clear();
-                builder.flat_var_bufs.clear();
-                builder.current = Some(m_entry);
-                for (param, value) in member_params.iter().zip(builder.params(m_entry)) {
-                    let param_def = param.def.or_else(|| {
-                        let pat = param.pattern?;
-                        match &builder.tir().pat(pat).kind {
-                            lang_ty::tir::TirPat::Binding { def, .. } => *def,
-                            _ => None,
-                        }
+                if disp_sret_bytes > 0 {
+                    let sbuf = builder.sret_param.unwrap_or_else(|| {
+                        builder.instruction(Instruction::StackSretBuf(disp_sret_bytes))
                     });
-                    if let Some(def) = param_def {
-                        builder.mark_def_small_int(def, value);
-                    }
-                    if let Some(pattern) = param.pattern {
-                        if let lang_ty::tir::TirPat::Binding { def: Some(def), .. } =
-                            &builder.tir().pat(pattern).kind
+                    call_args.push(sbuf);
+                }
+                let res = builder.invoke(Target::Function(disp_fn), call_args, false);
+                builder.terminate(Terminator::Return(res));
+            } else {
+                let base_locals = builder.locals.clone();
+                let entry_node = (entry_id, builder.types.clone());
+                for member in &scc_members {
+                    let (member_id, member_types) = member;
+                    let member_fn = builder.global.declaration(*member_id).ok_or_else(|| {
+                        Diagnostic::unsupported("missing tail-jump clique member definition")
+                    })?;
+                    let member_params: Vec<_> =
+                        member_fn.params.iter().filter(|p| !p.is_meta).collect();
+                    let m_entry = builder.block(member_params.len());
+                    let callable_params = builder
+                        .global
+                        .typed
+                        .callables
+                        .get(member_id)
+                        .map(|c| {
+                            c.parameters
+                                .iter()
+                                .filter(|p| !p.is_meta)
+                                .cloned()
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default();
+                    let mut flat_bufs = Vec::with_capacity(member_params.len());
+                    let saved_types = std::mem::replace(&mut builder.types, member_types.clone());
+                    for idx in 0..member_params.len() {
+                        let buf = if builder.use_stack_flat()
+                            && let Some(cp) = callable_params.get(idx)
+                            && matches!(
+                                cp.mode,
+                                lang_syntax::syntax::Mode::Plain | lang_syntax::syntax::Mode::New
+                            )
+                            && let concrete_ty = builder.concrete(&cp.ty)
+                            && let Some(b) = builder.global.typed.flat_sret_bytes(&concrete_ty)
+                            && b > 0
                         {
-                            builder.bind_param_def(*def, value);
+                            let b32 = b as u32;
+                            let reg = builder.instruction_at(entry, Instruction::StackSretBuf(b32));
+                            Some((reg, b32))
                         } else {
-                            builder.bind(pattern, value)?;
+                            None
+                        };
+                        flat_bufs.push(buf);
+                    }
+                    builder.types = saved_types;
+                    builder.tail_targets.push((
+                        member.clone(),
+                        TailJumpTarget {
+                            entry: m_entry,
+                            flat_bufs,
+                        },
+                    ));
+                }
+                let entry_tinfo = builder
+                    .tail_targets
+                    .iter()
+                    .find_map(|(k, v)| (k == &entry_node).then(|| v.clone()))
+                    .unwrap_or_else(|| lang_source::ice!("missing entry tail target"));
+                let mut initial_args: Vec<Register> =
+                    builder.params(entry).into_iter().take(arity).collect();
+                for (idx, buf_opt) in entry_tinfo.flat_bufs.iter().enumerate() {
+                    if let Some((canon_buf, _)) = *buf_opt
+                        && let Some(&val) = initial_args.get(idx)
+                    {
+                        let copied = builder.runtime(RuntimeOp::SretCopy, vec![canon_buf, val]);
+                        if let Some(cell) = initial_args.get_mut(idx) {
+                            *cell = copied;
                         }
-                    } else if let Some(def) = param.def {
-                        builder.bind_param_def(def, value);
                     }
                 }
-                let result = builder.expr(member_body)?;
-                if builder.current.is_some() {
-                    builder.return_value(result)?;
+                builder.terminate(Terminator::Jump(entry_tinfo.entry, initial_args));
+
+                for member in &scc_members {
+                    let (member_id, member_types) = member;
+                    let member_fn = builder.global.declaration(*member_id).ok_or_else(|| {
+                        Diagnostic::unsupported("missing tail-jump clique member definition")
+                    })?;
+                    let member_body = member_fn.body.ok_or_else(|| {
+                        Diagnostic::unsupported("tail-jump clique member requires a body")
+                    })?;
+                    let member_params: Vec<_> =
+                        member_fn.params.iter().filter(|p| !p.is_meta).collect();
+                    let m_entry = builder
+                        .tail_targets
+                        .iter()
+                        .find_map(|(k, v)| (k == member).then_some(v.entry))
+                        .unwrap_or_else(|| lang_source::ice!("missing member tail entry"));
+                    builder.locals = base_locals.clone();
+                    builder.types = member_types.clone();
+                    builder.scopes.clear();
+                    builder.recurs.clear();
+                    builder.flat_var_bufs.clear();
+                    builder.current = Some(m_entry);
+                    for (param, value) in member_params.iter().zip(builder.params(m_entry)) {
+                        let param_def = param.def.or_else(|| {
+                            let pat = param.pattern?;
+                            match &builder.tir().pat(pat).kind {
+                                lang_ty::tir::TirPat::Binding { def, .. } => *def,
+                                _ => None,
+                            }
+                        });
+                        if let Some(def) = param_def {
+                            builder.mark_def_small_int(def, value);
+                        }
+                        if let Some(pattern) = param.pattern {
+                            if let lang_ty::tir::TirPat::Binding { def: Some(def), .. } =
+                                &builder.tir().pat(pattern).kind
+                            {
+                                builder.bind_param_def(*def, value);
+                            } else {
+                                builder.bind(pattern, value)?;
+                            }
+                        } else if let Some(def) = param.def {
+                            builder.bind_param_def(def, value);
+                        }
+                    }
+                    let result = builder.expr(member_body)?;
+                    if builder.current.is_some() {
+                        builder.return_value(result)?;
+                    }
                 }
             }
         } else {
@@ -1169,6 +1257,284 @@ impl<'a> Lowering<'a> {
                         *slot = MirTy::SmallInt;
                     }
                 }
+            }
+        }
+        Ok(builder.function)
+    }
+
+    fn lower_tail_scc_dispatcher(
+        &mut self,
+        members: Vec<TailNode>,
+        alloc_mode: AllocMode,
+        sret_bytes: u32,
+        caller_strict_flat: bool,
+        mono_chain: Vec<DefinitionId>,
+    ) -> Result<Function> {
+        let Some((first_id, first_types)) = members.first().cloned() else {
+            return Err(Diagnostic::unsupported("empty tail-jump SCC"));
+        };
+        let first_fn = self
+            .declaration(first_id)
+            .ok_or_else(|| Diagnostic::unsupported("missing tail-jump SCC entry definition"))?;
+        let max_arity = members
+            .iter()
+            .filter_map(|(m_id, _)| self.declaration(*m_id))
+            .map(|f| f.params.iter().filter(|p| !p.is_meta).count())
+            .max()
+            .unwrap_or(0);
+        let arity = 1 + max_arity;
+        let total_arity = arity + usize::from(sret_bytes > 0);
+        let name = format!("{}::tail_scc", self.typed.hir.export_name(first_id));
+        let tag = match alloc_mode {
+            AllocMode::Stack => "tail_scc_stack",
+            AllocMode::Arena => "tail_scc_arena",
+            AllocMode::Gc => "tail_scc",
+        };
+        let symbol = self.mangle_symbol(tag, &name, arity, &first_types, &BTreeMap::new(), &[]);
+        let source_loc = self.record_source_loc(first_fn.name_span);
+        let mem_policy = if !self.supports_stack_flat() {
+            crate::MemPolicy::Managed
+        } else {
+            let all_unmanaged = members
+                .iter()
+                .all(|(m, _)| self.fn_is_inferred_unmanaged(*m));
+            let def_strict_flat = caller_strict_flat
+                || members
+                    .iter()
+                    .any(|(m, _)| self.fn_is_nogc(*m, AllocMode::Gc))
+                || self.no.is_nogc()
+                || self.target.is_c();
+            match alloc_mode {
+                AllocMode::Stack => crate::MemPolicy::StrictFlat,
+                AllocMode::Arena => {
+                    if def_strict_flat {
+                        crate::MemPolicy::StrictArena
+                    } else if all_unmanaged {
+                        crate::MemPolicy::InferredUnmanaged
+                    } else {
+                        crate::MemPolicy::Managed
+                    }
+                }
+                AllocMode::Gc => {
+                    if all_unmanaged {
+                        crate::MemPolicy::InferredUnmanaged
+                    } else {
+                        crate::MemPolicy::Managed
+                    }
+                }
+            }
+        };
+        let mut builder = Builder {
+            global: self,
+            function: Function {
+                name,
+                symbol,
+                source_loc,
+                arity: total_arity,
+                param_abi: vec![crate::ScalarAbi::Value; total_arity],
+                ret_abi: crate::ScalarAbi::Value,
+                registers: 0,
+                reg_types: Vec::new(),
+                reg_domains: Vec::new(),
+                stack_slots: Vec::new(),
+                inline_always: false,
+                nounwind: false,
+                sret_bytes,
+                pending_sret_bytes: 0,
+                mem_policy,
+                blocks: Vec::new(),
+            },
+            current: None,
+            locals: BTreeMap::new(),
+            scopes: Vec::new(),
+            pads: HashMap::new(),
+            traps: Vec::new(),
+            recurs: Vec::new(),
+            tail_targets: Vec::new(),
+            types: BTreeMap::new(),
+            statics: BTreeMap::new(),
+            tail_resume_k: None,
+            overlays: Vec::new(),
+            inline_return: None,
+            arena_depth: usize::from(alloc_mode == AllocMode::Arena),
+            alloc_mode,
+            sret_param: None,
+            flat_var_bufs: HashMap::new(),
+            mono_chain,
+        };
+        let entry = builder.block(total_arity);
+        let entry_params = builder.params(entry);
+        let tag_param = entry_params
+            .first()
+            .copied()
+            .unwrap_or_else(|| lang_source::ice!("missing dispatcher tag param"));
+        if let Some(slot) = builder.function.reg_types.get_mut(tag_param.0) {
+            *slot = MirTy::SmallInt;
+        }
+        if sret_bytes > 0
+            && let Some(&sret_reg) = entry_params.get(arity)
+        {
+            if let Some(slot) = builder.function.reg_types.get_mut(sret_reg.0) {
+                *slot = MirTy::RawU64;
+            }
+            builder.sret_param = Some(sret_reg);
+        }
+        builder.current = Some(entry);
+        let fail = builder.block(0);
+        let fail_value = builder.instruction_at(fail, Instruction::Handle(0));
+        builder.term_at(fail, Terminator::Return(fail_value));
+        builder.traps.push((0, fail));
+
+        // Allocate entry blocks and per-member stack flat_bufs in BlockId(0).
+        let mut member_arities = Vec::with_capacity(members.len());
+        for member in &members {
+            let (member_id, member_types) = member;
+            let member_fn = builder
+                .global
+                .declaration(*member_id)
+                .ok_or_else(|| Diagnostic::unsupported("missing tail-jump SCC member"))?;
+            let member_params: Vec<_> = member_fn.params.iter().filter(|p| !p.is_meta).collect();
+            let m_arity = member_params.len();
+            member_arities.push(m_arity);
+            let m_entry = builder.block(m_arity);
+            let callable_params = builder
+                .global
+                .typed
+                .callables
+                .get(member_id)
+                .map(|c| {
+                    c.parameters
+                        .iter()
+                        .filter(|p| !p.is_meta)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            let mut flat_bufs = Vec::with_capacity(m_arity);
+            builder.types = member_types.clone();
+            for idx in 0..m_arity {
+                let buf = if builder.use_stack_flat()
+                    && let Some(cp) = callable_params.get(idx)
+                    && matches!(
+                        cp.mode,
+                        lang_syntax::syntax::Mode::Plain | lang_syntax::syntax::Mode::New
+                    )
+                    && let concrete_ty = builder.concrete(&cp.ty)
+                    && let Some(b) = builder.global.typed.flat_sret_bytes(&concrete_ty)
+                    && b > 0
+                {
+                    let b32 = b as u32;
+                    let reg = builder.instruction_at(entry, Instruction::StackSretBuf(b32));
+                    Some((reg, b32))
+                } else {
+                    None
+                };
+                flat_bufs.push(buf);
+            }
+            builder.tail_targets.push((
+                member.clone(),
+                TailJumpTarget {
+                    entry: m_entry,
+                    flat_bufs,
+                },
+            ));
+        }
+
+        // Dispatch chain on `tag_param` -> per-member trampoline -> member entry block.
+        let mut tramps = Vec::with_capacity(members.len());
+        for (idx, &m_arity) in member_arities.iter().enumerate() {
+            let tramp = builder.block(0);
+            tramps.push((tramp, idx, m_arity));
+        }
+        builder.current = Some(entry);
+        for (idx, &(tramp, _, _)) in tramps.iter().enumerate() {
+            if idx + 1 == tramps.len() {
+                builder.terminate(Terminator::Jump(tramp, Vec::new()));
+            } else {
+                let next_cmp = builder.block(0);
+                let tagged = ((idx as u64) << 1) | 1;
+                let cond = builder.instruction(Instruction::EqConst {
+                    value: tag_param,
+                    constant: tagged,
+                });
+                builder.terminate(Terminator::Branch {
+                    condition: cond,
+                    yes: tramp,
+                    no: next_cmp,
+                });
+                builder.current = Some(next_cmp);
+            }
+        }
+        for (tramp, idx, m_arity) in tramps {
+            builder.current = Some(tramp);
+            let tinfo = builder
+                .tail_targets
+                .get(idx)
+                .map(|(_, t)| t.clone())
+                .unwrap_or_else(|| lang_source::ice!("missing dispatcher target"));
+            let mut initial_args: Vec<Register> =
+                entry_params.iter().skip(1).take(m_arity).copied().collect();
+            for (arg_idx, buf_opt) in tinfo.flat_bufs.iter().enumerate() {
+                if let Some((canon_buf, _)) = *buf_opt
+                    && let Some(&val) = initial_args.get(arg_idx)
+                {
+                    let copied = builder.runtime(RuntimeOp::SretCopy, vec![canon_buf, val]);
+                    if let Some(cell) = initial_args.get_mut(arg_idx) {
+                        *cell = copied;
+                    }
+                }
+            }
+            builder.terminate(Terminator::Jump(tinfo.entry, initial_args));
+        }
+
+        // Lower each SCC member body inside the shared dispatcher.
+        for (idx, member) in members.iter().enumerate() {
+            let (member_id, member_types) = member;
+            let member_fn = builder
+                .global
+                .declaration(*member_id)
+                .ok_or_else(|| Diagnostic::unsupported("missing tail-jump SCC member"))?;
+            let member_body = member_fn
+                .body
+                .ok_or_else(|| Diagnostic::unsupported("tail-jump SCC member requires a body"))?;
+            let member_params: Vec<_> = member_fn.params.iter().filter(|p| !p.is_meta).collect();
+            let m_entry = builder
+                .tail_targets
+                .get(idx)
+                .map(|(_, t)| t.entry)
+                .unwrap_or_else(|| lang_source::ice!("missing SCC member entry"));
+            builder.locals.clear();
+            builder.types = member_types.clone();
+            builder.scopes.clear();
+            builder.recurs.clear();
+            builder.flat_var_bufs.clear();
+            builder.current = Some(m_entry);
+            for (param, value) in member_params.iter().zip(builder.params(m_entry)) {
+                let param_def = param.def.or_else(|| {
+                    let pat = param.pattern?;
+                    match &builder.tir().pat(pat).kind {
+                        lang_ty::tir::TirPat::Binding { def, .. } => *def,
+                        _ => None,
+                    }
+                });
+                if let Some(def) = param_def {
+                    builder.mark_def_small_int(def, value);
+                }
+                if let Some(pattern) = param.pattern {
+                    if let lang_ty::tir::TirPat::Binding { def: Some(def), .. } =
+                        &builder.tir().pat(pattern).kind
+                    {
+                        builder.bind_param_def(*def, value);
+                    } else {
+                        builder.bind(pattern, value)?;
+                    }
+                } else if let Some(def) = param.def {
+                    builder.bind_param_def(def, value);
+                }
+            }
+            let result = builder.expr(member_body)?;
+            if builder.current.is_some() {
+                builder.return_value(result)?;
             }
         }
         Ok(builder.function)

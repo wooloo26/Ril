@@ -1184,6 +1184,8 @@ fn unify_ty(
     hir: &Program,
     subst: &mut BTreeMap<DefinitionId, Ty>,
 ) -> Option<u32> {
+    let lhs = lhs.base_ty();
+    let param = param.base_ty();
     match (lhs, param) {
         (Ty::Unknown | Ty::Infer(_), _) | (_, Ty::Unknown | Ty::Infer(_)) => None,
         (_, Ty::Param(id)) => {

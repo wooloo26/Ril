@@ -475,19 +475,28 @@ impl Walk<'_> {
                 };
                 let target_def = self.program.definition(target_id);
                 let target_is_regular_fn = target_def.kind == DefinitionKind::Function
+                    && !self.program.is_decl_fn(target_id)
+                    && self.program.operation_effect(target_id).is_none()
                     && target_def.stmt.is_some_and(|stmt| {
                         matches!(
                             &self.program.file(target_def.name.span.file).ast.stmt(stmt).value.kind,
-                            StmtKind::Function(fun) if !fun.is_meta && !fun.is_with
+                            StmtKind::Function(fun)
+                                if !fun.is_meta && !fun.is_with && fun.body.is_some()
                         )
                     });
+                let cur_def = self.program.definition(cur_fn);
+                let same_module_top_level = self.program.is_module_level_fn(cur_fn)
+                    && self.program.is_module_level_fn(target_id)
+                    && cur_def.name.span.file == target_def.name.span.file;
                 let allowed_target = target_is_regular_fn
-                    && (target_id == cur_fn || self.current_where_siblings.contains(&target_id));
+                    && (target_id == cur_fn
+                        || self.current_where_siblings.contains(&target_id)
+                        || same_module_top_level);
                 if !allowed_target {
                     self.report(
                         Code::E0707,
                         target.span,
-                        "'return recur' target must be the enclosing function or a sibling 'where' function",
+                        "'return recur' target must be the enclosing function, a sibling 'where' function, or a top-level function in the same module",
                     );
                 }
             }

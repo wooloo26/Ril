@@ -329,7 +329,7 @@ where
     type LocalTag = int
 {
     let _: LocalTag = x
-    x + 1
+    if x == 0 { 1 } else { x }
 }
 
 pub fn after_where() -> int { 1 }
@@ -339,6 +339,28 @@ pub fn after_where() -> int { 1 }
         base.compare(&compat).is_empty(),
         "expected compatible variance, got {:?}",
         base.compare(&compat)
+    );
+
+    // Gaining GC allocation (`x + 1` on arbitrary-precision `int`) on a previously zero-GC baseline fails `E0552`.
+    let gained_gc = build_iface(
+        r#"
+pub fn f(x |> Nat) -> int |> Positive
+where
+    type LocalTag = int
+{
+    let _: LocalTag = x
+    x + 1
+}
+
+pub fn after_where() -> int { 1 }
+"#,
+    )?;
+    let gc_diags = base.compare(&gained_gc);
+    assert!(
+        gc_diags
+            .iter()
+            .any(|d| d.code == Some(lang_source::diag::Code::E0552)),
+        "expected E0552 when zero-GC function gains GC allocation, got {gc_diags:?}"
     );
 
     // Strengthening param proof (`Positive` -> `AtLeast<2>`) breaks compatibility (`E0552`).

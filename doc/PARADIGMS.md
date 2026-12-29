@@ -14,7 +14,7 @@ Ril uses familiar keywords (`let`, `mut`, `ref`, `match`) with **different seman
 | `&T` / `&mut T` reference types | `ref`, `mut`, `^mut` are **access modes** (no `*x`, no pointer types). Declarations prefix `ref fn` / `mut fn` / `^mut fn` when observing, mutating, or sharing; in signatures, `&up`/`&env`/`&no(up)`/`&detach`/`&..`/`@&` are **state clauses** and `-> new(...)` / `ref(...)` / `^mut(...)` / `via(...)` express return provenance. |
 | Move semantics | Plain `let y = x` shares a deeply immutable snapshot without invalidating `x`. `new` marks an unbound newly created writable (`Writable`) value (plus scope-exit promotion of pinned `let mut` locals and single-capturer closures). |
 | Affine `Drop` destructors | Reclamation never runs user code (under GC or `@no(gc)`). Deterministic cleanup uses LIFO `defer` paired with must-consume `linear` types (`linear type nom` / `linear type sum`, `E0625`). |
-| `for` / `while` / `loop` | Single construct `recur` (`recur in(xs) as x`, `recur lo..hi as i, acc`, `recur @diverge`, and constant-stack `return recur target(...)` tail jumps across `where` siblings or self-recursion), checked for termination by default (`E0709`). |
+| `for` / `while` / `loop` | Single construct `recur` (`recur in(xs) as x`, `recur lo..hi as i, acc`, `recur @diverge`, and constant-stack `return recur target(...)` tail jumps across self-recursion, `where` siblings, or same-module top-level functions), checked for termination by default (`E0709`). |
 | `struct` / `enum` / `trait` | Unified `type` family: transparent aliases & erased type functions (`type`, `type fn`, including `-> type nom \| sum` and mapped `<sum { ... }>`), nominal wrappers (`type nom`, `T::(...)` / `._`), algebraic & type-indexed GADT sums (`type sum`, `S::Case(...) -> S<...>`), `sub`/`pkg` visibility (`type(sub) nom`, `type(sub) sum`), and `linear type nom` / `linear type sum`. |
 | Exceptions / `async` coloring | One-shot algebraic effects (`eff`, `@ctl`, `Ctl<fn(...) -> ...>`, `with`, `with fn`, `@with(...)`), dynamically dispatched along the stack; fallible values `!<T, E>` must be inspected (`E0720`). |
 | GC vs. manual memory worlds | **Uncolored mixing**: ordinary code uses GC automatically; `@no(gc)` / `@no(alloc)` opt out per function, `sub`, file (`@no(gc)`), or package (`ril.toml`) while sharing one language. |
@@ -127,7 +127,7 @@ fn pure_add(a: U32, b: U32) @no(Managed) -> int {
 
 - `fn` runs at runtime; `meta fn` / `meta let` run at compile time (entered via `meta expr`, `meta if`, `meta match <T>`, `meta recur`); erased `type` predicates/functions verify refinements (`|>`) and `where` contracts with zero runtime cost.
 - `xs[i]` requires a static bounds proof (`InBounds<xs>`); unchecked access uses `xs?[i]` returning `?T`.
-- `recur` checks termination by default; intentionally unbounded loops must write `recur @diverge`. Named functions and `where` sibling state machines can also jump in constant stack space via `return recur target(args...)`, clearing call-stack `@abort` on pure tail-jump cycles.
+- `recur` checks termination by default; intentionally unbounded loops must write `recur @diverge`. Named functions, `where` siblings, and same-module top-level state machines can also jump in constant stack space via `return recur target(args...)`, clearing call-stack `@abort` on pure tail-jump cycles.
 
 ```ril
 type nom Port(1..=65535)

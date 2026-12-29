@@ -156,8 +156,7 @@ pub(crate) fn render_definition_hover(
                 let ty = Ty::Callable(callable.clone())
                     .display(&typed.hir)
                     .to_string();
-                ty.strip_prefix("fn")
-                    .map_or_else(|| ty.clone(), |rest| format!("fn {}{rest}", def.name.value))
+                format_callable_with_name(&ty, &def.name.value)
             });
         if let Some(analysis) = analysis {
             let summary = analysis.summaries.get(&id).cloned().unwrap_or_default();
@@ -285,8 +284,34 @@ pub(crate) fn render_definition_hover(
                 }
                 text
             }
-            StmtKind::Effect { .. } | StmtKind::EffectAlias { .. } => {
-                format!("eff {}", def.name.value)
+            StmtKind::Effect {
+                rep_vis,
+                generics,
+                is_ctl,
+                ..
+            } => {
+                let vis = match rep_vis {
+                    lang_syntax::syntax::RepVisibility::Transparent => "",
+                    lang_syntax::syntax::RepVisibility::Sub => "(sub)",
+                    lang_syntax::syntax::RepVisibility::Package => "(pkg)",
+                };
+                let gens = if generics.is_empty() {
+                    String::new()
+                } else {
+                    let names: Vec<&str> = generics.iter().map(|g| g.name.value.as_str()).collect();
+                    format!("<{}>", names.join(", "))
+                };
+                let ctl = if *is_ctl { " @ctl" } else { "" };
+                format!("eff{vis} {}{gens}{ctl}", def.name.value)
+            }
+            StmtKind::EffectAlias { generics, .. } => {
+                let gens = if generics.is_empty() {
+                    String::new()
+                } else {
+                    let names: Vec<&str> = generics.iter().map(|g| g.name.value.as_str()).collect();
+                    format!("<{}>", names.join(", "))
+                };
+                format!("eff {}{gens}", def.name.value)
             }
             StmtKind::Sub { .. } => format!("sub {}", def.name.value),
             StmtKind::ForeignUse {
@@ -368,6 +393,24 @@ pub(crate) fn implicit_behavior_tags(
     tags
 }
 
+/// Inserts a function name after the `fn` keyword in a displayed callable signature
+/// (preserving leading modifiers such as `with`, `ref`, `mut`, `^mut`, `linear`).
+pub(crate) fn format_callable_with_name(ty_display: &str, name: &str) -> String {
+    if let Some(rest) = ty_display.strip_prefix("fn") {
+        return format!("fn {name}{rest}");
+    }
+    if let Some(idx) = ty_display.find(" fn(").or_else(|| ty_display.find(" fn<")) {
+        let prefix = &ty_display[..idx + 3];
+        let rest = &ty_display[idx + 3..];
+        return format!("{prefix} {name}{rest}");
+    }
+    ty_display.to_owned()
+}
+
+pub(crate) fn header_has_behavior_tag(header: &str, tag: &str) -> bool {
+    header.split_whitespace().any(|tok| tok == tag)
+}
+
 /// Appends lightweight `@panic` / `@abort` / `@diverge` tags inline on the `@Eff` effect row
 /// (right after explicit `@...` effects and before `&...` state clauses or `->`).
 fn attach_inline_behavior_tags(
@@ -375,12 +418,16 @@ fn attach_inline_behavior_tags(
     behavior: &lang_access::behavior::BehaviorSummary,
 ) -> String {
     let mut tags = Vec::new();
-    if behavior.may_gc {
+    if behavior.may_gc && !header_has_behavior_tag(sig, "@gc") {
         tags.push("@gc");
-    } else if behavior.may_alloc {
+    } else if !behavior.may_gc && behavior.may_alloc && !header_has_behavior_tag(sig, "@alloc") {
         tags.push("@alloc");
     }
-    tags.extend(implicit_behavior_tags(behavior));
+    for tag in implicit_behavior_tags(behavior) {
+        if !header_has_behavior_tag(sig, tag) {
+            tags.push(tag);
+        }
+    }
     if tags.is_empty() {
         return sig.to_owned();
     }
@@ -672,18 +719,46 @@ fn resolve_callee_by_name(
     viewer: lang_hir::ScopeId,
     callee_path: &str,
 ) -> Option<DefinitionId> {
-    if let Some((qual, member)) = callee_path.split_once("::") {
-        for scope in [viewer, hir.prelude_scope()] {
-            for (name, res, _) in hir.scope_entries(scope) {
-                if name == qual
-                    && let Some(mod_scope) = res.module()
-                {
-                    for (m_name, m_res, _) in hir.scope_entries(mod_scope) {
-                        if m_name == member
-                            && let Some(id) = m_res.definition()
-                        {
-                            return Some(id);
+    if callee_path.contains("::") {
+        let segments: Vec<&str> = callee_path.split("::").collect();
+        let (&member, qual_parts) = segments.split_last()?;
+        for root_scope in [viewer, hir.prelude_scope()] {
+            let mut cur_scope = root_scope;
+            let mut matched = true;
+            for &seg in qual_parts {
+                let mut next = None;
+                for (name, res, _) in hir.scope_entries(cur_scope) {
+                    if name == seg {
+                        if let Some(mod_scope) = res.module() {
+                            next = Some(mod_scope);
+                            break;
                         }
+                        if let Some(id) = res.definition() {
+                            match hir.definition(id).kind {
+                                lang_hir::DefinitionKind::Namespace(s)
+                                | lang_hir::DefinitionKind::Effect(s)
+                                | lang_hir::DefinitionKind::Sum(s) => {
+                                    next = Some(s);
+                                    break;
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                if let Some(s) = next {
+                    cur_scope = s;
+                } else {
+                    matched = false;
+                    break;
+                }
+            }
+            if matched {
+                for (m_name, m_res, _) in hir.scope_entries(cur_scope) {
+                    if m_name == member
+                        && let Some(id) = m_res.definition()
+                    {
+                        return Some(id);
                     }
                 }
             }
